@@ -49,7 +49,7 @@ function Plan({floor,point,selected,select,small=false}:{floor:number;point?:Poi
     </svg>
     {!small && pins.map(s=>{
       const [left,top,w,h]=scheme[floor].split(" ").map(Number);
-      return <button key={s.id} type="button" aria-label={s.role} aria-pressed={s.id===selected?.id} title={s.role} onClick={()=>select?.(s)}
+      return <button key={s.id} type="button" aria-label={"حدّد على الخريطة · "+s.role} aria-pressed={s.id===selected?.id} title={s.role} onClick={()=>select?.(s)}
         style={{left:(x(s.position)-left)*100/w+"%",top:Math.max(8,(y(s.position)-top)*100/h)+"%"}}
         className={"absolute grid h-7 w-7 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 text-xs font-black text-slate-950 sm:h-9 sm:w-9 "+(s.id===selected?.id?"border-white bg-amber-300":"border-[#112b43] bg-teal-300")}>{stops.indexOf(s)+1}</button>;
     })}
@@ -80,6 +80,12 @@ export function CampusMap({api,close,choose,current,canWalk}:{api:SceneRef;close
       <button type="button" className={chip+" bg-white/10"} onClick={close}>إغلاق ×</button>
     </header>
     <div className="px-4 pb-4">
+      <nav className="mb-3 flex flex-wrap gap-1" aria-label="وصول مباشر إلى الخدمات">
+        {[
+          ["research","البحوث والشهادات"],["finance-scholarships","الدفع والمنح"],["faculty-exams","الامتحانات والالتماسات"],
+          ["advisor","مكتب مشرف البرنامج"],["lecturer","مكتب المحاضِرة"],["library","المكتبة العامة"]
+        ].map(([id,title])=><button key={id} type="button" className={chip+" bg-teal-800 hover:bg-teal-700"} onClick={()=>choose(stops.find(s=>s.id===id)!,false)}>{title}</button>)}
+      </nav>
       <input type="search" aria-label="بحث عن خدمة أو مكتب" placeholder="وين أروح؟ اكتب منحة، امتحان، مكتبة…" className="mb-3 w-full rounded-xl bg-white p-3 text-slate-950" value={query} onChange={e=>{search(e.target.value);const best=findStops(e.target.value)[0];if(best)pick(best);else select(undefined);}}/>
       <div className="mb-3 flex flex-wrap gap-1">{levels.map((label,i)=><button type="button" key={i} className={chip+(floor===i?" bg-amber-200 text-slate-950":" bg-white/10")} aria-pressed={floor===i} onClick={()=>{search("");show(i);select(undefined);}}>{label}</button>)}</div>
       <div className="grid gap-3 md:grid-cols-[1.45fr_1fr]">
