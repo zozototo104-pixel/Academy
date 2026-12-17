@@ -1875,7 +1875,7 @@ export function createCampusScene(
       box(panel,0,1.7,0,.84,1.52,.07,SHARED.deskInset,0,false);
       box(panel,-sign*.4,1.1,0,.05,.42,.125,brass(),0,false);
       panel.position.set(x+sign*.55,0,z);
-      return {panel,x,z,sign,parent};
+      return {panel,x,z,sign,parent, collider:{id:"sliding-panel",x:panel.position.x,z,w:1.12,d:.17}};
     }));
   const taskLight = new THREE.MeshBasicMaterial({ color: "#63ffcf", toneMapped: false });
   const taskMarkers = directory.map(person => {
@@ -2202,9 +2202,11 @@ export function createCampusScene(
     ribbon.instanceMatrix.needsUpdate = true;
   };
   let speaker: typeof directory[number] | undefined;
-  const walls = () => wing ? hallWalls : upstairs ? upperWalls : CAMERA_COLLIDERS;
-  const arrive = (up: boolean, point: Vec2, activity=false) => {
+  const wingCameraWalls = [...hallWalls,...sliding.filter(d=>d.parent===annex).map(d=>d.collider)];
+  const walls = () => wing ? wingCameraWalls : upstairs ? upperWalls : CAMERA_COLLIDERS;
+  const arrive = (up: boolean, point: Vec2, activity=false, heading=0) => {
     wing = activity;
+    resize();
     annex.visible = wing;
     callbacks.onWing?.(wing);
     upstairs = up;
@@ -2213,13 +2215,14 @@ export function createCampusScene(
     upper.visible = up && !wing;
     overview = false;
     pos = { ...point };
-    yaw = 0;
+    yaw = heading;
     pitch = .13;
     distance = !up && point.z > 7 ? 4.4 : 3.8;
-    player.group.rotation.y = Math.PI;
-    const eye = resolveCamera(pos, { x: pos.x+.78, z: pos.z+distance }, .18, walls());
+    player.group.rotation.y = Math.PI - yaw;
+    const dx=Math.sin(yaw), dz=-Math.cos(yaw);
+    const eye = resolveCamera(pos, { x: pos.x-dx*distance-dz*.78, z: pos.z-dz*distance+dx*.78 }, .18, walls());
     camera.position.set(eye.x, 2, eye.z);
-    cameraTarget.set(pos.x, 1.3, pos.z-2);
+    cameraTarget.set(pos.x+dx*2, 1.3, pos.z+dz*2);
     callbacks.onFloor?.(up);
   };
   let joystick = { x: 0, y: 0 };
@@ -2227,7 +2230,7 @@ export function createCampusScene(
   let lastNear: string | null = null;
   let lastRoom: CampusRoomId | "corridor" = roomAt(pos);
   player.group.position.set(pos.x, 0, pos.z);
-  player.group.rotation.y = Math.PI + yaw;
+  player.group.rotation.y = Math.PI - yaw;
 
   const clearKeys = () => keys.clear();
   const onKeyDown = (e: KeyboardEvent) => {
@@ -2275,7 +2278,7 @@ export function createCampusScene(
     const h = canvas.clientHeight || window.innerHeight;
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
-    camera.fov = camera.aspect < 0.7 ? 62 : camera.aspect < 1.1 ? 61 : 55;
+    camera.fov = camera.aspect < 0.7 ? (wing ? 78 : 62) : camera.aspect < 1.1 ? 61 : 55;
     camera.updateProjectionMatrix();
   };
   resize();
@@ -2373,10 +2376,11 @@ export function createCampusScene(
     }
     const activeHall = wing ? hallAt(pos)?.id ?? null : null;
     if (activeHall !== currentHall) { currentHall = activeHall; callbacks.onHall?.(activeHall); }
-    for(const {panel,x,z,sign,parent} of sliding) {
+    for(const {panel,x,z,sign,parent,collider} of sliding) {
       if(!parent.visible) continue;
       const open = overview || Math.abs(pos.x-x)<2.6 && Math.abs(pos.z-z)<3;
       panel.position.x = THREE.MathUtils.damp(panel.position.x,x+sign*(open?1.74:.55),12,dt);
+      collider.x = panel.position.x;
     }
     const browsing = !wing && upstairs && insideLibrary(pos);
     if (browsing !== libraryNear) {
@@ -2519,11 +2523,10 @@ export function createCampusScene(
     wing(id) {
       buildAnnex();
       const h = halls.find(item=>item.id===id);
-      arrive(true,h?.position ?? liftStop(2),true);
-      yaw = h?.id==="lounge"?Math.PI/2:h && h.position.z>0?Math.PI:0;
-      player.group.rotation.y = Math.PI + yaw;
+      const heading = !h || h.id==="lounge" ? Math.PI/2 : h.position.z>0 ? Math.PI : 0;
+      arrive(true,h?.position ?? liftStop(2),true,heading);
     },
-    library() { arrive(true, libraryArrival); yaw = Math.PI / 2; player.group.rotation.y = Math.PI + yaw; },
+    library() { arrive(true, libraryArrival, false, Math.PI / 2); },
     lift(up) { arrive(up, up ? { x: 0, z: 3.4 } : PLAYER_SPAWN); },
     stairs(up) {
       if (up !== upstairs && atStairs(pos, upstairs)) arrive(up, stairLanding(up));

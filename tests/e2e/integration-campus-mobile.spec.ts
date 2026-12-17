@@ -301,6 +301,8 @@ test('phone renders the activity building, walks in the lecture room and returns
   // Both the floor slab and merged structural walls must reach the renderer.
   await expect(canvas).toHaveAttribute('data-activity-building','rendered',{timeout:30000})
   await expect(canvas).toHaveAttribute('data-position','-12.00,-5.00')
+  // The closed door at z=-2 must stay behind the camera.
+  await expect.poll(async () => Number((await canvas.getAttribute('data-camera'))?.split(',')[2]), {timeout:30000}).toBeLessThan(-2.1)
   await canvas.focus()
   await page.keyboard.down('s')
   try {
