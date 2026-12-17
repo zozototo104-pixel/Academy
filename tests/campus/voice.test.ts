@@ -46,7 +46,7 @@ test("Arabic dictation never creates a recognizer without verified local support
   expect(await campusLocalDictation(class {
     lang = "";
     processLocally = false;
-    static async available() { throw new Error("browser policy"); }
+    static async available(): Promise<never> { throw new Error("browser policy"); }
   })).toBeUndefined();
 });
 
