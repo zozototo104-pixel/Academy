@@ -135,3 +135,11 @@ test('desk replies provide the actual room and distinguish books, lectures and p
   expect(ask('موعد المحاضرة')?.intent).toBe('lecture')
   expect(ask('وين مكتب الدعم؟')?.desk).toBe('support')
 })
+test('every office can explain the lift and lightweight alternative',()=>{
+  for(const desk of ['reception','lecturer','advisor','support'] as const){
+    const reply=answerCampusQuestion({desk,question:'كيف أطلع للطابق الثاني بالمصعد؟'},guest)
+    expect(reply?.answer).toContain('المصعد ↕')
+    expect(reply?.answer).toContain('أنت هنا')
+    expect(reply?.answer).toContain('العرض الخفيف')
+  }
+})

@@ -289,7 +289,7 @@ test('iPhone gate: characters attach and map research frames desk and person', a
 
 test('phone renders the activity building, walks in the lecture room and returns by lift', async ({ page }) => {
   test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
-  test.setTimeout(300_000)
+  test.setTimeout(420_000)
   await page.goto('/campus', {waitUntil:'domcontentloaded'})
   const canvas = await expectCampusSceneReady(page)
   const button = (name:string) => page.getByRole('button',{name,exact:true})
@@ -310,9 +310,15 @@ test('phone renders the activity building, walks in the lecture room and returns
   } finally {
     await page.keyboard.up('s')
   }
-  await tapScene(button('المصعد ↓ البهو'))
-  await expect(canvas).toHaveAttribute('data-floor','0',{timeout:30000})
-  await tapScene(button('الأنشطة ↑'))
-  await expect(canvas).toHaveAttribute('data-floor','2',{timeout:30000})
+  const floors=['الأرضي · البهو','الأول · الشؤون الأكاديمية','الثاني · الأنشطة']
+  const panel=page.getByRole('dialog',{name:'المصعد · اختر الطابق'})
+  for (const [from,to] of [[2,1],[1,0],[0,1],[1,2]]) {
+    await tapScene(button('المصعد ↕'))
+    await expect(panel).toBeVisible()
+    await expect(panel.getByRole('button',{name:floors[from]})).toBeDisabled()
+    await tapScene(panel.getByRole('button',{name:floors[to]}))
+    await expect(panel).not.toBeVisible()
+    await expect(canvas).toHaveAttribute('data-floor',String(to),{timeout:30000})
+  }
   await expect(canvas).toHaveAttribute('data-activity-building','rendered',{timeout:30000})
 })

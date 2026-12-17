@@ -126,6 +126,8 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (programId && !selected && !context.cards.some(card => card.programId === programId)) return null
 
   const text = normalize(query.question)
+  if (/مصعد|اسانسير|اصنصير|اسنصير|(?:اطلع|انزل|اصعد|اروح|ارجع) (?:علي |الي |ع)?(?:ال|لل)?طابق/.test(text))
+    return {desk:query.desk,intent:'where',answer:'في التجوّل ثلاثي الأبعاد اضغط «المصعد ↕» من أي مكان أو المس باب المصعد المعدني. «أنت هنا» تحدد طابقك. اختر الأرضي للبهو والاستقبال، الأول للمشرفين والمحاضِرة والمكتبة، أو الثاني للقاعات والأنشطة. للعودة افتح المصعد مرة أخرى واختر الأرضي. في العرض الخفيف افتح الخريطة واختر الطابق ثم الوجهة و«انتقل الآن».'}
   const destination = campusDestination(text)
   const hall = halls.find(h => h.id === destination || text.replace(/ة/g,'ه').includes(normalize(h.role).replace(/ة/g,'ه')))
   if (hall && (destination === hall.id || /وين|مكان|كيف اصل|كيف اروح|كيف ادخل|دلني|اين|فين|وديني|خذني|بدي اروح/.test(text) || text === normalize(hall.role))) {

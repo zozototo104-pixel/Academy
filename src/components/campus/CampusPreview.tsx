@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  CAMPUS_ROOMS, floorOf, halls, stops, type Stop,
+  CAMPUS_ROOMS, floorOf, halls, stops, liftLandings, type Stop,
   directory,
   faculty,
   roomLabel,
@@ -30,6 +30,14 @@ export default function CampusPreview() {
   const [inLibrary, setInLibrary] = useState(false);
   const [service, showService] = useState<Service | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const apiRef = useRef<CampusSceneApi | null>(null);
+  const liftDialog = useRef<HTMLDialogElement>(null);
+  const openLift = useCallback(()=>{
+    const panel=liftDialog.current;
+    if (!panel || panel.open) return;
+    apiRef.current?.setPaused(true);
+    panel.showModal();
+  },[]);
   const [wing,setWing] = useState(false);
   const [hall,setHall] = useState<string|null>(null);
   const [activity,setActivity] = useState<string|null>(null);
@@ -43,7 +51,6 @@ export default function CampusPreview() {
   const fallbackTitleRef = useRef<HTMLHeadingElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const restoreFocusRef = useRef(false);
-  const apiRef = useRef<CampusSceneApi | null>(null);
   const [status, setStatus] = useState<Status>("loading");
   const simpleView = status === "simple" || status === "error";
   const [progress, setProgress] = useState(0);
@@ -164,7 +171,7 @@ export default function CampusPreview() {
       const { createCampusScene } = await import("./campus-scene");
       if (cancelled) return;
       api = createCampusScene(canvas, {
-        onFloor: setUp, onHall:setHall, onWing:setWing,
+        onLift:openLift, onFloor: setUp, onHall:setHall, onWing:setWing,
         onLibrary: setInLibrary,
         onStairs: setStairs,
         onNear: setNearId,
@@ -183,7 +190,7 @@ export default function CampusPreview() {
       canvas.removeEventListener("webglcontextlost", onContextLost);
       releaseScene(!switchingToDirectory.current);
     };
-  }, [chooseDirectory, sceneAttempt]);
+  }, [chooseDirectory, sceneAttempt, openLift]);
 
   useEffect(() => {
     if (simpleView && !talkingTo) fallbackTitleRef.current?.focus({ preventScroll: true });
@@ -384,6 +391,7 @@ export default function CampusPreview() {
     else apiRef.current?.lift(floor===1);
     canvasRef.current?.focus({preventScroll:true});
   };
+  const floorIndex=wing?2:up?1:0;
   const interestCard=data?.cards.find(c=>c.label==="فتح طلب الالتحاق" && c.programId===interest);
   const arrived=!!destination && (nearId===destination.id || hall===destination.id || (inLibrary && destination.id==="library"));
   const hallLabel=halls.find(h=>h.id===hall)?.role;
@@ -418,6 +426,31 @@ export default function CampusPreview() {
         }}
       />}
 
+      {status==="ready" && <dialog ref={liftDialog} dir="rtl" aria-labelledby="lift-title"
+        className="m-auto w-[min(92vw,360px)] max-h-[90dvh] overflow-y-auto rounded-3xl border border-amber-200/40 bg-[#10233a] p-4 text-white shadow-2xl backdrop:bg-slate-950/70"
+        onClose={()=>{
+          if (!showMap && !talkingTo && !activity && !library && !service) {
+            apiRef.current?.setPaused(false);
+            canvasRef.current?.focus({preventScroll:true});
+          }
+        }}>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 id="lift-title" className="font-black text-amber-200">المصعد · اختر الطابق</h2>
+          <button type="button" className="rounded-xl bg-white/10 px-3 py-2 text-sm" onClick={()=>liftDialog.current?.close()}>إغلاق ×</button>
+        </div>
+        {[2,1,0].map(i=>{
+          const here=floorIndex===i;
+          return <button type="button" key={i} disabled={here} aria-current={here?"location":undefined}
+            aria-label={liftLandings[i].label} className={"mb-2 flex w-full items-center gap-3 rounded-xl border p-3 text-right text-sm font-bold "+(here?"border-amber-200 bg-amber-100/10 text-amber-100":"border-white/20 bg-teal-800 hover:bg-teal-700")}
+            onClick={()=>{liftDialog.current?.close();goFloor(i);}}>
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-slate-950/50 text-lg">{["٠","١","٢"][i]}</span>
+            <span className="flex-1">{liftLandings[i].label}
+              {destination && floorOf(destination.id)===i && <small className="block">وجهتك · {destination.role}</small>}</span>
+            <span>{here?"أنت هنا":i>floorIndex?"صعود ↑":"نزول ↓"}</span>
+          </button>;
+        })}
+      </dialog>}
+
       {/* Header */}
       <header hidden={!!talkingTo || status !== "ready"} className="pointer-events-none absolute inset-x-0 top-0 z-20 flex [&[hidden]]:hidden items-start justify-between gap-2 p-2 sm:p-4">
         <div className="pointer-events-auto rounded-2xl border border-white/15 bg-[#0d1628]/90 px-2.5 py-1.5 sm:px-4 sm:py-2.5 shadow-xl">
@@ -427,7 +460,7 @@ export default function CampusPreview() {
           </p>
           <details className="mt-1 max-w-[11rem] text-[11px] leading-5 text-sky-100">
             <summary className="cursor-pointer">كيف أتجوّل؟</summary>
-            <p>الخريطة تنقلك للمكاتب. على الجوال استخدم عصا المشي؛ وعلى الكمبيوتر ركّز على المشهد واستعمل الأسهم، ثم Enter للحديث.</p>
+            <p>اضغط باب المصعد أو زر «المصعد» لاختيار الطابق. الخريطة تنقلك للمكاتب. على الجوال استخدم عصا المشي؛ وعلى الكمبيوتر ركّز على المشهد واستعمل الأسهم، ثم Enter للحديث.</p>
           </details>
         </div>
         <div className="pointer-events-auto flex flex-wrap justify-end gap-1.5">
@@ -479,7 +512,7 @@ export default function CampusPreview() {
       )}
 
       {status === "ready" && !talkingTo && !showMap && (
-        <nav aria-label="دليل الزيارة" className={`absolute inset-x-0 z-20 flex justify-center gap-2 text-xs font-bold ${degraded.length ? "top-32 sm:top-36" : "top-20 sm:top-24"}`}>
+        <nav aria-label="دليل الزيارة" className={`absolute inset-x-0 z-20 flex justify-center gap-2 text-xs font-bold ${degraded.length ? "top-36" : "top-[104px] sm:top-24"}`}>
           {stairs && <div className="absolute top-12 flex max-w-full gap-2">
             {stairs && <button type="button" onClick={() => {setOverview(false); apiRef.current?.stairs(!up);}} className="rounded-xl bg-teal-800 p-3">{up ? "انزل الدرج" : "اصعد الدرج"}</button>}
           </div>}
@@ -490,8 +523,7 @@ export default function CampusPreview() {
             </div>
           )}
           <button type="button" className="rounded-full bg-[#eed29a] px-4 py-2.5 text-[#132443] shadow-lg" onClick={() => visit("reception")}>ماذا تحتاج اليوم؟</button>
-          {!destination && <button type="button" className="rounded-full bg-[#102442]/95 px-4 py-2.5 shadow-lg" onClick={()=>goFloor(up ? 0 : 1)}>{up?"المصعد ↓ البهو":"المصعد ↑ الأول"}</button>}
-          {!destination && !wing && <button className="rounded-full bg-teal-800 px-3 py-2" onClick={()=>goFloor(2)}>الأنشطة ↑</button>}
+          <button type="button" aria-haspopup="dialog" className="rounded-full border border-amber-200/50 bg-[#102442] px-4 py-2.5 shadow-lg" onClick={openLift}>المصعد ↕</button>
         </nav>
       )}
       {showMap && <CampusMap api={apiRef} close={closeMap} choose={openStop} current={destination} canWalk={status==="ready"}/>}

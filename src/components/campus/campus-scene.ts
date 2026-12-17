@@ -22,7 +22,7 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   directory, faculty, facultyNear, upperWalls, upperSolid, upperDesks, deskStop, CAMERA_COLLIDERS, CAMPUS_COLLIDERS,
-  halls, hallAt, hallWalls, hallSolid, liftStop, libraryArrival, insideLibrary, CAMPUS_ROOMS, campusRoute, stairLanding, atStairs,
+  halls, hallAt, hallWalls, hallSolid, liftLandings, liftStop, libraryArrival, insideLibrary, CAMPUS_ROOMS, campusRoute, stairLanding, atStairs,
 
   DOOR_CENTRES,
   PLAYER_SPAWN,
@@ -69,6 +69,7 @@ interface Callbacks {
   onWing?(active:boolean): void;
   onLibrary?(inside: boolean): void;
   onFloor?(up: boolean): void;
+  onLift?(): void;
   onStairs?(near: boolean): void;
   onNear(staffId: string | null): void;
   onRoom(room: CampusRoomId | "corridor"): void;
@@ -776,7 +777,7 @@ export function createCampusScene(
       g.add(finial);
     }
   };
-  for (const z of [4.4, 8.6, 11.6]) windowUnit(19.94, z, -Math.PI / 2);
+  for (const z of [8.6, 11.6]) windowUnit(19.94, z, -Math.PI / 2);
   windowUnit(19.94, -5.4, -Math.PI / 2);
   windowUnit(19.94, -9.6, -Math.PI / 2);
   windowUnit(-19.94, -5.4, Math.PI / 2);
@@ -1706,7 +1707,38 @@ export function createCampusScene(
   board(.42, 1.05, .22, 0, "⟵  مكتب المحاضِرة", 2.15, upper);
   board(.42, .45, .22, 0, "⟵  البحوث والشهادات", 2.15, upper);
   board(-13, 2.15, 5.84, Math.PI, "الدرج · الطابق الأرضي", 3.2, upper);
-  board(0, 2, 5.84, Math.PI, "المصعد  ·  العودة إلى البهو", 3.8, upper);
+  // Keep each door separate from the wall batches for touch picking.
+  const liftDoors: THREE.Group[] = [];
+  function buildLift(parent:THREE.Group, floor:number) {
+    const landing=liftLandings[floor];
+    const frame = new THREE.Group();
+    parent.add(frame);
+    liftDoors[floor]=frame;
+    const steel=mat("#9daab3",.36,.55);
+    box(frame,0,1.77,.02,3.18,3.54,.06,M.navyWall);
+    for(const side of [-1,1]){
+      box(frame,side*.52,1.38,.065,1.025,2.74,.036,steel);
+      box(frame,side*.92,1.38,.088,.035,2.72,.012,brass(),0,false);
+      box(frame,side*1.10,1.4,.085,.13,2.8,.12,brass());
+      box(frame,side*1.51,1.76,.07,.04,3.5,.04,SHARED.cove,0,false);
+    }
+    box(frame,0,2.8,.085,2.32,.1,.12,brass());
+    box(frame,0,2.72,.13,2.04,.036,.026,SHARED.bulb,0,false);
+    box(frame,0,.035,.1,2.3,.07,.13,brass());
+    board(0,3.18,.12,0,["المصعد · الأرضي","المصعد · الأول","المصعد · الثاني"][floor],2.62,frame);
+    box(frame,1.32,1.36,.085,.245,.65,.08,blackMetal());
+    for(const side of [-1,1]){
+      for(const arm of [-1,1]){
+        const arrow=box(frame,1.32+arm*.035,1.36+side*.145,.135,.105,.026,.012,SHARED.bulb,0,false);
+        arrow.rotation.z=-arm*side*Math.PI/4;
+      }
+    }
+    mergeStatic(frame,null,[]);
+    frame.position.set(landing.x,0,landing.z);
+    frame.rotation.y=landing.rotation;
+  }
+  buildLift(root,0);
+  buildLift(upper,1);
   const advisorSigns: THREE.MeshStandardMaterial[] = [];
   let advisorLabel = "مكتب مشرف البرنامج";
   for (const { x, z, w, d, id } of upperDesks) {
@@ -1775,6 +1807,7 @@ export function createCampusScene(
   const buildAnnex = () => {
     if (shell.parent === annex) return;
     annex.add(shell,annexCeiling);
+    buildLift(annex,2);
     const slab=box(annex,0,-.1,0,32,.2,18,M.parquet);
     slab.onAfterRender=()=>{floorDrawn=true;};
     box(annexCeiling,0,4.1,0,32.16,.2,18.16,M.ceiling,0,false);
@@ -2249,21 +2282,37 @@ export function createCampusScene(
   window.addEventListener("keyup", onKeyUp);
   window.addEventListener("blur", clearKeys);
 
+  let liftTap: Vec2 | null=null;
   let dragging: { id: number; x: number; y: number } | null = null;
   const onPointerDown = (e: PointerEvent) => {
     if (!paused && e.pointerType !== "touch") canvas.focus({ preventScroll: true });
+    liftTap = !paused && !overview && e.isPrimary && e.button===0 ? {x:e.clientX,z:e.clientY} : null;
     dragging = { id: e.pointerId, x: e.clientX, y: e.clientY };
     try { canvas.setPointerCapture(e.pointerId); } catch { /* synthetic or lost pointer */ }
   };
   const onPointerMove = (e: PointerEvent) => {
     if (!dragging || dragging.id !== e.pointerId) return;
+    if(liftTap && Math.hypot(e.clientX-liftTap.x,e.clientY-liftTap.z)>8) liftTap=null;
     yaw -= (e.clientX - dragging.x) * 0.006;
     // Eye level is the point: the camera may rise a little, never to the
     // dollhouse view that made the first preview read as a model.
     pitch = Math.min(0.42, Math.max(-0.05, pitch + (e.clientY - dragging.y) * 0.0035));
+    liftTap = !paused && !overview && e.isPrimary && e.button===0 ? {x:e.clientX,z:e.clientY} : null;
     dragging = { id: e.pointerId, x: e.clientX, y: e.clientY };
   };
-  const onPointerUp = () => { dragging = null; };
+  const onPointerUp = (e:PointerEvent) => {
+    const tap=liftTap && dragging?.id===e.pointerId && Math.hypot(e.clientX-liftTap.x,e.clientY-liftTap.z)<=8;
+    dragging=null;
+    liftTap=null;
+    if (!tap || paused || overview || e.type!=="pointerup") return;
+    const floor=wing?2:upstairs?1:0;
+    const landing=liftLandings[floor];
+    if (Math.hypot(pos.x-landing.x,pos.z-landing.z)>4.5 || (floor===2 && Math.abs(pos.z)>1.9)) return;
+    const rect=canvas.getBoundingClientRect();
+    const ray=new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(2*(e.clientX-rect.left)/rect.width-1,1-2*(e.clientY-rect.top)/rect.height),camera);
+    if(ray.intersectObject(liftDoors[floor],true).length) callbacks.onLift?.();
+  };
   const onWheel = (e: WheelEvent) => {
     distance = Math.min(6.5, Math.max(2.8, distance + e.deltaY * 0.008));
   };
@@ -2527,7 +2576,7 @@ export function createCampusScene(
       arrive(true,h?.position ?? liftStop(2),true,heading);
     },
     library() { arrive(true, libraryArrival, false, Math.PI / 2); },
-    lift(up) { arrive(up, up ? { x: 0, z: 3.4 } : PLAYER_SPAWN); },
+    lift(up) { arrive(up, liftStop(up?1:0), false, up ? Math.PI : -Math.PI/2); },
     stairs(up) {
       if (up !== upstairs && atStairs(pos, upstairs)) arrive(up, stairLanding(up));
     },

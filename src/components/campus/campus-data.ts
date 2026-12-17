@@ -670,7 +670,13 @@ export type Stop = CampusStaff | typeof libraryStop;
 export function floorOf(id:string) {
   return halls.some(h=>h.id===id)?2:id==="library" || faculty.some(f=>f.id===id)?1:0;
 }
-export const liftStop = (floor:number):Vec2 => floor===2 ? {x:0,z:0} : floor===1 ? {x:0,z:3.4} : PLAYER_SPAWN;
+// Position on the wall, outward rotation, and the clear space in front of each door.
+export const liftLandings = [
+  { x:19.9, z:4.4, rotation:-Math.PI/2, stop:{x:17.5,z:4.4}, label:"الأرضي · البهو" },
+  { x:0, z:5.9, rotation:Math.PI, stop:{x:0,z:3.4}, label:"الأول · الشؤون الأكاديمية" },
+  { x:0, z:-1.91, rotation:0, stop:{x:0,z:0}, label:"الثاني · الأنشطة" },
+];
+export const liftStop = (floor:number):Vec2 => liftLandings[floor].stop;
 let hallGrid: ReturnType<typeof gridFor> | undefined;
 
 export function campusRoute(start: Vec2, up: boolean, id: string, wing=false): Vec2[] {
