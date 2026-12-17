@@ -19,7 +19,7 @@ export const visits = [
   { id: "attempts", label: "محاولات الامتحان", match: /محاول/ },
   { id: "renew", label: "تجديد الفصل", match: /تجديد|تمديد|اجدد|انتهت مدة/ },
   { id: "bug", label: "عطل تقني", match: /عطل|خلل|لا يعمل|لا تعمل|مش شغال|خطا/ },
-  { id: "escalate", label: "أراجع الإدارة", match: /تصعيد|اشتك|شكو[ىي]|شكاي[هة]|(?:^|مكتب |مع )الادار[ةه](?:$|[؟?])|الادار[ةه] (?:عن|بخصوص)/ },
+  { id: "escalate", label: "أراجع الإدارة", match: /تصعيد|اشتك|شكو[ىي]|شكاي[هة]|(?:^|مكتب |مع |اراجع )الادار[ةه](?:$|[؟?])|الادار[ةه] (?:عن|بخصوص)/ },
 ] as const;
 
 export type CampusIntent = typeof visits[number]["id"];
@@ -28,14 +28,15 @@ export function suggest(question: string) {
   const q = question.normalize("NFKC").toLowerCase().replace(/[أإآٱ]/g, "ا")
     .replace(/[ً-ْـٰ]/g, "").replace(/\s+/g, " ").trim();
   const matches = visits.filter(v => v.match.test(q));
-  const preferred: string[] = [
+  const preferred: CampusIntent[] = [
     "bug", "escalate", "installments", "scholarship", "attempts", "renew",
     "semester-two", "mode", "certificates", "research", "appeal", "contact", "lecture",
     "pay", "progress", "login",
   ];
+  if (/معادل/.test(q)) preferred.unshift("register");
   if (/تسجيل الدخول|كلم[هة] المرور/.test(q)) preferred.unshift("login");
   if (/تتبع|متابع|حال[ةه]|طلبي|تم قبولي|قبلتوني|نواقص|ناقص|مستند|مرفق|وثيق|وثائق|اوراق/.test(q)) preferred.push("status");
-  preferred.push("register");
+  if (!preferred.includes("register")) preferred.push("register");
   if (!preferred.includes("status")) preferred.push("status");
   return matches.sort((a, b) => preferred.indexOf(a.id) - preferred.indexOf(b.id));
 }

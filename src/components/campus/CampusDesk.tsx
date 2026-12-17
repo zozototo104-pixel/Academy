@@ -6,7 +6,7 @@ import { pathForView } from "../../lib/app-routes";
 import { directory } from "./campus-data";
 import CampusVoice from "./CampusVoice";
 
-export type Program = { id: string; title: string; supervisor?: string | null; admissionId?: string };
+export type Program = { id: string; title: string; supervisor?: string | null; applicantOnly?: boolean; admissionId?: string };
 type Card = { desk: string; title: string; detail: string; href: string; label: string; programId?: string };
 export type VisitData = { name: string | null; programs: Program[]; cards: Card[] };
 
@@ -89,6 +89,10 @@ function answerActions(reply: Reply, program?: Program) {
   const fallback = Object.hasOwn(services, intent) ? services[intent] : [];
   for (const [label, href] of fallback) {
     if (reply.actions?.length && (href === "/apply" || (href === "/dashboard?tab=payments" && intent === "pay"))) continue;
+    if (program?.applicantOnly && href.startsWith("/dashboard") && !href.includes("tab=payments")) {
+      actions.set(pathForView("apply", { tab: "track" }), "تتبّع طلبك");
+      continue;
+    }
     const link = program && /^\/dashboard(?:\?|$)/.test(href) && !href.includes("tab=payments") && !href.includes("tab=researcher")
       ? pathForView("dashboard", { programId: program.id }) + href.slice("/dashboard".length)
       : href;
@@ -131,7 +135,8 @@ export function CampusDesk({ desk, data, program, answer, move, canWalk }: Props
   const destination = reply?.desk === "exams-appeals" ? "faculty-exams" : reply?.desk;
   const target = directory.find(p => p.id === destination && p.id !== desk);
   const cards = data.cards.filter(c => {
-    if (program && c.programId && c.programId !== program.id && !c.href.startsWith("/apply?program=")) return false;
+    if (program && c.programId && c.programId !== program.id &&
+        (c.label === "مراجعة المنحة" || !c.href.startsWith("/apply?program="))) return false;
     if (desk === "reception") return !!data.name && c.label !== "مراجعة المنحة" && !c.href.startsWith("/apply?program=");
     return c.desk === desk || (desk === "faculty-exams" && c.desk === "exams-appeals");
   });
@@ -161,7 +166,7 @@ export function CampusDesk({ desk, data, program, answer, move, canWalk }: Props
       {cards.map((c, i) => <div key={i} className="my-2 rounded-xl border border-white/15 p-3">
         <b>{c.title}</b><p className="my-1 text-white/80">{c.detail}</p>
         <a href={c.href} target="_blank" rel="noopener noreferrer" className="inline-block rounded-lg bg-teal-700 px-3 py-2">{c.label} ↗</a>
-        {desk === "reception" && <button type="button" className="p-2 text-amber-200" onClick={() => move(c.desk,false)}>زيارة المكتب</button>}
+        {desk === "reception" && <button type="button" className="p-2 text-amber-200" onClick={() => move(c.desk === "exams-appeals" ? "faculty-exams" : c.desk,false)}>زيارة المكتب</button>}
       </div>)}
     </details>}
   </>;

@@ -52,21 +52,25 @@ function resolveTopic(intent: CampusIntent, text: string): Topic {
       personal: true, cards: card => card.label === 'مراجعة الفاتورة' }
     case 'appeal':
       if (/التماس|اعتراض/.test(text)) return { desk: 'exams-appeals', personal: true, cards: card => card.label.includes('التماس'),
-      advice: 'افتح الفصل أو الامتحان المعني في برنامجك وراجع الخيارات المعروضة لحالتك. لا أستطيع تأكيد الأهلية من السؤال وحده.' }
+      advice: 'استخدم «تحقّق من الفصول والامتحانات والاعتراضات» في مكتب الامتحانات لمراجعة أهلية الالتماس.' }
       return { desk: 'exams-appeals',
-      advice: 'افتح تفاصيل التقييم لمعرفة الموعد والمحاولات قبل البدء. تظهر اختبارات المشرف في قسم الإشراف.',
+      advice: 'راجع «تحقّق من الفصول والامتحانات والاعتراضات» في مكتب الامتحانات للمواعيد والمحاولات، وقسم الإشراف لتقييمات المشرف.',
       personal: true, cards: card => card.label === 'فتح التقييمات' }
     case 'renew': return { desk: 'exams-appeals', personal: true, cards: card => card.label === 'فتح البرنامج' || card.label.includes('تجديد'),
         advice: 'راجع خيارات التجديد في صفحة البرنامج. يتوقف التجديد على حالة الفصل والمدة المتاحة.' }
     case 'attempts': return { desk: 'exams-appeals',
-      advice: 'افتح تفاصيل التقييم لمعرفة الموعد والمحاولات قبل البدء. تظهر اختبارات المشرف في قسم الإشراف.',
+      advice: 'راجع «تحقّق من الفصول والامتحانات والاعتراضات» في مكتب الامتحانات للمواعيد والمحاولات، وقسم الإشراف لتقييمات المشرف.',
       personal: true, cards: card => card.label === 'فتح التقييمات' }
     case 'certificates': return { desk: 'research', personal: true,
       advice: 'راجع قسم الشهادات في لوحة الطالب للتحقق من حالة الإصدار وتنزيل الشهادة المتاحة.',
       cards: card => card.label === 'فتح الشهادات' }
-    case 'research': return { desk: 'research', personal: !/باحث|اعتماد/.test(text),
-      advice: 'افتح برنامجك وراجع قسم الرسالة أو الشهادات المتاح لمرحلتك. تواصل مع الإدارة إذا احتجت قرارًا بشأن النشر أو الاعتماد.',
-      cards: card => card.href.startsWith('/apply?program=') || card.href.includes('tab=thesis') }
+    case 'research':
+      if (/باحث|اعتماد/.test(text)) return { desk: 'research',
+        advice: 'راجع شروط اعتماد الباحث في خدمة الأبحاث، وافتح الطلب إذا كان التقديم متاحًا.',
+        cards: card => card.href.startsWith('/apply?program=') }
+      return { desk: 'research', personal: true,
+        advice: 'افتح قسم بحث التخرج في برنامجك لمتابعة الرسالة والمناقشة.',
+        cards: card => card.href.includes('tab=thesis') }
     case 'mode': return { desk: 'admissions-officer',
       advice: 'اختر البرنامج في نموذج الالتحاق لمعرفة الأنماط المتاحة. في المسار الذاتي تتابع المواد مع المشرف الذكي، ومع المحاضر البشري ترتبط الدراسة بجدول الدفعة.' }
     case 'lecture':
@@ -81,7 +85,7 @@ function resolveTopic(intent: CampusIntent, text: string): Topic {
     personal: true, showSupervisor: true }
     case 'semester-two':
     case 'progress': return { desk: 'academic-supervisor', personal: true, cards: () => true,
-      advice: 'راجع التقدم والنتيجة في لوحة البرنامج. إذا بقي الفصل مغلقًا، اسأل مشرفك عن سبب الإغلاق قبل تقديم التماس.' }
+      advice: 'افتح «تحقّق من الفصول والامتحانات والاعتراضات» في المكتب لمراجعة التقدّم وأسباب إغلاق الفصل.' }
     case 'status': return { desk: 'admissions-officer',
       advice: 'افتح تتبّع الطلب لمعرفة حالته والوثائق المطلوبة لاستكماله.',
       personal: true, cards: card => card.href === '/apply?tab=track' }
@@ -111,14 +115,22 @@ export function answerCampusQuestion(query: Question, context: CampusContext) {
     return { desk, intent, answer: 'اختر البرنامج الذي تقصده ثم أعد السؤال حتى لا تختلط بيانات برامجك.' }
   }
   const program = selected ?? (!programId && context.programs.length === 1 ? context.programs[0] : undefined)
+  if (program && 'applicantOnly' in program && program.applicantOnly &&
+      ['progress', 'semester-two', 'lecture', 'contact', 'appeal', 'attempts', 'renew'].includes(intent)) {
+    return { desk: 'admissions-officer' as const, intent: 'status' as const, answer: 'تابع طلب التحاقك أولًا. لا يظهر تسجيل دراسي لهذا البرنامج بعد.' }
+  }
   if (topic.showSupervisor && program?.supervisor) {
     return { desk, intent, answer: [program.title, 'المشرف المعيّن لك هو ' + program.supervisor + '.', advice].join('\n') }
   }
 
   // Public offers are independent of the active enrolment. Private records
   // must match an explicit selection; don't substitute another programme.
-  const cards = context.cards.filter(card => card.desk === desk && topic.cards?.(card) &&
-    (!programId || card.programId === programId || card.href.startsWith('/apply?program=')))
+  const cards = context.cards.filter(card => {
+    if (card.desk !== desk || !topic.cards?.(card)) return false
+    if (!programId || card.programId === programId) return true
+    if (intent === 'scholarship') return !card.programId
+    return (intent === 'register' || intent === 'research') && card.href.startsWith('/apply?program=')
+  })
   const matches = cards.filter(card => card.title && text.includes(normalize(card.title)))
   const relevant = (matches.length ? matches : cards).slice(0, 3)
   const facts = relevant

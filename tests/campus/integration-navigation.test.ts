@@ -13,7 +13,7 @@ test("Arabic questions rank the specific service before general registration", (
     ["طلب إعفاء", "scholarship"], ["تقسيط الرسوم", "installments"], ["دخول Zoom", "lecture"],
     ["أبحث عن مشرفي", "contact"], ["تقديم التماس", "appeal"], ["محاولات امتحاني", "attempts"], ["تجديد الفصل الثاني", "renew"],
     ["محاضر بشري", "mode"], ["أين وصلت في وحداتي", "progress"], ["الزر لا يعمل", "bug"],
-  ]) expect(suggest(q)[0]?.id).toBe(topic);
+  ] as const) expect(suggest(q)[0]?.id).toBe(topic);
   expect(suggest("  ")).toEqual([]);
   expect(new Set(visits.map(v => v.id)).size).toBe(visits.length);
   expect(new Set(directory.map(p => p.id)).size).toBe(directory.length);
