@@ -15,8 +15,8 @@ export const value = async (key:string) => (await db.setting.findUnique({where:{
 export async function save(key:string, value:string) {
   await db.setting.upsert({where:{key},create:{key,value},update:{value}})
 }
-export async function price(plan:Plan) {
-  const [cents,days] = (await value(plans[plan] + '_PRICE') || '').split(':').map(Number)
+export async function price(plan:Plan,annual=false) {
+  const [cents,days] = (await value(plans[plan] + (annual?'_ANNUAL_PRICE':'_PRICE')) || '').split(':').map(Number)
   return Number.isInteger(cents) && cents > 0 && cents <= 10000000 && Number.isInteger(days) && days > 0 && days <= 366
     ? {cents,days} : null
 }

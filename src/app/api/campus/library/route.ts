@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { allowed, bookKey, edition, sourceSelect, value } from '@/lib/campus-access'
+import { allowed, edition, sourceSelect, value } from '@/lib/campus-access'
+import { materialKey, rights, textEdition, guideFields, unitFields } from '@/lib/campus-materials'
 import { db } from '@/lib/db'
 import { active, books, units, guides, sections } from '@/lib/campus-publications'
 import { historicLocalBookKey } from '@/lib/legacy-local-book'
@@ -44,10 +45,12 @@ export async function GET(request: NextRequest) {
       select: { id: true, titleAr: true }, orderBy: { titleAr: 'asc' },
     })
     const pageItems = items.slice(0,18)
-    if (kind !== 'book') return NextResponse.json({programs,items:pageItems,more:items.length>18},{headers})
     const paid = await allowed('library')
-    const flags = paid ? [] : await db.setting.findMany({where:{key:{in:pageItems.map(b=>bookKey(b.id))},value:{not:''}},select:{key:true}})
-    return NextResponse.json({ programs, items: pageItems.map(b=>({...b,readable:paid || flags.some(f=>f.key===bookKey(b.id)),downloadable:paid})), more: items.length > 18 }, { headers })
+    const flags = await db.setting.findMany({where:{key:{in:pageItems.map(b=>materialKey(kind,b.id))}},select:{key:true,value:true}})
+    return NextResponse.json({programs,items:pageItems.flatMap(b=>{
+      const flag=flags.find(f=>f.key===materialKey(kind,b.id))?.value
+      return flag?[{...b,...rights(flag,paid)}]:[]
+    }),more:items.length>18},{headers})
   } catch { return failure() }
 }
 
@@ -70,16 +73,18 @@ export async function POST(request: NextRequest) {
       'Content-Disposition': (download || !allowInline ? 'attachment' : 'inline') +
         "; filename*=UTF-8''" + encodeURIComponent(name.replace(/[\\/\r\n]/g, '-')).replace(/'/g, '%27'),
     })
+    if (kind!=='book' && kind!=='guide' && kind!=='unit') return unavailable()
+    const flag=await value(materialKey(kind,id))
+    const access=rights(flag,await allowed('library'))
+    const locked=()=>new NextResponse('المادة غير متاحة بهذه الصلاحية. حدّث المكتبة.',{status:403,headers})
+    if (!flag || !(download?access.downloadable:data.get('action')==='read'&&access.readable)) return locked()
+    const expected=flag.split(':').pop()
     if (kind === 'book') {
-      const paid = await allowed('library')
-      const flag = paid ? null : await value(bookKey(id))
-      const locked = () => new NextResponse('هذا الكتاب أو التحميل يحتاج اشتراك مكتبة نشطًا.',{status:403,headers})
-      if (!paid && (download || !flag || data.get('action') !== 'read')) return locked()
       const book = await db.book.findFirst({ where: { ...books, id }, select: {
         title: true, ...sourceSelect,
       } })
       if (!book) return unavailable()
-      if (!paid && flag !== edition(book)) return locked()
+      if (expected !== edition(book)) return locked()
       const legacy = !book.storageKey && (historicLocalBookKey(book.fileUrl) || historicLocalBookKey(book.link))
       const key = book.storageKey || legacy || null
       if (key && (key.startsWith('/') || key.includes('..') || key.includes('\\'))) return unavailable()
@@ -94,17 +99,17 @@ export async function POST(request: NextRequest) {
       return new NextResponse(file.stream, { headers: fileHeaders(book.fileName || book.title + (pdf ? '.pdf' : ''), pdf ? 'application/pdf' : 'application/octet-stream', pdf) })
     }
     if (kind === 'unit') {
-      const unit = await db.unit.findFirst({ where: { ...units, id }, select: { title: true, summary: true, content: true, objectives: true } })
+      const unit = await db.unit.findFirst({ where: { ...units, id }, select:unitFields })
       if (!unit) return unavailable()
+      if (expected!==textEdition(unit)) return locked()
       const lines = [unit.title, unit.summary, ...sections(unit.objectives), ...sections(unit.content)].filter(Boolean)
       if (lines.length < 2) return unavailable()
       return new NextResponse(lines.join('\n\n'), { headers: fileHeaders(unit.title + '.txt', 'text/plain; charset=utf-8', true) })
     }
     if (kind === 'guide') {
-      const guide = await db.programStudyGuide.findFirst({ where: { ...guides, id }, select: {
-        title: true, overview: true, objectives: true, sections: true, activities: true, discussionQuestions: true, keyTerms: true,
-      } })
+      const guide = await db.programStudyGuide.findFirst({ where: { ...guides, id }, select:guideFields })
       if (!guide) return unavailable()
+      if (expected!==textEdition(guide)) return locked()
       const lines = [guide.title, guide.overview, ...sections(guide.objectives), ...sections(guide.keyTerms),
         ...sections(guide.sections), ...sections(guide.activities), ...sections(guide.discussionQuestions)]
       return new NextResponse(lines.join('\n\n'), { headers: fileHeaders(guide.title + '.txt', 'text/plain; charset=utf-8', true) })

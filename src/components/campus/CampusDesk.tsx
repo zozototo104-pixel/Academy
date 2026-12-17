@@ -133,12 +133,13 @@ function answerActions(reply: Reply, program?: Program) {
 }
 
 type Props = {
+  interest?:string;prior?:string;remember?:(topic:string)=>void;onInterest?:(id:string)=>void;
   desk: string; data: VisitData; program?: Program; initialQuestion?: string; questions?: string[];
   openLibrary?: (shelf: Shelf) => void;
   openService?: (service: Service) => void;
   move: (id: string, walk: boolean, question?: string) => void; canWalk: boolean;
 };
-export function CampusDesk({ desk, data, program, initialQuestion = "", questions = [], openService, openLibrary, move, canWalk }: Props) {
+export function CampusDesk({ interest,prior,remember,onInterest,desk, data, program, initialQuestion = "", questions = [], openService, openLibrary, move, canWalk }: Props) {
   const [filter, setFilter] = useState("");
   const offers = data.cards.filter(card => card.label === "فتح طلب الالتحاق" && card.href.startsWith("/apply?program="));
   const normalize = (value: string) => value.replace(/[أإآ]/g, "ا").replace(/[ً-ْـ]/g, "").toLowerCase().trim();
@@ -178,7 +179,7 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
     try {
       const res = await fetch("/api/campus/talk", {
         method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ desk, voice, question: asked, programId: program?.id, previous: reply ? submitted : undefined }), signal: controller.signal,
+        body: JSON.stringify({ desk, voice, question: asked, programId: program?.id, previous: reply ? submitted : prior || interest }), signal: controller.signal,
       });
       const result = await res.json();
       if (request.current !== controller) return;
@@ -186,6 +187,9 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
         setReply(result);
         setQuestion("");
         const matches = offers.filter(card => normalize(asked).includes(normalize(card.title)));
+        const selected=matches.length===1?matches[0]:undefined;
+        if(selected?.programId) onInterest?.(selected.programId);
+        remember?.([directory.find(p=>p.id===(result.desk||desk))?.role,selected?.title||interest].filter(Boolean).join(" "));
         if (!voice && result.intent === "register" && matches.length === 1 &&
             /^(?:بدي|اريد|سجلني|قدملي|قدم لي|افتح لي)/.test(normalize(asked)) &&
             /التحاق|اسجل|سجلني|اقدم|قدملي|قدم لي|طلب تسجيل/.test(normalize(asked)) &&

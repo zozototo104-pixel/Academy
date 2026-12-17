@@ -2,13 +2,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  CAMPUS_ROOMS,
+  CAMPUS_ROOMS, floorOf, halls, stops, type Stop,
   directory,
   faculty,
   roomLabel,
   type CampusRoomId,
   type CampusStaff,
 } from "./campus-data";
+import { CampusMap, Navigator } from "./CampusMap";
+import { Hall, Reception } from "./CampusHall";
 import CampusAcademic from "./CampusAcademic";
 import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
 import { CampusAmbience } from "./CampusAmbience";
@@ -27,9 +29,14 @@ export default function CampusPreview() {
   const [inLibrary, setInLibrary] = useState(false);
   const [service, setService] = useState<Service | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const mapRef = useRef<HTMLElement>(null);
+  const [wing,setWing] = useState(false);
+  const [hall,setHall] = useState<string|null>(null);
+  const [activity,setActivity] = useState<string|null>(null);
+  const [interest,chooseInterest] = useState("");
+  const [prior,remember] = useState("");
+  const [mapFromDesk,fromDesk] = useState(false);
   const mapButtonRef = useRef<HTMLButtonElement>(null);
-  const mapCloseRef = useRef<HTMLButtonElement>(null);
+
   const dialogueRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const fallbackTitleRef = useRef<HTMLHeadingElement>(null);
@@ -64,9 +71,10 @@ export default function CampusPreview() {
   const [topicId, setTopicId] = useState<string | null>(null);
   const [up, setUp] = useState(false);
   const [stairs, setStairs] = useState(false);
-  const [destination, setDestination] = useState<CampusStaff | null>(null);
+  const [destination, setDestination] = useState<Stop | null>(null);
   const clearTransfer = useCallback(() => {
     transfer.current = null;
+    chooseInterest(""); remember(""); selectProgram("");
     setForwarded("");
   }, []);
   const { data, retry } = useVisitData(clearTransfer);
@@ -84,12 +92,15 @@ export default function CampusPreview() {
   const [night, setNight] = useState(false);
   const [overview, setOverview] = useState(false);
   const [showMap, setShowMap] = useState(false);
-  useEffect(() => {
-    if (showMap) mapCloseRef.current?.focus({ preventScroll: true });
-  }, [showMap]);
+  const openMap = () => {
+    fromDesk(!!talkingTo);
+    if (!talkingTo) apiRef.current?.setPaused(true);
+    setShowMap(true);
+  };
   const closeMap = () => {
     setShowMap(false);
-    mapButtonRef.current?.focus({ preventScroll: true });
+    if (!talkingTo) apiRef.current?.setPaused(false);
+    if (!mapFromDesk) mapButtonRef.current?.focus({preventScroll:true});
   };
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const joystickId = useRef<number | null>(null);
@@ -142,7 +153,7 @@ export default function CampusPreview() {
       const { createCampusScene } = await import("./campus-scene");
       if (cancelled) return;
       api = createCampusScene(canvas, {
-        onFloor: setUp,
+        onFloor: setUp, onHall:setHall, onWing:setWing,
         onLibrary: setInLibrary,
         onStairs: setStairs,
         onNear: setNearId,
@@ -173,7 +184,7 @@ export default function CampusPreview() {
     lastDeskHash.current = "#directory";
     joystickId.current = null;
     setKnob({ x: 0, y: 0 });
-    setShowMap(false);
+    setShowMap(false);setDestination(null);
     setChooseDirectory(true);
     setStatus("simple");
   }
@@ -190,6 +201,7 @@ export default function CampusPreview() {
     setNearId(null);
     setDestination(null);
     setStairs(false);
+    setWing(false);setHall(null);setInLibrary(false);
     setUp(false);
     setRoom("lobby");
     setNight(false);
@@ -212,7 +224,7 @@ export default function CampusPreview() {
   const openDialogue = useCallback((person: CampusStaff) => {
     const current = document.activeElement;
     if (current instanceof HTMLElement && !dialogueRef.current?.contains(current)) {
-      returnFocusRef.current = mapRef.current?.contains(current) ? mapButtonRef.current : current;
+      returnFocusRef.current = current.closest("#campus-map") ? mapButtonRef.current : current;
     }
     setDestination(null);
     apiRef.current?.guide(null);
@@ -300,8 +312,8 @@ export default function CampusPreview() {
     setTopicId(id === "reception" ? null : id);
   };
 
-  const move = (id: string, walk: boolean, question?: string) => {
-    const person = directory.find(p => p.id === (id === "exams-appeals" ? "faculty-exams" : id));
+  const move = (id: string, walk: boolean, question?: string, exact=false) => {
+    const person = directory.find(p => p.id === (!exact && id === "exams-appeals" ? "faculty-exams" : id));
     if (!person) return;
     setShowMap(false);
     setOverview(false);
@@ -311,6 +323,7 @@ export default function CampusPreview() {
       setDestination(person);
       apiRef.current?.setOverview(false);
       apiRef.current?.guide(person.id);
+      canvasRef.current?.focus({preventScroll:true});
     } else {
       if (status === "ready") apiRef.current?.visit(person.id);
       openDialogue(person);
@@ -328,19 +341,46 @@ export default function CampusPreview() {
     }
     setLibrary(shelf);
   };
-  const goTo = (id: CampusRoomId) => {
+  const openStop = (stop:Stop,walk=false) => {
+    if ("room" in stop) return move(stop.id,walk,undefined,true);
+    if (talkingTo) closeDialogue();
+    setShowMap(false);setOverview(false);apiRef.current?.setOverview(false);
+    if (walk && status==="ready") {
+      apiRef.current?.setPaused(false);
+      apiRef.current?.guide(stop.id);
+      setDestination(stop);
+      canvasRef.current?.focus({preventScroll:true});
+      return;
+    }
     setDestination(null);
-    closeMap();
-    setOverview(false);
-    apiRef.current?.teleport(id);
+    apiRef.current?.guide(null);
+    apiRef.current?.setPaused(true);
+    if(stop.id==="library") {
+      if(!inLibrary) apiRef.current?.library();
+      setLibrary("research");
+    } else {
+      if(hall!==stop.id) apiRef.current?.wing(stop.id);
+      setActivity(stop.id);
+    }
   };
+  const leaveHall = () => {setActivity(null);apiRef.current?.setPaused(false);};
+  const goFloor = (floor:number) => {
+    setOverview(false);
+    if(floor===2) apiRef.current?.wing();
+    else apiRef.current?.lift(floor===1);
+    canvasRef.current?.focus({preventScroll:true});
+  };
+  const interestCard=data?.cards.find(c=>c.label==="فتح طلب الالتحاق" && c.programId===interest);
+  const arrived=!!destination && (nearId===destination.id || hall===destination.id || (inLibrary && destination.id==="library"));
+  const hallLabel=halls.find(h=>h.id===hall)?.role;
 
   return (
     <main dir="rtl" className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
       <div className={talkingTo || showMap || status === "loading" ? "hidden" : "absolute bottom-16 right-3 z-50 flex flex-col items-end gap-2"}>
-        <CampusAmbience quiet={!!talkingTo || !!service || !!library || status === "loading"} />
+        <CampusAmbience quiet={!!talkingTo || !!service || !!library || !!activity || status === "loading"} />
         {status === "ready" && <button type="button" className="rounded-full bg-[#e7ce9d] px-3 py-2 text-xs font-black text-[#132443]" onClick={() => openLibrary("research")}>{inLibrary ? "تصفّح الرفوف" : "المكتبة العامة"}</button>}
       </div>
+      {activity && <Hall id={activity} close={leaveHall} data={data} openService={service=>{leaveHall();setService(service);}} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={id=>{leaveHall(); move(id,false);}} interest={chooseInterest} />}
       {library && <CampusLibrary start={library} close={() => {
         setLibrary(null);
         if (!talkingTo) apiRef.current?.setPaused(false);
@@ -369,7 +409,7 @@ export default function CampusPreview() {
         <div className="pointer-events-auto rounded-2xl border border-white/15 bg-[#0d1628]/90 px-2.5 py-1.5 sm:px-4 sm:py-2.5 shadow-xl">
           <h1 className="whitespace-nowrap text-[12px] font-black leading-tight sm:text-xl">مقر الأكاديمية الافتراضي</h1>
           <p className="text-[10px] leading-4 text-sky-200/90 sm:text-xs">
-            {up ? inLibrary ? "الأول · المكتبة العامة" : "الأول · الشؤون الأكاديمية" : roomLabel(room)} · معاينة تجريبية
+            {wing ? hallLabel || "الثاني · الأنشطة" : up ? inLibrary ? "الأول · المكتبة العامة" : "الأول · الشؤون الأكاديمية" : roomLabel(room)} · معاينة تجريبية
           </p>
           <details className="mt-1 max-w-[11rem] text-[11px] leading-5 text-sky-100">
             <summary className="cursor-pointer">كيف أتجوّل؟</summary>
@@ -377,7 +417,7 @@ export default function CampusPreview() {
           </details>
         </div>
         <div className="pointer-events-auto flex flex-wrap justify-end gap-1.5">
-          <button ref={mapButtonRef} type="button" aria-expanded={showMap} aria-controls={showMap ? "campus-map" : undefined} onClick={() => showMap ? closeMap() : setShowMap(true)} className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]">
+          <button ref={mapButtonRef} type="button" aria-expanded={showMap} aria-controls={showMap ? "campus-map" : undefined} onClick={() => showMap ? closeMap() : openMap()} className="rounded-full bg-[#f5cf83] px-3 py-2 text-xs font-black text-slate-950 shadow-lg">
             الخريطة
           </button>
           <button type="button" onClick={enterDirectory} className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]">
@@ -426,11 +466,10 @@ export default function CampusPreview() {
 
       {status === "ready" && !talkingTo && !showMap && (
         <nav aria-label="دليل الزيارة" className={`absolute inset-x-0 z-20 flex justify-center gap-2 text-xs font-bold ${degraded.length ? "top-32 sm:top-36" : "top-20 sm:top-24"}`}>
-          {(stairs || destination) && <div className="absolute top-12 flex max-w-full gap-2">
+          {stairs && <div className="absolute top-12 flex max-w-full gap-2">
             {stairs && <button type="button" onClick={() => {setOverview(false); apiRef.current?.stairs(!up);}} className="rounded-xl bg-teal-800 p-3">{up ? "انزل الدرج" : "اصعد الدرج"}</button>}
-            {destination && <button type="button" className="rounded-xl bg-[#182940] p-3 text-amber-100" onClick={() => {apiRef.current?.guide(null);setDestination(null);}}>إلغاء المسار إلى {destination.role} ×</button>}
           </div>}
-          {!stairs && !destination && up && room === "lobby" && (
+          {!stairs && !destination && up && !wing && room === "lobby" && (
             <div className="absolute top-12 flex gap-2">
               <button type="button" onClick={() => visit("contact")} className="rounded-xl bg-teal-900 px-4 py-2">المشرف</button>
               <button type="button" onClick={() => visit("lecture")} className="rounded-xl bg-teal-900 px-4 py-2">المحاضِرة</button>
@@ -439,51 +478,16 @@ export default function CampusPreview() {
           <button type="button" className="rounded-full bg-[#eed29a] px-4 py-2.5 text-[#132443] shadow-lg" onClick={() => visit("reception")}>ماذا تحتاج اليوم؟</button>
           <button type="button" className="rounded-full bg-[#102442]/95 px-4 py-2.5 shadow-lg" onClick={() => {
             setOverview(false);
-            apiRef.current?.lift(!up);
-          }}>{up ? "المصعد ↓ البهو" : "المصعد ↑ المشرف والمحاضِرة"}</button>
+            goFloor(destination ? floorOf(destination.id) : up ? 0 : 1);
+          }}>{destination?"مصعد الوجهة":up?"المصعد ↓ البهو":"المصعد ↑ الأول"}</button>
+          {!destination && !wing && <button className="rounded-full bg-teal-800 px-3 py-2" onClick={()=>goFloor(2)}>الأنشطة ↑</button>}
         </nav>
       )}
-      {showMap && (
-        <section ref={mapRef} id="campus-map" onKeyDown={event => {
-          if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
-          event.preventDefault();
-          closeMap();
-        }} className="absolute inset-x-3 top-24 max-h-[72dvh] overflow-y-auto z-30 mx-auto max-w-xl rounded-3xl border border-white/15 bg-[#0d1628]/96 p-4 shadow-2xl sm:top-28" aria-label="خريطة المقر">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="font-black">الطابق الأرضي</h2>
-            <button ref={mapCloseRef} type="button" onClick={closeMap} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold">إغلاق</button>
-          </div>
-          {/* Plan, north rooms above the lobby, admissions on the right */}
-          <div dir="ltr" className="mb-3 grid grid-cols-4 gap-1.5 text-center text-[11px] font-bold">
-            {(["support", "administration", "supervisors", "admissions"] as CampusRoomId[]).map((id) => (
-              <button key={id} type="button" onClick={() => goTo(id)} className={`min-h-16 rounded-xl border p-2 ${!up && room === id ? "border-[#c9a45c] bg-[#24365c]" : "border-white/15 bg-white/5 hover:bg-white/10"}`}>
-                {CAMPUS_ROOMS.find((r) => r.id === id)?.name}
-              </button>
-            ))}
-            <div className="col-span-4 rounded-lg bg-white/5 py-1 text-white/60">الممر الرئيسي</div>
-            <button type="button" onClick={() => goTo("lobby")} className={`col-span-4 min-h-12 rounded-xl border p-2 ${!up && room === "lobby" ? "border-[#c9a45c] bg-[#24365c]" : "border-white/15 bg-white/5 hover:bg-white/10"}`}>
-              البهو والاستقبال
-            </button>
-          </div>
-          <div className="mb-3 grid grid-cols-2 gap-2 text-sm">
-            <h3 className="col-span-2 font-bold text-amber-200">الطابق الأول</h3>
-            <button type="button" className="col-span-2 rounded-xl bg-teal-800 p-3" onClick={() => openLibrary("research")}>المكتبة العامة</button>
-            <button type="button" className="rounded-xl bg-teal-800 p-3" onClick={() => visit("contact")}>مكتب مشرف البرنامج</button>
-            <button type="button" className="rounded-xl bg-teal-800 p-3" onClick={() => visit("lecture")}>مكتب المحاضِرة</button>
-            <button type="button" className="rounded-xl bg-teal-800 p-3" onClick={() => move("faculty-exams",false)}>الامتحانات والالتماسات</button>
-            <button type="button" className="rounded-xl bg-teal-800 p-3" onClick={() => move("research",false)}>البحوث والشهادات</button>
-          </div>
-          <ul className="space-y-1.5">
-            {CAMPUS_ROOMS.map((r) => (
-              <li key={r.id} className="flex items-center justify-between gap-2 rounded-xl bg-white/5 px-3 py-2">
-                <span className="text-sm"><b>{r.name}</b> <span className="text-white/60">— {r.tagline}</span></span>
-                <button type="button" onClick={() => goTo(r.id)} className="shrink-0 rounded-full bg-[#1f6f8b] px-3 py-1.5 text-xs font-bold hover:bg-[#2787a8]">اذهب</button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
+      {showMap && <CampusMap api={apiRef} close={closeMap} choose={openStop} current={destination} canWalk={status==="ready"}/>}
+      {status==="ready" && !talkingTo && !showMap && <>
+        {destination && <Navigator api={apiRef} stop={destination} open={openMap} arrived={arrived} goFloor={()=>goFloor(floorOf(destination.id))} cancel={()=>{apiRef.current?.guide(null);setDestination(null);}}/>}
+        {wing && <button type="button" className="absolute bottom-[22%] left-1/2 z-20 -translate-x-1/2 rounded-xl bg-teal-800 px-4 py-3 text-xs font-bold" onClick={()=>hall?openStop(stops.find(s=>s.id===hall)!):openMap()}>{hallLabel?"دخول · "+hallLabel:"دليل القاعات"}</button>}
+      </>}
       {status === "loading" && (
         <div className="absolute inset-0 z-40 grid place-items-center bg-[#0c1424]">
           <div className="w-[min(320px,84vw)] text-center">
@@ -520,6 +524,7 @@ export default function CampusPreview() {
               يمكنك استخدام الخدمات والحوار من دليل المكاتب.
               {status === "simple" ? "هذا العرض لا يحمّل الرسوميات الثلاثية. يمكنك تشغيل التجوّل إذا أردت." : "إذا عاد دعم الرسوميات، يمكنك إعادة تشغيل التجوّل الثلاثي الأبعاد."}
             </p>
+            <button type="button" className="mb-3 rounded-xl bg-teal-800 px-5 py-3 font-bold" onClick={openMap}>خريطة المقر والقاعات</button>
             <button type="button" onClick={retryScene} className="mb-4 rounded-full bg-teal-800 px-4 py-2 font-bold">{status === "simple" ? "تشغيل التجوّل الثلاثي الأبعاد" : "إعادة تشغيل التجوّل"}</button>
             <button type="button" className="mb-4 block w-full rounded-xl bg-[#eed29a] px-4 py-3 font-bold text-slate-900" onClick={() => openLibrary("research")}>المكتبة العامة · الأبحاث والكتب وشروح الوحدات</button>
             {[...CAMPUS_ROOMS, {id:"faculty", name:"الطابق الأول", tagline:"المشرفون والمحاضرون والامتحانات والبحوث"}].map((r) => (
@@ -613,6 +618,8 @@ export default function CampusPreview() {
             onFocus={event => event.currentTarget.select()}
             className="mb-2 w-full min-w-0 rounded-xl bg-white/10 p-2 text-sm" />}
           <div id="campus-dialogue-content" hidden={collapsed}>
+          <button type="button" onClick={openMap} className="mb-2 rounded-xl bg-white/10 p-2 text-xs">خريطة المقر والقاعات</button>
+          {interestCard && <button type="button" className="mx-2 mb-2 rounded-xl border border-teal-400 p-2 text-xs" onClick={()=>{chooseInterest("");remember("");}}>اهتمام الزيارة · {interestCard.title} ×</button>}
           <p className="mb-2 text-xs leading-5 text-amber-200">
             {data?.name ? "أهلًا " + data.name + " · " : ""}{talkingTo.id === "advisor" && program?.supervisor ? "الرمز لا يمثّل هيئة مشرفك الحقيقي" : "دليل افتراضي"} · تفتح الخدمات في صفحة منفصلة.
           </p>
@@ -624,11 +631,12 @@ export default function CampusPreview() {
             {data.programs.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
           </select>}
           <p aria-live="polite" className="mb-3 text-sm leading-6">{talkingTo.greeting}</p>
+          {talkingTo.id==="reception" && data && <Reception data={data} openService={setService} choose={id=>move(id,false)} interest={chooseInterest}/>}
           {program && !applicant &&
             ["academic-supervisor", "advisor", "exams-appeals", "faculty-exams"].includes(talkingTo.id) &&
             <CampusAcademic key={program.id} programId={program.id} />}
           {data && <CampusDesk key={JSON.stringify([talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary}
-            initialQuestion={topic?.question ?? forwarded} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
+            interest={interestCard?.title} remember={remember} prior={prior} onInterest={chooseInterest} initialQuestion={topic?.question ?? forwarded} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
           {talkingTo.id === "reception" && (
             <div className="mb-3">
               <div className="grid gap-2">

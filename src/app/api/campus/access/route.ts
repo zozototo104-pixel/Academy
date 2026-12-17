@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { accessUser, bookKey, edition, entitlement, hash, invoicePrefix, plans, price, save, sourceSelect, value, voiceKey, type Plan } from '@/lib/campus-access'
-import { books } from '@/lib/campus-publications'
+import { fingerprint, materialKey, modeOf } from '@/lib/campus-materials'
+import { books, units, guides } from '@/lib/campus-publications'
 import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
 import { getGatewayConfig } from '@/lib/payments'
 
@@ -22,7 +23,7 @@ export async function GET(req:NextRequest) {
     if (isPlan(plan)) {
       const state = user ? await entitlement(user.id,plan) : null
       return reply({ signedIn:!!user, canBuy:user?.role === 'STUDENT' && !!user.emailVerifiedAt,
-        price:await price(plan), active:!!state?.enabled, until:state?.until, waiting:!!state?.waiting })
+        price:await price(plan), annual:plan==="library"?await price(plan,true):null, active:!!state?.enabled, until:state?.until, waiting:!!state?.waiting })
     }
     if (user?.role !== 'ADMIN') return deny()
     const q = (p.get('q') || '').trim().slice(0,100)
@@ -32,11 +33,16 @@ export async function GET(req:NextRequest) {
       return reply({account,voice:await entitlement(account.id,'voice')})
     }
     const skip = Math.min(100000,Math.max(0,parseInt(p.get('skip') || '0',10)||0))
-    const rows = await db.book.findMany({ where:{AND:[books,{OR:[{title:{contains:q,mode:'insensitive'}},{program:{titleAr:{contains:q,mode:'insensitive'}}}]}]},
-      orderBy:{id:'asc'},skip,take:21,select:{id:true,title:true,program:{select:{titleAr:true}}} })
-    const flags = await db.setting.findMany({where:{key:{in:rows.map(b=>bookKey(b.id))},value:{not:''}},select:{key:true}})
-    return reply({library:await price('library'),voice:await price('voice'),more:rows.length>20,
-      items:rows.slice(0,20).map(b=>({...b,public:flags.some(f=>f.key===bookKey(b.id))}))})
+    const kind=p.get('kind')||'book'
+    const term={contains:q,mode:'insensitive' as const}
+    const query={OR:[{title:term},{program:{titleAr:term}}]}
+    const args={orderBy:{id:'asc' as const},skip,take:21,select:{id:true,title:true,program:{select:{titleAr:true}}}}
+    const rows=kind==='unit'?await db.unit.findMany({...args,where:{AND:[units,query]}}):
+      kind==='guide'?await db.programStudyGuide.findMany({...args,where:{AND:[guides,query]}}):
+      await db.book.findMany({...args,where:{AND:[books,query]}})
+    const flags=await db.setting.findMany({where:{key:{in:rows.map(b=>materialKey(kind,b.id))}},select:{key:true,value:true}})
+    return reply({kind,library:await price('library'),annual:await price('library',true),voice:await price('voice'),more:rows.length>20,
+      items:rows.slice(0,20).map(b=>({...b,mode:modeOf(flags.find(f=>f.key===materialKey(kind,b.id))?.value)}))})
   } catch { return unavailable() }
 }
 
@@ -53,7 +59,7 @@ export async function POST(req:NextRequest) {
     const plan:unknown = body.plan
     if (action === 'buy' && isPlan(plan)) {
       if (user.role !== 'STUDENT' || !user.emailVerifiedAt) return deny('يلزم حساب طالب ببريد مؤكّد للدفع.')
-      const offer = await price(plan)
+      const offer = await price(plan,plan==='library' && body.annual===true)
       if (!offer || offer.cents !== cents || offer.days !== days) return deny('تغيّر العرض، حدّث الصفحة.',409)
       const state = await entitlement(user.id,plan)
       if (state.enabled || state.waiting) return deny('لديك اشتراك نشط أو بانتظار التفعيل.',409)
@@ -71,7 +77,13 @@ export async function POST(req:NextRequest) {
     }
     if (user.role !== 'ADMIN') return deny()
     if (action === 'price' && isPlan(plan) && Number.isInteger(cents) && cents>=0 && cents<=10000000 && Number.isInteger(days) && days>0 && days<=366) {
-      await save(plans[plan]+'_PRICE',cents+':'+days)
+      const annual=body.annual===true && plan==='library'
+      if (annual && days!==365) return deny()
+      await save(plans[plan]+(annual?'_ANNUAL_PRICE':'_PRICE'),cents+':'+days)
+    } else if (action==='material' && typeof id==='string' && ['unit','guide','book'].includes(body.kind) && ['private','members','read','download'].includes(body.mode)) {
+      const digest=await fingerprint(body.kind,id)
+      if(!digest) return deny()
+      await save(materialKey(body.kind,id),body.mode==='private'?'':body.mode+':'+digest)
     } else if (action === 'book' && typeof id==='string' && typeof enabled==='boolean') {
       const book = await db.book.findFirst({where:{...books,id},select:sourceSelect})
       if (!book) return deny()

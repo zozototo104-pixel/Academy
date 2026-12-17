@@ -635,15 +635,56 @@ let groundGrid: ReturnType<typeof gridFor> | undefined;
 let upperGrid: ReturnType<typeof gridFor> | undefined;
 
 /** A route to a desk or the landing for a cross-floor journey, in local metres. */
-export function campusRoute(start: Vec2, up: boolean, id: string): Vec2[] {
-  const person = directory.find(p => p.id === id);
-  if (!person) return [];
-  const goal = faculty.includes(person) === up ? deskStop(person) : stairLanding(up);
-  const solids = up ? upperSolid : CAMPUS_COLLIDERS;
+
+// Activity floor: eight rooms facing one shared, accessible central aisle.
+export const halls = [
+  ["lecture-hall","قاعة المحاضرات","بث مباشر، سبورة وشرائح ورفع اليد"],
+  ["practice","قاعة التدريب","اختبار تجريبي ومراجعة بلا درجات رسمية"],
+  ["research-centre","مركز الأبحاث","البحوث والمناقشة وخطة الرسالة"],
+  ["meetings","مكتب الاجتماعات","لقاء خاص مع المشرف أو الإدارة"],
+  ["career","الإرشاد المهني","مؤهلي واهتماماتي واختيار تخصص"],
+  ["graduation","قاعة التخرج","حفل التخرج والتحقق من الشهادات"],
+  ["alumni","شؤون الخريجين","فرص مهنية ومتابعة الخريج"],
+  ["international","العلاقات الدولية","الوكالات والاعتماد والشراكات"],
+  ["lounge","استراحة الطلاب","حديقة واستراحة وأنشطة بإشراف الإدارة"],
+].map(([id,role,specialty],i)=>({id,role,specialty,position:i===8 ? {x:17.7,z:0} : {x:(i%4)*8-12,z:i<4?-5:5}}));
+export const hallWalls: Collider[] = [
+  ...[-1,1].flatMap(side=>[
+    {id:"end"+side,x:1,z:side*9,w:35,d:.2},
+    {id:"garden"+side,x:17.7,z:side*2,w:3.6,d:.2},
+    ...[-16,-8,0,8,16].map(x=>({id:"side"+side+x,x,z:side*5.5,w:.18,d:7})),
+    ...[-16,-8,0,8,16].map(x=>({id:"entry"+side+x,x:Math.abs(x)===16?x-Math.sign(x)*1.4:x,z:side*2,w:Math.abs(x)===16?2.8:5.6,d:.18})),
+  ]),
+  {id:"west",x:-16,z:0,w:.2,d:4},{id:"east",x:19,z:0,w:.2,d:4},
+];
+export const hallSolid = [...hallWalls,...halls.slice(0,8).flatMap(({position:p,id})=>[
+  {id:id+"desk",x:p.x,z:Math.sign(p.z)*7.55,w:4,d:1.15},
+  ...[-1,1].map(s=>({id:id+s,x:p.x+2.7*s,z:p.z,w:1.35,d:3.1})),
+])];
+export function hallAt(p:Vec2) {
+  return halls.find(h=>h.id==="lounge"?p.x>16:Math.abs(p.x-h.position.x)<4 && p.z*Math.sign(h.position.z)>2.3);
+}
+export const libraryStop = {id:"library",role:"المكتبة العامة",specialty:"كتب ومحاضرات ورقية وشروح وأبحاث واشتراكات",position:libraryArrival};
+export const stops: Stop[] = [...directory,libraryStop,...halls];
+export type Stop = CampusStaff | typeof libraryStop;
+export function floorOf(id:string) {
+  return halls.some(h=>h.id===id)?2:id==="library" || faculty.some(f=>f.id===id)?1:0;
+}
+export const liftStop = (floor:number):Vec2 => floor===2 ? {x:0,z:0} : floor===1 ? {x:0,z:3.4} : PLAYER_SPAWN;
+let hallGrid: ReturnType<typeof gridFor> | undefined;
+
+export function campusRoute(start: Vec2, up: boolean, id: string, wing=false): Vec2[] {
+  const stop = stops.find(p => p.id === id);
+  if (!stop) return [];
+  const floor = wing ? 2 : up ? 1 : 0;
+  const target = floorOf(id);
+  const goal = floor === target ? ("room" in stop ? deskStop(stop) : stop.position) :
+    wing || target === 2 ? liftStop(floor) : stairLanding(up);
+  const solids = wing ? hallSolid : up ? upperSolid : CAMPUS_COLLIDERS;
   const clear = (a: Vec2, b: Vec2) =>
     solids.every(c => segmentEntry(a, b, c, PLAYER_RADIUS - 1e-6) === null);
   if (clear(start, goal)) return [start, goal];
-  const { open, stride, xs, zs, at } = up ? (upperGrid ??= gridFor(upperSolid)) : (groundGrid ??= gridFor(CAMPUS_COLLIDERS));
+  const { open, stride, xs, zs, at } = wing ? (hallGrid ??= gridFor(hallSolid)) : up ? (upperGrid ??= gridFor(upperSolid)) : (groundGrid ??= gridFor(CAMPUS_COLLIDERS));
   const parent = new Int32Array(open.length).fill(-1);
   const queue: number[] = [];
   const x = xs.filter(v => v <= start.x).length;

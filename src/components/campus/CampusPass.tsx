@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 
-type Pass = { signedIn:boolean; canBuy:boolean; active:boolean; waiting:boolean; until:number|null; price:{cents:number;days:number}|null };
+type Pass = { annual?:{days:number;cents:number}; signedIn:boolean; canBuy:boolean; active:boolean; waiting:boolean; until:number|null; price:{cents:number;days:number}|null };
 const path = "/api/campus/access";
 const button = "rounded-lg bg-teal-800 px-3 py-2 text-white disabled:opacity-60";
 export function CampusPass({ plan, children, update }: {plan:"voice"|"library";children?:ReactNode;update?:()=>void}) {
@@ -29,11 +29,12 @@ export function CampusPass({ plan, children, update }: {plan:"voice"|"library";c
     const timer=window.setInterval(check,60000);
     return ()=>{current=false;controller.abort();window.removeEventListener("focus",check);window.clearInterval(timer);};
   },[refresh,plan]);
-  async function buy() {
-    if(!state?.price || busy) return;
+  async function buy(annual=false) {
+    const offer=annual?state?.annual:state?.price;
+    if(!offer || busy) return;
     lock(true);warn("");
     try {
-      const res=await fetch(path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"buy",plan,...state.price})});
+      const res=await fetch(path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"buy",plan,annual,...offer})});
       const data=await res.json();
       if(!res.ok) throw Error(data.error || "تعذّر إصدار الفاتورة");
       setBill(data);
@@ -47,8 +48,9 @@ export function CampusPass({ plan, children, update }: {plan:"voice"|"library";c
         <p>{voice?"الصوت يحتاج تفعيل الإدارة لحسابك حتى بعد السداد. الكتابة متاحة دائمًا.":"يمكنك قراءة الكتب التي اختارتها الإدارة مجانًا. الاشتراك يفتح بقية كتب المكتبة والتحميل ضمن حسابك."}</p>
         {bill ? <a className={button+" inline-block"} target="_blank" rel="noopener noreferrer" href={"/dashboard?tab=payments&invoice="+encodeURIComponent(bill.invoice)}>مراجعة الفاتورة وسدادها · {bill.cents/100}$ لمدة {bill.days} يوم ↗</a>
           : state.price ? <><p>{state.price.cents/100} دولار لمدة {state.price.days} يوم · بدون تجديد تلقائي</p>
-          {state.canBuy ? <button className={button} disabled={busy} type="button" onClick={buy}>إنشاء أو عرض فاتورة الاشتراك</button>
-          : <a href="/login" target="_blank" rel="noopener noreferrer" className="underline">الدفع بحساب طالب مؤكّد ↗</a>}</> : <p>البيع غير مفعّل حاليًا.</p>}
+          {state.canBuy ? <button className={button} disabled={busy} type="button" onClick={()=>buy()}>إنشاء أو عرض فاتورة الاشتراك</button>
+          : <a href="/login" target="_blank" rel="noopener noreferrer" className="underline">الدفع بحساب طالب مؤكّد ↗</a>}</> : !state.annual && <p>البيع غير مفعّل حاليًا.</p>}
+        {!bill && state.annual && <button className={button} type="button" disabled={busy||!state.canBuy} onClick={()=>buy(true)}>فاتورة سنة · {state.annual.cents/100}$ · 365 يومًا</button>}
       </>}
     {error && <p role="alert">{error}</p>}
     <button className="mx-2 underline" type="button" onClick={()=>{reload(n=>n+1);warn("");setBill(undefined);update?.();}}>تحديث الصلاحية</button>

@@ -1,0 +1,97 @@
+"use client";
+import {useEffect,useRef,useState} from "react";
+import {halls} from "./campus-data";
+import type {VisitData} from "./CampusDesk";
+import type {Shelf} from "./CampusLibrary";
+import {canOpenService,type Service} from "./CampusService";
+import {examSteps,registrationSteps,grantSteps,retrySteps} from "../../lib/campus-procedures";
+
+type Actions={data?:VisitData|null;openService:(s:Service)=>void;choose:(id:string)=>void;interest:(id:string)=>void};
+const btn="rounded-xl bg-teal-800 px-3 py-2 text-sm text-white disabled:opacity-50";
+const input="min-w-0 rounded-lg bg-white p-2 text-slate-900";
+const normalize=(s:string)=>s.replace(/[أإآ]/g,"ا").replace(/[ً-ْـ]/g,"").replace(/ة/g,"ه").toLowerCase();
+
+export function Reception({data,choose,interest,openService}:Actions){
+  const [field,type]=useState("");
+  const [degree,setDegree]=useState("");
+  const words=normalize(field+" "+degree).split(/\s+/).filter(w=>w.length>1);
+  const cards=data?.cards||[];
+  const offers=cards.filter(c=>c.label==="فتح طلب الالتحاق").map(c=>({c,score:words.filter(w=>normalize(c.title+" "+c.detail).includes(w)).length})).filter(r=>!words.length||r.score).sort((a,b)=>b.score-a.score);
+  return <section className="space-y-2 rounded-xl bg-teal-900/50 p-3 text-sm leading-6 text-white">
+    <b>{data?.name?"أهلًا "+data.name+" · متابعة حسابك":"أهلًا بك · نختار التخصص معًا"}</b>
+    {cards.filter(c=>!["مراجعة المنحة","منحة ممتلئة","فتح طلب الالتحاق"].includes(c.label)).map((c,i)=>
+      <div key={i} className="rounded-lg bg-black/20 p-2"><strong>{c.title}</strong><p>{c.detail}</p>
+      {canOpenService(c.href)?<button className={btn} onClick={()=>openService(c)}>{c.label}</button>:<button className={btn} onClick={()=>choose(c.desk)}>{c.label}</button>}</div>)}
+    <div className="grid gap-2 sm:grid-cols-2"><input className={input} placeholder="مؤهلي أو الدرجة المطلوبة" value={degree} onChange={e=>setDegree(e.target.value)}/><input className={input} placeholder="مجال العمل أو التخصص" value={field} onChange={e=>type(e.target.value)}/></div>
+    <p>مطابقة كلمات مع بيانات البرامج المتاحة. القبول يعتمد على مراجعة الوثائق. عند الدخول الجديد تفقّد بريدك لرمز التأكيد.</p>
+    {offers.slice(0,3).map(({c})=><details key={c.href}><summary className="cursor-pointer text-amber-200">{c.title}</summary><p>{c.detail}</p>
+      <button className={btn} onClick={()=>{interest(c.programId||"");choose("finance-scholarships");}}>اسأل عن منح البرنامج</button>{" "}
+      <button className={btn} onClick={()=>{interest(c.programId||"");openService(c);}}>فتح طلب الالتحاق</button></details>)}
+    {!offers.length&&<button className={btn} onClick={()=>choose("admissions-officer")}>ما في تطابق حاليًا · استفسر من القبول</button>}
+  </section>;
+}
+
+function Board(){
+  const canvas=useRef<HTMLCanvasElement>(null);
+  return <div><canvas width={800} height={230} ref={canvas} aria-label="سبورة رسم شخصية" className="w-full touch-none rounded-xl bg-[#103e36]"
+    onPointerDown={e=>{const c=e.currentTarget;c.setPointerCapture(e.pointerId);const ctx=c.getContext("2d");ctx?.beginPath();ctx?.moveTo(e.nativeEvent.offsetX*800/c.clientWidth,e.nativeEvent.offsetY*230/c.clientHeight);}}
+    onPointerMove={e=>{const c=e.currentTarget;const ctx=c.getContext("2d");if(!ctx||!c.hasPointerCapture(e.pointerId))return;
+      ctx.strokeStyle="#fffad3";ctx.lineWidth=3;ctx.lineTo(e.nativeEvent.offsetX*800/c.clientWidth,e.nativeEvent.offsetY*230/c.clientHeight);ctx.stroke();}}/>
+    <button onClick={()=>canvas.current?.getContext("2d")?.clearRect(0,0,800,230)}>مسح السبورة الشخصية</button></div>;
+}
+
+export function Slides({text}:{text:string}){
+  const slides=text.split(/\n+|(?<=\.)\s+/).filter(t=>t.trim().length>6);
+  const [index,go]=useState(0);
+  const [answers,mark]=useState<Record<number,string>>({});
+  const slide=slides[index]||text;
+  const choices=[...new Set((text.match(/[\u0621-\u064a]{5,}/g)||[]))];
+  const answer=choices.find(w=>slide.includes(w));
+  const options=answer?[answer,...choices.filter(c=>c!==answer).slice(index%3,index%3+2)].sort():[];
+  useEffect(()=>()=>window.speechSynthesis?.cancel(),[]);
+  return <section className="space-y-3">
+    <div className="rounded-2xl border-4 border-amber-800 bg-[#103e36] p-5 text-xl leading-10 text-white">{slide}</div>
+    <div className="flex flex-wrap items-center gap-2"><button className={btn} disabled={!index} onClick={()=>go(index-1)}>السابق</button>
+    {index+1} / {slides.length||1}<button className={btn} disabled={index+1>=slides.length} onClick={()=>go(index+1)}>التالي</button>
+    <button className={btn} onClick={()=>{
+      const voice=window.speechSynthesis?.getVoices().find(v=>v.localService&&v.lang.startsWith("ar"));
+      if(!voice)return window.alert("لا يتوفر صوت عربي محلي على جهازك.");
+      window.speechSynthesis.cancel();const line=new SpeechSynthesisUtterance(slide);line.voice=voice;line.lang=voice.lang;window.speechSynthesis.speak(line);
+    }}>قراءة الشريحة</button><button onClick={()=>window.speechSynthesis?.cancel()}>إيقاف</button></div>
+    {answer&&options.length>1&&<details><summary>تدريب ذاتي · أكمل العبارة دون تسجيل درجات</summary><p>{slide.replace(answer,"_____")}</p>
+    {options.map(w=><button key={w} className={btn+" m-1"} onClick={()=>mark({...answers,[index]:w})}>{w}</button>)}
+    <p aria-live="polite">{answers[index]&&(answers[index]===answer?"صحيح":"راجع الشريحة وحاول مرة أخرى")}</p></details>}
+    <Board/>
+  </section>;
+}
+
+const lessons=[["الامتحانات",examSteps],["الالتماس",retrySteps],["المنح",grantSteps],["التسجيل",registrationSteps]];
+const destinations:Record<string,[string,string,string,string]>={
+ "research-centre":["research","مناقشة خطة البحث","/dashboard?tab=thesis","بحث التخرج"],
+ meetings:["academic-supervisor","طلب لقاء مع المشرف","/dashboard?tab=messages","المراسلات"],
+ graduation:["administration","إجراءات التخرج","/verify","تحقق من شهادة"],
+ alumni:["advisor","الإرشاد بعد التخرج","/directory","دليل الأكاديمية"],
+ international:["administration","الاعتماد والشراكات","/agent","الوكالات"],
+ lounge:["reception","لقاء الاستقبال","/contact","تواصل مع الأكاديمية"]
+};
+export function Hall(props:Actions&{id:string;close:()=>void;library:(s:Shelf)=>void}){
+  const {id,close,library,choose,data,openService}=props;
+  const modal=useRef<HTMLDialogElement>(null);
+  const [lesson,select]=useState(0);
+  const target=destinations[id];
+  useEffect(()=>{const d=modal.current;d?.showModal();return ()=>d?.close();},[]);
+  const labels:Record<string,string>={graduation:"فتح الشهادات",alumni:"فتح الشهادات",meetings:"فتح الإشراف","research-centre":"بحث التخرج","lecture-hall":"فتح المحاضرات",practice:"فتح التقييمات"};
+  return <dialog dir="rtl" ref={modal} onCancel={close} className="m-auto max-h-[90dvh] w-[min(92vw,740px)] space-y-4 overflow-auto rounded-2xl bg-slate-50 p-5 text-slate-900 backdrop:bg-black/75">
+    <header className="flex justify-between"><h2 className="text-xl font-bold">{halls.find(h=>h.id===id)?.role}</h2><button onClick={close}>عودة للمقر ×</button></header>
+    {data?.cards.filter(c=>c.label===labels[id]&&canOpenService(c.href)).map((c,i)=><button key={i} className={btn} onClick={()=>openService(c)}>{c.label} · {c.title} · {c.detail}</button>)}
+    {id==="career"&&<Reception {...props}/>}
+    {target&&<div className="flex flex-wrap gap-3"><button className={btn} onClick={()=>choose(target[0])}>{target[1]}</button><a className={btn} target="_blank" rel="noopener noreferrer" href={target[2]}>{target[3]} ↗</a></div>}
+    {id==="research-centre"&&<button className={btn} onClick={()=>library("research")}>تصفّح الأبحاث المنشورة</button>}
+    {(id==="practice"||id==="lecture-hall")&&<>
+      <div className="flex flex-wrap gap-2"><a className={btn} href="/dashboard?tab=lectures" target="_blank" rel="noopener noreferrer">دخول المحاضرات الرسمية ↗</a>
+      <button className={btn} onClick={()=>choose("lecturer")}>ارفع يدك · اسأل المحاضر الافتراضي</button><button className={btn} onClick={()=>library("unit")}>شرائح من المحاضرات المنشورة</button></div>
+      <label>دروس التعريف بالأكاديمية <select className={input} value={lesson} onChange={e=>select(Number(e.target.value))}>{lessons.map(([name],i)=><option key={name} value={i}>{name}</option>)}</select></label>
+      <Slides key={lesson} text={lessons[lesson][1]}/>
+    </>}
+  </dialog>;
+}

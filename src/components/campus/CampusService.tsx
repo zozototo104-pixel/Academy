@@ -5,9 +5,11 @@ import { paymentInstructions } from "../../lib/campus-procedures";
 
 export type Service = { href: string; label: string };
 
-// Only the academy's own two forms and payment centre may be mounted here.
+// Only the academy's approved routes may be mounted here.
 export function canOpenService(href: string) {
-  return /^\/apply(?:\?(?:program=[^&#\s]+|tab=track))?$/.test(href)
+  return /^\/dashboard\/program\/[a-zA-Z0-9_-]+(?:\?(?:tab=(?:lectures|supervision|thesis)|section=schedule))?$/.test(href)
+    || /^\/dashboard\?tab=(?:certs|thesis|lectures|messages)$/.test(href)
+    || /^\/apply(?:\?(?:program=[^&#\s]+|tab=track))?$/.test(href)
     || /^\/dashboard\?tab=payments(?:&invoice=[^&#\s]+(?:&waiver=1)?)?$/.test(href);
 }
 

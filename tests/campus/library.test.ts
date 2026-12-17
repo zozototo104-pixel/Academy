@@ -51,12 +51,25 @@ test('anonymous library reads recheck publication and never unlock the program r
     assert.equal(criteria.program.active,true)
     assert.equal(criteria.OR[1].learningMilestones.some.releaseCohortId,null)
     paid=true;flag=''
+    assert.equal((await send('book','download')).status,403)
+    flag='members:'+edition({data:'pdf'})
     assert.match((await send('book','download')).headers.get('content-disposition'),/^attachment/)
     published=false
     assert.equal((await send('book')).status,404)
+    const {textEdition}=await import('./src/lib/campus-materials')
+    flag=''
+    assert.equal((await send('unit')).status,403)
+    assert.equal((await send('guide')).status,403)
+    flag='members:'+textEdition({title:'Unit',content:'[{"body":"Body"}]'})
     assert.match(await (await send('unit')).text(),/Body/)
     assert.equal(criteria.status,'APPROVED')
     assert.equal(criteria.cohortCurriculumVersionId,null)
+    paid=false
+    assert.equal((await send('unit')).status,403)
+    flag='read:'+textEdition({title:'Guide',overview:'old'})
+    assert.equal((await send('guide')).status,403)
+    flag='read:'+textEdition({title:'Guide',overview:'Introduction'})
+    assert.equal((await send('guide','download')).status,403)
     assert.match(await (await send('guide')).text(),/Introduction/)
     assert.equal(criteria.status,'PUBLISHED')
     paid=false

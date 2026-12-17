@@ -22,7 +22,7 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   directory, faculty, facultyNear, upperWalls, upperSolid, upperDesks, deskStop, CAMERA_COLLIDERS, CAMPUS_COLLIDERS,
-  libraryArrival, insideLibrary, CAMPUS_ROOMS, campusRoute, stairLanding, atStairs,
+  halls, hallAt, hallWalls, hallSolid, liftStop, libraryArrival, insideLibrary, CAMPUS_ROOMS, campusRoute, stairLanding, atStairs,
 
   DOOR_CENTRES,
   PLAYER_SPAWN,
@@ -43,6 +43,8 @@ import {
 export interface CampusSceneApi {
   setJoystick(x: number, y: number): void;
   setPaused(paused: boolean, staffId?: string): void;
+  location(): Vec2 & {yaw:number; floor:number};
+  wing(id?:string): void;
   library(): void;
   lift(up: boolean): void;
   stairs(up: boolean): void;
@@ -62,6 +64,8 @@ export interface CampusSceneApi {
 }
 
 interface Callbacks {
+  onHall?(id:string|null): void;
+  onWing?(active:boolean): void;
   onLibrary?(inside: boolean): void;
   onFloor?(up: boolean): void;
   onStairs?(near: boolean): void;
@@ -1759,6 +1763,67 @@ export function createCampusScene(
   for (const { x, z } of upperDesks) addBrandLamp(upper, x + 1.18, .95, z + .13);
 
   // Generic points of light identify offices with tasks without exposing details.
+  const annex = new THREE.Group();
+  annex.visible = false;
+  scene.add(annex);
+  const buildAnnex = () => {
+    if (annex.children.length) return;
+    const shell = new THREE.Group();
+    annex.add(shell);
+    box(shell,0,-.1,0,32,.2,18,M.parquet);
+    box(shell,0,.015,0,32,.03,3.9,M.marbleFloor);
+    for(const w of hallWalls) {
+      box(shell,w.x,2,w.z,w.w,4,w.d,Math.abs(w.z)===9?M.navyWall:M.plasterWarm);
+      box(shell,w.x,.1,w.z,w.w+.05,.2,w.d+.05,M.walnutDark);
+      box(shell,w.x,3.7,w.z,w.w+.06,.055,w.d+.06,SHARED.cove,0,false);
+    }
+    for (const [i,h] of halls.slice(0,8).entries()) {
+      const {x,z}=h.position, s=Math.sign(z), angle=s<0?0:Math.PI;
+      box(shell,x,3.5,2*s,2.45,1,.2,M.walnutDark);
+      board(x,3.41,1.84*s,angle,h.role,2.2,annex);
+      box(shell,x,.02,z,6.9,.04,5.5,M.carpet,0,false);
+      box(shell,x,.49,s*7.55,3.9,.98,1,M.walnut);
+      box(shell,x,1,s*7.55,4,.08,1.14,M.marble);
+      box(shell,x,2.45,8.83*s,5.8,2.6,.08,M.walnutDark);
+      box(shell,x,2.45,8.76*s,5.6,2.4,.08,i%2?M.navy:SHARED.deskInset);
+      board(x,2.5,s*8.66,angle,h.role,3.8,annex);
+      for (const side of [-1,1]) {
+        const a=x+side*2.7;
+        box(shell,a,.32,z,1.28,.64,3,M.walnutDark);
+        box(shell,a,.7,z,1.31,.15,3,i%2?M.velvet:M.leather);
+        box(shell,a+.57*side,1,z,.19,.8,3,M.velvet);
+        if (i===2 || i===6) {
+          for(let n=0;n<4;n++) {
+            box(shell,a+.95*side,1.35+n*.42,z,.54,.045,3,M.walnut);
+            for(let k=0;k<20;k++) box(shell,a+.93*side,1.54+n*.42,z-1.39+k*.145,.32,.28+bookRnd()*.08,.132,[M.navy,M.leather,M.ivory,M.velvet][k%4]);
+          }
+        }
+        box(shell,a,3.35,s*8.66,.09,1,.13,SHARED.bulb,0,false);
+      }
+    }
+    board(-15.8,2,0,Math.PI/2,"مصعد المقر",2.7,annex);
+    box(shell,17.5,-.1,0,3.1,.2,4,M.walnut);
+    box(shell,19, .5,0,.12,1,4,M.walnut);
+    plane(annex,19.25,2.2,0,9,5,gardenMat(),-Math.PI/2);
+    for(const z of [-1.42,1.42]) {
+      cyl(shell,18.45,.35,z,.35,.26,.7,SHARED.vase);
+      for(let j=0;j<8;j++) {
+        const f=box(shell,18.45+Math.sin(j)*.22,1,z+Math.cos(j)*.22,.14,.85,.13,SHARED.deskInset);
+        f.rotation.z=Math.sin(j)*.5;
+      }
+    }
+    mergeStatic(shell,null,[]);
+  };
+  const sliding = [...DOOR_CENTRES.map(x=>({x,z:-2,parent:root})),...[-12,-4,4,12].map(x=>({x,z:0,parent:upper}))].flatMap(({x,z,parent})=>
+    [-1,1].map(sign=>{
+      const panel = new THREE.Group();
+      parent.add(panel);
+      box(panel,0,1.39,0,1.1,2.78,.055,M.walnut,0,false);
+      box(panel,0,1.7,0,.84,1.52,.07,SHARED.deskInset,0,false);
+      box(panel,-sign*.4,1.1,0,.05,.42,.125,brass(),0,false);
+      panel.position.set(x+sign*.55,0,z);
+      return {panel,x,z,sign,parent};
+    }));
   const taskLight = new THREE.MeshBasicMaterial({ color: "#63ffcf", toneMapped: false });
   const taskMarkers = directory.map(person => {
     const up = faculty.includes(person);
@@ -2042,7 +2107,8 @@ export function createCampusScene(
   let distance = options.startDistance ?? 4.4;
   let overview = false;
   let paused = false;
-  let upstairs = false;
+  let upstairs = false, wing = false;
+  let currentHall:string|null = null;
   let libraryNear = false;
   let stairsNear = false;
   let destination: string | null = null;
@@ -2069,7 +2135,7 @@ export function createCampusScene(
     if (!destination) { ribbon.count = 0; return; }
     if (pathStart && Math.hypot(pos.x-pathStart.x, pos.z-pathStart.z) < .55) return;
     pathStart = { ...pos };
-    const path = campusRoute(pos, upstairs, destination);
+    const path = campusRoute(pos, upstairs, destination, wing);
     const transform = new THREE.Object3D();
     ribbon.count = Math.max(0, Math.min(path.length - 1, ribbon.instanceMatrix.count));
     for (let i = 0; i < ribbon.count; i++) {
@@ -2083,12 +2149,15 @@ export function createCampusScene(
     ribbon.instanceMatrix.needsUpdate = true;
   };
   let speaker: typeof directory[number] | undefined;
-  const walls = () => upstairs ? upperWalls : CAMERA_COLLIDERS;
-  const arrive = (up: boolean, point: Vec2) => {
+  const walls = () => wing ? hallWalls : upstairs ? upperWalls : CAMERA_COLLIDERS;
+  const arrive = (up: boolean, point: Vec2, activity=false) => {
+    wing = activity;
+    annex.visible = wing;
+    callbacks.onWing?.(wing);
     upstairs = up;
     pathStart = null;
     root.visible = !up;
-    upper.visible = up;
+    upper.visible = up && !wing;
     overview = false;
     pos = { ...point };
     yaw = 0;
@@ -2225,7 +2294,7 @@ export function createCampusScene(
       };
       const before = pos;
       const substeps = Math.max(1, Math.ceil(dt / 0.016));
-      for (let i = 0; i < substeps; i++) pos = stepPosition(pos, world, dt / substeps, upstairs ? upperSolid : CAMPUS_COLLIDERS);
+      for (let i = 0; i < substeps; i++) pos = stepPosition(pos, world, dt / substeps, wing ? hallSolid : upstairs ? upperSolid : CAMPUS_COLLIDERS);
       moved = Math.hypot(pos.x - before.x, pos.z - before.z);
       if (moved > 0.0005) {
         const targetAngle = Math.atan2(world.x, world.z);
@@ -2237,12 +2306,19 @@ export function createCampusScene(
       }
     }
     player.group.position.set(pos.x, 0, pos.z);
-    const browsing = upstairs && insideLibrary(pos);
+    const activeHall = wing ? hallAt(pos)?.id ?? null : null;
+    if (activeHall !== currentHall) { currentHall = activeHall; callbacks.onHall?.(activeHall); }
+    for(const {panel,x,z,sign,parent} of sliding) {
+      if(!parent.visible) continue;
+      const open = overview || Math.abs(pos.x-x)<2.6 && Math.abs(pos.z-z)<3;
+      panel.position.x = THREE.MathUtils.damp(panel.position.x,x+sign*(open?1.74:.55),12,dt);
+    }
+    const browsing = !wing && upstairs && insideLibrary(pos);
     if (browsing !== libraryNear) {
       libraryNear = browsing;
       callbacks.onLibrary?.(browsing);
     }
-    const onLanding = atStairs(pos, upstairs);
+    const onLanding = !wing && atStairs(pos, upstairs);
     if (onLanding !== stairsNear) {
       stairsNear = onLanding;
       callbacks.onStairs?.(onLanding);
@@ -2270,7 +2346,7 @@ export function createCampusScene(
     });
     mixers.forEach((m) => m.update(dt));
 
-    const near = (upstairs ? facultyNear(pos) : nearestStaff(pos))?.id ?? null;
+    const near = wing ? null : (upstairs ? facultyNear(pos) : nearestStaff(pos))?.id ?? null;
     if (near !== lastNear) { lastNear = near; callbacks.onNear(near); }
     const room = upstairs ? (pos.z >= 0 ? "lobby" : "supervisors") : roomAt(pos);
     if (room !== lastRoom) { lastRoom = room; callbacks.onRoom(room); }
@@ -2291,7 +2367,7 @@ export function createCampusScene(
     // Collision against every wall, not a fade: the eye is pulled in along
     // its ray before the first partition, feature wall or outer wall.
     const clear = !player.mixer ? pos : upstairs
-      ? resolveCamera(pos, wanted, .18, upperWalls)
+      ? resolveCamera(pos, wanted, .18, walls())
       : bestCamera(pos, wanted, [eyeAt(-shoulder), eyeAt(0)]);
     if (!upstairs) showZones(pos, yaw, overview, clear);
     else sun.castShadow = !overview;
@@ -2328,7 +2404,7 @@ export function createCampusScene(
       const d = Math.max(.01, Math.hypot(pos.x - x, pos.z - z));
       const k = (portrait ? 3.1 : 2.45) / d;
       const wantedEye = { x: x + (pos.x - x) * k, z: z + (pos.z - z) * k };
-      const cleared = resolveCamera(pos, wantedEye, .20, upstairs ? upperSolid : CAMPUS_COLLIDERS);
+      const cleared = resolveCamera(pos, wantedEye, .20, wing ? hallSolid : upstairs ? upperSolid : CAMPUS_COLLIDERS);
       camera.position.set(cleared.x, portrait ? 1.68 : 1.65, cleared.z);
       frameTarget = new THREE.Vector3(x, portrait ? .76 : 1.25, z);
       camera.lookAt(frameTarget);
@@ -2344,7 +2420,7 @@ export function createCampusScene(
       canvas.dataset.triangles = String(renderer.info.render.triangles);
       canvas.dataset.pixelRatio = String(renderer.getPixelRatio());
       canvas.dataset.room = room;
-      canvas.dataset.floor = upstairs ? "1" : "0";
+      canvas.dataset.floor = wing ? "2" : upstairs ? "1" : "0";
       canvas.dataset.guideSegments = String(ribbon.visible ? ribbon.count : 0);
       canvas.dataset.zones = [...currentZones].join(",");
       canvas.dataset.position = `${pos.x.toFixed(2)},${pos.z.toFixed(2)}`;
@@ -2357,6 +2433,14 @@ export function createCampusScene(
 
   return {
     setJoystick(x, y) { joystick = { x, y }; },
+    location() { return {...pos,yaw,floor:wing?2:upstairs?1:0}; },
+    wing(id) {
+      buildAnnex();
+      const h = halls.find(item=>item.id===id);
+      arrive(true,h?.position ?? liftStop(2),true);
+      yaw = h?.id==="lounge"?Math.PI/2:h && h.position.z>0?Math.PI:0;
+      player.group.rotation.y = Math.PI + yaw;
+    },
     library() { arrive(true, libraryArrival); yaw = Math.PI / 2; player.group.rotation.y = Math.PI + yaw; },
     lift(up) { arrive(up, up ? { x: 0, z: 3.4 } : PLAYER_SPAWN); },
     stairs(up) {

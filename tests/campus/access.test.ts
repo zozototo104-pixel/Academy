@@ -11,7 +11,7 @@ test('campus plans: admin controls, invoice ownership, expiration, paid voice ap
     const settings=new Map(), bills=new Map()
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>user}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
-    mock.module('@/lib/campus-publications',()=>({books:{}}))
+    mock.module('@/lib/campus-publications',()=>({books:{},units:{},guides:{}}))
     mock.module('@/lib/payments',()=>({getGatewayConfig:async()=>({mode})}))
     mock.module('@/lib/db',()=>({db:{
       user:{findUnique:async()=>student},

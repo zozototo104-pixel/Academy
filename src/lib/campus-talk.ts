@@ -160,7 +160,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
 
   const offers = context.cards.filter(c => c.href.startsWith('/apply?program=') && c.label === 'فتح طلب الالتحاق')
   const named = offers.filter(c => c.title && text.includes(normalize(c.title)))
-  if (!named.length && previous && previous.length <= 500 && /^(?:وبعدين|وكيف|كم سعره|شو رسومه|بدي اقدم عليه|شو وثائقه|كيف اقدم عليها|كيف اتحقق)/.test(text)) {
+  if (!named.length && previous && previous.length <= 500 && /^(?:المنح|منح|بدي منحة|كم الرسوم|كم تكلف|كيف اسجل|وبعدين|وكيف|كم سعره|شو رسومه|بدي اقدم عليه|شو وثائقه|كيف اقدم عليها|كيف اتحقق)/.test(text)) {
     const priorOffers = offers.filter(c => c.title && normalize(previous).includes(normalize(c.title)))
     if (priorOffers.length === 1) named.push(priorOffers[0])
   }
