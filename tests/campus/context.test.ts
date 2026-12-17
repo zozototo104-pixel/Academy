@@ -115,6 +115,7 @@ describe('campus context isolation', () => {
         actor=visitor
         const view=await readCampusContext()
         assert.equal(view.name,null)
+        assert.equal(view.grantStatus,'unverified')
         assert.equal(view.programs.length,0)
         assert.equal(view.cards.length,1)
         assert.equal(view.cards[0].href,'/apply?program=p1')

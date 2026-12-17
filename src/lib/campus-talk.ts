@@ -144,7 +144,15 @@ export function answerCampusQuestion(query: Question, context: CampusContext) {
     .map(card => [card.title, card.detail].filter(Boolean).join(' — '))
   if (intent === 'scholarship') {
     if (context.grantStatus === 'unverified') facts.push('تعذّر التحقق من كل المنح الآن. راجع نموذج الطلب أو أعد المحاولة.')
-    else if (context.grantStatus === 'verified' && !candidates.some(grantOpen)) facts.push('لا تظهر منح متاحة حاليًا لهذا الاختيار.')
+    else if (context.grantStatus === 'verified' && !candidates.some(grantOpen)) {
+      const title = programId && (selected?.title || context.cards.find(card =>
+        card.programId === programId && card.desk === 'admissions-officer' && card.label === 'فتح طلب الالتحاق',
+      )?.title)
+      if (matches.length) facts.push('المنحة المذكورة ليست متاحة حاليًا.')
+      else if (title) facts.push('لا تظهر منح متاحة حاليًا لبرنامج «' + title + '».')
+      else if (programId) facts.push('لا تظهر منح متاحة حاليًا للبرنامج المحدد.')
+      else facts.push('لا تظهر منح عامة متاحة حاليًا في الأكاديمية.')
+    }
     if (cards.length > relevant.length && !matches.length) facts.push('لمراجعة بقية العروض افتح صفحة طلب الالتحاق.')
   }
   if (topic.personal && !facts.length) {

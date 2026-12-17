@@ -45,7 +45,9 @@ async function publicCards(): Promise<{ cards: CampusCard[]; grantStatus: 'verif
     offers.some(offer => offer.programId === p.id && offer.desk === 'admissions-officer') &&
     !['SERVICE', 'ACCREDITATION'].includes(p.category) && p.credentialType !== 'SERVICE',
   ).map(program => [program.id, program]))
-  if (!scholarshipOrganizationEnabled() || !eligible.size) return { cards: offers, grantStatus: 'verified' }
+  // A disabled feed cannot establish that the academy has no active grants.
+  if (!scholarshipOrganizationEnabled()) return { cards: offers, grantStatus: 'unverified' }
+  if (!eligible.size) return { cards: offers, grantStatus: 'verified' }
 
   const now = new Date()
   const grants: CampusCard[] = []
