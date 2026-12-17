@@ -12,7 +12,7 @@ import {
 import CampusAcademic from "./CampusAcademic";
 import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
 import { CampusDesk, useVisitData } from "./CampusDesk";
-import { deskFor, services, visits } from "./campus-services";
+import { deskFor, visits } from "./campus-services";
 import type { CampusSceneApi } from "./campus-scene";
 
 type Status = "loading" | "ready" | "error";
@@ -145,12 +145,6 @@ export default function CampusPreview() {
 
   const near = directory.find((p) => p.id === nearId) ?? null;
   const topic = talkingTo?.topics.find((t) => t.id === topicId) ?? null;
-
-  function topicLink(label: string, href: string): [string, string] {
-    if (!program || !/^\/dashboard(?:\?|$)/.test(href) || /tab=(payments|researcher)/.test(href)) return [label, href];
-    if (applicant) return ["تتبّع طلبك", "/apply?tab=track"];
-    return [label, "/dashboard/program/" + encodeURIComponent(program.id) + href.slice("/dashboard".length)];
-  }
 
   const moveJoystick = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -433,21 +427,12 @@ export default function CampusPreview() {
             <option value="">اختر برنامجك</option>
             {data.programs.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
           </select>}
-          <p aria-live="polite" className="mb-3 text-sm leading-6">{topic ? topic.answer.replace(/^مسار معاينة — /, "") : talkingTo.greeting}</p>
+          <p aria-live="polite" className="mb-3 text-sm leading-6">{talkingTo.greeting}</p>
           {program && !applicant &&
             ["academic-supervisor", "advisor", "exams-appeals", "faculty-exams"].includes(talkingTo.id) &&
             <CampusAcademic key={program.id} programId={program.id} />}
           {data && <CampusDesk key={JSON.stringify([talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program}
-            answer={topic?.answer.replace(/^مسار معاينة — /, "") ?? talkingTo.greeting} move={move} canWalk={status === "ready"} />}
-          {topic && (
-            <div className="mb-3 flex flex-wrap gap-2">
-              {services[topic.id]?.map(([label, href]) => topicLink(label, href))
-                .filter((link, i, links) => links.findIndex(other => other[1] === link[1]) === i)
-                .map(([label, href]) => (
-                <a key={href} href={href} target="_blank" rel="noopener noreferrer" className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-bold">{label} ↗</a>
-              ))}
-            </div>
-          )}
+            initialQuestion={topic?.question} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
           {talkingTo.id === "reception" && (
             <div className="mb-3">
               <div className="grid gap-2">
@@ -461,26 +446,11 @@ export default function CampusPreview() {
             </div>
           )}
           <div className="flex flex-wrap gap-2">
-            {talkingTo.topics.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTopicId(t.id)}
-                className={`rounded-full px-3.5 py-2 text-[13px] font-bold ${topicId === t.id ? "bg-[#c9a45c] text-[#141c2e]" : "bg-[#1b2c4d] hover:bg-[#24365c]"}`}
-              >
-                {t.question}
-              </button>
-            ))}
             {talkingTo.id !== "reception" && (
               <button type="button" onClick={() => visit("reception")} className="rounded-full px-3 py-2 text-sm text-amber-200">خدمة أخرى من الاستقبال</button>
             )}
             {talkingTo.id === "admissions-officer" && <button type="button" onClick={() => visit("pay")} className="rounded-full bg-teal-800 px-3 py-2 text-sm">انتقل إلى مسؤولة الدفع</button>}
             {talkingTo.id === "academic-supervisor" && <button type="button" onClick={() => visit("contact")} className="rounded-full bg-teal-800 px-3 py-2 text-sm">اصعد إلى مكتب المشرف</button>}
-            {topic && (
-              <button type="button" onClick={() => setTopicId(null)} className="rounded-full bg-white/10 px-3.5 py-2 text-[13px] font-bold">
-                سؤال آخر
-              </button>
-            )}
           </div>
         </section>
       )}

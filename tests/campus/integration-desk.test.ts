@@ -23,7 +23,7 @@ function render(desk: string, program?: Program, name: string | null = 'Student'
   }))
   return renderToStaticMarkup(createElement(CampusDesk, {
     desk, program, data: { name, programs: program ? [program] : [], cards },
-    answer: '', canWalk: false, move: () => {},
+    initialQuestion: '', canWalk: false, move: () => {},
   }))
 }
 
@@ -76,3 +76,15 @@ test('visitor can type without microphone or speech controls, signed-in student 
   expect(guest).not.toContain('استمع للرد');
   expect(render('reception')).toContain('إملاء السؤال');
 });
+
+test('suggested questions render as actions, not a prewritten answer', () => {
+  const question = 'هل توجد منح أو إعفاءات؟'
+  const html = renderToStaticMarkup(createElement(CampusDesk, {
+    desk: 'finance-scholarships', data: { name: null, programs: [], cards: [] },
+    initialQuestion: question, questions: [question], canWalk: false, move: () => {},
+  }))
+  expect(html).toContain('أسئلة مقترحة')
+  expect(html).toContain(question)
+  expect(html).not.toContain('مسار معاينة')
+  expect(html).not.toContain('تعذّر التحقق')
+})

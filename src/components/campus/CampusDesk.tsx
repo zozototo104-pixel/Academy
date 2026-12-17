@@ -128,37 +128,47 @@ function answerActions(reply: Reply, program?: Program) {
 }
 
 type Props = {
-  desk: string; data: VisitData; program?: Program; answer: string;
+  desk: string; data: VisitData; program?: Program; initialQuestion?: string; questions?: string[];
   move: (id: string, walk: boolean) => void; canWalk: boolean;
 };
-export function CampusDesk({ desk, data, program, answer, move, canWalk }: Props) {
-  const [question, setQuestion] = useState("");
+export function CampusDesk({ desk, data, program, initialQuestion = "", questions = [], move, canWalk }: Props) {
+  const [question, setQuestion] = useState(initialQuestion);
   const [submitted, setSubmitted] = useState("");
   const [reply, setReply] = useState<Reply>();
   const [pending, setPending] = useState(false);
   const request = useRef<AbortController | null>(null);
-  useEffect(() => () => request.current?.abort(), []);
-  const ask = async () => {
-    if (!question.trim() || pending) return;
+  useEffect(() => () => {
+    const current = request.current;
+    request.current = null;
+    current?.abort();
+  }, []);
+  const ask = async (text: string) => {
+    const asked = text.trim();
+    if (!asked || request.current) return;
     const controller = new AbortController();
     request.current = controller;
     setPending(true);
-    setSubmitted(question.trim());
+    setQuestion(asked);
+    setSubmitted(asked);
     setReply(undefined);
     const timer = window.setTimeout(() => controller.abort(), 20000);
     try {
       const res = await fetch("/api/campus/talk", {
         method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ desk, question: question.trim(), programId: program?.id }), signal: controller.signal,
+        body: JSON.stringify({ desk, question: asked, programId: program?.id }), signal: controller.signal,
       });
       const result = await res.json();
-      if (res.ok && typeof result.answer === "string") setReply(result);
-      else setReply({ desk, answer: result.error || "تعذّر الرد. جرّب فتح الخدمة مباشرة." });
+      if (request.current !== controller) return;
+      if (res.ok && typeof result?.answer === "string") setReply(result);
+      else setReply({ desk, answer: typeof result?.error === "string" ? result.error : "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
     } catch {
-      setReply({ desk, answer: "تعذّر الاتصال بالمكتب الآن. يمكنك استخدام روابط الخدمة." });
+      if (request.current === controller) setReply({ desk, answer: "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
     } finally {
       window.clearTimeout(timer);
-      setPending(false);
+      if (request.current === controller) {
+        request.current = null;
+        setPending(false);
+      }
     }
   };
   const destination = reply?.desk === "exams-appeals" ? "faculty-exams" : reply?.desk;
@@ -170,13 +180,18 @@ export function CampusDesk({ desk, data, program, answer, move, canWalk }: Props
     return c.desk === desk || (desk === "faculty-exams" && c.desk === "exams-appeals");
   });
   return <>
-    <form className="mb-2 flex gap-2" onSubmit={e => { e.preventDefault(); void ask(); }}>
+    <form className="mb-2 flex gap-2" onSubmit={e => { e.preventDefault(); void ask(question); }}>
       <input value={question} onChange={e => setQuestion(e.target.value)} disabled={pending} maxLength={500}
         className="min-w-0 flex-1 rounded-xl border border-white/30 bg-white/10 px-3 py-2 text-base" autoComplete="off"
         aria-label="سؤال للدليل" placeholder="اكتب سؤالك للدليل…" />
       <button disabled={!question.trim() || pending} className="rounded-xl bg-teal-700 px-4 disabled:opacity-50">{pending ? "لحظة…" : "اسأل"}</button>
     </form>
-    {data.name && <CampusVoice disabled={pending} onText={s => setQuestion(s.slice(0,500))} answer={reply?.answer || answer} />}
+    {questions.length > 0 && <div aria-label="أسئلة مقترحة" className="mb-2 flex flex-wrap gap-2">
+      {questions.map(text => <button key={text} type="button" disabled={pending}
+        className="rounded-full bg-[#1b2c4d] px-3 py-2 text-sm hover:bg-[#24365c] disabled:opacity-50"
+        onClick={() => { void ask(text); }}>{text}</button>)}
+    </div>}
+    {data.name && <CampusVoice disabled={pending} onText={s => setQuestion(s.slice(0,500))} answer={reply?.answer ?? ""} />}
     {reply && <div aria-live="polite" className="my-2 whitespace-pre-line rounded-xl bg-sky-900/50 p-3 text-sm leading-6">
       {reply.answer}
       <div className="mt-2 flex flex-wrap gap-2">
