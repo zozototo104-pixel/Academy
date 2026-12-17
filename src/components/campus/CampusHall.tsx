@@ -1,4 +1,6 @@
 "use client";
+import {Review,type HubState} from "./CampusHub";
+import {CampusBoard} from "./CampusBoard";
 import {useEffect,useRef,useState} from "react";
 import {studyFacts} from "./campus-academic";
 import {halls} from "./campus-data";
@@ -120,7 +122,18 @@ const destinations:Record<string,[string,string,string,string]>={
  international:["administration","الاعتماد والشراكات","/agent","الوكالات"],
  lounge:["reception","لقاء الاستقبال","/contact","تواصل مع الأكاديمية"]
 };
-export function Hall(props:Actions&{news?:string;id:string;close:()=>void;library:(s:Shelf)=>void}){
+const requests:Record<string,string>={
+  lounge:"اقتراح نشاط طلابي للإدارة أو طلب المشاركة في النشاط المعلن",
+  international:"طلب شراكة أو استفسار عن الاعتراف بالمؤهل في دولة محددة",
+  alumni:"طلب متابعة خريج أو ترشيح فرصة مهنية",
+  graduation:"طلب المشاركة في حفل التخرّج أو الاستفسار عن إصدار الشهادة",
+  career:"طلب جلسة إرشاد مهني حسب المؤهل والهدف",
+  "research-centre":"طلب مراجعة مقترح بحث أو موعد مناقشة",
+  practice:"طلب تدريب على موضوع أو وحدة",
+  meetings:"طلب موعد مع الإدارة",
+  "lecture-hall":"استفسار عن لقاء أو مشكلة في دخول المحاضرة"
+};
+export function Hall(props:Actions&{tickets?:HubState["tickets"];news?:string;id:string;close:()=>void;library:(s:Shelf)=>void}){
   const {id,close,library,choose,data,openService}=props;
   const modal=useRef<HTMLDialogElement>(null);
   const [lesson,select]=useState(0);
@@ -129,16 +142,18 @@ export function Hall(props:Actions&{news?:string;id:string;close:()=>void;librar
   const labels:Record<string,string>={graduation:"فتح الشهادات",alumni:"فتح الشهادات",meetings:"فتح الإشراف","research-centre":"بحث التخرج","lecture-hall":"فتح المحاضرات",practice:"فتح التقييمات"};
   return <dialog dir="rtl" ref={modal} onCancel={close} className="m-auto max-h-[90dvh] w-[min(92vw,740px)] space-y-4 overflow-auto rounded-2xl bg-slate-50 p-5 text-slate-900 backdrop:bg-black/75">
     <header className="flex justify-between"><h2 className="text-xl font-bold">{halls.find(h=>h.id===id)?.role}</h2><button onClick={close}>عودة للمقر ×</button></header>
+    {data&&<Review key={id} desk={id} tickets={props.tickets} service={requests[id]}/>}
     {props.news&&<p className="whitespace-pre-line rounded-xl bg-amber-100 p-3">{props.news}</p>}
     {data?.cards.filter(c=>c.label===labels[id]&&canOpenService(c.href)).map((c,i)=><button key={i} className={btn} onClick={()=>openService(c)}>{c.label} · {c.title} · {c.detail}</button>)}
     {id==="meetings"&&data?.programs.filter(p=>!p.applicantOnly&&p.supervisor).map(p=><Appointment key={p.id} programId={p.id} title={p.title}/>)}
+    {id==="lecture-hall"&&data&&<CampusBoard/>}
     {id==="career"&&<Reception {...props}/>}
     {target&&<div className="flex flex-wrap gap-3"><button className={btn} onClick={()=>choose(target[0])}>{target[1]}</button><a className={btn} target="_blank" rel="noopener noreferrer" href={target[2]}>{target[3]} ↗</a></div>}
     {id==="research-centre"&&<button className={btn} onClick={()=>library("research")}>تصفّح الأبحاث المنشورة</button>}
     {(id==="practice"||id==="lecture-hall")&&<>
       <div className="flex flex-wrap gap-2"><a className={btn} href="/dashboard?tab=lectures" target="_blank" rel="noopener noreferrer">دخول المحاضرات الرسمية ↗</a>
-      <button className={btn} onClick={()=>choose("lecturer")}>ارفع يدك · اسأل المحاضر الافتراضي</button><button className={btn} onClick={()=>library("unit")}>شرائح من المحاضرات المنشورة</button></div>
-      <p className="text-sm">للمشاركة مع المحاضر البشري اختر محاضرتك ثم «انضم إلى المحاضرة». داخل لقاء Zoom افتح «التفاعلات» ثم «رفع اليد» وانتظر السماح بالكلام. للتراجع اختر «خفض اليد». السبورة هنا للتدريب الشخصي.</p>
+      <button className={btn} onClick={()=>choose("lecturer")}>اسأل المحاضر الافتراضي</button><button className={btn} onClick={()=>library("unit")}>شرائح من المحاضرات المنشورة</button></div>
+      <p className="text-sm">للمشاركة مع المحاضر البشري اختر محاضرتك ثم «انضم إلى المحاضرة». داخل لقاء Zoom افتح «التفاعلات» ثم «رفع اليد» وانتظر السماح بالكلام. للتراجع اختر «خفض اليد». السبورة أسفل دروس التعريف شخصية.</p>
       <label>دروس التعريف بالأكاديمية <select className={input} value={lesson} onChange={e=>select(Number(e.target.value))}>{lessons.map(([name],i)=><option key={name} value={i}>{name}</option>)}</select></label>
       <Slides key={lesson} text={lessons[lesson][1]}/>
     </>}

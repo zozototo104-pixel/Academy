@@ -4,7 +4,7 @@ import { db } from '@/lib/db'
 import { clientIpFromHeaders } from '@/lib/rate-limit'
 
 const WINDOW_MS = 60_000
-const LIMITS = { context: 60, talk: 60, library: 60, access: 60, hub: 30 } as const
+const LIMITS = { context: 60, talk: 60, library: 60, access: 60, hub: 30, board: 45 } as const
 
 // The existing KeyRateWindow compound key is shared by all replicas. Campus
 // never falls back to an in-memory allowance if its rate store is unreachable.
@@ -12,13 +12,14 @@ export async function campusRateLimitResponse(
   request: Request,
   scope: keyof typeof LIMITS,
   headers: Record<string, string>,
+  actor?:string,
 ) {
   const now = Date.now()
   const start = Math.floor(now / WINDOW_MS) * WINDOW_MS
   const windowStart = new Date(start)
   const window = String(WINDOW_MS)
   const keyHash = createHash('sha256')
-    .update('academy-campus:' + scope + ':' + clientIpFromHeaders(request.headers))
+    .update('academy-campus:' + scope + ':' + (actor || clientIpFromHeaders(request.headers)))
     .digest('hex')
   try {
     // Align retention with the academy's existing rate-window cleanup.

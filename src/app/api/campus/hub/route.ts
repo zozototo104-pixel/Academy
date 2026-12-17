@@ -32,7 +32,7 @@ export async function GET(req:NextRequest){
       else if(admin)totals[row.key.slice(start.length)]=row.value
     }
     const tickets=user?await db.humanHandoffRequest.findMany({where:{source,...(admin?{status:{not:'CLOSED'}}:{requesterId:user.id})},
-      select:{id:true,subject:true,status:true,createdAt:true,...(admin?{message:true,email:true}:{})},orderBy:{createdAt:admin?'asc':'desc'},take:admin?80:8}):[]
+      select:{id:true,subject:true,status:true,createdAt:true,campusReply:{select:{body:true}},...(admin?{message:true,email:true}:{})},orderBy:{createdAt:admin?'asc':'desc'},take:admin?80:8}):[]
     return result({profiles,news,totals,tickets,month:month()})
   }catch{return failed()}
 }
@@ -44,6 +44,7 @@ export async function POST(req:NextRequest){
     const body=await req.json().catch(()=>null)
     if(!body)return deny()
     const desk=directory.find(d=>d.id===body.desk)
+    const location=desk||halls.find(d=>d.id===body.desk)
     const {action}=body
     if(action==='event'&&desk&&['submitted','visit','positive','negative','apply','service','payment'].includes(body.event)){
       const topic=visits.find(v=>v.id===body.intent)?.id||'other'
@@ -53,16 +54,28 @@ export async function POST(req:NextRequest){
     }
     const user=await accessUser()
     if(!user)return result({error:'سجّل الدخول لتتبّع الطلب أو استخدم صفحة التواصل.'},401)
-    if(action==='ticket'&&desk){
+    if(action==='ticket'&&location){
       const message=clean(body.message,1200)
       if(!message||!user.emailVerifiedAt)return result({error:'أكّد البريد واكتب تفاصيل الطلب.'},400)
-      const subject=(body.complaint?'شكوى · ':'مراجعة · ')+desk.role
-      const ticket=await db.humanHandoffRequest.create({data:{source,requesterId:user.id,name:user.name,email:user.email,subject,message,sourceRef:desk.id},select:{id:true}})
+      const subject=(body.complaint?'شكوى · ':desk?'مراجعة · ':'طلب · ')+location.role
+      const ticket=await db.humanHandoffRequest.create({data:{source,requesterId:user.id,name:user.name,email:user.email,subject,message,sourceRef:location.id},select:{id:true}})
       return result(ticket)
     }
     if(user.role!=='ADMIN')return deny()
     if(action==='news'&&[...halls,...directory].some(d=>d.id===body.desk)){
       await save(notice+body.desk,clean(body.text,1000))
+    }else if(action==='reply'&&typeof body.id==='string'){
+      const message=clean(body.message,1800)
+      if(!message)return deny()
+      const data={body:message,authorId:user.id}
+      const updated=await db.$transaction(async tx=>{
+        const changed=await tx.humanHandoffRequest.updateMany({where:{id:body.id,source,status:{not:'CLOSED'}},
+          data:{status:'CONTACTED',contactedAt:new Date(),assignedToId:user.id,assignedAt:new Date()}})
+        if(!changed.count)return false
+        await tx.campusTicketReply.upsert({where:{ticketId:body.id},create:{ticketId:body.id,...data},update:data})
+        return true
+      })
+      if(!updated)return deny()
     }else if(action==='status'&&typeof body.id==='string'&&['IN_PROGRESS','CONTACTED','CLOSED'].includes(body.status)){
       const changed=await db.humanHandoffRequest.updateMany({where:{id:body.id,source,status:{not:'CLOSED'}},
         data:{status:body.status,assignedToId:user.id,assignedAt:new Date(),...(body.status==='CLOSED'?{closedAt:new Date()}:{})}})

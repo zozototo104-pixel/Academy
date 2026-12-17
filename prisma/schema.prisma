@@ -962,6 +962,7 @@ model LectureSeries {
 }
 
 model LectureSession {
+  campusEntries CampusBoardEntry[]
   id String @id @default(cuid())
   seriesId String
   series LectureSeries @relation(fields: [seriesId], references: [id], onDelete: Cascade)
@@ -1968,6 +1969,7 @@ model ContactMessage {
 }
 
 model HumanHandoffRequest {
+  campusReply CampusTicketReply?
   id          String   @id @default(cuid())
   requesterId String?
   requester   User?    @relation("HumanHandoffRequester", fields: [requesterId], references: [id], onDelete: SetNull)
@@ -4437,3 +4439,23 @@ model AcademicResearchReviewAssignment {
   @@index([reviewerId, status])
 }
 
+
+model CampusBoardEntry {
+  sessionId String
+  session   LectureSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  audience  String
+  slot      String
+  content   String
+  updatedAt DateTime @updatedAt
+
+  @@id([sessionId, audience, slot])
+  @@index([updatedAt])
+}
+
+model CampusTicketReply {
+  ticketId String @id
+  ticket HumanHandoffRequest @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  body String
+  authorId String
+  updatedAt DateTime @updatedAt
+}

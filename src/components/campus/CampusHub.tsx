@@ -4,7 +4,7 @@ import type {Profile} from "../../lib/campus-hub";
 import {visits} from "../../lib/campus-intents";
 import {directory,halls} from "./campus-data";
 
-type State={profiles:Record<string,Profile>;tickets:{id:string;subject:string;email?:string;message?:string;status:string}[];news:Record<string,string>;totals:Record<string,string>;month:string};
+export type HubState={profiles:Record<string,Profile>;tickets:{id:string;subject:string;campusReply?:{body:string}|null;email?:string;message?:string;status:string}[];news:Record<string,string>;totals:Record<string,string>;month:string};
 const path="/api/campus/hub";
 const btn="rounded-lg bg-teal-800 px-3 py-2 text-sm text-white disabled:opacity-50";
 const field="w-full rounded-lg border bg-white p-2 text-slate-900";
@@ -17,7 +17,7 @@ async function request(body?:object,admin=false){
 }
 export function track(desk:string,event:string){void request({desk,action:"event",event}).catch(()=>null);}
 export function useHub(data:unknown){
-  const [state,show]=useState<{owner:unknown;state:State}>();
+  const [state,show]=useState<{owner:unknown;state:HubState}>();
   useEffect(()=>{
     let current=true;
     if(data) void request().then(s=>{if(current)show({owner:data,state:s});}).catch(()=>{if(current)show(undefined);});
@@ -25,8 +25,9 @@ export function useHub(data:unknown){
   },[data]);
   return data && state?.owner===data ? state?.state : undefined;
 }
-export function Review({desk,intent,rate=false,tickets}:{intent?:string;desk:string;rate?:boolean;tickets?:State["tickets"]}){
+export function Review({desk,intent,rate=false,tickets,service}:{service?:string;intent?:string;desk:string;rate?:boolean;tickets?:HubState["tickets"]}){
   const [message,set]=useState("");
+  const [recent,view]=useState<HubState["tickets"]>();
   const [why,reason]=useState("");
   const [busy,wait]=useState(false);
   const [done,finish]=useState(false);
@@ -43,11 +44,13 @@ export function Review({desk,intent,rate=false,tickets}:{intent?:string;desk:str
     </select>
     <button className="underline" disabled={busy} onClick={()=>void send({action:"event",event:"negative",reason:why,intent})}>تقييم سلبي بلا نص السؤال</button>
     </>}{message}</div>;
-  return <details className="my-2 text-sm"><summary className="cursor-pointer text-amber-200">طلب مراجعة بشرية أو شكوى · متابعة طلباتي</summary>
-    {tickets?.map(t=><p key={t.id}>{t.subject} · {statuses[t.status]} · <bdi>{t.id}</bdi></p>)}
+  return <details className="my-2 text-sm"><summary className={service?"cursor-pointer font-bold text-teal-900":"cursor-pointer text-amber-200"}>{service||"طلب مراجعة بشرية أو شكوى"} · متابعة طلباتي</summary>
+    <button type="button" className="my-2 underline" onClick={()=>void request().then(data=>view(data.tickets)).catch(()=>set("تعذّر تحديث الطلبات."))}>تحديث الردود</button>
+    {(recent||tickets)?.map(t=><div key={t.id} className="my-2 border-b p-2">{t.subject} · {statuses[t.status]} · <bdi>{t.id}</bdi>
+      {t.campusReply&&<p className="whitespace-pre-wrap break-words rounded bg-teal-50 p-2 text-teal-950">رد الإدارة · {t.campusReply.body}</p>}</div>)}
     {!done&&<form className="my-2 space-y-2" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);void send({action:"ticket",message:f.get("message"),complaint:f.has("complaint")});}}>
       <p>للحساب المؤكّد. يصل للإدارة نص الطلب وبريد حسابك. اترك الأكواد والبيانات الحساسة خارج الطلب. للزائر <a className="underline" href="/contact" target="_blank" rel="noopener noreferrer">صفحة التواصل ↗</a></p>
-      <textarea className={field} name="message" required maxLength={1200} placeholder="ما الذي تحتاج مراجعته؟"/>
+      <textarea className={field} name="message" required maxLength={1200} placeholder={service||"ما الذي تحتاج مراجعته؟"}/>
       <label><input type="checkbox" name="complaint"/> شكوى</label> <button className={btn} disabled={busy}>إرسال للإدارة</button>
     </form>}<p role="status">{message}</p>
   </details>;
@@ -55,7 +58,7 @@ export function Review({desk,intent,rate=false,tickets}:{intent?:string;desk:str
 const events:Record<string,string>={visit:"دخول المقر",submitted:"إشارات إتمام الطلب داخل المقر",apply:"فتح طلب التحاق",service:"فتح خدمة",payment:"فتح مركز الدفع",ai:"ردود بالذكاء",records:"ردود من السجلات",positive:"مفيد",negative:"يحتاج توضيحًا",incomplete:"خطوات ناقصة",accuracy:"دقة المعلومة",broken:"تعذّر الفتح"};
 export function ManageHub(){
   const [desk,pick]=useState("reception");
-  const [state,show]=useState<State>();
+  const [state,show]=useState<HubState>();
   const [note,set]=useState("");
   const [busy,wait]=useState(false);
   async function load(body?:object){
@@ -92,6 +95,10 @@ export function ManageHub(){
         {Object.entries(state.totals).map(([key,n])=>{const [id,event,topic]=key.split("_");return <p key={key}>{directory.find(d=>d.id===id)?.role} · {events[event]} {visits.find(v=>v.id===topic)?.label} · {n}</p>;})}</details>
       <b>طلبات المقر المفتوحة · {state.tickets.length}</b>
       {state.tickets.map(t=><article key={t.id} className="rounded-lg border p-2"><b>{t.subject} · {statuses[t.status]}</b><p>{t.email} · {t.id}</p><p className="whitespace-pre-wrap break-words">{t.message}</p>
+        <form className="my-2" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);if(window.confirm("حفظ الرد وإظهاره لصاحب الطلب في المقر؟"))void load({action:"reply",id:t.id,message:f.get("response")});}}>
+          <textarea key={t.campusReply?.body} className={field} name="response" maxLength={1800} required defaultValue={t.campusReply?.body} placeholder="رد خاص لصاحب الطلب"/>
+          <button className={btn}>{t.campusReply?"تحديث الرد":"إرسال الرد داخل المقر"}</button>
+        </form>
         {["IN_PROGRESS","CONTACTED","CLOSED"].map(status=><button type="button" className={btn+" m-1"} key={status} onClick={()=>{if(status!=="CLOSED"||window.confirm("إغلاق الطلب؟"))void load({action:"status",status,id:t.id});}}>{statuses[status]}</button>)}</article>)}
     </fieldset>}
   </details>;
