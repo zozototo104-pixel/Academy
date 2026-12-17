@@ -131,21 +131,32 @@ test('stalled staff model times out, recovers, and lightweight view releases the
   expect(requestsAfterRelease).toEqual([])
 
   // Releasing must not poison the next scene: starting 3D again recreates it
-  // and loads the staff model once for the new scene.
+  // and loads the staff model for the new scene.
   released = false
   await tapScene(page.getByRole('button', { name: 'تشغيل التجوّل الثلاثي الأبعاد' }))
   await expectCampusSceneReady(page)
-  expect(requestTimes).toHaveLength(3)
+  // Under software WebGL the restarted scene can itself hit the loader's 8s
+  // deadline once (run 50101851175); recovery is still bounded, and any
+  // fourth request must be that deadline retry, not a duplicate load.
+  expect(requestTimes.length).toBeGreaterThanOrEqual(3)
+  expect(requestTimes.length).toBeLessThanOrEqual(4)
+  if (requestTimes.length === 4) {
+    expect(requestTimes[3] - requestTimes[2]).toBeGreaterThanOrEqual(7_500)
+  }
 })
 
 for (const failures of [1, 3]) {
   test(`staff model recovers after ${failures} HTTP 503 response${failures === 1 ? '' : 's'}`, async ({ page }) => {
     test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
     test.setTimeout(240_000)
+    const requestTimes: number[] = []
     let attempts = 0
-    await page.route('**/woman-suit.glb*', route => ++attempts <= failures
-      ? route.fulfill({ status: 503, body: 'offline' })
-      : route.continue())
+    await page.route('**/woman-suit.glb*', route => {
+      requestTimes.push(Date.now())
+      return ++attempts <= failures
+        ? route.fulfill({ status: 503, body: 'offline' })
+        : route.continue()
+    })
 
     await page.goto('/campus', { waitUntil: 'domcontentloaded' })
     if (failures === 3) {
@@ -157,6 +168,12 @@ for (const failures of [1, 3]) {
       await tapScene(alert.getByRole('button', { name: 'إعادة تشغيل المشهد' }))
     }
     await expectCampusSceneReady(page)
-    expect(attempts).toBe(failures + 1)
+    // After exhaustion the restart can hit the 8s loader deadline once under
+    // software WebGL (run 50101851175); allow only that bounded extra retry.
+    expect(attempts).toBeGreaterThanOrEqual(failures + 1)
+    expect(attempts).toBeLessThanOrEqual(failures + (failures === 3 ? 2 : 1))
+    if (attempts === failures + 2) {
+      expect(requestTimes.at(-1)! - requestTimes.at(-2)!).toBeGreaterThanOrEqual(7_500)
+    }
   })
 }
