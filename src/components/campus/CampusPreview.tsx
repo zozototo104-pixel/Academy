@@ -19,6 +19,9 @@ type Status = "loading" | "ready" | "error";
 
 export default function CampusPreview() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const mapRef = useRef<HTMLElement>(null);
+  const mapButtonRef = useRef<HTMLButtonElement>(null);
+  const mapCloseRef = useRef<HTMLButtonElement>(null);
   const dialogueRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const fallbackTitleRef = useRef<HTMLHeadingElement>(null);
@@ -50,6 +53,13 @@ export default function CampusPreview() {
   const [night, setNight] = useState(false);
   const [overview, setOverview] = useState(false);
   const [showMap, setShowMap] = useState(false);
+  useEffect(() => {
+    if (showMap) mapCloseRef.current?.focus({ preventScroll: true });
+  }, [showMap]);
+  const closeMap = () => {
+    setShowMap(false);
+    mapButtonRef.current?.focus({ preventScroll: true });
+  };
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const joystickId = useRef<number | null>(null);
 
@@ -96,7 +106,9 @@ export default function CampusPreview() {
 
   const openDialogue = useCallback((person: CampusStaff) => {
     const current = document.activeElement;
-    if (current instanceof HTMLElement && !dialogueRef.current?.contains(current)) returnFocusRef.current = current;
+    if (current instanceof HTMLElement && !dialogueRef.current?.contains(current)) {
+      returnFocusRef.current = mapRef.current?.contains(current) ? mapButtonRef.current : current;
+    }
     setDestination(null);
     apiRef.current?.guide(null);
     setOverview(false);
@@ -181,7 +193,7 @@ export default function CampusPreview() {
 
   const goTo = (id: CampusRoomId) => {
     setDestination(null);
-    setShowMap(false);
+    closeMap();
     setOverview(false);
     apiRef.current?.teleport(id);
   };
@@ -214,7 +226,7 @@ export default function CampusPreview() {
           </p>
         </div>
         <div className="pointer-events-auto flex flex-wrap justify-end gap-1.5">
-          <button type="button" onClick={() => setShowMap((v) => !v)} className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]">
+          <button ref={mapButtonRef} type="button" aria-expanded={showMap} aria-controls={showMap ? "campus-map" : undefined} onClick={() => showMap ? closeMap() : setShowMap(true)} className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]">
             الخريطة
           </button>
           <button
@@ -264,10 +276,14 @@ export default function CampusPreview() {
         </nav>
       )}
       {showMap && (
-        <section className="absolute inset-x-3 top-24 max-h-[72dvh] overflow-y-auto z-30 mx-auto max-w-xl rounded-3xl border border-white/15 bg-[#0d1628]/96 p-4 shadow-2xl sm:top-28" aria-label="خريطة المقر">
+        <section ref={mapRef} id="campus-map" onKeyDown={event => {
+          if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          closeMap();
+        }} className="absolute inset-x-3 top-24 max-h-[72dvh] overflow-y-auto z-30 mx-auto max-w-xl rounded-3xl border border-white/15 bg-[#0d1628]/96 p-4 shadow-2xl sm:top-28" aria-label="خريطة المقر">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="font-black">الطابق الأرضي</h2>
-            <button type="button" onClick={() => setShowMap(false)} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold">إغلاق</button>
+            <button ref={mapCloseRef} type="button" onClick={closeMap} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold">إغلاق</button>
           </div>
           {/* Plan, north rooms above the lobby, admissions on the right */}
           <div dir="ltr" className="mb-3 grid grid-cols-4 gap-1.5 text-center text-[11px] font-bold">
