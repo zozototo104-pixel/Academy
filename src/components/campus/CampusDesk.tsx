@@ -175,7 +175,7 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
   const target = directory.find(p => p.id === destination && p.id !== desk);
   const cards = data.cards.filter(c => {
     if (program && c.programId && c.programId !== program.id &&
-        (c.label === "مراجعة المنحة" || !c.href.startsWith("/apply?program="))) return false;
+        (c.desk === "finance-scholarships" || !c.href.startsWith("/apply?program="))) return false;
     if (desk === "reception") return !!data.name && c.label !== "مراجعة المنحة" && !c.href.startsWith("/apply?program=");
     return c.desk === desk || (desk === "faculty-exams" && c.desk === "exams-appeals");
   });

@@ -13,6 +13,7 @@ import CampusAcademic from "./CampusAcademic";
 import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
 import { CampusDesk, useVisitData } from "./CampusDesk";
 import { deskFor, visits } from "./campus-services";
+import { CAMPUS_VISITOR_MODEL } from "./campus-avatars";
 import { campusDeskFromHash, campusDeskLink } from "./campus-desk-links";
 import type { CampusSceneApi } from "./campus-scene";
 
@@ -37,6 +38,8 @@ export default function CampusPreview() {
   const [shareLink, setShareLink] = useState("");
   const lastDeskHash = useRef<string | null>(null);
   const [degraded, setDegraded] = useState<string[]>([]);
+  const [retrying, setRetrying] = useState(false);
+  const missingVisitor = degraded.includes(`${CAMPUS_VISITOR_MODEL}.glb`);
   const [nearId, setNearId] = useState<string | null>(null);
   const [room, setRoom] = useState<CampusRoomId | "corridor">("lobby");
   const [talkingTo, setTalkingTo] = useState<CampusStaff | null>(null);
@@ -99,7 +102,7 @@ export default function CampusPreview() {
     (async () => {
       // Shared desk links open the lightweight directory; the visitor can
       // explicitly start the 3D scene afterwards.
-      if (sceneAttempt === 0 && campusDeskFromHash(window.location.hash)) {
+      if (sceneAttempt === 0 && (window.location.hash === "#directory" || campusDeskFromHash(window.location.hash))) {
         await Promise.resolve();
         if (!cancelled) setStatus("simple");
         return;
@@ -156,6 +159,15 @@ export default function CampusPreview() {
     setSceneAttempt(attempt => attempt + 1);
   }
 
+  // Keep reloads in the lightweight directory, even after changing desks.
+  const syncDirectory = useCallback((person?: CampusStaff) => {
+    const current = window.location.hash;
+    if (current !== "#directory" && !campusDeskFromHash(current)) return;
+    const hash = person ? `#desk=${person.id}` : "#directory";
+    if (current !== hash) window.history.replaceState(window.history.state, "", hash);
+    lastDeskHash.current = hash;
+  }, []);
+
   const openDialogue = useCallback((person: CampusStaff) => {
     const current = document.activeElement;
     if (current instanceof HTMLElement && !dialogueRef.current?.contains(current)) {
@@ -165,13 +177,23 @@ export default function CampusPreview() {
     apiRef.current?.guide(null);
     setOverview(false);
     apiRef.current?.setOverview(false);
+    syncDirectory(person);
     setTalkingTo(person);
     setCollapsed(false);
     setShareLink("");
     setTopicId(null);
     setShowMap(false);
     apiRef.current?.setPaused(true, person.id);
-  }, []);
+  }, [syncDirectory]);
+
+  const closeDialogue = useCallback((focusScene = false) => {
+    if (focusScene) returnFocusRef.current = canvasRef.current;
+    syncDirectory();
+    restoreFocusRef.current = true;
+    setTalkingTo(null);
+    setTopicId(null);
+    apiRef.current?.setPaused(false);
+  }, [syncDirectory]);
 
   useEffect(() => {
     if (status === "loading") return;
@@ -179,6 +201,10 @@ export default function CampusPreview() {
       const hash = window.location.hash;
       if (lastDeskHash.current === hash) return;
       lastDeskHash.current = hash;
+      if (hash === "#directory" && status === "simple" && dialogueRef.current) {
+        closeDialogue();
+        return;
+      }
       const person = campusDeskFromHash(hash);
       if (!person) return;
       apiRef.current?.visit(person.id);
@@ -187,15 +213,7 @@ export default function CampusPreview() {
     applyDeskLink();
     window.addEventListener("hashchange", applyDeskLink);
     return () => window.removeEventListener("hashchange", applyDeskLink);
-  }, [openDialogue, status]);
-
-  const closeDialogue = useCallback((focusScene = false) => {
-    if (focusScene) returnFocusRef.current = canvasRef.current;
-    restoreFocusRef.current = true;
-    setTalkingTo(null);
-    setTopicId(null);
-    apiRef.current?.setPaused(false);
-  }, []);
+  }, [closeDialogue, openDialogue, status]);
 
   useEffect(() => {
     if (talkingTo) {
@@ -318,15 +336,22 @@ export default function CampusPreview() {
         </div>
       </header>
 
-      {degraded.length > 0 && status === "ready" && (
-        <div role="alert" className="absolute inset-x-3 top-16 z-30 mx-auto flex max-w-xl items-center justify-between gap-2 rounded-2xl border border-amber-300/50 bg-[#2a1f08]/95 px-3 py-2 text-[12px] leading-5 text-amber-100 shadow-2xl sm:top-20">
-          <span>تعذّر تحميل بعض عناصر المشهد ({degraded.length})، فقد ترى بديلًا بسيطًا أو قطعة ناقصة. هذا ليس الشكل الطبيعي.</span>
-          <button type="button" onClick={() => window.location.reload()} className="shrink-0 rounded-full bg-amber-300 px-3 py-1.5 font-black text-[#241a05]">إعادة المحاولة</button>
+      {degraded.length > 0 && status === "ready" && !showMap && !talkingTo && (
+        <div role="alert" className="absolute inset-x-2 top-20 z-30 mx-auto flex w-fit max-w-[95%] items-center gap-2 rounded-xl bg-[#2a1f08]/95 px-2 py-1 text-xs text-amber-100 sm:top-24">
+          <span>{missingVisitor ? "تعذّر عرض شخصيتك" : `عناصر ناقصة (${degraded.length})`}</span>
+          <button type="button" disabled={retrying} onClick={async () => {
+            if (!missingVisitor) { retryScene(); return; }
+            setRetrying(true);
+            try { await apiRef.current?.retryVisitor(); }
+            finally { setRetrying(false); }
+          }} className="rounded-full bg-amber-300 px-3 py-2 font-black text-[#241a05]">
+            {retrying ? "جارٍ التحميل…" : missingVisitor ? "إعادة المحاولة" : "إعادة تشغيل المشهد"}
+          </button>
         </div>
       )}
 
       {status === "ready" && !talkingTo && !showMap && (
-        <nav aria-label="دليل الزيارة" className="absolute top-20 inset-x-0 z-20 flex justify-center gap-2 text-xs font-bold sm:top-24">
+        <nav aria-label="دليل الزيارة" className={`absolute inset-x-0 z-20 flex justify-center gap-2 text-xs font-bold ${degraded.length ? "top-32 sm:top-36" : "top-20 sm:top-24"}`}>
           {(stairs || destination) && <div className="absolute top-12 flex max-w-full gap-2">
             {stairs && <button type="button" onClick={() => {setOverview(false); apiRef.current?.stairs(!up);}} className="rounded-xl bg-teal-800 p-3">{up ? "انزل الدرج" : "اصعد الدرج"}</button>}
             {destination && <button type="button" className="rounded-xl bg-[#182940] p-3 text-amber-100" onClick={() => {apiRef.current?.guide(null);setDestination(null);}}>إلغاء المسار إلى {destination.role} ×</button>}
@@ -448,8 +473,12 @@ export default function CampusPreview() {
             <button
               type="button"
               onClick={() => openDialogue(near)}
-              className="absolute bottom-28 left-1/2 z-20 -translate-x-1/2 rounded-full border border-[#e8cd96] bg-[#1f6f8b] px-4 py-2.5 text-[13px] font-black shadow-2xl hover:bg-[#2787a8] sm:bottom-24"
+              className="absolute bottom-28 [@media(max-height:420px)]:bottom-2 left-1/2 z-20 -translate-x-1/2 rounded-full border border-[#e8cd96] bg-[#1f6f8b] px-4 py-2.5 text-[13px] font-black shadow-2xl hover:bg-[#2787a8] sm:bottom-24"
             >
+              <span className="block text-[11px] text-amber-100" aria-hidden="true">
+                {near.id === "finance-scholarships" ? "مكتب الدفع والمنح" :
+                  near.id === "admissions-officer" ? "مكتب القبول والتسجيل" : "المكتب الأقرب"}
+              </span>
               تحدث مع {near.role}
             </button>
           )}

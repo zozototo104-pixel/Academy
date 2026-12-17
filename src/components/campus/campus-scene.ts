@@ -8,11 +8,12 @@
  * the Virtual Office cast) and the hero furniture is CC0 Poly Haven, every
  * file optimised for a phone before it was committed. Sources, licences,
  * sizes and the optimisation recipe: public/campus/ASSETS.md. If a model
- * file fails to load, that person falls back to a clothed procedural figure
- * and the tour keeps working — a missing asset never breaks the page.
+ * staff file fails to load, a clothed procedural figure keeps the desk usable.
+ * A missing visitor model switches to an eye-level view, not a placeholder.
  */
 import * as THREE from "three";
 import { campusMotionKey, hasNativeKeyChord } from "./campus-controls";
+import { loadCampusVisitorAsset } from "./campus-visitor-asset";
 import { CAMPUS_VISITOR_MODEL, defaultStaffModel, showNeutralAdvisor } from "./campus-avatars";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
@@ -55,6 +56,7 @@ export interface CampusSceneApi {
    * real frame has been rendered. The page keeps its loading screen
    * up until then, so no placeholder figure is ever shown. */
   whenReady: Promise<void>;
+  retryVisitor(): Promise<void>;
   dispose(): void;
 }
 
@@ -1780,17 +1782,44 @@ export function createCampusScene(
 
   type Gltf = Awaited<ReturnType<GLTFLoader["loadAsync"]>>;
   const cache = new Map<string, Promise<Gltf | null>>();
-  const loadModel = (name: string): Promise<Gltf | null> => {
-    let p = cache.get(name);
-    if (!p) {
-      p = loader.loadAsync(`${base}/models/${name}.glb`).then(gltf => {
-        if (!disposed) return gltf;
-        gltf.scenes.forEach(releaseMeshes);
+  const visitorFile = `${CAMPUS_VISITOR_MODEL}.glb`;
+  let requestNumber = 0;
+  const readModel = async (name: string): Promise<Gltf | null> => {
+    const visitor = name === CAMPUS_VISITOR_MODEL;
+    const file = `${name}.glb`;
+    for (let attempt = 0; !disposed; attempt++) {
+      const number = visitor ? requestNumber++ : 0;
+      try {
+        const url = `${base}/models/${file}${number ? "?retry=" + number : ""}`;
+        const model = visitor ? await loadCampusVisitorAsset(base, CAMPUS_VISITOR_MODEL, number,
+          (binary, folder) => loader.parseAsync(binary, folder),
+          late => late.scenes.forEach(releaseMeshes)) : await loader.loadAsync(url);
+        if (!disposed) return model;
+        model.scenes.forEach(releaseMeshes);
         return null;
-      }).catch(() => { assetFailures = recordAssetFailure(assetFailures, `${name}.glb`); return null; });
-      cache.set(name, p);
+      } catch (error) {
+        if (disposed) return null;
+        // Never log URLs, response bodies or arbitrary decoder errors.
+        const status = (error as { response?: { status?: number } } | null)?.response?.status;
+        const reason = typeof status === "number" ? "http-" + status :
+          error instanceof DOMException && error.name === "TimeoutError" ? "timeout" :
+          navigator.onLine === false ? "offline" : error instanceof SyntaxError ? "parse" : "load";
+        console.warn("[campus] model unavailable", file, reason, attempt + 1);
+        if (!visitor || attempt >= 2) {
+          assetFailures = recordAssetFailure(assetFailures, file);
+          return null;
+        }
+        await new Promise(resolve => setTimeout(resolve, 350 * 2 ** attempt));
+      }
     }
-    return p;
+    return null;
+  };
+  const loadModel = (name: string): Promise<Gltf | null> => {
+    const existing = cache.get(name);
+    if (existing) return existing;
+    const pending = readModel(name);
+    cache.set(name, pending);
+    return pending;
   };
   const dress = (obj: THREE.Object3D, shadow = true, skinned = false) => {
     obj.traverse((o) => {
@@ -1861,6 +1890,39 @@ export function createCampusScene(
     administration: { scale: 1.02, tint: "#8b776a", hair: "#3a3a3a" },
     support: { scale: 0.98, tint: "#aebfd4", hair: "#14100c" },
   };
+  const attachVisitor = async () => {
+    try {
+      await attachCharacter(player, CAMPUS_VISITOR_MODEL, { scale: 0.96, tint: "#7e8fb5", hair: "#191008" });
+    } catch {
+      if (disposed) return;
+      assetFailures = recordAssetFailure(assetFailures, visitorFile);
+      console.warn("[campus] model unavailable", visitorFile, "attach");
+      const mixer = player.mixer;
+      if (mixer) {
+        mixer.stopAllAction();
+        mixer.uncacheRoot(mixer.getRoot());
+        mixers.splice(mixers.indexOf(mixer), 1);
+      }
+      releaseMeshes(player.group);
+      player.group.clear();
+      player.actions.clear();
+      player.mixer = null;
+    }
+    if (disposed) return;
+    canvas.dataset.visitor = player.mixer ? "ready" : "hidden";
+    if (player.mixer) assetFailures = assetFailures.filter(file => file !== visitorFile);
+    else cache.delete(CAMPUS_VISITOR_MODEL);
+  };
+  let recovering: Promise<void> | undefined;
+  const retryVisitor = () => {
+    if (disposed || player.mixer || !assetFailures.includes(visitorFile)) return Promise.resolve();
+    if (!recovering) {
+      recovering = attachVisitor().then(() => {
+        if (!disposed) callbacks.onDegraded?.(assetFailures);
+      }).finally(() => { recovering = undefined; });
+    }
+    return recovering;
+  };
   const whenReady = (async () => {
     // Bounded parallel loading: four model files at a time alongside the
     // textures, instead of the audited one-after-another chain.
@@ -1885,9 +1947,8 @@ export function createCampusScene(
     if (disposed) return;
     await Promise.all(assetPromises);
     if (disposed) return;
-    // A suited visitor from the same licensed cast, not the puffer jacket.
-    await attachCharacter(player, CAMPUS_VISITOR_MODEL, { scale: 0.96, tint: "#7e8fb5", hair: "#191008" },
-      () => fallbackPerson(false, "#22314f", "#c68863"));
+    await attachVisitor();
+    if (disposed) return;
     for (const { person, figure } of staffFigures) {
       const plan = characterPlan[person.id];
       if (plan) {
@@ -2163,7 +2224,9 @@ export function createCampusScene(
     const wanted = eyeAt(shoulder);
     // Collision against every wall, not a fade: the eye is pulled in along
     // its ray before the first partition, feature wall or outer wall.
-    const clear = upstairs ? resolveCamera(pos, wanted, .18, upperWalls) : bestCamera(pos, wanted, [eyeAt(-shoulder), eyeAt(0)]);
+    const clear = !player.mixer ? pos : upstairs
+      ? resolveCamera(pos, wanted, .18, upperWalls)
+      : bestCamera(pos, wanted, [eyeAt(-shoulder), eyeAt(0)]);
     if (!upstairs) showZones(pos, yaw, overview, clear);
     else sun.castShadow = !overview;
     const eye = new THREE.Vector3(
@@ -2191,7 +2254,7 @@ export function createCampusScene(
         );
     cameraTarget.lerp(look, 1 - Math.exp(-dt * 9));
     camera.lookAt(cameraTarget);
-    player.group.visible = overview || !isCloseCamera(pos, { x: camera.position.x, z: camera.position.z });
+    player.group.visible = !!player.mixer && (overview || !isCloseCamera(pos, { x: camera.position.x, z: camera.position.z }));
     if (speaker) {
       const { x, z } = speaker.position;
       const d = Math.max(.01, Math.hypot(pos.x-x, pos.z-z));
@@ -2273,6 +2336,7 @@ export function createCampusScene(
       arrive(false, target.arrival);
     },
     whenReady,
+    retryVisitor,
     dispose() {
       if (disposed) return;
       disposed = true;
