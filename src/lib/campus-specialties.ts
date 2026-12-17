@@ -18,6 +18,10 @@ export const responsibilities: Record<Question['desk'], string> = {
 
 export function officeIntent(desk: Question['desk'], q: string, detected?: CampusIntent): CampusIntent | undefined {
   if (/كود.*اعفا|منح|اعفا/.test(q)) return detected
+  if (/حجز المقعد|حجز مقعد|رسوم الحجز/.test(q) && !/ادفع|سداد/.test(q)) return 'scholarship'
+  if (/تسجيل دخول|تسجيل الدخول|كود (?:التاكيد|تاكيد|التفعيل)|تفعيل بريدي|حساب جديد|تاكيد الايميل/.test(q)) return 'login'
+  if (/ارفع.*(?:درج|علام|نتيج|اجاب)|رفع.*(?:للاعتماد|الدرج|العلام|النتيج)|اعتماد.*(?:درج|نتيج|علام)|اختبر|امتحن/.test(q) && !/بحث|منح/.test(q)) return 'appeal'
+  if (/امتحان|اختبار/.test(q) && !/محاول|سداد|دفع|تجديد|اعتراض/.test(q)) return 'appeal'
   if (/اعتراض|اعترض|تظلم|التماس|اعادة فتح|اعاده فتح/.test(q) && !/تقسيط|مالي/.test(q)) return 'appeal'
   if (/تصعيد|شكوي|اشتكي|شكاي[هة]|اصعد|ما حدا رد|ما في رد/.test(q)) return 'escalate'
   if (/تفعيل (?:الحساب|حسابي|البريد)|رابط (?:التفعيل|التاكيد)|تغيير.*(?:بريد|كلم)|نسيت.*(?:بريد|سر)/.test(q)) return 'login'
@@ -50,6 +54,7 @@ export function officeIntent(desk: Question['desk'], q: string, detected?: Campu
       if (/موعد|الجدول|حضوري|الجلسه|الجلسة|فاتني|بث/.test(q)) return 'lecture'
       break
     case 'exams-appeals':
+      if (/انتهي الموعد|فاتني|الوقت خلص|خلص الوقت|اعاده|ارفعها|اعتمده/.test(q)) return 'appeal'
       if (/رصيد|كم باقي|فرص|اعيد/.test(q)) return 'attempts'
       if (/موعد|نتيج|علام|درج|ليش مقفل/.test(q)) return 'appeal'
       break

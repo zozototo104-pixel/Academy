@@ -1,6 +1,6 @@
 import { visits } from './campus-intents'
 import { responsibilities } from './campus-specialties'
-import { grantSteps, registrationSteps, trackingSteps, paymentSteps } from './campus-procedures'
+import { emailSteps, examSteps, retrySteps, grantSteps, registrationSteps, trackingSteps, paymentSteps } from './campus-procedures'
 import { directory } from '../components/campus/campus-data'
 import type { PlatformAgentKind } from './platform-agent'
 import type { answerCampusQuestion, Question } from './campus-talk'
@@ -28,7 +28,7 @@ function publicTask(intent: string | undefined, question: string) {
     case 'pay': return /وصل|حوال|إثبات|دفعت/.test(question) ? 'كيف أتابع إثبات تحويل دون تكرار السداد؟'
       : 'ما الفرق بين اختيار وسيلة السداد وإثبات العملية وتأكيد الفاتورة؟'
     case 'progress': return /واجب/.test(question) ? 'ما الفرق بين رفع الواجب وتسليمه واجتيازه؟' : 'كيف أتابع الوحدات والمتطلبات الناقصة؟'
-    case 'appeal': return 'ما الفرق بين اعتراض الدرجة والتماس إعادة فتح التسليم؟'
+    case 'appeal': return /رفع|اعتماد/.test(question) ? 'كيف أرفع نتيجة الفصل وأحافظ على حقي في استكمال الأعمال؟' : /كيف.*(?:أقدم|اقدم|امتحن|اختبر)/.test(question) ? 'كيف أميّز بين الدخول والتسليم وطلب الاعتماد؟' : 'ما الفرق بين اعتراض الدرجة والتماس إعادة فتح التسليم؟'
     case 'research': return /مراجع|موضوع/.test(question) ? 'كيف أحدد موضوع البحث وأرتب مراجعه؟' : 'كيف أتابع مراحل البحث والتعديل والمناقشة؟'
     case 'escalate': return 'كيف أكتب استفسار متابعة واضحًا للإدارة؟'
     default: return visits.find(v => v.id === intent)?.label
@@ -59,7 +59,7 @@ export async function explainCampusReply(query: Question, reply: Reply, previous
     const catalog = await buildCampusPublicKnowledge(task || office.specialty)
     if (Date.now() >= deadlineMs) return fallback
     const agent = reply.intent === 'certificates' ? 'CERTIFICATES' : specialists[reply.desk]
-    const procedure = ({ scholarship: grantSteps, register: registrationSteps, pay: paymentSteps, status: trackingSteps } as Record<string, string>)[reply.intent ?? '']
+    const procedure = ({ login: emailSteps, appeal: examSteps + '\n' + retrySteps, attempts: retrySteps, renew: retrySteps, scholarship: grantSteps, register: registrationSteps, pay: paymentSteps, status: trackingSteps } as Record<string, string>)[reply.intent ?? '']
     const system = buildPlatformAgentSystem(agent, catalog) + '\n' + [
       'أنت في مقر الأكاديمية في مكتب ' + office.role + ' ومهمتك ' + office.specialty + '.',
       responsibilities[reply.desk],
@@ -88,7 +88,7 @@ export async function explainCampusReply(query: Question, reply: Reply, previous
     })).replace(/^\s*[0-9٠-٩]{1,2}[.)-]\s+/gm, '• ').trim()
     if (!explanation || explanation.length > 1500 || unsafe.test(explanation)) return fallback
     // Never substitute generated prose for a financial or personal result.
-    const keep = !!lesson || !local || reply.actions?.length || ['pay','contact','status','progress','semester-two','attempts',
+    const keep = !!lesson || !local || reply.actions?.length || ['login','pay','contact','status','progress','semester-two','attempts',
       'appeal','renew','lecture','scholarship','research','certificates','register','installments'].includes(reply.intent ?? '')
     return { ...reply, source: 'ai', answer: keep ? fallback.answer + '\n\nشرح المكتب\n' + explanation : explanation }
   }

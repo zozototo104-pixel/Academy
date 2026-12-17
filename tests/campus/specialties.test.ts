@@ -88,3 +88,23 @@ test('research guidance distinguishes methodology from tracking', () => {
   expect(reply.answer).toContain('العيّنة')
   expect(reply.answer).not.toContain('آخر تسليم')
 })
+
+test('account verification, seat fee and tuition are distinct', () => {
+  const ask = (question:string) => answerCampusQuestion({desk:'reception',question},guest)!.answer
+  expect(ask('بدي تسجيل دخول جديد')).toContain('رابط التفعيل')
+  expect(ask('كيف أسجل ببرنامج؟')).toContain('رمز تأكيد الحساب')
+  const grant = ask('منحة رسوم حجز المقعد شو بتغطي؟')
+  expect(grant).toContain('كود المنحة')
+  expect(grant).toContain('تغطي الاثنين')
+  expect(grant).toContain('يبقى البند الآخر')
+})
+
+test('exams use the actual platform controls and distinguish missed windows from grade appeals', () => {
+  const ask = (question:string) => answerCampusQuestion({desk:'reception',question},guest)!.answer
+  expect(ask('وين أروح لما بدي أختبر؟')).toContain('تسليم وتصحيح آلي')
+  expect(ask('كيف أقدم امتحان الفصل الثاني؟')).toContain('جاهز للامتحان')
+  expect(ask('كيف أرفع نتيجتي للاعتماد؟')).toContain('صفرًا')
+  expect(ask('انتهى موعد اختبار الوحدة')).toContain('التماس إعادة فتح الامتحان')
+  expect(ask('بدي أعيد امتحان الفصل')).toContain('تجديد الفصل')
+  expect(ask('بدي أعترض على درجتي')).toContain('نتائج الامتحانات والاعتراضات')
+})

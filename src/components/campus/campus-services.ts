@@ -12,6 +12,7 @@ export function deskFor(topic: string) {
 const apply = ["ابدأ طلب الالتحاق", pathForView("apply")];
 const track = ["تتبّع طلبك", pathForView("apply", { tab: "track" })];
 const tab = (label: string, name: string) => [label, pathForView("dashboard", { tab: name })];
+const admin = tab("مراسلة الإدارة", "messages");
 const payment = tab("افتح فواتيرك", "payments");
 const message = tab("افتح الإشراف والمراسلة", "supervision");
 const help = ["تواصل مع الأكاديمية", pathForView("contact")];
@@ -26,7 +27,7 @@ export const services: Record<string, string[][]> = {
   research: [tab("بحث التخرج والمناقشة", "thesis"), tab("بوابة الباحث", "researcher")],
   certificates: [tab("شهاداتي", "certs"), ["تحقّق من شهادة", pathForView("verify")]],
   thesis: [tab("بحث التخرج والمناقشة", "thesis"), tab("شهاداتي", "certs"), tab("بوابة الباحث", "researcher")],
-  appeal: [dashboard, message], attempts: [dashboard], renew: [dashboard, help],
+  appeal: [dashboard, message, admin], attempts: [dashboard, admin], renew: [dashboard, admin, help],
   escalate: [help], unknown: [help], bug: [help], login: [["تسجيل الدخول", pathForView("auth")], help],
   visitor: [programs],
 };

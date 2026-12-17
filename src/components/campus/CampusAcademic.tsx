@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { CampusExam, type ExamRecord } from "./CampusExam";
 import { academicSummary, studyFacts } from "./campus-academic";
 
 export default function CampusAcademic({ programId }: { programId: string }) {
@@ -45,6 +46,12 @@ export default function CampusAcademic({ programId }: { programId: string }) {
 // Loaded only for questions about the selected student's own programme.
 // Results are rendered locally, never attached to the agent conversation.
 export function AcademicAnswer({ programId, question, exams }: { programId: string; question: string; exams: boolean }) {
+  const [revision, refresh] = useState(0);
+  return <RecordView key={revision} exams={exams} question={question} programId={programId} refresh={() => refresh(n => n + 1)} />;
+}
+
+function RecordView({ programId, question, exams, refresh }: { programId: string; question: string; exams: boolean; refresh: () => void }) {
+  const [record, setRecord] = useState<ExamRecord>();
   const [lines, setLines] = useState<string[]>();
   useEffect(() => {
     const controller = new AbortController();
@@ -67,6 +74,7 @@ export function AcademicAnswer({ programId, question, exams }: { programId: stri
         setLines(["تعذّر تأكيد بيانات البرنامج المحدد. تحقق من تسجيل الدخول وتفعيل الدراسة ثم أعد المحاولة."]);
         return;
       }
+      if (exams && Array.isArray(progress.semesterExams) && Array.isArray(progress.units)) setRecord(progress);
       setLines(exams ? academicSummary(programId, progress, grades?.attempts, appeals?.appeals)
         : studyFacts(programId, progress, question));
     }).catch(() => {
@@ -77,6 +85,8 @@ export function AcademicAnswer({ programId, question, exams }: { programId: stri
   return <section className="my-3 rounded-lg bg-black/20 p-3">
     <strong>من سجل البرنامج</strong>
     {!lines ? <p>جارٍ التحقق…</p> : lines.length ? lines.map((line, i) => <p key={i}>{line}</p>) : <p>لم تظهر محاولات أو متطلبات إضافية.</p>}
+    {record && <CampusExam data={record} refresh={refresh} />}
+    {lines && <button type="button" className="mx-2 underline" onClick={refresh}>تحديث السجل</button>}
     <a className="underline" href={"/dashboard/program/" + encodeURIComponent(programId)} target="_blank" rel="noopener noreferrer">متابعة البرنامج ↗</a>
   </section>;
 }
