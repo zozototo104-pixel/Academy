@@ -1,0 +1,56 @@
+"use client";
+
+import { useEffect, useState, type ReactNode } from "react";
+
+type Pass = { signedIn:boolean; canBuy:boolean; active:boolean; waiting:boolean; until:number|null; price:{cents:number;days:number}|null };
+const path = "/api/campus/access";
+const button = "rounded-lg bg-teal-800 px-3 py-2 text-white disabled:opacity-60";
+export function CampusPass({ plan, children, update }: {plan:"voice"|"library";children?:ReactNode;update?:()=>void}) {
+  const [state,show] = useState<Pass|null>();
+  const [refresh,reload] = useState(0);
+  const [error,warn] = useState("");
+  const [bill,setBill] = useState<{invoice:string;cents:number;days:number}>();
+  const [busy,lock] = useState(false);
+  const voice = plan === "voice";
+  useEffect(()=>{
+    let current=true;
+    const controller=new AbortController();
+    const read=async()=>{
+      try {
+        const response=await fetch(path+"?plan="+plan,{cache:"no-store",signal:controller.signal});
+        if(!response.ok) throw Error();
+        const result=await response.json();
+        if(current) show(result);
+      } catch { if(current) show(null); }
+    };
+    void read();
+    const check=()=>{ if(!document.hidden) void read(); };
+    window.addEventListener("focus",check);
+    const timer=window.setInterval(check,60000);
+    return ()=>{current=false;controller.abort();window.removeEventListener("focus",check);window.clearInterval(timer);};
+  },[refresh,plan]);
+  async function buy() {
+    if(!state?.price || busy) return;
+    lock(true);warn("");
+    try {
+      const res=await fetch(path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"buy",plan,...state.price})});
+      const data=await res.json();
+      if(!res.ok) throw Error(data.error || "تعذّر إصدار الفاتورة");
+      setBill(data);
+    } catch(e) {warn(e instanceof Error ? e.message : "تعذّر الاتصال");} finally {lock(false);}
+  }
+  return <section className="my-3 space-y-2 rounded-xl border border-teal-300/40 bg-[#153349] p-3 text-sm leading-6 text-white">
+    <b>{voice?"المحادثة الصوتية الحيّة":"اشتراك قراءة وتحميل جميع الكتب المنشورة"}</b>
+    {state===undefined ? <p>جارٍ التحقق…</p> : !state ? <p>تعذّر التحقق من الاشتراك.</p> :
+      state.active ? <><p>مفعّل {state.until && "حتى "+new Date(state.until).toLocaleString("ar")}</p>{children}</> :
+      state.waiting ? <p>تم السداد. يبدأ اشتراك الصوت عند تفعيل الإدارة لحسابك.</p> : <>
+        <p>{voice?"الصوت يحتاج تفعيل الإدارة لحسابك حتى بعد السداد. الكتابة متاحة دائمًا.":"يمكنك قراءة الكتب التي اختارتها الإدارة مجانًا. الاشتراك يفتح بقية كتب المكتبة والتحميل ضمن حسابك."}</p>
+        {bill ? <a className={button+" inline-block"} target="_blank" rel="noopener noreferrer" href={"/dashboard?tab=payments&invoice="+encodeURIComponent(bill.invoice)}>مراجعة الفاتورة وسدادها · {bill.cents/100}$ لمدة {bill.days} يوم ↗</a>
+          : state.price ? <><p>{state.price.cents/100} دولار لمدة {state.price.days} يوم · بدون تجديد تلقائي</p>
+          {state.canBuy ? <button className={button} disabled={busy} type="button" onClick={buy}>إنشاء أو عرض فاتورة الاشتراك</button>
+          : <a href="/login" target="_blank" rel="noopener noreferrer" className="underline">الدفع بحساب طالب مؤكّد ↗</a>}</> : <p>البيع غير مفعّل حاليًا.</p>}
+      </>}
+    {error && <p role="alert">{error}</p>}
+    <button className="mx-2 underline" type="button" onClick={()=>{reload(n=>n+1);warn("");setBill(undefined);update?.();}}>تحديث الصلاحية</button>
+  </section>;
+}

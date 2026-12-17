@@ -125,8 +125,10 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (programId && !selected && !context.cards.some(card => card.programId === programId)) return null
 
   const text = normalize(query.question)
+  if (/صوت حي|صوتي[ةه]|اشتراك الصوت|اتكلم صوت|احكي صوت|الميكروفون/.test(text))
+    return { desk:query.desk, intent:'voice', answer:'من بطاقة المحادثة الصوتية في هذا المكتب راجع السعر والمدة. اختر إنشاء فاتورة بحساب طالب مؤكّد ثم اسددها من المدفوعات. حتى بعد السداد يلزم تفعيل الإدارة للحساب. بعد التفعيل حدّث الصلاحية ووافق على معالجة الصوت واسمح بالميكروفون ثم ابدأ المحادثة. يمكنك إيقافها في أي وقت.' }
   if (/مكتب[ةه]|تحميل كتاب|كتب عام|ابحاث منشور|بحث منشور|محاضرات ورقي|شروح الوحد|المحاضره الورقيه/.test(text))
-    return { desk: query.desk, intent: 'library', answer: 'المكتبة العامة في الطابق الأول، ومفتوحة للجميع دون تسجيل دخول. ابحث عن البحث باسم الباحث أو التخصص، أو اختر الكتب وابحث باسم البرنامج أو المؤلف. افتح «شروح الكتاب» للمحاضرات المرتبطة به، ثم اختر المطالعة أو التحميل.' }
+    return { desk: query.desk, intent: 'library', answer: 'المكتبة العامة في الطابق الأول، وفيها أبحاث وكتب اختارتها الإدارة للقراءة العامة. لقراءة جميع الكتب المنشورة وتحميلها اختر «الكتب وشروح الوحدات» وراجع اشتراك المكتبة بحسابك. ابحث عن البحث باسم الباحث أو التخصص، أو اختر الكتب وابحث باسم البرنامج أو المؤلف. افتح «شروح الكتاب» للمحاضرات المرتبطة به، ثم اختر المطالعة أو التحميل.' }
   const staff = directory.find(person => person.id === query.desk)
   const shortcut = staff?.topics.find(t => normalize(t.question) === text)
   const guide = (intent: string, answer: string, desk: Desk = query.desk) =>

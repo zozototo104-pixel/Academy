@@ -35,6 +35,7 @@ test('guest and student use platform AI with public context, isolated actions an
     import assert from 'node:assert/strict'
     mock.module('next/server', () => ({ NextResponse:Response, NextRequest:Request }))
     mock.module('@/lib/campus-rate-limit', () => ({ campusRateLimitResponse: async () => null }))
+    mock.module('@/lib/campus-access',()=>({allowed:async()=>false}))
     let student = false
     mock.module('@/lib/campus-context', () => ({readCampusContext: async () => student ?
       {name:'PRIVATE_NAME',programs:[{id:'account',title:'Course',supervisor:'PRIVATE_SUPERVISOR'}],
@@ -54,9 +55,10 @@ test('guest and student use platform AI with public context, isolated actions an
     }))
     mock.module('@/lib/text-ai', () => ({textAiComplete: async input => {
       calls++
-      assert.equal(input.confirmedFreeOnly,true)
+      assert.equal(input.confirmedFreeOnly,undefined)
+      assert.match(input.history[0].text,/المناسب إلي|معنى فاتورتي/)
       assert.ok(input.system.includes('ADMISSIONS OFFICIAL'))
-      assert.ok(!/PRIVATE|المناسب إلي|معنى فاتورتي|شو الخطوة|987 USD/.test(JSON.stringify(input)))
+      assert.ok(!/PRIVATE|شو الخطوة|987 USD/.test(JSON.stringify(input)))
       if (!response) throw Error('secret failure')
       return response
     }}))
@@ -66,6 +68,11 @@ test('guest and student use platform AI with public context, isolated actions an
       body:JSON.stringify({desk:'admissions-officer',question,userId:'PRIVATE_OVERRIDE',previous:'شو الخطوة التالية؟'})
     }))).json()
     assert.equal((await ask('كيف أختار التخصص المناسب إلي؟')).source,'ai')
+    const blocked = await POST(new Request('https://campus.invalid/api/campus/talk',{
+      method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({desk:'reception',question:'كيف أسجل؟',voice:true,active:true})
+    }))
+    assert.equal(blocked.status,403)
     student = true
     const q = 'شو معنى فاتورتي وكيف أسددها؟'
     const good = await ask(q)

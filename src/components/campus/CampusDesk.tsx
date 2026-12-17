@@ -7,7 +7,8 @@ import { pathForView } from "../../lib/app-routes";
 import { directory } from "./campus-data";
 import type { Shelf } from "./CampusLibrary";
 import { AcademicAnswer } from "./CampusAcademic";
-import CampusVoice from "./CampusVoice";
+import { CampusPass } from "./CampusPass";
+import CampusCall from "./CampusCall";
 
 export type Program = { id: string; title: string; supervisor?: string | null; applicantOnly?: boolean };
 type Card = { desk: string; title: string; detail: string; href: string; label: string; programId?: string; startsAt?: string; endsAt?: string };
@@ -163,7 +164,7 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
     request.current = null;
     current?.abort();
   }, []);
-  const ask = async (text: string) => {
+  const ask = async (text: string, voice = false) => {
     const asked = text.trim();
     if (!asked || request.current) return;
     const controller = new AbortController();
@@ -177,7 +178,7 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
     try {
       const res = await fetch("/api/campus/talk", {
         method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ desk, question: asked, programId: program?.id, previous: reply ? submitted : undefined }), signal: controller.signal,
+        body: JSON.stringify({ desk, voice, question: asked, programId: program?.id, previous: reply ? submitted : undefined }), signal: controller.signal,
       });
       const result = await res.json();
       if (request.current !== controller) return;
@@ -185,12 +186,13 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
         setReply(result);
         setQuestion("");
         const matches = offers.filter(card => normalize(asked).includes(normalize(card.title)));
-        if (result.intent === "register" && matches.length === 1 &&
+        if (!voice && result.intent === "register" && matches.length === 1 &&
             /^(?:بدي|اريد|سجلني|قدملي|قدم لي|افتح لي)/.test(normalize(asked)) &&
             /التحاق|اسجل|سجلني|اقدم|قدملي|قدم لي|طلب تسجيل/.test(normalize(asked)) &&
             result.actions?.some((item: Service) => item.href === matches[0].href)) {
           openService?.({ href: matches[0].href, label: "طلب التحاق · " + matches[0].title });
         }
+        return String(result.answer);
       }
       else setReply({ desk, answer: typeof result?.error === "string" ? result.error : "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
     } catch {
@@ -220,7 +222,7 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
       : data.grantStatus === "unverified" ? "تعذّر التحقق من كل المنح الآن. القائمة الظاهرة قد لا تكون كاملة." : null
     : null;
   return <>
-    <p className="mb-2 text-xs text-sky-100">نص سؤالك يبقى داخل الأكاديمية. لا تكتب كلمات مرور أو أكواد إعفاء أو بيانات شخصية.</p>
+    <p className="mb-2 text-xs text-sky-100">قد يعالج مزوّد ذكاء المنصة نص السؤال الحالي. لا تكتب كلمات مرور أو أكواد إعفاء أو بيانات شخصية.</p>
     <form className="mb-2 flex gap-2" onSubmit={e => { e.preventDefault(); void ask(question); }}>
       <input value={question} onChange={e => setQuestion(e.target.value)} disabled={pending} maxLength={500}
         className="min-w-0 flex-1 rounded-xl border border-white/30 bg-white/10 px-3 py-2 text-base" autoComplete="off"
@@ -232,7 +234,7 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
         className="rounded-full bg-[#1b2c4d] px-3 py-2 text-sm hover:bg-[#24365c] disabled:opacity-50"
         onClick={() => { void ask(text); }}>{text}</button>)}
     </div>}
-    {data.name && <CampusVoice disabled={pending} onText={s => setQuestion(s.slice(0,500))} answer={reply?.answer ?? ""} />}
+    <CampusPass plan="voice"><CampusCall ask={text=>ask(text,true)} disabled={pending} /></CampusPass>
     {reply && <div aria-live="polite" className="my-2 whitespace-pre-line rounded-xl bg-sky-900/50 p-3 text-sm leading-6">
       <div className="mb-2 text-xs text-sky-100">{submitted}</div>
       {reply.source && <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "من دليل المقر والبيانات المتاحة"}</div>}

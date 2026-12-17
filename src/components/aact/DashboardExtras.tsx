@@ -142,6 +142,8 @@ const PURPOSE_LABEL: Record<string, string> = {
   COHORT_TRANSFER_FEE: 'رسوم نقل دفعة',
   COHORT_DEFERRAL_FEE: 'رسوم تأجيل دفعة',
   SERVICE_FEE: 'رسوم تنفيذ خدمة',
+  CAMPUS_LIBRARY: 'اشتراك مكتبة المقر',
+  CAMPUS_VOICE: 'الصوت الحي في المقر · يتطلب تفعيل الإدارة',
   AI_LIVE_CREDIT: 'باقة دقائق صوت للمشرف الذكي',
   OTHER: 'رسوم أخرى',
 }

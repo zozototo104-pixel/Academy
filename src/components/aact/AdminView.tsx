@@ -64,6 +64,7 @@ const AdminAuditTab = dynamic(() => loadAdminExtrasModule().then((m) => m.AdminA
 const AdminMessagesTab = dynamic(() => loadAdminExtrasModule().then((m) => m.AdminMessagesTab), { ssr: false, loading: AdminTabLoader })
 const AdminDirectMessagesTab = dynamic(() => import('@/components/aact/AdminDirectMessagesTab').then((m) => m.AdminDirectMessagesTab), { ssr: false, loading: AdminTabLoader })
 const AdminFollowUpTab = dynamic(() => import('@/components/aact/AdminFollowUpTab').then((m) => m.AdminFollowUpTab), { ssr: false, loading: AdminTabLoader })
+const CampusAdmin = dynamic(() => import("@/components/campus/CampusAdmin"), { ssr: false })
 const AdminBooksTab = dynamic(() => loadAdminBooksModule().then((m) => m.AdminBooksTab), { ssr: false, loading: AdminTabLoader })
 const AdminKnowledgeAiRepairTab = dynamic(() => loadAdminBooksModule().then((m) => m.AdminKnowledgeAiRepairTab), { ssr: false, loading: AdminTabLoader })
 const AdminAITab = dynamic(() => loadAdminAIModule().then((m) => m.AdminAITab), { ssr: false, loading: AdminTabLoader })
@@ -2775,6 +2776,7 @@ export function AdminView() {
 
         {/* الكتب المقررة والاختبارات الشاملة */}
         <TabsContent value="books" className="w-full min-w-0 max-w-full overflow-x-hidden">
+          <CampusAdmin />
           <AdminBooksTab />
         </TabsContent>
 

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { allowed, bookKey, edition, sourceSelect, value } from '@/lib/campus-access'
 import { db } from '@/lib/db'
 import { active, books, units, guides, sections } from '@/lib/campus-publications'
 import { historicLocalBookKey } from '@/lib/legacy-local-book'
@@ -42,7 +43,11 @@ export async function GET(request: NextRequest) {
       where: { ...active, OR: [{ books: { some: books } }, { units: { some: units } }, { studyGuides: { some: guides } }] },
       select: { id: true, titleAr: true }, orderBy: { titleAr: 'asc' },
     })
-    return NextResponse.json({ programs, items: items.slice(0, 18), more: items.length > 18 }, { headers })
+    const pageItems = items.slice(0,18)
+    if (kind !== 'book') return NextResponse.json({programs,items:pageItems,more:items.length>18},{headers})
+    const paid = await allowed('library')
+    const flags = paid ? [] : await db.setting.findMany({where:{key:{in:pageItems.map(b=>bookKey(b.id))},value:{not:''}},select:{key:true}})
+    return NextResponse.json({ programs, items: pageItems.map(b=>({...b,readable:paid || flags.some(f=>f.key===bookKey(b.id)),downloadable:paid})), more: items.length > 18 }, { headers })
   } catch { return failure() }
 }
 
@@ -66,10 +71,15 @@ export async function POST(request: NextRequest) {
         "; filename*=UTF-8''" + encodeURIComponent(name.replace(/[\\/\r\n]/g, '-')).replace(/'/g, '%27'),
     })
     if (kind === 'book') {
+      const paid = await allowed('library')
+      const flag = paid ? null : await value(bookKey(id))
+      const locked = () => new NextResponse('هذا الكتاب أو التحميل يحتاج اشتراك مكتبة نشطًا.',{status:403,headers})
+      if (!paid && (download || !flag || data.get('action') !== 'read')) return locked()
       const book = await db.book.findFirst({ where: { ...books, id }, select: {
-        title: true, storageKey: true, storageProvider: true, fileUrl: true, link: true, fileName: true, data: true, mimeType: true,
+        title: true, ...sourceSelect,
       } })
       if (!book) return unavailable()
+      if (!paid && flag !== edition(book)) return locked()
       const legacy = !book.storageKey && (historicLocalBookKey(book.fileUrl) || historicLocalBookKey(book.link))
       const key = book.storageKey || legacy || null
       if (key && (key.startsWith('/') || key.includes('..') || key.includes('\\'))) return unavailable()

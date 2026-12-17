@@ -1,11 +1,10 @@
 import { db } from '@/lib/db'
-import { units, sections } from './campus-publications'
+import { units } from './campus-publications'
 
 const normal = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[أإآٱ]/g, 'ا').replace(/[ً-ْـ]/g, '').replace(/ى/g, 'ي')
 const filler = new Set('اشرحلي اشرح فهمني مثال اعطيني معني مفهوم مش فاهم الدرس درس الوحدة الوحده وحدة وحده المحاضرة المحاضره المادة الماده ممكن بدي كيف علي شو التي هذا هذه اكثر وضحلي'.split(' '))
 
-// Only a published title may become an external topic. The matched paragraph
-// is for the on-host tutor only. Never retrieve exams, grades or assignments.
+// Only retrieve approved titles. Do not include course content in model requests.
 export async function findCampusLesson(question: string, programId?: string) {
   const words = [...new Set(question.match(/[\p{L}\p{M}]{3,}/gu)?.filter(w => !filler.has(normal(w))))].slice(0, 6)
   if (!words.length) return
@@ -24,9 +23,6 @@ export async function findCampusLesson(question: string, programId?: string) {
     return { answer:'أي وحدة تقصد؟ اكتب العنوان كاملًا واختر البرنامج إن كنت مسجّلًا.\n' + best.slice(0,4).map(r => label(r.row)).join('\n') }
   }
   const row = best[0].row
-  const lesson = await db.unit.findFirst({where:{...units,id:row.id,title:row.title,programId},select:{summary:true,content:true}})
-  if (!lesson) return
-  const context = [lesson.summary, ...sections(lesson.content)].filter(Boolean).join('\n').slice(0,3200)
-  return { title:row.title, context, answer:'الوحدة المطابقة في المكتبة العامة\n' + label(row) +
+  return { title:row.title, answer:'الوحدة المطابقة في المكتبة العامة\n' + label(row) +
     '\nاختر «شروح الوحدات» وابحث بالعنوان لقراءة الدرس كاملًا. إذا كان قصدك جزءًا آخر اذكر عنوانه.' }
 }

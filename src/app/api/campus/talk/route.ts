@@ -23,6 +23,10 @@ export async function POST(request: NextRequest) {
   if (limited) return limited
 
   try {
+    if (body.voice === true) {
+      const {allowed} = await import('@/lib/campus-access')
+      if (!await allowed('voice')) return NextResponse.json({error:'الصوت الحي غير مفعّل لحسابك.'},{status:403,headers})
+    }
     // Re-read only what the current cookie can see. Never accept client-supplied
     // context, transcripts, identity, supervisor, balances or links as evidence.
     const previous = typeof body.previous === 'string' && body.previous.length <= 500 ? body.previous : undefined
@@ -30,8 +34,7 @@ export async function POST(request: NextRequest) {
     if (!reply) {
       return NextResponse.json({ error: 'هذا البرنامج غير متاح في جلستك. حدّث المقر واختر برنامجًا من القائمة.' }, { status: 403, headers })
     }
-    // Private questions and history stay on Academy servers. External
-    // explanations are restricted to public topics and confirmed-free models.
+    // Provider selection follows the platform settings. Account records stay here.
     const result = await explainCampusReply(query, reply, previous)
     return NextResponse.json(result, { headers })
   } catch {

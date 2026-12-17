@@ -1,11 +1,12 @@
 "use client";
 
+import { CampusPass } from "./CampusPass";
 import { useEffect, useRef, useState } from "react";
 
 export type Shelf = "research" | "book" | "unit" | "guide";
 const labels = { research: "الأبحاث العلمية", book: "الكتب", unit: "المحاضرات الورقية", guide: "الأدلة الدراسية" };
 type Publication = {
-  id: string; title: string; author?: string; year?: string; semester?: number; program?: { titleAr: string };
+  readable?:boolean; downloadable?:boolean; id: string; title: string; author?: string; year?: string; semester?: number; program?: { titleAr: string };
   paperSerial?: string; abstract?: string; specialization?: string; publishedAt?: string; researcher?: { fullName: string };
 };
 type Catalogue = { items: Publication[]; more: boolean; programs: { id: string; titleAr: string }[] };
@@ -56,10 +57,10 @@ function Results({ kind, query, related, next }: {
             <a className={primary} href={"/research/" + encodeURIComponent(row.paperSerial || row.id)} target="_blank" rel="noopener noreferrer">قراءة البحث ↗</a>
             <a className={button} download href={"/api/public/academic-research?downloadSubmissionId=" + encodeURIComponent(row.id)}>تحميل البحث</a>
           </div>
-        </> : <form method="post" action="/api/campus/library" target="_blank" rel="noopener" className="mt-auto flex flex-wrap gap-2 pt-4">
+        </> : kind === "book" && !row.readable ? <b className="mt-auto pt-3 text-teal-900">ضمن اشتراك المكتبة</b> : <form method="post" action="/api/campus/library" target="_blank" rel="noopener" className="mt-auto flex flex-wrap gap-2 pt-4">
           <input type="hidden" name="id" value={row.id} /><input type="hidden" name="kind" value={kind} />
           <button className={primary} name="action" value="read">مطالعة ↗</button>
-          <button className={button} name="action" value="download">تحميل</button>
+          {(kind !== "book" || row.downloadable) && <button className={button} name="action" value="download">تحميل</button>}
           {kind === "book" && <button type="button" className={button} onClick={() => related(row)}>شروح الكتاب</button>}
         </form>}
       </article>)}
@@ -93,7 +94,7 @@ export function CampusLibrary({ start, close }: { start: Shelf; close: () => voi
   return <dialog ref={modal} dir="rtl" aria-label="المكتبة العامة" onCancel={e => { e.preventDefault(); close(); }}
     className="m-auto h-[93dvh] w-[min(96vw,1050px)] max-w-[96vw] overflow-y-auto rounded-2xl bg-[#f8f5eb] text-[#142e44] backdrop:bg-black/70">
     <header className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-[#112b40] p-4 text-white">
-      <div><h2 className="text-xl font-black text-[#f1d698]">المكتبة العامة</h2><p className="text-xs">قراءة وتحميل دون حساب</p></div>
+      <div><h2 className="text-xl font-black text-[#f1d698]">المكتبة العامة</h2><p className="text-xs">أبحاث وكتب عامة وكتب للمشتركين</p></div>
       <button className="rounded-xl bg-white/10 px-3 py-2 text-sm" onClick={close}>إغلاق المكتبة ×</button>
     </header>
     <div className="p-4 sm:p-6">
@@ -103,6 +104,7 @@ export function CampusLibrary({ start, close }: { start: Shelf; close: () => voi
       </div>
       {!research && <div className="mb-3 flex flex-wrap gap-2">{(["book", "unit", "guide"] as const).map(k =>
         <button key={k} aria-pressed={kind === k} className={kind === k ? primary : button} onClick={() => open(k)}>{labels[k]}</button>)}</div>}
+      {kind === "book" && <CampusPass plan="library" update={()=>refresh(n=>n+1)} />}
       {related && <button className={button + " mb-2"} onClick={() => open("unit")}>شروح {related.title} · إلغاء التصفية ×</button>}
       <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); change({ ...filter, page: 1, q: draft.trim(), program: specialty.trim() }); refresh(n => n+1); }}>
         <input aria-label="بحث المكتبة" type="search" maxLength={100} value={draft} list={research ? undefined : "library-programs"} onChange={e => type(e.target.value)}

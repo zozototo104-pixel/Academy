@@ -14,8 +14,10 @@ test('anonymous library reads recheck publication and never unlock the program r
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
     import {NextRequest} from 'next/server'
-    let published=true, criteria, list
+    let published=true, criteria, list, flag='', paid=false
     mock.module('@/lib/db',()=>({db:{
+      setting:{findMany:async()=>[], findUnique:async()=>({value:flag})},
+      payment:{findFirst:async()=>({invoiceNo:invoicePrefix('student','library')+'30-id',paidAt:new Date()})},
       book:{findMany:async opts=>{list=opts;return [{id:'a',title:'Test'}]},
         findFirst:async ({where})=>{criteria=where;return published ? {title:'Test',data:'pdf'} : null}},
       program:{findMany:async()=>[]},
@@ -25,7 +27,7 @@ test('anonymous library reads recheck publication and never unlock the program r
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/learning-material-policy',()=>({publicCurriculumProgram:{active:true},visibleStudyBooks:()=>({})}))
     mock.module('@/lib/storage',()=>({getFileStreamFromStorageOrBase64:async()=>({stream:new Uint8Array([65]),mimeType:'application/pdf'})}))
-    mock.module('@/lib/auth',()=>({requireUser:async()=>{throw Error('UNAUTHORIZED')}}))
+    mock.module('@/lib/auth',()=>({getCurrentUser:async()=>paid?{id:'student'}:null,requireUser:async()=>{throw Error('UNAUTHORIZED')}}))
     mock.module('@/lib/supervisor-scope',()=>({supervisorProgramIds:async()=>[]}))
     mock.module('@/lib/enrollment-status',()=>({canReadEnrollmentStudy:()=>false}))
     const {GET,POST}=await import('./src/app/api/campus/library/route')
@@ -35,6 +37,12 @@ test('anonymous library reads recheck publication and never unlock the program r
     assert.equal((await GET(new NextRequest(url))).status,200)
     assert(!list.select.data && !list.select.storageKey && !list.select.link)
     assert.equal((await send('book','read','cross-site')).status,403)
+    const {edition,invoicePrefix}=await import('./src/lib/campus-access')
+    assert.equal((await send('book')).status,403)
+    flag=edition({data:'old'})
+    assert.equal((await send('book')).status,403)
+    flag=edition({data:'pdf'})
+    assert.equal((await send('book','download')).status,403)
     const read=await send('book')
     assert.equal(read.status,200)
     assert.equal(await read.text(),'A')
@@ -42,6 +50,7 @@ test('anonymous library reads recheck publication and never unlock the program r
     assert.deepEqual(list.where.AND[0],{program:criteria.program,OR:criteria.OR})
     assert.equal(criteria.program.active,true)
     assert.equal(criteria.OR[1].learningMilestones.some.releaseCohortId,null)
+    paid=true;flag=''
     assert.match((await send('book','download')).headers.get('content-disposition'),/^attachment/)
     published=false
     assert.equal((await send('book')).status,404)
@@ -50,6 +59,7 @@ test('anonymous library reads recheck publication and never unlock the program r
     assert.equal(criteria.cohortCurriculumVersionId,null)
     assert.match(await (await send('guide')).text(),/Introduction/)
     assert.equal(criteria.status,'PUBLISHED')
+    paid=false
     const program=await import('./src/app/api/books/[id]/download/route')
     assert.equal((await program.GET(new NextRequest(url),{params:Promise.resolve({id:'a'})})).status,401)
   `])
