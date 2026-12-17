@@ -2,10 +2,9 @@
 
 Everything here is free and committed on purpose, so `/campus` never depends
 on a third-party host at runtime. Nothing is from the owner's reference
-screenshot, and no asset of unknown origin is used. Total committed:
-5,416,083 B in total, loaded lazily and only on `/campus`, four model files at a
-time alongside the textures, behind a real loading screen that lifts only
-after the first complete frame has rendered.
+screenshot, and no asset of unknown origin is used. The active model group is 4,650,204 B, excluding textures and the archived
+model. Assets load lazily only on `/campus`, behind a loading screen that
+lifts when the first complete frame is ready.
 
 ## People — Ara 3D Gen (MIT tool), MakeHuman data (CC0)
 
@@ -24,8 +23,18 @@ meshopt-compressed.
 | `models/woman-suit.glb` | Ara custom, full trouser suit, navy | 8.2 MB | 1,003,012 B | 32,804 |
 | `models/man-elder.glb` | Ara preset "Elder", hat removed | 10.7 MB | 1,054,400 B | 30,190 |
 
-Three characters are cloned for the suited visitor and seven desks, with
-different suit tints, hair and stature. The earlier casual visitor
+The suited visitor keeps the original male model. Generic staff use the
+female models, with a new receptionist shape and hair, not a recolor of the
+visitor. An assigned advisor whose visual presentation is unverified gets
+a neutral guide symbol instead of inferring appearance from their name.
+
+| New file | Source | Committed |
+|---|---|---|
+| `models/campus-receptionist.glb` | Ara 3D Gen 0.29.1, synthetic custom MakeHuman character; hairstyle from Elvaerwyn's CC0 hair pack | 1,155,068 B |
+
+The receptionist's rig and three existing animation roles are preserved.
+The new asset is compressed to 768 px WebP and uses meshopt. The older
+`man-elder.glb` remains an archived source, not allocated on initial load. The earlier casual visitor
 (1,159,016 B puffer jacket) was removed in the v5 repair round. Checked and not used: the Ara businesswoman
 (skirt suit, bare legs at phone size), the unclothed vsim base meshes, and
 Mixamo (account wall). No free hijab-wearing rigged model exists in these

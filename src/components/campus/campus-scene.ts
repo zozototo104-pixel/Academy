@@ -13,6 +13,7 @@
  */
 import * as THREE from "three";
 import { campusMotionKey, hasNativeKeyChord } from "./campus-controls";
+import { CAMPUS_VISITOR_MODEL, defaultStaffModel, showNeutralAdvisor } from "./campus-avatars";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
@@ -381,7 +382,7 @@ function texMat(texture: THREE.Texture, roughness = 0.75): THREE.MeshStandardMat
 }
 
 /** Clothed procedural figure — only ever a fallback if a GLB fails. */
-function fallbackPerson(female: boolean, suit: string, skin: string): THREE.Group {
+function fallbackPerson(female: boolean | null, suit: string, skin: string): THREE.Group {
   const g = new THREE.Group();
   const limb = (x: number, y: number, len: number, r: number, c: string, rz = 0) => {
     const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, len - r * 2, 6, 12), mat(c, 0.92));
@@ -401,6 +402,7 @@ function fallbackPerson(female: boolean, suit: string, skin: string): THREE.Grou
   head.scale.set(0.9, 1.08, 0.96);
   head.castShadow = true;
   g.add(head);
+  if (female === null) return g; // Neutral, faceless guide, not an implied human likeness.
   const hair = new THREE.Mesh(
     new THREE.SphereGeometry(0.16, 20, 14, 0, Math.PI * 2, 0, Math.PI * (female ? 0.86 : 0.56)),
     mat(female ? "#31465e" : "#241a12", 0.95),
@@ -1737,6 +1739,13 @@ export function createCampusScene(
     parent.add(ring);
     return { person, figure };
   });
+  let neutralAdvisor = false;
+  const advisorPerson = faculty.find(person => person.id === "advisor")!;
+  const advisorMarker = fallbackPerson(null, "#29455a", "#7297a8");
+  advisorMarker.position.set(advisorPerson.position.x, 0, advisorPerson.position.z);
+  advisorMarker.rotation.y = advisorPerson.facing;
+  advisorMarker.visible = false;
+  upper.add(advisorMarker);
   const player = makeFigure();
   player.group.rotation.y = Math.PI;
   scene.add(player.group);
@@ -1806,25 +1815,26 @@ export function createCampusScene(
     mixer.update(Math.random() * 2);
   };
 
-  // Four committed characters, cloned with different suits and stature.
-  const characterPlan: Record<string, { model: string; scale: number; tint?: string; hair?: string }> = {
-    reception: { model: "man-suit", scale: 0.97 },
-    advisor: { model: "man-elder", scale: 1.04 },
-    lecturer: { model: "woman-suit", scale: 1 },
-    "faculty-exams": { model: "woman-suit", scale: 1.03, tint: "#c2d4d2" },
-    research: { model: "man-suit", scale: 1, tint: "#c2bdaa" },
-    "admissions-officer": { model: "woman-suit", scale: 1.0, tint: "#b9c4de", hair: "#2a1c12" },
-    "finance-scholarships": { model: "woman-suit", scale: 1.0 },
-    "academic-supervisor": { model: "man-elder", scale: 1.04 },
-    "exams-appeals": { model: "woman-suit", scale: 1.05, tint: "#c2d4d2", hair: "#1c1410" },
-    administration: { model: "man-suit", scale: 1.02, tint: "#d8c9b8", hair: "#3a3a3a" },
-    support: { model: "man-suit", scale: 0.98, tint: "#aebfd4", hair: "#14100c" },
+  // Distinct receptionist plus the standard female model for generic desks.
+  const characterPlan: Record<string, { scale: number; tint?: string; hair?: string }> = {
+    reception: { scale: 1.04, tint: "#283c58" },
+    advisor: { scale: 1.02, tint: "#23404a" },
+    lecturer: { scale: 1 },
+    "faculty-exams": { scale: 1.03, tint: "#c2d4d2" },
+    research: { scale: 1, tint: "#817388" },
+    "admissions-officer": { scale: 1.0, tint: "#b9c4de", hair: "#2a1c12" },
+    "finance-scholarships": { scale: 1.0 },
+    "academic-supervisor": { scale: 1.04, tint: "#375365" },
+    "exams-appeals": { scale: 1.05, tint: "#c2d4d2", hair: "#1c1410" },
+    administration: { scale: 1.02, tint: "#8b776a", hair: "#3a3a3a" },
+    support: { scale: 0.98, tint: "#aebfd4", hair: "#14100c" },
   };
   const whenReady = (async () => {
     // Bounded parallel loading: four model files at a time alongside the
     // textures, instead of the audited one-after-another chain.
     const names = [...new Set([
-      ...Object.values(characterPlan).map((c) => c.model),
+      CAMPUS_VISITOR_MODEL,
+      ...staffFigures.map(({ person }) => defaultStaffModel(person.id)),
       ...placements.map((p) => p.model),
     ])];
     const finishers = new Map<string, () => void>();
@@ -1843,13 +1853,13 @@ export function createCampusScene(
     await Promise.all(assetPromises);
     if (disposed) return;
     // A suited visitor from the same licensed cast, not the puffer jacket.
-    await attachCharacter(player, "man-suit", { scale: 0.96, tint: "#7e8fb5", hair: "#191008" },
+    await attachCharacter(player, CAMPUS_VISITOR_MODEL, { scale: 0.96, tint: "#7e8fb5", hair: "#191008" },
       () => fallbackPerson(false, "#22314f", "#c68863"));
     for (const { person, figure } of staffFigures) {
       const plan = characterPlan[person.id];
       if (plan) {
-        await attachCharacter(figure, plan.model, plan,
-          () => fallbackPerson(person.female, person.suit, person.skin));
+        await attachCharacter(figure, defaultStaffModel(person.id), plan,
+          () => fallbackPerson(true, person.suit, person.skin));
       }
     }
     const byModel = new Map<string, Placement[]>();
@@ -2086,7 +2096,7 @@ export function createCampusScene(
       const d = Math.hypot(pos.x - person.position.x, pos.z - person.position.z);
       // Distant shown rooms keep architecture/furniture; skinned people
       // (30k triangles each, unculled) appear well before they are readable.
-      figure.group.visible = overview || d < 15;
+      figure.group.visible = (person.id !== "advisor" || !neutralAdvisor) && (overview || d < 15);
       const sameRoom = upstairs ? faculty.includes(person) && Math.abs(pos.x - person.position.x) < 4 && pos.z < 0 : !faculty.includes(person) && person.room === roomAt(pos);
       playClip(figure, sameRoom && d < 3.4 ? "Talk with gestures" : "Idle", 0.45);
       if (sameRoom && d < 5) {
@@ -2185,7 +2195,10 @@ export function createCampusScene(
       pathStart = null;
     },
     setAdvisor(name) {
-      const label = name?.trim().slice(0, 48) || "مكتب مشرف البرنامج";
+      const officialName = name?.trim().slice(0, 48);
+      neutralAdvisor = showNeutralAdvisor(Boolean(officialName));
+      advisorMarker.visible = neutralAdvisor;
+      const label = officialName || "مكتب مشرف البرنامج";
       if (advisorLabel === label) return;
       advisorLabel = label;
       for (const sign of advisorSigns) {

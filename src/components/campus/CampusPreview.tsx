@@ -409,7 +409,7 @@ export default function CampusPreview() {
             </button>
           </div>
           <p className="mb-2 text-xs leading-5 text-amber-200">
-            {data?.name ? "أهلًا " + data.name + " · " : ""}دليل افتراضي · تفتح الخدمات في صفحة منفصلة.
+            {data?.name ? "أهلًا " + data.name + " · " : ""}{talkingTo.id === "advisor" && program?.supervisor ? "الرمز لا يمثّل هيئة مشرفك الحقيقي" : "دليل افتراضي"} · تفتح الخدمات في صفحة منفصلة.
           </p>
           {data === undefined && <p role="status" className="mb-2 text-xs">جارٍ قراءة الخدمات…</p>}
           {data === null && <button type="button" onClick={retry} className="mb-2 text-sm text-amber-100">تعذّر تحديث الخدمات · أعد المحاولة</button>}

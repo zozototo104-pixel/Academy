@@ -264,7 +264,7 @@ describe("campus assets", () => {
   const scene = readFileSync(join(root, "src/components/campus/campus-scene.ts"), "utf8");
 
   test("every model and texture the scene loads is committed, documented and phone-sized", () => {
-    const models = ["man-suit", "woman-suit", "man-elder", "sofa", "armchair",
+    const models = ["man-suit", "woman-suit", "campus-receptionist", "sofa", "armchair",
       "lounge", "chair", "chandelier", "coffee-table", "plant", "pendant"];
     let total = 0;
     for (const name of models) {
@@ -294,7 +294,7 @@ describe("campus assets", () => {
   });
 
   test("every character GLB really carries idle, walk and talk clips", () => {
-    for (const name of ["man-suit", "woman-suit", "man-elder"]) {
+    for (const name of ["man-suit", "woman-suit", "campus-receptionist", "man-elder"]) {
       const file = readFileSync(join(root, "public/campus/models", `${name}.glb`));
       const jsonLength = file.readUInt32LE(12);
       const gltf = JSON.parse(file.subarray(20, 20 + jsonLength).toString("utf8"));
