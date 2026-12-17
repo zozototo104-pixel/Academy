@@ -97,3 +97,28 @@ test('scholarship availability is computed before the display cap and preserves 
   const selected = answerCampusQuestion({ desk: 'finance-scholarships', question: 'شو في منح متاحة؟', programId: 'p2' }, { ...student, grantStatus: 'verified', cards: [] })
   expect(selected?.answer).toContain('لا تظهر منح متاحة حاليًا لبرنامج «البرنامج الثاني»')
 })
+
+test('same-name campaigns prioritize open places and distinct overlap never substitutes an offer', () => {
+  const desk = 'finance-scholarships' as const
+  const rule = (programId: string, title: string, open: boolean) => ({
+    programId, desk, title, label: open ? 'مراجعة المنحة' : 'منحة ممتلئة',
+    href: '/apply?program=' + programId, detail: programId + (open ? ' مفتوحة' : ' مغلقة'),
+  })
+  const context = (cards: CampusContext['cards']): CampusContext => ({ ...student, cards, grantStatus: 'verified' })
+  const key = 'منحة الأمل'
+  const long = 'منحة الأمل الجديدة'
+  const ask = (question: string, cards: CampusContext['cards'], programId?: string) =>
+    answerCampusQuestion({ desk, question, programId }, context(cards))
+  const nine = Array.from({ length: 9 }, (_, i) => rule('program-' + i, key, i === 8))
+  expect(ask('هل منحة الأمل متاحة؟', nine)?.answer).toContain('program-8 مفتوحة')
+  const split = [rule('p1', key, true), rule('p2', long, true)]
+  const unavailable = ask('هل منحة الأمل الجديدة متاحة؟', split, 'p1')
+  expect(unavailable?.answer).toContain('لا تظهر المنحة المذكورة للبرنامج المحدد')
+  expect(unavailable?.actions).toEqual([])
+  const same = [rule('p1', key, true), rule('p1', long, false), rule('p2', long, true)]
+  expect(ask('هل منحة الأمل الجديدة متاحة؟', same, 'p1')?.answer).not.toContain('p1 مفتوحة')
+  const comparison = ask('الفرق بين منحة الأمل ومنحة الأمل الجديدة؟', same, 'p1')
+  expect(comparison?.answer).toContain('p1 مفتوحة')
+  expect(comparison?.answer).toContain('p1 مغلقة')
+  expect(comparison?.answer).not.toContain('p2')
+})

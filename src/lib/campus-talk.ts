@@ -125,18 +125,43 @@ export function answerCampusQuestion(query: Question, context: CampusContext) {
 
   // Public offers are independent of the active enrolment. Private records
   // must match an explicit selection; don't substitute another programme.
-  const cards = context.cards.filter(card => {
-    if (card.desk !== desk || !topic.cards?.(card)) return false
+  const topicCards = context.cards.filter(card => card.desk === desk && topic.cards?.(card))
+  const cards = topicCards.filter(card => {
     if (!programId || card.programId === programId) return true
     if (intent === 'scholarship') return !card.programId
     return (intent === 'register' || intent === 'research') && card.href.startsWith('/apply?program=')
   })
-  const matches = cards.filter(card => card.title && text.includes(normalize(card.title)))
-  const candidates = matches.length ? matches : cards
+  // Resolve names before the programme filter. A longer campaign name
+  // must not match a shorter campaign merely because the latter is in scope.
+  const mentioned = new Set<string>()
+  if (intent === 'scholarship') {
+    const names = [...new Set(topicCards.map(card => normalize(card.title)).filter(Boolean))]
+      .sort((a, b) => b.length - a.length)
+    const word = (char: string) => /[\p{L}\p{N}_]/u.test(char)
+    let remaining = text
+    for (const name of names) {
+      let cursor = 0
+      let start: number
+      while ((start = remaining.indexOf(name, cursor)) >= 0) {
+        const end = start + name.length
+        const previous = remaining[start - 1] || ''
+        const beginsWord = !word(previous) || (/[وف]/u.test(previous) && !word(remaining[start - 2] || ''))
+        if (beginsWord && !word(remaining[end] || '')) {
+          mentioned.add(name)
+          remaining = remaining.slice(0, start) + '\u0000' + remaining.slice(end)
+          cursor = start + 1
+        } else cursor = end
+      }
+    }
+  }
+  const matches = cards.filter(card => card.title && (intent === 'scholarship'
+    ? mentioned.has(normalize(card.title))
+    : text.includes(normalize(card.title))))
+  const candidates = mentioned.size || matches.length ? matches : cards
   const grantOpen = (card: CampusContext['cards'][number]) => card.label === 'مراجعة المنحة'
   // Count availability against the full matching set, before limiting display.
-  // Preserve a named campaign's own status; prioritize open offers in broad questions.
-  const ranked = intent === 'scholarship' && !matches.length
+  // For a named grant, prioritize open places only within that campaign.
+  const ranked = intent === 'scholarship'
     ? [...candidates.filter(grantOpen), ...candidates.filter(card => !grantOpen(card))]
     : candidates
   const relevant = ranked.slice(0, intent === 'scholarship' ? 8 : 3)
@@ -148,12 +173,13 @@ export function answerCampusQuestion(query: Question, context: CampusContext) {
       const title = programId && (selected?.title || context.cards.find(card =>
         card.programId === programId && card.desk === 'admissions-officer' && card.label === 'فتح طلب الالتحاق',
       )?.title)
-      if (matches.length) facts.push('المنحة المذكورة ليست متاحة حاليًا.')
+      if (mentioned.size && !matches.length) facts.push('لا تظهر المنحة المذكورة للبرنامج المحدد.')
+      else if (matches.length) facts.push('المنحة المذكورة ليست متاحة حاليًا.')
       else if (title) facts.push('لا تظهر منح متاحة حاليًا لبرنامج «' + title + '».')
       else if (programId) facts.push('لا تظهر منح متاحة حاليًا للبرنامج المحدد.')
       else facts.push('لا تظهر منح عامة متاحة حاليًا في الأكاديمية.')
     }
-    if (cards.length > relevant.length && !matches.length) facts.push('لمراجعة بقية العروض افتح صفحة طلب الالتحاق.')
+    if (candidates.length > relevant.length) facts.push('لمراجعة بقية العروض افتح صفحة طلب الالتحاق.')
   }
   if (topic.personal && !facts.length) {
     facts.push('لا تظهر لي بيانات مؤكدة لهذا السؤال في الجلسة الحالية.')
