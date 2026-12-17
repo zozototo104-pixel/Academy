@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { campusLocalDictation } from "./campus-speech";
 
 interface Dictation {
   lang: string;
+  processLocally?: boolean;
   continuous: boolean;
   interimResults: boolean;
   start(): void;
@@ -13,7 +15,10 @@ interface Dictation {
   onend: () => void;
 }
 
-type Recognizer = new () => Dictation;
+type Recognizer = {
+  new(): Dictation;
+  available?(options: { langs: string[]; processLocally: true }): Promise<string>;
+};
 
 function recognition() {
   const browser = window as Window & { SpeechRecognition?: Recognizer; webkitSpeechRecognition?: Recognizer };
@@ -24,7 +29,7 @@ type Props = { onText: (text: string) => void; answer: string; disabled: boolean
 
 export default function CampusVoice({ onText, answer, disabled }: Props) {
   const cancel = useRef<(() => void) | null>(null);
-  const [mode, setMode] = useState<"idle" | "dictating" | "reading">("idle");
+  const [mode, setMode] = useState<"idle" | "checking" | "dictating" | "reading">("idle");
   const [message, setMessage] = useState("");
 
   useEffect(() => {
@@ -39,17 +44,24 @@ export default function CampusVoice({ onText, answer, disabled }: Props) {
     };
   }, [answer, disabled]);
 
-  function dictate() {
-    const Recognize = recognition();
-    if (!Recognize) {
-      setMessage("الإملاء غير متاح في هذا المتصفح. يمكنك كتابة سؤالك.");
+  async function dictate() {
+    if (disabled || cancel.current) return;
+    const stopChecking = () => {
+      if (cancel.current !== stopChecking) return;
+      cancel.current = null;
+      setMode("idle");
+    };
+    cancel.current = stopChecking;
+    setMessage("");
+    setMode("checking");
+    const mic = await campusLocalDictation(recognition());
+    if (cancel.current !== stopChecking) return;
+    if (!mic || document.hidden) {
+      stopChecking();
+      setMessage("الإملاء العربي المحلي غير متاح على هذا الجهاز. يمكنك كتابة سؤالك.");
       return;
     }
-    if (!window.confirm("قد يرسل متصفحك صوتك إلى خدمة خارجية لتحويله إلى نص. لا تذكر بيانات شخصية أو مالية. ستراجع النص قبل إرساله. هل تسمح ببدء الإملاء؟")) return;
-
     try {
-      const mic = new Recognize();
-      mic.lang = "ar-SA";
       mic.continuous = false;
       mic.interimResults = false;
       const stop = () => {
@@ -86,6 +98,7 @@ export default function CampusVoice({ onText, answer, disabled }: Props) {
   }
 
   function readAnswer() {
+    if (disabled || cancel.current) return;
     try {
       const synth = window.speechSynthesis;
       // Never hand personal answers to a network voice.
@@ -128,16 +141,16 @@ export default function CampusVoice({ onText, answer, disabled }: Props) {
     <div className="my-2 flex flex-wrap items-center gap-2 text-white">
       {mode === "idle" ? (
         <>
-          <button type="button" className={style} disabled={disabled} onClick={dictate}>إملاء السؤال</button>
+          <button type="button" className={style} disabled={disabled} onClick={() => void dictate()}>إملاء السؤال</button>
           {answer.trim() && <button type="button" className={style} disabled={disabled} onClick={readAnswer}>استمع للرد</button>}
         </>
       ) : (
         <button type="button" className={style} onClick={() => cancel.current?.()}>
-          {mode === "dictating" ? "إلغاء الإملاء" : "إيقاف القراءة"}
+          {mode === "checking" || mode === "dictating" ? "إلغاء الإملاء" : "إيقاف القراءة"}
         </button>
       )}
       <span className="text-xs text-amber-100" role="status">
-        {mode === "dictating" ? "الميكروفون يعمل الآن" : mode === "reading" ? "تجري قراءة الرد" : message}
+        {mode === "checking" ? "أتحقق من دعم الإملاء المحلي…" : mode === "dictating" ? "الميكروفون يعمل محليًا الآن" : mode === "reading" ? "تجري قراءة الرد" : message}
       </span>
     </div>
   );

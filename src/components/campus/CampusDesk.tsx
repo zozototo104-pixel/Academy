@@ -176,7 +176,7 @@ export function CampusDesk({ desk, data, program, answer, move, canWalk }: Props
         aria-label="سؤال للدليل" placeholder="اكتب سؤالك للدليل…" />
       <button disabled={!question.trim() || pending} className="rounded-xl bg-teal-700 px-4 disabled:opacity-50">{pending ? "لحظة…" : "اسأل"}</button>
     </form>
-    <CampusVoice disabled={pending} onText={s => setQuestion(s.slice(0,500))} answer={reply?.answer || answer} />
+    {data.name && <CampusVoice disabled={pending} onText={s => setQuestion(s.slice(0,500))} answer={reply?.answer || answer} />}
     {reply && <div aria-live="polite" className="my-2 whitespace-pre-line rounded-xl bg-sky-900/50 p-3 text-sm leading-6">
       {reply.answer}
       <div className="mt-2 flex flex-wrap gap-2">

@@ -68,3 +68,11 @@ test('ordinary programme links preserve AI supervision and never open a differen
   expect(supervisionRows([second], location)).toEqual([])
   expect(supervisionRows([second, first], { ...location, pathname: '/dashboard' })).toEqual([second, first])
 })
+
+test('visitor can type without microphone or speech controls, signed-in student may use local speech', () => {
+  const guest = render('reception', undefined, null);
+  expect(guest).toContain('سؤال للدليل');
+  expect(guest).not.toContain('إملاء السؤال');
+  expect(guest).not.toContain('استمع للرد');
+  expect(render('reception')).toContain('إملاء السؤال');
+});
