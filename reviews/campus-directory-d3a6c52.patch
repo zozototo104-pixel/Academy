@@ -1,0 +1,80 @@
+--- a/src/components/campus/CampusPreview.tsx
++++ b/src/components/campus/CampusPreview.tsx
+@@ -99,7 +99,7 @@
+     (async () => {
+       // Shared desk links open the lightweight directory; the visitor can
+       // explicitly start the 3D scene afterwards.
+-      if (sceneAttempt === 0 && campusDeskFromHash(window.location.hash)) {
++      if (sceneAttempt === 0 && (window.location.hash === "#directory" || campusDeskFromHash(window.location.hash))) {
+         await Promise.resolve();
+         if (!cancelled) setStatus("simple");
+         return;
+@@ -156,6 +156,15 @@
+     setSceneAttempt(attempt => attempt + 1);
+   }
+ 
++  // Keep reloads in the lightweight directory, even after changing desks.
++  const syncDirectory = useCallback((person?: CampusStaff) => {
++    const current = window.location.hash;
++    if (current !== "#directory" && !campusDeskFromHash(current)) return;
++    const hash = person ? `#desk=${person.id}` : "#directory";
++    if (current !== hash) window.history.replaceState(window.history.state, "", hash);
++    lastDeskHash.current = hash;
++  }, []);
++
+   const openDialogue = useCallback((person: CampusStaff) => {
+     const current = document.activeElement;
+     if (current instanceof HTMLElement && !dialogueRef.current?.contains(current)) {
+@@ -165,13 +174,23 @@
+     apiRef.current?.guide(null);
+     setOverview(false);
+     apiRef.current?.setOverview(false);
++    syncDirectory(person);
+     setTalkingTo(person);
+     setCollapsed(false);
+     setShareLink("");
+     setTopicId(null);
+     setShowMap(false);
+     apiRef.current?.setPaused(true, person.id);
+-  }, []);
++  }, [syncDirectory]);
++
++  const closeDialogue = useCallback((focusScene = false) => {
++    if (focusScene) returnFocusRef.current = canvasRef.current;
++    syncDirectory();
++    restoreFocusRef.current = true;
++    setTalkingTo(null);
++    setTopicId(null);
++    apiRef.current?.setPaused(false);
++  }, [syncDirectory]);
+ 
+   useEffect(() => {
+     if (status === "loading") return;
+@@ -179,6 +198,10 @@
+       const hash = window.location.hash;
+       if (lastDeskHash.current === hash) return;
+       lastDeskHash.current = hash;
++      if (hash === "#directory" && status === "simple" && dialogueRef.current) {
++        closeDialogue();
++        return;
++      }
+       const person = campusDeskFromHash(hash);
+       if (!person) return;
+       apiRef.current?.visit(person.id);
+@@ -187,15 +210,7 @@
+     applyDeskLink();
+     window.addEventListener("hashchange", applyDeskLink);
+     return () => window.removeEventListener("hashchange", applyDeskLink);
+-  }, [openDialogue, status]);
+-
+-  const closeDialogue = useCallback((focusScene = false) => {
+-    if (focusScene) returnFocusRef.current = canvasRef.current;
+-    restoreFocusRef.current = true;
+-    setTalkingTo(null);
+-    setTopicId(null);
+-    apiRef.current?.setPaused(false);
+-  }, []);
++  }, [closeDialogue, openDialogue, status]);
+ 
+   useEffect(() => {
+     if (talkingTo) {
