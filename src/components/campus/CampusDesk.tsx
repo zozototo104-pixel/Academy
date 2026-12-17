@@ -78,7 +78,7 @@ function MessageDraft({ program, office, question, meeting }: {
   const [notice, inform] = useState("");
   const subject = meeting ? "أرغب في تحديد موعد لقاء إشرافي." : "أرجو متابعة طلبي لدى " + office + ".";
   const draft = text ?? [subject, program?.title, question].filter(Boolean).join("\n");
-  const href = pathForView("dashboard", meeting ? { programId: program?.id, tab: "supervision" } : { tab: "messages" });
+  const href = pathForView("dashboard", meeting ? { programId: program?.id, tab: "supervision" } : { tab: "messages" }) + (meeting ? "&campusMeeting=1" : "");
   async function copy() {
     try {
       await navigator.clipboard.writeText(draft);
@@ -103,7 +103,7 @@ function MessageDraft({ program, office, question, meeting }: {
   </details>;
 }
 
-type Reply = { answer: string; desk: string; intent?: string; actions?: { label: string; href: string }[] };
+type Reply = { answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
 
 function answerActions(reply: Reply, program?: Program) {
   const actions = new Map<string, string>();
@@ -113,6 +113,7 @@ function answerActions(reply: Reply, program?: Program) {
   const intent = reply.intent ?? "unknown";
   const fallback = Object.hasOwn(services, intent) ? services[intent] : [];
   for (const [label, href] of fallback) {
+    if (intent === "research" && (href.includes("tab=researcher") !== (reply.researcher === true))) continue;
     if (reply.actions?.length && (href === "/apply" || (href === "/dashboard?tab=payments" && intent === "pay"))) continue;
     if (program?.applicantOnly && href.startsWith("/dashboard") && !href.includes("tab=payments")) {
       actions.set(pathForView("apply", { tab: "track" }), "تتبّع طلبك");

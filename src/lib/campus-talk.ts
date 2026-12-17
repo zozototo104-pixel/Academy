@@ -141,5 +141,6 @@ export function answerCampusQuestion(query: Question, context: CampusContext) {
   const actions = relevant.map(({ href, label, title }) => ({
     href, label: relevant.length > 1 ? label + ' · ' + title : label,
   }))
-  return { desk, intent, actions, answer: [...facts, advice].join('\n') }
+  const researcher = intent === 'research' && /باحث|اعتماد/.test(text)
+  return { desk, intent, actions, researcher, answer: [...facts, advice].join('\n') }
 }

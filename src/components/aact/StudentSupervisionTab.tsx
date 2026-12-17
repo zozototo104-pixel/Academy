@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { meetingSelection } from '@/lib/campus-meeting'
 import { api } from '@/lib/store'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -28,6 +29,7 @@ interface SupervisionRow {
     id: string
     reference: string
     program: string
+    programId?: string | null
     status: string
     supervisionMode: string
     supervisor?: { id: string; name: string; email?: string; phone?: string | null } | null
@@ -68,6 +70,7 @@ export function StudentSupervisionTab() {
   useEffect(() => {
     api('/api/student/urgent-messages', { method: 'POST', body: JSON.stringify({ kind: 'SUPERVISION' }) }).catch(() => {})
   }, [])
+  const [meeting, setMeeting] = useState(false)
   const [loading, setLoading] = useState(true)
   const [rows, setRows] = useState<SupervisionRow[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -97,7 +100,10 @@ export function StudentSupervisionTab() {
     setLoading(true)
     try {
       const d = await api<{ supervision: SupervisionRow[]; active: SupervisionRow | null }>('/api/my/supervision')
-      const list = d.supervision || []
+      const requested = meetingSelection(d.supervision || [], window.location)
+      const list = requested ?? d.supervision ?? []
+      setMeeting(requested !== null)
+      if (requested !== null) setAudience('HUMAN')
       setRows(list)
       setActiveId((prev) => prev && list.some((r) => r.admission.id === prev) ? prev : list[0]?.admission.id || null)
     } catch (e: any) {
@@ -215,6 +221,7 @@ export function StudentSupervisionTab() {
   }, [tick, active, submitting])
 
   if (loading) return <div className="flex h-52 items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-[#c9a227]" /></div>
+  if (!active && meeting) return <p className="rounded-xl bg-amber-50 p-4">تعذّر تحديد مشرف بشري واحد لهذا البرنامج. راجع التعيين في لوحة الطالب قبل إرسال طلب اللقاء.</p>
   if (!active) return <div className="rounded-2xl bg-slate-50 p-8 text-center text-sm font-bold text-slate-500">لا يوجد طلب دراسة مرتبط بحسابك بعد.</div>
 
   return (
@@ -261,7 +268,7 @@ export function StudentSupervisionTab() {
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs font-bold">
             <span>الرسالة موجّهة إلى:</span>
-            <select className="rounded-xl border px-3 py-2" value={audience} onChange={(e) => setAudience(e.target.value)}>
+            <select disabled={meeting} className="rounded-xl border px-3 py-2" value={audience} onChange={(e) => setAudience(e.target.value)}>
               <option value="ALL">الكل (الذكي والبشري)</option>
               <option value="AI">المشرف الذكي فقط</option>
               <option value="HUMAN">المشرف البشري فقط</option>

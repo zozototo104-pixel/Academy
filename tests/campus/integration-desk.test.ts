@@ -1,3 +1,4 @@
+import { meetingSelection } from '../../src/lib/campus-meeting'
 import { suggest } from '../../src/lib/campus-intents'
 import { expect, test } from 'bun:test'
 import { createElement } from 'react'
@@ -8,7 +9,7 @@ test('lecture countdown describes scheduled time only, including the exact bound
   const start = '2026-12-17T10:00:00+02:00'
   const end = '2026-12-17T11:00:00+02:00'
   expect(lectureTiming(start, end, Date.parse(start) - 61000)).toContain('2 د')
-  expect(lectureTiming(start, end, Date.parse(start))).toContain('التحقق')
+  expect(lectureTiming(start, end, Date.parse(start))).toContain('للتحقق من إتاحة الدخول')
   expect(lectureTiming(start, end, Date.parse(end))).toContain('انتهى')
   expect(lectureTiming(end, start)).toBeNull()
   expect(lectureTiming('bad', end)).toBeNull()
@@ -29,7 +30,7 @@ function render(desk: string, program?: Program, name: string | null = 'Student'
 test('meeting drafts go through the selected programme and unavailable channels stay hidden', () => {
   const html = render('advisor', p)
   expect(html).toContain('مسودة طلب لقاء')
-  expect(html).toContain('/dashboard/program/first?tab=supervision')
+  expect(html).toContain('/dashboard/program/first?tab=supervision&amp;campusMeeting=1')
   expect(render('advisor', { ...p, applicantOnly: true })).not.toContain('مسودة طلب لقاء')
   expect(render('advisor', { ...p, supervisor: 'المشرف الأكاديمي الذكي' })).not.toContain('مسودة طلب لقاء')
   expect(render('support', p)).toContain('/dashboard?tab=messages')
@@ -45,4 +46,16 @@ test('the finance desk filters other programme grants as strictly as the dialogu
 test('admission follow-up is distinct from progress through a course', () => {
   expect(suggest('وين وصلت في طلب القبول؟')[0]?.id).toBe('status')
   expect(suggest('وين وصلت في دراستي؟')[0]?.id).toBe('progress')
+})
+
+test('meeting links never fall back to a different human or a model', () => {
+  const row = (programId: string, supervisionMode = 'HUMAN') => ({
+    admission: { programId, supervisionMode, status: 'SUPERVISOR_ASSIGNED', supervisor: { id: 'supervisor-' + programId } },
+  })
+  const location = { pathname: '/dashboard/program/first', search: '?tab=supervision&campusMeeting=1' }
+  expect(meetingSelection([row('second'), row('first')], location)).toEqual([row('first')])
+  expect(meetingSelection([row('second')], location)).toEqual([])
+  expect(meetingSelection([row('first'), row('first')], location)).toEqual([])
+  expect(meetingSelection([row('first', 'AI')], location)).toEqual([])
+  expect(meetingSelection([row('first')], { ...location, search: '?tab=supervision' })).toBeNull()
 })
