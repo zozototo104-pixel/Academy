@@ -132,12 +132,19 @@ export function answerCampusQuestion(query: Question, context: CampusContext) {
     return (intent === 'register' || intent === 'research') && card.href.startsWith('/apply?program=')
   })
   const matches = cards.filter(card => card.title && text.includes(normalize(card.title)))
-  const relevant = (matches.length ? matches : cards).slice(0, intent === 'scholarship' ? 8 : 3)
+  const candidates = matches.length ? matches : cards
+  const grantOpen = (card: CampusContext['cards'][number]) => card.label === 'مراجعة المنحة'
+  // Count availability against the full matching set, before limiting display.
+  // Preserve a named campaign's own status; prioritize open offers in broad questions.
+  const ranked = intent === 'scholarship' && !matches.length
+    ? [...candidates.filter(grantOpen), ...candidates.filter(card => !grantOpen(card))]
+    : candidates
+  const relevant = ranked.slice(0, intent === 'scholarship' ? 8 : 3)
   const facts = relevant
     .map(card => [card.title, card.detail].filter(Boolean).join(' — '))
   if (intent === 'scholarship') {
     if (context.grantStatus === 'unverified') facts.push('تعذّر التحقق من كل المنح الآن. راجع نموذج الطلب أو أعد المحاولة.')
-    else if (context.grantStatus === 'verified' && !relevant.some(card => card.label === 'مراجعة المنحة')) facts.push('لا تظهر منح متاحة حاليًا لهذا الاختيار.')
+    else if (context.grantStatus === 'verified' && !candidates.some(grantOpen)) facts.push('لا تظهر منح متاحة حاليًا لهذا الاختيار.')
     if (cards.length > relevant.length && !matches.length) facts.push('لمراجعة بقية العروض افتح صفحة طلب الالتحاق.')
   }
   if (topic.personal && !facts.length) {

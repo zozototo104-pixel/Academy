@@ -73,3 +73,25 @@ describe('campus service dialogue', () => {
     expect(ask('سؤال غامض')?.answer).toContain('لم أتمكن')
   })
 })
+
+test('scholarship availability is computed before the display cap and preserves named grants', () => {
+  const full = Array.from({ length: 8 }, (_, i) => ({
+    desk: 'finance-scholarships', title: 'حملة مغلقة ' + i, detail: 'المقاعد ممتلئة',
+    href: '/apply?program=p1', label: 'منحة ممتلئة', programId: 'p1',
+  }))
+  const open = { ...full[0], title: 'منحة رسالة', detail: 'مقعد متبقٍ', label: 'مراجعة المنحة' }
+  const ctx: CampusContext = { ...guest, grantStatus: 'verified', cards: [...full, open] }
+  const ask = (question: string, context: CampusContext = ctx) =>
+    answerCampusQuestion({ desk: 'finance-scholarships', question }, context)
+  const broad = ask('شو في منح متاحة؟')
+  expect(broad?.answer).toContain('منحة رسالة')
+  expect(broad?.answer).not.toContain('لا تظهر منح متاحة')
+  const named = ask('شو وضع المنحة حملة مغلقة 3')
+  expect(named?.answer).toContain('حملة مغلقة 3')
+  expect(named?.answer).toContain('المقاعد ممتلئة')
+  expect(named?.answer).not.toContain('منحة رسالة')
+  expect(ask('شو في منح متاحة؟', { ...ctx, cards: [] })?.answer).toContain('لا تظهر منح متاحة')
+  const failed = ask('شو في منح متاحة؟', { ...ctx, cards: [], grantStatus: 'unverified' })
+  expect(failed?.answer).toContain('تعذّر التحقق')
+  expect(failed?.answer).not.toContain('لا تظهر منح متاحة')
+})
