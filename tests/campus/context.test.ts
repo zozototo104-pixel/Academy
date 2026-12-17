@@ -76,10 +76,17 @@ describe('campus context isolation', () => {
       actor=student
       grants=true
       const personal=await readCampusContext()
-      assert.deepEqual(personal.programs,[{id:'p1',title:'Course',supervisor:'Advisor',admissionId:'a1'}])
+      assert.deepEqual(personal.programs,[{id:'p1',title:'Course',supervisor:'Advisor'}])
       assert.equal(personal.cards.filter(c=>c.title==='Grant').length,1)
       assert.ok(personal.cards.some(c=>c.href.endsWith('invoice=I%261') && c.detail.includes('2.35 USD')))
-      assert.ok(!/hidden|other|s1@test/.test(JSON.stringify(personal)))
+      assert.ok(!/hidden|other|s1@test|admissionId/.test(JSON.stringify(personal)))
+      assert.ok(personal.cards.some(c=>c.desk==='advisor' && c.href.endsWith('?tab=supervision')))
+      applications=[{...app,supervisor:{...app.supervisor,name:'New Advisor'}}]
+      const changed=await readCampusContext()
+      assert.equal(changed.programs[0].supervisor,'New Advisor')
+      assert.equal(changed.programs[0].admissionId,undefined)
+      applications=[{...app,supervisor:null}]
+      assert.equal((await readCampusContext()).programs[0].supervisor,null)
       applications=[app,{...app,id:'a2'}]
       assert.equal((await readCampusContext()).programs[0].admissionId,undefined)
       applications=[{...app,supervisionMode:'AI'}]

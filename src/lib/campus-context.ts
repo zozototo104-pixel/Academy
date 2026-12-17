@@ -10,7 +10,7 @@ import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { scholarshipOrganizationEnabled } from '@/lib/scholarship-waitlist'
 import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessment-attempt-policy'
 
-type CampusProgram = { id: string; title: string; supervisor: string | null; admissionId?: string }
+type CampusProgram = { id: string; title: string; supervisor: string | null }
 type CampusCard = { desk: string; title: string; detail: string; label: string; href: string; programId?: string }
 export type CampusContext = { name: string | null; programs: CampusProgram[]; cards: CampusCard[] }
 
@@ -147,7 +147,8 @@ export async function readCampusContext(): Promise<CampusContext> {
       assessmentAdmissions.push(app.id)
       if (['HUMAN', 'HYBRID'].includes(app.supervisionMode) && app.supervisor?.status === 'ACTIVE' && app.supervisor.role === 'SUPERVISOR') {
         entry.supervisor = app.supervisor.name
-        entry.admissionId = app.id
+        // Keep direct writes in the canonical supervision page. The campus DTO
+        // deliberately carries no recipient binding for a stale open form.
       } else if (app.supervisionMode === 'AI') {
         entry.supervisor = 'المشرف الأكاديمي الذكي'
       }
