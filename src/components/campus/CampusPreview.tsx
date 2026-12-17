@@ -59,13 +59,11 @@ export default function CampusPreview() {
   const [up, setUp] = useState(false);
   const [stairs, setStairs] = useState(false);
   const [destination, setDestination] = useState<CampusStaff | null>(null);
-  const { data, retry } = useVisitData();
-  useEffect(() => {
-    if (!data) {
-      transfer.current = null;
-      setForwarded("");
-    }
-  }, [data]);
+  const clearTransfer = useCallback(() => {
+    transfer.current = null;
+    setForwarded("");
+  }, []);
+  const { data, retry } = useVisitData(clearTransfer);
   const [programId, selectProgram] = useState("");
   const program = data?.programs.length === 1 && !["reception", "admissions-officer", "finance-scholarships"].includes(talkingTo?.id ?? "") ? data.programs[0] : data?.programs.find(p => p.id === programId);
   useEffect(() => {

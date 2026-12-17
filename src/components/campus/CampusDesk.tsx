@@ -10,13 +10,14 @@ export type Program = { id: string; title: string; supervisor?: string | null; a
 type Card = { desk: string; title: string; detail: string; href: string; label: string; programId?: string; startsAt?: string; endsAt?: string };
 export type VisitData = { name: string | null; programs: Program[]; cards: Card[]; grantStatus?: "verified" | "unverified" };
 
-export function useVisitData() {
+export function useVisitData(onClear?: () => void) {
   const [data, setData] = useState<VisitData | null>();
   const [version, update] = useState(0);
   useEffect(() => {
     let controller: AbortController | undefined;
     const clear = () => {
       controller?.abort();
+      onClear?.();
       setData(undefined);
     };
     const refresh = async () => {
@@ -44,7 +45,7 @@ export function useVisitData() {
       window.removeEventListener("pagehide", clear);
       window.removeEventListener("pageshow", refresh);
     };
-  }, [version]);
+  }, [version, onClear]);
   return { data, retry: () => update(n => n + 1) };
 }
 
