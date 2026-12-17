@@ -23,7 +23,7 @@ export async function POST(request: NextRequest) {
   try {
     // Re-read only what the current cookie can see. Never accept client-supplied
     // context, transcripts, identity, supervisor, balances or links as evidence.
-    const reply = answerCampusQuestion(query, await readCampusContext())
+    const reply = answerCampusQuestion(query, await readCampusContext(query.programId))
     if (!reply) {
       return NextResponse.json({ error: 'هذا البرنامج غير متاح في جلستك. حدّث المقر واختر برنامجًا من القائمة.' }, { status: 403, headers })
     }

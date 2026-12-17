@@ -99,7 +99,7 @@ async function publicCards(): Promise<{ cards: CampusCard[]; grantStatus: 'verif
 
 const programLink = (id: string) => '/dashboard/program/' + encodeURIComponent(id)
 
-export async function readCampusContext(): Promise<CampusContext> {
+export async function readCampusContext(selectedProgramId?: string): Promise<CampusContext> {
   const [user, publicView] = await Promise.all([getCurrentUser(), publicCards()])
   if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) {
     return { name: null, programs: [], ...publicView }
@@ -189,7 +189,7 @@ export async function readCampusContext(): Promise<CampusContext> {
     // An ambiguous historical match must never pick a human message recipient.
     const app = assigned.length === 1 ? assigned[0] : null
     if (app) {
-      assessmentAdmissions.push(app.id)
+      if (!selectedProgramId || id === selectedProgramId) assessmentAdmissions.push(app.id)
       if (['HUMAN', 'HYBRID'].includes(app.supervisionMode) && app.supervisor?.status === 'ACTIVE' && app.supervisor.role === 'SUPERVISOR') {
         entry.supervisor = app.supervisor.name
         // Keep direct writes in the canonical supervision page. The campus DTO
@@ -201,7 +201,9 @@ export async function readCampusContext(): Promise<CampusContext> {
     cards.push({ desk: 'advisor', programId: id, title, detail: entry.supervisor ?? 'راجع تعيين المشرف في صفحة الإشراف.',
       label: 'فتح الإشراف', href: programLink(id) + '?tab=supervision' })
     if (enrollment.status !== 'ACTIVE') continue
-    if (isLecturesEnabledForProgram(id)) lectureIds.push(id)
+    // The list limit below is applied after intersecting the optional
+    // selector with the actor's active programmes, never to an arbitrary ID.
+    if ((!selectedProgramId || id === selectedProgramId) && isLecturesEnabledForProgram(id)) lectureIds.push(id)
     for (const { cohort } of enrollment.cohortMemberships) {
       if (cohort.programId === id) cards.push({ desk: 'lecturer', programId: id, title, detail: 'دفعتك · ' + cohort.title,
         href: programLink(id) + '?section=schedule', label: 'جدول الدراسة' })

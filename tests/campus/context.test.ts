@@ -17,6 +17,8 @@ describe('campus context isolation', () => {
       let researchRequired = true
       let archive = null
       let includeFinanceFixtures = false
+      let busyPrograms = false
+      const lecturesRead = [], assessmentsRead = []
       const app = { id:'a1',programRef:{slug:'course',category:'DIPLOMA'}, program:'Course', programId:'p1', status:'SUPERVISOR_ASSIGNED', supervisionMode:'HUMAN',
         supervisor:{name:'Advisor',status:'ACTIVE',role:'SUPERVISOR'} }
       let applications = [app]
@@ -33,14 +35,14 @@ describe('campus context isolation', () => {
             reason:'private fixture',programs:[{programId:'p1', seats:2},{programId:'other',seats:2}]}]
         }},
         admissionApplication:{findMany:async q=>{assert.deepEqual(q.where,{userId:'s1',email:'s1@test'}); return applications}},
-        enrollment:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{id:'en1',programId:'p1',program:{titleAr:'Course'},status:'ACTIVE',cohortMemberships:[]}]}},
+        enrollment:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{id:'en1',programId:'p1',program:{titleAr:'Course'},status:'ACTIVE',cohortMemberships:[]}, ...(busyPrograms ? [{id:'en2',programId:'p2',program:{titleAr:'Course B'},status:'ACTIVE',cohortMemberships:[]}] : [])]}},
         enrollmentSemesterState:{findMany:async q=>{
-          assert.deepEqual(q.where,{semester:2,enrollmentId:{in:['en1']}})
+          assert.deepEqual(q.where,{semester:2,enrollmentId:{in:busyPrograms?['en1','en2']:['en1']}})
           return [{enrollmentId:'en1',status:'OPEN'},{enrollmentId:'other',status:'OPEN'}]
         }},
         thesisSubmission:{findMany:async q=>{
           assert.equal(q.where.userId,'s1')
-          assert.deepEqual(q.where.admissionId.in,['a1'])
+          assert.deepEqual(q.where.admissionId.in,busyPrograms?['a1','a2']:['a1'])
           assert.equal(q.select.defenseMeetingUrl,undefined)
           return [{admissionId:'a1',status:'NEEDS_REVISION',defenseMeetingUrl:'hidden'},{admissionId:'a8',status:'other'}]
         }},
@@ -69,16 +71,24 @@ describe('campus context isolation', () => {
             ] : [])]
         }},
         lectureSession:{findMany:async q=>{
-          assert.deepEqual(q.where.series,{userId:'s1',ids:['p1']})
+          assert.equal(q.where.series.userId,'s1')
+          if (!busyPrograms) assert.deepEqual(q.where.series.ids,['p1'])
           assert.equal(q.select.meetingUrl,undefined)
           assert.equal(q.select.meetingPasscode,undefined)
-          return []
+          if (!busyPrograms) return []
+          lecturesRead.push(q.where.series.ids)
+          const timetable = [...Array.from({length:12},(_,i)=>({title:'Lecture A'+i,series:{programId:'p1'}})),{title:'Lecture B',series:{programId:'p2'}}]
+          const startsAt=new Date('2099-01-01'), endsAt=new Date('2099-01-02')
+          return timetable.filter(r=>q.where.series.ids.includes(r.series.programId)).slice(0,q.take).map(r=>({...r,startsAt,endsAt}))
         }},
         supervisorAssessment:{findMany:async q=>{
           assert.equal(q.where.studentId,'s1')
           assert.equal(q.select.attempts.where.studentId,'s1')
           assert.equal(q.select.questions,undefined)
-          return []
+          if (!busyPrograms) return []
+          assessmentsRead.push(q.where.admissionId.in)
+          const assessments = [...Array.from({length:12},(_,i)=>({title:'Assessment A'+i,admissionId:'a1'})),{title:'Assessment B',admissionId:'a2'}]
+          return assessments.filter(r=>q.where.admissionId.in.includes(r.admissionId)).slice(0,q.take).map(r=>({...r,attempts:[]}))
         }},
       }
       mock.module('@/lib/certificate-eligibility',()=>({evaluateCertificateRecordEligibility:async cert=>({ok:cert.id!=='pending'})}))
@@ -120,6 +130,23 @@ describe('campus context isolation', () => {
       assert.equal(bill?.detail,'Course B · 39.00 USD')
       assert.ok(!scoped.cards.some(c=>c.title==='فاتورة foreign'||c.title==='فاتورة conflict'))
       includeFinanceFixtures = false
+      busyPrograms = true
+      applications = [app,{...app,id:'a2',programId:'p2',program:'Course B'}]
+      assert.ok(!(await readCampusContext()).cards.some(c=>c.title==='Lecture B'))
+      const chosenB = await readCampusContext('p2')
+      assert.ok(chosenB.cards.some(c=>c.title==='Lecture B' && c.href==='/dashboard/program/p2?tab=lectures'))
+      assert.ok(chosenB.cards.some(c=>c.title.endsWith('Assessment B') && c.href==='/dashboard/program/p2?tab=supervision'))
+      assert.ok(!chosenB.cards.some(c=>/Lecture A|Assessment A/.test(c.title)))
+      assert.deepEqual(lecturesRead.at(-1),['p2'])
+      assert.deepEqual(assessmentsRead.at(-1),['a2'])
+      const chosenA = await readCampusContext('p1')
+      assert.ok(!chosenA.cards.some(c=>/Lecture B|Assessment B/.test(c.title)))
+      const blocked = await readCampusContext('foreign')
+      assert.ok(!blocked.cards.some(c=>/Lecture |Assessment /.test(c.title)))
+      assert.deepEqual(lecturesRead.at(-1),['p1'])
+      assert.deepEqual(assessmentsRead.at(-1),['a1'])
+      busyPrograms = false
+      applications = [app]
       grants=true
       const personal=await readCampusContext()
       assert.ok(personal.cards.some(c=>c.title==='Grant' && c.detail.includes('375.00') && c.detail.includes('1 من 2')))
