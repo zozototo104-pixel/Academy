@@ -12,6 +12,7 @@
  * and the tour keeps working — a missing asset never breaks the page.
  */
 import * as THREE from "three";
+import { campusMotionKey, hasNativeKeyChord } from "./campus-controls";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
@@ -1947,18 +1948,26 @@ export function createCampusScene(
   player.group.position.set(pos.x, 0, pos.z);
   player.group.rotation.y = Math.PI + yaw;
 
+  const clearKeys = () => keys.clear();
   const onKeyDown = (e: KeyboardEvent) => {
-    if (paused || e.target instanceof HTMLInputElement) return;
-    const k = e.key.toLowerCase();
-    if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(k)) e.preventDefault();
-    keys.add(k);
+    if (paused || hasNativeKeyChord(e)) return;
+    const key = campusMotionKey(e);
+    if (!key) return;
+    e.preventDefault();
+    keys.add(key);
   };
-  const onKeyUp = (e: KeyboardEvent) => keys.delete(e.key.toLowerCase());
-  window.addEventListener("keydown", onKeyDown);
+  const onKeyUp = (e: KeyboardEvent) => {
+    const key = campusMotionKey(e);
+    if (key) keys.delete(key);
+  };
+  canvas.addEventListener("keydown", onKeyDown);
+  canvas.addEventListener("blur", clearKeys);
   window.addEventListener("keyup", onKeyUp);
+  window.addEventListener("blur", clearKeys);
 
   let dragging: { id: number; x: number; y: number } | null = null;
   const onPointerDown = (e: PointerEvent) => {
+    if (!paused && e.pointerType !== "touch") canvas.focus({ preventScroll: true });
     dragging = { id: e.pointerId, x: e.clientX, y: e.clientY };
     try { canvas.setPointerCapture(e.pointerId); } catch { /* synthetic or lost pointer */ }
   };
@@ -2221,8 +2230,10 @@ export function createCampusScene(
       disposed = true;
       cancelAnimationFrame(raf);
       observer.disconnect();
-      window.removeEventListener("keydown", onKeyDown);
+      canvas.removeEventListener("keydown", onKeyDown);
+      canvas.removeEventListener("blur", clearKeys);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", clearKeys);
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);

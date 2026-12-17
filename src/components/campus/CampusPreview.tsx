@@ -10,6 +10,7 @@ import {
   type CampusStaff,
 } from "./campus-data";
 import CampusAcademic from "./CampusAcademic";
+import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
 import { CampusDesk, useVisitData } from "./CampusDesk";
 import { deskFor, services, visits } from "./campus-services";
 import type { CampusSceneApi } from "./campus-scene";
@@ -18,6 +19,11 @@ type Status = "loading" | "ready" | "error";
 
 export default function CampusPreview() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const dialogueRef = useRef<HTMLElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const fallbackTitleRef = useRef<HTMLHeadingElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const restoreFocusRef = useRef(false);
   const apiRef = useRef<CampusSceneApi | null>(null);
   const [status, setStatus] = useState<Status>("loading");
   const [progress, setProgress] = useState(0);
@@ -89,6 +95,8 @@ export default function CampusPreview() {
   }, []);
 
   const openDialogue = useCallback((person: CampusStaff) => {
+    const current = document.activeElement;
+    if (current instanceof HTMLElement && !dialogueRef.current?.contains(current)) returnFocusRef.current = current;
     setDestination(null);
     apiRef.current?.guide(null);
     setOverview(false);
@@ -99,24 +107,29 @@ export default function CampusPreview() {
     apiRef.current?.setPaused(true, person.id);
   }, []);
 
-  const closeDialogue = useCallback(() => {
+  const closeDialogue = useCallback((focusScene = false) => {
+    if (focusScene) returnFocusRef.current = canvasRef.current;
+    restoreFocusRef.current = true;
     setTalkingTo(null);
     setTopicId(null);
     apiRef.current?.setPaused(false);
   }, []);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") closeDialogue();
-      if (e.target instanceof HTMLElement && e.target.closest("button,input,a")) return;
-      if ((e.key === "Enter" || e.key.toLowerCase() === "f") && !talkingTo && nearId) {
-        const person = directory.find((p) => p.id === nearId);
-        if (person) openDialogue(person);
+    if (talkingTo) {
+      closeButtonRef.current?.focus({ preventScroll: true });
+    } else if (restoreFocusRef.current) {
+      restoreFocusRef.current = false;
+      const previous = returnFocusRef.current;
+      returnFocusRef.current = null;
+      const fallback = status === "ready" ? canvasRef.current : fallbackTitleRef.current;
+      if (previous?.isConnected && previous !== document.body && previous.getClientRects().length) {
+        previous.focus({ preventScroll: true });
+      } else {
+        fallback?.focus({ preventScroll: true });
       }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [closeDialogue, nearId, openDialogue, talkingTo]);
+    }
+  }, [talkingTo, status]);
 
   const near = directory.find((p) => p.id === nearId) ?? null;
   const topic = talkingTo?.topics.find((t) => t.id === topicId) ?? null;
@@ -156,7 +169,7 @@ export default function CampusPreview() {
     setShowMap(false);
     setOverview(false);
     if (walk && status === "ready") {
-      closeDialogue();
+      closeDialogue(true);
       setDestination(person);
       apiRef.current?.setOverview(false);
       apiRef.current?.guide(person.id);
@@ -181,8 +194,15 @@ export default function CampusPreview() {
       <style>{`.site-announcements-shell { display: none !important; }`}</style>
       <canvas
         ref={canvasRef}
-        className="absolute inset-0 h-full w-full touch-none"
+        className="absolute inset-0 h-full w-full touch-none focus-visible:outline focus-visible:-outline-offset-4 focus-visible:outline-sky-200"
         aria-label="مقر الأكاديمية ثلاثي الأبعاد القابل للتجول"
+        tabIndex={status === "ready" && !talkingTo && !showMap ? 0 : -1}
+        aria-keyshortcuts="W A S D Q E ArrowUp ArrowDown ArrowLeft ArrowRight F Enter"
+        onKeyDown={event => {
+          if (status !== "ready" || talkingTo || showMap || !near || event.repeat || !isCampusTalkKey(event.nativeEvent)) return;
+          event.preventDefault();
+          openDialogue(near);
+        }}
       />
 
       {/* Header */}
@@ -309,7 +329,7 @@ export default function CampusPreview() {
         <section className="absolute inset-0 z-40 overflow-y-auto bg-[#0c1424] p-4 pt-24">
           <div className="mx-auto max-w-xl">
             <a href="/" className="mb-3 inline-block rounded-full bg-white/10 px-4 py-2">خروج</a>
-            <h2 className="mb-1 text-lg font-black">تعذّر تشغيل العرض ثلاثي الأبعاد على هذا الجهاز</h2>
+            <h2 ref={fallbackTitleRef} tabIndex={-1} className="mb-1 text-lg font-black">تعذّر تشغيل العرض ثلاثي الأبعاد على هذا الجهاز</h2>
             <p className="mb-4 text-sm text-white/70">
               يمكنك استخدام الخدمات والحوار من دليل المكاتب.
               جرّب متصفحًا أحدث أو فعّل تسريع الرسوميات للتجول نفسه.
@@ -332,7 +352,7 @@ export default function CampusPreview() {
       {status === "ready" && !talkingTo && (
         <>
           <p className="pointer-events-none absolute bottom-3 right-3 z-10 hidden max-w-[240px] rounded-xl bg-[#0d1628]/80 px-3 py-2 text-[11px] leading-5 text-white/75 sm:block">
-            المشي: WASD أو الأسهم · تدوير الكاميرا: اسحب المشهد أو Q وE · التحدث: اقترب ثم F
+            ركّز على المشهد بالنقر أو Tab · المشي: WASD أو الأسهم · التحدث: F أو Enter
           </p>
           <p className="pointer-events-none absolute bottom-3 right-3 z-10 rounded-xl bg-[#0d1628]/80 px-3 py-2 text-[11px] text-white/75 sm:hidden">
             العصا للمشي · اسحب للكاميرا
@@ -371,14 +391,20 @@ export default function CampusPreview() {
         <section
           className="absolute inset-x-0 bottom-0 z-50 max-h-[60dvh] sm:max-h-[85dvh] overflow-y-auto rounded-t-3xl border-t border-[#c9a45c]/50 bg-[#0d1628]/98 p-4 shadow-2xl sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[460px] sm:rounded-3xl sm:border"
           key={talkingTo.id}
+          ref={dialogueRef}
           aria-label={`حوار ${talkingTo.role}`}
+          onKeyDown={event => {
+            if (event.key !== "Escape" || hasNativeKeyChord(event.nativeEvent)) return;
+            event.preventDefault();
+            closeDialogue();
+          }}
         >
           <div className="mb-2 flex items-start justify-between gap-3">
             <div>
               <h2 className="text-lg font-black">{talkingTo.id === "advisor" && program?.supervisor ? program.supervisor : talkingTo.role}</h2>
               <p className="text-xs text-sky-200/85">{talkingTo.specialty}</p>
             </div>
-            <button type="button" onClick={closeDialogue} className="shrink-0 rounded-full bg-white/10 px-3.5 py-1.5 text-xs font-bold hover:bg-white/20">
+            <button ref={closeButtonRef} type="button" onClick={() => closeDialogue()} className="shrink-0 rounded-full bg-white/10 px-3.5 py-1.5 text-xs font-bold hover:bg-white/20">
               {status === "error" ? "العودة إلى الدليل" : "إغلاق والعودة للمشي"}
             </button>
           </div>
