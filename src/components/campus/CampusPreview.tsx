@@ -3,11 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CAMPUS_ROOMS,
-  CAMPUS_STAFF,
+  directory,
   roomLabel,
   type CampusRoomId,
   type CampusStaff,
 } from "./campus-data";
+import { deskFor, services, suggest, visits } from "./campus-services";
 import type { CampusSceneApi } from "./campus-scene";
 
 type Status = "loading" | "ready" | "error";
@@ -22,6 +23,9 @@ export default function CampusPreview() {
   const [room, setRoom] = useState<CampusRoomId | "corridor">("lobby");
   const [talkingTo, setTalkingTo] = useState<CampusStaff | null>(null);
   const [topicId, setTopicId] = useState<string | null>(null);
+  const [up, setUp] = useState(false);
+  const [query, setQuery] = useState("");
+  const suggestions = suggest(query);
   const [night, setNight] = useState(false);
   const [overview, setOverview] = useState(false);
   const [showMap, setShowMap] = useState(false);
@@ -46,6 +50,7 @@ export default function CampusPreview() {
       const { createCampusScene } = await import("./campus-scene");
       if (cancelled || !canvasRef.current) return;
       api = createCampusScene(canvasRef.current, {
+        onFloor: setUp,
         onNear: setNearId,
         onRoom: setRoom,
         onProgress: (fraction) => { if (!cancelled) setProgress(fraction); },
@@ -68,10 +73,13 @@ export default function CampusPreview() {
   }, []);
 
   const openDialogue = useCallback((person: CampusStaff) => {
+    setQuery("");
+    setOverview(false);
+    apiRef.current?.setOverview(false);
     setTalkingTo(person);
     setTopicId(null);
     setShowMap(false);
-    apiRef.current?.setPaused(true);
+    apiRef.current?.setPaused(true, person.id);
   }, []);
 
   const closeDialogue = useCallback(() => {
@@ -83,8 +91,9 @@ export default function CampusPreview() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") closeDialogue();
+      if (e.target instanceof HTMLElement && e.target.closest("button,input,a")) return;
       if ((e.key === "Enter" || e.key.toLowerCase() === "f") && !talkingTo && nearId) {
-        const person = CAMPUS_STAFF.find((p) => p.id === nearId);
+        const person = directory.find((p) => p.id === nearId);
         if (person) openDialogue(person);
       }
     };
@@ -92,7 +101,7 @@ export default function CampusPreview() {
     return () => window.removeEventListener("keydown", onKey);
   }, [closeDialogue, nearId, openDialogue, talkingTo]);
 
-  const near = CAMPUS_STAFF.find((p) => p.id === nearId) ?? null;
+  const near = directory.find((p) => p.id === nearId) ?? null;
   const topic = talkingTo?.topics.find((t) => t.id === topicId) ?? null;
 
   const moveJoystick = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -108,6 +117,14 @@ export default function CampusPreview() {
     joystickId.current = null;
     setKnob({ x: 0, y: 0 });
     apiRef.current?.setJoystick(0, 0);
+  };
+
+  const visit = (id: string) => {
+    const person = id === "reception" ? directory[0] : deskFor(id);
+    if (!person) return;
+    if (status === "ready") apiRef.current?.visit(person.id);
+    openDialogue(person);
+    setTopicId(id === "reception" ? null : id);
   };
 
   const goTo = (id: CampusRoomId) => {
@@ -129,11 +146,11 @@ export default function CampusPreview() {
       />
 
       {/* Header */}
-      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-2 sm:p-4">
+      <header hidden={!!talkingTo} className="pointer-events-none absolute inset-x-0 top-0 z-20 flex [&[hidden]]:hidden items-start justify-between gap-2 p-2 sm:p-4">
         <div className="pointer-events-auto rounded-2xl border border-white/15 bg-[#0d1628]/90 px-2.5 py-1.5 sm:px-4 sm:py-2.5 shadow-xl">
           <h1 className="whitespace-nowrap text-[12px] font-black leading-tight sm:text-xl">مقر الأكاديمية الافتراضي</h1>
           <p className="text-[10px] leading-4 text-sky-200/90 sm:text-xs">
-            {roomLabel(room)} · معاينة تجريبية
+            {up ? "الأول · الشؤون الأكاديمية" : roomLabel(room)} · معاينة تجريبية
           </p>
         </div>
         <div className="pointer-events-auto flex flex-wrap justify-end gap-1.5">
@@ -167,23 +184,43 @@ export default function CampusPreview() {
         </div>
       )}
 
+      {status === "ready" && !talkingTo && !showMap && (
+        <nav aria-label="دليل الزيارة" className="absolute top-20 inset-x-0 z-20 flex justify-center gap-2 text-xs font-bold sm:top-24">
+          {up && room === "lobby" && (
+            <div className="absolute top-12 flex gap-2">
+              <button type="button" onClick={() => visit("contact")} className="rounded-xl bg-teal-900 px-4 py-2">المشرف</button>
+              <button type="button" onClick={() => visit("lecture")} className="rounded-xl bg-teal-900 px-4 py-2">المحاضِرة</button>
+            </div>
+          )}
+          <button type="button" className="rounded-full bg-[#eed29a] px-4 py-2.5 text-[#132443] shadow-lg" onClick={() => visit("reception")}>ماذا تحتاج اليوم؟</button>
+          <button type="button" className="rounded-full bg-[#102442]/95 px-4 py-2.5 shadow-lg" onClick={() => {
+            setOverview(false);
+            apiRef.current?.lift(!up);
+          }}>{up ? "المصعد ↓ البهو" : "المصعد ↑ المشرف والمحاضِرة"}</button>
+        </nav>
+      )}
       {showMap && (
-        <section className="absolute inset-x-3 top-24 z-30 mx-auto max-w-xl rounded-3xl border border-white/15 bg-[#0d1628]/96 p-4 shadow-2xl sm:top-28" aria-label="خريطة المقر">
+        <section className="absolute inset-x-3 top-24 max-h-[72dvh] overflow-y-auto z-30 mx-auto max-w-xl rounded-3xl border border-white/15 bg-[#0d1628]/96 p-4 shadow-2xl sm:top-28" aria-label="خريطة المقر">
           <div className="mb-3 flex items-center justify-between">
-            <h2 className="font-black">أقسام المقر</h2>
+            <h2 className="font-black">الطابق الأرضي</h2>
             <button type="button" onClick={() => setShowMap(false)} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold">إغلاق</button>
           </div>
           {/* Plan, north rooms above the lobby, admissions on the right */}
           <div dir="ltr" className="mb-3 grid grid-cols-4 gap-1.5 text-center text-[11px] font-bold">
             {(["support", "administration", "supervisors", "admissions"] as CampusRoomId[]).map((id) => (
-              <button key={id} type="button" onClick={() => goTo(id)} className={`min-h-16 rounded-xl border p-2 ${room === id ? "border-[#c9a45c] bg-[#24365c]" : "border-white/15 bg-white/5 hover:bg-white/10"}`}>
+              <button key={id} type="button" onClick={() => goTo(id)} className={`min-h-16 rounded-xl border p-2 ${!up && room === id ? "border-[#c9a45c] bg-[#24365c]" : "border-white/15 bg-white/5 hover:bg-white/10"}`}>
                 {CAMPUS_ROOMS.find((r) => r.id === id)?.name}
               </button>
             ))}
             <div className="col-span-4 rounded-lg bg-white/5 py-1 text-white/60">الممر الرئيسي</div>
-            <button type="button" onClick={() => goTo("lobby")} className={`col-span-4 min-h-12 rounded-xl border p-2 ${room === "lobby" ? "border-[#c9a45c] bg-[#24365c]" : "border-white/15 bg-white/5 hover:bg-white/10"}`}>
+            <button type="button" onClick={() => goTo("lobby")} className={`col-span-4 min-h-12 rounded-xl border p-2 ${!up && room === "lobby" ? "border-[#c9a45c] bg-[#24365c]" : "border-white/15 bg-white/5 hover:bg-white/10"}`}>
               البهو والاستقبال
             </button>
+          </div>
+          <div className="mb-3 grid grid-cols-2 gap-2 text-sm">
+            <h3 className="col-span-2 font-bold text-amber-200">الطابق الأول</h3>
+            <button type="button" className="rounded-xl bg-teal-800 p-3" onClick={() => visit("contact")}>مكتب مشرف البرنامج</button>
+            <button type="button" className="rounded-xl bg-teal-800 p-3" onClick={() => visit("lecture")}>مكتب المحاضِرة</button>
           </div>
           <ul className="space-y-1.5">
             {CAMPUS_ROOMS.map((r) => (
@@ -234,7 +271,7 @@ export default function CampusPreview() {
               <div key={r.id} className="mb-3 rounded-2xl border border-white/12 bg-white/5 p-3">
                 <h3 className="font-black">{r.name}</h3>
                 <p className="mb-2 text-xs text-white/60">{r.tagline}</p>
-                {CAMPUS_STAFF.filter((p) => p.room === r.id).map((p) => (
+                {directory.filter((p) => p.room === r.id).map((p) => (
                   <button key={p.id} type="button" onClick={() => openDialogue(p)} className="mb-1.5 block w-full rounded-xl bg-[#16233d] px-3 py-2.5 text-right text-sm hover:bg-[#1d2f52]">
                     <b>{p.role}</b> <span className="text-white/60">— {p.specialty}</span>
                   </button>
@@ -254,7 +291,7 @@ export default function CampusPreview() {
             العصا للمشي · اسحب للكاميرا
           </p>
 
-          {near && (
+          {near && !showMap && (
             <button
               type="button"
               onClick={() => openDialogue(near)}
@@ -285,7 +322,8 @@ export default function CampusPreview() {
 
       {talkingTo && (
         <section
-          className="absolute inset-x-0 bottom-0 z-50 max-h-[82dvh] overflow-y-auto rounded-t-3xl border-t border-[#c9a45c]/50 bg-[#0d1628]/98 p-4 shadow-2xl sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[460px] sm:rounded-3xl sm:border"
+          className="absolute inset-x-0 bottom-0 z-50 max-h-[54dvh] sm:max-h-[85dvh] overflow-y-auto rounded-t-3xl border-t border-[#c9a45c]/50 bg-[#0d1628]/98 p-4 shadow-2xl sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[460px] sm:rounded-3xl sm:border"
+          key={talkingTo.id}
           aria-label={`حوار ${talkingTo.role}`}
         >
           <div className="mb-2 flex items-start justify-between gap-3">
@@ -297,11 +335,30 @@ export default function CampusPreview() {
               إغلاق والعودة للمشي
             </button>
           </div>
-          <p className="mb-3 rounded-xl border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-[12px] leading-5 text-amber-100">
-            معاينة تجريبية: هذا المكتب غير متصل بحسابك أو بيانات المنصة بعد، فلا يعرض سعرًا أو حالة أو جوابًا شخصيًا.
-            بعد الربط سيقرأ الحقائق الحية أولًا ثم يشرحها، لا قواعد منسوخة ولا تخمين.
+          <p className="mb-2 text-xs leading-5 text-amber-200">
+            دليل افتراضي · لا يطّلع على حسابك. تفتح الخدمات في صفحة منفصلة.
           </p>
-          <p className="mb-3 leading-7 text-white/92">{topic ? topic.answer : talkingTo.greeting}</p>
+          <p aria-live="polite" className="mb-3 text-sm leading-6">{topic ? topic.answer.replace(/^مسار معاينة — /, "") : talkingTo.greeting}</p>
+          {topic && (
+            <div className="mb-3 flex flex-wrap gap-2">
+              {services[topic.id]?.map(([label, href]) => (
+                <a key={href} href={href} target="_blank" rel="noopener noreferrer" className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-bold">{label} ↗</a>
+              ))}
+            </div>
+          )}
+          {talkingTo.id === "reception" && (
+            <div className="mb-3">
+              <input aria-label="موضوع الزيارة" placeholder="مثلاً، كيف أدفع؟ أو أين مشرفي؟" autoComplete="off" maxLength={100}
+                value={query} onChange={e => setQuery(e.target.value)}
+                className="mb-2 w-full rounded-xl border border-white/30 bg-white/10 px-3 py-2 text-base" />
+              {query.trim() && !suggestions.length && <p className="mb-2 text-sm">لم أتعرّف على الموضوع. اختر من الخدمات التالية.</p>}
+              <div className="grid grid-cols-2 gap-2">
+                {(suggestions.length ? suggestions : visits).map(v => (
+                  <button type="button" key={v.id} onClick={() => visit(v.id)} className="rounded-xl border border-teal-300/25 bg-teal-900 px-2 py-2 text-sm font-bold hover:bg-teal-700">{v.label}</button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
             {talkingTo.topics.map((t) => (
               <button
@@ -313,6 +370,11 @@ export default function CampusPreview() {
                 {t.question}
               </button>
             ))}
+            {talkingTo.id !== "reception" && (
+              <button type="button" onClick={() => visit("reception")} className="rounded-full px-3 py-2 text-sm text-amber-200">خدمة أخرى من الاستقبال</button>
+            )}
+            {talkingTo.id === "admissions-officer" && <button type="button" onClick={() => visit("pay")} className="rounded-full bg-teal-800 px-3 py-2 text-sm">انتقل إلى مسؤولة الدفع</button>}
+            {talkingTo.id === "academic-supervisor" && <button type="button" onClick={() => visit("contact")} className="rounded-full bg-teal-800 px-3 py-2 text-sm">اصعد إلى مكتب المشرف</button>}
             {topic && (
               <button type="button" onClick={() => setTopicId(null)} className="rounded-full bg-white/10 px-3.5 py-2 text-[13px] font-bold">
                 سؤال آخر

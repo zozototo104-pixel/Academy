@@ -328,3 +328,42 @@ describe("campus assets", () => {
     }
   });
 });
+
+import { directory, deskStop, faculty, facultyNear, upperSolid, upperWalls } from "../../src/components/campus/campus-data";
+import { deskFor, services, suggest, visits } from "../../src/components/campus/campus-services";
+
+describe("campus visits", () => {
+  test("the directory stops in speaking range at every desk", () => {
+    for (const person of directory) {
+      const stop = deskStop(person);
+      const up = faculty.includes(person);
+      expect(isBlocked(stop, up ? upperSolid : undefined)).toBe(false);
+      expect((up ? facultyNear(stop) : nearestStaff(stop))?.id).toBe(person.id);
+    }
+  });
+
+  test("both upstairs offices are walkable from the lift, with a solid divider", () => {
+    for (const person of faculty) {
+      let pos = { x: 0, z: 3.4 };
+      for (let i=0; i<55; i++) pos = stepPosition(pos, { x: Math.sign(person.position.x), z: 0 }, 1/60, upperSolid);
+      for (let i=0; i<90; i++) pos = stepPosition(pos, { x: 0, z: -1 }, 1/60, upperSolid);
+      expect(facultyNear(pos)?.id).toBe(person.id);
+      expect(hasLineOfSight(pos, { x: -pos.x, z: pos.z }, upperWalls)).toBe(false);
+      expect(resolveCamera(pos, { x: -pos.x, z: pos.z }, .18, upperWalls).x * pos.x).toBeGreaterThan(0);
+    }
+  });
+
+  test("local Arabic directions and handoffs go to known services", () => {
+    for (const v of visits) {
+      expect(deskFor(v.id)).toBeDefined();
+      expect(services[v.id]?.length).toBeGreaterThan(0);
+    }
+    expect(suggest("أين مشرفي؟")[0]?.id).toBe("contact");
+    expect(suggest("كيف أدفع؟")[0]?.id).toBe("pay");
+    expect(suggest("كيف أسجل؟")[0]?.id).toBe("register");
+    expect(suggest("موضوع آخر")).toEqual([]);
+    expect(services.contact[0][1]).toBe("/dashboard?tab=supervision");
+    expect(services.pay[0][1]).toBe("/dashboard?tab=payments");
+    expect(services.status[0][1]).toBe("/apply?tab=track");
+  });
+});

@@ -18,8 +18,9 @@ import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
+  directory, faculty, facultyNear, upperWalls, upperSolid, upperDesks, deskStop, CAMERA_COLLIDERS, CAMPUS_COLLIDERS,
   CAMPUS_ROOMS,
-  CAMPUS_STAFF,
+
   DOOR_CENTRES,
   PLAYER_SPAWN,
   WALL_COLLIDERS,
@@ -38,7 +39,9 @@ import {
 
 export interface CampusSceneApi {
   setJoystick(x: number, y: number): void;
-  setPaused(paused: boolean): void;
+  setPaused(paused: boolean, staffId?: string): void;
+  lift(up: boolean): void;
+  visit(id: string): void;
   setOverview(overview: boolean): void;
   setNight(night: boolean): void;
   teleport(room: CampusRoomId): void;
@@ -50,6 +53,7 @@ export interface CampusSceneApi {
 }
 
 interface Callbacks {
+  onFloor?(up: boolean): void;
   onNear(staffId: string | null): void;
   onRoom(room: CampusRoomId | "corridor"): void;
   /** 0..1 across every texture and model the first frame needs. */
@@ -758,11 +762,11 @@ export function createCampusScene(
     color: "#cfe4ee", transparent: true, opacity: 0.14, roughness: 0.06,
     metalness: 0, envMapIntensity: 1.4, side: THREE.DoubleSide,
   });
-  const windowUnit = (x: number, z: number, ry: number, w = 1.9, h = 2.9) => {
+  const windowUnit = (x: number, z: number, ry: number, w = 1.9, h = 2.9, parent: THREE.Object3D = root) => {
     const g = new THREE.Group();
     g.position.set(x, 0, z);
     g.rotation.y = ry;
-    root.add(g);
+    parent.add(g);
     const cy = 0.42 + h / 2;
     box(g, 0, cy, -0.1, w + 0.24, h + 0.24, 0.1, M.stone, 0, false);
     plane(g, 0, cy, -0.035, w, h, gardenMat((gardenVariant++ * 0.17) % 0.8, 0.2));
@@ -1281,11 +1285,11 @@ export function createCampusScene(
     cyl(root, x, 0.62, z, 0.46, 0.42, 0.08, M.marble, 22);
   };
   /** A framed, readable office board — a name, never invented live data. */
-  const board = (x: number, y: number, z: number, ry: number, text: string, w = 2.2) => {
+  const board = (x: number, y: number, z: number, ry: number, text: string, w = 2.2, parent: THREE.Object3D = root) => {
     const g = new THREE.Group();
     g.position.set(x, y, z);
     g.rotation.y = ry;
-    root.add(g);
+    parent.add(g);
     box(g, 0, 0, -0.03, w + 0.1, w * 0.19 + 0.1, 0.05, M.walnutDark, 0, false);
     plane(g, 0, 0, 0.005, w, w * 0.19, texMat(plaqueTexture(text), 0.4));
   };
@@ -1653,11 +1657,46 @@ export function createCampusScene(
   // Empty until the real character is in: the loading screen covers the
   // wait, so a capsule placeholder is never part of the normal page.
   const makeFigure = (): Figure => ({ group: new THREE.Group(), mixer: null, actions: new Map(), current: "" });
-  const staffFigures = CAMPUS_STAFF.map((person) => {
+  const upper = new THREE.Group();
+  scene.add(upper);
+  upper.visible = false;
+  box(upper, 0, -.1, -.5, 16, .2, 13, M.parquet);
+  const roof = box(upper, 0, 4.1, -.5, 16, .2, 13, M.ceiling, 0, false);
+  for (const wall of upperWalls) {
+    const { x, z, w, d } = wall;
+    box(upper, x, 2, z, w, 4, d, wall.id === "north" ? M.navyWall : M.plasterWarm);
+    box(upper, x, .11, z, w+.04, .22, d+.04, M.walnutDark);
+    box(upper, x, 3.84, z, w+.08, .06, d+.08, SHARED.cove, 0, false);
+  }
+  box(upper, 0, 2, .12, 5.75, 4, .04, M.slats);
+  board(.42, 2.25, .22, 0, "الطابق الأول", 2.15, upper);
+  board(.42, 1.65, .22, 0, "مكتب المشرف  ⟶", 2.15, upper);
+  board(.42, 1.05, .22, 0, "⟵  مكتب المحاضِرة", 2.15, upper);
+  board(0, 2, 5.84, Math.PI, "المصعد  ·  العودة إلى البهو", 3.8, upper);
+  for (const { x, z, w, d, id } of upperDesks) {
+    windowUnit(Math.sign(x)*7.79, -3.5, -Math.sign(x)*Math.PI/2, 2.6, 2.65, upper);
+    const name = faculty.find(p => p.id === id)!.role;
+    box(upper, x, 3.4, 0, 2, 1.2, .2, M.walnut);
+    board(x, 3.25, .16, 0, name, 2.35, upper);
+    board(x, 2.45, -6.8, 0, name, 3.5, upper);
+    for (const side of [-1, 1]) {
+      box(upper, x + side, 1.4, 0, .12, 2.8, .32, M.walnut);
+      box(upper, x + side*2.8, 2, -6.84, 1.7, 4, .12, M.slats);
+      box(upper, x + side*1.6, 3.98, -3.6, .08, .04, 5, SHARED.bulb, 0, false);
+    }
+    box(upper, x, .015, -2.6, 3.8, .03, 3.8, M.carpet, 0, false);
+    box(upper, x, .44, z, w-.16, .88, d-.1, M.walnutDark);
+    box(upper, x, .91, z, w, .08, d, M.marble);
+    box(upper, x, .98, z, 1, .04, .55, SHARED.deskInset);
+    box(upper, x-.95, 1.18, z, .68, .44, .05, M.navy);
+    box(upper, x+.8, .99, z, .32, .08, .45, M.leather);
+  }
+  const staffFigures = directory.map((person) => {
+    const parent = faculty.includes(person) ? upper : rootZones[person.room];
     const figure = makeFigure();
     figure.group.position.set(person.position.x, 0, person.position.z);
     figure.group.rotation.y = person.facing;
-    rootZones[person.room].add(figure.group);
+    parent.add(figure.group);
     // A brass floor inlay, not a game ring, marks a staffed desk.
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(0.56, 0.6, 44),
@@ -1666,12 +1705,12 @@ export function createCampusScene(
     ring.rotation.x = -Math.PI / 2;
     ring.position.set(person.position.x, 0.038, person.position.z);
     ring.receiveShadow = true;
-    rootZones[person.room].add(ring);
+    parent.add(ring);
     return { person, figure };
   });
   const player = makeFigure();
   player.group.rotation.y = Math.PI;
-  root.add(player.group);
+  scene.add(player.group);
 
   type Gltf = Awaited<ReturnType<GLTFLoader["loadAsync"]>>;
   const cache = new Map<string, Promise<Gltf | null>>();
@@ -1741,7 +1780,9 @@ export function createCampusScene(
   // Four committed characters, cloned with different suits and stature.
   const characterPlan: Record<string, { model: string; scale: number; tint?: string; hair?: string }> = {
     reception: { model: "man-suit", scale: 0.97 },
-    "admissions-officer": { model: "man-suit", scale: 1.0, tint: "#b9c4de", hair: "#2a1c12" },
+    advisor: { model: "man-elder", scale: 1.04 },
+    lecturer: { model: "woman-suit", scale: 1 },
+    "admissions-officer": { model: "woman-suit", scale: 1.0, tint: "#b9c4de", hair: "#2a1c12" },
     "finance-scholarships": { model: "woman-suit", scale: 1.0 },
     "academic-supervisor": { model: "man-elder", scale: 1.04 },
     "exams-appeals": { model: "woman-suit", scale: 1.05, tint: "#c2d4d2", hair: "#1c1410" },
@@ -1812,6 +1853,24 @@ export function createCampusScene(
   let distance = options.startDistance ?? 4.4;
   let overview = false;
   let paused = false;
+  let upstairs = false;
+  let speaker: typeof directory[number] | undefined;
+  const walls = () => upstairs ? upperWalls : CAMERA_COLLIDERS;
+  const arrive = (up: boolean, point: Vec2) => {
+    upstairs = up;
+    root.visible = !up;
+    upper.visible = up;
+    overview = false;
+    pos = { ...point };
+    yaw = 0;
+    pitch = .13;
+    distance = !up && point.z > 7 ? 4.4 : 3.8;
+    player.group.rotation.y = Math.PI;
+    const eye = resolveCamera(pos, { x: pos.x+.78, z: pos.z+distance }, .18, walls());
+    camera.position.set(eye.x, 2, eye.z);
+    cameraTarget.set(pos.x, 1.3, pos.z-2);
+    callbacks.onFloor?.(up);
+  };
   let joystick = { x: 0, y: 0 };
   const keys = new Set<string>();
   let lastNear: string | null = null;
@@ -1820,6 +1879,7 @@ export function createCampusScene(
   player.group.rotation.y = Math.PI + yaw;
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (paused || e.target instanceof HTMLInputElement) return;
     const k = e.key.toLowerCase();
     if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(k)) e.preventDefault();
     keys.add(k);
@@ -1921,7 +1981,7 @@ export function createCampusScene(
       };
       const before = pos;
       const substeps = Math.max(1, Math.ceil(dt / 0.016));
-      for (let i = 0; i < substeps; i++) pos = stepPosition(pos, world, dt / substeps);
+      for (let i = 0; i < substeps; i++) pos = stepPosition(pos, world, dt / substeps, upstairs ? upperSolid : CAMPUS_COLLIDERS);
       moved = Math.hypot(pos.x - before.x, pos.z - before.z);
       if (moved > 0.0005) {
         const targetAngle = Math.atan2(world.x, world.z);
@@ -1942,7 +2002,7 @@ export function createCampusScene(
       // Distant shown rooms keep architecture/furniture; skinned people
       // (30k triangles each, unculled) appear well before they are readable.
       figure.group.visible = overview || d < 15;
-      const sameRoom = person.room === roomAt(pos);
+      const sameRoom = upstairs ? faculty.includes(person) && Math.sign(pos.x) === Math.sign(person.position.x) && pos.z < 0 : !faculty.includes(person) && person.room === roomAt(pos);
       playClip(figure, sameRoom && d < 3.4 ? "Talk with gestures" : "Idle", 0.45);
       if (sameRoom && d < 5) {
         const target = Math.atan2(pos.x - person.position.x, pos.z - person.position.z);
@@ -1954,14 +2014,15 @@ export function createCampusScene(
     });
     mixers.forEach((m) => m.update(dt));
 
-    const near = nearestStaff(pos)?.id ?? null;
+    const near = (upstairs ? facultyNear(pos) : nearestStaff(pos))?.id ?? null;
     if (near !== lastNear) { lastNear = near; callbacks.onNear(near); }
     const room = roomAt(pos);
     if (room !== lastRoom) { lastRoom = room; callbacks.onRoom(room); }
 
+    roof.visible = !overview;
     ceilingGroup.visible = !overview;
     exteriorObjects.forEach((o) => { o.visible = !overview; }); // no black band from above
-    const [lightX, lightZ] = ROOM_LIGHT_AT[room];
+    const [lightX, lightZ] = upstairs ? [pos.x, pos.z] : ROOM_LIGHT_AT[room];
     roomLight.position.x += (lightX - roomLight.position.x) * Math.min(1, dt * 3);
     roomLight.position.z += (lightZ - roomLight.position.z) * Math.min(1, dt * 3);
     const overviewScale = camera.aspect >= 1.2 ? 1 : camera.aspect >= 0.8 ? 1.35 : 1.9;
@@ -1973,8 +2034,9 @@ export function createCampusScene(
     const wanted = eyeAt(shoulder);
     // Collision against every wall, not a fade: the eye is pulled in along
     // its ray before the first partition, feature wall or outer wall.
-    const clear = bestCamera(pos, wanted, [eyeAt(-shoulder), eyeAt(0)]);
-    showZones(pos, yaw, overview, clear);
+    const clear = upstairs ? resolveCamera(pos, wanted, .18, upperWalls) : bestCamera(pos, wanted, [eyeAt(-shoulder), eyeAt(0)]);
+    if (!upstairs) showZones(pos, yaw, overview, clear);
+    else sun.castShadow = !overview;
     const eye = new THREE.Vector3(
       clear.x,
       // First-person fallback sits at eye level, not floating at the
@@ -1983,12 +2045,12 @@ export function createCampusScene(
       clear.z,
     );
     const desired = overview
-      ? new THREE.Vector3(0, 36 * overviewScale, 28 * overviewScale)
+      ? new THREE.Vector3(0, (upstairs ? 17 : 36) * overviewScale, (upstairs ? 9 : 28) * overviewScale)
       : eye;
     camera.position.lerp(desired, 1 - Math.exp(-dt * (overview ? 2.6 : 9)));
     if (!overview) {
       // The smoothing path itself may not clip a corner either.
-      const settled = resolveCamera(pos, { x: camera.position.x, z: camera.position.z });
+      const settled = resolveCamera(pos, { x: camera.position.x, z: camera.position.z }, .18, walls());
       camera.position.x = settled.x;
       camera.position.z = settled.z;
     }
@@ -2001,6 +2063,14 @@ export function createCampusScene(
     cameraTarget.lerp(look, 1 - Math.exp(-dt * 9));
     camera.lookAt(cameraTarget);
     player.group.visible = overview || !isCloseCamera(pos, { x: camera.position.x, z: camera.position.z });
+    if (speaker) {
+      const { x, z } = speaker.position;
+      const d = Math.max(.01, Math.hypot(pos.x-x, pos.z-z));
+      const k = Math.min(1, 2 / d);
+      camera.position.set(x+(pos.x-x)*k, 1.58, z+(pos.z-z)*k);
+      camera.lookAt(x, camera.aspect < 1 ? .9 : 1.38, z);
+      player.group.visible = false;
+    }
     sun.position.set(pos.x + 14, 17, pos.z + 24);
     sun.target.position.set(pos.x, 0, pos.z);
     renderer.render(scene, camera);
@@ -2019,7 +2089,17 @@ export function createCampusScene(
 
   return {
     setJoystick(x, y) { joystick = { x, y }; },
-    setPaused(p) { paused = p; keys.clear(); joystick = { x: 0, y: 0 }; },
+    lift(up) { arrive(up, up ? { x: 0, z: 3.4 } : PLAYER_SPAWN); },
+    visit(id) {
+      const person = directory.find(p => p.id === id);
+      if (person) arrive(faculty.includes(person), deskStop(person));
+    },
+    setPaused(p, id) {
+      speaker = directory.find(person => person.id === id);
+      paused = p;
+      keys.clear();
+      joystick = { x: 0, y: 0 };
+    },
     setOverview(o) { overview = o; },
     setNight(night) {
       scene.background = new THREE.Color(night ? "#101a2c" : "#aebfd0");
@@ -2034,17 +2114,7 @@ export function createCampusScene(
     teleport(room) {
       const target = CAMPUS_ROOMS.find((r) => r.id === room);
       if (!target) return;
-      pos = { ...target.arrival };
-      yaw = 0;
-      pitch = 0.13;
-      // Rooms are entered from inside, camera included; the lobby keeps
-      // its longer view.
-      distance = room === "lobby" ? 4.4 : 3.8;
-      overview = false;
-      player.group.rotation.y = Math.PI;
-      const clear = resolveCamera(pos, { x: pos.x + 0.78, z: pos.z + distance });
-      camera.position.set(clear.x, 2.1, clear.z);
-      cameraTarget.set(pos.x + 0.35, 1.12, pos.z - 2.8);
+      arrive(false, target.arrival);
     },
     whenReady,
     dispose() {
