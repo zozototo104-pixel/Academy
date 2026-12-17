@@ -1,6 +1,6 @@
 import {test,expect} from "bun:test";
 import {stops,liftStop,campusRoute,floorOf, hallAt, halls, hallSolid, isBlocked} from "../../src/components/campus/campus-data";
-import {findStops} from "../../src/components/campus/CampusMap";
+import {findStops,nextDirection} from "../../src/components/campus/CampusMap";
 test("each destination can be reached from the lift and all floors have a route back",()=>{
   for(const s of stops){
     const f=floorOf(s.id);
@@ -16,3 +16,22 @@ test("each destination can be reached from the lift and all floors have a route 
   expect(findStops("المكتبة").map(s=>s.id)).toContain("library");
   expect(findStops("منحة").map(s=>s.id)).toContain("finance-scholarships");
 })
+
+test("visitor phrases route to the right room or service",()=>{
+  for(const [question,id] of [
+    ["بدي كتاب","library"],["كتب","library"],["المحاضرات الورقية","library"],
+    ["وين المحاضرات؟","lecture-hall"],["بدي امتحن","faculty-exams"],["بدي أرفع درجتي","faculty-exams"],
+    ["اختبار تجريبي","practice"],["وين أروح؟","reception"],["مكتب مشرف البرنامج","advisor"],
+    ["موعد المحاضرة","lecturer"],["بدي ادفع","finance-scholarships"],
+  ]) expect(findStops(question)[0]?.id,question).toBe(id);
+});
+test("directions are relative to the visitor and follow the first turn, not the end of the route",()=>{
+  const p={floor:2,x:0,z:0,yaw:0};
+  const east={x:2,z:0},west={x:-2,z:0};
+  expect(nextDirection(p,[p,east,west])).toBe("اتجه يمينًا");
+  expect(nextDirection(p,[p,west])).toBe("اتجه يسارًا");
+  expect(nextDirection({...p,yaw:Math.PI*4.5},[p,east])).toBe("تابع للأمام");
+  expect(nextDirection({...p,yaw:Math.PI/2},[p,west])).toBe("استدر للخلف");
+  expect(nextDirection(p,[p,p])).toBe("");
+  expect(nextDirection(p,[])).toBe("");
+});

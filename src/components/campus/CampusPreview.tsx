@@ -490,10 +490,7 @@ export default function CampusPreview() {
             </div>
           )}
           <button type="button" className="rounded-full bg-[#eed29a] px-4 py-2.5 text-[#132443] shadow-lg" onClick={() => visit("reception")}>ماذا تحتاج اليوم؟</button>
-          <button type="button" className="rounded-full bg-[#102442]/95 px-4 py-2.5 shadow-lg" onClick={() => {
-            setOverview(false);
-            goFloor(destination ? floorOf(destination.id) : up ? 0 : 1);
-          }}>{destination?"مصعد الوجهة":up?"المصعد ↓ البهو":"المصعد ↑ الأول"}</button>
+          {!destination && <button type="button" className="rounded-full bg-[#102442]/95 px-4 py-2.5 shadow-lg" onClick={()=>goFloor(up ? 0 : 1)}>{up?"المصعد ↓ البهو":"المصعد ↑ الأول"}</button>}
           {!destination && !wing && <button className="rounded-full bg-teal-800 px-3 py-2" onClick={()=>goFloor(2)}>الأنشطة ↑</button>}
         </nav>
       )}
@@ -651,7 +648,7 @@ export default function CampusPreview() {
             ["academic-supervisor", "advisor", "exams-appeals", "faculty-exams"].includes(talkingTo.id) &&
             <CampusAcademic key={program.id} programId={program.id} />}
           {data && <Review key={talkingTo.id} desk={talkingTo.id} tickets={hub?.tickets}/>}
-          {data && <CampusDesk profile={profile} key={JSON.stringify([talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary}
+          {data && <CampusDesk openHall={openStop} profile={profile} key={JSON.stringify([talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary}
             interest={interestCard?.title} remember={remember} prior={prior} onInterest={chooseInterest} initialQuestion={topic?.question ?? forwarded} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
           {talkingTo.id === "reception" && (
             <div className="mb-3">

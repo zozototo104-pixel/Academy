@@ -8,7 +8,7 @@ export const visits = [
   { id: "scholarship", label: "أستفسر عن منحة", match: /منح|اعفاء|اعفا|كود الخصم|قائمه الانتظار|قائمة الانتظار|خصم دراسي/ },
   { id: "contact", label: "أسأل مشرفي", match: /مشرف|اشراف|supervisor/ },
   { id: "lecture", label: "أحضر محاضرة", match: /محاضر|لقاء|زوم|zoom|lecture|دفعتي|اسم الدفعة|جدول الدفعة/ },
-  { id: "appeal", label: "امتحان أو التماس", match: /امتحان|اختبار|التماس|اعتراض|تقييم|exam/ },
+  { id: "appeal", label: "امتحان أو التماس", match: /امتحان|اختبار|امتحن|اختبر|رفع (?:ال)?(?:درج|علام|نتيج|اجاب)|ارفع (?:ال)?(?:درج|علام|نتيج|اجاب)|التماس|اعتراض|تقييم|exam/ },
   { id: "login", label: "أحتاج دعمًا", match: /دخول|حساب|تفعيل البريد|تاكيد البريد|التحقق من البريد|مرور|دعم|باسورد|باسوورد|رمز التحقق/ },
   { id: "research", label: "البحوث والمناقشات", match: /(?:^|\s)(?:ال)?بحث|بحوث|ابحاث|باحث|رسالتي|رسالة (ال)?(ماجستير|دكتوراه)|اطروح|مناقش/ },
   { id: "certificates", label: "شهاداتي", match: /شهاد|وثيقة التخرج|^(?:ال)?تخرج$/ },
@@ -45,3 +45,15 @@ export function suggest(question: string) {
   return matches.sort((a, b) => preferred.indexOf(a.id) - preferred.indexOf(b.id));
 }
 
+
+// Shared between map search and the desk reply. Match whole book words so
+// "مكتب" and "كتابة" cannot redirect a visitor to the library.
+export function campusDestination(text: string) {
+  const q = text.normalize("NFKC").replace(/[أإآٱ]/g,"ا").replace(/[ً-ْـٰ]/g,"")
+    .replace(/ة/g,"ه").replace(/[^ء-ي0-9]+/g," ").trim();
+  if (/مكتبه|محاضر(?:ات|ه) (?:ال)?ورقي|شروح الوحد|ابحاث منشور|بحث منشور/.test(q)) return "library";
+  if (/^(?:(?:بدي|وين|اين|فين|عندكم|الاقي|اريد|احمل|تحميل|اقرا|قراءه|ابحث عن|عن|علي|على|في|ممكن) )*(?:ال)?(?:كتب|كتاب)(?:$| عام| للقراءه| للتحميل)/.test(q)) return "library";
+  if (/قاعه (?:ال)?محاضر(?:ه|ات)|^وين المحاضرات$|^المحاضرات$/.test(q)) return "lecture-hall";
+  if (/(?:امتحان|اختبار) تجريبي|اتدرب علي الامتحان|اتدرب على الامتحان/.test(q)) return "practice";
+  if (/^(?:وين اروح|مين بساعدني|انا ضايع|الاستقبال)$/.test(q)) return "reception";
+}

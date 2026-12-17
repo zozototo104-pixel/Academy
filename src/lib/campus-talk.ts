@@ -1,7 +1,7 @@
 import { officeIntent } from './campus-specialties'
 import { emailSteps, examSteps, retrySteps, raiseSteps, grantSteps, registrationSteps, trackingSteps, paymentSteps } from './campus-procedures'
 import { directory, faculty, halls } from '../components/campus/campus-data'
-import { suggest, type CampusIntent } from './campus-intents'
+import { campusDestination, suggest, type CampusIntent } from './campus-intents'
 import type { CampusContext } from './campus-context'
 
 const desks = [
@@ -112,6 +112,7 @@ function resolveTopic(intent: CampusIntent, text: string): Topic {
 }
 
 type CampusReply = {
+  hallId?: string
   desk: Desk
   intent?: string
   answer: string
@@ -125,12 +126,15 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (programId && !selected && !context.cards.some(card => card.programId === programId)) return null
 
   const text = normalize(query.question)
-  const hall=halls.find(h=>text.includes(normalize(h.role)))
-  if(hall && /وين|مكان|كيف اصل|كيف اروح|كيف ادخل|دلني|اين|فين/.test(text))
-    return {desk:'reception',intent:'where',answer:hall.role+' في طابق الأنشطة الثاني. افتح الخريطة واختر «الثاني · الأنشطة» ثم «'+hall.role+'». اختر «انتقل الآن» أو «دلّني مشيًا» واتبع المسار إلى المصعد. الخدمات المتاحة هنا تشمل '+hall.specialty+'.'}
+  const destination = campusDestination(text)
+  const hall = halls.find(h => h.id === destination || text.replace(/ة/g,'ه').includes(normalize(h.role).replace(/ة/g,'ه')))
+  if (hall && (destination === hall.id || /وين|مكان|كيف اصل|كيف اروح|كيف ادخل|دلني|اين|فين|وديني|خذني|بدي اروح/.test(text) || text === normalize(hall.role))) {
+    const detail = hall.id === 'practice' ? ' هذا تدريب شخصي ولا يُسجّل درجة رسمية.' : ''
+    return {desk:query.desk, intent:'where', hallId:hall.id, answer:hall.role+' في طابق الأنشطة الثاني. اختر «فتح '+hall.role+'» هنا، أو من الخريطة اختر «الثاني · الأنشطة» ثم «'+hall.role+'». للتجوّل اختر «دلّني مشيًا» واتبع المسار إلى المصعد ثم إلى باب القاعة. الخدمات المتاحة تشمل '+hall.specialty+'.'+detail}
+  }
   if (/صوت حي|صوتي[ةه]|اشتراك الصوت|اتكلم صوت|احكي صوت|الميكروفون/.test(text))
     return { desk:query.desk, intent:'voice', answer:'من بطاقة المحادثة الصوتية في هذا المكتب راجع السعر والمدة. اختر إنشاء فاتورة بحساب طالب مؤكّد ثم اسددها من المدفوعات. حتى بعد السداد يلزم تفعيل الإدارة للحساب. بعد التفعيل حدّث الصلاحية ووافق على معالجة الصوت واسمح بالميكروفون ثم ابدأ المحادثة. يمكنك إيقافها في أي وقت.' }
-  if (/مكتب[ةه]|تحميل كتاب|كتب عام|ابحاث منشور|بحث منشور|محاضرات ورقي|شروح الوحد|المحاضره الورقيه/.test(text))
+  if (destination === "library" || /مكتب[ةه]|تحميل كتاب|كتب عام|ابحاث منشور|بحث منشور|محاضرات ورقي|شروح الوحد|المحاضره الورقيه/.test(text))
     return { desk: query.desk, intent: 'library', answer: 'المكتبة العامة في الطابق الأول، وفيها أبحاث وكتب اختارتها الإدارة للقراءة العامة. لقراءة جميع الكتب المنشورة وتحميلها اختر «الكتب وشروح الوحدات» وراجع اشتراك المكتبة بحسابك. ابحث عن البحث باسم الباحث أو التخصص، أو اختر الكتب وابحث باسم البرنامج أو المؤلف. افتح «شروح الكتاب» للمحاضرات المرتبطة به، ثم اختر المطالعة أو التحميل.' }
   const staff = directory.find(person => person.id === query.desk)
   const shortcut = staff?.topics.find(t => normalize(t.question) === text)
@@ -148,7 +152,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   }
   if (/^(?:وين|اين|فين|كيف (?:اصل|اروح)|دلني علي) (?:مكتب )?(?:ال)?(?:مالي[ةه]|محاسب[ةه]|دفع)[؟? ]*$/.test(text))
     return guide('where', 'مكتب المالية والمنح في الطابق الأرضي. اختر زيارة المكتب مباشرة أو اتبع الإرشاد للمشي إليه. هناك يمكنك مراجعة الفواتير والمنح والتقسيط.', 'finance-scholarships')
-  if (/اقسام المقر|المكاتب المتاح|^(?:مين بساعدني|وين اروح)[؟? ]*$/.test(text))
+  if (/اقسام المقر|المكاتب المتاح|^(?:مين بساعدني|وين اروح|انا ضايع)[؟? ]*$/.test(text))
     return guide('tour', ['اختر مكتبًا حسب سؤالك:', 'الثاني · '+halls.map(h=>h.role).join('، '), ...directory.map(p => (faculty.includes(p) ? 'الأول' : 'الأرضي') + ' · ' + p.role + ' — ' + p.specialty)].join('\n'), 'reception')
   if (/^(?:وين|اين|فين|كيف اصل) (?:مكتب )?(?:ال)?(?:قبول|تسجيل|الدعم|دعم|ادار[ةه]|امتحانات|شهادات|بحوث|اشراف|محاضرات)[؟? ]*$/.test(text)) {
     const target: Desk = /دعم/.test(text) ? 'support' : /ادار/.test(text) ? 'administration'

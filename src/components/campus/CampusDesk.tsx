@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { canOpenService, PaymentGuide, ServiceFallback, type Service } from "./CampusService";
 import { services, visits } from "./campus-services";
 import { pathForView } from "../../lib/app-routes";
-import { directory } from "./campus-data";
+import { directory, halls } from "./campus-data";
 import type { Shelf } from "./CampusLibrary";
 import { AcademicAnswer } from "./CampusAcademic";
 import { CampusPass } from "./CampusPass";
@@ -110,7 +110,7 @@ function MessageDraft({ program, office, question, meeting }: {
   </details>;
 }
 
-type Reply = { source?: "ai" | "records"; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
+type Reply = { hallId?:string; source?: "ai" | "records"; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
 
 function answerActions(reply: Reply, program?: Program) {
   const actions = new Map<string, string>();
@@ -138,11 +138,12 @@ type Props = {
   profile?:Profile;
   interest?:string;prior?:string;remember?:(topic:string)=>void;onInterest?:(id:string)=>void;
   desk: string; data: VisitData; program?: Program; initialQuestion?: string; questions?: string[];
+  openHall?: (hall:typeof halls[number],walk:boolean) => void;
   openLibrary?: (shelf: Shelf) => void;
   openService?: (service: Service) => void;
   move: (id: string, walk: boolean, question?: string) => void; canWalk: boolean;
 };
-export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, data, program, initialQuestion = "", questions = [], openService, openLibrary, move, canWalk }: Props) {
+export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, data, program, initialQuestion = "", questions = [], openHall, openService, openLibrary, move, canWalk }: Props) {
   const [filter, setFilter] = useState("");
   const offers = data.cards.filter(card => card.label === "فتح طلب الالتحاق" && card.href.startsWith("/apply?program="));
   const normalize = (value: string) => value.replace(/[أإآ]/g, "ا").replace(/[ً-ْـ]/g, "").toLowerCase().trim();
@@ -216,6 +217,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
     }
   };
   const academicProgram = program ?? (data.programs.length === 1 ? data.programs[0] : undefined);
+  const hall = halls.find(h=>h.id===reply?.hallId);
   const destination = reply?.desk === "exams-appeals" ? "faculty-exams" : reply?.desk;
   const target = directory.find(p => p.id === destination && p.id !== desk);
   const cards = data.cards.filter(c => {
@@ -250,6 +252,10 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
       <div className="mb-2 text-xs text-sky-100">{submitted}</div>
       {reply.source && <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "من دليل المقر والبيانات المتاحة"}</div>}
       {reply.answer}
+      {hall && openHall && <div className="my-2 flex flex-wrap gap-2">
+        <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={()=>openHall(hall,false)}>فتح {hall.role}</button>
+        {canWalk && <button type="button" className="rounded-lg bg-white/10 p-2" onClick={()=>openHall(hall,true)}>دلّني مشيًا إلى {hall.role}</button>}
+      </div>}
       <Review desk={desk} intent={reply.intent} rate key={submitted}/>
       {openLibrary && (["research","lesson","progress","library"].includes(reply.intent ?? "") || /كتب|كتاب|مكتبة|أبحاث|بحوث/.test(submitted)) &&
         <div className="my-2 flex flex-wrap gap-2">

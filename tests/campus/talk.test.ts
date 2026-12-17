@@ -122,3 +122,16 @@ test('same-name campaigns prioritize open places and distinct overlap never subs
   expect(comparison?.answer).toContain('p1 مغلقة')
   expect(comparison?.answer).not.toContain('p2')
 })
+
+test('desk replies provide the actual room and distinguish books, lectures and practice',()=>{
+  expect(ask('وين المحاضرات؟')?.hallId).toBe('lecture-hall')
+  expect(ask('وديني على قاعه المحاضرات')?.hallId).toBe('lecture-hall')
+  expect(ask('وين قاعة التخرج؟')?.hallId).toBe('graduation')
+  expect(ask('بدي اختبار تجريبي')?.hallId).toBe('practice')
+  expect(ask('بدي امتحن')?.intent).toBe('appeal')
+  expect(ask('بدي ارفع درجتي')?.intent).toBe('appeal')
+  expect(ask('بدي كتاب',undefined,guest)?.intent).toBe('library')
+  expect(ask('بدي المحاضرات الورقية')?.intent).toBe('library')
+  expect(ask('موعد المحاضرة')?.intent).toBe('lecture')
+  expect(ask('وين مكتب الدعم؟')?.desk).toBe('support')
+})

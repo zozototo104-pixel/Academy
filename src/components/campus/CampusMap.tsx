@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { campusRoute, stops, floorOf, liftStop, stairLanding, WALL_COLLIDERS, upperWalls, hallWalls, type Stop, type Vec2 } from "./campus-data";
 import type { CampusSceneApi } from "./campus-scene";
+import { campusDestination } from "../../lib/campus-intents";
 import { deskFor, suggest } from "./campus-services";
 
 export const levels=["الأرضي","الأول","الثاني · الأنشطة"];
@@ -13,7 +14,7 @@ export function findStops(query:string) {
   const service=suggest(query)[0];
   const phrase=normalize(query.trim());
   const named=stops.find(s=>phrase.includes(normalize(s.role)));
-  const first=named?.id || (service && deskFor(service.id)?.id);
+  const first=campusDestination(query) || named?.id || (service && deskFor(service.id)?.id);
   return stops.filter(s=>{
     const text=normalize([s.role,s.specialty,...("topics" in s?s.topics.map(t=>t.question):[])].join(" "));
     return s.id===first || words.some(w=>w.length>1&&text.includes(w.replace(/^ال(?=.)/,"")));
@@ -24,6 +25,16 @@ function pathFor(point:Point,stop?:Stop){
 }
 function distance(path:Vec2[]) {
   return Math.round(path.slice(1).reduce((v,p,i)=>v+Math.hypot(p.x-path[i].x,p.z-path[i].z),0));
+}
+// yaw=0 faces -Z. Wrap the difference so turns still work after a full spin.
+export function nextDirection(point:Point,path:Vec2[]) {
+  const next=path.slice(1).find(p=>Math.hypot(p.x-point.x,p.z-point.z)>.12);
+  if (!next) return "";
+  const angle=Math.atan2(next.x-point.x,point.z-next.z)-point.yaw;
+  const turn=Math.atan2(Math.sin(angle),Math.cos(angle));
+  if (Math.abs(turn)>Math.PI*.82) return "استدر للخلف";
+  if (Math.abs(turn)<Math.PI/8) return "تابع للأمام";
+  return turn>0 ? "اتجه يمينًا" : "اتجه يسارًا";
 }
 const x=(p:Vec2)=>420+p.x*20;
 const y=(p:Vec2)=>280+p.z*20;
@@ -121,12 +132,18 @@ export function Navigator({api,stop,open,arrived,goFloor,cancel}:{api:SceneRef;s
     return ()=>window.clearInterval(timer);
   },[api]);
   if(!point) return null;
-  const left=distance(pathFor(point,stop)), change=floorOf(stop.id)!==point.floor;
+  const path=pathFor(point,stop);
+  const left=distance(path), change=floorOf(stop.id)!==point.floor;
+  const transfer=point.floor===2 || floorOf(stop.id)===2 ? "المصعد" : "الدرج";
+  const direction=nextDirection(point,path);
+  const instruction=arrived ? "وصلت" : !path.length ? "افتح الخريطة للانتقال" :
+    change && left===0 ? "وصلت إلى "+transfer : direction || "أنت عند الوجهة";
   return <aside className="absolute left-3 top-[32%] z-30 w-36 rounded-xl bg-[#10233a]/95 p-2 text-xs shadow-xl sm:w-52">
     <button type="button" className="block w-full" onClick={open} aria-label="توسيع الخريطة"><Plan small floor={point.floor} point={point} selected={stop}/></button>
     <p className="my-1 font-bold">{stop.role}</p>
-    <p className="text-amber-200">{arrived?"وصلت":left?left+" م تقريبًا "+(change?(point.floor===2 || floorOf(stop.id)===2?"للمصعد":"للدرج"):"للوجهة"):"افتح الخريطة للانتقال"}</p>
-    {change && <button className="mt-1 rounded bg-teal-700 p-1" onClick={goFloor}>المصعد إلى {levels[floorOf(stop.id)]}</button>}
+    <p className="font-bold text-amber-200" role="status">{instruction}</p>
+    {!arrived && left>0 && <p>{left} م تقريبًا {change?"حتى "+transfer:"حتى الوجهة"}</p>}
+    {change && <button type="button" className="mt-1 w-full rounded bg-teal-700 p-2" onClick={goFloor}>المصعد إلى {levels[floorOf(stop.id)]}</button>}
     <button type="button" className="mt-1 w-full py-1 underline" onClick={cancel}>إلغاء المسار</button>
   </aside>;
 }
