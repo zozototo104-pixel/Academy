@@ -43,7 +43,7 @@ function resolveTopic(intent: CampusIntent, text: string): Topic {
       advice: 'استخدم استعادة كلمة المرور عند تعذّر الدخول. عند إبلاغ الدعم بالعطل اذكر الصفحة ورسالة الخطأ، واحتفظ بكلمة المرور ورمز التحقق لنفسك.' }
     case 'escalate': return { desk: 'administration',
       advice: 'افتح التواصل مع الأكاديمية واذكر المكتب الذي راجعته وما بقي دون حل. لم تُرسل شكوى من هذا الحوار.' }
-    case 'scholarship': return { desk: 'finance-scholarships', cards: card => card.label === 'مراجعة المنحة',
+    case 'scholarship': return { desk: 'finance-scholarships', cards: card => ['مراجعة المنحة', 'منحة ممتلئة'].includes(card.label),
         advice: 'تحقّق من انطباق المنحة وتوافر المقاعد في نموذج الطلب. عرض المنحة لا يحجز مقعدًا.' }
     case 'installments': return { desk: 'finance-scholarships',
       advice: 'راجع خيارات طلب الالتحاق والفاتورة. تحتاج المنحة أو التقسيط أو الاسترداد إلى التحقق من أهليتك لدى الإدارة.' }
@@ -132,9 +132,14 @@ export function answerCampusQuestion(query: Question, context: CampusContext) {
     return (intent === 'register' || intent === 'research') && card.href.startsWith('/apply?program=')
   })
   const matches = cards.filter(card => card.title && text.includes(normalize(card.title)))
-  const relevant = (matches.length ? matches : cards).slice(0, 3)
+  const relevant = (matches.length ? matches : cards).slice(0, intent === 'scholarship' ? 8 : 3)
   const facts = relevant
     .map(card => [card.title, card.detail].filter(Boolean).join(' — '))
+  if (intent === 'scholarship') {
+    if (context.grantStatus === 'unverified') facts.push('تعذّر التحقق من كل المنح الآن. راجع نموذج الطلب أو أعد المحاولة.')
+    else if (context.grantStatus === 'verified' && !relevant.some(card => card.label === 'مراجعة المنحة')) facts.push('لا تظهر منح متاحة حاليًا لهذا الاختيار.')
+    if (cards.length > relevant.length && !matches.length) facts.push('لمراجعة بقية العروض افتح صفحة طلب الالتحاق.')
+  }
   if (topic.personal && !facts.length) {
     facts.push('لا تظهر لي بيانات مؤكدة لهذا السؤال في الجلسة الحالية.')
   }

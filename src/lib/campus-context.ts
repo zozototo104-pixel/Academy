@@ -8,12 +8,14 @@ import { ACADEMIC_RESEARCHER_SLUG, isAcademicResearchIntakeOpen } from '@/lib/ac
 import { enrollmentArchiveMode, studyPeriodFields, OPEN_ENROLLMENT_STATUSES } from '@/lib/enrollment-status'
 import { isLecturesEnabledForProgram } from '@/lib/lectures/config'
 import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
-import { scholarshipOrganizationEnabled } from '@/lib/scholarship-waitlist'
+import { countOccupiedSeats, scholarshipOrganizationEnabled } from '@/lib/scholarship-waitlist'
 import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessment-attempt-policy'
 
 type CampusProgram = { id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
+import { campusGrantPublicDetails } from '@/lib/campus-grants'
+
 type CampusCard = { desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
-export type CampusContext = { name: string | null; programs: CampusProgram[]; cards: CampusCard[] }
+export type CampusContext = { name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
 
 const applicationLabels: Record<string, string> = {
   UPLOADING_DOCUMENTS: 'رفع المستندات', AWAITING_FEE: 'بانتظار رسوم التقديم', UNDER_REVIEW: 'قيد الدراسة',
@@ -22,10 +24,10 @@ const applicationLabels: Record<string, string> = {
   RESULT_APPROVED: 'تم اعتماد النتيجة', CERTIFIED: 'تم إصدار الشهادة', REJECTED: 'غير مقبول', PENDING: 'تم التقديم',
 }
 
-async function publicCards(): Promise<CampusCard[]> {
+async function publicCards(): Promise<{ cards: CampusCard[]; grantStatus: 'verified' | 'unverified' }> {
   const programs = await db.program.findMany({
     where: { active: true, registrationStatus: 'OPEN' },
-    select: { id: true, slug: true, titleAr: true, titleEn: true, active: true, registrationStatus: true, admissionRules: true },
+    select: { id: true, slug: true, titleAr: true, titleEn: true, price: true, category: true, credentialType: true, active: true, registrationStatus: true, admissionRules: true },
     orderBy: [{ order: 'asc' }, { titleAr: 'asc' }],
   })
   // Mirror public catalogue exclusions. Only project the title and an internal, pre-selected application link.
@@ -39,42 +41,68 @@ async function publicCards(): Promise<CampusCard[]> {
     title: p.titleAr, programId: p.id, detail: 'التقديم مفتوح. راجع الشروط والوثائق في نموذج الطلب.',
     href: '/apply?program=' + encodeURIComponent(p.id), label: 'فتح طلب الالتحاق',
   }))
-  if (!scholarshipOrganizationEnabled() || !offers.length) return offers
-  // Match the official public scholarship feed. Keep prices, eligibility and
-  // reservations in the application flow. Do not claim a seat is available.
+  const eligible = new Map(programs.filter(p =>
+    offers.some(offer => offer.programId === p.id && offer.desk === 'admissions-officer') &&
+    !['SERVICE', 'ACCREDITATION'].includes(p.category) && p.credentialType !== 'SERVICE',
+  ).map(program => [program.id, program]))
+  if (!scholarshipOrganizationEnabled() || !eligible.size) return { cards: offers, grantStatus: 'verified' }
+
   const now = new Date()
-  const campaigns = await db.scholarshipDefinition.findMany({
-    where: {
-      active: true, accreditationTypes: { isEmpty: true },
-      AND: [{ OR: [{ startsAt: null }, { startsAt: { lte: now } }] }, { OR: [{ endsAt: null }, { endsAt: { gte: now } }] }],
-      OR: [{ scope: 'GENERAL' }, { programs: { some: { programId: { in: offers.map(o => o.programId) } } } }],
-    },
-    select: { id: true, title: true, scope: true, programs: { select: { programId: true, seats: true } } },
-    orderBy: { createdAt: 'desc' },
-  })
   const grants: CampusCard[] = []
-  for (const campaign of campaigns) {
-    if (campaign.scope === 'GENERAL') {
-      grants.push({ desk: 'finance-scholarships', title: campaign.title, detail: 'منحة عامة. تحقّق من انطباقها على طلبك قبل السداد.',
-        href: '/apply', label: 'مراجعة المنحة' })
-      continue
+  let grantStatus: 'verified' | 'unverified' = 'verified'
+  try {
+    const campaigns = await db.scholarshipDefinition.findMany({
+      where: {
+        active: true, accreditationTypes: { isEmpty: true },
+        AND: [{ OR: [{ startsAt: null }, { startsAt: { lte: now } }] }, { OR: [{ endsAt: null }, { endsAt: { gte: now } }] }],
+        OR: [{ scope: 'GENERAL' }, { scope: 'PROGRAM', programs: { some: { programId: { in: [...eligible.keys()] } } } }],
+      },
+      select: { id: true, title: true, scope: true, coverage: true, valueMode: true, value: true,
+        startsAt: true, endsAt: true, programs: { select: { programId: true, seats: true } } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    })
+    for (const campaign of campaigns) {
+      if (campaign.scope !== 'GENERAL' && campaign.scope !== 'PROGRAM') continue
+      const targets = campaign.scope === 'GENERAL'
+        ? [...eligible.keys()].map(programId => ({ programId, seats: null }))
+        : campaign.programs
+      for (const target of targets) {
+        const program = eligible.get(target.programId)
+        if (!program) continue
+        let remaining: number | null = null
+        if (target.seats != null) {
+          try {
+            const occupied = await countOccupiedSeats(db, campaign.id, target.programId)
+            remaining = Math.max(0, target.seats - occupied)
+          } catch {
+            grantStatus = 'unverified'
+            continue
+          }
+        }
+        const details = campusGrantPublicDetails(campaign, { price: program.price, seats: target.seats, remaining })
+        if (!details) { grantStatus = 'unverified'; continue }
+        grants.push({
+          desk: 'finance-scholarships', title: campaign.title, programId: program.id,
+          label: remaining === 0 ? 'منحة ممتلئة' : 'مراجعة المنحة',
+          href: '/apply?program=' + encodeURIComponent(program.id),
+          startsAt: campaign.startsAt?.toISOString(),
+          endsAt: campaign.endsAt?.toISOString(),
+          detail: program.titleAr + ' · ' + details,
+        })
+      }
     }
-    for (const target of campaign.programs) {
-      const offer = offers.find(o => o.programId === target.programId)
-      if (!offer) continue
-      grants.push({ ...offer, desk: 'finance-scholarships', title: campaign.title, label: 'مراجعة المنحة',
-        detail: offer.title + ' · راجع توافر المقاعد في الطلب. عرض المنحة لا يحجز مقعدًا.' })
-    }
+  } catch {
+    grantStatus = 'unverified'
   }
-  return [...offers, ...grants]
+  return { cards: [...offers, ...grants], grantStatus }
 }
 
 const programLink = (id: string) => '/dashboard/program/' + encodeURIComponent(id)
 
 export async function readCampusContext(): Promise<CampusContext> {
-  const [user, offers] = await Promise.all([getCurrentUser(), publicCards()])
+  const [user, publicView] = await Promise.all([getCurrentUser(), publicCards()])
   if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) {
-    return { name: null, programs: [], cards: offers }
+    return { name: null, programs: [], ...publicView }
   }
 
   // Ownership predicates are shared with the student portal. No record repair or writes on this path.
@@ -302,5 +330,5 @@ export async function readCampusContext(): Promise<CampusContext> {
     cards.push({ desk: 'research', title: certificate.program, programId: programId ?? undefined,
       detail: 'شهادة صادرة', href: '/dashboard?tab=certs', label: 'فتح الشهادات' })
   }
-  return { name: user.name, programs, cards: [...cards, ...offers] }
+  return { name: user.name, programs, cards: [...cards, ...publicView.cards], grantStatus: publicView.grantStatus }
 }

@@ -12,13 +12,15 @@ describe('campus context isolation', () => {
       const student = { id:'s1', name:'Student', role:'STUDENT', status:'ACTIVE', email:'s1@test', emailVerifiedAt:new Date() }
       let actor = null
       let grants = false
+      let seatTaken = 1
+      let seatReadFailed = false
       let researchRequired = true
       let archive = null
       let includeFinanceFixtures = false
       const app = { id:'a1',programRef:{slug:'course',category:'DIPLOMA'}, program:'Course', programId:'p1', status:'SUPERVISOR_ASSIGNED', supervisionMode:'HUMAN',
         supervisor:{name:'Advisor',status:'ACTIVE',role:'SUPERVISOR'} }
       let applications = [app]
-      const fields = {id:'p1',titleAr:'Course',slug:'course',admissionRules:{secret:'hidden'}}
+      const fields = {id:'p1',titleAr:'Course',slug:'course',price:500,category:'DIPLOMA',admissionRules:{secret:'hidden'}}
       const db = {
         program:{ findMany:async q => {
           assert.deepEqual(q.where,{active:true,registrationStatus:'OPEN'})
@@ -27,7 +29,8 @@ describe('campus context isolation', () => {
         scholarshipDefinition:{findMany: async q => {
           assert.equal(q.where.active,true)
           assert.equal(q.where.accreditationTypes.isEmpty,true)
-          return [{title:'Grant',scope:'SPECIFIC',programs:[{programId:'p1'},{programId:'other'}]}]
+          return [{id:'g1',title:'Grant',scope:'PROGRAM',coverage:'TUITION',valueMode:'PERCENT',value:2500,
+            reason:'private fixture',programs:[{programId:'p1', seats:2},{programId:'other',seats:2}]}]
         }},
         admissionApplication:{findMany:async q=>{assert.deepEqual(q.where,{userId:'s1',email:'s1@test'}); return applications}},
         enrollment:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{id:'en1',programId:'p1',program:{titleAr:'Course'},status:'ACTIVE',cohortMemberships:[]}]}},
@@ -93,7 +96,7 @@ describe('campus context isolation', () => {
       mock.module('@/lib/lectures/config',()=>({isLecturesEnabledForProgram:()=>true}))
       mock.module('@/lib/lectures/cohort-audience',()=>({studentLectureAudience:(userId,ids)=>({userId,ids})}))
       mock.module('@/lib/assessment-attempt-policy',()=>({getAssessmentMaxAttempts:()=>3,buildAssessmentPolicy:()=>({})}))
-      mock.module('@/lib/scholarship-waitlist',()=>({scholarshipOrganizationEnabled:()=>grants}))
+      mock.module('@/lib/scholarship-waitlist',()=>({scholarshipOrganizationEnabled:()=>grants, countOccupiedSeats:async ()=>{if(seatReadFailed) throw Error('private failure'); return seatTaken}}))
       mock.module('@/lib/rules-snapshot',()=>({readEnrollmentSnapshot:async()=>({}),graduationResearchRequirement:()=>researchRequired}))
       mock.module('@/lib/service-flows',()=>({getServiceFlow:()=>null}))
       mock.module('@/lib/progression',()=>({progressionGate:async (_,e)=>{assert.equal(e.id,'en1'); return {open:false,reasons:['approval pending']}}}))
@@ -119,6 +122,16 @@ describe('campus context isolation', () => {
       includeFinanceFixtures = false
       grants=true
       const personal=await readCampusContext()
+      assert.ok(personal.cards.some(c=>c.title==='Grant' && c.detail.includes('375.00') && c.detail.includes('1 من 2')))
+      assert.ok(!JSON.stringify(personal).includes('private fixture'))
+      seatTaken=2
+      assert.ok((await readCampusContext()).cards.some(c=>c.title==='Grant' && c.label==='منحة ممتلئة'))
+      seatReadFailed=true
+      const uncertain=await readCampusContext()
+      assert.equal(uncertain.grantStatus,'unverified')
+      assert.ok(!JSON.stringify(uncertain).includes('private failure'))
+      seatReadFailed=false
+      seatTaken=1
       assert.deepEqual(personal.programs,[{id:'p1',title:'Course',supervisor:'Advisor'}])
       assert.ok(personal.cards.some(c=>c.href==='/dashboard/program/p1?tab=thesis' && c.detail==='مطلوب تعديل البحث'))
       assert.deepEqual(personal.cards.filter(c=>c.desk==='academic-supervisor').map(c=>c.detail),['approval pending'])
@@ -163,4 +176,15 @@ describe('campus context isolation', () => {
     expect(route).toContain('await readCampusContext()')
     expect(route).not.toContain('searchParams')
   })
+})
+
+test('public grant estimates do not invent missing prices or change registration-only tuition', async () => {
+  const { campusGrantPublicDetails } = await import('../../src/lib/campus-grants')
+  const row = { coverage: 'TUITION', valueMode: 'PERCENT', value: 2500 }
+  expect(campusGrantPublicDetails(row, { price: 500, seats: 2, remaining: 1 })).toContain('375.00')
+  expect(campusGrantPublicDetails(row, { price: null, seats: null, remaining: null })).not.toContain('تقدير الرسوم')
+  const registration = campusGrantPublicDetails({ ...row, coverage: 'REGISTRATION' }, { price: 500, seats: 2, remaining: 0 })
+  expect(registration).toContain('لا تتغير: 500.00')
+  expect(registration).toContain('المقاعد ممتلئة')
+  expect(registration).not.toContain('375.00')
 })
