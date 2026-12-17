@@ -42,6 +42,14 @@ export default function CampusPreview() {
   const [degraded, setDegraded] = useState<string[]>([]);
   const [retrying, setRetrying] = useState(false);
   const missingVisitor = degraded.includes(`${CAMPUS_VISITOR_MODEL}.glb`);
+  const missingReception = degraded.includes("campus-receptionist.glb");
+  const missingStaff = degraded.includes("woman-suit.glb");
+  const missingCharacters = missingVisitor || missingReception || missingStaff;
+  const missingLabels = [
+    missingVisitor ? "شخصية الزائر" : "",
+    missingReception ? "موظفة الاستقبال" : "",
+    missingStaff ? "شخصيات المكاتب" : "",
+  ].filter(Boolean).join("، ");
   const [nearId, setNearId] = useState<string | null>(null);
   const [room, setRoom] = useState<CampusRoomId | "corridor">("lobby");
   const [talkingTo, setTalkingTo] = useState<CampusStaff | null>(null);
@@ -107,7 +115,7 @@ export default function CampusPreview() {
       // explicitly start the 3D scene afterwards.
       if (sceneAttempt === 0 && (window.location.hash === "#directory" || campusDeskFromHash(window.location.hash))) {
         await Promise.resolve();
-        if (!cancelled) setStatus("simple");
+        if (!cancelled) { setChooseDirectory(true); setStatus("simple"); }
         return;
       }
       // Signage is drawn on canvas, so Cairo must be in before the scene
@@ -361,15 +369,22 @@ export default function CampusPreview() {
 
       {degraded.length > 0 && status === "ready" && !showMap && !talkingTo && (
         <div role="alert" className="absolute inset-x-2 top-20 z-30 mx-auto flex w-fit max-w-[95%] items-center gap-2 rounded-xl bg-[#2a1f08]/95 px-2 py-1 text-xs text-amber-100 sm:top-24">
-          <span>{missingVisitor ? "تعذّر عرض شخصيتك" : `عناصر ناقصة (${degraded.length})`}</span>
-          <button type="button" disabled={retrying} onClick={async () => {
-            if (!missingVisitor) { retryScene(); return; }
+          <span>
+            {missingVisitor && !missingStaff && !missingReception && degraded.length === 1
+              ? "تعذّر عرض شخصيتك" : `عناصر ناقصة (${degraded.length})`}
+            {missingLabels && (missingStaff || missingReception) && <span className="block">{missingLabels}</span>}
+          </span>
+          {missingCharacters && <button type="button" disabled={retrying} onClick={async () => {
             setRetrying(true);
-            try { await apiRef.current?.retryVisitor(); }
+            try { await apiRef.current?.retryCharacters(); }
             finally { setRetrying(false); }
           }} className="rounded-full bg-amber-300 px-3 py-2 font-black text-[#241a05]">
-            {retrying ? "جارٍ التحميل…" : missingVisitor ? "إعادة المحاولة" : "إعادة تشغيل المشهد"}
-          </button>
+            {retrying ? "جارٍ التحميل…" : "إعادة المحاولة"}
+          </button>}
+          {!missingCharacters || !missingVisitor ? <button type="button" disabled={retrying} onClick={retryScene}
+            className={missingCharacters ? "rounded-lg px-2 py-1 text-amber-100 underline" : "rounded-full bg-amber-300 px-3 py-2 font-black text-[#241a05]"}>
+            إعادة تشغيل المشهد
+          </button> : null}
         </div>
       )}
 
@@ -528,7 +543,7 @@ export default function CampusPreview() {
 
       {talkingTo && (
         <section
-          className="absolute inset-x-0 bottom-0 z-50 max-h-[60dvh] sm:max-h-[85dvh] overflow-y-auto rounded-t-3xl border-t border-[#c9a45c]/50 bg-[#0d1628]/98 p-4 shadow-2xl sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[460px] sm:rounded-3xl sm:border"
+          className={`absolute inset-x-0 bottom-0 z-50 ${simpleView ? "max-h-[75dvh]" : "max-h-[44dvh]"} sm:max-h-[85dvh] overflow-y-auto rounded-t-3xl border-t border-[#c9a45c]/50 bg-[#0d1628]/98 p-4 shadow-2xl sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[460px] sm:rounded-3xl sm:border`}
           key={talkingTo.id}
           ref={dialogueRef}
           aria-label={`حوار ${talkingTo.role}`}

@@ -56,7 +56,7 @@ export interface CampusSceneApi {
    * real frame has been rendered. The page keeps its loading screen
    * up until then, so no placeholder figure is ever shown. */
   whenReady: Promise<void>;
-  retryVisitor(): Promise<void>;
+  retryCharacters(): Promise<void>;
   dispose(forceContextLoss?: boolean): void;
 }
 
@@ -462,14 +462,15 @@ export function createCampusScene(
      real: it lifts only when textures, people and furniture are all in. */
   const assetPromises: Promise<void>[] = [];
   let assetsDone = 0;
+  let drawReady = false;
   let assetFailures: string[] = [];
   const trackAsset = (promise: Promise<unknown>) => {
     assetPromises.push(promise.then(() => {
       assetsDone += 1;
-      callbacks.onProgress?.(Math.min(1, assetsDone / Math.max(1, assetPromises.length)));
+      if (!drawReady) callbacks.onProgress?.(Math.min(.95, assetsDone / Math.max(1, assetPromises.length)));
     }, () => {
       assetsDone += 1;
-      callbacks.onProgress?.(Math.min(1, assetsDone / Math.max(1, assetPromises.length)));
+      if (!drawReady) callbacks.onProgress?.(Math.min(.95, assetsDone / Math.max(1, assetPromises.length)));
     }));
   };
   const loadTextureFile = (url: string) => {
@@ -1631,6 +1632,7 @@ export function createCampusScene(
   loader.setMeshoptDecoder(MeshoptDecoder);
   const mixers: THREE.AnimationMixer[] = [];
   let disposed = false;
+  const assetAbort = new AbortController();
   const released = new WeakSet<object>();
   const release = (resource: { dispose(): void } | undefined) => {
     if (!resource || released.has(resource)) return;
@@ -1778,10 +1780,17 @@ export function createCampusScene(
       const number = characterRequests.get(name) ?? 0;
       if (character) characterRequests.set(name, number + 1);
       try {
-        const url = `${base}/models/${file}${number ? "?retry=" + number : ""}`;
-        const model = character ? await loadCampusCharacterAsset(base, name, number,
+        const model = await loadCampusCharacterAsset(base, name, number,
           (binary, folder) => loader.parseAsync(binary, folder),
-          late => late.scenes.forEach(releaseMeshes)) : await loader.loadAsync(url);
+          late => late.scenes.forEach(releaseMeshes),
+          { signal: assetAbort.signal, ...(character ? {} : { transferMs: 30000, decodeMs: 20000 }) });
+        if (character) {
+          const clips = new Set(model.animations.map(clip => clip.name));
+          if (!clips.has("Idle") || !clips.has(name === CAMPUS_VISITOR_MODEL ? "Walk" : "Talk with gestures")) {
+            model.scenes.forEach(releaseMeshes);
+            throw new Error("Campus character rig is missing its required animation");
+          }
+        }
         if (!disposed) return model;
         model.scenes.forEach(releaseMeshes);
         return null;
@@ -1900,68 +1909,88 @@ export function createCampusScene(
     if (player.mixer) assetFailures = assetFailures.filter(file => file !== visitorFile);
     else cache.delete(CAMPUS_VISITOR_MODEL);
   };
+  const publishCharacters = () => {
+    canvas.dataset.characters = [
+      ...(player.mixer ? ["visitor"] : []),
+      ...staffFigures.filter(({person, figure}) => !!figure.mixer &&
+        (person.id !== "advisor" || !neutralAdvisor)).map(({person}) => person.id),
+    ].join(",");
+  };
+  const attachStaff = async (model: string) => {
+    let incomplete = false;
+    for (const { person, figure } of staffFigures) {
+      if (disposed || defaultStaffModel(person.id) !== model || figure.mixer) continue;
+      try {
+        await attachCharacter(figure, model, characterPlan[person.id]);
+      } catch {
+        console.warn("[campus] model unavailable", model + ".glb", "attach");
+      }
+      if (!figure.mixer) incomplete = true;
+    }
+    if (disposed) return;
+    const file = model + ".glb";
+    if (incomplete) {
+      cache.delete(model);
+      assetFailures = recordAssetFailure(assetFailures, file);
+    } else assetFailures = assetFailures.filter(failed => failed !== file);
+    publishCharacters();
+  };
   let recovering: Promise<void> | undefined;
-  const retryVisitor = () => {
-    if (disposed || player.mixer || !assetFailures.includes(visitorFile)) return Promise.resolve();
+  const retryCharacters = () => {
+    if (disposed) return Promise.resolve();
     if (!recovering) {
-      recovering = attachVisitor().then(() => {
-        if (!disposed) callbacks.onDegraded?.(assetFailures);
-      }).finally(() => { recovering = undefined; });
+      recovering = (async () => {
+        await Promise.all([
+          assetFailures.includes(visitorFile) ? attachVisitor() : Promise.resolve(),
+          assetFailures.includes(CAMPUS_RECEPTIONIST_MODEL + ".glb") ? attachStaff(CAMPUS_RECEPTIONIST_MODEL) : Promise.resolve(),
+        ]);
+        if (assetFailures.includes(CAMPUS_STAFF_MODEL + ".glb")) await attachStaff(CAMPUS_STAFF_MODEL);
+        if (!disposed) { publishCharacters(); callbacks.onDegraded?.(assetFailures); }
+      })().finally(() => { recovering = undefined; });
     }
     return recovering;
   };
-  const whenReady = (async () => {
-    // Bounded parallel loading: four model files at a time alongside the
-    // textures, instead of the audited one-after-another chain.
-    const names = [...new Set([
-      CAMPUS_VISITOR_MODEL,
-      ...staffFigures.map(({ person }) => defaultStaffModel(person.id)),
-      ...placements.map((p) => p.model),
-    ])];
-    const finishers = new Map<string, () => void>();
-    for (const name of names) {
-      trackAsset(new Promise<void>((resolve) => { finishers.set(name, resolve); }));
-    }
-    let next = 0;
-    const worker = async () => {
-      while (next < names.length && !disposed) {
-        const name = names[next++];
-        await loadModel(name);
-        finishers.get(name)?.();
-      }
-    };
-    await Promise.all([worker(), worker(), worker(), worker()]);
-    if (disposed) return;
-    await Promise.all(assetPromises);
-    if (disposed) return;
-    await attachVisitor();
-    if (disposed) return;
-    await Promise.all(staffFigures.map(({ person, figure }) => {
-      const plan = characterPlan[person.id];
-      return plan ? attachCharacter(figure, defaultStaffModel(person.id), plan) : Promise.resolve();
-    }));
+  const loadFurniture = async () => {
     const byModel = new Map<string, Placement[]>();
     for (const p of placements) byModel.set(p.model, [...(byModel.get(p.model) ?? []), p]);
-    for (const [model, list] of byModel) {
-      const gltf = await loadModel(model);
-      if (!gltf || disposed) continue;
-      for (const p of list) {
-        const obj = gltf.scene.clone(true);
-        obj.position.set(p.x, p.y ?? 0, p.z);
-        obj.rotation.y = p.ry ?? 0;
-        obj.scale.setScalar(p.s ?? 1);
-        // Plants and ceiling lights do not pay for a shadow pass.
-        dress(obj, !["chandelier", "pendant", "plant"].includes(model));
-        const zone = zoneAt(p.x, p.z);
-        (model === "chandelier" || model === "pendant" ? ceilingZones[zone] : rootZones[zone]).add(obj);
-        if (model === "plant") detailObjects.push(obj);
+    const queue = [...byModel];
+    let next = 0;
+    const worker = async () => {
+      while (next < queue.length && !disposed) {
+        const [model, list] = queue[next++];
+        const gltf = await loadModel(model);
+        if (!gltf || disposed) continue;
+        for (const p of list) {
+          const obj = gltf.scene.clone(true);
+          obj.position.set(p.x, p.y ?? 0, p.z);
+          obj.rotation.y = p.ry ?? 0;
+          obj.scale.setScalar(p.s ?? 1);
+          dress(obj, !["chandelier", "pendant", "plant"].includes(model));
+          const zone = zoneAt(p.x, p.z);
+          (model === "chandelier" || model === "pendant" ? ceilingZones[zone] : rootZones[zone]).add(obj);
+          if (model === "plant") detailObjects.push(obj);
+        }
       }
-    }
+    };
+    await Promise.all([worker(), worker()]);
+    if (!disposed && assetFailures.length) callbacks.onDegraded?.(assetFailures);
+  };
+  const whenReady = (async () => {
+    // The protected scene starts with the two entrance rigs, not furniture.
+    // Keep the static architecture usable if optional assets never respond.
+    await Promise.all([attachVisitor(), attachStaff(CAMPUS_RECEPTIONIST_MODEL)]);
     if (disposed) return;
-    if (assetFailures.length) callbacks.onDegraded?.(assetFailures);
-    // The loading screen lifts only after this real first frame.
+    publishCharacters();
+    await attachStaff(CAMPUS_STAFF_MODEL);
+    if (disposed) return;
+    callbacks.onProgress?.(1);
+    callbacks.onDegraded?.(assetFailures);
     renderer.compile(scene, camera);
     renderer.render(scene, camera);
+    drawReady = true;
+    void loadFurniture().catch(() => {
+      if (!disposed) callbacks.onDegraded?.(recordAssetFailure(assetFailures, "furniture"));
+    });
     // One same-origin, non-blocking request, even with every desk visible.
     new THREE.TextureLoader().load("/aact-logo.png", texture => {
       if (disposed) { release(texture); return; }
@@ -2115,7 +2144,7 @@ export function createCampusScene(
     if (disposed) return;
     raf = requestAnimationFrame(animate);
     const rawDt = clock.getDelta();
-    if (document.hidden) return; // a background tab renders nothing
+    if (!drawReady || document.hidden) return; // render only after critical assets and when visible
     const dt = Math.min(rawDt, 0.12);
     // Adaptive resolution: a phone that cannot hold the frame drops pixel
     // ratio in steps and earns it back only with real headroom.
@@ -2255,12 +2284,17 @@ export function createCampusScene(
     cameraTarget.lerp(look, 1 - Math.exp(-dt * 9));
     camera.lookAt(cameraTarget);
     player.group.visible = !!player.mixer && (overview || !isCloseCamera(pos, { x: camera.position.x, z: camera.position.z }));
+    let frameTarget = cameraTarget;
     if (speaker) {
       const { x, z } = speaker.position;
-      const d = Math.max(.01, Math.hypot(pos.x-x, pos.z-z));
-      const k = Math.min(1, 2 / d);
-      camera.position.set(x+(pos.x-x)*k, 1.58, z+(pos.z-z)*k);
-      camera.lookAt(x, camera.aspect < 1 ? .9 : 1.38, z);
+      const portrait = camera.aspect < 1;
+      const d = Math.max(.01, Math.hypot(pos.x - x, pos.z - z));
+      const k = (portrait ? 3.1 : 2.45) / d;
+      const wantedEye = { x: x + (pos.x - x) * k, z: z + (pos.z - z) * k };
+      const cleared = resolveCamera(pos, wantedEye, .20, upstairs ? upperSolid : CAMPUS_COLLIDERS);
+      camera.position.set(cleared.x, portrait ? 1.68 : 1.65, cleared.z);
+      frameTarget = new THREE.Vector3(x, portrait ? .76 : 1.25, z);
+      camera.lookAt(frameTarget);
       player.group.visible = false;
     }
     sun.position.set(pos.x + 14, 17, pos.z + 24);
@@ -2277,6 +2311,9 @@ export function createCampusScene(
       canvas.dataset.guideSegments = String(ribbon.visible ? ribbon.count : 0);
       canvas.dataset.zones = [...currentZones].join(",");
       canvas.dataset.position = `${pos.x.toFixed(2)},${pos.z.toFixed(2)}`;
+      canvas.dataset.speaker = speaker?.id ?? "";
+      canvas.dataset.camera = camera.position.toArray().map(coordinate => coordinate.toFixed(2)).join(",");
+      canvas.dataset.cameraTarget = frameTarget.toArray().map(coordinate => coordinate.toFixed(2)).join(",");
     }
   };
   animate();
@@ -2295,6 +2332,7 @@ export function createCampusScene(
       const officialName = name?.trim().slice(0, 48);
       neutralAdvisor = showNeutralAdvisor(Boolean(officialName));
       advisorMarker.visible = neutralAdvisor;
+      publishCharacters();
       const label = officialName || "مكتب مشرف البرنامج";
       if (advisorLabel === label) return;
       advisorLabel = label;
@@ -2336,10 +2374,11 @@ export function createCampusScene(
       arrive(false, target.arrival);
     },
     whenReady,
-    retryVisitor,
+    retryCharacters,
     dispose(forceContextLoss = true) {
       if (disposed) return;
       disposed = true;
+      assetAbort.abort();
       cancelAnimationFrame(raf);
       observer.disconnect();
       canvas.removeEventListener("keydown", onKeyDown);
