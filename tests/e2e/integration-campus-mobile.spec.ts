@@ -33,9 +33,10 @@ test('campus phone without WebGL reaches both faculty services and returns to re
   await question.fill('من مشرفي؟')
   await panel.getByRole('button', { name: 'اسأل', exact: true }).tap()
   await expect(panel.getByRole('button', { name: /زيارة .*مشرف/ })).toBeVisible()
+  await reachable(panel.locator('a[href="/dashboard?tab=supervision"]').first())
   for (const [label, office, path] of [
     ['أسأل مشرفي', /مشرف/, '/dashboard?tab=supervision'],
-    ['أحضر محاضرة', /محاضر/, '/dashboard?tab=lectures'],
+    ['أحضر محاضرة', /محاضِ?ر/, '/dashboard?tab=lectures'],
   ] as const) {
     const visit = panel.getByRole('button', { name: label, exact: true })
     await reachable(visit)

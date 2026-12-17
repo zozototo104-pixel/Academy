@@ -1,0 +1,42 @@
+// The desk shortcuts and HTTP answers share the same ordered Arabic intents.
+// Specific phrases take precedence over
+// generic words like طلب and برنامج, while still offering other matches.
+export const visits = [
+  { id: "register", label: "أسجّل في برنامج", match: /تسجيل|سجل|التحاق|قبول|برنامج|برامج|تقديم|اقدم|تخصص|معادل|register/ },
+  { id: "status", label: "أتتبّع طلبي", match: /طلب|تتبع|متابع.*قبول|تم قبولي|قبلتوني|ناقص|نواقص|مستند|مرفق|وثيق|وثائق|اوراق/ },
+  { id: "pay", label: "أدفع فاتورة", match: /دفع(?!تي|ة|ات|ه)|سدد|سداد|فاتور|فواتير|رسوم|مبلغ|علي مصاري|invoice|payment/ },
+  { id: "scholarship", label: "أستفسر عن منحة", match: /منح|اعفاء/ },
+  { id: "contact", label: "أسأل مشرفي", match: /مشرف|اشراف|supervisor/ },
+  { id: "lecture", label: "أحضر محاضرة", match: /محاضر|لقاء|زوم|zoom|lecture|دفعتي|اسم الدفعة|جدول الدفعة/ },
+  { id: "appeal", label: "امتحان أو التماس", match: /امتحان|اختبار|التماس|اعتراض|تقييم|exam/ },
+  { id: "login", label: "أحتاج دعمًا", match: /دخول|حساب|مرور|دعم/ },
+  { id: "research", label: "البحوث والمناقشات", match: /(?:^|\s)(?:ال)?بحث|بحوث|ابحاث|باحث|رسالتي|رسالة (ال)?(ماجستير|دكتوراه)|اطروح|مناقش/ },
+  { id: "certificates", label: "شهاداتي", match: /شهاد|وثيقة التخرج|^(?:ال)?تخرج$/ },
+  { id: "semester-two", label: "فتح الفصل الثاني", match: /فصل.*(ثاني|تاني|٢|2|مقفل|مغلق|مسكر)|فتح الفصل|مقفل|مغلق/ },
+  { id: "installments", label: "التقسيط والاسترداد", match: /قسط|اقساط|تقسيط|استرد|استرجاع/ },
+  { id: "progress", label: "تقدّمي وجدولي", match: /تقدمي|وصلت|جدول|وحدات|وحد[هة]|فصل|دروسي|دراستي/ },
+  { id: "mode", label: "أنماط الدراسة", match: /نمط|انماط|الي[هة] الدراس|دراس.*ذاتي|ذكاء اصطناعي|محاضر بشري|الفرق بين.*(?:بشري|ذكاء)/ },
+  { id: "attempts", label: "محاولات الامتحان", match: /محاول/ },
+  { id: "renew", label: "تجديد الفصل", match: /تجديد|تمديد|اجدد|انتهت مدة/ },
+  { id: "bug", label: "عطل تقني", match: /عطل|خلل|لا يعمل|لا تعمل|مش شغال|خطا/ },
+  { id: "escalate", label: "أراجع الإدارة", match: /تصعيد|اشتك|شكو[ىي]|شكاي[هة]|(?:^|مكتب |مع )الادار[ةه](?:$|[؟?])|الادار[ةه] (?:عن|بخصوص)/ },
+] as const;
+
+export type CampusIntent = typeof visits[number]["id"];
+
+export function suggest(question: string) {
+  const q = question.normalize("NFKC").toLowerCase().replace(/[أإآٱ]/g, "ا")
+    .replace(/[ً-ْـٰ]/g, "").replace(/\s+/g, " ").trim();
+  const matches = visits.filter(v => v.match.test(q));
+  const preferred: string[] = [
+    "bug", "escalate", "installments", "scholarship", "attempts", "renew",
+    "semester-two", "mode", "certificates", "research", "appeal", "contact", "lecture",
+    "pay", "progress", "login",
+  ];
+  if (/تسجيل الدخول|كلم[هة] المرور/.test(q)) preferred.unshift("login");
+  if (/تتبع|متابع|حال[ةه]|طلبي|تم قبولي|قبلتوني|نواقص|ناقص|مستند|مرفق|وثيق|وثائق|اوراق/.test(q)) preferred.push("status");
+  preferred.push("register");
+  if (!preferred.includes("status")) preferred.push("status");
+  return matches.sort((a, b) => preferred.indexOf(a.id) - preferred.indexOf(b.id));
+}
+

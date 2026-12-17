@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { services } from "./campus-services";
+import { pathForView } from "../../lib/app-routes";
 import { directory } from "./campus-data";
 import CampusVoice from "./CampusVoice";
 
@@ -60,6 +62,7 @@ function MessageSupervisor({ program }: { program: Program }) {
         body: JSON.stringify({ admissionId: program.admissionId, scope: "SUPERVISION", audience: "HUMAN", mode: "TEXT", content: draft.trim() }),
       });
       if (!result.ok || !(await result.json()).ok) throw new Error();
+      lock.current = false;
       setStatus("sent");
       setDraft("");
     } catch {
@@ -68,11 +71,30 @@ function MessageSupervisor({ program }: { program: Program }) {
   }
   return <details className="my-3 rounded-xl border border-amber-200/30 p-3 text-sm">
     <summary className="cursor-pointer text-amber-100">رسالة مباشرة إلى {program.supervisor} · {program.title}</summary>
-    <textarea disabled={status !== "idle"} value={draft} onChange={e => setDraft(e.target.value)} maxLength={1500}
+    <textarea disabled={status === "sending" || status === "unknown"} value={draft} onChange={e => { setStatus("idle"); setDraft(e.target.value); }} maxLength={1500}
       aria-label="رسالة للمشرف البشري" className="my-2 w-full rounded-lg bg-white/10 p-2 text-base" />
     <button type="button" disabled={!draft.trim() || status !== "idle"} onClick={send} className="rounded-lg bg-teal-700 p-2 disabled:opacity-50">إرسال لمشرف البرنامج البشري الحالي</button>
     <p role="status">{status === "sending" ? "جارٍ الإرسال…" : status === "sent" ? "أُرسلت الرسالة." : status === "unknown" ? "تعذّر تأكيد الإرسال. راجع المحادثة في صفحة الإشراف قبل إعادة المحاولة." : ""}</p>
   </details>;
+}
+
+type Reply = { answer: string; desk: string; intent?: string; actions?: { label: string; href: string }[] };
+
+function answerActions(reply: Reply, program?: Program) {
+  const actions = new Map<string, string>();
+  for (const { href, label } of reply.actions ?? []) {
+    if (/^\/(?:apply|dashboard)(?:[/?]|$)/.test(href)) actions.set(href, label);
+  }
+  const intent = reply.intent ?? "unknown";
+  const fallback = Object.hasOwn(services, intent) ? services[intent] : [];
+  for (const [label, href] of fallback) {
+    if (reply.actions?.length && (href === "/apply" || (href === "/dashboard?tab=payments" && intent === "pay"))) continue;
+    const link = program && /^\/dashboard(?:\?|$)/.test(href) && !href.includes("tab=payments") && !href.includes("tab=researcher")
+      ? pathForView("dashboard", { programId: program.id }) + href.slice("/dashboard".length)
+      : href;
+    if (!actions.has(link)) actions.set(link, label);
+  }
+  return Array.from(actions);
 }
 
 type Props = {
@@ -81,7 +103,7 @@ type Props = {
 };
 export function CampusDesk({ desk, data, program, answer, move, canWalk }: Props) {
   const [question, setQuestion] = useState("");
-  const [reply, setReply] = useState<{ answer: string; desk: string }>();
+  const [reply, setReply] = useState<Reply>();
   const [pending, setPending] = useState(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -106,7 +128,8 @@ export function CampusDesk({ desk, data, program, answer, move, canWalk }: Props
       setPending(false);
     }
   };
-  const target = directory.find(p => p.id === reply?.desk && p.id !== desk && !(desk === "faculty-exams" && p.id === "exams-appeals"));
+  const destination = reply?.desk === "exams-appeals" ? "faculty-exams" : reply?.desk;
+  const target = directory.find(p => p.id === destination && p.id !== desk);
   const cards = data.cards.filter(c => {
     if (program && c.programId && c.programId !== program.id && !c.href.startsWith("/apply?program=")) return false;
     if (desk === "reception") return !!data.name && c.label !== "مراجعة المنحة" && !c.href.startsWith("/apply?program=");
@@ -122,6 +145,11 @@ export function CampusDesk({ desk, data, program, answer, move, canWalk }: Props
     <CampusVoice disabled={pending} onText={s => setQuestion(s.slice(0,500))} answer={reply?.answer || answer} />
     {reply && <div aria-live="polite" className="my-2 whitespace-pre-line rounded-xl bg-sky-900/50 p-3 text-sm leading-6">
       {reply.answer}
+      <div className="mt-2 flex flex-wrap gap-2">
+        {answerActions(reply, program).map(([href, label]) =>
+          <a key={href} href={href} target="_blank" rel="noopener noreferrer"
+            className="rounded-lg bg-teal-800 px-3 py-2">{label} ↗</a>)}
+      </div>
       {target && <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => move(target.id,false)}>زيارة {target.role}</button>
         {canWalk && <button type="button" className="p-2 text-amber-200" onClick={() => move(target.id,true)}>أرشدني مشيًا</button>}

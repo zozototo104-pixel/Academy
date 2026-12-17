@@ -27,9 +27,9 @@ test('campus endpoints ignore identity hints, isolate consecutive sessions and f
       assert.match(response.headers.get('vary'), /Authorization/i)
       return response.json()
     }
-    const ask = (programId, site = 'same-origin') => POST(new NextRequest('https://campus.invalid/api/campus/talk?userId=alpha', {
+    const ask = (programId, site = 'same-origin', question = 'من مشرفي؟') => POST(new NextRequest('https://campus.invalid/api/campus/talk?userId=alpha', {
       method:'POST', headers:{'content-type':'application/json','sec-fetch-site':site,'x-user-id':'alpha'},
-      body:JSON.stringify({desk:'advisor', question:'من مشرفي؟', userId:'alpha', programId,
+      body:JSON.stringify({desk:'advisor', question, userId:'alpha', programId,
         context:{name:'injected'}, supervisor:'injected', answer:'injected'}),
     }))
     await check(await ask('alpha','cross-site'),400)
@@ -44,6 +44,17 @@ test('campus endpoints ignore identity hints, isolate consecutive sessions and f
         assert.ok(!JSON.stringify({context,reply}).includes('advisor-alpha'))
         await check(await ask('alpha'),403)
       }
+    }
+    for (const [q, intent, desk] of [
+      ['متابعة طلب القبول', 'status', 'admissions-officer'], ['رفع مستند', 'status', 'admissions-officer'],
+      ['محاضر بشري', 'mode', 'admissions-officer'], ['سداد', 'pay', 'finance-scholarships'],
+      ['أين وصلت في وحداتي', 'progress', 'academic-supervisor'], ['لا تعمل الصفحة', 'bug', 'support'],
+      ['شهادتي', 'certificates', 'research'], ['بحث التخرج', 'research', 'research'],
+      ['طلب لقاء مع المشرف', 'contact', 'advisor'], ['التماس', 'appeal', 'exams-appeals'],
+    ]) {
+      const reply = await check(await ask(undefined,'same-origin',q),200)
+      assert.equal(reply.desk,desk,q)
+      assert.equal(reply.intent,intent,q)
     }
     actor = 'error'
     for (const response of [await GET(), await ask('alpha')]) {
