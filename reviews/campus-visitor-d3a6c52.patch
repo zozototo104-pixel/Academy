@@ -1,0 +1,206 @@
+--- a/src/components/campus/campus-scene.ts
++++ b/src/components/campus/campus-scene.ts
+@@ -55,6 +55,7 @@
+    * real frame has been rendered. The page keeps its loading screen
+    * up until then, so no placeholder figure is ever shown. */
+   whenReady: Promise<void>;
++  retryVisitor(): Promise<void>;
+   dispose(): void;
+ }
+ 
+@@ -1780,17 +1781,40 @@
+ 
+   type Gltf = Awaited<ReturnType<GLTFLoader["loadAsync"]>>;
+   const cache = new Map<string, Promise<Gltf | null>>();
+-  const loadModel = (name: string): Promise<Gltf | null> => {
+-    let p = cache.get(name);
+-    if (!p) {
+-      p = loader.loadAsync(`${base}/models/${name}.glb`).then(gltf => {
+-        if (!disposed) return gltf;
+-        gltf.scenes.forEach(releaseMeshes);
++  const visitorFile = `${CAMPUS_VISITOR_MODEL}.glb`;
++  let requestNumber = 0;
++  const readModel = async (name: string): Promise<Gltf | null> => {
++    const visitor = name === CAMPUS_VISITOR_MODEL;
++    const file = `${name}.glb`;
++    for (let attempt = 0; !disposed; attempt++) {
++      const number = visitor ? requestNumber++ : 0;
++      try {
++        const model = await loader.loadAsync(`${base}/models/${file}${number ? "?retry=" + number : ""}`);
++        if (!disposed) return model;
++        model.scenes.forEach(releaseMeshes);
+         return null;
+-      }).catch(() => { assetFailures = recordAssetFailure(assetFailures, `${name}.glb`); return null; });
+-      cache.set(name, p);
++      } catch (error) {
++        if (disposed) return null;
++        // Never log URLs, response bodies or arbitrary decoder errors.
++        const status = (error as { response?: { status?: number } } | null)?.response?.status;
++        const reason = typeof status === "number" ? "http-" + status :
++          navigator.onLine === false ? "offline" : error instanceof SyntaxError ? "parse" : "load";
++        console.warn("[campus] model unavailable", file, reason, attempt + 1);
++        if (!visitor || attempt >= 2) {
++          assetFailures = recordAssetFailure(assetFailures, file);
++          return null;
++        }
++        await new Promise(resolve => setTimeout(resolve, 350 * 2 ** attempt));
++      }
+     }
+-    return p;
++    return null;
++  };
++  const loadModel = (name: string): Promise<Gltf | null> => {
++    const existing = cache.get(name);
++    if (existing) return existing;
++    const pending = readModel(name);
++    cache.set(name, pending);
++    return pending;
+   };
+   const dress = (obj: THREE.Object3D, shadow = true, skinned = false) => {
+     obj.traverse((o) => {
+@@ -1861,6 +1885,23 @@
+     administration: { scale: 1.02, tint: "#8b776a", hair: "#3a3a3a" },
+     support: { scale: 0.98, tint: "#aebfd4", hair: "#14100c" },
+   };
++  const attachVisitor = async () => {
++    await attachCharacter(player, CAMPUS_VISITOR_MODEL, { scale: 0.96, tint: "#7e8fb5", hair: "#191008" });
++    if (disposed) return;
++    canvas.dataset.visitor = player.mixer ? "ready" : "hidden";
++    if (player.mixer) assetFailures = assetFailures.filter(file => file !== visitorFile);
++    else cache.delete(CAMPUS_VISITOR_MODEL);
++  };
++  let recovering: Promise<void> | undefined;
++  const retryVisitor = () => {
++    if (disposed || player.mixer || !assetFailures.includes(visitorFile)) return Promise.resolve();
++    if (!recovering) {
++      recovering = attachVisitor().then(() => {
++        if (!disposed) callbacks.onDegraded?.(assetFailures);
++      }).finally(() => { recovering = undefined; });
++    }
++    return recovering;
++  };
+   const whenReady = (async () => {
+     // Bounded parallel loading: four model files at a time alongside the
+     // textures, instead of the audited one-after-another chain.
+@@ -1885,9 +1926,8 @@
+     if (disposed) return;
+     await Promise.all(assetPromises);
+     if (disposed) return;
+-    // A suited visitor from the same licensed cast, not the puffer jacket.
+-    await attachCharacter(player, CAMPUS_VISITOR_MODEL, { scale: 0.96, tint: "#7e8fb5", hair: "#191008" },
+-      () => fallbackPerson(false, "#22314f", "#c68863"));
++    await attachVisitor();
++    if (disposed) return;
+     for (const { person, figure } of staffFigures) {
+       const plan = characterPlan[person.id];
+       if (plan) {
+@@ -2273,6 +2313,7 @@
+       arrive(false, target.arrival);
+     },
+     whenReady,
++    retryVisitor,
+     dispose() {
+       if (disposed) return;
+       disposed = true;
+--- a/src/components/campus/CampusPreview.tsx
++++ b/src/components/campus/CampusPreview.tsx
+@@ -13,6 +13,7 @@
+ import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
+ import { CampusDesk, useVisitData } from "./CampusDesk";
+ import { deskFor, visits } from "./campus-services";
++import { CAMPUS_VISITOR_MODEL } from "./campus-avatars";
+ import { campusDeskFromHash, campusDeskLink } from "./campus-desk-links";
+ import type { CampusSceneApi } from "./campus-scene";
+ 
+@@ -37,6 +38,8 @@
+   const [shareLink, setShareLink] = useState("");
+   const lastDeskHash = useRef<string | null>(null);
+   const [degraded, setDegraded] = useState<string[]>([]);
++  const [retrying, setRetrying] = useState(false);
++  const missingVisitor = degraded.includes(`${CAMPUS_VISITOR_MODEL}.glb`);
+   const [nearId, setNearId] = useState<string | null>(null);
+   const [room, setRoom] = useState<CampusRoomId | "corridor">("lobby");
+   const [talkingTo, setTalkingTo] = useState<CampusStaff | null>(null);
+@@ -318,15 +321,22 @@
+         </div>
+       </header>
+ 
+-      {degraded.length > 0 && status === "ready" && (
+-        <div role="alert" className="absolute inset-x-3 top-16 z-30 mx-auto flex max-w-xl items-center justify-between gap-2 rounded-2xl border border-amber-300/50 bg-[#2a1f08]/95 px-3 py-2 text-[12px] leading-5 text-amber-100 shadow-2xl sm:top-20">
+-          <span>تعذّر تحميل بعض عناصر المشهد ({degraded.length})، فقد ترى بديلًا بسيطًا أو قطعة ناقصة. هذا ليس الشكل الطبيعي.</span>
+-          <button type="button" onClick={() => window.location.reload()} className="shrink-0 rounded-full bg-amber-300 px-3 py-1.5 font-black text-[#241a05]">إعادة المحاولة</button>
++      {degraded.length > 0 && status === "ready" && !showMap && !talkingTo && (
++        <div role="alert" className="absolute inset-x-2 top-20 z-30 mx-auto flex w-fit max-w-[95%] items-center gap-2 rounded-xl bg-[#2a1f08]/95 px-2 py-1 text-xs text-amber-100 sm:top-24">
++          <span>{missingVisitor ? "تعذّر عرض شخصيتك" : `عناصر ناقصة (${degraded.length})`}</span>
++          <button type="button" disabled={retrying} onClick={async () => {
++            if (!missingVisitor) { retryScene(); return; }
++            setRetrying(true);
++            try { await apiRef.current?.retryVisitor(); }
++            finally { setRetrying(false); }
++          }} className="rounded-full bg-amber-300 px-3 py-2 font-black text-[#241a05]">
++            {retrying ? "جارٍ التحميل…" : missingVisitor ? "إعادة المحاولة" : "إعادة تشغيل المشهد"}
++          </button>
+         </div>
+       )}
+ 
+       {status === "ready" && !talkingTo && !showMap && (
+-        <nav aria-label="دليل الزيارة" className="absolute top-20 inset-x-0 z-20 flex justify-center gap-2 text-xs font-bold sm:top-24">
++        <nav aria-label="دليل الزيارة" className={`absolute inset-x-0 z-20 flex justify-center gap-2 text-xs font-bold ${degraded.length ? "top-32 sm:top-36" : "top-20 sm:top-24"}`}>
+           {(stairs || destination) && <div className="absolute top-12 flex max-w-full gap-2">
+             {stairs && <button type="button" onClick={() => {setOverview(false); apiRef.current?.stairs(!up);}} className="rounded-xl bg-teal-800 p-3">{up ? "انزل الدرج" : "اصعد الدرج"}</button>}
+             {destination && <button type="button" className="rounded-xl bg-[#182940] p-3 text-amber-100" onClick={() => {apiRef.current?.guide(null);setDestination(null);}}>إلغاء المسار إلى {destination.role} ×</button>}
+@@ -448,8 +458,12 @@
+             <button
+               type="button"
+               onClick={() => openDialogue(near)}
+-              className="absolute bottom-28 left-1/2 z-20 -translate-x-1/2 rounded-full border border-[#e8cd96] bg-[#1f6f8b] px-4 py-2.5 text-[13px] font-black shadow-2xl hover:bg-[#2787a8] sm:bottom-24"
++              className="absolute bottom-28 [@media(max-height:420px)]:bottom-2 left-1/2 z-20 -translate-x-1/2 rounded-full border border-[#e8cd96] bg-[#1f6f8b] px-4 py-2.5 text-[13px] font-black shadow-2xl hover:bg-[#2787a8] sm:bottom-24"
+             >
++              <span className="block text-[11px] text-amber-100" aria-hidden="true">
++                {near.id === "finance-scholarships" ? "مكتب الدفع والمنح" :
++                  near.id === "admissions-officer" ? "مكتب القبول والتسجيل" : "المكتب الأقرب"}
++              </span>
+               تحدث مع {near.role}
+             </button>
+           )}
+--- /dev/null
++++ b/tests/e2e/campus-visitor-recovery.spec.ts
+@@ -0,0 +1,38 @@
++import { expect, test } from "@playwright/test";
++
++// Serve a local build with WebGL. Only the visitor model is fault-injected.
++test.use({ viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true });
++
++for (const failures of [1, 3]) {
++  test(`visitor recovers from ${failures} failed requests without a page reload`, async ({ page }) => {
++    test.setTimeout(180_000);
++    let attempts = 0;
++    await page.route("**/man-suit.glb*", route => ++attempts <= failures
++      ? route.fulfill({ status: 503, body: "offline" })
++      : route.continue());
++    await page.goto("/campus");
++    const canvas = page.locator("main canvas").first();
++    const visit = page.getByRole("button", { name: "ماذا تحتاج اليوم؟" });
++    await expect(visit).toBeVisible({ timeout: 100_000 });
++    const alert = page.getByRole("alert").filter({ hasText: "تعذّر عرض شخصيتك" });
++    if (failures === 3) {
++      await expect(canvas).toHaveAttribute("data-visitor", "hidden");
++      expect(attempts).toBe(3);
++      await page.getByRole("button", { name: /^المصعد ↑/ }).tap();
++      await expect(canvas).toHaveAttribute("data-floor", "1", { timeout: 20_000 });
++      await expect(canvas).toHaveAttribute("data-position", /^-?[0-9.]+,-?[0-9.]+$/);
++      const original = await canvas.elementHandle();
++      const position = await canvas.getAttribute("data-position");
++      const bar = await alert.boundingBox();
++      expect(bar!.y + bar!.height).toBeLessThanOrEqual((await visit.boundingBox())!.y);
++      await alert.getByRole("button", { name: "إعادة المحاولة" }).tap();
++      await expect(alert).toHaveCount(0, { timeout: 30_000 });
++      expect(await canvas.evaluate((current, prior) => current === prior, original)).toBe(true);
++      await expect(canvas).toHaveAttribute("data-floor", "1");
++      await expect(canvas).toHaveAttribute("data-position", position!);
++    }
++    await expect(canvas).toHaveAttribute("data-visitor", "ready");
++    await expect(alert).toHaveCount(0);
++    expect(attempts).toBe(failures + 1);
++  });
++}
