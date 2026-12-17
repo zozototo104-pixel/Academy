@@ -66,6 +66,14 @@ test('campus phone without WebGL reaches both faculty services and returns to re
 // Muse integration acceptance for Hammoud's staff-asset recovery. The shared
 // woman-suit model backs every generic desk, so fault-injecting that one file
 // proves the staff path without touching scene or server code.
+// CI renders WebGL in software, so the main thread can stay saturated long
+// after the scene reports ready and a default 15s tap dispatch times out
+// mid-action (run 50099562903: map and restart taps). Give scene taps the
+// same generous budget as the readiness waits; assertions stay unchanged.
+async function tapScene(item: Locator) {
+  await item.tap({ timeout: 90_000 })
+}
+
 async function expectCampusSceneReady(page: import('@playwright/test').Page) {
   const canvas = page.locator('main canvas').first()
   await expect(page.getByRole('button', { name: 'ماذا تحتاج اليوم؟' })).toBeVisible({ timeout: 100_000 })
@@ -104,17 +112,17 @@ test('stalled staff model times out, recovers, and lightweight view releases the
 
   // The recovered shared model includes the independently titled research
   // office; reaching it must not fall back to a degraded-staff alert.
-  await page.getByRole('button', { name: 'الخريطة', exact: true }).tap()
-  await page.getByRole('button', { name: 'البحوث والشهادات', exact: true }).tap()
+  await tapScene(page.getByRole('button', { name: 'الخريطة', exact: true }))
+  await tapScene(page.getByRole('button', { name: 'البحوث والشهادات', exact: true }))
   const dialogue = page.getByRole('region', { name: 'حوار مسؤولة البحوث والشهادات' })
   await expect(dialogue.getByRole('heading', { name: 'مسؤولة البحوث والشهادات' })).toBeVisible()
   await expect(canvas).toHaveAttribute('data-floor', '1')
-  await dialogue.getByRole('button', { name: 'إغلاق والعودة للمشي' }).tap()
+  await tapScene(dialogue.getByRole('button', { name: 'إغلاق والعودة للمشي' }))
   await expect(page.getByRole('button', { name: /تحدث مع مسؤولة البحوث والشهادات/ })).toBeVisible()
   await expect(page.getByRole('alert').filter({ hasText: 'عناصر ناقصة' })).toHaveCount(0)
 
   released = true
-  await page.getByRole('button', { name: 'العرض الخفيف', exact: true }).tap()
+  await tapScene(page.getByRole('button', { name: 'العرض الخفيف', exact: true }))
   await expect(page.getByRole('heading', { name: 'دليل مكاتب الأكاديمية' })).toBeVisible()
   await expect(page.locator('main canvas')).toHaveCount(0)
   await expect(page).toHaveURL(/#directory$/)
@@ -125,7 +133,7 @@ test('stalled staff model times out, recovers, and lightweight view releases the
   // Releasing must not poison the next scene: starting 3D again recreates it
   // and loads the staff model once for the new scene.
   released = false
-  await page.getByRole('button', { name: 'تشغيل التجوّل الثلاثي الأبعاد' }).tap()
+  await tapScene(page.getByRole('button', { name: 'تشغيل التجوّل الثلاثي الأبعاد' }))
   await expectCampusSceneReady(page)
   expect(requestTimes).toHaveLength(3)
 })
@@ -146,7 +154,7 @@ for (const failures of [1, 3]) {
       const alert = page.getByRole('alert').filter({ hasText: 'عناصر ناقصة (1)' })
       await expect(alert).toBeVisible({ timeout: 100_000 })
       expect(attempts).toBe(3)
-      await alert.getByRole('button', { name: 'إعادة تشغيل المشهد' }).tap()
+      await tapScene(alert.getByRole('button', { name: 'إعادة تشغيل المشهد' }))
     }
     await expectCampusSceneReady(page)
     expect(attempts).toBe(failures + 1)
