@@ -2,14 +2,14 @@
 // Specific phrases take precedence over
 // generic words like طلب and برنامج, while still offering other matches.
 export const visits = [
-  { id: "register", label: "أسجّل في برنامج", match: /تسجيل|سجل|التحاق|قبول|برنامج|برامج|تقديم|اقدم|تخصص|معادل|register/ },
-  { id: "status", label: "أتتبّع طلبي", match: /طلب|تتبع|متابع.*قبول|تم قبولي|قبلتوني|ناقص|نواقص|مستند|مرفق|وثيق|وثائق|اوراق/ },
-  { id: "pay", label: "أدفع فاتورة", match: /دفع(?!تي|ة|ات|ه)|سدد|سداد|فاتور|فواتير|رسوم|مبلغ|علي مصاري|كم علي|قديش علي|شو علي|ذمتي|invoice|payment/ },
-  { id: "scholarship", label: "أستفسر عن منحة", match: /منح|اعفاء/ },
+  { id: "register", label: "أسجّل في برنامج", match: /تسجيل|سجل|التحاق|قبول|برنامج|برامج|تقديم|اقدم|تخصص|معادل|التحق|قدملي|انضم للبرنامج|register/ },
+  { id: "status", label: "أتتبّع طلبي", match: /طلب|كود التتبع|تتبع|متابع.*قبول|تم قبولي|قبلتوني|ناقص|نواقص|مستند|مرفق|وثيق|وثائق|اوراق/ },
+  { id: "pay", label: "أدفع فاتورة", match: /دفع(?!تي|ة|ات|ه)|سدد|سداد|فاتور|فواتير|رسوم|مبلغ|وصل الدفع|ايصال|حوال[ةه]|تحويل بنكي|usdt|باينانس|علي مصاري|كم علي|قديش علي|شو علي|ذمتي|invoice|payment/ },
+  { id: "scholarship", label: "أستفسر عن منحة", match: /منح|اعفاء|اعفا|كود الخصم|قائمه الانتظار|قائمة الانتظار|خصم دراسي/ },
   { id: "contact", label: "أسأل مشرفي", match: /مشرف|اشراف|supervisor/ },
   { id: "lecture", label: "أحضر محاضرة", match: /محاضر|لقاء|زوم|zoom|lecture|دفعتي|اسم الدفعة|جدول الدفعة/ },
   { id: "appeal", label: "امتحان أو التماس", match: /امتحان|اختبار|التماس|اعتراض|تقييم|exam/ },
-  { id: "login", label: "أحتاج دعمًا", match: /دخول|حساب|مرور|دعم|باسورد|باسوورد|رمز التحقق/ },
+  { id: "login", label: "أحتاج دعمًا", match: /دخول|حساب|تفعيل البريد|تاكيد البريد|التحقق من البريد|مرور|دعم|باسورد|باسوورد|رمز التحقق/ },
   { id: "research", label: "البحوث والمناقشات", match: /(?:^|\s)(?:ال)?بحث|بحوث|ابحاث|باحث|رسالتي|رسالة (ال)?(ماجستير|دكتوراه)|اطروح|مناقش/ },
   { id: "certificates", label: "شهاداتي", match: /شهاد|وثيقة التخرج|^(?:ال)?تخرج$/ },
   { id: "semester-two", label: "فتح الفصل الثاني", match: /فصل.*(ثاني|تاني|٢|2|مقفل|مغلق|مسكر)|فتح الفصل|مقفل|مغلق/ },
@@ -40,6 +40,8 @@ export function suggest(question: string) {
   if (/تتبع|متابع|حال[ةه]|طلبي|تم قبولي|قبلتوني|نواقص|ناقص|مستند|مرفق|وثيق|وثائق|اوراق/.test(q)) preferred.push("status");
   if (!preferred.includes("register")) preferred.push("register");
   if (!preferred.includes("status")) preferred.push("status");
+  if (/منح|اعفا/.test(q) && !/استرداد|تقسيط/.test(q)) preferred.unshift("scholarship");
+  else if (/دفع|سداد|فاتور/.test(q) && !/منح|اعفا|استرد|تقسيط|قسط|دفعتي/.test(q) && /رسوم|التحاق/.test(q)) preferred.unshift("pay");
   return matches.sort((a, b) => preferred.indexOf(a.id) - preferred.indexOf(b.id));
 }
 

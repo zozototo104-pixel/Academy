@@ -534,7 +534,7 @@ export const faculty: CampusStaff[] = [
   {
     ...CAMPUS_STAFF.find(p => p.id === "academic-supervisor")!,
     id: "advisor", position: { x: 4, z: -5.4 },
-    role: "مكتب مشرف البرنامج",
+    role: "مكتب مشرف البرنامج", specialty: "تعيين المشرف والمراسلة واللقاءات ومتابعة تقييمات الإشراف",
     greeting: "أهلًا بك. اختر برنامجك في صفحة الإشراف لتعرف من يتابعك وترسل سؤالك إذا كان لديك مشرف بشري.",
     topics: [
       { id: "contact", question: "كيف أسأل مشرفي؟", answer: preview("اختر البرنامج المقصود وافتح مراسلة المشرف البشري. اذكر الوحدة والسؤال وحدّد النقطة التي توقفت عندها. إذا كان إشرافك ذكيًا فقط فلن تظهر المراسلة البشرية.") },
@@ -544,7 +544,7 @@ export const faculty: CampusStaff[] = [
   {
     ...CAMPUS_STAFF.find(p => p.id === "admissions-officer")!,
     id: "lecturer", room: "supervisors", position: { x: -4, z: -5.4 },
-    role: "مكتب المحاضِرة", specialty: "المحاضرات والجدول الدراسي",
+    role: "مكتب المحاضِرة", specialty: "مواعيد الدفعة وحضور المحاضرات وشرح الدروس والمفاهيم",
     greeting: "أهلًا بك. هل تبحث عن محاضرة أم تريد طرح سؤال عن المادة؟",
     topics: [
       { id: "lecture", question: "كيف أحضر محاضرتي؟", answer: preview("اختر برنامجك وافتح المحاضرات إذا كانت متاحة له. راجع الموعد وتعليمات الدخول في تفاصيل اللقاء.") },
@@ -569,7 +569,15 @@ export const faculty: CampusStaff[] = [
   },
 ];
 export const directory = [...CAMPUS_STAFF, ...faculty];
+export const libraryArrival = { x: 14.1, z: 3.1 };
+export function insideLibrary(pos: Vec2) {
+  return pos.x > 12.9 && pos.x < 16 && pos.z > .5 && pos.z < 5.7;
+}
 export const upperWalls: Collider[] = [
+  { id: "library-north", x: 14.4, z: .5, w: 3.2, d: .2 },
+  { id: "library-south", x: 14.4, z: 5.7, w: 3.2, d: .2 },
+  { id: "library-jamb-a", x: 12.9, z: 1.25, w: .2, d: 1.5 },
+  { id: "library-jamb-b", x: 12.9, z: 4.95, w: .2, d: 1.5 },
   { id: "north", x: 0, z: -7, w: 32, d: .2 },
   { id: "south", x: 0, z: 6, w: 32, d: .2 },
   ...[-16, 16].map(x => ({ id: "side"+x, x, z: -.5, w: .2, d: 13 })),
@@ -578,6 +586,8 @@ export const upperWalls: Collider[] = [
 ];
 export const upperDesks = faculty.map(p => ({ id: p.id, x: p.position.x, z: -4.35, w: 3, d: 1 }));
 export const upperSolid = [...upperWalls, ...upperDesks,
+  { id: "library-shelves", x: 15.54, z: 3.1, w: .52, d: 4.85 },
+  { id: "library-table", x: 14, z: 4.98, w: 1.95, d: 1 },
   ...faculty.map(p => ({ id: p.id+"-person", ...p.position, w: .5, d: .5 }))];
 export function facultyNear(pos: Vec2) {
   return faculty.find(p => Math.hypot(p.position.x-pos.x, p.position.z-pos.z) <= TALK_RADIUS &&

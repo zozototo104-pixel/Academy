@@ -22,7 +22,7 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   directory, faculty, facultyNear, upperWalls, upperSolid, upperDesks, deskStop, CAMERA_COLLIDERS, CAMPUS_COLLIDERS,
-  CAMPUS_ROOMS, campusRoute, stairLanding, atStairs,
+  libraryArrival, insideLibrary, CAMPUS_ROOMS, campusRoute, stairLanding, atStairs,
 
   DOOR_CENTRES,
   PLAYER_SPAWN,
@@ -43,6 +43,7 @@ import {
 export interface CampusSceneApi {
   setJoystick(x: number, y: number): void;
   setPaused(paused: boolean, staffId?: string): void;
+  library(): void;
   lift(up: boolean): void;
   stairs(up: boolean): void;
   guide(id: string | null): void;
@@ -61,6 +62,7 @@ export interface CampusSceneApi {
 }
 
 interface Callbacks {
+  onLibrary?(inside: boolean): void;
   onFloor?(up: boolean): void;
   onStairs?(near: boolean): void;
   onNear(staffId: string | null): void;
@@ -1664,6 +1666,34 @@ export function createCampusScene(
     box(upper, x, .11, z, w+.04, .22, d+.04, M.walnutDark);
     box(upper, x, 3.84, z, w+.08, .06, d+.08, SHARED.cove, 0, false);
   }
+  // East reading room. Leave the corridor and both nearby office doors clear.
+  const shelves = new THREE.Group();
+  upper.add(shelves);
+  box(shelves, 7.6, .015, 3.8, 4.6, .03, 2.65, M.carpet, 0, false);
+  box(shelves, 7.6, 1.51, 2.35, 4.8, 3.02, .08, M.walnutDark);
+  for (let i = 0; i <= 4; i++) box(shelves, 5.2 + i * 1.2, 1.51, 2.57, .06, 3.02, .46, M.walnut);
+  for (let i = 0; i <= 6; i++) box(shelves, 7.6, .17 + i * .47, 2.56, 4.84, .055, .5, M.walnut);
+  const spines = new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial({ roughness: .8 }), 4*6*14);
+  const transform = new THREE.Matrix4();
+  for (let n = 0; n < spines.count; n++) {
+    const h = .27 + bookRnd() * .12;
+    transform.makeScale(.063 + bookRnd() * .012, h, .25).setPosition(
+      5.29 + Math.floor(n / 84) * 1.2 + (n % 14) * .078,
+      .2 + Math.floor(n / 14) % 6 * .47 + h / 2, 2.61);
+    spines.setMatrixAt(n, transform);
+    spines.setColorAt(n, new THREE.Color(bookColours[Math.floor(bookRnd()*bookColours.length)]));
+  }
+  shelves.add(spines);
+  box(shelves, 9.48, .42, 4.1, .82, .84, 1.77, M.walnutDark);
+  box(shelves, 9.48, .87, 4.1, 1, .08, 1.95, M.marble);
+  box(shelves, 9.34, .94, 4.4, .45, .05, .6, M.leather, .15);
+  box(shelves, 7.6, 3.4, 5.2, 2.2, 1.2, .24, M.walnut);
+  box(shelves, 7.6, 3.96, 3.1, 4.5, .04, .12, SHARED.bulb, 0, false);
+  mergeStatic(shelves, null, []);
+  shelves.position.set(18.1, 0, -4.5);
+  shelves.rotation.y = -Math.PI/2;
+  board(12.75, 3.22, 3.1, -Math.PI/2, "المكتبة العامة", 2.05, upper);
+  board(15.72, 3.46, 3.1, -Math.PI/2, "المكتبة العامة", 3.27, upper);
   box(upper, 0, 2, .12, 5.75, 4, .04, M.slats);
   board(.42, 2.92, .22, 0, "الطابق الأول", 2.15, upper);
   board(.42, 2.28, .22, 0, "الامتحانات  ⟶", 2.15, upper);
@@ -1725,6 +1755,7 @@ export function createCampusScene(
   addBrandLamp(rootZones.supervisors, 6.6, .79, -9.3);
   addBrandLamp(rootZones.administration, -3.6, .8, -11.7);
   addBrandLamp(rootZones.support, -13.03, .79, -9.86);
+  addBrandLamp(upper, 9.56, .91, 3.7);
   for (const { x, z } of upperDesks) addBrandLamp(upper, x + 1.18, .95, z + .13);
 
   // Generic points of light identify offices with tasks without exposing details.
@@ -2012,6 +2043,7 @@ export function createCampusScene(
   let overview = false;
   let paused = false;
   let upstairs = false;
+  let libraryNear = false;
   let stairsNear = false;
   let destination: string | null = null;
   let pathStart: Vec2 | null = null;
@@ -2205,6 +2237,11 @@ export function createCampusScene(
       }
     }
     player.group.position.set(pos.x, 0, pos.z);
+    const browsing = upstairs && insideLibrary(pos);
+    if (browsing !== libraryNear) {
+      libraryNear = browsing;
+      callbacks.onLibrary?.(browsing);
+    }
     const onLanding = atStairs(pos, upstairs);
     if (onLanding !== stairsNear) {
       stairsNear = onLanding;
@@ -2320,6 +2357,7 @@ export function createCampusScene(
 
   return {
     setJoystick(x, y) { joystick = { x, y }; },
+    library() { arrive(true, libraryArrival); },
     lift(up) { arrive(up, up ? { x: 0, z: 3.4 } : PLAYER_SPAWN); },
     stairs(up) {
       if (up !== upstairs && atStairs(pos, upstairs)) arrive(up, stairLanding(up));

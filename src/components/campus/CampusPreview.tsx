@@ -11,6 +11,9 @@ import {
 } from "./campus-data";
 import CampusAcademic from "./CampusAcademic";
 import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
+import { CampusAmbience } from "./CampusAmbience";
+import { CampusLibrary, type Shelf } from "./CampusLibrary";
+import { CampusService, ServiceFallback, type Service } from "./CampusService";
 import { CampusDesk, useVisitData } from "./CampusDesk";
 import { deskFor, visits } from "./campus-services";
 import { CAMPUS_VISITOR_MODEL } from "./campus-avatars";
@@ -20,6 +23,9 @@ import type { CampusSceneApi } from "./campus-scene";
 type Status = "loading" | "ready" | "simple" | "error";
 
 export default function CampusPreview() {
+  const [library, setLibrary] = useState<Shelf | null>(null);
+  const [inLibrary, setInLibrary] = useState(false);
+  const [service, setService] = useState<Service | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const mapRef = useRef<HTMLElement>(null);
   const mapButtonRef = useRef<HTMLButtonElement>(null);
@@ -137,6 +143,7 @@ export default function CampusPreview() {
       if (cancelled) return;
       api = createCampusScene(canvas, {
         onFloor: setUp,
+        onLibrary: setInLibrary,
         onStairs: setStairs,
         onNear: setNearId,
         onRoom: setRoom,
@@ -310,6 +317,17 @@ export default function CampusPreview() {
     }
   };
 
+  const openLibrary = (shelf: Shelf) => {
+    setShowMap(false);
+    if (!talkingTo && status === "ready") {
+      setOverview(false);
+      setDestination(null);
+      apiRef.current?.guide(null);
+      if (!inLibrary) apiRef.current?.library();
+      apiRef.current?.setPaused(true);
+    }
+    setLibrary(shelf);
+  };
   const goTo = (id: CampusRoomId) => {
     setDestination(null);
     closeMap();
@@ -319,6 +337,15 @@ export default function CampusPreview() {
 
   return (
     <main dir="rtl" className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
+      <div className={talkingTo || showMap || status === "loading" ? "hidden" : "absolute bottom-16 right-3 z-50 flex flex-col items-end gap-2"}>
+        <CampusAmbience quiet={!!talkingTo || !!service || !!library || status === "loading"} />
+        {status === "ready" && <button type="button" className="rounded-full bg-[#e7ce9d] px-3 py-2 text-xs font-black text-[#132443]" onClick={() => openLibrary("research")}>{inLibrary ? "تصفّح الرفوف" : "المكتبة العامة"}</button>}
+      </div>
+      {library && <CampusLibrary start={library} close={() => {
+        setLibrary(null);
+        if (!talkingTo) apiRef.current?.setPaused(false);
+      }} />}
+      {service && <CampusService service={service} close={() => { setService(null); retry(); }} />}
       {/* Site announcements belong to the platform shell, not to a
           full-screen 3D room: hidden here, in campus code only. The root
           layout itself is untouched — see docs/campus-preview.md. */}
@@ -342,7 +369,7 @@ export default function CampusPreview() {
         <div className="pointer-events-auto rounded-2xl border border-white/15 bg-[#0d1628]/90 px-2.5 py-1.5 sm:px-4 sm:py-2.5 shadow-xl">
           <h1 className="whitespace-nowrap text-[12px] font-black leading-tight sm:text-xl">مقر الأكاديمية الافتراضي</h1>
           <p className="text-[10px] leading-4 text-sky-200/90 sm:text-xs">
-            {up ? "الأول · الشؤون الأكاديمية" : roomLabel(room)} · معاينة تجريبية
+            {up ? inLibrary ? "الأول · المكتبة العامة" : "الأول · الشؤون الأكاديمية" : roomLabel(room)} · معاينة تجريبية
           </p>
           <details className="mt-1 max-w-[11rem] text-[11px] leading-5 text-sky-100">
             <summary className="cursor-pointer">كيف أتجوّل؟</summary>
@@ -440,6 +467,7 @@ export default function CampusPreview() {
           </div>
           <div className="mb-3 grid grid-cols-2 gap-2 text-sm">
             <h3 className="col-span-2 font-bold text-amber-200">الطابق الأول</h3>
+            <button type="button" className="col-span-2 rounded-xl bg-teal-800 p-3" onClick={() => openLibrary("research")}>المكتبة العامة</button>
             <button type="button" className="rounded-xl bg-teal-800 p-3" onClick={() => visit("contact")}>مكتب مشرف البرنامج</button>
             <button type="button" className="rounded-xl bg-teal-800 p-3" onClick={() => visit("lecture")}>مكتب المحاضِرة</button>
             <button type="button" className="rounded-xl bg-teal-800 p-3" onClick={() => move("faculty-exams",false)}>الامتحانات والالتماسات</button>
@@ -493,6 +521,7 @@ export default function CampusPreview() {
               {status === "simple" ? "هذا العرض لا يحمّل الرسوميات الثلاثية. يمكنك تشغيل التجوّل إذا أردت." : "إذا عاد دعم الرسوميات، يمكنك إعادة تشغيل التجوّل الثلاثي الأبعاد."}
             </p>
             <button type="button" onClick={retryScene} className="mb-4 rounded-full bg-teal-800 px-4 py-2 font-bold">{status === "simple" ? "تشغيل التجوّل الثلاثي الأبعاد" : "إعادة تشغيل التجوّل"}</button>
+            <button type="button" className="mb-4 block w-full rounded-xl bg-[#eed29a] px-4 py-3 font-bold text-slate-900" onClick={() => openLibrary("research")}>المكتبة العامة · الأبحاث والكتب وشروح الوحدات</button>
             {[...CAMPUS_ROOMS, {id:"faculty", name:"الطابق الأول", tagline:"المشرفون والمحاضرون والامتحانات والبحوث"}].map((r) => (
               <div key={r.id} className="mb-3 rounded-2xl border border-white/12 bg-white/5 p-3">
                 <h3 className="font-black">{r.name}</h3>
@@ -588,6 +617,7 @@ export default function CampusPreview() {
             {data?.name ? "أهلًا " + data.name + " · " : ""}{talkingTo.id === "advisor" && program?.supervisor ? "الرمز لا يمثّل هيئة مشرفك الحقيقي" : "دليل افتراضي"} · تفتح الخدمات في صفحة منفصلة.
           </p>
           {data === undefined && <p role="status" className="mb-2 text-xs">جارٍ قراءة الخدمات…</p>}
+          {data === null && <ServiceFallback open={setService} />}
           {data === null && <button type="button" onClick={retry} className="mb-2 text-sm text-amber-100">تعذّر تحديث الخدمات · أعد المحاولة</button>}
           {data && data.programs.length > 1 && <select aria-label="اختر البرنامج" className="mb-2 w-full rounded-xl bg-[#24365c] p-2" value={program?.id ?? ""} onChange={e => selectProgram(e.target.value)}>
             <option value="">اختر برنامجك</option>
@@ -597,7 +627,7 @@ export default function CampusPreview() {
           {program && !applicant &&
             ["academic-supervisor", "advisor", "exams-appeals", "faculty-exams"].includes(talkingTo.id) &&
             <CampusAcademic key={program.id} programId={program.id} />}
-          {data && <CampusDesk key={JSON.stringify([talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program}
+          {data && <CampusDesk key={JSON.stringify([talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary}
             initialQuestion={topic?.question ?? forwarded} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
           {talkingTo.id === "reception" && (
             <div className="mb-3">

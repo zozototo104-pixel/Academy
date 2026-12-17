@@ -41,15 +41,22 @@ test('guest and student use platform AI with public context, isolated actions an
        cards:[{desk:'finance-scholarships',programId:'account',title:'PRIVATE_INVOICE',detail:'987 USD',label:'مراجعة الفاتورة',href:'/dashboard?tab=payments'}]}
       : {name:null,programs:[],cards:[]}}))
     let calls = 0, response = 'يمكنك متابعة الخطوات عبر مكتب القبول.'
+    mock.module('@/lib/open-source-llm', () => ({localChatComplete: async opts => {
+      assert.equal(opts.loopbackOnly,true)
+      return ''
+    }}))
     mock.module('@/lib/platform-agent', () => ({
-      buildCampusPublicKnowledge: async () => 'OFFICIAL',
+      buildCampusPublicKnowledge: async topic => {
+        assert.ok(!/PRIVATE|المناسب إلي|معنى فاتورتي|شو الخطوة/.test(topic))
+        return 'OFFICIAL'
+      },
       buildPlatformAgentSystem: (role, data) => role + ' ' + data,
     }))
     mock.module('@/lib/text-ai', () => ({textAiComplete: async input => {
       calls++
       assert.equal(input.confirmedFreeOnly,true)
       assert.ok(input.system.includes('ADMISSIONS OFFICIAL'))
-      assert.ok(!JSON.stringify(input).includes('PRIVATE'))
+      assert.ok(!/PRIVATE|المناسب إلي|معنى فاتورتي|شو الخطوة|987 USD/.test(JSON.stringify(input)))
       if (!response) throw Error('secret failure')
       return response
     }}))

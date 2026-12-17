@@ -1,5 +1,6 @@
 type Gate = { open: boolean; reasons?: string[] };
 type Exam = {
+  durationMin?: number; passScore?: number; bestScore?: number | null;
   title: string; semester: number; progression?: Gate;
   activityWindow?: { open: boolean; message?: string; canResume?: boolean };
   tuitionGate?: { allowed: boolean; message?: string };
@@ -22,6 +23,10 @@ export function academicSummary(programId: string, progress?: Progress, reviews?
   }
   for (const exam of progress?.semesterExams ?? []) {
     const reasons: string[] = [];
+    if (Number.isFinite(exam.durationMin)) reasons.push("المدة بالدقائق " + exam.durationMin);
+    if (Number.isFinite(exam.passScore)) reasons.push("علامة النجاح " + exam.passScore);
+    if (Number.isFinite(exam.bestScore)) reasons.push("أفضل علامة مسجّلة " + exam.bestScore);
+    if (exam.activityWindow?.canResume) reasons.push("راجع خيار استئناف المحاولة");
     if (exam.tuitionGate?.allowed === false) reasons.push(exam.tuitionGate.message || "راجع متطلبات السداد");
     if (exam.activityWindow?.open === false && !exam.activityWindow.canResume) reasons.push(exam.activityWindow.message || "النافذة مغلقة");
     const missing = exam.readiness;
@@ -42,4 +47,37 @@ export function academicSummary(programId: string, progress?: Progress, reviews?
     lines.add("ملخص التماسات الفصل " + a.semester + (a.unitId ? " للوحدات" : "") + " · " + state);
   }
   return [...lines];
+}
+
+type StudyRecord = Omit<Progress, "units"> & {
+  program: { id: string; titleAr: string; books?: { title: string; semester: number }[]; assignments?: { title: string; semester: number }[] };
+  progress?: number;
+  units: (Progress["units"][number] & { title: string; completed: boolean })[];
+  gradeProgress?: { missing?: string[] };
+  researchRequired?: boolean;
+};
+
+// Only use the visible curriculum. The official progress percentage can have
+// a different denominator, so never recompute it from the displayed units.
+export function studyFacts(programId: string, record: StudyRecord | undefined, question: string) {
+  if (!record || record.program?.id !== programId) return ["تعذّر التحقق من سجل هذا البرنامج. أعد المحاولة من حساب الطالب."];
+  const lines = [record.program.titleAr];
+  const books = /كتاب|كتب|مراجع/.test(question);
+  const work = /واجب|تكليف/.test(question);
+  if (books || work) {
+    const rows = books ? record.program.books : record.program.assignments;
+    lines.push(books ? "الكتب الظاهرة لك" : "الواجبات المنشورة الظاهرة لك");
+    if (!rows?.length) lines.push("لا تظهر عناصر في هذا القسم حاليًا.");
+    else for (const row of rows) lines.push("الفصل " + row.semester + " · " + row.title);
+  } else {
+    if (Number.isFinite(record.progress)) lines.push("نسبة التقدّم المسجّلة " + record.progress + "٪");
+    const remaining = record.units?.filter(unit => unit.completed === false) ?? [];
+    const next = remaining.find(unit => unit.progression?.open === true);
+    if (remaining.length) lines.push("الوحدات الظاهرة غير المكتملة · " + remaining.length);
+    if (next) lines.push("وحدة متاحة للمتابعة · " + next.title);
+    if (record.gradeProgress?.missing?.length) lines.push("متطلبات النتيجة المتبقية · " + record.gradeProgress.missing.join("، "));
+    if (record.researchRequired === true) lines.push("بحث التخرّج مطلوب لهذا التسجيل.");
+  }
+  for (const line of academicSummary(programId, record, [], [])) lines.push(line);
+  return lines;
 }

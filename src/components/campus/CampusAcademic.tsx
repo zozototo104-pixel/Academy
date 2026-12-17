@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { academicSummary } from "./campus-academic";
+import { academicSummary, studyFacts } from "./campus-academic";
 
 export default function CampusAcademic({ programId }: { programId: string }) {
   const [lines, setLines] = useState<string[]>();
@@ -40,4 +40,43 @@ export default function CampusAcademic({ programId }: { programId: string }) {
       <a className="mt-2 inline-block rounded-xl bg-teal-700 px-3 py-2" href={"/dashboard/program/" + encodeURIComponent(programId)} target="_blank" rel="noopener noreferrer">افتح البرنامج ↗</a>
     </div>}
   </div>;
+}
+
+// Loaded only for questions about the selected student's own programme.
+// Results are rendered locally, never attached to the agent conversation.
+export function AcademicAnswer({ programId, question, exams }: { programId: string; question: string; exams: boolean }) {
+  const [lines, setLines] = useState<string[]>();
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    const timer = window.setTimeout(() => controller.abort(), 10000);
+    async function read(url: string) {
+      try {
+        const response = await fetch(url, { cache: "no-store", signal: controller.signal });
+        return response.ok ? await response.json() : undefined;
+      } catch { return undefined; }
+    }
+    const id = encodeURIComponent(programId);
+    void Promise.all([
+      read("/api/progress?programId=" + id),
+      exams ? read("/api/program-exam/appeal?programId=" + id) : undefined,
+      exams ? read("/api/reopen-appeals?view=status") : undefined,
+    ]).then(([progress, grades, appeals]) => {
+      if (!active) return;
+      if (progress?.program?.id !== programId) {
+        setLines(["تعذّر تأكيد بيانات البرنامج المحدد. تحقق من تسجيل الدخول وتفعيل الدراسة ثم أعد المحاولة."]);
+        return;
+      }
+      setLines(exams ? academicSummary(programId, progress, grades?.attempts, appeals?.appeals)
+        : studyFacts(programId, progress, question));
+    }).catch(() => {
+      if (active) setLines(["تعذّر عرض التفاصيل الدراسية. راجع سجل البرنامج."]);
+    }).finally(() => window.clearTimeout(timer));
+    return () => { active = false; controller.abort(); window.clearTimeout(timer); };
+  }, [programId, question, exams]);
+  return <section className="my-3 rounded-lg bg-black/20 p-3">
+    <strong>من سجل البرنامج</strong>
+    {!lines ? <p>جارٍ التحقق…</p> : lines.length ? lines.map((line, i) => <p key={i}>{line}</p>) : <p>لم تظهر محاولات أو متطلبات إضافية.</p>}
+    <a className="underline" href={"/dashboard/program/" + encodeURIComponent(programId)} target="_blank" rel="noopener noreferrer">متابعة البرنامج ↗</a>
+  </section>;
 }

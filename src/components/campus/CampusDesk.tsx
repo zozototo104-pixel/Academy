@@ -1,9 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { canOpenService, PaymentGuide, ServiceFallback, type Service } from "./CampusService";
 import { services } from "./campus-services";
 import { pathForView } from "../../lib/app-routes";
 import { directory } from "./campus-data";
+import type { Shelf } from "./CampusLibrary";
+import { AcademicAnswer } from "./CampusAcademic";
 import CampusVoice from "./CampusVoice";
 
 export type Program = { id: string; title: string; supervisor?: string | null; applicantOnly?: boolean };
@@ -130,9 +133,26 @@ function answerActions(reply: Reply, program?: Program) {
 
 type Props = {
   desk: string; data: VisitData; program?: Program; initialQuestion?: string; questions?: string[];
+  openLibrary?: (shelf: Shelf) => void;
+  openService?: (service: Service) => void;
   move: (id: string, walk: boolean, question?: string) => void; canWalk: boolean;
 };
-export function CampusDesk({ desk, data, program, initialQuestion = "", questions = [], move, canWalk }: Props) {
+export function CampusDesk({ desk, data, program, initialQuestion = "", questions = [], openService, openLibrary, move, canWalk }: Props) {
+  const [filter, setFilter] = useState("");
+  const offers = data.cards.filter(card => card.label === "فتح طلب الالتحاق" && card.href.startsWith("/apply?program="));
+  const normalize = (value: string) => value.replace(/[أإآ]/g, "ا").replace(/[ً-ْـ]/g, "").toLowerCase().trim();
+  const choices = offers.filter(card => normalize(card.title).includes(normalize(filter)));
+
+  const action = (href: string, label: string) => {
+    const inline = openService && canOpenService(href);
+    return <a key={href} href={href} target="_blank" rel="noopener noreferrer"
+      onClick={event => {
+        if (inline && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+          event.preventDefault();
+          openService({ href, label });
+        }
+      }} className="inline-block rounded-lg bg-teal-700 px-3 py-2">{label}{inline ? "" : " ↗"}</a>;
+  };
   const [question, setQuestion] = useState(initialQuestion);
   const [submitted, setSubmitted] = useState("");
   const [reply, setReply] = useState<Reply>();
@@ -151,6 +171,7 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
     setPending(true);
     setQuestion(asked);
     setSubmitted(asked);
+    setFilter("");
     setReply(undefined);
     const timer = window.setTimeout(() => controller.abort(), 20000);
     try {
@@ -160,7 +181,17 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
       });
       const result = await res.json();
       if (request.current !== controller) return;
-      if (res.ok && typeof result?.answer === "string") { setReply(result); setQuestion(""); }
+      if (res.ok && typeof result?.answer === "string") {
+        setReply(result);
+        setQuestion("");
+        const matches = offers.filter(card => normalize(asked).includes(normalize(card.title)));
+        if (result.intent === "register" && matches.length === 1 &&
+            /^(?:بدي|اريد|سجلني|قدملي|قدم لي|افتح لي)/.test(normalize(asked)) &&
+            /التحاق|اسجل|سجلني|اقدم|قدملي|قدم لي|طلب تسجيل/.test(normalize(asked)) &&
+            result.actions?.some((item: Service) => item.href === matches[0].href)) {
+          openService?.({ href: matches[0].href, label: "طلب التحاق · " + matches[0].title });
+        }
+      }
       else setReply({ desk, answer: typeof result?.error === "string" ? result.error : "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
     } catch {
       if (request.current === controller) setReply({ desk, answer: "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
@@ -172,6 +203,7 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
       }
     }
   };
+  const academicProgram = program ?? (data.programs.length === 1 ? data.programs[0] : undefined);
   const destination = reply?.desk === "exams-appeals" ? "faculty-exams" : reply?.desk;
   const target = directory.find(p => p.id === destination && p.id !== desk);
   const cards = data.cards.filter(c => {
@@ -188,7 +220,7 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
       : data.grantStatus === "unverified" ? "تعذّر التحقق من كل المنح الآن. القائمة الظاهرة قد لا تكون كاملة." : null
     : null;
   return <>
-    <p className="mb-2 text-xs text-sky-100">قد يستعين المكتب بذكاء المنصة لشرح سؤالك والسؤال السابق. لا تكتب كلمات مرور أو بيانات شخصية.</p>
+    <p className="mb-2 text-xs text-sky-100">نص سؤالك يبقى داخل الأكاديمية. لا تكتب كلمات مرور أو أكواد إعفاء أو بيانات شخصية.</p>
     <form className="mb-2 flex gap-2" onSubmit={e => { e.preventDefault(); void ask(question); }}>
       <input value={question} onChange={e => setQuestion(e.target.value)} disabled={pending} maxLength={500}
         className="min-w-0 flex-1 rounded-xl border border-white/30 bg-white/10 px-3 py-2 text-base" autoComplete="off"
@@ -205,11 +237,32 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
       <div className="mb-2 text-xs text-sky-100">{submitted}</div>
       {reply.source && <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "من دليل المقر والبيانات المتاحة"}</div>}
       {reply.answer}
+      {openLibrary && (["research","lesson","progress","library"].includes(reply.intent ?? "") || /كتب|كتاب|مكتبة|أبحاث|بحوث/.test(submitted)) &&
+        <div className="my-2 flex flex-wrap gap-2">
+          <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => openLibrary("book")}>كتب المكتبة العامة</button>
+          <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => openLibrary("unit")}>شروح الوحدات</button>
+          <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => openLibrary("research")}>الأبحاث العلمية</button>
+        </div>}
+      {data.name && academicProgram && !academicProgram.applicantOnly && !reply.answer.includes("اختر البرنامج المقصود") &&
+        ["progress", "semester-two", "appeal", "attempts", "renew"].includes(reply.intent ?? "") &&
+        <AcademicAnswer key={academicProgram.id + submitted} programId={academicProgram.id} question={submitted}
+          exams={["appeal", "attempts", "renew"].includes(reply.intent ?? "")} />}
+      {reply.intent === "escalate" && <PaymentGuide contactOnly />}
+      {!reply.source && openService && <ServiceFallback open={openService} />}
+      {(reply.intent === "pay" || (reply.intent === "scholarship" && /أدفع|ادفع|أسدد|اسدد|الدفع/.test(submitted))) && <PaymentGuide />}
       <div className="mt-2 flex flex-wrap gap-2">
-        {answerActions(reply, program).map(([href, label]) =>
-          <a key={href} href={href} target="_blank" rel="noopener noreferrer"
-            className="rounded-lg bg-teal-800 px-3 py-2">{label} ↗</a>)}
+        {answerActions(reply, program).map(([href, label]) => action(href, label))}
       </div>
+      {reply.intent === "register" && offers.length > 0 && <div className="my-3 rounded-xl bg-black/20 p-3">
+        <label className="block font-bold">تقديم الطلب من المكتب
+          <input type="search" value={filter} onChange={e => setFilter(e.target.value)} placeholder="ابحث باسم البرنامج أو التخصص"
+            className="my-2 block w-full rounded-lg border border-white/30 bg-white/10 p-2 text-base" />
+        </label>
+        <div className="max-h-48 space-y-2 overflow-y-auto">
+          {choices.map(card => <div key={card.href}>{action(card.href, "تقديم · " + card.title)}</div>)}
+          {!choices.length && <p>لم أجد برنامجًا بهذا الاسم ضمن البرامج المفتوحة. جرّب جزءًا من الاسم.</p>}
+        </div>
+      </div>}
       {target && <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => move(target.id,false,submitted)}>زيارة {target.role}</button>
         {canWalk && <button type="button" className="p-2 text-amber-200" onClick={() => move(target.id,true,submitted)}>أرشدني مشيًا</button>}
@@ -226,7 +279,7 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
       {cards.map((c, i) => <div key={i} className="my-2 rounded-xl border border-white/15 p-3">
         <b>{c.title}</b><p className="my-1 text-white/80">{c.detail}</p>
         {c.desk === "lecturer" && c.startsAt && c.endsAt && <LectureTime card={c} />}
-        <a href={c.href} target="_blank" rel="noopener noreferrer" className="inline-block rounded-lg bg-teal-700 px-3 py-2">{c.label} ↗</a>
+        {action(c.href, c.label)}
         {desk === "reception" && <button type="button" className="p-2 text-amber-200" onClick={() => move(c.desk === "exams-appeals" ? "faculty-exams" : c.desk,false)}>زيارة المكتب</button>}
       </div>)}
     </details>}

@@ -108,7 +108,7 @@ describe('campus context isolation', () => {
       mock.module('@/lib/assessment-attempt-policy',()=>({getAssessmentMaxAttempts:()=>3,buildAssessmentPolicy:()=>({})}))
       mock.module('@/lib/scholarship-waitlist',()=>({scholarshipOrganizationEnabled:()=>grants, countOccupiedSeats:async ()=>{if(seatReadFailed) throw Error('private failure'); return seatTaken}}))
       mock.module('@/lib/rules-snapshot',()=>({readEnrollmentSnapshot:async()=>({}),graduationResearchRequirement:()=>researchRequired}))
-      mock.module('@/lib/service-flows',()=>({getServiceFlow:()=>null}))
+      mock.module('@/lib/service-flows',()=>({getServiceFlow:()=>null,getServiceDocumentOptions:()=>[],getDefaultRequiredServiceDocumentTypes:()=>[]}))
       mock.module('@/lib/progression',()=>({progressionGate:async (_,e)=>{assert.equal(e.id,'en1'); return {open:false,reasons:['approval pending']}}}))
       const {readCampusContext} = await import('./src/lib/campus-context.ts')
       for(const visitor of [null,{...student,role:'SUPERVISOR'},{...student,emailVerifiedAt:null},{...student,status:'DISABLED'}]){
@@ -119,6 +119,7 @@ describe('campus context isolation', () => {
         assert.equal(view.programs.length,0)
         assert.equal(view.cards.length,1)
         assert.equal(view.cards[0].href,'/apply?program=p1')
+        assert.ok(view.cards[0].detail.includes('الوثائق المطلوبة'))
         assert.ok(!JSON.stringify(view).includes('hidden'))
       }
       actor=student

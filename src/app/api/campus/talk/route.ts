@@ -1,3 +1,4 @@
+import { explainCampusReply } from '@/lib/campus-agent'
 import { NextRequest, NextResponse } from 'next/server'
 import { readCampusContext } from '@/lib/campus-context'
 import { answerCampusQuestion, parseCampusQuestion } from '@/lib/campus-talk'
@@ -24,13 +25,15 @@ export async function POST(request: NextRequest) {
   try {
     // Re-read only what the current cookie can see. Never accept client-supplied
     // context, transcripts, identity, supervisor, balances or links as evidence.
-    const reply = answerCampusQuestion(query, await readCampusContext(query.programId))
+    const previous = typeof body.previous === 'string' && body.previous.length <= 500 ? body.previous : undefined
+    const reply = answerCampusQuestion(query, await readCampusContext(query.programId), previous)
     if (!reply) {
       return NextResponse.json({ error: 'هذا البرنامج غير متاح في جلستك. حدّث المقر واختر برنامجًا من القائمة.' }, { status: 403, headers })
     }
-    // Until provider eligibility and public-only inputs are verified, keep
-    // questions, earlier messages, and personal facts inside the Academy.
-    return NextResponse.json({ ...reply, source: 'records' }, { headers })
+    // Private questions and history stay on Academy servers. External
+    // explanations are restricted to public topics and confirmed-free models.
+    const result = await explainCampusReply(query, reply, previous)
+    return NextResponse.json(result, { headers })
   } catch {
     return NextResponse.json({ error: 'تعذّر قراءة بيانات المقر حاليًا. أعد المحاولة أو افتح الخدمة مباشرة.' }, { status: 503, headers })
   }

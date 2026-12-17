@@ -1,3 +1,5 @@
+import { officeIntent } from './campus-specialties'
+import { grantSteps, registrationSteps, trackingSteps, paymentSteps } from './campus-procedures'
 import { directory, faculty } from '../components/campus/campus-data'
 import { suggest, type CampusIntent } from './campus-intents'
 import type { CampusContext } from './campus-context'
@@ -39,38 +41,48 @@ type Topic = {
 // Only the session reader supplies facts. No provider receives a student's data.
 function resolveTopic(intent: CampusIntent, text: string): Topic {
   switch (intent) {
-    case 'bug':
-    case 'login': return { desk: 'support',
+    case 'bug': return { desk: 'support',
+      advice: 'احتفظ بنص الخطأ واسم الصفحة ووقت المشكلة. احفظ بياناتك قبل التحديث، ثم جرّب متصفحًا محدثًا. إذا وقع العطل بعد الإرسال أو الدفع فتأكد من حالة الطلب أو الفاتورة قبل تكراره. أرسل للدعم الخطوات وصورة بعد إخفاء بياناتك الخاصة.' }
+    case 'login':
+      if (/تفعيل|تاكيد|تحقق|انشاء حساب/.test(text)) return { desk: 'support',
+        advice: 'أدخل بريدًا تستطيع فتحه في إنشاء الحساب. إذا طلبت المنصة تأكيد البريد، افتح رابط الأكاديمية في رسالة التأكيد ثم سجّل الدخول بنفس البريد. إذا لم تجدها راجع الرسائل غير المرغوبة وتأكد من كتابة البريد. عند استمرار المشكلة اذكر للدعم وقت التسجيل ورسالة الخطأ دون إرسال كلمة المرور أو رابط التفعيل.' }
+      return { desk: 'support',
       advice: 'افتح صفحة الدخول ثم اختر استعادة كلمة المرور. راجع البريد غير المرغوب فيه إذا تأخّر الرابط. عند إبلاغ الدعم بالعطل اذكر الصفحة ورسالة الخطأ، واحتفظ بكلمة المرور ورمز التحقق لنفسك.' }
-    case 'escalate': return { desk: 'administration',
-      advice: 'افتح التواصل مع الأكاديمية ثم اذكر المكتب الذي راجعته وما بقي دون حل. لم تُرسل شكوى من هذا الحوار.' }
+    case 'escalate':
+      if (/رقمكم|واتس|العنوان|موقعكم|ايميل|اتواصل مع الاكاديمي/.test(text))
+        return { desk: 'reception', advice: 'اختر وسيلة التواصل الرسمية أدناه. اذكر البرنامج والخدمة المطلوبة. عند متابعة طلب سابق جهّز كود التتبّع لمراسلتك الخاصة مع الإدارة، ولا تضعه في الحوار العام.' }
+      return { desk: 'administration',
+      advice: 'للتصعيد افتح التواصل مع الأكاديمية وأرسل ملخصًا واحدًا. مثال «راجعت مكتب … بخصوص … بتاريخ … وكانت النتيجة … وأطلب مراجعة …». أرفق الإثبات بعد إخفاء أي رمز أو بيانات مالية واحتفظ بنسخة للمتابعة. لم تُرسل شكوى من هذا الحوار.' }
     case 'scholarship': return { desk: 'finance-scholarships', cards: card => ['مراجعة المنحة', 'منحة ممتلئة'].includes(card.label),
-        advice: 'تحقّق من انطباق المنحة وتوافر المقاعد في نموذج الطلب. عرض المنحة لا يحجز مقعدًا.' }
+        advice: grantSteps }
     case 'installments': return { desk: 'finance-scholarships',
-      advice: 'راجع خيارات طلب الالتحاق والفاتورة. تحتاج المنحة أو التقسيط أو الاسترداد إلى التحقق من أهليتك لدى الإدارة.' }
+      advice: 'للتقسيط، افتح المدفوعات واختر خطة البرنامج. إن ظهر التماس التقسيط فاكتب المبلغ المتاح والسبب والجدول المقترح ثم أرسله وتابع القرار. عند وجود فاتورة مفتوحة تابعها قبل إنشاء دفعة أخرى. للاسترداد أرسل للإدارة رقم الفاتورة وسبب الطلب وتاريخ الدفع واطلب قرارًا مكتوبًا. لا يُعتمد أي منهما تلقائيًا.' }
     case 'pay': return { desk: 'finance-scholarships',
-      advice: 'راجع المبلغ وحالة الفاتورة في صفحة الدفع قبل أي سداد. لا يُعتمد الدفع من خلال هذا الحوار.',
+      advice: paymentSteps,
       personal: true, cards: card => card.label === 'مراجعة الفاتورة' }
     case 'appeal':
-      if (/التماس|اعتراض/.test(text)) return { desk: 'exams-appeals', personal: true, cards: card => card.label.includes('التماس'),
-      advice: 'استخدم «تحقّق من الفصول والامتحانات والاعتراضات» في مكتب الامتحانات لمراجعة أهلية الاعتراض وسجل الالتماسات. راجع أهلية إعادة التسليم في بطاقة الواجب.' }
+      if (/التماس|اعتراض|اعترض|تظلم|اعاد[ةه] فتح/.test(text)) return { desk: 'exams-appeals', personal: true, cards: card => card.label.includes('التماس'),
+      advice: 'للاعتراض على الدرجة اختر المحاولة المصححة وراجع أهليتها، ثم وضّح سبب الاعتراض وأرسله من البرنامج. إذا ظهر قيد الدراسة تابع الرد بدل تكرار الطلب. التماس إعادة الفتح يخص نشاطًا مغلقًا، راجع سجل الالتماسات وأهلية إعادة التسليم على بطاقة الواجب. إذا أُغلقت النتيجة راجع الإدارة للحالات الاستثنائية.' }
       return { desk: 'exams-appeals',
-      advice: 'راجع متطلبات الامتحان وأهلية الاعتراض من زر التحقق، وراجع مواعيدك ومحاولاتك في البرنامج نفسه.',
+      advice: 'راجع اسم الاختبار والفصل ونافذة التقديم والمتطلبات الظاهرة أدناه. إن كان المانع واجبًا أو اختبار وحدة فأكمله أولًا. عند وجود محاولة سابقة راجع تفاصيلها قبل بدء أخرى. محاولات تقييم المشرف مستقلة عن محاولات امتحان الفصل.',
       personal: true, cards: card => card.label === 'فتح التقييمات' }
     case 'renew': return { desk: 'exams-appeals', personal: true, cards: card => card.label === 'فتح البرنامج' || card.label.includes('تجديد'),
         advice: 'راجع خيارات التجديد في صفحة البرنامج. يتوقف التجديد على حالة الفصل والمدة المتاحة.' }
     case 'attempts': return { desk: 'exams-appeals',
-      advice: 'راجع متطلبات الامتحان وأهلية الاعتراض من زر التحقق، وراجع مواعيدك ومحاولاتك في البرنامج نفسه.',
+      advice: 'راجع اسم الاختبار والفصل ونافذة التقديم والمتطلبات الظاهرة أدناه. إن كان المانع واجبًا أو اختبار وحدة فأكمله أولًا. عند وجود محاولة سابقة راجع تفاصيلها قبل بدء أخرى. محاولات تقييم المشرف مستقلة عن محاولات امتحان الفصل.',
       personal: true, cards: card => card.label === 'فتح التقييمات' }
-    case 'certificates': return { desk: 'research', personal: true,
-      advice: 'راجع قسم الشهادات في لوحة الطالب للتحقق من حالة الإصدار وتنزيل الشهادة المتاحة.',
+    case 'certificates':
+      if (/تحقق|صح[ةه]|اصلي[ةه]|مزور|توثيق/.test(text)) return { desk: 'research',
+        advice: 'افتح التحقق الرسمي من الشهادة وأدخل معرّف الوثيقة في النموذج هناك. طابق بيانات النتيجة مع الوثيقة. إذا لم تظهر نتيجة، راجع الكتابة واطلب من الإدارة التحقق قبل الحكم على صلاحيتها.' }
+      return { desk: 'research', personal: true,
+      advice: 'افتح شهاداتي واختر وثيقة البرنامج الصحيح. راجع كتابة اسمك وعنوان البرنامج قبل تنزيل النسخة المتاحة. إن لم تظهر، تحقق من اعتماد النتيجة أولًا، ثم أرسل للإدارة اسم البرنامج وتاريخ إتمامه لطلب مراجعة الإصدار.',
       cards: card => card.label === 'فتح الشهادات' }
     case 'research':
-      if (/باحث|اعتماد/.test(text)) return { desk: 'research',
+      if (/باحث|اعتماد بحثي|اعتماد باحث/.test(text)) return { desk: 'research',
         advice: 'راجع شروط اعتماد الباحث في خدمة الأبحاث، وافتح الطلب إذا كان التقديم متاحًا.',
         cards: card => card.href.startsWith('/apply?program=') }
       return { desk: 'research', personal: true,
-        advice: 'افتح قسم بحث التخرج في برنامجك لمتابعة الرسالة والمناقشة.',
+        advice: 'اختر برنامجك ثم بحث التخرج. راجع حالة آخر تسليم وملاحظات المشرف. عند طلب التعديل جهّز النسخة المصححة وارفعها في نفس الملف ثم تأكد من ظهور حالة التسليم. إذا جُدولت المناقشة فراجع موعدها وتعليمات الدخول من حسابك.',
         cards: card => card.href.includes('tab=thesis') }
     case 'mode': return { desk: 'admissions-officer',
       advice: 'اختر البرنامج في نموذج الالتحاق لمعرفة الأنماط المتاحة. في المسار الذاتي تتابع المواد مع المشرف الذكي، ومع المحاضر البشري ترتبط الدراسة بجدول الدفعة.' }
@@ -79,19 +91,25 @@ function resolveTopic(intent: CampusIntent, text: string): Topic {
       advice: 'راجع جدول الدراسة في البرنامج لمعرفة مواعيد دفعتك.',
       personal: true, cards: card => card.label === 'جدول الدراسة' }
       return { desk: 'lecturer',
-      advice: 'راجع الموعد وتعليمات الانضمام في محاضرات برنامجك. يظهر رابط الدخول هناك وفق صلاحية دفعتك.',
+      advice: 'طابق اسم دفعتك ووقت المحاضرة بتوقيت غزة ثم اختر المحاضرة في جدول البرنامج. رابط الانضمام يظهر للحساب المخوّل داخل المحاضرات. إن لم يظهر رغم حلول الموعد فتأكد من البرنامج والدفعة وأرسل للدعم عنوان اللقاء ووقته دون مشاركة رابط خاص.',
       personal: true, cards: card => card.label === 'فتح المحاضرات' }
     case 'contact': return { desk: 'advisor',
-      advice: 'افتح الإشراف في برنامجك. إذا توفرت المراسلة البشرية يمكنك كتابة سؤالك وإرساله هناك.',
+      advice: 'افتح الإشراف في البرنامج المحدد. عند وجود مشرف بشري راجع اسم المستلم، اذكر الوحدة وما حاولت حله ثم أرسل الرسالة. لطلب لقاء اقترح وقتين ومنطقتك الزمنية وانتظر تأكيد المشرف. إذا ظهر المشرف الذكي اطرح سؤال الدرس في محادثته.',
     personal: true, showSupervisor: true }
-    case 'semester-two':
-    case 'progress': return { desk: 'academic-supervisor', personal: true, cards: () => true,
-      advice: 'افتح «تحقّق من الفصول والامتحانات والاعتراضات» في المكتب لمراجعة التقدّم وأسباب إغلاق الفصل.' }
+    case 'progress':
+      if (/واجب|تكليف/.test(text)) return { desk: 'academic-supervisor', personal: true,
+        advice: 'حدّد الفصل وعنوان الواجب من القائمة المنشورة. اقرأ تعليمات التسليم ثم أرفق الملف في بطاقة الواجب وأكّد الإرسال. تحقّق من ظهور التسليم، فالرفع وحده لا يثبت الاجتياز. إذا أُغلقت النافذة راجع أهلية التماس إعادة التسليم في البطاقة.' }
+      if (/كتاب|كتب/.test(text)) return { desk: 'academic-supervisor', personal: true,
+        advice: 'طابق الكتاب والفصل في مواد البرنامج. قد تتدرج إتاحة المحتوى حسب خطة دفعتك. عند غياب مادة اذكر عنوانها ورقم الفصل للمشرف ليتحقق من إتاحتها لحسابك.' }
+      return { desk: 'academic-supervisor', personal: true, cards: () => true,
+        advice: 'راجع نسبة التقدّم والوحدات المتبقية في برنامجك. ابدأ بأول وحدة متاحة غير مكتملة ثم راجع واجباتها ونتائج اختباراتها. إكمال القراءة وحده لا يعني اعتماد نتيجة الفصل.' }
+    case 'semester-two': return { desk: 'academic-supervisor', personal: true, cards: () => true,
+      advice: 'طابق البرنامج ثم افتح «تحقّق من الفصول والامتحانات والاعتراضات» في مكتب المتابعة الدراسية. راجع سبب الإغلاق المعروض. إذا كان المطلوب نتيجة لم تعتمد بعد، تابع اعتمادها مع المشرف قبل إعادة الاختبار. عند استكمال المتطلبات أعد التحقق وراجع جدول البرنامج.' }
     case 'status': return { desk: 'admissions-officer',
-      advice: 'افتح تتبّع الطلب لمعرفة حالته والوثائق المطلوبة لاستكماله.',
+      advice: trackingSteps,
       personal: true, cards: card => card.href === '/apply?tab=track' }
     case 'register': return { desk: 'admissions-officer',
-      advice: 'افتح طلب الالتحاق لمراجعة الشروط، ثم اختر نمط الدراسة وأرفق الوثائق من نموذج الالتحاق.',
+      advice: registrationSteps,
       cards: card => card.href.startsWith('/apply?program=') }
   }
 }
@@ -104,12 +122,14 @@ type CampusReply = {
   researcher?: boolean
 }
 
-export function answerCampusQuestion(query: Question, context: CampusContext): CampusReply | null {
+export function answerCampusQuestion(query: Question, context: CampusContext, previous?: string): CampusReply | null {
   const { programId } = query
   const selected = context.programs.find(p => p.id === programId)
   if (programId && !selected && !context.cards.some(card => card.programId === programId)) return null
 
   const text = normalize(query.question)
+  if (/مكتب[ةه]|تحميل كتاب|كتب عام|ابحاث منشور|بحث منشور|محاضرات ورقي|شروح الوحد|المحاضره الورقيه/.test(text))
+    return { desk: query.desk, intent: 'library', answer: 'المكتبة العامة في الطابق الأول، ومفتوحة للجميع دون تسجيل دخول. ابحث عن البحث باسم الباحث أو التخصص، أو اختر الكتب وابحث باسم البرنامج أو المؤلف. افتح «شروح الكتاب» للمحاضرات المرتبطة به، ثم اختر المطالعة أو التحميل.' }
   const staff = directory.find(person => person.id === query.desk)
   const shortcut = staff?.topics.find(t => normalize(t.question) === text)
   const guide = (intent: string, answer: string, desk: Desk = query.desk) =>
@@ -139,13 +159,28 @@ export function answerCampusQuestion(query: Question, context: CampusContext): C
   if (/دوام|ساعات العمل/.test(text))
     return guide('unknown', 'لا يعرض دليل المقر ساعات دوام مؤكدة. افتح التواصل مع الأكاديمية وحدّد المكتب واليوم الذي ترغب بمراجعته.', 'reception')
 
-  const intent = suggest(query.question)[0]?.id
+  const offers = context.cards.filter(c => c.href.startsWith('/apply?program=') && c.label === 'فتح طلب الالتحاق')
+  const named = offers.filter(c => c.title && text.includes(normalize(c.title)))
+  if (!named.length && previous && previous.length <= 500 && /^(?:وبعدين|وكيف|كم سعره|شو رسومه|بدي اقدم عليه|شو وثائقه|كيف اقدم عليها|كيف اتحقق)/.test(text)) {
+    const priorOffers = offers.filter(c => c.title && normalize(previous).includes(normalize(c.title)))
+    if (priorOffers.length === 1) named.push(priorOffers[0])
+  }
+  const exact = named.filter(c => !named.some(other => other.title.length > c.title.length && normalize(other.title).includes(normalize(c.title))))
+  const prior = previous && previous.length <= 500 ? suggest(previous)[0]?.id : undefined
+  const follow = /^(?:و?بعدين|وكيف|كيف (?:اقدم|اتحقق|باكد|اتاكد|حي[تا]كد|بتم التحقق)|شو بعد|شو بصير|شو الخطو|كيف هيك|وضح|اشرح اكثر|وين احط الكود|كيف اتاكد)/.test(text)
+  let intent = officeIntent(query.desk, text, suggest(query.question)[0]?.id)
+  if (/^(?:شو|ايش|ما|مين|كيف).*(?:شغلك|اختصاصك|بتساعدني|مهامك|وظيفتك|خدماتكم|بتعمل)/.test(text) && !intent && staff)
+    return guide('office', staff.role + ' · ' + staff.specialty + '\n' + staff.topics.map(t => '• ' + t.question).join('\n'))
+  if (!intent && /الدرس|شرح الماد|اشرحلي|مش فاهم|فهمني|سؤال عن الماد/.test(text))
+    return guide('lesson', 'اكتب عنوان الوحدة واسم الدرس أو المفهوم الذي توقفت عنده. حدّد ما فهمته وأين بدأت الصعوبة لأشرح الفكرة بمثال. إن كان السؤال عن ملاحظة على إجابتك، افتح الإشراف وأرسل اسم التقييم دون بيانات خاصة.', 'lecturer')
+  if (prior === 'scholarship' && /^(?:و?كيف|وين|شو|متي|وبعدين)/.test(text) && /كود|تحقق|تاكيد|انتظار|اعتماد/.test(text) && !/البريد|حسابي|دخول/.test(text)) intent = 'scholarship'
+  else if (prior === 'scholarship' && follow && (!intent || ['register', 'status'].includes(intent))) intent = 'scholarship'
+  else if (!intent && follow && prior) intent = prior
+  if (exact.length && (!intent || (intent === 'status' && !/طلبي|حال[ةه]|تتبع|ناقص/.test(text)))) intent = 'register'
+  if (/^(?:بدي|اريد|ممكن|كيف).*(?:اقدم طلب التحاق|تقدملي طلب|تسجلني|سجلني)/.test(text) && !/منح|اعفا|دفع/.test(text)) intent = 'register'
   // Published tuition and the student's outstanding invoices are separate records.
-  if (!['scholarship','installments'].includes(intent) &&
-      /سعر|تكلف[ةه]|بكم|رسوم|كم حق|قديش حق/.test(text) && !/فاتور|فواتير|ذمتي|علي دفع/.test(text)) {
-    const offers = context.cards.filter(c => c.href.startsWith('/apply?program=') && c.label === 'فتح طلب الالتحاق')
-    const named = offers.filter(c => c.title && text.includes(normalize(c.title)))
-    const exact = named.filter(c => !named.some(other => other.title.length > c.title.length && normalize(other.title).includes(normalize(c.title))))
+  if (intent !== 'scholarship' && intent !== 'installments' &&
+      /سعر|تكلف[ةه]|بكم|رسوم|كم حق|قديش حق/.test(text) && !/فاتور|فواتير|ذمتي|ادفع|بدفع|الدفع|سداد|اسدد|علي دفع/.test(text)) {
     if (exact.length !== 1) return guide('register', 'اكتب اسم البرنامج كاملًا لأحدّد رسومه المنشورة. افتح قائمة البرامج لاختيار الاسم، ثم راجع التكلفة النهائية في نموذج الالتحاق.', 'admissions-officer')
     const [offer] = exact
     return { ...guide('register', offer.title + ' — ' + offer.detail, 'admissions-officer'),
@@ -184,7 +219,12 @@ export function answerCampusQuestion(query: Question, context: CampusContext): C
   // Public offers are independent of the active enrolment. Private records
   // must match an explicit selection; don't substitute another programme.
   const topicCards = context.cards.filter(card => card.desk === desk && topic.cards?.(card))
+  const grantProgram = intent === 'scholarship' && exact.length === 1 ? exact[0] : undefined
+  if (grantProgram && programId && grantProgram.programId !== programId)
+    return guide(intent, 'البرنامج المذكور يختلف عن اختيارك. اختر البرنامج المقصود أولًا حتى تظهر منحته فقط.', desk)
   const cards = topicCards.filter(card => {
+    if (grantProgram && card.programId && card.programId !== grantProgram.programId) return false
+    if (intent === 'register' && exact.length) return exact.includes(card)
     if (!programId || card.programId === programId) return true
     if (intent === 'scholarship') return !card.programId
     return (intent === 'register' || intent === 'research') && card.href.startsWith('/apply?program=')
@@ -228,7 +268,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext): C
   if (intent === 'scholarship') {
     if (context.grantStatus === 'unverified') facts.push('تعذّر التحقق من كل المنح الآن. راجع نموذج الطلب أو أعد المحاولة.')
     else if (context.grantStatus === 'verified' && !candidates.some(grantOpen)) {
-      const title = programId && (selected?.title || context.cards.find(card =>
+      const title = grantProgram?.title || programId && (selected?.title || context.cards.find(card =>
         card.programId === programId && card.desk === 'admissions-officer' && card.label === 'فتح طلب الالتحاق',
       )?.title)
       if (mentioned.size && !matches.length) facts.push('لا تظهر المنحة المذكورة للبرنامج المحدد.')
@@ -239,15 +279,33 @@ export function answerCampusQuestion(query: Question, context: CampusContext): C
     }
     if (candidates.length > relevant.length) facts.push('لمراجعة بقية العروض افتح صفحة طلب الالتحاق.')
   }
-  if (topic.personal && !facts.length) {
+  if (intent === 'register' && !facts.length) facts.push('لا يظهر برنامج مفتوح مطابق حاليًا. تأكد من اسم البرنامج وحالة التسجيل قبل تعبئة الطلب.')
+  if (topic.personal && !facts.length && !(context.name && program && ['progress','attempts','appeal','semester-two'].includes(intent))) {
     facts.push(intent === 'pay'
       ? context.name ? 'لا تظهر فاتورة غير مسددة ضمن السجلات المعروضة. راجع سجل المدفوعات للتحقق من الحالة الكاملة.'
         : 'سجّل الدخول أولًا بحساب الطالب ثم افتح المدفوعات لعرض فواتيرك ومبالغها. لا يمكن الاطلاع على فاتورة شخصية كزائر.'
       : 'لا تظهر لي بيانات مؤكدة لهذا السؤال في الجلسة الحالية.')
   }
+  if (intent === 'scholarship' && /ادفع|اسدد|الدفع/.test(text)) facts.push(paymentSteps)
   const actions = relevant.map(({ href, label, title }) => ({
-    href, label: relevant.length > 1 ? label + ' · ' + title : label,
+    href, label: intent === 'register' ? 'ابدأ طلب ' + title
+      : intent === 'scholarship' ? 'طلب التحاق · ' + (offers.find(o => o.href === href)?.title ?? title)
+      : relevant.length > 1 ? label + ' · ' + title : label,
   }))
-  const researcher = intent === 'research' && /باحث|اعتماد/.test(text)
+  if (intent === 'scholarship') {
+    if (grantProgram && !actions.some(action => action.href === grantProgram.href))
+      actions.push({ href: grantProgram.href, label: 'طلب الالتحاق · ' + grantProgram.title })
+    const invoiceScope = programId || grantProgram?.programId
+    if (invoiceScope || context.programs.length <= 1) {
+      for (const bill of context.cards.filter(c => c.waiver && c.label === 'مراجعة الفاتورة' &&
+        (!invoiceScope || c.programId === invoiceScope))) {
+        facts.unshift(bill.title + ' — ' + bill.detail)
+        actions.unshift({ href: bill.href + '&waiver=1', label: (bill.waiver === 'VERIFIED' ? 'متابعة الاعتماد' : 'تحقق من الكود') + ' · ' + bill.title })
+      }
+    }
+  }
+  if (intent === 'register' && relevant.length && !matches.length && cards.length > relevant.length)
+    facts.unshift('هذه أمثلة من البرامج المفتوحة. ابحث باسم التخصص في قائمة التقديم لاختيار برنامج آخر.')
+  const researcher = intent === 'research' && /باحث|اعتماد بحثي/.test(text)
   return { desk, intent, actions, researcher, answer: [...facts, advice].join('\n') }
 }

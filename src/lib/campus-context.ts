@@ -1,3 +1,4 @@
+import { resolveAdmissionRequiredDocuments } from '@/lib/admission-required-documents'
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
@@ -14,7 +15,7 @@ import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessmen
 type CampusProgram = { id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
-type CampusCard = { desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
+type CampusCard = { waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
 export type CampusContext = { name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
 
 const applicationLabels: Record<string, string> = {
@@ -30,7 +31,7 @@ async function publicCards(): Promise<{ cards: CampusCard[]; grantStatus: 'verif
     select: { id: true, slug: true, titleAr: true, titleEn: true, price: true, category: true, credentialType: true, active: true, registrationStatus: true, admissionRules: true },
     orderBy: [{ order: 'asc' }, { titleAr: 'asc' }],
   })
-  // Mirror public catalogue exclusions. Only project the title and an internal, pre-selected application link.
+  // Mirror public catalogue exclusions. Expose published requirements without returning raw rules.
   const offers = programs.filter(p =>
     !isGenericAllSpecializationsProgram(p) && !p.slug.startsWith('qa-full-journey-') &&
     p.slug !== 'launch-quality-diagnostic-program' && !p.titleAr.startsWith('برنامج جودة رحلة كاملة QA') &&
@@ -42,7 +43,11 @@ async function publicCards(): Promise<{ cards: CampusCard[]; grantStatus: 'verif
       'التقديم مفتوح.',
       typeof p.price === 'number' && Number.isFinite(p.price) && p.price > 0
         ? 'الرسوم الدراسية الأساسية قبل الخصومات: ' + p.price.toFixed(2) + ' دولار.' : '',
-      'راجع الشروط والوثائق والتكلفة النهائية في نموذج الطلب.',
+      (() => {
+        const { requiredDocs } = resolveAdmissionRequiredDocuments({ slug: p.slug, category: p.category, admissionRules: p.admissionRules })
+        return requiredDocs.length ? 'الوثائق المطلوبة: ' + requiredDocs.map(doc => doc.label).join('، ') + '.' : ''
+      })(),
+      'راجع الشروط والتكلفة النهائية في نموذج الطلب.',
     ].filter(Boolean).join(' '),
     href: '/apply?program=' + encodeURIComponent(p.id), label: 'فتح طلب الالتحاق',
   }))
@@ -129,7 +134,7 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
         AND: [studentPaymentOwnershipWhere(user), excludeTrainerPayments, { OR: [{ userId: null }, { userId: user.id }] }],
         status: 'UNPAID', refundClaim: null,
       },
-      select: { invoiceNo: true, amount: true, amountCents: true, currency: true, admissionId: true,
+      select: { invoiceNo: true, waiverStatus: true, amount: true, amountCents: true, currency: true, admissionId: true,
         enrollmentId: true, enrollment: { select: { userId: true, programId: true, program: { select: { titleAr: true } } } } },
       orderBy: { createdAt: 'desc' }, take: 20,
     }),
@@ -171,7 +176,10 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     const amount = invoice.amountCents == null ? invoice.amount : invoice.amountCents / 100
     cards.push({
       desk: 'finance-scholarships', title: 'فاتورة ' + invoice.invoiceNo,
-      detail: [application?.program || registered?.program.titleAr, amount.toFixed(2) + ' ' + invoice.currency].filter(Boolean).join(' · '),
+      waiver: invoice.waiverStatus === 'REQUESTED' ? 'REQUESTED' : invoice.waiverStatus === 'VERIFIED' ? 'VERIFIED' : undefined,
+      detail: [application?.program || registered?.program.titleAr, amount.toFixed(2) + ' ' + invoice.currency,
+        invoice.waiverStatus === 'VERIFIED' ? 'تم التحقق من الكود بانتظار اعتماد الإدارة' :
+          invoice.waiverStatus === 'REQUESTED' ? 'راجع خانة كود الإعفاء قبل الدفع' : ''].filter(Boolean).join(' · '),
       href: '/dashboard?tab=payments&invoice=' + encodeURIComponent(invoice.invoiceNo), label: 'مراجعة الفاتورة',
       programId: application?.programId ?? registered?.programId ?? undefined,
     })

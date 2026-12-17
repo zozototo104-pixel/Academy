@@ -31,6 +31,11 @@ test("each suggested office is reachable and actions resolve through the platfor
       expect(url.origin).toBe("https://campus.invalid");
       expect(isKnownAppPath(url.pathname)).toBe(true);
       const state = routeStateFromLocation(url.pathname, url.search);
+      if (href === "/verify") {
+        expect(id).toBe("certificates");
+        expect(state.view).toBe("verify");
+        continue;
+      }
       expect(["apply", "auth", "contact", "dashboard", "programs"]).toContain(state.view);
       if (id === "status") expect(state.applyTab).toBe("track");
     }

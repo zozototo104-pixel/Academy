@@ -19,12 +19,12 @@ const dashboard = ["افتح لوحة الطالب", pathForView("dashboard")];
 const programs = ["تصفّح البرامج", pathForView("programs")];
 
 export const services: Record<string, string[][]> = {
-  register: [programs, apply], mode: [programs, apply], status: [track],
-  pay: [payment, track], installments: [payment, help], scholarship: [apply, help],
+  register: [apply, track, programs], mode: [programs, apply], status: [track],
+  pay: [payment, track, help], installments: [payment, help], scholarship: [apply, payment, track, help],
   contact: [message], lesson: [message], lecture: [tab("افتح المحاضرات", "lectures")],
   progress: [["جدول الدراسة", pathForView("dashboard", { section: "schedule" })]], "semester-two": [dashboard, message],
   research: [tab("بحث التخرج والمناقشة", "thesis"), tab("بوابة الباحث", "researcher")],
-  certificates: [tab("شهاداتي", "certs")],
+  certificates: [tab("شهاداتي", "certs"), ["تحقّق من شهادة", pathForView("verify")]],
   thesis: [tab("بحث التخرج والمناقشة", "thesis"), tab("شهاداتي", "certs"), tab("بوابة الباحث", "researcher")],
   appeal: [dashboard, message], attempts: [dashboard], renew: [dashboard, help],
   escalate: [help], unknown: [help], bug: [help], login: [["تسجيل الدخول", pathForView("auth")], help],
