@@ -75,6 +75,8 @@ export async function explainCampusReply(query: Question, reply: Reply, previous
     const explanation = (await textAiComplete({
       system: system + (prior ? '\nموضوع السؤال السابق فقط: ' + prior : ''),
       history: [{role:'user',text}], purpose:'CHAT', taskLevel:'GENERAL',
+      // Preserve router settings, rate-counter and budget interruptions for the records fallback.
+      preserveDbSettingsConnectionError:true,
       temperature:0.2, maxOutputTokens:600, deadlineMs,
     })).replace(/^\s*[0-9٠-٩]{1,2}[.)-]\s+/gm, '• ').trim()
     if (!explanation || explanation.length > 1500 || unsafe.test(explanation)) return fallback

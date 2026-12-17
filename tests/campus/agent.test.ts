@@ -56,10 +56,14 @@ test('guest and student use platform AI with public context, isolated actions an
     mock.module('@/lib/text-ai', () => ({textAiComplete: async input => {
       calls++
       assert.equal(input.confirmedFreeOnly,undefined)
+      assert.equal(input.purpose,"CHAT")
+      assert.equal(input.taskLevel,"GENERAL")
+      assert.equal(input.preserveDbSettingsConnectionError,true)
+      for (const key of ["skipAutoSelection","preferredModels","preferredProviders","restrictToModels"]) assert.equal(input[key],undefined)
       assert.match(input.history[0].text,/المناسب إلي|معنى فاتورتي/)
       assert.ok(input.system.includes('ADMISSIONS OFFICIAL'))
       assert.ok(!/PRIVATE|شو الخطوة|987 USD/.test(JSON.stringify(input)))
-      if (!response) throw Error('secret failure')
+      if (!response) throw Object.assign(Error('database unavailable'),{code:'P1001'})
       return response
     }}))
     const {POST} = await import('./src/app/api/campus/talk/route')
