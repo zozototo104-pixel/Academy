@@ -62,3 +62,93 @@ test('campus phone without WebGL reaches both faculty services and returns to re
   await expect(panel).toHaveCount(0)
   await reachable(reception)
 })
+
+// Muse integration acceptance for Hammoud's staff-asset recovery. The shared
+// woman-suit model backs every generic desk, so fault-injecting that one file
+// proves the staff path without touching scene or server code.
+async function expectCampusSceneReady(page: import('@playwright/test').Page) {
+  const canvas = page.locator('main canvas').first()
+  await expect(page.getByRole('button', { name: 'ماذا تحتاج اليوم؟' })).toBeVisible({ timeout: 100_000 })
+  await expect(canvas).toHaveAttribute('data-visitor', 'ready', { timeout: 30_000 })
+  await expect(canvas).toHaveAttribute('data-academy-seal', 'ready', { timeout: 30_000 })
+  await expect(page.getByRole('alert').filter({ hasText: 'عناصر ناقصة' })).toHaveCount(0)
+  return canvas
+}
+
+test('stalled staff model times out, recovers, and lightweight view releases the scene', async ({ page }) => {
+  test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
+  test.setTimeout(240_000)
+  const requestTimes: number[] = []
+  let sealRequests = 0
+  let released = false
+  const requestsAfterRelease: string[] = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (path === '/aact-logo.png') sealRequests++
+    if (released && (path.startsWith('/campus/'))) requestsAfterRelease.push(path)
+  })
+  await page.route('**/woman-suit.glb*', route => {
+    requestTimes.push(Date.now())
+    // Leave only the first staff request unanswered; the character loader's
+    // own deadline must abort it and issue the retry.
+    if (requestTimes.length === 1) return
+    return route.continue()
+  })
+
+  await page.goto('/campus', { waitUntil: 'domcontentloaded' })
+  const canvas = await expectCampusSceneReady(page)
+  expect(requestTimes).toHaveLength(2)
+  expect(requestTimes[1] - requestTimes[0]).toBeGreaterThanOrEqual(7_500)
+  expect(requestTimes[1] - requestTimes[0]).toBeLessThan(20_000)
+  expect(sealRequests).toBe(1)
+
+  // The recovered shared model includes the independently titled research
+  // office; reaching it must not fall back to a degraded-staff alert.
+  await page.getByRole('button', { name: 'الخريطة', exact: true }).tap()
+  await page.getByRole('button', { name: 'البحوث والشهادات', exact: true }).tap()
+  const dialogue = page.getByRole('region', { name: 'حوار مسؤولة البحوث والشهادات' })
+  await expect(dialogue.getByRole('heading', { name: 'مسؤولة البحوث والشهادات' })).toBeVisible()
+  await expect(canvas).toHaveAttribute('data-floor', '1')
+  await dialogue.getByRole('button', { name: 'إغلاق والعودة للمشي' }).tap()
+  await expect(page.getByRole('button', { name: /تحدث مع مسؤولة البحوث والشهادات/ })).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'عناصر ناقصة' })).toHaveCount(0)
+
+  released = true
+  await page.getByRole('button', { name: 'العرض الخفيف', exact: true }).tap()
+  await expect(page.getByRole('heading', { name: 'دليل مكاتب الأكاديمية' })).toBeVisible()
+  await expect(page.locator('main canvas')).toHaveCount(0)
+  await expect(page).toHaveURL(/#directory$/)
+  await expect(page.getByRole('button', { name: /^مسؤولة البحوث والشهادات/ })).toBeVisible()
+  await page.waitForTimeout(750)
+  expect(requestsAfterRelease).toEqual([])
+
+  // Releasing must not poison the next scene: starting 3D again recreates it
+  // and loads the staff model once for the new scene.
+  released = false
+  await page.getByRole('button', { name: 'تشغيل التجوّل الثلاثي الأبعاد' }).tap()
+  await expectCampusSceneReady(page)
+  expect(requestTimes).toHaveLength(3)
+})
+
+for (const failures of [1, 3]) {
+  test(`staff model recovers after ${failures} HTTP 503 response${failures === 1 ? '' : 's'}`, async ({ page }) => {
+    test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
+    test.setTimeout(240_000)
+    let attempts = 0
+    await page.route('**/woman-suit.glb*', route => ++attempts <= failures
+      ? route.fulfill({ status: 503, body: 'offline' })
+      : route.continue())
+
+    await page.goto('/campus', { waitUntil: 'domcontentloaded' })
+    if (failures === 3) {
+      // Exhaustion leaves the desks empty with a restart offer, never a
+      // primitive capsule presented as the final staff member.
+      const alert = page.getByRole('alert').filter({ hasText: 'عناصر ناقصة (1)' })
+      await expect(alert).toBeVisible({ timeout: 100_000 })
+      expect(attempts).toBe(3)
+      await alert.getByRole('button', { name: 'إعادة تشغيل المشهد' }).tap()
+    }
+    await expectCampusSceneReady(page)
+    expect(attempts).toBe(failures + 1)
+  })
+}
