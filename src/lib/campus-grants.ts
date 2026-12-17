@@ -2,7 +2,8 @@ type Grant = { coverage: string; valueMode: string; value: number; startsAt?: Da
 type SeatPrice = { price?: number | null; seats: number | null; remaining: number | null }
 
 export function campusGrantPublicDetails(grant: Grant, snapshot: SeatPrice): string | null {
-  const fee = { REGISTRATION: 'رسوم التسجيل', TUITION: 'الرسوم الدراسية', BOTH: 'رسوم التسجيل والدراسة' }[grant.coverage]
+  const fees: Partial<Record<string, string>> = { REGISTRATION: 'رسوم التسجيل', TUITION: 'الرسوم الدراسية', BOTH: 'رسوم التسجيل والدراسة' }
+  const fee = Object.hasOwn(fees, grant.coverage) ? fees[grant.coverage] : undefined
   if (!fee) return null
   const dollars = (cents: number) => (cents / 100).toFixed(2) + ' دولار'
   let discount: string
