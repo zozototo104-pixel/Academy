@@ -8,13 +8,13 @@
  * the Virtual Office cast) and the hero furniture is CC0 Poly Haven, every
  * file optimised for a phone before it was committed. Sources, licences,
  * sizes and the optimisation recipe: public/campus/ASSETS.md. If a model
- * staff file fails to load, a clothed procedural figure keeps the desk usable.
+ * staff file fails to load, the office itself remains usable without a stand-in.
  * A missing visitor model switches to an eye-level view, not a placeholder.
  */
 import * as THREE from "three";
 import { campusMotionKey, hasNativeKeyChord } from "./campus-controls";
-import { loadCampusVisitorAsset } from "./campus-visitor-asset";
-import { CAMPUS_VISITOR_MODEL, defaultStaffModel, showNeutralAdvisor } from "./campus-avatars";
+import { loadCampusCharacterAsset } from "./campus-visitor-asset";
+import { CAMPUS_RECEPTIONIST_MODEL, CAMPUS_STAFF_MODEL, CAMPUS_VISITOR_MODEL, defaultStaffModel, showNeutralAdvisor } from "./campus-avatars";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
@@ -57,7 +57,7 @@ export interface CampusSceneApi {
    * up until then, so no placeholder figure is ever shown. */
   whenReady: Promise<void>;
   retryVisitor(): Promise<void>;
-  dispose(): void;
+  dispose(forceContextLoss?: boolean): void;
 }
 
 interface Callbacks {
@@ -225,53 +225,6 @@ function screenTexture(title: string, accent = "#2e7fa8"): THREE.CanvasTexture {
       ctx.fillStyle = "rgba(190,214,240,.4)";
       ctx.beginPath(); ctx.roundRect(w - 92 - (240 + rnd() * 180), y + 13, 240 + rnd() * 180, 12, 6); ctx.fill();
     }
-  });
-}
-
-function logoTexture(): THREE.CanvasTexture {
-  return canvasTexture(512, 512, (ctx, w, h) => {
-    ctx.clearRect(0, 0, w, h);
-    const g = ctx.createRadialGradient(200, 180, 40, 256, 256, 250);
-    g.addColorStop(0, "#f4ead2");
-    g.addColorStop(1, "#cbb27e");
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(256, 256, 242, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = "#8f723f";
-    ctx.lineWidth = 6;
-    ctx.beginPath(); ctx.arc(256, 256, 226, 0, Math.PI * 2); ctx.stroke();
-    ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(256, 256, 208, 0, Math.PI * 2); ctx.stroke();
-    ctx.fillStyle = "#1c2a4a";
-    ctx.beginPath();
-    ctx.moveTo(256, 318);
-    ctx.bezierCurveTo(196, 282, 132, 276, 96, 290);
-    ctx.lineTo(96, 168);
-    ctx.bezierCurveTo(140, 152, 202, 160, 256, 196);
-    ctx.bezierCurveTo(310, 160, 372, 152, 416, 168);
-    ctx.lineTo(416, 290);
-    ctx.bezierCurveTo(380, 276, 316, 282, 256, 318);
-    ctx.fill();
-    ctx.strokeStyle = "#e8d9b4";
-    ctx.lineWidth = 5;
-    ctx.beginPath(); ctx.moveTo(256, 196); ctx.lineTo(256, 318); ctx.stroke();
-    ctx.lineWidth = 3;
-    for (let i = 0; i < 4; i++) {
-      ctx.beginPath();
-      ctx.moveTo(126, 196 + i * 24);
-      ctx.bezierCurveTo(170, 184 + i * 24, 210, 190 + i * 24, 238, 206 + i * 24);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(386, 196 + i * 24);
-      ctx.bezierCurveTo(342, 184 + i * 24, 302, 190 + i * 24, 274, 206 + i * 24);
-      ctx.stroke();
-    }
-    ctx.fillStyle = "#1c2a4a";
-    ctx.font = "900 58px Cairo, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText("AACT", w / 2, 410);
-    ctx.font = "700 25px Cairo, Tajawal, sans-serif";
-    ctx.fillText("الأكاديمية الأمريكية", w / 2, 450);
-    void h;
   });
 }
 
@@ -451,6 +404,12 @@ export function createCampusScene(
   renderer.toneMappingExposure = 1.06;
 
   const scene = new THREE.Scene();
+  // Share the homepage's original logo across every unwarped, planar seal.
+  // The brass mounts remain visible if the deferred texture is unavailable.
+  const academySeal = new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0, depthWrite: false, toneMapped: false });
+  const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const brandOrbs: THREE.Group[] = [];
+  let receptionSeal: THREE.Mesh | undefined;
   scene.background = new THREE.Color("#aebfd0");
   const camera = new THREE.PerspectiveCamera(58, 1, 0.08, 160);
   // Image-based light is what makes polished stone and brass read as real.
@@ -1004,7 +963,7 @@ export function createCampusScene(
     const med = cyl(g, 0, 0.62, radius + 0.02, 0.21, 0.21, 0.03, brass(), 32);
     med.rotation.x = Math.PI / 2;
     plane(g, 0, 0.62, radius + 0.045, 0.38, 0.38,
-      new THREE.MeshStandardMaterial({ map: logoTexture(), transparent: true, roughness: 0.35 }));
+      academySeal);
     return g;
   };
 
@@ -1200,8 +1159,7 @@ export function createCampusScene(
     root.add(halo);
     const med = cyl(root, 0, 2.12, 1.22, 0.56, 0.56, 0.05, brass(), 48);
     med.rotation.x = Math.PI / 2;
-    plane(root, 0, 2.12, 1.255, 1.08, 1.08,
-      new THREE.MeshStandardMaterial({ map: logoTexture(), transparent: true, roughness: 0.32, metalness: 0.25 }));
+    receptionSeal = plane(root, 0, 2.12, 1.282, 1.08, 1.08, academySeal);
     plane(root, 0, 2.96, 1.21, 2.75, 0.4,
       texMat(plaqueTexture("أهلًا بكم في مقر الأكاديمية"), 0.4));
     for (const sx of [-4.28, 4.28]) {
@@ -1224,7 +1182,6 @@ export function createCampusScene(
   curvedCounter(0, 1.9, 3.4, 1.78);
   monitor(-1.15, 1.11, 4.55, Math.PI + 0.22, "الاستقبال");
   monitor(1.25, 1.11, 4.5, Math.PI - 0.18, "المواعيد");
-  deskLamp(-2.35, 1.11, 3.95);
   paperStack(0.2, 1.11, 4.75, 0.2);
   place("plant", -4.9, 2.6, 0.4, 1.25);
   place("plant", 4.9, 2.6, 2.2, 1.25);
@@ -1337,12 +1294,11 @@ export function createCampusScene(
     const med = cyl(root, 15, 2.15, -12.82, 0.42, 0.42, 0.045, brass(), 40);
     med.rotation.x = Math.PI / 2;
     plane(root, 15, 2.15, -12.79, 0.8, 0.8,
-      new THREE.MeshStandardMaterial({ map: logoTexture(), transparent: true, roughness: 0.32, metalness: 0.25 }));
+      academySeal);
     executiveDesk(12.6, -11.2, 2.6, 1.1);
     executiveDesk(17.4, -11.2, 2.6, 1.1);
     monitor(12.15, 0.8, -11.45, Math.PI + 0.25, "القبول", "#2c7a8c");
     monitor(17.85, 0.8, -11.45, Math.PI - 0.25, "الدفع والمنح", "#b08d4f");
-    deskLamp(13.6, 0.8, -11.5); deskLamp(16.4, 0.8, -11.5);
     paperStack(12.7, 0.81, -11.0, 0.15); paperStack(17.3, 0.81, -11.0, -0.2);
     place("armchair", 12.6, -10.05, Math.PI + 0.12, 0.96);
     place("armchair", 17.4, -10.05, Math.PI - 0.12, 0.96);
@@ -1380,8 +1336,6 @@ export function createCampusScene(
     }
     place("chair", 1.95, -9.3, Math.PI / 2);
     place("chair", 8.05, -9.3, -Math.PI / 2);
-    deskLamp(3.4, 0.79, -9.3);
-    deskLamp(6.6, 0.79, -9.3);
     place("chandelier", 5, -7.0, 0.4, 0.72, WALL_H + 0.22);
     wallScreen(9.74, 2.15, -8.2, 1.9, 1.12, -Math.PI / 2, "المشرفون", "#2c6e63");
     place("lounge", 8.8, -4.2, -2.4, 0.96);
@@ -1398,7 +1352,6 @@ export function createCampusScene(
     board(-5, 3.38, -12.28, 0, "الإدارة", 2.9);
     executiveDesk(-5, -11.3, 3.5, 1.55);
     monitor(-6.15, 0.8, -11.6, Math.PI + 0.35, "الإدارة", "#b08d4f");
-    deskLamp(-3.6, 0.8, -11.7);
     paperStack(-4.7, 0.81, -11.15, 0.1);
     place("armchair", -6.2, -9.95, Math.PI + 0.15);
     place("armchair", -3.8, -9.95, Math.PI - 0.15);
@@ -1738,6 +1691,40 @@ export function createCampusScene(
     box(upper, x-.95, 1.18, z, .68, .44, .05, M.navy);
     box(upper, x+.8, .99, z, .32, .08, .45, M.leather);
   }
+  // A single low-poly style and a shared official seal keep all eleven
+  // ornaments small. The facing logo is planar, never stretched onto a sphere.
+  const orbGeometry = new THREE.SphereGeometry(.145, 14, 10);
+  const orbitSealGeometry = new THREE.PlaneGeometry(.195, .195);
+  const orbBaseGeometry = new THREE.CylinderGeometry(.11, .135, .038, 12);
+  const orbMaterial = new THREE.MeshStandardMaterial({
+    color: "#ecc77a", emissive: "#dbad63", emissiveIntensity: .25, roughness: .3, metalness: .28,
+  });
+  const addBrandLamp = (parent: THREE.Object3D, x: number, y: number, z: number) => {
+    const stand = new THREE.Mesh(orbBaseGeometry, brass());
+    stand.position.set(x, y + .019, z);
+    parent.add(stand);
+    const ornament = new THREE.Group();
+    ornament.position.set(x, y + .19, z);
+    ornament.userData.restHeight = y + .19;
+    ornament.add(new THREE.Mesh(orbGeometry, orbMaterial));
+    const front = new THREE.Mesh(orbitSealGeometry, academySeal);
+    front.position.z = .149;
+    const back = new THREE.Mesh(orbitSealGeometry, academySeal);
+    back.position.z = -.149;
+    back.rotation.y = Math.PI;
+    ornament.add(front, back);
+    parent.add(ornament);
+    brandOrbs.push(ornament);
+  };
+  addBrandLamp(rootZones.lobby, -2.35, 1.11, 3.95);
+  addBrandLamp(rootZones.admissions, 13.6, .8, -11.5);
+  addBrandLamp(rootZones.admissions, 16.4, .8, -11.5);
+  addBrandLamp(rootZones.supervisors, 3.4, .79, -9.3);
+  addBrandLamp(rootZones.supervisors, 6.6, .79, -9.3);
+  addBrandLamp(rootZones.administration, -3.6, .8, -11.7);
+  addBrandLamp(rootZones.support, -13.03, .79, -9.86);
+  for (const { x, z } of upperDesks) addBrandLamp(upper, x + 1.18, .95, z + .13);
+
   // Generic points of light identify offices with tasks without exposing details.
   const taskLight = new THREE.MeshBasicMaterial({ color: "#63ffcf", toneMapped: false });
   const taskMarkers = directory.map(person => {
@@ -1783,15 +1770,16 @@ export function createCampusScene(
   type Gltf = Awaited<ReturnType<GLTFLoader["loadAsync"]>>;
   const cache = new Map<string, Promise<Gltf | null>>();
   const visitorFile = `${CAMPUS_VISITOR_MODEL}.glb`;
-  let requestNumber = 0;
+  const characterRequests = new Map<string, number>();
   const readModel = async (name: string): Promise<Gltf | null> => {
-    const visitor = name === CAMPUS_VISITOR_MODEL;
+    const character = name === CAMPUS_VISITOR_MODEL || name === CAMPUS_RECEPTIONIST_MODEL || name === CAMPUS_STAFF_MODEL;
     const file = `${name}.glb`;
     for (let attempt = 0; !disposed; attempt++) {
-      const number = visitor ? requestNumber++ : 0;
+      const number = characterRequests.get(name) ?? 0;
+      if (character) characterRequests.set(name, number + 1);
       try {
         const url = `${base}/models/${file}${number ? "?retry=" + number : ""}`;
-        const model = visitor ? await loadCampusVisitorAsset(base, CAMPUS_VISITOR_MODEL, number,
+        const model = character ? await loadCampusCharacterAsset(base, name, number,
           (binary, folder) => loader.parseAsync(binary, folder),
           late => late.scenes.forEach(releaseMeshes)) : await loader.loadAsync(url);
         if (!disposed) return model;
@@ -1805,7 +1793,7 @@ export function createCampusScene(
           error instanceof DOMException && error.name === "TimeoutError" ? "timeout" :
           navigator.onLine === false ? "offline" : error instanceof SyntaxError ? "parse" : "load";
         console.warn("[campus] model unavailable", file, reason, attempt + 1);
-        if (!visitor || attempt >= 2) {
+        if (!character || attempt >= 2) {
           assetFailures = recordAssetFailure(assetFailures, file);
           return null;
         }
@@ -1834,19 +1822,17 @@ export function createCampusScene(
     });
   };
 
-  /** Attach the rigged character; a procedural figure only if its file failed. */
+  /** Attach only the selected rig; the office remains usable if it is unavailable. */
   const attachCharacter = async (
     figure: Figure, model: string,
-    opts: { scale?: number; tint?: string; hair?: string } = {},
-    fallback?: () => THREE.Group,
+    opts: { scale?: number; tint?: string; hair?: string; blouse?: string } = {},
   ) => {
     const gltf = await loadModel(model);
-    if (disposed) return;
-    if (!gltf) { if (fallback) figure.group.add(fallback()); return; }
+    if (disposed || !gltf) return;
     const obj = cloneSkinned(gltf.scene);
     obj.scale.setScalar(opts.scale ?? 1);
     dress(obj, true, true);
-    if (opts.tint || opts.hair) {
+    if (opts.tint || opts.hair || opts.blouse) {
       obj.traverse((o) => {
         const mesh = o as THREE.Mesh;
         if (!mesh.isMesh) return;
@@ -1856,6 +1842,7 @@ export function createCampusScene(
           const c = (m as THREE.MeshStandardMaterial).clone();
           if (opts.tint && /suit|jacket|trousers|outfit/i.test(c.name)) c.color = new THREE.Color(opts.tint);
           if (opts.hair && /^hair$/i.test(c.name)) c.color = new THREE.Color(opts.hair);
+          if (opts.blouse && /blouse/i.test(c.name)) c.color = new THREE.Color(opts.blouse);
           return c;
         });
         mesh.material = wasArray ? tinted : tinted[0];
@@ -1877,12 +1864,12 @@ export function createCampusScene(
   };
 
   // Distinct receptionist plus the standard female model for generic desks.
-  const characterPlan: Record<string, { scale: number; tint?: string; hair?: string }> = {
+  const characterPlan: Record<string, { scale: number; tint?: string; hair?: string; blouse?: string }> = {
     reception: { scale: 1.04, tint: "#283c58" },
     advisor: { scale: 1.02, tint: "#23404a" },
     lecturer: { scale: 1 },
     "faculty-exams": { scale: 1.03, tint: "#c2d4d2" },
-    research: { scale: 1, tint: "#817388" },
+    research: { scale: 1, tint: "#315e5c", hair: "#6a493b", blouse: "#f4dfad" },
     "admissions-officer": { scale: 1.0, tint: "#b9c4de", hair: "#2a1c12" },
     "finance-scholarships": { scale: 1.0 },
     "academic-supervisor": { scale: 1.04, tint: "#375365" },
@@ -1949,13 +1936,10 @@ export function createCampusScene(
     if (disposed) return;
     await attachVisitor();
     if (disposed) return;
-    for (const { person, figure } of staffFigures) {
+    await Promise.all(staffFigures.map(({ person, figure }) => {
       const plan = characterPlan[person.id];
-      if (plan) {
-        await attachCharacter(figure, defaultStaffModel(person.id), plan,
-          () => fallbackPerson(true, person.suit, person.skin));
-      }
-    }
+      return plan ? attachCharacter(figure, defaultStaffModel(person.id), plan) : Promise.resolve();
+    }));
     const byModel = new Map<string, Placement[]>();
     for (const p of placements) byModel.set(p.model, [...(byModel.get(p.model) ?? []), p]);
     for (const [model, list] of byModel) {
@@ -1978,6 +1962,15 @@ export function createCampusScene(
     // The loading screen lifts only after this real first frame.
     renderer.compile(scene, camera);
     renderer.render(scene, camera);
+    // One same-origin, non-blocking request, even with every desk visible.
+    new THREE.TextureLoader().load("/aact-logo.png", texture => {
+      if (disposed) { release(texture); return; }
+      texture.colorSpace = THREE.SRGBColorSpace;
+      academySeal.map = texture;
+      academySeal.opacity = 1;
+      academySeal.needsUpdate = true;
+      canvas.dataset.academySeal = "ready";
+    }, undefined, () => { if (!disposed) canvas.dataset.academySeal = "unavailable"; });
   })();
 
   /* ---------------------------------------------------------------- */
@@ -2142,6 +2135,13 @@ export function createCampusScene(
       }
     }
     const t = clock.elapsedTime;
+    const animateBrand = !motionPreference.matches && frameMs < 28 && (!small || pixelRatio > 1);
+    for (let i = 0; i < brandOrbs.length; i++) {
+      const orb = brandOrbs[i];
+      orb.rotation.y = animateBrand ? Math.sin(t * .62 + i) * .34 : 0;
+      orb.position.y = orb.userData.restHeight + (animateBrand ? Math.sin(t * 1.1 + i) * .016 : 0);
+    }
+    if (receptionSeal) receptionSeal.rotation.y = animateBrand ? Math.sin(t * .45) * .045 : 0;
 
     let inputX = joystick.x;
     let inputY = joystick.y;
@@ -2337,7 +2337,7 @@ export function createCampusScene(
     },
     whenReady,
     retryVisitor,
-    dispose() {
+    dispose(forceContextLoss = true) {
       if (disposed) return;
       disposed = true;
       cancelAnimationFrame(raf);
@@ -2366,7 +2366,7 @@ export function createCampusScene(
       materialCache.clear();
       pmrem.dispose();
       renderer.dispose();
-      if (!renderer.getContext().isContextLost()) renderer.forceContextLoss();
+      if (forceContextLoss && !renderer.getContext().isContextLost()) renderer.forceContextLoss();
     },
   };
 }

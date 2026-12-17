@@ -1,5 +1,5 @@
 // The scene may read one public static asset, never platform records.
-export function loadCampusVisitorAsset<T>(
+export function loadCampusCharacterAsset<T>(
   base: string,
   model: string,
   attempt: number,
@@ -18,7 +18,7 @@ export function loadCampusVisitorAsset<T>(
     const deadline = setTimeout(() => {
       expired = true;
       controller.abort();
-      reject(new DOMException("Visitor model request timed out", "TimeoutError"));
+      reject(new DOMException("Campus character request timed out", "TimeoutError"));
     }, 8000);
     void (async () => {
       try {

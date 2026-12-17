@@ -88,3 +88,17 @@ test('suggested questions render as actions, not a prewritten answer', () => {
   expect(html).not.toContain('مسار معاينة')
   expect(html).not.toContain('تعذّر التحقق')
 })
+
+test('finance cards distinguish an empty verified list from an incomplete source', () => {
+  const view = (grantStatus?: 'verified' | 'unverified', scoped = false) =>
+    renderToStaticMarkup(createElement(CampusDesk, {
+      desk: 'finance-scholarships', program: scoped ? p : undefined,
+      data: { name: null, programs: scoped ? [p] : [], cards: [], grantStatus },
+      canWalk: false, move: () => {},
+    }));
+  expect(view('verified')).toContain('لا تظهر منح عامة متاحة حاليًا');
+  expect(view('verified', true)).toContain('لا تظهر منح متاحة لبرنامج «Course» حاليًا');
+  expect(view('unverified')).toContain('تعذّر التحقق من كل المنح');
+  expect(view('unverified')).not.toContain('لا تظهر منح');
+  expect(view()).not.toContain('لا تظهر منح');
+});

@@ -24,7 +24,7 @@ test('campus phone without WebGL reaches both faculty services and returns to re
     })
   })
   await page.goto('/campus', { waitUntil: 'domcontentloaded' })
-  const reception = page.getByRole('button', { name: /^مسؤول الاستقبال/ })
+  const reception = page.getByRole('button', { name: /^مسؤولة الاستقبال/ })
   // Weak-device fallback is a usable office directory, not a dead scene:
   // retry stays available and the simplified view fits the phone width.
   await expect(page.getByRole('button', { name: 'إعادة تشغيل التجوّل' })).toBeVisible()

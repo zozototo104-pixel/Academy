@@ -50,3 +50,23 @@ test("a stalled download times out without pinning the first frame", async ({ pa
   await expect(page.getByRole("button", { name: "ماذا تحتاج اليوم؟" })).toBeVisible();
   expect(attempts).toBe(2);
 });
+
+test("the scene uses one official seal and switches to the lightweight directory", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  let sealRequests = 0;
+  page.on("request", request => { if (new URL(request.url()).pathname === "/aact-logo.png") sealRequests++; });
+  await page.goto("/campus?source=qa");
+  const canvas = page.locator("main canvas").first();
+  await expect(canvas).toHaveAttribute("data-academy-seal", "ready", { timeout: 90_000 });
+  expect(sealRequests).toBe(1);
+  await page.getByRole("button", { name: "العرض الخفيف" }).tap();
+  const directory = page.getByRole("heading", { name: "دليل مكاتب الأكاديمية" });
+  await expect(directory).toBeFocused();
+  await expect(page).toHaveURL(/\?source=qa#directory$/);
+  await page.reload();
+  await expect(directory).toBeVisible();
+  await page.getByRole("button", { name: "تشغيل التجوّل الثلاثي الأبعاد" }).tap();
+  await expect(page.getByRole("button", { name: "العرض الخفيف" })).toBeVisible({ timeout: 90_000 });
+  await expect(page).toHaveURL(/\?source=qa$/);
+});

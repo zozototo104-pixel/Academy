@@ -34,6 +34,8 @@ export default function CampusPreview() {
   const simpleView = status === "simple" || status === "error";
   const [progress, setProgress] = useState(0);
   const [sceneAttempt, setSceneAttempt] = useState(0);
+  const [chooseDirectory, setChooseDirectory] = useState(false);
+  const switchingToDirectory = useRef(false);
   const [collapsed, setCollapsed] = useState(false);
   const [shareLink, setShareLink] = useState("");
   const lastDeskHash = useRef<string | null>(null);
@@ -73,15 +75,16 @@ export default function CampusPreview() {
   const joystickId = useRef<number | null>(null);
 
   useEffect(() => {
+    if (chooseDirectory) return;
     let cancelled = false;
     let api: CampusSceneApi | null = null;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const releaseScene = () => {
+    const releaseScene = (forceContextLoss = true) => {
       const previous = api;
       api = null;
       apiRef.current = null;
-      previous?.dispose();
+      previous?.dispose(forceContextLoss);
     };
     const useFallback = () => {
       if (cancelled) return;
@@ -135,15 +138,32 @@ export default function CampusPreview() {
     return () => {
       cancelled = true;
       canvas.removeEventListener("webglcontextlost", onContextLost);
-      releaseScene();
+      releaseScene(!switchingToDirectory.current);
     };
-  }, [sceneAttempt]);
+  }, [chooseDirectory, sceneAttempt]);
 
   useEffect(() => {
     if (simpleView && !talkingTo) fallbackTitleRef.current?.focus({ preventScroll: true });
   }, [simpleView, talkingTo]);
 
+  function enterDirectory() {
+    switchingToDirectory.current = true;
+    window.history.replaceState(window.history.state, "", "#directory");
+    lastDeskHash.current = "#directory";
+    joystickId.current = null;
+    setKnob({ x: 0, y: 0 });
+    setShowMap(false);
+    setChooseDirectory(true);
+    setStatus("simple");
+  }
+
   function retryScene() {
+    if (window.location.hash === "#directory") {
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+      lastDeskHash.current = null;
+    }
+    switchingToDirectory.current = false;
+    setChooseDirectory(false);
     joystickId.current = null;
     setKnob({ x: 0, y: 0 });
     setNearId(null);
@@ -286,7 +306,7 @@ export default function CampusPreview() {
           full-screen 3D room: hidden here, in campus code only. The root
           layout itself is untouched — see docs/campus-preview.md. */}
       <style>{`.site-announcements-shell { display: none !important; }`}</style>
-      <canvas
+      {!chooseDirectory && <canvas
         key={sceneAttempt}
         ref={canvasRef}
         className="absolute inset-0 h-full w-full touch-none focus-visible:outline focus-visible:-outline-offset-4 focus-visible:outline-sky-200"
@@ -298,7 +318,7 @@ export default function CampusPreview() {
           event.preventDefault();
           openDialogue(near);
         }}
-      />
+      />}
 
       {/* Header */}
       <header hidden={!!talkingTo || status !== "ready"} className="pointer-events-none absolute inset-x-0 top-0 z-20 flex [&[hidden]]:hidden items-start justify-between gap-2 p-2 sm:p-4">
@@ -315,6 +335,9 @@ export default function CampusPreview() {
         <div className="pointer-events-auto flex flex-wrap justify-end gap-1.5">
           <button ref={mapButtonRef} type="button" aria-expanded={showMap} aria-controls={showMap ? "campus-map" : undefined} onClick={() => showMap ? closeMap() : setShowMap(true)} className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]">
             الخريطة
+          </button>
+          <button type="button" onClick={enterDirectory} className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]">
+            العرض الخفيف
           </button>
           <button
             type="button"
@@ -439,6 +462,7 @@ export default function CampusPreview() {
         <section className="absolute inset-0 z-40 overflow-y-auto bg-[#0c1424] p-4 pt-24">
           <div className="mx-auto max-w-xl">
             <a href="/" className="mb-3 inline-block rounded-full bg-white/10 px-4 py-2">خروج</a>
+            <span aria-hidden="true" className="mb-2 block h-12 w-12 bg-contain bg-center bg-no-repeat" style={{ backgroundImage: "url(/aact-logo.png)" }} />
             <h2 ref={fallbackTitleRef} tabIndex={-1} className="mb-1 text-lg font-black">{status === "simple" ? "دليل مكاتب الأكاديمية" : "تعذّر تشغيل العرض ثلاثي الأبعاد على هذا الجهاز"}</h2>
             <p className="mb-4 text-sm text-white/70">
               يمكنك استخدام الخدمات والحوار من دليل المكاتب.

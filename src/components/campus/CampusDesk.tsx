@@ -8,7 +8,7 @@ import CampusVoice from "./CampusVoice";
 
 export type Program = { id: string; title: string; supervisor?: string | null; applicantOnly?: boolean };
 type Card = { desk: string; title: string; detail: string; href: string; label: string; programId?: string; startsAt?: string; endsAt?: string };
-export type VisitData = { name: string | null; programs: Program[]; cards: Card[] };
+export type VisitData = { name: string | null; programs: Program[]; cards: Card[]; grantStatus?: "verified" | "unverified" };
 
 export function useVisitData() {
   const [data, setData] = useState<VisitData | null>();
@@ -179,6 +179,13 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
     if (desk === "reception") return !!data.name && c.label !== "مراجعة المنحة" && !c.href.startsWith("/apply?program=");
     return c.desk === desk || (desk === "faculty-exams" && c.desk === "exams-appeals");
   });
+  const grantNotice = desk === "finance-scholarships"
+    ? data.grantStatus === "verified"
+      ? cards.some(card => card.label === "مراجعة المنحة") ? null : program
+        ? "لا تظهر منح متاحة لبرنامج «" + program.title + "» حاليًا."
+        : "لا تظهر منح عامة متاحة حاليًا."
+      : data.grantStatus === "unverified" ? "تعذّر التحقق من كل المنح الآن. القائمة الظاهرة قد لا تكون كاملة." : null
+    : null;
   return <>
     <form className="mb-2 flex gap-2" onSubmit={e => { e.preventDefault(); void ask(question); }}>
       <input value={question} onChange={e => setQuestion(e.target.value)} disabled={pending} maxLength={500}
@@ -209,6 +216,7 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
     {data.name && (reply || desk === "administration" || desk === "support") &&
       <MessageDraft key={"admin-" + (program?.id ?? "")} program={program} meeting={false}
         office={directory.find(p => p.id === (destination ?? desk))?.role ?? "الاستقبال"} question={submitted} />}
+    {grantNotice && <p role="status" className="my-2 text-sm text-amber-100">{grantNotice}</p>}
     {cards.length > 0 && <details open={desk !== "reception" && cards.length <= 5} className="my-3 text-sm">
       <summary className="cursor-pointer text-sky-100">{desk === "reception" ? "متابعة ملفي" : "الخدمات المتاحة"} ({cards.length})</summary>
       {cards.map((c, i) => <div key={i} className="my-2 rounded-xl border border-white/15 p-3">
