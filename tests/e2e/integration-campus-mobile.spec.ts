@@ -257,7 +257,12 @@ test('iPhone gate: characters attach and map research frames desk and person', a
     const ids = (await canvas.getAttribute('data-characters'))?.split(',') ?? []
     return ['visitor', 'reception', 'research'].every(id => ids.includes(id))
   }, { timeout: 30_000 }).toBe(true)
-  await expect(page.getByRole('alert')).toHaveCount(0)
+  // Scope to the campus <main>: Next.js injects its route announcer
+  // (role="alert", shadow DOM at the end of <body>) on every App Router
+  // page, so a page-wide count is 1 even with every character attached
+  // (run 50117020627, both browsers). The campus degraded banner lives
+  // inside <main>, so a real missing-element alert still fails here.
+  await expect(page.locator('main').getByRole('alert')).toHaveCount(0)
 
   await tapScene(page.getByRole('button', { name: 'الخريطة', exact: true }))
   await tapScene(page.getByRole('button', { name: 'البحوث والشهادات', exact: true }))
