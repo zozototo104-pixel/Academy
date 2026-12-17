@@ -1,4 +1,4 @@
-import { meetingSelection } from '../../src/lib/campus-meeting'
+import { meetingSelection, supervisionRows } from '../../src/lib/campus-meeting'
 import { suggest } from '../../src/lib/campus-intents'
 import { expect, test } from 'bun:test'
 import { createElement } from 'react'
@@ -58,4 +58,13 @@ test('meeting links never fall back to a different human or a model', () => {
   expect(meetingSelection([row('first'), row('first')], location)).toEqual([])
   expect(meetingSelection([row('first', 'AI')], location)).toEqual([])
   expect(meetingSelection([row('first')], { ...location, search: '?tab=supervision' })).toBeNull()
+})
+
+test('ordinary programme links preserve AI supervision and never open a different programme', () => {
+  const first = { admission: { programId: 'first', status: 'SUPERVISOR_ASSIGNED', supervisionMode: 'AI' } }
+  const second = { admission: { ...first.admission, programId: 'second' } }
+  const location = { pathname: '/dashboard/program/first', search: '?tab=supervision' }
+  expect(supervisionRows([second, first], location)).toEqual([first])
+  expect(supervisionRows([second], location)).toEqual([])
+  expect(supervisionRows([second, first], { ...location, pathname: '/dashboard' })).toEqual([second, first])
 })

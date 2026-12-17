@@ -12,6 +12,8 @@ describe('campus context isolation', () => {
       const student = { id:'s1', name:'Student', role:'STUDENT', status:'ACTIVE', email:'s1@test', emailVerifiedAt:new Date() }
       let actor = null
       let grants = false
+      let researchRequired = true
+      let archive = null
       const app = { id:'a1',programRef:{slug:'course',category:'DIPLOMA'}, program:'Course', programId:'p1', status:'SUPERVISOR_ASSIGNED', supervisionMode:'HUMAN',
         supervisor:{name:'Advisor',status:'ACTIVE',role:'SUPERVISOR'} }
       let applications = [app]
@@ -68,12 +70,12 @@ describe('campus context isolation', () => {
       mock.module('@/lib/trainer-portal-scope',()=>({excludeTrainerPayments:{}}))
       mock.module('@/lib/program-tracks',()=>({isGenericAllSpecializationsProgram:()=>false}))
       mock.module('@/lib/academic-research',()=>({ACADEMIC_RESEARCHER_SLUG:'research',isAcademicResearchIntakeOpen:()=>false}))
-      mock.module('@/lib/enrollment-status',()=>({enrollmentArchiveMode:()=>null,studyPeriodFields:{},OPEN_ENROLLMENT_STATUSES:['ACTIVE']}))
+      mock.module('@/lib/enrollment-status',()=>({enrollmentArchiveMode:()=>archive,studyPeriodFields:{},OPEN_ENROLLMENT_STATUSES:['ACTIVE']}))
       mock.module('@/lib/lectures/config',()=>({isLecturesEnabledForProgram:()=>true}))
       mock.module('@/lib/lectures/cohort-audience',()=>({studentLectureAudience:(userId,ids)=>({userId,ids})}))
       mock.module('@/lib/assessment-attempt-policy',()=>({getAssessmentMaxAttempts:()=>3,buildAssessmentPolicy:()=>({})}))
       mock.module('@/lib/scholarship-waitlist',()=>({scholarshipOrganizationEnabled:()=>grants}))
-      mock.module('@/lib/rules-snapshot',()=>({readEnrollmentSnapshot:async()=>({}),graduationResearchRequirement:()=>true}))
+      mock.module('@/lib/rules-snapshot',()=>({readEnrollmentSnapshot:async()=>({}),graduationResearchRequirement:()=>researchRequired}))
       mock.module('@/lib/service-flows',()=>({getServiceFlow:()=>null}))
       mock.module('@/lib/progression',()=>({progressionGate:async (_,e)=>{assert.equal(e.id,'en1'); return {open:false,reasons:['approval pending']}}}))
       const {readCampusContext} = await import('./src/lib/campus-context.ts')
@@ -95,6 +97,14 @@ describe('campus context isolation', () => {
       assert.equal(personal.cards.filter(c=>c.title==='Grant').length,1)
       assert.ok(personal.cards.some(c=>c.href.endsWith('invoice=I%261') && c.detail.includes('2.35 USD')))
       assert.ok(!/hidden|other|s1@test|admissionId/.test(JSON.stringify(personal)))
+      for (const requirement of [false, null]) {
+        researchRequired = requirement
+        assert.ok(!(await readCampusContext()).cards.some(c=>c.href.includes('tab=thesis')))
+      }
+      researchRequired = true
+      archive = 'GRADUATED'
+      assert.ok(!(await readCampusContext()).cards.some(c=>c.href.includes('tab=thesis')))
+      archive = null
       assert.ok(personal.cards.some(c=>c.desk==='advisor' && c.href.endsWith('?tab=supervision')))
       applications=[{...app,supervisor:{...app.supervisor,name:'New Advisor'}}]
       const changed=await readCampusContext()

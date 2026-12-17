@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { meetingSelection } from '@/lib/campus-meeting'
+import { meetingSelection, supervisionRows } from '@/lib/campus-meeting'
 import { api } from '@/lib/store'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -101,7 +101,7 @@ export function StudentSupervisionTab() {
     try {
       const d = await api<{ supervision: SupervisionRow[]; active: SupervisionRow | null }>('/api/my/supervision')
       const requested = meetingSelection(d.supervision || [], window.location)
-      const list = requested ?? d.supervision ?? []
+      const list = requested ?? supervisionRows(d.supervision || [], window.location)
       setMeeting(requested !== null)
       if (requested !== null) setAudience('HUMAN')
       setRows(list)

@@ -259,7 +259,8 @@ export async function readCampusContext(): Promise<CampusContext> {
         const flow = getServiceFlow(app.programRef.slug)
         if (flow ? !flow.isStudyProgram : app.programRef.category === 'SERVICE') continue
         const registration = enrollments.find(e => e.programId === app.programId && ['ACTIVE','COMPLETED'].includes(e.status))
-        if (!registration || graduationResearchRequirement(await readEnrollmentSnapshot(db, registration.id)) === false) continue
+        if (!registration || enrollmentArchiveMode(registration, now) ||
+            graduationResearchRequirement(await readEnrollmentSnapshot(db, registration.id)) !== true) continue
         const date = submission.status === 'SCHEDULED' && submission.defenseDate
           ? ' · ' + submission.defenseDate.toLocaleString('ar', { timeZone: 'Asia/Gaza' }) + ' بتوقيت غزة' : ''
         cards.push({ desk: 'research', title: app.program, programId: app.programId,
