@@ -27,7 +27,11 @@ describe('campus context isolation', () => {
           return [{title:'Grant',scope:'SPECIFIC',programs:[{programId:'p1'},{programId:'other'}]}]
         }},
         admissionApplication:{findMany:async q=>{assert.deepEqual(q.where,{userId:'s1',email:'s1@test'}); return applications}},
-        enrollment:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{programId:'p1',program:{titleAr:'Course'},status:'ACTIVE',cohortMemberships:[]}]}},
+        enrollment:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{id:'en1',programId:'p1',program:{titleAr:'Course'},status:'ACTIVE',cohortMemberships:[]}]}},
+        enrollmentSemesterState:{findMany:async q=>{
+          assert.deepEqual(q.where,{semester:2,enrollmentId:{in:['en1']}})
+          return [{enrollmentId:'en1',status:'OPEN'},{enrollmentId:'other',status:'OPEN'}]
+        }},
         certificate:{findFirst:async q=>{assert.equal(q.where.userId,'s1'); return null}},
         payment:{findMany:async q=>{
           assert.equal(q.where.status,'UNPAID')
@@ -63,6 +67,7 @@ describe('campus context isolation', () => {
       mock.module('@/lib/lectures/cohort-audience',()=>({studentLectureAudience:(userId,ids)=>({userId,ids})}))
       mock.module('@/lib/assessment-attempt-policy',()=>({getAssessmentMaxAttempts:()=>3,buildAssessmentPolicy:()=>({})}))
       mock.module('@/lib/scholarship-waitlist',()=>({scholarshipOrganizationEnabled:()=>grants}))
+      mock.module('@/lib/progression',()=>({progressionGate:async (_,e)=>{assert.equal(e.id,'en1'); return {open:false,reasons:['approval pending']}}}))
       const {readCampusContext} = await import('./src/lib/campus-context.ts')
       for(const visitor of [null,{...student,role:'SUPERVISOR'},{...student,emailVerifiedAt:null},{...student,status:'DISABLED'}]){
         actor=visitor
@@ -77,6 +82,7 @@ describe('campus context isolation', () => {
       grants=true
       const personal=await readCampusContext()
       assert.deepEqual(personal.programs,[{id:'p1',title:'Course',supervisor:'Advisor'}])
+      assert.deepEqual(personal.cards.filter(c=>c.desk==='academic-supervisor').map(c=>c.detail),['approval pending'])
       assert.equal(personal.cards.filter(c=>c.title==='Grant').length,1)
       assert.ok(personal.cards.some(c=>c.href.endsWith('invoice=I%261') && c.detail.includes('2.35 USD')))
       assert.ok(!/hidden|other|s1@test|admissionId/.test(JSON.stringify(personal)))
@@ -91,6 +97,11 @@ describe('campus context isolation', () => {
       assert.equal((await readCampusContext()).programs[0].admissionId,undefined)
       applications=[{...app,supervisionMode:'AI'}]
       assert.equal((await readCampusContext()).programs[0].admissionId,undefined)
+      applications=[app,{...app,id:'a4',programId:'p3',status:'UNDER_REVIEW'}]
+      const applicant=(await readCampusContext()).programs.find(p=>p.id==='p3')
+      assert.equal(applicant.applicantOnly,true)
+      assert.equal(applicant.admissionId,undefined)
+      assert.equal(applicant.supervisor,null)
       actor=null
       assert.ok(!/Student|Advisor|I%261/.test(JSON.stringify(await readCampusContext())))
     `], { cwd: join(import.meta.dir, '../..') })

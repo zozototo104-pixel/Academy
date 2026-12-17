@@ -9,6 +9,7 @@ import {
   type CampusRoomId,
   type CampusStaff,
 } from "./campus-data";
+import CampusAcademic from "./CampusAcademic";
 import { CampusDesk, useVisitData } from "./CampusDesk";
 import { deskFor, services, visits } from "./campus-services";
 import type { CampusSceneApi } from "./campus-scene";
@@ -39,6 +40,7 @@ export default function CampusPreview() {
       .map(c => c.desk === "exams-appeals" ? "faculty-exams" : c.desk) ?? [];
     apiRef.current?.setTasks(markers);
   }, [data, program, status]);
+  const applicant = !!program && "applicantOnly" in program && !!program.applicantOnly;
   const [night, setNight] = useState(false);
   const [overview, setOverview] = useState(false);
   const [showMap, setShowMap] = useState(false);
@@ -119,6 +121,12 @@ export default function CampusPreview() {
   const near = directory.find((p) => p.id === nearId) ?? null;
   const topic = talkingTo?.topics.find((t) => t.id === topicId) ?? null;
 
+  function topicLink(label: string, href: string): [string, string] {
+    if (!program || !/^\/dashboard(?:\?|$)/.test(href) || /tab=(payments|researcher)/.test(href)) return [label, href];
+    if (applicant) return ["تتبّع طلبك", "/apply?tab=track"];
+    return [label, "/dashboard/program/" + encodeURIComponent(program.id) + href.slice("/dashboard".length)];
+  }
+
   const moveJoystick = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     let x = (e.clientX - (rect.left + rect.width / 2)) / (rect.width / 2);
@@ -151,9 +159,9 @@ export default function CampusPreview() {
       closeDialogue();
       setDestination(person);
       apiRef.current?.setOverview(false);
-      apiRef.current?.guide(id);
+      apiRef.current?.guide(person.id);
     } else {
-      if (status === "ready") apiRef.current?.visit(id);
+      if (status === "ready") apiRef.current?.visit(person.id);
       openDialogue(person);
     }
   };
@@ -178,7 +186,7 @@ export default function CampusPreview() {
       />
 
       {/* Header */}
-      <header hidden={!!talkingTo} className="pointer-events-none absolute inset-x-0 top-0 z-20 flex [&[hidden]]:hidden items-start justify-between gap-2 p-2 sm:p-4">
+      <header hidden={!!talkingTo || status !== "ready"} className="pointer-events-none absolute inset-x-0 top-0 z-20 flex [&[hidden]]:hidden items-start justify-between gap-2 p-2 sm:p-4">
         <div className="pointer-events-auto rounded-2xl border border-white/15 bg-[#0d1628]/90 px-2.5 py-1.5 sm:px-4 sm:py-2.5 shadow-xl">
           <h1 className="whitespace-nowrap text-[12px] font-black leading-tight sm:text-xl">مقر الأكاديمية الافتراضي</h1>
           <p className="text-[10px] leading-4 text-sky-200/90 sm:text-xs">
@@ -384,11 +392,16 @@ export default function CampusPreview() {
             {data.programs.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
           </select>}
           <p aria-live="polite" className="mb-3 text-sm leading-6">{topic ? topic.answer.replace(/^مسار معاينة — /, "") : talkingTo.greeting}</p>
-          {data && <CampusDesk key={JSON.stringify([talkingTo.id, program?.id, program?.admissionId, topicId])} desk={talkingTo.id} data={data} program={program}
+          {program && !applicant &&
+            ["academic-supervisor", "advisor", "exams-appeals", "faculty-exams"].includes(talkingTo.id) &&
+            <CampusAcademic key={program.id} programId={program.id} />}
+          {data && <CampusDesk key={JSON.stringify([talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program}
             answer={topic?.answer.replace(/^مسار معاينة — /, "") ?? talkingTo.greeting} move={move} canWalk={status === "ready"} />}
           {topic && (
             <div className="mb-3 flex flex-wrap gap-2">
-              {services[topic.id]?.map(([label, href]) => (
+              {services[topic.id]?.map(([label, href]) => topicLink(label, href))
+                .filter((link, i, links) => links.findIndex(other => other[1] === link[1]) === i)
+                .map(([label, href]) => (
                 <a key={href} href={href} target="_blank" rel="noopener noreferrer" className="rounded-xl bg-teal-700 px-4 py-2 text-sm font-bold">{label} ↗</a>
               ))}
             </div>

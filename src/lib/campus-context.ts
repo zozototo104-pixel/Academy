@@ -10,8 +10,8 @@ import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { scholarshipOrganizationEnabled } from '@/lib/scholarship-waitlist'
 import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessment-attempt-policy'
 
-type CampusProgram = { id: string; title: string; supervisor: string | null }
-type CampusCard = { desk: string; title: string; detail: string; label: string; href: string; programId?: string }
+type CampusProgram = { id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
+type CampusCard = { desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
 export type CampusContext = { name: string | null; programs: CampusProgram[]; cards: CampusCard[] }
 
 const applicationLabels: Record<string, string> = {
@@ -98,7 +98,7 @@ export async function readCampusContext(): Promise<CampusContext> {
     db.enrollment.findMany({
       where: { userId: user.id, status: { in: [...OPEN_ENROLLMENT_STATUSES, 'EXPIRED'] } },
       select: {
-        programId: true, status: true, createdAt: true, renewedUntil: true, extensionDays: true, certificateNo: true,
+        id: true, programId: true, status: true, createdAt: true, renewedUntil: true, extensionDays: true, certificateNo: true,
         program: { select: { titleAr: true, ...studyPeriodFields } },
         cohortMemberships: {
           where: { releasedAt: null, cohort: { status: 'SCHEDULE_APPROVED', activatedAt: { not: null } } },
@@ -163,16 +163,42 @@ export async function readCampusContext(): Promise<CampusContext> {
     }
   }
 
+  // Only check a second semester actually recorded for this student's
+  // enrolment. The gate is not permission to start an exam or submit work.
+  const active = enrollments.filter(e => e.status === 'ACTIVE' && !enrollmentArchiveMode(e, now))
+  if (active.length) {
+    const states = await db.enrollmentSemesterState.findMany({
+      where: { semester: 2, enrollmentId: { in: active.map(e => e.id) } },
+      select: { enrollmentId: true, status: true },
+    })
+    if (states.length) {
+      const { progressionGate } = await import('@/lib/progression')
+      for (const state of states) {
+        const enrollment = active.find(e => e.id === state.enrollmentId)
+        if (!enrollment) continue
+        const { id, programId, program } = enrollment
+        const gate = await progressionGate(db, { id, userId: user.id, programId }, 2, program.category)
+          .catch(() => ({ open: false, reasons: ['تعذّر التحقق من متطلبات الانتقال'] }))
+        const detail = state.status === 'CLOSED' ? 'الفصل الثاني مغلق في سجل الدراسة.'
+          : gate.open ? 'استوفيت متطلبات الانتقال للفصل الثاني. راجع مواعيد الأنشطة في البرنامج.'
+          : gate.reasons.join(' · ') || 'راجع متطلبات الانتقال في البرنامج.'
+        cards.push({ desk: 'academic-supervisor', title: program.titleAr, programId, detail,
+          label: 'حالة الفصل الثاني', href: programLink(programId) })
+      }
+    }
+  }
+
   if (lectureIds.length) {
     const sessions = await db.lectureSession.findMany({
       where: { series: studentLectureAudience(user.id, lectureIds), status: { in: ['SCHEDULED', 'LIVE'] }, endsAt: { gt: now } },
-      select: { title: true, startsAt: true, series: { select: { programId: true } }, lecturer: { select: { name: true } } },
+      select: { title: true, startsAt: true, endsAt: true, series: { select: { programId: true } }, lecturer: { select: { name: true } } },
       orderBy: { startsAt: 'asc' }, take: 12,
     })
     const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' })
     for (const session of sessions) {
       const id = session.series.programId
       cards.push({ desk: 'lecturer', programId: id, title: session.title,
+        startsAt: session.startsAt.toISOString(), endsAt: session.endsAt.toISOString(),
         detail: [session.lecturer?.name, date.format(session.startsAt) + ' بتوقيت غزة'].filter(Boolean).join(' · '),
         href: programLink(id) + '?tab=lectures', label: 'فتح المحاضرات' })
     }
@@ -198,6 +224,11 @@ export async function readCampusContext(): Promise<CampusContext> {
   }
 
   for (const app of applications) {
+    // Requests can predate enrolment. Expose their program for filtering,
+    // without granting study or supervision tools.
+    if (app.programId && !programs.some(p => p.id === app.programId)) {
+      programs.push({ id: app.programId, title: app.program, supervisor: null, applicantOnly: true })
+    }
     const waiting = app.learningWaitingRegistration
     const reserved = waiting && waiting.userId === user.id && waiting.programId === app.programId &&
       !waiting.activatedAt && !waiting.releasedAt && app.status === 'AWAITING_TUITION'
