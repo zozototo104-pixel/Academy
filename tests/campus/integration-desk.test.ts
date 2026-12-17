@@ -1,0 +1,48 @@
+import { suggest } from '../../src/lib/campus-intents'
+import { expect, test } from 'bun:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { CampusDesk, lectureTiming, type Program } from '../../src/components/campus/CampusDesk'
+
+test('lecture countdown describes scheduled time only, including the exact boundaries', () => {
+  const start = '2026-12-17T10:00:00+02:00'
+  const end = '2026-12-17T11:00:00+02:00'
+  expect(lectureTiming(start, end, Date.parse(start) - 61000)).toContain('2 د')
+  expect(lectureTiming(start, end, Date.parse(start))).toContain('التحقق')
+  expect(lectureTiming(start, end, Date.parse(end))).toContain('انتهى')
+  expect(lectureTiming(end, start)).toBeNull()
+  expect(lectureTiming('bad', end)).toBeNull()
+})
+
+const p = { id: 'first', title: 'Course', supervisor: 'Advisor' }
+function render(desk: string, program?: Program, name: string | null = 'Student') {
+  const cards = ['first','second'].map(programId => ({
+    programId, title: 'Grant ' + programId, label: 'مراجعة المنحة', desk: 'finance-scholarships',
+    detail: 'programme grant', href: '/apply?program=' + programId,
+  }))
+  return renderToStaticMarkup(createElement(CampusDesk, {
+    desk, program, data: { name, programs: program ? [program] : [], cards },
+    answer: '', canWalk: false, move: () => {},
+  }))
+}
+
+test('meeting drafts go through the selected programme and unavailable channels stay hidden', () => {
+  const html = render('advisor', p)
+  expect(html).toContain('مسودة طلب لقاء')
+  expect(html).toContain('/dashboard/program/first?tab=supervision')
+  expect(render('advisor', { ...p, applicantOnly: true })).not.toContain('مسودة طلب لقاء')
+  expect(render('advisor', { ...p, supervisor: 'المشرف الأكاديمي الذكي' })).not.toContain('مسودة طلب لقاء')
+  expect(render('support', p)).toContain('/dashboard?tab=messages')
+  expect(render('support', undefined, null)).not.toContain('/dashboard?tab=messages')
+})
+
+test('the finance desk filters other programme grants as strictly as the dialogue', () => {
+  const html = render('finance-scholarships', p)
+  expect(html).toContain('Grant first')
+  expect(html).not.toContain('Grant second')
+})
+
+test('admission follow-up is distinct from progress through a course', () => {
+  expect(suggest('وين وصلت في طلب القبول؟')[0]?.id).toBe('status')
+  expect(suggest('وين وصلت في دراستي؟')[0]?.id).toBe('progress')
+})

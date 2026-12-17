@@ -33,6 +33,7 @@ export function suggest(question: string) {
     "semester-two", "mode", "certificates", "research", "appeal", "contact", "lecture",
     "pay", "progress", "login",
   ];
+  if (/وصل.*طلب|طلب.*وصل/.test(q)) preferred.unshift("status");
   if (/معادل/.test(q)) preferred.unshift("register");
   if (/تسجيل الدخول|كلم[هة] المرور/.test(q)) preferred.unshift("login");
   if (/تتبع|متابع|حال[ةه]|طلبي|تم قبولي|قبلتوني|نواقص|ناقص|مستند|مرفق|وثيق|وثائق|اوراق/.test(q)) preferred.push("status");

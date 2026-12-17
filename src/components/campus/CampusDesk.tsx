@@ -6,8 +6,8 @@ import { pathForView } from "../../lib/app-routes";
 import { directory } from "./campus-data";
 import CampusVoice from "./CampusVoice";
 
-export type Program = { id: string; title: string; supervisor?: string | null; applicantOnly?: boolean; admissionId?: string };
-type Card = { desk: string; title: string; detail: string; href: string; label: string; programId?: string };
+export type Program = { id: string; title: string; supervisor?: string | null; applicantOnly?: boolean };
+type Card = { desk: string; title: string; detail: string; href: string; label: string; programId?: string; startsAt?: string; endsAt?: string };
 export type VisitData = { name: string | null; programs: Program[]; cards: Card[] };
 
 export function useVisitData() {
@@ -48,33 +48,58 @@ export function useVisitData() {
   return { data, retry: () => update(n => n + 1) };
 }
 
-function MessageSupervisor({ program }: { program: Program }) {
-  const [draft, setDraft] = useState("");
-  const [status, setStatus] = useState<"idle" | "sending" | "sent" | "unknown">("idle");
-  const lock = useRef(false);
-  async function send() {
-    if (lock.current || !draft.trim() || !program.admissionId) return;
-    lock.current = true;
-    setStatus("sending");
+export function lectureTiming(start?: string, end?: string, now = Date.now()) {
+  const from = Date.parse(start ?? "");
+  const to = Date.parse(end ?? "");
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return null;
+  if (now >= to) return "انتهى الموعد المجدول";
+  if (now >= from) return "حان الموعد، افتح المحاضرات للتحقق من إتاحة الدخول";
+  const minutes = Math.ceil((from - now) / 60000);
+  if (minutes > 1440) return null;
+  return "باقٍ على الموعد " + (minutes >= 60 ? Math.floor(minutes / 60) + " س و" : "") + minutes % 60 + " د";
+}
+
+function LectureTime({ card }: { card: Card }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const label = lectureTiming(card.startsAt, card.endsAt, now);
+  return label ? <p className="mb-2 text-teal-200">{label}</p> : null;
+}
+
+// Keep the text only in this mounted conversation. Recipient selection,
+// authorization and the actual send belong to the existing student channel.
+function MessageDraft({ program, office, question, meeting }: {
+  program?: Program; office: string; question: string; meeting: boolean;
+}) {
+  const [text, edit] = useState<string | null>(null);
+  const [notice, inform] = useState("");
+  const subject = meeting ? "أرغب في تحديد موعد لقاء إشرافي." : "أرجو متابعة طلبي لدى " + office + ".";
+  const draft = text ?? [subject, program?.title, question].filter(Boolean).join("\n");
+  const href = pathForView("dashboard", meeting ? { programId: program?.id, tab: "supervision" } : { tab: "messages" });
+  async function copy() {
     try {
-      const result = await fetch("/api/supervisor/messages", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ admissionId: program.admissionId, scope: "SUPERVISION", audience: "HUMAN", mode: "TEXT", content: draft.trim() }),
-      });
-      if (!result.ok || !(await result.json()).ok) throw new Error();
-      lock.current = false;
-      setStatus("sent");
-      setDraft("");
+      await navigator.clipboard.writeText(draft);
+      inform("نُسخت المسودة. الصقها في المحادثة بعد مراجعة المستلم.");
     } catch {
-      setStatus("unknown");
+      inform("حدّد نص المسودة وانسخه يدويًا.");
     }
   }
+  const label = meeting ? "طلب لقاء مع المشرف" : "تصعيد للإدارة";
   return <details className="my-3 rounded-xl border border-amber-200/30 p-3 text-sm">
-    <summary className="cursor-pointer text-amber-100">رسالة مباشرة إلى {program.supervisor} · {program.title}</summary>
-    <textarea disabled={status === "sending" || status === "unknown"} value={draft} onChange={e => { setStatus("idle"); setDraft(e.target.value); }} maxLength={1500}
-      aria-label="رسالة للمشرف البشري" className="my-2 w-full rounded-lg bg-white/10 p-2 text-base" />
-    <button type="button" disabled={!draft.trim() || status !== "idle"} onClick={send} className="rounded-lg bg-teal-700 p-2 disabled:opacity-50">إرسال لمشرف البرنامج البشري الحالي</button>
-    <p role="status">{status === "sending" ? "جارٍ الإرسال…" : status === "sent" ? "أُرسلت الرسالة." : status === "unknown" ? "تعذّر تأكيد الإرسال. راجع المحادثة في صفحة الإشراف قبل إعادة المحاولة." : ""}</p>
+    <summary className="cursor-pointer text-amber-100">{label}</summary>
+    <p className="mt-2">راجع المسودة واحذف أي معلومات حساسة. لن تُرسل إلا من صفحة المراسلة.</p>
+    <textarea value={draft} onChange={e => { edit(e.target.value); inform(""); }} maxLength={1500}
+      aria-label={"مسودة " + label} rows={4} className="my-2 w-full rounded-lg bg-white/10 p-2 text-base" />
+    <div className="flex flex-wrap gap-2">
+      <button type="button" disabled={!draft.trim()} onClick={copy} className="rounded-lg border px-3 py-2">نسخ المسودة</button>
+      <a href={href} target="_blank" rel="noopener noreferrer" className="rounded-lg bg-teal-700 px-3 py-2">
+        {meeting ? "فتح الإشراف" : "فتح رسائل الإدارة"} ↗
+      </a>
+    </div>
+    <p role="status">{notice}</p>
   </details>;
 }
 
@@ -107,6 +132,7 @@ type Props = {
 };
 export function CampusDesk({ desk, data, program, answer, move, canWalk }: Props) {
   const [question, setQuestion] = useState("");
+  const [submitted, setSubmitted] = useState("");
   const [reply, setReply] = useState<Reply>();
   const [pending, setPending] = useState(false);
   const request = useRef<AbortController | null>(null);
@@ -116,6 +142,8 @@ export function CampusDesk({ desk, data, program, answer, move, canWalk }: Props
     const controller = new AbortController();
     request.current = controller;
     setPending(true);
+    setSubmitted(question.trim());
+    setReply(undefined);
     const timer = window.setTimeout(() => controller.abort(), 20000);
     try {
       const res = await fetch("/api/campus/talk", {
@@ -160,11 +188,16 @@ export function CampusDesk({ desk, data, program, answer, move, canWalk }: Props
         {canWalk && <button type="button" className="p-2 text-amber-200" onClick={() => move(target.id,true)}>أرشدني مشيًا</button>}
       </div>}
     </div>}
-    {desk === "advisor" && program?.admissionId && program.supervisor && <MessageSupervisor program={program} />}
+    {desk === "advisor" && program?.supervisor && !program.applicantOnly && program.supervisor !== "المشرف الأكاديمي الذكي" &&
+      <MessageDraft key={"meeting-" + program.id} program={program} office="الإشراف" question={submitted} meeting />}
+    {data.name && (reply || desk === "administration" || desk === "support") &&
+      <MessageDraft key={"admin-" + (program?.id ?? "")} program={program} meeting={false}
+        office={directory.find(p => p.id === (destination ?? desk))?.role ?? "الاستقبال"} question={submitted} />}
     {cards.length > 0 && <details open={desk !== "reception" && cards.length <= 5} className="my-3 text-sm">
       <summary className="cursor-pointer text-sky-100">{desk === "reception" ? "متابعة ملفي" : "الخدمات المتاحة"} ({cards.length})</summary>
       {cards.map((c, i) => <div key={i} className="my-2 rounded-xl border border-white/15 p-3">
         <b>{c.title}</b><p className="my-1 text-white/80">{c.detail}</p>
+        {c.desk === "lecturer" && c.startsAt && c.endsAt && <LectureTime card={c} />}
         <a href={c.href} target="_blank" rel="noopener noreferrer" className="inline-block rounded-lg bg-teal-700 px-3 py-2">{c.label} ↗</a>
         {desk === "reception" && <button type="button" className="p-2 text-amber-200" onClick={() => move(c.desk === "exams-appeals" ? "faculty-exams" : c.desk,false)}>زيارة المكتب</button>}
       </div>)}
