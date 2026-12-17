@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { publicCurriculumProgram } from '@/lib/learning-material-policy'
+import { active, books, units, guides, sections } from '@/lib/campus-publications'
 import { historicLocalBookKey } from '@/lib/legacy-local-book'
 import { getFileStreamFromStorageOrBase64 } from '@/lib/storage'
 import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
@@ -10,22 +10,6 @@ export const runtime = 'nodejs'
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
 const unavailable = () => new NextResponse('المادة غير متاحة للنشر في المكتبة حاليًا.', { status: 404, headers })
 const failure = () => new NextResponse('تعذّر تحميل المادة الآن. ارجع للمكتبة وحاول مرة أخرى.', { status: 503, headers })
-const active = { active: true, NOT: [
-  { slug: { startsWith: 'qa-full-journey-' } }, { slug: 'launch-quality-diagnostic-program' },
-  { titleAr: { startsWith: 'برنامج جودة رحلة كاملة QA' } },
-] }
-const publicProgram = { ...active, AND: [publicCurriculumProgram] }
-// Unreleased intakes and cohort-specific work are never public. A book
-// in an ordinary catalogue has no separate publication flag.
-const books = {
-  program: active,
-  OR: [
-    { program: publicProgram, learningMilestones: { none: {} }, materialIntakes: { none: {} } },
-    { learningMilestones: { some: { status: 'CONFIRMED' as const, releasedAt: { not: null }, releaseCohortId: null } } },
-  ],
-}
-const units = { program: publicProgram, cohortCurriculumVersionId: null, status: 'APPROVED' }
-const guides = { program: publicProgram, status: 'PUBLISHED', OR: [{ unitId: null }, { unit: { is: units } }] }
 const program = { select: { titleAr: true } }
 const base = { id: true, title: true, semester: true, programId: true, program } as const
 
@@ -60,14 +44,6 @@ export async function GET(request: NextRequest) {
     })
     return NextResponse.json({ programs, items: items.slice(0, 18), more: items.length > 18 }, { headers })
   } catch { return failure() }
-}
-
-function array(raw: string | null) {
-  try { const rows: unknown = JSON.parse(raw || '[]'); return Array.isArray(rows) ? rows : [] } catch { return [] }
-}
-function sections(raw: string | null) {
-  return array(raw).flatMap(row => typeof row === 'string' ? [row] :
-    [row?.heading || row?.title, row?.body || row?.summary || row?.content].filter(value => typeof value === 'string'))
 }
 
 // No reusable public file URL and no change to /api/books/:id/download.

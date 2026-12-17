@@ -72,6 +72,7 @@ export function CampusLibrary({ start, close }: { start: Shelf; close: () => voi
   const modal = useRef<HTMLDialogElement>(null);
   const [kind, shelf] = useState<Shelf>(start);
   const [filter, change] = useState(initial);
+  const [specialty, setSpecialty] = useState("");
   const [draft, type] = useState("");
   const [related, select] = useState<Publication>();
   const [revision, refresh] = useState(0);
@@ -81,7 +82,7 @@ export function CampusLibrary({ start, close }: { start: Shelf; close: () => voi
     return () => dialog?.close();
   }, []);
   const open = (section: Shelf, item?: Publication) => {
-    shelf(section); type(""); select(item); change({ ...initial, book: item?.id ?? "" }); modal.current?.scrollTo(0,0);
+    shelf(section); type(""); setSpecialty(""); select(item); change({ ...initial, book: item?.id ?? "" }); modal.current?.scrollTo(0,0);
   };
   const page = (step: number) => { change({ ...filter, page: filter.page + step }); modal.current?.scrollTo(0,0); };
   const research = kind === "research";
@@ -103,10 +104,10 @@ export function CampusLibrary({ start, close }: { start: Shelf; close: () => voi
       {!research && <div className="mb-3 flex flex-wrap gap-2">{(["book", "unit", "guide"] as const).map(k =>
         <button key={k} aria-pressed={kind === k} className={kind === k ? primary : button} onClick={() => open(k)}>{labels[k]}</button>)}</div>}
       {related && <button className={button + " mb-2"} onClick={() => open("unit")}>شروح {related.title} · إلغاء التصفية ×</button>}
-      <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); change({ ...filter, page: 1, q: draft.trim() }); refresh(n => n+1); }}>
+      <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); change({ ...filter, page: 1, q: draft.trim(), program: specialty.trim() }); refresh(n => n+1); }}>
         <input aria-label="بحث المكتبة" type="search" maxLength={100} value={draft} list={research ? undefined : "library-programs"} onChange={e => type(e.target.value)}
           className="min-w-0 flex-auto rounded-lg border bg-white p-2" placeholder={research ? "عنوان البحث أو اسم الباحث" : "العنوان أو البرنامج أو المؤلف"} />
-        {research ? <input aria-label="التخصص" placeholder="التخصص" className="min-w-0 rounded-lg border bg-white p-2" value={filter.program} onChange={e => change({ ...filter, program: e.target.value, page: 1 })} /> :
+        {research ? <input aria-label="التخصص" placeholder="التخصص" className="min-w-0 rounded-lg border bg-white p-2" maxLength={100} value={specialty} onChange={e => setSpecialty(e.target.value)} /> :
           <select aria-label="الفصل" className={button} value={filter.semester} onChange={e => change({ ...filter, semester: e.target.value, page: 1 })}>
             <option value="">كل الفصول</option>{[1,2,3,4,5,6,7,8].map(n => <option key={n} value={n}>الفصل {n}</option>)}
           </select>}

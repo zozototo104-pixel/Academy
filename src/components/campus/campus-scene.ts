@@ -2357,7 +2357,7 @@ export function createCampusScene(
 
   return {
     setJoystick(x, y) { joystick = { x, y }; },
-    library() { arrive(true, libraryArrival); },
+    library() { arrive(true, libraryArrival); yaw = Math.PI / 2; player.group.rotation.y = Math.PI + yaw; },
     lift(up) { arrive(up, up ? { x: 0, z: 3.4 } : PLAYER_SPAWN); },
     stairs(up) {
       if (up !== upstairs && atStairs(pos, upstairs)) arrive(up, stairLanding(up));
