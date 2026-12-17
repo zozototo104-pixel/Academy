@@ -50,7 +50,7 @@ export default function CampusCall({ask,disabled}:{ask:(text:string)=>Promise<st
       if(stopped) return;
       stopped=true;stopRef.current=null;
       controller.abort();window.clearTimeout(timer);
-      try {mic?.abort();} catch {}
+      try {mic?.abort();} catch { /* Recognition may already have ended before cleanup. */ }
       synth.cancel();setLive(false);info(reason);
     };
     stopRef.current=stop;setLive(true);
