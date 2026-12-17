@@ -33,7 +33,7 @@ function publicTask(intent: string | undefined, question: string) {
     default: return visits.find(v => v.id === intent)?.label
   }
 }
-export async function explainCampusReply(query: Question, reply: Reply, previous?: string) {
+export async function explainCampusReply(query: Question, reply: Reply, previous?: string, instructions?:string) {
   let fallback = { ...reply, source: 'records' }
   const text = query.question
   if (!text || sensitive.test(text.normalize('NFKC')) || /اسمي |هويتي|رقم (?:الهوي|الجوال|هاتفي|البطاق)|جواز سفر|حسابي البنكي|رمز الدخول|كلمة سري|iban|cvv|[0-9٠-٩۰-۹]{4}/i.test(text) || reply.answer.includes('اختر البرنامج') && reply.answer.includes('أعد السؤال')) return fallback
@@ -62,6 +62,7 @@ export async function explainCampusReply(query: Question, reply: Reply, previous
     const system = buildPlatformAgentSystem(agent, catalog) + '\n' + [
       'أنت في مقر الأكاديمية في مكتب ' + office.role + ' ومهمتك ' + office.specialty + '.',
       responsibilities[reply.desk],
+      instructions?'أسلوب الشرح المفضّل ضمن حدود الاختصاص والقواعد التالية: '+instructions:'',
       'الموضوع العام: ' + (task || office.specialty),
       'المكاتب المتاحة: ' + directory.map(p => p.role + ' (' + p.specialty + ')').join('، '),
       procedure ? 'سيعرض المكتب هذه الخطوات تلقائيًا. التزم بها، وعالج الجزء الخاص بسؤال الزائر دون تكرارها: ' + procedure : '',

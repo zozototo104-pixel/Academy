@@ -1,5 +1,6 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
+import {studyFacts} from "./campus-academic";
 import {halls} from "./campus-data";
 import type {VisitData} from "./CampusDesk";
 import type {Shelf} from "./CampusLibrary";
@@ -11,6 +12,22 @@ const btn="rounded-xl bg-teal-800 px-3 py-2 text-sm text-white disabled:opacity-
 const input="min-w-0 rounded-lg bg-white p-2 text-slate-900";
 const normalize=(s:string)=>s.replace(/[أإآ]/g,"ا").replace(/[ً-ْـ]/g,"").replace(/ة/g,"ه").toLowerCase();
 
+function NextStudy({id}:{id:string}){
+  const [lines,show]=useState<string[]>();
+  useEffect(()=>{
+    const request=new AbortController();
+    const timer=setTimeout(()=>request.abort(),12000);
+    let active=true;
+    fetch("/api/progress?programId="+encodeURIComponent(id),{signal:request.signal,cache:"no-store"}).then(async r=>{
+      if(!r.ok)throw Error();
+      const record=await r.json();
+      if(active)show([...new Set([...studyFacts(id,record,"التقدم"),...studyFacts(id,record,"واجب")])]);
+    }).catch(()=>{if(active)show(["تعذّرت قراءة الخطة. افتح البرنامج للتحقق."]);}).finally(()=>clearTimeout(timer));
+    return ()=>{active=false;clearTimeout(timer);request.abort();};
+  },[id]);
+  return <details><summary className="text-amber-200">خطتك الدراسية والواجبات · {lines?.[0]||"تحميل…"}</summary>{lines?.slice(1).map(line=><p key={line}>{line}</p>)}</details>;
+}
+
 export function Reception({data,choose,interest,openService}:Actions){
   const [field,type]=useState("");
   const [degree,setDegree]=useState("");
@@ -19,6 +36,7 @@ export function Reception({data,choose,interest,openService}:Actions){
   const offers=cards.filter(c=>c.label==="فتح طلب الالتحاق").map(c=>({c,score:words.filter(w=>normalize(c.title+" "+c.detail).includes(w)).length})).filter(r=>!words.length||r.score).sort((a,b)=>b.score-a.score);
   return <section className="space-y-2 rounded-xl bg-teal-900/50 p-3 text-sm leading-6 text-white">
     <b>{data?.name?"أهلًا "+data.name+" · متابعة حسابك":"أهلًا بك · نختار التخصص معًا"}</b>
+    {data?.programs.filter(p=>!p.applicantOnly).slice(0,3).map(p=><NextStudy key={p.id} id={p.id}/>)}
     {cards.filter(c=>!["مراجعة المنحة","منحة ممتلئة","فتح طلب الالتحاق"].includes(c.label)).map((c,i)=>
       <div key={i} className="rounded-lg bg-black/20 p-2"><strong>{c.title}</strong><p>{c.detail}</p>
       {canOpenService(c.href)?<button className={btn} onClick={()=>openService(c)}>{c.label}</button>:<button className={btn} onClick={()=>choose(c.desk)}>{c.label}</button>}</div>)}
@@ -74,7 +92,7 @@ const destinations:Record<string,[string,string,string,string]>={
  international:["administration","الاعتماد والشراكات","/agent","الوكالات"],
  lounge:["reception","لقاء الاستقبال","/contact","تواصل مع الأكاديمية"]
 };
-export function Hall(props:Actions&{id:string;close:()=>void;library:(s:Shelf)=>void}){
+export function Hall(props:Actions&{news?:string;id:string;close:()=>void;library:(s:Shelf)=>void}){
   const {id,close,library,choose,data,openService}=props;
   const modal=useRef<HTMLDialogElement>(null);
   const [lesson,select]=useState(0);
@@ -83,6 +101,7 @@ export function Hall(props:Actions&{id:string;close:()=>void;library:(s:Shelf)=>
   const labels:Record<string,string>={graduation:"فتح الشهادات",alumni:"فتح الشهادات",meetings:"فتح الإشراف","research-centre":"بحث التخرج","lecture-hall":"فتح المحاضرات",practice:"فتح التقييمات"};
   return <dialog dir="rtl" ref={modal} onCancel={close} className="m-auto max-h-[90dvh] w-[min(92vw,740px)] space-y-4 overflow-auto rounded-2xl bg-slate-50 p-5 text-slate-900 backdrop:bg-black/75">
     <header className="flex justify-between"><h2 className="text-xl font-bold">{halls.find(h=>h.id===id)?.role}</h2><button onClick={close}>عودة للمقر ×</button></header>
+    {props.news&&<p className="whitespace-pre-line rounded-xl bg-amber-100 p-3">{props.news}</p>}
     {data?.cards.filter(c=>c.label===labels[id]&&canOpenService(c.href)).map((c,i)=><button key={i} className={btn} onClick={()=>openService(c)}>{c.label} · {c.title} · {c.detail}</button>)}
     {id==="career"&&<Reception {...props}/>}
     {target&&<div className="flex flex-wrap gap-3"><button className={btn} onClick={()=>choose(target[0])}>{target[1]}</button><a className={btn} target="_blank" rel="noopener noreferrer" href={target[2]}>{target[3]} ↗</a></div>}

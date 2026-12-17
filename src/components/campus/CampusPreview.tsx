@@ -10,6 +10,7 @@ import {
   type CampusStaff,
 } from "./campus-data";
 import { CampusMap, Navigator } from "./CampusMap";
+import {Review,track,useHub} from "./CampusHub";
 import { Hall, Reception } from "./CampusHall";
 import CampusAcademic from "./CampusAcademic";
 import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
@@ -27,7 +28,7 @@ type Status = "loading" | "ready" | "simple" | "error";
 export default function CampusPreview() {
   const [library, setLibrary] = useState<Shelf | null>(null);
   const [inLibrary, setInLibrary] = useState(false);
-  const [service, setService] = useState<Service | null>(null);
+  const [service, showService] = useState<Service | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [wing,setWing] = useState(false);
   const [hall,setHall] = useState<string|null>(null);
@@ -72,13 +73,23 @@ export default function CampusPreview() {
   const [up, setUp] = useState(false);
   const [stairs, setStairs] = useState(false);
   const [destination, setDestination] = useState<Stop | null>(null);
+  const [programId, selectProgram] = useState("");
   const clearTransfer = useCallback(() => {
     transfer.current = null;
     chooseInterest(""); remember(""); selectProgram("");
     setForwarded("");
   }, []);
   const { data, retry } = useVisitData(clearTransfer);
-  const [programId, selectProgram] = useState("");
+  const hub=useHub(data);
+  const profile=talkingTo?hub?.profiles?.[talkingTo.id]:undefined;
+  const setService=(s:Service|null)=>{
+    if(s)track(talkingTo?.id||"reception",s.href.startsWith("/apply?program=")?"apply":s.href.includes("tab=payments")?"payment":"service");
+    showService(s);
+  };
+  useEffect(()=>{track("reception","visit");},[]);
+  useEffect(()=>{
+    if(status==="ready" && hub?.profiles) apiRef.current?.uniforms(Object.fromEntries(Object.entries(hub.profiles).map(([id,p])=>[id,p.tint])));
+  },[hub,status]);
   const program = data?.programs.length === 1 && !["reception", "admissions-officer", "finance-scholarships"].includes(talkingTo?.id ?? "") ? data.programs[0] : data?.programs.find(p => p.id === programId);
   useEffect(() => {
     if (status !== "ready") return;
@@ -380,7 +391,7 @@ export default function CampusPreview() {
         <CampusAmbience quiet={!!talkingTo || !!service || !!library || !!activity || status === "loading"} />
         {status === "ready" && <button type="button" className="rounded-full bg-[#e7ce9d] px-3 py-2 text-xs font-black text-[#132443]" onClick={() => openLibrary("research")}>{inLibrary ? "تصفّح الرفوف" : "المكتبة العامة"}</button>}
       </div>
-      {activity && <Hall id={activity} close={leaveHall} data={data} openService={service=>{leaveHall();setService(service);}} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={id=>{leaveHall(); move(id,false);}} interest={chooseInterest} />}
+      {activity && <Hall news={hub?.news?.[activity]} id={activity} close={leaveHall} data={data} openService={service=>{leaveHall();setService(service);}} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={id=>{leaveHall(); move(id,false);}} interest={chooseInterest} />}
       {library && <CampusLibrary start={library} close={() => {
         setLibrary(null);
         if (!talkingTo) apiRef.current?.setPaused(false);
@@ -598,7 +609,7 @@ export default function CampusPreview() {
         >
           <div className="mb-2 flex items-start justify-between gap-3">
             <div>
-              <h2 className="text-lg font-black">{talkingTo.id === "advisor" && program?.supervisor ? program.supervisor : talkingTo.role}</h2>
+              <h2 className="text-lg font-black">{talkingTo.id === "advisor" && program?.supervisor ? program.supervisor : [profile?.name,talkingTo.role].filter(Boolean).join(" · ")}</h2>
               <p className="text-xs text-sky-200/85">{talkingTo.specialty}</p>
             </div>
             <button ref={closeButtonRef} type="button" onClick={() => closeDialogue()} className="shrink-0 rounded-full bg-white/10 px-3.5 py-1.5 text-xs font-bold hover:bg-white/20">
@@ -619,6 +630,7 @@ export default function CampusPreview() {
             className="mb-2 w-full min-w-0 rounded-xl bg-white/10 p-2 text-sm" />}
           <div id="campus-dialogue-content" hidden={collapsed}>
           <button type="button" onClick={openMap} className="mb-2 rounded-xl bg-white/10 p-2 text-xs">خريطة المقر والقاعات</button>
+          {hub?.news?.[talkingTo.id] && <p className="whitespace-pre-line rounded-lg bg-amber-100 p-2 text-slate-900">{hub.news[talkingTo.id]}</p>}
           {interestCard && <button type="button" className="mx-2 mb-2 rounded-xl border border-teal-400 p-2 text-xs" onClick={()=>{chooseInterest("");remember("");}}>اهتمام الزيارة · {interestCard.title} ×</button>}
           <p className="mb-2 text-xs leading-5 text-amber-200">
             {data?.name ? "أهلًا " + data.name + " · " : ""}{talkingTo.id === "advisor" && program?.supervisor ? "الرمز لا يمثّل هيئة مشرفك الحقيقي" : "دليل افتراضي"} · تفتح الخدمات في صفحة منفصلة.
@@ -635,7 +647,8 @@ export default function CampusPreview() {
           {program && !applicant &&
             ["academic-supervisor", "advisor", "exams-appeals", "faculty-exams"].includes(talkingTo.id) &&
             <CampusAcademic key={program.id} programId={program.id} />}
-          {data && <CampusDesk key={JSON.stringify([talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary}
+          {data && <Review key={talkingTo.id} desk={talkingTo.id} tickets={hub?.tickets}/>}
+          {data && <CampusDesk profile={profile} key={JSON.stringify([talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary}
             interest={interestCard?.title} remember={remember} prior={prior} onInterest={chooseInterest} initialQuestion={topic?.question ?? forwarded} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
           {talkingTo.id === "reception" && (
             <div className="mb-3">

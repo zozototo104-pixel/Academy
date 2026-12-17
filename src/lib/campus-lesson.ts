@@ -1,4 +1,6 @@
 import { db } from '@/lib/db'
+import { allowed } from './campus-access'
+import { materialKey, rights } from './campus-materials'
 import { units } from './campus-publications'
 
 const normal = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[أإآٱ]/g, 'ا').replace(/[ً-ْـ]/g, '').replace(/ى/g, 'ي')
@@ -14,7 +16,9 @@ export async function findCampusLesson(question: string, programId?: string) {
     select: { id:true, title:true, program:{select:{titleAr:true}}, semester:true },
     orderBy: [{semester:'asc'}, {order:'asc'}, {id:'asc'}], take: 24,
   })
-  const ranked = rows.map(row => ({ row, score: words.filter(w => normal(row.title).includes(normal(w))).length +
+  const flags=await db.setting.findMany({where:{key:{in:rows.map(r=>materialKey('unit',r.id))}},select:{key:true,value:true}})
+  const paid=await allowed('library')
+  const ranked = rows.filter(r=>rights(flags.find(f=>f.key===materialKey('unit',r.id))?.value,paid).readable).map(row => ({ row, score: words.filter(w => normal(row.title).includes(normal(w))).length +
     (normal(question).includes(normal(row.title)) ? 10 : 0) })).sort((a,b) => b.score-a.score)
   if (!ranked[0]) return
   const best = ranked.filter(r => r.score === ranked[0].score)

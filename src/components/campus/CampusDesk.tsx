@@ -8,6 +8,8 @@ import { directory } from "./campus-data";
 import type { Shelf } from "./CampusLibrary";
 import { AcademicAnswer } from "./CampusAcademic";
 import { CampusPass } from "./CampusPass";
+import {Review} from "./CampusHub";
+import type {Profile} from "../../lib/campus-hub";
 import CampusCall from "./CampusCall";
 
 export type Program = { id: string; title: string; supervisor?: string | null; applicantOnly?: boolean };
@@ -133,13 +135,14 @@ function answerActions(reply: Reply, program?: Program) {
 }
 
 type Props = {
+  profile?:Profile;
   interest?:string;prior?:string;remember?:(topic:string)=>void;onInterest?:(id:string)=>void;
   desk: string; data: VisitData; program?: Program; initialQuestion?: string; questions?: string[];
   openLibrary?: (shelf: Shelf) => void;
   openService?: (service: Service) => void;
   move: (id: string, walk: boolean, question?: string) => void; canWalk: boolean;
 };
-export function CampusDesk({ interest,prior,remember,onInterest,desk, data, program, initialQuestion = "", questions = [], openService, openLibrary, move, canWalk }: Props) {
+export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, data, program, initialQuestion = "", questions = [], openService, openLibrary, move, canWalk }: Props) {
   const [filter, setFilter] = useState("");
   const offers = data.cards.filter(card => card.label === "فتح طلب الالتحاق" && card.href.startsWith("/apply?program="));
   const normalize = (value: string) => value.replace(/[أإآ]/g, "ا").replace(/[ً-ْـ]/g, "").toLowerCase().trim();
@@ -238,11 +241,13 @@ export function CampusDesk({ interest,prior,remember,onInterest,desk, data, prog
         className="rounded-full bg-[#1b2c4d] px-3 py-2 text-sm hover:bg-[#24365c] disabled:opacity-50"
         onClick={() => { void ask(text); }}>{text}</button>)}
     </div>}
-    <CampusPass plan="voice"><CampusCall ask={text=>ask(text,true)} disabled={pending} /></CampusPass>
+    {profile?.faq.map(({q},i)=><button key={i} className="m-1 rounded-lg bg-teal-800 p-2 text-sm" disabled={pending} onClick={()=>void ask(q)}>{q}</button>)}
+    {profile?.voice!==false && <CampusPass plan="voice"><CampusCall pitch={profile?.pitch} ask={text=>ask(text,true)} disabled={pending} /></CampusPass>}
     {reply && <div aria-live="polite" className="my-2 whitespace-pre-line rounded-xl bg-sky-900/50 p-3 text-sm leading-6">
       <div className="mb-2 text-xs text-sky-100">{submitted}</div>
       {reply.source && <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "من دليل المقر والبيانات المتاحة"}</div>}
       {reply.answer}
+      <Review desk={desk} rate key={submitted}/>
       {openLibrary && (["research","lesson","progress","library"].includes(reply.intent ?? "") || /كتب|كتاب|مكتبة|أبحاث|بحوث/.test(submitted)) &&
         <div className="my-2 flex flex-wrap gap-2">
           <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => openLibrary("book")}>كتب المكتبة العامة</button>

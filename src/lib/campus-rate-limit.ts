@@ -4,7 +4,7 @@ import { db } from '@/lib/db'
 import { clientIpFromHeaders } from '@/lib/rate-limit'
 
 const WINDOW_MS = 60_000
-const LIMITS = { context: 60, talk: 60, library: 60, access: 60 } as const
+const LIMITS = { context: 60, talk: 60, library: 60, access: 60, hub: 30 } as const
 
 // The existing KeyRateWindow compound key is shared by all replicas. Campus
 // never falls back to an in-memory allowance if its rate store is unreachable.

@@ -1,3 +1,4 @@
+import { countCampus, deskProfile } from '@/lib/campus-hub'
 import { explainCampusReply } from '@/lib/campus-agent'
 import { NextRequest, NextResponse } from 'next/server'
 import { readCampusContext } from '@/lib/campus-context'
@@ -35,7 +36,15 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'هذا البرنامج غير متاح في جلستك. حدّث المقر واختر برنامجًا من القائمة.' }, { status: 403, headers })
     }
     // Provider selection follows the platform settings. Account records stay here.
-    const result = await explainCampusReply(query, reply, previous)
+    const office=body.desk==='faculty-exams'?'faculty-exams':query.desk
+    const restricted=()=>({voice:false,ai:false,faq:[],instructions:''})
+    const profile=await deskProfile(office).catch(restricted)
+    const target=query.desk===reply.desk?profile:await deskProfile(reply.desk).catch(restricted)
+    if(body.voice===true && (profile?.voice===false||target?.voice===false)) return NextResponse.json({error:'الصوت متوقف لهذا المكتب.'},{status:403,headers})
+    const approved=profile?.faq.find(pair=>pair.q===query.question)
+    const result=approved?{...reply,answer:approved.a+'\n\n'+reply.answer,source:'records'}:
+      profile?.ai===false||target?.ai===false?{...reply,source:'records'}:await explainCampusReply(query, reply, previous,target?.instructions)
+    await countCampus(office,result.source==='ai'?'ai':'records').catch(()=>null)
     return NextResponse.json(result, { headers })
   } catch {
     return NextResponse.json({ error: 'تعذّر قراءة بيانات المقر حاليًا. أعد المحاولة أو افتح الخدمة مباشرة.' }, { status: 503, headers })

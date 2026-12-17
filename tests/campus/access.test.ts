@@ -38,6 +38,10 @@ test('campus plans: admin controls, invoice ownership, expiration, paid voice ap
     user=admin
     assert.equal((await post(offer,'cross-site')).status,403)
     await post(offer)
+    assert.equal((await post({...offer,annual:true})).status,403)
+    assert.equal((await post({...offer,annual:true,cents:4000,days:365})).status,200)
+    assert.deepEqual((await state('library')).annual,{cents:4000,days:365})
+    assert.deepEqual((await state('library')).price,{cents:400,days:30})
     await post({...offer,plan:'voice'})
     user=student
     assert.equal((await post({...buy,cents:1})).status,409)

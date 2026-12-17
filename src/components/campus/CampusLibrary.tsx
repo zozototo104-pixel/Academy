@@ -1,5 +1,6 @@
 "use client";
 
+import {Reader} from "./CampusReader";
 import { CampusPass } from "./CampusPass";
 import { useEffect, useRef, useState } from "react";
 
@@ -18,6 +19,7 @@ function Results({ kind, query, related, next }: {
   kind: Shelf; query: string; related: (book: Publication) => void; next: () => void;
 }) {
   const [data, setData] = useState<Catalogue | null>();
+  const [reading,read]=useState<Publication>();
   const [retry, refresh] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
@@ -36,6 +38,7 @@ function Results({ kind, query, related, next }: {
   if (!data) return <p role="status" className="py-8 text-center">{data === undefined ? "جارٍ تحميل الفهرس…" :
     <button className={button} onClick={() => { setData(undefined); refresh(n => n + 1); }}>تعذّر تحميل الفهرس · أعد المحاولة</button>}</p>;
   return <>
+    {reading&&<Reader id={reading.id} title={reading.title} kind={kind} close={()=>read(undefined)}/>}
     <datalist id="library-programs">{data.programs.map(p => <option key={p.id} value={p.titleAr} />)}</datalist>
     {!data.items.length && <p role="status" className="py-8 text-center">لا توجد مواد منشورة مطابقة. جرّب كلمة أخرى أو امسح التصفية.</p>}
     <div className="grid gap-4 md:grid-cols-2">
@@ -59,7 +62,8 @@ function Results({ kind, query, related, next }: {
           </div>
         </> : !row.readable ? <b className="mt-auto pt-3 text-teal-900">ضمن اشتراك المكتبة</b> : <form method="post" action="/api/campus/library" target="_blank" rel="noopener" className="mt-auto flex flex-wrap gap-2 pt-4">
           <input type="hidden" name="id" value={row.id} /><input type="hidden" name="kind" value={kind} />
-          <button className={primary} name="action" value="read">مطالعة ↗</button>
+          <button className={primary} type="button" onClick={()=>read(row)}>مطالعة</button>
+          <button className={button} name="action" value="read">فتح مستقل ↗</button>
           {row.downloadable && <button className={button} name="action" value="download">تحميل</button>}
           {kind === "book" && <button type="button" className={button} onClick={() => related(row)}>شروح الكتاب</button>}
         </form>}

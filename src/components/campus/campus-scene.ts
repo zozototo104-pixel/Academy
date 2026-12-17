@@ -44,6 +44,7 @@ export interface CampusSceneApi {
   setJoystick(x: number, y: number): void;
   setPaused(paused: boolean, staffId?: string): void;
   location(): Vec2 & {yaw:number; floor:number};
+  uniforms(colors:Record<string,string>):void;
   wing(id?:string): void;
   library(): void;
   lift(up: boolean): void;
@@ -1763,6 +1764,7 @@ export function createCampusScene(
   for (const { x, z } of upperDesks) addBrandLamp(upper, x + 1.18, .95, z + .13);
 
   // Generic points of light identify offices with tasks without exposing details.
+  const students:{student:Figure;side:number}[]=[];
   const annex = new THREE.Group();
   annex.visible = false;
   scene.add(annex);
@@ -1801,7 +1803,15 @@ export function createCampusScene(
         box(shell,a,3.35,s*8.66,.09,1,.13,SHARED.bulb,0,false);
       }
     }
-    board(-15.8,2,0,Math.PI/2,"مصعد المقر",2.7,annex);
+    board(-15.8,2,0,Math.PI/2,"دليل الأنشطة",2.7,annex);
+    if(!small && !motionPreference.matches){
+      for(const side of [-1,1]){
+        const student=makeFigure();
+        annex.add(student.group);
+        students.push({student,side});
+        void attachCharacter(student,CAMPUS_VISITOR_MODEL,{scale:side>0?.92:1,tint:side>0?"#875e44":"#37565e"}).catch(()=>{student.group.visible=false;});
+      }
+    }
     box(shell,17.5,-.1,0,3.1,.2,4,M.walnut);
     box(shell,19, .5,0,.12,1,4,M.walnut);
     plane(annex,19.25,2.2,0,9,5,gardenMat(),-Math.PI/2);
@@ -1814,7 +1824,7 @@ export function createCampusScene(
     }
     mergeStatic(shell,null,[]);
   };
-  const sliding = [...DOOR_CENTRES.map(x=>({x,z:-2,parent:root})),...[-12,-4,4,12].map(x=>({x,z:0,parent:upper}))].flatMap(({x,z,parent})=>
+  const sliding = [...DOOR_CENTRES.map(x=>({x,z:-2,parent:root})),...[-12,-4,4,12].map(x=>({x,z:0,parent:upper})),...halls.slice(0,8).map(h=>({x:h.position.x,z:Math.sign(h.position.z)*2,parent:annex}))].flatMap(({x,z,parent})=>
     [-1,1].map(sign=>{
       const panel = new THREE.Group();
       parent.add(panel);
@@ -2017,7 +2027,7 @@ export function createCampusScene(
     for (const { person, figure } of staffFigures) {
       if (disposed || defaultStaffModel(person.id) !== model || figure.mixer) continue;
       try {
-        await attachCharacter(figure, model, characterPlan[person.id]);
+        await attachCharacter(figure, model, {tint:"#33485e",...characterPlan[person.id]});
       } catch {
         console.warn("[campus] model unavailable", model + ".glb", "attach");
       }
@@ -2306,6 +2316,18 @@ export function createCampusScene(
       }
     }
     player.group.position.set(pos.x, 0, pos.z);
+    if(wing)for(const {student,side} of students){
+      const phase=(t+44+side*5)%44;
+      const along=phase<22?phase:44-phase;
+      const x=(along-11)*1.25,z=side*1.08;
+      const proximity=Math.hypot(pos.x-x,pos.z-z);
+      student.group.visible=!!student.mixer && !motionPreference.matches && proximity>1.1 && proximity<13;
+      if(student.group.visible){
+        student.group.position.set(x,0,z);
+        student.group.rotation.y=phase<22?Math.PI/2:-Math.PI/2;
+        playClip(student,"Walk");
+      }
+    }
     const activeHall = wing ? hallAt(pos)?.id ?? null : null;
     if (activeHall !== currentHall) { currentHall = activeHall; callbacks.onHall?.(activeHall); }
     for(const {panel,x,z,sign,parent} of sliding) {
@@ -2434,6 +2456,18 @@ export function createCampusScene(
   return {
     setJoystick(x, y) { joystick = { x, y }; },
     location() { return {...pos,yaw,floor:wing?2:upstairs?1:0}; },
+    uniforms(colors) {
+      for(const {figure,person} of staffFigures){
+        const tint=colors[person.id];
+        if(!tint)continue;
+        figure.group.traverse(obj=>{
+          if(!(obj instanceof THREE.Mesh))return;
+          for(const m of Array.isArray(obj.material)?obj.material:[obj.material]){
+            if(m instanceof THREE.MeshStandardMaterial && /suit|jacket|trousers|outfit/i.test(m.name))m.color.set(tint);
+          }
+        });
+      }
+    },
     wing(id) {
       buildAnnex();
       const h = halls.find(item=>item.id===id);

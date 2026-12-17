@@ -20,7 +20,7 @@ type Recognizer = {
   available?(options: { langs: string[]; processLocally: true }): Promise<string>;
 };
 
-export default function CampusCall({ask,disabled}:{ask:(text:string)=>Promise<string|undefined>;disabled:boolean}) {
+export default function CampusCall({ask,disabled,pitch=1}:{pitch?:number;ask:(text:string)=>Promise<string|undefined>;disabled:boolean}) {
   const stopRef=useRef<null|(()=>void)>(null);
   const currentAsk=useRef(ask);
   const [live,setLive]=useState(false);
@@ -85,6 +85,7 @@ export default function CampusCall({ask,disabled}:{ask:(text:string)=>Promise<st
             const line=new SpeechSynthesisUtterance(answer);
             const voice=synth.getVoices().find(v=>v.localService && v.lang.startsWith("ar"));
             if(voice) line.voice=voice;
+            line.pitch=pitch;
             line.lang=voice?.lang || "ar-SA";
             line.onend=()=>{if(!stopped)timer=window.setTimeout(()=>void listen(),350);};
             line.onerror=()=>stop("تعذّرت القراءة الصوتية. الرد متاح كتابةً.");

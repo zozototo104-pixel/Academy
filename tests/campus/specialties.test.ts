@@ -60,7 +60,8 @@ test('lecturer explains an approved lesson and asks before choosing between simi
     const row = {id:'x',title:'التعلم النشط',semester:1,program:{titleAr:'التربية'}}
     let rows=[row], sent=''
     mock.module('@/lib/learning-material-policy',()=>({publicCurriculumProgram:{active:true}}))
-    mock.module('@/lib/db',()=>({db:{unit:{
+    mock.module('@/lib/auth',()=>({getCurrentUser:async()=>null}))
+    mock.module('@/lib/db',()=>({db:{setting:{findMany:async({where})=>where.key.in.map(key=>({key,value:'read:'+'a'.repeat(64)}))},unit:{
       findMany:async ({where})=>{assert.equal(where.status,'APPROVED');assert.equal(where.programId,'p');return rows},
       findFirst:async ({where})=>{assert.equal(where.cohortCurriculumVersionId,null);return {summary:'ON_HOST_ONLY'}}
     }}}))

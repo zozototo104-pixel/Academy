@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { allowed, edition, sourceSelect, value } from '@/lib/campus-access'
+import { excerpts } from '@/lib/campus-reader'
+import { accessUser,hash,allowed, edition, sourceSelect, value } from '@/lib/campus-access'
 import { materialKey, rights, textEdition, guideFields, unitFields } from '@/lib/campus-materials'
 import { db } from '@/lib/db'
 import { active, books, units, guides, sections } from '@/lib/campus-publications'
@@ -68,16 +69,20 @@ export async function POST(request: NextRequest) {
     if (!id || id.length > 128) return unavailable()
     const kind = data.get('kind')
     const download = data.get('action') === 'download'
-    const fileHeaders = (name: string, type: string, allowInline: boolean) => ({
-      ...headers, 'Content-Type': type, 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'self'",
-      'Content-Disposition': (download || !allowInline ? 'attachment' : 'inline') +
-        "; filename*=UTF-8''" + encodeURIComponent(name.replace(/[\\/\r\n]/g, '-')).replace(/'/g, '%27'),
-    })
     if (kind!=='book' && kind!=='guide' && kind!=='unit') return unavailable()
     const flag=await value(materialKey(kind,id))
     const access=rights(flag,await allowed('library'))
     const locked=()=>new NextResponse('المادة غير متاحة بهذه الصلاحية. حدّث المكتبة.',{status:403,headers})
     if (!flag || !(download?access.downloadable:data.get('action')==='read'&&access.readable)) return locked()
+    const reader=data.get('reader')==='1'
+    const user=reader?await accessUser():null
+    const scope=user?hash('reader:'+user.id+':'+id+':'+flag):''
+    const readerHeaders=reader?{'X-Reader-Key':scope}:{'X-Reader-Key':''}
+    const fileHeaders = (name: string, type: string, allowInline: boolean) => ({
+      ...headers, ...readerHeaders, 'Content-Type': type, 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'self'",
+      'Content-Disposition': (download || !allowInline ? 'attachment' : 'inline') +
+        "; filename*=UTF-8''" + encodeURIComponent(name.replace(/[\\/\r\n]/g, '-')).replace(/'/g, '%27'),
+    })
     const expected=flag.split(':').pop()
     if (kind === 'book') {
       const book = await db.book.findFirst({ where: { ...books, id }, select: {
@@ -96,6 +101,29 @@ export async function POST(request: NextRequest) {
         return unavailable()
       }
       const pdf = (file.mimeType || book.mimeType)?.split(';')[0] === 'application/pdf'
+      if(reader && data.has('query')){
+        const page=Math.max(1,Math.min(10000,parseInt(String(data.get('page')),10)||1))
+        const q=String(data.get('query')||'').trim().slice(0,160)
+        const max=12*1024*1024
+        if(!pdf||!q||!file.size||file.size>max){await file.stream.cancel();return unavailable()}
+        const stream=file.stream.getReader()
+        const chunks:Uint8Array[]=[]
+        let size=0
+        for(;;){
+          const part=await stream.read()
+          if(part.done)break
+          size+=part.value.byteLength
+          if(size>max){await stream.cancel();return unavailable()}
+          chunks.push(part.value)
+        }
+        const {PDFParse}=await import('pdf-parse')
+        const options={data:new Uint8Array(Buffer.concat(chunks)),isEvalSupported:false}
+        const parser=new PDFParse(options)
+        try{
+          const report=await parser.getText({partial:Array.from({length:10},(_,i)=>page+i)})
+          return NextResponse.json({hits:excerpts(report.pages.map(p=>({text:p.text,page:p.num})),q)},{headers})
+        }finally{await parser.destroy()}
+      }
       return new NextResponse(file.stream, { headers: fileHeaders(book.fileName || book.title + (pdf ? '.pdf' : ''), pdf ? 'application/pdf' : 'application/octet-stream', pdf) })
     }
     if (kind === 'unit') {

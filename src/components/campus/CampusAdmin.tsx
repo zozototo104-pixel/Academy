@@ -1,5 +1,6 @@
 "use client";
 
+import {ManageHub} from "./CampusHub";
 import { useState } from "react";
 
 type Offer = { cents:number; days:number } | null;
@@ -43,6 +44,7 @@ export default function CampusAdmin() {
   return <details className="mb-4 rounded-2xl border border-teal-200 bg-teal-50 p-4 text-sm text-slate-900"
     onToggle={e=>{if(e.currentTarget.open && !catalog && !busy) void run(()=>load("",0));}}>
     <summary className="cursor-pointer font-black">المقر · إتاحة الكتب واشتراكات المكتبة والصوت الحي</summary>
+    <ManageHub/>
     <p role="status" className="my-2 font-bold">{note}</p>
     <fieldset disabled={busy} className="min-w-0 space-y-4">
       <p>السعر بالدولار. أدخل صفرًا لإيقاف البيع الجديد. تبقى الفواتير القائمة بشروطها. تبدأ مدة المكتبة بعد السداد والصوت بعد تفعيلك للحساب.</p>

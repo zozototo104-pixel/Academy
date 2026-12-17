@@ -34,6 +34,7 @@ test('guest and student use platform AI with public context, isolated actions an
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
     mock.module('next/server', () => ({ NextResponse:Response, NextRequest:Request }))
+    mock.module("@/lib/campus-hub",()=>({deskProfile:async()=>undefined,countCampus:async()=>null}))
     mock.module('@/lib/campus-rate-limit', () => ({ campusRateLimitResponse: async () => null }))
     mock.module('@/lib/campus-access',()=>({allowed:async()=>false}))
     let student = false
