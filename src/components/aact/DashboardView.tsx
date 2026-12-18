@@ -1,6 +1,5 @@
 'use client'
 
-import { campusListed } from '@/lib/campus-listing'
 import Link from 'next/link'
 
 import { useAppStore, api, getToken } from '@/lib/store'
@@ -1284,7 +1283,7 @@ export function DashboardView() {
             <span className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-400">Ctrl + K</span>
           </div>
           <div className="flex flex-wrap justify-start gap-2 @min-[1050px]/dashboard:justify-end">
-            {campusListed() && <a href="/campus?from=student" className="inline-flex min-h-11 items-center rounded-2xl bg-[#0f2b46] px-4 text-sm font-black text-[#f5d878] hover:bg-[#163b60]">دخول مقر الأكاديمية</a>}
+            <a href="/campus?from=student" className="inline-flex min-h-11 items-center rounded-2xl bg-[#0f2b46] px-4 text-sm font-black text-[#f5d878] hover:bg-[#163b60]">دخول مقر الأكاديمية</a>
             {trainerPortalOwner === user.id && <Button asChild variant="outline" className="h-11 rounded-2xl font-bold"><Link href="/trainer">بوابة المدرّب</Link></Button>}
             <Button type="button" variant="outline" onClick={() => selectDashboardTab('notifications')} className="relative h-11 rounded-2xl border-slate-200 bg-white px-3 text-[#0f2b46] hover:bg-slate-50">
               <Bell className="h-4 w-4" />

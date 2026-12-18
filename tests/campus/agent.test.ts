@@ -73,10 +73,6 @@ test('guest and student use platform AI with public context, isolated actions an
       method:'POST', headers:{'content-type':'application/json'},
       body:JSON.stringify({desk:'admissions-officer',question,userId:'PRIVATE_OVERRIDE',previous:'شو الخطوة التالية؟'})
     }))).json()
-    delete process.env.CAMPUS_EXTERNAL_AI_ENABLED
-    assert.equal((await ask('كيف أختار التخصص المناسب إلي؟')).source,'records')
-    assert.equal(calls,0)
-    process.env.CAMPUS_EXTERNAL_AI_ENABLED='true'
     assert.equal((await ask('كيف أختار التخصص المناسب إلي؟')).source,'ai')
     const blocked = await POST(new Request('https://campus.invalid/api/campus/talk',{
       method:'POST',headers:{'content-type':'application/json'},

@@ -1,4 +1,4 @@
-import { campusIce, relayAudio } from '@/lib/campus-ice'
+import { campusIce } from '@/lib/campus-ice'
 import { NextRequest, NextResponse } from 'next/server'
 import { randomUUID } from 'node:crypto'
 import type { CampusOfficeLine, Prisma } from '@prisma/client'
@@ -146,7 +146,6 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
   if (!host && id !== l.visitor) refuse()
   const action = b.action
   if (['call', 'answer', 'signal'].includes(action)) {
-    if (!(await campusIce(digest(id), key))) refuse('المكالمات متوقفة مؤقتًا. يمكنك الكتابة أو إرسال تسجيل.')
     const visitor = await db.user.findUnique({ where: { id: l.visitor }, select: { role: true } })
     if (visitor?.role === 'STUDENT' && !(await entitlement(l.visitor, 'voice')).enabled)
       refuse('الاتصال الحي يحتاج تفعيل الإدارة للطالب. يمكنك الكتابة أو إرسال تسجيل.')
@@ -291,7 +290,13 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
     } else if (action === 'hang' && openStates.includes(state) && row.token && b.token === row.token) {
       await update({ ...reset, state: 'inside' })
     } else if (action === 'signal' && state === 'call' && row.token && b.token === row.token) {
-      if (typeof b.sdp !== 'string' || b.sdp.length > 24000 || !b.sdp.startsWith('v=0') || !relayAudio(b.sdp))
+      if (
+        typeof b.sdp !== 'string' ||
+        b.sdp.length > 24000 ||
+        !b.sdp.startsWith('v=0') ||
+        !/^m=audio /m.test(b.sdp) ||
+        /^m=(?!audio )/m.test(b.sdp)
+      )
         refuse()
       // A response can be lost after commit. Only acknowledge an identical replay
       // from the original sender for this active token, never replace its SDP.
@@ -598,13 +603,11 @@ export async function POST(req: NextRequest) {
         }
       }
       const sdp = host ? row?.offer : row?.answer
-      const ice = live ? await campusIce(digest(id), row?.token || key) : undefined
       detail = {
         id: key,
         token: live ? row?.token : null,
-        description: call && ice && sdp && relayAudio(sdp) ? { type: host ? 'offer' : 'answer', sdp } : undefined,
-        voiceReady: !!ice,
-        ice: call ? ice : undefined,
+        description: call && sdp ? { type: host ? 'offer' : 'answer', sdp } : undefined,
+        ice: call ? await campusIce(digest(id)) : undefined,
         posts: await history(selected, id),
       }
     }

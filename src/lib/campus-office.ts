@@ -74,7 +74,6 @@ export type Snapshot = {
     id: string
     token: string | null
     description?: { type: 'offer' | 'answer'; sdp: string }
-    voiceReady?: boolean
     ice?: RTCConfiguration
     posts: { id: string; mine: boolean; content: string; clip: string | null; time: string }[]
   }

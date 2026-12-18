@@ -9,7 +9,6 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     let phase='SCHEDULED'
     const events=[]
     process.env.NEXTAUTH_SECRET='only-in-test'
-    delete process.env.CAMPUS_APPROVED_TURN_URLS
     const blocks=new Set(),reports=[]
     const sent=new Set()
     const setting={createMany:async({data:[{key}]})=>{if(sent.has(key))return {count:0};sent.add(key);return {count:1}},findMany:async()=>[...blocks].map(key=>({key})),upsert:async({create})=>blocks.add(create.key)}
@@ -122,10 +121,6 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     const text={id:contact.id,lines:[{text:'only for pair',at:1}]}
     await share('learner',{...pairA,exchange:text})
     assert(!JSON.stringify([...seats.values()]).includes('only for pair'))
-    await share('learner',{...pairA,exchange:{...text,voice:'firstvoice000000'}})
-    const muted=(await share('second',{...pairB,exchange:{...text,voice:'secondvoice00000'}})).contact
-    assert.equal(muted.voiceReady,false)
-    for(const k of ['voice','channel','ice','description'])assert.equal(muted[k],undefined)
     assert.equal((await share('second',pairB)).contact.lines[0].text,'only for pair')
     assert.equal((await share('second',{...pairB,position:{x:5,z:4,page:0}})).contact,undefined)
     assert.equal((await share('second',{...pairB,position:{x:-4,z:0,page:1}})).contact,undefined)

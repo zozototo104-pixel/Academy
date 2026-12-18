@@ -29,7 +29,6 @@ export function DirectVoice({channel,initiator,description,share,ice}:VoiceLink)
     }
     const deadline=window.setTimeout(fail,30000)
     async function start(){
-      if(configuration?.iceTransportPolicy!=='relay'||!configuration.iceServers?.length){fail();return}
       const mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false})
       if(closed){mic.getTracks().forEach(t=>t.stop());return}
       stream=mic
@@ -131,10 +130,10 @@ function Conversation({peer,contact,social,share}:{peer:Peer;contact:Contact;soc
   const current:Exchange=social.exchange?.id===contact.id?social.exchange:{id:contact.id,lines:[]}
   const wasConnected=useRef(false)
   useEffect(()=>{
-    const ended=(wasConnected.current&&!contact.channel)||!contact.voiceReady
+    const ended=wasConnected.current&&!contact.channel
     wasConnected.current=!!contact.channel
     if(ended)share(prev=>prev?.exchange?.voice?{...prev,exchange:{id:contact.id,lines:prev.exchange.lines}}:prev)
-  },[contact.channel,contact.id,contact.voiceReady,share])
+  },[contact.channel,contact.id,share])
   const lines=[...current.lines.map(l=>({...l,from:'أنت'})),...contact.lines.map(l=>({...l,from:peer.name}))].sort((a,b)=>a.at-b.at)
   function send(){
     if(!draft.trim())return
@@ -157,11 +156,9 @@ function Conversation({peer,contact,social,share}:{peer:Peer;contact:Contact;soc
     {contact.clip&&<div>رسالة صوتية من {peer.name}<audio className="max-w-full" controls src={contact.clip.src}/></div>}
     {!current.voice&&<VoiceNote send={src=>share({...social,exchange:{...current,clip:{src,until:Date.now()+60000}}})}/>}
     {current.clip&&<p>اخترت مشاركة مقطع صوتي مؤقت.</p>}
-    {!contact.voiceReady?<p>المكالمات متوقفة مؤقتًا. يمكنك الكتابة أو إرسال تسجيل.</p>:<>
-    <p className="text-xs">الاتصال عبر وسيط معتمد بعد موافقة الطرفين. أوقف ميكروفون المحاضرة أولًا.</p>
+    <p className="text-xs">الاتصال الصوتي مباشر بعد موافقة الطرفين. قد يكشف عنوان الشبكة للطرف الآخر. أوقف ميكروفون المحاضرة أولًا.</p>
     <button type="button" className={button} onClick={voice}>{current.voice?'إنهاء الصوت':contact.voice?'قبول الاتصال الصوتي':'طلب اتصال صوتي'}</button>
     {current.voice&&(contact.channel?<DirectVoice ice={contact.ice} key={contact.channel} channel={contact.channel} initiator={contact.initiator} description={contact.description} share={share}/>:<p>بانتظار موافقة زميلك على الصوت…</p>)}
-    </>}
   </div>
 }
 
