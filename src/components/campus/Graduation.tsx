@@ -94,7 +94,7 @@ function Reception({event,endpoint}:{event:Invitation;endpoint:string}){
       if(!r.ok)throw Error()
       const current=(await r.json()).events[0]
       if(event.program!==current.program||event.name!==current.name)throw Error()
-      music.current?.cheer()
+      try{music.current?.cheer()}catch{report('تعذّر تشغيل الهتاف.')}
       if(!simple&&stage.current){
         set('pose')
         stage.current.pose(url=>{save(url);set('end')})

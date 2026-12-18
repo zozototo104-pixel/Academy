@@ -37,10 +37,23 @@ export function processional(){
   }
   const timer=window.setInterval(tick,270);tick()
   void ctx.resume()
+  const speech=window.speechSynthesis
+  speech?.getVoices()
+  let chanting=false
   return {cheer(){
     const start=ctx.currentTime
     for(let i=0;i<110;i++)clap(start+Math.random()*3)
     for(let i=0;i<20;i++)tone(start+Math.random()*1.9,220+Math.random()*330,1.32,.11,220+Math.random()*280)
     for(const n of [523,659,784,1047])tone(start+.07,n,2,.38)
-  },stop(){clearInterval(timer);void ctx.close()}}
+    const voice=speech?.getVoices().find(v=>v.localService&&v.lang.startsWith('ar'))
+    if(voice&&!speech.speaking&&!speech.pending){
+      const chant=new SpeechSynthesisUtterance('ألف مبروك! ألف مبروك التخرّج!')
+      chant.lang=voice.lang;chant.voice=voice;chant.volume=.72
+      chant.onend=chant.onerror=()=>{chanting=false}
+      chanting=true;speech.speak(chant)
+    }
+  },stop(){
+    if(chanting)speech.cancel()
+    clearInterval(timer);void ctx.close()
+  }}
 }

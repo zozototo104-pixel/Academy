@@ -27,7 +27,7 @@ async function read(request: NextRequest, receive: boolean) {
         enrollment: { select: { certificateNo: true, programId: true } } },
       orderBy: { issuedAt: 'desc' }, take: id ? 1 : 25,
     })
-    const events = []
+    const events: { appointment: string; href: string; program: string; name?: string }[] = []
     for (const cert of rows) {
       if (cert.enrollment?.certificateNo !== cert.serial) continue
       if (cert.admissionId && (cert.admission?.userId !== user.id ||
