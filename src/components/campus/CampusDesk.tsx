@@ -115,7 +115,7 @@ type Reply = { hallId?:string; source?: "ai" | "records"; answer: string; desk: 
 function answerActions(reply: Reply, program?: Program) {
   const actions = new Map<string, string>();
   for (const { href, label } of reply.actions ?? []) {
-    if (/^\/(?:apply|dashboard)(?:[/?]|$)/.test(href)) actions.set(href, label);
+    if (href === "/campus/graduation" || /^\/(?:apply|dashboard)(?:[/?]|$)/.test(href)) actions.set(href, label);
   }
   const intent = reply.intent ?? "unknown";
   const fallback = Object.hasOwn(services, intent) ? services[intent] : [];

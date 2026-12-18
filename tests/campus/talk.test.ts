@@ -164,3 +164,14 @@ test('desk answers include scoped actions for supervision, waiting and paid invo
   expect(ask('كيف أدفع؟')?.answer).toContain('RC-24')
   expect(answerCampusQuestion({desk:'reception',question:'كيف أراقب الطلاب؟'},{...guest,admin:true,name:'QA'})?.hallId).toBe('study-hall')
 })
+
+test('visitor questions distinguish publication, graduation and lecture attendance', () => {
+  const publication = ask('كيف أنشر بحث علمي وأتابع التحكيم؟', undefined, guest)
+  expect(publication?.researcher).toBe(true)
+  expect(publication?.answer).toContain('بوابة الباحث')
+  expect(publication?.answer).not.toContain('بحث التخرج')
+  const graduation = ask('أنا تخرجت كيف أستلم شهادتي وأحضر حفل التخرج؟', undefined, guest)
+  expect(graduation?.answer).toContain('استعادة الصورة')
+  expect(graduation?.actions?.[0].href).toBe('/campus/graduation')
+  expect(ask('كيف أدخل محاضرة مباشرة على زوم وهل يُحسب حضوري؟', undefined, guest)?.answer).toContain('المشرف يؤكد')
+})

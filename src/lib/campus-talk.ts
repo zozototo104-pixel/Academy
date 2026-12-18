@@ -4,6 +4,8 @@ import { directory, faculty, halls } from '../components/campus/campus-data'
 import { campusDestination, suggest, type CampusIntent } from './campus-intents'
 import type { CampusContext } from './campus-context'
 
+const publishing = /(?:نشر|انشر|تحكيم|احكم).{0,30}(?:بحث|بحوث|ابحاث|ورق)|(?:بحث|بحوث|ابحاث|ورق).{0,30}(?:تحكيم|للنشر|نشره)/
+const ceremony = /حفل.{0,18}تخرج|حفل.{0,18}تخرجي|احتفال.{0,18}تخرج|تخرج.{0,28}(?:حفل|احتفال)|صوره التخرج|منصه التخرج/
 const desks = [
   'reception', 'admissions-officer', 'finance-scholarships', 'academic-supervisor',
   'advisor', 'lecturer', 'exams-appeals', 'research', 'administration', 'support',
@@ -68,12 +70,17 @@ function resolveTopic(intent: CampusIntent, text: string): Topic {
             ? examSteps : /رفع|اعتماد|خلصت|انهيت|سلمت/.test(text) ? raiseSteps : examSteps,
         cards: card => card.label === 'فتح التقييمات' || card.label.includes('التماس') || (intent === 'renew' && card.label === 'فتح البرنامج') }
     case 'certificates':
+      if (ceremony.test(text)) return { desk: 'research',
+        advice: 'سجّل الدخول بحساب الخريج وافتح «شهاداتي» ثم «حفلات تخرّجي». اختر دعوة البرنامج الصحيح وراجع الموعد. إذا لم تظهر الدعوة راجع حالة الشهادة وأي شرط معلّق قبل التواصل مع الإدارة. ادخل القاعة وحرّك شخصيتك نحو المنصة حتى يظهر «استلام الشهادة» قرب اللجنة. استلم مرة واحدة ثم اختر «تحميل الصورة التذكارية». إذا انقطع الاتصال بعد الاستلام افتح رابط الدعوة نفسه لاستعادة الصورة فقط. لا يُعاد الحفل ولا تصدر شهادة ثانية. لتنزيل الشهادة نفسها ارجع إلى «شهاداتي».' }
+
       if (/تحقق|صح[ةه]|اصلي[ةه]|مزور|توثيق/.test(text)) return { desk: 'research',
         advice: 'افتح التحقق الرسمي من الشهادة وأدخل معرّف الوثيقة في النموذج هناك. طابق بيانات النتيجة مع الوثيقة. إذا لم تظهر نتيجة، راجع الكتابة واطلب من الإدارة التحقق قبل الحكم على صلاحيتها.' }
       return { desk: 'research', personal: true,
       advice: 'افتح شهاداتي واختر وثيقة البرنامج الصحيح. راجع كتابة اسمك وعنوان البرنامج قبل تنزيل النسخة المتاحة. إن لم تظهر، تحقق من اعتماد النتيجة أولًا، ثم أرسل للإدارة اسم البرنامج وتاريخ إتمامه لطلب مراجعة الإصدار.',
       cards: card => card.label === 'فتح الشهادات' }
     case 'research':
+      if (publishing.test(text)) return { desk: 'research',
+        advice: 'سجّل الدخول وافتح «بوابة الباحث». راجع حالة اعتمادك ثم اختر «رفع بحث علمي جديد (نشر أو تحكيم)» إذا كان متاحًا. أرفق ملف البحث وأكمل العنوان والملخص والكلمات المفتاحية والتخصص. إذا كان البحث محكّمًا واخترت النشر، أقرّ بالتحكيم وأدخل أسماء اللجنة وأرفق إثباتها إن توفر، ثم أرسل طلب النشر للإدارة. إذا احتجت تحكيمًا، اختر مسار التحكيم وسرعته وراجع الرسوم قبل الإرسال. سدّد فاتورة التحكيم إذا صدرت، ثم تابع حالة البحث وملاحظات اللجنة في البوابة. عند طلب تعديلات اختر «تعديل ورفع النسخة المعدّلة» ثم احفظ وأرسل النسخة الجديدة. الإرسال لا يضمن النشر.' }
       if (/مراجع|اقتراح موضوع|موضوع بحث|خطة البحث|خطه البحث|مصادر|كيف اكتب/.test(text)) return { desk: 'research',
         advice: 'ابدأ بسؤال محدّد يذكر الفئة والمشكلة والنطاق. مثال «ما علاقة انتظام الحضور بإتمام المقررات لدى طلاب التعليم عن بُعد؟». اكتب الهدف وكيف تقيس كل متغيّر، ثم حدّد العيّنة وطريقة جمع البيانات وراجع الموافقات المطلوبة مع المشرف قبل الجمع. لكل مرجع سجّل المؤلف والعنوان والسنة والناشر والرابط أو المعرّف، واربط كل اقتباس بمصدره. استخدم الأبحاث المنشورة في المكتبة لمقارنة المناهج، وراجع نمط التوثيق المعتمد لبرنامجك قبل التسليم.' }
 
@@ -90,7 +97,7 @@ function resolveTopic(intent: CampusIntent, text: string): Topic {
       advice: 'راجع جدول الدراسة في البرنامج لمعرفة مواعيد دفعتك.',
       personal: true, cards: card => card.label === 'جدول الدراسة' }
       return { desk: 'lecturer',
-      advice: 'طابق اسم دفعتك ووقت المحاضرة بتوقيت غزة ثم اختر المحاضرة في جدول البرنامج. رابط الانضمام يظهر للحساب المخوّل داخل المحاضرات. إن لم يظهر رغم حلول الموعد فتأكد من البرنامج والدفعة وأرسل للدعم عنوان اللقاء ووقته دون مشاركة رابط خاص.',
+      advice: 'طابق اسم دفعتك ووقت المحاضرة بتوقيت غزة ثم اختر المحاضرة في جدول البرنامج. افتح «المحاضرات» في برنامجك واضغط الانضمام عند إتاحته. عند استخدام Zoom اسمح بفتح نافذته. الانضمام وحده لا يُحتسب حضورًا، المشرف يؤكد الحضور الفعلي. راجع «حضوري وغيابي» وابحث عن «حضور مؤكّد». إن لم يظهر رغم حلول الموعد فتأكد من البرنامج والدفعة وأرسل للدعم عنوان اللقاء ووقته دون مشاركة رابط خاص.',
       personal: true, cards: card => card.label === 'فتح المحاضرات' }
     case 'contact': return { desk: 'advisor',
       advice: 'افتح الإشراف في البرنامج المحدد. عند وجود مشرف بشري راجع اسم المستلم، اذكر الوحدة وما حاولت حله ثم أرسل الرسالة. لطلب لقاء اقترح وقتين ومنطقتك الزمنية وانتظر تأكيد المشرف. إذا ظهر المشرف الذكي اطرح سؤال الدرس في محادثته.',
@@ -190,6 +197,8 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const follow = /^(?:و?بعدين|وكيف|كيف (?:اقدم|اتحقق|باكد|اتاكد|حي[تا]كد|بتم التحقق)|شو بعد|شو بصير|شو الخطو|كيف هيك|وضح|اشرح اكثر|وين احط الكود|كيف اتاكد)/.test(text)
   let intent = officeIntent(query.desk, text, suggest(query.question)[0]?.id)
   if(/(?:مين|من|اسم|تواصل|احكي|اراسل|اكلم|كيف اتصل).*مشرف|مشرفي|مشرف البرنامج/.test(text)&&!/تقييم|امتحان|اختبار/.test(text))intent='contact'
+  if (publishing.test(text)) intent='research'
+  if (ceremony.test(text)) intent='certificates'
   if(/خطتي الدراس|خطه الدراس|خطة الدراس|جدول دراستي/.test(text))intent='progress'
   if (/^(?:شو|ايش|ما|مين|كيف).*(?:شغلك|اختصاصك|بتساعدني|مهامك|وظيفتك|خدماتكم|بتعمل)/.test(text) && !intent && staff)
     return guide('office', staff.role + ' · ' + staff.specialty + '\n' + staff.topics.map(t => '• ' + t.question).join('\n'))
@@ -337,6 +346,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   }
   if (intent === 'register' && relevant.length && !matches.length && cards.length > relevant.length)
     facts.unshift('هذه أمثلة من البرامج المفتوحة. ابحث باسم التخصص في قائمة التقديم لاختيار برنامج آخر.')
-  const researcher = intent === 'research' && /باحث|اعتماد بحثي/.test(text)
+  if (intent === 'certificates' && ceremony.test(text)) actions.unshift({label:'حفلات تخرّجي',href:'/campus/graduation'})
+  const researcher = intent === 'research' && (publishing.test(text) || /باحث|اعتماد بحثي/.test(text))
   return { desk, intent, actions, researcher, answer: [...facts, advice].join('\n') }
 }

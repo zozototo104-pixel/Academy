@@ -63,6 +63,7 @@ export async function explainCampusReply(query: Question, reply: Reply, previous
     const system = buildPlatformAgentSystem(agent, catalog) + '\n' + [
       'أنت في مقر الأكاديمية في مكتب ' + office.role + ' ومهمتك ' + office.specialty + '.',
       responsibilities[reply.desk],
+      'ابدأ بالجواب مباشرة. لا تقدّم نفسك ولا تذكر لقبك أو اسم المكتب الذي تتحدث منه.',
       instructions?'أسلوب الشرح المفضّل ضمن حدود الاختصاص والقواعد التالية: '+instructions:'',
       'الموضوع العام: ' + (task || office.specialty),
       'المكاتب المتاحة: ' + directory.map(p => p.role + ' (' + p.specialty + ')').join('، '),
@@ -81,9 +82,10 @@ export async function explainCampusReply(query: Question, reply: Reply, previous
       preserveDbSettingsConnectionError:true,
       temperature:0.2, maxOutputTokens:600, deadlineMs,
     })).replace(/^\s*[0-9٠-٩]{1,2}[.)-]\s+/gm, '• ').trim()
+    if (/(?:معك|أنا|انا|هنا)\s+(?:موظف|مسؤول|مستشار|مشرف|مرشد|مدير|مكتب|قسم|محاضر)/.test(explanation)) return fallback
     if (!explanation || explanation.length > 1500 || unsafe.test(explanation)) return fallback
     // Never substitute generated prose for a financial or personal result.
-    const keep = !!lesson || reply.actions?.length || ['login','pay','contact','status','progress','semester-two','attempts',
+    const keep = !!lesson || reply.actions?.length || ['mode','login','pay','contact','status','progress','semester-two','attempts',
       'appeal','renew','lecture','scholarship','research','certificates','register','installments'].includes(reply.intent ?? '')
     return { ...reply, source: 'ai', answer: keep ? fallback.answer + '\n\nشرح المكتب\n' + explanation : explanation }
   }
