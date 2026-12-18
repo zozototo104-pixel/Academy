@@ -121,7 +121,7 @@ export function StudentSupervisionTab() {
     if (!content && !payload?.audioData) return
     setSending(true)
     try {
-      await api('/api/supervisor/messages', { method: 'POST', body: JSON.stringify({ admissionId: active.admission.id, content, mode: payload?.mode || 'TEXT', audioData: payload?.audioData, audioMime: payload?.audioMime, audience }) })
+      await api('/api/supervisor/messages', { method: 'POST', body: JSON.stringify({ admissionId: active.admission.id, content, mode: payload?.mode || 'TEXT', audioData: payload?.audioData, audioMime: payload?.audioMime, audience, meetingSupervisorId: meeting ? active.admission.supervisor?.id ?? null : undefined }) })
       setMessageText('')
       await load()
     } catch (e: any) {

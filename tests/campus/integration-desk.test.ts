@@ -1,4 +1,4 @@
-import { meetingSelection, supervisionRows } from '../../src/lib/campus-meeting'
+import { humanRecipientAvailable, meetingSelection, supervisionRows } from '../../src/lib/campus-meeting'
 import { suggest } from '../../src/lib/campus-intents'
 import { expect, test } from 'bun:test'
 import { createElement } from 'react'
@@ -58,6 +58,16 @@ test('meeting links never fall back to a different human or a model', () => {
   expect(meetingSelection([row('first'), row('first')], location)).toEqual([])
   expect(meetingSelection([row('first', 'AI')], location)).toEqual([])
   expect(meetingSelection([row('first')], { ...location, search: '?tab=supervision' })).toBeNull()
+})
+
+test('meeting recipient must still be active, assigned and human at send time', () => {
+  const supervisor = { id: 's', role: 'SUPERVISOR', status: 'ACTIVE' }
+  const app = { supervisor, status: 'THESIS', supervisionMode: 'HYBRID' }
+  expect(humanRecipientAvailable(app, 's')).toBe(true)
+  expect(humanRecipientAvailable(app, 'other')).toBe(false)
+  expect(humanRecipientAvailable({ ...app, supervisionMode: 'AI' }, 's')).toBe(false)
+  expect(humanRecipientAvailable({ ...app, status: 'GRADUATED' }, 's')).toBe(false)
+  expect(humanRecipientAvailable({ ...app, supervisor: { ...supervisor, status: 'DISABLED' } }, 's')).toBe(false)
 })
 
 test('ordinary programme links preserve AI supervision and never open a different programme', () => {

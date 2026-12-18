@@ -37,14 +37,24 @@ export function useRoom<T extends {people:Person[]}>(url:string,place:string,sco
     const controller=new AbortController();
     let timer=0;
     let failedAt=0;
+    const key=place==="lecture-hall"&&scope?"campus-seat:"+scope:"";
+    let preferred:number|undefined;
+    if(key)try{preferred=Number(sessionStorage.getItem(key))||undefined;}catch{/* private browsing */}
     async function poll(){
       try{
-        const r=await post(url,{tab,place,scope,action:"pulse",signal,seat,zoom,social:social?{...social,position:position.current}:undefined},controller.signal);
+        const r=await post(url,{tab,place,scope,action:"pulse",signal,seat,preferred,zoom,social:social?{...social,position:position.current}:undefined},controller.signal);
         const value=await r.json();
         if(controller.signal.aborted)return;
         if(r.status===409&&seat!==undefined){choose(undefined);report("المقعد مشغول. اختر مقعدًا آخر.");return;}
         if(!r.ok){if(r.status===403||r.status===401){show(undefined);report(value.error||"لم يعد اللقاء متاحًا.");return;}throw Error();}
-        else {failedAt=0;show(value);if(seat!==undefined)choose(undefined);report("");}
+        else {
+          const mine=key?(value as T).people?.find(person=>person.mine)?.seat:null;
+          if(mine&&mine!==preferred){
+            preferred=mine;
+            try{sessionStorage.setItem(key,String(mine));}catch{/* private browsing */}
+          }
+          failedAt=0;show(value);if(seat!==undefined)choose(undefined);report("");
+        }
       }catch{if(!controller.signal.aborted){failedAt ||= Date.now();if(social||Date.now()-failedAt>30000)show(undefined);report("انقطع التحديث، نحاول مجددًا.");}}
       if(!controller.signal.aborted)timer=window.setTimeout(poll,social?2600:5000);
     }

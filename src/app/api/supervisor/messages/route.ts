@@ -4,13 +4,15 @@ import { requireUser } from '@/lib/auth'
 import { notify, notifyAdmins } from '@/lib/notify'
 import { generateSupervisorThreadReply } from '@/lib/supervisor-thread-ai'
 
+import { humanRecipientAvailable } from '@/lib/campus-meeting'
+
 const SCOPES = ['SUPERVISION', 'ADMIN'] as const
 const AUDIENCES = ['AI', 'HUMAN', 'ALL'] as const
 
 async function getAccessibleAdmission(admissionId: string, user: any) {
   const app = await db.admissionApplication.findUnique({
     where: { id: admissionId },
-    include: { supervisor: { select: { id: true, name: true } } },
+    include: { supervisor: { select: { id: true, name: true, status: true, role: true } } },
   })
   if (!app) return null
   // A contact email is not an academic-account grant. Unlinked historical
@@ -76,6 +78,11 @@ export async function POST(req: NextRequest) {
     // Audience is a property of student-sent supervision messages only; everyone else defaults to ALL.
     const rawAudience = String(body.audience || 'ALL').toUpperCase()
     const audience = user.role === 'STUDENT' && (AUDIENCES as readonly string[]).includes(rawAudience) ? rawAudience : 'ALL'
+    if (user.role === 'STUDENT' && scope === 'SUPERVISION' && (audience === 'HUMAN' || body.meetingSupervisorId !== undefined)) {
+      if (audience !== 'HUMAN' || !humanRecipientAvailable(app, body.meetingSupervisorId)) {
+        return NextResponse.json({ error: 'تغيّر المشرف أو لم يعد الإشراف البشري متاحًا. حدّث صفحة الإشراف قبل الإرسال.' }, { status: 409 })
+      }
+    }
     const msg = await db.supervisorChannelMessage.create({
       data: {
         admissionId,

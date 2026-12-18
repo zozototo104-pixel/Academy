@@ -1,5 +1,19 @@
 import { routeStateFromLocation } from './app-routes'
 
+const meetingStatuses = ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED']
+
+export function humanRecipientAvailable(app: {
+  supervisionMode: string | null
+  status: string
+  supervisor?: { id: string; role: string; status: string } | null
+}, expectedId?: unknown) {
+  const recipient = app.supervisor
+  return !!recipient && recipient.role === 'SUPERVISOR' && recipient.status === 'ACTIVE' &&
+    (expectedId === undefined || recipient.id === expectedId) &&
+    (app.supervisionMode === 'HUMAN' || app.supervisionMode === 'HYBRID') &&
+    (expectedId === undefined || meetingStatuses.includes(app.status))
+}
+
 type MeetingRow = {
   admission: {
     programId?: string | null
@@ -24,7 +38,7 @@ export function meetingSelection<T extends MeetingRow>(rows: T[], location: { pa
   if (params.get('campusMeeting') !== '1' || params.get('tab') !== 'supervision') return null
   const id = routeStateFromLocation(location.pathname, location.search).activeProgramId
   const candidates = rows.filter(({ admission: a }) => id && a.programId === id &&
-    ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED'].includes(a.status))
+    meetingStatuses.includes(a.status))
   if (candidates.length !== 1) return []
   const recipient = candidates[0].admission
   return recipient.supervisor?.id && ['HUMAN', 'HYBRID'].includes(recipient.supervisionMode) ? candidates : []
