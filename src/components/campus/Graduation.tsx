@@ -18,12 +18,13 @@ export function Invitations({standalone=false}:{standalone?:boolean}){
         if(r.status===401){update('login');return}
         if(!r.ok)throw Error()
         const value=await r.json()
-        if(!abort.signal.aborted){set(value.events);update('ready')}
+        if(!abort.signal.aborted){set(value.events);update(value.pendingReview&&!value.events.length?'review':'ready')}
       }catch{if(!abort.signal.aborted)update('error')}
     }
     void load()
     return ()=>abort.abort()
   },[])
+  if(status==='review')return <p>يوجد سجل تخرّج بانتظار التحقق من الاستحقاق. راجع <a className="underline" href="/dashboard?tab=certs">شهاداتي</a> قبل دخول الحفل.</p>
   if(!standalone&&status!=='ready')return <a href="/campus/graduation" className="underline">فتح حفلات التخرّج لكل الدفعات</a>
   if(status==='loading')return <p role="status">جارٍ البحث عن دعواتك…</p>
   if(status==='login')return <>
@@ -33,19 +34,25 @@ export function Invitations({standalone=false}:{standalone?:boolean}){
   </>
   if(status==='error')return <button className={button} onClick={()=>window.location.reload()}>تعذّر جلب الدعوات · أعد المحاولة</button>
   if(!events.length)return standalone?<p>لم نجد شهادة إتمام سارية مرتبطة بحسابك. إذا كنت خرّيجًا، راجع مكتب الشهادات لربط سجلك القديم.</p>:null
-  return events.map(e=>e.completed?<p key={e.href}>اكتمل حفل تخرّجك · {e.program} · تم الاستلام</p>:<a className={button} href={e.href} key={e.href}>{e.started?'استكمال حفل تخرّجي':'حفل تخرّجي'} · {e.program} · {e.appointment}</a>)
+  return events.map(e=>e.completed?<p key={e.href}>اكتمل حفل تخرّجك · {e.program} · تم الاستلام · <a className={button} href={e.href}>استعادة صورة التخرّج</a></p>:<a className={button} href={e.href} key={e.href}>{e.started?'استكمال حفل تخرّجي':'حفل تخرّجي'} · {e.program} · {e.appointment}</a>)
 }
 export function Graduation({id}:{id:string}){
   const [event,set]=useState<Invitation>()
   const [error,report]=useState('')
-  const [finished,complete]=useState(false)
   const endpoint=path+'?id='+encodeURIComponent(id)
   useEffect(()=>{
     const abort=new AbortController()
     async function open(){
       try{
         const response=await fetch(endpoint,{cache:'no-store',signal:abort.signal})
-        if(response.status===410){complete(true);return}
+        if(response.status===410){
+          const photo=await fetch(endpoint+'&photo=1',{cache:'no-store',signal:abort.signal})
+          if(!photo.ok)throw Error()
+          const data=await photo.json()
+          if(!data.events?.[0]?.completed)throw Error()
+          if(!abort.signal.aborted)set(data.events[0])
+          return
+        }
         if(response.status===401){report('سجّل الدخول بحساب الطالب صاحب الدعوة ثم ارجع إلى هذه الصفحة.');return}
         if(response.status===404){report('لا توجد شهادة تخرّج سارية لهذا الحساب تطابق الدعوة.');return}
         if(!response.ok)throw Error()
@@ -59,7 +66,7 @@ export function Graduation({id}:{id:string}){
     return ()=>{abort.abort();window.removeEventListener('pageshow',restore)}
   },[endpoint])
   return <main dir="rtl" className="grid min-h-dvh place-items-center bg-[#080f22] p-3 text-center text-white">
-    {finished?<section className="space-y-4"><h1 className="text-2xl font-bold">ألف مبروك! سبق أن أكملت الحفل واستلمت شهادتك.</h1><a href="/dashboard?tab=certs" className={button}>فتح شهاداتي</a></section>:event?<Reception event={event} endpoint={endpoint}/>:<section className="space-y-5">
+    {event?<Reception key={endpoint} event={event} endpoint={endpoint}/>:<section className="space-y-5">
       <p role="status">{error||'جارٍ التحقّق من دعوة التخرّج…'}</p>
       {error&&<><a className={button} href="/login" target="_blank" rel="noopener noreferrer">تسجيل الدخول</a>{' '}
         <button className={button} onClick={()=>window.location.reload()}>إعادة المحاولة</button></>}
@@ -75,7 +82,7 @@ function Reception({event,endpoint}:{event:Invitation;endpoint:string}){
   const [simple,fallback]=useState(false)
   const [close,near]=useState(false)
   const [ticket]=useState(()=>crypto.randomUUID())
-  const [phase,set]=useState<'entry'|'joining'|'walk'|'check'|'pose'|'end'>('entry')
+  const [phase,set]=useState<'entry'|'joining'|'walk'|'check'|'pose'|'end'>(event.completed?'pose':'entry')
   const [photo,save]=useState('')
   const [error,report]=useState('')
   function audio(){
@@ -88,7 +95,9 @@ function Reception({event,endpoint}:{event:Invitation;endpoint:string}){
     const el=canvas.current!
     el.addEventListener('webglcontextlost',fail)
     void import('./graduation-scene').then(({ceremony})=>{
-      if(active)stage.current=ceremony(el,event.name,event.program,near,fail)
+      if(active)stage.current=ceremony(el,event.name,event.program,near,fail,event.completed?url=>{
+        if(active){save(url);set('end')}
+      }:undefined)
     }).catch(fail)
     const stop=()=>{stage.current?.move(0)}
     window.addEventListener('blur',stop)
@@ -149,10 +158,11 @@ function Reception({event,endpoint}:{event:Invitation;endpoint:string}){
         set('pose')
         stage.current.pose(url=>{save(url);set('end')})
       }else set('end')
-    }catch{report('تعذّر تأكيد الشهادة. راجع تسجيل الدخول وصلاحية الشهادة ثم أعد المحاولة.');set('walk')}
+    }catch{report('تعذّر تأكيد الاستلام. أعد تحميل الصفحة عند عودة الاتصال لاستعادة الصورة إذا اكتمل الاستلام.');set('walk')}
   }
   const done=phase==='end'||(simple&&phase==='pose')
   return <section className="w-full max-w-5xl space-y-3">
+    {event.completed&&<p>سبق أن أكملت الحفل. نستعيد الصورة التذكارية فقط دون تكرار الاستلام.</p>}
     <header className="space-y-1">
       <p className="text-sm text-amber-200">✦ حفل التخرّج الافتراضي ✦</p>
       <h1 className="text-2xl font-bold">{event.name}</h1>
@@ -180,7 +190,7 @@ function Reception({event,endpoint}:{event:Invitation;endpoint:string}){
         <h2 className="text-2xl font-black text-amber-200">تم تخرّجك من برنامج «{event.program}» وإصدار الشهادة الخاصة بك. ألف مبروك!</h2>
         <a className={button} href="/dashboard?tab=certs">فتح شهاداتي</a>{' '}
         {photo?<a href={photo} download="graduation.jpg" className={button}>تحميل الصورة التذكارية</a>:<p>تعذّر حفظ الصورة، وتم تسجيل الاستلام.</p>}
-        <p>اكتمل الحفل. احفظ الصورة الآن، لن يتكرر الحفل.</p>
+        <p>اكتمل الحفل. يمكنك استعادة الصورة من رابط دعوتك دون تكرار الحفل.</p>
       </>}
       {error&&<p role="alert">{error}</p>}
     </div>

@@ -8,10 +8,14 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     let user=null, cohortId='a', closed=false, enrolled=true
     let phase='SCHEDULED'
     const events=[]
+    process.env.NEXTAUTH_SECRET='only-in-test'
+    const blocks=new Set(),reports=[]
+    const setting={findMany:async()=>[...blocks].map(key=>({key})),upsert:async({create})=>blocks.add(create.key)}
+    const humanHandoffRequest={create:async({data})=>reports.push(data)}
     const stored=new Map()
     const seats=new Map()
     const attendance=new Set()
-    const campusPresence={
+    const campusPresence={findUnique:async({where})=>seats.get(where.actor),
       findMany:async({where})=>[...seats.values()].filter(r=>r.room===where.room),
       deleteMany:async({where})=>{if(!where.updatedAt)seats.clear();return {count:1}},
       upsert:async({create})=>seats.set(create.actor,create)
@@ -24,9 +28,9 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     mock.module('@/lib/lectures/cohort-audience',()=>({studentLectureAudience:(id,ids)=>({id,ids})}))
     mock.module('@/lib/progression',()=>({progressionGate:async()=>({open:!locked})}))
     mock.module('@/lib/db',()=>({db:{
-      campusPresence,$transaction:async f=>{
+      setting,campusPresence,$transaction:async f=>{
         const saved=phase
-        try{return await f({campusPresence,lectureSession:{updateMany:async({data})=>{phase=data.status;return {count:1}}},
+        try{return await f({setting,humanHandoffRequest,campusPresence,lectureSession:{updateMany:async({data})=>{phase=data.status;return {count:1}}},
           auditLog:{create:async({data})=>{if(auditFailed)throw Error('audit');events.push(data.action)}}})}
         catch(e){phase=saved;throw e}
       },
@@ -115,6 +119,7 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     assert(contact.id)
     const text={id:contact.id,lines:[{text:'only for pair',at:1}]}
     await share('learner',{...pairA,exchange:text})
+    assert(!JSON.stringify([...seats.values()]).includes('only for pair'))
     assert.equal((await share('second',pairB)).contact.lines[0].text,'only for pair')
     assert.equal((await share('second',{...pairB,position:{x:5,z:4,page:0}})).contact,undefined)
     assert.equal((await share('second',{...pairB,position:{x:-4,z:0,page:1}})).contact,undefined)
@@ -127,6 +132,15 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     assert.equal((await send('resolve',{slot:hands[0].slot})).status,200)
     user=student
     assert.equal((await (await read()).json()).raised,false)
+    attendance.add('learner');attendance.add('second')
+    await share('learner',pairA)
+    await share('second',pairB)
+    assert.equal((await send('report',{target:a})).status,200)
+    assert.equal(reports.length,1)
+    assert(!JSON.stringify(reports).includes('only for pair'))
+    assert.equal((await share('learner',pairA)).contact,undefined)
+    assert.equal((await share('second',pairB)).contact,undefined)
+    user=student
     cohortId='b'
     assert.equal((await (await read()).json()).board,null)
     enrolled=false

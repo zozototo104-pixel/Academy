@@ -289,6 +289,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const facts = relevant
     .map(card => [card.title, card.detail].filter(Boolean).join(' — '))
   if (intent === 'scholarship') {
+    if (context.grantStatus === 'verified') facts.push('المنح المنتهية لا تظهر ضمن عروض التقديم. راجع تاريخ انتهاء المنحة والمقاعد المتاحة قبل التقديم.')
     if (context.grantStatus === 'unverified') facts.push('تعذّر التحقق من كل المنح الآن. راجع نموذج الطلب أو أعد المحاولة.')
     else if (context.grantStatus === 'verified' && !candidates.some(grantOpen)) {
       const title = grantProgram?.title || programId && (selected?.title || context.cards.find(card =>

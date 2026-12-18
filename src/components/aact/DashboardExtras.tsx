@@ -899,16 +899,25 @@ export function ThesisTab() {
 export function CertificatesTab() {
   const { toast } = useToast()
   const [certs, setCerts] = useState<CertificateData[]>([])
+  const [review,setReview]=useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [selected, setSelected] = useState<CertificateData | null>(null)
   const [pdfBusy, setPdfBusy] = useState<string | null>(null)
   useEffect(() => {
-    api<{ certificates: CertificateData[] }>('/api/certificates').then((d) => setCerts(Array.isArray(d.certificates) ? d.certificates : [])).catch(() => setCerts([])).finally(() => setLoading(false))
+    api<{ certificates: CertificateData[]; pendingReview?:string[] }>('/api/certificates').then((d) => {
+      setCerts(Array.isArray(d.certificates) ? d.certificates : [])
+      setReview(d.pendingReview||[])
+    }).catch(() => setCerts([])).finally(() => setLoading(false))
   }, [])
   if (loading) return <div className='flex h-40 items-center justify-center'><Loader2 className='h-8 w-8 animate-spin text-[#c9a227]' /></div>
   return (
     <div className='space-y-3'>
-      {certs.length === 0 ? <Card className='border-[#0f2b46]/10'><CardContent className='p-8 text-center text-sm text-slate-400'>لا توجد شهادات صادرة بعد</CardContent></Card> : certs.map((c: any) => <Card key={c.id || c.serial} className='border-[#0f2b46]/10'><CardContent className='flex flex-wrap items-center justify-between gap-3 p-4'><div><p className='font-black text-[#0f2b46]'>{c.title || c.programTitle || 'شهادة'}</p><p className='text-xs text-slate-500' dir='ltr'>{c.serial}</p></div><div className='flex flex-wrap gap-2'><Button type='button' size='sm' variant='outline' disabled={pdfBusy === (c.serial || c.id)} onClick={async () => { const key = c.serial || c.id; setPdfBusy(key); await openAuthenticatedPdf(`/api/pdf/certificates/${encodeURIComponent(key)}`, `${key}.pdf`, (message) => toast({ title: 'تعذر فتح PDF الشهادة', description: message, variant: 'destructive' })); setPdfBusy(null) }} className='border-[#c9a227]/40 font-bold text-[#a8841a]'>{pdfBusy === (c.serial || c.id) ? <Loader2 className='ml-1 h-4 w-4 animate-spin' /> : <FileText className='ml-1 h-4 w-4' />} PDF</Button><Button size='sm' variant='outline' onClick={() => setSelected(c)} className='font-bold'><Award className='ml-1 h-4 w-4' /> عرض</Button></div></CardContent></Card>)}
+      {review.length>0&&<div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+        <b>سجل تخرّج بانتظار التحقق</b>
+        {review.map((reason,i)=><p key={i}>{reason}</p>)}
+        <a href="/dashboard?tab=messages" className="underline">مراسلة الإدارة لمراجعة السجل</a>
+      </div>}
+      {certs.length === 0 && !review.length ? <Card className='border-[#0f2b46]/10'><CardContent className='p-8 text-center text-sm text-slate-400'>لا توجد شهادات صادرة بعد</CardContent></Card> : certs.map((c: any) => <Card key={c.id || c.serial} className='border-[#0f2b46]/10'><CardContent className='flex flex-wrap items-center justify-between gap-3 p-4'><div><p className='font-black text-[#0f2b46]'>{c.title || c.programTitle || 'شهادة'}</p><p className='text-xs text-slate-500' dir='ltr'>{c.serial}</p></div><div className='flex flex-wrap gap-2'><Button type='button' size='sm' variant='outline' disabled={pdfBusy === (c.serial || c.id)} onClick={async () => { const key = c.serial || c.id; setPdfBusy(key); await openAuthenticatedPdf(`/api/pdf/certificates/${encodeURIComponent(key)}`, `${key}.pdf`, (message) => toast({ title: 'تعذر فتح PDF الشهادة', description: message, variant: 'destructive' })); setPdfBusy(null) }} className='border-[#c9a227]/40 font-bold text-[#a8841a]'>{pdfBusy === (c.serial || c.id) ? <Loader2 className='ml-1 h-4 w-4 animate-spin' /> : <FileText className='ml-1 h-4 w-4' />} PDF</Button><Button size='sm' variant='outline' onClick={() => setSelected(c)} className='font-bold'><Award className='ml-1 h-4 w-4' /> عرض</Button></div></CardContent></Card>)}
       <CertificateDialog certificate={selected} open={!!selected} onClose={() => setSelected(null)} />
     </div>
   )

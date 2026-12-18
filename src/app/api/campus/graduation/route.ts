@@ -44,6 +44,7 @@ async function read(request: NextRequest, write: boolean) {
         enrollment: { select: { certificateNo: true, programId: true, userId: true, status: true } } },
       orderBy: { issuedAt: 'desc' },
     })
+    let pendingReview=false
     const events: { started: boolean; completed: boolean; appointment: string; href: string; program: string; name?: string }[] = []
     for (const cert of rows) {
       // Historical imports may predate enrollment links. Never match by name,
@@ -60,9 +61,11 @@ async function read(request: NextRequest, write: boolean) {
       if (enrollment && (enrollment.userId !== user.id || enrollment.status !== 'COMPLETED' ||
           (enrollment.certificateNo !== cert.serial && (!cert.legacy || enrollment.certificateNo)) ||
           (cert.admission?.programId && cert.admission.programId !== enrollment.programId))) continue
-      if (!(await evaluateCertificateRecordEligibility(cert)).ok) continue
       if (cert.ceremony && cert.ceremony.userId !== user.id) continue
-      if (id && cert.ceremony?.completedAt) return finished()
+      if (!(await evaluateCertificateRecordEligibility(cert)).ok) {pendingReview=true;continue}
+      const photoOnly=!write && !!id && request.nextUrl.searchParams.get('photo')==='1'
+      if(photoOnly && !cert.ceremony?.completedAt)return reply({},404)
+      if (id && cert.ceremony?.completedAt && !photoOnly) return finished()
       if (write && id) {
         const key = { certificateId: id, userId: user.id }
         if (action === 'enter') {
@@ -88,7 +91,7 @@ async function read(request: NextRequest, write: boolean) {
       events.push({ started: !!cert.ceremony, completed: !!cert.ceremony?.completedAt,
         appointment: previous ? 'احتفالك متاح الآن' : appointment, href, program: cert.program, ...(id ? { name: cert.holderName } : {}) })
     }
-    return id && !events.length ? reply({}, 404) : reply({ events })
+    return id && !events.length ? reply({}, 404) : reply({ events, pendingReview })
   } catch {
     return reply({}, 503)
   }

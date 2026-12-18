@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { loadCast, release, type Actor } from './campus-cast'
 
-export function ceremony(canvas:HTMLCanvasElement,name:string,program:string,near:(value:boolean)=>void,fail:()=>void){
+export function ceremony(canvas:HTMLCanvasElement,name:string,program:string,near:(value:boolean)=>void,fail:()=>void,restorePhoto?:(url:string)=>void){
   const renderer=new T.WebGLRenderer({canvas,antialias:true})
   const scene=new T.Scene()
   scene.background=new T.Color('#101c37')
@@ -167,6 +167,11 @@ export function ceremony(canvas:HTMLCanvasElement,name:string,program:string,nea
     }
     student=cast.actor(0,'',true);portrait=cast.actor(0,'diploma',true)
     student.body.rotation.y=Math.PI;scene.add(student.body,portrait.body);portrait.body.visible=false
+    if(restorePhoto){
+      posing=true;student.body.visible=false;crowd.visible=false
+      portrait.body.visible=true;portrait.body.position.set(0,.82,-4.64)
+      snapshot=restorePhoto
+    }
     frame=requestAnimationFrame(draw);canvas.dataset.cast='ready'
   }).catch(()=>{if(!closed)fail()})
   return {

@@ -1,4 +1,4 @@
-import {createHmac} from 'node:crypto'
+import {createHmac,createCipheriv,createDecipheriv,randomBytes} from 'node:crypto'
 import {db} from '@/lib/db'
 import {digest,validTab} from './campus-presence'
 import {adjacent,chair,type Social,type Peer,type Contact,type Exchange} from './campus-layout'
@@ -39,10 +39,31 @@ export function socialValue(value:unknown):string|undefined{
       }
     }
   }
-  return JSON.stringify(safe)
+  const secret=process.env.NEXTAUTH_SECRET
+  if(!secret)return
+  const iv=randomBytes(12)
+  const cipher=createCipheriv('aes-256-gcm',Buffer.from(digest('classroom-v1:'+secret),'hex'),iv)
+  const payload=Buffer.concat([cipher.update(JSON.stringify(safe),'utf8'),cipher.final()])
+  return Buffer.concat([iv,cipher.getAuthTag(),payload]).toString('base64')
 }
 
-export async function classroomPeers(sessionId:string,room:string,actor:string,tab:string){
+function readSocial(data:string){
+  const secret=process.env.NEXTAUTH_SECRET
+  if(!secret)return
+  try{
+    const raw=Buffer.from(data,'base64')
+    const cipher=createDecipheriv('aes-256-gcm',Buffer.from(digest('classroom-v1:'+secret),'hex'),raw.subarray(0,12))
+    cipher.setAuthTag(raw.subarray(12,28))
+    return JSON.parse(Buffer.concat([cipher.update(raw.subarray(28)),cipher.final()]).toString('utf8')) as Social
+  }catch{return}
+}
+
+function blockKey(a:string,b:string){
+  return 'CAMPUS_PEER_BLOCK_'+digest([a,b].sort().join(':'))
+
+}
+
+export async function classroomPeers(sessionId:string,room:string,actor:string,tab:string,moderation?:{target:string;report:boolean;user:{id:string;name:string;email:string}}){
   const empty={labels:new Map<number,Peer>(),contact:undefined}
   const active=await db.campusPresence.findMany({
     where:{room,role:'STUDENT',seat:{not:null},social:{not:null},updatedAt:{gte:new Date(Date.now()-12000)}},
@@ -54,15 +75,34 @@ export async function classroomPeers(sessionId:string,room:string,actor:string,t
     select:{userId:true,user:{select:{name:true}}},
   })
   const names=new Map(confirmed.map(row=>[digest('space:'+row.userId),row.user.name]))
+  const keys=active.filter(r=>r.actor!==actor).map(r=>blockKey(actor,r.actor))
+  const blocks=new Set(keys.length?(await db.setting.findMany({where:{key:{in:keys}},select:{key:true}})).map(r=>r.key):[])
   const peers=active.flatMap(row=>{
     const name=names.get(row.actor)
     if(!name||!row.social||!row.seat)return []
-    const state:Social=JSON.parse(row.social)
-    return [{name,seat:row.seat,state,token:digest(JSON.stringify([room,row.actor,row.tab,state.key])),
+    if(blocks.has(blockKey(actor,row.actor)))return []
+    const state=readSocial(row.social)
+    if(!state)return []
+    return [{actor:row.actor,name,seat:row.seat,state,token:digest(JSON.stringify([room,row.actor,row.tab,state.key])),
       location:state.position??chair(row.seat),mine:row.actor===actor&&row.tab===tab}]
   })
   const self=peers.find(p=>p.mine)
   if(!self)return empty
+  if(moderation){
+    const other=peers.find(p=>!p.mine&&p.token===moderation.target)
+    if(!other||!adjacent(self.location,other.location))return empty
+    const key=blockKey(actor,other.actor)
+    const {user,report}=moderation
+    const target=confirmed.find(row=>digest('space:'+row.userId)===other.actor)
+    if(!target)return empty
+    await db.$transaction(async tx=>{
+      await tx.setting.upsert({where:{key},create:{key,value:actor},update:{}})
+      if(report)await tx.humanHandoffRequest.create({data:{source:'CAMPUS',requesterId:user.id,
+        name:user.name,email:user.email,subject:'بلاغ تواصل في المحاضرة',sourceRef:'lecture-hall',
+        message:'جلسة '+sessionId+' · الطالب المبلّغ عنه '+other.name+' · معرّف الحساب '+target.userId+' · مقعد '+other.seat}})
+    })
+    return {...empty,blocked:true}
+  }
   const labels=new Map<number,Peer>()
   let contact:Contact|undefined
   for(const p of peers){

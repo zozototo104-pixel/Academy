@@ -299,7 +299,7 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     // Requests can predate enrolment. Expose their program for filtering,
     // without granting study or supervision tools.
     if (app.programId && !programs.some(p => p.id === app.programId)) {
-      programs.push({ id: app.programId, title: app.program, supervisor: null, applicantOnly: true })
+      programs.push({ id: app.programId, title: app.program, supervisor: null, applicantOnly: true, studyMode: parseStudentStudyMode(app.studyModeChoice) ?? undefined })
     }
     const waiting = app.learningWaitingRegistration
     const reserved = waiting && waiting.userId === user.id && waiting.programId === app.programId &&

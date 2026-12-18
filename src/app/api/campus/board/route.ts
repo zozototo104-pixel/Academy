@@ -68,6 +68,12 @@ async function handle(req:NextRequest,write:boolean){
       const raw=await req.text()
       if(raw.length>90000)return denied()
       const body=JSON.parse(raw)
+      if(!manager&&!early&&(body.action==='block'||body.action==='report')&&typeof body.target==='string'){
+        const current=await db.campusPresence.findUnique({where:{actor},select:{room:true,tab:true}})
+        if(current?.room!==room)return denied()
+        const outcome=await classroomPeers(session.id,room,actor,current.tab,{target:body.target,report:body.action==='report',user})
+        return 'blocked' in outcome?result({ok:true}):denied()
+      }
       if(body.action==='leave'&&validTab(body.tab)){
         const departed=await leave(actor,body.tab,room)
         if(departed&&!manager)await table.deleteMany({where:{...base,slot:mine}})
