@@ -26,6 +26,12 @@ export async function pulse(input:Pulse){
       return await db.$transaction(async tx=>{
         let seat:number|null=null
         if(seated){
+          // Concurrent arrivals can all pick the same first free seat. After a
+          // unique/serialization conflict, queue retries per room and re-read
+          // occupancy under the transaction lock. Ordinary pulses stay parallel.
+          if(tries>0){
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'campus-seat:'+room}::text, 0))`
+          }
           await tx.campusPresence.deleteMany({where:{room,updatedAt:{lt:cutoff()}}})
           const rows=await tx.campusPresence.findMany({where:{room,seat:{not:null}},select:{actor:true,seat:true}})
           const occupied=rows.filter(r=>r.actor!==actor).map(r=>r.seat!)

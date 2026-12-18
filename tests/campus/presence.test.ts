@@ -67,3 +67,45 @@ test('live seats isolate rooms, reserve once, reject collisions and ignore a sta
   if(result.exitCode)throw Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('contended seat retries wait for the room before reading the next free spot',()=>{
+  const result=Bun.spawnSync([process.execPath,'-e',`
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const rows=new Map()
+    let attempts=0,locks=0,tail=Promise.resolve()
+    const db={campusPresence:{deleteMany:async()=>{}},$transaction:async work=>{
+      let release
+      const tx={
+        $executeRaw:async(sql,room)=>{
+          assert.match(sql[0],/pg_advisory_xact_lock/)
+          assert.equal(room,'campus-seat:study-hall')
+          locks++
+          const before=tail
+          tail=new Promise(r=>release=r)
+          await before
+        },
+        campusPresence:{
+          deleteMany:async()=>{},
+          findMany:async()=>[...rows.values()],
+          upsert:async({create})=>{
+            attempts++
+            await Bun.sleep(2)
+            if([...rows.values()].some(r=>r.seat===create.seat))throw Object.assign(new Error('busy'),{code:'P2002'})
+            rows.set(create.actor,create)
+          }
+        }
+      }
+      try{return await work(tx)}finally{release?.()}
+    }}
+    mock.module('@/lib/db',()=>({db}))
+    const {pulse}=await import('./src/lib/campus-presence')
+    const joined=await Promise.all(Array.from({length:16},(_,i)=>pulse({actor:'user'+i,room:'study-hall',seated:true})))
+    assert.ok(joined.every(Boolean))
+    assert.equal(new Set([...rows.values()].map(r=>r.seat)).size,16)
+    assert.equal(locks,15)
+    assert.equal(attempts,31)
+  `])
+  if(result.exitCode)throw Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
