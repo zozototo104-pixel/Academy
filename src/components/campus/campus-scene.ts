@@ -1873,7 +1873,22 @@ export function createCampusScene(
         box(shell,a,3.35,s*8.66,.09,1,.13,SHARED.bulb,0,false);
       }
     }
-    board(-15.8,2,0,Math.PI/2,"دليل الأنشطة",2.7,annex);
+    // West reading vestibule connects the lift corridor to the live room.
+    box(shell,-17.7,-.10,0,3.5,.2,4,M.parquet);
+    box(annexCeiling,-17.7,4.1,0,3.5,.2,4,M.ceiling);
+    box(annexCeiling,-17.7,3.92,0,2,.09,.32,SHARED.bulb);
+    box(shell,-16,3.39,0,.24,1.22,2.52,M.walnutDark);
+    board(-15.84,3.39,0,Math.PI/2,"قاعة المذاكرة",2.24,annex);
+    box(shell,-19.2,2,0,.12,1.4,3.65,M.navy);
+    board(-19.1,2,0,Math.PI/2,"قاعة المذاكرة",3.28,annex);
+    for(const side of [-1,1]){
+      box(shell,-16,1.4,side*1.16,.22,2.8,.13,M.walnutDark);
+      box(shell,-15.87,1.4,side*1.16,.025,2.8,.04,brass());
+      for(let n=0;n<4;n++){
+        box(shell,-17.85,.62+n*.52,side*1.8,2.45,.06,.3,M.walnut);
+        for(let j=0;j<15;j++)box(shell,-18.93+j*.15,.84+n*.52,side*1.79,.13,.37,.25,[M.navy,M.leather,M.ivory][(n+j)%3]);
+      }
+    }
     if(!small && !motionPreference.matches){
       for(const side of [-1,1]){
         const student=makeFigure();
@@ -2572,7 +2587,7 @@ export function createCampusScene(
     wing(id) {
       buildAnnex();
       const h = halls.find(item=>item.id===id);
-      const heading = !h || h.id==="lounge" ? Math.PI/2 : h.position.z>0 ? Math.PI : 0;
+      const heading = h?.id==="study-hall"?-Math.PI/2:!h || h.id==="lounge" ? Math.PI/2 : h.position.z>0 ? Math.PI : 0;
       arrive(true,h?.position ?? liftStop(2),true,heading);
     },
     library() { arrive(true, libraryArrival, false, Math.PI / 2); },

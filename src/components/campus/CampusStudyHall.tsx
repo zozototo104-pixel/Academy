@@ -1,63 +1,162 @@
 "use client";
-import { useEffect, useState } from "react";
+import {useEffect,useRef,useState} from "react";
+import type {seating} from "./campus-seats";
+import type {StudyKind} from "../../lib/campus-study";
 
-// Study hall + live admin board. Data contract for the 3D scene (Hammoud):
-// GET /api/campus/study -> { total, groups:[{kind,label,count}],
-// people:[{seat,mine,kind, label?,name?,program?,title?,startedAt?}] }.
-// Detail fields exist only for admin / assigned supervisor / self; students
-// receive anonymous seated figures. This list view is the working fallback
-// until the scene hall is dressed.
-type Person = {
-  seat: number | null;
-  mine: boolean;
-  kind: string;
-  label?: string;
-  name?: string;
-  program?: string | null;
-  title?: string;
-  startedAt?: number;
+type Reader={
+  seat:number;mine:boolean;visit?:string;kind?:StudyKind;label?:string;
+  name?:string;program?:string;title?:string;startedAt?:number;
 };
-type Hall = { total: number; groups: { kind: string; label: string; count: number }[]; people: Person[] };
+type Hall={total:number;groups:{kind:string;label:string;count:number}[];people:Reader[]};
+const button="rounded-lg bg-teal-800 px-3 py-2 font-bold text-white disabled:opacity-50";
+const directions:Record<string,string>={ArrowUp:"forward",ArrowDown:"back",ArrowLeft:"left",ArrowRight:"right"};
 
-export default function CampusStudyHall() {
-  const [hall, setHall] = useState<Hall>();
-  const [error, setError] = useState("");
-  const [picked, pick] = useState<Person>();
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      try {
-        const r = await fetch("/api/campus/study", { cache: "no-store" });
-        const value = await r.json();
-        if (!active) return;
-        if (!r.ok) { setError(value.error || "تعذّر تحميل قاعة المذاكرة."); return; }
-        setError(""); setHall(value);
-      } catch { if (active) setError("انقطع التحديث، نحاول مجددًا."); }
+export function StudyRoom({close}:{close:()=>void}){
+  const ref=useRef<HTMLDialogElement>(null);
+  useEffect(()=>{
+    const modal=ref.current;
+    modal?.showModal();
+    return ()=>modal?.close();
+  },[]);
+  return <dialog ref={ref} dir="rtl" onCancel={close} aria-label="قاعة المذاكرة"
+    className="m-auto max-h-[93dvh] w-[min(96vw,940px)] overflow-auto rounded-2xl bg-[#10253c] p-2 text-white backdrop:bg-black/75">
+    <header className="flex items-center justify-between p-2">
+      <strong className="text-amber-200">الطابق الثاني · قاعة المذاكرة</strong>
+      <button className={button} onClick={close}>العودة للمقر ×</button>
+    </header>
+    <CampusStudyHall/>
+  </dialog>;
+}
+
+function RoomView({people,offset,pick}:{people:Reader[];offset:number;pick:(p:Reader)=>void}){
+  const canvas=useRef<HTMLCanvasElement>(null);
+  const stage=useRef<ReturnType<typeof seating>|null>(null);
+  const select=useRef<(n:number)=>void>(()=>{});
+  const [failed,fallback]=useState(()=>typeof WebGL2RenderingContext==="undefined");
+  const [ready,show]=useState(false);
+  const [walking,walk]=useState(false);
+  useEffect(()=>{
+    select.current=n=>{const p=people.find(p=>p.seat===n);if(p)pick(p);};
+  },[people,pick]);
+  useEffect(()=>{
+    if(failed)return;
+    let active=true;
+    const el=canvas.current!;
+    const fail=()=>{if(active)fallback(true);};
+    el.addEventListener("webglcontextlost",fail);
+    void import("./campus-seats").then(({seating})=>{
+      if(!active)return;
+      stage.current=seating(el,n=>select.current(n),fail,undefined,true);
+      show(true);
+    }).catch(fail);
+    return ()=>{active=false;el.removeEventListener("webglcontextlost",fail);stage.current?.dispose();stage.current=null;};
+  },[failed]);
+  useEffect(()=>{
+    if(!ready)return;
+    stage.current?.draw(people.map(p=>({
+      seat:p.seat,mine:p.mine,teacher:false,zoom:false,caption:p.name||"مقعد "+p.seat,
+      signal:p.kind==="assignment"||p.kind==="exam"?"writing":"reading",
+    })),offset);
+  },[ready,people,offset]);
+  useEffect(()=>{
+    const stop=()=>stage.current?.move("");
+    if(!walking||failed)return;
+    const key=(e:KeyboardEvent)=>{
+      if(!directions[e.key])return;
+      e.preventDefault();e.stopPropagation();
+      stage.current?.move(e.type==="keydown"?directions[e.key]:"");
     };
-    void load();
-    const timer = setInterval(load, 10000);
-    return () => { active = false; clearInterval(timer); };
-  }, []);
-  return <section className="space-y-2 rounded-xl bg-[#10253c] p-3 text-sm text-white" aria-label="قاعة المذاكرة">
+    window.addEventListener("keydown",key,true);window.addEventListener("keyup",key,true);
+    window.addEventListener("blur",stop);
+    return ()=>{stop();window.removeEventListener("keydown",key,true);window.removeEventListener("keyup",key,true);window.removeEventListener("blur",stop);};
+  },[walking,failed]);
+  if(failed)return <p>العرض الخفيف · اختر المقعد من القائمة أدناه.</p>;
+  return <>
+    <canvas ref={canvas} className="block w-full rounded-xl" aria-label="اختر شخصية أو مقعدًا من مشهد المذاكرة"/>
+    <div className="flex flex-wrap items-center gap-2">
+      <button className={button} disabled={!ready} onClick={()=>{stage.current?.walk(!walking);walk(!walking);}}>{walking?"عرض القاعة":"تجوّل بين الطلاب"}</button>
+      {walking&&<>
+        {Object.entries({forward:"↑ أمام",back:"↓ خلف",right:"→ يمين",left:"← يسار"}).map(([key,text])=>
+          <button key={key} className={button+" touch-none select-none"} onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);stage.current?.move(key);}}
+            onLostPointerCapture={()=>stage.current?.move("")} onBlur={()=>stage.current?.move("")}>{text}</button>)}
+        <span>استخدم الأسهم أو اضغط مطوّلًا للسير.</span>
+      </>}
+    </div>
+  </>;
+}
+
+function Roster({hall}:{hall:Hall}){
+  const [selection,select]=useState("");
+  const [page,turn]=useState(0);
+  const pages=[...new Set(hall.people.map(p=>Math.floor((p.seat-1)/24)))].sort((a,b)=>a-b);
+  const current=pages.includes(page)?page:pages[0]??0;
+  const offset=current*24;
+  const people=hall.people.filter(p=>p.seat>offset&&p.seat<=offset+24);
+  // Resolve against the latest authorized snapshot. A replacement in the
+  // same seat must never inherit the previous occupant's detail card.
+  const key=(p:Reader)=>p.visit||"anonymous-"+p.seat;
+  const picked=people.find(p=>key(p)===selection);
+  function pick(p:Reader){select(key(p));}
+  return <>
     <div className="flex flex-wrap justify-between gap-2">
-      <b>قاعة المذاكرة · الموجودون الآن {hall?.total ?? "…"}</b>
-      <span className="text-teal-200">{hall?.groups.map(g => `${g.label}: ${g.count}`).join(" · ")}</span>
+      <b>قاعة المذاكرة · الموجودون الآن {hall.total}</b>
+      <span className="text-teal-200">{hall.groups.map(g=>g.label+" "+g.count).join(" · ")}</span>
     </div>
-    {error && <p role="alert" className="text-amber-200">{error}</p>}
-    {hall && !hall.people.length && <p>لا طالب يذاكر على المنصة الآن.</p>}
-    <div className="flex flex-wrap gap-2">
-      {hall?.people.map(p => <button key={String(p.seat)} type="button" onClick={() => pick(p)}
-        className={"rounded-lg px-3 py-2 " + (p.mine ? "bg-amber-700" : "bg-teal-800")}>
-        🪑 مقعد {p.seat}{p.name ? " · " + p.name : ""}
-      </button>)}
-    </div>
-    <p className="text-[11px] leading-5 text-white/50">من يدرس وحدة أو واجبًا أو امتحانًا من المنصة يظهر هنا، ويختفي بعد ٣٥ ثانية من إغلاق صفحة الدراسة أو الخمول. الإدارة ترى تفاصيل الجميع، والمشرف طلابه المعيّنين له فقط، والطالب لا يرى تفاصيل غيره. حضور للعرض فقط، لا يدخل في حضور المحاضرات أو الدرجات.</p>
-    {picked && <div className="rounded-lg bg-white/10 p-3">
-      {picked.name ? <>
-        <p><b>{picked.name}</b>{picked.program ? " · " + picked.program : ""}</p>
-        <p>{picked.label}{picked.title ? ": " + picked.title : ""}</p>
-        {picked.startedAt ? <p>منذ {new Date(picked.startedAt).toLocaleTimeString("ar")}</p> : null}
-      </> : <p>طالب يذاكر الآن — تفاصيل نشاطه للإدارة ومشرفه فقط.</p>}
+    <RoomView people={people} offset={offset} pick={pick}/>
+    {picked&&<div role="status" className="rounded-lg border border-amber-300/50 bg-white/10 p-3">
+      {picked.name?<><p><b>{picked.name}</b> · {picked.program}</p>
+        <p>{picked.label} · {picked.title}</p>
+        {picked.startedAt?<p>بداية النشاط {new Date(picked.startedAt).toLocaleTimeString("ar",{timeZone:"Asia/Gaza"})} بتوقيت غزة</p>:null}</>:
+        <p>مقعد {picked.seat} · تفاصيل الزميل خاصة.</p>}
     </div>}
+    {pages.length>1&&<label>مجموعة المقاعد <select className="rounded bg-white p-2 text-slate-900" value={current} onChange={e=>{select("");turn(Number(e.target.value));}}>
+      {pages.map(p=><option value={p} key={p}>{p*24+1} – {p*24+24}</option>)}
+    </select></label>}
+    {!people.length?<p>لا يوجد طلاب في قاعة المذاكرة الآن.</p>:<p>اختر الشخصية أو رقم المقعد لعرض التفاصيل المتاحة لك.</p>}
+    <div className="flex flex-wrap gap-2">
+      {people.map(p=><button key={key(p)} type="button" onClick={()=>pick(p)} aria-pressed={picked===p}
+        className={button+(p.mine||picked===p?" ring-2 ring-amber-300":"")}>مقعد {p.seat}{p.name?" · "+p.name:""}</button>)}
+    </div>
+  </>;
+}
+
+export default function CampusStudyHall(){
+  const [hall,setHall]=useState<Hall>();
+  const [error,report]=useState("");
+  useEffect(()=>{
+    let active=true,timer=0;
+    let request:AbortController|undefined;
+    function reset(){
+      clearTimeout(timer);request?.abort();
+      if(active)setHall(undefined);
+    }
+    async function load(){
+      if(!active||document.hidden)return;
+      const controller=new AbortController();
+      request=controller;
+      const timeout=window.setTimeout(()=>controller.abort(),8000);
+      try{
+        const r=await fetch("/api/campus/study",{cache:"no-store",signal:controller.signal});
+        const value=await r.json();
+        if(!active||controller!==request||document.hidden)return;
+        if(!r.ok){setHall(undefined);report(value.error||"تعذّر فتح القاعة.");return;}
+        report("");setHall(value);
+      }catch{
+        if(active&&controller===request){setHall(undefined);report("انقطع التحديث، نحاول مجددًا.");}
+      }finally{
+        clearTimeout(timeout);
+        if(active&&request===controller&&!document.hidden)timer=window.setTimeout(load,10000);
+      }
+    }
+    function visibility(){reset();if(!document.hidden)void load();}
+    document.addEventListener("visibilitychange",visibility);
+    window.addEventListener("pagehide",reset);
+    window.addEventListener("pageshow",visibility);
+    void load();
+    return ()=>{active=false;reset();document.removeEventListener("visibilitychange",visibility);window.removeEventListener("pagehide",reset);window.removeEventListener("pageshow",visibility);};
+  },[]);
+  return <section dir="rtl" className="space-y-3 rounded-xl bg-[#10253c] p-3 text-sm text-white" aria-label="قاعة المذاكرة">
+    {error?<p role="alert" className="text-amber-200">{error}</p>:hall?<Roster hall={hall}/>:<p>جارٍ تحديث المقاعد…</p>}
+    <p className="text-xs leading-5 text-slate-300">حركة صفحات الدراسة تقديرية. يتوقف العرض بعد دقيقتين من الخمول أو عند إخفاء الصفحة. ينتهي الظهور بعد ٣٥ ثانية من آخر تحديث إذا انقطع الاتصال. لا يؤثر في الحضور الرسمي أو الدرجات.</p>
   </section>;
 }

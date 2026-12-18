@@ -1,9 +1,9 @@
 import * as T from 'three'
 import {chair,type Location,type Peer} from '../../lib/campus-layout'
-export type Person={peer?:Peer;seat:number|null;mine:boolean;teacher:boolean;signal:string;zoom:boolean}
+export type Person={caption?:string;peer?:Peer;seat:number|null;mine:boolean;teacher:boolean;signal:string;zoom:boolean}
 
 import {loadCast,type Actor,type Cast} from './campus-cast'
-export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:()=>void,locate?:(p?:Location)=>void){
+export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:()=>void,locate?:(p?:Location)=>void,study=false){
   const renderer=new T.WebGLRenderer({canvas,antialias:true,alpha:false})
   renderer.setSize(880,480,false)
   const camera=new T.OrthographicCamera(-7.1,7.1,3.87,-3.87,.1,80)
@@ -33,8 +33,9 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:
   const labels=new Map<string,T.Sprite>()
   const seen=new Set<string>()
   function label(p:Person,x:number,y:number,z:number){
-    if(!p.peer)return
-    const key=p.peer.token+'-'+p.peer.name
+    const name=study?p.caption:p.peer?.name
+    if(!name)return
+    const key=(p.peer?.token||p.seat)+'-'+name
     seen.add(key)
     let sprite=labels.get(key)
     if(!sprite){
@@ -45,12 +46,13 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:
       ctx.beginPath();ctx.roundRect(2,2,508,100,32);ctx.fill()
       ctx.strokeStyle='#f5cf86';ctx.lineWidth=4;ctx.stroke()
       ctx.font='bold 63px Arial';ctx.direction='rtl';ctx.textAlign='center';ctx.fillStyle='#ffffff'
-      ctx.fillText(p.peer.name,256,71,486)
+      ctx.fillText(name,256,71,486)
       const map=new T.CanvasTexture(surface);map.colorSpace=T.SRGBColorSpace
       sprite=new T.Sprite(new T.SpriteMaterial({map,depthWrite:false}))
       labels.set(key,sprite);scene.add(sprite)
     }
-    sprite.scale.set(1.58,.42,1)
+    if(study&&p.seat===0)sprite.scale.set(5.6,1.05,1)
+    else sprite.scale.set(1.58,.42,1)
     sprite.position.set(x,y,z)
   }
   function removeLabel(sprite:T.Sprite){
@@ -61,7 +63,7 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:
   let direction=''
   let latest:Person[]=[],page=0
   function avatar(x:number,z:number,p:Person,standing=false){
-    if(!cast||walking&&p.mine)return
+    if(!cast||!study&&walking&&p.mine)return
     label(p,x,standing?2.16:1.82,z)
     const id=[p.seat,p.signal,p.teacher,standing].join('-')
     visible.add(id)
@@ -74,7 +76,7 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:
     }
     const person=actors.get(id)!
     person.body.position.x=x;person.body.position.z=z
-    if(!p.peer&&(p.signal||p.mine))shape(rounds,x+.4,1.75,z,.18,.18,.18,'#ffbf32')
+    if(!study&&!p.peer&&(p.signal||p.mine))shape(rounds,x+.4,1.75,z,.18,.18,.18,'#ffbf32')
     if(p.zoom)shape(rounds,x,1.75,z,.14,.14,.14,'#60caff')
   }
   let walker:Actor|undefined
@@ -112,10 +114,22 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:
     frame=requestAnimationFrame(render)
   }).catch(()=>{if(!closed)failed()})
   const ray=new T.Raycaster()
+  const bodies=new Map<number,T.Box3>()
   const tap=(event:MouseEvent)=>{
     const rect=canvas.getBoundingClientRect()
     ray.setFromCamera(new T.Vector2(2*(event.clientX-rect.left)/rect.width-1,1-2*(event.clientY-rect.top)/rect.height),walking?perspective:camera)
     const hit=ray.intersectObject(cubes)[0]
+    if(study){
+      let picked=0,best=hit?.distance??Infinity
+      const out=new T.Vector3()
+      bodies.forEach((bounds,n)=>{
+        if(ray.ray.intersectBox(bounds,out)){
+          const distance=ray.ray.origin.distanceTo(out)
+          if(distance<best){best=distance;picked=n}
+        }
+      })
+      if(picked){select(picked);return}
+    }
     const seat=targets.get(hit?.instanceId??-1)
     if(seat)select(seat)
   }
@@ -129,15 +143,27 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:
     move(value:string){direction=value},
     draw(people:Person[],offset:number){
       latest=people;page=offset;visible.clear();seen.clear()
-      targets.clear();cubes.count=rounds.count=0
+      targets.clear();bodies.clear();cubes.count=rounds.count=0
       shape(cubes,0,-.1,0,13,.2,10,'#c6a780')
       shape(cubes,0,2,-4.6,13,4,.2,'#183c55')
       shape(cubes,0,2.3,-4.4,6.2,2.8,.12,'#bd9752')
       shape(cubes,0,2.3,-4.3,6,2.6,.12,'#10423e')
-      shape(cubes,0,.43,-2.65,3.4,.86,.7,'#754733')
+      if(!study)shape(cubes,0,.43,-2.65,3.4,.86,.7,'#754733')
+      else {
+        label({seat:0,caption:'قاعة المذاكرة',mine:false,teacher:false,signal:'',zoom:false},0,2.52,-4.15)
+        for(const side of [-1,1]){
+          const x=side*4.64
+          shape(cubes,x,1.6,-4.25,2.67,3.2,.4,'#533224')
+          for(let i=0;i<5;i++){
+            shape(cubes,x,.33+i*.54,-3.97,2.6,.06,.32,'#b38754')
+            for(let j=0;j<13;j++)shape(cubes,x-1.14+j*.19,.56+i*.54,-3.98,.16,.38+.035*(j%3),.26,['#334d62','#b58943','#805341','#176662'][(i+j)%4])
+          }
+          shape(cubes,side*1.04,.014,1,.04,.02,7,'#efc479')
+        }
+      }
       const host=people.find(p=>p.teacher&&!p.seat)
       if(host)avatar(0,-3.35,host,true)
-      for(let n=0;n<24&&offset+n<250;n++){
+      for(let n=0;n<24&&(study||offset+n<250);n++){
         const seat=offset+n+1
         const person=people.find(p=>p.seat===seat)
         const {x,z}=chair(seat)
@@ -147,8 +173,16 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:
         shape(cubes,x,.81,z+.32,.8,.58,.09,person?.mine?'#ffb830':'#275875')
         shape(cubes,x,.8,z-.64,1.42,.08,.46,'#906440')
         for(const side of [-1,1])shape(cubes,x+.6*side,.4,z-.64,.07,.8,.07,'#654539')
-        if(person){if(person.mine||!person.peer?.position)avatar(x,z,person)}
-        else for(let k=before;k<cubes.count;k++)targets.set(k,seat)
+        if(person){
+          if(person.mine||!person.peer?.position)avatar(x,z,person)
+          if(study){
+            bodies.set(seat,new T.Box3(new T.Vector3(x-.39,.56,z-.33),new T.Vector3(x+.39,2.02,z+.33)))
+            shape(cubes,x,.86,z-.62,.62,.024,.36,'#fcf5dd')
+            shape(cubes,x,.884,z-.62,.016,.012,.36,'#aa8255')
+            for(let i=0;i<3;i++)shape(cubes,x,.889,z-.53-i*.08,.48,.01,.012,'#968c83')
+          }
+        }
+        if(study?!!person:!person)for(let k=before;k<cubes.count;k++)targets.set(k,seat)
       }
       for(const p of people){
         const pos=p.peer?.position

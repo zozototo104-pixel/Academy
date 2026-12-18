@@ -13,7 +13,7 @@ import { CampusMap, Navigator } from "./CampusMap";
 import {Review,track,useHub} from "./CampusHub";
 import {LectureDoor} from "./CampusBoard";
 import {useCampusVisit} from "./CampusPresence";
-import CampusStudyHall from "./CampusStudyHall";
+import {StudyRoom} from "./CampusStudyHall";
 import { Hall, Reception } from "./CampusHall";
 import CampusAcademic from "./CampusAcademic";
 import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
@@ -30,7 +30,7 @@ type Status = "loading" | "ready" | "simple" | "error";
 
 export default function CampusPreview() {
   const [library, setLibrary] = useState<Shelf | null>(null);
-  const [studyHall, setStudyHall] = useState(false);
+  const studyStop = halls.find(h=>h.id==="study-hall")!;
   const [inLibrary, setInLibrary] = useState(false);
   const [service, showService] = useState<Service | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -408,15 +408,14 @@ export default function CampusPreview() {
       <div className={talkingTo || showMap || status === "loading" ? "hidden" : "absolute bottom-16 right-3 z-50 flex flex-col items-end gap-2"}>
         <CampusAmbience quiet={!!talkingTo || !!service || !!library || !!activity || status === "loading"} />
         {status === "ready" && <button type="button" className="rounded-full bg-[#e7ce9d] px-3 py-2 text-xs font-black text-[#132443]" onClick={() => openLibrary("research")}>{inLibrary ? "تصفّح الرفوف" : "المكتبة العامة"}</button>}
-        {status === "ready" && <button type="button" className="rounded-full bg-teal-800 px-3 py-2 text-xs font-black text-white" onClick={() => setStudyHall(true)}>قاعة المذاكرة</button>}
+        {status === "ready" && <button type="button" className="rounded-full bg-teal-800 px-3 py-2 text-xs font-black text-white" onClick={() => openStop(studyStop)}>قاعة المذاكرة</button>}
       </div>
-      {activity && <Hall initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={data} openService={service=>{leaveHall();setService(service);}} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
+      {activity==="study-hall" ? <StudyRoom close={leaveHall}/> : activity && <Hall initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={data} openService={service=>{leaveHall();setService(service);}} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
       {library && <CampusLibrary start={library} close={() => {
         setLibrary(null);
         if (!talkingTo) apiRef.current?.setPaused(false);
       }} />}
       {service && <CampusService service={service} close={() => { setService(null); retry(); }} />}
-      {studyHall && <div className="absolute inset-x-2 bottom-2 top-16 z-50 overflow-y-auto rounded-3xl border border-[#c9a45c]/50 bg-[#0d1628]/98 p-3 shadow-2xl sm:inset-x-auto sm:right-4 sm:w-[480px]"><button type="button" onClick={() => setStudyHall(false)} className="mb-2 rounded-full bg-white/10 px-3.5 py-1.5 text-xs font-bold hover:bg-white/20">إغلاق قاعة المذاكرة</button><CampusStudyHall /></div>}
       {/* Site announcements belong to the platform shell, not to a
           full-screen 3D room: hidden here, in campus code only. The root
           layout itself is untouched — see docs/campus-preview.md. */}
@@ -580,7 +579,7 @@ export default function CampusPreview() {
             <button type="button" className="mb-3 rounded-xl bg-teal-800 px-5 py-3 font-bold" onClick={openMap}>خريطة المقر والقاعات</button>
             <button type="button" onClick={retryScene} className="mb-4 rounded-full bg-teal-800 px-4 py-2 font-bold">{status === "simple" ? "تشغيل التجوّل الثلاثي الأبعاد" : "إعادة تشغيل التجوّل"}</button>
             <button type="button" className="mb-4 block w-full rounded-xl bg-[#eed29a] px-4 py-3 font-bold text-slate-900" onClick={() => openLibrary("research")}>المكتبة العامة · الأبحاث والكتب وشروح الوحدات</button>
-            <button type="button" className="mb-4 block w-full rounded-xl bg-teal-800 px-4 py-3 font-bold text-white" onClick={() => setStudyHall(true)}>قاعة المذاكرة · من يذاكر الآن</button>
+            <button type="button" className="mb-4 block w-full rounded-xl bg-teal-800 px-4 py-3 font-bold text-white" onClick={() => openStop(studyStop)}>قاعة المذاكرة · من يذاكر الآن</button>
             {[...CAMPUS_ROOMS, {id:"faculty", name:"الطابق الأول", tagline:"المشرفون والمحاضرون والامتحانات والبحوث"}].map((r) => (
               <div key={r.id} className="mb-3 rounded-2xl border border-white/12 bg-white/5 p-3">
                 <h3 className="font-black">{r.name}</h3>

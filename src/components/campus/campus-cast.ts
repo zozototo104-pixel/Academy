@@ -68,7 +68,7 @@ export async function loadCast(){
           mixer.update(dt)
         }else{
           head.quaternion.copy(rest)
-          head.rotateX(signal==='writing'?.28:.035*Math.sin(t*2+index))
+          head.rotateX(signal==='reading'?.32+.024*Math.sin(t+index):signal==='writing'?.28:.035*Math.sin(t*2+index))
           if(clap||signal==='writing'||signal==='wave')hands.forEach(({arm,axis,rest},i)=>{
             const angle=clap?(i?-1:1)*(.21+.27*Math.sin(t*15)):i?.23*Math.sin(t*9):0
             arm.quaternion.copy(rest).premultiply(new T.Quaternion().setFromAxisAngle(axis,angle))

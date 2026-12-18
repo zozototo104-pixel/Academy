@@ -38,7 +38,7 @@ export function nextDirection(point:Point,path:Vec2[]) {
 }
 const x=(p:Vec2)=>420+p.x*20;
 const y=(p:Vec2)=>280+p.z*20;
-const scheme=["0 0 840 560","80 114 680 325","80 72 740 416"];
+const scheme=["0 0 840 560","80 114 680 325","0 72 840 416"];
 function Plan({floor,point,selected,select,small=false}:{floor:number;point?:Point;selected?:Stop;select?:(s:Stop)=>void;small?:boolean}) {
   const walls=[WALL_COLLIDERS,upperWalls,hallWalls][floor];
   const pins=stops.filter(s=>floorOf(s.id)===floor);
@@ -48,6 +48,7 @@ function Plan({floor,point,selected,select,small=false}:{floor:number;point?:Poi
   return <div className="relative overflow-hidden rounded-xl bg-[#112b43]" dir="ltr">
     <svg className="block w-full" viewBox={scheme[floor]} role="img" aria-label={"مخطط الطابق "+levels[floor]}>
       <rect x={floor?100:20} y={[20,140,100][floor]} width={floor?640:800} height={[520,260,360][floor]} rx="9" fill="#203f58" stroke="#7792a3" strokeWidth="3"/>
+      {floor===2 && <rect x="32" y="240" width="68" height="80" fill="#226d78"/>}
       {floor===2 && <rect x="740" y="240" width="60" height="80" fill="#246752"/>}
       {walls.map(w=><rect key={w.id} x={x(w)-w.w*10} y={y(w)-w.d*10} width={Math.max(6,w.w*20)} height={Math.max(6,w.d*20)} fill="#9fb5bf"/>)}
       {floor!==2 && <g transform={`translate(${x(stair)} ${y(stair)-12})`}><rect x="-30" y="-20" width="60" height="35" fill="#405c76" rx="7"/><text fill="white" fontSize="20" textAnchor="middle" y="5">درج</text></g>}

@@ -32,7 +32,7 @@ import {
   type SemesterDecisionBrief,
 } from '@/components/aact/SemesterDecision'
 import { AssignmentReopenAppeal } from '@/components/aact/ReopenAppeal'
-import StudyPulse from '@/components/campus/StudyPulse'
+import { StudySelection, StudyBook } from '@/components/campus/StudyPulse'
 import { StudentMercyPanel } from '@/components/aact/Mercy'
 import {
   BookOpen, ClipboardCheck, ChevronLeft, Loader2, Lock,
@@ -523,7 +523,6 @@ export function DashboardView() {
   const [assignmentDrafts, setAssignmentDrafts] = useState<Record<string, string>>({})
   const [assignmentFiles, setAssignmentFiles] = useState<Record<string, File | null>>({})
   const [submittingAssignmentId, setSubmittingAssignmentId] = useState<string | null>(null)
-  const [activeAssignmentId, setActiveAssignmentId] = useState<string | null>(null)
   const [loadingActive, setLoadingActive] = useState(false)
   const [lastChats, setLastChats] = useState<ChatMsg[]>([])
   const [academicMemory, setAcademicMemory] = useState<AcademicMemorySnapshot | null>(null)
@@ -2081,6 +2080,7 @@ export function DashboardView() {
                               <Button type="button" onClick={() => openBookResource(book)} className="mt-3 w-full bg-[#0f2b46] text-xs font-black text-[#e0b83a] hover:bg-[#12365c]">
                                 فتح / تحميل الكتاب
                               </Button>
+                              {book.id && book.hasFile && <StudyBook id={book.id} title={book.title || 'كتاب مقرر'} />}
                             </article>
                           ))}
                         </div>
@@ -2093,7 +2093,7 @@ export function DashboardView() {
                   </TabsContent>
 
                   <TabsContent value="guides" className="mt-0">
-                {displayStudyGuides[0] && <StudyPulse kind="reading" id={displayStudyGuides[0].id} />}
+                <StudySelection key={active.program.id} kind="reading">
                 {displayStudyGuides.length > 0 ? (
                   <section className="rounded-2xl border border-[#0f2b46]/10 bg-white p-4 shadow-sm">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -2105,7 +2105,7 @@ export function DashboardView() {
                     </div>
                     <div className="space-y-3">
                       {displayStudyGuides.map((guide) => (
-                        <article key={guide.id} className="rounded-2xl border border-slate-100 bg-[#f8fafc] p-3">
+                        <article key={guide.id} tabIndex={0} data-study={guide.id} className="rounded-2xl border border-slate-100 bg-[#f8fafc] p-3">
                           <div className="mb-2 flex flex-wrap items-center gap-2">
                             <Badge className="bg-[#0f2b46] text-[9px] font-black text-[#e0b83a] hover:bg-[#0f2b46]">
                               {guide.semester === 2 ? 'الفصل الثاني' : guide.semester === 3 ? 'بحث/مشروع' : 'الفصل الأول'}
@@ -2163,10 +2163,11 @@ export function DashboardView() {
                     لا توجد أدلة دراسة منشورة لهذا البرنامج بعد.
                   </section>
                 )}
+                  </StudySelection>
                   </TabsContent>
 
                   <TabsContent value="assignments" className="mt-0">
-                {activeAssignmentId && <StudyPulse kind="assignment" id={activeAssignmentId} />}
+                <StudySelection key={active.program.id} kind="assignment">
                 {assignments.length > 0 ? (
                   <section className="rounded-2xl border border-[#c9a227]/35 bg-[#fffaf0] p-4">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -2184,7 +2185,7 @@ export function DashboardView() {
                         const submitted = !!submission && !needsRevision
                         const beforeUnitStart = !!a.opensAt && (a.dueMode === 'UNIT' || a.dueMode === 'UNIT_DAYS') && new Date(a.opensAt).getTime() > Date.now()
                         return (
-                          <article key={a.id} onClick={() => setActiveAssignmentId(a.id)} className="rounded-2xl border border-[#0f2b46]/10 bg-white p-4 shadow-sm">
+                          <article key={a.id} data-study={submitted ? undefined : a.id} className="rounded-2xl border border-[#0f2b46]/10 bg-white p-4 shadow-sm">
                             <div className="flex flex-wrap items-start justify-between gap-2">
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-2">
@@ -2228,7 +2229,6 @@ export function DashboardView() {
                                 <Textarea
                                   rows={3}
                                   value={assignmentDrafts[a.id] || ''}
-                                  onFocus={() => setActiveAssignmentId(a.id)}
                                   onChange={(e) => setAssignmentDrafts((prev) => ({ ...prev, [a.id]: e.target.value }))}
                                   placeholder={needsRevision ? 'أعد كتابة/تعديل إجابتك هنا...' : 'اكتب إجابتك أو ملخص واجبك هنا...'}
                                   className="text-xs"
@@ -2256,6 +2256,7 @@ export function DashboardView() {
                     لا توجد واجبات منشورة لهذا البرنامج بعد.
                   </section>
                 )}
+                  </StudySelection>
                   </TabsContent>
 
                   <TabsContent value="units" className="mt-0">

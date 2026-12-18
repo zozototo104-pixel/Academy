@@ -647,7 +647,8 @@ export const halls = [
   ["alumni","شؤون الخريجين","فرص مهنية ومتابعة الخريج"],
   ["international","العلاقات الدولية","الوكالات والاعتماد والشراكات"],
   ["lounge","استراحة الطلاب","حديقة واستراحة وأنشطة بإشراف الإدارة"],
-].map(([id,role,specialty],i)=>({id,role,specialty,position:i===8 ? {x:17.7,z:0} : {x:(i%4)*8-12,z:i<4?-5:5}}));
+  ["study-hall","قاعة المذاكرة","غرفة الدراسة ومتابعة الوحدات والواجبات والامتحانات"],
+].map(([id,role,specialty],i)=>({id,role,specialty,position:id==="study-hall"?{x:-17.5,z:0}:i===8 ? {x:17.7,z:0} : {x:(i%4)*8-12,z:i<4?-5:5}}));
 export const hallWalls: Collider[] = [
   ...[-1,1].flatMap(side=>[
     {id:"end"+side,x:1,z:side*9,w:35,d:.2},
@@ -655,14 +656,18 @@ export const hallWalls: Collider[] = [
     ...[-16,-8,0,8,16].map(x=>({id:"side"+side+x,x,z:side*5.5,w:.18,d:7})),
     ...[-16,-8,0,8,16].map(x=>({id:"entry"+side+x,x:Math.abs(x)===16?x-Math.sign(x)*1.4:x,z:side*2,w:Math.abs(x)===16?2.8:5.6,d:.18})),
   ]),
-  {id:"west",x:-16,z:0,w:.2,d:4},{id:"east",x:19,z:0,w:.2,d:4},
+  {id:"west",x:-19.35,z:0,w:.2,d:4},
+  ...[-1,1].flatMap(s=>[
+    {id:"study-side"+s,x:-17.65,z:2*s,w:3.5,d:.18},
+    {id:"study-entry"+s,x:-16,z:1.57*s,w:.18,d:.86},
+  ]),{id:"east",x:19,z:0,w:.2,d:4},
 ];
 export const hallSolid = [...hallWalls,...halls.slice(0,8).flatMap(({position:p,id})=>[
   {id:id+"desk",x:p.x,z:Math.sign(p.z)*7.55,w:4,d:1.15},
   ...[-1,1].map(s=>({id:id+s,x:p.x+2.7*s,z:p.z,w:1.35,d:3.1})),
 ])];
 export function hallAt(p:Vec2) {
-  return halls.find(h=>h.id==="lounge"?p.x>16:Math.abs(p.x-h.position.x)<4 && p.z*Math.sign(h.position.z)>2.3);
+  return halls.find(h=>h.id==="study-hall"?p.x< -16.2:h.id==="lounge"?p.x>16:Math.abs(p.x-h.position.x)<4 && p.z*Math.sign(h.position.z)>2.3);
 }
 export const libraryStop = {id:"library",role:"المكتبة العامة",specialty:"كتب ومحاضرات ورقية وشروح وأبحاث واشتراكات",position:libraryArrival};
 export const stops: Stop[] = [...directory,libraryStop,...halls];

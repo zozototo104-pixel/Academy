@@ -35,3 +35,11 @@ test("directions are relative to the visitor and follow the first turn, not the 
   expect(nextDirection(p,[p,p])).toBe("");
   expect(nextDirection(p,[])).toBe("");
 });
+
+test("study hall is a walkable west wing on the second floor",()=>{
+  const hall=findStops("قاعة المذاكرة")[0];
+  expect(hall.id).toBe("study-hall");
+  expect(floorOf(hall.id)).toBe(2);
+  expect(hall.position.x).toBeLessThan(-16);
+  expect(campusRoute(liftStop(2),true,hall.id,true).length).toBeGreaterThan(1);
+})

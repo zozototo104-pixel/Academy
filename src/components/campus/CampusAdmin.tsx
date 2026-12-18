@@ -46,9 +46,16 @@ export default function CampusAdmin() {
   }
   return <details className="mb-4 rounded-2xl border border-teal-200 bg-teal-50 p-4 text-sm text-slate-900"
     onToggle={e=>{expand(e.currentTarget.open);if(e.currentTarget.open && !catalog && !busy) void run(()=>load("",0));}}>
-    <summary className="cursor-pointer font-black">المقر · إتاحة الكتب واشتراكات المكتبة والصوت الحي</summary>
+    <summary className="cursor-pointer font-black">المقر · قاعة المذاكرة وإتاحة الكتب واشتراكات المكتبة والصوت الحي</summary>
     {expanded&&<LiveAdmin/>}
-    {expanded&&<CampusStudyHall/>}
+    {expanded&&<>
+      <CampusStudyHall/>
+      <div className="rounded-lg border p-3">
+        <b>دعوة الخريجين السابقين</b>
+        <p>يُفتح الحفل بحساب صاحب الشهادة السارية. يمكن استئنافه حتى استلام الشهادة مرة واحدة.</p>
+        <a className="underline" href="/campus/graduation">رابط حفل التخرج للمشاركة</a>
+      </div>
+    </>}
     <ManageHub/>
     <p role="status" className="my-2 font-bold">{note}</p>
     <fieldset disabled={busy} className="min-w-0 space-y-4">

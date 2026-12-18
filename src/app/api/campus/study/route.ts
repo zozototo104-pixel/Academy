@@ -6,40 +6,74 @@ import {pulse,leave,cutoff,digest,validTab} from '@/lib/campus-presence'
 import {enrollmentArchiveMode,studyPeriodFields} from '@/lib/enrollment-status'
 import {isVerifiedStudent} from '@/lib/student-record-ownership'
 import {isStudyKind,encodeStudy,decodeStudy,canSeeStudyDetails,studyKindLabels,type StudyKind} from '@/lib/campus-study'
-import {visibleStudyBooks} from '@/lib/learning-material-policy'
+import {canReadStudyUnitSource,visibleStudyBooks} from '@/lib/learning-material-policy'
 
 export const dynamic='force-dynamic'
 const headers={'Cache-Control':'private, no-store',Vary:'Cookie, Authorization'}
 const result=(data:unknown,status=200)=>NextResponse.json(data,{headers,status})
 const denied=()=>result({error:'هذه المساحة غير متاحة لحسابك.'},403)
 const failed=()=>result({error:'تعذّر تحديث قاعة المذاكرة.'},503)
-export const STUDY_ROOM='study-hall'
+const STUDY_ROOM='study-hall'
 
-// The client only names the activity kind and id (sent by StudyPulse from
-// the unit / assignment / exam pages). Title and program are resolved here
-// from records, so a client cannot claim another activity or program.
+const material={id:true,title:true,programId:true,status:true,semester:true} as const
+const unitFields={...material,sourceBookId:true,cohortCurriculumVersionId:true} as const
 async function resolveActivity(kind:StudyKind,activityId:string,userId:string){
-  if(kind==='unit'){
-    const unit=await db.unit.findUnique({where:{id:activityId},select:{title:true,programId:true,status:true}})
-    return unit?.status==='APPROVED'?{title:unit.title,programId:unit.programId}:null
+  const where={id:activityId}
+  const unit=kind==='unit'?await db.unit.findUnique({where,select:unitFields}):null
+  const guide=kind==='reading'?await db.programStudyGuide.findUnique({where,select:{
+    ...material,unitId:true,sections:true,sourceKnowledgeIds:true,
+  }}):null
+  const assignment=kind==='assignment'?await db.programAssignment.findUnique({where,select:{
+    ...material,unitId:true,sourceKnowledgeIds:true,cohortCurriculumVersionId:true,
+    submissions:{where:{userId},select:{status:true},take:1},
+  }}):null
+  if(unit&&unit.status!=='APPROVED'||guide&&guide.status!=='PUBLISHED'||assignment&&(
+    assignment.status!=='PUBLISHED'||assignment.submissions.some(row=>row.status!=='NEEDS_REVISION')))return null
+  const book=kind==='book'||(kind==='reading'&&!guide)?await db.book.findFirst({
+    where:{id:activityId,AND:[visibleStudyBooks(userId)]},select:{title:true,programId:true},
+  }):null
+  const exam=kind==='exam'?await db.exam.findUnique({where,select:{title:true,status:true,unit:{select:unitFields}}}):null
+  const final=kind==='exam'&&!exam?await db.programExam.findUnique({where,select:{...material,durationMin:true}}):null
+  if(exam||final){
+    if((exam||final)?.status!=='READY')return null
+    const attemptWhere={userId,examId:activityId,status:'STARTED'}
+    const orderBy={createdAt:'desc'} as const
+    const started=exam?await db.examAttempt.findFirst({where:attemptWhere,orderBy,select:{createdAt:true}}):null
+    const attempt=final?await db.programExamAttempt.findFirst({where:attemptWhere,orderBy,select:{startedAt:true,createdAt:true}}):null
+    const start=started?.createdAt??attempt?.startedAt??attempt?.createdAt
+    const minutes=final?final.durationMin+2:Math.max(1,Number(process.env.AACT_UNIT_EXAM_DURATION_MIN||60))
+    if(!start||!Number.isFinite(minutes)||start.getTime()+minutes*60000<=Date.now())return null
   }
-  if(kind==='assignment'){
-    const assignment=await db.programAssignment.findUnique({where:{id:activityId},select:{title:true,programId:true,status:true}})
-    return assignment?.status==='PUBLISHED'?{title:assignment.title,programId:assignment.programId}:null
+  const item=unit??guide??assignment??book??final??exam?.unit
+  if(!item)return null
+  const {programId}=item
+  const enrollment=await db.enrollment.findUnique({
+    where:{userId_programId:{userId,programId}},
+    include:{program:{select:{titleAr:true,...studyPeriodFields,learningPlan:{select:{progressiveMaterialsEnabled:true}}}}},
+  })
+  if(!enrollment||enrollment.status!=='ACTIVE'||enrollmentArchiveMode(enrollment))return null
+  const linkedId=assignment?.unitId??guide?.unitId
+  const source=unit??exam?.unit??(linkedId?await db.unit.findUnique({where:{id:linkedId},select:unitFields}):null)
+  if(linkedId&&!source||source&&(source.status!=='APPROVED'||source.programId!==programId))return null
+  const versions=[assignment?.cohortCurriculumVersionId,source?.cohortCurriculumVersionId].filter(Boolean)
+  if(versions.length){
+    const {getCurrentCohortContentScope}=await import('@/lib/cohort-curriculum-scope')
+    const scope=await getCurrentCohortContentScope(db,userId,programId)
+    if(versions.some(id=>id!==scope.versionId))return null
   }
-  if(kind==='reading'){
-    const guide=await db.programStudyGuide.findUnique({where:{id:activityId},select:{title:true,programId:true,status:true}})
-    if(guide)return guide.status==='PUBLISHED'?{title:guide.title,programId:guide.programId}:null
-    // Books have no publish flag: only a book this student may actually
-    // read (canonical visibleStudyBooks predicate) may name an activity,
-    // so an unreleased/draft book title never reaches the hall.
-    const book=await db.book.findFirst({where:{id:activityId,AND:[visibleStudyBooks(userId)]},select:{title:true,programId:true}})
-    return book?{title:book.title,programId:book.programId}:null
+  const plan=enrollment.program.learningPlan
+  if(source&&!await canReadStudyUnitSource(db,userId,source,plan))return null
+  if(plan?.progressiveMaterialsEnabled&&(assignment||guide)){
+    const policy=await import('@/lib/cohort-study-resource-visibility')
+    if(assignment&&!(await policy.readableProgressiveAssignments(db,userId,[assignment])).has(activityId))return null
+    if(guide&&!(await policy.readableProgressiveGuides(db,userId,[guide])).has(activityId))return null
   }
-  const unitExam=await db.exam.findUnique({where:{id:activityId},select:{title:true,status:true,unit:{select:{programId:true}}}})
-  if(unitExam)return unitExam.status==='READY'?{title:unitExam.title,programId:unitExam.unit.programId}:null
-  const programExam=await db.programExam.findUnique({where:{id:activityId},select:{title:true,programId:true,status:true}})
-  return programExam?.status==='READY'?{title:programExam.title,programId:programExam.programId}:null
+  const semester=Math.max(source?.semester||1,assignment?.semester||guide?.semester||final?.semester||1)
+  if(semester>1){
+    const {progressionGate}=await import('@/lib/progression')
+    if(!(await progressionGate(db,{id:enrollment.id,userId,programId},semester,enrollment.program.category)).open)return null
+  }
+  return {title:exam?.title??item.title,programId,program:enrollment.program.titleAr,kind:book?'book' as const:kind}
 }
 
 // The platform pulse: a student studying a unit, assignment or exam on the
@@ -48,6 +82,7 @@ async function resolveActivity(kind:StudyKind,activityId:string,userId:string){
 // idle removes the figure automatically. Display only — never attendance.
 export async function POST(req:NextRequest){
   try{
+    const receivedAt=new Date()
     if(req.headers.get('sec-fetch-site')!=='same-origin'||!req.headers.get('content-type')?.startsWith('application/json'))return denied()
     const user=await getCurrentUser()
     if(!isVerifiedStudent(user))return denied()
@@ -61,17 +96,15 @@ export async function POST(req:NextRequest){
     if(action==='leave'){await leave(actor,tab,STUDY_ROOM);return result({ok:true})}
     if(action!=='pulse'||!isStudyKind(kind)||typeof activityId!=='string'||!/^[A-Za-z0-9_-]{1,100}$/.test(activityId))return denied()
     const activity=await resolveActivity(kind,activityId,user!.id)
-    if(!activity)return denied()
-    const enrollment=await db.enrollment.findUnique({
-      where:{userId_programId:{userId:user!.id,programId:activity.programId}},
-      include:{program:{select:{titleAr:true,...studyPeriodFields}}}})
-    if(!enrollment||enrollment.status!=='ACTIVE'||enrollmentArchiveMode(enrollment))return denied()
+    if(!activity){
+      await leave(actor,tab,STUDY_ROOM)
+      return denied()
+    }
     const previous=await db.campusPresence.findUnique({where:{actor},select:{social:true,room:true,updatedAt:true}})
     const before=previous?.room===STUDY_ROOM&&previous.updatedAt>=cutoff()?decodeStudy(previous.social):null
-    const startedAt=before&&before.kind===kind&&before.activityId===activityId?before.startedAt:Date.now()
-    const social=encodeStudy({userId:user!.id,kind,activityId,title:activity.title.slice(0,300),
-      programId:activity.programId,program:enrollment.program.titleAr,startedAt})
-    if(!await pulse({actor,role:user!.role,room:STUDY_ROOM,place:'study-hall',signal:'',tab,seated:true,social}))
+    const startedAt=before&&before.kind===activity.kind&&before.activityId===activityId?before.startedAt:Date.now()
+    const social=encodeStudy({userId:user!.id,...activity,activityId,startedAt})
+    if(!await pulse({receivedAt,actor,role:user!.role,room:STUDY_ROOM,place:'study-hall',signal:'',tab,seated:true,social}))
       return result({error:'قاعة المذاكرة ممتلئة الآن.'},409)
     return result({ok:true,studying:true})
   }catch{return failed()}
@@ -89,13 +122,33 @@ export async function GET(req:NextRequest){
     const limited=await campusRateLimitResponse(req,'study',headers,user.id)
     if(limited)return limited
     const rows=await db.campusPresence.findMany({where:{room:STUDY_ROOM,updatedAt:{gte:cutoff()}},orderBy:{seat:'asc'},
-      select:{seat:true,social:true}})
-    const seated=rows.map(r=>({seat:r.seat,activity:decodeStudy(r.social)})).filter(r=>r.activity)
-    let assigned=new Set<string>()
-    if(user.role==='SUPERVISOR'){
-      const links=await db.admissionApplication.findMany({where:{supervisorId:user.id,userId:{not:null},programId:{not:null}},
-        select:{userId:true,programId:true}})
-      assigned=new Set(links.map(l=>`${l.userId}:${l.programId}`))
+      select:{seat:true,social:true,tab:true}})
+    const seated=rows.flatMap(r=>{
+      const activity=decodeStudy(r.social)
+      if(!activity||!r.seat)return []
+      const visit=digest(JSON.stringify([user.id,r.tab,r.seat,activity.userId,activity.startedAt,activity.activityId]))
+      return [{seat:r.seat,activity,visit}]
+    })
+    const assigned=new Set<string>()
+    if(user.role==='SUPERVISOR'&&seated.length){
+      // Consider all current assignments for each pair, including replacements
+      // and AI assignments. Never infer current ownership from an old link.
+      const links=await db.admissionApplication.findMany({
+        where:{userId:{in:[...new Set(seated.map(r=>r.activity.userId))]},
+          programId:{in:[...new Set(seated.map(r=>r.activity.programId))]},
+          user:{status:'ACTIVE'}},
+        orderBy:[{createdAt:'desc'},{id:'desc'}],
+        select:{userId:true,programId:true,supervisorId:true,supervisionMode:true,status:true},
+      })
+      const seen=new Set<string>()
+      for(const link of links){
+        const key=link.userId+':'+link.programId
+        const current=['SUPERVISOR_ASSIGNED','THESIS','SCHEDULED','RESULT_APPROVED'].includes(link.status)
+        if(seen.has(key)){if(current)assigned.delete(key);continue}
+        seen.add(key)
+        if(!current)continue
+        if(link.supervisorId===user.id&&['HUMAN','HYBRID'].includes(link.supervisionMode))assigned.add(key)
+      }
     }
     const detailedIds=[...new Set(seated.filter(r=>canSeeStudyDetails(user,r.activity!.userId,r.activity!.programId,assigned)).map(r=>r.activity!.userId))]
     const names=new Map<string,string>()
@@ -114,7 +167,7 @@ export async function GET(req:NextRequest){
         const a=r.activity!
         const mine=a.userId===user.id
         if(!canSeeStudyDetails(user,a.userId,a.programId,assigned))return {seat:r.seat,mine}
-        return {seat:r.seat,mine,kind:a.kind,label:studyKindLabels[a.kind],name:names.get(a.userId)||'طالب',
+        return {visit:r.visit,seat:r.seat,mine,kind:a.kind,label:studyKindLabels[a.kind],name:names.get(a.userId)||'طالب',
           program:a.program,title:a.title,startedAt:a.startedAt}
       }),
     })
