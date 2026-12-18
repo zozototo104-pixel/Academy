@@ -7,8 +7,9 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:
   const renderer=new T.WebGLRenderer({canvas,antialias:true,alpha:false})
   renderer.setSize(880,480,false)
   const camera=new T.OrthographicCamera(-7.1,7.1,3.87,-3.87,.1,80)
-  camera.position.set(2,10.8,15)
-  camera.lookAt(0,1,0)
+  camera.position.set(study?0:2,study?9:10.8,15)
+  camera.lookAt(0,study?1.5:1,0)
+  if(study){camera.zoom=.87;camera.updateProjectionMatrix()}
   const scene=new T.Scene()
   scene.background=new T.Color('#162c40')
   scene.add(new T.HemisphereLight(0xfff6e4,0xb4c2de,1.9))
@@ -49,6 +50,7 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:
       ctx.fillText(name,256,71,486)
       const map=new T.CanvasTexture(surface);map.colorSpace=T.SRGBColorSpace
       sprite=new T.Sprite(new T.SpriteMaterial({map,depthWrite:false}))
+      sprite.userData.seat=p.seat
       labels.set(key,sprite);scene.add(sprite)
     }
     if(study&&p.seat===0)sprite.scale.set(5.6,1.05,1)
@@ -120,6 +122,8 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:
     ray.setFromCamera(new T.Vector2(2*(event.clientX-rect.left)/rect.width-1,1-2*(event.clientY-rect.top)/rect.height),walking?perspective:camera)
     const hit=ray.intersectObject(cubes)[0]
     if(study){
+      const tag=ray.intersectObjects([...labels.values()],false)[0]
+      if(tag?.object.userData.seat&&(!hit||tag.distance<hit.distance)){select(tag.object.userData.seat);return}
       let picked=0,best=hit?.distance??Infinity
       const out=new T.Vector3()
       bodies.forEach((bounds,n)=>{
@@ -150,7 +154,7 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:
       shape(cubes,0,2.3,-4.3,6,2.6,.12,'#10423e')
       if(!study)shape(cubes,0,.43,-2.65,3.4,.86,.7,'#754733')
       else {
-        label({seat:0,caption:'قاعة المذاكرة',mine:false,teacher:false,signal:'',zoom:false},0,2.52,-4.15)
+        label({seat:0,caption:'قاعة المذاكرة',mine:false,teacher:false,signal:'',zoom:false},0,2.52,-3.89)
         for(const side of [-1,1]){
           const x=side*4.64
           shape(cubes,x,1.6,-4.25,2.67,3.2,.4,'#533224')

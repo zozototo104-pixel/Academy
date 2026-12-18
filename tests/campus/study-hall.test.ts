@@ -137,6 +137,11 @@ test('study hall: platform pulse seats student, details only for admin/assigned 
     assert.equal((await pulse('reading','b1')).status,200)
     assert.equal((await pulse('book','b1')).status,200)
     assert.equal((await view()).body.people.find(p=>p.mine).kind,'book')
+    // An older server request finishing late cannot replace the selected book.
+    const {pulse:writeSeat,digest}=await import('./src/lib/campus-presence')
+    await writeSeat({receivedAt:new Date(Date.now()-10000),actor:digest('study:one'),role:'STUDENT',
+      room:'study-hall',place:'study-hall',signal:'',tab:'bbbbbbbbbbbbbbbb',seated:true,social:null})
+    assert.equal((await view()).body.people.find(p=>p.mine).kind,'book')
     // Leave from a stale tab keeps the seat; the owning tab removes it.
     user={id:'one',role:'STUDENT'}
     const leave=tab=>POST(new NextRequest(url,{method:'POST',headers:{'sec-fetch-site':'same-origin','content-type':'application/json'},

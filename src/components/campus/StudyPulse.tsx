@@ -6,7 +6,7 @@ const idleMs=120000;
 const events=["pointerdown","keydown","scroll","touchmove","input"] as const;
 
 // Send only the resource identifier. No keystrokes, answers, or input values.
-export default function StudyPulse({kind,id}:{kind:StudyKind;id:string}){
+export default function StudyPulse({kind,id,silent=false}:{kind:StudyKind;id:string;silent?:boolean}){
   useEffect(()=>{
     if(!id||!globalThis.crypto?.randomUUID)return;
     const tab=crypto.randomUUID();
@@ -59,7 +59,13 @@ export default function StudyPulse({kind,id}:{kind:StudyKind;id:string}){
       leave();
     };
   },[kind,id]);
-  return null;
+  return silent?null:<StudyNotice/>;
+}
+
+function StudyNotice(){
+  return <small dir="rtl" className="block rounded-lg bg-teal-50 px-3 py-1 text-xs text-teal-900">
+    قد يظهر اسمك وبرنامجك والنشاط المفتوح ووقت بدئه للإدارة ومشرفك المكلّف في قاعة المذاكرة. لا تُعرض إجاباتك أو درجاتك.
+  </small>;
 }
 
 // State belongs to the mounted tab and program, never to the entire dashboard.
@@ -74,16 +80,24 @@ export function StudySelection({kind,children}:{kind:"assignment"|"reading";chil
       const target=e.target.closest<HTMLElement>("[data-study]");
       select(target?.dataset.study||"");
     }
+    // Once a selected card leaves the viewport, scrolling elsewhere on
+    // the dashboard must not keep it active.
+    const card=selected?[...el.querySelectorAll<HTMLElement>("[data-study]")].find(n=>n.dataset.study===selected):undefined;
+    const viewport=card&&typeof IntersectionObserver!=="undefined"?new IntersectionObserver(entries=>{
+      if(entries.some(entry=>!entry.isIntersecting))select(current=>current===selected?"":current);
+    }):undefined;
+    if(card)viewport?.observe(card);
     const observer=new MutationObserver(()=>{
       if(selected&&![...el.querySelectorAll<HTMLElement>("[data-study]")].some(n=>n.dataset.study===selected))select("");
     });
     observer.observe(el,{subtree:true,childList:true,attributes:true,attributeFilter:["data-study"]});
     el.addEventListener("focusin",choose);
     el.addEventListener("pointerdown",choose);
-    return ()=>{observer.disconnect();el.removeEventListener("focusin",choose);el.removeEventListener("pointerdown",choose);};
+    return ()=>{viewport?.disconnect();observer.disconnect();el.removeEventListener("focusin",choose);el.removeEventListener("pointerdown",choose);};
   },[selected]);
   return <div ref={root}>
-    {selected&&<StudyPulse kind={kind} id={selected}/>}
+    <StudyNotice/>
+    {selected&&<StudyPulse silent kind={kind} id={selected}/>}
     {children}
   </div>;
 }
