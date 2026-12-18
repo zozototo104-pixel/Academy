@@ -15,7 +15,7 @@ export function seatChoice(request:unknown,occupied:number[],current:number|null
   return null
 }
 
-type Pulse={actor:string;room:string;tab:string;role:string;place:string;signal:string;zoom?:boolean;seat?:unknown;seated:boolean}
+type Pulse={social?:string;actor:string;room:string;tab:string;role:string;place:string;signal:string;zoom?:boolean;seat?:unknown;seated:boolean}
 export async function pulse(input:Pulse){
   const {actor,room,tab,role,place,signal,seated}=input
   // Expiration is enforced on reads even if no more clients visit the room.
@@ -30,7 +30,7 @@ export async function pulse(input:Pulse){
           seat=seatChoice(input.seat,rows.filter(r=>r.actor!==actor).map(r=>r.seat!),rows.find(r=>r.actor===actor)?.seat??null)
           if(!seat&&input.seat!==undefined)return false
         }
-        const data={room,tab,place,role,signal,seat,zoom:input.zoom===true,updatedAt:new Date()}
+        const data={social:input.social??null,room,tab,place,role,signal,seat,zoom:input.zoom===true,updatedAt:new Date()}
         await tx.campusPresence.upsert({where:{actor},create:{actor,...data},update:data})
         return true
       })

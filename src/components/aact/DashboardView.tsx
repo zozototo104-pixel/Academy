@@ -1303,6 +1303,7 @@ export function DashboardView() {
           </div>
           <div className="mt-4 flex flex-wrap gap-2">
             <Button type="button" onClick={() => selectDashboardTab('certs')} className="bg-emerald-700 font-black text-white hover:bg-emerald-800">شهاداتي</Button>
+            <a href="/campus/graduation" className="rounded-lg bg-[#10233f] px-4 py-2 font-bold text-amber-200">احتفل بتخرّجك</a>
             <Button type="button" variant="outline" onClick={() => selectDashboardTab('transcript')}>السجل الأكاديمي</Button>
           </div>
         </section>
@@ -2633,7 +2634,10 @@ export function DashboardView() {
             </TabsContent>
 
             <TabsContent value="certs" className="mt-6">
-              {dashboardTab === 'certs' ? <CertificatesTab /> : null}
+              {dashboardTab === 'certs' ? <>
+                <a href="/campus/graduation" className="mb-4 inline-block rounded-lg bg-[#10233f] px-4 py-2 font-bold text-amber-200">حفلات تخرّجي · جميع الدفعات</a>
+                <CertificatesTab />
+              </> : null}
             </TabsContent>
 
             <TabsContent value="researcher" className="mt-6">

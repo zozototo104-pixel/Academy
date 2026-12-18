@@ -4,28 +4,48 @@ import { useEffect, useRef, useState } from 'react'
 import type { ceremony } from './graduation-scene'
 import { processional } from './graduation-audio'
 
-type Invitation={name:string;program:string;appointment:string;href:string}
+type Invitation={started:boolean;completed:boolean;name:string;program:string;appointment:string;href:string}
 const path='/api/campus/graduation'
 const button='inline-block select-none rounded-full bg-[#f2ce82] px-5 py-3 text-base font-bold text-[#101e37] shadow disabled:opacity-60'
-export function Invitations(){
-  const [events,set]=useState<Invitation[]>([])
+export function Invitations({standalone=false}:{standalone?:boolean}){
+  const [events,set]=useState<Omit<Invitation,'name'>[]>([])
+  const [status,update]=useState('loading')
   useEffect(()=>{
     const abort=new AbortController()
-    void fetch(path,{cache:'no-store',signal:abort.signal}).then(r=>r.ok?r.json():null)
-      .then(value=>{if(value?.events&&!abort.signal.aborted)set(value.events)}).catch(()=>{})
+    async function load(){
+      try{
+        const r=await fetch(path,{cache:'no-store',signal:abort.signal})
+        if(r.status===401){update('login');return}
+        if(!r.ok)throw Error()
+        const value=await r.json()
+        if(!abort.signal.aborted){set(value.events);update('ready')}
+      }catch{if(!abort.signal.aborted)update('error')}
+    }
+    void load()
     return ()=>abort.abort()
   },[])
-  return events.map(e=><a className={button} href={e.href} key={e.href}>حفل تخرّجي · {e.program} · {e.appointment}</a>)
+  if(!standalone&&status!=='ready')return <a href="/campus/graduation" className="underline">فتح حفلات التخرّج لكل الدفعات</a>
+  if(status==='loading')return <p role="status">جارٍ البحث عن دعواتك…</p>
+  if(status==='login')return <>
+    <p>سجّل الدخول بحساب الخريج في النافذة الجديدة ثم ارجع واضغط «عرض دعواتي».</p>
+    <a className={button} href="/login" target="_blank" rel="noopener noreferrer">تسجيل الدخول</a>
+    <button className="underline" onClick={()=>window.location.reload()}>عرض دعواتي</button>
+  </>
+  if(status==='error')return <button className={button} onClick={()=>window.location.reload()}>تعذّر جلب الدعوات · أعد المحاولة</button>
+  if(!events.length)return standalone?<p>لم نجد شهادة إتمام سارية مرتبطة بحسابك. إذا كنت خرّيجًا، راجع مكتب الشهادات لربط سجلك القديم.</p>:null
+  return events.map(e=>e.completed?<p key={e.href}>اكتمل حفل تخرّجك · {e.program} · تم الاستلام</p>:<a className={button} href={e.href} key={e.href}>{e.started?'استكمال حفل تخرّجي':'حفل تخرّجي'} · {e.program} · {e.appointment}</a>)
 }
 export function Graduation({id}:{id:string}){
   const [event,set]=useState<Invitation>()
   const [error,report]=useState('')
+  const [finished,complete]=useState(false)
   const endpoint=path+'?id='+encodeURIComponent(id)
   useEffect(()=>{
     const abort=new AbortController()
     async function open(){
       try{
         const response=await fetch(endpoint,{cache:'no-store',signal:abort.signal})
+        if(response.status===410){complete(true);return}
         if(response.status===401){report('سجّل الدخول بحساب الطالب صاحب الدعوة ثم ارجع إلى هذه الصفحة.');return}
         if(response.status===404){report('لا توجد شهادة تخرّج سارية لهذا الحساب تطابق الدعوة.');return}
         if(!response.ok)throw Error()
@@ -39,7 +59,7 @@ export function Graduation({id}:{id:string}){
     return ()=>{abort.abort();window.removeEventListener('pageshow',restore)}
   },[endpoint])
   return <main dir="rtl" className="grid min-h-dvh place-items-center bg-[#080f22] p-3 text-center text-white">
-    {event?<Reception event={event} endpoint={endpoint}/>:<section className="space-y-5">
+    {finished?<section className="space-y-4"><h1 className="text-2xl font-bold">ألف مبروك! سبق أن أكملت الحفل واستلمت شهادتك.</h1><a href="/dashboard?tab=certs" className={button}>فتح شهاداتي</a></section>:event?<Reception event={event} endpoint={endpoint}/>:<section className="space-y-5">
       <p role="status">{error||'جارٍ التحقّق من دعوة التخرّج…'}</p>
       {error&&<><a className={button} href="/login" target="_blank" rel="noopener noreferrer">تسجيل الدخول</a>{' '}
         <button className={button} onClick={()=>window.location.reload()}>إعادة المحاولة</button></>}
@@ -54,7 +74,8 @@ function Reception({event,endpoint}:{event:Invitation;endpoint:string}){
   const [sound,listen]=useState(false)
   const [simple,fallback]=useState(false)
   const [close,near]=useState(false)
-  const [phase,set]=useState<'entry'|'walk'|'check'|'pose'|'end'>('entry')
+  const [ticket]=useState(()=>crypto.randomUUID())
+  const [phase,set]=useState<'entry'|'joining'|'walk'|'check'|'pose'|'end'>('entry')
   const [photo,save]=useState('')
   const [error,report]=useState('')
   function audio(){
@@ -86,11 +107,40 @@ function Reception({event,endpoint}:{event:Invitation;endpoint:string}){
     window.addEventListener('keydown',drive);window.addEventListener('keyup',drive)
     return ()=>{window.removeEventListener('keydown',drive);window.removeEventListener('keyup',drive)}
   },[phase])
+  const present=phase==='walk'||phase==='check'
+  useEffect(()=>{
+    if(!present)return
+    const abort=new AbortController()
+    const leave=()=>{void fetch(endpoint+'&action=leave',{method:'POST',headers:{'x-campus-ticket':ticket},keepalive:true}).catch(()=>{})}
+    window.addEventListener('pagehide',leave)
+    const beat=setInterval(async()=>{
+      try{
+        const r=await fetch(endpoint+'&action=renew',{method:'POST',headers:{'x-campus-ticket':ticket},signal:abort.signal})
+        if(!r.ok&&!abort.signal.aborted)window.location.reload()
+      }catch{/* The server still enforces expiry at receipt. */}
+    },20000)
+    return ()=>{clearInterval(beat);abort.abort();window.removeEventListener('pagehide',leave)}
+  },[endpoint,ticket,present])
+  async function enter(play:boolean){
+    set('joining');report('')
+    if(play)audio()
+    try{
+      const r=await fetch(endpoint+'&action=enter',{method:'POST',headers:{'x-campus-ticket':ticket},cache:'no-store'})
+      if(r.status===410){window.location.reload();return}
+      if(!r.ok)throw Error(r.status===409?'busy':'')
+      set('walk')
+    }catch(e){
+      music.current?.stop();music.current=null;listen(false)
+      report(e instanceof Error&&e.message==='busy'?'الحفل مفتوح في نافذة أخرى. أغلقها ثم أعد المحاولة خلال دقيقة.':'تعذّر دخول الحفل. تحقق من حسابك وأعد المحاولة.')
+      set('entry')
+    }
+  }
   async function receive(){
     if(phase!=='walk'||(!close&&!simple))return
     stage.current?.move(0);set('check');report('')
     try{
-      const r=await fetch(endpoint,{method:'POST',cache:'no-store'})
+      const r=await fetch(endpoint+'&action=receive',{method:'POST',headers:{'x-campus-ticket':ticket},cache:'no-store'})
+      if(r.status===410||r.status===409){window.location.reload();return}
       if(!r.ok)throw Error()
       const current=(await r.json()).events[0]
       if(event.program!==current.program||event.name!==current.name)throw Error()
@@ -115,9 +165,10 @@ function Reception({event,endpoint}:{event:Invitation;endpoint:string}){
       {done&&photo&&<a href={photo} download="graduation.jpg" className="block"><Image unoptimized width={1500} height={1000} alt="صورتك التذكارية مع لجنة التخرّج" className="mx-auto max-h-[52dvh] w-full object-contain" src={photo}/></a>}
     </div>
     <div aria-live="polite" className="space-y-2">
-      {phase==='entry'&&<><p className="text-sm">الحضور شخصيات افتراضية. صورتك من المشهد تُحفظ على جهازك فقط.</p>
-        <button className={button} onClick={()=>{audio();set('walk')}}>بدء الحفل بالموسيقى</button>{' '}
-        <button className="p-2 underline" onClick={()=>set('walk')}>بدء بصمت</button></>}
+      {phase==='joining'&&<p>جارٍ تأكيد الدخول…</p>}
+      {phase==='entry'&&<><p className="font-bold text-amber-200">{event.started?'استكمل حفلك السابق. ':''}حفل واحد لكل شهادة. احفظ الصورة قبل مغادرة شاشة التهنئة.</p><p className="text-sm">الحضور شخصيات افتراضية. صورتك من المشهد تُحفظ على جهازك فقط.</p>
+        <button className={button} onClick={()=>void enter(true)}>بدء الحفل بالموسيقى</button>{' '}
+        <button className="p-2 underline" onClick={()=>void enter(false)}>بدء بصمت</button></>}
       {phase==='walk'&&(simple||close?<button className={button} onClick={receive}>استلام الشهادة</button>:<>
         <p>اضغط مطوّلًا للتقدّم نحو اللجنة أو استخدم سهم الأعلى</p>
         <button className={button+' touch-none'} onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);stage.current?.move(1)}}
@@ -128,13 +179,13 @@ function Reception({event,endpoint}:{event:Invitation;endpoint:string}){
       {done&&<>
         <h2 className="text-2xl font-black text-amber-200">تم تخرّجك من برنامج «{event.program}» وإصدار الشهادة الخاصة بك. ألف مبروك!</h2>
         <a className={button} href="/dashboard?tab=certs">فتح شهاداتي</a>{' '}
-        {photo?<a href={photo} download="graduation.jpg" className={button}>تحميل الصورة التذكارية</a>:<p>تعذّر حفظ الصورة. يمكنك إعادة الحفل على جهاز يدعم العرض ثلاثي الأبعاد.</p>}
-        <button className="p-2 underline" onClick={()=>window.location.reload()}>إعادة الحفل</button>
+        {photo?<a href={photo} download="graduation.jpg" className={button}>تحميل الصورة التذكارية</a>:<p>تعذّر حفظ الصورة، وتم تسجيل الاستلام.</p>}
+        <p>اكتمل الحفل. احفظ الصورة الآن، لن يتكرر الحفل.</p>
       </>}
       {error&&<p role="alert">{error}</p>}
     </div>
     <footer className="flex justify-center gap-5 text-sm">
-      {phase!=='entry'&&<button onClick={audio}>{sound?'كتم الصوت':'تشغيل الموسيقى'}</button>}
+      {phase!=='entry'&&phase!=='joining'&&<button onClick={audio}>{sound?'كتم الصوت':'تشغيل الموسيقى'}</button>}
       <a href="/campus">العودة إلى المقر</a>
     </footer>
   </section>

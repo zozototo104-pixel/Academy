@@ -1,8 +1,9 @@
 import * as T from 'three'
-export type Person={seat:number|null;mine:boolean;teacher:boolean;signal:string;zoom:boolean}
+import {chair,type Location,type Peer} from '../../lib/campus-layout'
+export type Person={peer?:Peer;seat:number|null;mine:boolean;teacher:boolean;signal:string;zoom:boolean}
 
 import {loadCast,type Actor,type Cast} from './campus-cast'
-export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:()=>void){
+export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:()=>void,locate?:(p?:Location)=>void){
   const renderer=new T.WebGLRenderer({canvas,antialias:true,alpha:false})
   renderer.setSize(880,480,false)
   const camera=new T.OrthographicCamera(-7.1,7.1,3.87,-3.87,.1,80)
@@ -29,22 +30,51 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:
   let cast:Cast|undefined,closed=false,walking=false,previous=0,frame=0
   const actors=new Map<string,Actor>()
   const visible=new Set<string>()
+  const labels=new Map<string,T.Sprite>()
+  const seen=new Set<string>()
+  function label(p:Person,x:number,y:number,z:number){
+    if(!p.peer)return
+    const key=p.peer.token+'-'+p.peer.name
+    seen.add(key)
+    let sprite=labels.get(key)
+    if(!sprite){
+      const surface=document.createElement('canvas')
+      surface.width=512;surface.height=104
+      const ctx=surface.getContext('2d')!
+      ctx.fillStyle=p.mine?'#805112':'#09223e'
+      ctx.beginPath();ctx.roundRect(2,2,508,100,32);ctx.fill()
+      ctx.strokeStyle='#f5cf86';ctx.lineWidth=4;ctx.stroke()
+      ctx.font='bold 63px Arial';ctx.direction='rtl';ctx.textAlign='center';ctx.fillStyle='#ffffff'
+      ctx.fillText(p.peer.name,256,71,486)
+      const map=new T.CanvasTexture(surface);map.colorSpace=T.SRGBColorSpace
+      sprite=new T.Sprite(new T.SpriteMaterial({map,depthWrite:false}))
+      labels.set(key,sprite);scene.add(sprite)
+    }
+    sprite.scale.set(1.58,.42,1)
+    sprite.position.set(x,y,z)
+  }
+  function removeLabel(sprite:T.Sprite){
+    sprite.removeFromParent();sprite.material.map?.dispose();sprite.material.dispose()
+  }
   const perspective=new T.PerspectiveCamera(59,880/480,.05,50)
   const visitor=new T.Vector3(0,0,4)
   let direction=''
   let latest:Person[]=[],page=0
   function avatar(x:number,z:number,p:Person,standing=false){
     if(!cast||walking&&p.mine)return
-    const id=[p.seat,p.signal,p.teacher].join('-')
+    label(p,x,standing?2.16:1.82,z)
+    const id=[p.seat,p.signal,p.teacher,standing].join('-')
     visible.add(id)
     if(!actors.has(id)){
       const person=cast.actor(p.teacher?2:(p.seat||0)%2,p.signal,standing)
       actors.set(id,person)
-      person.body.position.x=x;person.body.position.z=z
-      person.body.rotation.y=standing?0:Math.PI
+
+      person.body.rotation.y=p.teacher?0:Math.PI
       scene.add(person.body)
     }
-    if(p.signal||p.mine)shape(rounds,x+.4,1.75,z,.18,.18,.18,'#ffbf32')
+    const person=actors.get(id)!
+    person.body.position.x=x;person.body.position.z=z
+    if(!p.peer&&(p.signal||p.mine))shape(rounds,x+.4,1.75,z,.18,.18,.18,'#ffbf32')
     if(p.zoom)shape(rounds,x,1.75,z,.14,.14,.14,'#60caff')
   }
   let walker:Actor|undefined
@@ -64,6 +94,7 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:
       if(lane(x)||cross(visitor.z))visitor.x=x
       if(lane(visitor.x)||cross(z))visitor.z=z
       walker.body.position.copy(visitor)
+      locate?.({x:visitor.x,z:visitor.z,page:page/24})
       if(dx||dz)walker.body.rotation.y=Math.atan2(dx,dz)
       walker.update(dt,now/1000,!!direction)
       perspective.position.set(visitor.x,2.45,visitor.z+2.35)
@@ -91,13 +122,13 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:
   canvas.addEventListener('click',tap)
   const api={
     walk(value:boolean){
-      walking=value;direction=''
+      walking=value;direction='';if(!walking)locate?.()
       if(walker)walker.body.visible=value
       api.draw(latest,page)
     },
     move(value:string){direction=value},
     draw(people:Person[],offset:number){
-      latest=people;page=offset;visible.clear()
+      latest=people;page=offset;visible.clear();seen.clear()
       targets.clear();cubes.count=rounds.count=0
       shape(cubes,0,-.1,0,13,.2,10,'#c6a780')
       shape(cubes,0,2,-4.6,13,4,.2,'#183c55')
@@ -109,16 +140,21 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:
       for(let n=0;n<24&&offset+n<250;n++){
         const seat=offset+n+1
         const person=people.find(p=>p.seat===seat)
-        const x=(n%6-2.5)*1.65+(n%6<3?-.48:.48), z=Math.floor(n/6)*1.65-.95
+        const {x,z}=chair(seat)
         const before=cubes.count
         shape(cubes,x,.26,z,.64,.5,.53,'#674733')
         shape(cubes,x,.52,z,.78,.1,.68,person?.mine?'#ffb830':'#275875')
         shape(cubes,x,.81,z+.32,.8,.58,.09,person?.mine?'#ffb830':'#275875')
         shape(cubes,x,.8,z-.64,1.42,.08,.46,'#906440')
         for(const side of [-1,1])shape(cubes,x+.6*side,.4,z-.64,.07,.8,.07,'#654539')
-        if(person)avatar(x,z,person)
+        if(person){if(person.mine||!person.peer?.position)avatar(x,z,person)}
         else for(let k=before;k<cubes.count;k++)targets.set(k,seat)
       }
+      for(const p of people){
+        const pos=p.peer?.position
+        if(!p.mine&&pos&&pos.page===offset/24)avatar(pos.x,pos.z,p,true)
+      }
+      labels.forEach((sprite,key)=>{if(!seen.has(key)){removeLabel(sprite);labels.delete(key)}})
       for(const mesh of [cubes,rounds]){
         mesh.instanceMatrix.needsUpdate=true
         if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true
@@ -128,7 +164,7 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:
       renderer.render(scene,walking?perspective:camera)
     },
     dispose(){
-      closed=true;cancelAnimationFrame(frame);actors.forEach(a=>a.remove());walker?.remove();cast?.dispose()
+      closed=true;labels.forEach(removeLabel);cancelAnimationFrame(frame);actors.forEach(a=>a.remove());walker?.remove();cast?.dispose()
       canvas.removeEventListener('click',tap)
       for(const mesh of [cubes,rounds]){mesh.geometry.dispose();mesh.dispose()}
       material.dispose();renderer.dispose()

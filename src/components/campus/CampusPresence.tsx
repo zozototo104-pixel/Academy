@@ -1,5 +1,6 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
+import type {Location,Social} from "../../lib/campus-layout";
 import type {Person,seating} from "./campus-seats";
 import type {Program} from "./CampusDesk";
 import {halls} from "./campus-data";
@@ -21,7 +22,8 @@ export function useCampusVisit(place:string,offline:boolean){
     return ()=>{clearInterval(timer);window.removeEventListener("pagehide",exit);document.removeEventListener("visibilitychange",ping);exit();};
   },[place,offline]);
 }
-export function useRoom<T extends {people:Person[]}>(url:string,place:string,scope:string,revision:number,signal:string,zoom:boolean){
+export function useRoom<T extends {people:Person[]}>(url:string,place:string,scope:string,revision:number,signal:string,zoom:boolean,social?:Social){
+  const position=useRef<Location|undefined>(undefined);
   const [room,show]=useState<T>();
   const [error,report]=useState("");
   const [seat,choose]=useState<number>();
@@ -37,22 +39,22 @@ export function useRoom<T extends {people:Person[]}>(url:string,place:string,sco
     let failedAt=0;
     async function poll(){
       try{
-        const r=await post(url,{tab,place,scope,action:"pulse",signal,seat,zoom},controller.signal);
+        const r=await post(url,{tab,place,scope,action:"pulse",signal,seat,zoom,social:social?{...social,position:position.current}:undefined},controller.signal);
         const value=await r.json();
         if(controller.signal.aborted)return;
         if(r.status===409&&seat!==undefined){choose(undefined);report("المقعد مشغول. اختر مقعدًا آخر.");return;}
         if(!r.ok){if(r.status===403||r.status===401){show(undefined);report(value.error||"لم يعد اللقاء متاحًا.");return;}throw Error();}
         else {failedAt=0;show(value);if(seat!==undefined)choose(undefined);report("");}
-      }catch{if(!controller.signal.aborted){failedAt ||= Date.now();if(Date.now()-failedAt>30000)show(undefined);report("انقطع التحديث، نحاول مجددًا.");}}
-      if(!controller.signal.aborted)timer=window.setTimeout(poll,5000);
+      }catch{if(!controller.signal.aborted){failedAt ||= Date.now();if(social||Date.now()-failedAt>30000)show(undefined);report("انقطع التحديث، نحاول مجددًا.");}}
+      if(!controller.signal.aborted)timer=window.setTimeout(poll,social?2600:5000);
     }
     void poll();
     return ()=>{controller.abort();window.clearTimeout(timer);};
-  },[url,tab,place,scope,revision,seat,signal,zoom]);
-  return {room,error,choose};
+  },[url,tab,place,scope,revision,seat,signal,zoom,social]);
+  return {room,error,choose,position};
 }
 const gestures:Record<string,string>={writing:"يدوّن",hand:"يده مرفوعة",wave:"يلقي التحيّة",help:"يطلب المساعدة",ready:"جاهز",applause:"يصفّق"};
-export function Seats({people,choose,manager=false}:{people:Person[];choose:(n:number)=>void;manager?:boolean}){
+export function Seats({people,choose,manager=false,position}:{position?:{current:Location|undefined};people:Person[];choose:(n:number)=>void;manager?:boolean}){
   const mine=people.find(p=>p.mine)?.seat;
   const [page,turn]=useState(Math.floor(((mine||1)-1)/24));
   const offset=page*24;
@@ -70,10 +72,10 @@ export function Seats({people,choose,manager=false}:{people:Person[];choose:(n:n
     let active=true;
     if(simple)return;
     void import("./campus-seats").then(({seating})=>{
-      if(active&&canvas.current){stage.current=seating(canvas.current,n=>{if(!manager){stage.current?.walk(false);walk(false);pick.current(n);}},()=>fallback(true));ready(true);}
+      if(active&&canvas.current){stage.current=seating(canvas.current,n=>{if(!manager){stage.current?.walk(false);walk(false);pick.current(n);}},()=>fallback(true),p=>{if(position)position.current=p;});ready(true);}
     }).catch(()=>{if(active)fallback(true);});
     return ()=>{active=false;stage.current?.dispose();stage.current=null;};
-  },[manager,simple]);
+  },[manager,simple,position]);
   useEffect(()=>{if(loaded)stage.current?.draw(people,offset);},[people,loaded,offset]);
   const last=Math.max(1,...people.map(p=>p.seat||0));
   return <section className="space-y-2 rounded-xl bg-[#10253c] p-3 text-sm text-white">
@@ -88,15 +90,15 @@ export function Seats({people,choose,manager=false}:{people:Person[];choose:(n:n
           <button key={key} className={btn+" touch-none select-none"} onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);stage.current?.move(key)}}
             onLostPointerCapture={()=>stage.current?.move("")} onKeyDown={()=>stage.current?.move(key)} onKeyUp={()=>stage.current?.move("")} onBlur={()=>stage.current?.move("")}>{label}</button>)}</>}
     </div>}
-    <p>{manager?"حالة المقاعد":"اختر كرسيًا فارغًا أو رقمه · مقعدك بالذهبي"} · بدون عرض أسماء الزملاء</p>
+    <p>{manager?"حالة المقاعد":"اختر كرسيًا فارغًا أو رقمه · مقعدك بالذهبي"}{people.some(p=>p.peer)?" · الأسماء للمشاركين المؤكّدين فقط":" · المقاعد بأرقامها"}</p>
     <div dir="ltr" className="grid grid-cols-6 gap-1">{Array.from({length:Math.min(24,250-offset)},(_,i)=>{
       const n=i+offset+1,p=people.find(person=>person.seat===n);
       return <button type="button" key={n} disabled={manager||!!p} onClick={()=>sit(n)}
         aria-label={"مقعد "+n+(p?.mine?" لك":p?" مشغول":" فارغ")}
         className={"rounded py-2 "+(p?.mine?"bg-amber-200 text-slate-900":p?"bg-teal-700":"bg-white/10")}>{n}{p?.signal?" •":""}</button>;
     })}</div>
-    {page>0&&<button className={btn} onClick={()=>turn(page-1)}>السابق</button>}
-    {offset+24<=last&&<button className={btn} onClick={()=>turn(page+1)}>صفوف أخرى</button>}
+    {page>0&&<button className={btn} onClick={()=>{if(walking)toggle();turn(page-1)}}>السابق</button>}
+    {offset+24<=last&&<button className={btn} onClick={()=>{if(walking)toggle();turn(page+1)}}>صفوف أخرى</button>}
     {people.filter(p=>p.signal).map(p=><p key={p.seat}>مقعد {p.seat} · {gestures[p.signal]}</p>)}
   </section>;
 }

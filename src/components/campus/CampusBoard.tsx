@@ -1,11 +1,13 @@
 "use client";
 import {useEffect,useState} from "react";
 
+import {CampusPeers} from "./CampusPeers";
+import type {Social,Contact} from "../../lib/campus-layout";
 import {Seats,useRoom} from "./CampusPresence";
 import type {Person} from "./campus-seats";
 import {Participation,Attendance} from "./CampusJoin";
 type Sheet={text:string;ink:string[]};
-type Room={title:string;attendance?:string;people:Person[];join:string|null;early:boolean;live:boolean;manager:boolean;raised:boolean;board:Sheet|null;hands:{slot:string;name:string;text:string}[]};
+type Room={canShare?:boolean;contact?:Contact;title:string;attendance?:string;people:Person[];join:string|null;early:boolean;live:boolean;manager:boolean;raised:boolean;board:Sheet|null;hands:{slot:string;name:string;text:string}[]};
 const button="rounded-lg bg-teal-800 px-3 py-2 text-white disabled:opacity-50";
 const path="/api/campus/board";
 const blank:Sheet={text:"",ink:[]};
@@ -40,7 +42,18 @@ function Session({id,leave}:{id:string;leave:()=>void}){
   const [revision,reload]=useState(0);
   const url=path+"?id="+encodeURIComponent(id);
   const [gesture,pose]=useState("");
-  const {room,choose,error}=useRoom<Room>(url,"lecture-hall",id,revision,gesture,zoom);
+  const [social,share]=useState<Social>();
+  const {room,choose,error,position}=useRoom<Room>(url,"lecture-hall",id,revision,gesture,zoom,social);
+  const confirmed=room?.canShare===true;
+  useEffect(()=>{
+    if(!social)return;
+    const stop=()=>share(undefined);
+    const hide=()=>{if(document.hidden)stop();};
+    const lease=window.setTimeout(stop,confirmed&&!error?11000:0);
+    document.addEventListener("visibilitychange",hide);
+    window.addEventListener("pagehide",stop);
+    return ()=>{clearTimeout(lease);document.removeEventListener("visibilitychange",hide);window.removeEventListener("pagehide",stop);};
+  },[confirmed,error,social,room]);
   async function send(body:{action:string;[key:string]:unknown}){
     if(busy)return;
     lock(true);
@@ -60,7 +73,8 @@ function Session({id,leave}:{id:string;leave:()=>void}){
       <h4 className="font-bold">{room.title}</h4>
       {!room.manager&&<p className="text-sm">{room.attendance==="PRESENT"?"اعتمد المحاضر حضورك":room.attendance==="ABSENT"?"سُجّل غيابك، راجع المحاضر":room.attendance==="JOINED"?"سُجّلت محاولة الانضمام بانتظار تأكيد المحاضر":"المقعد لا يسجّل حضورًا رسميًا"}</p>}
       <p>{room.early?"بانتظار الموعد · يمكنك الاستعداد والانضمام المبكر":room.live?"اللقاء جارٍ":"ضمن الموعد المحدّد"}</p>
-      <Seats people={room.people} choose={choose} manager={room.manager}/>
+      <Seats position={position} people={social?room.people:room.people.map(({seat,mine,teacher,signal,zoom})=>({seat,mine,teacher,signal,zoom}))} choose={choose} manager={room.manager}/>
+      {confirmed&&<CampusPeers people={room.people} social={social} contact={room.contact} share={share}/>}
       {!room.manager&&!room.raised&&<div className="flex flex-wrap gap-2">
         {Object.entries({writing:"تدوين الملاحظات",applause:"تصفيق",wave:"تحية"}).map(([key,label])=>
           <button className={button} key={key} aria-pressed={gesture===key} onClick={()=>pose(gesture===key?"":key)}>{gesture===key?"إيقاف · ":""}{label}</button>)}

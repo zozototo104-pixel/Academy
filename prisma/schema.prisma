@@ -1479,6 +1479,7 @@ model PaymentProof {
 }
 
 model Certificate {
+  ceremony CampusGraduation?
   id          String   @id @default(cuid())
   serial      String   @unique // AACT-C-2026-XXXXX
   qrToken     String   @unique // رمز التحقق داخل QR
@@ -4461,6 +4462,7 @@ model CampusTicketReply {
 }
 
 model CampusPresence {
+  social    String?
   actor     String @id
   tab       String
   room      String
@@ -4474,4 +4476,14 @@ model CampusPresence {
   @@unique([room, seat])
   @@index([updatedAt])
   @@index([room, updatedAt])
+}
+
+model CampusGraduation {
+  certificateId String @id
+  certificate   Certificate @relation(fields: [certificateId], references: [id], onDelete: Cascade)
+  userId        String
+  startedAt     DateTime @default(now())
+  completedAt   DateTime?
+  ticket        String?
+  expiresAt     DateTime
 }

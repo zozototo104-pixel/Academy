@@ -1,0 +1,199 @@
+"use client"
+import {useEffect,useRef,useState,type Dispatch,type SetStateAction} from 'react'
+import type {Contact,Exchange,Social,Peer,Description} from '../../lib/campus-layout'
+import type {Person} from './campus-seats'
+
+type Share=Dispatch<SetStateAction<Social|undefined>>
+const button='rounded-xl bg-teal-800 px-3 py-2 text-white disabled:opacity-60'
+const fresh=():Social=>({key:crypto.randomUUID()})
+type VoiceLink={ice?:Contact['ice'];channel:string;initiator:boolean;description?:Description;share:Share}
+
+function DirectVoice({channel,initiator,description,share,ice}:VoiceLink){
+  const [relay]=useState(ice)
+  const output=useRef<HTMLAudioElement>(null)
+  const incoming=useRef<(d:Description)=>void>(()=>{})
+  const [status,say]=useState('بانتظار إذن الميكروفون والاتصال…')
+  useEffect(()=>{
+    let closed=false,stream:MediaStream|undefined,pc:RTCPeerConnection|undefined
+    const audio=output.current
+    function stop(){
+      closed=true
+      stream?.getTracks().forEach(track=>track.stop())
+      pc?.close()
+      if(audio)audio.srcObject=null
+    }
+    function fail(){
+      if(closed)return
+      stop()
+      say('تعذّر الاتصال الصوتي. تحقّق من الميكروفون والشبكة أو تابع بالكتابة.')
+    }
+    const deadline=window.setTimeout(fail,30000)
+    async function start(){
+      const mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false})
+      if(closed){mic.getTracks().forEach(t=>t.stop());return}
+      stream=mic
+      const stun=process.env.NEXT_PUBLIC_CAMPUS_STUN_URL
+      const connection=new RTCPeerConnection({iceServers:relay?[relay]:stun&&/^stuns?:/.test(stun)?[{urls:stun}]:[],iceTransportPolicy:relay?'relay':'all'})
+      pc=connection
+      mic.getAudioTracks().forEach(track=>connection.addTrack(track,mic))
+      connection.ontrack=e=>{
+        if(!closed&&audio){
+          audio.srcObject=new MediaStream([e.track])
+          void audio.play().catch(()=>say('اضغط تشغيل لسماع زميلك.'))
+        }
+      }
+      connection.onconnectionstatechange=()=>{
+        if(closed)return
+        if(connection.connectionState==='connected'){clearTimeout(deadline);say('متصل · الميكروفون مفتوح')}
+        if(['closed','disconnected','failed'].includes(connection.connectionState))fail()
+      }
+      connection.onicegatheringstatechange=()=>{
+        const d=connection.localDescription
+        if(!closed&&connection.iceGatheringState==='complete'&&d&&(d.type==='offer'||d.type==='answer')){
+          const signal:Description={type:d.type,sdp:d.sdp}
+          share(prev=>prev?.exchange?.voice?{...prev,exchange:{...prev.exchange,channel,description:signal}}:prev)
+        }
+      }
+      let applied=false
+      async function apply(d:Description){
+        if(applied||closed)return
+        applied=true
+        await connection.setRemoteDescription(d)
+        if(!initiator&&!closed)await connection.setLocalDescription(await connection.createAnswer())
+      }
+      if(initiator)await connection.setLocalDescription(await connection.createOffer())
+      incoming.current=d=>{void apply(d).catch(fail)}
+      if(pending)incoming.current(pending)
+    }
+    let pending:Description|undefined
+    incoming.current=d=>{pending=d}
+    void start().catch(fail)
+    return ()=>{clearTimeout(deadline);stop()}
+  },[channel,initiator,share,relay])
+  useEffect(()=>{if(description)incoming.current(description)},[description])
+  return <div><p role="status">{status}</p><audio ref={output} autoPlay controls className="max-w-full" aria-label="صوت الزميل"/></div>
+}
+
+function VoiceNote({send}:{send:(src:string)=>void}){
+  const [status,say]=useState('')
+  const [sample,preview]=useState('')
+  const [recording,mark]=useState(false)
+  const finish=useRef<()=>void>(()=>{})
+  const abort=useRef<()=>void>(()=>{})
+  useEffect(()=>()=>abort.current(),[])
+  async function record(){
+    let active=true,timer=0,stream:MediaStream|undefined,recorder:MediaRecorder|undefined
+    function release(){clearTimeout(timer);stream?.getTracks().forEach(t=>t.stop())}
+    abort.current=()=>{active=false;release()}
+    function failed(){
+      release()
+      if(active){mark(false);say('تعذّر التسجيل. راجع إذن الميكروفون أو أرسل مقطعًا أقصر.')}
+    }
+    try{
+      say('بانتظار إذن الميكروفون…');mark(true)
+      finish.current=()=>{abort.current();mark(false);say('')}
+      stream=await navigator.mediaDevices.getUserMedia({audio:true,video:false})
+      if(!active){release();return}
+      const mimeType=['audio/webm','audio/mp4','audio/ogg'].find(t=>MediaRecorder.isTypeSupported(t))
+      if(!mimeType)throw Error()
+      const mic=new MediaRecorder(stream,{mimeType,audioBitsPerSecond:24000})
+      recorder=mic
+      const pieces:Blob[]=[]
+      mic.ondataavailable=e=>{if(e.data.size)pieces.push(e.data)}
+      mic.onerror=failed
+      mic.onstop=()=>{
+        release()
+        if(!active)return
+        mark(false)
+        const blob=new Blob(pieces,{type:mimeType})
+        if(!blob.size||blob.size>44500){failed();return}
+        const reader=new FileReader()
+        reader.onerror=failed
+        reader.onload=()=>{if(active){preview(String(reader.result));say('استمع قبل الإرسال. يُتاح المقطع لزميلك لمدة دقيقة داخل المحادثة.')}}
+        reader.readAsDataURL(blob)
+      }
+      mic.start();say('جارٍ التسجيل · خمس ثوانٍ كحد أقصى')
+      finish.current=()=>{if(recorder?.state==='recording')recorder.stop()}
+      timer=window.setTimeout(finish.current,5000)
+    }catch{failed()}
+  }
+  return <div className="space-y-2">
+    {sample?<><audio className="max-w-full" controls src={sample}/>
+      <button className={button} onClick={()=>{send(sample);preview('');say('')}}>إرسال المقطع</button>{' '}
+      <button onClick={()=>{preview('');say('')}}>حذف المقطع</button>
+    </>:<button className="underline" onClick={()=>recording?finish.current():void record()}>{recording?'إيقاف التسجيل':'تسجيل رسالة صوتية'}</button>}
+    <p role="status">{status}</p>
+  </div>
+}
+
+function Conversation({peer,contact,social,share}:{peer:Peer;contact:Contact;social:Social;share:Share}){
+  const [draft,write]=useState('')
+  const current:Exchange=social.exchange?.id===contact.id?social.exchange:{id:contact.id,lines:[]}
+  const wasConnected=useRef(false)
+  useEffect(()=>{
+    const ended=wasConnected.current&&!contact.channel
+    wasConnected.current=!!contact.channel
+    if(ended)share(prev=>prev?.exchange?.voice?{...prev,exchange:{id:contact.id,lines:prev.exchange.lines}}:prev)
+  },[contact.channel,contact.id,share])
+  const lines=[...current.lines.map(l=>({...l,from:'أنت'})),...contact.lines.map(l=>({...l,from:peer.name}))].sort((a,b)=>a.at-b.at)
+  function send(){
+    if(!draft.trim())return
+    share({...social,exchange:{...current,lines:[...current.lines,{text:draft.trim(),at:Date.now()}].slice(-10)}})
+    write('')
+  }
+  function voice(){
+    share({...social,exchange:{id:contact.id,lines:current.lines,voice:current.voice?undefined:crypto.randomUUID()}})
+  }
+  return <div className="space-y-2">
+    <strong>حديث خاص مع {peer.name}</strong>
+    <p>تظهر آخر عشر رسائل لكل طرف أثناء التواصل فقط. لا تشارك معلومات حسّاسة.</p>
+    <div role="log" className="max-h-52 space-y-1 overflow-auto">
+      {lines.map((l,i)=><p key={i} className="break-words rounded-lg bg-white p-2"><b>{l.from} </b>{l.text}</p>)}
+    </div>
+    <div className="flex gap-2">
+      <input className="min-w-0 flex-1 rounded-lg border p-2" maxLength={360} value={draft} placeholder="اكتب لزميلك" aria-label="رسالة خاصة" onChange={e=>write(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing){e.preventDefault();send()}}}/>
+      <button type="button" className={button} disabled={!draft.trim()} onClick={send}>إرسال</button>
+    </div>
+    {contact.clip&&<div>رسالة صوتية من {peer.name}<audio className="max-w-full" controls src={contact.clip.src}/></div>}
+    {!current.voice&&<VoiceNote send={src=>share({...social,exchange:{...current,clip:{src,until:Date.now()+60000}}})}/>}
+    {current.clip&&<p>اخترت مشاركة مقطع صوتي مؤقت.</p>}
+    <p className="text-xs">الاتصال الصوتي مباشر بعد موافقة الطرفين. قد يكشف عنوان الشبكة للطرف الآخر. أوقف ميكروفون المحاضرة أولًا.</p>
+    <button type="button" className={button} onClick={voice}>{current.voice?'إنهاء الصوت':contact.voice?'قبول الاتصال الصوتي':'طلب اتصال صوتي'}</button>
+    {current.voice&&(contact.channel?<DirectVoice ice={contact.ice} key={contact.channel} channel={contact.channel} initiator={contact.initiator} description={contact.description} share={share}/>:<p>بانتظار موافقة زميلك على الصوت…</p>)}
+  </div>
+}
+
+export function CampusPeers({people,social,contact,share}:{people:Person[];social?:Social;contact?:Contact;share:Share}){
+  const visible=people.filter(p=>p.peer&&!p.mine)
+  const nearby=visible.flatMap(p=>p.peer?.near?[p.peer]:[])
+  const selected=nearby.find(p=>p.token===social?.target)
+  const [blocked,block]=useState<string[]>([])
+  const active=!!(selected&&contact)
+  useEffect(()=>{
+    // End a previous pairing on either withdrawal, distance or loss of the server lease.
+    if(!social?.target)return
+    const lease=window.setTimeout(()=>share(fresh()),!selected||(!active&&social.exchange)?0:10000)
+    return ()=>clearTimeout(lease)
+  },[active,selected,social,share,people])
+  return <section className="space-y-2 rounded-xl border border-teal-300 bg-teal-50 p-3 text-sm text-slate-900">
+    <h5 className="font-bold">زملاء المحاضرة · حضور معتمد</h5>
+    {!social?<><p>عند التفعيل يظهر اسم حسابك وموقع شخصيتك لزملائك المشاركين المعتمد حضورهم في هذا اللقاء فقط. المحادثة اختيارية.</p>
+      <button className={button} onClick={()=>share(fresh())}>إظهار اسمي والتواصل مع الزملاء</button></>:<>
+      <button className="underline" onClick={()=>share(undefined)}>إخفاء اسمي وإيقاف التواصل</button>
+      {selected?<div className="space-y-2">
+        {contact?<Conversation key={contact.id} peer={selected} contact={contact} social={social} share={share}/>:<p>بانتظار موافقة {selected.name}…</p>}
+        <button className="font-bold text-red-800" onClick={()=>share(fresh())}>إنهاء المحادثة</button>
+      </div>:<>
+        <p>اقترب أثناء التجوّل أو اجلس بجوار زميل. ينتهي الحديث عند الابتعاد أو المغادرة.</p>
+        {visible.map(p=>p.peer&&<div key={p.peer.token} className="flex flex-wrap items-center gap-2">
+          <span>مقعد {p.seat} · <bdi>{p.peer.name}</bdi></span>
+          {p.peer.near&&!blocked.includes(p.peer.token)&&<>
+            <button className={button} onClick={()=>share({...social,target:p.peer!.token,link:crypto.randomUUID()})}>{p.peer.inviting?'قبول المحادثة':'طلب محادثة'}</button>
+            <button className="underline" onClick={()=>block([...blocked,p.peer!.token])}>تجاهل</button>
+          </>}
+        </div>)}
+        {!visible.length&&<p>لا يوجد زملاء فعّلوا التواصل معك حاليًا.</p>}
+      </>}
+    </>}
+  </section>
+}

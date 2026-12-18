@@ -10,6 +10,7 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     const events=[]
     const stored=new Map()
     const seats=new Map()
+    const attendance=new Set()
     const campusPresence={
       findMany:async({where})=>[...seats.values()].filter(r=>r.room===where.room),
       deleteMany:async({where})=>{if(!where.updatedAt)seats.clear();return {count:1}},
@@ -24,7 +25,13 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     mock.module('@/lib/progression',()=>({progressionGate:async()=>({open:!locked})}))
     mock.module('@/lib/db',()=>({db:{
       campusPresence,$transaction:async f=>f({campusPresence}),
-      lectureAttendance:{findUnique:async()=>({status:'JOINED'})},
+      lectureAttendance:{
+        findUnique:async()=>attendance.has(user.id)?{status:'PRESENT',confirmedAt:new Date()}:{status:'JOINED'},
+        findMany:async({where})=>{
+          assert.equal(where.status,'PRESENT');assert.equal(where.sessionId,'one');assert.equal(where.confirmedAt.not,null)
+          return [...attendance].map(userId=>({userId,user:{name:'Real '+userId}}))
+        }
+      },
       unit:{findFirst:async()=>({semester:2,program:{category:'DIPLOMA'}})},
       enrollment:{findUnique:async()=>({id:'e'})},
       lectureSession:{updateMany:async({data})=>{phase=data.status;return {count:1}},findMany:async({where})=>{
@@ -82,6 +89,33 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     assert.equal(view.raised,false)
     assert.equal(view.board.text,'test')
     assert.deepEqual(view.hands,[])
+    const share=async(id,data={})=>{
+      user={...student,id}
+      const response=await send('pulse',{tab:id.padEnd(16,'x'),social:{key:'aaaaaaaabbbbbbbb',...data}})
+      assert.equal(response.status,200)
+      return response.json()
+    }
+    attendance.add('learner')
+    const first=await share('learner')
+    const a=first.people.find(p=>p.mine).peer.token
+    assert(!JSON.stringify(await share('second')).includes('Real learner'))
+    attendance.add('second')
+    const secondPeer=await share('second',{target:a,link:'secondlink000000'})
+    const b=secondPeer.people.find(p=>p.mine).peer.token
+    assert.equal(secondPeer.people.find(p=>!p.mine&&p.seat===1).peer.name,'Real learner')
+    assert.equal(secondPeer.contact,undefined)
+    const pairA={target:b,link:'firstlink0000000'}
+    const pairB={target:a,link:'secondlink000000'}
+    const contact=(await share('learner',pairA)).contact
+    assert(contact.id)
+    const text={id:contact.id,lines:[{text:'only for pair',at:1}]}
+    await share('learner',{...pairA,exchange:text})
+    assert.equal((await share('second',pairB)).contact.lines[0].text,'only for pair')
+    assert.equal((await share('second',{...pairB,position:{x:5,z:4,page:0}})).contact,undefined)
+    assert.equal((await share('second',{...pairB,position:{x:-4,z:0,page:1}})).contact,undefined)
+    attendance.delete('learner')
+    assert(!JSON.stringify(await share('second',pairB)).includes('Real learner'))
+    attendance.clear()
     user=teacher
     const {hands}=await (await read()).json()
     assert.equal(hands[0].name,'Private')

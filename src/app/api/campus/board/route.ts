@@ -1,3 +1,5 @@
+import {classroomPeers,socialValue} from '@/lib/campus-peers'
+import type {Contact,Peer} from '@/lib/campus-layout'
 import {lectureOpen} from '@/lib/campus-lecture-gate'
 import {pulse,leave,validTab,occupants,cutoff,digest} from '@/lib/campus-presence'
 import {lectureUsesZoom} from '@/lib/lectures/zoom-room'
@@ -58,10 +60,13 @@ async function handle(req:NextRequest,write:boolean){
     const room=roomKey(session)
     const actor=digest('space:'+user.id)
     let people
+    let contact:Contact|undefined
+    let attendance:string|undefined
+    let canShare=false
     const early=session.startsAt>now
     if(write){
       const raw=await req.text()
-      if(raw.length>42000)return denied()
+      if(raw.length>90000)return denied()
       const body=JSON.parse(raw)
       if(body.action==='leave'&&validTab(body.tab)){
         const departed=await leave(actor,body.tab,room)
@@ -83,10 +88,22 @@ async function handle(req:NextRequest,write:boolean){
         return result({ok:true})
       }
       if(body.action==='pulse'&&validTab(body.tab)){
+        const own=!manager?await db.lectureAttendance.findUnique({
+          where:{sessionId_userId:{sessionId:session.id,userId:user.id}},select:{status:true,confirmedAt:true}
+        }):null
+        attendance=own?.status
+        canShare=!early&&own?.status==='PRESENT'&&!!own.confirmedAt
+        const social=canShare?socialValue(body.social):undefined
         const hand=!manager&&await table.findFirst({where:{...base,slot:mine,updatedAt:{gte:new Date(Date.now()-day)}},select:{slot:true}})
-        if(!await pulse({actor,room,tab:body.tab,role:user.role,place:'lecture-hall',signal:hand?'hand':!manager&&['applause','writing','wave'].includes(body.signal)?body.signal:'',zoom:!manager&&body.zoom===true,seat:body.seat,seated:!manager}))
+        if(!await pulse({social,actor,room,tab:body.tab,role:user.role,place:'lecture-hall',signal:hand?'hand':!manager&&['applause','writing','wave'].includes(body.signal)?body.signal:'',zoom:!manager&&body.zoom===true,seat:body.seat,seated:!manager}))
           return result({error:'المقعد مشغول. اختر مقعدًا آخر.'},409)
-        people=(await occupants(room,actor)).map(p=>manager||p.mine?p:{...p,zoom:false})
+        const seated=await occupants(room,actor)
+        let labels:Map<number,Peer>|undefined
+        if(social){
+          const peers=await classroomPeers(session.id,room,actor,body.tab)
+          labels=peers.labels;contact=peers.contact
+        }
+        people=seated.map(p=>({...p,zoom:manager||p.mine?p.zoom:false,peer:p.seat?labels?.get(p.seat):undefined}))
       }else{
       if(early)return denied()
       if((!manager&&body.action==='lower')||(manager&&body.action==='resolve'&&/^[a-f0-9]{64}$/.test(body.slot))){
@@ -107,10 +124,7 @@ async function handle(req:NextRequest,write:boolean){
     const board=entries.find(e=>e.slot==='board')
     const join=!manager&&!isExternalLectureZoomBlocked(session.provider)&&session.deliveryMode==='EXTERNAL_LINK'&&session.meetingUrl?
       (lectureUsesZoom(session.provider,session.meetingUrl)?'embedded':'external'):null
-    const ownAttendance=!manager&&people?await db.lectureAttendance.findUnique({
-      where:{sessionId_userId:{sessionId:session.id,userId:user.id}},select:{status:true}
-    }):null
-    return result({manager,early,join,people,title:session.title,attendance:ownAttendance?.status,live:session.status==='LIVE',board:board?JSON.parse(board.content):null,raised:entries.some(e=>e.slot===mine),
+    return result({manager,early,join,people,title:session.title,attendance,contact,canShare,live:session.status==='LIVE',board:board?JSON.parse(board.content):null,raised:entries.some(e=>e.slot===mine),
       hands:manager?entries.filter(e=>e.slot!=='board').map(e=>({slot:e.slot,...JSON.parse(e.content)})):[]})
   }catch{return result({error:'تعذّر تحديث السبورة. أعد المحاولة.'},503)}
 }
