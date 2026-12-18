@@ -31,6 +31,7 @@ const certificates: Record<string, any>[] = []
 const certificateEmails: Record<string, any>[] = []
 let failCertificateCreateOnce = false
 const examAttempts: Record<string, any>[] = []
+let certificateSequence = 0
 let certPhantomSerial: string | null = null
 let tuitionInvoiceCollisionOnce = false
 let transactionCalls = 0
@@ -337,6 +338,10 @@ const db: any = {
   $queryRaw: async (strings: any, ...values: any[]) => {
     const statement = Array.isArray(strings) ? strings.join('?') : String(strings)
     rawQueries.push(statement)
+    // nextval is atomic and does not roll back with the failed insert.
+    if (statement.includes('nextval') && statement.includes('Certificate_serial_seq')) {
+      return [{ value: BigInt(++certificateSequence) }]
+    }
     if (statement.includes('FROM "User"') && statement.includes('FOR UPDATE')) {
       return values[0] && users.has(values[0]) ? [{ id: values[0] }] : []
     }
@@ -805,6 +810,7 @@ const { PATCH: applicationsRoutePATCH } = await import('../../src/app/api/admin/
 const { hasLifecycleFootprint, progressionGate } = await import('../../src/lib/progression')
 
 beforeEach(() => {
+  certificateSequence = 0
   delete process.env.SCHOLARSHIP_ORGANIZATION_ENABLED
   cohortPaidRefundPaymentIds.clear()
   cohortBlockedRefundKeys.clear()

@@ -2069,6 +2069,7 @@ export function AdminView() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <h1 className="text-2xl font-black text-[#0f2b46] sm:text-3xl">لوحة إدارة الأكاديمية</h1>
+          <a href="/campus?from=admin" className="mt-2 inline-flex min-h-11 items-center rounded-xl bg-[#0f2b46] px-4 py-2 text-sm font-black text-[#f5d878] hover:bg-[#163b60]">دخول المقر ومتابعة الطلاب</a>
           <p className="mt-1 text-sm text-slate-500">نظرة شاملة على أداء المنصة — الطلاب، الامتحانات، المشرف الذكي، طلبات الالتحاق والاعتمادات</p>
         </div>
         <Button

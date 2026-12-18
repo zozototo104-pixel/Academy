@@ -55,7 +55,7 @@ export async function issueAccreditationCertificateManually(
         status: 409,
       }
     }
-    const serial = await nextCertSerial()
+    const serial = await nextCertSerial(tx)
     const certificate = await tx.certificate.create({
       data: {
         serial,

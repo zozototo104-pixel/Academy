@@ -1773,8 +1773,7 @@ export function createCampusScene(
     stand.position.set(x, y + .019, z);
     parent.add(stand);
     const ornament = new THREE.Group();
-    ornament.position.set(x, y + .19, z);
-    ornament.userData.restHeight = y + .19;
+    ornament.position.set(x, y + .038 + .145, z);
     ornament.add(new THREE.Mesh(orbGeometry, orbMaterial));
     const front = new THREE.Mesh(orbitSealGeometry, academySeal);
     front.position.z = .005;
@@ -1792,7 +1791,9 @@ export function createCampusScene(
   addBrandLamp(rootZones.supervisors, 6.6, .79, -9.3);
   addBrandLamp(rootZones.administration, -3.6, .8, -11.7);
   addBrandLamp(rootZones.support, -13.03, .79, -9.86);
-  addBrandLamp(upper, 9.56, .91, 3.7);
+  // The table is in the rotated library group. Use its local coordinates
+  // after batching, so the lamp inherits the same transform as its support.
+  addBrandLamp(shelves, 9.56, .91, 3.7);
   for (const { x, z } of upperDesks) addBrandLamp(upper, x + 1.18, .95, z + .13);
 
   // Generic points of light identify offices with tasks without exposing details.
@@ -2388,7 +2389,6 @@ export function createCampusScene(
     for (let i = 0; i < brandOrbs.length; i++) {
       const orb = brandOrbs[i];
       orb.rotation.y = animateBrand ? t * .55 + i : 0;
-      orb.position.y = orb.userData.restHeight + (animateBrand ? Math.sin(t * 1.1 + i) * .016 : 0);
     }
     if (receptionSeal) receptionSeal.rotation.y = animateBrand ? Math.sin(t * .45) * .045 : 0;
 

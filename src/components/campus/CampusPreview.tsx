@@ -28,7 +28,7 @@ import type { CampusSceneApi } from "./campus-scene";
 
 type Status = "loading" | "ready" | "simple" | "error";
 
-export default function CampusPreview() {
+export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/admin" | "/dashboard" } = {}) {
   const [library, setLibrary] = useState<Shelf | null>(null);
   const studyStop = halls.find(h=>h.id==="study-hall")!;
   const [inLibrary, setInLibrary] = useState(false);
@@ -492,7 +492,7 @@ export default function CampusPreview() {
           >
             {night ? "نهاري" : "ليلي"}
           </button>
-          <a href="/" className="rounded-full border border-[#c9a45c]/50 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs text-[#e8cd96] shadow-lg hover:bg-[#16233d]">
+          <a href={exitHref} className="rounded-full border border-[#c9a45c]/50 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs text-[#e8cd96] shadow-lg hover:bg-[#16233d]">
             خروج
           </a>
         </div>
@@ -569,7 +569,7 @@ export default function CampusPreview() {
       {simpleView && !talkingTo && (
         <section className="absolute inset-0 z-40 overflow-y-auto bg-[#0c1424] p-4 pt-24">
           <div className="mx-auto max-w-xl">
-            <a href="/" className="mb-3 inline-block rounded-full bg-white/10 px-4 py-2">خروج</a>
+            <a href={exitHref} className="mb-3 inline-block rounded-full bg-white/10 px-4 py-2">خروج</a>
             <span aria-hidden="true" className="mb-2 block h-12 w-12 bg-contain bg-center bg-no-repeat" style={{ backgroundImage: "url(/aact-logo.png)" }} />
             <h2 ref={fallbackTitleRef} tabIndex={-1} className="mb-1 text-lg font-black">{status === "simple" ? "دليل مكاتب الأكاديمية" : "تعذّر تشغيل العرض ثلاثي الأبعاد على هذا الجهاز"}</h2>
             <p className="mb-4 text-sm text-white/70">
