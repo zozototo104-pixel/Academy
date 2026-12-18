@@ -1,5 +1,6 @@
 'use client'
 
+import { campusListed } from '@/lib/campus-listing'
 import { useAppStore, api, clearToken } from '@/lib/store'
 import { cleanAssistantReplyText } from '@/lib/utils'
 import {
@@ -931,7 +932,7 @@ export function Header() {
           >
             طلب الالتحاق
           </button>
-          {process.env.NEXT_PUBLIC_CAMPUS_LISTED === 'true' && <a href="/campus" className="rounded-full bg-[#e0b83a] px-3 py-2 text-xs font-black text-[#10233f] hover:bg-[#f5d878]">
+          {campusListed() && <a href="/campus" className="rounded-full bg-[#e0b83a] px-3 py-2 text-xs font-black text-[#10233f] hover:bg-[#f5d878]">
             مقر الأكاديمية الافتراضي
           </a>}
           {canUseStudentPortal && <GroupMenu label="بوابة الدراسة" items={studentItems} groupTargets={['dashboard', 'chat', 'unit', 'exam']} />}
@@ -1101,7 +1102,7 @@ export function Header() {
                 {n.label}
               </button>
             ))}
-            {process.env.NEXT_PUBLIC_CAMPUS_LISTED === 'true' && <a href="/campus" onClick={() => setMobileMenuOpen(false)} className="rounded-lg bg-[#e0b83a] px-4 py-3 text-right text-sm font-black text-[#10233f]">
+            {campusListed() && <a href="/campus" onClick={() => setMobileMenuOpen(false)} className="rounded-lg bg-[#e0b83a] px-4 py-3 text-right text-sm font-black text-[#10233f]">
               مقر الأكاديمية الافتراضي
             </a>}
             {canUseStudentPortal && (
