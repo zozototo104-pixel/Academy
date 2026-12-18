@@ -51,6 +51,7 @@ export default function CampusStudyHall() {
         🪑 مقعد {p.seat}{p.name ? " · " + p.name : ""}
       </button>)}
     </div>
+    <p className="text-[11px] leading-5 text-white/50">من يدرس وحدة أو واجبًا أو امتحانًا من المنصة يظهر هنا، ويختفي بعد ٣٥ ثانية من إغلاق صفحة الدراسة أو الخمول. الإدارة ترى تفاصيل الجميع، والمشرف طلابه المعيّنين له فقط، والطالب لا يرى تفاصيل غيره. حضور للعرض فقط، لا يدخل في حضور المحاضرات أو الدرجات.</p>
     {picked && <div className="rounded-lg bg-white/10 p-3">
       {picked.name ? <>
         <p><b>{picked.name}</b>{picked.program ? " · " + picked.program : ""}</p>

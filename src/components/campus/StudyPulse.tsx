@@ -1,29 +1,27 @@
 "use client";
 import { useEffect } from "react";
+import type { StudyKind } from "@/lib/campus-study";
 
-// Mounted once in the root layout: while a student works on ordinary
-// platform pages (unit/assignment/exam/reading) this pulses the study hall
-// so they appear seated there without opening the campus. The server
-// classifies the page and quietly rejects non-students and non-study pages;
-// closing the tab or going idle lets the figure expire within ~35 seconds.
-export default function StudyPulse() {
+// Mounted by the platform's own study pages (unit view, assignment
+// workspace, exam screen): while the student studies there, this pulses
+// the campus study hall every 15 seconds so they appear seated without
+// opening the campus. Only the activity kind and id are sent — the server
+// derives the student, program and title from the session and records.
+// Pulses run only while the page is visible; leaving sends a leave, and
+// even without it the seat expires 35 seconds after the last pulse.
+// Display-only: never lecture attendance or grades.
+export default function StudyPulse({ kind, id }: { kind: StudyKind; id: string }) {
   useEffect(() => {
-    if (!globalThis.crypto?.randomUUID) return;
+    if (!id || !globalThis.crypto?.randomUUID) return;
     const tab = crypto.randomUUID();
-    const send = (action: string) => {
+    const send = (action: "pulse" | "leave") => {
       if (document.hidden && action === "pulse") return;
       void fetch("/api/campus/study", {
         method: "POST",
         headers: { "content-type": "application/json" },
         cache: "no-store",
-        keepalive: action === "leave",
-        body: JSON.stringify({
-          tab,
-          action,
-          pathname: location.pathname,
-          search: location.search,
-          title: document.title,
-        }),
+        keepalive: true,
+        body: JSON.stringify({ tab, action, kind, activityId: id }),
       }).catch(() => null);
     };
     const ping = () => send("pulse");
@@ -38,6 +36,6 @@ export default function StudyPulse() {
       document.removeEventListener("visibilitychange", ping);
       leave();
     };
-  }, []);
+  }, [kind, id]);
   return null;
 }

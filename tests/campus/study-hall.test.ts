@@ -1,4 +1,9 @@
 import {test,expect} from 'bun:test'
+// Study hall: a student studying a unit/assignment/exam on the platform
+// appears seated in the campus hall; admin sees name/program/activity/
+// start, a supervisor only assigned students in that program, another
+// student only anonymous seats, a visitor nothing; seats expire with the
+// presence cutoff. Identity/program/title are server-derived.
 test('study hall: platform pulse seats student, details only for admin/assigned supervisor/self, expiry hides idle',()=>{
   const result=Bun.spawnSync([process.execPath,'-e',`
     import {mock} from 'bun:test'
@@ -15,47 +20,89 @@ test('study hall: platform pulse seats student, details only for admin/assigned 
       findUnique:async({where})=>rows.get(where.actor)||null,
       upsert:async({create})=>rows.set(create.actor,{...create,updatedAt:new Date()})
     }
+    const enrollments={'one:p1':{id:'e1',status:'ACTIVE',program:{titleAr:'دبلوم إدارة الأزمات'}},
+      'two:p2':{id:'e2',status:'ACTIVE',program:{titleAr:'ماجستير إدارة الأعمال'}}}
     const db={campusPresence:table,$transaction:async f=>f({campusPresence:table}),
-      enrollment:{findUnique:async()=>({program:{titleAr:'دبلوم إدارة الأزمات'}})},
-      admissionApplication:{findMany:async()=>[{userId:'one'}]},
+      unit:{findUnique:async({where})=>({u1:{title:'وحدة التخطيط',programId:'p1',status:'APPROVED'}})[where.id]||null},
+      programAssignment:{findUnique:async({where})=>({a1:{title:'واجب دراسة حالة',programId:'p2',status:'PUBLISHED'}})[where.id]||null},
+      exam:{findUnique:async({where})=>({x1:{title:'امتحان الوحدة الأولى',status:'READY',unit:{programId:'p1'}}})[where.id]||null},
+      programExam:{findUnique:async()=>null},
+      enrollment:{findUnique:async({where})=>enrollments[where.userId_programId.userId+':'+where.userId_programId.programId]||null},
+      admissionApplication:{findMany:async({where})=>where.supervisorId==='sup'?[{userId:'one',programId:'p1'}]:[]},
       user:{findMany:async({where})=>where.id.in.map(id=>({id,name:'طالب '+id}))}}
     let user=null
     mock.module('@/lib/db',()=>({db}))
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>user}))
     mock.module('@/lib/student-record-ownership',()=>({isVerifiedStudent:u=>u?.role==='STUDENT'}))
+    mock.module('@/lib/enrollment-status',()=>({enrollmentArchiveMode:()=>null,studyPeriodFields:{}}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     const {GET,POST}=await import('./src/app/api/campus/study/route')
-    const {classifyActivity}=await import('./src/lib/campus-study')
-    assert.equal(classifyActivity('/dashboard/program/p1','?tab=units&unit=u1'),'unit')
-    assert.equal(classifyActivity('/dashboard/program/p1/exam',''),'exam')
-    assert.equal(classifyActivity('/campus',''),null)
-    assert.equal(classifyActivity('/dashboard','?tab=payments'),null)
     const url='https://campus.invalid/api/campus/study'
-    const pulse=(extra={})=>POST(new NextRequest(url,{method:'POST',headers:{'sec-fetch-site':'same-origin','content-type':'application/json'},
-      body:JSON.stringify({tab:'aaaaaaaaaaaaaaaa',action:'pulse',pathname:'/dashboard/program/p1',search:'?tab=assignment',title:'واجب الأصدقاء الستة | AACT',...extra})}))
-    assert.equal((await pulse()).status,403)
+    const pulse=(kind,activityId,extra={})=>POST(new NextRequest(url,{method:'POST',headers:{'sec-fetch-site':'same-origin','content-type':'application/json'},
+      body:JSON.stringify({tab:'aaaaaaaaaaaaaaaa',action:'pulse',kind,activityId,...extra})}))
+    const view=async()=>{const r=await GET(new NextRequest(url));return {status:r.status,body:await r.json()}}
+    // Visitor: sees nothing, cannot pulse.
+    assert.equal((await view()).status,403)
+    assert.equal((await pulse('unit','u1')).status,403)
+    // Student one opens a unit; spoofed title/program are ignored.
     user={id:'one',role:'STUDENT'}
-    assert.equal((await pulse()).status,200)
+    assert.equal((await pulse('unit','u1',{title:'مزيف',program:'مزيف'})).status,200)
     assert.equal(rows.size,1)
+    // A unit from a program the student is not enrolled in is refused.
     user={id:'two',role:'STUDENT'}
-    const peer=await (await GET(new NextRequest(url))).json()
-    assert.equal(peer.total,1)
-    assert.equal(peer.people[0].name,undefined)
-    assert.equal(peer.people[0].title,undefined)
+    assert.equal((await pulse('unit','u1')).status,403)
+    // Student two works on an assignment in their own program.
+    assert.equal((await pulse('assignment','a1')).status,200)
+    // Peer student: anonymous seat only, no kind/title/name/start/groups.
+    let hall=(await view()).body
+    assert.equal(hall.total,2)
+    assert.deepEqual(hall.groups,[])
+    const other=hall.people.find(p=>!p.mine)
+    assert.ok(other&&!('name' in other)&&!('kind' in other)&&!('title' in other)&&!('program' in other)&&!('startedAt' in other))
+    assert.equal(hall.people.find(p=>p.mine).title,'واجب دراسة حالة')
+    // Admin: everyone in detail, server-derived program and title.
     user={id:'boss',role:'ADMIN'}
-    const admin=await (await GET(new NextRequest(url))).json()
-    assert.equal(admin.people[0].name,'طالب one')
-    assert.equal(admin.people[0].program,'دبلوم إدارة الأزمات')
-    assert.equal(admin.people[0].title,'واجب الأصدقاء الستة')
-    assert(admin.people[0].startedAt>0)
+    hall=(await view()).body
+    const first=hall.people.find(p=>p.name==='طالب one')
+    assert.equal(first.program,'دبلوم إدارة الأزمات')
+    assert.equal(first.kind,'unit')
+    assert.equal(first.title,'وحدة التخطيط')
+    assert(first.startedAt>0)
+    assert.ok(!('email' in first)&&!('phone' in first)&&!('score' in first))
+    assert.equal(hall.groups.length,2)
+    // Supervisor: assigned student in that program only.
     user={id:'sup',role:'SUPERVISOR'}
-    const sup=await (await GET(new NextRequest(url))).json()
-    assert.equal(sup.people[0].name,'طالب one')
+    hall=(await view()).body
+    assert.equal(hall.people.filter(p=>p.name).length,1)
+    assert.equal(hall.people.find(p=>p.name).name,'طالب one')
+    user={id:'sup2',role:'SUPERVISOR'}
+    hall=(await view()).body
+    assert.equal(hall.people.filter(p=>p.name).length,0)
+    // Switching to an exam updates the activity; same-activity pulse
+    // keeps the original start time.
+    user={id:'one',role:'STUDENT'}
+    assert.equal((await pulse('exam','x1')).status,200)
+    const started=JSON.parse([...rows.values()].find(r=>r.social.includes('"one"')).social).startedAt
+    assert.equal((await pulse('exam','x1')).status,200)
+    assert.equal(JSON.parse([...rows.values()].find(r=>r.social.includes('"one"')).social).startedAt,started)
+    user={id:'boss',role:'ADMIN'}
+    hall=(await view()).body
+    assert.equal(hall.people.find(p=>p.name==='طالب one').kind,'exam')
+    // Leave from a stale tab keeps the seat; the owning tab removes it.
+    user={id:'one',role:'STUDENT'}
+    const leave=tab=>POST(new NextRequest(url,{method:'POST',headers:{'sec-fetch-site':'same-origin','content-type':'application/json'},
+      body:JSON.stringify({tab,action:'leave'})}))
+    await leave('bbbbbbbbbbbbbbbb')
+    assert.equal(rows.size,2)
+    await leave('aaaaaaaaaaaaaaaa')
+    assert.equal(rows.size,1)
+    // Expired seats disappear from reads.
     for(const r of rows.values())r.updatedAt=new Date(0)
     user={id:'boss',role:'ADMIN'}
-    assert.equal((await (await GET(new NextRequest(url))).json()).total,0)
+    assert.equal((await view()).body.total,0)
     console.log('study-hall-ok')
   `])
+  if(result.exitCode)throw new Error(result.stderr.toString())
   expect(result.stdout.toString()).toContain('study-hall-ok')
   expect(result.exitCode).toBe(0)
 })
