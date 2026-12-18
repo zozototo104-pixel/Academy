@@ -886,7 +886,7 @@ export function Header() {
         <nav className="hidden shrink-0 items-center gap-0.5 min-[1536px]:flex" aria-label="التنقل الرئيسي">
           <button
             onClick={() => navigate('home')}
-            className={`rounded-full px-3.5 py-2 text-sm font-black transition-colors ${
+            className={`rounded-full px-1.5 min-[1720px]:px-3.5 py-2 text-sm font-black transition-colors ${
               view === 'home' ? 'bg-[#bf1646] text-white shadow-lg shadow-[#bf1646]/20' : 'text-white/86 hover:bg-white/10 hover:text-white'
             }`}
           >
@@ -894,7 +894,7 @@ export function Header() {
           </button>
           <button
             onClick={() => navigate('programs')}
-            className={`rounded-full px-3.5 py-2 text-sm font-black transition-colors ${
+            className={`rounded-full px-1.5 min-[1720px]:px-3.5 py-2 text-sm font-black transition-colors ${
               (view === 'programs' || view === 'program-detail') ? 'bg-[#bf1646] text-white shadow-lg shadow-[#bf1646]/20' : 'text-white/86 hover:bg-white/10 hover:text-white'
             }`}
           >
@@ -902,7 +902,7 @@ export function Header() {
           </button>
           <button
             onClick={() => navigate('verify')}
-            className={`rounded-full px-3.5 py-2 text-sm font-black transition-colors ${
+            className={`rounded-full px-1.5 min-[1720px]:px-3.5 py-2 text-sm font-black transition-colors ${
               view === 'verify' ? 'bg-[#bf1646] text-white shadow-lg shadow-[#bf1646]/20' : 'text-white/86 hover:bg-white/10 hover:text-white'
             }`}
           >
@@ -910,13 +910,13 @@ export function Header() {
           </button>
           <button
             onClick={() => window.location.assign('/representatives')}
-            className="rounded-full px-3.5 py-2 text-sm font-black text-white/86 transition-colors hover:bg-white/10 hover:text-white"
+            className="rounded-full px-1.5 min-[1720px]:px-3.5 py-2 text-sm font-black text-white/86 transition-colors hover:bg-white/10 hover:text-white"
           >
             ممثلو الدول
           </button>
           <button
             onClick={() => navigate('about')}
-            className={`rounded-full px-3.5 py-2 text-sm font-black transition-colors ${
+            className={`rounded-full px-1.5 min-[1720px]:px-3.5 py-2 text-sm font-black transition-colors ${
               view === 'about' ? 'bg-[#bf1646] text-white shadow-lg shadow-[#bf1646]/20' : 'text-white/86 hover:bg-white/10 hover:text-white'
             }`}
           >
@@ -924,7 +924,7 @@ export function Header() {
           </button>
           <button
             onClick={() => navigate('apply')}
-            className={`rounded-full px-3.5 py-2 text-sm font-black transition-colors ${
+            className={`rounded-full px-1.5 min-[1720px]:px-3.5 py-2 text-sm font-black transition-colors ${
               view === 'apply' ? 'bg-[#bf1646] text-white shadow-lg shadow-[#bf1646]/20' : 'text-white/86 hover:bg-white/10 hover:text-white'
             }`}
           >
@@ -985,7 +985,7 @@ export function Header() {
                   aria-expanded={profileOpen}
                 >
                   <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#c9a227]/18 text-[#e0b83a]"><UserRound className="h-4 w-4" /></span>
-                  <span className="hidden sm:block">
+                  <span className="hidden min-[1720px]:block">
                     <span className="block max-w-[120px] truncate text-xs font-bold text-[#f5f0e1]">{user.name}</span>
                     <span className="block text-[10px] text-[#c9a227]">مرحباً بك مجدداً</span>
                   </span>
