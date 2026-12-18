@@ -1151,6 +1151,27 @@ export function classifyRateLimitScope(model: string, message: unknown, status?:
   return 'model'
 }
 
+// Connection-test only (Haris 2026-12-18): an account/key-scope 429 means
+// every remaining model/key of the same provider will hit the same cap, so
+// the admin test must stop at the first one instead of burning the minute's
+// quota model by model. Model-scope errors (402 subscription, 503, 504, or a
+// 429 naming a specific model) return null so the test keeps trying the next
+// model, exactly as before. Production routing is untouched.
+export function accountRateLimitStopMessage(args: { provider: string; model: string; message: unknown; status?: number }): string | null {
+  const status = Number(args.status || 0)
+  if (status && status !== 429) return null
+  const msg = String(args.message || '')
+  if (rateLimitMessageMentionsSpecificModel(args.model, msg)) return null
+  const accountScope = /for this account|per account|account[-\s]?(wide|level)?\s*(rate\s*)?limit|rate limit[^.]*\baccount\b|account quota/i.test(msg)
+  if (!accountScope && classifyRateLimitScope(args.model, msg, status || 429) !== 'key') return null
+  if (!accountScope && !/rate.?limit|too many requests|quota/i.test(msg)) return null
+  const retrySeconds = msg.match(/retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*s/i)
+  const retryMinutes = msg.match(/retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*m(?:in)?\b/i)
+  const waitSeconds = retrySeconds ? Math.ceil(Number(retrySeconds[1])) : retryMinutes ? Math.ceil(Number(retryMinutes[1]) * 60) : 0
+  const maxPerMinute = msg.match(/max(?:imum)?\s+(\d+)\s+requests?\s+per\s+minute/i)
+  return `توقف الاختبار عند أول حدّ حساب: مزود ${args.provider} وصل حد الطلبات على مستوى الحساب${maxPerMinute ? ` (${maxPerMinute[1]} طلبات بالدقيقة)` : ''}${waitSeconds > 0 ? ` — انتظر ${waitSeconds} ثانية ثم أعد الاختبار` : ''}. لم تُجرَّب باقي النماذج حتى لا تُحرق حصة الدقيقة.`
+}
+
 function rateLimitCooldownMinutes(e: any, message: string, model?: string): number {
   const retryDelay = Number(e?.retryDelay || e?.retry_after || e?.retryAfter || 0)
   if (Number.isFinite(retryDelay) && retryDelay > 0) return Math.max(1, Math.ceil(retryDelay / (retryDelay > 1000 ? 60_000 : 60)))
@@ -5410,6 +5431,11 @@ export async function textAiTestConnection(): Promise<{ ok: boolean; provider?: 
           lastResult = { provider, model, ok: false, error: msg, at }
           recordAttempt({ provider, model, keyIndex, ok: false, ms, status, error: msg, ...(requestId ? { requestId } : {}), at })
           errors.push(`${provider}/${model}/key#${keyIndex}: ${msg}`)
+          const accountStop = accountRateLimitStopMessage({ provider, model, message: msg, status })
+          if (accountStop) {
+            if (isQuotaLike(e)) markCooldown(provider, key, msg, undefined, status)
+            return { ok: false, provider, model, error: accountStop, ...(nvidiaDiscovery ? { nvidiaDiscovery } : {}) }
+          }
           if (provider === 'OPENAI_COMPAT' && isNvidiaOpenAiCompatibleBaseUrl(s.openaiCompatBaseUrl) && isNvidiaHardModelFailure(e, msg, status)) {
             await recordNvidiaHardFailureAndMaybeDead(provider, model, msg, status)
             break
