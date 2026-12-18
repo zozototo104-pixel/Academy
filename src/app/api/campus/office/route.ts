@@ -1,5 +1,6 @@
+import { campusIce } from '@/lib/campus-ice'
 import { NextRequest, NextResponse } from 'next/server'
-import { createHmac, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type { CampusOfficeLine, Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
@@ -381,15 +382,6 @@ async function history(l: Link, id: string) {
     .reverse()
     .map((p) => ({ id: p.id, mine: p.sender === id, content: p.content, clip: p.clip, time: p.createdAt }))
 }
-function relay(id: string) {
-  const urls = process.env.CAMPUS_TURN_URL,
-    secret = process.env.CAMPUS_TURN_SECRET
-  if (urls && secret && /^turns?:/.test(urls)) {
-    const username = Math.ceil(Date.now() / 1000 + 3600) + ':' + digest(id)
-    return { urls, username, credential: createHmac('sha1', secret).update(username).digest('base64') }
-  }
-}
-
 export async function POST(req: NextRequest) {
   try {
     if (
@@ -615,7 +607,7 @@ export async function POST(req: NextRequest) {
         id: key,
         token: live ? row?.token : null,
         description: call && sdp ? { type: host ? 'offer' : 'answer', sdp } : undefined,
-        ice: call ? relay(id) : undefined,
+        ice: call ? await campusIce(digest(id)) : undefined,
         posts: await history(selected, id),
       }
     }

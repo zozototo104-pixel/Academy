@@ -11,4 +11,4 @@ export type Clip={src:string;until:number}
 export type Exchange={clip?:Clip;id:string;lines:{text:string;at:number}[];voice?:string;description?:Description;channel?:string}
 export type Social={key:string;position?:Location;target?:string;link?:string;exchange?:Exchange}
 export type Peer={reportProof?:string;name:string;token:string;position?:Location;near:boolean;inviting:boolean}
-export type Contact={clip?:Clip;ice?:{urls:string;username:string;credential:string};id:string;initiator:boolean;lines:Exchange['lines'];voice?:string;description?:Description;channel?:string}
+export type Contact={clip?:Clip;ice?:RTCConfiguration;id:string;initiator:boolean;lines:Exchange['lines'];voice?:string;description?:Description;channel?:string}

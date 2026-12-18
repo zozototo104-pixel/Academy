@@ -9,7 +9,7 @@ const fresh=():Social=>({key:crypto.randomUUID()})
 type VoiceLink={ice?:Contact['ice'];channel:string;initiator:boolean;description?:Description;share:Share}
 
 export function DirectVoice({channel,initiator,description,share,ice}:VoiceLink){
-  const [relay]=useState(ice)
+  const [configuration]=useState(ice)
   const output=useRef<HTMLAudioElement>(null)
   const incoming=useRef<(d:Description)=>void>(()=>{})
   const [status,say]=useState('بانتظار إذن الميكروفون والاتصال…')
@@ -32,8 +32,7 @@ export function DirectVoice({channel,initiator,description,share,ice}:VoiceLink)
       const mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false})
       if(closed){mic.getTracks().forEach(t=>t.stop());return}
       stream=mic
-      const stun=process.env.NEXT_PUBLIC_CAMPUS_STUN_URL
-      const connection=new RTCPeerConnection({iceServers:relay?[relay]:stun&&/^stuns?:/.test(stun)?[{urls:stun}]:[],iceTransportPolicy:relay?'relay':'all'})
+      const connection=new RTCPeerConnection(configuration)
       pc=connection
       mic.getAudioTracks().forEach(track=>connection.addTrack(track,mic))
       connection.ontrack=e=>{
@@ -69,7 +68,7 @@ export function DirectVoice({channel,initiator,description,share,ice}:VoiceLink)
     incoming.current=d=>{pending=d}
     void start().catch(fail)
     return ()=>{clearTimeout(deadline);stop()}
-  },[channel,initiator,share,relay])
+  },[channel,initiator,share,configuration])
   useEffect(()=>{if(description)incoming.current(description)},[description])
   return <div><p role="status">{status}</p><audio ref={output} autoPlay controls className="max-w-full" aria-label="صوت الزميل"/></div>
 }

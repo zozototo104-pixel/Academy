@@ -74,7 +74,7 @@ export type Snapshot = {
     id: string
     token: string | null
     description?: { type: 'offer' | 'answer'; sdp: string }
-    ice?: { urls: string; username: string; credential: string }
+    ice?: RTCConfiguration
     posts: { id: string; mine: boolean; content: string; clip: string | null; time: string }[]
   }
 }

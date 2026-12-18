@@ -1,3 +1,4 @@
+import {campusIce} from './campus-ice'
 import {timingSafeEqual,createHmac,createCipheriv,createDecipheriv,randomBytes} from 'node:crypto'
 import {db} from '@/lib/db'
 import {digest,validTab} from './campus-presence'
@@ -138,11 +139,7 @@ export async function classroomPeers(sessionId:string,room:string,actor:string,t
     if(local?.voice&&remote?.voice){
       const channel=digest(JSON.stringify([id,...pair.map(person=>person.state.exchange?.voice)]))
       contact.channel=channel
-      const urls=process.env.CAMPUS_TURN_URL,secret=process.env.CAMPUS_TURN_SECRET
-      if(urls&&secret&&/^turns?:/.test(urls)){
-        const username=Math.ceil(Date.now()/1000+3600)+':'+self.token
-        contact.ice={urls,username,credential:createHmac('sha1',secret).update(username).digest('base64')}
-      }
+      contact.ice=await campusIce(self.token)
       if(remote.channel===channel&&remote.description?.type===(contact.initiator?'answer':'offer'))
         contact.description=remote.description
     }
