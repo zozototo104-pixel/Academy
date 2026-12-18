@@ -122,3 +122,26 @@ export function privateMapParticipants(viewer: string, lines: { visitor: string;
     lines.filter((l) => l.visitor === viewer || l.host === viewer).flatMap((l) => [l.host, l.visitor]),
   )
 }
+
+export const officeSlotMs = 15 * 60 * 1000
+type Slot = { booking: string | null; appointment: Date | null }
+export function bookingStatus(row: Slot | undefined, now: Date) {
+  if (!row?.appointment || !row.booking) return null
+  const start = +row.appointment
+  if (row.booking === 'requested') return +now < start ? 'requested' : 'expired'
+  if (row.booking !== 'confirmed') return null
+  if (+now < start) return 'confirmed'
+  return +now < start + officeSlotMs ? 'current' : 'expired'
+}
+// The database orders by knock time then id. Preserve FIFO within each group.
+// A booking alone never grants entry or displaces someone already inside.
+export function officeQueue<T extends Slot & { state: string }>(rows: T[], now: Date) {
+  const priority: T[] = [],
+    regular: T[] = []
+  for (const row of rows) {
+    if (row.state !== 'waiting') continue
+    if (bookingStatus(row, now) === 'current') priority.push(row)
+    else regular.push(row)
+  }
+  return priority.concat(regular)
+}

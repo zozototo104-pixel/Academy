@@ -66,6 +66,11 @@ function VoiceSession({
   )
 }
 
+function bookingLabel(state: string | null) {
+  if (state === 'expired') return 'انتهى الموعد'
+  if (state === 'current') return 'موعدك الآن · أولوية في الدور'
+  return state === 'confirmed' ? 'موعد مؤكد' : 'طلب موعد'
+}
 function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; act: Action; own: Mode }) {
   const [text, write] = useState('')
   const [date, choose] = useState('')
@@ -214,20 +219,26 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
           {card.appointment && (
             <>
               <p>
-                {card.booking === 'confirmed' ? 'موعد مؤكد' : 'طلب موعد'} · {time(card.appointment)} · ١٥ دقيقة
-                بتوقيت جهازك
+                {bookingLabel(card.booking)} · {time(card.appointment)} · ١٥ دقيقة بتوقيت جهازك
               </p>
               {incoming && card.booking === 'requested' && (
                 <button className={button} onClick={() => act('approve')}>
                   تأكيد الموعد
                 </button>
               )}
-              <button className="mx-2 underline" onClick={() => act('cancelBooking')}>
-                إلغاء الموعد
-              </button>
+              {!incoming && (card.booking === 'confirmed' || card.booking === 'current') && (
+                <p>
+                  اطرق الباب خلال موعدك لأولوية الدور. تبدأ الجلسة بعد انتهاء اللقاء الجاري وموافقة صاحب المكتب.
+                </p>
+              )}
+              {card.booking !== 'expired' && (
+                <button className="mx-2 underline" onClick={() => act('cancelBooking')}>
+                  إلغاء الموعد
+                </button>
+              )}
             </>
           )}
-          {!incoming && !card.appointment && (
+          {!incoming && (!card.appointment || card.booking === 'expired') && (
             <form
               className="space-y-2"
               onSubmit={(e) => {
@@ -531,7 +542,7 @@ export default function Office({
                       </p>
                       {c.appointment && (
                         <small>
-                          {c.booking === 'confirmed' ? 'مؤكد' : 'طلب موعد'} · {time(c.appointment)}
+                          {bookingLabel(c.booking)} · {time(c.appointment)}
                         </small>
                       )}
                     </button>

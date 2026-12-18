@@ -12,6 +12,9 @@ import { getActiveLectureProgramIds } from '@/lib/lectures/access'
 import { isLecturesEnabled, isLecturesEnabledForProgram } from '@/lib/lectures/config'
 import { lectureOpen } from '@/lib/campus-lecture-gate'
 import {
+  bookingStatus,
+  officeQueue,
+  officeSlotMs,
   privateMapParticipants,
   mayAccept,
   officePlace,
@@ -178,9 +181,9 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
     const others = await tx.campusOfficeLine.findMany({
       where: { host: l.host, expires: { gt: now } },
       orderBy: [{ queued: 'asc' }, { id: 'asc' }],
-      select: { id: true, state: true, visitor: true },
+      select: { id: true, state: true, visitor: true, appointment: true, booking: true },
     })
-    const waiting = others.filter((r) => r.state === 'waiting')
+    const waiting = officeQueue(others, now)
     const lecture = await tx.campusPresence.findFirst({
       where: { actor: digest('space:' + l.host), place: 'lecture-hall', updatedAt: { gte: cutoff() } },
     })
@@ -225,7 +228,7 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
         !Number.isFinite(+appointment) ||
         +appointment < +now + 60000 ||
         +appointment > +now + 90 * 86400000 ||
-        (row.booking === 'confirmed' && row.appointment && row.appointment > now)
+        (row.booking === 'confirmed' && bookingStatus(row, now) !== 'expired')
       )
         refuse('اختر موعدًا مستقبليًا خلال ٩٠ يومًا وألغِ الموعد السابق أولًا.')
       await update({ appointment, booking: 'requested' })
@@ -241,13 +244,18 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
         where: {
           host: id,
           booking: 'confirmed',
-          appointment: { gt: new Date(+row.appointment - 900000), lt: new Date(+row.appointment + 900000) },
+          appointment: {
+            gt: new Date(+row.appointment - officeSlotMs),
+            lt: new Date(+row.appointment + officeSlotMs),
+          },
         },
       })
       if (conflict) refuse('الموعد يتداخل مع لقاء مؤكد.')
       await update({ booking: 'confirmed' })
-      await ping('تأكد موعدك في المكتب لمدة ١٥ دقيقة.')
-    } else if (action === 'cancelBooking' && row.booking) {
+      await ping(
+        'تأكد موعدك. اطرق الباب خلال الـ١٥ دقيقة المخصصة لك لتأخذ أولوية الدور، ثم انتظر موافقة صاحب المكتب.',
+      )
+    } else if (action === 'cancelBooking' && row.booking && bookingStatus(row, now) !== 'expired') {
       await update({ appointment: null, booking: null })
       await ping('أُلغي موعد المكتب.')
     } else if (action === 'knock' && !host && state === 'idle') {
@@ -541,7 +549,7 @@ export async function POST(req: NextRequest) {
       db.campusOfficeLine.findMany({
         where: { host: { in: hosts }, expires: { gt: now } },
         orderBy: [{ queued: 'asc' }, { id: 'asc' }],
-        select: { host: true, id: true, state: true },
+        select: { host: true, id: true, state: true, appointment: true, booking: true },
       }),
       b.map ? counts(id) : Promise.resolve({}),
     ])
@@ -569,9 +577,9 @@ export async function POST(req: NextRequest) {
             ? 'busy'
             : mode,
         state: q.find((r) => r.id === k)?.state || 'idle',
-        position: q.filter((r) => r.state === 'waiting').findIndex((r) => r.id === k) + 1,
+        position: officeQueue(q, now).findIndex((r) => r.id === k) + 1,
         appointment: r?.appointment,
-        booking: r?.booking,
+        booking: bookingStatus(r, now),
         changed: r?.changed || null,
       }
     })

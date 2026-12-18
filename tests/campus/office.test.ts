@@ -137,3 +137,20 @@ test('three missing replies end setup, cancelling a hung call never retries', as
   expect(await pending).toBe(false)
   expect(attempts.map((s) => s.aborted)).toEqual([true, true, true, true])
 })
+
+import { bookingStatus, officeQueue, officeSlotMs } from '../../src/lib/campus-office'
+test('a confirmed slot has priority only for its 15 minutes and only after knocking', () => {
+  const now = new Date('2026-05-01T14:00Z')
+  const regular = { id: 'a', state: 'waiting', appointment: null, booking: null }
+  const booked = { id: 'b', state: 'waiting', appointment: now, booking: 'confirmed' }
+  const line = [regular, booked, { ...regular, id: 'c' }]
+  expect(officeQueue(line, new Date(+now - 1))).toEqual(line)
+  expect(officeQueue(line, now).map((x) => x.id)).toEqual(['b', 'a', 'c'])
+  expect(officeQueue(line, new Date(+now + officeSlotMs - 1))[0]).toBe(booked)
+  expect(officeQueue(line, new Date(+now + officeSlotMs))).toEqual(line)
+  expect(bookingStatus(booked, new Date(+now + officeSlotMs))).toBe('expired')
+  expect(officeQueue([regular, { ...booked, state: 'idle' }], now)).toEqual([regular])
+  expect(officeQueue([regular, { ...booked, booking: 'requested' }], now)[0]).toBe(regular)
+  expect(bookingStatus({ ...booked, booking: 'requested' }, now)).toBe('expired')
+  expect(mayAccept('meeting', 'b', 'b')).toBe(false)
+})
