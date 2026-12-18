@@ -37,7 +37,7 @@ test('study hall: platform pulse seats student, details only for admin/assigned 
     mock.module('@/lib/db',()=>({db}))
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>user}))
     mock.module('@/lib/student-record-ownership',()=>({isVerifiedStudent:u=>u?.role==='STUDENT'}))
-    mock.module('@/lib/enrollment-status',()=>({enrollmentArchiveMode:()=>null,studyPeriodFields:{}}))
+    mock.module('@/lib/enrollment-status',()=>({enrollmentArchiveMode:()=>null,studyPeriodFields:{},STUDY_READ_ENROLLMENT_STATUSES:['ACTIVE']}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     const {GET,POST}=await import('./src/app/api/campus/study/route')
     const url='https://campus.invalid/api/campus/study'
