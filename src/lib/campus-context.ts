@@ -125,7 +125,14 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
   // Closed history must never displace outstanding invoices.
   const invoicesFor = (statuses: string[]) => db.payment.findMany({
     where: {
-      AND: [studentPaymentOwnershipWhere(user), excludeTrainerPayments, { OR: [{ userId: null }, { userId: user.id }] }],
+      AND: [
+        studentPaymentOwnershipWhere(user), excludeTrainerPayments, { OR: [{ userId: null }, { userId: user.id }] },
+        ...(selectedProgramId ? [
+          { OR: [{ admissionId: null }, { admission: { is: { ...studentAdmissionOwnershipWhere(user), programId: selectedProgramId } } }] },
+          { OR: [{ enrollmentId: null }, { enrollment: { is: { userId: user.id, programId: selectedProgramId } } }] },
+          { OR: [{ admissionId: { not: null } }, { enrollmentId: { not: null } }] },
+        ] : []),
+      ],
       status: { in: statuses }, refundClaim: null,
     },
     select: { status:true, receiptNo:true, invoiceNo: true, waiverStatus: true, amount: true, amountCents: true, currency: true, admissionId: true,
@@ -180,6 +187,7 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     const registered = invoice.enrollment
     if (invoice.enrollmentId && registered?.userId !== user.id) continue
     if (application?.programId && registered?.programId && application.programId !== registered.programId) continue
+    if (selectedProgramId && (application?.programId ?? registered?.programId) !== selectedProgramId) continue
     const amount = invoice.amountCents == null ? invoice.amount : invoice.amountCents / 100
     cards.push({
       desk: 'finance-scholarships', title: 'فاتورة ' + invoice.invoiceNo,

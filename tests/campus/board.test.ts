@@ -10,7 +10,8 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     const events=[]
     process.env.NEXTAUTH_SECRET='only-in-test'
     const blocks=new Set(),reports=[]
-    const setting={findMany:async()=>[...blocks].map(key=>({key})),upsert:async({create})=>blocks.add(create.key)}
+    const sent=new Set()
+    const setting={createMany:async({data:[{key}]})=>{if(sent.has(key))return {count:0};sent.add(key);return {count:1}},findMany:async()=>[...blocks].map(key=>({key})),upsert:async({create})=>blocks.add(create.key)}
     const humanHandoffRequest={create:async({data})=>reports.push(data)}
     const stored=new Map()
     const seats=new Map()
@@ -135,7 +136,14 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     attendance.add('learner');attendance.add('second')
     await share('learner',pairA)
     await share('second',pairB)
-    assert.equal((await send('report',{target:a})).status,200)
+    const proof=secondPeer.people.find(p=>!p.mine&&p.seat===1).peer.reportProof
+    assert(proof)
+    assert.equal((await send('report',{target:proof+'x'})).status,403)
+    assert.equal((await send('block',{target:proof})).status,200)
+    assert.equal(reports.length,0)
+    for(const [key,row] of seats)if(row.seat===1)seats.delete(key)
+    assert.equal((await send('report',{target:proof})).status,200)
+    assert.equal((await send('report',{target:proof})).status,200)
     assert.equal(reports.length,1)
     assert(!JSON.stringify(reports).includes('only for pair'))
     assert.equal((await share('learner',pairA)).contact,undefined)

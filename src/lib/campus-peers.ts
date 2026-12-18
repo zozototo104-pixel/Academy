@@ -1,4 +1,4 @@
-import {createHmac,createCipheriv,createDecipheriv,randomBytes} from 'node:crypto'
+import {timingSafeEqual,createHmac,createCipheriv,createDecipheriv,randomBytes} from 'node:crypto'
 import {db} from '@/lib/db'
 import {digest,validTab} from './campus-presence'
 import {adjacent,chair,type Social,type Peer,type Contact,type Exchange} from './campus-layout'
@@ -63,6 +63,15 @@ function blockKey(a:string,b:string){
 
 }
 
+// A short-lived proof of proximity lets the recipient report after a disconnect.
+// Bound to the reporter, session and target without exposing account IDs.
+function proof(room:string,actor:string,other:string,alias:string,seat:number,until:number){
+  const secret=process.env.NEXTAUTH_SECRET
+  if(!secret)return ''
+  const signature=createHmac('sha256',secret).update(JSON.stringify(['report-v1',room,actor,other,alias,seat,until])).digest('hex')
+  return [alias,seat,until,signature].join('.')
+}
+
 export async function classroomPeers(sessionId:string,room:string,actor:string,tab:string,moderation?:{target:string;report:boolean;user:{id:string;name:string;email:string}}){
   const empty={labels:new Map<number,Peer>(),contact:undefined}
   const active=await db.campusPresence.findMany({
@@ -89,17 +98,26 @@ export async function classroomPeers(sessionId:string,room:string,actor:string,t
   const self=peers.find(p=>p.mine)
   if(!self)return empty
   if(moderation){
-    const other=peers.find(p=>!p.mine&&p.token===moderation.target)
-    if(!other||!adjacent(self.location,other.location))return empty
-    const key=blockKey(actor,other.actor)
-    const {user,report}=moderation
-    const target=confirmed.find(row=>digest('space:'+row.userId)===other.actor)
+    const [alias,place,expiry]=moderation.target.split('.')
+    const until=Number(expiry),seat=Number(place)
+    if(!token(alias)||!Number.isSafeInteger(until)||until<Date.now()||!Number.isInteger(seat)||seat<1||seat>250)return empty
+    const provided=Buffer.from(moderation.target)
+    const target=confirmed.find(row=>{
+      const other=digest('space:'+row.userId)
+      const signed=Buffer.from(proof(room,actor,other,alias,seat,until))
+      return other!==actor&&signed.length===provided.length&&timingSafeEqual(signed,provided)
+    })
     if(!target)return empty
+    const other=digest('space:'+target.userId)
+    const key=blockKey(actor,other)
+    const {user,report}=moderation
     await db.$transaction(async tx=>{
       await tx.setting.upsert({where:{key},create:{key,value:actor},update:{}})
-      if(report)await tx.humanHandoffRequest.create({data:{source:'CAMPUS',requesterId:user.id,
+      if(!report)return
+      const once=await tx.setting.createMany({data:[{key:'CAMPUS_REPORT_'+digest(JSON.stringify([sessionId,actor,other])),value:'1'}],skipDuplicates:true})
+      if(once.count)await tx.humanHandoffRequest.create({data:{source:'CAMPUS',requesterId:user.id,
         name:user.name,email:user.email,subject:'بلاغ تواصل في المحاضرة',sourceRef:'lecture-hall',
-        message:'جلسة '+sessionId+' · الطالب المبلّغ عنه '+other.name+' · معرّف الحساب '+target.userId+' · مقعد '+other.seat}})
+        message:'جلسة '+sessionId+' · الطالب المبلّغ عنه '+target.user.name+' · معرّف الحساب '+target.userId+' · مقعد '+seat}})
     })
     return {...empty,blocked:true}
   }
@@ -108,7 +126,8 @@ export async function classroomPeers(sessionId:string,room:string,actor:string,t
   for(const p of peers){
     const near=!p.mine&&adjacent(self.location,p.location)
     const inviting=near&&p.state.target===self.token
-    labels.set(p.seat,{name:p.name,token:p.token,position:p.state.position,near,inviting})
+    const reportProof=near?proof(room,actor,p.actor,p.token,p.seat,Date.now()+1800000):undefined
+    labels.set(p.seat,{reportProof,name:p.name,token:p.token,position:p.state.position,near,inviting})
     if(!inviting||self.state.target!==p.token)continue
     const pair=[self,p].sort((a,b)=>a.token<b.token?-1:1)
     const id=digest(JSON.stringify(pair.map(person=>[person.token,person.state.link])))

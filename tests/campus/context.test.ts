@@ -16,6 +16,7 @@ describe('campus context isolation', () => {
       let seatReadFailed = false
       let researchRequired = true
       let archive = null
+      let newerOpen = 0
       let includeFinanceFixtures = false
       let busyPrograms = false, studyMode=null
       const lecturesRead = [], assessmentsRead = []
@@ -69,6 +70,16 @@ describe('campus context isolation', () => {
           }
           assert.deepEqual(q.where.status.in,['UNPAID'])
           assert.equal(q.where.AND[0].userId,'s1')
+          if(newerOpen){
+            const a=q.where.AND[3]?.OR[1].admission.is
+            const e=q.where.AND[4]?.OR[1].enrollment.is
+            assert.deepEqual(a,{userId:'s1',email:'s1@test',programId:'p1'})
+            assert.deepEqual(e,{userId:'s1',programId:'p1'})
+            const bills=[...Array.from({length:newerOpen},()=>({invoiceNo:'other-program',admissionId:'a2'})),
+              {invoiceNo:'older-A',admissionId:'a1'}]
+            return bills.filter(b=>applications.find(x=>x.id===b.admissionId)?.programId===a.programId)
+              .slice(0,q.take).map(b=>({...b,status:'UNPAID',amountCents:100,currency:'USD'}))
+          }
           return [{invoiceNo:'I&1',status:'UNPAID',amountCents:235,currency:'USD',admissionId:'a1',privateNote:'hidden'},
             {invoiceNo:'other',admissionId:'a3'},
             ...(includeFinanceFixtures ? [
@@ -152,6 +163,11 @@ describe('campus context isolation', () => {
       assert.ok(!chosenB.cards.some(c=>/Lecture A|Assessment A/.test(c.title)))
       assert.deepEqual(lecturesRead.at(-1),['p2'])
       assert.deepEqual(assessmentsRead.at(-1),['a2'])
+      for (newerOpen of [19,20]){
+        const result=await readCampusContext('p1')
+        assert.deepEqual(result.cards.filter(c=>c.label==='مراجعة الفاتورة').map(c=>c.title),['فاتورة older-A'])
+      }
+      newerOpen=0
       const chosenA = await readCampusContext('p1')
       assert.ok(!chosenA.cards.some(c=>/Lecture B|Assessment B/.test(c.title)))
       const blocked = await readCampusContext('foreign')

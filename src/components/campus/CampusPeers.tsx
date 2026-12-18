@@ -170,20 +170,31 @@ export function CampusPeers({url,people,social,contact,share}:{url:string;people
   const [blocked,block]=useState<string[]>([])
   const [notice,notify]=useState('')
   const [saving,lock]=useState(false)
-  async function restrict(target:string,report:boolean){
+  const [recent,remember]=useState<Peer[]>([])
+  const [reported,markReported]=useState<string[]>([])
+  useEffect(()=>{
+    const current=people.flatMap(p=>p.peer?.near&&p.peer.reportProof?[p.peer]:[])
+    if(!current.length)return
+    const timer=window.setTimeout(()=>remember(prev=>[...current,...prev.filter(p=>!current.some(c=>c.token===p.token))].slice(0,24)),0)
+    return ()=>clearTimeout(timer)
+  },[people])
+  async function restrict(peer:Peer,report:boolean){
+    const target=peer.reportProof
+    if(!target)return
     if(saving)return
     lock(true)
     try{
       const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:report?'report':'block',target})})
       if(!r.ok)throw Error()
-      block(list=>[...list,target]);share(fresh())
+      block(list=>[...list,peer.token]);share(fresh())
+      if(report)markReported(list=>[...list,peer.token])
       notify(report?'تم الحظر وإحالة البلاغ للإدارة دون نسخ المحادثة.':'تم حظر التواصل بين الحسابين.')
     }catch{notify('تعذّر تأكيد الحظر. أوقف التواصل وأعد المحاولة.')}
     finally{lock(false)}
   }
-  const controls=(token:string)=><>
-    <button disabled={saving} className="underline" onClick={()=>void restrict(token,false)}>حظر التواصل</button>
-    <button disabled={saving} className="font-bold text-red-800" onClick={()=>void restrict(token,true)}>حظر وإبلاغ الإدارة</button>
+  const controls=(peer:Peer)=><>
+    <button disabled={saving} className="underline" onClick={()=>void restrict(peer,false)}>حظر التواصل</button>
+    <button disabled={saving} className="font-bold text-red-800" onClick={()=>void restrict(peer,true)}>حظر وإبلاغ الإدارة</button>
   </>
   const active=!!(selected&&contact)
   useEffect(()=>{
@@ -198,8 +209,12 @@ export function CampusPeers({url,people,social,contact,share}:{url:string;people
     {!social?<><p>عند التفعيل يظهر اسم حسابك وموقع شخصيتك لزملائك المشاركين المعتمد حضورهم في هذا اللقاء فقط. المحادثة اختيارية.</p>
       <button className={button} onClick={()=>share(fresh())}>إظهار اسمي والتواصل مع الزملاء</button></>:<>
       <button className="underline" onClick={()=>share(undefined)}>إخفاء اسمي وإيقاف التواصل</button>
+      {recent.filter(p=>!reported.includes(p.token)&&!nearby.some(c=>c.token===p.token)).map(p=>
+        <button key={p.token} disabled={saving} className="block text-red-800" onClick={()=>void restrict(p,true)}>
+          حظر وإبلاغ الإدارة عن تواصل سابق مع {p.name} (خلال ٣٠ دقيقة)
+        </button>)}
       {selected?<div className="space-y-2">
-        {controls(selected.token)}
+        {controls(selected)}
         {contact?<Conversation key={contact.id} peer={selected} contact={contact} social={social} share={share}/>:<p>بانتظار موافقة {selected.name}…</p>}
         <button className="font-bold text-red-800" onClick={()=>share(fresh())}>إنهاء المحادثة</button>
       </div>:<>
@@ -208,7 +223,7 @@ export function CampusPeers({url,people,social,contact,share}:{url:string;people
           <span>مقعد {p.seat} · <bdi>{p.peer.name}</bdi></span>
           {p.peer.near&&!blocked.includes(p.peer.token)&&<>
             <button className={button} onClick={()=>share({...social,target:p.peer!.token,link:crypto.randomUUID()})}>{p.peer.inviting?'قبول المحادثة':'طلب محادثة'}</button>
-            {controls(p.peer.token)}
+            {controls(p.peer)}
             <button className="underline" onClick={()=>block([...blocked,p.peer!.token])}>تجاهل</button>
           </>}
         </div>)}

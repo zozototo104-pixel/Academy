@@ -83,7 +83,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'تغيّر المشرف أو لم يعد الإشراف البشري متاحًا. حدّث صفحة الإشراف قبل الإرسال.' }, { status: 409 })
       }
     }
-    const msg = await db.supervisorChannelMessage.create({
+    const payload = {
       data: {
         admissionId,
         studentId: app.userId || user.id,
@@ -97,7 +97,20 @@ export async function POST(req: NextRequest) {
         audioData: audioData || null,
         audioMime: audioMime || null,
       },
-    })
+    }
+    const msg = body.meetingSupervisorId !== undefined && user.role === 'STUDENT' && scope === 'SUPERVISION'
+      ? await db.$transaction(async tx => {
+        // Serialize the final assignment check with changes to either party.
+        const rows = await tx.$queryRaw<{ id: string }[]>`SELECT a.id FROM "AdmissionApplication" a
+          JOIN "User" s ON s.id = a."supervisorId"
+          WHERE a.id = ${admissionId} AND a."userId" = ${user.id} AND s.id = ${app.supervisorId}
+          AND a."supervisionMode" IN ('HUMAN','HYBRID')
+          AND a.status IN ('SUPERVISOR_ASSIGNED','THESIS','SCHEDULED','RESULT_APPROVED')
+          AND s.role = 'SUPERVISOR' AND s.status = 'ACTIVE' FOR SHARE OF a,s`
+        return rows.length ? tx.supervisorChannelMessage.create(payload) : null
+      })
+      : await db.supervisorChannelMessage.create(payload)
+    if (!msg) return NextResponse.json({ error: 'تغيّر تكليف الإشراف. حدّث الصفحة قبل إرسال طلب اللقاء.' }, { status: 409 })
     if (user.role === 'STUDENT' && scope === 'SUPERVISION') {
       // Audience routing: HUMAN/ALL notify the human supervisor; AI does not.
       if (audience !== 'AI') {
