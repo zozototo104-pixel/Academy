@@ -1044,6 +1044,19 @@ async function main(): Promise<number> {
   check('accreditation and programme serials share an atomic allocator',
     new Set(allocations).size === allocations.length && allocations.every(s => /^AACT-C-[0-9]{4}-[0-9]{5,}$/.test(s)),
     '16 mixed allocations in independent transactions')
+  // Deleting the certificate with the highest serial must never reallocate
+  // that serial: the shared sequence only moves forward.
+  const deletedSerial = await db.$transaction((tx: Parameters<typeof nextCertSerial>[0]) => nextCertSerial(tx))
+  const doomed = await db.certificate.create({ data: {
+    serial: deletedSerial, qrToken: 'serial-delete-probe-' + deletedSerial,
+    type: 'ACCREDITATION', holderName: 'Serial Delete Probe', program: 'Serial Delete Probe',
+  } })
+  await db.certificate.delete({ where: { id: doomed.id } })
+  const afterDeleteSerial = await db.$transaction((tx: Parameters<typeof nextCertificateSerial>[0]) => nextCertificateSerial(tx))
+  const suffix = (s: string) => BigInt(s.split('-').pop()!)
+  check('deleting the highest serial never reallocates it',
+    afterDeleteSerial !== deletedSerial && suffix(afterDeleteSerial) > suffix(deletedSerial),
+    deletedSerial + ' deleted, next allocation ' + afterDeleteSerial)
   if (failures.length) {
     console.error(`\nWAIVER_PG_CONCURRENCY: FAILED — ${failures.length} assertion(s) failed`)
     return 1
