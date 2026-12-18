@@ -12,7 +12,7 @@ function grant(programId:string,title:string,open:boolean) {
 }
 const cards = [grant('alpha','منحة الأمل',true),grant('beta','منحة التميّز',true),grant('beta','منحة الغد',false)]
 const data = {name:'طالب', programs, cards, grantStatus:'verified' as const}
-const ask = (question:string,programId?:string,ctx=data)=>answerCampusQuestion({desk,question,programId},ctx)
+const ask = (question:string,programId?:string,ctx:Parameters<typeof answerCampusQuestion>[1]=data)=>answerCampusQuestion({desk,question,programId},ctx)
 test('selected desk excludes unrelated open AND full grant cards and application URLs',()=>{
   const html = renderToStaticMarkup(createElement(CampusDesk,{desk,data,program:programs[0],canWalk:false,move:()=>{}}))
   expect(html).toContain('منحة الأمل')
