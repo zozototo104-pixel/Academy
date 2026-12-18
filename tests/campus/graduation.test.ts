@@ -3,6 +3,10 @@ import {graduationInvitation} from '../../src/lib/campus-graduation'
 
 test('invitation link and Gaza appointment follow winter and summer dates at 18:00',()=>{
   const invite=(iso:string)=>graduationInvitation({id:'cert-1',issuedAt:new Date(iso)})
+  const notice=invite('2026-01-12T15:59Z')
+  expect(notice.appointment).toContain('الموعد المقترح')
+  expect(notice.message).toContain('يمكنك الدخول قبله')
+  expect(notice.message).toContain('مرة واحدة لكل شهادة')
   expect(invite('2026-01-12T15:59Z').appointment).not.toBe(invite('2026-01-12T16:00Z').appointment)
   expect(invite('2026-07-12T14:59Z').appointment).not.toBe(invite('2026-07-12T15:00Z').appointment)
   expect(invite('2026-07-12T15:00Z')).toEqual(invite('2026-07-13T08:00Z'))

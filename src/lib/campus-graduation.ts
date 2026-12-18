@@ -7,9 +7,9 @@ const date = new Intl.DateTimeFormat('ar', { timeZone: 'UTC', dateStyle: 'full' 
 export function graduationInvitation(cert: { id: string; issuedAt: Date }) {
   const parts = Object.fromEntries(local.formatToParts(cert.issuedAt).map(p => [p.type, Number(p.value)]))
   const day = Date.UTC(parts.year, parts.month - 1, parts.day + (parts.hour >= 18 ? 1 : 0))
-  const appointment = date.format(day) + '، الساعة ٦ مساءً بتوقيت غزة'
+  const appointment = 'الموعد المقترح يوم ' + date.format(day) + '، الساعة ٦ مساءً بتوقيت غزة، ويمكنك الدخول قبله'
   return {
     appointment, href: '/campus/graduation/' + encodeURIComponent(cert.id),
-    message: 'ندعوك لحفل تخرّجك الافتراضي يوم ' + appointment + '. ادخل بحساب الطالب. يُتاح الحفل مرة واحدة لكل شهادة وينتهي بالاستلام.',
+    message: 'ندعوك لحفل تخرّجك الافتراضي. ' + appointment + '. ادخل بحساب الطالب. يُتاح الحفل مرة واحدة لكل شهادة وينتهي بالاستلام.',
   }
 }

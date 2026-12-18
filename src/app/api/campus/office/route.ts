@@ -11,7 +11,15 @@ import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { getActiveLectureProgramIds } from '@/lib/lectures/access'
 import { isLecturesEnabled, isLecturesEnabledForProgram } from '@/lib/lectures/config'
 import { lectureOpen } from '@/lib/campus-lecture-gate'
-import { mayAccept, officePlace, places, validClip, visibleMode, type Place } from '@/lib/campus-office'
+import {
+  privateMapParticipants,
+  mayAccept,
+  officePlace,
+  places,
+  validClip,
+  visibleMode,
+  type Place,
+} from '@/lib/campus-office'
 
 const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' }
 const send = (body: unknown, status = 200) => NextResponse.json(body, { status, headers })
@@ -264,8 +272,10 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
       if (next && (openStates.includes(state) || waiting[0]?.id === key))
         await notify(tx, next.visitor, 'أنت أول المنتظرين. انتظر قبول المكتب.')
     } else if (action === 'call' && !host && state === 'inside' && !row.token) {
-      await update({ ...reset, token: randomUUID() })
+      const token = randomUUID()
+      await update({ ...reset, token })
       await ping('طلب اتصال صوتي مباشر. افتح المكتب للرد.')
+      return token
     } else if (action === 'answer' && host && state === 'inside' && row.token && b.token === row.token) {
       await update({ state: 'call', expires: lease })
     } else if (action === 'hang' && openStates.includes(state) && row.token && b.token === row.token) {
@@ -279,13 +289,17 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
         /^m=(?!audio )/m.test(b.sdp)
       )
         refuse()
-      if (host ? !row.offer || row.answer : row.offer) refuse()
+      // A response can be lost after commit. Only acknowledge an identical replay
+      // from the original sender for this active token, never replace its SDP.
+      const saved = host ? row.answer : row.offer
+      if (saved === b.sdp) return
+      if (saved || (host && !row.offer)) refuse()
       await update(host ? { answer: b.sdp } : { offer: b.sdp })
     } else refuse('الطلب لم يعد متاحًا. حدّث المكتب.')
   })
 }
 
-async function counts() {
+async function counts(viewer: string) {
   const [online, activity, privateVisits] = await Promise.all([
     db.campusOfficeStatus.findMany({
       where: { seen: { gte: cutoff() }, mode: { not: 'hidden' } },
@@ -296,7 +310,11 @@ async function counts() {
       select: { actor: true, place: true, role: true, room: true },
     }),
     db.campusOfficeLine.findMany({
-      where: { expires: { gt: new Date() }, state: { in: openStates } },
+      where: {
+        expires: { gt: new Date() },
+        state: { in: openStates },
+        OR: [{ visitor: viewer }, { host: viewer }],
+      },
       select: { visitor: true, host: true },
     }),
   ])
@@ -306,7 +324,7 @@ async function counts() {
     result[place] = (result[place] || 0) + 1
   }
   const current = new Map(activity.map((a) => [a.actor, a.place]))
-  const meetings = new Set(privateVisits.flatMap((l) => [l.host, l.visitor]))
+  const meetings = privateMapParticipants(viewer, privateVisits)
   for (const a of online) {
     const id = a.userId
     add(
@@ -506,8 +524,8 @@ export async function POST(req: NextRequest) {
     if (key && (!selected || (selected.host === id && !(await authorize(selected))))) refuse()
     if (!['poll', 'mode'].includes(b.action)) {
       if (!selected) refuse()
-      await apply(id, role, selected, b)
-      return send({ ok: true })
+      const token = await apply(id, role, selected, b)
+      return send({ ok: true, token })
     }
     const hosts = [...new Set([...links.values()].map((l) => l.host))]
     const [presence, seats, queue, map] = await Promise.all([
@@ -525,7 +543,7 @@ export async function POST(req: NextRequest) {
         orderBy: [{ queued: 'asc' }, { id: 'asc' }],
         select: { host: true, id: true, state: true },
       }),
-      b.map ? counts() : Promise.resolve({}),
+      b.map ? counts(id) : Promise.resolve({}),
     ])
     const cards = Array.from(links, ([k, l]) => {
       const info = presence.find((p) => p.userId === l.host)
@@ -544,7 +562,12 @@ export async function POST(req: NextRequest) {
         name: l.name,
         title: l.title,
         incoming: l.host === id,
-        mode,
+        mode:
+          mode === 'meeting' &&
+          l.host !== id &&
+          !q.some((entry) => entry.id === k && openStates.includes(entry.state))
+            ? 'busy'
+            : mode,
         state: q.find((r) => r.id === k)?.state || 'idle',
         position: q.filter((r) => r.state === 'waiting').findIndex((r) => r.id === k) + 1,
         appointment: r?.appointment,

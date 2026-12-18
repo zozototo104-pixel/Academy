@@ -78,3 +78,33 @@ export type Snapshot = {
     posts: { id: string; mine: boolean; content: string; clip: string | null; time: string }[]
   }
 }
+
+// Send one immutable description. A negative acknowledgement from the server
+// is terminal unless it specifically indicates a temporary failure.
+export async function deliverOfficeSignal(
+  attempt: () => Promise<boolean>,
+  signal: AbortSignal,
+  pause: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+) {
+  for (const delay of [0, 400, 1200]) {
+    if (signal.aborted) return false
+    if (delay) await pause(delay)
+    if (signal.aborted) return false
+    try {
+      return (await attempt()) && !signal.aborted
+    } catch (e) {
+      if (!(e instanceof TypeError || e instanceof TemporaryOfficeFailure)) return false
+    }
+  }
+  return false
+}
+export class TemporaryOfficeFailure extends Error {}
+export function consentMatches(grant: string | null, token: string | null) {
+  return !!token && grant === token
+}
+
+export function privateMapParticipants(viewer: string, lines: { visitor: string; host: string }[]) {
+  return new Set(
+    lines.filter((l) => l.visitor === viewer || l.host === viewer).flatMap((l) => [l.host, l.visitor]),
+  )
+}

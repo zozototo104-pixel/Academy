@@ -29,3 +29,79 @@ test('office voice notes accept bounded inline audio only', () => {
   expect(validClip('https://example.invalid/file')).toBe(false)
   expect(validClip('data:audio/mp4;base64,' + 'A'.repeat(64000))).toBe(false)
 })
+
+import {
+  consentMatches,
+  deliverOfficeSignal,
+  privateMapParticipants,
+  TemporaryOfficeFailure,
+} from '../../src/lib/campus-office'
+
+test('map ignores unrelated private sessions even if both participants are visible', () => {
+  const lines = [{ host: 'mentor', visitor: 'student' }]
+  expect([...privateMapParticipants('other', lines)]).toEqual([])
+  expect([...privateMapParticipants('mentor', lines)]).toEqual(['mentor', 'student'])
+  expect([...privateMapParticipants('student', lines)]).toEqual(['mentor', 'student'])
+})
+test('voice consent cannot be reused if one call replaces another between polls', () => {
+  expect(consentMatches('first', 'second')).toBe(false)
+  expect(consentMatches('first', null)).toBe(false)
+  expect(consentMatches(null, null)).toBe(false)
+  expect(consentMatches('first', 'first')).toBe(true)
+})
+test('temporary signal failure retries until acknowledged and never after cancellation', async () => {
+  const c = new AbortController()
+  const waits: number[] = []
+  let sent = 0
+  const pause = async (ms: number) => {
+    waits.push(ms)
+  }
+  expect(
+    await deliverOfficeSignal(
+      async () => {
+        if (++sent === 1) throw new TemporaryOfficeFailure()
+        return true
+      },
+      c.signal,
+      pause,
+    ),
+  ).toBe(true)
+  expect(sent).toBe(2)
+  expect(waits).toEqual([400])
+  sent = 0
+  expect(
+    await deliverOfficeSignal(
+      async () => {
+        sent++
+        throw new TypeError('offline')
+      },
+      c.signal,
+      pause,
+    ),
+  ).toBe(false)
+  expect(sent).toBe(3)
+  sent = 0
+  expect(
+    await deliverOfficeSignal(
+      async () => {
+        sent++
+        throw new Error('revoked')
+      },
+      c.signal,
+      pause,
+    ),
+  ).toBe(false)
+  expect(sent).toBe(1)
+  sent = 0
+  expect(
+    await deliverOfficeSignal(
+      async () => {
+        sent++
+        throw new TemporaryOfficeFailure()
+      },
+      c.signal,
+      async () => c.abort(),
+    ),
+  ).toBe(false)
+  expect(sent).toBe(1)
+})

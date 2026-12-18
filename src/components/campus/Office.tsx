@@ -2,7 +2,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import type { Card, Snapshot, Mode } from '../../lib/campus-office'
-import { places, modes } from '../../lib/campus-office'
+import {
+  places,
+  modes,
+  deliverOfficeSignal,
+  TemporaryOfficeFailure,
+  consentMatches,
+} from '../../lib/campus-office'
 import type { Social } from '../../lib/campus-layout'
 const DirectVoice = dynamic(() => import('./CampusPeers').then((m) => m.DirectVoice), { ssr: false })
 const VoiceNote = dynamic(() => import('./CampusPeers').then((m) => m.VoiceNote), { ssr: false })
@@ -10,7 +16,7 @@ const button = 'rounded-xl bg-teal-800 px-3 py-2 text-sm font-bold text-white di
 const field = 'w-full rounded-xl border border-slate-300 bg-white p-2 text-slate-900'
 const path = '/api/campus/office'
 type Params = Record<string, string>
-type Action = (action: string, params?: Params) => Promise<boolean>
+type Action = (action: string, params?: Params, signal?: AbortSignal) => Promise<boolean | string>
 type Detail = NonNullable<Snapshot['detail']>
 const time = (iso: string) => new Date(iso).toLocaleString('ar', { dateStyle: 'short', timeStyle: 'short' })
 function VoiceSession({
@@ -29,12 +35,26 @@ function VoiceSession({
     exchange: { id: token, lines: [], voice: token },
   }))
   const signalled = useRef(false)
+  const [failed, fail] = useState(false)
+  const description = social?.exchange?.channel === token ? social.exchange.description : undefined
   useEffect(() => {
-    const d = social?.exchange
-    if (!d?.description || d.channel !== token || signalled.current) return
-    signalled.current = true
-    void act('signal', { token, sdp: d.description.sdp })
-  }, [social, token, act])
+    if (!description || signalled.current) return
+    const controller = new AbortController()
+    const signal = controller.signal
+    void deliverOfficeSignal(
+      async () => (await act('signal', { token, sdp: description.sdp }, signal)) === true,
+      signal,
+    ).then((ok) => {
+      if (signal.aborted) return
+      if (ok) signalled.current = true
+      else fail(true)
+    })
+    return () => controller.abort()
+  }, [description, token, act])
+  if (failed)
+    return (
+      <p role="alert">تعذّر إنشاء الاتصال. أوقفنا الميكروفون. أنهِ الصوت واطلب الاتصال مجددًا أو تابع بالكتابة.</p>
+    )
   return (
     <DirectVoice
       channel={token}
@@ -49,17 +69,13 @@ function VoiceSession({
 function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; act: Action; own: Mode }) {
   const [text, write] = useState('')
   const [date, choose] = useState('')
-  const [voice, consent] = useState(false)
+  const [grant, consent] = useState<string | null>(null)
   const [recorder, reset] = useState(0)
   const [sending, send] = useState(false)
   const { state, incoming, mode } = card
   const inside = ['inside', 'call'].includes(state)
   const token = detail.token
-  const [previousToken, rememberToken] = useState(token)
-  if (previousToken !== token) {
-    rememberToken(token)
-    if (!token) consent(false)
-  }
+  const voice = consentMatches(grant, token)
   async function message(clip = '') {
     if (sending) return
     send(true)
@@ -119,7 +135,8 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
             <button
               className={button}
               onClick={async () => {
-                if (await act('call')) consent(true)
+                const issued = await act('call')
+                if (typeof issued === 'string') consent(issued)
               }}
             >
               طلب اتصال صوتي
@@ -132,7 +149,7 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
                   <button
                     className={button}
                     onClick={async () => {
-                      if (await act('answer', { token })) consent(true)
+                      if (await act('answer', { token })) consent(token)
                     }}
                   >
                     قبول المكالمة
@@ -141,14 +158,14 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
                   <span>بانتظار الرد…</span>
                 ))}
               {state === 'call' && !voice && (
-                <button className={button} onClick={() => consent(true)}>
+                <button className={button} onClick={() => consent(token)}>
                   تشغيل الميكروفون
                 </button>
               )}
               <button
                 className="text-rose-800 font-bold"
                 onClick={() => {
-                  consent(false)
+                  consent(null)
                   void act('hang', { token })
                 }}
               >
@@ -298,6 +315,8 @@ export default function Office({
         }),
         signal,
       })
+      if (response.status >= 500 || response.status === 408 || response.status === 429)
+        throw new TemporaryOfficeFailure('انقطع الاتصال بالمكتب.')
       const value = await response.json()
       if (!response.ok) throw new Error(value.error || 'انقطع الاتصال بالمكتب.')
       return value
@@ -305,13 +324,14 @@ export default function Office({
     [view, map],
   )
   const act = useCallback<Action>(
-    async (action, params = {}) => {
-      if (busy.current && action !== 'signal' && action !== 'hang') return false
+    async (action, params = {}, signal) => {
+      if (action === 'signal') return (await send(action, params, signal)).ok === true
+      if (busy.current && action !== 'hang') return false
       busy.current = true
       try {
-        await send(action, params)
+        const result = await send(action, params)
         warn('')
-        return true
+        return action === 'call' ? result.token : result.ok === true
       } catch (e) {
         warn((e as Error).message)
         return false
