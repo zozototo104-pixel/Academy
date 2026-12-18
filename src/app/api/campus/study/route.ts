@@ -6,6 +6,7 @@ import {pulse,leave,cutoff,digest,validTab} from '@/lib/campus-presence'
 import {enrollmentArchiveMode,studyPeriodFields} from '@/lib/enrollment-status'
 import {isVerifiedStudent} from '@/lib/student-record-ownership'
 import {isStudyKind,encodeStudy,decodeStudy,canSeeStudyDetails,studyKindLabels,type StudyKind} from '@/lib/campus-study'
+import {visibleStudyBooks} from '@/lib/learning-material-policy'
 
 export const dynamic='force-dynamic'
 const headers={'Cache-Control':'private, no-store',Vary:'Cookie, Authorization'}
@@ -17,7 +18,7 @@ export const STUDY_ROOM='study-hall'
 // The client only names the activity kind and id (sent by StudyPulse from
 // the unit / assignment / exam pages). Title and program are resolved here
 // from records, so a client cannot claim another activity or program.
-async function resolveActivity(kind:StudyKind,activityId:string){
+async function resolveActivity(kind:StudyKind,activityId:string,userId:string){
   if(kind==='unit'){
     const unit=await db.unit.findUnique({where:{id:activityId},select:{title:true,programId:true,status:true}})
     return unit?.status==='APPROVED'?{title:unit.title,programId:unit.programId}:null
@@ -29,7 +30,10 @@ async function resolveActivity(kind:StudyKind,activityId:string){
   if(kind==='reading'){
     const guide=await db.programStudyGuide.findUnique({where:{id:activityId},select:{title:true,programId:true,status:true}})
     if(guide)return guide.status==='PUBLISHED'?{title:guide.title,programId:guide.programId}:null
-    const book=await db.book.findUnique({where:{id:activityId},select:{title:true,programId:true}})
+    // Books have no publish flag: only a book this student may actually
+    // read (canonical visibleStudyBooks predicate) may name an activity,
+    // so an unreleased/draft book title never reaches the hall.
+    const book=await db.book.findFirst({where:{id:activityId,AND:[visibleStudyBooks(userId)]},select:{title:true,programId:true}})
     return book?{title:book.title,programId:book.programId}:null
   }
   const unitExam=await db.exam.findUnique({where:{id:activityId},select:{title:true,status:true,unit:{select:{programId:true}}}})
@@ -56,7 +60,7 @@ export async function POST(req:NextRequest){
     const actor=digest('study:'+user!.id)
     if(action==='leave'){await leave(actor,tab,STUDY_ROOM);return result({ok:true})}
     if(action!=='pulse'||!isStudyKind(kind)||typeof activityId!=='string'||!/^[A-Za-z0-9_-]{1,100}$/.test(activityId))return denied()
-    const activity=await resolveActivity(kind,activityId)
+    const activity=await resolveActivity(kind,activityId,user!.id)
     if(!activity)return denied()
     const enrollment=await db.enrollment.findUnique({
       where:{userId_programId:{userId:user!.id,programId:activity.programId}},

@@ -27,8 +27,9 @@ test('study hall: platform pulse seats student, details only for admin/assigned 
       programAssignment:{findUnique:async({where})=>({a1:{title:'واجب دراسة حالة',programId:'p2',status:'PUBLISHED'}})[where.id]||null},
       exam:{findUnique:async({where})=>({x1:{title:'امتحان الوحدة الأولى',status:'READY',unit:{programId:'p1'}}})[where.id]||null},
       programExam:{findUnique:async()=>null},
-      programStudyGuide:{findUnique:async({where})=>({g1:{title:'دليل الفصل الأول',programId:'p1',status:'PUBLISHED'}})[where.id]||null},
-      book:{findUnique:async()=>null},
+      programStudyGuide:{findUnique:async({where})=>({g1:{title:'دليل الفصل الأول',programId:'p1',status:'PUBLISHED'},
+        g2:{title:'دليل مسودة سري',programId:'p1',status:'DRAFT'}})[where.id]||null},
+      book:{findFirst:async({where})=>where.id==='b1'?{title:'كتاب متاح',programId:'p1'}:null},
       enrollment:{findUnique:async({where})=>enrollments[where.userId_programId.userId+':'+where.userId_programId.programId]||null},
       admissionApplication:{findMany:async({where})=>where.supervisorId==='sup'?[{userId:'one',programId:'p1'}]:[]},
       user:{findMany:async({where})=>where.id.in.map(id=>({id,name:'طالب '+id}))}}
@@ -98,6 +99,11 @@ test('study hall: platform pulse seats student, details only for admin/assigned 
     const reader=hall.people.find(p=>p.name==='طالب one')
     assert.equal(reader.kind,'reading')
     assert.equal(reader.title,'دليل الفصل الأول')
+    // Unpublished guide and invisible book never seat or name an activity.
+    user={id:'one',role:'STUDENT'}
+    assert.equal((await pulse('reading','g2')).status,403)
+    assert.equal((await pulse('reading','b-secret')).status,403)
+    assert.equal((await pulse('reading','b1')).status,200)
     // Leave from a stale tab keeps the seat; the owning tab removes it.
     user={id:'one',role:'STUDENT'}
     const leave=tab=>POST(new NextRequest(url,{method:'POST',headers:{'sec-fetch-site':'same-origin','content-type':'application/json'},
