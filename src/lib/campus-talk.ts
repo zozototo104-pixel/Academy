@@ -135,15 +135,38 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (programId && !selected && !context.cards.some(card => card.programId === programId)) return null
 
   const text = normalize(query.question)
+  if (context.admin && /دفع|مدفوع|سداد|دفعات/.test(text) && /كم|عدد|عداد|احصا|مجموع العمليات/.test(text) && !/مبلغ|قيمه|قيمة|قيمت|دولار|اليوم|الشهر|امس|اسبوع/.test(text)) {
+    return { desk:'administration', intent:'admin-payments',
+      answer: context.paidTransactions === undefined ? 'تعذّر جلب عدد عمليات الدفع الآن. افتح لوحة الإدارة وأعد المحاولة.' :
+        'عدد عمليات الدفع المسدّدة في المنصة هو ' + context.paidTransactions + '. يشمل هذا العداد العمليات المدفوعة دون طلب استرداد، ويستثني الفواتير غير المسدّدة والمُعفاة.',
+      actions:[{href:'/admin',label:'فتح لوحة الإدارة'}] }
+  }
   if(context.admin && /ادار|متابع|مراقب|مين انا|صلاحي|المذاكر|الطلاب/.test(text)){
     const lecture=/محاضر/.test(text)
     return {desk:'administration',intent:'monitor',hallId:lecture?'lecture-hall':'study-hall',
       answer:'أهلًا '+context.name+'، حسابك إداري. افتح قاعة المذاكرة واختر الطالب لمتابعة نشاطه الحالي. من قاعة المحاضرات اختر اللقاء لمتابعة الحضور والأسئلة والسبورة. المذاكرة لا تُحتسب حضورًا رسميًا.'}
   }
-  if(/تحويل|احول|انتقل|انتقال|تبديل|ابدل|اغير|بدل البشري/.test(text)&&/ذاتي|ذكاء|بشري|المحاضر|الدفعه|الدفع ة|مسار|مجاني|مجانا/.test(text)){
+  if(/تحويل|احول|اتحول|انتقل|انتقال|تبديل|ابدل|اغير|بدل البشري/.test(text)&&/ذاتي|ذكاء|بشري|المحاضر|الدفعه|مسار|مجان|بدون رسوم/.test(text)){
     const choices=context.cards.filter(c=>c.label.startsWith('التحويل مجانًا')&&(!programId||c.programId===programId))
+    if (!choices.length && /مجان|بدون رسوم/.test(text) && /ذاتي|ذكاء|بشري|محاضر|تخصص|برنامج|دفع[هة]/.test(text)) {
+      return {desk:'admissions-officer',intent:'switch-study',answer:'التحويل المجاني للطالب المنتظر قبل إطلاق الدفعة يعني الانتقال من المحاضر البشري إلى الدراسة الذاتية بالذكاء الاصطناعي في نفس البرنامج فقط. لا يتضمن الانتقال إلى برنامج مختلف. لا يظهر لي الآن خيار تحويل مؤكد لهذا الحساب والبرنامج. راجع بطاقة انتظار الدفعة في لوحة الطالب.'}
+    }
     if(choices.length)return {desk:'admissions-officer',intent:'switch-study',answer:choices.map(c=>c.title+' · '+c.detail).join('\n'),
       actions:choices.map(c=>({href:c.href,label:c.label}))}
+  }
+  if (/شهاداتي|شهادتي|وين الشهادات|اين الشهادات|وين شهادات|اين شهادات/.test(text) && !ceremony.test(text) && !/تحقق|صح[ةه]|مزور|توثيق|اصلي/.test(text)) {
+    const records=context.cards.filter(c=>c.desk==='research' && ['فتح الشهادات','مراجعة استحقاق الشهادة'].includes(c.label) && (!programId||c.programId===programId))
+    const pending=records.some(c=>c.label==='مراجعة استحقاق الشهادة')
+    const actions=[{label:'فتح شهاداتي',href:'/dashboard?tab=certs'}]
+    const lines=records.map(c=>c.title+' — '+c.detail)
+    if (!context.name) lines.push('سجّل الدخول بحساب الطالب الذي أنهيت منه البرنامج.')
+    else if (!records.length) lines.push('لا تظهر شهادة مؤكدة ضمن السجلات المتاحة لهذا الاختيار. راجع حالة إتمام البرنامج واعتماد النتيجة.')
+    lines.push('افتح لوحة الطالب ثم «شهاداتي». اختر البرنامج وراجع بيانات الوثيقة قبل تحميلها.')
+    if (pending) {
+      lines.push('راجع سبب التعليق أعلاه. إذا سبق أن دفعت، لا تدفع مرة ثانية. طابق الإيصال مع فاتورة البرنامج واطلب من الإدارة مراجعة الربط قبل إصدار الشهادة أو إتاحة الحفل.')
+      actions.push({label:'مراجعة الفواتير والإيصالات',href:'/dashboard?tab=payments'})
+    }
+    return {desk:'research',intent:'certificates',answer:lines.join('\n'),actions}
   }
   if (/مصعد|اسانسير|اصنصير|اسنصير|(?:اطلع|انزل|اصعد|اروح|ارجع) (?:علي |الي |ع)?(?:ال|لل)?طابق/.test(text))
     return {desk:query.desk,intent:'where',answer:'في التجوّل ثلاثي الأبعاد اضغط «المصعد ↕» من أي مكان أو المس باب المصعد المعدني. «أنت هنا» تحدد طابقك. اختر الأرضي للبهو والاستقبال، الأول للمشرفين والمحاضِرة والمكتبة، أو الثاني للقاعات والأنشطة. للعودة افتح المصعد مرة أخرى واختر الأرضي. في العرض الخفيف افتح الخريطة واختر الطابق ثم الوجهة و«انتقل الآن».'}
@@ -327,13 +350,13 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       actions:relevant.map(c=>({href:c.href,label:c.label+' · '+c.title}))}
   }
   if (intent === 'scholarship' && /ادفع|اسدد|الدفع/.test(text)) facts.push(paymentSteps)
-  const actions = relevant.map(({ href, label, title }) => ({
+  const actions = relevant.filter(c=>c.label!=='منحة ممتلئة').map(({ href, label, title }) => ({
     href, label: intent === 'register' ? 'ابدأ طلب ' + title
       : intent === 'scholarship' ? 'طلب التحاق · ' + (offers.find(o => o.href === href)?.title ?? title)
       : relevant.length > 1 ? label + ' · ' + title : label,
   }))
   if (intent === 'scholarship') {
-    if (grantProgram && !actions.some(action => action.href === grantProgram.href))
+    if (grantProgram && candidates.some(grantOpen) && !actions.some(action => action.href === grantProgram.href))
       actions.push({ href: grantProgram.href, label: 'طلب الالتحاق · ' + grantProgram.title })
     const invoiceScope = programId || grantProgram?.programId
     if (invoiceScope || context.programs.length <= 1) {

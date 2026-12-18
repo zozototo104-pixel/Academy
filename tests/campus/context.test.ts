@@ -48,11 +48,12 @@ describe('campus context isolation', () => {
           return [{admissionId:'a1',status:'NEEDS_REVISION',defenseMeetingUrl:'hidden'},{admissionId:'a8',status:'other'}]
         }},
         certificate:{findMany:async q=>{
-          assert.deepEqual(q.where.OR, [{userId:'s1'},{userId:null,admission:{is:{userId:'s1'}}}])
+          assert.deepEqual(q.where.OR, [{userId:'s1'},{userId:null,admission:{is:{userId:'s1'}}},{userId:null,enrollment:{is:{userId:'s1',status:'COMPLETED'}}}])
           assert.equal(q.where.revokedAt,null)
           assert.equal(q.select.qrToken,undefined)
           return includeFinanceFixtures ? [
-            {id:'pending',userId:'s1',program:'Blocked award',enrollmentId:'en1',enrollment:{userId:'s1',programId:'p1'}},
+            {id:'hold',userId:'s1',type:'PROGRAM_COMPLETION',program:'Held',enrollmentId:'en3',enrollment:{userId:'s1',programId:'p3'}},
+            {id:'pending',type:'PROGRAM_COMPLETION',userId:'s1',program:'Blocked award',enrollmentId:'en1',enrollment:{userId:'s1',programId:'p1'}},
             {id:'p2',userId:'s1',program:'Award B',enrollmentId:'en2',enrollment:{userId:'s1',programId:'p2'}},
             {id:'p1',userId:'s1',program:'Award A',enrollmentId:'en1',enrollment:{userId:'s1',programId:'p1'}},
             {id:'foreign',userId:'other',program:'Foreign award',enrollmentId:'en1',enrollment:{userId:'s1',programId:'p1'}},
@@ -109,7 +110,7 @@ describe('campus context isolation', () => {
           return assessments.filter(r=>q.where.admissionId.in.includes(r.admissionId)).slice(0,q.take).map(r=>({...r,attempts:[]}))
         }},
       }
-      mock.module('@/lib/certificate-eligibility',()=>({evaluateCertificateRecordEligibility:async cert=>({ok:cert.id!=='pending'})}))
+      mock.module('@/lib/certificate-eligibility',()=>({evaluateCertificateRecordEligibility:async cert=>({ok:!['pending','hold'].includes(cert.id),error:'رسوم غير موثقة'})}))
       mock.module('@/lib/auth',()=>({getCurrentUser:async()=>actor}))
       mock.module('@/lib/db',()=>({db}))
       mock.module('@/lib/student-record-ownership',()=>({
@@ -145,6 +146,9 @@ describe('campus context isolation', () => {
       const scoped = await readCampusContext()
       assert.equal(scoped.cards.filter(c=>c.label==='سجل المدفوعات').length,20)
       assert.equal(scoped.cards.find(c=>c.label==='مراجعة الفاتورة')?.title,'فاتورة I&1')
+      const pending=scoped.cards.filter(c=>c.label==='مراجعة استحقاق الشهادة')
+      assert.deepEqual(pending.map(c=>c.title),['Held'])
+      assert.ok(pending[0].detail.includes('رسوم غير موثقة'))
       const awards = scoped.cards.filter(c=>c.label==='فتح الشهادات')
       assert.deepEqual(awards.map(c=>[c.title,c.programId]),[['Award B','p2'],['Award A','p1'],['Standalone award',undefined]])
       const bill = scoped.cards.find(c=>c.title==='فاتورة direct')

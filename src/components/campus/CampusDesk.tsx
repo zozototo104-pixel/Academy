@@ -115,11 +115,12 @@ type Reply = { hallId?:string; source?: "ai" | "records"; answer: string; desk: 
 function answerActions(reply: Reply, program?: Program) {
   const actions = new Map<string, string>();
   for (const { href, label } of reply.actions ?? []) {
-    if (href === "/campus/graduation" || /^\/(?:apply|dashboard)(?:[/?]|$)/.test(href)) actions.set(href, label);
+    if (href === "/admin" || href === "/campus/graduation" || /^\/(?:apply|dashboard)(?:[/?]|$)/.test(href)) actions.set(href, label);
   }
   const intent = reply.intent ?? "unknown";
   const fallback = Object.hasOwn(services, intent) ? services[intent] : [];
   for (const [label, href] of fallback) {
+    if (intent === "scholarship" && href === "/apply" && !reply.actions?.length) continue;
     if (intent === "research" && (href.includes("tab=researcher") !== (reply.researcher === true))) continue;
     if (reply.actions?.length && (href === "/apply" || (href === "/dashboard?tab=payments" && intent === "pay"))) continue;
     if (program?.applicantOnly && href.startsWith("/dashboard") && !href.includes("tab=payments")) {
@@ -221,6 +222,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
   const destination = reply?.desk === "exams-appeals" ? "faculty-exams" : reply?.desk;
   const target = directory.find(p => p.id === destination && p.id !== desk);
   const cards = data.cards.filter(c => {
+    if (c.label === "منحة ممتلئة") return false;
     if (program && c.programId && c.programId !== program.id &&
         (c.desk === "finance-scholarships" || !c.href.startsWith("/apply?program="))) return false;
     if (desk === "reception") return !!data.name && c.label !== "مراجعة المنحة" && !c.href.startsWith("/apply?program=");

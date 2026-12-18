@@ -76,3 +76,37 @@ test('asking by name about another program never substitutes a shorter offer',()
   expect(reply?.answer).not.toContain('beta')
   expect(reply?.actions).toEqual([])
 })
+
+test('full grants are informational only, never an available desk service or application action',()=>{
+  const html=renderToStaticMarkup(createElement(CampusDesk,{desk,data,program:programs[1],canWalk:false,move:()=>{}}))
+  expect(html).toContain('منحة التميّز')
+  expect(html).not.toContain('منحة الغد')
+  const response=ask('هل منحة الغد متاحة؟','beta')
+  expect(response?.answer).toContain('ممتلئة')
+  expect(response?.actions).toEqual([])
+})
+test('dashboard payment count including zero is restricted to admins and distinct from failed reads',()=>{
+  const query={desk,question:'كم عدد عمليات الدفع في المنصة؟'}
+  for (const paidTransactions of [0,13]) {
+    const reply=answerCampusQuestion(query,{...data,admin:true,paidTransactions})
+    expect(reply?.answer).toContain('هو '+paidTransactions+'.')
+    expect(reply?.actions?.[0].href).toBe('/admin')
+    expect(answerCampusQuestion(query,{...data,paidTransactions})?.intent).not.toBe('admin-payments')
+  }
+  expect(answerCampusQuestion(query,{...data,admin:true})?.answer).toContain('تعذّر')
+})
+test('personal certificate question explains the actual hold without promising delivery',()=>{
+  const ctx={...data,cards:[{desk:'research',programId:'alpha',title:'الحقوق',label:'مراجعة استحقاق الشهادة',
+    href:'/dashboard?tab=certs',detail:'بانتظار التحقق من الاستحقاق. فاتورة رسوم دراسية غير موثقة.'}]}
+  const reply=ask('أين شهاداتي؟','alpha',ctx)
+  expect(reply?.answer).toContain('فاتورة رسوم دراسية غير موثقة')
+  expect(reply?.answer).toContain('لا تدفع مرة ثانية')
+  expect(reply?.actions?.map(a=>a.href)).toEqual(['/dashboard?tab=certs','/dashboard?tab=payments'])
+  expect(ask('أين شهاداتي؟','beta',ctx)?.answer).not.toContain('غير موثقة')
+})
+test('free switch is limited to study mode before launch without promising a different programme',()=>{
+  const reply=ask('هل التحويل إلى برنامج آخر مجاني؟')
+  expect(reply?.answer).toContain('في نفس البرنامج فقط')
+  expect(reply?.answer).toContain('قبل إطلاق الدفعة')
+  expect(reply?.actions).toBeUndefined()
+})

@@ -17,7 +17,7 @@ type CampusProgram = { studyMode?:string; id: string; title: string; supervisor:
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
 type CampusCard = { sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
-export type CampusContext = { admin?: boolean; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
+export type CampusContext = { admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
 
 const applicationLabels: Record<string, string> = {
   UPLOADING_DOCUMENTS: 'رفع المستندات', AWAITING_FEE: 'بانتظار رسوم التقديم', UNDER_REVIEW: 'قيد الدراسة',
@@ -115,7 +115,9 @@ const programLink = (id: string) => '/dashboard/program/' + encodeURIComponent(i
 export async function readCampusContext(selectedProgramId?: string): Promise<CampusContext> {
   const [user, publicView] = await Promise.all([getCurrentUser(), publicCards()])
   if (user?.role === 'ADMIN' && user.status === 'ACTIVE') {
-    return { ...publicView, admin: true, name: user.name, programs: [] }
+    // Match the dashboard and never substitute zero when the read fails.
+    const paidTransactions = await db.payment.count({ where: { status: 'PAID', refundClaim: null } }).catch(() => undefined)
+    return { ...publicView, admin: true, paidTransactions, name: user.name, programs: [] }
   }
   if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) {
     return { name: null, programs: [], ...publicView }
@@ -167,7 +169,8 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     db.certificate.findMany({
       where: {
         valid: true, revokedAt: null,
-        OR: [{ userId: user.id }, { userId: null, admission: { is: { userId: user.id } } }],
+        OR: [{ userId: user.id }, { userId: null, admission: { is: { userId: user.id } } },
+          { userId: null, enrollment: { is: { userId: user.id, status: 'COMPLETED' } } }],
       },
       select: {
         id: true, type: true, userId: true, admissionId: true, enrollmentId: true, serial: true,
@@ -319,7 +322,7 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
       const {cohortRefundBlockedUsers}=await import('./learning-cohort-refund-claims')
       const blocked=await cohortRefundBlockedUsers(db,app.programId,[user.id])
       if (!blocked.has(user.id)) cards.push({desk:'admissions-officer',programId:app.programId,title:app.program,
-        detail:'قبل إطلاق دفعتك يمكنك التحويل مجانًا إلى الدراسة الذاتية بالذكاء الاصطناعي. لا توجد رسوم تحويل. تبقى رسوم البرنامج مستحقة حسب فاتورتك. افتح لوحة الطالب واختر التحويل في بطاقة انتظار الدفعة ثم راجع التأكيد.',
+        detail:'قبل إطلاق دفعتك يمكنك التحويل مجانًا إلى الدراسة الذاتية بالذكاء الاصطناعي في نفس البرنامج فقط. يتغيّر نمط الدراسة وتبقى في برنامجك الحالي. لا توجد رسوم تحويل. تبقى رسوم البرنامج مستحقة حسب فاتورتك. افتح لوحة الطالب واختر التحويل في بطاقة انتظار الدفعة ثم راجع التأكيد.',
         href:'/dashboard',label:'التحويل مجانًا إلى الدراسة بالذكاء الاصطناعي'})
     }
     cards.push({ desk: 'admissions-officer', programId: app.programId ?? undefined, title: app.program,
@@ -361,19 +364,29 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
   // Keep the latest displayable award for each verified programme. A
   // standalone award never borrows the selected programme's identity.
   const presentedCertificates = new Set<string | null>()
+  const held = new Map<string | null, CampusCard>()
   for (const certificate of certificates) {
     const application = certificate.admissionId ? byAdmission.get(certificate.admissionId) : null
-    if (certificate.userId !== user.id && (certificate.userId !== null || !application)) continue
+    if (certificate.userId !== user.id && (certificate.userId !== null || (!application && certificate.enrollment?.userId !== user.id))) continue
     if (certificate.admissionId && !application) continue
     const registered = certificate.enrollment
     if (certificate.enrollmentId && registered?.userId !== user.id) continue
     if (application?.programId && registered?.programId && application.programId !== registered.programId) continue
     const programId = application?.programId ?? registered?.programId ?? null
     if (presentedCertificates.has(programId)) continue
-    if (!(await evaluateCertificateRecordEligibility(certificate)).ok) continue
+    const eligibility = await evaluateCertificateRecordEligibility(certificate)
+    if (!eligibility.ok) {
+      if (certificate.type === 'PROGRAM_COMPLETION' && !held.has(programId)) {
+        held.set(programId, { desk: 'research', title: certificate.program, programId: programId ?? undefined,
+          detail: 'بانتظار التحقق من الاستحقاق. ' + (eligibility.error || 'تواصل مع مكتب الشهادات لمراجعة السجل.'),
+          href: '/dashboard?tab=certs', label: 'مراجعة استحقاق الشهادة' })
+      }
+      continue
+    }
     presentedCertificates.add(programId)
     cards.push({ desk: 'research', title: certificate.program, programId: programId ?? undefined,
       detail: 'شهادة صادرة', href: '/dashboard?tab=certs', label: 'فتح الشهادات' })
   }
+  for (const [id, card] of held) if (!presentedCertificates.has(id)) cards.push(card)
   return { name: user.name, programs, cards: [...cards, ...publicView.cards], grantStatus: publicView.grantStatus }
 }
