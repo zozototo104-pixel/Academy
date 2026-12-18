@@ -587,6 +587,18 @@ function publicQueryIntentNote(query?: string | null): string {
   return notes.join('\n')
 }
 
+// Same public scope as the web widget, including catalogue and published
+// books. A campus request never selects a user or administrative scope.
+export async function buildCampusPublicKnowledge(query: string): Promise<string> {
+  const scope = resolveAiKnowledgeScope({ channel: 'WEB_WIDGET', role: 'PUBLIC' })
+  const [catalog, books, snapshot] = await Promise.all([
+    buildScopedProgramCatalogSnapshot({ scope, query }).catch(() => ''),
+    buildScopedDirectProgramBooksResult(query, scope).catch(() => null),
+    buildPublicPlatformSnapshot(query),
+  ])
+  return mergeContext(books?.reply || '', mergeContext(catalog, snapshot))
+}
+
 async function buildPublicPlatformSnapshot(query?: string | null): Promise<string> {
   try {
     const programs = await db.program.findMany({

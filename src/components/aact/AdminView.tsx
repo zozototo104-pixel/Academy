@@ -64,6 +64,7 @@ const AdminAuditTab = dynamic(() => loadAdminExtrasModule().then((m) => m.AdminA
 const AdminMessagesTab = dynamic(() => loadAdminExtrasModule().then((m) => m.AdminMessagesTab), { ssr: false, loading: AdminTabLoader })
 const AdminDirectMessagesTab = dynamic(() => import('@/components/aact/AdminDirectMessagesTab').then((m) => m.AdminDirectMessagesTab), { ssr: false, loading: AdminTabLoader })
 const AdminFollowUpTab = dynamic(() => import('@/components/aact/AdminFollowUpTab').then((m) => m.AdminFollowUpTab), { ssr: false, loading: AdminTabLoader })
+const CampusAdmin = dynamic(() => import("@/components/campus/CampusAdmin"), { ssr: false })
 const AdminBooksTab = dynamic(() => loadAdminBooksModule().then((m) => m.AdminBooksTab), { ssr: false, loading: AdminTabLoader })
 const AdminKnowledgeAiRepairTab = dynamic(() => loadAdminBooksModule().then((m) => m.AdminKnowledgeAiRepairTab), { ssr: false, loading: AdminTabLoader })
 const AdminAITab = dynamic(() => loadAdminAIModule().then((m) => m.AdminAITab), { ssr: false, loading: AdminTabLoader })
@@ -90,6 +91,7 @@ const AdminAcademicResearchTab = dynamic(() => import('@/components/aact/AdminAc
 
 interface Stats {
   stats: {
+    paidTransactions: number
     totalStudents: number
     totalEnrollments: number
     totalAttempts: number
@@ -1281,6 +1283,7 @@ export function AdminView() {
 
   const kpis = data
     ? [
+        { icon: ClipboardCheck, label: 'عمليات الدفع المسددة', value: data.stats.paidTransactions, color: 'bg-teal-800 text-white' },
         { icon: Users2, label: 'الطلاب المسجلون', value: data.stats.totalStudents, color: 'bg-[#0f2b46] text-[#e0b83a]' },
         { icon: GraduationCap, label: 'التسجيلات في البرامج', value: data.stats.totalEnrollments, color: 'bg-[#c9a227] text-[#0f2b46]' },
         { icon: ClipboardCheck, label: 'امتحانات مصححة AI', value: data.stats.totalAttempts, color: 'bg-emerald-600 text-white' },
@@ -2066,6 +2069,7 @@ export function AdminView() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <h1 className="text-2xl font-black text-[#0f2b46] sm:text-3xl">لوحة إدارة الأكاديمية</h1>
+          <a href="/campus?from=admin" className="mt-2 inline-flex min-h-11 items-center rounded-xl bg-[#0f2b46] px-4 py-2 text-sm font-black text-[#f5d878] hover:bg-[#163b60]">دخول المقر ومتابعة الطلاب</a>
           <p className="mt-1 text-sm text-slate-500">نظرة شاملة على أداء المنصة — الطلاب، الامتحانات، المشرف الذكي، طلبات الالتحاق والاعتمادات</p>
         </div>
         <Button
@@ -2775,6 +2779,7 @@ export function AdminView() {
 
         {/* الكتب المقررة والاختبارات الشاملة */}
         <TabsContent value="books" className="w-full min-w-0 max-w-full overflow-x-hidden">
+          <CampusAdmin />
           <AdminBooksTab />
         </TabsContent>
 

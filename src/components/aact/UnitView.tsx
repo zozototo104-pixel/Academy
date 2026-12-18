@@ -4,6 +4,7 @@ import { useAppStore, api } from '@/lib/store'
 import { getSharedAudio, playOnSharedAudio } from '@/lib/audioPlayer'
 import { useEffect, useState } from 'react'
 import { toast, useToast } from '@/hooks/use-toast'
+import StudyPulse from '@/components/campus/StudyPulse'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -170,6 +171,7 @@ export function UnitView() {
 
   return (
     <div className="aact-fade-in mx-auto max-w-4xl px-4 py-8">
+      <StudyPulse kind="unit" id={unit.id} />
       <Button type="button" size="sm" variant="outline" onClick={() => openProgram(program.id, 'schedule')} className="mb-5 border-[#c9a227]/40 font-bold text-[#0f2b46]">
         <ArrowRight className="ml-1 h-4 w-4" /> العودة إلى جدول الدراسة
       </Button>

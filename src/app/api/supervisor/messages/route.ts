@@ -4,13 +4,15 @@ import { requireUser } from '@/lib/auth'
 import { notify, notifyAdmins } from '@/lib/notify'
 import { generateSupervisorThreadReply } from '@/lib/supervisor-thread-ai'
 
+import { humanRecipientAvailable } from '@/lib/campus-meeting'
+
 const SCOPES = ['SUPERVISION', 'ADMIN'] as const
 const AUDIENCES = ['AI', 'HUMAN', 'ALL'] as const
 
 async function getAccessibleAdmission(admissionId: string, user: any) {
   const app = await db.admissionApplication.findUnique({
     where: { id: admissionId },
-    include: { supervisor: { select: { id: true, name: true } } },
+    include: { supervisor: { select: { id: true, name: true, status: true, role: true } } },
   })
   if (!app) return null
   // A contact email is not an academic-account grant. Unlinked historical
@@ -76,7 +78,12 @@ export async function POST(req: NextRequest) {
     // Audience is a property of student-sent supervision messages only; everyone else defaults to ALL.
     const rawAudience = String(body.audience || 'ALL').toUpperCase()
     const audience = user.role === 'STUDENT' && (AUDIENCES as readonly string[]).includes(rawAudience) ? rawAudience : 'ALL'
-    const msg = await db.supervisorChannelMessage.create({
+    if (user.role === 'STUDENT' && scope === 'SUPERVISION' && (audience === 'HUMAN' || body.meetingSupervisorId !== undefined)) {
+      if (audience !== 'HUMAN' || !humanRecipientAvailable(app, body.meetingSupervisorId)) {
+        return NextResponse.json({ error: 'تغيّر المشرف أو لم يعد الإشراف البشري متاحًا. حدّث صفحة الإشراف قبل الإرسال.' }, { status: 409 })
+      }
+    }
+    const payload = {
       data: {
         admissionId,
         studentId: app.userId || user.id,
@@ -90,7 +97,20 @@ export async function POST(req: NextRequest) {
         audioData: audioData || null,
         audioMime: audioMime || null,
       },
-    })
+    }
+    const msg = body.meetingSupervisorId !== undefined && user.role === 'STUDENT' && scope === 'SUPERVISION'
+      ? await db.$transaction(async tx => {
+        // Serialize the final assignment check with changes to either party.
+        const rows = await tx.$queryRaw<{ id: string }[]>`SELECT a.id FROM "AdmissionApplication" a
+          JOIN "User" s ON s.id = a."supervisorId"
+          WHERE a.id = ${admissionId} AND a."userId" = ${user.id} AND s.id = ${app.supervisorId}
+          AND a."supervisionMode" IN ('HUMAN','HYBRID')
+          AND a.status IN ('SUPERVISOR_ASSIGNED','THESIS','SCHEDULED','RESULT_APPROVED')
+          AND s.role = 'SUPERVISOR' AND s.status = 'ACTIVE' FOR SHARE OF a,s`
+        return rows.length ? tx.supervisorChannelMessage.create(payload) : null
+      })
+      : await db.supervisorChannelMessage.create(payload)
+    if (!msg) return NextResponse.json({ error: 'تغيّر تكليف الإشراف. حدّث الصفحة قبل إرسال طلب اللقاء.' }, { status: 409 })
     if (user.role === 'STUDENT' && scope === 'SUPERVISION') {
       // Audience routing: HUMAN/ALL notify the human supervisor; AI does not.
       if (audience !== 'AI') {

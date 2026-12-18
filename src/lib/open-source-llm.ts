@@ -67,17 +67,28 @@ function endpoint(baseUrl: string): string {
 }
 
 export async function localChatComplete(opts: {
+  loopbackOnly?: boolean
   messages: LocalChatMessage[]
   temperature?: number
   maxTokens?: number
 }): Promise<string> {
   const cfg = await localAgentConfig()
   if (!cfg.enabled) throw new Error('LOCAL_AGENT_NOT_CONFIGURED')
+  // Private campus text may only go to the explicitly configured on-host
+  // model. Validate this exact configuration, without DNS or redirects.
+  if (opts.loopbackOnly) {
+    const url = new URL(endpoint(cfg.baseUrl))
+    if (cfg.provider !== 'LOCAL_OPENAI' || !['http:', 'https:'].includes(url.protocol) ||
+        !['127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password) {
+      throw new Error('LOCAL_AGENT_NOT_ON_HOST')
+    }
+  }
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 45_000)
+  const timeout = setTimeout(() => controller.abort(), opts.loopbackOnly ? 8000 : 45_000)
   try {
     const res = await fetch(endpoint(cfg.baseUrl), {
       method: 'POST',
+      ...(opts.loopbackOnly ? { redirect: 'error' as const } : {}),
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${cfg.apiKey || 'ollama'}`,

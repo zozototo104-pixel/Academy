@@ -9,8 +9,9 @@ export async function GET() {
   try {
     await requireAdmin()
 
-    const [totalStudents, totalEnrollments, totalAttempts, totalChats, pendingAgents, pendingAdmissionApps, incompleteAdmissionApps, serviceDeliveryApps, passedAttempts, recentAttempts, programCounts] =
+    const [paidTransactions, totalStudents, totalEnrollments, totalAttempts, totalChats, pendingAgents, pendingAdmissionApps, incompleteAdmissionApps, serviceDeliveryApps, passedAttempts, recentAttempts, programCounts] =
       await Promise.all([
+        db.payment.count({where:{status:'PAID',refundClaim:null}}),
         db.user.count({ where: { role: 'STUDENT', enrollments: { some: { status: { in: [...OPEN_ENROLLMENT_STATUSES] } } } } }),
         db.enrollment.count(),
         db.examAttempt.count(),
@@ -76,7 +77,7 @@ export async function GET() {
 
     return NextResponse.json({
       stats: {
-        totalStudents,
+        paidTransactions, totalStudents,
         totalEnrollments,
         totalAttempts,
         totalChats,

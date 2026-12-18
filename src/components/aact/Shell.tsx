@@ -526,6 +526,11 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
 
   const routeNotificationLink = (n: Notif) => {
     const rawLink = String(n.link || '').trim()
+    if (rawLink === "campus-office") { window.dispatchEvent(new Event("campus-office")); return true }
+    if (/^\/campus\/graduation\/[a-zA-Z0-9_-]{1,128}$/.test(rawLink)) {
+      window.location.assign(rawLink)
+      return true
+    }
     const viewLinks = new Set(['home', 'programs', 'apply', 'auth', 'dashboard', 'chat', 'agent', 'admin', 'supervisor', 'verify', 'directory', 'about', 'contact'])
 
     if (rawLink) {
@@ -882,7 +887,7 @@ export function Header() {
         <nav className="hidden shrink-0 items-center gap-0.5 min-[1536px]:flex" aria-label="التنقل الرئيسي">
           <button
             onClick={() => navigate('home')}
-            className={`rounded-full px-3.5 py-2 text-sm font-black transition-colors ${
+            className={`rounded-full px-1.5 min-[1720px]:px-3.5 py-2 text-sm font-black transition-colors ${
               view === 'home' ? 'bg-[#bf1646] text-white shadow-lg shadow-[#bf1646]/20' : 'text-white/86 hover:bg-white/10 hover:text-white'
             }`}
           >
@@ -890,7 +895,7 @@ export function Header() {
           </button>
           <button
             onClick={() => navigate('programs')}
-            className={`rounded-full px-3.5 py-2 text-sm font-black transition-colors ${
+            className={`rounded-full px-1.5 min-[1720px]:px-3.5 py-2 text-sm font-black transition-colors ${
               (view === 'programs' || view === 'program-detail') ? 'bg-[#bf1646] text-white shadow-lg shadow-[#bf1646]/20' : 'text-white/86 hover:bg-white/10 hover:text-white'
             }`}
           >
@@ -898,7 +903,7 @@ export function Header() {
           </button>
           <button
             onClick={() => navigate('verify')}
-            className={`rounded-full px-3.5 py-2 text-sm font-black transition-colors ${
+            className={`rounded-full px-1.5 min-[1720px]:px-3.5 py-2 text-sm font-black transition-colors ${
               view === 'verify' ? 'bg-[#bf1646] text-white shadow-lg shadow-[#bf1646]/20' : 'text-white/86 hover:bg-white/10 hover:text-white'
             }`}
           >
@@ -906,13 +911,13 @@ export function Header() {
           </button>
           <button
             onClick={() => window.location.assign('/representatives')}
-            className="rounded-full px-3.5 py-2 text-sm font-black text-white/86 transition-colors hover:bg-white/10 hover:text-white"
+            className="rounded-full px-1.5 min-[1720px]:px-3.5 py-2 text-sm font-black text-white/86 transition-colors hover:bg-white/10 hover:text-white"
           >
             ممثلو الدول
           </button>
           <button
             onClick={() => navigate('about')}
-            className={`rounded-full px-3.5 py-2 text-sm font-black transition-colors ${
+            className={`rounded-full px-1.5 min-[1720px]:px-3.5 py-2 text-sm font-black transition-colors ${
               view === 'about' ? 'bg-[#bf1646] text-white shadow-lg shadow-[#bf1646]/20' : 'text-white/86 hover:bg-white/10 hover:text-white'
             }`}
           >
@@ -920,12 +925,15 @@ export function Header() {
           </button>
           <button
             onClick={() => navigate('apply')}
-            className={`rounded-full px-3.5 py-2 text-sm font-black transition-colors ${
+            className={`rounded-full px-1.5 min-[1720px]:px-3.5 py-2 text-sm font-black transition-colors ${
               view === 'apply' ? 'bg-[#bf1646] text-white shadow-lg shadow-[#bf1646]/20' : 'text-white/86 hover:bg-white/10 hover:text-white'
             }`}
           >
             طلب الالتحاق
           </button>
+          <a href="/campus" className="rounded-full bg-[#e0b83a] px-3 py-2 text-xs font-black text-[#10233f] hover:bg-[#f5d878]">
+            مقر الأكاديمية الافتراضي
+          </a>
           {canUseStudentPortal && <GroupMenu label="بوابة الدراسة" items={studentItems} groupTargets={['dashboard', 'chat', 'unit', 'exam']} />}
           {user?.role === 'SUPERVISOR' && (
             <button
@@ -978,7 +986,7 @@ export function Header() {
                   aria-expanded={profileOpen}
                 >
                   <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#c9a227]/18 text-[#e0b83a]"><UserRound className="h-4 w-4" /></span>
-                  <span className="hidden sm:block">
+                  <span className="hidden min-[1720px]:block">
                     <span className="block max-w-[120px] truncate text-xs font-bold text-[#f5f0e1]">{user.name}</span>
                     <span className="block text-[10px] text-[#c9a227]">مرحباً بك مجدداً</span>
                   </span>
@@ -1093,6 +1101,9 @@ export function Header() {
                 {n.label}
               </button>
             ))}
+            <a href="/campus" onClick={() => setMobileMenuOpen(false)} className="rounded-lg bg-[#e0b83a] px-4 py-3 text-right text-sm font-black text-[#10233f]">
+              مقر الأكاديمية الافتراضي
+            </a>
             {canUseStudentPortal && (
               <>
                 <p className="mb-1 mt-3 text-[10px] font-black text-[#c9a227]/70">بوابة الدراسة</p>

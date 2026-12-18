@@ -45,7 +45,8 @@ export async function GET() {
       return NextResponse.json({ supervision: [], active: null, restricted: true })
     }
     const apps = await db.admissionApplication.findMany({
-      where: { OR: [{ userId: user.id }, { email: user.email }] },
+      // A matching contact email alone must never expose another account's thread.
+      where: { userId: user.id },
       orderBy: [{ supervisorAt: 'desc' }, { createdAt: 'desc' }],
       take: 10,
       include: {
@@ -112,7 +113,7 @@ export async function GET() {
         }),
       }
     }))
-    return NextResponse.json({ supervision: rows, active: rows[0] || null })
+    return NextResponse.json({ supervision: rows, active: rows[0] || null }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
     console.error('my supervision error:', e)

@@ -32,6 +32,7 @@ import {
   type SemesterDecisionBrief,
 } from '@/components/aact/SemesterDecision'
 import { AssignmentReopenAppeal } from '@/components/aact/ReopenAppeal'
+import { StudySelection, StudyBook } from '@/components/campus/StudyPulse'
 import { StudentMercyPanel } from '@/components/aact/Mercy'
 import {
   BookOpen, ClipboardCheck, ChevronLeft, Loader2, Lock,
@@ -539,6 +540,10 @@ export function DashboardView() {
   const [serviceDeliverablesLoading, setServiceDeliverablesLoading] = useState(true)
   const [researchInvoice, setResearchInvoice] = useState<string | undefined>()
   const [dashboardTab, setDashboardTab] = useState('programs')
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('campus-location',{detail:dashboardTab}))
+    return () => { window.dispatchEvent(new CustomEvent('campus-location',{detail:''})) }
+  },[dashboardTab])
   const [adminMessagesAdmissionId, setAdminMessagesAdmissionId] = useState<string | null>(null)
   const [lectureAvailability, setLectureAvailability] = useState<{ programId?: string; visible: boolean } | null>(null)
   const [guideAvailability, setGuideAvailability] = useState<{ programId: string; video: { introText: string; videoUrl: string } | null } | null>(null)
@@ -1137,6 +1142,10 @@ export function DashboardView() {
       setStudentSummary((prev) => prev ? { ...prev, unread: Math.max(0, (prev.unread || 0) - 1) } : prev)
     }
     const rawLink = String(n.link || '').trim()
+    if (/^\/campus\/graduation\/[a-zA-Z0-9_-]{1,128}$/.test(rawLink)) {
+      window.location.assign(rawLink)
+      return
+    }
     let params: URLSearchParams | undefined
     if (rawLink) {
       try {
@@ -1274,6 +1283,7 @@ export function DashboardView() {
             <span className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-400">Ctrl + K</span>
           </div>
           <div className="flex flex-wrap justify-start gap-2 @min-[1050px]/dashboard:justify-end">
+            <a href="/campus?from=student" className="inline-flex min-h-11 items-center rounded-2xl bg-[#0f2b46] px-4 text-sm font-black text-[#f5d878] hover:bg-[#163b60]">دخول مقر الأكاديمية</a>
             {trainerPortalOwner === user.id && <Button asChild variant="outline" className="h-11 rounded-2xl font-bold"><Link href="/trainer">بوابة المدرّب</Link></Button>}
             <Button type="button" variant="outline" onClick={() => selectDashboardTab('notifications')} className="relative h-11 rounded-2xl border-slate-200 bg-white px-3 text-[#0f2b46] hover:bg-slate-50">
               <Bell className="h-4 w-4" />
@@ -1299,6 +1309,7 @@ export function DashboardView() {
           </div>
           <div className="mt-4 flex flex-wrap gap-2">
             <Button type="button" onClick={() => selectDashboardTab('certs')} className="bg-emerald-700 font-black text-white hover:bg-emerald-800">شهاداتي</Button>
+            <a href="/campus/graduation" className="rounded-lg bg-[#10233f] px-4 py-2 font-bold text-amber-200">احتفل بتخرّجك</a>
             <Button type="button" variant="outline" onClick={() => selectDashboardTab('transcript')}>السجل الأكاديمي</Button>
           </div>
         </section>
@@ -2074,6 +2085,7 @@ export function DashboardView() {
                               <Button type="button" onClick={() => openBookResource(book)} className="mt-3 w-full bg-[#0f2b46] text-xs font-black text-[#e0b83a] hover:bg-[#12365c]">
                                 فتح / تحميل الكتاب
                               </Button>
+                              {book.id && book.hasFile && <StudyBook id={book.id} title={book.title || 'كتاب مقرر'} />}
                             </article>
                           ))}
                         </div>
@@ -2086,6 +2098,7 @@ export function DashboardView() {
                   </TabsContent>
 
                   <TabsContent value="guides" className="mt-0">
+                <StudySelection key={active.program.id} kind="reading">
                 {displayStudyGuides.length > 0 ? (
                   <section className="rounded-2xl border border-[#0f2b46]/10 bg-white p-4 shadow-sm">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -2097,7 +2110,7 @@ export function DashboardView() {
                     </div>
                     <div className="space-y-3">
                       {displayStudyGuides.map((guide) => (
-                        <article key={guide.id} className="rounded-2xl border border-slate-100 bg-[#f8fafc] p-3">
+                        <article key={guide.id} tabIndex={0} data-study={guide.id} className="rounded-2xl border border-slate-100 bg-[#f8fafc] p-3">
                           <div className="mb-2 flex flex-wrap items-center gap-2">
                             <Badge className="bg-[#0f2b46] text-[9px] font-black text-[#e0b83a] hover:bg-[#0f2b46]">
                               {guide.semester === 2 ? 'الفصل الثاني' : guide.semester === 3 ? 'بحث/مشروع' : 'الفصل الأول'}
@@ -2155,9 +2168,11 @@ export function DashboardView() {
                     لا توجد أدلة دراسة منشورة لهذا البرنامج بعد.
                   </section>
                 )}
+                  </StudySelection>
                   </TabsContent>
 
                   <TabsContent value="assignments" className="mt-0">
+                <StudySelection key={active.program.id} kind="assignment">
                 {assignments.length > 0 ? (
                   <section className="rounded-2xl border border-[#c9a227]/35 bg-[#fffaf0] p-4">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -2175,7 +2190,7 @@ export function DashboardView() {
                         const submitted = !!submission && !needsRevision
                         const beforeUnitStart = !!a.opensAt && (a.dueMode === 'UNIT' || a.dueMode === 'UNIT_DAYS') && new Date(a.opensAt).getTime() > Date.now()
                         return (
-                          <article key={a.id} className="rounded-2xl border border-[#0f2b46]/10 bg-white p-4 shadow-sm">
+                          <article key={a.id} data-study={submitted ? undefined : a.id} className="rounded-2xl border border-[#0f2b46]/10 bg-white p-4 shadow-sm">
                             <div className="flex flex-wrap items-start justify-between gap-2">
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-2">
@@ -2246,6 +2261,7 @@ export function DashboardView() {
                     لا توجد واجبات منشورة لهذا البرنامج بعد.
                   </section>
                 )}
+                  </StudySelection>
                   </TabsContent>
 
                   <TabsContent value="units" className="mt-0">
@@ -2629,7 +2645,10 @@ export function DashboardView() {
             </TabsContent>
 
             <TabsContent value="certs" className="mt-6">
-              {dashboardTab === 'certs' ? <CertificatesTab /> : null}
+              {dashboardTab === 'certs' ? <>
+                <a href="/campus/graduation" className="mb-4 inline-block rounded-lg bg-[#10233f] px-4 py-2 font-bold text-amber-200">حفلات تخرّجي · جميع الدفعات</a>
+                <CertificatesTab />
+              </> : null}
             </TabsContent>
 
             <TabsContent value="researcher" className="mt-6">

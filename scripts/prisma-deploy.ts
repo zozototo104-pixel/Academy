@@ -2,7 +2,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { setTimeout as wait } from 'node:timers/promises'
-import { directNeonPreviewMigrationUrl, retryPreviewMigration } from './preview-migration-retry'
+import { readPreviewIdentity, directNeonPreviewMigrationUrl, retryPreviewMigration } from './preview-migration-retry'
 
 const deployCandidates = [
   // Prefer direct/unpooled URLs for Prisma schema operations.
@@ -105,19 +105,21 @@ async function attestPreviewMigrationTarget() {
   const migrationUrl = env.DIRECT_URL?.trim()
   if (!expected || !/^[a-z0-9-]+:br-[a-z0-9-]+:[a-zA-Z0-9_-]+$/.test(expected) ||
       !runtimeUrl || !/^postgres(ql)?:\/\//i.test(runtimeUrl) || !migrationUrl) {
+    console.error('QA identity configuration incomplete or invalid.')
     throw new Error('QA migration identity or explicit connection missing')
   }
   const { PrismaClient } = await import('@prisma/client')
   for (const datasourceUrl of new Set([runtimeUrl, migrationUrl])) {
     const client = new PrismaClient({ datasourceUrl })
     try {
-      const [identity] = await client.$queryRaw<Array<{ project_id: string | null; branch_id: string | null; database_name: string }>>`
+      const [identity] = await readPreviewIdentity(() => client.$queryRaw<Array<{ project_id: string | null; branch_id: string | null; database_name: string }>>`
         SELECT current_setting('neon.project_id', true) AS project_id,
                current_setting('neon.branch_id', true) AS branch_id,
                current_database() AS database_name
-      `
+      `, wait)
       if (!identity?.project_id || !identity.branch_id || !identity.database_name ||
           [identity.project_id, identity.branch_id, identity.database_name].join(':') !== expected) {
+        console.error(datasourceUrl === runtimeUrl ? 'QA runtime identity mismatch.' : 'QA migration identity mismatch.')
         throw new Error('QA migration identity mismatch')
       }
     } finally { await client.$disconnect() }

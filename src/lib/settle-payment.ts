@@ -62,7 +62,7 @@ export async function issueAccreditationCertificateIfDue(
         await tx.$queryRaw`SELECT id FROM "AgentApplication" WHERE id = ${fresh.agentId} FOR UPDATE`
         const agent = await tx.agentApplication.findUnique({ where: { id: fresh.agentId }, include: { certificates: true } })
         if (!agent || !accreditationCertificateDue(fresh, agent)) return null
-        const serial = await nextCertSerial()
+        const serial = await nextCertSerial(tx)
         await tx.certificate.create({
           data: {
             serial,

@@ -1,0 +1,754 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  CAMPUS_ROOMS, floorOf, halls, stops, liftLandings, type Stop,
+  directory,
+  faculty,
+  roomLabel,
+  type CampusRoomId,
+  type CampusStaff,
+} from "./campus-data";
+import { CampusMap, Navigator } from "./CampusMap";
+import {Review,track,useHub} from "./CampusHub";
+import {LectureDoor} from "./CampusBoard";
+import Office from './Office'
+import {modes,type Snapshot} from '../../lib/campus-office'
+import {useCampusVisit} from "./CampusPresence";
+import {StudyRoom} from "./CampusStudyHall";
+import { Hall, Reception } from "./CampusHall";
+import CampusAcademic from "./CampusAcademic";
+import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
+import { CampusAmbience } from "./CampusAmbience";
+import { CampusLibrary, type Shelf } from "./CampusLibrary";
+import { CampusService, ServiceFallback, type Service } from "./CampusService";
+import { CampusDesk, useVisitData } from "./CampusDesk";
+import { deskFor, visits } from "./campus-services";
+import { CAMPUS_VISITOR_MODEL } from "./campus-avatars";
+import { campusDeskFromHash, campusDeskLink } from "./campus-desk-links";
+import type { CampusSceneApi } from "./campus-scene";
+
+type Status = "loading" | "ready" | "simple" | "error";
+
+export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/admin" | "/dashboard" } = {}) {
+  const [library, setLibrary] = useState<Shelf | null>(null);
+  const studyStop = halls.find(h=>h.id==="study-hall")!;
+  const [inLibrary, setInLibrary] = useState(false);
+  const [service, showService] = useState<Service | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const apiRef = useRef<CampusSceneApi | null>(null);
+  const liftDialog = useRef<HTMLDialogElement>(null);
+  const openLift = useCallback(()=>{
+    const panel=liftDialog.current;
+    if (!panel || panel.open) return;
+    apiRef.current?.setPaused(true);
+    panel.showModal();
+  },[]);
+  const [wing,setWing] = useState(false);
+  const [hall,setHall] = useState<string|null>(null);
+  const [initialSession,enterSession]=useState("");
+  const [activity,setActivity] = useState<string|null>(null);
+  const [interest,chooseInterest] = useState("");
+  const [prior,remember] = useState("");
+  const [mapFromDesk,fromDesk] = useState(false);
+  const mapButtonRef = useRef<HTMLButtonElement>(null);
+
+  const dialogueRef = useRef<HTMLElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const fallbackTitleRef = useRef<HTMLHeadingElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const restoreFocusRef = useRef(false);
+  const [status, setStatus] = useState<Status>("loading");
+  const simpleView = status === "simple" || status === "error";
+  const [progress, setProgress] = useState(0);
+  const [sceneAttempt, setSceneAttempt] = useState(0);
+  const [chooseDirectory, setChooseDirectory] = useState(false);
+  const switchingToDirectory = useRef(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [shareLink, setShareLink] = useState("");
+  const lastDeskHash = useRef<string | null>(null);
+  const [degraded, setDegraded] = useState<string[]>([]);
+  const [retrying, setRetrying] = useState(false);
+  const missingVisitor = degraded.includes(`${CAMPUS_VISITOR_MODEL}.glb`);
+  const missingReception = degraded.includes("campus-receptionist.glb");
+  const missingStaff = degraded.includes("woman-suit.glb");
+  const missingCharacters = missingVisitor || missingReception || missingStaff;
+  const missingLabels = [
+    missingVisitor ? "شخصية الزائر" : "",
+    missingReception ? "موظفة الاستقبال" : "",
+    missingStaff ? "شخصيات المكاتب" : "",
+  ].filter(Boolean).join("، ");
+  const [nearId, setNearId] = useState<string | null>(null);
+  const [room, setRoom] = useState<CampusRoomId | "corridor">("lobby");
+  const [talkingTo, setTalkingTo] = useState<CampusStaff | null>(null);
+  const transfer = useRef<{ desk: string; question: string } | null>(null);
+  const [forwarded, setForwarded] = useState("");
+  const [topicId, setTopicId] = useState<string | null>(null);
+  const [up, setUp] = useState(false);
+  const [stairs, setStairs] = useState(false);
+  const [destination, setDestination] = useState<Stop | null>(null);
+  const [programId, selectProgram] = useState("");
+  const clearTransfer = useCallback(() => {
+    transfer.current = null;
+    chooseInterest(""); remember(""); selectProgram("");
+    setForwarded("");
+  }, []);
+  const { data, retry } = useVisitData(clearTransfer);
+  useCampusVisit(status==="ready"||status==="simple"?
+    (library||inLibrary?"library":activity||hall||(status==="simple"?"directory":wing?"second":up?"first":"ground")):"",data===null);
+  const hub=useHub(data);
+  const profile=talkingTo?hub?.profiles?.[talkingTo.id]:undefined;
+  const setService=(s:Service|null)=>{
+    if(s)track(talkingTo?.id||"reception",s.href.startsWith("/apply?program=")?"apply":s.href.includes("tab=payments")?"payment":"service");
+    showService(s);
+  };
+  useEffect(()=>{track("reception","visit");},[]);
+  useEffect(()=>{
+    if(status==="ready" && hub?.profiles) apiRef.current?.uniforms(Object.fromEntries(Object.entries(hub.profiles).map(([id,p])=>[id,p.tint])));
+  },[hub,status]);
+  const program = data?.programs.length === 1 && !["reception", "admissions-officer", "finance-scholarships"].includes(talkingTo?.id ?? "") ? data.programs[0] : data?.programs.find(p => p.id === programId);
+  useEffect(() => {
+    if (status !== "ready") return;
+    apiRef.current?.setAdvisor(program?.supervisor ?? null);
+    const markers = data?.cards.filter(c => (!program || !c.programId || c.programId === program.id)
+      && ["مراجعة الفاتورة", "فتح المحاضرات", "فتح التقييمات", "تتبّع الطلب"].includes(c.label))
+      .map(c => c.desk === "exams-appeals" ? "faculty-exams" : c.desk) ?? [];
+    apiRef.current?.setTasks(markers);
+  }, [data, program, status]);
+  const [live,updateLive]=useState<Snapshot>()
+  const staffAt=useCallback((scope:string)=>{
+    const available=live?.cards.filter(c=>!c.incoming&&(!program||!c.program||program.id===c.program))||[]
+    return available.find(c=>c.scope===scope&&c.mode==='available')||available.find(c=>c.scope===scope&&c.mode!=='offline')||available.find(c=>c.scope===scope)
+  },[live,program])
+  const scope=talkingTo?.id==='administration'?'admin':talkingTo?.id==='lecturer'?'lecturer':'advisor'
+  const humanDesk=['advisor','academic-supervisor','administration','lecturer'].includes(talkingTo?.id||'')
+  const staffMember=staffAt(scope)
+  useEffect(()=>{
+    const labels:Record<string,string>={}
+    for(const role of ['advisor','lecturer','admin']){
+      const member=staffAt(role)
+      if(member&&member.mode!=='offline'){
+        labels[role==='admin'?'administration':role]=member.name+' · '+modes[member.mode]
+        if(role==='advisor')labels['academic-supervisor']=labels.advisor
+      }
+    }
+    apiRef.current?.setOfficeLabels?.(labels)
+  },[staffAt,status])
+  const applicant = !!program && "applicantOnly" in program && !!program.applicantOnly;
+  const [night, setNight] = useState(false);
+  const [overview, setOverview] = useState(false);
+  const [showMap, setShowMap] = useState(false);
+  const openMap = () => {
+    fromDesk(!!talkingTo);
+    if (!talkingTo) apiRef.current?.setPaused(true);
+    setShowMap(true);
+  };
+  const closeMap = () => {
+    setShowMap(false);
+    if (!talkingTo) apiRef.current?.setPaused(false);
+    if (!mapFromDesk) mapButtonRef.current?.focus({preventScroll:true});
+  };
+  const [knob, setKnob] = useState({ x: 0, y: 0 });
+  const joystickId = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (chooseDirectory) return;
+    let cancelled = false;
+    let api: CampusSceneApi | null = null;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const releaseScene = (forceContextLoss = true) => {
+      const previous = api;
+      api = null;
+      apiRef.current = null;
+      previous?.dispose(forceContextLoss);
+    };
+    const useFallback = () => {
+      if (cancelled) return;
+      cancelled = true;
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      setShowMap(false);
+      setStatus("error");
+      releaseScene();
+    };
+    const onContextLost = (event: Event) => {
+      event.preventDefault();
+      // Give the renderer its own context-loss callback before releasing it.
+      queueMicrotask(useFallback);
+    };
+    canvas.addEventListener("webglcontextlost", onContextLost);
+    // three.js is fetched here and nowhere else, so /campus is the only
+    // route that ever pays for the 3D bundle.
+    (async () => {
+      // Shared desk links open the lightweight directory; the visitor can
+      // explicitly start the 3D scene afterwards.
+      if (sceneAttempt === 0 && (window.location.hash === "#directory" || campusDeskFromHash(window.location.hash))) {
+        await Promise.resolve();
+        if (!cancelled) { setChooseDirectory(true); setStatus("simple"); }
+        return;
+      }
+      // Signage is drawn on canvas, so Cairo must be in before the scene
+      // is built or every plaque falls back to a system font.
+      await Promise.race([
+        Promise.all([
+          document.fonts.load("800 92px Cairo"),
+          document.fonts.load("700 52px Cairo"),
+        ]).catch(() => []),
+        new Promise((resolve) => setTimeout(resolve, 2500)),
+      ]);
+      const { createCampusScene } = await import("./campus-scene");
+      if (cancelled) return;
+      api = createCampusScene(canvas, {
+        onLift:openLift, onFloor: setUp, onHall:setHall, onWing:setWing,
+        onLibrary: setInLibrary,
+        onStairs: setStairs,
+        onNear: setNearId,
+        onRoom: setRoom,
+        onProgress: (fraction) => { if (!cancelled) setProgress(fraction); },
+        onDegraded: (files) => { if (!cancelled) setDegraded(files); },
+      });
+      apiRef.current = api;
+      // The loading screen is real: it stays until every texture, person
+      // and piece of furniture is in and the first frame has rendered.
+      await api.whenReady;
+      if (!cancelled) setStatus("ready");
+    })().catch(useFallback);
+    return () => {
+      cancelled = true;
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      releaseScene(!switchingToDirectory.current);
+    };
+  }, [chooseDirectory, sceneAttempt, openLift]);
+
+  useEffect(() => {
+    if (simpleView && !talkingTo) fallbackTitleRef.current?.focus({ preventScroll: true });
+  }, [simpleView, talkingTo]);
+
+  function enterDirectory() {
+    switchingToDirectory.current = true;
+    window.history.replaceState(window.history.state, "", "#directory");
+    lastDeskHash.current = "#directory";
+    joystickId.current = null;
+    setKnob({ x: 0, y: 0 });
+    setShowMap(false);setDestination(null);
+    setChooseDirectory(true);
+    setStatus("simple");
+  }
+
+  function retryScene() {
+    if (window.location.hash === "#directory") {
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+      lastDeskHash.current = null;
+    }
+    switchingToDirectory.current = false;
+    setChooseDirectory(false);
+    joystickId.current = null;
+    setKnob({ x: 0, y: 0 });
+    setNearId(null);
+    setDestination(null);
+    setStairs(false);
+    setWing(false);setHall(null);setInLibrary(false);
+    setUp(false);
+    setRoom("lobby");
+    setNight(false);
+    setOverview(false);
+    setDegraded([]);
+    setProgress(0);
+    setStatus("loading");
+    setSceneAttempt(attempt => attempt + 1);
+  }
+
+  // Keep reloads in the lightweight directory, even after changing desks.
+  const syncDirectory = useCallback((person?: CampusStaff) => {
+    const current = window.location.hash;
+    if (current !== "#directory" && !campusDeskFromHash(current)) return;
+    const hash = person ? `#desk=${person.id}` : "#directory";
+    if (current !== hash) window.history.replaceState(window.history.state, "", hash);
+    lastDeskHash.current = hash;
+  }, []);
+
+  const openDialogue = useCallback((person: CampusStaff) => {
+    const current = document.activeElement;
+    if (current instanceof HTMLElement && !dialogueRef.current?.contains(current)) {
+      returnFocusRef.current = current.closest("#campus-map") ? mapButtonRef.current : current;
+    }
+    setDestination(null);
+    apiRef.current?.guide(null);
+    setOverview(false);
+    apiRef.current?.setOverview(false);
+    syncDirectory(person);
+    setForwarded(transfer.current?.desk === person.id ? transfer.current.question : "");
+    transfer.current = null;
+    setTalkingTo(person);
+    setCollapsed(false);
+    setShareLink("");
+    setTopicId(null);
+    setShowMap(false);
+    apiRef.current?.setPaused(true, person.id);
+  }, [syncDirectory]);
+
+  const closeDialogue = useCallback((focusScene = false) => {
+    if (focusScene) returnFocusRef.current = canvasRef.current;
+    syncDirectory();
+    restoreFocusRef.current = true;
+    setTalkingTo(null);
+    setTopicId(null);
+    apiRef.current?.setPaused(false);
+  }, [syncDirectory]);
+
+  useEffect(() => {
+    if (status === "loading") return;
+    const applyDeskLink = () => {
+      const hash = window.location.hash;
+      if (lastDeskHash.current === hash) return;
+      lastDeskHash.current = hash;
+      if (hash === "#directory" && status === "simple" && dialogueRef.current) {
+        closeDialogue();
+        return;
+      }
+      const person = campusDeskFromHash(hash);
+      if (!person) return;
+      apiRef.current?.visit(person.id);
+      openDialogue(person);
+    };
+    applyDeskLink();
+    window.addEventListener("hashchange", applyDeskLink);
+    return () => window.removeEventListener("hashchange", applyDeskLink);
+  }, [closeDialogue, openDialogue, status]);
+
+  useEffect(() => {
+    if (talkingTo) {
+      closeButtonRef.current?.focus({ preventScroll: true });
+    } else if (restoreFocusRef.current) {
+      restoreFocusRef.current = false;
+      const previous = returnFocusRef.current;
+      returnFocusRef.current = null;
+      const fallback = status === "ready" ? canvasRef.current : fallbackTitleRef.current;
+      if (previous?.isConnected && previous !== document.body && previous.getClientRects().length) {
+        previous.focus({ preventScroll: true });
+      } else {
+        fallback?.focus({ preventScroll: true });
+      }
+    }
+  }, [talkingTo, status]);
+
+  const near = directory.find((p) => p.id === nearId) ?? null;
+  const topic = talkingTo?.topics.find((t) => t.id === topicId) ?? null;
+
+  const moveJoystick = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    let x = (e.clientX - (rect.left + rect.width / 2)) / (rect.width / 2);
+    let y = (e.clientY - (rect.top + rect.height / 2)) / (rect.height / 2);
+    const length = Math.hypot(x, y);
+    if (length > 1) { x /= length; y /= length; }
+    setKnob({ x, y });
+    apiRef.current?.setJoystick(x, y);
+  };
+  const endJoystick = () => {
+    joystickId.current = null;
+    setKnob({ x: 0, y: 0 });
+    apiRef.current?.setJoystick(0, 0);
+  };
+
+  const visit = (id: string) => {
+    const person = id === "reception" ? directory[0] : id === "appeal" ? directory.find(p => p.id === "faculty-exams") : deskFor(id);
+    if (!person) return;
+    if (status === "ready") apiRef.current?.visit(person.id);
+    openDialogue(person);
+    setTopicId(id === "reception" ? null : id);
+  };
+
+  const move = (id: string, walk: boolean, question?: string, exact=false) => {
+    const person = directory.find(p => p.id === (!exact && id === "exams-appeals" ? "faculty-exams" : id));
+    if (!person) return;
+    setShowMap(false);
+    setOverview(false);
+    transfer.current = question ? { desk: person.id, question } : null;
+    if (walk && status === "ready") {
+      closeDialogue(true);
+      setDestination(person);
+      apiRef.current?.setOverview(false);
+      apiRef.current?.guide(person.id);
+      canvasRef.current?.focus({preventScroll:true});
+    } else {
+      if (status === "ready") apiRef.current?.visit(person.id);
+      openDialogue(person);
+    }
+  };
+
+  const openLibrary = (shelf: Shelf) => {
+    setShowMap(false);
+    if (!talkingTo && status === "ready") {
+      setOverview(false);
+      setDestination(null);
+      apiRef.current?.guide(null);
+      if (!inLibrary) apiRef.current?.library();
+      apiRef.current?.setPaused(true);
+    }
+    setLibrary(shelf);
+  };
+  const openStop = (stop:Stop,walk=false,explore=false) => {
+    if ("room" in stop) return move(stop.id,walk,undefined,true);
+    if (talkingTo) closeDialogue();
+    setShowMap(false);setOverview(false);apiRef.current?.setOverview(false);
+    if (walk && status==="ready") {
+      apiRef.current?.setPaused(false);
+      apiRef.current?.guide(stop.id);
+      setDestination(stop);
+      canvasRef.current?.focus({preventScroll:true});
+      return;
+    }
+    setDestination(null);
+    apiRef.current?.guide(null);
+    apiRef.current?.setPaused(true);
+    if(stop.id==="library") {
+      if(!inLibrary) apiRef.current?.library();
+      setLibrary("research");
+    } else {
+      if(hall!==stop.id) apiRef.current?.wing(stop.id);
+      if(explore && status==="ready"){
+        apiRef.current?.setPaused(false);
+        canvasRef.current?.focus({preventScroll:true});
+      }else setActivity(stop.id);
+    }
+  };
+  const leaveHall = () => {enterSession("");setActivity(null);apiRef.current?.setPaused(false);};
+  const goFloor = (floor:number) => {
+    setOverview(false);
+    if(floor===2) apiRef.current?.wing();
+    else apiRef.current?.lift(floor===1);
+    canvasRef.current?.focus({preventScroll:true});
+  };
+  const floorIndex=wing?2:up?1:0;
+  const interestCard=data?.cards.find(c=>c.label==="فتح طلب الالتحاق" && c.programId===interest);
+  const arrived=!!destination && (nearId===destination.id || hall===destination.id || (inLibrary && destination.id==="library"));
+  const hallLabel=halls.find(h=>h.id===hall)?.role;
+
+  return (
+    <main dir="rtl" className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
+      {data?.name&&<div className="absolute left-3 top-[24%] z-40 text-xs">
+        <Office key={data.name} view="campus" campus program={program?.id} desk={talkingTo?.id} map={showMap} onSnapshot={updateLive} hide={simpleView||!!talkingTo||!!activity||!!library||showMap||status==='loading'}/>
+      </div>}
+      <div className={talkingTo || showMap || status === "loading" ? "hidden" : "absolute bottom-16 right-3 z-50 flex flex-col items-end gap-2"}>
+        <CampusAmbience quiet={!!talkingTo || !!service || !!library || !!activity || status === "loading"} />
+        {status === "ready" && <button type="button" className="rounded-full bg-[#e7ce9d] px-3 py-2 text-xs font-black text-[#132443]" onClick={() => openLibrary("research")}>{inLibrary ? "تصفّح الرفوف" : "المكتبة العامة"}</button>}
+        {status === "ready" && <button type="button" className="rounded-full bg-teal-800 px-3 py-2 text-xs font-black text-white" onClick={() => openStop(studyStop)}>قاعة المذاكرة</button>}
+      </div>
+      {activity==="study-hall" ? <StudyRoom close={leaveHall}/> : activity && <Hall initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={data} openService={service=>{leaveHall();setService(service);}} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
+      {library && <CampusLibrary start={library} close={() => {
+        setLibrary(null);
+        if (!talkingTo) apiRef.current?.setPaused(false);
+      }} />}
+      {service && <CampusService service={service} close={() => { setService(null); retry(); }} />}
+      {/* Site announcements belong to the platform shell, not to a
+          full-screen 3D room: hidden here, in campus code only. The root
+          layout itself is untouched — see docs/campus-preview.md. */}
+      <style>{`.site-announcements-shell { display: none !important; }`}</style>
+      {!chooseDirectory && <canvas
+        key={sceneAttempt}
+        ref={canvasRef}
+        className="absolute inset-0 h-full w-full touch-none focus-visible:outline focus-visible:-outline-offset-4 focus-visible:outline-sky-200"
+        aria-label="مقر الأكاديمية ثلاثي الأبعاد القابل للتجول"
+        tabIndex={status === "ready" && !talkingTo && !showMap ? 0 : -1}
+        aria-keyshortcuts="W A S D Q E ArrowUp ArrowDown ArrowLeft ArrowRight F Enter"
+        onKeyDown={event => {
+          if (status !== "ready" || talkingTo || showMap || !near || event.repeat || !isCampusTalkKey(event.nativeEvent)) return;
+          event.preventDefault();
+          openDialogue(near);
+        }}
+      />}
+
+      {status==="ready" && <dialog ref={liftDialog} dir="rtl" aria-labelledby="lift-title"
+        className="m-auto w-[min(92vw,360px)] max-h-[90dvh] overflow-y-auto rounded-3xl border border-amber-200/40 bg-[#10233a] p-4 text-white shadow-2xl backdrop:bg-slate-950/70"
+        onClose={()=>{
+          if (!showMap && !talkingTo && !activity && !library && !service) {
+            apiRef.current?.setPaused(false);
+            canvasRef.current?.focus({preventScroll:true});
+          }
+        }}>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 id="lift-title" className="font-black text-amber-200">المصعد · اختر الطابق</h2>
+          <button type="button" className="rounded-xl bg-white/10 px-3 py-2 text-sm" onClick={()=>liftDialog.current?.close()}>إغلاق ×</button>
+        </div>
+        {[2,1,0].map(i=>{
+          const here=floorIndex===i;
+          return <button type="button" key={i} disabled={here} aria-current={here?"location":undefined}
+            aria-label={liftLandings[i].label} className={"mb-2 flex w-full items-center gap-3 rounded-xl border p-3 text-right text-sm font-bold "+(here?"border-amber-200 bg-amber-100/10 text-amber-100":"border-white/20 bg-teal-800 hover:bg-teal-700")}
+            onClick={()=>{liftDialog.current?.close();goFloor(i);}}>
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-slate-950/50 text-lg">{["٠","١","٢"][i]}</span>
+            <span className="flex-1">{liftLandings[i].label}
+              {destination && floorOf(destination.id)===i && <small className="block">وجهتك · {destination.role}</small>}</span>
+            <span>{here?"أنت هنا":i>floorIndex?"صعود ↑":"نزول ↓"}</span>
+          </button>;
+        })}
+      </dialog>}
+
+      {/* Header */}
+      <header hidden={!!talkingTo || status !== "ready"} className="pointer-events-none absolute inset-x-0 top-0 z-20 flex [&[hidden]]:hidden items-start justify-between gap-2 p-2 sm:p-4">
+        <div className="pointer-events-auto rounded-2xl border border-white/15 bg-[#0d1628]/90 px-2.5 py-1.5 sm:px-4 sm:py-2.5 shadow-xl">
+          <h1 className="whitespace-nowrap text-[12px] font-black leading-tight sm:text-xl">مقر الأكاديمية الافتراضي</h1>
+          <p className="text-[10px] leading-4 text-sky-200/90 sm:text-xs">
+            {wing ? hallLabel || "الثاني · الأنشطة" : up ? inLibrary ? "الأول · المكتبة العامة" : "الأول · الشؤون الأكاديمية" : roomLabel(room)} · معاينة تجريبية
+          </p>
+          <details className="mt-1 max-w-[11rem] text-[11px] leading-5 text-sky-100">
+            <summary className="cursor-pointer">كيف أتجوّل؟</summary>
+            <p>اضغط باب المصعد أو زر «المصعد» لاختيار الطابق. الخريطة تنقلك للمكاتب. على الجوال استخدم عصا المشي؛ وعلى الكمبيوتر ركّز على المشهد واستعمل الأسهم، ثم Enter للحديث.</p>
+          </details>
+        </div>
+        <div className="pointer-events-auto flex flex-wrap justify-end gap-1.5">
+          <button ref={mapButtonRef} type="button" aria-expanded={showMap} aria-controls={showMap ? "campus-map" : undefined} onClick={() => showMap ? closeMap() : openMap()} className="rounded-full bg-[#f5cf83] px-3 py-2 text-xs font-black text-slate-950 shadow-lg">
+            الخريطة
+          </button>
+          <button type="button" onClick={enterDirectory} className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]">
+            العرض الخفيف
+          </button>
+          <button
+            type="button"
+            onClick={() => { const next = !overview; setOverview(next); apiRef.current?.setOverview(next); }}
+            className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]"
+          >
+            {overview ? "خلف الشخصية" : "علوي"}
+          </button>
+          <button
+            type="button"
+            onClick={() => { const next = !night; setNight(next); apiRef.current?.setNight(next); }}
+            className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]"
+          >
+            {night ? "نهاري" : "ليلي"}
+          </button>
+          <a href={exitHref} className="rounded-full border border-[#c9a45c]/50 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs text-[#e8cd96] shadow-lg hover:bg-[#16233d]">
+            خروج
+          </a>
+        </div>
+      </header>
+
+      {degraded.length > 0 && status === "ready" && !showMap && !talkingTo && (
+        <div role="alert" className="absolute inset-x-2 top-20 z-30 mx-auto flex w-fit max-w-[95%] items-center gap-2 rounded-xl bg-[#2a1f08]/95 px-2 py-1 text-xs text-amber-100 sm:top-24">
+          <span>
+            {missingVisitor && !missingStaff && !missingReception && degraded.length === 1
+              ? "تعذّر عرض شخصيتك" : `عناصر ناقصة (${degraded.length})`}
+            {missingLabels && (missingStaff || missingReception) && <span className="block">{missingLabels}</span>}
+          </span>
+          {missingCharacters && <button type="button" disabled={retrying} onClick={async () => {
+            setRetrying(true);
+            try { await apiRef.current?.retryCharacters(); }
+            finally { setRetrying(false); }
+          }} className="rounded-full bg-amber-300 px-3 py-2 font-black text-[#241a05]">
+            {retrying ? "جارٍ التحميل…" : "إعادة المحاولة"}
+          </button>}
+          {!missingCharacters || !missingVisitor ? <button type="button" disabled={retrying} onClick={retryScene}
+            className={missingCharacters ? "rounded-lg px-2 py-1 text-amber-100 underline" : "rounded-full bg-amber-300 px-3 py-2 font-black text-[#241a05]"}>
+            إعادة تشغيل المشهد
+          </button> : null}
+        </div>
+      )}
+
+      {status === "ready" && !talkingTo && !showMap && (
+        <nav aria-label="دليل الزيارة" className={`absolute inset-x-0 z-20 flex justify-center gap-2 text-xs font-bold ${degraded.length ? "top-36" : "top-[104px] sm:top-24"}`}>
+          {stairs && <div className="absolute top-12 flex max-w-full gap-2">
+            {stairs && <button type="button" onClick={() => {setOverview(false); apiRef.current?.stairs(!up);}} className="rounded-xl bg-teal-800 p-3">{up ? "انزل الدرج" : "اصعد الدرج"}</button>}
+          </div>}
+          {!stairs && !destination && up && !wing && room === "lobby" && (
+            <div className="absolute top-12 flex gap-2">
+              <button type="button" onClick={() => visit("contact")} className="rounded-xl bg-teal-900 px-4 py-2">المشرف</button>
+              <button type="button" onClick={() => visit("lecture")} className="rounded-xl bg-teal-900 px-4 py-2">المحاضِرة</button>
+            </div>
+          )}
+          <button type="button" className="rounded-full bg-[#eed29a] px-4 py-2.5 text-[#132443] shadow-lg" onClick={() => visit("reception")}>ماذا تحتاج اليوم؟</button>
+          <button type="button" aria-haspopup="dialog" className="rounded-full border border-amber-200/50 bg-[#102442] px-4 py-2.5 shadow-lg" onClick={openLift}>المصعد ↕</button>
+        </nav>
+      )}
+      {showMap && <CampusMap counts={live?.counts} api={apiRef} close={closeMap} choose={openStop} current={destination} canWalk={status==="ready"}/>}
+      {status==="ready" && !talkingTo && !showMap && <>
+        {destination && <Navigator api={apiRef} stop={destination} open={openMap} arrived={arrived} goFloor={()=>goFloor(floorOf(destination.id))} cancel={()=>{apiRef.current?.guide(null);setDestination(null);}}/>}
+        {wing && !activity && !destination && hall==="lecture-hall" && data?.name && <LectureDoor enter={id=>{enterSession(id);openStop(halls[0]);}}/>}
+        {wing && <button type="button" className="absolute bottom-[22%] left-1/2 z-20 -translate-x-1/2 rounded-xl bg-teal-800 px-4 py-3 text-xs font-bold" onClick={()=>hall?openStop(stops.find(s=>s.id===hall)!):openMap()}>{hallLabel?"دخول · "+hallLabel:"دليل القاعات"}</button>}
+      </>}
+      {status === "loading" && (
+        <div className="absolute inset-0 z-40 grid place-items-center bg-[#0c1424]">
+          <div className="w-[min(320px,84vw)] text-center">
+            <div className="mx-auto mb-5 grid h-20 w-20 place-items-center rounded-full border-2 border-[#c9a45c]/70 bg-[#13203c] text-sm font-black tracking-widest text-[#e8cd96] shadow-2xl">
+              AACT
+            </div>
+            <p className="text-lg font-black">جارٍ تجهيز مقر الأكاديمية…</p>
+            <p className="mt-1 text-sm text-white/60">الخامات والأشخاص والأثاث، ثم يفتح الباب</p>
+            <div
+              className="mt-5 h-2 overflow-hidden rounded-full bg-white/10"
+              role="progressbar"
+              aria-valuenow={Math.round(progress * 100)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="تقدم تحميل المقر"
+            >
+              <div
+                className="h-full rounded-full bg-[#c9a45c] transition-[width] duration-300"
+                style={{ width: `${Math.round(progress * 100)}%` }}
+              />
+            </div>
+            <p className="mt-2 text-xs font-bold text-[#e8cd96]">{Math.round(progress * 100)}%</p>
+          </div>
+        </div>
+      )}
+
+      {simpleView && !talkingTo && (
+        <section className="absolute inset-0 z-40 overflow-y-auto bg-[#0c1424] p-4 pt-24">
+          <div className="mx-auto max-w-xl">
+            <a href={exitHref} className="mb-3 inline-block rounded-full bg-white/10 px-4 py-2">خروج</a>
+            <span aria-hidden="true" className="mb-2 block h-12 w-12 bg-contain bg-center bg-no-repeat" style={{ backgroundImage: "url(/aact-logo.png)" }} />
+            <h2 ref={fallbackTitleRef} tabIndex={-1} className="mb-1 text-lg font-black">{status === "simple" ? "دليل مكاتب الأكاديمية" : "تعذّر تشغيل العرض ثلاثي الأبعاد على هذا الجهاز"}</h2>
+            <p className="mb-4 text-sm text-white/70">
+              يمكنك استخدام الخدمات والحوار من دليل المكاتب.
+              {status === "simple" ? "هذا العرض لا يحمّل الرسوميات الثلاثية. يمكنك تشغيل التجوّل إذا أردت." : "إذا عاد دعم الرسوميات، يمكنك إعادة تشغيل التجوّل الثلاثي الأبعاد."}
+            </p>
+            {data?.name && (
+              <button type="button" className="mb-3 block w-full rounded-xl bg-teal-800 px-4 py-3 font-bold text-white"
+                onClick={() => window.dispatchEvent(new Event("campus-office"))}>
+                المكتب المباشر
+              </button>
+            )}
+            <button type="button" className="mb-3 rounded-xl bg-teal-800 px-5 py-3 font-bold" onClick={openMap}>خريطة المقر والقاعات</button>
+            <button type="button" onClick={retryScene} className="mb-4 rounded-full bg-teal-800 px-4 py-2 font-bold">{status === "simple" ? "تشغيل التجوّل الثلاثي الأبعاد" : "إعادة تشغيل التجوّل"}</button>
+            <button type="button" className="mb-4 block w-full rounded-xl bg-[#eed29a] px-4 py-3 font-bold text-slate-900" onClick={() => openLibrary("research")}>المكتبة العامة · الأبحاث والكتب وشروح الوحدات</button>
+            <button type="button" className="mb-4 block w-full rounded-xl bg-teal-800 px-4 py-3 font-bold text-white" onClick={() => openStop(studyStop)}>قاعة المذاكرة · من يذاكر الآن</button>
+            {[...CAMPUS_ROOMS, {id:"faculty", name:"الطابق الأول", tagline:"المشرفون والمحاضرون والامتحانات والبحوث"}].map((r) => (
+              <div key={r.id} className="mb-3 rounded-2xl border border-white/12 bg-white/5 p-3">
+                <h3 className="font-black">{r.name}</h3>
+                <p className="mb-2 text-xs text-white/60">{r.tagline}</p>
+                {directory.filter((p) => faculty.includes(p) ? r.id === "faculty" : p.room === r.id).map((p) => (
+                  <button key={p.id} type="button" onClick={() => openDialogue(p)} className="mb-1.5 block w-full rounded-xl bg-[#16233d] px-3 py-2.5 text-right text-sm hover:bg-[#1d2f52]">
+                    <b>{p.role}</b> <span className="text-white/60">— {p.specialty}</span>
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {status === "ready" && !talkingTo && (
+        <>
+          <p className="pointer-events-none absolute bottom-3 right-3 z-10 hidden max-w-[240px] rounded-xl bg-[#0d1628]/80 px-3 py-2 text-[11px] leading-5 text-white/75 sm:block">
+            ركّز على المشهد بالنقر أو Tab · المشي: WASD أو الأسهم · التحدث: F أو Enter
+          </p>
+          <p className="pointer-events-none absolute bottom-3 right-3 z-10 rounded-xl bg-[#0d1628]/80 px-3 py-2 text-[11px] text-white/75 sm:hidden">
+            العصا للمشي · اسحب للكاميرا
+          </p>
+
+          {near && !showMap && (
+            <button
+              type="button"
+              onClick={() => openDialogue(near)}
+              className="absolute bottom-28 [@media(max-height:420px)]:bottom-2 left-1/2 z-20 -translate-x-1/2 rounded-full border border-[#e8cd96] bg-[#1f6f8b] px-4 py-2.5 text-[13px] font-black shadow-2xl hover:bg-[#2787a8] sm:bottom-24"
+            >
+              <span className="block text-[11px] text-amber-100" aria-hidden="true">
+                {near.id === "finance-scholarships" ? "مكتب الدفع والمنح" :
+                  near.id === "admissions-officer" ? "مكتب القبول والتسجيل" : "المكتب الأقرب"}
+              </span>
+              تحدث مع {near.role}
+            </button>
+          )}
+
+          {/* Touch joystick, physically bottom-left in both directions */}
+          <div
+            role="application"
+            aria-label="عصا تحكم المشي"
+            className="absolute bottom-4 left-4 z-20 h-24 w-24 touch-none rounded-full border border-white/25 bg-[#0d1628]/55 shadow-2xl sm:h-28 sm:w-28"
+            onPointerDown={(e) => { joystickId.current = e.pointerId; e.currentTarget.setPointerCapture(e.pointerId); moveJoystick(e); }}
+            onPointerMove={(e) => { if (joystickId.current === e.pointerId) moveJoystick(e); }}
+            onPointerUp={endJoystick}
+            onPointerCancel={endJoystick}
+          >
+            <div className="absolute inset-0 grid place-items-center text-[10px] font-bold text-white/45">امشِ</div>
+            <div
+              className="absolute left-1/2 top-1/2 h-11 w-11 rounded-full border border-[#e8cd96]/80 bg-[#24365c]/95 shadow-xl"
+              style={{ transform: `translate(calc(-50% + ${knob.x * 26}px), calc(-50% + ${knob.y * 26}px))` }}
+            />
+          </div>
+        </>
+      )}
+
+      {talkingTo && (
+        <section
+          className={`absolute inset-x-0 bottom-0 z-50 ${simpleView ? "max-h-[75dvh]" : "max-h-[44dvh]"} sm:max-h-[85dvh] overflow-y-auto rounded-t-3xl border-t border-[#c9a45c]/50 bg-[#0d1628]/98 p-4 shadow-2xl sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[460px] sm:rounded-3xl sm:border`}
+          key={talkingTo.id}
+          ref={dialogueRef}
+          aria-label={`حوار ${talkingTo.role}`}
+          onKeyDown={event => {
+            if (event.key !== "Escape" || hasNativeKeyChord(event.nativeEvent)) return;
+            event.preventDefault();
+            closeDialogue();
+          }}
+        >
+          <div className="mb-2 flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-black">{talkingTo.id === "advisor" && program?.supervisor ? program.supervisor : [profile?.name,talkingTo.role].filter(Boolean).join(" · ")}</h2>
+              <p className="text-xs text-sky-200/85">{talkingTo.specialty}</p>
+            </div>
+            <button ref={closeButtonRef} type="button" onClick={() => closeDialogue()} className="shrink-0 rounded-full bg-white/10 px-3.5 py-1.5 text-xs font-bold hover:bg-white/20">
+              {simpleView ? "العودة إلى الدليل" : "إغلاق والعودة للمشي"}
+            </button>
+          </div>
+          <div className="mb-2 flex flex-wrap gap-2">
+            <button type="button" aria-controls="campus-dialogue-content" aria-expanded={!collapsed}
+              className="rounded-full bg-white/10 px-3 py-1.5 text-xs"
+              onClick={() => setCollapsed(value => !value)}>{collapsed ? "إظهار بطاقة الحوار" : "طيّ بطاقة الحوار"}</button>
+            <button type="button" className="rounded-full bg-white/10 px-3 py-1.5 text-xs" onClick={() => {
+              const link = campusDeskLink(talkingTo.id);
+              if (link) setShareLink(new URL(link, window.location.origin).href);
+            }}>رابط المكتب</button>
+          </div>
+          {shareLink && <input aria-label="رابط المكتب للمشاركة" dir="ltr" readOnly value={shareLink}
+            onFocus={event => event.currentTarget.select()}
+            className="mb-2 w-full min-w-0 rounded-xl bg-white/10 p-2 text-sm" />}
+          <div id="campus-dialogue-content" hidden={collapsed}>
+          <button type="button" onClick={openMap} className="mb-2 rounded-xl bg-white/10 p-2 text-xs">خريطة المقر والقاعات</button>
+          {hub?.news?.[talkingTo.id] && <p className="whitespace-pre-line rounded-lg bg-amber-100 p-2 text-slate-900">{hub.news[talkingTo.id]}</p>}
+          {interestCard && <button type="button" className="mx-2 mb-2 rounded-xl border border-teal-400 p-2 text-xs" onClick={()=>{chooseInterest("");remember("");}}>اهتمام الزيارة · {interestCard.title} ×</button>}
+          <p className="mb-2 text-xs leading-5 text-amber-200">
+            {data?.name ? "أهلًا " + data.name + " · " : ""}{talkingTo.id === "advisor" && program?.supervisor ? "الرمز لا يمثّل هيئة مشرفك الحقيقي" : "دليل افتراضي"} · تفتح الخدمات في صفحة منفصلة.
+          </p>
+          {humanDesk&&data?.name&&<div className="mb-3 rounded-xl bg-teal-950 p-3 text-sm">
+            <p>{staffMember?staffMember.name+' · '+modes[staffMember.mode]:'المكاتب البشرية'} · {staffMember?.mode==='offline'?'اترك رسالة أو اطلب موعدًا':'تواصل مع شخص'}</p>
+            <button type="button" className="my-2 rounded-xl bg-white px-3 py-2 font-bold text-teal-950" onClick={()=>window.dispatchEvent(new Event('campus-office'))}>فتح المكتب المباشر</button>
+            <p>الأسئلة والصوت في الدليل أدناه مع المساعد الذكي.</p>
+          </div>}
+          {data === undefined && <p role="status" className="mb-2 text-xs">جارٍ قراءة الخدمات…</p>}
+          {data === null && <ServiceFallback open={setService} />}
+          {data === null && <button type="button" onClick={retry} className="mb-2 text-sm text-amber-100">تعذّر تحديث الخدمات · أعد المحاولة</button>}
+          {data && data.programs.length > 1 && <select aria-label="اختر البرنامج" className="mb-2 w-full rounded-xl bg-[#24365c] p-2" value={program?.id ?? ""} onChange={e => selectProgram(e.target.value)}>
+            <option value="">اختر برنامجك</option>
+            {data.programs.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+          </select>}
+          <p aria-live="polite" className="mb-3 text-sm leading-6">{talkingTo.greeting}</p>
+          {talkingTo.id==="reception" && data && <Reception enterLecture={id=>{enterSession(id);openStop(halls[0]);}} data={data} openService={setService} choose={id=>move(id,false)} interest={chooseInterest}/>}
+          {program && !applicant &&
+            ["academic-supervisor", "advisor", "exams-appeals", "faculty-exams"].includes(talkingTo.id) &&
+            <CampusAcademic key={program.id} programId={program.id} />}
+          {data && <Review key={talkingTo.id} desk={talkingTo.id} tickets={hub?.tickets}/>}
+          {data && <CampusDesk openHall={openStop} profile={profile} key={JSON.stringify([talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary}
+            interest={interestCard?.title} remember={remember} prior={prior} onInterest={chooseInterest} initialQuestion={topic?.question ?? forwarded} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
+          {talkingTo.id === "reception" && (
+            <div className="mb-3">
+              <div className="grid gap-2">
+                {visits.map(v => (
+                  <div className="flex gap-1.5" key={v.id}>
+                    <button type="button" onClick={() => visit(v.id)} className="flex-1 rounded-xl border border-teal-300/25 bg-teal-900 px-2 py-2 text-sm font-bold hover:bg-teal-700">{v.label}</button>
+                    {status === "ready" && <button type="button" onClick={() => move(deskFor(v.id)?.id ?? "reception",true)} className="rounded-xl bg-white/10 px-3 text-xs text-amber-100">دلّني مشيًا</button>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {talkingTo.id !== "reception" && (
+              <button type="button" onClick={() => visit("reception")} className="rounded-full px-3 py-2 text-sm text-amber-200">خدمة أخرى من الاستقبال</button>
+            )}
+            {talkingTo.id === "admissions-officer" && <button type="button" onClick={() => visit("pay")} className="rounded-full bg-teal-800 px-3 py-2 text-sm">انتقل إلى مسؤولة الدفع</button>}
+            {talkingTo.id === "academic-supervisor" && <button type="button" onClick={() => visit("contact")} className="rounded-full bg-teal-800 px-3 py-2 text-sm">اصعد إلى مكتب المشرف</button>}
+          </div>
+          </div>
+        </section>
+      )}
+    </main>
+  );
+}

@@ -1,0 +1,109 @@
+"use client";
+
+import { useRef, useState } from "react";
+
+type Work = { total: number; missingTitles: string[] };
+type Brief = {
+  decision: { status: string } | null;
+  periodEnded: boolean; periodEndAt: string | null; examTaken: boolean; pendingCount: number;
+  provisionalAverage: number | null; units: Work & { graded: number }; assignments: Work & { submitted: number };
+};
+type Exam = {
+  id: string; title: string; semester: number; decisionBrief?: Brief | null;
+  progression?: { open: boolean }; activityWindow?: { open: boolean; canResume?: boolean };
+  readiness?: { readyMarked: boolean }; tuitionGate?: { allowed: boolean };
+};
+export type ExamRecord = {
+  program: { id: string; titleAr: string }; enrollmentId: string; decisionActive: boolean; archiveMode?: string | null;
+  semesterExams: Exam[]; units: { id: string; title: string; examId?: string; semester: number }[];
+};
+
+export function raiseState(data: ExamRecord, exam: Exam) {
+  const b = exam.decisionBrief;
+  if (data.archiveMode || !data.decisionActive || !data.enrollmentId || !b) return "راجع حالة الرفع في البرنامج.";
+  const status = b.decision?.status ?? "NONE";
+  if (status === "DECIDED") return "نتيجة الفصل معتمدة.";
+  if (status === "RAISED") return "رُفعت النتيجة للإدارة بانتظار الاعتماد.";
+  if (b.periodEnded) return "انتهى الفصل. تتابع المنصة الرفع التلقائي عند اكتمال الشروط.";
+  if (status === "INTENT") return "طلب الرفع محفوظ وينتظر اكتمال شروط التصحيح.";
+  if (!b.examTaken) return "لم يتأكد تقديم امتحان الفصل بعد. تحقّق من التسليم قبل الرفع.";
+  if (!["NONE", "WITHDRAWN"].includes(status) || b.periodEnded !== false || b.examTaken !== true) return "راجع حالة الفصل.";
+  return "";
+}
+
+const button = "my-2 rounded-lg bg-teal-700 px-3 py-2 font-bold disabled:opacity-50";
+function Raise({ data, exam, refresh }: { data: ExamRecord; exam: Exam; refresh: () => void }) {
+  const [review, show] = useState(false);
+  const [consent, agree] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, report] = useState("");
+  const locked = useRef(false);
+  const b = exam.decisionBrief;
+  const state = raiseState(data, exam);
+  if (state || !b) return <p>{state}</p>;
+
+  async function submit() {
+    if (!review || !consent || locked.current || state) return;
+    locked.current = true;
+    setBusy(true);
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 18000);
+    try {
+      const programId = data.program.id;
+      const check = await fetch("/api/progress?programId=" + encodeURIComponent(programId), { cache: "no-store", signal: controller.signal });
+      if (!check.ok) throw Error();
+      const current: ExamRecord = await check.json();
+      const match = current.semesterExams.find(e => e.id === exam.id && e.semester === exam.semester);
+      if (current.enrollmentId !== data.enrollmentId || current.program.id !== programId || !match ||
+          raiseState(current, match) || JSON.stringify(match.decisionBrief) !== JSON.stringify(b)) {
+        report("تغيّر السجل. لم يُرسل الطلب. حدّث الحالة وراجع النواقص مجددًا.");
+        return;
+      }
+      const res = await fetch("/api/progress", {
+        method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "SEMESTER_DECISION", programId, semester: exam.semester, intent: "EARLY_FINISH", consentToZeros: consent }),
+      });
+      const result = await res.json();
+      if (!res.ok || !result.ok) {
+        report(result.error || "تعذّر تأكيد طلبك. حدّث الحالة قبل أي محاولة أخرى.");
+        return;
+      }
+      report(result.decision?.status === "RAISED" ? "رُفعت نتيجة الفصل للإدارة بانتظار الاعتماد. راجع حالة الطلب في البرنامج."
+        : result.decision?.status === "INTENT" ? "حُفظ طلبك وينتظر اكتمال التصحيح. لم تُرفع النتيجة بعد."
+        : "راجع حالة طلبك في البرنامج قبل تكراره.");
+    } catch { report("تعذّر تأكيد النتيجة. حدّث الحالة وتحقق من سجل البرنامج قبل إعادة الطلب."); }
+    finally { window.clearTimeout(timeout); setBusy(false); }
+  }
+  if (message) return <div role="status">{message}<button type="button" className={button} onClick={refresh}>تحديث الحالة</button></div>;
+  if (!review) return <button type="button" className={button} onClick={() => show(true)}>مراجعة ورفع نتيجة الفصل {exam.semester} للاعتماد</button>;
+  return <div className="mt-2 space-y-2 rounded-xl border border-amber-300 p-3">
+    <b>{data.program.titleAr} · الفصل {exam.semester} · {exam.title}</b>
+    <p>المعدل المؤقت {b.provisionalAverage ?? "غير متاح"} · بانتظار التصحيح {b.pendingCount}</p>
+    <p>الوحدات المصحّحة {b.units.graded} من {b.units.total} · الواجبات المقدّمة {b.assignments.submitted} من {b.assignments.total}</p>
+    {[...b.units.missingTitles, ...b.assignments.missingTitles].map((name,i) => <p key={i}>ناقص · {name}</p>)}
+    <label className="block text-amber-100"><input type="checkbox" checked={consent} disabled={busy} onChange={e => agree(e.target.checked)} /> أطلب إنهاء هذا الفصل مبكرًا وأوافق على احتساب الأعمال غير المقدّمة صفرًا وإغلاق الفصل عند الاعتماد والتنازل عن استكمالها بعده.</label>
+    <button type="button" className={button} disabled={busy || !consent} onClick={submit}>{busy ? "جارٍ التحقق…" : "تأكيد طلب رفع نتيجة الفصل للإدارة"}</button>
+    <button type="button" disabled={busy} className="mx-2 underline" onClick={() => { agree(false); show(false); }}>إلغاء واستكمال أعمالي</button>
+  </div>;
+}
+
+export function CampusExam({ data, refresh }: { data: ExamRecord; refresh: () => void }) {
+  if (data.archiveMode) return <p>البرنامج مؤرشف، راجع حالة التسجيل والتجديد في البرنامج.</p>;
+  return <>
+    {data.semesterExams.map(e => {
+      const ready = (e.semester === 1 || e.progression?.open) && e.tuitionGate?.allowed && e.readiness?.readyMarked &&
+        (e.activityWindow?.open || e.activityWindow?.canResume);
+      const end = e.decisionBrief?.periodEndAt;
+      return <div key={e.id} className="my-3 border-t border-white/30 pt-2">
+        <b>{e.title} · الفصل {e.semester}</b>
+        {end && <p>نهاية فترة الفصل بتوقيت غزة · {new Date(end).toLocaleString("ar-PS",{ timeZone:"Asia/Gaza" })}</p>}
+        {ready && <a className="block underline" target="_blank" rel="noopener noreferrer" href={"/exam/" + encodeURIComponent(e.id) + "?kind=final"}>فتح شاشة امتحان الفصل والتحقق من المحاولة ↗</a>}
+        <Raise data={data} exam={e} refresh={refresh} />
+      </div>;
+    })}
+    <details><summary className="cursor-pointer">اختبارات الوحدات والتماس إعادة الفتح</summary>
+      {data.units.filter(u => u.examId).map(u => <a key={u.id} className="block py-2 underline" target="_blank" rel="noopener noreferrer" href={"/exam/" + encodeURIComponent(u.examId!)}>فتح اختبار {u.title} · الفصل {u.semester} ↗</a>)}
+      {!data.units.some(u => u.examId) && <p>لا يوجد اختبار وحدة ظاهر في سجلك.</p>}
+    </details>
+  </>;
+}

@@ -1,0 +1,87 @@
+"use client";
+import {useEffect,useRef,useState} from "react";
+const btn="rounded-lg bg-teal-800 px-3 py-2 text-sm text-white disabled:opacity-50";
+export function Participation({id,join,connected}:{id:string;join:string;connected:(v:boolean)=>void}){
+  const [open,display]=useState(false);
+  const [busy,lock]=useState(false);
+  const [msg,tell]=useState("");
+  const frame=useRef<HTMLIFrameElement>(null);
+  const requested=useRef(false);
+  useEffect(()=>{
+    function receive(e:MessageEvent){
+      if(!frame.current||e.origin!==location.origin||e.source!==frame.current.contentWindow||e.data?.id!==id)return;
+      if(e.data.type==="campus-zoom"){
+        connected(e.data.connected===true);
+        tell(e.data.connected===true?"أبلغ Zoom عن الاتصال. اعتماد الحضور بيد المحاضر.":"انتهى اتصال Zoom.");
+      }
+    }
+    window.addEventListener("message",receive);
+    return ()=>{window.removeEventListener("message",receive);connected(false);};
+  },[id,connected]);
+  async function participate(){
+    if(join==="embedded"){requested.current=true;display(true);return;}
+    const tab=window.open("about:blank","_blank");
+    if(!tab){tell("اسمح بفتح تبويب اللقاء وأعد المحاولة.");return;}
+    tab.opener=null;
+    lock(true);tell("");
+    try{
+      const r=await fetch("/api/my/lectures/"+encodeURIComponent(id)+"/join",{method:"POST",cache:"no-store",redirect:"error"});
+      const data=await r.json();
+      if(!r.ok)throw Error(data.error||"تعذّر الانضمام.");
+      const url=new URL(data.meetingUrl);
+      if(url.protocol!=="https:"||data.zoomSdk||data.provider==="ZOOM"||tab.closed)throw Error("تغيّر إعداد اللقاء. حدّث القاعة.");
+      tab.location.replace(url.href);
+      tell("فُتح رابط اللقاء. يتحقّق المحاضر من الحضور."+(data.meetingPasscode?" رمز الدخول "+data.meetingPasscode:""));
+    }catch(e){tab.close();tell(e instanceof Error?e.message:"تعذّر فتح اللقاء.");}
+    finally{lock(false);}
+  }
+  return <div className="my-2 space-y-2">
+    {!open?<button disabled={busy} className={btn} onClick={()=>void participate()}>بدء المشاركة{join==="embedded"?" عبر Zoom":" ↗"}</button>:<>
+      <iframe ref={frame} src={"/lecture-room/"+encodeURIComponent(id)} title="لقاء Zoom المباشر"
+        allow="camera 'self'; microphone 'self'; fullscreen 'self'; display-capture 'self'" allowFullScreen
+        onLoad={()=>{if(requested.current){requested.current=false;frame.current?.contentWindow?.postMessage({type:"campus-start",id},location.origin);}}}
+        className="h-[62dvh] w-full rounded-xl border bg-white"/>
+      <button className={btn} onClick={()=>{connected(false);display(false);tell("");}}>إغلاق Zoom والعودة للمقاعد</button>{" "}
+      <a className="underline" href={"/lecture-room/"+encodeURIComponent(id)} target="_blank" rel="noopener noreferrer">فتح القاعة في تبويب مستقل</a>
+    </>}
+    <p role="status">{msg}</p>
+  </div>;
+}
+
+type Roster={enrolledStudents:{id:string;name:string}[];attendances:{userId:string;status:string}[]};
+export function Attendance({id}:{id:string}){
+  const [data,show]=useState<Roster>();
+  const [message,tell]=useState("");
+  const [busy,lock]=useState(false);
+  const url="/api/admin/lectures/sessions/"+encodeURIComponent(id)+"/attendance";
+  async function load(userId?:string,status?:string){
+    lock(true);tell("");
+    try{
+      if(userId){
+        const saved=await fetch(url,{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({userId,status})});
+        if(!saved.ok)throw Error();
+      }
+      const r=await fetch(url,{cache:"no-store"});
+      if(!r.ok)throw Error();
+      show(await r.json());if(userId)tell("حُدّث سجل الحضور الرسمي.");
+    }catch{show(undefined);tell("تعذّر التحقق. حدّث السجل قبل تكرار العملية.");}
+    finally{lock(false);}
+  }
+  return <details className="rounded-xl border p-2">
+    <summary>سجل الحضور الرسمي · للمحاضر والإدارة</summary>
+    <button className={btn} disabled={busy} onClick={()=>void load()}>عرض وتحديث السجل</button>
+    <p>{message}</p>
+    {data?.enrolledStudents.map(s=>{
+      const state=data.attendances.find(a=>a.userId===s.id)?.status;
+      return <div key={s.id} className="my-2 flex flex-wrap items-center gap-2">
+        <span>{s.name} · {state==="PRESENT"?"حاضر":state==="ABSENT"?"غائب":state==="JOINED"?"حاول الانضمام":"لم يسجّل محاولة"}</span>
+        {["PRESENT","ABSENT"].map(value=>{
+          const label=value==="PRESENT"?"حاضر":"غائب";
+          return <button key={value} disabled={busy||state===value} className={btn} onClick={()=>{
+            if(window.confirm("اعتماد "+s.name+" · "+label+"؟"))void load(s.id,value);
+          }}>{label}</button>;
+        })}
+      </div>;
+    })}
+  </details>;
+}

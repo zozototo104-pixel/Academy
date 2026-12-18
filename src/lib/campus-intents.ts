@@ -1,0 +1,59 @@
+// The desk shortcuts and HTTP answers share the same ordered Arabic intents.
+// Specific phrases take precedence over
+// generic words like طلب and برنامج, while still offering other matches.
+export const visits = [
+  { id: "register", label: "أسجّل في برنامج", match: /تسجيل|سجل|التحاق|قبول|برنامج|برامج|تقديم|اقدم|تخصص|معادل|التحق|قدملي|انضم للبرنامج|register/ },
+  { id: "status", label: "أتتبّع طلبي", match: /طلب|كود التتبع|تتبع|متابع.*قبول|تم قبولي|قبلتوني|ناقص|نواقص|مستند|مرفق|وثيق|وثائق|اوراق/ },
+  { id: "pay", label: "أدفع فاتورة", match: /دفع(?!تي|ة|ات|ه)|سدد|سداد|فاتور|فواتير|رسوم|مبلغ|وصل الدفع|ايصال|حوال[ةه]|تحويل بنكي|usdt|باينانس|علي مصاري|كم علي|قديش علي|شو علي|ذمتي|invoice|payment/ },
+  { id: "scholarship", label: "أستفسر عن منحة", match: /منح|اعفاء|اعفا|كود الخصم|قائمه الانتظار|قائمة الانتظار|خصم دراسي/ },
+  { id: "contact", label: "أسأل مشرفي", match: /مشرف|اشراف|supervisor/ },
+  { id: "lecture", label: "أحضر محاضرة", match: /محاضر|لقاء|زوم|zoom|lecture|دفعتي|اسم الدفعة|جدول الدفعة/ },
+  { id: "appeal", label: "امتحان أو التماس", match: /امتحان|اختبار|امتحن|اختبر|رفع (?:ال)?(?:درج|علام|نتيج|اجاب)|ارفع (?:ال)?(?:درج|علام|نتيج|اجاب)|التماس|اعتراض|تقييم|exam/ },
+  { id: "login", label: "أحتاج دعمًا", match: /دخول|حساب|تفعيل البريد|تاكيد البريد|التحقق من البريد|مرور|دعم|باسورد|باسوورد|رمز التحقق/ },
+  { id: "research", label: "البحوث والمناقشات", match: /(?:^|\s)(?:ال)?بحث|بحوث|ابحاث|باحث|رسالتي|رسالة (ال)?(ماجستير|دكتوراه)|اطروح|مناقش/ },
+  { id: "certificates", label: "شهاداتي", match: /شهاد|وثيقة التخرج|^(?:ال)?تخرج$/ },
+  { id: "semester-two", label: "فتح الفصل الثاني", match: /فصل.*(ثاني|تاني|٢|2|مقفل|مغلق|مسكر)|فتح الفصل|مقفل|مغلق/ },
+  { id: "installments", label: "التقسيط والاسترداد", match: /قسط|اقساط|تقسيط|استرد|استرجاع/ },
+  { id: "progress", label: "تقدّمي وجدولي", match: /تقدمي|وصلت|جدول|مواعيدي|وحدات|وحد[هة]|فصل|دروسي|دراستي/ },
+  { id: "mode", label: "أنماط الدراسة", match: /نمط|انماط|الي[هة] الدراس|دراس.*ذاتي|ذكاء اصطناعي|محاضر بشري|الفرق بين.*(?:بشري|ذكاء)/ },
+  { id: "attempts", label: "محاولات الامتحان", match: /محاول/ },
+  { id: "renew", label: "تجديد الفصل", match: /تجديد|تمديد|اجدد|انتهت مدة/ },
+  { id: "bug", label: "عطل تقني", match: /عطل|خلل|لا يعمل|لا تعمل|مش شغال|خطا/ },
+  { id: "escalate", label: "أراجع الإدارة", match: /لم تحل|لم يعرف المكتب|احكي مع حدا|تواصل مع الاكاديمي|تصعيد|اشتك|شكو[ىي]|شكاي[هة]|(?:^|مكتب |مع |اراجع )الادار[ةه](?:$|[؟?])|الادار[ةه] (?:عن|بخصوص)/ },
+] as const;
+
+export type CampusIntent = typeof visits[number]["id"];
+
+export function suggest(question: string) {
+  const q = question.normalize("NFKC").toLowerCase().replace(/[أإآٱ]/g, "ا")
+    .replace(/[ً-ْـٰ]/g, "").replace(/\s+/g, " ").trim();
+  const matches = visits.filter(v => v.match.test(q));
+  const preferred: CampusIntent[] = [
+    "bug", "escalate", "installments", "scholarship", "attempts", "renew",
+    "semester-two", "mode", "certificates", "research", "appeal", "contact", "lecture",
+    "pay", "progress", "login",
+  ];
+  if (/وثائق.*تسجيل|تسجيل.*وثائق/.test(q)) preferred.unshift("register");
+  if (/وصل.*طلب|طلب.*وصل/.test(q)) preferred.unshift("status");
+  if (/معادل/.test(q)) preferred.unshift("register");
+  if (/تسجيل الدخول|كلم[هة] المرور/.test(q)) preferred.unshift("login");
+  if (/تتبع|متابع|حال[ةه]|طلبي|تم قبولي|قبلتوني|نواقص|ناقص|مستند|مرفق|وثيق|وثائق|اوراق/.test(q)) preferred.push("status");
+  if (!preferred.includes("register")) preferred.push("register");
+  if (!preferred.includes("status")) preferred.push("status");
+  if (/منح|اعفا/.test(q) && !/استرداد|تقسيط/.test(q)) preferred.unshift("scholarship");
+  else if (/دفع|سداد|فاتور/.test(q) && !/منح|اعفا|استرد|تقسيط|قسط|دفعتي/.test(q) && /رسوم|التحاق/.test(q)) preferred.unshift("pay");
+  return matches.sort((a, b) => preferred.indexOf(a.id) - preferred.indexOf(b.id));
+}
+
+
+// Shared between map search and the desk reply. Match whole book words so
+// "مكتب" and "كتابة" cannot redirect a visitor to the library.
+export function campusDestination(text: string) {
+  const q = text.normalize("NFKC").replace(/[أإآٱ]/g,"ا").replace(/[ً-ْـٰ]/g,"")
+    .replace(/ة/g,"ه").replace(/[^ء-ي0-9]+/g," ").trim();
+  if (/مكتبه|محاضر(?:ات|ه) (?:ال)?ورقي|شروح الوحد|ابحاث منشور|بحث منشور/.test(q)) return "library";
+  if (/^(?:(?:بدي|وين|اين|فين|عندكم|الاقي|اريد|احمل|تحميل|اقرا|قراءه|ابحث عن|عن|علي|على|في|ممكن) )*(?:ال)?(?:كتب|كتاب)(?:$| عام| للقراءه| للتحميل)/.test(q)) return "library";
+  if (/قاعه (?:ال)?محاضر(?:ه|ات)|^وين المحاضرات$|^المحاضرات$/.test(q)) return "lecture-hall";
+  if (/(?:امتحان|اختبار) تجريبي|اتدرب علي الامتحان|اتدرب على الامتحان/.test(q)) return "practice";
+  if (/^(?:وين اروح|مين بساعدني|انا ضايع|الاستقبال)$/.test(q)) return "reception";
+}

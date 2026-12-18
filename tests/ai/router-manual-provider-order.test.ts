@@ -429,4 +429,34 @@ describe('administrator-registered OpenAI-compatible providers', () => {
     expect(ui).toContain('إضافة مزوّد ذكاء اصطناعي جديد')
     expect(ui).toContain('تحديث النماذج المجانية')
   })
+
+  test('connection test stops at the first account-scope 429 instead of burning the minute quota', () => {
+    // Haris's production screenshot 2026-12-18: APINEX account cap hit on the
+    // first model, then repeated identically for the next three models.
+    const apinex = 'Rate limit exceeded. Max 5 requests per minute for this account. Retry in 22s. Upgrade to 30-200 RPM: https://apinex.bond/subscriptions'
+    const stop = textAi.accountRateLimitStopMessage({ provider: 'CUSTOM_F5A79D3C013C', model: 'free/glm-5.3', message: apinex, status: 429 })
+    expect(stop).toContain('حد الطلبات على مستوى الحساب')
+    expect(stop).toContain('5 طلبات بالدقيقة')
+    expect(stop).toContain('انتظر 22 ثانية')
+    expect(stop).toContain('لم تُجرَّب باقي النماذج')
+    // Same verdict when the provider error carries no numeric status.
+    expect(textAi.accountRateLimitStopMessage({ provider: 'CUSTOM_F5A79D3C013C', model: 'free/glm-5.3', message: apinex })).toContain('انتظر 22 ثانية')
+    // Model-scope failures keep the locked behaviour: try the next model.
+    expect(textAi.accountRateLimitStopMessage({ provider: 'CUSTOM_X', model: 'free/glm-5.3', message: 'This model is currently available only with a subscription', status: 402 })).toBeNull()
+    expect(textAi.accountRateLimitStopMessage({ provider: 'CUSTOM_X', model: 'free/glm-5.3', message: 'Service unavailable: model overloaded', status: 503 })).toBeNull()
+    expect(textAi.accountRateLimitStopMessage({ provider: 'CUSTOM_X', model: 'free/glm-5.3', message: 'Gateway timeout', status: 504 })).toBeNull()
+    expect(textAi.accountRateLimitStopMessage({ provider: 'OPENROUTER', model: 'qwen-sea-lion-v4-32b-it:free', message: 'api_key account rate limit: 1 request every 1 min per account on qwen-sea-lion-v4-32b-it:free', status: 429 })).toBeNull()
+    // The stop breaks only the model/key loops of the capped provider; the
+    // provider loop continues, because other providers have separate quotas
+    // (fallback_only with a selected provider is the single-provider case).
+    // The wait message stays first in the final result if everything fails.
+    const source = readFileSync(new URL('../../src/lib/text-ai.ts', import.meta.url), 'utf8')
+    const connection = source.slice(source.indexOf('export async function textAiTestConnection()'))
+    expect(connection).toContain('const stopMessage = accountRateLimitStopMessage({ provider, model, message: msg, status })')
+    expect(connection).toContain('modelLoop: for (const model of providerModels)')
+    expect(connection).toContain('break modelLoop')
+    expect(connection).not.toContain('error: accountStop')
+    expect(connection).toContain('[accountStop?.message, ...otherErrors].filter(Boolean).join')
+    expect(connection.indexOf('accountRateLimitStopMessage')).toBeLessThan(connection.indexOf('isNvidiaHardModelFailure(e, msg, status)'))
+  })
 })

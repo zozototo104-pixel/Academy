@@ -753,6 +753,9 @@ export function ApplyView() {
       setDone({ reference: d.reference, invoice: d.invoice || null })
       clearApplyDraft()
       try {
+        if (!isServiceRequest && window.parent !== window && window.name === 'academy-campus-service') {
+          window.parent.postMessage('campus:application-finalized', window.location.origin)
+        }
         window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
         document.documentElement.scrollTop = 0
         document.body.scrollTop = 0

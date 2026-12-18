@@ -962,6 +962,7 @@ model LectureSeries {
 }
 
 model LectureSession {
+  campusEntries CampusBoardEntry[]
   id String @id @default(cuid())
   seriesId String
   series LectureSeries @relation(fields: [seriesId], references: [id], onDelete: Cascade)
@@ -1478,6 +1479,7 @@ model PaymentProof {
 }
 
 model Certificate {
+  ceremony CampusGraduation?
   id          String   @id @default(cuid())
   serial      String   @unique // AACT-C-2026-XXXXX
   qrToken     String   @unique // رمز التحقق داخل QR
@@ -1968,6 +1970,7 @@ model ContactMessage {
 }
 
 model HumanHandoffRequest {
+  campusReply CampusTicketReply?
   id          String   @id @default(cuid())
   requesterId String?
   requester   User?    @relation("HumanHandoffRequester", fields: [requesterId], references: [id], onDelete: SetNull)
@@ -4437,3 +4440,91 @@ model AcademicResearchReviewAssignment {
   @@index([reviewerId, status])
 }
 
+
+model CampusBoardEntry {
+  sessionId String
+  session   LectureSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  audience  String
+  slot      String
+  content   String
+  updatedAt DateTime @updatedAt
+
+  @@id([sessionId, audience, slot])
+  @@index([updatedAt])
+}
+
+model CampusTicketReply {
+  ticketId String @id
+  ticket HumanHandoffRequest @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  body String
+  authorId String
+  updatedAt DateTime @updatedAt
+}
+
+model CampusPresence {
+  social    String?
+  actor     String @id
+  tab       String
+  room      String
+  place     String
+  role      String
+  seat      Int?
+  signal    String
+  zoom      Boolean @default(false)
+  updatedAt DateTime @updatedAt
+
+  @@unique([room, seat])
+  @@index([updatedAt])
+  @@index([room, updatedAt])
+}
+
+model CampusGraduation {
+  certificateId String @id
+  certificate   Certificate @relation(fields: [certificateId], references: [id], onDelete: Cascade)
+  userId        String
+  startedAt     DateTime @default(now())
+  completedAt   DateTime?
+  ticket        String?
+  expiresAt     DateTime
+}
+
+// One current platform location per account, independent of formal attendance.
+model CampusOfficeStatus {
+  userId String @id
+  tab String
+  mode String @default("available")
+  place String
+  seen DateTime
+  @@index([seen])
+}
+
+model CampusOfficeLine {
+  id String @id
+  visitor String
+  host String
+  scope String
+  reference String
+  state String @default("idle")
+  queued DateTime?
+  expires DateTime?
+  token String?
+  offer String?
+  answer String?
+  appointment DateTime?
+  booking String?
+  changed DateTime @default(now())
+  posts CampusOfficePost[]
+  @@index([host, state, queued])
+  @@index([visitor, changed])
+}
+
+model CampusOfficePost {
+  id String @id @default(cuid())
+  lineId String
+  line CampusOfficeLine @relation(fields:[lineId],references:[id],onDelete:Cascade)
+  sender String
+  content String
+  clip String?
+  createdAt DateTime @default(now())
+  @@index([lineId, createdAt])
+}

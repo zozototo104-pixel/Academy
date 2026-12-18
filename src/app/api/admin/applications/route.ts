@@ -262,7 +262,7 @@ export async function PATCH(req: NextRequest) {
         let serial: string | null = null
         let invoiceEmail: any = null
         const issueCertificate = async () => {
-          serial = await nextCertSerial()
+          serial = await nextCertSerial(tx)
           await tx.certificate.create({
             data: {
               serial,

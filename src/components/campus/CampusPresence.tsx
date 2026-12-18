@@ -1,0 +1,173 @@
+"use client";
+import {useEffect,useRef,useState} from "react";
+import type {Location,Social} from "../../lib/campus-layout";
+import type {Person,seating} from "./campus-seats";
+import type {Program} from "./CampusDesk";
+import {halls} from "./campus-data";
+
+const path="/api/campus/presence";
+const btn="rounded-lg bg-teal-800 px-3 py-2 text-sm text-white disabled:opacity-60";
+export function post(url:string,data:object,signal?:AbortSignal){
+  return fetch(url,{method:"POST",headers:{"content-type":"application/json"},cache:"no-store",body:JSON.stringify(data),signal,keepalive:!signal});
+}
+export function useCampusVisit(place:string,offline:boolean){
+  useEffect(()=>{
+    if(!place||!globalThis.crypto?.randomUUID)return;
+    const tab=crypto.randomUUID();
+    const ping=()=>{if(!document.hidden)void post(path,{tab,place,action:"visit",signal:offline?"offline":""}).catch(()=>null);};
+    const exit=()=>{void post(path,{tab,place,action:"exit"}).catch(()=>null);};
+    ping();
+    const timer=setInterval(ping,15000);
+    window.addEventListener("pagehide",exit);document.addEventListener("visibilitychange",ping);
+    return ()=>{clearInterval(timer);window.removeEventListener("pagehide",exit);document.removeEventListener("visibilitychange",ping);exit();};
+  },[place,offline]);
+}
+export function useRoom<T extends {people:Person[]}>(url:string,place:string,scope:string,revision:number,signal:string,zoom:boolean,social?:Social){
+  const position=useRef<Location|undefined>(undefined);
+  const [room,show]=useState<T>();
+  const [error,report]=useState("");
+  const [seat,choose]=useState<number>();
+  const [tab]=useState(()=>crypto.randomUUID());
+  useEffect(()=>{
+    const exit=()=>{void post(url,{tab,action:"leave",place,scope,signal:""}).catch(()=>null);};
+    window.addEventListener("pagehide",exit);
+    return ()=>{window.removeEventListener("pagehide",exit);exit();};
+  },[url,tab,place,scope]);
+  useEffect(()=>{
+    const controller=new AbortController();
+    let timer=0;
+    let failedAt=0;
+    const key=place==="lecture-hall"&&scope?"campus-seat:"+scope:"";
+    let preferred:number|undefined;
+    if(key)try{preferred=Number(sessionStorage.getItem(key))||undefined;}catch{/* private browsing */}
+    async function poll(){
+      try{
+        const r=await post(url,{tab,place,scope,action:"pulse",signal,seat,preferred,zoom,social:social?{...social,position:position.current}:undefined},controller.signal);
+        const value=await r.json();
+        if(controller.signal.aborted)return;
+        if(r.status===409&&seat!==undefined){choose(undefined);report("المقعد مشغول. اختر مقعدًا آخر.");return;}
+        if(!r.ok){if(r.status===403||r.status===401){show(undefined);report(value.error||"لم يعد اللقاء متاحًا.");return;}throw Error();}
+        else {
+          const mine=key?(value as T).people?.find(person=>person.mine)?.seat:null;
+          if(mine&&mine!==preferred){
+            preferred=mine;
+            try{sessionStorage.setItem(key,String(mine));}catch{/* private browsing */}
+          }
+          failedAt=0;show(value);if(seat!==undefined)choose(undefined);report("");
+        }
+      }catch{if(!controller.signal.aborted){failedAt ||= Date.now();if(social||Date.now()-failedAt>30000)show(undefined);report("انقطع التحديث، نحاول مجددًا.");}}
+      if(!controller.signal.aborted)timer=window.setTimeout(poll,social?2600:5000);
+    }
+    void poll();
+    return ()=>{controller.abort();window.clearTimeout(timer);};
+  },[url,tab,place,scope,revision,seat,signal,zoom,social]);
+  return {room,error,choose,position};
+}
+const gestures:Record<string,string>={writing:"يدوّن",hand:"يده مرفوعة",wave:"يلقي التحيّة",help:"يطلب المساعدة",ready:"جاهز",applause:"يصفّق"};
+export function Seats({people,choose,manager=false,position}:{position?:{current:Location|undefined};people:Person[];choose:(n:number)=>void;manager?:boolean}){
+  const mine=people.find(p=>p.mine)?.seat;
+  const [page,turn]=useState(Math.floor(((mine||1)-1)/24));
+  const offset=page*24;
+  const canvas=useRef<HTMLCanvasElement>(null);
+  const stage=useRef<ReturnType<typeof seating>|null>(null);
+  const [simple,fallback]=useState(()=>typeof WebGL2RenderingContext==="undefined");
+  const [walking,walk]=useState(false);
+  const pick=useRef(choose);
+  function sit(n:number){walk(false);stage.current?.walk(false);choose(n);}
+  function toggle(){stage.current?.walk(!walking);walk(!walking);}
+
+  const [loaded,ready]=useState(false);
+  useEffect(()=>{pick.current=choose;},[choose]);
+  useEffect(()=>{
+    let active=true;
+    if(simple)return;
+    void import("./campus-seats").then(({seating})=>{
+      if(active&&canvas.current){stage.current=seating(canvas.current,n=>{if(!manager){stage.current?.walk(false);walk(false);pick.current(n);}},()=>fallback(true),p=>{if(position)position.current=p;});ready(true);}
+    }).catch(()=>{if(active)fallback(true);});
+    return ()=>{active=false;stage.current?.dispose();stage.current=null;};
+  },[manager,simple,position]);
+  useEffect(()=>{if(loaded)stage.current?.draw(people,offset);},[people,loaded,offset]);
+  const last=Math.max(1,...people.map(p=>p.seat||0));
+  return <section className="space-y-2 rounded-xl bg-[#10253c] p-3 text-sm text-white">
+    <div className="flex flex-wrap justify-between gap-2"><b>الموجودون الآن · {people.length}</b>
+    {people.some(p=>p.teacher)&&<span className="text-teal-200">المحاضر أو المشرف موجود</span>}
+    {!manager&&<b className="text-amber-200">{mine?"مقعدك "+mine:"متابعة دون مقعد"}</b>}</div>
+    {!simple&&<canvas ref={canvas} className="w-full rounded-xl" aria-label="مقاعد القاعة المباشرة"/>}
+    {!manager&&!simple&&loaded&&<div className="flex flex-wrap gap-2">
+      <button className={btn} onClick={toggle}>{walking?(mine?"اجلس في مقعدك":"عرض القاعة"):"تجوّل بين المقاعد"}</button>
+      {walking&&<><span>اضغط مطوّلًا للسير في الممر أو اختر كرسيًا للجلوس. يبقى مقعدك محجوزًا.</span>
+        {Object.entries({forward:"↑ للأمام",back:"↓ للخلف",right:"→ يمين",left:"← يسار"}).map(([key,label])=>
+          <button key={key} className={btn+" touch-none select-none"} onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);stage.current?.move(key)}}
+            onLostPointerCapture={()=>stage.current?.move("")} onKeyDown={()=>stage.current?.move(key)} onKeyUp={()=>stage.current?.move("")} onBlur={()=>stage.current?.move("")}>{label}</button>)}</>}
+    </div>}
+    <p>{manager?"حالة المقاعد":"اختر كرسيًا فارغًا أو رقمه · مقعدك بالذهبي"}{people.some(p=>p.peer)?" · الأسماء للمشاركين المؤكّدين فقط":" · المقاعد بأرقامها"}</p>
+    <div dir="ltr" className="grid grid-cols-6 gap-1">{Array.from({length:Math.min(24,250-offset)},(_,i)=>{
+      const n=i+offset+1,p=people.find(person=>person.seat===n);
+      return <button type="button" key={n} disabled={manager||!!p} onClick={()=>sit(n)}
+        aria-label={"مقعد "+n+(p?.mine?" لك":p?" مشغول":" فارغ")}
+        className={"rounded py-2 "+(p?.mine?"bg-amber-200 text-slate-900":p?"bg-teal-700":"bg-white/10")}>{n}{p?.signal?" •":""}</button>;
+    })}</div>
+    {page>0&&<button className={btn} onClick={()=>{if(walking)toggle();turn(page-1)}}>السابق</button>}
+    {offset+24<=last&&<button className={btn} onClick={()=>{if(walking)toggle();turn(page+1)}}>صفوف أخرى</button>}
+    {people.filter(p=>p.signal).map(p=><p key={p.seat}>مقعد {p.seat} · {gestures[p.signal]}</p>)}
+  </section>;
+}
+type Choice={id:string;title:string};
+function Space({place,scope,close}:{place:string;scope:string;close:()=>void}){
+  const [signal,set]=useState("");
+  const {room,error,choose}=useRoom(path,place,scope,0,signal,false);
+  return <div className="space-y-2 text-slate-900">
+    {error&&<p role="alert">{error}</p>}
+    {room&&<><Seats people={room.people} choose={choose}/>
+    <div className="flex flex-wrap gap-2">{Object.entries({wave:"تحية",ready:"جاهز",help:"أحتاج مساعدة",applause:"تصفيق"}).map(([k,v])=>
+      <button key={k} aria-pressed={signal===k} className={btn} onClick={()=>set(k===signal?"":k)}>{signal===k?"إلغاء · ":""}{v}</button>)}</div></>}
+    <button className="underline" onClick={close}>مغادرة الجلسة</button>
+  </div>;
+}
+export function SharedSpace({place,programs=[]}:{place:string;programs?:Program[]}){
+  const [scope,set]=useState("");
+  const [meetings,list]=useState<Choice[]>();
+  const [message,report]=useState("");
+  const privateRoom=place==="meetings";
+  const common=["library","career","lounge","international"].includes(place);
+  const choices=privateRoom?meetings:common?[{id:"commons",title:"المساحة المشتركة"}]:programs.filter(p=>!p.applicantOnly);
+  async function load(){
+    try{const r=await fetch(path+"?meetings=1",{cache:"no-store"});if(!r.ok)throw Error();list((await r.json()).choices);}
+    catch{report("تعذّر تحميل المواعيد. تحقّق من حساب الإشراف.");}
+  }
+  if(scope)return <Space key={scope} scope={scope} place={place} close={()=>set("")}/>;
+  return <details className="my-2 rounded-xl border bg-white p-3 text-sm text-slate-900">
+    <summary className="cursor-pointer font-bold">{privateRoom?"لقاء خاص مع المشرف":"التفاعل المباشر مع الحاضرين"}</summary>
+    <p className="my-2">{privateRoom?"للطالب والمشرف المعيّن فقط":common?"للحسابات الطلابية المؤكّدة":"للمؤهلين في نفس البرنامج"} · يظهر رقم المقعد والإشارات فقط.</p>
+    {privateRoom&&!meetings&&<button className={btn} onClick={()=>void load()}>عرض لقاءاتي</button>} {message}
+    {choices?.map(c=><button key={c.id} className={btn+" m-1"} onClick={()=>set(c.id)}>دخول · {c.title}</button>)}
+    {choices?.length===0&&<p>لا توجد جلسة لهذا الحساب.</p>}
+  </details>;
+}
+type Stats={users:number;guests:number;students:number;staff:number;floors:number[];places:{place:string;count:number;help:number;problems:number}[];sessions:{id:string;title:string;students:number;managers:number;hands:number;zoom:number}[]};
+const names:Record<string,string>={ground:"البهو والمكاتب",first:"الممر الأكاديمي",second:"ممر الأنشطة",library:"المكتبة",directory:"العرض الخفيف"};
+export function LiveAdmin(){
+  const [stats,show]=useState<Stats>();
+  const [error,report]=useState(false);
+  useEffect(()=>{
+    const c=new AbortController();
+    let timer=0;
+    async function refresh(){
+      try{const r=await fetch(path,{cache:"no-store",signal:c.signal});if(!r.ok)throw Error();
+        const data=await r.json();if(!c.signal.aborted){show(data);report(false);}
+      }catch{if(!c.signal.aborted){show(undefined);report(true);}}
+      if(!c.signal.aborted)timer=window.setTimeout(refresh,12000);
+    }
+    void refresh();return ()=>{c.abort();clearTimeout(timer);};
+  },[]);
+  return <section className="my-4 space-y-2 rounded-2xl bg-slate-900 p-4 text-sm text-white">
+    <h3 className="text-lg font-bold text-amber-200">المقر الآن · آخر ٣٥ ثانية</h3>
+    {error?"تعذّر الاتصال بخدمة الحضور":!stats?"جارٍ الاتصال…":<>
+    <p>المتصلون {stats.users} · زوار {stats.guests} · طلاب {stats.students} · الطاقم {stats.staff}</p>
+    <p>الأرضي {stats.floors[0]} · الأول {stats.floors[1]} · الثاني {stats.floors[2]}</p>
+    {stats.places.map(p=><p key={p.place}>{names[p.place]||halls.find(h=>h.id===p.place)?.role} · {p.count} · مساعدة {p.help} · تعذّر تحميل البيانات {p.problems}</p>)}
+    <h4 className="font-bold text-teal-200">اللقاءات الجارية والقريبة</h4>
+    {stats.sessions.map(s=><p key={s.id}>{s.title} · طلاب {s.students} · محاضرون وإدارة {s.managers} · أيدٍ مرفوعة {s.hands} · اتصال Zoom حسب المتصفح {s.zoom}</p>)}
+    <small>الأعداد تقديرية حسب اتصال المتصفح ولا تعتمد الحضور الرسمي.</small></>}
+  </section>;
+}

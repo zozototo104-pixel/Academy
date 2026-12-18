@@ -37,3 +37,28 @@ export function directNeonPreviewMigrationUrl(connection: string): string {
   endpoint.searchParams.delete('pgbouncer')
   return endpoint.toString()
 }
+
+// Probe only the read-only identity query. Never repeat a migration here.
+export async function readPreviewIdentity<T>(
+  probe: () => Promise<T>,
+  pause: (ms: number) => Promise<unknown>,
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await probe()
+    } catch (error) {
+      const e = error as { errorCode?: unknown; code?: unknown } | null
+      const code = e?.errorCode ?? e?.code
+      if (code !== 'P1001' && code !== 'P1002' && code !== 'P1017') {
+        console.error('QA identity query failed. Check connection configuration and permissions.')
+        throw error
+      }
+      if (attempt >= delays.length) {
+        console.error('QA identity connection unavailable after retries.')
+        throw error
+      }
+      console.warn('QA identity connection interrupted. Retrying read-only check.')
+      await pause(delays[attempt])
+    }
+  }
+}

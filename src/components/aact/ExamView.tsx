@@ -13,6 +13,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import { useAdminActionDialog } from '@/components/aact/AdminActionDialog'
 import { ReopenAppeal } from '@/components/aact/ReopenAppeal'
+import StudyPulse from '@/components/campus/StudyPulse'
 import {
   ArrowLeft, ArrowRight, Loader2, ClipboardCheck, Bot, Sparkles,
   CheckCircle2, XCircle, AlertTriangle, Trophy, FileQuestion, Timer,
@@ -1054,6 +1055,7 @@ export function ExamView() {
   // ===== Exam taking screen =====
   return (
     <div className="aact-fade-in mx-auto w-full min-w-0 max-w-3xl px-3 py-6 sm:px-4 sm:py-8">
+      <StudyPulse kind="exam" id={data.exam.id} />
       {actionDialog}
       {/* Header */}
       <div className="mb-6">

@@ -1,6 +1,7 @@
 import { PROOF_INTENT_PREFIX } from './payment-proof-write'
 import { db } from '@/lib/db'
 import { VOICE_DEFAULT_DIALECT } from '@/lib/voice-dialect'
+import { nextCertificateSerial } from '@/lib/certificate-identity'
 
 // ===== إعدادات المنصة القابلة للتعديل من لوحة التحكم بدون كود =====
 // القيم الافتراضية مأخوذة من دليل إجراءات وشروط الالتحاق وعقد التمثيل الدولي.
@@ -269,10 +270,9 @@ export async function nextReceiptNo(): Promise<string> {
   return `AACT-REC-${new Date().getFullYear()}-${pad(n)}`
 }
 
-export async function nextCertSerial(): Promise<string> {
-  const c = await db.certificate.count()
-  return `AACT-C-${new Date().getFullYear()}-${pad(c + 1, 5)}`
-}
+// Accreditation, programmes and examinations share a single serial namespace.
+// Use the caller's transaction so allocation never requires a second connection.
+export const nextCertSerial = nextCertificateSerial
 
 export async function nextContractNo(): Promise<string> {
   const c = await db.agentApplication.count({ where: { contractNo: { not: null } } })

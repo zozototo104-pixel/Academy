@@ -1,3 +1,4 @@
+import { graduationInvitation } from '@/lib/campus-graduation'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
@@ -565,10 +566,11 @@ export async function POST(req: NextRequest) {
     }
 
     const cert = result.certificate
+    const invite = graduationInvitation(cert)
     const linkedUser = await db.user.findUnique({ where: { id: cert.userId }, select: { email: true, name: true } })
-    await notify(cert.userId, 'CERTIFICATE', 'تم إصدار شهادتك', `أُصدرت شهادتك لبرنامج «${cert.program}» برقم ${cert.serial} — متاحة في بوابة الطالب.`, 'dashboard')
+    if (result.certificateIssued) await notify(cert.userId, 'CERTIFICATE', 'تم إصدار شهادتك ودعوتك لحفل التخرّج', `أُصدرت شهادتك لبرنامج «${cert.program}» برقم ${cert.serial} — متاحة في بوابة الطالب. ${invite.message}`, invite.href).catch(() => console.error('Certificate notification failed'))
     const email = app?.email || linkedUser?.email
-    if (email && result.certificateIssued) await emailCertificateIssued(email, linkedUser?.name || cert.holderName, cert.program, cert.serial)
+    if (email && result.certificateIssued) await emailCertificateIssued(email, linkedUser?.name || cert.holderName, cert.program, cert.serial, invite)
 
     await audit(
       admin,

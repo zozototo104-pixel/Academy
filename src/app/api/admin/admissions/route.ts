@@ -1,3 +1,4 @@
+import { graduationInvitation } from '@/lib/campus-graduation'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
@@ -675,15 +676,16 @@ export async function PATCH(req: NextRequest) {
         }
 
         const cert = result.certificate
+        const invite = graduationInvitation(cert)
         if (result.certificateIssued && app.userId) {
           await notify(
             app.userId,
             'CERTIFICATE',
             'تم إصدار شهادتك المعتمدة',
-            `أُصدرت شهادتك لبرنامج «${app.program}» برقم ${cert.serial} — متاحة في بوابة الطالب للطباعة والتحقق.`,
-            'dashboard'
+            `أُصدرت شهادتك لبرنامج «${app.program}» برقم ${cert.serial} — متاحة في بوابة الطالب للطباعة والتحقق. ${invite.message}`,
+            invite.href
           ).catch((e) => console.error('certificate notification failed after issuance', e))
-          await emailCertificateIssued(app.email, app.fullName, app.program, cert.serial).catch(() => {})
+          await emailCertificateIssued(app.email, app.fullName, app.program, cert.serial, invite).catch(() => {})
         }
         // The canonical issuer already updated this admission inside its
         // transaction. Do not rewrite its state in an independent operation.

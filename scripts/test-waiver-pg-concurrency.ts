@@ -259,10 +259,12 @@ async function importAppModules(databaseUrl: string) {
   // prepared environment matches the deployed schema.
   try {
     await db.$executeRawUnsafe('CREATE SEQUENCE IF NOT EXISTS payment_receipt_no_seq')
+    // db push omits the shared serial sequence created by the Stage C migration.
+    await db.$executeRawUnsafe('CREATE SEQUENCE IF NOT EXISTS "Certificate_serial_seq"')
   } catch (error) {
-    throw new StageError(`[ENV] WAIVER_PG stage 2: could not create payment_receipt_no_seq — ${describeError(error)}`)
+    throw new StageError(`[ENV] WAIVER_PG stage 2: could not create receipt and certificate sequences — ${describeError(error)}`)
   }
-  console.log('[STAGE 2] Modules imported; receipt sequence present')
+  console.log('[STAGE 2] Modules imported; receipt and certificate sequences present')
   return { db, approvePaymentWaiver, markInvoicePaid }
 }
 
@@ -1034,6 +1036,27 @@ async function main(): Promise<number> {
   await scenarioG(db, approvePaymentWaiver)
   await scenarioAccreditationRecovery(db, approvePaymentWaiver, databaseUrl)
   await scenarioManualAccreditationAudit(db)
+  const { nextCertSerial } = await import('@/lib/settings')
+  const { nextCertificateSerial } = await import('@/lib/certificate-identity')
+  const allocations = await Promise.all(Array.from({ length: 16 }, (_, i) =>
+    db.$transaction((tx: Parameters<typeof nextCertificateSerial>[0]) =>
+      i % 2 ? nextCertSerial(tx) : nextCertificateSerial(tx))))
+  check('accreditation and programme serials share an atomic allocator',
+    new Set(allocations).size === allocations.length && allocations.every(s => /^AACT-C-[0-9]{4}-[0-9]{5,}$/.test(s)),
+    '16 mixed allocations in independent transactions')
+  // Deleting the certificate with the highest serial must never reallocate
+  // that serial: the shared sequence only moves forward.
+  const deletedSerial = await db.$transaction((tx: Parameters<typeof nextCertSerial>[0]) => nextCertSerial(tx))
+  const doomed = await db.certificate.create({ data: {
+    serial: deletedSerial, qrToken: 'serial-delete-probe-' + deletedSerial,
+    type: 'ACCREDITATION', holderName: 'Serial Delete Probe', program: 'Serial Delete Probe',
+  } })
+  await db.certificate.delete({ where: { id: doomed.id } })
+  const afterDeleteSerial = await db.$transaction((tx: Parameters<typeof nextCertificateSerial>[0]) => nextCertificateSerial(tx))
+  const suffix = (s: string) => BigInt(s.split('-').pop()!)
+  check('deleting the highest serial never reallocates it',
+    afterDeleteSerial !== deletedSerial && suffix(afterDeleteSerial) > suffix(deletedSerial),
+    deletedSerial + ' deleted, next allocation ' + afterDeleteSerial)
   if (failures.length) {
     console.error(`\nWAIVER_PG_CONCURRENCY: FAILED — ${failures.length} assertion(s) failed`)
     return 1

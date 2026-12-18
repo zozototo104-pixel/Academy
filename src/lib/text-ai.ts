@@ -174,6 +174,8 @@ export interface TextAiAttachment {
 }
 
 export interface TextAiCallOpts {
+  /** Exclude paid and unclassified requests before provider execution. */
+  confirmedFreeOnly?: boolean
   system: string
   history: TextAiTurn[]
   temperature?: number
@@ -1147,6 +1149,27 @@ export function classifyRateLimitScope(model: string, message: unknown, status?:
   if (/organization|account limit|api[_ -]?key|\bkey\b/i.test(msg) || (/per day/i.test(msg) && /account/i.test(msg))) return 'key'
   if (/per minute|every\s+\d+(?:\.\d+)?\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes)|\brpm\b|\btpm\b/i.test(msg)) return 'model'
   return 'model'
+}
+
+// Connection-test only (Haris 2026-12-18): an account/key-scope 429 means
+// every remaining model/key of the same provider will hit the same cap, so
+// the admin test must stop at the first one instead of burning the minute's
+// quota model by model. Model-scope errors (402 subscription, 503, 504, or a
+// 429 naming a specific model) return null so the test keeps trying the next
+// model, exactly as before. Production routing is untouched.
+export function accountRateLimitStopMessage(args: { provider: string; model: string; message: unknown; status?: number }): string | null {
+  const status = Number(args.status || 0)
+  if (status && status !== 429) return null
+  const msg = String(args.message || '')
+  if (rateLimitMessageMentionsSpecificModel(args.model, msg)) return null
+  const accountScope = /for this account|per account|account[-\s]?(wide|level)?\s*(rate\s*)?limit|rate limit[^.]*\baccount\b|account quota/i.test(msg)
+  if (!accountScope && classifyRateLimitScope(args.model, msg, status || 429) !== 'key') return null
+  if (!accountScope && !/rate.?limit|too many requests|quota/i.test(msg)) return null
+  const retrySeconds = msg.match(/retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*s/i)
+  const retryMinutes = msg.match(/retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*m(?:in)?\b/i)
+  const waitSeconds = retrySeconds ? Math.ceil(Number(retrySeconds[1])) : retryMinutes ? Math.ceil(Number(retryMinutes[1]) * 60) : 0
+  const maxPerMinute = msg.match(/max(?:imum)?\s+(\d+)\s+requests?\s+per\s+minute/i)
+  return `توقف الاختبار عند أول حدّ حساب: مزود ${args.provider} وصل حد الطلبات على مستوى الحساب${maxPerMinute ? ` (${maxPerMinute[1]} طلبات بالدقيقة)` : ''}${waitSeconds > 0 ? ` — انتظر ${waitSeconds} ثانية ثم أعد الاختبار` : ''}. لم تُجرَّب باقي النماذج حتى لا تُحرق حصة الدقيقة.`
 }
 
 function rateLimitCooldownMinutes(e: any, message: string, model?: string): number {
@@ -4944,6 +4967,8 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     // chosen order stands, but a full daily/monthly cap (or paid OFF)
     // must mean zero provider calls, and spend is reserved before calling.
     const paidCall = autoPaid || (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID')
+    if (effectiveOpts.confirmedFreeOnly && (paidCall || s.providerTiers[provider] === 'PAID' ||
+        (autoResolution.autoOverride && batch.tier !== 'free'))) continue
     if (paidCall) {
       if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, autoPaid, preserveDbError)
       if (!paidAvailable) {
@@ -4963,6 +4988,13 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     const sameProviderAlborihiReview = allowAlborihiCrossFamilyVerifier && provider === 'ALBORIHI'
     const discoveredAlborihiModels = sameProviderAlborihiReview ? freeModelDiscoveryEntry('ALBORIHI', s) : null
     const candidateModels = applyModelRestriction(strictCandidateModelsForRequest(s, provider, [...new Set([...providerPreferredModels, ...fallbackModels])], taskLevel, verifierCall, autoResolution.autoOverride), provider, effectiveRestrictToModels)
+      .filter(model => {
+        if (!effectiveOpts.confirmedFreeOnly) return true
+        const tier = modelCapabilitiesFor(provider, s, model)?.costTier
+        if (tier === 'paid' || s.autoPaidModels.has(model.toLowerCase())) return false
+        if (autoResolution.autoOverride) return batch.tier === 'free' && batch.models?.includes(model)
+        return tier === 'free' || s.providerTiers[provider] === 'FREE'
+      })
       .filter((model) => !discoveredAlborihiModels?.discoveryOk || discoveredAlborihiModels.models.some((id) => id.toLowerCase() === model.toLowerCase()))
     const eligibleFamily = (model: string) => {
       if (!sameProviderAlborihiReview) return modelFamilyAllowed(model, excludedFamilies)
@@ -5369,6 +5401,7 @@ export async function textAiTestConnection(): Promise<{ ok: boolean; provider?: 
   const providers = providerOrder(s)
   if (!providers.length) return { ok: false, error: 'TEXT_AI_ROUTER_NOT_CONFIGURED' }
   const errors: string[] = []
+  let accountStop: { provider: string; message: string } | undefined
   let nvidiaDiscovery: { count: number; selected: string[] } | undefined
   const requestSeq = ++routerRequestSeq
   for (const provider of providers) {
@@ -5376,7 +5409,7 @@ export async function textAiTestConnection(): Promise<{ ok: boolean; provider?: 
     if (provider === 'OPENAI_COMPAT' && isNvidiaOpenAiCompatibleBaseUrl(s.openaiCompatBaseUrl)) {
       nvidiaDiscovery = { count: nvidiaDiscoverySourceCount(s), selected: providerModels.slice(0, 4) }
     }
-    for (const model of providerModels) {
+    modelLoop: for (const model of providerModels) {
       for (const key of candidateKeys(provider, s).slice(0, 2)) {
         const started = Date.now()
         const keyIndex = Math.max(1, providerKeys(s, provider).indexOf(key) + 1)
@@ -5399,6 +5432,15 @@ export async function textAiTestConnection(): Promise<{ ok: boolean; provider?: 
           lastResult = { provider, model, ok: false, error: msg, at }
           recordAttempt({ provider, model, keyIndex, ok: false, ms, status, error: msg, ...(requestId ? { requestId } : {}), at })
           errors.push(`${provider}/${model}/key#${keyIndex}: ${msg}`)
+          const stopMessage = accountRateLimitStopMessage({ provider, model, message: msg, status })
+          if (stopMessage) {
+            // Account cap: stop this provider's remaining models/keys only.
+            // Other providers have separate quotas, so the test continues to
+            // the next provider; the wait message stays in the final result.
+            if (!accountStop) accountStop = { provider, message: stopMessage }
+            if (isQuotaLike(e)) markCooldown(provider, key, msg, undefined, status)
+            break modelLoop
+          }
           if (provider === 'OPENAI_COMPAT' && isNvidiaOpenAiCompatibleBaseUrl(s.openaiCompatBaseUrl) && isNvidiaHardModelFailure(e, msg, status)) {
             await recordNvidiaHardFailureAndMaybeDead(provider, model, msg, status)
             break
@@ -5410,7 +5452,8 @@ export async function textAiTestConnection(): Promise<{ ok: boolean; provider?: 
       }
     }
   }
-  return { ok: false, error: errors.slice(0, 4).join(' | ') || 'تعذر اختبار أي مزود نصوص متاح. راجع المفاتيح أو النماذج أو حالة cooldown.', ...(nvidiaDiscovery ? { nvidiaDiscovery } : {}) }
+  const otherErrors = accountStop ? errors.filter((entry) => !entry.startsWith(`${accountStop.provider}/`)).slice(0, 2) : errors.slice(0, 4)
+  return { ok: false, error: [accountStop?.message, ...otherErrors].filter(Boolean).join(' | ') || 'تعذر اختبار أي مزود نصوص متاح. راجع المفاتيح أو النماذج أو حالة cooldown.', ...(nvidiaDiscovery ? { nvidiaDiscovery } : {}) }
 }
 
 export async function textAiProviderKeyScope(provider: string): Promise<string | undefined> {
