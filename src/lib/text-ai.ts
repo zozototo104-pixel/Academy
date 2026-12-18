@@ -5401,6 +5401,7 @@ export async function textAiTestConnection(): Promise<{ ok: boolean; provider?: 
   const providers = providerOrder(s)
   if (!providers.length) return { ok: false, error: 'TEXT_AI_ROUTER_NOT_CONFIGURED' }
   const errors: string[] = []
+  let accountStop: { provider: string; message: string } | undefined
   let nvidiaDiscovery: { count: number; selected: string[] } | undefined
   const requestSeq = ++routerRequestSeq
   for (const provider of providers) {
@@ -5408,7 +5409,7 @@ export async function textAiTestConnection(): Promise<{ ok: boolean; provider?: 
     if (provider === 'OPENAI_COMPAT' && isNvidiaOpenAiCompatibleBaseUrl(s.openaiCompatBaseUrl)) {
       nvidiaDiscovery = { count: nvidiaDiscoverySourceCount(s), selected: providerModels.slice(0, 4) }
     }
-    for (const model of providerModels) {
+    modelLoop: for (const model of providerModels) {
       for (const key of candidateKeys(provider, s).slice(0, 2)) {
         const started = Date.now()
         const keyIndex = Math.max(1, providerKeys(s, provider).indexOf(key) + 1)
@@ -5431,10 +5432,14 @@ export async function textAiTestConnection(): Promise<{ ok: boolean; provider?: 
           lastResult = { provider, model, ok: false, error: msg, at }
           recordAttempt({ provider, model, keyIndex, ok: false, ms, status, error: msg, ...(requestId ? { requestId } : {}), at })
           errors.push(`${provider}/${model}/key#${keyIndex}: ${msg}`)
-          const accountStop = accountRateLimitStopMessage({ provider, model, message: msg, status })
-          if (accountStop) {
+          const stopMessage = accountRateLimitStopMessage({ provider, model, message: msg, status })
+          if (stopMessage) {
+            // Account cap: stop this provider's remaining models/keys only.
+            // Other providers have separate quotas, so the test continues to
+            // the next provider; the wait message stays in the final result.
+            if (!accountStop) accountStop = { provider, message: stopMessage }
             if (isQuotaLike(e)) markCooldown(provider, key, msg, undefined, status)
-            return { ok: false, provider, model, error: accountStop, ...(nvidiaDiscovery ? { nvidiaDiscovery } : {}) }
+            break modelLoop
           }
           if (provider === 'OPENAI_COMPAT' && isNvidiaOpenAiCompatibleBaseUrl(s.openaiCompatBaseUrl) && isNvidiaHardModelFailure(e, msg, status)) {
             await recordNvidiaHardFailureAndMaybeDead(provider, model, msg, status)
@@ -5447,7 +5452,8 @@ export async function textAiTestConnection(): Promise<{ ok: boolean; provider?: 
       }
     }
   }
-  return { ok: false, error: errors.slice(0, 4).join(' | ') || 'تعذر اختبار أي مزود نصوص متاح. راجع المفاتيح أو النماذج أو حالة cooldown.', ...(nvidiaDiscovery ? { nvidiaDiscovery } : {}) }
+  const otherErrors = accountStop ? errors.filter((entry) => !entry.startsWith(`${accountStop.provider}/`)).slice(0, 2) : errors.slice(0, 4)
+  return { ok: false, error: [accountStop?.message, ...otherErrors].filter(Boolean).join(' | ') || 'تعذر اختبار أي مزود نصوص متاح. راجع المفاتيح أو النماذج أو حالة cooldown.', ...(nvidiaDiscovery ? { nvidiaDiscovery } : {}) }
 }
 
 export async function textAiProviderKeyScope(provider: string): Promise<string | undefined> {

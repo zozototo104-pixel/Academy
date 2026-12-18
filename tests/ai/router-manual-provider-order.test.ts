@@ -446,12 +446,17 @@ describe('administrator-registered OpenAI-compatible providers', () => {
     expect(textAi.accountRateLimitStopMessage({ provider: 'CUSTOM_X', model: 'free/glm-5.3', message: 'Service unavailable: model overloaded', status: 503 })).toBeNull()
     expect(textAi.accountRateLimitStopMessage({ provider: 'CUSTOM_X', model: 'free/glm-5.3', message: 'Gateway timeout', status: 504 })).toBeNull()
     expect(textAi.accountRateLimitStopMessage({ provider: 'OPENROUTER', model: 'qwen-sea-lion-v4-32b-it:free', message: 'api_key account rate limit: 1 request every 1 min per account on qwen-sea-lion-v4-32b-it:free', status: 429 })).toBeNull()
-    // The stop is wired into the connection test loop as an immediate return,
-    // before any further model/key of the same provider is tried.
+    // The stop breaks only the model/key loops of the capped provider; the
+    // provider loop continues, because other providers have separate quotas
+    // (fallback_only with a selected provider is the single-provider case).
+    // The wait message stays first in the final result if everything fails.
     const source = readFileSync(new URL('../../src/lib/text-ai.ts', import.meta.url), 'utf8')
     const connection = source.slice(source.indexOf('export async function textAiTestConnection()'))
-    expect(connection).toContain('const accountStop = accountRateLimitStopMessage({ provider, model, message: msg, status })')
-    expect(connection).toContain('return { ok: false, provider, model, error: accountStop')
+    expect(connection).toContain('const stopMessage = accountRateLimitStopMessage({ provider, model, message: msg, status })')
+    expect(connection).toContain('modelLoop: for (const model of providerModels)')
+    expect(connection).toContain('break modelLoop')
+    expect(connection).not.toContain('error: accountStop')
+    expect(connection).toContain('[accountStop?.message, ...otherErrors].filter(Boolean).join')
     expect(connection.indexOf('accountRateLimitStopMessage')).toBeLessThan(connection.indexOf('isNvidiaHardModelFailure(e, msg, status)'))
   })
 })
