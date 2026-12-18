@@ -116,8 +116,10 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     apiRef.current?.setTasks(markers);
   }, [data, program, status]);
   const [live,updateLive]=useState<Snapshot>()
-  const available=live?.cards.filter(c=>!c.incoming&&(!program||!c.program||program.id===c.program))||[]
-  const staffAt=(scope:string)=>available.find(c=>c.scope===scope&&c.mode==='available')||available.find(c=>c.scope===scope&&c.mode!=='offline')||available.find(c=>c.scope===scope)
+  const staffAt=useCallback((scope:string)=>{
+    const available=live?.cards.filter(c=>!c.incoming&&(!program||!c.program||program.id===c.program))||[]
+    return available.find(c=>c.scope===scope&&c.mode==='available')||available.find(c=>c.scope===scope&&c.mode!=='offline')||available.find(c=>c.scope===scope)
+  },[live,program])
   const scope=talkingTo?.id==='administration'?'admin':talkingTo?.id==='lecturer'?'lecturer':'advisor'
   const humanDesk=['advisor','academic-supervisor','administration','lecturer'].includes(talkingTo?.id||'')
   const staffMember=staffAt(scope)
@@ -131,7 +133,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
       }
     }
     apiRef.current?.setOfficeLabels?.(labels)
-  },[live,program,status])
+  },[staffAt,status])
   const applicant = !!program && "applicantOnly" in program && !!program.applicantOnly;
   const [night, setNight] = useState(false);
   const [overview, setOverview] = useState(false);

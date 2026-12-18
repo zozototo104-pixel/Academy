@@ -362,7 +362,7 @@ export default function AppShellClient({ initialView }: { initialView: import('@
     <div className="flex min-h-screen flex-col bg-[#eef0f5]">
       <PWARegister />
       {showChrome && <Header />}
-      {showChrome && user && ['STUDENT','ADMIN','SUPERVISOR'].includes(user.role) && <Office key={user.id} view={['dashboard','supervisor'].includes(effectiveView)&&officeActivity||effectiveView} hide={effectiveView==='exam'} />}
+      {showChrome && user && ['STUDENT','ADMIN','SUPERVISOR','VISITOR'].includes(user.role) && <Office key={user.id} view={['dashboard','supervisor'].includes(effectiveView)&&officeActivity||effectiveView} hide={effectiveView==='exam'||user.role==='VISITOR'} />}
       <main className="flex-1">
         {!startupDone ? (
           <>

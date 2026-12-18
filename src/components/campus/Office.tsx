@@ -13,33 +13,53 @@ type Params = Record<string, string>
 type Action = (action: string, params?: Params) => Promise<boolean>
 type Detail = NonNullable<Snapshot['detail']>
 const time = (iso: string) => new Date(iso).toLocaleString('ar', { dateStyle: 'short', timeStyle: 'short' })
+function VoiceSession({
+  token,
+  act,
+  incoming,
+  detail,
+}: {
+  token: string
+  act: Action
+  incoming: boolean
+  detail: Detail
+}) {
+  const [social, share] = useState<Social | undefined>(() => ({
+    key: token,
+    exchange: { id: token, lines: [], voice: token },
+  }))
+  const signalled = useRef(false)
+  useEffect(() => {
+    const d = social?.exchange
+    if (!d?.description || d.channel !== token || signalled.current) return
+    signalled.current = true
+    void act('signal', { token, sdp: d.description.sdp })
+  }, [social, token, act])
+  return (
+    <DirectVoice
+      channel={token}
+      initiator={!incoming}
+      description={detail.description}
+      ice={detail.ice}
+      share={share}
+    />
+  )
+}
+
 function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; act: Action; own: Mode }) {
   const [text, write] = useState('')
   const [date, choose] = useState('')
-  const [social, share] = useState<Social>()
   const [voice, consent] = useState(false)
   const [recorder, reset] = useState(0)
   const [sending, send] = useState(false)
   const { state, incoming, mode } = card
   const inside = ['inside', 'call'].includes(state)
   const token = detail.token
-  const signalled = useRef('')
-  useEffect(() => {
-    if (!token) {
-      share(undefined)
-      return
-    }
-    share({ key: token, exchange: { id: token, lines: [], voice: token } })
-  }, [token])
-  useEffect(() => {
-    const d = social?.exchange
-    if (!d?.description || !token || d.channel !== token || signalled.current === token) return
-    signalled.current = token
-    void act('signal', { token, sdp: d.description.sdp })
-  }, [social, token, act])
-  useEffect(() => {
-    if (!inside || !token) consent(false)
-  }, [inside, token])
+  const [previousToken, rememberToken] = useState(token)
+  if (previousToken !== token) {
+    rememberToken(token)
+    if (!token) consent(false)
+  }
   async function message(clip = '') {
     if (sending) return
     send(true)
@@ -136,15 +156,8 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
               </button>
             </div>
           )}
-          {state === 'call' && voice && token && social?.key === token && (
-            <DirectVoice
-              key={token}
-              channel={token}
-              initiator={!incoming}
-              description={detail.description}
-              ice={detail.ice}
-              share={share}
-            />
+          {state === 'call' && voice && token && (
+            <VoiceSession key={token} token={token} act={act} incoming={incoming} detail={detail} />
           )}
         </div>
       )}
@@ -264,7 +277,9 @@ export default function Office({
   const busy = useRef(false)
   const focused = useRef('')
   const target = useRef('')
-  target.current = id
+  useEffect(() => {
+    target.current = id
+  }, [id])
   const full = open || campus
   const send = useCallback(
     async (action: string, params: Params = {}, signal?: AbortSignal) => {
@@ -372,19 +387,23 @@ export default function Office({
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', poll)
     }
-  }, [send, id, version, open, full, onSnapshot])
+  }, [send, id, version, open, full, campus, onSnapshot])
   useEffect(() => {
     if (open) dialog.current?.showModal()
     else dialog.current?.close()
   }, [open])
   const card = data?.cards.find((c) => c.id === id)
   const scope = desk === 'administration' ? 'admin' : desk === 'lecturer' ? 'lecturer' : 'advisor'
-  focused.current =
-    (desk &&
-      data?.cards.find(
+  useEffect(() => {
+    const contacts =
+      data?.cards.filter(
         (c) => !c.incoming && c.scope === scope && (!program || !c.program || program === c.program),
-      )?.id) ||
-    ''
+      ) || []
+    focused.current = desk
+      ? (contacts.find((c) => c.mode === 'available') || contacts.find((c) => c.mode !== 'offline') || contacts[0])
+          ?.id || ''
+      : ''
+  }, [data, scope, desk, program])
   function launch() {
     select(focused.current)
     show(true)

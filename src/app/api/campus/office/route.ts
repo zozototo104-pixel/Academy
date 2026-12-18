@@ -243,10 +243,16 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
       await update({ appointment: null, booking: null })
       await ping('أُلغي موعد المكتب.')
     } else if (action === 'knock' && !host && state === 'idle') {
-      if (['offline', 'quiet'].includes(mode) || waiting.some((w) => w.visitor === id))
+      if (['offline', 'quiet'].includes(mode) || others.some((w) => w.visitor === id))
         refuse('لا يمكن الانضمام الآن. اترك رسالة أو اطلب موعدًا.')
       await update({ ...reset, state: 'waiting', queued: now, expires: new Date(+now + 120000) })
-      await ping('هناك طلب دخول جديد في طابور مكتبك.')
+      const applicant = await tx.user.findUnique({ where: { id, role, status: 'ACTIVE' }, select: { name: true } })
+      if (!applicant) refuse()
+      const program =
+        l.scope === 'advisor'
+          ? await tx.admissionApplication.findUnique({ where: { id: l.reference }, select: { program: true } })
+          : null
+      await ping('طلب دخول من ' + applicant.name + (program ? ' · ' + program.program : ''))
     } else if (action === 'admit' && host && state === 'waiting') {
       if (!mayAccept(mode, waiting[0]?.id, key)) refuse('تأكد من تفرّغك واختر أول المنتظرين.')
       await update({ ...reset, state: 'inside', expires: lease })
@@ -332,15 +338,13 @@ async function history(l: Link, id: string) {
       take: 15,
       select: { id: true, senderId: true, content: true, audioData: true, createdAt: true },
     })
-    return rows
-      .reverse()
-      .map((p) => ({
-        id: p.id,
-        mine: p.senderId === id,
-        content: p.content,
-        clip: p.audioData && validClip(p.audioData) ? p.audioData : null,
-        time: p.createdAt,
-      }))
+    return rows.reverse().map((p) => ({
+      id: p.id,
+      mine: p.senderId === id,
+      content: p.content,
+      clip: p.audioData && validClip(p.audioData) ? p.audioData : null,
+      time: p.createdAt,
+    }))
   }
   const rows = await db.campusOfficePost.findMany({
     where: { lineId: key },
@@ -407,6 +411,15 @@ export async function POST(req: NextRequest) {
         update: stamp,
       })
       return send({ ok: true })
+    }
+    if (role === 'VISITOR' && b.action === 'badge') {
+      const stamp = { tab, seen: now, place: 'lobby' }
+      await db.campusOfficeStatus.upsert({
+        where: { userId: id },
+        create: { userId: id, ...stamp },
+        update: stamp,
+      })
+      return send({ me: id, pending: 0 })
     }
     if (!staff && !student) return send({}, 403)
     const mode =

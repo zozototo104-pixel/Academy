@@ -167,6 +167,7 @@ export type ZoomEmbedRunnerDeps = {
   pollIntervalMs?: number
   cleanupWaitMs?: number
   sleep?: (ms: number) => Promise<void>
+  onDisconnect?: () => void
   onStatus?: (stage: ZoomEmbedStage) => void
   onError?: (stage: ZoomEmbedStage, message: string) => void
   reportStage?: (stage: ZoomEmbedStage, message: string) => void
@@ -336,6 +337,9 @@ export function createZoomEmbedRunner(deps: ZoomEmbedRunnerDeps): { start: () =>
         if (cancelled) { void leave(); return 'cancelled' }
         finished = true
         clearWatchdog()
+        client.on?.('connection-change', (event: {state?:string}) => {
+          if(!cancelled && (event.state==='Closed'||event.state==='Fail'))deps.onDisconnect?.()
+        })
         onStatus?.('joined')
         return 'joined'
       } catch {
@@ -414,6 +418,7 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
       },
       getRoot: () => zoomRootRef.current,
       onStatus: (stage) => setZoomStatus(stage),
+      onDisconnect: () => setZoomStatus(null),
       onError: (_stage, message) => {
         setZoomError(message)
         setZoomStatus(null)
