@@ -105,3 +105,35 @@ test('temporary signal failure retries until acknowledged and never after cancel
   ).toBe(false)
   expect(sent).toBe(1)
 })
+
+test('hung signalling aborts its own fetch and retries with a fresh signal', async () => {
+  const call = new AbortController()
+  const attempts: AbortSignal[] = []
+  const ok = await deliverOfficeSignal(
+    async (signal) => {
+      attempts.push(signal)
+      if (attempts.length === 1) return new Promise<boolean>(() => {})
+      return true
+    },
+    call.signal,
+    async () => {},
+    10,
+  )
+  expect(ok).toBe(true)
+  expect(attempts.map((s) => s.aborted)).toEqual([true, false])
+  expect(call.signal.aborted).toBe(false)
+})
+test('three missing replies end setup, cancelling a hung call never retries', async () => {
+  const call = new AbortController()
+  const attempts: AbortSignal[] = []
+  function hung(signal: AbortSignal) {
+    attempts.push(signal)
+    return new Promise<boolean>(() => {})
+  }
+  expect(await deliverOfficeSignal(hung, call.signal, async () => {}, 10)).toBe(false)
+  expect(attempts.map((s) => s.aborted)).toEqual([true, true, true])
+  const pending = deliverOfficeSignal(hung, call.signal)
+  call.abort()
+  expect(await pending).toBe(false)
+  expect(attempts.map((s) => s.aborted)).toEqual([true, true, true, true])
+})

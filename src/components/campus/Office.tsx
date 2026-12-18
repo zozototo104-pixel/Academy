@@ -42,7 +42,7 @@ function VoiceSession({
     const controller = new AbortController()
     const signal = controller.signal
     void deliverOfficeSignal(
-      async () => (await act('signal', { token, sdp: description.sdp }, signal)) === true,
+      async (request) => (await act('signal', { token, sdp: description.sdp }, request)) === true,
       signal,
     ).then((ok) => {
       if (signal.aborted) return
