@@ -26,6 +26,12 @@ async function resolveActivity(kind:StudyKind,activityId:string){
     const assignment=await db.programAssignment.findUnique({where:{id:activityId},select:{title:true,programId:true,status:true}})
     return assignment?.status==='PUBLISHED'?{title:assignment.title,programId:assignment.programId}:null
   }
+  if(kind==='reading'){
+    const guide=await db.programStudyGuide.findUnique({where:{id:activityId},select:{title:true,programId:true,status:true}})
+    if(guide)return guide.status==='PUBLISHED'?{title:guide.title,programId:guide.programId}:null
+    const book=await db.book.findUnique({where:{id:activityId},select:{title:true,programId:true}})
+    return book?{title:book.title,programId:book.programId}:null
+  }
   const unitExam=await db.exam.findUnique({where:{id:activityId},select:{title:true,status:true,unit:{select:{programId:true}}}})
   if(unitExam)return unitExam.status==='READY'?{title:unitExam.title,programId:unitExam.unit.programId}:null
   const programExam=await db.programExam.findUnique({where:{id:activityId},select:{title:true,programId:true,status:true}})

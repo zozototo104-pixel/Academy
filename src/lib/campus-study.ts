@@ -14,11 +14,12 @@
 // Expiry: study pages pulse every 15 seconds while visible; the shared
 // campus-presence cutoff drops a seat 35 seconds after its last pulse, so
 // closing the page or going idle removes the figure automatically.
-export type StudyKind = 'unit' | 'assignment' | 'exam'
+export type StudyKind = 'unit' | 'assignment' | 'exam' | 'reading'
 export const studyKindLabels: Record<StudyKind, string> = {
   unit: 'يدرس وحدة',
   assignment: 'يحل واجبًا',
   exam: 'يؤدي امتحانًا',
+  reading: 'يقرأ',
 }
 export type StudyActivity = {
   userId: string
@@ -31,7 +32,7 @@ export type StudyActivity = {
 }
 
 export function isStudyKind(value: unknown): value is StudyKind {
-  return value === 'unit' || value === 'assignment' || value === 'exam'
+  return value === 'unit' || value === 'assignment' || value === 'exam' || value === 'reading'
 }
 
 export function encodeStudy(activity: StudyActivity): string {
