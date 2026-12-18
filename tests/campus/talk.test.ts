@@ -29,6 +29,14 @@ function ask(question: string, programId?: string, context = student) {
 }
 
 describe('campus service dialogue', () => {
+  test('a combined exam question explains taking the exam before requesting approval', () => {
+    const answer = ask('كيف أقدم امتحان الفصل وأرفع الدرجة للاعتماد؟', 'p1')?.answer || ''
+    expect(answer).toContain('ابدأ امتحان الفصل')
+    expect(answer).toContain('تسليم وتصحيح آلي')
+    expect(answer).toContain('ارفع نتيجة فصلي للاعتماد')
+    expect(ask('انتهى موعد الامتحان كيف أعيده؟', 'p1')?.answer).toContain('التماس')
+  })
+
   test('rejects malformed input and ignores forged identity, context and actions', () => {
     for (const value of [null, [], {}, { desk: 'admin', question: 'طلب' }, { desk: 'advisor', question: ' ' },
       { desk: 'advisor', question: 'x'.repeat(501) }, { desk: 'advisor', question: 'طلب', programId: 1 }]) {

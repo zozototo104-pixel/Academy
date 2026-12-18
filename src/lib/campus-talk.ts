@@ -63,7 +63,9 @@ function resolveTopic(intent: CampusIntent, text: string): Topic {
     case 'renew':
       return { desk: 'exams-appeals', personal: true,
         advice: intent !== 'appeal' || /التماس|اعترض|اعتراض|اعاد|اعيد|انتهي|انتهت|الوقت خلص|خلص الوقت|خلص وقت|فاتني|راح علي|رسبت|تظلم/.test(text)
-          ? retrySteps : /رفع|اعتماد|خلصت|انهيت|سلمت/.test(text) ? raiseSteps : examSteps,
+          ? retrySteps
+          : /(?:اقدم|تقديم|ابدا|ادخل|افتح|اعمل|احل).{0,28}(?:امتحان|اختبار)|امتحن|اختبر/.test(text)
+            ? examSteps : /رفع|اعتماد|خلصت|انهيت|سلمت/.test(text) ? raiseSteps : examSteps,
         cards: card => card.label === 'فتح التقييمات' || card.label.includes('التماس') || (intent === 'renew' && card.label === 'فتح البرنامج') }
     case 'certificates':
       if (/تحقق|صح[ةه]|اصلي[ةه]|مزور|توثيق/.test(text)) return { desk: 'research',
