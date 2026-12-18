@@ -707,6 +707,9 @@ const db: any = {
   },
   certificate: {
     count: async () => certificates.length,
+    findMany: async ({ where }: { where?: Record<string, any> } = {}) => certificates
+      .filter((item) => !where?.serial?.startsWith || String(item.serial).startsWith(where.serial.startsWith))
+      .map((item) => ({ serial: item.serial })),
     create: async ({ data }: { data: Record<string, any> }) => {
       if (failCertificateCreateOnce) {
         failCertificateCreateOnce = false
