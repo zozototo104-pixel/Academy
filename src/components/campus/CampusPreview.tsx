@@ -427,7 +427,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
   return (
     <main dir="rtl" className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
       {data?.name&&<div className="absolute left-3 top-[24%] z-40 text-xs">
-        <Office key={data.name} view="campus" campus program={program?.id} desk={talkingTo?.id} map={showMap} onSnapshot={updateLive} hide={!!talkingTo||!!activity||!!library||showMap||status==='loading'}/>
+        <Office key={data.name} view="campus" campus program={program?.id} desk={talkingTo?.id} map={showMap} onSnapshot={updateLive} hide={simpleView||!!talkingTo||!!activity||!!library||showMap||status==='loading'}/>
       </div>}
       <div className={talkingTo || showMap || status === "loading" ? "hidden" : "absolute bottom-16 right-3 z-50 flex flex-col items-end gap-2"}>
         <CampusAmbience quiet={!!talkingTo || !!service || !!library || !!activity || status === "loading"} />
@@ -600,6 +600,12 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
               يمكنك استخدام الخدمات والحوار من دليل المكاتب.
               {status === "simple" ? "هذا العرض لا يحمّل الرسوميات الثلاثية. يمكنك تشغيل التجوّل إذا أردت." : "إذا عاد دعم الرسوميات، يمكنك إعادة تشغيل التجوّل الثلاثي الأبعاد."}
             </p>
+            {data?.name && (
+              <button type="button" className="mb-3 block w-full rounded-xl bg-teal-800 px-4 py-3 font-bold text-white"
+                onClick={() => window.dispatchEvent(new Event("campus-office"))}>
+                المكتب المباشر
+              </button>
+            )}
             <button type="button" className="mb-3 rounded-xl bg-teal-800 px-5 py-3 font-bold" onClick={openMap}>خريطة المقر والقاعات</button>
             <button type="button" onClick={retryScene} className="mb-4 rounded-full bg-teal-800 px-4 py-2 font-bold">{status === "simple" ? "تشغيل التجوّل الثلاثي الأبعاد" : "إعادة تشغيل التجوّل"}</button>
             <button type="button" className="mb-4 block w-full rounded-xl bg-[#eed29a] px-4 py-3 font-bold text-slate-900" onClick={() => openLibrary("research")}>المكتبة العامة · الأبحاث والكتب وشروح الوحدات</button>
