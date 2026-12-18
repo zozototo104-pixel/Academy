@@ -540,6 +540,10 @@ export function DashboardView() {
   const [serviceDeliverablesLoading, setServiceDeliverablesLoading] = useState(true)
   const [researchInvoice, setResearchInvoice] = useState<string | undefined>()
   const [dashboardTab, setDashboardTab] = useState('programs')
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('campus-location',{detail:dashboardTab}))
+    return () => { window.dispatchEvent(new CustomEvent('campus-location',{detail:''})) }
+  },[dashboardTab])
   const [adminMessagesAdmissionId, setAdminMessagesAdmissionId] = useState<string | null>(null)
   const [lectureAvailability, setLectureAvailability] = useState<{ programId?: string; visible: boolean } | null>(null)
   const [guideAvailability, setGuideAvailability] = useState<{ programId: string; video: { introText: string; videoUrl: string } | null } | null>(null)

@@ -10,6 +10,8 @@ import { unlockAudioOnFirstGesture } from '@/lib/audioPlayer'
 import { routeStateFromLocation } from '@/lib/app-routes'
 import { peekPendingMeetingInvite } from '@/lib/pending-meeting-invite'
 
+const Office = dynamic(() => import('@/components/campus/Office'), { ssr:false })
+
 function LazyViewLoader() {
   return (
     <div className="flex h-[60vh] items-center justify-center bg-[#eef0f5]">
@@ -348,12 +350,19 @@ export default function AppShellClient({ initialView }: { initialView: import('@
     })
   }, [authChecked, effectiveView, programDetailsId, activeProgramId, activeUnitId, activeExamId, programsFilter, studentPreviewId, agentPreviewId])
 
+  const [officeActivity,officeAt]=useState('')
+  useEffect(()=>{
+    function location(e:Event){officeAt((e as CustomEvent<string>).detail)}
+    window.addEventListener('campus-location',location)
+    return ()=>window.removeEventListener('campus-location',location)
+  },[])
   const showChrome = startupDone && authChecked && !needsAuthRecovery && effectiveView !== 'auth'
 
   return (
     <div className="flex min-h-screen flex-col bg-[#eef0f5]">
       <PWARegister />
       {showChrome && <Header />}
+      {showChrome && user && ['STUDENT','ADMIN','SUPERVISOR'].includes(user.role) && <Office key={user.id} view={['dashboard','supervisor'].includes(effectiveView)&&officeActivity||effectiveView} hide={effectiveView==='exam'} />}
       <main className="flex-1">
         {!startupDone ? (
           <>

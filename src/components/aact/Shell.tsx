@@ -526,6 +526,7 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
 
   const routeNotificationLink = (n: Notif) => {
     const rawLink = String(n.link || '').trim()
+    if (rawLink === "campus-office") { window.dispatchEvent(new Event("campus-office")); return true }
     if (/^\/campus\/graduation\/[a-zA-Z0-9_-]{1,128}$/.test(rawLink)) {
       window.location.assign(rawLink)
       return true

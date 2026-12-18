@@ -26,7 +26,28 @@
 
   // Only an explicit action in the same-origin campus can start this frame.
   const campus = window.parent && window.parent !== window
+  let seatTimer, seatTab
   function campusStatus(connected) {
+    if (!campus && window.crypto?.randomUUID) {
+      clearInterval(seatTimer)
+      if (connected && !seatTab) seatTab = window.crypto.randomUUID()
+      const tab = seatTab
+      const seat = action => fetch('/api/campus/board?id=' + encodeURIComponent(match[1]), {
+        method: 'POST', headers: {'content-type':'application/json'}, keepalive:true,
+        body: JSON.stringify({action, tab, platform:true, zoom:true}),
+      }).catch(() => null)
+      if (connected) {
+        const beat = async () => {
+          const r = await seat('pulse')
+          if (r?.ok && tab !== seatTab) void seat('leave')
+        }
+        void beat()
+        seatTimer = setInterval(beat,12000)
+      } else if (tab) {
+        seatTab = undefined
+        void seat('leave')
+      }
+    }
     if (campus) window.parent.postMessage({type:'campus-zoom',id:match[1],connected},window.location.origin)
   }
   if (campus) window.addEventListener('message', event => {

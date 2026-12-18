@@ -232,6 +232,11 @@ export function SupervisorView() {
   const [rosterSemester, setRosterSemester] = useState(1)
   const [rosterPage, setRosterPage] = useState(1)
   const [assignmentRoster, setAssignmentRoster] = useState<any | null>(null)
+  useEffect(() => {
+    const grading=mainSection==='review'||(mainSection==='students'&&!!assignmentRoster)
+    window.dispatchEvent(new CustomEvent('campus-location',{detail:grading?'grading':''}))
+    return () => { window.dispatchEvent(new CustomEvent('campus-location',{detail:''})) }
+  },[mainSection,assignmentRoster])
   const [rosterLoading, setRosterLoading] = useState(false)
   const [rosterStudentId, setRosterStudentId] = useState<string | null>(null)
 

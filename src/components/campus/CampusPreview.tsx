@@ -12,6 +12,8 @@ import {
 import { CampusMap, Navigator } from "./CampusMap";
 import {Review,track,useHub} from "./CampusHub";
 import {LectureDoor} from "./CampusBoard";
+import Office from './Office'
+import {modes,type Snapshot} from '../../lib/campus-office'
 import {useCampusVisit} from "./CampusPresence";
 import {StudyRoom} from "./CampusStudyHall";
 import { Hall, Reception } from "./CampusHall";
@@ -113,6 +115,23 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
       .map(c => c.desk === "exams-appeals" ? "faculty-exams" : c.desk) ?? [];
     apiRef.current?.setTasks(markers);
   }, [data, program, status]);
+  const [live,updateLive]=useState<Snapshot>()
+  const available=live?.cards.filter(c=>!c.incoming&&(!program||!c.program||program.id===c.program))||[]
+  const staffAt=(scope:string)=>available.find(c=>c.scope===scope&&c.mode==='available')||available.find(c=>c.scope===scope&&c.mode!=='offline')||available.find(c=>c.scope===scope)
+  const scope=talkingTo?.id==='administration'?'admin':talkingTo?.id==='lecturer'?'lecturer':'advisor'
+  const humanDesk=['advisor','academic-supervisor','administration','lecturer'].includes(talkingTo?.id||'')
+  const staffMember=staffAt(scope)
+  useEffect(()=>{
+    const labels:Record<string,string>={}
+    for(const role of ['advisor','lecturer','admin']){
+      const member=staffAt(role)
+      if(member&&member.mode!=='offline'){
+        labels[role==='admin'?'administration':role]=member.name+' · '+modes[member.mode]
+        if(role==='advisor')labels['academic-supervisor']=labels.advisor
+      }
+    }
+    apiRef.current?.setOfficeLabels?.(labels)
+  },[live,program,status])
   const applicant = !!program && "applicantOnly" in program && !!program.applicantOnly;
   const [night, setNight] = useState(false);
   const [overview, setOverview] = useState(false);
@@ -405,6 +424,9 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
 
   return (
     <main dir="rtl" className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
+      {data?.name&&<div className="absolute left-3 top-[24%] z-40 text-xs">
+        <Office key={data.name} view="campus" campus program={program?.id} desk={talkingTo?.id} map={showMap} onSnapshot={updateLive} hide={!!talkingTo||!!activity||!!library||showMap||status==='loading'}/>
+      </div>}
       <div className={talkingTo || showMap || status === "loading" ? "hidden" : "absolute bottom-16 right-3 z-50 flex flex-col items-end gap-2"}>
         <CampusAmbience quiet={!!talkingTo || !!service || !!library || !!activity || status === "loading"} />
         {status === "ready" && <button type="button" className="rounded-full bg-[#e7ce9d] px-3 py-2 text-xs font-black text-[#132443]" onClick={() => openLibrary("research")}>{inLibrary ? "تصفّح الرفوف" : "المكتبة العامة"}</button>}
@@ -534,7 +556,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
           <button type="button" aria-haspopup="dialog" className="rounded-full border border-amber-200/50 bg-[#102442] px-4 py-2.5 shadow-lg" onClick={openLift}>المصعد ↕</button>
         </nav>
       )}
-      {showMap && <CampusMap api={apiRef} close={closeMap} choose={openStop} current={destination} canWalk={status==="ready"}/>}
+      {showMap && <CampusMap counts={live?.counts} api={apiRef} close={closeMap} choose={openStop} current={destination} canWalk={status==="ready"}/>}
       {status==="ready" && !talkingTo && !showMap && <>
         {destination && <Navigator api={apiRef} stop={destination} open={openMap} arrived={arrived} goFloor={()=>goFloor(floorOf(destination.id))} cancel={()=>{apiRef.current?.guide(null);setDestination(null);}}/>}
         {wing && !activity && !destination && hall==="lecture-hall" && data?.name && <LectureDoor enter={id=>{enterSession(id);openStop(halls[0]);}}/>}
@@ -677,6 +699,11 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
           <p className="mb-2 text-xs leading-5 text-amber-200">
             {data?.name ? "أهلًا " + data.name + " · " : ""}{talkingTo.id === "advisor" && program?.supervisor ? "الرمز لا يمثّل هيئة مشرفك الحقيقي" : "دليل افتراضي"} · تفتح الخدمات في صفحة منفصلة.
           </p>
+          {humanDesk&&data?.name&&<div className="mb-3 rounded-xl bg-teal-950 p-3 text-sm">
+            <p>{staffMember?staffMember.name+' · '+modes[staffMember.mode]:'المكاتب البشرية'} · {staffMember?.mode==='offline'?'اترك رسالة أو اطلب موعدًا':'تواصل مع شخص'}</p>
+            <button type="button" className="my-2 rounded-xl bg-white px-3 py-2 font-bold text-teal-950" onClick={()=>window.dispatchEvent(new Event('campus-office'))}>فتح المكتب المباشر</button>
+            <p>الأسئلة والصوت في الدليل أدناه مع المساعد الذكي.</p>
+          </div>}
           {data === undefined && <p role="status" className="mb-2 text-xs">جارٍ قراءة الخدمات…</p>}
           {data === null && <ServiceFallback open={setService} />}
           {data === null && <button type="button" onClick={retry} className="mb-2 text-sm text-amber-100">تعذّر تحديث الخدمات · أعد المحاولة</button>}

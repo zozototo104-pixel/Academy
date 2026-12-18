@@ -4487,3 +4487,44 @@ model CampusGraduation {
   ticket        String?
   expiresAt     DateTime
 }
+
+// One current platform location per account, independent of formal attendance.
+model CampusOfficeStatus {
+  userId String @id
+  tab String
+  mode String @default("available")
+  place String
+  seen DateTime
+  @@index([seen])
+}
+
+model CampusOfficeLine {
+  id String @id
+  visitor String
+  host String
+  scope String
+  reference String
+  state String @default("idle")
+  queued DateTime?
+  expires DateTime?
+  token String?
+  offer String?
+  answer String?
+  appointment DateTime?
+  booking String?
+  changed DateTime @default(now())
+  posts CampusOfficePost[]
+  @@index([host, state, queued])
+  @@index([visitor, changed])
+}
+
+model CampusOfficePost {
+  id String @id @default(cuid())
+  lineId String
+  line CampusOfficeLine @relation(fields:[lineId],references:[id],onDelete:Cascade)
+  sender String
+  content String
+  clip String?
+  createdAt DateTime @default(now())
+  @@index([lineId, createdAt])
+}

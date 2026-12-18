@@ -1,5 +1,6 @@
 'use client'
 
+import {useLectureSeat} from '../campus/useLectureSeat'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, useAppStore } from '@/lib/store'
 import type { StudentAttendanceStatus } from '@/lib/lectures/student'
@@ -390,6 +391,9 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
   }>(null)
   const [zoomError, setZoomError] = useState<string | null>(null)
   const [zoomStatus, setZoomStatus] = useState<ZoomEmbedStage | null>(null)
+  const [seatSession,setSeatSession]=useState('')
+  const [externalSeat,setExternalSeat]=useState<{id:string;win:Window}>()
+  useLectureSeat(embeddedZoom && zoomStatus==='joined'?seatSession:externalSeat?.id||'',!!embeddedZoom,externalSeat?.win)
   const [zoomAttempt, setZoomAttempt] = useState(0)
   const [zoomRetryBlocked, setZoomRetryBlocked] = useState(false)
   const [zoomClosing, setZoomClosing] = useState(false)
@@ -551,6 +555,7 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
           if (res.provider !== 'ZOOM_EXTERNAL' || !res.meetingUrl) throw new Error('تغيّر إعداد اللقاء. حدّث الصفحة وحاول مجددًا.')
           if (externalTab.closed) throw new Error('تم إغلاق تبويب Zoom. اضغط للانضمام مجددًا.')
           externalTab.location.replace(res.meetingUrl)
+          setExternalSeat({id:s.id,win:externalTab})
           toast({ title: 'فُتح Zoom في تبويب جديد', description: res.meetingPasscode ? `رمز الدخول: ${res.meetingPasscode}` : 'المشرف يؤكد الحضور الفعلي.' })
         } else if (res.provider === 'ZOOM_EXTERNAL') {
           throw new Error('تغيّر إعداد اللقاء. حدّث الصفحة وحاول مجددًا.')
@@ -558,6 +563,8 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
           setZoomRetryBlocked(false)
           setZoomError(null)
           setZoomStatus('preparing')
+          setSeatSession(s.id)
+          setExternalSeat(undefined)
           setEmbeddedZoom({ title: s.title, meetingUrl: res.meetingUrl, ...res.zoomSdk })
         } else if (zoomInAcademy) {
           toast({ title: 'تعذر الانضمام', description: 'قاعة Zoom داخل الأكاديمية غير متاحة حاليًا. تواصل مع إدارة الأكاديمية.', variant: 'destructive' })

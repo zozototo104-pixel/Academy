@@ -295,6 +295,19 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
   const [inRoom, setInRoom] = useState(false)
   const [aiDeviceMode, setAiDeviceMode] = useState(false)
   const [zoomConfig, setZoomConfig] = useState<null | { signature: string; sdkKey: string; meetingNumber: string; userName: string; password: string }>(null)
+  const [joinedZoom,markZoom]=useState(false)
+  useEffect(()=>{
+    if(aiDeviceMode||(!joinedZoom&&!inRoom)||!globalThis.crypto?.randomUUID)return
+    const tab=crypto.randomUUID()
+    const send=(action:string)=>fetch('/api/campus/office',{method:'POST',keepalive:true,headers:{'content-type':'application/json'},
+      body:JSON.stringify({action,tab})}).catch(()=>null)
+    const beat=()=>{void send('meeting')}
+    const end=()=>{void send('leave')}
+    beat()
+    const timer=setInterval(beat,15000)
+    window.addEventListener('pagehide',end)
+    return ()=>{clearInterval(timer);window.removeEventListener('pagehide',end);end()}
+  },[aiDeviceMode,inRoom,joinedZoom])
   const [zoomError, setZoomError] = useState<string | null>(null)
   const [zoomExternalUrl, setZoomExternalUrl] = useState<string | null>(null)
   const [showZoomAudioHint, setShowZoomAudioHint] = useState(false)
@@ -331,6 +344,10 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
         await client.init({ zoomAppRoot: zoomRootRef.current, language: 'en-US', patchJsMedia: true, leaveOnPageUnload: true })
         if (cancelled) return
         await client.join(zoomConfig)
+        if(!cancelled){
+          markZoom(true)
+          client.on?.('connection-change',(change:{state:string})=>{if(!cancelled&&['Closed','Fail'].includes(change.state))markZoom(false)})
+        }
       } catch (error) {
         if (!cancelled) setZoomError(error instanceof Error ? error.message : 'تعذّر تشغيل Zoom داخل القاعة')
       }

@@ -76,6 +76,7 @@ async function handle(req:NextRequest,write:boolean){
       }
       if(body.action==='leave'&&validTab(body.tab)){
         const departed=await leave(actor,body.tab,room)
+        if(departed&&body.platform===true)await db.campusOfficeStatus.updateMany({where:{userId:user.id,tab:body.tab},data:{seen:new Date(0)}})
         if(departed&&!manager)await table.deleteMany({where:{...base,slot:mine}})
         return result({ok:true})
       }
@@ -100,6 +101,18 @@ async function handle(req:NextRequest,write:boolean){
         const own=!manager?await db.lectureAttendance.findUnique({
           where:{sessionId_userId:{sessionId:session.id,userId:user.id}},select:{status:true,confirmedAt:true}
         }):null
+        if(body.platform===true){
+          if(!manager&&(!own||own.status==='ABSENT'))return denied()
+          const prior=await db.campusPresence.findUnique({where:{actor},select:{room:true,tab:true,updatedAt:true,social:true}})
+          // A live seat in the 3D room owns its peer consent and chat.
+          if(prior&&prior.tab!==body.tab&&prior.updatedAt>=cutoff()&&(prior.social||prior.room===room))return result({ok:true})
+          const ok=await pulse({actor,room,tab:body.tab,role:user.role,place:'lecture-hall',signal:'',zoom:!manager&&body.zoom===true,seated:!manager})
+          if(ok){
+            const stamp={tab:body.tab,place:'lecture-hall',seen:new Date()}
+            await db.campusOfficeStatus.upsert({where:{userId:user.id},create:{userId:user.id,...stamp},update:stamp})
+          }
+          return result({ok},ok?200:409)
+        }
         attendance=own?.status
         canShare=!early&&own?.status==='PRESENT'&&!!own.confirmedAt
         const social=canShare?socialValue(body.social):undefined

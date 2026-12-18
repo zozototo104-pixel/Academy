@@ -50,6 +50,7 @@ export interface CampusSceneApi {
   lift(up: boolean): void;
   stairs(up: boolean): void;
   guide(id: string | null): void;
+  setOfficeLabels?(labels:Record<string,string>):void;
   setAdvisor(name: string | null): void;
   setTasks(ids: string[]): void;
   visit(id: string): void;
@@ -1956,6 +1957,14 @@ export function createCampusScene(
     parent.add(ring);
     return { person, figure };
   });
+  const officeLabels = staffFigures.filter(({person})=>['advisor','academic-supervisor','administration','lecturer'].includes(person.id)).map(({person,figure})=>{
+    const sprite=new THREE.Sprite(new THREE.SpriteMaterial({transparent:true,depthWrite:false}))
+    sprite.scale.set(1.85,.36,1)
+    sprite.position.set(person.position.x,2.18,person.position.z)
+    sprite.visible=false
+    figure.group.parent!.add(sprite)
+    return {id:person.id,sprite,label:''}
+  })
   let neutralAdvisor = false;
   const advisorPerson = faculty.find(person => person.id === "advisor")!;
   const advisorMarker = fallbackPerson(null, "#29455a", "#7297a8");
@@ -2597,6 +2606,18 @@ export function createCampusScene(
     guide(id) {
       destination = id;
       pathStart = null;
+    },
+    setOfficeLabels(labels){
+      for(const item of officeLabels){
+        const text=labels[item.id]||''
+        if(text===item.label)continue
+        item.label=text
+        item.sprite.visible=!!text
+        const mat=item.sprite.material
+        mat.map?.dispose()
+        mat.map=text?plaqueTexture(text.slice(0,52)):null
+        mat.needsUpdate=true
+      }
     },
     setAdvisor(name) {
       const officialName = name?.trim().slice(0, 48);

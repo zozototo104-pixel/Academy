@@ -1,5 +1,7 @@
 "use client";
 
+import {LiveCounts} from './Office'
+import type {Snapshot} from '../../lib/campus-office'
 import { useEffect, useRef, useState } from "react";
 import { campusRoute, stops, floorOf, liftStop, stairLanding, WALL_COLLIDERS, upperWalls, hallWalls, type Stop, type Vec2 } from "./campus-data";
 import type { CampusSceneApi } from "./campus-scene";
@@ -69,7 +71,7 @@ function Plan({floor,point,selected,select,small=false}:{floor:number;point?:Poi
 }
 const chip="rounded-xl px-3 py-2 text-xs font-bold";
 type SceneRef={current:CampusSceneApi|null};
-export function CampusMap({api,close,choose,current,canWalk}:{api:SceneRef;close:()=>void;choose:(s:Stop,walk:boolean,explore?:boolean)=>void;current?:Stop|null;canWalk:boolean}) {
+export function CampusMap({counts,api,close,choose,current,canWalk}:{counts?:Snapshot['counts'];api:SceneRef;close:()=>void;choose:(s:Stop,walk:boolean,explore?:boolean)=>void;current?:Stop|null;canWalk:boolean}) {
   const dialog=useRef<HTMLDialogElement>(null);
   const [point,setPoint]=useState<Point>();
   const [floor,show]=useState(0);
@@ -92,6 +94,7 @@ export function CampusMap({api,close,choose,current,canWalk}:{api:SceneRef;close
       <button type="button" className={chip+" bg-white/10"} onClick={close}>إغلاق ×</button>
     </header>
     <div className="px-4 pb-4">
+      {counts&&<><p className="text-xs">المتصلون الآن · أعداد تقريبية دون أسماء</p><LiveCounts counts={counts}/></>}
       <nav className="mb-3 flex flex-wrap gap-1" aria-label="وصول مباشر إلى الخدمات">
         {[
           ["research","البحوث والشهادات"],["finance-scholarships","الدفع والمنح"],["faculty-exams","الامتحانات والالتماسات"],

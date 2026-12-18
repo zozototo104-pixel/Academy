@@ -1,0 +1,31 @@
+import { test, expect } from 'bun:test'
+import { mayAccept, officePlace, validClip, visibleMode } from '../../src/lib/campus-office'
+
+test('office visibility respects privacy, attendance and concurrent activity', () => {
+  expect(visibleMode('hidden', true, true, true)).toBe('offline')
+  expect(visibleMode('available', false, true, false)).toBe('offline')
+  expect(visibleMode('quiet', true, false, true)).toBe('quiet')
+  expect(visibleMode('available', true, true, false)).toBe('meeting')
+  expect(visibleMode('available', true, false, true)).toBe('teaching')
+  expect(visibleMode('grading', true, false, false)).toBe('grading')
+})
+test('only the head of the queue may be admitted to an available desk', () => {
+  expect(mayAccept('available', 'A', 'A')).toBe(true)
+  expect(mayAccept('available', 'A', 'B')).toBe(false)
+  expect(mayAccept('available', undefined, 'B')).toBe(false)
+  for (const mode of ['offline', 'grading', 'meeting', 'teaching', 'quiet', 'busy'] as const)
+    expect(mayAccept(mode, 'A', 'A')).toBe(false)
+})
+test('platform locations do not allow a student to claim the admin office', () => {
+  expect(officePlace('STUDENT', 'admin')).toBe('lobby')
+  expect(officePlace('ADMIN', 'dashboard')).toBe('admin')
+  expect(officePlace('SUPERVISOR', 'admin')).toBe('supervisor')
+  expect(officePlace('STUDENT', 'payments')).toBe('finance')
+  expect(officePlace('STUDENT', 'apply')).toBe('admissions')
+})
+test('office voice notes accept bounded inline audio only', () => {
+  expect(validClip('data:audio/webm;base64,YWJj')).toBe(true)
+  expect(validClip('data:text/html;base64,YWJj')).toBe(false)
+  expect(validClip('https://example.invalid/file')).toBe(false)
+  expect(validClip('data:audio/mp4;base64,' + 'A'.repeat(64000))).toBe(false)
+})

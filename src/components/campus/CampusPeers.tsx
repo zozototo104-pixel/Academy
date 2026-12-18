@@ -8,7 +8,7 @@ const button='rounded-xl bg-teal-800 px-3 py-2 text-white disabled:opacity-60'
 const fresh=():Social=>({key:crypto.randomUUID()})
 type VoiceLink={ice?:Contact['ice'];channel:string;initiator:boolean;description?:Description;share:Share}
 
-function DirectVoice({channel,initiator,description,share,ice}:VoiceLink){
+export function DirectVoice({channel,initiator,description,share,ice}:VoiceLink){
   const [relay]=useState(ice)
   const output=useRef<HTMLAudioElement>(null)
   const incoming=useRef<(d:Description)=>void>(()=>{})
@@ -39,7 +39,7 @@ function DirectVoice({channel,initiator,description,share,ice}:VoiceLink){
       connection.ontrack=e=>{
         if(!closed&&audio){
           audio.srcObject=new MediaStream([e.track])
-          void audio.play().catch(()=>say('اضغط تشغيل لسماع زميلك.'))
+          void audio.play().catch(()=>say('اضغط تشغيل لسماع الطرف الآخر.'))
         }
       }
       connection.onconnectionstatechange=()=>{
@@ -74,7 +74,7 @@ function DirectVoice({channel,initiator,description,share,ice}:VoiceLink){
   return <div><p role="status">{status}</p><audio ref={output} autoPlay controls className="max-w-full" aria-label="صوت الزميل"/></div>
 }
 
-function VoiceNote({send}:{send:(src:string)=>void}){
+export function VoiceNote({send,persistent=false}:{send:(src:string)=>void;persistent?:boolean}){
   const [status,say]=useState('')
   const [sample,preview]=useState('')
   const [recording,mark]=useState(false)
@@ -109,7 +109,7 @@ function VoiceNote({send}:{send:(src:string)=>void}){
         if(!blob.size||blob.size>44500){failed();return}
         const reader=new FileReader()
         reader.onerror=failed
-        reader.onload=()=>{if(active){preview(String(reader.result));say('استمع قبل الإرسال. يُتاح المقطع لزميلك لمدة دقيقة داخل المحادثة.')}}
+        reader.onload=()=>{if(active){preview(String(reader.result));say(persistent?"استمع قبل الإرسال. سيُحفظ المقطع في المحادثة.":'استمع قبل الإرسال. يُتاح المقطع لزميلك لمدة دقيقة داخل المحادثة.')}}
         reader.readAsDataURL(blob)
       }
       mic.start();say('جارٍ التسجيل · خمس ثوانٍ كحد أقصى')

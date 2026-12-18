@@ -1,5 +1,6 @@
 'use client'
 
+import {useLectureSeat} from '../campus/useLectureSeat'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/store'
 import { useToast } from '@/hooks/use-toast'
@@ -126,6 +127,7 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
   const [editVideoDescription, setEditVideoDescription] = useState('')
   const [postponeSession, setPostponeSession] = useState<SessionRow | null>(null)
   const [attendanceSession, setAttendanceSession] = useState<SessionRow | null>(null)
+  useLectureSeat(attendanceSession?.id||'',false)
   const [attendance, setAttendance] = useState<AttendanceData | null>(null)
   const [confirm, setConfirm] = useState<ConfirmState | null>(null)
   const { confirmAction, dialog: actionDialog } = useAdminActionDialog()
