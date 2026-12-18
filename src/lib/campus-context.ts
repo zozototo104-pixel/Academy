@@ -122,7 +122,17 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
   }
 
   // Ownership predicates are shared with the student portal. No record repair or writes on this path.
-  const [applications, invoices, enrollments, certificates] = await Promise.all([
+  // Closed history must never displace outstanding invoices.
+  const invoicesFor = (statuses: string[]) => db.payment.findMany({
+    where: {
+      AND: [studentPaymentOwnershipWhere(user), excludeTrainerPayments, { OR: [{ userId: null }, { userId: user.id }] }],
+      status: { in: statuses }, refundClaim: null,
+    },
+    select: { status:true, receiptNo:true, invoiceNo: true, waiverStatus: true, amount: true, amountCents: true, currency: true, admissionId: true,
+      enrollmentId: true, enrollment: { select: { userId: true, programId: true, program: { select: { titleAr: true } } } } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20,
+  })
+  const [applications, outstanding, history, enrollments, certificates] = await Promise.all([
     db.admissionApplication.findMany({
       where: studentAdmissionOwnershipWhere(user),
       select: {
@@ -133,15 +143,8 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
       },
       orderBy: { createdAt: 'desc' },
     }),
-    db.payment.findMany({
-      where: {
-        AND: [studentPaymentOwnershipWhere(user), excludeTrainerPayments, { OR: [{ userId: null }, { userId: user.id }] }],
-        status: { in: ['UNPAID', 'PAID', 'WAIVED'] }, refundClaim: null,
-      },
-      select: { status:true, receiptNo:true, invoiceNo: true, waiverStatus: true, amount: true, amountCents: true, currency: true, admissionId: true,
-        enrollmentId: true, enrollment: { select: { userId: true, programId: true, program: { select: { titleAr: true } } } } },
-      orderBy: { createdAt: 'desc' }, take: 20,
-    }),
+    invoicesFor(['UNPAID']),
+    invoicesFor(['PAID', 'WAIVED']),
     db.enrollment.findMany({
       where: { userId: user.id, status: { in: [...OPEN_ENROLLMENT_STATUSES, 'EXPIRED'] } },
       select: {
@@ -171,7 +174,7 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
   const cards: CampusCard[] = []
   const programs: CampusProgram[] = []
   const byAdmission = new Map(applications.map(a => [a.id, a]))
-  for (const invoice of invoices) {
+  for (const invoice of [...outstanding, ...history]) {
     const application = invoice.admissionId ? byAdmission.get(invoice.admissionId) : null
     if (invoice.admissionId && !application) continue
     const registered = invoice.enrollment

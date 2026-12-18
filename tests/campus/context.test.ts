@@ -60,9 +60,16 @@ describe('campus context isolation', () => {
           ] : []
         }},
         payment:{findMany:async q=>{
-          assert.deepEqual(q.where.status.in,['UNPAID','PAID','WAIVED'])
+          assert.equal(q.take,20)
+          assert.equal(q.where.refundClaim,null)
+          if(q.where.status.in.includes('PAID')){
+            assert.deepEqual(q.where.status.in,['PAID','WAIVED'])
+            assert.equal(q.where.AND[0].userId,'s1')
+            return includeFinanceFixtures ? Array.from({length:20},(_,i)=>({invoiceNo:'new'+i,status:'PAID',admissionId:'a1',currency:'USD',amountCents:100})).slice(0,q.take) : []
+          }
+          assert.deepEqual(q.where.status.in,['UNPAID'])
           assert.equal(q.where.AND[0].userId,'s1')
-          return [{invoiceNo:'I&1',amountCents:235,currency:'USD',admissionId:'a1',privateNote:'hidden'},
+          return [{invoiceNo:'I&1',status:'UNPAID',amountCents:235,currency:'USD',admissionId:'a1',privateNote:'hidden'},
             {invoiceNo:'other',admissionId:'a3'},
             ...(includeFinanceFixtures ? [
               {invoiceNo:'direct',amountCents:3900,currency:'USD',enrollmentId:'en2',enrollment:{userId:'s1',programId:'p2',program:{titleAr:'Course B'}}},
@@ -125,6 +132,8 @@ describe('campus context isolation', () => {
       actor=student
       includeFinanceFixtures = true
       const scoped = await readCampusContext()
+      assert.equal(scoped.cards.filter(c=>c.label==='سجل المدفوعات').length,20)
+      assert.equal(scoped.cards.find(c=>c.label==='مراجعة الفاتورة')?.title,'فاتورة I&1')
       const awards = scoped.cards.filter(c=>c.label==='فتح الشهادات')
       assert.deepEqual(awards.map(c=>[c.title,c.programId]),[['Award B','p2'],['Award A','p1'],['Standalone award',undefined]])
       const bill = scoped.cards.find(c=>c.title==='فاتورة direct')
