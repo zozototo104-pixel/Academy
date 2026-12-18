@@ -51,7 +51,7 @@ export function useRoom<T extends {people:Person[]}>(url:string,place:string,sco
   },[url,tab,place,scope,revision,seat,signal,zoom]);
   return {room,error,choose};
 }
-const gestures:Record<string,string>={hand:"يده مرفوعة",wave:"يلقي التحيّة",help:"يطلب المساعدة",ready:"جاهز",applause:"يصفّق"};
+const gestures:Record<string,string>={writing:"يدوّن",hand:"يده مرفوعة",wave:"يلقي التحيّة",help:"يطلب المساعدة",ready:"جاهز",applause:"يصفّق"};
 export function Seats({people,choose,manager=false}:{people:Person[];choose:(n:number)=>void;manager?:boolean}){
   const mine=people.find(p=>p.mine)?.seat;
   const [page,turn]=useState(Math.floor(((mine||1)-1)/24));
@@ -59,14 +59,18 @@ export function Seats({people,choose,manager=false}:{people:Person[];choose:(n:n
   const canvas=useRef<HTMLCanvasElement>(null);
   const stage=useRef<ReturnType<typeof seating>|null>(null);
   const [simple,fallback]=useState(()=>typeof WebGL2RenderingContext==="undefined");
+  const [walking,walk]=useState(false);
   const pick=useRef(choose);
+  function sit(n:number){walk(false);stage.current?.walk(false);choose(n);}
+  function toggle(){stage.current?.walk(!walking);walk(!walking);}
+
   const [loaded,ready]=useState(false);
   useEffect(()=>{pick.current=choose;},[choose]);
   useEffect(()=>{
     let active=true;
     if(simple)return;
     void import("./campus-seats").then(({seating})=>{
-      if(active&&canvas.current){stage.current=seating(canvas.current,n=>{if(!manager)pick.current(n);});ready(true);}
+      if(active&&canvas.current){stage.current=seating(canvas.current,n=>{if(!manager){stage.current?.walk(false);walk(false);pick.current(n);}},()=>fallback(true));ready(true);}
     }).catch(()=>{if(active)fallback(true);});
     return ()=>{active=false;stage.current?.dispose();stage.current=null;};
   },[manager,simple]);
@@ -77,10 +81,17 @@ export function Seats({people,choose,manager=false}:{people:Person[];choose:(n:n
     {people.some(p=>p.teacher)&&<span className="text-teal-200">المحاضر أو المشرف موجود</span>}
     {!manager&&<b className="text-amber-200">{mine?"مقعدك "+mine:"متابعة دون مقعد"}</b>}</div>
     {!simple&&<canvas ref={canvas} className="w-full rounded-xl" aria-label="مقاعد القاعة المباشرة"/>}
+    {!manager&&!simple&&loaded&&<div className="flex flex-wrap gap-2">
+      <button className={btn} onClick={toggle}>{walking?(mine?"اجلس في مقعدك":"عرض القاعة"):"تجوّل بين المقاعد"}</button>
+      {walking&&<><span>اضغط مطوّلًا للسير في الممر أو اختر كرسيًا للجلوس. يبقى مقعدك محجوزًا.</span>
+        {Object.entries({forward:"↑ للأمام",back:"↓ للخلف",right:"→ يمين",left:"← يسار"}).map(([key,label])=>
+          <button key={key} className={btn+" touch-none select-none"} onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);stage.current?.move(key)}}
+            onLostPointerCapture={()=>stage.current?.move("")} onKeyDown={()=>stage.current?.move(key)} onKeyUp={()=>stage.current?.move("")} onBlur={()=>stage.current?.move("")}>{label}</button>)}</>}
+    </div>}
     <p>{manager?"حالة المقاعد":"اختر كرسيًا فارغًا أو رقمه · مقعدك بالذهبي"} · بدون عرض أسماء الزملاء</p>
     <div dir="ltr" className="grid grid-cols-6 gap-1">{Array.from({length:Math.min(24,250-offset)},(_,i)=>{
       const n=i+offset+1,p=people.find(person=>person.seat===n);
-      return <button type="button" key={n} disabled={manager||!!p} onClick={()=>choose(n)}
+      return <button type="button" key={n} disabled={manager||!!p} onClick={()=>sit(n)}
         aria-label={"مقعد "+n+(p?.mine?" لك":p?" مشغول":" فارغ")}
         className={"rounded py-2 "+(p?.mine?"bg-amber-200 text-slate-900":p?"bg-teal-700":"bg-white/10")}>{n}{p?.signal?" •":""}</button>;
     })}</div>

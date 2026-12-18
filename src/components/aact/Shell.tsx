@@ -526,6 +526,10 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
 
   const routeNotificationLink = (n: Notif) => {
     const rawLink = String(n.link || '').trim()
+    if (/^\/campus\/graduation\/[a-zA-Z0-9_-]{1,128}$/.test(rawLink)) {
+      window.location.assign(rawLink)
+      return true
+    }
     const viewLinks = new Set(['home', 'programs', 'apply', 'auth', 'dashboard', 'chat', 'agent', 'admin', 'supervisor', 'verify', 'directory', 'about', 'contact'])
 
     if (rawLink) {

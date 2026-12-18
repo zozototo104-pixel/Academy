@@ -84,7 +84,7 @@ async function handle(req:NextRequest,write:boolean){
       }
       if(body.action==='pulse'&&validTab(body.tab)){
         const hand=!manager&&await table.findFirst({where:{...base,slot:mine,updatedAt:{gte:new Date(Date.now()-day)}},select:{slot:true}})
-        if(!await pulse({actor,room,tab:body.tab,role:user.role,place:'lecture-hall',signal:hand?'hand':'',zoom:!manager&&body.zoom===true,seat:body.seat,seated:!manager}))
+        if(!await pulse({actor,room,tab:body.tab,role:user.role,place:'lecture-hall',signal:hand?'hand':!manager&&['applause','writing','wave'].includes(body.signal)?body.signal:'',zoom:!manager&&body.zoom===true,seat:body.seat,seated:!manager}))
           return result({error:'المقعد مشغول. اختر مقعدًا آخر.'},409)
         people=(await occupants(room,actor)).map(p=>manager||p.mine?p:{...p,zoom:false})
       }else{

@@ -579,8 +579,9 @@ export async function emailThesisTopicDecision(to: string, name: string, title: 
   await sendEmail({ to, event: `THESIS_TOPIC_${status}`, subject: label, html: emailTemplate(label, `<p>${greeting(name)}،</p>${infoRows([{ label: 'عنوان البحث', value: title }, { label: 'الحالة', value: approved ? 'معتمد' : needsRevision ? 'يحتاج تعديل' : rejected ? 'مرفوض' : status }])}${adminNote ? `<p><strong>ملاحظة الإدارة:</strong> ${escapeHtml(adminNote)}</p>` : ''}`, { label: 'فتح بوابة الطالب', url: appLink('/?view=dashboard') }) })
 }
 
-export async function emailCertificateIssued(to: string, name: string, program: string, serial: string) {
-  await sendEmail({ to, event: 'CERTIFICATE_ISSUED', subject: `شهادتك جاهزة — ${serial} 🏆`, html: emailTemplate('تم إصدار شهادتك الرسمية 🏆', `<p>تهانينا <strong>${escapeHtml(name)}</strong>!</p><p>صدرت شهادتك الرسمية من الأكاديمية الأمريكية للاستشارات والتدريب:</p>${infoRows([{ label: 'البرنامج', value: program }, { label: 'رقم الشهادة', value: serial }])}<p>يمكنك تحميل الشهادة من حسابك والتحقق منها عبر صفحة التحقق الرسمية.</p>`, { label: 'التحقق من الشهادة', url: appLink('/?view=verify') }) })
+export async function emailCertificateIssued(to: string, name: string, program: string, serial: string, invite?: { message: string; href: string }) {
+  const ceremony = invite ? `<p><strong>${escapeHtml(invite.message)}</strong></p><p><a href="${escapeHtml(appLink(invite.href))}">دخول قاعة التخرّج واستلام الشهادة</a></p>` : ''
+  await sendEmail({ to, event: 'CERTIFICATE_ISSUED', subject: `شهادتك جاهزة — ${serial} 🏆`, html: emailTemplate('تم إصدار شهادتك الرسمية 🏆', `<p>تهانينا <strong>${escapeHtml(name)}</strong>!</p><p>صدرت شهادتك الرسمية من الأكاديمية الأمريكية للاستشارات والتدريب:</p>${infoRows([{ label: 'البرنامج', value: program }, { label: 'رقم الشهادة', value: serial }])}<p>يمكنك تحميل الشهادة من حسابك والتحقق منها عبر صفحة التحقق الرسمية.</p>${ceremony}`, { label: 'التحقق من الشهادة', url: appLink('/?view=verify') }) })
 }
 
 // Digest email for admin-scope messages left unread for over an hour (one email per

@@ -1137,6 +1137,10 @@ export function DashboardView() {
       setStudentSummary((prev) => prev ? { ...prev, unread: Math.max(0, (prev.unread || 0) - 1) } : prev)
     }
     const rawLink = String(n.link || '').trim()
+    if (/^\/campus\/graduation\/[a-zA-Z0-9_-]{1,128}$/.test(rawLink)) {
+      window.location.assign(rawLink)
+      return
+    }
     let params: URLSearchParams | undefined
     if (rawLink) {
       try {

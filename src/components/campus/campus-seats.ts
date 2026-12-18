@@ -1,8 +1,8 @@
 import * as T from 'three'
 export type Person={seat:number|null;mine:boolean;teacher:boolean;signal:string;zoom:boolean}
 
-// A small instanced classroom, rendered only when a seat or gesture changes.
-export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void){
+import {loadCast,type Actor,type Cast} from './campus-cast'
+export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void,failed:()=>void){
   const renderer=new T.WebGLRenderer({canvas,antialias:true,alpha:false})
   renderer.setSize(880,480,false)
   const camera=new T.OrthographicCamera(-7.1,7.1,3.87,-3.87,.1,80)
@@ -26,38 +26,78 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void){
     mesh.setMatrixAt(i,dummy.matrix);mesh.setColorAt(i,new T.Color(color))
     return i
   }
+  let cast:Cast|undefined,closed=false,walking=false,previous=0,frame=0
+  const actors=new Map<string,Actor>()
+  const visible=new Set<string>()
+  const perspective=new T.PerspectiveCamera(59,880/480,.05,50)
+  const visitor=new T.Vector3(0,0,4)
+  let direction=''
+  let latest:Person[]=[],page=0
   function avatar(x:number,z:number,p:Person,standing=false){
-    const tone=['#c58962','#e9b789','#a76c4b'][(p.seat||0)%3]
-    const jacket=p.mine?'#ffbb48':p.teacher?'#515898':'#007d79'
-    const height=standing?1.25:.93
-    const face=standing?1:-1
-    shape(cubes,x,height,z,.56,.7,.34,jacket)
-    shape(rounds,x,height+.58,z,.43,.51,.43,tone)
-    shape(rounds,x,height+.72,z-.04*face,.45,.31,.44,'#32222a')
-    for(const side of [-1,1]){
-      const raised=side===1&&['hand','wave','help','applause'].includes(p.signal)
-      const armX=x+side*.37
-      shape(cubes,armX,height+(raised?.54:0),z,.15,.68,.18,jacket,0,raised?-.18:0)
-      shape(rounds,armX+(raised?.06:0),height+(raised?.92:-.36),z,.18,.22,.2,tone)
-      const legX=x+side*.15
-      if(!standing)shape(cubes,legX,.59,z-.21,.22,.2,.57,'#23324a')
-      shape(cubes,legX,standing?.5:.31,z+(standing?0:-.44),.2,standing?.95:.54,.21,'#23324a')
-      shape(cubes,legX,.1,z+(standing?.07:-.53),.22,.16,.35,'#171c29')
+    if(!cast||walking&&p.mine)return
+    const id=[p.seat,p.signal,p.teacher].join('-')
+    visible.add(id)
+    if(!actors.has(id)){
+      const person=cast.actor(p.teacher?2:(p.seat||0)%2,p.signal,standing)
+      actors.set(id,person)
+      person.body.position.x=x;person.body.position.z=z
+      person.body.rotation.y=standing?0:Math.PI
+      scene.add(person.body)
     }
-    if(p.signal)shape(rounds,x+.53,height+1.25,z,.27,.27,.27,'#ffc35c')
-    if(p.zoom)shape(rounds,x,height+1.04,z,.18,.18,.18,'#60caff')
+    if(p.signal||p.mine)shape(rounds,x+.4,1.75,z,.18,.18,.18,'#ffbf32')
+    if(p.zoom)shape(rounds,x,1.75,z,.14,.14,.14,'#60caff')
   }
+  let walker:Actor|undefined
+  function render(now:number){
+    if(closed)return
+    frame=requestAnimationFrame(render)
+    if(now-previous<40||document.hidden)return
+    const dt=Math.min(.1,(now-previous)/1000)
+    previous=now
+    if(walking&&walker){
+      const dx=Number(direction==='right')-Number(direction==='left')
+      const dz=Number(direction==='back')-Number(direction==='forward')
+      const x=T.MathUtils.clamp(visitor.x+dx*dt*2,-5.9,5.9)
+      const z=T.MathUtils.clamp(visitor.z+dz*dt*2,-2.02,4.6)
+      const lane=(v:number)=>Math.abs(v)<.68||Math.abs(v)>5.55
+      const cross=(v:number)=>v>4.45||v< -1.95||[.01,1.66,3.31].some(row=>Math.abs(v-row)<.13)
+      if(lane(x)||cross(visitor.z))visitor.x=x
+      if(lane(visitor.x)||cross(z))visitor.z=z
+      walker.body.position.copy(visitor)
+      if(dx||dz)walker.body.rotation.y=Math.atan2(dx,dz)
+      walker.update(dt,now/1000,!!direction)
+      perspective.position.set(visitor.x,2.45,visitor.z+2.35)
+      perspective.lookAt(visitor.x*.8,1,visitor.z-1.6)
+    }
+    actors.forEach(a=>a.update(dt,now/1000))
+    renderer.render(scene,walking?perspective:camera)
+  }
+  void loadCast().then(group=>{
+    if(closed){group.dispose();return}
+    cast=group;walker=group.actor(0,'',true);walker.body.rotation.y=Math.PI
+    scene.add(walker.body);walker.body.visible=walking
+    api.draw(latest,page)
+    canvas.dataset.cast='ready'
+    frame=requestAnimationFrame(render)
+  }).catch(()=>{if(!closed)failed()})
   const ray=new T.Raycaster()
   const tap=(event:MouseEvent)=>{
     const rect=canvas.getBoundingClientRect()
-    ray.setFromCamera(new T.Vector2(2*(event.clientX-rect.left)/rect.width-1,1-2*(event.clientY-rect.top)/rect.height),camera)
+    ray.setFromCamera(new T.Vector2(2*(event.clientX-rect.left)/rect.width-1,1-2*(event.clientY-rect.top)/rect.height),walking?perspective:camera)
     const hit=ray.intersectObject(cubes)[0]
     const seat=targets.get(hit?.instanceId??-1)
     if(seat)select(seat)
   }
   canvas.addEventListener('click',tap)
-  return {
+  const api={
+    walk(value:boolean){
+      walking=value;direction=''
+      if(walker)walker.body.visible=value
+      api.draw(latest,page)
+    },
+    move(value:string){direction=value},
     draw(people:Person[],offset:number){
+      latest=people;page=offset;visible.clear()
       targets.clear();cubes.count=rounds.count=0
       shape(cubes,0,-.1,0,13,.2,10,'#c6a780')
       shape(cubes,0,2,-4.6,13,4,.2,'#183c55')
@@ -72,8 +112,8 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void){
         const x=(n%6-2.5)*1.65+(n%6<3?-.48:.48), z=Math.floor(n/6)*1.65-.95
         const before=cubes.count
         shape(cubes,x,.26,z,.64,.5,.53,'#674733')
-        shape(cubes,x,.52,z,.78,.1,.68,'#275875')
-        shape(cubes,x,.81,z+.32,.8,.58,.09,'#275875')
+        shape(cubes,x,.52,z,.78,.1,.68,person?.mine?'#ffb830':'#275875')
+        shape(cubes,x,.81,z+.32,.8,.58,.09,person?.mine?'#ffb830':'#275875')
         shape(cubes,x,.8,z-.64,1.42,.08,.46,'#906440')
         for(const side of [-1,1])shape(cubes,x+.6*side,.4,z-.64,.07,.8,.07,'#654539')
         if(person)avatar(x,z,person)
@@ -84,12 +124,15 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void){
         if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true
         mesh.computeBoundingSphere()
       }
-      renderer.render(scene,camera)
+      actors.forEach((a,key)=>{if(!visible.has(key)){a.remove();actors.delete(key)}})
+      renderer.render(scene,walking?perspective:camera)
     },
     dispose(){
+      closed=true;cancelAnimationFrame(frame);actors.forEach(a=>a.remove());walker?.remove();cast?.dispose()
       canvas.removeEventListener('click',tap)
       for(const mesh of [cubes,rounds]){mesh.geometry.dispose();mesh.dispose()}
       material.dispose();renderer.dispose()
     }
   }
+  return api
 }
