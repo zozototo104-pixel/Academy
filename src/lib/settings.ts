@@ -1,6 +1,7 @@
 import { PROOF_INTENT_PREFIX } from './payment-proof-write'
 import { db } from '@/lib/db'
 import { VOICE_DEFAULT_DIALECT } from '@/lib/voice-dialect'
+import { nextCertSerialFromExisting } from '@/lib/cert-serial'
 
 // ===== إعدادات المنصة القابلة للتعديل من لوحة التحكم بدون كود =====
 // القيم الافتراضية مأخوذة من دليل إجراءات وشروط الالتحاق وعقد التمثيل الدولي.
@@ -270,8 +271,12 @@ export async function nextReceiptNo(): Promise<string> {
 }
 
 export async function nextCertSerial(): Promise<string> {
-  const c = await db.certificate.count()
-  return `AACT-C-${new Date().getFullYear()}-${pad(c + 1, 5)}`
+  const year = new Date().getFullYear()
+  const rows = await db.certificate.findMany({
+    where: { serial: { startsWith: `AACT-C-${year}-` } },
+    select: { serial: true },
+  })
+  return nextCertSerialFromExisting(rows.map((row) => row.serial), year)
 }
 
 export async function nextContractNo(): Promise<string> {
