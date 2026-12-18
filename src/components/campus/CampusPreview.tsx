@@ -11,6 +11,7 @@ import {
 } from "./campus-data";
 import { CampusMap, Navigator } from "./CampusMap";
 import {Review,track,useHub} from "./CampusHub";
+import {useCampusVisit} from "./CampusPresence";
 import { Hall, Reception } from "./CampusHall";
 import CampusAcademic from "./CampusAcademic";
 import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
@@ -40,6 +41,7 @@ export default function CampusPreview() {
   },[]);
   const [wing,setWing] = useState(false);
   const [hall,setHall] = useState<string|null>(null);
+  const [initialSession,enterSession]=useState("");
   const [activity,setActivity] = useState<string|null>(null);
   const [interest,chooseInterest] = useState("");
   const [prior,remember] = useState("");
@@ -87,6 +89,8 @@ export default function CampusPreview() {
     setForwarded("");
   }, []);
   const { data, retry } = useVisitData(clearTransfer);
+  useCampusVisit(status==="ready"||status==="simple"?
+    (library||inLibrary?"library":activity||hall||(status==="simple"?"directory":wing?"second":up?"first":"ground")):"",data===null);
   const hub=useHub(data);
   const profile=talkingTo?hub?.profiles?.[talkingTo.id]:undefined;
   const setService=(s:Service|null)=>{
@@ -384,7 +388,7 @@ export default function CampusPreview() {
       }else setActivity(stop.id);
     }
   };
-  const leaveHall = () => {setActivity(null);apiRef.current?.setPaused(false);};
+  const leaveHall = () => {enterSession("");setActivity(null);apiRef.current?.setPaused(false);};
   const goFloor = (floor:number) => {
     setOverview(false);
     if(floor===2) apiRef.current?.wing();
@@ -402,7 +406,7 @@ export default function CampusPreview() {
         <CampusAmbience quiet={!!talkingTo || !!service || !!library || !!activity || status === "loading"} />
         {status === "ready" && <button type="button" className="rounded-full bg-[#e7ce9d] px-3 py-2 text-xs font-black text-[#132443]" onClick={() => openLibrary("research")}>{inLibrary ? "تصفّح الرفوف" : "المكتبة العامة"}</button>}
       </div>
-      {activity && <Hall tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={data} openService={service=>{leaveHall();setService(service);}} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={id=>{leaveHall(); move(id,false);}} interest={chooseInterest} />}
+      {activity && <Hall initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={data} openService={service=>{leaveHall();setService(service);}} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
       {library && <CampusLibrary start={library} close={() => {
         setLibrary(null);
         if (!talkingTo) apiRef.current?.setPaused(false);
@@ -675,7 +679,7 @@ export default function CampusPreview() {
             {data.programs.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
           </select>}
           <p aria-live="polite" className="mb-3 text-sm leading-6">{talkingTo.greeting}</p>
-          {talkingTo.id==="reception" && data && <Reception data={data} openService={setService} choose={id=>move(id,false)} interest={chooseInterest}/>}
+          {talkingTo.id==="reception" && data && <Reception enterLecture={id=>{enterSession(id);openStop(halls[0]);}} data={data} openService={setService} choose={id=>move(id,false)} interest={chooseInterest}/>}
           {program && !applicant &&
             ["academic-supervisor", "advisor", "exams-appeals", "faculty-exams"].includes(talkingTo.id) &&
             <CampusAcademic key={program.id} programId={program.id} />}

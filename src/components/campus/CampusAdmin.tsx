@@ -1,5 +1,6 @@
 "use client";
 
+import {LiveAdmin} from "./CampusPresence";
 import {ManageHub} from "./CampusHub";
 import { useState } from "react";
 
@@ -11,6 +12,7 @@ const button = "rounded-lg bg-teal-800 px-3 py-2 text-white disabled:opacity-50"
 const path = "/api/campus/access";
 
 export default function CampusAdmin() {
+  const [expanded,expand]=useState(false);
   const [catalog, list] = useState<Catalog>();
   const [account, found] = useState<Lookup>();
   const [busy, lock] = useState(false);
@@ -42,8 +44,9 @@ export default function CampusAdmin() {
     });
   }
   return <details className="mb-4 rounded-2xl border border-teal-200 bg-teal-50 p-4 text-sm text-slate-900"
-    onToggle={e=>{if(e.currentTarget.open && !catalog && !busy) void run(()=>load("",0));}}>
+    onToggle={e=>{expand(e.currentTarget.open);if(e.currentTarget.open && !catalog && !busy) void run(()=>load("",0));}}>
     <summary className="cursor-pointer font-black">المقر · إتاحة الكتب واشتراكات المكتبة والصوت الحي</summary>
+    {expanded&&<LiveAdmin/>}
     <ManageHub/>
     <p role="status" className="my-2 font-bold">{note}</p>
     <fieldset disabled={busy} className="min-w-0 space-y-4">

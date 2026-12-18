@@ -12,8 +12,8 @@ import {Review} from "./CampusHub";
 import type {Profile} from "../../lib/campus-hub";
 import CampusCall from "./CampusCall";
 
-export type Program = { id: string; title: string; supervisor?: string | null; applicantOnly?: boolean };
-type Card = { desk: string; title: string; detail: string; href: string; label: string; programId?: string; startsAt?: string; endsAt?: string };
+export type Program = { studyMode?:string; id: string; title: string; supervisor?: string | null; applicantOnly?: boolean };
+type Card = { sessionId?:string; desk: string; title: string; detail: string; href: string; label: string; programId?: string; startsAt?: string; endsAt?: string };
 export type VisitData = { name: string | null; programs: Program[]; cards: Card[]; grantStatus?: "verified" | "unverified" };
 
 export function useVisitData(onClear?: () => void) {

@@ -1,8 +1,11 @@
 "use client";
 import {useEffect,useState} from "react";
 
+import {Seats,useRoom} from "./CampusPresence";
+import type {Person} from "./campus-seats";
+import {Participation,Attendance} from "./CampusJoin";
 type Sheet={text:string;ink:string[]};
-type Room={manager:boolean;raised:boolean;board:Sheet|null;hands:{slot:string;name:string;text:string}[]};
+type Room={people:Person[];join:string|null;early:boolean;live:boolean;manager:boolean;raised:boolean;board:Sheet|null;hands:{slot:string;name:string;text:string}[]};
 const button="rounded-lg bg-teal-800 px-3 py-2 text-white disabled:opacity-50";
 const path="/api/campus/board";
 const blank:Sheet={text:"",ink:[]};
@@ -29,45 +32,44 @@ function Drawing({sheet,change}:{sheet:Sheet;change?:(next:Sheet)=>void}){
   </div>;
 }
 function Session({id,leave}:{id:string;leave:()=>void}){
-  const [room,show]=useState<Room>();
+  const [zoom,connected]=useState(false);
   const [draft,edit]=useState<Sheet>();
   const [question,type]=useState("");
   const [busy,lock]=useState(false);
   const [msg,tell]=useState("");
   const [revision,reload]=useState(0);
   const url=path+"?id="+encodeURIComponent(id);
-  useEffect(()=>{
-    const controller=new AbortController();
-    let timer=0;
-    const sync=async()=>{
-      try{
-        const r=await fetch(url,{cache:"no-store",signal:controller.signal});
-        if(!r.ok)throw Error();
-        const state=await r.json();
-        if(!controller.signal.aborted)show(state);
-      }catch{
-        if(!controller.signal.aborted){show(undefined);tell("انقطع التحديث أو انتهى اللقاء. ارجع إلى قائمة المحاضرات.");}
-      }
-      if(!controller.signal.aborted)timer=window.setTimeout(sync,5000);
-    };
-    void sync();
-    return ()=>{controller.abort();window.clearTimeout(timer);};
-  },[url,revision]);
-  async function send(body:object){
+  const {room,choose,error}=useRoom<Room>(url,"lecture-hall",id,revision,"",zoom);
+  async function send(body:{action:string;[key:string]:unknown}){
     if(busy)return;
     lock(true);
     try{
       const r=await fetch(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
       if(!r.ok||!(await r.json()).ok)throw Error();
-      tell("تم التحديث.");type("");edit(undefined);reload(v=>v+1);
+      if(body.action==="end"){leave();return;}
+      tell("تم التحديث.");type("");if(body.action==="publish")edit(undefined);reload(v=>v+1);
     }catch{tell("تعذّر التأكيد، راجع الحالة قبل تكرار الطلب.");}
     finally{lock(false);}
   }
   const sheet=draft||room?.board||blank;
   return <section className="space-y-2">
-    <button className="underline" onClick={leave}>مغادرة السبورة</button>
-    <p role="status">{msg||"تتحدّث السبورة كل خمس ثوانٍ. فتحها لا يسجّل الحضور الرسمي."}</p>
-    {room&&(room.manager?<fieldset className="space-y-2" disabled={busy}>
+    <button className="underline" onClick={leave}>مغادرة الجلسة</button>
+    <p role="status">{error||msg||"تتحدّث السبورة كل خمس ثوانٍ. فتحها لا يسجّل الحضور الرسمي."}</p>
+    {room&&<>
+      <p>{room.early?"بانتظار الموعد · يمكنك الاستعداد والانضمام المبكر":room.live?"اللقاء جارٍ":"ضمن الموعد المحدّد"}</p>
+      <Seats people={room.people} choose={choose} manager={room.manager}/>
+      {room.join&&<Participation id={id} join={room.join} connected={connected}/>}
+      {room.manager&&<>
+        <Attendance id={id}/>
+        {!room.early&&<div className="flex flex-wrap gap-2">
+          {!room.live&&<button className={button} disabled={busy} onClick={()=>void send({action:"start"})}>بدء اللقاء في المقر</button>}
+          <button className="rounded-lg bg-red-900 p-2 text-white" disabled={busy} onClick={()=>{
+            if(window.confirm("إنهاء المحاضرة الآن؟ سيُغلق الدخول والسبورة ويُسجّل الوقت الحالي كنهاية رسمية. أنهِ اجتماع Zoom من حساب المضيف أيضًا."))void send({action:"end"});
+          }}>إنهاء المحاضرة</button>
+        </div>}
+      </>}
+    </>}
+    {room&&!room.early&&(room.manager?<fieldset className="space-y-2" disabled={busy}>
       <textarea className="w-full rounded-lg border p-2" maxLength={2200} placeholder="نص الشريحة للطلاب" value={sheet.text} onChange={e=>edit({...sheet,text:e.target.value})}/>
       <Drawing sheet={sheet} change={busy?undefined:edit}/>
       <button className={button} onClick={()=>void send({action:"publish",...sheet})}>نشر الشريحة والرسم للحاضرين</button>
@@ -84,24 +86,40 @@ function Session({id,leave}:{id:string;leave:()=>void}){
   </section>;
 }
 
-export function CampusBoard(){
-  const [sessions,list]=useState<{id:string;title:string}[]>();
-  const [id,select]=useState("");
+type Meeting={id:string;title:string;program:string;programId:string;lecturer:string;count:number;startsAt:string;endsAt:string;open:boolean};
+export function CampusBoard({programId="",initial=""}:{programId?:string;initial?:string}){
+  const [sessions,list]=useState<Meeting[]>();
+  const [id,select]=useState(initial);
   const [status,report]=useState("");
-  async function refresh(){
-    report("جارٍ التحقق…");
-    try{
-      const r=await fetch(path,{cache:"no-store"});
-      if(!r.ok)throw Error();
-      const data=await r.json();
-      list(data.sessions);report(data.sessions.length?"":"لا توجد محاضرة متاحة الآن.");
-    }catch{report("لم تتوفر سبورة لحسابك. تحقّق من الدخول وإتاحة المحاضرات.");}
-  }
+  const [revision,refresh]=useState(0);
+  useEffect(()=>{
+    if(id)return;
+    const controller=new AbortController();
+    let timer=0;
+    async function sync(){
+      try{
+        const r=await fetch(path,{cache:"no-store",signal:controller.signal});
+        if(!r.ok)throw Error();
+        const data=await r.json();
+        if(controller.signal.aborted)return;
+        const visible=data.sessions.filter((s:Meeting)=>!programId||s.programId===programId);
+        list(visible);report(visible.length?"":"لا توجد محاضرة جارية أو على وشك البدء.");
+      }catch{if(!controller.signal.aborted){list([]);report("تحقّق من تسجيل الدخول وإتاحة المحاضرات لحسابك.");}}
+      if(!controller.signal.aborted)timer=window.setTimeout(sync,15000);
+    }
+    void sync();
+    return ()=>{controller.abort();window.clearTimeout(timer);};
+  },[id,programId,revision]);
   return <div className="space-y-2 rounded-xl border border-teal-300 p-3">
-    <h3 className="font-bold">السبورة المشتركة وطلبات الكلام</h3>
-    {id?<Session key={id} id={id} leave={()=>{select("");void refresh();}}/>:<>
-      <button className={button} onClick={()=>void refresh()}>عرض اللقاءات الجارية</button> {status}
-      {sessions?.map(s=><button key={s.id} className={button+" mx-1"} onClick={()=>select(s.id)}>{s.title}</button>)}
+    <h3 className="font-bold">المحاضرات المباشرة · المقاعد والسبورة</h3>
+    {id?<Session key={id} id={id} leave={()=>{select("");list(undefined);}}/>:<>
+      <button className={button} onClick={()=>refresh(n=>n+1)}>عرض اللقاءات الجارية</button> {status}
+      {sessions?.map(s=><article key={s.id} className="rounded-xl bg-slate-900 p-3 text-white">
+        <strong>{s.title} · {s.program}</strong>
+        <p>{s.lecturer} · {new Date(s.startsAt).toLocaleTimeString("ar",{timeZone:"Asia/Gaza",hour:"2-digit",minute:"2-digit"})} بتوقيت غزة</p>
+        {s.open?<><p>{Date.parse(s.startsAt)>Date.now()?"يبدأ قريبًا":"ضمن الموعد"} · {s.count} طالبًا في القاعة</p>
+        <button className={button} onClick={()=>select(s.id)}>دخول القاعة · {s.title}</button></>:<p>لم يُفتح فصل هذه الوحدة بعد.</p>}
+      </article>)}
     </>}
   </div>;
 }

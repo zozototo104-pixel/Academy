@@ -24,6 +24,15 @@
     return
   }
 
+  // Only an explicit action in the same-origin campus can start this frame.
+  const campus = window.parent && window.parent !== window
+  function campusStatus(connected) {
+    if (campus) window.parent.postMessage({type:'campus-zoom',id:match[1],connected},window.location.origin)
+  }
+  if (campus) window.addEventListener('message', event => {
+    if (event.origin === window.location.origin && event.source === window.parent &&
+        event.data?.type === 'campus-start' && event.data.id === match[1]) void openRoom()
+  })
   const apiPath = `/api/my/lectures/${encodeURIComponent(match[1])}/join?view=client`
   let current = null
   let needsReload = false
@@ -135,7 +144,8 @@
           sdk.inMeetingServiceListener('onUserIsInWaitingRoom', () => sdkVisible(attempt))
           sdk.inMeetingServiceListener('onMeetingStatus', (event) => {
             if (current !== attempt || leaving) return
-            if (event?.status === 2) sdkVisible(attempt)
+            if (event?.status === 2) { sdkVisible(attempt); campusStatus(true) }
+            if (event?.status === 3) campusStatus(false)
           })
           sdk.join({
             ...params,
@@ -208,6 +218,7 @@
   function leaveRoom(event) {
     event.preventDefault()
     if (leaving) return
+    campusStatus(false)
     leaving = true
     const attempt = current
     current = null
@@ -235,6 +246,7 @@
   }
 
   window.addEventListener('pagehide', () => {
+    campusStatus(false)
     // Navigation/reload destroys the SDK document. Invalidate all callbacks;
     // the SDK handles leaveOnPageUnload. If restored by history, start fresh.
     leaving = true

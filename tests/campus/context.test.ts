@@ -17,7 +17,7 @@ describe('campus context isolation', () => {
       let researchRequired = true
       let archive = null
       let includeFinanceFixtures = false
-      let busyPrograms = false
+      let busyPrograms = false, studyMode=null
       const lecturesRead = [], assessmentsRead = []
       const app = { id:'a1',programRef:{slug:'course',category:'DIPLOMA'}, program:'Course', programId:'p1', status:'SUPERVISOR_ASSIGNED', supervisionMode:'HUMAN',
         supervisor:{name:'Advisor',status:'ACTIVE',role:'SUPERVISOR'} }
@@ -35,7 +35,7 @@ describe('campus context isolation', () => {
             reason:'private fixture',programs:[{programId:'p1', seats:2},{programId:'other',seats:2}]}]
         }},
         admissionApplication:{findMany:async q=>{assert.deepEqual(q.where,{userId:'s1',email:'s1@test'}); return applications}},
-        enrollment:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{id:'en1',programId:'p1',program:{titleAr:'Course'},status:'ACTIVE',cohortMemberships:[]}, ...(busyPrograms ? [{id:'en2',programId:'p2',program:{titleAr:'Course B'},status:'ACTIVE',cohortMemberships:[]}] : [])]}},
+        enrollment:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{id:'en1',programId:'p1',studyMode,program:{titleAr:'Course'},status:'ACTIVE',cohortMemberships:[]}, ...(busyPrograms ? [{id:'en2',programId:'p2',program:{titleAr:'Course B'},status:'ACTIVE',cohortMemberships:[]}] : [])]}},
         enrollmentSemesterState:{findMany:async q=>{
           assert.deepEqual(q.where,{semester:2,enrollmentId:{in:busyPrograms?['en1','en2']:['en1']}})
           return [{enrollmentId:'en1',status:'OPEN'},{enrollmentId:'other',status:'OPEN'}]
@@ -134,7 +134,9 @@ describe('campus context isolation', () => {
       includeFinanceFixtures = false
       busyPrograms = true
       applications = [app,{...app,id:'a2',programId:'p2',program:'Course B'}]
-      assert.ok(!(await readCampusContext()).cards.some(c=>c.title==='Lecture B'))
+      assert.ok((await readCampusContext()).cards.some(c=>c.title==='Lecture B'))
+      applications[1].studyModeChoice='HUMAN_LECTURER'
+      assert.equal((await readCampusContext()).programs[1].studyMode,'HUMAN_LECTURER')
       const chosenB = await readCampusContext('p2')
       assert.ok(chosenB.cards.some(c=>c.title==='Lecture B' && c.href==='/dashboard/program/p2?tab=lectures'))
       assert.ok(chosenB.cards.some(c=>c.title.endsWith('Assessment B') && c.href==='/dashboard/program/p2?tab=supervision'))
@@ -147,6 +149,10 @@ describe('campus context isolation', () => {
       assert.ok(!blocked.cards.some(c=>/Lecture |Assessment /.test(c.title)))
       assert.deepEqual(lecturesRead.at(-1),['p1'])
       assert.deepEqual(assessmentsRead.at(-1),['a1'])
+      studyMode='AI_SELF_STUDY'
+      applications[0]={...app,studyModeChoice:'HUMAN_LECTURER'}
+      assert.equal((await readCampusContext()).programs[0].studyMode,'AI_SELF_STUDY')
+      studyMode=null
       busyPrograms = false
       applications = [app]
       grants=true

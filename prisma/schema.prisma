@@ -4459,3 +4459,19 @@ model CampusTicketReply {
   authorId String
   updatedAt DateTime @updatedAt
 }
+
+model CampusPresence {
+  actor     String @id
+  tab       String
+  room      String
+  place     String
+  role      String
+  seat      Int?
+  signal    String
+  zoom      Boolean @default(false)
+  updatedAt DateTime @updatedAt
+
+  @@unique([room, seat])
+  @@index([updatedAt])
+  @@index([room, updatedAt])
+}

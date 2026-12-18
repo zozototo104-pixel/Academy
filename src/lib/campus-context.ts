@@ -1,3 +1,4 @@
+import { parseStudentStudyMode, isHumanLecturerAdmission } from '@/lib/study-mode-choice'
 import { resolveAdmissionRequiredDocuments } from '@/lib/admission-required-documents'
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
 import { db } from '@/lib/db'
@@ -12,10 +13,10 @@ import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { countOccupiedSeats, scholarshipOrganizationEnabled } from '@/lib/scholarship-waitlist'
 import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessment-attempt-policy'
 
-type CampusProgram = { id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
+type CampusProgram = { studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
-type CampusCard = { waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
+type CampusCard = { sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
 export type CampusContext = { name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
 
 const applicationLabels: Record<string, string> = {
@@ -122,7 +123,7 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     db.admissionApplication.findMany({
       where: studentAdmissionOwnershipWhere(user),
       select: {
-        id: true, programId: true, program: true, status: true, supervisionMode: true,
+        id: true, programId: true, program: true, status: true, supervisionMode: true, studyModeChoice:true, deferredStudyProgramId:true,
         programRef: { select: { slug: true, category: true } },
         supervisor: { select: { name: true, status: true, role: true } },
         learningWaitingRegistration: { select: { userId: true, programId: true, activatedAt: true, releasedAt: true } },
@@ -141,7 +142,7 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     db.enrollment.findMany({
       where: { userId: user.id, status: { in: [...OPEN_ENROLLMENT_STATUSES, 'EXPIRED'] } },
       select: {
-        id: true, programId: true, status: true, createdAt: true, renewedUntil: true, extensionDays: true, certificateNo: true,
+        id: true, programId: true, studyMode:true, status: true, createdAt: true, renewedUntil: true, extensionDays: true, certificateNo: true,
         program: { select: { titleAr: true, ...studyPeriodFields } },
         cohortMemberships: {
           where: { releasedAt: null, cohort: { status: 'SCHEDULE_APPROVED', activatedAt: { not: null } } },
@@ -203,6 +204,9 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     const assigned = applications.filter(a => a.programId === id && ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED'].includes(a.status))
     // An ambiguous historical match must never pick a human message recipient.
     const app = assigned.length === 1 ? assigned[0] : null
+    const mode = parseStudentStudyMode(enrollment.studyMode) ?? parseStudentStudyMode(app?.studyModeChoice)
+      ?? (app && isHumanLecturerAdmission(app) ? 'HUMAN_LECTURER' : undefined)
+    if(mode) entry.studyMode=mode
     if (app) {
       if (!selectedProgramId || id === selectedProgramId) assessmentAdmissions.push(app.id)
       if (['HUMAN', 'HYBRID'].includes(app.supervisionMode) && app.supervisor?.status === 'ACTIVE' && app.supervisor.role === 'SUPERVISOR') {
@@ -251,15 +255,16 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
   }
 
   if (lectureIds.length) {
-    const sessions = await db.lectureSession.findMany({
-      where: { series: studentLectureAudience(user.id, lectureIds), status: { in: ['SCHEDULED', 'LIVE'] }, endsAt: { gt: now } },
-      select: { title: true, startsAt: true, endsAt: true, series: { select: { programId: true } }, lecturer: { select: { name: true } } },
+    const batches = await Promise.all(lectureIds.map(programId=>db.lectureSession.findMany({
+      where: { series: studentLectureAudience(user.id, [programId]), status: { in: ['SCHEDULED', 'LIVE'] }, endsAt: { gt: now } },
+      select: { id:true, title: true, startsAt: true, endsAt: true, series: { select: { programId: true } }, lecturer: { select: { name: true } } },
       orderBy: { startsAt: 'asc' }, take: 12,
-    })
+    })))
+    const sessions=batches.flat().sort((a,b)=>a.startsAt.getTime()-b.startsAt.getTime())
     const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' })
     for (const session of sessions) {
       const id = session.series.programId
-      cards.push({ desk: 'lecturer', programId: id, title: session.title,
+      cards.push({ desk: 'lecturer', programId: id, title: session.title, sessionId:session.id,
         startsAt: session.startsAt.toISOString(), endsAt: session.endsAt.toISOString(),
         detail: [session.lecturer?.name, date.format(session.startsAt) + ' بتوقيت غزة'].filter(Boolean).join(' · '),
         href: programLink(id) + '?tab=lectures', label: 'فتح المحاضرات' })

@@ -1,5 +1,6 @@
 "use client";
 
+import {SharedSpace} from "./CampusPresence";
 import {Reader} from "./CampusReader";
 import { CampusPass } from "./CampusPass";
 import { useEffect, useRef, useState } from "react";
@@ -108,6 +109,7 @@ export function CampusLibrary({ start, close }: { start: Shelf; close: () => voi
       <button className="rounded-xl bg-white/10 px-3 py-2 text-sm" onClick={close}>إغلاق المكتبة ×</button>
     </header>
     <div className="p-4 sm:p-6">
+      <SharedSpace place="library"/>
       <div className="mb-4 grid grid-cols-2 gap-2">
         <button aria-pressed={research} className={research ? primary : button} onClick={() => open("research")}>الأبحاث العلمية</button>
         <button aria-pressed={!research} className={research ? button : primary} onClick={() => open("book")}>الكتب وشروح الوحدات</button>

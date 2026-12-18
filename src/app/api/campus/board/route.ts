@@ -1,9 +1,12 @@
+import {lectureOpen} from '@/lib/campus-lecture-gate'
+import {pulse,leave,validTab,occupants,cutoff,digest} from '@/lib/campus-presence'
+import {lectureUsesZoom} from '@/lib/lectures/zoom-room'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { hash } from '@/lib/campus-access'
 import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
-import { isLecturesEnabled, isLecturesEnabledForProgram } from '@/lib/lectures/config'
+import { isExternalLectureZoomBlocked, isLecturesEnabled, isLecturesEnabledForProgram } from '@/lib/lectures/config'
 import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { getActiveLectureProgramIds } from '@/lib/lectures/access'
 
@@ -23,29 +26,69 @@ async function handle(req:NextRequest,write:boolean){
     const limited=await campusRateLimitResponse(req,'board',headers,user.id)
     if(limited)return limited
     const manager=user.role==='ADMIN'||user.role==='SUPERVISOR'
-    if(!manager&&user.role!=='STUDENT')return denied()
+    if(!manager&&(user.role!=='STUDENT'||!user.emailVerifiedAt))return denied()
     const now=new Date()
     const id=req.nextUrl.searchParams.get('id')
     const scope=user.role==='ADMIN'?{}:manager?
       {OR:[{lecturerId:user.id},{lecturerId:null,series:{supervisorId:user.id}}]}:
       {series:studentLectureAudience(user.id,await getActiveLectureProgramIds(user.id))}
     const rows=await db.lectureSession.findMany({
-      where:{...scope,...(id?{id}:{}),status:{in:['LIVE','SCHEDULED']},startsAt:{lte:now},endsAt:{gt:now}},
-      select:{id:true,title:true,startsAt:true,seriesId:true,series:{select:{programId:true,cohortId:true}}},
+      where:{...scope,...(id?{id}:{}),status:{in:['LIVE','SCHEDULED']},startsAt:{lte:new Date(now.getTime()+900000)},endsAt:{gt:now}},
+      select:{id:true,title:true,status:true,startsAt:true,endsAt:true,deliveryMode:true,provider:true,meetingUrl:true,lecturer:{select:{name:true}},seriesId:true,series:{select:{unitId:true,programId:true,cohortId:true,program:{select:{titleAr:true}},supervisor:{select:{name:true}}}}},
       orderBy:{startsAt:'desc'}
     })
     const sessions=rows.filter(s=>isLecturesEnabledForProgram(s.series.programId))
-    if(!id&&!write)return result({sessions:sessions.map(s=>({id:s.id,title:s.title}))})
+    const key=(s:typeof sessions[number])=>hash(JSON.stringify([s.seriesId,s.series.programId,s.series.cohortId,s.startsAt]))
+    const roomKey=(s:typeof sessions[number])=>'lecture:'+s.id+':'+key(s)
+    if(!id&&!write){
+      const visible=await Promise.all(sessions.map(async s=>{
+        const open=manager||await lectureOpen(user.id,s.series)
+        const count=open?await db.campusPresence.count({where:{room:roomKey(s),role:'STUDENT',updatedAt:{gte:cutoff()}}}):0
+        return {id:s.id,title:s.title,program:s.series.program.titleAr,programId:s.series.programId,
+          lecturer:s.lecturer?.name||s.series.supervisor?.name,startsAt:s.startsAt,endsAt:s.endsAt,count,open}
+      }))
+      return result({sessions:visible})
+    }
     const session=sessions.find(s=>s.id===id)
-    if(!session)return denied()
+    if(!session||(!manager&&!await lectureOpen(user.id,session.series)))return denied()
     const audience=hash(JSON.stringify([session.seriesId,session.series.programId,session.series.cohortId,session.startsAt]))
     const base={sessionId:session.id,audience}
     const mine=hash(audience+':'+user.id)
     const table=db.campusBoardEntry
+    const room=roomKey(session)
+    const actor=digest('space:'+user.id)
+    let people
+    const early=session.startsAt>now
     if(write){
       const raw=await req.text()
       if(raw.length>42000)return denied()
       const body=JSON.parse(raw)
+      if(body.action==='leave'&&validTab(body.tab)){
+        await leave(actor,body.tab,room)
+        if(!manager)await table.deleteMany({where:{...base,slot:mine}})
+        return result({ok:true})
+      }
+      if(manager && ['start','end'].includes(body.action)){
+        if(early)return denied()
+        const {auditLecture}=await import('@/lib/lectures/manage')
+        const status=body.action==='start'?'LIVE':'ENDED'
+        const changed=await db.lectureSession.updateMany({
+          where:{...scope,id:session.id,seriesId:session.seriesId,startsAt:session.startsAt,endsAt:session.endsAt,
+            status:status==='LIVE'?'SCHEDULED':{in:['SCHEDULED','LIVE']}},
+          data:status==='LIVE'?{status}:{status,endsAt:now}
+        })
+        if(!changed.count)return denied()
+        await auditLecture(user,'CAMPUS_'+status,'LectureSession',session.id,{status})
+        if(status==='ENDED')await db.campusPresence.deleteMany({where:{room}})
+        return result({ok:true})
+      }
+      if(body.action==='pulse'&&validTab(body.tab)){
+        const hand=!manager&&await table.findFirst({where:{...base,slot:mine,updatedAt:{gte:new Date(Date.now()-day)}},select:{slot:true}})
+        if(!await pulse({actor,room,tab:body.tab,role:user.role,place:'lecture-hall',signal:hand?'hand':'',zoom:!manager&&body.zoom===true,seat:body.seat,seated:!manager}))
+          return result({error:'المقعد مشغول. اختر مقعدًا آخر.'},409)
+        people=(await occupants(room,actor)).map(p=>manager||p.mine?p:{...p,zoom:false})
+      }else{
+      if(early)return denied()
       if((!manager&&body.action==='lower')||(manager&&body.action==='resolve'&&/^[a-f0-9]{64}$/.test(body.slot))){
         await table.deleteMany({where:{...base,slot:manager?body.slot:mine}})
         return result({ok:true})
@@ -57,11 +100,14 @@ async function handle(req:NextRequest,write:boolean){
       await table.upsert({where:{sessionId_audience_slot:{...base,slot}},create:{...base,slot,content},update:{content}})
       if(Math.random()<.05)await table.deleteMany({where:{updatedAt:{lt:new Date(Date.now()-day)}}}).catch(()=>null)
       return result({ok:true})
+      }
     }
-    const entries=await table.findMany({where:{...base,...(manager?{}:{slot:{in:['board',mine]}}),updatedAt:{gte:new Date(Date.now()-day)}},
+    const entries=early?[]:await table.findMany({where:{...base,...(manager?{}:{slot:{in:['board',mine]}}),updatedAt:{gte:new Date(Date.now()-day)}},
       select:{content:true,slot:true,updatedAt:true},orderBy:{updatedAt:'asc'}})
     const board=entries.find(e=>e.slot==='board')
-    return result({manager,board:board?JSON.parse(board.content):null,raised:entries.some(e=>e.slot===mine),
+    const join=!manager&&!isExternalLectureZoomBlocked(session.provider)&&session.deliveryMode==='EXTERNAL_LINK'&&session.meetingUrl?
+      (lectureUsesZoom(session.provider,session.meetingUrl)?'embedded':'external'):null
+    return result({manager,early,join,people,live:session.status==='LIVE',board:board?JSON.parse(board.content):null,raised:entries.some(e=>e.slot===mine),
       hands:manager?entries.filter(e=>e.slot!=='board').map(e=>({slot:e.slot,...JSON.parse(e.content)})):[]})
   }catch{return result({error:'تعذّر تحديث السبورة. أعد المحاولة.'},503)}
 }

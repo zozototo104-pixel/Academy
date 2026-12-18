@@ -1,5 +1,6 @@
 "use client";
 import {Review,type HubState} from "./CampusHub";
+import {SharedSpace} from "./CampusPresence";
 import {CampusBoard} from "./CampusBoard";
 import {useEffect,useRef,useState} from "react";
 import {studyFacts} from "./campus-academic";
@@ -9,11 +10,14 @@ import type {Shelf} from "./CampusLibrary";
 import {canOpenService,type Service} from "./CampusService";
 import {examSteps,registrationSteps,grantSteps,retrySteps} from "../../lib/campus-procedures";
 
-type Actions={data?:VisitData|null;openService:(s:Service)=>void;choose:(id:string)=>void;interest:(id:string)=>void};
+type Actions={enterLecture?:(id:string)=>void;data?:VisitData|null;openService:(s:Service)=>void;choose:(id:string,programId?:string)=>void;interest:(id:string)=>void};
 const btn="rounded-xl bg-teal-800 px-3 py-2 text-sm text-white disabled:opacity-50";
 const input="min-w-0 rounded-lg bg-white p-2 text-slate-900";
 const normalize=(s:string)=>s.replace(/[أإآ]/g,"ا").replace(/[ً-ْـ]/g,"").replace(/ة/g,"ه").toLowerCase();
 
+function modeName(mode?:string){
+  return mode==="AI_SELF_STUDY"?"دراسة ذاتية بالذكاء الاصطناعي":mode==="HUMAN_LECTURER"?"دراسة بمحاضر بشري":"راجع نمط الدراسة في برنامجك";
+}
 function NextStudy({id}:{id:string}){
   const [lines,show]=useState<string[]>();
   useEffect(()=>{
@@ -30,7 +34,7 @@ function NextStudy({id}:{id:string}){
   return <details><summary className="text-amber-200">خطتك الدراسية والواجبات · {lines?.[0]||"تحميل…"}</summary>{lines?.slice(1).map(line=><p key={line}>{line}</p>)}</details>;
 }
 
-export function Reception({data,choose,interest,openService}:Actions){
+export function Reception({data,enterLecture,choose,interest,openService}:Actions){
   const [field,type]=useState("");
   const [degree,setDegree]=useState("");
   const words=normalize(field+" "+degree).split(/\s+/).filter(w=>w.length>1);
@@ -38,9 +42,10 @@ export function Reception({data,choose,interest,openService}:Actions){
   const offers=cards.filter(c=>c.label==="فتح طلب الالتحاق").map(c=>({c,score:words.filter(w=>normalize(c.title+" "+c.detail).includes(w)).length})).filter(r=>!words.length||r.score).sort((a,b)=>b.score-a.score);
   return <section className="space-y-2 rounded-xl bg-teal-900/50 p-3 text-sm leading-6 text-white">
     <b>{data?.name?"أهلًا "+data.name+" · متابعة حسابك":"أهلًا بك · نختار التخصص معًا"}</b>
-    {data?.programs.filter(p=>!p.applicantOnly).slice(0,3).map(p=><NextStudy key={p.id} id={p.id}/>)}
+    {data?.programs.filter(p=>!p.applicantOnly).slice(0,3).map(p=><div key={p.id}><b>{p.title} · {modeName(p.studyMode)}</b><NextStudy id={p.id}/></div>)}
     {cards.filter(c=>!["مراجعة المنحة","منحة ممتلئة","فتح طلب الالتحاق"].includes(c.label)).map((c,i)=>
       <div key={i} className="rounded-lg bg-black/20 p-2"><strong>{c.title}</strong><p>{c.detail}</p>
+      {enterLecture&&c.sessionId&&Date.parse(c.startsAt||"")-900000<=Date.now()&&Date.parse(c.endsAt||"")>Date.now()&&<button className={btn+" m-1"} onClick={()=>enterLecture(c.sessionId!)}>ادخل قاعة هذا اللقاء</button>}
       {canOpenService(c.href)?<button className={btn} onClick={()=>openService(c)}>{c.label}</button>:<button className={btn} onClick={()=>choose(c.desk)}>{c.label}</button>}</div>)}
     <div className="grid gap-2 sm:grid-cols-2"><input className={input} placeholder="مؤهلي أو الدرجة المطلوبة" value={degree} onChange={e=>setDegree(e.target.value)}/><input className={input} placeholder="مجال العمل أو التخصص" value={field} onChange={e=>type(e.target.value)}/></div>
     <p>مطابقة كلمات مع بيانات البرامج المتاحة. القبول يعتمد على مراجعة الوثائق. عند الدخول الجديد تفقّد بريدك لرمز التأكيد.</p>
@@ -133,27 +138,43 @@ const requests:Record<string,string>={
   meetings:"طلب موعد مع الإدارة",
   "lecture-hall":"استفسار عن لقاء أو مشكلة في دخول المحاضرة"
 };
-export function Hall(props:Actions&{tickets?:HubState["tickets"];news?:string;id:string;close:()=>void;library:(s:Shelf)=>void}){
+export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["tickets"];news?:string;id:string;close:()=>void;library:(s:Shelf)=>void}){
   const {id,close,library,choose,data,openService}=props;
   const modal=useRef<HTMLDialogElement>(null);
   const [lesson,select]=useState(0);
+  const [program,pick]=useState("");
+  const programs=data?.programs.filter(p=>!p.applicantOnly)||[];
+  const selected=programs.find(p=>p.id===program)??(programs.length===1?programs[0]:undefined);
   const target=destinations[id];
   useEffect(()=>{const d=modal.current;d?.showModal();return ()=>d?.close();},[]);
   const labels:Record<string,string>={graduation:"فتح الشهادات",alumni:"فتح الشهادات",meetings:"فتح الإشراف","research-centre":"بحث التخرج","lecture-hall":"فتح المحاضرات",practice:"فتح التقييمات"};
   return <dialog dir="rtl" ref={modal} onCancel={close} className="m-auto max-h-[90dvh] w-[min(92vw,740px)] space-y-4 overflow-auto rounded-2xl bg-slate-50 p-5 text-slate-900 backdrop:bg-black/75">
     <header className="flex justify-between"><h2 className="text-xl font-bold">{halls.find(h=>h.id===id)?.role}</h2><button onClick={close}>عودة للمقر ×</button></header>
+    {id==="lecture-hall"?<>
+      {programs.length>1&&<select className={input+" w-full border"} value={program} onChange={e=>pick(e.target.value)} aria-label="برنامج المحاضرات">
+        <option value="">كل برامجي</option>{programs.map(p=><option value={p.id} key={p.id}>{p.title} · {modeName(p.studyMode)}</option>)}
+      </select>}
+      {selected&&<p>{selected.title} · {modeName(selected.studyMode)}</p>}
+      {selected?.studyMode==="AI_SELF_STUDY"&&<div className="space-y-2 rounded-xl bg-sky-950 p-3 text-white">
+        <NextStudy id={selected.id}/>
+        <button className={btn} onClick={()=>choose("lecturer",selected?.id)}>اشرح لي وحدتي مع المحاضر الذكي</button>{" "}
+        <button className={btn} onClick={()=>library("unit")}>شروح الوحدات</button>{" "}
+        <button className={btn} onClick={()=>openService({href:"/dashboard/program/"+encodeURIComponent(selected.id),label:"استكمال الدراسة"})}>استكمال الدراسة والاختبارات</button>
+        <p>تظهر أيضًا أي لقاءات مشتركة يتيحها لك البرنامج.</p>
+      </div>}
+      <CampusBoard key={program} programId={program} initial={program?"":props.initialSession}/>
+    </>:<SharedSpace key={id} place={id} programs={programs}/>}
     {data&&<Review key={id} desk={id} tickets={props.tickets} service={requests[id]}/>}
     {props.news&&<p className="whitespace-pre-line rounded-xl bg-amber-100 p-3">{props.news}</p>}
-    {data?.cards.filter(c=>c.label===labels[id]&&canOpenService(c.href)).map((c,i)=><button key={i} className={btn} onClick={()=>openService(c)}>{c.label} · {c.title} · {c.detail}</button>)}
+    {data?.cards.filter(c=>c.label===labels[id]&&(!program||c.programId===program)&&canOpenService(c.href)).map((c,i)=><button key={i} className={btn} onClick={()=>openService(c)}>{c.label} · {c.title} · {c.detail}</button>)}
     {id==="meetings"&&data?.programs.filter(p=>!p.applicantOnly&&p.supervisor).map(p=><Appointment key={p.id} programId={p.id} title={p.title}/>)}
-    {id==="lecture-hall"&&data&&<CampusBoard/>}
     {id==="career"&&<Reception {...props}/>}
     {target&&<div className="flex flex-wrap gap-3"><button className={btn} onClick={()=>choose(target[0])}>{target[1]}</button><a className={btn} target="_blank" rel="noopener noreferrer" href={target[2]}>{target[3]} ↗</a></div>}
     {id==="research-centre"&&<button className={btn} onClick={()=>library("research")}>تصفّح الأبحاث المنشورة</button>}
     {(id==="practice"||id==="lecture-hall")&&<>
       <div className="flex flex-wrap gap-2"><a className={btn} href="/dashboard?tab=lectures" target="_blank" rel="noopener noreferrer">دخول المحاضرات الرسمية ↗</a>
-      <button className={btn} onClick={()=>choose("lecturer")}>اسأل المحاضر الافتراضي</button><button className={btn} onClick={()=>library("unit")}>شرائح من المحاضرات المنشورة</button></div>
-      <p className="text-sm">للمشاركة مع المحاضر البشري اختر محاضرتك ثم «انضم إلى المحاضرة». داخل لقاء Zoom افتح «التفاعلات» ثم «رفع اليد» وانتظر السماح بالكلام. للتراجع اختر «خفض اليد». السبورة أسفل دروس التعريف شخصية.</p>
+      <button className={btn} onClick={()=>choose("lecturer",selected?.id)}>اسأل المحاضر الافتراضي</button><button className={btn} onClick={()=>library("unit")}>شرائح من المحاضرات المنشورة</button></div>
+      <p className="text-sm">اضغط «دخول القاعة» ثم «بدء المشاركة». يفتح الانضمام قبل المحاضرة بربع ساعة عند إتاحتها. داخل لقاء Zoom افتح «التفاعلات» ثم «رفع اليد» وانتظر السماح بالكلام. للتراجع اختر «خفض اليد». السبورة أسفل دروس التعريف شخصية.</p>
       <label>دروس التعريف بالأكاديمية <select className={input} value={lesson} onChange={e=>select(Number(e.target.value))}>{lessons.map(([name],i)=><option key={name} value={i}>{name}</option>)}</select></label>
       <Slides key={lesson} text={lessons[lesson][1]}/>
     </>}
