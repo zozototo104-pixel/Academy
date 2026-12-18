@@ -51,7 +51,7 @@ async function handle(req:NextRequest,write:boolean){
     }
     const session=sessions.find(s=>s.id===id)
     if(!session||(!manager&&!await lectureOpen(user.id,session.series)))return denied()
-    const audience=hash(JSON.stringify([session.seriesId,session.series.programId,session.series.cohortId,session.startsAt]))
+    const audience=key(session)
     const base={sessionId:session.id,audience}
     const mine=hash(audience+':'+user.id)
     const table=db.campusBoardEntry
@@ -64,8 +64,8 @@ async function handle(req:NextRequest,write:boolean){
       if(raw.length>42000)return denied()
       const body=JSON.parse(raw)
       if(body.action==='leave'&&validTab(body.tab)){
-        await leave(actor,body.tab,room)
-        if(!manager)await table.deleteMany({where:{...base,slot:mine}})
+        const departed=await leave(actor,body.tab,room)
+        if(departed&&!manager)await table.deleteMany({where:{...base,slot:mine}})
         return result({ok:true})
       }
       if(manager && ['start','end'].includes(body.action)){
@@ -107,7 +107,10 @@ async function handle(req:NextRequest,write:boolean){
     const board=entries.find(e=>e.slot==='board')
     const join=!manager&&!isExternalLectureZoomBlocked(session.provider)&&session.deliveryMode==='EXTERNAL_LINK'&&session.meetingUrl?
       (lectureUsesZoom(session.provider,session.meetingUrl)?'embedded':'external'):null
-    return result({manager,early,join,people,live:session.status==='LIVE',board:board?JSON.parse(board.content):null,raised:entries.some(e=>e.slot===mine),
+    const ownAttendance=!manager&&people?await db.lectureAttendance.findUnique({
+      where:{sessionId_userId:{sessionId:session.id,userId:user.id}},select:{status:true}
+    }):null
+    return result({manager,early,join,people,title:session.title,attendance:ownAttendance?.status,live:session.status==='LIVE',board:board?JSON.parse(board.content):null,raised:entries.some(e=>e.slot===mine),
       hands:manager?entries.filter(e=>e.slot!=='board').map(e=>({slot:e.slot,...JSON.parse(e.content)})):[]})
   }catch{return result({error:'تعذّر تحديث السبورة. أعد المحاولة.'},503)}
 }

@@ -37,13 +37,14 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number)=>void){
     for(const side of [-1,1]){
       const raised=side===1&&['hand','wave','help','applause'].includes(p.signal)
       const armX=x+side*.37
-      shape(cubes,armX,height+(raised?.47:0),z,.15,.68,.18,jacket,0,raised?-.18:0)
-      shape(rounds,armX+(raised?.06:0),height+(raised?.85:-.36),z,.18,.22,.2,tone)
+      shape(cubes,armX,height+(raised?.54:0),z,.15,.68,.18,jacket,0,raised?-.18:0)
+      shape(rounds,armX+(raised?.06:0),height+(raised?.92:-.36),z,.18,.22,.2,tone)
       const legX=x+side*.15
       if(!standing)shape(cubes,legX,.59,z-.21,.22,.2,.57,'#23324a')
       shape(cubes,legX,standing?.5:.31,z+(standing?0:-.44),.2,standing?.95:.54,.21,'#23324a')
       shape(cubes,legX,.1,z+(standing?.07:-.53),.22,.16,.35,'#171c29')
     }
+    if(p.signal)shape(rounds,x+.53,height+1.25,z,.27,.27,.27,'#ffc35c')
     if(p.zoom)shape(rounds,x,height+1.04,z,.18,.18,.18,'#60caff')
   }
   const ray=new T.Raycaster()

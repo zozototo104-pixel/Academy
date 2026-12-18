@@ -6,7 +6,16 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     import assert from 'node:assert/strict'
     let locked=false
     let user=null, cohortId='a', closed=false, enrolled=true
+    let phase='SCHEDULED'
+    const events=[]
     const stored=new Map()
+    const seats=new Map()
+    const campusPresence={
+      findMany:async({where})=>[...seats.values()].filter(r=>r.room===where.room),
+      deleteMany:async({where})=>{if(!where.updatedAt)seats.clear();return {count:1}},
+      upsert:async({create})=>seats.set(create.actor,create)
+    }
+    mock.module('@/lib/lectures/manage',()=>({auditLecture:async(actor,status)=>events.push(status)}))
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>user}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/lectures/config',()=>({isExternalLectureZoomBlocked:()=>false,isLecturesEnabled:()=>true,isLecturesEnabledForProgram:id=>id==='p'}))
@@ -14,15 +23,18 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     mock.module('@/lib/lectures/cohort-audience',()=>({studentLectureAudience:(id,ids)=>({id,ids})}))
     mock.module('@/lib/progression',()=>({progressionGate:async()=>({open:!locked})}))
     mock.module('@/lib/db',()=>({db:{
+      campusPresence,$transaction:async f=>f({campusPresence}),
+      lectureAttendance:{findUnique:async()=>({status:'JOINED'})},
       unit:{findFirst:async()=>({semester:2,program:{category:'DIPLOMA'}})},
       enrollment:{findUnique:async()=>({id:'e'})},
-      lectureSession:{findMany:async({where})=>{
+      lectureSession:{updateMany:async({data})=>{phase=data.status;return {count:1}},findMany:async({where})=>{
         if(!where.endsAt.gt||!where.startsAt.lte||closed)return []
         if(where.OR&&where.OR[0].lecturerId!=='teacher')return []
         if(where.series&&(!where.series.ids.includes('p')||where.series.id!==user.id))return []
-        return [{id:'one',seriesId:'s',series:{programId:'p',cohortId,unitId:'u'},title:'live',startsAt:new Date(0)}]
+        return [{id:'one',seriesId:'s',deliveryMode:'EXTERNAL_LINK',meetingUrl:'https://zoom.us/j/123',provider:'ZOOM',status:phase,series:{programId:'p',cohortId,unitId:'u'},title:'live',startsAt:new Date(0)}]
       }},
       campusBoardEntry:{
+        findFirst:async({where})=>stored.get(where.slot),
         upsert:async({create})=>stored.set(create.slot,create),
         deleteMany:async({where})=>stored.delete(where.slot),
         findMany:async({where})=>[...stored.values()].filter(e=>e.audience===where.audience&&(!where.slot||where.slot.in.includes(e.slot)))
@@ -41,15 +53,31 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     assert.equal((await send('publish',{},'cross-site')).status,403)
     assert.equal((await send('publish',{ink:['<svg>']})).status,403)
     assert.equal((await send('publish')).status,200)
+    assert.equal((await send('start')).status,200)
+    const pulse=()=>send('pulse',{tab:'aaaaaaaaaaaaaaaa'})
+    assert.equal((await pulse()).status,200)
     user=student
+    assert.equal((await send('end')).status,403)
     locked=true
+    assert.equal((await pulse()).status,403)
     assert.equal((await read()).status,403)
     assert.equal((await send('raise')).status,403)
     locked=false
     assert.equal((await send('publish',{role:'ADMIN'})).status,403)
     assert.equal((await send('raise')).status,200)
     assert.equal((await (await read()).json()).raised,true)
+    const own=await (await pulse()).json()
+    assert.equal(own.join,'embedded')
+    assert.equal(own.attendance,'JOINED')
+    assert.equal(own.live,true)
+    assert.equal(own.people.find(p=>p.mine).signal,'hand')
+    assert.equal(own.people.find(p=>p.mine).seat,1)
+    assert.equal(own.people.some(p=>p.teacher),true)
+    assert(!JSON.stringify(own).includes('zoom.us'))
     user={...student,id:'second'}
+    const second=await (await pulse()).json()
+    assert.equal(second.people.find(p=>p.mine).seat,2)
+    assert(!JSON.stringify(second).includes('Private'))
     const view=await (await read()).json()
     assert.equal(view.raised,false)
     assert.equal(view.board.text,'test')
@@ -64,8 +92,10 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     assert.equal((await (await read()).json()).board,null)
     enrolled=false
     assert.equal((await read()).status,403)
-    closed=true
     user=teacher
+    assert.equal((await send('end')).status,200)
+    assert.deepEqual(events,['CAMPUS_LIVE','CAMPUS_ENDED'])
+    closed=true
     assert.equal((await send('publish')).status,403)
   `])
   if(result.exitCode)throw Error(result.stderr.toString())

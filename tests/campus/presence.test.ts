@@ -4,16 +4,18 @@ test('live seats isolate rooms, reserve once, reject collisions and ignore a sta
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
     import {NextRequest} from 'next/server'
+    let status='ACTIVE'
     const rows=new Map()
     const table={
       deleteMany:async({where})=>{
         for(const [key,r] of rows)if((!where.room||r.room===where.room)&&(!where.actor||r.actor===where.actor)&&
           (!where.tab||where.tab===r.tab)&&(!where.updatedAt||r.updatedAt<where.updatedAt.lt))rows.delete(key)
+        return {count:1}
       },
       findMany:async({where})=>[...rows.values()].filter(r=>(!where.room||r.room===where.room)&&(!where.updatedAt||r.updatedAt>=where.updatedAt.gte)),
       upsert:async({create})=>rows.set(create.actor,create)
     }
-    const db={campusPresence:table,$transaction:async f=>f({campusPresence:table}),enrollment:{findUnique:async()=>({status:'ACTIVE'})},admissionApplication:{findFirst:async()=>null}}
+    const db={campusPresence:table,$transaction:async f=>f({campusPresence:table}),enrollment:{findUnique:async()=>({status})},admissionApplication:{findFirst:async()=>null}}
     let user=null
     mock.module('@/lib/db',()=>({db}))
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>user}))
@@ -32,6 +34,11 @@ test('live seats isolate rooms, reserve once, reject collisions and ignore a sta
     assert.equal((await GET(new NextRequest(url))).status,403)
     assert.equal((await call({place:'meetings'})).status,403)
     assert.equal((await call({place:'graduation'})).status,403)
+    status='CERTIFIED'
+    assert.equal((await call({place:'graduation'})).status,200)
+    assert.equal((await call({place:'alumni'})).status,200)
+    assert.equal((await call({place:'practice'})).status,403)
+    status='ACTIVE'
     assert.equal((await call({place:'lecture-hall'})).status,403)
     assert.equal((await call({signal:'hand'})).status,403)
     assert.equal((await call({role:'ADMIN'})).status,200)

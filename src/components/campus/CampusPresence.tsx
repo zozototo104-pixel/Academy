@@ -34,15 +34,16 @@ export function useRoom<T extends {people:Person[]}>(url:string,place:string,sco
   useEffect(()=>{
     const controller=new AbortController();
     let timer=0;
+    let failedAt=0;
     async function poll(){
       try{
         const r=await post(url,{tab,place,scope,action:"pulse",signal,seat,zoom},controller.signal);
         const value=await r.json();
         if(controller.signal.aborted)return;
         if(r.status===409&&seat!==undefined){choose(undefined);report("المقعد مشغول. اختر مقعدًا آخر.");return;}
-        if(!r.ok){show(undefined);report(value.error||"لم يعد اللقاء متاحًا.");if(r.status===403)return;}
-        else {show(value);if(seat!==undefined)choose(undefined);report("");}
-      }catch{if(!controller.signal.aborted){show(undefined);report("انقطع الاتصال، نحاول مجددًا.");}}
+        if(!r.ok){if(r.status===403||r.status===401){show(undefined);report(value.error||"لم يعد اللقاء متاحًا.");return;}throw Error();}
+        else {failedAt=0;show(value);if(seat!==undefined)choose(undefined);report("");}
+      }catch{if(!controller.signal.aborted){failedAt ||= Date.now();if(Date.now()-failedAt>30000)show(undefined);report("انقطع التحديث، نحاول مجددًا.");}}
       if(!controller.signal.aborted)timer=window.setTimeout(poll,5000);
     }
     void poll();
@@ -57,18 +58,18 @@ export function Seats({people,choose,manager=false}:{people:Person[];choose:(n:n
   const offset=page*24;
   const canvas=useRef<HTMLCanvasElement>(null);
   const stage=useRef<ReturnType<typeof seating>|null>(null);
-  const [simple,fallback]=useState(false);
+  const [simple,fallback]=useState(()=>typeof WebGL2RenderingContext==="undefined");
   const pick=useRef(choose);
   const [loaded,ready]=useState(false);
   useEffect(()=>{pick.current=choose;},[choose]);
   useEffect(()=>{
     let active=true;
-    if(typeof WebGL2RenderingContext==="undefined"){fallback(true);return;}
+    if(simple)return;
     void import("./campus-seats").then(({seating})=>{
       if(active&&canvas.current){stage.current=seating(canvas.current,n=>{if(!manager)pick.current(n);});ready(true);}
     }).catch(()=>{if(active)fallback(true);});
     return ()=>{active=false;stage.current?.dispose();stage.current=null;};
-  },[manager]);
+  },[manager,simple]);
   useEffect(()=>{if(loaded)stage.current?.draw(people,offset);},[people,loaded,offset]);
   const last=Math.max(1,...people.map(p=>p.seat||0));
   return <section className="space-y-2 rounded-xl bg-[#10253c] p-3 text-sm text-white">

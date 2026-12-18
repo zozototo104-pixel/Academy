@@ -11,6 +11,7 @@ import {
 } from "./campus-data";
 import { CampusMap, Navigator } from "./CampusMap";
 import {Review,track,useHub} from "./CampusHub";
+import {LectureDoor} from "./CampusBoard";
 import {useCampusVisit} from "./CampusPresence";
 import { Hall, Reception } from "./CampusHall";
 import CampusAcademic from "./CampusAcademic";
@@ -533,6 +534,7 @@ export default function CampusPreview() {
       {showMap && <CampusMap api={apiRef} close={closeMap} choose={openStop} current={destination} canWalk={status==="ready"}/>}
       {status==="ready" && !talkingTo && !showMap && <>
         {destination && <Navigator api={apiRef} stop={destination} open={openMap} arrived={arrived} goFloor={()=>goFloor(floorOf(destination.id))} cancel={()=>{apiRef.current?.guide(null);setDestination(null);}}/>}
+        {wing && !activity && !destination && hall==="lecture-hall" && data?.name && <LectureDoor enter={id=>{enterSession(id);openStop(halls[0]);}}/>}
         {wing && <button type="button" className="absolute bottom-[22%] left-1/2 z-20 -translate-x-1/2 rounded-xl bg-teal-800 px-4 py-3 text-xs font-bold" onClick={()=>hall?openStop(stops.find(s=>s.id===hall)!):openMap()}>{hallLabel?"دخول · "+hallLabel:"دليل القاعات"}</button>}
       </>}
       {status === "loading" && (

@@ -41,7 +41,7 @@ export async function pulse(input:Pulse){
   return false
 }
 export async function leave(actor:string,tab:string,room:string){
-  await db.campusPresence.deleteMany({where:{actor,tab,room}})
+  return (await db.campusPresence.deleteMany({where:{actor,tab,room}})).count>0
 }
 export async function occupants(room:string,actor:string){
   const rows=await db.campusPresence.findMany({where:{room,updatedAt:{gte:cutoff()}},orderBy:{seat:'asc'},
