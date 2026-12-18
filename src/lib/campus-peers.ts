@@ -1,4 +1,4 @@
-import {campusIce} from './campus-ice'
+import {campusIce,relayAudio} from './campus-ice'
 import {timingSafeEqual,createHmac,createCipheriv,createDecipheriv,randomBytes} from 'node:crypto'
 import {db} from '@/lib/db'
 import {digest,validTab} from './campus-presence'
@@ -33,7 +33,7 @@ export function socialValue(value:unknown):string|undefined{
       if(validTab(exchange.voice)){
         safe.exchange.voice=exchange.voice
         const d=exchange.description
-        if(token(exchange.channel)&&d&&['offer','answer'].includes(d.type)&&typeof d.sdp==='string'&&d.sdp.length<16000&&d.sdp.startsWith('v=0')){
+        if(token(exchange.channel)&&d&&['offer','answer'].includes(d.type)&&typeof d.sdp==='string'&&d.sdp.length<16000&&d.sdp.startsWith('v=0')&&relayAudio(d.sdp)){
           safe.exchange.channel=exchange.channel
           safe.exchange.description={type:d.type,sdp:d.sdp}
         }
@@ -134,13 +134,14 @@ export async function classroomPeers(sessionId:string,room:string,actor:string,t
     const id=digest(JSON.stringify(pair.map(person=>[person.token,person.state.link])))
     const remote=p.state.exchange?.id===id?p.state.exchange:undefined
     const local=self.state.exchange?.id===id?self.state.exchange:undefined
-    contact={id,initiator:pair[0]===self,lines:remote?.lines??[],voice:remote?.voice}
+    const channel=local?.voice&&remote?.voice?digest(JSON.stringify([id,...pair.map(person=>person.state.exchange?.voice)])):undefined
+    const ice=await campusIce(self.token,channel || id)
+    contact={id,initiator:pair[0]===self,lines:remote?.lines??[],voiceReady:!!ice,voice:ice?remote?.voice:undefined}
     if(remote?.clip&&remote.clip.until>Date.now())contact.clip=remote.clip
-    if(local?.voice&&remote?.voice){
-      const channel=digest(JSON.stringify([id,...pair.map(person=>person.state.exchange?.voice)]))
+    if(channel&&ice&&remote){
       contact.channel=channel
-      contact.ice=await campusIce(self.token)
-      if(remote.channel===channel&&remote.description?.type===(contact.initiator?'answer':'offer'))
+      contact.ice=ice
+      if(remote.channel===channel&&remote.description?.type===(contact.initiator?'answer':'offer')&&relayAudio(remote.description.sdp))
         contact.description=remote.description
     }
   }

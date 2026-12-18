@@ -931,9 +931,9 @@ export function Header() {
           >
             طلب الالتحاق
           </button>
-          <a href="/campus" className="rounded-full bg-[#e0b83a] px-3 py-2 text-xs font-black text-[#10233f] hover:bg-[#f5d878]">
+          {process.env.NEXT_PUBLIC_CAMPUS_LISTED === 'true' && <a href="/campus" className="rounded-full bg-[#e0b83a] px-3 py-2 text-xs font-black text-[#10233f] hover:bg-[#f5d878]">
             مقر الأكاديمية الافتراضي
-          </a>
+          </a>}
           {canUseStudentPortal && <GroupMenu label="بوابة الدراسة" items={studentItems} groupTargets={['dashboard', 'chat', 'unit', 'exam']} />}
           {user?.role === 'SUPERVISOR' && (
             <button
@@ -1101,9 +1101,9 @@ export function Header() {
                 {n.label}
               </button>
             ))}
-            <a href="/campus" onClick={() => setMobileMenuOpen(false)} className="rounded-lg bg-[#e0b83a] px-4 py-3 text-right text-sm font-black text-[#10233f]">
+            {process.env.NEXT_PUBLIC_CAMPUS_LISTED === 'true' && <a href="/campus" onClick={() => setMobileMenuOpen(false)} className="rounded-lg bg-[#e0b83a] px-4 py-3 text-right text-sm font-black text-[#10233f]">
               مقر الأكاديمية الافتراضي
-            </a>
+            </a>}
             {canUseStudentPortal && (
               <>
                 <p className="mb-1 mt-3 text-[10px] font-black text-[#c9a227]/70">بوابة الدراسة</p>

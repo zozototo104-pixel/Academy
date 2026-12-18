@@ -69,6 +69,7 @@ test('lecturer explains an approved lesson and asks before choosing between simi
     mock.module('@/lib/open-source-llm',()=>({localChatComplete:async()=>''}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{sent=JSON.stringify(opts);return 'مثال تطبيقي من الصف'}}))
     const {answerCampusQuestion}=await import('./src/lib/campus-talk')
+    process.env.CAMPUS_EXTERNAL_AI_ENABLED='true'
     const {explainCampusReply}=await import('./src/lib/campus-agent')
     const q={desk:'lecturer',programId:'p',question:'اشرحلي وحدة التعلم النشط بلهجتي'}
     const answer=answerCampusQuestion(q,{name:'student',programs:[{id:'p'}],cards:[]})

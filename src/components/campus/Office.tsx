@@ -131,11 +131,10 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
           </button>
         )}
       </div>
-      {inside && (
+      {inside && !detail.voiceReady && <p>المكالمات متوقفة مؤقتًا. يمكنك الكتابة أو إرسال تسجيل.</p>}
+      {inside && detail.voiceReady && (
         <div className="space-y-2 rounded-xl bg-slate-100 p-3">
-          <p className="text-xs">
-            الصوت بإذن الطرفين. قد يظهر عنوان الشبكة للطرف الآخر. أوقف ميكروفون المحاضرة أولًا.
-          </p>
+          <p className="text-xs">الاتصال عبر وسيط معتمد بإذن الطرفين. أوقف ميكروفون المحاضرة أولًا.</p>
           {!token && !incoming && (
             <button
               className={button}

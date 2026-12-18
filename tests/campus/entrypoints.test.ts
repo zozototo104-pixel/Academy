@@ -6,6 +6,8 @@ import { upperSolid } from '../../src/components/campus/campus-data'
 const source = (file: string) => readFileSync(join(import.meta.dir, '../../src', file), 'utf8')
 
 test('both header layouts and both dashboards enter the campus without preloading WebGL', () => {
+  expect(source('components/aact/Shell.tsx').match(/NEXT_PUBLIC_CAMPUS_LISTED === 'true' && <a/g)).toHaveLength(2)
+  expect(source('components/aact/DashboardView.tsx')).toContain("NEXT_PUBLIC_CAMPUS_LISTED === 'true' && <a")
   expect(source('components/aact/Shell.tsx').match(/href="\/campus"/g)).toHaveLength(2)
   for (const [page, origin] of [['DashboardView', 'student'], ['AdminView', 'admin']]) {
     expect(source('components/aact/' + page + '.tsx')).toContain('href="/campus?from=' + origin + '"')
