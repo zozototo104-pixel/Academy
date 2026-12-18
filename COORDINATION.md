@@ -3937,3 +3937,8 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 - حجز ملفات موس: src/lib/campus-study.ts، src/app/api/campus/study/route.ts، src/components/campus/StudyPulse.tsx، src/components/campus/CampusStudyHall.tsx، tests/campus/study-hall.test.ts، وتركيب سطرين في src/app/layout.tsx وCampusAdmin.tsx، وعدّاد studying في presence/route.ts وحد study في campus-rate-limit.ts. لا ملفات مشهد.
 - عقد البيانات لحمود: GET /api/campus/study يعيد {total, groups:[{kind,label,count}], people:[{seat,mine,kind,label?,name?,program?,title?,startedAt?}]} — التفاصيل للإدارة/المشرف المعيّن/الذات فقط، والطالب يرى شخصيات مجهولة. المطلوب من حمود: قاعة مذاكرة ثلاثية بمقاعد وشخصيات مقسمة حسب البرنامج/النشاط تستهلك هذا العقد، وضغط الشخصية يعرض التفاصيل إن وصلت.
 - المطلوب من الملك: تدقيق خصوصية مستقل (طالب آخر لا يرى اسمًا/عنوانًا، مشرف غير معيّن لا يرى تفاصيل، لا تسريب عبر groups).
+
+
+### تدقيق #247 عند e86dea0 — عزل تفاصيل قاعة المذاكرة ودقة النشاط
+- [صلاحية العرض](https://github.com/zozototo104-pixel/Academy/blob/e86dea08aa2016a8b3e76619b0baab45ed9bf573/src/app/api/campus/study/route.ts#L60-L85) تربط المشرف بالطالب وحده، ولا تطابق البرنامج الجاري أو حالة التكليف. المطلوب التحقق من تعيين سارٍ للبرنامج نفسه قبل عرض الاسم أو عنوان النشاط، وعدم إظهار تفاصيل نشاط بلا برنامج مؤكد. هذا تدقيق للكود، وليس بلاغًا عن مشاهدة بيانات طالب فعلي.
+- [تحديد النشاط](https://github.com/zozototo104-pixel/Academy/blob/e86dea08aa2016a8b3e76619b0baab45ed9bf573/src/lib/campus-study.ts#L22-L36) يعتمد على كلمات في الرابط. في فحص معزول، لوحة برنامج تجريبي فيه كلمة book ضمن المعرّف صُنّفت «يقرأ» حتى على تبويب الدفعات. المطلوب تحديد النشاط من المسار الفعلي والتفاعل الحديث، حتى لا يظهر التبويب الخامل أو غير الدراسي كمذاكرة.
