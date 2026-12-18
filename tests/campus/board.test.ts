@@ -16,7 +16,7 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
       deleteMany:async({where})=>{if(!where.updatedAt)seats.clear();return {count:1}},
       upsert:async({create})=>seats.set(create.actor,create)
     }
-    mock.module('@/lib/lectures/manage',()=>({auditLecture:async(actor,status)=>events.push(status)}))
+    let auditFailed=false
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>user}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/lectures/config',()=>({isExternalLectureZoomBlocked:()=>false,isLecturesEnabled:()=>true,isLecturesEnabledForProgram:id=>id==='p'}))
@@ -24,7 +24,12 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     mock.module('@/lib/lectures/cohort-audience',()=>({studentLectureAudience:(id,ids)=>({id,ids})}))
     mock.module('@/lib/progression',()=>({progressionGate:async()=>({open:!locked})}))
     mock.module('@/lib/db',()=>({db:{
-      campusPresence,$transaction:async f=>f({campusPresence}),
+      campusPresence,$transaction:async f=>{
+        const saved=phase
+        try{return await f({campusPresence,lectureSession:{updateMany:async({data})=>{phase=data.status;return {count:1}}},
+          auditLog:{create:async({data})=>{if(auditFailed)throw Error('audit');events.push(data.action)}}})}
+        catch(e){phase=saved;throw e}
+      },
       lectureAttendance:{
         findUnique:async()=>attendance.has(user.id)?{status:'PRESENT',confirmedAt:new Date()}:{status:'JOINED'},
         findMany:async({where})=>{
@@ -127,6 +132,10 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     enrolled=false
     assert.equal((await read()).status,403)
     user=teacher
+    auditFailed=true
+    assert.equal((await send('end')).status,503)
+    assert.equal(phase,'LIVE')
+    auditFailed=false
     assert.equal((await send('end')).status,200)
     assert.deepEqual(events,['CAMPUS_LIVE','CAMPUS_ENDED'])
     closed=true

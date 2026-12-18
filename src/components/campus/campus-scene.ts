@@ -1766,7 +1766,7 @@ export function createCampusScene(
   const orbitSealGeometry = new THREE.PlaneGeometry(.195, .195);
   const orbBaseGeometry = new THREE.CylinderGeometry(.11, .135, .038, 12);
   const orbMaterial = new THREE.MeshStandardMaterial({
-    color: "#ecc77a", emissive: "#dbad63", emissiveIntensity: .25, roughness: .3, metalness: .28,
+    color: "#b9e6ff", transparent:true, opacity:.26, depthWrite:false, roughness:.09, metalness:.12,
   });
   const addBrandLamp = (parent: THREE.Object3D, x: number, y: number, z: number) => {
     const stand = new THREE.Mesh(orbBaseGeometry, brass());
@@ -1777,9 +1777,9 @@ export function createCampusScene(
     ornament.userData.restHeight = y + .19;
     ornament.add(new THREE.Mesh(orbGeometry, orbMaterial));
     const front = new THREE.Mesh(orbitSealGeometry, academySeal);
-    front.position.z = .149;
+    front.position.z = .005;
     const back = new THREE.Mesh(orbitSealGeometry, academySeal);
-    back.position.z = -.149;
+    back.position.z = -.005;
     back.rotation.y = Math.PI;
     ornament.add(front, back);
     parent.add(ornament);
@@ -2312,7 +2312,6 @@ export function createCampusScene(
     // Eye level is the point: the camera may rise a little, never to the
     // dollhouse view that made the first preview read as a model.
     pitch = Math.min(0.42, Math.max(-0.05, pitch + (e.clientY - dragging.y) * 0.0035));
-    liftTap = !paused && !overview && e.isPrimary && e.button===0 ? {x:e.clientX,z:e.clientY} : null;
     dragging = { id: e.pointerId, x: e.clientX, y: e.clientY };
   };
   const onPointerUp = (e:PointerEvent) => {
@@ -2388,7 +2387,7 @@ export function createCampusScene(
     const animateBrand = !motionPreference.matches && frameMs < 28 && (!small || pixelRatio > 1);
     for (let i = 0; i < brandOrbs.length; i++) {
       const orb = brandOrbs[i];
-      orb.rotation.y = animateBrand ? Math.sin(t * .62 + i) * .34 : 0;
+      orb.rotation.y = animateBrand ? t * .55 + i : 0;
       orb.position.y = orb.userData.restHeight + (animateBrand ? Math.sin(t * 1.1 + i) * .016 : 0);
     }
     if (receptionSeal) receptionSeal.rotation.y = animateBrand ? Math.sin(t * .45) * .045 : 0;

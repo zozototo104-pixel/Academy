@@ -72,6 +72,7 @@ test('ordinary programme links preserve AI supervision and never open a differen
 test('visitor can type without microphone or speech controls, sign-in alone cannot grant live speech', () => {
   const guest = render('reception', undefined, null);
   expect(guest).toContain('سؤال للدليل');
+  expect(guest).not.toContain('المحادثة الصوتية الحيّة');
   expect(guest).not.toContain('إملاء السؤال');
   expect(guest).not.toContain('استمع للرد');
   expect(render('reception')).not.toContain('بدء المحادثة الصوتية');

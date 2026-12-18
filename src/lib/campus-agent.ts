@@ -35,6 +35,7 @@ function publicTask(intent: string | undefined, question: string) {
 }
 export async function explainCampusReply(query: Question, reply: Reply, previous?: string, instructions?:string) {
   let fallback = { ...reply, source: 'records' }
+  if (['monitor','switch-study'].includes(reply.intent||'') && (reply.actions?.length || reply.intent==='monitor')) return fallback
   const text = query.question
   if (!text || sensitive.test(text.normalize('NFKC')) || /اسمي |هويتي|رقم (?:الهوي|الجوال|هاتفي|البطاق)|جواز سفر|حسابي البنكي|رمز الدخول|كلمة سري|iban|cvv|[0-9٠-٩۰-۹]{4}/i.test(text) || reply.answer.includes('اختر البرنامج') && reply.answer.includes('أعد السؤال')) return fallback
   const office = directory.find(p => p.id === reply.desk)

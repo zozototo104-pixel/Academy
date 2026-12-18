@@ -33,7 +33,7 @@ async function handle(req:NextRequest,write:boolean){
     const id=req.nextUrl.searchParams.get('id')
     const scope=user.role==='ADMIN'?{}:manager?
       {OR:[{lecturerId:user.id},{lecturerId:null,series:{supervisorId:user.id}}]}:
-      {series:studentLectureAudience(user.id,await getActiveLectureProgramIds(user.id))}
+      {series:studentLectureAudience(user.id,await getActiveLectureProgramIds(user.id,false,true))}
     const rows=await db.lectureSession.findMany({
       where:{...scope,...(id?{id}:{}),status:{in:['LIVE','SCHEDULED']},startsAt:{lte:new Date(now.getTime()+900000)},endsAt:{gt:now}},
       select:{id:true,title:true,status:true,startsAt:true,endsAt:true,deliveryMode:true,provider:true,meetingUrl:true,lecturer:{select:{name:true}},seriesId:true,series:{select:{unitId:true,programId:true,cohortId:true,program:{select:{titleAr:true}},supervisor:{select:{name:true}}}}},
@@ -75,17 +75,20 @@ async function handle(req:NextRequest,write:boolean){
       }
       if(manager && ['start','end'].includes(body.action)){
         if(early)return denied()
-        const {auditLecture}=await import('@/lib/lectures/manage')
         const status=body.action==='start'?'LIVE':'ENDED'
-        const changed=await db.lectureSession.updateMany({
+        const committed=await db.$transaction(async tx=>{
+          const changed=await tx.lectureSession.updateMany({
           where:{...scope,id:session.id,seriesId:session.seriesId,startsAt:session.startsAt,endsAt:session.endsAt,
             status:status==='LIVE'?'SCHEDULED':{in:['SCHEDULED','LIVE']}},
           data:status==='LIVE'?{status}:{status,endsAt:now}
         })
-        if(!changed.count)return denied()
-        await auditLecture(user,'CAMPUS_'+status,'LectureSession',session.id,{status})
-        if(status==='ENDED')await db.campusPresence.deleteMany({where:{room}})
-        return result({ok:true})
+          if(!changed.count)return false
+          await tx.auditLog.create({data:{actorId:user.id,actorName:user.name,action:'CAMPUS_'+status,
+            entity:'LectureSession',entityId:session.id,details:JSON.stringify({status})}})
+          if(status==='ENDED')await tx.campusPresence.deleteMany({where:{room}})
+          return true
+        })
+        return committed?result({ok:true}):denied()
       }
       if(body.action==='pulse'&&validTab(body.tab)){
         const own=!manager?await db.lectureAttendance.findUnique({

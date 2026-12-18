@@ -17,7 +17,7 @@ type CampusProgram = { studyMode?:string; id: string; title: string; supervisor:
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
 type CampusCard = { sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
-export type CampusContext = { name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
+export type CampusContext = { admin?: boolean; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
 
 const applicationLabels: Record<string, string> = {
   UPLOADING_DOCUMENTS: 'رفع المستندات', AWAITING_FEE: 'بانتظار رسوم التقديم', UNDER_REVIEW: 'قيد الدراسة',
@@ -114,6 +114,9 @@ const programLink = (id: string) => '/dashboard/program/' + encodeURIComponent(i
 
 export async function readCampusContext(selectedProgramId?: string): Promise<CampusContext> {
   const [user, publicView] = await Promise.all([getCurrentUser(), publicCards()])
+  if (user?.role === 'ADMIN' && user.status === 'ACTIVE') {
+    return { ...publicView, admin: true, name: user.name, programs: [] }
+  }
   if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) {
     return { name: null, programs: [], ...publicView }
   }
@@ -133,9 +136,9 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     db.payment.findMany({
       where: {
         AND: [studentPaymentOwnershipWhere(user), excludeTrainerPayments, { OR: [{ userId: null }, { userId: user.id }] }],
-        status: 'UNPAID', refundClaim: null,
+        status: { in: ['UNPAID', 'PAID', 'WAIVED'] }, refundClaim: null,
       },
-      select: { invoiceNo: true, waiverStatus: true, amount: true, amountCents: true, currency: true, admissionId: true,
+      select: { status:true, receiptNo:true, invoiceNo: true, waiverStatus: true, amount: true, amountCents: true, currency: true, admissionId: true,
         enrollmentId: true, enrollment: { select: { userId: true, programId: true, program: { select: { titleAr: true } } } } },
       orderBy: { createdAt: 'desc' }, take: 20,
     }),
@@ -177,11 +180,13 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     const amount = invoice.amountCents == null ? invoice.amount : invoice.amountCents / 100
     cards.push({
       desk: 'finance-scholarships', title: 'فاتورة ' + invoice.invoiceNo,
-      waiver: invoice.waiverStatus === 'REQUESTED' ? 'REQUESTED' : invoice.waiverStatus === 'VERIFIED' ? 'VERIFIED' : undefined,
+      waiver: invoice.status !== 'UNPAID' ? undefined : invoice.waiverStatus === 'REQUESTED' ? 'REQUESTED' : invoice.waiverStatus === 'VERIFIED' ? 'VERIFIED' : undefined,
       detail: [application?.program || registered?.program.titleAr, amount.toFixed(2) + ' ' + invoice.currency,
+        invoice.status === 'PAID' ? 'مدفوعة' + (invoice.receiptNo ? ' · إيصال ' + invoice.receiptNo : '') :
+        invoice.status === 'WAIVED' ? 'مُعفاة' :
         invoice.waiverStatus === 'VERIFIED' ? 'تم التحقق من الكود بانتظار اعتماد الإدارة' :
-          invoice.waiverStatus === 'REQUESTED' ? 'راجع خانة كود الإعفاء قبل الدفع' : ''].filter(Boolean).join(' · '),
-      href: '/dashboard?tab=payments&invoice=' + encodeURIComponent(invoice.invoiceNo), label: 'مراجعة الفاتورة',
+          invoice.waiverStatus === 'REQUESTED' ? 'راجع خانة كود الإعفاء قبل الدفع' : invoice.status === 'UNPAID' ? 'غير مدفوعة' : ''].filter(Boolean).join(' · '),
+      href: '/dashboard?tab=payments&invoice=' + encodeURIComponent(invoice.invoiceNo), label: invoice.status === 'PAID' || invoice.status === 'WAIVED' ? 'سجل المدفوعات' : 'مراجعة الفاتورة',
       programId: application?.programId ?? registered?.programId ?? undefined,
     })
   }
@@ -222,7 +227,7 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     if (enrollment.status !== 'ACTIVE') continue
     // The list limit below is applied after intersecting the optional
     // selector with the actor's active programmes, never to an arbitrary ID.
-    if ((!selectedProgramId || id === selectedProgramId) && isLecturesEnabledForProgram(id)) lectureIds.push(id)
+    if (mode !== 'AI_SELF_STUDY' && (!selectedProgramId || id === selectedProgramId) && isLecturesEnabledForProgram(id)) lectureIds.push(id)
     for (const { cohort } of enrollment.cohortMemberships) {
       if (cohort.programId === id) cards.push({ desk: 'lecturer', programId: id, title, detail: 'دفعتك · ' + cohort.title,
         href: programLink(id) + '?section=schedule', label: 'جدول الدراسة' })
@@ -299,6 +304,13 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     const waiting = app.learningWaitingRegistration
     const reserved = waiting && waiting.userId === user.id && waiting.programId === app.programId &&
       !waiting.activatedAt && !waiting.releasedAt && app.status === 'AWAITING_TUITION'
+    if (reserved && app.programId && app.studyModeChoice === 'HUMAN_LECTURER' && !enrollments.some(e=>e.programId===app.programId)) {
+      const {cohortRefundBlockedUsers}=await import('./learning-cohort-refund-claims')
+      const blocked=await cohortRefundBlockedUsers(db,app.programId,[user.id])
+      if (!blocked.has(user.id)) cards.push({desk:'admissions-officer',programId:app.programId,title:app.program,
+        detail:'قبل إطلاق دفعتك يمكنك التحويل مجانًا إلى الدراسة الذاتية بالذكاء الاصطناعي. لا توجد رسوم تحويل. تبقى رسوم البرنامج مستحقة حسب فاتورتك. افتح لوحة الطالب واختر التحويل في بطاقة انتظار الدفعة ثم راجع التأكيد.',
+        href:'/dashboard',label:'التحويل مجانًا إلى الدراسة بالذكاء الاصطناعي'})
+    }
     cards.push({ desk: 'admissions-officer', programId: app.programId ?? undefined, title: app.program,
       detail: reserved ? 'مقعد انتظار بانتظار إطلاق الدفعة' : applicationLabels[app.status] ?? 'راجع حالة الطلب',
       href: '/apply?tab=track', label: 'تتبّع الطلب' })

@@ -41,7 +41,7 @@ export function CampusPass({ plan, children, update, disabledOffice }: {disabled
       setBill(data);
     } catch(e) {warn(e instanceof Error ? e.message : "تعذّر الاتصال");} finally {lock(false);}
   }
-  if(voice && disabledOffice && !state?.automatic)return null;
+  if(voice && (state?.signedIn===false || (disabledOffice && !state?.automatic)))return null;
   return <section className="my-3 space-y-2 rounded-xl border border-teal-300/40 bg-[#153349] p-3 text-sm leading-6 text-white">
     <b>{voice?"المحادثة الصوتية الحيّة":"اشتراك قراءة وتحميل جميع الكتب المنشورة"}</b>
     {state===undefined ? <p>جارٍ التحقق…</p> : !state ? <p>تعذّر التحقق من الاشتراك.</p> :

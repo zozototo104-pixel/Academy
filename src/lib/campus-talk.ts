@@ -57,7 +57,7 @@ function resolveTopic(intent: CampusIntent, text: string): Topic {
       advice: 'للتقسيط، افتح المدفوعات واختر خطة البرنامج. إن ظهر التماس التقسيط فاكتب المبلغ المتاح والسبب والجدول المقترح ثم أرسله وتابع القرار. عند وجود فاتورة مفتوحة تابعها قبل إنشاء دفعة أخرى. للاسترداد أرسل للإدارة رقم الفاتورة وسبب الطلب وتاريخ الدفع واطلب قرارًا مكتوبًا. لا يُعتمد أي منهما تلقائيًا.' }
     case 'pay': return { desk: 'finance-scholarships',
       advice: paymentSteps,
-      personal: true, cards: card => card.label === 'مراجعة الفاتورة' }
+      personal: true, cards: card => ['مراجعة الفاتورة','سجل المدفوعات'].includes(card.label) }
     case 'appeal':
     case 'attempts':
     case 'renew':
@@ -126,6 +126,16 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (programId && !selected && !context.cards.some(card => card.programId === programId)) return null
 
   const text = normalize(query.question)
+  if(context.admin && /ادار|متابع|مراقب|مين انا|صلاحي|المذاكر|الطلاب/.test(text)){
+    const lecture=/محاضر/.test(text)
+    return {desk:'administration',intent:'monitor',hallId:lecture?'lecture-hall':'study-hall',
+      answer:'أهلًا '+context.name+'، حسابك إداري. افتح قاعة المذاكرة واختر الطالب لمتابعة نشاطه الحالي. من قاعة المحاضرات اختر اللقاء لمتابعة الحضور والأسئلة والسبورة. المذاكرة لا تُحتسب حضورًا رسميًا.'}
+  }
+  if(/تحويل|احول|انتقل|انتقال|تبديل|ابدل|اغير|بدل البشري/.test(text)&&/ذاتي|ذكاء|بشري|المحاضر|الدفعه|الدفع ة|مسار|مجاني|مجانا/.test(text)){
+    const choices=context.cards.filter(c=>c.label.startsWith('التحويل مجانًا')&&(!programId||c.programId===programId))
+    if(choices.length)return {desk:'admissions-officer',intent:'switch-study',answer:choices.map(c=>c.title+' · '+c.detail).join('\n'),
+      actions:choices.map(c=>({href:c.href,label:c.label}))}
+  }
   if (/مصعد|اسانسير|اصنصير|اسنصير|(?:اطلع|انزل|اصعد|اروح|ارجع) (?:علي |الي |ع)?(?:ال|لل)?طابق/.test(text))
     return {desk:query.desk,intent:'where',answer:'في التجوّل ثلاثي الأبعاد اضغط «المصعد ↕» من أي مكان أو المس باب المصعد المعدني. «أنت هنا» تحدد طابقك. اختر الأرضي للبهو والاستقبال، الأول للمشرفين والمحاضِرة والمكتبة، أو الثاني للقاعات والأنشطة. للعودة افتح المصعد مرة أخرى واختر الأرضي. في العرض الخفيف افتح الخريطة واختر الطابق ثم الوجهة و«انتقل الآن».'}
   const destination = campusDestination(text)
@@ -177,6 +187,8 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const prior = previous && previous.length <= 500 ? suggest(previous)[0]?.id : undefined
   const follow = /^(?:و?بعدين|وكيف|كيف (?:اقدم|اتحقق|باكد|اتاكد|حي[تا]كد|بتم التحقق)|شو بعد|شو بصير|شو الخطو|كيف هيك|وضح|اشرح اكثر|وين احط الكود|كيف اتاكد)/.test(text)
   let intent = officeIntent(query.desk, text, suggest(query.question)[0]?.id)
+  if(/(?:مين|من|اسم|تواصل|احكي|اراسل|اكلم|كيف اتصل).*مشرف|مشرفي|مشرف البرنامج/.test(text)&&!/تقييم|امتحان|اختبار/.test(text))intent='contact'
+  if(/خطتي الدراس|خطه الدراس|خطة الدراس|جدول دراستي/.test(text))intent='progress'
   if (/^(?:شو|ايش|ما|مين|كيف).*(?:شغلك|اختصاصك|بتساعدني|مهامك|وظيفتك|خدماتكم|بتعمل)/.test(text) && !intent && staff)
     return guide('office', staff.role + ' · ' + staff.specialty + '\n' + staff.topics.map(t => '• ' + t.question).join('\n'))
   const lesson = /اشرحلي|اشرح لي|اشرح |مش فاهم|فهمني|ما معني|ما مفهوم|وضحلي|مثال علي|مثال عن/.test(text)
@@ -224,7 +236,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     return { desk: 'admissions-officer' as const, intent: 'status' as const, answer: 'تابع طلب التحاقك أولًا. لا يظهر تسجيل دراسي لهذا البرنامج بعد.' }
   }
   if (topic.showSupervisor && program?.supervisor) {
-    return { desk, intent, answer: [program.title, 'المشرف المعيّن لك هو ' + program.supervisor + '.', advice].join('\n') }
+    return { desk, intent, actions:[{href:'/dashboard/program/'+encodeURIComponent(program.id)+'?tab=supervision',label:'فتح الإشراف والتواصل مع المشرف'}], answer: [program.title, 'المشرف المعيّن لك هو ' + program.supervisor + '.', advice].join('\n') }
   }
 
   // Public offers are independent of the active enrolment. Private records
@@ -273,7 +285,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const ranked = intent === 'scholarship'
     ? [...candidates.filter(grantOpen), ...candidates.filter(card => !grantOpen(card))]
     : candidates
-  const relevant = ranked.slice(0, intent === 'scholarship' ? 8 : 3)
+  const relevant = ranked.slice(0, intent === 'scholarship' ? 8 : intent==='pay'?20:3)
   const facts = relevant
     .map(card => [card.title, card.detail].filter(Boolean).join(' — '))
   if (intent === 'scholarship') {
@@ -297,6 +309,10 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       ? context.name ? 'لا تظهر فاتورة غير مسددة ضمن السجلات المعروضة. راجع سجل المدفوعات للتحقق من الحالة الكاملة.'
         : 'سجّل الدخول أولًا بحساب الطالب ثم افتح المدفوعات لعرض فواتيرك ومبالغها. لا يمكن الاطلاع على فاتورة شخصية كزائر.'
       : 'لا تظهر لي بيانات مؤكدة لهذا السؤال في الجلسة الحالية.')
+  }
+  if(intent==='pay' && relevant.length && relevant.every(c=>c.label==='سجل المدفوعات')){
+    return {desk,intent,answer:[...facts,'لا تُعِد سداد فاتورة مدفوعة أو مُعفاة. راجع سجل المدفوعات للاطلاع على إيصالاتك.'].join('\n'),
+      actions:relevant.map(c=>({href:c.href,label:c.label+' · '+c.title}))}
   }
   if (intent === 'scholarship' && /ادفع|اسدد|الدفع/.test(text)) facts.push(paymentSteps)
   const actions = relevant.map(({ href, label, title }) => ({

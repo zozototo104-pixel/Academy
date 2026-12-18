@@ -14,7 +14,7 @@ import CampusCall from "./CampusCall";
 
 export type Program = { studyMode?:string; id: string; title: string; supervisor?: string | null; applicantOnly?: boolean };
 type Card = { sessionId?:string; desk: string; title: string; detail: string; href: string; label: string; programId?: string; startsAt?: string; endsAt?: string };
-export type VisitData = { name: string | null; programs: Program[]; cards: Card[]; grantStatus?: "verified" | "unverified" };
+export type VisitData = { admin?: boolean; name: string | null; programs: Program[]; cards: Card[]; grantStatus?: "verified" | "unverified" };
 
 export function useVisitData(onClear?: () => void) {
   const [data, setData] = useState<VisitData | null>();
@@ -235,6 +235,11 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
     : null;
   return <>
     <p className="mb-2 text-xs text-sky-100">قد يعالج مزوّد ذكاء المنصة نص السؤال الحالي. لا تكتب كلمات مرور أو أكواد إعفاء أو بيانات شخصية.</p>
+    {data.admin&&openHall&&<div className="mb-3 flex flex-wrap gap-2">
+      <strong>متابعة الإدارة · {data.name}</strong>
+      {halls.filter(h=>h.id==="study-hall"||h.id==="lecture-hall").map(h=>
+        <button type="button" key={h.id} className="rounded-lg bg-teal-700 p-2" onClick={()=>openHall(h,false)}>متابعة {h.role}</button>)}
+    </div>}
     <form className="mb-2 flex gap-2" onSubmit={e => { e.preventDefault(); void ask(question); }}>
       <input value={question} onChange={e => setQuestion(e.target.value)} disabled={pending} maxLength={500}
         className="min-w-0 flex-1 rounded-xl border border-white/30 bg-white/10 px-3 py-2 text-base" autoComplete="off"
@@ -247,7 +252,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
         onClick={() => { void ask(text); }}>{text}</button>)}
     </div>}
     {profile?.faq.map(({q},i)=><button key={i} className="m-1 rounded-lg bg-teal-800 p-2 text-sm" disabled={pending} onClick={()=>void ask(q)}>{q}</button>)}
-    <CampusPass plan="voice" disabledOffice={profile?.voice===false}><CampusCall pitch={profile?.pitch} ask={text=>ask(text,true)} disabled={pending} /></CampusPass>
+    {data.name && <CampusPass plan="voice" disabledOffice={profile?.voice===false}><CampusCall pitch={profile?.pitch} ask={text=>ask(text,true)} disabled={pending} /></CampusPass>}
     {reply && <div aria-live="polite" className="my-2 whitespace-pre-line rounded-xl bg-sky-900/50 p-3 text-sm leading-6">
       <div className="mb-2 text-xs text-sky-100">{submitted}</div>
       {reply.source && <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "من دليل المقر والبيانات المتاحة"}</div>}
@@ -290,7 +295,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
     </div>}
     {desk === "advisor" && program?.supervisor && !program.applicantOnly && program.supervisor !== "المشرف الأكاديمي الذكي" &&
       <MessageDraft key={"meeting-" + program.id} program={program} office="الإشراف" question={submitted} meeting />}
-    {data.name && (reply || desk === "administration" || desk === "support") &&
+    {!data.admin && data.name && (reply || desk === "administration" || desk === "support") &&
       <MessageDraft key={"admin-" + (program?.id ?? "")} program={program} meeting={false}
         office={directory.find(p => p.id === (destination ?? desk))?.role ?? "الاستقبال"} question={submitted} />}
     {grantNotice && <p role="status" className="my-2 text-sm text-amber-100">{grantNotice}</p>}

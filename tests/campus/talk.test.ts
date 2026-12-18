@@ -143,3 +143,16 @@ test('every office can explain the lift and lightweight alternative',()=>{
     expect(reply?.answer).toContain('العرض الخفيف')
   }
 })
+
+test('desk answers include scoped actions for supervision, waiting and paid invoices',()=>{
+  const view:CampusContext={name:'QA',programs:[{id:'p',title:'دبلوم',supervisor:'مشرف تجريبي'}],cards:[
+    {desk:'finance-scholarships',programId:'p',title:'فاتورة QA-247',detail:'مدفوعة · 20 USD · إيصال RC-24',href:'/dashboard?tab=payments',label:'سجل المدفوعات'},
+    {desk:'admissions-officer',programId:'p',title:'دبلوم',detail:'تحويل مجاني قبل الإطلاق',href:'/dashboard',label:'التحويل مجانًا إلى الدراسة بالذكاء الاصطناعي'},
+  ]}
+  const ask=(question:string)=>answerCampusQuestion({desk:'finance-scholarships',question},view)
+  expect(ask('كيف أتواصل مع مشرفي؟')?.answer).toContain('مشرف تجريبي')
+  expect(ask('كيف أتواصل مع مشرفي؟')?.actions?.[0].href).toContain('tab=supervision')
+  expect(ask('كيف أحول من البشري إلى الذاتي؟')?.actions?.[0].href).toBe('/dashboard')
+  expect(ask('كيف أدفع؟')?.answer).toContain('RC-24')
+  expect(answerCampusQuestion({desk:'reception',question:'كيف أراقب الطلاب؟'},{...guest,admin:true,name:'QA'})?.hallId).toBe('study-hall')
+})

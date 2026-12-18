@@ -91,6 +91,7 @@ const AdminAcademicResearchTab = dynamic(() => import('@/components/aact/AdminAc
 
 interface Stats {
   stats: {
+    paidTransactions: number
     totalStudents: number
     totalEnrollments: number
     totalAttempts: number
@@ -1282,6 +1283,7 @@ export function AdminView() {
 
   const kpis = data
     ? [
+        { icon: ClipboardCheck, label: 'عمليات الدفع المسددة', value: data.stats.paidTransactions, color: 'bg-teal-800 text-white' },
         { icon: Users2, label: 'الطلاب المسجلون', value: data.stats.totalStudents, color: 'bg-[#0f2b46] text-[#e0b83a]' },
         { icon: GraduationCap, label: 'التسجيلات في البرامج', value: data.stats.totalEnrollments, color: 'bg-[#c9a227] text-[#0f2b46]' },
         { icon: ClipboardCheck, label: 'امتحانات مصححة AI', value: data.stats.totalAttempts, color: 'bg-emerald-600 text-white' },

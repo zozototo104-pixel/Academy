@@ -60,7 +60,7 @@ describe('campus context isolation', () => {
           ] : []
         }},
         payment:{findMany:async q=>{
-          assert.equal(q.where.status,'UNPAID')
+          assert.deepEqual(q.where.status.in,['UNPAID','PAID','WAIVED'])
           assert.equal(q.where.AND[0].userId,'s1')
           return [{invoiceNo:'I&1',amountCents:235,currency:'USD',admissionId:'a1',privateNote:'hidden'},
             {invoiceNo:'other',admissionId:'a3'},
