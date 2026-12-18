@@ -12,7 +12,7 @@ const result=(data:unknown,status=200)=>NextResponse.json(data,{headers,status})
 const denied=()=>result({error:'هذه المساحة غير متاحة لحسابك.'},403)
 const failed=()=>result({error:'تعذّر تحديث الحضور.'},503)
 const spaces=['practice','research-centre','meetings','graduation','career','international','alumni','lounge','library']
-const places=[...spaces,'lecture-hall','ground','first','second','directory']
+const places=[...spaces,'lecture-hall','study-hall','ground','first','second','directory']
 const assigned=['SUPERVISOR_ASSIGNED','THESIS','SCHEDULED','RESULT_APPROVED']
 const signals=['','wave','help','ready','applause']
 export async function GET(req:NextRequest){
@@ -37,6 +37,7 @@ export async function GET(req:NextRequest){
     const sessions=await db.lectureSession.findMany({where:{OR:[{id:{in:ids}},{status:{in:['LIVE','SCHEDULED']},startsAt:{lte:new Date()},endsAt:{gt:new Date()}}]},select:{id:true,title:true,startsAt:true,endsAt:true},take:100})
     const count=(place:string)=>visits.filter(r=>r.place===place).length
     return result({
+      studying:rows.filter(r=>r.room==='study-hall').length,
       users:visits.length,guests:visits.filter(r=>r.role==='GUEST').length,students:visits.filter(r=>r.role==='STUDENT').length,
       staff:visits.filter(r=>['SUPERVISOR','ADMIN'].includes(r.role)).length,
       floors:[count('ground'),count('first')+count('library'),visits.filter(r=>!['ground','first','library','directory'].includes(r.place)).length],

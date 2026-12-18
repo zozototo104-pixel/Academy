@@ -4,6 +4,7 @@ import "./globals.css";
 import { Toaster } from "@/components/ui/toaster";
 import { PerformanceMonitor } from "@/components/aact/PerformanceMonitor";
 import { SiteAnnouncements } from "@/components/aact/SiteAnnouncements";
+import StudyPulse from "@/components/campus/StudyPulse";
 import { SITE_DESCRIPTION, SITE_NAME, organizationJsonLd, siteUrl, websiteJsonLd } from "@/lib/seo";
 
 export const metadata: Metadata = {
@@ -99,6 +100,7 @@ export default function RootLayout({
         />
         <PerformanceMonitor />
         <SiteAnnouncements />
+        <StudyPulse />
         {children}
         <Toaster />
       </body>

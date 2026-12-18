@@ -1,6 +1,7 @@
 "use client";
 
 import {LiveAdmin} from "./CampusPresence";
+import CampusStudyHall from "./CampusStudyHall";
 import {ManageHub} from "./CampusHub";
 import { useState } from "react";
 
@@ -47,6 +48,7 @@ export default function CampusAdmin() {
     onToggle={e=>{expand(e.currentTarget.open);if(e.currentTarget.open && !catalog && !busy) void run(()=>load("",0));}}>
     <summary className="cursor-pointer font-black">المقر · إتاحة الكتب واشتراكات المكتبة والصوت الحي</summary>
     {expanded&&<LiveAdmin/>}
+    {expanded&&<CampusStudyHall/>}
     <ManageHub/>
     <p role="status" className="my-2 font-bold">{note}</p>
     <fieldset disabled={busy} className="min-w-0 space-y-4">
