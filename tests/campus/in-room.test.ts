@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { canOpenService, counterTarget } from '../../src/components/campus/CampusService'
+import { canOpenService, counterTarget, serviceSource } from '../../src/components/campus/CampusService'
 
 test('only local unit and lecture identifiers mount inside the room', () => {
   for (const base of ['/unit/', '/campus/lectures/']) {
@@ -30,4 +30,16 @@ test('staff tools preserve the selected section and reject account overrides',()
     expect(counterTarget(href+'&userId=other')).toBeNull()
   }
   expect(canOpenService('/admin?tab=users')).toBe(false)
+})
+
+test('study desk and lecture screen keep the chosen program inside campus', () => {
+  for (const activity of ['assignments', 'exams']) {
+    expect(serviceSource('/dashboard/program/qa-2?section=' + activity)).toBe('/campus/work/qa-2/' + activity)
+    expect(serviceSource('/dashboard/program/qa-2?section=' + activity + '&userId=other')).toBeNull()
+  }
+  expect(serviceSource('/dashboard/program/qa-2?tab=lectures')).toBe('/campus/lectures/qa-2')
+  expect(serviceSource('/exam/a?kind=final')).toBe('/exam/a?kind=final')
+  for (const bad of ['/exam/a?try=2','/exam/a?kind=final&userId=x','//evil.org/exam/a','/exam/..','/campus/work/user/exams']) {
+    expect(serviceSource(bad)).toBeNull()
+  }
 })

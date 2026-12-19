@@ -8,7 +8,7 @@ import {studyFacts} from "./campus-academic";
 import {halls} from "./campus-data";
 import type {VisitData} from "./CampusDesk";
 import type {Shelf} from "./CampusLibrary";
-import {canOpenService,type Service} from "./CampusService";
+import {InRoomAction,canOpenService,type Service} from "./CampusService";
 import {examSteps,registrationSteps,grantSteps,retrySteps} from "../../lib/campus-procedures";
 
 type Actions={enterLecture?:(id:string)=>void;data?:VisitData|null;openService:(s:Service)=>void;choose:(id:string,programId?:string)=>void;interest:(id:string)=>void};
@@ -177,7 +177,7 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
     {data?.cards.filter(c=>c.label===labels[id]&&(!program||c.programId===program)&&canOpenService(c.href)).map((c,i)=><button key={i} className={btn} onClick={()=>openService(c)}>{c.label} · {c.title} · {c.detail}</button>)}
     {id==="meetings"&&data?.programs.filter(p=>!p.applicantOnly&&p.supervisor).map(p=><Appointment key={p.id} programId={p.id} title={p.title}/>)}
     {id==="career"&&<Reception {...props}/>}
-    {target&&!data?.staffSummary&&<div className="flex flex-wrap gap-3"><button className={btn} onClick={()=>choose(target[0])}>{target[1]}</button><a className={btn} target="_blank" rel="noopener noreferrer" href={target[2]}>{target[3]} ↗</a></div>}
+    {target&&!data?.staffSummary&&<div className="flex flex-wrap gap-3"><button className={btn} onClick={()=>choose(target[0])}>{target[1]}</button><InRoomAction className={btn} href={target[2]} label={target[3]}/></div>}
     {id==="research-centre"&&<button className={btn} onClick={()=>library("research")}>تصفّح الأبحاث المنشورة</button>}
     {!data?.staffSummary&&(id==="practice"||id==="lecture-hall")&&<>
       <div className="flex flex-wrap gap-2">{data?.role==="STUDENT" && selected?.studyMode==="HUMAN_LECTURER" &&

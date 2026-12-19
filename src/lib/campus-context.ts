@@ -441,8 +441,8 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       const {cohortRefundBlockedUsers}=await import('./learning-cohort-refund-claims')
       const blocked=await cohortRefundBlockedUsers(db,app.programId,[user.id])
       if (!blocked.has(user.id)) cards.push({desk:'admissions-officer',programId:app.programId,title:app.program,
-        detail:'قبل إطلاق دفعتك يمكنك التحويل مجانًا إلى الدراسة الذاتية بالذكاء الاصطناعي في نفس البرنامج فقط. يتغيّر نمط الدراسة وتبقى في برنامجك الحالي. لا توجد رسوم تحويل. تبقى رسوم البرنامج مستحقة حسب فاتورتك. افتح لوحة الطالب واختر التحويل في بطاقة انتظار الدفعة ثم راجع التأكيد.',
-        href:'/dashboard',label:'التحويل مجانًا إلى الدراسة بالذكاء الاصطناعي'})
+        detail:'قبل إطلاق دفعتك يمكنك التحويل مجانًا إلى الدراسة الذاتية بالذكاء الاصطناعي في نفس البرنامج فقط. يتغيّر نمط الدراسة وتبقى في برنامجك الحالي. لا توجد رسوم تحويل. تبقى رسوم البرنامج مستحقة حسب فاتورتك. افتح بطاقة انتظار الدفعة هنا وراجع التأكيد قبل التحويل.',
+        href:'/campus/counter/cohorts',label:'التحويل مجانًا إلى الدراسة بالذكاء الاصطناعي'})
     }
     cards.push({ desk: 'admissions-officer', programId: app.programId ?? undefined, title: app.program,
       detail: reserved ? 'مقعد انتظار بانتظار إطلاق الدفعة' : applicationLabels[app.status] ?? 'راجع حالة الطلب',

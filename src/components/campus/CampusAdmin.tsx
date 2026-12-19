@@ -21,6 +21,11 @@ const sections:{id:Section;label:string;hint:string}[]=[
   {id:"voice",label:"الصوت الحي",hint:"صلاحيات الحسابات"},
   {id:"graduation",label:"الخريجون السابقون",hint:"دعوة وحفل التخرج"},
 ];
+const groups:{label:string;items:Section[]}[]=[
+  {label:"متابعة المقر",items:["now","study","requests"]},
+  {label:"المكاتب والتواصل",items:["staff","announcements","voice"]},
+  {label:"خدمات الأكاديمية",items:["library","prices","graduation"]},
+];
 const input = "min-h-11 min-w-0 rounded-lg border border-slate-300 bg-white p-2 text-sm";
 const button = "min-h-11 rounded-lg bg-teal-800 px-3 py-2 font-bold text-white disabled:opacity-50";
 const card = "min-w-0 rounded-2xl border bg-white p-3 shadow-sm sm:p-4";
@@ -92,14 +97,24 @@ export default function CampusAdmin() {
       <a className={button+" inline-flex items-center"} href="/campus?from=admin">دخول المقر ومتابعة الطلاب</a>
     </header>
 
-    <nav aria-label="أقسام المقر الافتراضي" className="grid grid-cols-2 gap-2 min-[460px]:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9">
-      {sections.map(s=><button key={s.id} type="button" aria-pressed={section===s.id}
-        onClick={()=>setSection(s.id)}
-        className={"min-h-11 rounded-xl border px-2 py-2 font-black "+(section===s.id?"border-teal-800 bg-teal-800 text-white":"border-teal-200 bg-white text-teal-950")}>
-        {s.label}
-      </button>)}
+    <nav aria-label="أقسام المقر الافتراضي" className="grid min-w-0 gap-2 lg:grid-cols-3">
+      {groups.map(group=><div key={group.label} className="min-w-0 rounded-xl border border-teal-100 bg-white p-2">
+        <h3 className="mb-1 px-1 text-xs font-bold text-teal-800">{group.label}</h3>
+        <div className="grid min-w-0 grid-cols-3 gap-1 lg:grid-cols-1">
+          {group.items.map(id=>{
+            const item=sections.find(s=>s.id===id)!;
+            return <button key={id} type="button" aria-pressed={section===id} aria-controls="campus-panel"
+              onClick={()=>setSection(id)}
+              className={"min-h-11 min-w-0 rounded-lg border p-1 text-xs font-bold leading-5 [overflow-wrap:anywhere] sm:text-sm "+
+                (section===id?"border-teal-800 bg-teal-800 text-white":"border-transparent bg-slate-50 text-teal-950 hover:border-teal-500")}>
+              {item.label}
+            </button>;
+          })}
+        </div>
+      </div>)}
     </nav>
-
+    <div id="campus-panel" role="region" aria-label={sections.find(s=>s.id===section)?.label} className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
+    <h3 className="border-r-4 border-teal-700 pr-2 text-base font-black">{sections.find(s=>s.id===section)?.label}</h3>
     <p role="status" className="font-bold">{note}</p>
 
     {section==="now"&&<LiveAdmin/>}
@@ -196,5 +211,6 @@ export default function CampusAdmin() {
         </div>
       </>}
     </fieldset>}
+    </div>
   </section>;
 }

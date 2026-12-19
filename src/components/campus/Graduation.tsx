@@ -1,4 +1,5 @@
 "use client"
+import { InRoomAction } from "./CampusService";
 import dynamic from 'next/dynamic'
 import type { CertificateData } from '../aact/CertificateDialog'
 import Image from 'next/image'
@@ -55,8 +56,8 @@ export function Invitations({standalone=false}:{standalone?:boolean}){
     void load()
     return ()=>abort.abort()
   },[])
-  if(status==='review')return <p>يوجد سجل تخرّج بانتظار التحقق من الاستحقاق. راجع <a className="underline" href="/dashboard?tab=certs">شهاداتي</a> قبل دخول الحفل.</p>
-  if(!standalone&&status!=='ready')return <a href="/campus/graduation" className="underline">فتح حفلات التخرّج لكل الدفعات</a>
+  if(status==='review')return <p>يوجد سجل تخرّج بانتظار التحقق من الاستحقاق. راجع <InRoomAction className="underline" href="/dashboard?tab=certs" label="شهاداتي"/> قبل دخول الحفل.</p>
+  if(!standalone&&status!=='ready')return <InRoomAction href="/campus/graduation" className="underline" label="فتح قاعة الخريجين"/>
   if(status==='loading')return <p role="status">جارٍ البحث عن دعواتك…</p>
   if(status==='login')return <>
     <p>سجّل الدخول بحساب الخريج في النافذة الجديدة ثم ارجع واضغط «عرض دعواتي».</p>
@@ -65,7 +66,13 @@ export function Invitations({standalone=false}:{standalone?:boolean}){
   </>
   if(status==='error')return <button className={button} onClick={()=>window.location.reload()}>تعذّر جلب الدعوات · أعد المحاولة</button>
   if(!events.length)return standalone?<p>لم نجد شهادة إتمام سارية مرتبطة بحسابك. إذا كنت خرّيجًا، راجع مكتب الشهادات لربط سجلك القديم.</p>:null
-  return events.map(e=>e.completed?<p key={e.href}>اكتمل حفل تخرّجك · {e.program} · تم الاستلام · <a className={button} href={e.href}>استعادة صورة التخرّج</a></p>:<a className={button} href={e.href} key={e.href}>{e.started?'استكمال حفل تخرّجي':'حفل تخرّجي'} · {e.program} · {e.appointment}</a>)
+  return events.map(e=>{
+    const label=e.completed?'استعادة صورة التخرّج':(e.started?'استكمال حفل تخرّجي':'حفل تخرّجي')+' · '+e.program+' · '+e.appointment
+    return <div key={e.href}>
+      {e.completed&&<p>اكتمل حفل تخرّجك · {e.program} · تم الاستلام</p>}
+      {standalone?<a className={button} href={e.href}>{label}</a>:<InRoomAction className={button} href={e.href} label={label}/>}
+    </div>
+  })
 }
 export function Graduation({id}:{id:string}){
   const [event,set]=useState<Invitation>()

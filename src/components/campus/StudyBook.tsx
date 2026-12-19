@@ -40,6 +40,9 @@ export function ReadingDesk({reading,turn}:{reading:boolean;turn:number}) {
 export function StudyBook({programId,id,close,full,onTurn}:{onTurn:(delta:number)=>void;programId:string;id:string;close:()=>void;full:()=>void}) {
   const [data,set]=useState<UnitData>();
   const [error,report]=useState("");
+  const [zoom,resize]=useState(18);
+  const [query,search]=useState("");
+  const submitting=useRef(false);
   const [page,turn]=useState(0);
   const [saving,busy]=useState(false);
   const [saved,done]=useState(false);
@@ -60,9 +63,9 @@ export function StudyBook({programId,id,close,full,onTurn}:{onTurn:(delta:number
   const section=pages[page];
   function flip(delta:number) {
     if(!section || page+delta<0 || page+delta>=pages.length)return;
-    direction.current=delta;
+    direction.current=Math.sign(delta);
     turn(page+delta);
-    if(!window.matchMedia("(prefers-reduced-motion: reduce)").matches)onTurn(delta);
+    if(!window.matchMedia("(prefers-reduced-motion: reduce)").matches)onTurn(Math.sign(delta));
   }
   useEffect(()=>{
     if(!direction.current||window.matchMedia("(prefers-reduced-motion: reduce)").matches)return;
@@ -73,13 +76,14 @@ export function StudyBook({programId,id,close,full,onTurn}:{onTurn:(delta:number
     return ()=>motion?.cancel();
   },[page]);
   async function complete(){
-    if(!data||saving||saved)return;
+    if(!data||submitting.current||saved)return;
+    submitting.current=true;
     busy(true);report("");
     try{
       await api("/api/progress",{method:"POST",body:JSON.stringify({programId,unitId:id})});
       done(true);
     }catch(e){report(e instanceof Error?e.message:"تعذّر حفظ الإكمال.")}
-    finally{busy(false)}
+    finally{submitting.current=false;busy(false)}
   }
   return <div className="space-y-2 rounded-xl bg-[#583726] p-2">
     <header className="flex flex-wrap items-center justify-between gap-2">
@@ -92,7 +96,16 @@ export function StudyBook({programId,id,close,full,onTurn}:{onTurn:(delta:number
     {data && !section && <p className="text-white">لم نجد أقسام قراءة في هذه الوحدة. افتح الوحدة كاملة لمراجعة موادها.</p>}
     {section && <>
       <StudyPulse kind="unit" id={id}/>
-      <article ref={leaf} key={page} dir="rtl" aria-live="polite"
+      <div className="flex flex-wrap gap-2">
+        <input type="search" aria-label="بحث في الكتاب" className="min-h-11 min-w-0 flex-1 rounded-lg bg-white px-2 text-base text-slate-900" placeholder="بحث في الكتاب" value={query} onChange={e=>search(e.target.value)}/>
+        <button className={control} disabled={zoom>=30} onClick={()=>resize(zoom+2)}>تكبير</button>
+        <button className={control} disabled={zoom<=16} onClick={()=>resize(zoom-2)}>تصغير</button>
+      </div>
+      {query.trim() && <div className="max-h-32 overflow-auto rounded-lg bg-amber-50 p-2 text-slate-900" aria-live="polite">
+        {pages.some(p=>(p.heading+" "+p.body).includes(query.trim())) ? pages.map((p,i)=>
+          (p.heading+" "+p.body).includes(query.trim()) && <button key={i} className="block min-h-11 w-full text-right underline" onClick={()=>{flip(i-page);search("")}}>{i+1} · {p.heading}</button>) : "لا توجد نتيجة في هذه الوحدة."}
+      </div>}
+      <article style={{fontSize:zoom,lineHeight:1.9,overflowWrap:"anywhere"}} ref={leaf} key={page} dir="rtl" aria-live="polite"
         className="max-h-[43dvh] min-h-48 origin-right touch-pan-y overflow-y-auto overscroll-contain whitespace-pre-wrap rounded-l-2xl rounded-r-md border-r-8 border-[#cdaf80] bg-gradient-to-l from-[#e3cfa8] via-[#fff9e9] via-10% to-[#fffdf5] p-5 text-lg leading-9 text-slate-900 shadow-[0_4px_0_#cfb995,0_7px_0_#fff4d5] sm:p-8"
         onTouchStart={e=>{const t=e.touches[0];start.current=e.touches.length===1?{x:t.clientX,y:t.clientY}:null}}
         onTouchEnd={e=>{

@@ -21,7 +21,7 @@ import CampusAcademic from "./CampusAcademic";
 import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
 import { CampusAmbience } from "./CampusAmbience";
 import { CampusLibrary, type Shelf } from "./CampusLibrary";
-import { CampusService, ServiceFallback, type Service } from "./CampusService";
+import { InRoomAction, CampusService, ServiceFallback, type Service } from "./CampusService";
 import { campusDoor } from '../../lib/campus-door';
 import { CampusDesk, useVisitData } from "./CampusDesk";
 import { deskFor, visits } from "./campus-services";
@@ -404,6 +404,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     .every(p=>campusDoor(h.id,data,p).access==="hidden")).map(h=>h.id);
   const chosen = data?.programs.find(p=>p.id===doorProgram) ?? (data?.programs.length===1 ? data.programs[0] : undefined);
   const door = activity && data && (chosen || !data.programs.length) ? campusDoor(activity,data,chosen) : null;
+  const receptionData = data && program ? {...data, programs:[program], cards:data.cards.filter(c=>!c.programId||c.programId===program.id||c.label==="فتح طلب الالتحاق")} : data;
   const hallData = data && chosen ? {...data, programs:[chosen], cards:data.cards.filter(c=>!c.programId||c.programId===chosen.id)} : data;
   const openStop = (stop:Stop,walk=false,explore=false) => {
     if(hidden.includes(stop.id)) return;
@@ -464,10 +465,10 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
             <button className="p-3" onClick={leaveHall}>عودة للمقر ×</button>
             {door?.access==="door" ? <><p>{door.message}</p>
               {activity==="research-centre" ? <button className="p-3" onClick={()=>{leaveHall();openLibrary("research")}}>تصفّح الأبحاث المنشورة</button> :
-              <a className="block rounded-xl bg-teal-800 p-3 text-center text-white" href={door.href}>{door.label}</a>}</> :
+              <InRoomAction className="block rounded-xl bg-teal-800 p-3 text-center text-white" href={door.href} label={door.label}/>}</> :
               !data ? <button onClick={retry}>تحديث بيانات الحساب</button> :
               <><p>اختر البرنامج لدخول القاعة</p>{data.programs.filter(p=>campusDoor(activity,data,p).access!=="hidden").map(p=>
-                <button key={p.id} className="block w-full rounded-xl bg-teal-800 p-3 text-white" onClick={()=>pickDoorProgram(p.id)}>{p.title}</button>)}</>}
+                <button key={p.id} className="block w-full rounded-xl bg-teal-800 p-3 text-white" onClick={()=>{pickDoorProgram(p.id);selectProgram(p.id)}}>{p.title}</button>)}</>}
           </div>
         </section> : activity==="study-hall" ? <StudyRoom close={leaveHall} programId={chosen?.study ? chosen.id : undefined}/> : activity && <Hall initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={hallData} openService={setService} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
       {library && <CampusLibrary start={library} close={() => {
@@ -755,7 +756,8 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
             {data.programs.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
           </select>}
           <p aria-live="polite" className="mb-3 text-sm leading-6">{greeting}</p>
-          {talkingTo.id==="reception" && data && <Reception enterLecture={id=>{enterSession(id);openStop(halls[0]);}} data={data} openService={setService} choose={id=>move(id,false)} interest={chooseInterest}/>}
+          {talkingTo.id==="reception" && data && data.programs.length>1 && !program && <p role="status">اختر البرنامج أعلاه لأعرض مهامك وخطوتك التالية فيه.</p>}
+          {talkingTo.id==="reception" && receptionData && (receptionData.programs.length<=1 || program) && <Reception enterLecture={id=>{enterSession(id);openStop(halls[0]);}} data={receptionData} openService={setService} choose={id=>move(id,false)} interest={chooseInterest}/>}
           {program && program.study && !applicant &&
             ["academic-supervisor", "advisor", "exams-appeals", "faculty-exams"].includes(talkingTo.id) &&
             <CampusAcademic key={program.id} programId={program.id} />}

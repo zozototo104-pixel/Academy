@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { canOpenService, PaymentGuide, ServiceFallback, type Service } from "./CampusService";
+import { InRoomAction, canOpenService, PaymentGuide, ServiceFallback, type Service } from "./CampusService";
 import { visits } from "./campus-services";
 import { pathForView } from "../../lib/app-routes";
 import { directory, halls } from "./campus-data";
@@ -102,9 +102,7 @@ function MessageDraft({ program, office, question, meeting }: {
       aria-label={"مسودة " + label} rows={4} className="my-2 w-full rounded-lg bg-white/10 p-2 text-base" />
     <div className="flex flex-wrap gap-2">
       <button type="button" disabled={!draft.trim()} onClick={copy} className="rounded-lg border px-3 py-2">نسخ المسودة</button>
-      <a href={href} target="_blank" rel="noopener noreferrer" className="rounded-lg bg-teal-700 px-3 py-2">
-        {meeting ? "فتح الإشراف" : "فتح رسائل الإدارة"} ↗
-      </a>
+      <InRoomAction href={href} className="rounded-lg bg-teal-700 px-3 py-2" label={meeting?"فتح الإشراف":"فتح رسائل الإدارة"}/>
     </div>
     <p role="status">{notice}</p>
   </details>;
@@ -117,7 +115,7 @@ function answerActions(reply: Reply) {
   // per-intent fallback buttons (e.g. researcher portal for a graduate).
   const actions = new Map<string, string>();
   for (const { href, label } of reply.actions ?? []) {
-    if (href === "/verify" || href === "/admin?tab=campus" || href.startsWith("/supervisor?section=") || href === "/admin" || href === "/campus" || href === "/campus/graduation" || href === "/contact" || href === "/login" ||
+    if (href === "/campus/counter/cohorts" || href === "/verify" || href === "/admin?tab=campus" || href.startsWith("/supervisor?section=") || href === "/admin" || href === "/campus" || href === "/campus/graduation" || href === "/contact" || href === "/login" ||
         /^\/(?:apply|dashboard)(?:[/?]|$)/.test(href)) actions.set(href, label);
   }
   return Array.from(actions);
