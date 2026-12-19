@@ -323,3 +323,19 @@ test('waiting, rejected and thesis-phase doors speak their own state',()=>{
   expect(thesisDoor.access).toBe('door')
   if(thesisDoor.access==='door') expect(thesisDoor.message).toContain('إعداد بحث التخرج')
 })
+
+test('public questions use the relevant office without requesting a private record',()=>{
+  for(const [question,desk] of [['ما طرق الدفع؟','finance-scholarships'],['كيف تعمل المحاضرات؟','lecturer'],['كيف أتواصل مع الدعم؟','support']] as const){
+    const result=answerCampusQuestion({desk:'reception',question},guest)
+    expect(result?.desk).toBe(desk)
+    expect(result?.answer).not.toMatch(/سجلًا شخصيًا|سجّل الدخول/)
+    expect(result?.actions?.length).toBeGreaterThan(0)
+  }
+  expect(answerCampusQuestion({desk:'reception',question:'كيف أتواصل مع الإدارة؟'},student('pending'))?.actions?.[0].href).toBe('/contact')
+})
+
+test('private record dispatch leaves teaching and complaints to the supervisor',async()=>{
+  const {isSupervisorRecordQuestion}=await import('../../src/lib/supervisor-record-question')
+  for(const q of ['شو عليا امتحانات','كم محاولة بقيت لي؟','شو عليّ قراءة؟','ما واجباتي وامتحاناتي؟','ماذا عن المحاضرات والرسالة والشهادة؟'])expect(isSupervisorRecordQuestion(q)).toBeTrue()
+  for(const q of ['اشرح لي دراستي','شو حل امتحاني','كيف أرفع شكوى عن امتحاناتي؟','ما شروط الامتحان؟'])expect(isSupervisorRecordQuestion(q)).toBeFalse()
+})

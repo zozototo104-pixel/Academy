@@ -82,3 +82,17 @@ test('no unconfirmed transfer promise or generic admission message after a decis
   if(decided.access!=='door')throw Error('expected a door')
   expect(decided.message).toContain('تم اعتماد النتيجة')
 })
+
+test('meeting room separates the official schedule from an unconfirmed request',()=>{
+  const account:CampusContext={role:'STUDENT',name:'QA',cards:[],programs:[
+    {...program,state:'active',humanSupervisor:true,supervisor:'مشرف',lectures:true,studyMode:'HUMAN_LECTURER'}
+  ]}
+  const html=hall('meetings',account)
+  expect(html).toContain('عرض مواعيد البرنامج ودخول اللقاء المتاح')
+  expect(html).toContain('طلب لقاء مع المشرف')
+  for(const p of [{state:'GRADUATED' as const},{humanSupervisor:false},{applicantOnly:true,state:'waiting' as const}]){
+    const denied=hall('meetings',{...account,programs:[{...account.programs[0],...p}]})
+    expect(denied).not.toContain('دخول اللقاء المتاح')
+    expect(denied).not.toContain('مراجعة المستلم')
+  }
+})

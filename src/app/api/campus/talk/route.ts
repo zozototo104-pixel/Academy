@@ -1,10 +1,8 @@
-import { gradeReviewLines } from '@/components/campus/campus-academic'
-import { asksExamRecord, asksGradeReview } from '@/lib/campus-intents'
 import { countCampus, deskProfile } from '@/lib/campus-hub'
 import { explainCampusReply } from '@/lib/campus-agent'
 import { NextRequest, NextResponse } from 'next/server'
-import { readCampusContext } from '@/lib/campus-context'
-import { answerCampusQuestion, parseCampusQuestion } from '@/lib/campus-talk'
+import { supervisorRecords } from '@/lib/supervisor-records'
+import { parseCampusQuestion } from '@/lib/campus-talk'
 import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
 
 export const dynamic = 'force-dynamic'
@@ -33,24 +31,7 @@ export async function POST(request: NextRequest) {
     // Re-read only what the current cookie can see. Never accept client-supplied
     // context, transcripts, identity, supervisor, balances or links as evidence.
     const previous = typeof body.previous === 'string' && body.previous.length <= 500 ? body.previous : undefined
-    const context = await readCampusContext(query.programId, asksExamRecord(query.question), /واجب|تكليف/.test(query.question), query.question)
-    if (context.role==='STUDENT' && asksGradeReview(query.question)) {
-      const selected = query.programId ? context.programs.find(p=>p.id===query.programId)
-        : context.programs.length===1 ? context.programs[0] : undefined
-      if (selected?.state==='active' && !selected.applicantOnly) {
-        // Invoke the official read handler in this request's session. No outbound fetch.
-        const { GET } = await import('@/app/api/program-exam/appeal/route')
-        const url = new URL('/api/program-exam/appeal', request.url)
-        url.searchParams.set('programId',selected.id)
-        const response = await GET(new NextRequest(url))
-        const result = response.ok ? await response.json() : undefined
-        const lines = gradeReviewLines(Array.isArray(result?.attempts) ? result.attempts : undefined)
-        context.cards.push({ programId:selected.id, desk:'exams-appeals', title:selected.title,
-          label:'مراجعة درجات الامتحانات', href:'/dashboard/program/'+encodeURIComponent(selected.id)+'?section=appeals',
-          detail:lines.length ? lines.join('\n') : 'لم تظهر نتيجة امتحان قابلة للعرض في هذا البرنامج. راجع النتائج بعد تسليم الامتحان أو اطلب مساعدة المكتب.' })
-      }
-    }
-    const reply = answerCampusQuestion(query, context, previous)
+    const { context, reply } = await supervisorRecords(request,query,previous)
     if (!reply) {
       return NextResponse.json({ error: 'هذا البرنامج غير متاح في جلستك. حدّث المقر واختر برنامجًا من القائمة.' }, { status: 403, headers })
     }
@@ -71,13 +52,9 @@ export async function POST(request: NextRequest) {
         !/محاولاتي|درجتي|حسابي|فاتورتي|شهادتي|طلبي|برنامجي|مشرفي|سجلي|معدلي|نتيجتي/.test(query.question) &&
         !['choose-program','exam-records','staff','status','payment-history','support','lesson'].includes(reply.intent ?? ''))
     const approved=publicQuestion ? profile?.faq.find(pair=>pair.q===query.question) : undefined
-    // The provider may get a generic sign-in hint, never the student's enrollment state.
-    const accountState = context.admin ? 'إدارة مسجلة الدخول'
-      : context.role==='SUPERVISOR' ? 'مشرف مسجل الدخول'
-      : context.role==='STUDENT' ? 'طالب مسجل الدخول'
-      : context.role==='VISITOR' ? 'حساب زائر مسجل' : 'زائر غير مسجل الدخول'
+    // The account-specific answer is already assembled locally.
     const response = publicQuestion && profile?.ai!==false && target?.ai!==false
-      ? await explainCampusReply(query, reply, previous,target?.instructions,accountState)
+      ? await explainCampusReply(query, reply, previous,target?.instructions)
       : {...reply,source:'records'}
     const result = approved && !response.answer.includes(approved.a)
       ? {...response,answer:response.answer+'\n\nمن إدارة المكتب\n'+approved.a}

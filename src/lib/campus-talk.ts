@@ -152,7 +152,7 @@ function absence(intent: string, context: CampusContext, programTitle?: string):
   if (!context.name) return 'هذا يخص سجلًا شخصيًا، وأنت تتصفح كزائر فلا أرى سجلات أحد. سجّل الدخول بحساب الطالب ثم أعد السؤال لأقرأ سجلك أنت.'
   switch (intent) {
     case 'lecture': return 'لا محاضرة قادمة مسجلة' + where + ' في جدولك الآن. راجع اللقاءات والتسجيلات المتاحة في قاعة المحاضرات.'
-    case 'research': return 'لا تسليم رسالة أو بحث تخرج مسجل' + where + ' في سجلك. إن لم يكن البحث مطلوبًا في مرحلتك فلا شيء عليك الآن، وإن كان مطلوبًا افتح قسم بحث التخرج في برنامجك لبدء التسليم.'
+    case 'research': return 'لا تسليم رسالة أو بحث تخرج مسجل' + where + ' في سجلك. راجع متطلبات البحث في برنامجك لمعرفة إن كانت مرحلتك تسمح بالتسليم.'
     case 'certificates': return 'لا شهادة صادرة أو معلّقة' + where + ' في سجلك. الشهادة تظهر بعد إتمام البرنامج واعتماد النتيجة واستيفاء الرسوم. راجع حالة إتمامك في لوحة الطالب.'
     case 'pay': return 'لا فاتورة غير مسددة' + where + ' في سجلك المعروض. راجع سجل المدفوعات في لوحتك للتحقق من كل الفواتير والإيصالات.'
     case 'installments': return 'لا طلب تقسيط مسجل' + where + ' في سجلك، ولا فاتورة مفتوحة معروضة هنا. التقسيط يُطلب من المدفوعات بذكر المبلغ المتاح والجدول المقترح، وقراره للإدارة.'
@@ -231,7 +231,11 @@ function compositeReply(topics: typeof compositeTopics, context: CampusContext,
     if (!lines.length && context.programs.some(p=>p.id===programId && p.state==='GRADUATED')) {
       lines.push('تخرجت من «'+programTitle+'». '+(topic.id==='research'?'لا تسليم رسالة مؤكد في سجلك لهذا البرنامج.':'لا يظهر سجل مؤكد لهذا البند.')+' راجع شؤون الخريجين.')
       if (!actions.some(a=>a.href==='/campus/graduation')) actions.push({href:'/campus/graduation',label:'الانتقال لقاعة الخريجين'})
-    } else if (!lines.length) lines.push(absence(topic.id, context, programTitle))
+    } else if (!lines.length) {
+      lines.push(absence(topic.id, context, programTitle))
+      if (topic.id==='research' && programId && context.programs.some(p=>p.id===programId && p.state==='active'))
+        actions.push({label:'مراجعة متطلبات البحث',href:'/dashboard/program/'+encodeURIComponent(programId)+'?tab=thesis'})
+    }
     sections.push((index + 1) + ') ' + topic.title + ':\n' + lines.join('\n'))
     for (const card of cards) if (!actions.some(a => a.href === card.href))
       actions.push({ label: card.label + ' · ' + card.title, href: card.href })
@@ -271,6 +275,12 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const text = normalize(query.question).replace(/التماس(?:ات)? (?:ال)?(?:تقسيط|اقساط|قسط)/g, 'تقسيط')
   const installments = asksTuitionInstallment(text)
   const publicVisitor = context.role==='GUEST' || context.role==='VISITOR' || context.role==='UNVERIFIED'
+  if (!context.staffSummary && /^كيف اتواصل مع (?:الادار[هة]|الدعم)[؟?]?$/.test(text))
+    return {desk:'support',intent:'support',answer:[selected?.title,context.name?'أرسل تفاصيل المشكلة للإدارة عبر نموذج التواصل واذكر مرجع الطلب إن وجد.':'اكتب بريدك وسؤالك في نموذج التواصل العام. لا ترسل كلمة المرور أو رمز التحقق.'].filter(Boolean).join(' — '),
+      actions:[{label:'تواصل مع الإدارة',href:'/contact'}]}
+  if (publicVisitor && /^ما طرق الدفع[؟?]?$/.test(text))
+    return {desk:'finance-scholarships',intent:'pay',answer:'الدفع مباشر أو عبر USDT بحسب الوسائل المفعّلة على الفاتورة بعد تقديم الطلب. ارفع الإثبات وانتظر تأكيد الإدارة. لا تحوّل أي مبلغ قبل ظهور التعليمات الرسمية.',
+      actions:[{label:'البرامج والتقديم',href:'/apply'}]}
   if (publicVisitor && /حسابي (?:موقوف|معطل|مغلق)|تعطيل (?:هذا )?الحساب|ايقاف حسابي/.test(text))
     return {desk:'support',intent:'support',answer:'إذا ظهرت لك رسالة تعطيل الحساب عند الدخول، تواصل مع الإدارة لمراجعتها. لا ترسل كلمة المرور أو رمز التحقق.',
       actions:[{label:'طلب مراجعة الحساب',href:'/contact'}]}
@@ -360,7 +370,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       answer:[step,...(offers.length ? offers.map(c=>c.title+' · '+c.detail) : ['لا يظهر برنامج مفتوح للتقديم.'])].join('\n'),
       actions:offers.length ? offers.map(c=>({label:c.title,href:c.href})) : [{label:'التواصل مع الأكاديمية',href:'/contact'}]}
   }
-  if (publicVisitor && /مشرفي|محاضرتي/.test(text) && topics.length<=1) {
+  if (publicVisitor && /مشرفي|محاضرتي|كيف تعمل المحاضرات/.test(text) && topics.length<=1) {
     const advisor = /مشرفي/.test(text)
     return {desk:advisor?'advisor':'lecturer',intent:advisor?'contact':'lecture',
       answer:advisor?'يظهر اسم المشرف بعد القبول والتعيين. يمكنك زيارة مكتب مشرف البرنامج للتعرّف على الخدمة.':
@@ -809,6 +819,10 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       escalate: { label: 'تواصل مع الأكاديمية', href: '/contact' },
       bug: { label: 'تواصل مع الأكاديمية', href: '/contact' },
     }
+    if (intent==='scholarship' && context.grantStatus==='unverified')
+      actions.push({label:'الاستفسار عن المنح',href:'/contact'})
+    if (intent==='research' && !researcher && program?.state==='active')
+      actions.push({label:'مراجعة متطلبات البحث',href:'/dashboard/program/'+encodeURIComponent(program.id)+'?tab=thesis'})
     if (door[intent]) actions.push(door[intent])
   }
   const guidance = context.name ? advice.replace(/سجّل الدخول بحساب الخريج وافتح|سجّل الدخول وافتح/g, 'افتح') : advice

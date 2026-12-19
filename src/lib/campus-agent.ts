@@ -33,7 +33,7 @@ function publicTask(intent: string | undefined, question: string) {
     default: return visits.find(v => v.id === intent)?.label
   }
 }
-export async function explainCampusReply(query: Question, reply: Reply, previous?: string, instructions?:string, accountState?: string) {
+export async function explainCampusReply(query: Question, reply: Reply, previous?: string, instructions?:string) {
   let fallback = { ...reply, source: 'records' }
   if (['monitor','switch-study','admin-payments'].includes(reply.intent||'') || (reply.intent==='certificates' && reply.actions?.length)) return fallback
   const text = query.question
@@ -58,14 +58,14 @@ export async function explainCampusReply(query: Question, reply: Reply, previous
     const catalog = await buildCampusPublicKnowledge(task || office.specialty)
     if (Date.now() >= deadlineMs) return fallback
     const agent = reply.intent === 'certificates' ? 'CERTIFICATES' : specialists[reply.desk]
-    const procedure = ({ login: emailSteps, appeal: examStepsFor(!!accountState && !accountState.includes('زائر')) + '\n' + retrySteps, attempts: retrySteps, renew: retrySteps, scholarship: grantSteps, register: registrationSteps, pay: paymentSteps, status: trackingSteps } as Record<string, string>)[reply.intent ?? '']
+    const procedure = ({ login: emailSteps, appeal: examStepsFor(true) + '\n' + retrySteps, attempts: retrySteps, renew: retrySteps, scholarship: grantSteps, register: registrationSteps, pay: paymentSteps, status: trackingSteps } as Record<string, string>)[reply.intent ?? '']
     const system = buildPlatformAgentSystem(agent, catalog) + '\n' + [
       'أنت في مقر الأكاديمية في مكتب ' + office.role + ' ومهمتك ' + office.specialty + '.',
       responsibilities[reply.desk],
       'ابدأ بالجواب مباشرة. لا تقدّم نفسك ولا تذكر لقبك أو اسم المكتب الذي تتحدث منه.',
       instructions?'أسلوب الشرح المفضّل ضمن حدود الاختصاص والقواعد التالية: '+instructions:'',
       'الموضوع العام: ' + (task || office.specialty),
-      accountState ? 'حالة السائل العامة فقط (بلا أي بيانات شخصية): ' + accountState + '. خاطبه على أساسها، فلا تطلب من مسجل الدخول أن يسجل دخوله، ولا تعد زائرًا بسجل شخصي.' : '',
+      'حالة السائل العامة فقط يعرضها المكتب محليًا. لا تفترض دورًا أو تسجيل دخول ولا تطلب تسجيل الدخول ولا تعد بسجل شخصي.',
       'المكاتب المتاحة: ' + directory.map(p => p.role + ' (' + p.specialty + ')').join('، '),
       procedure ? 'سيعرض المكتب هذه الخطوات تلقائيًا. التزم بها، وعالج الجزء الخاص بسؤال الزائر دون تكرارها: ' + procedure : '',
       'افهم اللهجة وابدأ بالجواب عن السؤال المحدد. اشرح ما يفعله السائل وما النتيجة المتوقعة وكيف يتأكد منها وماذا يفعل عند تعثّرها. لا تكتف بالإحالة إلى صفحة. اسأل سؤال توضيح واحد عند الغموض.',

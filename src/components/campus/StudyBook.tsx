@@ -104,8 +104,8 @@ export function StudyBook({programId,id,close,full,onTurn,closeLabel="العود
     {!data&&!error&&<p role="status" className="text-white">جارٍ فتح الكتاب…</p>}
     {data && !section && <p className="text-white">لم نجد أقسام قراءة في هذه الوحدة. {full ? " افتح الوحدة كاملة لمراجعة موادها." : ""}</p>}
     {section && <>
-      {data?.bookmark && <div className="text-amber-100"><StudySave key={data.bookmark.scope} initial={data.bookmark}
-        value={page===0 && !data.bookmark.revision?"":String(page)} target={{url:"/api/unit?id="+encodeURIComponent(id)}} label="موضع القراءة"/></div>}
+      {data?.bookmark && <div className="text-amber-100"><StudySave key={data.bookmark.scope} initial={{...data.bookmark,value:data.bookmark.value||"0"}}
+        value={String(page)} target={{url:"/api/unit?id="+encodeURIComponent(id)}} label="موضع القراءة"/></div>}
       <StudyPulse kind="unit" id={id}/>
       <div className="flex flex-wrap gap-2">
         <input type="search" aria-label="بحث في الكتاب" className="min-h-11 min-w-0 flex-1 rounded-lg bg-white px-2 text-base text-slate-900" placeholder="بحث في الكتاب" value={query} onChange={e=>search(e.target.value)}/>

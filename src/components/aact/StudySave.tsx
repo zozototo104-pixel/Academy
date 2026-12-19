@@ -62,6 +62,6 @@ export function UnitPosition({id,bookmark,count}:{id:string;bookmark:SavedWork;c
     <select aria-label="حفظ موضع القراءة" value={page} onChange={e=>change(Number(e.target.value))} className="min-h-11 rounded-lg border p-2">
       {Array.from({length:count},(_,i)=><option key={i} value={i}>حفظ عند القسم {i+1}</option>)}
     </select>
-    <StudySave initial={bookmark} value={page===0 && !bookmark.revision?"":String(page)} target={{url:'/api/unit?id='+encodeURIComponent(id)}} label="موضع القراءة"/>
+    <StudySave initial={{...bookmark,value:bookmark.value||"0"}} value={String(page)} target={{url:'/api/unit?id='+encodeURIComponent(id)}} label="موضع القراءة"/>
   </div>
 }

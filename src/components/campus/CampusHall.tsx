@@ -197,7 +197,14 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
     {data&&!data.admin&&<Review key={"review-"+id} desk={id} tickets={props.tickets} service={requests[id]}/>}
     {props.news&&<p className="whitespace-pre-line rounded-xl bg-amber-100 p-3">{props.news}</p>}
     {data?.cards.filter(c=>!c.completionId&&c.label===labels[id]&&(!program||c.programId===program)&&canOpenService(c.href)).map((c,i)=><button key={i} className={btn} onClick={()=>openService(c)}>{c.label} · {c.title} · {c.detail}</button>)}
-    {id==="meetings"&&data?.programs.filter(p=>!p.applicantOnly&&p.supervisor).map(p=><Appointment key={p.id} programId={p.id} title={p.title}/>)}
+    {id==="meetings" && data?.role==="STUDENT" && selected?.state==="active" && selected.humanSupervisor && <>
+      {selected.lectures && selected.studyMode==="HUMAN_LECTURER" &&
+        <button type="button" className={btn} onClick={()=>openService({
+          href:"/campus/lectures/"+encodeURIComponent(selected.id)+"?view=meetings",
+          label:"جدول اللقاءات · "+selected.title
+        })}>عرض مواعيد البرنامج ودخول اللقاء المتاح · {selected.title}</button>}
+      <Appointment key={selected.id} programId={selected.id} title={selected.title}/>
+    </>}
     {id==="career"&&<Reception {...props}/>}
     {target&&!data?.staffSummary&&<div className="flex flex-wrap gap-3"><button className={btn} onClick={()=>choose(target[0])}>{target[1]}</button><InRoomAction className={btn} href={target[2]} label={target[3]}/></div>}
     {id==="research-centre"&&<button className={btn} onClick={()=>library("research")}>تصفّح الأبحاث المنشورة</button>}
