@@ -736,6 +736,64 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
   const opensAtMs = data?.joinOpensAt ? new Date(data.joinOpensAt).getTime() : 0
   const joinOpenNow = !!data?.joinOpen || (opensAtMs > 0 && nowMs >= opensAtMs && !cancelled && !ended)
 
+  const activeCampusArrival = campus && headingToCampus && data?.level === 'FULL' && joinOpenNow && !cancelled && !ended
+  const meetingEntryControls = meeting && <>
+    {activeCampusArrival && !zoomConfig &&
+      <CampusMeetingArrival roomUrl={isPlatform ? roomUrl : undefined} alreadySeated={seated}
+        onSeated={() => setSeated(true)} />}
+    {campus && !headingToCampus ? (
+      <Button onClick={() => setHeadingToCampus(true)} className="w-full bg-[#0f2b46] py-6">
+        الذهاب إلى قاعة المقر
+      </Button>
+    ) : (!campus || (seated && !zoomConfig && !campusExternalUrl)) && (
+      <Button
+        onClick={isPlatform ? doJoinRoom : () => void doJoinExternal()}
+        disabled={busy === 'join'}
+        className="w-full bg-[#0f2b46] py-6 text-base font-black text-[#f5f0e1] hover:bg-[#12365c]"
+      >
+        {busy === 'join' ? <Loader2 className="ml-2 h-5 w-5 animate-spin" /> : !campus && !isPlatform ? <ExternalLink className="ml-2 h-5 w-5" /> : <Video className="ml-2 h-5 w-5" />}
+        {campus || isPlatform ? 'دخول غرفة الاجتماع الآن' : 'فتح رابط الاجتماع'}
+      </Button>
+    )}
+    {campusExternalUrl && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-center text-sm">
+      <p>الفيديو غير متاح داخل المتصفح عبر هذا الرابط. يمكنك المتابعة عبر المزوّد.</p>
+      <a href={campusExternalUrl} target="_blank" rel="noopener noreferrer" className="font-bold underline">فتح الاجتماع في نافذة خارجية</a>
+    </div>}
+    {zoomConfig && (
+      <div className="space-y-2">
+        {showZoomAudioHint && (
+          <div role="status" className="flex items-start justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-950">
+            <span>لتسمع وتتحدث داخل اجتماع Zoom، اضغط على زر «Join Audio» أو «الانضمام للصوت» داخل القاعة واسمح للمتصفح باستخدام الميكروفون عند الحاجة.</span>
+            <button type="button" onClick={() => setShowZoomAudioHint(false)} aria-label="إغلاق تنبيه الصوت" className="shrink-0 rounded px-2 py-1 hover:bg-amber-100">إغلاق</button>
+          </div>
+        )}
+        {meeting.aiAssistantEnabled && meeting.minutesEnabled && (
+          <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs font-semibold text-slate-700">
+            <Button onClick={toggleTranscript} variant="outline" size="sm">
+              {transcriptOn ? 'إيقاف تفريغ صوتي للمحضر' : 'تفعيل تفريغ صوتي للمحضر'}
+            </Button>
+            <p className="mt-2">يلتقط التفريغ كلامك من هذا الجهاز فقط، ولا يستمع تلقائياً إلى أصوات بقية أعضاء Zoom. يجب مراجعة التفريغ قبل اعتماد المحضر.</p>
+            {transcriptError && <p role="alert" className="mt-2 text-red-600">{transcriptError}</p>}
+          </div>
+        )}
+        <div ref={zoomRootRef} className="min-h-[480px] w-full overflow-hidden rounded-xl bg-slate-950" dir="ltr" />
+        {zoomError && (
+          <p role="alert" className="text-center text-sm font-bold text-red-600">{zoomError}</p>
+        )}
+        {zoomExternalUrl && (
+          <a href={zoomExternalUrl} target="_blank" rel="noopener noreferrer" className="block text-center text-sm font-bold underline">
+            {zoomError ? 'فتح الاجتماع في Zoom بدلًا من ذلك' : 'فتح Zoom في نافذة مستقلة'}
+          </a>
+        )}
+      </div>
+    )}
+    {joinedExternal && (
+      <p className="text-center text-xs font-bold text-emerald-600">
+        {aiDeviceMode ? 'فُتح رابط Zoom؛ تأكد من دخول المشرف الذكي عبر عميل Zoom ومن ظهور اسمه بين المشاركين. فتح الرابط وحده ليس إثباتًا لدخول الصوت.' : 'فُتح رابط الاجتماع في نافذة جديدة وسُجّلت محاولة الدخول.'}
+      </p>
+    )}
+  </>
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#0b1c30] p-4" dir="rtl">
       <div className={`w-full ${campus && headingToCampus ? 'max-w-4xl' : 'max-w-lg'} rounded-3xl bg-white p-4 shadow-2xl sm:p-6`}>
@@ -744,6 +802,10 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
           <h1 className="text-lg font-black text-[#0f2b46]">{campus ? 'دعوة اجتماع في مقر الأكاديمية' : 'دعوة اجتماع إداري'}</h1>
           <p className="text-xs text-muted-foreground">أكاديمية AACT — قاعة الاجتماعات</p>
         </div>
+
+        {activeCampusArrival && <div className="mb-4 space-y-3" aria-label="رحلة ضيف المقر">
+          {meetingEntryControls}
+        </div>}
 
         {!data && !failed ? (
           <div className="flex flex-col items-center gap-3 py-8 text-muted-foreground">
@@ -993,60 +1055,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
             ) : data?.level === 'FULL' ? (
               joinOpenNow ? (
                 <div className="space-y-3">
-                  {campus && headingToCampus && !zoomConfig &&
-                    <CampusMeetingArrival roomUrl={isPlatform ? roomUrl : undefined} alreadySeated={seated}
-                      onSeated={() => setSeated(true)} />}
-                  {campus && !headingToCampus ? (
-                    <Button onClick={() => setHeadingToCampus(true)} className="w-full bg-[#0f2b46] py-6">
-                      الذهاب إلى قاعة المقر
-                    </Button>
-                  ) : (!campus || (seated && !zoomConfig && !campusExternalUrl)) && (
-                    <Button
-                      onClick={isPlatform ? doJoinRoom : () => void doJoinExternal()}
-                      disabled={busy === 'join'}
-                      className="w-full bg-[#0f2b46] py-6 text-base font-black text-[#f5f0e1] hover:bg-[#12365c]"
-                    >
-                      {busy === 'join' ? <Loader2 className="ml-2 h-5 w-5 animate-spin" /> : !campus && !isPlatform ? <ExternalLink className="ml-2 h-5 w-5" /> : <Video className="ml-2 h-5 w-5" />}
-                      {campus || isPlatform ? 'دخول غرفة الاجتماع الآن' : 'فتح رابط الاجتماع'}
-                    </Button>
-                  )}
-                  {campusExternalUrl && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-center text-sm">
-                    <p>الفيديو غير متاح داخل المتصفح عبر هذا الرابط. يمكنك المتابعة عبر المزوّد.</p>
-                    <a href={campusExternalUrl} target="_blank" rel="noopener noreferrer" className="font-bold underline">فتح الاجتماع في نافذة خارجية</a>
-                  </div>}
-                  {zoomConfig && (
-                    <div className="space-y-2">
-                      {showZoomAudioHint && (
-                        <div role="status" className="flex items-start justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-950">
-                          <span>لتسمع وتتحدث داخل اجتماع Zoom، اضغط على زر «Join Audio» أو «الانضمام للصوت» داخل القاعة واسمح للمتصفح باستخدام الميكروفون عند الحاجة.</span>
-                          <button type="button" onClick={() => setShowZoomAudioHint(false)} aria-label="إغلاق تنبيه الصوت" className="shrink-0 rounded px-2 py-1 hover:bg-amber-100">إغلاق</button>
-                        </div>
-                      )}
-                      {meeting.aiAssistantEnabled && meeting.minutesEnabled && (
-                        <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs font-semibold text-slate-700">
-                          <Button onClick={toggleTranscript} variant="outline" size="sm">
-                            {transcriptOn ? 'إيقاف تفريغ صوتي للمحضر' : 'تفعيل تفريغ صوتي للمحضر'}
-                          </Button>
-                          <p className="mt-2">يلتقط التفريغ كلامك من هذا الجهاز فقط، ولا يستمع تلقائياً إلى أصوات بقية أعضاء Zoom. يجب مراجعة التفريغ قبل اعتماد المحضر.</p>
-                          {transcriptError && <p role="alert" className="mt-2 text-red-600">{transcriptError}</p>}
-                        </div>
-                      )}
-                      <div ref={zoomRootRef} className="min-h-[480px] w-full overflow-hidden rounded-xl bg-slate-950" dir="ltr" />
-                      {zoomError && (
-                        <p role="alert" className="text-center text-sm font-bold text-red-600">{zoomError}</p>
-                      )}
-                      {zoomExternalUrl && (
-                        <a href={zoomExternalUrl} target="_blank" rel="noopener noreferrer" className="block text-center text-sm font-bold underline">
-                          {zoomError ? 'فتح الاجتماع في Zoom بدلًا من ذلك' : 'فتح Zoom في نافذة مستقلة'}
-                        </a>
-                      )}
-                    </div>
-                  )}
-                  {joinedExternal && (
-                    <p className="text-center text-xs font-bold text-emerald-600">
-                      {aiDeviceMode ? 'فُتح رابط Zoom؛ تأكد من دخول المشرف الذكي عبر عميل Zoom ومن ظهور اسمه بين المشاركين. فتح الرابط وحده ليس إثباتًا لدخول الصوت.' : 'فُتح رابط الاجتماع في نافذة جديدة وسُجّلت محاولة الدخول.'}
-                    </p>
-                  )}
+                  {!activeCampusArrival && meetingEntryControls}
                   {revealedPasscode && (
                     <div className="flex items-center justify-center gap-1.5 rounded-xl bg-[#f7f3e8] px-3 py-2 text-xs font-bold text-[#0f2b46] ring-1 ring-[#e7dcba]">
                       <KeyRound className="h-4 w-4" /> رمز دخول الاجتماع: {revealedPasscode}

@@ -25,13 +25,12 @@ export default function CampusMeetingArrival({ roomUrl, alreadySeated = false, i
   const [selected, select] = useState<string | null>(null)
   useEffect(() => {
     if (alreadySeated) return
-    let disposed = false, done = false, frame = 0, ride = 0
+    let disposed = false, done = false, frame = 0
     let api: CampusSceneApi | undefined
     const stop = () => {
       if (done || disposed) return
       done = true
       cancelAnimationFrame(frame)
-      clearTimeout(ride)
       api?.dispose(false)
       api = undefined
       setStage('seated')
@@ -49,7 +48,7 @@ export default function CampusMeetingArrival({ roomUrl, alreadySeated = false, i
         await api.whenReady
         if (disposed || done || !api) return
         clearTimeout(timeout)
-        timeout = window.setTimeout(stop, 24_000)
+        timeout = window.setTimeout(stop, 42_000)
         const walk = (arrive: () => void) => {
           if (!api) return stop()
           const start = api.location()
@@ -81,18 +80,18 @@ export default function CampusMeetingArrival({ roomUrl, alreadySeated = false, i
         setStage('walk')
         walk(() => {
           setStage('lift')
-          ride = window.setTimeout(() => {
+          void api?.guideMeetingLift().then(pressed => {
             if (done || disposed || !api) return
+            if (!pressed) return stop()
             api.wing()
             setStage('hall')
             walk(stop)
-          }, 1350)
+          }).catch(stop)
         })
       }).catch(stop)
       return () => {
         disposed = true
         clearTimeout(timeout)
-        clearTimeout(ride)
         cancelAnimationFrame(frame)
         element.removeEventListener('webglcontextlost', fallback)
         api?.dispose(false)
@@ -129,10 +128,8 @@ export default function CampusMeetingArrival({ roomUrl, alreadySeated = false, i
       {stage !== 'seated' && <button type="button" className="rounded-xl bg-white/15 px-3 py-2 text-sm" onClick={() => skip.current()}>تخطَّ الجولة واجلس</button>}
     </div>
     {stage !== 'seated' ? <div className="relative mt-2 overflow-hidden rounded-xl bg-slate-800">
-      <canvas ref={canvas} className="pointer-events-none block aspect-video min-h-44 w-full" aria-hidden="true" />
-      {stage === 'lift' && <div className="absolute inset-0 grid place-items-center bg-slate-950/75 text-amber-100" aria-hidden="true">
-        <span className="rounded-xl border-2 border-amber-200 bg-slate-900 px-5 py-3 font-black">المصعد · ٢ ↑</span>
-      </div>}
+      <canvas ref={canvas} className="pointer-events-none block aspect-video min-h-60 w-full" aria-hidden="true" />
+
     </div> : <>
       <div className="my-3 rounded-xl border border-amber-400/20 bg-amber-950/50 px-3 py-4">
         <p className="text-center text-xs text-amber-100">{inVideo ? 'طاولة الاجتماع · أنت في غرفة الفيديو' : 'طاولة الاجتماع · أنت في مقعدك بانتظار الدخول'}</p>

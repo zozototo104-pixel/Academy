@@ -12,6 +12,7 @@
  * A missing visitor model switches to an eye-level view, not a placeholder.
  */
 import * as THREE from "three";
+import { createGuidedLift } from "./guided-lift";
 import { campusMotionKey, hasNativeKeyChord } from "./campus-controls";
 import { loadCampusCharacterAsset } from "./campus-visitor-asset";
 import { CAMPUS_RECEPTIONIST_MODEL, CAMPUS_STAFF_MODEL, CAMPUS_VISITOR_MODEL, defaultStaffModel, showNeutralAdvisor } from "./campus-avatars";
@@ -45,6 +46,7 @@ export interface CampusSceneApi {
   setPaused(paused: boolean, staffId?: string): void;
   location(): Vec2 & {yaw:number; floor:number};
   followGuidePoint(point: Vec2, heading: number): void;
+  guideMeetingLift(): Promise<boolean>;
   uniforms(colors:Record<string,string>):void;
   wing(id?:string): void;
   library(): void;
@@ -2367,6 +2369,11 @@ export function createCampusScene(
   );
   let raf = 0;
   let idleAfter = 0;
+  let guidedLift: {
+    elapsed: number;
+    cut: ReturnType<typeof createGuidedLift>;
+    resolve: (ok: boolean) => void;
+  } | undefined;
   let frameCount = 0;
 
   let frameMs = 16;
@@ -2395,6 +2402,25 @@ export function createCampusScene(
       }
     }
     const t = clock.elapsedTime;
+    if (guidedLift) {
+      const shot = guidedLift;
+      shot.elapsed += Math.min(rawDt, .22);
+      const frame = shot.cut.frame(shot.elapsed, camera.aspect, walking => {
+        playClip(player, walking ? "Walk" : "Idle", .18);
+        player.mixer?.update(dt);
+      });
+      renderer.render(shot.cut.scene, shot.cut.camera);
+      canvas.dataset.liftStage = frame.stage;
+      canvas.dataset.liftPressed = String(frame.pressed);
+      canvas.dataset.liftFloor = String(frame.floor);
+      if (frame.done) {
+        shot.cut.dispose();
+        scene.add(player.group);
+        guidedLift = undefined;
+        shot.resolve(frame.pressed);
+      }
+      return;
+    }
     const animateBrand = !motionPreference.matches && frameMs < 28 && (!small || pixelRatio > 1);
     for (let i = 0; i < brandOrbs.length; i++) {
       const orb = brandOrbs[i];
@@ -2589,6 +2615,12 @@ export function createCampusScene(
       player.group.rotation.y = Math.PI - yaw;
       idleAfter = clock.elapsedTime + .35;
     },
+    guideMeetingLift() {
+      if (disposed || motionPreference.matches || !player.mixer || guidedLift) return Promise.resolve(false);
+      return new Promise(resolve => {
+        guidedLift = { elapsed: 0, cut: createGuidedLift(player.group, camera.aspect), resolve };
+      });
+    },
     uniforms(colors) {
       for(const {figure,person} of staffFigures){
         const tint=colors[person.id];
@@ -2690,6 +2722,12 @@ export function createCampusScene(
       canvas.removeEventListener("pointerup", onPointerUp);
       canvas.removeEventListener("pointercancel", onPointerUp);
       canvas.removeEventListener("wheel", onWheel);
+      if (guidedLift) {
+        guidedLift.cut.dispose();
+        scene.add(player.group);
+        guidedLift.resolve(false);
+        guidedLift = undefined;
+      }
       ribbon.dispose();
       mixers.forEach(mixer => {
         mixer.stopAllAction();
