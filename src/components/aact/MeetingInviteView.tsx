@@ -387,10 +387,10 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
   const [regError, setRegError] = useState<string | null>(null)
   const autoClaimTried = useRef(false)
 
-  const load = useCallback((signal?: AbortSignal) => {
+  const load = useCallback((signal?: AbortSignal): Promise<InviteState | undefined> => {
     return fetch(basePath, { cache: 'no-store', signal }).then(async (res) => {
       const d = await res.json().catch(() => null)
-      if (signal?.aborted) return
+      if (signal?.aborted) return undefined
       if (res.ok && d && typeof d.level === 'string') {
         const state = d as InviteState
         setData(state)
@@ -398,8 +398,10 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
         return state
       }
       setData({ level: 'NONE', joinOpen: false, joinOpensAt: '', effectiveStatus: '' })
+      return undefined
     }).catch(() => {
       if (!signal?.aborted) setFailed(true)
+      return undefined
     })
   }, [basePath])
 
