@@ -52,6 +52,7 @@ export async function GET(req:NextRequest){
   }catch{return failed()}
 }
 export async function POST(req:NextRequest){
+  const receivedAt=new Date()
   try{
     if(req.headers.get('sec-fetch-site')!=='same-origin'||!req.headers.get('content-type')?.startsWith('application/json'))return denied()
     const user=await getCurrentUser()
@@ -89,7 +90,7 @@ export async function POST(req:NextRequest){
         if(['alumni','graduation'].includes(place)?!completed:!(place==='research-centre'&&completed)&&(e.status!=='ACTIVE'||enrollmentArchiveMode(e)))return denied()
       }
     }
-    if(!await pulse({actor,role,room,place,signal,seat,tab,seated:true}))return result({error:'المقعد مشغول.'},409)
+    if(!await pulse({receivedAt,actor,role,room,place,signal,seat,tab,seated:true}))return result({error:'المقعد مشغول.'},409)
     return result({people:await occupants(room,actor)})
   }catch{return failed()}
 }

@@ -26,7 +26,11 @@ export function useRoom<T extends {people:Person[]}>(url:string,place:string,sco
   const position=useRef<Location|undefined>(undefined);
   const [room,show]=useState<T>();
   const [error,report]=useState("");
-  const [seat,choose]=useState<number>();
+  const [seat,setSeat]=useState<number>();
+  const [pendingSeat,setPending]=useState<number>();
+  const [seatNotice,notify]=useState("");
+  const sequence=useRef(0);
+  const choose=(n:number)=>{setPending(n);notify("جارٍ حجز مقعد "+n+"…");setSeat(n);};
   const [tab]=useState(()=>crypto.randomUUID());
   useEffect(()=>{
     const exit=()=>{void post(url,{tab,action:"leave",place,scope,signal:""}).catch(()=>null);};
@@ -41,30 +45,35 @@ export function useRoom<T extends {people:Person[]}>(url:string,place:string,sco
     let preferred:number|undefined;
     if(key)try{preferred=Number(sessionStorage.getItem(key))||undefined;}catch{/* private browsing */}
     async function poll(){
+      const mine=++sequence.current;
       try{
         const r=await post(url,{tab,place,scope,action:"pulse",signal,seat,preferred,zoom,social:social?{...social,position:position.current}:undefined},controller.signal);
         const value=await r.json();
-        if(controller.signal.aborted)return;
-        if(r.status===409&&seat!==undefined){choose(undefined);report("المقعد مشغول. اختر مقعدًا آخر.");return;}
-        if(!r.ok){if(r.status===403||r.status===401){show(undefined);report(value.error||"لم يعد اللقاء متاحًا.");return;}throw Error();}
+        if(controller.signal.aborted||mine!==sequence.current)return;
+        if(r.status===409&&seat!==undefined){setSeat(undefined);setPending(undefined);notify("مقعد "+seat+" مشغول. اختر مقعدًا آخر.");report("");return;}
+        if(!r.ok){if(r.status===403||r.status===401){show(undefined);if(seat!==undefined){setSeat(undefined);setPending(undefined);notify("تعذّر حجز مقعد "+seat+".");}report(value.error||"لم يعد اللقاء متاحًا.");return;}throw Error();}
         else {
-          const mine=key?(value as T).people?.find(person=>person.mine)?.seat:null;
-          if(mine&&mine!==preferred){
-            preferred=mine;
-            try{sessionStorage.setItem(key,String(mine));}catch{/* private browsing */}
+          const seated=key?(value as T).people?.find(person=>person.mine)?.seat:null;
+          if(seated&&seated!==preferred){
+            preferred=seated;
+            try{sessionStorage.setItem(key,String(seated));}catch{/* private browsing */}
           }
-          failedAt=0;show(value);if(seat!==undefined)choose(undefined);report("");
+          failedAt=0;show(value);
+          if(seat!==undefined){setSeat(undefined);setPending(undefined);notify("جلست في مقعد "+seat);}
+          report("");
         }
-      }catch{if(!controller.signal.aborted){failedAt ||= Date.now();if(social||Date.now()-failedAt>30000)show(undefined);report("انقطع التحديث، نحاول مجددًا.");}}
-      if(!controller.signal.aborted)timer=window.setTimeout(poll,social?2600:5000);
+      }catch{if(!controller.signal.aborted&&mine===sequence.current){
+        if(seat!==undefined){setSeat(undefined);setPending(undefined);notify("تعذّر حجز مقعد "+seat+"، بقيت في مقعدك. حاول مجددًا.");}
+        failedAt ||= Date.now();if(social||Date.now()-failedAt>30000)show(undefined);report("انقطع التحديث، نحاول مجددًا.");}}
+      if(!controller.signal.aborted&&mine===sequence.current)timer=window.setTimeout(poll,social?2600:5000);
     }
     void poll();
     return ()=>{controller.abort();window.clearTimeout(timer);};
   },[url,tab,place,scope,revision,seat,signal,zoom,social]);
-  return {room,error,choose,position};
+  return {room,error,choose,position,pendingSeat,seatNotice,notify};
 }
 const gestures:Record<string,string>={writing:"يدوّن",hand:"يده مرفوعة",wave:"يلقي التحيّة",help:"يطلب المساعدة",ready:"جاهز",applause:"يصفّق"};
-export function Seats({people,choose,manager=false,position}:{position?:{current:Location|undefined};people:Person[];choose:(n:number)=>void;manager?:boolean}){
+export function Seats({people,choose,manager=false,position,pendingSeat,seatNotice,notify}:{position?:{current:Location|undefined};people:Person[];choose:(n:number)=>void;manager?:boolean;pendingSeat?:number;seatNotice?:string;notify?:(message:string)=>void}){
   const mine=people.find(p=>p.mine)?.seat;
   const [page,turn]=useState(Math.floor(((mine||1)-1)/24));
   const offset=page*24;
@@ -73,7 +82,21 @@ export function Seats({people,choose,manager=false,position}:{position?:{current
   const [simple,fallback]=useState(()=>typeof WebGL2RenderingContext==="undefined");
   const [walking,walk]=useState(false);
   const pick=useRef(choose);
-  function sit(n:number){walk(false);stage.current?.walk(false);choose(n);}
+  const [localNotice,setLocalNotice]=useState("");
+  const notice=seatNotice||localNotice;
+  const say=(message:string)=>{if(notify)notify(message);else setLocalNotice(message);};
+  const sayRef=useRef(say);
+  const peopleRef=useRef(people);
+  function sit(n:number){
+    walk(false);stage.current?.walk(false);stage.current?.highlight(n);
+    const person=peopleRef.current.find(p=>p.seat===n);
+    if(person?.mine){sayRef.current("هاد مقعدك "+n);return;}
+    if(person){sayRef.current("مقعد "+n+" مشغول");return;}
+    if(manager){sayRef.current("مقعد "+n+" فارغ");return;}
+    pick.current(n);
+  }
+  const sitRef=useRef(sit);
+  useEffect(()=>{sayRef.current=say;peopleRef.current=people;sitRef.current=sit;});
   function toggle(){stage.current?.walk(!walking);walk(!walking);}
 
   const [loaded,ready]=useState(false);
@@ -82,11 +105,12 @@ export function Seats({people,choose,manager=false,position}:{position?:{current
     let active=true;
     if(simple)return;
     void import("./campus-seats").then(({seating})=>{
-      if(active&&canvas.current){stage.current=seating(canvas.current,n=>{if(!manager){stage.current?.walk(false);walk(false);pick.current(n);}},()=>fallback(true),p=>{if(position)position.current=p;});ready(true);}
+      if(active&&canvas.current){stage.current=seating(canvas.current,n=>sitRef.current(n),()=>fallback(true),p=>{if(position)position.current=p;});ready(true);}
     }).catch(()=>{if(active)fallback(true);});
     return ()=>{active=false;stage.current?.dispose();stage.current=null;};
-  },[manager,simple,position]);
-  useEffect(()=>{if(loaded)stage.current?.draw(people,offset);},[people,loaded,offset]);
+  },[simple,position]);
+  const shown=pendingSeat&&pendingSeat!==mine?people.some(p=>p.mine)?people.map(p=>p.mine?{...p,seat:pendingSeat}:p):[...people,{seat:pendingSeat,mine:true,teacher:false,signal:"",zoom:false}]:people;
+  useEffect(()=>{if(loaded)stage.current?.draw(shown,offset);},[shown,loaded,offset]);
   const last=Math.max(1,...people.map(p=>p.seat||0));
   return <section className="space-y-2 rounded-xl bg-[#10253c] p-3 text-sm text-white">
     <div className="flex flex-wrap justify-between gap-2"><b>الموجودون الآن · {people.length}</b>
@@ -101,11 +125,13 @@ export function Seats({people,choose,manager=false,position}:{position?:{current
             onLostPointerCapture={()=>stage.current?.move("")} onKeyDown={()=>stage.current?.move(key)} onKeyUp={()=>stage.current?.move("")} onBlur={()=>stage.current?.move("")}>{label}</button>)}</>}
     </div>}
     <p>{manager?"حالة المقاعد":"اختر كرسيًا فارغًا أو رقمه · مقعدك بالذهبي"}{people.some(p=>p.peer)?" · الأسماء للمشاركين المؤكّدين فقط":" · المقاعد بأرقامها"}</p>
+    {notice&&<p role="status" aria-live="polite" className="rounded-lg bg-amber-200 px-3 py-2 font-bold text-slate-900">{notice}</p>}
     <div dir="ltr" className="grid grid-cols-6 gap-1">{Array.from({length:Math.min(24,250-offset)},(_,i)=>{
       const n=i+offset+1,p=people.find(person=>person.seat===n);
-      return <button type="button" key={n} disabled={manager||!!p} onClick={()=>sit(n)}
+      return <button type="button" key={n} onClick={()=>sit(n)} aria-disabled={manager||!!p}
+        onPointerEnter={()=>stage.current?.highlight(n)} onPointerDown={()=>stage.current?.highlight(n)} onPointerLeave={()=>stage.current?.highlight(0)}
         aria-label={"مقعد "+n+(p?.mine?" لك":p?" مشغول":" فارغ")}
-        className={"rounded py-2 "+(p?.mine?"bg-amber-200 text-slate-900":p?"bg-teal-700":"bg-white/10")}>{n}{p?.signal?" •":""}</button>;
+        className={"rounded py-2 "+(pendingSeat===n?"bg-amber-400 text-slate-900 ring-2 ring-amber-200":p?.mine?"bg-amber-200 text-slate-900":p?"bg-teal-700":"bg-white/10 hover:bg-white/25")}>{n}{p?.signal?" •":""}</button>;
     })}</div>
     {page>0&&<button className={btn} onClick={()=>{if(walking)toggle();turn(page-1)}}>السابق</button>}
     {offset+24<=last&&<button className={btn} onClick={()=>{if(walking)toggle();turn(page+1)}}>صفوف أخرى</button>}
@@ -115,10 +141,10 @@ export function Seats({people,choose,manager=false,position}:{position?:{current
 type Choice={id:string;title:string};
 function Space({place,scope,close}:{place:string;scope:string;close:()=>void}){
   const [signal,set]=useState("");
-  const {room,error,choose}=useRoom(path,place,scope,0,signal,false);
+  const {room,error,choose,pendingSeat,seatNotice,notify}=useRoom(path,place,scope,0,signal,false);
   return <div className="space-y-2 text-slate-900">
     {error&&<p role="alert">{error}</p>}
-    {room&&<><Seats people={room.people} choose={choose}/>
+    {room&&<><Seats people={room.people} choose={choose} pendingSeat={pendingSeat} seatNotice={seatNotice} notify={notify}/>
     <div className="flex flex-wrap gap-2">{Object.entries({wave:"تحية",ready:"جاهز",help:"أحتاج مساعدة",applause:"تصفيق"}).map(([k,v])=>
       <button key={k} aria-pressed={signal===k} className={btn} onClick={()=>set(k===signal?"":k)}>{signal===k?"إلغاء · ":""}{v}</button>)}</div></>}
     <button className="underline" onClick={close}>مغادرة الجلسة</button>
