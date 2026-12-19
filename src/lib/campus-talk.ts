@@ -244,7 +244,8 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       research && context.staffFacts?.research, context.staffFacts?.certificates].filter(Boolean)
       .map((line,index,all)=>all.length>1 ? (index+1)+') '+line : line)
     const campus = /لم يعرف|زر|حسابي|المقر|شكوي|مشكله|المذاكر|دعم/.test(text)
-    const href = admin ? (campus ? '/admin?tab=campus' : '/admin') :
+    const adminDesk = /المذاكر/.test(text) ? 'study' : /طلبات المراجع|طلب مراجع|شكوي|مشكل[ةه]|دعم|بلاغات|لم يعرف/.test(text) ? 'requests' : undefined
+    const href = admin ? (adminDesk ? '/admin?tab=campus&section='+adminDesk : campus ? '/admin?tab=campus' : '/admin') :
       '/supervisor?section=' + (lecture ? 'lectures' : review ? 'review' : 'students')
     return { desk: admin ? 'administration' : 'advisor', intent: 'staff',
       hallId: /المذاكر/.test(text) ? 'study-hall' : lecture ? 'lecture-hall' : undefined,

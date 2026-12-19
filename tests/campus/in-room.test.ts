@@ -43,3 +43,11 @@ test('study desk and lecture screen keep the chosen program inside campus', () =
     expect(serviceSource(bad)).toBeNull()
   }
 })
+
+test('admin office opens one campus section and never a different administration tab',()=>{
+  for(const section of ['now','study','requests','staff','announcements','voice','library','prices','graduation']){
+    expect(serviceSource('/admin?tab=campus&section='+section)).toBe('/campus/counter/admin?section='+section)
+  }
+  expect(serviceSource('/admin?tab=campus&section=users')).toBeNull()
+  expect(serviceSource('/admin?tab=campus&section=study&userId=other')).toBeNull()
+})

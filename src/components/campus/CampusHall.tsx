@@ -157,7 +157,7 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
   const labels:Record<string,string>={graduation:"فتح الشهادات",alumni:"فتح الشهادات",meetings:"فتح الإشراف","research-centre":"بحث التخرج","lecture-hall":"فتح المحاضرات",practice:"فتح التقييمات"};
   return <dialog dir="rtl" ref={modal} onCancel={close} className="m-auto max-h-[90dvh] w-[min(92vw,740px)] space-y-4 overflow-auto rounded-2xl bg-slate-50 p-5 text-slate-900 backdrop:bg-black/75">
     <header className="flex justify-between"><h2 className="text-xl font-bold">{halls.find(h=>h.id===id)?.role}</h2><button onClick={close}>عودة للمقر ×</button></header>
-    {id==="graduation"&&(data?.admin?<button className={btn} onClick={()=>openService({href:"/admin?tab=campus",label:"دعوات الخريجين"})}>دعوات الخريجين</button>:<Invitations/>)}
+    {(id==="graduation"||id==="alumni")&&(data?.admin?<button className={btn} onClick={()=>openService({href:"/admin?tab=campus&section=graduation",label:"دعوات الخريجين"})}>دعوات الخريجين</button>:<Invitations programId={selected?.id}/>)}
     {id==="lecture-hall"?<>
       {programs.length>1&&<select className={input+" w-full border"} value={program} onChange={e=>pick(e.target.value)} aria-label="برنامج المحاضرات">
         <option value="">كل برامجي</option>{programs.map(p=><option value={p.id} key={p.id}>{p.title} · {modeName(p.studyMode)}</option>)}

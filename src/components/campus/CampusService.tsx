@@ -14,7 +14,7 @@ export function canOpenService(href: string) {
     || /^\/research\/[a-zA-Z0-9_-]+$/.test(href)
     || /^\/exam\/[a-zA-Z0-9_-]+(?:\?kind=final)?$/.test(href)
     || /^\/dashboard\/program\/[a-zA-Z0-9_-]+\?tab=supervision&campusMeeting=1$/.test(href)
-    || href==="/admin?tab=campus" || href==="/admin"
+    || /^\/admin\?tab=campus(?:&section=(?:now|study|requests|staff|announcements|voice|library|prices|graduation))?$/.test(href) || href==="/admin"
     || /^\/supervisor(?:\?section=(?:students|lectures|review))?$/.test(href)
     || /^\/(?:unit|campus\/lectures)\/[a-zA-Z0-9_-]+$/.test(href)
     || /^\/dashboard\/program\/[a-zA-Z0-9_-]+(?:\?(?:tab=(?:lectures|supervision|thesis)|section=(?:schedule|books|guides|assignments|units|exams|appeals)))?$/.test(href)
@@ -37,7 +37,10 @@ export function counterTarget(href:string) {
   const url=new URL(href,"https://campus.invalid");
   if(href==="/campus/counter/cohorts")return {title:"القبول والدفعات",src:href};
   if(url.pathname==="/supervisor")return {title:"مكتب الإشراف",src:"/campus/counter/supervisor"+url.search};
-  if(href==="/admin?tab=campus")return {title:"إدارة المقر",src:"/campus/counter/admin"};
+  if(url.pathname==="/admin" && url.searchParams.get("tab")==="campus"){
+    url.searchParams.delete("tab");
+    return {title:"إدارة المقر",src:"/campus/counter/admin"+url.search};
+  }
   const tab=url.searchParams.get("tab");
   if(url.pathname==="/dashboard" && (tab==="payments" || tab==="certs")){
     url.searchParams.delete("tab");

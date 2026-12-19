@@ -31,8 +31,8 @@ const button = "min-h-11 rounded-lg bg-teal-800 px-3 py-2 font-bold text-white d
 const card = "min-w-0 rounded-2xl border bg-white p-3 shadow-sm sm:p-4";
 const path = "/api/campus/access";
 
-export default function CampusAdmin() {
-  const [section,setSection]=useState<Section>("now");
+export default function CampusAdmin({initialSection}:{initialSection?:string}={}) {
+  const [section,setSection]=useState<Section>(()=>sections.find(item=>item.id===initialSection)?.id ?? "now");
   const [catalog, list] = useState<Catalog>();
   const [account, found] = useState<Lookup>();
   const [busy, lock] = useState(false);

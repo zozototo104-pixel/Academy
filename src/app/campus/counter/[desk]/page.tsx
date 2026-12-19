@@ -5,7 +5,7 @@ import { shouldRequireEmailVerification } from '@/lib/email-verification'
 
 export default async function Counter({params,searchParams}:{
   params:Promise<{desk:string}>
-  searchParams:Promise<{invoice?:string|string[]}>
+  searchParams:Promise<{invoice?:string|string[];section?:string|string[]}>
 }) {
   const {desk}=await params
   if(!['payments','certs','supervisor','admin','cohorts'].includes(desk)) notFound()
@@ -18,8 +18,9 @@ export default async function Counter({params,searchParams}:{
   }
   if(desk==='admin'){
     if(user.role!=='ADMIN') return <p dir="rtl">إدارة المقر مخصصة للإدارة. ارجع إلى الاستقبال لخدمات حسابك.</p>
+    const {section}=await searchParams
     const {default:CampusAdmin}=await import('@/components/campus/CampusAdmin')
-    return <main dir="rtl" className="bg-slate-50 p-3 text-slate-900"><CampusAdmin/></main>
+    return <main dir="rtl" className="bg-slate-50 p-3 text-slate-900"><CampusAdmin initialSection={typeof section==="string"?section:undefined}/></main>
   }
   if(user.role!=='STUDENT') return <p dir="rtl">هذه معاملة طلابية. ارجع إلى مكتبك لعرض الخدمات الخاصة بدورك.</p>
   if(shouldRequireEmailVerification(user)) return <p dir="rtl">أكّد بريد حسابك أولًا ثم ارجع إلى المكتب.</p>
