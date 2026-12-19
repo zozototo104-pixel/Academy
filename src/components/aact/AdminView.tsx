@@ -498,7 +498,7 @@ export function AdminView() {
   const searchParams = useSearchParams()
   const allowedAdminTabs = useMemo(() => new Set([
     'admissions', 'service-requests', 'rules', 'students', 'supervisors', 'agents',
-    'representatives', 'books', 'knowledge-ai-repair', 'study-schedule', 'quality', 'learning-plans', 'attempts',
+    'representatives', 'books', 'campus', 'knowledge-ai-repair', 'study-schedule', 'quality', 'learning-plans', 'attempts',
     'grading-review', 'thesis', 'ai', 'comprehensive-exams', 'academic-research', 'finance', 'certs', 'legacy-graduates',
     'system', 'announcements', 'lectures', 'meetings', 'ai-stage-profiles', 'ai-monitoring',
     'settings', 'admins', 'audit', 'messages', 'admin-messages',
@@ -2131,6 +2131,7 @@ export function AdminView() {
             </p>
             <TabsList className="flex h-auto w-full flex-wrap gap-1 bg-transparent p-0">
               <TabsTrigger value="books" className="gap-1 text-[10px] font-bold sm:text-xs">الكتب والاختبارات</TabsTrigger>
+              <TabsTrigger value="campus" className="gap-1 text-[10px] font-bold sm:text-xs">المقر الافتراضي</TabsTrigger>
               <TabsTrigger value="knowledge-ai-repair" className="gap-1 text-[10px] font-bold sm:text-xs">تصحيح المعرفة بالذكاء</TabsTrigger>
               <TabsTrigger value="study-schedule" className="gap-1 text-[10px] font-bold sm:text-xs">جدول الدراسة</TabsTrigger>
               <TabsTrigger value="quality" className="gap-1 text-[10px] font-bold sm:text-xs">مركز الجودة</TabsTrigger>
@@ -2779,8 +2780,12 @@ export function AdminView() {
 
         {/* الكتب المقررة والاختبارات الشاملة */}
         <TabsContent value="books" className="w-full min-w-0 max-w-full overflow-x-hidden">
-          <CampusAdmin />
           <AdminBooksTab />
+        </TabsContent>
+
+        {/* المقر الافتراضي: تبويب مستقل بشاشات فرعية لكل بند */ }
+        <TabsContent value="campus" className="w-full min-w-0 max-w-full overflow-x-hidden">
+          <CampusAdmin />
         </TabsContent>
 
         {/* إدارة مستقلة لتصحيح المعرفة بالذكاء دون المساس بقراءة الكتب */}
