@@ -27,7 +27,10 @@ test('each campus admin item is an independent mobile screen, long lists folded'
   expect(campus).toContain('href="/campus/graduation"')
   expect(campus).toContain('grid-cols-2')
   expect(campus).toContain('min-h-11')
-  expect(campus).toContain('<details className={card}>')
+  expect(campus).toContain('الأسعار والاشتراكات')
+  expect(campus).toContain('الإعلانات والأسئلة')
+  expect(campus).toContain('<CampusGraduationInvites/>')
+  expect(campus).toContain('عرض المزيد من هذه الصفحة')
   expect(campus).not.toContain('المقر · قاعة المذاكرة وإتاحة الكتب')
 })
 
