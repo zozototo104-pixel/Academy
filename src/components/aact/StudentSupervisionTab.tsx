@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { meetingSelection, supervisionRows } from '@/lib/campus-meeting'
+import { isCampusMeeting, studentSupervisionView } from '@/lib/campus-meeting'
 import { api } from '@/lib/store'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -68,6 +68,8 @@ export function StudentSupervisionTab() {
   // فتح تبويب الإشراف = قراءة رسائل المشرف: تُعلَّم إشعاراتها مقروءة حتى
   // يختفي تنبيه «الخبر العاجل» (رسائل الإدارة تعلّم نفسها عند فتح محادثتها).
   useEffect(() => {
+    // A campus meeting opens one conversation, not every programme's inbox.
+    if (isCampusMeeting(window.location)) return
     api('/api/student/urgent-messages', { method: 'POST', body: JSON.stringify({ kind: 'SUPERVISION' }) }).catch(() => {})
   }, [])
   const [meeting, setMeeting] = useState(false)
@@ -100,10 +102,9 @@ export function StudentSupervisionTab() {
     setLoading(true)
     try {
       const d = await api<{ supervision: SupervisionRow[]; active: SupervisionRow | null }>('/api/my/supervision')
-      const requested = meetingSelection(d.supervision || [], window.location)
-      const list = requested ?? supervisionRows(d.supervision || [], window.location)
-      setMeeting(requested !== null)
-      if (requested !== null) setAudience('HUMAN')
+      const { meeting: meetingMode, rows: list } = studentSupervisionView(d.supervision || [], window.location)
+      setMeeting(meetingMode)
+      if (meetingMode) setAudience('HUMAN')
       setRows(list)
       setActiveId((prev) => prev && list.some((r) => r.admission.id === prev) ? prev : list[0]?.admission.id || null)
     } catch (e: any) {
@@ -248,7 +249,7 @@ export function StudentSupervisionTab() {
         <SupervisorLiveVoiceCall admissionId={active.admission.id} role="STUDENT" title="مكالمة صوتية حية مع المشرف" />
       )}
 
-      <div className="grid gap-5 lg:grid-cols-[1fr_360px]">
+      <div className={meeting ? "" : "grid gap-5 lg:grid-cols-[1fr_360px]"}>
         {hasHumanSupervisor ? (
         <Card className="border-[#0f2b46]/10"><CardContent className="p-5">
           <h3 className="mb-3 text-base font-black text-[#0f2b46]"><MessageCircle className="ml-1 inline h-4 w-4 text-[#a8841a]" /> مراسلة المشرف البشري</h3>
@@ -292,7 +293,7 @@ export function StudentSupervisionTab() {
           </CardContent></Card>
         )}
 
-        <Card className="border-[#c9a227]/30 bg-[#fffaf0]"><CardContent className="p-5">
+        {!meeting && <Card className="border-[#c9a227]/30 bg-[#fffaf0]"><CardContent className="p-5">
           <h3 className="mb-3 text-base font-black text-[#0f2b46]"><BookOpen className="ml-1 inline h-4 w-4" /> كتبك تحت الإشراف</h3>
           <div className="space-y-2">
             {active.admission.books.length ? active.admission.books.map((b) => <div key={b.id} className="rounded-xl bg-white p-3 text-xs font-bold text-slate-600 ring-1 ring-[#c9a227]/15">{b.title}</div>) : <p className="text-xs font-bold text-slate-500">لا توجد كتب مقررة ظاهرة بعد.</p>}
@@ -300,10 +301,10 @@ export function StudentSupervisionTab() {
           <div className="mt-4 rounded-xl bg-white p-3 text-xs font-bold leading-6 text-slate-600">
             {hasHumanSupervisor ? 'المشرف يستطيع إنشاء اختبار خاص لك من هذه الكتب وبنك المعرفة، وتصحيحه آلياً أو مراجعته بشرياً.' : 'المشرف الذكي يستخدم هذه الكتب وبنك المعرفة في الإرشاد الأكاديمي والتحضير للاختبارات.'}
           </div>
-        </CardContent></Card>
+        </CardContent></Card>}
       </div>
 
-      <Card className="border-[#0f2b46]/10"><CardContent className="p-5">
+      {!meeting && <Card className="border-[#0f2b46]/10"><CardContent className="p-5">
         <h3 className="mb-3 text-base font-black text-[#0f2b46]"><ClipboardCheck className="ml-1 inline h-4 w-4 text-[#a8841a]" /> اختباراتي الخاصة من المشرف</h3>
         {active.assessments.length ? <div className="space-y-4">{active.assessments.map((a) => {
           const attempts = a.attempts || []
@@ -381,7 +382,7 @@ export function StudentSupervisionTab() {
             <Bot className="ml-1 inline h-4 w-4 text-[#a8841a]" /> الاختبارات الخاصة ستظهر هنا فور نشرها.
           </div>
         )}
-      </CardContent></Card>
+      </CardContent></Card>}
     </div>
   )
 }
