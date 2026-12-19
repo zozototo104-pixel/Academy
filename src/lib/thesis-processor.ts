@@ -11,6 +11,7 @@ import { looksLikeBrokenBookPageText } from '@/lib/academic-output-quality'
 import { fixArabicPdfText } from '@/lib/arabic-pdf-text'
 import { stripPostgresForbiddenChars } from '@/lib/postgres-text'
 import { textAiComplete, textAiCompleteJson } from '@/lib/text-ai'
+import { thesisCiDiagnosticEnabled, thesisCiFailureCode } from '@/lib/thesis-ci-diagnostics'
 import { thesisDigestSchema, type ThesisDigest } from '@/lib/thesis-digest'
 import { isResearchReviewer, reviewerSelect, reviewAdmissionSelect } from '@/lib/thesis-review-access'
 import { assembleScientificReport, planScientificSourceGroups, scientificSourceInput, scientificGroupResponseJsonSchema, parseScientificOutput, verifiedScientificGroupSchema, verifyScientificGroup, parsePreparationQuestions, verifyPreparationQuestions } from '@/lib/thesis-scientific-report'
@@ -301,7 +302,11 @@ async function analyze(thesis: ThesisSubmission, token: string, deadlineMs: numb
       })
       if (!summary.trim()) throw new Error('لم يرجع تحليل المقطع نصاً')
     } catch (error) {
-      if (dbConnectionErrorCode(error)) throw error
+      const dbCode = dbConnectionErrorCode(error)
+      if (thesisCiDiagnosticEnabled(process.env)) {
+        console.warn('[thesis-ci] chunk-summary ' + (dbCode ? 'DB_CONNECTION' : thesisCiFailureCode(error)))
+      }
+      if (dbCode) throw error
       const attempts = chunk.attempts + 1
       await ownedWrite(thesisId, token, thesis.fileVersion, tx => tx.thesisChunk.update({ where: { id: chunk.id }, data: { attempts, status: attempts >= 3 ? 'FAILED' : 'EXTRACTED' } }))
       if (attempts >= 3) throw new Error('فشل تلخيص المقطع ' + chunk.index)
