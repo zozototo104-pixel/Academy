@@ -115,15 +115,14 @@ describe("campus rooms and interaction", () => {
       expect(person.specialty.length).toBeGreaterThan(10);
       expect(person.topics.length).toBeGreaterThanOrEqual(2);
       for (const topic of person.topics) {
-        // Preview honesty: labelled, and no copied prices or live claims.
-        expect(topic.answer.startsWith("مسار معاينة")).toBe(true);
-        expect(topic.answer).not.toMatch(/\$\s?\d|\d+\s?(دولار|%)|30 يوم/);
+        // Ready questions carry no canned answer; desks build replies live.
+        expect(topic).not.toHaveProperty("answer");
       }
     }
     // The blocked-semester example names the blocker, not a generic appeal.
     const supervisor = CAMPUS_STAFF.find((p) => p.id === "academic-supervisor")!;
     const semester = supervisor.topics.find((t) => t.id === "semester-two")!;
-    expect(semester.answer).toContain("غير مرفوعة أو غير معتمدة");
+    expect(semester.question).toContain("الفصل الثاني");
   });
 });
 

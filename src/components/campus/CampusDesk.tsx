@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { canOpenService, PaymentGuide, ServiceFallback, type Service } from "./CampusService";
-import { services, visits } from "./campus-services";
+import { visits } from "./campus-services";
 import { pathForView } from "../../lib/app-routes";
 import { directory, halls } from "./campus-data";
 import type { Shelf } from "./CampusLibrary";
@@ -112,25 +112,13 @@ function MessageDraft({ program, office, question, meeting }: {
 
 type Reply = { hallId?:string; source?: "ai" | "records"; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
 
-function answerActions(reply: Reply, program?: Program) {
+function answerActions(reply: Reply) {
+  // Buttons come from the student's actual record cards only; no fixed
+  // per-intent fallback buttons (e.g. researcher portal for a graduate).
   const actions = new Map<string, string>();
   for (const { href, label } of reply.actions ?? []) {
-    if (href === "/admin" || href === "/campus/graduation" || /^\/(?:apply|dashboard)(?:[/?]|$)/.test(href)) actions.set(href, label);
-  }
-  const intent = reply.intent ?? "unknown";
-  const fallback = Object.hasOwn(services, intent) ? services[intent] : [];
-  for (const [label, href] of fallback) {
-    if (intent === "scholarship" && href === "/apply" && !reply.actions?.length) continue;
-    if (intent === "research" && (href.includes("tab=researcher") !== (reply.researcher === true))) continue;
-    if (reply.actions?.length && (href === "/apply" || (href === "/dashboard?tab=payments" && intent === "pay"))) continue;
-    if (program?.applicantOnly && href.startsWith("/dashboard") && !href.includes("tab=payments")) {
-      actions.set(pathForView("apply", { tab: "track" }), "تتبّع طلبك");
-      continue;
-    }
-    const link = program && /^\/dashboard(?:\?|$)/.test(href) && !href.includes("tab=payments") && !href.includes("tab=researcher")
-      ? pathForView("dashboard", { programId: program.id }) + href.slice("/dashboard".length)
-      : href;
-    if (!actions.has(link)) actions.set(link, label);
+    if (href === "/admin" || href === "/campus" || href === "/campus/graduation" || href === "/contact" ||
+        /^\/(?:apply|dashboard)(?:[/?]|$)/.test(href)) actions.set(href, label);
   }
   return Array.from(actions);
 }
@@ -278,7 +266,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
       {!reply.source && openService && <ServiceFallback open={openService} />}
       {(reply.intent === "pay" || (reply.intent === "scholarship" && /أدفع|ادفع|أسدد|اسدد|الدفع/.test(submitted))) && <PaymentGuide />}
       <div className="mt-2 flex flex-wrap gap-2">
-        {answerActions(reply, program).map(([href, label]) => action(href, label))}
+        {answerActions(reply).map(([href, label]) => action(href, label))}
       </div>
       {reply.intent === "register" && offers.length > 0 && <div className="my-3 rounded-xl bg-black/20 p-3">
         <label className="block font-bold">تقديم الطلب من المكتب

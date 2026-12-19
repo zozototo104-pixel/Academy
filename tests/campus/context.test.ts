@@ -136,7 +136,8 @@ describe('campus context isolation', () => {
         assert.equal(view.name,null)
         assert.equal(view.grantStatus,'unverified')
         assert.equal(view.programs.length,0)
-        assert.equal(view.cards.length,1)
+        assert.equal(view.cards.length,2)
+        assert.ok(view.cards.some(c=>c.label==='أنماط الدراسة والدفعة'))
         assert.equal(view.cards[0].href,'/apply?program=p1')
         assert.ok(view.cards[0].detail.includes('الوثائق المطلوبة'))
         assert.ok(!JSON.stringify(view).includes('hidden'))
@@ -208,7 +209,8 @@ describe('campus context isolation', () => {
       }
       researchRequired = true
       archive = 'GRADUATED'
-      assert.ok(!(await readCampusContext()).cards.some(c=>c.href.includes('tab=thesis')))
+      // Graduate keeps thesis status: archiving must not hide it (2026-12-19).
+      assert.ok((await readCampusContext()).cards.some(c=>c.href.includes('tab=thesis')))
       archive = null
       assert.ok(personal.cards.some(c=>c.desk==='advisor' && c.href.endsWith('?tab=supervision')))
       applications=[{...app,supervisor:{...app.supervisor,name:'New Advisor'}}]

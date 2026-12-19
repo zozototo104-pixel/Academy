@@ -112,15 +112,69 @@ async function publicCards(): Promise<{ cards: CampusCard[]; grantStatus: 'verif
 
 const programLink = (id: string) => '/dashboard/program/' + encodeURIComponent(id)
 
+// Voice/library facts come from the same settings + entitlement the pass UI
+// reads, so a spoken answer can never quote a stale price or permission.
+async function accessCards(user: { id: string; role: string; status: string } | null): Promise<CampusCard[]> {
+  try {
+    const { price, entitlement, automaticVoice } = await import('@/lib/campus-access')
+    const cards: CampusCard[] = []
+    for (const plan of ['voice', 'library'] as const) {
+      const [offer, annual] = await Promise.all([price(plan), price(plan, true)])
+      const held = user ? await entitlement(user.id, plan).catch(() => null) : null
+      const automatic = plan === 'voice' && automaticVoice(user)
+      const until = held?.until ? ' حتى ' + new Date(held.until).toLocaleString('ar', { timeZone: 'Asia/Gaza' }) + ' بتوقيت غزة' : ''
+      const priceText = offer ? (offer.cents / 100).toFixed(2) + ' دولار لمدة ' + offer.days + ' يوم' +
+        (annual ? '، أو ' + (annual.cents / 100).toFixed(2) + ' دولار لمدة ' + annual.days + ' يوم' : '') + '، بلا تجديد تلقائي'
+        : annual ? (annual.cents / 100).toFixed(2) + ' دولار لمدة ' + annual.days + ' يوم، بلا تجديد تلقائي' : 'البيع غير مفعّل حاليًا من الإدارة'
+      const state = automatic ? 'مفعّل مجانًا وتلقائيًا لحساب الإدارة مع كل الموظفين'
+        : held?.enabled ? 'اشتراكك مفعّل' + until
+        : held?.waiting ? 'تم السداد وينتظر تفعيل الإدارة لحسابك'
+        : user ? 'غير مفعّل لحسابك حاليًا' : 'يحتاج حساب طالب مؤكدًا للشراء والتفعيل'
+      cards.push({ desk: 'reception', title: plan === 'voice' ? 'الصوت الحي' : 'اشتراك المكتبة',
+        detail: state + ' · ' + priceText + (plan === 'voice' ? ' · الصوت يحتاج تفعيل الإدارة حتى بعد السداد، والكتابة متاحة دائمًا' : ' · الاشتراك يفتح قراءة وتحميل الكتب المنشورة للمشتركين'),
+        label: plan === 'voice' ? 'حالة الصوت الحي' : 'حالة اشتراك المكتبة', href: '/campus' })
+    }
+    return cards
+  } catch { return [] }
+}
+
+// Study-mode facts per open programme: both modes exist for every programme;
+// the collecting cohort (date/seats) is read live when one exists.
+async function modeCards(offers: CampusCard[]): Promise<CampusCard[]> {
+  const ids = [...new Set(offers.filter(o => o.desk === 'admissions-officer').map(o => o.programId).filter(Boolean))] as string[]
+  if (!ids.length) return []
+  const cohorts = await Promise.resolve().then(() => db.learningCohort.findMany({
+    where: { programId: { in: ids }, status: { in: ['COLLECTING', 'RECOMMENDED', 'SCHEDULE_APPROVED'] } },
+    select: { programId: true, title: true, status: true, minimumStudents: true, maximumStudents: true,
+      plannedStartAt: true, scheduledStartAt: true, activatedAt: true,
+      _count: { select: { waitingRegistrations: true, members: true } } },
+    orderBy: [{ createdAt: 'desc' }],
+  })).catch(() => [])
+  const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeZone: 'Asia/Gaza' })
+  return offers.filter(o => o.desk === 'admissions-officer').map(offer => {
+    const cohort = cohorts.find(c => c.programId === offer.programId)
+    const start = cohort?.scheduledStartAt ?? cohort?.plannedStartAt
+    const taken = cohort ? Math.max(cohort._count.waitingRegistrations, cohort._count.members) : 0
+    const seats = cohort?.maximumStudents != null
+      ? 'المقاعد المتبقية في الدفعة ' + Math.max(0, cohort.maximumStudents - taken) + ' من ' + cohort.maximumStudents
+      : cohort?.minimumStudents != null ? 'تنطلق الدفعة عند اكتمال ' + cohort.minimumStudents + ' طالبًا على الأقل' : ''
+    return { desk: 'admissions-officer', programId: offer.programId, title: offer.title,
+      detail: ['الدراسة الذاتية بالذكاء الاصطناعي تبدأ فورًا بلا انتظار، والمحاضر البشري ينتظر إطلاق الدفعة، وبنفس الرسوم والقواعد ولا تبديل بعد الاختيار إلا تحويل المنتظر مجانًا للذاتي قبل الإطلاق',
+        cohort ? 'الدفعة الحالية «' + cohort.title + '»' + (cohort.activatedAt ? ' انطلقت' : ' قيد التجميع') : 'لا دفعة بشرية مجمّعة معلنة حاليًا لهذا البرنامج',
+        start ? 'موعد الدفعة ' + date.format(start) : '', seats].filter(Boolean).join(' · '),
+      label: 'أنماط الدراسة والدفعة', href: offer.href }
+  })
+}
+
 export async function readCampusContext(selectedProgramId?: string): Promise<CampusContext> {
   const [user, publicView] = await Promise.all([getCurrentUser(), publicCards()])
   if (user?.role === 'ADMIN' && user.status === 'ACTIVE') {
     // Match the dashboard and never substitute zero when the read fails.
     const paidTransactions = await db.payment.count({ where: { status: 'PAID', refundClaim: null } }).catch(() => undefined)
-    return { ...publicView, admin: true, paidTransactions, name: user.name, programs: [] }
+    return { ...publicView, cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], admin: true, paidTransactions, name: user.name, programs: [] }
   }
   if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) {
-    return { name: null, programs: [], ...publicView }
+    return { name: null, programs: [], ...publicView, cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(null)] }
   }
 
   // Ownership predicates are shared with the student portal. No record repair or writes on this path.
@@ -157,7 +211,7 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     db.enrollment.findMany({
       where: { userId: user.id, status: { in: [...OPEN_ENROLLMENT_STATUSES, 'EXPIRED'] } },
       select: {
-        id: true, programId: true, studyMode:true, status: true, createdAt: true, renewedUntil: true, extensionDays: true, certificateNo: true,
+        id: true, programId: true, studyMode:true, status: true, createdAt: true, renewedUntil: true, extensionDays: true, certificateNo: true, completedUnits: true, finalScore: true,
         program: { select: { titleAr: true, ...studyPeriodFields } },
         cohortMemberships: {
           where: { releasedAt: null, cohort: { status: 'SCHEDULE_APPROVED', activatedAt: { not: null } } },
@@ -218,6 +272,9 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
       cards.push({ desk: archive === 'EXPIRED' ? 'exams-appeals' : 'research', programId: id, title,
         detail: archive === 'EXPIRED' ? 'انتهت مدة الدراسة. راجع الخيارات المتاحة في البرنامج.' : 'برنامج مكتمل',
         label: 'فتح البرنامج', href: programLink(id) })
+      if (archive === 'GRADUATED') cards.push({ desk: 'lecturer', programId: id, title,
+        detail: 'برنامجك مكتمل، فلا محاضرات قادمة مرتبطة بهذا التسجيل. المحاضرات تخص الدفعات الجارية فقط.',
+        label: 'حالة المحاضرات', href: programLink(id) })
       continue
     }
     const assigned = applications.filter(a => a.programId === id && ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED'].includes(a.status))
@@ -350,8 +407,8 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
             submissions.filter(t => t.admissionId === submission.admissionId).length !== 1) continue
         const flow = getServiceFlow(app.programRef.slug)
         if (flow ? !flow.isStudyProgram : app.programRef.category === 'SERVICE') continue
-        const registration = enrollments.find(e => e.programId === app.programId && ['ACTIVE','COMPLETED'].includes(e.status))
-        if (!registration || enrollmentArchiveMode(registration, now) ||
+        const registration = enrollments.find(e => e.programId === app.programId && ['ACTIVE','COMPLETED','CERTIFIED'].includes(e.status))
+        if (!registration ||
             graduationResearchRequirement(await readEnrollmentSnapshot(db, registration.id)) !== true) continue
         const date = submission.status === 'SCHEDULED' && submission.defenseDate
           ? ' · ' + submission.defenseDate.toLocaleString('ar', { timeZone: 'Asia/Gaza' }) + ' بتوقيت غزة' : ''
@@ -385,8 +442,63 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     }
     presentedCertificates.add(programId)
     cards.push({ desk: 'research', title: certificate.program, programId: programId ?? undefined,
-      detail: 'شهادة صادرة', href: '/dashboard?tab=certs', label: 'فتح الشهادات' })
+      detail: ['شهادة صادرة', certificate.serial ? 'رقمها ' + certificate.serial : '', certificate.grade ? 'التقدير ' + certificate.grade : ''].filter(Boolean).join(' · '), href: '/dashboard?tab=certs', label: 'فتح الشهادات' })
   }
   for (const [id, card] of held) if (!presentedCertificates.has(id)) cards.push(card)
-  return { name: user.name, programs, cards: [...cards, ...publicView.cards], grantStatus: publicView.grantStatus }
+  // Progress, semester-end/appeal state and installment state as live cards.
+  try {
+    const own = enrollments.filter(e => !selectedProgramId || e.programId === selectedProgramId)
+    const units = own.length ? await db.unit.findMany({
+      where: { programId: { in: [...new Set(own.map(e => e.programId))] }, status: 'APPROVED' },
+      select: { id: true, programId: true, title: true, semester: true, order: true },
+      orderBy: [{ semester: 'asc' }, { order: 'asc' }],
+    }).catch(() => []) : []
+    const appeals = own.length ? await db.reopenAppeal.findMany({
+      where: { userId: user.id, enrollmentId: { in: own.map(e => e.id) } },
+      select: { enrollmentId: true, semester: true, status: true, decisionDeadline: true },
+      orderBy: { createdAt: 'desc' }, take: 10,
+    }).catch(() => []) : []
+    const { getEnrollmentDeadline } = await import('@/lib/program-duration')
+    const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeZone: 'Asia/Gaza' })
+    for (const enrollment of own) {
+      const programUnits = units.filter(u => u.programId === enrollment.programId)
+      let done: string[] = []
+      try { const parsed = JSON.parse(enrollment.completedUnits || '[]'); if (Array.isArray(parsed)) done = parsed.filter(x => typeof x === 'string') } catch { /* unreadable progress is reported as unknown below */ }
+      const finished = programUnits.filter(u => done.includes(u.id))
+      const remaining = programUnits.filter(u => !done.includes(u.id))
+      if (programUnits.length) cards.push({ desk: 'academic-supervisor', programId: enrollment.programId, title: enrollment.program.titleAr,
+        detail: 'أنجزت ' + finished.length + ' من ' + programUnits.length + ' وحدة معتمدة (' +
+          Math.round(finished.length / programUnits.length * 100) + '٪)' +
+          (remaining.length ? ' · المتبقي ' + remaining.length + '، أولها «' + remaining[0].title + '» في الفصل ' + remaining[0].semester : ' · لا وحدات متبقية'),
+        label: 'تقدّمي في الوحدات', href: programLink(enrollment.programId) })
+      const end = enrollment.renewedUntil ? new Date(enrollment.renewedUntil)
+        : getEnrollmentDeadline(new Date(enrollment.createdAt), enrollment.program, enrollment.extensionDays ?? 0)
+      const ownAppeals = appeals.filter(a => a.enrollmentId === enrollment.id)
+      const archive = enrollmentArchiveMode(enrollment, now)
+      cards.push({ desk: 'exams-appeals', programId: enrollment.programId, title: enrollment.program.titleAr,
+        detail: [end ? 'تنتهي مدة الدراسة في ' + date.format(end) : 'لا تاريخ انتهاء محسوب لهذا التسجيل',
+          archive === 'GRADUATED' ? 'التسجيل مكتمل، فلا التماس إعادة فتح لوحداته' :
+          archive === 'EXPIRED' ? 'انتهت المدة، فالطريق طلب تجديد أو تمديد من لوحة الطالب لا التماس إعادة فتح' :
+          'التماس إعادة الفتح متاح داخل مدة الفصل للوحدة المنتهية نافذتها، ولا يفتح امتحان فصل',
+          ownAppeals.length ? 'آخر التماس: الفصل ' + ownAppeals[0].semester + ' · ' +
+            (({ PENDING: 'قيد المراجعة', APPROVED: 'مقبول', REJECTED: 'مرفوض', ARCHIVED: 'مؤرشف' } as Record<string,string>)[ownAppeals[0].status] ?? ownAppeals[0].status) : 'لا التماس إعادة فتح مسجل'].join(' · '),
+        label: 'حالة الفصل والالتماس', href: programLink(enrollment.programId) })
+    }
+    const installment = await db.tuitionInstallmentAppeal.findMany({
+      where: { OR: [{ userId: user.id }, { admissionId: { in: applications.map(a => a.id) } }] },
+      select: { programId: true, status: true, requestedInitialAmount: true, approvedInitialAmount: true, proposedSchedule: true },
+      orderBy: { createdAt: 'desc' }, take: 5,
+    }).catch(() => [])
+    for (const plan of installment) {
+      if (selectedProgramId && plan.programId && plan.programId !== selectedProgramId) continue
+      const title = programs.find(p => p.id === plan.programId)?.title ?? 'طلب التقسيط'
+      cards.push({ desk: 'finance-scholarships', programId: plan.programId ?? undefined, title,
+        detail: 'حالة طلب التقسيط: ' + (({ PENDING: 'قيد المراجعة', APPROVED: 'مقبول', REJECTED: 'مرفوض', CANCELLED: 'ملغي' } as Record<string,string>)[plan.status] ?? plan.status) +
+          (plan.approvedInitialAmount != null ? ' · الدفعة الأولى المعتمدة ' + plan.approvedInitialAmount.toFixed(2) + ' دولار' :
+           ' · المبلغ الأول المطلوب ' + plan.requestedInitialAmount.toFixed(2) + ' دولار') +
+          (plan.proposedSchedule ? ' · الجدول المقترح: ' + plan.proposedSchedule : ''),
+        label: 'حالة التقسيط', href: '/dashboard?tab=payments' })
+    }
+  } catch { /* facts above still stand without these cards */ }
+  return { name: user.name, programs, cards: [...cards, ...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], grantStatus: publicView.grantStatus }
 }

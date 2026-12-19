@@ -45,7 +45,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({...reply,source:'records',answer:'الصوت مجاني ومفعّل تلقائيًا لحساب الإدارة مع جميع الموظفين. وافق على استخدام الصوت، اضغط «بدء المحادثة الصوتية» واسمح للمتصفح باستخدام الميكروفون.'},{headers})
     }
     const approved=profile?.faq.find(pair=>pair.q===query.question)
-    const result=approved?{...reply,answer:approved.a+'\n\n'+reply.answer,source:'records'}:
+    const result=approved?{...reply,answer:reply.answer+'\n\nمن إدارة المكتب\n'+approved.a,source:'records'}:
       profile?.ai===false||target?.ai===false?{...reply,source:'records'}:await explainCampusReply(query, reply, previous,target?.instructions)
     await countCampus(office,result.source==='ai'?'ai':'records').catch(()=>null)
     return NextResponse.json(result, { headers })

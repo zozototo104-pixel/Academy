@@ -1,0 +1,156 @@
+import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { directory } from '../../src/components/campus/campus-data'
+import { answerCampusQuestion } from '../../src/lib/campus-talk'
+import type { CampusContext } from '../../src/lib/campus-context'
+
+// Haris order 2026-12-19: no canned replies. Every ready question answers
+// from live context; a record holder never sees preview text.
+const previewTexts = ['مسار معاينة', 'اختر البرنامج في لوحتك وراجع الأقسام المتاحة حسب مرحلتك',
+  'لا تظهر لي بيانات مؤكدة', 'لم أتمكن من تحديد الخدمة']
+
+const offer = { desk: 'admissions-officer', programId: 'p1', title: 'دبلوم الإدارة',
+  detail: 'التقديم مفتوح · الرسوم 1200 دولار', label: 'فتح طلب الالتحاق', href: '/apply?program=p1' }
+const modeCard = { desk: 'admissions-officer', programId: 'p1', title: 'دبلوم الإدارة',
+  detail: 'الذاتي يبدأ فورًا · الدفعة «دفعة يناير» قيد التجميع · المقاعد المتبقية 4 من 15',
+  label: 'أنماط الدراسة والدفعة', href: '/apply?program=p1' }
+const grant = { desk: 'finance-scholarships', programId: 'p1', title: 'منحة التفوق',
+  detail: 'دبلوم الإدارة · خصم 25٪ · مقاعد متبقية 3', label: 'مراجعة المنحة', href: '/apply?program=p1' }
+const access = [
+  { desk: 'reception', title: 'الصوت الحي', detail: 'غير مفعّل لحسابك · 5 دولار لمدة 30 يوم',
+    label: 'حالة الصوت الحي', href: '/campus' },
+  { desk: 'reception', title: 'اشتراك المكتبة', detail: 'اشتراكك مفعّل · 10 دولار لمدة 30 يوم',
+    label: 'حالة اشتراك المكتبة', href: '/campus' },
+]
+const guest: CampusContext = { name: null, programs: [], grantStatus: 'verified',
+  cards: [offer, modeCard, grant, ...access] }
+const active: CampusContext = { name: 'طالب نشط', grantStatus: 'verified',
+  programs: [{ id: 'p1', title: 'دبلوم الإدارة', supervisor: 'د. مشرفة', studyMode: 'HUMAN_LECTURER' }],
+  cards: [offer, modeCard, grant, ...access,
+    { desk: 'finance-scholarships', programId: 'p1', title: 'فاتورة AACT-INV-1', detail: 'المتبقي 300 دولار · غير مدفوعة', label: 'مراجعة الفاتورة', href: '/dashboard?tab=payments&invoice=1' },
+    { desk: 'finance-scholarships', programId: 'p1', title: 'دبلوم الإدارة', detail: 'حالة طلب التقسيط: مقبول · الدفعة الأولى المعتمدة 200 دولار', label: 'حالة التقسيط', href: '/dashboard?tab=payments' },
+    { desk: 'lecturer', programId: 'p1', title: 'محاضرة الأزمات', detail: 'غدًا 7 مساءً بتوقيت غزة', label: 'فتح المحاضرات', href: '/dashboard/program/p1?tab=lectures' },
+    { desk: 'academic-supervisor', programId: 'p1', title: 'دبلوم الإدارة', detail: 'أنجزت 6 من 10 وحدة معتمدة (60٪) · المتبقي 4، أولها «التخطيط» في الفصل 1', label: 'تقدّمي في الوحدات', href: '/dashboard/program/p1' },
+    { desk: 'exams-appeals', programId: 'p1', title: 'دبلوم الإدارة', detail: 'تنتهي مدة الدراسة في 1 مارس · آخر التماس: الفصل 1 · قيد المراجعة', label: 'حالة الفصل والالتماس', href: '/dashboard/program/p1' },
+    { desk: 'research', programId: 'p1', title: 'دبلوم الإدارة', detail: 'مطلوب تعديل البحث', label: 'بحث التخرج', href: '/dashboard/program/p1?tab=thesis' },
+  ] }
+const waiting: CampusContext = { name: 'طالب منتظر', grantStatus: 'verified',
+  programs: [{ id: 'p1', title: 'دبلوم الإدارة', supervisor: null, applicantOnly: true, studyMode: 'HUMAN_LECTURER' }],
+  cards: [offer, modeCard, grant, ...access,
+    { desk: 'admissions-officer', programId: 'p1', title: 'دبلوم الإدارة', detail: 'مقعد انتظار بانتظار إطلاق الدفعة', label: 'تتبّع الطلب', href: '/apply?tab=track' },
+    { desk: 'admissions-officer', programId: 'p1', title: 'دبلوم الإدارة', detail: 'قبل إطلاق دفعتك يمكنك التحويل مجانًا إلى الدراسة الذاتية في نفس البرنامج فقط', label: 'التحويل مجانًا إلى الدراسة بالذكاء الاصطناعي', href: '/dashboard' },
+  ] }
+const graduate: CampusContext = { name: 'خريج', grantStatus: 'verified',
+  programs: [{ id: 'p1', title: 'دبلوم الإدارة', supervisor: null }],
+  cards: [offer, modeCard, grant, ...access,
+    { desk: 'lecturer', programId: 'p1', title: 'دبلوم الإدارة', detail: 'برنامجك مكتمل، فلا محاضرات قادمة مرتبطة بهذا التسجيل', label: 'حالة المحاضرات', href: '/dashboard/program/p1' },
+    { desk: 'research', programId: 'p1', title: 'دبلوم الإدارة', detail: 'اعتُمدت النتيجة', label: 'بحث التخرج', href: '/dashboard/program/p1?tab=thesis' },
+    { desk: 'research', programId: 'p1', title: 'دبلوم الإدارة', detail: 'شهادة صادرة · رقمها AACT-C-2026-00001 · التقدير ممتاز', label: 'فتح الشهادات', href: '/dashboard?tab=certs' },
+  ] }
+const graduateNoThesis: CampusContext = { ...graduate,
+  cards: graduate.cards.filter(c => c.label !== 'بحث التخرج') }
+const multi: CampusContext = { ...active,
+  programs: [...active.programs, { id: 'p2', title: 'ماجستير التسويق', supervisor: 'د. آخر' }] }
+
+const actors: [string, CampusContext][] = [['guest', guest], ['active', active],
+  ['waiting', waiting], ['graduate', graduate], ['graduate-no-thesis', graduateNoThesis], ['multi', multi]]
+
+describe('grounded campus replies (no canned templates)', () => {
+  test('every ready question × every actor answers without preview text', () => {
+    for (const [actor, context] of actors)
+      for (const office of directory)
+        for (const topic of office.topics) {
+          const reply = answerCampusQuestion(
+            { desk: office.id as 'reception', question: topic.question,
+              programId: context.programs.length ? 'p1' : undefined }, context)!
+          expect(reply, actor + '/' + office.id + '/' + topic.id).toBeTruthy()
+          for (const text of previewTexts)
+            expect(reply.answer, actor + '/' + office.id + '/' + topic.id).not.toContain(text)
+          expect(reply.answer.length, actor + '/' + office.id + '/' + topic.id).toBeGreaterThan(40)
+        }
+  })
+
+  test('graduate composite question answers all three sections from record', () => {
+    const reply = answerCampusQuestion({ desk: 'academic-supervisor',
+      question: 'ماذا عن المحاضرات والرسالة والشهادة؟', programId: 'p1' }, graduate)!
+    expect(reply.answer).toContain('1) المحاضرات')
+    expect(reply.answer).toContain('برنامجك مكتمل')
+    expect(reply.answer).toContain('2) الرسالة والبحث')
+    expect(reply.answer).toContain('اعتُمدت النتيجة')
+    expect(reply.answer).toContain('3) الشهادة')
+    expect(reply.answer).toContain('AACT-C-2026-00001')
+    expect(reply.answer).toContain('ممتاز')
+    expect(reply.actions?.some(a => a.href.includes('researcher'))).toBe(false)
+  })
+
+  test('graduate without thesis record gets explicit absence, not a template', () => {
+    const reply = answerCampusQuestion({ desk: 'academic-supervisor',
+      question: 'ماذا عن المحاضرات والرسالة والشهادة؟', programId: 'p1' }, graduateNoThesis)!
+    expect(reply.answer).toContain('لا تسليم رسالة')
+    expect(reply.answer).toContain('AACT-C-2026-00001')
+  })
+
+  test('free composite question keeps every topic', () => {
+    const reply = answerCampusQuestion({ desk: 'reception',
+      question: 'شو وضع فاتورتي والمنح وتقدمي؟', programId: 'p1' }, active)!
+    expect(reply.answer).toContain('فاتورة AACT-INV-1')
+    expect(reply.answer).toContain('منحة التفوق')
+    expect(reply.answer).toContain('60٪')
+  })
+
+  test('missing facts are grounded: mode, installments, progress, appeal', () => {
+    const ask = (question: string, context = active) =>
+      answerCampusQuestion({ desk: 'reception', question, programId: 'p1' }, context)!.answer
+    expect(ask('ما الفرق بين أنماط الدراسة؟')).toContain('المحاضر البشري')
+    expect(ask('ما الفرق بين أنماط الدراسة؟')).toContain('المقاعد المتبقية 4')
+    expect(ask('هل يمكنني التقسيط أو الاسترداد؟')).toContain('مقبول')
+    expect(ask('هل يمكنني التقسيط أو الاسترداد؟')).toContain('300 دولار')
+    expect(ask('أين وصلت في دراستي؟')).toContain('6 من 10')
+    expect(ask('كيف أقدم التماسًا؟')).toContain('قيد المراجعة')
+    expect(ask('عندي سؤال عن الدرس')).toContain('التخطيط')
+  })
+
+  test('voice and library answers read settings and entitlement cards', () => {
+    const ask = (question: string) =>
+      answerCampusQuestion({ desk: 'reception', question, programId: 'p1' }, active)!.answer
+    expect(ask('كيف أشترك بالصوت الحي؟')).toContain('5 دولار')
+    expect(ask('شو وضع اشتراك المكتبة؟')).toContain('اشتراكك مفعّل')
+  })
+
+  test('visitor and where answers differ for guest vs record holder', () => {
+    const guestVisitor = answerCampusQuestion(
+      { desk: 'reception', question: 'أنا زائر، ماذا يظهر لي؟' }, guest)!.answer
+    expect(guestVisitor).toContain('منحة التفوق')
+    const holderVisitor = answerCampusQuestion(
+      { desk: 'reception', question: 'أنا زائر، ماذا يظهر لي؟', programId: 'p1' }, graduate)!.answer
+    expect(holderVisitor).toContain('خريج')
+    const where = answerCampusQuestion(
+      { desk: 'reception', question: 'أين أذهب لسؤالي؟', programId: 'p1' }, active)!.answer
+    expect(where).toContain('فاتورة AACT-INV-1')
+  })
+
+  test('unknown question guides from record; multi-program lists programmes', () => {
+    const unknown = answerCampusQuestion(
+      { desk: 'reception', question: 'سؤال غامض تمامًا', programId: 'p1' }, active)!.answer
+    expect(unknown).toContain('من سجلك')
+    expect(unknown).toContain('مراجعة بشرية')
+    const choose = answerCampusQuestion(
+      { desk: 'academic-supervisor', question: 'ماذا عن المحاضرات والرسالة والشهادة؟' }, multi)!.answer
+    expect(choose).toContain('ماجستير التسويق')
+  })
+
+  test('source guards: no canned answers, FAQ after facts, buttons from record', () => {
+    const data = readFileSync('src/components/campus/campus-data.ts', 'utf8')
+    expect(data).not.toContain('مسار معاينة')
+    expect(data).not.toMatch(/answer:\s*preview/)
+    const talk = readFileSync('src/lib/campus-talk.ts', 'utf8')
+    expect(talk).not.toContain('shortcut.answer')
+    const route = readFileSync('src/app/api/campus/talk/route.ts', 'utf8')
+    expect(route).toContain("reply.answer+'\\n\\nمن إدارة المكتب\\n'+approved.a")
+    const desk = readFileSync('src/components/campus/CampusDesk.tsx', 'utf8')
+    expect(desk).not.toContain('services[intent]')
+    const agent = readFileSync('src/lib/campus-agent.ts', 'utf8')
+    expect(agent).not.toContain('office.topics.some')
+    expect(agent).toContain("fallback.answer + '\\n\\nشرح المكتب\\n' + explanation")
+  })
+})
