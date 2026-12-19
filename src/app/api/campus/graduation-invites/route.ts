@@ -21,7 +21,7 @@ async function candidates(): Promise<InviteCandidate[]> {
     },
     orderBy: { issuedAt: 'desc' },
   })
-  const markers = await db.setting.findMany({
+  const markers: { key: string; value: string }[] = await db.setting.findMany({
     where: { key: { startsWith: inviteMarkerPrefix } }, select: { key: true, value: true },
   }).catch(() => [])
   const sent = new Map(markers.map((m) => [m.key.slice(inviteMarkerPrefix.length), m.value]))
