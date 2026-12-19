@@ -4,7 +4,7 @@ import type {Profile} from "../../lib/campus-hub";
 import {visits} from "../../lib/campus-intents";
 import {directory,halls} from "./campus-data";
 
-export type HubState={profiles:Record<string,Profile>;tickets:{id:string;subject:string;campusReply?:{body:string}|null;email?:string;message?:string;status:string}[];news:Record<string,string>;totals:Record<string,string>;month:string};
+export type HubState={profiles:Record<string,Profile>;tickets:{id:string;createdAt?:string;subject:string;campusReply?:{body:string}|null;email?:string;message?:string;status:string}[];news:Record<string,string>;totals:Record<string,string>;month:string};
 const path="/api/campus/hub";
 const btn="rounded-lg bg-teal-800 px-3 py-2 text-sm text-white disabled:opacity-50";
 const field="w-full rounded-lg border bg-white p-2 text-slate-900";
@@ -56,7 +56,7 @@ export function Review({desk,intent,rate=false,tickets,service}:{service?:string
   </details>;
 }
 const events:Record<string,string>={visit:"دخول المقر",submitted:"إشارات إتمام الطلب داخل المقر",apply:"فتح طلب التحاق",service:"فتح خدمة",payment:"فتح مركز الدفع",ai:"ردود بالذكاء",records:"ردود من السجلات",positive:"مفيد",negative:"يحتاج توضيحًا",incomplete:"خطوات ناقصة",accuracy:"دقة المعلومة",broken:"تعذّر الفتح"};
-export function ManageHub({section="all"}:{section?:"all"|"staff"|"requests"}){
+export function ManageHub({section="all"}:{section?:"all"|"staff"|"requests"|"announcements"}){
   const [desk,pick]=useState("reception");
   const [state,show]=useState<HubState>();
   const [note,set]=useState("");
@@ -69,7 +69,7 @@ export function ManageHub({section="all"}:{section?:"all"|"staff"|"requests"}){
   }
   useEffect(()=>{if(!state&&!busy)void load();},[]); // eslint-disable-line react-hooks/exhaustive-deps
   const p=state?.profiles[desk];
-  const staff=section!=="requests", requests=section!=="staff";
+  const staff=section==="all"||section==="staff", announcements=section==="all"||section==="announcements", requests=section==="all"||section==="requests";
   return <div className="space-y-3">
     <div className="flex flex-wrap items-center gap-2">
       <button disabled={busy} className={btn+" min-h-11"} type="button" onClick={()=>void load()}>تحديث</button>
@@ -77,7 +77,7 @@ export function ManageHub({section="all"}:{section?:"all"|"staff"|"requests"}){
       {!state&&<span>جارٍ التحميل…</span>}
     </div>
     {state&&<fieldset disabled={busy} className="min-w-0 space-y-3">
-      {staff&&<>
+      {(staff||announcements)&&<>
       <div className="rounded-2xl border bg-white p-3 shadow-sm sm:p-4">
       <label className="mb-2 block font-black">المكتب أو القاعة</label>
       <select aria-label="المكتب أو القاعة" className={field+" min-h-11"} value={desk} onChange={e=>pick(e.target.value)}>{[...directory,...halls].map(s=><option key={s.id} value={s.id}>{s.role}</option>)}</select>
@@ -85,14 +85,19 @@ export function ManageHub({section="all"}:{section?:"all"|"staff"|"requests"}){
         e.preventDefault();const f=new FormData(e.currentTarget);
         const faq=String(f.get("faq")).split("\n").map(s=>{const [q,...a]=s.split("|");return {q,a:a.join("|")};});
         const action=(e.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
-        void load(action==="news"?{action,text:f.get("text")}:{action:"profile",faq,voiceGender:f.get("voiceGender"),name:f.get("name"),pitch:Number(f.get("pitch")),tint:f.get("tint"),ai:f.has("ai"),voice:f.has("voice"),instructions:f.get("instructions")});
+        void load(action==="news"?{action,text:f.get("text")}:{action:"profile",
+          faq:f.get("faq")===null?(p?.faq||[]):faq,
+          voiceGender:f.get("voiceGender")??p?.voiceGender,name:f.get("name")??p?.name,
+          pitch:f.get("pitch")===null?(p?.pitch||1):Number(f.get("pitch")),tint:f.get("tint")??p?.tint,
+          ai:f.get("name")===null?(p?.ai??true):f.has("ai"),voice:f.get("name")===null?(p?.voice??true):f.has("voice"),
+          instructions:f.get("instructions")??p?.instructions});
       }}>
-        <details className="rounded-xl bg-slate-50 p-3">
+        {announcements&&<details className="rounded-xl bg-slate-50 p-3">
           <summary className="min-h-11 cursor-pointer font-bold">إعلان المكان{state.news[desk]?" · منشور":""}</summary>
           <textarea name="text" placeholder="إعلان عام أو موعد فعالية · امسح النص لإلغاء النشر" maxLength={1000} defaultValue={state.news[desk]} className={field}/>
           <button value="news" className={btn+" mt-2 min-h-11"}>نشر إعلان المكان</button>
-        </details>
-        {directory.some(d=>d.id===desk)&&<>
+        </details>}
+        {staff&&directory.some(d=>d.id===desk)&&<>
           <input className={field+" min-h-11"} name="name" placeholder="اسم الموظف الافتراضي" maxLength={60} defaultValue={p?.name}/>
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="rounded-xl bg-slate-50 p-3">الزي <input type="color" name="tint" defaultValue={p?.tint||"#27445b"}/></label>
@@ -107,27 +112,28 @@ export function ManageHub({section="all"}:{section?:"all"|"staff"|"requests"}){
           </div>
           <details className="rounded-xl bg-slate-50 p-3"><summary className="min-h-11 cursor-pointer font-bold">تعليمات الشرح</summary>
             <textarea className={field} name="instructions" defaultValue={p?.instructions} maxLength={600} placeholder="تعليمات الشرح المرسلة للمزوّد · بدون أسرار"/></details>
-          <details className="rounded-xl bg-slate-50 p-3"><summary className="min-h-11 cursor-pointer font-bold">الأسئلة المعتمدة · {p?.faq.length||0}</summary>
-            <textarea className={field} name="faq" defaultValue={p?.faq.map(a=>a.q+"|"+a.a).join("\n")} placeholder="حتى 10 أسئلة عامة، سطر لكل سؤال | الجواب المعتمد"/></details>
+          {announcements&&<details className="rounded-xl bg-slate-50 p-3"><summary className="min-h-11 cursor-pointer font-bold">الأسئلة المعتمدة · {p?.faq.length||0}</summary>
+            <textarea className={field} name="faq" defaultValue={p?.faq.map(a=>a.q+"|"+a.a).join("\n")} placeholder="حتى 10 أسئلة عامة، سطر لكل سؤال | الجواب المعتمد"/></details>}
           <button value="profile" className={btn+" min-h-11 w-full sm:w-auto"}>حفظ إعدادات الموظف</button>
         </>}
+        {announcements&&!staff&&directory.some(d=>d.id===desk)&&<button value="profile" className={btn+" min-h-11 w-full sm:w-auto"}>حفظ الأسئلة المعتمدة</button>}
       </form>
       </div>
-      <details className="rounded-2xl border bg-white p-3 shadow-sm sm:p-4"><summary className="min-h-11 cursor-pointer font-black">نشاط المقر · {state.month}</summary>
+      {announcements&&<details className="rounded-2xl border bg-white p-3 shadow-sm sm:p-4"><summary className="min-h-11 cursor-pointer font-black">نشاط المقر · {state.month}</summary>
         <p className="my-2">الزيارات والفتحات والتقييمات مؤشرات من المتصفح. فتح الطلب لا يؤكد تسجيلًا أو سدادًا.</p>
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {Object.entries(state.totals).map(([key,n])=>{const [id,event,topic]=key.split("_");return <div key={key} className="rounded-xl bg-slate-50 p-3"><b className="block text-lg">{n}</b>{directory.find(d=>d.id===id)?.role} · {events[event]} {visits.find(v=>v.id===topic)?.label}</div>;})}
         </div>
         {!Object.keys(state.totals).length&&<p>لا نشاط مسجل هذا الشهر.</p>}
-      </details>
+      </details>}
       </>}
       {requests&&<>
       <h3 className="text-base font-black">طلبات المقر المفتوحة · {state.tickets.length}</h3>
       {!state.tickets.length&&<p className="rounded-2xl border bg-white p-4">لا طلبات مفتوحة الآن.</p>}
-      <div className="grid gap-3 lg:grid-cols-2">
+      <div className="grid w-full gap-3 xl:grid-cols-2">
       {state.tickets.map(t=><details key={t.id} className="min-w-0 rounded-2xl border bg-white p-3 shadow-sm sm:p-4">
         <summary className="min-h-11 cursor-pointer"><b>{t.subject}</b> <span className="rounded-full bg-teal-50 px-2 py-1 text-xs font-bold text-teal-900">{statuses[t.status]}</span></summary>
-        <p className="mt-2 break-words text-slate-600"><bdi>{t.email}</bdi> · <bdi>{t.id}</bdi></p>
+        <p className="mt-2 break-words text-slate-600"><bdi>{t.email}</bdi> · <bdi>{t.id}</bdi>{t.createdAt?" · "+new Date(t.createdAt).toLocaleString("ar",{timeZone:"Asia/Gaza"}):""}</p>
         <p className="whitespace-pre-wrap break-words rounded-xl bg-slate-50 p-3">{t.message}</p>
         <form className="my-2" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);if(window.confirm("حفظ الرد وإظهاره لصاحب الطلب في المقر؟"))void load({action:"reply",id:t.id,message:f.get("response")});}}>
           <textarea key={t.campusReply?.body} className={field} name="response" maxLength={1800} required defaultValue={t.campusReply?.body} placeholder="رد خاص لصاحب الطلب"/>
