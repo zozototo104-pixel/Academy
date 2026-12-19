@@ -251,6 +251,12 @@ export async function GET(req: NextRequest) {
     ])
     const semesterTracking = await getStudentSemesterTracking(db, { userId: user.id, programId, finalGrade: grade }).catch(() => null)
     const finalExam = semesterExams[0] || null
+    // A read-only projection: exam/detail starts an attempt and must not be
+    // called to populate a list. Use only units already visible to this account.
+    const examRows = !archiveMode && req.nextUrl.searchParams.get('examSummary') === '1'
+      ? await import('@/lib/student-exam-summary').then(m => m.studentExamSummary(user.id,programId,visibleUnits.map(u=>u.id)))
+      : []
+    const byExam = new Map(examRows.filter(e=>e.examId).map(e=>[e.examId,e]))
     const researchRequired = graduationResearchRequirement(await readEnrollmentSnapshot(db, enrollment.id), program.category)
 
     return NextResponse.json({
@@ -357,6 +363,7 @@ export async function GET(req: NextRequest) {
         summary: u.summary,
         hasExam: !!u.exam,
         examId: u.exam?.id || null,
+        examSummary: u.exam ? byExam.get(u.exam.id) : undefined,
         examTitle: u.exam?.title || null,
         examPassScore: u.exam?.passScore || null,
         bestScore: u.exam ? bestByExam[u.exam.id]?.score ?? null : null,

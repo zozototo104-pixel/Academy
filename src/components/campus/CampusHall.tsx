@@ -1,5 +1,5 @@
 "use client";
-import {Invitations} from "./Graduation";
+import {CeremonyCertificate,Invitations} from "./Graduation";
 import {Review,type HubState} from "./CampusHub";
 import {SharedSpace} from "./CampusPresence";
 import {CampusBoard} from "./CampusBoard";
@@ -9,7 +9,6 @@ import {halls} from "./campus-data";
 import type {VisitData} from "./CampusDesk";
 import type {Shelf} from "./CampusLibrary";
 import {InRoomAction,canOpenService,type Service} from "./CampusService";
-import {examSteps,registrationSteps,grantSteps,retrySteps} from "../../lib/campus-procedures";
 import {restrictedCampusAccount} from "../../lib/campus-door";
 
 type Actions={enterLecture?:(id:string)=>void;data?:VisitData|null;openService:(s:Service)=>void;choose:(id:string,programId?:string)=>void;interest:(id:string)=>void};
@@ -135,7 +134,6 @@ function Appointment({programId,title}:{programId:string;title:string}){
   </form></details>;
 }
 
-const lessons=[["الامتحانات",examSteps],["الالتماس",retrySteps],["المنح",grantSteps],["التسجيل",registrationSteps]];
 const destinations:Record<string,[string,string,string,string]>={
  "research-centre":["research","مناقشة خطة البحث","/dashboard?tab=thesis","بحث التخرج"],
  meetings:["academic-supervisor","طلب لقاء مع المشرف","/dashboard?tab=messages","المراسلات"],
@@ -158,7 +156,6 @@ const requests:Record<string,string>={
 export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["tickets"];news?:string;id:string;close:()=>void;library:(s:Shelf)=>void}){
   const {id,close,library,choose,data,openService}=props;
   const modal=useRef<HTMLDialogElement>(null);
-  const [lesson,select]=useState(0);
   const [program,pick]=useState("");
   const programs=data?.programs.filter(p=>!p.applicantOnly)||[];
   const selected=programs.find(p=>p.id===program)??(programs.length===1?programs[0]:undefined);
@@ -167,6 +164,13 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
   const labels:Record<string,string>={graduation:"فتح الشهادات",alumni:"فتح الشهادات",meetings:"فتح الإشراف","research-centre":"بحث التخرج","lecture-hall":"فتح المحاضرات",practice:"فتح التقييمات"};
   return <dialog dir="rtl" ref={modal} onCancel={close} className="m-auto max-h-[90dvh] w-[min(92vw,740px)] space-y-4 overflow-auto rounded-2xl bg-slate-50 p-5 text-slate-900 backdrop:bg-black/75">
     <header className="flex justify-between"><h2 className="text-xl font-bold">{halls.find(h=>h.id===id)?.role}</h2><button onClick={close}>عودة للمقر ×</button></header>
+    {(id==="graduation"||id==="alumni") && selected?.state==="GRADUATED" && data?.cards.map(c=>
+      c.completionId && c.programId===selected.id && <section key={c.completionId}
+        className="space-y-3 rounded-xl border-4 border-double border-amber-500 bg-[#132443] p-5 text-center text-white">
+        <h3 className="font-bold text-amber-200">{c.title}</h3>
+        <p>{c.detail}</p>
+        <CeremonyCertificate id={c.completionId}/>
+      </section>)}
     {(id==="graduation"||id==="alumni")&&(data?.admin?<button className={btn} onClick={()=>openService({href:"/admin?tab=campus&section=graduation",label:"دعوات الخريجين"})}>دعوات الخريجين</button>:<Invitations programId={selected?.id}/>)}
     {id==="lecture-hall"?<>
       {programs.length>1&&<select className={input+" w-full border"} value={program} onChange={e=>pick(e.target.value)} aria-label="برنامج المحاضرات">
@@ -192,7 +196,7 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
     </>:<SharedSpace key={"space-"+id} place={id} programs={programs}/>}
     {data&&!data.admin&&<Review key={"review-"+id} desk={id} tickets={props.tickets} service={requests[id]}/>}
     {props.news&&<p className="whitespace-pre-line rounded-xl bg-amber-100 p-3">{props.news}</p>}
-    {data?.cards.filter(c=>c.label===labels[id]&&(!program||c.programId===program)&&canOpenService(c.href)).map((c,i)=><button key={i} className={btn} onClick={()=>openService(c)}>{c.label} · {c.title} · {c.detail}</button>)}
+    {data?.cards.filter(c=>!c.completionId&&c.label===labels[id]&&(!program||c.programId===program)&&canOpenService(c.href)).map((c,i)=><button key={i} className={btn} onClick={()=>openService(c)}>{c.label} · {c.title} · {c.detail}</button>)}
     {id==="meetings"&&data?.programs.filter(p=>!p.applicantOnly&&p.supervisor).map(p=><Appointment key={p.id} programId={p.id} title={p.title}/>)}
     {id==="career"&&<Reception {...props}/>}
     {target&&!data?.staffSummary&&<div className="flex flex-wrap gap-3"><button className={btn} onClick={()=>choose(target[0])}>{target[1]}</button><InRoomAction className={btn} href={target[2]} label={target[3]}/></div>}
@@ -204,8 +208,6 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
       </div>
       {id==="lecture-hall" && selected?.lectures && selected.studyMode!=="AI_SELF_STUDY" &&
         <p className="text-sm">اختر اللقاء من جدولك. يظهر خيار الانضمام عند إتاحته. في لقاءات Zoom يمكنك رفع يدك من «التفاعلات» ثم انتظار إذن المحاضر بالكلام.</p>}
-      {data?.role==="GUEST" && <><label>دروس التعريف بالأكاديمية <select className={input} value={lesson} onChange={e=>select(Number(e.target.value))}>{lessons.map(([name],i)=><option key={name} value={i}>{name}</option>)}</select></label>
-      <Slides key={lesson} text={lessons[lesson][1]}/></>}
     </>}
   </dialog>;
 }

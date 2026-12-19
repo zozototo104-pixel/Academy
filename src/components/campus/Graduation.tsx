@@ -11,7 +11,9 @@ const CertificateDialog = dynamic(() => import('../aact/CertificateDialog').then
   loading: () => <p role="status">جارٍ فتح الشهادة…</p>,
 })
 
-function CeremonyCertificate({id}:{id:string}) {
+export function CeremonyCertificate({id}:{id:string}) {
+  // A body-level portal would be inert behind the native hall dialog.
+  const [container,setContainer]=useState<HTMLDialogElement|null>(null)
   const [selected,select]=useState<CertificateData|null>(null)
   const [loading,busy]=useState(false)
   const [error,report]=useState('')
@@ -30,9 +32,9 @@ function CeremonyCertificate({id}:{id:string}) {
     } finally { busy(false) }
   }
   return <>
-    <button className={button} disabled={loading} onClick={view}>{loading?'جارٍ التحقق…':'عرض شهادة التخرّج'}</button>
+    <button className={button} disabled={loading} onClick={event=>{setContainer(event.currentTarget.closest("dialog"));void view()}}>{loading?'جارٍ التحقق…':'عرض شهادة التخرّج'}</button>
     {error && <p role="alert">{error}</p>}
-    {selected && <CertificateDialog certificate={selected} open onClose={()=>select(null)}/>}
+    {selected && <CertificateDialog portalContainer={container} certificate={selected} open onClose={()=>select(null)}/>}
   </>
 }
 

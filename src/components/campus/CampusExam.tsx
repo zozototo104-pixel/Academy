@@ -1,5 +1,6 @@
 "use client";
 
+import {ReopenAppeal} from "../aact/ReopenAppeal";
 import {InRoomAction} from "./CampusService";
 import { useRef, useState } from "react";
 import { unitExamListCopy, type UnitExamListState } from "@/lib/unit-exam-list-state";
@@ -18,6 +19,7 @@ type Exam = {
 export type ExamRecord = {
   program: { id: string; titleAr: string }; enrollmentId: string; decisionActive: boolean; archiveMode?: string | null;
   semesterExams: Exam[]; units: { id: string; title: string; examId: string | null; semester: number;
+    examSummary?: {detail:string;action?:"start"|"resume"|"appeal"};
     progression?: { open: boolean }; examListState?: UnitExamListState | null; bestScore?: number | null }[];
 };
 
@@ -107,10 +109,17 @@ export function CampusExam({ data, refresh }: { data: ExamRecord; refresh: () =>
     <details><summary className="cursor-pointer">اختبارات الوحدات والتماس إعادة الفتح</summary>
       {data.units.map(u => {
         if (!u.examId) return null;
-        const { status, action } = unitExamListCopy(u.examListState, u.progression?.open);
+        const copy = unitExamListCopy(u.examListState, u.progression?.open);
+        const {status} = copy;
+        const summary = u.examSummary;
+        const action = !summary || (u.examListState && ["PASSED","GRADING","REVIEW","UNPUBLISHED"].includes(u.examListState)) ? copy.action :
+          summary.action === "resume" ? "متابعة المحاولة" :
+          summary.action === "start" && u.progression?.open !== false ? "بدء اختبار الوحدة" : null;
         return <div key={u.id} className="border-t border-white/30 py-2">
           <b>{u.title} · الفصل {u.semester}</b>
           {status && <p>{status}</p>}
+          {summary && <p>{summary.detail}</p>}
+          {summary?.action==="appeal" && <ReopenAppeal context="exam" programId={data.program.id} semester={u.semester} unitId={u.id}/>}
           {typeof u.bestScore === "number" && <p>أفضل علامة معتمدة: {u.bestScore}</p>}
           {action && <InRoomAction className="block min-h-11 py-2 underline" href={"/exam/"+encodeURIComponent(u.examId)} label={action+" · "+u.title}/>}
         </div>;

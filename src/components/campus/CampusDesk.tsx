@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { InRoomAction, canOpenService, PaymentGuide, ServiceFallback, type Service } from "./CampusService";
+import {campusSuggestions} from "../../lib/campus-suggestions";
 import { visits } from "./campus-services";
 import { pathForView } from "../../lib/app-routes";
 import { directory, halls } from "./campus-data";
@@ -252,7 +253,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
       <button disabled={!question.trim() || pending} className="rounded-xl bg-teal-700 px-4 disabled:opacity-50">{pending ? "لحظة…" : "اسأل"}</button>
     </form>
     {questions.length > 0 && <div aria-label="أسئلة مقترحة" className="mb-2 flex flex-wrap gap-2">
-      {(desk === "exams-appeals" || desk === "faculty-exams" ? ["كيف أقدّم امتحان الفصل؟", "كيف أرفع نتيجتي للاعتماد؟", "فاتني موعد الاختبار، كيف أعيده؟", ...questions] : questions).map(text => <button key={text} type="button" disabled={pending}
+      {campusSuggestions(desk,data,academicProgram,questions).map(text => <button key={text} type="button" disabled={pending}
         className="rounded-full bg-[#1b2c4d] px-3 py-2 text-sm hover:bg-[#24365c] disabled:opacity-50"
         onClick={() => { void ask(text); }}>{text}</button>)}
     </div>}

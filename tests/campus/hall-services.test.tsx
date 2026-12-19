@@ -1,0 +1,84 @@
+import {expect,test} from 'bun:test'
+import {renderToStaticMarkup} from 'react-dom/server'
+import {Hall} from '../../src/components/campus/CampusHall'
+import type {CampusContext} from '../../src/lib/campus-context'
+
+const noop=()=>{}
+const hall=(id:string,data:CampusContext)=>renderToStaticMarkup(
+  <Hall id={id} data={data} choose={noop} interest={noop} openService={noop} close={noop} library={noop}/>
+)
+const program={id:'mine',title:'البرنامج الأول',supervisor:null}
+test('both graduate rooms open only the selected completion document',()=>{
+  const card={desk:'research',title:'البرنامج الأول',label:'فتح الشهادات',href:'/dashboard?tab=certs'}
+  const account:CampusContext={role:'STUDENT',name:'QA',programs:[{...program,state:'GRADUATED'}],cards:[
+    {...card,programId:'mine',completionId:'a',detail:'QA-1'},
+    {...card,programId:'other',completionId:'b',detail:'QA-2'},
+  ]}
+  for(const id of ['graduation','alumni']){
+    const html=hall(id,account)
+    expect(html).toContain('QA-1')
+    expect(html).not.toContain('QA-2')
+    expect(html.match(/عرض شهادة التخرّج/g)).toHaveLength(1)
+    expect(hall(id,{...account,cards:[{...card,programId:'mine',detail:'اعتماد'}]})).not.toContain('عرض شهادة التخرّج')
+  }
+})
+test('the lecture hall offers program services without introductory lessons',()=>{
+  const html=hall('lecture-hall',{role:'STUDENT',name:'QA',cards:[],programs:[
+    {...program,state:'active',lectures:true,studyMode:'HUMAN_LECTURER'}
+  ]})
+  expect(html).toContain('المحاضرات المنشورة')
+  expect(html).toContain('لقاءاتي مع المشرف')
+  expect(html).not.toContain('دروس التعريف')
+  expect(html).not.toContain('سجّل الدخول')
+})
+
+import {CampusExam} from '../../src/components/campus/CampusExam'
+import {directory} from '../../src/components/campus/campus-data'
+import {campusSuggestions} from '../../src/lib/campus-suggestions'
+import {answerCampusQuestion,parseCampusQuestion} from '../../src/lib/campus-talk'
+
+test('units cannot start from unknown, passed, exhausted or pending rows',()=>{
+  const render=(action?:'start'|'resume',detail='')=>renderToStaticMarkup(<CampusExam refresh={noop} data={{
+    program:{id:'mine',titleAr:'QA'},enrollmentId:'e',decisionActive:true,semesterExams:[],
+    units:[{id:'u',title:'QA',semester:1,examId:'a',examSummary:detail?{detail,action}:undefined}]
+  }}/>)
+  for(const detail of ['','اجتزت الامتحان','استنفدت المحاولات','النتيجة بانتظار المراجعة']){
+    const html=render(undefined,detail)
+    expect(html).not.toContain('بدء اختبار الوحدة')
+    expect(html).not.toContain('متابعة المحاولة')
+  }
+  expect(render('start','متاح')).toContain('بدء اختبار الوحدة')
+  expect(render('resume','بدأت')).toContain('متابعة المحاولة')
+})
+
+for(const role of ['ADMIN','SUPERVISOR','GUEST','DISABLED','UNVERIFIED']){
+  test('suggested questions follow the role across all desks '+role,()=>{
+    const staff=role==='ADMIN'||role==='SUPERVISOR'
+    const account:CampusContext={role,name:role==='GUEST'?null:'QA',programs:[],cards:[],admin:role==='ADMIN',staffSummary:staff?'QA 73':undefined}
+    for(const desk of directory){
+      const questions=campusSuggestions(desk.id,account,undefined,desk.topics.map(t=>t.question))
+      expect(questions.length).toBeGreaterThan(0)
+      for(const question of questions){
+        expect(question).not.toMatch(/مشرفي|دراستي|أنا زائر|محاولة بقيت لي/)
+        const parsed=parseCampusQuestion({desk:desk.id,question})
+        expect(parsed).toBeTruthy()
+        const reply=answerCampusQuestion(parsed!,account)
+        expect(reply?.answer.trim()).toBeTruthy()
+        if(staff) expect(reply?.answer).toContain('QA 73')
+      }
+    }
+  })
+}
+
+import {campusDoor} from '../../src/lib/campus-door'
+test('no unconfirmed transfer promise or generic admission message after a decision',()=>{
+  const applicant={...program,applicantOnly:true,state:'waiting' as const}
+  const data={name:'QA',cards:[],programs:[applicant]}
+  const waiting=campusDoor('lecture-hall',data,applicant)
+  if(waiting.access!=='door')throw Error('expected a door')
+  expect(waiting.message).not.toContain('مجان')
+  expect(waiting.href).toBe('/apply?tab=track')
+  const decided=campusDoor('study-hall',data,{...applicant,state:'pending',note:'تم اعتماد النتيجة'})
+  if(decided.access!=='door')throw Error('expected a door')
+  expect(decided.message).toContain('تم اعتماد النتيجة')
+})

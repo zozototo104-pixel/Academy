@@ -26,7 +26,7 @@ import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessmen
 export type CampusProgram = { state?: "pending"|"waiting"|"unpaid"|"rejected"|"active"|"GRADUATED"|"EXPIRED"; note?:string; study?:boolean; lectures?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
-type CampusCard = { proofPending?:boolean; reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
+type CampusCard = { completionId?:string; proofPending?:boolean; reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
 export type CampusContext = { role?:string; staffSummary?:string; staffFacts?:Record<string,string>; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
 
 const applicationLabels: Record<string, string> = {
@@ -368,7 +368,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     if (!archive && enrollment.status !== 'ACTIVE') entry.note =
       enrollment.status === 'THESIS' ? 'أنت في مرحلة إعداد بحث التخرج؛ متابعة الرسالة والمناقشة من قسم البحث، ولا وحدات دراسة جديدة الآن.'
       : enrollment.status === 'SUPERVISOR_ASSIGNED' ? 'تم تعيين مشرفك وبانتظار تفعيل الدراسة؛ تابع الإشراف ولا وحدات مفتوحة بعد.'
-      : enrollment.status === 'COMPLETED' ? 'أتممت متطلبات البرنامج وبانتظار اعتماد النتيجة وإصدار الشهادة.'
+      : enrollment.status === 'COMPLETED' ? 'لا توجد شهادة صادرة مرتبطة بهذا التسجيل حتى الآن. يمكنك متابعة ما تبقّى من الدراسة وفق إتاحة كل نشاط.'
       : 'تسجيلك قائم في مرحلة ' + enrollment.status + '؛ راجع حالة البرنامج لمعرفة الخطوة التالية.'
     const enrollmentMode = parseStudentStudyMode(enrollment.studyMode)
     if (enrollmentMode) entry.studyMode = enrollmentMode
@@ -501,7 +501,9 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     // Requests can predate enrolment. Expose their program for filtering,
     // without granting study or supervision tools.
     if (app.programId && !programs.some(p => p.id === app.programId)) {
-      programs.push({ id: app.programId, title: app.program, supervisor: null, applicantOnly: true, state: app.status === 'REJECTED' ? 'rejected' : app.status === 'AWAITING_FEE' || app.status === 'AWAITING_TUITION' ? 'unpaid' : 'pending', studyMode: parseStudentStudyMode(app.studyModeChoice) ?? undefined })
+      programs.push({ id: app.programId, title: app.program, supervisor: null, applicantOnly: true, note: ['CERTIFIED','RESULT_APPROVED','SCHEDULED','THESIS','SUPERVISOR_ASSIGNED'].includes(app.status)
+        ? applicationLabels[app.status] + ' · لا يظهر تسجيل دراسي مرتبط بهذا الطلب. راجع حالة الطلب مع الإدارة.' : undefined,
+        state: app.status === 'REJECTED' ? 'rejected' : app.status === 'AWAITING_FEE' || app.status === 'AWAITING_TUITION' ? 'unpaid' : 'pending', studyMode: parseStudentStudyMode(app.studyModeChoice) ?? undefined })
     }
     const waiting = app.learningWaitingRegistration
     const reserved = waiting && waiting.userId === user.id && waiting.programId === app.programId &&
@@ -582,7 +584,8 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       continue
     }
     presentedCertificates.add(programId)
-    cards.push({ desk: 'research', title: certificate.program, programId: programId ?? undefined,
+    cards.push({ desk: 'research', completionId: certificate.type === 'PROGRAM_COMPLETION' ? certificate.id : undefined,
+      title: certificate.program, programId: programId ?? undefined,
       detail: ['شهادة صادرة', certificate.serial ? 'رقمها ' + certificate.serial : '', certificate.grade ? 'التقدير ' + certificate.grade : '',
         certificate.type==='PROGRAM_COMPLETION' && certificate.ceremony?.userId===user.id ?
           (certificate.ceremony.completedAt?'اكتمل الحفل وتم الاستلام':'بدأ الحفل ولم يتم الاستلام بعد'):''].filter(Boolean).join(' · '), href: '/dashboard?tab=certs', label: 'فتح الشهادات' })

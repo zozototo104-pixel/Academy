@@ -33,7 +33,7 @@ test('meeting send aborts before writing or notifying if reassigned after the in
 
 test('the in-room appointment sends the confirmed human recipient to the existing atomic guard', async () => {
   const hall = await Bun.file('src/components/campus/CampusHall.tsx').text()
-  const form = hall.slice(hall.indexOf('function Appointment('), hall.indexOf('const lessons='))
+  const form = hall.slice(hall.indexOf('function Appointment('), hall.indexOf('const destinations:'))
   const confirmed = form.indexOf('window.confirm(')
   const requested = form.indexOf('fetch("/api/supervisor/messages"')
   expect(confirmed).toBeGreaterThan(0)

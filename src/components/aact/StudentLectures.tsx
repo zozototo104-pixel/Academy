@@ -481,6 +481,11 @@ export function StudentLectures({ programId, campus }: { programId?: string; cam
   }, [])
   const [now, setNow] = useState(() => Date.now())
   const [activeWatch, setActiveWatch] = useState<{ video: VideoItem; watch: WatchDescriptor } | null>(null)
+  const board = useRef<HTMLElement>(null)
+  const videoIndex = videos.findIndex(v => v.id === activeWatch?.video.id)
+  useEffect(() => {
+    if (activeWatch && board.current) board.current.focus()
+  }, [activeWatch])
   const [openingVideoId, setOpeningVideoId] = useState<string | null>(null)
   const [externalRecording, setExternalRecording] = useState(false)
   const [recordingError, setRecordingError] = useState('')
@@ -919,11 +924,20 @@ export function StudentLectures({ programId, campus }: { programId?: string; cam
             مزوّد هذا التسجيل لا يتيح عرضه على السبورة. اختر تسجيلًا آخر أو اطلب مساعدة المحاضر. {campus.help}
           </div>}
           {campus && recordingError && <p role="alert" className="mb-3 rounded-lg bg-amber-50 p-3">{recordingError}</p>}
-          {campus && activeWatch && <section aria-label="سبورة المحاضرات" className="mb-4 space-y-3 rounded-xl border border-slate-300 p-3">
+          {campus && activeWatch && <section ref={board} tabIndex={-1} aria-label="سبورة المحاضرات" className="mb-4 space-y-3 rounded-xl border border-slate-300 p-3">
             <header className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="font-bold">{activeWatch.video.title}</h4>
               <Button variant="outline" size="sm" onClick={() => setActiveWatch(null)}>إغلاق التسجيل</Button>
             </header>
+            {videoIndex >= 0 && videos.length > 1 && (
+              <nav aria-label="التنقل بين التسجيلات" className="flex items-center justify-between gap-1" dir="rtl">
+                <Button variant="outline" className="min-h-11 px-2" disabled={videoIndex === 0}
+                  onClick={() => void openVideo(videos[videoIndex - 1])}>→ السابق</Button>
+                <span dir="ltr">{videoIndex + 1} / {videos.length}</span>
+                <Button variant="outline" className="min-h-11 px-2" disabled={videoIndex === videos.length - 1}
+                  onClick={() => void openVideo(videos[videoIndex + 1])}>التالي ←</Button>
+              </nav>
+            )}
             {campus.renderRecording?.(
               recordingPlayer, activeWatch.video.id,
               activeWatch.video.programId === programId ? activeWatch.video.unitId || undefined : undefined,

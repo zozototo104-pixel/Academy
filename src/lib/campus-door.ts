@@ -39,7 +39,14 @@ export function campusDoor(id: string, account: CampusContext, p?: CampusProgram
     if (id === 'meetings' || id === 'study-hall') return hide
     if (alumni) return deny('هذه القاعة لخريجي الأكاديمية.', 'تحقق من شهادة', '/verify')
     if (id === 'research-centre') return deny('يمكنك تصفح الأبحاث المنشورة.', 'المكتبة', '/campus')
-    return deny('تفتح القاعة بعد تفعيل التسجيل في البرنامج.', 'البرامج والقبول', '/apply')
+    const description:Record<string,string> = {
+      practice:'قاعة التدريب مخصصة لتطبيق دروس البرنامج.',
+      'lecture-hall':'هنا لقاءات الدفعات والتسجيلات المنشورة لطلاب المحاضر البشري.',
+      career:'يساعدك الإرشاد المهني في ربط تخصصك بخطواتك المهنية.',
+      lounge:'هنا إعلانات الطلاب وأنشطتهم الاجتماعية.',
+      international:'هنا فعاليات العلاقات الدولية والشراكات المنشورة.',
+    }
+    return deny([description[id],'تفتح القاعة بعد تفعيل التسجيل في البرنامج.'].filter(Boolean).join(' '), 'البرامج والقبول', '/apply')
   }
   const name = '«' + p.title + '»'
   const cards = account.cards.filter(c => c.programId === p.id)
@@ -52,10 +59,12 @@ export function campusDoor(id: string, account: CampusContext, p?: CampusProgram
     const waiting = p.state === 'waiting'
     const card = cards.find(c => waiting ? c.label.startsWith('التحويل مجانًا') :
       p.state === 'unpaid' ? c.label === 'مراجعة الفاتورة' : c.label === 'تتبّع الطلب')
-    return deny(name + ' · ' + (p.state === 'rejected' ? 'طلبك غير مقبول لهذا البرنامج. راجع حالة الطلب أو تواصل مع الإدارة.'
+    const track = cards.find(c=>c.label==='تتبّع الطلب')
+    if(waiting && !card) return deny(name+' · بانتظار التجهيز أو إطلاق الدفعة. لا يظهر خيار تحويل متاح الآن.',track?.label ?? 'تتبّع الطلب',track?.href ?? '/apply?tab=track')
+    return deny(name + ' · ' + (p.note ?? (p.state === 'rejected' ? 'طلبك غير مقبول لهذا البرنامج. راجع حالة الطلب أو تواصل مع الإدارة.'
       : waiting ? 'المسار البشري بانتظار التجهيز أو إطلاق الدفعة، ويمكنك مراجعة التحويل المجاني للدراسة الذاتية قبل الإطلاق'
       : p.state === 'unpaid'
-      ? paymentReview(cards,p.id) ?? 'استكمل الدفع والقبول أولًا' : 'طلب القبول قيد الدراسة'), card?.label ?? 'لوحتي', card?.href ?? '/dashboard')
+      ? paymentReview(cards,p.id) ?? 'استكمل الدفع والقبول أولًا' : 'طلب القبول قيد الدراسة')), card?.label ?? 'لوحتي', card?.href ?? '/dashboard')
   }
   if (social || id === 'research-centre') return allow
   if (p.state === 'GRADUATED') return alumni ? allow : deny('أنت تخرجت وتم إنهاء برنامجك ' + name +

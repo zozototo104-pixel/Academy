@@ -66,7 +66,7 @@ function RecordView({ programId, question, exams, refresh }: { programId: string
     }
     const id = encodeURIComponent(programId);
     void Promise.all([
-      read("/api/progress?programId=" + id),
+      read("/api/progress?programId=" + id + (exams ? "&examSummary=1" : "")),
       exams ? read("/api/program-exam/appeal?programId=" + id) : undefined,
       exams ? read("/api/reopen-appeals?view=status") : undefined,
     ]).then(([progress, grades, appeals]) => {
