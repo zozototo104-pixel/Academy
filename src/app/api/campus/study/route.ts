@@ -119,6 +119,22 @@ export async function GET(req:NextRequest){
     const user=await getCurrentUser()
     if(!user)return denied()
     if(user.role!=='ADMIN'&&user.role!=='SUPERVISOR'&&!isVerifiedStudent(user))return denied()
+    if(user.role==='STUDENT'){
+      // The hall is only for active students with a program. A graduate
+      // (completed/certified, no active enrollment) is told so from their
+      // own record and offered the graduation hall instead of entering.
+      const enrollments=await db.enrollment.findMany({where:{userId:user.id},
+        select:{status:true,certificateNo:true,renewedUntil:true,createdAt:true,extensionDays:true,
+          program:{select:{titleAr:true,...studyPeriodFields}}}})
+      const active=enrollments.some(e=>e.status==='ACTIVE'&&!enrollmentArchiveMode(e))
+      if(!active){
+        const graduated=enrollments.find(e=>e.status==='CERTIFIED'||e.status==='COMPLETED'||enrollmentArchiveMode(e)==='GRADUATED')
+        if(graduated)return result({code:'GRADUATED',
+          error:'أنت تخرجت وتم إنهاء برنامجك'+(graduated.program?.titleAr?' «'+graduated.program.titleAr+'»':'')+'، ولا يوجد نشاط لك لمتابعة قراءة الوحدات أو حل الامتحانات والواجبات.',
+          action:{label:'الانتقال لقاعة الخريجين',href:'/campus/graduation'}},403)
+        return result({code:'NO_ACTIVE_PROGRAM',error:'قاعة المذاكرة مفتوحة للطلاب النشطين الذين لديهم برنامج فقط.'},403)
+      }
+    }
     const limited=await campusRateLimitResponse(req,'study',headers,user.id)
     if(limited)return limited
     const rows=await db.campusPresence.findMany({where:{room:STUDY_ROOM,updatedAt:{gte:cutoff()}},orderBy:{seat:'asc'},
