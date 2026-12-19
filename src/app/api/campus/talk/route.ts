@@ -46,9 +46,20 @@ export async function POST(request: NextRequest) {
     if(reply.intent==='voice' && (voice==='admin'||(!voice&&await import('@/lib/campus-access').then(async m=>m.automaticVoice(await m.accessUser()))))){
       return NextResponse.json({...reply,source:'records',answer:'الصوت مجاني ومفعّل تلقائيًا لحساب الإدارة مع جميع الموظفين. وافق على استخدام الصوت، اضغط «بدء المحادثة الصوتية» واسمح للمتصفح باستخدام الميكروفون.'},{headers})
     }
-    const approved=profile?.faq.find(pair=>pair.q===query.question)
-    const result=context.role && context.role !== 'GUEST' ? {...reply,source:'records'} : approved?{...reply,answer:reply.answer+'\n\nمن إدارة المكتب\n'+approved.a,source:'records'}:
-      profile?.ai===false||target?.ai===false?{...reply,source:'records'}:await explainCampusReply(query, reply, previous,target?.instructions)
+    // Only a public question can be explained externally. A personal question
+    // starts with the live answer, even when a similar FAQ exists.
+    const publicQuestion = !context.role || context.role==='GUEST' ||
+      (context.role==='STUDENT' && !context.programs.some(p=>p.applicantOnly) &&
+        /^(?:ما الفرق بين|ما المقصود ب|ما معنى|اشرح لي|كيف أختار التخصص)/.test(query.question) &&
+        !/محاولاتي|درجتي|حسابي|فاتورتي|شهادتي|طلبي|برنامجي|مشرفي|سجلي|معدلي|نتيجتي/.test(query.question) &&
+        !['choose-program','exam-records','staff','status','payment-history','support','lesson'].includes(reply.intent ?? ''))
+    const approved=publicQuestion ? profile?.faq.find(pair=>pair.q===query.question) : undefined
+    const response = publicQuestion && profile?.ai!==false && target?.ai!==false
+      ? await explainCampusReply(query, reply, previous,target?.instructions)
+      : {...reply,source:'records'}
+    const result = approved && !response.answer.includes(approved.a)
+      ? {...response,answer:response.answer+'\n\nمن إدارة المكتب\n'+approved.a}
+      : response
     await countCampus(office,result.source==='ai'?'ai':'records').catch(()=>null)
     return NextResponse.json(result, { headers })
   } catch {

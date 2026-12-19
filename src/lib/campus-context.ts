@@ -1,4 +1,4 @@
-import { assignedStaffFacts, staffSchedule } from './campus-staff'
+import { assignedStaffFacts, staffSchedule, staffCertificates } from './campus-staff'
 import { supervisorAppealScope } from './supervisor-appeal-scope'
 import { cutoff } from './campus-presence'
 import { getAcademicCohortScope, getCurrentCohortContentScope } from './cohort-curriculum-scope'
@@ -199,6 +199,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       ' · التماسات إعادة الفتح المعلقة ' + appeals +
       (paidTransactions == null ? '' : ' · العمليات المدفوعة ' + paidTransactions)
     const staffFacts = {
+      ...await staffCertificates(question),
       ...(question ? {schedule:await staffSchedule(user),research:'تسليمات الرسائل '+await db.thesisSubmission.count()} : {}),
       finance: 'المبالغ المدفوعة حسب العملة · ' + (revenue.map(r=>String(r._sum?.amount ?? 0)+' '+r.currency).join('، ') || 'لا دفعات مسجلة') +
         ' · فواتير بانتظار اعتماد الإعفاء ' + waivers,
@@ -217,6 +218,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const graduates = registrations.filter(e=>enrollmentArchiveMode(e)==='GRADUATED').length
     const current = registrations.filter(e=>!enrollmentArchiveMode(e)).length
     const staffFacts = {
+      ...await staffCertificates(question,pairs ?? []),
       ...(question ? {...await assignedStaffFacts(pairs ?? []),schedule:await staffSchedule(user)} : {}),
       academic:'تسجيلات طلابك الجارية '+current+' · تسجيلات التخرّج '+graduates }
     return { ...publicView, role: user.role, staffFacts, name: user.name, programs: [], cards: [...publicView.cards, ...await modeCards(publicView.cards)],

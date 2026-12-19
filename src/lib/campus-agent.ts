@@ -85,7 +85,7 @@ export async function explainCampusReply(query: Question, reply: Reply, previous
     if (!explanation || explanation.length > 1500 || unsafe.test(explanation)) return fallback
     // Never substitute generated prose for a financial or personal result.
     // Explanation sits above the record facts, never instead of them.
-    return { ...reply, source: 'ai', answer: fallback.answer + '\n\nشرح المكتب\n' + explanation }
+    return { ...reply, source: 'ai', answer: explanation + '\n\nالتفاصيل والخطوات\n' + fallback.answer }
   }
   let timer: ReturnType<typeof setTimeout> | undefined
   try {

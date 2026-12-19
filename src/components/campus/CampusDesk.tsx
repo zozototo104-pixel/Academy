@@ -247,7 +247,10 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
     {reply && <div aria-live="polite" className="my-2 whitespace-pre-line rounded-xl bg-sky-900/50 p-3 text-sm leading-6">
       <div className="mb-2 text-xs text-sky-100">{submitted}</div>
       {reply.source && <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "من دليل المقر والبيانات المتاحة"}</div>}
-      {reply.answer}
+      {reply.source==="ai" ? reply.answer.split("\n\nالتفاصيل والخطوات\n").map((part,i)=>i===0
+        ? <p key={i} className="text-base leading-7 text-white">{part}</p>
+        : <div key={i} className="mt-3 border-t border-white/20 pt-2"><strong className="block text-teal-200">التفاصيل والخطوات</strong>{part}</div>)
+        : reply.answer}
       {hall && openHall && <div className="my-2 flex flex-wrap gap-2">
         <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={()=>openHall(hall,false)}>فتح {hall.role}</button>
         {canWalk && <button type="button" className="rounded-lg bg-white/10 p-2" onClick={()=>openHall(hall,true)}>دلّني مشيًا إلى {hall.role}</button>}

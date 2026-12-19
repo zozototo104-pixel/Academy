@@ -31,3 +31,11 @@ export async function assignedStaffFacts(pairs:{userId:string;programId:string}[
     research:'تسليمات الرسائل المرتبطة ببرامج طلابك المعيّنين '+theses,
   }
 }
+
+export async function staffCertificates(question:string, pairs?:{userId:string;programId:string}[]): Promise<Record<string,string>> {
+  if (!/شهاد|تخرج/.test(question.normalize('NFKC').replace(/[ً-ْـ]/g,''))) return {}
+  if (pairs && !pairs.length) return {certificates:'الشهادات · لا توجد تسجيلات معيّنة لفحصها.'}
+  const {certificateCandidates} = await import('./certificate-candidates')
+  const {counts,total}=await certificateCandidates(null,80,pairs)
+  return {certificates:'الشهادات · من أحدث '+total+' طلبًا مرشحًا ضمن نطاق الحساب (حتى 80)، الجاهز للإصدار '+counts.ready+' وغير المستوفي '+counts.blocked}
+}

@@ -111,3 +111,12 @@ test('visitor receives a public offer, no student billing instructions or hidden
   expect(ask('أنا زائر، ماذا يظهر لي؟')?.answer).not.toContain('0 منحة')
   expect(ask('مشكلتي لم تُحل عند المكتب')?.actions?.[0].href).toBe('/contact')
 })
+test('staff composite shows all three service results from the supplied scope',()=>{
+  for(const actor of [admin,supervisor]){
+    const scope=actor.admin?'3':'1'
+    const staffFacts={schedule:'محاضرات 2',research:'الرسائل 0',certificates:'الشهادات '+scope}
+    const response=answerCampusQuestion({desk:'academic-supervisor',question:'ماذا عن المحاضرات والرسالة والشهادة؟'},{...actor,staffFacts})
+    for(const [index,value] of Object.values(staffFacts).entries())
+      expect(response?.answer).toContain((index+1)+') '+value)
+  }
+})

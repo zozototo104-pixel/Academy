@@ -230,10 +230,11 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     const lecture = /محاضر|جلسات|حضور/.test(text)
     const review = asksExamRecord(text) || /مراجع/.test(text)
     const finance = /ماليه|مالي[ةه]|منح|دفع|اعفا|تقسيط|استرداد|فاتور|رسوم|ايراد/.test(text)
-    const research = /رسال|شهاد|بحث|تخرج/.test(text)
+    const research = /رسال|بحث/.test(text)
     const detail = [context.staffFacts?.academic, review && context.staffFacts?.exams,
       finance && context.staffFacts?.finance, (lecture || /مواعيد/.test(text)) && context.staffFacts?.schedule,
-      research && context.staffFacts?.research].filter(Boolean)
+      research && context.staffFacts?.research, context.staffFacts?.certificates].filter(Boolean)
+      .map((line,index,all)=>all.length>1 ? (index+1)+') '+line : line)
     const campus = /لم يعرف|زر|حسابي|المقر|شكوي|مشكله|المذاكر|دعم/.test(text)
     const href = admin ? (campus ? '/admin?tab=campus' : '/admin') :
       '/supervisor?section=' + (lecture ? 'lectures' : review ? 'review' : 'students')
