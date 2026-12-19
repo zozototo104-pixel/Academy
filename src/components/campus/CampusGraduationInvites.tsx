@@ -24,7 +24,7 @@ export default function CampusGraduationInvites(){
     }catch(e){setNote(e instanceof Error?e.message:"تعذّر التحميل");}
     finally{setBusy(false);}
   }
-  useEffect(()=>{void load(0,"all","");},[]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(()=>{void load(0,"all","");},[]); // eslint-disable-line react-hooks/exhaustive-deps, react-hooks/set-state-in-effect
   async function send(body:object,confirmText:string){
     if(!window.confirm(confirmText))return;
     setBusy(true);setNote("");
