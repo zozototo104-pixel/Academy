@@ -339,3 +339,48 @@ test('private record dispatch leaves teaching and complaints to the supervisor',
   for(const q of ['شو عليا امتحانات','كم محاولة بقيت لي؟','شو عليّ قراءة؟','ما واجباتي وامتحاناتي؟','ماذا عن المحاضرات والرسالة والشهادة؟'])expect(isSupervisorRecordQuestion(q)).toBeTrue()
   for(const q of ['اشرح لي دراستي','شو حل امتحاني','كيف أرفع شكوى عن امتحاناتي؟','ما شروط الامتحان؟'])expect(isSupervisorRecordQuestion(q)).toBeFalse()
 })
+
+test('signed-in grant and application instructions never ask for a second login',()=>{
+  for (const context of [student('active'),student('GRADUATED'),{...guest,name:'QA',role:'UNVERIFIED'}]) {
+    for(const question of ['ما المنح المتاحة؟','ما البرامج والمنح المتاحة؟','كيف أقدم طلب التحاق ببرنامج آخر؟']){
+      const reply=answerCampusQuestion({desk:'admissions-officer',question},{...context,grantStatus:'unverified'})
+      expect(reply?.answer).toBeTruthy()
+      expect(reply?.answer).not.toMatch(/سجّل الدخول|سجل الدخول|أنشئ حساب طالب/)
+    }
+  }
+})
+
+test('additional accounts and both selections in one session cover every hall and suggested desk question',async()=>{
+  const {campusSuggestions}=await import('../../src/lib/campus-suggestions')
+  const self:CampusProgram={...program('active'),studyMode:'AI_SELF_STUDY',humanSupervisor:false,lectures:false}
+  const graduate={...program('GRADUATED'),id:'old',title:'تخصص سابق'}
+  const mixed={...student('active'),programs:[self,graduate]}
+  const paths:[CampusContext,CampusProgram|undefined,string][]=[
+    ...cases.map(([account,expected]):[CampusContext,CampusProgram|undefined,string]=>[account,account.programs[0],expected]),
+    [{...guest,name:'QA',role:'DISABLED'},undefined,'DDDDDDDHHH'],
+    [{...guest,name:'QA',role:'UNVERIFIED'},undefined,'DDDDDDDDDD'],
+    [mixed,self,'DEEEDDDEEE'],[mixed,graduate,'DDDEDEEEEE'],
+    [{...mixed,programs:[self]},self,'DEEEDDDEEE'],
+  ]
+  const rejected={...program('rejected'),applicantOnly:true}
+  paths.push([{...mixed,programs:[rejected]},rejected,'DDDDHDDDDD'])
+  for(const [account,selected,expected] of paths){
+    const doors=rooms.map(id=>campusDoor(id,account,selected))
+    expect(doors.map(d=>d.access[0].toUpperCase()).join('')).toBe(expected)
+    for(const d of doors)if(d.access==='door'){
+      expect(d.label.trim()).toBeTruthy()
+      expect(d.message.trim()).toBeTruthy()
+      expect(d.href).toMatch(/^\//)
+    }
+    const {parseCampusQuestion}=await import('../../src/lib/campus-talk')
+    for(const desk of directory)for(const question of campusSuggestions(desk.id,account,selected,desk.topics.map(t=>t.question))){
+      const parsed=parseCampusQuestion({desk:desk.id,question,programId:selected?.id})
+      expect(parsed).toBeTruthy()
+      const reply=answerCampusQuestion(parsed!,account)
+      expect(reply?.desk).toBeTruthy()
+      expect(reply?.answer.trim()).toBeTruthy()
+      if(account.name)expect(reply?.answer).not.toMatch(/سجّل الدخول|سجل الدخول/)
+      if(account.staffSummary)expect(reply?.answer).not.toMatch(/فاتورتك|سجلك|مشرفك/)
+    }
+  }
+})

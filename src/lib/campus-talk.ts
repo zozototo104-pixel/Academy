@@ -1,6 +1,6 @@
 import { campusDoor, paymentReview, restrictedCampusAccount } from './campus-door'
 import { officeIntent } from './campus-specialties'
-import { emailSteps, examStepsFor, retrySteps, raiseSteps, grantSteps, registrationSteps, trackingSteps, paymentSteps } from './campus-procedures'
+import { emailSteps, examStepsFor, retrySteps, raiseSteps, grantStepsFor, registrationStepsFor, trackingSteps, paymentSteps } from './campus-procedures'
 import { directory, faculty, halls } from '../components/campus/campus-data'
 import { asksGradeReview, asksTuitionInstallment, asksExamRecord, campusDestination, suggest, type CampusIntent } from './campus-intents'
 import type { CampusContext } from './campus-context'
@@ -58,7 +58,7 @@ function resolveTopic(intent: CampusIntent, text: string, signedIn = false, stat
       return { desk: 'administration',
       advice: 'للتصعيد افتح التواصل مع الأكاديمية وأرسل ملخصًا واحدًا. مثال «راجعت مكتب … بخصوص … بتاريخ … وكانت النتيجة … وأطلب مراجعة …». أرفق الإثبات بعد إخفاء أي رمز أو بيانات مالية واحتفظ بنسخة للمتابعة. لم تُرسل شكوى من هذا الحوار.' }
     case 'scholarship': return { desk: 'finance-scholarships', cards: card => ['مراجعة المنحة', 'منحة ممتلئة'].includes(card.label),
-        advice: grantSteps }
+        advice: grantStepsFor(signedIn) }
     case 'installments': return { desk: 'finance-scholarships', personal: true,
       cards: card => ['خطة الرسوم والتقسيط','حالة التقسيط','مراجعة الفاتورة','سجل المدفوعات'].includes(card.label),
       advice: 'للتقسيط، افتح المدفوعات واختر خطة البرنامج. إن ظهر التماس التقسيط فاكتب المبلغ المتاح والسبب والجدول المقترح ثم أرسله وتابع القرار. عند وجود فاتورة مفتوحة تابعها قبل إنشاء دفعة أخرى. للاسترداد أرسل للإدارة رقم الفاتورة وسبب الطلب وتاريخ الدفع واطلب قرارًا مكتوبًا. لا يُعتمد أي منهما تلقائيًا.' }
@@ -129,7 +129,7 @@ function resolveTopic(intent: CampusIntent, text: string, signedIn = false, stat
       advice: trackingSteps,
       personal: true, cards: card => card.href === '/apply?tab=track' }
     case 'register': return { desk: 'admissions-officer',
-      advice: registrationSteps,
+      advice: registrationStepsFor(signedIn),
       cards: card => card.href.startsWith('/apply?program=') }
   }
 }
