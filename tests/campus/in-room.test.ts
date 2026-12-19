@@ -51,3 +51,12 @@ test('admin office opens one campus section and never a different administration
   expect(serviceSource('/admin?tab=campus&section=users')).toBeNull()
   expect(serviceSource('/admin?tab=campus&section=study&userId=other')).toBeNull()
 })
+
+test('lecture hall mounts only the two supported views inside the campus', () => {
+  const board = '/campus/lectures/qa-2'
+  expect(serviceSource(board + '?view=meetings')).toBe(board + '?view=meetings')
+  expect(serviceSource(board + '?view=recordings')).toBe(board + '?view=recordings')
+  for (const query of ['view=other', 'view=recordings&programId=other', 'view=meetings&view=recordings']) {
+    expect(serviceSource(board + '?' + query)).toBeNull()
+  }
+})

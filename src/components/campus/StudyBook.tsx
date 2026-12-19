@@ -37,7 +37,7 @@ export function ReadingDesk({reading,turn}:{reading:boolean;turn:number}) {
   </div>
 }
 
-export function StudyBook({programId,id,close,full,onTurn}:{onTurn:(delta:number)=>void;programId:string;id:string;close:()=>void;full:()=>void}) {
+export function StudyBook({programId,id,close,full,onTurn,closeLabel="العودة للخطة"}:{onTurn:(delta:number)=>void;programId:string;id:string;close:()=>void;full?:()=>void;closeLabel?:string}) {
   const [data,set]=useState<UnitData>();
   const [error,report]=useState("");
   const [zoom,resize]=useState(18);
@@ -87,13 +87,13 @@ export function StudyBook({programId,id,close,full,onTurn}:{onTurn:(delta:number
   }
   return <div className="space-y-2 rounded-xl bg-[#583726] p-2">
     <header className="flex flex-wrap items-center justify-between gap-2">
-      <button className={control} onClick={close}>العودة للخطة</button>
+      <button className={control} onClick={close}>{closeLabel}</button>
       <strong className="text-amber-100">{data?.unit.title}</strong>
-      <button className={control} onClick={full}>الوحدة كاملة ومرفقاتها</button>
+      {full && <button className={control} onClick={full}>الوحدة كاملة ومرفقاتها</button>}
     </header>
     {error && <p role="alert" className="bg-white p-2">{error}</p>}
     {!data&&!error&&<p role="status" className="text-white">جارٍ فتح الكتاب…</p>}
-    {data && !section && <p className="text-white">لم نجد أقسام قراءة في هذه الوحدة. افتح الوحدة كاملة لمراجعة موادها.</p>}
+    {data && !section && <p className="text-white">لم نجد أقسام قراءة في هذه الوحدة. {full ? " افتح الوحدة كاملة لمراجعة موادها." : ""}</p>}
     {section && <>
       <StudyPulse kind="unit" id={id}/>
       <div className="flex flex-wrap gap-2">

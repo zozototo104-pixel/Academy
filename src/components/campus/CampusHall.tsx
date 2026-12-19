@@ -170,6 +170,14 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
         <button className={btn} onClick={()=>openService({href:"/dashboard/program/"+encodeURIComponent(selected.id)+"?section=units",label:"استكمال الدراسة"})}>استكمال الدراسة والاختبارات</button>
         <p>تظهر أيضًا أي لقاءات مشتركة يتيحها لك البرنامج.</p>
       </div>}
+      {data?.role==="STUDENT" && selected?.state==="active" && selected.lectures && selected.studyMode!=="AI_SELF_STUDY" &&
+        <nav aria-label="خدمات قاعة المحاضرات" className="flex flex-wrap gap-2">
+          {([["meetings","لقاءاتي مع المشرف"],["recordings","المحاضرات المنشورة"]] as const).map(([view,label])=>
+            <button key={view} type="button" className={btn} onClick={()=>openService({
+              href:"/campus/lectures/"+encodeURIComponent(selected.id)+"?view="+view,
+              label:label+" · "+selected.title,
+            })}>{label}</button>)}
+        </nav>}
       <CampusBoard key={selected?.id ?? program} programId={selected?.id ?? program} initial={program?"":props.initialSession}/>
     </>:<SharedSpace key={"space-"+id} place={id} programs={programs}/>}
     {data&&!data.admin&&<Review key={"review-"+id} desk={id} tickets={props.tickets} service={requests[id]}/>}
@@ -180,12 +188,7 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
     {target&&!data?.staffSummary&&<div className="flex flex-wrap gap-3"><button className={btn} onClick={()=>choose(target[0])}>{target[1]}</button><InRoomAction className={btn} href={target[2]} label={target[3]}/></div>}
     {id==="research-centre"&&<button className={btn} onClick={()=>library("research")}>تصفّح الأبحاث المنشورة</button>}
     {!data?.staffSummary&&(id==="practice"||id==="lecture-hall")&&<>
-      <div className="flex flex-wrap gap-2">{data?.role==="STUDENT" && selected?.studyMode==="HUMAN_LECTURER" &&
-        <button className={btn} onClick={()=>openService({
-          href:"/campus/lectures/"+encodeURIComponent(selected.id),
-          label:"المحاضرات والتسجيلات · "+selected.title,
-        })}>دخول المحاضرات الرسمية والتسجيلات</button>}
-      <button className={btn} onClick={()=>choose("lecturer",selected?.id)}>اسأل المحاضر الافتراضي</button><button className={btn} onClick={()=>library("unit")}>شرائح من المحاضرات المنشورة</button></div>
+      <div className="flex flex-wrap gap-2">      <button className={btn} onClick={()=>choose("lecturer",selected?.id)}>اسأل المحاضر الافتراضي</button><button className={btn} onClick={()=>library("unit")}>شرائح من المحاضرات المنشورة</button></div>
       <p className="text-sm">اضغط «دخول القاعة» ثم «بدء المشاركة». يفتح الانضمام قبل المحاضرة بربع ساعة عند إتاحتها. داخل لقاء Zoom افتح «التفاعلات» ثم «رفع اليد» وانتظر السماح بالكلام. للتراجع اختر «خفض اليد».</p>
       {data?.role==="GUEST" && <><label>دروس التعريف بالأكاديمية <select className={input} value={lesson} onChange={e=>select(Number(e.target.value))}>{lessons.map(([name],i)=><option key={name} value={i}>{name}</option>)}</select></label>
       <Slides key={lesson} text={lessons[lesson][1]}/></>}
