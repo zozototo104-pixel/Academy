@@ -321,8 +321,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
   const [zoomExternalUrl, setZoomExternalUrl] = useState<string | null>(null)
   const [showZoomAudioHint, setShowZoomAudioHint] = useState(false)
   useEffect(() => {
-    if (!zoomConfig) { setShowZoomAudioHint(false); return }
-    setShowZoomAudioHint(true)
+    if (!zoomConfig) return
     const timeout = window.setTimeout(() => setShowZoomAudioHint(false), 12_000)
     return () => window.clearTimeout(timeout)
   }, [zoomConfig])
@@ -388,32 +387,33 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
   const [regError, setRegError] = useState<string | null>(null)
   const autoClaimTried = useRef(false)
 
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch(basePath, { cache: 'no-store' })
+  const load = useCallback((signal?: AbortSignal) => {
+    return fetch(basePath, { cache: 'no-store', signal }).then(async (res) => {
       const d = await res.json().catch(() => null)
+      if (signal?.aborted) return
       if (res.ok && d && typeof d.level === 'string') {
         const state = d as InviteState
         setData(state)
         setFailed(false)
         return state
-      } else {
-        setData({ level: 'NONE', joinOpen: false, joinOpensAt: '', effectiveStatus: '' })
       }
-    } catch {
-      setFailed(true)
-    }
+      setData({ level: 'NONE', joinOpen: false, joinOpensAt: '', effectiveStatus: '' })
+    }).catch(() => {
+      if (!signal?.aborted) setFailed(true)
+    })
   }, [basePath])
 
   useEffect(() => {
-    load()
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
   }, [load])
 
   // عدّاد تنازلي حي + تحديث دوري للحالة حتى ينعكس فتح الدخول تلقائياً
   useEffect(() => {
     if (!data || data.level === 'NONE') return
     const tick = setInterval(() => setNowMs(Date.now()), 1000)
-    const refresh = setInterval(load, 20_000)
+    const refresh = setInterval(() => void load(), 20_000)
     return () => {
       clearInterval(tick)
       clearInterval(refresh)
@@ -622,6 +622,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
       if (d.zoomSdk && !aiDeviceMode) {
         setZoomExternalUrl(d.meetingUrl)
         setZoomError(null)
+        setShowZoomAudioHint(true)
         setZoomConfig(d.zoomSdk)
       } else if (campus) {
         const url = new URL(d.meetingUrl)
