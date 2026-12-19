@@ -163,7 +163,7 @@ const compositeTopics: { id: string; title: string; match: RegExp; desk: Desk;
     cards: c => c.label === 'بحث التخرج' || c.href.includes('tab=thesis') },
   { id: 'certificates', title: 'الشهادة', match: /شهاد/, desk: 'research',
     cards: c => ['فتح الشهادات','مراجعة استحقاق الشهادة'].includes(c.label) },
-  { id: 'pay', title: 'الدفع والفواتير', match: /فاتور|ادفع|سداد|دفع(?!تي)/, desk: 'finance-scholarships',
+  { id: 'pay', title: 'الدفع والفواتير', match: /فاتور|فواتير|ادفع|سداد|دفع(?!تي)/, desk: 'finance-scholarships',
     cards: c => ['مراجعة الفاتورة','سجل المدفوعات'].includes(c.label) },
   { id: 'scholarship', title: 'المنح', match: /منح|اعفا/, desk: 'finance-scholarships',
     cards: c => ['مراجعة المنحة','منحة ممتلئة'].includes(c.label) },
@@ -327,12 +327,15 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         schedule.map(c=>c.title+' · '+c.detail).join('\n') || 'لا تظهر مواعيد مؤكدة. راجع جدول البرنامج.'].join('\n'),
         actions:record.state==='GRADUATED'?[{label:'قاعة الخريجين',href:'/campus/graduation'}]:[{label:'جدول البرنامج',href:programPage+'?section=schedule'}]}
     }
-    if (record.state && /كيف ادفع|فاتور|علي مصاري|كم علي|شو علي دفع/.test(text) && topics.length<=1) {
+    if (record.state && !reading && !exams && !/واجب|تكليف|تقسيط|استرداد/.test(text) && /كيف ادفع|فاتور|فواتير|علي مصاري|كم علي|شو علي دفع/.test(text) && topics.length<=1) {
       const bills = own.filter(c=>['مراجعة الفاتورة','سجل المدفوعات'].includes(c.label))
       const open = bills.filter(c=>c.label==='مراجعة الفاتورة')
+      if(!bills.length) return {desk:'finance-scholarships',intent:'payment-history',
+        answer:title+'\nلم تظهر فاتورة مرتبطة بهذا البرنامج في سجل المدفوعات المتاح. راجع فواتير الحساب قبل أي تحويل.',
+        actions:[{label:'عرض فواتير الحساب',href:'/dashboard?tab=payments'}]}
       if(!open.length) return {desk:'finance-scholarships',intent:'payment-history',
         answer:[title,...bills.map(c=>c.title+' · '+c.detail),'لا تظهر فاتورة مفتوحة لهذا البرنامج. لا تُعِد سداد فاتورة مدفوعة أو مُعفاة.'].join('\n'),
-        actions:bills.length?bills.map(action):[{label:'المدفوعات',href:'/dashboard?tab=payments'}]}
+        actions:bills.map(action)}
     }
     if (record.state==='active' && topics.length===1 && topics[0].id==='assignments')
       return compositeReply(topics,context,record.id,record.title)
@@ -650,6 +653,8 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (intent === 'register' && !facts.length) facts.push('لا يظهر برنامج مفتوح مطابق حاليًا. تأكد من اسم البرنامج وحالة التسجيل قبل تعبئة الطلب.')
   if (topic.personal && !facts.length) facts.push(absence(intent, context, program?.title))
   if (ownMode) facts.unshift(ownMode)
+  if(intent==='pay' && context.role==='STUDENT' && !relevant.length)
+    return {desk,intent,answer:facts.join('\n'),actions:[{label:'عرض فواتير الحساب',href:'/dashboard?tab=payments'}]}
   if(intent==='pay' && relevant.length && relevant.every(c=>c.label==='سجل المدفوعات')){
     return {desk,intent,answer:[...facts,'لا تُعِد سداد فاتورة مدفوعة أو مُعفاة. راجع سجل المدفوعات للاطلاع على إيصالاتك.'].join('\n'),
       actions:relevant.map(c=>({href:c.href,label:c.label+' · '+c.title}))}

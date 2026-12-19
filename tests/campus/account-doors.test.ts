@@ -159,3 +159,19 @@ test('lecture access follows program eligibility even without an upcoming sessio
   expect(campusDoor('lecture-hall',account,{...p,lectures:false}).access).toBe('door')
   expect(campusDoor('lecture-hall',account,{...p,studyMode:'AI_SELF_STUDY'}).access).toBe('door')
 })
+
+test('plural invoice questions do not give checkout or login steps without an open bill',()=>{
+  const account=student('active')
+  const query={desk:'lecturer' as const,question:'شو وضع فواتيري المعفاة؟',programId:'p'}
+  const missing=answerCampusQuestion(query,account)!
+  expect(missing.answer).toContain('برنامج تجريبي')
+  expect(missing.answer).toContain('لم تظهر فاتورة')
+  expect(missing.answer).not.toMatch(/سجّل الدخول|اختر وسيلة|ارفع صورة/)
+  expect(missing.actions?.[0].href).toBe('/dashboard?tab=payments')
+  account.cards.push({desk:'finance-scholarships',programId:'p',title:'QA-INV-001',detail:'مُعفاة',label:'سجل المدفوعات',href:'/dashboard?tab=payments&invoice=QA-INV-001'})
+  const waived=answerCampusQuestion(query,account)!
+  expect(waived.answer).toContain('QA-INV-001')
+  expect(waived.answer).toContain('مُعفاة')
+  expect(waived.answer).not.toMatch(/لم تظهر فاتورة مرتبطة|سجّل الدخول|اختر وسيلة/)
+  expect(waived.actions?.[0].href).toEndWith('invoice=QA-INV-001')
+})
