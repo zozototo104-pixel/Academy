@@ -209,6 +209,8 @@ export interface TextAiCallOpts {
   timeoutMs?: number
   // Checkpointed jobs can let the scheduler resume after a database interruption.
   preserveDbSettingsConnectionError?: boolean
+  // Checkpointed summary jobs need a typed wait if no request was sent.
+  reportPreflightProviderWait?: boolean
   stickyScope?: string
   userId?: string | null
   taskType?: string
@@ -4873,6 +4875,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   }
   const errors: string[] = []
   const attempts: TextAiAttemptDiagnostics[] = []
+  let preflightRetryAt: number | undefined
+  const notePreflightWait = (until: number | undefined, status?: number) => {
+    if (!effectiveOpts.reportPreflightProviderWait || !until || !Number.isFinite(until) || until <= Date.now()) return
+    if (status !== undefined && status !== 429 && (status < 500 || status > 599)) return
+    preflightRetryAt = preflightRetryAt === undefined ? until : Math.min(preflightRetryAt, until)
+  }
   const persistentCooldowns = await loadPersistentCooldowns()
   // Persist only the provider/model, never an API key. A new serverless
   // worker reconstructs the key from the current configured key pool.
@@ -5073,6 +5081,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         }
         if (memoryKeyCooldown || persistedKeyCooldown) {
           const cooldown = persistedKeyCooldown || memoryKeyCooldown
+          notePreflightWait(cooldown?.until, cooldown?.status)
           rememberCooldown(cooldown)
           if (cooldown) skippedCooldownUntil = skippedCooldownUntil == null ? cooldown.until : Math.min(skippedCooldownUntil, cooldown.until)
           noteNoCandidate(provider, model, `COOLDOWN(key)(${new Date((cooldown?.until || Date.now())).toISOString()})`)
@@ -5081,6 +5090,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         }
         if (memoryModelCooldown || persistedModelCooldown) {
           const cooldown = persistedModelCooldown || memoryModelCooldown
+          notePreflightWait(cooldown?.until, cooldown?.status)
           rememberCooldown(cooldown)
           if (cooldown) skippedCooldownUntil = skippedCooldownUntil == null ? cooldown.until : Math.min(skippedCooldownUntil, cooldown.until)
           noteNoCandidate(provider, model, `COOLDOWN(model)(${new Date((cooldown?.until || Date.now())).toISOString()})`)
@@ -5089,6 +5099,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         }
         const retryAt = await keyRateRetryAt(provider, currentKey, preserveDbError)
         if (retryAt != null) {
+          notePreflightWait(retryAt, 429)
           // This key has no slot until the next UTC window. Still try its
           // siblings before reporting a wait for the whole task.
           if (autoResolution.autoOverride) {
@@ -5344,6 +5355,10 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     const err: any = academicProviderUnavailable(attempts)
     if (skippedCooldownUntil) err.retryAt = new Date(skippedCooldownUntil).toISOString()
     throw err
+  }
+  if (preflightRetryAt !== undefined && attempts.length === 0 && preflightRetryAt > Date.now()) {
+    throw Object.assign(new Error('TEXT_AI_PREFLIGHT_PROVIDER_WAIT'), { code: 'TEXT_AI_PREFLIGHT_PROVIDER_WAIT',
+      retryAt: new Date(preflightRetryAt).toISOString() })
   }
   const failureMessage = errors.join(' | ') || 'TEXT_AI_ROUTER_FAILED'
   throw new Error(skipNotes.length ? `${failureMessage} || تخطّى: ${skipNotes.join('، ')}` : failureMessage)

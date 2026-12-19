@@ -1696,6 +1696,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       await check(await final(uploaded.fileVersion, title + ' تغيير غير معتمد'), 'reject unauthorized title change', 409)
       await check(await final(uploaded.fileVersion), 'submit official file')
       let processed = await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })
+      const providerWaitDeadline = Date.now() + 120_000
       for (let step = 0; step < 24 && processed.extractionStatus !== 'READY'; step++) {
         const modelCallsBefore = modelResponses.length
         let processorHttpStatus: number | undefined
@@ -1705,6 +1706,15 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
           await check(response, 'resume uploaded thesis using the real scheduled processor')
           processed = await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })
           if (processed.extractionStatus === 'FAILED') throw Error('Research processor reported incomplete/failed coverage')
+          if (!processed.extractionLockToken && processed.extractionLockedUntil &&
+              processed.extractionLockedUntil.getTime() > Date.now()) {
+            const until = processed.extractionLockedUntil.getTime()
+            if (until > providerWaitDeadline) throw Error('Synthetic research provider did not recover within the CI wait budget')
+            await expect.poll(() => Date.now(), {
+              timeout: Math.max(1, providerWaitDeadline - Date.now()),
+              message: 'Wait for the real stored research retry time',
+            }).toBeGreaterThanOrEqual(until)
+          }
         } catch (error) {
           // Disposable fixture only. Emit checkpoint metadata, never provider payloads,
           // thesis text, identifiers, URLs, environment variables or raw server logs.
