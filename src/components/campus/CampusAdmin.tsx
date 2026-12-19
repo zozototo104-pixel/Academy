@@ -61,8 +61,9 @@ export default function CampusAdmin() {
     });
   }
   useEffect(()=>{
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if((section==="library"||section==="prices"||section==="voice")&&!catalog&&!busy) void run(()=>load("",0));
-  },[section]); // eslint-disable-line react-hooks/exhaustive-deps, react-hooks/set-state-in-effect, react-hooks/set-state-in-effect
+  },[section]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const priceCard=(plan:"library"|"annual"|"voice")=>catalog&&(
     <form key={plan+JSON.stringify(catalog[plan])} className={card+" space-y-3"} onSubmit={e=>{
