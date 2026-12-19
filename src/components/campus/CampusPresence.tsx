@@ -1,5 +1,5 @@
 "use client";
-import {useEffect,useRef,useState} from "react";
+import {useEffect,useMemo,useRef,useState} from "react";
 import type {Location,Social} from "../../lib/campus-layout";
 import type {Person,seating} from "./campus-seats";
 import type {Program} from "./CampusDesk";
@@ -109,7 +109,7 @@ export function Seats({people,choose,manager=false,position,pendingSeat,seatNoti
     }).catch(()=>{if(active)fallback(true);});
     return ()=>{active=false;stage.current?.dispose();stage.current=null;};
   },[simple,position]);
-  const shown=pendingSeat&&pendingSeat!==mine?people.some(p=>p.mine)?people.map(p=>p.mine?{...p,seat:pendingSeat}:p):[...people,{seat:pendingSeat,mine:true,teacher:false,signal:"",zoom:false}]:people;
+  const shown=useMemo(()=>pendingSeat&&pendingSeat!==mine?people.some(p=>p.mine)?people.map(p=>p.mine?{...p,seat:pendingSeat}:p):[...people,{seat:pendingSeat,mine:true,teacher:false,signal:"",zoom:false}]:people,[people,pendingSeat,mine]);
   useEffect(()=>{if(loaded)stage.current?.draw(shown,offset);},[shown,loaded,offset]);
   const last=Math.max(1,...people.map(p=>p.seat||0));
   return <section className="space-y-2 rounded-xl bg-[#10253c] p-3 text-sm text-white">
