@@ -4,6 +4,7 @@ import { getCurrentUser } from '@/lib/auth'
 import { isVerifiedStudent } from '@/lib/student-record-ownership'
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
 import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
+import { enrollmentArchiveMode } from '@/lib/enrollment-status'
 import { graduationInvitation } from '@/lib/campus-graduation'
 
 export const dynamic = 'force-dynamic'
@@ -45,7 +46,7 @@ async function read(request: NextRequest, write: boolean) {
       orderBy: { issuedAt: 'desc' },
     })
     let pendingReview=false
-    const events: { started: boolean; completed: boolean; appointment: string; href: string; program: string; name?: string }[] = []
+    const events: { programId?: string; started: boolean; completed: boolean; appointment: string; href: string; program: string; name?: string }[] = []
     for (const cert of rows) {
       // Historical imports may predate enrollment links. Never match by name,
       // program title or email. Reject conflicting ownership even for legacy awards.
@@ -54,12 +55,15 @@ async function read(request: NextRequest, write: boolean) {
       if (cert.admissionId && cert.admission?.userId !== user.id) continue
       if (cert.enrollmentId && !cert.enrollment) continue
       const enrollment = cert.enrollment ?? (cert.legacy ? null : await db.enrollment.findFirst({
-        where: { userId: user.id, status: 'COMPLETED', certificateNo: cert.serial },
+        where: { userId: user.id, status: { in: ['COMPLETED','CERTIFIED'] }, certificateNo: cert.serial },
         select: { certificateNo: true, programId: true, userId: true, status: true },
       }))
       if (!enrollment && !cert.legacy) continue
-      if (enrollment && (enrollment.userId !== user.id || enrollment.status !== 'COMPLETED' ||
-          (enrollment.certificateNo !== cert.serial && (!cert.legacy || enrollment.certificateNo)) ||
+      // Keep historical imports with no recorded number limited to the original
+      // completed enrollment. A certified enrollment must match the issued serial.
+      const historical = cert.legacy && enrollment?.status === 'COMPLETED' && !enrollment.certificateNo
+      if (enrollment && (enrollment.userId !== user.id ||
+          (!historical && (enrollmentArchiveMode(enrollment) !== 'GRADUATED' || enrollment.certificateNo !== cert.serial)) ||
           (cert.admission?.programId && cert.admission.programId !== enrollment.programId))) continue
       if (cert.ceremony && cert.ceremony.userId !== user.id) continue
       if (!(await evaluateCertificateRecordEligibility(cert)).ok) {pendingReview=true;continue}
@@ -88,7 +92,7 @@ async function read(request: NextRequest, write: boolean) {
       }
       const { appointment, href } = graduationInvitation(cert)
       const previous = cert.legacy || Date.now() - cert.issuedAt.getTime() > 25 * 3600000
-      events.push({ started: !!cert.ceremony, completed: !!cert.ceremony?.completedAt,
+      events.push({ programId: enrollment?.programId ?? cert.admission?.programId ?? undefined, started: !!cert.ceremony, completed: !!cert.ceremony?.completedAt,
         appointment: previous ? 'احتفالك متاح الآن' : appointment, href, program: cert.program, ...(id ? { name: cert.holderName } : {}) })
     }
     return id && !events.length ? reply({}, 404) : reply({ events, pendingReview })

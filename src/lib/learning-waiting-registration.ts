@@ -16,10 +16,53 @@ export function waitingFinanceReady(payments: FinancialRow[], price: number, app
 }
 
 import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims } from './learning-cohort-refund-claims'
-import { isHumanLecturerAdmission, legacyStudyChoiceWhere } from './study-mode-choice'
+import { isHumanLecturerAdmission, legacyStudyChoiceWhere, STUDENT_STUDY_MODES } from './study-mode-choice'
 export { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims }
 
 type Reservation = { admissionId: string; userId: string; programId: string }
+
+const PRE_PLAN_HUMAN_STATUSES = ['AWAITING_FEE', 'UNDER_REVIEW', 'DOCUMENTS_NEED_REPLACEMENT', 'AWAITING_TUITION']
+
+export function isPrePlanHumanWaitingStatus(status: string) {
+  return PRE_PLAN_HUMAN_STATUSES.includes(status)
+}
+
+// The official student list and the Campus desk read the same owner-scoped
+// applications; no waiting row is required while the human route is prepared.
+export function readPrePlanHumanAdmissions(tx: Prisma.TransactionClient, userId: string) {
+  return tx.admissionApplication.findMany({
+    where: {
+      userId,
+      studyModeChoice: STUDENT_STUDY_MODES.HUMAN_LECTURER,
+      status: { in: PRE_PLAN_HUMAN_STATUSES },
+      programId: { not: null },
+      learningWaitingRegistration: null,
+    },
+    select: {
+      id: true,
+      programId: true,
+      program: true,
+      status: true,
+      studyModeChoice: true,
+      programRef: {
+        select: {
+          titleAr: true,
+          active: true,
+          learningPlan: {
+            select: {
+              status: true,
+              teachingMode: true,
+              deferredEnrollmentEnabled: true,
+              supervisor: { select: { role: true, status: true } },
+            },
+          },
+        },
+      },
+    },
+    orderBy: { createdAt: 'desc' },
+  })
+}
+
 
 // Shared by the student's list and the locked write. Preserve all accounting
 // rows; eligibility is read-only and rejects already activation-ready credit.

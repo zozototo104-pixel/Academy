@@ -7,14 +7,14 @@ import { readableProgressiveAssignments } from '@/lib/cohort-study-resource-visi
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { notify } from '@/lib/notify'
 import { prismaWriteCode, submissionChangedMessage } from '@/lib/assignment-submission-version'
-import { cleanAcademicOutput, looksLikeBrokenGeneratedArabic } from '@/lib/academic-output-quality'
+import { studentAssignments, inCurrentCurriculum, linkedUnitSelect } from '@/lib/student-assignments'
 import { deleteStoredFile, getStorageDownloadPathForKey, storeFileBuffer, storageErrorMessage } from '@/lib/storage'
-import { assignmentDueAtWithRenewal, assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
+import { assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
 import { storedSemesterApproval } from '@/lib/semester-approval'
 import { validateAdmissionFileSignature } from '@/lib/file-signature'
 import { submissionWindowCheck, windowContextFor } from '@/lib/semester-lifecycle'
 import { hasApprovedReopenGrant } from '@/lib/reopen-appeals'
-import { STUDY_READ_ENROLLMENT_STATUSES, enrollmentArchiveMode } from '@/lib/enrollment-status'
+import { enrollmentArchiveMode } from '@/lib/enrollment-status'
 
 const MAX_FILE_SIZE = 6 * 1024 * 1024
 const ALLOWED_MIME = new Set([
@@ -29,27 +29,11 @@ const ALLOWED_MIME = new Set([
 ])
 const ALLOWED_EXT = /\.(pdf|doc|docx|xls|xlsx|txt|png|jpe?g)$/i
 
-type AssignmentEnrollment = { createdAt: Date; extensionDays: number }
-type AssignmentUnit = { id: string; semester: number; order: number }
-
 const submissionProgramSelect = {
   id: true, titleAr: true, category: true, maxStudyDays: true, semestersCount: true,
   learningPlan: { select: { progressiveMaterialsEnabled: true } },
 } as const
 type SubmissionAssignment = Prisma.ProgramAssignmentGetPayload<{ include: { program: { select: typeof submissionProgramSelect } } }>
-
-type AssignmentCurriculum = Pick<SubmissionAssignment, 'programId' | 'cohortCurriculumVersionId'>
-type LinkedUnitCurriculum = { programId: string; cohortCurriculumVersionId: string | null; status: string }
-
-function inCurrentCurriculum(assignment: AssignmentCurriculum, unit: LinkedUnitCurriculum | undefined, versionId: string | null) {
-  if (assignment.cohortCurriculumVersionId && assignment.cohortCurriculumVersionId !== versionId) return false
-  // A linked cohort unit is also an audience boundary, even for assignments
-  // with no explicit version or with a source book shared by both cohorts.
-  return !unit?.cohortCurriculumVersionId || (unit.programId === assignment.programId
-    && unit.cohortCurriculumVersionId === versionId && unit.status === 'APPROVED')
-}
-
-const linkedUnitSelect = { id: true, programId: true, cohortCurriculumVersionId: true, status: true } as const
 
 async function visibleForFirstSubmission(client: Prisma.TransactionClient, userId: string, assignment: SubmissionAssignment) {
   const unit = assignment.unitId
@@ -65,124 +49,22 @@ function unavailableAssignmentSource() {
   return NextResponse.json({ error: 'مصدر هذا الواجب غير متاح لك حاليًا.', code: 'ASSIGNMENT_SOURCE_NOT_RELEASED' }, { status: 403 })
 }
 
-function mapAssignment(a: any, enrollment: AssignmentEnrollment, units: AssignmentUnit[], semesterOpenedAt?: Date | null, showPrompt = true) {
-  const window = assignmentWindow({
-    enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
-    semester: a.semester, unitId: a.unitId, dueDays: a.dueDays,
-    dueAtFixed: a.dueAt, program: a.program, units, semesterOpenedAt,
-  })
-  const submission = a.submissions?.[0] || null
-  const title = showPrompt ? cleanAcademicOutput(a.title, 220) : 'تسليم واجب محفوظ'
-  const description = showPrompt ? cleanAcademicOutput(a.description, 6000) : 'محتوى هذا الواجب غير متاح حاليًا. يمكنك الاطلاع على تسليمك السابق.'
-  const rubric = showPrompt && a.rubric ? cleanAcademicOutput(a.rubric, 2200) : null
-  if (looksLikeBrokenGeneratedArabic(`${title}. ${description}`)) return null
-  return {
-    id: a.id,
-    programId: a.programId,
-    programTitle: a.program?.titleAr,
-    title,
-    description,
-    semester: a.semester,
-    unitId: showPrompt ? a.unitId ?? null : null,
-    type: a.type,
-    points: a.points,
-    weight: a.weight,
-    dueDays: a.dueDays,
-    dueAt: window.dueAt,
-    opensAt: window.opensAt,
-    dueMode: window.mode,
-    rubric,
-    status: a.status,
-    submitted: !!submission,
-    submission: submission ? {
-      id: submission.id,
-      answerText: submission.answerText,
-      fileName: submission.fileName,
-      fileUrl: submission.fileStorageKey ? getStorageDownloadPathForKey(submission.fileStorageKey) : null,
-      downloadUrl: submission.fileStorageKey ? getStorageDownloadPathForKey(submission.fileStorageKey) : null,
-      mimeType: submission.mimeType,
-      size: submission.size,
-      status: submission.status,
-      score: submission.score,
-      feedback: submission.feedback,
-      submittedAt: submission.submittedAt,
-      gradedAt: submission.gradedAt,
-    } : null,
-  }
-}
-
 // GET /api/assignments?programId=xxx — واجبات الطالب المنشورة في برامجه
 export async function GET(req: NextRequest) {
   try {
     const user = await requireUser()
     const programId = req.nextUrl.searchParams.get('programId') || undefined
-    const enrollments = await db.enrollment.findMany({
-      where: { userId: user.id, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] }, ...(programId ? { programId } : {}) },
-      select: { id: true, programId: true, createdAt: true, extensionDays: true, cohortCurriculumVersionId: true },
-    })
-    const enrollmentMap = new Map(enrollments.map((e) => [e.programId, e]))
-    const programIds = enrollments.map((e) => e.programId)
-    if (programIds.length === 0) return NextResponse.json({ assignments: [] })
-
-    // Previous-semester approval dates anchor advanced-semester deadlines:
-    // one bulk read for every enrollment, keyed by enrollment + semester.
-    const approvalRows = await db.semesterResultApproval.findMany({
-      where: { enrollmentId: { in: enrollments.map((e) => e.id) } },
-      select: { enrollmentId: true, semester: true, decidedAt: true, updatedAt: true, createdAt: true },
-    })
-    const renewals = await db.programExtensionRequest.findMany({
-      where: { enrollmentId: { in: enrollments.map(e => e.id) }, status: 'APPROVED', validUntil: { gt: new Date() } },
-      orderBy: { validUntil: 'desc' }, select: { enrollmentId: true, semester: true, validUntil: true },
-    })
-    const openedAtByKey = new Map(approvalRows.map((ap) => [`${ap.enrollmentId}:${ap.semester}`, semesterOpenedAtFromApproval(ap)]))
-
-    const scopes = await Promise.all(enrollments.map(async enrollment => {
-      const [academic, current] = await Promise.all([
-        getAcademicCohortScopeForEnrollment(db, enrollment),
-        enrollment.cohortCurriculumVersionId
-          ? getCurrentCohortContentScope(db, user.id, enrollment.programId) : null,
-      ])
-      return { programId: enrollment.programId, academic, currentVersionId: current?.versionId ?? null }
-    }))
-    const scopeByProgram = new Map(scopes.map(s => [s.programId, s] as const))
-    const units = await db.unit.findMany({
-      where: { OR: scopes.map(s => ({ programId: s.programId, ...s.academic.unit })) },
-      select: { id: true, programId: true, semester: true, order: true },
-    })
-    const unitsByProgram = new Map<string, AssignmentUnit[]>()
-    for (const unit of units) unitsByProgram.set(unit.programId, [...(unitsByProgram.get(unit.programId) || []), unit])
-
-    const assignments = await db.programAssignment.findMany({
-      where: { programId: { in: programIds }, status: 'PUBLISHED' },
-      orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }],
-      include: {
-        program: { select: { titleAr: true, category: true, maxStudyDays: true, semestersCount: true, learningPlan: { select: { progressiveMaterialsEnabled: true } } } },
-        submissions: { where: { userId: user.id }, take: 1 },
-      },
-    })
-
-    const linkedUnitIds = [...new Set(assignments.flatMap(a => a.unitId ? [a.unitId] : []))]
-    const linkedUnits = linkedUnitIds.length ? await db.unit.findMany({
-      where: { id: { in: linkedUnitIds } }, select: linkedUnitSelect,
-    }) : []
-    const linkedUnitsById = new Map(linkedUnits.map(u => [u.id, u] as const))
-    const audienceAllows = (a: (typeof assignments)[number]) => inCurrentCurriculum(
-      a, a.unitId ? linkedUnitsById.get(a.unitId) : undefined, scopeByProgram.get(a.programId)?.currentVersionId ?? null,
-    )
-    const progressive = assignments.filter(a => a.program.learningPlan?.progressiveMaterialsEnabled && audienceAllows(a))
-    const readable = await readableProgressiveAssignments(db, user.id, progressive)
-
-    return NextResponse.json({ assignments: assignments.map((a) => {
-      const showPrompt = audienceAllows(a) && (!a.program.learningPlan?.progressiveMaterialsEnabled || readable.has(a.id))
-      // Existing submissions are the student's record, not an entitlement to
-      // the current prompt or source. Keep their history and deadline rules.
-      if (!showPrompt && !a.submissions.length) return null
-      const enrollment = enrollmentMap.get(a.programId)!
-      const openedAt = openedAtByKey.get(`${enrollment.id}:${a.semester - 1}`) ?? null
-      const mapped = mapAssignment(a, enrollment, unitsByProgram.get(a.programId) || [], openedAt, showPrompt)
-      const renewal = renewals.find(g => g.enrollmentId === enrollment.id && (g.semester === null || g.semester === a.semester))
-      return mapped ? { ...mapped, dueAt: assignmentDueAtWithRenewal(mapped.dueAt, renewal?.validUntil) } : mapped
-    }).filter(Boolean) })
+    const assignments = await studentAssignments(user, programId)
+    return NextResponse.json({ assignments: assignments.map(({ submission, ...assignment }) => {
+      if (!submission) return { ...assignment, submission: null }
+      const fileUrl = submission.fileStorageKey ? getStorageDownloadPathForKey(submission.fileStorageKey) : null
+      return { ...assignment, submission: {
+        id: submission.id, answerText: submission.answerText, fileName: submission.fileName,
+        fileUrl, downloadUrl: fileUrl, mimeType: submission.mimeType, size: submission.size,
+        status: submission.status, score: submission.score, feedback: submission.feedback,
+        submittedAt: submission.submittedAt, gradedAt: submission.gradedAt,
+      } }
+    }) })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
     console.error('student assignments GET error:', e)

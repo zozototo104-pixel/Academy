@@ -1,3 +1,4 @@
+import { staffLectureScope } from '@/lib/campus-staff'
 import {classroomPeers,socialValue} from '@/lib/campus-peers'
 import type {Contact,Peer} from '@/lib/campus-layout'
 import {lectureOpen} from '@/lib/campus-lecture-gate'
@@ -21,6 +22,7 @@ function validInk(ink:unknown){
   return Array.isArray(ink)&&ink.length<=100&&ink.every(line=>typeof line==='string'&&line.length<=3000&&/^(?:[0-9]{1,3},[0-9]{1,3} )*[0-9]{1,3},[0-9]{1,3}$/.test(line))
 }
 async function handle(req:NextRequest,write:boolean){
+  const receivedAt=new Date()
   try{
     if(write && (req.headers.get('sec-fetch-site')!=='same-origin'|| !req.headers.get('content-type')?.startsWith('application/json')))return denied()
     const user=await getCurrentUser()
@@ -31,8 +33,7 @@ async function handle(req:NextRequest,write:boolean){
     if(!manager&&(user.role!=='STUDENT'||!user.emailVerifiedAt))return denied()
     const now=new Date()
     const id=req.nextUrl.searchParams.get('id')
-    const scope=user.role==='ADMIN'?{}:manager?
-      {OR:[{lecturerId:user.id},{lecturerId:null,series:{supervisorId:user.id}}]}:
+    const scope=manager?staffLectureScope(user):
       {series:studentLectureAudience(user.id,await getActiveLectureProgramIds(user.id,false,true))}
     const rows=await db.lectureSession.findMany({
       where:{...scope,...(id?{id}:{}),status:{in:['LIVE','SCHEDULED']},startsAt:{lte:new Date(now.getTime()+900000)},endsAt:{gt:now}},
@@ -106,7 +107,7 @@ async function handle(req:NextRequest,write:boolean){
           const prior=await db.campusPresence.findUnique({where:{actor},select:{room:true,tab:true,updatedAt:true,social:true}})
           // A live seat in the 3D room owns its peer consent and chat.
           if(prior&&prior.tab!==body.tab&&prior.updatedAt>=cutoff()&&(prior.social||prior.room===room))return result({ok:true})
-          const ok=await pulse({actor,room,tab:body.tab,role:user.role,place:'lecture-hall',signal:'',zoom:!manager&&body.zoom===true,seated:!manager})
+          const ok=await pulse({receivedAt,actor,room,tab:body.tab,role:user.role,place:'lecture-hall',signal:'',zoom:!manager&&body.zoom===true,seated:!manager})
           if(ok){
             const stamp={tab:body.tab,place:'lecture-hall',seen:new Date()}
             await db.campusOfficeStatus.upsert({where:{userId:user.id},create:{userId:user.id,...stamp},update:stamp})
@@ -117,7 +118,7 @@ async function handle(req:NextRequest,write:boolean){
         canShare=!early&&own?.status==='PRESENT'&&!!own.confirmedAt
         const social=canShare?socialValue(body.social):undefined
         const hand=!manager&&await table.findFirst({where:{...base,slot:mine,updatedAt:{gte:new Date(Date.now()-day)}},select:{slot:true}})
-        if(!await pulse({social,actor,room,tab:body.tab,role:user.role,place:'lecture-hall',signal:hand?'hand':!manager&&['applause','writing','wave'].includes(body.signal)?body.signal:'',zoom:!manager&&body.zoom===true,seat:body.seat,preferred:body.preferred,seated:!manager}))
+        if(!await pulse({receivedAt,social,actor,room,tab:body.tab,role:user.role,place:'lecture-hall',signal:hand?'hand':!manager&&['applause','writing','wave'].includes(body.signal)?body.signal:'',zoom:!manager&&body.zoom===true,seat:body.seat,preferred:body.preferred,seated:!manager}))
           return result({error:'المقعد مشغول. اختر مقعدًا آخر.'},409)
         const seated=await occupants(room,actor)
         let labels:Map<number,Peer>|undefined

@@ -58,7 +58,16 @@ test('private graduation rechecks owner, valid record and eligibility on receipt
     assert.equal((await (await GET(req(''))).json()).events[0].name,undefined)
     const item=(await (await GET(req())).json()).events[0]
     assert.equal(item.name,'graduate')
+    assert.equal(item.programId,'p')
     assert.equal(item.serial,undefined)
+    row.enrollment.status='CERTIFIED'
+    assert.equal((await GET(req())).status,200)
+    row.enrollment.certificateNo='other'
+    assert.equal((await GET(req())).status,404)
+    row.enrollment.certificateNo='123'
+    row.enrollment.status='ACTIVE'
+    assert.equal((await GET(req())).status,404)
+    row.enrollment.status='COMPLETED'
     const enter=(key=ticket)=>POST(req('?id=cert-1&action=enter','same-origin',key))
     assert.equal((await POST(req())).status,409)
     assert.equal((await enter()).status,200)

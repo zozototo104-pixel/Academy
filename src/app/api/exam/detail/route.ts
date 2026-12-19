@@ -1,3 +1,4 @@
+import { countedExamAttempts } from '@/lib/exam-attempt-count'
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
@@ -11,7 +12,6 @@ import { notifyAttemptNeedsReview } from '@/lib/exam-attempt-notifications'
 
 const UNIT_EXAM_DURATION_MIN = Math.max(1, Number(process.env.AACT_UNIT_EXAM_DURATION_MIN || 60))
 const STALE_SUBMITTED_REVIEW_MS = 2 * 60 * 60 * 1000 // Expired only after the bounded essay grading window
-const COMPLETED_UNIT_ATTEMPT_STATUSES = ['GRADED', 'EXPIRED', 'NEEDS_REVIEW']
 
 function outsideCohort() {
   return NextResponse.json({ error: 'امتحان الوحدة ليس ضمن المنهج المتاح لدفعتك حاليًا', code: 'UNIT_COHORT_NOT_AVAILABLE' }, { status: 403 })
@@ -131,7 +131,7 @@ export async function GET(req: NextRequest) {
       if (JSON.stringify(currentQuestions) !== JSON.stringify(questions)) throw new Error('UNIT_EXAM_CHANGED')
       const maxAttempts = await getExamMaxAttempts('UNIT', tx)
       const completedAttempts = await tx.examAttempt.count({
-        where: { userId: user.id, examId, status: { in: COMPLETED_UNIT_ATTEMPT_STATUSES }, createdAt: { gte: EXAM_ATTEMPT_POLICY_SINCE } },
+        where: { ...countedExamAttempts(user.id, EXAM_ATTEMPT_POLICY_SINCE), examId },
       })
       // A pending review takes precedence over the attempt limit: tell the student
       // that grading is unresolved rather than implying the result is final.

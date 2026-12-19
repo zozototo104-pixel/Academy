@@ -29,16 +29,13 @@ type ProgressUnit = {
   exam: { id: string; title: string } | null
 }
 
-function inCurriculum(row: { cohortCurriculumVersionId: string | null }, versionId: string | null) {
-  return row.cohortCurriculumVersionId == null || row.cohortCurriculumVersionId === versionId
-}
+import { inCurriculum, visibleProgressUnits, unitProgress } from '@/lib/unit-progress'
 
 async function presentResources<U extends ProgressUnit>(
   userId: string, versionId: string | null, restricted: boolean, visibleBookIds: ReadonlySet<string>,
   units: U[], assignments: ProgressAssignment[],
 ) {
-  const visibleUnits = units.filter(u => inCurriculum(u, versionId)
-    && (!restricted || (u.sourceBookId !== null && visibleBookIds.has(u.sourceBookId))))
+  const visibleUnits = visibleProgressUnits(units, versionId, restricted, visibleBookIds)
   const visibleUnitIds = new Set(visibleUnits.map(u => u.id))
   const candidateAssignments = assignments.filter(a => inCurriculum(a, versionId)
     && (!a.unitId || visibleUnitIds.has(a.unitId)))
@@ -146,10 +143,7 @@ export async function GET(req: NextRequest) {
     }
 
     const completedUnits: string[] = JSON.parse(enrollment.completedUnits || '[]')
-    const academicUnitIds = new Set(program.units.filter(u => inCurriculum(u, academicScope.versionId)).map(u => u.id))
-    const completedCount = new Set(completedUnits.filter(id => academicUnitIds.has(id))).size
-    const totalUnits = academicUnitIds.size
-    const progress = totalUnits ? Math.round((completedCount / totalUnits) * 100) : 0
+    const { completedCount, totalUnits, progress } = unitProgress(program.units, academicScope.versionId, completedUnits)
 
     // 12.2: امتحانا الفصلين المبنيان على الكتب المقررة + عدد الكتب
     const [readyExams, reviewCount, booksCount, knowledgeCount] = await Promise.all([

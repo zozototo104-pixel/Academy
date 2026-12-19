@@ -1,13 +1,45 @@
 "use client"
+import { InRoomAction } from "./CampusService";
+import dynamic from 'next/dynamic'
+import type { CertificateData } from '../aact/CertificateDialog'
 import Image from 'next/image'
 import { useEffect, useRef, useState } from 'react'
 import type { ceremony } from './graduation-scene'
 import { processional } from './graduation-audio'
 
-type Invitation={started:boolean;completed:boolean;name:string;program:string;appointment:string;href:string}
+const CertificateDialog = dynamic(() => import('../aact/CertificateDialog').then(m => m.CertificateDialog), {
+  loading: () => <p role="status">جارٍ فتح الشهادة…</p>,
+})
+
+function CeremonyCertificate({id}:{id:string}) {
+  const [selected,select]=useState<CertificateData|null>(null)
+  const [loading,busy]=useState(false)
+  const [error,report]=useState('')
+  async function view() {
+    busy(true)
+    report('')
+    try {
+      const res=await fetch('/api/certificates',{cache:'no-store'})
+      if(!res.ok) throw Error()
+      const {certificates}:{certificates:CertificateData[]}=await res.json()
+      const own=certificates.find(c=>c.id===id && c.type==='PROGRAM_COMPLETION')
+      if(own) select(own)
+      else report('لم تظهر شهادة هذا الحفل ضمن شهادات الحساب السارية. راجع مكتب الشهادات.')
+    } catch {
+      report('تعذّر تحميل الشهادة. تحقّق من الاتصال وأعد المحاولة.')
+    } finally { busy(false) }
+  }
+  return <>
+    <button className={button} disabled={loading} onClick={view}>{loading?'جارٍ التحقق…':'عرض شهادة التخرّج'}</button>
+    {error && <p role="alert">{error}</p>}
+    {selected && <CertificateDialog certificate={selected} open onClose={()=>select(null)}/>}
+  </>
+}
+
+type Invitation={programId?:string;started:boolean;completed:boolean;name:string;program:string;appointment:string;href:string}
 const path='/api/campus/graduation'
 const button='inline-block select-none rounded-full bg-[#f2ce82] px-5 py-3 text-base font-bold text-[#101e37] shadow disabled:opacity-60'
-export function Invitations({standalone=false}:{standalone?:boolean}){
+export function Invitations({standalone=false,programId}:{standalone?:boolean;programId?:string}){
   const [events,set]=useState<Omit<Invitation,'name'>[]>([])
   const [status,update]=useState('loading')
   useEffect(()=>{
@@ -24,17 +56,25 @@ export function Invitations({standalone=false}:{standalone?:boolean}){
     void load()
     return ()=>abort.abort()
   },[])
-  if(status==='review')return <p>يوجد سجل تخرّج بانتظار التحقق من الاستحقاق. راجع <a className="underline" href="/dashboard?tab=certs">شهاداتي</a> قبل دخول الحفل.</p>
-  if(!standalone&&status!=='ready')return <a href="/campus/graduation" className="underline">فتح حفلات التخرّج لكل الدفعات</a>
+  if(status==='review')return <p>يوجد سجل تخرّج بانتظار التحقق من الاستحقاق. راجع <InRoomAction className="underline" href="/dashboard?tab=certs" label="شهاداتي"/> قبل دخول الحفل.</p>
+  if(!standalone&&status!=='ready')return <InRoomAction href="/campus/graduation" className="underline" label="فتح قاعة الخريجين"/>
   if(status==='loading')return <p role="status">جارٍ البحث عن دعواتك…</p>
   if(status==='login')return <>
-    <p>سجّل الدخول بحساب الخريج في النافذة الجديدة ثم ارجع واضغط «عرض دعواتي».</p>
-    <a className={button} href="/login" target="_blank" rel="noopener noreferrer">تسجيل الدخول</a>
+    <p>سجّل الدخول بحساب الخريج ثم ارجع واضغط «عرض دعواتي».</p>
+    <InRoomAction className={button} href="/login" label="تسجيل الدخول"/>
     <button className="underline" onClick={()=>window.location.reload()}>عرض دعواتي</button>
   </>
   if(status==='error')return <button className={button} onClick={()=>window.location.reload()}>تعذّر جلب الدعوات · أعد المحاولة</button>
   if(!events.length)return standalone?<p>لم نجد شهادة إتمام سارية مرتبطة بحسابك. إذا كنت خرّيجًا، راجع مكتب الشهادات لربط سجلك القديم.</p>:null
-  return events.map(e=>e.completed?<p key={e.href}>اكتمل حفل تخرّجك · {e.program} · تم الاستلام · <a className={button} href={e.href}>استعادة صورة التخرّج</a></p>:<a className={button} href={e.href} key={e.href}>{e.started?'استكمال حفل تخرّجي':'حفل تخرّجي'} · {e.program} · {e.appointment}</a>)
+  const matching=programId?events.filter(e=>e.programId===programId):events
+  if(!matching.length)return <p>لا تظهر دعوة مرتبطة بهذا البرنامج. <InRoomAction className="underline" href="/campus/graduation" label="مراجعة دعوات الحساب والشهادات القديمة"/></p>
+  return matching.map(e=>{
+    const label=e.completed?'استعادة صورة التخرّج':(e.started?'استكمال حفل تخرّجي':'حفل تخرّجي')+' · '+e.program+' · '+e.appointment
+    return <div key={e.href}>
+      {e.completed&&<p>اكتمل حفل تخرّجك · {e.program} · تم الاستلام</p>}
+      {standalone?<a className={button} href={e.href}>{label}</a>:<InRoomAction className={button} href={e.href} label={label}/>}
+    </div>
+  })
 }
 export function Graduation({id}:{id:string}){
   const [event,set]=useState<Invitation>()
@@ -66,15 +106,15 @@ export function Graduation({id}:{id:string}){
     return ()=>{abort.abort();window.removeEventListener('pageshow',restore)}
   },[endpoint])
   return <main dir="rtl" className="grid min-h-dvh place-items-center bg-[#080f22] p-3 text-center text-white">
-    {event?<Reception key={endpoint} event={event} endpoint={endpoint}/>:<section className="space-y-5">
+    {event?<Reception id={id} key={endpoint} event={event} endpoint={endpoint}/>:<section className="space-y-5">
       <p role="status">{error||'جارٍ التحقّق من دعوة التخرّج…'}</p>
-      {error&&<><a className={button} href="/login" target="_blank" rel="noopener noreferrer">تسجيل الدخول</a>{' '}
+      {error&&<><InRoomAction className={button} href="/login" label="تسجيل الدخول"/>{' '}
         <button className={button} onClick={()=>window.location.reload()}>إعادة المحاولة</button></>}
     </section>}
   </main>
 }
 
-function Reception({event,endpoint}:{event:Invitation;endpoint:string}){
+function Reception({event,endpoint,id}:{id:string;event:Invitation;endpoint:string}){
   const canvas=useRef<HTMLCanvasElement>(null)
   const stage=useRef<ReturnType<typeof ceremony>|null>(null)
   const music=useRef<ReturnType<typeof processional>|null>(null)
@@ -187,8 +227,8 @@ function Reception({event,endpoint}:{event:Invitation;endpoint:string}){
       {phase==='check'&&<p>جارٍ التحقّق من الشهادة…</p>}
       {phase==='pose'&&!simple&&<p>ابتسم للصورة التذكارية مع اللجنة!</p>}
       {done&&<>
-        <h2 className="text-2xl font-black text-amber-200">تم تخرّجك من برنامج «{event.program}» وإصدار الشهادة الخاصة بك. ألف مبروك!</h2>
-        <a className={button} href="/dashboard?tab=certs">فتح شهاداتي</a>{' '}
+        <h2 className="text-2xl font-black text-amber-200">استلمت شهادة برنامج «{event.program}». ألف مبروك!</h2>
+        <CeremonyCertificate id={id}/>{' '}
         {photo?<a href={photo} download="graduation.jpg" className={button}>تحميل الصورة التذكارية</a>:<p>تعذّر حفظ الصورة، وتم تسجيل الاستلام.</p>}
         <p>اكتمل الحفل. يمكنك استعادة الصورة من رابط دعوتك دون تكرار الحفل.</p>
       </>}

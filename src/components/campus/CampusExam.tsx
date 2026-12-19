@@ -1,5 +1,6 @@
 "use client";
 
+import {InRoomAction} from "./CampusService";
 import { useRef, useState } from "react";
 
 type Work = { total: number; missingTitles: string[] };
@@ -97,12 +98,12 @@ export function CampusExam({ data, refresh }: { data: ExamRecord; refresh: () =>
       return <div key={e.id} className="my-3 border-t border-white/30 pt-2">
         <b>{e.title} · الفصل {e.semester}</b>
         {end && <p>نهاية فترة الفصل بتوقيت غزة · {new Date(end).toLocaleString("ar-PS",{ timeZone:"Asia/Gaza" })}</p>}
-        {ready && <a className="block underline" target="_blank" rel="noopener noreferrer" href={"/exam/" + encodeURIComponent(e.id) + "?kind=final"}>فتح شاشة امتحان الفصل والتحقق من المحاولة ↗</a>}
+        {ready && <InRoomAction className="block min-h-11 py-2 underline" href={"/exam/"+encodeURIComponent(e.id)+"?kind=final"} label={"امتحان الفصل · "+e.title}/>}
         <Raise data={data} exam={e} refresh={refresh} />
       </div>;
     })}
     <details><summary className="cursor-pointer">اختبارات الوحدات والتماس إعادة الفتح</summary>
-      {data.units.filter(u => u.examId).map(u => <a key={u.id} className="block py-2 underline" target="_blank" rel="noopener noreferrer" href={"/exam/" + encodeURIComponent(u.examId!)}>فتح اختبار {u.title} · الفصل {u.semester} ↗</a>)}
+      {data.units.filter(u => u.examId).map(u => <InRoomAction key={u.id} className="block min-h-11 py-2 underline" href={"/exam/"+encodeURIComponent(u.examId!)} label={"فتح اختبار "+u.title+" · الفصل "+u.semester}/>)}
       {!data.units.some(u => u.examId) && <p>لا يوجد اختبار وحدة ظاهر في سجلك.</p>}
     </details>
   </>;

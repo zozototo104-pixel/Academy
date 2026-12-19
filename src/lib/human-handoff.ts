@@ -490,33 +490,7 @@ export async function createHumanHandoffRequest(args: {
     select: { id: true },
   }).catch(() => null)
 
-  if (admins.length) {
-    await db.notification.createMany({
-      data: admins.map((admin) => ({
-        userId: admin.id,
-        type: 'AGENT',
-        title: 'طلب تواصل بشري من الوكيل الذكي',
-        body: body.slice(0, 1800),
-        link,
-      })),
-    }).catch(() => {})
-  }
-
-  const adminEmails = Array.from(new Set(admins.map((admin) => admin.email).filter((email): email is string => Boolean(email))))
-  if (adminEmails.length) {
-    const mailSubject = 'طلب تواصل بشري من الوكيل الذكي'
-    const html = makeBasicEmailHtml(mailSubject, body, absoluteLink)
-    const result: any = await sendMail({ to: adminEmails, subject: mailSubject, html, text: body }).catch((e: any) => ({ ok: false, error: e?.message || 'mail failed' }))
-    await db.emailLog.create({
-      data: {
-        to: adminEmails.join(','),
-        subject: mailSubject,
-        event: 'HUMAN_HANDOFF_REQUEST',
-        status: result?.ok ? (result?.skipped ? 'SKIPPED' : 'SENT') : 'FAILED',
-        error: result?.ok ? null : (result?.error || 'mail failed'),
-      },
-    }).catch(() => {})
-  }
+  await notifyHandoffAdmins(admins, body, link, absoluteLink, 'طلب تواصل بشري من الوكيل الذكي', 'HUMAN_HANDOFF_REQUEST')
 
   await db.auditLog.create({
     data: {
@@ -530,4 +504,35 @@ export async function createHumanHandoffRequest(args: {
   }).catch(() => {})
 
   return { ok: true, created: true, id: handoffRequest?.id || null }
+}
+
+export async function notifyHandoffAdmins(admins: { id: string; email: string }[], body: string,
+  link: string, absoluteLink: string, title: string, event: string) {
+  if (admins.length) {
+    await db.notification.createMany({
+      data: admins.map((admin) => ({
+        userId: admin.id,
+        type: 'AGENT',
+        title: title,
+        body: body.slice(0, 1800),
+        link,
+      })),
+    }).catch(() => {})
+  }
+
+  const adminEmails = Array.from(new Set(admins.map((admin) => admin.email).filter((email): email is string => Boolean(email))))
+  if (adminEmails.length) {
+    const mailSubject = title
+    const html = makeBasicEmailHtml(mailSubject, body, absoluteLink)
+    const result: any = await sendMail({ to: adminEmails, subject: mailSubject, html, text: body }).catch((e: any) => ({ ok: false, error: e?.message || 'mail failed' }))
+    await db.emailLog.create({
+      data: {
+        to: adminEmails.join(','),
+        subject: mailSubject,
+        event,
+        status: result?.ok ? (result?.skipped ? 'SKIPPED' : 'SENT') : 'FAILED',
+        error: result?.ok ? null : (result?.error || 'mail failed'),
+      },
+    }).catch(() => {})
+  }
 }

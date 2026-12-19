@@ -1,6 +1,6 @@
 import {test,expect} from "bun:test";
 import {stops,liftStop,campusRoute,floorOf, hallAt, halls, hallSolid, isBlocked} from "../../src/components/campus/campus-data";
-import {findStops,nextDirection} from "../../src/components/campus/CampusMap";
+import {findStops,nextDirection,mapSelection} from "../../src/components/campus/CampusMap";
 test("each destination can be reached from the lift and all floors have a route back",()=>{
   for(const s of stops){
     const f=floorOf(s.id);
@@ -43,3 +43,20 @@ test("study hall is a walkable west wing on the second floor",()=>{
   expect(hall.position.x).toBeLessThan(-16);
   expect(campusRoute(liftStop(2),true,hall.id,true).length).toBeGreaterThan(1);
 })
+
+test("search waits for the requested hall instead of choosing a related desk",()=>{
+  const results=findStops("قاعة المحاضرات");
+  const pending=halls.map(h=>h.id);
+  const desk=results.find(s=>!pending.includes(s.id));
+  expect(desk).toBeDefined();
+  expect(mapSelection(results,undefined,pending)).toBeUndefined();
+  expect(mapSelection(results,undefined,[])?.id).toBe("lecture-hall");
+  expect(mapSelection(results,desk,[])).toBe(desk);
+});
+
+test("a hidden study hall is never selected, even from a previous selection",()=>{
+  const results=findStops("قاعة المذاكرة");
+  expect(results[0]?.id).toBe("study-hall");
+  expect(mapSelection(results,undefined,["study-hall"])).toBeUndefined();
+  expect(mapSelection([],results[0],["study-hall"])).toBeUndefined();
+});

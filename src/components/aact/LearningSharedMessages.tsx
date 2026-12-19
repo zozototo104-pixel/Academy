@@ -1,6 +1,7 @@
 'use client'
 import {useEffect,useRef,useState} from 'react'
 import {api} from '@/lib/store'
+import {useSupervisionThread} from '@/hooks/use-supervision-thread'
 import {Button} from '@/components/ui/button'
 import {Input} from '@/components/ui/input'
 import {Textarea} from '@/components/ui/textarea'
@@ -10,37 +11,31 @@ const recipientLabel=(r:Recipient)=>r.fullName+' (طلب '+r.reference+')'
 type Directory={scope:'ADMIN'|'SUPERVISION';recipients:Recipient[];next:string|null}
 type Message={id:string;senderRole:string;content:string;mode:string;createdAt:string}
 function LearningMessageThread({recipient,scope}:{recipient:Recipient;scope:Directory['scope']}){
-  const [messages,setMessages]=useState<Message[]|null>(null)
+  const thread=useSupervisionThread<Message>(recipient.id,scope)
+  const {messages}=thread
   const [draft,setDraft]=useState('')
   const sending=useRef(false)
   const [busy,setBusy]=useState(false)
-  const [error,setError]=useState('')
-  const [refresh,setRefresh]=useState(0)
-  const readUrl='/api/supervisor/messages?'+new URLSearchParams({admissionId:recipient.id,scope}).toString()
-  useEffect(()=>{
-    const controller=new AbortController()
-    api<{messages:Message[]}>(readUrl,{signal:controller.signal})
-      .then(data=>{if(!controller.signal.aborted)setMessages(data.messages)})
-      .catch(e=>{if(!controller.signal.aborted){setMessages(null);setError(e instanceof Error?e.message:'تعذر تحميل المحادثة')}})
-    return ()=>controller.abort()
-  },[readUrl,refresh])
+  const [sendError,setError]=useState('')
+  const error=sendError||thread.error
   async function send(){
     if(!draft.trim()||sending.current||messages===null)return
     sending.current=true
     setBusy(true);setError('')
     try{
       await api('/api/supervisor/messages',{method:'POST',body:JSON.stringify({admissionId:recipient.id,content:draft.trim(),mode:'TEXT',scope})})
-      setDraft('');setRefresh(n=>n+1)
+      setDraft('');thread.refresh()
     }catch(e){setError(e instanceof Error?e.message:'تعذر إرسال الرسالة')}
     finally{sending.current=false;setBusy(false)}
   }
   return <article aria-label={'محادثة '+recipientLabel(recipient)} className="min-w-0 space-y-3 rounded-md border p-3">
     <div className="flex flex-wrap items-center justify-between gap-2"><h5 className="break-words font-bold">{recipientLabel(recipient)}</h5>
-      <Button type="button" variant="outline" disabled={busy} onClick={()=>{setError('');setRefresh(n=>n+1)}}>تحديث المحادثة</Button>
+      <Button type="button" variant="outline" disabled={busy} onClick={()=>{setError('');thread.refresh()}}>تحديث المحادثة</Button>
     </div>
     {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
     {messages===null&&!error&&<p role="status">جارٍ تحميل المحادثة…</p>}
     {messages&&<>
+      {thread.canLoadOlder&&<Button type="button" variant="outline" disabled={thread.loadingOlder} onClick={thread.loadOlder}>عرض الرسائل الأقدم</Button>}
       {messages.length===0&&<p className="text-sm">لا توجد رسائل في المحادثة.</p>}
       <ol className="space-y-2">{messages.map(m=><li key={m.id} className="break-words rounded bg-slate-50 p-2 text-sm">
         <span className="font-bold">{m.senderRole==='ADMIN'?'الإدارة':m.senderRole==='SUPERVISOR'?'المشرف':m.senderRole==='AI'?'المشرف الذكي':'الطالب'}</span>{' '}
@@ -91,7 +86,7 @@ export function LearningSharedMessages({programId,cohortId}:{programId:string;co
         <Button type="button" variant="outline" disabled={!pages.length} onClick={()=>{setSelected(null);setPages(p=>p.slice(0,-1))}}>المستلمون السابقون</Button>
         <Button type="button" variant="outline" disabled={!data.next} onClick={()=>{const next=data.next;if(next){setSelected(null);setPages(p=>[...p,next])}}}>المزيد من المستلمين</Button>
       </div>
-      {selected&&data.recipients.some(r=>r.id===selected.id)&&<LearningMessageThread key={selected.id} recipient={selected} scope={data.scope}/>}
+      {selected&&data.recipients.some(r=>r.id===selected.id)&&<LearningMessageThread key={data.scope+":"+selected.id} recipient={selected} scope={data.scope}/>}
     </>}
   </div>
 }

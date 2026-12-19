@@ -1,3 +1,4 @@
+import { countedExamAttempts } from '@/lib/exam-attempt-count'
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
@@ -14,7 +15,6 @@ import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { EXAM_ATTEMPT_POLICY_SINCE, getExamMaxAttempts, shouldRevealCorrectAnswers } from '@/lib/exam-attempt-policy'
 import { gradeObjectiveAnswer, parseObjectiveOptions } from '@/lib/answer-completeness'
 
-const COMPLETED_PROGRAM_ATTEMPT_STATUSES = ['GRADED', 'EXPIRED', 'NEEDS_REVIEW']
 const HIDDEN_CORRECT_ANSWER_FEEDBACK = 'إجابة غير صحيحة — راجع هذا المفهوم في الوحدة'
 
 interface SubmitAnswer {
@@ -215,7 +215,7 @@ export async function POST(req: NextRequest) {
 
     const maxAttempts = await getExamMaxAttempts('PROGRAM')
     const completedAttemptsBeforeSubmit = typeof db.programExamAttempt.count === 'function'
-      ? await db.programExamAttempt.count({ where: { userId: user.id, examId, status: { in: COMPLETED_PROGRAM_ATTEMPT_STATUSES }, createdAt: { gte: EXAM_ATTEMPT_POLICY_SINCE } } })
+      ? await db.programExamAttempt.count({ where: { ...countedExamAttempts(user.id, EXAM_ATTEMPT_POLICY_SINCE), examId } })
       : 0
 
     const ragContext = await buildSupervisorContext(user.id).catch(() => '')

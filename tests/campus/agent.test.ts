@@ -35,7 +35,7 @@ test('guest and student use platform AI with public context, isolated actions an
     import assert from 'node:assert/strict'
     mock.module('next/server', () => ({ NextResponse:Response, NextRequest:Request }))
     let permission=null
-    mock.module("@/lib/campus-hub",()=>({deskProfile:async()=>permission?{voice:false,ai:false,faq:[]}:undefined,countCampus:async()=>null}))
+    mock.module("@/lib/campus-hub",()=>({deskProfile:async()=>permission?{voice:false,ai:false,faq:[]}:{faq:[{q:'كيف أختار التخصص المناسب إلي؟',a:'إرشاد معتمد'}]},countCampus:async()=>null}))
     mock.module('@/lib/campus-rate-limit', () => ({ campusRateLimitResponse: async () => null }))
     mock.module('@/lib/campus-access',()=>({voicePermission:async()=>permission}))
     let student = false
@@ -73,7 +73,10 @@ test('guest and student use platform AI with public context, isolated actions an
       method:'POST', headers:{'content-type':'application/json'},
       body:JSON.stringify({desk:'admissions-officer',question,userId:'PRIVATE_OVERRIDE',previous:'شو الخطوة التالية؟'})
     }))).json()
-    assert.equal((await ask('كيف أختار التخصص المناسب إلي؟')).source,'ai')
+    const visitor=await ask('كيف أختار التخصص المناسب إلي؟')
+    assert.equal(visitor.source,'ai')
+    assert.ok(visitor.answer.startsWith(response))
+    assert.ok(visitor.answer.endsWith('إرشاد معتمد'))
     const blocked = await POST(new Request('https://campus.invalid/api/campus/talk',{
       method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({desk:'reception',question:'كيف أسجل؟',voice:true,active:true})
@@ -90,7 +93,8 @@ test('guest and student use platform AI with public context, isolated actions an
     const q = 'شو معنى فاتورتي وكيف أسددها؟'
     const good = await ask(q)
     assert.equal(good.source,'ai')
-    assert.ok(good.answer.includes('987 USD'))
+    assert.ok(good.answer.startsWith(response))
+    assert.ok(good.answer.indexOf('987 USD')>response.length)
     assert.equal(good.actions[0].href,'/dashboard?tab=payments')
     for (response of ['ادفع 555 دولار','https://example.invalid','تم اعتماد منحتك','']) {
       const safe = await ask(q)

@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { meetingSelection, supervisionRows } from '@/lib/campus-meeting'
+import { mergeSupervisionMessages, reconcileLatestSupervisionPage } from '@/lib/supervision-message-order'
+import { isCampusMeeting, studentSupervisionView } from '@/lib/campus-meeting'
 import { api } from '@/lib/store'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -37,6 +38,7 @@ interface SupervisionRow {
     theses: any[]
   }
   messages: Message[]
+  olderMessagesBefore?: string | null
   assessments: any[]
 }
 
@@ -68,10 +70,15 @@ export function StudentSupervisionTab() {
   // فتح تبويب الإشراف = قراءة رسائل المشرف: تُعلَّم إشعاراتها مقروءة حتى
   // يختفي تنبيه «الخبر العاجل» (رسائل الإدارة تعلّم نفسها عند فتح محادثتها).
   useEffect(() => {
+    // A campus meeting opens one conversation, not every programme's inbox.
+    if (isCampusMeeting(window.location)) return
     api('/api/student/urgent-messages', { method: 'POST', body: JSON.stringify({ kind: 'SUPERVISION' }) }).catch(() => {})
   }, [])
   const [meeting, setMeeting] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const olderBusy = useRef(false)
+  const threadRef = useRef<HTMLDivElement>(null)
   const [rows, setRows] = useState<SupervisionRow[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [messageText, setMessageText] = useState('')
@@ -91,6 +98,13 @@ export function StudentSupervisionTab() {
   const chunksRef = useRef<Blob[]>([])
 
   const active = useMemo(() => rows.find((r) => r.admission.id === activeId) || rows[0] || null, [rows, activeId])
+  const threadId = active?.admission.id
+  const latestMessageId = active?.messages.at(-1)?.id
+  useEffect(() => {
+    const thread = threadRef.current
+    if (thread && !loading) thread.scrollTop = thread.scrollHeight
+  }, [loading, threadId, latestMessageId])
+
   const hasHumanSupervisor = useMemo(() => {
     const mode = String(active?.admission.supervisionMode || 'AI').toUpperCase()
     return !!active?.admission.supervisor?.id && (mode === 'HUMAN' || mode === 'HYBRID')
@@ -100,11 +114,13 @@ export function StudentSupervisionTab() {
     setLoading(true)
     try {
       const d = await api<{ supervision: SupervisionRow[]; active: SupervisionRow | null }>('/api/my/supervision')
-      const requested = meetingSelection(d.supervision || [], window.location)
-      const list = requested ?? supervisionRows(d.supervision || [], window.location)
-      setMeeting(requested !== null)
-      if (requested !== null) setAudience('HUMAN')
-      setRows(list)
+      const { meeting: meetingMode, rows: list } = studentSupervisionView(d.supervision || [], window.location)
+      setMeeting(meetingMode)
+      if (meetingMode) setAudience('HUMAN')
+      setRows((previous) => list.map((row) => {
+        const saved = previous.find((item) => item.admission.id === row.admission.id)
+        return saved ? { ...row, ...reconcileLatestSupervisionPage(saved, row) } : row
+      }))
       setActiveId((prev) => prev && list.some((r) => r.admission.id === prev) ? prev : list[0]?.admission.id || null)
     } catch (e: any) {
       toast({ title: 'تعذر تحميل الإشراف', description: e.message, variant: 'destructive' })
@@ -114,6 +130,26 @@ export function StudentSupervisionTab() {
   }
 
   useEffect(() => { load() }, [])
+
+  const loadOlder = async () => {
+    const before = active?.olderMessagesBefore
+    if (!active || !before || olderBusy.current) return
+    const admissionId = active.admission.id
+    olderBusy.current = true
+    setLoadingOlder(true)
+    try {
+      const query = new URLSearchParams({ admissionId, scope: 'SUPERVISION', before })
+      const page = await api<Pick<SupervisionRow, 'messages' | 'olderMessagesBefore'>>('/api/supervisor/messages?' + query)
+      setRows((list) => list.map((row) => row.admission.id === admissionId && row.olderMessagesBefore === before
+        ? { ...row, messages: mergeSupervisionMessages(page.messages, row.messages), olderMessagesBefore: page.olderMessagesBefore }
+        : row))
+    } catch {
+      toast({ title: 'تعذر تحميل الرسائل الأقدم', variant: 'destructive' })
+    } finally {
+      olderBusy.current = false
+      setLoadingOlder(false)
+    }
+  }
 
   const send = async (payload?: { mode?: 'TEXT' | 'VOICE'; audioData?: string; audioMime?: string; content?: string }) => {
     if (!active) return
@@ -248,11 +284,14 @@ export function StudentSupervisionTab() {
         <SupervisorLiveVoiceCall admissionId={active.admission.id} role="STUDENT" title="مكالمة صوتية حية مع المشرف" />
       )}
 
-      <div className="grid gap-5 lg:grid-cols-[1fr_360px]">
+      <div className={meeting ? "" : "grid gap-5 lg:grid-cols-[1fr_360px]"}>
         {hasHumanSupervisor ? (
         <Card className="border-[#0f2b46]/10"><CardContent className="p-5">
           <h3 className="mb-3 text-base font-black text-[#0f2b46]"><MessageCircle className="ml-1 inline h-4 w-4 text-[#a8841a]" /> مراسلة المشرف البشري</h3>
-          <div className="max-h-[420px] space-y-2 overflow-y-auto rounded-2xl bg-slate-50 p-3">
+          {active.olderMessagesBefore && <Button className="mb-2" variant="outline" onClick={loadOlder} disabled={loadingOlder}>
+            {loadingOlder ? 'جارٍ تحميل الرسائل…' : 'عرض الرسائل الأقدم'}
+          </Button>}
+          <div ref={threadRef} className="max-h-[420px] space-y-2 overflow-y-auto rounded-2xl bg-slate-50 p-3">
             {active.messages.length ? active.messages.map((m) => {
               const mine = m.senderRole === 'STUDENT'
               return (
@@ -292,7 +331,7 @@ export function StudentSupervisionTab() {
           </CardContent></Card>
         )}
 
-        <Card className="border-[#c9a227]/30 bg-[#fffaf0]"><CardContent className="p-5">
+        {!meeting && <Card className="border-[#c9a227]/30 bg-[#fffaf0]"><CardContent className="p-5">
           <h3 className="mb-3 text-base font-black text-[#0f2b46]"><BookOpen className="ml-1 inline h-4 w-4" /> كتبك تحت الإشراف</h3>
           <div className="space-y-2">
             {active.admission.books.length ? active.admission.books.map((b) => <div key={b.id} className="rounded-xl bg-white p-3 text-xs font-bold text-slate-600 ring-1 ring-[#c9a227]/15">{b.title}</div>) : <p className="text-xs font-bold text-slate-500">لا توجد كتب مقررة ظاهرة بعد.</p>}
@@ -300,10 +339,10 @@ export function StudentSupervisionTab() {
           <div className="mt-4 rounded-xl bg-white p-3 text-xs font-bold leading-6 text-slate-600">
             {hasHumanSupervisor ? 'المشرف يستطيع إنشاء اختبار خاص لك من هذه الكتب وبنك المعرفة، وتصحيحه آلياً أو مراجعته بشرياً.' : 'المشرف الذكي يستخدم هذه الكتب وبنك المعرفة في الإرشاد الأكاديمي والتحضير للاختبارات.'}
           </div>
-        </CardContent></Card>
+        </CardContent></Card>}
       </div>
 
-      <Card className="border-[#0f2b46]/10"><CardContent className="p-5">
+      {!meeting && <Card className="border-[#0f2b46]/10"><CardContent className="p-5">
         <h3 className="mb-3 text-base font-black text-[#0f2b46]"><ClipboardCheck className="ml-1 inline h-4 w-4 text-[#a8841a]" /> اختباراتي الخاصة من المشرف</h3>
         {active.assessments.length ? <div className="space-y-4">{active.assessments.map((a) => {
           const attempts = a.attempts || []
@@ -381,7 +420,7 @@ export function StudentSupervisionTab() {
             <Bot className="ml-1 inline h-4 w-4 text-[#a8841a]" /> الاختبارات الخاصة ستظهر هنا فور نشرها.
           </div>
         )}
-      </CardContent></Card>
+      </CardContent></Card>}
     </div>
   )
 }

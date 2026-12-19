@@ -1,4 +1,5 @@
 "use client";
+import { InRoomAction } from "./CampusService";
 
 import {SharedSpace} from "./CampusPresence";
 import {Reader} from "./CampusReader";
@@ -64,7 +65,7 @@ function Results({ kind, query, related, next }: {
         {kind === "research" ? <>
           {row.abstract && <details className="my-3 text-sm leading-7"><summary className="cursor-pointer font-bold">ملخّص البحث</summary><p className="whitespace-pre-line break-words">{row.abstract}</p></details>}
           <div className="mt-auto flex gap-2 pt-3">
-            <a className={primary} href={"/research/" + encodeURIComponent(row.paperSerial || row.id)} target="_blank" rel="noopener noreferrer">قراءة البحث ↗</a>
+            <InRoomAction className={primary} href={"/research/" + encodeURIComponent(row.paperSerial || row.id)} label="قراءة البحث"/>
             <a className={button} download href={"/api/public/academic-research?downloadSubmissionId=" + encodeURIComponent(row.id)}>تحميل البحث</a>
           </div>
         </> : !row.readable ? <b className="mt-auto pt-3 text-teal-900">ضمن اشتراك المكتبة</b> : <form method="post" action="/api/campus/library" target="_blank" rel="noopener" className="mt-auto flex flex-wrap gap-2 pt-4">

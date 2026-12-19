@@ -25,6 +25,12 @@ test('study hall: platform pulse seats student, details only for admin/assigned 
     }
     const enrollments={'one:p1':{id:'e1',status:'ACTIVE',program:{titleAr:'دبلوم إدارة الأزمات'}},
       'two:p2':{id:'e2',status:'ACTIVE',program:{titleAr:'ماجستير إدارة الأعمال'}}}
+    const enrollmentLists={one:[enrollments['one:p1']],two:[enrollments['two:p2']],
+      grad:[{status:'CERTIFIED',certificateNo:'C1',program:{titleAr:'دبلوم إدارة الأزمات'}}],
+      legacy:[{status:'COMPLETED',certificateNo:null}],
+      done:[{status:'COMPLETED',certificateNo:'C3',program:{titleAr:'ماجستير إدارة الأعمال'}}],
+      both:[{status:'CERTIFIED',certificateNo:'C2',program:{titleAr:'برنامج منتهٍ'}},enrollments['one:p1']],
+      waiting:[{status:'SUPERVISOR_ASSIGNED',program:{titleAr:'برنامج منتظر'}}]}
     const db={campusPresence:table,$transaction:async f=>f({campusPresence:table}),
       unit:{findUnique:async({where})=>({u1:{title:'وحدة التخطيط',programId:'p1',semester,cohortCurriculumVersionId:version,status:'APPROVED'}})[where.id]||null},
       programAssignment:{findUnique:async({where})=>({a1:{title:'واجب دراسة حالة',programId:'p2',submissions:submitted,status:'PUBLISHED'}})[where.id]||null},
@@ -35,14 +41,14 @@ test('study hall: platform pulse seats student, details only for admin/assigned 
       programStudyGuide:{findUnique:async({where})=>({g1:{title:'دليل الفصل الأول',programId:'p1',status:'PUBLISHED'},
         g2:{title:'دليل مسودة سري',programId:'p1',status:'DRAFT'}})[where.id]||null},
       book:{findFirst:async({where})=>where.id==='b1'?{title:'كتاب متاح',programId:'p1'}:null},
-      enrollment:{findUnique:async({where})=>enrollments[where.userId_programId.userId+':'+where.userId_programId.programId]||null},
+      enrollment:{findUnique:async({where})=>enrollments[where.userId_programId.userId+':'+where.userId_programId.programId]||null,
+        findMany:async({where})=>enrollmentLists[where.userId]||[]},
       admissionApplication:{findMany:async()=>links},
       user:{findMany:async({where})=>where.id.in.map(id=>({id,name:'طالب '+id}))}}
     let user=null
     mock.module('@/lib/db',()=>({db}))
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>user}))
     mock.module('@/lib/student-record-ownership',()=>({isVerifiedStudent:u=>u?.role==='STUDENT'}))
-    mock.module('@/lib/enrollment-status',()=>({enrollmentArchiveMode:()=>null,studyPeriodFields:{},STUDY_READ_ENROLLMENT_STATUSES:['ACTIVE']}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/progression',()=>({progressionGate:async()=>({open:false})}))
     mock.module('@/lib/cohort-curriculum-scope',()=>({getCurrentCohortContentScope:async()=>({versionId:'current'})}))
@@ -150,6 +156,30 @@ test('study hall: platform pulse seats student, details only for admin/assigned 
     assert.equal(rows.size,2)
     await leave('aaaaaaaaaaaaaaaa')
     assert.equal(rows.size,1)
+    // Graduate without an active enrollment cannot enter; the reply is
+    // bound to their record and offers the graduation hall.
+    for(const id of ['grad','done']){
+      user={id,role:'STUDENT'}
+      const blocked=await view()
+      assert.equal(blocked.status,403)
+      assert.equal(blocked.body.code,'GRADUATED')
+      assert.ok(blocked.body.error.includes('أنت تخرجت وتم إنهاء برنامجك'))
+      assert.ok(blocked.body.error.includes('لا يوجد نشاط لك لمتابعة قراءة الوحدات أو حل الامتحانات والواجبات'))
+      assert.deepEqual(blocked.body.action,{label:'الانتقال لقاعة الخريجين',href:'/campus/graduation'})
+      assert.ok(!('people' in blocked.body))
+    }
+    user={id:'legacy',role:'STUDENT'}
+    assert.equal((await view()).status,200)
+    // Graduate in one program but active in another keeps the hall.
+    user={id:'both',role:'STUDENT'}
+    assert.equal((await view()).status,200)
+    // No active program (waiting / none) cannot enter either.
+    for(const id of ['waiting','nobody']){
+      user={id,role:'STUDENT'}
+      const blocked=await view()
+      assert.equal(blocked.status,403)
+      assert.equal(blocked.body.code,'NO_ACTIVE_PROGRAM')
+    }
     // Expired seats disappear from reads.
     for(const r of rows.values())r.updatedAt=new Date(0)
     user={id:'boss',role:'ADMIN'}
@@ -173,4 +203,13 @@ test('study metadata remains decodable with long titles and escaped characters',
   const raw=encodeStudy({userId:'one',kind:'book',activityId:'id',title,programId:'p',program:title,startedAt:1})
   expect(decodeStudy(raw)?.title).toBe(title.slice(0,300))
   expect(decodeStudy(raw)?.program).toBe(title.slice(0,300))
+})
+
+test('study hall UI shows the graduate message with a graduation-hall button',async()=>{
+  const {readFileSync}=await import('node:fs')
+  const ui=readFileSync(new URL('../../src/components/campus/CampusStudyHall.tsx',import.meta.url),'utf8')
+  expect(ui).toContain('GRADUATED')
+  expect(ui).toContain('إن كنت ترغب الانتقال لقاعة الخريجين فاضغط الزر التالي')
+  expect(ui).toContain('blocked.href')
+  expect(ui).toContain('blocked.label')
 })

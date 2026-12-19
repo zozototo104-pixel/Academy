@@ -5,6 +5,7 @@ import {directory,halls} from '@/components/campus/campus-data'
 import {accessUser,save} from '@/lib/campus-access'
 import {countCampus,month,prefix,type Profile} from '@/lib/campus-hub'
 import {campusRateLimitResponse} from '@/lib/campus-rate-limit'
+import {notifyHandoffAdmins} from '@/lib/human-handoff'
 
 export const dynamic='force-dynamic'
 const headers={'Cache-Control':'private, no-store',Vary:'Cookie, Authorization'}
@@ -56,9 +57,17 @@ export async function POST(req:NextRequest){
     if(!user)return result({error:'سجّل الدخول لتتبّع الطلب أو استخدم صفحة التواصل.'},401)
     if(action==='ticket'&&location){
       const message=clean(body.message,1200)
-      if(!message||!user.emailVerifiedAt)return result({error:'أكّد البريد واكتب تفاصيل الطلب.'},400)
+      if(!message)return result({error:'اكتب تفاصيل الطلب.'},400)
+      if(!user.emailVerifiedAt&&user.role!=='ADMIN'&&user.role!=='SUPERVISOR')return result({error:'أكّد بريدك أولًا حتى يصل الطلب للإدارة.'},400)
       const subject=(body.complaint?'شكوى · ':desk?'مراجعة · ':'طلب · ')+location.role
       const ticket=await db.humanHandoffRequest.create({data:{source,requesterId:user.id,name:user.name,email:user.email,subject,message,sourceRef:location.id},select:{id:true}})
+      const title='طلب مراجعة بشرية من المقر'
+      const text=[`طلب جديد من المقر: ${subject}`,`من: ${user.name} (${user.email})`,'',message].join('\n')
+      const link='/admin?tab=campus'
+      const admins=await db.user.findMany({where:{role:'ADMIN',status:'ACTIVE'},select:{id:true,email:true}}).catch(()=>[])
+      const others=admins.filter(a=>a.id!==user.id)
+      const appUrl=(process.env.NEXT_PUBLIC_APP_URL||process.env.APP_URL||process.env.NEXTAUTH_URL||'').replace(/\/$/,'')
+      await notifyHandoffAdmins(others,text,link,appUrl+link,title,'CAMPUS_TICKET_REQUEST')
       return result(ticket)
     }
     if(user.role!=='ADMIN')return deny()
@@ -76,12 +85,15 @@ export async function POST(req:NextRequest){
         return true
       })
       if(!updated)return deny()
+      const ticket=await db.humanHandoffRequest.findFirst({where:{id:body.id,source},select:{requesterId:true,subject:true}}).catch(()=>null)
+      if(ticket?.requesterId&&ticket.requesterId!==user.id)await db.notification.create({data:{userId:ticket.requesterId,type:'AGENT',title:'رد الإدارة على طلبك بالمقر',body:(ticket.subject+'\n\n'+message).slice(0,1800),link:'/campus'}}).catch(()=>{})
     }else if(action==='status'&&typeof body.id==='string'&&['IN_PROGRESS','CONTACTED','CLOSED'].includes(body.status)){
       const changed=await db.humanHandoffRequest.updateMany({where:{id:body.id,source,status:{not:'CLOSED'}},
         data:{status:body.status,assignedToId:user.id,assignedAt:new Date(),...(body.status==='CLOSED'?{closedAt:new Date()}:{})}})
       if(!changed.count)return deny()
     }else if(action==='profile'&&desk&&Array.isArray(body.faq)){
       const p:Profile={name:clean(body.name,60),tint:/^#[a-f0-9]{6}$/i.test(clean(body.tint,8))?body.tint:'',
+        voiceGender:body.voiceGender==="male"||body.voiceGender==="female"?body.voiceGender:undefined,
         pitch:[0.85,1,1.15].includes(body.pitch)?body.pitch:1,voice:body.voice===true,ai:body.ai===true,instructions:clean(body.instructions,600),
         faq:body.faq.slice(0,10).map((pair:{q:string;a:string})=>({q:clean(pair?.q,200),a:clean(pair?.a,1000)})).filter((pair:{q:string;a:string})=>pair.q&&pair.a)}
       await save(prefix+desk.id,JSON.stringify(p))

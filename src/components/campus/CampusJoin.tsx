@@ -1,6 +1,23 @@
 "use client";
-import {useEffect,useRef,useState} from "react";
+import {useEffect,useRef,useState,type ReactNode} from "react";
+import {InRoomAction} from "./CampusService";
 const btn="rounded-lg bg-teal-800 px-3 py-2 text-sm text-white disabled:opacity-50";
+export function LectureHelp(){
+  return <InRoomAction href="/contact" label="طلب مساعدة داخل المقر" className="inline-flex min-h-11 items-center rounded-lg bg-teal-800 px-3 text-sm text-white"/>;
+}
+
+// External-link providers have no academy embed. Do not join until explicitly requested.
+export function ExternalMeeting({children}:{children:ReactNode}){
+  return <div className="max-w-full space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-slate-900">
+    <p>هذا اللقاء مُعدّ برابط خارجي، ولا يتوفر له بث داخل السبورة. اعتماد الحضور بيد المحاضر.</p>
+    <LectureHelp/>
+    <details>
+      <summary className="min-h-11 cursor-pointer py-3 font-bold">خيارات الانضمام خارج المقر</summary>
+      {children}
+    </details>
+  </div>;
+}
+
 export function Participation({id,join,connected}:{id:string;join:string;connected:(v:boolean)=>void}){
   const [open,display]=useState(false);
   const [busy,lock]=useState(false);
@@ -35,8 +52,12 @@ export function Participation({id,join,connected}:{id:string;join:string;connect
     }catch(e){tab.close();tell(e instanceof Error?e.message:"تعذّر فتح اللقاء.");}
     finally{lock(false);}
   }
+  if(join!=="embedded")return <ExternalMeeting>
+    <button type="button" disabled={busy} className={btn+" min-h-11"} onClick={()=>void participate()}>فتح اللقاء في تبويب جديد ↗</button>
+    <p role="status">{msg}</p>
+  </ExternalMeeting>;
   return <div className="my-2 space-y-2">
-    {!open?<button disabled={busy} className={btn} onClick={()=>void participate()}>بدء المشاركة{join==="embedded"?" عبر Zoom":" ↗"}</button>:<>
+    {!open?<button disabled={busy} className={btn} onClick={()=>void participate()}>بدء المشاركة عبر Zoom</button>:<>
       <iframe ref={frame} src={"/lecture-room/"+encodeURIComponent(id)} title="لقاء Zoom المباشر"
         allow="camera 'self'; microphone 'self'; fullscreen 'self'; display-capture 'self'" allowFullScreen
         onLoad={()=>{if(requested.current){requested.current=false;frame.current?.contentWindow?.postMessage({type:"campus-start",id},location.origin);}}}

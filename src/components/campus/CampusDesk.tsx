@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { canOpenService, PaymentGuide, ServiceFallback, type Service } from "./CampusService";
-import { services, visits } from "./campus-services";
+import { InRoomAction, canOpenService, PaymentGuide, ServiceFallback, type Service } from "./CampusService";
+import { visits } from "./campus-services";
 import { pathForView } from "../../lib/app-routes";
 import { directory, halls } from "./campus-data";
 import type { Shelf } from "./CampusLibrary";
@@ -12,9 +12,9 @@ import {Review} from "./CampusHub";
 import type {Profile} from "../../lib/campus-hub";
 import CampusCall from "./CampusCall";
 
-export type Program = { studyMode?:string; id: string; title: string; supervisor?: string | null; applicantOnly?: boolean };
-type Card = { sessionId?:string; desk: string; title: string; detail: string; href: string; label: string; programId?: string; startsAt?: string; endsAt?: string };
-export type VisitData = { admin?: boolean; name: string | null; programs: Program[]; cards: Card[]; grantStatus?: "verified" | "unverified" };
+export type Program = import('../../lib/campus-context').CampusProgram;
+export type VisitData = import('../../lib/campus-context').CampusContext;
+type Card = VisitData["cards"][number];
 
 export function useVisitData(onClear?: () => void) {
   const [data, setData] = useState<VisitData | null>();
@@ -102,9 +102,7 @@ function MessageDraft({ program, office, question, meeting }: {
       aria-label={"مسودة " + label} rows={4} className="my-2 w-full rounded-lg bg-white/10 p-2 text-base" />
     <div className="flex flex-wrap gap-2">
       <button type="button" disabled={!draft.trim()} onClick={copy} className="rounded-lg border px-3 py-2">نسخ المسودة</button>
-      <a href={href} target="_blank" rel="noopener noreferrer" className="rounded-lg bg-teal-700 px-3 py-2">
-        {meeting ? "فتح الإشراف" : "فتح رسائل الإدارة"} ↗
-      </a>
+      <InRoomAction href={href} className="rounded-lg bg-teal-700 px-3 py-2" label={meeting?"فتح الإشراف":"فتح رسائل الإدارة"}/>
     </div>
     <p role="status">{notice}</p>
   </details>;
@@ -112,25 +110,12 @@ function MessageDraft({ program, office, question, meeting }: {
 
 type Reply = { hallId?:string; source?: "ai" | "records"; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
 
-function answerActions(reply: Reply, program?: Program) {
+function answerActions(reply: Reply) {
+  // Buttons come from the student's actual record cards only; no fixed
+  // per-intent fallback buttons (e.g. researcher portal for a graduate).
   const actions = new Map<string, string>();
   for (const { href, label } of reply.actions ?? []) {
-    if (href === "/admin" || href === "/campus/graduation" || /^\/(?:apply|dashboard)(?:[/?]|$)/.test(href)) actions.set(href, label);
-  }
-  const intent = reply.intent ?? "unknown";
-  const fallback = Object.hasOwn(services, intent) ? services[intent] : [];
-  for (const [label, href] of fallback) {
-    if (intent === "scholarship" && href === "/apply" && !reply.actions?.length) continue;
-    if (intent === "research" && (href.includes("tab=researcher") !== (reply.researcher === true))) continue;
-    if (reply.actions?.length && (href === "/apply" || (href === "/dashboard?tab=payments" && intent === "pay"))) continue;
-    if (program?.applicantOnly && href.startsWith("/dashboard") && !href.includes("tab=payments")) {
-      actions.set(pathForView("apply", { tab: "track" }), "تتبّع طلبك");
-      continue;
-    }
-    const link = program && /^\/dashboard(?:\?|$)/.test(href) && !href.includes("tab=payments") && !href.includes("tab=researcher")
-      ? pathForView("dashboard", { programId: program.id }) + href.slice("/dashboard".length)
-      : href;
-    if (!actions.has(link)) actions.set(link, label);
+    if (href === "/campus" || canOpenService(href)) actions.set(href, label);
   }
   return Array.from(actions);
 }
@@ -151,6 +136,13 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
   const choices = offers.filter(card => normalize(card.title).includes(normalize(filter)));
 
   const action = (href: string, label: string) => {
+    const study = data.programs.find(p=>p.study && p.id===academicProgram?.id &&
+      href==="/dashboard/program/"+encodeURIComponent(p.id)+"?section=units");
+    if (study && openHall) return <button key={href} type="button" className="min-h-11 rounded-lg bg-teal-700 px-3 py-2"
+      onClick={()=>openHall(halls.find(h=>h.id==="study-hall")!,false)}>افتح خطة المذاكرة · {study.title}</button>;
+    if (href==="/campus") return <button key={href} type="button" className="min-h-11 rounded-lg bg-teal-700 px-3 py-2"
+      onClick={()=>move("reception",false)}>{label}</button>;
+    if (href.startsWith("/exam/")) return <InRoomAction key={href} className="min-h-11 rounded-lg bg-teal-700 px-3 py-2" href={href} label={label}/>;
     const inline = openService && canOpenService(href);
     return <a key={href} href={href} target="_blank" rel="noopener noreferrer"
       onClick={event => {
@@ -222,13 +214,14 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
   const destination = reply?.desk === "exams-appeals" ? "faculty-exams" : reply?.desk;
   const target = directory.find(p => p.id === destination && p.id !== desk);
   const cards = data.cards.filter(c => {
+    if (data.staffSummary) return false;
     if (c.label === "منحة ممتلئة") return false;
     if (program && c.programId && c.programId !== program.id &&
         (c.desk === "finance-scholarships" || !c.href.startsWith("/apply?program="))) return false;
     if (desk === "reception") return !!data.name && c.label !== "مراجعة المنحة" && !c.href.startsWith("/apply?program=");
     return c.desk === desk || (desk === "faculty-exams" && c.desk === "exams-appeals");
   });
-  const grantNotice = desk === "finance-scholarships"
+  const grantNotice = !data.staffSummary && desk === "finance-scholarships"
     ? data.grantStatus === "verified"
       ? cards.some(card => card.label === "مراجعة المنحة") ? null : program
         ? "لا تظهر منح متاحة لبرنامج «" + program.title + "» حاليًا."
@@ -254,11 +247,14 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
         onClick={() => { void ask(text); }}>{text}</button>)}
     </div>}
     {profile?.faq.map(({q},i)=><button key={i} className="m-1 rounded-lg bg-teal-800 p-2 text-sm" disabled={pending} onClick={()=>void ask(q)}>{q}</button>)}
-    {data.name && <CampusPass plan="voice" disabledOffice={profile?.voice===false}><CampusCall pitch={profile?.pitch} ask={text=>ask(text,true)} disabled={pending} /></CampusPass>}
+    {data.name && data.role!=="VISITOR" && data.role!=="UNVERIFIED" && data.role!=="DISABLED" && (!data.programs.length || data.programs.some(p=>p.state!=="EXPIRED")) && <CampusPass plan="voice" disabledOffice={profile?.voice===false}><CampusCall desk={desk} programId={academicProgram?.id} allowLive={profile?.ai!==false} pitch={profile?.pitch} ask={text=>ask(text,true)} disabled={pending} /></CampusPass>}
     {reply && <div aria-live="polite" className="my-2 whitespace-pre-line rounded-xl bg-sky-900/50 p-3 text-sm leading-6">
       <div className="mb-2 text-xs text-sky-100">{submitted}</div>
-      {reply.source && <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "من دليل المقر والبيانات المتاحة"}</div>}
-      {reply.answer}
+      {reply.source && <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : reply.intent === "exam-records" ? "من سجلّ امتحانات برنامجك" : "من دليل المقر والبيانات المتاحة"}</div>}
+      {reply.source==="ai" ? reply.answer.split("\n\nالتفاصيل والخطوات\n").map((part,i)=>i===0
+        ? <p key={i} className="text-base leading-7 text-white">{part}</p>
+        : <div key={i} className="mt-3 border-t border-white/20 pt-2"><strong className="block text-teal-200">التفاصيل والخطوات</strong>{part}</div>)
+        : reply.answer}
       {hall && openHall && <div className="my-2 flex flex-wrap gap-2">
         <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={()=>openHall(hall,false)}>فتح {hall.role}</button>
         {canWalk && <button type="button" className="rounded-lg bg-white/10 p-2" onClick={()=>openHall(hall,true)}>دلّني مشيًا إلى {hall.role}</button>}
@@ -270,7 +266,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
           <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => openLibrary("unit")}>شروح الوحدات</button>
           <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => openLibrary("research")}>الأبحاث العلمية</button>
         </div>}
-      {data.name && academicProgram && !academicProgram.applicantOnly && !reply.answer.includes("اختر البرنامج المقصود") &&
+      {data.name && academicProgram && academicProgram.study && !reply.answer.includes("اختر البرنامج المقصود") &&
         ["progress", "semester-two", "appeal", "attempts", "renew"].includes(reply.intent ?? "") &&
         <AcademicAnswer key={academicProgram.id + submitted} programId={academicProgram.id} question={submitted}
           exams={["appeal", "attempts", "renew"].includes(reply.intent ?? "")} />}
@@ -278,7 +274,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
       {!reply.source && openService && <ServiceFallback open={openService} />}
       {(reply.intent === "pay" || (reply.intent === "scholarship" && /أدفع|ادفع|أسدد|اسدد|الدفع/.test(submitted))) && <PaymentGuide />}
       <div className="mt-2 flex flex-wrap gap-2">
-        {answerActions(reply, program).map(([href, label]) => action(href, label))}
+        {answerActions(reply).map(([href, label]) => action(href, label))}
       </div>
       {reply.intent === "register" && offers.length > 0 && <div className="my-3 rounded-xl bg-black/20 p-3">
         <label className="block font-bold">تقديم الطلب من المكتب
@@ -297,7 +293,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
     </div>}
     {desk === "advisor" && program?.supervisor && !program.applicantOnly && program.supervisor !== "المشرف الأكاديمي الذكي" &&
       <MessageDraft key={"meeting-" + program.id} program={program} office="الإشراف" question={submitted} meeting />}
-    {!data.admin && data.name && (reply || desk === "administration" || desk === "support") &&
+    {!data.admin && data.role!=="UNVERIFIED" && data.name && (reply || desk === "administration" || desk === "support") &&
       <MessageDraft key={"admin-" + (program?.id ?? "")} program={program} meeting={false}
         office={directory.find(p => p.id === (destination ?? desk))?.role ?? "الاستقبال"} question={submitted} />}
     {grantNotice && <p role="status" className="my-2 text-sm text-amber-100">{grantNotice}</p>}

@@ -42,8 +42,7 @@ export async function explainCampusReply(query: Question, reply: Reply, previous
   if (!office) return fallback
   if (reply.intent === 'register' && /^(?:بدي|أريد|اريد|سجلني|قدملي|قدم لي|افتح لي)/.test(text) &&
       /التحاق|[اأ]سجل|سجلني|[اأ]قدم|قدملي|قدم لي|طلب تسجيل/.test(text)) return fallback
-  const exact = office.topics.some(t => t.question === text)
-  if (exact || reply.intent === 'voice' || reply.intent === 'library' || reply.intent === 'where' || reply.intent === 'tour' || /^(من مشرفي|وين فاتورتي|كم علي|ما حالة طلبي)[؟? ]*$/.test(text)) return fallback
+  if (reply.intent === 'voice' || reply.intent === 'library' || reply.intent === 'where' || reply.intent === 'tour' || /^(من مشرفي|وين فاتورتي|كم علي|ما حالة طلبي)[؟? ]*$/.test(text)) return fallback
 
   const deadlineMs = Date.now() + 13000
   const run = async () => {
@@ -85,9 +84,8 @@ export async function explainCampusReply(query: Question, reply: Reply, previous
     if (/(?:معك|أنا|انا|هنا)\s+(?:موظف|مسؤول|مستشار|مشرف|مرشد|مدير|مكتب|قسم|محاضر)/.test(explanation)) return fallback
     if (!explanation || explanation.length > 1500 || unsafe.test(explanation)) return fallback
     // Never substitute generated prose for a financial or personal result.
-    const keep = !!lesson || reply.actions?.length || ['mode','login','pay','contact','status','progress','semester-two','attempts',
-      'appeal','renew','lecture','scholarship','research','certificates','register','installments'].includes(reply.intent ?? '')
-    return { ...reply, source: 'ai', answer: keep ? fallback.answer + '\n\nشرح المكتب\n' + explanation : explanation }
+    // Explanation sits above the record facts, never instead of them.
+    return { ...reply, source: 'ai', answer: explanation + '\n\nالتفاصيل والخطوات\n' + fallback.answer }
   }
   let timer: ReturnType<typeof setTimeout> | undefined
   try {

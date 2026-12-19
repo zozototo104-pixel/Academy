@@ -50,7 +50,7 @@ describe('campus service dialogue', () => {
   test('public catalogue is never evidence of enrolment or supervisor assignment', () => {
     expect(ask('كيف أسجل في برنامج الإدارة العامة؟', 'p1')?.answer).toContain('الإدارة العامة')
     expect(ask('كيف أسجّل؟', 'offer', guest)?.answer).toContain('الإدارة العامة')
-    expect(ask('من مشرفي؟', 'offer', guest)?.answer).toContain('لا تظهر')
+    expect(ask('من مشرفي؟', 'offer', guest)?.answer).toContain('كزائر')
     expect(ask('هل دفعت؟', 'p1', guest)).toBeNull()
     expect(ask('من مشرفي؟', 'foreign')).toBeNull()
     expect(ask('من مشرفي؟', 'offer', { ...student, programs: student.programs.slice(0, 1) })?.answer).not.toContain('المشرف الأول')
@@ -70,7 +70,8 @@ describe('campus service dialogue', () => {
   })
 
   test('does not approve refunds or report unrelated invoices as grants', () => {
-    expect(ask('استرداد فاتورة', 'p1')?.answer).not.toContain('فاتورة p1')
+    expect(ask('استرداد فاتورة', 'p1')?.answer).toContain('فاتورة p1')
+    expect(ask('استرداد فاتورة', 'p1')?.answer).toContain('لا يُعتمد')
     expect(ask('منحة', 'p1')?.answer).not.toContain('فاتورة p1')
     expect(ask('تقديم التماس', 'p1')?.desk).toBe('exams-appeals')
     expect(ask('أريد شهادة التخرج', 'p1')?.desk).toBe('research')
@@ -78,7 +79,8 @@ describe('campus service dialogue', () => {
     expect(ask('حالة رسالة الماجستير')?.desk).toBe('research')
     expect(parseCampusQuestion({ desk: 'faculty-exams', question: 'تقييم' })?.desk).toBe('exams-appeals')
     expect(ask('تسجيل الدخول')?.desk).toBe('support')
-    expect(ask('سؤال غامض')?.answer).toContain('لم أتمكن')
+    expect(ask('سؤال غامض')?.answer).toContain('من سجلك')
+    expect(ask('سؤال غامض')?.answer).toContain('مراجعة بشرية')
   })
 })
 

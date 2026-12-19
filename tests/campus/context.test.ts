@@ -36,7 +36,7 @@ describe('campus context isolation', () => {
             reason:'private fixture',programs:[{programId:'p1', seats:2},{programId:'other',seats:2}]}]
         }},
         admissionApplication:{findMany:async q=>{assert.deepEqual(q.where,{userId:'s1',email:'s1@test'}); return applications}},
-        enrollment:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{id:'en1',programId:'p1',studyMode,program:{titleAr:'Course'},status:'ACTIVE',cohortMemberships:[]}, ...(busyPrograms ? [{id:'en2',programId:'p2',program:{titleAr:'Course B'},status:'ACTIVE',cohortMemberships:[]}] : [])]}},
+        enrollment:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{id:'en1',programId:'p1',studyMode,program:{titleAr:'Course'},status:archive==='GRADUATED'?'CERTIFIED':'ACTIVE',cohortMemberships:[]}, ...(busyPrograms ? [{id:'en2',programId:'p2',program:{titleAr:'Course B'},status:'ACTIVE',cohortMemberships:[]}] : [])]}},
         enrollmentSemesterState:{findMany:async q=>{
           assert.deepEqual(q.where,{semester:2,enrollmentId:{in:busyPrograms?['en1','en2']:['en1']}})
           return [{enrollmentId:'en1',status:'OPEN'},{enrollmentId:'other',status:'OPEN'}]
@@ -121,7 +121,6 @@ describe('campus context isolation', () => {
       mock.module('@/lib/trainer-portal-scope',()=>({excludeTrainerPayments:{}}))
       mock.module('@/lib/program-tracks',()=>({isGenericAllSpecializationsProgram:()=>false}))
       mock.module('@/lib/academic-research',()=>({ACADEMIC_RESEARCHER_SLUG:'research',isAcademicResearchIntakeOpen:()=>false}))
-      mock.module('@/lib/enrollment-status',()=>({enrollmentArchiveMode:()=>archive,studyPeriodFields:{},OPEN_ENROLLMENT_STATUSES:['ACTIVE']}))
       mock.module('@/lib/lectures/config',()=>({isLecturesEnabledForProgram:()=>true}))
       mock.module('@/lib/lectures/cohort-audience',()=>({studentLectureAudience:(userId,ids)=>({userId,ids})}))
       mock.module('@/lib/assessment-attempt-policy',()=>({getAssessmentMaxAttempts:()=>3,buildAssessmentPolicy:()=>({})}))
@@ -129,14 +128,30 @@ describe('campus context isolation', () => {
       mock.module('@/lib/rules-snapshot',()=>({readEnrollmentSnapshot:async()=>({}),graduationResearchRequirement:()=>researchRequired}))
       mock.module('@/lib/service-flows',()=>({getServiceFlow:()=>null,getServiceDocumentOptions:()=>[],getDefaultRequiredServiceDocumentTypes:()=>[]}))
       mock.module('@/lib/progression',()=>({progressionGate:async (_,e)=>{assert.equal(e.id,'en1'); return {open:false,reasons:['approval pending']}}}))
+      mock.module('@/lib/supervisor-appeal-scope',()=>({supervisorAppealScope:async()=>null}))
+      mock.module('@/lib/supervisor-scope',()=>({supervisorStudentIds:async actor=>{
+        assert.equal(actor.role,'SUPERVISOR')
+        return ['assigned-student']
+      }}))
       const {readCampusContext} = await import('./src/lib/campus-context.ts')
+      actor={...student,role:'VISITOR'}
+      const signedVisitor=await readCampusContext()
+      assert.equal(signedVisitor.role,'VISITOR')
+      assert.equal(signedVisitor.name,student.name)
+      assert.equal(signedVisitor.programs.length,0)
+      actor={...student,role:'VISITOR',emailVerifiedAt:null}
+      assert.equal((await readCampusContext()).role,'UNVERIFIED')
       for(const visitor of [null,{...student,role:'SUPERVISOR'},{...student,emailVerifiedAt:null},{...student,status:'DISABLED'}]){
         actor=visitor
         const view=await readCampusContext()
-        assert.equal(view.name,null)
+        assert.equal(view.name,visitor?.name??null)
+        assert.equal(view.role,!visitor?'GUEST':visitor.status==='DISABLED'?'DISABLED':visitor.role==='SUPERVISOR'?'SUPERVISOR':'UNVERIFIED')
+        if(visitor?.role==='SUPERVISOR') assert.match(view.staffSummary,/الإشراف 1 .*المعلقة 0$/)
+        assert.ok(!JSON.stringify(view).includes('assigned-student'))
         assert.equal(view.grantStatus,'unverified')
         assert.equal(view.programs.length,0)
-        assert.equal(view.cards.length,1)
+        assert.equal(view.cards.length,2)
+        assert.ok(view.cards.some(c=>c.label==='أنماط الدراسة والدفعة'))
         assert.equal(view.cards[0].href,'/apply?program=p1')
         assert.ok(view.cards[0].detail.includes('الوثائق المطلوبة'))
         assert.ok(!JSON.stringify(view).includes('hidden'))
@@ -196,7 +211,7 @@ describe('campus context isolation', () => {
       assert.ok(!JSON.stringify(uncertain).includes('private failure'))
       seatReadFailed=false
       seatTaken=1
-      assert.deepEqual(personal.programs,[{id:'p1',title:'Course',supervisor:'Advisor'}])
+      assert.deepEqual(personal.programs,[{id:'p1',title:'Course',supervisor:'Advisor',state:'active',study:true,lectures:true,humanSupervisor:true}])
       assert.ok(personal.cards.some(c=>c.href==='/dashboard/program/p1?tab=thesis' && c.detail==='مطلوب تعديل البحث'))
       assert.deepEqual(personal.cards.filter(c=>c.desk==='academic-supervisor').map(c=>c.detail),['approval pending'])
       assert.equal(personal.cards.filter(c=>c.title==='Grant').length,1)
@@ -208,7 +223,8 @@ describe('campus context isolation', () => {
       }
       researchRequired = true
       archive = 'GRADUATED'
-      assert.ok(!(await readCampusContext()).cards.some(c=>c.href.includes('tab=thesis')))
+      // Graduate keeps thesis status: archiving must not hide it (2026-12-19).
+      assert.ok((await readCampusContext()).cards.some(c=>c.href.includes('tab=thesis')))
       archive = null
       assert.ok(personal.cards.some(c=>c.desk==='advisor' && c.href.endsWith('?tab=supervision')))
       applications=[{...app,supervisor:{...app.supervisor,name:'New Advisor'}}]

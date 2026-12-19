@@ -43,7 +43,7 @@ function Session({id,leave}:{id:string;leave:()=>void}){
   const url=path+"?id="+encodeURIComponent(id);
   const [gesture,pose]=useState("");
   const [social,share]=useState<Social>();
-  const {room,choose,error,position}=useRoom<Room>(url,"lecture-hall",id,revision,gesture,zoom,social);
+  const {room,choose,error,position,pendingSeat,seatNotice,notify}=useRoom<Room>(url,"lecture-hall",id,revision,gesture,zoom,social);
   const confirmed=room?.canShare===true;
   useEffect(()=>{
     if(!social)return;
@@ -73,7 +73,7 @@ function Session({id,leave}:{id:string;leave:()=>void}){
       <h4 className="font-bold">{room.title}</h4>
       {!room.manager&&<p className="text-sm">{room.attendance==="PRESENT"?"اعتمد المحاضر حضورك":room.attendance==="ABSENT"?"سُجّل غيابك، راجع المحاضر":room.attendance==="JOINED"?"سُجّلت محاولة الانضمام بانتظار تأكيد المحاضر":"المقعد لا يسجّل حضورًا رسميًا"}</p>}
       <p>{room.early?"بانتظار الموعد · يمكنك الاستعداد والانضمام المبكر":room.live?"اللقاء جارٍ":"ضمن الموعد المحدّد"}</p>
-      <Seats position={position} people={social?room.people:room.people.map(({seat,mine,teacher,signal,zoom})=>({seat,mine,teacher,signal,zoom}))} choose={choose} manager={room.manager}/>
+      <Seats position={position} people={social?room.people:room.people.map(({seat,mine,teacher,signal,zoom})=>({seat,mine,teacher,signal,zoom}))} choose={choose} manager={room.manager} pendingSeat={pendingSeat} seatNotice={seatNotice} notify={notify}/>
       {confirmed&&<CampusPeers url={url} people={room.people} social={social} contact={room.contact} share={share}/>}
       {!room.manager&&!room.raised&&<div className="flex flex-wrap gap-2">
         {Object.entries({writing:"تدوين الملاحظات",applause:"تصفيق",wave:"تحية"}).map(([key,label])=>

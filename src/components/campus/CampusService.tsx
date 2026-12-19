@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import {CampusCounter} from "./CampusCounter";
 import {track} from "./CampusHub";
 import { paymentInstructions } from "../../lib/campus-procedures";
 
@@ -8,7 +9,17 @@ export type Service = { href: string; label: string };
 
 // Only the academy's approved routes may be mounted here.
 export function canOpenService(href: string) {
-  return /^\/dashboard\/program\/[a-zA-Z0-9_-]+(?:\?(?:tab=(?:lectures|supervision|thesis)|section=schedule))?$/.test(href)
+  return ["/verify","/contact","/login","/dashboard","/campus/graduation","/campus/counter/cohorts","/directory","/agent"].includes(href)
+    || /^\/campus\/counter\/cohorts\?programId=[a-zA-Z0-9_-]+$/.test(href)
+    || /^\/campus\/graduation\/[a-zA-Z0-9_-]+$/.test(href)
+    || /^\/research\/[a-zA-Z0-9_-]+$/.test(href)
+    || /^\/exam\/[a-zA-Z0-9_-]+(?:\?kind=final)?$/.test(href)
+    || /^\/dashboard\/program\/[a-zA-Z0-9_-]+\?tab=supervision&campusMeeting=1$/.test(href)
+    || /^\/admin\?tab=campus(?:&section=(?:now|study|requests|staff|announcements|voice|library|prices|graduation))?$/.test(href) || href==="/admin"
+    || /^\/supervisor(?:\?section=(?:students|lectures|review))?$/.test(href)
+    || /^\/unit\/[a-zA-Z0-9_-]+$/.test(href)
+    || /^\/campus\/lectures\/[a-zA-Z0-9_-]+(?:\?view=(?:meetings|recordings))?$/.test(href)
+    || /^\/dashboard\/program\/[a-zA-Z0-9_-]+(?:\?(?:tab=(?:lectures|supervision|thesis)|section=(?:schedule|books|guides|assignments|units|exams|appeals)))?$/.test(href)
     || /^\/dashboard\?tab=(?:certs|thesis|lectures|messages)$/.test(href)
     || /^\/apply(?:\?(?:program=[^&#\s]+|tab=track))?$/.test(href)
     || /^\/dashboard\?tab=payments(?:&invoice=[^&#\s]+(?:&waiver=1)?)?$/.test(href);
@@ -19,12 +30,58 @@ export function ServiceFallback({ open }: { open: (service: Service) => void }) 
     {[{ href: "/apply", label: "طلب التحاق" }, { href: "/apply?tab=track", label: "تتبّع الطلب" },
       { href: "/dashboard?tab=payments", label: "المدفوعات والمنح" }].map(service =>
       <button key={service.href} type="button" onClick={() => open(service)} className="rounded-lg bg-teal-700 p-2">{service.label}</button>)}
-    <a href="/contact" target="_blank" rel="noopener noreferrer" className="rounded-lg border p-2">تواصل مع الأكاديمية ↗</a>
+    <InRoomAction href="/contact" className="rounded-lg border p-2" label="تواصل مع الأكاديمية"/>
   </div>;
+}
+
+export function counterTarget(href:string) {
+  if(!canOpenService(href))return null;
+  const url=new URL(href,"https://campus.invalid");
+  if(url.pathname==="/campus/counter/cohorts")return {title:"القبول والدفعات",src:href};
+  if(url.pathname==="/supervisor")return {title:"مكتب الإشراف",src:"/campus/counter/supervisor"+url.search};
+  if(url.pathname==="/admin" && url.searchParams.get("tab")==="campus"){
+    url.searchParams.delete("tab");
+    return {title:"إدارة المقر",src:"/campus/counter/admin"+url.search};
+  }
+  const tab=url.searchParams.get("tab");
+  if(url.pathname==="/dashboard" && (tab==="payments" || tab==="certs")){
+    url.searchParams.delete("tab");
+    return {title:tab==="payments"?"صندوق المالية":"شؤون الشهادات",src:"/campus/counter/"+tab+url.search};
+  }
+  if(url.pathname==="/apply")return {title:"مكتب القبول والتسجيل",src:href};
+  return null;
+}
+
+export function serviceSource(href:string) {
+  if(!canOpenService(href))return null;
+  const work=/^\/dashboard\/program\/([a-zA-Z0-9_-]+)\?section=(assignments|exams)$/.exec(href);
+  if(work)return "/campus/work/"+work[1]+"/"+work[2];
+  const lecture=/^\/dashboard\/program\/([a-zA-Z0-9_-]+)\?tab=lectures$/.exec(href);
+  if(lecture)return "/campus/lectures/"+lecture[1];
+  return counterTarget(href)?.src ?? href;
+}
+
+export function InRoomAction({href,label,className}:{href:string;label:string;className?:string}){
+  const [active,open]=useState(false);
+  if(!canOpenService(href))return <p role="status">هذه الخدمة غير متاحة هنا حاليًا. اطلب مساعدة المكتب.</p>;
+  return <>
+    <a href={href} className={className} onClick={event=>{
+      event.preventDefault();
+      if(href.startsWith("/exam/")&&!window.confirm("فتح «"+label+"»؟ قد يبدأ وقت المحاولة عند فتح الاختبار. لا تغلقه قبل التحقق من حفظ إجاباتك."))return;
+      open(true);
+    }}>{label}</a>
+    {active&&<CampusService service={{href,label}} close={()=>open(false)}/>}
+  </>;
 }
 
 export function CampusService({ service, close }: { service: Service; close: () => void }) {
   const modal = useRef<HTMLDialogElement>(null);
+  const src=serviceSource(service.href);
+  function leave(){
+    if((service.href.startsWith("/exam/")||src?.startsWith("/campus/work/"))&&
+        !window.confirm("هل تأكدت من حفظ عملك؟ الإغلاق لا يوقف وقت الامتحان. ملفات الواجب غير المرسلة تحتاج إعادة اختيار."))return;
+    close();
+  }
   const frame=useRef<HTMLIFrameElement>(null);
   const [submitted,confirmReceipt]=useState(false);
   useEffect(()=>{
@@ -44,19 +101,21 @@ export function CampusService({ service, close }: { service: Service; close: () 
     const timer = window.setTimeout(() => setDelayed(true), 12000);
     return () => { window.clearTimeout(timer); dialog?.close(); };
   }, []);
-  if (!canOpenService(service.href)) return null;
-  return <dialog ref={modal} dir="rtl" aria-label={service.label} onCancel={event => { event.preventDefault(); close(); }}
+  if (!src) return null;
+  const counter=counterTarget(service.href);
+  return <dialog ref={modal} dir="rtl" aria-label={service.label} onCancel={event => { event.preventDefault(); event.stopPropagation(); leave(); }}
     className="m-auto h-[96dvh] max-h-[96dvh] w-[min(98vw,1100px)] max-w-[98vw] overflow-hidden rounded-2xl bg-white p-0 text-slate-900 backdrop:bg-black/80">
     <div className="flex h-full flex-col">
       <header className="flex flex-wrap items-center gap-2 bg-[#132443] p-3 text-sm text-white">
         <strong className="min-w-0 flex-1 break-words">{service.label}</strong>
-        <a href={service.href} target="_blank" rel="noopener noreferrer" className="p-2 underline">فتح بصفحة مستقلة ↗</a>
-        <button type="button" onClick={close} className="rounded-lg bg-teal-700 px-3 py-2">إغلاق والعودة للمكتب</button>
+        <button type="button" onClick={leave} className="rounded-lg bg-teal-700 px-3 py-2">إغلاق والعودة للمقر</button>
       </header>
+      {counter && <CampusCounter title={counter.title}/>}
       {service.href.startsWith("/apply?program=") && <p className="bg-amber-50 px-3 py-2 text-xs">راجع البرنامج والوثائق. إن طُلب الدخول، أكمله بحساب طالب في هذه النافذة ثم ارجع لإرسال الطلب. احفظ كود التتبّع قبل الإغلاق.</p>}
-      {loading && <p role="status" className="p-3 text-sm">{delayed ? "تأخر تحميل الخدمة. يمكنك فتحها بصفحة مستقلة." : "جارٍ فتح الخدمة الرسمية…"}</p>}
+      {loading && <p role="status" className="p-3 text-sm">{delayed ? "تأخر تحميل الخدمة. تحقّق من الاتصال وأعد المحاولة." : "جارٍ فتح الخدمة الرسمية…"}</p>}
+      {loading&&delayed&&!service.href.startsWith("/exam/")&&<button type="button" className="min-h-11 bg-teal-800 text-white" onClick={()=>{if(frame.current)frame.current.src=src}}>إعادة المحاولة</button>}
       {submitted&&<p role="status" className="bg-teal-100 p-2">استلمت المنصة الطلب. احتفظ برمز التتبّع وراجع الفاتورة إن ظهرت. القبول يخضع للمراجعة.</p>}
-      <iframe name="academy-campus-service" ref={frame} allow={service.href.includes("tab=lectures")?"camera 'self'; microphone 'self'; fullscreen 'self'":undefined} src={service.href} title={service.label} onLoad={() => setLoading(false)} className="min-h-0 w-full flex-1 border-0" />
+      <iframe name="academy-campus-service" ref={frame} allow={(service.href.includes("tab=lectures") || service.href.startsWith("/campus/lectures/"))?"camera 'self'; microphone 'self'; fullscreen 'self'":undefined} src={src} title={service.label} onLoad={() => setLoading(false)} className="min-h-0 w-full flex-1 border-0" />
     </div>
   </dialog>;
 }
@@ -78,7 +137,7 @@ export function PaymentGuide({ contactOnly = false }: { contactOnly?: boolean })
   }, []);
   if (config === undefined) return <p role="status">{contactOnly ? "جارٍ التحقق من وسائل التواصل…" : "جارٍ التحقق من طرق الدفع…"}</p>;
   if (contactOnly && !config?.contact?.phones?.length && !config?.contact?.whatsapps?.length)
-    return <a className="block underline" href="/contact" target="_blank" rel="noopener noreferrer">افتح وسائل التواصل الرسمية ↗</a>;
+    return <InRoomAction className="block underline" href="/contact" label="افتح وسائل التواصل الرسمية"/>;
   if (!config || (!contactOnly && !config.methods.length)) return <p className="text-amber-200">تعذّر التحقق من طرق الدفع. لا تحوّل مبلغًا قبل مراجعة الفاتورة الرسمية.</p>;
   if (!contactOnly && config.mode !== "LIVE") return <p className="text-amber-200">الدفع في وضع الاختبار. لا ترسل أموالًا حقيقية.</p>;
   const lines = contactOnly ? [] : paymentInstructions(config.methods);

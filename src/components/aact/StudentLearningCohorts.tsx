@@ -42,7 +42,7 @@ type LegacyStudyChoice = { id: string; programId: string; programTitle: string }
 type LegacyStudyMode = 'AI_SELF_STUDY' | 'HUMAN_LECTURER'
 type WaitingHistoryEntry = { admissionId: string; reference: string; programTitle: string }
 
-export function StudentLearningCohorts() {
+export function StudentLearningCohorts({ programId }: { programId?: string } = {}) {
   const [rows, setRows] = useState<StudentCohort[]>([])
   const [legacyChoices, setLegacyChoices] = useState<LegacyStudyChoice[]>([])
   const [waitingHistory, setWaitingHistory] = useState<WaitingHistoryEntry[]>([])
@@ -58,9 +58,10 @@ export function StudentLearningCohorts() {
     setLoading(true)
     try {
       const result = await api<{ cohorts: StudentCohort[]; legacyStudyChoices?: LegacyStudyChoice[]; waitingRequestHistory?: WaitingHistoryEntry[] }>('/api/my/learning-cohorts')
-      setRows(result.cohorts)
-      setLegacyChoices(result.legacyStudyChoices || [])
-      setWaitingHistory(result.waitingRequestHistory || [])
+      setRows(programId ? result.cohorts.filter(row => row.programId === programId) : result.cohorts)
+      const legacy = result.legacyStudyChoices || []
+      setLegacyChoices(programId ? legacy.filter(row => row.programId === programId) : legacy)
+      setWaitingHistory(programId ? [] : result.waitingRequestHistory || [])
       setFailed(false)
     } catch {
       setRows([])
@@ -70,7 +71,7 @@ export function StudentLearningCohorts() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [programId])
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void load() }, 0)
@@ -140,8 +141,10 @@ export function StudentLearningCohorts() {
     }
   }
 
-  if (loading && rows.length === 0 && legacyChoices.length === 0 && waitingHistory.length === 0) return null
-  if (!failed && rows.length === 0 && legacyChoices.length === 0 && waitingHistory.length === 0 && !switchNotice && !switchError) return null
+  if (loading && rows.length === 0 && legacyChoices.length === 0 && waitingHistory.length === 0)
+    return programId ? <p role="status">جارٍ تحميل حالة الدفعة لهذا البرنامج…</p> : null
+  if (!failed && rows.length === 0 && legacyChoices.length === 0 && waitingHistory.length === 0 && !switchNotice && !switchError)
+    return programId ? <p role="status">لا يظهر حجز أو طلب انتظار متاح لهذا البرنامج.</p> : null
 
   return (
     <Card className="mb-5 min-w-0 border-[#0f2b46]/10" dir="rtl">
