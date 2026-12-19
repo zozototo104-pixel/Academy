@@ -67,7 +67,7 @@ export function ManageHub({section="all"}:{section?:"all"|"staff"|"requests"|"an
     catch(e){set(e instanceof Error?e.message:"تعذر الاتصال");}
     finally{wait(false);}
   }
-  useEffect(()=>{if(!state&&!busy)void load();},[]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(()=>{if(!state&&!busy)void load();},[]); // eslint-disable-line react-hooks/exhaustive-deps, react-hooks/set-state-in-effect
   const p=state?.profiles[desk];
   const staff=section==="all"||section==="staff", announcements=section==="all"||section==="announcements", requests=section==="all"||section==="requests";
   return <div className="space-y-3">
