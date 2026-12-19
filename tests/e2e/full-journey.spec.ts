@@ -820,7 +820,11 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
   const privateMarker = 'PRIVATE_EXPECTED_DISCUSSION_' + prefix
   // Real HTTP model protocol, deterministic external response only; the
   // application's source extraction, validation, jobs and scoring still run.
+  const modelResponses: { operation: 'LIST' | 'GENERATE' | 'OTHER'; status: number }[] = []
   const ai = createHttp(async (req, res) => {
+    const operation = req.method === 'GET' && req.url === '/v1/models' ? 'LIST'
+      : req.method === 'POST' && req.url === '/v1/responses' ? 'GENERATE' : 'OTHER'
+    res.on('finish', () => modelResponses.push({ operation, status: res.statusCode }))
     res.setHeader('Content-Type', 'application/json')
     if (req.method === 'GET' && req.url === '/v1/models') {
       res.end(JSON.stringify({ data: [{ id: 'gpt-5-mini', object: 'model' }] })); return
@@ -1693,9 +1697,43 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       await check(await final(uploaded.fileVersion), 'submit official file')
       let processed = await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })
       for (let step = 0; step < 24 && processed.extractionStatus !== 'READY'; step++) {
-        await check(await cron('thesis-processing'), 'resume uploaded thesis using the real scheduled processor')
-        processed = await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })
-        if (processed.extractionStatus === 'FAILED') throw Error('Research processor reported incomplete/failed coverage')
+        const modelCallsBefore = modelResponses.length
+        let processorHttpStatus: number | undefined
+        try {
+          const response = await cron('thesis-processing')
+          processorHttpStatus = response.status()
+          await check(response, 'resume uploaded thesis using the real scheduled processor')
+          processed = await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })
+          if (processed.extractionStatus === 'FAILED') throw Error('Research processor reported incomplete/failed coverage')
+        } catch (error) {
+          // Disposable fixture only. Emit checkpoint metadata, never provider payloads,
+          // thesis text, identifiers, URLs, environment variables or raw server logs.
+          try {
+            const [checkpoint, attempts, chunks] = await Promise.all([
+              db.thesisSubmission.findUnique({
+                where: { id: thesisId },
+                select: { extractionStatus: true, extractionPagesDone: true, extractionTotalPages: true, fileVersion: true },
+              }),
+              db.thesisAnalysisAttempt.findMany({
+                where: { thesisId, fileVersion: uploaded.fileVersion },
+                orderBy: { startedAt: 'desc' }, take: 4,
+                select: { beforePhase: true, afterPhase: true, state: true, failureCode: true },
+              }),
+              db.thesisChunk.groupBy({
+                by: ['status', 'attempts'], where: { thesisId },
+                _count: { _all: true },
+              }),
+            ])
+            console.error('BROWSER_RESEARCH_PROCESSOR_FAILURE: ' + JSON.stringify({
+              step: step + 1, processorHttpStatus, phaseBeforeCall: processed.extractionStatus,
+              checkpoint, attempts, chunks, modelResponseCount: modelResponses.length - modelCallsBefore,
+              modelResponses: modelResponses.slice(modelCallsBefore, modelCallsBefore + 8),
+            }))
+          } catch {
+            console.error('BROWSER_RESEARCH_PROCESSOR_FAILURE: checkpoint unavailable')
+          }
+          throw error
+        }
       }
       expect(processed.extractionStatus).toBe('READY')
       expect(processed.extractionPagesDone).toBe(2)
