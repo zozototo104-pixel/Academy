@@ -44,8 +44,8 @@ export async function GET(req: NextRequest) {
     if (user.role === 'ADMIN' && scope === 'SUPERVISION') return NextResponse.json({ error: 'الإدارة لا تدخل محادثات الإشراف' }, { status: 403 })
     if (user.role === 'SUPERVISOR' && scope === 'ADMIN') return NextResponse.json({ error: 'المشرف لا يدخل رسائل الإدارة' }, { status: 403 })
     const before = req.nextUrl.searchParams.get('before')
-    if (scope === 'SUPERVISION' && before !== null) {
-      const page = await supervisionMessagePage(admissionId, before)
+    if (scope === 'SUPERVISION') {
+      const page = await supervisionMessagePage(admissionId, before ?? undefined)
       if (!page) return NextResponse.json({ error: 'تعذر العثور على هذه الصفحة من المحادثة' }, { status: 404 })
       return NextResponse.json(page, { headers: { 'Cache-Control': 'private, no-store' } })
     }

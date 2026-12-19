@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { mergeSupervisionMessages, reconcileLatestSupervisionPage } from '@/lib/supervision-message-order'
 import { isCampusMeeting, studentSupervisionView } from '@/lib/campus-meeting'
 import { api } from '@/lib/store'
 import { useToast } from '@/hooks/use-toast'
@@ -39,11 +40,6 @@ interface SupervisionRow {
   messages: Message[]
   olderMessagesBefore?: string | null
   assessments: any[]
-}
-
-function mergeMessages(earlier: Message[], later: Message[]) {
-  return [...new Map([...earlier, ...later].map((m) => [m.id, m])).values()]
-    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 }
 
 function dateAr(value?: string | null) {
@@ -123,8 +119,7 @@ export function StudentSupervisionTab() {
       if (meetingMode) setAudience('HUMAN')
       setRows((previous) => list.map((row) => {
         const saved = previous.find((item) => item.admission.id === row.admission.id)
-        return saved ? { ...row, messages: mergeMessages(saved.messages, row.messages),
-          olderMessagesBefore: saved.olderMessagesBefore } : row
+        return saved ? { ...row, ...reconcileLatestSupervisionPage(saved, row) } : row
       }))
       setActiveId((prev) => prev && list.some((r) => r.admission.id === prev) ? prev : list[0]?.admission.id || null)
     } catch (e: any) {
@@ -146,7 +141,7 @@ export function StudentSupervisionTab() {
       const query = new URLSearchParams({ admissionId, scope: 'SUPERVISION', before })
       const page = await api<Pick<SupervisionRow, 'messages' | 'olderMessagesBefore'>>('/api/supervisor/messages?' + query)
       setRows((list) => list.map((row) => row.admission.id === admissionId && row.olderMessagesBefore === before
-        ? { ...row, messages: mergeMessages(page.messages, row.messages), olderMessagesBefore: page.olderMessagesBefore }
+        ? { ...row, messages: mergeSupervisionMessages(page.messages, row.messages), olderMessagesBefore: page.olderMessagesBefore }
         : row))
     } catch {
       toast({ title: 'تعذر تحميل الرسائل الأقدم', variant: 'destructive' })

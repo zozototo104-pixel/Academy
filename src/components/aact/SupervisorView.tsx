@@ -1,7 +1,7 @@
 'use client'
 
 import { writtenScoreLabel } from '@/lib/thesis-meeting'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/store'
 import { ThesisFileReport } from '@/components/aact/ThesisFileReport'
 import { StaffThesisTitles } from '@/components/aact/StaffThesisTitles'
@@ -29,6 +29,7 @@ import { LearningPlansWorkspace } from '@/components/aact/LearningPlansWorkspace
 import { OwnCohortSupervision } from '@/components/aact/LearningCohortSupervisionWorkspace'
 import { SupervisorGradeReviewTab } from '@/components/aact/SupervisorGradeReviewTab'
 import { SemesterTrackingCard, type StudentTrackingView } from '@/components/aact/SemesterTrackingCard'
+import { useSupervisionThread } from '@/hooks/use-supervision-thread'
 import { AdminLectures } from '@/components/aact/AdminLectures'
 
 interface SupervisorMessage {
@@ -203,11 +204,8 @@ export function SupervisorView() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [academicState, setAcademicState] = useState<{ admissionId: string; loading: boolean; error: string | null; preview: SupervisorAcademicPreview | null } | null>(null)
   const [academicReload, setAcademicReload] = useState(0)
-  const [messages, setMessages] = useState<SupervisorMessage[]>([])
-  const [messageLoadError, setMessageLoadError] = useState('')
   const [assessments, setAssessments] = useState<PrivateAssessment[]>([])
   const [assessmentLoadError, setAssessmentLoadError] = useState('')
-  const [loadingDetails, setLoadingDetails] = useState(false)
   const [sending, setSending] = useState(false)
   const [chatText, setChatText] = useState('')
   const [recording, setRecording] = useState(false)
@@ -241,6 +239,13 @@ export function SupervisorView() {
   const [rosterStudentId, setRosterStudentId] = useState<string | null>(null)
 
   const selected = useMemo(() => students.find((s) => s.id === selectedId) || students[0] || null, [students, selectedId])
+  const thread = useSupervisionThread<SupervisorMessage>(selected?.id)
+  const { messages, error: messageLoadError } = thread
+  const newestMessageId = messages?.at(-1)?.id
+  const scrollToNewest = useCallback((list: HTMLDivElement | null) => {
+    if (list && newestMessageId) list.scrollTop = list.scrollHeight
+  }, [newestMessageId])
+
   const currentAcademic = academicState?.admissionId === selected?.id ? academicState : null
   const academicPreview = currentAcademic?.preview
   const academicEnrollment = academicPreview?.enrollment
@@ -272,23 +277,12 @@ export function SupervisorView() {
     } finally { setReviewBusy(false) }
   }
 
-  const loadDetails = async (admissionId: string) => {
+  const loadDetails = (admissionId: string) => {
     const requestId = detailsRequestRef.current + 1
     detailsRequestRef.current = requestId
-    setLoadingDetails(true)
-    setMessages([])
     setAssessments([])
-    setMessageLoadError('')
     setAssessmentLoadError('')
-    try {
-      const messagesResponse = await api<{ messages: SupervisorMessage[] }>(`/api/supervisor/messages?admissionId=${encodeURIComponent(admissionId)}`)
-      if (detailsRequestRef.current === requestId) setMessages(messagesResponse.messages || [])
-    } catch (error) {
-      if (detailsRequestRef.current === requestId) setMessageLoadError(error instanceof Error ? error.message : 'تعذر تحميل المحادثات')
-    } finally {
-      if (detailsRequestRef.current === requestId) setLoadingDetails(false)
-    }
-    void api<{ assessments: PrivateAssessment[] }>(`/api/supervisor/assessments?admissionId=${encodeURIComponent(admissionId)}`)
+    return api<{ assessments: PrivateAssessment[] }>(`/api/supervisor/assessments?admissionId=${encodeURIComponent(admissionId)}`)
       .then((result) => {
         if (detailsRequestRef.current === requestId) setAssessments(result.assessments || [])
       })
@@ -334,7 +328,7 @@ export function SupervisorView() {
         body: JSON.stringify({ admissionId: selected.id, content, mode: payload?.mode || 'TEXT', audioData: payload?.audioData, audioMime: payload?.audioMime }),
       })
       setChatText('')
-      await loadDetails(selected.id)
+      thread.refresh()
       await load()
     } catch (e: any) {
       toast({ title: 'تعذر إرسال الرسالة', description: e.message, variant: 'destructive' })
@@ -754,15 +748,16 @@ export function SupervisorView() {
                 </TabsContent>
 
                 <TabsContent value="chat" className="space-y-3">
-                  {messageLoadError && <div role="alert" className="flex flex-wrap items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-bold text-red-700">تعذر تحميل الرسائل: {messageLoadError}<Button size="sm" variant="outline" onClick={() => void loadDetails(selected.id)}>إعادة المحاولة</Button></div>}
+                  {messageLoadError && <div role="alert" className="flex flex-wrap items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-bold text-red-700">تعذر تحميل الرسائل: {messageLoadError}<Button size="sm" variant="outline" onClick={thread.refresh}>إعادة المحاولة</Button></div>}
                   <SupervisorLiveVoiceCall admissionId={selected.id} role="SUPERVISOR" title="مكالمة صوتية حية مع الطالب" />
                   <Card><CardContent className="p-5">
                     <div className="mb-3 flex items-center justify-between gap-2">
                       <h3 className="text-base font-black text-[#0f2b46]"><Headphones className="ml-1 inline h-4 w-4 text-[#a8841a]" /> محادثة مباشرة مع الطالب كتابةً وصوتاً</h3>
-                      {loadingDetails && <Loader2 className="h-4 w-4 animate-spin text-[#c9a227]" />}
+                      {!messages && !messageLoadError && <Loader2 className="h-4 w-4 animate-spin text-[#c9a227]" />}
                     </div>
-                    <div className="max-h-[430px] space-y-2 overflow-y-auto rounded-2xl bg-slate-50 p-3">
-                      {messages.length ? messages.map((m) => {
+                    {thread.canLoadOlder && <Button className="mb-2" variant="outline" onClick={thread.loadOlder} disabled={thread.loadingOlder}>عرض الرسائل الأقدم</Button>}
+                    <div ref={scrollToNewest} className="max-h-[430px] space-y-2 overflow-y-auto rounded-2xl bg-slate-50 p-3">
+                      {!messages ? null : messages.length ? messages.map((m) => {
                         const mine = m.senderRole === 'SUPERVISOR' || m.senderRole === 'ADMIN'
                         return (
                           <div key={m.id} className={`flex ${mine ? 'justify-start' : 'justify-end'}`}>

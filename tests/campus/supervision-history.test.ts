@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { reconcileLatestSupervisionPage } from '@/lib/supervision-message-order'
 
 test('supervision shows message 101+ and pages older ties only within the authorized thread', () => {
   const child = Bun.spawnSync([process.execPath, '-e', `
@@ -43,12 +44,14 @@ test('supervision shows message 101+ and pages older ties only within the author
     const { supervisionMessagePage } = await import('./src/lib/supervision-message-page')
     const { GET } = await import('./src/app/api/supervisor/messages/route')
     const get = (admission, scope, before) => GET(new NextRequest('https://example.invalid/api/supervisor/messages?' +
-      new URLSearchParams({ admissionId: admission, scope, before })))
+      new URLSearchParams({ admissionId: admission, scope, ...(before === undefined ? {} : {before}) })))
 
     const latest = await supervisionMessagePage('target')
     assert.equal(latest.messages.length, 100)
     assert.equal(latest.messages.at(-1).id, 'msg-101')
     assert.equal(latest.olderMessagesBefore, 'msg-002')
+    const first = await get('target', 'SUPERVISION')
+    assert.equal((await first.json()).messages.at(-1).id, 'msg-101')
     const res = await get('target', 'SUPERVISION', latest.olderMessagesBefore)
     assert.equal(res.status, 200)
     assert.equal(res.headers.get('cache-control'), 'private, no-store')
@@ -63,8 +66,20 @@ test('supervision shows message 101+ and pages older ties only within the author
     assert.equal((await get('target', 'SUPERVISION', 'msg-002')).status, 403)
     const admin = await get('target', 'ADMIN', 'msg-002')
     assert.deepEqual((await admin.json()).messages.map(row => row.id), ['admin-only'])
-    assert.equal(reads, 3)
+    assert.equal(reads, 4)
   `], { stderr: 'pipe' })
   if (child.exitCode !== 0) throw Error(child.stderr.toString())
   expect(child.exitCode).toBe(0)
+})
+
+test('refresh retains a continuous history, but exposes a new cursor after a disconnected batch', () => {
+  const row = (id: string) => ({ id, createdAt: '2026-12-19T12:00:00.000Z' })
+  const previous = { messages: [row('001'), row('002')], olderMessagesBefore: null }
+  const overlap = { messages: [row('002'), row('003')], olderMessagesBefore: '002' }
+  expect(reconcileLatestSupervisionPage(previous, overlap)).toEqual({
+    messages: [row('001'), row('002'), row('003')], olderMessagesBefore: null,
+  })
+  const gap = { messages: [row('201'), row('202')], olderMessagesBefore: '201' }
+  expect(reconcileLatestSupervisionPage(previous, gap)).toEqual(gap)
+  expect(reconcileLatestSupervisionPage(previous, { messages: [], olderMessagesBefore: null }).messages).toEqual([])
 })
