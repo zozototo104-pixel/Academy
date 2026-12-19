@@ -290,3 +290,17 @@ test('alternate halls stay on the selected enrollment and respect disabled accou
   expect(alternateHall('alumni',{...account,role:'DISABLED'},active)).toBeUndefined()
   expect(alternateHall('graduation',account,program('pending'))).toBeUndefined()
 })
+
+test('lecture desk separates meetings and recordings even when the cohort has no scheduled session',()=>{
+  const ctx=student('active')
+  ctx.cards=[{programId:'p',desk:'lecturer',label:'جدول الدراسة',title:'البرنامج',detail:'دفعة الاختبار',href:'/dashboard/program/p?section=schedule'}]
+  const ask=()=>answerCampusQuestion({desk:'lecturer',question:'كيف أحضر محاضرتي؟'},ctx)
+  const empty=ask()
+  expect(empty?.answer).toContain('لا لقاءات جارية أو قادمة')
+  expect(empty?.actions?.map(a=>a.href)).toEqual(['/campus/lectures/p?view=recordings','/campus/lectures/p?view=meetings'])
+  ctx.cards.push({programId:'p',desk:'lecturer',label:'فتح المحاضرات',title:'اللقاء الأول',detail:'موعد رسمي',href:'/dashboard/program/p?tab=lectures'})
+  const scheduled=ask()
+  expect(scheduled?.answer).toContain('اللقاء الأول')
+  expect(scheduled?.answer).not.toContain('لا لقاءات')
+  expect(scheduled?.actions?.[0].href).toBe('/campus/lectures/p?view=meetings')
+})

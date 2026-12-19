@@ -208,9 +208,19 @@ function compositeReply(topics: typeof compositeTopics, context: CampusContext,
       : 'لا يظهر سجل مؤكّد لهذا البند في «'+expired.title+'». راجع تفاصيل البرنامج أو تواصل مع الإدارة.')
     if (!lines.length && topic.id==='lecture' && context.programs.some(p=>p.id===programId && p.state==='active' && p.studyMode==='AI_SELF_STUDY'))
       lines.push('الدراسة ذاتية في «'+programTitle+'»، ولا توجد محاضرات دفعة لهذا النمط.')
-    if (!lines.length && topic.id==='lecture' && programId && context.programs.some(p=>p.id===programId && p.lectures && p.state==='active')) {
-      lines.push('لا لقاءات جارية أو قادمة في جدول «'+programTitle+'». يمكنك تصفّح التسجيلات المنشورة في القاعة.')
-      actions.push({label:'المحاضرات المنشورة',href:'/campus/lectures/'+encodeURIComponent(programId)+'?view=recordings'})
+    if (topic.id==='lecture' && programId && context.programs.some(p=>p.id===programId && p.lectures && p.state==='active')) {
+      const base='/campus/lectures/'+encodeURIComponent(programId)
+      const meetings={label:'لقاءاتي مع المشرف',href:base+'?view=meetings'}
+      const recordings={label:'المحاضرات المنشورة',href:base+'?view=recordings'}
+      if (cards.some(c=>c.label==='فتح المحاضرات')) {
+        actions.push(meetings,recordings)
+      } else {
+        lines.push('لا لقاءات جارية أو قادمة في جدول «'+programTitle+'». يمكنك تصفّح التسجيلات المنشورة في القاعة.')
+        actions.push(recordings,meetings)
+      }
+      lines.push('اعتماد الحضور الرسمي بيد المحاضر أو الإدارة. الجلوس في القاعة وحده لا يسجّل حضورك.')
+      sections.push((index+1)+') '+topic.title+':\n'+lines.join('\n'))
+      return
     }
     if (!lines.length && context.programs.some(p=>p.id===programId && p.state==='GRADUATED')) {
       lines.push('تخرجت من «'+programTitle+'». لا يظهر سجل مؤكد لهذا البند. راجع شؤون الخريجين.')
@@ -425,6 +435,8 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       return {desk:'exams-appeals',intent:'exam-records',answer:[title,...lines].join('\n'),
         actions:actions.length?actions:[{label:'فتح البرنامج',href:'/dashboard/program/'+encodeURIComponent(record.id)}]}
     }
+    if (record.state==='active' && record.lectures && topics.length===1 && topics[0].id==='lecture')
+      return compositeReply(topics,context,record.id,record.title)
     if (record.state==='active' && topics.length===1 && topics[0].id==='lecture' && record.studyMode==='AI_SELF_STUDY') {
       const progress=own.find(c=>c.label==='تقدّمي في الوحدات')
       return {desk:'lecturer',intent:'lecture',answer:title+' · لا محاضرات دفعة لهذا النمط.'+(progress?'\n'+progress.detail:''),
