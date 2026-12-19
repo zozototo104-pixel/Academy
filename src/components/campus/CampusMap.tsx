@@ -22,6 +22,12 @@ export function findStops(query:string) {
     return s.id===first || words.some(w=>w.length>1&&text.includes(w.replace(/^ال(?=.)/,"")));
   }).sort((a,b)=>Number(b.id===first)-Number(a.id===first));
 }
+// Re-evaluate the intended destination when account permissions arrive.
+// A hidden first match must never silently redirect to a different desk.
+export function mapSelection(results:Stop[], chosen:Stop|undefined, hidden:string[]) {
+  const target=chosen ?? results[0];
+  return target && !hidden.includes(target.id) ? target : undefined;
+}
 function pathFor(point:Point,stop?:Stop){
   return stop ? campusRoute(point,point.floor>0,stop.id,point.floor===2):[];
 }
@@ -74,9 +80,9 @@ type SceneRef={current:CampusSceneApi|null};
 export function CampusMap({hidden=[],counts,api,close,choose,current,canWalk}:{hidden?:string[];counts?:Snapshot['counts'];api:SceneRef;close:()=>void;choose:(s:Stop,walk:boolean,explore?:boolean)=>void;current?:Stop|null;canWalk:boolean}) {
   const dialog=useRef<HTMLDialogElement>(null);
   const [point,setPoint]=useState<Point>();
-  const [floor,show]=useState(0);
+  const [manualFloor,show]=useState(0);
   const [query,search]=useState("");
-  const [selected,select]=useState<Stop|undefined>(current??undefined);
+  const [chosen,select]=useState<Stop|undefined>(current??undefined);
   useEffect(()=>{
     const el=dialog.current;
     const locate=()=>{const p=api.current?.location(); if(p){setPoint(p);show(p.floor);}};
@@ -84,7 +90,10 @@ export function CampusMap({hidden=[],counts,api,close,choose,current,canWalk}:{h
     el?.showModal();
     return ()=>el?.close();
   },[api]);
-  const matches=(query.trim()?findStops(query):stops.filter(s=>floorOf(s.id)===floor)).filter(s=>!hidden.includes(s.id));
+  const results=query.trim()?findStops(query):[];
+  const selected=mapSelection(results,chosen,hidden);
+  const floor=selected && query.trim()?floorOf(selected.id):manualFloor;
+  const matches=(query.trim()?results:stops.filter(s=>floorOf(s.id)===floor)).filter(s=>!hidden.includes(s.id));
   const pick=(s:Stop)=>{select(s);show(floorOf(s.id));};
   const changing=point && selected && floorOf(selected.id)!==point.floor;
   return <dialog id="campus-map" ref={dialog} aria-label="خريطة المقر" onCancel={e=>{e.preventDefault();close();}}
@@ -101,12 +110,13 @@ export function CampusMap({hidden=[],counts,api,close,choose,current,canWalk}:{h
           ["advisor","مكتب مشرف البرنامج"],["lecturer","مكتب المحاضِرة"],["library","المكتبة العامة"]
         ].map(([id,title])=><button key={id} type="button" className={chip+" bg-teal-800 hover:bg-teal-700"} onClick={()=>choose(stops.find(s=>s.id===id)!,false)}>{title}</button>)}
       </nav>
-      <input type="search" aria-label="بحث عن خدمة أو مكتب" placeholder="وين أروح؟ اكتب منحة، امتحان، مكتبة…" className="mb-3 w-full rounded-xl bg-white p-3 text-slate-950" value={query} onChange={e=>{search(e.target.value);const best=findStops(e.target.value).find(s=>!hidden.includes(s.id));if(best)pick(best);else select(undefined);}}/>
+      <input type="search" aria-label="بحث عن خدمة أو مكتب" placeholder="وين أروح؟ اكتب منحة، امتحان، مكتبة…" className="mb-3 w-full rounded-xl bg-white p-3 text-slate-950" value={query} onChange={e=>{search(e.target.value);select(undefined);}}/>
       <div className="mb-3 flex flex-wrap gap-1">{levels.map((label,i)=><button type="button" key={i} className={chip+(floor===i?" bg-amber-200 text-slate-950":" bg-white/10")} aria-pressed={floor===i} onClick={()=>{search("");show(i);select(undefined);}}>{label}</button>)}</div>
       <div className="grid gap-3 md:grid-cols-[1.45fr_1fr]">
         <div>
           <Plan hidden={hidden} floor={floor} point={point?.floor===floor?point:undefined} selected={selected} select={pick}/>
           <div className="py-2 text-xs text-sky-100">● موقعك بالأزرق · اختر رقمًا أو اسمًا لعرض الخدمة</div>
+          {query.trim() && !selected && matches.length>0 && <p role="status">اختر وجهة من النتائج المتاحة لحسابك.</p>}
           {selected && <div className="rounded-2xl border border-amber-200/50 bg-white/5 p-3 text-sm">
             <b>{selected.role} · {levels[floorOf(selected.id)]}</b>
             <p className="my-1 text-sky-100">{selected.specialty}</p>
