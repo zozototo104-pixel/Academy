@@ -5,7 +5,9 @@ import {directory,halls} from '@/components/campus/campus-data'
 import {accessUser,save} from '@/lib/campus-access'
 import {countCampus,month,prefix,type Profile} from '@/lib/campus-hub'
 import {campusRateLimitResponse} from '@/lib/campus-rate-limit'
-import {notifyHandoffAdmins} from '@/lib/human-handoff'
+import {createHumanHandoffRequest} from '@/lib/human-handoff'
+import {makeBasicEmailHtml,sendMail} from '@/lib/mail'
+import {getSessionUserForStatus} from '@/lib/auth'
 
 export const dynamic='force-dynamic'
 const headers={'Cache-Control':'private, no-store',Vary:'Cookie, Authorization'}
@@ -48,27 +50,31 @@ export async function POST(req:NextRequest){
     const location=desk||halls.find(d=>d.id===body.desk)
     const {action}=body
     if(action==='event'&&desk&&['submitted','visit','positive','negative','apply','service','payment'].includes(body.event)){
+      // Outcome counters need a real account; guests may only count visits.
+      if(['submitted','payment','positive','negative'].includes(body.event)&&!await accessUser())return deny()
       const topic=visits.find(v=>v.id===body.intent)?.id||'other'
       const reason=['incomplete','accuracy','broken'].includes(body.reason)?body.reason:'negative'
       await countCampus(desk.id,body.event==='negative'?reason+'_'+topic:body.event)
       return result({ok:true})
     }
     const user=await accessUser()
-    if(!user)return result({error:'سجّل الدخول لتتبّع الطلب أو استخدم صفحة التواصل.'},401)
+    if(!user){
+      const sessionUser=await getSessionUserForStatus().catch(()=>null)
+      if(sessionUser&&sessionUser.status!=='ACTIVE')
+        return result({error:'حسابك موقوف. راجع الإدارة لمعرفة السبب عبر صفحة التواصل.'},403)
+      return result({error:'سجّل الدخول لتتبّع الطلب أو استخدم صفحة التواصل.'},401)
+    }
     if(action==='ticket'&&location){
       const message=clean(body.message,1200)
       if(!message)return result({error:'اكتب تفاصيل الطلب.'},400)
       if(!user.emailVerifiedAt&&user.role!=='ADMIN'&&user.role!=='SUPERVISOR')return result({error:'أكّد بريدك أولًا حتى يصل الطلب للإدارة.'},400)
       const subject=(body.complaint?'شكوى · ':desk?'مراجعة · ':'طلب · ')+location.role
-      const ticket=await db.humanHandoffRequest.create({data:{source,requesterId:user.id,name:user.name,email:user.email,subject,message,sourceRef:location.id},select:{id:true}})
-      const title='طلب مراجعة بشرية من المقر'
-      const text=[`طلب جديد من المقر: ${subject}`,`من: ${user.name} (${user.email})`,'',message].join('\n')
-      const link='/admin?tab=campus'
-      const admins=await db.user.findMany({where:{role:'ADMIN',status:'ACTIVE'},select:{id:true,email:true}}).catch(()=>[])
-      const others=admins.filter(a=>a.id!==user.id)
-      const appUrl=(process.env.NEXT_PUBLIC_APP_URL||process.env.APP_URL||process.env.NEXTAUTH_URL||'').replace(/\/$/,'')
-      await notifyHandoffAdmins(others,text,link,appUrl+link,title,'CAMPUS_TICKET_REQUEST')
-      return result(ticket)
+      // One platform service owns creation, per-requester dedupe, the admin
+      // bell + email, the contact inbox and the audit record.
+      const ticket=await createHumanHandoffRequest({user,message,source,sourceRef:location.id,subject,
+        title:'طلب مراجعة بشرية من المقر',link:'/admin?tab=campus',event:'CAMPUS_TICKET_REQUEST',excludeAdminId:user.id})
+      if(!ticket.ok||!ticket.id)return failed()
+      return result({id:ticket.id,duplicate:!ticket.created})
     }
     if(user.role!=='ADMIN')return deny()
     if(action==='news'&&[...halls,...directory].some(d=>d.id===body.desk)){
@@ -81,12 +87,23 @@ export async function POST(req:NextRequest){
         const changed=await tx.humanHandoffRequest.updateMany({where:{id:body.id,source,status:{not:'CLOSED'}},
           data:{status:'CONTACTED',contactedAt:new Date(),assignedToId:user.id,assignedAt:new Date()}})
         if(!changed.count)return false
-        await tx.campusTicketReply.upsert({where:{ticketId:body.id},create:{ticketId:body.id,...data},update:data})
+        const prior=await tx.campusTicketReply.findUnique({where:{ticketId:body.id},select:{body:true}})
+        const replyBody=prior?prior.body+'\n\n'+message:message
+        await tx.campusTicketReply.upsert({where:{ticketId:body.id},create:{ticketId:body.id,...data},update:{...data,body:replyBody.slice(0,6000)}})
         return true
       })
       if(!updated)return deny()
-      const ticket=await db.humanHandoffRequest.findFirst({where:{id:body.id,source},select:{requesterId:true,subject:true}}).catch(()=>null)
+      const ticket=await db.humanHandoffRequest.findFirst({where:{id:body.id,source},select:{requesterId:true,subject:true,email:true}}).catch(()=>null)
       if(ticket?.requesterId&&ticket.requesterId!==user.id)await db.notification.create({data:{userId:ticket.requesterId,type:'AGENT',title:'رد الإدارة على طلبك بالمقر',body:(ticket.subject+'\n\n'+message).slice(0,1800),link:'/campus'}}).catch(()=>{})
+      if(ticket?.email&&ticket.requesterId!==user.id){
+        const appUrl=(process.env.NEXT_PUBLIC_APP_URL||process.env.APP_URL||process.env.NEXTAUTH_URL||'').replace(/\/$/,'')
+        const text=[ticket.subject,'',message,'','يمكنك متابعة الطلب من مقر الأكاديمية.'].join('\n')
+        const sent=await sendMail({to:ticket.email,subject:'رد الإدارة على طلبك بالمقر',text,
+          html:makeBasicEmailHtml('رد الإدارة على طلبك بالمقر',text,appUrl?appUrl+'/campus':'/campus')}).catch(()=>({ok:false,error:'mail failed'}))
+        await db.emailLog.create({data:{to:ticket.email,subject:'رد الإدارة على طلبك بالمقر',event:'CAMPUS_TICKET_REPLY',
+          status:sent.ok?('skipped' in sent&&sent.skipped?'SKIPPED':'SENT'):'FAILED',
+          error:sent.ok?null:('error' in sent?sent.error||'mail failed':'mail failed')}}).catch(()=>{})
+      }
     }else if(action==='status'&&typeof body.id==='string'&&['IN_PROGRESS','CONTACTED','CLOSED'].includes(body.status)){
       const changed=await db.humanHandoffRequest.updateMany({where:{id:body.id,source,status:{not:'CLOSED'}},
         data:{status:body.status,assignedToId:user.id,assignedAt:new Date(),...(body.status==='CLOSED'?{closedAt:new Date()}:{})}})

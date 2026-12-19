@@ -12,7 +12,8 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     const blocks=new Set(),reports=[]
     const sent=new Set()
     const setting={createMany:async({data:[{key}]})=>{if(sent.has(key))return {count:0};sent.add(key);return {count:1}},findMany:async()=>[...blocks].map(key=>({key})),upsert:async({create})=>blocks.add(create.key)}
-    const humanHandoffRequest={create:async({data})=>reports.push(data)}
+    const alerts=[],audits=[]
+    const humanHandoffRequest={create:async({data})=>{reports.push(data);return {id:'report-1',message:data.message}}}
     const stored=new Map()
     const seats=new Map()
     const attendance=new Set()
@@ -28,6 +29,9 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     mock.module('@/lib/lectures/cohort-audience',()=>({studentLectureAudience:(id,ids)=>({id,ids})}))
     mock.module('@/lib/progression',()=>({progressionGate:async()=>({open:!locked})}))
     mock.module('@/lib/db',()=>({db:{
+      user:{findMany:async()=>[{id:'admin-1',email:'admin@x.test'}]},
+      notification:{createMany:async({data})=>alerts.push(...data)},
+      emailLog:{create:async()=>({})},auditLog:{create:async({data})=>audits.push(data)},
       setting,campusPresence,$transaction:async f=>await f({setting,humanHandoffRequest,campusPresence,
         lectureSession:{updateMany:async()=>{scheduleWrites++;throw Error('unexpected schedule edit')}}}),
       lectureAttendance:{
@@ -144,6 +148,10 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     assert.equal((await send('report',{target:proof})).status,200)
     assert.equal((await send('report',{target:proof})).status,200)
     assert.equal(reports.length,1)
+    assert.equal(alerts.length,1)
+    assert.equal(alerts[0].userId,'admin-1')
+    assert.match(alerts[0].title,/بلاغ تواصل/)
+    assert.equal(audits.some(a=>a.action==='CAMPUS_LECTURE_REPORT_SUBMITTED'),true)
     assert(!JSON.stringify(reports).includes('only for pair'))
     assert.equal((await share('learner',pairA)).contact,undefined)
     assert.equal((await share('second',pairB)).contact,undefined)

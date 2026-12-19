@@ -3,6 +3,7 @@ import {timingSafeEqual,createHmac,createCipheriv,createDecipheriv,randomBytes} 
 import {db} from '@/lib/db'
 import {digest,validTab} from './campus-presence'
 import {adjacent,chair,type Social,type Peer,type Contact,type Exchange} from './campus-layout'
+import {notifyHandoffAdmins} from './human-handoff'
 
 // Only short-lived, tab-bound aliases leave the server. No user or attendance IDs.
 const token=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)
@@ -112,14 +113,28 @@ export async function classroomPeers(sessionId:string,room:string,actor:string,t
     const other=digest('space:'+target.userId)
     const key=blockKey(actor,other)
     const {user,report}=moderation
-    await db.$transaction(async tx=>{
+    const reported=await db.$transaction(async tx=>{
       await tx.setting.upsert({where:{key},create:{key,value:actor},update:{}})
-      if(!report)return
+      if(!report)return null
       const once=await tx.setting.createMany({data:[{key:'CAMPUS_REPORT_'+digest(JSON.stringify([sessionId,actor,other])),value:'1'}],skipDuplicates:true})
-      if(once.count)await tx.humanHandoffRequest.create({data:{source:'CAMPUS',requesterId:user.id,
+      if(!once.count)return null
+      return tx.humanHandoffRequest.create({data:{source:'CAMPUS',requesterId:user.id,
         name:user.name,email:user.email,subject:'بلاغ تواصل في المحاضرة',sourceRef:'lecture-hall',
-        message:'جلسة '+sessionId+' · الطالب المبلّغ عنه '+target.user.name+' · معرّف الحساب '+target.userId+' · مقعد '+seat}})
+        message:'جلسة '+sessionId+' · الطالب المبلّغ عنه '+target.user.name+' · معرّف الحساب '+target.userId+' · مقعد '+seat},
+        select:{id:true,message:true}})
     })
+    if(reported){
+      // A lecture contact report must reach an admin, not sit in a hidden list.
+      const admins=(await db.user.findMany({where:{role:'ADMIN',status:'ACTIVE'},select:{id:true,email:true}}).catch(()=>[]))
+        .filter(admin=>admin.id!==user.id)
+      const appUrl=(process.env.NEXT_PUBLIC_APP_URL||process.env.APP_URL||process.env.NEXTAUTH_URL||'').replace(/\/$/,'')
+      const link='/admin?tab=campus'
+      await notifyHandoffAdmins(admins,
+        ['بلاغ تواصل جديد في المحاضرة',`من: ${user.name} (${user.email})`,'',reported.message].join('\n'),
+        link,appUrl+link,'بلاغ تواصل في المحاضرة','CAMPUS_LECTURE_REPORT')
+      await db.auditLog.create({data:{actorId:user.id,actorName:user.name,action:'CAMPUS_LECTURE_REPORT_SUBMITTED',
+        entity:'HumanHandoff',entityId:reported.id,details:JSON.stringify({sessionId,seat}).slice(0,3000)}}).catch(()=>{})
+    }
     return {...empty,blocked:true}
   }
   const labels=new Map<number,Peer>()
