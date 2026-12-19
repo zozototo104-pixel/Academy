@@ -1,9 +1,10 @@
 "use client";
+import {StudySave,type SavedWork} from "@/components/aact/StudySave"
 
 import {useEffect, useRef, useState} from "react";
 import StudyPulse from "./StudyPulse";
 import type {seating} from "./campus-seats";
-type UnitData = { archiveMode?: string | null; program: {id:string}; unit: {id:string; title:string; content:{heading:string;body:string}[]} };
+type UnitData = { bookmark?:SavedWork; archiveMode?: string | null; program: {id:string}; unit: {id:string; title:string; content:{heading:string;body:string}[]} };
 import {api} from "@/lib/store";
 
 const control="min-h-11 rounded-xl bg-teal-800 px-3 text-sm font-bold text-white disabled:opacity-50";
@@ -58,10 +59,11 @@ export function StudyBook({programId,id,close,full,onTurn,closeLabel="العود
   const start=useRef<{x:number;y:number} | null>(null);
   useEffect(()=>{
     const abort=new AbortController();
-    void api<UnitData>("/api/unit?id="+encodeURIComponent(id),{signal:abort.signal}).then(value=>{
+    void api<UnitData>("/api/unit?id="+encodeURIComponent(id)+"&bookmark=1",{signal:abort.signal}).then(value=>{
       if(abort.signal.aborted)return;
       if(value.program.id!==programId || value.unit.id!==id || value.archiveMode)
         return report("تغيّرت إتاحة الوحدة لهذا البرنامج. ارجع لتحديث خطتك.");
+      turn(Number(value.bookmark?.value)||0);
       set(value);
     }).catch(e=>{if(!abort.signal.aborted)report(e.message||"تعذّر فتح الوحدة.")});
     return ()=>abort.abort();
@@ -102,6 +104,8 @@ export function StudyBook({programId,id,close,full,onTurn,closeLabel="العود
     {!data&&!error&&<p role="status" className="text-white">جارٍ فتح الكتاب…</p>}
     {data && !section && <p className="text-white">لم نجد أقسام قراءة في هذه الوحدة. {full ? " افتح الوحدة كاملة لمراجعة موادها." : ""}</p>}
     {section && <>
+      {data?.bookmark && <div className="text-amber-100"><StudySave key={data.bookmark.scope} initial={data.bookmark}
+        value={page===0 && !data.bookmark.revision?"":String(page)} target={{url:"/api/unit?id="+encodeURIComponent(id)}} label="موضع القراءة"/></div>}
       <StudyPulse kind="unit" id={id}/>
       <div className="flex flex-wrap gap-2">
         <input type="search" aria-label="بحث في الكتاب" className="min-h-11 min-w-0 flex-1 rounded-lg bg-white px-2 text-base text-slate-900" placeholder="بحث في الكتاب" value={query} onChange={e=>search(e.target.value)}/>

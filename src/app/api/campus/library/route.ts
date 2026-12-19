@@ -1,7 +1,8 @@
+import { readWork, saveWork, workScope } from '@/lib/private-study-work'
 import { NextRequest, NextResponse } from 'next/server'
 import { excerpts } from '@/lib/campus-reader'
 import { accessUser,hash,allowed, edition, sourceSelect, value } from '@/lib/campus-access'
-import { materialKey, modeOf, rights, textEdition, guideFields, unitFields } from '@/lib/campus-materials'
+import { fingerprint, materialKey, modeOf, rights, textEdition, guideFields, unitFields } from '@/lib/campus-materials'
 import { db } from '@/lib/db'
 import { active, books, units, guides, sections } from '@/lib/campus-publications'
 import { historicLocalBookKey } from '@/lib/legacy-local-book'
@@ -87,6 +88,20 @@ export async function POST(request: NextRequest) {
     const reader=data.get('reader')==='1'
     const user=reader?await accessUser():null
     const scope=user?hash('reader:'+user.id+':'+id+':'+flag):''
+    if(user && reader && !download && data.get('bookmark')){
+      if(await fingerprint(kind,id)!==flag.split(':').pop())return locked()
+      const key=workScope(user.id,'library',kind+':'+id,scope)
+      if(data.get('bookmark')==='get')return NextResponse.json(await readWork(user.id,key),{headers})
+      const body=JSON.parse(String(data.get('bookmark')))
+      return await saveWork(user.id,key,body,value=>{
+        try {
+          const mark=JSON.parse(value)
+          return value.length<=16000 && Number.isInteger(mark.page) && mark.page>0 && mark.page<=10000 &&
+            typeof mark.star==='boolean' && typeof mark.note==='string' && mark.note.length<=2500
+        }catch{return false}
+      })
+    }
+    if(data.get('bookmark'))return locked()
     const readerHeaders=reader?{'X-Reader-Key':scope}:{'X-Reader-Key':''}
     const fileHeaders = (name: string, type: string, allowInline: boolean) => ({
       ...headers, ...readerHeaders, 'Content-Type': type, 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'self'",

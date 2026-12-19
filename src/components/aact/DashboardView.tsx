@@ -1,4 +1,5 @@
 'use client'
+import {DraftSave,type SavedWork} from "@/components/aact/StudySave"
 
 import { dashboardDestination, revealDashboardDestination } from '@/lib/dashboard-destination'
 import Link from 'next/link'
@@ -355,6 +356,7 @@ interface ServiceDeliverableRow {
 interface StudentAssignment {
   id: string
   programId: string
+  draft?: SavedWork
   programTitle?: string
   title: string
   description: string
@@ -891,7 +893,9 @@ export function DashboardView() {
 
   const submitAssignment = async (assignmentId: string) => {
     const scrollBeforeSubmit = typeof window !== 'undefined' ? window.scrollY : 0
-    const answerText = (assignmentDrafts[assignmentId] || '').trim()
+    const draft=assignments.find(a=>a.id===assignmentId)?.draft
+    const draftKey=draft?.scope ?? assignmentId
+    const answerText = (assignmentDrafts[draftKey] ?? draft?.value ?? '').trim()
     const file = assignmentFiles[assignmentId]
     if (!answerText && !file) {
       toast({ title: 'تنبيه', description: 'اكتب إجابتك أو أرفق ملف الواجب قبل التسليم', variant: 'destructive' })
@@ -901,10 +905,11 @@ export function DashboardView() {
     try {
       const fd = new FormData()
       fd.append('assignmentId', assignmentId)
+      if(draft) fd.append('draftScope',draft.scope)
       fd.append('answerText', answerText)
       if (file) fd.append('file', file)
       await api('/api/assignments', { method: 'POST', body: fd })
-      setAssignmentDrafts((prev) => ({ ...prev, [assignmentId]: '' }))
+      setAssignmentDrafts((prev) => ({ ...prev, [draftKey]: '' }))
       setAssignmentFiles((prev) => ({ ...prev, [assignmentId]: null }))
       if (active) await open(active.program.id, true)
       window.setTimeout(() => window.scrollTo({ top: scrollBeforeSubmit, behavior: 'smooth' }), 80)
@@ -2247,13 +2252,15 @@ export function DashboardView() {
 
                             {!graded && (
                               <div className="mt-3 grid gap-2 md:grid-cols-[1fr_220px]">
-                                <Textarea
+                                <div><Textarea
+                                  maxLength={12000}
                                   rows={3}
-                                  value={assignmentDrafts[a.id] || ''}
-                                  onChange={(e) => setAssignmentDrafts((prev) => ({ ...prev, [a.id]: e.target.value }))}
+                                  value={assignmentDrafts[a.draft?.scope ?? a.id] ?? a.draft?.value ?? ''}
+                                  onChange={(e) => setAssignmentDrafts((prev) => ({ ...prev, [a.draft?.scope ?? a.id]: e.target.value }))}
                                   placeholder={needsRevision ? 'أعد كتابة/تعديل إجابتك هنا...' : 'اكتب إجابتك أو ملخص واجبك هنا...'}
                                   className="text-xs"
                                 />
+                                <DraftSave row={a} text={assignmentDrafts[a.draft?.scope ?? a.id] ?? a.draft?.value ?? ''}/></div>
                                 <div className="space-y-2">
                                   <Input type="file" onChange={(e) => setAssignmentFiles((prev) => ({ ...prev, [a.id]: e.target.files?.[0] || null }))} className="text-xs" />
                                   {assignmentFiles[a.id] && <p className="text-[10px] font-bold text-slate-500">الملف المختار: {assignmentFiles[a.id]?.name}</p>}

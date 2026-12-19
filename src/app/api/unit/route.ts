@@ -1,3 +1,4 @@
+import { readWork, saveWork, workScope } from '@/lib/private-study-work'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { studentUnitObjectives } from '@/lib/student-unit-objectives'
@@ -11,7 +12,9 @@ const privateResponse = { 'Cache-Control': 'private, no-store' }
 const unitNotFound = () => NextResponse.json({ error: 'الوحدة غير موجودة' }, { status: 404, headers: privateResponse })
 
 // GET /api/unit?id=xxx — محتوى الوحدة التدريبية للمسجلين فقط
-export async function GET(req: NextRequest) {
+export async function GET(req: NextRequest) { return unitRequest(req,false) }
+export async function PUT(req: NextRequest) { return unitRequest(req,true) }
+async function unitRequest(req: NextRequest, bookmark:boolean) {
   try {
     const user = await requireUser()
     const unitId = req.nextUrl.searchParams.get('id')
@@ -68,6 +71,13 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    const scope=workScope(user.id,'unit',unit.id,unit.content || '')
+    if(bookmark){
+      if(req.headers.get('sec-fetch-site')!=='same-origin'||enrollmentArchiveMode(enrollment)||!canReadEnrollmentStudy(enrollment))
+        return NextResponse.json({error:'تعذّر حفظ موضع القراءة لهذا التسجيل.'},{status:403})
+      const pages=JSON.parse(unit.content || '[]').length
+      return await saveWork(user.id,scope,await req.json(),v=>/^\d{1,6}$/.test(v)&&Number(v)<pages)
+    }
     // الكتب المقررة للبرنامج + امتحانات الفصول المبنية عليها (منشورة فقط)
     const [books, readyExams, tuitionPlan] = await Promise.all([
       db.book.findMany({
@@ -113,6 +123,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       archiveMode: enrollmentArchiveMode(enrollment),
+      bookmark: req.nextUrl.searchParams.get('bookmark')==='1' ? await readWork(user.id,scope) : undefined,
       unit: {
         id: unit.id,
         order: unit.order,

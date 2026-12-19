@@ -1,3 +1,4 @@
+import { saveWork, workScope } from '@/lib/private-study-work'
 import { NextRequest, NextResponse } from 'next/server'
 import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
@@ -14,7 +15,7 @@ import { storedSemesterApproval } from '@/lib/semester-approval'
 import { validateAdmissionFileSignature } from '@/lib/file-signature'
 import { submissionWindowCheck, windowContextFor } from '@/lib/semester-lifecycle'
 import { hasApprovedReopenGrant } from '@/lib/reopen-appeals'
-import { enrollmentArchiveMode } from '@/lib/enrollment-status'
+import { canModifyEnrollmentStudy, studyPeriodFields, enrollmentArchiveMode } from '@/lib/enrollment-status'
 
 const MAX_FILE_SIZE = 6 * 1024 * 1024
 const ALLOWED_MIME = new Set([
@@ -49,13 +50,44 @@ function unavailableAssignmentSource() {
   return NextResponse.json({ error: 'مصدر هذا الواجب غير متاح لك حاليًا.', code: 'ASSIGNMENT_SOURCE_NOT_RELEASED' }, { status: 403 })
 }
 
+function scopeForDraft(owner:string,row:{id:string;submission?:{submittedAt:Date}|null}){
+  return workScope(owner,'assignment',row.id,row.submission?.submittedAt.toISOString() ?? 'first')
+}
+
+// Save unsubmitted text only. No submission, grade, deadline or notification changes.
+export async function PUT(req:NextRequest){
+  try {
+    const user=await requireUser()
+    const limited=enforceApiRateLimit(req,'assignment-draft',90,60*1000,user.id)
+    if(limited)return limited
+    const programId=req.nextUrl.searchParams.get('programId')
+    const id=req.nextUrl.searchParams.get('assignmentId')
+    const denied=()=>NextResponse.json({error:'تعذّر حفظ مسودة هذا الواجب.'},{status:403})
+    if(!programId||!id||req.headers.get('sec-fetch-site')!=='same-origin')return denied()
+    const enrollment=await db.enrollment.findUnique({where:{userId_programId:{userId:user.id,programId}},include:{program:{select:studyPeriodFields}}})
+    if(!enrollment||!canModifyEnrollmentStudy(enrollment))return denied()
+    const row=(await studentAssignments(user,programId)).find(a=>a.id===id)
+    if(!row||row.submission?.status==='GRADED'||row.status!=='PUBLISHED'||!row.promptVisible)return denied()
+    return await saveWork(user.id,scopeForDraft(user.id,row),await req.json(),value=>value.length<=12000)
+  } catch {
+    return NextResponse.json({error:'لم تُحفظ المسودة.'},{status:503})
+  }
+}
+
 // GET /api/assignments?programId=xxx — واجبات الطالب المنشورة في برامجه
 export async function GET(req: NextRequest) {
   try {
     const user = await requireUser()
     const programId = req.nextUrl.searchParams.get('programId') || undefined
     const assignments = await studentAssignments(user, programId)
-    return NextResponse.json({ assignments: assignments.map(({ submission, ...assignment }) => {
+    const drafts=!!programId
+    const scopes=drafts ? assignments.filter(a=>a.promptVisible && a.submission?.status!=='GRADED').map(a=>scopeForDraft(user.id,a)) : []
+    const rows=scopes.length ? await db.privateStudyWork.findMany({where:{userId:user.id,scope:{in:scopes}},select:{scope:true,value:true,revision:true}}) : []
+    const saved=new Map(rows.map(r=>[r.scope,r]))
+    return NextResponse.json({ assignments: assignments.map(({ submission, promptVisible, ...fields }) => {
+      const scope=scopeForDraft(user.id,{...fields,submission})
+      const assignment={...fields,draft:drafts && promptVisible && submission?.status!=='GRADED' ?
+        saved.get(scope) ?? {scope,revision:0,value:''} : undefined}
       if (!submission) return { ...assignment, submission: null }
       const fileUrl = submission.fileStorageKey ? getStorageDownloadPathForKey(submission.fileStorageKey) : null
       return { ...assignment, submission: {
@@ -64,7 +96,7 @@ export async function GET(req: NextRequest) {
         status: submission.status, score: submission.score, feedback: submission.feedback,
         submittedAt: submission.submittedAt, gradedAt: submission.gradedAt,
       } }
-    }) })
+    }) },{headers:{"Cache-Control":"private, no-store"}})
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
     console.error('student assignments GET error:', e)
@@ -79,6 +111,7 @@ export async function POST(req: NextRequest) {
     const limited = enforceApiRateLimit(req, 'assignment-submit', 8, 60 * 1000, user.id)
     if (limited) return limited
     const contentType = req.headers.get('content-type') || ''
+    let draftScope = ''
     let assignmentId = ''
     let answerText = ''
     let fileName: string | null = null
@@ -92,6 +125,7 @@ export async function POST(req: NextRequest) {
 
     if (contentType.includes('multipart/form-data')) {
       const fd = await req.formData()
+      draftScope = String(fd.get('draftScope') || '')
       assignmentId = String(fd.get('assignmentId') || '')
       answerText = String(fd.get('answerText') || '').trim().slice(0, 12000)
       const file = fd.get('file')
@@ -172,6 +206,8 @@ export async function POST(req: NextRequest) {
       }
     }
     const existingSubmission = await db.assignmentSubmission.findUnique({ where: { assignmentId_userId: { assignmentId, userId: user.id } }, select: { id: true, status: true, fileStorageKey: true, submittedAt: true, updatedAt: true } })
+    if (draftScope && draftScope !== scopeForDraft(user.id,{id:assignmentId,submission:existingSubmission}))
+      return NextResponse.json({error:submissionChangedMessage,code:'SUBMISSION_CHANGED'},{status:409})
     if (existingSubmission?.status === 'GRADED') return NextResponse.json({ error: 'لا يمكن إعادة تسليم واجب تم تقييمه' }, { status: 409 })
 
     // Keep existing submission revisions (and their prior permissions) intact;

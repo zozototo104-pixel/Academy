@@ -21,6 +21,7 @@ model LearningIndividualChangeUsage {
 }
 
 model User {
+  privateStudyWork PrivateStudyWork[]
   id             String       @id @default(cuid())
   email          String       @unique
   emailVerifiedAt DateTime?
@@ -4527,4 +4528,17 @@ model CampusOfficePost {
   clip String?
   createdAt DateTime @default(now())
   @@index([lineId, createdAt])
+}
+
+// Student-owned bookmarks and unsubmitted text only. Never used for grades,
+// completion, attempts, submission times, attendance or access decisions.
+model PrivateStudyWork {
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scope     String
+  revision  Int      @default(1)
+  value     String
+  updatedAt DateTime @updatedAt
+
+  @@id([userId, scope])
 }

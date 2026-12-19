@@ -1,5 +1,6 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
+import {StudySave,type SavedWork} from "../aact/StudySave";
 import {excerpts} from "../../lib/campus-reader";
 import {Slides} from "./CampusHall";
 const button="rounded-lg bg-teal-800 px-3 py-2 text-white disabled:opacity-50";
@@ -10,6 +11,7 @@ const open=(kind:string,id:string,extra:Record<string,string>,signal?:AbortSigna
 export function Reader({id,title,kind,close}:{id:string;title:string;kind:string;close:()=>void}){
   const modal=useRef<HTMLDialogElement>(null);
   const [doc,show]=useState<{pdf?:string;pages:string[];key:string}|null>();
+  const [bookmark,restore]=useState<SavedWork>();
   const [mark,edit]=useState(empty);
   const [msg,tell]=useState("");
   const [hits,list]=useState<ReturnType<typeof excerpts>>();
@@ -32,11 +34,17 @@ export function Reader({id,title,kind,close}:{id:string;title:string;kind:string
         if(controller.signal.aborted)return;
         if(!pages.length)url=URL.createObjectURL(blob);
         const local=key?"campus.reader."+key:"";
-        show({pdf:url,pages,key:local});
         if(local)try{
-          const saved=JSON.parse(localStorage.getItem(local)||"null");
-          if(saved&&Number.isInteger(saved.page)&&typeof saved.note==="string")edit({page:Math.max(1,Math.min(saved.page,pages.length||10000)),note:saved.note,star:!!saved.star});
-        }catch{tell("التخزين معطّل في هذا المتصفح.");}
+          const response=await open(kind,id,{bookmark:"get"},controller.signal)
+          if(!response.ok)throw Error()
+          const record:SavedWork=await response.json()
+          if(controller.signal.aborted)return
+          const saved=JSON.parse(record.value || localStorage.getItem(local) || "null")
+          if(saved&&Number.isInteger(saved.page)&&typeof saved.note==="string")
+            edit({page:Math.max(1,Math.min(saved.page,pages.length||10000)),note:saved.note,star:!!saved.star})
+          restore(record)
+        }catch{tell("تعذّر استعادة موضع القراءة من الحساب. أعد فتح المادة للمزامنة.")}
+        if(!controller.signal.aborted)show({pdf:url,pages,key:local});
       }catch{if(!controller.signal.aborted)show(null);}
     }
     void load();
@@ -68,6 +76,8 @@ export function Reader({id,title,kind,close}:{id:string;title:string;kind:string
       <button className={button} disabled={mark.page===doc.pages.length} onClick={()=>go(mark.page+1)}>التالي</button>
       <button aria-pressed={mark.star} onClick={()=>update({...mark,star:!mark.star})}>{mark.star?"★":"☆"} المفضلة</button>
     </div>
+    {bookmark && <StudySave key={bookmark.scope} initial={bookmark} target={{kind,id}}
+      value={!bookmark.revision && mark===empty?"":JSON.stringify(mark)} label="موضع القراءة والملاحظات"/>}
     {doc.pdf?<iframe title={title} className="h-[52dvh] w-full" key={mark.page} src={doc.pdf+"#page="+mark.page}/>:<article className="whitespace-pre-wrap break-words bg-white p-5 text-lg leading-10">{doc.pages[mark.page-1]}</article>}
     <p className="text-xs">{doc.key?"تُحفظ الصفحة المحددة من أزرار القارئ والمفضلة والملاحظة على هذا الجهاز لحسابك. تجنّب الأجهزة المشتركة.":"للحفظ على الجهاز افتح المادة من حسابك."}</p>
     <textarea className="w-full rounded-xl border bg-white p-2" maxLength={2500} placeholder="ملاحظاتي على المادة" value={mark.note} onChange={e=>update({...mark,note:e.target.value})}/>

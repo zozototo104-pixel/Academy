@@ -34,6 +34,7 @@ function mapAssignment(a: any, enrollment: AssignmentEnrollment, units: Assignme
   if (looksLikeBrokenGeneratedArabic(`${title}. ${description}`)) return null
   return {
     id: a.id,
+    promptVisible: showPrompt,
     programId: a.programId,
     programTitle: a.program?.titleAr,
     title,

@@ -1,4 +1,5 @@
 "use client";
+import {DraftSave,type SavedWork} from "@/components/aact/StudySave"
 
 import {useEffect,useRef,useState} from "react";
 import {useAppStore,type AppUser} from "@/lib/store";
@@ -7,7 +8,7 @@ import {AcademicAnswer} from "./CampusAcademic";
 import StudyPulse from "./StudyPulse";
 
 type Submission={id:string;answerText?:string;fileName?:string;submittedAt:string;status:string;score?:number;feedback?:string};
-type Assignment={id:string;programId:string;title:string;semester:number;unitId?:string;description:string;rubric?:string;
+type Assignment={draft?:SavedWork;id:string;programId:string;title:string;semester:number;unitId?:string;description:string;rubric?:string;
   dueAt?:string;opensAt?:string;points:number;weight:number;submission?:Submission};
 const button="min-h-11 rounded-xl bg-teal-800 px-4 py-2 font-bold text-white disabled:opacity-50";
 const date=(s:string)=>new Date(s).toLocaleString("ar-PS",{timeZone:"Asia/Gaza"});
@@ -23,6 +24,7 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
   const submission=row.submission;
   const draftKey=["campus.assignment",owner,row.programId,row.id,submission?.submittedAt||"first"].join(":");
   const [text,edit]=useState(()=>{
+    if(item.draft?.revision)return item.draft.value;
     try {return sessionStorage.getItem(draftKey)||""} catch {return ""}
   });
   const [file,attach]=useState<File>();
@@ -36,7 +38,7 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
     edit(value);
     try {
       sessionStorage.setItem(draftKey,value);
-      tell("المسودة النصية في علامة التبويب هذه فقط. الملف يحتاج إعادة اختيار عند المغادرة.");
+      tell("المرفق يحتاج إعادة اختيار عند المغادرة. الحفظ التلقائي للنص فقط.");
     }catch{tell("لم تُحفظ المسودة محليًا. أبقِ الدفتر مفتوحًا.")}
   }
   function accepted(updated:Assignment){
@@ -65,12 +67,16 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
       if(uncertain){check(false);tell("لم يظهر تسليم جديد. راجع الإجابة قبل إعادة المحاولة.");return}
       const body=new FormData();
       body.append("assignmentId",row.id);body.append("answerText",text.trim());
+      if(row.draft)body.append("draftScope",row.draft.scope);
       if(file)body.append("file",file);
       posted=true;
       const res=await fetch("/api/assignments",{method:"POST",body,signal:controller.signal});
       const payload=await res.json();
       if(!res.ok||!payload.submission?.id)throw Error(payload.error||"تعذّر تأكيد الحفظ.");
-      accepted({...row,submission:payload.submission});
+      accepted({...row,draft:undefined,submission:payload.submission});
+      const fresh=await list(row.programId,controller.signal).catch(()=>[])
+      const saved=fresh.find(a=>a.id===row.id && a.submission?.id===payload.submission.id)
+      if(saved)replace(saved);
     }catch(e){
       check(posted);
       tell((posted?"لم يتأكد الحفظ. تحقّق من السجل قبل إعادة التسليم. ":"لم يتم الإرسال. ")+(e instanceof Error?e.message:"تحقّق من الاتصال."));
@@ -96,6 +102,7 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
       <StudyPulse kind="assignment" id={row.id}/>
       {confirmed?<button className={button} onClick={()=>confirm(false)}>مراجعة إمكانية التعديل</button>:<>
         <textarea className="w-full rounded-xl border bg-white p-3 text-base leading-8" rows={8} aria-label="إجابة الواجب" placeholder="اكتب إجابتك هنا" maxLength={12000} value={text} disabled={saving} onChange={e=>draft(e.target.value)}/>
+        <DraftSave row={row} text={text}/>
         <input ref={picker} type="file" aria-label="ملف الواجب" className="block min-h-11 w-full" disabled={saving} onChange={e=>attach(e.target.files?.[0])}/>
         <button className={button} disabled={saving||(!uncertain&&!text.trim()&&!file)} onClick={send}>{saving?"جارٍ التحقق…":uncertain?"تحقّق من السجل":submission?"إعادة تسليم الواجب":"تسليم الواجب"}</button>
       </>}
