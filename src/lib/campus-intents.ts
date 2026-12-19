@@ -68,3 +68,9 @@ export function asksExamRecord(question: string) {
 export function asksTuitionInstallment(question: string) {
   return /تقسيط|قسط|اقساط/.test(question.normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/[ً-ْـ]/g,''))
 }
+
+export function asksGradeReview(question: string) {
+  const text = question.normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/[ً-ْـ]/g,'')
+  return /اعتراض|اعترض|مراجع|التماس/.test(text) && /درج|علام|نتيج|تصحيح/.test(text) &&
+    !/واجب|تكليف|تقسيط|استرداد/.test(text)
+}

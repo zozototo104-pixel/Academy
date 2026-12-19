@@ -2,7 +2,7 @@ import { campusDoor, paymentReview, restrictedCampusAccount } from './campus-doo
 import { officeIntent } from './campus-specialties'
 import { emailSteps, examSteps, retrySteps, raiseSteps, grantSteps, registrationSteps, trackingSteps, paymentSteps } from './campus-procedures'
 import { directory, faculty, halls } from '../components/campus/campus-data'
-import { asksTuitionInstallment, asksExamRecord, campusDestination, suggest, type CampusIntent } from './campus-intents'
+import { asksGradeReview, asksTuitionInstallment, asksExamRecord, campusDestination, suggest, type CampusIntent } from './campus-intents'
 import type { CampusContext } from './campus-context'
 
 const publishing = /(?:نشر|انشر|تحكيم|احكم).{0,30}(?:بحث|بحوث|ابحاث|ورق)|(?:بحث|بحوث|ابحاث|ورق).{0,30}(?:تحكيم|للنشر|نشره)/
@@ -176,7 +176,7 @@ const compositeTopics: { id: string; title: string; match: RegExp; desk: Desk;
   { id: 'progress', title: 'التقدّم', match: /تقدم|وصلت|وحدات|دراستي|قراء[هة]|اقرا/, desk: 'academic-supervisor',
     cards: c => ['تقدّمي في الوحدات','حالة الفصل الثاني'].includes(c.label) },
   { id: 'appeal', title: 'الامتحانات والالتماسات', match: /امتحان|اختبار|التماس|محاول/, desk: 'exams-appeals',
-    cards: c => ['امتحانات البرنامج','فتح التقييمات','حالة الفصل والالتماس'].includes(c.label) || c.label.includes('التماس') },
+    cards: c => ['امتحانات البرنامج','فتح التقييمات','حالة الفصل والالتماس','مراجعة درجات الامتحانات'].includes(c.label) || c.label.includes('التماس') },
   { id: 'contact', title: 'المشرف', match: /مشرف/, desk: 'advisor',
     cards: c => c.label === 'فتح الإشراف' },
   { id: 'status', title: 'طلب الالتحاق', match: /طلب الالتحاق|حالة طلبي|تتبع/, desk: 'admissions-officer',
@@ -269,7 +269,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (context.staffSummary) {
     const admin = !!context.admin
     const lecture = /محاضر|جلسات|حضور/.test(text)
-    const review = asksExamRecord(text) && !installments
+    const review = (asksExamRecord(text) || asksGradeReview(text)) && !installments
     const finance = /مالي[ةه]|منح|دفع|مدفوع|سداد|اعفا|تقسيط|استرداد|فاتور|فواتير|رسوم|ايراد/.test(text)
     const research = /رسال[ةه]|الرسائل الجامعي|بحث|مناقش/.test(text)
     const facts = context.staffFacts
@@ -279,7 +279,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       /حاضرون|متصل|التدريب|المقر الان/.test(text) && facts?.presence,
       /طلابي|تقدم|وحدات|قراء[هة]|تسجيل/.test(text) && facts?.academic,
       installments && (admin ? facts?.installments : 'قرارات التقسيط لدى الإدارة. '+(facts?.finance ?? context.staffSummary)),
-      !installments && /التماس|اعاد[ةه] فتح/.test(text) && facts?.appeals,
+      !installments && (!asksGradeReview(text) || /اعاد[هة] فتح/.test(text)) && /التماس|اعاد[ةه] فتح/.test(text) && facts?.appeals,
       review && facts?.exams,
       (unpaid || /فواتير|فاتور/.test(text)) && facts?.unpaid,
       (finance || unpaid) && !installments && (!unpaid || !facts?.unpaid || /اعفا|ايراد|مبالغ/.test(text)) && facts?.finance,
@@ -310,7 +310,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const wantsDocument = explicitCertificateDocument(text)
   const topics = compositeTopics.filter(t => t.match.test(text))
   const reading = /قراء[ةه]|اقرا|وحدات|وحد[هة]|دروس/.test(text)
-  const exams = asksExamRecord(text)
+  const exams = asksExamRecord(text) || asksGradeReview(text)
   const identity = /برنامجي|انا زائر|كيف اسجل|حالة طلبي|حال[هة] طلب الالتحاق|حال[هة] قبولي|وين اروح|اين اذهب/.test(text)
   if (!programId && context.programs.length > 1 && (installments || reading || identity || exams || wantsDocument || /درس|واجب|تكليف|مواعيدي|مشرفي|رسالتي|شهاداتي|محاضرتي|وصلت في دراستي|حال[هة] طلبي/.test(text)))
     return { desk: exams ? 'exams-appeals' : query.desk, intent: exams ? 'appeal' : 'choose-program', answer: 'اختر البرنامج المقصود أولًا من القائمة: ' + context.programs.map(p => p.title).join('، ') }
@@ -407,9 +407,13 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     if (record.state==='active' && topics.length===1 && topics[0].id==='assignments')
       return compositeReply(topics,context,record.id,record.title)
     if (record.state==='active' && exams && topics.length<=1) {
+      const review = own.find(c=>c.label==='مراجعة درجات الامتحانات')
+      if (review && asksGradeReview(text) && !/اعاد[هة] فتح|محاولات/.test(text)) {
+        return {desk:'exams-appeals', intent:'exam-records', answer:title+'\n'+review.detail, actions:[action(review)]}
+      }
       const outstanding = /علي[اي]?|عندي|باقي|متبقي|شو احل|المطلوب/.test(text) && /امتحان|اختبار/.test(text) && !/التماس|مراجع|درج|نتيج/.test(text)
       const all = own.filter(c=>c.desk==='exams-appeals' &&
-        ['امتحانات البرنامج','فتح التقييمات','حالة الفصل والالتماس'].includes(c.label))
+        ['امتحانات البرنامج','فتح التقييمات','حالة الفصل والالتماس','مراجعة درجات الامتحانات'].includes(c.label))
       const records = outstanding ? all.filter(c=>!c.passed && c.label!=='حالة الفصل والالتماس') : all
       if (outstanding && all.some(c=>c.passed) && !records.length) {
         return {desk:'exams-appeals',intent:'exam-records',answer:title+' · اجتزت جميع الامتحانات المنشورة الظاهرة لهذا البرنامج.',

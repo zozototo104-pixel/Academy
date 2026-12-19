@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { gradeReviewLines } from '../../src/components/campus/campus-academic'
 import { answerCampusQuestion, parseCampusQuestion } from '../../src/lib/campus-talk'
 import type { CampusContext } from '../../src/lib/campus-context'
 
@@ -221,4 +222,27 @@ test('tuition decisions use the admission queue only for administration', () => 
   expect(supervisor?.answer).toContain('فواتير المعيّنين 2')
   expect(supervisor?.answer).not.toContain('طلبات التقسيط 7')
   expect(supervisor?.actions?.[0].href).toStartWith('/supervisor')
+})
+
+test('grade review follows the selected attempt, separate from a reopening', () => {
+  const question = 'بدي أقدم التماس مراجعة درجة امتحان الوحدة'
+  const href = '/dashboard/program/p1?section=appeals'
+  const programs = student.programs.map(p=>({...p,state:'active' as const}))
+  const review = { title:'القراءة', canAppeal:false, status:'PENDING', response:'قرار خاص' }
+  for (const [status, expected] of [['PENDING','قيد الدراسة'],['REVIEWED','قرار خاص']]) {
+    const detail = gradeReviewLines([{...review,status}]).join('\n')
+    const context = { ...student, programs, role:'STUDENT', cards:[
+      { title:'الفصل', label:'حالة الفصل والالتماس', programId:'p1', href, detail:'لا التماس إعادة فتح', desk:'exams-appeals' },
+      { title:'النتائج', label:'مراجعة درجات الامتحانات', programId:'p1', href, detail, desk:'exams-appeals' },
+    ] }
+    const result = ask(question,'p1',context)
+    expect(result?.answer).toContain(expected)
+    expect(result?.answer).not.toContain('إعادة فتح')
+    expect(result?.actions?.[0].href).toBe(href)
+    if (status==='PENDING') expect(result?.answer).not.toContain('قرار خاص')
+    expect(ask(question,'p2',context)?.answer).not.toContain('قرار خاص')
+    expect(ask(question,undefined,context)?.answer).toContain('اختر البرنامج')
+  }
+  expect(gradeReviewLines(undefined).join()).toContain('تعذّر')
+  expect(gradeReviewLines([])).toEqual([])
 })
