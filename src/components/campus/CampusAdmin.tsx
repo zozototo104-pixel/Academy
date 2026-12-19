@@ -146,7 +146,7 @@ export default function CampusAdmin() {
             <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
               {catalog?.items.filter(b=>modeFilter==="all"||b.mode===modeFilter).slice(0,visible).map(b=><details key={b.id} className="min-w-0 rounded-xl bg-slate-50 p-3">
                 <summary className="min-h-11 cursor-pointer"><b className="break-words">{b.title}</b>
-                  <span className="mt-1 block text-xs font-bold text-teal-900">{{private:"خاص بالمنصة",members:"للمشتركين فقط",read:"قراءة للجميع",download:"قراءة وتحميل للجميع"}[b.mode]||b.mode}</span></summary>
+                  <span className="mt-1 block text-xs font-bold text-teal-900">{({private:"خاص بالمنصة",members:"للمشتركين فقط",read:"قراءة للجميع",download:"قراءة وتحميل للجميع"} as Record<string,string>)[b.mode]||b.mode}</span></summary>
                 <div className="mt-2 space-y-2"><span className="block text-slate-600">{b.program.titleAr}</span>
                 <select aria-label={"إتاحة "+b.title} className={input+" w-full"} value={b.mode} onChange={e=>{
                   const mode=e.target.value;
