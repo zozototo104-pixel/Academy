@@ -60,7 +60,7 @@ test("campus management, tickets and prompts are scoped to the session",()=>{
     assert.equal((await post(profile,'cross-site')).status,403)
     assert.equal((await post(profile)).status,200)
     assert.equal((await (await get('?admin=1')).json()).profiles.support.voiceGender,'male')
-    assert.equal((await (await get('?admin=1')).json()).tickets.length,1)
+    assert.equal((await (await get('?admin=1')).json()).tickets.length,2)
     assert.equal((await post(response)).status,200)
     assert.ok(notes.some(n=>n.userId==='a'&&n.title.includes('رد الإدارة')))
     user={id:'b',role:'STUDENT'}
