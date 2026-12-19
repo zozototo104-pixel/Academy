@@ -163,6 +163,14 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number,state?:SeatSta
   canvas.addEventListener('pointerdown',press)
   canvas.addEventListener('pointerleave',leave)
   const api={
+    focusReader(){
+      const {x,z}=chair(3)
+      camera.position.set(x+2.4,2.7,z-3.4)
+      camera.lookAt(x,1.04,z-.3)
+      camera.zoom=3.9
+      camera.updateProjectionMatrix()
+      api.draw([{seat:3,mine:true,signal:'reading',teacher:false,zoom:false}],0)
+    },
     walk(value:boolean){
       walking=value;direction='';if(!walking)locate?.()
       if(walker)walker.body.visible=value

@@ -1,0 +1,103 @@
+"use client";
+
+import {useEffect, useRef, useState} from "react";
+import StudyPulse from "./StudyPulse";
+import type {seating} from "./campus-seats";
+type UnitData = { archiveMode?: string | null; program: {id:string}; unit: {id:string; title:string; content:{heading:string;body:string}[]} };
+import {api} from "@/lib/store";
+
+const control="min-h-11 rounded-xl bg-teal-800 px-3 text-sm font-bold text-white disabled:opacity-50";
+
+// A private close-up, independent of the live roster. Only StudyPulse publishes activity.
+export function ReadingDesk({reading}:{reading:boolean}) {
+  const canvas=useRef<HTMLCanvasElement>(null);
+  const [failed,fail]=useState(false);
+  useEffect(()=>{
+    const el=canvas.current;
+    if(!el)return;
+    let active=true;
+    let scene:ReturnType<typeof seating>|undefined;
+    const fallback=()=>{if(active)fail(true)};
+    el.addEventListener("webglcontextlost",fallback);
+    void import("./campus-seats").then(({seating})=>{
+      if(!active)return;
+      scene=seating(el,()=>{},fallback,undefined,true);
+      scene.focusReader();
+    }).catch(fallback);
+    return ()=>{active=false;el.removeEventListener("webglcontextlost",fallback);scene?.dispose()};
+  },[]);
+  return <div className="relative overflow-hidden rounded-xl bg-[#152e41]">
+    {!failed && <canvas ref={canvas} aria-label="طالب جالس إلى مكتبه في قاعة المذاكرة" className="pointer-events-none mx-auto block max-h-[24dvh] w-full object-contain"/>}
+    <p className={failed?"p-3 text-white":"absolute bottom-1 right-2 rounded-lg bg-slate-950/80 px-3 py-1 text-white"}>
+      {reading?"مكتب القراءة":"جلست إلى مكتبك · اختر ما تريد دراسته"}
+    </p>
+  </div>
+}
+
+export function StudyBook({programId,id,close,full}:{programId:string;id:string;close:()=>void;full:()=>void}) {
+  const [data,set]=useState<UnitData>();
+  const [error,report]=useState("");
+  const [page,turn]=useState(0);
+  const [saving,busy]=useState(false);
+  const [saved,done]=useState(false);
+  const leaf=useRef<HTMLElement>(null);
+  const start=useRef<{x:number;y:number} | null>(null);
+  useEffect(()=>{
+    const abort=new AbortController();
+    void api<UnitData>("/api/unit?id="+encodeURIComponent(id),{signal:abort.signal}).then(value=>{
+      if(abort.signal.aborted)return;
+      if(value.program.id!==programId || value.unit.id!==id || value.archiveMode)
+        return report("تغيّرت إتاحة الوحدة لهذا البرنامج. ارجع لتحديث خطتك.");
+      set(value);
+    }).catch(e=>{if(!abort.signal.aborted)report(e.message||"تعذّر فتح الوحدة.")});
+    return ()=>abort.abort();
+  },[id,programId]);
+  const pages=data?.unit.content ?? [];
+  const section=pages[page];
+  function flip(delta:number) {
+    if(!section || page+delta<0 || page+delta>=pages.length)return;
+    turn(page+delta);
+    if(!window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+      leaf.current?.animate([{transform:"perspective(900px) rotateY("+delta*65+"deg)",opacity:.55},{transform:"perspective(900px) rotateY(0deg)",opacity:1}],{duration:320,easing:"ease-out"});
+  }
+  async function complete(){
+    if(!data||saving||saved)return;
+    busy(true);report("");
+    try{
+      await api("/api/progress",{method:"POST",body:JSON.stringify({programId,unitId:id})});
+      done(true);
+    }catch(e){report(e instanceof Error?e.message:"تعذّر حفظ الإكمال.")}
+    finally{busy(false)}
+  }
+  return <div className="space-y-2 rounded-xl bg-[#583726] p-2">
+    <header className="flex flex-wrap items-center justify-between gap-2">
+      <button className={control} onClick={close}>العودة للخطة</button>
+      <strong className="text-amber-100">{data?.unit.title}</strong>
+      <button className={control} onClick={full}>الوحدة كاملة ومرفقاتها</button>
+    </header>
+    {error && <p role="alert" className="bg-white p-2">{error}</p>}
+    {!data&&!error&&<p role="status" className="text-white">جارٍ فتح الكتاب…</p>}
+    {data && !section && <p className="text-white">لم نجد أقسام قراءة في هذه الوحدة. افتح الوحدة كاملة لمراجعة موادها.</p>}
+    {section && <>
+      <StudyPulse kind="unit" id={id}/>
+      <article ref={leaf} key={page} dir="rtl" aria-live="polite"
+        className="max-h-[43dvh] min-h-48 origin-right touch-pan-y overflow-y-auto overscroll-contain whitespace-pre-wrap rounded-l-2xl rounded-r-md border-r-8 border-[#cdaf80] bg-gradient-to-l from-[#e3cfa8] via-[#fff9e9] via-10% to-[#fffdf5] p-5 text-lg leading-9 text-slate-900 shadow-[0_4px_0_#cfb995,0_7px_0_#fff4d5] sm:p-8"
+        onTouchStart={e=>{const t=e.touches[0];start.current=e.touches.length===1?{x:t.clientX,y:t.clientY}:null}}
+        onTouchEnd={e=>{
+          const from=start.current;start.current=null;
+          if(!from||e.touches.length)return;
+          const t=e.changedTouches[0],dx=t.clientX-from.x;
+          if(Math.abs(dx)>60&&Math.abs(dx)>2*Math.abs(t.clientY-from.y))flip(dx>0?1:-1);
+        }}>
+        <h3 className="mb-3 border-b border-amber-800/30 pb-2 font-black text-teal-950">{section.heading}</h3>
+        {section.body}
+      </article>
+      <nav className="flex flex-wrap items-center justify-between gap-2 pt-3 text-white" aria-label="صفحات الوحدة">
+        <button className={control} disabled={!page} onClick={()=>flip(-1)}>السابق</button>
+        <span>{page+1} من {pages.length}</span>
+        {page+1<pages.length?<button className={control} onClick={()=>flip(1)}>التالي</button>:
+          <button className={control} disabled={saving||saved} onClick={complete}>{saved?"تم تسجيل الإكمال":saving?"جارٍ الحفظ…":"تسجيل إكمال الوحدة"}</button>}
+      </nav>
+    </>}
+  </div>
+}

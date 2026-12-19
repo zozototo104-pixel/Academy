@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import {CampusCounter} from "./CampusCounter";
 import {track} from "./CampusHub";
 import { paymentInstructions } from "../../lib/campus-procedures";
 
@@ -8,7 +9,8 @@ export type Service = { href: string; label: string };
 
 // Only the academy's approved routes may be mounted here.
 export function canOpenService(href: string) {
-  return /^\/dashboard\/program\/[a-zA-Z0-9_-]+(?:\?(?:tab=(?:lectures|supervision|thesis)|section=(?:schedule|books|guides|assignments|units|exams|appeals)))?$/.test(href)
+  return /^\/(?:unit|campus\/lectures)\/[a-zA-Z0-9_-]+$/.test(href)
+    || /^\/dashboard\/program\/[a-zA-Z0-9_-]+(?:\?(?:tab=(?:lectures|supervision|thesis)|section=(?:schedule|books|guides|assignments|units|exams|appeals)))?$/.test(href)
     || /^\/dashboard\?tab=(?:certs|thesis|lectures|messages)$/.test(href)
     || /^\/apply(?:\?(?:program=[^&#\s]+|tab=track))?$/.test(href)
     || /^\/dashboard\?tab=payments(?:&invoice=[^&#\s]+(?:&waiver=1)?)?$/.test(href);
@@ -21,6 +23,18 @@ export function ServiceFallback({ open }: { open: (service: Service) => void }) 
       <button key={service.href} type="button" onClick={() => open(service)} className="rounded-lg bg-teal-700 p-2">{service.label}</button>)}
     <a href="/contact" target="_blank" rel="noopener noreferrer" className="rounded-lg border p-2">تواصل مع الأكاديمية ↗</a>
   </div>;
+}
+
+export function counterTarget(href:string) {
+  if(!canOpenService(href))return null;
+  const url=new URL(href,"https://campus.invalid");
+  const tab=url.searchParams.get("tab");
+  if(url.pathname==="/dashboard" && (tab==="payments" || tab==="certs")){
+    url.searchParams.delete("tab");
+    return {title:tab==="payments"?"صندوق المالية":"شؤون الشهادات",src:"/campus/counter/"+tab+url.search};
+  }
+  if(url.pathname==="/apply")return {title:"مكتب القبول والتسجيل",src:href};
+  return null;
 }
 
 export function CampusService({ service, close }: { service: Service; close: () => void }) {
@@ -45,18 +59,20 @@ export function CampusService({ service, close }: { service: Service; close: () 
     return () => { window.clearTimeout(timer); dialog?.close(); };
   }, []);
   if (!canOpenService(service.href)) return null;
+  const counter=counterTarget(service.href);
   return <dialog ref={modal} dir="rtl" aria-label={service.label} onCancel={event => { event.preventDefault(); close(); }}
     className="m-auto h-[96dvh] max-h-[96dvh] w-[min(98vw,1100px)] max-w-[98vw] overflow-hidden rounded-2xl bg-white p-0 text-slate-900 backdrop:bg-black/80">
     <div className="flex h-full flex-col">
       <header className="flex flex-wrap items-center gap-2 bg-[#132443] p-3 text-sm text-white">
         <strong className="min-w-0 flex-1 break-words">{service.label}</strong>
-        <a href={service.href} target="_blank" rel="noopener noreferrer" className="p-2 underline">فتح بصفحة مستقلة ↗</a>
-        <button type="button" onClick={close} className="rounded-lg bg-teal-700 px-3 py-2">إغلاق والعودة للمكتب</button>
+        {!counter && <a href={service.href} target="_blank" rel="noopener noreferrer" className="p-2 underline">فتح بصفحة مستقلة ↗</a>}
+        <button type="button" onClick={close} className="rounded-lg bg-teal-700 px-3 py-2">إغلاق والعودة للمقر</button>
       </header>
+      {counter && <CampusCounter title={counter.title}/>}
       {service.href.startsWith("/apply?program=") && <p className="bg-amber-50 px-3 py-2 text-xs">راجع البرنامج والوثائق. إن طُلب الدخول، أكمله بحساب طالب في هذه النافذة ثم ارجع لإرسال الطلب. احفظ كود التتبّع قبل الإغلاق.</p>}
-      {loading && <p role="status" className="p-3 text-sm">{delayed ? "تأخر تحميل الخدمة. يمكنك فتحها بصفحة مستقلة." : "جارٍ فتح الخدمة الرسمية…"}</p>}
+      {loading && <p role="status" className="p-3 text-sm">{delayed ? "تأخر تحميل الخدمة. تحقّق من الاتصال وأعد المحاولة." : "جارٍ فتح الخدمة الرسمية…"}</p>}
       {submitted&&<p role="status" className="bg-teal-100 p-2">استلمت المنصة الطلب. احتفظ برمز التتبّع وراجع الفاتورة إن ظهرت. القبول يخضع للمراجعة.</p>}
-      <iframe name="academy-campus-service" ref={frame} allow={service.href.includes("tab=lectures")?"camera 'self'; microphone 'self'; fullscreen 'self'":undefined} src={service.href} title={service.label} onLoad={() => setLoading(false)} className="min-h-0 w-full flex-1 border-0" />
+      <iframe name="academy-campus-service" ref={frame} allow={(service.href.includes("tab=lectures") || service.href.startsWith("/campus/lectures/"))?"camera 'self'; microphone 'self'; fullscreen 'self'":undefined} src={counter?.src ?? service.href} title={service.label} onLoad={() => setLoading(false)} className="min-h-0 w-full flex-1 border-0" />
     </div>
   </dialog>;
 }

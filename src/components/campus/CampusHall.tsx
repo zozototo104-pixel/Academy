@@ -178,9 +178,13 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
     {target&&!data?.staffSummary&&<div className="flex flex-wrap gap-3"><button className={btn} onClick={()=>choose(target[0])}>{target[1]}</button><a className={btn} target="_blank" rel="noopener noreferrer" href={target[2]}>{target[3]} ↗</a></div>}
     {id==="research-centre"&&<button className={btn} onClick={()=>library("research")}>تصفّح الأبحاث المنشورة</button>}
     {!data?.staffSummary&&(id==="practice"||id==="lecture-hall")&&<>
-      <div className="flex flex-wrap gap-2"><a className={btn} href={selected ? "/dashboard/program/"+encodeURIComponent(selected.id)+"?tab=lectures" : "/dashboard?tab=lectures"} target="_blank" rel="noopener noreferrer">دخول المحاضرات الرسمية ↗</a>
+      <div className="flex flex-wrap gap-2">{data?.role==="STUDENT" && selected?.studyMode==="HUMAN_LECTURER" &&
+        <button className={btn} onClick={()=>openService({
+          href:"/campus/lectures/"+encodeURIComponent(selected.id),
+          label:"المحاضرات والتسجيلات · "+selected.title,
+        })}>دخول المحاضرات الرسمية والتسجيلات</button>}
       <button className={btn} onClick={()=>choose("lecturer",selected?.id)}>اسأل المحاضر الافتراضي</button><button className={btn} onClick={()=>library("unit")}>شرائح من المحاضرات المنشورة</button></div>
-      <p className="text-sm">اضغط «دخول القاعة» ثم «بدء المشاركة». يفتح الانضمام قبل المحاضرة بربع ساعة عند إتاحتها. داخل لقاء Zoom افتح «التفاعلات» ثم «رفع اليد» وانتظر السماح بالكلام. للتراجع اختر «خفض اليد». السبورة أسفل دروس التعريف شخصية.</p>
+      <p className="text-sm">اضغط «دخول القاعة» ثم «بدء المشاركة». يفتح الانضمام قبل المحاضرة بربع ساعة عند إتاحتها. داخل لقاء Zoom افتح «التفاعلات» ثم «رفع اليد» وانتظر السماح بالكلام. للتراجع اختر «خفض اليد».</p>
       {data?.role==="GUEST" && <><label>دروس التعريف بالأكاديمية <select className={input} value={lesson} onChange={e=>select(Number(e.target.value))}>{lessons.map(([name],i)=><option key={name} value={i}>{name}</option>)}</select></label>
       <Slides key={lesson} text={lessons[lesson][1]}/></>}
     </>}

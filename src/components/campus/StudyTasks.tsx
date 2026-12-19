@@ -1,21 +1,32 @@
 "use client";
 
 import {useEffect, useState} from "react";
+import {CampusService, canOpenService, type Service} from "./CampusService";
+import {ReadingDesk,StudyBook} from "./StudyBook";
 import type {StudyPlan} from "../../lib/campus-study-plan";
 
 const link = "inline-flex min-h-11 items-center rounded-lg bg-teal-800 px-3 py-2 text-sm font-bold text-white hover:bg-teal-700";
 
-function Work({title,rows,href,empty}:{title:string;rows?:string[]|null;href?:string;empty:string}) {
+function Work({title,rows,href,empty,open}:{open:(service:Service)=>void;title:string;rows?:string[]|null;href?:string;empty:string}) {
   return <section className="min-w-0 space-y-2 rounded-xl bg-white p-3">
     <h3 className="font-bold text-teal-900">{title}</h3>
     {!rows ? <p>تعذّر جلب السجل. أعد التحديث.</p> : !rows.length ? <p>{empty}</p> :
       <><p>{rows[0]}</p>{rows.length>1 && <details><summary className="cursor-pointer py-2 font-bold text-teal-800">عرض الباقي ({rows.length-1})</summary>
         {rows.slice(1).map((row,i)=><p key={i} className="border-t py-2">{row}</p>)}</details>}</>}
-    {href && <a className={link} href={href} target="_blank" rel="noopener noreferrer">فتح {title}</a>}
+    {href && <button type="button" className={link} onClick={()=>open({href:href!,label:title})}>فتح {title}</button>}
   </section>
 }
 
 export function StudyTasks({programId}:{programId:string}) {
+  const [book,read]=useState<Service|null>(null)
+  const [service,show]=useState<Service|null>(null)
+  function open(target:Service) {
+    if(canOpenService(target.href)) {
+      if(target.href.startsWith("/unit/"))read(target)
+      else show(target)
+    }
+    else setError("تعذّر فتح هذه الوجهة. حدّث خطة المذاكرة.")
+  }
   const [plan,setPlan]=useState<StudyPlan>()
   const [error,setError]=useState("")
   const [revision,refresh]=useState(0)
@@ -47,6 +58,10 @@ export function StudyTasks({programId}:{programId:string}) {
   const next=plan?.reading?.find(unit=>unit.href)
   const others=plan?.reading?.filter(unit=>unit!==next) ?? []
   return <section aria-label="خطة المذاكرة" className="space-y-3 rounded-xl bg-slate-100 p-3 text-sm leading-6 text-slate-800 [overflow-wrap:anywhere]">
+    {service && <CampusService service={service} close={()=>{show(null);refresh(n=>n+1)}}/>}
+    <ReadingDesk reading={!!book}/>
+    {book ? <StudyBook programId={programId} id={book.href.slice(6)}
+      close={()=>{read(null);refresh(n=>n+1)}} full={()=>{show(book);read(null)}}/> : <>
     <header className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="font-bold text-slate-900">شو أقرأ وشو أحل؟ {plan && '· '+plan.title}</h2>
       <button type="button" className={link} onClick={()=>refresh(n=>n+1)}>تحديث الخطة</button>
@@ -56,18 +71,19 @@ export function StudyTasks({programId}:{programId:string}) {
         <section className="min-w-0 space-y-2 rounded-xl bg-white p-3">
           <h3 className="font-bold text-teal-900">القراءة</h3>
           <p>{plan.progress || "تعذّر التحقق من تقدّم الوحدات."}</p>
-          {next?.href && <a className={link} href={next.href} target="_blank" rel="noopener noreferrer">اقرأ الآن · {next.title}</a>}
+          {next?.href && <button type="button" className={link} onClick={()=>open({href:next.href!,label:next.title})}>اقرأ الآن · {next.title}</button>}
           {!next && others.length>0 && <p>{others[0].reason}</p>}
           {others.length>0 && <details><summary className="cursor-pointer py-2 font-bold text-teal-800">وحدات متبقية ({others.length})</summary>
-            {others.map((u,i)=><p key={i} className="py-1">{u.href ? <a className="underline" href={u.href} target="_blank" rel="noopener noreferrer">{u.title}</a> : u.title+' · '+u.reason}</p>)}
+            {others.map((u,i)=><p key={i} className="py-1">{u.href ? <button type="button" className="underline" onClick={()=>open({href:u.href!,label:u.title})}>{u.title}</button> : u.title+' · '+u.reason}</p>)}
           </details>}
-          {plan.unitsHref && <a className="block py-2 text-teal-800 underline" href={plan.unitsHref} target="_blank" rel="noopener noreferrer">كل الوحدات</a>}
+          {plan.unitsHref && <button className={link} onClick={()=>open({href:plan.unitsHref!,label:"كل الوحدات"})}>كل الوحدات</button>}
         </section>
-        <Work title="الواجبات" rows={plan.assignments} href={plan.assignmentsHref} empty="لا يظهر واجب ينتظر تسليمك أو تعديلك."/>
-        <Work title="الامتحانات" rows={plan.examsHref ? plan.exams : null} href={plan.examsHref}
+        <Work open={open} title="الواجبات" rows={plan.assignments} href={plan.assignmentsHref} empty="لا يظهر واجب ينتظر تسليمك أو تعديلك."/>
+        <Work open={open} title="الامتحانات" rows={plan.examsHref ? plan.exams : null} href={plan.examsHref}
           empty={plan.passed ? 'اجتزت جميع الامتحانات الظاهرة ('+plan.passed+').' : 'لا يظهر امتحان منشور.'}/>
       </div>
       <p>يظهر مقعدك تلقائيًا عند الدراسة الفعلية. فتح الخطة لا يبدأ امتحانًا ولا يسجّل حضورًا.</p>
+    </>}
     </>}
   </section>
 }

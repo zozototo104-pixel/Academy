@@ -8,7 +8,7 @@ import type { CampusProgram, CampusContext } from '../../src/lib/campus-context'
 const rooms = ['lecture-hall','study-hall','practice','research-centre','meetings','graduation','alumni','career','international','lounge']
 const program = (state: CampusProgram['state']): CampusProgram => ({
   state, id:'p', title:'برنامج تجريبي', supervisor:null, studyMode:'HUMAN_LECTURER',
-  humanSupervisor:state==='active', study:state==='active', applicantOnly:['pending','unpaid','waiting'].includes(state ?? ''),
+  lectures:state==='active', humanSupervisor:state==='active', study:state==='active', applicantOnly:['pending','unpaid','waiting'].includes(state ?? ''),
 })
 const student = (state: CampusProgram['state']): CampusContext => ({
   role:'STUDENT', name:'طالب', programs:[program(state)],
@@ -150,4 +150,12 @@ test('personal exam questions in the student’s wording never start with the lo
   for (const state of ['pending','unpaid','waiting','GRADUATED','EXPIRED'] as const)
     expect(studyPlan(student(state),'p')).toBeNull()
   for(const other of [guest,supervisor,admin]) expect(studyPlan(other,'p')).toBeNull()
+})
+
+test('lecture access follows program eligibility even without an upcoming session',()=>{
+  const account=student('active')
+  const p=account.programs[0]
+  expect(campusDoor('lecture-hall',{...account,cards:[]},p).access).toBe('enter')
+  expect(campusDoor('lecture-hall',account,{...p,lectures:false}).access).toBe('door')
+  expect(campusDoor('lecture-hall',account,{...p,studyMode:'AI_SELF_STUDY'}).access).toBe('door')
 })

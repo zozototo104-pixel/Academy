@@ -39,8 +39,8 @@ export function campusDoor(id: string, account: CampusContext, p?: CampusProgram
   if (alumni) return deny('هاي للخريجين وانت لم ينتهِ برنامجك ' + name + ' بعد. ' +
     (progress?.detail ?? 'راجع حالة الإتمام في برنامجك.'), 'فتح البرنامج', dashboard)
   if (id === 'meetings' && !p.humanSupervisor) return deny('لا يظهر مشرف بشري معيّن لبرنامج ' + name, 'الإشراف', dashboard + '?tab=supervision')
-  if (id === 'lecture-hall' && (p.studyMode !== 'HUMAN_LECTURER' || !cards.some(c => c.sessionId || c.label === 'جدول الدراسة')))
-    return deny(name + (p.studyMode === 'AI_SELF_STUDY' ? ' بنمط الدراسة الذاتية.' : ' لا يظهر جدول محاضرات متاح.'), 'فتح البرنامج', dashboard)
+  if (id === 'lecture-hall' && (p.studyMode !== 'HUMAN_LECTURER' || !p.lectures))
+    return deny(name + (p.studyMode === 'AI_SELF_STUDY' ? ' بنمط الدراسة الذاتية.' : ' لا تظهر محاضرات مفعّلة لهذا التسجيل.'), 'فتح البرنامج', dashboard)
   if (id === 'study-hall' && !p.study) return deny('لا يوجد نشاط دراسة متاح في ' + name, 'فتح البرنامج', dashboard)
   return allow
 }

@@ -16,12 +16,12 @@ import { excludeTrainerPayments } from '@/lib/trainer-portal-scope'
 import { isGenericAllSpecializationsProgram } from '@/lib/program-tracks'
 import { ACADEMIC_RESEARCHER_SLUG, isAcademicResearchIntakeOpen } from '@/lib/academic-research'
 import { canModifyEnrollmentStudy, canReadEnrollmentStudy, enrollmentArchiveMode, studyPeriodFields, OPEN_ENROLLMENT_STATUSES } from '@/lib/enrollment-status'
-import { isLecturesEnabledForProgram } from '@/lib/lectures/config'
+import { getActiveLectureProgramIds } from '@/lib/lectures/access'
 import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { countOccupiedSeats, scholarshipOrganizationEnabled } from '@/lib/scholarship-waitlist'
 import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessment-attempt-policy'
 
-export type CampusProgram = { state?: "pending"|"waiting"|"unpaid"|"active"|"GRADUATED"|"EXPIRED"; study?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
+export type CampusProgram = { state?: "pending"|"waiting"|"unpaid"|"active"|"GRADUATED"|"EXPIRED"; study?:boolean; lectures?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
 type CampusCard = { reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
@@ -311,6 +311,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   }
 
   const now = new Date()
+  const allowedLectures = new Set(await getActiveLectureProgramIds(user.id, false, true))
   const lectureIds: string[] = []
   const assessmentAdmissions: string[] = []
   for (const enrollment of enrollments) {
@@ -356,7 +357,8 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     if (enrollment.status !== 'ACTIVE') continue
     // The list limit below is applied after intersecting the optional
     // selector with the actor's active programmes, never to an arbitrary ID.
-    if (mode !== 'AI_SELF_STUDY' && (!selectedProgramId || id === selectedProgramId) && isLecturesEnabledForProgram(id)) lectureIds.push(id)
+    entry.lectures = mode !== 'AI_SELF_STUDY' && allowedLectures.has(id)
+    if (entry.lectures && (!selectedProgramId || id === selectedProgramId)) lectureIds.push(id)
     for (const { cohort } of enrollment.cohortMemberships) {
       if (cohort.programId === id) cards.push({ desk: 'lecturer', programId: id, title, detail: 'دفعتك · ' + cohort.title,
         href: programLink(id) + '?section=schedule', label: 'جدول الدراسة' })
