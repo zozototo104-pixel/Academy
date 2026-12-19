@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 export type InviteCandidate = {
   certificateId: string
   name: string
@@ -5,11 +7,17 @@ export type InviteCandidate = {
   email: string
   received: boolean
   sentAt: string | null
+  deliveryUncertain?: boolean
 }
-export type InviteStatus = 'unsent' | 'sent' | 'received'
+export type InviteStatus = 'unsent' | 'sent' | 'received' | 'review'
 export const inviteMarkerPrefix = 'CAMPUS_GRAD_INVITE_'
+export const inviteDeliveryPrefix = 'CAMPUS_GRAD_DELIVERY_'
+export const pendingInvitation = 'PENDING'
+export const inviteAddress = (email: string) => email.trim().toLowerCase()
+export const inviteDeliveryKey = (email: string) =>
+  inviteDeliveryPrefix + createHash('sha256').update(inviteAddress(email)).digest('hex')
 export const inviteStatus = (c: InviteCandidate): InviteStatus =>
-  c.received ? 'received' : c.sentAt ? 'sent' : 'unsent'
+  c.received ? 'received' : c.sentAt ? 'sent' : c.deliveryUncertain ? 'review' : 'unsent'
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string))
 
@@ -35,29 +43,40 @@ export function graduationInviteEmail(name: string, program: string, url: string
 }
 
 export type InviteDeps = {
-  send: (c: InviteCandidate) => Promise<boolean>
-  mark: (certificateId: string, sentAt: string) => Promise<void>
+  claim: (key: string) => Promise<boolean>
+  send: (c: InviteCandidate) => Promise<'SENT' | 'RETRYABLE' | 'UNKNOWN'>
+  mark: (key: string, sentAt: string) => Promise<void>
+  release: (key: string) => Promise<void>
   now?: () => Date
 }
 
-/** Sends once per person: received/already-sent are skipped, duplicate
- *  certificates sharing one email get one email and all are marked. */
+/** A unique persisted claim precedes delivery; ambiguous outcomes are never retried. */
 export async function sendGraduationInvites(candidates: InviteCandidate[], deps: InviteDeps) {
-  const groups = new Map<string, InviteCandidate[]>()
+  const people = new Map<string, InviteCandidate>()
   let skipped = 0
   for (const c of candidates) {
-    if (inviteStatus(c) !== 'unsent' || !c.email) { skipped++; continue }
-    const key = c.email.trim().toLowerCase()
-    groups.set(key, [...(groups.get(key) || []), c])
+    const email = inviteAddress(c.email)
+    if (!email || inviteStatus(c) !== 'unsent' || people.has(email)) { skipped++; continue }
+    people.set(email, { ...c, email })
   }
-  let sent = 0, failed = 0
-  const sentIds: string[] = []
-  for (const group of groups.values()) {
-    const ok = await deps.send(group[0]).catch(() => false)
-    if (!ok) { failed += group.length; continue }
-    const at = (deps.now?.() || new Date()).toISOString()
-    for (const c of group) { await deps.mark(c.certificateId, at); sentIds.push(c.certificateId) }
-    sent += group.length
+  let sent = 0, failed = 0, unconfirmed = 0
+  for (const c of people.values()) {
+    const key = inviteDeliveryKey(c.email)
+    if (!await deps.claim(key)) { skipped++; continue }
+    const outcome = await deps.send(c).catch(() => 'UNKNOWN' as const)
+    if (outcome === 'UNKNOWN') { unconfirmed++; continue }
+    try {
+      if (outcome === 'RETRYABLE') {
+        await deps.release(key)
+        failed++
+      } else {
+        await deps.mark(key, (deps.now?.() || new Date()).toISOString())
+        sent++
+      }
+    } catch {
+      // Do not retry the provider when acceptance or the recorded state is uncertain.
+      unconfirmed++
+    }
   }
-  return { sent, failed, skipped, sentIds }
+  return { sent, failed, skipped, unconfirmed }
 }

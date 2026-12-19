@@ -1,11 +1,11 @@
 "use client";
 import { useEffect, useState } from "react";
 
-type Item={certificateId:string;name:string;program:string;email:string;sentAt:string|null;status:"unsent"|"sent"|"received"};
-type Data={counts:{total:number;unsent:number;sent:number;received:number};total:number;page:number;pages:number;items:Item[]};
+type Item={certificateId:string;name:string;program:string;email:string;sentAt:string|null;status:"unsent"|"sent"|"received"|"review"};
+type Data={counts:{total:number;unsent:number;sent:number;received:number;review:number};sendableRecipients:number;total:number;page:number;pages:number;items:Item[]};
 const btn="min-h-11 rounded-lg bg-teal-800 px-3 py-2 font-bold text-white disabled:opacity-50";
 const chip="min-h-11 rounded-full border px-3 py-2 font-bold";
-const labels={unsent:"لم تُرسل",sent:"أُرسلت",received:"استلم الشهادة"} as const;
+const labels={unsent:"لم تُرسل",sent:"أُرسلت",received:"استلم الشهادة",review:"تحقّق من الإرسال"} as const;
 
 export default function CampusGraduationInvites(){
   const [data,setData]=useState<Data>();
@@ -32,25 +32,25 @@ export default function CampusGraduationInvites(){
       const r=await fetch("/api/campus/graduation-invites",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
       const value=await r.json();
       if(!r.ok)throw Error(value.error||"تعذّر الإرسال");
-      setNote(`أُرسلت ${value.sent} دعوة${value.failed?` · تعذّرت ${value.failed}`:""}${value.remaining?` · بقي ${value.remaining} لم تصلهم`:""}.`);
+      setNote(`أُرسلت ${value.sent} دعوة${value.failed?` · تعذّرت ${value.failed}`:""}${value.unconfirmed?` · ${value.unconfirmed} تحتاج مراجعة قبل أي إعادة`:""}.`);
       await load(page,status,q);
     }catch(e){setNote(e instanceof Error?e.message:"تعذّر الإرسال");}
     finally{setBusy(false);}
   }
   return <div className="space-y-3">
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-      {([["كل الخريجين",data?.counts.total],["لم تُرسل",data?.counts.unsent],["أُرسلت",data?.counts.sent],["استلموا",data?.counts.received]] as const).map(([label,value])=>
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+      {([["كل الخريجين",data?.counts.total],["لم تُرسل",data?.counts.unsent],["أُرسلت",data?.counts.sent],["استلموا",data?.counts.received],["تحتاج مراجعة",data?.counts.review]] as const).map(([label,value])=>
         <div key={label} className="rounded-2xl border bg-white p-3 text-center shadow-sm">
           <b className="block text-2xl font-black text-teal-900">{value??"…"}</b><span className="text-xs font-bold text-slate-600">{label}</span>
         </div>)}
     </div>
 
     <div className="flex flex-wrap items-center gap-2 rounded-2xl border bg-white p-3 shadow-sm">
-      <button type="button" disabled={busy||!data?.counts.unsent} className={btn}
-        onClick={()=>void send({all:true},`إرسال دعوة حفل التخرج بالبريد إلى ${Math.min(data?.counts.unsent||0,100)} خريجًا لم تصلهم الدعوة؟`)}>
-        إرسال لمن لم تصلهم · {data?.counts.unsent??"…"}
+      <button type="button" disabled={busy||!data?.sendableRecipients} className={btn}
+        onClick={()=>void send({all:true},`إرسال دعوة حفل التخرج بالبريد إلى ${Math.min(data?.sendableRecipients||0,100)} مستلم لم يسبق الإرسال إليه؟`)}>
+        إرسال لمن لم تُرسل لهم · {data?.sendableRecipients??"…"}
       </button>
-      <span className="text-slate-600">حتى 100 دعوة في الضغطة، ولا تُعاد لمن أُرسلت له أو استلم شهادته.</span>
+      <span className="text-slate-600">حتى 100 دعوة في الضغطة، لا يُعاد الإرسال عند تعذّر تأكيد قبول البريد؛ راجع سجل البريد أولًا.</span>
     </div>
     <p role="status" className="font-bold">{note}</p>
 
@@ -59,7 +59,7 @@ export default function CampusGraduationInvites(){
       <button className={btn} disabled={busy}>بحث</button>
     </form>
     <div className="flex flex-wrap gap-2" role="group" aria-label="تصفية حالة الدعوة">
-      {([["all","الكل"],["unsent","لم تُرسل"],["sent","أُرسلت"],["received","استلموا"]] as const).map(([value,label])=>
+      {([["all","الكل"],["unsent","لم تُرسل"],["sent","أُرسلت"],["received","استلموا"],["review","تحتاج مراجعة"]] as const).map(([value,label])=>
         <button key={value} type="button" aria-pressed={status===value} disabled={busy}
           onClick={()=>void load(0,value,q)}
           className={chip+(status===value?" border-teal-800 bg-teal-800 text-white":" bg-white")}>{label}</button>)}
