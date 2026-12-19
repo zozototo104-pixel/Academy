@@ -392,3 +392,13 @@ test('an application uses the named public offer even if its title contains an e
   expect(apply('اختبار المنهج')?.actions?.map(a=>a.href)).toEqual(['/apply?program=p1'])
   expect(apply('اختبار غير متاح')?.actions?.map(a=>a.href)).toEqual(['/apply'])
 })
+
+test('a mixed graduate can ask about missing grants without borrowing an active program offer',()=>{
+  const grad={...program('GRADUATED'),id:'old',title:'برنامج سابق'}
+  const context:CampusContext={...student('active'),programs:[program('active'),grad],grantStatus:'verified',
+    cards:[{desk:'finance-scholarships',programId:'p',title:'منحة للبرنامج النشط',label:'مراجعة المنحة',href:'/apply?program=p',detail:'خصم 25٪'}]}
+  const reply=answerCampusQuestion({desk:'finance-scholarships',programId:'old',question:'ما المنح المتاحة؟'},context)
+  expect(reply?.answer).toContain('لا تظهر منح متاحة حاليًا لبرنامج «برنامج سابق»')
+  expect(reply?.answer).not.toMatch(/منحة للبرنامج النشط|كود المنحة/)
+  expect(reply?.actions?.map(a=>a.href)).toEqual(['/contact'])
+})

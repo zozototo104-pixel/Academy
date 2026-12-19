@@ -813,6 +813,13 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       }
     }
   }
+  // No campaign for this selection. Never substitute another program's grant
+  // or instruct the student to redeem an unissued code.
+  if (intent==='scholarship' && context.grantStatus==='verified' && !mentioned.size &&
+      !candidates.length && !actions.length && !/كود|رمز|تحقق|اعتماد|انتظار|اعفا/.test(text)) {
+    return {desk,intent,answer:[...facts,'للاستفسار عن عروض لاحقة، تواصل مع المالية واذكر اسم البرنامج.'].join('\n'),
+      actions:[{label:'الاستفسار عن المنح',href:'/contact'}]}
+  }
   if (intent === 'register' && relevant.length && !matches.length && cards.length > relevant.length)
     facts.unshift('هذه أمثلة من البرامج المفتوحة. ابحث باسم التخصص في قائمة التقديم لاختيار برنامج آخر.')
   if (intent === 'certificates' && ceremony.test(text)) actions.unshift({label:'حفلات تخرّجي',href:'/campus/graduation'})
