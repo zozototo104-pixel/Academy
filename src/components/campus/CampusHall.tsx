@@ -198,8 +198,12 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
     {target&&!data?.staffSummary&&<div className="flex flex-wrap gap-3"><button className={btn} onClick={()=>choose(target[0])}>{target[1]}</button><InRoomAction className={btn} href={target[2]} label={target[3]}/></div>}
     {id==="research-centre"&&<button className={btn} onClick={()=>library("research")}>تصفّح الأبحاث المنشورة</button>}
     {!data?.staffSummary&&(id==="practice"||id==="lecture-hall")&&<>
-      <div className="flex flex-wrap gap-2">      <button className={btn} onClick={()=>choose("lecturer",selected?.id)}>اسأل المحاضر الافتراضي</button><button className={btn} onClick={()=>library("unit")}>شرائح من المحاضرات المنشورة</button></div>
-      <p className="text-sm">اضغط «دخول القاعة» ثم «بدء المشاركة». يفتح الانضمام قبل المحاضرة بربع ساعة عند إتاحتها. داخل لقاء Zoom افتح «التفاعلات» ثم «رفع اليد» وانتظر السماح بالكلام. للتراجع اختر «خفض اليد».</p>
+      <div className="flex flex-wrap gap-2">
+        <button className={btn} onClick={()=>choose("lecturer",selected?.id)}>اسأل المحاضر الافتراضي</button>
+        <button className={btn} onClick={()=>library("unit")}>تصفّح شروح الوحدات في المكتبة</button>
+      </div>
+      {id==="lecture-hall" && selected?.lectures && selected.studyMode!=="AI_SELF_STUDY" &&
+        <p className="text-sm">اختر اللقاء من جدولك. يظهر خيار الانضمام عند إتاحته. في لقاءات Zoom يمكنك رفع يدك من «التفاعلات» ثم انتظار إذن المحاضر بالكلام.</p>}
       {data?.role==="GUEST" && <><label>دروس التعريف بالأكاديمية <select className={input} value={lesson} onChange={e=>select(Number(e.target.value))}>{lessons.map(([name],i)=><option key={name} value={i}>{name}</option>)}</select></label>
       <Slides key={lesson} text={lessons[lesson][1]}/></>}
     </>}
