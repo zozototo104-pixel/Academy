@@ -559,9 +559,12 @@ export async function notifyHandoffAdmins(admins: { id: string; email: string }[
 
   const adminEmails = Array.from(new Set(admins.map((admin) => admin.email).filter((email): email is string => Boolean(email))))
   if (adminEmails.length) {
-    const mailSubject = title
-    const html = makeBasicEmailHtml(mailSubject, body, absoluteLink)
-    const result: any = await sendMail({ to: adminEmails, subject: mailSubject, html, text: body }).catch((e: any) => ({ ok: false, error: e?.message || 'mail failed' }))
+    // Keep campus ticket details in the authenticated admin view, not in email.
+    const campusTicket = event === 'CAMPUS_TICKET_REQUEST'
+    const mailSubject = campusTicket ? 'تنبيه مراجعة من المقر' : title
+    const mailBody = campusTicket ? 'يوجد طلب مراجعة أو متابعة في مقر الأكاديمية. افتح لوحة الإدارة للاطّلاع على التفاصيل.' : body
+    const html = makeBasicEmailHtml(mailSubject, mailBody, absoluteLink)
+    const result: any = await sendMail({ to: adminEmails, subject: mailSubject, html, text: mailBody }).catch((e: any) => ({ ok: false, error: e?.message || 'mail failed' }))
     await db.emailLog.create({
       data: {
         to: adminEmails.join(','),
