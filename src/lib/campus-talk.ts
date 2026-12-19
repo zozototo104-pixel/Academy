@@ -515,5 +515,21 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     facts.unshift('هذه أمثلة من البرامج المفتوحة. ابحث باسم التخصص في قائمة التقديم لاختيار برنامج آخر.')
   if (intent === 'certificates' && ceremony.test(text)) actions.unshift({label:'حفلات تخرّجي',href:'/campus/graduation'})
   const researcher = intent === 'research' && (publishing.test(text) || /باحث|اعتماد بحثي/.test(text))
+  // A service door, not a record claim: when no card exists (guest, or no
+  // record yet) the desk still hands over the specialist service link.
+  if (!actions.length) {
+    const door: Record<string, { label: string; href: string }> = {
+      contact: { label: 'فتح الإشراف والمراسلة', href: '/dashboard?tab=supervision' },
+      lecture: { label: 'فتح المحاضرات', href: '/dashboard?tab=lectures' },
+      certificates: { label: 'فتح شهاداتي', href: '/dashboard?tab=certs' },
+      pay: { label: 'فتح فواتيرك', href: '/dashboard?tab=payments' },
+      installments: { label: 'فتح فواتيرك', href: '/dashboard?tab=payments' },
+      status: { label: 'تتبّع طلبك', href: '/apply?tab=track' },
+      login: { label: 'تسجيل الدخول', href: '/login' },
+      escalate: { label: 'تواصل مع الأكاديمية', href: '/contact' },
+      bug: { label: 'تواصل مع الأكاديمية', href: '/contact' },
+    }
+    if (door[intent]) actions.push(door[intent])
+  }
   return { desk, intent, actions, researcher, answer: [...facts, advice].join('\n') }
 }

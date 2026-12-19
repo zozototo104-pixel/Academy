@@ -117,7 +117,7 @@ function answerActions(reply: Reply) {
   // per-intent fallback buttons (e.g. researcher portal for a graduate).
   const actions = new Map<string, string>();
   for (const { href, label } of reply.actions ?? []) {
-    if (href === "/admin" || href === "/campus" || href === "/campus/graduation" || href === "/contact" ||
+    if (href === "/admin" || href === "/campus" || href === "/campus/graduation" || href === "/contact" || href === "/login" ||
         /^\/(?:apply|dashboard)(?:[/?]|$)/.test(href)) actions.set(href, label);
   }
   return Array.from(actions);
