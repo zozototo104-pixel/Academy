@@ -293,7 +293,7 @@ test('phone renders the activity building, walks in the lecture room and returns
   // A guest must stop at the door. Keep all rendering, motion and lift
   // assertions below for an eligible learner with a scheduled human cohort.
   await page.route('**/api/campus/context', route=>route.fulfill({json:{
-    role:'STUDENT',name:'QA',programs:[{id:'qa',title:'برنامج تجريبي',state:'active',study:true,studyMode:'HUMAN_LECTURER'}],
+    role:'STUDENT',name:'QA',programs:[{id:'qa',title:'برنامج تجريبي',state:'active',study:true,lectures:true,studyMode:'HUMAN_LECTURER'}],
     cards:[{desk:'lecturer',programId:'qa',label:'جدول الدراسة',title:'الدفعة الأولى',detail:'جدول معتمد',href:'/dashboard/program/qa'}],
   }}))
   await page.goto('/campus', {waitUntil:'domcontentloaded'})
