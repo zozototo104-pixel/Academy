@@ -2,6 +2,7 @@
 
 import {InRoomAction} from "./CampusService";
 import { useRef, useState } from "react";
+import { unitExamListCopy, type UnitExamListState } from "@/lib/unit-exam-list-state";
 
 type Work = { total: number; missingTitles: string[] };
 type Brief = {
@@ -16,7 +17,8 @@ type Exam = {
 };
 export type ExamRecord = {
   program: { id: string; titleAr: string }; enrollmentId: string; decisionActive: boolean; archiveMode?: string | null;
-  semesterExams: Exam[]; units: { id: string; title: string; examId?: string; semester: number }[];
+  semesterExams: Exam[]; units: { id: string; title: string; examId: string | null; semester: number;
+    progression?: { open: boolean }; examListState?: UnitExamListState | null; bestScore?: number | null }[];
 };
 
 export function raiseState(data: ExamRecord, exam: Exam) {
@@ -103,7 +105,16 @@ export function CampusExam({ data, refresh }: { data: ExamRecord; refresh: () =>
       </div>;
     })}
     <details><summary className="cursor-pointer">اختبارات الوحدات والتماس إعادة الفتح</summary>
-      {data.units.filter(u => u.examId).map(u => <InRoomAction key={u.id} className="block min-h-11 py-2 underline" href={"/exam/"+encodeURIComponent(u.examId!)} label={"فتح اختبار "+u.title+" · الفصل "+u.semester}/>)}
+      {data.units.map(u => {
+        if (!u.examId) return null;
+        const { status, action } = unitExamListCopy(u.examListState, u.progression?.open);
+        return <div key={u.id} className="border-t border-white/30 py-2">
+          <b>{u.title} · الفصل {u.semester}</b>
+          {status && <p>{status}</p>}
+          {typeof u.bestScore === "number" && <p>أفضل علامة معتمدة: {u.bestScore}</p>}
+          {action && <InRoomAction className="block min-h-11 py-2 underline" href={"/exam/"+encodeURIComponent(u.examId)} label={action+" · "+u.title}/>}
+        </div>;
+      })}
       {!data.units.some(u => u.examId) && <p>لا يوجد اختبار وحدة ظاهر في سجلك.</p>}
     </details>
   </>;

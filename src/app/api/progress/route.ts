@@ -30,6 +30,7 @@ type ProgressUnit = {
 }
 
 import { inCurriculum, visibleProgressUnits, unitProgress } from '@/lib/unit-progress'
+import { unitExamListState } from '@/lib/unit-exam-list-state'
 
 async function presentResources<U extends ProgressUnit>(
   userId: string, versionId: string | null, restricted: boolean, visibleBookIds: ReadonlySet<string>,
@@ -92,7 +93,7 @@ export async function GET(req: NextRequest) {
       include: {
         units: {
           orderBy: { order: 'asc' },
-          include: { exam: { select: { id: true, title: true, passScore: true } } },
+          include: { exam: { select: { id: true, title: true, passScore: true, status: true } } },
         },
         learningPlan: { select: { progressiveMaterialsEnabled: true } },
         books: { where: visibleStudyBooks(user.id), orderBy: { createdAt: 'asc' }, select: { id: true, title: true, titleEn: true, semester: true, source: true, fileName: true, storageKey: true, fileUrl: true, link: true } },
@@ -360,6 +361,7 @@ export async function GET(req: NextRequest) {
         examPassScore: u.exam?.passScore || null,
         bestScore: u.exam ? bestByExam[u.exam.id]?.score ?? null : null,
         examPassed: u.exam ? bestByExam[u.exam.id]?.passed ?? false : false,
+        examListState: u.exam ? unitExamListState(u.exam.status, attemptsByExam.get(u.exam.id) ?? []) : null,
         completed: completedUnits.includes(u.id),
       })),
     })
