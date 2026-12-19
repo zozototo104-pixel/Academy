@@ -3,19 +3,22 @@
 import {LiveAdmin} from "./CampusPresence";
 import CampusStudyHall from "./CampusStudyHall";
 import {ManageHub} from "./CampusHub";
+import CampusGraduationInvites from "./CampusGraduationInvites";
 import { useEffect, useState } from "react";
 
 type Offer = { cents:number; days:number } | null;
 type Catalog = { items:{id:string;title:string;program:{titleAr:string};mode:string}[]; more:boolean; kind:string; annual:Offer; library:Offer; voice:Offer };
 type Lookup = {account:{id:string;email:string;name:string};voice:{automatic?:boolean;enabled:boolean;manual:boolean;waiting:boolean;receipt?:string;until?:number}};
-type Section = "now"|"requests"|"staff"|"study"|"library"|"voice"|"graduation";
+type Section = "now"|"requests"|"staff"|"announcements"|"study"|"library"|"prices"|"voice"|"graduation";
 const sections:{id:Section;label:string;hint:string}[]=[
   {id:"now",label:"المقر الآن",hint:"الحاضرون والقاعات ببطاقات"},
   {id:"requests",label:"طلبات المراجعة",hint:"الشكاوى والردود"},
   {id:"staff",label:"الموظفون والمكاتب",hint:"الأسماء والزي والصوت والأسئلة"},
   {id:"study",label:"قاعة المذاكرة",hint:"مراقبة الطلاب الآن"},
-  {id:"library",label:"المكتبة",hint:"الأسعار وإتاحة الكتب"},
-  {id:"voice",label:"الصوت الحي",hint:"السعر وصلاحيات الحسابات"},
+  {id:"announcements",label:"الإعلانات والأسئلة",hint:"إعلانات الأماكن والأسئلة المعتمدة والنشاط"},
+  {id:"library",label:"المكتبة والكتب",hint:"بحث وإتاحة المواد ببطاقات قصيرة"},
+  {id:"prices",label:"الأسعار والاشتراكات",hint:"أسعار المكتبة والصوت ومددها"},
+  {id:"voice",label:"الصوت الحي",hint:"صلاحيات الحسابات"},
   {id:"graduation",label:"الخريجون السابقون",hint:"دعوة وحفل التخرج"},
 ];
 const input = "min-h-11 min-w-0 rounded-lg border border-slate-300 bg-white p-2 text-sm";
@@ -32,6 +35,8 @@ export default function CampusAdmin() {
   const [query, search] = useState("");
   const [offset, page] = useState(0);
   const [email, address] = useState("");
+  const [visible,showMore]=useState(8);
+  const [modeFilter,setModeFilter]=useState("all");
   async function call(url:string, body?:object) {
     const r = await fetch(path+url,{cache:"no-store",...(body ? {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)} : {})});
     const data = await r.json();
@@ -45,7 +50,7 @@ export default function CampusAdmin() {
   }
   async function load(q:string,start:number,kind=catalog?.kind||"book") {
     const result = await call("?kind="+kind+"&q="+encodeURIComponent(q)+"&skip="+start);
-    list(result); page(start); search(q);
+    list(result); page(start); search(q); showMore(8);
   }
   async function lookup() { found(await call("?email="+encodeURIComponent(email.trim()))); }
   function save(body:object, voice=false) {
@@ -56,7 +61,7 @@ export default function CampusAdmin() {
     });
   }
   useEffect(()=>{
-    if((section==="library"||section==="voice")&&!catalog&&!busy) void run(()=>load("",0));
+    if((section==="library"||section==="prices"||section==="voice")&&!catalog&&!busy) void run(()=>load("",0));
   },[section]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const priceCard=(plan:"library"|"annual"|"voice")=>catalog&&(
@@ -86,7 +91,7 @@ export default function CampusAdmin() {
       <a className={button+" inline-flex items-center"} href="/campus?from=admin">دخول المقر ومتابعة الطلاب</a>
     </header>
 
-    <nav aria-label="أقسام المقر الافتراضي" className="grid grid-cols-2 gap-2 min-[460px]:grid-cols-3 lg:grid-cols-7">
+    <nav aria-label="أقسام المقر الافتراضي" className="grid grid-cols-2 gap-2 min-[460px]:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9">
       {sections.map(s=><button key={s.id} type="button" aria-pressed={section===s.id}
         onClick={()=>setSection(s.id)}
         className={"min-h-11 rounded-xl border px-2 py-2 font-black "+(section===s.id?"border-teal-800 bg-teal-800 text-white":"border-teal-200 bg-white text-teal-950")}>
@@ -99,6 +104,7 @@ export default function CampusAdmin() {
     {section==="now"&&<LiveAdmin/>}
     {section==="requests"&&<ManageHub section="requests"/>}
     {section==="staff"&&<ManageHub section="staff"/>}
+    {section==="announcements"&&<ManageHub section="announcements"/>}
     {section==="study"&&<div className={card}><h3 className="mb-2 font-black">قاعة المذاكرة · مراقبة الطلاب</h3><CampusStudyHall/></div>}
 
     {section==="graduation"&&<div className="grid gap-3 sm:grid-cols-2">
@@ -112,15 +118,15 @@ export default function CampusAdmin() {
         <p className="mt-2">يمكن استئناف الحفل حتى استلام الشهادة مرة واحدة.</p>
       </article>
     </div>}
+    {section==="graduation"&&<CampusGraduationInvites/>}
 
-    {(section==="library"||section==="voice")&&<fieldset disabled={busy} className="min-w-0 space-y-3">
+    {(section==="library"||section==="prices"||section==="voice")&&<fieldset disabled={busy} className="min-w-0 space-y-3">
       <p className={card}>السعر بالدولار. أدخل صفرًا لإيقاف البيع الجديد. تبقى الفواتير القائمة بشروطها. تبدأ مدة المكتبة بعد السداد والصوت بعد تفعيلك للحساب.</p>
       {!catalog&&<p className={card}>جارٍ تحميل الإعدادات…</p>}
 
       {section==="library"&&<>
-        <div className="grid gap-3 lg:grid-cols-2">{priceCard("library")}{priceCard("annual")}</div>
-        <details className={card}>
-          <summary className="min-h-11 cursor-pointer font-black">إتاحة الكتب والمواد{catalog?" · "+catalog.items.length:""}</summary>
+        <div className={card}>
+          <h3 className="font-black">إتاحة الكتب والمواد{catalog?" · "+catalog.items.length+" في هذه الصفحة":""}</h3>
           <div className="mt-3 space-y-3">
             <p>الخيار الافتراضي خاص. المشترك يحمّل كل ما أتحته للمكتبة. حتى القراءة فقط قد تسمح بحفظ الملف في المتصفح. بعد تغيير المحتوى أعد تأكيد الإذن.</p>
             <div className="grid gap-2 sm:grid-cols-[auto_1fr]">
@@ -132,9 +138,16 @@ export default function CampusAdmin() {
                 <button className={button}>بحث في المواد</button>
               </form>
             </div>
-            <div className="grid gap-2 lg:grid-cols-2">
-              {catalog?.items.map(b=><div key={b.id} className="min-w-0 space-y-2 rounded-xl bg-slate-50 p-3">
-                <b className="block break-words">{b.title}</b><span className="block text-slate-600">{b.program.titleAr}</span>
+            <div className="flex flex-wrap gap-2" role="group" aria-label="تصفية إتاحة المواد">
+              {([["all","الكل"],["private","خاص بالمنصة"],["members","للمشتركين"],["read","قراءة للجميع"],["download","تحميل للجميع"]] as const).map(([value,label])=>
+                <button key={value} type="button" aria-pressed={modeFilter===value} onClick={()=>{setModeFilter(value);showMore(8);}}
+                  className={"min-h-11 rounded-full border px-3 py-2 font-bold "+(modeFilter===value?"border-teal-800 bg-teal-800 text-white":"bg-white")}>{label}</button>)}
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+              {catalog?.items.filter(b=>modeFilter==="all"||b.mode===modeFilter).slice(0,visible).map(b=><details key={b.id} className="min-w-0 rounded-xl bg-slate-50 p-3">
+                <summary className="min-h-11 cursor-pointer"><b className="break-words">{b.title}</b>
+                  <span className="mt-1 block text-xs font-bold text-teal-900">{{private:"خاص بالمنصة",members:"للمشتركين فقط",read:"قراءة للجميع",download:"قراءة وتحميل للجميع"}[b.mode]||b.mode}</span></summary>
+                <div className="mt-2 space-y-2"><span className="block text-slate-600">{b.program.titleAr}</span>
                 <select aria-label={"إتاحة "+b.title} className={input+" w-full"} value={b.mode} onChange={e=>{
                   const mode=e.target.value;
                   if(mode==="private" || window.confirm("تأكيد الإذن للنسخة الحالية من «"+b.title+"»؟")) save({action:"material",kind:catalog.kind,id:b.id,mode});
@@ -143,20 +156,23 @@ export default function CampusAdmin() {
                   <option value="download">قراءة وتحميل للجميع</option><option value="members">للمشتركين فقط</option>
                 </select>
                 {b.mode!=="private" && <button type="button" className={button} onClick={()=>{if(window.confirm("نشر النسخة الحالية بنفس الإذن؟")) save({action:"material",kind:catalog.kind,id:b.id,mode:b.mode});}}>تجديد الإذن</button>}
-              </div>)}
+                </div>
+              </details>)}
             </div>
-            {catalog && !catalog.items.length && <p>لا توجد مواد مطابقة.</p>}
+            {catalog && !catalog.items.filter(b=>modeFilter==="all"||b.mode===modeFilter).length && <p>لا توجد مواد مطابقة.</p>}
+            {catalog && catalog.items.filter(b=>modeFilter==="all"||b.mode===modeFilter).length>visible &&
+              <button type="button" className={button} onClick={()=>showMore(visible+8)}>عرض المزيد من هذه الصفحة</button>}
             <div className="flex flex-wrap gap-2">
               {offset>0 && <button className={button} type="button" onClick={()=>void run(()=>load(query,offset-20))}>السابق</button>}
               {catalog?.more && <button className={button} type="button" onClick={()=>void run(()=>load(query,offset+20))}>التالي</button>}
             </div>
           </div>
-        </details>
+        </div>
       </>}
 
+      {section==="prices"&&<div className="grid gap-3 lg:grid-cols-3">{priceCard("library")}{priceCard("annual")}{priceCard("voice")}</div>}
       {section==="voice"&&<>
         <div className="grid gap-3 lg:grid-cols-2">
-          {priceCard("voice")}
           <div className={card+" space-y-3"}>
             <b className="block">صلاحية حساب</b>
             <form className="flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault(); void run(lookup);}}>
