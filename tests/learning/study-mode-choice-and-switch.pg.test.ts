@@ -103,6 +103,7 @@ mock.module('@/lib/auth', () => ({
     return actor
   },
   getCurrentUser: async () => actor,
+  getSessionUserForStatus: async () => actor,
   hashPassword: async (p: string) => 'hashed-' + p,
   verifyPassword: async () => true,
   setSessionCookie: async () => {},

@@ -278,7 +278,7 @@ export async function hasOpenHumanHandoffRequest(args: {
       createdAt: { gte: since },
       OR: or,
     },
-    select: { id: true, message: true, contactMessageId: true },
+    select: { id: true },
     orderBy: { createdAt: 'desc' },
   }).catch(() => null)
   if (open) return true
@@ -296,7 +296,7 @@ export async function hasOpenHumanHandoffRequest(args: {
       createdAt: { gte: since },
       OR: fallbackOr,
     },
-    select: { id: true, message: true, contactMessageId: true },
+    select: { id: true },
     orderBy: { createdAt: 'desc' },
   }).catch(() => null)
   return !!fallback
@@ -468,7 +468,7 @@ export async function createHumanHandoffRequest(args: {
       await notifyHandoffAdmins(admins,
         ['متابعة على طلب مراجعة مفتوح بالمقر', requestSubject, '', subject].join('\n'),
         link, appUrl ? appUrl + link : link, title, args.event || 'HUMAN_HANDOFF_REQUEST')
-      await db.auditLog.create({ data: { actorId: args.user.id || null, actorName: args.user.name || null,
+      await db.auditLog.create({ data: { actorId: args.user.id || null, actorName: args.user.name || 'مستخدم المقر',
         action: 'HUMAN_HANDOFF_FOLLOW_UP', entity: 'HumanHandoff', entityId: existing.id,
         details: JSON.stringify({ source: args.source, sourceRef: args.sourceRef || null, subject }).slice(0, 3000) } }).catch(() => {})
       return { ok: true, created: false, appended: true, id: existing.id }
