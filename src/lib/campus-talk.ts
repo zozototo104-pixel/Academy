@@ -185,6 +185,11 @@ function compositeReply(topics: typeof compositeTopics, context: CampusContext,
   programId: string | undefined, programTitle: string | undefined): CampusReply {
   const sections: string[] = []
   const actions: { label: string; href: string }[] = []
+  const expired = context.programs.find(p=>p.id===programId && p.state==='EXPIRED')
+  if (expired) {
+    sections.push('انتهت مدة الدراسة في «'+expired.title+'». يمكنك مراجعة التجديد والنتائج السابقة من البرنامج.')
+    actions.push({label:'مراجعة التجديد',href:'/dashboard/program/'+encodeURIComponent(expired.id)})
+  }
   topics.forEach((topic, index) => {
     const cards = context.cards.filter(c => c.desk === topic.desk && topic.cards(c) &&
       (!programId || c.programId === programId))
@@ -194,6 +199,9 @@ function compositeReply(topics: typeof compositeTopics, context: CampusContext,
         (context.programs.length === 1 ? context.programs[0] : undefined)
       if (program?.supervisor) lines.unshift('مشرفك في «' + program.title + '» هو ' + program.supervisor)
     }
+    if (!lines.length && expired) lines.push(topic.id==='lecture'
+      ? 'لا توجد محاضرات متاحة لهذا التسجيل بعد انتهاء مدته.'
+      : 'لا يظهر سجل مؤكّد لهذا البند في «'+expired.title+'». راجع تفاصيل البرنامج أو تواصل مع الإدارة.')
     if (!lines.length && topic.id==='lecture' && context.programs.some(p=>p.id===programId && p.state==='active' && p.studyMode==='AI_SELF_STUDY'))
       lines.push('الدراسة ذاتية في «'+programTitle+'»، ولا توجد محاضرات دفعة لهذا النمط.')
     if (!lines.length && context.programs.some(p=>p.id===programId && p.state==='GRADUATED')) {
@@ -255,6 +263,12 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const identity = /برنامجي|انا زائر|كيف اسجل|حالة طلبي|حال[هة] طلب الالتحاق|حال[هة] قبولي|وين اروح|اين اذهب/.test(text)
   if (!programId && context.programs.length > 1 && (reading || identity || exams || /درس|واجب|تكليف|مواعيدي|مشرفي|رسالتي|شهاداتي|محاضرتي|وصلت في دراستي|حال[هة] طلبي/.test(text)))
     return { desk: exams ? 'exams-appeals' : query.desk, intent: exams ? 'appeal' : 'choose-program', answer: 'اختر البرنامج المقصود أولًا من القائمة: ' + context.programs.map(p => p.title).join('، ') }
+  if (context.role==='GUEST' && /شهاداتي|شهادتي|تحقق من شهاد/.test(text) && topics.length<=1)
+    return {desk:'research',intent:'certificates',answer:'يمكنك التحقق من وثيقة صادرة عبر صفحة التحقق العامة. تظهر الشهادات الشخصية لصاحبها بعد اعتماد التخرج.',
+      actions:[{label:'التحقق من شهادة',href:'/verify'}]}
+  if (context.role==='GUEST' && /رسالتي|رساله التخرج|رسالة التخرج/.test(text) && topics.length<=1 && !publishing.test(text))
+    return {desk:'research',intent:'research',answer:'تظهر متابعة الرسالة بعد الالتحاق ببرنامج يتطلبها وفتح مرحلتها. راجع متطلبات البرنامج قبل التقديم.',
+      actions:[{label:'برامج القبول',href:'/apply'}]}
   if (context.role==='GUEST' && /لم يعرف المكتب|مشكلتي|شكوي|تصعيد/.test(text))
     return {desk:'support',intent:'support',answer:'أنت تتصفح كزائر. أرسل سؤالك واسم المكتب عبر نموذج التواصل العام دون كلمات مرور أو أكواد.',
       actions:[{label:'التواصل مع الأكاديمية',href:'/contact'}]}
@@ -305,6 +319,8 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         actions: cards.length ? cards.map(action) : [{label:'متابعة الطلب',href:'/apply?tab=track'}] }
     }
     if (record.state && /مواعيدي|جدول دراستي/.test(text)) {
+      if (record.state==='EXPIRED') return {desk:'academic-supervisor',intent:'schedule',
+        answer:title+' · انتهت مدة الدراسة. راجع التجديد قبل متابعة المواعيد.',actions:[{label:'مراجعة التجديد',href:programPage}]}
       const schedule = own.filter(c=>c.sessionId || c.label==='حالة الفصل والالتماس' || c.label==='جدول الدراسة')
       return {desk:'academic-supervisor',intent:'schedule',answer:[title,record.state==='GRADUATED'?
         'تخرّجت ولا توجد مواعيد دراسة جديدة. راجع دعوة الحفل في قاعة الخريجين.':

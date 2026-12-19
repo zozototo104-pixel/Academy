@@ -120,3 +120,14 @@ test('staff composite shows all three service results from the supplied scope',(
       expect(response?.answer).toContain((index+1)+') '+value)
   }
 })
+test('verification is public and expired records offer renewal without active guidance',()=>{
+  const question={desk:'research' as const,question:'أين أجد شهاداتي؟'}
+  expect(answerCampusQuestion(question,guest)?.actions?.[0].href).toBe('/verify')
+  const expired=student('EXPIRED')
+  for(const text of [question.question,'ماذا عن المحاضرات والرسالة والشهادة؟','أين أجد مواعيدي؟']){
+    const result=answerCampusQuestion({...question,question:text},expired)
+    expect(result?.answer).toContain('انتهت مدة الدراسة')
+    expect(result?.answer).not.toContain('إن كنت منتظرًا')
+    expect(result?.actions?.[0].href).toBe('/dashboard/program/p')
+  }
+})
