@@ -140,7 +140,7 @@ mock.module('@/lib/admin-query', () => ({
   parseAdminPagination: () => ({ page: 1, pageSize: 25, skip: 0, take: 25 }),
 }))
 
-const { createSession, destroySession, getCurrentUser, requireAdmin } = await import('../../src/lib/auth')
+const { createSession, destroySession, getCurrentUser, getSessionUserForStatus, requireAdmin } = await import('../../src/lib/auth')
 const { PATCH: updateStudent } = await import('../../src/app/api/admin/students/route')
 const { GET: startGoogle } = await import('../../src/app/api/auth/google/route')
 const { GET: completeGoogle } = await import('../../src/app/api/auth/google/callback/route')
@@ -248,6 +248,10 @@ describe('server-side session security', () => {
       expect(await getCurrentUser()).toBeNull()
       expect(sessions.has(hashSessionToken('stale-token'))).toBe(false)
       expect(deletedSessions).toBe(1)
+      // Credential revoked, but status surfaces still know the account.
+      expect((await getSessionUserForStatus())?.id).toBe('inactive')
+      cookieValues.set('aact_account_status', 'tampered.value')
+      expect(await getSessionUserForStatus()).toBeNull()
     })
   }
 

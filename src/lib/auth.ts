@@ -1,6 +1,6 @@
 import { db } from '@/lib/db'
 import { cookies, headers } from 'next/headers'
-import { randomBytes, createHash } from 'crypto'
+import { randomBytes, createHash, createHmac, timingSafeEqual } from 'crypto'
 export { hashPassword, verifyPassword } from '@/lib/password'
 
 const SESSION_COOKIE = 'aact_session'
@@ -90,6 +90,42 @@ async function readSession() {
   })
 }
 
+const STATUS_COOKIE = 'aact_account_status'
+function statusSecret() { return process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || '' }
+// The session credential is revoked for a suspended account; this signed,
+// display-only cookie lets status surfaces still say «حسابك موقوف»
+// instead of treating the person as a visitor. It grants nothing.
+async function rememberSuspended(userId: string) {
+  const secret = statusSecret()
+  if (!secret) return
+  try {
+    const payload = Buffer.from(JSON.stringify({ id: userId, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 })).toString('base64url')
+    const signature = createHmac('sha256', secret).update(payload).digest('base64url')
+    const store = await cookies()
+    store.set(STATUS_COOKIE, payload + '.' + signature, {
+      httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/',
+      maxAge: 7 * 24 * 60 * 60,
+    })
+  } catch { /* display only; revocation already happened */ }
+}
+async function suspendedFromCookie() {
+  const secret = statusSecret()
+  if (!secret) return null
+  try {
+    const store = await cookies()
+    const raw = store.get(STATUS_COOKIE)?.value || ''
+    const [payload, signature] = raw.split('.')
+    if (!payload || !signature) return null
+    const expected = createHmac('sha256', secret).update(payload).digest('base64url')
+    if (signature.length !== expected.length ||
+        !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) return null
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString())
+    if (!data?.id || typeof data.exp !== 'number' || data.exp < Date.now()) return null
+    const user = await db.user.findUnique({ where: { id: String(data.id) } })
+    return user && user.status !== 'ACTIVE' ? user : null
+  } catch { return null }
+}
+
 export async function getCurrentUser() {
   try {
     const session = await readSession()
@@ -98,9 +134,14 @@ export async function getCurrentUser() {
       await db.session.deleteMany({ where: { id: session.id } }).catch(() => {})
       return null
     }
-    // Suspended: no authenticated identity anywhere, but keep the session
-    // row so status surfaces can say «حسابك موقوف» instead of «زائر».
-    if (session.user.status !== 'ACTIVE') return null
+    // Suspended: revoke the session credential on this request, and leave
+    // only the signed display cookie so status surfaces can say
+    // «حسابك موقوف» instead of «زائر».
+    if (session.user.status !== 'ACTIVE') {
+      await db.session.deleteMany({ where: { id: session.id } }).catch(() => {})
+      await rememberSuspended(session.user.id)
+      return null
+    }
     await stampUserActivity(session.user)
     return session.user
   } catch {
@@ -115,8 +156,13 @@ export async function getCurrentUser() {
 export async function getSessionUserForStatus() {
   try {
     const session = await readSession()
-    if (!session || session.expiresAt < new Date()) return null
-    if (session.user.status === 'ACTIVE') await stampUserActivity(session.user)
+    if (!session || session.expiresAt < new Date()) return suspendedFromCookie()
+    if (session.user.status === 'ACTIVE') {
+      await stampUserActivity(session.user)
+      return session.user
+    }
+    await db.session.deleteMany({ where: { id: session.id } }).catch(() => {})
+    await rememberSuspended(session.user.id)
     return session.user
   } catch {
     return null
