@@ -108,9 +108,11 @@ function Appointment({programId,title}:{programId:string;title:string}){
   const [status,notify]=useState("");
   const [pending,lock]=useState(false);
   const [sent,finish]=useState(false);
+  const inFlight=useRef(false);
   async function submit(content:string){
-    if(!content.trim()||pending||sent)return;
-    lock(true);
+    if(!content.trim()||inFlight.current||sent)return;
+    inFlight.current=true;
+    lock(true);notify("");
     try{
       const res=await fetch("/api/my/supervision",{cache:"no-store"});
       if(!res.ok)throw Error();
@@ -120,11 +122,12 @@ function Appointment({programId,title}:{programId:string;title:string}){
       const target=selected?.[0]?.admission;
       if(!target?.supervisor){notify("لم أتحقق من مشرف بشري وحيد لهذا البرنامج. راجع الإشراف.");return;}
       if(!window.confirm("إرسال طلب لقاء إلى "+target.supervisor.name+" بخصوص "+title+"؟"))return;
-      const answer=await fetch("/api/supervisor/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({admissionId:target.id,content:"طلب لقاء إشرافي · "+content.trim(),mode:"TEXT",audience:"HUMAN"})});
+      const answer=await fetch("/api/supervisor/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({admissionId:target.id,meetingSupervisorId:target.supervisor.id,content:"طلب لقاء إشرافي · "+content.trim(),mode:"TEXT",audience:"HUMAN"})});
+      if(answer.status===409){notify("لم يُرسل الطلب: تغيّر المشرف أو لم يعد متاحًا. أعد مراجعة المستلم قبل الإرسال.");return;}
       if(!answer.ok || (await answer.json()).ok!==true)throw Error();
       finish(true);notify("أُرسل الطلب. تابع رد المشرف في الإشراف لتأكيد الموعد.");
     }catch{notify("تعذّر تأكيد الإرسال. راجع رسائل الإشراف قبل تكرار الطلب.");}
-    finally{lock(false);}
+    finally{inFlight.current=false;lock(false);}
   }
   return <details><summary>طلب لقاء مع المشرف · {title}</summary><form onSubmit={e=>{e.preventDefault();void submit(String(new FormData(e.currentTarget).get("content")));}}>
     <textarea required name="content" className={input+" w-full border"} maxLength={850} disabled={pending||sent} placeholder="موضوع اللقاء والوقت المناسب والمنطقة الزمنية"/>
