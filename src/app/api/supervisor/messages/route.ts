@@ -5,6 +5,7 @@ import { notify, notifyAdmins } from '@/lib/notify'
 import { generateSupervisorThreadReply } from '@/lib/supervisor-thread-ai'
 
 import { humanRecipientAvailable } from '@/lib/campus-meeting'
+import { supervisionMessagePage } from '@/lib/supervision-message-page'
 
 const SCOPES = ['SUPERVISION', 'ADMIN'] as const
 const AUDIENCES = ['AI', 'HUMAN', 'ALL'] as const
@@ -42,6 +43,12 @@ export async function GET(req: NextRequest) {
     // Role rules: admin never reads supervision threads, supervisor never reads admin threads.
     if (user.role === 'ADMIN' && scope === 'SUPERVISION') return NextResponse.json({ error: 'الإدارة لا تدخل محادثات الإشراف' }, { status: 403 })
     if (user.role === 'SUPERVISOR' && scope === 'ADMIN') return NextResponse.json({ error: 'المشرف لا يدخل رسائل الإدارة' }, { status: 403 })
+    const before = req.nextUrl.searchParams.get('before')
+    if (scope === 'SUPERVISION' && before !== null) {
+      const page = await supervisionMessagePage(admissionId, before)
+      if (!page) return NextResponse.json({ error: 'تعذر العثور على هذه الصفحة من المحادثة' }, { status: 404 })
+      return NextResponse.json(page, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
     const messages = await db.supervisorChannelMessage.findMany({
       where: { admissionId, scope },
       orderBy: { createdAt: 'asc' },

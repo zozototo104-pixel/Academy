@@ -37,7 +37,13 @@ interface SupervisionRow {
     theses: any[]
   }
   messages: Message[]
+  olderMessagesBefore?: string | null
   assessments: any[]
+}
+
+function mergeMessages(earlier: Message[], later: Message[]) {
+  return [...new Map([...earlier, ...later].map((m) => [m.id, m])).values()]
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 }
 
 function dateAr(value?: string | null) {
@@ -74,6 +80,9 @@ export function StudentSupervisionTab() {
   }, [])
   const [meeting, setMeeting] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const olderBusy = useRef(false)
+  const threadRef = useRef<HTMLDivElement>(null)
   const [rows, setRows] = useState<SupervisionRow[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [messageText, setMessageText] = useState('')
@@ -93,6 +102,13 @@ export function StudentSupervisionTab() {
   const chunksRef = useRef<Blob[]>([])
 
   const active = useMemo(() => rows.find((r) => r.admission.id === activeId) || rows[0] || null, [rows, activeId])
+  const threadId = active?.admission.id
+  const latestMessageId = active?.messages.at(-1)?.id
+  useEffect(() => {
+    const thread = threadRef.current
+    if (thread && !loading) thread.scrollTop = thread.scrollHeight
+  }, [loading, threadId, latestMessageId])
+
   const hasHumanSupervisor = useMemo(() => {
     const mode = String(active?.admission.supervisionMode || 'AI').toUpperCase()
     return !!active?.admission.supervisor?.id && (mode === 'HUMAN' || mode === 'HYBRID')
@@ -105,7 +121,11 @@ export function StudentSupervisionTab() {
       const { meeting: meetingMode, rows: list } = studentSupervisionView(d.supervision || [], window.location)
       setMeeting(meetingMode)
       if (meetingMode) setAudience('HUMAN')
-      setRows(list)
+      setRows((previous) => list.map((row) => {
+        const saved = previous.find((item) => item.admission.id === row.admission.id)
+        return saved ? { ...row, messages: mergeMessages(saved.messages, row.messages),
+          olderMessagesBefore: saved.olderMessagesBefore } : row
+      }))
       setActiveId((prev) => prev && list.some((r) => r.admission.id === prev) ? prev : list[0]?.admission.id || null)
     } catch (e: any) {
       toast({ title: 'تعذر تحميل الإشراف', description: e.message, variant: 'destructive' })
@@ -115,6 +135,26 @@ export function StudentSupervisionTab() {
   }
 
   useEffect(() => { load() }, [])
+
+  const loadOlder = async () => {
+    const before = active?.olderMessagesBefore
+    if (!active || !before || olderBusy.current) return
+    const admissionId = active.admission.id
+    olderBusy.current = true
+    setLoadingOlder(true)
+    try {
+      const query = new URLSearchParams({ admissionId, scope: 'SUPERVISION', before })
+      const page = await api<Pick<SupervisionRow, 'messages' | 'olderMessagesBefore'>>('/api/supervisor/messages?' + query)
+      setRows((list) => list.map((row) => row.admission.id === admissionId && row.olderMessagesBefore === before
+        ? { ...row, messages: mergeMessages(page.messages, row.messages), olderMessagesBefore: page.olderMessagesBefore }
+        : row))
+    } catch {
+      toast({ title: 'تعذر تحميل الرسائل الأقدم', variant: 'destructive' })
+    } finally {
+      olderBusy.current = false
+      setLoadingOlder(false)
+    }
+  }
 
   const send = async (payload?: { mode?: 'TEXT' | 'VOICE'; audioData?: string; audioMime?: string; content?: string }) => {
     if (!active) return
@@ -253,7 +293,10 @@ export function StudentSupervisionTab() {
         {hasHumanSupervisor ? (
         <Card className="border-[#0f2b46]/10"><CardContent className="p-5">
           <h3 className="mb-3 text-base font-black text-[#0f2b46]"><MessageCircle className="ml-1 inline h-4 w-4 text-[#a8841a]" /> مراسلة المشرف البشري</h3>
-          <div className="max-h-[420px] space-y-2 overflow-y-auto rounded-2xl bg-slate-50 p-3">
+          {active.olderMessagesBefore && <Button className="mb-2" variant="outline" onClick={loadOlder} disabled={loadingOlder}>
+            {loadingOlder ? 'جارٍ تحميل الرسائل…' : 'عرض الرسائل الأقدم'}
+          </Button>}
+          <div ref={threadRef} className="max-h-[420px] space-y-2 overflow-y-auto rounded-2xl bg-slate-50 p-3">
             {active.messages.length ? active.messages.map((m) => {
               const mine = m.senderRole === 'STUDENT'
               return (
