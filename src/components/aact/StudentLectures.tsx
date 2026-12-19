@@ -716,7 +716,7 @@ export function StudentLectures({ programId, campus }: { programId?: string; cam
       <div className="flex flex-col items-start gap-1">
         {isAcademyZoom(s) && !disabled ? (
           <Button asChild size={size}>
-            <a href={`/lecture-room/${encodeURIComponent(s.id)}`} onClick={event => {
+            <a href={`/lecture-room/${encodeURIComponent(s.id)}${campus && programId ? "?campusProgram=" + encodeURIComponent(programId) : ""}`} onClick={event => {
               // Client View loads a standalone HTML document. Desktop keeps the embedded meeting.
               if (preferZoomClientView(navigator, window.matchMedia('(hover: none) and (pointer: coarse)').matches)) return
               event.preventDefault()

@@ -31,9 +31,10 @@ function stubElement() {
   }
 }
 
-function harness({ serverStatus = 200, payload = { zoomSdk: fixture }, autoLoad = true, pendingAuth = false, pendingLanguage = false } = {}) {
+function harness({ serverStatus = 200, payload = { zoomSdk: fixture }, autoLoad = true, pendingAuth = false, pendingLanguage = false, returnHref = '/dashboard?tab=lectures' } = {}) {
   const ids = ['academy-room', 'academy-room-status', 'academy-room-join', 'academy-room-reload', 'academy-room-leave']
   const [room, status, join, reload, back] = ids.map(stubElement)
+  back.getAttribute = name => name === 'href' ? returnHref : null
   const elements = Object.fromEntries(ids.map((id, i) => [id, [room, status, join, reload, back][i]]))
   const requests = []
   const assets = []
@@ -121,6 +122,39 @@ test('credential-free HTML shell has a mobile viewport, accessible controls, and
   assert.doesNotMatch(html, /session-123|ignore-this|zoom\.us|iframe|signature/)
   const bad = await GET(request, { params: Promise.resolve({ sessionId: '<invalid>' }) })
   assert.equal(bad.status, 404)
+})
+
+test('a scoped campus entry returns to its own board, including during SDK departure', async () => {
+  const returnHref = '/campus/lectures/program_A?view=meetings'
+  const request = new Request('https://academy.example.test/lecture-room/session-123?campusProgram=program_A')
+  const response = await GET(request, { params: Promise.resolve({ sessionId: 'session-123' }) })
+  assert.ok((await response.text()).includes('href="' + returnHref + '"'))
+
+  const beforeJoin = harness({ returnHref })
+  beforeJoin.back.click()
+  assert.deepEqual(beforeJoin.departures, [returnHref])
+  assert.equal(beforeJoin.requests.length, 0)
+
+  const h = harness({ returnHref })
+  await h.join.click()
+  assert.equal(h.zoom.options.leaveUrl, 'https://academy.example.test' + returnHref)
+  h.zoom.options.success()
+  h.back.click()
+  assert.deepEqual(h.departures, [])
+  h.zoom.leaveOptions.success()
+  assert.deepEqual(h.departures, [returnHref])
+  assert.equal(h.requests.length, 1)
+})
+
+test('invalid or ambiguous campus return hints retain the regular lecture destination', async () => {
+  for (const query of ['campusProgram=', 'campusProgram=program.A', 'campusProgram=one&campusProgram=two', 'programId=one']) {
+    const request = new Request('https://academy.example.test/lecture-room/session-123?' + query)
+    const response = await GET(request, { params: Promise.resolve({ sessionId: 'session-123' }) })
+    assert.match(await response.text(), /href="\/dashboard\?tab=lectures"/)
+  }
+  const h = harness({ returnHref: '/dashboard?tab=messages' })
+  h.back.click()
+  assert.deepEqual(h.departures, ['/dashboard?tab=lectures'])
 })
 
 test('explicit user tap requests the credentials exactly once and starts pinned Client View only', async () => {

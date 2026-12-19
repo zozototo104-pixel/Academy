@@ -34,8 +34,13 @@ window.ZoomMtg = {
   }
 }`
 
-for (const width of [320, 390, 430]) {
-  test(`in-Academy mobile Zoom at ${width}px (synthetic SDK)`, async ({ page }) => {
+for (const { width, campus } of [
+  { width: 320, campus: false }, { width: 390, campus: false },
+  { width: 430, campus: false }, { width: 390, campus: true },
+]) {
+  const entry = campus ? roomUrl + '?campusProgram=program_A' : roomUrl
+  const destination = campus ? '/campus/lectures/program_A?view=meetings' : '/dashboard?tab=lectures'
+  test(`in-Academy mobile Zoom at ${width}px (synthetic SDK${campus ? ' · campus board' : ''})`, async ({ page }) => {
     await page.setViewportSize({ width, height: 740 })
     const errors: string[] = []
     const sent: string[] = []
@@ -46,7 +51,7 @@ for (const width of [320, 390, 430]) {
       const u = new URL(request.url())
       if (u.origin === academy) {
         if (u.pathname === `/lecture-room/${sessionId}`) {
-          const shell = await renderRoom(new Request(roomUrl), { params: Promise.resolve({ sessionId }) })
+          const shell = await renderRoom(new Request(request.url()), { params: Promise.resolve({ sessionId }) })
           return route.fulfill({ status: shell.status, headers: Object.fromEntries(shell.headers.entries()), body: await shell.text() })
         }
         if (u.pathname === '/lecture-room-client.js') return route.fulfill({ contentType: 'application/javascript', body: roomScript })
@@ -56,7 +61,7 @@ for (const width of [320, 390, 430]) {
           sent.push(u.pathname)
           return route.fulfill({ json: { zoomSdk: { signature: fixtureSignature, sdkKey: 'isolated-sdk-key', meetingNumber: '12345678901', userName: 'طالب تجريبي', password: fixturePassword } } })
         }
-        if (u.pathname === '/dashboard') return route.fulfill({ contentType: 'text/html', body: 'محاضرات الاختبار' })
+        if (u.pathname === '/dashboard' || u.pathname === '/campus/lectures/program_A') return route.fulfill({ contentType: 'text/html', body: 'محاضرات الاختبار' })
         if (u.pathname === '/favicon.ico') return route.fulfill({ status: 204 })
       }
       if (u.origin === 'https://source.zoom.us') {
@@ -66,7 +71,7 @@ for (const width of [320, 390, 430]) {
       errors.push(u.origin)
       return route.abort()
     })
-    await page.goto(roomUrl)
+    await page.goto(entry)
     const join = page.getByRole('button', { name: 'انضم إلى القاعة' })
     await expect(join).toBeEnabled()
     expect(sent).toEqual([])
@@ -80,7 +85,7 @@ for (const width of [320, 390, 430]) {
     expect(sent).toHaveLength(1)
     expect(cdn.at(-1)).toBe('/6.2.0/zoom-meeting-6.2.0.min.js')
     expect(cdn.every(path => path.startsWith('/6.2.0/'))).toBe(true)
-    await expect(page).toHaveURL(roomUrl)
+    await expect(page).toHaveURL(entry)
     expect(await page.evaluate(() => {
       const mock = window as Window & { __joinCount?: number; __credentialsOnlyInSdk?: boolean }
       return [mock.__joinCount, mock.__credentialsOnlyInSdk, localStorage.length, sessionStorage.length]
@@ -89,7 +94,7 @@ for (const width of [320, 390, 430]) {
     expect(html).not.toContain(fixtureSignature)
     expect(html).not.toContain(fixturePassword)
     await leave.click()
-    await expect(page).toHaveURL(`${academy}/dashboard?tab=lectures`)
+    await expect(page).toHaveURL(academy + destination)
     expect(errors).toEqual([])
   })
 }

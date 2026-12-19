@@ -19,6 +19,8 @@
   const reload = document.getElementById('academy-room-reload')
   const back = document.getElementById('academy-room-leave')
   if (!room || !status || !join || !reload || !back) return
+  const returnHint = back.getAttribute('href') || ''
+  const returnPath = /^\/campus\/lectures\/[A-Za-z0-9_-]{1,128}\?view=meetings$/.test(returnHint) ? returnHint : DASHBOARD_PATH
   if (!match) {
     status.textContent = 'رابط القاعة غير صالح. ارجع إلى قائمة المحاضرات.'
     return
@@ -141,7 +143,7 @@
     }
     if (current !== attempt || leaving) return
     sdk.init({
-      leaveUrl: new URL(DASHBOARD_PATH, window.location.origin).href,
+      leaveUrl: new URL(returnPath, window.location.origin).href,
       leaveOnPageUnload: true,
       disableCORP: !window.crossOriginIsolated,
       disableInvite: true,
@@ -252,7 +254,7 @@
     reload.hidden = true
     message('جارٍ العودة إلى المحاضرات…')
     if (!attempt?.joinInvoked) {
-      window.location.replace(DASHBOARD_PATH)
+      window.location.replace(returnPath)
       return
     }
     let returned = false
@@ -260,7 +262,7 @@
       if (returned) return
       returned = true
       clearTimeout(leaveTimer)
-      window.location.replace(DASHBOARD_PATH)
+      window.location.replace(returnPath)
     }
     const leaveTimer = setTimeout(finish, LEAVE_TIMEOUT_MS)
     closeMeeting(attempt.sdk, finish)
