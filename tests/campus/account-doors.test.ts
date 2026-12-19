@@ -238,3 +238,42 @@ test('the certificate document can be opened without joining a graduation ceremo
   }
   expect(answerCampusQuestion({desk:'reception',question:'كيف أدخل حفل تخرجي؟',programId:'done'},account)?.actions?.some(a=>a.href==='/campus/graduation')).toBe(true)
 })
+
+test('staff answers stay on the requested queues and distinguish outstanding invoices from payments',()=>{
+  const staffFacts={unpaid:'الفواتير غير المسددة 4',finance:'إيراد 30',requests:'طلبات المقر المفتوحة 2',
+    schedule:'الجلسات 5',research:'تسليمات الرسائل 7',academic:'تسجيلات جارية 9',exams:'مراجعات درجات 6'}
+  const ask=(question:string,actor:CampusContext=admin)=>answerCampusQuestion(
+    {desk:'administration',question},{...actor,paidTransactions:11,staffFacts})?.answer
+  for(const question of ['كم عدد الفواتير غير المدفوعة؟','كم فاتورة لم تسدد؟','كم عدد الفواتير غير المسدّدة؟']){
+    expect(ask(question)).toContain(staffFacts.unpaid)
+    expect(ask(question)).not.toMatch(/11|إيراد|تسجيلات/)
+  }
+  expect(ask('كم عدد عمليات الدفع؟')).toContain('هو 11.')
+  expect(ask('طلبات المراجعة في المقر')).toContain(staffFacts.requests)
+  expect(ask('طلبات المراجعة في المقر')).not.toContain(staffFacts.exams)
+  for(const actor of [admin,supervisor]){
+    const answer=ask('كم عدد الفواتير غير المدفوعة وما مواعيد المحاضرات والرسالة؟',actor)
+    expect(answer).toContain('1) '+staffFacts.unpaid)
+    expect(answer).toContain('2) '+staffFacts.schedule)
+    expect(answer).toContain('3) '+staffFacts.research)
+    expect(answer).not.toContain(staffFacts.academic)
+  }
+})
+
+test('a verified visitor has a public identity without a student login prompt',()=>{
+  const signed={...guest,name:'زائر تجريبي',role:'VISITOR'}
+  const ask=(question:string)=>answerCampusQuestion({desk:'reception',question},signed)
+  expect(ask('أنا زائر؟')?.answer).toContain(signed.name)
+  expect(ask('كيف أحضر محاضرتي؟')?.actions?.map(a=>a.href)).toEqual(['/apply'])
+  expect(ask('حسابي موقوف')?.actions?.[0].href).toBe('/contact')
+  expect(ask('شو عليا امتحانات؟')?.answer).not.toMatch(/سجّل الدخول|أكّد بريد|محاولاتك/)
+})
+
+test('no scheduled meeting still allows the active human student to check recordings',()=>{
+  const ctx=student('active')
+  ctx.cards=[]
+  const answer=answerCampusQuestion({desk:'lecturer',question:'ماذا عن المحاضرات والرسالة والشهادة؟'},ctx)
+  expect(answer?.answer).toContain('لا لقاءات جارية أو قادمة')
+  expect(answer?.answer).not.toContain('إن كان نمطك')
+  expect(answer?.actions?.[0].href).toBe('/campus/lectures/p?view=recordings')
+})

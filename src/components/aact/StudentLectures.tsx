@@ -379,7 +379,7 @@ export function createZoomEmbedRunner(deps: ZoomEmbedRunnerDeps): { start: () =>
 
 type CampusLectureView = {
   view: 'meetings' | 'recordings'
-  renderUnit?: (unitId: string) => ReactNode
+  renderRecording?: (player: ReactNode, videoId: string, unitId?: string) => ReactNode
 }
 
 export function StudentLectures({ programId, campus }: { programId?: string; campus?: CampusLectureView } = {}) {
@@ -917,9 +917,10 @@ export function StudentLectures({ programId, campus }: { programId?: string; cam
               <h4 className="font-bold">{activeWatch.video.title}</h4>
               <Button variant="outline" size="sm" onClick={() => setActiveWatch(null)}>إغلاق التسجيل</Button>
             </header>
-            {recordingPlayer}
-            {activeWatch.video.unitId && activeWatch.video.programId === programId &&
-              campus.renderUnit?.(activeWatch.video.unitId)}
+            {campus.renderRecording?.(
+              recordingPlayer, activeWatch.video.id,
+              activeWatch.video.programId === programId ? activeWatch.video.unitId || undefined : undefined,
+            ) ?? recordingPlayer}
           </section>}
           {!campus && <Dialog open={Boolean(activeWatch)} onOpenChange={(open) => { if (!open) setActiveWatch(null) }}>
             <DialogContent className="max-h-[90dvh] w-[calc(100vw-1rem)] max-w-4xl overflow-y-auto p-3 sm:p-6" dir="rtl">

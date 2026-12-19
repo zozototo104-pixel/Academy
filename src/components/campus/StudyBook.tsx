@@ -9,10 +9,16 @@ import {api} from "@/lib/store";
 const control="min-h-11 rounded-xl bg-teal-800 px-3 text-sm font-bold text-white disabled:opacity-50";
 
 // A private close-up, independent of the live roster. Only StudyPulse publishes activity.
-export function ReadingDesk({reading,turn}:{reading:boolean;turn:number}) {
+export function ReadingDesk({reading,turn,lecture=false}:{reading:boolean;turn:number;lecture?:boolean}) {
   const canvas=useRef<HTMLCanvasElement>(null);
   const stage=useRef<ReturnType<typeof seating>|null>(null);
   useEffect(()=>{if(turn)stage.current?.flipPage(turn)},[turn]);
+  const watching=lecture && !reading;
+  const watchRef=useRef(watching);
+  useEffect(()=>{
+    watchRef.current=watching;
+    stage.current?.lookAtBoard(watching);
+  },[watching]);
   const [failed,fail]=useState(false);
   useEffect(()=>{
     const el=canvas.current;
@@ -25,14 +31,15 @@ export function ReadingDesk({reading,turn}:{reading:boolean;turn:number}) {
       if(!active)return;
       scene=seating(el,()=>{},fallback,undefined,true);
       scene.focusReader();
+      if(watchRef.current)scene.lookAtBoard(true);
       stage.current=scene;
     }).catch(fallback);
     return ()=>{stage.current=null;active=false;el.removeEventListener("webglcontextlost",fallback);scene?.dispose()};
   },[]);
   return <div className="relative overflow-hidden rounded-xl bg-[#152e41]">
-    {!failed && <canvas ref={canvas} aria-label="طالب جالس إلى مكتبه في قاعة المذاكرة" className="pointer-events-none mx-auto block max-h-[24dvh] w-full object-contain"/>}
+    {!failed && <canvas ref={canvas} aria-label={watching?"طالب جالس أمام سبورة المحاضرات":"طالب جالس إلى مكتبه في قاعة المذاكرة"} className="pointer-events-none mx-auto block max-h-[24dvh] w-full object-contain"/>}
     <p className={failed?"p-3 text-white":"absolute bottom-1 right-2 rounded-lg bg-slate-950/80 px-3 py-1 text-white"}>
-      {reading?"مكتب القراءة":"جلست إلى مكتبك · اختر ما تريد دراسته"}
+      {watching?"مقعد المشاهدة · التسجيل لا يعتمد الحضور":reading?"مكتب القراءة":"جلست إلى مكتبك · اختر ما تريد دراسته"}
     </p>
   </div>
 }

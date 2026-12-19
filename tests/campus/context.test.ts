@@ -134,6 +134,13 @@ describe('campus context isolation', () => {
         return ['assigned-student']
       }}))
       const {readCampusContext} = await import('./src/lib/campus-context.ts')
+      actor={...student,role:'VISITOR'}
+      const signedVisitor=await readCampusContext()
+      assert.equal(signedVisitor.role,'VISITOR')
+      assert.equal(signedVisitor.name,student.name)
+      assert.equal(signedVisitor.programs.length,0)
+      actor={...student,role:'VISITOR',emailVerifiedAt:null}
+      assert.equal((await readCampusContext()).role,'UNVERIFIED')
       for(const visitor of [null,{...student,role:'SUPERVISOR'},{...student,emailVerifiedAt:null},{...student,status:'DISABLED'}]){
         actor=visitor
         const view=await readCampusContext()

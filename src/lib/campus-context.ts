@@ -12,6 +12,7 @@ import { resolveAdmissionRequiredDocuments } from '@/lib/admission-required-docu
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
+import { shouldRequireEmailVerification } from '@/lib/email-verification'
 import { isVerifiedStudent, studentAdmissionOwnershipWhere, studentPaymentOwnershipWhere } from '@/lib/student-record-ownership'
 import { excludeTrainerPayments } from '@/lib/trainer-portal-scope'
 import { isGenericAllSpecializationsProgram } from '@/lib/program-tracks'
@@ -194,13 +195,19 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       db.examAttempt.count({where:{appealStatus:'PENDING'}}),
       db.programExamAttempt.count({where:{appealStatus:'PENDING'}}),
     ])
-    const staffSummary = 'طلبات الالتحاق المعلقة ' + admissions.filter(isStudyAdmission).length +
+    const admissionCount = admissions.filter(isStudyAdmission).length
+    const staffSummary = 'طلبات الالتحاق المعلقة ' + admissionCount +
       ' · طلبات المقر المفتوحة ' + requests + ' · الفواتير غير المسددة ' + unpaid +
       ' · الحاضرون خلال آخر ٣٥ ثانية ' + visitors + ' · منهم في التدريب ' + training +
       ' · التماسات إعادة الفتح المعلقة ' + appeals +
       (paidTransactions == null ? '' : ' · العمليات المدفوعة ' + paidTransactions)
     const staffFacts = {
       ...await staffCertificates(question),
+      admissions:'طلبات الالتحاق المعلقة '+admissionCount,
+      requests:'طلبات المقر المفتوحة '+requests,
+      presence:'الحاضرون خلال آخر ٣٥ ثانية '+visitors+' · منهم في التدريب '+training,
+      unpaid:'الفواتير غير المسددة '+unpaid,
+      appeals:'التماسات إعادة الفتح المعلقة '+appeals,
       ...(question ? {schedule:await staffSchedule(user),research:'تسليمات الرسائل '+await db.thesisSubmission.count()} : {}),
       finance: 'المبالغ المدفوعة حسب العملة · ' + (revenue.map(r=>String(r._sum?.amount ?? 0)+' '+r.currency).join('، ') || 'لا دفعات مسجلة') +
         ' · فواتير بانتظار اعتماد الإعفاء ' + waivers,
@@ -221,12 +228,15 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const staffFacts = {
       ...await staffCertificates(question,pairs ?? []),
       ...(question ? {...await assignedStaffFacts(pairs ?? []),schedule:await staffSchedule(user)} : {}),
+      appeals:'التماسات إعادة الفتح المعلقة لطلابك '+appeals,
       academic:'تسجيلات طلابك الجارية '+current+' · تسجيلات التخرّج '+graduates }
     return { ...publicView, role: user.role, staffFacts, name: user.name, programs: [], cards: [...publicView.cards, ...await modeCards(publicView.cards)],
       staffSummary: 'عدد الطلاب المعيّنين لك في بوابة الإشراف ' + ids.length + ' · التماسات إعادة الفتح المعلقة ' + appeals }
   }
   if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) {
-    return { name: user?.name ?? null, role: !user ? 'GUEST' : user.status !== 'ACTIVE' ? 'DISABLED' : 'UNVERIFIED', programs: [], ...publicView, cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(null)] }
+    const role = !user ? 'GUEST' : user.status !== 'ACTIVE' ? 'DISABLED' :
+      user.role === 'VISITOR' && !shouldRequireEmailVerification(user) ? 'VISITOR' : 'UNVERIFIED'
+    return { name: user?.name ?? null, role, programs: [], ...publicView, cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(null)] }
   }
 
   // Ownership predicates are shared with the student portal. No record repair or writes on this path.
@@ -574,6 +584,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       }
       const detailRequested = includeExams && (selectedProgramId === id || (!selectedProgramId && programs.length === 1))
       let reading: CampusCard['reading']
+      const archive = enrollmentArchiveMode(enrollment, now)
       const progressDetail = await (async () => {
         const [academic, current, program] = await Promise.all([
           getAcademicCohortScope(db, user.id, id), getCurrentCohortContentScope(db, user.id, id),
@@ -618,6 +629,8 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
             return {title,href:'/unit/'+encodeURIComponent(u.id)}
           })
         }
+        if (archive === 'GRADUATED') return 'البرنامج مكتمل. لا وحدات مطلوبة منك حاليًا. سجل قراءة الوحدات المؤرشف يعرض ' +
+          result.completedCount + ' من ' + result.totalUnits + ' وحدة.'
         return 'أنجزت ' + result.completedCount + ' من ' + result.totalUnits + ' وحدة (' + result.progress +
           '٪) · المتبقي ' + result.remaining.length + (next && canModifyEnrollmentStudy(enrollment)
             ? '، أول وحدة ظاهرة «' + next.title + '» في الفصل ' + next.semester : '')
@@ -627,7 +640,6 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       const end = enrollment.renewedUntil ? new Date(enrollment.renewedUntil)
         : getEnrollmentDeadline(new Date(enrollment.createdAt), enrollment.program, enrollment.extensionDays ?? 0)
       const ownAppeals = appeals?.filter(a => a.enrollmentId === enrollment.id)
-      const archive = enrollmentArchiveMode(enrollment, now)
       cards.push({ desk: 'exams-appeals', programId: enrollment.programId, title: enrollment.program.titleAr,
         detail: [end ? 'تنتهي مدة الدراسة في ' + date.format(end) : 'لا تاريخ انتهاء محسوب لهذا التسجيل',
           archive === 'GRADUATED' ? 'التسجيل مكتمل، فلا التماس إعادة فتح لوحداته' :

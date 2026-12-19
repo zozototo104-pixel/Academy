@@ -177,6 +177,15 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number,state?:SeatSta
       forward=delta>0
       sheet.visible=true
     },
+    lookAtBoard(watching:boolean){
+      // Private close-up only. The live roster and attendance remain untouched.
+      const {x,z}=chair(3)
+      camera.position.set(x+1.45,watching?2.5:2.05,z+(watching?2.1:-2.1))
+      camera.lookAt(x,1.04,z-.3)
+      camera.zoom=3.5
+      camera.updateProjectionMatrix()
+      api.draw([{seat:3,mine:true,signal:watching?'':'reading',teacher:false,zoom:false}],0)
+    },
     focusReader(){
       const {x,z}=chair(3)
       // Keep the close-up between the board and the front desk.
@@ -185,11 +194,7 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number,state?:SeatSta
       sheet.position.set(x,.899,z-.62)
       sheet.visible=false
       scene.add(sheet)
-      camera.position.set(x+1.45,2.05,z-2.1)
-      camera.lookAt(x,1.04,z-.3)
-      camera.zoom=3.5
-      camera.updateProjectionMatrix()
-      api.draw([{seat:3,mine:true,signal:'reading',teacher:false,zoom:false}],0)
+      api.lookAtBoard(false)
     },
     walk(value:boolean){
       walking=value;direction='';if(!walking)locate?.()

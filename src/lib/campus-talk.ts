@@ -142,9 +142,10 @@ type CampusReply = {
 // next step. A record holder never receives a bare generic fallback.
 function absence(intent: string, context: CampusContext, programTitle?: string): string {
   const where = programTitle ? ' لبرنامج «' + programTitle + '»' : ''
+  if (context.role==='VISITOR') return 'حسابك حساب زائر. تظهر الخدمات الدراسية الشخصية بعد الالتحاق وتفعيل البرنامج.'
   if (!context.name) return 'هذا يخص سجلًا شخصيًا، وأنت تتصفح كزائر فلا أرى سجلات أحد. سجّل الدخول بحساب الطالب ثم أعد السؤال لأقرأ سجلك أنت.'
   switch (intent) {
-    case 'lecture': return 'لا محاضرة قادمة مسجلة' + where + ' في جلستك. إن كان نمطك ذاتيًا فلا محاضرات دفعات، وإن كنت منتظرًا فالمحاضرات تبدأ بعد إطلاق الدفعة. راجع جدول البرنامج للتأكد.'
+    case 'lecture': return 'لا محاضرة قادمة مسجلة' + where + ' في جدولك الآن. راجع اللقاءات والتسجيلات المتاحة في قاعة المحاضرات.'
     case 'research': return 'لا تسليم رسالة أو بحث تخرج مسجل' + where + ' في سجلك. إن لم يكن البحث مطلوبًا في مرحلتك فلا شيء عليك الآن، وإن كان مطلوبًا افتح قسم بحث التخرج في برنامجك لبدء التسليم.'
     case 'certificates': return 'لا شهادة صادرة أو معلّقة' + where + ' في سجلك. الشهادة تظهر بعد إتمام البرنامج واعتماد النتيجة واستيفاء الرسوم. راجع حالة إتمامك في لوحة الطالب.'
     case 'pay': return 'لا فاتورة غير مسددة' + where + ' في سجلك المعروض. راجع سجل المدفوعات في لوحتك للتحقق من كل الفواتير والإيصالات.'
@@ -207,6 +208,10 @@ function compositeReply(topics: typeof compositeTopics, context: CampusContext,
       : 'لا يظهر سجل مؤكّد لهذا البند في «'+expired.title+'». راجع تفاصيل البرنامج أو تواصل مع الإدارة.')
     if (!lines.length && topic.id==='lecture' && context.programs.some(p=>p.id===programId && p.state==='active' && p.studyMode==='AI_SELF_STUDY'))
       lines.push('الدراسة ذاتية في «'+programTitle+'»، ولا توجد محاضرات دفعة لهذا النمط.')
+    if (!lines.length && topic.id==='lecture' && programId && context.programs.some(p=>p.id===programId && p.lectures && p.state==='active')) {
+      lines.push('لا لقاءات جارية أو قادمة في جدول «'+programTitle+'». يمكنك تصفّح التسجيلات المنشورة في القاعة.')
+      actions.push({label:'المحاضرات المنشورة',href:'/campus/lectures/'+encodeURIComponent(programId)+'?view=recordings'})
+    }
     if (!lines.length && context.programs.some(p=>p.id===programId && p.state==='GRADUATED')) {
       lines.push('تخرجت من «'+programTitle+'». لا يظهر سجل مؤكد لهذا البند. راجع شؤون الخريجين.')
       if (!actions.some(a=>a.href==='/campus/graduation')) actions.push({href:'/campus/graduation',label:'الانتقال لقاعة الخريجين'})
@@ -243,7 +248,17 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (programId && !selected && !context.cards.some(card => card.programId === programId)) return null
 
   const text = normalize(query.question)
-  if (context.admin && /دفع|مدفوع|سداد|دفعات/.test(text) && /كم|عدد|عداد|احصا|مجموع العمليات/.test(text) && !/مبلغ|قيمه|قيمة|قيمت|دولار|اليوم|الشهر|امس|اسبوع/.test(text)) {
+  const publicVisitor = context.role==='GUEST' || context.role==='VISITOR'
+  if (publicVisitor && /حسابي (?:موقوف|معطل|مغلق)|تعطيل (?:هذا )?الحساب|ايقاف حسابي/.test(text))
+    return {desk:'support',intent:'support',answer:'إذا ظهرت لك رسالة تعطيل الحساب عند الدخول، تواصل مع الإدارة لمراجعتها. لا ترسل كلمة المرور أو رمز التحقق.',
+      actions:[{label:'طلب مراجعة الحساب',href:'/contact'}]}
+  const unpaid = /غير (?:ال)?(?:مدفوع|مسدد)|لم (?:تدفع|يدفع|تسدد|يسدد)|مش (?:مدفوع|مسدد)|ما دفع/.test(text)
+  const countPayments = !unpaid && !/محاضر|جلسات|شهاد|تخرج|التحاق|قبول|التماس|مراجع|اعفا|منح|تقسيط|استرداد|ايراد|رسالة|الرسائل/.test(text) && /دفع|مدفوع|سداد|دفعات/.test(text) && /كم|عدد|عداد|احصا|مجموع العمليات/.test(text) && !/مبلغ|قيمه|قيمة|قيمت|دولار|اليوم|الشهر|امس|اسبوع/.test(text)
+  if (context.role==='SUPERVISOR' && countPayments) return {
+    desk:'advisor', intent:'staff', answer:'لا يظهر عدد عمليات الدفع المسدّدة في نطاق الإشراف. يمكنك متابعة طلابك المعيّنين أو طلب مراجعة من الإدارة.',
+    actions:[{label:'طلابي',href:'/supervisor?section=students'},{label:'مراجعة الإدارة',href:'/contact'}],
+  }
+  if (context.admin && countPayments) {
     return { desk:'administration', intent:'admin-payments',
       answer: context.paidTransactions === undefined ? 'تعذّر جلب عدد عمليات الدفع الآن. افتح لوحة الإدارة وأعد المحاولة.' :
         'عدد عمليات الدفع المسدّدة في المنصة هو ' + context.paidTransactions + '. يشمل هذا العداد العمليات المدفوعة دون طلب استرداد، ويستثني الفواتير غير المسدّدة والمُعفاة.',
@@ -252,20 +267,30 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (context.staffSummary) {
     const admin = !!context.admin
     const lecture = /محاضر|جلسات|حضور/.test(text)
-    const review = asksExamRecord(text) || /مراجع/.test(text)
-    const finance = /ماليه|مالي[ةه]|منح|دفع|اعفا|تقسيط|استرداد|فاتور|رسوم|ايراد/.test(text)
-    const research = /رسال|بحث/.test(text)
-    const detail = [context.staffFacts?.academic, review && context.staffFacts?.exams,
-      finance && context.staffFacts?.finance, (lecture || /مواعيد/.test(text)) && context.staffFacts?.schedule,
-      research && context.staffFacts?.research, context.staffFacts?.certificates].filter(Boolean)
-      .map((line,index,all)=>all.length>1 ? (index+1)+') '+line : line)
+    const review = asksExamRecord(text)
+    const finance = /مالي[ةه]|منح|دفع|مدفوع|سداد|اعفا|تقسيط|استرداد|فاتور|فواتير|رسوم|ايراد/.test(text)
+    const research = /رسال[ةه]|الرسائل الجامعي|بحث|مناقش/.test(text)
+    const facts = context.staffFacts
+    const detail = [
+      /التحاق|قبول|تسجيل/.test(text) && facts?.admissions,
+      /طلبات المراجع|طلب مراجع|شكوي|مشكل[ةه]|دعم|بلاغات|لم يعرف/.test(text) && facts?.requests,
+      /حاضرون|متصل|التدريب|المقر الان/.test(text) && facts?.presence,
+      /طلابي|تقدم|وحدات|قراء[هة]|تسجيل/.test(text) && facts?.academic,
+      /التماس|اعاد[ةه] فتح/.test(text) && facts?.appeals,
+      review && facts?.exams,
+      (unpaid || /فواتير|فاتور/.test(text)) && facts?.unpaid,
+      (finance || unpaid) && (!unpaid || !facts?.unpaid || /اعفا|ايراد|مبالغ/.test(text)) && facts?.finance,
+      (lecture || /مواعيد/.test(text)) && facts?.schedule,
+      research && facts?.research,
+      facts?.certificates,
+    ].filter(Boolean).map((line,index,all)=>all.length>1 ? (index+1)+') '+line : line)
     const campus = /لم يعرف|زر|حسابي|المقر|شكوي|مشكله|المذاكر|دعم/.test(text)
     const adminDesk = /المذاكر/.test(text) ? 'study' : /طلبات المراجع|طلب مراجع|شكوي|مشكل[ةه]|دعم|بلاغات|لم يعرف/.test(text) ? 'requests' : undefined
     const href = admin ? (adminDesk ? '/admin?tab=campus&section='+adminDesk : campus ? '/admin?tab=campus' : '/admin') :
       '/supervisor?section=' + (lecture ? 'lectures' : review ? 'review' : 'students')
     return { desk: admin ? 'administration' : 'advisor', intent: 'staff',
       hallId: /المذاكر/.test(text) ? 'study-hall' : lecture ? 'lecture-hall' : undefined,
-      answer: (admin ? 'الإدارة' : 'المشرف') + ' · ' + context.name + '\n' + [context.staffSummary,...detail].join('\n'),
+      answer: (admin ? 'الإدارة' : 'المشرف') + ' · ' + context.name + '\n' + (detail.length ? detail.join('\n') : context.staffSummary),
       actions: [{ href, label: admin ? 'فتح الإدارة' : lecture ? 'محاضراتي' : review ? 'المراجعات' : 'طلابي' }] }
   }
   if (context.role==='STUDENT' && /لا استطيع الدخول|حسابي مغلق|الدخول الي حسابي|زر او صفح|مشكلتي|لم يعرف المكتب/.test(text)) {
@@ -281,18 +306,18 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const identity = /برنامجي|انا زائر|كيف اسجل|حالة طلبي|حال[هة] طلب الالتحاق|حال[هة] قبولي|وين اروح|اين اذهب/.test(text)
   if (!programId && context.programs.length > 1 && (reading || identity || exams || wantsDocument || /درس|واجب|تكليف|مواعيدي|مشرفي|رسالتي|شهاداتي|محاضرتي|وصلت في دراستي|حال[هة] طلبي/.test(text)))
     return { desk: exams ? 'exams-appeals' : query.desk, intent: exams ? 'appeal' : 'choose-program', answer: 'اختر البرنامج المقصود أولًا من القائمة: ' + context.programs.map(p => p.title).join('، ') }
-  if (context.role==='GUEST' && (wantsDocument || /شهاداتي|شهادتي|تحقق من شهاد/.test(text)) && topics.length<=1)
+  if (publicVisitor && (wantsDocument || /شهاداتي|شهادتي|تحقق من شهاد/.test(text)) && topics.length<=1)
     return {desk:'research',intent:'certificates',answer:'يمكنك التحقق من وثيقة صادرة عبر صفحة التحقق العامة. تظهر الشهادات الشخصية لصاحبها بعد اعتماد التخرج.',
       actions:[{label:'التحقق من شهادة',href:'/verify'}]}
   if (context.role==='STUDENT' && wantsDocument && !/تحقق|صح[ةه]|مزور|توثيق|اصلي/.test(text))
     return certificateDocumentReply(context,programId ?? record?.id)
-  if (context.role==='GUEST' && /رسالتي|رساله التخرج|رسالة التخرج/.test(text) && topics.length<=1 && !publishing.test(text))
+  if (publicVisitor && /رسالتي|رساله التخرج|رسالة التخرج/.test(text) && topics.length<=1 && !publishing.test(text))
     return {desk:'research',intent:'research',answer:'تظهر متابعة الرسالة بعد الالتحاق ببرنامج يتطلبها وفتح مرحلتها. راجع متطلبات البرنامج قبل التقديم.',
       actions:[{label:'برامج القبول',href:'/apply'}]}
-  if (context.role==='GUEST' && /لم يعرف المكتب|مشكلتي|شكوي|تصعيد/.test(text))
+  if (publicVisitor && /لم يعرف المكتب|مشكلتي|شكوي|تصعيد/.test(text))
     return {desk:'support',intent:'support',answer:'أنت تتصفح كزائر. أرسل سؤالك واسم المكتب عبر نموذج التواصل العام دون كلمات مرور أو أكواد.',
       actions:[{label:'التواصل مع الأكاديمية',href:'/contact'}]}
-  if (context.role==='GUEST' && /كيف ادفع|التقسيط|الاسترداد|اين اذهب لسؤالي/.test(text)) {
+  if (publicVisitor && /كيف ادفع|التقسيط|الاسترداد|اين اذهب لسؤالي/.test(text)) {
     const offers=context.cards.filter(c=>c.label==='فتح طلب الالتحاق' && (!programId || c.programId===programId))
     const finance=!/اين اذهب/.test(text)
     const step=finance?'تظهر الفاتورة بعد تقديم الطلب بحسب حالته. راجع المالية قبل التحويل. التقسيط والاسترداد يخضعان للمراجعة.':
@@ -301,15 +326,14 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       answer:[step,...(offers.length ? offers.map(c=>c.title+' · '+c.detail) : ['لا يظهر برنامج مفتوح للتقديم.'])].join('\n'),
       actions:offers.length ? offers.map(c=>({label:c.title,href:c.href})) : [{label:'التواصل مع الأكاديمية',href:'/contact'}]}
   }
-  if (context.role === 'GUEST' && /مشرفي|محاضرتي/.test(text) && topics.length<=1) {
+  if (publicVisitor && /مشرفي|محاضرتي/.test(text) && topics.length<=1) {
     const advisor = /مشرفي/.test(text)
     return {desk:advisor?'advisor':'lecturer',intent:advisor?'contact':'lecture',
       answer:advisor?'يظهر اسم المشرف بعد القبول والتعيين. يمكنك زيارة مكتب مشرف البرنامج للتعرّف على الخدمة.':
         'تظهر محاضرات الدفعة بعد تفعيل الدراسة بمحاضر بشري. يحدّد جدول البرنامج مواعيدها.',
-      actions:[advisor?{label:'الإشراف بعد تسجيل الدخول',href:'/dashboard?tab=supervision'}:
-        {label:'جدول المحاضرات بعد تسجيل الدخول',href:'/dashboard?tab=lectures'}]}
+      actions:[{label:'البرامج والتقديم',href:'/apply'}]}
   }
-  if (context.role === 'GUEST' && (reading || exams || /مشرفي|محاضرتي|تقدمي|وصلت في دراستي|انتهت مد[هة] فصلي|مواعيدي|الدرس|الرسال[هة] والشهاد|الفصل الثاني|محاولاتي/.test(text))) {
+  if (publicVisitor && (reading || exams || /مشرفي|محاضرتي|تقدمي|وصلت في دراستي|انتهت مد[هة] فصلي|مواعيدي|الدرس|الرسال[هة] والشهاد|الفصل الثاني|محاولاتي/.test(text))) {
     const offer = context.cards.find(c=>c.label==='فتح طلب الالتحاق')
     return {desk:query.desk,intent:'visitor',answer:'أنت تتصفح كزائر. تظهر الدراسة والمحاضرات حسب البرنامج بعد القبول والتفعيل، وتظهر الشهادة بعد اعتماد التخرج.' +
       (offer ? ' من البرامج المفتوحة «'+offer.title+'».' : ' لا يظهر برنامج مفتوح الآن.'),
@@ -438,7 +462,8 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         '\nابحث عن البحث باسم الباحث أو التخصص، أو اختر الكتب وابحث باسم البرنامج أو المؤلف، ثم افتح «شروح الكتاب» للمحاضرات المرتبطة به واختر المطالعة أو التحميل.' }
   }
   const staff = directory.find(person => person.id === query.desk)
-  const shortcut = staff?.topics.find(t => normalize(t.question) === text) ??
+  const shortcut = (publicVisitor && /^(?:هل )?انا زائر[هة]?[؟?]?$/.test(text) ? {id:'visitor'} : undefined) ??
+    staff?.topics.find(t => normalize(t.question) === text) ??
     directory.flatMap(p => p.topics).find(t => normalize(t.question) === text)
   const guide = (intent: string, answer: string, desk: Desk = query.desk,
     actions: { label: string; href: string }[] = []) =>
@@ -465,6 +490,9 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
        ...directory.map(p => (faculty.includes(p) ? 'الأول' : 'الأرضي') + ' · ' + p.role + ' — ' + p.specialty)].join('\n'),
       'reception')
     if (shortcut.id === 'visitor') {
+      if (context.role==='VISITOR') return guide('visitor',
+        'أهلًا '+(context.name ?? '')+'، أنت مسجّل بحساب زائر. يمكنك استعراض البرامج والمنح والمواد العامة.',
+        'reception',[{label:'البرامج والتقديم',href:'/apply'}])
       if (context.name) return guide('visitor',
         'أنت مسجل دخولك باسم ' + context.name + '، فتظهر لك سجلاتك أنت لا صفحات الزوار.' +
         (context.programs.length ? ' برامجك: ' + context.programs.map(p => '«' + p.title + '»').join('، ') + '.' : ' لا برنامج مسجل في جلستك بعد.') +

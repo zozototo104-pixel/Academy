@@ -115,8 +115,7 @@ function answerActions(reply: Reply) {
   // per-intent fallback buttons (e.g. researcher portal for a graduate).
   const actions = new Map<string, string>();
   for (const { href, label } of reply.actions ?? []) {
-    if (href === "/campus/counter/cohorts" || href === "/verify" || href === "/admin?tab=campus" || href.startsWith("/supervisor?section=") || href === "/admin" || href === "/campus" || href === "/campus/graduation" || href === "/contact" || href === "/login" ||
-        /^\/(?:apply|dashboard)(?:[/?]|$)/.test(href)) actions.set(href, label);
+    if (href === "/campus" || canOpenService(href)) actions.set(href, label);
   }
   return Array.from(actions);
 }
@@ -137,6 +136,13 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
   const choices = offers.filter(card => normalize(card.title).includes(normalize(filter)));
 
   const action = (href: string, label: string) => {
+    const study = data.programs.find(p=>p.study && p.id===academicProgram?.id &&
+      href==="/dashboard/program/"+encodeURIComponent(p.id)+"?section=units");
+    if (study && openHall) return <button key={href} type="button" className="min-h-11 rounded-lg bg-teal-700 px-3 py-2"
+      onClick={()=>openHall(halls.find(h=>h.id==="study-hall")!,false)}>افتح خطة المذاكرة · {study.title}</button>;
+    if (href==="/campus") return <button key={href} type="button" className="min-h-11 rounded-lg bg-teal-700 px-3 py-2"
+      onClick={()=>move("reception",false)}>{label}</button>;
+    if (href.startsWith("/exam/")) return <InRoomAction key={href} className="min-h-11 rounded-lg bg-teal-700 px-3 py-2" href={href} label={label}/>;
     const inline = openService && canOpenService(href);
     return <a key={href} href={href} target="_blank" rel="noopener noreferrer"
       onClick={event => {
@@ -241,7 +247,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
         onClick={() => { void ask(text); }}>{text}</button>)}
     </div>}
     {profile?.faq.map(({q},i)=><button key={i} className="m-1 rounded-lg bg-teal-800 p-2 text-sm" disabled={pending} onClick={()=>void ask(q)}>{q}</button>)}
-    {data.name && data.role!=="UNVERIFIED" && data.role!=="DISABLED" && (!data.programs.length || data.programs.some(p=>p.state!=="EXPIRED")) && <CampusPass plan="voice" disabledOffice={profile?.voice===false}><CampusCall desk={desk} programId={academicProgram?.id} allowLive={profile?.ai!==false} pitch={profile?.pitch} ask={text=>ask(text,true)} disabled={pending} /></CampusPass>}
+    {data.name && data.role!=="VISITOR" && data.role!=="UNVERIFIED" && data.role!=="DISABLED" && (!data.programs.length || data.programs.some(p=>p.state!=="EXPIRED")) && <CampusPass plan="voice" disabledOffice={profile?.voice===false}><CampusCall desk={desk} programId={academicProgram?.id} allowLive={profile?.ai!==false} pitch={profile?.pitch} ask={text=>ask(text,true)} disabled={pending} /></CampusPass>}
     {reply && <div aria-live="polite" className="my-2 whitespace-pre-line rounded-xl bg-sky-900/50 p-3 text-sm leading-6">
       <div className="mb-2 text-xs text-sky-100">{submitted}</div>
       {reply.source && <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : reply.intent === "exam-records" ? "من سجلّ امتحانات برنامجك" : "من دليل المقر والبيانات المتاحة"}</div>}
