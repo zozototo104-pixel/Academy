@@ -384,3 +384,11 @@ test('additional accounts and both selections in one session cover every hall an
     }
   }
 })
+
+test('an application uses the named public offer even if its title contains an exam term',()=>{
+  const cards=['المحاسبة','اختبار المنهج'].map((title,i)=>({title,detail:'برنامج مفتوح',label:'فتح طلب الالتحاق',href:'/apply?program=p'+i,desk:'admissions-officer',programId:'p'+i}))
+  const apply=(title:string)=>answerCampusQuestion({desk:'lecturer',question:'بدي أقدم طلب التحاق ببرنامج '+title},{...guest,cards})
+  expect(apply('اختبار المنهج')?.desk).toBe('admissions-officer')
+  expect(apply('اختبار المنهج')?.actions?.map(a=>a.href)).toEqual(['/apply?program=p1'])
+  expect(apply('اختبار غير متاح')?.actions?.map(a=>a.href)).toEqual(['/apply'])
+})

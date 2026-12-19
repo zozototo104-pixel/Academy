@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { thesisCiDiagnosticEnabled, thesisCiFailureCode } from '../../src/lib/thesis-ci-diagnostics'
 
 test('the diagnostic requires the explicitly opted-in loopback CI model fixture', () => {
-  const env = { CI: 'true', AACT_CI_THESIS_DIAGNOSTICS: '1', OPENAI_BASE_URL: 'http://127.0.0.1:4318/v1' }
+  const env = { NODE_ENV: 'test' as const, CI: 'true', AACT_CI_THESIS_DIAGNOSTICS: '1', OPENAI_BASE_URL: 'http://127.0.0.1:4318/v1' }
   expect(thesisCiDiagnosticEnabled(env)).toBe(true)
   expect(thesisCiDiagnosticEnabled({ ...env, CI: 'false' })).toBe(false)
   expect(thesisCiDiagnosticEnabled({ ...env, OPENAI_BASE_URL: 'https://production.example.test/v1' })).toBe(false)

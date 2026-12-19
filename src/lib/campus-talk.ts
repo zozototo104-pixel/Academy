@@ -350,6 +350,25 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const identity = /برنامجي|انا زائر|كيف اسجل|حالة طلبي|حال[هة] طلب الالتحاق|حال[هة] قبولي|وين اروح|اين اذهب/.test(text)
   if (!programId && context.programs.length > 1 && (installments || reading || identity || exams || wantsDocument || /درس|واجب|تكليف|مواعيدي|مشرفي|رسالتي|شهاداتي|محاضرتي|وصلت في دراستي|حال[هة] طلبي/.test(text)))
     return { desk: exams ? 'exams-appeals' : query.desk, intent: exams ? 'appeal' : 'choose-program', answer: 'اختر البرنامج المقصود أولًا من القائمة: ' + context.programs.map(p => p.title).join('، ') }
+
+  const offers = context.cards.filter(c => c.href.startsWith('/apply?program=') && c.label === 'فتح طلب الالتحاق')
+  const named = offers.filter(c => c.title && text.includes(normalize(c.title)))
+  if (!named.length && previous && previous.length <= 500 && /^(?:شو المنح|في منحة|هل في منح|هل يوجد منح|بدي اقدم طلب التحاق عليه|بدي اسجل فيه|المنح|منح|بدي منحة|كم الرسوم|كم تكلف|كيف اسجل|وبعدين|وكيف|كم سعره|شو رسومه|بدي اقدم عليه|شو وثائقه|كيف اقدم عليها|كيف اتحقق)/.test(text)) {
+    const priorOffers = offers.filter(c => c.title && normalize(previous).includes(normalize(c.title)))
+    if (priorOffers.length === 1) named.push(priorOffers[0])
+  }
+  const exact = named.filter(c => !named.some(other => other.title.length > c.title.length && normalize(other.title).includes(normalize(c.title))))
+  // A course title may contain words such as "اختبار" or "بحث".
+  // Resolve an explicit application before treating those words as a personal lookup.
+  if (publicVisitor && /(?:اقدم|تقديم|قدملي|قدم لي) طلب التحاق|سجلني (?:في|ب)/.test(text) &&
+      !/منح|اعفا|تقسيط|استرداد|فاتور|رسوم|كم سعر/.test(text)) {
+    if (!exact.length) return {desk:'admissions-officer',intent:'register',
+      answer:offers.length ? 'لم أحدد برنامجًا مفتوحًا بهذا الاسم. اكتب اسم البرنامج كما يظهر في قائمة التقديم.' : 'لا يظهر برنامج مفتوح للتقديم الآن. يمكنك الاستفسار من القبول.',
+      actions:offers.length ? [{label:'عرض البرامج المفتوحة',href:'/apply'}] : [{label:'تواصل مع القبول',href:'/contact'}]}
+    return {desk:'admissions-officer',intent:'register',
+      answer:exact.map(c=>c.title+' — '+c.detail).join('\n')+'\nراجع شروط البرنامج واختر نمط الدراسة وأرفق الوثائق قبل تأكيد الطلب.',
+      actions:exact.map(c=>({label:'ابدأ طلب '+c.title,href:c.href}))}
+  }
   if (publicVisitor && (wantsDocument || /شهاداتي|شهادتي|تحقق من شهاد/.test(text)) && topics.length<=1)
     return {desk:'research',intent:'certificates',answer:'يمكنك التحقق من وثيقة صادرة عبر صفحة التحقق العامة. تظهر الشهادات الشخصية لصاحبها بعد اعتماد التخرج.',
       actions:[{label:'التحقق من شهادة',href:'/verify'}]}
@@ -627,13 +646,6 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (/دوام|ساعات العمل/.test(text))
     return guide('unknown', 'لا يعرض دليل المقر ساعات دوام مؤكدة. افتح التواصل مع الأكاديمية وحدّد المكتب واليوم الذي ترغب بمراجعته.', 'reception')
 
-  const offers = context.cards.filter(c => c.href.startsWith('/apply?program=') && c.label === 'فتح طلب الالتحاق')
-  const named = offers.filter(c => c.title && text.includes(normalize(c.title)))
-  if (!named.length && previous && previous.length <= 500 && /^(?:شو المنح|في منحة|هل في منح|هل يوجد منح|بدي اقدم طلب التحاق عليه|بدي اسجل فيه|المنح|منح|بدي منحة|كم الرسوم|كم تكلف|كيف اسجل|وبعدين|وكيف|كم سعره|شو رسومه|بدي اقدم عليه|شو وثائقه|كيف اقدم عليها|كيف اتحقق)/.test(text)) {
-    const priorOffers = offers.filter(c => c.title && normalize(previous).includes(normalize(c.title)))
-    if (priorOffers.length === 1) named.push(priorOffers[0])
-  }
-  const exact = named.filter(c => !named.some(other => other.title.length > c.title.length && normalize(other.title).includes(normalize(c.title))))
   const prior = previous && previous.length <= 500 ? suggest(previous)[0]?.id : undefined
   const follow = /^(?:و?بعدين|وكيف|كيف (?:اقدم|اتحقق|باكد|اتاكد|حي[تا]كد|بتم التحقق)|شو بعد|شو بصير|شو الخطو|كيف هيك|وضح|اشرح اكثر|وين احط الكود|كيف اتاكد)/.test(text)
   let intent = officeIntent(query.desk, text, suggest(query.question)[0]?.id)
