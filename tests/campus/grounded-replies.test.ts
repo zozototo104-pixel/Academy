@@ -25,7 +25,7 @@ const access = [
 const guest: CampusContext = { name: null, programs: [], grantStatus: 'verified',
   cards: [offer, modeCard, grant, ...access] }
 const active: CampusContext = { name: 'طالب نشط', grantStatus: 'verified',
-  programs: [{ id: 'p1', title: 'دبلوم الإدارة', supervisor: 'د. مشرفة', studyMode: 'HUMAN_LECTURER' }],
+  programs: [{ id: 'p1', title: 'دبلوم الإدارة', supervisor: 'د. مشرفة', state: 'active', studyMode: 'HUMAN_LECTURER' }],
   cards: [offer, modeCard, grant, ...access,
     { desk: 'finance-scholarships', programId: 'p1', title: 'فاتورة AACT-INV-1', detail: 'المتبقي 300 دولار · غير مدفوعة', label: 'مراجعة الفاتورة', href: '/dashboard?tab=payments&invoice=1' },
     { desk: 'finance-scholarships', programId: 'p1', title: 'دبلوم الإدارة', detail: 'حالة طلب التقسيط: مقبول · الدفعة الأولى المعتمدة 200 دولار', label: 'حالة التقسيط', href: '/dashboard?tab=payments' },
@@ -35,13 +35,13 @@ const active: CampusContext = { name: 'طالب نشط', grantStatus: 'verified'
     { desk: 'research', programId: 'p1', title: 'دبلوم الإدارة', detail: 'مطلوب تعديل البحث', label: 'بحث التخرج', href: '/dashboard/program/p1?tab=thesis' },
   ] }
 const waiting: CampusContext = { name: 'طالب منتظر', grantStatus: 'verified',
-  programs: [{ id: 'p1', title: 'دبلوم الإدارة', supervisor: null, applicantOnly: true, studyMode: 'HUMAN_LECTURER' }],
+  programs: [{ id: 'p1', title: 'دبلوم الإدارة', supervisor: null, applicantOnly: true, state: 'waiting', studyMode: 'HUMAN_LECTURER' }],
   cards: [offer, modeCard, grant, ...access,
     { desk: 'admissions-officer', programId: 'p1', title: 'دبلوم الإدارة', detail: 'مقعد انتظار بانتظار إطلاق الدفعة', label: 'تتبّع الطلب', href: '/apply?tab=track' },
     { desk: 'admissions-officer', programId: 'p1', title: 'دبلوم الإدارة', detail: 'قبل إطلاق دفعتك يمكنك التحويل مجانًا إلى الدراسة الذاتية في نفس البرنامج فقط', label: 'التحويل مجانًا إلى الدراسة بالذكاء الاصطناعي', href: '/dashboard' },
   ] }
 const graduate: CampusContext = { name: 'خريج', grantStatus: 'verified',
-  programs: [{ id: 'p1', title: 'دبلوم الإدارة', supervisor: null }],
+  programs: [{ id: 'p1', title: 'دبلوم الإدارة', supervisor: null, state: 'GRADUATED' }],
   cards: [offer, modeCard, grant, ...access,
     { desk: 'lecturer', programId: 'p1', title: 'دبلوم الإدارة', detail: 'برنامجك مكتمل، فلا محاضرات قادمة مرتبطة بهذا التسجيل', label: 'حالة المحاضرات', href: '/dashboard/program/p1' },
     { desk: 'research', programId: 'p1', title: 'دبلوم الإدارة', detail: 'اعتُمدت النتيجة', label: 'بحث التخرج', href: '/dashboard/program/p1?tab=thesis' },
@@ -139,6 +139,48 @@ describe('grounded campus replies (no canned templates)', () => {
     expect(choose).toContain('ماجستير التسويق')
   })
 
+  test('applicant gate answers scholarship by name, never swallows it', () => {
+    const reply = answerCampusQuestion({ desk: 'finance-scholarships',
+      question: 'شو في منح لبرنامجي؟', programId: 'p1' }, waiting)!
+    expect(reply.answer).toContain('منحة التفوق')
+    expect(reply.answer).toContain('خصم 25٪')
+    expect(reply.answer).toContain('بانتظار إطلاق الدفعة')
+  })
+
+  test('composite keeps scholarship section for an active student', () => {
+    const reply = answerCampusQuestion({ desk: 'reception',
+      question: 'شو وضع المنح والمحاضرات؟', programId: 'p1' }, active)!
+    expect(reply.answer).toContain('المنح')
+    expect(reply.answer).toContain('منحة التفوق')
+    expect(reply.answer).toContain('المحاضرات')
+  })
+
+  test('signed-in exam steps never say log in', () => {
+    const reply = answerCampusQuestion({ desk: 'exams-appeals',
+      question: 'كيف أقدم امتحان؟', programId: 'p1' }, active)!
+    expect(reply.answer).not.toContain('سجّل الدخول بحساب الطالب')
+  })
+
+  test('matrix routing: staff, unverified, guest appeal, graduate desks', () => {
+    const staff: CampusContext = { name: 'مشرف', role: 'SUPERVISOR', programs: [], grantStatus: 'verified',
+      staffSummary: 'عدد طلابك بتسجيلات جارية 3', cards: [offer, grant],
+      staffFacts: { finance: 'فواتير طلابك المعلقة 2', certificates: 'شهادات طلابك 1', appeals: 'التماسات طلابك 1' } }
+    const fin = answerCampusQuestion({ desk: 'reception', question: 'شو وضع فواتير طلابي؟' }, staff)!
+    expect(fin.desk).toBe('finance-scholarships')
+    expect(fin.answer).toContain('فواتير طلابك المعلقة 2')
+    expect(fin.answer).not.toContain('شهادات طلابك')
+    const unverified: CampusContext = { name: 'غير مؤكد', role: 'UNVERIFIED', programs: [], grantStatus: 'verified', cards: [offer, grant] }
+    expect(answerCampusQuestion({ desk: 'reception', question: 'شو في منح؟' }, unverified)!.answer).toContain('منحة التفوق')
+    expect(answerCampusQuestion({ desk: 'reception', question: 'فاتورتي كم؟' }, unverified)!.intent).toBe('verify-email')
+    const appeal = answerCampusQuestion({ desk: 'reception', question: 'بدي التماس' }, guest)!
+    expect(appeal.desk).toBe('exams-appeals')
+    const gradLecture = answerCampusQuestion({ desk: 'reception', question: 'محاضرتي متى؟', programId: 'p1' }, graduate)!
+    expect(gradLecture.desk).toBe('lecturer')
+    expect(gradLecture.answer).toContain('تخرجت')
+    const applicantSupport = answerCampusQuestion({ desk: 'reception', question: 'حسابي ما بيفتح', programId: 'p1' }, waiting)!
+    expect(applicantSupport.desk).toBe('support')
+  })
+
   test('source guards: no canned answers, FAQ after facts, buttons from record', () => {
     const data = readFileSync('src/components/campus/campus-data.ts', 'utf8')
     expect(data).not.toContain('مسار معاينة')
@@ -151,6 +193,7 @@ describe('grounded campus replies (no canned templates)', () => {
     expect(desk).not.toContain('services[intent]')
     const agent = readFileSync('src/lib/campus-agent.ts', 'utf8')
     expect(agent).not.toContain('office.topics.some')
-    expect(agent).toContain("explanation + '\\n\\nالتفاصيل والخطوات\\n' + fallback.answer")
+    expect(agent).toContain("fallback.answer + '\\n\\nشرح إضافي\\n' + explanation")
+    expect(agent).toContain('حالة السائل العامة فقط')
   })
 })

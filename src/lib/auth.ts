@@ -79,22 +79,44 @@ async function stampUserActivity(user: { id: string; lastActivityAt?: Date | nul
   }
 }
 
+async function readSession() {
+  const token = await getSessionToken()
+  if (!token) return null
+  return db.session.findFirst({
+    // كل الجلسات تُنشأ بهاش SHA-256 فقط (createSession)؛ مطابقة الهاش وحدها تكفي للرمز الخام الشرعي،
+    // وقبول القيمة المخزّنة كما هي كان يجعل تسريب صف الجلسة مساوياً لتسريب الرمز نفسه.
+    where: { token: hashSessionToken(token) },
+    include: { user: true },
+  })
+}
+
 export async function getCurrentUser() {
   try {
-    const token = await getSessionToken()
-    if (!token) return null
-    const session = await db.session.findFirst({
-      // كل الجلسات تُنشأ بهاش SHA-256 فقط (createSession)؛ مطابقة الهاش وحدها تكفي للرمز الخام الشرعي،
-      // وقبول القيمة المخزّنة كما هي كان يجعل تسريب صف الجلسة مساوياً لتسريب الرمز نفسه.
-      where: { token: hashSessionToken(token) },
-      include: { user: true },
-    })
+    const session = await readSession()
     if (!session) return null
-    if (session.expiresAt < new Date() || session.user.status !== 'ACTIVE') {
+    if (session.expiresAt < new Date()) {
       await db.session.deleteMany({ where: { id: session.id } }).catch(() => {})
       return null
     }
+    // Suspended: no authenticated identity anywhere, but keep the session
+    // row so status surfaces can say «حسابك موقوف» instead of «زائر».
+    if (session.user.status !== 'ACTIVE') return null
     await stampUserActivity(session.user)
+    return session.user
+  } catch {
+    return null
+  }
+}
+
+// Status display only: a suspended account must be told it is suspended,
+// not silently treated as a visitor. This grants nothing — every caller
+// must branch on status !== 'ACTIVE' before exposing any record, and
+// getCurrentUser above remains the only authenticated identity.
+export async function getSessionUserForStatus() {
+  try {
+    const session = await readSession()
+    if (!session || session.expiresAt < new Date()) return null
+    if (session.user.status === 'ACTIVE') await stampUserActivity(session.user)
     return session.user
   } catch {
     return null

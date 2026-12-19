@@ -304,3 +304,22 @@ test('lecture desk separates meetings and recordings even when the cohort has no
   expect(scheduled?.answer).not.toContain('لا لقاءات')
   expect(scheduled?.actions?.[0].href).toBe('/campus/lectures/p?view=meetings')
 })
+
+
+test('waiting, rejected and thesis-phase doors speak their own state',()=>{
+  const account=student('waiting')
+  const waitingDoor=campusDoor('study-hall',account,account.programs[0])
+  expect(waitingDoor.access).toBe('door')
+  if(waitingDoor.access==='door'){
+    expect(waitingDoor.message).toContain('بانتظار التجهيز أو إطلاق الدفعة')
+    expect(waitingDoor.message).not.toContain('استكمل الدفع')
+  }
+  const rejected={...program('pending'),state:'rejected' as const,applicantOnly:true}
+  const rejectedDoor=campusDoor('study-hall',account,rejected)
+  expect(rejectedDoor.access).toBe('door')
+  if(rejectedDoor.access==='door') expect(rejectedDoor.message).toContain('غير مقبول')
+  const thesis={...program('active'),study:false,note:'أنت في مرحلة إعداد بحث التخرج؛ متابعة الرسالة والمناقشة من قسم البحث، ولا وحدات دراسة جديدة الآن.'}
+  const thesisDoor=campusDoor('study-hall',account,thesis)
+  expect(thesisDoor.access).toBe('door')
+  if(thesisDoor.access==='door') expect(thesisDoor.message).toContain('إعداد بحث التخرج')
+})

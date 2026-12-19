@@ -71,8 +71,14 @@ export async function POST(request: NextRequest) {
         !/محاولاتي|درجتي|حسابي|فاتورتي|شهادتي|طلبي|برنامجي|مشرفي|سجلي|معدلي|نتيجتي/.test(query.question) &&
         !['choose-program','exam-records','staff','status','payment-history','support','lesson'].includes(reply.intent ?? ''))
     const approved=publicQuestion ? profile?.faq.find(pair=>pair.q===query.question) : undefined
+    const selectedProgram = query.programId ? context.programs?.find(p=>p.id===query.programId)
+      : context.programs?.length===1 ? context.programs[0] : undefined
+    const accountState = context.admin ? 'إدارة مسجلة الدخول'
+      : context.role==='SUPERVISOR' ? 'مشرف مسجل الدخول'
+      : context.role==='STUDENT' ? 'طالب مسجل الدخول' + (selectedProgram?.state ? '، حالة برنامجه ' + selectedProgram.state : '')
+      : context.role==='VISITOR' ? 'حساب زائر مسجل' : 'زائر غير مسجل الدخول'
     const response = publicQuestion && profile?.ai!==false && target?.ai!==false
-      ? await explainCampusReply(query, reply, previous,target?.instructions)
+      ? await explainCampusReply(query, reply, previous,target?.instructions,accountState)
       : {...reply,source:'records'}
     const result = approved && !response.answer.includes(approved.a)
       ? {...response,answer:response.answer+'\n\nمن إدارة المكتب\n'+approved.a}

@@ -111,7 +111,7 @@ describe('campus context isolation', () => {
         }},
       }
       mock.module('@/lib/certificate-eligibility',()=>({evaluateCertificateRecordEligibility:async cert=>({ok:!['pending','hold'].includes(cert.id),error:'رسوم غير موثقة'})}))
-      mock.module('@/lib/auth',()=>({getCurrentUser:async()=>actor}))
+      mock.module('@/lib/auth',()=>({getCurrentUser:async()=>actor?.status==='ACTIVE'?actor:null,getSessionUserForStatus:async()=>actor}))
       mock.module('@/lib/db',()=>({db}))
       mock.module('@/lib/student-record-ownership',()=>({
         isVerifiedStudent:u=>u.role==='STUDENT' && !!u.emailVerifiedAt,
@@ -146,7 +146,7 @@ describe('campus context isolation', () => {
         const view=await readCampusContext()
         assert.equal(view.name,visitor?.name??null)
         assert.equal(view.role,!visitor?'GUEST':visitor.status==='DISABLED'?'DISABLED':visitor.role==='SUPERVISOR'?'SUPERVISOR':'UNVERIFIED')
-        if(visitor?.role==='SUPERVISOR') assert.match(view.staffSummary,/الإشراف 1 .*المعلقة 0$/)
+        if(visitor?.role==='SUPERVISOR') assert.match(view.staffSummary,/تسجيلات جارية 0 .*المعلقة 0$/)
         assert.ok(!JSON.stringify(view).includes('assigned-student'))
         assert.equal(view.grantStatus,'unverified')
         assert.equal(view.programs.length,0)

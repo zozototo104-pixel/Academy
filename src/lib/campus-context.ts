@@ -6,13 +6,12 @@ import { cutoff } from './campus-presence'
 import { getAcademicCohortScope, getCurrentCohortContentScope } from './cohort-curriculum-scope'
 import { visibleStudyBooks } from './learning-material-policy'
 import { visibleProgressUnits, unitProgress } from './unit-progress'
-import { supervisorStudentIds } from './supervisor-scope'
 import { isStudyAdmission, pendingAdmissionStatuses } from './admission-stats'
 import { parseStudentStudyMode, isHumanLecturerAdmission } from '@/lib/study-mode-choice'
 import { resolveAdmissionRequiredDocuments } from '@/lib/admission-required-documents'
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
 import { db } from '@/lib/db'
-import { getCurrentUser } from '@/lib/auth'
+import { getSessionUserForStatus } from '@/lib/auth'
 import { shouldRequireEmailVerification } from '@/lib/email-verification'
 import { isVerifiedStudent, studentAdmissionOwnershipWhere, studentPaymentOwnershipWhere } from '@/lib/student-record-ownership'
 import { excludeTrainerPayments } from '@/lib/trainer-portal-scope'
@@ -24,7 +23,7 @@ import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { countOccupiedSeats, scholarshipOrganizationEnabled } from '@/lib/scholarship-waitlist'
 import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessment-attempt-policy'
 
-export type CampusProgram = { state?: "pending"|"waiting"|"unpaid"|"active"|"GRADUATED"|"EXPIRED"; study?:boolean; lectures?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
+export type CampusProgram = { state?: "pending"|"waiting"|"unpaid"|"rejected"|"active"|"GRADUATED"|"EXPIRED"; note?:string; study?:boolean; lectures?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
 type CampusCard = { proofPending?:boolean; reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
@@ -180,7 +179,9 @@ async function modeCards(offers: CampusCard[]): Promise<CampusCard[]> {
 
 export async function readCampusContext(selectedProgramId?: string, includeExams = false, includeAssignments = false, question = "", includePlan = false): Promise<CampusContext> {
   const wantsInstallments = asksTuitionInstallment(question)
-  const [user, publicView] = await Promise.all([getCurrentUser(), publicCards()])
+  // Status-aware read: suspended accounts get their restricted identity
+  // (name + DISABLED role, public cards only), never a visitor disguise.
+  const [user, publicView] = await Promise.all([getSessionUserForStatus(), publicCards()])
   if (user?.role === 'ADMIN' && user.status === 'ACTIVE') {
     // Match the dashboard and never substitute zero when the read fails.
     const paidTransactions = await db.payment.count({ where: { status: 'PAID', refundClaim: null } }).catch(() => undefined)
@@ -221,7 +222,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     return { ...publicView, role: user.role, staffSummary, staffFacts, cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], admin: true, paidTransactions, name: user.name, programs: [] }
   }
   if (user?.status === 'ACTIVE' && user.role === 'SUPERVISOR') {
-    const [ids, scope] = await Promise.all([supervisorStudentIds(user), supervisorAppealScope(user)])
+    const scope = await supervisorAppealScope(user)
     const appeals = scope ? await db.reopenAppeal.count({ where: { ...scope, status: 'PENDING' } }) : 0
     const pairs = scope && 'OR' in scope ? scope.OR : []
     const registrations = pairs?.length ? await db.enrollment.findMany({
@@ -229,14 +230,18 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       include:{program:{select:studyPeriodFields}},
     }) : []
     const graduates = registrations.filter(e=>enrollmentArchiveMode(e)==='GRADUATED').length
-    const current = registrations.filter(e=>!enrollmentArchiveMode(e)).length
+    const currentRows = registrations.filter(e=>!enrollmentArchiveMode(e))
+    const current = currentRows.length
+    // One scope everywhere: students with a current registration, not every
+    // historical assignment ever made to this supervisor.
+    const currentStudents = new Set(currentRows.map(e=>e.userId)).size
     const staffFacts = {
       ...await staffCertificates(question,pairs ?? []),
       ...(question ? {...await assignedStaffFacts(pairs ?? []),schedule:await staffSchedule(user)} : {}),
       appeals:'التماسات إعادة الفتح المعلقة لطلابك '+appeals,
       academic:'تسجيلات طلابك الجارية '+current+' · تسجيلات التخرّج '+graduates }
     return { ...publicView, role: user.role, staffFacts, name: user.name, programs: [], cards: [...publicView.cards, ...await modeCards(publicView.cards)],
-      staffSummary: 'عدد الطلاب المعيّنين لك في بوابة الإشراف ' + ids.length + ' · التماسات إعادة الفتح المعلقة ' + appeals }
+      staffSummary: 'عدد طلابك بتسجيلات جارية ' + currentStudents + ' · التماسات إعادة الفتح المعلقة ' + appeals }
   }
   if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) {
     const role = !user ? 'GUEST' : user.status !== 'ACTIVE' ? 'DISABLED' :
@@ -358,6 +363,13 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       continue
     }
     const entry: CampusProgram = { id, title, supervisor: null, state: archive ?? 'active', study: canModifyEnrollmentStudy(enrollment) }
+    // Half-active phases carry one explicit meaning everywhere (door, desk,
+    // greeting): registered and supervised, but unit study is not open.
+    if (!archive && enrollment.status !== 'ACTIVE') entry.note =
+      enrollment.status === 'THESIS' ? 'أنت في مرحلة إعداد بحث التخرج؛ متابعة الرسالة والمناقشة من قسم البحث، ولا وحدات دراسة جديدة الآن.'
+      : enrollment.status === 'SUPERVISOR_ASSIGNED' ? 'تم تعيين مشرفك وبانتظار تفعيل الدراسة؛ تابع الإشراف ولا وحدات مفتوحة بعد.'
+      : enrollment.status === 'COMPLETED' ? 'أتممت متطلبات البرنامج وبانتظار اعتماد النتيجة وإصدار الشهادة.'
+      : 'تسجيلك قائم في مرحلة ' + enrollment.status + '؛ راجع حالة البرنامج لمعرفة الخطوة التالية.'
     const enrollmentMode = parseStudentStudyMode(enrollment.studyMode)
     if (enrollmentMode) entry.studyMode = enrollmentMode
     programs.push(entry)
@@ -488,15 +500,18 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   for (const app of applications) {
     // Requests can predate enrolment. Expose their program for filtering,
     // without granting study or supervision tools.
-    if (app.status !== 'REJECTED' && app.programId && !programs.some(p => p.id === app.programId)) {
-      programs.push({ id: app.programId, title: app.program, supervisor: null, applicantOnly: true, state: app.status === 'AWAITING_FEE' || app.status === 'AWAITING_TUITION' ? 'unpaid' : 'pending', studyMode: parseStudentStudyMode(app.studyModeChoice) ?? undefined })
+    if (app.programId && !programs.some(p => p.id === app.programId)) {
+      programs.push({ id: app.programId, title: app.program, supervisor: null, applicantOnly: true, state: app.status === 'REJECTED' ? 'rejected' : app.status === 'AWAITING_FEE' || app.status === 'AWAITING_TUITION' ? 'unpaid' : 'pending', studyMode: parseStudentStudyMode(app.studyModeChoice) ?? undefined })
     }
     const waiting = app.learningWaitingRegistration
     const reserved = waiting && waiting.userId === user.id && waiting.programId === app.programId &&
       !waiting.activatedAt && !waiting.releasedAt && app.status === 'AWAITING_TUITION'
     const applicant = programs.find(p => p.id === app.programId && p.applicantOnly)
-    if (reserved && applicant) applicant.state = 'waiting'
     const prePlan = waitingRead?.proposed.get(app.id)
+    // Pre-plan human waiting is waiting, not unpaid: the door must say
+    // «بانتظار التجهيز أو إطلاق الدفعة» with the free-transfer card, never
+    // «استكمل الدفع أولًا» as if payment alone opened the hall.
+    if ((reserved || prePlan) && applicant && applicant.state !== 'rejected') applicant.state = 'waiting'
     const canReviewSwitch = app.programId && (!selectedProgramId || app.programId === selectedProgramId) &&
       waitingRead && !waitingRead.enrolled.has(app.programId) &&
       app.studyModeChoice === 'HUMAN_LECTURER' && (reserved || prePlan?.programId === app.programId)

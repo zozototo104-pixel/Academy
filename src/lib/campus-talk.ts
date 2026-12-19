@@ -1,6 +1,6 @@
 import { campusDoor, paymentReview, restrictedCampusAccount } from './campus-door'
 import { officeIntent } from './campus-specialties'
-import { emailSteps, examSteps, retrySteps, raiseSteps, grantSteps, registrationSteps, trackingSteps, paymentSteps } from './campus-procedures'
+import { emailSteps, examStepsFor, retrySteps, raiseSteps, grantSteps, registrationSteps, trackingSteps, paymentSteps } from './campus-procedures'
 import { directory, faculty, halls } from '../components/campus/campus-data'
 import { asksGradeReview, asksTuitionInstallment, asksExamRecord, campusDestination, suggest, type CampusIntent } from './campus-intents'
 import type { CampusContext } from './campus-context'
@@ -45,7 +45,7 @@ type Topic = {
 
 // Keep tuition, eligibility and academic decisions outside the language layer.
 // Only the session reader supplies facts. No provider receives a student's data.
-function resolveTopic(intent: CampusIntent, text: string): Topic {
+function resolveTopic(intent: CampusIntent, text: string, signedIn = false, state?: string): Topic {
   switch (intent) {
     case 'bug': return { desk: 'support',
       advice: 'احتفظ بنص الخطأ واسم الصفحة ووقت المشكلة. احفظ بياناتك قبل التحديث، ثم جرّب متصفحًا محدثًا. إذا وقع العطل بعد الإرسال أو الدفع فتأكد من حالة الطلب أو الفاتورة قبل تكراره. أرسل للدعم الخطوات وصورة بعد إخفاء بياناتك الخاصة.' }
@@ -72,7 +72,7 @@ function resolveTopic(intent: CampusIntent, text: string): Topic {
         advice: intent !== 'appeal' || /التماس|اعترض|اعتراض|اعاد|اعيد|انتهي|انتهت|الوقت خلص|خلص الوقت|خلص وقت|فاتني|راح علي|رسبت|تظلم/.test(text)
           ? retrySteps
           : /(?:اقدم|تقديم|ابدا|ادخل|افتح|اعمل|احل).{0,28}(?:امتحان|اختبار)|امتحن|اختبر/.test(text)
-            ? examSteps : /رفع|اعتماد|خلصت|انهيت|سلمت/.test(text) ? raiseSteps : examSteps,
+            ? examStepsFor(signedIn) : /رفع|اعتماد|خلصت|انهيت|سلمت/.test(text) ? raiseSteps : examStepsFor(signedIn),
         cards: card => card.label === 'فتح التقييمات' || card.label.includes('التماس') || card.label === 'حالة الفصل والالتماس' || (intent === 'renew' && card.label === 'فتح البرنامج') }
     case 'certificates':
       if (ceremony.test(text)) return { desk: 'research',
@@ -102,6 +102,12 @@ function resolveTopic(intent: CampusIntent, text: string): Topic {
       if (/دفعتي|اسم الدفعة|جدول الدفعة/.test(text) && !/محاضر|زوم|zoom|lecture/.test(text)) return { desk: 'lecturer',
       advice: 'راجع جدول الدراسة في البرنامج لمعرفة مواعيد دفعتك.',
       personal: true, cards: card => card.label === 'جدول الدراسة' }
+      if (state === 'GRADUATED') return { desk: 'lecturer', personal: true,
+        advice: 'تخرجت من هذا البرنامج، فلا محاضرات قادمة ولا انضمام جديد لهذا التسجيل. وجهتك قاعة الخريجين وشهادتك.',
+        cards: card => ['حالة المحاضرات'].includes(card.label) }
+      if (state === 'EXPIRED') return { desk: 'lecturer', personal: true,
+        advice: 'انتهت مدة دراستك في هذا البرنامج، فلا انضمام لمحاضرات جديدة قبل مراجعة التجديد مع الإدارة.',
+        cards: card => ['حالة المحاضرات'].includes(card.label) }
       return { desk: 'lecturer',
       advice: 'طابق اسم دفعتك ووقت المحاضرة بتوقيت غزة ثم اختر المحاضرة في جدول البرنامج. افتح «المحاضرات» في برنامجك واضغط الانضمام عند إتاحته. عند استخدام Zoom اسمح بفتح نافذته. الانضمام وحده لا يُحتسب حضورًا، المشرف يؤكد الحضور الفعلي. راجع «حضوري وغيابي» وابحث عن «حضور مؤكّد». إن لم يظهر رغم حلول الموعد فتأكد من البرنامج والدفعة وأرسل للدعم عنوان اللقاء ووقته دون مشاركة رابط خاص.',
       personal: true, cards: card => ['فتح المحاضرات','حالة المحاضرات','جدول الدراسة'].includes(card.label) }
@@ -223,7 +229,7 @@ function compositeReply(topics: typeof compositeTopics, context: CampusContext,
       return
     }
     if (!lines.length && context.programs.some(p=>p.id===programId && p.state==='GRADUATED')) {
-      lines.push('تخرجت من «'+programTitle+'». لا يظهر سجل مؤكد لهذا البند. راجع شؤون الخريجين.')
+      lines.push('تخرجت من «'+programTitle+'». '+(topic.id==='research'?'لا تسليم رسالة مؤكد في سجلك لهذا البرنامج.':'لا يظهر سجل مؤكد لهذا البند.')+' راجع شؤون الخريجين.')
       if (!actions.some(a=>a.href==='/campus/graduation')) actions.push({href:'/campus/graduation',label:'الانتقال لقاعة الخريجين'})
     } else if (!lines.length) lines.push(absence(topic.id, context, programTitle))
     sections.push((index + 1) + ') ' + topic.title + ':\n' + lines.join('\n'))
@@ -251,8 +257,12 @@ function certificateDocumentReply(context: CampusContext, programId?: string): C
 
 export function answerCampusQuestion(query: Question, context: CampusContext, previous?: string): CampusReply | null {
   const restriction = restrictedCampusAccount(context)
-  if (restriction) return { desk: 'support', intent: restriction.intent, answer: restriction.message,
-    actions: [{ label: restriction.label, href: restriction.href }] }
+  const publicTopic = /منح|اعفا|برامج|برنامج|تسجيل|اسجل|انماط|اقسام|زائر|رسوم|دفع|تقسيط|مكتب|قاعات|تحقق من شهاد/.test(normalize(query.question))
+  const personalTopic = /فاتورتي|طلبي|حسابي|شهادتي|مشرفي|محاضرتي|تقدمي|دراستي|امتحاني|رسالتي|مواعيدي/.test(normalize(query.question))
+  const staleProgram = !!query.programId && !context.programs.some(p=>p.id===query.programId) && !context.cards.some(c=>c.programId===query.programId)
+  if (restriction && (staleProgram || !(restriction.intent === 'verify-email' && publicTopic && !personalTopic)))
+    return { desk: 'support', intent: restriction.intent, answer: restriction.message,
+      actions: [{ label: restriction.label, href: restriction.href }] }
   const { programId } = query
   const selected = context.programs.find(p => p.id === programId)
   if (programId && !selected && !context.cards.some(card => card.programId === programId)) return null
@@ -260,7 +270,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   // A tuition appeal belongs to finance. Keep any other exam question intact.
   const text = normalize(query.question).replace(/التماس(?:ات)? (?:ال)?(?:تقسيط|اقساط|قسط)/g, 'تقسيط')
   const installments = asksTuitionInstallment(text)
-  const publicVisitor = context.role==='GUEST' || context.role==='VISITOR'
+  const publicVisitor = context.role==='GUEST' || context.role==='VISITOR' || context.role==='UNVERIFIED'
   if (publicVisitor && /حسابي (?:موقوف|معطل|مغلق)|تعطيل (?:هذا )?الحساب|ايقاف حسابي/.test(text))
     return {desk:'support',intent:'support',answer:'إذا ظهرت لك رسالة تعطيل الحساب عند الدخول، تواصل مع الإدارة لمراجعتها. لا ترسل كلمة المرور أو رمز التحقق.',
       actions:[{label:'طلب مراجعة الحساب',href:'/contact'}]}
@@ -295,7 +305,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       (finance || unpaid) && !installments && (!unpaid || !facts?.unpaid || /اعفا|ايراد|مبالغ/.test(text)) && facts?.finance,
       (lecture || /مواعيد/.test(text)) && facts?.schedule,
       research && facts?.research,
-      facts?.certificates,
+      /شهاد|تخرج|خريج/.test(text) && facts?.certificates,
     ].filter(Boolean).map((line,index,all)=>all.length>1 ? (index+1)+') '+line : line)
     const campus = /لم يعرف|زر|حسابي|المقر|شكوي|مشكله|المذاكر|دعم/.test(text)
     const adminDesk = /المذاكر/.test(text) ? 'study' : /طلبات المراجع|طلب مراجع|شكوي|مشكل[ةه]|دعم|بلاغات|لم يعرف/.test(text) ? 'requests' : undefined
@@ -306,12 +316,18 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       review ? 'attempts' : /مشرف/.test(text) ? 'supervisors' : undefined
     const href = admin ? (adminDesk ? '/admin?tab=campus&section='+adminDesk : campus ? '/admin?tab=campus' : queue ? '/admin?tab='+queue : '/admin') :
       '/supervisor?section=' + (lecture ? 'lectures' : review ? 'review' : 'students')
-    return { desk: admin ? 'administration' : 'advisor', intent: 'staff',
+    const staffDesk = /حسابي|زر|صفح|دعم|عطل/.test(text) ? 'support'
+      : lecture ? 'lecturer' : finance || unpaid || installments ? 'finance-scholarships'
+      : /التماس|امتحان|محاولات|درجات/.test(text) ? 'exams-appeals'
+      : research || /شهاد|تخرج/.test(text) ? 'research'
+      : /التحاق|قبول|تسجيل|برامج/.test(text) ? 'admissions-officer'
+      : admin ? 'administration' : 'advisor'
+    return { desk: staffDesk, intent: 'staff',
       hallId: /المذاكر/.test(text) ? 'study-hall' : lecture ? 'lecture-hall' : undefined,
       answer: (admin ? 'الإدارة' : 'المشرف') + ' · ' + context.name + '\n' + (detail.length ? detail.join('\n') : context.staffSummary),
       actions: [{ href, label: admin ? (installments ? 'مراجعة التقسيط في طلبات الالتحاق' : 'فتح الإدارة') : lecture ? 'محاضراتي' : review ? 'المراجعات' : 'طلابي' }] }
   }
-  if (context.role==='STUDENT' && /لا استطيع الدخول|حسابي مغلق|الدخول الي حسابي|زر او صفح|مشكلتي|لم يعرف المكتب/.test(text)) {
+  if (context.role==='STUDENT' && /لا استطيع الدخول|حسابي مغلق|حسابي ما (?:بيفتح|يفتح|بيشتغل)|لا يفتح حسابي|الدخول الي حسابي|زر او صفح|مشكلتي|لم يعرف المكتب/.test(text)) {
     return {desk:'support',intent:'support',answer:'أهلًا '+context.name+'، جلستك الحالية فعّالة وبريدك مؤكّد. '+
       'اذكر اسم الصفحة والزر ورسالة الخطأ في طلب مراجعة من هذا المكتب. لن تُرسل أي بيانات قبل تأكيد الطلب.',
       actions:[{label:'التواصل مع الدعم',href:'/contact'}]}
@@ -351,6 +367,9 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         'تظهر محاضرات الدفعة بعد تفعيل الدراسة بمحاضر بشري. يحدّد جدول البرنامج مواعيدها.',
       actions:[{label:'البرامج والتقديم',href:'/apply'}]}
   }
+  if (publicVisitor && /التماس|اعتراض علي درج|محاولاتي/.test(text) && topics.length<=1)
+    return {desk:'exams-appeals',intent:'appeal',answer:'الالتماس لطالب مسجل بعد ظهور نتيجة أو إغلاق نافذة وحدة، ويُقدَّم من برنامجه داخل المنصة ويراجعه المشرف أو الإدارة. كزائر لا يظهر لك سجل امتحان؛ بعد الالتحاق والتفعيل ستجد حالتك ومحاولاتك هنا.',
+      actions:[{label:'البرامج والتقديم',href:'/apply'}]}
   if (publicVisitor && (reading || exams || /مشرفي|محاضرتي|تقدمي|وصلت في دراستي|انتهت مد[هة] فصلي|مواعيدي|الدرس|الرسال[هة] والشهاد|الفصل الثاني|محاولاتي/.test(text))) {
     const offer = context.cards.find(c=>c.label==='فتح طلب الالتحاق')
     return {desk:query.desk,intent:'visitor',answer:'أنت تتصفح كزائر. تظهر الدراسة والمحاضرات حسب البرنامج بعد القبول والتفعيل، وتظهر الشهادة بعد اعتماد التخرج.' +
@@ -384,14 +403,30 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       if (plans.length) return {desk:'finance-scholarships',intent:'installments',
         answer:[title,...plans.map(c=>c.detail)].join('\n'),actions:[action(plans[0])]}
     }
-    if (record.applicantOnly && !/عطل|مشكله|شكوي|دعم|كلم[هة] المرور/.test(text)) {
+    if (record.applicantOnly && !/عطل|مشكله|شكوي|دعم|كلم[هة] المرور|حسابي ما|لا استطيع الدخول|زر او صفح/.test(text)) {
       const cards = own.filter(c => c.label === 'تتبّع الطلب' || c.label === 'مراجعة الفاتورة' || c.label.startsWith('التحويل مجانًا'))
       const review = record.state === 'unpaid' && paymentReview(cards,record.id)
-      const status = review || (record.state === 'waiting' ? 'بانتظار إطلاق الدفعة' : record.state === 'unpaid' ? 'بانتظار السداد' : 'تابع طلب التحاقك أولًا')
+      const status = review || (record.state === 'waiting' ? 'بانتظار إطلاق الدفعة' : record.state === 'unpaid' ? 'بانتظار السداد'
+        : record.state === 'rejected' ? 'طلبك غير مقبول لهذا البرنامج. راجع حالة الطلب أو تواصل مع الإدارة.' : 'تابع طلب التحاقك أولًا')
       const onlyPending = review && !cards.some(c=>c.label==='مراجعة الفاتورة' && !c.proofPending)
-      return { desk: 'admissions-officer', intent: 'status', answer: [title, ...cards.map(c=>c.title+' · '+c.detail),
-        ...(topics.length > 1 ? topics.map((t,i)=>(i+1)+') '+t.title+' · '+(review?'بعد تأكيد السداد وتفعيل البرنامج':status)) : onlyPending ? [] : [status])].join('\n'),
-        actions: cards.length ? cards.map(action) : [{label:'متابعة الطلب',href:'/apply?tab=track'}] }
+      // The applicant gate must not swallow a scholarship question: grants
+      // for this programme and any waiver on his own invoice are answered
+      // by name alongside the application status.
+      const asksGrant = topics.some(t=>t.id==='scholarship') || /منح|اعفا/.test(text)
+      const grants = asksGrant ? context.cards.filter(c => c.programId === record.id &&
+        ['مراجعة المنحة','منحة ممتلئة'].includes(c.label)) : []
+      const waiverBills = asksGrant ? own.filter(c => c.waiver && c.label === 'مراجعة الفاتورة') : []
+      const grantLines = asksGrant ? [
+        ...waiverBills.map(c=>c.title+' · '+c.detail),
+        ...grants.map(c=>c.title+' · '+c.detail),
+        ...(grants.length || waiverBills.length ? [] :
+          [context.grantStatus === 'unverified' ? 'تعذّر التحقق من منح هذا البرنامج الآن. راجع نموذج الطلب أو أعد المحاولة.'
+            : 'لا تظهر منحة متاحة حاليًا لهذا البرنامج. المنحة لا تُحجز بالسؤال عنها، وتُصدر بقرار الإدارة.']),
+      ] : []
+      return { desk: asksGrant ? 'finance-scholarships' : 'admissions-officer', intent: asksGrant ? 'scholarship' : 'status',
+        answer: [title, ...cards.map(c=>c.title+' · '+c.detail), ...grantLines,
+        ...(topics.length > 1 ? topics.filter(t=>t.id!=='scholarship').map((t,i)=>(i+1)+') '+t.title+' · '+(review?'بعد تأكيد السداد وتفعيل البرنامج':status)) : onlyPending && !asksGrant ? [] : [status])].join('\n'),
+        actions: [...grants.filter(c=>c.label==='مراجعة المنحة').map(action), ...(cards.length ? cards.map(action) : [{label:'متابعة الطلب',href:'/apply?tab=track'}])] }
     }
     if (record.state && /مواعيدي|جدول دراستي/.test(text)) {
       if (record.state==='EXPIRED') return {desk:'academic-supervisor',intent:'schedule',
@@ -445,14 +480,16 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     if ((record.state === 'GRADUATED' || record.state==='EXPIRED') && topics.length === 1 && ['research','certificates'].includes(topics[0].id) && !publishing.test(text)) {
       return compositeReply(topics,context,record.id,record.title)
     }
-    if (topics.length > 1 && record.state && !publishing.test(text) && !topics.some(t=>t.id==="scholarship")) return compositeReply(topics,context,record.id,record.title)
-    if (record.state && (installments || reading || identity || (record.state !== 'active' && exams) || /كيف (?:ا)?سجل|كيف (?:ا)?تقدم|كيف التحق/.test(text) ||
+    if (topics.length > 1 && record.state && !publishing.test(text)) return compositeReply(topics,context,record.id,record.title)
+    if (record.state && (reading || (identity && record.state !== 'active') || (record.state !== 'active' && exams) || (record.state !== 'active' && /كيف (?:ا)?سجل|كيف (?:ا)?تقدم|كيف التحق/.test(text)) ||
         (record.state !== 'active' && /مشرف|التماس|محاول|امتحان|واجب|محاضر|تقدم|درس|فصل|وصلت|دراستي/.test(text)))) {
       const graduate = record.state === 'GRADUATED'
       const expired = record.state === 'EXPIRED'
       const progress = own.find(c=>c.label==='تقدّمي في الوحدات')
-      return {desk:'academic-supervisor',intent:'progress',
-        answer: [title, graduate ? 'تخرجت وانتهى الإشراف، ولا محاولات امتحان جديدة أو محاضرات أو التماس إعادة فتح لهذا التسجيل.' :
+      const stateDesk = /محاضر/.test(text) ? 'lecturer' : /التماس|امتحان|محاول/.test(text) ? 'exams-appeals'
+        : /مشرف/.test(text) ? 'advisor' : 'academic-supervisor'
+      return {desk:stateDesk,intent:'progress',
+        answer: [title, graduate ? 'أنت خريج هذا البرنامج، تخرجت وانتهى الإشراف، ولا محاولات امتحان جديدة أو محاضرات أو التماس إعادة فتح لهذا التسجيل.' :
           expired ? 'انتهت مدة الدراسة. راجع التجديد من البرنامج.' : 'أنت مسجّل في هذا البرنامج.',
           progress?.detail ?? 'لا يظهر تقدّم وحدات مؤكد لهذا التسجيل. راجع صفحة البرنامج.'].join('\n'),
         actions: graduate ? [{label:'الانتقال لقاعة الخريجين',href:'/campus/graduation'}] :
@@ -637,7 +674,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     return { desk: query.desk, answer }
   }
 
-  const topic = resolveTopic(intent, text)
+  const topic = resolveTopic(intent, text, !!context.name, (selected ?? (context.programs.length===1 ? context.programs[0] : undefined))?.state)
   const { desk, advice } = topic
   if (topic.personal && selected && context.programs.some(p =>
     p.id !== selected.id && p.title.length > 2 && text.includes(normalize(p.title)) &&

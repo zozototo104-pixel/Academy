@@ -52,7 +52,9 @@ export function campusDoor(id: string, account: CampusContext, p?: CampusProgram
     const waiting = p.state === 'waiting'
     const card = cards.find(c => waiting ? c.label.startsWith('التحويل مجانًا') :
       p.state === 'unpaid' ? c.label === 'مراجعة الفاتورة' : c.label === 'تتبّع الطلب')
-    return deny(name + ' · ' + (waiting ? 'بانتظار إطلاق الدفعة' : p.state === 'unpaid'
+    return deny(name + ' · ' + (p.state === 'rejected' ? 'طلبك غير مقبول لهذا البرنامج. راجع حالة الطلب أو تواصل مع الإدارة.'
+      : waiting ? 'المسار البشري بانتظار التجهيز أو إطلاق الدفعة، ويمكنك مراجعة التحويل المجاني للدراسة الذاتية قبل الإطلاق'
+      : p.state === 'unpaid'
       ? paymentReview(cards,p.id) ?? 'استكمل الدفع والقبول أولًا' : 'طلب القبول قيد الدراسة'), card?.label ?? 'لوحتي', card?.href ?? '/dashboard')
   }
   if (social || id === 'research-centre') return allow
@@ -65,7 +67,7 @@ export function campusDoor(id: string, account: CampusContext, p?: CampusProgram
   if (id === 'meetings' && !p.humanSupervisor) return deny('لا يظهر مشرف بشري معيّن لبرنامج ' + name, 'الإشراف', dashboard + '?tab=supervision')
   if (id === 'lecture-hall' && (p.studyMode !== 'HUMAN_LECTURER' || !p.lectures))
     return deny(name + (p.studyMode === 'AI_SELF_STUDY' ? ' بنمط الدراسة الذاتية.' : ' لا تظهر محاضرات مفعّلة لهذا التسجيل.'), 'فتح البرنامج', dashboard)
-  if (id === 'study-hall' && !p.study) return deny('لا يوجد نشاط دراسة متاح في ' + name, 'فتح البرنامج', dashboard)
+  if (id === 'study-hall' && !p.study) return deny(p.note ?? 'لا يوجد نشاط دراسة متاح في ' + name, 'فتح البرنامج', dashboard)
   return allow
 }
 

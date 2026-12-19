@@ -10,7 +10,7 @@ import {isVerifiedStudent} from '@/lib/student-record-ownership'
 export const dynamic='force-dynamic'
 const headers={'Cache-Control':'private, no-store',Vary:'Cookie, Authorization'}
 const result=(data:unknown,status=200)=>NextResponse.json(data,{headers,status})
-const denied=()=>result({error:'هذه المساحة غير متاحة لحسابك.'},403)
+const denied=(error='هذه المساحة غير متاحة لحسابك.')=>result({error},403)
 const failed=()=>result({error:'تعذّر تحديث الحضور.'},503)
 const spaces=['practice','research-centre','meetings','graduation','career','international','alumni','lounge','library']
 const places=[...spaces,'lecture-hall','study-hall','ground','first','second','directory']
@@ -77,28 +77,36 @@ export async function POST(req:NextRequest){
     if(action==='leave'){await leave(actor,tab,room);return result({ok:true})}
     if(action!=='pulse')return denied()
     if(place==='meetings'){
-      if(role!=='SUPERVISOR'&&!isVerifiedStudent(user))return denied()
+      if(role!=='SUPERVISOR'&&!isVerifiedStudent(user))return denied('لقاءات الإشراف للطالب المؤكد بريده ومشرفه المعيّن فقط. أكّد بريدك أو راجع مكتب الإشراف.')
       const link=await db.admissionApplication.findFirst({where:{id:scope,...(role==='SUPERVISOR'?{supervisorId:user.id}:{userId:user.id}),
         user:{status:'ACTIVE'},supervisor:{status:'ACTIVE'},status:{in:assigned},supervisionMode:{in:['HUMAN','HYBRID'] }},select:{userId:true,programId:true,supervisorId:true}})
-      if(!link||!await meetingAllowed(link))return denied()
+      if(!link||!await meetingAllowed(link))return denied('لا لقاء إشرافيًا مؤكدًا لهذا الاختيار في حسابك. اختر لقاءك من قائمة لقاءاتي مع المشرف.')
+    }else if(role==='ADMIN'||role==='SUPERVISOR'){
+      // Staff monitor the halls the door promises them; no seat is taken.
     }else{
-      if(!isVerifiedStudent(user))return denied()
+      if(!isVerifiedStudent(user))return denied('هذه القاعة للطلاب المؤكد بريدهم. أكّد بريد حسابك ثم أعد المحاولة.')
       if(['library','lounge','international','career'].includes(place)){
         if(scope!=='commons')return denied()
         if(place!=='library'){
           const membership=await campusMembership(user.id)
-          if(!membership.current.length&&!membership.graduates.length&&!membership.waiting.length)return denied()
+          if(!membership.current.length&&!membership.graduates.length&&!membership.waiting.length)return denied('هذه المساحة لمن له تسجيل قائم أو انتظار دفعة أو تخرّج. راجع حالة طلب التحاقك من مكتب القبول.')
         }
       }else{
         const e=await db.enrollment.findUnique({where:{userId_programId:{userId:user.id,programId:scope}},include:{program:{select:studyPeriodFields}}})
-        if(!e)return denied()
-        if(!(OPEN_ENROLLMENT_STATUSES as readonly string[]).includes(e.status))return denied()
+        if(!e)return denied('لا تسجيل لك في هذا البرنامج. اختر برنامجك المسجل أو راجع مكتب القبول.')
+        if(!(OPEN_ENROLLMENT_STATUSES as readonly string[]).includes(e.status))return denied(e.status==='PENDING_PAYMENT'
+          ? 'تسجيلك بانتظار استكمال السداد والقبول. راجع فاتورتك من مكتب المالية.'
+          : e.status==='EXPIRED' ? 'انتهت مدة دراستك في هذا البرنامج. راجع خيارات التجديد من مكتب الامتحانات.'
+          : 'حالة تسجيلك الحالية لا تفتح هذه القاعة. راجع حالة برنامجك أو تواصل مع الإدارة.')
         const archive=enrollmentArchiveMode(e)
         const completed=archive==='GRADUATED'
-        if(['alumni','graduation'].includes(place)?!completed:!(place==='research-centre'&&completed)&&archive!==null)return denied()
+        if(['alumni','graduation'].includes(place)?!completed:!(place==='research-centre'&&completed)&&archive!==null)
+          return denied(completed ? 'أنت تخرجت وتم إنهاء برنامجك، فهذه القاعة للطلاب الجاريين. وجهتك قاعة الخريجين.'
+            : archive==='EXPIRED' ? 'انتهت مدة دراستك في هذا البرنامج. راجع خيارات التجديد من مكتب الامتحانات.'
+            : 'هاي للخريجين وانت لم ينتهِ برنامجك بعد. أكمل متطلبات برنامجك أولًا.')
       }
     }
-    if(!await pulse({receivedAt,actor,role,room,place,signal,seat,tab,seated:true}))return result({error:'المقعد مشغول.'},409)
+    if(!await pulse({receivedAt,actor,role,room,place,signal,seat,tab,seated:role==='STUDENT'}))return result({error:'المقعد مشغول.'},409)
     return result({people:await occupants(room,actor)})
   }catch{return failed()}
 }
