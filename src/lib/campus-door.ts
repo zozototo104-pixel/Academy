@@ -68,3 +68,14 @@ export function campusDoor(id: string, account: CampusContext, p?: CampusProgram
   if (id === 'study-hall' && !p.study) return deny('لا يوجد نشاط دراسة متاح في ' + name, 'فتح البرنامج', dashboard)
   return allow
 }
+
+// Resolve the destination against the same enrollment that triggered the door.
+export function alternateHall(id:string, account:CampusContext, program:CampusProgram) {
+  const gate=campusDoor(id,account,program)
+  if(gate.access!=='door')return
+  if(gate.href==='/campus/graduation' && campusDoor('graduation',account,program).access==='enter')
+    return {id:'graduation',label:gate.label}
+  if(['lecture-hall','alumni','graduation'].includes(id) && program.study &&
+    campusDoor('study-hall',account,program).access==='enter')
+    return {id:'study-hall',label:'افتح خطة المذاكرة · '+program.title}
+}

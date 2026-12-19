@@ -1,6 +1,7 @@
 "use client";
 
 import {useEffect, useRef, useState, type ReactNode} from "react";
+import {ExternalMeeting,LectureHelp} from "./CampusJoin";
 import {ReadingDesk, StudyBook} from "./StudyBook";
 import {StudentLectures} from "@/components/aact/StudentLectures";
 import {useAppStore,type AppUser} from "@/lib/store";
@@ -42,7 +43,9 @@ export function LectureScreen({user,programId,initialView}:{user:AppUser;program
           className="min-h-11 rounded-lg border px-3 font-bold aria-pressed:bg-teal-800 aria-pressed:text-white">{label}</button>)}
     </nav>
     <StudentLectures key={programId+":"+view} programId={programId} campus={{
-      view, renderRecording:(player,videoId,unitId)=><RecordingDesk key={videoId} player={player} programId={programId} unitId={unitId}/>,
+      view, help:<LectureHelp/>,
+      renderExternalMeeting:join=><ExternalMeeting>{join}</ExternalMeeting>,
+      renderRecording:(player,videoId,unitId)=><RecordingDesk key={videoId} player={player} programId={programId} unitId={unitId}/>,
     }}/>
   </>;
 }

@@ -22,7 +22,7 @@ import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
 import { CampusAmbience } from "./CampusAmbience";
 import { CampusLibrary, type Shelf } from "./CampusLibrary";
 import { InRoomAction, CampusService, ServiceFallback, type Service } from "./CampusService";
-import { campusDoor, paymentReview } from '../../lib/campus-door';
+import { alternateHall, campusDoor, paymentReview } from '../../lib/campus-door';
 import { CampusDesk, useVisitData } from "./CampusDesk";
 import { deskFor, visits } from "./campus-services";
 import { CAMPUS_VISITOR_MODEL } from "./campus-avatars";
@@ -404,6 +404,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     .every(p=>campusDoor(h.id,data,p).access==="hidden")).map(h=>h.id);
   const chosen = data?.programs.find(p=>p.id===doorProgram) ?? (data?.programs.length===1 ? data.programs[0] : undefined);
   const door = activity && data && (chosen || !data.programs.length) ? campusDoor(activity,data,chosen) : null;
+  const alternate = activity && data && chosen && door?.access==="door" ? alternateHall(activity,data,chosen) : undefined;
   const receptionData = data && program ? {...data, programs:[program], cards:data.cards.filter(c=>!c.programId||c.programId===program.id||c.label==="فتح طلب الالتحاق")} : data;
   const hallData = data && chosen ? {...data, programs:[chosen], cards:data.cards.filter(c=>!c.programId||c.programId===chosen.id)} : data;
   const openStop = (stop:Stop,walk=false,explore=false) => {
@@ -464,13 +465,19 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
           <div className="max-h-[85dvh] w-full max-w-md space-y-4 overflow-auto rounded-2xl bg-white p-6 text-slate-900">
             <button className="p-3" onClick={leaveHall}>عودة للمقر ×</button>
             {door?.access==="door" ? <><p>{door.message}</p>
-              {activity==="research-centre" ? <button className="p-3" onClick={()=>{leaveHall();openLibrary("research")}}>تصفّح الأبحاث المنشورة</button> :
+              {alternate && chosen ? <button type="button" className="min-h-11 w-full rounded-xl bg-teal-800 p-3 text-white" onClick={()=>{
+                pickDoorProgram(chosen.id);
+                selectProgram(chosen.id);
+                enterSession("");
+                apiRef.current?.wing(alternate.id);
+                setActivity(alternate.id);
+              }}>{alternate.label}</button> : activity==="research-centre" ? <button className="p-3" onClick={()=>{leaveHall();openLibrary("research")}}>تصفّح الأبحاث المنشورة</button> :
               <InRoomAction className="block rounded-xl bg-teal-800 p-3 text-center text-white" href={door.href} label={door.label}/>}</> :
               !data ? <button onClick={retry}>تحديث بيانات الحساب</button> :
               <><p>اختر البرنامج لدخول القاعة</p>{data.programs.filter(p=>campusDoor(activity,data,p).access!=="hidden").map(p=>
                 <button key={p.id} className="block w-full rounded-xl bg-teal-800 p-3 text-white" onClick={()=>{pickDoorProgram(p.id);selectProgram(p.id)}}>{p.title}</button>)}</>}
           </div>
-        </section> : activity==="study-hall" ? <StudyRoom close={leaveHall} programId={chosen?.study ? chosen.id : undefined}/> : activity && <Hall initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={hallData} openService={setService} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
+        </section> : activity==="study-hall" ? <StudyRoom close={()=>{leaveHall();retry()}} programId={chosen?.study ? chosen.id : undefined}/> : activity && <Hall initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={hallData} openService={setService} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
       {library && <CampusLibrary start={library} close={() => {
         setLibrary(null);
         if (!talkingTo) apiRef.current?.setPaused(false);

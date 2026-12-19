@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { campusDoor } from '../../src/lib/campus-door'
+import { alternateHall, campusDoor } from '../../src/lib/campus-door'
 import { answerCampusQuestion } from '../../src/lib/campus-talk'
 import { directory } from '../../src/components/campus/campus-data'
 import { unitProgress, visibleProgressUnits } from '../../src/lib/unit-progress'
@@ -276,4 +276,17 @@ test('no scheduled meeting still allows the active human student to check record
   expect(answer?.answer).toContain('لا لقاءات جارية أو قادمة')
   expect(answer?.answer).not.toContain('إن كان نمطك')
   expect(answer?.actions?.[0].href).toBe('/campus/lectures/p?view=recordings')
+})
+
+test('alternate halls stay on the selected enrollment and respect disabled accounts',()=>{
+  const account=student('active')
+  const active=account.programs[0]
+  const done={...program('GRADUATED'),id:'done'}
+  account.programs.push(done)
+  expect(alternateHall('graduation',account,active)?.id).toBe('study-hall')
+  expect(alternateHall('study-hall',account,done)?.id).toBe('graduation')
+  expect(alternateHall('lecture-hall',account,{...active,studyMode:'AI_SELF_STUDY'})?.id).toBe('study-hall')
+  expect(alternateHall('lecture-hall',account,active)).toBeUndefined()
+  expect(alternateHall('alumni',{...account,role:'DISABLED'},active)).toBeUndefined()
+  expect(alternateHall('graduation',account,program('pending'))).toBeUndefined()
 })

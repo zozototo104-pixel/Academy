@@ -379,6 +379,8 @@ export function createZoomEmbedRunner(deps: ZoomEmbedRunnerDeps): { start: () =>
 
 type CampusLectureView = {
   view: 'meetings' | 'recordings'
+  renderExternalMeeting?: (join: ReactNode) => ReactNode
+  help?: ReactNode
   renderRecording?: (player: ReactNode, videoId: string, unitId?: string) => ReactNode
 }
 
@@ -708,6 +710,11 @@ export function StudentLectures({ programId, campus }: { programId?: string; cam
     const can = localCanJoin(s, now)
     const disabled = !can || joiningId === s.id
     const size = big ? 'default' : 'sm'
+    if (can && campus?.renderExternalMeeting && !isAcademyZoom(s)) {
+      return campus.renderExternalMeeting(
+        <Button size={size} disabled={disabled} onClick={() => void join(s)}>فتح اللقاء في تبويب جديد ↗</Button>
+      )
+    }
     const label = <>
       {joiningId === s.id ? <Loader2 className="ml-1 h-4 w-4 animate-spin" /> : <Video className="ml-1 h-4 w-4" />}
       {s.provider === 'ZOOM_EXTERNAL' ? 'انضم عبر Zoom (تبويب جديد)' : 'انضم إلى المحاضرة'}
@@ -908,9 +915,9 @@ export function StudentLectures({ programId, campus }: { programId?: string; cam
       {campus?.view !== 'meetings' && <Card>
         <CardContent className="py-4">
           <h3 className="mb-3 text-base font-black text-slate-800">{campus ? 'المحاضرات المنشورة' : 'التسجيلات'}</h3>
-          {campus && externalRecording && <p role="status" className="mb-3 rounded-lg bg-amber-50 p-3">
-            مزوّد هذا التسجيل لا يتيح عرضه على السبورة. اختر تسجيلًا آخر أو اطلب مساعدة المحاضر.
-          </p>}
+          {campus && externalRecording && <div role="status" className="mb-3 rounded-lg bg-amber-50 p-3">
+            مزوّد هذا التسجيل لا يتيح عرضه على السبورة. اختر تسجيلًا آخر أو اطلب مساعدة المحاضر. {campus.help}
+          </div>}
           {campus && recordingError && <p role="alert" className="mb-3 rounded-lg bg-amber-50 p-3">{recordingError}</p>}
           {campus && activeWatch && <section aria-label="سبورة المحاضرات" className="mb-4 space-y-3 rounded-xl border border-slate-300 p-3">
             <header className="flex flex-wrap items-center justify-between gap-2">
