@@ -122,19 +122,20 @@ const programLink = (id: string) => '/dashboard/program/' + encodeURIComponent(i
 
 // Voice/library facts come from the same settings + entitlement the pass UI
 // reads, so a spoken answer can never quote a stale price or permission.
-async function accessCards(user: { id: string; role: string; status: string } | null): Promise<CampusCard[]> {
+async function accessCards(user: { id: string; role: string; status: string; emailVerifiedAt?:Date|null } | null): Promise<CampusCard[]> {
   try {
-    const { price, entitlement, automaticVoice } = await import('@/lib/campus-access')
+    const { price, entitlement, automaticVoice, planRestriction } = await import('@/lib/campus-access')
     const cards: CampusCard[] = []
     for (const plan of ['voice', 'library'] as const) {
       const [offer, annual] = await Promise.all([price(plan), price(plan, true)])
-      const held = user ? await entitlement(user.id, plan).catch(() => null) : null
+      const restriction = user ? await planRestriction(user,plan) : null
+      const held = user && !restriction ? await entitlement(user.id, plan).catch(() => null) : null
       const automatic = plan === 'voice' && automaticVoice(user)
       const until = held?.until ? ' حتى ' + new Date(held.until).toLocaleString('ar', { timeZone: 'Asia/Gaza' }) + ' بتوقيت غزة' : ''
       const priceText = offer ? (offer.cents / 100).toFixed(2) + ' دولار لمدة ' + offer.days + ' يوم' +
         (annual ? '، أو ' + (annual.cents / 100).toFixed(2) + ' دولار لمدة ' + annual.days + ' يوم' : '') + '، بلا تجديد تلقائي'
         : annual ? (annual.cents / 100).toFixed(2) + ' دولار لمدة ' + annual.days + ' يوم، بلا تجديد تلقائي' : 'البيع غير مفعّل حاليًا من الإدارة'
-      const state = automatic ? 'مفعّل مجانًا وتلقائيًا لحساب الإدارة مع كل الموظفين'
+      const state = restriction ? restriction : automatic ? 'مفعّل مجانًا وتلقائيًا لحساب الإدارة مع كل الموظفين'
         : held?.enabled ? 'اشتراكك مفعّل' + until
         : held?.waiting ? 'تم السداد وينتظر تفعيل الإدارة لحسابك'
         : user ? 'غير مفعّل لحسابك حاليًا' : 'يحتاج حساب طالب مؤكدًا للشراء والتفعيل'

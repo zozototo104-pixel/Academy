@@ -99,3 +99,15 @@ test('registration without an application and appointments respect enrollment st
     if (state==='GRADUATED') expect(schedule?.actions?.[0].href).toBe('/campus/graduation')
   }
 })
+test('visitor receives a public offer, no student billing instructions or hidden room in the tour',()=>{
+  const account:CampusContext={...guest,grantStatus:'unverified',cards:[
+    {desk:'admissions-officer',programId:'pub',label:'فتح طلب الالتحاق',title:'برنامج علني',detail:'الرسوم 123',href:'/apply?program=pub'},
+  ]}
+  const ask=(question:string)=>answerCampusQuestion({desk:'reception',question},account)
+  const payment=ask('كيف أدفع، وبكل التفاصيل؟')
+  expect(payment?.answer).toContain('الرسوم 123')
+  expect(payment?.actions?.[0].href).toBe('/apply?program=pub')
+  expect(ask('ما أقسام المقر؟')?.answer).not.toContain('قاعة المذاكرة')
+  expect(ask('أنا زائر، ماذا يظهر لي؟')?.answer).not.toContain('0 منحة')
+  expect(ask('مشكلتي لم تُحل عند المكتب')?.actions?.[0].href).toBe('/contact')
+})

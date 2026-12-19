@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { db } from '@/lib/db'
+import { enrollmentArchiveMode, OPEN_ENROLLMENT_STATUSES, studyPeriodFields } from './enrollment-status'
 import { getCurrentUser } from '@/lib/auth'
 
 export const plans = { library: 'CAMPUS_LIBRARY', voice: 'CAMPUS_VOICE' } as const
@@ -46,13 +47,27 @@ export async function entitlement(id:string, plan:Plan) {
 export function automaticVoice(user?:{role:string;status:string}|null) {
   return user?.role==='ADMIN' && user.status==='ACTIVE'
 }
+// Eligibility is checked again on every purchase, download and voice call.
+// A paid receipt does not override the state of a student's registration.
+export async function planRestriction(user: {id:string; role:string; status:string; emailVerifiedAt?:Date|null}, plan:Plan) {
+  if (user.status !== 'ACTIVE') return 'الحساب موقوف. تواصل مع الإدارة.'
+  if (user.role === 'ADMIN' || user.role === 'SUPERVISOR') return null
+  if (user.role !== 'STUDENT' || !user.emailVerifiedAt) return 'أكّد بريد الحساب أولًا.'
+  const rows = await db.enrollment.findMany({
+    where:{userId:user.id,status:{in:[...OPEN_ENROLLMENT_STATUSES,'EXPIRED']}},
+    select:{status:true,certificateNo:true,createdAt:true,renewedUntil:true,extensionDays:true,program:{select:studyPeriodFields}},
+  })
+  if (rows.some(row=>enrollmentArchiveMode(row)!=='EXPIRED')) return null
+  if (rows.length) return 'انتهت مدة الدراسة. راجع التجديد من لوحة البرنامج.'
+  return plan==='voice' ? 'يتاح الصوت بعد قبولك وتفعيل البرنامج.' : null
+}
 export async function voicePermission() {
   const user=await getCurrentUser()
   if(automaticVoice(user))return 'admin'
-  return user && (await entitlement(user.id,'voice')).enabled ? 'member' : null
+  return user && !(await planRestriction(user,'voice')) && (await entitlement(user.id,'voice')).enabled ? 'member' : null
 }
 export async function allowed(plan:Plan) {
   if(plan==='voice')return !!await voicePermission()
   const user = await getCurrentUser()
-  return !!user && (await entitlement(user.id,plan)).enabled
+  return !!user && !(await planRestriction(user,plan)) && (await entitlement(user.id,plan)).enabled
 }

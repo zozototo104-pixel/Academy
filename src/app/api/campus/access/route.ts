@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { automaticVoice, accessUser, bookKey, edition, entitlement, hash, invoicePrefix, plans, price, save, sourceSelect, value, voiceKey, type Plan } from '@/lib/campus-access'
+import { planRestriction, automaticVoice, accessUser, bookKey, edition, entitlement, hash, invoicePrefix, plans, price, save, sourceSelect, value, voiceKey, type Plan } from '@/lib/campus-access'
 import { fingerprint, materialKey, modeOf } from '@/lib/campus-materials'
 import { books, units, guides } from '@/lib/campus-publications'
 import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
@@ -22,8 +22,9 @@ export async function GET(req:NextRequest) {
     const plan = p.get('plan')
     if (isPlan(plan)) {
       if(plan==='voice' && automaticVoice(user))return reply({signedIn:true,canBuy:false,price:null,active:true,automatic:true,until:null,waiting:false})
-      const state = user ? await entitlement(user.id,plan) : null
-      return reply({ signedIn:!!user, canBuy:user?.role === 'STUDENT' && !!user.emailVerifiedAt,
+      const restriction = user ? await planRestriction(user,plan) : null
+      const state = user && !restriction ? await entitlement(user.id,plan) : null
+      return reply({ signedIn:!!user, restriction, canBuy:!restriction && user?.role === 'STUDENT' && !!user.emailVerifiedAt,
         price:await price(plan), annual:plan==="library"?await price(plan,true):null, active:!!state?.enabled, until:state?.until, waiting:!!state?.waiting })
     }
     if (user?.role !== 'ADMIN') return deny()
@@ -60,6 +61,8 @@ export async function POST(req:NextRequest) {
     const plan:unknown = body.plan
     if (action === 'buy' && isPlan(plan)) {
       if (user.role !== 'STUDENT' || !user.emailVerifiedAt) return deny('يلزم حساب طالب ببريد مؤكّد للدفع.')
+      const restriction = await planRestriction(user,plan)
+      if (restriction) return deny(restriction)
       const offer = await price(plan,plan==='library' && body.annual===true)
       if (!offer || offer.cents !== cents || offer.days !== days) return deny('تغيّر العرض، حدّث الصفحة.',409)
       const state = await entitlement(user.id,plan)

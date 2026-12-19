@@ -16,6 +16,7 @@ test('anonymous library reads recheck publication and never unlock the program r
     import {NextRequest} from 'next/server'
     let published=true, criteria, list, flag='', paid=false
     mock.module('@/lib/db',()=>({db:{
+      enrollment:{findMany:async()=>[]},
       setting:{findMany:async()=>flag?[{key:bookKey('a'),value:flag}]:[], findUnique:async()=>({value:flag})},
       payment:{findFirst:async()=>({invoiceNo:invoicePrefix('student','library')+'30-id',paidAt:new Date()})},
       book:{findMany:async opts=>{list=opts;return opts.take?[{id:'a',title:'Test'}]:[...Array.from({length:27},(_,i)=>({id:'private'+i})),{id:'a'}]},
@@ -27,9 +28,8 @@ test('anonymous library reads recheck publication and never unlock the program r
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/learning-material-policy',()=>({publicCurriculumProgram:{active:true},visibleStudyBooks:()=>({})}))
     mock.module('@/lib/storage',()=>({getFileStreamFromStorageOrBase64:async()=>({stream:new Uint8Array([65]),mimeType:'application/pdf'})}))
-    mock.module('@/lib/auth',()=>({getCurrentUser:async()=>paid?{id:'student'}:null,requireUser:async()=>{throw Error('UNAUTHORIZED')}}))
+    mock.module('@/lib/auth',()=>({getCurrentUser:async()=>paid?{id:'student',role:'STUDENT',status:'ACTIVE',emailVerifiedAt:new Date()}:null,requireUser:async()=>{throw Error('UNAUTHORIZED')}}))
     mock.module('@/lib/supervisor-scope',()=>({supervisorProgramIds:async()=>[]}))
-    mock.module('@/lib/enrollment-status',()=>({canReadEnrollmentStudy:()=>false}))
     const {GET,POST}=await import('./src/app/api/campus/library/route')
     const url='https://academy.test/api/campus/library'
     const send=(kind,action='read',site='same-origin')=>POST(new NextRequest(url,{method:'POST',headers:{

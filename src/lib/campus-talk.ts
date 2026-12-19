@@ -1,3 +1,4 @@
+import { campusDoor } from './campus-door'
 import { officeIntent } from './campus-specialties'
 import { emailSteps, examSteps, retrySteps, raiseSteps, grantSteps, registrationSteps, trackingSteps, paymentSteps } from './campus-procedures'
 import { directory, faculty, halls } from '../components/campus/campus-data'
@@ -253,6 +254,18 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const identity = /برنامجي|انا زائر|كيف اسجل|حالة طلبي|حال[هة] طلب الالتحاق|حال[هة] قبولي|وين اروح|اين اذهب/.test(text)
   if (!programId && context.programs.length > 1 && (reading || identity || exams || /درس|واجب|تكليف|مواعيدي|مشرفي|رسالتي|شهاداتي|محاضرتي|وصلت في دراستي|حال[هة] طلبي/.test(text)))
     return { desk: exams ? 'exams-appeals' : query.desk, intent: exams ? 'appeal' : 'choose-program', answer: 'اختر البرنامج المقصود أولًا من القائمة: ' + context.programs.map(p => p.title).join('، ') }
+  if (context.role==='GUEST' && /لم يعرف المكتب|مشكلتي|شكوي|تصعيد/.test(text))
+    return {desk:'support',intent:'support',answer:'أنت تتصفح كزائر. أرسل سؤالك واسم المكتب عبر نموذج التواصل العام دون كلمات مرور أو أكواد.',
+      actions:[{label:'التواصل مع الأكاديمية',href:'/contact'}]}
+  if (context.role==='GUEST' && /كيف ادفع|التقسيط|الاسترداد|اين اذهب لسؤالي/.test(text)) {
+    const offers=context.cards.filter(c=>c.label==='فتح طلب الالتحاق' && (!programId || c.programId===programId))
+    const finance=!/اين اذهب/.test(text)
+    const step=finance?'تظهر الفاتورة بعد تقديم الطلب بحسب حالته. راجع المالية قبل التحويل. التقسيط والاسترداد يخضعان للمراجعة.':
+      'ابدأ بمكتب القبول والتسجيل للبرامج، والمالية والمنح للرسوم.'
+    return {desk:finance?'finance-scholarships':'reception',intent:finance?'pay':'where',
+      answer:[step,...(offers.length ? offers.map(c=>c.title+' · '+c.detail) : ['لا يظهر برنامج مفتوح للتقديم.'])].join('\n'),
+      actions:offers.length ? offers.map(c=>({label:c.title,href:c.href})) : [{label:'التواصل مع الأكاديمية',href:'/contact'}]}
+  }
   if (context.role === 'GUEST' && /مشرفي|محاضرتي/.test(text) && topics.length<=1) {
     const advisor = /مشرفي/.test(text)
     return {desk:advisor?'advisor':'lecturer',intent:advisor?'contact':'lecture',
@@ -261,7 +274,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       actions:[advisor?{label:'الإشراف بعد تسجيل الدخول',href:'/dashboard?tab=supervision'}:
         {label:'جدول المحاضرات بعد تسجيل الدخول',href:'/dashboard?tab=lectures'}]}
   }
-  if (context.role === 'GUEST' && (reading || exams || /مشرفي|محاضرتي|تقدمي|وصلت في دراستي|الدرس|الرسال[هة] والشهاد|الفصل الثاني|محاولاتي/.test(text))) {
+  if (context.role === 'GUEST' && (reading || exams || /مشرفي|محاضرتي|تقدمي|وصلت في دراستي|انتهت مد[هة] فصلي|مواعيدي|الدرس|الرسال[هة] والشهاد|الفصل الثاني|محاولاتي/.test(text))) {
     const offer = context.cards.find(c=>c.label==='فتح طلب الالتحاق')
     return {desk:query.desk,intent:'visitor',answer:'أنت تتصفح كزائر. تظهر الدراسة والمحاضرات حسب البرنامج بعد القبول والتفعيل، وتظهر الشهادة بعد اعتماد التخرج.' +
       (offer ? ' من البرامج المفتوحة «'+offer.title+'».' : ' لا يظهر برنامج مفتوح الآن.'),
@@ -410,7 +423,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     const grants = context.cards.filter(c => c.label === 'مراجعة المنحة')
     if (shortcut.id === 'tour') return guide('tour',
       [(context.name ? 'أهلًا ' + context.name + '، ' : '') + 'أقسام المقر:',
-       'الثاني · ' + halls.map(h => h.role).join('، '),
+       'الثاني · ' + halls.filter(h=>(context.programs.length ? context.programs : [undefined]).some(p=>campusDoor(h.id,context,p).access!=='hidden')).map(h => h.role).join('، '),
        ...directory.map(p => (faculty.includes(p) ? 'الأول' : 'الأرضي') + ' · ' + p.role + ' — ' + p.specialty)].join('\n'),
       'reception')
     if (shortcut.id === 'visitor') {
@@ -422,7 +435,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       return guide('visitor',
         'كـزائر ترى الحقائق العامة الحية فقط: ' + offers.length + ' برنامجًا مفتوحًا للتقديم' +
         (offers.length ? '، منها ' + offers.slice(0, 3).map(c => '«' + c.title + '»').join('، ') : '') +
-        '، و' + grants.length + ' منحة متاحة حاليًا' +
+        (context.grantStatus==='unverified' ? '، وتعذّر التحقق من حصر المنح حاليًا' : '، و' + grants.length + ' منحة متاحة حاليًا') +
         (grants.length ? '، منها ' + grants.slice(0, 3).map(c => '«' + c.title + '»').join('، ') : '') +
         '. لا ترى سجلات أي طالب. للخدمات الشخصية أنشئ حسابًا وأكّد بريدك ثم سجّل دخولك.\n' + emailSteps,
         'reception', offers.slice(0, 3).map(c => ({ label: 'طلب التحاق · ' + c.title, href: c.href })))
