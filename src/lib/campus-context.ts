@@ -1,3 +1,10 @@
+import { supervisorAppealScope } from './supervisor-appeal-scope'
+import { cutoff } from './campus-presence'
+import { getAcademicCohortScope, getCurrentCohortContentScope } from './cohort-curriculum-scope'
+import { visibleStudyBooks } from './learning-material-policy'
+import { visibleProgressUnits, unitProgress } from './unit-progress'
+import { supervisorStudentIds } from './supervisor-scope'
+import { isStudyAdmission, pendingAdmissionStatuses } from './admission-stats'
 import { parseStudentStudyMode, isHumanLecturerAdmission } from '@/lib/study-mode-choice'
 import { resolveAdmissionRequiredDocuments } from '@/lib/admission-required-documents'
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
@@ -7,17 +14,17 @@ import { isVerifiedStudent, studentAdmissionOwnershipWhere, studentPaymentOwners
 import { excludeTrainerPayments } from '@/lib/trainer-portal-scope'
 import { isGenericAllSpecializationsProgram } from '@/lib/program-tracks'
 import { ACADEMIC_RESEARCHER_SLUG, isAcademicResearchIntakeOpen } from '@/lib/academic-research'
-import { enrollmentArchiveMode, studyPeriodFields, OPEN_ENROLLMENT_STATUSES } from '@/lib/enrollment-status'
+import { canModifyEnrollmentStudy, canReadEnrollmentStudy, enrollmentArchiveMode, studyPeriodFields, OPEN_ENROLLMENT_STATUSES } from '@/lib/enrollment-status'
 import { isLecturesEnabledForProgram } from '@/lib/lectures/config'
 import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { countOccupiedSeats, scholarshipOrganizationEnabled } from '@/lib/scholarship-waitlist'
 import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessment-attempt-policy'
 
-type CampusProgram = { studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
+export type CampusProgram = { state?: "pending"|"waiting"|"unpaid"|"active"|"GRADUATED"|"EXPIRED"; study?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
 type CampusCard = { sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
-export type CampusContext = { admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
+export type CampusContext = { role?:string; staffSummary?:string; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
 
 const applicationLabels: Record<string, string> = {
   UPLOADING_DOCUMENTS: 'رفع المستندات', AWAITING_FEE: 'بانتظار رسوم التقديم', UNDER_REVIEW: 'قيد الدراسة',
@@ -166,15 +173,35 @@ async function modeCards(offers: CampusCard[]): Promise<CampusCard[]> {
   })
 }
 
-export async function readCampusContext(selectedProgramId?: string): Promise<CampusContext> {
+export async function readCampusContext(selectedProgramId?: string, includeExams = false): Promise<CampusContext> {
   const [user, publicView] = await Promise.all([getCurrentUser(), publicCards()])
   if (user?.role === 'ADMIN' && user.status === 'ACTIVE') {
     // Match the dashboard and never substitute zero when the read fails.
     const paidTransactions = await db.payment.count({ where: { status: 'PAID', refundClaim: null } }).catch(() => undefined)
-    return { ...publicView, cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], admin: true, paidTransactions, name: user.name, programs: [] }
+    const [requests, admissions, unpaid, visitors, appeals, training] = await Promise.all([
+      db.humanHandoffRequest.count({ where: { source: 'CAMPUS', status: { not: 'CLOSED' } } }),
+      db.admissionApplication.findMany({ where: { status: { in: pendingAdmissionStatuses } },
+        select: { programRef: { select: { slug: true, category: true } } } }),
+      db.payment.count({ where: { status: 'UNPAID', refundClaim: null } }),
+      db.campusPresence.count({ where: { room: 'visit', updatedAt: { gte: cutoff() } } }),
+      db.reopenAppeal.count({ where: { status: 'PENDING' } }),
+      db.campusPresence.count({ where: { room: 'visit', place: 'practice', updatedAt: { gte: cutoff() } } }),
+    ])
+    const staffSummary = 'طلبات الالتحاق المعلقة ' + admissions.filter(isStudyAdmission).length +
+      ' · طلبات المقر المفتوحة ' + requests + ' · الفواتير غير المسددة ' + unpaid +
+      ' · الحاضرون خلال آخر ٣٥ ثانية ' + visitors + ' · منهم في التدريب ' + training +
+      ' · التماسات إعادة الفتح المعلقة ' + appeals +
+      (paidTransactions == null ? '' : ' · العمليات المدفوعة ' + paidTransactions)
+    return { ...publicView, role: user.role, staffSummary, cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], admin: true, paidTransactions, name: user.name, programs: [] }
+  }
+  if (user?.status === 'ACTIVE' && user.role === 'SUPERVISOR') {
+    const [ids, scope] = await Promise.all([supervisorStudentIds(user), supervisorAppealScope(user)])
+    const appeals = scope ? await db.reopenAppeal.count({ where: { ...scope, status: 'PENDING' } }) : 0
+    return { ...publicView, role: user.role, name: user.name, programs: [], cards: [...publicView.cards, ...await modeCards(publicView.cards)],
+      staffSummary: 'عدد الطلاب المعيّنين لك في بوابة الإشراف ' + ids.length + ' · التماسات إعادة الفتح المعلقة ' + appeals }
   }
   if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) {
-    return { name: null, programs: [], ...publicView, cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(null)] }
+    return { name: user?.name ?? null, role: !user ? 'GUEST' : user.status !== 'ACTIVE' ? 'DISABLED' : 'UNVERIFIED', programs: [], ...publicView, cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(null)] }
   }
 
   // Ownership predicates are shared with the student portal. No record repair or writes on this path.
@@ -209,7 +236,7 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     invoicesFor(['UNPAID']),
     invoicesFor(['PAID', 'WAIVED']),
     db.enrollment.findMany({
-      where: { userId: user.id, status: { in: [...OPEN_ENROLLMENT_STATUSES, 'EXPIRED'] } },
+      where: { userId: user.id, status: { in: [...OPEN_ENROLLMENT_STATUSES, 'EXPIRED', 'PENDING_PAYMENT'] } },
       select: {
         id: true, programId: true, studyMode:true, status: true, createdAt: true, renewedUntil: true, extensionDays: true, certificateNo: true, completedUnits: true, finalScore: true,
         program: { select: { titleAr: true, ...studyPeriodFields } },
@@ -266,7 +293,11 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     const id = enrollment.programId
     const title = enrollment.program.titleAr
     const archive = enrollmentArchiveMode(enrollment, now)
-    const entry: CampusProgram = { id, title, supervisor: null }
+    if (enrollment.status === 'PENDING_PAYMENT') {
+      programs.push({ id, title, supervisor: null, applicantOnly: true, state: 'unpaid' })
+      continue
+    }
+    const entry: CampusProgram = { id, title, supervisor: null, state: archive ?? 'active', study: canModifyEnrollmentStudy(enrollment) }
     programs.push(entry)
     if (archive) {
       cards.push({ desk: archive === 'EXPIRED' ? 'exams-appeals' : 'research', programId: id, title,
@@ -286,6 +317,7 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     if (app) {
       if (!selectedProgramId || id === selectedProgramId) assessmentAdmissions.push(app.id)
       if (['HUMAN', 'HYBRID'].includes(app.supervisionMode) && app.supervisor?.status === 'ACTIVE' && app.supervisor.role === 'SUPERVISOR') {
+        entry.humanSupervisor = true
         entry.supervisor = app.supervisor.name
         // Keep direct writes in the canonical supervision page. The campus DTO
         // deliberately carries no recipient binding for a stale open form.
@@ -369,13 +401,15 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
   for (const app of applications) {
     // Requests can predate enrolment. Expose their program for filtering,
     // without granting study or supervision tools.
-    if (app.programId && !programs.some(p => p.id === app.programId)) {
-      programs.push({ id: app.programId, title: app.program, supervisor: null, applicantOnly: true, studyMode: parseStudentStudyMode(app.studyModeChoice) ?? undefined })
+    if (app.status !== 'REJECTED' && app.programId && !programs.some(p => p.id === app.programId)) {
+      programs.push({ id: app.programId, title: app.program, supervisor: null, applicantOnly: true, state: app.status === 'AWAITING_FEE' || app.status === 'AWAITING_TUITION' ? 'unpaid' : 'pending', studyMode: parseStudentStudyMode(app.studyModeChoice) ?? undefined })
     }
     const waiting = app.learningWaitingRegistration
     const reserved = waiting && waiting.userId === user.id && waiting.programId === app.programId &&
       !waiting.activatedAt && !waiting.releasedAt && app.status === 'AWAITING_TUITION'
-    if (reserved && app.programId && app.studyModeChoice === 'HUMAN_LECTURER' && !enrollments.some(e=>e.programId===app.programId)) {
+    const applicant = programs.find(p => p.id === app.programId && p.applicantOnly)
+    if (reserved && applicant) applicant.state = 'waiting'
+    if (reserved && app.programId && app.studyModeChoice === 'HUMAN_LECTURER' && !enrollments.some(e=>e.programId===app.programId && e.status !== 'PENDING_PAYMENT')) {
       const {cohortRefundBlockedUsers}=await import('./learning-cohort-refund-claims')
       const blocked=await cohortRefundBlockedUsers(db,app.programId,[user.id])
       if (!blocked.has(user.id)) cards.push({desk:'admissions-officer',programId:app.programId,title:app.program,
@@ -407,7 +441,7 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
             submissions.filter(t => t.admissionId === submission.admissionId).length !== 1) continue
         const flow = getServiceFlow(app.programRef.slug)
         if (flow ? !flow.isStudyProgram : app.programRef.category === 'SERVICE') continue
-        const registration = enrollments.find(e => e.programId === app.programId && ['ACTIVE','COMPLETED','CERTIFIED'].includes(e.status))
+        const registration = enrollments.find(e => e.programId === app.programId && e.status !== 'PENDING_PAYMENT')
         if (!registration ||
             graduationResearchRequirement(await readEnrollmentSnapshot(db, registration.id)) !== true) continue
         const date = submission.status === 'SCHEDULED' && submission.defenseDate
@@ -447,41 +481,63 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
   for (const [id, card] of held) if (!presentedCertificates.has(id)) cards.push(card)
   // Progress, semester-end/appeal state and installment state as live cards.
   try {
-    const own = enrollments.filter(e => !selectedProgramId || e.programId === selectedProgramId)
-    const units = own.length ? await db.unit.findMany({
-      where: { programId: { in: [...new Set(own.map(e => e.programId))] }, status: 'APPROVED' },
-      select: { id: true, programId: true, title: true, semester: true, order: true },
-      orderBy: [{ semester: 'asc' }, { order: 'asc' }],
-    }).catch(() => []) : []
+    const own = enrollments.filter(e => canReadEnrollmentStudy(e) && (!selectedProgramId || e.programId === selectedProgramId))
     const appeals = own.length ? await db.reopenAppeal.findMany({
       where: { userId: user.id, enrollmentId: { in: own.map(e => e.id) } },
       select: { enrollmentId: true, semester: true, status: true, decisionDeadline: true },
-      orderBy: { createdAt: 'desc' }, take: 10,
-    }).catch(() => []) : []
+      orderBy: { createdAt: 'desc' },
+    }).catch(() => null) : []
     const { getEnrollmentDeadline } = await import('@/lib/program-duration')
     const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeZone: 'Asia/Gaza' })
     for (const enrollment of own) {
-      const programUnits = units.filter(u => u.programId === enrollment.programId)
-      let done: string[] = []
-      try { const parsed = JSON.parse(enrollment.completedUnits || '[]'); if (Array.isArray(parsed)) done = parsed.filter(x => typeof x === 'string') } catch { /* unreadable progress is reported as unknown below */ }
-      const finished = programUnits.filter(u => done.includes(u.id))
-      const remaining = programUnits.filter(u => !done.includes(u.id))
-      if (programUnits.length) cards.push({ desk: 'academic-supervisor', programId: enrollment.programId, title: enrollment.program.titleAr,
-        detail: 'أنجزت ' + finished.length + ' من ' + programUnits.length + ' وحدة معتمدة (' +
-          Math.round(finished.length / programUnits.length * 100) + '٪)' +
-          (remaining.length ? ' · المتبقي ' + remaining.length + '، أولها «' + remaining[0].title + '» في الفصل ' + remaining[0].semester : ' · لا وحدات متبقية'),
-        label: 'تقدّمي في الوحدات', href: programLink(enrollment.programId) })
+      const id = enrollment.programId
+      const detailRequested = includeExams && (selectedProgramId === id || (!selectedProgramId && programs.length === 1))
+      const progressDetail = await (async () => {
+        const [academic, current, program] = await Promise.all([
+          getAcademicCohortScope(db, user.id, id), getCurrentCohortContentScope(db, user.id, id),
+          db.program.findUniqueOrThrow({ where: { id }, select: {
+            learningPlan: { select: { progressiveMaterialsEnabled: true } },
+            books: { where: visibleStudyBooks(user.id), select: { id: true } },
+            units: { orderBy: { order: 'asc' }, select: { id: true, title: true, semester: true,
+              sourceBookId: true, cohortCurriculumVersionId: true } },
+          } }),
+        ])
+        const done = JSON.parse(enrollment.completedUnits || '[]')
+        const result = unitProgress(program.units, academic.versionId, done)
+        if (detailRequested && canModifyEnrollmentStudy(enrollment)) {
+          const visible = visibleProgressUnits(program.units,current.versionId,
+            !!program.learningPlan?.progressiveMaterialsEnabled,new Set(program.books.map(b=>b.id)))
+          try {
+            const { studentExamSummary } = await import('./student-exam-summary')
+            const exams = await studentExamSummary(user.id,id,visible.map(u=>u.id))
+            for (const exam of exams) cards.push({desk:'exams-appeals',programId:id,...exam,label:'امتحانات البرنامج',href:programLink(id)})
+            if (!exams.length) cards.push({desk:'exams-appeals',programId:id,title:enrollment.program.titleAr,
+              detail:'لا يظهر امتحان وحدة أو فصل منشور ضمن المواد المتاحة لك.',label:'امتحانات البرنامج',href:programLink(id)})
+          } catch {
+            cards.push({desk:'exams-appeals',programId:id,title:enrollment.program.titleAr,
+              detail:'تعذّر التحقق من رصيد المحاولات الآن. افتح صفحة البرنامج للتحقق.',label:'امتحانات البرنامج',href:programLink(id)})
+          }
+        }
+        const [next] = visibleProgressUnits(result.remaining, current.versionId,
+          !!program.learningPlan?.progressiveMaterialsEnabled, new Set(program.books.map(b => b.id)))
+        return 'أنجزت ' + result.completedCount + ' من ' + result.totalUnits + ' وحدة (' + result.progress +
+          '٪) · المتبقي ' + result.remaining.length + (next && canModifyEnrollmentStudy(enrollment)
+            ? '، أول وحدة ظاهرة «' + next.title + '» في الفصل ' + next.semester : '')
+      })().catch(() => 'تعذّر التحقق من تقدم الوحدات. افتح البرنامج لتحديث السجل.')
+      cards.push({ desk: 'academic-supervisor', programId: id, title: enrollment.program.titleAr,
+        detail: progressDetail, label: 'تقدّمي في الوحدات', href: programLink(id) })
       const end = enrollment.renewedUntil ? new Date(enrollment.renewedUntil)
         : getEnrollmentDeadline(new Date(enrollment.createdAt), enrollment.program, enrollment.extensionDays ?? 0)
-      const ownAppeals = appeals.filter(a => a.enrollmentId === enrollment.id)
+      const ownAppeals = appeals?.filter(a => a.enrollmentId === enrollment.id)
       const archive = enrollmentArchiveMode(enrollment, now)
       cards.push({ desk: 'exams-appeals', programId: enrollment.programId, title: enrollment.program.titleAr,
         detail: [end ? 'تنتهي مدة الدراسة في ' + date.format(end) : 'لا تاريخ انتهاء محسوب لهذا التسجيل',
           archive === 'GRADUATED' ? 'التسجيل مكتمل، فلا التماس إعادة فتح لوحداته' :
           archive === 'EXPIRED' ? 'انتهت المدة، فالطريق طلب تجديد أو تمديد من لوحة الطالب لا التماس إعادة فتح' :
-          'التماس إعادة الفتح متاح داخل مدة الفصل للوحدة المنتهية نافذتها، ولا يفتح امتحان فصل',
-          ownAppeals.length ? 'آخر التماس: الفصل ' + ownAppeals[0].semester + ' · ' +
-            (({ PENDING: 'قيد المراجعة', APPROVED: 'مقبول', REJECTED: 'مرفوض', ARCHIVED: 'مؤرشف' } as Record<string,string>)[ownAppeals[0].status] ?? ownAppeals[0].status) : 'لا التماس إعادة فتح مسجل'].join(' · '),
+          '',
+          !ownAppeals ? 'تعذّر التحقق من الالتماسات' : ownAppeals.length ? ownAppeals.map(a=>'التماس الفصل ' + a.semester + ' · ' +
+            (({ PENDING: 'قيد المراجعة', APPROVED: 'مقبول', REJECTED: 'مرفوض', ARCHIVED: 'مؤرشف' } as Record<string,string>)[a.status] ?? a.status) +
+            (a.status==='PENDING' ? ' · مهلة البت حتى '+date.format(a.decisionDeadline) : '')).join('\n') : 'لا التماس إعادة فتح مسجل'].filter(Boolean).join(' · '),
         label: 'حالة الفصل والالتماس', href: programLink(enrollment.programId) })
     }
     const installment = await db.tuitionInstallmentAppeal.findMany({
@@ -500,5 +556,5 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
         label: 'حالة التقسيط', href: '/dashboard?tab=payments' })
     }
   } catch { /* facts above still stand without these cards */ }
-  return { name: user.name, programs, cards: [...cards, ...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], grantStatus: publicView.grantStatus }
+  return { role: user.role, name: user.name, programs, cards: [...cards, ...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], grantStatus: publicView.grantStatus }
 }

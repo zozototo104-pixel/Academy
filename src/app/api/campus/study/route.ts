@@ -3,7 +3,7 @@ import {db} from '@/lib/db'
 import {getCurrentUser} from '@/lib/auth'
 import {campusRateLimitResponse} from '@/lib/campus-rate-limit'
 import {pulse,leave,cutoff,digest,validTab} from '@/lib/campus-presence'
-import {enrollmentArchiveMode,studyPeriodFields} from '@/lib/enrollment-status'
+import {canModifyEnrollmentStudy,enrollmentArchiveMode,studyPeriodFields} from '@/lib/enrollment-status'
 import {isVerifiedStudent} from '@/lib/student-record-ownership'
 import {isStudyKind,encodeStudy,decodeStudy,canSeeStudyDetails,studyKindLabels,type StudyKind} from '@/lib/campus-study'
 import {canReadStudyUnitSource,visibleStudyBooks} from '@/lib/learning-material-policy'
@@ -51,7 +51,7 @@ async function resolveActivity(kind:StudyKind,activityId:string,userId:string){
     where:{userId_programId:{userId,programId}},
     include:{program:{select:{titleAr:true,...studyPeriodFields,learningPlan:{select:{progressiveMaterialsEnabled:true}}}}},
   })
-  if(!enrollment||enrollment.status!=='ACTIVE'||enrollmentArchiveMode(enrollment))return null
+  if(!enrollment||!canModifyEnrollmentStudy(enrollment))return null
   const linkedId=assignment?.unitId??guide?.unitId
   const source=unit??exam?.unit??(linkedId?await db.unit.findUnique({where:{id:linkedId},select:unitFields}):null)
   if(linkedId&&!source||source&&(source.status!=='APPROVED'||source.programId!==programId))return null
@@ -126,9 +126,9 @@ export async function GET(req:NextRequest){
       const enrollments=await db.enrollment.findMany({where:{userId:user.id},
         select:{status:true,certificateNo:true,renewedUntil:true,createdAt:true,extensionDays:true,
           program:{select:{titleAr:true,...studyPeriodFields}}}})
-      const active=enrollments.some(e=>e.status==='ACTIVE'&&!enrollmentArchiveMode(e))
+      const active=enrollments.some(e=>canModifyEnrollmentStudy(e))
       if(!active){
-        const graduated=enrollments.find(e=>e.status==='CERTIFIED'||e.status==='COMPLETED'||enrollmentArchiveMode(e)==='GRADUATED')
+        const graduated=enrollments.find(e=>enrollmentArchiveMode(e)==='GRADUATED')
         if(graduated)return result({code:'GRADUATED',
           error:'أنت تخرجت وتم إنهاء برنامجك'+(graduated.program?.titleAr?' «'+graduated.program.titleAr+'»':'')+'، ولا يوجد نشاط لك لمتابعة قراءة الوحدات أو حل الامتحانات والواجبات.',
           action:{label:'الانتقال لقاعة الخريجين',href:'/campus/graduation'}},403)

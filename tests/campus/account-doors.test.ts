@@ -1,0 +1,89 @@
+import { expect, test } from 'bun:test'
+import { campusDoor } from '../../src/lib/campus-door'
+import { answerCampusQuestion } from '../../src/lib/campus-talk'
+import { directory } from '../../src/components/campus/campus-data'
+import { unitProgress, visibleProgressUnits } from '../../src/lib/unit-progress'
+import type { CampusProgram, CampusContext } from '../../src/lib/campus-context'
+
+const rooms = ['lecture-hall','study-hall','practice','research-centre','meetings','graduation','alumni','career','international','lounge']
+const program = (state: CampusProgram['state']): CampusProgram => ({
+  state, id:'p', title:'برنامج تجريبي', supervisor:null, studyMode:'HUMAN_LECTURER',
+  humanSupervisor:state==='active', study:state==='active', applicantOnly:['pending','unpaid','waiting'].includes(state ?? ''),
+})
+const student = (state: CampusProgram['state']): CampusContext => ({
+  role:'STUDENT', name:'طالب', programs:[program(state)],
+  cards:[{desk:'lecturer',programId:'p',title:'المحاضرة',label:'جدول الدراسة',href:'/dashboard',detail:'الدفعة الأولى'}],
+})
+const guest:CampusContext = {role:'GUEST',name:null,programs:[],cards:[]}
+const supervisor = {...guest,name:'مشرف',role:'SUPERVISOR',staffSummary:'الطلاب المعيّنون 7'}
+const admin = {...guest,name:'إدارة',admin:true,role:'ADMIN',staffSummary:'طلبات المقر 8'}
+// E = enter, D = explanation with destination, H = hidden
+const cases:[CampusContext,string][] = [
+  [guest,'DHDDHDDDDD'], [student('pending'),'DDDDHDDDDD'], [student('unpaid'),'DDDDHDDDDD'],
+  [student('waiting'),'DDDDDDDEEE'], [student('active'),'EEEEEDDEEE'],
+  [student('GRADUATED'),'DDDEDEEEEE'], [student('EXPIRED'),'DDDDDDDDDD'],
+  [supervisor,'EEDEEDDEEE'], [admin,'EEDED'+'EEEEE'],
+]
+for (const [account,expected] of cases) {
+  const p = account.programs[0]
+  test('hall decisions for '+(p?.state ?? account.role),()=>{
+    rooms.forEach((id,i)=>{
+      const gate = campusDoor(id,account,p)
+      expect(gate.access).toEqual(({E:'enter',D:'door',H:'hidden'} as Record<string,typeof gate.access>)[expected[i]])
+      if(gate.access==='door') {
+        expect(gate.message.length).toBeGreaterThan(5)
+        expect(gate.href.startsWith('/')).toBeTrue()
+        expect(gate.label.length).toBeGreaterThan(0)
+      }
+    })
+  })
+  test('shortcuts for '+(p?.state ?? account.role),()=>{
+    for(const {topics} of directory) for(const {question} of topics){
+      const reply = answerCampusQuestion({desk:'reception',question},account)
+      expect(reply?.answer.trim()).toBeTruthy()
+      if(account.staffSummary) {
+        expect(reply?.answer).toContain(account.staffSummary)
+        expect(reply?.answer).not.toMatch(/فاتورتك|سجلك|مشرفك|سجّل الدخول/)
+        expect(reply?.actions?.length).toBeGreaterThan(0)
+      }
+      if(account===guest) expect(reply?.answer).not.toContain('برنامج تجريبي')
+    }
+  })
+}
+test('each enrollment has its own door and reading answer',()=>{
+  const context = student('active')
+  const graduate = {...program('GRADUATED'),id:'old'}
+  context.programs.push(graduate)
+  context.cards.push({desk:'academic-supervisor',label:'تقدّمي في الوحدات',detail:'50٪ · الوحدة التالية: مبادئ البحث',href:'/dashboard',title:'التقدم',programId:'p'})
+  const denied = campusDoor('study-hall',context,graduate)
+  expect(denied.access==='door'&&denied.href).toBe('/campus/graduation')
+  expect(campusDoor('study-hall',context,context.programs[0]).access).toBe('enter')
+  const query = {desk:'lecturer' as const,question:'شو برنامجي وشو عليا قراءة'}
+  expect(answerCampusQuestion(query,context)?.intent).toBe('choose-program')
+  const answer = answerCampusQuestion({...query,programId:'p'},context)?.answer
+  expect(answer).toContain('مبادئ البحث')
+  expect(answer).not.toContain('فاتورة')
+})
+test('progress counts the academic curriculum and only names visible reading',()=>{
+  const rows = ['a','b','c'].map(id=>({id,sourceBookId:id,cohortCurriculumVersionId:id==='c'?'other':null}))
+  const progress = unitProgress(rows,null,['a','a','c'])
+  expect(progress.progress).toBe(50)
+  expect(visibleProgressUnits(progress.remaining,null,true,new Set(['a']))).toEqual([])
+})
+test('the exam desk only answers for the selected program, even from another office',()=>{
+  const context=student('active')
+  context.programs.push({...program('active'),id:'other',title:'برنامج ثانٍ'})
+  for(const p of context.programs) context.cards.push({
+    desk:'exams-appeals', title:p.title, programId:p.id,label:'امتحانات البرنامج',
+    detail:p.id==='p'?'المتبقي 2':'المتبقي 5',href:'/dashboard/program/'+p.id,
+  })
+  const query = {desk:'exams-appeals' as const,question:'كم محاولة بقيت لي؟'}
+  expect(answerCampusQuestion(query,context)?.answer).toContain('اختر البرنامج')
+  for(const desk of ['exams-appeals','reception','lecturer'] as const) {
+    const reply = answerCampusQuestion({...query,desk,programId:'p'},context)
+    expect(reply?.answer).toContain('المتبقي 2')
+    expect(reply?.answer).not.toContain('المتبقي 5')
+    expect(reply?.actions?.map(a=>a.href)).toEqual(['/dashboard/program/p'])
+  }
+  expect(answerCampusQuestion({...query,programId:'unauthorized'},context)).toBeNull()
+})

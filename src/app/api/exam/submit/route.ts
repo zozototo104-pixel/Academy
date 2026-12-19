@@ -1,3 +1,4 @@
+import { countedExamAttempts } from '@/lib/exam-attempt-count'
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
@@ -12,7 +13,6 @@ import { EXAM_ATTEMPT_POLICY_SINCE, getExamMaxAttempts, shouldRevealCorrectAnswe
 
 const UNIT_EXAM_DURATION_MIN = Math.max(1, Number(process.env.AACT_UNIT_EXAM_DURATION_MIN || 60))
 const UNIT_EXAM_SUBMIT_GRACE_MS = 2 * 60 * 1000
-const COMPLETED_UNIT_ATTEMPT_STATUSES = ['GRADED', 'EXPIRED', 'NEEDS_REVIEW']
 const HIDDEN_CORRECT_ANSWER_FEEDBACK = 'إجابة غير صحيحة — راجع هذا المفهوم في الوحدة'
 
 interface SubmitAnswer {
@@ -163,7 +163,7 @@ export async function POST(req: NextRequest) {
 
     const maxAttempts = await getExamMaxAttempts('UNIT')
     const completedAttemptsBeforeSubmit = typeof db.examAttempt.count === 'function'
-      ? await db.examAttempt.count({ where: { userId: user.id, examId, status: { in: COMPLETED_UNIT_ATTEMPT_STATUSES }, createdAt: { gte: EXAM_ATTEMPT_POLICY_SINCE } } })
+      ? await db.examAttempt.count({ where: { ...countedExamAttempts(user.id, EXAM_ATTEMPT_POLICY_SINCE), examId } })
       : 0
 
     const allowedQuestionIds = new Set(exam.questions.map((q) => q.id))

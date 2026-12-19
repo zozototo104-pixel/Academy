@@ -1,3 +1,4 @@
+import { asksExamRecord } from '@/lib/campus-intents'
 import { countCampus, deskProfile } from '@/lib/campus-hub'
 import { explainCampusReply } from '@/lib/campus-agent'
 import { NextRequest, NextResponse } from 'next/server'
@@ -31,7 +32,8 @@ export async function POST(request: NextRequest) {
     // Re-read only what the current cookie can see. Never accept client-supplied
     // context, transcripts, identity, supervisor, balances or links as evidence.
     const previous = typeof body.previous === 'string' && body.previous.length <= 500 ? body.previous : undefined
-    const reply = answerCampusQuestion(query, await readCampusContext(query.programId), previous)
+    const context = await readCampusContext(query.programId, asksExamRecord(query.question))
+    const reply = answerCampusQuestion(query, context, previous)
     if (!reply) {
       return NextResponse.json({ error: 'هذا البرنامج غير متاح في جلستك. حدّث المقر واختر برنامجًا من القائمة.' }, { status: 403, headers })
     }
@@ -45,7 +47,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({...reply,source:'records',answer:'الصوت مجاني ومفعّل تلقائيًا لحساب الإدارة مع جميع الموظفين. وافق على استخدام الصوت، اضغط «بدء المحادثة الصوتية» واسمح للمتصفح باستخدام الميكروفون.'},{headers})
     }
     const approved=profile?.faq.find(pair=>pair.q===query.question)
-    const result=approved?{...reply,answer:reply.answer+'\n\nمن إدارة المكتب\n'+approved.a,source:'records'}:
+    const result=context.role && context.role !== 'GUEST' ? {...reply,source:'records'} : approved?{...reply,answer:reply.answer+'\n\nمن إدارة المكتب\n'+approved.a,source:'records'}:
       profile?.ai===false||target?.ai===false?{...reply,source:'records'}:await explainCampusReply(query, reply, previous,target?.instructions)
     await countCampus(office,result.source==='ai'?'ai':'records').catch(()=>null)
     return NextResponse.json(result, { headers })

@@ -21,7 +21,6 @@ test('live seats isolate rooms, reserve once, reject collisions and ignore a sta
     mock.module('@/lib/db',()=>({db}))
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>user}))
     mock.module('@/lib/student-record-ownership',()=>({isVerifiedStudent:u=>u?.role==='STUDENT'}))
-    mock.module('@/lib/enrollment-status',()=>({enrollmentArchiveMode:()=>null,studyPeriodFields:{}}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     const {GET,POST}=await import('./src/app/api/campus/presence/route')
     const {seatChoice}=await import('./src/lib/campus-presence')

@@ -27,7 +27,8 @@ test('study hall: platform pulse seats student, details only for admin/assigned 
       'two:p2':{id:'e2',status:'ACTIVE',program:{titleAr:'ماجستير إدارة الأعمال'}}}
     const enrollmentLists={one:[enrollments['one:p1']],two:[enrollments['two:p2']],
       grad:[{status:'CERTIFIED',certificateNo:'C1',program:{titleAr:'دبلوم إدارة الأزمات'}}],
-      done:[{status:'COMPLETED',certificateNo:null,program:{titleAr:'ماجستير إدارة الأعمال'}}],
+      legacy:[{status:'COMPLETED',certificateNo:null}],
+      done:[{status:'COMPLETED',certificateNo:'C3',program:{titleAr:'ماجستير إدارة الأعمال'}}],
       both:[{status:'CERTIFIED',certificateNo:'C2',program:{titleAr:'برنامج منتهٍ'}},enrollments['one:p1']],
       waiting:[{status:'SUPERVISOR_ASSIGNED',program:{titleAr:'برنامج منتظر'}}]}
     const db={campusPresence:table,$transaction:async f=>f({campusPresence:table}),
@@ -48,7 +49,6 @@ test('study hall: platform pulse seats student, details only for admin/assigned 
     mock.module('@/lib/db',()=>({db}))
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>user}))
     mock.module('@/lib/student-record-ownership',()=>({isVerifiedStudent:u=>u?.role==='STUDENT'}))
-    mock.module('@/lib/enrollment-status',()=>({enrollmentArchiveMode:e=>e.status==='CERTIFIED'||(e.status==='COMPLETED'&&e.certificateNo)?'GRADUATED':e.status==='EXPIRED'?'EXPIRED':null,studyPeriodFields:{},STUDY_READ_ENROLLMENT_STATUSES:['ACTIVE']}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/progression',()=>({progressionGate:async()=>({open:false})}))
     mock.module('@/lib/cohort-curriculum-scope',()=>({getCurrentCohortContentScope:async()=>({versionId:'current'})}))
@@ -168,6 +168,8 @@ test('study hall: platform pulse seats student, details only for admin/assigned 
       assert.deepEqual(blocked.body.action,{label:'الانتقال لقاعة الخريجين',href:'/campus/graduation'})
       assert.ok(!('people' in blocked.body))
     }
+    user={id:'legacy',role:'STUDENT'}
+    assert.equal((await view()).status,200)
     // Graduate in one program but active in another keeps the hall.
     user={id:'both',role:'STUDENT'}
     assert.equal((await view()).status,200)

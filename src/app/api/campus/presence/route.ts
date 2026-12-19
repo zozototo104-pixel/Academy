@@ -86,7 +86,7 @@ export async function POST(req:NextRequest){
       }else{
         const e=await db.enrollment.findUnique({where:{userId_programId:{userId:user.id,programId:scope}},include:{program:{select:studyPeriodFields}}})
         if(!e)return denied()
-        const completed=e.status==='COMPLETED'||e.status==='CERTIFIED'
+        const completed=enrollmentArchiveMode(e)==='GRADUATED'
         if(['alumni','graduation'].includes(place)?!completed:!(place==='research-centre'&&completed)&&(e.status!=='ACTIVE'||enrollmentArchiveMode(e)))return denied()
       }
     }

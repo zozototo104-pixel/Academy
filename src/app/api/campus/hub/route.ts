@@ -5,7 +5,7 @@ import {directory,halls} from '@/components/campus/campus-data'
 import {accessUser,save} from '@/lib/campus-access'
 import {countCampus,month,prefix,type Profile} from '@/lib/campus-hub'
 import {campusRateLimitResponse} from '@/lib/campus-rate-limit'
-import {makeBasicEmailHtml,sendMail} from '@/lib/mail'
+import {notifyHandoffAdmins} from '@/lib/human-handoff'
 
 export const dynamic='force-dynamic'
 const headers={'Cache-Control':'private, no-store',Vary:'Cookie, Authorization'}
@@ -63,16 +63,11 @@ export async function POST(req:NextRequest){
       const ticket=await db.humanHandoffRequest.create({data:{source,requesterId:user.id,name:user.name,email:user.email,subject,message,sourceRef:location.id},select:{id:true}})
       const title='طلب مراجعة بشرية من المقر'
       const text=[`طلب جديد من المقر: ${subject}`,`من: ${user.name} (${user.email})`,'',message].join('\n')
-      const link='/admin?tab=books'
+      const link='/admin?tab=campus'
       const admins=await db.user.findMany({where:{role:'ADMIN',status:'ACTIVE'},select:{id:true,email:true}}).catch(()=>[])
       const others=admins.filter(a=>a.id!==user.id)
-      if(others.length)await db.notification.createMany({data:others.map(a=>({userId:a.id,type:'AGENT',title,body:text.slice(0,1800),link}))}).catch(()=>{})
-      const emails=Array.from(new Set(others.map(a=>a.email).filter(Boolean)))
-      if(emails.length){
-        const appUrl=(process.env.NEXT_PUBLIC_APP_URL||process.env.APP_URL||process.env.NEXTAUTH_URL||'').replace(/\/$/,'')
-        const sent:any=await sendMail({to:emails,subject:title,html:makeBasicEmailHtml(title,text,appUrl?appUrl+link:link),text}).catch((e:any)=>({ok:false,error:e?.message||'mail failed'}))
-        await db.emailLog.create({data:{to:emails.join(','),subject:title,event:'CAMPUS_TICKET_REQUEST',status:sent?.ok?(sent?.skipped?'SKIPPED':'SENT'):'FAILED',error:sent?.ok?null:(sent?.error||'mail failed')}}).catch(()=>{})
-      }
+      const appUrl=(process.env.NEXT_PUBLIC_APP_URL||process.env.APP_URL||process.env.NEXTAUTH_URL||'').replace(/\/$/,'')
+      await notifyHandoffAdmins(others,text,link,appUrl+link,title,'CAMPUS_TICKET_REQUEST')
       return result(ticket)
     }
     if(user.role!=='ADMIN')return deny()

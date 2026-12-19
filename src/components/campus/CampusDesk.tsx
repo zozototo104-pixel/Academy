@@ -12,9 +12,9 @@ import {Review} from "./CampusHub";
 import type {Profile} from "../../lib/campus-hub";
 import CampusCall from "./CampusCall";
 
-export type Program = { studyMode?:string; id: string; title: string; supervisor?: string | null; applicantOnly?: boolean };
-type Card = { sessionId?:string; desk: string; title: string; detail: string; href: string; label: string; programId?: string; startsAt?: string; endsAt?: string };
-export type VisitData = { admin?: boolean; name: string | null; programs: Program[]; cards: Card[]; grantStatus?: "verified" | "unverified" };
+export type Program = import('../../lib/campus-context').CampusProgram;
+export type VisitData = import('../../lib/campus-context').CampusContext;
+type Card = VisitData["cards"][number];
 
 export function useVisitData(onClear?: () => void) {
   const [data, setData] = useState<VisitData | null>();
@@ -117,7 +117,7 @@ function answerActions(reply: Reply) {
   // per-intent fallback buttons (e.g. researcher portal for a graduate).
   const actions = new Map<string, string>();
   for (const { href, label } of reply.actions ?? []) {
-    if (href === "/admin" || href === "/campus" || href === "/campus/graduation" || href === "/contact" || href === "/login" ||
+    if (href === "/admin?tab=campus" || href.startsWith("/supervisor?section=") || href === "/admin" || href === "/campus" || href === "/campus/graduation" || href === "/contact" || href === "/login" ||
         /^\/(?:apply|dashboard)(?:[/?]|$)/.test(href)) actions.set(href, label);
   }
   return Array.from(actions);
@@ -242,7 +242,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
         onClick={() => { void ask(text); }}>{text}</button>)}
     </div>}
     {profile?.faq.map(({q},i)=><button key={i} className="m-1 rounded-lg bg-teal-800 p-2 text-sm" disabled={pending} onClick={()=>void ask(q)}>{q}</button>)}
-    {data.name && <CampusPass plan="voice" disabledOffice={profile?.voice===false}><CampusCall desk={desk} programId={academicProgram?.id} allowLive={profile?.ai!==false} pitch={profile?.pitch} ask={text=>ask(text,true)} disabled={pending} /></CampusPass>}
+    {data.name && data.role!=="UNVERIFIED" && data.role!=="DISABLED" && (!data.programs.length || data.programs.some(p=>p.state!=="EXPIRED")) && <CampusPass plan="voice" disabledOffice={profile?.voice===false}><CampusCall desk={desk} programId={academicProgram?.id} allowLive={profile?.ai!==false} pitch={profile?.pitch} ask={text=>ask(text,true)} disabled={pending} /></CampusPass>}
     {reply && <div aria-live="polite" className="my-2 whitespace-pre-line rounded-xl bg-sky-900/50 p-3 text-sm leading-6">
       <div className="mb-2 text-xs text-sky-100">{submitted}</div>
       {reply.source && <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "من دليل المقر والبيانات المتاحة"}</div>}
@@ -258,7 +258,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
           <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => openLibrary("unit")}>شروح الوحدات</button>
           <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => openLibrary("research")}>الأبحاث العلمية</button>
         </div>}
-      {data.name && academicProgram && !academicProgram.applicantOnly && !reply.answer.includes("اختر البرنامج المقصود") &&
+      {data.name && academicProgram && academicProgram.study && !reply.answer.includes("اختر البرنامج المقصود") &&
         ["progress", "semester-two", "appeal", "attempts", "renew"].includes(reply.intent ?? "") &&
         <AcademicAnswer key={academicProgram.id + submitted} programId={academicProgram.id} question={submitted}
           exams={["appeal", "attempts", "renew"].includes(reply.intent ?? "")} />}

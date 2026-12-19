@@ -164,7 +164,7 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
         <button className={btn} onClick={()=>openService({href:"/dashboard/program/"+encodeURIComponent(selected.id),label:"استكمال الدراسة"})}>استكمال الدراسة والاختبارات</button>
         <p>تظهر أيضًا أي لقاءات مشتركة يتيحها لك البرنامج.</p>
       </div>}
-      <CampusBoard key={program} programId={program} initial={program?"":props.initialSession}/>
+      <CampusBoard key={selected?.id ?? program} programId={selected?.id ?? program} initial={program?"":props.initialSession}/>
     </>:<SharedSpace key={"space-"+id} place={id} programs={programs}/>}
     {data&&<Review key={"review-"+id} desk={id} tickets={props.tickets} service={requests[id]}/>}
     {props.news&&<p className="whitespace-pre-line rounded-xl bg-amber-100 p-3">{props.news}</p>}
@@ -177,8 +177,8 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
       <div className="flex flex-wrap gap-2"><a className={btn} href="/dashboard?tab=lectures" target="_blank" rel="noopener noreferrer">دخول المحاضرات الرسمية ↗</a>
       <button className={btn} onClick={()=>choose("lecturer",selected?.id)}>اسأل المحاضر الافتراضي</button><button className={btn} onClick={()=>library("unit")}>شرائح من المحاضرات المنشورة</button></div>
       <p className="text-sm">اضغط «دخول القاعة» ثم «بدء المشاركة». يفتح الانضمام قبل المحاضرة بربع ساعة عند إتاحتها. داخل لقاء Zoom افتح «التفاعلات» ثم «رفع اليد» وانتظر السماح بالكلام. للتراجع اختر «خفض اليد». السبورة أسفل دروس التعريف شخصية.</p>
-      <label>دروس التعريف بالأكاديمية <select className={input} value={lesson} onChange={e=>select(Number(e.target.value))}>{lessons.map(([name],i)=><option key={name} value={i}>{name}</option>)}</select></label>
-      <Slides key={lesson} text={lessons[lesson][1]}/>
+      {data?.role==="GUEST" && <><label>دروس التعريف بالأكاديمية <select className={input} value={lesson} onChange={e=>select(Number(e.target.value))}>{lessons.map(([name],i)=><option key={name} value={i}>{name}</option>)}</select></label>
+      <Slides key={lesson} text={lessons[lesson][1]}/></>}
     </>}
   </dialog>;
 }

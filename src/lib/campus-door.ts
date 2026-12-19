@@ -1,0 +1,46 @@
+import type { CampusContext, CampusProgram } from './campus-context'
+
+export function campusDoor(id: string, account: CampusContext, p?: CampusProgram) {
+  const allow = { access: 'enter' as const }
+  const hide = { access: 'hidden' as const }
+  const deny = (message: string, label: string, href: string) => ({ access: 'door' as const, message, label, href })
+  const alumni = id === 'graduation' || id === 'alumni'
+  const social = ['international', 'lounge', 'career'].includes(id)
+  if (account.role === 'DISABLED') return social ? hide : deny('الحساب موقوف.', 'تواصل مع الإدارة', '/contact')
+  if (account.admin) return ['practice','meetings'].includes(id)
+    ? deny('متابعة الإدارة متاحة من لوحة المقر.', 'متابعة المقر', '/admin?tab=campus') : allow
+  if (account.role === 'SUPERVISOR') return alumni || id === 'practice'
+    ? deny(account.staffSummary ?? 'تابع طلابك من بوابة الإشراف.', 'طلابي', '/supervisor') : allow
+  if (!p) {
+    if (id === 'meetings' || id === 'study-hall') return hide
+    if (alumni) return deny('هذه القاعة لخريجي الأكاديمية.', 'تحقق من شهادة', '/verify')
+    if (id === 'research-centre') return deny('يمكنك تصفح الأبحاث المنشورة.', 'المكتبة', '/campus')
+    return deny('تفتح القاعة بعد تفعيل التسجيل في البرنامج.', 'البرامج والقبول', '/apply')
+  }
+  const name = '«' + p.title + '»'
+  const cards = account.cards.filter(c => c.programId === p.id)
+  const progress = cards.find(c => c.label === 'تقدّمي في الوحدات')
+  const dashboard = '/dashboard/program/' + encodeURIComponent(p.id)
+  if (p.state === 'EXPIRED') return deny('انتهت مدة ' + name + '. راجع خيارات التجديد.', 'التجديد', dashboard)
+  if (p.applicantOnly) {
+    if (p.state === 'waiting' && social) return allow
+    if (id === 'meetings' && p.state !== 'waiting') return hide
+    const waiting = p.state === 'waiting'
+    const card = cards.find(c => waiting ? c.label.startsWith('التحويل مجانًا') :
+      p.state === 'unpaid' ? c.label === 'مراجعة الفاتورة' : c.label === 'تتبّع الطلب')
+    return deny(name + ' · ' + (waiting ? 'بانتظار إطلاق الدفعة' : p.state === 'unpaid'
+      ? 'استكمل الدفع والقبول أولًا' : 'طلب القبول قيد الدراسة'), card?.label ?? 'لوحتي', card?.href ?? '/dashboard')
+  }
+  if (social || id === 'research-centre') return allow
+  if (p.state === 'GRADUATED') return alumni ? allow : deny('أنت تخرجت وتم إنهاء برنامجك ' + name +
+    (id === 'study-hall' ? '، ولا يوجد نشاط لك لمتابعة قراءة الوحدات أو حل الامتحانات والواجبات.' :
+      id === 'meetings' ? ' وانتهى الإشراف.' : ' ولا توجد أنشطة قادمة لهذا التسجيل.'),
+    'الانتقال لقاعة الخريجين', '/campus/graduation')
+  if (alumni) return deny('هاي للخريجين وانت لم ينتهِ برنامجك ' + name + ' بعد. ' +
+    (progress?.detail ?? 'راجع حالة الإتمام في برنامجك.'), 'فتح البرنامج', dashboard)
+  if (id === 'meetings' && !p.humanSupervisor) return deny('لا يظهر مشرف بشري معيّن لبرنامج ' + name, 'الإشراف', dashboard + '?tab=supervision')
+  if (id === 'lecture-hall' && (p.studyMode !== 'HUMAN_LECTURER' || !cards.some(c => c.sessionId || c.label === 'جدول الدراسة')))
+    return deny(name + (p.studyMode === 'AI_SELF_STUDY' ? ' بنمط الدراسة الذاتية.' : ' لا يظهر جدول محاضرات متاح.'), 'فتح البرنامج', dashboard)
+  if (id === 'study-hall' && !p.study) return deny('لا يوجد نشاط دراسة متاح في ' + name, 'فتح البرنامج', dashboard)
+  return allow
+}

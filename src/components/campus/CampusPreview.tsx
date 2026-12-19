@@ -22,6 +22,7 @@ import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
 import { CampusAmbience } from "./CampusAmbience";
 import { CampusLibrary, type Shelf } from "./CampusLibrary";
 import { CampusService, ServiceFallback, type Service } from "./CampusService";
+import { campusDoor } from '../../lib/campus-door';
 import { CampusDesk, useVisitData } from "./CampusDesk";
 import { deskFor, visits } from "./campus-services";
 import { CAMPUS_VISITOR_MODEL } from "./campus-avatars";
@@ -387,7 +388,15 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     }
     setLibrary(shelf);
   };
+  const [doorProgram, pickDoorProgram] = useState("");
+  const hidden = halls.filter(h=>!data || (data.programs.length ? data.programs : [undefined])
+    .every(p=>campusDoor(h.id,data,p).access==="hidden")).map(h=>h.id);
+  const chosen = data?.programs.find(p=>p.id===doorProgram) ?? (data?.programs.length===1 ? data.programs[0] : undefined);
+  const door = activity && data && (chosen || !data.programs.length) ? campusDoor(activity,data,chosen) : null;
+  const hallData = data && chosen ? {...data, programs:[chosen], cards:data.cards.filter(c=>!c.programId||c.programId===chosen.id)} : data;
   const openStop = (stop:Stop,walk=false,explore=false) => {
+    if(hidden.includes(stop.id)) return;
+    pickDoorProgram("");
     if ("room" in stop) return move(stop.id,walk,undefined,true);
     if (talkingTo) closeDialogue();
     setShowMap(false);setOverview(false);apiRef.current?.setOverview(false);
@@ -405,6 +414,10 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
       if(!inLibrary) apiRef.current?.library();
       setLibrary("research");
     } else {
+      if(!data || data.programs.length>1 || campusDoor(stop.id,data,data.programs[0]).access!=="enter"){
+        setActivity(stop.id);
+        return;
+      }
       if(hall!==stop.id) apiRef.current?.wing(stop.id);
       if(explore && status==="ready"){
         apiRef.current?.setPaused(false);
@@ -422,7 +435,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
   const floorIndex=wing?2:up?1:0;
   const interestCard=data?.cards.find(c=>c.label==="فتح طلب الالتحاق" && c.programId===interest);
   const arrived=!!destination && (nearId===destination.id || hall===destination.id || (inLibrary && destination.id==="library"));
-  const hallLabel=halls.find(h=>h.id===hall)?.role;
+  const hallLabel=hall && hidden.includes(hall) ? undefined : halls.find(h=>h.id===hall)?.role;
 
   return (
     <main dir="rtl" className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
@@ -432,9 +445,20 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
       <div className={talkingTo || showMap || status === "loading" ? "hidden" : "absolute bottom-16 right-3 z-50 flex flex-col items-end gap-2"}>
         <CampusAmbience quiet={!!talkingTo || !!service || !!library || !!activity || status === "loading"} />
         {status === "ready" && <button type="button" className="rounded-full bg-[#e7ce9d] px-3 py-2 text-xs font-black text-[#132443]" onClick={() => openLibrary("research")}>{inLibrary ? "تصفّح الرفوف" : "المكتبة العامة"}</button>}
-        {status === "ready" && <button type="button" className="rounded-full bg-teal-800 px-3 py-2 text-xs font-black text-white" onClick={() => openStop(studyStop)}>قاعة المذاكرة</button>}
+        {!hidden.includes("study-hall") && status === "ready" && <button type="button" className="rounded-full bg-teal-800 px-3 py-2 text-xs font-black text-white" onClick={() => openStop(studyStop)}>قاعة المذاكرة</button>}
       </div>
-      {activity==="study-hall" ? <StudyRoom close={leaveHall}/> : activity && <Hall initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={data} openService={service=>{leaveHall();setService(service);}} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
+       {activity && door?.access!=="enter" ?
+        <section role="dialog" aria-modal="true" aria-label="دخول القاعة" className="absolute inset-0 z-[100] grid place-items-center bg-black/70 p-5">
+          <div className="max-h-[85dvh] w-full max-w-md space-y-4 overflow-auto rounded-2xl bg-white p-6 text-slate-900">
+            <button className="p-3" onClick={leaveHall}>عودة للمقر ×</button>
+            {door?.access==="door" ? <><p>{door.message}</p>
+              {activity==="research-centre" ? <button className="p-3" onClick={()=>{leaveHall();openLibrary("research")}}>تصفّح الأبحاث المنشورة</button> :
+              <a className="block rounded-xl bg-teal-800 p-3 text-center text-white" href={door.href}>{door.label}</a>}</> :
+              !data ? <button onClick={retry}>تحديث بيانات الحساب</button> :
+              <><p>اختر البرنامج لدخول القاعة</p>{data.programs.filter(p=>campusDoor(activity,data,p).access!=="hidden").map(p=>
+                <button key={p.id} className="block w-full rounded-xl bg-teal-800 p-3 text-white" onClick={()=>pickDoorProgram(p.id)}>{p.title}</button>)}</>}
+          </div>
+        </section> : activity==="study-hall" ? <StudyRoom close={leaveHall}/> : activity && <Hall initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={hallData} openService={service=>{leaveHall();setService(service);}} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
       {library && <CampusLibrary start={library} close={() => {
         setLibrary(null);
         if (!talkingTo) apiRef.current?.setPaused(false);
@@ -558,10 +582,10 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
           <button type="button" aria-haspopup="dialog" className="rounded-full border border-amber-200/50 bg-[#102442] px-4 py-2.5 shadow-lg" onClick={openLift}>المصعد ↕</button>
         </nav>
       )}
-      {showMap && <CampusMap counts={live?.counts} api={apiRef} close={closeMap} choose={openStop} current={destination} canWalk={status==="ready"}/>}
+      {showMap && <CampusMap hidden={hidden} counts={live?.counts} api={apiRef} close={closeMap} choose={openStop} current={destination} canWalk={status==="ready"}/>}
       {status==="ready" && !talkingTo && !showMap && <>
         {destination && <Navigator api={apiRef} stop={destination} open={openMap} arrived={arrived} goFloor={()=>goFloor(floorOf(destination.id))} cancel={()=>{apiRef.current?.guide(null);setDestination(null);}}/>}
-        {wing && !activity && !destination && hall==="lecture-hall" && data?.name && <LectureDoor enter={id=>{enterSession(id);openStop(halls[0]);}}/>}
+        {wing && !activity && !destination && hall==="lecture-hall" && data?.name && data.programs.length===1 && campusDoor(hall,data,data.programs[0]).access==="enter" && <LectureDoor enter={id=>{enterSession(id);openStop(halls[0]);}}/>}
         {wing && <button type="button" className="absolute bottom-[22%] left-1/2 z-20 -translate-x-1/2 rounded-xl bg-teal-800 px-4 py-3 text-xs font-bold" onClick={()=>hall?openStop(stops.find(s=>s.id===hall)!):openMap()}>{hallLabel?"دخول · "+hallLabel:"دليل القاعات"}</button>}
       </>}
       {status === "loading" && (
@@ -609,7 +633,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
             <button type="button" className="mb-3 rounded-xl bg-teal-800 px-5 py-3 font-bold" onClick={openMap}>خريطة المقر والقاعات</button>
             <button type="button" onClick={retryScene} className="mb-4 rounded-full bg-teal-800 px-4 py-2 font-bold">{status === "simple" ? "تشغيل التجوّل الثلاثي الأبعاد" : "إعادة تشغيل التجوّل"}</button>
             <button type="button" className="mb-4 block w-full rounded-xl bg-[#eed29a] px-4 py-3 font-bold text-slate-900" onClick={() => openLibrary("research")}>المكتبة العامة · الأبحاث والكتب وشروح الوحدات</button>
-            <button type="button" className="mb-4 block w-full rounded-xl bg-teal-800 px-4 py-3 font-bold text-white" onClick={() => openStop(studyStop)}>قاعة المذاكرة · من يذاكر الآن</button>
+            {!hidden.includes("study-hall") && <button type="button" className="mb-4 block w-full rounded-xl bg-teal-800 px-4 py-3 font-bold text-white" onClick={() => openStop(studyStop)}>قاعة المذاكرة · من يذاكر الآن</button>}
             {[...CAMPUS_ROOMS, {id:"faculty", name:"الطابق الأول", tagline:"المشرفون والمحاضرون والامتحانات والبحوث"}].map((r) => (
               <div key={r.id} className="mb-3 rounded-2xl border border-white/12 bg-white/5 p-3">
                 <h3 className="font-black">{r.name}</h3>
@@ -721,7 +745,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
           </select>}
           <p aria-live="polite" className="mb-3 text-sm leading-6">{talkingTo.greeting}</p>
           {talkingTo.id==="reception" && data && <Reception enterLecture={id=>{enterSession(id);openStop(halls[0]);}} data={data} openService={setService} choose={id=>move(id,false)} interest={chooseInterest}/>}
-          {program && !applicant &&
+          {program && program.study && !applicant &&
             ["academic-supervisor", "advisor", "exams-appeals", "faculty-exams"].includes(talkingTo.id) &&
             <CampusAcademic key={program.id} programId={program.id} />}
           {data && <Review key={talkingTo.id} desk={talkingTo.id} tickets={hub?.tickets}/>}

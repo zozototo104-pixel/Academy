@@ -41,9 +41,9 @@ export function nextDirection(point:Point,path:Vec2[]) {
 const x=(p:Vec2)=>420+p.x*20;
 const y=(p:Vec2)=>280+p.z*20;
 const scheme=["0 0 840 560","80 114 680 325","0 72 840 416"];
-function Plan({floor,point,selected,select,small=false}:{floor:number;point?:Point;selected?:Stop;select?:(s:Stop)=>void;small?:boolean}) {
+function Plan({hidden=[],floor,point,selected,select,small=false}:{hidden?:string[];floor:number;point?:Point;selected?:Stop;select?:(s:Stop)=>void;small?:boolean}) {
   const walls=[WALL_COLLIDERS,upperWalls,hallWalls][floor];
-  const pins=stops.filter(s=>floorOf(s.id)===floor);
+  const pins=stops.filter(s=>!hidden.includes(s.id)&&floorOf(s.id)===floor);
   const path=point ? pathFor(point,selected):[];
   const lift=liftStop(floor);
   const stair=stairLanding(floor===1);
@@ -71,7 +71,7 @@ function Plan({floor,point,selected,select,small=false}:{floor:number;point?:Poi
 }
 const chip="rounded-xl px-3 py-2 text-xs font-bold";
 type SceneRef={current:CampusSceneApi|null};
-export function CampusMap({counts,api,close,choose,current,canWalk}:{counts?:Snapshot['counts'];api:SceneRef;close:()=>void;choose:(s:Stop,walk:boolean,explore?:boolean)=>void;current?:Stop|null;canWalk:boolean}) {
+export function CampusMap({hidden=[],counts,api,close,choose,current,canWalk}:{hidden?:string[];counts?:Snapshot['counts'];api:SceneRef;close:()=>void;choose:(s:Stop,walk:boolean,explore?:boolean)=>void;current?:Stop|null;canWalk:boolean}) {
   const dialog=useRef<HTMLDialogElement>(null);
   const [point,setPoint]=useState<Point>();
   const [floor,show]=useState(0);
@@ -84,7 +84,7 @@ export function CampusMap({counts,api,close,choose,current,canWalk}:{counts?:Sna
     el?.showModal();
     return ()=>el?.close();
   },[api]);
-  const matches=query.trim()?findStops(query):stops.filter(s=>floorOf(s.id)===floor);
+  const matches=(query.trim()?findStops(query):stops.filter(s=>floorOf(s.id)===floor)).filter(s=>!hidden.includes(s.id));
   const pick=(s:Stop)=>{select(s);show(floorOf(s.id));};
   const changing=point && selected && floorOf(selected.id)!==point.floor;
   return <dialog id="campus-map" ref={dialog} aria-label="خريطة المقر" onCancel={e=>{e.preventDefault();close();}}
@@ -101,11 +101,11 @@ export function CampusMap({counts,api,close,choose,current,canWalk}:{counts?:Sna
           ["advisor","مكتب مشرف البرنامج"],["lecturer","مكتب المحاضِرة"],["library","المكتبة العامة"]
         ].map(([id,title])=><button key={id} type="button" className={chip+" bg-teal-800 hover:bg-teal-700"} onClick={()=>choose(stops.find(s=>s.id===id)!,false)}>{title}</button>)}
       </nav>
-      <input type="search" aria-label="بحث عن خدمة أو مكتب" placeholder="وين أروح؟ اكتب منحة، امتحان، مكتبة…" className="mb-3 w-full rounded-xl bg-white p-3 text-slate-950" value={query} onChange={e=>{search(e.target.value);const best=findStops(e.target.value)[0];if(best)pick(best);else select(undefined);}}/>
+      <input type="search" aria-label="بحث عن خدمة أو مكتب" placeholder="وين أروح؟ اكتب منحة، امتحان، مكتبة…" className="mb-3 w-full rounded-xl bg-white p-3 text-slate-950" value={query} onChange={e=>{search(e.target.value);const best=findStops(e.target.value).find(s=>!hidden.includes(s.id));if(best)pick(best);else select(undefined);}}/>
       <div className="mb-3 flex flex-wrap gap-1">{levels.map((label,i)=><button type="button" key={i} className={chip+(floor===i?" bg-amber-200 text-slate-950":" bg-white/10")} aria-pressed={floor===i} onClick={()=>{search("");show(i);select(undefined);}}>{label}</button>)}</div>
       <div className="grid gap-3 md:grid-cols-[1.45fr_1fr]">
         <div>
-          <Plan floor={floor} point={point?.floor===floor?point:undefined} selected={selected} select={pick}/>
+          <Plan hidden={hidden} floor={floor} point={point?.floor===floor?point:undefined} selected={selected} select={pick}/>
           <div className="py-2 text-xs text-sky-100">● موقعك بالأزرق · اختر رقمًا أو اسمًا لعرض الخدمة</div>
           {selected && <div className="rounded-2xl border border-amber-200/50 bg-white/5 p-3 text-sm">
             <b>{selected.role} · {levels[floorOf(selected.id)]}</b>
