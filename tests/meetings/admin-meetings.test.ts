@@ -5,6 +5,7 @@ import { describe, expect, mock, test } from 'bun:test'
 import { createHmac } from 'node:crypto'
 import { NextRequest } from 'next/server'
 import { readFileSync } from 'node:fs'
+import { campusMeetingInviteUrl, meetingInvitePath } from '@/lib/meeting-invite-destinations'
 import { shouldRequireEmailVerification } from '@/lib/email-verification'
 
 // محدّد المعدل قابل للتحكم: الافتراضي نجاح، واختبارات الحارس تقلبه
@@ -29,6 +30,12 @@ const routeAudits: any[] = []
 const roomPeerOwner = { current: null as string | null }
 const roomSignalsConsumed = { count: 0 }
 const roomAttendanceWrites = { count: 0 }
+const rosterFixture = {
+  presence: [] as Array<{ fromPeer: string; payload: string }>,
+  accounts: [] as Array<{ id: string; name: string; role: string }>,
+  invites: [] as Array<{ claimedByUserId: string; inviteeName: string }>,
+  reads: [] as Array<Record<string, unknown>>,
+}
 const roomTransaction = { attempts: 0, conflictsRemaining: 0, isolationLevel: '' }
 const roomInvite = {
   id: 'room-invite-1',
@@ -49,7 +56,7 @@ const roomSignalStore = {
     ? { id: 'presence-1', payload: JSON.stringify({ userId: roomPeerOwner.current, name: 'Participant' }) }
     : null,
   findMany: async ({ where }: any) => where.type === 'PRESENCE'
-    ? []
+    ? (rosterFixture.reads.push(where), rosterFixture.presence)
     : [{ id: 'signal-1', fromPeer: 'another-peer', toPeer: 'p_target', type: 'ICE', payload: '{}', consumed: false }],
   updateMany: async () => { roomSignalsConsumed.count++; return { count: 1 } },
   deleteMany: async ({ where }: any) => {
@@ -75,8 +82,8 @@ mock.module('@/lib/db', () => ({
         return removed
       },
     },
-    user: { findMany: async () => [] },
-    adminMeetingInvite: { findUnique: async () => roomInvite },
+    user: { findMany: async () => rosterFixture.accounts },
+    adminMeetingInvite: { findUnique: async () => roomInvite, findMany: async () => rosterFixture.invites },
     adminMeetingAttendance: { upsert: async () => { roomAttendanceWrites.count++ } },
     adminMeetingSignal: roomSignalStore,
     $transaction: async (work: any, options: any) => {
@@ -220,6 +227,14 @@ const visitor = { id: 'u-visitor', role: 'VISITOR', name: 'ضيف' }
 const other = { id: 'u-other', role: 'STUDENT', name: 'غيره' }
 
 describe('tokens & window & validation', () => {
+  test('both personal links retain the same token, while malformed links are rejected', () => {
+    const token = generateMeetingToken()
+    expect(campusMeetingInviteUrl(meetingInviteUrl(token))).toBe('https://academy.test' + meetingInvitePath(token, 'campus'))
+    expect(meetingInvitePath(token)).toBe('/meetings/' + token)
+    expect(campusMeetingInviteUrl('https://academy.test/meetings/' + token + '?redirect=other')).toBeNull()
+    expect(campusMeetingInviteUrl('javascript:alert(1)')).toBeNull()
+  })
+
   test('token hash is not the token; tokens unique', () => {
     const a = generateMeetingToken()
     const b = generateMeetingToken()
@@ -668,6 +683,57 @@ async function postRoom(action: 'join' | 'heartbeat', peerId = 'p_target') {
   )
 }
 
+describe('read-only Campus meeting roster', () => {
+  const roster = () => meetingRoomRoute.GET(
+    new NextRequest('https://academy.test/api/meetings/valid-token/room?view=roster&peerId=ignored'),
+    { params: Promise.resolve({ token: 'valid-token' }) },
+  )
+  test('uses only live presence with active, admitted accounts and registered names, without joining', async () => {
+    const makePresence = (fromPeer: string, userId: string) => ({
+      fromPeer, payload: JSON.stringify({ userId, name: 'untrusted display label' }),
+    })
+    rosterFixture.presence = [makePresence('seat-A', 'a'), makePresence('seat-second-tab', 'a'), makePresence('seat-B', 'b')]
+    rosterFixture.accounts = [
+      { id: 'a', name: 'Registered A', role: 'VISITOR' },
+      { id: 'b', name: 'Revoked B', role: 'VISITOR' },
+      { id: 'c', name: 'Invited but not connected', role: 'VISITOR' },
+    ]
+    rosterFixture.invites = [{ claimedByUserId: 'a', inviteeName: 'Invitation A' }]
+    rosterFixture.reads = []
+    roomAttendanceWrites.count = roomSignalsConsumed.count = 0
+    try {
+      const response = await roster()
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('private, no-store')
+      expect(await response.json()).toEqual({ people: [{ seat: 'seat-A', name: 'Registered A' }] })
+      expect(rosterFixture.reads).toEqual([expect.objectContaining({
+        type: 'PRESENCE', meetingId: roomInvite.meeting.id, createdAt: expect.objectContaining({ gte: expect.any(Date) }),
+      })])
+      expect(roomAttendanceWrites.count).toBe(0)
+      expect(roomSignalsConsumed.count).toBe(0)
+    } finally {
+      rosterFixture.presence = []
+      rosterFixture.accounts = []
+      rosterFixture.invites = []
+    }
+  })
+
+  test('checks the same join window and invitation owner before exposing any names', async () => {
+    const starts = roomInvite.meeting.startsAt
+    const owner = roomInvite.claimedByUserId
+    try {
+      roomInvite.meeting.startsAt = new Date(Date.now() + 60 * 60_000)
+      expect((await (await roster()).json()).code).toBe('JOIN_WINDOW_CLOSED')
+      roomInvite.meeting.startsAt = starts
+      roomInvite.claimedByUserId = 'wrong-account'
+      expect((await (await roster()).json()).code).toBe('FORBIDDEN')
+    } finally {
+      roomInvite.meeting.startsAt = starts
+      roomInvite.claimedByUserId = owner
+    }
+  })
+})
+
 describe('meeting-room signal ownership', () => {
   test('missing peer presence refuses signal polling without consuming messages', async () => {
     roomPeerOwner.current = null
@@ -1092,6 +1158,7 @@ describe('meeting guest email exception', () => {
     expect(route).toContain('checkDatabaseRateLimit')
     expect(view).toContain('inviteToken: token')
     expect(view).toContain('await joinInvitedGuest(await load())')
-    expect(view).toContain("state?.level !== 'FULL' || !state.joinOpen")
+    expect(view).toContain("state?.level !== 'FULL' || !state.meeting")
+    expect(view.indexOf('if (!state.joinOpen) return')).toBeLessThan(view.indexOf("if (state.meeting.provider === 'PLATFORM') await doJoinRoom()"))
   })
 })

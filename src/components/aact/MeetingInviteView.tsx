@@ -17,6 +17,8 @@ const MeetingRoom = dynamic(
   { ssr: false },
 )
 
+const CampusMeetingArrival = dynamic(() => import('@/components/campus/CampusMeetingArrival'), { ssr: false })
+
 // ===== صفحة دعوة اجتماع إداري =====
 // وضعان: برمز الدعوة الخام (/meetings/<token>) أو بمعرّف دعوة
 // مستلَمة من قائمة اجتماعات الحساب (/meetings/claimed/<inviteId>).
@@ -279,11 +281,18 @@ function MeetingAiVoiceControl({ basePath, provider }: { basePath: string; provi
   )
 }
 
-export function MeetingInviteView({ token, inviteId }: { token?: string; inviteId?: string }) {
+export function MeetingInviteView({ token, inviteId, presentation = 'platform' }: {
+  token?: string; inviteId?: string; presentation?: 'platform' | 'campus'
+}) {
+  const campus = presentation === 'campus'
+  const [headingToCampus, setHeadingToCampus] = useState(false)
+  const [seated, setSeated] = useState(false)
+  const [campusExternalUrl, setCampusExternalUrl] = useState<string | null>(null)
   const segment = token || inviteId || ''
   const basePath = token
     ? `/api/meetings/${encodeURIComponent(token)}`
     : `/api/meetings/claimed/${encodeURIComponent(inviteId || '')}`
+  const roomUrl = `/api/meetings/${encodeURIComponent(segment)}/room`
   const storeUserName = useAppStore((s) => s.user?.name)
 
   const [data, setData] = useState<InviteState | null>(null)
@@ -592,7 +601,7 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
   }
 
   const goLogin = () => {
-    if (token) setPendingMeetingInvite(token)
+    if (token) setPendingMeetingInvite(token, presentation)
     // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- انتقال مقصود لصفحة الدخول (جذر التطبيق)
     window.location.assign('/')
   }
@@ -614,6 +623,10 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
         setZoomExternalUrl(d.meetingUrl)
         setZoomError(null)
         setZoomConfig(d.zoomSdk)
+      } else if (campus) {
+        const url = new URL(d.meetingUrl)
+        if (url.protocol !== 'https:') throw new Error('رابط الاجتماع غير صالح')
+        setCampusExternalUrl(url.toString())
       } else if (sameTab) {
         // The original tap may no longer activate popups after register and join.
         const url = new URL(d.meetingUrl)
@@ -653,7 +666,12 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
   }
 
   async function joinInvitedGuest(state: InviteState | undefined) {
-    if (state?.level !== 'FULL' || !state.joinOpen || !state.meeting) return
+    if (state?.level !== 'FULL' || !state.meeting) return
+    if (campus) {
+      setHeadingToCampus(true)
+      return
+    }
+    if (!state.joinOpen) return
     if (state.meeting.provider === 'PLATFORM') await doJoinRoom()
     else await doJoinExternal(true)
   }
@@ -693,6 +711,9 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
             {transcriptError && <p role="alert" className="mt-2 text-red-600">{transcriptError}</p>}
           </div>
         )}
+        {campus && <div className="mb-3">
+          <CampusMeetingArrival roomUrl={roomUrl} alreadySeated inVideo onSeated={() => {}} />
+        </div>}
         <MeetingRoom
           token={segment}
           displayName={data?.canOperateAi && aiDeviceMode ? 'المشرف الذكي — AACT' : storeUserName || undefined}
@@ -716,10 +737,10 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#0b1c30] p-4" dir="rtl">
-      <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl">
+      <div className={`w-full ${campus && headingToCampus ? 'max-w-4xl' : 'max-w-lg'} rounded-3xl bg-white p-4 shadow-2xl sm:p-6`}>
         <div className="mb-5 flex flex-col items-center gap-2 text-center">
           <AcademyLogo className="h-14 w-14" />
-          <h1 className="text-lg font-black text-[#0f2b46]">دعوة اجتماع إداري</h1>
+          <h1 className="text-lg font-black text-[#0f2b46]">{campus ? 'دعوة اجتماع في مقر الأكاديمية' : 'دعوة اجتماع إداري'}</h1>
           <p className="text-xs text-muted-foreground">أكاديمية AACT — قاعة الاجتماعات</p>
         </div>
 
@@ -944,14 +965,14 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
                     className="w-full bg-[#0f2b46] py-6 text-base font-black text-[#f5f0e1] hover:bg-[#12365c]"
                   >
                     {regBusy ? <Loader2 className="ml-2 h-5 w-5 animate-spin" /> : <UserPlus className="ml-2 h-5 w-5" />}
-                    تسجيل ودخول القاعة
+                    {campus ? 'تسجيل والذهاب إلى قاعة المقر' : 'تسجيل ودخول القاعة'}
                   </Button>
                   <p className="text-center text-xs leading-relaxed text-muted-foreground">
                     لديك حساب أصلًا؟{' '}
                     <button type="button" onClick={goLogin} className="font-black text-[#0f2b46] underline underline-offset-2">
                       سجّل الدخول
                     </button>{' '}
-                    وستعود إلى هذا الاجتماع مباشرة.
+                    {campus ? ' وستعود تلقائيًا إلى قاعة المقر بعد الدخول.' : ' وستعود إلى هذا الاجتماع مباشرة.'}
                   </p>
                 </div>
             ) : data?.level === 'CLAIMABLE' ? (
@@ -960,36 +981,38 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
                   هذه الدعوة لم تُربط بحسابك بعد. أكّد حضورك لربطها بهذا الحساب وعرض تفاصيل الاجتماع كاملة.
                 </p>
                 <Button
-                  onClick={() => void doClaim()}
+                  onClick={() => void doClaim(campus)}
                   disabled={busy === 'claim'}
                   className="w-full bg-[#0f2b46] py-6 text-base font-black text-[#f5f0e1] hover:bg-[#12365c]"
                 >
                   {busy === 'claim' ? <Loader2 className="ml-2 h-5 w-5 animate-spin" /> : <CheckCircle2 className="ml-2 h-5 w-5" />}
-                  تأكيد حضوري بهذا الحساب
+                  {campus ? 'تأكيد الدعوة والذهاب إلى قاعة المقر' : 'تأكيد حضوري بهذا الحساب'}
                 </Button>
               </div>
             ) : data?.level === 'FULL' ? (
               joinOpenNow ? (
                 <div className="space-y-3">
-                  {isPlatform ? (
-                    <Button
-                      onClick={doJoinRoom}
-                      disabled={busy === 'join'}
-                      className="w-full bg-[#0f2b46] py-6 text-base font-black text-[#f5f0e1] hover:bg-[#12365c]"
-                    >
-                      {busy === 'join' ? <Loader2 className="ml-2 h-5 w-5 animate-spin" /> : <Video className="ml-2 h-5 w-5" />}
-                      دخول غرفة الاجتماع الآن
+                  {campus && headingToCampus && !zoomConfig &&
+                    <CampusMeetingArrival roomUrl={isPlatform ? roomUrl : undefined} alreadySeated={seated}
+                      onSeated={() => setSeated(true)} />}
+                  {campus && !headingToCampus ? (
+                    <Button onClick={() => setHeadingToCampus(true)} className="w-full bg-[#0f2b46] py-6">
+                      الذهاب إلى قاعة المقر
                     </Button>
-                  ) : (
+                  ) : (!campus || (seated && !zoomConfig && !campusExternalUrl)) && (
                     <Button
-                      onClick={() => void doJoinExternal()}
+                      onClick={isPlatform ? doJoinRoom : () => void doJoinExternal()}
                       disabled={busy === 'join'}
                       className="w-full bg-[#0f2b46] py-6 text-base font-black text-[#f5f0e1] hover:bg-[#12365c]"
                     >
-                      {busy === 'join' ? <Loader2 className="ml-2 h-5 w-5 animate-spin" /> : <ExternalLink className="ml-2 h-5 w-5" />}
-                      فتح رابط الاجتماع
+                      {busy === 'join' ? <Loader2 className="ml-2 h-5 w-5 animate-spin" /> : !campus && !isPlatform ? <ExternalLink className="ml-2 h-5 w-5" /> : <Video className="ml-2 h-5 w-5" />}
+                      {campus || isPlatform ? 'دخول غرفة الاجتماع الآن' : 'فتح رابط الاجتماع'}
                     </Button>
                   )}
+                  {campusExternalUrl && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-center text-sm">
+                    <p>الفيديو غير متاح داخل المتصفح عبر هذا الرابط. يمكنك المتابعة عبر المزوّد.</p>
+                    <a href={campusExternalUrl} target="_blank" rel="noopener noreferrer" className="font-bold underline">فتح الاجتماع في نافذة خارجية</a>
+                  </div>}
                   {zoomConfig && (
                     <div className="space-y-2">
                       {showZoomAudioHint && (

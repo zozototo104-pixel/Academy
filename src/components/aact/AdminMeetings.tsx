@@ -1,5 +1,6 @@
 'use client'
 
+import { campusMeetingInviteUrl } from '@/lib/meeting-invite-destinations'
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '@/lib/store'
 import { useToast } from '@/hooks/use-toast'
@@ -168,6 +169,20 @@ function toLocalInputValue(iso: string, timeZone: string): string {
 function localInputToIso(value: string, timeZone: string): string {
   const [date, time] = value.split('T')
   return zonedTimeToUtc(date, time || '00:00', timeZone).toISOString()
+}
+
+function InviteLinkPair({ url, copy }: { url: string; copy: (value: string) => void }) {
+  const campus = campusMeetingInviteUrl(url)
+  return <div className="min-w-0 space-y-1">
+    {[{ label: 'رابط المنصة', url }, ...(campus ? [{ label: 'رابط المقر', url: campus }] : [])].map(link =>
+      <div key={link.label} className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <b className="shrink-0 text-[11px]">{link.label}</b>
+        <code dir="ltr" className="max-w-44 truncate rounded bg-slate-50 px-1.5 py-0.5 text-[10px]" title={link.url}>{link.url}</code>
+        <Button type="button" size="sm" variant="outline" className="h-7 text-[11px]" aria-label={`نسخ ${link.label}`} onClick={() => copy(link.url)}>
+          <Copy className="ml-1 h-3.5 w-3.5" /> نسخ
+        </Button>
+      </div>)}
+  </div>
 }
 
 function inviteState(inv: Invite): { label: string; className: string } {
@@ -721,14 +736,7 @@ function MeetingDetailsPanel({
                         {inv.revoked ? (
                           <span className="text-[11px] text-slate-400">—</span>
                         ) : inv.url ? (
-                          <div className="flex items-center gap-1.5">
-                            <code dir="ltr" className="max-w-44 truncate rounded bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-500">
-                              {inv.url}
-                            </code>
-                            <Button type="button" size="sm" variant="outline" className="h-7 text-[11px]" onClick={() => void copyText(inv.url as string)}>
-                              <Copy className="ml-1 h-3.5 w-3.5" /> نسخ
-                            </Button>
-                          </div>
+                          <InviteLinkPair url={inv.url} copy={copyText} />
                         ) : (
                           <span className="text-[11px] font-bold text-amber-700">رابط قديم لا يظهر — أعد إصداره</span>
                         )}
@@ -785,19 +793,10 @@ function MeetingDetailsPanel({
         {freshLink && (
           <div className="mt-3 rounded-md bg-amber-50 px-3 py-2">
             <p className="mb-1 flex items-center gap-1 text-[11px] font-bold text-amber-800">
-              <Link2 className="h-3.5 w-3.5" /> رابط الدعوة الجديد — انسخه وأرسله إلى المدعو (ويبقى ظاهرًا بجانب اسمه في الجدول):
+              <Link2 className="h-3.5 w-3.5" /> رابطا الدعوة الجديدان لهذا العضو:
             </p>
-            <div className="flex items-center gap-2">
-              <code dir="ltr" className="min-w-0 flex-1 truncate rounded bg-white px-2 py-1 text-[11px] text-slate-700">
-                {freshLink}
-              </code>
-              <Button type="button" size="sm" variant="outline" onClick={() => void copyText(freshLink)}>
-                <Copy className="ml-1 h-3.5 w-3.5" /> نسخ
-              </Button>
-              <Button type="button" size="sm" variant="ghost" onClick={() => setFreshLink(null)}>
-                إخفاء
-              </Button>
-            </div>
+            <InviteLinkPair url={freshLink} copy={copyText} />
+            <Button type="button" size="sm" variant="ghost" onClick={() => setFreshLink(null)}>إخفاء</Button>
           </div>
         )}
       </div>
@@ -1011,7 +1010,7 @@ export function AdminMeetings() {
   const askRevokeInvite = (meetingId: string, invite: Invite) => {
     setConfirm({
       title: 'إلغاء دعوة',
-      message: `سيتم إلغاء دعوة «${invite.inviteeName}» ولن يعمل رابطها بعد الآن. هل أنت متأكد؟`,
+      message: `سيتم إلغاء دعوة «${invite.inviteeName}» ولن يعمل أي من رابطَيها بعد الآن. هل أنت متأكد؟`,
       run: async () => {
         await act(async () => {
           await api(`/api/admin/meetings/${meetingId}/invites/${invite.id}`, {
@@ -1028,7 +1027,7 @@ export function AdminMeetings() {
   const askRotateInvite = (meetingId: string, invite: Invite) => {
     setConfirm({
       title: 'إعادة إصدار رابط الدعوة',
-      message: `سيتم إصدار رابط جديد لدعوة «${invite.inviteeName}» ويموت الرابط القديم فورًا (لن يعمل بعد الآن). هل أنت متأكد؟`,
+      message: `سيتم إصدار رابطَي منصة ومقر جديدين لدعوة «${invite.inviteeName}» وإبطال الرابطَين القديمَين فورًا. هل أنت متأكد؟`,
       run: async () => {
         await act(async () => {
           await api(`/api/admin/meetings/${meetingId}/invites/${invite.id}`, {
@@ -1222,14 +1221,9 @@ export function AdminMeetings() {
             </p>
             <div className="max-h-[50vh] space-y-2 overflow-y-auto">
               {linksToShow.map((link) => (
-                <div key={link.url} className="flex items-center gap-2">
-                  <span className="w-28 shrink-0 truncate text-sm font-bold text-slate-700">{link.inviteeName}</span>
-                  <code dir="ltr" className="min-w-0 flex-1 truncate rounded bg-slate-50 px-2 py-1 text-[11px] text-slate-600">
-                    {link.url}
-                  </code>
-                  <Button type="button" size="sm" variant="outline" onClick={() => void copyText(link.url)}>
-                    <Copy className="ml-1 h-3.5 w-3.5" /> نسخ
-                  </Button>
+                <div key={link.url} className="space-y-1 rounded-lg border p-2">
+                  <span className="text-sm font-bold text-slate-700">{link.inviteeName}</span>
+                  <InviteLinkPair url={link.url} copy={copyText} />
                 </div>
               ))}
             </div>

@@ -44,6 +44,7 @@ export interface CampusSceneApi {
   setJoystick(x: number, y: number): void;
   setPaused(paused: boolean, staffId?: string): void;
   location(): Vec2 & {yaw:number; floor:number};
+  followGuidePoint(point: Vec2, heading: number): void;
   uniforms(colors:Record<string,string>):void;
   wing(id?:string): void;
   library(): void;
@@ -2580,6 +2581,14 @@ export function createCampusScene(
   return {
     setJoystick(x, y) { joystick = { x, y }; },
     location() { return {...pos,yaw,floor:wing?2:upstairs?1:0}; },
+    // For a point sampled on a validated campusRoute segment. Keep guided
+    // motion independent of software renderer frame rate and joystick state.
+    followGuidePoint(point, heading) {
+      pos = { ...point };
+      yaw = heading;
+      player.group.rotation.y = Math.PI - yaw;
+      idleAfter = clock.elapsedTime + .35;
+    },
     uniforms(colors) {
       for(const {figure,person} of staffFigures){
         const tint=colors[person.id];
