@@ -82,6 +82,7 @@ export async function POST(req:NextRequest){
       if(!changed.count)return deny()
     }else if(action==='profile'&&desk&&Array.isArray(body.faq)){
       const p:Profile={name:clean(body.name,60),tint:/^#[a-f0-9]{6}$/i.test(clean(body.tint,8))?body.tint:'',
+        voiceGender:body.voiceGender==="male"||body.voiceGender==="female"?body.voiceGender:undefined,
         pitch:[0.85,1,1.15].includes(body.pitch)?body.pitch:1,voice:body.voice===true,ai:body.ai===true,instructions:clean(body.instructions,600),
         faq:body.faq.slice(0,10).map((pair:{q:string;a:string})=>({q:clean(pair?.q,200),a:clean(pair?.a,1000)})).filter((pair:{q:string;a:string})=>pair.q&&pair.a)}
       await save(prefix+desk.id,JSON.stringify(p))

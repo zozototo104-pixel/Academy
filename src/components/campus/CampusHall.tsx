@@ -165,8 +165,8 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
         <p>تظهر أيضًا أي لقاءات مشتركة يتيحها لك البرنامج.</p>
       </div>}
       <CampusBoard key={program} programId={program} initial={program?"":props.initialSession}/>
-    </>:<SharedSpace key={id} place={id} programs={programs}/>}
-    {data&&<Review key={id} desk={id} tickets={props.tickets} service={requests[id]}/>}
+    </>:<SharedSpace key={"space-"+id} place={id} programs={programs}/>}
+    {data&&<Review key={"review-"+id} desk={id} tickets={props.tickets} service={requests[id]}/>}
     {props.news&&<p className="whitespace-pre-line rounded-xl bg-amber-100 p-3">{props.news}</p>}
     {data?.cards.filter(c=>c.label===labels[id]&&(!program||c.programId===program)&&canOpenService(c.href)).map((c,i)=><button key={i} className={btn} onClick={()=>openService(c)}>{c.label} · {c.title} · {c.detail}</button>)}
     {id==="meetings"&&data?.programs.filter(p=>!p.applicantOnly&&p.supervisor).map(p=><Appointment key={p.id} programId={p.id} title={p.title}/>)}

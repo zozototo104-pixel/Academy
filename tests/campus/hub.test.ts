@@ -30,7 +30,7 @@ test("campus management, tickets and prompts are scoped to the session",()=>{
     const path='https://academy.test/api/campus/hub'
     const get=async(s='')=>GET(new NextRequest(path+s))
     const post=(body,site='same-origin')=>POST(new NextRequest(path,{method:'POST',headers:{'sec-fetch-site':site,'content-type':'application/json'},body:JSON.stringify({desk:'support',...body})}))
-    const profile={action:'profile',name:'support',instructions:'PRIVATE',ai:false,voice:false,faq:[]}
+    const profile={action:'profile',voiceGender:'male',name:'support',instructions:'PRIVATE',ai:false,voice:false,faq:[]}
     const ticket={action:'ticket',message:'hello',requesterId:'victim'}
     assert.equal((await post(ticket)).status,401)
     user={id:'a',role:'STUDENT',emailVerifiedAt:new Date()}
@@ -45,6 +45,7 @@ test("campus management, tickets and prompts are scoped to the session",()=>{
     user={...user,role:'ADMIN'}
     assert.equal((await post(profile,'cross-site')).status,403)
     assert.equal((await post(profile)).status,200)
+    assert.equal((await (await get('?admin=1')).json()).profiles.support.voiceGender,'male')
     assert.equal((await (await get('?admin=1')).json()).tickets.length,1)
     assert.equal((await post(response)).status,200)
     user={id:'b',role:'STUDENT'}

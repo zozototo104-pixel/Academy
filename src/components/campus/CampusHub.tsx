@@ -77,13 +77,16 @@ export function ManageHub(){
         e.preventDefault();const f=new FormData(e.currentTarget);
         const faq=String(f.get("faq")).split("\n").map(s=>{const [q,...a]=s.split("|");return {q,a:a.join("|")};});
         const action=(e.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
-        void load(action==="news"?{action,text:f.get("text")}:{action:"profile",faq,name:f.get("name"),pitch:Number(f.get("pitch")),tint:f.get("tint"),ai:f.has("ai"),voice:f.has("voice"),instructions:f.get("instructions")});
+        void load(action==="news"?{action,text:f.get("text")}:{action:"profile",faq,voiceGender:f.get("voiceGender"),name:f.get("name"),pitch:Number(f.get("pitch")),tint:f.get("tint"),ai:f.has("ai"),voice:f.has("voice"),instructions:f.get("instructions")});
       }}>
         <textarea name="text" placeholder="إعلان عام أو موعد فعالية · امسح النص لإلغاء النشر" maxLength={1000} defaultValue={state.news[desk]} className={field}/><button value="news" className={btn}>نشر إعلان المكان</button>
         {directory.some(d=>d.id===desk)&&<>
           <input className={field} name="name" placeholder="اسم الموظف الافتراضي" maxLength={60} defaultValue={p?.name}/>
           <label>الزي <input type="color" name="tint" defaultValue={p?.tint||"#27445b"}/></label>
-          <label> طبقة الصوت <select name="pitch" defaultValue={p?.pitch||1}><option value="0.85">منخفضة</option><option value="1">طبيعية</option><option value="1.15">مرتفعة</option></select></label>
+          <label className="block">صوت Gemini Live <select className={field} name="voiceGender" defaultValue={p?.voiceGender||""}>
+            <option value="">حسب شخصية المكتب</option><option value="male">رجل</option><option value="female">امرأة</option>
+          </select></label>
+          <label> طبقة صوت المتصفح <select name="pitch" defaultValue={p?.pitch||1}><option value="0.85">منخفضة</option><option value="1">طبيعية</option><option value="1.15">مرتفعة</option></select></label>
           <label><input type="checkbox" name="voice" defaultChecked={p?.voice??true}/> صوت للحسابات المفعّلة</label>
           <label><input type="checkbox" name="ai" defaultChecked={p?.ai??true}/> ذكاء المنصة</label>
           <textarea className={field} name="instructions" defaultValue={p?.instructions} maxLength={600} placeholder="تعليمات الشرح المرسلة للمزوّد · بدون أسرار"/>

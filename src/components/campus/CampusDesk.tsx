@@ -254,7 +254,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
         onClick={() => { void ask(text); }}>{text}</button>)}
     </div>}
     {profile?.faq.map(({q},i)=><button key={i} className="m-1 rounded-lg bg-teal-800 p-2 text-sm" disabled={pending} onClick={()=>void ask(q)}>{q}</button>)}
-    {data.name && <CampusPass plan="voice" disabledOffice={profile?.voice===false}><CampusCall pitch={profile?.pitch} ask={text=>ask(text,true)} disabled={pending} /></CampusPass>}
+    {data.name && <CampusPass plan="voice" disabledOffice={profile?.voice===false}><CampusCall desk={desk} programId={academicProgram?.id} allowLive={profile?.ai!==false} pitch={profile?.pitch} ask={text=>ask(text,true)} disabled={pending} /></CampusPass>}
     {reply && <div aria-live="polite" className="my-2 whitespace-pre-line rounded-xl bg-sky-900/50 p-3 text-sm leading-6">
       <div className="mb-2 text-xs text-sky-100">{submitted}</div>
       {reply.source && <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "من دليل المقر والبيانات المتاحة"}</div>}

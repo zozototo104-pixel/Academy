@@ -1,7 +1,7 @@
 import {db} from './db'
 export const prefix='CAMPUS_DESK_'
 export const month=()=>new Date().toISOString().slice(0,7)
-export type Profile={name:string; tint:string; pitch:number; voice:boolean; ai:boolean; instructions:string; faq:{q:string;a:string}[]}
+export type Profile={voiceGender?:"male"|"female";name:string; tint:string; pitch:number; voice:boolean; ai:boolean; instructions:string; faq:{q:string;a:string}[]}
 export async function deskProfile(id:string):Promise<Profile|undefined>{
   const item=await db.setting.findUnique({where:{key:prefix+id}})
   if(item?.value) return JSON.parse(item.value)
