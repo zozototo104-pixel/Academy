@@ -337,8 +337,14 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     if (record.state==='active' && topics.length===1 && topics[0].id==='assignments')
       return compositeReply(topics,context,record.id,record.title)
     if (record.state==='active' && exams && topics.length<=1) {
-      const records = own.filter(c=>c.desk==='exams-appeals' &&
+      const outstanding = /علي[اي]?|عندي|باقي|متبقي|شو احل|المطلوب/.test(text) && /امتحان|اختبار/.test(text) && !/التماس|مراجع|درج|نتيج/.test(text)
+      const all = own.filter(c=>c.desk==='exams-appeals' &&
         ['امتحانات البرنامج','فتح التقييمات','حالة الفصل والالتماس'].includes(c.label))
+      const records = outstanding ? all.filter(c=>!c.passed && c.label!=='حالة الفصل والالتماس') : all
+      if (outstanding && all.some(c=>c.passed) && !records.length) {
+        return {desk:'exams-appeals',intent:'exam-records',answer:title+' · اجتزت جميع الامتحانات المنشورة الظاهرة لهذا البرنامج.',
+          actions:[action(all.find(c=>c.passed)!)]}
+      }
       const lines = records.map((c,i)=>(i+1)+') '+c.title+' — '+c.detail)
       if (!records.some(c=>c.label==='امتحانات البرنامج')) lines.unshift('لا يظهر رصيد موثّق لامتحانات الوحدات والفصول. راجع حالة الدراسة في البرنامج.')
       const actions = Array.from(new Map(records.map(c=>[c.href,action(c)])).values())

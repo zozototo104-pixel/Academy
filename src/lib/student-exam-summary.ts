@@ -26,7 +26,7 @@ export async function studentExamSummary(userId: string, programId: string, unit
     }),
     getExamMaxAttempts('UNIT'), getExamMaxAttempts('PROGRAM'),
   ])
-  const result: {title:string;detail:string}[] = []
+  const result: {title:string;detail:string;passed:boolean}[] = []
   for (const exam of [...units,...finals]) {
     const unit = 'unit' in exam
     const semester = unit ? exam.unit.semester : exam.semester
@@ -52,7 +52,7 @@ export async function studentExamSummary(userId: string, programId: string, unit
         }
       } else lines.push('استنفدت المحاولات')
     }
-    result.push({title,detail:lines.join(' · ')})
+    result.push({title,passed,detail:lines.join(' · ')})
   }
   return result
 }

@@ -131,3 +131,23 @@ test('verification is public and expired records offer renewal without active gu
     expect(result?.actions?.[0].href).toBe('/dashboard/program/p')
   }
 })
+
+test('personal exam questions in the student’s wording never start with the login walkthrough',async()=>{
+  const {asksExamRecord}=await import('../../src/lib/campus-intents')
+  const {studyPlan}=await import('../../src/lib/campus-study-plan')
+  const account=student('active')
+  const exam={desk:'exams-appeals',programId:'p',label:'امتحانات البرنامج',href:'/dashboard/program/p?section=exams',title:'امتحان التخطيط',detail:'المتبقي من الحدّ 1'}
+  account.cards.push(exam,{...exam,passed:true,title:'تم اجتيازه'},{...exam,programId:'other',title:'خاص بغيره'})
+  for (const question of ['شو عليا امتحانات','شو عليّ امتحانات','ما هي امتحاناتي المتبقية؟']){
+    expect(asksExamRecord(question)).toBeTrue()
+    const reply=answerCampusQuestion({desk:'exams-appeals',question},account)
+    expect(reply?.answer).toContain('امتحان التخطيط')
+    expect(reply?.answer).toContain('المتبقي من الحدّ 1')
+    expect(reply?.answer).not.toMatch(/الدخول|تم اجتيازه|خاص بغيره|فاتورة/)
+  }
+  expect(studyPlan(account,'p')?.exams).toEqual(['امتحان التخطيط · المتبقي من الحدّ 1'])
+  expect(studyPlan(account,'other')).toBeNull()
+  for (const state of ['pending','unpaid','waiting','GRADUATED','EXPIRED'] as const)
+    expect(studyPlan(student(state),'p')).toBeNull()
+  for(const other of [guest,supervisor,admin]) expect(studyPlan(other,'p')).toBeNull()
+})

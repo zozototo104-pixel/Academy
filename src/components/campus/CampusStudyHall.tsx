@@ -1,5 +1,6 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
+import {StudyTasks} from "./StudyTasks";
 import type {seating} from "./campus-seats";
 import type {StudyKind} from "../../lib/campus-study";
 
@@ -12,7 +13,7 @@ type Blocked={message:string;label?:string;href?:string};
 const button="rounded-lg bg-teal-800 px-3 py-2 font-bold text-white disabled:opacity-50";
 const directions:Record<string,string>={ArrowUp:"forward",ArrowDown:"back",ArrowLeft:"left",ArrowRight:"right"};
 
-export function StudyRoom({close}:{close:()=>void}){
+export function StudyRoom({close,programId}:{close:()=>void;programId?:string}){
   const ref=useRef<HTMLDialogElement>(null);
   useEffect(()=>{
     const modal=ref.current;
@@ -25,6 +26,7 @@ export function StudyRoom({close}:{close:()=>void}){
       <strong className="text-amber-200">الطابق الثاني · قاعة المذاكرة</strong>
       <button className={button} onClick={close}>العودة للمقر ×</button>
     </header>
+    {programId && <StudyTasks key={programId} programId={programId}/>}
     <CampusStudyHall/>
   </dialog>;
 }

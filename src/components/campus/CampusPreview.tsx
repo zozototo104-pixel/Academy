@@ -430,7 +430,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
         return;
       }
       if(hall!==stop.id) apiRef.current?.wing(stop.id);
-      if(explore && status==="ready"){
+      if(explore && status==="ready" && stop.id!=="study-hall"){
         apiRef.current?.setPaused(false);
         canvasRef.current?.focus({preventScroll:true});
       }else setActivity(stop.id);
@@ -469,7 +469,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
               <><p>اختر البرنامج لدخول القاعة</p>{data.programs.filter(p=>campusDoor(activity,data,p).access!=="hidden").map(p=>
                 <button key={p.id} className="block w-full rounded-xl bg-teal-800 p-3 text-white" onClick={()=>pickDoorProgram(p.id)}>{p.title}</button>)}</>}
           </div>
-        </section> : activity==="study-hall" ? <StudyRoom close={leaveHall}/> : activity && <Hall initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={hallData} openService={service=>{leaveHall();setService(service);}} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
+        </section> : activity==="study-hall" ? <StudyRoom close={leaveHall} programId={chosen?.study ? chosen.id : undefined}/> : activity && <Hall initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={hallData} openService={service=>{leaveHall();setService(service);}} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
       {library && <CampusLibrary start={library} close={() => {
         setLibrary(null);
         if (!talkingTo) apiRef.current?.setPaused(false);

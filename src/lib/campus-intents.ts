@@ -60,6 +60,7 @@ export function campusDestination(text: string) {
 
 export function asksExamRecord(question: string) {
   const text = String(question ?? '').normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/[ً-ْـ]/g,'')
+  if (/امتحاناتي|اختباراتي|محاولاتي|امتحاني|اختباري|التماسي|(?:علي[اي]?|عندي|المتبقي[هة]?|المطلوب[هة]?).{0,24}(?:امتحان|اختبار|محاول)/.test(text) && !/تجريبي/.test(text)) return true
   return /محاول|امتحان|امتحن|اختبار|التماس|اعتراض|تقييم|نتيج|درجتي|علامتي|مراجع[ةه] الدرج/.test(text) &&
     !/تجريبي|ما هو|ما هي|ما معن[يى]/.test(text)
 }

@@ -24,7 +24,7 @@ import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessmen
 export type CampusProgram = { state?: "pending"|"waiting"|"unpaid"|"active"|"GRADUATED"|"EXPIRED"; study?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
-type CampusCard = { sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
+type CampusCard = { reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
 export type CampusContext = { role?:string; staffSummary?:string; staffFacts?:Record<string,string>; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
 
 const applicationLabels: Record<string, string> = {
@@ -175,7 +175,7 @@ async function modeCards(offers: CampusCard[]): Promise<CampusCard[]> {
   })
 }
 
-export async function readCampusContext(selectedProgramId?: string, includeExams = false, includeAssignments = false, question = ""): Promise<CampusContext> {
+export async function readCampusContext(selectedProgramId?: string, includeExams = false, includeAssignments = false, question = "", includePlan = false): Promise<CampusContext> {
   const [user, publicView] = await Promise.all([getCurrentUser(), publicCards()])
   if (user?.role === 'ADMIN' && user.status === 'ACTIVE') {
     // Match the dashboard and never substitute zero when the read fails.
@@ -530,14 +530,20 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
           return 'الفصل '+a.semester+' · '+a.title+' · '+status+(a.dueAt?' · موعد التسليم '+date.format(a.dueAt):'')
         })
         cards.push({desk:'academic-supervisor',programId:id,title:enrollment.program.titleAr,
+          work:includePlan && lines?.length ? lines.filter((_,i)=>{
+            const submission=assignments?.[i]?.submission
+            return !submission || submission.status==='NEEDS_REVISION'
+          }) : undefined,
           label:'واجبات البرنامج',href:programLink(id) + '?section=assignments',detail:!lines?'تعذّر تحميل الواجبات. افتح البرنامج للتحقق.':
             lines.join('\n') || 'لا تظهر واجبات منشورة ومتاحة في هذا البرنامج.'})
       }
       const detailRequested = includeExams && (selectedProgramId === id || (!selectedProgramId && programs.length === 1))
+      let reading: CampusCard['reading']
       const progressDetail = await (async () => {
         const [academic, current, program] = await Promise.all([
           getAcademicCohortScope(db, user.id, id), getCurrentCohortContentScope(db, user.id, id),
           db.program.findUniqueOrThrow({ where: { id }, select: {
+            academicApproved:true, academicReadinessStatus:true,
             learningPlan: { select: { progressiveMaterialsEnabled: true } },
             books: { where: visibleStudyBooks(user.id), select: { id: true } },
             units: { orderBy: { order: 'asc' }, select: { id: true, title: true, semester: true,
@@ -560,14 +566,29 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
               detail:'تعذّر التحقق من رصيد المحاولات الآن. افتح صفحة البرنامج للتحقق.',label:'امتحانات البرنامج',href:programLink(id) + '?section=exams'})
           }
         }
-        const [next] = visibleProgressUnits(result.remaining, current.versionId,
+        const remaining = visibleProgressUnits(result.remaining, current.versionId,
           !!program.learningPlan?.progressiveMaterialsEnabled, new Set(program.books.map(b => b.id)))
+        const [next] = remaining
+        if (includePlan && selectedProgramId===id && canModifyEnrollmentStudy(enrollment)) {
+          const { progressionGate } = await import('./progression')
+          const semesters = [...new Set(remaining.map(u=>u.semester))]
+          const gates = new Map(await Promise.all(semesters.map(async semester=>[semester,
+            await progressionGate(db,{id:enrollment.id,userId:user.id,programId:id},semester,enrollment.program.category)
+          ] as const)))
+          reading = remaining.map(u=>{
+            const gate = gates.get(u.semester)
+            const title = 'الفصل '+u.semester+' · '+u.title
+            if (!program.academicApproved || program.academicReadinessStatus!=='APPROVED') return {title,reason:'المنهج قيد التجهيز'}
+            if (!gate?.open) return {title,reason:gate?.reasons[0] || 'الفصل غير متاح حاليًا'}
+            return {title,href:'/unit/'+encodeURIComponent(u.id)}
+          })
+        }
         return 'أنجزت ' + result.completedCount + ' من ' + result.totalUnits + ' وحدة (' + result.progress +
           '٪) · المتبقي ' + result.remaining.length + (next && canModifyEnrollmentStudy(enrollment)
             ? '، أول وحدة ظاهرة «' + next.title + '» في الفصل ' + next.semester : '')
       })().catch(() => 'تعذّر التحقق من تقدم الوحدات. افتح البرنامج لتحديث السجل.')
       cards.push({ desk: 'academic-supervisor', programId: id, title: enrollment.program.titleAr,
-        detail: progressDetail, label: 'تقدّمي في الوحدات', href: programLink(id) + '?section=units' })
+        reading, detail: progressDetail, label: 'تقدّمي في الوحدات', href: programLink(id) + '?section=units' })
       const end = enrollment.renewedUntil ? new Date(enrollment.renewedUntil)
         : getEnrollmentDeadline(new Date(enrollment.createdAt), enrollment.program, enrollment.extensionDays ?? 0)
       const ownAppeals = appeals?.filter(a => a.enrollmentId === enrollment.id)
