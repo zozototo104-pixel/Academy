@@ -22,7 +22,7 @@ import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
 import { CampusAmbience } from "./CampusAmbience";
 import { CampusLibrary, type Shelf } from "./CampusLibrary";
 import { InRoomAction, CampusService, ServiceFallback, type Service } from "./CampusService";
-import { campusDoor } from '../../lib/campus-door';
+import { campusDoor, paymentReview } from '../../lib/campus-door';
 import { CampusDesk, useVisitData } from "./CampusDesk";
 import { deskFor, visits } from "./campus-services";
 import { CAMPUS_VISITOR_MODEL } from "./campus-avatars";
@@ -141,7 +141,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
       greetingProgram.state==="GRADUATED" ? "تخرّجت من هذا البرنامج. يمكنك متابعة الشهادة والحفل." :
       greetingProgram.state==="EXPIRED" ? "انتهت مدة الدراسة. يمكنك الاستفسار عن التجديد." :
       greetingProgram.state==="waiting" ? "بانتظار إطلاق دفعتك." :
-      greetingProgram.state==="unpaid" ? "بانتظار استكمال السداد." :
+      greetingProgram.state==="unpaid" ? paymentReview(data?.cards??[],greetingProgram.id) ?? "بانتظار استكمال السداد." :
       greetingProgram.applicantOnly ? "يمكنك متابعة حالة الطلب هنا." :
       greetingProgram.supervisor && talkingTo?.id==="advisor" ? "مشرفك "+greetingProgram.supervisor :
       talkingTo?.specialty ?? "") :

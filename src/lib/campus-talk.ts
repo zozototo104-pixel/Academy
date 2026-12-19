@@ -1,4 +1,4 @@
-import { campusDoor } from './campus-door'
+import { campusDoor, paymentReview } from './campus-door'
 import { officeIntent } from './campus-specialties'
 import { emailSteps, examSteps, retrySteps, raiseSteps, grantSteps, registrationSteps, trackingSteps, paymentSteps } from './campus-procedures'
 import { directory, faculty, halls } from '../components/campus/campus-data'
@@ -314,9 +314,11 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     }
     if (record.applicantOnly && !/عطل|مشكله|شكوي|دعم|كلم[هة] المرور/.test(text)) {
       const cards = own.filter(c => c.label === 'تتبّع الطلب' || c.label === 'مراجعة الفاتورة' || c.label.startsWith('التحويل مجانًا'))
-      const status = record.state === 'waiting' ? 'بانتظار إطلاق الدفعة' : record.state === 'unpaid' ? 'بانتظار السداد' : 'تابع طلب التحاقك أولًا'
+      const review = record.state === 'unpaid' && paymentReview(cards,record.id)
+      const status = review || (record.state === 'waiting' ? 'بانتظار إطلاق الدفعة' : record.state === 'unpaid' ? 'بانتظار السداد' : 'تابع طلب التحاقك أولًا')
+      const onlyPending = review && !cards.some(c=>c.label==='مراجعة الفاتورة' && !c.proofPending)
       return { desk: 'admissions-officer', intent: 'status', answer: [title, ...cards.map(c=>c.title+' · '+c.detail),
-        ...(topics.length > 1 ? topics.map((t,i)=>(i+1)+') '+t.title+' · '+status) : [status])].join('\n'),
+        ...(topics.length > 1 ? topics.map((t,i)=>(i+1)+') '+t.title+' · '+(review?'بعد تأكيد السداد وتفعيل البرنامج':status)) : onlyPending ? [] : [status])].join('\n'),
         actions: cards.length ? cards.map(action) : [{label:'متابعة الطلب',href:'/apply?tab=track'}] }
     }
     if (record.state && /مواعيدي|جدول دراستي/.test(text)) {
@@ -331,6 +333,8 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     if (record.state && !reading && !exams && !/واجب|تكليف|تقسيط|استرداد/.test(text) && /كيف ادفع|فاتور|فواتير|علي مصاري|كم علي|شو علي دفع/.test(text) && topics.length<=1) {
       const bills = own.filter(c=>['مراجعة الفاتورة','سجل المدفوعات'].includes(c.label))
       const open = bills.filter(c=>c.label==='مراجعة الفاتورة')
+      if(open.some(c=>c.proofPending)) return {desk:'finance-scholarships',intent:'payment-history',
+        answer:[title,...bills.map(c=>c.title+' · '+c.detail)].join('\n'), actions:bills.map(action)}
       if(!bills.length) return {desk:'finance-scholarships',intent:'payment-history',
         answer:title+'\nلم تظهر فاتورة مرتبطة بهذا البرنامج في سجل المدفوعات المتاح. راجع فواتير الحساب قبل أي تحويل.',
         actions:[{label:'عرض فواتير الحساب',href:'/dashboard?tab=payments'}]}
@@ -656,6 +660,8 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (ownMode) facts.unshift(ownMode)
   if(intent==='pay' && context.role==='STUDENT' && !relevant.length)
     return {desk,intent,answer:facts.join('\n'),actions:[{label:'عرض فواتير الحساب',href:'/dashboard?tab=payments'}]}
+  if(intent==='pay' && relevant.some(c=>c.proofPending))
+    return {desk,intent,answer:facts.join('\n'),actions:relevant.map(c=>({href:c.href,label:c.label+' · '+c.title}))}
   if(intent==='pay' && relevant.length && relevant.every(c=>c.label==='سجل المدفوعات')){
     return {desk,intent,answer:[...facts,'لا تُعِد سداد فاتورة مدفوعة أو مُعفاة. راجع سجل المدفوعات للاطلاع على إيصالاتك.'].join('\n'),
       actions:relevant.map(c=>({href:c.href,label:c.label+' · '+c.title}))}

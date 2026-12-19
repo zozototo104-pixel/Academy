@@ -24,7 +24,7 @@ import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessmen
 export type CampusProgram = { state?: "pending"|"waiting"|"unpaid"|"active"|"GRADUATED"|"EXPIRED"; study?:boolean; lectures?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
-type CampusCard = { reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
+type CampusCard = { proofPending?:boolean; reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
 export type CampusContext = { role?:string; staffSummary?:string; staffFacts?:Record<string,string>; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
 
 const applicationLabels: Record<string, string> = {
@@ -242,7 +242,8 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       ],
       status: { in: statuses }, refundClaim: null,
     },
-    select: { status:true, receiptNo:true, invoiceNo: true, waiverStatus: true, amount: true, amountCents: true, currency: true, admissionId: true,
+    select: { proofs: { orderBy: { createdAt: 'desc' }, take: 1, select: { status: true } },
+      status:true, receiptNo:true, invoiceNo: true, waiverStatus: true, amount: true, amountCents: true, currency: true, admissionId: true,
       enrollmentId: true, enrollment: { select: { userId: true, programId: true, program: { select: { titleAr: true } } } } },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20,
   })
@@ -296,13 +297,15 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     if (invoice.enrollmentId && registered?.userId !== user.id) continue
     if (application?.programId && registered?.programId && application.programId !== registered.programId) continue
     if (selectedProgramId && (application?.programId ?? registered?.programId) !== selectedProgramId) continue
+    const proofPending = invoice.status === 'UNPAID' && invoice.proofs?.[0]?.status === 'PENDING'
     const amount = invoice.amountCents == null ? invoice.amount : invoice.amountCents / 100
     cards.push({
-      desk: 'finance-scholarships', title: 'فاتورة ' + invoice.invoiceNo,
+      desk: 'finance-scholarships', title: 'فاتورة ' + invoice.invoiceNo, proofPending,
       waiver: invoice.status !== 'UNPAID' ? undefined : invoice.waiverStatus === 'REQUESTED' ? 'REQUESTED' : invoice.waiverStatus === 'VERIFIED' ? 'VERIFIED' : undefined,
       detail: [application?.program || registered?.program.titleAr, amount.toFixed(2) + ' ' + invoice.currency,
         invoice.status === 'PAID' ? 'مدفوعة' + (invoice.receiptNo ? ' · إيصال ' + invoice.receiptNo : '') :
         invoice.status === 'WAIVED' ? 'مُعفاة' :
+        proofPending ? 'إثبات الدفع قيد مراجعة الإدارة. لم يتأكد السداد بعد. لا تكرر التحويل لهذه الفاتورة.' :
         invoice.waiverStatus === 'VERIFIED' ? 'تم التحقق من الكود بانتظار اعتماد الإدارة' :
           invoice.waiverStatus === 'REQUESTED' ? 'راجع خانة كود الإعفاء قبل الدفع' : invoice.status === 'UNPAID' ? 'غير مدفوعة' : ''].filter(Boolean).join(' · '),
       href: '/dashboard?tab=payments&invoice=' + encodeURIComponent(invoice.invoiceNo), label: invoice.status === 'PAID' || invoice.status === 'WAIVED' ? 'سجل المدفوعات' : 'مراجعة الفاتورة',

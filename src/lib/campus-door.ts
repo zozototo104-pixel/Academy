@@ -1,5 +1,13 @@
 import type { CampusContext, CampusProgram } from './campus-context'
 
+export function paymentReview(cards: CampusContext['cards'], programId: string) {
+  const bills = cards.filter(c=>c.programId===programId && c.label==='مراجعة الفاتورة')
+  if (!bills.some(c=>c.proofPending)) return null
+  return bills.every(c=>c.proofPending)
+    ? 'إثبات الدفع قيد مراجعة الإدارة. انتظر التأكيد ولا تكرر التحويل.'
+    : 'يوجد إثبات قيد المراجعة وفواتير أخرى مفتوحة. راجع حالة كل فاتورة.'
+}
+
 export function campusDoor(id: string, account: CampusContext, p?: CampusProgram) {
   const allow = { access: 'enter' as const }
   const hide = { access: 'hidden' as const }
@@ -29,7 +37,7 @@ export function campusDoor(id: string, account: CampusContext, p?: CampusProgram
     const card = cards.find(c => waiting ? c.label.startsWith('التحويل مجانًا') :
       p.state === 'unpaid' ? c.label === 'مراجعة الفاتورة' : c.label === 'تتبّع الطلب')
     return deny(name + ' · ' + (waiting ? 'بانتظار إطلاق الدفعة' : p.state === 'unpaid'
-      ? 'استكمل الدفع والقبول أولًا' : 'طلب القبول قيد الدراسة'), card?.label ?? 'لوحتي', card?.href ?? '/dashboard')
+      ? paymentReview(cards,p.id) ?? 'استكمل الدفع والقبول أولًا' : 'طلب القبول قيد الدراسة'), card?.label ?? 'لوحتي', card?.href ?? '/dashboard')
   }
   if (social || id === 'research-centre') return allow
   if (p.state === 'GRADUATED') return alumni ? allow : deny('أنت تخرجت وتم إنهاء برنامجك ' + name +

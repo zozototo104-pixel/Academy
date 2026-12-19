@@ -175,3 +175,19 @@ test('plural invoice questions do not give checkout or login steps without an op
   expect(waived.answer).not.toMatch(/لم تظهر فاتورة مرتبطة|سجّل الدخول|اختر وسيلة/)
   expect(waived.actions?.[0].href).toEndWith('invoice=QA-INV-001')
 })
+
+test('a pending receipt changes advice without granting access or settling other invoices',()=>{
+  const c=student('unpaid')
+  const bill={desk:'finance-scholarships',programId:'p',title:'فاتورة 1',label:'مراجعة الفاتورة',
+    href:'/dashboard?tab=payments&invoice=1',proofPending:true,detail:'إثبات الدفع قيد مراجعة الإدارة. لا تكرر التحويل.'}
+  c.cards=[bill]
+  const ask=()=>answerCampusQuestion({desk:'finance-scholarships',question:'كيف أدفع فاتورتي؟',programId:'p'},c)
+  const door=campusDoor('study-hall',c,c.programs[0])
+  expect(door.access).toBe('door')
+  expect('message' in door && door.message).toContain('قيد مراجعة الإدارة')
+  expect(ask()?.answer.match(/لا تكرر التحويل/g)).toHaveLength(1)
+  c.cards.push({...bill,programId:'other',title:'خاص ببرنامج آخر',proofPending:false})
+  expect(ask()?.answer).not.toContain('خاص ببرنامج آخر')
+  c.cards.push({...bill,title:'فاتورة 2',href:'/dashboard?tab=payments&invoice=2',proofPending:false,detail:'غير مدفوعة'})
+  expect(ask()?.answer).toContain('فواتير أخرى مفتوحة')
+})
