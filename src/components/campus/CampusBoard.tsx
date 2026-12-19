@@ -60,14 +60,13 @@ function Session({id,leave}:{id:string;leave:()=>void}){
     try{
       const r=await fetch(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
       if(!r.ok||!(await r.json()).ok)throw Error();
-      if(body.action==="end"){leave();return;}
       tell("تم التحديث.");type("");if(body.action==="publish")edit(undefined);reload(v=>v+1);
     }catch{tell("تعذّر التأكيد، راجع الحالة قبل تكرار الطلب.");}
     finally{lock(false);}
   }
   const sheet=draft||room?.board||blank;
   return <section className="space-y-2">
-    <button className="underline" onClick={leave}>مغادرة الجلسة</button>
+    <button className="underline" onClick={leave}>مغادرة القاعة</button>
     <p role="status">{error||msg||"تتحدّث السبورة كل خمس ثوانٍ. فتحها لا يسجّل الحضور الرسمي."}</p>
     {room&&<>
       <h4 className="font-bold">{room.title}</h4>
@@ -82,12 +81,7 @@ function Session({id,leave}:{id:string;leave:()=>void}){
       {room.join&&<Participation id={id} join={room.join} connected={connected}/>}
       {room.manager&&<>
         <Attendance id={id}/>
-        {!room.early&&<div className="flex flex-wrap gap-2">
-          {!room.live&&<button className={button} disabled={busy} onClick={()=>void send({action:"start"})}>بدء اللقاء في المقر</button>}
-          <button className="rounded-lg bg-red-900 p-2 text-white" disabled={busy} onClick={()=>{
-            if(window.confirm("إنهاء المحاضرة الآن؟ سيُغلق الدخول والسبورة ويُسجّل الوقت الحالي كنهاية رسمية. أنهِ اجتماع Zoom من حساب المضيف أيضًا."))void send({action:"end"});
-          }}>إنهاء المحاضرة</button>
-        </div>}
+        <p className="text-sm text-slate-600">القاعة تتبع موعد المحاضرة الرسمي. مغادرتك لا تغلقها للطلاب. إذا كنت تستضيف Zoom، أنهِ الفيديو من أدوات المضيف.</p>
       </>}
     </>}
     {room&&!room.early&&(room.manager?<fieldset className="space-y-2" disabled={busy}>

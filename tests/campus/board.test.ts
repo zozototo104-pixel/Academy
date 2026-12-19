@@ -6,8 +6,8 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     import assert from 'node:assert/strict'
     let locked=false
     let user=null, cohortId='a', closed=false, enrolled=true
-    let phase='SCHEDULED'
-    const events=[]
+    const schedule={status:'SCHEDULED',startsAt:new Date(0),endsAt:new Date(Date.now()+600000)}
+    let scheduleWrites=0
     process.env.NEXTAUTH_SECRET='only-in-test'
     const blocks=new Set(),reports=[]
     const sent=new Set()
@@ -21,7 +21,6 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
       deleteMany:async({where})=>{if(!where.updatedAt)seats.clear();return {count:1}},
       upsert:async({create})=>seats.set(create.actor,create)
     }
-    let auditFailed=false
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>user}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/lectures/config',()=>({isExternalLectureZoomBlocked:()=>false,isLecturesEnabled:()=>true,isLecturesEnabledForProgram:id=>id==='p'}))
@@ -29,12 +28,8 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     mock.module('@/lib/lectures/cohort-audience',()=>({studentLectureAudience:(id,ids)=>({id,ids})}))
     mock.module('@/lib/progression',()=>({progressionGate:async()=>({open:!locked})}))
     mock.module('@/lib/db',()=>({db:{
-      setting,campusPresence,$transaction:async f=>{
-        const saved=phase
-        try{return await f({setting,humanHandoffRequest,campusPresence,lectureSession:{updateMany:async({data})=>{phase=data.status;return {count:1}}},
-          auditLog:{create:async({data})=>{if(auditFailed)throw Error('audit');events.push(data.action)}}})}
-        catch(e){phase=saved;throw e}
-      },
+      setting,campusPresence,$transaction:async f=>await f({setting,humanHandoffRequest,campusPresence,
+        lectureSession:{updateMany:async()=>{scheduleWrites++;throw Error('unexpected schedule edit')}}}),
       lectureAttendance:{
         findUnique:async()=>attendance.has(user.id)?{status:'PRESENT',confirmedAt:new Date()}:{status:'JOINED'},
         findMany:async({where})=>{
@@ -44,11 +39,11 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
       },
       unit:{findFirst:async()=>({semester:2,program:{category:'DIPLOMA'}})},
       enrollment:{findUnique:async()=>({id:'e'})},
-      lectureSession:{updateMany:async({data})=>{phase=data.status;return {count:1}},findMany:async({where})=>{
-        if(!where.endsAt.gt||!where.startsAt.lte||closed)return []
+      lectureSession:{updateMany:async()=>{scheduleWrites++;throw Error('unexpected schedule edit')},findMany:async({where})=>{
+        if(!where.endsAt.gte||!where.startsAt.lte||closed||schedule.endsAt<where.endsAt.gte||schedule.startsAt>where.startsAt.lte)return []
         if(where.OR&&where.OR[0].lecturerId!=='teacher')return []
         if(where.series&&(!where.series.ids.includes('p')||where.series.id!==user.id))return []
-        return [{id:'one',seriesId:'s',deliveryMode:'EXTERNAL_LINK',meetingUrl:'https://zoom.us/j/123',provider:'ZOOM',status:phase,series:{programId:'p',cohortId,unitId:'u'},title:'live',startsAt:new Date(0)}]
+        return [{id:'one',seriesId:'s',deliveryMode:'EXTERNAL_LINK',meetingUrl:'https://zoom.us/j/123',provider:'ZOOM',...schedule,series:{programId:'p',cohortId,unitId:'u'},title:'live'}]
       }},
       campusBoardEntry:{
         findFirst:async({where})=>stored.get(where.slot),
@@ -70,7 +65,11 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     assert.equal((await send('publish',{},'cross-site')).status,403)
     assert.equal((await send('publish',{ink:['<svg>']})).status,403)
     assert.equal((await send('publish')).status,200)
-    assert.equal((await send('start')).status,200)
+    const {deriveEffectiveStatus,isJoinWindowOpen}=await import('./src/lib/lectures/student')
+    const ending=schedule.endsAt.getTime()
+    assert.equal((await send('start')).status,409)
+    assert.equal(schedule.status,'SCHEDULED')
+    assert.equal(deriveEffectiveStatus(schedule),'LIVE')
     const pulse=()=>send('pulse',{tab:'aaaaaaaaaaaaaaaa'})
     assert.equal((await pulse()).status,200)
     user=student
@@ -154,12 +153,24 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     enrolled=false
     assert.equal((await read()).status,403)
     user=teacher
-    auditFailed=true
-    assert.equal((await send('end')).status,503)
-    assert.equal(phase,'LIVE')
-    auditFailed=false
-    assert.equal((await send('end')).status,200)
-    assert.deepEqual(events,['CAMPUS_LIVE','CAMPUS_ENDED'])
+    assert.equal((await send('end')).status,409)
+    assert.equal(scheduleWrites,0)
+    assert.equal(schedule.endsAt.getTime(),ending)
+    assert.equal(isJoinWindowOpen(schedule),true)
+    user=student
+    enrolled=true
+    assert.equal((await read()).status,200)
+    assert.equal((await (await read()).json()).join,'embedded')
+    schedule.startsAt=new Date(Date.now()+5*60000)
+    const early=await (await read()).json()
+    assert.equal(early.early,true)
+    assert.equal(early.live,false)
+    schedule.startsAt=new Date(0)
+    schedule.endsAt=new Date(Date.now()-1000)
+    assert.equal(isJoinWindowOpen(schedule),false)
+    assert.equal((await read()).status,403)
+    schedule.endsAt=new Date(ending)
+    user=teacher
     closed=true
     assert.equal((await send('publish')).status,403)
   `])

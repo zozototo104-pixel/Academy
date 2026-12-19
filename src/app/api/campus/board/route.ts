@@ -4,6 +4,7 @@ import type {Contact,Peer} from '@/lib/campus-layout'
 import {lectureOpen} from '@/lib/campus-lecture-gate'
 import {pulse,leave,validTab,occupants,cutoff,digest} from '@/lib/campus-presence'
 import {lectureUsesZoom} from '@/lib/lectures/zoom-room'
+import {deriveEffectiveStatus, JOIN_WINDOW_MINUTES} from '@/lib/lectures/student'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
@@ -36,7 +37,7 @@ async function handle(req:NextRequest,write:boolean){
     const scope=manager?staffLectureScope(user):
       {series:studentLectureAudience(user.id,await getActiveLectureProgramIds(user.id,false,true))}
     const rows=await db.lectureSession.findMany({
-      where:{...scope,...(id?{id}:{}),status:{in:['LIVE','SCHEDULED']},startsAt:{lte:new Date(now.getTime()+900000)},endsAt:{gt:now}},
+      where:{...scope,...(id?{id}:{}),status:{in:['LIVE','SCHEDULED']},startsAt:{lte:new Date(now.getTime()+JOIN_WINDOW_MINUTES*60_000)},endsAt:{gte:now}},
       select:{id:true,title:true,status:true,startsAt:true,endsAt:true,deliveryMode:true,provider:true,meetingUrl:true,lecturer:{select:{name:true}},seriesId:true,series:{select:{unitId:true,programId:true,cohortId:true,program:{select:{titleAr:true}},supervisor:{select:{name:true}}}}},
       orderBy:{startsAt:'desc'}
     })
@@ -82,21 +83,8 @@ async function handle(req:NextRequest,write:boolean){
         return result({ok:true})
       }
       if(manager && ['start','end'].includes(body.action)){
-        if(early)return denied()
-        const status=body.action==='start'?'LIVE':'ENDED'
-        const committed=await db.$transaction(async tx=>{
-          const changed=await tx.lectureSession.updateMany({
-          where:{...scope,id:session.id,seriesId:session.seriesId,startsAt:session.startsAt,endsAt:session.endsAt,
-            status:status==='LIVE'?'SCHEDULED':{in:['SCHEDULED','LIVE']}},
-          data:status==='LIVE'?{status}:{status,endsAt:now}
-        })
-          if(!changed.count)return false
-          await tx.auditLog.create({data:{actorId:user.id,actorName:user.name,action:'CAMPUS_'+status,
-            entity:'LectureSession',entityId:session.id,details:JSON.stringify({status})}})
-          if(status==='ENDED')await tx.campusPresence.deleteMany({where:{room}})
-          return true
-        })
-        return committed?result({ok:true}):denied()
+        // Clients on an older bundle must not modify the canonical schedule through the board.
+        return result({error:'القاعة تتبع الموعد الرسمي. مغادرة القاعة لا تغيّر موعد المحاضرة.'},409)
       }
       if(body.action==='pulse'&&validTab(body.tab)){
         const own=!manager?await db.lectureAttendance.findUnique({
@@ -147,7 +135,7 @@ async function handle(req:NextRequest,write:boolean){
     const board=entries.find(e=>e.slot==='board')
     const join=!manager&&!isExternalLectureZoomBlocked(session.provider)&&session.deliveryMode==='EXTERNAL_LINK'&&session.meetingUrl?
       (lectureUsesZoom(session.provider,session.meetingUrl)?'embedded':'external'):null
-    return result({manager,early,join,people,title:session.title,attendance,contact,canShare,live:session.status==='LIVE',board:board?JSON.parse(board.content):null,raised:entries.some(e=>e.slot===mine),
+    return result({manager,early,join,people,title:session.title,attendance,contact,canShare,live:deriveEffectiveStatus(session,now)==='LIVE',board:board?JSON.parse(board.content):null,raised:entries.some(e=>e.slot===mine),
       hands:manager?entries.filter(e=>e.slot!=='board').map(e=>({slot:e.slot,...JSON.parse(e.content)})):[]})
   }catch{return result({error:'تعذّر تحديث السبورة. أعد المحاولة.'},503)}
 }
