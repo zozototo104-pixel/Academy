@@ -160,14 +160,54 @@ export function LiveAdmin(){
     }
     void refresh();return ()=>{c.abort();clearTimeout(timer);};
   },[]);
-  return <section className="my-4 space-y-2 rounded-2xl bg-slate-900 p-4 text-sm text-white">
-    <h3 className="text-lg font-bold text-amber-200">المقر الآن · آخر ٣٥ ثانية</h3>
-    {error?"تعذّر الاتصال بخدمة الحضور":!stats?"جارٍ الاتصال…":<>
-    <p>المتصلون {stats.users} · زوار {stats.guests} · طلاب {stats.students} · الطاقم {stats.staff}</p>
-    <p>الأرضي {stats.floors[0]} · الأول {stats.floors[1]} · الثاني {stats.floors[2]}</p>
-    {stats.places.map(p=><p key={p.place}>{names[p.place]||halls.find(h=>h.id===p.place)?.role} · {p.count} · مساعدة {p.help} · تعذّر تحميل البيانات {p.problems}</p>)}
-    <h4 className="font-bold text-teal-200">اللقاءات الجارية والقريبة</h4>
-    {stats.sessions.map(s=><p key={s.id}>{s.title} · طلاب {s.students} · محاضرون وإدارة {s.managers} · أيدٍ مرفوعة {s.hands} · اتصال Zoom حسب المتصفح {s.zoom}</p>)}
-    <small>الأعداد تقديرية حسب اتصال المتصفح ولا تعتمد الحضور الرسمي.</small></>}
+  const placeName=(id:string)=>names[id]||halls.find(h=>h.id===id)?.role||id;
+  const active=stats?.places.filter(p=>p.count>0||p.help>0||p.problems>0)||[];
+  const quiet=stats?.places.filter(p=>!p.count&&!p.help&&!p.problems)||[];
+  const numberCard=(label:string,value:number)=>(
+    <div key={label} className="rounded-2xl bg-white/10 p-3 text-center">
+      <b className="block text-2xl font-black text-amber-200">{value}</b><span className="text-xs font-bold text-slate-200">{label}</span>
+    </div>);
+  return <section className="space-y-3 rounded-2xl bg-slate-900 p-3 text-sm text-white sm:p-4">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="text-lg font-black text-amber-200">المقر الآن · آخر ٣٥ ثانية</h3>
+      <span className="rounded-full bg-teal-800 px-3 py-1 text-xs font-bold">تحديث تلقائي</span>
+    </div>
+    {error?<p className="rounded-xl bg-red-950 p-3">تعذّر الاتصال بخدمة الحضور</p>:!stats?<p className="rounded-xl bg-white/10 p-3">جارٍ الاتصال…</p>:<>
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      {numberCard("المتصلون",stats.users)}{numberCard("زوار",stats.guests)}{numberCard("طلاب",stats.students)}{numberCard("الطاقم",stats.staff)}
+    </div>
+    <div className="grid grid-cols-3 gap-2">
+      {numberCard("الأرضي",stats.floors[0]||0)}{numberCard("الأول",stats.floors[1]||0)}{numberCard("الثاني",stats.floors[2]||0)}
+    </div>
+    <h4 className="font-black text-teal-200">القاعات والمكاتب النشطة · {active.length}</h4>
+    {active.length?<div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      {active.map(p=><article key={p.place} className="rounded-2xl bg-white/10 p-3">
+        <div className="flex items-start justify-between gap-2"><b>{placeName(p.place)}</b><b className="text-xl text-amber-200">{p.count}</b></div>
+        <div className="mt-2 flex flex-wrap gap-1 text-xs font-bold">
+          <span className="rounded-full bg-teal-800 px-2 py-1">{p.count?"نشطة":"بلا حاضرين"}</span>
+          {p.help>0&&<span className="rounded-full bg-amber-200 px-2 py-1 text-slate-900">مساعدة {p.help}</span>}
+          {p.problems>0&&<span className="rounded-full bg-red-200 px-2 py-1 text-red-950">تعذّر تحميل البيانات {p.problems}</span>}
+        </div>
+      </article>)}
+    </div>:<p className="rounded-xl bg-white/10 p-3">لا قاعات نشطة الآن.</p>}
+    {quiet.length>0&&<details className="rounded-2xl bg-white/5 p-3">
+      <summary className="min-h-11 cursor-pointer font-bold">القاعات الفارغة · {quiet.length}</summary>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {quiet.map(p=><span key={p.place} className="rounded-full bg-white/10 px-2.5 py-1.5 text-xs">{placeName(p.place)} · 0</span>)}
+      </div>
+    </details>}
+    <h4 className="font-black text-teal-200">اللقاءات الجارية والقريبة · {stats.sessions.length}</h4>
+    {stats.sessions.length?<div className="grid gap-2 sm:grid-cols-2">
+      {stats.sessions.map(s=><article key={s.id} className="rounded-2xl bg-white/10 p-3">
+        <b className="block">{s.title}</b>
+        <div className="mt-2 grid grid-cols-2 gap-1.5 text-center text-xs">
+          <span className="rounded-lg bg-white/10 p-2">طلاب <b className="block text-base">{s.students}</b></span>
+          <span className="rounded-lg bg-white/10 p-2">محاضرون وإدارة <b className="block text-base">{s.managers}</b></span>
+          <span className="rounded-lg bg-white/10 p-2">أيدٍ مرفوعة <b className="block text-base">{s.hands}</b></span>
+          <span className="rounded-lg bg-white/10 p-2">Zoom بالمتصفح <b className="block text-base">{s.zoom}</b></span>
+        </div>
+      </article>)}
+    </div>:<p className="rounded-xl bg-white/10 p-3">لا لقاءات جارية أو قريبة.</p>}
+    <small className="block text-slate-300">الأعداد تقديرية حسب اتصال المتصفح ولا تعتمد الحضور الرسمي.</small></>}
   </section>;
 }
