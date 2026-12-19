@@ -68,3 +68,11 @@ test('cohort waiting card opens the official counter scoped to the selected prog
   expect(serviceSource(href+'&userId=other')).toBeNull()
   expect(serviceSource(href+'&programId=other')).toBeNull()
 })
+
+test('admin queues are exact in-room destinations', () => {
+  for (const tab of ['admissions','lectures','finance','certs','academic-research','thesis','attempts','supervisors']) {
+    const href = '/admin?tab='+tab
+    expect(canOpenService(href)).toBe(true)
+    expect(canOpenService(href+'&tab=users')).toBe(false)
+  }
+})

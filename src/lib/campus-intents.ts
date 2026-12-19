@@ -64,3 +64,7 @@ export function asksExamRecord(question: string) {
   return /محاول|امتحان|امتحن|اختبار|التماس|اعتراض|تقييم|نتيج|درجتي|علامتي|مراجع[ةه] الدرج/.test(text) &&
     !/تجريبي|ما هو|ما هي|ما معن[يى]/.test(text)
 }
+
+export function asksTuitionInstallment(question: string) {
+  return /تقسيط|قسط|اقساط/.test(question.normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/[ً-ْـ]/g,''))
+}

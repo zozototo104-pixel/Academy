@@ -2,7 +2,7 @@ import { campusDoor, paymentReview, restrictedCampusAccount } from './campus-doo
 import { officeIntent } from './campus-specialties'
 import { emailSteps, examSteps, retrySteps, raiseSteps, grantSteps, registrationSteps, trackingSteps, paymentSteps } from './campus-procedures'
 import { directory, faculty, halls } from '../components/campus/campus-data'
-import { asksExamRecord, campusDestination, suggest, type CampusIntent } from './campus-intents'
+import { asksTuitionInstallment, asksExamRecord, campusDestination, suggest, type CampusIntent } from './campus-intents'
 import type { CampusContext } from './campus-context'
 
 const publishing = /(?:نشر|انشر|تحكيم|احكم).{0,30}(?:بحث|بحوث|ابحاث|ورق)|(?:بحث|بحوث|ابحاث|ورق).{0,30}(?:تحكيم|للنشر|نشره)/
@@ -60,7 +60,7 @@ function resolveTopic(intent: CampusIntent, text: string): Topic {
     case 'scholarship': return { desk: 'finance-scholarships', cards: card => ['مراجعة المنحة', 'منحة ممتلئة'].includes(card.label),
         advice: grantSteps }
     case 'installments': return { desk: 'finance-scholarships', personal: true,
-      cards: card => ['حالة التقسيط','مراجعة الفاتورة','سجل المدفوعات'].includes(card.label),
+      cards: card => ['خطة الرسوم والتقسيط','حالة التقسيط','مراجعة الفاتورة','سجل المدفوعات'].includes(card.label),
       advice: 'للتقسيط، افتح المدفوعات واختر خطة البرنامج. إن ظهر التماس التقسيط فاكتب المبلغ المتاح والسبب والجدول المقترح ثم أرسله وتابع القرار. عند وجود فاتورة مفتوحة تابعها قبل إنشاء دفعة أخرى. للاسترداد أرسل للإدارة رقم الفاتورة وسبب الطلب وتاريخ الدفع واطلب قرارًا مكتوبًا. لا يُعتمد أي منهما تلقائيًا.' }
     case 'pay': return { desk: 'finance-scholarships',
       advice: paymentSteps,
@@ -181,8 +181,8 @@ const compositeTopics: { id: string; title: string; match: RegExp; desk: Desk;
     cards: c => c.label === 'فتح الإشراف' },
   { id: 'status', title: 'طلب الالتحاق', match: /طلب الالتحاق|حالة طلبي|تتبع/, desk: 'admissions-officer',
     cards: c => c.href === '/apply?tab=track' },
-  { id: 'installments', title: 'التقسيط والاسترداد', match: /تقسيط|قسط|استرد/, desk: 'finance-scholarships',
-    cards: c => ['حالة التقسيط','مراجعة الفاتورة'].includes(c.label) },
+  { id: 'installments', title: 'التقسيط والاسترداد', match: /تقسيط|قسط|اقساط|استرد/, desk: 'finance-scholarships',
+    cards: c => ['خطة الرسوم والتقسيط','حالة التقسيط','مراجعة الفاتورة'].includes(c.label) },
 ]
 
 function compositeReply(topics: typeof compositeTopics, context: CampusContext,
@@ -247,13 +247,15 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const selected = context.programs.find(p => p.id === programId)
   if (programId && !selected && !context.cards.some(card => card.programId === programId)) return null
 
-  const text = normalize(query.question)
+  // A tuition appeal belongs to finance. Keep any other exam question intact.
+  const text = normalize(query.question).replace(/التماس(?:ات)? (?:ال)?(?:تقسيط|اقساط|قسط)/g, 'تقسيط')
+  const installments = asksTuitionInstallment(text)
   const publicVisitor = context.role==='GUEST' || context.role==='VISITOR'
   if (publicVisitor && /حسابي (?:موقوف|معطل|مغلق)|تعطيل (?:هذا )?الحساب|ايقاف حسابي/.test(text))
     return {desk:'support',intent:'support',answer:'إذا ظهرت لك رسالة تعطيل الحساب عند الدخول، تواصل مع الإدارة لمراجعتها. لا ترسل كلمة المرور أو رمز التحقق.',
       actions:[{label:'طلب مراجعة الحساب',href:'/contact'}]}
   const unpaid = /غير (?:ال)?(?:مدفوع|مسدد)|لم (?:تدفع|يدفع|تسدد|يسدد)|مش (?:مدفوع|مسدد)|ما دفع/.test(text)
-  const countPayments = !unpaid && !/محاضر|جلسات|شهاد|تخرج|التحاق|قبول|التماس|مراجع|اعفا|منح|تقسيط|استرداد|ايراد|رسالة|الرسائل/.test(text) && /دفع|مدفوع|سداد|دفعات/.test(text) && /كم|عدد|عداد|احصا|مجموع العمليات/.test(text) && !/مبلغ|قيمه|قيمة|قيمت|دولار|اليوم|الشهر|امس|اسبوع/.test(text)
+  const countPayments = !installments && !unpaid && !/محاضر|جلسات|شهاد|تخرج|التحاق|قبول|التماس|مراجع|اعفا|منح|تقسيط|استرداد|ايراد|رسالة|الرسائل/.test(text) && /دفع|مدفوع|سداد|دفعات/.test(text) && /كم|عدد|عداد|احصا|مجموع العمليات/.test(text) && !/مبلغ|قيمه|قيمة|قيمت|دولار|اليوم|الشهر|امس|اسبوع/.test(text)
   if (context.role==='SUPERVISOR' && countPayments) return {
     desk:'advisor', intent:'staff', answer:'لا يظهر عدد عمليات الدفع المسدّدة في نطاق الإشراف. يمكنك متابعة طلابك المعيّنين أو طلب مراجعة من الإدارة.',
     actions:[{label:'طلابي',href:'/supervisor?section=students'},{label:'مراجعة الإدارة',href:'/contact'}],
@@ -267,7 +269,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (context.staffSummary) {
     const admin = !!context.admin
     const lecture = /محاضر|جلسات|حضور/.test(text)
-    const review = asksExamRecord(text)
+    const review = asksExamRecord(text) && !installments
     const finance = /مالي[ةه]|منح|دفع|مدفوع|سداد|اعفا|تقسيط|استرداد|فاتور|فواتير|رسوم|ايراد/.test(text)
     const research = /رسال[ةه]|الرسائل الجامعي|بحث|مناقش/.test(text)
     const facts = context.staffFacts
@@ -276,22 +278,28 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       /طلبات المراجع|طلب مراجع|شكوي|مشكل[ةه]|دعم|بلاغات|لم يعرف/.test(text) && facts?.requests,
       /حاضرون|متصل|التدريب|المقر الان/.test(text) && facts?.presence,
       /طلابي|تقدم|وحدات|قراء[هة]|تسجيل/.test(text) && facts?.academic,
-      /التماس|اعاد[ةه] فتح/.test(text) && facts?.appeals,
+      installments && (admin ? facts?.installments : 'قرارات التقسيط لدى الإدارة. '+(facts?.finance ?? context.staffSummary)),
+      !installments && /التماس|اعاد[ةه] فتح/.test(text) && facts?.appeals,
       review && facts?.exams,
       (unpaid || /فواتير|فاتور/.test(text)) && facts?.unpaid,
-      (finance || unpaid) && (!unpaid || !facts?.unpaid || /اعفا|ايراد|مبالغ/.test(text)) && facts?.finance,
+      (finance || unpaid) && !installments && (!unpaid || !facts?.unpaid || /اعفا|ايراد|مبالغ/.test(text)) && facts?.finance,
       (lecture || /مواعيد/.test(text)) && facts?.schedule,
       research && facts?.research,
       facts?.certificates,
     ].filter(Boolean).map((line,index,all)=>all.length>1 ? (index+1)+') '+line : line)
     const campus = /لم يعرف|زر|حسابي|المقر|شكوي|مشكله|المذاكر|دعم/.test(text)
     const adminDesk = /المذاكر/.test(text) ? 'study' : /طلبات المراجع|طلب مراجع|شكوي|مشكل[ةه]|دعم|بلاغات|لم يعرف/.test(text) ? 'requests' : undefined
-    const href = admin ? (adminDesk ? '/admin?tab=campus&section='+adminDesk : campus ? '/admin?tab=campus' : '/admin') :
+    // The academy reviews tuition appeals on the admission card.
+    const queue = installments || /التحاق|قبول/.test(text) ? 'admissions' :
+      lecture ? 'lectures' : finance || unpaid ? 'finance' : /شهاد/.test(text) ? 'certs' :
+      /نشر|باحث|ابحاث/.test(text) ? 'academic-research' : research ? 'thesis' :
+      review ? 'attempts' : /مشرف/.test(text) ? 'supervisors' : undefined
+    const href = admin ? (adminDesk ? '/admin?tab=campus&section='+adminDesk : campus ? '/admin?tab=campus' : queue ? '/admin?tab='+queue : '/admin') :
       '/supervisor?section=' + (lecture ? 'lectures' : review ? 'review' : 'students')
     return { desk: admin ? 'administration' : 'advisor', intent: 'staff',
       hallId: /المذاكر/.test(text) ? 'study-hall' : lecture ? 'lecture-hall' : undefined,
       answer: (admin ? 'الإدارة' : 'المشرف') + ' · ' + context.name + '\n' + (detail.length ? detail.join('\n') : context.staffSummary),
-      actions: [{ href, label: admin ? 'فتح الإدارة' : lecture ? 'محاضراتي' : review ? 'المراجعات' : 'طلابي' }] }
+      actions: [{ href, label: admin ? (installments ? 'مراجعة التقسيط في طلبات الالتحاق' : 'فتح الإدارة') : lecture ? 'محاضراتي' : review ? 'المراجعات' : 'طلابي' }] }
   }
   if (context.role==='STUDENT' && /لا استطيع الدخول|حسابي مغلق|الدخول الي حسابي|زر او صفح|مشكلتي|لم يعرف المكتب/.test(text)) {
     return {desk:'support',intent:'support',answer:'أهلًا '+context.name+'، جلستك الحالية فعّالة وبريدك مؤكّد. '+
@@ -304,7 +312,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const reading = /قراء[ةه]|اقرا|وحدات|وحد[هة]|دروس/.test(text)
   const exams = asksExamRecord(text)
   const identity = /برنامجي|انا زائر|كيف اسجل|حالة طلبي|حال[هة] طلب الالتحاق|حال[هة] قبولي|وين اروح|اين اذهب/.test(text)
-  if (!programId && context.programs.length > 1 && (reading || identity || exams || wantsDocument || /درس|واجب|تكليف|مواعيدي|مشرفي|رسالتي|شهاداتي|محاضرتي|وصلت في دراستي|حال[هة] طلبي/.test(text)))
+  if (!programId && context.programs.length > 1 && (installments || reading || identity || exams || wantsDocument || /درس|واجب|تكليف|مواعيدي|مشرفي|رسالتي|شهاداتي|محاضرتي|وصلت في دراستي|حال[هة] طلبي/.test(text)))
     return { desk: exams ? 'exams-appeals' : query.desk, intent: exams ? 'appeal' : 'choose-program', answer: 'اختر البرنامج المقصود أولًا من القائمة: ' + context.programs.map(p => p.title).join('، ') }
   if (publicVisitor && (wantsDocument || /شهاداتي|شهادتي|تحقق من شهاد/.test(text)) && topics.length<=1)
     return {desk:'research',intent:'certificates',answer:'يمكنك التحقق من وثيقة صادرة عبر صفحة التحقق العامة. تظهر الشهادات الشخصية لصاحبها بعد اعتماد التخرج.',
@@ -345,7 +353,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     const title = '«' + record.title + '»' + (record.studyMode === 'HUMAN_LECTURER' ? ' · محاضر بشري' :
       record.studyMode === 'AI_SELF_STUDY' ? ' · دراسة ذاتية بالذكاء الاصطناعي' : '')
     const programPage = '/dashboard/program/'+encodeURIComponent(record.id)
-    if (record.state && !record.applicantOnly && /حال[هة] طلب|طلبي|كيف اسجل|كيف التحق/.test(text)) {
+    if (!installments && record.state && !record.applicantOnly && /حال[هة] طلب|طلبي|كيف اسجل|كيف التحق/.test(text)) {
       const application = own.find(c=>c.label==='تتبّع الطلب')
       const status = record.state==='GRADUATED' ? 'تخرّجت من هذا البرنامج.' :
         record.state==='EXPIRED' ? 'انتهت مدة الدراسة. راجع إمكانية التجديد.' : 'أنت مسجّل حاليًا في هذا البرنامج.'
@@ -354,6 +362,17 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         application ? 'حالة طلب الالتحاق · '+application.detail : 'لا يظهر طلب قبول منفصل مرتبط بهذا التسجيل.',
         newProgram?'يمكنك التقدّم لبرنامج جديد من القبول.':''].filter(Boolean).join('\n'),
         actions:newProgram?[{label:'برامج جديدة',href:'/apply'}]:[application?action(application):{label:'فتح البرنامج',href:programPage}]}
+    }
+    if (installments && !/استرد|استرجاع/.test(text) && topics.length===1 && topics[0].id==='installments') {
+      const plans=own.filter(c=>c.label==='خطة الرسوم والتقسيط' || c.label==='حالة التقسيط')
+      if (!plans.length && !record.applicantOnly) {
+        const bills=own.filter(c=>['مراجعة الفاتورة','سجل المدفوعات'].includes(c.label))
+        return {desk:'finance-scholarships',intent:'installments',
+          answer:[title,...bills.map(c=>c.detail),'لا تظهر خطة رسوم مرتبطة بطلب التحاق لهذا البرنامج. راجع المالية للتحقق من أهلية التقسيط.'].join('\n'),
+          actions:[{label:'مراجعة المالية',href:'/dashboard?tab=payments'}]}
+      }
+      if (plans.length) return {desk:'finance-scholarships',intent:'installments',
+        answer:[title,...plans.map(c=>c.detail)].join('\n'),actions:[action(plans[0])]}
     }
     if (record.applicantOnly && !/عطل|مشكله|شكوي|دعم|كلم[هة] المرور/.test(text)) {
       const cards = own.filter(c => c.label === 'تتبّع الطلب' || c.label === 'مراجعة الفاتورة' || c.label.startsWith('التحويل مجانًا'))
@@ -411,7 +430,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       return compositeReply(topics,context,record.id,record.title)
     }
     if (topics.length > 1 && record.state && !publishing.test(text) && !topics.some(t=>t.id==="scholarship")) return compositeReply(topics,context,record.id,record.title)
-    if (record.state && (reading || identity || (record.state !== 'active' && exams) || /كيف (?:ا)?سجل|كيف (?:ا)?تقدم|كيف التحق/.test(text) ||
+    if (record.state && (installments || reading || identity || (record.state !== 'active' && exams) || /كيف (?:ا)?سجل|كيف (?:ا)?تقدم|كيف التحق/.test(text) ||
         (record.state !== 'active' && /مشرف|التماس|محاول|امتحان|واجب|محاضر|تقدم|درس|فصل|وصلت|دراستي/.test(text)))) {
       const graduate = record.state === 'GRADUATED'
       const expired = record.state === 'EXPIRED'

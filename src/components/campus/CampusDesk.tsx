@@ -213,7 +213,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
   const hall = halls.find(h=>h.id===reply?.hallId);
   const destination = reply?.desk === "exams-appeals" ? "faculty-exams" : reply?.desk;
   const target = directory.find(p => p.id === destination && p.id !== desk);
-  const cards = data.cards.filter(c => {
+  const availableCards = data.cards.filter(c => {
     if (data.staffSummary) return false;
     if (c.label === "منحة ممتلئة") return false;
     if (program && c.programId && c.programId !== program.id &&
@@ -221,6 +221,11 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
     if (desk === "reception") return !!data.name && c.label !== "مراجعة المنحة" && !c.href.startsWith("/apply?program=");
     return c.desk === desk || (desk === "faculty-exams" && c.desk === "exams-appeals");
   });
+  // Keep the waiting student's next step visible even with a large catalogue.
+  const switchCard = desk === "admissions-officer" && academicProgram
+    ? availableCards.find(c => c.programId === academicProgram.id && c.href.startsWith("/campus/counter/cohorts?"))
+    : undefined;
+  const cards = availableCards.filter(c => c !== switchCard);
   const grantNotice = !data.staffSummary && desk === "finance-scholarships"
     ? data.grantStatus === "verified"
       ? cards.some(card => card.label === "مراجعة المنحة") ? null : program
@@ -230,6 +235,11 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
     : null;
   return <>
     <p className="mb-2 text-xs text-sky-100">قد يعالج مزوّد ذكاء المنصة نص السؤال الحالي. لا تكتب كلمات مرور أو أكواد إعفاء أو بيانات شخصية.</p>
+    {switchCard && <section className="mb-3 rounded-xl border border-amber-200/40 bg-slate-900/60 p-3 text-sm">
+      <strong>{switchCard.title}</strong>
+      <p className="my-2 leading-6">{switchCard.detail}</p>
+      {action(switchCard.href, "مراجعة التحويل المجاني")}
+    </section>}
     {data.admin&&openHall&&<div className="mb-3 flex flex-wrap gap-2">
       <strong>متابعة الإدارة · {data.name}</strong>
       {halls.filter(h=>h.id==="study-hall"||h.id==="lecture-hall").map(h=>

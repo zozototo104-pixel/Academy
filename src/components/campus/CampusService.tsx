@@ -15,6 +15,7 @@ export function canOpenService(href: string) {
     || /^\/research\/[a-zA-Z0-9_-]+$/.test(href)
     || /^\/exam\/[a-zA-Z0-9_-]+(?:\?kind=final)?$/.test(href)
     || /^\/dashboard\/program\/[a-zA-Z0-9_-]+\?tab=supervision&campusMeeting=1$/.test(href)
+    || /^\/admin\?tab=(?:admissions|lectures|finance|certs|academic-research|thesis|attempts|supervisors)$/.test(href)
     || /^\/admin\?tab=campus(?:&section=(?:now|study|requests|staff|announcements|voice|library|prices|graduation))?$/.test(href) || href==="/admin"
     || /^\/supervisor(?:\?section=(?:students|lectures|review))?$/.test(href)
     || /^\/unit\/[a-zA-Z0-9_-]+$/.test(href)

@@ -192,3 +192,33 @@ test('visitor questions distinguish publication, graduation and lecture attendan
   expect(graduation?.actions?.[0].href).toBe('/campus/graduation')
   expect(ask('كيف أدخل محاضرة مباشرة على زوم وهل يُحسب حضوري؟', undefined, guest)?.answer).toContain('المشرف يؤكد')
 })
+
+test('tuition appeal reads only the selected plan and does not open an exam appeal', () => {
+  const context = { ...student, role: 'STUDENT' as const, cards: [
+    ...student.cards,
+    ...['p1','p2'].map(programId => ({ programId, title: programId, label: 'خطة الرسوم والتقسيط',
+      detail: 'المتبقي '+(programId==='p1' ? '800' : '450'), desk: 'finance-scholarships', href: '/dashboard?tab=payments' })),
+    { programId:'p1', title:'طلب', label:'حالة التقسيط', detail:'قيد المراجعة', desk:'finance-scholarships', href:'/dashboard?tab=payments' },
+  ] }
+  for (const question of ['شو صار في التماس التقسيط؟','أقساط','التماس تقسيط']) {
+    const reply = ask(question,'p1',context)
+    expect(reply?.answer).toContain('المتبقي 800')
+    expect(reply?.answer).toContain('قيد المراجعة')
+    expect(reply?.answer).not.toContain('450')
+    expect(reply?.actions?.map(a=>a.href)).toEqual(['/dashboard?tab=payments'])
+  }
+})
+
+test('tuition decisions use the admission queue only for administration', () => {
+  const staff = { ...guest, name:'موظف', staffSummary:'ملخص', staffFacts:{
+    installments:'طلبات التقسيط 7', appeals:'إعادة فتح 4', finance:'فواتير المعيّنين 2',
+  } }
+  const admin = ask('كم التماس تقسيط؟', undefined, {...staff, role:'ADMIN', admin:true})
+  expect(admin?.answer).toContain('طلبات التقسيط 7')
+  expect(admin?.answer).not.toContain('إعادة فتح')
+  expect(admin?.actions?.[0].href).toBe('/admin?tab=admissions')
+  const supervisor = ask('كم التماس تقسيط؟', undefined, {...staff, role:'SUPERVISOR'})
+  expect(supervisor?.answer).toContain('فواتير المعيّنين 2')
+  expect(supervisor?.answer).not.toContain('طلبات التقسيط 7')
+  expect(supervisor?.actions?.[0].href).toStartWith('/supervisor')
+})

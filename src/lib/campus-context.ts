@@ -1,3 +1,4 @@
+import { asksTuitionInstallment } from './campus-intents'
 import { isPrePlanHumanWaitingStatus } from './learning-waiting-registration'
 import { assignedStaffFacts, staffSchedule, staffCertificates } from './campus-staff'
 import { supervisorAppealScope } from './supervisor-appeal-scope'
@@ -178,6 +179,7 @@ async function modeCards(offers: CampusCard[]): Promise<CampusCard[]> {
 }
 
 export async function readCampusContext(selectedProgramId?: string, includeExams = false, includeAssignments = false, question = "", includePlan = false): Promise<CampusContext> {
+  const wantsInstallments = asksTuitionInstallment(question)
   const [user, publicView] = await Promise.all([getCurrentUser(), publicCards()])
   if (user?.role === 'ADMIN' && user.status === 'ACTIVE') {
     // Match the dashboard and never substitute zero when the read fails.
@@ -203,6 +205,9 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       (paidTransactions == null ? '' : ' · العمليات المدفوعة ' + paidTransactions)
     const staffFacts = {
       ...await staffCertificates(question),
+      ...(wantsInstallments ? {
+        installments:'التماسات التقسيط بانتظار قرار الإدارة '+await db.tuitionInstallmentAppeal.count({where:{status:'PENDING'}}),
+      } : {}),
       admissions:'طلبات الالتحاق المعلقة '+admissionCount,
       requests:'طلبات المقر المفتوحة '+requests,
       presence:'الحاضرون خلال آخر ٣٥ ثانية '+visitors+' · منهم في التدريب '+training,
@@ -300,6 +305,22 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
 
   const cards: CampusCard[] = []
   const programs: CampusProgram[] = []
+  // Read the same eligibility and balance as PaymentsTab, only for the requested account.
+  if (wantsInstallments) {
+    const { getAdmissionTuitionPlan } = await import('./tuition-installments')
+    for (const app of applications) {
+      if (!app.programId || (selectedProgramId && app.programId !== selectedProgramId) || !isStudyAdmission(app)) continue
+      const plan = await getAdmissionTuitionPlan(app.id).catch(()=>null)
+      const balance = plan && plan.totalTuition > 0
+        ? 'المسدّد أو المعفى '+plan.paidTuition+' من '+plan.totalTuition+' دولار · المتبقي '+plan.remainingTuition+' دولار'
+        : ''
+      const eligibility = !plan ? 'تعذّر تحديث خطة الرسوم. افتح المالية وأعد المحاولة.' :
+        plan.canRequestInstallmentAppeal ? 'يمكنك تقديم التماس تقسيط. القرار للإدارة.' :
+        plan.installmentAppealBlockedReason
+      cards.push({desk:'finance-scholarships',programId:app.programId,title:app.program,
+        detail:[balance,eligibility].filter(Boolean).join(' · '),label:'خطة الرسوم والتقسيط',href:'/dashboard?tab=payments'})
+    }
+  }
   const byAdmission = new Map(applications.map(a => [a.id, a]))
   for (const invoice of [...outstanding, ...history]) {
     const application = invoice.admissionId ? byAdmission.get(invoice.admissionId) : null
@@ -651,7 +672,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
         label: 'حالة الفصل والالتماس', href: programLink(enrollment.programId) + '?section=appeals' })
     }
     const installment = await db.tuitionInstallmentAppeal.findMany({
-      where: { OR: [{ userId: user.id }, { admissionId: { in: applications.map(a => a.id) } }] },
+      where: { ...(selectedProgramId ? { programId: selectedProgramId } : {}), OR: [{ userId: user.id }, { admissionId: { in: applications.map(a => a.id) } }] },
       select: { programId: true, status: true, requestedInitialAmount: true, approvedInitialAmount: true, proposedSchedule: true },
       orderBy: { createdAt: 'desc' }, take: 5,
     }).catch(() => [])
