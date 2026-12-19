@@ -60,3 +60,11 @@ test('lecture hall mounts only the two supported views inside the campus', () =>
     expect(serviceSource(board + '?' + query)).toBeNull()
   }
 })
+
+test('cohort waiting card opens the official counter scoped to the selected program', () => {
+  const href = '/campus/counter/cohorts?programId=human-A'
+  expect(serviceSource(href)).toBe(href)
+  expect(counterTarget(href)?.title).toBe('القبول والدفعات')
+  expect(serviceSource(href+'&userId=other')).toBeNull()
+  expect(serviceSource(href+'&programId=other')).toBeNull()
+})

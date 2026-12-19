@@ -10,6 +10,7 @@ export type Service = { href: string; label: string };
 // Only the academy's approved routes may be mounted here.
 export function canOpenService(href: string) {
   return ["/verify","/contact","/login","/dashboard","/campus/graduation","/campus/counter/cohorts","/directory","/agent"].includes(href)
+    || /^\/campus\/counter\/cohorts\?programId=[a-zA-Z0-9_-]+$/.test(href)
     || /^\/campus\/graduation\/[a-zA-Z0-9_-]+$/.test(href)
     || /^\/research\/[a-zA-Z0-9_-]+$/.test(href)
     || /^\/exam\/[a-zA-Z0-9_-]+(?:\?kind=final)?$/.test(href)
@@ -36,7 +37,7 @@ export function ServiceFallback({ open }: { open: (service: Service) => void }) 
 export function counterTarget(href:string) {
   if(!canOpenService(href))return null;
   const url=new URL(href,"https://campus.invalid");
-  if(href==="/campus/counter/cohorts")return {title:"القبول والدفعات",src:href};
+  if(url.pathname==="/campus/counter/cohorts")return {title:"القبول والدفعات",src:href};
   if(url.pathname==="/supervisor")return {title:"مكتب الإشراف",src:"/campus/counter/supervisor"+url.search};
   if(url.pathname==="/admin" && url.searchParams.get("tab")==="campus"){
     url.searchParams.delete("tab");

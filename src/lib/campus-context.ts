@@ -1,3 +1,4 @@
+import { isPrePlanHumanWaitingStatus } from './learning-waiting-registration'
 import { assignedStaffFacts, staffSchedule, staffCertificates } from './campus-staff'
 import { supervisorAppealScope } from './supervisor-appeal-scope'
 import { cutoff } from './campus-presence'
@@ -429,6 +430,30 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     }
   }
 
+  const humanApplications = applications.filter(app => app.programId && app.studyModeChoice === 'HUMAN_LECTURER' &&
+    isPrePlanHumanWaitingStatus(app.status) &&
+    (!selectedProgramId || app.programId === selectedProgramId))
+  const waitingRead = humanApplications.length ? await import('./learning-waiting-registration').then(async rules => {
+    const programIds = [...new Set(humanApplications.map(app => app.programId!))]
+    const [prePlan, registrations] = await Promise.all([
+      rules.readPrePlanHumanAdmissions(db, user.id),
+      db.enrollment.findMany({ where: { userId: user.id, programId: { in: programIds } }, select: { programId: true } }),
+    ])
+    const enrolled = new Set(registrations.map(e => e.programId))
+    const proposed = new Map(prePlan.filter(a => a.programId && !enrolled.has(a.programId)).map(a => [a.id,a]))
+    const checked = new Map<string, Promise<Set<string>>>()
+    return {
+      enrolled, proposed,
+      async refundBlocked(programId: string) {
+        let check = checked.get(programId)
+        if (!check) {
+          check = rules.cohortRefundBlockedUsers(db, programId, [user.id])
+          checked.set(programId, check)
+        }
+        return (await check).has(user.id)
+      },
+    }
+  }) : null
   for (const app of applications) {
     // Requests can predate enrolment. Expose their program for filtering,
     // without granting study or supervision tools.
@@ -440,15 +465,20 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       !waiting.activatedAt && !waiting.releasedAt && app.status === 'AWAITING_TUITION'
     const applicant = programs.find(p => p.id === app.programId && p.applicantOnly)
     if (reserved && applicant) applicant.state = 'waiting'
-    if (reserved && app.programId && app.studyModeChoice === 'HUMAN_LECTURER' && !enrollments.some(e=>e.programId===app.programId && e.status !== 'PENDING_PAYMENT')) {
-      const {cohortRefundBlockedUsers}=await import('./learning-cohort-refund-claims')
-      const blocked=await cohortRefundBlockedUsers(db,app.programId,[user.id])
-      if (!blocked.has(user.id)) cards.push({desk:'admissions-officer',programId:app.programId,title:app.program,
+    const prePlan = waitingRead?.proposed.get(app.id)
+    const canReviewSwitch = app.programId && (!selectedProgramId || app.programId === selectedProgramId) &&
+      waitingRead && !waitingRead.enrolled.has(app.programId) &&
+      app.studyModeChoice === 'HUMAN_LECTURER' && (reserved || prePlan?.programId === app.programId)
+    if (canReviewSwitch && app.programId && !(await waitingRead.refundBlocked(app.programId))) {
+      cards.push({desk:'admissions-officer',programId:app.programId,title:app.program,
         detail:'قبل إطلاق دفعتك يمكنك التحويل مجانًا إلى الدراسة الذاتية بالذكاء الاصطناعي في نفس البرنامج فقط. يتغيّر نمط الدراسة وتبقى في برنامجك الحالي. لا توجد رسوم تحويل. تبقى رسوم البرنامج مستحقة حسب فاتورتك. افتح بطاقة انتظار الدفعة هنا وراجع التأكيد قبل التحويل.',
-        href:'/campus/counter/cohorts',label:'التحويل مجانًا إلى الدراسة بالذكاء الاصطناعي'})
+        href:'/campus/counter/cohorts?programId='+encodeURIComponent(app.programId),label:'التحويل مجانًا إلى الدراسة بالذكاء الاصطناعي'})
     }
     cards.push({ desk: 'admissions-officer', programId: app.programId ?? undefined, title: app.program,
-      detail: reserved ? 'مقعد انتظار بانتظار إطلاق الدفعة' : applicationLabels[app.status] ?? 'راجع حالة الطلب',
+      detail: reserved ? 'مقعد انتظار بانتظار إطلاق الدفعة' : [
+        applicationLabels[app.status] ?? 'راجع حالة الطلب',
+        prePlan ? 'المسار البشري بانتظار التجهيز أو إطلاق الدفعة؛ لا يوجد حجز مقعد حتى الآن.' : '',
+      ].filter(Boolean).join(' · '),
       href: '/apply?tab=track', label: 'تتبّع الطلب' })
   }
   // Never adopt an unlinked legacy thesis or choose between registrations here.

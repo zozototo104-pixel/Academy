@@ -5,7 +5,7 @@ import { shouldRequireEmailVerification } from '@/lib/email-verification'
 
 export default async function Counter({params,searchParams}:{
   params:Promise<{desk:string}>
-  searchParams:Promise<{invoice?:string|string[];section?:string|string[]}>
+  searchParams:Promise<{invoice?:string|string[];section?:string|string[];programId?:string|string[]}>
 }) {
   const {desk}=await params
   if(!['payments','certs','supervisor','admin','cohorts'].includes(desk)) notFound()
@@ -25,8 +25,10 @@ export default async function Counter({params,searchParams}:{
   if(user.role!=='STUDENT') return <p dir="rtl">هذه معاملة طلابية. ارجع إلى مكتبك لعرض الخدمات الخاصة بدورك.</p>
   if(shouldRequireEmailVerification(user)) return <p dir="rtl">أكّد بريد حسابك أولًا ثم ارجع إلى المكتب.</p>
   if(desk==='cohorts'){
+    const {programId}=await searchParams
+    if(programId!==undefined&&(typeof programId!=='string'||!/^[a-zA-Z0-9_-]+$/.test(programId))) notFound()
     const {StudentLearningCohorts}=await import('@/components/aact/StudentLearningCohorts')
-    return <main dir="rtl" className="bg-slate-50 p-3 text-slate-900"><StudentLearningCohorts/></main>
+    return <main dir="rtl" className="bg-slate-50 p-3 text-slate-900"><StudentLearningCohorts key={programId} programId={programId}/></main>
   }
   const {invoice}=await searchParams
   return <main dir="rtl" className="min-h-dvh bg-[#fffdf7] p-3 text-slate-900">
