@@ -1,5 +1,6 @@
 'use client'
 
+import { dashboardDestination, revealDashboardDestination } from '@/lib/dashboard-destination'
 import Link from 'next/link'
 
 import { useAppStore, api, getToken } from '@/lib/store'
@@ -102,7 +103,7 @@ export function StudentGradeAppeals({ programId }: { programId: string }) {
       setBusy(false)
     }
   }
-  return <section className="mt-4 space-y-3 rounded-xl border border-slate-200 p-3" aria-label="مراجعة درجات الامتحانات">
+  return <section data-grade-appeals className="mt-4 space-y-3 rounded-xl border border-slate-200 p-3" aria-label="مراجعة درجات الامتحانات">
     <Button type="button" variant="outline" aria-expanded={expanded} disabled={busy} onClick={() => setExpanded(v => !v)}>نتائج الامتحانات والاعتراضات</Button>
     {expanded && <>
       <p className="text-xs text-slate-600">يمكنك مراجعة درجات المحاولات المصححة دون إعادة الامتحان، حتى بعد انتهاء مهلة الدراسة ما لم تُعتمد نتيجة الفصل.</p>
@@ -593,10 +594,23 @@ export function DashboardView() {
   }, [])
 
   useEffect(() => {
-    const requestedTab = new URLSearchParams(window.location.search).get('tab')
-    const allowedTabs = ['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'notifications', 'messages', 'thesis', 'transcript', 'certs']
-    if (requestedTab && (allowedTabs.includes(requestedTab) || requestedTab === 'researcher')) setDashboardTab(requestedTab)
+    const destination = dashboardDestination(window.location.search, window.location.pathname)
+    if (destination) setDashboardTab(destination.tab)
   }, [])
+
+  const landed = useRef(false)
+  useEffect(() => {
+    if (landed.current || loadingActive || serviceDeliverablesLoading || !dashboardContentRef.current) return
+    const destination = dashboardDestination(window.location.search, window.location.pathname)
+    if (!destination || dashboardTab !== destination.tab) return
+    if (dashboardTab === 'lectures' && !lecturesVisible) return
+    if (dashboardTab === 'guide' && !guideVisible) return
+    if (destination.content && programContentTab !== destination.content) return
+    if (destination.section && destination.section !== 'appeals' && programSection !== destination.section) return
+    const stop = revealDashboardDestination(dashboardContentRef.current, destination.section)
+    if (stop) landed.current = true
+    return stop
+  }, [dashboardTab, guideVisible, lecturesVisible, loadingActive, programContentTab, programSection, serviceDeliverablesLoading, selectedProgramId])
 
   // قفزة تنبيه «الخبر العاجل» (Shell): فتح تبويب بعينه — رسائل الإدارة مع
   // معرّف المحادثة، أو تبويب الإشراف — مع التمرير للمحتوى.
@@ -751,8 +765,9 @@ export function DashboardView() {
         setAssignments([])
         setStudyGuides([])
         setStudyScheduleItems([])
-        const returningToSchedule = new URLSearchParams(window.location.search).get('section') === 'schedule'
-        setProgramSection(returningToSchedule ? 'schedule' : 'academic')
+        const destination = !switched && !landed.current ? dashboardDestination(window.location.search) : null
+        setProgramSection(destination?.section === 'schedule' || destination?.section === 'content' ? destination.section : 'academic')
+        if (destination?.content) setProgramContentTab(destination.content)
       }
       Promise.all([
         api<{ assignments: StudentAssignment[] }>(`/api/assignments?programId=${programId}`).catch(() => null),
@@ -1892,6 +1907,7 @@ export function DashboardView() {
                   </section>
                 )}
 
+                {programSection === 'schedule' && <div data-study-schedule />}
                 {programSection === 'schedule' && (
                   publishedScheduleWeeks.length > 0 ? (
                     <section className="mt-4 rounded-2xl border border-[#0f2b46]/10 bg-white p-4 shadow-sm">

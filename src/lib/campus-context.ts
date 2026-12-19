@@ -530,7 +530,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
           return 'الفصل '+a.semester+' · '+a.title+' · '+status+(a.dueAt?' · موعد التسليم '+date.format(a.dueAt):'')
         })
         cards.push({desk:'academic-supervisor',programId:id,title:enrollment.program.titleAr,
-          label:'واجبات البرنامج',href:programLink(id),detail:!lines?'تعذّر تحميل الواجبات. افتح البرنامج للتحقق.':
+          label:'واجبات البرنامج',href:programLink(id) + '?section=assignments',detail:!lines?'تعذّر تحميل الواجبات. افتح البرنامج للتحقق.':
             lines.join('\n') || 'لا تظهر واجبات منشورة ومتاحة في هذا البرنامج.'})
       }
       const detailRequested = includeExams && (selectedProgramId === id || (!selectedProgramId && programs.length === 1))
@@ -552,12 +552,12 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
           try {
             const { studentExamSummary } = await import('./student-exam-summary')
             const exams = await studentExamSummary(user.id,id,visible.map(u=>u.id))
-            for (const exam of exams) cards.push({desk:'exams-appeals',programId:id,...exam,label:'امتحانات البرنامج',href:programLink(id)})
+            for (const exam of exams) cards.push({desk:'exams-appeals',programId:id,...exam,label:'امتحانات البرنامج',href:programLink(id) + '?section=exams'})
             if (!exams.length) cards.push({desk:'exams-appeals',programId:id,title:enrollment.program.titleAr,
-              detail:'لا يظهر امتحان وحدة أو فصل منشور ضمن المواد المتاحة لك.',label:'امتحانات البرنامج',href:programLink(id)})
+              detail:'لا يظهر امتحان وحدة أو فصل منشور ضمن المواد المتاحة لك.',label:'امتحانات البرنامج',href:programLink(id) + '?section=exams'})
           } catch {
             cards.push({desk:'exams-appeals',programId:id,title:enrollment.program.titleAr,
-              detail:'تعذّر التحقق من رصيد المحاولات الآن. افتح صفحة البرنامج للتحقق.',label:'امتحانات البرنامج',href:programLink(id)})
+              detail:'تعذّر التحقق من رصيد المحاولات الآن. افتح صفحة البرنامج للتحقق.',label:'امتحانات البرنامج',href:programLink(id) + '?section=exams'})
           }
         }
         const [next] = visibleProgressUnits(result.remaining, current.versionId,
@@ -567,7 +567,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
             ? '، أول وحدة ظاهرة «' + next.title + '» في الفصل ' + next.semester : '')
       })().catch(() => 'تعذّر التحقق من تقدم الوحدات. افتح البرنامج لتحديث السجل.')
       cards.push({ desk: 'academic-supervisor', programId: id, title: enrollment.program.titleAr,
-        detail: progressDetail, label: 'تقدّمي في الوحدات', href: programLink(id) })
+        detail: progressDetail, label: 'تقدّمي في الوحدات', href: programLink(id) + '?section=units' })
       const end = enrollment.renewedUntil ? new Date(enrollment.renewedUntil)
         : getEnrollmentDeadline(new Date(enrollment.createdAt), enrollment.program, enrollment.extensionDays ?? 0)
       const ownAppeals = appeals?.filter(a => a.enrollmentId === enrollment.id)
@@ -580,7 +580,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
           !ownAppeals ? 'تعذّر التحقق من الالتماسات' : ownAppeals.length ? ownAppeals.map(a=>'التماس الفصل ' + a.semester + ' · ' +
             (({ PENDING: 'قيد المراجعة', APPROVED: 'مقبول', REJECTED: 'مرفوض', ARCHIVED: 'مؤرشف' } as Record<string,string>)[a.status] ?? a.status) +
             (a.status==='PENDING' ? ' · مهلة البت حتى '+date.format(a.decisionDeadline) : '')).join('\n') : 'لا التماس إعادة فتح مسجل'].filter(Boolean).join(' · '),
-        label: 'حالة الفصل والالتماس', href: programLink(enrollment.programId) })
+        label: 'حالة الفصل والالتماس', href: programLink(enrollment.programId) + '?section=appeals' })
     }
     const installment = await db.tuitionInstallmentAppeal.findMany({
       where: { OR: [{ userId: user.id }, { admissionId: { in: applications.map(a => a.id) } }] },
