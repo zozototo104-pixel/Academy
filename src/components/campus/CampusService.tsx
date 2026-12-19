@@ -9,7 +9,9 @@ export type Service = { href: string; label: string };
 
 // Only the academy's approved routes may be mounted here.
 export function canOpenService(href: string) {
-  return /^\/(?:unit|campus\/lectures)\/[a-zA-Z0-9_-]+$/.test(href)
+  return href==="/admin?tab=campus" || href==="/admin"
+    || /^\/supervisor(?:\?section=(?:students|lectures|review))?$/.test(href)
+    || /^\/(?:unit|campus\/lectures)\/[a-zA-Z0-9_-]+$/.test(href)
     || /^\/dashboard\/program\/[a-zA-Z0-9_-]+(?:\?(?:tab=(?:lectures|supervision|thesis)|section=(?:schedule|books|guides|assignments|units|exams|appeals)))?$/.test(href)
     || /^\/dashboard\?tab=(?:certs|thesis|lectures|messages)$/.test(href)
     || /^\/apply(?:\?(?:program=[^&#\s]+|tab=track))?$/.test(href)
@@ -28,6 +30,8 @@ export function ServiceFallback({ open }: { open: (service: Service) => void }) 
 export function counterTarget(href:string) {
   if(!canOpenService(href))return null;
   const url=new URL(href,"https://campus.invalid");
+  if(url.pathname==="/supervisor")return {title:"مكتب الإشراف",src:"/campus/counter/supervisor"+url.search};
+  if(href==="/admin?tab=campus")return {title:"إدارة المقر",src:"/campus/counter/admin"};
   const tab=url.searchParams.get("tab");
   if(url.pathname==="/dashboard" && (tab==="payments" || tab==="certs")){
     url.searchParams.delete("tab");

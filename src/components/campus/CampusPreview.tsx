@@ -740,7 +740,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
           {hub?.news?.[talkingTo.id] && <p className="whitespace-pre-line rounded-lg bg-amber-100 p-2 text-slate-900">{hub.news[talkingTo.id]}</p>}
           {interestCard && <button type="button" className="mx-2 mb-2 rounded-xl border border-teal-400 p-2 text-xs" onClick={()=>{chooseInterest("");remember("");}}>اهتمام الزيارة · {interestCard.title} ×</button>}
           <p className="mb-2 text-xs leading-5 text-amber-200">
-            {data?.name ? "أهلًا " + data.name + " · " : ""}{talkingTo.id === "advisor" && program?.supervisor ? "الرمز لا يمثّل هيئة مشرفك الحقيقي" : "دليل افتراضي"} · تفتح الخدمات في صفحة منفصلة.
+            {data?.name ? "أهلًا " + data.name + " · " : ""}{talkingTo.id === "advisor" && program?.supervisor ? "الرمز لا يمثّل هيئة مشرفك الحقيقي" : "دليل افتراضي"} · علامة ↗ تعني أن الوجهة تفتح في صفحة منفصلة.
           </p>
           {humanDesk&&data?.name&&<div className="mb-3 rounded-xl bg-teal-950 p-3 text-sm">
             <p>{staffMember?staffMember.name+' · '+modes[staffMember.mode]:'المكاتب البشرية'} · {staffMember?.mode==='offline'?'اترك رسالة أو اطلب موعدًا':'تواصل مع شخص'}</p>

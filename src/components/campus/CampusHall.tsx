@@ -43,7 +43,9 @@ export function Reception({data,enterLecture,choose,interest,openService}:Action
   const offers=cards.filter(c=>c.label==="فتح طلب الالتحاق").map(c=>({c,score:words.filter(w=>normalize(c.title+" "+c.detail).includes(w)).length})).filter(r=>!words.length||r.score).sort((a,b)=>b.score-a.score);
   if(data?.staffSummary) return <section className="rounded-xl bg-teal-900/50 p-3 text-white">
     <p>{data.staffSummary}</p>
-    <a className={btn+" inline-block"} href={data.admin?"/admin?tab=campus":"/supervisor"}>{data.admin?"إدارة المقر":"بوابة الإشراف"}</a>
+    <button className={btn} onClick={()=>openService(data.admin
+      ? {href:"/admin?tab=campus",label:"إدارة المقر"}
+      : {href:"/supervisor?section=students",label:"متابعة طلابي"})}>{data.admin?"إدارة المقر":"متابعة طلابي"}</button>
   </section>;
   return <section className="space-y-2 rounded-xl bg-teal-900/50 p-3 text-sm leading-6 text-white">
     <b>{data?.name?"أهلًا "+data.name+" · متابعة حسابك":"أهلًا بك · نختار التخصص معًا"}</b>
@@ -155,7 +157,7 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
   const labels:Record<string,string>={graduation:"فتح الشهادات",alumni:"فتح الشهادات",meetings:"فتح الإشراف","research-centre":"بحث التخرج","lecture-hall":"فتح المحاضرات",practice:"فتح التقييمات"};
   return <dialog dir="rtl" ref={modal} onCancel={close} className="m-auto max-h-[90dvh] w-[min(92vw,740px)] space-y-4 overflow-auto rounded-2xl bg-slate-50 p-5 text-slate-900 backdrop:bg-black/75">
     <header className="flex justify-between"><h2 className="text-xl font-bold">{halls.find(h=>h.id===id)?.role}</h2><button onClick={close}>عودة للمقر ×</button></header>
-    {id==="graduation"&&(data?.admin?<a className={btn} href="/admin?tab=campus">دعوات الخريجين</a>:<Invitations/>)}
+    {id==="graduation"&&(data?.admin?<button className={btn} onClick={()=>openService({href:"/admin?tab=campus",label:"دعوات الخريجين"})}>دعوات الخريجين</button>:<Invitations/>)}
     {id==="lecture-hall"?<>
       {programs.length>1&&<select className={input+" w-full border"} value={program} onChange={e=>pick(e.target.value)} aria-label="برنامج المحاضرات">
         <option value="">كل برامجي</option>{programs.map(p=><option value={p.id} key={p.id}>{p.title} · {modeName(p.studyMode)}</option>)}
