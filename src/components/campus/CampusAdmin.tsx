@@ -5,9 +5,10 @@ import CampusStudyHall from "./CampusStudyHall";
 import {ManageHub} from "./CampusHub";
 import CampusGraduationInvites from "./CampusGraduationInvites";
 import { useEffect, useState } from "react";
+import type {CatalogMode} from "../../lib/campus-catalog-page";
 
 type Offer = { cents:number; days:number } | null;
-type Catalog = { items:{id:string;title:string;program:{titleAr:string};mode:string}[]; more:boolean; kind:string; annual:Offer; library:Offer; voice:Offer };
+type Catalog = { items:{id:string;title:string;program:{titleAr:string};mode:string}[]; more:boolean; kind:string; mode:CatalogMode; nextAfter:string|null; scanIncomplete:boolean; annual:Offer; library:Offer; voice:Offer };
 type Lookup = {account:{id:string;email:string;name:string};voice:{automatic?:boolean;enabled:boolean;manual:boolean;waiting:boolean;receipt?:string;until?:number}};
 type Section = "now"|"requests"|"staff"|"announcements"|"study"|"library"|"prices"|"voice"|"graduation";
 const sections:{id:Section;label:string;hint:string}[]=[
@@ -38,10 +39,10 @@ export default function CampusAdmin({initialSection}:{initialSection?:string}={}
   const [busy, lock] = useState(false);
   const [note, report] = useState("");
   const [query, search] = useState("");
-  const [offset, page] = useState(0);
+  const [pages, setPages] = useState([""]);
   const [email, address] = useState("");
   const [visible,showMore]=useState(8);
-  const [modeFilter,setModeFilter]=useState("all");
+  const modeFilter = catalog?.mode ?? "all";
   async function call(url:string, body?:object) {
     const r = await fetch(path+url,{cache:"no-store",...(body ? {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)} : {})});
     const data = await r.json();
@@ -53,21 +54,22 @@ export default function CampusAdmin({initialSection}:{initialSection?:string}={}
     try { await job(); } catch(e) { report(e instanceof Error ? e.message : "تعذّر تحميل البيانات"); }
     finally { lock(false); }
   }
-  async function load(q:string,start:number,kind=catalog?.kind||"book") {
-    const result = await call("?kind="+kind+"&q="+encodeURIComponent(q)+"&skip="+start);
-    list(result); page(start); search(q); showMore(8);
+  async function load(q:string, trail=[""], kind=catalog?.kind||"book", mode:CatalogMode=modeFilter) {
+    const params = new URLSearchParams({kind,q,mode,after:trail[trail.length-1]});
+    const result = await call("?"+params.toString());
+    list(result); setPages(trail); search(q); showMore(8);
   }
   async function lookup() { found(await call("?email="+encodeURIComponent(email.trim()))); }
   function save(body:object, voice=false) {
     void run(async()=>{
       await call("",body);
-      if (voice) await lookup(); else await load(query,offset);
+      if (voice) await lookup(); else await load(query,pages);
       report("تم حفظ التغيير.");
     });
   }
   useEffect(()=>{
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    if((section==="library"||section==="prices"||section==="voice")&&!catalog&&!busy) void run(()=>load("",0));
+    if((section==="library"||section==="prices"||section==="voice")&&!catalog&&!busy) void run(()=>load(""));
   },[section]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const priceCard=(plan:"library"|"annual"|"voice")=>catalog&&(
@@ -146,21 +148,21 @@ export default function CampusAdmin({initialSection}:{initialSection?:string}={}
           <div className="mt-3 space-y-3">
             <p>الخيار الافتراضي خاص. المشترك يحمّل كل ما أتحته للمكتبة. حتى القراءة فقط قد تسمح بحفظ الملف في المتصفح. بعد تغيير المحتوى أعد تأكيد الإذن.</p>
             <div className="grid gap-2 sm:grid-cols-[auto_1fr]">
-              <select aria-label="نوع المادة" className={input} value={catalog?.kind||"book"} onChange={e=>void run(()=>load("",0,e.target.value))}>
+              <select aria-label="نوع المادة" className={input} value={catalog?.kind||"book"} onChange={e=>void run(()=>load(query,[""],e.target.value))}>
                 <option value="book">الكتب</option><option value="unit">المحاضرات الورقية</option><option value="guide">الأدلة</option>
               </select>
-              <form className="flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault(); const q=String(new FormData(e.currentTarget).get("q"));void run(()=>load(q,0));}}>
+              <form className="flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault(); const q=String(new FormData(e.currentTarget).get("q"));void run(()=>load(q));}}>
                 <input name="q" className={input+" flex-1"} placeholder="عنوان الكتاب أو البرنامج"/>
                 <button className={button}>بحث في المواد</button>
               </form>
             </div>
             <div className="flex flex-wrap gap-2" role="group" aria-label="تصفية إتاحة المواد">
               {([["all","الكل"],["private","خاص بالمنصة"],["members","للمشتركين"],["read","قراءة للجميع"],["download","تحميل للجميع"]] as const).map(([value,label])=>
-                <button key={value} type="button" aria-pressed={modeFilter===value} onClick={()=>{setModeFilter(value);showMore(8);}}
+                <button key={value} type="button" aria-pressed={modeFilter===value} onClick={()=>void run(()=>load(query,[""],catalog?.kind,value))}
                   className={"min-h-11 rounded-full border px-3 py-2 font-bold "+(modeFilter===value?"border-teal-800 bg-teal-800 text-white":"bg-white")}>{label}</button>)}
             </div>
             <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-              {catalog?.items.filter(b=>modeFilter==="all"||b.mode===modeFilter).slice(0,visible).map(b=><details key={b.id} className="min-w-0 rounded-xl bg-slate-50 p-3">
+              {catalog?.items.slice(0,visible).map(b=><details key={b.id} className="min-w-0 rounded-xl bg-slate-50 p-3">
                 <summary className="min-h-11 cursor-pointer"><b className="break-words">{b.title}</b>
                   <span className="mt-1 block text-xs font-bold text-teal-900">{({private:"خاص بالمنصة",members:"للمشتركين فقط",read:"قراءة للجميع",download:"قراءة وتحميل للجميع"} as Record<string,string>)[b.mode]||b.mode}</span></summary>
                 <div className="mt-2 space-y-2"><span className="block text-slate-600">{b.program.titleAr}</span>
@@ -175,12 +177,13 @@ export default function CampusAdmin({initialSection}:{initialSection?:string}={}
                 </div>
               </details>)}
             </div>
-            {catalog && !catalog.items.filter(b=>modeFilter==="all"||b.mode===modeFilter).length && <p>لا توجد مواد مطابقة.</p>}
-            {catalog && catalog.items.filter(b=>modeFilter==="all"||b.mode===modeFilter).length>visible &&
+            {catalog && !catalog.items.length && <p>{catalog.nextAfter ? "لا نتائج في الدفعة المفحوصة؛ تابع البحث في بقية المكتبة." : "لا توجد نتائج مطابقة."}</p>}
+            {catalog && catalog.items.length>visible &&
               <button type="button" className={button} onClick={()=>showMore(visible+8)}>عرض المزيد من هذه الصفحة</button>}
             <div className="flex flex-wrap gap-2">
-              {offset>0 && <button className={button} type="button" onClick={()=>void run(()=>load(query,offset-20))}>السابق</button>}
-              {catalog?.more && <button className={button} type="button" onClick={()=>void run(()=>load(query,offset+20))}>التالي</button>}
+              {pages.length>1 && <button className={button} type="button" onClick={()=>void run(()=>load(query,pages.slice(0,-1)))}>السابق</button>}
+              {catalog?.nextAfter && <button className={button} type="button"
+                onClick={()=>void run(()=>load(query,[...pages,catalog.nextAfter!]))}>{catalog.scanIncomplete?"تابع البحث":"التالي"}</button>}
             </div>
           </div>
         </div>
