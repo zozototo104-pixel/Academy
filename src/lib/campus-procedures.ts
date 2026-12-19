@@ -49,11 +49,11 @@ export const paymentSteps = [
 ].join('\n')
 
 export function paymentInstructions(methods: {id: string; enabled: boolean; configured: boolean}[]) {
+  // Match the two payment paths available on the Academy invoice. Do not
+  // recommend dormant methods even if an older config payload lists them.
   const live = methods.filter(m => m.enabled && m.configured).map(m => m.id)
   const lines: string[] = []
   if (live.includes('DIRECT_PAYMENT')) lines.push('الدفع المباشر متاح. اختره ثم اتفق مع الإدارة على وسيلة التحويل قبل إرسال المال.')
   if (live.includes('USDT')) lines.push('USDT متاح. طابق الشبكة والوجهة أو رمز QR في نافذة الفاتورة قبل التحويل. بعده أدخل رقم العملية أو TX Hash في بطاقة الفاتورة وتابع تأكيد الإدارة.')
-  if (live.includes('BANK_TRANSFER')) lines.push('التحويل البنكي متاح. تأكد من بيانات الحساب لدى الإدارة، واستخدم رقم الفاتورة مرجعًا ثم ارفع الإيصال للمراجعة.')
-  for (const id of ['STRIPE', 'PAYPAL']) if (live.includes(id)) lines.push(id + ' متاح. أكمل التأكيد في بوابة الدفع ثم ارجع إلى الفاتورة للتحقق من النتيجة.')
   return lines
 }
