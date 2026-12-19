@@ -83,6 +83,8 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number,state?:SeatSta
     if(!study&&!p.peer&&(p.signal||p.mine))shape(rounds,x+.4,1.75,z,.18,.18,.18,'#ffbf32')
     if(p.zoom)shape(rounds,x,1.75,z,.14,.14,.14,'#60caff')
   }
+  let sheet:T.Mesh<T.PlaneGeometry,T.MeshStandardMaterial>|undefined
+  let turning=0, forward=true
   let walker:Actor|undefined
   function render(now:number){
     if(closed)return
@@ -107,6 +109,12 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number,state?:SeatSta
       perspective.lookAt(visitor.x*.8,1,visitor.z-1.6)
     }
     actors.forEach(a=>a.update(dt,now/1000))
+    if(sheet?.visible){
+      const t=T.MathUtils.clamp((now-turning)/420,0,1)
+      const ease=t*t*(3-2*t)
+      sheet.rotation.z=Math.PI*(forward?ease:1-ease)
+      if(t===1)sheet.visible=false
+    }
     renderer.render(scene,walking?perspective:camera)
   }
   void loadCast().then(group=>{
@@ -163,11 +171,23 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number,state?:SeatSta
   canvas.addEventListener('pointerdown',press)
   canvas.addEventListener('pointerleave',leave)
   const api={
+    flipPage(delta:number){
+      if(!sheet)return
+      turning=performance.now()
+      forward=delta>0
+      sheet.visible=true
+    },
     focusReader(){
       const {x,z}=chair(3)
-      camera.position.set(x+2.4,2.7,z-3.4)
+      // Keep the close-up between the board and the front desk.
+      const paper=new T.PlaneGeometry(.30,.35).rotateX(-Math.PI/2).translate(.15,0,0)
+      sheet=new T.Mesh(paper,new T.MeshStandardMaterial({color:0xfff6d8,side:T.DoubleSide}))
+      sheet.position.set(x,.899,z-.62)
+      sheet.visible=false
+      scene.add(sheet)
+      camera.position.set(x+1.45,2.05,z-2.1)
       camera.lookAt(x,1.04,z-.3)
-      camera.zoom=3.9
+      camera.zoom=3.5
       camera.updateProjectionMatrix()
       api.draw([{seat:3,mine:true,signal:'reading',teacher:false,zoom:false}],0)
     },
@@ -238,6 +258,7 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number,state?:SeatSta
       closed=true;labels.forEach(removeLabel);cancelAnimationFrame(frame);actors.forEach(a=>a.remove());walker?.remove();cast?.dispose()
       canvas.removeEventListener('click',tap);canvas.removeEventListener('pointermove',hover);canvas.removeEventListener('pointerdown',press);canvas.removeEventListener('pointerleave',leave);canvas.style.cursor=''
       for(const mesh of [cubes,rounds]){mesh.geometry.dispose();mesh.dispose()}
+      sheet?.geometry.dispose();sheet?.material.dispose()
       material.dispose();renderer.dispose()
     }
   }

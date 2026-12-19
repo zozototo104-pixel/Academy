@@ -18,6 +18,7 @@ function Work({title,rows,href,empty,open}:{open:(service:Service)=>void;title:s
 }
 
 export function StudyTasks({programId}:{programId:string}) {
+  const [turn,flip]=useState(0)
   const [book,read]=useState<Service|null>(null)
   const [service,show]=useState<Service|null>(null)
   function open(target:Service) {
@@ -59,8 +60,8 @@ export function StudyTasks({programId}:{programId:string}) {
   const others=plan?.reading?.filter(unit=>unit!==next) ?? []
   return <section aria-label="خطة المذاكرة" className="space-y-3 rounded-xl bg-slate-100 p-3 text-sm leading-6 text-slate-800 [overflow-wrap:anywhere]">
     {service && <CampusService service={service} close={()=>{show(null);refresh(n=>n+1)}}/>}
-    <ReadingDesk reading={!!book}/>
-    {book ? <StudyBook programId={programId} id={book.href.slice(6)}
+    <ReadingDesk reading={!!book} turn={turn}/>
+    {book ? <StudyBook onTurn={delta=>flip(n=>delta*(Math.abs(n)+1))} programId={programId} id={book.href.slice(6)}
       close={()=>{read(null);refresh(n=>n+1)}} full={()=>{show(book);read(null)}}/> : <>
     <header className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="font-bold text-slate-900">شو أقرأ وشو أحل؟ {plan && '· '+plan.title}</h2>

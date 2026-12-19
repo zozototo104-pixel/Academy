@@ -9,8 +9,10 @@ import {api} from "@/lib/store";
 const control="min-h-11 rounded-xl bg-teal-800 px-3 text-sm font-bold text-white disabled:opacity-50";
 
 // A private close-up, independent of the live roster. Only StudyPulse publishes activity.
-export function ReadingDesk({reading}:{reading:boolean}) {
+export function ReadingDesk({reading,turn}:{reading:boolean;turn:number}) {
   const canvas=useRef<HTMLCanvasElement>(null);
+  const stage=useRef<ReturnType<typeof seating>|null>(null);
+  useEffect(()=>{if(turn)stage.current?.flipPage(turn)},[turn]);
   const [failed,fail]=useState(false);
   useEffect(()=>{
     const el=canvas.current;
@@ -23,8 +25,9 @@ export function ReadingDesk({reading}:{reading:boolean}) {
       if(!active)return;
       scene=seating(el,()=>{},fallback,undefined,true);
       scene.focusReader();
+      stage.current=scene;
     }).catch(fallback);
-    return ()=>{active=false;el.removeEventListener("webglcontextlost",fallback);scene?.dispose()};
+    return ()=>{stage.current=null;active=false;el.removeEventListener("webglcontextlost",fallback);scene?.dispose()};
   },[]);
   return <div className="relative overflow-hidden rounded-xl bg-[#152e41]">
     {!failed && <canvas ref={canvas} aria-label="طالب جالس إلى مكتبه في قاعة المذاكرة" className="pointer-events-none mx-auto block max-h-[24dvh] w-full object-contain"/>}
@@ -34,13 +37,14 @@ export function ReadingDesk({reading}:{reading:boolean}) {
   </div>
 }
 
-export function StudyBook({programId,id,close,full}:{programId:string;id:string;close:()=>void;full:()=>void}) {
+export function StudyBook({programId,id,close,full,onTurn}:{onTurn:(delta:number)=>void;programId:string;id:string;close:()=>void;full:()=>void}) {
   const [data,set]=useState<UnitData>();
   const [error,report]=useState("");
   const [page,turn]=useState(0);
   const [saving,busy]=useState(false);
   const [saved,done]=useState(false);
   const leaf=useRef<HTMLElement>(null);
+  const direction=useRef(0);
   const start=useRef<{x:number;y:number} | null>(null);
   useEffect(()=>{
     const abort=new AbortController();
@@ -56,10 +60,18 @@ export function StudyBook({programId,id,close,full}:{programId:string;id:string;
   const section=pages[page];
   function flip(delta:number) {
     if(!section || page+delta<0 || page+delta>=pages.length)return;
+    direction.current=delta;
     turn(page+delta);
-    if(!window.matchMedia("(prefers-reduced-motion: reduce)").matches)
-      leaf.current?.animate([{transform:"perspective(900px) rotateY("+delta*65+"deg)",opacity:.55},{transform:"perspective(900px) rotateY(0deg)",opacity:1}],{duration:320,easing:"ease-out"});
+    if(!window.matchMedia("(prefers-reduced-motion: reduce)").matches)onTurn(delta);
   }
+  useEffect(()=>{
+    if(!direction.current||window.matchMedia("(prefers-reduced-motion: reduce)").matches)return;
+    const motion=leaf.current?.animate([
+      {transform:"perspective(900px) rotateY("+direction.current*65+"deg)",opacity:.55},
+      {transform:"perspective(900px) rotateY(0deg)",opacity:1},
+    ],{duration:420,easing:"ease-out"});
+    return ()=>motion?.cancel();
+  },[page]);
   async function complete(){
     if(!data||saving||saved)return;
     busy(true);report("");
