@@ -319,7 +319,7 @@ describe('knowledge cleanup: full correction, no partial writes, delete only emp
     expect(admin).toContain('TabsTrigger value="knowledge-ai-repair"')
     expect(admin).toContain('TabsContent value="knowledge-ai-repair"')
     expect(admin).toContain('AdminKnowledgeAiRepairTab />')
-    expect(admin).toContain("'books', 'knowledge-ai-repair'")
+    expect(admin).toContain("'books', 'campus', 'knowledge-ai-repair'")
     expect(booksPanel).toContain('تصحيح بالقواعد (حذف الفارغ فقط)')
     expect(booksPanel).not.toContain('startKnowledgeAiRepair')
     expect(repairPanel).toContain('بدء التصحيح الذكي')
