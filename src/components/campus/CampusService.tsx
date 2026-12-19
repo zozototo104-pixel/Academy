@@ -21,7 +21,7 @@ export function canOpenService(href: string) {
     || /^\/unit\/[a-zA-Z0-9_-]+$/.test(href)
     || /^\/campus\/lectures\/[a-zA-Z0-9_-]+(?:\?view=(?:meetings|recordings))?$/.test(href)
     || /^\/dashboard\/program\/[a-zA-Z0-9_-]+(?:\?(?:tab=(?:lectures|supervision|thesis)|section=(?:schedule|books|guides|assignments|units|exams|appeals)))?$/.test(href)
-    || /^\/dashboard\?tab=(?:certs|thesis|lectures|messages)$/.test(href)
+    || /^\/dashboard\?tab=(?:certs|thesis|lectures|messages|supervision)$/.test(href)
     || /^\/apply(?:\?(?:program=[^&#\s]+|tab=track))?$/.test(href)
     || /^\/dashboard\?tab=payments(?:&invoice=[^&#\s]+(?:&waiver=1)?)?$/.test(href);
 }
