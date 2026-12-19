@@ -1,5 +1,19 @@
 import type { CampusContext, CampusProgram } from './campus-context'
 
+// The reception, door and desk reply must offer the same official next step.
+export function restrictedCampusAccount(account: Pick<CampusContext, 'role' | 'name'> | null | undefined) {
+  if (account?.role === 'DISABLED') return {
+    intent: 'disabled', message: 'حسابك موقوف. راجع الإدارة لمعرفة السبب.',
+    label: 'تواصل مع الإدارة', href: '/contact',
+  } as const
+  if (account?.role === 'UNVERIFIED') return {
+    intent: 'verify-email', message: (account.name ? 'أهلًا ' + account.name + '، ' : '') +
+      'أكّد بريد حسابك لإظهار السجلات الشخصية.',
+    label: 'متابعة الحساب', href: '/dashboard',
+  } as const
+  return null
+}
+
 export function paymentReview(cards: CampusContext['cards'], programId: string) {
   const bills = cards.filter(c=>c.programId===programId && c.label==='مراجعة الفاتورة')
   if (!bills.some(c=>c.proofPending)) return null
@@ -14,7 +28,9 @@ export function campusDoor(id: string, account: CampusContext, p?: CampusProgram
   const deny = (message: string, label: string, href: string) => ({ access: 'door' as const, message, label, href })
   const alumni = id === 'graduation' || id === 'alumni'
   const social = ['international', 'lounge', 'career'].includes(id)
-  if (account.role === 'DISABLED') return social ? hide : deny('الحساب موقوف.', 'تواصل مع الإدارة', '/contact')
+  const restriction = restrictedCampusAccount(account)
+  if (restriction) return restriction.intent === 'disabled' && social ? hide :
+    deny(restriction.message, restriction.label, restriction.href)
   if (account.admin) return ['practice','meetings'].includes(id)
     ? deny('متابعة الإدارة متاحة من لوحة المقر.', 'متابعة المقر', '/admin?tab=campus') : allow
   if (account.role === 'SUPERVISOR') return alumni || id === 'practice'

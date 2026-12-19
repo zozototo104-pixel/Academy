@@ -191,3 +191,50 @@ test('a pending receipt changes advice without granting access or settling other
   c.cards.push({...bill,title:'فاتورة 2',href:'/dashboard?tab=payments&invoice=2',proofPending:false,detail:'غير مدفوعة'})
   expect(ask()?.answer).toContain('فواتير أخرى مفتوحة')
 })
+
+test('restricted accounts get account guidance instead of guest offers and classroom access', () => {
+  for (const [role, intent, href, fragment] of [
+    ['UNVERIFIED','verify-email','/dashboard','أكّد بريد حسابك'],
+    ['DISABLED','disabled','/contact','حسابك موقوف'],
+  ] as const) {
+    const account = {...guest, role, name:'طالب اختبار'}
+    for (const id of rooms) {
+      const gate = campusDoor(id,account)
+      expect(gate.access).not.toBe('enter')
+      if (gate.access === 'door') {
+        expect(gate.href).toBe(href)
+        expect(gate.message).toContain(fragment)
+      }
+    }
+    // A stale selected program must not turn the restricted account into a guest.
+    const reply = answerCampusQuestion({desk:'reception',question:'كيف أسجل؟',programId:'stale-program'},account)
+    expect(reply?.intent).toBe(intent)
+    expect(reply?.answer).toContain(fragment)
+    expect(reply?.actions?.map(a=>a.href)).toEqual([href])
+  }
+  const fallback = campusDoor('lecture-hall',guest)
+  expect(fallback.access==='door' && fallback.href).toBe('/apply')
+})
+
+test('the certificate document can be opened without joining a graduation ceremony', () => {
+  const account = student('active')
+  account.programs.push({...program('GRADUATED'),id:'done',title:'البرنامج المكتمل'})
+  account.cards.push(
+    {desk:'research',programId:'done',title:'شهادة البرنامج المكتمل',label:'فتح الشهادات',href:'/dashboard?tab=certs',detail:'رقم الوثيقة التجريبية OLD-CERT'},
+    {desk:'research',programId:'p',title:'استحقاق البرنامج النشط',label:'مراجعة استحقاق الشهادة',href:'/dashboard?tab=certs',detail:'النتيجة غير معتمدة'},
+  )
+  for (const question of ['ما بدي حفل تخرج، بدي الشهادة بس','بدي أنزّل شهادتي بدون حفل التخرج']) {
+    const ask = {desk:'reception',question} as const
+    expect(answerCampusQuestion(ask,account)?.intent).toBe('choose-program')
+    const chosen = answerCampusQuestion({...ask,programId:'done'},account)
+    expect(chosen?.answer).toContain('OLD-CERT')
+    expect(chosen?.answer).not.toContain('النتيجة غير معتمدة')
+    expect(chosen?.actions?.map(a=>a.href)).toEqual(['/dashboard?tab=certs'])
+    const held = answerCampusQuestion({...ask,programId:'p'},account)
+    expect(held?.answer).toContain('النتيجة غير معتمدة')
+    expect(held?.answer).not.toContain('OLD-CERT')
+    expect(held?.actions?.some(a=>a.href==='/campus/graduation')).toBe(false)
+    expect(answerCampusQuestion(ask,guest)?.actions?.map(a=>a.href)).toEqual(['/verify'])
+  }
+  expect(answerCampusQuestion({desk:'reception',question:'كيف أدخل حفل تخرجي؟',programId:'done'},account)?.actions?.some(a=>a.href==='/campus/graduation')).toBe(true)
+})

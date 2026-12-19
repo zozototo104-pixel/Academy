@@ -1,4 +1,4 @@
-import { campusDoor, paymentReview } from './campus-door'
+import { campusDoor, paymentReview, restrictedCampusAccount } from './campus-door'
 import { officeIntent } from './campus-specialties'
 import { emailSteps, examSteps, retrySteps, raiseSteps, grantSteps, registrationSteps, trackingSteps, paymentSteps } from './campus-procedures'
 import { directory, faculty, halls } from '../components/campus/campus-data'
@@ -6,7 +6,10 @@ import { asksExamRecord, campusDestination, suggest, type CampusIntent } from '.
 import type { CampusContext } from './campus-context'
 
 const publishing = /(?:نشر|انشر|تحكيم|احكم).{0,30}(?:بحث|بحوث|ابحاث|ورق)|(?:بحث|بحوث|ابحاث|ورق).{0,30}(?:تحكيم|للنشر|نشره)/
-const ceremony = /حفل.{0,18}تخرج|حفل.{0,18}تخرجي|احتفال.{0,18}تخرج|تخرج.{0,28}(?:حفل|احتفال)|صوره التخرج|منصه التخرج/
+const ceremony = /حفل.{0,18}تخرج|حفل.{0,18}تخرجي|احتفال.{0,18}تخرج|تخرج.{0,28}(?:حفل|احتفال)|صور[هة] التخرج|منصه التخرج/
+const explicitCertificateDocument = (text: string) =>
+  /شهاد[هة]|شهادتي|شهاداتي/.test(text) &&
+  /بدون.{0,8}(?:حفل|احتفال)|ما بدي.{0,10}(?:حفل|احتفال)|لا اريد.{0,10}(?:حفل|احتفال)|الشهاد[هة] (?:بس|فقط)|(?:بس|فقط) الشهاد[هة]/.test(text)
 const desks = [
   'reception', 'admissions-officer', 'finance-scholarships', 'academic-supervisor',
   'advisor', 'lecturer', 'exams-appeals', 'research', 'administration', 'support',
@@ -216,7 +219,25 @@ function compositeReply(topics: typeof compositeTopics, context: CampusContext,
     answer: sections.join('\n\n'), actions }
 }
 
+function certificateDocumentReply(context: CampusContext, programId?: string): CampusReply {
+  const records=context.cards.filter(c=>c.desk==='research' && ['فتح الشهادات','مراجعة استحقاق الشهادة'].includes(c.label) && (!programId||c.programId===programId))
+  const pending=records.some(c=>c.label==='مراجعة استحقاق الشهادة')
+  const actions=[{label:'فتح شهاداتي',href:'/dashboard?tab=certs'}]
+  const lines=records.map(c=>c.title+' — '+c.detail)
+  if (!context.name) lines.push('سجّل الدخول بحساب الطالب الذي أنهيت منه البرنامج.')
+  else if (!records.length) lines.push('لا تظهر شهادة مؤكدة ضمن السجلات المتاحة لهذا الاختيار. راجع حالة إتمام البرنامج واعتماد النتيجة.')
+  lines.push('افتح «شهاداتي» من هذا المكتب. اختر البرنامج وراجع بيانات الوثيقة قبل تحميلها.')
+  if (pending) {
+    lines.push('راجع سبب التعليق أعلاه. إذا سبق أن دفعت، لا تدفع مرة ثانية. طابق الإيصال مع فاتورة البرنامج واطلب من الإدارة مراجعة الربط قبل إصدار الشهادة أو إتاحة الحفل.')
+    actions.push({label:'مراجعة الفواتير والإيصالات',href:'/dashboard?tab=payments'})
+  }
+  return {desk:'research',intent:'certificates',answer:lines.join('\n'),actions}
+}
+
 export function answerCampusQuestion(query: Question, context: CampusContext, previous?: string): CampusReply | null {
+  const restriction = restrictedCampusAccount(context)
+  if (restriction) return { desk: 'support', intent: restriction.intent, answer: restriction.message,
+    actions: [{ label: restriction.label, href: restriction.href }] }
   const { programId } = query
   const selected = context.programs.find(p => p.id === programId)
   if (programId && !selected && !context.cards.some(card => card.programId === programId)) return null
@@ -227,11 +248,6 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       answer: context.paidTransactions === undefined ? 'تعذّر جلب عدد عمليات الدفع الآن. افتح لوحة الإدارة وأعد المحاولة.' :
         'عدد عمليات الدفع المسدّدة في المنصة هو ' + context.paidTransactions + '. يشمل هذا العداد العمليات المدفوعة دون طلب استرداد، ويستثني الفواتير غير المسدّدة والمُعفاة.',
       actions:[{href:'/admin',label:'فتح لوحة الإدارة'}] }
-  }
-  if (context.role === 'DISABLED') return { desk: 'support', intent: 'disabled', answer: 'حسابك موقوف. راجع الإدارة لمعرفة السبب.', actions: [{ label: 'تواصل مع الإدارة', href: '/contact' }] }
-  if (context.role === 'UNVERIFIED') return {
-    desk: 'support', intent: 'verify-email', answer: 'أهلًا ' + context.name + '، أكّد بريد حسابك لإظهار السجلات الشخصية.',
-    actions: [{ label: 'متابعة الحساب', href: '/dashboard' }],
   }
   if (context.staffSummary) {
     const admin = !!context.admin
@@ -258,15 +274,18 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       actions:[{label:'التواصل مع الدعم',href:'/contact'}]}
   }
   const record = selected ?? (!programId && context.programs.length === 1 ? context.programs[0] : undefined)
+  const wantsDocument = explicitCertificateDocument(text)
   const topics = compositeTopics.filter(t => t.match.test(text))
   const reading = /قراء[ةه]|اقرا|وحدات|وحد[هة]|دروس/.test(text)
   const exams = asksExamRecord(text)
   const identity = /برنامجي|انا زائر|كيف اسجل|حالة طلبي|حال[هة] طلب الالتحاق|حال[هة] قبولي|وين اروح|اين اذهب/.test(text)
-  if (!programId && context.programs.length > 1 && (reading || identity || exams || /درس|واجب|تكليف|مواعيدي|مشرفي|رسالتي|شهاداتي|محاضرتي|وصلت في دراستي|حال[هة] طلبي/.test(text)))
+  if (!programId && context.programs.length > 1 && (reading || identity || exams || wantsDocument || /درس|واجب|تكليف|مواعيدي|مشرفي|رسالتي|شهاداتي|محاضرتي|وصلت في دراستي|حال[هة] طلبي/.test(text)))
     return { desk: exams ? 'exams-appeals' : query.desk, intent: exams ? 'appeal' : 'choose-program', answer: 'اختر البرنامج المقصود أولًا من القائمة: ' + context.programs.map(p => p.title).join('، ') }
-  if (context.role==='GUEST' && /شهاداتي|شهادتي|تحقق من شهاد/.test(text) && topics.length<=1)
+  if (context.role==='GUEST' && (wantsDocument || /شهاداتي|شهادتي|تحقق من شهاد/.test(text)) && topics.length<=1)
     return {desk:'research',intent:'certificates',answer:'يمكنك التحقق من وثيقة صادرة عبر صفحة التحقق العامة. تظهر الشهادات الشخصية لصاحبها بعد اعتماد التخرج.',
       actions:[{label:'التحقق من شهادة',href:'/verify'}]}
+  if (context.role==='STUDENT' && wantsDocument && !/تحقق|صح[ةه]|مزور|توثيق|اصلي/.test(text))
+    return certificateDocumentReply(context,programId ?? record?.id)
   if (context.role==='GUEST' && /رسالتي|رساله التخرج|رسالة التخرج/.test(text) && topics.length<=1 && !publishing.test(text))
     return {desk:'research',intent:'research',answer:'تظهر متابعة الرسالة بعد الالتحاق ببرنامج يتطلبها وفتح مرحلتها. راجع متطلبات البرنامج قبل التقديم.',
       actions:[{label:'برامج القبول',href:'/apply'}]}
@@ -394,20 +413,8 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     if(choices.length)return {desk:'admissions-officer',intent:'switch-study',answer:choices.map(c=>c.title+' · '+c.detail).join('\n'),
       actions:choices.map(c=>({href:c.href,label:c.label}))}
   }
-  if (/شهاداتي|شهادتي|وين الشهادات|اين الشهادات|وين شهادات|اين شهادات/.test(text) && !ceremony.test(text) && !/تحقق|صح[ةه]|مزور|توثيق|اصلي/.test(text)) {
-    const records=context.cards.filter(c=>c.desk==='research' && ['فتح الشهادات','مراجعة استحقاق الشهادة'].includes(c.label) && (!programId||c.programId===programId))
-    const pending=records.some(c=>c.label==='مراجعة استحقاق الشهادة')
-    const actions=[{label:'فتح شهاداتي',href:'/dashboard?tab=certs'}]
-    const lines=records.map(c=>c.title+' — '+c.detail)
-    if (!context.name) lines.push('سجّل الدخول بحساب الطالب الذي أنهيت منه البرنامج.')
-    else if (!records.length) lines.push('لا تظهر شهادة مؤكدة ضمن السجلات المتاحة لهذا الاختيار. راجع حالة إتمام البرنامج واعتماد النتيجة.')
-    lines.push('افتح لوحة الطالب ثم «شهاداتي». اختر البرنامج وراجع بيانات الوثيقة قبل تحميلها.')
-    if (pending) {
-      lines.push('راجع سبب التعليق أعلاه. إذا سبق أن دفعت، لا تدفع مرة ثانية. طابق الإيصال مع فاتورة البرنامج واطلب من الإدارة مراجعة الربط قبل إصدار الشهادة أو إتاحة الحفل.')
-      actions.push({label:'مراجعة الفواتير والإيصالات',href:'/dashboard?tab=payments'})
-    }
-    return {desk:'research',intent:'certificates',answer:lines.join('\n'),actions}
-  }
+  if (/شهاداتي|شهادتي|وين الشهادات|اين الشهادات|وين شهادات|اين شهادات/.test(text) && !ceremony.test(text) && !/تحقق|صح[ةه]|مزور|توثيق|اصلي/.test(text))
+    return certificateDocumentReply(context,programId)
   if (/مصعد|اسانسير|اصنصير|اسنصير|(?:اطلع|انزل|اصعد|اروح|ارجع) (?:علي |الي |ع)?(?:ال|لل)?طابق/.test(text))
     return {desk:query.desk,intent:'where',answer:'في التجوّل ثلاثي الأبعاد اضغط «المصعد ↕» من أي مكان أو المس باب المصعد المعدني. «أنت هنا» تحدد طابقك. اختر الأرضي للبهو والاستقبال، الأول للمشرفين والمحاضِرة والمكتبة، أو الثاني للقاعات والأنشطة. للعودة افتح المصعد مرة أخرى واختر الأرضي. في العرض الخفيف افتح الخريطة واختر الطابق ثم الوجهة و«انتقل الآن».'}
   const destination = campusDestination(text)

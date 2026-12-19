@@ -10,6 +10,7 @@ import type {VisitData} from "./CampusDesk";
 import type {Shelf} from "./CampusLibrary";
 import {InRoomAction,canOpenService,type Service} from "./CampusService";
 import {examSteps,registrationSteps,grantSteps,retrySteps} from "../../lib/campus-procedures";
+import {restrictedCampusAccount} from "../../lib/campus-door";
 
 type Actions={enterLecture?:(id:string)=>void;data?:VisitData|null;openService:(s:Service)=>void;choose:(id:string,programId?:string)=>void;interest:(id:string)=>void};
 const btn="rounded-xl bg-teal-800 px-3 py-2 text-sm text-white disabled:opacity-50";
@@ -41,6 +42,12 @@ export function Reception({data,enterLecture,choose,interest,openService}:Action
   const words=normalize(field+" "+degree).split(/\s+/).filter(w=>w.length>1);
   const cards=data?.cards||[];
   const offers=cards.filter(c=>c.label==="فتح طلب الالتحاق").map(c=>({c,score:words.filter(w=>normalize(c.title+" "+c.detail).includes(w)).length})).filter(r=>!words.length||r.score).sort((a,b)=>b.score-a.score);
+  const restriction=restrictedCampusAccount(data);
+  if(restriction) return <section aria-label="حالة حسابك" className="space-y-2 rounded-xl bg-teal-900/50 p-3 text-white">
+    <p>{restriction.message}</p>
+    <button type="button" className={btn}
+      onClick={()=>openService({href:restriction.href,label:restriction.label})}>{restriction.label}</button>
+  </section>;
   if(data?.staffSummary) return <section className="rounded-xl bg-teal-900/50 p-3 text-white">
     <p>{data.staffSummary}</p>
     <button className={btn} onClick={()=>openService(data.admin
