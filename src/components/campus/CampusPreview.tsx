@@ -446,15 +446,13 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     canvasRef.current?.focus({preventScroll:true});
   };
   const floorIndex=wing?2:up?1:0;
+  const showVisitNav = status === "ready" && !talkingTo && !showMap;
   const interestCard=data?.cards.find(c=>c.label==="فتح طلب الالتحاق" && c.programId===interest);
   const arrived=!!destination && (nearId===destination.id || hall===destination.id || (inLibrary && destination.id==="library"));
   const hallLabel=hall && hidden.includes(hall) ? undefined : halls.find(h=>h.id===hall)?.role;
 
   return (
     <main dir="rtl" className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
-      {data?.name&&data.role!=="UNVERIFIED"&&<div className="absolute left-3 top-[24%] z-40 text-xs">
-        <Office key={data.name} view="campus" campus program={program?.id} desk={talkingTo?.id} map={showMap} onSnapshot={updateLive} hide={simpleView||!!talkingTo||!!activity||!!library||showMap||status==='loading'}/>
-      </div>}
       <div className={talkingTo || showMap || status === "loading" ? "hidden" : "absolute bottom-16 right-3 z-50 flex flex-col items-end gap-2"}>
         <CampusAmbience quiet={!!talkingTo || !!service || !!library || !!activity || status === "loading"} />
         {status === "ready" && <button type="button" className="rounded-full bg-[#e7ce9d] px-3 py-2 text-xs font-black text-[#132443]" onClick={() => openLibrary("research")}>{inLibrary ? "تصفّح الرفوف" : "المكتبة العامة"}</button>}
@@ -586,8 +584,9 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
         </div>
       )}
 
-      {status === "ready" && !talkingTo && !showMap && (
-        <nav aria-label="دليل الزيارة" className={`absolute inset-x-0 z-20 flex justify-center gap-2 text-xs font-bold ${degraded.length ? "top-36" : "top-[104px] sm:top-24"}`}>
+      <nav aria-label={showVisitNav ? "دليل الزيارة" : undefined}
+        className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center gap-1.5 px-2 text-xs font-bold [&_button]:pointer-events-auto sm:gap-2 ${degraded.length ? "top-36" : "top-[104px] sm:top-24"}`}>
+        {showVisitNav && <>
           {stairs && <div className="absolute top-12 flex max-w-full gap-2">
             {stairs && <button type="button" onClick={() => {setOverview(false); apiRef.current?.stairs(!up);}} className="rounded-xl bg-teal-800 p-3">{up ? "انزل الدرج" : "اصعد الدرج"}</button>}
           </div>}
@@ -597,10 +596,14 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
               <button type="button" onClick={() => visit("lecture")} className="rounded-xl bg-teal-900 px-4 py-2">المحاضِرة</button>
             </div>
           )}
-          <button type="button" className="rounded-full bg-[#eed29a] px-4 py-2.5 text-[#132443] shadow-lg" onClick={() => visit("reception")}>ماذا تحتاج اليوم؟</button>
-          <button type="button" aria-haspopup="dialog" className="rounded-full border border-amber-200/50 bg-[#102442] px-4 py-2.5 shadow-lg" onClick={openLift}>المصعد ↕</button>
-        </nav>
-      )}
+          <button type="button" className="rounded-full bg-[#eed29a] px-2.5 py-2.5 sm:px-4 text-[#132443] shadow-lg" onClick={() => visit("reception")}>ماذا تحتاج اليوم؟</button>
+          <button type="button" aria-haspopup="dialog" className="rounded-full border border-amber-200/50 bg-[#102442] px-2.5 py-2.5 sm:px-4 shadow-lg" onClick={openLift}>المصعد ↕</button>
+        </>}
+        {data?.name && data.role !== "UNVERIFIED" && <div className="pointer-events-auto text-xs">
+          <Office key={data.name} view="campus" campus program={program?.id} desk={talkingTo?.id} map={showMap} onSnapshot={updateLive}
+            hide={!showVisitNav || !!activity || !!library || !!service}/>
+        </div>}
+      </nav>
       {showMap && <CampusMap hidden={hidden} counts={live?.counts} api={apiRef} close={closeMap} choose={openStop} current={destination} canWalk={status==="ready"}/>}
       {status==="ready" && !talkingTo && !showMap && <>
         {destination && <Navigator api={apiRef} stop={destination} open={openMap} arrived={arrived} goFloor={()=>goFloor(floorOf(destination.id))} cancel={()=>{apiRef.current?.guide(null);setDestination(null);}}/>}

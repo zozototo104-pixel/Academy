@@ -47,6 +47,21 @@ describe('campus service dialogue', () => {
     expect(answerCampusQuestion(query!, guest)?.answer).not.toContain('المشرف الأول')
   })
 
+  test('a visitor asking about their supervisor or lecture is guided to public admissions', () => {
+    for (const role of ['GUEST', 'VISITOR'] as const) {
+      const context = { ...guest, role }
+      for (const [question, desk, guidance] of [
+        ['كيف أسأل مشرفي؟', 'advisor', 'يظهر اسم المشرف بعد القبول والتعيين'],
+        ['كيف أحضر محاضرتي؟', 'lecturer', 'تظهر محاضرات الدفعة بعد تفعيل الدراسة بمحاضر بشري'],
+      ] as const) {
+        const reply = ask(question, undefined, context)
+        expect(reply?.desk).toBe(desk)
+        expect(reply?.answer).toContain(guidance)
+        expect(reply?.actions).toEqual([{ href: '/apply', label: 'البرامج والتقديم' }])
+      }
+    }
+  })
+
   test('public catalogue is never evidence of enrolment or supervisor assignment', () => {
     expect(ask('كيف أسجل في برنامج الإدارة العامة؟', 'p1')?.answer).toContain('الإدارة العامة')
     expect(ask('كيف أسجّل؟', 'offer', guest)?.answer).toContain('الإدارة العامة')

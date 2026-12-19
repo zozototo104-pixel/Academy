@@ -37,10 +37,13 @@ test('campus phone without WebGL reaches both faculty services and returns to re
   await question.fill('من مشرفي؟')
   await panel.getByRole('button', { name: 'اسأل', exact: true }).tap()
   await expect(panel.getByRole('button', { name: /زيارة .*مشرف/ })).toBeVisible()
-  await reachable(panel.locator('a[href="/dashboard?tab=supervision"]').first())
-  for (const [label, office, path] of [
-    ['أسأل مشرفي', /مشرف/, '/dashboard?tab=supervision'],
-    ['أحضر محاضرة', /محاضِ?ر/, '/dashboard?tab=lectures'],
+  const guestApplication = panel.getByRole('link', { name: 'البرامج والتقديم', exact: true })
+  await expect(guestApplication).toHaveAttribute('href', '/apply')
+  await reachable(guestApplication)
+  await expect(panel.locator('a[href^="/dashboard"]')).toHaveCount(0)
+  for (const [label, office, guidance] of [
+    ['أسأل مشرفي', /مشرف/, 'يظهر اسم المشرف بعد القبول والتعيين'],
+    ['أحضر محاضرة', /محاضِ?ر/, 'تظهر محاضرات الدفعة بعد تفعيل الدراسة بمحاضر بشري'],
   ] as const) {
     const visit = panel.getByRole('button', { name: label, exact: true })
     await reachable(visit)
@@ -49,7 +52,10 @@ test('campus phone without WebGL reaches both faculty services and returns to re
     const ask = panel.getByRole('button', { name: 'اسأل', exact: true })
     await reachable(ask)
     await ask.tap()
-    await reachable(panel.locator('a[href="' + path + '"]').first())
+    await expect(panel.getByText(guidance, { exact: false })).toBeVisible()
+    await expect(guestApplication).toHaveAttribute('href', '/apply')
+    await reachable(guestApplication)
+    await expect(panel.locator('a[href^="/dashboard"]')).toHaveCount(0)
     expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
     const back = panel.getByRole('button', { name: 'خدمة أخرى من الاستقبال' })
     await reachable(back)
@@ -318,6 +324,7 @@ test('phone renders the activity building, walks in the lecture room and returns
   }
   const floors=['الأرضي · البهو','الأول · الشؤون الأكاديمية','الثاني · الأنشطة']
   const panel=page.getByRole('dialog',{name:'المصعد · اختر الطابق'})
+  await reachable(page.getByRole('button',{name:/^المكتب المباشر/}))
   for (const [from,to] of [[2,1],[1,0],[0,1],[1,2]]) {
     await tapScene(button('المصعد ↕'))
     await expect(panel).toBeVisible()
