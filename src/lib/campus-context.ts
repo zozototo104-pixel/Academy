@@ -1,3 +1,4 @@
+import { assignedStaffFacts, staffSchedule } from './campus-staff'
 import { supervisorAppealScope } from './supervisor-appeal-scope'
 import { cutoff } from './campus-presence'
 import { getAcademicCohortScope, getCurrentCohortContentScope } from './cohort-curriculum-scope'
@@ -173,7 +174,7 @@ async function modeCards(offers: CampusCard[]): Promise<CampusCard[]> {
   })
 }
 
-export async function readCampusContext(selectedProgramId?: string, includeExams = false, includeAssignments = false): Promise<CampusContext> {
+export async function readCampusContext(selectedProgramId?: string, includeExams = false, includeAssignments = false, question = ""): Promise<CampusContext> {
   const [user, publicView] = await Promise.all([getCurrentUser(), publicCards()])
   if (user?.role === 'ADMIN' && user.status === 'ACTIVE') {
     // Match the dashboard and never substitute zero when the read fails.
@@ -197,6 +198,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       ' · التماسات إعادة الفتح المعلقة ' + appeals +
       (paidTransactions == null ? '' : ' · العمليات المدفوعة ' + paidTransactions)
     const staffFacts = {
+      ...(question ? {schedule:await staffSchedule(user),research:'تسليمات الرسائل '+await db.thesisSubmission.count()} : {}),
       finance: 'المبالغ المدفوعة حسب العملة · ' + (revenue.map(r=>String(r._sum?.amount ?? 0)+' '+r.currency).join('، ') || 'لا دفعات مسجلة') +
         ' · فواتير بانتظار اعتماد الإعفاء ' + waivers,
       exams: 'طلبات مراجعة الدرجات المعلقة · الوحدات ' + reviewUnits + ' · الفصول ' + reviewFinals,
@@ -213,7 +215,9 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     }) : []
     const graduates = registrations.filter(e=>enrollmentArchiveMode(e)==='GRADUATED').length
     const current = registrations.filter(e=>!enrollmentArchiveMode(e)).length
-    const staffFacts = { academic:'تسجيلات طلابك الجارية '+current+' · تسجيلات التخرّج '+graduates }
+    const staffFacts = {
+      ...(question ? {...await assignedStaffFacts(pairs ?? []),schedule:await staffSchedule(user)} : {}),
+      academic:'تسجيلات طلابك الجارية '+current+' · تسجيلات التخرّج '+graduates }
     return { ...publicView, role: user.role, staffFacts, name: user.name, programs: [], cards: [...publicView.cards, ...await modeCards(publicView.cards)],
       staffSummary: 'عدد الطلاب المعيّنين لك في بوابة الإشراف ' + ids.length + ' · التماسات إعادة الفتح المعلقة ' + appeals }
   }
@@ -271,7 +275,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
           { userId: null, enrollment: { is: { userId: user.id, status: 'COMPLETED' } } }],
       },
       select: {
-        id: true, type: true, userId: true, admissionId: true, enrollmentId: true, serial: true,
+        id: true, type: true, ceremony:{select:{userId:true,completedAt:true}}, userId: true, admissionId: true, enrollmentId: true, serial: true,
         program: true, grade: true, legacy: true,
         enrollment: { select: { userId: true, programId: true } },
       },
@@ -315,6 +319,8 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       continue
     }
     const entry: CampusProgram = { id, title, supervisor: null, state: archive ?? 'active', study: canModifyEnrollmentStudy(enrollment) }
+    const enrollmentMode = parseStudentStudyMode(enrollment.studyMode)
+    if (enrollmentMode) entry.studyMode = enrollmentMode
     programs.push(entry)
     if (archive) {
       cards.push({ desk: archive === 'EXPIRED' ? 'exams-appeals' : 'research', programId: id, title,
@@ -328,7 +334,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const assigned = applications.filter(a => a.programId === id && ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED'].includes(a.status))
     // An ambiguous historical match must never pick a human message recipient.
     const app = assigned.length === 1 ? assigned[0] : null
-    const mode = parseStudentStudyMode(enrollment.studyMode) ?? parseStudentStudyMode(app?.studyModeChoice)
+    const mode = entry.studyMode ?? parseStudentStudyMode(app?.studyModeChoice)
       ?? (app && isHumanLecturerAdmission(app) ? 'HUMAN_LECTURER' : undefined)
     if(mode) entry.studyMode=mode
     if (app) {
@@ -493,7 +499,9 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     }
     presentedCertificates.add(programId)
     cards.push({ desk: 'research', title: certificate.program, programId: programId ?? undefined,
-      detail: ['شهادة صادرة', certificate.serial ? 'رقمها ' + certificate.serial : '', certificate.grade ? 'التقدير ' + certificate.grade : ''].filter(Boolean).join(' · '), href: '/dashboard?tab=certs', label: 'فتح الشهادات' })
+      detail: ['شهادة صادرة', certificate.serial ? 'رقمها ' + certificate.serial : '', certificate.grade ? 'التقدير ' + certificate.grade : '',
+        certificate.type==='PROGRAM_COMPLETION' && certificate.ceremony?.userId===user.id ?
+          (certificate.ceremony.completedAt?'اكتمل الحفل وتم الاستلام':'بدأ الحفل ولم يتم الاستلام بعد'):''].filter(Boolean).join(' · '), href: '/dashboard?tab=certs', label: 'فتح الشهادات' })
   }
   for (const [id, card] of held) if (!presentedCertificates.has(id)) cards.push(card)
   // Progress, semester-end/appeal state and installment state as live cards.

@@ -8,7 +8,7 @@ import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { notify } from '@/lib/notify'
 import { prismaWriteCode, submissionChangedMessage } from '@/lib/assignment-submission-version'
 import { studentAssignments, inCurrentCurriculum, linkedUnitSelect } from '@/lib/student-assignments'
-import { deleteStoredFile, storeFileBuffer, storageErrorMessage } from '@/lib/storage'
+import { deleteStoredFile, getStorageDownloadPathForKey, storeFileBuffer, storageErrorMessage } from '@/lib/storage'
 import { assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
 import { storedSemesterApproval } from '@/lib/semester-approval'
 import { validateAdmissionFileSignature } from '@/lib/file-signature'
@@ -54,7 +54,17 @@ export async function GET(req: NextRequest) {
   try {
     const user = await requireUser()
     const programId = req.nextUrl.searchParams.get('programId') || undefined
-    return NextResponse.json({ assignments: await studentAssignments(user, programId) })
+    const assignments = await studentAssignments(user, programId)
+    return NextResponse.json({ assignments: assignments.map(({ submission, ...assignment }) => {
+      if (!submission) return { ...assignment, submission: null }
+      const fileUrl = submission.fileStorageKey ? getStorageDownloadPathForKey(submission.fileStorageKey) : null
+      return { ...assignment, submission: {
+        id: submission.id, answerText: submission.answerText, fileName: submission.fileName,
+        fileUrl, downloadUrl: fileUrl, mimeType: submission.mimeType, size: submission.size,
+        status: submission.status, score: submission.score, feedback: submission.feedback,
+        submittedAt: submission.submittedAt, gradedAt: submission.gradedAt,
+      } }
+    }) })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
     console.error('student assignments GET error:', e)

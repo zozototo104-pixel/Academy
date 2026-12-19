@@ -1,3 +1,4 @@
+import { staffLectureScope } from '@/lib/campus-staff'
 import {classroomPeers,socialValue} from '@/lib/campus-peers'
 import type {Contact,Peer} from '@/lib/campus-layout'
 import {lectureOpen} from '@/lib/campus-lecture-gate'
@@ -32,8 +33,7 @@ async function handle(req:NextRequest,write:boolean){
     if(!manager&&(user.role!=='STUDENT'||!user.emailVerifiedAt))return denied()
     const now=new Date()
     const id=req.nextUrl.searchParams.get('id')
-    const scope=user.role==='ADMIN'?{}:manager?
-      {OR:[{lecturerId:user.id},{lecturerId:null,series:{supervisorId:user.id}}]}:
+    const scope=manager?staffLectureScope(user):
       {series:studentLectureAudience(user.id,await getActiveLectureProgramIds(user.id,false,true))}
     const rows=await db.lectureSession.findMany({
       where:{...scope,...(id?{id}:{}),status:{in:['LIVE','SCHEDULED']},startsAt:{lte:new Date(now.getTime()+900000)},endsAt:{gt:now}},

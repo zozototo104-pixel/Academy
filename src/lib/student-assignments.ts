@@ -2,7 +2,6 @@ import { db } from './db'
 import { getAcademicCohortScopeForEnrollment, getCurrentCohortContentScope } from './cohort-curriculum-scope'
 import { readableProgressiveAssignments } from './cohort-study-resource-visibility'
 import { cleanAcademicOutput, looksLikeBrokenGeneratedArabic } from './academic-output-quality'
-import { getStorageDownloadPathForKey } from './storage'
 import { assignmentDueAtWithRenewal, assignmentWindow, semesterOpenedAtFromApproval } from './assignment-due-date'
 import { STUDY_READ_ENROLLMENT_STATUSES } from './enrollment-status'
 
@@ -55,8 +54,7 @@ function mapAssignment(a: any, enrollment: AssignmentEnrollment, units: Assignme
       id: submission.id,
       answerText: submission.answerText,
       fileName: submission.fileName,
-      fileUrl: submission.fileStorageKey ? getStorageDownloadPathForKey(submission.fileStorageKey) : null,
-      downloadUrl: submission.fileStorageKey ? getStorageDownloadPathForKey(submission.fileStorageKey) : null,
+      fileStorageKey: submission.fileStorageKey,
       mimeType: submission.mimeType,
       size: submission.size,
       status: submission.status,

@@ -87,3 +87,15 @@ test('the exam desk only answers for the selected program, even from another off
   }
   expect(answerCampusQuestion({...query,programId:'unauthorized'},context)).toBeNull()
 })
+test('registration without an application and appointments respect enrollment state',()=>{
+  for (const state of ['active','GRADUATED','EXPIRED'] as const) {
+    const account = student(state)
+    const status = answerCampusQuestion({desk:'admissions-officer', question:'ما حالة طلب الالتحاق الخاص بي؟'},account)
+    expect(status?.answer).toContain('برنامج تجريبي')
+    expect(status?.answer).toContain('لا يظهر طلب قبول منفصل')
+    expect(status?.answer).toContain(state==='active'?'مسجّل':state==='GRADUATED'?'تخرّجت':'انتهت مدة')
+    const schedule = answerCampusQuestion({desk:'advisor',question:'أين أجد مواعيدي؟'},account)
+    expect(schedule?.answer).not.toContain('ابدأ بأول')
+    if (state==='GRADUATED') expect(schedule?.actions?.[0].href).toBe('/campus/graduation')
+  }
+})
