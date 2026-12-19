@@ -166,6 +166,8 @@ const compositeTopics: { id: string; title: string; match: RegExp; desk: Desk;
     cards: c => ['مراجعة الفاتورة','سجل المدفوعات'].includes(c.label) },
   { id: 'scholarship', title: 'المنح', match: /منح|اعفا/, desk: 'finance-scholarships',
     cards: c => ['مراجعة المنحة','منحة ممتلئة'].includes(c.label) },
+  { id: 'assignments', title:'الواجبات',match:/واجب|تكليف/,desk:'academic-supervisor',
+    cards:c=>c.label==='واجبات البرنامج' },
   { id: 'progress', title: 'التقدّم', match: /تقدم|وصلت|وحدات|دراستي|قراء[هة]|اقرا/, desk: 'academic-supervisor',
     cards: c => ['تقدّمي في الوحدات','حالة الفصل الثاني'].includes(c.label) },
   { id: 'appeal', title: 'الامتحانات والالتماسات', match: /امتحان|اختبار|التماس|محاول/, desk: 'exams-appeals',
@@ -184,7 +186,7 @@ function compositeReply(topics: typeof compositeTopics, context: CampusContext,
   const actions: { label: string; href: string }[] = []
   topics.forEach((topic, index) => {
     const cards = context.cards.filter(c => c.desk === topic.desk && topic.cards(c) &&
-      (!programId || c.programId === programId)).slice(0, 3)
+      (!programId || c.programId === programId))
     const lines = cards.map(c => c.title + ' — ' + c.detail)
     if (topic.id === 'contact' && programTitle) {
       const program = context.programs.find(p => p.id === programId) ??
@@ -223,13 +225,16 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (context.staffSummary) {
     const admin = !!context.admin
     const lecture = /محاضر|جلسات|حضور/.test(text)
-    const review = /التماس|تقييم|مراجع/.test(text)
+    const review = asksExamRecord(text) || /مراجع/.test(text)
+    const finance = /ماليه|مالي[ةه]|منح|دفع|اعفا|تقسيط|استرداد|فاتور|رسوم|ايراد/.test(text)
+    const detail = [context.staffFacts?.academic, review && context.staffFacts?.exams,
+      finance && context.staffFacts?.finance].filter(Boolean)
     const campus = /المقر|شكوي|مشكله|المذاكر|دعم/.test(text)
     const href = admin ? (campus ? '/admin?tab=campus' : '/admin') :
       '/supervisor?section=' + (lecture ? 'lectures' : review ? 'review' : 'students')
     return { desk: admin ? 'administration' : 'advisor', intent: 'staff',
       hallId: /المذاكر/.test(text) ? 'study-hall' : lecture ? 'lecture-hall' : undefined,
-      answer: (admin ? 'الإدارة' : 'المشرف') + ' · ' + context.name + '\n' + context.staffSummary,
+      answer: (admin ? 'الإدارة' : 'المشرف') + ' · ' + context.name + '\n' + [context.staffSummary,...detail].join('\n'),
       actions: [{ href, label: admin ? 'فتح الإدارة' : lecture ? 'محاضراتي' : review ? 'المراجعات' : 'طلابي' }] }
   }
   const record = selected ?? (!programId && context.programs.length === 1 ? context.programs[0] : undefined)
@@ -237,9 +242,17 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const reading = /قراء[ةه]|اقرا|وحدات|وحد[هة]|دروس/.test(text)
   const exams = asksExamRecord(text)
   const identity = /برنامجي|انا زائر|كيف اسجل|حالة طلبي|حال[هة] قبولي|وين اروح|اين اذهب/.test(text)
-  if (!programId && context.programs.length > 1 && (reading || identity || exams || /درس/.test(text)))
+  if (!programId && context.programs.length > 1 && (reading || identity || exams || /درس|واجب|تكليف/.test(text)))
     return { desk: exams ? 'exams-appeals' : query.desk, intent: exams ? 'appeal' : 'choose-program', answer: 'اختر البرنامج المقصود أولًا من القائمة: ' + context.programs.map(p => p.title).join('، ') }
-  if (context.role === 'GUEST' && (reading || /مشرفي|محاضرتي|تقدمي|وصلت في دراستي|الدرس|الرسال[هة] والشهاد|الفصل الثاني|محاولاتي/.test(text))) {
+  if (context.role === 'GUEST' && /مشرفي|محاضرتي/.test(text) && topics.length<=1) {
+    const advisor = /مشرفي/.test(text)
+    return {desk:advisor?'advisor':'lecturer',intent:advisor?'contact':'lecture',
+      answer:advisor?'يظهر اسم المشرف بعد القبول والتعيين. يمكنك زيارة مكتب مشرف البرنامج للتعرّف على الخدمة.':
+        'تظهر محاضرات الدفعة بعد تفعيل الدراسة بمحاضر بشري. يحدّد جدول البرنامج مواعيدها.',
+      actions:[advisor?{label:'الإشراف بعد تسجيل الدخول',href:'/dashboard?tab=supervision'}:
+        {label:'جدول المحاضرات بعد تسجيل الدخول',href:'/dashboard?tab=lectures'}]}
+  }
+  if (context.role === 'GUEST' && (reading || exams || /مشرفي|محاضرتي|تقدمي|وصلت في دراستي|الدرس|الرسال[هة] والشهاد|الفصل الثاني|محاولاتي/.test(text))) {
     const offer = context.cards.find(c=>c.label==='فتح طلب الالتحاق')
     return {desk:query.desk,intent:'visitor',answer:'أنت تتصفح كزائر. تظهر الدراسة والمحاضرات حسب البرنامج بعد القبول والتفعيل، وتظهر الشهادة بعد اعتماد التخرج.' +
       (offer ? ' من البرامج المفتوحة «'+offer.title+'».' : ' لا يظهر برنامج مفتوح الآن.'),
@@ -257,6 +270,8 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         ...(topics.length > 1 ? topics.map((t,i)=>(i+1)+') '+t.title+' · '+status) : [status])].join('\n'),
         actions: cards.length ? cards.map(action) : [{label:'متابعة الطلب',href:'/apply?tab=track'}] }
     }
+    if (record.state==='active' && topics.length===1 && topics[0].id==='assignments')
+      return compositeReply(topics,context,record.id,record.title)
     if (record.state==='active' && exams && topics.length<=1) {
       const records = own.filter(c=>c.desk==='exams-appeals' &&
         ['امتحانات البرنامج','فتح التقييمات','حالة الفصل والالتماس'].includes(c.label))
@@ -266,11 +281,16 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       return {desk:'exams-appeals',intent:'exam-records',answer:[title,...lines].join('\n'),
         actions:actions.length?actions:[{label:'فتح البرنامج',href:'/dashboard/program/'+encodeURIComponent(record.id)}]}
     }
+    if (record.state==='active' && topics.length===1 && topics[0].id==='lecture' && record.studyMode==='AI_SELF_STUDY') {
+      const progress=own.find(c=>c.label==='تقدّمي في الوحدات')
+      return {desk:'lecturer',intent:'lecture',answer:title+' · لا محاضرات دفعة لهذا النمط.'+(progress?'\n'+progress.detail:''),
+        actions: progress ? [action(progress)] : [{label:'فتح البرنامج',href:'/dashboard/program/'+encodeURIComponent(record.id)}]}
+    }
     if (record.state === 'GRADUATED' && topics.length === 1 && ['research','certificates'].includes(topics[0].id) && !publishing.test(text)) {
       return compositeReply(topics,context,record.id,record.title)
     }
     if (topics.length > 1 && record.state && !publishing.test(text) && !topics.some(t=>t.id==="scholarship")) return compositeReply(topics,context,record.id,record.title)
-    if (record.state && (reading || identity || /كيف (?:ا)?سجل|كيف (?:ا)?تقدم|كيف التحق/.test(text) ||
+    if (record.state && (reading || identity || (record.state !== 'active' && exams) || /كيف (?:ا)?سجل|كيف (?:ا)?تقدم|كيف التحق/.test(text) ||
         (record.state !== 'active' && /مشرف|التماس|محاول|امتحان|واجب|محاضر|تقدم|درس|فصل|وصلت|دراستي/.test(text)))) {
       const graduate = record.state === 'GRADUATED'
       const expired = record.state === 'EXPIRED'

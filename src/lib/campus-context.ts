@@ -24,7 +24,7 @@ export type CampusProgram = { state?: "pending"|"waiting"|"unpaid"|"active"|"GRA
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
 type CampusCard = { sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
-export type CampusContext = { role?:string; staffSummary?:string; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
+export type CampusContext = { role?:string; staffSummary?:string; staffFacts?:Record<string,string>; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
 
 const applicationLabels: Record<string, string> = {
   UPLOADING_DOCUMENTS: 'رفع المستندات', AWAITING_FEE: 'بانتظار رسوم التقديم', UNDER_REVIEW: 'قيد الدراسة',
@@ -173,31 +173,48 @@ async function modeCards(offers: CampusCard[]): Promise<CampusCard[]> {
   })
 }
 
-export async function readCampusContext(selectedProgramId?: string, includeExams = false): Promise<CampusContext> {
+export async function readCampusContext(selectedProgramId?: string, includeExams = false, includeAssignments = false): Promise<CampusContext> {
   const [user, publicView] = await Promise.all([getCurrentUser(), publicCards()])
   if (user?.role === 'ADMIN' && user.status === 'ACTIVE') {
     // Match the dashboard and never substitute zero when the read fails.
     const paidTransactions = await db.payment.count({ where: { status: 'PAID', refundClaim: null } }).catch(() => undefined)
-    const [requests, admissions, unpaid, visitors, appeals, training] = await Promise.all([
+    const [requests, admissions, unpaid, visitors, appeals, training, revenue, waivers, reviewUnits, reviewFinals] = await Promise.all([
       db.humanHandoffRequest.count({ where: { source: 'CAMPUS', status: { not: 'CLOSED' } } }),
       db.admissionApplication.findMany({ where: { status: { in: pendingAdmissionStatuses } },
         select: { programRef: { select: { slug: true, category: true } } } }),
-      db.payment.count({ where: { status: 'UNPAID', refundClaim: null } }),
+      db.payment.count({ where: { status: 'UNPAID' } }),
       db.campusPresence.count({ where: { room: 'visit', updatedAt: { gte: cutoff() } } }),
       db.reopenAppeal.count({ where: { status: 'PENDING' } }),
       db.campusPresence.count({ where: { room: 'visit', place: 'practice', updatedAt: { gte: cutoff() } } }),
+      db.payment.groupBy({ by:['currency'],where:{status:'PAID'},_sum:{amount:true} }),
+      db.payment.count({where:{waiverCodes:{some:{status:'VERIFIED'}}}}),
+      db.examAttempt.count({where:{appealStatus:'PENDING'}}),
+      db.programExamAttempt.count({where:{appealStatus:'PENDING'}}),
     ])
     const staffSummary = 'طلبات الالتحاق المعلقة ' + admissions.filter(isStudyAdmission).length +
       ' · طلبات المقر المفتوحة ' + requests + ' · الفواتير غير المسددة ' + unpaid +
       ' · الحاضرون خلال آخر ٣٥ ثانية ' + visitors + ' · منهم في التدريب ' + training +
       ' · التماسات إعادة الفتح المعلقة ' + appeals +
       (paidTransactions == null ? '' : ' · العمليات المدفوعة ' + paidTransactions)
-    return { ...publicView, role: user.role, staffSummary, cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], admin: true, paidTransactions, name: user.name, programs: [] }
+    const staffFacts = {
+      finance: 'المبالغ المدفوعة حسب العملة · ' + (revenue.map(r=>String(r._sum?.amount ?? 0)+' '+r.currency).join('، ') || 'لا دفعات مسجلة') +
+        ' · فواتير بانتظار اعتماد الإعفاء ' + waivers,
+      exams: 'طلبات مراجعة الدرجات المعلقة · الوحدات ' + reviewUnits + ' · الفصول ' + reviewFinals,
+    }
+    return { ...publicView, role: user.role, staffSummary, staffFacts, cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], admin: true, paidTransactions, name: user.name, programs: [] }
   }
   if (user?.status === 'ACTIVE' && user.role === 'SUPERVISOR') {
     const [ids, scope] = await Promise.all([supervisorStudentIds(user), supervisorAppealScope(user)])
     const appeals = scope ? await db.reopenAppeal.count({ where: { ...scope, status: 'PENDING' } }) : 0
-    return { ...publicView, role: user.role, name: user.name, programs: [], cards: [...publicView.cards, ...await modeCards(publicView.cards)],
+    const pairs = scope && 'OR' in scope ? scope.OR : []
+    const registrations = pairs?.length ? await db.enrollment.findMany({
+      where:{OR:pairs,status:{in:[...OPEN_ENROLLMENT_STATUSES]}},
+      include:{program:{select:studyPeriodFields}},
+    }) : []
+    const graduates = registrations.filter(e=>enrollmentArchiveMode(e)==='GRADUATED').length
+    const current = registrations.filter(e=>!enrollmentArchiveMode(e)).length
+    const staffFacts = { academic:'تسجيلات طلابك الجارية '+current+' · تسجيلات التخرّج '+graduates }
+    return { ...publicView, role: user.role, staffFacts, name: user.name, programs: [], cards: [...publicView.cards, ...await modeCards(publicView.cards)],
       staffSummary: 'عدد الطلاب المعيّنين لك في بوابة الإشراف ' + ids.length + ' · التماسات إعادة الفتح المعلقة ' + appeals }
   }
   if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) {
@@ -491,6 +508,20 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeZone: 'Asia/Gaza' })
     for (const enrollment of own) {
       const id = enrollment.programId
+      if (includeAssignments && canModifyEnrollmentStudy(enrollment) &&
+          (selectedProgramId === id || (!selectedProgramId && programs.length === 1))) {
+        const { studentAssignments } = await import('./student-assignments')
+        const assignments = await studentAssignments(user,id).catch(()=>null)
+        const lines = assignments?.map(a=>{
+          const status = !a.submission ? 'لم تسلّم بعد' : a.submission.status==='GRADED' ?
+            'صُحّح الواجب' + (a.submission.score!=null?' · '+a.submission.score+' من '+a.points:'') :
+            a.submission.status==='NEEDS_REVISION' ? 'مطلوب تعديل' : 'تم التسليم'
+          return 'الفصل '+a.semester+' · '+a.title+' · '+status+(a.dueAt?' · موعد التسليم '+date.format(a.dueAt):'')
+        })
+        cards.push({desk:'academic-supervisor',programId:id,title:enrollment.program.titleAr,
+          label:'واجبات البرنامج',href:programLink(id),detail:!lines?'تعذّر تحميل الواجبات. افتح البرنامج للتحقق.':
+            lines.join('\n') || 'لا تظهر واجبات منشورة ومتاحة في هذا البرنامج.'})
+      }
       const detailRequested = includeExams && (selectedProgramId === id || (!selectedProgramId && programs.length === 1))
       const progressDetail = await (async () => {
         const [academic, current, program] = await Promise.all([

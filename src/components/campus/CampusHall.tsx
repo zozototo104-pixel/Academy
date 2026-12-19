@@ -41,19 +41,23 @@ export function Reception({data,enterLecture,choose,interest,openService}:Action
   const words=normalize(field+" "+degree).split(/\s+/).filter(w=>w.length>1);
   const cards=data?.cards||[];
   const offers=cards.filter(c=>c.label==="فتح طلب الالتحاق").map(c=>({c,score:words.filter(w=>normalize(c.title+" "+c.detail).includes(w)).length})).filter(r=>!words.length||r.score).sort((a,b)=>b.score-a.score);
+  if(data?.staffSummary) return <section className="rounded-xl bg-teal-900/50 p-3 text-white">
+    <p>{data.staffSummary}</p>
+    <a className={btn+" inline-block"} href={data.admin?"/admin?tab=campus":"/supervisor"}>{data.admin?"إدارة المقر":"بوابة الإشراف"}</a>
+  </section>;
   return <section className="space-y-2 rounded-xl bg-teal-900/50 p-3 text-sm leading-6 text-white">
     <b>{data?.name?"أهلًا "+data.name+" · متابعة حسابك":"أهلًا بك · نختار التخصص معًا"}</b>
-    {data?.programs.filter(p=>!p.applicantOnly).slice(0,3).map(p=><div key={p.id}><b>{p.title} · {modeName(p.studyMode)}</b><NextStudy id={p.id}/></div>)}
+    {data?.programs.filter(p=>p.study).slice(0,3).map(p=><div key={p.id}><b>{p.title} · {modeName(p.studyMode)}</b><NextStudy id={p.id}/></div>)}
     {cards.filter(c=>!["مراجعة المنحة","منحة ممتلئة","فتح طلب الالتحاق"].includes(c.label)).map((c,i)=>
       <div key={i} className="rounded-lg bg-black/20 p-2"><strong>{c.title}</strong><p>{c.detail}</p>
       {enterLecture&&c.sessionId&&Date.parse(c.startsAt||"")-900000<=Date.now()&&Date.parse(c.endsAt||"")>Date.now()&&<button className={btn+" m-1"} onClick={()=>enterLecture(c.sessionId!)}>ادخل قاعة هذا اللقاء</button>}
       {canOpenService(c.href)?<button className={btn} onClick={()=>openService(c)}>{c.label}</button>:<button className={btn} onClick={()=>choose(c.desk)}>{c.label}</button>}</div>)}
-    <div className="grid gap-2 sm:grid-cols-2"><input className={input} placeholder="مؤهلي أو الدرجة المطلوبة" value={degree} onChange={e=>setDegree(e.target.value)}/><input className={input} placeholder="مجال العمل أو التخصص" value={field} onChange={e=>type(e.target.value)}/></div>
+    {!data?.programs.length && <><div className="grid gap-2 sm:grid-cols-2"><input className={input} placeholder="مؤهلي أو الدرجة المطلوبة" value={degree} onChange={e=>setDegree(e.target.value)}/><input className={input} placeholder="مجال العمل أو التخصص" value={field} onChange={e=>type(e.target.value)}/></div>
     <p>مطابقة كلمات مع بيانات البرامج المتاحة. القبول يعتمد على مراجعة الوثائق. عند الدخول الجديد تفقّد بريدك لرمز التأكيد.</p>
     {offers.slice(0,3).map(({c})=><details key={c.href}><summary className="cursor-pointer text-amber-200">{c.title}</summary><p>{c.detail}</p>
       <button className={btn} onClick={()=>{interest(c.programId||"");choose("finance-scholarships");}}>اسأل عن منح البرنامج</button>{" "}
       <button className={btn} onClick={()=>{interest(c.programId||"");openService(c);}}>فتح طلب الالتحاق</button></details>)}
-    {!offers.length&&<button className={btn} onClick={()=>choose("admissions-officer")}>ما في تطابق حاليًا · استفسر من القبول</button>}
+    {!offers.length&&<button className={btn} onClick={()=>choose("admissions-officer")}>ما في تطابق حاليًا · استفسر من القبول</button>}</>}
   </section>;
 }
 
@@ -151,7 +155,7 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
   const labels:Record<string,string>={graduation:"فتح الشهادات",alumni:"فتح الشهادات",meetings:"فتح الإشراف","research-centre":"بحث التخرج","lecture-hall":"فتح المحاضرات",practice:"فتح التقييمات"};
   return <dialog dir="rtl" ref={modal} onCancel={close} className="m-auto max-h-[90dvh] w-[min(92vw,740px)] space-y-4 overflow-auto rounded-2xl bg-slate-50 p-5 text-slate-900 backdrop:bg-black/75">
     <header className="flex justify-between"><h2 className="text-xl font-bold">{halls.find(h=>h.id===id)?.role}</h2><button onClick={close}>عودة للمقر ×</button></header>
-    {id==="graduation"&&<Invitations/>}
+    {id==="graduation"&&(data?.admin?<a className={btn} href="/admin?tab=campus">دعوات الخريجين</a>:<Invitations/>)}
     {id==="lecture-hall"?<>
       {programs.length>1&&<select className={input+" w-full border"} value={program} onChange={e=>pick(e.target.value)} aria-label="برنامج المحاضرات">
         <option value="">كل برامجي</option>{programs.map(p=><option value={p.id} key={p.id}>{p.title} · {modeName(p.studyMode)}</option>)}
@@ -166,14 +170,14 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
       </div>}
       <CampusBoard key={selected?.id ?? program} programId={selected?.id ?? program} initial={program?"":props.initialSession}/>
     </>:<SharedSpace key={"space-"+id} place={id} programs={programs}/>}
-    {data&&<Review key={"review-"+id} desk={id} tickets={props.tickets} service={requests[id]}/>}
+    {data&&!data.admin&&<Review key={"review-"+id} desk={id} tickets={props.tickets} service={requests[id]}/>}
     {props.news&&<p className="whitespace-pre-line rounded-xl bg-amber-100 p-3">{props.news}</p>}
     {data?.cards.filter(c=>c.label===labels[id]&&(!program||c.programId===program)&&canOpenService(c.href)).map((c,i)=><button key={i} className={btn} onClick={()=>openService(c)}>{c.label} · {c.title} · {c.detail}</button>)}
     {id==="meetings"&&data?.programs.filter(p=>!p.applicantOnly&&p.supervisor).map(p=><Appointment key={p.id} programId={p.id} title={p.title}/>)}
     {id==="career"&&<Reception {...props}/>}
-    {target&&<div className="flex flex-wrap gap-3"><button className={btn} onClick={()=>choose(target[0])}>{target[1]}</button><a className={btn} target="_blank" rel="noopener noreferrer" href={target[2]}>{target[3]} ↗</a></div>}
+    {target&&!data?.staffSummary&&<div className="flex flex-wrap gap-3"><button className={btn} onClick={()=>choose(target[0])}>{target[1]}</button><a className={btn} target="_blank" rel="noopener noreferrer" href={target[2]}>{target[3]} ↗</a></div>}
     {id==="research-centre"&&<button className={btn} onClick={()=>library("research")}>تصفّح الأبحاث المنشورة</button>}
-    {(id==="practice"||id==="lecture-hall")&&<>
+    {!data?.staffSummary&&(id==="practice"||id==="lecture-hall")&&<>
       <div className="flex flex-wrap gap-2"><a className={btn} href="/dashboard?tab=lectures" target="_blank" rel="noopener noreferrer">دخول المحاضرات الرسمية ↗</a>
       <button className={btn} onClick={()=>choose("lecturer",selected?.id)}>اسأل المحاضر الافتراضي</button><button className={btn} onClick={()=>library("unit")}>شرائح من المحاضرات المنشورة</button></div>
       <p className="text-sm">اضغط «دخول القاعة» ثم «بدء المشاركة». يفتح الانضمام قبل المحاضرة بربع ساعة عند إتاحتها. داخل لقاء Zoom افتح «التفاعلات» ثم «رفع اليد» وانتظر السماح بالكلام. للتراجع اختر «خفض اليد». السبورة أسفل دروس التعريف شخصية.</p>

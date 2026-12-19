@@ -1,9 +1,10 @@
+import {campusMembership,meetingAllowed} from '@/lib/campus-membership'
 import {NextRequest,NextResponse} from 'next/server'
 import {db} from '@/lib/db'
 import {getCurrentUser} from '@/lib/auth'
 import {campusRateLimitResponse} from '@/lib/campus-rate-limit'
 import {pulse,leave,occupants,validTab,cutoff,digest} from '@/lib/campus-presence'
-import {enrollmentArchiveMode,studyPeriodFields} from '@/lib/enrollment-status'
+import {enrollmentArchiveMode,OPEN_ENROLLMENT_STATUSES,studyPeriodFields} from '@/lib/enrollment-status'
 import {isVerifiedStudent} from '@/lib/student-record-ownership'
 
 export const dynamic='force-dynamic'
@@ -26,9 +27,10 @@ export async function GET(req:NextRequest){
       const rows=await db.admissionApplication.findMany({
         where:{...(user.role==='SUPERVISOR'?{supervisorId:user.id}:{userId:user.id}),user:{status:'ACTIVE'},supervisor:{status:'ACTIVE'},
           status:{in:assigned},supervisionMode:{in:['HUMAN','HYBRID']}},
-        select:{id:true,program:true,user:{select:{name:true}},supervisor:{select:{name:true}}}
+        select:{id:true,userId:true,programId:true,supervisorId:true,program:true,user:{select:{name:true}},supervisor:{select:{name:true}}}
       })
-      return result({choices:rows.map(r=>({id:r.id,title:r.program+' · '+(user.role==='SUPERVISOR'?r.user?.name:r.supervisor?.name)}))})
+      const allowed=await Promise.all(rows.map(meetingAllowed))
+      return result({choices:rows.filter((_,i)=>allowed[i]).map(r=>({id:r.id,title:r.program+' · '+(user.role==='SUPERVISOR'?r.user?.name:r.supervisor?.name)}))})
     }
     if(user.role!=='ADMIN')return denied()
     const rows=await db.campusPresence.findMany({where:{updatedAt:{gte:cutoff()}},select:{room:true,role:true,signal:true,place:true,seat:true,zoom:true}})
@@ -77,17 +79,23 @@ export async function POST(req:NextRequest){
     if(place==='meetings'){
       if(role!=='SUPERVISOR'&&!isVerifiedStudent(user))return denied()
       const link=await db.admissionApplication.findFirst({where:{id:scope,...(role==='SUPERVISOR'?{supervisorId:user.id}:{userId:user.id}),
-        user:{status:'ACTIVE'},supervisor:{status:'ACTIVE'},status:{in:assigned},supervisionMode:{in:['HUMAN','HYBRID']}},select:{id:true}})
-      if(!link)return denied()
+        user:{status:'ACTIVE'},supervisor:{status:'ACTIVE'},status:{in:assigned},supervisionMode:{in:['HUMAN','HYBRID'] }},select:{userId:true,programId:true,supervisorId:true}})
+      if(!link||!await meetingAllowed(link))return denied()
     }else{
       if(!isVerifiedStudent(user))return denied()
       if(['library','lounge','international','career'].includes(place)){
         if(scope!=='commons')return denied()
+        if(place!=='library'){
+          const membership=await campusMembership(user.id)
+          if(!membership.current.length&&!membership.graduates.length&&!membership.waiting.length)return denied()
+        }
       }else{
         const e=await db.enrollment.findUnique({where:{userId_programId:{userId:user.id,programId:scope}},include:{program:{select:studyPeriodFields}}})
         if(!e)return denied()
-        const completed=enrollmentArchiveMode(e)==='GRADUATED'
-        if(['alumni','graduation'].includes(place)?!completed:!(place==='research-centre'&&completed)&&(e.status!=='ACTIVE'||enrollmentArchiveMode(e)))return denied()
+        if(!(OPEN_ENROLLMENT_STATUSES as readonly string[]).includes(e.status))return denied()
+        const archive=enrollmentArchiveMode(e)
+        const completed=archive==='GRADUATED'
+        if(['alumni','graduation'].includes(place)?!completed:!(place==='research-centre'&&completed)&&archive!==null)return denied()
       }
     }
     if(!await pulse({receivedAt,actor,role,room,place,signal,seat,tab,seated:true}))return result({error:'المقعد مشغول.'},409)

@@ -290,6 +290,12 @@ test('iPhone gate: characters attach and map research frames desk and person', a
 test('phone renders the activity building, walks in the lecture room and returns by lift', async ({ page }) => {
   test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
   test.setTimeout(420_000)
+  // A guest must stop at the door. Keep all rendering, motion and lift
+  // assertions below for an eligible learner with a scheduled human cohort.
+  await page.route('**/api/campus/context', route=>route.fulfill({json:{
+    role:'STUDENT',name:'QA',programs:[{id:'qa',title:'برنامج تجريبي',state:'active',study:true,studyMode:'HUMAN_LECTURER'}],
+    cards:[{desk:'lecturer',programId:'qa',label:'جدول الدراسة',title:'الدفعة الأولى',detail:'جدول معتمد',href:'/dashboard/program/qa'}],
+  }}))
   await page.goto('/campus', {waitUntil:'domcontentloaded'})
   const canvas = await expectCampusSceneReady(page)
   const button = (name:string) => page.getByRole('button',{name,exact:true})
@@ -321,4 +327,22 @@ test('phone renders the activity building, walks in the lecture room and returns
     await expect(canvas).toHaveAttribute('data-floor',String(to),{timeout:30000})
   }
   await expect(canvas).toHaveAttribute('data-activity-building','rendered',{timeout:30000})
+})
+
+
+test('guest sees the lecture door without entering the activity floor', async ({page})=>{
+  test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
+  test.setTimeout(240_000)
+  await page.goto('/campus',{waitUntil:'domcontentloaded'})
+  const canvas = await expectCampusSceneReady(page)
+  const button = (name:string) => page.getByRole('button',{name,exact:true})
+  await tapScene(button('الخريطة'))
+  await tapScene(button('الثاني · الأنشطة'))
+  await expect(button('حدّد على الخريطة · قاعة المذاكرة')).toHaveCount(0)
+  await tapScene(button('حدّد على الخريطة · قاعة المحاضرات'))
+  await tapScene(button('تجوّل داخل القاعة'))
+  const door = page.getByRole('dialog',{name:'دخول القاعة'})
+  await expect(door).toBeVisible()
+  await expect(door.getByRole('link')).toHaveAttribute('href','/apply')
+  await expect(canvas).toHaveAttribute('data-floor','0')
 })

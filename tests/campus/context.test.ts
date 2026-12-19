@@ -36,7 +36,7 @@ describe('campus context isolation', () => {
             reason:'private fixture',programs:[{programId:'p1', seats:2},{programId:'other',seats:2}]}]
         }},
         admissionApplication:{findMany:async q=>{assert.deepEqual(q.where,{userId:'s1',email:'s1@test'}); return applications}},
-        enrollment:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{id:'en1',programId:'p1',studyMode,program:{titleAr:'Course'},status:'ACTIVE',cohortMemberships:[]}, ...(busyPrograms ? [{id:'en2',programId:'p2',program:{titleAr:'Course B'},status:'ACTIVE',cohortMemberships:[]}] : [])]}},
+        enrollment:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{id:'en1',programId:'p1',studyMode,program:{titleAr:'Course'},status:archive==='GRADUATED'?'CERTIFIED':'ACTIVE',cohortMemberships:[]}, ...(busyPrograms ? [{id:'en2',programId:'p2',program:{titleAr:'Course B'},status:'ACTIVE',cohortMemberships:[]}] : [])]}},
         enrollmentSemesterState:{findMany:async q=>{
           assert.deepEqual(q.where,{semester:2,enrollmentId:{in:busyPrograms?['en1','en2']:['en1']}})
           return [{enrollmentId:'en1',status:'OPEN'},{enrollmentId:'other',status:'OPEN'}]
@@ -121,7 +121,6 @@ describe('campus context isolation', () => {
       mock.module('@/lib/trainer-portal-scope',()=>({excludeTrainerPayments:{}}))
       mock.module('@/lib/program-tracks',()=>({isGenericAllSpecializationsProgram:()=>false}))
       mock.module('@/lib/academic-research',()=>({ACADEMIC_RESEARCHER_SLUG:'research',isAcademicResearchIntakeOpen:()=>false}))
-      mock.module('@/lib/enrollment-status',()=>({canReadEnrollmentStudy:()=>true,canModifyEnrollmentStudy:()=>!archive,enrollmentArchiveMode:()=>archive,studyPeriodFields:{},OPEN_ENROLLMENT_STATUSES:['ACTIVE']}))
       mock.module('@/lib/lectures/config',()=>({isLecturesEnabledForProgram:()=>true}))
       mock.module('@/lib/lectures/cohort-audience',()=>({studentLectureAudience:(userId,ids)=>({userId,ids})}))
       mock.module('@/lib/assessment-attempt-policy',()=>({getAssessmentMaxAttempts:()=>3,buildAssessmentPolicy:()=>({})}))

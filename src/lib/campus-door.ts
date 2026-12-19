@@ -10,7 +10,7 @@ export function campusDoor(id: string, account: CampusContext, p?: CampusProgram
   if (account.admin) return ['practice','meetings'].includes(id)
     ? deny('متابعة الإدارة متاحة من لوحة المقر.', 'متابعة المقر', '/admin?tab=campus') : allow
   if (account.role === 'SUPERVISOR') return alumni || id === 'practice'
-    ? deny(account.staffSummary ?? 'تابع طلابك من بوابة الإشراف.', 'طلابي', '/supervisor') : allow
+    ? deny(account.staffFacts?.academic ?? account.staffSummary ?? 'تابع طلابك من بوابة الإشراف.', 'طلابي', '/supervisor') : allow
   if (!p) {
     if (id === 'meetings' || id === 'study-hall') return hide
     if (alumni) return deny('هذه القاعة لخريجي الأكاديمية.', 'تحقق من شهادة', '/verify')

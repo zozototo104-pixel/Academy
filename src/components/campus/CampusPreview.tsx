@@ -135,6 +135,17 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     }
     apiRef.current?.setOfficeLabels?.(labels)
   },[staffAt,status])
+  const greetingProgram = program ?? (data?.programs.length===1 ? data.programs[0] : undefined);
+  const greeting = data?.staffSummary ?? (data?.role==="UNVERIFIED" ? "أكّد بريد الحساب لعرض معلوماتك الشخصية." :
+    greetingProgram ? "«"+greetingProgram.title+"» · "+(
+      greetingProgram.state==="GRADUATED" ? "تخرّجت من هذا البرنامج. يمكنك متابعة الشهادة والحفل." :
+      greetingProgram.state==="EXPIRED" ? "انتهت مدة الدراسة. يمكنك الاستفسار عن التجديد." :
+      greetingProgram.state==="waiting" ? "بانتظار إطلاق دفعتك." :
+      greetingProgram.state==="unpaid" ? "بانتظار استكمال السداد." :
+      greetingProgram.applicantOnly ? "يمكنك متابعة حالة الطلب هنا." :
+      greetingProgram.supervisor && talkingTo?.id==="advisor" ? "مشرفك "+greetingProgram.supervisor :
+      talkingTo?.specialty ?? "") :
+    data && data.programs.length>1 ? "اختر برنامجًا لعرض سجله في هذا المكتب." : talkingTo?.greeting);
   const applicant = !!program && "applicantOnly" in program && !!program.applicantOnly;
   const [night, setNight] = useState(false);
   const [overview, setOverview] = useState(false);
@@ -439,7 +450,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
 
   return (
     <main dir="rtl" className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
-      {data?.name&&<div className="absolute left-3 top-[24%] z-40 text-xs">
+      {data?.name&&data.role!=="UNVERIFIED"&&<div className="absolute left-3 top-[24%] z-40 text-xs">
         <Office key={data.name} view="campus" campus program={program?.id} desk={talkingTo?.id} map={showMap} onSnapshot={updateLive} hide={simpleView||!!talkingTo||!!activity||!!library||showMap||status==='loading'}/>
       </div>}
       <div className={talkingTo || showMap || status === "loading" ? "hidden" : "absolute bottom-16 right-3 z-50 flex flex-col items-end gap-2"}>
@@ -743,15 +754,15 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
             <option value="">اختر برنامجك</option>
             {data.programs.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
           </select>}
-          <p aria-live="polite" className="mb-3 text-sm leading-6">{talkingTo.greeting}</p>
+          <p aria-live="polite" className="mb-3 text-sm leading-6">{greeting}</p>
           {talkingTo.id==="reception" && data && <Reception enterLecture={id=>{enterSession(id);openStop(halls[0]);}} data={data} openService={setService} choose={id=>move(id,false)} interest={chooseInterest}/>}
           {program && program.study && !applicant &&
             ["academic-supervisor", "advisor", "exams-appeals", "faculty-exams"].includes(talkingTo.id) &&
             <CampusAcademic key={program.id} programId={program.id} />}
-          {data && <Review key={talkingTo.id} desk={talkingTo.id} tickets={hub?.tickets}/>}
+          {data && !data.admin && data.role!=="UNVERIFIED" && <Review key={talkingTo.id} desk={talkingTo.id} tickets={hub?.tickets}/>}
           {data && <CampusDesk openHall={openStop} profile={profile} key={JSON.stringify([talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary}
             interest={interestCard?.title} remember={remember} prior={prior} onInterest={chooseInterest} initialQuestion={topic?.question ?? forwarded} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
-          {talkingTo.id === "reception" && (
+          {talkingTo.id === "reception" && !data?.staffSummary && (
             <div className="mb-3">
               <div className="grid gap-2">
                 {visits.map(v => (

@@ -1,3 +1,4 @@
+import { campusMembership } from '@/lib/campus-membership'
 import { campusIce } from '@/lib/campus-ice'
 import { NextRequest, NextResponse } from 'next/server'
 import { randomUUID } from 'node:crypto'
@@ -85,6 +86,7 @@ async function targets(id: string, student: boolean) {
     select: { id: true, name: true },
   })
   for (const a of admins) if (a.id !== id) add(a.id, a.name, 'admin', apps[0]?.id || '', 'الإدارة')
+  const membership = student && apps.length ? await campusMembership(id) : null
   const seen = new Set<string>()
   for (const a of apps) {
     const key = a.programId || a.id
@@ -92,6 +94,7 @@ async function targets(id: string, student: boolean) {
     seen.add(key)
     const s = a.supervisor
     if (
+      a.programId && membership && (membership.current.includes(a.programId) || membership.waiting.includes(a.programId)) &&
       s?.role === 'SUPERVISOR' &&
       s.status === 'ACTIVE' &&
       assigned.includes(a.status) &&

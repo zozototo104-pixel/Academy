@@ -210,13 +210,14 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
   const destination = reply?.desk === "exams-appeals" ? "faculty-exams" : reply?.desk;
   const target = directory.find(p => p.id === destination && p.id !== desk);
   const cards = data.cards.filter(c => {
+    if (data.staffSummary) return false;
     if (c.label === "منحة ممتلئة") return false;
     if (program && c.programId && c.programId !== program.id &&
         (c.desk === "finance-scholarships" || !c.href.startsWith("/apply?program="))) return false;
     if (desk === "reception") return !!data.name && c.label !== "مراجعة المنحة" && !c.href.startsWith("/apply?program=");
     return c.desk === desk || (desk === "faculty-exams" && c.desk === "exams-appeals");
   });
-  const grantNotice = desk === "finance-scholarships"
+  const grantNotice = !data.staffSummary && desk === "finance-scholarships"
     ? data.grantStatus === "verified"
       ? cards.some(card => card.label === "مراجعة المنحة") ? null : program
         ? "لا تظهر منح متاحة لبرنامج «" + program.title + "» حاليًا."
@@ -285,7 +286,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
     </div>}
     {desk === "advisor" && program?.supervisor && !program.applicantOnly && program.supervisor !== "المشرف الأكاديمي الذكي" &&
       <MessageDraft key={"meeting-" + program.id} program={program} office="الإشراف" question={submitted} meeting />}
-    {!data.admin && data.name && (reply || desk === "administration" || desk === "support") &&
+    {!data.admin && data.role!=="UNVERIFIED" && data.name && (reply || desk === "administration" || desk === "support") &&
       <MessageDraft key={"admin-" + (program?.id ?? "")} program={program} meeting={false}
         office={directory.find(p => p.id === (destination ?? desk))?.role ?? "الاستقبال"} question={submitted} />}
     {grantNotice && <p role="status" className="my-2 text-sm text-amber-100">{grantNotice}</p>}
