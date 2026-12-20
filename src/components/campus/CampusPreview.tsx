@@ -118,8 +118,9 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     cancelTodayWalk();
   }, [cancelTodayWalk]);
   const { data, retry } = useVisitData(clearTransfer);
-  const todayViewer = data?.role==="STUDENT" ? "student" : "guest";
-  const {read:todayRead,refresh:refreshToday} = useCampusToday(todayViewer==="student" && status!=="loading",data);
+  const todayViewer = data?.role==="STUDENT" ? "student" :
+    data?.role==="ADMIN" ? "admin" : data?.role==="SUPERVISOR" ? "supervisor" : "guest";
+  const {read:todayRead,refresh:refreshToday} = useCampusToday(todayViewer!=="guest" && status!=="loading",data);
   useEffect(() => () => todayControl.current?.abort(), []);
   useCampusVisit(status==="ready"||status==="simple"?
     (library||inLibrary?"library":activity||hall||(status==="simple"?"directory":wing?"second":up?"first":"ground")):"",data===null);
@@ -541,6 +542,19 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     if (!task) {
       setTodayNotice(next ? "تغيّرت المهمة أو انتهى موعدها. اختَرها مجددًا من «عليك اليوم»." : "تعذّر التحقق من المهمة عند الوصول.");
       refreshToday();
+      return;
+    }
+    if (todayViewer==="admin" || todayViewer==="supervisor") {
+      // Staff navigation stays within its existing dashboard role, never a student action.
+      setTodayNotice("");
+      if (task.kind==="appeal" && selected.destination==="exams-appeals") {
+        const desk=directory.find(item=>item.id===selected.destination);
+        if (desk) openDialogue(desk);
+      } else if (task.kind==="lecture" && selected.destination==="lecture-hall") {
+        showService(todayViewer==="admin" ? {href:"/admin?tab=lectures",label:"إدارة المحاضرات"} :
+          {href:"/supervisor?section=lectures",label:"محاضراتك"});
+        apiRef.current?.setPaused(true);
+      }
       return;
     }
     const exactProgram = data?.programs.find(item=>item.id===task.programId);
