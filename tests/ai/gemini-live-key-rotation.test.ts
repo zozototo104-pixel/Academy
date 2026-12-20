@@ -4,6 +4,7 @@ import { NextRequest } from 'next/server'
 
 let supervisorAccessLocked = false
 let reserveUsageCalls = 0
+let allowanceCalls = 0
 let failReserveUsage = false
 // وضع testOnly صار يتطلب أدمن (إصلاح تدقيق 2026-11-06): اختبارات الصك
 // التجريبي ترفع الدور إلى ADMIN، وبقية الاختبارات تبقى طالباً.
