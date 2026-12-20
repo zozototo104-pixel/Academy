@@ -3,7 +3,6 @@ import { getCurrentCohortContentScope } from './cohort-curriculum-scope'
 import { db } from './db'
 import { windowContextFor } from './semester-lifecycle'
 import { isVerifiedStudent } from './student-record-ownership'
-import { canAccessProgram } from './supervisor-scope'
 
 /**
  * Integration contract for the director owner. Call server-side after authorizing
@@ -56,6 +55,7 @@ function result(source: AcademicSource, state: State, rejection: Rejection | nul
 }
 
 async function supervisorOwner(reader: Reader, id: string, programId: string) {
+  const { canAccessProgram } = await import('./supervisor-scope')
   const owner = await reader.user.findUnique({ where: { id }, select: { id: true, name: true, role: true, status: true } })
   return owner?.status === 'ACTIVE' && owner.role === 'SUPERVISOR' && await canAccessProgram(owner, programId)
 }
