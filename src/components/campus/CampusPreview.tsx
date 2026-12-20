@@ -11,6 +11,7 @@ import {
 } from "./campus-data";
 import { CampusMap, Navigator } from "./CampusMap";
 import {Review,track,useHub} from "./CampusHub";
+import {readLectureSeat,forgetLectureSeat,returningLecture} from "./lecture-return";
 import {LectureDoor} from "./CampusBoard";
 import Office from './Office'
 import {modes,type Snapshot} from '../../lib/campus-office'
@@ -91,6 +92,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
   const [programId, selectProgram] = useState("");
   const clearTransfer = useCallback(() => {
     transfer.current = null;
+    enterSession("");
     chooseInterest(""); remember(""); selectProgram("");
     setForwarded("");
   }, []);
@@ -438,7 +440,34 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
       }else setActivity(stop.id);
     }
   };
-  const leaveHall = () => {enterSession("");setActivity(null);apiRef.current?.setPaused(false);};
+  const [returnNotice,reportReturn]=useState("");
+  useEffect(()=>{
+    if(!data||status==="loading"||service||library||showMap||talkingTo||destination||
+       (activity&&activity!=="lecture-hall")||initialSession||campusDeskFromHash(location.hash))return;
+    const marker=readLectureSeat();
+    if(!marker)return;
+    if(data.role!=="STUDENT"){forgetLectureSeat(marker.key);return;}
+    const controller=new AbortController();
+    async function resume(){
+      try{
+        const response=await fetch("/api/campus/board",{cache:"no-store",signal:controller.signal});
+        if(!response.ok && ![401,403].includes(response.status))throw Error();
+        const sessions=response.ok?(await response.json()).sessions:[];
+        if(controller.signal.aborted||readLectureSeat()?.key!==marker!.key)return;
+        const session=returningLecture(marker!.key,sessions,data!);
+        if(!session){forgetLectureSeat(marker!.key);reportReturn("لم يعد اللقاء السابق مفتوحًا لهذا الحساب. راجع جدول المحاضرات.");return;}
+        reportReturn("");
+        pickDoorProgram(session.programId);
+        enterSession(session.id);
+        setActivity("lecture-hall");
+        apiRef.current?.wing("lecture-hall");
+        apiRef.current?.setPaused(true);
+      }catch{if(!controller.signal.aborted)reportReturn("تعذّر استرجاع اللقاء. تحقّق من الاتصال وأعد المحاولة.");}
+    }
+    void resume();
+    return ()=>controller.abort();
+  },[data,status,service,library,showMap,talkingTo,destination,activity,initialSession]);
+  const leaveHall = () => {if(activity==="lecture-hall")forgetLectureSeat();enterSession("");setActivity(null);apiRef.current?.setPaused(false);};
   const goFloor = (floor:number) => {
     setOverview(false);
     if(floor===2) apiRef.current?.wing();
@@ -453,6 +482,11 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
 
   return (
     <main dir="rtl" className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
+      {returnNotice&&!activity&&!service&&!talkingTo&&<div role="status" className="absolute inset-x-3 top-3 z-[95] rounded-xl bg-slate-950 p-3 text-white">
+        {returnNotice}
+        <button className="mx-2 min-h-11 rounded-lg bg-teal-700 px-3" onClick={()=>{reportReturn("");retry();openStop(halls.find(h=>h.id==="lecture-hall")!);}}>قاعة المحاضرات</button>
+        <button className="min-h-11 px-3" onClick={()=>{forgetLectureSeat();reportReturn("");}}>إغلاق</button>
+      </div>}
       <div className={talkingTo || showMap || status === "loading" ? "hidden" : "absolute bottom-16 right-3 z-50 flex flex-col items-end gap-2"}>
         <CampusAmbience quiet={!!talkingTo || !!service || !!library || !!activity || status === "loading"} />
         {status === "ready" && <button type="button" className="rounded-full bg-[#e7ce9d] px-3 py-2 text-xs font-black text-[#132443]" onClick={() => openLibrary("research")}>{inLibrary ? "تصفّح الرفوف" : "المكتبة العامة"}</button>}
@@ -475,7 +509,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
               <><p>اختر البرنامج لدخول القاعة</p>{data.programs.filter(p=>campusDoor(activity,data,p).access!=="hidden").map(p=>
                 <button key={p.id} className="block w-full rounded-xl bg-teal-800 p-3 text-white" onClick={()=>{pickDoorProgram(p.id);selectProgram(p.id)}}>{p.title}</button>)}</>}
           </div>
-        </section> : activity==="study-hall" ? <StudyRoom close={()=>{leaveHall();retry()}} programId={chosen?.study ? chosen.id : undefined}/> : activity && <Hall initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={hallData} openService={setService} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
+        </section> : activity==="study-hall" ? <StudyRoom close={()=>{leaveHall();retry()}} programId={chosen?.study ? chosen.id : undefined}/> : activity && <Hall office={live} initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={hallData} openService={setService} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
       {library && <CampusLibrary start={library} close={() => {
         setLibrary(null);
         if (!talkingTo) apiRef.current?.setPaused(false);

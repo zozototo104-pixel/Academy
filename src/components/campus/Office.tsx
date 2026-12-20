@@ -8,6 +8,7 @@ import {
   deliverOfficeSignal,
   TemporaryOfficeFailure,
   consentMatches,
+  bookingLabel,
 } from '../../lib/campus-office'
 import type { Social } from '../../lib/campus-layout'
 const DirectVoice = dynamic(() => import('./CampusPeers').then((m) => m.DirectVoice), { ssr: false })
@@ -66,11 +67,6 @@ function VoiceSession({
   )
 }
 
-function bookingLabel(state: string | null) {
-  if (state === 'expired') return 'انتهى الموعد'
-  if (state === 'current') return 'موعدك الآن · أولوية في الدور'
-  return state === 'confirmed' ? 'موعد مؤكد' : 'طلب موعد'
-}
 function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; act: Action; own: Mode }) {
   const [text, write] = useState('')
   const [date, choose] = useState('')
@@ -222,7 +218,7 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
                 {bookingLabel(card.booking)} · {time(card.appointment)} · ١٥ دقيقة بتوقيت جهازك
               </p>
               {incoming && card.booking === 'requested' && (
-                <button className={button} onClick={() => act('approve')}>
+                <button className={button} onClick={() => act('approve',{time:card.appointment!})}>
                   تأكيد الموعد
                 </button>
               )}
@@ -232,7 +228,7 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
                 </p>
               )}
               {card.booking !== 'expired' && (
-                <button className="mx-2 underline" onClick={() => act('cancelBooking')}>
+                <button className="mx-2 underline" onClick={() => act('cancelBooking',{time:card.appointment!})}>
                   إلغاء الموعد
                 </button>
               )}
@@ -243,7 +239,9 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
               className="space-y-2"
               onSubmit={(e) => {
                 e.preventDefault()
-                void act('book', { time: new Date(date).toISOString() })
+                const start=new Date(date)
+                if(Number.isFinite(+start) && window.confirm('طلب موعد مع '+card.name+' · '+card.title+' يوم '+time(start.toISOString())+' بتوقيت جهازك؟'))
+                  void act('book', { time: start.toISOString() })
               }}
             >
               <label>
@@ -355,8 +353,10 @@ export default function Office({
   )
   useEffect(() => {
     tab.current = crypto.randomUUID()
-    const launch = () => {
-      select(focused.current)
+    const launch = (event:Event) => {
+      const line=event instanceof CustomEvent ? event.detail?.line : undefined
+      if(line && !campus)return
+      select(typeof line==='string' && /^[a-f0-9]{64}$/.test(line) ? line : focused.current)
       show(true)
       warn('')
     }
@@ -375,7 +375,7 @@ export default function Office({
       window.removeEventListener('campus-office', launch)
       window.removeEventListener('pagehide', leave)
     }
-  }, [])
+  }, [campus])
   useEffect(() => {
     let timer = 0,
       serial = 0

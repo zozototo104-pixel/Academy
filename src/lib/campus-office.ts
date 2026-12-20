@@ -145,3 +145,9 @@ export function officeQueue<T extends Slot & { state: string }>(rows: T[], now: 
   }
   return priority.concat(regular)
 }
+
+export function bookingLabel(state: string | null) {
+  if (state === 'expired') return 'انتهى الموعد'
+  if (state === 'current') return 'موعدك الآن · أولوية في الدور'
+  return state === 'confirmed' ? 'موعد مؤكد' : 'طلب موعد'
+}

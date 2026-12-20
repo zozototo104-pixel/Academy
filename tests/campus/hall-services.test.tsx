@@ -96,3 +96,26 @@ test('meeting room separates the official schedule from an unconfirmed request',
     expect(denied).not.toContain('مراجعة المستلم')
   }
 })
+
+test('booking opens only one assigned line for the chosen program, and only incoming lines for staff',()=>{
+  const card={id:'one',program:'mine',name:'Assigned',title:'QA',scope:'advisor',incoming:false,
+    mode:'offline' as const,state:'idle',position:0,booking:'confirmed',appointment:'2027-01-10T08:00:00Z',changed:''}
+  const other={...card,id:'two',program:'other',name:'Other'}
+  const incoming={...card,id:'three',incoming:true,name:'Incoming'}
+  const render=(staff:boolean,cards:typeof card[])=>renderToStaticMarkup(
+    <Hall id="meetings" data={{role:staff?'SUPERVISOR':'STUDENT',name:'QA',cards:[],programs:[
+      {...program,state:'active',humanSupervisor:true,supervisor:'مشرف'}
+    ]}} office={{me:'qa',staff,mode:'offline',counts:{},cards}} choose={noop} interest={noop}
+      openService={noop} close={noop} library={noop}/>
+  )
+  const student=render(false,[card,other,incoming])
+  expect(student).toContain('Assigned')
+  expect(student).toContain('موعد مؤكد')
+  expect(student).not.toContain('Other')
+  expect(student).not.toContain('Incoming')
+  expect(render(false,[card,{...other,program:'mine'}])).not.toContain('Assigned')
+  const staff=render(true,[card,incoming,{...other,incoming:true,scope:'admin'}])
+  expect(staff).toContain('Incoming')
+  expect(staff).not.toContain('Assigned')
+  expect(staff).not.toContain('Other')
+})

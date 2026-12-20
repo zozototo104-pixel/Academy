@@ -3,6 +3,7 @@ import {useEffect,useMemo,useRef,useState} from "react";
 import type {Location,Social} from "../../lib/campus-layout";
 import type {Person,seating} from "./campus-seats";
 import type {Program} from "./CampusDesk";
+import {readLectureSeat,rememberLectureSeat,forgetLectureSeat} from "./lecture-return";
 import {halls} from "./campus-data";
 
 const path="/api/campus/presence";
@@ -22,7 +23,7 @@ export function useCampusVisit(place:string,offline:boolean){
     return ()=>{clearInterval(timer);window.removeEventListener("pagehide",exit);document.removeEventListener("visibilitychange",ping);exit();};
   },[place,offline]);
 }
-export function useRoom<T extends {people:Person[]}>(url:string,place:string,scope:string,revision:number,signal:string,zoom:boolean,social?:Social){
+export function useRoom<T extends {people:Person[];returnKey?:string}>(url:string,place:string,scope:string,revision:number,signal:string,zoom:boolean,social?:Social){
   const position=useRef<Location|undefined>(undefined);
   const [room,show]=useState<T>();
   const [error,report]=useState("");
@@ -41,22 +42,25 @@ export function useRoom<T extends {people:Person[]}>(url:string,place:string,sco
     const controller=new AbortController();
     let timer=0;
     let failedAt=0;
-    const key=place==="lecture-hall"&&scope?"campus-seat:"+scope:"";
-    let preferred:number|undefined;
-    if(key)try{preferred=Number(sessionStorage.getItem(key))||undefined;}catch{/* private browsing */}
+    const lecture=place==="lecture-hall"&&!!scope;
+    let previous=lecture?readLectureSeat():undefined;
     async function poll(){
       const mine=++sequence.current;
       try{
-        const r=await post(url,{tab,place,scope,action:"pulse",signal,seat,preferred,zoom,social:social?{...social,position:position.current}:undefined},controller.signal);
+        const r=await post(url,{tab,place,scope,action:"pulse",signal,seat,preferred:previous?.seat,returnKey:previous?.key,zoom,social:social?{...social,position:position.current}:undefined},controller.signal);
         const value=await r.json();
         if(controller.signal.aborted||mine!==sequence.current)return;
         if(r.status===409&&seat!==undefined){setSeat(undefined);setPending(undefined);notify("مقعد "+seat+" مشغول. اختر مقعدًا آخر.");report("");return;}
-        if(!r.ok){if(r.status===403||r.status===401){show(undefined);if(seat!==undefined){setSeat(undefined);setPending(undefined);notify("تعذّر حجز مقعد "+seat+".");}report(value.error||"لم يعد اللقاء متاحًا.");return;}throw Error();}
+        if(!r.ok){if(r.status===403||r.status===401){if(lecture&&previous)forgetLectureSeat(previous.key);show(undefined);if(seat!==undefined){setSeat(undefined);setPending(undefined);notify("تعذّر حجز مقعد "+seat+".");}report(value.error||"لم يعد اللقاء متاحًا.");return;}throw Error();}
         else {
           const seated=(value as T).people?.find(person=>person.mine)?.seat;
-          if(key&&seated&&seated!==preferred){
-            preferred=seated;
-            try{sessionStorage.setItem(key,String(seated));}catch{/* private browsing */}
+          if(lecture&&seated&&value.returnKey){
+            if(previous?.key===value.returnKey&&previous?.seat!==seated&&seat===undefined)
+              notify("تغيّر مقعدك. أنت الآن في مقعد "+seated+".");
+            if(previous?.key!==value.returnKey||previous?.seat!==seated||Date.now()-previous.at>60000){
+              rememberLectureSeat(value.returnKey,seated);
+              previous=readLectureSeat();
+            }
           }
           failedAt=0;show(value);
           if(seat!==undefined){setSeat(undefined);setPending(undefined);notify(seated===seat?"جلست في مقعد "+seat:"ما تأكّد حجز مقعد "+seat+". راجع مقعدك في القائمة.");}
@@ -67,8 +71,10 @@ export function useRoom<T extends {people:Person[]}>(url:string,place:string,sco
         failedAt ||= Date.now();if(social||Date.now()-failedAt>30000)show(undefined);report("انقطع التحديث، نحاول مجددًا.");}}
       if(!controller.signal.aborted&&mine===sequence.current)timer=window.setTimeout(poll,social?2600:5000);
     }
+    const reconnect=()=>{window.clearTimeout(timer);void poll();};
+    window.addEventListener("online",reconnect);
     void poll();
-    return ()=>{controller.abort();window.clearTimeout(timer);};
+    return ()=>{window.removeEventListener("online",reconnect);controller.abort();window.clearTimeout(timer);};
   },[url,tab,place,scope,revision,seat,signal,zoom,social]);
   return {room,error,choose,position,pendingSeat,seatNotice,notify};
 }

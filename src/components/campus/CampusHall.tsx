@@ -9,6 +9,7 @@ import {halls} from "./campus-data";
 import type {VisitData} from "./CampusDesk";
 import type {Shelf} from "./CampusLibrary";
 import {InRoomAction,canOpenService,type Service} from "./CampusService";
+import {bookingLabel,type Snapshot} from "../../lib/campus-office";
 import {restrictedCampusAccount} from "../../lib/campus-door";
 
 type Actions={enterLecture?:(id:string)=>void;data?:VisitData|null;openService:(s:Service)=>void;choose:(id:string,programId?:string)=>void;interest:(id:string)=>void};
@@ -103,6 +104,23 @@ export function Slides({text}:{text:string}){
   </section>;
 }
 
+function MeetingOffice({office,programId}:{office?:Snapshot;programId?:string}){
+  if(!office)return <p role="status">جارٍ التحقق من مكتب الإشراف…</p>;
+  const matches=office.cards.filter(c=>c.scope==="advisor" && (programId
+    ? !c.incoming && c.program===programId : c.incoming && office.staff));
+  if(programId && matches.length!==1)return <p role="status">لم نجد مكتبًا واحدًا متاحًا لهذا البرنامج. راجع تعيين المشرف في المراسلات.</p>;
+  if(!matches.length)return <p>لا توجد طلبات لقاء من طلابك حاليًا.</p>;
+  return <section className="space-y-2" aria-label="مواعيد الإشراف">
+    {matches.map(c=><div key={c.id} className="space-y-1 rounded-xl border border-teal-200 bg-white p-3">
+      <strong>{c.name} · {c.title}</strong>
+      {c.appointment&&<p>{bookingLabel(c.booking)} · {new Date(c.appointment).toLocaleString("ar",{dateStyle:"medium",timeStyle:"short"})} بتوقيت جهازك</p>}
+      <button type="button" className={btn+" min-h-11"} onClick={()=>window.dispatchEvent(new CustomEvent("campus-office",{detail:{line:c.id}}))}>
+        {c.incoming?"مراجعة الطلب وفتح المكتب":c.appointment&&c.booking!=="expired"?"متابعة الموعد وفتح المكتب":"تحديد موعد مع المشرف"}
+      </button>
+    </div>)}
+  </section>;
+}
+
 function Appointment({programId,title}:{programId:string;title:string}){
   const [status,notify]=useState("");
   const [pending,lock]=useState(false);
@@ -128,15 +146,15 @@ function Appointment({programId,title}:{programId:string;title:string}){
     }catch{notify("تعذّر تأكيد الإرسال. راجع رسائل الإشراف قبل تكرار الطلب.");}
     finally{inFlight.current=false;lock(false);}
   }
-  return <details><summary>طلب لقاء مع المشرف · {title}</summary><form onSubmit={e=>{e.preventDefault();void submit(String(new FormData(e.currentTarget).get("content")));}}>
-    <textarea required name="content" className={input+" w-full border"} maxLength={850} disabled={pending||sent} placeholder="موضوع اللقاء والوقت المناسب والمنطقة الزمنية"/>
+  return <details><summary>طلب لقاء مع المشرف بالمراسلة · {title}</summary><form onSubmit={e=>{e.preventDefault();void submit(String(new FormData(e.currentTarget).get("content")));}}>
+    <textarea required name="content" className={input+" w-full border"} maxLength={850} disabled={pending||sent} placeholder="رسالة للمشرف بخصوص اللقاء. لتثبيت وقت استخدم تحديد موعد."/>
     <button disabled={pending||sent} className={btn}>مراجعة المستلم وإرسال الطلب</button><p role="status">{status}</p>
   </form></details>;
 }
 
 const destinations:Record<string,[string,string,string,string]>={
  "research-centre":["research","مناقشة خطة البحث","/dashboard?tab=thesis","بحث التخرج"],
- meetings:["academic-supervisor","طلب لقاء مع المشرف","/dashboard?tab=messages","المراسلات"],
+ meetings:["academic-supervisor","اسأل المشرف الأكاديمي","/dashboard?tab=messages","المراسلات"],
  graduation:["administration","إجراءات التخرج","/verify","تحقق من شهادة"],
  alumni:["advisor","الإرشاد بعد التخرج","/directory","دليل الأكاديمية"],
  international:["administration","الاعتماد والشراكات","/agent","الوكالات"],
@@ -153,7 +171,7 @@ const requests:Record<string,string>={
   meetings:"طلب موعد مع الإدارة",
   "lecture-hall":"استفسار عن لقاء أو مشكلة في دخول المحاضرة"
 };
-export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["tickets"];news?:string;id:string;close:()=>void;library:(s:Shelf)=>void}){
+export function Hall(props:Actions&{office?:Snapshot;initialSession?:string;tickets?:HubState["tickets"];news?:string;id:string;close:()=>void;library:(s:Shelf)=>void}){
   const {id,close,library,choose,data,openService}=props;
   const modal=useRef<HTMLDialogElement>(null);
   const [program,pick]=useState("");
@@ -203,8 +221,10 @@ export function Hall(props:Actions&{initialSession?:string;tickets?:HubState["ti
           href:"/campus/lectures/"+encodeURIComponent(selected.id)+"?view=meetings",
           label:"جدول اللقاءات · "+selected.title
         })}>عرض مواعيد البرنامج ودخول اللقاء المتاح · {selected.title}</button>}
+      <MeetingOffice office={props.office} programId={selected.id}/>
       <Appointment key={selected.id} programId={selected.id} title={selected.title}/>
     </>}
+    {id==="meetings" && data?.role==="SUPERVISOR" && <MeetingOffice office={props.office}/>}
     {id==="career"&&<Reception {...props}/>}
     {target&&!data?.staffSummary&&<div className="flex flex-wrap gap-3"><button className={btn} onClick={()=>choose(target[0])}>{target[1]}</button><InRoomAction className={btn} href={target[2]} label={target[3]}/></div>}
     {id==="research-centre"&&<button className={btn} onClick={()=>library("research")}>تصفّح الأبحاث المنشورة</button>}

@@ -1,6 +1,7 @@
 "use client";
 import {useEffect,useState} from "react";
 
+import {forgetLectureSeat} from "./lecture-return";
 import {CampusPeers} from "./CampusPeers";
 import type {Social,Contact} from "../../lib/campus-layout";
 import {Seats,useRoom} from "./CampusPresence";
@@ -68,6 +69,7 @@ function Session({id,leave}:{id:string;leave:()=>void}){
   return <section className="space-y-2">
     <button className="underline" onClick={leave}>مغادرة القاعة</button>
     <p role="status">{error||msg||"تتحدّث السبورة كل خمس ثوانٍ. فتحها لا يسجّل الحضور الرسمي."}</p>
+    {!room&&error&&<button className={button} onClick={()=>reload(n=>n+1)}>إعادة محاولة الاتصال بالقاعة</button>}
     {room&&<>
       <h4 className="font-bold">{room.title}</h4>
       {!room.manager&&<p className="text-sm">{room.attendance==="PRESENT"?"اعتمد المحاضر حضورك":room.attendance==="ABSENT"?"سُجّل غيابك، راجع المحاضر":room.attendance==="JOINED"?"سُجّلت محاولة الانضمام بانتظار تأكيد المحاضر":"المقعد لا يسجّل حضورًا رسميًا"}</p>}
@@ -118,7 +120,7 @@ function useMeetings(programId:string,id:string){
         if(controller.signal.aborted)return;
         const visible=data.sessions.filter((s:Meeting)=>!programId||s.programId===programId);
         list(visible);report(visible.length?"":"لا توجد محاضرة جارية أو على وشك البدء.");
-      }catch{if(!controller.signal.aborted){list([]);report("تحقّق من تسجيل الدخول وإتاحة المحاضرات لحسابك.");}}
+      }catch{if(!controller.signal.aborted){list([]);report("تعذّر تحديث جدول اللقاءات. أعد المحاولة من زر عرض اللقاءات الجارية.");}}
       if(!controller.signal.aborted)timer=window.setTimeout(sync,15000);
     }
     void sync();
@@ -140,7 +142,7 @@ export function CampusBoard({programId="",initial=""}:{programId?:string;initial
   const {sessions,status,refresh,list}=useMeetings(programId,id);
   return <div className="space-y-2 rounded-xl border border-teal-300 p-3">
     <h3 className="font-bold">المحاضرات المباشرة · المقاعد والسبورة</h3>
-    {id?<Session key={id} id={id} leave={()=>{select("");list(undefined);}}/>:<>
+    {id?<Session key={id} id={id} leave={()=>{forgetLectureSeat();select("");list(undefined);}}/>:<>
       <button className={button} onClick={()=>refresh(n=>n+1)}>عرض اللقاءات الجارية</button> {status}
       {sessions?.map(s=><article key={s.id} className="rounded-xl bg-slate-900 p-3 text-white">
         <strong>{s.title} · {s.program}</strong>

@@ -43,12 +43,14 @@ async function handle(req:NextRequest,write:boolean){
     })
     const sessions=rows.filter(s=>isLecturesEnabledForProgram(s.series.programId))
     const key=(s:typeof sessions[number])=>hash(JSON.stringify([s.seriesId,s.series.programId,s.series.cohortId,s.startsAt]))
+    // This is a matching hint only. It cannot grant access or attest attendance.
+    const returnKey=(s:typeof sessions[number])=>manager?undefined:hash(JSON.stringify(['lecture-return',user.id,roomKey(s)]))
     const roomKey=(s:typeof sessions[number])=>'lecture:'+s.id+':'+key(s)
     if(!id&&!write){
       const visible=await Promise.all(sessions.map(async s=>{
         const open=manager||await lectureOpen(user.id,s.series)
         const count=open?await db.campusPresence.count({where:{room:roomKey(s),role:'STUDENT',updatedAt:{gte:cutoff()}}}):0
-        return {id:s.id,title:s.title,program:s.series.program.titleAr,programId:s.series.programId,
+        return {id:s.id,returnKey:open?returnKey(s):undefined,title:s.title,program:s.series.program.titleAr,programId:s.series.programId,
           lecturer:s.lecturer?.name||s.series.supervisor?.name,startsAt:s.startsAt,endsAt:s.endsAt,count,open}
       }))
       return result({sessions:visible})
@@ -106,7 +108,7 @@ async function handle(req:NextRequest,write:boolean){
         canShare=!early&&own?.status==='PRESENT'&&!!own.confirmedAt
         const social=canShare?socialValue(body.social):undefined
         const hand=!manager&&await table.findFirst({where:{...base,slot:mine,updatedAt:{gte:new Date(Date.now()-day)}},select:{slot:true}})
-        if(!await pulse({receivedAt,social,actor,room,tab:body.tab,role:user.role,place:'lecture-hall',signal:hand?'hand':!manager&&['applause','writing','wave'].includes(body.signal)?body.signal:'',zoom:!manager&&body.zoom===true,seat:body.seat,preferred:body.preferred,seated:!manager}))
+        if(!await pulse({receivedAt,social,actor,room,tab:body.tab,role:user.role,place:'lecture-hall',signal:hand?'hand':!manager&&['applause','writing','wave'].includes(body.signal)?body.signal:'',zoom:!manager&&body.zoom===true,seat:body.seat,preferred:body.returnKey===returnKey(session)?body.preferred:undefined,seated:!manager}))
           return result({error:'المقعد مشغول. اختر مقعدًا آخر.'},409)
         const seated=await occupants(room,actor)
         let labels:Map<number,Peer>|undefined
@@ -135,7 +137,7 @@ async function handle(req:NextRequest,write:boolean){
     const board=entries.find(e=>e.slot==='board')
     const join=!manager&&!isExternalLectureZoomBlocked(session.provider)&&session.deliveryMode==='EXTERNAL_LINK'&&session.meetingUrl?
       (lectureUsesZoom(session.provider,session.meetingUrl)?'embedded':'external'):null
-    return result({manager,early,join,people,title:session.title,attendance,contact,canShare,live:deriveEffectiveStatus(session,now)==='LIVE',board:board?JSON.parse(board.content):null,raised:entries.some(e=>e.slot===mine),
+    return result({returnKey:returnKey(session),manager,early,join,people,title:session.title,attendance,contact,canShare,live:deriveEffectiveStatus(session,now)==='LIVE',board:board?JSON.parse(board.content):null,raised:entries.some(e=>e.slot===mine),
       hands:manager?entries.filter(e=>e.slot!=='board').map(e=>({slot:e.slot,...JSON.parse(e.content)})):[]})
   }catch{return result({error:'تعذّر تحديث السبورة. أعد المحاولة.'},503)}
 }

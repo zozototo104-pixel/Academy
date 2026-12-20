@@ -1,4 +1,4 @@
-import { campusMembership } from '@/lib/campus-membership'
+import { campusMembership, meetingAllowed } from '@/lib/campus-membership'
 import { campusIce } from '@/lib/campus-ice'
 import { NextRequest, NextResponse } from 'next/server'
 import { randomUUID } from 'node:crypto'
@@ -148,6 +148,11 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
     other = host ? l.visitor : l.host
   if (!host && id !== l.visitor) refuse()
   const action = b.action
+  if (l.scope === 'advisor' && ['book','approve'].includes(action)) {
+    const app=await db.admissionApplication.findUnique({where:{id:l.reference},select:{programId:true}})
+    if (!await meetingAllowed({userId:l.visitor,programId:app?.programId ?? null,supervisorId:l.host}))
+      refuse('اللقاء يتطلب برنامجًا جاريًا مع المشرف المعيّن.')
+  }
   if (['call', 'answer', 'signal'].includes(action)) {
     const visitor = await db.user.findUnique({ where: { id: l.visitor }, select: { role: true } })
     if (visitor?.role === 'STUDENT' && !(await entitlement(l.visitor, 'voice')).enabled)
@@ -202,6 +207,17 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
       tx.campusOfficeLine.update({ where, data: { ...data, changed: now } })
     const ping = (text: string) => notify(tx, other, text)
     const lease = new Date(+now + 60000)
+    // A booking transition and its supervision record must succeed together.
+    async function recordMeeting(label:string,appointment:Date){
+      if(l.scope!=='advisor')return
+      await tx.supervisorChannelMessage.create({data:{
+        admissionId:l.reference,studentId:l.visitor,supervisorId:l.host,senderId:id,senderRole:role,
+        scope:'SUPERVISION',audience:'HUMAN',mode:'TEXT',
+        content:label+' · '+appointment.toLocaleString('ar',{timeZone:'Asia/Gaza',dateStyle:'medium',timeStyle:'short'})+' بتوقيت غزة',
+      }})
+    }
+    if (['approve','cancelBooking'].includes(action) && row.appointment?.toISOString()!==b.time)
+      refuse('تغيّر الموعد. راجع الوقت الحالي قبل اتخاذ القرار.')
     if (action === 'message') {
       const content = String(b.text || '').trim(),
         clip = String(b.clip || '')
@@ -228,6 +244,10 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
       await ping('وصلتك رسالة بشرية جديدة في المكتب.')
     } else if (action === 'book' && !host && l.scope !== 'lecturer') {
       const appointment = new Date(b.time)
+      if (row.booking==='requested' && row.appointment && row.appointment>now) {
+        if(+appointment===+row.appointment)return
+        refuse('لديك طلب موعد بانتظار التأكيد. ألغِه قبل طلب موعد آخر.')
+      }
       if (
         !Number.isFinite(+appointment) ||
         +appointment < +now + 60000 ||
@@ -236,6 +256,7 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
       )
         refuse('اختر موعدًا مستقبليًا خلال ٩٠ يومًا وألغِ الموعد السابق أولًا.')
       await update({ appointment, booking: 'requested' })
+      await recordMeeting('طلب موعد إشراف بانتظار التأكيد',appointment)
       await ping('طلب موعد جديد بانتظار قرارك.')
     } else if (
       action === 'approve' &&
@@ -256,11 +277,13 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
       })
       if (conflict) refuse('الموعد يتداخل مع لقاء مؤكد.')
       await update({ booking: 'confirmed' })
+      await recordMeeting('تأكيد موعد الإشراف',row.appointment)
       await ping(
         'تأكد موعدك. اطرق الباب خلال الـ١٥ دقيقة المخصصة لك لتأخذ أولوية الدور، ثم انتظر موافقة صاحب المكتب.',
       )
     } else if (action === 'cancelBooking' && row.booking && bookingStatus(row, now) !== 'expired') {
       await update({ appointment: null, booking: null })
+      if(row.appointment)await recordMeeting('إلغاء موعد الإشراف',row.appointment)
       await ping('أُلغي موعد المكتب.')
     } else if (action === 'knock' && !host && state === 'idle') {
       if (['offline', 'quiet'].includes(mode) || others.some((w) => w.visitor === id))

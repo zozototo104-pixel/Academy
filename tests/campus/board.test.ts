@@ -87,6 +87,11 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     assert.equal((await send('raise')).status,200)
     assert.equal((await (await read()).json()).raised,true)
     const own=await (await pulse()).json()
+    assert.match(own.returnKey,/^[0-9a-f]{64}$/)
+    assert.equal((await (await read()).json()).returnKey,own.returnKey)
+    cohortId='reassigned'
+    assert.notEqual((await (await read()).json()).returnKey,own.returnKey)
+    cohortId='a'
     assert.equal(own.join,'embedded')
     assert.equal(own.attendance,'JOINED')
     assert.equal(own.live,true)
@@ -95,7 +100,8 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     assert.equal(own.people.some(p=>p.teacher),true)
     assert(!JSON.stringify(own).includes('zoom.us'))
     user={...student,id:'second'}
-    const second=await (await pulse()).json()
+    const second=await (await send('pulse',{tab:'aaaaaaaaaaaaaaaa',preferred:17,returnKey:own.returnKey})).json()
+    assert.notEqual(second.returnKey,own.returnKey)
     assert.equal(second.people.find(p=>p.mine).seat,2)
     assert(!JSON.stringify(second).includes('Private'))
     const view=await (await read()).json()
