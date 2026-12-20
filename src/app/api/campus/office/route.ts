@@ -12,7 +12,7 @@ import { isVerifiedStudent } from '@/lib/student-record-ownership'
 import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { getActiveLectureProgramIds } from '@/lib/lectures/access'
 import { isLecturesEnabled, isLecturesEnabledForProgram } from '@/lib/lectures/config'
-import { lectureOpen } from '@/lib/campus-lecture-gate'
+import { campusLectureWindow, lectureOpen } from '@/lib/campus-lecture-gate'
 import {
   bookingStatus,
   officeQueue,
@@ -106,9 +106,7 @@ async function targets(id: string, student: boolean) {
     const sessions = await db.lectureSession.findMany({
       where: {
         series: studentLectureAudience(id, await getActiveLectureProgramIds(id, false, true)),
-        status: { in: ['LIVE', 'SCHEDULED'] },
-        startsAt: { lte: new Date(Date.now() + 900000) },
-        endsAt: { gt: new Date() },
+        ...campusLectureWindow(new Date()),
       },
       select: {
         id: true,
@@ -520,8 +518,7 @@ export async function POST(req: NextRequest) {
       const sessions = await db.lectureSession.findMany({
         where: {
           id: { in: incoming.filter((r) => r.scope === 'lecturer').map((r) => r.reference) },
-          endsAt: { gt: now },
-          status: { in: ['SCHEDULED', 'LIVE'] },
+          ...campusLectureWindow(now),
         },
         select: { id: true, lecturerId: true, title: true, series: { select: { supervisorId: true } } },
       })

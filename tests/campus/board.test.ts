@@ -17,7 +17,7 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     const stored=new Map()
     const seats=new Map()
     const attendance=new Set()
-    const campusPresence={findUnique:async({where})=>seats.get(where.actor),
+    const campusPresence={count:async()=>0,findUnique:async({where})=>seats.get(where.actor),
       findMany:async({where})=>[...seats.values()].filter(r=>r.room===where.room),
       deleteMany:async({where})=>{if(!where.updatedAt)seats.clear();return {count:1}},
       upsert:async({create})=>seats.set(create.actor,create)
@@ -47,7 +47,7 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
         if(!where.endsAt.gte||!where.startsAt.lte||closed||schedule.endsAt<where.endsAt.gte||schedule.startsAt>where.startsAt.lte)return []
         if(where.OR&&where.OR[0].lecturerId!=='teacher')return []
         if(where.series&&(!where.series.ids.includes('p')||where.series.id!==user.id))return []
-        return [{id:'one',seriesId:'s',deliveryMode:'EXTERNAL_LINK',meetingUrl:'https://zoom.us/j/123',provider:'ZOOM',...schedule,series:{programId:'p',cohortId,unitId:'u'},title:'live'}]
+        return [{id:'one',seriesId:'s',deliveryMode:'EXTERNAL_LINK',meetingUrl:'https://zoom.us/j/123',provider:'ZOOM',...schedule,series:{programId:'p',program:{titleAr:'Program'},cohortId,unitId:'u'},title:'live'}]
       }},
       campusBoardEntry:{
         findFirst:async({where})=>stored.get(where.slot),
@@ -77,8 +77,25 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     const pulse=()=>send('pulse',{tab:'aaaaaaaaaaaaaaaa'})
     assert.equal((await pulse()).status,200)
     user=student
+    const list=async program=> (await GET(new NextRequest('https://campus.invalid/api/campus/board?programId='+program))).json()
+    assert.deepEqual((await list('other')).sessions,[])
+    assert.equal((await GET(new NextRequest(url+'&programId=other'))).status,403)
+    assert.equal((await POST(new NextRequest(url+'&programId=other',{method:'POST',headers:{'sec-fetch-site':'same-origin','content-type':'application/json'},body:JSON.stringify({action:'raise'})}))).status,403)
+    const current=(await list('p')).sessions[0]
+    assert.equal(current.live,true)
+    assert.equal(current.open,true)
+    assert.equal(current.meetingUrl,undefined)
+    const originalStart=schedule.startsAt
+    schedule.startsAt=new Date(Date.now()+60000)
+    const earlyListing=(await list('p')).sessions[0]
+    assert.equal(earlyListing.live,false)
+    assert.equal(earlyListing.open,true)
+    schedule.startsAt=new Date(Date.now()+3600000)
+    assert.deepEqual((await list('p')).sessions,[])
+    schedule.startsAt=originalStart
     assert.equal((await send('end')).status,403)
     locked=true
+    assert.equal((await list("p")).sessions[0].open,false)
     assert.equal((await pulse()).status,403)
     assert.equal((await read()).status,403)
     assert.equal((await send('raise')).status,403)

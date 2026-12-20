@@ -3,7 +3,7 @@ import {CeremonyCertificate,Invitations} from "./Graduation";
 import {Review,type HubState} from "./CampusHub";
 import {StudyTasks} from "./StudyTasks";
 import {SharedSpace} from "./CampusPresence";
-import {CampusBoard} from "./CampusBoard";
+import {CampusBoard,useMeetings} from "./CampusBoard";
 import {useEffect,useRef,useState} from "react";
 import {studyFacts} from "./campus-academic";
 import {halls} from "./campus-data";
@@ -42,6 +42,9 @@ export function Reception({data,enterLecture,choose,interest,openService}:Action
   const [degree,setDegree]=useState("");
   const words=normalize(field+" "+degree).split(/\s+/).filter(w=>w.length>1);
   const cards=data?.cards||[];
+  const lectureProgram=data?.programs.length===1 ? data.programs[0] : undefined;
+  const {sessions}=useMeetings(lectureProgram?.id??"","",Boolean(enterLecture &&
+    data?.role==="STUDENT" && lectureProgram?.lectures && cards.some(c=>c.sessionId)));
   const offers=cards.filter(c=>c.label==="فتح طلب الالتحاق").map(c=>({c,score:words.filter(w=>normalize(c.title+" "+c.detail).includes(w)).length})).filter(r=>!words.length||r.score).sort((a,b)=>b.score-a.score);
   const restriction=restrictedCampusAccount(data);
   if(restriction) return <section aria-label="حالة حسابك" className="space-y-2 rounded-xl bg-teal-900/50 p-3 text-white">
@@ -60,7 +63,7 @@ export function Reception({data,enterLecture,choose,interest,openService}:Action
     {data?.programs.filter(p=>p.study).slice(0,3).map(p=><div key={p.id}><b>{p.title} · {modeName(p.studyMode)}</b><NextStudy id={p.id}/></div>)}
     {cards.filter(c=>!["مراجعة المنحة","منحة ممتلئة","فتح طلب الالتحاق"].includes(c.label)).map((c,i)=>
       <div key={i} className="rounded-lg bg-black/20 p-2"><strong>{c.title}</strong><p>{c.detail}</p>
-      {enterLecture&&c.sessionId&&Date.parse(c.startsAt||"")-900000<=Date.now()&&Date.parse(c.endsAt||"")>Date.now()&&<button className={btn+" m-1"} onClick={()=>enterLecture(c.sessionId!)}>ادخل قاعة هذا اللقاء</button>}
+      {enterLecture&&c.sessionId&&sessions?.some(s=>s.open&&s.id===c.sessionId&&s.programId===c.programId)&&<button className={btn+" m-1"} onClick={()=>enterLecture(c.sessionId!)}>ادخل قاعة هذا اللقاء</button>}
       {canOpenService(c.href)?<button className={btn} onClick={()=>openService(c)}>{c.label}</button>:<button className={btn} onClick={()=>choose(c.desk)}>{c.label}</button>}</div>)}
     {!data?.programs.length && <><div className="grid gap-2 sm:grid-cols-2"><input className={input} placeholder="مؤهلي أو الدرجة المطلوبة" value={degree} onChange={e=>setDegree(e.target.value)}/><input className={input} placeholder="مجال العمل أو التخصص" value={field} onChange={e=>type(e.target.value)}/></div>
     <p>مطابقة كلمات مع بيانات البرامج المتاحة. القبول يعتمد على مراجعة الوثائق. عند الدخول الجديد تفقّد بريدك لرمز التأكيد.</p>
@@ -192,7 +195,7 @@ export function Hall(props:Actions&{office?:Snapshot;initialSession?:string;tick
     {(id==="graduation"||id==="alumni")&&(data?.admin?<button className={btn} onClick={()=>openService({href:"/admin?tab=campus&section=graduation",label:"دعوات الخريجين"})}>دعوات الخريجين</button>:<Invitations programId={selected?.id}/>)}
     {id==="lecture-hall"?<>
       {programs.length>1&&<select className={input+" w-full border"} value={program} onChange={e=>pick(e.target.value)} aria-label="برنامج المحاضرات">
-        <option value="">كل برامجي</option>{programs.map(p=><option value={p.id} key={p.id}>{p.title} · {modeName(p.studyMode)}</option>)}
+        <option value="">اختر برنامج المحاضرات</option>{programs.map(p=><option value={p.id} key={p.id}>{p.title} · {modeName(p.studyMode)}</option>)}
       </select>}
       {selected&&<p>{selected.title} · {modeName(selected.studyMode)}</p>}
       {selected?.studyMode==="AI_SELF_STUDY"&&<div className="space-y-2 rounded-xl bg-sky-950 p-3 text-white">
@@ -200,7 +203,7 @@ export function Hall(props:Actions&{office?:Snapshot;initialSession?:string;tick
         <button className={btn} onClick={()=>choose("lecturer",selected?.id)}>اشرح لي وحدتي مع المحاضر الذكي</button>{" "}
         <button className={btn} onClick={()=>library("unit")}>شروح الوحدات</button>{" "}
         <button className={btn} onClick={()=>openService({href:"/dashboard/program/"+encodeURIComponent(selected.id)+"?section=units",label:"استكمال الدراسة"})}>استكمال الدراسة والاختبارات</button>
-        <p>تظهر أيضًا أي لقاءات مشتركة يتيحها لك البرنامج.</p>
+        <p>نمطك ذاتي. لا توجد لقاءات بمحاضر بشري لهذا البرنامج.</p>
       </div>}
       {data?.role==="STUDENT" && selected?.state==="active" && selected.lectures && selected.studyMode!=="AI_SELF_STUDY" &&
         <nav aria-label="خدمات قاعة المحاضرات" className="flex flex-wrap gap-2">
@@ -210,7 +213,8 @@ export function Hall(props:Actions&{office?:Snapshot;initialSession?:string;tick
               label:label+" · "+selected.title,
             })}>{label}</button>)}
         </nav>}
-      <CampusBoard key={selected?.id ?? program} programId={selected?.id ?? program} initial={program?"":props.initialSession}/>
+      {(data?.admin||data?.role==="SUPERVISOR"||selected?.lectures)&&
+        <CampusBoard key={selected?.id ?? program} programId={selected?.id ?? program} initial={program?"":props.initialSession}/>}
     </>:<SharedSpace key={"space-"+id} place={id} programs={programs}/>}
     {data&&!data.admin&&<Review key={"review-"+id} desk={id} tickets={props.tickets} service={requests[id]}/>}
     {props.news&&<p className="whitespace-pre-line rounded-xl bg-amber-100 p-3">{props.news}</p>}

@@ -1,10 +1,10 @@
 import { staffLectureScope } from '@/lib/campus-staff'
 import {classroomPeers,socialValue} from '@/lib/campus-peers'
 import type {Contact,Peer} from '@/lib/campus-layout'
-import {lectureOpen} from '@/lib/campus-lecture-gate'
+import {campusLectureWindow,lectureOpen} from '@/lib/campus-lecture-gate'
 import {pulse,leave,validTab,occupants,cutoff,digest} from '@/lib/campus-presence'
 import {lectureUsesZoom} from '@/lib/lectures/zoom-room'
-import {deriveEffectiveStatus, JOIN_WINDOW_MINUTES} from '@/lib/lectures/student'
+import {deriveEffectiveStatus} from '@/lib/lectures/student'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
@@ -34,14 +34,16 @@ async function handle(req:NextRequest,write:boolean){
     if(!manager&&(user.role!=='STUDENT'||!user.emailVerifiedAt))return denied()
     const now=new Date()
     const id=req.nextUrl.searchParams.get('id')
+    const programId=req.nextUrl.searchParams.get('programId')
     const scope=manager?staffLectureScope(user):
-      {series:studentLectureAudience(user.id,await getActiveLectureProgramIds(user.id,false,true))}
+      {series:studentLectureAudience(user.id,(await getActiveLectureProgramIds(user.id,false,true))
+        .filter(program=>programId===null||program===programId))}
     const rows=await db.lectureSession.findMany({
-      where:{...scope,...(id?{id}:{}),status:{in:['LIVE','SCHEDULED']},startsAt:{lte:new Date(now.getTime()+JOIN_WINDOW_MINUTES*60_000)},endsAt:{gte:now}},
+      where:{...scope,...(id?{id}:{}),...campusLectureWindow(now)},
       select:{id:true,title:true,status:true,startsAt:true,endsAt:true,deliveryMode:true,provider:true,meetingUrl:true,lecturer:{select:{name:true}},seriesId:true,series:{select:{unitId:true,programId:true,cohortId:true,program:{select:{titleAr:true}},supervisor:{select:{name:true}}}}},
       orderBy:{startsAt:'desc'}
     })
-    const sessions=rows.filter(s=>isLecturesEnabledForProgram(s.series.programId))
+    const sessions=rows.filter(s=>(programId===null||s.series.programId===programId)&&isLecturesEnabledForProgram(s.series.programId))
     const key=(s:typeof sessions[number])=>hash(JSON.stringify([s.seriesId,s.series.programId,s.series.cohortId,s.startsAt]))
     // This is a matching hint only. It cannot grant access or attest attendance.
     const returnKey=(s:typeof sessions[number])=>manager?undefined:hash(JSON.stringify(['lecture-return',user.id,roomKey(s)]))
@@ -51,7 +53,7 @@ async function handle(req:NextRequest,write:boolean){
         const open=manager||await lectureOpen(user.id,s.series)
         const count=open?await db.campusPresence.count({where:{room:roomKey(s),role:'STUDENT',updatedAt:{gte:cutoff()}}}):0
         return {id:s.id,returnKey:open?returnKey(s):undefined,title:s.title,program:s.series.program.titleAr,programId:s.series.programId,
-          lecturer:s.lecturer?.name||s.series.supervisor?.name,startsAt:s.startsAt,endsAt:s.endsAt,count,open}
+          live:deriveEffectiveStatus(s,now)==='LIVE',lecturer:s.lecturer?.name||s.series.supervisor?.name,startsAt:s.startsAt,endsAt:s.endsAt,count,open}
       }))
       return result({sessions:visible})
     }

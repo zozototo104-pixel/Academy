@@ -819,7 +819,14 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
           </select>}
           <p aria-live="polite" className="mb-3 text-sm leading-6">{greeting}</p>
           {talkingTo.id==="reception" && data && data.programs.length>1 && !program && <p role="status">اختر البرنامج أعلاه لأعرض مهامك وخطوتك التالية فيه.</p>}
-          {talkingTo.id==="reception" && receptionData && (receptionData.programs.length<=1 || program) && <Reception enterLecture={id=>{enterSession(id);openStop(halls[0]);}} data={receptionData} openService={setService} choose={id=>move(id,false)} interest={chooseInterest}/>}
+          {talkingTo.id==="reception" && receptionData && (receptionData.programs.length<=1 || program) && <Reception enterLecture={id=>{
+            const target=receptionData.programs[0];
+            if(!data || !target || campusDoor("lecture-hall",data,target).access!=="enter")return;
+            openStop(halls[0]);
+            pickDoorProgram(target.id);
+            enterSession(id);
+            apiRef.current?.wing("lecture-hall");
+          }} data={receptionData} openService={setService} choose={id=>move(id,false)} interest={chooseInterest}/>}
           {program && program.study && !applicant &&
             ["academic-supervisor", "advisor", "exams-appeals", "faculty-exams"].includes(talkingTo.id) &&
             <CampusAcademic key={program.id} programId={program.id} />}

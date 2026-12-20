@@ -34,14 +34,14 @@ function Drawing({sheet,change}:{sheet:Sheet;change?:(next:Sheet)=>void}){
     </svg>
   </div>;
 }
-function Session({id,leave}:{id:string;leave:()=>void}){
+function Session({id,programId,leave}:{id:string;programId:string;leave:()=>void}){
   const [zoom,connected]=useState(false);
   const [draft,edit]=useState<Sheet>();
   const [question,type]=useState("");
   const [busy,lock]=useState(false);
   const [msg,tell]=useState("");
   const [revision,reload]=useState(0);
-  const url=path+"?id="+encodeURIComponent(id);
+  const url=path+"?id="+encodeURIComponent(id)+(programId?"&programId="+encodeURIComponent(programId):"");
   const [gesture,pose]=useState("");
   const [social,share]=useState<Social>();
   const {room,choose,error,position,pendingSeat,seatNotice,notify}=useRoom<Room>(url,"lecture-hall",id,revision,gesture,zoom,social);
@@ -103,18 +103,18 @@ function Session({id,leave}:{id:string;leave:()=>void}){
   </section>;
 }
 
-type Meeting={id:string;title:string;program:string;programId:string;lecturer:string;count:number;startsAt:string;endsAt:string;open:boolean};
-function useMeetings(programId:string,id:string){
+type Meeting={id:string;title:string;program:string;programId:string;lecturer:string;count:number;startsAt:string;endsAt:string;open:boolean;live:boolean};
+export function useMeetings(programId:string,id:string,enabled=true){
   const [sessions,list]=useState<Meeting[]>();
   const [status,report]=useState("");
   const [revision,refresh]=useState(0);
   useEffect(()=>{
-    if(id)return;
+    if(id||!enabled)return;
     const controller=new AbortController();
     let timer=0;
     async function sync(){
       try{
-        const r=await fetch(path,{cache:"no-store",signal:controller.signal});
+        const r=await fetch(programId?path+"?programId="+encodeURIComponent(programId):path,{cache:"no-store",signal:controller.signal});
         if(!r.ok)throw Error();
         const data=await r.json();
         if(controller.signal.aborted)return;
@@ -125,16 +125,16 @@ function useMeetings(programId:string,id:string){
     }
     void sync();
     return ()=>{controller.abort();window.clearTimeout(timer);};
-  },[id,programId,revision]);
-  return {sessions,report,status,refresh,list};
+  },[id,programId,revision,enabled]);
+  return {sessions:enabled?sessions?.filter(s=>!programId||s.programId===programId):undefined,report,status,refresh,list};
 }
 export function LectureDoor({enter}:{enter:(id:string)=>void}){
   const {sessions}=useMeetings("","");
-  const meeting=sessions?.find(s=>s.open&&Date.parse(s.startsAt)<=Date.now())||sessions?.find(s=>s.open);
+  const meeting=sessions?.find(s=>s.open&&s.live)||sessions?.find(s=>s.open);
   if(!meeting)return null;
   return <button className="absolute inset-x-0 bottom-[32%] z-20 mx-auto w-fit max-w-[76%] rounded-xl border border-amber-200 bg-slate-950/90 px-3 py-2 text-xs text-white" onClick={()=>enter(meeting.id)}>
     <b className="block truncate text-amber-200">{meeting.title} · {meeting.lecturer}</b>
-    {Date.parse(meeting.startsAt)>Date.now()?"تبدأ قريبًا":"ضمن الموعد"} · {meeting.count} في القاعة · دخول
+    {!meeting.live?"تبدأ قريبًا":"ضمن الموعد"} · {meeting.count} في القاعة · دخول
   </button>;
 }
 export function CampusBoard({programId="",initial=""}:{programId?:string;initial?:string}){
@@ -142,12 +142,12 @@ export function CampusBoard({programId="",initial=""}:{programId?:string;initial
   const {sessions,status,refresh,list}=useMeetings(programId,id);
   return <div className="space-y-2 rounded-xl border border-teal-300 p-3">
     <h3 className="font-bold">المحاضرات المباشرة · المقاعد والسبورة</h3>
-    {id?<Session key={id} id={id} leave={()=>{forgetLectureSeat();select("");list(undefined);}}/>:<>
+    {id?<Session key={id} id={id} programId={programId} leave={()=>{forgetLectureSeat();select("");list(undefined);}}/>:<>
       <button className={button} onClick={()=>refresh(n=>n+1)}>عرض اللقاءات الجارية</button> {status}
       {sessions?.map(s=><article key={s.id} className="rounded-xl bg-slate-900 p-3 text-white">
         <strong>{s.title} · {s.program}</strong>
         <p>{s.lecturer} · {new Date(s.startsAt).toLocaleTimeString("ar",{timeZone:"Asia/Gaza",hour:"2-digit",minute:"2-digit"})} بتوقيت غزة</p>
-        {s.open?<><p>{Date.parse(s.startsAt)>Date.now()?"يبدأ قريبًا":"ضمن الموعد"} · {s.count} طالبًا في القاعة</p>
+        {s.open?<><p>{!s.live?"يبدأ قريبًا":"ضمن الموعد"} · {s.count} طالبًا في القاعة</p>
         <button className={button} onClick={()=>select(s.id)}>دخول القاعة · {s.title}</button></>:<p>لم يُفتح فصل هذه الوحدة بعد.</p>}
       </article>)}
     </>}
