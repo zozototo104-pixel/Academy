@@ -4542,3 +4542,23 @@ model PrivateStudyWork {
 
   @@id([userId, scope])
 }
+
+model CampusDirectorBooking {
+  id            String   @id @default(cuid())
+  ownerId       String
+  caseId        String
+  caseType      String
+  caseDecidedAt DateTime
+  summary       String
+  startsAt      DateTime
+  endsAt        DateTime
+  state         String   @default("BOOKED")
+  activeOwnerId String?  @unique
+  activeStartsAt DateTime? @unique
+  enteredAt     DateTime?
+  closedAt      DateTime?
+  createdAt     DateTime @default(now())
+
+  @@index([ownerId, startsAt])
+  @@index([state, startsAt, endsAt])
+}
