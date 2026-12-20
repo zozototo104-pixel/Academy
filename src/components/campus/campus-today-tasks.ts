@@ -14,7 +14,9 @@ export type CampusTodayTask = {
   programId: string | null;
   programName: string;
   title: string;
-  dueAt: string;
+  // Null only for an unpaid invoice with no due date: shown as awaiting
+  // payment, never with an invented countdown or date.
+  dueAt: string | null;
   endsAt?: string;
   joinOpensAt?: string | null;
   resourceId: string;
@@ -35,7 +37,7 @@ export function todayTaskDestination(task: CampusTodayTask, now = Date.now()) {
   return DESTINATION[task.kind] || campusTaskDestination(task.kind as CampusTaskKind)
 }
 export function isExpiredStudyTask(task:CampusTodayTask,now=Date.now()) {
-  return (task.kind==='exam'||task.kind==='reading') && Date.parse(task.dueAt)<=now
+  return (task.kind==='exam'||task.kind==='reading') && task.dueAt!==null && Date.parse(task.dueAt)<=now
 }
 export const taskKey = (task: CampusTodayTask) =>
   [task.kind, task.scope, task.programId || '', task.resourceId].join(':')
@@ -63,13 +65,17 @@ export function validTodayTasks(input: unknown, now = Date.now()): CampusTodayTa
     const resourceId = text(row.resourceId, 128)
     if (!KINDS.has(String(row.kind)) || !title || !resourceId) continue
     if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(resourceId) || resourceId.includes('..')) continue
-    if (typeof row.dueAt !== 'string' || Number.isNaN(Date.parse(row.dueAt))) continue
     const kind = row.kind as TodayTaskKind
-    const delta = Date.parse(row.dueAt) - now
-    if (delta > WINDOW_MS[kind] || delta < -EXPIRED_KEEP_MS) continue
+    // An unpaid invoice may carry no due date at all; every other kind
+    // must be dated. A present-but-invalid date is rejected either way.
+    const undated = kind==='payment' && (row.dueAt===undefined || row.dueAt===null)
+    if (!undated && (typeof row.dueAt !== 'string' || Number.isNaN(Date.parse(row.dueAt)))) continue
+    const dueAt = undated ? null : row.dueAt as string
+    const delta = dueAt===null ? null : Date.parse(dueAt) - now
+    if (delta!==null && (delta > WINDOW_MS[kind] || delta < -EXPIRED_KEEP_MS)) continue
     const scheduled = kind==='meeting' || kind==='lecture'
     const endsAt = typeof row.endsAt==='string' ? row.endsAt : undefined
-    if (scheduled && (endsAt ? !(Date.parse(endsAt)>Math.max(now,Date.parse(row.dueAt))) : delta<=0)) continue
+    if (scheduled && dueAt!==null && delta!==null && (endsAt ? !(Date.parse(endsAt)>Math.max(now,Date.parse(dueAt))) : delta<=0)) continue
     const general = row.scope === 'general'
     const programId = text(row.programId, 128)
     const programName = text(row.programName, 160) || text(row.programTitle, 160)
@@ -80,7 +86,7 @@ export function validTodayTasks(input: unknown, now = Date.now()): CampusTodayTa
       kind, ...(endsAt ? {endsAt} : {}), scope: general ? 'general' : 'program',
       programId: general ? null : programId,
       programName: programName || 'مهمة عامة',
-      title, dueAt: row.dueAt, joinOpensAt, resourceId,
+      title, dueAt, joinOpensAt, resourceId,
     }
     const key = taskKey(task)
     if (seen.has(key)) continue
@@ -90,10 +96,12 @@ export function validTodayTasks(input: unknown, now = Date.now()): CampusTodayTa
   // Expired needing action first, then nearest expiry (2h, today, tomorrow
   // fall out of due order), nearest first inside each band.
   const band = (task: CampusTodayTask) => {
+    if (task.dueAt===null) return 4 // undated invoice: after every dated task
     const delta = Date.parse(task.dueAt) - now
     return delta <= 0 ? 0 : delta <= 2*3600_000 ? 1 : delta <= 24*3600_000 ? 2 : 3
   }
-  return tasks.sort((a,b)=>band(a)-band(b) || Date.parse(a.dueAt)-Date.parse(b.dueAt))
+  return tasks.sort((a,b)=>band(a)-band(b) ||
+    (a.dueAt===null || b.dueAt===null ? 0 : Date.parse(a.dueAt)-Date.parse(b.dueAt)))
 }
 
 export function dueLabel(dueAt: string, now = Date.now()) {
@@ -113,6 +121,7 @@ export const SHORT_LABEL: Record<TodayTaskKind,string> = {
   intervention:'طالب يحتاج تدخلك', grading:'تصحيح بانتظارك',
 }
 export function shortPhrase(task: CampusTodayTask, now = Date.now()) {
+  if (task.dueAt===null) return 'فاتورة بانتظار الدفع'
   if (isExpiredStudyTask(task,now)) return 'انتهى موعد '+task.title+' — راجع موظفة الالتماسات'
   if (Date.parse(task.dueAt)<=now) {
     if (task.kind==='lecture') return 'وقت المحاضرة الآن'
