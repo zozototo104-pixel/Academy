@@ -124,6 +124,9 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     cancelTodayWalk();
   }, [cancelTodayWalk]);
   const { data, retry } = useVisitData(clearTransfer);
+  const directorEntry = directorEnabled && data?.role==="SUPERVISOR" && data.supervisorDirectorAccess
+    ? ["administration","reception"].includes(talkingTo?.id??"") && "مراجعة رفض مقترح أكاديمي أو متابعة قرار"
+    : directorEnabled && data?.role==="STUDENT" && ["administration","reception","exams-appeals","finance-scholarships"].includes(talkingTo?.id??"") && "مراجعة رفض موثّق أو متابعة قرار";
   const todayViewer = data?.role==="STUDENT" ? "student" :
     data?.role==="ADMIN" ? "admin" : data?.role==="SUPERVISOR" ? "supervisor" : "guest";
   const {read:todayRead,refresh:refreshToday} = useCampusToday(todayViewer!=="guest" && status!=="loading",data);
@@ -1078,8 +1081,8 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
             {data.programs.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
           </select>}
           {talkingTo.id==="reception" && data && data.programs.length>1 && !program && <p role="status">اختر البرنامج أعلاه لأعرض مهامك وخطوتك التالية فيه.</p>}
-          {directorEnabled && data?.role==="STUDENT" && ["administration","reception","exams-appeals","finance-scholarships"].includes(talkingTo.id) &&
-            <button type="button" className="mb-2 min-h-11 rounded-xl border border-amber-200/50 px-3 text-sm" onClick={()=>setService({href:"/campus/director",label:"مكتب الدكتور محمد"})}>مكتب الدكتور محمد · مراجعة رفض موثّق أو متابعة قرار</button>}
+          {directorEntry &&
+            <button type="button" className="mb-2 min-h-11 rounded-xl border border-amber-200/50 px-3 text-sm" onClick={()=>setService({href:"/campus/director",label:"مكتب الدكتور محمد"})}>مكتب الدكتور محمد · {directorEntry}</button>}
           {talkingTo.id==="reception" && receptionData && (receptionData.programs.length<=1 || program) && <Reception enterLecture={id=>{
             const target=receptionData.programs[0];
             if(!data || !target || campusDoor("lecture-hall",data,target).access!=="enter")return;

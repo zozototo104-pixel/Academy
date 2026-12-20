@@ -1,4 +1,5 @@
 import type { ScheduleEntry } from './campus-schedule'
+import { directorMayOwnCase } from './campus-director-read'
 import { accountMeetings } from './account-meetings'
 import { bookingLabel, bookingStatus } from './campus-office'
 import { paymentProofView } from './payment-proof-view'
@@ -32,7 +33,7 @@ export type CampusProgram = { officeAppointment?:ScheduleEntry; researchRequired
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
 type CampusCard = { recordType?: 'semester-appeals'; ceremonyReceived?:boolean; completionId?:string; proofPending?:boolean; reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
-export type CampusContext = { personalMeetings?:ScheduleEntry[] | null; role?:string; staffSummary?:string; staffFacts?:Record<string,string>; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified'; todayTasks?: CampusTodayTask[] }
+export type CampusContext = { personalMeetings?:ScheduleEntry[] | null; role?:string; supervisorDirectorAccess?:boolean; staffSummary?:string; staffFacts?:Record<string,string>; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified'; todayTasks?: CampusTodayTask[] }
 
 export const applicationLabels: Record<string, string> = {
   UPLOADING_DOCUMENTS: 'رفع المستندات', AWAITING_FEE: 'بانتظار رسوم التقديم', UNDER_REVIEW: 'قيد الدراسة',
@@ -247,7 +248,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       ...(question ? {...await assignedStaffFacts(pairs ?? []),schedule:await staffSchedule(user,question)} : {}),
       appeals:'التماسات إعادة الفتح المعلقة لطلابك '+appeals,
       academic:'تسجيلات طلابك الجارية '+current+' · تسجيلات التخرّج '+graduates }
-    return { ...publicView, role: user.role, staffFacts, name: user.name, programs: [], cards: [...publicView.cards, ...await modeCards(publicView.cards)],
+    return { ...publicView, role: user.role, supervisorDirectorAccess: directorMayOwnCase(user), staffFacts, name: user.name, programs: [], cards: [...publicView.cards, ...await modeCards(publicView.cards)],
       staffSummary: 'عدد طلابك بتسجيلات جارية ' + currentStudents + ' · التماسات إعادة الفتح المعلقة ' + appeals }
   }
   if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) {

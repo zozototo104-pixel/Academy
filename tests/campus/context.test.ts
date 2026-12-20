@@ -157,6 +157,21 @@ describe('campus context isolation', () => {
         assert.ok(view.cards[0].detail.includes('الوثائق المطلوبة'))
         assert.ok(!JSON.stringify(view).includes('hidden'))
       }
+      // Only a door hint. The Director booking service independently checks each case.
+      actor={...student,role:'SUPERVISOR'}
+      process.env.VERCEL_ENV='preview'
+      process.env.AACT_CAMPUS_DIRECTOR_QA='true'
+      process.env.AACT_CAMPUS_DIRECTOR_ACADEMIC_QA='false'
+      assert.equal((await readCampusContext()).supervisorDirectorAccess,false)
+      process.env.AACT_CAMPUS_DIRECTOR_ACADEMIC_QA='true'
+      assert.equal((await readCampusContext()).supervisorDirectorAccess,true)
+      actor={...actor,emailVerifiedAt:null}
+      assert.equal((await readCampusContext()).supervisorDirectorAccess,false)
+      actor={...student,role:'VISITOR'}
+      assert.equal((await readCampusContext()).supervisorDirectorAccess,undefined)
+      actor={...student,role:'SUPERVISOR'}
+      process.env.VERCEL_ENV='production'
+      assert.equal((await readCampusContext()).supervisorDirectorAccess,false)
       actor=student
       includeFinanceFixtures = true
       const scoped = await readCampusContext()
