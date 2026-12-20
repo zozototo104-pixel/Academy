@@ -5,6 +5,7 @@ import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { isAssignedStudent } from '@/lib/supervisor-scope'
 import { getSemesterState, windowContextFor } from '@/lib/semester-lifecycle'
+import { notify } from '@/lib/notify'
 
 // ===== 12.2 الاعتراض على نتيجة الامتحان (Appeal) — يُحوَّل للمراجعة اليدوية =====
 
@@ -161,6 +162,22 @@ export async function GET(req: NextRequest) {
   }
 }
 
+// إشعار الطالب بقرار اعتراضه (كمسار الإدارة الموازي): بعد نجاح الكتابة
+// المشروطة فقط، وفشل الإشعار لا يقلب قرارًا حُسم فعلًا.
+async function notifyAppealDecision(studentId: string, examTitle: string, finalScore: number | null, passed: boolean | null, response: string) {
+  try {
+    await notify(
+      studentId,
+      'GENERAL',
+      'تمت مراجعة اعتراضك',
+      `نتيجتك النهائية في «${examTitle}» بعد المراجعة: ${finalScore == null ? 'بلا درجة نهائية معلنة' : `${finalScore}%`}${passed == null ? '' : passed ? ' — مبشرك اجتزت الامتحان' : ' — لم تجتز هذه المرة، راجع الرد التفصيلي'}. رد المراجعة: ${response.slice(0, 200)}`,
+      'dashboard',
+    )
+  } catch (error) {
+    console.warn('Appeal resolved but the student notification failed.', error)
+  }
+}
+
 // PATCH /api/program-exam/appeal — قرار الاعتراض: الإدارة، أو المشرف
 // البشري المعيّن لهذا الطالب (الاعتراض يُبتّ عند مشرفه متى وُجد).
 export async function PATCH(req: NextRequest) {
@@ -179,7 +196,7 @@ export async function PATCH(req: NextRequest) {
 
     const attempt = await db.programExamAttempt.findUnique({
       where: { id: attemptId },
-      select: { id: true, userId: true, status: true, appealStatus: true, score: true, finalScore: true, exam: { select: { passScore: true, programId: true } } },
+      select: { id: true, userId: true, status: true, appealStatus: true, score: true, finalScore: true, exam: { select: { title: true, passScore: true, programId: true } } },
     })
     if (!attempt) return NextResponse.json({ error: 'المحاولة غير موجودة' }, { status: 404 })
     if (resolver.role === 'SUPERVISOR' && !(await isAssignedStudent({ id: resolver.id, name: resolver.name, role: resolver.role }, attempt.userId))) {
@@ -208,6 +225,7 @@ export async function PATCH(req: NextRequest) {
         registration = enrollment ? await registerGraduationRequest({ enrollmentId: enrollment.id }) : null
         if (enrollment) await matureSemesterRaisesAfterGrading(db, { enrollmentId: enrollment.id })
       }
+      await notifyAppealDecision(attempt.userId, attempt.exam.title, clamped, passed, response || 'تم قبول الاعتراض واعتماد الدرجة النهائية بعد المراجعة.')
       return NextResponse.json({ ok: true, finalScore: clamped, passed, certificateNo: registration?.certificateNo || null })
     }
 
@@ -218,7 +236,10 @@ export async function PATCH(req: NextRequest) {
     if (resolved.count !== 1) {
       return NextResponse.json({ error: 'هذا الاعتراض حُسم من جلسة أخرى ولا يمكن الكتابة فوق القرار.' }, { status: 409 })
     }
-    return NextResponse.json({ ok: true, finalScore: attempt.finalScore ?? attempt.score, passed: attempt.score != null ? attempt.score >= attempt.exam.passScore : attempt.finalScore != null ? attempt.finalScore >= attempt.exam.passScore : null })
+    const finalScore = attempt.finalScore ?? attempt.score
+    const passed = attempt.score != null ? attempt.score >= attempt.exam.passScore : attempt.finalScore != null ? attempt.finalScore >= attempt.exam.passScore : null
+    await notifyAppealDecision(attempt.userId, attempt.exam.title, finalScore, passed, response || 'تم رفض الاعتراض بعد المراجعة.')
+    return NextResponse.json({ ok: true, finalScore, passed })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
     console.error('appeal PATCH error:', e)
