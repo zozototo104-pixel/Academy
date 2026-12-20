@@ -111,3 +111,15 @@ test('cancel during an ongoing lift does not wait for it or start another route'
   expect(h.frames.size).toBe(0)
   expect(stages).toEqual(['walk', 'lift'])
 })
+
+test('appeals is a separate ground-floor desk, not the expired exam destination', async () => {
+  const h = harness({ ...liftStop(1), floor: 1 })
+  const dest = 'exams-appeals'
+  const walk = h.drain(walkCampusTask(h.scene,dest, { clock:h.clock, signal:h.controller.signal }))
+  expect(await walk).toBe('arrived')
+  const endpoint = campusRoute(liftStop(0), false, dest).at(-1)
+  if (!endpoint) throw Error('missing appeals desk path')
+  expect(h.scene.location()).toEqual({ ...endpoint, floor: 0 })
+  expect(h.events.some(([event]) => event === 'lift')).toBe(true)
+  expect(h.events).not.toContainEqual(['guide','faculty-exams'])
+})
