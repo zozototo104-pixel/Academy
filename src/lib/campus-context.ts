@@ -1,3 +1,4 @@
+import { paymentProofView } from './payment-proof-view'
 import { asksTuitionInstallment } from './campus-intents'
 import { isPrePlanHumanWaitingStatus } from './learning-waiting-registration'
 import { assignedStaffFacts, staffSchedule, staffCertificates } from './campus-staff'
@@ -334,7 +335,8 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     if (invoice.enrollmentId && registered?.userId !== user.id) continue
     if (application?.programId && registered?.programId && application.programId !== registered.programId) continue
     if (selectedProgramId && (application?.programId ?? registered?.programId) !== selectedProgramId) continue
-    const proofPending = invoice.status === 'UNPAID' && invoice.proofs?.[0]?.status === 'PENDING'
+    const proof = paymentProofView(invoice)
+    const proofPending = proof?.status === 'PENDING'
     const amount = invoice.amountCents == null ? invoice.amount : invoice.amountCents / 100
     cards.push({
       desk: 'finance-scholarships', title: 'فاتورة ' + invoice.invoiceNo, proofPending,
@@ -342,7 +344,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       detail: [application?.program || registered?.program.titleAr, amount.toFixed(2) + ' ' + invoice.currency,
         invoice.status === 'PAID' ? 'مدفوعة' + (invoice.receiptNo ? ' · إيصال ' + invoice.receiptNo : '') :
         invoice.status === 'WAIVED' ? 'مُعفاة' :
-        proofPending ? 'إثبات الدفع قيد مراجعة الإدارة. لم يتأكد السداد بعد. لا تكرر التحويل لهذه الفاتورة.' :
+        proof ? proof.label + '. ' + proof.detail :
         invoice.waiverStatus === 'VERIFIED' ? 'تم التحقق من الكود بانتظار اعتماد الإدارة' :
           invoice.waiverStatus === 'REQUESTED' ? 'راجع خانة كود الإعفاء قبل الدفع' : invoice.status === 'UNPAID' ? 'غير مدفوعة' : ''].filter(Boolean).join(' · '),
       href: '/dashboard?tab=payments&invoice=' + encodeURIComponent(invoice.invoiceNo), label: invoice.status === 'PAID' || invoice.status === 'WAIVED' ? 'سجل المدفوعات' : 'مراجعة الفاتورة',

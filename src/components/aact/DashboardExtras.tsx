@@ -1,5 +1,6 @@
 'use client'
 
+import { campusPaymentMethods, invoiceDestination, paymentProofView } from '../../lib/payment-proof-view'
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { api, getToken } from '@/lib/store'
@@ -212,7 +213,7 @@ async function openAuthenticatedPdf(path: string, filename: string, onError: (me
   }
 }
 
-export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPaymentClosed }: { requestedInvoice?: string; trainerRequestId?: string; trainerPaymentClosed?: boolean } = {}) {
+export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPaymentClosed, campusCounter = false }: { campusCounter?: boolean; requestedInvoice?: string; trainerRequestId?: string; trainerPaymentClosed?: boolean } = {}) {
   const { toast } = useToast()
   const router = useRouter()
   const [payments, setPayments] = useState<Payment[]>([])
@@ -277,6 +278,7 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
     const loaded = load()
     api<PaymentConfig>('/api/payments/config')
       .then((d) => {
+        if (campusCounter) d = { ...d, methods: campusPaymentMethods(d.methods) }
         setPayConfig(d)
         setPayMode(d.mode || 'SANDBOX')
         const preferred = preferredPaymentMethodId(d.methods)
@@ -301,7 +303,7 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
         .catch(() => {})
       window.history.replaceState({}, '', trainerRequestId ? trainerPortalHref({ requestId: trainerRequestId }) : '/dashboard?tab=payments')
     })
-  }, [])
+  }, [campusCounter])
 
   const openPaymentDialog = (payment: Payment) => {
     const preferred = preferredPaymentMethodId(payConfig?.methods)
@@ -314,22 +316,22 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
     const target = payments.find((p) => p.invoiceNo === initialInvoiceNo)
     if (!target) return
     setAutoOpenedInvoiceNo(initialInvoiceNo)
-    if (target.status === 'UNPAID') {
-      if (initialWaiverModeRef.current) {
-        window.setTimeout(() => {
-          const card = Array.from(document.querySelectorAll<HTMLElement>('[data-waiver-invoice]')).find((el) => el.dataset.waiverInvoice === initialInvoiceNo)
-          card?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-          card?.querySelector<HTMLInputElement>('[data-waiver-code-input="1"]')?.focus()
-        }, 100)
-        return
-      }
-      const firstEnabled = visiblePaymentMethods(payConfig?.methods).find((m) => m.enabled)?.id
-      if (firstEnabled) setMethod(firstEnabled)
-      setPayTarget(target)
-    } else {
-      toast({ title: 'الفاتورة مسددة', description: `الفاتورة ${initialInvoiceNo} لا تحتاج إلى دفع جديد.` })
+    const destination = invoiceDestination(target, initialWaiverModeRef.current, campusCounter)
+    if (destination !== 'checkout') {
+      const card = Array.from(document.querySelectorAll<HTMLElement>('[data-waiver-invoice]')).find(el => el.dataset.waiverInvoice === initialInvoiceNo)
+      const field = destination === 'waiver' ? card?.querySelector<HTMLInputElement>('[data-waiver-code-input="1"]') : null
+      const proof = destination === 'proof' ? card?.querySelector<HTMLElement>('[data-proof-panel]') : null
+      const focusTarget = field || proof || card
+      focusTarget?.scrollIntoView({ block: 'center' })
+      if (target.status === 'WAIVED') toast({ title: 'الفاتورة معفاة', description: target.invoiceNo })
+      if (target.status === 'PAID') toast({ title: 'الفاتورة مسددة', description: target.invoiceNo })
+      field?.focus({ preventScroll: true })
+      return
     }
-  }, [initialInvoiceNo, autoOpenedInvoiceNo, loading, payments, payConfig, toast, trainerPaymentClosed])
+    const firstEnabled = preferredPaymentMethodId(payConfig?.methods)
+    if (firstEnabled) setMethod(firstEnabled)
+    setPayTarget(target)
+  }, [campusCounter, initialInvoiceNo, autoOpenedInvoiceNo, loading, payments, payConfig, toast, trainerPaymentClosed])
 
   const approvedInitialRemaining = (plan: TuitionPlan) =>
     plan.appealStatus === 'APPROVED' && plan.approvedInitialAmount !== null && plan.paidTuition < plan.approvedInitialAmount
@@ -496,6 +498,10 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
   const pay = async () => {
     if (!payTarget) return
     const selectedMethod = payConfig?.methods?.find((m) => m.id === method)
+    if (campusCounter && !selectedMethod) {
+      toast({ title: 'تعذّر التحقق من طريقة الدفع. أعد فتح الفاتورة أو راجع المالية.', variant: 'destructive' })
+      return
+    }
     if (selectedMethod && !selectedMethod.enabled) {
       toast({ title: 'طريقة الدفع غير متاحة حالياً', description: selectedMethod.reason || 'اختر وسيلة أخرى أو راجع الإدارة.', variant: 'destructive' })
       return
@@ -657,14 +663,16 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
         <Card className='border-[#0f2b46]/10'><CardContent className='p-10 text-center text-sm text-slate-400'>لا توجد فواتير بعد</CardContent></Card>
       ) : (
         <div className='space-y-3'>
-          {displayPayments.map((p) => (
+          {displayPayments.map((p) => {
+            const review = paymentProofView(p)
+            return (
             <Card key={p.id} data-waiver-invoice={p.invoiceNo} className={`border ${p.status === 'PAID' ? 'border-emerald-100 bg-emerald-50/30' : 'border-amber-200 bg-amber-50/30'}`}>
               <CardContent className='grid gap-3 p-4 sm:flex sm:flex-wrap sm:items-center sm:justify-between'>
                 <div className='min-w-0 w-full sm:flex-1'>
                   <div className='flex flex-wrap items-center gap-2'>
                     <span className='rounded-md bg-[#0f2b46] px-2 py-0.5 font-mono text-[10px] font-bold text-[#e0b83a]' dir='ltr'>{p.invoiceNo}</span>
                     <h4 className='text-sm font-black text-[#0f2b46]'>{p.description}</h4>
-                    {p.status === 'PAID' ? <Badge className='bg-emerald-100 text-emerald-700 hover:bg-emerald-100'><CheckCircle2 className='ml-1 h-3 w-3' /> مسددة</Badge> : p.status === 'WAIVED' ? <Badge className='bg-blue-100 text-blue-700 hover:bg-blue-100'><CheckCircle2 className='ml-1 h-3 w-3' /> معفاة</Badge> : <Badge className='bg-amber-100 text-amber-700 hover:bg-amber-100'><Clock3 className='ml-1 h-3 w-3' /> بانتظار السداد</Badge>}
+                    {p.status === 'PAID' ? <Badge className='bg-emerald-100 text-emerald-700 hover:bg-emerald-100'><CheckCircle2 className='ml-1 h-3 w-3' /> مسددة</Badge> : p.status === 'WAIVED' ? <Badge className='bg-blue-100 text-blue-700 hover:bg-blue-100'><CheckCircle2 className='ml-1 h-3 w-3' /> معفاة</Badge> : <Badge className='bg-amber-100 text-amber-700 hover:bg-amber-100'><Clock3 className='ml-1 h-3 w-3' /> {review && review.status !== 'REJECTED' ? 'لم يُعتمد السداد بعد' : 'بانتظار السداد'}</Badge>}
                   </div>
                   <p className='mt-1 text-[11px] text-slate-500'>{PURPOSE_LABEL[p.purpose] || p.purpose}{p.reference ? ` — طلب ${p.reference}` : ''}{p.method ? ` — عبر ${METHOD_LABEL[p.method] || p.method}` : ''}{p.receiptNo ? ` — إيصال ${p.receiptNo}` : ''}</p>
                   {trainerRequestId && (p.waivedAmount || 0) > 0 && <p className='mt-1 text-xs font-bold text-blue-800'>إعفاء هذه الفاتورة: <Money value={p.waivedAmount || 0} /> · المتبقي: <Money value={p.status === 'UNPAID' ? p.amount : 0} /></p>}
@@ -686,11 +694,16 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
                     </div>
                   )}
                   {!trainerPaymentClosed && p.status === 'UNPAID' && ['DIRECT_PAYMENT', 'BANK_TRANSFER', 'USDT', 'CASH'].includes(String(p.method || '').toUpperCase()) && (
-                    <div className='mt-3 rounded-xl border border-emerald-100 bg-emerald-50 p-3 text-[11px] font-bold text-emerald-900'>
+                    <div data-proof-panel className='mt-3 rounded-xl border border-emerald-100 bg-emerald-50 p-3 text-[11px] font-bold text-emerald-900'>
                       <div className='flex flex-wrap items-center justify-between gap-2'>
                         <span>إثباتات الدفع المرفوعة: {p.proofs?.length || 0}</span>
-                        {p.proofs?.[0] ? <Badge className='bg-white text-emerald-700 hover:bg-white'>{p.proofs[0].status === 'PENDING' ? 'قيد مراجعة الإدارة' : p.proofs[0].status}</Badge> : null}
+                        {p.proofs?.[0] ? <Badge className='bg-white text-emerald-700 hover:bg-white'>{review?.label || p.proofs[0].status}</Badge> : null}
                       </div>
+                      {review && <p className='mt-1'>{review.detail}</p>}
+                      {review?.status === 'REJECTED' && p.proofs?.[0]?.adminNote &&
+                        <p className='mt-1 break-words text-rose-800'>سبب الرفض · {p.proofs[0].adminNote}</p>}
+                      {campusCounter && !review && ['DIRECT_PAYMENT', 'USDT'].includes(p.method || '') &&
+                        <Button type='button' variant='outline' onClick={() => { setMethod(p.method === 'USDT' ? 'USDT' : 'DIRECT_PAYMENT'); setPayTarget(p) }}>عرض تعليمات الدفع</Button>}
                       {p.proofs?.[0] ? (
                         <div className='mt-1 space-y-1 text-emerald-800'>
                           <p>آخر ملف: {p.proofs[0].fileName}</p>
@@ -754,6 +767,8 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
                     <Badge className='bg-blue-100 text-blue-700 hover:bg-blue-100'><CheckCircle2 className='ml-1 h-3 w-3' /> معفاة من الإدارة</Badge>
                   ) : trainerPaymentClosed ? (
                     <Badge variant='outline'>الطلب مغلق</Badge>
+                  ) : review ? (
+                    <Badge variant='outline'>{review.label}</Badge>
                   ) : p.method === 'DIRECT_PAYMENT' ? (
                     <Badge className='bg-amber-100 text-amber-700 hover:bg-amber-100'><Clock3 className='ml-1 h-3 w-3' /> بانتظار تأكيد الإدارة</Badge>
                   ) : p.method === 'USDT' ? (
@@ -764,7 +779,8 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
                 </div>
               </CardContent>
             </Card>
-          ))}
+            )
+          })}
         </div>
       )}
 
@@ -773,7 +789,7 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
           <DialogHeader>
             <DialogTitle className='flex items-center justify-between gap-2 font-black text-[#0f2b46]'>
               <span className='flex items-center gap-2'><Banknote className='h-5 w-5 text-[#c9a227]' /> إتمام الدفع</span>
-              <Badge className={['DIRECT_PAYMENT', 'USDT'].includes(method) || payMode === 'LIVE' ? 'bg-emerald-100 text-emerald-700' : payConfig?.sandboxAllowed ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'}>{['DIRECT_PAYMENT', 'USDT'].includes(method) ? 'دفع يدوي فعال' : payMode === 'LIVE' ? 'دفع حقيقي' : payConfig?.sandboxAllowed ? 'تجريبي' : 'غير مفعل'}</Badge>
+              <Badge className={['DIRECT_PAYMENT', 'USDT'].includes(method) || payMode === 'LIVE' ? 'bg-emerald-100 text-emerald-700' : payConfig?.sandboxAllowed ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'}>{campusCounter && !payConfig?.methods?.some(m => m.id === method && m.enabled) ? 'غير متاح' : ['DIRECT_PAYMENT', 'USDT'].includes(method) ? 'دفع يدوي فعال' : payMode === 'LIVE' ? 'دفع حقيقي' : payConfig?.sandboxAllowed ? 'تجريبي' : 'غير مفعل'}</Badge>
             </DialogTitle>
             <DialogDescription>{payTarget?.description} — المبلغ <strong className='text-[#a8841a]'>{payTarget?.amount}$</strong></DialogDescription>
           </DialogHeader>
@@ -783,7 +799,7 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
               <Select value={method} onValueChange={setMethod}>
                 <SelectTrigger className='w-full'><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {(visiblePaymentMethods(payConfig?.methods).length ? visiblePaymentMethods(payConfig?.methods) : [{ id: 'DIRECT_PAYMENT', label: 'دفع مباشر — تواصل مع الإدارة', enabled: true, configured: true, kind: 'manual' as const }]).map((m) => (
+                  {(visiblePaymentMethods(payConfig?.methods).length || campusCounter ? visiblePaymentMethods(payConfig?.methods) : [{ id: 'DIRECT_PAYMENT', label: 'دفع مباشر — تواصل مع الإدارة', enabled: true, configured: true, kind: 'manual' as const }]).map((m) => (
                     <SelectItem key={m.id} value={m.id} disabled={!m.enabled}>
                       <span className='flex w-full items-center justify-between gap-2'>
                         <span>{m.label}</span>
@@ -874,7 +890,8 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
                 {payConfig.usdt.instructions && <p className='text-blue-800'>{payConfig.usdt.instructions}</p>}
               </div>
             )}
-            <Button onClick={pay} disabled={paying} className='w-full bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]'>
+            {campusCounter && !payConfig?.methods?.length && <p role="status">لم تتوفر تعليمات دفع مفعّلة. أعد فتح الفاتورة أو راجع المالية.</p>}
+            <Button onClick={pay} disabled={paying || (campusCounter && !payConfig?.methods?.some(m => m.id === method && m.enabled))} className='w-full bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]'>
               {paying ? <Loader2 className='ml-2 h-4 w-4 animate-spin' /> : <Landmark className='ml-2 h-4 w-4' />}
               {method === 'DIRECT_PAYMENT' ? 'اختيار الدفع المباشر وإبلاغ الإدارة' : method === 'USDT' ? 'تسجيل اختيار USDT وإبلاغ الإدارة' : `ادفع ${payTarget?.amount}$ الآن`}
             </Button>

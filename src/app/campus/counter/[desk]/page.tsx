@@ -32,6 +32,6 @@ export default async function Counter({params,searchParams}:{
   }
   const {invoice}=await searchParams
   return <main dir="rtl" className="min-h-dvh bg-[#fffdf7] p-3 text-slate-900">
-    {desk==='payments' ? <PaymentsTab requestedInvoice={typeof invoice==='string'?invoice:undefined}/> : <CertificatesTab/>}
+    {desk==='payments' ? <PaymentsTab campusCounter requestedInvoice={typeof invoice==='string'?invoice:undefined}/> : <CertificatesTab/>}
   </main>
 }
