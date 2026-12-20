@@ -57,7 +57,8 @@ test('guest and student use platform AI with public context, isolated actions an
     }))
     mock.module('@/lib/text-ai', () => ({textAiComplete: async input => {
       calls++
-      assert.equal(input.confirmedFreeOnly,undefined)
+      assert.equal(input.confirmedFreeOnly,true)
+      assert.equal(input.storedFreeRankingOnly,true)
       assert.equal(input.purpose,"CHAT")
       assert.equal(input.taskLevel,"GENERAL")
       assert.equal(input.preserveDbSettingsConnectionError,true)
