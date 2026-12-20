@@ -18,6 +18,11 @@ type Desk = typeof desks[number]
 export type Question = { desk: Desk; question: string; programId?: string }
 type Card = CampusContext['cards'][number]
 
+// The action label may change independently of the record it opens.
+const isSemesterAppeal = (card: Card) => card.recordType === 'semester-appeals' || card.label === 'حالة الفصل والالتماس'
+const isExamRecord = (card: Card) => isSemesterAppeal(card) ||
+  ['امتحانات البرنامج','فتح التقييمات','مراجعة درجات الامتحانات'].includes(card.label)
+
 function isDesk(value: unknown): value is Desk {
   return desks.some(desk => desk === value)
 }
@@ -73,7 +78,7 @@ function resolveTopic(intent: CampusIntent, text: string, signedIn = false, stat
           ? retrySteps
           : /(?:اقدم|تقديم|ابدا|ادخل|افتح|اعمل|احل).{0,28}(?:امتحان|اختبار)|امتحن|اختبر/.test(text)
             ? examStepsFor(signedIn) : /رفع|اعتماد|خلصت|انهيت|سلمت/.test(text) ? raiseSteps : examStepsFor(signedIn),
-        cards: card => card.label === 'فتح التقييمات' || card.label.includes('التماس') || card.label === 'حالة الفصل والالتماس' || (intent === 'renew' && card.label === 'فتح البرنامج') }
+        cards: card => card.label === 'فتح التقييمات' || card.label.includes('التماس') || isSemesterAppeal(card) || (intent === 'renew' && card.label === 'فتح البرنامج') }
     case 'certificates':
       if (ceremony.test(text)) return { desk: 'research',
         advice: 'سجّل الدخول بحساب الخريج وافتح «شهاداتي» ثم «حفلات تخرّجي». اختر دعوة البرنامج الصحيح وراجع الموعد. إذا لم تظهر الدعوة راجع حالة الشهادة وأي شرط معلّق قبل التواصل مع الإدارة. ادخل القاعة وحرّك شخصيتك نحو المنصة حتى يظهر «استلام الشهادة» قرب اللجنة. استلم مرة واحدة ثم اختر «تحميل الصورة التذكارية». إذا انقطع الاتصال بعد الاستلام افتح رابط الدعوة نفسه لاستعادة الصورة فقط. لا يُعاد الحفل ولا تصدر شهادة ثانية. لتنزيل الشهادة نفسها ارجع إلى «شهاداتي».' }
@@ -123,7 +128,7 @@ function resolveTopic(intent: CampusIntent, text: string, signedIn = false, stat
         cards: card => ['تقدّمي في الوحدات','حالة الفصل الثاني','فتح البرنامج'].includes(card.label),
         advice: 'ابدأ بأول وحدة متبقية أعلاه ثم راجع واجباتها ونتائج اختباراتها. إكمال القراءة وحده لا يعني اعتماد نتيجة الفصل.' }
     case 'semester-two': return { desk: 'academic-supervisor', personal: true,
-      cards: card => ['حالة الفصل الثاني','تقدّمي في الوحدات','حالة الفصل والالتماس','فتح البرنامج'].includes(card.label),
+      cards: card => isSemesterAppeal(card) || ['حالة الفصل الثاني','تقدّمي في الوحدات','فتح البرنامج'].includes(card.label),
       advice: 'طابق البرنامج ثم افتح «تحقّق من الفصول والامتحانات والاعتراضات» في مكتب المتابعة الدراسية. راجع سبب الإغلاق المعروض. إذا كان المطلوب نتيجة لم تعتمد بعد، تابع اعتمادها مع المشرف قبل إعادة الاختبار. عند استكمال المتطلبات أعد التحقق وراجع جدول البرنامج.' }
     case 'status': return { desk: 'admissions-officer',
       advice: trackingSteps,
@@ -182,7 +187,7 @@ const compositeTopics: { id: string; title: string; match: RegExp; desk: Desk;
   { id: 'progress', title: 'التقدّم', match: /تقدم|وصلت|وحدات|دراستي|قراء[هة]|اقرا/, desk: 'academic-supervisor',
     cards: c => ['تقدّمي في الوحدات','حالة الفصل الثاني'].includes(c.label) },
   { id: 'appeal', title: 'الامتحانات والالتماسات', match: /امتحان|اختبار|التماس|محاول/, desk: 'exams-appeals',
-    cards: c => ['امتحانات البرنامج','فتح التقييمات','حالة الفصل والالتماس','مراجعة درجات الامتحانات'].includes(c.label) || c.label.includes('التماس') },
+    cards: c => isExamRecord(c) || c.label.includes('التماس') },
   { id: 'contact', title: 'المشرف', match: /مشرف/, desk: 'advisor',
     cards: c => c.label === 'فتح الإشراف' },
   { id: 'status', title: 'طلب الالتحاق', match: /طلب الالتحاق|حالة طلبي|تتبع/, desk: 'admissions-officer',
@@ -460,7 +465,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     if (record.state && /مواعيدي|جدول دراستي/.test(text)) {
       if (record.state==='EXPIRED') return {desk:'academic-supervisor',intent:'schedule',
         answer:title+' · انتهت مدة الدراسة. راجع التجديد قبل متابعة المواعيد.',actions:[{label:'مراجعة التجديد',href:programPage}]}
-      const schedule = own.filter(c=>c.sessionId || c.label==='حالة الفصل والالتماس' || c.label==='جدول الدراسة')
+      const schedule = own.filter(c=>c.sessionId || isSemesterAppeal(c) || c.label==='جدول الدراسة')
       return {desk:'academic-supervisor',intent:'schedule',answer:[title,record.state==='GRADUATED'?
         'تخرّجت ولا توجد مواعيد دراسة جديدة. راجع دعوة الحفل في قاعة الخريجين.':
         schedule.map(c=>c.title+' · '+c.detail).join('\n') || 'لا تظهر مواعيد مؤكدة. راجع جدول البرنامج.'].join('\n'),
@@ -486,15 +491,16 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         return {desk:'exams-appeals', intent:'exam-records', answer:title+'\n'+review.detail, actions:[action(review)]}
       }
       const outstanding = /علي[اي]?|عندي|باقي|متبقي|شو احل|المطلوب/.test(text) && /امتحان|اختبار/.test(text) && !/التماس|مراجع|درج|نتيج/.test(text)
-      const all = own.filter(c=>c.desk==='exams-appeals' &&
-        ['امتحانات البرنامج','فتح التقييمات','حالة الفصل والالتماس','مراجعة درجات الامتحانات'].includes(c.label))
-      const records = outstanding ? all.filter(c=>!c.passed && c.label!=='حالة الفصل والالتماس') : all
+      const all = own.filter(c=>c.desk==='exams-appeals' && isExamRecord(c))
+      const appealFirst = /التماس|اعاد[هة] فتح/.test(text)
+      all.sort((a,b)=>Number(isSemesterAppeal(a)!==appealFirst)-Number(isSemesterAppeal(b)!==appealFirst))
+      const records = outstanding ? all.filter(c=>!c.passed && !isSemesterAppeal(c)) : all
       if (outstanding && all.some(c=>c.passed) && !records.length) {
         return {desk:'exams-appeals',intent:'exam-records',answer:title+' · اجتزت جميع الامتحانات المنشورة الظاهرة لهذا البرنامج.',
           actions:[action(all.find(c=>c.passed)!)]}
       }
       const lines = records.map((c,i)=>(i+1)+') '+c.title+' — '+c.detail)
-      if (!records.some(c=>c.label==='امتحانات البرنامج')) lines.unshift('لا يظهر رصيد موثّق لامتحانات الوحدات والفصول. راجع حالة الدراسة في البرنامج.')
+      if (!records.some(c=>c.label==='امتحانات البرنامج')) lines.push('لا يظهر رصيد موثّق لامتحانات الوحدات والفصول. راجع حالة الدراسة في البرنامج.')
       const actions = Array.from(new Map(records.map(c=>[c.href,action(c)])).values())
       return {desk:'exams-appeals',intent:'exam-records',answer:[title,...lines].join('\n'),
         actions:actions.length?actions:[{label:'فتح البرنامج',href:'/dashboard/program/'+encodeURIComponent(record.id)}]}

@@ -197,3 +197,25 @@ describe('grounded campus replies (no canned templates)', () => {
     expect(agent).toContain('حالة السائل العامة فقط')
   })
 })
+
+test('appeals follow the selected semester record independently of dashboard button text', () => {
+  for (const label of ['فتح لوحة البرنامج', 'عرض حالة الطلب']) {
+    const appeal = { desk:'exams-appeals', programId:'p1', title:'دبلوم الإدارة', label,
+      recordType:'semester-appeals' as const, href:'/dashboard/program/p1', detail:'التماس الفصل 1 · قيد المراجعة · مهلة البت حتى 10 مارس' }
+    const data: CampusContext = { ...active, role:'STUDENT', cards:[
+      ...active.cards.filter(card => card.desk !== 'exams-appeals'), appeal,
+      { ...appeal, recordType:undefined, label:'امتحانات البرنامج', detail:'محاولة واحدة', href:'/dashboard/program/p1?section=exams' },
+      { ...appeal, programId:'p2', href:'/dashboard/program/p2', detail:'برنامج آخر' },
+      { ...appeal, recordType:undefined, detail:'سجل غير مرتبط' },
+    ] }
+    for (const question of ['كم محاولة بقيت لي؟','كيف أقدم التماسًا؟','محاضراتي والتماساتي']) {
+      const reply=answerCampusQuestion({desk:'exams-appeals',question,programId:'p1'},data)!
+      expect(reply.answer,question).toContain('مهلة البت حتى 10 مارس')
+      if (question === 'كيف أقدم التماسًا؟') expect(reply.answer.split('\n')[1]).toContain('مهلة البت')
+      if (question === 'كم محاولة بقيت لي؟') expect(reply.answer.split('\n')[1]).toContain('محاولة واحدة')
+      expect(reply.answer).not.toContain('برنامج آخر')
+      expect(reply.answer).not.toContain('سجل غير مرتبط')
+      expect(reply.actions?.some(action => action.href === appeal.href)).toBe(true)
+    }
+  }
+})

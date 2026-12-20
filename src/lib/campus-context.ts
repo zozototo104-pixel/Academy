@@ -27,7 +27,7 @@ import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessmen
 export type CampusProgram = { state?: "pending"|"waiting"|"unpaid"|"rejected"|"active"|"GRADUATED"|"EXPIRED"; note?:string; study?:boolean; lectures?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
-type CampusCard = { completionId?:string; proofPending?:boolean; reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
+type CampusCard = { recordType?: 'semester-appeals'; completionId?:string; proofPending?:boolean; reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
 export type CampusContext = { role?:string; staffSummary?:string; staffFacts?:Record<string,string>; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
 
 const applicationLabels: Record<string, string> = {
@@ -689,7 +689,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
           !ownAppeals ? 'تعذّر التحقق من الالتماسات' : ownAppeals.length ? ownAppeals.map(a=>'التماس الفصل ' + a.semester + ' · ' +
             (({ PENDING: 'قيد المراجعة', APPROVED: 'مقبول', REJECTED: 'مرفوض', ARCHIVED: 'مؤرشف' } as Record<string,string>)[a.status] ?? a.status) +
             (a.status==='PENDING' ? ' · مهلة البت حتى '+date.format(a.decisionDeadline) : '')).join('\n') : 'لا التماس إعادة فتح مسجل'].filter(Boolean).join(' · '),
-        label: 'فتح لوحة البرنامج', href: programLink(enrollment.programId) })
+        recordType: 'semester-appeals', label: 'فتح لوحة البرنامج', href: programLink(enrollment.programId) })
     }
     const installment = await db.tuitionInstallmentAppeal.findMany({
       where: { ...(selectedProgramId ? { programId: selectedProgramId } : {}), OR: [{ userId: user.id }, { admissionId: { in: applications.map(a => a.id) } }] },
