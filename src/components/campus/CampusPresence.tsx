@@ -53,13 +53,13 @@ export function useRoom<T extends {people:Person[]}>(url:string,place:string,sco
         if(r.status===409&&seat!==undefined){setSeat(undefined);setPending(undefined);notify("مقعد "+seat+" مشغول. اختر مقعدًا آخر.");report("");return;}
         if(!r.ok){if(r.status===403||r.status===401){show(undefined);if(seat!==undefined){setSeat(undefined);setPending(undefined);notify("تعذّر حجز مقعد "+seat+".");}report(value.error||"لم يعد اللقاء متاحًا.");return;}throw Error();}
         else {
-          const seated=key?(value as T).people?.find(person=>person.mine)?.seat:null;
-          if(seated&&seated!==preferred){
+          const seated=(value as T).people?.find(person=>person.mine)?.seat;
+          if(key&&seated&&seated!==preferred){
             preferred=seated;
             try{sessionStorage.setItem(key,String(seated));}catch{/* private browsing */}
           }
           failedAt=0;show(value);
-          if(seat!==undefined){setSeat(undefined);setPending(undefined);notify("جلست في مقعد "+seat);}
+          if(seat!==undefined){setSeat(undefined);setPending(undefined);notify(seated===seat?"جلست في مقعد "+seat:"ما تأكّد حجز مقعد "+seat+". راجع مقعدك في القائمة.");}
           report("");
         }
       }catch{if(!controller.signal.aborted&&mine===sequence.current){
