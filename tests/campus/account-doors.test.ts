@@ -402,3 +402,39 @@ test('a mixed graduate can ask about missing grants without borrowing an active 
   expect(reply?.answer).not.toMatch(/منحة للبرنامج النشط|كود المنحة/)
   expect(reply?.actions?.map(a=>a.href)).toEqual(['/contact'])
 })
+
+test('unnamed admission inquiry offers real programs and keeps unknown names distinct',()=>{
+  const offer={title:'برنامج تجريبي',detail:'رسم تجريبي',label:'فتح طلب الالتحاق',href:'/apply?program=p',desk:'admissions-officer',programId:'p'}
+  const reply=answerCampusQuestion({desk:'reception',question:'كيف أقدم طلب التحاق؟'},{...guest,cards:[offer]})
+  expect(reply?.answer).toContain(offer.title)
+  expect(reply?.actions?.[0].href).toBe(offer.href)
+  expect(reply?.answer).not.toContain('بهذا الاسم')
+})
+
+test('specific thesis and finance questions do not fall back to a general queue',()=>{
+  for(const actor of [admin,supervisor]) {
+    const question=actor.admin?'ما تسليمات الرسائل؟':'ما حالة رسائل طلابي؟'
+    const reply=answerCampusQuestion({desk:'research',question},{...actor,staffFacts:{academic:'ملخص',research:'تسليمات الرسائل 17'}})
+    expect(reply?.desk).toBe('research')
+    expect(reply?.answer).toContain('تسليمات الرسائل 17')
+    expect(reply?.answer).not.toContain('ملخص')
+  }
+  for(const state of ['unpaid','pending','waiting'] as const){
+    for(const question of ['ما حالة فواتيري؟','كيف أسدد فاتورتي؟','هل يمكنني التقسيط؟']){
+      const reply=answerCampusQuestion({desk:'reception',question,programId:'p'},student(state))
+      expect(reply?.desk).toBe('finance-scholarships')
+      expect(reply?.answer).toContain('لم تظهر فاتورة')
+      expect(reply?.actions?.some(a=>a.href==='/dashboard?tab=payments')).toBe(true)
+    }
+  }
+})
+
+test('completed ceremony uses the selected award and never repeats instructions to receive it',()=>{
+  const account=student('GRADUATED')
+  account.cards.push({desk:'research',programId:'p',label:'فتح الشهادات',title:'شهادة',href:'/dashboard?tab=certs',
+    detail:'QA123 · اكتمل الحفل وتم الاستلام',completionId:'cert',ceremonyReceived:true})
+  const reply=answerCampusQuestion({desk:'research',question:'كيف أحضر حفل التخرج؟',programId:'p'},account)
+  expect(reply?.answer).toContain('QA123')
+  expect(reply?.answer).toContain('استعادة صورة الحفل')
+  expect(reply?.answer).not.toContain('ادخل القاعة')
+})

@@ -6,15 +6,21 @@ export function staffLectureScope(actor:{id:string;role:string}) {
     {OR:[{lecturerId:actor.id},{lecturerId:null,series:{supervisorId:actor.id}}]}
 }
 
-export async function staffSchedule(actor:{id:string;role:string}) {
+export async function staffSchedule(actor:{id:string;role:string},question='') {
+  const now = new Date()
+  const today = /اليوم/.test(question)
+  const day = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Gaza',dateStyle:'short'})
+
   const sessions = await db.lectureSession.findMany({
-    where:{...staffLectureScope(actor),status:{in:['SCHEDULED','LIVE']},endsAt:{gt:new Date()}},
+    where:{...staffLectureScope(actor),status:{in:['SCHEDULED','LIVE']},endsAt:{gt:now}},
     select:{title:true,startsAt:true,series:{select:{programId:true}}},orderBy:{startsAt:'asc'},
   })
-  const upcoming = sessions.filter(s=>isLecturesEnabledForProgram(s.series.programId))
+  const upcoming = sessions.filter(s=>isLecturesEnabledForProgram(s.series.programId) &&
+    (!today || s.startsAt<=now || day.format(s.startsAt)===day.format(now)))
+  const prefix = today ? 'اليوم بتوقيت غزة · ' : ''
   const [next] = upcoming
-  return next ? 'المحاضرات الجارية والقادمة '+upcoming.length+' · أقربها «'+next.title+'» '+
-    next.startsAt.toLocaleString('ar',{timeZone:'Asia/Gaza'})+' بتوقيت غزة' : 'لا محاضرات جارية أو قادمة في نطاق الحساب.'
+  return prefix + (next ? 'المحاضرات الجارية والقادمة '+upcoming.length+' · أقربها «'+next.title+'» '+
+    next.startsAt.toLocaleString('ar',{timeZone:'Asia/Gaza'})+' بتوقيت غزة' : 'لا محاضرات جارية أو قادمة في نطاق الحساب.')
 }
 
 export async function assignedStaffFacts(pairs:{userId:string;programId:string}[]) {

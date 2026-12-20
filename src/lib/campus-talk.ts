@@ -306,13 +306,13 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     const lecture = /محاضر|جلسات|حضور/.test(text)
     const review = (asksExamRecord(text) || asksGradeReview(text)) && !installments
     const finance = /مالي[ةه]|منح|دفع|مدفوع|سداد|اعفا|تقسيط|استرداد|فاتور|فواتير|رسوم|ايراد/.test(text)
-    const research = /رسال[ةه]|الرسائل الجامعي|بحث|مناقش/.test(text)
+    const research = /رسال[ةه]|الرسائل الجامعي|تسليمات الرسائل|رسائل طلابي|بحث|مناقش/.test(text)
     const facts = context.staffFacts
     const detail = [
       /التحاق|قبول|تسجيل/.test(text) && facts?.admissions,
       /طلبات المراجع|طلب مراجع|شكوي|مشكل[ةه]|دعم|بلاغات|لم يعرف/.test(text) && facts?.requests,
       /حاضرون|متصل|التدريب|المقر الان/.test(text) && facts?.presence,
-      /طلابي|تقدم|وحدات|قراء[هة]|تسجيل/.test(text) && facts?.academic,
+      (/تقدم|وحدات|قراء[هة]|تسجيل/.test(text) || (!research && /طلابي/.test(text))) && facts?.academic,
       installments && (admin ? facts?.installments : 'قرارات التقسيط لدى الإدارة. '+(facts?.finance ?? context.staffSummary)),
       !installments && (!asksGradeReview(text) || /اعاد[هة] فتح/.test(text)) && /التماس|اعاد[ةه] فتح/.test(text) && facts?.appeals,
       review && facts?.exams,
@@ -353,7 +353,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const reading = /قراء[ةه]|اقرا|وحدات|وحد[هة]|دروس/.test(text)
   const exams = asksExamRecord(text) || asksGradeReview(text)
   const identity = /برنامجي|انا زائر|كيف اسجل|حالة طلبي|حال[هة] طلب الالتحاق|حال[هة] قبولي|وين اروح|اين اذهب/.test(text)
-  if (!programId && context.programs.length > 1 && (installments || reading || identity || exams || wantsDocument || /درس|واجب|تكليف|مواعيدي|مشرفي|رسالتي|شهاداتي|محاضرتي|وصلت في دراستي|حال[هة] طلبي/.test(text)))
+  if (!programId && context.programs.length > 1 && (installments || reading || identity || exams || wantsDocument || ceremony.test(text) || /درس|واجب|تكليف|مواعيدي|مشرفي|رسالتي|شهاداتي|محاضرتي|وصلت في دراستي|حال[هة] طلبي/.test(text)))
     return { desk: exams ? 'exams-appeals' : query.desk, intent: exams ? 'appeal' : 'choose-program', answer: 'اختر البرنامج المقصود أولًا من القائمة: ' + context.programs.map(p => p.title).join('، ') }
 
   const offers = context.cards.filter(c => c.href.startsWith('/apply?program=') && c.label === 'فتح طلب الالتحاق')
@@ -367,6 +367,13 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   // Resolve an explicit application before treating those words as a personal lookup.
   if (publicVisitor && /(?:اقدم|تقديم|قدملي|قدم لي) طلب التحاق|سجلني (?:في|ب)/.test(text) &&
       !/منح|اعفا|تقسيط|استرداد|فاتور|رسوم|كم سعر/.test(text)) {
+    if (!exact.length && offers.length && /طلب التحاق[؟?!. ]*$/.test(text)) {
+      const choices = offers.slice(0, 3)
+      return {desk:'admissions-officer',intent:'register',
+        answer:['اختر برنامجًا لفتح طلبه هنا، ثم حدّد نمط الدراسة وأرفق الوثائق وراجع البيانات قبل الإرسال.',
+          ...choices.map(c=>c.title+' — '+c.detail)].join('\n'),
+        actions:[...choices.map(c=>({label:'ابدأ طلب '+c.title,href:c.href})),{label:'كل البرامج',href:'/apply'}]}
+    }
     if (!exact.length) return {desk:'admissions-officer',intent:'register',
       answer:offers.length ? 'لم أحدد برنامجًا مفتوحًا بهذا الاسم. اكتب اسم البرنامج كما يظهر في قائمة التقديم.' : 'لا يظهر برنامج مفتوح للتقديم الآن. يمكنك الاستفسار من القبول.',
       actions:offers.length ? [{label:'عرض البرامج المفتوحة',href:'/apply'}] : [{label:'تواصل مع القبول',href:'/contact'}]}
@@ -416,6 +423,15 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     const title = '«' + record.title + '»' + (record.studyMode === 'HUMAN_LECTURER' ? ' · محاضر بشري' :
       record.studyMode === 'AI_SELF_STUDY' ? ' · دراسة ذاتية بالذكاء الاصطناعي' : '')
     const programPage = '/dashboard/program/'+encodeURIComponent(record.id)
+    if (record.state==='GRADUATED' && ceremony.test(text) && !wantsDocument && topics.length<=1) {
+      const certificate = own.find(c=>c.completionId)
+      const held = own.find(c=>c.label==='مراجعة استحقاق الشهادة')
+      const detail = certificate?.detail || held?.detail || 'لم تظهر شهادة إتمام مؤكدة لهذا البرنامج. راجع شؤون الخريجين للتحقق من الدعوة.'
+      return {desk:'research',intent:'certificates',answer:[title,detail,certificate?.ceremonyReceived ?
+        'سبق أن استلمت الشهادة. يمكنك استعادة صورة الحفل دون تكرار الاستلام.' :
+        certificate ? 'تحقّق من دعوة هذا البرنامج في قاعة الخريجين.' : ''].filter(Boolean).join('\n'),
+        actions:held && !certificate ? [action(held)] : [{label:certificate?.ceremonyReceived?'استعادة صورة الحفل':'قاعة الخريجين',href:'/campus/graduation'}]}
+    }
     if (!installments && record.state && !record.applicantOnly && /حال[هة] طلب|طلبي|كيف اسجل|كيف التحق/.test(text)) {
       const application = own.find(c=>c.label==='تتبّع الطلب')
       const status = record.state==='GRADUATED' ? 'تخرّجت من هذا البرنامج.' :
@@ -443,6 +459,16 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       const status = review || (record.state === 'waiting' ? 'بانتظار إطلاق الدفعة' : record.state === 'unpaid' ? 'بانتظار السداد'
         : record.state === 'rejected' ? 'طلبك غير مقبول لهذا البرنامج. راجع حالة الطلب أو تواصل مع الإدارة.' : 'تابع طلب التحاقك أولًا')
       const onlyPending = review && !cards.some(c=>c.label==='مراجعة الفاتورة' && !c.proofPending)
+      if (topics.length<=1 && !/منح|اعفا|استرداد/.test(text) && (installments || /كيف ادفع|اسدد|فاتور|فواتير/.test(text))) {
+        const bills = own.filter(c=>['مراجعة الفاتورة','سجل المدفوعات'].includes(c.label))
+        const tracking = own.find(c=>c.label==='تتبّع الطلب')
+        return {desk:'finance-scholarships',intent:installments?'installments':'payment-history',
+          answer:[title,onlyPending ? null : review || (record.state==='waiting' ? status : tracking?.detail) || status,...bills.map(c=>c.title+' · '+c.detail),
+            !bills.length && 'لم تظهر فاتورة مرتبطة بهذا البرنامج. راجع حالة الطلب قبل أي تحويل.',
+            installments && 'لم تظهر خطة تقسيط مرتبطة بهذا الطلب. راجع المالية للتحقق من أهليتك.'].filter(Boolean).join('\n'),
+          actions:bills.length ? bills.map(action) : [tracking ? action(tracking) : {label:'متابعة الطلب',href:'/apply?tab=track'},
+            {label:'مراجعة المدفوعات',href:'/dashboard?tab=payments'}]}
+      }
       // The applicant gate must not swallow a scholarship question: grants
       // for this programme and any waiver on his own invoice are answered
       // by name alongside the application status.

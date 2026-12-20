@@ -27,7 +27,7 @@ import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessmen
 export type CampusProgram = { state?: "pending"|"waiting"|"unpaid"|"rejected"|"active"|"GRADUATED"|"EXPIRED"; note?:string; study?:boolean; lectures?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
-type CampusCard = { recordType?: 'semester-appeals'; completionId?:string; proofPending?:boolean; reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
+type CampusCard = { recordType?: 'semester-appeals'; ceremonyReceived?:boolean; completionId?:string; proofPending?:boolean; reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
 export type CampusContext = { role?:string; staffSummary?:string; staffFacts?:Record<string,string>; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
 
 const applicationLabels: Record<string, string> = {
@@ -215,7 +215,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       presence:'الحاضرون خلال آخر ٣٥ ثانية '+visitors+' · منهم في التدريب '+training,
       unpaid:'الفواتير غير المسددة '+unpaid,
       appeals:'التماسات إعادة الفتح المعلقة '+appeals,
-      ...(question ? {schedule:await staffSchedule(user),research:'تسليمات الرسائل '+await db.thesisSubmission.count()} : {}),
+      ...(question ? {schedule:await staffSchedule(user,question),research:'تسليمات الرسائل '+await db.thesisSubmission.count()} : {}),
       finance: 'المبالغ المدفوعة حسب العملة · ' + (revenue.map(r=>String(r._sum?.amount ?? 0)+' '+r.currency).join('، ') || 'لا دفعات مسجلة') +
         ' · فواتير بانتظار اعتماد الإعفاء ' + waivers,
       exams: 'طلبات مراجعة الدرجات المعلقة · الوحدات ' + reviewUnits + ' · الفصول ' + reviewFinals,
@@ -238,7 +238,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const currentStudents = new Set(currentRows.map(e=>e.userId)).size
     const staffFacts = {
       ...await staffCertificates(question,pairs ?? []),
-      ...(question ? {...await assignedStaffFacts(pairs ?? []),schedule:await staffSchedule(user)} : {}),
+      ...(question ? {...await assignedStaffFacts(pairs ?? []),schedule:await staffSchedule(user,question)} : {}),
       appeals:'التماسات إعادة الفتح المعلقة لطلابك '+appeals,
       academic:'تسجيلات طلابك الجارية '+current+' · تسجيلات التخرّج '+graduates }
     return { ...publicView, role: user.role, staffFacts, name: user.name, programs: [], cards: [...publicView.cards, ...await modeCards(publicView.cards)],
@@ -587,6 +587,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     }
     presentedCertificates.add(programId)
     cards.push({ desk: 'research', completionId: certificate.type === 'PROGRAM_COMPLETION' ? certificate.id : undefined,
+      ceremonyReceived: certificate.type==='PROGRAM_COMPLETION' && certificate.ceremony?.userId===user.id && !!certificate.ceremony.completedAt,
       title: certificate.program, programId: programId ?? undefined,
       detail: ['شهادة صادرة', certificate.serial ? 'رقمها ' + certificate.serial : '', certificate.grade ? 'التقدير ' + certificate.grade : '',
         certificate.type==='PROGRAM_COMPLETION' && certificate.ceremony?.userId===user.id ?
