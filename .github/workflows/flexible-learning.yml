@@ -19,6 +19,7 @@ on:
       - 'src/components/aact/StudentLectures.tsx'
       - 'tests/lectures/**'
       - 'tests/campus/director-disposable-db.pg.test.ts'
+      - 'tests/exams/program-exam-appeal-transaction.pg.test.ts'
       - 'tests/e2e/student-external-zoom.spec.ts'
       - 'tests/backup/upgrade-recovery-compatibility.pg.test.ts'
       - 'prisma/schema.prisma'
@@ -65,6 +66,10 @@ jobs:
         env:
           AACT_DIRECTOR_PG_PROOF: '1'
         run: bun test --isolate tests/campus/director-disposable-db.pg.test.ts
+      - name: Prove semester appeal notification rollback on disposable PostgreSQL
+        env:
+          AACT_SEMESTER_APPEAL_PG_PROOF: '1'
+        run: bun test --isolate tests/exams/program-exam-appeal-transaction.pg.test.ts
       - run: bun test --isolate tests/learning/
       - run: bun test --isolate tests/payments/payment-settlement.test.ts
       - name: Guard enrollment-specific semester tuition eligibility
