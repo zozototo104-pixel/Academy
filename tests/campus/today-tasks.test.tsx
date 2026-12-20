@@ -2,7 +2,7 @@ import {expect,test} from 'bun:test'
 import {readFileSync} from 'node:fs'
 import {renderToStaticMarkup} from 'react-dom/server'
 import {HallTodayTasks,TodayTasksBadge} from '../../src/components/campus/TodayTasksBadge'
-import {taskKey,todayTaskDestination,validTodayTasks} from '../../src/components/campus/campus-today-tasks'
+import {shortPhrase,taskKey,todayTaskDestination,validTodayTasks} from '../../src/components/campus/campus-today-tasks'
 
 const noop=()=>{}
 const soon=(ms:number)=>new Date(Date.now()+ms).toISOString()
@@ -70,10 +70,31 @@ test('near-dated only; expired first and routed to the appeals desk',()=>{
     {kind:'meeting',programId:'p',programName:'p',title:'soon',dueAt:at(10*60_000),resourceId:'e'},
     {kind:'reading',programId:'p',programName:'p',title:'واجب منتهٍ',dueAt:at(-3600_000),resourceId:'f'},
   ],now)
-  expect(cleaned.map(t=>t.title)).toEqual(['واجب منتهٍ','soon','later'])
+  expect(cleaned.map(t=>t.title)).toEqual(['واجب منتهٍ','soon','later','undated'])
   expect(todayTaskDestination(cleaned[0],now)).toBe('exams-appeals')
   const html=render({state:{status:'ready',tasks:cleaned}})
   expect(html).toContain('انتهى موعد واجب منتهٍ — راجع موظفة الالتماسات')
+})
+test('undated unpaid invoice shows as awaiting payment, after dated tasks, no invented date',()=>{
+  const now=Date.now()
+  const cleaned=validTodayTasks([
+    {kind:'payment',programId:'p2',programName:'برنامج ثانٍ',title:'مراجعة فاتورة AACT-INV-1',resourceId:'AACT-INV-1'},
+    {kind:'reading',programId:'p1',programName:'برنامج أول',title:'قراءة',dueAt:new Date(now+3600_000).toISOString(),resourceId:'r1'},
+    {kind:'exam',programId:'p1',programName:'برنامج أول',title:'امتحان بلا تاريخ',resourceId:'e1'},
+    {kind:'payment',programId:'p1',programName:'برنامج أول',title:'فاتورة بتاريخ فاسد',dueAt:'junk',resourceId:'AACT-INV-2'},
+  ],now)
+  expect(cleaned.map(t=>t.title)).toEqual(['قراءة','مراجعة فاتورة AACT-INV-1'])
+  const invoice=cleaned[1]
+  expect(invoice.dueAt).toBeNull()
+  expect(invoice.programId).toBe('p2')
+  expect(shortPhrase(invoice,now)).toBe('فاتورة بانتظار الدفع')
+  expect(todayTaskDestination(invoice,now)).toBe('finance-scholarships')
+  const html=render({state:{status:'ready',tasks:[invoice]}})
+  expect(html).toContain('فاتورة بانتظار الدفع')
+  expect(html).not.toContain('باقي')
+  expect(html).not.toContain('تجاوز الموعد')
+  // Revalidation on arrival/hall keeps the undated invoice.
+  expect(validTodayTasks(cleaned,now).map(t=>t.title)).toEqual(['قراءة','مراجعة فاتورة AACT-INV-1'])
 })
 test('hall context shows that place tasks only',()=>{
   const cleaned=validTodayTasks([...tasks] as never)
