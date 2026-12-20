@@ -5,6 +5,7 @@ import { campusLocalDictation } from './campus-speech'
 
 import { campusLocalArabicVoice, speakCampusReply } from './campus-tts'
 import { GeminiLiveAgent } from '../../lib/voice/geminiLiveAgent'
+import { campusGeminiLiveEnabled } from '../../lib/campus-gemini-live-policy'
 
 const localVoiceRequired = 'ما في صوت عربي محلي متاح على جهازك. المحادثة الصوتية توقفت، وبتقدر تكمل كتابةً.'
 
@@ -31,7 +32,7 @@ export default function CampusCall({
   pitch = 1,
   desk,
   programId,
-  allowLive,
+  allowLive: deskLiveEnabled,
 }: {
   desk: string
   programId?: string
@@ -40,6 +41,7 @@ export default function CampusCall({
   ask: (text: string) => Promise<string | undefined>
   disabled: boolean
 }) {
+  const allowLive = deskLiveEnabled && campusGeminiLiveEnabled()
   const stopRef = useRef<null | (() => void)>(null)
   const [mode, choose] = useState<'tts' | 'gemini'>('tts')
   const [captions, caption] = useState({ user: '', reply: '' })
@@ -289,7 +291,7 @@ export default function CampusCall({
           </button>
         ))}
       </div>
-      {!allowLive && <p>المحادثة الذكية غير مفعّلة لهذا المكتب.</p>}
+      {!allowLive && <p>Gemini Live غير متاح في المقر حاليًا. يمكنك الكتابة أو استخدام صوت المتصفح إذا كان متاحًا.</p>}
       <label className="block">
         <input type="checkbox" checked={consent} disabled={live} onChange={(e) => agree(e.target.checked)} />{' '}
         {mode === 'gemini'

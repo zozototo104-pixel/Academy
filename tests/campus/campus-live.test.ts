@@ -61,3 +61,14 @@ test('missing and late speech events resume only once and hangup cancels playbac
  assert.equal(done,1)
  assert.equal(tick,null)
 `))
+
+test('Campus holds unverified external voice without disabling browser speech', async () => {
+  const { campusGeminiLiveEnabled } = await import('../../src/lib/campus-gemini-live-policy')
+  expect(campusGeminiLiveEnabled()).toBe(false)
+  const call = readFileSync('src/components/campus/CampusCall.tsx', 'utf8')
+  expect(call).toContain('deskLiveEnabled && campusGeminiLiveEnabled()')
+  expect(call).toContain('void begin()')
+  const route = readFileSync('src/app/api/ai/gemini-live/session/route.ts', 'utf8')
+  expect(route.indexOf('body.campusDesk !== undefined && !campusGeminiLiveEnabled()')).toBeGreaterThan(0)
+  expect(route.indexOf('CAMPUS_GEMINI_LIVE_UNAVAILABLE')).toBeLessThan(route.indexOf('await getGeminiLiveAllowance'))
+})

@@ -26,6 +26,7 @@ import { redactSecrets } from '@/lib/secret-crypto'
 import { getGeminiLiveAllowance, reserveGeminiLiveUsage, type LivePurpose } from '@/lib/live-usage-guard'
 import { VOICE_DEFAULT_DIALECT } from '@/lib/voice-dialect'
 import { requireStudentAiSupervisorAccess } from '@/lib/student-ai-access'
+import { campusGeminiLiveEnabled } from '@/lib/campus-gemini-live-policy'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
@@ -212,6 +213,13 @@ export async function POST(req: NextRequest) {
     body = await req.json()
   } catch (error) {
     console.warn('Failed to parse Gemini live session request body JSON.', error)
+  }
+
+  if (body.campusDesk !== undefined && !campusGeminiLiveEnabled()) {
+    return NextResponse.json({
+      error: 'Gemini Live غير متاح في المقر حاليًا. تابع كتابةً أو استخدم صوت المتصفح.',
+      code: 'CAMPUS_GEMINI_LIVE_UNAVAILABLE',
+    }, { status: 403 })
   }
 
   const purpose = cleanPurpose(body.purpose)
