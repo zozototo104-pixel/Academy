@@ -38,7 +38,8 @@ export async function GET(request:NextRequest) {
       where:{state:{in:live},endsAt:{gt:new Date(offered[0].startsAt)},startsAt:{lt:new Date(offered[offered.length-1].endsAt)}},
       select:{startsAt:true,endsAt:true},
     }):[]
-    return result({cases,booking:own?{...own,stage:directorInterviewStage(clock(own),now)}:null,
+    const caseChanged=own&&!cases.some(item=>item.caseId===own.caseId&&item.type===own.caseType&&item.decidedAt===own.caseDecidedAt.toISOString())
+    return result({cases,booking:own?{...own,caseChanged:Boolean(caseChanged),stage:caseChanged?'closed':directorInterviewStage(clock(own),now)}:null,
       slots:offered.filter(slot=>!busy.some(b=>b.startsAt.getTime()<Date.parse(slot.endsAt)&&b.endsAt.getTime()>Date.parse(slot.startsAt)))})
   }catch{return result({code:'DIRECTOR_CHECK_UNAVAILABLE'},503)}
 }
@@ -64,18 +65,21 @@ export async function POST(request:NextRequest) {
       const now=new Date()
       if(action==='book'){
         const cases=await readDirectorCases(actor,tx)
-        const proposal=directorBookingProposal(row,cases,slots(now))
-        if(!proposal)return {status:409,code:'DIRECTOR_CASE_OR_SLOT_CHANGED'}
-        const start=new Date(proposal.startsAt)
-        const selected=slots(now).find(slot=>slot.startsAt===proposal.startsAt)
-        if(!selected)return {status:409,code:'DIRECTOR_CASE_OR_SLOT_CHANGED'}
-        const end=new Date(selected.endsAt)
         const own=await tx.campusDirectorBooking.findUnique({where:{activeOwnerId:actor.id},select:details})
         if(own && own.endsAt>now){
-          if(own.startsAt.getTime()===+start&&own.caseId===proposal.caseId&&own.caseType===proposal.caseType&&own.caseDecidedAt.toISOString()===proposal.decidedAt)
+          // A lost response may be retried even after the existing slot stops being offered.
+          const retry=directorBookingProposal(row,cases,[clock(own)])
+          if(retry&&own.caseId===retry.caseId&&own.caseType===retry.caseType&&own.caseDecidedAt.toISOString()===retry.decidedAt)
             return {status:200,code:'DIRECTOR_BOOKED',booking:own}
           return {status:409,code:'DIRECTOR_ALREADY_BOOKED'}
         }
+        const offered=slots(now)
+        const proposal=directorBookingProposal(row,cases,offered)
+        if(!proposal)return {status:409,code:'DIRECTOR_CASE_OR_SLOT_CHANGED'}
+        const start=new Date(proposal.startsAt)
+        const selected=offered.find(slot=>slot.startsAt===proposal.startsAt)
+        if(!selected)return {status:409,code:'DIRECTOR_CASE_OR_SLOT_CHANGED'}
+        const end=new Date(selected.endsAt)
         if(own)await tx.campusDirectorBooking.update({
           where:{id:own.id},
           data:{state:'ENDED',activeOwnerId:null,activeStartsAt:null,closedAt:now},
