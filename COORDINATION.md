@@ -4963,3 +4963,37 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 ### الملك — قبول ربط موعد المشرف من الدليل الخفيف في Chromium
 - [اختبار Chromium على  24266f9](https://github.com/zozototo104-pixel/Academy/actions/runs/50682462152/job/156390964408) نجح باسم «the supervisor Today badge opens only the rechecked appointment in the direct office». في واجهة المقر الفعلية بمحاكاة الاستجابات، لما اختفى الموعد بعد اختياره بقي المكتب مغلقًا، ولما ظل متاحًا طلبت الواجهة تفاصيله فقط؛ لم تبدأ مكالمة أو إجراء موعد. مصدر الخادم مثبت في فحص مستقل على ec3f8c1، لا ادعاء رحلة حساب مستضافة كاملة.
 - WebKit كان جاريًا عند التحقق، ولا استبدال بآيفون أو اتصال حي. لا تعديل على ملفات حمود أو أنتيغرافيتي أو الإنتاج.
+
+## تسليم أنتيغرافيتي — البند 6 من CAMPUS-248-PARALLEL-2123 على #248 (`3f06cecd`)
+- **الالتزام المدفوع:** [`3f06cecdb10a175e128556a2b326cd4658a2b2c4`](https://github.com/zozototo104-pixel/Academy/commit/3f06cecdb10a175e128556a2b326cd4658a2b2c4) (أُعيد إرساؤه على `24266f91` دون أي تعارض؛ قياس الأساس BEFORE كان على `319152ef`).
+- **الملفات المعدّلة/المضافة (6 فقط ضمن الحجز):** `src/components/campus/campus-avatars.ts`، `src/components/campus/campus-cast.ts`، `src/components/campus/campus-scene.ts`، `public/campus/ASSETS.md`، `tests/campus/scene-render-budget.test.ts` (جديد)، و`scripts/campus-perf-baseline.mjs` (جديد، محلي فقط وغير مربوط بـCI). لم يُمس أي ملف تنقل وظيفي أو مصعد أو شارة أو واجهة أو مكتب مدير أو `package.json`/CI/`e2e`/الخادم.
+- **ملخص التحسينات:**
+  - ترتيب التحميل: رسم البهو النشط فور جاهزية `visitor` و`reception` فقط، ثم تأجيل `woman-suit.glb` (أرضي ثم أول) ثم الأثاث (عامل واحد على الجوال الصغير، مع إعادة محاولة تلقائية واحدة ومسح الكاش للاسترداد). بقيت محاولات الزائر الثلاث كما هي لاختبار `campus-visitor-recovery`.
+  - كاش خامات موحد بمصدر GPU واحد (`textureCache`/`derivedTexture`) مع سقف `anisotropy` وإعادة محاولة للخامات الفاشلة، وضبط خامات Canvas في مكانها دون تسريب، وتأجيل `garden-night.webp` (`89 KB`) حتى تفعيل الوضع الليلي.
+  - دمج هندسة الطابق الأول الثابتة `mergeStatic(upper, ...)` مع حماية المجسمات المشتركة للشارات/الكرات وتحرير الهندسة المستبدلة والوسيطة.
+  - تحديث `AnimationMixer` للطابق النشط والشخصيات المرئية فقط + إضافة عدّادات `activeMixers`/`gpuGeometries`/`gpuTextures` + موازنة الإضاءتين في الطابق الأول + إعادة استخدام متجهات الكاميرا والـRaycaster.
+  - استجابة `webglcontextlost`/`webglcontextrestored` داخل المشهد، وتحرير كامل للموارد المستقلة والكاشات عند `dispose()`، وإضافة `mixer.uncacheRoot(body)` في `campus-cast.ts`.
+  - اتساق الشخصيات الـ12 (`CAMPUS_CHARACTER_LOOKS`): مقاييس متوازنة `0.98–1.01`، ألوان بدلات غير ساحقة للظلال، بلوزات وشعر متمايز لكل مكتب بنفس الطابق، `envMapIntensity` متوازن (`0.65` جلد/شعر، `0.48` ملابس) وخشونة جلد `0.64`، مع حفظ سياسة الموظفات الإناث، والاستقبال المميز، والرمز المحايد للمشرف المعيّن دون تخمين من الاسم، ولوحات الدكتور محمد التمثيلية ومجسم غرفته كما هي. موثقة في `public/campus/ASSETS.md`.
+- **قياس BEFORE (`319152ef`) مقابل AFTER (محاكاة Chromium SwiftShader: `390×844`, `dpr=2`, `4× CPU`, `Fast 3G 1.6Mbps/750Kbps/150ms` — ليست iPhone/Safari حقيقيًا):**
+  | المقياس | BEFORE | AFTER | الفرق |
+  |---|---:|---:|---|
+  | `msToReady` (أول مشهد تفاعلي) | 33,627 ms | 23,096 ms | **−10,531 ms (−31.3%)** |
+  | `beforeInteractive` (حجم / طلبات) | 2,809.3 KB / 21 | 2,096.6 KB / 19 | **−712.7 KB (−25.4%)** |
+  | `totalSettled` (حجم / طلبات / `/campus/`) | 4,076.8 KB / 33 (26) | 3,989.5 KB / 31 (25) | −87.3 KB / −2 req |
+  | `nightTextureLoadedOnDayInit` | `true` (89,288 B) | `false` | مؤجّل حتى الليلي |
+  | `firstCharacterMs` / `lobbyCharactersMs` | 20,421 ms / 20,421 ms | 23,096 ms / 23,096 ms | تزامن ظهور البهو |
+  | `allCoreCharactersMs` (`research`) | 33,627 ms | 38,642 ms | مؤجّل بعد أول إطار (`woman-suit` بدأ عند 32,948 ms) |
+  | `activeMixers` (أرضي بهو / أول ممر) | 12 (الكل) | **2** / **5** | توفير CPU للطابق المخفي |
+  | `gpuGeometries` / `gpuTextures` | غير مُسجَّل | 232 / 133 (F0) · 284 / 226 (F1 تراكمي) | قياس مضاف |
+  | `floor0Lobby` (`drawCalls` / `triangles`) | 439 / 522,924 | 439 / 522,924 | ثابت (`dpr=1`) |
+  | `floor1Corridor` (`drawCalls` / `triangles`) | 133 / 167,757 | 137 / 179,069 | **مقايضة صريحة:** +4 / +11,312 (+6.7%) عند النظر جنوبًا للمصعد لأن دمج المكاتب الشمالية يلغي قصّها (frustum culling) |
+  | تبديل الطابق (0→1 / 1→0) تحت `4× CPU` | 63,189 / 116,011 ms | 116,617 / 231,066 ms | تباطؤ في هذه الجلسة بسبب تزامن تحميل الأثاث المؤجل وترجمة خامات/مظللات الأول على SwiftShader |
+- **قياسات المكاتب الـ11 بعد التعديل (`drawCalls / triangles / activeMixers`):**
+  - الأرضي: `reception` 449 / 516,898 / 2 · `admissions` 110 / 115,120 / 2 · `finance` 94 / 105,609 / 3 · `supervisor` 150 / 205,998 / 4 · `exams-g0` 107 / 134,990 / 3 · `admin` 85 / 61,922 / 1 · `support` 95 / 100,143 / 2.
+  - الأول: `advisor` 84 / 111,428 / 4 · `lecturer` 83 / 111,416 / 4 · `faculty-exams` 63 / 78,146 / 2 · `research` 63 / 78,146 / 3.
+- **العينات البصرية والاسترداد (محليًا خارج Git في scratch):** التُقطت وفُحصت عينات التحميل والبهو وممر الأول والمكاتب الـ11 (`01`..`14`)، فتحسّن وضوح بدلة موظفة الاستقبال والموظفات (من أسود داكن إلى ألوان واضحة متمايزة مع لوحات عربية مقروءة). نجح فحص حقن `503` مرة واحدة على `woman-suit.glb` (`attempts: 2`, `recoveredWithoutReload: true`, كل الشخصيات الـ12 متصلة — `15-after-asset-retry.png`)، ونجح فحص `webglcontextlost` → الدليل الخفيف (`16-webgl-lost-fallback.png`) → إعادة التشغيل لمشهد 3D حي (`visitor: "ready"` — `17-webgl-recovered.png`).
+- **نتائج الفحوصات:**
+  - `bun run test:campus` بعد إعادة الإرساء على `3f06cecd`: **379 ناجح، 8 متخطّى (PostgreSQL)، 0 فاشل** (8,812 تحققًا في 80 ملفًا، 18.35 ث).
+  - `tsc --noEmit`: ناجح (`exit 0`). `eslint` على الملفات الأربعة: ناجح (`exit 0`). `next build`: ناجح (`exit 0` مع 4GB heap).
+  - `tests/e2e/campus-visitor-recovery.spec.ts` محليًا بالإعداد الافتراضي: **لم يمر (`E2E_EXIT=124` timeout)** لأن `playwright.config.ts` لا يمرّر `--use-angle=swiftshader` في بيئة Linux بلا GPU؛ يحتاج تأكيدًا في CI على `3f06cecd`.
+- **ما لم يُثبت بعد:** أداء iPhone/Safari الحقيقي، قبول المعاينة المستضافة على `3f06cecd`، والمراجعة المتقاطعة من بقية الفريق (خصوصًا التحقق من أثر مقايضة ممر الطابق الأول وتبديل الطابق). لا دمج ولا إنتاج.
