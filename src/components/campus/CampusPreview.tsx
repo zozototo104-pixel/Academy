@@ -707,14 +707,14 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
   const arrived=!!destination && (nearId===destination.id || hall===destination.id || (inLibrary && destination.id==="library"));
   const hallLabel=hall && hidden.includes(hall) ? undefined : halls.find(h=>h.id===hall)?.role;
 
-  return (
-    <main dir="rtl" data-campus-live={status==="ready" ? "" : undefined} className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
-      {!activity && !service && !library && !talkingTo && !showMap && !todayBusy && !todayManual &&
-        <div className={simpleView?"absolute inset-x-3 top-2 z-[60] flex justify-center pointer-events-none":"absolute inset-x-3 top-[max(6.5rem,calc(env(safe-area-inset-top)+5.5rem))] z-[60] flex justify-center pointer-events-none"}>
-        <TodayTasksBadge viewer={todayViewer} directoryMode={simpleView}
+  const todayBadge = !activity && !service && !library && !talkingTo && !showMap && !todayBusy && !todayManual &&
+    <TodayTasksBadge viewer={todayViewer} directoryMode={simpleView}
           state={todayRead.status==="ready" ? {status:"ready",tasks:todayRead.snapshot.tasks} : {status:todayRead.status}}
           onRetry={refreshToday} onWalkSelf={(task,target)=>chooseTodayWalk(task,target,false)}
-          onWalkAuto={(task,target)=>chooseTodayWalk(task,target,true)}/></div>}
+          onWalkAuto={(task,target)=>chooseTodayWalk(task,target,true)}/>;
+
+  return (
+    <main dir="rtl" data-campus-live={status==="ready" ? "" : undefined} className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
       {!activity && !service && !talkingTo && !showMap && (todayNotice || todayManual || todayBusy) &&
         <aside className="absolute bottom-28 left-3 z-[65] max-w-[min(85vw,22rem)] space-y-2 rounded-xl bg-slate-950 p-3 text-sm">
           {!!todayNotice && <p role="status">{todayNotice}</p>}
@@ -866,14 +866,15 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
         </div>
       )}
 
+      <div className={`pointer-events-none absolute inset-x-0 z-20 flex flex-col items-center gap-2 px-2 ${degraded.length ? "top-36" : "top-[104px] sm:top-24"}`}>
       <nav aria-label={showVisitNav ? "دليل الزيارة" : undefined}
-        className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center gap-1.5 px-2 text-xs font-bold [&_button]:pointer-events-auto sm:gap-2 ${degraded.length ? "top-36" : "top-[104px] sm:top-24"}`}>
+        className="flex w-full flex-wrap items-center justify-center gap-1.5 text-xs font-bold [&_button]:pointer-events-auto sm:gap-2">
         {showVisitNav && <>
-          {stairs && <div className="absolute top-12 flex max-w-full gap-2">
+          {stairs && <div className="order-last flex w-full justify-center gap-2">
             {stairs && <button type="button" onClick={() => {setOverview(false); apiRef.current?.stairs(!up);}} className="rounded-xl bg-teal-800 p-3">{up ? "انزل الدرج" : "اصعد الدرج"}</button>}
           </div>}
           {!stairs && !destination && up && !wing && room === "lobby" && (
-            <div className="absolute top-12 flex gap-2">
+            <div className="order-last flex w-full justify-center gap-2">
               <button type="button" onClick={() => visit("contact")} className="rounded-xl bg-teal-900 px-4 py-2">المشرف</button>
               <button type="button" onClick={() => visit("lecture")} className="rounded-xl bg-teal-900 px-4 py-2">المحاضِرة</button>
             </div>
@@ -886,6 +887,8 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
             hide={!showVisitNav || !!activity || !!library || !!service}/>
         </div>}
       </nav>
+        {showVisitNav && todayBadge}
+      </div>
       {showMap && <CampusMap hidden={hidden} counts={live?.counts} api={apiRef} close={closeMap} choose={openStop} current={destination} canWalk={status==="ready"}/>}
       {status==="ready" && !talkingTo && !showMap && <>
         {destination && <Navigator api={apiRef} stop={destination} open={openMap} arrived={arrived} goFloor={()=>goFloor(floorOf(destination.id))} cancel={()=>{cancelTodayWalk();setTodayNotice("");apiRef.current?.guide(null);setDestination(null);}}/>}
@@ -919,8 +922,9 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
       )}
 
       {simpleView && !talkingTo && (
-        <section className="absolute inset-0 z-40 overflow-y-auto bg-[#0c1424] p-4 pt-24">
+        <section className="absolute inset-0 z-40 overflow-y-auto bg-[#0c1424] p-4 pt-5">
           <div className="mx-auto max-w-xl">
+            {todayBadge && <div className="mb-3 flex justify-center">{todayBadge}</div>}
             <a href={exitHref} className="mb-3 inline-block rounded-full bg-white/10 px-4 py-2">خروج</a>
             <span aria-hidden="true" className="mb-2 block h-12 w-12 bg-contain bg-center bg-no-repeat" style={{ backgroundImage: "url(/aact-logo.png)" }} />
             <h2 ref={fallbackTitleRef} tabIndex={-1} className="mb-1 text-lg font-black">{status === "simple" ? "دليل مكاتب الأكاديمية" : "تعذّر تشغيل العرض ثلاثي الأبعاد على هذا الجهاز"}</h2>

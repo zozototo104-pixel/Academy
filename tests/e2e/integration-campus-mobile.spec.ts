@@ -350,6 +350,18 @@ test('iPhone gate: characters attach and map research frames desk and person', a
 test('phone renders the activity building, walks in the lecture room and returns by lift', async ({ page }) => {
   test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
   test.setTimeout(420_000)
+  let available=false
+  let resume!:()=>void
+  const loading=new Promise<void>(resolve=>{resume=resolve})
+  const deadline=new Date(Date.now()+3600000).toISOString()
+  await page.route('**/api/campus/today',async route=>{
+    if(!available)return route.fulfill({status:503,json:{code:'TODAY_UNAVAILABLE'}})
+    await loading
+    return route.fulfill({json:{
+    accountId:'qa-learner',checkedAt:new Date().toISOString(),
+    tasks:[{kind:'assignment',resourceId:'work-1',programId:'qa',programTitle:'برنامج تجريبي',title:'واجب القاعة',dueAt:deadline}],
+    }})
+  })
   // A guest must stop at the door. Keep all rendering, motion and lift
   // assertions below for an eligible learner with a scheduled human cohort.
   await page.route('**/api/campus/context', route=>route.fulfill({json:{
@@ -378,7 +390,29 @@ test('phone renders the activity building, walks in the lecture room and returns
   }
   const floors=['الأرضي · البهو','الأول · الشؤون الأكاديمية','الثاني · الأنشطة']
   const panel=page.getByRole('dialog',{name:'المصعد · اختر الطابق'})
-  await reachable(page.getByRole('button',{name:/^المكتب المباشر/}))
+  const office=page.getByRole('button',{name:/^المكتب المباشر/})
+  const badge=page.getByRole('region',{name:'عليك اليوم'})
+  const controls=async()=>{
+    for (const [width,height] of [[390,844],[320,568]]) {
+      await page.setViewportSize({width,height})
+      await reachable(office)
+      await reachable(button('المصعد ↕'))
+    }
+  }
+  await expect(badge.getByRole('alert')).toContainText('تعذّر التحقق')
+  await controls()
+  available=true
+  await badge.getByRole('button',{name:'أعد المحاولة'}).tap()
+  await expect(page.getByText('جارٍ التحقق…',{exact:true})).toBeVisible()
+  await controls()
+  resume()
+  const toggle=badge.getByRole('button',{name:/تسليم واجب قريب/}).first()
+  await expect(toggle).toBeVisible()
+  await controls()
+  await toggle.tap()
+  await expect(badge.getByText(/واجب القاعة/)).toBeVisible()
+  await controls()
+  await toggle.tap()
   for (const [from,to] of [[2,1],[1,0],[0,1],[1,2]]) {
     await tapScene(button('المصعد ↕'))
     await expect(panel).toBeVisible()
