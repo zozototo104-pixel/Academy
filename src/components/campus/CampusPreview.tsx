@@ -599,6 +599,14 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     if (!stop || hidden.includes(target)) {setTodayNotice("وجهة المهمة غير متاحة الآن.");return;}
     const selected={accountId:todayRead.snapshot.accountId,task,destination:target};
     const api=apiRef.current;
+    if (simpleView) {
+      const controller = new AbortController();
+      todayControl.current=controller;
+      setTodayBusy(true);
+      setTodayNotice("جارٍ التحقّق من المهمة…");
+      void finishTodayArrival(selected,controller);
+      return;
+    }
     if (!api || status!=="ready") {
       // Directory mode is an explicit non-3D alternative; never pretend the visitor walked.
       setTodayNotice("المشي غير متاح في وضع الدليل. استخدم «افتح من الدليل».");
@@ -702,10 +710,11 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
   return (
     <main dir="rtl" data-campus-live={status==="ready" ? "" : undefined} className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
       {!activity && !service && !library && !talkingTo && !showMap && !todayBusy && !todayManual &&
-        <TodayTasksBadge viewer={todayViewer}
+        <div className={simpleView?"absolute inset-x-3 top-2 z-[60] flex justify-center pointer-events-none":"absolute inset-x-3 top-[max(6.5rem,calc(env(safe-area-inset-top)+5.5rem))] z-[60] flex justify-center pointer-events-none"}>
+        <TodayTasksBadge viewer={todayViewer} directoryMode={simpleView}
           state={todayRead.status==="ready" ? {status:"ready",tasks:todayRead.snapshot.tasks} : {status:todayRead.status}}
           onRetry={refreshToday} onWalkSelf={(task,target)=>chooseTodayWalk(task,target,false)}
-          onWalkAuto={(task,target)=>chooseTodayWalk(task,target,true)}/>}
+          onWalkAuto={(task,target)=>chooseTodayWalk(task,target,true)}/></div>}
       {!activity && !service && !talkingTo && !showMap && (todayNotice || todayManual || todayBusy) &&
         <aside className="absolute bottom-28 left-3 z-[65] max-w-[min(85vw,22rem)] space-y-2 rounded-xl bg-slate-950 p-3 text-sm">
           {!!todayNotice && <p role="status">{todayNotice}</p>}

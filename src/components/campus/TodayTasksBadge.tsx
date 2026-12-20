@@ -13,7 +13,8 @@ const dot="inline-flex min-h-6 min-w-6 animate-pulse items-center justify-center
 // One simple red badge: a few words about the single most important task.
 // The rest stay ordered inside, opened on press — nothing stacked on entry
 // and no repeat of the existing notifications' text.
-export function TodayTasksBadge({viewer,state,onWalkSelf,onWalkAuto,onRetry}:{
+export function TodayTasksBadge({viewer,state,onWalkSelf,onWalkAuto,onRetry,directoryMode=false}:{
+  directoryMode?:boolean;
   viewer:"student"|"guest"|"admin"|"supervisor";
   state:TodayTasksState;
   onWalkSelf:(task:CampusTodayTask,destination:string)=>void;
@@ -40,7 +41,7 @@ export function TodayTasksBadge({viewer,state,onWalkSelf,onWalkAuto,onRetry}:{
       <span className="flex-1 break-words">{shortPhrase(top)}</span>
       {tasks.length>1&&<span className="text-xs font-normal">و{tasks.length-1} غيرها</span>}
     </button>
-    {open&&<ul className="max-h-[50dvh] space-y-2 overflow-y-auto">
+    {open&&<ul className="max-h-[min(50dvh,calc(100dvh-13rem))] space-y-2 overflow-y-auto">
       {tasks.map(task=>{
         const key=taskKey(task);
         const expired=isExpiredStudyTask(task);
@@ -51,7 +52,9 @@ export function TodayTasksBadge({viewer,state,onWalkSelf,onWalkAuto,onRetry}:{
             <span className="block">{shortPhrase(task)}</span>
             <span className="block text-xs font-normal">{task.title} · {task.programName}</span>
           </button>
-          {chosenKey===key&&<div className="mt-2 flex flex-wrap gap-2">
+          {chosenKey===key&&directoryMode&&<button type="button" className={button+" mt-2 w-full bg-teal-800 text-white"}
+            onClick={()=>onWalkSelf(task,todayTaskDestination(task))}>افتح من الدليل</button>}
+          {chosenKey===key&&!directoryMode&&<div className="mt-2 flex flex-wrap gap-2">
             <button type="button" className={button+" bg-teal-800 text-white"}
               onClick={()=>onWalkSelf(task,todayTaskDestination(task))}>
               {expired?"أمشي بنفسي لموظفة الالتماسات":"أمشي بنفسي"}</button>

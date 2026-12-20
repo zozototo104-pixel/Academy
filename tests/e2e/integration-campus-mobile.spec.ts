@@ -407,3 +407,37 @@ test('guest sees the lecture door without entering the activity floor', async ({
   await expect(door.getByRole('link')).toHaveAttribute('href','/apply')
   await expect(canvas).toHaveAttribute('data-floor','0')
 })
+
+test('the directory keeps Today tappable and rechecks a changed assignment before opening it',async({page})=>{
+  const title='واجب المراجعة التجريبي'
+  const program={id:'qa',title:'برنامج تجريبي',state:'active',study:true,studyMode:'AI_SELF_STUDY'}
+  let due=Date.now()+3600000
+  await page.route('**/api/campus/context',route=>route.fulfill({json:{
+    role:'STUDENT',name:'QA',programs:[program],cards:[],
+  }}))
+  await page.route('**/api/campus/today',route=>route.fulfill({json:{
+    accountId:'qa-learner',checkedAt:new Date().toISOString(),
+    tasks:[{kind:'assignment',resourceId:'work-1',programId:program.id,programTitle:program.title,title,dueAt:new Date(due).toISOString()}],
+  }}))
+  let opened=0
+  await page.route('**/campus/work/qa/assignments?item=work-1',route=>{
+    opened++
+    return route.fulfill({contentType:'text/html',body:'<p>work-1</p>'})
+  })
+  await page.goto('/campus#directory',{waitUntil:'domcontentloaded'})
+  const badge=page.getByRole('region',{name:'عليك اليوم'})
+  const choose=async()=>{
+    await badge.getByRole('button',{name:/تسليم واجب قريب/}).first().tap()
+    await badge.getByRole('button',{name:new RegExp(title)}).tap()
+  }
+  await choose()
+  due+=3600000
+  await badge.getByRole('button',{name:'افتح من الدليل'}).tap()
+  await expect(page.getByText(/تغيّرت المهمة أو انتهى موعدها/)).toBeVisible()
+  expect(opened).toBe(0)
+  await choose()
+  await badge.getByRole('button',{name:'افتح من الدليل'}).tap()
+  await expect(page.frameLocator('iframe[name=academy-campus-service]').getByText('work-1')).toBeVisible()
+  expect(opened).toBe(1)
+  await expect(page).toHaveURL(/campus#directory$/)
+})
