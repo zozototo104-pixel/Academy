@@ -6,8 +6,7 @@ import {getCurrentUser} from '@/lib/auth'
 import {db} from '@/lib/db'
 import {campusRateLimitResponse} from '@/lib/campus-rate-limit'
 import {canFileDirectorRecommendation,directorRecommendationConfig,directorRecommendationId,directorRecommendationNotice} from '@/lib/campus-director-recommendations'
-import {readDirectorCases} from '@/lib/campus-director-read'
-import {isVerifiedStudent} from '@/lib/student-record-ownership'
+import {directorMayOwnCase,readDirectorCases} from '@/lib/campus-director-read'
 
 export const dynamic='force-dynamic'
 const headers={'Cache-Control':'private, no-store',Vary:'Cookie, Authorization'}
@@ -19,7 +18,7 @@ const adminFields={...ownerFields,executionRef:true,verifiedAt:true,caseDecidedA
 
 async function freshCase(tx:Tx,ownerId:string,record:{caseId:string;caseType:string;caseDecidedAt:Date}) {
   const owner=await tx.user.findUnique({where:{id:ownerId},select:applicantFields})
-  if(!owner||owner.status!=='ACTIVE'||!isVerifiedStudent(owner))return null
+  if(!owner||!directorMayOwnCase(owner))return null
   const cases=await readDirectorCases(owner,tx)
   return cases.find(item=>item.caseId===record.caseId&&item.type===record.caseType&&item.decidedAt===record.caseDecidedAt.toISOString())??null
 }
@@ -39,7 +38,7 @@ export async function GET(req:NextRequest){
       !['ALL','PENDING','APPROVED_NOT_EXECUTED','EXECUTED','REJECTED'].includes(filter))return send({code:'DIRECTOR_INVALID_REQUEST'},400)
     const approver=actor.role==='ADMIN'&&actor.id===config.approver
     const author=actor.role==='ADMIN'&&actor.id===config.author
-    if(!approver&&!author&&!isVerifiedStudent(actor))return send({code:'DIRECTOR_SCOPE_UNAVAILABLE'},403)
+    if(!approver&&!author&&!directorMayOwnCase(actor))return send({code:'DIRECTOR_SCOPE_UNAVAILABLE'},403)
     if(req.nextUrl.searchParams.get('cap')==='1')
       return approver||author?send({access:approver?'approver':'author'}):send({code:'DIRECTOR_SCOPE_UNAVAILABLE'},403)
     const limited=await campusRateLimitResponse(req,'office',headers,'director-rec:'+actor.id)
@@ -186,7 +185,9 @@ export async function POST(req:NextRequest){
       if(mark.count!==1)return {status:409,code:'DIRECTOR_RECOMMENDATION_ALREADY_DECIDED'}
       await tx.notification.create({data:{...notice,body:action==='reject'
         ?'رُفضت التوصية. راجع سبب القرار داخل مكتبك الخاص.'
-        :'اعتُمدت التوصية ولم تُنفّذ. راجع خطوات إعادة النظر داخل المكتب.'}})
+        :recommendation.caseType==='UNIT_PROPOSAL_REJECTED'
+          ?'اعتُمدت مراجعة مقترح المنهج ولم تُنفّذ. قرار المقترح الرسمي لم يتغيّر.'
+          :'اعتُمدت التوصية ولم تُنفّذ. راجع خطوات إعادة النظر داخل المكتب.'}})
       // A decision about the recommendation is not an academic/financial execution.
       return {status:200,code:status}
     },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable})

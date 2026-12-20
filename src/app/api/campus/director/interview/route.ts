@@ -2,10 +2,9 @@ import {Prisma} from '@prisma/client'
 import {NextRequest,NextResponse} from 'next/server'
 import {getCurrentUser} from '@/lib/auth'
 import {db} from '@/lib/db'
-import {isVerifiedStudent} from '@/lib/student-record-ownership'
 import {campusRateLimitResponse} from '@/lib/campus-rate-limit'
 import {directorRecommendationConfig,directorRecommendationId} from '@/lib/campus-director-recommendations'
-import {readDirectorCases} from '@/lib/campus-director-read'
+import {directorMayOwnCase,readDirectorCases} from '@/lib/campus-director-read'
 
 export const dynamic='force-dynamic'
 const headers={'Cache-Control':'private, no-store',Vary:'Cookie, Authorization'}
@@ -16,7 +15,7 @@ const projection={id:true,senderRole:true,body:true,createdAt:true} as const
 
 async function interview(tx:Tx,actor:Actor,author:string,id:string,now:Date):Promise<{bookingId:string;senderRole:'REVIEWER'|'STUDENT'}|'CLOSED'|'CHANGED'|null>{
   const reviewer=actor.role==='ADMIN'&&actor.id===author
-  if (actor.status!=='ACTIVE'||(!reviewer&&!isVerifiedStudent(actor)))return null
+  if (actor.status!=='ACTIVE'||(!reviewer&&!directorMayOwnCase(actor)))return null
   const booking=await tx.campusDirectorBooking.findFirst({
     where:{id,...(reviewer?{}:{ownerId:actor.id})},select:{
       id:true,ownerId:true,caseId:true,caseType:true,caseDecidedAt:true,
@@ -25,10 +24,10 @@ async function interview(tx:Tx,actor:Actor,author:string,id:string,now:Date):Pro
   })
   if(!booking)return null
   if(booking.state!=='IN_SESSION'||!booking.enteredAt||booking.startsAt>now||booking.endsAt<=now)return 'CLOSED'
-  const student=reviewer?await tx.user.findFirst({where:{id:booking.ownerId,status:'ACTIVE'},
+  const owner=reviewer?await tx.user.findFirst({where:{id:booking.ownerId,status:'ACTIVE'},
     select:{id:true,email:true,role:true,emailVerifiedAt:true,status:true}}):actor
-  if(!student||!isVerifiedStudent(student))return null
-  const fresh=await readDirectorCases(student,tx)
+  if(!owner||!directorMayOwnCase(owner))return null
+  const fresh=await readDirectorCases(owner,tx)
   if(!fresh.some(row=>row.caseId===booking.caseId&&row.type===booking.caseType&&row.decidedAt===booking.caseDecidedAt.toISOString()))
     return 'CHANGED'
   return {bookingId:booking.id,senderRole:reviewer?'REVIEWER':'STUDENT'}
