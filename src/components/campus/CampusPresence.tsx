@@ -3,7 +3,7 @@ import {useEffect,useMemo,useRef,useState} from "react";
 import type {Location,Social} from "../../lib/campus-layout";
 import type {Person,seating} from "./campus-seats";
 import type {Program} from "./CampusDesk";
-import {readLectureSeat,rememberLectureSeat,forgetLectureSeat} from "./lecture-return";
+import {readLectureSeat,rememberLectureSeat} from "./lecture-return";
 import {halls} from "./campus-data";
 
 const path="/api/campus/presence";
@@ -51,7 +51,9 @@ export function useRoom<T extends {people:Person[];returnKey?:string}>(url:strin
         const value=await r.json();
         if(controller.signal.aborted||mine!==sequence.current)return;
         if(r.status===409&&seat!==undefined){setSeat(undefined);setPending(undefined);notify("مقعد "+seat+" مشغول. اختر مقعدًا آخر.");report("");return;}
-        if(!r.ok){if(r.status===403||r.status===401){if(lecture&&previous)forgetLectureSeat(previous.key);show(undefined);if(seat!==undefined){setSeat(undefined);setPending(undefined);notify("تعذّر حجز مقعد "+seat+".");}report(value.error||"لم يعد اللقاء متاحًا.");return;}throw Error();}
+        // This denial does not say whether the stored marker belongs to this room.
+        // The authorized lecture list validates or clears it before restoration.
+        if(!r.ok){if(r.status===403||r.status===401){show(undefined);if(seat!==undefined){setSeat(undefined);setPending(undefined);notify("تعذّر حجز مقعد "+seat+".");}report(value.error||"لم يعد اللقاء متاحًا.");return;}throw Error();}
         else {
           const seated=(value as T).people?.find(person=>person.mine)?.seat;
           if(lecture&&seated&&value.returnKey){
