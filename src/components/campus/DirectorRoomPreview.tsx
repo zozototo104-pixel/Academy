@@ -1,0 +1,115 @@
+"use client";
+
+import {useEffect,useRef,useState} from "react";
+import type {DIRECTOR_OFFICE_VIEWS} from "./director-office-scene";
+
+type View=keyof typeof DIRECTOR_OFFICE_VIEWS;
+
+// Visual QA only. Entering the scene cannot create a booking or open audio/video.
+export function DirectorRoomPreview() {
+  const canvas=useRef<HTMLCanvasElement>(null);
+  const move=useRef<(view:View,instant?:boolean)=>void>(()=>{});
+  const [view,select]=useState<View>("entrance");
+  const [status,report]=useState<"loading"|"ready"|"fallback">("loading");
+
+  useEffect(()=>{
+    const element=canvas.current;
+    if(!element)return;
+    let active=true;
+    let frame=0;
+    let lost=false;
+    let close=()=>{};
+    const stop=()=>{
+      if(!active)return;
+      lost=true;
+      cancelAnimationFrame(frame);
+      move.current=()=>{};
+      report("fallback");
+    };
+    element.addEventListener("webglcontextlost",stop);
+    void Promise.all([import("three"),import("./director-office-scene")]).then(([T,office])=>{
+      if(!active)return;
+      const renderer=new T.WebGLRenderer({canvas:element,antialias:true});
+      close=()=>renderer.dispose();
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5));
+      renderer.outputColorSpace=T.SRGBColorSpace;
+      renderer.toneMapping=T.ACESFilmicToneMapping;
+      renderer.toneMappingExposure=1.05;
+      const {scene,dispose}=office.createDirectorOfficeScene();
+      close=()=>{dispose();renderer.dispose()};
+      const camera=new T.PerspectiveCamera(57,16/9,.065,25);
+      const target=new T.Vector3();
+      const render=()=>renderer.render(scene,camera);
+      const resize=()=>{
+        if(!active || lost || !element.clientWidth || !element.clientHeight)return;
+        const {clientWidth:w,clientHeight:h}=element;
+        renderer.setSize(w,h,false);
+        camera.aspect=w/h;
+        camera.fov=w<h*1.3?67:57;
+        camera.updateProjectionMatrix();
+        render();
+      };
+      move.current=(next,instant)=>{
+        cancelAnimationFrame(frame);
+        const positions=office.DIRECTOR_OFFICE_VIEWS[next];
+        const at=new T.Vector3(...positions.eye);
+        const to=new T.Vector3(...positions.target);
+        if(instant || window.matchMedia("(prefers-reduced-motion: reduce)").matches){
+          camera.position.copy(at);target.copy(to);camera.lookAt(target);render();return;
+        }
+        const from=camera.position.clone(), oldTarget=target.clone(), start=performance.now();
+        const animate=(now:number)=>{
+          if(!active)return;
+          const elapsed=Math.min(1,(now-start)/650);
+          const ease=elapsed*elapsed*(3-2*elapsed);
+          camera.position.lerpVectors(from,at,ease);
+          target.lerpVectors(oldTarget,to,ease);
+          camera.lookAt(target);
+          render();
+          if(elapsed<1)frame=requestAnimationFrame(animate);
+        };
+        frame=requestAnimationFrame(animate);
+      };
+      const observer=new ResizeObserver(resize);
+      observer.observe(element);
+      close=()=>{observer.disconnect();dispose();renderer.dispose()};
+      move.current("entrance",true);
+      resize();
+      report("ready");
+    }).catch(()=>{
+      close();close=()=>{};
+      stop();
+    });
+    return ()=>{
+      active=false;
+      cancelAnimationFrame(frame);
+      move.current=()=>{};
+      element.removeEventListener("webglcontextlost",stop);
+      close();
+    };
+  },[]);
+
+  function go(next:View,instant=false){select(next);move.current(next,instant)}
+
+  const button="min-h-11 rounded-lg border border-teal-800 px-4 py-2 text-sm font-bold text-teal-950 hover:bg-teal-50 disabled:opacity-50";
+  return <section className="space-y-3">
+    <div className="relative overflow-hidden rounded-2xl bg-[#172633]">
+      <canvas ref={canvas} hidden={status==="fallback"} aria-label="المشهد ثلاثي الأبعاد لمكتب الدكتور محمد"
+        className={status==="fallback"?"hidden":"block aspect-[4/3] w-full sm:aspect-auto sm:h-[min(58dvh,520px)]"}/>
+      {status==="loading"&&<p role="status" className="absolute bottom-3 right-3 rounded-lg bg-black/75 p-2 text-white">جارٍ تجهيز المكتب…</p>}
+      {status==="fallback"&&<div className="space-y-2 p-5 text-white">
+        <h2 className="font-bold">معاينة نصية للمكتب</h2>
+        <p>لم يتوفر العرض الثلاثي الأبعاد على هذا الجهاز. لا يزال بإمكانك معاينة تسلسل الدخول والاقتراب والجلوس.</p>
+      </div>}
+    </div>
+    <nav aria-label="معاينة الحركة في المكتب" className="flex flex-wrap gap-2">
+      <button type="button" className={button} onClick={()=>go("entrance",true)} disabled={status==="loading"||view==="entrance"}>المدخل</button>
+      <button type="button" className={button} onClick={()=>go("approach")} disabled={status==="loading"||view==="approach"}>ادخل المكتب</button>
+      <button type="button" className={button} onClick={()=>go("seat")} disabled={status==="loading"||view!=="approach"}>اجلس أمام المكتب</button>
+      <button type="button" className={button} onClick={()=>go("seat",true)} disabled={status==="loading"||view==="seat"}>تخطّي المشي</button>
+    </nav>
+    <p role="status" className="text-sm text-slate-700">
+      {view==="entrance"?"أنت عند مدخل مكتب الدكتور محمد.":view==="approach"?"دخلت المكتب، ومقعد الزائر أمامك.":"جلست في مقعد الزائر. الشخصية والمقابلة ليستا مفعّلتين في هذه المعاينة."}
+    </p>
+  </section>;
+}
