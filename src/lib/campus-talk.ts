@@ -273,7 +273,7 @@ function certificateDocumentReply(context: CampusContext, programId?: string): C
 export function answerCampusQuestion(query: Question, context: CampusContext, previous?: string): CampusReply | null {
   const restriction = restrictedCampusAccount(context)
   const publicTopic = /منح|اعفا|برامج|برنامج|تسجيل|اسجل|انماط|اقسام|زائر|رسوم|دفع|تقسيط|مكتب|قاعات|تحقق من شهاد/.test(normalize(query.question))
-  const personalTopic = /فاتورتي|طلبي|حسابي|شهادتي|مشرفي|محاضرتي|تقدمي|دراستي|امتحاني|رسالتي|مواعيدي/.test(normalize(query.question))
+  const personalTopic = /برنامجي|تسجيلي|وحداتي|واجباتي|اختباراتي|محاولاتي|فاتورتي|فواتيري|طلبي|حسابي|شهادتي|شهاداتي|مشرفي|محاضرتي|محاضراتي|تقدمي|دراستي|امتحاني|امتحاناتي|رسالتي|مواعيدي/.test(normalize(query.question))
   const staleProgram = !!query.programId && !context.programs.some(p=>p.id===query.programId) && !context.cards.some(c=>c.programId===query.programId)
   if (restriction && (staleProgram || !(restriction.intent === 'verify-email' && publicTopic && !personalTopic)))
     return { desk: 'support', intent: restriction.intent, answer: restriction.message,
@@ -561,7 +561,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       }
       const raise = /(?:ارفع|رفع).{0,24}(?:نتيج|درج).{0,16}اعتماد/.test(text)
       const lines = records.map((c,i)=>(i+1)+') '+c.title+' — '+c.detail)
-      if (!records.some(c=>c.label==='امتحانات البرنامج')) lines.push('لا يظهر رصيد موثّق لامتحانات الوحدات والفصول. راجع حالة الدراسة في البرنامج.')
+      if (!records.some(c=>c.label==='امتحانات البرنامج')) lines.push(record.note ?? 'لا يظهر رصيد موثّق لامتحانات الوحدات والفصول. راجع حالة الدراسة في البرنامج.')
       const actions = Array.from(new Map(records.map(c=>[c.href,action(c)])).values())
       return {desk:'exams-appeals',intent:raise ? 'raise-result' : 'exam-records',
         answer:[title,raise ? 'راجع حالة رفع كل فصل في لوحة النتائج أدناه. إذا ظهر «مراجعة ورفع نتيجة الفصل» راجع الأعمال الناقصة قبل التأكيد. السؤال وحده لا يرفع النتيجة.' : '',...lines].filter(Boolean).join('\n'),
@@ -588,7 +588,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       return {desk:stateDesk,intent:'progress',
         answer: [title, graduate ? 'أنت خريج هذا البرنامج، تخرجت وانتهى الإشراف، ولا محاولات امتحان جديدة أو محاضرات أو التماس إعادة فتح لهذا التسجيل.' :
           expired ? 'انتهت مدة الدراسة. راجع التجديد من البرنامج.' : 'أنت مسجّل في هذا البرنامج.',
-          progress?.detail ?? 'لا يظهر تقدّم وحدات مؤكد لهذا التسجيل. راجع صفحة البرنامج.'].join('\n'),
+          progress?.detail ?? record.note ?? 'لا يظهر تقدّم وحدات مؤكد لهذا التسجيل. راجع صفحة البرنامج.'].join('\n'),
         actions: graduate ? [{label:'الانتقال لقاعة الخريجين',href:'/campus/graduation'}] :
           expired ? [{label:'مراجعة التجديد',href:programPage}] :
           [progress ? action(progress) : {label:'فتح البرنامج',href:'/dashboard/program/'+encodeURIComponent(record.id)}] }

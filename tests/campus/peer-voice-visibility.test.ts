@@ -5,7 +5,9 @@ test('a classroom voice call releases the microphone on hide and cannot restart 
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
     const cleanup=[]
+    const react={...await import('react')}
     mock.module('react',()=>({
+      ...react,
       useState:v=>[v,()=>{}], useRef:v=>({current:v}),
       useEffect:fn=>{const release=fn();if(release)cleanup.push(release)},
     }))

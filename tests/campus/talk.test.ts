@@ -286,3 +286,21 @@ test('a catalogue card alone cannot answer a personal thesis question',()=>{
   const context:CampusContext={...student,role:'STUDENT',cards:[...student.cards,offer]}
   expect(answerCampusQuestion({desk:'research',programId:'offer',question:'شو وضع رسالتي؟'},context)).toBeNull()
 })
+
+test('a public keyword never turns an unverified personal request into guest advice',()=>{
+  const context:CampusContext={...guest,role:'UNVERIFIED',name:'ليلى'}
+  for(const question of ['شو برنامجي وشو عليا قراءة','شو محاولاتي في البرنامج؟','وين محاضراتي بعد التسجيل؟','شو فواتيري وطرق الدفع؟']){
+    const reply=answerCampusQuestion({desk:'lecturer',question},context)
+    expect(reply?.intent).toBe('verify-email')
+    expect(reply?.answer).toContain('ليلى')
+    expect(reply?.answer).not.toContain('كزائر')
+  }
+  expect(answerCampusQuestion({desk:'lecturer',question:'ما البرامج والمنح المتاحة؟'},context)?.intent).not.toBe('verify-email')
+})
+test('when study is closed, the office uses the same phase explanation as the door',()=>{
+  const note='تم تعيين المشرف بانتظار التفعيل'
+  const context:CampusContext={role:'STUDENT',name:'QA',cards:[],programs:[{title:'QA',id:'p',state:'active',note,study:false,supervisor:null}]}
+  for(const question of ['شو برنامجي وشو عليا قراءة','شو عليا امتحانات','كم محاولة بقيت لي؟']){
+    expect(answerCampusQuestion({desk:'lecturer',question,programId:'p'},context)?.answer).toContain(note)
+  }
+})
