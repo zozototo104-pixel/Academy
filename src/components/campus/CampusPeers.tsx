@@ -6,9 +6,9 @@ import type {Person} from './campus-seats'
 type Share=Dispatch<SetStateAction<Social|undefined>>
 const button='rounded-xl bg-teal-800 px-3 py-2 text-white disabled:opacity-60'
 const fresh=():Social=>({key:crypto.randomUUID()})
-type VoiceLink={ice?:Contact['ice'];channel:string;initiator:boolean;description?:Description;share:Share}
+type VoiceLink={ice?:Contact['ice'];channel:string;initiator:boolean;description?:Description;share:Share;stopWhenHidden?:boolean}
 
-export function DirectVoice({channel,initiator,description,share,ice}:VoiceLink){
+export function DirectVoice({channel,initiator,description,share,ice,stopWhenHidden=false}:VoiceLink){
   const [configuration]=useState(ice)
   const output=useRef<HTMLAudioElement>(null)
   const incoming=useRef<(d:Description)=>void>(()=>{})
@@ -66,9 +66,28 @@ export function DirectVoice({channel,initiator,description,share,ice}:VoiceLink)
     }
     let pending:Description|undefined
     incoming.current=d=>{pending=d}
-    void start().catch(fail)
-    return ()=>{clearTimeout(deadline);stop()}
-  },[channel,initiator,share,configuration])
+    function leaveVisibleRoom(){
+      if(closed)return
+      clearTimeout(deadline)
+      stop()
+      say('توقّف الصوت عند مغادرة الصفحة. ابدأ اتصالًا جديدًا عند العودة.')
+    }
+    function checkVisibility(){if(document.hidden)leaveVisibleRoom()}
+    if(stopWhenHidden){
+      document.addEventListener('visibilitychange',checkVisibility)
+      window.addEventListener('pagehide',leaveVisibleRoom)
+    }
+    if(stopWhenHidden&&document.hidden)leaveVisibleRoom()
+    else void start().catch(fail)
+    return ()=>{
+      if(stopWhenHidden){
+        document.removeEventListener('visibilitychange',checkVisibility)
+        window.removeEventListener('pagehide',leaveVisibleRoom)
+      }
+      clearTimeout(deadline)
+      if(!closed)stop()
+    }
+  },[channel,initiator,share,configuration,stopWhenHidden])
   useEffect(()=>{if(description)incoming.current(description)},[description])
   return <div><p role="status">{status}</p><audio ref={output} autoPlay controls className="max-w-full" aria-label="صوت الزميل"/></div>
 }
@@ -158,7 +177,7 @@ function Conversation({peer,contact,social,share}:{peer:Peer;contact:Contact;soc
     {current.clip&&<p>اخترت مشاركة مقطع صوتي مؤقت.</p>}
     <p className="text-xs">الاتصال الصوتي مباشر بعد موافقة الطرفين. قد يكشف عنوان الشبكة للطرف الآخر. أوقف ميكروفون المحاضرة أولًا.</p>
     <button type="button" className={button} onClick={voice}>{current.voice?'إنهاء الصوت':contact.voice?'قبول الاتصال الصوتي':'طلب اتصال صوتي'}</button>
-    {current.voice&&(contact.channel?<DirectVoice ice={contact.ice} key={contact.channel} channel={contact.channel} initiator={contact.initiator} description={contact.description} share={share}/>:<p>بانتظار موافقة زميلك على الصوت…</p>)}
+    {current.voice&&(contact.channel?<DirectVoice stopWhenHidden ice={contact.ice} key={contact.channel} channel={contact.channel} initiator={contact.initiator} description={contact.description} share={share}/>:<p>بانتظار موافقة زميلك على الصوت…</p>)}
   </div>
 }
 
