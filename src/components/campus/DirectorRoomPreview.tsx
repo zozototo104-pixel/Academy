@@ -1,7 +1,9 @@
 "use client";
 
 import {useEffect,useRef,useState} from "react";
+import Image from "next/image";
 import type {DIRECTOR_OFFICE_VIEWS} from "./director-office-scene";
+import {DIRECTOR_FALLBACK} from "./director-office-fallback";
 
 type View=keyof typeof DIRECTOR_OFFICE_VIEWS;
 
@@ -108,15 +110,19 @@ export function DirectorRoomPreview() {
   function go(next:View,instant=false){select(next);move.current(next,instant)}
 
   const button="min-h-11 rounded-lg border border-teal-800 px-4 py-2 text-sm font-bold text-teal-950 hover:bg-teal-50 disabled:opacity-50";
+  const fallback=DIRECTOR_FALLBACK[view];
   return <section className="space-y-3">
     <div className="relative overflow-hidden rounded-2xl bg-[#172633]">
       <canvas ref={canvas} hidden={status==="fallback"} aria-label="المشهد ثلاثي الأبعاد لمكتب الدكتور محمد"
         className={status==="fallback"?"hidden":"block aspect-[4/3] w-full sm:aspect-auto sm:h-[min(58dvh,520px)]"}/>
       {status==="loading"&&<p role="status" className="absolute bottom-3 right-3 rounded-lg bg-black/75 p-2 text-white">جارٍ تجهيز المكتب…</p>}
-      {status==="fallback"&&<div className="space-y-2 p-5 text-white">
-        <h2 className="font-bold">مكتب الدكتور محمد · معاينة نصية</h2>
-        <p>لم يتوفر العرض الثلاثي الأبعاد على هذا الجهاز. لا يزال بإمكانك معاينة تسلسل الدخول والاقتراب والجلوس.</p>
-      </div>}
+      {status==="fallback"&&<figure className="m-0 text-white">
+        <Image key={fallback.src} unoptimized loading="eager" src={fallback.src} width={720} height={600}
+          alt={fallback.alt} className="block max-h-[min(58dvh,520px)] w-full bg-[#172633] object-contain"/>
+        <figcaption className="px-4 py-2 text-sm" role="status">
+          {fallback.label} · لقطة من المشهد. العرض الثلاثي المباشر غير مدعوم في هذا المتصفح.
+        </figcaption>
+      </figure>}
     </div>
     <nav aria-label="معاينة الحركة في المكتب" className="flex flex-wrap gap-2">
       <button type="button" className={button} onClick={()=>go("entrance",true)} disabled={status==="loading"||view==="entrance"}>المدخل</button>

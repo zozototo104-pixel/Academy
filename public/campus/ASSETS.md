@@ -6,6 +6,10 @@ screenshot, and no asset of unknown origin is used. The active model group is 4,
 model. Assets load lazily only on `/campus`, behind a loading screen that
 lifts when the first complete frame is ready.
 
+The three `director/*.webp` stand-ins are captures from the actual Director room,
+at the entry, approach and seated camera points using the existing licensed model.
+They contain no account or live data and are only loaded when WebGL is unavailable.
+
 ## People — Ara 3D Gen (MIT tool), MakeHuman data (CC0)
 
 The same cast as the Virtual Office (`docs/models.md` there): rigged,

@@ -1,5 +1,7 @@
 import {expect,test} from "bun:test";
+import {readFileSync} from "node:fs";
 import * as T from "three";
+import {DIRECTOR_FALLBACK} from "../../src/components/campus/director-office-fallback";
 import {createDirectorOfficeScene,directorCameraPath,DIRECTOR_FIGURE_POSITION,DIRECTOR_OFFICE_VIEWS,DIRECTOR_PLAQUES,DIRECTOR_ROOM,DIRECTOR_SEAT} from "../../src/components/campus/director-office-scene";
 
 test("director room batches furniture without inserting someone else's avatar",()=>{
@@ -14,6 +16,22 @@ test("director room batches furniture without inserting someone else's avatar",(
     expect(room.directorSeat.children).toHaveLength(0);
     expect(meshes.every(mesh=>mesh.boundingSphere && Number.isFinite(mesh.boundingSphere.radius))).toBe(true);
   }finally{room.dispose()}
+});
+
+test("each office waypoint has a distinct lightweight same-origin image when WebGL is unavailable",()=>{
+  expect(Object.keys(DIRECTOR_FALLBACK)).toEqual(Object.keys(DIRECTOR_OFFICE_VIEWS));
+  const files=new Set<string>();
+  let bytes=0;
+  for(const {src,alt} of Object.values(DIRECTOR_FALLBACK)){
+    expect(src).toMatch(/^\/campus\/director\/(entrance|approach|seat)\.webp$/);
+    expect(alt).toContain("الدكتور محمد");
+    const image=readFileSync(new URL("../../public"+src,import.meta.url));
+    expect(image.toString("ascii",8,12)).toBe("WEBP");
+    files.add(image.toString("base64"));
+    bytes+=image.length;
+  }
+  expect(files.size).toBe(3);
+  expect(bytes).toBeLessThan(180*1024);
 });
 
 test("the camera starts outside an unobstructed doorway and the seated view frames the director on mobile",()=>{
