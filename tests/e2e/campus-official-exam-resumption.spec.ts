@@ -266,7 +266,7 @@ for (const semester of [false, true]) {
 for (const semester of [false, true]) {
   const kind = semester ? 'semester' : 'unit'
   const api = origin + (semester ? '/api/program-exam' : '/api/exam')
-  test(kind + ' server expiry is distinct from a network failure', async ({ page }) => {
+  async function expireAttempt(page: Page, withDraft: boolean) {
     const { exam, attempts } = await fixture(page, semester)
     const examId = exam.id
     const started = semester
@@ -276,6 +276,22 @@ for (const semester of [false, true]) {
     const detail = await (await page.request.get(api + '/detail?examId=' + examId)).json()
     const [first] = await attempts()
     expect(first.status).toBe('STARTED')
+    const examType = semester ? 'PROGRAM' : 'UNIT'
+    const draftUrl = origin + '/api/exam-draft?examId=' + examId + '&examType=' + examType
+    if (withDraft) {
+      const saved = await page.request.post(origin + '/api/exam-draft', {
+        data: {
+          examId,
+          examType,
+          current: 0,
+          startedAtMs: String((('startedAt' in first && first.startedAt) || first.createdAt).getTime()),
+          answers: [{ questionId: detail.questions[0].id, selectedOption: 1 }],
+        },
+      })
+      expect(saved.status()).toBe(200)
+      const before = await page.request.get(draftUrl)
+      expect((await before.json()).draft.answers[0].selectedOption).toBe(1)
+    }
     const [{ now }] = await db.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`
     // Age only this synthetic attempt past the published duration and grace.
     const old = new Date(now.getTime() - (detail.exam.durationMin + 10) * 60000)
@@ -292,6 +308,27 @@ for (const semester of [false, true]) {
     expect(result.status()).toBe(409)
     expect((await result.json()).code).toBe(semester ? 'ATTEMPT_EXPIRED' : 'UNIT_EXAM_EXPIRED')
     expect(await attempts()).toMatchObject([{ id: first.id, status: 'EXPIRED' }])
+    return { examId, draftUrl, first, attempts }
+  }
+
+  test(kind + ' server expiry is distinct from a network failure', async ({ page }) => {
+    await expireAttempt(page, false)
+  })
+
+  test(kind + ' fresh attempt must not inherit expired draft', async ({ page }) => {
+    const { examId, draftUrl, first, attempts } = await expireAttempt(page, true)
+    const fresh = semester
+      ? await page.request.post(api + '/start', { data: { examId } })
+      : await page.request.get(api + '/detail?examId=' + examId)
+    expect(fresh.status()).toBe(200)
+    const all = await attempts()
+    expect(all).toHaveLength(2)
+    const active = all.find((a) => a.status === 'STARTED')
+    expect(active?.id).toBeTruthy()
+    expect(active?.id).not.toBe(first.id)
+    const read = await page.request.get(draftUrl)
+    expect(read.status()).toBe(200)
+    expect((await read.json()).draft, 'a new server attempt must start with a clean draft').toBeNull()
   })
 
   test(kind + ' switch program then account in the same browser', async ({ page }) => {
