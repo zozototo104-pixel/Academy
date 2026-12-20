@@ -1,11 +1,12 @@
 'use client'
 import {InRoomAction} from './CampusService'
+import {ReopenAppeal} from '@/components/aact/ReopenAppeal'
 import {useEffect,useRef,useState} from 'react'
 
-type Outcome={programId?:string;planId?:string;rejectionReason?:string;executedAt?:string;id:string;caseType:string;status:string;officialDecision:string}
+type Outcome={reopenScope?:{programId:string;semester:number;unitId:string|null};planId?:string;rejectionReason?:string;executedAt?:string;id:string;caseType:string;status:string;officialDecision:string}
 const labels:Record<string,string>={EXECUTED:'منفّذة بقرار رسمي',PENDING:'بانتظار القرار',APPROVED_NOT_EXECUTED:'معتمدة ولم تُنفّذ',REJECTED:'مرفوضة'}
 
-export function DirectorCaseStatus(){
+export function DirectorCaseStatus({viewerId}:{viewerId:string}){
   const running=useRef(false)
   const [busy,setBusy]=useState(false)
   const [rows,setRows]=useState<Outcome[]|null>(null)
@@ -39,8 +40,10 @@ export function DirectorCaseStatus(){
       <p>{item.caseType==='INSTALLMENT_REJECTED'?'مراجعة رفض التقسيط':'مراجعة رفض إعادة الفتح'} · {labels[item.status]??'حالة التوصية غير واضحة'}</p>
       {item.status==='APPROVED_NOT_EXECUTED'&&item.officialDecision==='ORIGINAL_REJECTION'&&<div className="py-2">
         <p>الرفض الأصلي محفوظ. إذا رغبت بإعادة النظر، قدّم طلبًا جديدًا من الخدمة المختصة وفق شروطها.</p>
-        {item.planId?<InRoomAction className="inline-block min-h-11 py-2 font-bold underline" href={'/dashboard?tab=payments&plan='+encodeURIComponent(item.planId)} label="مراجعة خطة التقسيط"/>:
-          item.caseType==='REOPEN_REJECTED'&&item.programId&&<InRoomAction className="inline-block min-h-11 py-2 font-bold underline" href={'/dashboard/program/'+encodeURIComponent(item.programId)+'?section=appeals'} label="فتح التماسات البرنامج"/>}
+        {item.caseType==='INSTALLMENT_REJECTED'&&item.planId&&
+          <InRoomAction className="inline-block min-h-11 py-2 font-bold underline" href={'/dashboard?tab=payments&plan='+encodeURIComponent(item.planId)} label="مراجعة خطة التقسيط"/>}
+        {item.caseType==='REOPEN_REJECTED'&&item.reopenScope&&
+          <ReopenAppeal {...item.reopenScope} context="reconsideration" verifiedViewerId={viewerId}/>}
       </div>}
       {item.rejectionReason&&<p className="whitespace-pre-wrap break-words">سبب الرفض · {item.rejectionReason}</p>}
       {item.status==='EXECUTED'&&item.executedAt?<p>تاريخ القرار الرسمي · {new Date(item.executedAt).toLocaleString('ar')}</p>:

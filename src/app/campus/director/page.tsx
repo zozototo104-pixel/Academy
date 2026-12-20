@@ -11,5 +11,5 @@ export default async function DirectorBookingPage(){
   if(!directorPreviewEnabled({VERCEL_ENV:process.env.VERCEL_ENV,AACT_CAMPUS_DIRECTOR_QA:process.env.AACT_CAMPUS_DIRECTOR_QA}))notFound()
   const actor=await getCurrentUser()
   if(!actor||actor.status!=='ACTIVE'||!isVerifiedStudent(actor))notFound()
-  return <DirectorBookingRoom recommendationsEnabled={Boolean(directorRecommendationConfig(process.env))}/>
+  return <DirectorBookingRoom viewerId={actor.id} recommendationsEnabled={Boolean(directorRecommendationConfig(process.env))}/>
 }

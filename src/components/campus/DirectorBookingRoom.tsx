@@ -34,7 +34,7 @@ const primary='min-h-11 rounded-xl bg-[#174b43] px-4 py-2 font-bold text-white d
 const secondary='min-h-11 rounded-xl border border-slate-300 px-4 py-2 font-semibold disabled:opacity-50'
 const field='block w-full rounded-xl border border-slate-300 bg-white p-3 text-slate-950'
 
-export function DirectorBookingRoom({recommendationsEnabled=false}:{recommendationsEnabled?:boolean}){
+export function DirectorBookingRoom({recommendationsEnabled=false,viewerId}:{recommendationsEnabled?:boolean;viewerId:string}){
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null)
   const [problem,setProblem]=useState('')
   const [notice,setNotice]=useState('')
@@ -124,7 +124,7 @@ export function DirectorBookingRoom({recommendationsEnabled=false}:{recommendati
         <h1 className="text-2xl font-black sm:text-4xl">مكتب الدكتور محمد</h1>
         <p className="mt-3 max-w-xl">للقرارات السابقة الموثقة فقط. حجز المقابلة لا يغيّر القرار الرسمي.</p>
       </header>
-      {recommendationsEnabled&&<DirectorCaseStatus/>}
+      {recommendationsEnabled&&<DirectorCaseStatus viewerId={viewerId}/>}
       {problem&&<p role="alert" className="rounded-xl bg-red-50 p-3 text-red-900">{problem}</p>}
       {notice&&<p role="status" className="rounded-xl bg-teal-50 p-3">{notice}</p>}
       <button type="button" disabled={busy} className={secondary} onClick={refresh}>{busy?'جارٍ التحقق…':'تحديث المواعيد'}</button>

@@ -85,11 +85,24 @@ export async function GET(req:NextRequest){
     if(key&&!rows.length)return send({code:'DIRECTOR_RECOMMENDATION_NOT_FOUND'},404)
     const approved=rows.filter(r=>r.caseType==='INSTALLMENT_REJECTED'&&r.status==='APPROVED_NOT_EXECUTED')
     const plans=approved.length?await db.tuitionInstallmentAppeal.findMany({where:{userId:actor.id,id:{in:approved.map(r=>r.caseId)}},select:{id:true,admissionId:true}}):[]
-    return send({recommendations:rows.map(({caseDecidedAt,...row})=>({...row,
-      planId:row.caseType==='INSTALLMENT_REJECTED'?plans.find(plan=>plan.id===row.caseId)?.admissionId:undefined,
-      officialDecision:current.some(item=>item.caseId===row.caseId&&item.type===row.caseType&&
-        item.programId===row.programId&&item.decidedAt===caseDecidedAt.toISOString())?'ORIGINAL_REJECTION':'CHANGED_OR_UNAVAILABLE',
-    }))})
+    const sourceIsCurrent=(row: (typeof rows)[number])=>current.some(item=>item.caseId===row.caseId&&
+      item.type===row.caseType&&item.programId===row.programId&&item.decidedAt===row.caseDecidedAt.toISOString())
+    const reopen=rows.filter(r=>r.caseType==='REOPEN_REJECTED'&&r.status==='APPROVED_NOT_EXECUTED'&&sourceIsCurrent(r))
+    const reopenScopes=reopen.length?await db.reopenAppeal.findMany({
+      where:{userId:actor.id,id:{in:reopen.map(r=>r.caseId)},status:'REJECTED'},
+      select:{id:true,programId:true,unitId:true,semester:true,decidedAt:true},
+    }):[]
+    return send({recommendations:rows.map(row=>{
+      const {caseDecidedAt,...publicRow}=row
+      const isCurrent=sourceIsCurrent(row)
+      const scope=reopenScopes.find(s=>s.id===row.caseId&&s.programId===row.programId&&
+        s.decidedAt?.getTime()===caseDecidedAt.getTime())
+      return {...publicRow,
+        planId:row.caseType==='INSTALLMENT_REJECTED'?plans.find(plan=>plan.id===row.caseId)?.admissionId:undefined,
+        reopenScope:scope?{programId:scope.programId,unitId:scope.unitId,semester:scope.semester}:undefined,
+        officialDecision:isCurrent?'ORIGINAL_REJECTION':'CHANGED_OR_UNAVAILABLE',
+      }
+    })})
   }catch{return send({code:'DIRECTOR_CHECK_UNAVAILABLE'},503)}
 }
 
