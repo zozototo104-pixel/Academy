@@ -3,10 +3,9 @@ import {NextRequest,NextResponse} from 'next/server'
 import {getCurrentUser} from '@/lib/auth'
 import {db} from '@/lib/db'
 import {campusRateLimitResponse} from '@/lib/campus-rate-limit'
-import {isVerifiedStudent} from '@/lib/student-record-ownership'
 import {directorPreviewEnabled} from '@/lib/campus-director-eligibility'
 import {directorOfferedSlots,directorBookingProposal,directorInterviewStage,type DirectorSlot} from '@/lib/campus-director-booking'
-import {readDirectorCases} from '@/lib/campus-director-read'
+import {directorMayOwnCase,readDirectorCases} from '@/lib/campus-director-read'
 
 export const dynamic='force-dynamic'
 const headers={'Cache-Control':'private, no-store',Vary:'Cookie, Authorization'}
@@ -25,7 +24,7 @@ export async function GET(request:NextRequest) {
   try {
     const actor=await getCurrentUser()
     if(!actor)return result({code:'SIGN_IN_REQUIRED'},401)
-    if(actor.status!=='ACTIVE'||!isVerifiedStudent(actor))return result({code:'DIRECTOR_SCOPE_UNAVAILABLE'},403)
+    if(!directorMayOwnCase(actor))return result({code:'DIRECTOR_SCOPE_UNAVAILABLE'},403)
     const limited=await campusRateLimitResponse(request,'office',headers,'director-booking:'+actor.id)
     if(limited)return limited
     const now=new Date()
@@ -49,7 +48,7 @@ export async function POST(request:NextRequest) {
   try {
     const actor=await getCurrentUser()
     if(!actor)return result({code:'SIGN_IN_REQUIRED'},401)
-    if(actor.status!=='ACTIVE'||!isVerifiedStudent(actor))return result({code:'DIRECTOR_SCOPE_UNAVAILABLE'},403)
+    if(!directorMayOwnCase(actor))return result({code:'DIRECTOR_SCOPE_UNAVAILABLE'},403)
     const limited=await campusRateLimitResponse(request,'office',headers,'director-booking:'+actor.id)
     if(limited)return limited
     if(!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')??''))

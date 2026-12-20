@@ -18,19 +18,24 @@ const identity=(suffix:string,role:string)=>({id:tag+'-'+suffix,role,email:tag+'
 const a=identity('a','STUDENT'),b=identity('b','STUDENT'),c=identity('c','STUDENT'),d=identity('d','STUDENT')
 const author=identity('author','ADMIN'),approver=identity('approver','ADMIN'),other=identity('other','ADMIN')
 const archiveOwner=identity('archive','STUDENT'), archiveOther=identity('archive-other','STUDENT')
-const everyone=[a,b,c,d,archiveOwner,archiveOther,author,approver,other]
+const supervisor=identity('proposal-supervisor','SUPERVISOR'), secondSupervisor=identity('proposal-other','SUPERVISOR')
+const everyone=[a,b,c,d,archiveOwner,archiveOther,author,approver,other,supervisor,secondSupervisor]
 const actors=everyone.map(user=>user.id)
 const revision=new Date('2026-12-18T11:00:00Z')
 const rid=(user:{id:string})=>user.id+'-appeal'
 const session=new AsyncLocalStorage<typeof a>()
 mock.module('@/lib/db',()=>({db}))
-mock.module('@/lib/auth',()=>({getCurrentUser:async()=>session.getStore()??null}))
+mock.module('@/lib/auth',()=>({getCurrentUser:async()=>session.getStore()??null,requireUser:async()=>{
+  const actor=session.getStore()
+  if(!actor)throw Error('TEST_AUTH_REQUIRED')
+  return actor
+}}))
 mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
 const booking=await import('../../src/app/api/campus/director/bookings/route')
 const interview=await import('../../src/app/api/campus/director/interview/route')
 const recommendation=await import('../../src/app/api/campus/director/recommendations/route')
 const visits=await import('../../src/app/api/campus/director/reviewer-visits/route')
-const keys=['VERCEL_ENV','AACT_CAMPUS_DIRECTOR_QA','AACT_CAMPUS_DIRECTOR_QA_SLOTS','AACT_CAMPUS_DIRECTOR_QA_REVIEWER_ID','AACT_CAMPUS_DIRECTOR_QA_APPROVER_ID']
+const keys=['VERCEL_ENV','AACT_CAMPUS_DIRECTOR_QA','AACT_CAMPUS_DIRECTOR_ACADEMIC_QA','AACT_CAMPUS_DIRECTOR_QA_SLOTS','AACT_CAMPUS_DIRECTOR_QA_REVIEWER_ID','AACT_CAMPUS_DIRECTOR_QA_APPROVER_ID']
 const before=new Map(keys.map(k=>[k,process.env[k]]))
 let verified=false
 
@@ -251,4 +256,58 @@ needed('owner recommendation history pages tied rows without disclosing another 
   const direct=await call(archiveOwner,recommendation.GET,rPath+'?id='+ownedIds[0])
   expect(direct.body.recommendations.map((x:{id:string})=>x.id)).toEqual([ownedIds[0]])
   expect(direct.body.nextCursor).toBeNull()
+})
+
+
+needed('assigned supervisor can book only a rejected shared curriculum proposal, after preview opt-in',async()=>{
+  const admissionId=tag+'-proposal-admission'
+  const sharedUnit=tag+'-shared',cohortUnit=tag+'-cohort-unit',cohort=tag+'-cohort',version=tag+'-curriculum'
+  const shared=tag+'-proposal-shared',privateProposal=tag+'-proposal-private',pending=tag+'-proposal-pending',foreign=tag+'-proposal-foreign'
+  const at=new Date(Date.now()-60_000)
+  const startsAt=new Date(Date.now()+120*60_000).toISOString()
+  process.env.AACT_CAMPUS_DIRECTOR_QA_SLOTS=JSON.stringify([startsAt])
+  delete process.env.AACT_CAMPUS_DIRECTOR_ACADEMIC_QA
+  expect((await call(supervisor,booking.GET,bPath)).status).toBe(403)
+  process.env.AACT_CAMPUS_DIRECTOR_ACADEMIC_QA='true'
+  try{
+    expect((await call(supervisor,booking.GET,bPath)).body.cases).toEqual([])
+    await db.admissionApplication.create({data:{id:admissionId,userId:a.id,email:a.email,fullName:'QA',phone:'000',
+      country:'QA',education:'OTHER',program:'QA',programId:pid,reference:admissionId,supervisorId:supervisor.id}})
+    await db.programLearningPlan.create({data:{programId:pid,supervisorId:supervisor.id}})
+    await db.learningCohort.create({data:{id:cohort,programId:pid,title:'QA cohort',planRevision:1,startPolicy:'IMMEDIATE'}})
+    await db.cohortCurriculumVersion.create({data:{id:version,cohortId:cohort,planRevision:1,revision:1,manifest:{},createdById:author.id}})
+    await db.unit.createMany({data:[
+      {id:sharedUnit,programId:pid,title:'وحدة مشتركة اصطناعية',content:'[]',order:1},
+      {id:cohortUnit,programId:pid,title:'وحدة دفعة اصطناعية',content:'[]',order:2,cohortCurriculumVersionId:version},
+    ]})
+    const row={programId:pid,supervisorId:supervisor.id,unitId:sharedUnit,kind:'EDIT',title:'اقتراح اصطناعي',
+      details:'مقترح تجريبي خاص بقاعدة الاختبار',createdAt:new Date(+at-30_000),status:'REJECTED',resolvedAt:at,resolvedById:approver.id}
+    await db.supervisorUnitProposal.createMany({data:[
+      {...row,id:shared},{...row,id:privateProposal,unitId:cohortUnit},
+      {...row,id:pending,status:'PENDING',resolvedAt:null,resolvedById:null},
+      {...row,id:foreign,supervisorId:secondSupervisor.id},
+    ]})
+    const listed=await call(supervisor,booking.GET,bPath)
+    expect(listed.status).toBe(200)
+    expect(listed.body.cases).toEqual([{caseId:shared,type:'UNIT_PROPOSAL_REJECTED',programId:pid,decidedAt:at.toISOString()}])
+    const propose=(caseId:string)=>({action:'book',caseId,caseType:'UNIT_PROPOSAL_REJECTED',
+      decidedAt:at.toISOString(),startsAt,summary:'مراجعة اقتراح الوحدة المشتركة'})
+    expect((await call(supervisor,booking.POST,bPath,propose(privateProposal))).status).toBe(409)
+    expect((await call(supervisor,booking.POST,bPath,propose(foreign))).status).toBe(409)
+    expect((await call(secondSupervisor,booking.POST,bPath,propose(foreign))).status).toBe(409)
+    expect((await call(supervisor,booking.POST,bPath,propose(shared))).status).toBe(201)
+    await db.admissionApplication.update({where:{id:admissionId},data:{supervisorId:null}})
+    const removed=await call(supervisor,booking.GET,bPath)
+    expect(removed.body.cases).toEqual([])
+    expect(removed.body.booking.caseChanged).toBe(true)
+    expect((await db.supervisorUnitProposal.findUniqueOrThrow({where:{id:shared}})).status).toBe('REJECTED')
+  }finally{
+    delete process.env.AACT_CAMPUS_DIRECTOR_ACADEMIC_QA
+    await db.supervisorUnitProposal.deleteMany({where:{id:{in:[shared,privateProposal,pending,foreign]}}})
+    await db.unit.deleteMany({where:{id:{in:[sharedUnit,cohortUnit]}}})
+    await db.cohortCurriculumVersion.deleteMany({where:{id:version}})
+    await db.learningCohort.deleteMany({where:{id:cohort}})
+    await db.programLearningPlan.deleteMany({where:{programId:pid}})
+    await db.admissionApplication.deleteMany({where:{id:admissionId}})
+  }
 })
