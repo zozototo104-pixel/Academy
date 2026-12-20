@@ -112,16 +112,24 @@ export function CampusExam({ data, refresh }: { data: ExamRecord; refresh: () =>
         const copy = unitExamListCopy(u.examListState, u.progression?.open);
         const {status} = copy;
         const summary = u.examSummary;
-        const action = !summary || (u.examListState && ["PASSED","GRADING","REVIEW","UNPUBLISHED"].includes(u.examListState)) ? copy.action :
-          summary.action === "resume" ? "متابعة المحاولة" :
-          summary.action === "start" && u.progression?.open !== false ? "بدء اختبار الوحدة" : null;
+        // Opening /exam starts or resumes an attempt in the official exam
+        // endpoint. Only an explicit start/resume may link there; checking
+        // availability or viewing a status refreshes the read-only record.
+        const opensExam = summary?.action === "resume" ||
+          (summary?.action === "start" && u.progression?.open !== false) ||
+          (!summary && u.examListState === "STARTED");
+        const action = summary?.action === "resume" || (!summary && u.examListState === "STARTED") ? "متابعة المحاولة" :
+          summary?.action === "start" && u.progression?.open !== false ? "بدء اختبار الوحدة" :
+          !summary || (u.examListState && ["PASSED","GRADING","REVIEW","UNPUBLISHED"].includes(u.examListState)) ? copy.action : null;
         return <div key={u.id} className="border-t border-white/30 py-2">
           <b>{u.title} · الفصل {u.semester}</b>
           {status && <p>{status}</p>}
           {summary && <p>{summary.detail}</p>}
           {summary?.action==="appeal" && <ReopenAppeal context="exam" programId={data.program.id} semester={u.semester} unitId={u.id}/>}
           {typeof u.bestScore === "number" && <p>أفضل علامة معتمدة: {u.bestScore}</p>}
-          {action && <InRoomAction className="block min-h-11 py-2 underline" href={"/exam/"+encodeURIComponent(u.examId)} label={action+" · "+u.title}/>}
+          {action && (opensExam
+            ? <InRoomAction className="block min-h-11 py-2 underline" href={"/exam/"+encodeURIComponent(u.examId)} label={action+" · "+u.title}/>
+            : <button type="button" className="block min-h-11 py-2 text-start underline" onClick={refresh}>{action+" · "+u.title}</button>)}
         </div>;
       })}
       {!data.units.some(u => u.examId) && <p>لا يوجد اختبار وحدة ظاهر في سجلك.</p>}

@@ -29,7 +29,29 @@ test('room rendering keeps appeal/review destinations and never advertises an un
   expect(html).toContain('أفضل علامة معتمدة: 0')
   expect(html).toContain('التحقق من إتاحة الاختبار')
   expect(html).toContain('عرض نتيجة الاختبار')
-  expect(html).toContain('href="/exam/published"')
-  expect(html).toContain('href="/exam/passed"')
+  // Checking availability/status refreshes the read-only record. It must
+  // never link to /exam, whose official endpoint starts an attempt.
+  expect(html).not.toContain('href="/exam/published"')
+  expect(html).not.toContain('href="/exam/passed"')
   expect(html).not.toContain('href="/exam/draft"')
+})
+
+test('only explicit start or resume opens the attempt-creating exam route', async () => {
+  const { createElement } = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { CampusExam } = await import('../../src/components/campus/CampusExam')
+  const render = (examSummary?: { detail: string; action?: 'start' | 'resume' | 'appeal' }) =>
+    renderToStaticMarkup(createElement(CampusExam, { refresh: () => {}, data: {
+      program: { id: 'demo', titleAr: 'برنامج' }, enrollmentId: 'demo-registration', decisionActive: true,
+      semesterExams: [], units: [{
+        id: 'u1', title: 'وحدة', examId: 'unit-exam', semester: 1,
+        examListState: 'UNCONFIRMED', progression: { open: true }, examSummary,
+      }],
+    } }))
+  expect(render()).toContain('التحقق من إتاحة الاختبار')
+  expect(render()).not.toContain('href="/exam/unit-exam"')
+  expect(render({ detail: 'متاح', action: 'start' })).toContain('بدء اختبار الوحدة')
+  expect(render({ detail: 'متاح', action: 'start' })).toContain('href="/exam/unit-exam"')
+  expect(render({ detail: 'بدأت', action: 'resume' })).toContain('متابعة المحاولة')
+  expect(render({ detail: 'بدأت', action: 'resume' })).toContain('href="/exam/unit-exam"')
 })
