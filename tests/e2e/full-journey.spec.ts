@@ -1734,10 +1734,28 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
                 _count: { _all: true },
               }),
             ])
+            // Compare finite, sanitized cooldown timings with the overall test budget.
+            // This only runs behind the isolated database and loopback test checks above.
+            const now = Date.now()
+            const fixtureCooldowns = await db.setting.findMany({
+              where: { key: { in: ['AI_COOLDOWN:OPENAI:1', 'AI_COOLDOWN:OPENAI:1:gpt-5-mini'] } },
+              select: { value: true },
+            }).then(rows => rows.flatMap(({ value }) => {
+              try {
+                const { until, status } = JSON.parse(value)
+                const remainingSeconds = Math.ceil((Date.parse(until) - now) / 1000)
+                return Number.isFinite(remainingSeconds) && remainingSeconds > 0
+                  ? [{ remainingSeconds, status: [400, 401, 402, 403, 429, 500, 502, 503, 504].includes(status) ? status : null }]
+                  : []
+              } catch { return [] }
+            })).catch(() => [])
             console.error('BROWSER_RESEARCH_PROCESSOR_FAILURE: ' + JSON.stringify({
               step: step + 1, processorHttpStatus, phaseBeforeCall: processed.extractionStatus,
               checkpoint, attempts, chunks, modelResponseCount: modelResponses.length - modelCallsBefore,
               modelResponses: modelResponses.slice(modelCallsBefore, modelCallsBefore + 8),
+              storedRetrySeconds: processed.extractionLockedUntil ? Math.ceil((processed.extractionLockedUntil.getTime() - now) / 1000) : null,
+              fixtureCooldowns,
+              priorFixtureResponseFailures: modelResponses.slice(0, modelCallsBefore).filter(({ status }) => status >= 400).slice(-8),
             }))
           } catch {
             console.error('BROWSER_RESEARCH_PROCESSOR_FAILURE: checkpoint unavailable')
