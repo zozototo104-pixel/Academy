@@ -1,23 +1,33 @@
 import {expect,test} from 'bun:test'
-import {readLecturePdf} from '../../src/lib/campus-lecture-pdf'
+import {readFileSync} from 'node:fs'
+import {probeLecturePdf} from '../../src/lib/campus-lecture-pdf'
 
 const book='/api/books/official-123/download'
 const signal=new AbortController().signal
-test('reads the original protected PDF and never follows redirects',async()=>{
-  const data=new TextEncoder().encode('%PDF-1.4\n')
-  const result=await readLecturePdf(book,signal,async(href,init)=>{
+test('probes the original protected PDF without buffering it or following redirects',async()=>{
+  let cancelled=false
+  const body=new ReadableStream({cancel(){cancelled=true}})
+  const result=await probeLecturePdf(book,signal,async(href,init)=>{
     expect(href).toBe(book)
     expect(init).toEqual({cache:'no-store',redirect:'error',signal})
-    return new Response(data,{headers:{'content-type':'application/pdf'}})
+    return new Response(body,{headers:{'content-type':'application/pdf','content-length':'9'}})
   })
-  expect(result instanceof Blob && await result.text()).toBe('%PDF-1.4\n')
+  expect(result).toBe(true)
+  expect(cancelled).toBe(true)
 })
-test('does not fetch arbitrary paths or render unauthorised/non-PDF bodies',async()=>{
-  expect(await readLecturePdf('https://outside.invalid/a.pdf',signal,async()=>{throw Error('unexpected fetch')})).toBeNull()
-  expect(await readLecturePdf(book,signal,async()=>new Response('{}',{status:404,headers:{'content-type':'application/json'}}))).toBeNull()
-  expect(await readLecturePdf(book,signal,async()=>new Response('<html/>',{headers:{'content-type':'text/html'}}))).toBeNull()
+test('does not fetch arbitrary paths or accept unauthorised/non-PDF bodies',async()=>{
+  expect(await probeLecturePdf('https://outside.invalid/a.pdf',signal,async()=>{throw Error('unexpected fetch')})).toBeNull()
+  expect(await probeLecturePdf(book,signal,async()=>new Response('{}',{status:404,headers:{'content-type':'application/json'}}))).toBeNull()
+  expect(await probeLecturePdf(book,signal,async()=>new Response('<html/>',{headers:{'content-type':'text/html'}}))).toBeNull()
 })
-test('limits buffering even when the protected stream has no size header',async()=>{
-  const load=async()=>new Response('12345',{headers:{'content-type':'application/pdf'}})
-  expect(await readLecturePdf(book,signal,load,4)).toBe('large')
+test('keeps oversized files out of the in-hall viewer when size is declared',async()=>{
+  const load=async()=>new Response('12345',{headers:{'content-type':'application/pdf','content-length':'5'}})
+  expect(await probeLecturePdf(book,signal,load,4)).toBe('large')
+})
+test('viewer frames the same-origin protected route, never a blob URL',()=>{
+  const view=readFileSync(new URL('../../src/components/campus/LecturePdfView.tsx',import.meta.url),'utf8')
+  expect(view).not.toContain('createObjectURL')
+  expect(view).not.toContain('blob:')
+  expect(view).toContain('<iframe src={href}')
+  expect(view).toContain('افتح في عارض المنصة')
 })
