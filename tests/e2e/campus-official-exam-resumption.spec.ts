@@ -1,0 +1,371 @@
+// Opt-in only. Use an empty disposable PostgreSQL cluster on loopback, schema
+// pushed, Next on 127.0.0.1:3187 with the same DB and no mail/provider keys.
+// Set AACT_EXAM_RESUMPTION_QA=1, E2E_BASE_URL and NEXT_PUBLIC_APP_URL to origin,
+// DATABASE_URL=DIRECT_URL to the local campus_exam_qa DB. Run with Playwright.
+import { test, expect, type Page } from '@playwright/test'
+import { PrismaClient } from '@prisma/client'
+import { hashPassword } from '../../src/lib/password'
+
+// Optional EXAM_CHROMIUM_PATH selects a system Chromium. No data cleanup:
+// discard this test cluster after the run, including any failed assertions.
+const origin = 'http://127.0.0.1:3187'
+const enabled = process.env.AACT_EXAM_RESUMPTION_QA === '1'
+test.skip(!enabled, 'requires disposable local exam QA')
+test.use({
+  trace: 'off',
+  video: 'off',
+  actionTimeout: 60000,
+  viewport: { width: 390, height: 844 },
+  hasTouch: true,
+  launchOptions: { executablePath: process.env.EXAM_CHROMIUM_PATH, args: ['--disable-webgl'] },
+  serviceWorkers: 'block',
+})
+const db = new PrismaClient()
+test.beforeAll(async () => {
+  if (!enabled) return
+  const url = new URL(process.env.DATABASE_URL!)
+  if (
+    url.host !== '127.0.0.1:55497' ||
+    url.pathname !== '/campus_exam_qa' ||
+    url.search ||
+    url.protocol !== 'postgresql:' ||
+    url.href !== process.env.DIRECT_URL ||
+    process.env.E2E_BASE_URL !== origin ||
+    process.env.NEXT_PUBLIC_APP_URL !== origin
+  )
+    throw Error('Only disposable exam QA is allowed')
+  const [info] = await db.$queryRaw<
+    { name: string; port: number }[]
+  >`SELECT current_database() AS name, inet_server_port() AS port`
+  expect(info).toEqual({ name: 'campus_exam_qa', port: 55497 })
+  expect(await db.user.count({ where: { NOT: { email: { endsWith: '@example.invalid' } } } })).toBe(0)
+})
+test.afterAll(async () => {
+  await db.$disconnect()
+})
+
+async function fixture(page: Page, semester: boolean) {
+  const tag = 'resumption-' + crypto.randomUUID()
+  const password = crypto.randomUUID()
+  const user = await db.user.create({
+    data: {
+      email: tag + '@example.invalid',
+      password: hashPassword(password),
+      name: 'فحص استئناف',
+      emailVerifiedAt: new Date(),
+    },
+  })
+  const login = await page.request.post(origin + '/api/auth/login', { data: { email: user.email, password } })
+  expect(login.status()).toBe(200)
+  expect((await login.json()).user.id).toBe(user.id)
+  page.on('dialog', (d) => d.accept())
+  // Keep the dev server's hot reload from replacing the entire campus on reconnect.
+  await page.routeWebSocket('**/_next/webpack-hmr*', () => {})
+  await page.context().route('**/*', (route) =>
+    route
+      .request()
+      .url()
+      .startsWith(origin + '/') && !route.request().url().includes('monitoring/csp')
+      ? route.continue()
+      : route.abort(),
+  )
+  return addProgram(user.id, semester)
+}
+
+async function addProgram(userId: string, semester: boolean) {
+  const tag = 'resumption-' + crypto.randomUUID()
+  const program = await db.program.create({
+    data: {
+      slug: tag,
+      titleAr: 'برنامج اختبار',
+      category: 'DIPLOMA',
+      description: 'QA',
+      semestersCount: 1,
+      academicApproved: true,
+      academicReadinessStatus: 'APPROVED',
+    },
+  })
+  const programId = program.id
+  const unit = await db.unit.create({
+    data: { programId, title: 'وحدة اختبار', order: 1, status: 'APPROVED', content: '[]' },
+  })
+  await db.enrollment.create({
+    data: {
+      programId,
+      userId,
+      studyMode: 'AI_SELF_STUDY',
+      examReadiness: '[1]',
+      completedUnits: JSON.stringify([unit.id]),
+    },
+  })
+  const question = {
+    order: 1,
+    text: 'اختر الخيار الأول',
+    type: 'MCQ',
+    options: JSON.stringify(['أ', 'ب', 'ج', 'د']),
+    correctAnswer: '0',
+    points: 10,
+  }
+  const exam = semester
+    ? await db.programExam.create({
+        data: {
+          programId,
+          title: 'اختبار الفصل',
+          status: 'READY',
+          totalPoints: 10,
+          questions: { create: { ...question, status: 'PUBLISHED' } },
+        },
+      })
+    : await db.exam.create({
+        data: { unitId: unit.id, title: 'اختبار الوحدة', questions: { create: question } },
+      })
+  const where = { userId, examId: exam.id }
+  const attempts = () =>
+    semester ? db.programExamAttempt.findMany({ where }) : db.examAttempt.findMany({ where })
+  return { programId, exam, where, attempts, unit }
+}
+
+async function openCard(
+  page: Page,
+  semester: boolean,
+  examId: string,
+  attempts: () => Promise<unknown[]>,
+  count: 0 | 1,
+) {
+  if (count === 0) await page.goto(origin + '/campus', { waitUntil: 'domcontentloaded' })
+  else await page.reload({ waitUntil: 'domcontentloaded' })
+  await page
+    .getByRole('button', { name: /^قاعة المذاكرة/ })
+    .first()
+    .tap()
+  await page.getByRole('button', { name: 'فتح الامتحانات' }).tap()
+  const room = page.frameLocator('iframe[name="academy-campus-service"]')
+  if (!semester) await room.getByText('اختبارات الوحدات والتماس إعادة الفتح').click()
+  const link = room.locator('a[href^="/exam/' + examId + '"]')
+  await expect(link).toBeVisible()
+  expect(await attempts()).toHaveLength(count)
+
+  const frame = room.frameLocator('iframe[name="academy-campus-service"]')
+  const api = semester ? '/api/program-exam' : '/api/exam'
+  const started = page.waitForResponse((r) =>
+    semester
+      ? r.url() === origin + api + '/start' && r.request().method() === 'POST'
+      : r.url().startsWith(origin + api + '/detail?examId=' + examId),
+  )
+  await link.click()
+  if (semester) {
+    const button = frame.getByRole('button', { name: /بدء الامتحان بدون/ })
+    await expect(button).toBeVisible()
+    expect(await attempts()).toHaveLength(count)
+    await button.click()
+  }
+  return { room, frame, api, started }
+}
+
+async function launch(page: Page, semester: boolean) {
+  const { programId, exam, where, attempts } = await fixture(page, semester)
+  const { room, frame, api, started } = await openCard(page, semester, exam.id, attempts, 0)
+  const response = await started
+  expect(response.status()).toBe(200)
+  const body = await response.json()
+  const radio = frame.getByRole('radio')
+  await expect(radio.first()).toBeVisible()
+  const records = await attempts()
+  expect(records).toHaveLength(1)
+  const first = records[0]
+  if (semester) expect(body.attempt.id).toBe(first.id)
+  const start = semester ? body.attempt.startedAt : body.exam.startedAt
+  expect(new Date(start)).toEqual('startedAt' in first ? first.startedAt : first.createdAt)
+  expect(first.status).toBe('STARTED')
+  return { frame, radio, first, body, attempts, api, programId, where, room, start }
+}
+
+for (const semester of [false, true]) {
+  const kind = semester ? 'semester' : 'unit'
+  test(kind + ' official resumption', async ({ page }) => {
+    test.setTimeout(180000)
+    const { frame, radio, first, body, attempts, api, where, room, start, programId } = await launch(
+      page,
+      semester,
+    )
+    const draftURL = origin + '/api/exam-draft'
+    const saved = page.waitForResponse((r) => r.url() === draftURL && r.request().method() === 'POST')
+    await radio.first().check()
+    expect((await saved).status()).toBe(200)
+    const draft = await db.examDraft.findFirstOrThrow({ where })
+    expect(JSON.parse(draft.answersJson)[0].selectedOption).toBe(0)
+    const interrupted = page.waitForEvent('requestfailed', (r) => r.url() === draftURL && r.method() === 'POST')
+    await page.context().setOffline(true)
+    await radio.nth(1).check()
+    await interrupted
+    expect((await db.examDraft.findUniqueOrThrow({ where: { id: draft.id } })).answersJson).toBe(
+      draft.answersJson,
+    )
+    await page.context().setOffline(false)
+    const restored = page.waitForResponse((r) => r.url().startsWith(draftURL + '?examId=' + where.examId))
+    const { started: resumed } = await openCard(page, semester, where.examId, attempts, 1)
+    expect((await (await restored).json()).draft.answers[0].selectedOption).toBe(0)
+    const next = await (await resumed).json()
+    if (semester) expect(next.attempt.id).toBe(first.id)
+    expect(semester ? next.attempt.startedAt : next.exam.startedAt).toBe(start)
+    const duration = semester ? body.durationMin : body.exam.durationMin
+    const left = (Date.parse(start) + duration * 60000 - Date.parse(next.serverNow)) / 1000
+    expect(left).toBeGreaterThan(0)
+    expect(left).toBeLessThan(duration * 60 - 1)
+    await expect(radio.first()).toBeChecked()
+    const shown = await frame.locator('span.font-mono.tabular-nums').innerText()
+    const seconds = shown.split(':').reduce((n, x) => n * 60 + Number(x), 0)
+    expect(Math.abs(seconds - left)).toBeLessThan(6)
+    expect(await attempts()).toEqual([first])
+    console.log(kind, 'restored confirmed answer and original timer')
+    const submitURL = origin + api + '/submit'
+    const lost = page.waitForEvent('requestfailed', (r) => r.url() === submitURL)
+    let official
+    await page.route(
+      submitURL,
+      async (route) => {
+        const response = await route.fetch()
+        official = await response.json()
+        await route.abort('connectionreset')
+      },
+      { times: 1 },
+    )
+    const submit = frame.getByRole('button', { name: 'تسليم وتصحيح آلي' })
+    await submit.click()
+    await lost
+    expect(official).toMatchObject({ attemptId: first.id, score: 100 })
+    const graded = await attempts()
+    expect(graded).toMatchObject([{ id: first.id, status: 'GRADED', score: 100 }])
+    // The existing endpoints reject replay differently. Neither may create another result.
+    const retry = page.waitForResponse((r) => r.url() === submitURL)
+    await submit.click()
+    expect((await retry).status()).toBe(semester ? 400 : 409)
+    const answers = semester
+      ? await db.programAnswer.findMany({ where: { attemptId: first.id } })
+      : await db.answer.findMany({ where: { attemptId: first.id } })
+    expect(answers).toMatchObject([{ selectedOption: 0 }])
+    expect(await attempts()).toEqual(graded)
+    const progress = origin + '/api/progress?programId=' + programId
+    const platform = await (await page.request.get(progress)).json()
+    const refreshed = page.waitForResponse(
+      (r) => r.url().startsWith(progress) && r.url().includes('examSummary=1'),
+    )
+    await room.getByRole('button', { name: 'إغلاق والعودة للمقر' }).click()
+    const campus = await (await refreshed).json()
+    for (const record of [platform, campus]) {
+      const score = semester ? record.semesterExams[0].bestScore : record.units[0].bestScore
+      expect(score).toBe(graded[0].score)
+    }
+    if (!semester) await room.getByText('اختبارات الوحدات والتماس إعادة الفتح').click()
+    await expect(room.getByText(semester ? /أفضل علامة مسجّلة 100/ : /أفضل علامة معتمدة: 100/)).toBeVisible()
+  })
+}
+
+// Independent from the campus UI so a rendering regression cannot mask a
+// server-side timeout or cause a false positive for an unsubmitted attempt.
+for (const semester of [false, true]) {
+  const kind = semester ? 'semester' : 'unit'
+  const api = origin + (semester ? '/api/program-exam' : '/api/exam')
+  test(kind + ' server expiry is distinct from a network failure', async ({ page }) => {
+    const { exam, attempts } = await fixture(page, semester)
+    const examId = exam.id
+    const started = semester
+      ? await page.request.post(api + '/start', { data: { examId } })
+      : await page.request.get(api + '/detail?examId=' + examId)
+    expect(started.status()).toBe(200)
+    const detail = await (await page.request.get(api + '/detail?examId=' + examId)).json()
+    const [first] = await attempts()
+    expect(first.status).toBe('STARTED')
+    const [{ now }] = await db.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`
+    // Age only this synthetic attempt past the published duration and grace.
+    const old = new Date(now.getTime() - (detail.exam.durationMin + 10) * 60000)
+    if (semester)
+      await db.programExamAttempt.update({ where: { id: first.id }, data: { startedAt: old, createdAt: old } })
+    else await db.examAttempt.update({ where: { id: first.id }, data: { createdAt: old } })
+    const result = await page.request.post(api + '/submit', {
+      data: {
+        examId,
+        durationUsedMin: 1,
+        answers: [{ questionId: detail.questions[0].id, selectedOption: 0 }],
+      },
+    })
+    expect(result.status()).toBe(409)
+    expect((await result.json()).code).toBe(semester ? 'ATTEMPT_EXPIRED' : 'UNIT_EXAM_EXPIRED')
+    expect(await attempts()).toMatchObject([{ id: first.id, status: 'EXPIRED' }])
+  })
+
+  test(kind + ' switch program then account in the same browser', async ({ page }) => {
+    test.setTimeout(180000)
+    const { exam, programId, where, attempts, unit } = await fixture(page, semester)
+    const other = await addProgram(where.userId, semester)
+    const open = async (id: string) => {
+      const cloud = page.waitForResponse((r) => r.url().startsWith(origin + '/api/exam-draft?examId=' + id))
+      await page.goto(origin + '/exam/' + id + (semester ? '?kind=final' : ''), {
+        waitUntil: 'domcontentloaded',
+      })
+      expect((await (await cloud).json()).draft).toBeNull()
+      if (semester) await page.getByRole('button', { name: /بدء الامتحان بدون/ }).click()
+      const choice = page.getByRole('radio').first()
+      await expect(choice).toBeVisible()
+      return choice
+    }
+    const choice = await open(exam.id)
+    const ack = page.waitForResponse(
+      (r) => r.url() === origin + '/api/exam-draft' && r.request().method() === 'POST',
+    )
+    await choice.check()
+    expect((await ack).ok()).toBeTruthy()
+    const [original] = await attempts()
+    const otherChoice = await open(other.exam.id)
+    await expect(otherChoice).not.toBeChecked()
+    expect(await other.attempts()).toHaveLength(1)
+    expect((await other.attempts())[0].id).not.toBe(original.id)
+    expect(await attempts()).toEqual([original])
+    await page.goto('about:blank')
+    expect((await page.request.post(origin + '/api/auth/logout')).ok()).toBeTruthy()
+    const pwd = crypto.randomUUID()
+    const second = await db.user.create({
+      data: {
+        email: pwd + '@example.invalid',
+        name: 'حساب ثان',
+        password: hashPassword(pwd),
+        emailVerifiedAt: new Date(),
+      },
+    })
+    await db.enrollment.create({
+      data: {
+        userId: second.id,
+        programId,
+        studyMode: 'AI_SELF_STUDY',
+        examReadiness: '[1]',
+        completedUnits: JSON.stringify([unit.id]),
+      },
+    })
+    const login = await page.request.post(origin + '/api/auth/login', {
+      data: { email: second.email, password: pwd },
+    })
+    expect((await login.json()).user.id).toBe(second.id)
+    // Observe beyond ExamView's autosave debounce, even if initially blank.
+    const unexpectedSaves: string[] = []
+    page.on('request', (request) => {
+      if (request.url() === origin + '/api/exam-draft' && request.method() === 'POST')
+        unexpectedSaves.push(request.postDataJSON().examId)
+    })
+    const secondChoice = await open(exam.id)
+    const secondWhere = { userId: second.id, examId: exam.id }
+    const current = semester
+      ? await db.programExamAttempt.findMany({ where: secondWhere })
+      : await db.examAttempt.findMany({ where: secondWhere })
+    expect(current).toHaveLength(1)
+    expect(current[0].id).not.toBe(original.id)
+    expect(await attempts()).toEqual([original])
+    await expect
+      .soft(secondChoice, 'new account must never see the previous answer')
+      .not.toBeChecked({ timeout: 3000 })
+    // Negative assertion needs an observation period longer than the 1.8s debounce.
+    await new Promise((resolve) => setTimeout(resolve, 2500))
+    expect.soft(unexpectedSaves).toEqual([])
+
+    expect(await db.examDraft.count({ where: secondWhere })).toBe(0)
+  })
+}
