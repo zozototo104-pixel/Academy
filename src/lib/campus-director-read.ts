@@ -3,7 +3,7 @@ import {db} from './db'
 import {directorCases} from './campus-director-eligibility'
 import {studentAdmissionOwnershipWhere} from './student-record-ownership'
 
-export type DirectorApplicant = {id:string;email:string}
+export type DirectorApplicant = Parameters<typeof studentAdmissionOwnershipWhere>[0]
 
 export async function readDirectorCases(actor:DirectorApplicant,dbRead:Pick<Prisma.TransactionClient,'admissionApplication'|'enrollment'|'tuitionInstallmentAppeal'|'reopenAppeal'>=db) {
   const [admissions, enrollments] = await Promise.all([
