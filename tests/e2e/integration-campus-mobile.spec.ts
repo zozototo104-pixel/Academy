@@ -513,3 +513,50 @@ test('the directory keeps Today tappable and rechecks a changed assignment befor
   expect(opened).toBe(1)
   await expect(page).toHaveURL(/campus#directory$/)
 })
+
+
+test('the supervisor Today badge opens only the rechecked appointment in the direct office', async ({ page }) => {
+  const officeLine = 'a'.repeat(64)
+  const title = 'موعد إشراف مؤكّد'
+  const dueAt = new Date(Date.now() + 8 * 60_000).toISOString()
+  const endsAt = new Date(Date.now() + 23 * 60_000).toISOString()
+  let stillCurrent = true
+  const officeActions: { action: string; id?: string }[] = []
+  await page.route('**/api/campus/context', route => route.fulfill({ json: {
+    role: 'SUPERVISOR', name: 'مشرف تجريبي', programs: [], cards: [],
+  } }))
+  await page.route('**/api/campus/today', route => route.fulfill({ json: {
+    accountId: 'qa-supervisor', checkedAt: new Date().toISOString(),
+    tasks: stillCurrent ? [{
+      kind: 'meeting', scope: 'program', programId: 'qa', programTitle: 'برنامج تجريبي',
+      resourceId: officeLine, title, dueAt, endsAt, joinOpensAt: dueAt,
+    }] : [],
+  } }))
+  await page.route('**/api/campus/office', route => {
+    const body = route.request().postDataJSON()
+    officeActions.push({ action: body.action, id: body.id })
+    return route.fulfill({ json: { me: 'qa-supervisor', staff: true, mode: 'available', counts: {}, cards: [] } })
+  })
+  await page.goto('/campus#directory', { waitUntil: 'domcontentloaded' })
+  const badge = page.getByRole('region', { name: 'عليك اليوم' })
+  const choose = async () => {
+    await badge.getByRole('button', { name: /لقاءك قريب/ }).first().tap()
+    await badge.getByRole('button', { name: new RegExp(title) }).tap()
+  }
+  const office = page.getByRole('dialog', { name: 'المكتب المباشر' })
+
+  await choose()
+  stillCurrent = false
+  await badge.getByRole('button', { name: 'افتح من الدليل' }).tap()
+  await expect(page.getByText(/تغيّرت المهمة أو انتهى موعدها/)).toBeVisible()
+  await expect(office).not.toBeVisible()
+  expect(officeActions.some(action => action.id === officeLine)).toBe(false)
+
+  stillCurrent = true
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await choose()
+  await badge.getByRole('button', { name: 'افتح من الدليل' }).tap()
+  await expect(office).toBeVisible()
+  await expect.poll(() => officeActions.some(action => action.action === 'poll' && action.id === officeLine)).toBe(true)
+  expect(officeActions.every(({ action }) => ['badge', 'poll', 'leave'].includes(action))).toBe(true)
+})

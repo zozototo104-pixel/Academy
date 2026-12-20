@@ -575,6 +575,11 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
         showService(todayViewer==="admin" ? {href:"/admin?tab=lectures",label:"إدارة المحاضرات"} :
           {href:"/supervisor?section=lectures",label:"محاضراتك"});
         apiRef.current?.setPaused(true);
+      } else if (todayViewer==="supervisor" && task.kind==="meeting" && task.scope==="program" &&
+                 selected.destination==="meetings" && /^[a-f0-9]{64}$/.test(task.resourceId)) {
+        // The existing staff office re-authorizes this exact line on its next poll.
+        // Opening its details does not approve, join or start a call.
+        window.dispatchEvent(new CustomEvent("campus-office",{detail:{line:task.resourceId}}));
       }
       return;
     }
