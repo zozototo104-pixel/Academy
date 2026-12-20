@@ -18,6 +18,7 @@ describe('campus context isolation', () => {
       let archive = null
       let newerOpen = 0
       let includeFinanceFixtures = false
+      let manyUnpaid = false
       let busyPrograms = false, studyMode=null
       const lecturesRead = [], assessmentsRead = []
       const app = { id:'a1',programRef:{slug:'course',category:'DIPLOMA'}, program:'Course', programId:'p1', status:'SUPERVISOR_ASSIGNED', supervisionMode:'HUMAN',
@@ -63,14 +64,15 @@ describe('campus context isolation', () => {
           ] : []
         }},
         payment:{findMany:async q=>{
-          assert.equal(q.take,20)
+          assert.equal(q.take,21)
           assert.equal(q.where.refundClaim,null)
           if(q.where.status.in.includes('PAID')){
             assert.deepEqual(q.where.status.in,['PAID','WAIVED'])
             assert.equal(q.where.AND[0].userId,'s1')
-            return includeFinanceFixtures ? Array.from({length:20},(_,i)=>({invoiceNo:'new'+i,status:'PAID',admissionId:'a1',currency:'USD',amountCents:100})).slice(0,q.take) : []
+            return includeFinanceFixtures ? Array.from({length:21},(_,i)=>({invoiceNo:'new'+i,status:'PAID',admissionId:'a1',currency:'USD',amountCents:100})).slice(0,q.take) : []
           }
           assert.deepEqual(q.where.status.in,['UNPAID'])
+          if(manyUnpaid) return Array.from({length:21},(_,i)=>({invoiceNo:'open'+i,status:'UNPAID',admissionId:'a1',currency:'USD',amountCents:100})).slice(0,q.take)
           assert.equal(q.where.AND[0].userId,'s1')
           if(newerOpen){
             const a=q.where.AND[3]?.OR[1].admission.is
@@ -176,6 +178,8 @@ describe('campus context isolation', () => {
       includeFinanceFixtures = true
       const scoped = await readCampusContext()
       assert.equal(scoped.cards.filter(c=>c.label==='سجل المدفوعات').length,20)
+      assert.ok(scoped.cards.some(c=>c.title==='فواتير مدفوعة أو معفاة أقدم غير معروضة هنا'))
+      assert.ok(!scoped.cards.some(c=>c.title==='فواتير غير مدفوعة أقدم غير معروضة هنا'))
       assert.equal(scoped.cards.find(c=>c.label==='مراجعة الفاتورة')?.title,'فاتورة I&1')
       const pending=scoped.cards.filter(c=>c.label==='مراجعة استحقاق الشهادة')
       assert.deepEqual(pending.map(c=>c.title),['Held'])
@@ -188,6 +192,11 @@ describe('campus context isolation', () => {
       assert.equal(bill?.detail,'Course B · 39.00 USD')
       assert.ok(!scoped.cards.some(c=>c.title==='فاتورة foreign'||c.title==='فاتورة conflict'))
       includeFinanceFixtures = false
+      manyUnpaid = true
+      const overflow = await readCampusContext()
+      assert.equal(overflow.cards.filter(c=>c.label==='مراجعة الفاتورة').length,20)
+      assert.ok(overflow.cards.some(c=>c.title==='فواتير غير مدفوعة أقدم غير معروضة هنا'))
+      manyUnpaid = false
       busyPrograms = true
       applications = [app,{...app,id:'a2',programId:'p2',program:'Course B'}]
       assert.ok((await readCampusContext()).cards.some(c=>c.title==='Lecture B'))

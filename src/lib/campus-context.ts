@@ -274,7 +274,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     select: { proofs: { orderBy: { createdAt: 'desc' }, take: 1, select: { status: true } },
       status:true, receiptNo:true, invoiceNo: true, waiverStatus: true, amount: true, amountCents: true, currency: true, admissionId: true,
       enrollmentId: true, enrollment: { select: { userId: true, programId: true, program: { select: { titleAr: true } } } } },
-    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20,
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 21,
   })
   const [applications, outstanding, history, enrollments, certificates] = await Promise.all([
     db.admissionApplication.findMany({
@@ -335,7 +335,17 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     }
   }
   const byAdmission = new Map(applications.map(a => [a.id, a]))
-  for (const invoice of [...outstanding, ...history]) {
+  // Read one past each cap so older finance records are never hidden silently:
+  // the desk shows the newest 20 and says plainly when more exist.
+  if (outstanding.length > 20) cards.push({ desk: 'finance-scholarships',
+    title: 'فواتير غير مدفوعة أقدم غير معروضة هنا',
+    detail: 'يوجد أكثر من 20 فاتورة غير مدفوعة في سجلك؛ المعروض هنا أحدث 20 فقط، والأقدم منها ما زال قائمًا في سجل المدفوعات.',
+    label: 'سجل المدفوعات الكامل', href: '/dashboard?tab=payments' })
+  if (history.length > 20) cards.push({ desk: 'finance-scholarships',
+    title: 'فواتير مدفوعة أو معفاة أقدم غير معروضة هنا',
+    detail: 'يوجد أكثر من 20 فاتورة مدفوعة أو معفاة في سجلك؛ المعروض هنا أحدث 20 فقط.',
+    label: 'سجل المدفوعات الكامل', href: '/dashboard?tab=payments' })
+  for (const invoice of [...outstanding.slice(0, 20), ...history.slice(0, 20)]) {
     const application = invoice.admissionId ? byAdmission.get(invoice.admissionId) : null
     if (invoice.admissionId && !application) continue
     const registered = invoice.enrollment
@@ -792,9 +802,13 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const installment = await db.tuitionInstallmentAppeal.findMany({
       where: { ...(selectedProgramId ? { programId: selectedProgramId } : {}), OR: [{ userId: user.id }, { admissionId: { in: applications.map(a => a.id) } }] },
       select: { admissionId: true, programId: true, status: true, requestedInitialAmount: true, approvedInitialAmount: true, proposedSchedule: true },
-      orderBy: { createdAt: 'desc' }, take: 5,
+      orderBy: { createdAt: 'desc' }, take: 6,
     }).catch(() => [])
-    for (const plan of installment) {
+    if (installment.length > 5) cards.push({ desk: 'finance-scholarships',
+      title: 'طلبات تقسيط أقدم غير معروضة هنا',
+      detail: 'يوجد أكثر من 5 طلبات تقسيط في سجلك؛ المعروض هنا أحدث 5 فقط.',
+      label: 'سجل المدفوعات الكامل', href: '/dashboard?tab=payments' })
+    for (const plan of installment.slice(0, 5)) {
       if (selectedProgramId && plan.programId && plan.programId !== selectedProgramId) continue
       const title = programs.find(p => p.id === plan.programId)?.title ?? 'طلب التقسيط'
       cards.push({ desk: 'finance-scholarships', programId: plan.programId ?? undefined, title,
