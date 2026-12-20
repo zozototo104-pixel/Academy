@@ -213,7 +213,7 @@ describe('campus context isolation', () => {
       assert.ok(!JSON.stringify(uncertain).includes('private failure'))
       seatReadFailed=false
       seatTaken=1
-      assert.deepEqual(personal.programs,[{id:'p1',title:'Course',supervisor:'Advisor',state:'active',study:true,lectures:true,humanSupervisor:true}])
+      assert.deepEqual(personal.programs,[{id:'p1',title:'Course',supervisor:'Advisor',state:'active',study:true,lectures:true,humanSupervisor:true,researchRequired:true}])
       assert.ok(personal.cards.some(c=>c.href==='/dashboard/program/p1?tab=thesis' && c.detail==='مطلوب تعديل البحث'))
       assert.deepEqual(personal.cards.filter(c=>c.desk==='academic-supervisor').map(c=>c.detail),['approval pending'])
       assert.equal(personal.cards.filter(c=>c.title==='Grant').length,1)

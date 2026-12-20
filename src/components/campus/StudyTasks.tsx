@@ -17,7 +17,7 @@ function Work({title,rows,href,empty,open}:{open:(service:Service)=>void;title:s
   </section>
 }
 
-export function StudyTasks({programId}:{programId:string}) {
+export function StudyTasks({programId,training=false}:{programId:string;training?:boolean}) {
   const [turn,flip]=useState(0)
   const [book,read]=useState<Service|null>(null)
   const [service,show]=useState<Service|null>(null)
@@ -58,13 +58,14 @@ export function StudyTasks({programId}:{programId:string}) {
   },[programId,revision])
   const next=plan?.reading?.find(unit=>unit.href)
   const others=plan?.reading?.filter(unit=>unit!==next) ?? []
-  return <section aria-label="خطة المذاكرة" className="space-y-3 rounded-xl bg-slate-100 p-3 text-sm leading-6 text-slate-800 [overflow-wrap:anywhere]">
+  return <section aria-label={training?"أنشطة التدريب":"خطة المذاكرة"} className="space-y-3 rounded-xl bg-slate-100 p-3 text-sm leading-6 text-slate-800 [overflow-wrap:anywhere]">
+    {training && <p className="rounded-lg bg-amber-100 p-2 font-bold">فتح الخطة لا يبدأ محاولة. الامتحان والتسليم الرسميان يُحفظان في سجل البرنامج.</p>}
     {service && <CampusService service={service} close={()=>{show(null);refresh(n=>n+1)}}/>}
     <ReadingDesk reading={!!book} turn={turn}/>
     {book ? <StudyBook onTurn={delta=>flip(n=>delta*(Math.abs(n)+1))} programId={programId} id={book.href.slice(6)}
       close={()=>{read(null);refresh(n=>n+1)}} full={()=>{show(book);read(null)}}/> : <>
     <header className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="font-bold text-slate-900">شو أقرأ وشو أحل؟ {plan && '· '+plan.title}</h2>
+      <h2 className="font-bold text-slate-900">{training?"أنشطة البرنامج":"شو أقرأ وشو أحل؟"} {plan && '· '+plan.title}</h2>
       <button type="button" className={link} onClick={()=>refresh(n=>n+1)}>تحديث الخطة</button>
     </header>
     {error ? <p role="alert">{error}</p> : !plan ? <p role="status">جارٍ جلب وحداتك وواجباتك وامتحاناتك…</p> : <>
@@ -83,7 +84,7 @@ export function StudyTasks({programId}:{programId:string}) {
         <Work open={open} title="الامتحانات" rows={plan.examsHref ? plan.exams : null} href={plan.examsHref}
           empty={plan.passed ? 'اجتزت جميع الامتحانات الظاهرة ('+plan.passed+').' : 'لا يظهر امتحان منشور.'}/>
       </div>
-      <p>يظهر مقعدك تلقائيًا عند الدراسة الفعلية. فتح الخطة لا يبدأ امتحانًا ولا يسجّل حضورًا.</p>
+      <p>{training?"اختر النشاط من برنامجك.":"يظهر مقعدك تلقائيًا عند الدراسة الفعلية."} فتح الخطة لا يبدأ امتحانًا ولا يسجّل حضورًا.</p>
     </>}
     </>}
   </section>

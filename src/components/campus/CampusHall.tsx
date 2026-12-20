@@ -1,6 +1,7 @@
 "use client";
 import {CeremonyCertificate,Invitations} from "./Graduation";
 import {Review,type HubState} from "./CampusHub";
+import {StudyTasks} from "./StudyTasks";
 import {SharedSpace} from "./CampusPresence";
 import {CampusBoard} from "./CampusBoard";
 import {useEffect,useRef,useState} from "react";
@@ -153,7 +154,6 @@ function Appointment({programId,title}:{programId:string;title:string}){
 }
 
 const destinations:Record<string,[string,string,string,string]>={
- "research-centre":["research","مناقشة خطة البحث","/dashboard?tab=thesis","بحث التخرج"],
  meetings:["academic-supervisor","اسأل المشرف الأكاديمي","/dashboard?tab=messages","المراسلات"],
  graduation:["administration","إجراءات التخرج","/verify","تحقق من شهادة"],
  alumni:["advisor","الإرشاد بعد التخرج","/directory","دليل الأكاديمية"],
@@ -214,7 +214,28 @@ export function Hall(props:Actions&{office?:Snapshot;initialSession?:string;tick
     </>:<SharedSpace key={"space-"+id} place={id} programs={programs}/>}
     {data&&!data.admin&&<Review key={"review-"+id} desk={id} tickets={props.tickets} service={requests[id]}/>}
     {props.news&&<p className="whitespace-pre-line rounded-xl bg-amber-100 p-3">{props.news}</p>}
-    {data?.cards.filter(c=>!c.completionId&&c.label===labels[id]&&(!program||c.programId===program)&&canOpenService(c.href)).map((c,i)=><button key={i} className={btn} onClick={()=>openService(c)}>{c.label} · {c.title} · {c.detail}</button>)}
+    {id==="practice" && selected?.study && selected.state==="active" && data?.role==="STUDENT" &&
+      <StudyTasks key={selected.id} programId={selected.id} training/>}
+    {id==="research-centre" && <section className="space-y-3 rounded-xl bg-white p-3">
+      {data?.role==="STUDENT" && <>
+        <InRoomAction className={btn} href="/dashboard?tab=researcher" label="بوابة الباحث · النشر والتحكيم"/>
+        {selected && <>
+          <h3 className="font-bold">{selected.title}</h3>
+          {data.cards.filter(c=>c.label==="بحث التخرج" && c.programId===selected.id).map(c=><p key={c.href}>{c.detail}</p>)}
+          <div className="flex flex-wrap gap-2">
+            {selected.researchRequired===false ? <p>بحث التخرج غير مطلوب في هذا البرنامج.</p> :
+              <InRoomAction className={btn} href={"/dashboard/program/"+encodeURIComponent(selected.id)+"?tab=thesis"} label="بحث التخرج والمناقشة"/>}
+            <button className={btn} onClick={()=>choose("research",selected.id)}>اسأل عن خطة البحث</button>
+          </div>
+        </>}
+      </>}
+      {data?.admin && <div className="flex flex-wrap gap-2">
+        <InRoomAction className={btn} href="/admin?tab=thesis" label="متابعة الرسائل"/>
+        <InRoomAction className={btn} href="/admin?tab=academic-research" label="مراجعة الأبحاث"/>
+      </div>}
+      {data?.role==="SUPERVISOR" && <InRoomAction className={btn} href="/supervisor" label="متابعة طلابي"/>}
+    </section>}
+    {id!=="research-centre" && data?.cards.filter(c=>!c.completionId&&c.label===labels[id]&&(!program||c.programId===program)&&canOpenService(c.href)).map((c,i)=><button key={i} className={btn} onClick={()=>openService(c)}>{c.label} · {c.title} · {c.detail}</button>)}
     {id==="meetings" && data?.role==="STUDENT" && selected?.state==="active" && selected.humanSupervisor && <>
       {selected.lectures && selected.studyMode==="HUMAN_LECTURER" &&
         <button type="button" className={btn} onClick={()=>openService({

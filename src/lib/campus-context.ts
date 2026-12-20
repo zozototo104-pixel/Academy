@@ -24,13 +24,13 @@ import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { countOccupiedSeats, scholarshipOrganizationEnabled } from '@/lib/scholarship-waitlist'
 import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessment-attempt-policy'
 
-export type CampusProgram = { state?: "pending"|"waiting"|"unpaid"|"rejected"|"active"|"GRADUATED"|"EXPIRED"; note?:string; study?:boolean; lectures?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
+export type CampusProgram = { researchRequired?: boolean | null; state?: "pending"|"waiting"|"unpaid"|"rejected"|"active"|"GRADUATED"|"EXPIRED"; note?:string; study?:boolean; lectures?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
 type CampusCard = { recordType?: 'semester-appeals'; ceremonyReceived?:boolean; completionId?:string; proofPending?:boolean; reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
 export type CampusContext = { role?:string; staffSummary?:string; staffFacts?:Record<string,string>; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
 
-const applicationLabels: Record<string, string> = {
+export const applicationLabels: Record<string, string> = {
   UPLOADING_DOCUMENTS: 'رفع المستندات', AWAITING_FEE: 'بانتظار رسوم التقديم', UNDER_REVIEW: 'قيد الدراسة',
   DOCUMENTS_NEED_REPLACEMENT: 'مطلوب استبدال مستندات', AWAITING_TUITION: 'راجع تفاصيل القبول والرسوم',
   SUPERVISOR_ASSIGNED: 'تم تعيين مشرف', THESIS: 'إعداد بحث التخرج', SCHEDULED: 'مجدول للمناقشة',
@@ -356,6 +356,9 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   const allowedLectures = new Set(await getActiveLectureProgramIds(user.id, false, true))
   const lectureIds: string[] = []
   const assessmentAdmissions: string[] = []
+  const { graduationResearchRequirement, readEnrollmentSnapshot } = await import('@/lib/rules-snapshot')
+  const requirements = new Map(await Promise.all(enrollments.map(async e =>
+    [e.id, graduationResearchRequirement(await readEnrollmentSnapshot(db, e.id))] as const)))
   for (const enrollment of enrollments) {
     const id = enrollment.programId
     const title = enrollment.program.titleAr
@@ -364,7 +367,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       programs.push({ id, title, supervisor: null, applicantOnly: true, state: 'unpaid' })
       continue
     }
-    const entry: CampusProgram = { id, title, supervisor: null, state: archive ?? 'active', study: canModifyEnrollmentStudy(enrollment) }
+    const entry: CampusProgram = { id, title, researchRequired:requirements.get(enrollment.id), supervisor: null, state: archive ?? 'active', study: canModifyEnrollmentStudy(enrollment) }
     // Half-active phases carry one explicit meaning everywhere (door, desk,
     // greeting): registered and supervised, but unit study is not open.
     if (!archive && enrollment.status !== 'ACTIVE') entry.note =
@@ -540,7 +543,6 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       select: { admissionId: true, status: true, defenseDate: true },
     })
     if (submissions.length) {
-      const { graduationResearchRequirement, readEnrollmentSnapshot } = await import('@/lib/rules-snapshot')
       const { getServiceFlow } = await import('@/lib/service-flows')
       const labels: Record<string, string> = {
         SUBMITTED: 'تم تسليم البحث', NEEDS_REVISION: 'مطلوب تعديل البحث',
@@ -554,7 +556,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
         if (flow ? !flow.isStudyProgram : app.programRef.category === 'SERVICE') continue
         const registration = enrollments.find(e => e.programId === app.programId && e.status !== 'PENDING_PAYMENT')
         if (!registration ||
-            graduationResearchRequirement(await readEnrollmentSnapshot(db, registration.id)) !== true) continue
+            requirements.get(registration.id) !== true) continue
         const date = submission.status === 'SCHEDULED' && submission.defenseDate
           ? ' · ' + submission.defenseDate.toLocaleString('ar', { timeZone: 'Asia/Gaza' }) + ' بتوقيت غزة' : ''
         cards.push({ desk: 'research', title: app.program, programId: app.programId,

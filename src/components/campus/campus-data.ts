@@ -636,7 +636,7 @@ let upperGrid: ReturnType<typeof gridFor> | undefined;
 // Activity floor: eight rooms facing one shared, accessible central aisle.
 export const halls = [
   ["lecture-hall","قاعة المحاضرات","بث مباشر، سبورة وشرائح ورفع اليد"],
-  ["practice","قاعة التدريب","اختبار تجريبي ومراجعة بلا درجات رسمية"],
+  ["practice","قاعة التدريب","مراجعة وتمارين وأنشطة البرنامج الرسمية"],
   ["research-centre","مركز الأبحاث","البحوث والمناقشة وخطة الرسالة"],
   ["meetings","مكتب الاجتماعات","لقاء خاص مع المشرف أو الإدارة"],
   ["career","الإرشاد المهني","مؤهلي واهتماماتي واختيار تخصص"],

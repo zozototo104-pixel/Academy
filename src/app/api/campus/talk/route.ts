@@ -50,7 +50,7 @@ export async function POST(request: NextRequest) {
       (context.role==='STUDENT' && !context.programs.some(p=>p.applicantOnly) &&
         /^(?:ما الفرق بين|ما المقصود ب|ما معنى|اشرح لي|كيف أختار التخصص)/.test(query.question) &&
         !/محاولاتي|درجتي|حسابي|فاتورتي|شهادتي|طلبي|برنامجي|مشرفي|سجلي|معدلي|نتيجتي/.test(query.question) &&
-        !['choose-program','exam-records','raise-result','staff','status','payment-history','support','lesson'].includes(reply.intent ?? ''))
+        !['researcher','choose-program','exam-records','raise-result','staff','status','payment-history','support','lesson'].includes(reply.intent ?? ''))
     const approved=publicQuestion ? profile?.faq.find(pair=>pair.q===query.question) : undefined
     // The account-specific answer is already assembled locally.
     const response = publicQuestion && profile?.ai!==false && target?.ai!==false

@@ -246,3 +246,43 @@ test('grade review follows the selected attempt, separate from a reopening', () 
   expect(gradeReviewLines(undefined).join()).toContain('تعذّر')
   expect(gradeReviewLines([])).toEqual([])
 })
+
+test('publication goes to the account researcher portal and never borrows a programme thesis',()=>{
+  const result=ask('كيف أنشر بحث علمي وأتابع التحكيم؟',undefined,{ ...student,role:'STUDENT' })
+  expect(result?.intent).toBe('researcher')
+  expect(result?.actions?.map(a=>a.href)).toEqual(['/dashboard?tab=researcher'])
+  expect(result?.answer).not.toContain('التخرج')
+  expect(ask('كيف أنشر بحث علمي؟', undefined, {...guest,role:'GUEST'})?.actions?.some(a=>a.href.includes('tab=researcher'))).not.toBe(true)
+})
+
+test('grade review count opens the exam queue, separate from campus requests',()=>{
+  const context:CampusContext={admin:true,role:'ADMIN',name:'QA',programs:[],cards:[],
+    staffSummary:'ملخص',staffFacts:{requests:'بلاغات 91',exams:'مراجعات درجات 17'}}
+  const ask=(question:string)=>answerCampusQuestion({desk:'administration',question},context)
+  const exam=ask('كم طلب مراجعة درجة؟')
+  expect(exam?.answer).toContain('درجات 17')
+  expect(exam?.answer).not.toContain('بلاغات')
+  expect(exam?.actions?.[0].href).toBe('/admin?tab=attempts')
+  expect(ask('كم طلب مراجعة مفتوح؟')?.answer).toContain('بلاغات 91')
+})
+
+test('a newer accreditation never displaces the earlier completion in replies',()=>{
+  const card={desk:'research',programId:'p',title:'QA',href:'/dashboard?tab=certs'}
+  const context:CampusContext={name:'QA',role:'STUDENT',
+    programs:[{id:'p',state:'GRADUATED',title:'QA',supervisor:null}],cards:[
+      {...card,label:'فتح الشهادات',detail:'ACC-2'},
+      {...card,label:'شهادة إتمام البرنامج',completionId:'c',detail:'CERT-7 ممتاز'},
+      {...card,programId:'other',label:'شهادة إتمام البرنامج',completionId:'d',detail:'PRIVATE'},
+    ]}
+  for(const question of ['ماذا عن المحاضرات والرسالة والشهادة؟','شهاداتي؟','كيف أنزل شهادتي؟','بدي الشهادة فقط']){
+    const reply=answerCampusQuestion({question,desk:'research',programId:'p'},context)
+    expect(reply?.answer).toContain('CERT-7 ممتاز')
+    expect(reply?.answer).not.toContain('PRIVATE')
+    expect(reply?.answer.indexOf('CERT-7')).toBeLessThan(reply!.answer.indexOf('ACC-2'))
+  }
+})
+
+test('a catalogue card alone cannot answer a personal thesis question',()=>{
+  const context:CampusContext={...student,role:'STUDENT',cards:[...student.cards,offer]}
+  expect(answerCampusQuestion({desk:'research',programId:'offer',question:'شو وضع رسالتي؟'},context)).toBeNull()
+})

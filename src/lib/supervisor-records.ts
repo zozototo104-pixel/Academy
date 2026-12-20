@@ -23,6 +23,37 @@ export async function supervisorRecords(request:NextRequest, query:Question, pre
         detail:lines.length ? lines.join('\n') : 'لم تظهر نتيجة امتحان قابلة للعرض في هذا البرنامج. راجع النتائج بعد تسليم الامتحان أو اطلب مساعدة المكتب.' })
     }
   }
+  if (context.role==='STUDENT' && /رسالتي|رسالة التخرج|رساله التخرج|بحث التخرج|مناقش|الرسالة|الرساله/.test(query.question)) {
+    const program=query.programId ? context.programs.find(p=>p.id===query.programId)
+      : context.programs.length===1 ? context.programs[0] : undefined
+    if(program?.state==='active' && !program.applicantOnly && program.researchRequired===true) {
+      const {campusThesis}=await import('@/lib/campus-thesis')
+      const {getCurrentUser}=await import('@/lib/auth')
+      const actor=await getCurrentUser()
+      if(actor) {
+        const result=await campusThesis(actor.id,program.id,context)
+        const existing=context.cards.find(c=>c.label==='بحث التخرج' && c.programId===program.id)
+        if(existing) existing.detail=result.detail
+        else context.cards.push({desk:'research',programId:program.id,title:program.title,detail:result.detail,
+          label:'بحث التخرج',href:'/dashboard/program/'+encodeURIComponent(program.id)+'?tab=thesis'})
+      }
+    }
+  }
   const reply = answerCampusQuestion(query, context, previous)
+  if (reply?.intent==='researcher' && context.role==='STUDENT') {
+    const { GET } = await import('@/app/api/my/academic-research/route')
+    const portal=await GET()
+    if (portal.ok) {
+      const {profile,applications,program}=await portal.json()
+      const {applicationLabels}=await import('@/lib/campus-context')
+      reply.answer=[
+        profile ? (profile.isAccreditationActive ? 'اعتماد الباحث ساري.' : 'اعتماد الباحث غير ساري.')+
+          ' عدد الأبحاث في سجلك '+profile.submissions.length+'.' : 'لا يظهر ملف باحث في حسابك.',
+        ...applications.map((app:{reference:string;status:string})=>'طلب '+app.reference+' · '+(applicationLabels[app.status] ?? app.status)),
+        !profile && !applications.length ? (program.intakeOpen ? 'التقديم مفتوح من بوابة الباحث.' : 'التقديم مغلق حاليًا.') : '',
+        'افتح بوابة الباحث لمتابعة النشر والتحكيم.'
+      ].filter(Boolean).join('\n')
+    }
+  }
   return {context,reply}
 }

@@ -87,7 +87,7 @@ function resolveTopic(intent: CampusIntent, text: string, signedIn = false, stat
         advice: 'افتح التحقق الرسمي من الشهادة وأدخل معرّف الوثيقة في النموذج هناك. طابق بيانات النتيجة مع الوثيقة. إذا لم تظهر نتيجة، راجع الكتابة واطلب من الإدارة التحقق قبل الحكم على صلاحيتها.' }
       return { desk: 'research', personal: true,
       advice: 'افتح شهاداتي واختر وثيقة البرنامج الصحيح. راجع كتابة اسمك وعنوان البرنامج قبل تنزيل النسخة المتاحة. إن لم تظهر، تحقق من اعتماد النتيجة أولًا، ثم أرسل للإدارة اسم البرنامج وتاريخ إتمامه لطلب مراجعة الإصدار.',
-      cards: card => card.label === 'فتح الشهادات' }
+      cards: card => card.label === 'فتح الشهادات' || !!card.completionId }
     case 'research':
       if (publishing.test(text)) return { desk: 'research',
         advice: 'سجّل الدخول وافتح «بوابة الباحث». راجع حالة اعتمادك ثم اختر «رفع بحث علمي جديد (نشر أو تحكيم)» إذا كان متاحًا. أرفق ملف البحث وأكمل العنوان والملخص والكلمات المفتاحية والتخصص. إذا كان البحث محكّمًا واخترت النشر، أقرّ بالتحكيم وأدخل أسماء اللجنة وأرفق إثباتها إن توفر، ثم أرسل طلب النشر للإدارة. إذا احتجت تحكيمًا، اختر مسار التحكيم وسرعته وراجع الرسوم قبل الإرسال. سدّد فاتورة التحكيم إذا صدرت، ثم تابع حالة البحث وملاحظات اللجنة في البوابة. عند طلب تعديلات اختر «تعديل ورفع النسخة المعدّلة» ثم احفظ وأرسل النسخة الجديدة. الإرسال لا يضمن النشر.' }
@@ -177,7 +177,7 @@ const compositeTopics: { id: string; title: string; match: RegExp; desk: Desk;
   { id: 'research', title: 'الرسالة والبحث', match: /رسال|اطروح|مناقش|بحث التخرج/, desk: 'research',
     cards: c => c.label === 'بحث التخرج' || c.href.includes('tab=thesis') },
   { id: 'certificates', title: 'الشهادة', match: /شهاد/, desk: 'research',
-    cards: c => ['فتح الشهادات','مراجعة استحقاق الشهادة'].includes(c.label) },
+    cards: c => ['فتح الشهادات','شهادة إتمام البرنامج','مراجعة استحقاق الشهادة'].includes(c.label) },
   { id: 'pay', title: 'الدفع والفواتير', match: /فاتور|فواتير|ادفع|سداد|دفع(?!تي)/, desk: 'finance-scholarships',
     cards: c => ['مراجعة الفاتورة','سجل المدفوعات'].includes(c.label) },
   { id: 'scholarship', title: 'المنح', match: /منح|اعفا/, desk: 'finance-scholarships',
@@ -208,6 +208,7 @@ function compositeReply(topics: typeof compositeTopics, context: CampusContext,
   topics.forEach((topic, index) => {
     const cards = context.cards.filter(c => c.desk === topic.desk && topic.cards(c) &&
       (!programId || c.programId === programId))
+    if (topic.id === 'certificates') cards.sort(completionFirst)
     const lines = cards.map(c => c.title + ' — ' + c.detail)
     if (topic.id === 'contact' && programTitle) {
       const program = context.programs.find(p => p.id === programId) ??
@@ -249,11 +250,16 @@ function compositeReply(topics: typeof compositeTopics, context: CampusContext,
     answer: sections.join('\n\n'), actions }
 }
 
+// A newer accreditation must never displace the programme completion in a reply.
+function completionFirst(a: Card, b: Card) {
+  return Number(!!b.completionId) - Number(!!a.completionId)
+}
+
 function certificateDocumentReply(context: CampusContext, programId?: string): CampusReply {
-  const records=context.cards.filter(c=>c.desk==='research' && ['فتح الشهادات','مراجعة استحقاق الشهادة'].includes(c.label) && (!programId||c.programId===programId))
+  const records=context.cards.filter(c=>c.desk==='research' && ['فتح الشهادات','شهادة إتمام البرنامج','مراجعة استحقاق الشهادة'].includes(c.label) && (!programId||c.programId===programId))
   const pending=records.some(c=>c.label==='مراجعة استحقاق الشهادة')
   const actions=[{label:'فتح شهاداتي',href:'/dashboard?tab=certs'}]
-  const lines=records.map(c=>c.title+' — '+c.detail)
+  const lines=records.sort(completionFirst).map(c=>c.title+' — '+c.detail)
   if (!context.name) lines.push('سجّل الدخول بحساب الطالب الذي أنهيت منه البرنامج.')
   else if (!records.length) lines.push('لا تظهر شهادة مؤكدة ضمن السجلات المتاحة لهذا الاختيار. راجع حالة إتمام البرنامج واعتماد النتيجة.')
   lines.push('افتح «شهاداتي» من هذا المكتب. اختر البرنامج وراجع بيانات الوثيقة قبل تحميلها.')
@@ -274,11 +280,17 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       actions: [{ label: restriction.label, href: restriction.href }] }
   const { programId } = query
   const selected = context.programs.find(p => p.id === programId)
-  if (programId && !selected && !context.cards.some(card => card.programId === programId)) return null
+  if (programId && !selected && ((context.role==='STUDENT' && personalTopic) || !context.cards.some(card => card.programId === programId))) return null
 
   // A tuition appeal belongs to finance. Keep any other exam question intact.
   const text = normalize(query.question).replace(/التماس(?:ات)? (?:ال)?(?:تقسيط|اقساط|قسط)/g, 'تقسيط')
   const installments = asksTuitionInstallment(text)
+  if (context.role==='STUDENT' && (publishing.test(text) || /بواب[هة] الباحث|اعتماد الباحث|ابحاثي المنشور/.test(text))) {
+    const portal=context.cards.find(c=>c.href==='/dashboard?tab=researcher')
+    return {desk:'research',intent:'researcher',researcher:true,
+      answer:portal?.detail ?? 'تعذّر تحديث سجل النشر. افتح بوابة الباحث لإعادة المحاولة.',
+      actions:[{label:'بوابة الباحث · النشر والتحكيم',href:'/dashboard?tab=researcher'}]}
+  }
   const publicVisitor = context.role==='GUEST' || context.role==='VISITOR' || context.role==='UNVERIFIED'
   if (!context.staffSummary && /^كيف اتواصل مع (?:الادار[هة]|الدعم)[؟?]?$/.test(text))
     return {desk:'support',intent:'support',answer:[selected?.title,context.name?'أرسل تفاصيل المشكلة للإدارة عبر نموذج التواصل واذكر مرجع الطلب إن وجد.':'اكتب بريدك وسؤالك في نموذج التواصل العام. لا ترسل كلمة المرور أو رمز التحقق.'].filter(Boolean).join(' — '),
@@ -315,7 +327,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     const facts = context.staffFacts
     const detail = [
       /التحاق|قبول|تسجيل/.test(text) && facts?.admissions,
-      /طلبات المراجع|طلب مراجع|شكوي|مشكل[ةه]|دعم|بلاغات|لم يعرف/.test(text) && facts?.requests,
+      !review && /طلبات المراجع|طلب مراجع|شكوي|مشكل[ةه]|دعم|بلاغات|لم يعرف/.test(text) && facts?.requests,
       /حاضرون|متصل|التدريب|المقر الان/.test(text) && facts?.presence,
       (/تقدم|وحدات|قراء[هة]|تسجيل/.test(text) || (!research && /طلابي/.test(text))) && facts?.academic,
       installments && (admin ? facts?.installments : 'قرارات التقسيط لدى الإدارة. '+(facts?.finance ?? context.staffSummary)),
@@ -328,7 +340,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       /شهاد|تخرج|خريج/.test(text) && facts?.certificates,
     ].filter(Boolean).map((line,index,all)=>all.length>1 ? (index+1)+') '+line : line)
     const campus = /لم يعرف|زر|حسابي|المقر|شكوي|مشكله|المذاكر|دعم/.test(text)
-    const adminDesk = /المذاكر/.test(text) ? 'study' : /طلبات المراجع|طلب مراجع|شكوي|مشكل[ةه]|دعم|بلاغات|لم يعرف/.test(text) ? 'requests' : undefined
+    const adminDesk = /المذاكر/.test(text) ? 'study' : !review && /طلبات المراجع|طلب مراجع|شكوي|مشكل[ةه]|دعم|بلاغات|لم يعرف/.test(text) ? 'requests' : undefined
     // The academy reviews tuition appeals on the admission card.
     const queue = installments || /التحاق|قبول/.test(text) ? 'admissions' :
       lecture ? 'lectures' : finance || unpaid ? 'finance' : /شهاد/.test(text) ? 'certs' :
@@ -338,7 +350,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       '/supervisor?section=' + (lecture ? 'lectures' : review ? 'review' : 'students')
     const staffDesk = /حسابي|زر|صفح|دعم|عطل/.test(text) ? 'support'
       : lecture ? 'lecturer' : finance || unpaid || installments ? 'finance-scholarships'
-      : /التماس|امتحان|محاولات|درجات/.test(text) ? 'exams-appeals'
+      : review || /التماس|امتحان|محاولات|درجات/.test(text) ? 'exams-appeals'
       : research || /شهاد|تخرج/.test(text) ? 'research'
       : /التحاق|قبول|تسجيل|برامج/.test(text) ? 'admissions-officer'
       : admin ? 'administration' : 'advisor'
@@ -518,6 +530,19 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         answer:[title,...bills.map(c=>c.title+' · '+c.detail),'لا تظهر فاتورة مفتوحة لهذا البرنامج. لا تُعِد سداد فاتورة مدفوعة أو مُعفاة.'].join('\n'),
         actions:bills.map(action)}
     }
+    if ((record.state==='active' || record.state==='GRADUATED') && topics.length===1 && topics[0].id==='research' &&
+        /رسالتي|رسالة التخرج|رساله التخرج|بحث التخرج|مناقش/.test(text) && !publishing.test(text)) {
+      const thesis=own.find(c=>c.label==='بحث التخرج')
+      if(record.researchRequired===false) return {desk:'research',intent:'research',
+        answer:title+' · بحث التخرج غير مطلوب في هذا البرنامج. يمكنك متابعة النشر العلمي من بوابة الباحث.',
+        actions:[{label:'بوابة الباحث',href:'/dashboard?tab=researcher'}]}
+      if(thesis || record.researchRequired===true) return {desk:'research',intent:'research',
+        answer:'بحث التخرج في '+title+' · '+(thesis?.detail ?? 'بحث التخرج مطلوب. لم يظهر تسليم مرتبط بهذا التسجيل. راجع الخطة وشروط التسليم في مكتب البحث.'),
+        actions:[{label:'بحث التخرج والمناقشة',href:programPage+'?tab=thesis'}]}
+      return {desk:'research',intent:'research',
+        answer:title+' · لا تظهر في سجل التسجيل قواعد كافية لتأكيد متطلب البحث. افتح مكتب الأبحاث لمراجعة حالة الطلب قبل التسليم.',
+        actions:[{label:'مراجعة حالة البحث',href:programPage+'?tab=thesis'}]}
+    }
     if (record.state==='active' && topics.length===1 && topics[0].id==='assignments')
       return compositeReply(topics,context,record.id,record.title)
     if (record.state==='active' && exams && topics.length<=1) {
@@ -589,7 +614,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const destination = campusDestination(text)
   const hall = halls.find(h => h.id === destination || text.replace(/ة/g,'ه').includes(normalize(h.role).replace(/ة/g,'ه')))
   if (hall && (destination === hall.id || /وين|مكان|كيف اصل|كيف اروح|كيف ادخل|دلني|اين|فين|وديني|خذني|بدي اروح/.test(text) || text === normalize(hall.role))) {
-    const detail = hall.id === 'practice' ? ' هذا تدريب شخصي ولا يُسجّل درجة رسمية.' : ''
+    const detail = hall.id === 'practice' ? ' التمارين للمراجعة. تسليم الواجبات والامتحانات الرسمية يُحفظ في سجلك.' : ''
     return {desk:query.desk, intent:'where', hallId:hall.id, answer:hall.role+' في طابق الأنشطة الثاني. اختر «فتح '+hall.role+'» هنا، أو من الخريطة اختر «الثاني · الأنشطة» ثم «'+hall.role+'». للتجوّل اختر «دلّني مشيًا» واتبع المسار إلى المصعد ثم إلى باب القاعة. الخدمات المتاحة تشمل '+hall.specialty+'.'+detail}
   }
   const accessCard = (label: string) => context.cards.find(c => c.label === label)
@@ -654,7 +679,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     if (shortcut.id === 'where') {
       const unpaid = context.cards.find(c => c.label === 'مراجعة الفاتورة')
       const waiting = context.cards.find(c => c.label.startsWith('التحويل مجانًا'))
-      const cert = context.cards.find(c => ['فتح الشهادات','مراجعة استحقاق الشهادة'].includes(c.label))
+      const cert = context.cards.find(c => ['فتح الشهادات','شهادة إتمام البرنامج','مراجعة استحقاق الشهادة'].includes(c.label))
       const hint = unpaid ? 'عندك فاتورة مفتوحة: ' + unpaid.title + ' — ' + unpaid.detail + '، ومكتبها المالية والمنح في الأرضي.'
         : waiting ? 'أنت منتظر إطلاق دفعة في «' + waiting.title + '»، ومكتبك القبول والتسجيل في الأرضي.'
         : cert ? 'عندك شهادة في سجلك: ' + cert.title + ' — ' + cert.detail + '، ومكتبها البحوث والشهادات في الأول.'
@@ -720,7 +745,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (!intent && staff && !/مرحبا|السلام عليكم|اهلا|صباح الخير|مساء الخير/.test(text)) {
     const unpaid = context.cards.find(c => c.label === 'مراجعة الفاتورة')
     const waiting = context.cards.find(c => c.label.startsWith('التحويل مجانًا'))
-    const cert = context.cards.find(c => ['فتح الشهادات','مراجعة استحقاق الشهادة'].includes(c.label))
+    const cert = context.cards.find(c => ['فتح الشهادات','شهادة إتمام البرنامج','مراجعة استحقاق الشهادة'].includes(c.label))
     const progress = context.cards.find(c => c.label === 'تقدّمي في الوحدات')
     const fromRecord = unpaid ? 'من سجلك: عندك ' + unpaid.title + ' — ' + unpaid.detail + '. إن كان سؤالك عنها فمكتب المالية والمنح يجيبك بالتفصيل.'
       : waiting ? 'من سجلك: أنت منتظر إطلاق دفعة «' + waiting.title + '»، ويمكنك التحويل مجانًا للدراسة الذاتية قبل الإطلاق من لوحتك.'

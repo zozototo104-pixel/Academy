@@ -8,8 +8,9 @@ export default async function Counter({params,searchParams}:{
   searchParams:Promise<{invoice?:string|string[];section?:string|string[];programId?:string|string[]}>
 }) {
   const {desk}=await params
-  if(!['payments','certs','supervisor','admin','cohorts'].includes(desk)) notFound()
+  if(!['payments','certs','supervisor','admin','cohorts','researcher','thesis'].includes(desk)) notFound()
   const user=await getCurrentUser()
+  if(user && user.status!=='ACTIVE') return <p dir="rtl">الحساب غير نشط. راجع مكتب الدعم.</p>
   if(!user) return <p dir="rtl">لم نجد جلسة نشطة. تحقّق من حسابك في المقر.</p>
   if(desk==='supervisor'){
     if(user.role!=='SUPERVISOR') return <p dir="rtl">مكتب المتابعة للمشرفين فقط. ارجع إلى الاستقبال لخدمات حسابك.</p>
@@ -24,6 +25,25 @@ export default async function Counter({params,searchParams}:{
   }
   if(user.role!=='STUDENT') return <p dir="rtl">هذه معاملة طلابية. ارجع إلى مكتبك لعرض الخدمات الخاصة بدورك.</p>
   if(shouldRequireEmailVerification(user)) return <p dir="rtl">أكّد بريد حسابك أولًا ثم ارجع إلى المكتب.</p>
+  if(desk==='researcher'){
+    const {ResearchCounter}=await import('@/components/campus/ResearchCounter')
+    return <main dir="rtl" className="min-w-0 bg-slate-50 p-3 text-slate-900"><ResearchCounter/></main>
+  }
+  if(desk==='thesis'){
+    const {programId}=await searchParams
+    if(typeof programId!=='string'||!/^[a-zA-Z0-9_-]+$/.test(programId)) notFound()
+    const {readCampusContext}=await import('@/lib/campus-context')
+    const {campusThesis}=await import('@/lib/campus-thesis')
+    const context=await readCampusContext(programId)
+    const {admissionId,detail}=await campusThesis(user.id,programId,context)
+    if(!admissionId) return <p dir="rtl" className="whitespace-pre-line p-4">{detail}</p>
+    const program=context.programs.find(p=>p.id===programId)
+    const {StudentThesisTab}=await import('@/components/aact/StudentThesisTab')
+    return <main dir="rtl" className="min-w-0 bg-slate-50 p-3 text-slate-900">
+      <h1 className="mb-3 font-bold">بحث التخرج والمناقشة · {program?.title}</h1>
+      <StudentThesisTab fixedAdmissionId={admissionId}/>
+    </main>
+  }
   if(desk==='cohorts'){
     const {programId}=await searchParams
     if(programId!==undefined&&(typeof programId!=='string'||!/^[a-zA-Z0-9_-]+$/.test(programId))) notFound()

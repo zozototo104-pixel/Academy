@@ -76,3 +76,10 @@ test('admin queues are exact in-room destinations', () => {
     expect(canOpenService(href+'&tab=users')).toBe(false)
   }
 })
+
+test('research and thesis mount distinct services and accept only a single program',()=>{
+  expect(serviceSource('/dashboard?tab=researcher')).toBe('/campus/counter/researcher')
+  expect(serviceSource('/dashboard/program/A_2?tab=thesis')).toBe('/campus/counter/thesis?programId=A_2')
+  for(const url of ['/dashboard/program/A?tab=thesis&programId=B','/dashboard?tab=researcher&userId=other','/dashboard/program/../A?tab=thesis'])
+    expect(serviceSource(url)).toBeNull()
+})

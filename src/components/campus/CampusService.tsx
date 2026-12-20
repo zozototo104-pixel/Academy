@@ -21,7 +21,7 @@ export function canOpenService(href: string) {
     || /^\/unit\/[a-zA-Z0-9_-]+$/.test(href)
     || /^\/campus\/lectures\/[a-zA-Z0-9_-]+(?:\?view=(?:meetings|recordings))?$/.test(href)
     || /^\/dashboard\/program\/[a-zA-Z0-9_-]+(?:\?(?:tab=(?:lectures|supervision|thesis)|section=(?:schedule|books|guides|assignments|units|exams|appeals)))?$/.test(href)
-    || /^\/dashboard\?tab=(?:certs|thesis|lectures|messages|supervision)$/.test(href)
+    || /^\/dashboard\?tab=(?:certs|thesis|researcher|lectures|messages|supervision)$/.test(href)
     || /^\/apply(?:\?(?:program=[^&#\s]+|tab=track))?$/.test(href)
     || /^\/dashboard\?tab=payments(?:&invoice=[^&#\s]+(?:&waiver=1)?)?$/.test(href);
 }
@@ -55,6 +55,9 @@ export function counterTarget(href:string) {
 
 export function serviceSource(href:string) {
   if(!canOpenService(href))return null;
+  if(href==="/dashboard?tab=researcher")return "/campus/counter/researcher";
+  const thesis=/^\/dashboard\/program\/([a-zA-Z0-9_-]+)\?tab=thesis$/.exec(href);
+  if(thesis)return "/campus/counter/thesis?programId="+thesis[1];
   const work=/^\/dashboard\/program\/([a-zA-Z0-9_-]+)\?section=(assignments|exams)$/.exec(href);
   if(work)return "/campus/work/"+work[1]+"/"+work[2];
   const lecture=/^\/dashboard\/program\/([a-zA-Z0-9_-]+)\?tab=lectures$/.exec(href);
@@ -116,7 +119,7 @@ export function CampusService({ service, close }: { service: Service; close: () 
       {loading && <p role="status" className="p-3 text-sm">{delayed ? "تأخر تحميل الخدمة. تحقّق من الاتصال وأعد المحاولة." : "جارٍ فتح الخدمة الرسمية…"}</p>}
       {loading&&delayed&&!service.href.startsWith("/exam/")&&<button type="button" className="min-h-11 bg-teal-800 text-white" onClick={()=>{if(frame.current)frame.current.src=src}}>إعادة المحاولة</button>}
       {submitted&&<p role="status" className="bg-teal-100 p-2">استلمت المنصة الطلب. احتفظ برمز التتبّع وراجع الفاتورة إن ظهرت. القبول يخضع للمراجعة.</p>}
-      <iframe name="academy-campus-service" ref={frame} allow={(service.href.includes("tab=lectures") || service.href.startsWith("/campus/lectures/"))?"camera 'self'; microphone 'self'; fullscreen 'self'":undefined} src={src} title={service.label} onLoad={() => setLoading(false)} className="min-h-0 w-full flex-1 border-0" />
+      <iframe name="academy-campus-service" ref={frame} allow={(service.href.endsWith("?tab=thesis") || service.href.includes("tab=lectures") || service.href.startsWith("/campus/lectures/"))?"camera 'self'; microphone 'self'; fullscreen 'self'":undefined} src={src} title={service.label} onLoad={() => setLoading(false)} className="min-h-0 w-full flex-1 border-0" />
     </div>
   </dialog>;
 }
