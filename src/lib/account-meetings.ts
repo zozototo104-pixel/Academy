@@ -3,9 +3,17 @@ import { deriveMeetingStatus, isMeetingJoinOpen, meetingInviteProblem } from './
 
 // Shared with "My meetings". A claimed invitation belongs to the account,
 // not to whichever enrollment is currently selected in the campus.
-export async function accountMeetings(userId: string, now = new Date()) {
+export async function accountMeetings(userId: string, now = new Date(), startsThrough?: Date) {
   const invites = await db.adminMeetingInvite.findMany({
-    where: { claimedByUserId: userId },
+    where: {
+      claimedByUserId: userId,
+      // Campus reminders need current invitations before applying the list cap.
+      ...(startsThrough ? {
+        revokedAt: null,
+        expiresAt: { gt: now },
+        meeting: { status: { not: 'CANCELLED' as const }, startsAt: { lte: startsThrough }, endsAt: { gt: now } },
+      } : {}),
+    },
     select: {
       id: true, inviteeName: true, expiresAt: true, revokedAt: true,
       meeting: { select: {
@@ -13,7 +21,9 @@ export async function accountMeetings(userId: string, now = new Date()) {
         provider: true, hostName: true, status: true,
       } },
     },
-    orderBy: { createdAt: 'desc' },
+    orderBy: startsThrough
+      ? [{ meeting: { startsAt: 'asc' } }, { id: 'asc' }]
+      : { createdAt: 'desc' },
     take: 100,
   })
   return invites.filter(i => !meetingInviteProblem(i, now)).map(({ id, inviteeName, meeting }) => ({

@@ -21,15 +21,16 @@ export async function GET(request:NextRequest) {
     const limited=await campusRateLimitResponse(request,'context',headers,'today:'+actor.id)
     if(limited)return limited
     const at=new Date()
+    const invitationHorizon=new Date(+at+30*60_000)
     if(staffRole)return result({accountId:actor.id,tasks:await readStaffToday({id:actor.id,role:staffRole},at),checkedAt:at.toISOString()})
     const [context,meetings,invitations]=await Promise.all([
       readCampusContext(undefined,false,false,'',false,{userId:actor.id,at}),
       readStudentTodayMeetings(actor,at),
-      accountMeetings(actor.id,at),
+      accountMeetings(actor.id,at,invitationHorizon),
     ])
     if(context.role!=='STUDENT'||!context.todayTasks)return result({code:'TODAY_UNAVAILABLE'},503)
     const personal=invitations.flatMap(({inviteId,meeting})=>
-      ['LIVE','SCHEDULED'].includes(meeting.effectiveStatus) && +meeting.endsAt>+at && +meeting.startsAt<=+at+30*60_000
+      ['LIVE','SCHEDULED'].includes(meeting.effectiveStatus) && +meeting.endsAt>+at && +meeting.startsAt<=+invitationHorizon
         ? [{kind:'meeting',scope:'general',title:meeting.title,programName:'دعوة شخصية',resourceId:inviteId,
             dueAt:meeting.startsAt.toISOString(),endsAt:meeting.endsAt.toISOString()}] : [])
     return result({accountId:actor.id,tasks:[...orderTodayTasks([...context.todayTasks,...meetings],context.programs),...personal],checkedAt:at.toISOString()})
