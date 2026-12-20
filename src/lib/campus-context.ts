@@ -201,7 +201,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       db.campusPresence.count({ where: { room: 'visit', updatedAt: { gte: cutoff() } } }),
       db.reopenAppeal.count({ where: { status: 'PENDING' } }),
       db.campusPresence.count({ where: { room: 'visit', place: 'practice', updatedAt: { gte: cutoff() } } }),
-      db.payment.groupBy({ by:['currency'],where:{status:'PAID'},_sum:{amount:true} }),
+      db.payment.groupBy({ by:['currency'],where:{status:'PAID',refundClaim:null},_sum:{amount:true} }),
       db.payment.count({where:{waiverCodes:{some:{status:'VERIFIED'}}}}),
       db.examAttempt.count({where:{appealStatus:'PENDING'}}),
       db.programExamAttempt.count({where:{appealStatus:'PENDING'}}),
