@@ -35,7 +35,7 @@ test('guest and student use platform AI with public context, isolated actions an
     import assert from 'node:assert/strict'
     mock.module('next/server', () => ({ NextResponse:Response, NextRequest:Request }))
     let permission=null
-    mock.module("@/lib/campus-hub",()=>({deskProfile:async()=>permission?{voice:false,ai:false,faq:[]}:{faq:[{q:'كيف أختار التخصص المناسب إلي؟',a:'إرشاد معتمد'}]},countCampus:async()=>null}))
+    mock.module("@/lib/campus-hub",()=>({deskProfile:async()=>permission?{voice:false,ai:false,faq:[]}:{instructions:'PRIVATE_DESK_STYLE',faq:[{q:'كيف أختار التخصص المناسب إلي؟',a:'إرشاد معتمد'}]},countCampus:async()=>null}))
     mock.module('@/lib/campus-rate-limit', () => ({ campusRateLimitResponse: async () => null }))
     mock.module('@/lib/campus-access',()=>({voicePermission:async()=>permission}))
     let student = false
@@ -63,7 +63,8 @@ test('guest and student use platform AI with public context, isolated actions an
       assert.equal(input.taskLevel,"GENERAL")
       assert.equal(input.preserveDbSettingsConnectionError,true)
       for (const key of ["skipAutoSelection","preferredModels","preferredProviders","restrictToModels"]) assert.equal(input[key],undefined)
-      assert.match(input.history[0].text,/المناسب إلي|معنى فاتورتي/)
+      assert.match(input.history[0].text,/أختار التخصص|وسيلة السداد/)
+      assert.doesNotMatch(JSON.stringify(input),/المناسب إلي|معنى فاتورتي|PRIVATE_DESK_STYLE/)
       assert.ok(input.system.includes('ADMISSIONS OFFICIAL'))
       assert.ok(input.system.includes('حالة السائل العامة فقط'))
       assert.ok(!/PRIVATE|شو الخطوة|987 USD/.test(JSON.stringify(input)))

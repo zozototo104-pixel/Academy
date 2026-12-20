@@ -54,7 +54,7 @@ export async function POST(request: NextRequest) {
     const approved=publicQuestion ? profile?.faq.find(pair=>pair.q===query.question) : undefined
     // The account-specific answer is already assembled locally.
     const response = publicQuestion && profile?.ai!==false && target?.ai!==false
-      ? await explainCampusReply(query, reply, previous,target?.instructions)
+      ? await explainCampusReply(query, reply, previous)
       : {...reply,source:'records'}
     const result = approved && !response.answer.includes(approved.a)
       ? {...response,answer:response.answer+'\n\nمن إدارة المكتب\n'+approved.a}
