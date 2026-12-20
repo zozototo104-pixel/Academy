@@ -3,8 +3,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { campusLocalDictation } from './campus-speech'
 
-import { speakCampusReply } from './campus-tts'
+import { campusLocalArabicVoice, speakCampusReply } from './campus-tts'
 import { GeminiLiveAgent } from '../../lib/voice/geminiLiveAgent'
+
+const localVoiceRequired = 'ما في صوت عربي محلي متاح على جهازك. المحادثة الصوتية توقفت، وبتقدر تكمل كتابةً.'
 
 interface Dictation {
   lang: string
@@ -154,6 +156,10 @@ export default function CampusCall({
       info('المحادثة الصوتية غير مدعومة في هذا المتصفح. يمكنك الكتابة.')
       return
     }
+    if (!campusLocalArabicVoice(synth)) {
+      info(localVoiceRequired)
+      return
+    }
     let mic: Dictation | undefined
     let stopped = false,
       timer = 0,
@@ -236,7 +242,9 @@ export default function CampusCall({
               cancelRead?.()
               resume()
             }
-            cancelRead = speakCampusReply(synth, answer, pitch, resume)
+            const cancel = speakCampusReply(synth, answer, pitch, resume)
+            if (!cancel) return stop(localVoiceRequired)
+            cancelRead = cancel
           } catch {
             stop('تعذّر التحقق من صلاحية الصوت. حدّث الاشتراك.')
           }
@@ -286,7 +294,7 @@ export default function CampusCall({
         <input type="checkbox" checked={consent} disabled={live} onChange={(e) => agree(e.target.checked)} />{' '}
         {mode === 'gemini'
           ? 'أوافق على إرسال صوت الميكروفون إلى Google Gemini Live طوال الاتصال. تسري حدود جلسات المنصة. لن أذكر أسرارًا أو رموز تحقق.'
-          : 'أوافق على إرسال كلامي تلقائيًا بعد كل سؤال. قد تعالج خدمة المتصفح الصوت ونص الرد، وقد يعالج مزوّد المنصة السؤال. سأستخدم مكانًا خاصًا ولن أذكر أسرارًا.'}
+          : 'أوافق على إرسال كلامي تلقائيًا بعد كل سؤال. قد تعالج خدمة المتصفح كلامي، وقد يعالج مزوّد المنصة السؤال. الرد يُقرأ بصوت عربي محلي فقط. سأستخدم مكانًا خاصًا ولن أذكر أسرارًا.'}
       </label>
       <button
         type="button"

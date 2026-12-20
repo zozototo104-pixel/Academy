@@ -1,6 +1,16 @@
+export function campusLocalArabicVoice(synth: SpeechSynthesis) {
+  try {
+    return synth.getVoices().find((voice) => voice.localService === true && /^ar(?:-|$)/i.test(voice.lang))
+  } catch {
+    return undefined
+  }
+}
+
 // Mobile engines sometimes finish speaking without dispatching "end".
 // Keep a strong reference to each short utterance and advance it only once.
 export function speakCampusReply(synth: SpeechSynthesis, answer: string, pitch: number, done: () => void) {
+  const voice = campusLocalArabicVoice(synth)
+  if (!voice) return null
   const words = answer.trim().split(/\s+/)
   const parts: string[] = []
   for (const word of words) {
@@ -31,9 +41,8 @@ export function speakCampusReply(synth: SpeechSynthesis, answer: string, pitch: 
     if (!part) return finish()
     const line = new SpeechSynthesisUtterance(part)
     current = line
-    const voice = synth.getVoices().find((v) => v.localService && v.lang.startsWith('ar'))
-    if (voice) line.voice = voice
-    line.lang = voice?.lang || 'ar-SA'
+    line.voice = voice
+    line.lang = voice.lang
     line.pitch = pitch
     const advance = () => {
       if (current !== line || closed) return
