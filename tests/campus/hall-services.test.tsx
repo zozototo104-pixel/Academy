@@ -119,3 +119,14 @@ test('booking opens only one assigned line for the chosen program, and only inco
   expect(staff).not.toContain('Assigned')
   expect(staff).not.toContain('Other')
 })
+
+test('semester readiness opens the official review before any attempt and stays hidden on archives',()=>{
+  const panel=(archiveMode?:string)=>renderToStaticMarkup(<CampusExam refresh={noop} data={{
+    program:{id:'mine',titleAr:'QA'},enrollmentId:'e',decisionActive:true,archiveMode,units:[],
+    semesterExams:[{id:'qa-final',title:'اختبار',semester:1,readiness:{readyMarked:false},
+      activityWindow:{open:true},tuitionGate:{allowed:true}}]
+  }}/>)
+  expect(panel()).toContain('/dashboard/program/mine?section=exams')
+  expect(panel()).not.toContain('/exam/qa-final')
+  expect(panel('GRADUATED')).not.toContain('section=exams')
+})

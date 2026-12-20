@@ -95,6 +95,9 @@ function Raise({ data, exam, refresh }: { data: ExamRecord; exam: Exam; refresh:
 export function CampusExam({ data, refresh }: { data: ExamRecord; refresh: () => void }) {
   if (data.archiveMode) return <p>البرنامج مؤرشف، راجع حالة التسجيل والتجديد في البرنامج.</p>;
   return <>
+    {data.semesterExams.length>0 && <InRoomAction semesterPanel onReturn={refresh}
+      href={"/dashboard/program/"+encodeURIComponent(data.program.id)+"?section=exams"}
+      label="مراجعة شروط الفصل وتأكيد الجاهزية" className={button+" inline-flex min-h-11 items-center"}/>}
     {data.semesterExams.map(e => {
       const ready = (e.semester === 1 || e.progression?.open) && e.tuitionGate?.allowed && e.readiness?.readyMarked &&
         (e.activityWindow?.open || e.activityWindow?.canResume);
@@ -102,7 +105,7 @@ export function CampusExam({ data, refresh }: { data: ExamRecord; refresh: () =>
       return <div key={e.id} className="my-3 border-t border-white/30 pt-2">
         <b>{e.title} · الفصل {e.semester}</b>
         {end && <p>نهاية فترة الفصل بتوقيت غزة · {new Date(end).toLocaleString("ar-PS",{ timeZone:"Asia/Gaza" })}</p>}
-        {ready && <InRoomAction className="block min-h-11 py-2 underline" href={"/exam/"+encodeURIComponent(e.id)+"?kind=final"} label={"امتحان الفصل · "+e.title}/>}
+        {ready && <InRoomAction onReturn={refresh} className="block min-h-11 py-2 underline" href={"/exam/"+encodeURIComponent(e.id)+"?kind=final"} label={"امتحان الفصل · "+e.title}/>}
         <Raise data={data} exam={e} refresh={refresh} />
       </div>;
     })}
@@ -128,7 +131,7 @@ export function CampusExam({ data, refresh }: { data: ExamRecord; refresh: () =>
           {summary?.action==="appeal" && <ReopenAppeal context="exam" programId={data.program.id} semester={u.semester} unitId={u.id}/>}
           {typeof u.bestScore === "number" && <p>أفضل علامة معتمدة: {u.bestScore}</p>}
           {action && (opensExam
-            ? <InRoomAction className="block min-h-11 py-2 underline" href={"/exam/"+encodeURIComponent(u.examId)} label={action+" · "+u.title}/>
+            ? <InRoomAction onReturn={refresh} className="block min-h-11 py-2 underline" href={"/exam/"+encodeURIComponent(u.examId)} label={action+" · "+u.title}/>
             : <button type="button" className="block min-h-11 py-2 text-start underline" onClick={refresh}>{action+" · "+u.title}</button>)}
         </div>;
       })}

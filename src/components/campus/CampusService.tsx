@@ -53,19 +53,21 @@ export function counterTarget(href:string) {
   return null;
 }
 
-export function serviceSource(href:string) {
+export function serviceSource(href:string, semesterPanel=false) {
   if(!canOpenService(href))return null;
   if(href==="/dashboard?tab=researcher")return "/campus/counter/researcher";
   const thesis=/^\/dashboard\/program\/([a-zA-Z0-9_-]+)\?tab=thesis$/.exec(href);
   if(thesis)return "/campus/counter/thesis?programId="+thesis[1];
   const work=/^\/dashboard\/program\/([a-zA-Z0-9_-]+)\?section=(assignments|exams)$/.exec(href);
+  // The official programme tab owns readiness and early-finish consent.
+  if(semesterPanel && work?.[2]==="exams")return href;
   if(work)return "/campus/work/"+work[1]+"/"+work[2];
   const lecture=/^\/dashboard\/program\/([a-zA-Z0-9_-]+)\?tab=lectures$/.exec(href);
   if(lecture)return "/campus/lectures/"+lecture[1];
   return counterTarget(href)?.src ?? href;
 }
 
-export function InRoomAction({href,label,className}:{href:string;label:string;className?:string}){
+export function InRoomAction({href,label,className,semesterPanel,onReturn}:{href:string;label:string;className?:string;semesterPanel?:boolean;onReturn?:()=>void}){
   const [active,open]=useState(false);
   if(!canOpenService(href))return <p role="status">هذه الخدمة غير متاحة هنا حاليًا. اطلب مساعدة المكتب.</p>;
   return <>
@@ -74,15 +76,15 @@ export function InRoomAction({href,label,className}:{href:string;label:string;cl
       if(href.startsWith("/exam/")&&!window.confirm("فتح «"+label+"»؟ قد يبدأ وقت المحاولة عند فتح الاختبار. لا تغلقه قبل التحقق من حفظ إجاباتك."))return;
       open(true);
     }}>{label}</a>
-    {active&&<CampusService service={{href,label}} close={()=>open(false)}/>}
+    {active&&<CampusService service={{href,label}} semesterPanel={semesterPanel} close={()=>{open(false);onReturn?.()}}/>}
   </>;
 }
 
-export function CampusService({ service, close }: { service: Service; close: () => void }) {
+export function CampusService({ service, close, semesterPanel }: { service: Service; close: () => void; semesterPanel?:boolean }) {
   const modal = useRef<HTMLDialogElement>(null);
-  const src=serviceSource(service.href);
+  const src=serviceSource(service.href,semesterPanel);
   function leave(){
-    if((service.href.startsWith("/exam/")||src?.startsWith("/campus/work/"))&&
+    if((semesterPanel||service.href.startsWith("/exam/")||src?.startsWith("/campus/work/"))&&
         !window.confirm("هل تأكدت من حفظ عملك؟ الإغلاق لا يوقف وقت الامتحان. ملفات الواجب غير المرسلة تحتاج إعادة اختيار."))return;
     close();
   }
