@@ -4,12 +4,17 @@ type Point = readonly [number, number, number];
 type Stop = "entrance" | "approach" | "seat";
 
 export const DIRECTOR_ROOM = {width: 5.8, depth: 4.6, height: 3.2, doorWidth: 1.28} as const;
+export const DIRECTOR_PLAQUES = [
+  {id:"entry", label:"مكتب الدكتور محمد", position:[0,2.25,2.385], width:1.04, height:.19},
+  {id:"desk", label:"الدكتور محمد", position:[.06,.921,-.295], width:.53, height:.18},
+] as const;
+export const DIRECTOR_FIGURE_POSITION: Point = [-1.08,0,-1.45];
 
 // Local measurements; the Campus floor shell and elevators do not depend on them.
 // The anchor is the centre of the director's seat, not a stock avatar.
 export const DIRECTOR_SEAT: Point = [0, .51, -1.53];
 export const DIRECTOR_OFFICE_VIEWS: Record<Stop, {eye:Point; target:Point}> = {
-  entrance: {eye:[0,1.62,3.92], target:[0,1.3,-1.22]},
+  entrance: {eye:[0,1.62,3.92], target:[0,1.62,-1.22]},
   approach: {eye:[-1.2,1.56,1.62], target:[.08,1.17,-1.15]},
   seat: {eye:[.48,1.28,.8], target:[0,1.18,-1.53]},
 };
@@ -80,6 +85,7 @@ function plan() {
   }
   object("entry lintel","limestone",[0,2.66,z],[doorWidth,1.08,.14]);
   object("door lintel","walnutEdge",[0,2.12,z-.045],[doorWidth,.045,.16]);
+  object("entry plaque mount","walnut",[0,2.25,2.375],[1.08,.22,.016]);
 
   // Window sits in a real opening along the left wall, not on top of a solid wall.
   const front=.66, back=-1.54, sill=.88, head=2.74, span=front-back, mid=(front+back)/2;
@@ -128,6 +134,7 @@ function plan() {
   }
   for(const y of [.145,.675])object("front panel trim","brass",[0,y,deskZ+.37],[1.59,.012,.013]);
   object("desk writing mat","ink",[.13,.821,deskZ+.015],[.83,.011,.4]);
+  object("desk plaque mount","walnut",[.06,.915,-.311],[.56,.201,.027]);
   object("closed folio","walnutEdge",[.51,.851,deskZ-.18],[.24,.04,.15]);
   object("folio paper","paper",[.51,.845,deskZ-.18],[.229,.021,.145]);
   object("reading lamp base","brass",[-.65,.825,deskZ-.22],[.19,.027,.19],"round");
@@ -201,8 +208,8 @@ function plan() {
   return parts;
 }
 
-/** All meshes are batched per palette colour and primitive. No textures, models, media or networking. */
-export function createDirectorOfficeScene() {
+/** Room geometry is batched; only the browser supplies the two small name textures. */
+export function createDirectorOfficeScene(nameTexture?: (label:string)=>T.Texture|null) {
   const scene=new T.Scene();
   scene.name="director-office-preview";
   scene.background=new T.Color(0xbeb3a2);
@@ -250,6 +257,15 @@ export function createDirectorOfficeScene() {
   directorSeat.position.set(...DIRECTOR_SEAT);
   directorSeat.rotation.y=Math.PI;
   scene.add(directorSeat);
+  const plaques = DIRECTOR_PLAQUES.flatMap(({id,label,position,width,height})=>{
+    const texture = nameTexture?.(label);
+    if(!texture)return [];
+    const plaque = new T.Mesh(new T.PlaneGeometry(width,height),new T.MeshBasicMaterial({map:texture,toneMapped:false}));
+    plaque.name="director-plaque-"+id;
+    plaque.position.set(position[0],position[1],position[2]);
+    scene.add(plaque);
+    return [plaque];
+  });
   let disposed=false;
   return {
     scene,
@@ -259,7 +275,11 @@ export function createDirectorOfficeScene() {
     dispose(){
       if(disposed)return;
       disposed=true;
-      // The preview owns only room primitives. An approved future avatar has its own lifecycle.
+      for(const plaque of plaques){
+        plaque.geometry.dispose();
+        plaque.material.map?.dispose();
+        plaque.material.dispose();
+      }
       scene.traverse(object=>{if(object instanceof T.InstancedMesh)object.dispose()});
       for(const g of Object.values(geometry)) g.dispose();
       for(const material of materials.values()) material.dispose();

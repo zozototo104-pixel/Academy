@@ -11,6 +11,7 @@ export function DirectorRoomPreview() {
   const move=useRef<(view:View,instant?:boolean)=>void>(()=>{});
   const [view,select]=useState<View>("entrance");
   const [status,report]=useState<"loading"|"ready"|"fallback">("loading");
+  const [figure,setFigure]=useState<"loading"|"ready"|"unavailable">("loading");
 
   useEffect(()=>{
     const element=canvas.current;
@@ -19,15 +20,18 @@ export function DirectorRoomPreview() {
     let frame=0;
     let lost=false;
     let close=()=>{};
+    let closeFigure=()=>{};
+    const abortFigure=new AbortController();
     const stop=()=>{
       if(!active)return;
       lost=true;
+      abortFigure.abort();
       cancelAnimationFrame(frame);
       move.current=()=>{};
       report("fallback");
     };
     element.addEventListener("webglcontextlost",stop);
-    void Promise.all([import("three"),import("./director-office-scene")]).then(([T,office])=>{
+    void Promise.all([import("three"),import("./director-office-scene"),import("./director-office-display")]).then(([T,office,display])=>{
       if(!active)return;
       const renderer=new T.WebGLRenderer({canvas:element,antialias:true});
       close=()=>renderer.dispose();
@@ -35,7 +39,7 @@ export function DirectorRoomPreview() {
       renderer.outputColorSpace=T.SRGBColorSpace;
       renderer.toneMapping=T.ACESFilmicToneMapping;
       renderer.toneMappingExposure=1.05;
-      const {scene,dispose}=office.createDirectorOfficeScene();
+      const {scene,dispose}=office.createDirectorOfficeScene(display.drawDirectorPlaque);
       close=()=>{dispose();renderer.dispose()};
       const camera=new T.PerspectiveCamera(57,16/9,.065,25);
       const target=new T.Vector3();
@@ -77,15 +81,26 @@ export function DirectorRoomPreview() {
       move.current("entrance",true);
       resize();
       report("ready");
+      void display.loadDirectorFigure(abortFigure.signal).then(model=>{
+        if(!active||lost){model.dispose();return;}
+        closeFigure=model.dispose;
+        scene.add(model.root);
+        render();
+        setFigure("ready");
+      }).catch(()=>{
+        if(active&&!lost)setFigure("unavailable");
+      });
     }).catch(()=>{
       close();close=()=>{};
       stop();
     });
     return ()=>{
       active=false;
+      abortFigure.abort();
       cancelAnimationFrame(frame);
       move.current=()=>{};
       element.removeEventListener("webglcontextlost",stop);
+      closeFigure();
       close();
     };
   },[]);
@@ -99,7 +114,7 @@ export function DirectorRoomPreview() {
         className={status==="fallback"?"hidden":"block aspect-[4/3] w-full sm:aspect-auto sm:h-[min(58dvh,520px)]"}/>
       {status==="loading"&&<p role="status" className="absolute bottom-3 right-3 rounded-lg bg-black/75 p-2 text-white">جارٍ تجهيز المكتب…</p>}
       {status==="fallback"&&<div className="space-y-2 p-5 text-white">
-        <h2 className="font-bold">معاينة نصية للمكتب</h2>
+        <h2 className="font-bold">مكتب الدكتور محمد · معاينة نصية</h2>
         <p>لم يتوفر العرض الثلاثي الأبعاد على هذا الجهاز. لا يزال بإمكانك معاينة تسلسل الدخول والاقتراب والجلوس.</p>
       </div>}
     </div>
@@ -110,7 +125,9 @@ export function DirectorRoomPreview() {
       <button type="button" className={button} onClick={()=>go("seat",true)} disabled={status==="loading"||view==="seat"}>تخطّي المشي</button>
     </nav>
     <p role="status" className="text-sm text-slate-700">
-      {view==="entrance"?"أنت عند مدخل مكتب الدكتور محمد.":view==="approach"?"دخلت المكتب، ومقعد الزائر أمامك.":"جلست في مقعد الزائر. الشخصية والمقابلة ليستا مفعّلتين في هذه المعاينة."}
+      {view==="entrance"?"أنت عند مدخل مكتب الدكتور محمد.":view==="approach"?"دخلت المكتب، ومقعد الزائر أمامك.":"جلست في مقعد الزائر أمام المكتب."}
     </p>
+    {status==="ready"&&figure==="unavailable"&&<p role="status" className="text-sm text-slate-700">لم تحمل الشخصية التجريبية. ما زال بإمكانك معاينة المكتب.</p>}
+    <p className="text-sm text-slate-700">الشخصية الرجالية في المشهد تمثيلية، وليست صورة أو نسخة رقمية للدكتور محمد.</p>
   </section>;
 }

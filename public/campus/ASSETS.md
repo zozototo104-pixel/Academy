@@ -34,7 +34,9 @@ a neutral guide symbol instead of inferring appearance from their name.
 
 The receptionist's rig and three existing animation roles are preserved.
 The new asset is compressed to 768 px WebP and uses meshopt. The older
-`man-elder.glb` remains an archived source, not allocated on initial load. The earlier casual visitor
+`man-elder.glb` is reused as a generic male stand-in only in the separate Director room,
+loaded from the same origin after the room's first render. It is not a likeness of the doctor
+and does not use any external AI or media service. The earlier casual visitor
 (1,159,016 B puffer jacket) was removed in the v5 repair round. Checked and not used: the Ara businesswoman
 (skirt suit, bare legs at phone size), the unclothed vsim base meshes, and
 Mixamo (account wall). No free hijab-wearing rigged model exists in these

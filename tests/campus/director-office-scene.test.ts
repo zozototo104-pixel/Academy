@@ -1,6 +1,6 @@
 import {expect,test} from "bun:test";
 import * as T from "three";
-import {createDirectorOfficeScene,directorCameraPath,DIRECTOR_OFFICE_VIEWS,DIRECTOR_ROOM,DIRECTOR_SEAT} from "../../src/components/campus/director-office-scene";
+import {createDirectorOfficeScene,directorCameraPath,DIRECTOR_FIGURE_POSITION,DIRECTOR_OFFICE_VIEWS,DIRECTOR_PLAQUES,DIRECTOR_ROOM,DIRECTOR_SEAT} from "../../src/components/campus/director-office-scene";
 
 test("director room batches furniture without inserting someone else's avatar",()=>{
   const room=createDirectorOfficeScene();
@@ -80,4 +80,36 @@ test("every moving entry segment clears the actual doorway, even if redirected m
       }
     }
   }finally{room.dispose()}
+});
+
+test("Arabic nameplates and representative figure fit the mobile camera, and the plates release their textures",()=>{
+  const labels:string[]=[];
+  let released=0;
+  const room=createDirectorOfficeScene(label=>{
+    labels.push(label);
+    const texture=new T.Texture();
+    texture.addEventListener("dispose",()=>released++);
+    return texture;
+  });
+  try{
+    expect(labels).toEqual(["مكتب الدكتور محمد","الدكتور محمد"]);
+    const camera=new T.PerspectiveCamera(57,4/3,.065,25);
+    for(const [i,view] of (["entrance","seat"] as const).entries()){
+      camera.position.set(...DIRECTOR_OFFICE_VIEWS[view].eye);
+      camera.lookAt(...DIRECTOR_OFFICE_VIEWS[view].target);
+      camera.updateMatrixWorld(true);
+      const plaque=DIRECTOR_PLAQUES[i]!;
+      const mesh=room.scene.getObjectByName("director-plaque-"+plaque.id);
+      expect(mesh?.position.toArray()).toEqual([...plaque.position]);
+      for(const dx of [-1,1])for(const dy of [-1,1]){
+        const corner=new T.Vector3(plaque.position[0]+dx*plaque.width/2,plaque.position[1]+dy*plaque.height/2,plaque.position[2]).project(camera);
+        expect(Math.abs(corner.x)).toBeLessThan(1);
+        expect(Math.abs(corner.y)).toBeLessThan(1);
+      }
+    }
+    const face=new T.Vector3(DIRECTOR_FIGURE_POSITION[0],1.6,DIRECTOR_FIGURE_POSITION[2]).project(camera);
+    expect(Math.abs(face.x)).toBeLessThan(1);
+    expect(Math.abs(face.y)).toBeLessThan(1);
+  }finally{room.dispose();room.dispose()}
+  expect(released).toBe(2);
 });

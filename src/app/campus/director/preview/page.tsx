@@ -1,17 +1,24 @@
 import {notFound} from "next/navigation";
-import {getCurrentUser} from "@/lib/auth";
-import {directorPreviewEnabled} from "@/lib/campus-director-eligibility";
 import {DirectorRoomPreview} from "@/components/campus/DirectorRoomPreview";
+import {getCurrentUser} from "@/lib/auth";
 
 export const dynamic="force-dynamic";
+export const metadata={
+  title:"معاينة مكتب الدكتور محمد",
+  robots:{index:false,follow:false},
+};
 
-export default async function DirectorScenePreviewPage(){
-  if(!directorPreviewEnabled({VERCEL_ENV:process.env.VERCEL_ENV,AACT_CAMPUS_DIRECTOR_QA:process.env.AACT_CAMPUS_DIRECTOR_QA}))notFound();
+// A visual-only isolated Preview route. It never opens a booking or reads a student record.
+export default async function DirectorVisualPreview(){
+  if(process.env.VERCEL_ENV!=="preview")notFound();
   const user=await getCurrentUser();
-  if(!user || user.role!=="ADMIN" || user.status!=="ACTIVE")notFound();
-  return <main dir="rtl" className="mx-auto max-w-5xl space-y-3 px-3 py-6 text-slate-900">
-    <h1 className="text-2xl font-black">مكتب الدكتور محمد</h1>
-    <p className="text-sm text-slate-700">معاينة تصميم للإدارة فقط. لا حجز فعلي، ولا شخصية بديلة، ولا تشغيل للكاميرا أو الميكروفون.</p>
+  if(!user||user.status!=="ACTIVE"||user.role!=="ADMIN")notFound();
+  return <main dir="rtl" className="mx-auto min-h-screen max-w-5xl space-y-5 bg-[#f6f3eb] p-4 text-slate-900 sm:p-6">
+    <header className="rounded-2xl bg-[#102824] p-5 text-white">
+      <p className="text-sm">معاينة مرئية فقط</p>
+      <h1 className="text-3xl font-black">مكتب الدكتور محمد</h1>
+      <p>شاهد المدخل، ثم اضغط «ادخل المكتب» لترى لوحة الطاولة والشخصية التجريبية. الحجز والمقابلة ليسا جزءًا من هذه الجولة.</p>
+    </header>
     <DirectorRoomPreview/>
   </main>;
 }
