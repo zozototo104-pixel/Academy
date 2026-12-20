@@ -15,7 +15,7 @@ import * as THREE from "three";
 import { createGuidedLift } from "./guided-lift";
 import { campusMotionKey, hasNativeKeyChord } from "./campus-controls";
 import { loadCampusCharacterAsset } from "./campus-visitor-asset";
-import { CAMPUS_RECEPTIONIST_MODEL, CAMPUS_STAFF_MODEL, CAMPUS_VISITOR_MODEL, defaultStaffModel, showNeutralAdvisor } from "./campus-avatars";
+import { CAMPUS_RECEPTIONIST_MODEL, CAMPUS_STAFF_MODEL, CAMPUS_VISITOR_MODEL, characterLook, defaultStaffModel, showNeutralAdvisor } from "./campus-avatars";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
@@ -470,8 +470,9 @@ export function createCampusScene(
 
   /* Scanned CC0 materials (public/campus/ASSETS.md) */
   const texLoader = new THREE.TextureLoader();
+  const maxAniso = Math.min(small ? 4 : 8, renderer.capabilities.getMaxAnisotropy());
   /* Every file the first frame needs is tracked, so the loading screen is
-     real: it lifts only when textures, people and furniture are all in. */
+     real: it lifts only when critical entrance textures and rigs are in. */
   const assetPromises: Promise<void>[] = [];
   let assetsDone = 0;
   let drawReady = false;
@@ -485,20 +486,98 @@ export function createCampusScene(
       if (!drawReady) callbacks.onProgress?.(Math.min(.95, assetsDone / Math.max(1, assetPromises.length)));
     }));
   };
-  const loadTextureFile = (url: string) => {
-    let done!: () => void;
-    trackAsset(new Promise<void>((resolve) => { done = resolve; }));
-    return texLoader.load(url, () => done(), undefined, () => { assetFailures = recordAssetFailure(assetFailures, url); done(); });
+  interface SharedTextureEntry {
+    url: string;
+    srgb: boolean;
+    base: THREE.Texture;
+    variants: THREE.Texture[];
+    failed: boolean;
+    retried: boolean;
+    loading: boolean;
+  }
+  const textureCache = new Map<string, SharedTextureEntry>();
+  const syncTextureEntry = (entry: SharedTextureEntry) => {
+    entry.base.needsUpdate = true;
+    for (const v of entry.variants) {
+      v.source = entry.base.source;
+      v.needsUpdate = true;
+    }
   };
-  const rawTex = (name: string, srgb = true) => {
-    const t = loadTextureFile(`${base}/tex/${name}.webp`);
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.anisotropy = 8;
-    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
-    t.userData.url = `${base}/tex/${name}.webp`;
-    t.userData.srgb = srgb;
-    return t;
+  const fetchEntryTexture = (entry: SharedTextureEntry, done?: () => void) => {
+    entry.loading = true;
+    texLoader.load(
+      entry.url,
+      (loaded) => {
+        entry.loading = false;
+        if (disposed) { release(loaded); done?.(); return; }
+        entry.base.source = loaded.source;
+        entry.failed = false;
+        assetFailures = assetFailures.filter(f => f !== entry.url.split("/").pop());
+        syncTextureEntry(entry);
+        done?.();
+      },
+      undefined,
+      () => {
+        entry.loading = false;
+        if (disposed) { done?.(); return; }
+        if (!entry.retried) {
+          entry.retried = true;
+          setTimeout(() => {
+            if (!disposed) fetchEntryTexture(entry, done);
+            else done?.();
+          }, 400);
+          return;
+        }
+        entry.failed = true;
+        assetFailures = recordAssetFailure(assetFailures, entry.url);
+        if (drawReady) callbacks.onDegraded?.(assetFailures);
+        done?.();
+      },
+    );
   };
+  const loadSharedTexture = (url: string, srgb = true, critical = true): THREE.Texture => {
+    const existing = textureCache.get(url);
+    if (existing) return existing.base;
+    const baseTex = new THREE.Texture();
+    baseTex.wrapS = baseTex.wrapT = THREE.RepeatWrapping;
+    baseTex.anisotropy = maxAniso;
+    if (srgb) baseTex.colorSpace = THREE.SRGBColorSpace;
+    baseTex.userData.url = url;
+    baseTex.userData.srgb = srgb;
+    const entry: SharedTextureEntry = { url, srgb, base: baseTex, variants: [], failed: false, retried: false, loading: false };
+    textureCache.set(url, entry);
+    if (critical) {
+      let done!: () => void;
+      trackAsset(new Promise<void>((resolve) => { done = resolve; }));
+      fetchEntryTexture(entry, done);
+    } else {
+      fetchEntryTexture(entry);
+    }
+    return baseTex;
+  };
+  const derivedTexture = (baseTex: THREE.Texture, offsetX = 0, repeatX = 1, offsetY = 0, repeatY = 1): THREE.Texture => {
+    const url = baseTex.userData.url as string | undefined;
+    const entry = url ? textureCache.get(url) : undefined;
+    const v = baseTex.clone();
+    v.source = baseTex.source;
+    v.wrapS = v.wrapT = THREE.RepeatWrapping;
+    v.anisotropy = maxAniso;
+    if (baseTex.userData.srgb || !url) v.colorSpace = THREE.SRGBColorSpace;
+    v.offset.set(offsetX, offsetY);
+    v.repeat.set(repeatX, repeatY);
+    v.needsUpdate = true;
+    if (entry) entry.variants.push(v);
+    return v;
+  };
+  const retryFailedTextures = () => {
+    for (const entry of textureCache.values()) {
+      if (entry.failed && !entry.loading && !disposed) {
+        entry.failed = false;
+        fetchEntryTexture(entry);
+      }
+    }
+  };
+  const rawTex = (name: string, srgb = true) => loadSharedTexture(`${base}/tex/${name}.webp`, srgb, true);
   const sources = {
     marble: rawTex("marble"), marbleNor: rawTex("marble-nor", false),
     parquet: rawTex("parquet"), parquetNor: rawTex("parquet-nor", false),
@@ -507,17 +586,15 @@ export function createCampusScene(
     velvet: rawTex("velvet-navy"), carpet: rawTex("carpet-navy"),
   };
   const scaled = (t: THREE.Texture, rx: number, ry: number) => {
-    // A clone made before the image arrives never uploads, so scanned
-    // textures are loaded again per repeat (the browser cache serves it);
-    // canvas textures already have their image and clone safely.
-    const c = t.userData.url
-      ? loadTextureFile(t.userData.url as string)
-      : t.clone();
-    c.wrapS = c.wrapT = THREE.RepeatWrapping;
-    c.anisotropy = 8;
-    if (t.userData.srgb || !t.userData.url) c.colorSpace = THREE.SRGBColorSpace;
-    c.repeat.set(rx, ry);
-    return c;
+    // Share a single fetched image/GPU source across all UV repeats for scanned
+    // maps; configure fresh canvas textures in place so nothing is leaked.
+    if (t.userData.url) return derivedTexture(t, 0, rx, 0, ry);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = maxAniso;
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.repeat.set(rx, ry);
+    t.needsUpdate = true;
+    return t;
   };
   const pbr = (
     map: THREE.Texture, nor: THREE.Texture | null, rx: number, ry: number,
@@ -567,22 +644,16 @@ export function createCampusScene(
     new THREE.MeshStandardMaterial({ map: rawTex(name), roughness: 0.98 });
   /* One CC0 photograph (Poly Haven "Ninomaru Teien", Greg Zaal), cropped
      differently per window; real terrace planters and balustrade stand in
-     front of the facade copy, so the garden has depth, not a painted board. */
-  const gardenMats: Array<{ mat: THREE.MeshBasicMaterial; day: THREE.Texture; night: THREE.Texture }> = [];
+     front of the facade copy, so the garden has depth, not a painted board.
+     The night variant is fetched lazily only if night mode is toggled on. */
+  const gardenMats: Array<{ mat: THREE.MeshBasicMaterial; day: THREE.Texture; night?: THREE.Texture; offset: number; repeat: number }> = [];
+  let nightGardenRequested = false;
+  let nightMode = false;
+  const gardenBaseDay = loadSharedTexture(`${base}/tex/garden.webp`, true, true);
   const gardenMat = (offset = 0, repeat = 1) => {
-    const make = (name: string) => {
-      const t = loadTextureFile(`${base}/tex/${name}.webp`);
-      t.wrapS = t.wrapT = THREE.RepeatWrapping;
-      t.anisotropy = 8;
-      t.colorSpace = THREE.SRGBColorSpace;
-      t.offset.x = offset;
-      t.repeat.x = repeat;
-      return t;
-    };
-    const day = make("garden");
-    const night = make("garden-night");
+    const day = derivedTexture(gardenBaseDay, offset, repeat, 0, 1);
     const m = new THREE.MeshBasicMaterial({ map: day, toneMapped: false });
-    gardenMats.push({ mat: m, day, night });
+    gardenMats.push({ mat: m, day, offset, repeat });
     return m;
   };
   let gardenVariant = 0;
@@ -1555,6 +1626,7 @@ export function createCampusScene(
    * transparent glass and logos keep their own mesh but move into their
    * zone, so a hidden room costs nothing at all.
    */
+  const sharedGeometries = new WeakSet<THREE.BufferGeometry>();
   const mergeStatic = (
     parent: THREE.Group,
     zones: Record<Zone, THREE.Group> | null,
@@ -1573,12 +1645,14 @@ export function createCampusScene(
     const buckets = new Map<string, { zone: Zone | null; material: THREE.Material; cast: boolean; receive: boolean; geometries: THREE.BufferGeometry[] }>();
     const world = new THREE.Vector3();
     const size = new THREE.Vector3();
+    const worldScale = new THREE.Vector3();
     for (const mesh of meshes) {
       mesh.getWorldPosition(world);
       mesh.geometry.computeBoundingBox();
       mesh.geometry.boundingBox!.getSize(size);
-      const span = Math.max(size.x * Math.abs(mesh.getWorldScale(new THREE.Vector3()).x),
-        size.z * Math.abs(mesh.getWorldScale(new THREE.Vector3()).z),
+      mesh.getWorldScale(worldScale);
+      const span = Math.max(size.x * Math.abs(worldScale.x),
+        size.z * Math.abs(worldScale.z),
         size.y * 0);
       const zoned = zones !== null && span < 13;
       const zone = zoned ? zoneAt(world.x, world.z) : null;
@@ -1603,11 +1677,15 @@ export function createCampusScene(
       geometry.applyMatrix4(mesh.matrixWorld);
       bucket.geometries.push(geometry);
       mesh.removeFromParent();
+      if (!sharedGeometries.has(mesh.geometry)) mesh.geometry.dispose();
     }
     for (const bucket of buckets.values()) {
       const merged = bucket.geometries.length === 1
         ? bucket.geometries[0]
         : mergeGeometries(bucket.geometries, false);
+      if (bucket.geometries.length > 1) {
+        for (const g of bucket.geometries) g.dispose();
+      }
       if (!merged) continue;
       const mesh = new THREE.Mesh(merged, bucket.material);
       mesh.castShadow = bucket.cast;
@@ -1744,14 +1822,20 @@ export function createCampusScene(
   buildLift(root,0);
   buildLift(upper,1);
   const advisorSigns: THREE.MeshStandardMaterial[] = [];
+  const advisorSignMeshes: THREE.Object3D[] = [];
   let advisorLabel = "مكتب مشرف البرنامج";
   for (const { x, z, w, d, id } of upperDesks) {
     windowUnit(x + Math.sign(x)*3.79, -3.5, -Math.sign(x)*Math.PI/2, 2.6, 2.65, upper);
     const name = faculty.find(p => p.id === id)!.role;
     box(upper, x, 3.4, 0, 2, 1.2, .2, M.walnut);
     const door = board(x, 3.25, .16, 0, name, 2.35, upper);
+    const doorGroup = upper.children[upper.children.length - 1];
     const back = board(x, 2.45, -6.8, 0, name, 3.5, upper);
-    if (id === "advisor") advisorSigns.push(door, back);
+    const backGroup = upper.children[upper.children.length - 1];
+    if (id === "advisor") {
+      advisorSigns.push(door, back);
+      advisorSignMeshes.push(doorGroup, backGroup);
+    }
     for (const side of [-1, 1]) {
       box(upper, x + side, 1.4, 0, .12, 2.8, .32, M.walnut);
       box(upper, x + side*2.8, 2, -6.84, 1.7, 4, .12, M.slats);
@@ -1769,6 +1853,7 @@ export function createCampusScene(
   const orbGeometry = new THREE.SphereGeometry(.145, 14, 10);
   const orbitSealGeometry = new THREE.PlaneGeometry(.195, .195);
   const orbBaseGeometry = new THREE.CylinderGeometry(.11, .135, .038, 12);
+  sharedGeometries.add(orbGeometry).add(orbitSealGeometry).add(orbBaseGeometry);
   const orbMaterial = new THREE.MeshStandardMaterial({
     color: "#b9e6ff", transparent:true, opacity:.26, depthWrite:false, roughness:.09, metalness:.12,
   });
@@ -1799,6 +1884,7 @@ export function createCampusScene(
   // after batching, so the lamp inherits the same transform as its support.
   addBrandLamp(shelves, 9.56, .91, 3.7);
   for (const { x, z } of upperDesks) addBrandLamp(upper, x + 1.18, .95, z + .13);
+  mergeStatic(upper, null, [roof, shelves, liftDoors[1], ...advisorSignMeshes, ...brandOrbs]);
 
   // Generic points of light identify offices with tasks without exposing details.
   const students:{student:Figure;side:number}[]=[];
@@ -2012,7 +2098,7 @@ export function createCampusScene(
           error instanceof DOMException && error.name === "TimeoutError" ? "timeout" :
           navigator.onLine === false ? "offline" : error instanceof SyntaxError ? "parse" : "load";
         console.warn("[campus] model unavailable", file, reason, attempt + 1);
-        if (!character || attempt >= 2) {
+        if (attempt >= (character ? 2 : 1)) {
           assetFailures = recordAssetFailure(assetFailures, file);
           return null;
         }
@@ -2044,29 +2130,35 @@ export function createCampusScene(
   /** Attach only the selected rig; the office remains usable if it is unavailable. */
   const attachCharacter = async (
     figure: Figure, model: string,
-    opts: { scale?: number; tint?: string; hair?: string; blouse?: string } = {},
+    opts: { scale?: number; tint?: string; hair?: string; blouse?: string; envMapIntensity?: number } = {},
   ) => {
     const gltf = await loadModel(model);
     if (disposed || !gltf) return;
     const obj = cloneSkinned(gltf.scene);
     obj.scale.setScalar(opts.scale ?? 1);
     dress(obj, true, true);
-    if (opts.tint || opts.hair || opts.blouse) {
-      obj.traverse((o) => {
-        const mesh = o as THREE.Mesh;
-        if (!mesh.isMesh) return;
-        const wasArray = Array.isArray(mesh.material);
-        const materials = wasArray ? (mesh.material as THREE.Material[]) : [mesh.material as THREE.Material];
-        const tinted = materials.map((m) => {
-          const c = (m as THREE.MeshStandardMaterial).clone();
-          if (opts.tint && /suit|jacket|trousers|outfit/i.test(c.name)) c.color = new THREE.Color(opts.tint);
-          if (opts.hair && /^hair$/i.test(c.name)) c.color = new THREE.Color(opts.hair);
-          if (opts.blouse && /blouse/i.test(c.name)) c.color = new THREE.Color(opts.blouse);
-          return c;
-        });
-        mesh.material = wasArray ? tinted : tinted[0];
+    obj.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const wasArray = Array.isArray(mesh.material);
+      const materials = wasArray ? (mesh.material as THREE.Material[]) : [mesh.material as THREE.Material];
+      const tinted = materials.map((m) => {
+        const c = (m as THREE.MeshStandardMaterial).clone();
+        if (opts.tint && /suit|jacket|trousers|outfit/i.test(c.name)) c.color = new THREE.Color(opts.tint);
+        if (opts.hair && /^hair$/i.test(c.name)) c.color = new THREE.Color(opts.hair);
+        if (opts.blouse && /blouse/i.test(c.name)) c.color = new THREE.Color(opts.blouse);
+        if (/^(skin|mouth)$/i.test(c.name)) {
+          if (c.roughness >= 0.99 || Number.isNaN(c.roughness)) c.roughness = 0.64;
+          c.envMapIntensity = opts.envMapIntensity ?? 0.65;
+        } else if (/^hair$/i.test(c.name)) {
+          c.envMapIntensity = opts.envMapIntensity ?? 0.65;
+        } else if (/suit|jacket|trousers|outfit|blouse/i.test(c.name)) {
+          c.envMapIntensity = opts.envMapIntensity ?? 0.48;
+        }
+        return c;
       });
-    }
+      mesh.material = wasArray ? tinted : tinted[0];
+    });
     figure.group.clear();
     figure.group.add(obj);
     const mixer = new THREE.AnimationMixer(obj);
@@ -2082,23 +2174,9 @@ export function createCampusScene(
     mixer.update(Math.random() * 2);
   };
 
-  // Distinct receptionist plus the standard female model for generic desks.
-  const characterPlan: Record<string, { scale: number; tint?: string; hair?: string; blouse?: string }> = {
-    reception: { scale: 1.04, tint: "#283c58" },
-    advisor: { scale: 1.02, tint: "#23404a" },
-    lecturer: { scale: 1 },
-    "faculty-exams": { scale: 1.03, tint: "#c2d4d2" },
-    research: { scale: 1, tint: "#315e5c", hair: "#6a493b", blouse: "#f4dfad" },
-    "admissions-officer": { scale: 1.0, tint: "#b9c4de", hair: "#2a1c12" },
-    "finance-scholarships": { scale: 1.0 },
-    "academic-supervisor": { scale: 1.04, tint: "#375365" },
-    "exams-appeals": { scale: 1.05, tint: "#c2d4d2", hair: "#1c1410" },
-    administration: { scale: 1.02, tint: "#8b776a", hair: "#3a3a3a" },
-    support: { scale: 0.98, tint: "#aebfd4", hair: "#14100c" },
-  };
   const attachVisitor = async () => {
     try {
-      await attachCharacter(player, CAMPUS_VISITOR_MODEL, { scale: 0.96, tint: "#7e8fb5", hair: "#191008" });
+      await attachCharacter(player, CAMPUS_VISITOR_MODEL, characterLook("visitor"));
     } catch {
       if (disposed) return;
       assetFailures = recordAssetFailure(assetFailures, visitorFile);
@@ -2107,7 +2185,8 @@ export function createCampusScene(
       if (mixer) {
         mixer.stopAllAction();
         mixer.uncacheRoot(mixer.getRoot());
-        mixers.splice(mixers.indexOf(mixer), 1);
+        const idx = mixers.indexOf(mixer);
+        if (idx >= 0) mixers.splice(idx, 1);
       }
       releaseMeshes(player.group);
       player.group.clear();
@@ -2126,12 +2205,14 @@ export function createCampusScene(
         (person.id !== "advisor" || !neutralAdvisor)).map(({person}) => person.id),
     ].join(",");
   };
-  const attachStaff = async (model: string) => {
+  let staffLoadInFlight: Promise<void> | undefined;
+  const attachStaff = async (model: string, filter?: (person: typeof directory[number]) => boolean) => {
     let incomplete = false;
     for (const { person, figure } of staffFigures) {
       if (disposed || defaultStaffModel(person.id) !== model || figure.mixer) continue;
+      if (filter && !filter(person)) continue;
       try {
-        await attachCharacter(figure, model, {tint:"#33485e",...characterPlan[person.id]});
+        await attachCharacter(figure, model, characterLook(person.id));
       } catch {
         console.warn("[campus] model unavailable", model + ".glb", "attach");
       }
@@ -2139,37 +2220,65 @@ export function createCampusScene(
     }
     if (disposed) return;
     const file = model + ".glb";
+    const anyMissing = staffFigures.some(({ person, figure }) => defaultStaffModel(person.id) === model && !figure.mixer);
     if (incomplete) {
       cache.delete(model);
       assetFailures = recordAssetFailure(assetFailures, file);
-    } else assetFailures = assetFailures.filter(failed => failed !== file);
+    } else if (!anyMissing) {
+      assetFailures = assetFailures.filter(failed => failed !== file);
+    }
     publishCharacters();
   };
-  let recovering: Promise<void> | undefined;
-  const retryCharacters = () => {
+  const ensureFloorStaff = (up: boolean): Promise<void> => {
     if (disposed) return Promise.resolve();
-    if (!recovering) {
-      recovering = (async () => {
-        await Promise.all([
-          assetFailures.includes(visitorFile) ? attachVisitor() : Promise.resolve(),
-          assetFailures.includes(CAMPUS_RECEPTIONIST_MODEL + ".glb") ? attachStaff(CAMPUS_RECEPTIONIST_MODEL) : Promise.resolve(),
-        ]);
-        if (assetFailures.includes(CAMPUS_STAFF_MODEL + ".glb")) await attachStaff(CAMPUS_STAFF_MODEL);
-        if (!disposed) { publishCharacters(); callbacks.onDegraded?.(assetFailures); }
-      })().finally(() => { recovering = undefined; });
+    const isFloor = (person: typeof directory[number]) => faculty.includes(person) === up;
+    if (!staffFigures.some(({ person, figure }) => defaultStaffModel(person.id) === CAMPUS_STAFF_MODEL && isFloor(person) && !figure.mixer)) {
+      return Promise.resolve();
     }
-    return recovering;
+    return attachStaff(CAMPUS_STAFF_MODEL, isFloor).then(() => {
+      if (!disposed) callbacks.onDegraded?.(assetFailures);
+    });
   };
-  const loadFurniture = async () => {
+  const loadDeferredStaff = async () => {
+    if (disposed || staffLoadInFlight) return staffLoadInFlight;
+    staffLoadInFlight = (async () => {
+      // Yield one frame so the entrance hall paints and responds immediately.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (disposed) return;
+      await attachStaff(CAMPUS_STAFF_MODEL, person => !faculty.includes(person));
+      if (disposed) return;
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (disposed) return;
+      await attachStaff(CAMPUS_STAFF_MODEL, person => faculty.includes(person));
+      if (!disposed) callbacks.onDegraded?.(assetFailures);
+    })().finally(() => { staffLoadInFlight = undefined; });
+    return staffLoadInFlight;
+  };
+  const failedFurniture = new Set<string>();
+  const placedFurniture = new Set<string>();
+  const loadFurniture = async (onlyModels?: Set<string>) => {
     const byModel = new Map<string, Placement[]>();
-    for (const p of placements) byModel.set(p.model, [...(byModel.get(p.model) ?? []), p]);
+    for (const p of placements) {
+      if (placedFurniture.has(p.model)) continue;
+      if (onlyModels && !onlyModels.has(p.model)) continue;
+      byModel.set(p.model, [...(byModel.get(p.model) ?? []), p]);
+    }
     const queue = [...byModel];
     let next = 0;
     const worker = async () => {
       while (next < queue.length && !disposed) {
         const [model, list] = queue[next++];
         const gltf = await loadModel(model);
-        if (!gltf || disposed) continue;
+        if (disposed) continue;
+        if (!gltf) {
+          cache.delete(model);
+          failedFurniture.add(model);
+          continue;
+        }
+        failedFurniture.delete(model);
+        assetFailures = assetFailures.filter(file => file !== `${model}.glb`);
+        if (placedFurniture.has(model)) continue;
+        placedFurniture.add(model);
         for (const p of list) {
           const obj = gltf.scene.clone(true);
           obj.position.set(p.x, p.y ?? 0, p.z);
@@ -2182,25 +2291,48 @@ export function createCampusScene(
         }
       }
     };
-    await Promise.all([worker(), worker()]);
-    if (!disposed && assetFailures.length) callbacks.onDegraded?.(assetFailures);
+    const concurrency = small ? [worker()] : [worker(), worker()];
+    await Promise.all(concurrency);
+    if (!disposed) callbacks.onDegraded?.(assetFailures);
+  };
+  let recovering: Promise<void> | undefined;
+  const retryCharacters = () => {
+    if (disposed) return Promise.resolve();
+    if (!recovering) {
+      recovering = (async () => {
+        await Promise.all([
+          assetFailures.includes(visitorFile) ? attachVisitor() : Promise.resolve(),
+          assetFailures.includes(CAMPUS_RECEPTIONIST_MODEL + ".glb") ? attachStaff(CAMPUS_RECEPTIONIST_MODEL) : Promise.resolve(),
+        ]);
+        if (assetFailures.includes(CAMPUS_STAFF_MODEL + ".glb")) await attachStaff(CAMPUS_STAFF_MODEL);
+        if (failedFurniture.size) await loadFurniture(new Set(failedFurniture));
+        retryFailedTextures();
+        if (!disposed) { publishCharacters(); callbacks.onDegraded?.(assetFailures); }
+      })().finally(() => { recovering = undefined; });
+    }
+    return recovering;
   };
   const whenReady = (async () => {
-    // The protected scene starts with the two entrance rigs, not furniture.
-    // Keep the static architecture usable if optional assets never respond.
+    // Paint the active entrance hall as soon as the two entrance rigs are in;
+    // defer remaining staff, furniture and night textures until after first frame.
     await Promise.all([attachVisitor(), attachStaff(CAMPUS_RECEPTIONIST_MODEL)]);
     if (disposed) return;
     publishCharacters();
-    await attachStaff(CAMPUS_STAFF_MODEL);
-    if (disposed) return;
     callbacks.onProgress?.(1);
     callbacks.onDegraded?.(assetFailures);
     renderer.compile(scene, camera);
     renderer.render(scene, camera);
     drawReady = true;
-    void loadFurniture().catch(() => {
-      if (!disposed) callbacks.onDegraded?.(recordAssetFailure(assetFailures, "furniture"));
-    });
+    void loadDeferredStaff()
+      .catch(() => {
+        if (!disposed) callbacks.onDegraded?.(recordAssetFailure(assetFailures, CAMPUS_STAFF_MODEL + ".glb"));
+      })
+      .finally(() => {
+        if (disposed) return;
+        void loadFurniture().catch(() => {
+          if (!disposed) callbacks.onDegraded?.(recordAssetFailure(assetFailures, "furniture"));
+        });
+      });
     // One same-origin, non-blocking request, even with every desk visible.
     new THREE.TextureLoader().load("/aact-logo.png", texture => {
       if (disposed) { release(texture); return; }
@@ -2285,6 +2417,7 @@ export function createCampusScene(
     camera.position.set(eye.x, 2, eye.z);
     cameraTarget.set(pos.x+dx*2, 1.3, pos.z+dz*2);
     callbacks.onFloor?.(up);
+    if (!activity) void ensureFloorStaff(up);
   };
   let joystick = { x: 0, y: 0 };
   const keys = new Set<string>();
@@ -2336,9 +2469,9 @@ export function createCampusScene(
     const landing=liftLandings[floor];
     if (Math.hypot(pos.x-landing.x,pos.z-landing.z)>4.5 || (floor===2 && Math.abs(pos.z)>1.9)) return;
     const rect=canvas.getBoundingClientRect();
-    const ray=new THREE.Raycaster();
-    ray.setFromCamera(new THREE.Vector2(2*(e.clientX-rect.left)/rect.width-1,1-2*(e.clientY-rect.top)/rect.height),camera);
-    if(ray.intersectObject(liftDoors[floor],true).length) callbacks.onLift?.();
+    scratchPointer.set(2 * (e.clientX - rect.left) / rect.width - 1, 1 - 2 * (e.clientY - rect.top) / rect.height);
+    scratchRay.setFromCamera(scratchPointer, camera);
+    if (scratchRay.intersectObject(liftDoors[floor], true).length) callbacks.onLift?.();
   };
   const onWheel = (e: WheelEvent) => {
     distance = Math.min(6.5, Math.max(2.8, distance + e.deltaY * 0.008));
@@ -2370,11 +2503,18 @@ export function createCampusScene(
 
   const clock = new THREE.Clock();
   const cameraTarget = new THREE.Vector3(pos.x, 1.5, pos.z - 1);
+  const scratchLook = new THREE.Vector3();
+  const scratchEye = new THREE.Vector3();
+  const scratchDesired = new THREE.Vector3();
+  const scratchSpeakerTarget = new THREE.Vector3();
+  const scratchPointer = new THREE.Vector2();
+  const scratchRay = new THREE.Raycaster();
   camera.position.set(
     pos.x - Math.sin(yaw) * distance, 1.7 + Math.sin(pitch) * distance,
     pos.z + Math.cos(yaw) * distance,
   );
   let raf = 0;
+  let contextLost = false;
   let idleAfter = 0;
   let guidedLift: {
     elapsed: number;
@@ -2385,8 +2525,34 @@ export function createCampusScene(
 
   let frameMs = 16;
   let adaptAt = 0;
-  const animate = () => {
+  const onContextLost = (event: Event) => {
+    event.preventDefault();
+    contextLost = true;
+    cancelAnimationFrame(raf);
+    raf = 0;
+    canvas.dataset.webglContext = "lost";
+  };
+  const onContextRestored = () => {
     if (disposed) return;
+    contextLost = false;
+    canvas.dataset.webglContext = "restored";
+    scene.traverse(obj => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (!m) continue;
+        m.needsUpdate = true;
+        Object.values(m).forEach(v => { if (v instanceof THREE.Texture) v.needsUpdate = true; });
+      }
+    });
+    if (!raf) raf = requestAnimationFrame(animate);
+  };
+  canvas.addEventListener("webglcontextlost", onContextLost);
+  canvas.addEventListener("webglcontextrestored", onContextRestored);
+
+  const animate = () => {
+    if (disposed || contextLost) return;
     raf = requestAnimationFrame(animate);
     const rawDt = clock.getDelta();
     if (!drawReady || document.hidden) return; // render only after critical assets and when visible
@@ -2463,6 +2629,7 @@ export function createCampusScene(
       }
     }
     player.group.position.set(pos.x, 0, pos.z);
+    let activeMixers = 0;
     if(wing)for(const {student,side} of students){
       const phase=(t+44+side*5)%44;
       const along=phase<22?phase:44-phase;
@@ -2473,6 +2640,8 @@ export function createCampusScene(
         student.group.position.set(x,0,z);
         student.group.rotation.y=phase<22?Math.PI/2:-Math.PI/2;
         playClip(student,"Walk");
+        student.mixer!.update(dt);
+        activeMixers++;
       }
     }
     const activeHall = wing ? hallAt(pos)?.id ?? null : null;
@@ -2499,23 +2668,6 @@ export function createCampusScene(
     if (walk) walk.timeScale = 1.85;
     playClip(player, t < idleAfter ? "Walk" : "Idle");
 
-    staffFigures.forEach(({ person, figure }) => {
-      const d = Math.hypot(pos.x - person.position.x, pos.z - person.position.z);
-      // Distant shown rooms keep architecture/furniture; skinned people
-      // (30k triangles each, unculled) appear well before they are readable.
-      figure.group.visible = (person.id !== "advisor" || !neutralAdvisor) && (overview || d < 15);
-      const sameRoom = upstairs ? faculty.includes(person) && Math.abs(pos.x - person.position.x) < 4 && pos.z < 0 : !faculty.includes(person) && person.room === roomAt(pos);
-      playClip(figure, sameRoom && d < 3.4 ? "Talk with gestures" : "Idle", 0.45);
-      if (sameRoom && d < 5) {
-        const target = Math.atan2(pos.x - person.position.x, pos.z - person.position.z);
-        let diff = target - figure.group.rotation.y;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        figure.group.rotation.y += diff * Math.min(1, dt * 3.2);
-      }
-    });
-    mixers.forEach((m) => m.update(dt));
-
     const near = wing ? null : (upstairs ? facultyNear(pos) : nearestStaff(pos))?.id ?? null;
     if (near !== lastNear) { lastNear = near; callbacks.onNear(near); }
     const room = upstairs ? (pos.z >= 0 ? "lobby" : "supervisors") : roomAt(pos);
@@ -2525,7 +2677,14 @@ export function createCampusScene(
     roof.visible = !overview;
     ceilingGroup.visible = !overview;
     exteriorObjects.forEach((o) => { o.visible = !overview; }); // no black band from above
-    const [lightX, lightZ] = upstairs ? [pos.x, pos.z] : ROOM_LIGHT_AT[room];
+    if (upstairs && !wing) {
+      lobbyLight.position.set(0, 3.1, 2.2);
+    } else {
+      lobbyLight.position.set(0, 3.1, 6.5);
+    }
+    const [lightX, lightZ] = upstairs
+      ? [pos.x, pos.z < 0 ? Math.min(pos.z - 1.4, -3.2) : pos.z]
+      : ROOM_LIGHT_AT[room];
     roomLight.position.x += (lightX - roomLight.position.x) * Math.min(1, dt * 3);
     roomLight.position.z += (lightZ - roomLight.position.z) * Math.min(1, dt * 3);
     const overviewScale = camera.aspect >= 1.2 ? 1 : camera.aspect >= 0.8 ? 1.35 : 1.9;
@@ -2542,7 +2701,30 @@ export function createCampusScene(
       : bestCamera(pos, wanted, [eyeAt(-shoulder), eyeAt(0)]);
     if (!upstairs) showZones(pos, yaw, overview, clear);
     else sun.castShadow = !overview;
-    const eye = new THREE.Vector3(
+    // Update only active-floor, visible AnimationMixers so hidden floors cost zero CPU.
+    for (const { person, figure } of staffFigures) {
+      const onFloor = !wing && (faculty.includes(person) ? upstairs : !upstairs);
+      const d = Math.hypot(pos.x - person.position.x, pos.z - person.position.z);
+      const inZone = onFloor && (upstairs || overview || currentZones.has(person.room));
+      // Distant shown rooms keep architecture/furniture; skinned people
+      // (30k triangles each, unculled) appear well before they are readable.
+      figure.group.visible = onFloor && (person.id !== "advisor" || !neutralAdvisor) && (overview || d < 15);
+      if (!figure.group.visible || !inZone) continue;
+      const sameRoom = upstairs ? Math.abs(pos.x - person.position.x) < 4 && pos.z < 0 : person.room === room;
+      playClip(figure, sameRoom && d < 3.4 ? "Talk with gestures" : "Idle", 0.45);
+      if (sameRoom && d < 5) {
+        const target = Math.atan2(pos.x - person.position.x, pos.z - person.position.z);
+        let diff = target - figure.group.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        figure.group.rotation.y += diff * Math.min(1, dt * 3.2);
+      }
+      if (figure.mixer) {
+        figure.mixer.update(dt);
+        activeMixers++;
+      }
+    }
+    scratchEye.set(
       clear.x,
       // First-person fallback sits at eye level, not floating at the
       // height the blocked third-person ray wanted.
@@ -2550,8 +2732,8 @@ export function createCampusScene(
       clear.z,
     );
     const desired = overview
-      ? new THREE.Vector3(0, (upstairs ? 28 : 36) * overviewScale, (upstairs ? 9 : 28) * overviewScale)
-      : eye;
+      ? scratchDesired.set(0, (upstairs ? 28 : 36) * overviewScale, (upstairs ? 9 : 28) * overviewScale)
+      : scratchEye;
     camera.position.lerp(desired, 1 - Math.exp(-dt * (overview ? 2.6 : 9)));
     if (!overview) {
       // The smoothing path itself may not clip a corner either.
@@ -2561,13 +2743,17 @@ export function createCampusScene(
     }
     // Look past the visitor's shoulder, so the room has depth in frame.
     const look = overview
-      ? new THREE.Vector3(0, 0, -1)
-      : new THREE.Vector3(
+      ? scratchLook.set(0, 0, -1)
+      : scratchLook.set(
           pos.x + Math.sin(yaw) * 2.8 + Math.cos(yaw) * 0.35, 1.12, pos.z - Math.cos(yaw) * 2.8 + Math.sin(yaw) * 0.35,
         );
     cameraTarget.lerp(look, 1 - Math.exp(-dt * 9));
     camera.lookAt(cameraTarget);
     player.group.visible = !!player.mixer && (overview || !isCloseCamera(pos, { x: camera.position.x, z: camera.position.z }));
+    if (player.mixer && (player.group.visible || t < idleAfter || moving)) {
+      player.mixer.update(dt);
+      activeMixers++;
+    }
     let frameTarget = cameraTarget;
     if (speaker) {
       const { x, z } = speaker.position;
@@ -2577,7 +2763,7 @@ export function createCampusScene(
       const wantedEye = { x: x + (pos.x - x) * k, z: z + (pos.z - z) * k };
       const cleared = resolveCamera(pos, wantedEye, .20, wing ? hallSolid : upstairs ? upperSolid : CAMPUS_COLLIDERS);
       camera.position.set(cleared.x, portrait ? 1.68 : 1.65, cleared.z);
-      frameTarget = new THREE.Vector3(x, portrait ? .76 : 1.25, z);
+      frameTarget = scratchSpeakerTarget.set(x, portrait ? .76 : 1.25, z);
       camera.lookAt(frameTarget);
       player.group.visible = false;
     }
@@ -2594,6 +2780,9 @@ export function createCampusScene(
       canvas.dataset.drawCalls = String(renderer.info.render.calls);
       canvas.dataset.triangles = String(renderer.info.render.triangles);
       canvas.dataset.pixelRatio = String(renderer.getPixelRatio());
+      canvas.dataset.activeMixers = String(activeMixers);
+      canvas.dataset.gpuGeometries = String(renderer.info.memory.geometries);
+      canvas.dataset.gpuTextures = String(renderer.info.memory.textures);
       canvas.dataset.room = room;
       canvas.dataset.floor = wing ? "2" : upstairs ? "1" : "0";
       canvas.dataset.guideSegments = String(ribbon.visible ? ribbon.count : 0);
@@ -2720,7 +2909,19 @@ export function createCampusScene(
       sun.intensity = night ? 0.35 : 2.15;
       sun.color = new THREE.Color(night ? "#8fb4e0" : "#ffedd0");
       warmLights.forEach(({ light, dayIntensity }) => { light.intensity = dayIntensity * (night ? 1.7 : 1); });
-      gardenMats.forEach((g) => { g.mat.map = night ? g.night : g.day; g.mat.needsUpdate = true; });
+      if (night && !nightGardenRequested) {
+        nightGardenRequested = true;
+        const nightBase = loadSharedTexture(`${base}/tex/garden-night.webp`, true, false);
+        gardenMats.forEach((g) => {
+          g.night = derivedTexture(nightBase, g.offset, g.repeat);
+          if (nightMode) { g.mat.map = g.night; g.mat.needsUpdate = true; }
+        });
+      }
+      nightMode = night;
+      gardenMats.forEach((g) => {
+        const next = night && g.night ? g.night : g.day;
+        if (g.mat.map !== next) { g.mat.map = next; g.mat.needsUpdate = true; }
+      });
       renderer.toneMappingExposure = night ? 1.18 : 1.06;
     },
     teleport(room) {
@@ -2746,20 +2947,44 @@ export function createCampusScene(
       canvas.removeEventListener("pointerup", onPointerUp);
       canvas.removeEventListener("pointercancel", onPointerUp);
       canvas.removeEventListener("wheel", onWheel);
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
       guidedLift?.finish(false);
       ribbon.dispose();
+      release(ribbonTexture);
       mixers.forEach(mixer => {
         mixer.stopAllAction();
         mixer.uncacheRoot(mixer.getRoot());
       });
+      mixers.length = 0;
       releaseMeshes(scene);
+      if (shell.parent !== annex) releaseMeshes(shell);
+      if (annexCeiling.parent !== annex) releaseMeshes(annexCeiling);
+      for (const item of officeLabels) release(item.sprite.material.map ?? undefined);
+      for (const sign of advisorSigns) { release(sign.map ?? undefined); release(sign); }
+      for (const g of gardenMats) { release(g.day); release(g.night); release(g.mat); }
+      for (const entry of textureCache.values()) {
+        for (const variant of entry.variants) release(variant);
+        release(entry.base);
+      }
+      textureCache.clear();
+      Object.values(M).forEach(m => { release((m as THREE.MeshStandardMaterial).map ?? undefined); release((m as THREE.MeshStandardMaterial).normalMap ?? undefined); release(m); });
+      Object.values(SHARED).forEach(m => { release((m as THREE.MeshStandardMaterial).map ?? undefined); release((m as THREE.MeshStandardMaterial).normalMap ?? undefined); release(m); });
+      release(academySeal.map ?? undefined);
+      release(academySeal);
+      release(orbGeometry);
+      release(orbitSealGeometry);
+      release(orbBaseGeometry);
+      release(orbMaterial);
+      release(taskLight);
+      for (const m of materialCache.values()) release(m);
+      materialCache.clear();
       for (const asset of cache.values()) {
         void asset.then(gltf => { gltf?.scenes.forEach(releaseMeshes); });
       }
       cache.clear();
       scene.environment = null;
       environmentTarget.dispose();
-      materialCache.clear();
       pmrem.dispose();
       renderer.dispose();
       if (forceContextLoss && !renderer.getContext().isContextLost()) renderer.forceContextLoss();
