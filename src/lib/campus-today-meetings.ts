@@ -1,3 +1,4 @@
+import {officeSlotMs} from './campus-office'
 import {db} from './db'
 import {meetingAllowed} from './campus-membership'
 import {humanRecipientAvailable} from './campus-meeting'
@@ -7,7 +8,7 @@ import type {CampusTodayTask} from './campus-today'
 export async function readStudentTodayMeetings(actor:Parameters<typeof studentAdmissionOwnershipWhere>[0],at:Date):Promise<CampusTodayTask[]> {
   const appointments=await db.campusOfficeLine.findMany({
     where:{visitor:actor.id,scope:'advisor',booking:'confirmed',
-      appointment:{gt:at,lte:new Date(at.getTime()+30*60_000)}},
+      appointment:{gt:new Date(+at-officeSlotMs),lte:new Date(at.getTime()+30*60_000)}},
     select:{id:true,host:true,reference:true,appointment:true},
     orderBy:[{appointment:'asc'},{id:'asc'}],
     take:20,
@@ -33,7 +34,7 @@ export async function readStudentTodayMeetings(actor:Parameters<typeof studentAd
     if (!app?.programId || !row.appointment || !humanRecipientAvailable(app,row.host)) continue
     if (!await meetingAllowed({userId:actor.id,programId:app.programId,supervisorId:row.host})) continue
     tasks.push({kind:'meeting',programId:app.programId,programTitle:app.program,resourceId:row.id,
-      title:'موعد مؤكد مع المشرف',dueAt:row.appointment.toISOString(),joinOpensAt:row.appointment.toISOString()})
+      title:'موعد مؤكد مع المشرف',endsAt:new Date(+row.appointment+officeSlotMs).toISOString(),dueAt:row.appointment.toISOString(),joinOpensAt:row.appointment.toISOString()})
   }
   return tasks
 }

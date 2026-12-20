@@ -1,14 +1,14 @@
 "use client";
 
 import {useState} from "react";
-import {shortPhrase,taskKey,tasksForDestination,todayTaskDestination,validTodayTasks,type CampusTodayTask,type TodayTasksState} from "./campus-today-tasks";
+import {isExpiredStudyTask,shortPhrase,taskKey,tasksForDestination,todayTaskDestination,validTodayTasks,type CampusTodayTask,type TodayTasksState} from "./campus-today-tasks";
 
 const button="min-h-11 rounded-lg px-3 text-sm font-bold";
 // Floating glass card: pointer events on the card only, the rest of the
 // screen stays the scene's; it never re-renders the 3D scene.
 const card="pointer-events-auto w-[min(20rem,calc(100vw-1.5rem))] max-w-full space-y-2 rounded-2xl border border-white/40 bg-white/85 p-3 text-slate-900 shadow-xl backdrop-blur-md";
 const dot="inline-flex min-h-6 min-w-6 animate-pulse items-center justify-center rounded-full bg-red-600 px-1 text-xs font-bold text-white motion-reduce:animate-none";
-const MAX_SHOWN=5;
+
 
 // One simple red badge: a few words about the single most important task.
 // The rest stay ordered inside, opened on press — nothing stacked on entry
@@ -39,9 +39,9 @@ export function TodayTasksBadge({viewer,state,onWalkSelf,onWalkAuto,onRetry}:{
       {tasks.length>1&&<span className="text-xs font-normal">و{tasks.length-1} غيرها</span>}
     </button>
     {open&&<ul className="max-h-[50dvh] space-y-2 overflow-y-auto">
-      {tasks.slice(0,MAX_SHOWN).map(task=>{
+      {tasks.map(task=>{
         const key=taskKey(task);
-        const expired=Date.parse(task.dueAt)<=Date.now();
+        const expired=isExpiredStudyTask(task);
         return <li key={key} className="rounded-lg border bg-white/70 p-2">
           <button type="button" aria-expanded={chosenKey===key}
             onClick={()=>setChosenKey(chosenKey===key?null:key)}
@@ -58,7 +58,7 @@ export function TodayTasksBadge({viewer,state,onWalkSelf,onWalkAuto,onRetry}:{
           </div>}
         </li>;
       })}
-      {tasks.length>MAX_SHOWN&&<li className="text-xs">والباقي يظهر عند موظف/قاعة كل مهمة.</li>}
+
     </ul>}
   </section>;
 }

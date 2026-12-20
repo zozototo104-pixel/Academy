@@ -19,8 +19,8 @@ export async function readStaffToday(actor:{id:string;role:'ADMIN'|'SUPERVISOR'}
     }),
     db.lectureSession.findMany({
       where:{...staffLectureScope(actor),status:{in:['SCHEDULED','LIVE']},
-        startsAt:{gt:at,lte:future(at,HOUR/2)},endsAt:{gt:at}},
-      select:{id:true,title:true,startsAt:true,series:{select:{programId:true}}},
+        startsAt:{lte:future(at,HOUR/2)},endsAt:{gt:at}},
+      select:{id:true,title:true,startsAt:true,endsAt:true,series:{select:{programId:true}}},
       orderBy:[{startsAt:'asc'},{id:'asc'}],
       take:50,
     }),
@@ -32,7 +32,7 @@ export async function readStaffToday(actor:{id:string;role:'ADMIN'|'SUPERVISOR'}
     ...appeals.map(row=>({kind:'appeal' as const,programId:row.programId,resourceId:row.id,
       title:'التماس إعادة فتح بانتظار المراجعة',dueAt:row.decisionDeadline.toISOString()})),
     ...lectures.filter(row=>isLecturesEnabledForProgram(row.series.programId)).map(row=>({kind:'lecture' as const,
-      programId:row.series.programId,resourceId:row.id,title:row.title,dueAt:row.startsAt.toISOString()})),
+      programId:row.series.programId,resourceId:row.id,title:row.title,dueAt:row.startsAt.toISOString(),endsAt:row.endsAt.toISOString()})),
   ].flatMap(task=>{
     const programTitle=names.get(task.programId)
     return programTitle ? [{...task,programTitle}] : []

@@ -111,3 +111,17 @@ test('arrival recheck: multi-program identity and a due time changed mid-walk',a
   expect(recheckTodayArrival(appeals,snap([row('pb',3600_000)]),now)).toBeNull()
   expect(recheckTodayArrival(appeals,snap([row('pb',-120_000)]),now)?.programId).toBe('pb')
 })
+
+test('start is not expiry: live classes, advisor appointments and personal invitations retain their own destinations',()=>{
+  const now=Date.now()
+  const task={programId:'p1',programTitle:'البرنامج',resourceId:'a1',title:'لقاء',dueAt:new Date(now-60_000).toISOString(),endsAt:new Date(now+60_000).toISOString()}
+  for(const [kind,scope,desk] of [['lecture','program','lecture-hall'],['meeting','program','meetings'],['meeting','general','lecturer']]){
+    const input=[{...task,kind,scope}]
+    const [active]=validTodayTasks(input,now)
+    expect(todayTaskDestination(active,now)).toBe(desk)
+    expect(render({state:{status:'ready',tasks:[active]}})).not.toContain('الالتماسات')
+    expect(validTodayTasks(input,now+60_000)).toEqual([])
+  }
+  const [bill]=validTodayTasks([{...task,kind:'payment'}],now)
+  expect(todayTaskDestination(bill,now)).toBe('finance-scholarships')
+})

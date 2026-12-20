@@ -496,7 +496,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
         const { lectureOpen } = await import('./campus-lecture-gate')
         const { joinOpensAt } = await import('./lectures/student')
         if (await lectureOpen(user.id,session.series)) todayTasks.push({kind:'lecture',programId:id,resourceId:session.id,title:session.title,
-          dueAt:session.startsAt.toISOString(),joinOpensAt:joinOpensAt(session).toISOString()})
+          dueAt:session.startsAt.toISOString(),endsAt:session.endsAt.toISOString(),joinOpensAt:joinOpensAt(session).toISOString()})
       }
       cards.push({ desk: 'lecturer', programId: id, title: session.title, sessionId:session.id,
         startsAt: session.startsAt.toISOString(), endsAt: session.endsAt.toISOString(),
@@ -668,7 +668,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const own = enrollments.filter(e => canReadEnrollmentStudy(e) && (!selectedProgramId || e.programId === selectedProgramId))
     const appeals = own.length ? await db.reopenAppeal.findMany({
       where: { userId: user.id, enrollmentId: { in: own.map(e => e.id) } },
-      select: { enrollmentId: true, semester: true, status: true, decisionDeadline: true },
+      select: { enrollmentId: true, unitId:true, semester: true, status: true, decisionDeadline: true },
       orderBy: { createdAt: 'desc' },
     }).catch(() => null) : []
     const { getEnrollmentDeadline } = await import('@/lib/program-duration')
@@ -717,7 +717,10 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
             const exams = await studentExamSummary(user.id,id,visible.map(u=>u.id),today?.at)
             for (const exam of exams) {
               const { todayExam, ...card } = exam
-              if (today && todayExam && program.academicApproved && program.academicReadinessStatus==='APPROVED' && isExamDueToday(todayExam.dueAt,today.at))
+              if (today && todayExam && program.academicApproved && program.academicReadinessStatus==='APPROVED' &&
+                  (todayExam.expiredUnitId
+                    ? appeals && !appeals.some(a=>a.enrollmentId===enrollment.id && a.unitId===todayExam.expiredUnitId)
+                    : isExamDueToday(todayExam.dueAt,today.at)))
                 todayTasks.push({kind:'exam',programId:id,resourceId:todayExam.id,title:exam.title,dueAt:todayExam.dueAt})
               cards.push({desk:'exams-appeals',programId:id,...card,label:'امتحانات البرنامج',href:programLink(id) + '?section=exams'})
             }
@@ -746,7 +749,15 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
             return {title,href:'/unit/'+encodeURIComponent(u.id)}
           })
           const pending = reading.findIndex(row=>!!row.href)
-          if (today && pending>=0) todayTasks.push({kind:'reading',programId:id,resourceId:remaining[pending].id,title:reading[pending].title})
+          if (today && pending>=0) {
+            const unit=remaining[pending]
+            const {getSemesterStanding}=await import('./student-standing')
+            const standing=await getSemesterStanding(db,{userId:user.id,programId:id,enrollmentId:enrollment.id,
+              enrollment,program:enrollment.program,semester:unit.semester,now:today.at})
+            const row=standing.units.rows.find(item=>item.unitId===unit.id)
+            if(row?.windowEndAt && !row.windowEnded && !standing.enrollment.periodEnded)
+              todayTasks.push({kind:'reading',programId:id,resourceId:unit.id,title:reading[pending].title,dueAt:row.windowEndAt})
+          }
         }
         if (archive === 'GRADUATED') return 'البرنامج مكتمل. لا وحدات مطلوبة منك حاليًا. سجل قراءة الوحدات المؤرشف يعرض ' +
           result.completedCount + ' من ' + result.totalUnits + ' وحدة.'

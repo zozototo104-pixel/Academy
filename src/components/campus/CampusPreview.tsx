@@ -557,6 +557,11 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
       }
       return;
     }
+    if(task.kind==="meeting" && task.scope==="general" && selected.destination==="lecturer" && /^[a-zA-Z0-9_-]+$/.test(task.resourceId)){
+      setTodayNotice("");
+      showService({href:"/campus/meeting/claimed/"+task.resourceId,label:"مراجعة دعوة اللقاء"});
+      return;
+    }
     const exactProgram = data?.programs.find(item=>item.id===task.programId);
     if (!exactProgram || !data) {
       setTodayNotice("تعذّر تحديد برنامج المهمة. حدّث حسابك وحاول مجددًا.");
@@ -564,8 +569,9 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     }
     const person = directory.find(item=>item.id===selected.destination);
     const room = halls.find(item=>item.id===selected.destination);
-    if (room && campusDoor(room.id,data,exactProgram).access!=="enter") {
-      setTodayNotice("هذه القاعة غير متاحة لهذا البرنامج الآن.");
+    if (room && campusDoor(room.id,data,exactProgram).access==="hidden") {
+      setTodayNotice("تغيّرت صلاحية المهمة. راجع الاستقبال لتحديث بيانات حسابك.");
+      refreshToday();
       return;
     }
     setTodayNotice("");
@@ -576,6 +582,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     else if (room) {
       setActivity(room.id);
       apiRef.current?.setPaused(true);
+      if(campusDoor(room.id,data,exactProgram).access!=="enter") return;
     }
     if (task.kind==="reading" && selected.destination==="study-hall" && /^[a-zA-Z0-9_-]+$/.test(task.resourceId))
       showService({href:"/unit/"+encodeURIComponent(task.resourceId),label:"قراءة الوحدة"});

@@ -15,6 +15,7 @@ export type CampusTodayTask = {
   programName: string;
   title: string;
   dueAt: string;
+  endsAt?: string;
   joinOpensAt?: string | null;
   resourceId: string;
 }
@@ -29,9 +30,12 @@ const DESTINATION: Record<string,string> = {
 }
 export const APPEALS_DESTINATION = 'exams-appeals'
 export function todayTaskDestination(task: CampusTodayTask, now = Date.now()) {
-  // Expired: guide to the appeals desk, never back to the expired hall.
-  if (Date.parse(task.dueAt) <= now) return APPEALS_DESTINATION
+  if(task.kind==='meeting' && task.scope==='general') return 'lecturer'
+  if (isExpiredStudyTask(task,now)) return APPEALS_DESTINATION
   return DESTINATION[task.kind] || campusTaskDestination(task.kind as CampusTaskKind)
+}
+export function isExpiredStudyTask(task:CampusTodayTask,now=Date.now()) {
+  return (task.kind==='exam'||task.kind==='reading') && Date.parse(task.dueAt)<=now
 }
 export const taskKey = (task: CampusTodayTask) =>
   [task.kind, task.scope, task.programId || '', task.resourceId].join(':')
@@ -63,6 +67,9 @@ export function validTodayTasks(input: unknown, now = Date.now()): CampusTodayTa
     const kind = row.kind as TodayTaskKind
     const delta = Date.parse(row.dueAt) - now
     if (delta > WINDOW_MS[kind] || delta < -EXPIRED_KEEP_MS) continue
+    const scheduled = kind==='meeting' || kind==='lecture'
+    const endsAt = typeof row.endsAt==='string' ? row.endsAt : undefined
+    if (scheduled && (endsAt ? !(Date.parse(endsAt)>Math.max(now,Date.parse(row.dueAt))) : delta<=0)) continue
     const general = row.scope === 'general'
     const programId = text(row.programId, 128)
     const programName = text(row.programName, 160) || text(row.programTitle, 160)
@@ -70,7 +77,7 @@ export function validTodayTasks(input: unknown, now = Date.now()): CampusTodayTa
     const joinOpensAt = typeof row.joinOpensAt === 'string' && !Number.isNaN(Date.parse(row.joinOpensAt))
       ? row.joinOpensAt : null
     const task: CampusTodayTask = {
-      kind, scope: general ? 'general' : 'program',
+      kind, ...(endsAt ? {endsAt} : {}), scope: general ? 'general' : 'program',
       programId: general ? null : programId,
       programName: programName || 'مهمة عامة',
       title, dueAt: row.dueAt, joinOpensAt, resourceId,
@@ -92,7 +99,7 @@ export function validTodayTasks(input: unknown, now = Date.now()): CampusTodayTa
 export function dueLabel(dueAt: string, now = Date.now()) {
   const delta = Date.parse(dueAt) - now
   if (delta <= 0) return 'انتهى موعده'
-  const minutes = Math.round(delta/60_000)
+  const minutes = Math.ceil(delta/60_000)
   if (minutes < 60) return 'باقي '+minutes+' دقيقة'
   const hours = Math.round(delta/3600_000)
   if (hours < 24) return 'باقي '+hours+' ساعة'
@@ -106,12 +113,16 @@ export const SHORT_LABEL: Record<TodayTaskKind,string> = {
   intervention:'طالب يحتاج تدخلك', grading:'تصحيح بانتظارك',
 }
 export function shortPhrase(task: CampusTodayTask, now = Date.now()) {
-  if (Date.parse(task.dueAt) <= now) return 'انتهى موعد '+task.title+' — راجع موظفة الالتماسات'
+  if (isExpiredStudyTask(task,now)) return 'انتهى موعد '+task.title+' — راجع موظفة الالتماسات'
+  if (Date.parse(task.dueAt)<=now) {
+    if (task.kind==='lecture') return 'وقت المحاضرة الآن'
+    if (task.kind==='meeting') return 'موعد اللقاء الآن'
+    return SHORT_LABEL[task.kind]+' — تجاوز الموعد'
+  }
   return SHORT_LABEL[task.kind]+' — '+dueLabel(task.dueAt, now)
 }
 // Tasks belonging to one hall/desk, shown in that place's context on arrival.
 export function tasksForDestination(tasks: CampusTodayTask[], destination: string, now = Date.now()) {
   return validTodayTasks(tasks, now).filter(task =>
-    todayTaskDestination(task, now) === destination ||
-    (DESTINATION[task.kind] || campusTaskDestination(task.kind as CampusTaskKind)) === destination)
+    todayTaskDestination(task, now) === destination)
 }

@@ -27,11 +27,13 @@ export function useCampusToday(enabled:boolean, visit:unknown) {
       })
     }
     load()
+    const timer=window.setInterval(()=>{if(!document.hidden)load()},60_000)
     document.addEventListener('visibilitychange',load)
     window.addEventListener('pagehide',clear)
     window.addEventListener('pageshow',load)
     return ()=>{
       pending?.abort()
+      window.clearInterval(timer)
       document.removeEventListener('visibilitychange',load)
       window.removeEventListener('pagehide',clear)
       window.removeEventListener('pageshow',load)

@@ -136,7 +136,7 @@ export async function renewalDeadlineFor(client: AnyClient, enrollmentId: string
 // (لا يُخترع قيد لم يضبطه المالك).
 export type WindowVerdict =
   | { ok: true; closesAt?: Date }
-  | { ok: false; code: 'SEMESTER_CLOSED' | 'UNIT_WINDOW_ENDED' | 'SEMESTER_WINDOW_ENDED' | 'PROGRESSION_LOCKED'; message: string }
+  | { ok: false; closesAt?: Date; code: 'SEMESTER_CLOSED' | 'UNIT_WINDOW_ENDED' | 'SEMESTER_WINDOW_ENDED' | 'PROGRESSION_LOCKED'; message: string }
 
 export async function submissionWindowCheck(
   client: AnyClient,
@@ -211,7 +211,7 @@ export async function submissionWindowCheck(
           }).catch(() => null)
         : null
       if (!grant) {
-        return { ok: false, code: 'UNIT_WINDOW_ENDED', message: 'انتهت نافذة هذه الوحدة؛ لا تُقبل محاولة جديدة. يمكنك تقديم التماس إعادة فتح من بوابتك ما دام الفصل قائمًا.' }
+        return { ok: false, ...(args.includeClosesAt ? {closesAt:w.endAt} : {}), code: 'UNIT_WINDOW_ENDED', message: 'انتهت نافذة هذه الوحدة؛ لا تُقبل محاولة جديدة. يمكنك تقديم التماس إعادة فتح من بوابتك ما دام الفصل قائمًا.' }
       }
     }
   }

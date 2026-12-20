@@ -32,7 +32,7 @@ const browserClock = {
 }
 const separation = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.z - b.z)
 // The badge can direct a closed task to the separate appeals desk.
-const STOPS = new Set([...Object.values(destinationByKind), 'exams-appeals'])
+const STOPS = new Set([...Object.values(destinationByKind), 'exams-appeals', 'lecturer'])
 const validFloor = (value: number) => Number.isInteger(value) && value >= 0 && value <= 2
 
 // Same pathfinder and movement API as the invitation arrival. A paused

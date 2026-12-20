@@ -5,6 +5,7 @@ export type CampusTodayTask = {
   resourceId:string;
   title:string;
   dueAt?:string;
+  endsAt?:string;
   joinOpensAt?:string;
 }
 

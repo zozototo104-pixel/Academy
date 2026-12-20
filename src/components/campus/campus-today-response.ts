@@ -19,7 +19,7 @@ export function recheckTodayArrival(
 ): CampusTodayTask | null {
   if (!current || current.accountId !== selected.accountId) return null
   const task = current.tasks.find(item => taskKey(item) === taskKey(selected.task))
-  if (!task || todayTaskDestination(task,now)!==selected.destination) return null
+  if (!task || task.endsAt!==selected.task.endsAt || todayTaskDestination(task,now)!==selected.destination) return null
   // An earlier deadline can still point to the same exams or appeals desk.
   // A rescheduled meeting or an extension requires a fresh selection.
   if (task.dueAt !== selected.task.dueAt) {

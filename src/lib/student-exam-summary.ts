@@ -26,7 +26,7 @@ export async function studentExamSummary(userId: string, programId: string, unit
     }),
     getExamMaxAttempts('UNIT'), getExamMaxAttempts('PROGRAM'),
   ])
-  const result: {title:string;detail:string;passed:boolean;examId?:string;action?:'start'|'resume'|'appeal'; todayExam?:{id:string;dueAt:string}}[] = []
+  const result: {title:string;detail:string;passed:boolean;examId?:string;action?:'start'|'resume'|'appeal'; todayExam?:{id:string;dueAt:string;expiredUnitId?:string}}[] = []
   for (const exam of [...units,...finals]) {
     const unit = 'unit' in exam
     const semester = unit ? exam.unit.semester : exam.semester
@@ -34,7 +34,7 @@ export async function studentExamSummary(userId: string, programId: string, unit
     const passed = exam.attempts.some(a=>a.passed && (unit ? a.status==='GRADED' : a.appealStatus!=='PENDING'))
     const policy = buildAssessmentPolicy({maxAttempts:unit?unitMax:finalMax,completedAttempts:exam._count.attempts,passed})
     let action: 'start'|'resume'|'appeal'|undefined
-    let todayExam: {id:string;dueAt:string}|undefined
+    let todayExam: {id:string;dueAt:string;expiredUnitId?:string}|undefined
     const reviewPending = exam.attempts.some(a => a.appealStatus === 'PENDING')
     const lines = ['احتُسبت '+policy.completedAttempts+' من '+policy.maxAttempts]
     if (exam.attempts.some(a=>a.appealStatus==='PENDING')) lines.push('طلب مراجعة الدرجة قيد النظر')
@@ -51,7 +51,11 @@ export async function studentExamSummary(userId: string, programId: string, unit
         const window = await submissionWindowCheck(db,{...context,semester,unitId:unit?exam.unitId:null,...(todayAt ? {now:todayAt,includeClosesAt:true} : {})})
         if (!window.ok) {
           lines.push(window.message)
-          if (unit && window.code==='UNIT_WINDOW_ENDED') action='appeal'
+          if (unit && window.code==='UNIT_WINDOW_ENDED') {
+            action='appeal'
+            if(todayAt && window.closesAt && !reviewPending && exam.unitId)
+              todayExam={id:exam.id,dueAt:window.closesAt.toISOString(),expiredUnitId:exam.unitId}
+          }
         }
         else if (unit) {
           action='start'

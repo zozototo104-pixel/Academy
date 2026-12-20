@@ -71,3 +71,12 @@ test('a rescheduled supervisor appointment requires a fresh selection in either 
     expect(recheckTodayArrival(selected,moved,now)).toBeNull()
   }
 })
+
+test('a changed lecture end or ended session cancels the arrival',()=>{
+  const lecture={...row,kind:'lecture',endsAt:new Date(now+3600000).toISOString()}
+  const at=(end:number)=>decodeTodaySnapshot({accountId:"student-one",checkedAt,tasks:[{...lecture,endsAt:new Date(now+end).toISOString()}]},now)
+  const initial=at(3600000)!
+  const selected={accountId:initial.accountId,task:initial.tasks[0],destination:'lecture-hall'}
+  expect(recheckTodayArrival(selected,at(3500000),now)).toBeNull()
+  expect(recheckTodayArrival(selected,at(0),now)).toBeNull()
+})

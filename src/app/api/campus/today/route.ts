@@ -1,4 +1,5 @@
 import {NextRequest,NextResponse} from 'next/server'
+import {accountMeetings} from '@/lib/account-meetings'
 import {getCurrentUser} from '@/lib/auth'
 import {readCampusContext} from '@/lib/campus-context'
 import {campusRateLimitResponse} from '@/lib/campus-rate-limit'
@@ -21,12 +22,17 @@ export async function GET(request:NextRequest) {
     if(limited)return limited
     const at=new Date()
     if(staffRole)return result({accountId:actor.id,tasks:await readStaffToday({id:actor.id,role:staffRole},at),checkedAt:at.toISOString()})
-    const [context,meetings]=await Promise.all([
+    const [context,meetings,invitations]=await Promise.all([
       readCampusContext(undefined,false,false,'',false,{userId:actor.id,at}),
       readStudentTodayMeetings(actor,at),
+      accountMeetings(actor.id,at),
     ])
     if(context.role!=='STUDENT'||!context.todayTasks)return result({code:'TODAY_UNAVAILABLE'},503)
-    return result({accountId:actor.id,tasks:orderTodayTasks([...context.todayTasks,...meetings],context.programs),checkedAt:at.toISOString()})
+    const personal=invitations.flatMap(({inviteId,meeting})=>
+      ['LIVE','SCHEDULED'].includes(meeting.effectiveStatus) && +meeting.endsAt>+at && +meeting.startsAt<=+at+30*60_000
+        ? [{kind:'meeting',scope:'general',title:meeting.title,programName:'دعوة شخصية',resourceId:inviteId,
+            dueAt:meeting.startsAt.toISOString(),endsAt:meeting.endsAt.toISOString()}] : [])
+    return result({accountId:actor.id,tasks:[...orderTodayTasks([...context.todayTasks,...meetings],context.programs),...personal],checkedAt:at.toISOString()})
   } catch {
     return result({code:'TODAY_UNAVAILABLE'},503)
   }
