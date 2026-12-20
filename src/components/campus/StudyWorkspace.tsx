@@ -1,4 +1,5 @@
 "use client";
+import {useAssignmentAttachment} from "./AssignmentAttachment";
 import {assignmentRecovery} from "./assignment-recovery";
 import {DraftSave,type SavedWork} from "@/components/aact/StudySave"
 
@@ -46,29 +47,28 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
       else sessionStorage.setItem(localKey,JSON.stringify({...local,base:saved.revision}));
     }catch{/* The platform has already confirmed this revision. */}
   }
-  const [file,attach]=useState<File>();
+  const attachment=useAssignmentAttachment(draftKey);
+  const {file}=attachment;
   const [saving,busy]=useState(false);
   const [message,tell]=useState(initial.restored?"استعدنا نص هذا الجهاز. تحقّق من حفظه بالحساب وأعد اختيار المرفق إن وُجد.":"");
   const [confirmed,confirm]=useState(false);
   const [uncertain,check]=useState(false);
   const locked=useRef(false);
-  const picker=useRef<HTMLInputElement>(null);
   function draft(value:string){
     edit(value);
     try {
       sessionStorage.setItem(localKey,JSON.stringify({text:value,scope:row.draft?.scope??null,base:base.current}));
       sessionStorage.removeItem(draftKey);
-      tell("المرفق يحتاج إعادة اختيار عند المغادرة. الحفظ التلقائي للنص فقط.");
+      tell("");
     }catch{tell("لم تُحفظ المسودة محليًا. أبقِ الدفتر مفتوحًا.")}
   }
   function accepted(updated:Assignment){
     clearLocal();
-    replace(updated);edit("");attach(undefined);check(false);confirm(true);
-    if(picker.current)picker.current.value="";
+    replace(updated);edit("");attachment.clear();check(false);confirm(true);
     tell("ظهر التسليم في سجل الواجب.");
   }
   async function send(){
-    if(locked.current||alternative!==undefined)return;
+    if(locked.current||alternative!==undefined||(!uncertain&&attachment.missing))return;
     if(!uncertain&&!window.confirm("تأكيد تسليم «"+row.title+"»"+(submission?" واستبدال التسليم السابق":"")+"؟"))return;
     locked.current=true;busy(true);tell("");
     const controller=new AbortController();
@@ -80,15 +80,20 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
       const current=(await list(row.programId,controller.signal)).find(a=>a.id===row.id);
       if(!current)throw Error("لم يعد الواجب ظاهرًا في هذا البرنامج. حدّث القائمة.");
       if(current.submission?.submittedAt!==submission?.submittedAt||current.submission?.status!==submission?.status){
-        compare(text);base.current=current.draft?.revision??0;
-        replace(current);edit(current.draft?.value??"");attach(undefined);check(false);confirm(true);
-        tell("تغيّر سجل التسليم. راجع النسخة المعروضة قبل إجراء تعديل جديد.");
+        // A lost POST response and a concurrent submission both require reviewing
+        // the official record. Keep differing text available without resending.
+        if(text.trim()!==(current.submission?.answerText??""))compare(text);
+        else clearLocal();
+        base.current=current.draft?.revision??0;
+        replace(current);edit(current.draft?.value??"");attachment.clear();check(false);confirm(true);
+        tell("تغيّر سجل التسليم. راجع النص واسم المرفق في آخر تسليم. لم نُعِد الإرسال.");
         return;
       }
       if(uncertain){check(false);tell("لم يظهر تسليم جديد. راجع الإجابة قبل إعادة المحاولة.");return}
+      if(!row.draft || current.draft?.scope!==row.draft.scope)throw Error("تغيّرت إتاحة الواجب. حدّث السجل قبل التسليم.");
       const body=new FormData();
       body.append("assignmentId",row.id);body.append("answerText",text.trim());
-      if(row.draft)body.append("draftScope",row.draft.scope);
+      body.append("draftScope",row.draft.scope);
       if(file)body.append("file",file);
       posted=true;
       const res=await fetch("/api/assignments",{method:"POST",body,signal:controller.signal});
@@ -99,8 +104,10 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
       const saved=fresh.find(a=>a.id===row.id && a.submission?.id===payload.submission.id)
       if(saved){base.current=saved.draft?.revision??0;edit(saved.draft?.value??"");replace(saved)}
     }catch(e){
-      check(posted);
-      tell((posted?"لم يتأكد الحفظ. تحقّق من السجل قبل إعادة التسليم. ":"لم يتم الإرسال. ")+(e instanceof Error?e.message:"تحقّق من الاتصال."));
+      check(posted||uncertain);
+      const detail=e instanceof Error && !(e instanceof TypeError || e instanceof DOMException)?e.message:"تحقّق من الاتصال.";
+      if(uncertain)tell("تعذّر التحقق من السجل. أعد التحقق عند عودة الاتصال. "+detail);
+      else tell((posted?"لم يتأكد الحفظ. تحقّق من السجل قبل إعادة التسليم. ":"لم يتم الإرسال. ")+detail);
     }finally{window.clearTimeout(timer);locked.current=false;busy(false)}
   }
   return <article className="space-y-4 rounded-xl border-r-8 border-amber-700 bg-[#fffbef] p-4 text-slate-900 shadow-xl [overflow-wrap:anywhere]">
@@ -128,10 +135,10 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
         <button className={button} onClick={()=>{compare(undefined);clearLocal();tell("اخترت نسخة الحساب.")}}>احتفظ بنسخة الحساب</button>
         <button className={button} onClick={()=>{compare(undefined);confirm(false);draft(alternative)}}>استخدم نص الجهاز واحفظه في الحساب</button>
       </section>:confirmed?<button className={button} onClick={()=>confirm(false)}>مراجعة إمكانية التعديل</button>:<>
-        <textarea className="w-full rounded-xl border bg-white p-3 text-base leading-8" rows={8} aria-label="إجابة الواجب" placeholder="اكتب إجابتك هنا" maxLength={12000} value={text} disabled={saving} onChange={e=>draft(e.target.value)}/>
+        <textarea className="w-full rounded-xl border bg-white p-3 text-base leading-8" rows={8} aria-label="إجابة الواجب" placeholder="اكتب إجابتك هنا" maxLength={12000} value={text} disabled={saving||uncertain} onChange={e=>draft(e.target.value)}/>
         <DraftSave row={row} text={text} onSaved={acknowledged}/>
-        <input ref={picker} type="file" aria-label="ملف الواجب" className="block min-h-11 w-full" disabled={saving} onChange={e=>attach(e.target.files?.[0])}/>
-        <button className={button} disabled={saving||(!uncertain&&!text.trim()&&!file)} onClick={send}>{saving?"جارٍ التحقق…":uncertain?"تحقّق من السجل":submission?"إعادة تسليم الواجب":"تسليم الواجب"}</button>
+        {attachment.field(saving||uncertain)}
+        <button className={button} disabled={saving||(!uncertain&&(attachment.missing||(!text.trim()&&!file)))} onClick={send}>{saving?"جارٍ التحقق…":uncertain?"تحقّق من السجل":submission?"إعادة تسليم الواجب":"تسليم الواجب"}</button>
       </>}
       {row.dueAt && new Date(row.dueAt).getTime()<Date.now()&&<AssignmentReopenAppeal programId={row.programId} semester={row.semester} unitId={row.unitId}/>}
     </>}
@@ -171,6 +178,6 @@ export function StudyWorkspace({actor,programId,title,activity,item}:{item?:stri
   useEffect(()=>{useAppStore.setState({user:actor,authChecked:true})},[actor]);
   return <main dir="rtl" className="min-h-dvh space-y-4 bg-[#142940] p-4 text-white">
     <h1 className="text-xl font-black text-amber-100">{activity==="exams"?"ركن الامتحان":"دفتر الواجبات"} · {title}</h1>
-    {activity==="assignments"?<Assignments item={item} owner={actor.id} programId={programId}/>:<AcademicAnswer programId={programId} exams question="ما امتحاناتي ومحاولاتي؟"/>}
+    {activity==="assignments"?<Assignments key={JSON.stringify([actor.id,programId,item])} item={item} owner={actor.id} programId={programId}/>:<AcademicAnswer programId={programId} exams question="ما امتحاناتي ومحاولاتي؟"/>}
   </main>;
 }
