@@ -1,4 +1,5 @@
 import {notFound} from 'next/navigation'
+import {directorCaseKindLabel} from '@/lib/campus-director-case-label'
 import {getCurrentUser} from '@/lib/auth'
 import {db} from '@/lib/db'
 import {directorRecommendationConfig} from '@/lib/campus-director-recommendations'
@@ -32,7 +33,7 @@ export default async function DirectorRecommendationsIndex(){
       <h2 className="text-xl font-bold">السجل</h2>
       {!rows.length&&<p>لا توصيات في نطاق حسابك.</p>}
       {rows.map(item=><article key={item.id} className="space-y-1 rounded-xl border p-4">
-        <p>{item.caseType==='INSTALLMENT_REJECTED'?'مراجعة رفض التقسيط':'مراجعة رفض إعادة الفتح'} · {time.format(item.createdAt)}</p>
+        <p>{directorCaseKindLabel(item.caseType)} · {time.format(item.createdAt)}</p>
         <p className="font-bold">{labels[item.status]??'حالة غير متاحة'}</p>
         {!author&&<a href={'/campus/director/recommendations/'+encodeURIComponent(item.id)} className="font-semibold underline">افتح التوصية</a>}
       </article>)}

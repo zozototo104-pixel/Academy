@@ -1,6 +1,7 @@
 import {DirectorBrief} from '@/components/campus/DirectorBrief'
 import {directorBrief} from '@/lib/campus-director-brief'
 import {notFound} from 'next/navigation'
+import {directorCaseKindLabel} from '@/lib/campus-director-case-label'
 import {getCurrentUser} from '@/lib/auth'
 import {db} from '@/lib/db'
 import {directorRecommendationConfig,directorRecommendationId} from '@/lib/campus-director-recommendations'
@@ -27,7 +28,7 @@ export default async function DirectorRecommendationPage({params}:{params:Promis
       <p>مكتب الدكتور محمد · معاينة خاصة</p><h1 className="mt-1 text-3xl font-black">التوصيات</h1>
     </header>
     <article className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5">
-      <h2 className="text-xl font-bold">{row.caseType==='INSTALLMENT_REJECTED'?'توصية بشأن رفض التقسيط':'توصية بشأن رفض إعادة الفتح'}</h2>
+      <h2 className="text-xl font-bold">توصية · {directorCaseKindLabel(row.caseType)}</h2>
       {!brief&&title&&<p>البرنامج: {title.titleAr}</p>}
       <DirectorBrief brief={brief}/>
       {visit&&<p className="whitespace-pre-wrap break-words">شرح صاحب القضية · {visit.summary}</p>}

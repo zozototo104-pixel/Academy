@@ -289,7 +289,8 @@ needed('assigned supervisor can book only a rejected shared curriculum proposal,
     ]})
     const listed=await call(supervisor,booking.GET,bPath)
     expect(listed.status).toBe(200)
-    expect(listed.body.cases).toEqual([{caseId:shared,type:'UNIT_PROPOSAL_REJECTED',programId:pid,decidedAt:at.toISOString()}])
+    expect(listed.body.cases).toEqual([{caseId:shared,type:'UNIT_PROPOSAL_REJECTED',programId:pid,decidedAt:at.toISOString(),
+      caseTitle:'اقتراح اصطناعي',programTitle:'برنامج اصطناعي'}])
     const propose=(caseId:string)=>({action:'book',caseId,caseType:'UNIT_PROPOSAL_REJECTED',
       decidedAt:at.toISOString(),startsAt,summary:'مراجعة اقتراح الوحدة المشتركة'})
     expect((await call(supervisor,booking.POST,bPath,propose(privateProposal))).status).toBe(409)

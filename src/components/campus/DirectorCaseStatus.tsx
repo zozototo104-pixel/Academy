@@ -2,6 +2,7 @@
 import {InRoomAction} from './CampusService'
 import {ReopenAppeal} from '@/components/aact/ReopenAppeal'
 import {useEffect,useRef,useState} from 'react'
+import {directorCaseKindLabel} from '@/lib/campus-director-case-label'
 
 type Outcome={reopenScope?:{programId:string;semester:number;unitId:string|null};planId?:string;rejectionReason?:string;executedAt?:string;id:string;caseType:string;status:string;officialDecision:string}
 const labels:Record<string,string>={EXECUTED:'منفّذة بقرار رسمي',PENDING:'بانتظار القرار',APPROVED_NOT_EXECUTED:'معتمدة ولم تُنفّذ',REJECTED:'مرفوضة'}
@@ -43,9 +44,11 @@ export function DirectorCaseStatus({viewerId}:{viewerId:string}){
     </button>
     {error&&<p role="alert" className="text-red-900">{error}</p>}
     {rows&&<div role="status">{rows.length?<ul className="space-y-2">{rows.map(item=><li key={item.id} className="rounded-lg bg-slate-50 p-2">
-      <p>{item.caseType==='INSTALLMENT_REJECTED'?'مراجعة رفض التقسيط':'مراجعة رفض إعادة الفتح'} · {labels[item.status]??'حالة التوصية غير واضحة'}</p>
+      <p>{directorCaseKindLabel(item.caseType)} · {labels[item.status]??'حالة التوصية غير واضحة'}</p>
       {item.status==='APPROVED_NOT_EXECUTED'&&item.officialDecision==='ORIGINAL_REJECTION'&&<div className="py-2">
-        <p>الرفض الأصلي محفوظ. إذا رغبت بإعادة النظر، قدّم طلبًا جديدًا من الخدمة المختصة وفق شروطها.</p>
+        <p>{item.caseType==='UNIT_PROPOSAL_REJECTED'
+          ?'قرار رفض المقترح محفوظ. التوصية لا تغيّره ولا تنشر وحدة، ولا يوجد مسار تنفيذ موثّق لهذا النوع داخل المكتب.'
+          :'الرفض الأصلي محفوظ. إذا رغبت بإعادة النظر، قدّم طلبًا جديدًا من الخدمة المختصة وفق شروطها.'}</p>
         {item.caseType==='INSTALLMENT_REJECTED'&&item.planId&&
           <InRoomAction className="inline-block min-h-11 py-2 font-bold underline" href={'/dashboard?tab=payments&plan='+encodeURIComponent(item.planId)} label="مراجعة خطة التقسيط"/>}
         {item.caseType==='REOPEN_REJECTED'&&item.reopenScope&&

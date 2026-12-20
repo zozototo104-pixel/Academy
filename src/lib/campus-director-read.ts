@@ -7,7 +7,7 @@ export type DirectorApplicant = Parameters<typeof studentAdmissionOwnershipWhere
 
 type DirectorCaseReader = Pick<Prisma.TransactionClient,
   'admissionApplication'|'enrollment'|'tuitionInstallmentAppeal'|'reopenAppeal'|
-  'lectureSeries'|'user'|'unit'|'supervisorUnitProposal'|'examAttempt'|'programExamAttempt'|'exceptionalReview'>
+  'lectureSeries'|'user'|'unit'|'program'|'supervisorUnitProposal'|'examAttempt'|'programExamAttempt'|'exceptionalReview'>
 
 export function directorAcademicPreviewEnabled(env:NodeJS.ProcessEnv = process.env){
   return directorPreviewEnabled({VERCEL_ENV:env.VERCEL_ENV,AACT_CAMPUS_DIRECTOR_QA:env.AACT_CAMPUS_DIRECTOR_QA}) &&
@@ -35,9 +35,23 @@ async function supervisorCases(actor:DirectorApplicant,dbRead:DirectorCaseReader
   if(!allowed.size)return []
   const {readRejectedUnitProposals}=await import('./campus-director-academic-evidence')
   const cases=(await Promise.all([...allowed].map(programId=>readRejectedUnitProposals(actor.id,programId,dbRead)))).flat()
-  return cases.map(row=>({
-    caseId:row.caseId,type:row.caseType,programId:row.programId,decidedAt:row.caseDecidedAt.toISOString(),
-  })).sort((a,b)=>b.decidedAt.localeCompare(a.decidedAt)||b.caseId.localeCompare(a.caseId)).slice(0,25)
+  const recent=cases.sort((a,b)=>+b.caseDecidedAt-+a.caseDecidedAt||b.caseId.localeCompare(a.caseId)).slice(0,25)
+  if(!recent.length)return []
+  const [proposals,programs]=await Promise.all([
+    dbRead.supervisorUnitProposal.findMany({
+      where:{id:{in:recent.map(row=>row.caseId)},supervisorId:actor.id,status:'REJECTED'},
+      select:{id:true,title:true,programId:true,resolvedAt:true},
+    }),
+    dbRead.program.findMany({where:{id:{in:[...new Set(recent.map(row=>row.programId))]}},select:{id:true,titleAr:true}}),
+  ])
+  return recent.flatMap(row=>{
+    const proposal=proposals.find(p=>p.id===row.caseId&&p.programId===row.programId&&p.resolvedAt?.getTime()===row.caseDecidedAt.getTime())
+    const program=programs.find(p=>p.id===row.programId)
+    return proposal&&program?[{
+      caseId:row.caseId,type:row.caseType,programId:row.programId,decidedAt:row.caseDecidedAt.toISOString(),
+      caseTitle:proposal.title,programTitle:program.titleAr,
+    }]:[]
+  })
 }
 
 export async function readDirectorCases(actor:DirectorApplicant,dbRead:DirectorCaseReader=db) {

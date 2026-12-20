@@ -4,6 +4,7 @@ import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react'
 import {DirectorRoomPreview} from './DirectorRoomPreview'
 import {DirectorCaseStatus} from './DirectorCaseStatus'
 import {DirectorInterviewChat} from './DirectorInterviewChat'
+import {directorCaseKindLabel} from '@/lib/campus-director-case-label'
 
 function returnToScene(event: React.MouseEvent<HTMLAnchorElement>){
   if(window.parent===window)return
@@ -11,15 +12,17 @@ function returnToScene(event: React.MouseEvent<HTMLAnchorElement>){
   window.parent.postMessage('campus:close-director',window.location.origin)
 }
 
-type Case={caseId:string;type:string;decidedAt:string;semester?:number}
+type Case={caseId:string;type:string;decidedAt:string;semester?:number;caseTitle?:string;programTitle?:string}
 type Slot={startsAt:string;endsAt:string}
 type Booking=Slot&{id:string;state:'BOOKED'|'IN_SESSION';stage:'waiting'|'ready'|'closed';caseChanged?:boolean}
 type Snapshot={cases:Case[];slots:Slot[];booking:Booking|null}
 const date=new Intl.DateTimeFormat('ar',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Gaza'})
 const showDate=(value:string)=>date.format(new Date(value))
 const keyOf=(item:Case)=>JSON.stringify([item.type,item.caseId,item.decidedAt])
-const label=(item:Case)=>item.type==='INSTALLMENT_REJECTED'?'رفض طلب التقسيط':
-  item.semester?'رفض طلب إعادة فتح الفصل '+item.semester:'رفض طلب إعادة الفتح'
+const label=(item:Case)=>[
+  item.type==='REOPEN_REJECTED'&&item.semester?'رفض طلب إعادة فتح الفصل '+item.semester:directorCaseKindLabel(item.type),
+  item.programTitle,item.caseTitle,
+].filter(Boolean).join(' · ')
 const message:Record<string,string>={
   DIRECTOR_SLOT_TAKEN:'أخذ شخص آخر الموعد. حدّث القائمة واختر وقتًا آخر.',
   DIRECTOR_SLOT_CHANGED_RETRY:'تغيّر الموعد أثناء الحجز. حدّث القائمة وحاول مجددًا.',

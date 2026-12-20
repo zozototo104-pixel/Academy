@@ -1,5 +1,6 @@
 'use client'
 
+import {directorCaseKindLabel} from '@/lib/campus-director-case-label'
 import {useCallback,useEffect,useRef,useState} from 'react'
 import {DirectorBrief,type Brief} from '../campus/DirectorBrief'
 import {DirectorRecommendationDecision} from '@/components/campus/DirectorRecommendationDecision'
@@ -12,7 +13,7 @@ const filters:readonly [Filter,string][]=[
 ]
 const labels=new Map<string,string>(filters)
 const dt=new Intl.DateTimeFormat('ar',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Gaza'})
-const kind=(row:Row)=>row.caseType==='INSTALLMENT_REJECTED'?'مراجعة رفض التقسيط':'مراجعة رفض إعادة الفتح'
+const kind=(row:Row)=>directorCaseKindLabel(row.caseType)
 const stamp=(value:string|null)=>value&&Number.isFinite(Date.parse(value))?dt.format(new Date(value)):'—'
 const control='min-h-11 rounded-lg border border-slate-300 px-3 font-semibold disabled:opacity-50'
 

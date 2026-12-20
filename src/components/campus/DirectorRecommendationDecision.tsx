@@ -18,8 +18,9 @@ export function DirectorRecommendationDecision({id,initial,onDecision,caseType}:
   const [reason,setReason]=useState('')
   const [proof,setProof]=useState<{ref:string;at:string}|null>(null)
   const pending=useRef(false)
+  const proofSupported=caseType==='REOPEN_REJECTED'||caseType==='INSTALLMENT_REJECTED'
   const decide=async(action:'approve'|'reject'|'lookup'|'verify')=>{
-    if(pending.current)return
+    if(pending.current||(!proofSupported&&(action==='lookup'||action==='verify')))return
     pending.current=true
     setBusy(true);setError('')
     try{
@@ -47,7 +48,8 @@ export function DirectorRecommendationDecision({id,initial,onDecision,caseType}:
     <p role="status" className="font-bold">{labels[state]??'الحالة غير متاحة'}</p>
     {error&&<p role="alert" className="text-red-800">{error}</p>}
     <p>الموافقة هنا على التوصية فقط. لا تُفتح محاولة ولا يتغير قرار أكاديمي أو مالي تلقائيًا.</p>
-    {state==='APPROVED_NOT_EXECUTED'&&<div className="space-y-2">
+    {state==='APPROVED_NOT_EXECUTED'&&!proofSupported&&<p>الاعتماد لا يغيّر القرار الرسمي. لا يوجد مسار موثّق لإثبات التنفيذ لهذا النوع.</p>}
+    {state==='APPROVED_NOT_EXECUTED'&&proofSupported&&<div className="space-y-2">
       <InRoomAction href={caseType==='REOPEN_REJECTED'?'/admin?tab=grading-review':'/admin?tab=finance'} label="فتح طلبات إعادة النظر الرسمية" className="block min-h-11 py-2 font-bold underline"/>
       <button type="button" className={button+' bg-slate-800 text-white'} disabled={busy} onClick={()=>void decide('lookup')}>تحقّق من قرار إعادة النظر الرسمي</button>
       {proof&&<div className="break-words rounded-xl bg-teal-50 p-3">
