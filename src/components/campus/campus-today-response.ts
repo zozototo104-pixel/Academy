@@ -22,3 +22,16 @@ export function recheckTodayArrival(
   if (!task || todayTaskDestination(task,now) !== selected.destination) return null
   return task
 }
+
+/** Both badge refresh and arrival recheck use the same private, uncached source. */
+export async function fetchTodaySnapshot(signal:AbortSignal, request:typeof fetch = fetch): Promise<TodaySnapshot | null> {
+  if (signal.aborted) return null
+  try {
+    const response = await request('/api/campus/today',{cache:'no-store',credentials:'same-origin',signal})
+    if (!response.ok || signal.aborted) return null
+    const value:unknown = await response.json()
+    return signal.aborted ? null : decodeTodaySnapshot(value)
+  } catch {
+    return null
+  }
+}

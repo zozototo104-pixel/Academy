@@ -1,5 +1,5 @@
 import {expect,test} from 'bun:test'
-import {decodeTodaySnapshot,recheckTodayArrival} from '../../src/components/campus/campus-today-response'
+import {decodeTodaySnapshot,fetchTodaySnapshot,recheckTodayArrival} from '../../src/components/campus/campus-today-response'
 
 const now=Date.parse('2026-12-20T14:00:00.000Z')
 const checkedAt=new Date(now).toISOString()
@@ -26,4 +26,27 @@ test('a changed destination after deadline never opens the old hall',()=>{
   if(!initial) throw Error('missing fixture')
   const selection={accountId:initial.accountId,task:initial.tasks[0],destination:'faculty-exams'}
   expect(recheckTodayArrival(selection,initial,now+61_000)).toBeNull()
+})
+
+test('arrival re-read cannot resolve a snapshot after a cancellation, even during response JSON',async()=>{
+  const action=new AbortController()
+  const resp=new Response(JSON.stringify({accountId:'new',checkedAt,tasks:[]}))
+  resp.json=async()=>{
+    action.abort()
+    return {accountId:'new',checkedAt,tasks:[]}
+  }
+  const read=await fetchTodaySnapshot(action.signal,async(url,options)=>{
+    expect(url).toBe('/api/campus/today')
+    expect(options?.cache).toBe('no-store')
+    expect(options?.credentials).toBe('same-origin')
+    expect(options?.signal).toBe(action.signal)
+    return resp
+  })
+  expect(read).toBeNull()
+})
+
+test('failed fetch cannot look like a valid empty result',async()=>{
+  const signal=new AbortController().signal
+  expect(await fetchTodaySnapshot(signal,async()=>new Response(null,{status:503}))).toBeNull()
+  expect(await fetchTodaySnapshot(signal,async()=>new Response(JSON.stringify({accountId:'owned',checkedAt,tasks:[]})))).toEqual({accountId:'owned',checkedAt,tasks:[]})
 })
