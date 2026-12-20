@@ -2349,13 +2349,20 @@ export function createCampusScene(
   canvas.addEventListener("pointercancel", onPointerUp);
   canvas.addEventListener("wheel", onWheel, { passive: true });
 
+  const frameDesk = () => {
+    const base = camera.aspect < 0.7 ? (wing ? 78 : 62) : camera.aspect < 1.1 ? 61 : 55;
+    // In split view keep the whole desk sign in frame even on narrow panels.
+    const split = speaker && canvas.clientWidth < window.innerWidth * .7;
+    const desk = split ? THREE.MathUtils.radToDeg(2 * Math.atan(.53 / camera.aspect)) : base;
+    camera.fov = Math.max(base, Math.min(92, desk));
+    camera.updateProjectionMatrix();
+  };
   const resize = () => {
     const w = canvas.clientWidth || window.innerWidth;
     const h = canvas.clientHeight || window.innerHeight;
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
-    camera.fov = camera.aspect < 0.7 ? (wing ? 78 : 62) : camera.aspect < 1.1 ? 61 : 55;
-    camera.updateProjectionMatrix();
+    frameDesk();
   };
   resize();
   const observer = new ResizeObserver(resize);
@@ -2684,6 +2691,7 @@ export function createCampusScene(
     },
     setPaused(p, id) {
       speaker = directory.find(person => person.id === id);
+      frameDesk();
       paused = p;
       keys.clear();
       joystick = { x: 0, y: 0 };

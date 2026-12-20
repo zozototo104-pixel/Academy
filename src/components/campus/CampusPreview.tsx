@@ -817,7 +817,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
             closeDialogue();
           }}
         >
-          <div className="shrink-0 border-b border-white/10 bg-[#111e31] px-3 pt-3 sm:px-4">
+          <div className="campus-speaker-bar shrink-0 border-b border-white/10 bg-[#111e31] px-3 pt-3 sm:px-4">
           <div className="mb-2 flex items-start justify-between gap-2">
             <div className="flex min-w-0 items-start gap-2.5">
               <span aria-hidden="true" className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-teal-900 font-bold text-teal-100">{(profile?.name || talkingTo.role).trim().charAt(0)}</span>
