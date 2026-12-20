@@ -335,7 +335,23 @@ jobs:
           bunx playwright test --config=playwright.config.ts tests/e2e/full-journey.spec.ts --grep "isolated responsive supervisor and filename preflight" --retries=0 --reporter=list --output=test-results/browser-playwright-preflight 2>&1 | tee test-results/continuous-browser/preflight.txt
           grep -F "BROWSER_PREFLIGHT_SUPERVISOR:" test-results/continuous-browser/preflight.txt >/dev/null
           grep -F "BROWSER_PREFLIGHT_FILENAME:" test-results/continuous-browser/preflight.txt >/dev/null
-          if ! bunx playwright test --config=playwright.config.ts tests/e2e/full-journey.spec.ts --grep "isolated continuous Chromium student journey" --retries=0 --reporter=list --output=test-results/browser-playwright 2>&1 | tee test-results/continuous-browser/checkpoints.txt; then
+          # The preflights do not own the journey model fixture. Give the
+          # academic journey a fresh server so it cannot inherit in-memory
+          # provider state from those checks. Do not clear persisted state.
+          kill "$server_pid"
+          wait "$server_pid" || true
+          (
+            for attempt in {1..45}; do
+              if curl -fsS --max-time 1 http://127.0.0.1:4318/v1/models >/dev/null 2>&1; then
+                exec env HOSTNAME=127.0.0.1 PORT=3000 node .next/standalone/server.js
+              fi
+              sleep 1
+            done
+            echo "Loopback model fixture did not start" >&2
+            exit 1
+          ) > /tmp/academy-browser-server.log 2>&1 &
+          server_pid=$!
+          if ! BROWSER_JOURNEY_FRESH_SERVER=1 bunx playwright test --config=playwright.config.ts tests/e2e/full-journey.spec.ts --grep "isolated continuous Chromium student journey" --retries=0 --reporter=list --output=test-results/browser-playwright 2>&1 | tee test-results/continuous-browser/checkpoints.txt; then
             # No raw server log or prompts. Keep only exact, allowlisted synthetic failure buckets.
             grep -Ex '\[thesis-ci\] chunk-summary (CHUNK_TOO_LONG|EMPTY_OUTPUT|DEADLINE|SETTINGS_UNAVAILABLE|RATE_LIMIT|COOLDOWN|NO_BALANCE|NO_CANDIDATE|PROVIDER_AUTH|UNKNOWN|DB_CONNECTION)' /tmp/academy-browser-server.log | tail -20 || true
             exit 1

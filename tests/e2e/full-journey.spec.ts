@@ -964,6 +964,15 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
   const studentView = () => studentThesis(new Request('http://127.0.0.1:3000/api/thesis?admissionId=' + admissionId))
   let thesisId = ''
   try {
+    // This flag is set only by the disposable workflow that waits for the fixture
+    // above before starting a fresh application process.
+    if (process.env.BROWSER_JOURNEY_FRESH_SERVER === '1') {
+      const readinessPage = await actorPage(admin)
+      await expect.poll(async () => {
+        const response = await readinessPage.request.get('/api/deploy-info', { timeout: 3_000 }).catch(() => null)
+        return response?.status() ?? 0
+      }, { timeout: 50_000, message: 'Wait for the fresh server after the loopback model starts' }).toBe(200)
+    }
     // Staff and published academic content are fixture inputs, never results.
     for (const staff of [admin, supervisor, outsider]) {
       const staffEmail = staff.id + '@example.test'
