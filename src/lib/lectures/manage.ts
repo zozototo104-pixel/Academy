@@ -1,3 +1,4 @@
+import { allowsLiveLectures } from './live-mode'
 import { enrollmentArchiveMode, studyPeriodFields } from '../enrollment-status'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
@@ -59,13 +60,24 @@ export async function canManageProgram(actor: LectureActor, programId: string): 
   return Boolean(owned)
 }
 
-export async function getProgramStudentIds(programId: string, cohortId?: string | null, client: Pick<typeof db, 'enrollment'> = db, onlyUserId?: string): Promise<string[]> {
+type RosterClient = Pick<typeof db, 'enrollment'>
+
+// Preserve the official roster and its historical attendance semantics.
+export function getProgramStudentIds(programId: string, cohortId?: string | null, client: RosterClient = db, onlyUserId?: string) {
+  return studentIds('roster', programId, cohortId, client, onlyUserId)
+}
+
+export function getLectureRecipientIds(programId: string, cohortId?: string | null, client: RosterClient = db, onlyUserId?: string) {
+  return studentIds('notification', programId, cohortId, client, onlyUserId)
+}
+
+async function studentIds(purpose: 'roster' | 'notification', programId: string, cohortId: string | null | undefined, client: RosterClient, onlyUserId?: string): Promise<string[]> {
   const enrollments = await client.enrollment.findMany({
     where: { programId, ...(onlyUserId === undefined ? {} : { userId: onlyUserId }), status: 'ACTIVE', user: { role: 'STUDENT', status: 'ACTIVE' }, ...(cohortId ? { cohortMemberships: { some: { releasedAt: null, cohortId, cohort: activatedCohortWhere(programId) } } } : {}) },
     include: { program: { select: studyPeriodFields } },
   })
   const seen = new Set<string>()
-  for (const e of enrollments) if (!enrollmentArchiveMode(e)) seen.add(e.userId)
+  for (const e of enrollments) if (!enrollmentArchiveMode(e) && (purpose === 'roster' || allowsLiveLectures(e))) seen.add(e.userId)
   return [...seen]
 }
 
@@ -80,7 +92,7 @@ export async function notifyProgramStudents(
   // كل المتصلين الحاليين يمرّرون وسيطين فقط، فسلوكهم بلا تغيير.
   studentIdsOverride?: string[],
 ): Promise<number> {
-  const studentIds = studentIdsOverride ?? (await getProgramStudentIds(programId))
+  const studentIds = studentIdsOverride ?? (await getLectureRecipientIds(programId))
   await Promise.all(studentIds.map((id) => notify(id, input.type, input.title, input.body, input.link)))
   if (input.emailSubject && studentIds.length) {
     const users = await db.user.findMany({

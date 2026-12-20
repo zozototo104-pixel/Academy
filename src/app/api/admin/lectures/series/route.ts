@@ -6,7 +6,7 @@ import { getCohortSchedulingAudience } from '@/lib/lectures/cohort-audience'
 import {
   auditLecture,
   canManageProgram,
-  getProgramStudentIds,
+  getLectureRecipientIds,
   isAdmin,
   notifyProgramStudents,
   programLecturesEnabled,
@@ -180,11 +180,11 @@ export async function POST(req: NextRequest) {
     // سيرفريًا من التعيينات والتسجيلات النشطة، لا من أي قائمة يرسلها العميل.
     let notifyIds: string[] | undefined
     if (input.cohortId) {
-      notifyIds = await getProgramStudentIds(input.programId, input.cohortId)
+      notifyIds = await getLectureRecipientIds(input.programId, input.cohortId)
     } else if (!isAdmin(actor)) {
       const [assigned, active] = await Promise.all([
         supervisorStudentIds(actor, input.programId),
-        getProgramStudentIds(input.programId),
+        getLectureRecipientIds(input.programId),
       ])
       const assignedSet = new Set(assigned)
       notifyIds = active.filter((id) => assignedSet.has(id))

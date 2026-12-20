@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
-import { auditLecture, canManageSession, getProgramStudentIds, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
+import { auditLecture, canManageSession, getLectureRecipientIds, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
 import { externalLectureZoomDisabled, isExternalLectureZoomBlocked, isLecturesEnabled } from '@/lib/lectures/config'
 
 const postponeSchema = z.object({
@@ -92,7 +92,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       title: 'تأجيل محاضرة',
       body: `تأجلت محاضرة «${session.title}» من ${formatWhen(session.startsAt, tz)} إلى ${formatWhen(newStartsAt, tz)}.`,
       emailSubject: 'تأجيل محاضرة في برنامجك',
-    }, session.series.cohortId ? await getProgramStudentIds(session.series.programId, session.series.cohortId) : undefined)
+    }, session.series.cohortId ? await getLectureRecipientIds(session.series.programId, session.series.cohortId) : undefined)
     await auditLecture(actor, 'LECTURE_SESSION_POSTPONED', 'LectureSession', id, {
       from: session.startsAt.toISOString(),
       to: newStartsAt.toISOString(),

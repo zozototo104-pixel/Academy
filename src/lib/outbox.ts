@@ -97,8 +97,8 @@ async function currentLectureReminderRecipient(client: AnyClient, row: any) {
   const { dueReminders } = await import('./lectures/reminders')
   if (!isLecturesEnabledForProgram(session.series.programId) ||
       !dueReminders({ ...session, reminder24hSentAt: null, reminder15mSentAt: null }, new Date()).some(kind => kind === match[2])) return false
-  const { getProgramStudentIds } = await import('./lectures/manage')
-  const recipients = await getProgramStudentIds(session.series.programId, session.series.cohortId, client, row.recipientUserId)
+  const { getLectureRecipientIds } = await import('./lectures/manage')
+  const recipients = await getLectureRecipientIds(session.series.programId, session.series.cohortId, client, row.recipientUserId)
   return recipients.includes(row.recipientUserId)
 }
 function actualRecipient(row: { kind: string }, user: { id: string; email: string; notificationEmail?: string | null; name: string | null }) {
