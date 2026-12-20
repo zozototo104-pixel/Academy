@@ -27,17 +27,24 @@ export async function readStaffToday(actor:{id:string;role:'ADMIN'|'SUPERVISOR'}
     }),
     readSupervisorTodayMeetings(actor,at),
   ])
-  const ids=[...new Set([...appeals.map(row=>row.programId),...lectures.map(row=>row.series.programId)])]
-  const programs=ids.length ? await db.program.findMany({where:{id:{in:ids}},select:{id:true,titleAr:true}}) : []
-  const names=new Map(programs.map(row=>[row.id,row.titleAr]))
-  const scoped = [
+  const tasks = [
     ...appeals.map(row=>({kind:'appeal' as const,programId:row.programId,resourceId:row.id,
       title:'التماس إعادة فتح بانتظار المراجعة',dueAt:row.decisionDeadline.toISOString()})),
     ...lectures.filter(row=>isLecturesEnabledForProgram(row.series.programId)).map(row=>({kind:'lecture' as const,
       programId:row.series.programId,resourceId:row.id,title:row.title,dueAt:row.startsAt.toISOString(),endsAt:row.endsAt.toISOString()})),
-  ].flatMap(task=>{
+    ...meetings,
+  ]
+  const ids=[...new Set(tasks.map(row=>row.programId))]
+  const programs=ids.length ? await db.program.findMany({where:{id:{in:ids}},select:{id:true,titleAr:true}}) : []
+  return labelStaffTodayPrograms(tasks,programs)
+}
+
+export function labelStaffTodayPrograms<T extends {programId:string}>(tasks:T[],programs:{id:string;titleAr:string}[]) {
+  // Admissions keep the title used when the student applied. The badge
+  // must show the current title for that exact program, not that snapshot.
+  const names=new Map(programs.map(row=>[row.id,row.titleAr]))
+  return tasks.flatMap(task=>{
     const programTitle=names.get(task.programId)
     return programTitle ? [{...task,programTitle}] : []
   })
-  return [...scoped,...meetings]
 }

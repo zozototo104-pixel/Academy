@@ -1,5 +1,6 @@
 import {expect,test} from 'bun:test'
 import {readSupervisorTodayMeetings} from '../../src/lib/campus-today-meetings'
+import {labelStaffTodayPrograms} from '../../src/lib/campus-today-staff'
 
 type Readers=NonNullable<Parameters<typeof readSupervisorTodayMeetings>[2]>
 const now=new Date('2026-12-20T15:00:00.000Z')
@@ -57,4 +58,14 @@ test('staff Today uses the confirmed official slot only for the current assigned
     return [appointment('valid')]
   }})).toEqual([])
   expect(lookups.at(-1)).toBe(other.id)
+})
+
+test('staff appointment badges use the current exact program name rather than the admission snapshot',()=>{
+  const task={kind:'meeting',programTitle:'الاسم وقت التسجيل',resourceId:'same',dueAt:at(5).toISOString()}
+  const labels=labelStaffTodayPrograms([
+    {...task,programId:'p2'},{...task,programId:'p1'},{...task,programId:'removed'},
+  ],[{id:'p1',titleAr:'اسم البرنامج الجديد'},{id:'p2',titleAr:'برنامج آخر'}])
+  expect(labels.map(row=>[row.programId,row.programTitle,row.resourceId])).toEqual([
+    ['p2','برنامج آخر','same'],['p1','اسم البرنامج الجديد','same'],
+  ])
 })
