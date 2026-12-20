@@ -11,3 +11,12 @@ test('guest crosses the threshold only when the doors are open', () => {
   expect(guidedLiftFrame(7.1).z).toBeGreaterThan(1.39)
   expect(guidedLiftFrame(7.1).done).toBeTrue()
 })
+
+test('task trips display the actual source and destination floors', () => {
+  expect(guidedLiftFrame(1.2, 2, 0).floor).toBe(2)
+  expect(guidedLiftFrame(4.1, 2, 0).floor).toBe(1)
+  expect(guidedLiftFrame(6.3, 2, 0)).toMatchObject({floor:0,stage:'exiting',walking:true})
+  expect(guidedLiftFrame(4.1, 0, 1).floor).toBe(0)
+  expect(guidedLiftFrame(6.3, 0, 1).floor).toBe(1)
+  expect(guidedLiftFrame(6.3, 1, 2).floor).toBe(2)
+})

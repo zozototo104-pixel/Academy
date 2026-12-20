@@ -5,7 +5,7 @@ const rgb = { brass: '#b1874e', navy: '#172c43', linen: '#e7dcc8', charcoal: '#3
 const smooth = (n: number) => { const x = Math.min(1, Math.max(0, n)); return x * x * (3 - 2 * x) }
 const span = (t: number, from: number, until: number) => smooth((t - from) / (until - from))
 
-export function guidedLiftFrame(t: number) {
+export function guidedLiftFrame(t: number, from = 0, to = 2) {
   const enters = span(t, .6, 1.72)
   const exits = span(t, 5.9, DURATION)
   const riding = t >= 3.6 && t < 4.8
@@ -15,7 +15,7 @@ export function guidedLiftFrame(t: number) {
     open: span(t, 0, .62) * (1 - span(t, 3.05, 3.58)) + span(t, 4.67, 5.34),
     z: 2.8 - 3.36 * enters + 2.85 * exits,
     arm: span(t, 1.73, 2.33) * (1 - span(t, 2.78, 3.1)),
-    floor: t >= 4.62 ? 2 : t >= 3.94 ? 1 : 0,
+    floor: t >= 4.62 ? to : t >= 3.94 && Math.abs(from - to) === 2 ? 1 : from,
     inside: span(t, 1.19, 1.88) * (1 - span(t, 5.98, 6.6)),
     walking: (t >= .6 && t < 1.72) || t >= 5.9,
     riding,
@@ -54,7 +54,7 @@ function pressPose(avatar: THREE.Group, target: THREE.Vector3, weight: number) {
   return tip.getWorldPosition(effector).distanceTo(target)
 }
 
-export function createGuidedLift(avatar: THREE.Group, aspect: number) {
+export function createGuidedLift(avatar: THREE.Group, aspect: number, from = 0, to = 2) {
   const scene = new THREE.Scene()
   scene.background = new THREE.Color('#111f2c')
   const camera = new THREE.PerspectiveCamera(aspect < .9 ? 60 : 53, aspect, .05, 30)
@@ -137,7 +137,8 @@ export function createGuidedLift(avatar: THREE.Group, aspect: number) {
     } }
   }
   const label = face(.16, .064, panelX, panelY, panelZ + .04)
-  label.draw('٢')
+  const numeral = ['٠','١','٢'][to]
+  label.draw(numeral)
   const display = face(.84, .277, 0, 2.24, -1.717)
   const arrivalSign = face(1.59, .24, 0, 2.51, 1.55)
   arrivalSign.draw('مصعد الأكاديمية')
@@ -153,7 +154,7 @@ export function createGuidedLift(avatar: THREE.Group, aspect: number) {
   return {
     scene, camera,
     frame(t: number, aspectNow: number, renderAvatar: (walking: boolean) => void) {
-      const step = guidedLiftFrame(t)
+      const step = guidedLiftFrame(t, from, to)
       for (let i = 0; i < doors.length; i++) doors[i].position.x = (i ? 1 : -1) * (.704 + .788 * step.open)
       avatar.position.set(.145 * span(t, .98, 1.72), 0, step.z)
       avatar.rotation.set(0, Math.PI * (1 - span(t, 5.62, 5.95)), 0)
@@ -161,7 +162,7 @@ export function createGuidedLift(avatar: THREE.Group, aspect: number) {
       const contact = step.arm > 0 ? pressPose(avatar, target, step.arm) : Infinity
       if (!pressed && step.stage === 'pressing' && contact < .052) {
         pressed = true
-        label.draw('٢', true)
+        label.draw(numeral, true)
       }
       chosen.position.z = panelZ + .019 - (contact < .052 ? .019 : 0)
       label.mesh.position.z = chosen.position.z + .022

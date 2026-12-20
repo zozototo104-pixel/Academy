@@ -33,6 +33,11 @@ import { deskFor, visits } from "./campus-services";
 import { CAMPUS_VISITOR_MODEL } from "./campus-avatars";
 import { campusDeskFromHash, campusDeskLink } from "./campus-desk-links";
 import type { CampusSceneApi } from "./campus-scene";
+import { TodayTasksBadge } from "./TodayTasksBadge";
+import { useCampusToday } from "./use-campus-today";
+import { fetchTodaySnapshot, recheckTodayArrival } from "./campus-today-response";
+import { taskKey, type CampusTodayTask } from "./campus-today-tasks";
+import { walkCampusTask } from "./campus-guided-walk";
 
 type Status = "loading" | "ready" | "simple" | "error";
 
@@ -94,13 +99,28 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
   const [stairs, setStairs] = useState(false);
   const [destination, setDestination] = useState<Stop | null>(null);
   const [programId, selectProgram] = useState("");
+  const [todayNotice, setTodayNotice] = useState("");
+  const [todayManual, setTodayManual] = useState<{accountId:string; task:CampusTodayTask; destination:string} | null>(null);
+  const [todayBusy, setTodayBusy] = useState(false);
+  const todayControl = useRef<AbortController | null>(null);
+  const cancelTodayWalk = useCallback(() => {
+    todayControl.current?.abort();
+    todayControl.current = null;
+    setTodayManual(null);
+    setTodayBusy(false);
+    setTodayNotice("");
+  }, []);
   const clearTransfer = useCallback(() => {
     transfer.current = null;
     enterSession("");
     chooseInterest(""); remember(""); selectProgram("");
     setForwarded("");
-  }, []);
+    cancelTodayWalk();
+  }, [cancelTodayWalk]);
   const { data, retry } = useVisitData(clearTransfer);
+  const todayViewer = data?.role==="STUDENT" ? "student" : "guest";
+  const {read:todayRead,refresh:refreshToday} = useCampusToday(todayViewer==="student" && status!=="loading",data);
+  useEffect(() => () => todayControl.current?.abort(), []);
   useCampusVisit(status==="ready"||status==="simple"?
     (library||inLibrary?"library":activity||hall||(status==="simple"?"directory":wing?"second":up?"first":"ground")):"",data===null);
   const hub=useHub(data);
@@ -158,12 +178,23 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
   const [showMap, setShowMap] = useState(false);
   const mapOpenerRef = useRef<HTMLElement | null>(null);
   const openMap = (event?: { currentTarget: HTMLElement }) => {
+    if (todayControl.current || todayManual) {
+      cancelTodayWalk();
+      apiRef.current?.guide(null);
+      setDestination(null);
+    }
     const active = event?.currentTarget ?? document.activeElement;
     mapOpenerRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
     fromDesk(!!talkingTo);
     if (!talkingTo) apiRef.current?.setPaused(true);
     setShowMap(true);
   };
+  useEffect(() => {
+    if (!(showMap || talkingTo || service || library || activity) || !todayControl.current) return;
+    cancelTodayWalk();
+    setDestination(null);
+    apiRef.current?.guide(null);
+  },[showMap,talkingTo,service,library,activity,cancelTodayWalk]);
   const closeMap = () => {
     const opener = mapOpenerRef.current;
     mapOpenerRef.current = null;
@@ -496,6 +527,118 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     canvasRef.current?.focus({preventScroll:true});
   };
   const floorIndex=wing?2:up?1:0;
+  const finishTodayArrival = async (
+    selected: NonNullable<typeof todayManual>, controller: AbortController,
+  ) => {
+    const next = await fetchTodaySnapshot(controller.signal);
+    if (controller.signal.aborted || todayControl.current!==controller) return;
+    const task = recheckTodayArrival(selected,next);
+    todayControl.current=null;
+    setTodayBusy(false);
+    setTodayManual(null);
+    setDestination(null);
+    apiRef.current?.guide(null);
+    if (!task) {
+      setTodayNotice(next ? "تغيّرت المهمة أو انتهى موعدها. اختَرها مجددًا من «عليك اليوم»." : "تعذّر التحقق من المهمة عند الوصول.");
+      refreshToday();
+      return;
+    }
+    const exactProgram = data?.programs.find(item=>item.id===task.programId);
+    if (!exactProgram || !data) {
+      setTodayNotice("تعذّر تحديد برنامج المهمة. حدّث حسابك وحاول مجددًا.");
+      return;
+    }
+    const person = directory.find(item=>item.id===selected.destination);
+    const room = halls.find(item=>item.id===selected.destination);
+    if (room && campusDoor(room.id,data,exactProgram).access!=="enter") {
+      setTodayNotice("هذه القاعة غير متاحة لهذا البرنامج الآن.");
+      return;
+    }
+    setTodayNotice("");
+    selectProgram(exactProgram.id);
+    pickDoorProgram(exactProgram.id);
+    enterSession(""); // A visit never joins a lecture or starts an exam, even after the allowed time.
+    if (person) openDialogue(person);
+    else if (room) {
+      setActivity(room.id);
+      apiRef.current?.setPaused(true);
+    }
+    if (task.kind==="reading" && selected.destination==="study-hall" && /^[a-zA-Z0-9_-]+$/.test(task.resourceId))
+      showService({href:"/unit/"+encodeURIComponent(task.resourceId),label:"قراءة الوحدة"});
+    if (task.kind==="payment" && selected.destination==="finance-scholarships")
+      showService({href:"/dashboard?tab=payments&invoice="+encodeURIComponent(task.resourceId),label:"مراجعة الفاتورة"});
+    if (task.kind==="exam" && selected.destination==="faculty-exams")
+      showService({href:"/dashboard/program/"+encodeURIComponent(exactProgram.id)+"?section=exams",label:"امتحانات البرنامج"});
+  };
+  const chooseTodayWalk = (task:CampusTodayTask, target:string, automatic:boolean) => {
+    if (todayRead.status!=="ready" || todayControl.current || !todayRead.snapshot.tasks.some(item=>taskKey(item)===taskKey(task))) return;
+    const stop = stops.find(item=>item.id===target);
+    if (!stop || hidden.includes(target)) {setTodayNotice("وجهة المهمة غير متاحة الآن.");return;}
+    const selected={accountId:todayRead.snapshot.accountId,task,destination:target};
+    const api=apiRef.current;
+    if (!api || status!=="ready") {
+      // Directory mode is an explicit non-3D alternative; never pretend the visitor walked.
+      setTodayNotice("المشي غير متاح في وضع الدليل. استخدم «افتح من الدليل».");
+      setTodayManual(selected);
+      return;
+    }
+    const guide=()=>{
+      setTodayManual(selected);
+      setDestination(stop);
+      api.guide(target);
+      canvasRef.current?.focus({preventScroll:true});
+    };
+    api.setOverview(false);
+    setOverview(false);
+    api.setPaused(false);
+    if (!automatic) { setTodayNotice(""); guide(); return; }
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setTodayNotice("تقليل الحركة مفعّل. اتبع دليل الطريق بنفسك.");guide();return;
+    }
+    setTodayManual(null);
+    setDestination(null);
+    setTodayNotice("الشخصية تمشي إلى وجهتك…");
+    setTodayBusy(true);
+    const controller=new AbortController();
+    todayControl.current=controller;
+    void walkCampusTask({
+      location:()=>api.location(),
+      guide:id=>api.guide(id),
+      followGuidePoint:(point,heading)=>api.followGuidePoint(point,heading),
+      rideLift:async (floor,signal)=>{
+        const from=api.location().floor;
+        if (!(await api.guideMeetingLift(signal,from,floor)) || signal.aborted || apiRef.current!==api) return false;
+        if (floor===2) api.wing();
+        else api.lift(floor===1);
+        return api.location().floor===floor;
+      },
+    },target,{signal:controller.signal,onStage:stage=>{
+      if (stage==="lift") setTodayNotice("الشخصية تركب المصعد…");
+      else if (stage==="arrival") setTodayNotice("وصلت. جارٍ التحقق من المهمة…");
+      else setTodayNotice("الشخصية تمشي إلى وجهتك…");
+    }}).then(result=>{
+      if (controller.signal.aborted || todayControl.current!==controller) return;
+      if (result==="arrived" && apiRef.current===api) void finishTodayArrival(selected,controller);
+      else {
+        todayControl.current=null;
+        setTodayBusy(false);
+        setTodayNotice("تعذّر المشي التلقائي. اتبع دليل الطريق بنفسك.");
+        if (apiRef.current===api) guide();
+      }
+    });
+  };
+  const verifyManualToday = () => {
+    if (!todayManual || todayControl.current) return;
+    if (status==="ready") {
+      const here=apiRef.current?.location();
+      if (!here || here.floor!==floorOf(todayManual.destination) ||
+          (nearId!==todayManual.destination && hall!==todayManual.destination)) return;
+    }
+    const controller=new AbortController();
+    todayControl.current=controller;
+    setTodayBusy(true);
+    void finishTodayArrival(todayManual,controller);
+  };
   const officeLinkTools = talkingTo && (
     <div className="mb-2">
       <button type="button" className="rounded-full bg-white/10 px-3 py-1.5 text-xs" onClick={() => {
@@ -535,6 +678,22 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
 
   return (
     <main dir="rtl" data-campus-live={status==="ready" ? "" : undefined} className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
+      {!activity && !service && !library && !talkingTo && !showMap && !todayBusy && !todayManual &&
+        <TodayTasksBadge viewer={todayViewer}
+          state={todayRead.status==="ready" ? {status:"ready",tasks:todayRead.snapshot.tasks} : {status:todayRead.status}}
+          onRetry={refreshToday} onWalkSelf={(task,target)=>chooseTodayWalk(task,target,false)}
+          onWalkAuto={(task,target)=>chooseTodayWalk(task,target,true)}/>}
+      {!activity && !service && !talkingTo && !showMap && (todayNotice || todayManual || todayBusy) &&
+        <aside className="absolute bottom-28 left-3 z-[65] max-w-[min(85vw,22rem)] space-y-2 rounded-xl bg-slate-950 p-3 text-sm">
+          {!!todayNotice && <p role="status">{todayNotice}</p>}
+          {!todayBusy && todayManual && (simpleView || arrived) &&
+            <button type="button" className="mx-1 min-h-11 rounded bg-teal-800 px-3" onClick={verifyManualToday}>
+              {simpleView?"افتح من الدليل":"تحقّق وافتح المهمة"}
+            </button>}
+          <button type="button" className="min-h-11 px-3 underline" onClick={()=>{
+            cancelTodayWalk();setTodayNotice("");setDestination(null);apiRef.current?.guide(null);
+          }}>{todayManual||todayBusy?"إلغاء دليل المهمة":"إغلاق"}</button>
+        </aside>}
       {returnNotice&&!activity&&!service&&!talkingTo&&<div role="status" className="absolute inset-x-3 top-3 z-[95] rounded-xl bg-slate-950 p-3 text-white">
         {returnNotice}
         <button className="mx-2 min-h-11 rounded-lg bg-teal-700 px-3" onClick={()=>{reportReturn("");retry();openStop(halls.find(h=>h.id==="lecture-hall")!);}}>قاعة المحاضرات</button>
@@ -697,7 +856,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
       </nav>
       {showMap && <CampusMap hidden={hidden} counts={live?.counts} api={apiRef} close={closeMap} choose={openStop} current={destination} canWalk={status==="ready"}/>}
       {status==="ready" && !talkingTo && !showMap && <>
-        {destination && <Navigator api={apiRef} stop={destination} open={openMap} arrived={arrived} goFloor={()=>goFloor(floorOf(destination.id))} cancel={()=>{apiRef.current?.guide(null);setDestination(null);}}/>}
+        {destination && <Navigator api={apiRef} stop={destination} open={openMap} arrived={arrived} goFloor={()=>goFloor(floorOf(destination.id))} cancel={()=>{cancelTodayWalk();setTodayNotice("");apiRef.current?.guide(null);setDestination(null);}}/>}
         {wing && !activity && !destination && hall==="lecture-hall" && data?.name && data.programs.length===1 && campusDoor(hall,data,data.programs[0]).access==="enter" && <LectureDoor enter={id=>{enterSession(id);openStop(halls[0]);}}/>}
         {wing && <button type="button" className="absolute bottom-[22%] left-1/2 z-20 -translate-x-1/2 rounded-xl bg-teal-800 px-4 py-3 text-xs font-bold" onClick={()=>hall?openStop(stops.find(s=>s.id===hall)!):openMap()}>{hallLabel?"دخول · "+hallLabel:"دليل القاعات"}</button>}
       </>}

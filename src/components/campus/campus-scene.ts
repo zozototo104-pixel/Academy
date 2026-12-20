@@ -46,7 +46,7 @@ export interface CampusSceneApi {
   setPaused(paused: boolean, staffId?: string): void;
   location(): Vec2 & {yaw:number; floor:number};
   followGuidePoint(point: Vec2, heading: number): void;
-  guideMeetingLift(): Promise<boolean>;
+  guideMeetingLift(signal?: AbortSignal, from?: number, to?: number): Promise<boolean>;
   uniforms(colors:Record<string,string>):void;
   wing(id?:string): void;
   library(): void;
@@ -2379,7 +2379,7 @@ export function createCampusScene(
   let guidedLift: {
     elapsed: number;
     cut: ReturnType<typeof createGuidedLift>;
-    resolve: (ok: boolean) => void;
+    finish: (ok: boolean) => void;
   } | undefined;
   let frameCount = 0;
 
@@ -2420,12 +2420,7 @@ export function createCampusScene(
       canvas.dataset.liftStage = frame.stage;
       canvas.dataset.liftPressed = String(frame.pressed);
       canvas.dataset.liftFloor = String(frame.floor);
-      if (frame.done) {
-        shot.cut.dispose();
-        scene.add(player.group);
-        guidedLift = undefined;
-        shot.resolve(frame.pressed);
-      }
+      if (frame.done) shot.finish(frame.pressed);
       return;
     }
     const animateBrand = !motionPreference.matches && frameMs < 28 && (!small || pixelRatio > 1);
@@ -2622,10 +2617,31 @@ export function createCampusScene(
       player.group.rotation.y = Math.PI - yaw;
       idleAfter = clock.elapsedTime + .35;
     },
-    guideMeetingLift() {
-      if (disposed || motionPreference.matches || !player.mixer || guidedLift) return Promise.resolve(false);
+    guideMeetingLift(signal, from = 0, to = 2) {
+      if (disposed || signal?.aborted || motionPreference.matches || !player.mixer || guidedLift ||
+          ![0,1,2].includes(from) || ![0,1,2].includes(to) || from===to) return Promise.resolve(false);
       return new Promise(resolve => {
-        guidedLift = { elapsed: 0, cut: createGuidedLift(player.group, camera.aspect), resolve };
+        const position = player.group.position.clone();
+        const rotation = player.group.quaternion.clone();
+        const cut = createGuidedLift(player.group, camera.aspect, from, to);
+        const finish = (ok: boolean) => {
+          if (guidedLift?.cut !== cut) return;
+          signal?.removeEventListener("abort", cancel);
+          guidedLift = undefined;
+          cut.dispose();
+          player.group.position.copy(position);
+          player.group.quaternion.copy(rotation);
+          scene.add(player.group);
+          if (!ok) {
+            delete canvas.dataset.liftStage;
+            delete canvas.dataset.liftPressed;
+            delete canvas.dataset.liftFloor;
+          }
+          resolve(ok);
+        };
+        const cancel = () => finish(false);
+        guidedLift = { elapsed: 0, cut, finish };
+        signal?.addEventListener("abort", cancel, {once:true});
       });
     },
     uniforms(colors) {
@@ -2730,12 +2746,7 @@ export function createCampusScene(
       canvas.removeEventListener("pointerup", onPointerUp);
       canvas.removeEventListener("pointercancel", onPointerUp);
       canvas.removeEventListener("wheel", onWheel);
-      if (guidedLift) {
-        guidedLift.cut.dispose();
-        scene.add(player.group);
-        guidedLift.resolve(false);
-        guidedLift = undefined;
-      }
+      guidedLift?.finish(false);
       ribbon.dispose();
       mixers.forEach(mixer => {
         mixer.stopAllAction();
