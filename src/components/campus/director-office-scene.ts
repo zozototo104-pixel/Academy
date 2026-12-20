@@ -14,6 +14,34 @@ export const DIRECTOR_OFFICE_VIEWS: Record<Stop, {eye:Point; target:Point}> = {
   seat: {eye:[.48,1.28,.8], target:[0,1.18,-1.53]},
 };
 
+// The doorway slab is 14 cm deep. Turn toward the visitor seat only
+// after crossing it along the centre of the opening.
+const DOORWAY_INSIDE_Z = DIRECTOR_ROOM.depth / 2 - .07;
+const ENTRY_WAYPOINT: Point = [0, 1.6, DIRECTOR_ROOM.depth / 2 - .25];
+const ENTRY_SPLIT = .55;
+
+export function directorCameraPath(from: Point, to: Point) {
+  const throughDoor = from[2] >= DOORWAY_INSIDE_Z && to[2] < DOORWAY_INSIDE_Z;
+  const lerp = (a: Point, b: Point, t: number): Point => {
+    const eased = t * t * (3 - 2 * t);
+    return [
+      a[0] + (b[0] - a[0]) * eased,
+      a[1] + (b[1] - a[1]) * eased,
+      a[2] + (b[2] - a[2]) * eased,
+    ];
+  };
+  return {
+    duration: throughDoor ? 950 : 650,
+    at(progress: number): Point {
+      const t = Math.min(1, Math.max(0, progress));
+      if (!throughDoor) return lerp(from, to, t);
+      return t <= ENTRY_SPLIT
+        ? lerp(from, ENTRY_WAYPOINT, t / ENTRY_SPLIT)
+        : lerp(ENTRY_WAYPOINT, to, (t - ENTRY_SPLIT) / (1 - ENTRY_SPLIT));
+    },
+  };
+}
+
 const surfaces = {
   limestone: [0xe6d4ba, .9, 0],
   quarryJoint: [0xd4c0a3, .95, 0],

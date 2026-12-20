@@ -1,6 +1,6 @@
 import {expect,test} from "bun:test";
 import * as T from "three";
-import {createDirectorOfficeScene,DIRECTOR_OFFICE_VIEWS,DIRECTOR_ROOM,DIRECTOR_SEAT} from "../../src/components/campus/director-office-scene";
+import {createDirectorOfficeScene,directorCameraPath,DIRECTOR_OFFICE_VIEWS,DIRECTOR_ROOM,DIRECTOR_SEAT} from "../../src/components/campus/director-office-scene";
 
 test("director room batches furniture without inserting someone else's avatar",()=>{
   const room=createDirectorOfficeScene();
@@ -55,4 +55,29 @@ test("closing the preview releases owned mesh, geometry, and material resources 
   room.dispose();
   expect(room.scene.children).toHaveLength(0);
   expect(disposed).toBe(meshes+geometries.size+materials.size);
+});
+
+
+test("every moving entry segment clears the actual doorway, even if redirected mid-entry",()=>{
+  const room=createDirectorOfficeScene();
+  try{
+    room.scene.updateMatrixWorld(true);
+    const entry=DIRECTOR_OFFICE_VIEWS.entrance.eye;
+    const approach=DIRECTOR_OFFICE_VIEWS.approach.eye;
+    const seat=DIRECTOR_OFFICE_VIEWS.seat.eye;
+    const entrance=directorCameraPath(entry,approach);
+    for(const [start,end] of [[entry,approach],[entry,seat],[entrance.at(.2),seat],[approach,seat]] as const){
+      const path=directorCameraPath(start,end);
+      expect(path.at(0)).toEqual(start);
+      path.at(1).forEach((value,axis)=>expect(value).toBeCloseTo(end[axis],8));
+      const wall=room.scene.children.filter(mesh=>mesh.name==='box:limestone'||mesh.name==='box:walnutEdge');
+      for(let step=1;step<=160;step++){
+        const a=new T.Vector3(...path.at((step-1)/160));
+        const b=new T.Vector3(...path.at(step/160));
+        const delta=b.sub(a), length=delta.length();
+        if(length===0)continue;
+        expect(new T.Raycaster(a,delta.normalize(),0,length).intersectObjects(wall,false)).toHaveLength(0);
+      }
+    }
+  }finally{room.dispose()}
 });

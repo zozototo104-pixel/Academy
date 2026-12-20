@@ -57,12 +57,13 @@ export function DirectorRoomPreview() {
         if(instant || window.matchMedia("(prefers-reduced-motion: reduce)").matches){
           camera.position.copy(at);target.copy(to);camera.lookAt(target);render();return;
         }
-        const from=camera.position.clone(), oldTarget=target.clone(), start=performance.now();
+        const path=office.directorCameraPath([camera.position.x,camera.position.y,camera.position.z],positions.eye);
+        const oldTarget=target.clone(), start=performance.now();
         const animate=(now:number)=>{
-          if(!active)return;
-          const elapsed=Math.min(1,(now-start)/650);
+          if(!active || lost)return;
+          const elapsed=Math.min(1,(now-start)/path.duration);
           const ease=elapsed*elapsed*(3-2*elapsed);
-          camera.position.lerpVectors(from,at,ease);
+          camera.position.set(...path.at(elapsed));
           target.lerpVectors(oldTarget,to,ease);
           camera.lookAt(target);
           render();
