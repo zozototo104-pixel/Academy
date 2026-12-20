@@ -12,6 +12,7 @@ import { CampusPass } from "./CampusPass";
 import {Review} from "./CampusHub";
 import type {Profile} from "../../lib/campus-hub";
 import CampusCall from "./CampusCall";
+import { retryReadOnReconnect } from "./lecture-return-retry";
 
 export type Program = import('../../lib/campus-context').CampusProgram;
 export type VisitData = import('../../lib/campus-context').CampusContext;
@@ -27,20 +28,39 @@ export function useVisitData(onClear?: () => void) {
       onClear?.();
       setData(undefined);
     };
-    const refresh = async () => {
+    const refresh = () => {
       clear();
       if (document.hidden) return;
       const request = new AbortController();
       controller = request;
-      try {
-        const response = await fetch("/api/campus/context", { cache: "no-store", signal: request.signal });
-        if (!response.ok) throw new Error();
-        const next = await response.json();
-        if (!Array.isArray(next?.cards) || !Array.isArray(next?.programs)) throw new Error();
-        if (!request.signal.aborted) setData(next);
-      } catch {
-        if (!request.signal.aborted) setData(null);
-      }
+
+      retryReadOnReconnect(async () => {
+        let response: Response;
+        try {
+          response = await fetch("/api/campus/context", { cache: "no-store", signal: request.signal });
+        } catch {
+          if (request.signal.aborted) return true;
+          setData(null);
+          return false;
+        }
+        if (request.signal.aborted) return true;
+        if (!response.ok) {
+          setData(null);
+          // Permission and rate-limit responses are not connectivity failures.
+          return ![408, 502, 503, 504].includes(response.status);
+        }
+        try {
+          const next = await response.json();
+          if (request.signal.aborted) return true;
+          setData(Array.isArray(next?.cards) && Array.isArray(next?.programs) ? next : null);
+        } catch {
+          if (request.signal.aborted) return true;
+          setData(null);
+          // Response streaming can also stop while the connection is down.
+          return navigator.onLine !== false;
+        }
+        return true;
+      }, request.signal);
     };
     void refresh();
     document.addEventListener("visibilitychange", refresh);
