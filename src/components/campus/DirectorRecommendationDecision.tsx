@@ -8,7 +8,7 @@ const labels:Record<string,string>={
   DIRECTOR_RECOMMENDATION_CHANGED_RETRY:'تغيّرت التوصية أثناء العمل. حدّث الصفحة.',
 }
 
-export function DirectorRecommendationDecision({id,initial}:{id:string;initial:string}){
+export function DirectorRecommendationDecision({id,initial,onDecision}:{id:string;initial:string;onDecision?:()=>void}){
   const [state,setState]=useState(initial)
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
@@ -23,7 +23,7 @@ export function DirectorRecommendationDecision({id,initial}:{id:string;initial:s
         body:JSON.stringify({id,action}),
       })
       const body=await response.json()
-      if(response.ok && ['APPROVED_NOT_EXECUTED','REJECTED'].includes(body.code))setState(body.code)
+      if(response.ok && ['APPROVED_NOT_EXECUTED','REJECTED'].includes(body.code)){setState(body.code);onDecision?.()}
       else setError(labels[body?.code]??'تعذّر تسجيل القرار. حدّث الصفحة وحاول مجددًا.')
     }catch{setError('انقطع الاتصال. حدّث الصفحة للتحقق من النتيجة قبل المحاولة.')}
     finally{pending.current=false;setBusy(false)}

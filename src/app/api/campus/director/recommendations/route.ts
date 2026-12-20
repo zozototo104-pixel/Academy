@@ -31,17 +31,37 @@ export async function GET(req:NextRequest){
     if(actor.status!=='ACTIVE')return send({code:'DIRECTOR_SCOPE_UNAVAILABLE'},403)
     const key=req.nextUrl.searchParams.get('id')
     if(key&&!directorRecommendationId.test(key))return send({code:'DIRECTOR_INVALID_REQUEST'},400)
+    const cursor=req.nextUrl.searchParams.get('cursor')
+    const filter=req.nextUrl.searchParams.get('status')||'ALL'
+    if((cursor&&!directorRecommendationId.test(cursor))||
+      !['ALL','PENDING','APPROVED_NOT_EXECUTED','EXECUTED','REJECTED'].includes(filter))return send({code:'DIRECTOR_INVALID_REQUEST'},400)
     const approver=actor.role==='ADMIN'&&actor.id===config.approver
     const author=actor.role==='ADMIN'&&actor.id===config.author
     if(!approver&&!author&&!isVerifiedStudent(actor))return send({code:'DIRECTOR_SCOPE_UNAVAILABLE'},403)
+    if(req.nextUrl.searchParams.get('cap')==='1')
+      return approver||author?send({access:approver?'approver':'author'}):send({code:'DIRECTOR_SCOPE_UNAVAILABLE'},403)
     const limited=await campusRateLimitResponse(req,'office',headers,'director-rec:'+actor.id)
     if(limited)return limited
     if(approver||author){
       const scope=approver?{approverId:actor.id}:{authorId:actor.id}
-      const rows=await db.campusDirectorRecommendation.findMany({where:{...scope,...(key?{id:key}:{})},select:adminFields,
-        orderBy:[{createdAt:'desc'},{id:'desc'}],take:50})
-      if(key&&!rows.length)return send({code:'DIRECTOR_RECOMMENDATION_NOT_FOUND'},404)
-      return send({recommendations:rows})
+      if(key){
+        const record=await db.campusDirectorRecommendation.findFirst({where:{...scope,id:key},select:adminFields})
+        return record?send({recommendations:[record],nextCursor:null}):send({code:'DIRECTOR_RECOMMENDATION_NOT_FOUND'},404)
+      }
+      // No recommendation can claim execution without an official execution record.
+      if(filter==='EXECUTED')return send({recommendations:[],nextCursor:null,executionEvidenceEnabled:false})
+      const anchor=cursor?await db.campusDirectorRecommendation.findFirst({
+        where:{...scope,id:cursor},select:{id:true,createdAt:true},
+      }):null
+      if(cursor&&!anchor)return send({code:'DIRECTOR_INVALID_CURSOR'},400)
+      const rows=await db.campusDirectorRecommendation.findMany({
+        where:{...scope,...(filter==='ALL'?{}:{status:filter}),...(anchor?{
+          OR:[{createdAt:{lt:anchor.createdAt}},{createdAt:anchor.createdAt,id:{lt:anchor.id}}],
+        }:{})},
+        select:{...ownerFields,bookingId:true},orderBy:[{createdAt:'desc'},{id:'desc'}],take:26,
+      })
+      const page=rows.slice(0,25)
+      return send({recommendations:page,nextCursor:rows.length>25?page[24].id:null,executionEvidenceEnabled:false})
     }
 
     const [rows,current]=await Promise.all([

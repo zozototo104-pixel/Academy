@@ -40,6 +40,8 @@ function AdminTabLoader() {
   )
 }
 
+const AdminDirectorRecommendations = dynamic(() => import('@/components/aact/AdminDirectorRecommendations').then(m => m.AdminDirectorRecommendations), { loading: AdminTabLoader })
+
 const loadAdminExtrasModule = () => import('@/components/aact/AdminExtras')
 const loadAdminBooksModule = () => import('@/components/aact/AdminBooks')
 const loadAdminAIModule = () => import('@/components/aact/AdminAITab')
@@ -496,6 +498,22 @@ export function AdminView() {
   // Next observes native history changes, including browser back/forward and
   // existing notification links. Keep unrelated query parameters and the hash.
   const searchParams = useSearchParams()
+  const currentAdminId=user?.role==='ADMIN'?user.id:null
+  const [directorCapability,setDirectorCapability]=useState<{account:string;access:'author'|'approver'}|null>(null)
+  useEffect(()=>{
+    if(!currentAdminId)return
+    const controller=new AbortController()
+    void fetch('/api/campus/director/recommendations?cap=1',{cache:'no-store',credentials:'same-origin',signal:controller.signal})
+      .then(async response => response.ok ? await response.json() : null)
+      .then(value=>{
+        if(controller.signal.aborted)return
+        if(value && ['author','approver'].includes(value.access))
+          setDirectorCapability({account:currentAdminId,access:value.access})
+        else setDirectorCapability(null)
+      }).catch(()=>{})
+    return ()=>controller.abort()
+  },[currentAdminId])
+  const directorAccess=directorCapability&&currentAdminId===directorCapability.account?directorCapability.access:null
   const allowedAdminTabs = useMemo(() => new Set([
     'admissions', 'service-requests', 'rules', 'students', 'supervisors', 'agents',
     'representatives', 'books', 'campus', 'knowledge-ai-repair', 'study-schedule', 'quality', 'learning-plans', 'attempts',
@@ -503,7 +521,8 @@ export function AdminView() {
     'system', 'announcements', 'lectures', 'meetings', 'ai-stage-profiles', 'ai-monitoring',
     'settings', 'admins', 'audit', 'messages', 'admin-messages',
     'student-follow-up', 'whatsapp-inbox',
-  ]), [])
+    ...(directorAccess?['director-recommendations']:[]),
+  ]), [directorAccess])
   const requestedTab = searchParams?.get('tab')
   const activeTab = requestedTab && allowedAdminTabs.has(requestedTab) ? requestedTab : 'admissions'
   const setActiveTab = useCallback((tab: string) => {
@@ -2132,6 +2151,7 @@ export function AdminView() {
             <TabsList className="flex h-auto w-full flex-wrap gap-1 bg-transparent p-0">
               <TabsTrigger value="books" className="gap-1 text-[10px] font-bold sm:text-xs">الكتب والاختبارات</TabsTrigger>
               <TabsTrigger value="campus" className="gap-1 text-[10px] font-bold sm:text-xs">المقر الافتراضي</TabsTrigger>
+              {directorAccess && <TabsTrigger value="director-recommendations" className="gap-1 text-[10px] font-bold sm:text-xs">التوصيات</TabsTrigger>}
               <TabsTrigger value="knowledge-ai-repair" className="gap-1 text-[10px] font-bold sm:text-xs">تصحيح المعرفة بالذكاء</TabsTrigger>
               <TabsTrigger value="study-schedule" className="gap-1 text-[10px] font-bold sm:text-xs">جدول الدراسة</TabsTrigger>
               <TabsTrigger value="quality" className="gap-1 text-[10px] font-bold sm:text-xs">مركز الجودة</TabsTrigger>
@@ -2787,6 +2807,9 @@ export function AdminView() {
         <TabsContent value="campus" className="w-full min-w-0 max-w-full overflow-x-hidden">
           <CampusAdmin />
         </TabsContent>
+        {directorAccess && <TabsContent value="director-recommendations">
+          <AdminDirectorRecommendations key={currentAdminId} role={directorAccess} focusedId={searchParams?.get('recommendation')??null}/>
+        </TabsContent>}
 
         {/* إدارة مستقلة لتصحيح المعرفة بالذكاء دون المساس بقراءة الكتب */}
         <TabsContent value="knowledge-ai-repair" className="w-full min-w-0 max-w-full overflow-x-hidden">
