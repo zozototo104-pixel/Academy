@@ -316,3 +316,11 @@ test('public grant estimates do not invent missing prices or change registration
   expect(registration).toContain('المقاعد ممتلئة')
   expect(registration).not.toContain('375.00')
 })
+
+test('admin paid amounts use the same refund-claim exclusion as the paid count', () => {
+  const source = readFileSync(join(import.meta.dir, '../../src/lib/campus-context.ts'), 'utf8')
+  // Dashboard definition: a payment under a refund claim is not a paid
+  // transaction, so its amount must not inflate the admin revenue total.
+  expect(source).toContain("db.payment.count({ where: { status: 'PAID', refundClaim: null } })")
+  expect(source).toContain("db.payment.groupBy({ by:['currency'],where:{status:'PAID',refundClaim:null},_sum:{amount:true} })")
+})
