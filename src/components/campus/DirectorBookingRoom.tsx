@@ -3,6 +3,7 @@
 import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react'
 import {DirectorRoomPreview} from './DirectorRoomPreview'
 import {DirectorCaseStatus} from './DirectorCaseStatus'
+import {DirectorInterviewChat} from './DirectorInterviewChat'
 
 type Case={caseId:string;type:string;decidedAt:string;semester?:number}
 type Slot={startsAt:string;endsAt:string}
@@ -125,7 +126,8 @@ export function DirectorBookingRoom({recommendationsEnabled=false}:{recommendati
         <h2 className="text-xl font-black">{inside?'وصلت إلى المكتب':booking.caseChanged?'تغيّرت القضية':clockEnded?'انتهى وقت الموعد':'غرفة الانتظار الخاصة'}</h2>
         <p>موعدك: {showDate(booking.startsAt)} بتوقيت غزة. النهاية: {showDate(booking.endsAt)}.</p>
         {inside?<><DirectorRoomPreview/>
-          <p className="rounded-xl bg-amber-50 p-3">تم قبول الدخول في المعاينة. المحادثة الكتابية والصوت والفيديو مع النسخة الرقمية للدكتور محمد لم تُفعّل بعد.</p>
+          {recommendationsEnabled&&<DirectorInterviewChat key={booking.id} bookingId={booking.id}/>}
+          <p className="rounded-xl bg-amber-50 p-3">الصوت والفيديو مع النسخة الرقمية للدكتور محمد غير مفعّلين في هذه المعاينة.</p>
           <button type="button" className={secondary} disabled={busy} onClick={()=>void act({action:'end',bookingId:booking.id})}>إنهاء الزيارة</button>
         </>:booking.caseChanged?<>
           <p>قرار القضية لم يعد مطابقًا للحجز. راجع القرار المحدّث.</p>

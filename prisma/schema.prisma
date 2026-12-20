@@ -4559,6 +4559,8 @@ model CampusDirectorBooking {
   closedAt      DateTime?
   createdAt     DateTime @default(now())
 
+  messages CampusDirectorInterviewMessage[]
+
   @@index([ownerId, startsAt])
   @@index([state, startsAt, endsAt])
 }
@@ -4580,4 +4582,17 @@ model CampusDirectorRecommendation {
 
   @@index([approverId, status, createdAt])
   @@index([ownerId, createdAt])
+}
+
+model CampusDirectorInterviewMessage {
+  id          String   @id @default(cuid())
+  bookingId   String
+  booking     CampusDirectorBooking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  senderRole  String
+  messageKey  String
+  body        String
+  createdAt   DateTime @default(now())
+
+  @@unique([bookingId, senderRole, messageKey], map: "CampusDirectorInterviewMessage_replay_key")
+  @@index([bookingId, createdAt, id], map: "CampusDirectorInterviewMessage_order_idx")
 }
