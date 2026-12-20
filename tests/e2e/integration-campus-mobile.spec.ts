@@ -347,35 +347,42 @@ test('iPhone gate: characters attach and map research frames desk and person', a
   expect(ids).toContain('research')
 })
 
-test('phone renders the activity building, walks in the lecture room and returns by lift', async ({ page }) => {
-  test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
-  test.setTimeout(420_000)
-  let available=false
-  let resume!:()=>void
-  const loading=new Promise<void>(resolve=>{resume=resolve})
-  const deadline=new Date(Date.now()+3600000).toISOString()
-  await page.route('**/api/campus/today',async route=>{
-    if(!available)return route.fulfill({status:503,json:{code:'TODAY_UNAVAILABLE'}})
-    await loading
-    return route.fulfill({json:{
-    accountId:'qa-learner',checkedAt:new Date().toISOString(),
-    tasks:[{kind:'assignment',resourceId:'work-1',programId:'qa',programTitle:'برنامج تجريبي',title:'واجب القاعة',dueAt:deadline}],
-    }})
-  })
+async function mockHumanProgram(page:import('@playwright/test').Page){
   // A guest must stop at the door. Keep all rendering, motion and lift
   // assertions below for an eligible learner with a scheduled human cohort.
   await page.route('**/api/campus/context', route=>route.fulfill({json:{
     role:'STUDENT',name:'QA',programs:[{id:'qa',title:'برنامج تجريبي',state:'active',study:true,lectures:true,studyMode:'HUMAN_LECTURER'}],
     cards:[{desk:'lecturer',programId:'qa',label:'جدول الدراسة',title:'الدفعة الأولى',detail:'جدول معتمد',href:'/dashboard/program/qa'}],
   }}))
+}
+
+async function measureCampusStep(label:string,run:()=>Promise<void>){
+  await test.step(label,async()=>{
+    const started=Date.now()
+    try{await run()}finally{console.log('CAMPUS_MOBILE',label,Date.now()-started,'ms')}
+  })
+}
+
+async function visitActivityFloor(page:import('@playwright/test').Page){
+  await mockHumanProgram(page)
   await page.goto('/campus', {waitUntil:'domcontentloaded'})
   const canvas = await expectCampusSceneReady(page)
   const button = (name:string) => page.getByRole('button',{name,exact:true})
-  await tapScene(button('الخريطة'))
-  await tapScene(button('الثاني · الأنشطة'))
-  await tapScene(button('حدّد على الخريطة · قاعة المحاضرات'))
-  await tapScene(button('تجوّل داخل القاعة'))
-  await expect(canvas).toHaveAttribute('data-floor','2',{timeout:30000})
+  await measureCampusStep('map to lecture room',async()=>{
+    await tapScene(button('الخريطة'))
+    await tapScene(button('الثاني · الأنشطة'))
+    await tapScene(button('حدّد على الخريطة · قاعة المحاضرات'))
+    await tapScene(button('تجوّل داخل القاعة'))
+    await expect(canvas).toHaveAttribute('data-floor','2',{timeout:30000})
+  })
+  return {canvas,button}
+}
+
+test('phone renders the activity building, walks in the lecture room and returns by lift', async ({ page }) => {
+  test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
+  test.setTimeout(420_000)
+  await page.route('**/api/campus/today',route=>route.fulfill({status:503,json:{code:'TODAY_UNAVAILABLE'}}))
+  const {canvas,button}=await visitActivityFloor(page)
   // Both the floor slab and merged structural walls must reach the renderer.
   await expect(canvas).toHaveAttribute('data-activity-building','rendered',{timeout:30000})
   await expect(canvas).toHaveAttribute('data-position','-12.00,-5.00')
@@ -390,45 +397,71 @@ test('phone renders the activity building, walks in the lecture room and returns
   }
   const floors=['الأرضي · البهو','الأول · الشؤون الأكاديمية','الثاني · الأنشطة']
   const panel=page.getByRole('dialog',{name:'المصعد · اختر الطابق'})
+  await expect(page.getByRole('region',{name:'عليك اليوم'}).getByRole('alert')).toContainText('تعذّر التحقق')
+  await reachable(page.getByRole('button',{name:/^المكتب المباشر/}))
+  for (const [from,to] of [[2,1],[1,0],[0,1],[1,2]]) {
+    await measureCampusStep('open lift on '+from,async()=>{
+      await tapScene(button('المصعد ↕'))
+      await expect(panel).toBeVisible()
+      await expect(panel.getByRole('button',{name:floors[from]})).toBeDisabled()
+    })
+    await measureCampusStep('ride lift '+from+' to '+to,async()=>{
+      await tapScene(panel.getByRole('button',{name:floors[to]}))
+      await expect(panel).not.toBeVisible()
+      await expect(canvas).toHaveAttribute('data-floor',String(to),{timeout:30000})
+    })
+  }
+  await expect(canvas).toHaveAttribute('data-activity-building','rendered',{timeout:30000})
+})
+
+
+test('Today leaves office and lift tappable on the activity floor and cancellation restores focus', async ({ page }) => {
+  test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
+  test.setTimeout(420_000)
+  let available=false
+  let resume!:()=>void
+  const loading=new Promise<void>(resolve=>{resume=resolve})
+  const deadline=new Date(Date.now()+3600000).toISOString()
+  await page.route('**/api/campus/today',async route=>{
+    if(!available)return route.fulfill({status:503,json:{code:'TODAY_UNAVAILABLE'}})
+    await loading
+    return route.fulfill({json:{
+    accountId:'qa-learner',checkedAt:new Date().toISOString(),
+    tasks:[{kind:'assignment',resourceId:'work-1',programId:'qa',programTitle:'برنامج تجريبي',title:'واجب القاعة',dueAt:deadline}],
+    }})
+  })
+  const {canvas,button}=await visitActivityFloor(page)
   const office=page.getByRole('button',{name:/^المكتب المباشر/})
   const badge=page.getByRole('region',{name:'عليك اليوم'})
-  const controls=async()=>{
+  const controls=async(stage:string)=>{
     for (const [width,height] of [[390,844],[320,568]]) {
-      await page.setViewportSize({width,height})
-      await reachable(office)
-      await reachable(button('المصعد ↕'))
+      await measureCampusStep(stage+' controls at '+width,async()=>{
+        await page.setViewportSize({width,height})
+        await reachable(office)
+        await reachable(button('المصعد ↕'))
+      })
     }
   }
   await expect(badge.getByRole('alert')).toContainText('تعذّر التحقق')
-  await controls()
+  await controls('error')
   available=true
   await badge.getByRole('button',{name:'أعد المحاولة'}).tap()
   await expect(page.getByText('جارٍ التحقق…',{exact:true})).toBeVisible()
-  await controls()
+  await controls('loading')
   resume()
   const toggle=badge.getByRole('button',{name:/تسليم واجب قريب/}).first()
   await expect(toggle).toBeVisible()
-  await controls()
+  await controls('ready')
   await toggle.tap()
   await expect(badge.getByText(/واجب القاعة/)).toBeVisible()
-  await controls()
+  await controls('expanded')
   await badge.getByRole('button',{name:/واجب القاعة/}).tap()
   await badge.getByRole('button',{name:'أمشي بنفسي'}).tap()
   await button('إلغاء دليل المهمة').tap()
   await expect(canvas).toBeFocused()
   await expect(toggle).toBeVisible()
   await expect(page.locator('iframe[name=academy-campus-service]')).toHaveCount(0)
-  for (const [from,to] of [[2,1],[1,0],[0,1],[1,2]]) {
-    await tapScene(button('المصعد ↕'))
-    await expect(panel).toBeVisible()
-    await expect(panel.getByRole('button',{name:floors[from]})).toBeDisabled()
-    await tapScene(panel.getByRole('button',{name:floors[to]}))
-    await expect(panel).not.toBeVisible()
-    await expect(canvas).toHaveAttribute('data-floor',String(to),{timeout:30000})
-  }
-  await expect(canvas).toHaveAttribute('data-activity-building','rendered',{timeout:30000})
 })
-
 
 test('guest sees the lecture door without entering the activity floor', async ({page})=>{
   test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
