@@ -18,7 +18,7 @@ export default async function DirectorRecommendationPage({params}:{params:Promis
   if(!row)notFound()
   const title=row.programId?await db.program.findUnique({where:{id:row.programId},select:{titleAr:true}}):null
   return <main dir="rtl" className="mx-auto min-h-screen max-w-3xl space-y-5 bg-[#f6f3eb] p-5 text-slate-900 sm:p-8">
-    <nav aria-label="التوصيات"><a href="/admin" className="font-semibold underline">العودة إلى الإدارة</a></nav>
+    <nav aria-label="التوصيات"><a href="/campus/director/recommendations" className="font-semibold underline">كل توصياتي</a></nav>
     <header className="rounded-2xl bg-[#102824] p-5 text-white">
       <p>مكتب الدكتور محمد · معاينة خاصة</p><h1 className="mt-1 text-3xl font-black">التوصيات</h1>
     </header>

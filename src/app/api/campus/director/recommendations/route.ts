@@ -31,20 +31,29 @@ export async function GET(req:NextRequest){
     if(actor.status!=='ACTIVE')return send({code:'DIRECTOR_SCOPE_UNAVAILABLE'},403)
     const key=req.nextUrl.searchParams.get('id')
     if(key&&!directorRecommendationId.test(key))return send({code:'DIRECTOR_INVALID_REQUEST'},400)
-    const staff=actor.role==='ADMIN'&&actor.id===config.approver
-    if(!staff&&!isVerifiedStudent(actor))return send({code:'DIRECTOR_SCOPE_UNAVAILABLE'},403)
+    const approver=actor.role==='ADMIN'&&actor.id===config.approver
+    const author=actor.role==='ADMIN'&&actor.id===config.author
+    if(!approver&&!author&&!isVerifiedStudent(actor))return send({code:'DIRECTOR_SCOPE_UNAVAILABLE'},403)
     const limited=await campusRateLimitResponse(req,'office',headers,'director-rec:'+actor.id)
     if(limited)return limited
-    if(staff){
-      const rows=await db.campusDirectorRecommendation.findMany({where:{approverId:actor.id,...(key?{id:key}:{})},select:adminFields,
+    if(approver||author){
+      const scope=approver?{approverId:actor.id}:{authorId:actor.id}
+      const rows=await db.campusDirectorRecommendation.findMany({where:{...scope,...(key?{id:key}:{})},select:adminFields,
         orderBy:[{createdAt:'desc'},{id:'desc'}],take:50})
       if(key&&!rows.length)return send({code:'DIRECTOR_RECOMMENDATION_NOT_FOUND'},404)
       return send({recommendations:rows})
     }
-    const rows=await db.campusDirectorRecommendation.findMany({where:{ownerId:actor.id,...(key?{id:key}:{})},select:ownerFields,
-      orderBy:[{createdAt:'desc'},{id:'desc'}],take:25})
+
+    const [rows,current]=await Promise.all([
+      db.campusDirectorRecommendation.findMany({where:{ownerId:actor.id,...(key?{id:key}:{})},
+        select:{...ownerFields,caseDecidedAt:true},orderBy:[{createdAt:'desc'},{id:'desc'}],take:25}),
+      readDirectorCases(actor),
+    ])
     if(key&&!rows.length)return send({code:'DIRECTOR_RECOMMENDATION_NOT_FOUND'},404)
-    return send({recommendations:rows})
+    return send({recommendations:rows.map(({caseDecidedAt,...row})=>({...row,
+      officialDecision:current.some(item=>item.caseId===row.caseId&&item.type===row.caseType&&
+        item.programId===row.programId&&item.decidedAt===caseDecidedAt.toISOString())?'ORIGINAL_REJECTION':'CHANGED_OR_UNAVAILABLE',
+    }))})
   }catch{return send({code:'DIRECTOR_CHECK_UNAVAILABLE'},503)}
 }
 
