@@ -9,7 +9,7 @@ import { enforceSemesterTuitionGate } from './tuition-installments'
 
 // The exam detail endpoint may create or expire an attempt. Reading a desk
 // answer must never have either side effect. Caller supplies visible units.
-export async function studentExamSummary(userId: string, programId: string, unitIds: string[]) {
+export async function studentExamSummary(userId: string, programId: string, unitIds: string[], todayAt?: Date) {
   const context = await windowContextFor(db, userId, programId)
   if (!context || !canModifyEnrollmentStudy({...context.enrollment, program:context.program})) return []
   const attempts = { where: { userId }, select: { status:true, passed:true, appealStatus:true } }
@@ -22,11 +22,11 @@ export async function studentExamSummary(userId: string, programId: string, unit
     }),
     db.programExam.findMany({
       where: { programId,status:'READY',questions:{some:{status:'PUBLISHED',points:{gt:0}}} },
-      select: { title:true,semester:true,attempts,_count }, orderBy:{semester:'asc'},
+      select: { title:true,id:true,semester:true,attempts,_count }, orderBy:{semester:'asc'},
     }),
     getExamMaxAttempts('UNIT'), getExamMaxAttempts('PROGRAM'),
   ])
-  const result: {title:string;detail:string;passed:boolean;examId?:string;action?:'start'|'resume'|'appeal'}[] = []
+  const result: {title:string;detail:string;passed:boolean;examId?:string;action?:'start'|'resume'|'appeal'; todayExam?:{id:string;dueAt:string}}[] = []
   for (const exam of [...units,...finals]) {
     const unit = 'unit' in exam
     const semester = unit ? exam.unit.semester : exam.semester
@@ -34,6 +34,8 @@ export async function studentExamSummary(userId: string, programId: string, unit
     const passed = exam.attempts.some(a=>a.passed && (unit ? a.status==='GRADED' : a.appealStatus!=='PENDING'))
     const policy = buildAssessmentPolicy({maxAttempts:unit?unitMax:finalMax,completedAttempts:exam._count.attempts,passed})
     let action: 'start'|'resume'|'appeal'|undefined
+    let todayExam: {id:string;dueAt:string}|undefined
+    const reviewPending = exam.attempts.some(a => a.appealStatus === 'PENDING')
     const lines = ['احتُسبت '+policy.completedAttempts+' من '+policy.maxAttempts]
     if (exam.attempts.some(a=>a.appealStatus==='PENDING')) lines.push('طلب مراجعة الدرجة قيد النظر')
     if (passed) lines.push('اجتزت الامتحان، لا تحتاج إلى محاولة جديدة')
@@ -46,21 +48,25 @@ export async function studentExamSummary(userId: string, programId: string, unit
         if (unit) action='resume'
       }
       else if (policy.canAttempt) {
-        const window = await submissionWindowCheck(db,{...context,semester,unitId:unit?exam.unitId:null})
+        const window = await submissionWindowCheck(db,{...context,semester,unitId:unit?exam.unitId:null,...(todayAt ? {now:todayAt,includeClosesAt:true} : {})})
         if (!window.ok) {
           lines.push(window.message)
           if (unit && window.code==='UNIT_WINDOW_ENDED') action='appeal'
         }
-        else if (unit) action='start'
+        else if (unit) {
+          action='start'
+          if (todayAt && window.closesAt && !reviewPending) todayExam={id:exam.id,dueAt:window.closesAt.toISOString()}
+        }
         else if (!unit) {
           const tuition = await enforceSemesterTuitionGate(userId,programId,semester)
           if (!tuition.ok) lines.push(tuition.error)
           else if (!(await calculateSemesterReadiness(userId,programId,semester)).readyMarked)
             lines.push('لم تؤكد الجاهزية للامتحان في البرنامج بعد')
+          else if (todayAt && window.closesAt && !reviewPending) todayExam={id:exam.id,dueAt:window.closesAt.toISOString()}
         }
       } else lines.push('استنفدت المحاولات')
     }
-    result.push({title,passed,...(unit ? {examId:exam.id,action} : {}),detail:lines.join(' · ')})
+    result.push({title,passed,...(unit ? {examId:exam.id,action} : {}),...(todayExam ? {todayExam} : {}),detail:lines.join(' · ')})
   }
   return result
 }

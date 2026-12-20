@@ -1,4 +1,5 @@
 import { paymentProofView } from './payment-proof-view'
+import { canRemindPayment, isExamDueToday, isLectureDueToday, type CampusTodayTask } from './campus-today'
 import { asksTuitionInstallment } from './campus-intents'
 import { isPrePlanHumanWaitingStatus } from './learning-waiting-registration'
 import { assignedStaffFacts, staffSchedule, staffCertificates } from './campus-staff'
@@ -28,7 +29,7 @@ export type CampusProgram = { researchRequired?: boolean | null; state?: "pendin
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
 type CampusCard = { recordType?: 'semester-appeals'; ceremonyReceived?:boolean; completionId?:string; proofPending?:boolean; reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
-export type CampusContext = { role?:string; staffSummary?:string; staffFacts?:Record<string,string>; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
+export type CampusContext = { role?:string; staffSummary?:string; staffFacts?:Record<string,string>; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified'; todayTasks?: CampusTodayTask[] }
 
 export const applicationLabels: Record<string, string> = {
   UPLOADING_DOCUMENTS: 'رفع المستندات', AWAITING_FEE: 'بانتظار رسوم التقديم', UNDER_REVIEW: 'قيد الدراسة',
@@ -178,11 +179,13 @@ async function modeCards(offers: CampusCard[]): Promise<CampusCard[]> {
   })
 }
 
-export async function readCampusContext(selectedProgramId?: string, includeExams = false, includeAssignments = false, question = "", includePlan = false): Promise<CampusContext> {
+export async function readCampusContext(selectedProgramId?: string, includeExams = false, includeAssignments = false, question = "", includePlan = false, today?: {userId:string;at:Date}): Promise<CampusContext> {
   const wantsInstallments = asksTuitionInstallment(question)
   // Status-aware read: suspended accounts get their restricted identity
   // (name + DISABLED role, public cards only), never a visitor disguise.
   const [user, publicView] = await Promise.all([getSessionUserForStatus(), publicCards()])
+  if (today && (!user || user.id !== today.userId || user.status !== 'ACTIVE' || !isVerifiedStudent(user))) throw Error('CAMPUS_TODAY_AUTH_CHANGED')
+  const todayTasks: CampusTodayTask[] = []
   if (user?.role === 'ADMIN' && user.status === 'ACTIVE') {
     // Match the dashboard and never substitute zero when the read fails.
     const paidTransactions = await db.payment.count({ where: { status: 'PAID', refundClaim: null } }).catch(() => undefined)
@@ -337,6 +340,11 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     if (selectedProgramId && (application?.programId ?? registered?.programId) !== selectedProgramId) continue
     const proof = paymentProofView(invoice)
     const proofPending = proof?.status === 'PENDING'
+    const paymentProgramId = application?.programId ?? registered?.programId
+    if (today && paymentProgramId && invoice.invoiceNo && canRemindPayment(invoice)) todayTasks.push({
+      kind:'payment',programId:paymentProgramId,resourceId:invoice.invoiceNo,title:'مراجعة فاتورة '+invoice.invoiceNo,
+      programTitle:application?.program || registered?.program.titleAr || undefined,
+    })
     const amount = invoice.amountCents == null ? invoice.amount : invoice.amountCents / 100
     cards.push({
       desk: 'finance-scholarships', title: 'فاتورة ' + invoice.invoiceNo, proofPending,
@@ -445,13 +453,19 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   if (lectureIds.length) {
     const batches = await Promise.all(lectureIds.map(programId=>db.lectureSession.findMany({
       where: { series: studentLectureAudience(user.id, [programId]), status: { in: ['SCHEDULED', 'LIVE'] }, endsAt: { gt: now } },
-      select: { id:true, title: true, startsAt: true, endsAt: true, series: { select: { programId: true } }, lecturer: { select: { name: true } } },
+      select: { id:true, title: true, startsAt: true, endsAt: true, series: { select: { programId: true, unitId: true } }, status: true, lecturer: { select: { name: true } } },
       orderBy: { startsAt: 'asc' }, take: 12,
     })))
     const sessions=batches.flat().sort((a,b)=>a.startsAt.getTime()-b.startsAt.getTime())
     const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' })
     for (const session of sessions) {
       const id = session.series.programId
+      if (today && isLectureDueToday(session,today.at)) {
+        const { lectureOpen } = await import('./campus-lecture-gate')
+        const { joinOpensAt } = await import('./lectures/student')
+        if (await lectureOpen(user.id,session.series)) todayTasks.push({kind:'lecture',programId:id,resourceId:session.id,title:session.title,
+          dueAt:session.startsAt.toISOString(),joinOpensAt:joinOpensAt(session).toISOString()})
+      }
       cards.push({ desk: 'lecturer', programId: id, title: session.title, sessionId:session.id,
         startsAt: session.startsAt.toISOString(), endsAt: session.endsAt.toISOString(),
         detail: [session.lecturer?.name, date.format(session.startsAt) + ' بتوقيت غزة'].filter(Boolean).join(' · '),
@@ -647,7 +661,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
           label:'واجبات البرنامج',href:programLink(id) + '?section=assignments',detail:!lines?'تعذّر تحميل الواجبات. افتح البرنامج للتحقق.':
             lines.join('\n') || 'لا تظهر واجبات منشورة ومتاحة في هذا البرنامج.'})
       }
-      const detailRequested = includeExams && (selectedProgramId === id || (!selectedProgramId && programs.length === 1))
+      const detailRequested = !!today || (includeExams && (selectedProgramId === id || (!selectedProgramId && programs.length === 1)))
       let reading: CampusCard['reading']
       const archive = enrollmentArchiveMode(enrollment, now)
       const progressDetail = await (async () => {
@@ -657,30 +671,36 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
             academicApproved:true, academicReadinessStatus:true,
             learningPlan: { select: { progressiveMaterialsEnabled: true } },
             books: { where: visibleStudyBooks(user.id), select: { id: true } },
-            units: { orderBy: { order: 'asc' }, select: { id: true, title: true, semester: true,
+            units: { orderBy: { order: 'asc' }, select: { id: true, title: true, semester: true, status: true,
               sourceBookId: true, cohortCurriculumVersionId: true } },
           } }),
         ])
         const done = JSON.parse(enrollment.completedUnits || '[]')
         const result = unitProgress(program.units, academic.versionId, done)
         if (detailRequested && canModifyEnrollmentStudy(enrollment)) {
-          const visible = visibleProgressUnits(program.units,current.versionId,
+          const visible = visibleProgressUnits(today ? program.units.filter(unit=>unit.status==='APPROVED') : program.units,current.versionId,
             !!program.learningPlan?.progressiveMaterialsEnabled,new Set(program.books.map(b=>b.id)))
           try {
             const { studentExamSummary } = await import('./student-exam-summary')
-            const exams = await studentExamSummary(user.id,id,visible.map(u=>u.id))
-            for (const exam of exams) cards.push({desk:'exams-appeals',programId:id,...exam,label:'امتحانات البرنامج',href:programLink(id) + '?section=exams'})
+            const exams = await studentExamSummary(user.id,id,visible.map(u=>u.id),today?.at)
+            for (const exam of exams) {
+              const { todayExam, ...card } = exam
+              if (today && todayExam && program.academicApproved && program.academicReadinessStatus==='APPROVED' && isExamDueToday(todayExam.dueAt,today.at))
+                todayTasks.push({kind:'exam',programId:id,resourceId:todayExam.id,title:exam.title,dueAt:todayExam.dueAt})
+              cards.push({desk:'exams-appeals',programId:id,...card,label:'امتحانات البرنامج',href:programLink(id) + '?section=exams'})
+            }
             if (!exams.length) cards.push({desk:'exams-appeals',programId:id,title:enrollment.program.titleAr,
               detail:'لا يظهر امتحان وحدة أو فصل منشور ضمن المواد المتاحة لك.',label:'امتحانات البرنامج',href:programLink(id) + '?section=exams'})
-          } catch {
+          } catch (error) {
+            if (today) throw error
             cards.push({desk:'exams-appeals',programId:id,title:enrollment.program.titleAr,
               detail:'تعذّر التحقق من رصيد المحاولات الآن. افتح صفحة البرنامج للتحقق.',label:'امتحانات البرنامج',href:programLink(id) + '?section=exams'})
           }
         }
-        const remaining = visibleProgressUnits(result.remaining, current.versionId,
+        const remaining = visibleProgressUnits(today ? result.remaining.filter(unit=>unit.status==='APPROVED') : result.remaining, current.versionId,
           !!program.learningPlan?.progressiveMaterialsEnabled, new Set(program.books.map(b => b.id)))
         const [next] = remaining
-        if (includePlan && selectedProgramId===id && canModifyEnrollmentStudy(enrollment)) {
+        if ((today || (includePlan && selectedProgramId===id)) && canModifyEnrollmentStudy(enrollment)) {
           const { progressionGate } = await import('./progression')
           const semesters = [...new Set(remaining.map(u=>u.semester))]
           const gates = new Map(await Promise.all(semesters.map(async semester=>[semester,
@@ -693,13 +713,18 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
             if (!gate?.open) return {title,reason:gate?.reasons[0] || 'الفصل غير متاح حاليًا'}
             return {title,href:'/unit/'+encodeURIComponent(u.id)}
           })
+          const pending = reading.findIndex(row=>!!row.href)
+          if (today && pending>=0) todayTasks.push({kind:'reading',programId:id,resourceId:remaining[pending].id,title:reading[pending].title})
         }
         if (archive === 'GRADUATED') return 'البرنامج مكتمل. لا وحدات مطلوبة منك حاليًا. سجل قراءة الوحدات المؤرشف يعرض ' +
           result.completedCount + ' من ' + result.totalUnits + ' وحدة.'
         return 'أنجزت ' + result.completedCount + ' من ' + result.totalUnits + ' وحدة (' + result.progress +
           '٪) · المتبقي ' + result.remaining.length + (next && canModifyEnrollmentStudy(enrollment)
             ? '، أول وحدة ظاهرة «' + next.title + '» في الفصل ' + next.semester : '')
-      })().catch(() => 'تعذّر التحقق من تقدم الوحدات. افتح البرنامج لتحديث السجل.')
+      })().catch(error => {
+        if (today) throw error
+        return 'تعذّر التحقق من تقدم الوحدات. افتح البرنامج لتحديث السجل.'
+      })
       cards.push({ desk: 'academic-supervisor', programId: id, title: enrollment.program.titleAr,
         reading, detail: progressDetail, label: 'تقدّمي في الوحدات', href: programLink(id) + '?section=units' })
       const end = enrollment.renewedUntil ? new Date(enrollment.renewedUntil)
@@ -730,6 +755,6 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
           (plan.proposedSchedule ? ' · الجدول المقترح: ' + plan.proposedSchedule : ''),
         label: 'حالة التقسيط', href: '/dashboard?tab=payments&plan='+encodeURIComponent(plan.admissionId) })
     }
-  } catch { /* facts above still stand without these cards */ }
-  return { role: user.role, name: user.name, programs, cards: [...cards, ...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], grantStatus: publicView.grantStatus }
+  } catch (error) { if (today) throw error /* ordinary context may still show facts above */ }
+  return { role: user.role, name: user.name, programs, ...(today ? {todayTasks} : {}), cards: [...cards, ...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], grantStatus: publicView.grantStatus }
 }

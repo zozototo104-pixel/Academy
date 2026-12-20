@@ -135,7 +135,7 @@ export async function renewalDeadlineFor(client: AnyClient, enrollmentId: string
 // 4C)؛ نافذة فصل منتهية ⟸ رفض. برنامج بلا مدة مضبوطة = لا نظام نوافذ
 // (لا يُخترع قيد لم يضبطه المالك).
 export type WindowVerdict =
-  | { ok: true }
+  | { ok: true; closesAt?: Date }
   | { ok: false; code: 'SEMESTER_CLOSED' | 'UNIT_WINDOW_ENDED' | 'SEMESTER_WINDOW_ENDED' | 'PROGRESSION_LOCKED'; message: string }
 
 export async function submissionWindowCheck(
@@ -146,6 +146,7 @@ export async function submissionWindowCheck(
     semester: number
     unitId?: string | null
     now?: Date
+    includeClosesAt?: boolean
   },
 ): Promise<WindowVerdict> {
   const now = args.now ?? new Date()
@@ -180,18 +181,25 @@ export async function submissionWindowCheck(
   if (state?.status === 'CLOSED' || approved) {
     return { ok: false, code: 'SEMESTER_CLOSED', message: 'أُغلق هذا الفصل واعتُمدت نتيجته؛ لا تُقبل محاولات أو تسليمات جديدة فيه.' }
   }
-  if (getProgramMaxDays(args.program) == null) return { ok: true }
+  const openUntil = (...dates: (Date | null | undefined)[]): WindowVerdict => {
+    if (!args.includeClosesAt) return { ok: true }
+    const ends = dates.filter((date): date is Date => !!date && Number.isFinite(date.getTime()))
+    return ends.length ? { ok: true, closesAt: new Date(Math.min(...ends.map(date => date.getTime()))) } : { ok: true }
+  }
+  if (getProgramMaxDays(args.program) == null) return openUntil(programEnd)
   const units = await loadUnits(client, args.enrollment)
   const renewal = await renewalDeadlineFor(client, args.enrollment.id, args.semester)
-  if (renewal && renewal > now) return { ok: true }
+  if (renewal && renewal > now) return openUntil(programEnd, renewal)
   const semesterWindow = getSemesterWindows(new Date(args.enrollment.createdAt), args.program, units, args.enrollment.extensionDays || 0)
     .find((w) => w.semester === args.semester)
   const deadline = state?.submissionDeadline ? new Date(state.submissionDeadline) : semesterWindow?.endAt
   if (deadline && now.getTime() >= deadline.getTime()) {
     return { ok: false, code: 'SEMESTER_WINDOW_ENDED', message: 'انتهت فترة هذا الفصل؛ لا تُقبل محاولات أو تسليمات جديدة.' }
   }
+  let unitEnd: Date | undefined
   if (args.unitId) {
     const w = unitWindowFor(new Date(args.enrollment.createdAt), args.program, units, args.unitId, args.enrollment.extensionDays || 0)
+    if (w && w.endAt > now) unitEnd = w.endAt
     if (w && now.getTime() >= w.endAt.getTime()) {
       // منحة إعادة فتح معتمدة لهذه الوحدة تستثني صاحبها من انتهاء النافذة
       // (داخل فترة الفصل القائمة فقط — يفحصها سطر نافذة الفصل أدناه).
@@ -207,7 +215,7 @@ export async function submissionWindowCheck(
       }
     }
   }
-  return { ok: true }
+  return openUntil(programEnd, deadline, unitEnd)
 }
 
 // سياق الانضباط بالنوافذ لمسار طالب: التسجيل + البرنامج بشكل موحّد.
