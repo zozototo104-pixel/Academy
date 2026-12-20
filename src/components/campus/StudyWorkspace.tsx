@@ -1,4 +1,5 @@
 "use client";
+import {assignmentRecovery} from "./assignment-recovery";
 import {DraftSave,type SavedWork} from "@/components/aact/StudySave"
 
 import {useEffect,useRef,useState} from "react";
@@ -23,13 +24,31 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
   const [row,replace]=useState(item);
   const submission=row.submission;
   const draftKey=["campus.assignment",owner,row.programId,row.id,submission?.submittedAt||"first"].join(":");
-  const [text,edit]=useState(()=>{
-    if(item.draft?.revision)return item.draft.value;
-    try {return sessionStorage.getItem(draftKey)||""} catch {return ""}
+  const localKey=draftKey+":v2";
+  const [initial]=useState(()=>{
+    try{return assignmentRecovery(sessionStorage.getItem(localKey),item.draft,sessionStorage.getItem(draftKey))}
+    catch{return {text:item.draft?.value??"",alternative:undefined,restored:false}}
   });
+  const [text,edit]=useState<string>(initial.text);
+  const [alternative,compare]=useState<string|undefined>(initial.alternative);
+  const base=useRef(item.draft?.revision??0);
+  function clearLocal(){
+    try {sessionStorage.removeItem(localKey);sessionStorage.removeItem(draftKey)} catch {/* unavailable storage */}
+  }
+  function acknowledged(saved:SavedWork){
+    base.current=saved.revision;
+    try{
+      const raw=sessionStorage.getItem(localKey);
+      if(!raw)return;
+      const local=JSON.parse(raw);
+      if(local.scope!==saved.scope||local.base!==saved.revision-1)return;
+      if(local.text===saved.value)clearLocal();
+      else sessionStorage.setItem(localKey,JSON.stringify({...local,base:saved.revision}));
+    }catch{/* The platform has already confirmed this revision. */}
+  }
   const [file,attach]=useState<File>();
   const [saving,busy]=useState(false);
-  const [message,tell]=useState("");
+  const [message,tell]=useState(initial.restored?"استعدنا نص هذا الجهاز. تحقّق من حفظه بالحساب وأعد اختيار المرفق إن وُجد.":"");
   const [confirmed,confirm]=useState(false);
   const [uncertain,check]=useState(false);
   const locked=useRef(false);
@@ -37,18 +56,19 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
   function draft(value:string){
     edit(value);
     try {
-      sessionStorage.setItem(draftKey,value);
+      sessionStorage.setItem(localKey,JSON.stringify({text:value,scope:row.draft?.scope??null,base:base.current}));
+      sessionStorage.removeItem(draftKey);
       tell("المرفق يحتاج إعادة اختيار عند المغادرة. الحفظ التلقائي للنص فقط.");
     }catch{tell("لم تُحفظ المسودة محليًا. أبقِ الدفتر مفتوحًا.")}
   }
   function accepted(updated:Assignment){
-    try {sessionStorage.removeItem(draftKey)} catch {/* storage may be disabled */}
+    clearLocal();
     replace(updated);edit("");attach(undefined);check(false);confirm(true);
     if(picker.current)picker.current.value="";
     tell("ظهر التسليم في سجل الواجب.");
   }
   async function send(){
-    if(locked.current)return;
+    if(locked.current||alternative!==undefined)return;
     if(!uncertain&&!window.confirm("تأكيد تسليم «"+row.title+"»"+(submission?" واستبدال التسليم السابق":"")+"؟"))return;
     locked.current=true;busy(true);tell("");
     const controller=new AbortController();
@@ -60,7 +80,8 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
       const current=(await list(row.programId,controller.signal)).find(a=>a.id===row.id);
       if(!current)throw Error("لم يعد الواجب ظاهرًا في هذا البرنامج. حدّث القائمة.");
       if(current.submission?.submittedAt!==submission?.submittedAt||current.submission?.status!==submission?.status){
-        replace(current);edit("");attach(undefined);check(false);confirm(true);
+        compare(text);base.current=current.draft?.revision??0;
+        replace(current);edit(current.draft?.value??"");attach(undefined);check(false);confirm(true);
         tell("تغيّر سجل التسليم. راجع النسخة المعروضة قبل إجراء تعديل جديد.");
         return;
       }
@@ -76,7 +97,7 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
       accepted({...row,draft:undefined,submission:payload.submission});
       const fresh=await list(row.programId,controller.signal).catch(()=>[])
       const saved=fresh.find(a=>a.id===row.id && a.submission?.id===payload.submission.id)
-      if(saved)replace(saved);
+      if(saved){base.current=saved.draft?.revision??0;edit(saved.draft?.value??"");replace(saved)}
     }catch(e){
       check(posted);
       tell((posted?"لم يتأكد الحفظ. تحقّق من السجل قبل إعادة التسليم. ":"لم يتم الإرسال. ")+(e instanceof Error?e.message:"تحقّق من الاتصال."));
@@ -100,9 +121,15 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
     </section>}
     {submission?.status!=="GRADED" && <>
       <StudyPulse kind="assignment" id={row.id}/>
-      {confirmed?<button className={button} onClick={()=>confirm(false)}>مراجعة إمكانية التعديل</button>:<>
+      {alternative!==undefined?<section className="space-y-2 rounded-xl border bg-white p-3">
+        <p>تغيّرت النسخة في الحساب. قارن النصين قبل متابعة التحرير. لم تُستبدل أي نسخة تلقائيًا.</p>
+        <label>المسودة المحفوظة في الحساب<textarea className="block w-full" readOnly value={text}/></label>
+        <label>مسودة هذا الجهاز<textarea className="block w-full" readOnly value={alternative}/></label>
+        <button className={button} onClick={()=>{compare(undefined);clearLocal();tell("اخترت نسخة الحساب.")}}>احتفظ بنسخة الحساب</button>
+        <button className={button} onClick={()=>{compare(undefined);confirm(false);draft(alternative)}}>استخدم نص الجهاز واحفظه في الحساب</button>
+      </section>:confirmed?<button className={button} onClick={()=>confirm(false)}>مراجعة إمكانية التعديل</button>:<>
         <textarea className="w-full rounded-xl border bg-white p-3 text-base leading-8" rows={8} aria-label="إجابة الواجب" placeholder="اكتب إجابتك هنا" maxLength={12000} value={text} disabled={saving} onChange={e=>draft(e.target.value)}/>
-        <DraftSave row={row} text={text}/>
+        <DraftSave row={row} text={text} onSaved={acknowledged}/>
         <input ref={picker} type="file" aria-label="ملف الواجب" className="block min-h-11 w-full" disabled={saving} onChange={e=>attach(e.target.files?.[0])}/>
         <button className={button} disabled={saving||(!uncertain&&!text.trim()&&!file)} onClick={send}>{saving?"جارٍ التحقق…":uncertain?"تحقّق من السجل":submission?"إعادة تسليم الواجب":"تسليم الواجب"}</button>
       </>}

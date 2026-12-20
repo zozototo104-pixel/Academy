@@ -49,12 +49,6 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const apiRef = useRef<CampusSceneApi | null>(null);
   const liftDialog = useRef<HTMLDialogElement>(null);
-  const openLift = useCallback(()=>{
-    const panel=liftDialog.current;
-    if (!panel || panel.open) return;
-    apiRef.current?.setPaused(true);
-    panel.showModal();
-  },[]);
   const [wing,setWing] = useState(false);
   const [hall,setHall] = useState<string|null>(null);
   const [initialSession,enterSession]=useState("");
@@ -110,6 +104,18 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     setTodayBusy(false);
     setTodayNotice("");
   }, []);
+  const openLift = useCallback(()=>{
+    const panel=liftDialog.current;
+    if (!panel || panel.open) return;
+    // A manual lift request supersedes an automatic ride, not a walking guide.
+    if(todayControl.current){
+      cancelTodayWalk();
+      setDestination(null);
+      apiRef.current?.guide(null);
+    }
+    apiRef.current?.setPaused(true);
+    panel.showModal();
+  },[cancelTodayWalk]);
   const clearTransfer = useCallback(() => {
     transfer.current = null;
     enterSession("");
@@ -191,11 +197,11 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     setShowMap(true);
   };
   useEffect(() => {
-    if (!(showMap || talkingTo || service || library || activity) || !todayControl.current) return;
+    if (!(showMap || talkingTo || service || library || activity) || (!todayControl.current && !todayManual)) return;
     cancelTodayWalk();
     setDestination(null);
     apiRef.current?.guide(null);
-  },[showMap,talkingTo,service,library,activity,cancelTodayWalk]);
+  },[showMap,talkingTo,service,library,activity,todayManual,cancelTodayWalk]);
   const closeMap = () => {
     const opener = mapOpenerRef.current;
     mapOpenerRef.current = null;
@@ -520,7 +526,19 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     },controller.signal);
     return ()=>{controller.abort();stopRetry();};
   },[data,status,service,library,showMap,talkingTo,destination,activity,initialSession]);
-  const leaveHall = () => {if(activity==="lecture-hall")forgetLectureSeat();enterSession("");setActivity(null);apiRef.current?.setPaused(false);};
+  const restoreVisitFocus = () => {
+    requestAnimationFrame(()=>{
+      if(document.querySelector("dialog[open]"))return;
+      (simpleView ? fallbackTitleRef.current : canvasRef.current)?.focus({preventScroll:true});
+    });
+  };
+  const stopTodayGuide = () => {
+    cancelTodayWalk();
+    apiRef.current?.guide(null);
+    setDestination(null);
+    restoreVisitFocus();
+  };
+  const leaveHall = () => {restoreVisitFocus();if(activity==="lecture-hall")forgetLectureSeat();enterSession("");setActivity(null);apiRef.current?.setPaused(false);};
   const goFloor = (floor:number) => {
     setOverview(false);
     if(floor===2) apiRef.current?.wing();
@@ -725,9 +743,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
             <button type="button" className="mx-1 min-h-11 rounded bg-teal-800 px-3" onClick={verifyManualToday}>
               {simpleView?"افتح من الدليل":"تحقّق وافتح المهمة"}
             </button>}
-          <button type="button" className="min-h-11 px-3 underline" onClick={()=>{
-            cancelTodayWalk();setTodayNotice("");setDestination(null);apiRef.current?.guide(null);
-          }}>{todayManual||todayBusy?"إلغاء دليل المهمة":"إغلاق"}</button>
+          <button type="button" className="min-h-11 px-3 underline" onClick={stopTodayGuide}>{todayManual||todayBusy?"إلغاء دليل المهمة":"إغلاق"}</button>
         </aside>}
       {returnNotice&&!activity&&!service&&!talkingTo&&<div role="status" className="absolute inset-x-3 top-3 z-[95] rounded-xl bg-slate-950 p-3 text-white">
         {returnNotice}
@@ -765,7 +781,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
         setLibrary(null);
         if (!talkingTo) apiRef.current?.setPaused(false);
       }} />}
-      {service && <CampusService service={service} close={() => { setService(null); retry(); }} />}
+      {service && <CampusService service={service} close={() => { setService(null); retry(); if(!talkingTo && !activity && !library){apiRef.current?.setPaused(false);restoreVisitFocus();} }} />}
       {/* Site announcements belong to the platform shell, not to a
           full-screen 3D room: hidden here, in campus code only. The root
           layout itself is untouched — see docs/campus-preview.md. */}
@@ -894,7 +910,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
       </div>
       {showMap && <CampusMap hidden={hidden} counts={live?.counts} api={apiRef} close={closeMap} choose={openStop} current={destination} canWalk={status==="ready"}/>}
       {status==="ready" && !talkingTo && !showMap && <>
-        {destination && <Navigator api={apiRef} stop={destination} open={openMap} arrived={arrived} goFloor={()=>goFloor(floorOf(destination.id))} cancel={()=>{cancelTodayWalk();setTodayNotice("");apiRef.current?.guide(null);setDestination(null);}}/>}
+        {destination && <Navigator api={apiRef} stop={destination} open={openMap} arrived={arrived} goFloor={()=>goFloor(floorOf(destination.id))} cancel={stopTodayGuide}/>}
         {wing && !activity && !destination && hall==="lecture-hall" && data?.name && data.programs.length===1 && campusDoor(hall,data,data.programs[0]).access==="enter" && <LectureDoor enter={id=>{enterSession(id);openStop(halls[0]);}}/>}
         {wing && <button type="button" className="absolute bottom-[22%] left-1/2 z-20 -translate-x-1/2 rounded-xl bg-teal-800 px-4 py-3 text-xs font-bold" onClick={()=>hall?openStop(stops.find(s=>s.id===hall)!):openMap()}>{hallLabel?"دخول · "+hallLabel:"دليل القاعات"}</button>}
       </>}

@@ -4,11 +4,12 @@ import type {SavedWork} from '@/lib/private-study-work'
 
 export type {SavedWork}
 type Destination = {url:string} | {kind:string;id:string}
-type Props = {initial:SavedWork; value:string; target:Destination; label:string}
+type Props = {onSaved?:(saved:SavedWork)=>void; initial:SavedWork; value:string; target:Destination; label:string}
 
 // Mount one queue per scope. Never let a slow response replace newer typing.
-export function StudySave({initial,value,target,label}:Props){
+export function StudySave({initial,value,target,label,onSaved}:Props){
   const [status,report]=useState<'idle'|'pending'|'saved'|'error'|'conflict'>('idle')
+  const acknowledged=useRef(onSaved)
   const saved=useRef(initial)
   const pending=useRef<string|null>(null)
   const busy=useRef(false)
@@ -25,6 +26,7 @@ export function StudySave({initial,value,target,label}:Props){
       if(res.status===409){report('conflict');return}
       if(!res.ok || (await res.json()).revision!==next.revision+1)throw Error()
       saved.current={...next,revision:next.revision+1}
+      acknowledged.current?.(saved.current)
       if(pending.current===next.value){pending.current=null;report('saved')}
     }catch{report('error');return}
     finally{busy.current=false}
@@ -48,10 +50,10 @@ export function StudySave({initial,value,target,label}:Props){
   </div>
 }
 
-export function DraftSave({row,text}:{row:{id:string;programId:string;draft?:SavedWork};text:string}){
+export function DraftSave({row,text,onSaved}:{onSaved?:Props["onSaved"];row:{id:string;programId:string;draft?:SavedWork};text:string}){
   if(!row.draft)return null
   const params=new URLSearchParams({programId:row.programId,assignmentId:row.id})
-  return <StudySave key={row.draft.scope} initial={row.draft} value={text} target={{url:'/api/assignments?'+params}} label="نص المسودة"/>
+  return <StudySave onSaved={onSaved} key={row.draft.scope} initial={row.draft} value={text} target={{url:'/api/assignments?'+params}} label="نص المسودة"/>
 }
 
 export function UnitPosition({id,bookmark,count}:{id:string;bookmark:SavedWork;count:number}){

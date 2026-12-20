@@ -412,7 +412,12 @@ test('phone renders the activity building, walks in the lecture room and returns
   await toggle.tap()
   await expect(badge.getByText(/واجب القاعة/)).toBeVisible()
   await controls()
-  await toggle.tap()
+  await badge.getByRole('button',{name:/واجب القاعة/}).tap()
+  await badge.getByRole('button',{name:'أمشي بنفسي'}).tap()
+  await button('إلغاء دليل المهمة').tap()
+  await expect(canvas).toBeFocused()
+  await expect(toggle).toBeVisible()
+  await expect(page.locator('iframe[name=academy-campus-service]')).toHaveCount(0)
   for (const [from,to] of [[2,1],[1,0],[0,1],[1,2]]) {
     await tapScene(button('المصعد ↕'))
     await expect(panel).toBeVisible()

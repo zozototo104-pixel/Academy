@@ -123,3 +123,19 @@ test('appeals is a separate ground-floor desk, not the expired exam destination'
   expect(h.events.some(([event]) => event === 'lift')).toBe(true)
   expect(h.events).not.toContainEqual(['guide','faculty-exams'])
 })
+
+test('study and lecture trips from ground and first use their actual lift, then reach the guide endpoint',async()=>{
+  for(const floor of [0,1]){
+    for(const kind of ['assignment','reading','lecture'] as const){
+      const h=harness({...liftStop(floor),x:liftStop(floor).x-1,floor})
+      const destination=campusTaskDestination(kind)
+      const result=await h.drain(walkCampusTask(h.scene,destination,{clock:h.clock,signal:h.controller.signal}))
+      expect(result).toBe('arrived')
+      expect(h.events.filter(([event])=>event==='lift')).toEqual([['lift',{from:{...liftStop(floor),floor},floor:2}]])
+      const last=campusRoute(liftStop(2),true,destination,true).at(-1)!
+      expect(h.scene.location().x).toBeCloseTo(last.x)
+      expect(h.scene.location().z).toBeCloseTo(last.z)
+      expect(h.events.at(-1)).toEqual(['guide',null])
+    }
+  }
+})
