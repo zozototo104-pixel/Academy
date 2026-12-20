@@ -207,7 +207,7 @@ export function Hall(props:Actions&{office?:Snapshot;initialSession?:string;tick
       </div>}
       {data?.role==="STUDENT" && selected?.state==="active" && selected.lectures && selected.studyMode!=="AI_SELF_STUDY" &&
         <nav aria-label="خدمات قاعة المحاضرات" className="flex flex-wrap gap-2">
-          {([["meetings","لقاءاتي مع المشرف"],["recordings","المحاضرات المنشورة"]] as const).map(([view,label])=>
+          {([["meetings","لقاءاتي مع المشرف"],["recordings","المحاضرات المنشورة"],["papers","المحاضرات الورقية وملفات PDF"]] as const).map(([view,label])=>
             <button key={view} type="button" className={btn} onClick={()=>openService({
               href:"/campus/lectures/"+encodeURIComponent(selected.id)+"?view="+view,
               label:label+" · "+selected.title,

@@ -19,7 +19,7 @@ export function canOpenService(href: string) {
     || /^\/admin\?tab=campus(?:&section=(?:now|study|requests|staff|announcements|voice|library|prices|graduation))?$/.test(href) || href==="/admin"
     || /^\/supervisor(?:\?section=(?:students|lectures|review))?$/.test(href)
     || /^\/unit\/[a-zA-Z0-9_-]+$/.test(href)
-    || /^\/campus\/lectures\/[a-zA-Z0-9_-]+(?:\?view=(?:meetings|recordings))?$/.test(href)
+    || /^\/campus\/lectures\/[a-zA-Z0-9_-]+(?:\?view=(?:meetings|recordings|papers))?$/.test(href)
     || /^\/dashboard\/program\/[a-zA-Z0-9_-]+(?:\?(?:tab=(?:lectures|supervision|thesis)|section=(?:schedule|books|guides|assignments|units|exams|appeals)))?$/.test(href)
     || /^\/dashboard\?tab=(?:certs|thesis|researcher|lectures|messages|supervision)$/.test(href)
     || /^\/apply(?:\?(?:program=[^&#\s]+|tab=track))?$/.test(href)

@@ -17,7 +17,7 @@ function Work({title,rows,href,empty,open}:{open:(service:Service)=>void;title:s
   </section>
 }
 
-export function StudyTasks({programId,training=false}:{programId:string;training?:boolean}) {
+export function StudyTasks({programId,training=false,lectureReadingOnly=false}:{programId:string;training?:boolean;lectureReadingOnly?:boolean}) {
   const [turn,flip]=useState(0)
   const [book,read]=useState<Service|null>(null)
   const [service,show]=useState<Service|null>(null)
@@ -58,18 +58,18 @@ export function StudyTasks({programId,training=false}:{programId:string;training
   },[programId,revision])
   const next=plan?.reading?.find(unit=>unit.href)
   const others=plan?.reading?.filter(unit=>unit!==next) ?? []
-  return <section aria-label={training?"أنشطة التدريب":"خطة المذاكرة"} className="space-y-3 rounded-xl bg-slate-100 p-3 text-sm leading-6 text-slate-800 [overflow-wrap:anywhere]">
+  return <section aria-label={lectureReadingOnly?"المحاضرات الورقية":training?"أنشطة التدريب":"خطة المذاكرة"} className="space-y-3 rounded-xl bg-slate-100 p-3 text-sm leading-6 text-slate-800 [overflow-wrap:anywhere]">
     {training && <p className="rounded-lg bg-amber-100 p-2 font-bold">فتح الخطة لا يبدأ محاولة. الامتحان والتسليم الرسميان يُحفظان في سجل البرنامج.</p>}
     {service && <CampusService service={service} close={()=>{show(null);refresh(n=>n+1)}}/>}
     <ReadingDesk reading={!!book} turn={turn}/>
     {book ? <StudyBook onTurn={delta=>flip(n=>delta*(Math.abs(n)+1))} programId={programId} id={book.href.slice(6)}
       close={()=>{read(null);refresh(n=>n+1)}} full={()=>{show(book);read(null)}}/> : <>
     <header className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="font-bold text-slate-900">{training?"أنشطة البرنامج":"شو أقرأ وشو أحل؟"} {plan && '· '+plan.title}</h2>
+      <h2 className="font-bold text-slate-900">{lectureReadingOnly?"المحاضرات الورقية في برنامجك":training?"أنشطة البرنامج":"شو أقرأ وشو أحل؟"} {plan && '· '+plan.title}</h2>
       <button type="button" className={link} onClick={()=>refresh(n=>n+1)}>تحديث الخطة</button>
     </header>
-    {error ? <p role="alert">{error}</p> : !plan ? <p role="status">جارٍ جلب وحداتك وواجباتك وامتحاناتك…</p> : <>
-      <div className="grid gap-2 sm:grid-cols-3">
+    {error ? <p role="alert">{error}</p> : !plan ? <p role="status">{lectureReadingOnly?"جارٍ جلب الوحدات المتاحة…":"جارٍ جلب وحداتك وواجباتك وامتحاناتك…"}</p> : <>
+      <div className={lectureReadingOnly?"grid gap-2":"grid gap-2 sm:grid-cols-3"}>
         <section className="min-w-0 space-y-2 rounded-xl bg-white p-3">
           <h3 className="font-bold text-teal-900">القراءة</h3>
           <p>{plan.progress || "تعذّر التحقق من تقدّم الوحدات."}</p>
@@ -80,11 +80,11 @@ export function StudyTasks({programId,training=false}:{programId:string;training
           </details>}
           {plan.unitsHref && <button className={link} onClick={()=>open({href:plan.unitsHref!,label:"كل الوحدات"})}>كل الوحدات</button>}
         </section>
-        <Work open={open} title="الواجبات" rows={plan.assignments} href={plan.assignmentsHref} empty="لا يظهر واجب ينتظر تسليمك أو تعديلك."/>
+        {!lectureReadingOnly && <><Work open={open} title="الواجبات" rows={plan.assignments} href={plan.assignmentsHref} empty="لا يظهر واجب ينتظر تسليمك أو تعديلك."/>
         <Work open={open} title="الامتحانات" rows={plan.examsHref ? plan.exams : null} href={plan.examsHref}
-          empty={plan.passed ? 'اجتزت جميع الامتحانات الظاهرة ('+plan.passed+').' : 'لا يظهر امتحان منشور.'}/>
+          empty={plan.passed ? 'اجتزت جميع الامتحانات الظاهرة ('+plan.passed+').' : 'لا يظهر امتحان منشور.'}/></>}
       </div>
-      <p>{training?"اختر النشاط من برنامجك.":"يظهر مقعدك تلقائيًا عند الدراسة الفعلية."} فتح الخطة لا يبدأ امتحانًا ولا يسجّل حضورًا.</p>
+      <p>{lectureReadingOnly?"القراءة لا تسجّل حضور المحاضرة.":training?"اختر النشاط من برنامجك. فتح الخطة لا يبدأ امتحانًا ولا يسجّل حضورًا.":"يظهر مقعدك تلقائيًا عند الدراسة الفعلية. فتح الخطة لا يبدأ امتحانًا ولا يسجّل حضورًا."}</p>
     </>}
     </>}
   </section>

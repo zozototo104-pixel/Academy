@@ -32,6 +32,8 @@ test('the lecture board accepts only verified students of the current human prog
     programs = ['A']
     assert.match(await board('B', 'recordings'), /لم نجد تسجيلًا نشطًا/)
     assert.match(await board('A', 'recordings'), /A:recordings/)
+    assert.match(await board('B', 'papers'), /لم نجد تسجيلًا نشطًا/)
+    assert.match(await board('A', 'papers'), /A:papers/)
     assert.match(await board('A', 'meetings'), /A:meetings/)
     assert.match(await board('A', ['recordings','meetings']), /A:meetings/)
   `], { cwd: process.cwd(), stderr: 'pipe' })

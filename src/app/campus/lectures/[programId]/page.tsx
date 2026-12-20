@@ -17,6 +17,6 @@ export default async function LectureBoard({ params, searchParams }: {
     return <p dir="rtl">لم نجد تسجيلًا نشطًا بمحاضر بشري متاحًا لهذا الحساب في البرنامج المطلوب. ارجع للمقر وراجع حالة تسجيلك.</p>
   }
   return <main dir="rtl" className="min-h-dvh bg-slate-50 p-3 text-slate-900">
-    <LectureScreen user={{id:user.id,name:user.name,email:user.email,role:user.role}} programId={programId} initialView={view === "recordings" ? "recordings" : "meetings"} />
+    <LectureScreen user={{id:user.id,name:user.name,email:user.email,role:user.role}} programId={programId} initialView={view === "recordings" || view === "papers" ? view : "meetings"} />
   </main>
 }

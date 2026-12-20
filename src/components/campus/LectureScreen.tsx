@@ -3,10 +3,11 @@
 import {useEffect, useRef, useState, type ReactNode} from "react";
 import {ExternalMeeting,LectureHelp} from "./CampusJoin";
 import {ReadingDesk, StudyBook} from "./StudyBook";
+import {LecturePapers} from "./LecturePapers";
 import {StudentLectures} from "@/components/aact/StudentLectures";
 import {useAppStore,type AppUser} from "@/lib/store";
 
-type View = 'meetings' | 'recordings';
+type View = 'meetings' | 'recordings' | 'papers';
 
 // Keep the official player mounted so opening the book preserves the viewing position.
 function RecordingDesk({player,programId,unitId}:{player:ReactNode;programId:string;unitId?:string}) {
@@ -38,14 +39,14 @@ export function LectureScreen({user,programId,initialView}:{user:AppUser;program
   if(current?.id!==user.id)return <p role="status">جارٍ تجهيز السبورة…</p>;
   return <>
     <nav aria-label="نوع المحاضرات" className="mb-3 flex flex-wrap gap-2">
-      {([["meetings","لقاءاتي مع المشرف"],["recordings","المحاضرات المنشورة"]] as const).map(([value,label])=>
+      {([["meetings","لقاءاتي مع المشرف"],["recordings","المحاضرات المنشورة"],["papers","المحاضرات الورقية وملفات PDF"]] as const).map(([value,label])=>
         <button key={value} type="button" aria-pressed={view===value} onClick={()=>choose(value)}
           className="min-h-11 rounded-lg border px-3 font-bold aria-pressed:bg-teal-800 aria-pressed:text-white">{label}</button>)}
     </nav>
-    <StudentLectures key={programId+":"+view} programId={programId} campus={{
+    {view==="papers" ? <LecturePapers key={programId} programId={programId}/> : <StudentLectures key={programId+":"+view} programId={programId} campus={{
       view, help:<LectureHelp/>,
       renderExternalMeeting:join=><ExternalMeeting>{join}</ExternalMeeting>,
       renderRecording:(player,videoId,unitId)=><RecordingDesk key={videoId} player={player} programId={programId} unitId={unitId}/>,
-    }}/>
+    }}/>}
   </>;
 }
