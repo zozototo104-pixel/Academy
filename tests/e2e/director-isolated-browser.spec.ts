@@ -112,6 +112,22 @@ test('Director real browser on disposable database only',async({browser})=>{
     await admin.getByRole('button',{name:'تحقّق من قرار إعادة النظر الرسمي'}).click()
     await expect(admin.getByText('لم نجد قرار موافقة رسميًا جديدًا',{exact:false})).toBeVisible()
     expect((await db.campusDirectorRecommendation.findUniqueOrThrow({where:{id:rec.id}})).executionRef).toBeNull()
+    // Only after proving that approval did not change the source record,
+    // explicitly submit a new official request from the owned browser.
+    const reconsideration='Synthetic new reason for isolated reopening proof'
+    await student.getByPlaceholder('اكتب سبب التأخر باختصار ووضوح...').fill(reconsideration)
+    const [filed]=await Promise.all([
+      student.waitForResponse(r=>new URL(r.url()).pathname==='/api/reopen-appeals' && r.request().method()==='POST'),
+      student.getByRole('button',{name:'تقديم الالتماس',exact:true}).click(),
+    ])
+    expect(filed.status()).toBe(200)
+    const successor=await db.reopenAppeal.findFirstOrThrow({where:{userId:learner.id,programId:program,id:{not:appeal}}})
+    expect(successor).toMatchObject({userId:learner.id,programId:program,enrollmentId:enrollment.id,
+      semester:1,unitId:null,status:'PENDING',reason:reconsideration})
+    expect(await db.reopenAppeal.count({where:{userId:learner.id,programId:program}})).toBe(2)
+    expect((await db.reopenAppeal.findUniqueOrThrow({where:{id:appeal}})).status).toBe('REJECTED')
+    expect(await db.notificationOutbox.count({where:{idempotencyKey:'reopen-appeal-created:'+successor.id}})).toBe(1)
+    console.log('DIRECTOR_OFFICIAL_RESUBMISSION: new pending appeal saved; original rejection preserved')
     console.log('DIRECTOR_BROWSER_DISPOSABLE: actual logins, delayed arrival, text replay, draft, notice, approval and unchanged appeal passed')
   }finally{
     for(const c of contexts)await c.close()
@@ -119,7 +135,13 @@ test('Director real browser on disposable database only',async({browser})=>{
       await db.campusDirectorRecommendation.deleteMany({where:{ownerId:{in:ids}}})
       await db.campusDirectorBooking.deleteMany({where:{ownerId:{in:ids}}})
       await db.notification.deleteMany({where:{userId:{in:ids}}})
-      await db.reopenAppeal.deleteMany({where:{id:appeal}})
+      const ownedAppeals=await db.reopenAppeal.findMany({
+        where:{userId:{in:ids},programId:program},select:{id:true},
+      })
+      await db.notificationOutbox.deleteMany({where:{idempotencyKey:{in:ownedAppeals.flatMap(({id})=>[
+        'reopen-appeal-created:'+id,'reopen-appeal-created-sup:'+id,
+      ])}}})
+      await db.reopenAppeal.deleteMany({where:{userId:{in:ids},programId:program}})
       await db.enrollment.deleteMany({where:{programId:program}})
       await db.program.deleteMany({where:{id:program}})
       await db.user.deleteMany({where:{id:{in:ids}}})

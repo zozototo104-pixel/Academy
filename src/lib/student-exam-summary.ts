@@ -64,20 +64,9 @@ export async function studentExamSummary(userId: string, programId: string, unit
         else if (!unit) {
           const tuition = await enforceSemesterTuitionGate(userId,programId,semester)
           if (!tuition.ok) lines.push(tuition.error)
-          else {
-            // A saved readiness mark does not authorize a later exam after the
-            // preceding approval changes. The real exam route rechecks this.
-            const progression = semester >= 2
-              ? await (await import('./progression')).progressionGate(
-                db, {id:context.enrollment.id,userId,programId}, semester, context.program.category,
-              )
-              : null
-            if (progression && !progression.open)
-              lines.push(progression.reasons[0] || 'يجب تقديم امتحان الفصل السابق واعتماد نتيجته.')
-            else if (!(await calculateSemesterReadiness(userId,programId,semester)).readyMarked)
-              lines.push('لم تؤكد الجاهزية للامتحان في البرنامج بعد')
-            else if (todayAt && window.closesAt && !reviewPending) todayExam={id:exam.id,dueAt:window.closesAt.toISOString()}
-          }
+          else if (!(await calculateSemesterReadiness(userId,programId,semester)).readyMarked)
+            lines.push('لم تؤكد الجاهزية للامتحان في البرنامج بعد')
+          else if (todayAt && window.closesAt && !reviewPending) todayExam={id:exam.id,dueAt:window.closesAt.toISOString()}
         }
       } else lines.push('استنفدت المحاولات')
     }
