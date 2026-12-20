@@ -73,10 +73,17 @@ test('Director real browser on disposable database only',async({browser})=>{
     await db.campusDirectorBooking.update({where:{id:own.id},data:{
       startsAt:past,activeStartsAt:past,endsAt:new Date(endedBase.getTime()+12*60_000),
     }})
-    await student.reload()
-    await student.getByRole('button',{name:'ادخل إلى المكتب'}).click()
+    // Check the actual reviewer screen before the student joins, not just the API response.
+    await teacher.reload()
     const teacherChat=teacher.getByRole('region',{name:'المقابلة الكتابية الخاصة'})
     const studentChat=student.getByRole('region',{name:'المقابلة الكتابية الخاصة'})
+    await expect(teacher.getByText('بانتظار صاحب القضية · للتهيّؤ فقط',{exact:false})).toBeVisible()
+    await expect(teacher.locator('summary').filter({hasText:'إعادة فتح · الفصل 1'})).toBeVisible()
+    await expect(teacherChat).toHaveCount(0)
+    await expect(teacher.getByRole('button',{name:'إرسال التوصية للمراجعة'})).toHaveCount(0)
+    console.log('DIRECTOR_REVIEWER_PREP_UI: matched brief visible before entry, without chat or recommendation')
+    await student.reload()
+    await student.getByRole('button',{name:'ادخل إلى المكتب'}).click()
     await expect(teacherChat).toBeVisible({timeout:35_000})
     await expect(studentChat).toBeVisible()
     await teacher.locator('summary').filter({hasText:'إعادة فتح · الفصل 1'}).click()
