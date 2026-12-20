@@ -1,6 +1,7 @@
 import {db} from './db'
 import {supervisorAppealScope} from './supervisor-appeal-scope'
 import {staffLectureScope} from './campus-staff'
+import {readSupervisorTodayMeetings} from './campus-today-meetings'
 import {isLecturesEnabledForProgram} from './lectures/config'
 
 const HOUR=3_600_000
@@ -9,7 +10,7 @@ const future=(at:Date,ms:number)=>new Date(at.getTime()+ms)
 
 export async function readStaffToday(actor:{id:string;role:'ADMIN'|'SUPERVISOR'},at:Date) {
   const scope=await supervisorAppealScope(actor)
-  const [appeals,lectures]=await Promise.all([
+  const [appeals,lectures,meetings]=await Promise.all([
     // The canonical supervisor scope binds the current supervisor to each user/program pair.
     scope===null ? [] : db.reopenAppeal.findMany({
       where:{...scope,status:'PENDING',decisionDeadline:{gte:past(at,30*24*HOUR),lte:future(at,72*HOUR)}},
@@ -24,11 +25,12 @@ export async function readStaffToday(actor:{id:string;role:'ADMIN'|'SUPERVISOR'}
       orderBy:[{startsAt:'asc'},{id:'asc'}],
       take:50,
     }),
+    readSupervisorTodayMeetings(actor,at),
   ])
   const ids=[...new Set([...appeals.map(row=>row.programId),...lectures.map(row=>row.series.programId)])]
   const programs=ids.length ? await db.program.findMany({where:{id:{in:ids}},select:{id:true,titleAr:true}}) : []
   const names=new Map(programs.map(row=>[row.id,row.titleAr]))
-  return [
+  const scoped = [
     ...appeals.map(row=>({kind:'appeal' as const,programId:row.programId,resourceId:row.id,
       title:'التماس إعادة فتح بانتظار المراجعة',dueAt:row.decisionDeadline.toISOString()})),
     ...lectures.filter(row=>isLecturesEnabledForProgram(row.series.programId)).map(row=>({kind:'lecture' as const,
@@ -37,4 +39,5 @@ export async function readStaffToday(actor:{id:string;role:'ADMIN'|'SUPERVISOR'}
     const programTitle=names.get(task.programId)
     return programTitle ? [{...task,programTitle}] : []
   })
+  return [...scoped,...meetings]
 }
