@@ -33,7 +33,7 @@ import { deskFor, visits } from "./campus-services";
 import { CAMPUS_VISITOR_MODEL } from "./campus-avatars";
 import { campusDeskFromHash, campusDeskLink } from "./campus-desk-links";
 import type { CampusSceneApi } from "./campus-scene";
-import { TodayTasksBadge } from "./TodayTasksBadge";
+import { HallTodayTasks, TodayTasksBadge } from "./TodayTasksBadge";
 import { useCampusToday } from "./use-campus-today";
 import { fetchTodaySnapshot, recheckTodayArrival } from "./campus-today-response";
 import { taskKey, type CampusTodayTask } from "./campus-today-tasks";
@@ -707,6 +707,9 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
   const arrived=!!destination && (nearId===destination.id || hall===destination.id || (inLibrary && destination.id==="library"));
   const hallLabel=hall && hidden.includes(hall) ? undefined : halls.find(h=>h.id===hall)?.role;
 
+  const localTasks = (destination:string,selectedId?:string) => todayRead.status==="ready" &&
+    <HallTodayTasks tasks={todayRead.snapshot.tasks} destination={destination} programId={selectedId}
+      staff={todayViewer==="admin" || todayViewer==="supervisor"}/>;
   const todayBadge = !activity && !service && !library && !talkingTo && !showMap && !todayBusy && !todayManual &&
     <TodayTasksBadge viewer={todayViewer} directoryMode={simpleView}
           state={todayRead.status==="ready" ? {status:"ready",tasks:todayRead.snapshot.tasks} : {status:todayRead.status}}
@@ -757,7 +760,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
               <><p>اختر البرنامج لدخول القاعة</p>{data.programs.filter(p=>campusDoor(activity,data,p).access!=="hidden").map(p=>
                 <button key={p.id} className="block w-full rounded-xl bg-teal-800 p-3 text-white" onClick={()=>{pickDoorProgram(p.id);selectProgram(p.id)}}>{p.title}</button>)}</>}
           </div>
-        </section> : activity==="study-hall" ? <StudyRoom close={()=>{leaveHall();retry()}} programId={chosen?.study ? chosen.id : undefined}/> : activity && <Hall office={live} initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={hallData} openService={setService} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
+        </section> : activity==="study-hall" ? <StudyRoom today={localTasks(activity,chosen?.id)} close={()=>{leaveHall();retry()}} programId={chosen?.study ? chosen.id : undefined}/> : activity && <Hall today={localTasks(activity,chosen?.id)} office={live} initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={hallData} openService={setService} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
       {library && <CampusLibrary start={library} close={() => {
         setLibrary(null);
         if (!talkingTo) apiRef.current?.setPaused(false);
@@ -1041,7 +1044,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
             {data === null && <button type="button" onClick={retry} className="mb-2 text-sm text-amber-100">تعذّر تحديث الخدمات · أعد المحاولة</button>}
             {dialogueShortcuts}
           </div>}
-          {data && <CampusDesk greeting={greeting} context={<div className="py-2">
+          {data && <CampusDesk today={localTasks(talkingTo.id,greetingProgram?.id)} greeting={greeting} context={<div className="py-2">
           {officeLinkTools}
           <button type="button" onClick={openMap} className="mb-2 rounded-xl bg-white/10 p-2 text-xs">خريطة المقر والقاعات</button>
           {hub?.news?.[talkingTo.id] && <p className="whitespace-pre-line rounded-lg bg-amber-100 p-2 text-slate-900">{hub.news[talkingTo.id]}</p>}

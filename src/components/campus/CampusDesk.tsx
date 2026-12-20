@@ -144,6 +144,7 @@ function answerActions(reply: Reply) {
 }
 
 type Props = {
+  today?: ReactNode;
   greeting?: string;
   context?: ReactNode;
   shortcuts?: ReactNode;
@@ -155,7 +156,7 @@ type Props = {
   openService?: (service: Service) => void;
   move: (id: string, walk: boolean, question?: string) => void; canWalk: boolean;
 };
-export function CampusDesk({ greeting,context,shortcuts,profile,interest,prior,remember,onInterest,desk, data, program, initialQuestion = "", questions = [], openHall, openService, openLibrary, move, canWalk }: Props) {
+export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,prior,remember,onInterest,desk, data, program, initialQuestion = "", questions = [], openHall, openService, openLibrary, move, canWalk }: Props) {
   const [filter, setFilter] = useState("");
   const offers = data.cards.filter(card => card.label === "فتح طلب الالتحاق" && card.href.startsWith("/apply?program="));
   const normalize = (value: string) => value.replace(/[أإآ]/g, "ا").replace(/[ً-ْـ]/g, "").toLowerCase().trim();
@@ -332,6 +333,7 @@ export function CampusDesk({ greeting,context,shortcuts,profile,interest,prior,r
     <div role="tabpanel" id={tabId+"-chat-panel"} aria-labelledby={tabId+"-chat"} hidden={tab!=="chat"}
       className={tab==="chat"?"flex min-h-0 flex-1 flex-col":"hidden"}>
     <div ref={transcript} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3 pt-3 sm:px-4">
+    {today}
     {greeting && <p className={incoming+" mb-3"}>{greeting}</p>}
     <p className="mb-2 text-xs text-sky-100">قد يعالج مزوّد ذكاء المنصة نص السؤال الحالي. لا تكتب كلمات مرور أو أكواد إعفاء أو بيانات شخصية.</p>
     <div role="log" aria-label="رسائل المحادثة مع الموظف" className="mt-3 space-y-2">

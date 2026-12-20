@@ -192,7 +192,7 @@ const requests:Record<string,string>={
   meetings:"طلب موعد مع الإدارة",
   "lecture-hall":"استفسار عن لقاء أو مشكلة في دخول المحاضرة"
 };
-export function Hall(props:Actions&{office?:Snapshot;initialSession?:string;tickets?:HubState["tickets"];news?:string;id:string;close:()=>void;library:(s:Shelf)=>void}){
+export function Hall(props:Actions&{today?:React.ReactNode;office?:Snapshot;initialSession?:string;tickets?:HubState["tickets"];news?:string;id:string;close:()=>void;library:(s:Shelf)=>void}){
   const {id,close,library,choose,data,openService}=props;
   const modal=useRef<HTMLDialogElement>(null);
   const [program,pick]=useState("");
@@ -203,6 +203,7 @@ export function Hall(props:Actions&{office?:Snapshot;initialSession?:string;tick
   const labels:Record<string,string>={graduation:"فتح الشهادات",alumni:"فتح الشهادات",meetings:"فتح الإشراف","research-centre":"بحث التخرج","lecture-hall":"فتح المحاضرات",practice:"فتح التقييمات"};
   return <dialog data-campus-window="room" dir="rtl" ref={modal} onCancel={close} className="m-auto max-h-[90dvh] w-[min(92vw,740px)] space-y-4 overflow-auto rounded-2xl bg-slate-50 p-5 text-slate-900 backdrop:bg-black/75">
     <header className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-slate-50 py-1"><h2 className="text-xl font-bold">{halls.find(h=>h.id===id)?.role}</h2><button onClick={close}>عودة للمقر ×</button></header>
+    {props.today}
     {(id==="graduation"||id==="alumni") && selected?.state==="GRADUATED" && data?.cards.map(c=>
       c.completionId && c.programId===selected.id && <section key={c.completionId}
         className="space-y-3 rounded-xl border-4 border-double border-amber-500 bg-[#132443] p-5 text-center text-white">

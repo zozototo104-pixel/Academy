@@ -98,7 +98,7 @@ test('undated unpaid invoice shows as awaiting payment, after dated tasks, no in
 })
 test('hall context shows that place tasks only',()=>{
   const cleaned=validTodayTasks([...tasks] as never)
-  const html=renderToStaticMarkup(<HallTodayTasks tasks={cleaned} destination="faculty-exams"/>)
+  const html=renderToStaticMarkup(<HallTodayTasks tasks={cleaned} destination="faculty-exams" programId="p1"/>)
   expect(html).toContain('مهامك هنا')
   expect(html).toContain('امتحان الوحدة')
   expect(html).not.toContain('فاتورة')
@@ -163,4 +163,19 @@ test('financial reminder without a date cannot trigger or inflate the red badge'
   const mixed=render({state:{status:'ready',tasks:[invoice,tasks[0]]}})
   expect(mixed).toContain('عليك اليوم')
   expect(mixed).not.toContain('غيرها')
+})
+
+test('room and office tasks stay in the selected program even with identical names and resource ids',()=>{
+  for(const [kind,destination] of [['assignment','study-hall'],['lecture','lecture-hall'],['exam','faculty-exams'],['payment','finance-scholarships']]){
+    const records=validTodayTasks(['first','second'].map(programId=>({
+      kind,programId,programTitle:'نفس البرنامج',title:'work-'+programId,resourceId:'same',dueAt:soon(600000),
+    })))
+    expect(records).toHaveLength(2)
+    const panel=(programId?:string)=>renderToStaticMarkup(<HallTodayTasks tasks={records} destination={destination} programId={programId}/>)
+    expect(panel()).toBe('')
+    expect(panel('first')).toContain('work-first')
+    expect(panel('first')).not.toContain('work-second')
+    expect(panel('second')).toContain('work-second')
+    expect(panel('unrelated')).toBe('')
+  }
 })

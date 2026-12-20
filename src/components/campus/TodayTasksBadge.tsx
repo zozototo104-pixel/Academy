@@ -69,14 +69,17 @@ export function TodayTasksBadge({viewer,state,onWalkSelf,onWalkAuto,onRetry,dire
 }
 
 // On arrival at a hall/desk: that place's other tasks, in its own context.
-export function HallTodayTasks({tasks,destination}:{
-  tasks:CampusTodayTask[]; destination:string;
+export function HallTodayTasks({tasks,destination,programId,staff=false}:{
+  tasks:CampusTodayTask[]; destination:string; programId?:string|null; staff?:boolean;
 }) {
-  const mine=tasksForDestination(tasks,destination);
+  const mine=tasksForDestination(tasks,destination).filter(task=>
+    task.scope==="general" || staff || (!!programId && task.programId===programId));
   if(!mine.length)return null;
   return <section aria-label="مهامك هنا" className="space-y-1 rounded-xl bg-white/85 p-3 text-slate-900">
-    <h3 className="text-sm font-bold">مهامك هنا</h3>
-    <ul className="space-y-1 text-sm">{mine.map(task=>
-      <li key={taskKey(task)}>{shortPhrase(task)} · {task.title}</li>)}</ul>
+    <details>
+      <summary className="min-h-11 cursor-pointer py-3 text-sm font-bold">مهامك هنا · {mine.length}</summary>
+      <ul className="max-h-[30dvh] space-y-2 overflow-auto text-sm [overflow-wrap:anywhere]">{mine.map(task=>
+        <li key={taskKey(task)}>{staff && task.programName+" · "}{shortPhrase(task)} · {task.title}</li>)}</ul>
+    </details>
   </section>;
 }
