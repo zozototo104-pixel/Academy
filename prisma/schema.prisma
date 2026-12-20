@@ -4562,3 +4562,22 @@ model CampusDirectorBooking {
   @@index([ownerId, startsAt])
   @@index([state, startsAt, endsAt])
 }
+
+model CampusDirectorRecommendation {
+  id            String   @id @default(cuid())
+  bookingId     String   @unique
+  ownerId       String
+  programId     String?
+  caseId        String
+  caseType      String
+  caseDecidedAt DateTime
+  authorId      String
+  approverId    String
+  rationale     String
+  status        String   @default("PENDING")
+  decidedAt     DateTime?
+  createdAt     DateTime @default(now())
+
+  @@index([approverId, status, createdAt])
+  @@index([ownerId, createdAt])
+}

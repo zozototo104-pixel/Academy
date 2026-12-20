@@ -1,0 +1,32 @@
+import {notFound} from 'next/navigation'
+import {getCurrentUser} from '@/lib/auth'
+import {db} from '@/lib/db'
+import {directorRecommendationConfig,directorRecommendationId} from '@/lib/campus-director-recommendations'
+import {DirectorRecommendationDecision} from '@/components/campus/DirectorRecommendationDecision'
+export const dynamic='force-dynamic'
+
+export default async function DirectorRecommendationPage({params}:{params:Promise<{id:string}>}){
+  const config=directorRecommendationConfig(process.env)
+  if(!config)notFound()
+  const actor=await getCurrentUser()
+  if(!actor||actor.role!=='ADMIN'||actor.status!=='ACTIVE'||actor.id!==config.approver)notFound()
+  const {id}=await params
+  if(!directorRecommendationId.test(id))notFound()
+  const row=await db.campusDirectorRecommendation.findFirst({
+    where:{id,approverId:actor.id},select:{id:true,caseType:true,programId:true,rationale:true,status:true},
+  })
+  if(!row)notFound()
+  const title=row.programId?await db.program.findUnique({where:{id:row.programId},select:{titleAr:true}}):null
+  return <main dir="rtl" className="mx-auto min-h-screen max-w-3xl space-y-5 bg-[#f6f3eb] p-5 text-slate-900 sm:p-8">
+    <nav aria-label="التوصيات"><a href="/admin" className="font-semibold underline">العودة إلى الإدارة</a></nav>
+    <header className="rounded-2xl bg-[#102824] p-5 text-white">
+      <p>مكتب الدكتور محمد · معاينة خاصة</p><h1 className="mt-1 text-3xl font-black">التوصيات</h1>
+    </header>
+    <article className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5">
+      <h2 className="text-xl font-bold">{row.caseType==='INSTALLMENT_REJECTED'?'توصية بشأن رفض التقسيط':'توصية بشأن رفض إعادة الفتح'}</h2>
+      {title&&<p>البرنامج: {title.titleAr}</p>}
+      <p className="whitespace-pre-wrap break-words">{row.rationale}</p>
+      <DirectorRecommendationDecision id={row.id} initial={row.status}/>
+    </article>
+  </main>
+}
