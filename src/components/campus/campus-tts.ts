@@ -9,8 +9,10 @@ export function campusLocalArabicVoice(synth: SpeechSynthesis) {
 // Mobile engines sometimes finish speaking without dispatching "end".
 // Keep a strong reference to each short utterance and advance it only once.
 export function speakCampusReply(synth: SpeechSynthesis, answer: string, pitch: number, done: () => void) {
-  const voice = campusLocalArabicVoice(synth)
-  if (!voice) return null
+  const localVoice = campusLocalArabicVoice(synth)
+  if (!localVoice) return null
+  // Keep the validated voice non-optional in the deferred reader.
+  const voice: SpeechSynthesisVoice = localVoice
   const words = answer.trim().split(/\s+/)
   const parts: string[] = []
   for (const word of words) {
