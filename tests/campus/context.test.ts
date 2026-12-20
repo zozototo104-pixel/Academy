@@ -59,6 +59,7 @@ describe('campus context isolation', () => {
             {id:'foreign',userId:'other',program:'Foreign award',enrollmentId:'en1',enrollment:{userId:'s1',programId:'p1'}},
             {id:'conflict',userId:'s1',program:'Conflict award',admissionId:'a1',enrollmentId:'en2',enrollment:{userId:'s1',programId:'p2'}},
             {id:'ambiguous',userId:'s1',program:'Standalone award'},
+            {id:'legacy',userId:'s1',legacy:true,type:'PROGRAM_COMPLETION',program:'Older completion',serial:'QA-1'},
           ] : []
         }},
         payment:{findMany:async q=>{
@@ -166,6 +167,7 @@ describe('campus context isolation', () => {
       assert.ok(pending[0].detail.includes('رسوم غير موثقة'))
       const awards = scoped.cards.filter(c=>c.label==='فتح الشهادات')
       assert.deepEqual(awards.map(c=>[c.title,c.programId]),[['Award B','p2'],['Award A','p1'],['Standalone award',undefined]])
+      assert.deepEqual(scoped.cards.filter(c=>c.completionId).map(c=>[c.completionId,c.title]),[['legacy','Older completion']])
       const bill = scoped.cards.find(c=>c.title==='فاتورة direct')
       assert.equal(bill?.programId,'p2')
       assert.equal(bill?.detail,'Course B · 39.00 USD')

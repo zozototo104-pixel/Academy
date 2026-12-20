@@ -567,7 +567,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   // A newer award of another type must not hide the completion certificate.
   const presentedCertificates = new Set<string | null>()
   const presentedCompletions = new Set<string | null>()
-  const held = new Map<string | null, CampusCard>()
+  const held = new Map<string | null, { card: CampusCard; ceremony: boolean }>()
   for (const certificate of certificates) {
     const application = certificate.admissionId ? byAdmission.get(certificate.admissionId) : null
     if (certificate.userId !== user.id && (certificate.userId !== null || (!application && certificate.enrollment?.userId !== user.id))) continue
@@ -594,10 +594,10 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const eligibility = await evaluateCertificateRecordEligibility(certificate)
     if (!eligibility.ok) {
       const heldProgramId = showCompletion ? ceremonyProgramId : generalProgramId
-      if (isCompletion && !held.has(heldProgramId)) {
-        held.set(heldProgramId, { desk: 'research', title: certificate.program, programId: heldProgramId ?? undefined,
+      if (isCompletion && (!held.has(heldProgramId) || (showCompletion && !held.get(heldProgramId)?.ceremony))) {
+        held.set(heldProgramId, { ceremony: showCompletion, card: { desk: 'research', title: certificate.program, programId: heldProgramId ?? undefined,
           detail: 'بانتظار التحقق من الاستحقاق. ' + (eligibility.error || 'تواصل مع مكتب الشهادات لمراجعة السجل.'),
-          href: '/dashboard?tab=certs', label: 'مراجعة استحقاق الشهادة' })
+          href: '/dashboard?tab=certs', label: 'مراجعة استحقاق الشهادة' } })
       }
       continue
     }
@@ -611,7 +611,10 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
         ceremony ? (ceremony.completedAt?'اكتمل الحفل وتم الاستلام':'بدأ الحفل ولم يتم الاستلام بعد'):''].filter(Boolean).join(' · '),
       href: '/dashboard?tab=certs', label: showGeneral ? 'فتح الشهادات' : 'شهادة إتمام البرنامج' })
   }
-  for (const [id, card] of held) if (!presentedCompletions.has(id)) cards.push(card)
+  // A held general record is a fallback, not a second status for a displayed award.
+  for (const [id, { card, ceremony }] of held) {
+    if (!presentedCompletions.has(id) && (ceremony || !presentedCertificates.has(id))) cards.push(card)
+  }
   // Progress, semester-end/appeal state and installment state as live cards.
   try {
     const own = enrollments.filter(e => canReadEnrollmentStudy(e) && (!selectedProgramId || e.programId === selectedProgramId))
