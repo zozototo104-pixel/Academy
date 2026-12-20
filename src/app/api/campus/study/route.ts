@@ -119,6 +119,8 @@ export async function GET(req:NextRequest){
     const user=await getCurrentUser()
     if(!user)return denied()
     if(user.role!=='ADMIN'&&user.role!=='SUPERVISOR'&&!isVerifiedStudent(user))return denied()
+    const limited=await campusRateLimitResponse(req,'study',headers,user.id)
+    if(limited)return limited
     if(user.role==='STUDENT'){
       // The hall is only for active students with a program. A graduate
       // (completed/certified, no active enrollment) is told so from their
@@ -135,8 +137,6 @@ export async function GET(req:NextRequest){
         return result({code:'NO_ACTIVE_PROGRAM',error:'قاعة المذاكرة مفتوحة للطلاب النشطين الذين لديهم برنامج فقط.'},403)
       }
     }
-    const limited=await campusRateLimitResponse(req,'study',headers,user.id)
-    if(limited)return limited
     const rows=await db.campusPresence.findMany({where:{room:STUDY_ROOM,updatedAt:{gte:cutoff()}},orderBy:{seat:'asc'},
       select:{seat:true,social:true,tab:true}})
     const seated=rows.flatMap(r=>{
