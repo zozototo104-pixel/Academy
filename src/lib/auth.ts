@@ -18,6 +18,8 @@ export async function createSession(userId: string) {
   const expiresAt = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000)
   await db.session.create({ data: { token: tokenHash, userId, expiresAt } })
   const store = await cookies()
+  // A new login must not inherit a previous account's display-only status.
+  store.delete(STATUS_COOKIE)
   store.set(SESSION_COOKIE, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
@@ -60,6 +62,7 @@ export async function destroySession() {
   try {
     const store = await cookies()
     store.delete(SESSION_COOKIE)
+    store.delete(STATUS_COOKIE)
   } catch {
     // قد يفشل حذف الكوكي خارج سياق استجابة صالح؛ حذف الجلسة من قاعدة البيانات يكفي كإبطال.
   }
