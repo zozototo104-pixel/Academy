@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { InRoomAction, canOpenService, PaymentGuide, ServiceFallback, type Service } from "./CampusService";
 import {campusSuggestions} from "../../lib/campus-suggestions";
 import { visits } from "./campus-services";
@@ -142,6 +142,9 @@ function answerActions(reply: Reply) {
 }
 
 type Props = {
+  greeting?: string;
+  context?: ReactNode;
+  shortcuts?: ReactNode;
   profile?:Profile;
   interest?:string;prior?:string;remember?:(topic:string)=>void;onInterest?:(id:string)=>void;
   desk: string; data: VisitData; program?: Program; initialQuestion?: string; questions?: string[];
@@ -150,7 +153,7 @@ type Props = {
   openService?: (service: Service) => void;
   move: (id: string, walk: boolean, question?: string) => void; canWalk: boolean;
 };
-export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, data, program, initialQuestion = "", questions = [], openHall, openService, openLibrary, move, canWalk }: Props) {
+export function CampusDesk({ greeting,context,shortcuts,profile,interest,prior,remember,onInterest,desk, data, program, initialQuestion = "", questions = [], openHall, openService, openLibrary, move, canWalk }: Props) {
   const [filter, setFilter] = useState("");
   const offers = data.cards.filter(card => card.label === "فتح طلب الالتحاق" && card.href.startsWith("/apply?program="));
   const normalize = (value: string) => value.replace(/[أإآ]/g, "ا").replace(/[ً-ْـ]/g, "").toLowerCase().trim();
@@ -161,9 +164,11 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
       onClick={event=>{
         const review=event.currentTarget.closest("#campus-dialogue-content")?.querySelector<HTMLDetailsElement>("[data-campus-review]");
         if (!review) return;
-        review.open=true;
-        (review.querySelector("textarea") || review.querySelector("button"))?.focus();
-        review.scrollIntoView({block:"center"});
+        if (tab === "options") focusReview(review);
+        else {
+          reviewTarget.current = review;
+          switchTab("options");
+        }
       }}>{label}</button>;
     const study = data.programs.find(p=>p.study && p.id===academicProgram?.id &&
       href==="/dashboard/program/"+encodeURIComponent(p.id)+"?section=units");
@@ -185,17 +190,55 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
   const [submitted, setSubmitted] = useState("");
   const [reply, setReply] = useState<Reply>();
   const [pending, setPending] = useState(false);
+  const [history, setHistory] = useState<Array<{ question: string; answer: string }>>([]);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [tab, setTab] = useState<"chat" | "options">("chat");
+  const tabId = useId();
+  const tabList = useRef<HTMLDivElement>(null);
+  const reviewTarget = useRef<HTMLDetailsElement | null>(null);
+  function focusReview(review: HTMLDetailsElement) {
+    review.open=true;
+    (review.querySelector("textarea") || review.querySelector("button"))?.focus();
+    review.scrollIntoView({block:"center"});
+  }
+  useEffect(() => {
+    if (tab !== "options" || !reviewTarget.current) return;
+    const review = reviewTarget.current;
+    reviewTarget.current = null;
+    if (review.isConnected) focusReview(review);
+  }, [tab]);
+  function switchTab(next: "chat" | "options") {
+    if (next==="options") setVoiceOpen(false);
+    setTab(next);
+  }
+  const voiceId = useId();
+  const transcript = useRef<HTMLDivElement>(null);
+  const activeTurn = useRef<HTMLDivElement>(null);
+  const completed = useRef(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => {
     const current = request.current;
     request.current = null;
     current?.abort();
   }, []);
+  useEffect(() => {
+    const scroll = transcript.current;
+    const turn = activeTurn.current;
+    if (scroll && turn) {
+      scroll.scrollTop += turn.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 8;
+    }
+  }, [submitted, pending, tab]);
   const ask = async (text: string, voice = false) => {
     const asked = text.trim();
     if (!asked || request.current) return;
     const controller = new AbortController();
     request.current = controller;
+    setTab("chat");
+    if (completed.current && reply && submitted) {
+      const previousTurn = { question: submitted, answer: reply.answer };
+      setHistory(turns => [...turns.slice(-7), previousTurn]);
+    }
+    completed.current = false;
     setPending(true);
     setQuestion(asked);
     setSubmitted(asked);
@@ -210,6 +253,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
       const result = await res.json();
       if (request.current !== controller) return;
       if (res.ok && typeof result?.answer === "string") {
+        completed.current = true;
         setReply(result);
         setQuestion("");
         const matches = offers.filter(card => normalize(asked).includes(normalize(card.title)));
@@ -262,33 +306,41 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
         : "لا تظهر منح عامة متاحة حاليًا."
       : data.grantStatus === "unverified" ? "تعذّر التحقق من كل المنح الآن. القائمة الظاهرة قد لا تكون كاملة." : null
     : null;
-  return <>
+  const canOfferVoice = !!data.name && data.role!=="VISITOR" && data.role!=="UNVERIFIED" && data.role!=="DISABLED" &&
+    (!data.programs.length || data.programs.some(p=>p.state!=="EXPIRED")) && (profile?.voice!==false || data.admin);
+  const outgoing = "ms-auto w-fit max-w-[92%] whitespace-pre-line break-words rounded-2xl rounded-ee-sm bg-teal-800 px-3.5 py-2.5 text-sm leading-6 text-white [overflow-wrap:anywhere]";
+  const incoming = "me-auto w-fit max-w-[94%] whitespace-pre-line break-words rounded-2xl rounded-es-sm border border-sky-200/15 bg-[#182941] px-3.5 py-2.5 text-sm leading-6 text-slate-100 [overflow-wrap:anywhere]";
+  return <div dir="rtl" className="flex min-h-0 flex-1 flex-col">
+    <div ref={tabList} role="tablist" aria-label="الحوار وخيارات الموظف"
+      className="flex shrink-0 gap-1 border-b border-white/10 bg-[#111e31] px-3 sm:px-4"
+      onKeyDown={event=>{
+        if (!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
+        event.preventDefault();
+        const next = event.key==="Home"?"chat":event.key==="End"?"options":tab==="chat"?"options":"chat";
+        switchTab(next);
+        tabList.current?.querySelector<HTMLButtonElement>(next==="chat"?"[data-tab=chat]":"[data-tab=options]")?.focus();
+      }}>
+      {(["chat","options"] as const).map(name=><button key={name} type="button" role="tab" data-tab={name}
+        id={tabId+"-"+name} aria-controls={tabId+"-"+name+"-panel"} aria-selected={tab===name} tabIndex={tab===name?0:-1}
+        className="min-h-11 rounded-t-lg border-b-2 border-transparent px-3 text-sm font-bold text-slate-300 focus-visible:outline-2 focus-visible:outline-teal-300 aria-selected:border-teal-300 aria-selected:text-white"
+        onClick={()=>switchTab(name)}>{name==="chat"?"المحادثة":"خيارات الموظف"}</button>)}
+    </div>
+    <div role="tabpanel" id={tabId+"-chat-panel"} aria-labelledby={tabId+"-chat"} hidden={tab!=="chat"}
+      className={tab==="chat"?"flex min-h-0 flex-1 flex-col":"hidden"}>
+    <div ref={transcript} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3 pt-3 sm:px-4">
+    {greeting && <p className={incoming+" mb-3"}>{greeting}</p>}
     <p className="mb-2 text-xs text-sky-100">قد يعالج مزوّد ذكاء المنصة نص السؤال الحالي. لا تكتب كلمات مرور أو أكواد إعفاء أو بيانات شخصية.</p>
-    {switchCard && <section className="mb-3 rounded-xl border border-amber-200/40 bg-slate-900/60 p-3 text-sm">
-      <strong>{switchCard.title}</strong>
-      <p className="my-2 leading-6">{switchCard.detail}</p>
-      {action(switchCard.href, "مراجعة التحويل المجاني")}
-    </section>}
-    {data.admin&&openHall&&<div className="mb-3 flex flex-wrap gap-2">
-      <strong>متابعة الإدارة · {data.name}</strong>
-      {halls.filter(h=>h.id==="study-hall"||h.id==="lecture-hall").map(h=>
-        <button type="button" key={h.id} className="rounded-lg bg-teal-700 p-2" onClick={()=>openHall(h,false)}>متابعة {h.role}</button>)}
+    <div role="log" aria-label="رسائل المحادثة مع الموظف" className="mt-3 space-y-2">
+    {history.map((turn,i)=><div key={i} className="space-y-2">
+      <p className={outgoing}><span className="sr-only">أنت: </span>{turn.question}</p>
+      <p className={incoming}><span className="sr-only">الموظف: </span>{turn.answer}</p>
+    </div>)}
+    {submitted && <div ref={activeTurn} className="space-y-2">
+      <p className={outgoing}><span className="sr-only">أنت: </span>{submitted}</p>
+      {pending && <p role="status" className={incoming}>جارٍ تجهيز الرد…</p>}
     </div>}
-    <form className="mb-2 flex gap-2" onSubmit={e => { e.preventDefault(); void ask(question); }}>
-      <input value={question} onChange={e => setQuestion(e.target.value)} disabled={pending} maxLength={500}
-        className="min-w-0 flex-1 rounded-xl border border-white/30 bg-white/10 px-3 py-2 text-base" autoComplete="off"
-        aria-label="سؤال للدليل" placeholder={reply ? "تابع بسؤال آخر…" : "اكتب سؤالك للموظف…"} />
-      <button disabled={!question.trim() || pending} className="rounded-xl bg-teal-700 px-4 disabled:opacity-50">{pending ? "لحظة…" : "اسأل"}</button>
-    </form>
-    {questions.length > 0 && <div aria-label="أسئلة مقترحة" className="mb-2 flex flex-wrap gap-2">
-      {campusSuggestions(desk,data,academicProgram,questions).map(text => <button key={text} type="button" disabled={pending}
-        className="rounded-full bg-[#1b2c4d] px-3 py-2 text-sm hover:bg-[#24365c] disabled:opacity-50"
-        onClick={() => { void ask(text); }}>{text}</button>)}
-    </div>}
-    {profile?.faq.map(({q},i)=><button key={i} className="m-1 rounded-lg bg-teal-800 p-2 text-sm" disabled={pending} onClick={()=>void ask(q)}>{q}</button>)}
-    {data.name && data.role!=="VISITOR" && data.role!=="UNVERIFIED" && data.role!=="DISABLED" && (!data.programs.length || data.programs.some(p=>p.state!=="EXPIRED")) && <CampusPass plan="voice" disabledOffice={profile?.voice===false}><CampusCall desk={desk} programId={academicProgram?.id} allowLive={profile?.ai!==false} pitch={profile?.pitch} ask={text=>ask(text,true)} disabled={pending} /></CampusPass>}
-    {reply && <div aria-live="polite" className="my-2 whitespace-pre-line rounded-xl bg-sky-900/50 p-3 text-sm leading-6">
-      <div className="mb-2 text-xs text-sky-100">{submitted}</div>
+    {reply && <div className={incoming+" my-2"}>
+      <span className="sr-only">الموظف: </span>
       {reply.source && <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : reply.intent === "exam-records" ? "من سجلّ امتحانات برنامجك" : "من دليل المقر والبيانات المتاحة"}</div>}
       {reply.source==="ai" ? reply.answer.split("\n\nشرح إضافي\n").map((part,i)=>i===0
         ? <p key={i} className="text-base leading-7 text-white">{part}</p>
@@ -330,6 +382,44 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
         {canWalk && <button type="button" className="p-2 text-amber-200" onClick={() => move(target.id,true,submitted)}>أرشدني مشيًا</button>}
       </div>}
     </div>}
+    </div>
+    </div>
+    <div className="shrink-0 border-t border-white/15 bg-[#101e31] px-3 pb-[max(.75rem,env(safe-area-inset-bottom))] pt-2.5 sm:px-4">
+      {canOfferVoice && voiceOpen && <div id={voiceId} className="max-h-[24dvh] overflow-y-auto">
+        <CampusPass plan="voice" disabledOffice={profile?.voice===false}><CampusCall desk={desk} programId={academicProgram?.id} allowLive={profile?.ai!==false} pitch={profile?.pitch} ask={text=>ask(text,true)} disabled={pending} /></CampusPass>
+      </div>}
+      <form aria-label="إرسال سؤال للموظف" className="flex min-w-0 items-center gap-2" onSubmit={e => { e.preventDefault(); void ask(question); }}>
+        <input value={question} onChange={e => setQuestion(e.target.value)} disabled={pending} maxLength={500}
+          className="min-h-11 min-w-0 flex-1 rounded-2xl border border-white/25 bg-white/10 px-3 text-base placeholder:text-slate-300 focus-visible:outline-2 focus-visible:outline-teal-300" autoComplete="off"
+          aria-label="سؤال للدليل" placeholder={reply ? "تابع بسؤال آخر…" : "اكتب سؤالك للموظف…"} />
+        {canOfferVoice && <button type="button" aria-controls={voiceOpen?voiceId:undefined} aria-expanded={voiceOpen}
+          onClick={()=>setVoiceOpen(value=>!value)}
+          className="min-h-11 shrink-0 rounded-xl border border-white/20 px-2.5 text-sm font-bold hover:bg-white/10">{voiceOpen?"أخفِ الصوت":"الصوت"}</button>}
+        <button type="submit" disabled={!question.trim() || pending}
+          className="min-h-11 shrink-0 rounded-xl bg-teal-700 px-3 text-sm font-bold disabled:opacity-50">{pending ? "لحظة…" : "إرسال"}</button>
+      </form>
+    </div>
+    </div>
+    <div role="tabpanel" id={tabId+"-options-panel"} aria-labelledby={tabId+"-options"} hidden={tab!=="options"}
+      className={tab==="options"?"min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3 sm:px-4":"hidden"}>
+      {context}
+    {switchCard && <section className="mb-3 rounded-xl border border-amber-200/40 bg-slate-900/60 p-3 text-sm">
+      <strong>{switchCard.title}</strong>
+      <p className="my-2 leading-6">{switchCard.detail}</p>
+      {action(switchCard.href, "مراجعة التحويل المجاني")}
+    </section>}
+    {data.admin&&openHall&&<div className="mb-3 flex flex-wrap gap-2">
+      <strong>متابعة الإدارة · {data.name}</strong>
+      {halls.filter(h=>h.id==="study-hall"||h.id==="lecture-hall").map(h=>
+        <button type="button" key={h.id} className="rounded-lg bg-teal-700 p-2" onClick={()=>openHall(h,false)}>متابعة {h.role}</button>)}
+    </div>}
+    {questions.length > 0 && <div aria-label="أسئلة مقترحة" className="mb-2 flex flex-wrap gap-2">
+      {campusSuggestions(desk,data,academicProgram,questions).map(text => <button key={text} type="button" disabled={pending}
+        className="rounded-full bg-[#1b2c4d] px-3 py-2 text-sm hover:bg-[#24365c] disabled:opacity-50"
+        onClick={() => { void ask(text); }}>{text}</button>)}
+    </div>}
+    {profile?.faq.map(({q},i)=><button key={i} className="m-1 rounded-lg bg-teal-800 p-2 text-sm" disabled={pending} onClick={()=>void ask(q)}>{q}</button>)}
+
     {desk === "advisor" && program?.supervisor && !program.applicantOnly && program.supervisor !== "المشرف الأكاديمي الذكي" &&
       <MessageDraft key={"meeting-" + program.id} program={program} office="الإشراف" question={submitted} meeting />}
     {!data.admin && data.role!=="UNVERIFIED" && data.name && (reply || desk === "administration" || desk === "support") &&
@@ -345,5 +435,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
         {desk === "reception" && <button type="button" className="p-2 text-amber-200" onClick={() => move(c.desk === "exams-appeals" ? "faculty-exams" : c.desk,false)}>زيارة المكتب</button>}
       </div>)}
     </details>}
-  </>;
+    {shortcuts}
+    </div>
+  </div>;
 }

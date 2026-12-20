@@ -493,6 +493,38 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     canvasRef.current?.focus({preventScroll:true});
   };
   const floorIndex=wing?2:up?1:0;
+  const officeLinkTools = talkingTo && (
+    <div className="mb-2">
+      <button type="button" className="rounded-full bg-white/10 px-3 py-1.5 text-xs" onClick={() => {
+        const link = campusDeskLink(talkingTo.id);
+        if (link) setShareLink(new URL(link, window.location.origin).href);
+      }}>رابط المكتب</button>
+    {shareLink && <input aria-label="رابط المكتب للمشاركة" dir="ltr" readOnly value={shareLink}
+      onFocus={event => event.currentTarget.select()}
+      className="mb-2 w-full min-w-0 rounded-xl bg-white/10 p-2 text-sm" />}
+    </div>
+  );
+  const dialogueShortcuts = talkingTo && <>
+  {talkingTo.id === "reception" && !data?.staffSummary && (
+    <div className="mb-3">
+      <div className="grid gap-2">
+        {visits.map(v => (
+          <div className="flex gap-1.5" key={v.id}>
+            <button type="button" onClick={() => visit(v.id)} className="flex-1 rounded-xl border border-teal-300/25 bg-teal-900 px-2 py-2 text-sm font-bold hover:bg-teal-700">{v.label}</button>
+            {status === "ready" && <button type="button" onClick={() => move(deskFor(v.id)?.id ?? "reception",true)} className="rounded-xl bg-white/10 px-3 text-xs text-amber-100">دلّني مشيًا</button>}
+          </div>
+        ))}
+      </div>
+    </div>
+  )}
+  <div className="flex flex-wrap gap-2">
+    {talkingTo.id !== "reception" && (
+      <button type="button" onClick={() => visit("reception")} className="rounded-full px-3 py-2 text-sm text-amber-200">خدمة أخرى من الاستقبال</button>
+    )}
+    {talkingTo.id === "admissions-officer" && <button type="button" onClick={() => visit("pay")} className="rounded-full bg-teal-800 px-3 py-2 text-sm">انتقل إلى مسؤولة الدفع</button>}
+    {talkingTo.id === "academic-supervisor" && <button type="button" onClick={() => visit("contact")} className="rounded-full bg-teal-800 px-3 py-2 text-sm">اصعد إلى مكتب المشرف</button>}
+  </div>
+  </>;
   const showVisitNav = status === "ready" && !talkingTo && !showMap;
   const interestCard=data?.cards.find(c=>c.label==="فتح طلب الالتحاق" && c.programId===interest);
   const arrived=!!destination && (nearId===destination.id || hall===destination.id || (inLibrary && destination.id==="library"));
@@ -767,7 +799,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
 
       {talkingTo && (
         <section
-          className={`absolute inset-x-0 bottom-0 z-50 ${simpleView ? "max-h-[75dvh]" : "max-h-[44dvh]"} sm:max-h-[85dvh] overflow-y-auto rounded-t-3xl border-t border-[#c9a45c]/50 bg-[#0d1628]/98 p-4 shadow-2xl sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[460px] sm:rounded-3xl sm:border`}
+          className={`absolute inset-x-0 bottom-0 z-50 flex min-h-0 flex-col overflow-hidden rounded-t-3xl border-t border-[#c9a45c]/50 bg-[#0d1628]/98 shadow-2xl sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[min(480px,calc(100vw-2rem))] sm:rounded-3xl sm:border ${collapsed?"":"max-h-[min(82dvh,740px)] sm:max-h-[min(88dvh,840px)]"}`}
           key={talkingTo.id}
           ref={dialogueRef}
           aria-label={`حوار ${talkingTo.role}`}
@@ -777,12 +809,16 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
             closeDialogue();
           }}
         >
-          <div className="mb-2 flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-black">{talkingTo.id === "advisor" && program?.supervisor ? program.supervisor : [profile?.name,talkingTo.role].filter(Boolean).join(" · ")}</h2>
-              <p className="text-xs text-sky-200/85">{talkingTo.specialty}</p>
+          <div className="shrink-0 border-b border-white/10 bg-[#111e31] px-3 pt-3 sm:px-4">
+          <div className="mb-2 flex items-start justify-between gap-2">
+            <div className="flex min-w-0 items-start gap-2.5">
+              <span aria-hidden="true" className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-teal-900 font-bold text-teal-100">{(profile?.name || talkingTo.role).trim().charAt(0)}</span>
+              <div className="min-w-0">
+              <h2 className="break-words text-base font-black sm:text-lg">{talkingTo.id === "advisor" && program?.supervisor ? program.supervisor : [profile?.name,talkingTo.role].filter(Boolean).join(" · ")}</h2>
+              <p className="break-words text-xs text-sky-200/85">{talkingTo.specialty}</p>
+              </div>
             </div>
-            <button ref={closeButtonRef} type="button" onClick={() => closeDialogue()} className="shrink-0 rounded-full bg-white/10 px-3.5 py-1.5 text-xs font-bold hover:bg-white/20">
+            <button ref={closeButtonRef} type="button" onClick={() => closeDialogue()} className="min-h-10 max-w-[42%] shrink-0 rounded-full bg-white/10 px-3 text-xs font-bold hover:bg-white/20">
               {simpleView ? "العودة إلى الدليل" : "إغلاق والعودة للمشي"}
             </button>
           </div>
@@ -790,15 +826,20 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
             <button type="button" aria-controls="campus-dialogue-content" aria-expanded={!collapsed}
               className="rounded-full bg-white/10 px-3 py-1.5 text-xs"
               onClick={() => setCollapsed(value => !value)}>{collapsed ? "إظهار بطاقة الحوار" : "طيّ بطاقة الحوار"}</button>
-            <button type="button" className="rounded-full bg-white/10 px-3 py-1.5 text-xs" onClick={() => {
-              const link = campusDeskLink(talkingTo.id);
-              if (link) setShareLink(new URL(link, window.location.origin).href);
-            }}>رابط المكتب</button>
           </div>
-          {shareLink && <input aria-label="رابط المكتب للمشاركة" dir="ltr" readOnly value={shareLink}
-            onFocus={event => event.currentTarget.select()}
-            className="mb-2 w-full min-w-0 rounded-xl bg-white/10 p-2 text-sm" />}
-          <div id="campus-dialogue-content" hidden={collapsed}>
+          </div>
+          <div id="campus-dialogue-content" className={collapsed?"hidden":"flex min-h-0 flex-1 flex-col"} hidden={collapsed}>
+          {!data && <div className="min-h-0 overflow-y-auto px-3 py-2 sm:px-4">
+            {officeLinkTools}
+            <button type="button" onClick={openMap} className="mb-2 rounded-xl bg-white/10 p-2 text-xs">خريطة المقر والقاعات</button>
+            {greeting && <p aria-live="polite" className="mb-3 text-sm leading-6">{greeting}</p>}
+            {data === undefined && <p role="status" className="mb-2 text-xs">جارٍ قراءة الخدمات…</p>}
+            {data === null && <ServiceFallback open={setService} />}
+            {data === null && <button type="button" onClick={retry} className="mb-2 text-sm text-amber-100">تعذّر تحديث الخدمات · أعد المحاولة</button>}
+            {dialogueShortcuts}
+          </div>}
+          {data && <CampusDesk greeting={greeting} context={<div className="py-2">
+          {officeLinkTools}
           <button type="button" onClick={openMap} className="mb-2 rounded-xl bg-white/10 p-2 text-xs">خريطة المقر والقاعات</button>
           {hub?.news?.[talkingTo.id] && <p className="whitespace-pre-line rounded-lg bg-amber-100 p-2 text-slate-900">{hub.news[talkingTo.id]}</p>}
           {interestCard && <button type="button" className="mx-2 mb-2 rounded-xl border border-teal-400 p-2 text-xs" onClick={()=>{chooseInterest("");remember("");}}>اهتمام الزيارة · {interestCard.title} ×</button>}
@@ -810,14 +851,10 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
             <button type="button" className="my-2 rounded-xl bg-white px-3 py-2 font-bold text-teal-950" onClick={()=>window.dispatchEvent(new Event('campus-office'))}>فتح المكتب المباشر</button>
             <p>الأسئلة والصوت في الدليل أدناه مع المساعد الذكي.</p>
           </div>}
-          {data === undefined && <p role="status" className="mb-2 text-xs">جارٍ قراءة الخدمات…</p>}
-          {data === null && <ServiceFallback open={setService} />}
-          {data === null && <button type="button" onClick={retry} className="mb-2 text-sm text-amber-100">تعذّر تحديث الخدمات · أعد المحاولة</button>}
           {data && data.programs.length > 1 && <select aria-label="اختر البرنامج" className="mb-2 w-full rounded-xl bg-[#24365c] p-2" value={program?.id ?? ""} onChange={e => selectProgram(e.target.value)}>
             <option value="">اختر برنامجك</option>
             {data.programs.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
           </select>}
-          <p aria-live="polite" className="mb-3 text-sm leading-6">{greeting}</p>
           {talkingTo.id==="reception" && data && data.programs.length>1 && !program && <p role="status">اختر البرنامج أعلاه لأعرض مهامك وخطوتك التالية فيه.</p>}
           {talkingTo.id==="reception" && receptionData && (receptionData.programs.length<=1 || program) && <Reception enterLecture={id=>{
             const target=receptionData.programs[0];
@@ -831,30 +868,11 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
             ["academic-supervisor", "advisor", "exams-appeals", "faculty-exams"].includes(talkingTo.id) &&
             <CampusAcademic key={program.id} programId={program.id} />}
           {data && !data.admin && data.role!=="UNVERIFIED" && <Review key={talkingTo.id} desk={talkingTo.id} tickets={hub?.tickets}/>}
-          {data && <CampusDesk openHall={(room,walk)=>{
+          </div>} shortcuts={dialogueShortcuts} openHall={(room,walk)=>{
             openStop(room,walk);
             if (!walk && program && !hidden.includes(room.id)) pickDoorProgram(program.id);
           }} profile={profile} key={JSON.stringify([talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary}
             interest={interestCard?.title} remember={remember} prior={prior} onInterest={chooseInterest} initialQuestion={topic?.question ?? forwarded} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
-          {talkingTo.id === "reception" && !data?.staffSummary && (
-            <div className="mb-3">
-              <div className="grid gap-2">
-                {visits.map(v => (
-                  <div className="flex gap-1.5" key={v.id}>
-                    <button type="button" onClick={() => visit(v.id)} className="flex-1 rounded-xl border border-teal-300/25 bg-teal-900 px-2 py-2 text-sm font-bold hover:bg-teal-700">{v.label}</button>
-                    {status === "ready" && <button type="button" onClick={() => move(deskFor(v.id)?.id ?? "reception",true)} className="rounded-xl bg-white/10 px-3 text-xs text-amber-100">دلّني مشيًا</button>}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-          <div className="flex flex-wrap gap-2">
-            {talkingTo.id !== "reception" && (
-              <button type="button" onClick={() => visit("reception")} className="rounded-full px-3 py-2 text-sm text-amber-200">خدمة أخرى من الاستقبال</button>
-            )}
-            {talkingTo.id === "admissions-officer" && <button type="button" onClick={() => visit("pay")} className="rounded-full bg-teal-800 px-3 py-2 text-sm">انتقل إلى مسؤولة الدفع</button>}
-            {talkingTo.id === "academic-supervisor" && <button type="button" onClick={() => visit("contact")} className="rounded-full bg-teal-800 px-3 py-2 text-sm">اصعد إلى مكتب المشرف</button>}
-          </div>
           </div>
         </section>
       )}

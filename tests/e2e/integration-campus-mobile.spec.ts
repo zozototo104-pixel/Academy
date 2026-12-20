@@ -35,7 +35,7 @@ test('campus phone without WebGL reaches both faculty services and returns to re
   const panel = page.getByRole('region', { name: /^حوار / })
   const question = panel.getByLabel('سؤال للدليل')
   await question.fill('من مشرفي؟')
-  await panel.getByRole('button', { name: 'اسأل', exact: true }).tap()
+  await panel.getByRole('button', { name: 'إرسال', exact: true }).tap()
   await expect(panel.getByRole('button', { name: /زيارة .*مشرف/ })).toBeVisible()
   const guestApplication = panel.getByRole('link', { name: 'البرامج والتقديم', exact: true })
   await expect(guestApplication).toHaveAttribute('href', '/apply')
@@ -45,11 +45,12 @@ test('campus phone without WebGL reaches both faculty services and returns to re
     ['أسأل مشرفي', /مشرف/, 'يظهر اسم المشرف بعد القبول والتعيين'],
     ['أحضر محاضرة', /محاضِ?ر/, 'تظهر محاضرات الدفعة بعد تفعيل الدراسة بمحاضر بشري'],
   ] as const) {
+    await panel.getByRole('tab', { name: 'خيارات الموظف' }).tap()
     const visit = panel.getByRole('button', { name: label, exact: true })
     await reachable(visit)
     await visit.tap()
     await expect(panel.getByRole('heading', { name: office }).first()).toBeVisible()
-    const ask = panel.getByRole('button', { name: 'اسأل', exact: true })
+    const ask = panel.getByRole('button', { name: 'إرسال', exact: true })
     await reachable(ask)
     await ask.tap()
     await expect(panel.getByText(guidance, { exact: false })).toBeVisible()
@@ -57,6 +58,7 @@ test('campus phone without WebGL reaches both faculty services and returns to re
     await reachable(guestApplication)
     await expect(panel.locator('a[href^="/dashboard"]')).toHaveCount(0)
     expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    await panel.getByRole('tab', { name: 'خيارات الموظف' }).tap()
     const back = panel.getByRole('button', { name: 'خدمة أخرى من الاستقبال' })
     await reachable(back)
     await back.tap()
@@ -67,6 +69,51 @@ test('campus phone without WebGL reaches both faculty services and returns to re
   await close.tap()
   await expect(panel).toHaveCount(0)
   await reachable(reception)
+})
+
+test('employee chat keeps its draft and in-flight reply when switching mobile tabs', async ({ page }) => {
+  test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
+  let reply!: () => void
+  let calls = 0
+  await page.route('**/api/campus/talk', async route => {
+    calls++
+    if (calls === 1) await new Promise<void>(resolve => { reply = resolve })
+    await route.fulfill({ json: { desk: 'research', source: 'records', answer: 'هذا الرد التجريبي من المكتب.' } })
+  })
+  await page.goto('/campus#desk=research', { waitUntil: 'domcontentloaded' })
+  const panel = page.getByRole('region', { name: 'حوار مسؤولة البحوث والشهادات' })
+  const chat = panel.getByRole('tab', { name: 'المحادثة' })
+  const options = panel.getByRole('tab', { name: 'خيارات الموظف' })
+  const input = panel.getByRole('textbox', { name: 'سؤال للدليل' })
+  const send = panel.getByRole('button', { name: 'إرسال', exact: true })
+  await expect(chat).toHaveAttribute('aria-selected', 'true')
+  // Don't scroll the composer into view; it should already be visible.
+  await expect(input).toBeInViewport({ ratio: 0.98 })
+  await input.fill('كيف أراجع بحثي؟')
+  await options.tap()
+  await expect(options).toHaveAttribute('aria-selected', 'true')
+  await expect(input).toBeHidden()
+  await expect(panel.getByRole('button', { name: 'خريطة المقر والقاعات' })).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'رابط المكتب' })).toBeVisible()
+  await chat.tap()
+  await expect(input).toHaveValue('كيف أراجع بحثي؟')
+  await send.tap()
+  await expect(panel.getByText('جارٍ تجهيز الرد…')).toBeVisible()
+  await expect.poll(() => calls).toBe(1)
+  await options.tap()
+  await expect(input).toBeHidden()
+  reply()
+  await chat.tap()
+  const log = panel.getByRole('log', { name: 'رسائل المحادثة مع الموظف' })
+  await expect(log.getByText('هذا الرد التجريبي من المكتب.')).toBeVisible()
+  await expect(input).toHaveValue('')
+  await expect(input).toBeInViewport({ ratio: 0.98 })
+  await input.fill('وهل أحتاج مستندًا؟')
+  await send.tap()
+  await expect(log.getByText('هذا الرد التجريبي من المكتب.')).toHaveCount(2)
+  await expect(log.getByText('كيف أراجع بحثي؟')).toBeAttached()
+  await expect(log.getByText('وهل أحتاج مستندًا؟')).toBeVisible()
+  expect(calls).toBe(2)
 })
 
 // Muse integration acceptance for Hammoud's staff-asset recovery. The shared
@@ -208,6 +255,7 @@ test('shared desk link opens research in the light directory, card folds, hash f
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
 
   // The share button must hand back this desk's own link, not another desk's.
+  await research.getByRole('tab', { name: 'خيارات الموظف' }).tap()
   await research.getByRole('button', { name: 'رابط المكتب', exact: true }).tap()
   await expect(research.getByLabel('رابط المكتب للمشاركة')).toHaveValue(/\/campus#desk=research$/)
 
