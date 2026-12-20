@@ -157,6 +157,9 @@ export function HomeView() {
   const [programCount, setProgramCount] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [programsError, setProgramsError] = useState(false)
+  // Display may use the cached catalog, but detail links open only after
+  // the live summary response arrives in this mount.
+  const [catalogLive, setCatalogLive] = useState(false)
   const [retryPrograms, setRetryPrograms] = useState(0)
 
   useEffect(() => {
@@ -209,6 +212,7 @@ export function HomeView() {
   useEffect(() => {
     let alive = true
     setProgramsError(false)
+    setCatalogLive(false)
     setLoading(true)
     // Cached catalog rows can render immediately, but only the current
     // response may enable researcher intake.
@@ -278,6 +282,7 @@ export function HomeView() {
           const list = Array.isArray(d.programs) ? d.programs : []
           const version = d.catalogVersion || 'current'
           setPrograms(list)
+          setCatalogLive(true)
           if (list.length > 0) {
             setProgramCount(list.length)
             try {
@@ -425,12 +430,11 @@ export function HomeView() {
   }, [])
 
   const featured = programs.find((p) => p.slug === 'professional-consulting-skills')
-  const catalogKnown = !loading && !programsError
   const openCatalogEntry = (slug: string) => {
     const destination = homeCatalogDestination(
       slug,
       programs.map((program) => program.slug),
-      catalogKnown,
+      catalogLive,
       SERVICE_OFFERINGS.map((service) => service.slug),
     )
     if (destination.kind === 'detail') openProgramDetails(destination.slug)
@@ -624,7 +628,7 @@ export function HomeView() {
             // until the loaded researcher program proves researchIntakeOpen.
             const researchIntakeClosed = s.slug === 'academic-researcher-accreditation'
               && programs.find((p) => p.slug === s.slug)?.researchIntakeOpen !== true
-            const serviceAvailable = catalogKnown && programs.some((p) => p.slug === s.slug)
+            const serviceAvailable = catalogLive && programs.some((p) => p.slug === s.slug)
             return (
               <Card key={s.slug} className="aact-card group overflow-hidden border-[#1d2947]/10 bg-white">
                 <div className="relative h-40 overflow-hidden bg-[#1d2947]">

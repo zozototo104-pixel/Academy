@@ -36,3 +36,28 @@ test('unknown or still-loading catalog state never guesses a detail page', () =>
     serviceSlugs,
   )).toEqual({ kind: 'programs', filter: 'ALL' })
 })
+
+test('a cached catalog entry never opens details before the live list arrives', () => {
+  // Service is in the saved list, but the live request is still late or has
+  // failed: the saved row may be stale, so land on the service list.
+  expect(homeCatalogDestination(
+    'ready-packages-self-learning',
+    ['ready-packages-self-learning'],
+    false,
+    serviceSlugs,
+  )).toEqual({ kind: 'programs', filter: 'SERVICE' })
+
+  // Live list arrived without the service: same safe landing.
+  expect(homeCatalogDestination(
+    'ready-packages-self-learning',
+    ['campus-247-qa-master'],
+    true,
+    serviceSlugs,
+  )).toEqual({ kind: 'programs', filter: 'SERVICE' })
+})
+
+test('home view gates detail links on the live catalog, not cached display state', async () => {
+  const source = await Bun.file(new URL('../../src/components/aact/HomeView.tsx', import.meta.url)).text()
+  expect(source).toContain('setCatalogLive(true)')
+  expect(source).not.toContain('const catalogKnown = !loading')
+})

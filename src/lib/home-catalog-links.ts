@@ -4,16 +4,18 @@ export type HomeCatalogDestination =
 
 /**
  * Static home cards name official catalog entries, but the detail route is
- * backed by an active database record. Only open that record when the loaded
- * catalog proves it exists; otherwise use the existing list for its kind.
+ * backed by an active database record. Only open that record when the live
+ * catalog response proves it exists; a cached list may render for display
+ * but never proves a record still exists. Otherwise use the existing list
+ * for its kind.
  * Service offerings are transient service requests, not study enrollment.
  */
 export function homeCatalogDestination(
   slug: string,
   catalogSlugs: readonly string[],
-  catalogKnown: boolean,
+  catalogLive: boolean,
   serviceSlugs: readonly string[],
 ): HomeCatalogDestination {
-  if (catalogKnown && catalogSlugs.includes(slug)) return { kind: 'detail', slug }
+  if (catalogLive && catalogSlugs.includes(slug)) return { kind: 'detail', slug }
   return { kind: 'programs', filter: serviceSlugs.includes(slug) ? 'SERVICE' : 'ALL' }
 }

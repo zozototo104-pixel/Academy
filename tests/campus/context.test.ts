@@ -19,6 +19,7 @@ describe('campus context isolation', () => {
       let newerOpen = 0
       let includeFinanceFixtures = false
       let manyUnpaid = false
+      let manyInstallments = false
       let busyPrograms = false, studyMode=null
       const lecturesRead = [], assessmentsRead = []
       const app = { id:'a1',programRef:{slug:'course',category:'DIPLOMA'}, program:'Course', programId:'p1', status:'SUPERVISOR_ASSIGNED', supervisionMode:'HUMAN',
@@ -37,7 +38,7 @@ describe('campus context isolation', () => {
             reason:'private fixture',programs:[{programId:'p1', seats:2},{programId:'other',seats:2}]}]
         }},
         admissionApplication:{findMany:async q=>{assert.deepEqual(q.where,{userId:'s1',email:'s1@test'}); return applications}},
-        enrollment:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{id:'en1',programId:'p1',studyMode,program:{titleAr:'Course'},status:archive==='GRADUATED'?'CERTIFIED':'ACTIVE',cohortMemberships:[]}, ...(busyPrograms ? [{id:'en2',programId:'p2',program:{titleAr:'Course B'},status:'ACTIVE',cohortMemberships:[]}] : [])]}},
+        enrollment:{findUnique:async()=>null,findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{id:'en1',programId:'p1',studyMode,program:{titleAr:'Course'},status:archive==='GRADUATED'?'CERTIFIED':'ACTIVE',cohortMemberships:[]}, ...(busyPrograms ? [{id:'en2',programId:'p2',program:{titleAr:'Course B'},status:'ACTIVE',cohortMemberships:[]}] : [])]}},
         enrollmentSemesterState:{findMany:async q=>{
           assert.deepEqual(q.where,{semester:2,enrollmentId:{in:busyPrograms?['en1','en2']:['en1']}})
           return [{enrollmentId:'en1',status:'OPEN'},{enrollmentId:'other',status:'OPEN'}]
@@ -111,6 +112,12 @@ describe('campus context isolation', () => {
           assessmentsRead.push(q.where.admissionId.in)
           const assessments = [...Array.from({length:12},(_,i)=>({title:'Assessment A'+i,admissionId:'a1'})),{title:'Assessment B',admissionId:'a2'}]
           return assessments.filter(r=>q.where.admissionId.in.includes(r.admissionId)).slice(0,q.take).map(r=>({...r,attempts:[]}))
+        }},
+        reopenAppeal:{findMany:()=>{ if(!manyInstallments) throw Error('not mocked'); return Promise.resolve([]) }},
+        tuitionInstallmentAppeal:{findMany:async q=>{
+          assert.equal(q.take,6)
+          if(!manyInstallments) return []
+          return Array.from({length:6},(_,i)=>({admissionId:'a1',programId:'p1',status:i?'REJECTED':'APPROVED',requestedInitialAmount:100,approvedInitialAmount:i?null:100,proposedSchedule:null})).slice(0,q.take)
         }},
       }
       mock.module('@/lib/certificate-eligibility',()=>({evaluateCertificateRecordEligibility:async cert=>({ok:!['pending','hold'].includes(cert.id),error:'رسوم غير موثقة'})}))
@@ -197,6 +204,21 @@ describe('campus context isolation', () => {
       assert.equal(overflow.cards.filter(c=>c.label==='مراجعة الفاتورة').length,20)
       assert.ok(overflow.cards.some(c=>c.title==='فواتير غير مدفوعة أقدم غير معروضة هنا'))
       manyUnpaid = false
+      // One admission, both an older unpaid invoice beyond the cap and an
+      // older installment decision beyond its cap: the two overflow cards
+      // must stay separate, and the installment destination must be named
+      // for what it shows (the current tuition plan), not a full record.
+      manyUnpaid = true
+      manyInstallments = true
+      const separated = await readCampusContext()
+      const invoiceOverflow = separated.cards.find(c=>c.title==='فواتير غير مدفوعة أقدم غير معروضة هنا')
+      const installmentOverflow = separated.cards.find(c=>c.title==='طلبات تقسيط أقدم غير معروضة هنا')
+      assert.equal(invoiceOverflow?.label,'سجل المدفوعات الكامل')
+      assert.equal(installmentOverflow?.label,'عرض خطة الرسوم الحالية')
+      assert.ok(installmentOverflow?.detail.includes('قرارات التقسيط الأقدم غير معروضة'))
+      assert.equal(separated.cards.filter(c=>c.label==='حالة التقسيط').length,5)
+      manyUnpaid = false
+      manyInstallments = false
       busyPrograms = true
       applications = [app,{...app,id:'a2',programId:'p2',program:'Course B'}]
       assert.ok((await readCampusContext()).cards.some(c=>c.title==='Lecture B'))

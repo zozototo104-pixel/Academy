@@ -806,8 +806,8 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     }).catch(() => [])
     if (installment.length > 5) cards.push({ desk: 'finance-scholarships',
       title: 'طلبات تقسيط أقدم غير معروضة هنا',
-      detail: 'يوجد أكثر من 5 طلبات تقسيط في سجلك؛ المعروض هنا أحدث 5 فقط.',
-      label: 'سجل المدفوعات الكامل', href: '/dashboard?tab=payments' })
+      detail: 'يوجد أكثر من 5 طلبات تقسيط في سجلك؛ المعروض هنا أحدث 5 فقط، وقرارات التقسيط الأقدم غير معروضة في وجهة خطة الرسوم الحالية.',
+      label: 'عرض خطة الرسوم الحالية', href: '/dashboard?tab=payments' })
     for (const plan of installment.slice(0, 5)) {
       if (selectedProgramId && plan.programId && plan.programId !== selectedProgramId) continue
       const title = programs.find(p => p.id === plan.programId)?.title ?? 'طلب التقسيط'
