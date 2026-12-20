@@ -3,6 +3,7 @@ import {InRoomAction} from './CampusService'
 import {ReopenAppeal} from '@/components/aact/ReopenAppeal'
 import {useEffect,useRef,useState} from 'react'
 import {directorCaseKindLabel} from '@/lib/campus-director-case-label'
+import {updateDirectorHistory,type DirectorHistory} from '@/lib/campus-director-case-history'
 
 type Outcome={reopenScope?:{programId:string;semester:number;unitId:string|null};planId?:string;rejectionReason?:string;executedAt?:string;id:string;caseType:string;status:string;officialDecision:string}
 const labels:Record<string,string>={EXECUTED:'منفّذة بقرار رسمي',PENDING:'بانتظار القرار',APPROVED_NOT_EXECUTED:'معتمدة ولم تُنفّذ',REJECTED:'مرفوضة'}
@@ -10,13 +11,12 @@ const labels:Record<string,string>={EXECUTED:'منفّذة بقرار رسمي',
 export function DirectorCaseStatus({viewerId}:{viewerId:string}){
   const running=useRef(false)
   const [busy,setBusy]=useState(false)
-  const [rows,setRows]=useState<Outcome[]|null>(null)
-  const [nextCursor,setNextCursor]=useState<string|null>(null)
+  const [{rows,nextCursor},setHistory]=useState<DirectorHistory<Outcome>>({rows:null,nextCursor:null})
   const [error,setError]=useState('')
   const load=async(id='',cursor='')=>{
     if(running.current)return
     running.current=true;setBusy(true);setError('')
-    if(!cursor){setRows(null);setNextCursor(null)}
+    if(!cursor)setHistory({rows:null,nextCursor:null})
     try{
       const query=new URLSearchParams()
       if(id)query.set('id',id)
@@ -25,9 +25,13 @@ export function DirectorCaseStatus({viewerId}:{viewerId:string}){
       if(!response.ok)throw Error()
       const data=await response.json()
       if(!Array.isArray(data?.recommendations))throw Error()
-      setRows(data.recommendations)
-      setNextCursor(typeof data.nextCursor==='string'&&data.nextCursor?data.nextCursor:null)
-    }catch{setRows(null);setNextCursor(null);setError('تعذّر التحقق من القرار الحالي. حاول مرة ثانية.')}
+      const received:DirectorHistory<Outcome>={rows:data.recommendations,
+        nextCursor:typeof data.nextCursor==='string'&&data.nextCursor?data.nextCursor:null}
+      setHistory(previous=>updateDirectorHistory(previous,received,Boolean(cursor)))
+    }catch{
+      setHistory(previous=>updateDirectorHistory(previous,null,Boolean(cursor)))
+      setError(cursor?'تعذّر تحميل التوصيات الأقدم. القائمة الحالية ما زالت أمامك؛ حاول مرة ثانية.':'تعذّر التحقق من القرار الحالي. حاول مرة ثانية.')
+    }
     finally{running.current=false;setBusy(false)}
   }
   useEffect(()=>{
