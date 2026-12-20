@@ -17,7 +17,8 @@ const pid=tag+'-p'
 const identity=(suffix:string,role:string)=>({id:tag+'-'+suffix,role,email:tag+'-'+suffix+'@example.test',status:'ACTIVE',emailVerifiedAt:new Date()})
 const a=identity('a','STUDENT'),b=identity('b','STUDENT'),c=identity('c','STUDENT'),d=identity('d','STUDENT')
 const author=identity('author','ADMIN'),approver=identity('approver','ADMIN'),other=identity('other','ADMIN')
-const everyone=[a,b,c,d,author,approver,other]
+const archiveOwner=identity('archive','STUDENT'), archiveOther=identity('archive-other','STUDENT')
+const everyone=[a,b,c,d,archiveOwner,archiveOther,author,approver,other]
 const actors=everyone.map(user=>user.id)
 const revision=new Date('2026-12-18T11:00:00Z')
 const rid=(user:{id:string})=>user.id+'-appeal'
@@ -216,4 +217,38 @@ needed('only a complete approved installment plan on the original admission prov
     await db.tuitionInstallmentAppeal.deleteMany({where:{userId:c.id,programId:pid}})
     await db.admissionApplication.deleteMany({where:{userId:c.id,programId:pid}})
   }
+})
+
+
+needed('owner recommendation history pages tied rows without disclosing another account',async()=>{
+  const startsAt=new Date(+revision-60_000)
+  const ownedIds=Array.from({length:53},(_,i)=>tag+'-archive-'+String(i).padStart(3,'0'))
+  const foreignId=tag+'-archive-foreign'
+  const ids=[...ownedIds,foreignId]
+  const who=(id:string)=>id===foreignId?archiveOther.id:archiveOwner.id
+  const caseId=(id:string)=>who(id)+'-case'
+  await db.campusDirectorBooking.createMany({data:ids.map(id=>({
+    id:id+'-booking',ownerId:who(id),caseId:caseId(id),caseType:'REOPEN_REJECTED',
+    caseDecidedAt:revision,summary:'أرشيف اصطناعي',state:'ENDED',startsAt,endsAt:revision,
+    enteredAt:startsAt,closedAt:revision,
+  }))})
+  await db.campusDirectorRecommendation.createMany({data:ids.map(id=>({
+    id,bookingId:id+'-booking',ownerId:who(id),programId:pid,caseId:caseId(id),caseType:'REOPEN_REJECTED',
+    caseDecidedAt:revision,authorId:author.id,approverId:approver.id,rationale:'نص خاص لا يراه صاحب القضية',
+    createdAt:revision,
+  }))})
+  const first=await call(archiveOwner,recommendation.GET,rPath)
+  const second=await call(archiveOwner,recommendation.GET,rPath+'?cursor='+first.body.nextCursor)
+  const third=await call(archiveOwner,recommendation.GET,rPath+'?cursor='+second.body.nextCursor)
+  expect([first,second,third].map(p=>p.status)).toEqual([200,200,200])
+  expect([first,second,third].map(p=>p.body.recommendations.length)).toEqual([25,25,3])
+  const rows=[first,second,third].flatMap(p=>p.body.recommendations as {id:string;rationale?:string}[])
+  expect(rows.map(r=>r.id)).toEqual([...ownedIds].reverse())
+  expect(rows.every(r=>r.rationale===undefined)).toBe(true)
+  expect(third.body.nextCursor).toBeNull()
+  expect((await call(archiveOwner,recommendation.GET,rPath+'?cursor='+foreignId)).body.code).toBe('DIRECTOR_INVALID_CURSOR')
+  expect((await call(archiveOwner,recommendation.GET,rPath+'?id='+foreignId)).status).toBe(404)
+  const direct=await call(archiveOwner,recommendation.GET,rPath+'?id='+ownedIds[0])
+  expect(direct.body.recommendations.map((x:{id:string})=>x.id)).toEqual([ownedIds[0]])
+  expect(direct.body.nextCursor).toBeNull()
 })
