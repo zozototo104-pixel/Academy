@@ -330,6 +330,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
   useEffect(() => {
     if (!zoomConfig || !zoomRootRef.current) return
     let cancelled = false
+    let leave: (()=>void) | undefined
     const loadScript = (src: string) => new Promise<void>((resolve, reject) => {
       if (document.querySelector('script[data-zoom-src="' + src + '"]')) { resolve(); return }
       const script = document.createElement('script')
@@ -350,20 +351,40 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
         const sdk = (window as any).ZoomMtgEmbedded
         if (!sdk?.createClient) throw new Error('مكتبة Zoom غير متاحة')
         const client = sdk.createClient()
-        await client.init({ zoomAppRoot: zoomRootRef.current, language: 'en-US', patchJsMedia: true, leaveOnPageUnload: true })
+        if (campus) leave = () => { void Promise.resolve().then(()=>client.leaveMeeting?.()).catch(()=>{}) }
+        const root = zoomRootRef.current
+        if (!root) return
+        const size = () => ({width:root.clientWidth,height:root.clientHeight})
+        const video = () => ({isResizable:false,viewSizes:{default:size(),ribbon:size()}})
+        await client.init({ zoomAppRoot: root, language: 'en-US', patchJsMedia: true, leaveOnPageUnload: true,
+          ...(campus ? {customize:{video:video()}} : {}) })
         if (cancelled) return
         await client.join(zoomConfig)
+        if(cancelled){leave?.();return}
+        if(campus && client.updateVideoOptions && typeof ResizeObserver!=='undefined'){
+          const observer=new ResizeObserver(()=>{
+            if(!cancelled && root.clientWidth && root.clientHeight)
+              void Promise.resolve().then(()=>client.updateVideoOptions(video())).catch(()=>{})
+          })
+          observer.observe(root)
+          const disconnect=leave
+          leave=()=>{observer.disconnect();disconnect?.()}
+        }
         if(!cancelled){
           markZoom(true)
-          client.on?.('connection-change',(change:{state:string})=>{if(!cancelled&&['Closed','Fail'].includes(change.state))markZoom(false)})
+          client.on?.('connection-change',(change:{state:string})=>{
+            if(cancelled||!['Closed','Fail'].includes(change.state))return
+            markZoom(false)
+            if(campus){stopTranscript(); setZoomConfig(null)}
+          })
         }
       } catch (error) {
         if (!cancelled) setZoomError(error instanceof Error ? error.message : 'تعذّر تشغيل Zoom داخل القاعة')
       }
     }
     void start()
-    return () => { cancelled = true }
-  }, [zoomConfig])
+    return () => { cancelled = true; leave?.() }
+  }, [zoomConfig,campus])
 
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [noteText, setNoteText] = useState('')
@@ -743,8 +764,10 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
 
   const activeCampusArrival = campus && headingToCampus && data?.level === 'FULL' && joinOpenNow && !cancelled && !ended
   const meetingEntryControls = meeting && <>
-    {activeCampusArrival && !zoomConfig &&
+    {activeCampusArrival &&
       <CampusMeetingArrival roomUrl={isPlatform ? roomUrl : undefined} alreadySeated={seated}
+        inVideo={joinedZoom}
+        screen={zoomConfig && <div ref={zoomRootRef} className="relative h-full min-h-36 w-full min-w-0 text-slate-900" dir="ltr" />}
         onSeated={() => setSeated(true)} />}
     {campus && !headingToCampus ? (
       <Button onClick={() => setHeadingToCampus(true)} className="w-full bg-[#0f2b46] py-6">
@@ -781,7 +804,10 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
             {transcriptError && <p role="alert" className="mt-2 text-red-600">{transcriptError}</p>}
           </div>
         )}
-        <div ref={zoomRootRef} className="min-h-[480px] w-full overflow-hidden rounded-xl bg-slate-950" dir="ltr" />
+        {!campus && <div ref={zoomRootRef} className="min-h-[480px] w-full overflow-hidden rounded-xl bg-slate-950" dir="ltr" />}
+        {campus && <Button variant="outline" className="min-h-11 w-full" onClick={()=>{
+          stopTranscript();markZoom(false);setZoomConfig(null);setShowZoomAudioHint(false)
+        }}>مغادرة الفيديو والبقاء في القاعة</Button>}
         {zoomError && (
           <p role="alert" className="text-center text-sm font-bold text-red-600">{zoomError}</p>
         )}
@@ -801,7 +827,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#0b1c30] p-4" dir="rtl">
-      <div className={`w-full ${campus && headingToCampus ? 'max-w-4xl' : 'max-w-lg'} rounded-3xl bg-white p-4 shadow-2xl sm:p-6`}>
+      <div className={`w-full ${campus && headingToCampus ? 'max-w-6xl' : 'max-w-lg'} rounded-3xl bg-white p-4 shadow-2xl sm:p-6`}>
         <div className="mb-5 flex flex-col items-center gap-2 text-center">
           <AcademyLogo className="h-14 w-14" />
           <h1 className="text-lg font-black text-[#0f2b46]">{campus ? 'دعوة اجتماع في مقر الأكاديمية' : 'دعوة اجتماع إداري'}</h1>
