@@ -46,6 +46,11 @@ export async function directorBrief(item:{caseId:string;ownerId:string;caseType:
     select:{program:{select:{titleAr:true}}}})
   if(!enrollment)return null
   const unit=record.unitId?await db.unit.findFirst({where:{id:record.unitId,programId:record.programId,semester:record.semester},select:{title:true}}):null
+  const academicStatuses=await (await import('./campus-director-brief-academic'))
+    .readDirectorBriefAcademicStatuses({
+      ownerId:item.ownerId,programId:record.programId,enrollmentId:record.enrollmentId,
+      semester:record.semester,unitId:record.unitId,
+    }).catch(()=>null)
   return {date,title:enrollment.program.titleAr,subject:'إعادة فتح · الفصل '+record.semester+
-    (record.unitId?' · '+(unit?.title??'عنوان الوحدة غير متاح'):''),request:record.reason,decision:record.decisionNote}
+    (record.unitId?' · '+(unit?.title??'عنوان الوحدة غير متاح'):''),request:record.reason,decision:record.decisionNote,academicStatuses}
 }

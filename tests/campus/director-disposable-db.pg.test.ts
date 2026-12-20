@@ -343,3 +343,42 @@ needed('assigned supervisor can book only a rejected shared curriculum proposal,
     await db.admissionApplication.deleteMany({where:{id:admissionId}})
   }
 })
+
+
+needed('brief shows only exact academic review states and never grades, remarks or execution',async()=>{
+  const own=await db.enrollment.findUniqueOrThrow({where:{userId_programId:{userId:a.id,programId:pid}}})
+  const unitId=tag+'-brief-unit', exam=tag+'-brief-exam', semester=tag+'-brief-semester', source=tag+'-brief-reopen'
+  const exception=tag+'-brief-exception'
+  const secret='SYNTHETIC_PRIVATE_GRADE_REMARK'
+  try{
+    await db.unit.create({data:{id:unitId,programId:pid,semester:1,order:1,title:'وحدة اختبار',content:'[]'}})
+    await db.exam.create({data:{id:exam,unitId,title:'اختبار وحدة'}})
+    await db.examAttempt.createMany({data:[
+      {userId:a.id,examId:exam,status:'GRADED',appealStatus:'REVIEWED',appealResponse:secret,score:71},
+      {userId:b.id,examId:exam,status:'GRADED',appealStatus:'PENDING',appealResponse:secret,score:88},
+    ]})
+    await db.programExam.create({data:{id:semester,programId:pid,semester:1,title:'اختبار فصل'}})
+    await db.programExamAttempt.create({data:{userId:a.id,examId:semester,status:'GRADED',appealStatus:'PENDING',appealResponse:secret,score:62}})
+    await db.exceptionalReview.create({data:{id:exception,userId:a.id,programId:pid,enrollmentId:own.id,semester:1,
+      reason:'سبب اختباري',status:'DECIDED',decisionNote:secret,decidedById:approver.id,createdAt:new Date(Date.now()-3000),decidedAt:new Date()}})
+    await db.reopenAppeal.create({data:{id:source,userId:a.id,programId:pid,enrollmentId:own.id,unitId,semester:1,
+      reason:'التماس وحدة اصطناعي',status:'REJECTED',decidedAt:revision,decisionDeadline:revision}})
+    const {directorBrief}=await import('../../src/lib/campus-director-brief')
+    const scope={ownerId:a.id,caseType:'REOPEN_REJECTED',caseDecidedAt:revision}
+    const unit=await directorBrief({...scope,caseId:source})
+    const term=await directorBrief({...scope,caseId:rid(a)})
+    expect(unit?.academicStatuses).toEqual([{source:'UNIT',state:'REVIEWED'}])
+    expect(term?.academicStatuses).toEqual([{source:'SEMESTER',state:'PENDING'},{source:'EXCEPTIONAL',state:'DECIDED'}])
+    expect(JSON.stringify([unit,term])).not.toContain(secret)
+    expect(await directorBrief({...scope,caseId:source,ownerId:b.id})).toBeNull()
+    expect((await db.reopenAppeal.findUniqueOrThrow({where:{id:source}})).status).toBe('REJECTED')
+  }finally{
+    await db.reopenAppeal.deleteMany({where:{id:source}})
+    await db.exceptionalReview.deleteMany({where:{id:exception}})
+    await db.examAttempt.deleteMany({where:{examId:exam,userId:{in:[a.id,b.id]}}})
+    await db.programExamAttempt.deleteMany({where:{examId:semester,userId:a.id}})
+    await db.exam.deleteMany({where:{id:exam,unitId}})
+    await db.programExam.deleteMany({where:{id:semester,programId:pid}})
+    await db.unit.deleteMany({where:{id:unitId,programId:pid}})
+  }
+})
