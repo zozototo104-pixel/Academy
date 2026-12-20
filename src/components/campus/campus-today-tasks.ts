@@ -25,7 +25,7 @@ export function validTodayTasks(input: unknown): CampusTodayTask[] {
   for (const item of input) {
     if (!item || typeof item !== 'object') continue
     const row = item as Record<string, unknown>
-    const programName = text(row.programName, 160)
+    const programName = text(row.programName, 160) || text(row.programTitle, 160)
     const title = text(row.title, 200)
     const resourceId = text(row.resourceId, 128)
     if (!KINDS.has(String(row.kind)) || !programName || !title || !resourceId) continue

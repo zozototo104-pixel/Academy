@@ -1,4 +1,5 @@
 import {expect,test} from 'bun:test'
+import {readFileSync} from 'node:fs'
 import {renderToStaticMarkup} from 'react-dom/server'
 import {TodayTasksBadge} from '../../src/components/campus/TodayTasksBadge'
 import {validTodayTasks} from '../../src/components/campus/campus-today-tasks'
@@ -39,9 +40,11 @@ test('bounded task type drops unknown kinds, generated links and bad records',()
   ])
   expect(cleaned).toHaveLength(2)
   expect(cleaned.map(t=>t.kind)).toEqual(['reading','payment'])
+  // The task source landed with programTitle/programId; the badge accepts it.
+  expect(validTodayTasks([{kind:'exam',programId:'p1',programTitle:'برنامج الملك',title:'امتحان',resourceId:'e9'}])[0].programName).toBe('برنامج الملك')
 })
 test('badge source offers both walks and generates no links or actions',()=>{
-  const source=require('node:fs').readFileSync(new URL('../../src/components/campus/TodayTasksBadge.tsx',import.meta.url),'utf8')
+  const source=readFileSync(new URL('../../src/components/campus/TodayTasksBadge.tsx',import.meta.url),'utf8')
   expect(source).toContain('أمشي بنفسي')
   expect(source).toContain('امشِ تلقائيًا')
   expect(source).toContain('campusTaskDestination')
