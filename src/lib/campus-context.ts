@@ -2,7 +2,7 @@ import type { ScheduleEntry } from './campus-schedule'
 import { accountMeetings } from './account-meetings'
 import { bookingLabel, bookingStatus } from './campus-office'
 import { paymentProofView } from './payment-proof-view'
-import { canRemindPayment, isExamDueToday, isLectureDueToday, type CampusTodayTask } from './campus-today'
+import { assignmentReminders, canRemindPayment, isExamDueToday, isLectureDueToday, type CampusTodayTask } from './campus-today'
 import { asksTuitionInstallment } from './campus-intents'
 import { isPrePlanHumanWaitingStatus } from './learning-waiting-registration'
 import { assignedStaffFacts, staffSchedule, staffCertificates } from './campus-staff'
@@ -666,6 +666,8 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   // Progress, semester-end/appeal state and installment state as live cards.
   try {
     const own = enrollments.filter(e => canReadEnrollmentStudy(e) && (!selectedProgramId || e.programId === selectedProgramId))
+    const deadlines = today && own.some(e=>canModifyEnrollmentStudy(e))
+      ? await (await import('./student-assignments')).studentAssignments(user) : []
     const appeals = own.length ? await db.reopenAppeal.findMany({
       where: { userId: user.id, enrollmentId: { in: own.map(e => e.id) } },
       select: { enrollmentId: true, unitId:true, semester: true, status: true, decisionDeadline: true },
@@ -675,6 +677,9 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeZone: 'Asia/Gaza' })
     for (const enrollment of own) {
       const id = enrollment.programId
+      if (today && canModifyEnrollmentStudy(enrollment)) {
+        todayTasks.push(...assignmentReminders(deadlines,id,today.at))
+      }
       if (includeAssignments && canModifyEnrollmentStudy(enrollment) &&
           (selectedProgramId === id || (!selectedProgramId && programs.length === 1))) {
         const { studentAssignments } = await import('./student-assignments')

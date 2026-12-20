@@ -98,6 +98,14 @@ test('Director real browser on disposable database only',async({browser})=>{
     expect((await db.reopenAppeal.findUniqueOrThrow({where:{id:appeal}})).status).toBe('REJECTED')
     await student.getByRole('button',{name:'تحقّق من القرار الحالي'}).click()
     await expect(student.getByText('الرفض السابق ما زال القرار الرسمي',{exact:false})).toBeVisible()
+    const ownerLink='/campus/director?decision='+rec.id
+    expect(await db.notification.count({where:{userId:learner.id,link:ownerLink}})).toBe(1)
+    await student.goto(ownerLink)
+    await expect(student.getByText('الرفض السابق ما زال القرار الرسمي',{exact:false})).toBeVisible()
+    await admin.goto('/campus/director/recommendations/'+rec.id)
+    await admin.getByRole('button',{name:'تحقّق من قرار إعادة النظر الرسمي'}).click()
+    await expect(admin.getByText('لم نجد قرار موافقة رسميًا جديدًا',{exact:false})).toBeVisible()
+    expect((await db.campusDirectorRecommendation.findUniqueOrThrow({where:{id:rec.id}})).executionRef).toBeNull()
     console.log('DIRECTOR_BROWSER_DISPOSABLE: actual logins, delayed arrival, text replay, draft, notice, approval and unchanged appeal passed')
   }finally{
     for(const c of contexts)await c.close()

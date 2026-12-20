@@ -27,3 +27,14 @@ test('ordering retains different programs and does not invent a deadline for rea
     {...exam,programTitle:'ب'},{...read,programTitle:'أ'},
   ])
 })
+
+test('assignments only remind the open, visible, outstanding work for this program',async()=>{
+  const {assignmentReminders}=await import('../../src/lib/campus-today')
+  const a={id:'w1',title:'واجب',programId:'p1',dueAt:time(60),opensAt:time(-60),promptVisible:true,submission:null}
+  const tasks=assignmentReminders([a,{...a,programId:'p2'},{...a,promptVisible:false},{...a,opensAt:time(10)},
+    {...a,dueAt:null},{...a,dueAt:time(-1)},{...a,dueAt:time(72*60+1)},{...a,submission:{status:'SUBMITTED'}},
+    {...a,id:'w2',submission:{status:'NEEDS_REVISION'}}],'p1',now)
+  expect(tasks.map(t=>t.resourceId)).toEqual(['w1','w2'])
+  expect(tasks[0].dueAt).toBe(time(60).toISOString())
+  expect(tasks[0]).not.toHaveProperty('submission')
+})

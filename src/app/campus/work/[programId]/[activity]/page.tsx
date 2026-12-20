@@ -5,7 +5,7 @@ import {isVerifiedStudent} from '@/lib/student-record-ownership'
 import {canModifyEnrollmentStudy,studyPeriodFields} from '@/lib/enrollment-status'
 import {StudyWorkspace} from '@/components/campus/StudyWorkspace'
 
-export default async function Work({params}:{params:Promise<{programId:string;activity:string}>}){
+export default async function Work({params,searchParams}:{searchParams:Promise<{item?:string}>;params:Promise<{programId:string;activity:string}>}){
   const {programId,activity}=await params
   if(activity!=='assignments'&&activity!=='exams')notFound()
   const user=await getCurrentUser()
@@ -17,6 +17,7 @@ export default async function Work({params}:{params:Promise<{programId:string;ac
   })
   if(!enrollment||!canModifyEnrollmentStudy(enrollment))
     return <p dir="rtl">لا يظهر تسجيل متاح للدراسة في هذا البرنامج. ارجع للمقر لمراجعة حالة التسجيل.</p>
-  return <StudyWorkspace key={enrollment.id+activity} actor={{id:user.id,name:user.name,email:user.email,role:user.role}}
+  const {item}=await searchParams
+  return <StudyWorkspace item={item} key={enrollment.id+activity} actor={{id:user.id,name:user.name,email:user.email,role:user.role}}
     title={enrollment.program.titleAr} programId={programId} activity={activity}/>
 }

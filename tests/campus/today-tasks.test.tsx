@@ -146,3 +146,21 @@ test('start is not expiry: live classes, advisor appointments and personal invit
   const [bill]=validTodayTasks([{...task,kind:'payment'}],now)
   expect(todayTaskDestination(bill,now)).toBe('finance-scholarships')
 })
+
+test('a due assignment routes to study and disappears once expired or unscoped',()=>{
+  const row={...tasks[0],kind:'assignment',resourceId:'assignment-1'}
+  const todo=validTodayTasks([row,{...row,scope:'general'},{...row,dueAt:soon(-1000)}])
+  expect(todo).toHaveLength(1)
+  expect(todayTaskDestination(todo[0])).toBe('study-hall')
+})
+
+test('financial reminder without a date cannot trigger or inflate the red badge',()=>{
+  const invoice={...tasks[1],dueAt:null}
+  const alone=render({state:{status:'ready',tasks:[invoice]}})
+  expect(alone).toContain('تذكير مالي')
+  expect(alone).not.toContain('animate-pulse')
+  expect(alone).not.toContain('عليك اليوم')
+  const mixed=render({state:{status:'ready',tasks:[invoice,tasks[0]]}})
+  expect(mixed).toContain('عليك اليوم')
+  expect(mixed).not.toContain('غيرها')
+})

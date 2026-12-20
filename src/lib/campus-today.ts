@@ -1,5 +1,5 @@
 export type CampusTodayTask = {
-  kind:'reading'|'exam'|'lecture'|'meeting'|'payment';
+  kind:'assignment'|'reading'|'exam'|'lecture'|'meeting'|'payment';
   programId:string;
   programTitle?:string;
   resourceId:string;
@@ -7,6 +7,20 @@ export type CampusTodayTask = {
   dueAt?:string;
   endsAt?:string;
   joinOpensAt?:string;
+}
+
+type AssignmentDeadline = {
+  id:string;programId:string;title:string;promptVisible:boolean;dueAt:Date|null;opensAt:Date|null;
+  submission:{status:string}|null
+}
+export function assignmentReminders(rows:AssignmentDeadline[],programId:string,now:Date):CampusTodayTask[]{
+  return rows.flatMap(row=>{
+    if(row.programId!==programId||!row.promptVisible||!row.dueAt||!row.opensAt||row.opensAt>now||
+        (row.submission && row.submission.status!=='NEEDS_REVISION'))return []
+    const remaining=+row.dueAt-+now
+    if(!(remaining>0&&remaining<=72*3600_000))return []
+    return [{kind:'assignment',programId,resourceId:row.id,title:row.title,dueAt:row.dueAt.toISOString()}]
+  })
 }
 
 export function canRemindPayment(row:{status:string;waiverStatus?:string|null;proofs?:{status:string}[]}) {

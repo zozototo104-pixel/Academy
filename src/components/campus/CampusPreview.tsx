@@ -584,6 +584,8 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
       apiRef.current?.setPaused(true);
       if(campusDoor(room.id,data,exactProgram).access!=="enter") return;
     }
+    if (task.kind==="assignment" && selected.destination==="study-hall" && /^[a-zA-Z0-9_-]+$/.test(task.resourceId))
+      showService({href:"/campus/work/"+encodeURIComponent(exactProgram.id)+"/assignments?item="+encodeURIComponent(task.resourceId),label:task.title});
     if (task.kind==="reading" && selected.destination==="study-hall" && /^[a-zA-Z0-9_-]+$/.test(task.resourceId))
       showService({href:"/unit/"+encodeURIComponent(task.resourceId),label:"قراءة الوحدة"});
     if (task.kind==="payment" && selected.destination==="finance-scholarships")

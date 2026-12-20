@@ -1,7 +1,8 @@
 import { campusRoute, floorOf, liftStop, type Vec2 } from './campus-data'
 
-export type CampusTaskKind = 'reading' | 'exam' | 'meeting' | 'lecture' | 'payment'
+export type CampusTaskKind = 'assignment' | 'reading' | 'exam' | 'meeting' | 'lecture' | 'payment'
 const destinationByKind: Record<CampusTaskKind, string> = {
+  assignment: 'study-hall',
   reading: 'study-hall',
   exam: 'faculty-exams',
   meeting: 'meetings',

@@ -99,3 +99,11 @@ test('the cashier opens only the selected tuition plan and rejects mixed targets
     expect(serviceSource(href + extra)).toBeNull()
   }
 })
+
+test('a task can open one assignment in the room without choosing an account or an external target',()=>{
+  const path='/campus/work/p-1/assignments?item=w-1'
+  expect(serviceSource(path)).toBe(path)
+  for(const invalid of [path+'&userId=other',path+'/extra',path+'#fragment',path.replace('w-1','../other')]){
+    expect(serviceSource(invalid)).toBeNull()
+  }
+})

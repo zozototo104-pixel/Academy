@@ -28,13 +28,15 @@ export function TodayTasksBadge({viewer,state,onWalkSelf,onWalkAuto,onRetry}:{
     <p role="alert" className="text-sm font-bold">تعذّر التحقق من مهامك الآن.</p>
     {onRetry&&<button type="button" className={button+" bg-teal-800 text-white"} onClick={onRetry}>أعد المحاولة</button>}
   </section>;
-  const tasks=validTodayTasks(state.tasks);
+  const all=validTodayTasks(state.tasks);
+  const dated=all.filter(task=>task.dueAt!==null);
+  const tasks=dated.length?dated:all;
   if(!tasks.length)return null;
   const top=tasks[0];
-  return <section aria-label="عليك اليوم" className={card}>
+  return <section aria-label={dated.length?"عليك اليوم":"تذكير مالي"} className={card}>
     <button type="button" aria-expanded={open} onClick={()=>setOpen(!open)}
       className={button+" flex w-full items-center gap-2 bg-slate-100/80 text-start"}>
-      <span aria-hidden="true" className={dot}>{tasks.length}</span>
+      {dated.length>0&&<span aria-hidden="true" className={dot}>{dated.length}</span>}
       <span className="flex-1 break-words">{shortPhrase(top)}</span>
       {tasks.length>1&&<span className="text-xs font-normal">و{tasks.length-1} غيرها</span>}
     </button>

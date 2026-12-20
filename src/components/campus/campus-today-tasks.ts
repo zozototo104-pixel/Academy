@@ -45,7 +45,7 @@ export const taskKey = (task: CampusTodayTask) =>
 // Near windows by kind (display only; no official due time changes).
 const WINDOW_MS: Record<TodayTaskKind,number> = {
   meeting: 30*60_000, lecture: 30*60_000, exam: 24*3600_000,
-  reading: 72*3600_000, payment: 72*3600_000, appeal: 72*3600_000,
+  assignment: 72*3600_000, reading: 72*3600_000, payment: 72*3600_000, appeal: 72*3600_000,
   review: 72*3600_000, decision: 72*3600_000, intervention: 72*3600_000, grading: 72*3600_000,
 }
 const EXPIRED_KEEP_MS = 30*86400_000
@@ -72,6 +72,7 @@ export function validTodayTasks(input: unknown, now = Date.now()): CampusTodayTa
     if (!undated && (typeof row.dueAt !== 'string' || Number.isNaN(Date.parse(row.dueAt)))) continue
     const dueAt = undated ? null : row.dueAt as string
     const delta = dueAt===null ? null : Date.parse(dueAt) - now
+    if (kind==='assignment' && (delta===null || delta<=0 || row.scope==='general')) continue
     if (delta!==null && (delta > WINDOW_MS[kind] || delta < -EXPIRED_KEEP_MS)) continue
     const scheduled = kind==='meeting' || kind==='lecture'
     const endsAt = typeof row.endsAt==='string' ? row.endsAt : undefined
@@ -115,7 +116,7 @@ export function dueLabel(dueAt: string, now = Date.now()) {
   return days === 1 ? 'غدًا' : 'بعد '+days+' أيام'
 }
 export const SHORT_LABEL: Record<TodayTaskKind,string> = {
-  reading:'قراءة قرب موعدها', exam:'امتحان قرب يغلق', meeting:'لقاءك قريب',
+  assignment:'تسليم واجب قريب', reading:'قراءة قرب موعدها', exam:'امتحان قرب يغلق', meeting:'لقاءك قريب',
   lecture:'محاضرة قريبة', payment:'فاتورة قرب سدادها', appeal:'التماس بانتظار ردك',
   review:'مراجعة بانتظار قرارك', decision:'قرار بانتظار اعتمادك',
   intervention:'طالب يحتاج تدخلك', grading:'تصحيح بانتظارك',

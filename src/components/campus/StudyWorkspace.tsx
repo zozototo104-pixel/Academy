@@ -112,17 +112,23 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
   </article>;
 }
 
-function Assignments({owner,programId}:{owner:string;programId:string}){
+function Assignments({owner,programId,item}:{item?:string;owner:string;programId:string}){
   const [rows,set]=useState<Assignment[]>();
   const [selected,pick]=useState<Assignment>();
   const [revision,refresh]=useState(0);
   const [error,report]=useState("");
   useEffect(()=>{
     const controller=new AbortController();
-    void list(programId,controller.signal).then(items=>{if(!controller.signal.aborted)set(items)})
+    void list(programId,controller.signal).then(items=>{if(controller.signal.aborted)return
+      set(items)
+      if(item && !revision){
+        const target=items.find(row=>row.id===item)
+        if(target)pick(target)
+        else report("تغيّرت إتاحة الواجب. حدّث السجل لرؤية الواجبات المتاحة.")
+      }})
       .catch(e=>{if(!controller.signal.aborted)report(e.message)});
     return ()=>controller.abort();
-  },[programId,revision]);
+  },[programId,revision,item]);
   function reload(){pick(undefined);report("");set(undefined);refresh(n=>n+1)}
   if(selected)return <Notebook item={selected} owner={owner} back={reload}/>;
   return <section className="space-y-3">
@@ -134,10 +140,10 @@ function Assignments({owner,programId}:{owner:string;programId:string}){
   </section>;
 }
 
-export function StudyWorkspace({actor,programId,title,activity}:{actor:AppUser;programId:string;title:string;activity:"exams"|"assignments"}){
+export function StudyWorkspace({actor,programId,title,activity,item}:{item?:string;actor:AppUser;programId:string;title:string;activity:"exams"|"assignments"}){
   useEffect(()=>{useAppStore.setState({user:actor,authChecked:true})},[actor]);
   return <main dir="rtl" className="min-h-dvh space-y-4 bg-[#142940] p-4 text-white">
     <h1 className="text-xl font-black text-amber-100">{activity==="exams"?"ركن الامتحان":"دفتر الواجبات"} · {title}</h1>
-    {activity==="assignments"?<Assignments owner={actor.id} programId={programId}/>:<AcademicAnswer programId={programId} exams question="ما امتحاناتي ومحاولاتي؟"/>}
+    {activity==="assignments"?<Assignments item={item} owner={actor.id} programId={programId}/>:<AcademicAnswer programId={programId} exams question="ما امتحاناتي ومحاولاتي؟"/>}
   </main>;
 }
