@@ -77,11 +77,19 @@ export async function GET(req:NextRequest){
       return send({recommendations:page,nextCursor:rows.length>25?page[24].id:null,executionEvidenceEnabled:true})
     }
 
-    const [rows,current]=await Promise.all([
-      db.campusDirectorRecommendation.findMany({where:{ownerId:actor.id,...(key?{id:key}:{})},
-        select:{...ownerFields,caseDecidedAt:true},orderBy:[{createdAt:'desc'},{id:'desc'}],take:25}),
+    const scope={ownerId:actor.id}
+    if(key&&cursor)return send({code:'DIRECTOR_INVALID_REQUEST'},400)
+    const anchor=cursor?await db.campusDirectorRecommendation.findFirst({
+      where:{...scope,id:cursor},select:{id:true,createdAt:true},
+    }):null
+    if(cursor&&!anchor)return send({code:'DIRECTOR_INVALID_CURSOR'},400)
+    const [items,current]=await Promise.all([
+      db.campusDirectorRecommendation.findMany({where:{...scope,...(key?{id:key}:{}),...(anchor?{
+        OR:[{createdAt:{lt:anchor.createdAt}},{createdAt:anchor.createdAt,id:{lt:anchor.id}}],
+      }:{})},select:{...ownerFields,caseDecidedAt:true},orderBy:[{createdAt:'desc'},{id:'desc'}],take:key?1:26}),
       readDirectorCases(actor),
     ])
+    const rows=items.slice(0,25)
     if(key&&!rows.length)return send({code:'DIRECTOR_RECOMMENDATION_NOT_FOUND'},404)
     const approved=rows.filter(r=>r.caseType==='INSTALLMENT_REJECTED'&&r.status==='APPROVED_NOT_EXECUTED')
     const plans=approved.length?await db.tuitionInstallmentAppeal.findMany({where:{userId:actor.id,id:{in:approved.map(r=>r.caseId)}},select:{id:true,admissionId:true}}):[]
@@ -102,7 +110,7 @@ export async function GET(req:NextRequest){
         reopenScope:scope?{programId:scope.programId,unitId:scope.unitId,semester:scope.semester}:undefined,
         officialDecision:isCurrent?'ORIGINAL_REJECTION':'CHANGED_OR_UNAVAILABLE',
       }
-    })})
+    }),nextCursor:!key&&items.length>25?rows[24].id:null})
   }catch{return send({code:'DIRECTOR_CHECK_UNAVAILABLE'},503)}
 }
 

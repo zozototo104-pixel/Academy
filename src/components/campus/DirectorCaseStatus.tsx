@@ -10,17 +10,23 @@ export function DirectorCaseStatus({viewerId}:{viewerId:string}){
   const running=useRef(false)
   const [busy,setBusy]=useState(false)
   const [rows,setRows]=useState<Outcome[]|null>(null)
+  const [nextCursor,setNextCursor]=useState<string|null>(null)
   const [error,setError]=useState('')
-  const load=async(id='')=>{
+  const load=async(id='',cursor='')=>{
     if(running.current)return
-    running.current=true;setBusy(true);setError('');setRows(null)
+    running.current=true;setBusy(true);setError('')
+    if(!cursor){setRows(null);setNextCursor(null)}
     try{
-      const response=await fetch('/api/campus/director/recommendations'+(id?'?id='+encodeURIComponent(id):''),{cache:'no-store',credentials:'same-origin'})
+      const query=new URLSearchParams()
+      if(id)query.set('id',id)
+      else if(cursor)query.set('cursor',cursor)
+      const response=await fetch('/api/campus/director/recommendations'+(query.size?'?'+query.toString():''),{cache:'no-store',credentials:'same-origin'})
       if(!response.ok)throw Error()
       const data=await response.json()
       if(!Array.isArray(data?.recommendations))throw Error()
       setRows(data.recommendations)
-    }catch{setError('تعذّر التحقق من القرار الحالي. حاول مرة ثانية.')}
+      setNextCursor(typeof data.nextCursor==='string'&&data.nextCursor?data.nextCursor:null)
+    }catch{setRows(null);setNextCursor(null);setError('تعذّر التحقق من القرار الحالي. حاول مرة ثانية.')}
     finally{running.current=false;setBusy(false)}
   }
   useEffect(()=>{
@@ -49,5 +55,9 @@ export function DirectorCaseStatus({viewerId}:{viewerId:string}){
       {item.status==='EXECUTED'&&item.executedAt?<p>تاريخ القرار الرسمي · {new Date(item.executedAt).toLocaleString('ar')}</p>:
       <p>{item.officialDecision==='ORIGINAL_REJECTION'?'الرفض السابق ما زال القرار الرسمي لهذه القضية.':'القرار السابق تغيّر أو لم يعد متاحًا من هذا المكتب؛ راجع مساره الرسمي.'}</p>}
     </li>)}</ul>:<p>ما في توصية مسجّلة لقضاياك بعد.</p>}</div>}
+    {nextCursor&&<button type="button" disabled={busy} onClick={()=>void load('',nextCursor)}
+      className="min-h-11 rounded-lg border border-slate-300 px-3 font-semibold">
+      عرض التوصيات الأقدم
+    </button>}
   </section>
 }
