@@ -23,8 +23,10 @@ export function recheckTodayArrival(
   // An earlier deadline can still point to the same exams or appeals desk.
   // A rescheduled meeting or an extension requires a fresh selection.
   if (task.dueAt !== selected.task.dueAt) {
-    const due = Date.parse(task.dueAt)
-    if (task.kind !== 'exam' || !(due < Date.parse(selected.task.dueAt))) return null
+    // An undated invoice that gains a date (or the reverse) needs a fresh
+    // selection; only an exam deadline moved earlier may continue.
+    if (task.kind !== 'exam' || task.dueAt===null || selected.task.dueAt===null ||
+        !(Date.parse(task.dueAt) < Date.parse(selected.task.dueAt))) return null
   }
   return task
 }
