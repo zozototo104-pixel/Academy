@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { useAppStore } from '@/lib/store'
 import { GeminiLiveAgent } from '@/lib/voice/geminiLiveAgent'
+import { meetingInviteUsesExternalZoom } from '@/lib/meeting-zoom-view'
 import { clearPendingMeetingInvite, peekPendingMeetingInvite, setPendingMeetingInvite } from '@/lib/pending-meeting-invite'
 import { AcademyLogo } from '@/components/aact/Shell'
 import { Button } from '@/components/ui/button'
@@ -621,7 +622,9 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
       if (!res.ok || !d?.meetingUrl) throw new Error(d?.error || 'تعذّر فتح رابط الاجتماع')
       // Zoom Meeting SDK is for human attendees. The dedicated AI station
       // instead joins via the installed Zoom client as a separate participant.
-      if (d.zoomSdk && !aiDeviceMode) {
+      // Component View is unsupported on tablets and phones. Reuse the
+      // in-room external option there, without launching another window on its own.
+      if (d.zoomSdk && !aiDeviceMode && !meetingInviteUsesExternalZoom(campus, navigator)) {
         setZoomExternalUrl(d.meetingUrl)
         setZoomError(null)
         setShowZoomAudioHint(true)
