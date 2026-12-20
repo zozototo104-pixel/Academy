@@ -303,6 +303,11 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   }
   if (context.staffSummary) {
     const admin = !!context.admin
+    if (!admin && context.role==='SUPERVISOR' && /اصعد|تصعيد|ارفع شكوي/.test(text)) {
+      return {desk:'administration',intent:'staff',
+        answer:'المشرف · '+context.name+'\nافتح طلب المراجعة في هذا المكتب، واكتب المشكلة من دون كلمات مرور أو رموز تحقق. بعد الإرسال يظهر رقم الطلب لمتابعة رد الإدارة.'+'\n'+context.staffSummary,
+        actions:[{label:'فتح طلب مراجعة للإدارة',href:'/campus#review'}]}
+    }
     const lecture = /محاضر|جلسات|حضور/.test(text)
     const review = (asksExamRecord(text) || asksGradeReview(text)) && !installments
     const finance = /مالي[ةه]|منح|دفع|مدفوع|سداد|اعفا|تقسيط|استرداد|فاتور|فواتير|رسوم|ايراد/.test(text)
@@ -529,10 +534,12 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         return {desk:'exams-appeals',intent:'exam-records',answer:title+' · اجتزت جميع الامتحانات المنشورة الظاهرة لهذا البرنامج.',
           actions:[action(all.find(c=>c.passed)!)]}
       }
+      const raise = /(?:ارفع|رفع).{0,24}(?:نتيج|درج).{0,16}اعتماد/.test(text)
       const lines = records.map((c,i)=>(i+1)+') '+c.title+' — '+c.detail)
       if (!records.some(c=>c.label==='امتحانات البرنامج')) lines.push('لا يظهر رصيد موثّق لامتحانات الوحدات والفصول. راجع حالة الدراسة في البرنامج.')
       const actions = Array.from(new Map(records.map(c=>[c.href,action(c)])).values())
-      return {desk:'exams-appeals',intent:'exam-records',answer:[title,...lines].join('\n'),
+      return {desk:'exams-appeals',intent:raise ? 'raise-result' : 'exam-records',
+        answer:[title,raise ? 'راجع حالة رفع كل فصل في لوحة النتائج أدناه. إذا ظهر «مراجعة ورفع نتيجة الفصل» راجع الأعمال الناقصة قبل التأكيد. السؤال وحده لا يرفع النتيجة.' : '',...lines].filter(Boolean).join('\n'),
         actions:actions.length?actions:[{label:'فتح البرنامج',href:'/dashboard/program/'+encodeURIComponent(record.id)}]}
     }
     if (record.state==='active' && record.lectures && topics.length===1 && topics[0].id==='lecture')
@@ -558,6 +565,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
           expired ? 'انتهت مدة الدراسة. راجع التجديد من البرنامج.' : 'أنت مسجّل في هذا البرنامج.',
           progress?.detail ?? 'لا يظهر تقدّم وحدات مؤكد لهذا التسجيل. راجع صفحة البرنامج.'].join('\n'),
         actions: graduate ? [{label:'الانتقال لقاعة الخريجين',href:'/campus/graduation'}] :
+          expired ? [{label:'مراجعة التجديد',href:programPage}] :
           [progress ? action(progress) : {label:'فتح البرنامج',href:'/dashboard/program/'+encodeURIComponent(record.id)}] }
     }
   }
@@ -759,6 +767,11 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     ? 'نمطك الحالي في «' + program.title + '» هو ' +
       (program.studyMode === 'AI_SELF_STUDY' ? 'الدراسة الذاتية بالذكاء الاصطناعي' : 'المحاضر البشري') + '.'
     : undefined
+  if (ownMode && program?.state==='active' && /برنامجي|نمطي|نمط دراستي/.test(text)) {
+    const progress=context.cards.find(c=>c.programId===program.id && c.label==='تقدّمي في الوحدات')
+    return {desk:'admissions-officer',intent:'mode',answer:[ownMode,progress?.detail].filter(Boolean).join('\n'),
+      actions:[{label:'فتح البرنامج · '+program.title,href:'/dashboard/program/'+encodeURIComponent(program.id)}]}
+  }
   const grantProgram = intent === 'scholarship' && exact.length === 1 ? exact[0] : undefined
   if (grantProgram && programId && grantProgram.programId !== programId)
     return guide(intent, 'البرنامج المذكور يختلف عن اختيارك. اختر البرنامج المقصود أولًا حتى تظهر منحته فقط.', desk)

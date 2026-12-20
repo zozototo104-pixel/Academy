@@ -449,3 +449,15 @@ test('rejected application does not turn a tuition estimate into a payment instr
   expect(reply?.answer).not.toContain('400')
   expect(reply?.actions?.[0].href).toBe('/apply?tab=track')
 })
+
+test('office actions lead to the selected task and not a fresh admission or the student list',()=>{
+  const escalation=answerCampusQuestion({desk:'support',question:'كيف أصعّد مشكلة للإدارة؟'},supervisor)
+  expect(escalation?.actions?.[0].href).toBe('/campus#review')
+  const ask=(question:string,state:CampusProgram['state']='active')=>answerCampusQuestion(
+    {desk:'reception',programId:'p',question},student(state))
+  const mode=ask('ما برنامجي ونمط دراستي؟')
+  expect(mode?.answer).toContain('المحاضر البشري')
+  expect(mode?.actions?.[0].href).toBe('/dashboard/program/p')
+  expect(ask('كيف أرفع نتيجتي للاعتماد؟')?.intent).toBe('raise-result')
+  expect(ask('أين وصلت في دراستي؟','EXPIRED')?.actions?.[0].label).toContain('التجديد')
+})

@@ -683,7 +683,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
         : getEnrollmentDeadline(new Date(enrollment.createdAt), enrollment.program, enrollment.extensionDays ?? 0)
       const ownAppeals = appeals?.filter(a => a.enrollmentId === enrollment.id)
       cards.push({ desk: 'exams-appeals', programId: enrollment.programId, title: enrollment.program.titleAr,
-        detail: [end ? 'تنتهي مدة الدراسة في ' + date.format(end) : 'لا تاريخ انتهاء محسوب لهذا التسجيل',
+        detail: [archive ? '' : end ? 'تنتهي مدة الدراسة في ' + date.format(end) : 'لا تاريخ انتهاء محسوب لهذا التسجيل',
           archive === 'GRADUATED' ? 'التسجيل مكتمل، فلا التماس إعادة فتح لوحداته' :
           archive === 'EXPIRED' ? 'انتهت المدة، فالطريق طلب تجديد أو تمديد من لوحة الطالب لا التماس إعادة فتح' :
           '',

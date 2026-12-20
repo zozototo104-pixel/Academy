@@ -44,12 +44,12 @@ export function Review({desk,intent,rate=false,tickets,service}:{service?:string
     </select>
     <button className="underline" disabled={busy} onClick={()=>void send({action:"event",event:"negative",reason:why,intent})}>تقييم سلبي بلا نص السؤال</button>
     </>}{message}</div>;
-  return <details className="my-2 text-sm"><summary className={service?"cursor-pointer font-bold text-teal-900":"cursor-pointer text-amber-200"}>{service||"طلب مراجعة بشرية أو شكوى"} · متابعة طلباتي</summary>
+  return <details data-campus-review className="my-2 text-sm"><summary className={service?"cursor-pointer font-bold text-teal-900":"cursor-pointer text-amber-200"}>{service||"طلب مراجعة بشرية أو شكوى"} · متابعة طلباتي</summary>
     <button type="button" className="my-2 underline" onClick={()=>void request().then(data=>view(data.tickets)).catch(()=>set("تعذّر تحديث الطلبات."))}>تحديث الردود</button>
     {(recent||tickets)?.map(t=><div key={t.id} className="my-2 border-b p-2">{t.subject} · {statuses[t.status]} · <bdi>{t.id}</bdi>
       {t.campusReply&&<p className="whitespace-pre-wrap break-words rounded bg-teal-50 p-2 text-teal-950">رد الإدارة · {t.campusReply.body}</p>}</div>)}
     {!done&&<form className="my-2 space-y-2" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);void send({action:"ticket",message:f.get("message"),complaint:f.has("complaint")});}}>
-      <p>للحساب المؤكّد. يصل للإدارة نص الطلب وبريد حسابك. اترك الأكواد والبيانات الحساسة خارج الطلب. للزائر <a className="underline" href="/contact" target="_blank" rel="noopener noreferrer">صفحة التواصل ↗</a></p>
+      <p>يصل للإدارة نص الطلب وبريد حسابك. اترك الأكواد والبيانات الحساسة خارج الطلب. للزائر <a className="underline" href="/contact" target="_blank" rel="noopener noreferrer">صفحة التواصل ↗</a></p>
       <textarea className={field} name="message" required maxLength={1200} placeholder={service||"ما الذي تحتاج مراجعته؟"}/>
       <label><input type="checkbox" name="complaint"/> شكوى</label> <button className={btn} disabled={busy}>إرسال للإدارة</button>
     </form>}<p role="status">{message}</p>

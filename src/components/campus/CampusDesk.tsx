@@ -116,7 +116,7 @@ function answerActions(reply: Reply) {
   // per-intent fallback buttons (e.g. researcher portal for a graduate).
   const actions = new Map<string, string>();
   for (const { href, label } of reply.actions ?? []) {
-    if (href === "/campus" || canOpenService(href)) actions.set(href, label);
+    if (href === "/campus" || href === "/campus#review" || canOpenService(href)) actions.set(href, label);
   }
   return Array.from(actions);
 }
@@ -137,6 +137,14 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
   const choices = offers.filter(card => normalize(card.title).includes(normalize(filter)));
 
   const action = (href: string, label: string) => {
+    if (href === "/campus#review") return <button key={href} type="button" className="min-h-11 rounded-lg bg-teal-700 px-3 py-2"
+      onClick={event=>{
+        const review=event.currentTarget.closest("#campus-dialogue-content")?.querySelector<HTMLDetailsElement>("[data-campus-review]");
+        if (!review) return;
+        review.open=true;
+        (review.querySelector("textarea") || review.querySelector("button"))?.focus();
+        review.scrollIntoView({block:"center"});
+      }}>{label}</button>;
     const study = data.programs.find(p=>p.study && p.id===academicProgram?.id &&
       href==="/dashboard/program/"+encodeURIComponent(p.id)+"?section=units");
     if (study && openHall) return <button key={href} type="button" className="min-h-11 rounded-lg bg-teal-700 px-3 py-2"
@@ -278,9 +286,9 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
           <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => openLibrary("research")}>الأبحاث العلمية</button>
         </div>}
       {data.name && academicProgram && academicProgram.study && !reply.answer.includes("اختر البرنامج المقصود") &&
-        ["progress", "semester-two", "appeal", "attempts", "renew"].includes(reply.intent ?? "") &&
+        ["progress", "semester-two", "appeal", "attempts", "renew", "raise-result"].includes(reply.intent ?? "") &&
         <AcademicAnswer key={academicProgram.id + submitted} programId={academicProgram.id} question={submitted}
-          exams={["appeal", "attempts", "renew"].includes(reply.intent ?? "")} />}
+          exams={["appeal", "attempts", "renew", "raise-result"].includes(reply.intent ?? "")} />}
       {reply.intent === "escalate" && <PaymentGuide contactOnly />}
       {!reply.source && openService && <ServiceFallback open={openService} />}
       {(reply.intent === "pay" || (reply.intent === "scholarship" && /أدفع|ادفع|أسدد|اسدد|الدفع/.test(submitted))) && <PaymentGuide />}
