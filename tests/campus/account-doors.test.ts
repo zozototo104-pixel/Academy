@@ -438,3 +438,14 @@ test('completed ceremony uses the selected award and never repeats instructions 
   expect(reply?.answer).toContain('استعادة صورة الحفل')
   expect(reply?.answer).not.toContain('ادخل القاعة')
 })
+
+test('rejected application does not turn a tuition estimate into a payment instruction',()=>{
+  const data=student('rejected')
+  data.programs[0].applicantOnly=true
+  data.cards.push({desk:'finance-scholarships',programId:'p',title:'برنامج تجريبي',label:'خطة الرسوم والتقسيط',
+    detail:'المتبقي 400 دولار · بعد سداد رسوم التقديم',href:'/dashboard?tab=payments'})
+  const reply=answerCampusQuestion({desk:'finance-scholarships',question:'هل يمكنني التقسيط؟',programId:'p'},data)
+  expect(reply?.answer).toContain('غير مقبول')
+  expect(reply?.answer).not.toContain('400')
+  expect(reply?.actions?.[0].href).toBe('/apply?tab=track')
+})

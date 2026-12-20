@@ -443,6 +443,10 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         actions:newProgram?[{label:'برامج جديدة',href:'/apply'}]:[application?action(application):{label:'فتح البرنامج',href:programPage}]}
     }
     if (installments && !/استرد|استرجاع/.test(text) && topics.length===1 && topics[0].id==='installments') {
+      const admission = record.applicantOnly ? own.find(c=>c.label==='تتبّع الطلب') : undefined
+      if (record.state==='rejected') return {desk:'finance-scholarships',intent:'installments',
+        answer:title+'\nطلبك غير مقبول لهذا البرنامج. راجع قرار القبول قبل بحث التقسيط. لا تحوّل أي مبلغ بناءً على تقدير الرسوم.',
+        actions:[admission ? action(admission) : {label:'مراجعة طلب الالتحاق',href:'/apply?tab=track'}]}
       const plans=own.filter(c=>c.label==='خطة الرسوم والتقسيط' || c.label==='حالة التقسيط')
       if (!plans.length && !record.applicantOnly) {
         const bills=own.filter(c=>['مراجعة الفاتورة','سجل المدفوعات'].includes(c.label))
@@ -451,7 +455,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
           actions:[{label:'مراجعة المالية',href:'/dashboard?tab=payments'}]}
       }
       if (plans.length) return {desk:'finance-scholarships',intent:'installments',
-        answer:[title,...plans.map(c=>c.detail)].join('\n'),actions:[action(plans[0])]}
+        answer:[title,admission?.detail,...plans.map(c=>c.detail)].filter(Boolean).join('\n'),actions:[action(plans[0])]}
     }
     if (record.applicantOnly && !/عطل|مشكله|شكوي|دعم|كلم[هة] المرور|حسابي ما|لا استطيع الدخول|زر او صفح/.test(text)) {
       const cards = own.filter(c => c.label === 'تتبّع الطلب' || c.label === 'مراجعة الفاتورة' || c.label.startsWith('التحويل مجانًا'))
