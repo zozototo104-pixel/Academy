@@ -2,14 +2,23 @@ import {db} from './db'
 import {supervisorAppealScope} from './supervisor-appeal-scope'
 import {staffLectureScope} from './campus-staff'
 import {readSupervisorTodayMeetings} from './campus-today-meetings'
-import {isLecturesEnabledForProgram} from './lectures/config'
+import {isLecturesEnabled,isLecturesEnabledForProgram,parseLecturePilotProgramIds} from './lectures/config'
 
 const HOUR=3_600_000
 const past=(at:Date,ms:number)=>new Date(at.getTime()-ms)
 const future=(at:Date,ms:number)=>new Date(at.getTime()+ms)
 
-export async function readStaffToday(actor:{id:string;role:'ADMIN'|'SUPERVISOR'},at:Date) {
+type StaffTodayActor={id:string;role:'ADMIN'|'SUPERVISOR'}
+
+export function staffTodayLectureScope(actor:StaffTodayActor,env:Record<string,string|undefined>=process.env) {
+  if (!isLecturesEnabled(env)) return null
+  const pilotIds=parseLecturePilotProgramIds(env.LECTURES_PILOT_PROGRAM_IDS)
+  return {...staffLectureScope(actor),...(pilotIds.length ? {series:{programId:{in:pilotIds}}} : {})}
+}
+
+export async function readStaffToday(actor:StaffTodayActor,at:Date) {
   const scope=await supervisorAppealScope(actor)
+  const lectureScope=staffTodayLectureScope(actor)
   const [appeals,lectures,meetings]=await Promise.all([
     // The canonical supervisor scope binds the current supervisor to each user/program pair.
     scope===null ? [] : db.reopenAppeal.findMany({
@@ -18,8 +27,9 @@ export async function readStaffToday(actor:{id:string;role:'ADMIN'|'SUPERVISOR'}
       orderBy:[{decisionDeadline:'asc'},{id:'asc'}],
       take:50,
     }),
-    db.lectureSession.findMany({
-      where:{...staffLectureScope(actor),status:{in:['SCHEDULED','LIVE']},
+    // Apply deployment eligibility before the cap so disabled programs cannot hide an eligible session.
+    lectureScope===null ? [] : db.lectureSession.findMany({
+      where:{...lectureScope,status:{in:['SCHEDULED','LIVE']},
         startsAt:{lte:future(at,HOUR/2)},endsAt:{gt:at}},
       select:{id:true,title:true,startsAt:true,endsAt:true,series:{select:{programId:true}}},
       orderBy:[{startsAt:'asc'},{id:'asc'}],

@@ -1,6 +1,6 @@
 import {expect,test} from 'bun:test'
 import {readSupervisorTodayMeetings} from '../../src/lib/campus-today-meetings'
-import {labelStaffTodayPrograms} from '../../src/lib/campus-today-staff'
+import {labelStaffTodayPrograms,staffTodayLectureScope} from '../../src/lib/campus-today-staff'
 
 type Readers=NonNullable<Parameters<typeof readSupervisorTodayMeetings>[2]>
 const now=new Date('2026-12-20T15:00:00.000Z')
@@ -68,4 +68,16 @@ test('staff appointment badges use the current exact program name rather than th
   expect(labels.map(row=>[row.programId,row.programTitle,row.resourceId])).toEqual([
     ['p2','برنامج آخر','same'],['p1','اسم البرنامج الجديد','same'],
   ])
+})
+
+test('staff lecture reminder filters enabled pilot programs before the bounded query without widening scope',()=>{
+  expect(staffTodayLectureScope(supervisor,{})).toBeNull()
+  const admins={id:'admin',role:'ADMIN'} as const
+  expect(staffTodayLectureScope(admins,{LECTURES_ENABLED:'true'})).toEqual({})
+  expect(staffTodayLectureScope(admins,{LECTURES_ENABLED:'true',LECTURES_PILOT_PROGRAM_IDS:'live'}))
+    .toEqual({series:{programId:{in:['live']}}})
+  expect(staffTodayLectureScope(supervisor,{LECTURES_ENABLED:'true',LECTURES_PILOT_PROGRAM_IDS:' live, live, another'}))
+    .toEqual({series:{programId:{in:['live','another']}},OR:[
+      {lecturerId:supervisor.id},{lecturerId:null,series:{supervisorId:supervisor.id}},
+    ]})
 })
