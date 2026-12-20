@@ -1,3 +1,4 @@
+import { examDraftId } from '@/lib/exam-draft-scope'
 import { countedExamAttempts } from '@/lib/exam-attempt-count'
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
@@ -157,7 +158,7 @@ export async function POST(req: NextRequest) {
     if (Buffer.byteLength(rawPayload, 'utf8') > maxPayloadBytes) {
       return NextResponse.json({ error: 'حجم طلب التسليم كبير جدًا' }, { status: 413 })
     }
-    let parsedPayload: { examId?: string; answers?: SubmitAnswer[]; durationUsedMin?: number; proctoring?: { enabled?: boolean; log?: { t: number; type: string }[]; snapshot?: string } }
+    let parsedPayload: { examId?: string; attemptId?: string; answers?: SubmitAnswer[]; durationUsedMin?: number; proctoring?: { enabled?: boolean; log?: { t: number; type: string }[]; snapshot?: string } }
     try {
       parsedPayload = JSON.parse(rawPayload)
     } catch {
@@ -244,6 +245,9 @@ export async function POST(req: NextRequest) {
       where: { userId: user.id, examId, status: 'STARTED' },
       orderBy: { createdAt: 'desc' },
     })
+    if (startedAttempt && parsedPayload.attemptId !== undefined && parsedPayload.attemptId !== startedAttempt.id) {
+      return NextResponse.json({ error: 'تغيّرت المحاولة. أعد فتح الامتحان.', code: 'ATTEMPT_CHANGED' }, { status: 409 })
+    }
     if (!startedAttempt && completedAttemptsBeforeSubmit >= maxAttempts) {
       return NextResponse.json({ error: 'استنفدت عدد محاولات هذا الاختبار', code: 'MAX_ATTEMPTS_REACHED', maxAttempts, attemptsUsed: completedAttemptsBeforeSubmit }, { status: 403 })
     }
@@ -572,7 +576,7 @@ export async function POST(req: NextRequest) {
     // خيار إعادة التصحيح من شاشات المراجعة.
     await notifyAttemptGraded({ studentId: user.id, programId: exam.programId, studentName: user.name, examTitle: exam.title, score: roundedScore })
 
-    await db.examDraft.deleteMany({ where: { userId: user.id, examId, examType: 'PROGRAM' } }).catch(() => {})
+    await db.examDraft.deleteMany({ where: { id: examDraftId('PROGRAM', exam.programId, attempt.id), userId: user.id, examId, examType: 'PROGRAM' } }).catch(() => {})
 
     // Graduation is a separate, administratively approved transaction:
     // this submit only registers or refreshes it, and must never undo a

@@ -331,6 +331,39 @@ for (const semester of [false, true]) {
     expect((await read.json()).draft, 'a new server attempt must start with a clean draft').toBeNull()
   })
 
+  test(kind + ' stale tab cannot save, erase or submit the next attempt', async ({ page }) => {
+    const { examId, draftUrl, first, attempts } = await expireAttempt(page, true)
+    if (semester) expect((await page.request.post(api + '/start', { data: { examId } })).ok()).toBeTruthy()
+    const detail = await (await page.request.get(api + '/detail?examId=' + examId)).json()
+    const scope = detail.exam.draftScope
+    expect(scope.attemptId).not.toBe(first.id)
+    const answers = [{ questionId: detail.questions[0].id, selectedOption: 0 }]
+    const save = (data: object) => page.request.post(origin + '/api/exam-draft', { data: { ...data, answers } })
+    const oldTime = String((('startedAt' in first && first.startedAt) || first.createdAt).getTime())
+    const stale = { ...scope, attemptId: first.id, startedAtMs: oldTime }
+    expect((await save(stale)).status()).toBe(409)
+    expect((await save({ examId, examType: scope.examType })).status()).toBe(409)
+    expect((await save({ examId, examType: scope.examType, startedAtMs: oldTime })).status()).toBe(409)
+    expect((await (await page.request.get(draftUrl)).json()).draft).toBeNull()
+    expect((await save(scope)).status()).toBe(200)
+    const current = (await (await page.request.get(draftUrl)).json()).draft
+    expect(current).toMatchObject({ ...scope, answers })
+    const oldUrl = draftUrl + '&attemptId=' + first.id
+    expect((await (await page.request.get(oldUrl)).json()).draft).toBeNull()
+    const rejected = await save({ ...scope, attemptId: first.id, expectedUpdatedAt: current.updatedAt })
+    expect(rejected.status()).toBe(409)
+    expect(await rejected.json()).not.toHaveProperty('draft')
+    expect((await page.request.delete(oldUrl)).status()).toBe(409)
+    expect((await page.request.delete(draftUrl)).status()).toBe(409)
+    const submit = await page.request.post(api + '/submit', {
+      data: { examId, attemptId: first.id, durationUsedMin: 1, answers },
+    })
+    expect(submit.status()).toBe(409)
+    expect((await submit.json()).code).toBe('ATTEMPT_CHANGED')
+    expect((await (await page.request.get(draftUrl)).json()).draft).toEqual(current)
+    expect((await attempts()).filter((a) => a.status === 'STARTED').map((a) => a.id)).toEqual([scope.attemptId])
+  })
+
   test(kind + ' switch program then account in the same browser', async ({ page }) => {
     test.setTimeout(180000)
     const { exam, programId, where, attempts, unit } = await fixture(page, semester)

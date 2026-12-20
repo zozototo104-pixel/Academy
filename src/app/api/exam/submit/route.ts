@@ -1,3 +1,4 @@
+import { examDraftId } from '@/lib/exam-draft-scope'
 import { countedExamAttempts } from '@/lib/exam-attempt-count'
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
@@ -118,7 +119,7 @@ export async function POST(req: NextRequest) {
     if (Buffer.byteLength(payload, 'utf8') > maxPayloadBytes) {
       return NextResponse.json({ error: 'حجم طلب الاختبار كبير جدًا' }, { status: 413 })
     }
-    let parsedPayload: { examId?: string; answers?: SubmitAnswer[] }
+    let parsedPayload: { examId?: string; attemptId?: string; answers?: SubmitAnswer[] }
     try {
       parsedPayload = JSON.parse(payload)
     } catch {
@@ -187,6 +188,9 @@ export async function POST(req: NextRequest) {
       orderBy: { createdAt: 'desc' },
       select: { id: true, createdAt: true },
     })
+    if (activeAttempt && parsedPayload.attemptId !== undefined && parsedPayload.attemptId !== activeAttempt.id) {
+      return NextResponse.json({ error: 'تغيّرت المحاولة. أعد فتح الامتحان.', code: 'ATTEMPT_CHANGED' }, { status: 409 })
+    }
     if (!activeAttempt) {
       if (completedAttemptsBeforeSubmit >= maxAttempts) {
         return NextResponse.json({ error: 'استنفدت عدد محاولات هذا الاختبار', code: 'MAX_ATTEMPTS_REACHED', maxAttempts, attemptsUsed: completedAttemptsBeforeSubmit }, { status: 403 })
@@ -202,7 +206,7 @@ export async function POST(req: NextRequest) {
           where: { id: activeAttempt.id, userId: user.id, examId, status: 'STARTED' },
           data: { status: 'EXPIRED', submittedAt: new Date(), feedback: JSON.stringify({ summary: 'انتهت مدة اختبار الوحدة قبل التسليم.' }) },
         })
-        await tx.examDraft.deleteMany({ where: { userId: user.id, examId, examType: 'UNIT' } })
+        await tx.examDraft.deleteMany({ where: { id: examDraftId('UNIT', exam.unit.programId, activeAttempt.id), userId: user.id, examId, examType: 'UNIT' } })
       })
       return NextResponse.json({ error: 'انتهت مدة الاختبار ولا يمكن قبول التسليم بعد الهامش المسموح.', code: 'UNIT_EXAM_EXPIRED' }, { status: 409 })
     }
@@ -413,7 +417,7 @@ export async function POST(req: NextRequest) {
         for (const prepared of persistedAnswers) {
           await persistPreparedAnswer(tx, created.id, prepared, prePersistedEssayQuestionIds.has(prepared.questionId))
         }
-        await tx.examDraft.deleteMany({ where: { userId: user.id, examId, examType: 'UNIT' } })
+        await tx.examDraft.deleteMany({ where: { id: examDraftId('UNIT', exam.unit.programId, activeAttempt.id), userId: user.id, examId, examType: 'UNIT' } })
         return created
       })
       claimedUnitAttemptId = null
@@ -453,7 +457,7 @@ export async function POST(req: NextRequest) {
         },
       })
 
-      await tx.examDraft.deleteMany({ where: { userId: user.id, examId, examType: 'UNIT' } })
+      await tx.examDraft.deleteMany({ where: { id: examDraftId('UNIT', exam.unit.programId, activeAttempt.id), userId: user.id, examId, examType: 'UNIT' } })
       return created
     })
     claimedUnitAttemptId = null

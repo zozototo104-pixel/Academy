@@ -1,3 +1,5 @@
+import type { Prisma } from '@prisma/client'
+import { examDraftId } from '@/lib/exam-draft-scope'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
@@ -67,7 +69,7 @@ async function assertExamAccess(userId: string, examId: string, examType: ExamTy
     if (!enrollment) return { ok: false as const, status: 403, error: 'يجب التسجيل في البرنامج أولاً' }
     if (enrollment.status === 'PENDING_PAYMENT') return { ok: false as const, status: 402, error: 'تسجيلك بانتظار سداد الفاتورة' }
     if (write && enrollmentArchiveMode(enrollment)) return { ok: false as const, status: 403, error: 'أُغلقت الأنشطة الأكاديمية لهذا التسجيل.' }
-    return { ok: true as const }
+    return { ok: true as const, programId: exam.unit.programId }
   }
 
   const exam = await db.programExam.findUnique({
@@ -83,7 +85,24 @@ async function assertExamAccess(userId: string, examId: string, examType: ExamTy
   if (!enrollment) return { ok: false as const, status: 403, error: 'يجب التسجيل في البرنامج أولاً' }
   if (enrollment.status === 'PENDING_PAYMENT') return { ok: false as const, status: 402, error: 'تسجيلك بانتظار سداد الفاتورة' }
   if (write && enrollmentArchiveMode(enrollment)) return { ok: false as const, status: 403, error: 'أُغلقت الأنشطة الأكاديمية لهذا التسجيل.' }
-  return { ok: true as const }
+  return { ok: true as const, programId: exam.programId }
+}
+
+// Serialize draft writes with submission/expiry on the official attempt row.
+async function activeScope(tx: Prisma.TransactionClient, ownerId: string, examId: string, examType: ExamType, programId: string) {
+  type Row = { id: string; began: Date }
+  const [row] = examType === 'UNIT'
+    ? await tx.$queryRaw<Row[]>`SELECT id, "createdAt" AS began FROM "ExamAttempt"
+        WHERE "userId" = ${ownerId} AND "examId" = ${examId} AND status = 'STARTED'
+        ORDER BY "createdAt" DESC LIMIT 1 FOR UPDATE`
+    : await tx.$queryRaw<Row[]>`SELECT id, COALESCE("startedAt", "createdAt") AS began FROM "ProgramExamAttempt"
+        WHERE "userId" = ${ownerId} AND "examId" = ${examId} AND status = 'STARTED'
+        ORDER BY "createdAt" DESC LIMIT 1 FOR UPDATE`
+  return row ? { ownerId, programId, examType, examId, attemptId: row.id, startedAtMs: String(row.began.getTime()) } : null
+}
+
+function changedAttempt() {
+  return NextResponse.json({ code: 'DRAFT_ATTEMPT_CHANGED', error: 'تغيّرت محاولة الامتحان. أعد فتحها.' }, { status: 409 })
 }
 
 // GET /api/exam-draft?examId=...&examType=UNIT|PROGRAM
@@ -97,12 +116,16 @@ export async function GET(req: NextRequest) {
     const access = await assertExamAccess(user.id, examId, examType)
     if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status })
 
-    const draft = await db.examDraft.findUnique({
-      where: { userId_examId_examType: { userId: user.id, examId, examType } },
+    const requested = req.nextUrl.searchParams.get('attemptId')
+    const draft = await db.$transaction(async (tx) => {
+      const scope = await activeScope(tx, user.id, examId, examType, access.programId)
+      if (!scope || (requested && requested !== scope.attemptId)) return null
+      const row = await tx.examDraft.findFirst({
+        where: { userId: user.id, examId, examType, id: examDraftId(examType, access.programId, scope.attemptId), startedAtMs: scope.startedAtMs },
+      })
+      return row ? { ...serializeDraft(row), ...scope } : null
     })
-    if (!draft) return NextResponse.json({ draft: null })
-
-    return NextResponse.json({ draft: serializeDraft(draft) })
+    return NextResponse.json({ draft }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول أولاً' }, { status: 401 })
     console.error('exam draft GET error:', e)
@@ -124,40 +147,46 @@ export async function POST(req: NextRequest) {
 
     const answersJson = safeAnswersJson(body?.answers)
     const current = Math.max(0, Math.min(500, Number(body?.current || 0)))
-    const startedAtMs = body?.startedAtMs ? String(body.startedAtMs).slice(0, 32) : null
     const expectedUpdatedAt = parseExpectedUpdatedAt(body?.expectedUpdatedAt || body?.updatedAt)
-
-    const existing = await db.examDraft.findUnique({
-      where: { userId_examId_examType: { userId: user.id, examId, examType } },
-    })
-
-    if (!existing) {
-      const draft = await db.examDraft.create({
-        data: { userId: user.id, examId, examType, answersJson, current, startedAtMs },
+    const userId = user.id
+    return await db.$transaction(async (tx) => {
+      const scope = await activeScope(tx, userId, examId, examType, access.programId)
+      if (!scope) return changedAttempt()
+      const hasStart = body.startedAtMs !== undefined
+      if (hasStart && String(body.startedAtMs) !== scope.startedAtMs) return changedAttempt()
+      if (body.attemptId !== undefined || body.ownerId !== undefined || body.programId !== undefined) {
+        if (!hasStart || body.attemptId !== scope.attemptId || body.ownerId !== userId || body.programId !== scope.programId) return changedAttempt()
+      } else {
+        // Legacy API callers omit the attempt id. Without a start time,
+        // the only unambiguous case is a single attempt across the whole exam.
+        // Never match an old tab to a retake or another account.
+        const began = new Date(Number(scope.startedAtMs))
+        const matches = examType === 'UNIT'
+          ? await tx.examAttempt.count({ where: hasStart ? { examId, createdAt: began } : { examId } })
+          : await tx.programExamAttempt.count({ where: hasStart ? { examId, OR: [{ startedAt: began }, { startedAt: null, createdAt: began }] } : { examId } })
+        if (matches !== 1) return changedAttempt()
+      }
+      const id = examDraftId(examType, scope.programId, scope.attemptId)
+      const existing = await tx.examDraft.findUnique({
+        where: { userId_examId_examType: { userId, examId, examType } },
+      })
+      if (!existing || existing.id !== id || existing.startedAtMs !== scope.startedAtMs) {
+        if (expectedUpdatedAt) return changedAttempt()
+        if (existing) await tx.examDraft.delete({ where: { id: existing.id } })
+        const draft = await tx.examDraft.create({
+          data: { id, userId, examId, examType, answersJson, current, startedAtMs: scope.startedAtMs },
+        })
+        return NextResponse.json({ ok: true, updatedAt: draft.updatedAt })
+      }
+      if (!expectedUpdatedAt || existing.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+        return NextResponse.json({ error: 'DRAFT_CONFLICT', code: 'DRAFT_CONFLICT', draft: { ...serializeDraft(existing), ...scope } }, { status: 409 })
+      }
+      const draft = await tx.examDraft.update({
+        where: { id, updatedAt: expectedUpdatedAt },
+        data: { answersJson, current },
       })
       return NextResponse.json({ ok: true, updatedAt: draft.updatedAt })
-    }
-
-    if (!expectedUpdatedAt || existing.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
-      return NextResponse.json({ error: 'DRAFT_CONFLICT', code: 'DRAFT_CONFLICT', draft: serializeDraft(existing) }, { status: 409 })
-    }
-
-    const updated = await db.examDraft.updateMany({
-      where: { id: existing.id, updatedAt: existing.updatedAt },
-      data: { answersJson, current, startedAtMs },
     })
-    if (updated.count !== 1) {
-      const latest = await db.examDraft.findUnique({
-        where: { userId_examId_examType: { userId: user.id, examId, examType } },
-      })
-      return NextResponse.json({ error: 'DRAFT_CONFLICT', code: 'DRAFT_CONFLICT', draft: latest ? serializeDraft(latest) : null }, { status: 409 })
-    }
-
-    const draft = await db.examDraft.findUnique({
-      where: { id: existing.id },
-    })
-
-    return NextResponse.json({ ok: true, updatedAt: draft?.updatedAt || new Date() })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول أولاً' }, { status: 401 })
     if (e?.message === 'DRAFT_TOO_LARGE') return NextResponse.json({ error: 'حجم مسودة الإجابات كبير جداً' }, { status: 413 })
@@ -174,8 +203,14 @@ export async function DELETE(req: NextRequest) {
     const examType = normalizeExamType(req.nextUrl.searchParams.get('examType'))
     if (!examId || !examType) return NextResponse.json({ error: 'معرف الاختبار ونوعه مطلوبان' }, { status: 400 })
 
-    await db.examDraft.deleteMany({ where: { userId: user.id, examId, examType } })
-    return NextResponse.json({ ok: true })
+    const access = await assertExamAccess(user.id, examId, examType, true)
+    if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status })
+    return await db.$transaction(async (tx) => {
+      const scope = await activeScope(tx, user.id, examId, examType, access.programId)
+      if (!scope || req.nextUrl.searchParams.get('attemptId') !== scope.attemptId) return changedAttempt()
+      await tx.examDraft.deleteMany({ where: { userId: user.id, examId, examType, id: examDraftId(examType, access.programId, scope.attemptId) } })
+      return NextResponse.json({ ok: true })
+    })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول أولاً' }, { status: 401 })
     console.error('exam draft DELETE error:', e)

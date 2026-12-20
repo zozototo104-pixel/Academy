@@ -1,5 +1,6 @@
 'use client'
 
+import { localDraftKey, sameDraftScope, type ExamDraftScope } from '@/lib/exam-draft-scope'
 import { useAppStore, api, type ApiError } from '@/lib/store'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast, useToast } from '@/hooks/use-toast'
@@ -34,6 +35,7 @@ interface Question {
 
 interface ExamData {
   exam: {
+    draftScope: ExamDraftScope | null
     id: string
     title: string
     passScore: number
@@ -146,6 +148,7 @@ export function ExamView() {
   const [draftStatus, setDraftStatus] = useState<'idle' | 'loading' | 'saving' | 'saved' | 'error'>('idle')
   const [draftUpdatedAt, setDraftUpdatedAt] = useState<string | null>(null)
   const draftLoadedRef = useRef(false)
+  const draftGeneration = useRef(0)
   const lastDraftPayloadRef = useRef('')
   const submittedRef = useRef(false)
   const serverOffsetMsRef = useRef(0)
@@ -210,6 +213,7 @@ export function ExamView() {
     setSecondsLeft(null)
     setDraftStatus('loading')
     setDraftUpdatedAt(null)
+    draftGeneration.current++
     draftLoadedRef.current = false
     lastDraftPayloadRef.current = ''
     submittedRef.current = false
@@ -240,9 +244,12 @@ export function ExamView() {
           configureCountdown(d.exam.startedAt, d.exam.durationMin, d.serverNow)
         }
         const examType = activeExamKind === 'final' ? 'PROGRAM' : 'UNIT'
-        const localKey = `aact-exam-draft:${examType}:${activeExamId}`
+        const scope = d.exam.draftScope
+        const localKey = scope ? localDraftKey(scope) : null
+        // Unscoped backups cannot be attributed to the signed-in student.
+        try { window.localStorage.removeItem(`aact-exam-draft:${examType}:${activeExamId}`) } catch { /* storage disabled */ }
         const restoreDraft = (draft: any, source: 'cloud' | 'local') => {
-          if (!draft?.answers?.length) return false
+          if (!scope || !sameDraftScope(scope, draft) || !draft?.answers?.length) return false
           const nextMcq: Record<string, number> = {}
           const nextEssay: Record<string, string> = {}
           const questionIds = new Set(d.questions.map((qq) => qq.id))
@@ -257,39 +264,35 @@ export function ExamView() {
           setEssayAnswers(nextEssay)
           const restoredCurrent = Math.max(0, Math.min(Number(draft.current || 0), d.questions.length - 1))
           setCurrent(restoredCurrent)
-          if (draft.startedAtMs && Number.isFinite(Number(draft.startedAtMs)) && !countdownRef.current) {
-            setStartedAt(Number(draft.startedAtMs))
-          }
           const restoredPayload = JSON.stringify({
-            examId: d.exam.id,
-            examType,
+            ...scope,
             current: restoredCurrent,
-            startedAtMs: String(draft.startedAtMs || (d.exam.startedAt ? new Date(d.exam.startedAt).getTime() : Date.now())),
             answers: d.questions.map((qq) => ({
               questionId: qq.id,
               selectedOption: qq.type === 'MCQ' || qq.type === 'TF' ? nextMcq[qq.id] : undefined,
               answerText: qq.type === 'SHORT' || qq.type === 'ESSAY' ? (nextEssay[qq.id] || '') : undefined,
             })),
           })
-          lastDraftPayloadRef.current = restoredPayload
+          lastDraftPayloadRef.current = source === 'cloud' ? restoredPayload : ''
           setDraftUpdatedAt(source === 'cloud' ? (draft.updatedAt || null) : null)
-          setDraftStatus('saved')
+          setDraftStatus(source === 'cloud' ? 'saved' : 'error')
           if (source === 'cloud') toast({ title: 'تم استعادة مسودة الاختبار', description: 'أُعيدت إجاباتك المحفوظة سحابياً' })
           return true
         }
         try {
-          const draftRes = await api<any>(`/api/exam-draft?examId=${activeExamId}&examType=${examType}`)
+          const draftRes = await api<any>(`/api/exam-draft?examId=${activeExamId}&examType=${examType}${scope ? '&attemptId=' + encodeURIComponent(scope.attemptId) : ''}`)
           if (!current) return
           const restored = restoreDraft(draftRes?.draft, 'cloud')
           if (!restored) {
-            const localDraft = JSON.parse(window.localStorage.getItem(localKey) || 'null')
-            setDraftStatus(restoreDraft(localDraft, 'local') ? 'saved' : 'idle')
+            const localDraft = localKey && JSON.parse(window.localStorage.getItem(localKey) || 'null')
+            if (!restoreDraft(localDraft, 'local')) setDraftStatus('idle')
           }
         } catch {
           if (!current) return
           try {
-            const localDraft = JSON.parse(window.localStorage.getItem(localKey) || 'null')
-            setDraftStatus(restoreDraft(localDraft, 'local') ? 'saved' : 'error')
+            const localDraft = localKey && JSON.parse(window.localStorage.getItem(localKey) || 'null')
+            restoreDraft(localDraft, 'local')
+            setDraftStatus('error')
           } catch {
             setDraftStatus('error')
           }
@@ -362,40 +365,34 @@ export function ExamView() {
     if (!hasAnyAnswer) return
 
     const examType = activeExamKind === 'final' ? 'PROGRAM' : 'UNIT'
-    const draftPayload = {
-      examId: data.exam.id,
-      examType,
-      current,
-      startedAtMs: String(startedAt),
-      answers: draftAnswers,
-    }
+    const scope = data.exam.draftScope
+    if (!scope || scope.examId !== activeExamId || scope.examType !== examType) return
+    const draftPayload = { ...scope, current, answers: draftAnswers }
     const payload = JSON.stringify(draftPayload)
     if (payload === lastDraftPayloadRef.current) return
 
     try {
-      window.localStorage.setItem(`aact-exam-draft:${examType}:${data.exam.id}`, JSON.stringify({ ...draftPayload, updatedAt: draftUpdatedAt || new Date().toISOString() }))
+      window.localStorage.setItem(localDraftKey(scope), JSON.stringify({ ...draftPayload, updatedAt: draftUpdatedAt || new Date().toISOString() }))
     } catch (error) {
       console.warn('Failed to save local exam draft backup.', error)
     }
 
     setDraftStatus('saving')
+    const generation = draftGeneration.current
     const t = window.setTimeout(async () => {
       try {
         const saved = await api<any>('/api/exam-draft', { method: 'POST', body: JSON.stringify({ ...draftPayload, expectedUpdatedAt: draftUpdatedAt }) })
+        if (generation !== draftGeneration.current || submittedRef.current) return
         lastDraftPayloadRef.current = payload
         setDraftUpdatedAt(saved?.updatedAt || new Date().toISOString())
         setDraftStatus('saved')
-      } catch (error: any) {
-        if (error?.code === 'DRAFT_CONFLICT') {
-          setDraftStatus('error')
-          return
-        }
-        setDraftStatus('error')
+      } catch {
+        if (generation === draftGeneration.current && !submittedRef.current) setDraftStatus('error')
       }
     }, 1800)
 
     return () => window.clearTimeout(t)
-  }, [data, result, submitting, activeExamKind, examStarted, answeredCount, draftAnswers, current, startedAt, draftUpdatedAt])
+  }, [data, result, submitting, activeExamId, activeExamKind, examStarted, answeredCount, draftAnswers, current, startedAt, draftUpdatedAt])
 
   const submit = useCallback(
     async (auto: boolean = false) => {
@@ -440,18 +437,20 @@ export function ExamView() {
               isFinal
                 ? {
                     examId: data.exam.id,
+                    attemptId: data.exam.draftScope?.attemptId,
                     answers,
                     durationUsedMin,
                     proctoring: { enabled: proctorEnabled, log: violationsRef.current, snapshot: snap },
                   }
-                : { examId: data.exam.id, answers }
+                : { examId: data.exam.id, attemptId: data.exam.draftScope?.attemptId, answers }
             ),
           }
         )
         setSecondsLeft(null)
-        const examType = isFinal ? 'PROGRAM' : 'UNIT'
-        api(`/api/exam-draft?examId=${data.exam.id}&examType=${examType}`, { method: 'DELETE' }).catch((error) => { console.warn('Failed to delete submitted exam draft.', error) })
-        try { window.localStorage.removeItem(`aact-exam-draft:${examType}:${data.exam.id}`) } catch (error) { console.warn('Failed to clear local exam draft backup.', error) }
+        // Submission already removes its exact server draft. A delayed DELETE
+        // by exam alone could otherwise erase a subsequent attempt.
+        const scope = data.exam.draftScope
+        try { if (scope) window.localStorage.removeItem(localDraftKey(scope)) } catch (error) { console.warn('Failed to clear local exam draft backup.', error) }
         setDraftStatus('idle')
         setDraftUpdatedAt(null)
         if (d?.status === 'NEEDS_REVIEW') {
@@ -546,6 +545,11 @@ export function ExamView() {
       // until they arrive, otherwise an empty list crashes the exam view.
       // If this request fails, retrying start resumes the SAME active attempt.
       const fresh = await api<ExamData>(`/api/program-exam/detail?examId=${data.exam.id}`)
+      const scope = fresh.exam.draftScope
+      if (!scope || scope.attemptId !== started.attempt?.id ||
+          (data.exam.draftScope && !sameDraftScope(scope, data.exam.draftScope))) {
+        throw new Error('تغيّرت المحاولة. أعد فتح الامتحان لاستكمال المحاولة الحالية.')
+      }
       if (!Array.isArray(fresh.questions) || !fresh.questions.length) {
         throw new Error('تعذر تحميل أسئلة المحاولة النشطة. أعد المحاولة لاستكمال نفس الامتحان.')
       }
@@ -1041,6 +1045,10 @@ export function ExamView() {
               ? `/api/program-exam/detail?examId=${data.exam.id}`
               : `/api/exam/detail?examId=${data.exam.id}`
             const fresh = await api<ExamData>(detailUrl)
+            const scope = fresh.exam.draftScope
+            if (!scope || !sameDraftScope(scope, data.exam.draftScope)) {
+              throw new Error('تغيّرت المحاولة. أعد فتح الامتحان لاستكمال المحاولة الحالية.')
+            }
             if (!Array.isArray(fresh.questions) || !fresh.questions.length) throw new Error('أسئلة الامتحان غير متاحة حاليًا')
             setCurrent(0)
             setData(fresh)

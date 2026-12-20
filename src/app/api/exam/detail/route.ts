@@ -277,6 +277,10 @@ export async function GET(req: NextRequest) {
         totalPoints: totalQuestionPoints,
         durationMin: UNIT_EXAM_DURATION_MIN,
         startedAt: attemptState.attempt.createdAt,
+        draftScope: {
+          ownerId: user.id, programId: exam.unit.programId, examId, examType: 'UNIT',
+          attemptId: attemptState.attempt.id, startedAtMs: String(attemptState.attempt.createdAt.getTime()),
+        },
         maxAttempts: attemptState.maxAttempts,
         attemptsUsed: attemptState.completedAttempts,
       },

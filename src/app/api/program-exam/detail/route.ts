@@ -163,6 +163,10 @@ export async function GET(req: NextRequest) {
         maxAttempts,
         attemptsUsed: completedAttempts,
         hasActiveAttempt: !!currentActiveAttempt,
+        draftScope: currentActiveAttempt && activeStartedAt ? {
+          ownerId: user.id, programId: exam.program.id, examId, examType: 'PROGRAM',
+          attemptId: currentActiveAttempt.id, startedAtMs: String(activeStartedAt.getTime()),
+        } : null,
         questionsCount: exam.questions.length,
       },
       // الأسئلة لا تُرسل إلا مع محاولة نشطة بدأت على الخادم — قبل البدء يطّلع
