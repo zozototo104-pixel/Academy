@@ -1,0 +1,115 @@
+import {expect,test,type BrowserContext} from '@playwright/test'
+import {PrismaClient} from '@prisma/client'
+import {hashPassword} from '../../src/lib/password'
+
+const enabled=process.env.AACT_DIRECTOR_BROWSER_PROOF==='1'
+const pwd='Disposable-director-browser-fixture-17!'
+const stamp=new Date('2026-12-18T08:00:00.000Z')
+type Auth='STUDENT'|'ADMIN'
+const account=(suffix:string,role:Auth)=>({id:'director-browser-'+suffix,email:'director-browser-'+suffix+'@example.test',role})
+const learner=account('student','STUDENT'),reviewer=account('reviewer','ADMIN'),approver=account('approver','ADMIN'),unrelated=account('unrelated','STUDENT')
+const participants=[learner,reviewer,approver,unrelated], ids=participants.map(row=>row.id)
+const program='director-browser-program',appeal='director-browser-rejected'
+
+async function auth(context:BrowserContext,actor:typeof learner){
+  const r=await context.request.post('/api/auth/login',{data:{email:actor.email,password:pwd}})
+  expect(r.ok(),'synthetic login failed: '+r.status()).toBeTruthy()
+  expect((await r.json()).user.id).toBe(actor.id)
+}
+test('Director real browser on disposable database only',async({browser})=>{
+  test.skip(!enabled,'only the opt-in disposable Director CI rehearsal')
+  test.setTimeout(120_000)
+  const origin=process.env.E2E_BASE_URL
+  const url=process.env.DATABASE_URL
+  const slot=process.env.AACT_DIRECTOR_BROWSER_SLOT
+  if(process.env.CI!=='true'||process.env.BROWSER_JOURNEY_LOCAL!=='1'||origin!=='https://127.0.0.1:3443'||
+    origin!==process.env.NEXT_PUBLIC_APP_URL||!url||url!==process.env.DIRECT_URL||!slot||!Number.isFinite(Date.parse(slot)))
+    throw Error('Director rehearsal requires its loopback CI environment and configured synthetic slot')
+  const dbUrl=new URL(url)
+  if(dbUrl.protocol!=='postgresql:'||dbUrl.hostname!=='127.0.0.1'||dbUrl.port!=='5432'||dbUrl.pathname!=='/academy_audit_browser')
+    throw Error('Director rehearsal must never target hosted or production data')
+  const db=new PrismaClient({datasources:{db:{url}}})
+  const contexts:BrowserContext[]=[]
+  let verified=false
+  try{
+    const [target]=await db.$queryRaw<{name:string}[]>`SELECT current_database() AS name`
+    if(target?.name!=='academy_audit_browser')throw Error('Unexpected database identity')
+    verified=true
+    await db.user.createMany({data:participants.map(row=>({...row,name:'Synthetic Director '+row.role,password:hashPassword(pwd),status:'ACTIVE',emailVerifiedAt:new Date()}))})
+    await db.program.create({data:{id:program,slug:program,titleAr:'برنامج اختباري لمكتب المدير',category:'DIPLOMA',description:'Synthetic only'}})
+    const enrollment=await db.enrollment.create({data:{userId:learner.id,programId:program,status:'ACTIVE'}})
+    await db.reopenAppeal.create({data:{id:appeal,userId:learner.id,programId:program,enrollmentId:enrollment.id,
+      semester:1,status:'REJECTED',reason:'Synthetic only',decisionDeadline:stamp,decidedAt:stamp}})
+    for(const actor of participants){
+      const context=await browser.newContext({baseURL:origin,ignoreHTTPSErrors:true})
+      contexts.push(context)
+      await auth(context,actor)
+    }
+    const [learnerContext,reviewerContext,approverContext,unrelatedContext]=contexts
+    const teacher=await reviewerContext.newPage(),student=await learnerContext.newPage(),admin=await approverContext.newPage()
+    await teacher.goto('/campus/director/recommendations')
+    await expect(teacher.getByText('ما في مقابلة مؤهلة الآن.',{exact:false})).toBeVisible()
+    await student.goto('/campus/director')
+    await student.getByLabel('القضية الموثّقة').selectOption({index:1})
+    await student.getByLabel('الموعد بتوقيت غزة').selectOption(slot)
+    await student.getByLabel('شو حابب تراجع في القرار؟').fill('هذه قضية اصطناعية لفحص رحلة المدير')
+    await student.getByRole('button',{name:'احجز الموعد'}).click()
+    await expect(student.getByRole('heading',{name:'غرفة الانتظار الخاصة'})).toBeVisible()
+    await expect(student.getByRole('button',{name:'ادخل إلى المكتب'})).toBeDisabled()
+    const own=await db.campusDirectorBooking.findUniqueOrThrow({where:{activeOwnerId:learner.id}})
+    const endedBase=new Date()
+    const past=new Date(endedBase.getTime()-2000)
+    // Time fixture only: do not fake entry, messages, recommendation, notice, or decision.
+    await db.campusDirectorBooking.update({where:{id:own.id},data:{
+      startsAt:past,activeStartsAt:past,endsAt:new Date(endedBase.getTime()+12*60_000),
+    }})
+    await student.reload()
+    await student.getByRole('button',{name:'ادخل إلى المكتب'}).click()
+    const teacherChat=teacher.getByRole('region',{name:'المقابلة الكتابية الخاصة'})
+    const studentChat=student.getByRole('region',{name:'المقابلة الكتابية الخاصة'})
+    await expect(teacherChat).toBeVisible({timeout:35_000})
+    await expect(studentChat).toBeVisible()
+    const path='/api/campus/director/interview?booking='+own.id
+    expect((await unrelatedContext.request.get(path)).status()).toBe(404)
+    const text='رسالة اصطناعية لا تتكرر'
+    const sending=student.waitForRequest(req=>req.method()==='POST'&&req.url().includes('/api/campus/director/interview?booking='))
+    await studentChat.getByLabel('رسالتك').fill(text)
+    await studentChat.getByRole('button',{name:'أرسل'}).click()
+    const submitted=(await sending).postDataJSON()
+    await expect(teacherChat.getByText(text,{exact:true})).toHaveCount(1,{timeout:35_000})
+    expect((await learnerContext.request.post(path,{data:submitted})).status()).toBe(200)
+    await expect(teacherChat.getByText(text,{exact:true})).toHaveCount(1)
+    await expect.poll(()=>db.campusDirectorInterviewMessage.count({where:{bookingId:own.id,body:text}})).toBe(1)
+    await teacherChat.getByLabel('رسالتك').fill('رد المراجع الاصطناعي')
+    await teacherChat.getByRole('button',{name:'أرسل'}).click()
+    await expect(studentChat.getByText('رد المراجع الاصطناعي')).toBeVisible({timeout:35_000})
+    const draft=teacher.getByLabel('مبررات التوصية للمسؤول')
+    await draft.fill('مسودة توصية اصطناعية تبقى عند انتهاء الموعد')
+    await student.getByRole('button',{name:'إنهاء الزيارة'}).click()
+    await expect(teacherChat).toHaveCount(0,{timeout:35_000})
+    await expect(draft).toHaveValue('مسودة توصية اصطناعية تبقى عند انتهاء الموعد')
+    await teacher.getByRole('button',{name:'إرسال التوصية للمراجعة'}).click()
+    await expect(teacher.getByText('سُجلت التوصية للمسؤول المخوّل.',{exact:false})).toBeVisible()
+    const rec=await db.campusDirectorRecommendation.findUniqueOrThrow({where:{bookingId:own.id}})
+    expect(await db.notification.count({where:{userId:approver.id,link:'/campus/director/recommendations/'+rec.id}})).toBe(1)
+    await admin.goto('/admin?tab=director-recommendations&recommendation='+rec.id)
+    await admin.getByRole('button',{name:'اعتمد التوصية فقط'}).click()
+    await expect(admin.getByRole('complementary',{name:'التوصية المحددة'}).getByText('معتمدة ولم تُنفّذ',{exact:true})).toBeVisible()
+    expect((await db.reopenAppeal.findUniqueOrThrow({where:{id:appeal}})).status).toBe('REJECTED')
+    await student.getByRole('button',{name:'تحقّق من القرار الحالي'}).click()
+    await expect(student.getByText('الرفض السابق ما زال القرار الرسمي',{exact:false})).toBeVisible()
+    console.log('DIRECTOR_BROWSER_DISPOSABLE: actual logins, delayed arrival, text replay, draft, notice, approval and unchanged appeal passed')
+  }finally{
+    for(const c of contexts)await c.close()
+    if(verified){
+      await db.campusDirectorRecommendation.deleteMany({where:{ownerId:{in:ids}}})
+      await db.campusDirectorBooking.deleteMany({where:{ownerId:{in:ids}}})
+      await db.notification.deleteMany({where:{userId:{in:ids}}})
+      await db.reopenAppeal.deleteMany({where:{id:appeal}})
+      await db.enrollment.deleteMany({where:{programId:program}})
+      await db.program.deleteMany({where:{id:program}})
+      await db.user.deleteMany({where:{id:{in:ids}}})
+    }
+    await db.$disconnect()
+  }
+})
