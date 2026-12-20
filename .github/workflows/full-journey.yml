@@ -399,18 +399,18 @@ jobs:
 
     env:
       CI: true
-      # Only select the names, not a fallback value. If a dedicated #245
-      # credential is missing, the required-secrets check aborts the run.
-      E2E_BASE_URL: ${{ inputs.base_url || vars[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_PREVIEW_ORIGIN' || 'QA_PREVIEW_BASE_URL'] || (github.ref != 'refs/heads/feat/academic-research-and-peer-review' && vars.QA_ALLOWED_BASE_URLS) || '' }}
-      DATABASE_URL: ${{ secrets[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_DATABASE_URL' || 'QA_DATABASE_URL'] }}
-      DIRECT_URL: ${{ secrets[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_DATABASE_URL' || 'QA_DATABASE_URL'] }}
-      E2E_ADMIN_EMAIL: ${{ secrets[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_ADMIN_EMAIL' || 'QA_ADMIN_EMAIL'] }}
-      E2E_ADMIN_PASSWORD: ${{ secrets[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_ADMIN_PASSWORD' || 'QA_ADMIN_PASSWORD'] }}
-      VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.QA_VERCEL_BYPASS }}
-      E2E_ALLOWED_BASE_URLS: ${{ vars[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_PREVIEW_ORIGIN' || 'QA_ALLOWED_BASE_URLS'] }}
+      # Select the credential names before looking up values. Dedicated QA
+      # branches must fail preflight instead of falling back to shared QA.
+      E2E_BASE_URL: ${{ inputs.base_url || vars[github.ref == 'refs/heads/fix/campus-gemini-live-and-tts' && 'QA_248_PREVIEW_ORIGIN' || github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_PREVIEW_ORIGIN' || 'QA_PREVIEW_BASE_URL'] || (github.ref != 'refs/heads/feat/academic-research-and-peer-review' && github.ref != 'refs/heads/fix/campus-gemini-live-and-tts' && vars.QA_ALLOWED_BASE_URLS) || '' }}
+      DATABASE_URL: ${{ secrets[github.ref == 'refs/heads/fix/campus-gemini-live-and-tts' && 'QA_248_DATABASE_URL' || github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_DATABASE_URL' || 'QA_DATABASE_URL'] }}
+      DIRECT_URL: ${{ secrets[github.ref == 'refs/heads/fix/campus-gemini-live-and-tts' && 'QA_248_DATABASE_URL' || github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_DATABASE_URL' || 'QA_DATABASE_URL'] }}
+      E2E_ADMIN_EMAIL: ${{ secrets[github.ref == 'refs/heads/fix/campus-gemini-live-and-tts' && 'QA_248_ADMIN_EMAIL' || github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_ADMIN_EMAIL' || 'QA_ADMIN_EMAIL'] }}
+      E2E_ADMIN_PASSWORD: ${{ secrets[github.ref == 'refs/heads/fix/campus-gemini-live-and-tts' && 'QA_248_ADMIN_PASSWORD' || github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_ADMIN_PASSWORD' || 'QA_ADMIN_PASSWORD'] }}
+      VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets[github.ref == 'refs/heads/fix/campus-gemini-live-and-tts' && 'QA_248_VERCEL_BYPASS' || 'QA_VERCEL_BYPASS'] }}
+      E2E_ALLOWED_BASE_URLS: ${{ vars[github.ref == 'refs/heads/fix/campus-gemini-live-and-tts' && 'QA_248_PREVIEW_ORIGIN' || github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_PREVIEW_ORIGIN' || 'QA_ALLOWED_BASE_URLS'] }}
       E2E_QA_ONLY: "1"
       E2E_ENFORCE_COMMIT_MATCH: "1"
-      AACT_QA_DB_IDENTITY: ${{ vars[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_DB_IDENTITY' || 'AACT_QA_DB_IDENTITY'] }}
+      AACT_QA_DB_IDENTITY: ${{ vars[github.ref == 'refs/heads/fix/campus-gemini-live-and-tts' && 'QA_248_DB_IDENTITY' || github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_DB_IDENTITY' || 'AACT_QA_DB_IDENTITY'] }}
 
     steps:
       - name: Checkout repository
