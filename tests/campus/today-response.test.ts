@@ -50,3 +50,11 @@ test('failed fetch cannot look like a valid empty result',async()=>{
   expect(await fetchTodaySnapshot(signal,async()=>new Response(null,{status:503}))).toBeNull()
   expect(await fetchTodaySnapshot(signal,async()=>new Response(JSON.stringify({accountId:'owned',checkedAt,tasks:[]})))).toEqual({accountId:'owned',checkedAt,tasks:[]})
 })
+
+test('a confirmed booking moved to a different time invalidates the old journey',()=>{
+  const initial=snapshot()
+  if(!initial) throw Error('missing fixture')
+  const selection={accountId:initial.accountId,task:initial.tasks[0],destination:'faculty-exams'}
+  const moved=snapshot('student-one',[{...row,dueAt:new Date(now+120_000).toISOString()}])
+  expect(recheckTodayArrival(selection,moved,now)).toBeNull()
+})

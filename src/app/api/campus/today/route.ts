@@ -2,6 +2,7 @@ import {NextRequest,NextResponse} from 'next/server'
 import {getCurrentUser} from '@/lib/auth'
 import {readCampusContext} from '@/lib/campus-context'
 import {campusRateLimitResponse} from '@/lib/campus-rate-limit'
+import {readStudentTodayMeetings} from '@/lib/campus-today-meetings'
 import {readStaffToday} from '@/lib/campus-today-staff'
 import {orderTodayTasks} from '@/lib/campus-today'
 import {isVerifiedStudent} from '@/lib/student-record-ownership'
@@ -20,9 +21,12 @@ export async function GET(request:NextRequest) {
     if(limited)return limited
     const at=new Date()
     if(staffRole)return result({accountId:actor.id,tasks:await readStaffToday({id:actor.id,role:staffRole},at),checkedAt:at.toISOString()})
-    const context=await readCampusContext(undefined,false,false,'',false,{userId:actor.id,at})
+    const [context,meetings]=await Promise.all([
+      readCampusContext(undefined,false,false,'',false,{userId:actor.id,at}),
+      readStudentTodayMeetings(actor,at),
+    ])
     if(context.role!=='STUDENT'||!context.todayTasks)return result({code:'TODAY_UNAVAILABLE'},503)
-    return result({accountId:actor.id,tasks:orderTodayTasks(context.todayTasks,context.programs),checkedAt:at.toISOString()})
+    return result({accountId:actor.id,tasks:orderTodayTasks([...context.todayTasks,...meetings],context.programs),checkedAt:at.toISOString()})
   } catch {
     return result({code:'TODAY_UNAVAILABLE'},503)
   }

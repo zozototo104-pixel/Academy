@@ -19,7 +19,7 @@ export function recheckTodayArrival(
 ): CampusTodayTask | null {
   if (!current || current.accountId !== selected.accountId) return null
   const task = current.tasks.find(item => taskKey(item) === taskKey(selected.task))
-  if (!task || todayTaskDestination(task,now) !== selected.destination) return null
+  if (!task || task.dueAt!==selected.task.dueAt || todayTaskDestination(task,now)!==selected.destination) return null
   return task
 }
 
