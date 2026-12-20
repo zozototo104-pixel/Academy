@@ -19,7 +19,7 @@ export async function GET(request:NextRequest) {
     const at=new Date()
     const context=await readCampusContext(undefined,false,false,'',false,{userId:actor.id,at})
     if(context.role!=='STUDENT'||!context.todayTasks)return result({code:'TODAY_UNAVAILABLE'},503)
-    return result({tasks:orderTodayTasks(context.todayTasks,context.programs),checkedAt:at.toISOString()})
+    return result({accountId:actor.id,tasks:orderTodayTasks(context.todayTasks,context.programs),checkedAt:at.toISOString()})
   } catch {
     return result({code:'TODAY_UNAVAILABLE'},503)
   }
