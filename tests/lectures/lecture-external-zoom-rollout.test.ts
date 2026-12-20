@@ -27,7 +27,7 @@ mock.module('@/lib/db', () => ({ db: {
 mock.module('@/lib/lectures/manage', () => ({
   auditLecture: async () => undefined, notifyProgramStudents: async () => undefined,
   canManageProgram: async () => true, canManageSeries: () => true, canManageSession: () => true,
-  getProgramStudentIds: async () => [], isAdmin: () => true,
+  getProgramStudentIds: async () => [], getLectureRecipientIds: async () => [], isAdmin: () => true,
   programLecturesEnabled: () => true, requireLectureManager: async () => actor,
 }))
 mock.module('@/lib/supervisor-scope', () => ({

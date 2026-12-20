@@ -29,7 +29,7 @@ if (process.env.AACT_ZOOM_ROLLOUT_PG !== '1') {
   mock.module('@/lib/auth', () => ({ requireUser: async () => viewer, getCurrentUser: async () => admin }))
   mock.module('@/lib/lectures/manage', () => ({
     requireLectureManager: async () => admin, isAdmin: () => true, canManageSeries: () => true,
-    notifyProgramStudents: async () => undefined, auditLecture: async () => undefined, getProgramStudentIds: async () => [],
+    notifyProgramStudents: async () => undefined, auditLecture: async () => undefined, getProgramStudentIds: async () => [], getLectureRecipientIds: async () => [],
   }))
   mock.module('@/lib/lectures/access', () => ({
     canStudentAccessProgram: async (id: string, program: string) => id === student.id && program === programId,
