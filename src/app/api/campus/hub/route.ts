@@ -73,6 +73,7 @@ export async function POST(req:NextRequest){
       // bell + email, the contact inbox and the audit record.
       const ticket=await createHumanHandoffRequest({user,message,source,sourceRef:location.id,subject,
         title:'طلب مراجعة بشرية من المقر',link:'/admin?tab=campus',event:'CAMPUS_TICKET_REQUEST',excludeAdminId:user.id})
+      if('full' in ticket && ticket.full)return result({error:'بلغ الطلب المفتوح حد النص. لم تُحفظ الإضافة. راجع الإدارة برقم الطلب '+ticket.id},409)
       if(!ticket.ok||!ticket.id)return failed()
       return result({id:ticket.id,duplicate:!ticket.created})
     }
@@ -84,15 +85,21 @@ export async function POST(req:NextRequest){
       if(!message)return deny()
       const data={body:message,authorId:user.id}
       const updated=await db.$transaction(async tx=>{
+        const open=await tx.$queryRaw<{id:string}[]>`SELECT id FROM "HumanHandoffRequest" WHERE id=${body.id} AND source=${source} AND status<>'CLOSED' FOR UPDATE`
+        if(!open.length)return false
+        const prior=await tx.campusTicketReply.findUnique({where:{ticketId:body.id},select:{body:true,authorId:true}})
+        if(prior?.authorId===user.id && (prior.body===message || prior.body.endsWith('\n\n'+message)))return 'duplicate'
+        const replyBody=prior?prior.body+'\n\n'+message:message
+        if(replyBody.length>6000)return 'full'
         const changed=await tx.humanHandoffRequest.updateMany({where:{id:body.id,source,status:{not:'CLOSED'}},
           data:{status:'CONTACTED',contactedAt:new Date(),assignedToId:user.id,assignedAt:new Date()}})
         if(!changed.count)return false
-        const prior=await tx.campusTicketReply.findUnique({where:{ticketId:body.id},select:{body:true}})
-        const replyBody=prior?prior.body+'\n\n'+message:message
-        await tx.campusTicketReply.upsert({where:{ticketId:body.id},create:{ticketId:body.id,...data},update:{...data,body:replyBody.slice(0,6000)}})
+        await tx.campusTicketReply.upsert({where:{ticketId:body.id},create:{ticketId:body.id,...data},update:{...data,body:replyBody}})
         return true
       })
       if(!updated)return deny()
+      if(updated==='duplicate')return result({ok:true,duplicate:true})
+      if(updated==='full')return result({error:'لم يُحفظ الرد. بلغ سجل الردود حد النص.'},409)
       const ticket=await db.humanHandoffRequest.findFirst({where:{id:body.id,source},select:{requesterId:true,subject:true,email:true}}).catch(()=>null)
       if(ticket?.requesterId&&ticket.requesterId!==user.id)await db.notification.create({data:{userId:ticket.requesterId,type:'AGENT',title:'رد الإدارة على طلبك بالمقر',body:(ticket.subject+'\n\n'+message).slice(0,1800),link:'/campus'}}).catch(()=>{})
       if(ticket?.email&&ticket.requesterId!==user.id){

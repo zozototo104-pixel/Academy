@@ -13,14 +13,24 @@ test("campus management, tickets and prompts are scoped to the session",()=>{
     import assert from "node:assert/strict"
     import {NextRequest} from "next/server"
     const store=new Map(), tickets=[], notes=[], mails=[], audits=[], inbox=[]
-    let user=null, sessionUser=null
+    let user=null, sessionUser=null, lock=Promise.resolve(), locks=0
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/mail',()=>({makeBasicEmailHtml:(t,b,l)=>b+l,sendMail:async m=>{mails.push(m);return {ok:true}}}))
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>user,getSessionUserForStatus:async()=>sessionUser}))
-    mock.module('@/lib/db',()=>({db:{$transaction:async run=>run({
-      humanHandoffRequest:{updateMany:async({where})=>({count:where.source==='CAMPUS'&&where.id==='1'?1:0})},
-      campusTicketReply:{findUnique:async()=>tickets[0].campusReply?{body:tickets[0].campusReply.body}:null,upsert:async({create,update})=>{tickets[0].campusReply=tickets[0].campusReply?{...tickets[0].campusReply,...update}:create}}
-    }),setting:{
+    mock.module('@/lib/db',()=>({db:{async $transaction(run){
+      let release
+      try{return await run({
+      ...this,$queryRaw:async(sql,...values)=>{
+        assert.ok(sql.join('?').includes('FOR UPDATE'))
+        const wait=lock
+        lock=new Promise(resolve=>{release=resolve})
+        await wait
+        locks++
+        return [{id:values[0]}]
+      },
+      humanHandoffRequest:{...this.humanHandoffRequest,updateMany:async({where})=>({count:where.source==='CAMPUS'&&where.id==='1'?1:0})},
+      campusTicketReply:{findUnique:async()=>tickets[0].campusReply,upsert:async({create,update})=>{tickets[0].campusReply=tickets[0].campusReply?{...tickets[0].campusReply,...update}:create}}
+    })}finally{release?.()}},setting:{
       findMany:async()=>Array.from(store.values()),
       upsert:async({create})=>store.set(create.key,create)
     },user:{findMany:async()=>[{id:'admin1',email:'a@x.test'},{id:'admin2',email:'b@x.test'}]},
@@ -45,7 +55,12 @@ test("campus management, tickets and prompts are scoped to the session",()=>{
     assert.equal((await post(ticket)).status,401)
     user={id:'a',role:'STUDENT',name:'A',email:'student@x.test',emailVerifiedAt:new Date()}
     assert.equal((await post(profile)).status,403)
-    assert.equal((await post(ticket)).status,200)
+    const paired=await Promise.all([post(ticket),post(ticket)])
+    assert.ok(paired.every(response=>response.status===200))
+    const bodies=await Promise.all(paired.map(response=>response.json()))
+    assert.equal(bodies[0].id,bodies[1].id)
+    assert.equal(bodies.filter(body=>body.duplicate).length,1)
+    assert.equal(locks,2)
     assert.equal(tickets[0].requesterId,'a')
     assert.equal(notes.length,2)
     assert.equal(mails.length,1)
@@ -90,6 +105,10 @@ test("campus management, tickets and prompts are scoped to the session",()=>{
     assert.equal(mails.length,mailsBeforeReply+1)
     assert.equal(mails.at(-1).to,'student@x.test')
     assert.ok(mails.at(-1).text.includes('Private answer'))
+    const beforeRetry=notes.length
+    assert.equal((await (await post(response)).json()).duplicate,true)
+    assert.equal(notes.length,beforeRetry)
+    assert.equal(mails.length,mailsBeforeReply+1)
     assert.equal((await post({action:'reply',id:'1',message:'Second answer'})).status,200)
     assert.ok(tickets[0].campusReply.body.includes('Private answer'))
     assert.ok(tickets[0].campusReply.body.includes('Second answer'))

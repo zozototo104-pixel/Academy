@@ -423,7 +423,7 @@ export function decryptHumanHandoffPhoneForAdmin(record: { phoneEncrypted?: stri
   return record.phoneMasked || record.phone || ''
 }
 
-export async function createHumanHandoffRequest(args: {
+type HandoffArgs = {
   user: { id?: string | null; name?: string | null; email?: string | null; phone?: string | null; rawPhone?: string | null; role?: string | null }
   message: string
   source: 'CHAT' | 'WHATSAPP' | 'CAMPUS'
@@ -435,13 +435,36 @@ export async function createHumanHandoffRequest(args: {
   link?: string
   event?: string
   excludeAdminId?: string | null
-}) {
+}
+
+// Serialize the lookup and write across instances, even when there is no ticket yet.
+// Mail is dispatched only after commit and never while holding the requester lock.
+export async function createHumanHandoffRequest(args: HandoffArgs) {
+  const requester = args.user.id
+  if (args.source !== 'CAMPUS' || !requester) return saveHandoff(args, db, notifyHandoffAdmins)
+  const alerts: Parameters<typeof notifyHandoffAdmins>[] = []
+  const result = await db.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "User" WHERE id=${requester} FOR UPDATE`
+    return saveHandoff(args, tx, async (...alert) => { alerts.push(alert) })
+  })
+  if (result.ok) for (const alert of alerts) await notifyHandoffAdmins(...alert)
+  return result
+}
+
+async function saveHandoff(args: HandoffArgs,
+  store: Pick<typeof db, 'humanHandoffRequest' | 'contactMessage' | 'user' | 'auditLog'>,
+  notify: typeof notifyHandoffAdmins) {
+  // The campus inbox, ticket and audit must commit together. Preserve legacy channel handling.
+  function optional(error: unknown) {
+    if (args.source === 'CAMPUS') throw error
+    return null
+  }
   const subject = String(args.message || '').trim().slice(0, 1500)
   if (!subject) return { ok: false, created: false }
   const requestSubject = (args.subject || 'طلب تواصل بشري من الوكيل الذكي').slice(0, 300)
   const title = args.title || 'طلب تواصل بشري من الوكيل الذكي'
 
-  const existing = await db.humanHandoffRequest.findFirst({
+  const existing = await store.humanHandoffRequest.findFirst({
     where: {
       source: args.source,
       sourceRef: args.sourceRef || args.user.id || null,
@@ -452,34 +475,35 @@ export async function createHumanHandoffRequest(args: {
     },
     select: { id: true, message: true, contactMessageId: true },
     orderBy: { createdAt: 'desc' },
-  }).catch(() => null)
+  }).catch(optional)
   if (existing && !shouldCreateHumanHandoffForOpenConversation(existing)) {
     // A follow-up on an open campus ticket is appended and re-notified,
     // never swallowed by dedupe (Haris: «كتبت ولم يصل شيء»).
-    if (args.source === 'CAMPUS' && !existing.message.includes(subject)) {
-      const appended = (existing.message + '\n\nمتابعة من صاحب الطلب:\n' + subject).slice(0, 6000)
-      await db.humanHandoffRequest.update({ where: { id: existing.id }, data: { message: appended } }).catch(() => null)
-      if (existing.contactMessageId) await db.contactMessage.update({ where: { id: existing.contactMessageId },
-        data: { message: appended.slice(0, 3000) } }).catch(() => null)
-      const admins = (await db.user.findMany({ where: { role: 'ADMIN', status: 'ACTIVE' },
-        select: { id: true, email: true } }).catch(() => [])).filter((a) => a.id !== args.excludeAdminId)
+    if (args.source === 'CAMPUS' && !existing.message.split('\n\nمتابعة من صاحب الطلب:\n').includes(subject)) {
+      const appended = (existing.message + '\n\nمتابعة من صاحب الطلب:\n' + subject)
+      if (appended.length > 6000) return { ok: false, created: false, id: existing.id, full: true }
+      await store.humanHandoffRequest.update({ where: { id: existing.id }, data: { message: appended } }).catch(optional)
+      if (existing.contactMessageId) await store.contactMessage.update({ where: { id: existing.contactMessageId },
+        data: { message: appended.slice(0, 3000) } }).catch(optional)
+      const admins = (await store.user.findMany({ where: { role: 'ADMIN', status: 'ACTIVE' },
+        select: { id: true, email: true } }).catch(error => { optional(error); return [] })).filter((a) => a.id !== args.excludeAdminId)
       const link = args.link || '/admin?tab=campus'
       const appUrl = (process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL || process.env.NEXTAUTH_URL || '').replace(/\/$/, '')
-      await notifyHandoffAdmins(admins,
+      await notify(admins,
         ['متابعة على طلب مراجعة مفتوح بالمقر', requestSubject, '', subject].join('\n'),
         link, appUrl ? appUrl + link : link, title, args.event || 'HUMAN_HANDOFF_REQUEST')
-      await db.auditLog.create({ data: { actorId: args.user.id || null, actorName: args.user.name || 'مستخدم المقر',
+      await store.auditLog.create({ data: { actorId: args.user.id || null, actorName: args.user.name || 'مستخدم المقر',
         action: 'HUMAN_HANDOFF_FOLLOW_UP', entity: 'HumanHandoff', entityId: existing.id,
-        details: JSON.stringify({ source: args.source, sourceRef: args.sourceRef || null, subject }).slice(0, 3000) } }).catch(() => {})
+        details: JSON.stringify({ source: args.source, sourceRef: args.sourceRef || null, subject }).slice(0, 3000) } }).catch(optional)
       return { ok: true, created: false, appended: true, id: existing.id }
     }
     return { ok: true, created: false, id: existing.id }
   }
 
-  const admins = (await db.user.findMany({
+  const admins = (await store.user.findMany({
     where: { role: 'ADMIN', ...(args.source === 'CAMPUS' ? { status: 'ACTIVE' } : {}) },
     select: { id: true, email: true },
-  }).catch(() => [])).filter((admin) => admin.id !== args.excludeAdminId)
+  }).catch(error => { optional(error); return [] })).filter((admin) => admin.id !== args.excludeAdminId)
   const displayName = args.user.name || (args.source === 'WHATSAPP' ? 'زائر واتساب' : 'مستخدم غير محدد الاسم')
   const phonePrivacy = prepareEncryptedVisitorPhone(args.user.rawPhone || args.user.phone)
   const safePhoneForDisplay = phonePrivacy.phoneMasked || args.user.phone || ''
@@ -497,7 +521,7 @@ export async function createHumanHandoffRequest(args: {
     `موضوع المستخدم: ${subject}`,
   ].filter(Boolean).join('\n')
 
-  const contactMessage = await db.contactMessage.create({
+  const contactMessage = await store.contactMessage.create({
     data: {
       name: displayName.slice(0, 120),
       email: (args.user.email || 'human-handoff@aactacademy.local').slice(0, 180),
@@ -506,9 +530,9 @@ export async function createHumanHandoffRequest(args: {
       message: body.slice(0, 3000),
     },
     select: { id: true },
-  }).catch(() => null)
+  }).catch(optional)
 
-  const handoffRequest = await db.humanHandoffRequest.create({
+  const handoffRequest = await store.humanHandoffRequest.create({
     data: {
       requesterId: args.user.id || null,
       source: args.source,
@@ -525,11 +549,11 @@ export async function createHumanHandoffRequest(args: {
       contactMessageId: contactMessage?.id || null,
     },
     select: { id: true },
-  }).catch(() => null)
+  }).catch(optional)
 
-  await notifyHandoffAdmins(admins, body, link, absoluteLink, title, args.event || 'HUMAN_HANDOFF_REQUEST')
+  await notify(admins, body, link, absoluteLink, title, args.event || 'HUMAN_HANDOFF_REQUEST')
 
-  await db.auditLog.create({
+  await store.auditLog.create({
     data: {
       actorId: args.user.id || null,
       actorName: displayName,
@@ -538,7 +562,7 @@ export async function createHumanHandoffRequest(args: {
       entityId: handoffRequest?.id || args.sourceRef || args.user.id || null,
       details: JSON.stringify({ source: args.source, sourceRef: args.sourceRef || null, contact, subject }).slice(0, 3000),
     },
-  }).catch(() => {})
+  }).catch(optional)
 
   return { ok: true, created: true, id: handoffRequest?.id || null }
 }
