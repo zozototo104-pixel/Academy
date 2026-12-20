@@ -3,7 +3,7 @@ import {NextRequest,NextResponse} from 'next/server'
 import {getCurrentUser} from '@/lib/auth'
 import {db} from '@/lib/db'
 import {campusRateLimitResponse} from '@/lib/campus-rate-limit'
-import {directorRecommendationConfig,directorRecommendationId,directorRecommendationNotice} from '@/lib/campus-director-recommendations'
+import {canFileDirectorRecommendation,directorRecommendationConfig,directorRecommendationId,directorRecommendationNotice} from '@/lib/campus-director-recommendations'
 import {readDirectorCases} from '@/lib/campus-director-read'
 import {isVerifiedStudent} from '@/lib/student-record-ownership'
 
@@ -102,11 +102,11 @@ export async function POST(req:NextRequest){
       const now=new Date()
       if(action==='recommend'){
         const booking=await tx.campusDirectorBooking.findUnique({where:{id},select:{
-          id:true,ownerId:true,caseId:true,caseType:true,caseDecidedAt:true,state:true,enteredAt:true,endsAt:true}})
+          id:true,ownerId:true,caseId:true,caseType:true,caseDecidedAt:true,state:true,startsAt:true,enteredAt:true,endsAt:true,closedAt:true}})
         if(!booking)return {status:404,code:'DIRECTOR_BOOKING_NOT_FOUND'}
         const existing=await tx.campusDirectorRecommendation.findUnique({where:{bookingId:id},select:{...adminFields,authorId:true}})
         if(existing)return existing.authorId===actor.id?{status:200,code:'DIRECTOR_RECOMMENDATION_EXISTS',recommendation:existing}:{status:409,code:'DIRECTOR_RECOMMENDATION_EXISTS'}
-        if(booking.state!=='IN_SESSION'||!booking.enteredAt||booking.endsAt<=now)return {status:409,code:'DIRECTOR_BOOKING_CLOSED'}
+        if(!canFileDirectorRecommendation(booking,now))return {status:409,code:'DIRECTOR_BOOKING_CLOSED'}
         const selected=await freshCase(tx,booking.ownerId,booking)
         if(!selected)return {status:409,code:'DIRECTOR_CASE_CHANGED'}
         const approver=await tx.user.findFirst({where:{id:config.approver,status:'ACTIVE',role:'ADMIN'},select:{id:true}})
