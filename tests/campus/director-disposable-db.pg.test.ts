@@ -126,8 +126,94 @@ needed('director visited case keeps private text and produces exactly one scoped
   expect((await call(b,recommendation.GET,rPath+'?id='+saved.id)).status).toBe(404)
   const decided=await Promise.all([
     call(approver,recommendation.POST,rPath,{action:'approve',id:saved.id}),
-    call(approver,recommendation.POST,rPath,{action:'reject',id:saved.id}),
+    call(approver,recommendation.POST,rPath,{action:'reject',id:saved.id,reason:'سبب القرار الاصطناعي'}),
   ])
   expect(decided.map(x=>x.status).sort()).toEqual([200,409])
   expect((await db.reopenAppeal.findUniqueOrThrow({where:{id:rid(d)}})).status).toBe('REJECTED')
+})
+
+needed('rejection reason stays private and execution requires a second, verified platform decision',async()=>{
+  const fixture=async(owner:typeof a)=>{
+    const at=Date.now()
+    const booking=await db.campusDirectorBooking.create({data:{
+      ownerId:owner.id,caseId:rid(owner),caseType:'REOPEN_REJECTED',caseDecidedAt:revision,summary:'طلب تجريبي',
+      startsAt:new Date(at-120000),endsAt:new Date(at-1000),enteredAt:new Date(at-60000),closedAt:new Date(at-2000),state:'ENDED',
+    }})
+    const made=await call(author,recommendation.POST,rPath,{action:'recommend',id:booking.id,rationale:'توصية اصطناعية لإعادة النظر'})
+    expect(made.status).toBe(201)
+    return String(made.body.recommendation.id)
+  }
+  const rejected=await fixture(a)
+  const reject={id:rejected,action:'reject',reason:'المستندات المقدمة لا تكفي'}
+  expect((await call(approver,recommendation.POST,rPath,{...reject,reason:' '})).status).toBe(400)
+  for(let i=0;i<2;i++)expect((await call(approver,recommendation.POST,rPath,reject)).status).toBe(200)
+  expect((await call(a,recommendation.GET,rPath+'?id='+rejected)).body.recommendations[0].rejectionReason).toBe(reject.reason)
+  expect((await call(b,recommendation.GET,rPath+'?id='+rejected)).status).toBe(404)
+  expect(await db.notification.count({where:{userId:a.id,link:'/campus/director?decision='+rejected}})).toBe(1)
+
+  const id=await fixture(b)
+  const post=(action:string,ref?:string)=>call(approver,recommendation.POST,rPath,{id,action,ref})
+  expect((await post('approve')).body.code).toBe('APPROVED_NOT_EXECUTED')
+  expect((await post('verify','REOPEN_REJECTED:'+rid(a))).status).toBe(409)
+  const {createReopenAppeal,decideReopenAppeal}=await import('../../src/lib/reopen-appeals')
+  const official=await createReopenAppeal(db,{userId:b.id,programId:pid,semester:1,reason:'إعادة نظر رسمية بعد التوصية'})
+  if(!official.ok)throw Error(official.code)
+  const appealId=official.appeal.id
+  try{
+    const ref='REOPEN_REJECTED:'+appealId
+    expect((await post('verify',ref)).status).toBe(409)
+    const decision=await decideReopenAppeal(db,{actor:approver,approve:true,appealId})
+    expect(decision.ok).toBe(true)
+    expect((await call(approver,recommendation.GET,rPath+'?proof=1&id='+id)).body.evidence.ref).toBe(ref)
+    expect((await post('verify',ref+'wrong')).status).toBe(409)
+    expect((await call(author,recommendation.POST,rPath,{id,action:'verify',ref})).status).toBe(403)
+    await Promise.all([post('verify',ref),post('verify',ref)])
+    expect((await post('verify',ref)).body.code).toBe('EXECUTED')
+    const listed=await call(approver,recommendation.GET,rPath+'?status=EXECUTED')
+    expect(listed.body.recommendations.map((r:{id:string})=>r.id)).toContain(id)
+    const saved=await db.campusDirectorRecommendation.findUniqueOrThrow({where:{id}})
+    expect(saved.executionRef).toBe(ref)
+    expect(saved.executedById).toBe(approver.id)
+    expect(await db.notification.count({where:{userId:b.id,link:'/campus/director?decision='+id}})).toBe(2)
+    expect((await db.reopenAppeal.findUniqueOrThrow({where:{id:rid(b)}})).status).toBe('REJECTED')
+  }finally{
+    await db.notificationOutbox.deleteMany({where:{idempotencyKey:{contains:appealId}}})
+  }
+})
+
+needed('only a complete approved installment plan on the original admission proves execution',async()=>{
+  const admission={userId:c.id,email:c.email,fullName:'QA',phone:'000',country:'QA',education:'OTHER',program:'QA',programId:pid}
+  const scope={userId:c.id,programId:pid,admissionId:tag+'-app',requestedInitialAmount:30}
+  try{
+    for(const id of [scope.admissionId,tag+'-another']){
+      await db.admissionApplication.create({data:{...admission,id,reference:id}})
+    }
+    const old=await db.tuitionInstallmentAppeal.create({data:{...scope,status:'REJECTED',decidedAt:revision,adminNote:'QA reason'}})
+    const at=Date.now()
+    const visit=await db.campusDirectorBooking.create({data:{
+      ownerId:c.id,caseType:'INSTALLMENT_REJECTED',caseId:old.id,caseDecidedAt:revision,summary:'تقسيط تجريبي',
+      startsAt:new Date(at-360000),endsAt:new Date(at-240000),enteredAt:new Date(at-300000),closedAt:new Date(at-241000),state:'ENDED',
+    }})
+    const made=await call(author,recommendation.POST,rPath,{action:'recommend',id:visit.id,rationale:'مراجعة قرار التقسيط السابق'})
+    expect(made.status).toBe(201)
+    const id=made.body.recommendation.id
+    const details=await call(approver,recommendation.GET,rPath+'?id='+id)
+    expect(details.body.recommendations[0].brief.decision).toBe('QA reason')
+    expect((await call(approver,recommendation.POST,rPath,{id,action:'approve'})).status).toBe(200)
+    const proof=async()=> (await call(approver,recommendation.GET,rPath+'?proof=1&id='+id)).body.evidence
+    const plan={...scope,status:'APPROVED',approvedInitialAmount:30,firstSemesterRequiredAmount:60,finalRequiredAmount:90,
+      decidedById:approver.id,createdAt:new Date(),decidedAt:new Date()}
+    await db.tuitionInstallmentAppeal.create({data:{...plan,admissionId:tag+'-another'}})
+    expect(await proof()).toBeNull()
+    const row=await db.tuitionInstallmentAppeal.create({data:{...plan,finalRequiredAmount:null}})
+    expect(await proof()).toBeNull()
+    await db.tuitionInstallmentAppeal.update({where:{id:row.id},data:{finalRequiredAmount:90}})
+    const ref='INSTALLMENT_REJECTED:'+row.id
+    expect((await proof()).ref).toBe(ref)
+    expect((await call(approver,recommendation.POST,rPath,{id,action:'verify',ref})).body.code).toBe('EXECUTED')
+    expect((await db.tuitionInstallmentAppeal.findUniqueOrThrow({where:{id:old.id}})).status).toBe('REJECTED')
+  }finally{
+    await db.tuitionInstallmentAppeal.deleteMany({where:{userId:c.id,programId:pid}})
+    await db.admissionApplication.deleteMany({where:{userId:c.id,programId:pid}})
+  }
 })

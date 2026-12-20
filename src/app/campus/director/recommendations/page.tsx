@@ -7,7 +7,7 @@ import {DirectorReviewerVisits} from '@/components/campus/DirectorReviewerVisits
 
 export const dynamic='force-dynamic'
 const time = new Intl.DateTimeFormat('ar',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Gaza'})
-const labels:Record<string,string>={PENDING:'بانتظار القرار',APPROVED_NOT_EXECUTED:'معتمدة ولم تُنفّذ',REJECTED:'مرفوضة'}
+const labels:Record<string,string>={EXECUTED:'منفّذة بقرار رسمي',PENDING:'بانتظار القرار',APPROVED_NOT_EXECUTED:'معتمدة ولم تُنفّذ',REJECTED:'مرفوضة'}
 
 export default async function DirectorRecommendationsIndex(){
   const config=directorRecommendationConfig(process.env)

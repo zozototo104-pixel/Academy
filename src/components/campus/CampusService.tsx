@@ -9,14 +9,14 @@ export type Service = { href: string; label: string };
 
 // Only the academy's approved routes may be mounted here.
 export function canOpenService(href: string) {
-  return ["/verify","/contact","/login","/dashboard","/campus/graduation","/campus/counter/cohorts","/directory","/agent"].includes(href)
+  return ["/campus/director","/verify","/contact","/login","/dashboard","/campus/graduation","/campus/counter/cohorts","/directory","/agent"].includes(href)
     || /^\/campus\/counter\/cohorts\?programId=[a-zA-Z0-9_-]+$/.test(href)
     || /^\/campus\/meeting\/claimed\/[a-zA-Z0-9_-]+$/.test(href)
     || /^\/campus\/graduation\/[a-zA-Z0-9_-]+$/.test(href)
     || /^\/research\/[a-zA-Z0-9_-]+$/.test(href)
     || /^\/exam\/[a-zA-Z0-9_-]+(?:\?kind=final)?$/.test(href)
     || /^\/dashboard\/program\/[a-zA-Z0-9_-]+\?tab=supervision&campusMeeting=1$/.test(href)
-    || /^\/admin\?tab=(?:admissions|lectures|finance|certs|academic-research|thesis|attempts|supervisors)$/.test(href)
+    || /^\/admin\?tab=(?:grading-review|admissions|lectures|finance|certs|academic-research|thesis|attempts|supervisors)$/.test(href)
     || /^\/admin\?tab=campus(?:&section=(?:now|study|requests|staff|announcements|voice|library|prices|graduation))?$/.test(href) || href==="/admin"
     || /^\/supervisor(?:\?section=(?:students|lectures|review))?$/.test(href)
     || /^\/unit\/[a-zA-Z0-9_-]+$/.test(href)
@@ -94,13 +94,15 @@ export function CampusService({ service, close, semesterPanel }: { service: Serv
   const [submitted,confirmReceipt]=useState(false);
   useEffect(()=>{
     const completed=(e:MessageEvent)=>{
-      if(e.origin!==window.location.origin||e.source!==frame.current?.contentWindow||e.data!=="campus:application-finalized"||!service.href.startsWith("/apply"))return;
+      if(e.origin!==window.location.origin||e.source!==frame.current?.contentWindow||!frame.current)return;
+      if(service.href==="/campus/director"&&e.data==="campus:close-director"){close();return}
+      if(e.data!=="campus:application-finalized"||!service.href.startsWith("/apply"))return;
       confirmReceipt(true);
       track("admissions-officer","submitted");
     };
     window.addEventListener("message",completed);
     return ()=>window.removeEventListener("message",completed);
-  },[service.href]);
+  },[service.href,close]);
   const [loading, setLoading] = useState(true);
   const [expanded,setExpanded] = useState(false);
   const [delayed, setDelayed] = useState(false);

@@ -1,19 +1,20 @@
 'use client'
-import {useRef,useState} from 'react'
+import {InRoomAction} from './CampusService'
+import {useEffect,useRef,useState} from 'react'
 
-type Outcome={id:string;caseType:string;status:string;officialDecision:string}
-const labels:Record<string,string>={PENDING:'بانتظار القرار',APPROVED_NOT_EXECUTED:'معتمدة ولم تُنفّذ',REJECTED:'مرفوضة'}
+type Outcome={programId?:string;planId?:string;rejectionReason?:string;executedAt?:string;id:string;caseType:string;status:string;officialDecision:string}
+const labels:Record<string,string>={EXECUTED:'منفّذة بقرار رسمي',PENDING:'بانتظار القرار',APPROVED_NOT_EXECUTED:'معتمدة ولم تُنفّذ',REJECTED:'مرفوضة'}
 
 export function DirectorCaseStatus(){
   const running=useRef(false)
   const [busy,setBusy]=useState(false)
   const [rows,setRows]=useState<Outcome[]|null>(null)
   const [error,setError]=useState('')
-  const load=async()=>{
+  const load=async(id='')=>{
     if(running.current)return
     running.current=true;setBusy(true);setError('');setRows(null)
     try{
-      const response=await fetch('/api/campus/director/recommendations',{cache:'no-store',credentials:'same-origin'})
+      const response=await fetch('/api/campus/director/recommendations'+(id?'?id='+encodeURIComponent(id):''),{cache:'no-store',credentials:'same-origin'})
       if(!response.ok)throw Error()
       const data=await response.json()
       if(!Array.isArray(data?.recommendations))throw Error()
@@ -21,6 +22,12 @@ export function DirectorCaseStatus(){
     }catch{setError('تعذّر التحقق من القرار الحالي. حاول مرة ثانية.')}
     finally{running.current=false;setBusy(false)}
   }
+  useEffect(()=>{
+    const id=new URLSearchParams(window.location.search).get('decision')
+    if(!id)return
+    const timer=window.setTimeout(()=>void load(id),0)
+    return ()=>window.clearTimeout(timer)
+  },[])
   return <section className="space-y-2 rounded-xl border border-slate-200 bg-white p-4">
     <h2 className="font-bold">نتيجة قضيتي</h2>
     <button type="button" disabled={busy} onClick={()=>void load()}
@@ -29,8 +36,15 @@ export function DirectorCaseStatus(){
     </button>
     {error&&<p role="alert" className="text-red-900">{error}</p>}
     {rows&&<div role="status">{rows.length?<ul className="space-y-2">{rows.map(item=><li key={item.id} className="rounded-lg bg-slate-50 p-2">
-      <p>{item.caseType==='INSTALLMENT_REJECTED'?'توصية رفض التقسيط':'توصية رفض إعادة الفتح'} · {labels[item.status]??'حالة التوصية غير واضحة'}</p>
-      <p>{item.officialDecision==='ORIGINAL_REJECTION'?'الرفض السابق ما زال القرار الرسمي لهذه القضية.':'القرار السابق تغيّر أو لم يعد متاحًا من هذا المكتب؛ راجع مساره الرسمي.'}</p>
+      <p>{item.caseType==='INSTALLMENT_REJECTED'?'مراجعة رفض التقسيط':'مراجعة رفض إعادة الفتح'} · {labels[item.status]??'حالة التوصية غير واضحة'}</p>
+      {item.status==='APPROVED_NOT_EXECUTED'&&item.officialDecision==='ORIGINAL_REJECTION'&&<div className="py-2">
+        <p>الرفض الأصلي محفوظ. إذا رغبت بإعادة النظر، قدّم طلبًا جديدًا من الخدمة المختصة وفق شروطها.</p>
+        {item.planId?<InRoomAction className="inline-block min-h-11 py-2 font-bold underline" href={'/dashboard?tab=payments&plan='+encodeURIComponent(item.planId)} label="مراجعة خطة التقسيط"/>:
+          item.caseType==='REOPEN_REJECTED'&&item.programId&&<InRoomAction className="inline-block min-h-11 py-2 font-bold underline" href={'/dashboard/program/'+encodeURIComponent(item.programId)+'?section=appeals'} label="فتح التماسات البرنامج"/>}
+      </div>}
+      {item.rejectionReason&&<p className="whitespace-pre-wrap break-words">سبب الرفض · {item.rejectionReason}</p>}
+      {item.status==='EXECUTED'&&item.executedAt?<p>تاريخ القرار الرسمي · {new Date(item.executedAt).toLocaleString('ar')}</p>:
+      <p>{item.officialDecision==='ORIGINAL_REJECTION'?'الرفض السابق ما زال القرار الرسمي لهذه القضية.':'القرار السابق تغيّر أو لم يعد متاحًا من هذا المكتب؛ راجع مساره الرسمي.'}</p>}
     </li>)}</ul>:<p>ما في توصية مسجّلة لقضاياك بعد.</p>}</div>}
   </section>
 }

@@ -1,10 +1,11 @@
 'use client'
 
 import {useCallback,useEffect,useRef,useState} from 'react'
+import {DirectorBrief,type Brief} from '../campus/DirectorBrief'
 import {DirectorRecommendationDecision} from '@/components/campus/DirectorRecommendationDecision'
 
 type Filter='ALL'|'PENDING'|'APPROVED_NOT_EXECUTED'|'EXECUTED'|'REJECTED'
-type Row={id:string;caseType:string;status:string;createdAt:string;decidedAt:string|null;programId:string|null;rationale?:string}
+type Row={brief?:Brief|null;summary?:string;rejectionReason?:string;executionRef?:string;id:string;caseType:string;status:string;createdAt:string;decidedAt:string|null;programId:string|null;rationale?:string}
 const filters:readonly [Filter,string][]=[
   ['ALL','الكل'],['PENDING','بانتظار القرار'],['APPROVED_NOT_EXECUTED','معتمدة ولم تُنفّذ'],
   ['EXECUTED','منفّذة'],['REJECTED','مرفوضة'],
@@ -91,8 +92,12 @@ export function AdminDirectorRecommendations({role,focusedId}:{role:'author'|'ap
       <button type="button" className={control} onClick={()=>{pick(null);setFocus(null);setDetailError(false)}}>إغلاق التفاصيل</button>
       {detailError?<p role="alert">التوصية غير متاحة لهذا الحساب أو تعذّر تحميلها.</p>:focus?.id===chosen?<>
         <p className="font-bold">{kind(focus)} · {stamp(focus.createdAt)}</p>
-        <p className="whitespace-pre-wrap break-words">{focus.rationale}</p>
-        {role==='approver'?<DirectorRecommendationDecision key={focus.id+':'+focus.status} id={focus.id} initial={focus.status} onDecision={()=>{load();refreshDetail(n=>n+1)}}/>:<p>{labels.get(focus.status)??'حالة غير مؤكدة'}</p>}
+        <DirectorBrief brief={focus.brief??null}/>
+        <p className="whitespace-pre-wrap break-words">شرح صاحب القضية · {focus.summary}</p>
+        <p className="whitespace-pre-wrap break-words">توصية المراجع · {focus.rationale}</p>
+        {focus.rejectionReason&&<p>سبب الرفض · {focus.rejectionReason}</p>}
+        {focus.executionRef&&<p className="break-all">مرجع التنفيذ · {focus.executionRef}</p>}
+        {role==='approver'?<DirectorRecommendationDecision key={focus.id+':'+focus.status} id={focus.id} caseType={focus.caseType} initial={focus.status} onDecision={()=>{load();refreshDetail(n=>n+1)}}/>:<p>{labels.get(focus.status)??'حالة غير مؤكدة'}</p>}
       </>:<p role="status">جارٍ تحميل التوصية المحددة…</p>}
     </aside>}
   </section>

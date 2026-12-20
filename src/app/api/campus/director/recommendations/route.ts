@@ -1,3 +1,5 @@
+import {directorBrief} from '@/lib/campus-director-brief'
+import {directorEvidence} from '@/lib/campus-director-evidence'
 import {Prisma} from '@prisma/client'
 import {NextRequest,NextResponse} from 'next/server'
 import {getCurrentUser} from '@/lib/auth'
@@ -12,8 +14,8 @@ const headers={'Cache-Control':'private, no-store',Vary:'Cookie, Authorization'}
 const send=(body:unknown,status=200)=>NextResponse.json(body,{headers,status})
 type Tx=Prisma.TransactionClient
 const applicantFields={id:true,role:true,status:true,email:true,emailVerifiedAt:true} as const
-const ownerFields={id:true,caseId:true,caseType:true,programId:true,status:true,createdAt:true,decidedAt:true} as const
-const adminFields={...ownerFields,caseDecidedAt:true,rationale:true,bookingId:true} as const
+const ownerFields={rejectionReason:true,executedAt:true,id:true,caseId:true,caseType:true,programId:true,status:true,createdAt:true,decidedAt:true} as const
+const adminFields={...ownerFields,executionRef:true,verifiedAt:true,caseDecidedAt:true,rationale:true,bookingId:true} as const
 
 async function freshCase(tx:Tx,ownerId:string,record:{caseId:string;caseType:string;caseDecidedAt:Date}) {
   const owner=await tx.user.findUnique({where:{id:ownerId},select:applicantFields})
@@ -45,11 +47,22 @@ export async function GET(req:NextRequest){
     if(approver||author){
       const scope=approver?{approverId:actor.id}:{authorId:actor.id}
       if(key){
-        const record=await db.campusDirectorRecommendation.findFirst({where:{...scope,id:key},select:adminFields})
-        return record?send({recommendations:[record],nextCursor:null}):send({code:'DIRECTOR_RECOMMENDATION_NOT_FOUND'},404)
+        if(approver&&req.nextUrl.searchParams.get('proof')==='1'){
+          const evidence=await db.$transaction(async tx=>{
+            const item=await tx.campusDirectorRecommendation.findFirst({where:{...scope,id:key}})
+            return item ? directorEvidence(tx,item,new Date()) : null
+          })
+          return send({evidence:evidence?{ref:evidence.executionRef,at:evidence.executedAt}:null})
+        }
+        const record=await db.campusDirectorRecommendation.findFirst({where:{...scope,id:key},select:{...adminFields,ownerId:true}})
+        if(!record)return send({code:'DIRECTOR_RECOMMENDATION_NOT_FOUND'},404)
+        const {ownerId,...details}=record
+        const [brief,visit]=await Promise.all([directorBrief(record),db.campusDirectorBooking.findFirst({
+          where:{id:record.bookingId,ownerId,caseId:record.caseId},select:{summary:true}})])
+        return send({recommendations:[{...details,brief,summary:visit?.summary}],nextCursor:null})
       }
       // No recommendation can claim execution without an official execution record.
-      if(filter==='EXECUTED')return send({recommendations:[],nextCursor:null,executionEvidenceEnabled:false})
+
       const anchor=cursor?await db.campusDirectorRecommendation.findFirst({
         where:{...scope,id:cursor},select:{id:true,createdAt:true},
       }):null
@@ -61,7 +74,7 @@ export async function GET(req:NextRequest){
         select:{...ownerFields,bookingId:true},orderBy:[{createdAt:'desc'},{id:'desc'}],take:26,
       })
       const page=rows.slice(0,25)
-      return send({recommendations:page,nextCursor:rows.length>25?page[24].id:null,executionEvidenceEnabled:false})
+      return send({recommendations:page,nextCursor:rows.length>25?page[24].id:null,executionEvidenceEnabled:true})
     }
 
     const [rows,current]=await Promise.all([
@@ -70,7 +83,10 @@ export async function GET(req:NextRequest){
       readDirectorCases(actor),
     ])
     if(key&&!rows.length)return send({code:'DIRECTOR_RECOMMENDATION_NOT_FOUND'},404)
+    const approved=rows.filter(r=>r.caseType==='INSTALLMENT_REJECTED'&&r.status==='APPROVED_NOT_EXECUTED')
+    const plans=approved.length?await db.tuitionInstallmentAppeal.findMany({where:{userId:actor.id,id:{in:approved.map(r=>r.caseId)}},select:{id:true,admissionId:true}}):[]
     return send({recommendations:rows.map(({caseDecidedAt,...row})=>({...row,
+      planId:row.caseType==='INSTALLMENT_REJECTED'?plans.find(plan=>plan.id===row.caseId)?.admissionId:undefined,
       officialDecision:current.some(item=>item.caseId===row.caseId&&item.type===row.caseType&&
         item.programId===row.programId&&item.decidedAt===caseDecidedAt.toISOString())?'ORIGINAL_REJECTION':'CHANGED_OR_UNAVAILABLE',
     }))})
@@ -94,8 +110,10 @@ export async function POST(req:NextRequest){
     const action=body.action
     const id=body.id
     if(typeof id!=='string'||!directorRecommendationId.test(id))return send({code:'DIRECTOR_INVALID_REQUEST'},400)
-    if(action!=='recommend'&&action!=='approve'&&action!=='reject')return send({code:'DIRECTOR_INVALID_REQUEST'},400)
+    if(action!=='recommend'&&action!=='approve'&&action!=='reject'&&action!=='verify')return send({code:'DIRECTOR_INVALID_REQUEST'},400)
     if((action==='recommend'?config.author:config.approver)!==actor.id)return send({code:'DIRECTOR_SCOPE_UNAVAILABLE'},403)
+    const rejectionReason=typeof body.reason==='string'?body.reason.trim():''
+    if(action==='reject'&&(!rejectionReason||rejectionReason.length>1000))return send({code:'DIRECTOR_REASON_REQUIRED'},400)
     const rationale=typeof body.rationale==='string'?body.rationale.trim():''
     if(action==='recommend'&&(rationale.length<10||rationale.length>1200))return send({code:'DIRECTOR_INVALID_RATIONALE'},400)
     const outcome=await db.$transaction(async tx=>{
@@ -123,15 +141,31 @@ export async function POST(req:NextRequest){
         where:{id,approverId:actor.id},select:{...adminFields,ownerId:true,authorId:true},
       })
       if(!recommendation||recommendation.authorId===actor.id)return {status:404,code:'DIRECTOR_RECOMMENDATION_NOT_FOUND'}
+      const notice={userId:recommendation.ownerId,type:'GENERAL',title:'قرار مكتب الدكتور محمد',link:'/campus/director?decision='+id}
+      if(action==='verify'){
+        if(recommendation.status==='EXECUTED' && recommendation.executionRef===body.ref)return {status:200,code:'EXECUTED'}
+        const proof=await directorEvidence(tx,recommendation,now)
+        if(!proof||proof.executionRef!==body.ref)return {status:409,code:'DIRECTOR_EVIDENCE_REQUIRED'}
+        const changed=await tx.campusDirectorRecommendation.updateMany({
+          where:{id,approverId:actor.id,status:'APPROVED_NOT_EXECUTED'},
+          data:{...proof,status:'EXECUTED',verifiedAt:now},
+        })
+        if(changed.count!==1)return {status:409,code:'DIRECTOR_RECOMMENDATION_CHANGED_RETRY'}
+        await tx.notification.create({data:{...notice,body:'تم توثيق التنفيذ بالقرار الرسمي. افتح المكتب لمراجعة النتيجة.'}})
+        return {status:200,code:'EXECUTED'}
+      }
       const status=action==='approve'?'APPROVED_NOT_EXECUTED':'REJECTED'
-      if(recommendation.status!=='PENDING')return recommendation.status===status?
+      if(recommendation.status!=='PENDING')return recommendation.status===status&&(action!=='reject'||recommendation.rejectionReason===rejectionReason)?
         {status:200,code:status}:{status:409,code:'DIRECTOR_RECOMMENDATION_ALREADY_DECIDED'}
       const selected=await freshCase(tx,recommendation.ownerId,recommendation)
       if(!selected||selected.programId!==recommendation.programId)return {status:409,code:'DIRECTOR_CASE_CHANGED'}
       const mark=await tx.campusDirectorRecommendation.updateMany({
-        where:{id,approverId:actor.id,status:'PENDING'},data:{status,decidedAt:now},
+        where:{id,approverId:actor.id,status:'PENDING'},data:{status,decidedAt:now,rejectionReason:action==='reject'?rejectionReason:null},
       })
       if(mark.count!==1)return {status:409,code:'DIRECTOR_RECOMMENDATION_ALREADY_DECIDED'}
+      await tx.notification.create({data:{...notice,body:action==='reject'
+        ?'رُفضت التوصية. راجع سبب القرار داخل مكتبك الخاص.'
+        :'اعتُمدت التوصية ولم تُنفّذ. راجع خطوات إعادة النظر داخل المكتب.'}})
       // A decision about the recommendation is not an academic/financial execution.
       return {status:200,code:status}
     },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable})

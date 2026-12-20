@@ -1,10 +1,11 @@
 'use client'
 
 import {useEffect,useState} from 'react'
+import {DirectorBrief,type Brief} from './DirectorBrief'
 import {DirectorInterviewChat} from './DirectorInterviewChat'
 import {DirectorRecommendationAuthor} from './DirectorRecommendationAuthor'
 
-type Visit={id:string;summary:string;startsAt:string;endsAt:string;live:boolean;canRecommend:boolean}
+type Visit={brief:Brief|null;id:string;summary:string;startsAt:string;endsAt:string;live:boolean;canRecommend:boolean}
 const time=new Intl.DateTimeFormat('ar',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Gaza'})
 
 export function DirectorReviewerVisits({initial}:{initial:Visit[]}){
@@ -59,6 +60,7 @@ export function DirectorReviewerVisits({initial}:{initial:Visit[]}){
     {!problem&&!visits.length&&<p role="status">ما في مقابلة مؤهلة الآن. القائمة تتحدّث تلقائيًا عند وصول الطالب.</p>}
     {visits.map(visit=><article key={visit.id} className="space-y-2 rounded-xl border p-4">
       <p className="font-bold">{visit.live?'الطالب دخل المقابلة':'انتهت المقابلة'} · {time.format(new Date(visit.startsAt))} بتوقيت غزة</p>
+      <DirectorBrief brief={visit.brief}/>
       <p className="whitespace-pre-wrap break-words">{visit.summary}</p>
       {visit.live&&<div key="chat"><DirectorInterviewChat bookingId={visit.id}/></div>}
       {visit.canRecommend&&<div key="draft"><DirectorRecommendationAuthor bookingId={visit.id}/></div>}

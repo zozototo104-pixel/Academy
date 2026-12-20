@@ -5,6 +5,12 @@ import {DirectorRoomPreview} from './DirectorRoomPreview'
 import {DirectorCaseStatus} from './DirectorCaseStatus'
 import {DirectorInterviewChat} from './DirectorInterviewChat'
 
+function returnToScene(event: React.MouseEvent<HTMLAnchorElement>){
+  if(window.parent===window)return
+  event.preventDefault()
+  window.parent.postMessage('campus:close-director',window.location.origin)
+}
+
 type Case={caseId:string;type:string;decidedAt:string;semester?:number}
 type Slot={startsAt:string;endsAt:string}
 type Booking=Slot&{id:string;state:'BOOKED'|'IN_SESSION';stage:'waiting'|'ready'|'closed';caseChanged?:boolean}
@@ -113,7 +119,7 @@ export function DirectorBookingRoom({recommendationsEnabled=false}:{recommendati
   return <main dir="rtl" className="min-h-screen bg-[#f6f3eb] px-4 py-8 text-[#102824]">
     <div className="mx-auto max-w-4xl space-y-5">
       <header className="rounded-3xl bg-[#102824] p-5 text-white sm:p-8">
-        <a href="/campus" className="text-sm font-semibold underline">العودة إلى المقر</a>
+        <a href="/campus" onClick={returnToScene} className="text-sm font-semibold underline">العودة إلى المقر</a>
         <p className="mt-5 text-sm text-[#b9ded4]">مكتب مراجعة الحالات المستعصية · معاينة</p>
         <h1 className="text-2xl font-black sm:text-4xl">مكتب الدكتور محمد</h1>
         <p className="mt-3 max-w-xl">للقرارات السابقة الموثقة فقط. حجز المقابلة لا يغيّر القرار الرسمي.</p>
@@ -158,7 +164,7 @@ export function DirectorBookingRoom({recommendationsEnabled=false}:{recommendati
       </form>:snapshot&&<section className="rounded-2xl border border-slate-200 bg-white p-5">
         <h2 className="text-xl font-black">ما في قضية مؤهلة للمقابلة الآن</h2>
         <p>ابدأ بمراجعة المكتب المختص. يظهر الحجز هون إذا كان عندك رفض سابق موثّق يشمله مكتب الدكتور محمد.</p>
-        <a className="font-semibold underline" href="/campus">ارجع للاستقبال</a>
+        <a className="font-semibold underline" href="/campus" onClick={returnToScene}>ارجع للاستقبال</a>
       </section>}
     </div>
   </main>

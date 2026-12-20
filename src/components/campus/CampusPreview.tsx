@@ -41,7 +41,7 @@ import { walkCampusTask } from "./campus-guided-walk";
 
 type Status = "loading" | "ready" | "simple" | "error";
 
-export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/admin" | "/dashboard" } = {}) {
+export default function CampusPreview({ exitHref = "/", directorEnabled=false }: { directorEnabled?:boolean; exitHref?: "/" | "/admin" | "/dashboard" } = {}) {
   const [library, setLibrary] = useState<Shelf | null>(null);
   const studyStop = halls.find(h=>h.id==="study-hall")!;
   const [inLibrary, setInLibrary] = useState(false);
@@ -1044,6 +1044,8 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
             {data.programs.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
           </select>}
           {talkingTo.id==="reception" && data && data.programs.length>1 && !program && <p role="status">اختر البرنامج أعلاه لأعرض مهامك وخطوتك التالية فيه.</p>}
+          {directorEnabled && data?.role==="STUDENT" && ["administration","reception","exams-appeals","finance-scholarships"].includes(talkingTo.id) &&
+            <button type="button" className="mb-2 min-h-11 rounded-xl border border-amber-200/50 px-3 text-sm" onClick={()=>setService({href:"/campus/director",label:"مكتب الدكتور محمد"})}>مكتب الدكتور محمد · مراجعة رفض موثّق أو متابعة قرار</button>}
           {talkingTo.id==="reception" && receptionData && (receptionData.programs.length<=1 || program) && <Reception enterLecture={id=>{
             const target=receptionData.programs[0];
             if(!data || !target || campusDoor("lecture-hall",data,target).access!=="enter")return;

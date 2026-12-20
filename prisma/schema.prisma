@@ -4566,6 +4566,11 @@ model CampusDirectorBooking {
 }
 
 model CampusDirectorRecommendation {
+  rejectionReason String?
+  executionRef    String? @unique
+  executedAt      DateTime?
+  executedById    String?
+  verifiedAt      DateTime?
   id            String   @id @default(cuid())
   bookingId     String   @unique
   ownerId       String
