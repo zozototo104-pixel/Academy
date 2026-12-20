@@ -1,22 +1,18 @@
 "use client";
 
 import {useState} from "react";
-import {dueLabel,todayTaskDestination,validTodayTasks,type CampusTodayTask,type TodayTasksState} from "./campus-today-tasks";
+import {shortPhrase,taskKey,tasksForDestination,todayTaskDestination,validTodayTasks,type CampusTodayTask,type TodayTasksState} from "./campus-today-tasks";
 
-const KIND_LABEL: Record<CampusTodayTask["kind"],string> = {
-  reading:"قراءة مستحقة", exam:"امتحان قريب من الإغلاق", meeting:"لقاء قريب",
-  lecture:"محاضرة قريبة", payment:"فاتورة تستلزم السداد", appeal:"التماس بانتظار الرد",
-  review:"طلب مراجعة بانتظار القرار", decision:"قرار بانتظار الاعتماد",
-  intervention:"طالب يحتاج تدخلًا", grading:"عمل بانتظار التصحيح",
-};
 const button="min-h-11 rounded-lg px-3 text-sm font-bold";
-// Floating glass card in a corner: pointer events on the card only, the
-// rest of the screen stays the scene's. It never re-renders the 3D scene.
+// Floating glass card: pointer events on the card only, the rest of the
+// screen stays the scene's; it never re-renders the 3D scene.
 const card="pointer-events-auto w-[min(20rem,calc(100vw-1.5rem))] max-w-full space-y-2 rounded-2xl border border-white/40 bg-white/85 p-3 text-slate-900 shadow-xl backdrop-blur-md";
+const dot="inline-flex min-h-6 min-w-6 animate-pulse items-center justify-center rounded-full bg-red-600 px-1 text-xs font-bold text-white motion-reduce:animate-none";
+const MAX_SHOWN=5;
 
-// «عليك اليوم» badge for any signed-in role. Display and choice only: it
-// never starts an exam, pays, or records attendance. The host re-checks
-// the account/task and opens the destination only after the walk arrives.
+// One simple red badge: a few words about the single most important task.
+// The rest stay ordered inside, opened on press — nothing stacked on entry
+// and no repeat of the existing notifications' text.
 export function TodayTasksBadge({viewer,state,onWalkSelf,onWalkAuto,onRetry}:{
   viewer:"student"|"guest"|"admin"|"supervisor";
   state:TodayTasksState;
@@ -24,48 +20,58 @@ export function TodayTasksBadge({viewer,state,onWalkSelf,onWalkAuto,onRetry}:{
   onWalkAuto:(task:CampusTodayTask,destination:string)=>void;
   onRetry?:()=>void;
 }) {
-  const [open,setOpen]=useState(true);
-  const [dismissed,setDismissed]=useState(false);
-  const [chosen,setChosen]=useState<CampusTodayTask|null>(null);
+  const [open,setOpen]=useState(false);
+  const [chosenKey,setChosenKey]=useState<string|null>(null);
   if(viewer==="guest")return null;
-  if(state.status==="loading")return <p role="status" className={card+" text-sm"}>جارٍ التحقق من مهام اليوم…</p>;
+  if(state.status==="loading")return <p role="status" className={card+" text-sm"}>جارٍ التحقق…</p>;
   if(state.status==="error")return <section aria-label="عليك اليوم" className={card}>
-    <p role="alert" className="text-sm font-bold">تعذّر التحقق من مهام اليوم الآن.</p>
+    <p role="alert" className="text-sm font-bold">تعذّر التحقق من مهامك الآن.</p>
     {onRetry&&<button type="button" className={button+" bg-teal-800 text-white"} onClick={onRetry}>أعد المحاولة</button>}
   </section>;
   const tasks=validTodayTasks(state.tasks);
-  // Temporary dismissal folds to the pulsing count only; urgent work is
-  // never hidden for good.
-  if(dismissed&&tasks.length)return <button type="button" aria-label={"عليك اليوم: "+tasks.length+" مهام قريبة الموعد، إظهار"}
-    onClick={()=>setDismissed(false)}
-    className="pointer-events-auto inline-flex min-h-11 items-center gap-2 rounded-full border border-white/40 bg-white/85 px-3 text-sm font-bold text-slate-900 shadow-xl backdrop-blur-md">
-    عليك اليوم
-    <span className="inline-flex min-h-6 min-w-6 animate-pulse items-center justify-center rounded-full bg-red-600 px-1 text-xs font-bold text-white motion-reduce:animate-none">{tasks.length}</span>
-  </button>;
+  if(!tasks.length)return null;
+  const top=tasks[0];
   return <section aria-label="عليك اليوم" className={card}>
-    <div className="flex items-center gap-2">
-      <button type="button" aria-expanded={open} onClick={()=>setOpen(!open)}
-        className={button+" flex flex-1 items-center justify-between gap-2 bg-slate-100/80 text-start"}>
-        <span>عليك اليوم</span>
-        {tasks.length>0&&<span aria-label={tasks.length+" مهام قريبة الموعد"} className="inline-flex min-h-6 min-w-6 animate-pulse items-center justify-center rounded-full bg-red-600 px-1 text-xs font-bold text-white motion-reduce:animate-none">{tasks.length}</span>}
-      </button>
-      {tasks.length>0&&<button type="button" aria-label="إخفاء مؤقت" onClick={()=>setDismissed(true)}
-        className={button+" bg-slate-100/80"}>×</button>}
-    </div>
-    {open&&(!tasks.length
-      ? <p className="text-sm">لا مهام قريبة الموعد.</p>
-      : <ul className="max-h-[50dvh] space-y-2 overflow-y-auto">{tasks.map(task=><li key={task.kind+":"+task.resourceId} className="rounded-lg border bg-white/70 p-2">
-          <button type="button" aria-expanded={chosen===task} onClick={()=>setChosen(chosen===task?null:task)}
+    <button type="button" aria-expanded={open} onClick={()=>setOpen(!open)}
+      className={button+" flex w-full items-center gap-2 bg-slate-100/80 text-start"}>
+      <span aria-hidden="true" className={dot}>{tasks.length}</span>
+      <span className="flex-1 break-words">{shortPhrase(top)}</span>
+      {tasks.length>1&&<span className="text-xs font-normal">و{tasks.length-1} غيرها</span>}
+    </button>
+    {open&&<ul className="max-h-[50dvh] space-y-2 overflow-y-auto">
+      {tasks.slice(0,MAX_SHOWN).map(task=>{
+        const key=taskKey(task);
+        const expired=Date.parse(task.dueAt)<=Date.now();
+        return <li key={key} className="rounded-lg border bg-white/70 p-2">
+          <button type="button" aria-expanded={chosenKey===key}
+            onClick={()=>setChosenKey(chosenKey===key?null:key)}
             className={button+" w-full break-words bg-slate-50/80 text-start"}>
-            <span className="block">{KIND_LABEL[task.kind]} · {task.title}</span>
-            <span className="block text-xs font-normal">{task.programName} · {dueLabel(task.dueAt)}</span>
+            <span className="block">{shortPhrase(task)}</span>
+            <span className="block text-xs font-normal">{task.title} · {task.programName}</span>
           </button>
-          {chosen===task&&<div className="mt-2 flex flex-wrap gap-2">
+          {chosenKey===key&&<div className="mt-2 flex flex-wrap gap-2">
             <button type="button" className={button+" bg-teal-800 text-white"}
-              onClick={()=>onWalkSelf(task,todayTaskDestination(task.kind))}>أمشي بنفسي</button>
+              onClick={()=>onWalkSelf(task,todayTaskDestination(task))}>
+              {expired?"أمشي بنفسي لموظفة الالتماسات":"أمشي بنفسي"}</button>
             <button type="button" className={button+" bg-slate-800 text-white"}
-              onClick={()=>onWalkAuto(task,todayTaskDestination(task.kind))}>امشِ تلقائيًا</button>
+              onClick={()=>onWalkAuto(task,todayTaskDestination(task))}>امشِ تلقائيًا</button>
           </div>}
-        </li>)}</ul>)}
+        </li>;
+      })}
+      {tasks.length>MAX_SHOWN&&<li className="text-xs">والباقي يظهر عند موظف/قاعة كل مهمة.</li>}
+    </ul>}
+  </section>;
+}
+
+// On arrival at a hall/desk: that place's other tasks, in its own context.
+export function HallTodayTasks({tasks,destination}:{
+  tasks:CampusTodayTask[]; destination:string;
+}) {
+  const mine=tasksForDestination(tasks,destination);
+  if(!mine.length)return null;
+  return <section aria-label="مهامك هنا" className="space-y-1 rounded-xl bg-white/85 p-3 text-slate-900">
+    <h3 className="text-sm font-bold">مهامك هنا</h3>
+    <ul className="space-y-1 text-sm">{mine.map(task=>
+      <li key={taskKey(task)}>{shortPhrase(task)} · {task.title}</li>)}</ul>
   </section>;
 }

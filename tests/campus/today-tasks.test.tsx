@@ -1,70 +1,84 @@
 import {expect,test} from 'bun:test'
 import {readFileSync} from 'node:fs'
 import {renderToStaticMarkup} from 'react-dom/server'
-import {TodayTasksBadge} from '../../src/components/campus/TodayTasksBadge'
-import {validTodayTasks} from '../../src/components/campus/campus-today-tasks'
+import {HallTodayTasks,TodayTasksBadge} from '../../src/components/campus/TodayTasksBadge'
+import {taskKey,todayTaskDestination,validTodayTasks} from '../../src/components/campus/campus-today-tasks'
 
 const noop=()=>{}
+const soon=(ms:number)=>new Date(Date.now()+ms).toISOString()
 const tasks=[
-  {kind:'reading',programName:'دبلوم إدارة الأزمات',title:'قراءة الوحدة الأولى',dueAt:new Date(Date.now()+2*3600_000).toISOString(),resourceId:'unit-1'},
-  {kind:'payment',programName:'ماجستير إدارة الأعمال',title:'فاتورة تستلزم السداد',dueAt:new Date(Date.now()+26*3600_000).toISOString(),resourceId:'inv-9'},
+  {kind:'exam',programId:'p1',programName:'دبلوم إدارة الأزمات',title:'امتحان الوحدة',dueAt:soon(2*3600_000),resourceId:'exam-1'},
+  {kind:'payment',programId:'p2',programName:'ماجستير إدارة الأعمال',title:'فاتورة',dueAt:soon(26*3600_000),resourceId:'AACT-INV-2026-0065'},
 ] as const
 const render=(props:object)=>renderToStaticMarkup(
-  <TodayTasksBadge viewer="student" state={{status:'ready',tasks:[...tasks]}} onWalkSelf={noop} onWalkAuto={noop} {...props}/>)
+  <TodayTasksBadge viewer="student" state={{status:'ready',tasks:[...tasks] as never}} onWalkSelf={noop} onWalkAuto={noop} {...props}/>)
 
-test('red badge only for a student, with program names and real due time',()=>{
+test('one simple badge: few words about the top task, rest counted inside',()=>{
   const html=render({})
-  expect(html).toContain('عليك اليوم')
-  expect(html).toContain('bg-red-600')
-  expect(html).toContain('>2<')
-  expect(html).toContain('دبلوم إدارة الأزمات')
-  expect(html).toContain('ماجستير إدارة الأعمال')
+  expect(html).toContain('امتحان قرب يغلق')
+  expect(html).toContain('باقي 2 ساعة')
+  expect(html).toContain('و1 غيرها')
+  expect(html).not.toContain('فاتورة قرب سدادها')
+  expect(html).toContain('animate-pulse')
+  expect(html).toContain('motion-reduce:animate-none')
+  expect(html).toContain('pointer-events-auto')
   expect(render({viewer:'guest'})).toBe('')
-  expect(render({viewer:'admin'})).toContain('عليك اليوم')
-  expect(render({viewer:'supervisor'})).toContain('عليك اليوم')
+  expect(render({viewer:'admin'})).toContain('امتحان قرب يغلق')
+  expect(render({viewer:'supervisor'})).toContain('امتحان قرب يغلق')
+  expect(render({state:{status:'ready',tasks:[]}})).toBe('')
 })
-test('read failure never claims there are no tasks; empty ready state may',()=>{
+test('read failure never claims there are no tasks',()=>{
   const failed=render({state:{status:'error'}})
-  expect(failed).toContain('تعذّر التحقق من مهام اليوم')
+  expect(failed).toContain('تعذّر التحقق من مهامك')
   expect(failed).not.toContain('لا مهام')
-  expect(render({state:{status:'ready',tasks:[]}})).toContain('لا مهام قريبة الموعد')
-  expect(render({state:{status:'loading'}})).toContain('جارٍ التحقق من مهام اليوم')
 })
-test('bounded task type drops unknown kinds, generated links and bad records',()=>{
+test('bounded type keeps programId/joinOpensAt, invoice ids and explicit general scope',()=>{
   const cleaned=validTodayTasks([
-    ...tasks,
-    {kind:'admin',programName:'x',title:'y',resourceId:'z'},
-    {kind:'exam',programName:'x',title:'y',resourceId:'https://outside.invalid'},
-    {kind:'exam',programName:'',title:'y',resourceId:'e1'},
-    {kind:'exam',programName:'x',title:'y',dueAt:'not-a-date',resourceId:'e2'},
+    {kind:'lecture',programId:'p1',programTitle:'برنامج',title:'محاضرة',dueAt:soon(10*60_000),joinOpensAt:soon(0),resourceId:'s1'},
+    {kind:'payment',programId:'p1',programName:'برنامج',title:'فاتورة',dueAt:soon(3600_000),resourceId:'AACT-INV-2026-0065'},
+    {kind:'review',scope:'general',title:'مراجعة عامة',dueAt:soon(3600_000),resourceId:'r1'},
+    {kind:'exam',programName:'بلا هوية برنامج',title:'امتحان',dueAt:soon(3600_000),resourceId:'e1'},
+    {kind:'exam',programId:'p1',programName:'برنامج',title:'رابط',dueAt:soon(3600_000),resourceId:'https://outside.invalid'},
+    {kind:'admin',programId:'p1',programName:'برنامج',title:'مجهول',dueAt:soon(3600_000),resourceId:'x'},
     null,'junk',
   ])
-  expect(cleaned).toHaveLength(2)
-  expect(cleaned.map(t=>t.kind)).toEqual(['reading','payment'])
-  // The task source landed with programTitle/programId; the badge accepts it.
-  expect(validTodayTasks([{kind:'exam',programId:'p1',programTitle:'برنامج الملك',title:'امتحان',dueAt:new Date(Date.now()+3600_000).toISOString(),resourceId:'e9'}])[0].programName).toBe('برنامج الملك')
+  expect(cleaned).toHaveLength(3)
+  expect(cleaned[0].joinOpensAt).toBeTruthy()
+  expect(cleaned[0].programId).toBe('p1')
+  expect(cleaned.find(t=>t.kind==='review')?.scope).toBe('general')
 })
-test('badge source offers both walks and generates no links or actions',()=>{
+test('same program name, two programs: stable distinct selection keys',()=>{
+  const cleaned=validTodayTasks([
+    {kind:'exam',programId:'pa',programName:'نفس الاسم',title:'امتحان',dueAt:soon(3600_000),resourceId:'e1'},
+    {kind:'exam',programId:'pb',programName:'نفس الاسم',title:'امتحان',dueAt:soon(3600_000),resourceId:'e1'},
+  ])
+  expect(cleaned).toHaveLength(2)
+  expect(taskKey(cleaned[0])).not.toBe(taskKey(cleaned[1]))
   const source=readFileSync(new URL('../../src/components/campus/TodayTasksBadge.tsx',import.meta.url),'utf8')
-  expect(source).toContain('أمشي بنفسي')
-  expect(source).toContain('امشِ تلقائيًا')
-  expect(source).toContain('todayTaskDestination')
-  expect(source).toContain('pointer-events-auto')
-  expect(source).toContain('motion-reduce:animate-none')
-  expect(source).toContain('backdrop-blur')
+  expect(source).not.toContain('chosen===task')
+  expect(source).toContain('chosenKey===key')
   expect(source).not.toContain('href=')
   expect(source).not.toContain('fetch(')
 })
-
-test('near-dated only, sorted nearest first; far or undated never appears',()=>{
+test('near-dated only; expired first and routed to the appeals desk',()=>{
   const now=Date.now()
+  const at=(ms:number)=>new Date(now+ms).toISOString()
   const cleaned=validTodayTasks([
-    {kind:'payment',programName:'p',title:'far',dueAt:new Date(now+30*86400_000).toISOString(),resourceId:'a'},
-    {kind:'payment',programName:'p',title:'undated',resourceId:'b'},
-    {kind:'exam',programName:'p',title:'closed',dueAt:new Date(now-3600_000).toISOString(),resourceId:'c'},
-    {kind:'reading',programName:'p',title:'later',dueAt:new Date(now+10*3600_000).toISOString(),resourceId:'d'},
-    {kind:'meeting',programName:'p',title:'soon',dueAt:new Date(now+10*60_000).toISOString(),resourceId:'e'},
-    {kind:'appeal',programName:'p',title:'reply',dueAt:new Date(now+3600_000).toISOString(),resourceId:'f'},
+    {kind:'payment',programId:'p',programName:'p',title:'far',dueAt:at(30*86400_000),resourceId:'a'},
+    {kind:'payment',programId:'p',programName:'p',title:'undated',resourceId:'b'},
+    {kind:'reading',programId:'p',programName:'p',title:'later',dueAt:at(10*3600_000),resourceId:'d'},
+    {kind:'meeting',programId:'p',programName:'p',title:'soon',dueAt:at(10*60_000),resourceId:'e'},
+    {kind:'reading',programId:'p',programName:'p',title:'واجب منتهٍ',dueAt:at(-3600_000),resourceId:'f'},
   ],now)
-  expect(cleaned.map(t=>t.title)).toEqual(['soon','reply','later'])
+  expect(cleaned.map(t=>t.title)).toEqual(['واجب منتهٍ','soon','later'])
+  expect(todayTaskDestination(cleaned[0],now)).toBe('exams-appeals')
+  const html=render({state:{status:'ready',tasks:cleaned}})
+  expect(html).toContain('انتهى موعد واجب منتهٍ — راجع موظفة الالتماسات')
+})
+test('hall context shows that place tasks only',()=>{
+  const cleaned=validTodayTasks([...tasks] as never)
+  const html=renderToStaticMarkup(<HallTodayTasks tasks={cleaned} destination="faculty-exams"/>)
+  expect(html).toContain('مهامك هنا')
+  expect(html).toContain('امتحان الوحدة')
+  expect(html).not.toContain('فاتورة')
 })

@@ -1,16 +1,21 @@
 import {campusTaskDestination,type CampusTaskKind} from './campus-guided-walk'
 
-// Bounded exchange type agreed for «عليك اليوم»: a known kind, the program
-// name, a title, a real near due time and a resource id. No URLs — the
-// client picks the destination from its local allowlist by kind. The badge
-// is for near-dated tasks only, for any role (student/admin/supervisor);
-// a task with no real due time in the record never enters it.
+// Bounded exchange type for «عليك اليوم» (Haris final design 15:53): one
+// simple red badge with a few words about the single most important
+// near-dated (or just-expired, action-needed) task; the rest ordered
+// inside on press. No URLs — destination from the local allowlist.
 export type TodayTaskKind = CampusTaskKind | 'appeal' | 'review' | 'decision' | 'intervention' | 'grading'
 export type CampusTodayTask = {
   kind: TodayTaskKind;
+  // Explicit scope: a program task carries its programId (names are display
+  // only, never a key); a general task says so and is never a fallback
+  // when program verification fails.
+  scope: 'program' | 'general';
+  programId: string | null;
   programName: string;
   title: string;
   dueAt: string;
+  joinOpensAt?: string | null;
   resourceId: string;
 }
 export type TodayTasksState =
@@ -22,52 +27,91 @@ const DESTINATION: Record<string,string> = {
   appeal: 'exams-appeals', review: 'administration', decision: 'administration',
   intervention: 'academic-supervisor', grading: 'academic-supervisor',
 }
-export function todayTaskDestination(kind: TodayTaskKind) {
-  return DESTINATION[kind] || campusTaskDestination(kind as CampusTaskKind)
+export const APPEALS_DESTINATION = 'exams-appeals'
+export function todayTaskDestination(task: CampusTodayTask, now = Date.now()) {
+  // Expired: guide to the appeals desk, never back to the expired hall.
+  if (Date.parse(task.dueAt) <= now) return APPEALS_DESTINATION
+  return DESTINATION[task.kind] || campusTaskDestination(task.kind as CampusTaskKind)
 }
+export const taskKey = (task: CampusTodayTask) =>
+  [task.kind, task.scope, task.programId || '', task.resourceId].join(':')
 
-// Near windows by kind, from the platform/box rules. They only decide
-// badge visibility; no official due time changes.
+// Near windows by kind (display only; no official due time changes).
 const WINDOW_MS: Record<TodayTaskKind,number> = {
   meeting: 30*60_000, lecture: 30*60_000, exam: 24*3600_000,
   reading: 72*3600_000, payment: 72*3600_000, appeal: 72*3600_000,
   review: 72*3600_000, decision: 72*3600_000, intervention: 72*3600_000, grading: 72*3600_000,
 }
+const EXPIRED_KEEP_MS = 30*86400_000
 const KINDS = new Set(Object.keys(WINDOW_MS))
 const text = (value: unknown, max: number) =>
   typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : null
 
 export function validTodayTasks(input: unknown, now = Date.now()): CampusTodayTask[] {
   if (!Array.isArray(input)) return []
+  const seen = new Set<string>()
   const tasks: CampusTodayTask[] = []
   for (const item of input) {
     if (!item || typeof item !== 'object') continue
     const row = item as Record<string, unknown>
-    const programName = text(row.programName, 160) || text(row.programTitle, 160)
     const title = text(row.title, 200)
+    // Invoice numbers and similar real ids stay valid; URLs do not.
     const resourceId = text(row.resourceId, 128)
-    if (!KINDS.has(String(row.kind)) || !programName || !title || !resourceId) continue
-    if (!/^[A-Za-z0-9_-]+$/.test(resourceId)) continue
+    if (!KINDS.has(String(row.kind)) || !title || !resourceId) continue
+    if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(resourceId) || resourceId.includes('..')) continue
     if (typeof row.dueAt !== 'string' || Number.isNaN(Date.parse(row.dueAt))) continue
     const kind = row.kind as TodayTaskKind
     const delta = Date.parse(row.dueAt) - now
-    if (delta > WINDOW_MS[kind]) continue
-    // A closed exam / passed meeting or lecture is no longer actionable;
-    // overdue reading/payment/reply work stays visible as overdue.
-    if (delta <= 0 && (kind === 'exam' || kind === 'meeting' || kind === 'lecture')) continue
-    tasks.push({kind, programName, title, dueAt: row.dueAt, resourceId})
+    if (delta > WINDOW_MS[kind] || delta < -EXPIRED_KEEP_MS) continue
+    const general = row.scope === 'general'
+    const programId = text(row.programId, 128)
+    const programName = text(row.programName, 160) || text(row.programTitle, 160)
+    if (!general && (!programId || !programName)) continue
+    const joinOpensAt = typeof row.joinOpensAt === 'string' && !Number.isNaN(Date.parse(row.joinOpensAt))
+      ? row.joinOpensAt : null
+    const task: CampusTodayTask = {
+      kind, scope: general ? 'general' : 'program',
+      programId: general ? null : programId,
+      programName: programName || 'مهمة عامة',
+      title, dueAt: row.dueAt, joinOpensAt, resourceId,
+    }
+    const key = taskKey(task)
+    if (seen.has(key)) continue
+    seen.add(key)
+    tasks.push(task)
   }
-  return tasks.sort((a,b)=>Date.parse(a.dueAt)-Date.parse(b.dueAt))
+  // Expired needing action first, then nearest expiry (2h, today, tomorrow
+  // fall out of due order), nearest first inside each band.
+  const band = (task: CampusTodayTask) => {
+    const delta = Date.parse(task.dueAt) - now
+    return delta <= 0 ? 0 : delta <= 2*3600_000 ? 1 : delta <= 24*3600_000 ? 2 : 3
+  }
+  return tasks.sort((a,b)=>band(a)-band(b) || Date.parse(a.dueAt)-Date.parse(b.dueAt))
 }
 
 export function dueLabel(dueAt: string, now = Date.now()) {
   const delta = Date.parse(dueAt) - now
-  const when = new Intl.DateTimeFormat('ar',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Gaza'}).format(new Date(dueAt))
-  if (delta <= 0) return 'متأخرة · '+when
+  if (delta <= 0) return 'انتهى موعده'
   const minutes = Math.round(delta/60_000)
-  if (minutes < 60) return 'بعد '+minutes+' دقيقة · '+when
+  if (minutes < 60) return 'باقي '+minutes+' دقيقة'
   const hours = Math.round(delta/3600_000)
-  if (hours < 24) return 'بعد '+hours+' ساعة · '+when
+  if (hours < 24) return 'باقي '+hours+' ساعة'
   const days = Math.round(delta/86400_000)
-  return (days === 1 ? 'غدًا' : 'بعد '+days+' أيام')+' · '+when
+  return days === 1 ? 'غدًا' : 'بعد '+days+' أيام'
+}
+export const SHORT_LABEL: Record<TodayTaskKind,string> = {
+  reading:'قراءة قرب موعدها', exam:'امتحان قرب يغلق', meeting:'لقاءك قريب',
+  lecture:'محاضرة قريبة', payment:'فاتورة قرب سدادها', appeal:'التماس بانتظار ردك',
+  review:'مراجعة بانتظار قرارك', decision:'قرار بانتظار اعتمادك',
+  intervention:'طالب يحتاج تدخلك', grading:'تصحيح بانتظارك',
+}
+export function shortPhrase(task: CampusTodayTask, now = Date.now()) {
+  if (Date.parse(task.dueAt) <= now) return 'انتهى موعد '+task.title+' — راجع موظفة الالتماسات'
+  return SHORT_LABEL[task.kind]+' — '+dueLabel(task.dueAt, now)
+}
+// Tasks belonging to one hall/desk, shown in that place's context on arrival.
+export function tasksForDestination(tasks: CampusTodayTask[], destination: string, now = Date.now()) {
+  return validTodayTasks(tasks, now).filter(task =>
+    todayTaskDestination(task, now) === destination ||
+    (DESTINATION[task.kind] || campusTaskDestination(task.kind as CampusTaskKind)) === destination)
 }
