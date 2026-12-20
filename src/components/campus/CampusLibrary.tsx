@@ -103,7 +103,7 @@ export function CampusLibrary({ start, close }: { start: Shelf; close: () => voi
   if (!research) { params.set("kind", kind); params.set("semester", filter.semester); params.set("book", filter.book); }
   else if (filter.program) params.set("specialization", filter.program);
   const url = (research ? "/api/public/academic-research?" : "/api/campus/library?") + params;
-  return <dialog ref={modal} dir="rtl" aria-label="المكتبة العامة" onCancel={e => { e.preventDefault(); close(); }}
+  return <dialog data-campus-window="room" ref={modal} dir="rtl" aria-label="المكتبة العامة" onCancel={e => { e.preventDefault(); close(); }}
     className="m-auto h-[93dvh] w-[min(96vw,1050px)] max-w-[96vw] overflow-y-auto rounded-2xl bg-[#f8f5eb] text-[#142e44] backdrop:bg-black/70">
     <header className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-[#112b40] p-4 text-white">
       <div><h2 className="text-xl font-black text-[#f1d698]">المكتبة العامة</h2><p className="text-xs">أبحاث وكتب عامة وكتب للمشتركين</p></div>

@@ -1,3 +1,4 @@
+import { studentSchedule, type ScheduleEntry } from './campus-schedule'
 import { campusDoor, paymentReview, restrictedCampusAccount } from './campus-door'
 import { officeIntent } from './campus-specialties'
 import { emailSteps, examStepsFor, retrySteps, raiseSteps, grantStepsFor, registrationStepsFor, trackingSteps, paymentSteps } from './campus-procedures'
@@ -140,6 +141,7 @@ function resolveTopic(intent: CampusIntent, text: string, signedIn = false, stat
 }
 
 type CampusReply = {
+  schedule?: ScheduleEntry[]
   hallId?: string
   desk: Desk
   intent?: string
@@ -367,6 +369,27 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const record = selected ?? (!programId && context.programs.length === 1 ? context.programs[0] : undefined)
   const wantsDocument = explicitCertificateDocument(text)
   const topics = compositeTopics.filter(t => t.match.test(text))
+  const directMeeting = /لقاء|اجتماع|مقابل[هة] مع|موعد.{0,15}(?:دكتور|مشرف|محاضر|استاذ)/.test(text)
+  if (context.role === 'STUDENT' && directMeeting &&
+      !/امتحان|واجب|اختبار|شهاد|تخرج|مناقش|فاتور|تقسيط|درس|وحدات|منح|دفع|مشكلة/.test(text) &&
+      !/محاضراتي|محاضرتي|محاضرات الدفع/.test(text)) {
+    const program = record?.state === 'active' ? record : undefined
+    const schedule = studentSchedule(context,program)
+    const next = schedule[0]
+    if (next) return { desk:'lecturer', intent:'personal-meetings', schedule,
+      answer:next.kind+' · '+next.detail, actions:[{label:next.label,href:next.href}] }
+    const lines = [context.personalMeetings === null ? 'تعذّر تحديث دعوات حسابك. أعد السؤال للتحقق من المواعيد.' :
+      'لا تظهر دعوة شخصية سارية للقاء قادم أو جارٍ على حسابك. إذا وصلك رابط دعوة جديد فافتحه لاستلامها بحسابك.']
+    if (program?.humanSupervisor) {
+      lines.push('يمكنك طلب موعد مع '+(program.supervisor || 'مشرفك')+' من مكتب الاجتماعات.')
+      return {desk:'advisor',intent:'personal-meetings',hallId:'meetings',answer:lines.join('\n'),
+        actions:[{label:'مراسلة المشرف',href:'/dashboard/program/'+encodeURIComponent(program.id)+'?tab=supervision'}]}
+    }
+    if (program?.studyMode==='AI_SELF_STUDY') lines.push('دراستك الذاتية في «'+program.title+'» لا تمنع دعوة خاصة مع الدكتور.')
+    else if (!record && context.programs.length>1) lines.push('لمراجعة موعد الإشراف اختر البرنامج المقصود.')
+    return {desk:'lecturer', intent:'personal-meetings',answer:lines.join('\n'),
+      actions:[{label:'مراجعة موعد مع الإدارة',href:'/campus#review'}]}
+  }
   const reading = /قراء[ةه]|اقرا|وحدات|وحد[هة]|دروس/.test(text)
   const exams = asksExamRecord(text) || asksGradeReview(text)
   const identity = /برنامجي|انا زائر|كيف اسجل|حالة طلبي|حال[هة] طلب الالتحاق|حال[هة] قبولي|وين اروح|اين اذهب/.test(text)
@@ -571,6 +594,11 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       return compositeReply(topics,context,record.id,record.title)
     if (record.state==='active' && topics.length===1 && topics[0].id==='lecture' && record.studyMode==='AI_SELF_STUDY') {
       const progress=own.find(c=>c.label==='تقدّمي في الوحدات')
+      const schedule = studentSchedule(context,record)
+      const next = schedule[0]
+      if (next) return {desk:'lecturer',intent:'personal-meetings',schedule,
+        answer:title+' · لا محاضرات دفعة لهذا النمط.\n'+next.kind+' · '+next.detail,
+        actions:[{label:next.label,href:next.href}]}
       return {desk:'lecturer',intent:'lecture',answer:title+' · لا محاضرات دفعة لهذا النمط.'+(progress?'\n'+progress.detail:''),
         actions: progress ? [action(progress)] : [{label:'فتح البرنامج',href:'/dashboard/program/'+encodeURIComponent(record.id)}]}
     }

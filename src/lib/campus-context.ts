@@ -1,3 +1,6 @@
+import type { ScheduleEntry } from './campus-schedule'
+import { accountMeetings } from './account-meetings'
+import { bookingLabel, bookingStatus } from './campus-office'
 import { paymentProofView } from './payment-proof-view'
 import { canRemindPayment, isExamDueToday, isLectureDueToday, type CampusTodayTask } from './campus-today'
 import { asksTuitionInstallment } from './campus-intents'
@@ -25,11 +28,11 @@ import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { countOccupiedSeats, scholarshipOrganizationEnabled } from '@/lib/scholarship-waitlist'
 import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessment-attempt-policy'
 
-export type CampusProgram = { researchRequired?: boolean | null; state?: "pending"|"waiting"|"unpaid"|"rejected"|"active"|"GRADUATED"|"EXPIRED"; note?:string; study?:boolean; lectures?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
+export type CampusProgram = { officeAppointment?:ScheduleEntry; researchRequired?: boolean | null; state?: "pending"|"waiting"|"unpaid"|"rejected"|"active"|"GRADUATED"|"EXPIRED"; note?:string; study?:boolean; lectures?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
 type CampusCard = { recordType?: 'semester-appeals'; ceremonyReceived?:boolean; completionId?:string; proofPending?:boolean; reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
-export type CampusContext = { role?:string; staffSummary?:string; staffFacts?:Record<string,string>; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified'; todayTasks?: CampusTodayTask[] }
+export type CampusContext = { personalMeetings?:ScheduleEntry[] | null; role?:string; staffSummary?:string; staffFacts?:Record<string,string>; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified'; todayTasks?: CampusTodayTask[] }
 
 export const applicationLabels: Record<string, string> = {
   UPLOADING_DOCUMENTS: 'رفع المستندات', AWAITING_FEE: 'بانتظار رسوم التقديم', UNDER_REVIEW: 'قيد الدراسة',
@@ -278,7 +281,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       select: {
         id: true, programId: true, program: true, status: true, supervisionMode: true, studyModeChoice:true, deferredStudyProgramId:true,
         programRef: { select: { slug: true, category: true } },
-        supervisor: { select: { name: true, status: true, role: true } },
+        supervisor: { select: { id:true, name: true, status: true, role: true } },
         learningWaitingRegistration: { select: { userId: true, programId: true, activatedAt: true, releasedAt: true } },
       },
       orderBy: { createdAt: 'desc' },
@@ -361,7 +364,21 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   }
 
   const now = new Date()
-  const allowedLectures = new Set(await getActiveLectureProgramIds(user.id, false, true))
+  const time = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' })
+  const [allowed, invites] = await Promise.all([
+    getActiveLectureProgramIds(user.id, false, true),
+    today ? [] : accountMeetings(user.id, now).catch(() => null),
+  ])
+  const allowedLectures = new Set(allowed)
+  const personalMeetings: ScheduleEntry[] | null = invites?.filter(({meeting}) => ['LIVE','SCHEDULED'].includes(meeting.effectiveStatus))
+    .sort((a,b) => +a.meeting.startsAt - +b.meeting.startsAt)
+    .map(({inviteId, meeting}) => ({
+      kind: 'دعوة شخصية' as const, startsAt: meeting.startsAt.toISOString(),
+      detail: [meeting.title, meeting.hostName, time.format(meeting.startsAt)+' بتوقيت غزة',
+        meeting.joinOpen ? 'الدخول متاح الآن' : 'لم يفتح الدخول بعد'].filter(Boolean).join(' · '),
+      label: (meeting.joinOpen ? 'دخول اللقاء · ' : 'تفاصيل اللقاء · ') + meeting.title,
+      href: '/campus/meeting/claimed/'+encodeURIComponent(inviteId),
+    })) ?? null
   const lectureIds: string[] = []
   const assessmentAdmissions: string[] = []
   const { graduationResearchRequirement, readEnrollmentSnapshot } = await import('@/lib/rules-snapshot')
@@ -406,6 +423,21 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       if (['HUMAN', 'HYBRID'].includes(app.supervisionMode) && app.supervisor?.status === 'ACTIVE' && app.supervisor.role === 'SUPERVISOR') {
         entry.humanSupervisor = true
         entry.supervisor = app.supervisor.name
+        if (!today && app.supervisor.id && (!selectedProgramId || selectedProgramId === id)) {
+          const slot = await db.campusOfficeLine.findFirst({
+            where: { visitor: user.id, host: app.supervisor.id, scope: 'advisor', reference: app.id },
+            select: { appointment: true, booking: true },
+          }).catch(() => null)
+          const state = bookingStatus(slot ?? undefined, now)
+          if (slot?.appointment && state && state !== 'expired') {
+            entry.officeAppointment = {
+              kind:'موعد إشراف', startsAt:slot.appointment.toISOString(), pending:state==='requested',
+              href:programLink(id)+'?tab=supervision&campusMeeting=1', label:'فتح الإشراف',
+              detail:[bookingLabel(state), app.supervisor.name,
+              time.format(slot.appointment)+' بتوقيت غزة'].join(' · '),
+            }
+          }
+        }
         // Keep direct writes in the canonical supervision page. The campus DTO
         // deliberately carries no recipient binding for a stale open form.
       } else if (app.supervisionMode === 'AI') {
@@ -756,5 +788,5 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
         label: 'حالة التقسيط', href: '/dashboard?tab=payments&plan='+encodeURIComponent(plan.admissionId) })
     }
   } catch (error) { if (today) throw error /* ordinary context may still show facts above */ }
-  return { role: user.role, name: user.name, programs, ...(today ? {todayTasks} : {}), cards: [...cards, ...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], grantStatus: publicView.grantStatus }
+  return { role: user.role, name: user.name, programs, personalMeetings, ...(today ? {todayTasks} : {}), cards: [...cards, ...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], grantStatus: publicView.grantStatus }
 }

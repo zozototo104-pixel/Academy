@@ -20,3 +20,14 @@ test('actual reception renders account recovery instead of starting another admi
     expect(html).not.toContain('عرض عام')
   }
 })
+
+test('active reception groups records by desk while keeping the next appointment visible',()=>{
+  const item = {desk:'finance-scholarships',title:'فاتورة الفصل',detail:'المبلغ الأول',href:'/dashboard?tab=payments',label:'عرض الفواتير'}
+  const html=draw({name:'QA',role:'STUDENT',programs:[{id:'qa',title:'تجريبي',supervisor:null,state:'active'}],
+    personalMeetings:[{kind:'دعوة شخصية',startsAt:'2032-10-01T09:00:00Z',detail:'لقاء الدكتور',href:'/campus/meeting/claimed/mine',label:'تفاصيل اللقاء'}],
+    cards:[item,{...item,detail:'المبلغ الثاني'}]})
+  expect(html.split('<details')[0]).toContain('لقاء الدكتور')
+  expect(html.match(/<details/g)).toHaveLength(1)
+  expect(html).toContain('(2)')
+  expect(html).toContain('المبلغ الثاني')
+})

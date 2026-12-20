@@ -36,6 +36,6 @@ export function campusSuggestions(desk:string, data:CampusContext, program:Campu
   if (exams) return ['شو عليا امتحانات؟','كم محاولة بقيت لي؟','كيف أقدم التماسًا؟','كيف أرفع نتيجتي للاعتماد؟']
   if (desk==='reception') return ['شو عليّ قراءة؟','ما واجباتي وامتحاناتي؟']
   if (desk==='admissions-officer') return ['ما برنامجي ونمط دراستي؟','كيف أقدم طلب التحاق ببرنامج آخر؟']
-  if (desk==='lecturer' && program.studyMode==='AI_SELF_STUDY') return ['شو عليّ قراءة؟','عندي سؤال عن الدرس']
+  if (desk==='lecturer' && program.studyMode==='AI_SELF_STUDY') return ['هل عندي لقاء مباشر مع الدكتور؟','شو عليّ قراءة؟','عندي سؤال عن الدرس']
   return defaults
 }

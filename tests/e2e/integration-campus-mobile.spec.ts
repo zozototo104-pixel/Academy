@@ -325,6 +325,12 @@ test('iPhone gate: characters attach and map research frames desk and person', a
   await expect(canvas).toHaveAttribute('data-floor', '1')
   await expect(canvas).toHaveAttribute('data-position', '-12.00,-2.90')
   await expect(canvas).toHaveAttribute('data-speaker', 'research')
+  // Leave the actual desk in view above the open conversation on small phones.
+  await expect.poll(() => dialogue.evaluate(panel => {
+    const scene = panel.closest('main')?.querySelector(':scope > canvas')?.getBoundingClientRect()
+    const top = panel.getBoundingClientRect().top
+    return !!scene && top >= innerHeight * .28 && scene.top === 0 && scene.bottom >= top && scene.height < innerHeight * .5
+  })).toBe(true)
   await expect.poll(async () => {
     const parse = (value: string | null) => value?.split(',').map(Number) ?? []
     const camera = parse(await canvas.getAttribute('data-camera'))

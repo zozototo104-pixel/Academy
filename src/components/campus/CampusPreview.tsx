@@ -1,4 +1,7 @@
 "use client";
+import "./campus-windows.css";
+import { CampusSchedule } from "./CampusSchedule";
+import { studentSchedule } from "../../lib/campus-schedule";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -531,7 +534,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
   const hallLabel=hall && hidden.includes(hall) ? undefined : halls.find(h=>h.id===hall)?.role;
 
   return (
-    <main dir="rtl" className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
+    <main dir="rtl" data-campus-live={status==="ready" ? "" : undefined} className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
       {returnNotice&&!activity&&!service&&!talkingTo&&<div role="status" className="absolute inset-x-3 top-3 z-[95] rounded-xl bg-slate-950 p-3 text-white">
         {returnNotice}
         <button className="mx-2 min-h-11 rounded-lg bg-teal-700 px-3" onClick={()=>{reportReturn("");retry();openStop(halls.find(h=>h.id==="lecture-hall")!);}}>قاعة المحاضرات</button>
@@ -547,6 +550,10 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
           <div className="max-h-[85dvh] w-full max-w-md space-y-4 overflow-auto rounded-2xl bg-white p-6 text-slate-900">
             <button className="p-3" onClick={leaveHall}>عودة للمقر ×</button>
             {door?.access==="door" ? <><p>{door.message}</p>
+              {(activity==="lecture-hall" || activity==="meetings") && data &&
+                <CampusSchedule rows={studentSchedule(data,chosen)} office={activity==="lecture-hall" && chosen?.humanSupervisor ? ()=>{
+                  pickDoorProgram(chosen.id);selectProgram(chosen.id);enterSession("");apiRef.current?.wing("meetings");setActivity("meetings");
+                }:undefined}/>}
               {alternate && chosen ? <button type="button" className="min-h-11 w-full rounded-xl bg-teal-800 p-3 text-white" onClick={()=>{
                 pickDoorProgram(chosen.id);
                 selectProgram(chosen.id);
@@ -802,6 +809,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
           className={`absolute inset-x-0 bottom-0 z-50 flex min-h-0 flex-col overflow-hidden rounded-t-3xl border-t border-[#c9a45c]/50 bg-[#0d1628]/98 shadow-2xl sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[min(480px,calc(100vw-2rem))] sm:rounded-3xl sm:border ${collapsed?"":"max-h-[min(82dvh,740px)] sm:max-h-[min(88dvh,840px)]"}`}
           key={talkingTo.id}
           ref={dialogueRef}
+          data-campus-conversation={collapsed?"closed":"open"}
           aria-label={`حوار ${talkingTo.role}`}
           onKeyDown={event => {
             if (event.key !== "Escape" || hasNativeKeyChord(event.nativeEvent)) return;

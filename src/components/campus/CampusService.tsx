@@ -11,6 +11,7 @@ export type Service = { href: string; label: string };
 export function canOpenService(href: string) {
   return ["/verify","/contact","/login","/dashboard","/campus/graduation","/campus/counter/cohorts","/directory","/agent"].includes(href)
     || /^\/campus\/counter\/cohorts\?programId=[a-zA-Z0-9_-]+$/.test(href)
+    || /^\/campus\/meeting\/claimed\/[a-zA-Z0-9_-]+$/.test(href)
     || /^\/campus\/graduation\/[a-zA-Z0-9_-]+$/.test(href)
     || /^\/research\/[a-zA-Z0-9_-]+$/.test(href)
     || /^\/exam\/[a-zA-Z0-9_-]+(?:\?kind=final)?$/.test(href)
@@ -101,6 +102,7 @@ export function CampusService({ service, close, semesterPanel }: { service: Serv
     return ()=>window.removeEventListener("message",completed);
   },[service.href]);
   const [loading, setLoading] = useState(true);
+  const [expanded,setExpanded] = useState(false);
   const [delayed, setDelayed] = useState(false);
   useEffect(() => {
     const dialog = modal.current;
@@ -110,19 +112,21 @@ export function CampusService({ service, close, semesterPanel }: { service: Serv
   }, []);
   if (!src) return null;
   const counter=counterTarget(service.href);
-  return <dialog ref={modal} dir="rtl" aria-label={service.label} onCancel={event => { event.preventDefault(); event.stopPropagation(); leave(); }}
+  return <dialog data-campus-window="service" data-expanded={expanded} ref={modal} dir="rtl" aria-label={service.label} onCancel={event => { event.preventDefault(); event.stopPropagation(); leave(); }}
     className="m-auto h-[96dvh] max-h-[96dvh] w-[min(98vw,1100px)] max-w-[98vw] overflow-hidden rounded-2xl bg-white p-0 text-slate-900 backdrop:bg-black/80">
     <div className="flex h-full flex-col">
-      <header className="flex flex-wrap items-center gap-2 bg-[#132443] p-3 text-sm text-white">
-        <strong className="min-w-0 flex-1 break-words">{service.label}</strong>
-        <button type="button" onClick={leave} className="rounded-lg bg-teal-700 px-3 py-2">إغلاق والعودة للمقر</button>
+      <header className="flex shrink-0 items-center gap-2 bg-[#132443] px-3 py-2 text-sm text-white">
+        <strong title={service.label} className="line-clamp-2 min-w-0 flex-1 break-words">{service.label}</strong>
+        <button type="button" className="campus-size min-h-11 rounded-xl border border-white/30 px-3" aria-pressed={expanded}
+          onClick={()=>setExpanded(v=>!v)}>{expanded?"تصغير":"تكبير"}</button>
+        <button type="button" onClick={leave} aria-label="إغلاق والعودة للمقر" className="min-h-11 shrink-0 rounded-xl bg-teal-700 px-3 py-2">العودة للمقر</button>
       </header>
       {counter && <CampusCounter title={counter.title}/>}
       {service.href.startsWith("/apply?program=") && <p className="bg-amber-50 px-3 py-2 text-xs">راجع البرنامج والوثائق. إن طُلب الدخول، أكمله بحساب طالب في هذه النافذة ثم ارجع لإرسال الطلب. احفظ كود التتبّع قبل الإغلاق.</p>}
       {loading && <p role="status" className="p-3 text-sm">{delayed ? "تأخر تحميل الخدمة. تحقّق من الاتصال وأعد المحاولة." : "جارٍ فتح الخدمة الرسمية…"}</p>}
       {loading&&delayed&&!service.href.startsWith("/exam/")&&<button type="button" className="min-h-11 bg-teal-800 text-white" onClick={()=>{if(frame.current)frame.current.src=src}}>إعادة المحاولة</button>}
       {submitted&&<p role="status" className="bg-teal-100 p-2">استلمت المنصة الطلب. احتفظ برمز التتبّع وراجع الفاتورة إن ظهرت. القبول يخضع للمراجعة.</p>}
-      <iframe name="academy-campus-service" ref={frame} allow={(service.href.endsWith("?tab=thesis") || service.href.includes("tab=lectures") || service.href.startsWith("/campus/lectures/"))?"camera 'self'; microphone 'self'; fullscreen 'self'":undefined} src={src} title={service.label} onLoad={() => setLoading(false)} className="min-h-0 w-full flex-1 border-0" />
+      <iframe name="academy-campus-service" ref={frame} allow={(service.href.startsWith("/campus/meeting/claimed/") || service.href.endsWith("?tab=thesis") || service.href.includes("tab=lectures") || service.href.startsWith("/campus/lectures/"))?"camera 'self'; microphone 'self'; fullscreen 'self'":undefined} src={src} title={service.label} onLoad={() => setLoading(false)} className="min-h-0 w-full flex-1 border-0" />
     </div>
   </dialog>;
 }

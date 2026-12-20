@@ -20,9 +20,9 @@ export function StudyRoom({close,programId}:{close:()=>void;programId?:string}){
     modal?.showModal();
     return ()=>modal?.close();
   },[]);
-  return <dialog ref={ref} dir="rtl" onCancel={close} aria-label="قاعة المذاكرة"
+  return <dialog data-campus-window="room" ref={ref} dir="rtl" onCancel={close} aria-label="قاعة المذاكرة"
     className="m-auto max-h-[93dvh] w-[min(96vw,940px)] overflow-auto rounded-2xl bg-[#10253c] p-2 text-white backdrop:bg-black/75">
-    <header className="flex items-center justify-between p-2">
+    <header className="sticky top-0 z-10 flex items-center justify-between bg-[#10253c] p-2">
       <strong className="text-amber-200">الطابق الثاني · قاعة المذاكرة</strong>
       <button className={button} onClick={close}>العودة للمقر ×</button>
     </header>

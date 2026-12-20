@@ -1,4 +1,6 @@
 "use client";
+import { CampusSchedule } from "./CampusSchedule";
+import { studentSchedule } from "../../lib/campus-schedule";
 import {CeremonyCertificate,Invitations} from "./Graduation";
 import {Review,type HubState} from "./CampusHub";
 import {StudyTasks} from "./StudyTasks";
@@ -6,7 +8,7 @@ import {SharedSpace} from "./CampusPresence";
 import {CampusBoard,useMeetings} from "./CampusBoard";
 import {useEffect,useRef,useState} from "react";
 import {studyFacts} from "./campus-academic";
-import {halls} from "./campus-data";
+import {directory,halls} from "./campus-data";
 import type {VisitData} from "./CampusDesk";
 import type {Shelf} from "./CampusLibrary";
 import {InRoomAction,canOpenService,type Service} from "./CampusService";
@@ -46,6 +48,16 @@ export function Reception({data,enterLecture,choose,interest,openService}:Action
   const {sessions}=useMeetings(lectureProgram?.id??"","",Boolean(enterLecture &&
     data?.role==="STUDENT" && lectureProgram?.lectures && cards.some(c=>c.sessionId)));
   const offers=cards.filter(c=>c.label==="فتح طلب الالتحاق").map(c=>({c,score:words.filter(w=>normalize(c.title+" "+c.detail).includes(w)).length})).filter(r=>!words.length||r.score).sort((a,b)=>b.score-a.score);
+  const records=cards.filter(c=>!["مراجعة المنحة","منحة ممتلئة","فتح طلب الالتحاق"].includes(c.label));
+  const groups=data?.role==="STUDENT" && lectureProgram?.state==="active" ? new Map<string,typeof records>() : null;
+  if(groups) for(const card of records){
+    if(card.sessionId && card.startsAt && lectureProgram?.lectures && card.programId===lectureProgram.id)continue;
+    groups.set(card.desk,[...(groups.get(card.desk)??[]),card]);
+  }
+  const renderCard=(c:typeof cards[number],i:number)=>(
+      <div key={i} className="rounded-lg bg-black/20 p-2"><strong>{c.title}</strong><p>{c.detail}</p>
+      {enterLecture&&c.sessionId&&sessions?.some(s=>s.open&&s.id===c.sessionId&&s.programId===c.programId)&&<button className={btn+" m-1"} onClick={()=>enterLecture(c.sessionId!)}>ادخل قاعة هذا اللقاء</button>}
+      {canOpenService(c.href)?<button className={btn} onClick={()=>openService(c)}>{c.label}</button>:<button className={btn} onClick={()=>choose(c.desk)}>{c.label}</button>}</div>);
   const restriction=restrictedCampusAccount(data);
   if(restriction) return <section aria-label="حالة حسابك" className="space-y-2 rounded-xl bg-teal-900/50 p-3 text-white">
     <p>{restriction.message}</p>
@@ -61,10 +73,16 @@ export function Reception({data,enterLecture,choose,interest,openService}:Action
   return <section className="space-y-2 rounded-xl bg-teal-900/50 p-3 text-sm leading-6 text-white">
     <b>{data?.name?"أهلًا "+data.name+" · متابعة حسابك":"أهلًا بك · نختار التخصص معًا"}</b>
     {data?.programs.filter(p=>p.study).slice(0,3).map(p=><div key={p.id}><b>{p.title} · {modeName(p.studyMode)}</b><NextStudy id={p.id}/></div>)}
-    {cards.filter(c=>!["مراجعة المنحة","منحة ممتلئة","فتح طلب الالتحاق"].includes(c.label)).map((c,i)=>
-      <div key={i} className="rounded-lg bg-black/20 p-2"><strong>{c.title}</strong><p>{c.detail}</p>
-      {enterLecture&&c.sessionId&&sessions?.some(s=>s.open&&s.id===c.sessionId&&s.programId===c.programId)&&<button className={btn+" m-1"} onClick={()=>enterLecture(c.sessionId!)}>ادخل قاعة هذا اللقاء</button>}
-      {canOpenService(c.href)?<button className={btn} onClick={()=>openService(c)}>{c.label}</button>:<button className={btn} onClick={()=>choose(c.desk)}>{c.label}</button>}</div>)}
+    {data && <CampusSchedule rows={studentSchedule(data,lectureProgram)}
+      join={enterLecture && (id=>sessions?.some(s=>s.open && s.id===id && s.programId===lectureProgram?.id) ? ()=>enterLecture(id) : undefined)}/>}
+    {groups ? Array.from(groups, ([desk, items])=>
+      <details key={desk} className="rounded-lg bg-black/20 px-2">
+        <summary className="min-h-11 cursor-pointer py-3 font-bold text-amber-100">
+          {directory.find(person=>person.id===desk)?.role ?? items[0].label} ({items.length})
+          <span className="block truncate text-xs font-normal text-white">{items[0].title}</span>
+        </summary>
+        {items.map(renderCard)}
+      </details>) : records.map(renderCard)}
     {!data?.programs.length && <><div className="grid gap-2 sm:grid-cols-2"><input className={input} placeholder="مؤهلي أو الدرجة المطلوبة" value={degree} onChange={e=>setDegree(e.target.value)}/><input className={input} placeholder="مجال العمل أو التخصص" value={field} onChange={e=>type(e.target.value)}/></div>
     <p>مطابقة كلمات مع بيانات البرامج المتاحة. القبول يعتمد على مراجعة الوثائق. عند الدخول الجديد تفقّد بريدك لرمز التأكيد.</p>
     {offers.slice(0,3).map(({c})=><details key={c.href}><summary className="cursor-pointer text-amber-200">{c.title}</summary><p>{c.detail}</p>
@@ -183,8 +201,8 @@ export function Hall(props:Actions&{office?:Snapshot;initialSession?:string;tick
   const target=destinations[id];
   useEffect(()=>{const d=modal.current;d?.showModal();return ()=>d?.close();},[]);
   const labels:Record<string,string>={graduation:"فتح الشهادات",alumni:"فتح الشهادات",meetings:"فتح الإشراف","research-centre":"بحث التخرج","lecture-hall":"فتح المحاضرات",practice:"فتح التقييمات"};
-  return <dialog dir="rtl" ref={modal} onCancel={close} className="m-auto max-h-[90dvh] w-[min(92vw,740px)] space-y-4 overflow-auto rounded-2xl bg-slate-50 p-5 text-slate-900 backdrop:bg-black/75">
-    <header className="flex justify-between"><h2 className="text-xl font-bold">{halls.find(h=>h.id===id)?.role}</h2><button onClick={close}>عودة للمقر ×</button></header>
+  return <dialog data-campus-window="room" dir="rtl" ref={modal} onCancel={close} className="m-auto max-h-[90dvh] w-[min(92vw,740px)] space-y-4 overflow-auto rounded-2xl bg-slate-50 p-5 text-slate-900 backdrop:bg-black/75">
+    <header className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-slate-50 py-1"><h2 className="text-xl font-bold">{halls.find(h=>h.id===id)?.role}</h2><button onClick={close}>عودة للمقر ×</button></header>
     {(id==="graduation"||id==="alumni") && selected?.state==="GRADUATED" && data?.cards.map(c=>
       c.completionId && c.programId===selected.id && <section key={c.completionId}
         className="space-y-3 rounded-xl border-4 border-double border-amber-500 bg-[#132443] p-5 text-center text-white">
@@ -193,6 +211,8 @@ export function Hall(props:Actions&{office?:Snapshot;initialSession?:string;tick
         <CeremonyCertificate id={c.completionId}/>
       </section>)}
     {(id==="graduation"||id==="alumni")&&(data?.admin?<button className={btn} onClick={()=>openService({href:"/admin?tab=campus&section=graduation",label:"دعوات الخريجين"})}>دعوات الخريجين</button>:<Invitations programId={selected?.id}/>)}
+    {data && (id==="lecture-hall" || id==="meetings") &&
+      <CampusSchedule rows={studentSchedule(data,selected)}/>}
     {id==="lecture-hall"?<>
       {programs.length>1&&<select className={input+" w-full border"} value={program} onChange={e=>pick(e.target.value)} aria-label="برنامج المحاضرات">
         <option value="">اختر برنامج المحاضرات</option>{programs.map(p=><option value={p.id} key={p.id}>{p.title} · {modeName(p.studyMode)}</option>)}
@@ -203,7 +223,7 @@ export function Hall(props:Actions&{office?:Snapshot;initialSession?:string;tick
         <button className={btn} onClick={()=>choose("lecturer",selected?.id)}>اشرح لي وحدتي مع المحاضر الذكي</button>{" "}
         <button className={btn} onClick={()=>library("unit")}>شروح الوحدات</button>{" "}
         <button className={btn} onClick={()=>openService({href:"/dashboard/program/"+encodeURIComponent(selected.id)+"?section=units",label:"استكمال الدراسة"})}>استكمال الدراسة والاختبارات</button>
-        <p>نمطك ذاتي. لا توجد لقاءات بمحاضر بشري لهذا البرنامج.</p>
+        <p>دراستك ذاتية. تظهر دعواتك الشخصية ومواعيد الإشراف بشكل مستقل عن محاضرات الدفعة.</p>
       </div>}
       {data?.role==="STUDENT" && selected?.state==="active" && selected.lectures && selected.studyMode!=="AI_SELF_STUDY" &&
         <nav aria-label="خدمات قاعة المحاضرات" className="flex flex-wrap gap-2">

@@ -1,4 +1,6 @@
 "use client";
+import { CampusSchedule } from "./CampusSchedule";
+import { studentSchedule } from "../../lib/campus-schedule";
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { InRoomAction, canOpenService, PaymentGuide, ServiceFallback, type Service } from "./CampusService";
@@ -129,7 +131,7 @@ function MessageDraft({ program, office, question, meeting }: {
   </details>;
 }
 
-type Reply = { hallId?:string; source?: "ai" | "records"; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
+type Reply = { schedule?:ReturnType<typeof studentSchedule>; hallId?:string; source?: "ai" | "records"; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
 
 function answerActions(reply: Reply) {
   // Buttons come from the student's actual record cards only; no fixed
@@ -283,11 +285,13 @@ export function CampusDesk({ greeting,context,shortcuts,profile,interest,prior,r
     }
   };
   const academicProgram = program ?? (data.programs.length === 1 ? data.programs[0] : undefined);
+  const openMeetings = openHall ? () => openHall(halls.find(h=>h.id==="meetings")!,false) : undefined;
   const hall = halls.find(h=>h.id===reply?.hallId);
   const destination = reply?.desk === "exams-appeals" ? "faculty-exams" : reply?.desk;
   const target = directory.find(p => p.id === destination && p.id !== desk);
   const availableCards = data.cards.filter(c => {
-    if (data.staffSummary) return false;
+    if (data.staffSummary || (desk==="reception" && context && data.role==="STUDENT")) return false;
+    if (c.sessionId && academicProgram?.lectures && c.programId===academicProgram.id && ["reception","lecturer"].includes(desk)) return false;
     if (c.label === "منحة ممتلئة") return false;
     if (program && c.programId && c.programId !== program.id &&
         (c.desk === "finance-scholarships" || !c.href.startsWith("/apply?program="))) return false;
@@ -342,7 +346,7 @@ export function CampusDesk({ greeting,context,shortcuts,profile,interest,prior,r
     {reply && <div className={incoming+" my-2"}>
       <span className="sr-only">الموظف: </span>
       {reply.source && <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : reply.intent === "exam-records" ? "من سجلّ امتحانات برنامجك" : "من دليل المقر والبيانات المتاحة"}</div>}
-      {reply.source==="ai" ? reply.answer.split("\n\nشرح إضافي\n").map((part,i)=>i===0
+      {reply.schedule?.length ? <CampusSchedule rows={reply.schedule} office={openMeetings}/> : reply.source==="ai" ? reply.answer.split("\n\nشرح إضافي\n").map((part,i)=>i===0
         ? <p key={i} className="text-base leading-7 text-white">{part}</p>
         : <div key={i} className="mt-3 border-t border-white/20 pt-2"><strong className="block text-teal-200">شرح إضافي</strong>{part}</div>)
         : reply.answer}
@@ -365,7 +369,7 @@ export function CampusDesk({ greeting,context,shortcuts,profile,interest,prior,r
       {!reply.source && openService && <ServiceFallback open={openService} />}
       {(reply.intent === "pay" || (reply.intent === "scholarship" && /أدفع|ادفع|أسدد|اسدد|الدفع/.test(submitted))) && <PaymentGuide />}
       <div className="mt-2 flex flex-wrap gap-2">
-        {answerActions(reply).map(([href, label]) => action(href, label))}
+        {!reply.schedule?.length && answerActions(reply).map(([href, label]) => action(href, label))}
       </div>
       {reply.intent === "register" && offers.length > 0 && <div className="my-3 rounded-xl bg-black/20 p-3">
         <label className="block font-bold">تقديم الطلب من المكتب
@@ -404,6 +408,8 @@ export function CampusDesk({ greeting,context,shortcuts,profile,interest,prior,r
     <div role="tabpanel" id={tabId+"-options-panel"} aria-labelledby={tabId+"-options"} hidden={tab!=="options"}
       className={tab==="options"?"min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3 sm:px-4":"hidden"}>
       {context}
+    {(desk==="reception" ? !context : ["advisor","lecturer"].includes(desk)) &&
+      <CampusSchedule rows={studentSchedule(data,academicProgram)} office={openMeetings}/>}
     {switchCard && <section className="mb-3 rounded-xl border border-amber-200/40 bg-slate-900/60 p-3 text-sm">
       <strong>{switchCard.title}</strong>
       <p className="my-2 leading-6">{switchCard.detail}</p>
