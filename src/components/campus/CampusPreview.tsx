@@ -152,15 +152,27 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
   const [night, setNight] = useState(false);
   const [overview, setOverview] = useState(false);
   const [showMap, setShowMap] = useState(false);
-  const openMap = () => {
+  const mapOpenerRef = useRef<HTMLElement | null>(null);
+  const openMap = (event?: { currentTarget: HTMLElement }) => {
+    const active = event?.currentTarget ?? document.activeElement;
+    mapOpenerRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
     fromDesk(!!talkingTo);
     if (!talkingTo) apiRef.current?.setPaused(true);
     setShowMap(true);
   };
   const closeMap = () => {
+    const opener = mapOpenerRef.current;
+    mapOpenerRef.current = null;
     setShowMap(false);
     if (!talkingTo) apiRef.current?.setPaused(false);
-    if (!mapFromDesk) mapButtonRef.current?.focus({preventScroll:true});
+    // Wait for the modal to unmount before focusing an element it made inert.
+    requestAnimationFrame(() => {
+      if (opener?.isConnected && opener.getClientRects().length) {
+        opener.focus({ preventScroll: true });
+      } else if (!mapFromDesk) {
+        (simpleView ? fallbackTitleRef.current : mapButtonRef.current)?.focus({ preventScroll: true });
+      }
+    });
   };
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const joystickId = useRef<number | null>(null);
