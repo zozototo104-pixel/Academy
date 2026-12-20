@@ -24,7 +24,7 @@ export function recheckTodayArrival(
 }
 
 /** Both badge refresh and arrival recheck use the same private, uncached source. */
-export async function fetchTodaySnapshot(signal:AbortSignal, request:typeof fetch = fetch): Promise<TodaySnapshot | null> {
+export async function fetchTodaySnapshot(signal:AbortSignal, request:(url:string, options:RequestInit)=>Promise<Response> = fetch): Promise<TodaySnapshot | null> {
   if (signal.aborted) return null
   try {
     const response = await request('/api/campus/today',{cache:'no-store',credentials:'same-origin',signal})
