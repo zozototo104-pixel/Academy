@@ -10,6 +10,8 @@ const account=(suffix:string,role:Auth)=>({id:'director-browser-'+suffix,email:'
 const learner=account('student','STUDENT'),reviewer=account('reviewer','ADMIN'),approver=account('approver','ADMIN'),unrelated=account('unrelated','STUDENT')
 const participants=[learner,reviewer,approver,unrelated], ids=participants.map(row=>row.id)
 const program='director-browser-program',appeal='director-browser-rejected'
+const reviewExam='director-browser-review-exam',exceptional='director-browser-exceptional'
+const privateReviewText='SYNTHETIC_GRADE_REMARK_NOT_IN_DIRECTOR_BRIEF'
 
 async function auth(context:BrowserContext,actor:typeof learner){
   const r=await context.request.post('/api/auth/login',{data:{email:actor.email,password:pwd}})
@@ -40,6 +42,14 @@ test('Director real browser on disposable database only',async({browser})=>{
     const enrollment=await db.enrollment.create({data:{userId:learner.id,programId:program,status:'ACTIVE'}})
     await db.reopenAppeal.create({data:{id:appeal,userId:learner.id,programId:program,enrollmentId:enrollment.id,
       semester:1,status:'REJECTED',reason:'Synthetic only',decisionDeadline:stamp,decidedAt:stamp}})
+    await db.programExam.create({data:{id:reviewExam,programId:program,semester:1,title:'اختبار اصطناعي للمراجعة'}})
+    await db.programExamAttempt.createMany({data:[
+      {examId:reviewExam,userId:learner.id,status:'GRADED',appealStatus:'PENDING',score:61,appealResponse:privateReviewText},
+      {examId:reviewExam,userId:unrelated.id,status:'GRADED',appealStatus:'REVIEWED',score:91,appealResponse:privateReviewText},
+    ]})
+    await db.exceptionalReview.create({data:{id:exceptional,userId:learner.id,programId:program,enrollmentId:enrollment.id,
+      semester:1,status:'DECIDED',reason:privateReviewText,decisionNote:privateReviewText,decidedById:approver.id,
+      createdAt:new Date(+stamp-1000),decidedAt:stamp}})
     for(const actor of participants){
       const context=await browser.newContext({baseURL:origin,ignoreHTTPSErrors:true})
       contexts.push(context)
@@ -69,6 +79,14 @@ test('Director real browser on disposable database only',async({browser})=>{
     const studentChat=student.getByRole('region',{name:'المقابلة الكتابية الخاصة'})
     await expect(teacherChat).toBeVisible({timeout:35_000})
     await expect(studentChat).toBeVisible()
+    await teacher.locator('summary').filter({hasText:'إعادة فتح · الفصل 1'}).click()
+    const evidence=teacher.getByRole('region',{name:'حالات المراجعة الأكاديمية'})
+    await expect(evidence).toBeVisible()
+    await expect(evidence.getByText('مراجعة درجة الفصل · معلّقة',{exact:true})).toBeVisible()
+    await expect(evidence.getByText('مراجعة استثنائية · سُجّل قرار نصي',{exact:true})).toBeVisible()
+    await expect(evidence.getByText('مراجعة درجة الفصل · تمت المراجعة',{exact:true})).toHaveCount(0)
+    await expect(teacher.getByText(privateReviewText,{exact:false})).toHaveCount(0)
+    await expect(student.getByRole('region',{name:'حالات المراجعة الأكاديمية'})).toHaveCount(0)
     const path='/api/campus/director/interview?booking='+own.id
     expect((await unrelatedContext.request.get(path)).status()).toBe(404)
     const text='رسالة اصطناعية لا تتكرر'
@@ -127,6 +145,7 @@ test('Director real browser on disposable database only',async({browser})=>{
     expect(await db.reopenAppeal.count({where:{userId:learner.id,programId:program}})).toBe(2)
     expect((await db.reopenAppeal.findUniqueOrThrow({where:{id:appeal}})).status).toBe('REJECTED')
     expect(await db.notificationOutbox.count({where:{idempotencyKey:'reopen-appeal-created:'+successor.id}})).toBe(1)
+    console.log('DIRECTOR_ACADEMIC_STATUS_UI: scoped statuses visible to reviewer; private review details omitted')
     console.log('DIRECTOR_OFFICIAL_RESUBMISSION: new pending appeal saved; original rejection preserved')
     console.log('DIRECTOR_BROWSER_DISPOSABLE: actual logins, delayed arrival, text replay, draft, notice, approval and unchanged appeal passed')
   }finally{
@@ -142,6 +161,9 @@ test('Director real browser on disposable database only',async({browser})=>{
         'reopen-appeal-created:'+id,'reopen-appeal-created-sup:'+id,
       ])}}})
       await db.reopenAppeal.deleteMany({where:{userId:{in:ids},programId:program}})
+      await db.exceptionalReview.deleteMany({where:{id:exceptional,userId:learner.id,programId:program}})
+      await db.programExamAttempt.deleteMany({where:{examId:reviewExam,userId:{in:ids}}})
+      await db.programExam.deleteMany({where:{id:reviewExam,programId:program}})
       await db.enrollment.deleteMany({where:{programId:program}})
       await db.program.deleteMany({where:{id:program}})
       await db.user.deleteMany({where:{id:{in:ids}}})
