@@ -563,9 +563,10 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       }
     }
   }
-  // Keep the latest displayable award for each verified programme. A
-  // standalone award never borrows the selected programme's identity.
+  // The general award and the ceremony use separate per-program slots.
+  // A newer award of another type must not hide the completion certificate.
   const presentedCertificates = new Set<string | null>()
+  const presentedCompletions = new Set<string | null>()
   const held = new Map<string | null, CampusCard>()
   for (const certificate of certificates) {
     const application = certificate.admissionId ? byAdmission.get(certificate.admissionId) : null
@@ -574,26 +575,43 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const registered = certificate.enrollment
     if (certificate.enrollmentId && registered?.userId !== user.id) continue
     if (application?.programId && registered?.programId && application.programId !== registered.programId) continue
-    const programId = application?.programId ?? registered?.programId ?? null
-    if (presentedCertificates.has(programId)) continue
+    const generalProgramId = application?.programId ?? registered?.programId ?? null
+    const isCompletion = certificate.type === 'PROGRAM_COMPLETION'
+    const graduation = !isCompletion ? undefined : certificate.enrollmentId
+      ? enrollments.find(e => e.id === certificate.enrollmentId)
+      : !certificate.legacy && certificate.serial ? enrollments.find(e =>
+          e.certificateNo === certificate.serial && ['COMPLETED', 'CERTIFIED'].includes(e.status)) : undefined
+    const ceremonyProgramId = graduation?.programId ?? generalProgramId
+    const historical = certificate.legacy && graduation?.status === 'COMPLETED' && !graduation.certificateNo
+    // Match the hall: exact verified enrollment/serial, or an owned legacy award.
+    const ceremonyEligible = isCompletion && (!certificate.ceremony || certificate.ceremony.userId === user.id) &&
+      (graduation ? (historical || (enrollmentArchiveMode(graduation) === 'GRADUATED' && graduation.certificateNo === certificate.serial)) &&
+        (!application?.programId || application.programId === graduation.programId) :
+        certificate.legacy && !certificate.enrollmentId)
+    const showGeneral = !presentedCertificates.has(generalProgramId)
+    const showCompletion = ceremonyEligible && !presentedCompletions.has(ceremonyProgramId)
+    if (!showGeneral && !showCompletion) continue
     const eligibility = await evaluateCertificateRecordEligibility(certificate)
     if (!eligibility.ok) {
-      if (certificate.type === 'PROGRAM_COMPLETION' && !held.has(programId)) {
-        held.set(programId, { desk: 'research', title: certificate.program, programId: programId ?? undefined,
+      const heldProgramId = showCompletion ? ceremonyProgramId : generalProgramId
+      if (isCompletion && !held.has(heldProgramId)) {
+        held.set(heldProgramId, { desk: 'research', title: certificate.program, programId: heldProgramId ?? undefined,
           detail: 'بانتظار التحقق من الاستحقاق. ' + (eligibility.error || 'تواصل مع مكتب الشهادات لمراجعة السجل.'),
           href: '/dashboard?tab=certs', label: 'مراجعة استحقاق الشهادة' })
       }
       continue
     }
-    presentedCertificates.add(programId)
-    cards.push({ desk: 'research', completionId: certificate.type === 'PROGRAM_COMPLETION' ? certificate.id : undefined,
-      ceremonyReceived: certificate.type==='PROGRAM_COMPLETION' && certificate.ceremony?.userId===user.id && !!certificate.ceremony.completedAt,
-      title: certificate.program, programId: programId ?? undefined,
+    if (showGeneral) presentedCertificates.add(generalProgramId)
+    if (showCompletion) presentedCompletions.add(ceremonyProgramId)
+    const ceremony = showCompletion && certificate.ceremony?.userId === user.id ? certificate.ceremony : null
+    cards.push({ desk: 'research', completionId: showCompletion ? certificate.id : undefined,
+      ceremonyReceived: !!ceremony?.completedAt, title: certificate.program,
+      programId: (showCompletion ? ceremonyProgramId : generalProgramId) ?? undefined,
       detail: ['شهادة صادرة', certificate.serial ? 'رقمها ' + certificate.serial : '', certificate.grade ? 'التقدير ' + certificate.grade : '',
-        certificate.type==='PROGRAM_COMPLETION' && certificate.ceremony?.userId===user.id ?
-          (certificate.ceremony.completedAt?'اكتمل الحفل وتم الاستلام':'بدأ الحفل ولم يتم الاستلام بعد'):''].filter(Boolean).join(' · '), href: '/dashboard?tab=certs', label: 'فتح الشهادات' })
+        ceremony ? (ceremony.completedAt?'اكتمل الحفل وتم الاستلام':'بدأ الحفل ولم يتم الاستلام بعد'):''].filter(Boolean).join(' · '),
+      href: '/dashboard?tab=certs', label: showGeneral ? 'فتح الشهادات' : 'شهادة إتمام البرنامج' })
   }
-  for (const [id, card] of held) if (!presentedCertificates.has(id)) cards.push(card)
+  for (const [id, card] of held) if (!presentedCompletions.has(id)) cards.push(card)
   // Progress, semester-end/appeal state and installment state as live cards.
   try {
     const own = enrollments.filter(e => canReadEnrollmentStudy(e) && (!selectedProgramId || e.programId === selectedProgramId))
