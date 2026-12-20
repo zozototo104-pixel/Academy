@@ -147,3 +147,25 @@ test('test-email blocking is respected inside the transaction', async () => {
   expect(response.status).toBe(200)
   expect(notifications).toHaveLength(0)
 })
+
+test('approving without an explicit numeric final score is rejected before any write or notification', async () => {
+  for (const finalScore of [null, '', '   ', true, [], {}]) {
+    notifications.length = 0
+    const response = await decide({ action: 'APPROVE', finalScore })
+    expect(response.status).toBe(400)
+    expect(notifications).toHaveLength(0)
+  }
+  const missing = await decide({ action: 'APPROVE' })
+  expect(missing.status).toBe(400)
+  expect(notifications).toHaveLength(0)
+})
+
+test('an explicit zero final score is still accepted and notified once', async () => {
+  const response = await decide({ action: 'APPROVE', finalScore: 0 })
+  expect(response.status).toBe(200)
+  const payload = await response.json()
+  expect(payload.finalScore).toBe(0)
+  expect(payload.passed).toBe(false)
+  expect(notifications).toHaveLength(1)
+  expect(notifications[0].body).toContain('0%')
+})

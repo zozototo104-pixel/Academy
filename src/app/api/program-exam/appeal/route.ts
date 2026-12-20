@@ -224,8 +224,15 @@ export async function PATCH(req: NextRequest) {
     if (attempt.appealStatus !== 'PENDING') return NextResponse.json({ error: 'لا يوجد اعتراض قيد المراجعة لهذه المحاولة' }, { status: 409 })
 
     if (action === 'APPROVE' || action === 'ACCEPT') {
-      const finalScore = Number(finalScoreInput)
-      if (!Number.isFinite(finalScore)) return NextResponse.json({ error: 'اعتماد الاعتراض يحتاج درجة نهائية رقمية' }, { status: 400 })
+      // درجة صريحة فقط: null/الغياب/النص الفارغ/الأنواع غير الرقمية
+      // تُرفض قبل أي كتابة أو إشعار (Number(null) صفرٌ صامت)، والصفر
+      // الرقمي الصريح يبقى مقبولًا.
+      const finalScore = typeof finalScoreInput === 'number'
+        ? finalScoreInput
+        : typeof finalScoreInput === 'string' && finalScoreInput.trim()
+          ? Number(finalScoreInput)
+          : NaN
+      if (!Number.isFinite(finalScore)) return NextResponse.json({ error: 'اعتماد الاعتراض يحتاج درجة نهائية رقمية صريحة' }, { status: 400 })
       const clamped = Math.max(0, Math.min(100, Math.round(finalScore * 10) / 10))
       const passed = clamped >= attempt.exam.passScore
       const appealResponse = response || 'تم قبول الاعتراض واعتماد الدرجة النهائية بعد المراجعة.'
