@@ -8,16 +8,22 @@ import { hashPassword } from '../../src/lib/password'
 
 // Optional EXAM_CHROMIUM_PATH selects a system Chromium. No data cleanup:
 // discard this test cluster after the run, including any failed assertions.
-const origin = 'http://127.0.0.1:3187'
+// For WebKit with a production build, terminate TLS locally so the
+// browser can send the official Secure session cookie on loopback.
+const localTLS = process.env.E2E_BASE_URL === 'https://127.0.0.1:3188'
+const origin = localTLS ? 'https://127.0.0.1:3188' : 'http://127.0.0.1:3187'
 const enabled = process.env.AACT_EXAM_RESUMPTION_QA === '1'
 test.skip(!enabled, 'requires disposable local exam QA')
 test.use({
+  ignoreHTTPSErrors: localTLS,
   trace: 'off',
   video: 'off',
   actionTimeout: 60000,
   viewport: { width: 390, height: 844 },
   hasTouch: true,
-  launchOptions: { executablePath: process.env.EXAM_CHROMIUM_PATH, args: ['--disable-webgl'] },
+  launchOptions: process.env.BROWSER_JOURNEY_ENGINE === 'webkit'
+    ? { executablePath: process.env.EXAM_WEBKIT_PATH }
+    : { executablePath: process.env.EXAM_CHROMIUM_PATH, args: ['--disable-webgl'] },
   serviceWorkers: 'block',
 })
 const db = new PrismaClient()
@@ -134,10 +140,13 @@ async function openCard(
 ) {
   if (count === 0) await page.goto(origin + '/campus', { waitUntil: 'domcontentloaded' })
   else await page.reload({ waitUntil: 'domcontentloaded' })
-  await page
-    .getByRole('button', { name: /^قاعة المذاكرة/ })
-    .first()
-    .tap()
+  // WebKit can render the 3D lobby. Use its real directory switch before
+  // tapping the same study-room button as in the WebGL-free fallback.
+  const study = page.getByRole('button', { name: /^قاعة المذاكرة/ }).first()
+  const directory = page.getByRole('button', { name: 'العرض الخفيف', exact: true })
+  await directory.or(study).first().waitFor({ state: 'visible' })
+  if (await directory.isVisible()) await directory.tap()
+  await study.tap()
   await page.getByRole('button', { name: 'فتح الامتحانات' }).tap()
   const room = page.frameLocator('iframe[name="academy-campus-service"]')
   if (!semester) await room.getByText('اختبارات الوحدات والتماس إعادة الفتح').click()
