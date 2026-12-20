@@ -12,6 +12,7 @@ import {
 import { CampusMap, Navigator } from "./CampusMap";
 import {Review,track,useHub} from "./CampusHub";
 import {readLectureSeat,forgetLectureSeat,returningLecture} from "./lecture-return";
+import { retryReadOnReconnect } from "./lecture-return-retry";
 import {LectureDoor} from "./CampusBoard";
 import Office from './Office'
 import {modes,type Snapshot} from '../../lib/campus-office'
@@ -460,24 +461,29 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     if(!marker)return;
     if(data.role!=="STUDENT"){forgetLectureSeat(marker.key);return;}
     const controller=new AbortController();
-    async function resume(){
+    const stopRetry=retryReadOnReconnect(async()=>{
+      if(controller.signal.aborted||readLectureSeat()?.key!==marker.key)return true;
       try{
         const response=await fetch("/api/campus/board",{cache:"no-store",signal:controller.signal});
         if(!response.ok && ![401,403].includes(response.status))throw Error();
         const sessions=response.ok?(await response.json()).sessions:[];
-        if(controller.signal.aborted||readLectureSeat()?.key!==marker!.key)return;
-        const session=returningLecture(marker!.key,sessions,data!);
-        if(!session){forgetLectureSeat(marker!.key);reportReturn("لم يعد اللقاء السابق مفتوحًا لهذا الحساب. راجع جدول المحاضرات.");return;}
+        if(controller.signal.aborted||readLectureSeat()?.key!==marker.key)return true;
+        const session=returningLecture(marker.key,sessions,data);
+        if(!session){forgetLectureSeat(marker.key);reportReturn("لم يعد اللقاء السابق مفتوحًا لهذا الحساب. راجع جدول المحاضرات.");return true;}
         reportReturn("");
         pickDoorProgram(session.programId);
         enterSession(session.id);
         setActivity("lecture-hall");
         apiRef.current?.wing("lecture-hall");
         apiRef.current?.setPaused(true);
-      }catch{if(!controller.signal.aborted)reportReturn("تعذّر استرجاع اللقاء. تحقّق من الاتصال وأعد المحاولة.");}
-    }
-    void resume();
-    return ()=>controller.abort();
+        return true;
+      }catch{
+        if(controller.signal.aborted||readLectureSeat()?.key!==marker.key)return true;
+        reportReturn("تعذّر استرجاع اللقاء. إذا عاد الاتصال بنحاول مرة ثانية، أو افتح قاعة المحاضرات.");
+        return false;
+      }
+    },controller.signal);
+    return ()=>{controller.abort();stopRetry();};
   },[data,status,service,library,showMap,talkingTo,destination,activity,initialSession]);
   const leaveHall = () => {if(activity==="lecture-hall")forgetLectureSeat();enterSession("");setActivity(null);apiRef.current?.setPaused(false);};
   const goFloor = (floor:number) => {
