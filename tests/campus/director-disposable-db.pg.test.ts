@@ -108,7 +108,14 @@ needed('director visited case keeps private text and produces exactly one scoped
     ownerId:d.id,caseId:rid(d),caseType:'REOPEN_REJECTED',caseDecidedAt:revision,summary:'Synthetic private summary',
     startsAt:start,endsAt:end,activeStartsAt:start,activeOwnerId:d.id,
   }})
-  expect((await call(author,visits.GET,'/api/campus/director/reviewer-visits')).body.visits.some((v:{id:string})=>v.id===own.id)).toBe(false)
+  const preparing=(await call(author,visits.GET,'/api/campus/director/reviewer-visits')).body.visits
+    .find((v:{id:string})=>v.id===own.id)
+  expect(preparing).toMatchObject({preparing:true,live:false,canRecommend:false})
+  expect(preparing.brief.subject).toContain('إعادة فتح')
+  expect((await call(other,visits.GET,'/api/campus/director/reviewer-visits')).status).toBe(403)
+  expect((await call(author,recommendation.POST,rPath,{
+    action:'recommend',id:own.id,rationale:'لا يمكن تسجيل توصية قبل بدء المقابلة',
+  })).body.code).toBe('DIRECTOR_BOOKING_CLOSED')
   expect((await call(d,booking.POST,bPath,{action:'enter',bookingId:own.id})).body.code).toBe('DIRECTOR_IN_SESSION')
   expect((await call(author,visits.GET,'/api/campus/director/reviewer-visits')).body.visits.some((v:{id:string})=>v.id===own.id)).toBe(true)
   const iPath='/api/campus/director/interview?booking='+own.id

@@ -5,7 +5,7 @@ import {DirectorBrief,type Brief} from './DirectorBrief'
 import {DirectorInterviewChat} from './DirectorInterviewChat'
 import {DirectorRecommendationAuthor} from './DirectorRecommendationAuthor'
 
-type Visit={brief:Brief|null;id:string;summary:string;startsAt:string;endsAt:string;live:boolean;canRecommend:boolean}
+type Visit={brief:Brief|null;id:string;summary:string;startsAt:string;endsAt:string;live:boolean;canRecommend:boolean;preparing?:true}
 const time=new Intl.DateTimeFormat('ar',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Gaza'})
 
 export function DirectorReviewerVisits({initial}:{initial:Visit[]}){
@@ -55,11 +55,11 @@ export function DirectorReviewerVisits({initial}:{initial:Visit[]}){
     }
   },[])
   return <section className="space-y-4 rounded-2xl border bg-white p-5">
-    <h2 className="text-xl font-bold">المقابلات المؤهلة لكتابة التوصية</h2>
+    <h2 className="text-xl font-bold">معاينة المقابلات والتوصيات</h2>
     {problem&&<p role="alert" className="text-red-900">{problem}</p>}
     {!problem&&!visits.length&&<p role="status">ما في مقابلة مؤهلة الآن. القائمة تتحدّث تلقائيًا عند وصول الطالب.</p>}
     {visits.map(visit=><article key={visit.id} className="space-y-2 rounded-xl border p-4">
-      <p className="font-bold">{visit.live?'الطالب دخل المقابلة':'انتهت المقابلة'} · {time.format(new Date(visit.startsAt))} بتوقيت غزة</p>
+      <p className="font-bold">{visit.preparing?'بانتظار صاحب القضية · للتهيّؤ فقط':visit.live?'صاحب القضية دخل المقابلة':'انتهت المقابلة'} · {time.format(new Date(visit.startsAt))} بتوقيت غزة</p>
       <DirectorBrief brief={visit.brief}/>
       <p className="whitespace-pre-wrap break-words">{visit.summary}</p>
       {visit.live&&<div key="chat"><DirectorInterviewChat bookingId={visit.id}/></div>}
