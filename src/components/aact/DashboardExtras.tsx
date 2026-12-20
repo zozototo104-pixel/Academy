@@ -213,7 +213,7 @@ async function openAuthenticatedPdf(path: string, filename: string, onError: (me
   }
 }
 
-export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPaymentClosed, campusCounter = false }: { campusCounter?: boolean; requestedInvoice?: string; trainerRequestId?: string; trainerPaymentClosed?: boolean } = {}) {
+export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId, trainerPaymentClosed, campusCounter = false }: { campusCounter?: boolean; requestedPlan?: string; requestedInvoice?: string; trainerRequestId?: string; trainerPaymentClosed?: boolean } = {}) {
   const { toast } = useToast()
   const router = useRouter()
   const [payments, setPayments] = useState<Payment[]>([])
@@ -252,6 +252,8 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
     if (trainerRequestId) {
       params.set('scope', 'trainer')
       params.set('request', trainerRequestId)
+    } else if (requestedPlan) {
+      params.set('plan', requestedPlan)
     } else if (paid || canceled || invoice) {
       params.set('target', (paid || canceled || invoice)!)
     }
@@ -269,7 +271,9 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
         setPayments(rows)
         setTuitionPlans(Array.isArray(d.tuitionPlans) ? d.tuitionPlans : [])
       })
-      .catch(() => {})
+      .catch(() => {
+        if (requestedPlan) { setPayments([]); setTuitionPlans([]) }
+      })
       .finally(() => { if (!redirected) setLoading(false) })
     return { redirected, containsPaidInvoice }
   }
@@ -303,7 +307,7 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
         .catch(() => {})
       window.history.replaceState({}, '', trainerRequestId ? trainerPortalHref({ requestId: trainerRequestId }) : '/dashboard?tab=payments')
     })
-  }, [campusCounter])
+  }, [campusCounter, requestedPlan])
 
   const openPaymentDialog = (payment: Payment) => {
     const preferred = preferredPaymentMethodId(payConfig?.methods)
@@ -545,6 +549,13 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
 
   if (loading) return <div className='flex h-40 items-center justify-center'><Loader2 className='h-8 w-8 animate-spin text-[#c9a227]' /></div>
 
+  if (requestedPlan && !tuitionPlans.some(plan => plan.admissionId === requestedPlan)) {
+    return <div role="status" className="space-y-3 rounded-xl bg-white p-4">
+      <p>تعذّر فتح خطة هذا الطلب من حسابك. أعد المحاولة أو راجع مكتب المالية.</p>
+      <Button onClick={() => { setLoading(true); void load() }}>إعادة المحاولة</Button>
+    </div>
+  }
+
   const approvedPlanIds = new Set(tuitionPlans.filter((p) => p.appealStatus === 'APPROVED').map((p) => p.admissionId))
   const paymentHasActiveWaiver = (p: Payment) => ['REQUESTED', 'VERIFIED'].includes(String(p.waiverStatus || '')) || (p.waiverCodes || []).some((code) => ['ISSUED', 'VERIFIED'].includes(String(code.status || '')))
   const tuitionRemainingDue = tuitionPlans.filter((p) => p.appealStatus === 'APPROVED' && p.totalTuition > 0).reduce((s, p) => s + p.remainingTuition, 0)
@@ -561,7 +572,8 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
 
   return (
     <div className='space-y-4'>
-      {!trainerRequestId && <ScholarshipCampaignsCard />}
+      {requestedPlan && <h2 className="font-bold">خطة الرسوم · {tuitionPlans[0].program} · {tuitionPlans[0].reference}</h2>}
+      {!trainerRequestId && !requestedPlan && <ScholarshipCampaignsCard />}
       <div className='grid grid-cols-2 gap-3 sm:grid-cols-3'>
         <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-amber-100 p-2.5 text-amber-600'><Clock3 className='h-5 w-5' /></span><div><p className='text-lg font-black text-[#0f2b46]'><Money value={totalDue} /></p><p className='text-[10px] font-bold text-slate-500'>مستحق السداد</p></div></CardContent></Card>
         <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-emerald-100 p-2.5 text-emerald-600'><Wallet className='h-5 w-5' /></span><div><p className='text-lg font-black text-[#0f2b46]'><Money value={totalPaid} /></p><p className='text-[10px] font-bold text-slate-500'>إجمالي المسدد</p></div></CardContent></Card>

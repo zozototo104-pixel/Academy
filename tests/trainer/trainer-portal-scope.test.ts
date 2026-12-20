@@ -88,16 +88,27 @@ test('payments GET exposes the scoped data only and redirects an old trainer inv
       findFirst: async ({ where }: any) => records.find(row => matches(row, where)) || null,
       updateMany: async () => ({ count: 0 }),
     },
-    admissionApplication: { findMany: async () => [] },
+    admissionApplication: { findMany: async ({ where }: any) => [
+      { id: 'study-1', userId: owner.id, email: owner.email },
+      { id: 'study-2', userId: owner.id, email: owner.email },
+      { id: 'foreign', userId: 'other', email: owner.email },
+    ].filter(row => matches(row, where)) },
   } }))
   mock.module('@/lib/settle-payment', () => ({ markInvoicePaid: () => { throw new Error('GET must not settle invoices') } }))
-  mock.module('@/lib/tuition-installments', () => ({ getAdmissionTuitionPlan: () => null }))
+  mock.module('@/lib/tuition-installments', () => ({ getAdmissionTuitionPlan: (admissionId: string) => ({ admissionId }) }))
   const { GET } = await import('../../src/app/api/payments/route')
   const get = async (query = '') => (await GET(new NextRequest('http://localhost/api/payments' + query))).json()
   const trainerView = await get('?scope=trainer&request=training-1')
   assert.deepEqual(trainerView.payments.map((p: any) => [p.invoiceNo, p.amount, p.waivedAmount]), [['TRAIN-1', 100, 100]])
   assert.deepEqual(trainerView.tuitionPlans, [])
   assert.deepEqual((await get('?scope=trainer&request=other')).payments, [])
+  const selected = await get('?plan=study-2')
+  assert.deepEqual(selected.payments.map((p: any) => p.invoiceNo), ['STUDY-2'])
+  assert.deepEqual(selected.tuitionPlans, [{ admissionId: 'study-2' }])
+  for (const query of ['plan=study-1&plan=study-2', 'plan=study-1&target=TRAIN-1', 'plan=', 'scope=trainer&plan=study-1']) {
+    assert.equal((await GET(new NextRequest('http://localhost/api/payments?' + query))).status, 400)
+  }
+  assert.equal((await GET(new NextRequest('http://localhost/api/payments?plan=foreign'))).status, 404)
   const studyView = await get()
   assert.deepEqual(studyView.payments.map((p: any) => [p.invoiceNo, p.amount, p.waivedAmount]), [['STUDY-1', 0, 200], ['STUDY-2', 200, 0]])
   assert.deepEqual(await get('?target=TRAIN-1'), { trainerRequestId: 'training-1', payments: [], tuitionPlans: [] })

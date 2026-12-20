@@ -324,7 +324,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
         plan.canRequestInstallmentAppeal ? 'يمكنك تقديم التماس تقسيط. القرار للإدارة.' :
         plan.installmentAppealBlockedReason
       cards.push({desk:'finance-scholarships',programId:app.programId,title:app.program,
-        detail:[balance,eligibility].filter(Boolean).join(' · '),label:'خطة الرسوم والتقسيط',href:'/dashboard?tab=payments'})
+        detail:[balance,eligibility].filter(Boolean).join(' · '),label:'خطة الرسوم والتقسيط',href:'/dashboard?tab=payments&plan='+encodeURIComponent(app.id)})
     }
   }
   const byAdmission = new Map(applications.map(a => [a.id, a]))
@@ -717,7 +717,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     }
     const installment = await db.tuitionInstallmentAppeal.findMany({
       where: { ...(selectedProgramId ? { programId: selectedProgramId } : {}), OR: [{ userId: user.id }, { admissionId: { in: applications.map(a => a.id) } }] },
-      select: { programId: true, status: true, requestedInitialAmount: true, approvedInitialAmount: true, proposedSchedule: true },
+      select: { admissionId: true, programId: true, status: true, requestedInitialAmount: true, approvedInitialAmount: true, proposedSchedule: true },
       orderBy: { createdAt: 'desc' }, take: 5,
     }).catch(() => [])
     for (const plan of installment) {
@@ -728,7 +728,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
           (plan.approvedInitialAmount != null ? ' · الدفعة الأولى المعتمدة ' + plan.approvedInitialAmount.toFixed(2) + ' دولار' :
            ' · المبلغ الأول المطلوب ' + plan.requestedInitialAmount.toFixed(2) + ' دولار') +
           (plan.proposedSchedule ? ' · الجدول المقترح: ' + plan.proposedSchedule : ''),
-        label: 'حالة التقسيط', href: '/dashboard?tab=payments' })
+        label: 'حالة التقسيط', href: '/dashboard?tab=payments&plan='+encodeURIComponent(plan.admissionId) })
     }
   } catch { /* facts above still stand without these cards */ }
   return { role: user.role, name: user.name, programs, cards: [...cards, ...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], grantStatus: publicView.grantStatus }

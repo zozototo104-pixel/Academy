@@ -23,6 +23,7 @@ export function canOpenService(href: string) {
     || /^\/dashboard\/program\/[a-zA-Z0-9_-]+(?:\?(?:tab=(?:lectures|supervision|thesis)|section=(?:schedule|books|guides|assignments|units|exams|appeals)))?$/.test(href)
     || /^\/dashboard\?tab=(?:certs|thesis|researcher|lectures|messages|supervision)$/.test(href)
     || /^\/apply(?:\?(?:program=[^&#\s]+|tab=track))?$/.test(href)
+    || /^\/dashboard\?tab=payments&plan=[a-zA-Z0-9_-]+$/.test(href)
     || /^\/dashboard\?tab=payments(?:&invoice=[^&#\s]+(?:&waiver=1)?)?$/.test(href);
 }
 

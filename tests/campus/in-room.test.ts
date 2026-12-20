@@ -91,3 +91,11 @@ test('semester review stays in the official programme tab without recursing or s
   expect(serviceSource('https://example.org'+href,true)).toBeNull()
   expect(serviceSource('/dashboard/program/p1?section=assignments',true)).toBe('/campus/work/p1/assignments')
 })
+
+test('the cashier opens only the selected tuition plan and rejects mixed targets', () => {
+  const href = '/dashboard?tab=payments&plan=app-2'
+  expect(serviceSource(href)).toBe('/campus/counter/payments?plan=app-2')
+  for (const extra of ['&invoice=A', '&plan=app-1', '&userId=other', '/other', '#other']) {
+    expect(serviceSource(href + extra)).toBeNull()
+  }
+})
