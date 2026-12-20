@@ -82,3 +82,32 @@ test('hall context shows that place tasks only',()=>{
   expect(html).toContain('امتحان الوحدة')
   expect(html).not.toContain('فاتورة')
 })
+test('arrival recheck: multi-program identity and a due time changed mid-walk',async()=>{
+  const {decodeTodaySnapshot,recheckTodayArrival}=await import('../../src/components/campus/campus-today-response')
+  const now=Date.parse('2026-12-20T14:00:00.000Z')
+  const checkedAt=new Date(now).toISOString()
+  const row=(programId:string,dueMs:number)=>({kind:'exam',programId,programTitle:'نفس الاسم',
+    resourceId:'e1',title:'امتحان',dueAt:new Date(now+dueMs).toISOString()})
+  const snap=(rows:unknown[],accountId='student-one')=>decodeTodaySnapshot({accountId,checkedAt,tasks:rows},now)
+  const initial=snap([row('pa',3600_000),row('pb',7200_000)])
+  if(!initial)throw Error('missing fixture')
+  const chosen=initial.tasks.find(task=>task.programId==='pb')
+  if(!chosen)throw Error('missing pb task')
+  const selection={accountId:initial.accountId,task:chosen,destination:'faculty-exams'}
+  // Same name and resource in two programs: arrival opens pb, never pa.
+  expect(recheckTodayArrival(selection,snap([row('pa',3600_000),row('pb',7200_000)]),now)?.programId).toBe('pb')
+  // pb resolved mid-walk: pa remaining must not substitute for it.
+  expect(recheckTodayArrival(selection,snap([row('pa',3600_000)]),now)).toBeNull()
+  // Due extended beyond the near window or expired mid-walk: old hall stays shut.
+  expect(recheckTodayArrival(selection,snap([row('pb',48*3600_000)]),now)).toBeNull()
+  expect(recheckTodayArrival(selection,snap([row('pb',-60_000)]),now)).toBeNull()
+  // Due moved earlier but still open: fresh task is returned, hall may open.
+  expect(recheckTodayArrival(selection,snap([row('pb',300_000)]),now)?.dueAt)
+    .toBe(new Date(now+300_000).toISOString())
+  // Expired task routed to appeals, then extended back: appeals walk is void.
+  const expired=snap([row('pb',-60_000)])
+  if(!expired)throw Error('missing expired fixture')
+  const appeals={accountId:expired.accountId,task:expired.tasks[0],destination:'exams-appeals'}
+  expect(recheckTodayArrival(appeals,snap([row('pb',3600_000)]),now)).toBeNull()
+  expect(recheckTodayArrival(appeals,snap([row('pb',-120_000)]),now)?.programId).toBe('pb')
+})
