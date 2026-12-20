@@ -2,6 +2,7 @@
 
 import { useAppStore } from '@/lib/store'
 import { SERVICE_OFFERINGS } from '@/lib/academyData'
+import { homeCatalogDestination } from '@/lib/home-catalog-links'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
@@ -424,6 +425,17 @@ export function HomeView() {
   }, [])
 
   const featured = programs.find((p) => p.slug === 'professional-consulting-skills')
+  const catalogKnown = !loading && !programsError
+  const openCatalogEntry = (slug: string) => {
+    const destination = homeCatalogDestination(
+      slug,
+      programs.map((program) => program.slug),
+      catalogKnown,
+      SERVICE_OFFERINGS.map((service) => service.slug),
+    )
+    if (destination.kind === 'detail') openProgramDetails(destination.slug)
+    else openPrograms(destination.filter)
+  }
 
   return (
     <div className="aact-fade-in">
@@ -457,7 +469,7 @@ export function HomeView() {
                   {FEATURED_TICKER.map((f, i) => (
                     <button
                       key={`${copy}-${i}`}
-                      onClick={() => (f.slug ? openProgramDetails(f.slug) : openPrograms(f.filter || 'ALL'))}
+                      onClick={() => (f.slug ? openCatalogEntry(f.slug) : openPrograms(f.filter || 'ALL'))}
                       className="group mx-1 flex shrink-0 items-center gap-1.5 rounded-full border border-[#d2ad5a]/25 bg-white/5 px-3.5 py-1.5 text-[10px] font-bold whitespace-nowrap text-white transition hover:border-[#d2ad5a] hover:bg-[#bf1646]/20 sm:text-[11px]"
                     >
                       <f.icon className="h-3.5 w-3.5 shrink-0 text-[#d2ad5a] transition group-hover:scale-110" />
@@ -612,6 +624,7 @@ export function HomeView() {
             // until the loaded researcher program proves researchIntakeOpen.
             const researchIntakeClosed = s.slug === 'academic-researcher-accreditation'
               && programs.find((p) => p.slug === s.slug)?.researchIntakeOpen !== true
+            const serviceAvailable = catalogKnown && programs.some((p) => p.slug === s.slug)
             return (
               <Card key={s.slug} className="aact-card group overflow-hidden border-[#1d2947]/10 bg-white">
                 <div className="relative h-40 overflow-hidden bg-[#1d2947]">
@@ -632,8 +645,8 @@ export function HomeView() {
                       <p key={h} className="flex items-start gap-1.5 text-[10px] font-bold leading-relaxed text-slate-500"><CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" /> {h}</p>
                     ))}
                   </div>
-                  <Button variant="outline" disabled={researchIntakeClosed} className="mt-4 w-full border-[#0f2b46]/20 text-xs font-black text-[#0f2b46] hover:bg-[#0f2b46] hover:text-[#f5f0e1]" onClick={() => openProgramDetails(s.slug)}>
-                    {researchIntakeClosed ? 'التقديم مغلق حتى اعتماد الإدارة' : s.cta}
+                  <Button variant="outline" disabled={researchIntakeClosed || !serviceAvailable} className="mt-4 w-full border-[#0f2b46]/20 text-xs font-black text-[#0f2b46] hover:bg-[#0f2b46] hover:text-[#f5f0e1]" onClick={() => openCatalogEntry(s.slug)}>
+                    {researchIntakeClosed ? 'التقديم مغلق حتى اعتماد الإدارة' : serviceAvailable ? s.cta : 'الخدمة غير متاحة حالياً'}
                     <ChevronLeft className="mr-1 h-3.5 w-3.5" />
                   </Button>
                 </CardContent>
