@@ -51,10 +51,23 @@ test('failed fetch cannot look like a valid empty result',async()=>{
   expect(await fetchTodaySnapshot(signal,async()=>new Response(JSON.stringify({accountId:'owned',checkedAt,tasks:[]})))).toEqual({accountId:'owned',checkedAt,tasks:[]})
 })
 
-test('a confirmed booking moved to a different time invalidates the old journey',()=>{
+test('an extended exam deadline invalidates the old journey',()=>{
   const initial=snapshot()
   if(!initial) throw Error('missing fixture')
   const selection={accountId:initial.accountId,task:initial.tasks[0],destination:'faculty-exams'}
   const moved=snapshot('student-one',[{...row,dueAt:new Date(now+120_000).toISOString()}])
   expect(recheckTodayArrival(selection,moved,now)).toBeNull()
+})
+
+
+test('a rescheduled supervisor appointment requires a fresh selection in either direction',()=>{
+  const appointment={...row,kind:'meeting',title:'موعد إشراف',dueAt:new Date(now+600_000).toISOString()}
+  const initial=snapshot('student-one',[appointment])
+  if(!initial)throw Error('missing appointment')
+  const selected={accountId:initial.accountId,task:initial.tasks[0],destination:'meetings'}
+  expect(recheckTodayArrival(selected,initial,now)?.kind).toBe('meeting')
+  for(const delta of [300_000,900_000]){
+    const moved=snapshot('student-one',[{...appointment,dueAt:new Date(now+delta).toISOString()}])
+    expect(recheckTodayArrival(selected,moved,now)).toBeNull()
+  }
 })

@@ -4,7 +4,7 @@ import {humanRecipientAvailable} from './campus-meeting'
 import {studentAdmissionOwnershipWhere} from './student-record-ownership'
 import type {CampusTodayTask} from './campus-today'
 
-export async function readStudentTodayMeetings(actor:{id:string;email:string},at:Date):Promise<CampusTodayTask[]> {
+export async function readStudentTodayMeetings(actor:Parameters<typeof studentAdmissionOwnershipWhere>[0],at:Date):Promise<CampusTodayTask[]> {
   const appointments=await db.campusOfficeLine.findMany({
     where:{visitor:actor.id,scope:'advisor',booking:'confirmed',
       appointment:{gt:at,lte:new Date(at.getTime()+30*60_000)}},
