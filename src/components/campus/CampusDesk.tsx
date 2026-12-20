@@ -393,6 +393,7 @@ export function CampusDesk({ greeting,context,shortcuts,profile,interest,prior,r
           className="min-h-11 min-w-0 flex-1 rounded-2xl border border-white/25 bg-white/10 px-3 text-base placeholder:text-slate-300 focus-visible:outline-2 focus-visible:outline-teal-300" autoComplete="off"
           aria-label="سؤال للدليل" placeholder={reply ? "تابع بسؤال آخر…" : "اكتب سؤالك للموظف…"} />
         {canOfferVoice && <button type="button" aria-controls={voiceOpen?voiceId:undefined} aria-expanded={voiceOpen}
+          aria-label={voiceOpen?"إخفاء خيارات المحادثة الصوتية الحيّة":"خيارات المحادثة الصوتية الحيّة"}
           onClick={()=>setVoiceOpen(value=>!value)}
           className="min-h-11 shrink-0 rounded-xl border border-white/20 px-2.5 text-sm font-bold hover:bg-white/10">{voiceOpen?"أخفِ الصوت":"الصوت"}</button>}
         <button type="submit" disabled={!question.trim() || pending}
