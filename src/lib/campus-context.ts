@@ -687,7 +687,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
           !ownAppeals ? 'تعذّر التحقق من الالتماسات' : ownAppeals.length ? ownAppeals.map(a=>'التماس الفصل ' + a.semester + ' · ' +
             (({ PENDING: 'قيد المراجعة', APPROVED: 'مقبول', REJECTED: 'مرفوض', ARCHIVED: 'مؤرشف' } as Record<string,string>)[a.status] ?? a.status) +
             (a.status==='PENDING' ? ' · مهلة البت حتى '+date.format(a.decisionDeadline) : '')).join('\n') : 'لا التماس إعادة فتح مسجل'].filter(Boolean).join(' · '),
-        label: 'حالة الفصل والالتماس', href: programLink(enrollment.programId) + '?section=appeals' })
+        label: 'فتح لوحة البرنامج', href: programLink(enrollment.programId) })
     }
     const installment = await db.tuitionInstallmentAppeal.findMany({
       where: { ...(selectedProgramId ? { programId: selectedProgramId } : {}), OR: [{ userId: user.id }, { admissionId: { in: applications.map(a => a.id) } }] },
