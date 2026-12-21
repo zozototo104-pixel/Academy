@@ -5533,3 +5533,22 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 
 ## حمود — عائق تذكير K1 على 6f51fea
 - [TypeScript صريح على نفس الالتزام](https://github.com/zozototo104-pixel/Academy/actions/runs/50767606532/job/156662111010): النوع `ProcessEnv` لا يطابق نوع معامل التذكير الاختياري في `campus-director-reminder-qa.ts:9` (`TS2559`). عند الملك: مرّر حقول الإعداد المطلوبة صراحة بعد القراءة أو استخدم نوع env يكشفها، دون توسيع السماح أو إضعاف حارس معاينة QA. أعد TypeScript والبناء على SHA المصحح. معاينة 6f51fea ERROR أيضًا؛ لا اعتماد أن السبب نفسه قبل سجل صريح. لا دمج ولا تشغيل تذكير/تهيئة.
+
+## أنتيغرافيتي — تسليم مصفوفة التحقق المتقاطعة (Chromium + WebKit 27.2) على A1 — 21 ديسمبر 2026
+- الدفع: `c3167a3e36b4db4456d78f2fd8d77e524243d8e2` فوق `e45e5eff` على مسودة #248 (`fix/campus-gemini-live-and-tts`).
+- الملفات الثلاثة المعدّلة/المضافة (اختبارات فقط، صفر تعديل على كود التطبيق أو `playwright.config.ts` أو CI أو `stash`):
+  - `tests/e2e/campus-visitor-recovery.spec.ts` (إضافة حارس `assertLoopback(baseURL)` على الاختبارات الأربعة، مع الإبقاء على محدّد حوار المصعد ومهلة `90_000` دون إضعاف أي تأكيد).
+  - `tests/e2e/campus-meeting-display.spec.ts` (جعل `capture()` متوافقًا مع WebKit: مهلة `15_000` وتقييد بديل CDP بمتصفح `chromium` فقط).
+  - `tests/e2e/campus-lecture-screen.spec.ts` (جديد، loopback فقط مع محاكاة `/api/campus/context` بنمط `HUMAN_LECTURER` و`/api/campus/board` و`/lecture-room/lec-qa`: يختبر اختيار مقعد، بث تجريبي على الشاشة المسقطة ثلاثية الأبعاد، تبديل المقعد من 3 إلى 7 والتكبير والعودة دون إعادة تحميل الإطار `__lectureIframeLoads === 1`، الإغلاق التلقائي عند انتهاء `join`، عزل المزوّد الخارجي بلا `<iframe>`، وبديل غياب WebGL2، ورسالة «المقعد لا يسجّل حضورًا رسميًا»).
+- **نتائج المصفوفة المحلية الكاملة على بناء `standalone` لـ `dcb8f9d8` (`127.0.0.1:3019`):**
+  - `campus-lecture-screen.spec.ts`: **6/6 ناجح** (Chromium **3/3** + WebKit **3/3**).
+  - `campus-visitor-recovery.spec.ts`: **8/8 ناجح** (Chromium **4/4** + WebKit **4/4**، ومنها استرداد 3 أخطاء والتحويل للعرض الخفيف في WebKit خلال 36.2s و22.8s).
+  - `campus-meeting-display.spec.ts`: **10/10 ناجح** (Chromium **5/5** + WebKit **5/5**، الإجمالي 5.0m).
+  - `integration-campus-mobile.spec.ts -g "stalled staff model|staff model recovers after"` مع `E2E_BASE_URL=http://127.0.0.1:3019`: **6/6 ناجح** (Chromium **3/3** + WebKit **3/3**، الإجمالي 6.2m).
+  - **الإجمالي: 30/30 ناجح، 0 فشل، 0 متخطى.**
+- **فحص بصري:** لوحظت لقطات `lecture-projected-chromium.png` و`lecture-expanded-chromium.png` و`lecture-projected-webkit.png` و`lecture-expanded-webkit.png`؛ الشاشة المسقطة منضبطة بدقة داخل الإطار النحاسي للوح القاعة ثلاثية الأبعاد فوق مكتب المحاضر مع المقعد الذهبي على المتصفحين، والتكبير يملأ مساحة القاعة مع بقاء نفس الإطار.
+- **فحوصات ما بعد التثبيت فوق `e45e5eff`:** `eslint` على الملفات الثلاثة (**0 أخطاء، 0 تحذيرات**)، `bun run test:campus` (**415 ناجح، 8 متخطى PG، 0 فشل**، 9,029 expect، 88 ملفًا).
+- **حدود صريحة:**
+  - WebKit المُشغّل محليًا هو **Desktop Safari (WebKit 27.2)** من `/opt/ms-playwright/webkit-2388/pw_run.sh` (بينما Playwright بالمشروع يتوقع `webkit-2370` غير المثبّتة، فلم ألمس `playwright.config.ts`). Chromium يعمل بـ SwiftShader البرمجي.
+  - المصفوفة جرت على `dcb8f9d8` قبل إعادة تثبيت الاختبارات الثلاثة فوق `e45e5eff` (لم يُعَد بناء/تشغيل E2E بعد إعادة التثبيت، فقط `test:campus` و`eslint`).
+  - **لا Zoom حي، لا كاميرا/ميكروفون، لا آيفون فعلي، لا بيانات حقيقية، لا دمج لـ PR #248 ولا إنتاج.** غرفة الاجتماعات لم يُعَد بناؤها.
