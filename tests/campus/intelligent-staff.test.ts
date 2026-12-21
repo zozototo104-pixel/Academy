@@ -224,3 +224,33 @@ test('compound question and staff desks plan every requested domain; provider ou
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('exam ordinal follows the displayed list per tool, disappeared target asks instead of substituting', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import assert from 'node:assert/strict'
+    const {examFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    const {makeCampusExamListSnapshot,resolveCampusExamTargets}=await import('./src/lib/campus-exam-conversation')
+    const fact=(examId,title,remaining)=>({examId,unitId:'u-'+examId,programId:'p',kind:'UNIT',semester:1,title,
+      attempts:{completed:3-remaining,maximum:3,remaining},gradeReviewPending:false,status:'BLOCKED',
+      blockedBy:'UNIT_WINDOW_ENDED',actionHint:'appeal'})
+    const displayed=[fact('e1','امتحان أ',2),fact('e2','امتحان ب',1),fact('e3','امتحان ج',3)]
+    // Official list changed after display: e1 gone, current order is e2,e3.
+    const current=[displayed[1],displayed[2]]
+    const scope={actorId:'a',sessionId:'s',programId:'p',conversationId:'c',desk:'exams-appeals'}
+    const snapshot=makeCampusExamListSnapshot(scope,displayed)
+    const plan={tools:[{name:'exams.attempts',ordinal:2},{name:'exams.appeal_eligibility',ordinal:1}],excluded:[]}
+    const targets=resolveCampusExamTargets(scope,snapshot,current,plan.tools)
+    const out=examFactsToTypedFacts(current,plan,targets)
+    // الثاني is the displayed e2, not current-order e3; الأول disappeared -> ask, never substitute.
+    assert.match(out.map(f=>f.value).join(' '),/امتحان ب.*المتبقي 1 من 3/)
+    assert.doesNotMatch(out.map(f=>f.value).join(' '),/امتحان ج/)
+    assert.match(out.map(f=>f.value).join(' '),/يلزم تحديد اسم الامتحان المقصود/)
+    // Compound without a snapshot: each tool keeps its own ordinal.
+    const legacy=examFactsToTypedFacts(displayed,{tools:[
+      {name:'exams.attempts',ordinal:1},{name:'exams.appeal_eligibility',ordinal:2}],excluded:[]})
+    assert.match(legacy[0].value,/امتحان أ.*المتبقي 2/)
+    assert.match(legacy[1].value,/امتحان ب/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

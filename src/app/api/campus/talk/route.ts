@@ -54,6 +54,15 @@ export async function POST(request: NextRequest) {
     // call). An approved FAQ is a fact source for the composer, never
     // appended. Fallback is a short records answer, never stacked.
     const approved=profile?.faq?.find(pair=>pair.q===query.question)
+    // الملك's displayed-exam reference: the browser only echoes an opaque
+    // handle + conversation id; identity comes from the verified session.
+    // The handle never reaches the model or the answer text.
+    const conversationId=typeof body.conversationId==='string'&&/^[a-zA-Z0-9_-]{1,120}$/.test(body.conversationId)
+      ? body.conversationId : undefined
+    const examReference=typeof body.examReference==='string'&&body.examReference.length<=64
+      ? body.examReference : undefined
+    let displayedExams: {scope:import('@/lib/campus-exam-conversation').CampusExamConversationScope,
+      facts:import('@/lib/student-exam-summary').StudentExamFact[]} | undefined
     const displayHeadings=[context.name,...(context.programs ?? []).map(p=>p.title)]
     const privateValues=[...displayHeadings,...Object.values(context.staffFacts ?? {})]
     const result = profile?.ai!==false && target?.ai!==false
@@ -71,7 +80,29 @@ export async function POST(request: NextRequest) {
               .then(m => m.readCampusExamFacts(query.programId!))
             if (read.status === 'unavailable') throw new Error('CAMPUS_EXAM_FACTS_UNAVAILABLE')
             if (read.status !== 'ok') return nonExam
-            return [...examFactsToTypedFacts(read.facts, plan), ...nonExam]
+            const examTools = plan.tools.filter(tool => tool.name.startsWith('exams.'))
+            const session = conversationId
+              ? await import('@/lib/auth').then(m => m.getVerifiedStudentCampusSession()).catch(() => null)
+              : null
+            if (!session || !conversationId) return [...examFactsToTypedFacts(read.facts, plan), ...nonExam]
+            const scope = { actorId: session.actorId, sessionId: session.sessionId,
+              programId: query.programId!, conversationId, desk: query.desk }
+            // A full ordered list with no ordinal is what will be displayed;
+            // remember it only if the composed reply actually succeeds.
+            if (read.facts.length && examTools.every(tool => !tool.ordinal)) {
+              displayedExams = { scope, facts: read.facts }
+            }
+            if (!examReference) return [...examFactsToTypedFacts(read.facts, plan), ...nonExam]
+            const [{ loadCampusExamReference }, { resolveCampusExamTargets }, { db }] = await Promise.all([
+              import('@/lib/campus-exam-reference-store'),
+              import('@/lib/campus-exam-conversation'),
+              import('@/lib/db'),
+            ])
+            const snapshot = await loadCampusExamReference(db, scope, examReference).catch(() => null)
+            // Handle sent but snapshot gone/expired/mismatched: ordinal
+            // tools get needs_target and ask — never reindex to today.
+            const targets = resolveCampusExamTargets(scope, snapshot, read.facts, examTools)
+            return [...examFactsToTypedFacts(read.facts, plan, targets), ...nonExam]
           }})
       : {...reply,source:'records',answer:'تعذّر رد ذكاء المقر لأن ذكاء هذا المكتب متوقف في إعدادات الإدارة، فما راح أعطيك ردًا جاهزًا بدل جوابك. فعّل ذكاء المكتب من إعدادات المقر ثم أعد السؤال.'}
     await countCampus(office,result.source==='ai'?'ai':'records').catch(()=>null)
@@ -79,7 +110,22 @@ export async function POST(request: NextRequest) {
     // only for the admin who owns the panel settings — it names where the
     // phrasing stopped instead of leaving a bare «تعذّر».
     const { failureReason, ...visible } = result as typeof result & { failureReason?: string }
-    return NextResponse.json(context.admin && failureReason ? { ...visible, failureReason } : visible, { headers })
+    // Persist the displayed order only after a successful AI list reply;
+    // a store failure never fails the reply, it just issues no handle.
+    let issuedReference: string | undefined
+    if (result.source === 'ai' && displayedExams) {
+      issuedReference = await (async () => {
+        const [{ storeCampusExamReference }, { makeCampusExamListSnapshot }, { db }] = await Promise.all([
+          import('@/lib/campus-exam-reference-store'),
+          import('@/lib/campus-exam-conversation'),
+          import('@/lib/db'),
+        ])
+        const snapshot = makeCampusExamListSnapshot(displayedExams.scope, displayedExams.facts)
+        return snapshot ? await storeCampusExamReference(db, snapshot) ?? undefined : undefined
+      })().catch(() => undefined)
+    }
+    return NextResponse.json({ ...(context.admin && failureReason ? { ...visible, failureReason } : visible),
+      ...(issuedReference ? { examReference: issuedReference } : {}) }, { headers })
   } catch {
     return NextResponse.json({ error: 'تعذّر قراءة بيانات المقر حاليًا. أعد المحاولة أو افتح الخدمة مباشرة.' }, { status: 503, headers })
   }

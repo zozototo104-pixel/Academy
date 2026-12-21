@@ -180,7 +180,13 @@ export function typedFactsFromAuthorizedReply(reply: Reply, plan: CampusSemantic
 // الملك's official exam read (readCampusExamFacts) is the first typed tool
 // source: session-derived, program-verified, no browser/model identifiers.
 // Values stay local behind fact tokens; only the type reaches the provider.
-export function examFactsToTypedFacts(facts: StudentExamFact[], plan: CampusSemanticPlan): CampusTypedFact[] {
+export type CampusExamToolTarget = Readonly<{
+  tool: CampusToolCall; status: 'ok' | 'needs_target'; facts: StudentExamFact[]
+}>
+
+export function examFactsToTypedFacts(
+  facts: StudentExamFact[], plan: CampusSemanticPlan, targets?: readonly CampusExamToolTarget[],
+): CampusTypedFact[] {
   const statusAr: Record<StudentExamFact['status'], string> = {
     PASSED: 'اجتزته', NEEDS_REVIEW: 'النتيجة بانتظار المراجعة', SUBMITTED: 'التسليم قيد التصحيح',
     STARTED: 'لديك محاولة بدأت بالفعل', AVAILABLE: 'يظهر متاحًا في السجل الحالي ويُعاد التحقق رسميًا عند الفتح', BLOCKED: 'مقفل حاليًا', EXHAUSTED: 'استنفدت المحاولات',
@@ -190,27 +196,50 @@ export function examFactsToTypedFacts(facts: StudentExamFact[], plan: CampusSema
     SEMESTER_WINDOW_ENDED: 'انتهت فترة الفصل', PROGRESSION_LOCKED: 'التقدم مقفل بمتطلب سابق',
     TUITION: 'بوابة الرسوم لم تُستكمل', READINESS: 'لم تؤكد الجاهزية للامتحان بعد',
   }
-  const ordinal = plan.tools.find(tool => tool.ordinal)?.ordinal
-  // «الثاني» resolves against the current official list only; an absent
-  // ordinal asks instead of guessing another exam.
-  if (ordinal && ordinal > facts.length) return [{ type: 'exam_status', source: 'official-exam-record',
-    value: 'لا يظهر امتحان بهذا الترتيب في قائمة امتحاناتك الحالية؛ يلزم تحديد اسم الامتحان المقصود' }]
-  const selected = ordinal ? facts.slice(ordinal - 1, ordinal) : facts
-  const wanted = new Set(plan.tools.map(tool => tool.name))
+  // Each tool keeps its own ordinal. With الملك's displayed-list targets,
+  // «الثاني» is the exam actually shown second, re-read from the official
+  // record; a disappeared target asks for the exam name instead of
+  // substituting the next item. Without targets (no opaque handle sent
+  // back yet) the ordinal reads the current official list, and an absent
+  // ordinal still asks instead of guessing another exam.
   const out: CampusTypedFact[] = []
-  for (const fact of selected) {
-    const base = { source: 'official-exam-record', ref: fact.examId }
-    if (wanted.has('exams.list')) out.push({ ...base, type: 'exam_status',
-      value: fact.title + ': ' + statusAr[fact.status] +
-        (fact.blockedBy ? ' — ' + (blockedAr[fact.blockedBy] ?? 'سبب رسمي مسجل في بوابة الامتحان') : '') })
-    if (wanted.has('exams.attempts')) out.push({ ...base, type: 'exam_attempts',
-      value: fact.title + ': المتبقي ' + fact.attempts.remaining + ' من ' + fact.attempts.maximum +
-        ' محاولات (استُخدمت ' + fact.attempts.completed + ')' })
-    if (wanted.has('exams.appeal_eligibility')) out.push({ ...base, type: 'appeal_eligibility',
-      value: fact.title + ': ' + (fact.actionHint === 'appeal'
-        ? 'انتهت نافذة الوحدة، ويظهر إمكان مراجعة نموذج التماس إعادة فتح لهذا الامتحان، دون أن يعني ذلك قبولًا أو تنفيذًا'
-        : fact.gradeReviewPending ? 'طلب مراجعة الدرجة قيد النظر'
-        : 'لا يظهر في السجل مسار التماس مفتوح لهذا الامتحان الآن') })
+  let askedTarget = false
+  for (const tool of plan.tools) {
+    if (!tool.name.startsWith('exams.')) continue
+    const target = targets?.find(item => item.tool.name === tool.name && item.tool.ordinal === tool.ordinal)
+    let selected: StudentExamFact[]
+    if (target) {
+      if (target.status === 'needs_target') {
+        if (!askedTarget) {
+          askedTarget = true
+          out.push({ type: 'exam_status', source: 'official-exam-record',
+            value: 'الامتحان المقصود بترتيبه في القائمة المعروضة لم يعد ظاهرًا في سجلك الحالي؛ يلزم تحديد اسم الامتحان المقصود' })
+        }
+        continue
+      }
+      selected = target.facts
+    } else if (tool.ordinal) {
+      selected = facts.slice(tool.ordinal - 1, tool.ordinal)
+      if (!selected.length && !askedTarget) {
+        askedTarget = true
+        out.push({ type: 'exam_status', source: 'official-exam-record',
+          value: 'لا يظهر امتحان بهذا الترتيب في قائمة امتحاناتك الحالية؛ يلزم تحديد اسم الامتحان المقصود' })
+      }
+    } else selected = facts
+    for (const fact of selected) {
+      const base = { source: 'official-exam-record', ref: fact.examId }
+      if (tool.name === 'exams.list') out.push({ ...base, type: 'exam_status',
+        value: fact.title + ': ' + statusAr[fact.status] +
+          (fact.blockedBy ? ' — ' + (blockedAr[fact.blockedBy] ?? 'سبب رسمي مسجل في بوابة الامتحان') : '') })
+      if (tool.name === 'exams.attempts') out.push({ ...base, type: 'exam_attempts',
+        value: fact.title + ': المتبقي ' + fact.attempts.remaining + ' من ' + fact.attempts.maximum +
+          ' محاولات (استُخدمت ' + fact.attempts.completed + ')' })
+      if (tool.name === 'exams.appeal_eligibility') out.push({ ...base, type: 'appeal_eligibility',
+        value: fact.title + ': ' + (fact.actionHint === 'appeal'
+          ? 'انتهت نافذة الوحدة، ويظهر إمكان مراجعة نموذج التماس إعادة فتح لهذا الامتحان، دون أن يعني ذلك قبولًا أو تنفيذًا'
+          : fact.gradeReviewPending ? 'طلب مراجعة الدرجة قيد النظر'
+          : 'لا يظهر في السجل مسار التماس مفتوح لهذا الامتحان الآن') })
+    }
   }
   return out
 }
