@@ -55,7 +55,11 @@ export async function POST(request: NextRequest) {
       ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings, approvedFact: approved?.a})
       : {...reply,source:'records',answer:'تعذّر رد ذكاء المقر لأن ذكاء هذا المكتب متوقف في إعدادات الإدارة، فما راح أعطيك ردًا جاهزًا بدل جوابك. فعّل ذكاء المكتب من إعدادات المقر ثم أعد السؤال.'}
     await countCampus(office,result.source==='ai'?'ai':'records').catch(()=>null)
-    return NextResponse.json(result, { headers })
+    // Safe failure class only (no question/facts/provider/model/key), and
+    // only for the admin who owns the panel settings — it names where the
+    // phrasing stopped instead of leaving a bare «تعذّر».
+    const { failureReason, ...visible } = result as typeof result & { failureReason?: string }
+    return NextResponse.json(context.admin && failureReason ? { ...visible, failureReason } : visible, { headers })
   } catch {
     return NextResponse.json({ error: 'تعذّر قراءة بيانات المقر حاليًا. أعد المحاولة أو افتح الخدمة مباشرة.' }, { status: 503, headers })
   }

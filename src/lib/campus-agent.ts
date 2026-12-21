@@ -90,13 +90,13 @@ function dedupeLines(answer: string, bareTitles: string[]) {
   return lines
 }
 
-function shortFallback(reply: Reply, _bareTitles: string[]) {
+function shortFallback(reply: Reply, _bareTitles: string[], failureReason?: CampusReplyFailure) {
   // Haris 2026-12-21 15:00: «بدي الذكاء اللي يرد» و«ما بدي ردود جاهزة».
   // A ready/records answer is never a normal substitute and never counts
   // as success: the emergency reply names the AI failure honestly and
   // does not dress the deterministic stack up as an answer. Official
   // action buttons from the record stay available below it.
-  return { ...reply, source: 'records',
+  return { ...reply, source: 'records', ...(failureReason ? { failureReason } : {}),
     answer: 'تعذّر على ذكاء المقر صياغة الرد الآن، فما راح أعطيك ردًا جاهزًا بدل جوابك. أعد المحاولة بعد قليل، أو افتح الخدمة المطلوبة من الأزرار أسفل هذا الرد.' }
 }
 
@@ -171,27 +171,44 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     if (!facts.length) return fallback
     const factsText = facts.join('\n')
     const approved = options.approvedFact?.trim()
-    const values = new Map<string,string>()
-    // Keep the tail together for long lists. Do not silently omit records.
-    for (const fact of facts.length > 6 ? [...facts.slice(0,5), facts.slice(5).join('\n')] : facts) {
-      values.set('{{F' + (values.size + 1) + '}}', fact)
+    // First attempt weaves each fact line; the retry collapses the whole
+    // authorized fact block into ONE protected token. Weak panel models
+    // routinely drop or reorder several {{F#}} placeholders (the general
+    // platform prompt even told them not to show internal codes), which
+    // turned a reachable provider into token_rejected twice. One token
+    // keeps every fact intact and local without inventing anything.
+    const attemptFacts = (attempt: number) => {
+      const values = new Map<string,string>()
+      if (attempt > 0) {
+        values.set('{{F1}}', factsText)
+      } else {
+        // Keep the tail together for long lists. Do not silently omit records.
+        for (const fact of facts.length > 6 ? [...facts.slice(0,5), facts.slice(5).join('\n')] : facts) {
+          values.set('{{F' + (values.size + 1) + '}}', fact)
+        }
+      }
+      const lines = [...values.keys()]
+      const required = [...values.keys()]
+      if (approved && !factsText.includes(approved)) {
+        const token = '{{F' + (values.size + 1) + '}}'
+        values.set(token, approved)
+        lines.push('إرشاد معتمد عند الحاجة فقط: ' + token)
+      }
+      return { values, required, masked: lines.join('\n') }
     }
-    const lines = [...values.keys()]
-    const required = [...values.keys()]
-    if (approved && !factsText.includes(approved)) {
-      const token = '{{F' + (values.size + 1) + '}}'
-      values.set(token, approved)
-      lines.push('إرشاد معتمد عند الحاجة فقط: ' + token)
-    }
-    const masked = lines.join('\n')
     const maskedQuestion = lessonTitle
       ? 'اشرح المفهوم في عنوان الوحدة المنشورة «' + lessonTitle + '» بمثال تطبيقي وسؤال للفهم.'
       : reply.intent === 'lesson' ? 'اسأل أي وحدة يقصد السائل قبل الشرح، واطلب تحديد الفصل.'
       : publicTopics(text,topic) + ' · صغ جوابًا مباشرًا يضع البيان الموثق في موضعه من دون تخمين محتواه.'
-    const catalog = await buildCampusPublicKnowledge(topic).catch(() => '')
-    if (Date.now() >= deadlineMs) { logCampusReplyFailure('campus_deadline'); return fallback }
+    // The general platform prompt carries a program catalog and tells the
+    // model not to show internal codes — both fight the masked-token
+    // contract and bloat a private/staff status reply. Only public-topic
+    // intents keep it; record-bound replies get the focused prompt below.
+    const catalogReply = ['lesson','tour','register','scholarship','mode','certificates'].includes(reply.intent ?? '')
+    const catalog = catalogReply ? await buildCampusPublicKnowledge(topic).catch(() => '') : ''
+    if (Date.now() >= deadlineMs) { logCampusReplyFailure('campus_deadline'); return { ...fallback, failureReason: 'campus_deadline' as const } }
     const agent = reply.intent === 'certificates' ? 'CERTIFICATES' : specialists[reply.desk]
-    const system = buildPlatformAgentSystem(agent, catalog) + '\n' + [
+    const system = (catalogReply ? buildPlatformAgentSystem(agent, catalog) + '\n' : '') + [
       'أنت في مقر الأكاديمية في مكتب ' + office.role + ' ومهمتك ' + office.specialty + '.',
       responsibilities[reply.desk],
       'مهمتك الوحيدة: صياغة جواب واحد طبيعي هو الرد الظاهر الوحيد للسائل، مربوط بسؤاله هو وببيانات المنصة وحسابه هو كما في الحقائق المزودة.',
@@ -206,8 +223,11 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     const wide = reply.intent === 'tour' || reply.intent === 'lesson'
     // Attempts before any emergency: a rejected phrasing is retried once
     // with a stricter instruction; only repeated failure is an emergency.
+    let lastFailure: CampusReplyFailure | undefined
+    const fail = (reason: CampusReplyFailure, attempt: number) => { lastFailure = reason; logCampusReplyFailure(reason, attempt) }
     for (let attempt = 0; attempt < 2; attempt++) {
-      if (Date.now() >= deadlineMs) { logCampusReplyFailure('campus_deadline', attempt); break }
+      const { values, required, masked } = attemptFacts(attempt)
+      if (Date.now() >= deadlineMs) { fail('campus_deadline', attempt); break }
       let composed = ''
       try {
         composed = (await textAiComplete({
@@ -220,29 +240,29 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
           // the existing auto/manual mechanism — no campus bypass.
           temperature: 0.2, maxOutputTokens: 600, deadlineMs,
         })).trim()
-      } catch (error) { logCampusReplyFailure(providerFailure(error, deadlineMs), attempt); continue }
-      if (!composed || composed.length > (wide ? 1400 : Math.max(700, Math.min(900, factsText.length)))) { logCampusReplyFailure('invention_rejected', attempt); continue }
+      } catch (error) { fail(providerFailure(error, deadlineMs), attempt); continue }
+      if (!composed || composed.length > (wide ? 1400 : Math.max(700, Math.min(900, factsText.length)))) { fail('invention_rejected', attempt); continue }
       if (!wide && privateValues.length > 0 && masked.includes('{{F') && !['scholarship','mode','register','login','certificates'].includes(reply.intent ?? '') && novelWordRatio(composed, factsText + ' ' + text + ' ' + catalog) > 0.8 &&
-          composed.replace(/\{\{F\d+\}\}/g,'').split(/\s+/).filter(Boolean).length > 16) { logCampusReplyFailure('invention_rejected', attempt); continue }
-      if (/شرح إضافي|من إدارة المكتب/.test(composed)) { logCampusReplyFailure('invention_rejected', attempt); continue }
+          composed.replace(/\{\{F\d+\}\}/g,'').split(/\s+/).filter(Boolean).length > 16) { fail('invention_rejected', attempt); continue }
+      if (/شرح إضافي|من إدارة المكتب/.test(composed)) { fail('invention_rejected', attempt); continue }
       // Ambiguous lesson: phrasing must ask which unit, never explain one.
-      if (reply.intent === 'lesson' && !lessonTitle && !/أي وحدة|حدّد|حدد|اختر/.test(composed)) { logCampusReplyFailure('invention_rejected', attempt); continue }
-      if (/(?:معك|أنا|انا|هنا)\s+(?:موظف|مسؤول|مستشار|مشرف|مرشد|مدير|مكتب|قسم|محاضر)/.test(composed)) { logCampusReplyFailure('invention_rejected', attempt); continue }
-      if (required.some(token => !composed.includes(token))) { logCampusReplyFailure('token_rejected', attempt); continue }
+      if (reply.intent === 'lesson' && !lessonTitle && !/أي وحدة|حدّد|حدد|اختر/.test(composed)) { fail('invention_rejected', attempt); continue }
+      if (/(?:معك|أنا|انا|هنا)\s+(?:موظف|مسؤول|مستشار|مشرف|مرشد|مدير|مكتب|قسم|محاضر)/.test(composed)) { fail('invention_rejected', attempt); continue }
+      if (required.some(token => !composed.includes(token))) { fail('token_rejected', attempt); continue }
       const withoutTokens = composed.replace(/\{\{F\d+\}\}/g, '')
       // Check only generated prose. A payment or admission decision may
       // appear verbatim in a trusted record restored below.
       const normalizedProse = withoutTokens.normalize('NFKC').replace(/[\p{M}\p{Cf}ـ]/gu, '')
-      if (unsafe.test(normalizedProse)) { logCampusReplyFailure('invention_rejected', attempt); continue }
+      if (unsafe.test(normalizedProse)) { fail('invention_rejected', attempt); continue }
       const tokens = composed.match(/\{\{F\d+\}\}/g) ?? []
-      if (!/\p{L}/u.test(withoutTokens) || tokens.length > values.size || tokens.some((token,i) => token !== '{{F' + (i+1) + '}}')) { logCampusReplyFailure('token_rejected', attempt); continue }
+      if (!/\p{L}/u.test(withoutTokens) || tokens.length > values.size || tokens.some((token,i) => token !== '{{F' + (i+1) + '}}')) { fail('token_rejected', attempt); continue }
       const sentences = composed.split(/(?<=[.。!؟?])\s+/).map(s => s.trim()).filter(Boolean)
       const prose = new Set(sentences).size === sentences.length ? composed : [...new Set(sentences)].join(' ')
       // Restore once, after deduplication, so that protected text stays intact.
       const answer = prose.replace(/\{\{F\d+\}\}/g, token => values.get(token)!)
       return { ...reply, source: 'ai', answer }
     }
-    return fallback
+    return { ...fallback, ...(lastFailure ? { failureReason: lastFailure } : {}) }
   }
   let timer: ReturnType<typeof setTimeout> | undefined
   try {

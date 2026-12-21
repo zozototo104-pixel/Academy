@@ -202,3 +202,32 @@ test('phrasing diagnostics name only the safe failure class', () => {
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('staff status retry uses one protected fact block without the conflicting catalog prompt', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let calls=0, sent=''
+    mock.module('@/lib/platform-agent',()=>({
+      buildCampusPublicKnowledge:async()=>'CATALOG_MARKER',
+      buildPlatformAgentSystem:()=>'لا تعرض أكواد داخلية CATALOG_MARKER',
+    }))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++; sent+=JSON.stringify(opts)+'\\n'
+      if(calls===1) return 'وضع المقر مستقر الآن.'
+      return 'وضع المقر الآن بحسب السجل: {{F1}}'
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const reply={desk:'reception',intent:'staff',actions:[],
+      answer:'1) بلاغات المقر المفتوحة 2\\n2) الحاضرون الآن 5'}
+    const out=await composeCampusReply(
+      {desk:'reception',question:'شو وضع المقر الان'},reply,undefined,
+      {privateValues:['إدارة خاصة']})
+    assert.equal(out.source,'ai')
+    assert.match(out.answer,/بلاغات المقر المفتوحة 2/)
+    assert.match(out.answer,/الحاضرون الآن 5/)
+    assert.doesNotMatch(sent,/CATALOG_MARKER|لا تعرض أكواد داخلية|بلاغات المقر المفتوحة 2|إدارة خاصة/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
