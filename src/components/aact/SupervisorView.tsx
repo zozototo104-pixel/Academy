@@ -1,5 +1,8 @@
 'use client'
 
+import { fileConversationAvailable } from '@/lib/campus-meeting'
+import { SupervisionUpload, SupervisionAttachment } from './SupervisionFile'
+
 import { writtenScoreLabel } from '@/lib/thesis-meeting'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/store'
@@ -764,12 +767,15 @@ export function SupervisorView() {
                             <div className={`max-w-[85%] break-words rounded-2xl p-3 text-xs font-bold leading-6 shadow-sm ${mine ? 'bg-[#0f2b46] text-[#f5f0e1]' : 'bg-white text-[#0f2b46]'}`}>
                               <p className="mb-1 text-[10px] opacity-70">{mine ? 'أنت/المشرف' : 'الطالب'} — {dateAr(m.createdAt)}</p>
                               <p>{m.content}</p>
+                              <SupervisionAttachment message={m}/>
                               {m.audioData && <audio className="mt-2 w-full" controls src={audioSrc(m)} />}
                             </div>
                           </div>
                         )
                       }) : <p className="p-8 text-center text-sm font-bold text-slate-500">لا توجد محادثات بعد. ابدأ رسالة متابعة للطالب.</p>}
                     </div>
+                    {fileConversationAvailable(selected)&&selected.userId&&<SupervisionUpload key={selected.id+":"+selected.userId}
+                      admission={selected.id} recipient={selected.userId} refresh={thread.refresh}/>}
                     <div className="mt-3 grid gap-2 md:grid-cols-[1fr_auto]">
                       <Textarea rows={2} value={chatText} onChange={(e) => setChatText(e.target.value)} placeholder="اكتب ملاحظة للطالب: راجع السؤال الثالث، أو وضّح نقطة المنهجية..." />
                       <div className="flex gap-2 md:flex-col">

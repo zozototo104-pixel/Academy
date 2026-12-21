@@ -1,8 +1,10 @@
 'use client'
 
+import { SupervisionUpload, SupervisionAttachment } from './SupervisionFile'
+
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { mergeSupervisionMessages, reconcileLatestSupervisionPage } from '@/lib/supervision-message-order'
-import { isCampusMeeting, studentSupervisionView } from '@/lib/campus-meeting'
+import { fileConversationAvailable, isCampusMeeting, studentSupervisionView } from '@/lib/campus-meeting'
 import { api } from '@/lib/store'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -299,12 +301,15 @@ export function StudentSupervisionTab() {
                   <div className={`max-w-[85%] break-words rounded-2xl p-3 text-xs font-bold leading-6 shadow-sm ${mine ? 'bg-[#0f2b46] text-[#f5f0e1]' : 'bg-white text-[#0f2b46]'}`}>
                     <p className="mb-1 text-[10px] opacity-70">{mine ? 'أنت' : m.senderRole === 'AI' ? 'المشرف الذكي' : 'المشرف'}{mine ? ` — إلى: ${m.audience === 'AI' ? 'المشرف الذكي' : m.audience === 'HUMAN' ? 'المشرف البشري' : 'الاثنين'}` : ''} — {dateAr(m.createdAt)}</p>
                     <p>{m.content}</p>
+                    <SupervisionAttachment message={m}/>
                     {m.audioData && <audio className="mt-2 w-full" controls src={audioSrc(m)} />}
                   </div>
                 </div>
               )
             }) : <p className="p-8 text-center text-sm font-bold text-slate-500">لا توجد رسائل بعد. يمكنك بدء محادثة مع مشرفك.</p>}
           </div>
+          {fileConversationAvailable(active.admission)&&active.admission.supervisor?.id&&<SupervisionUpload key={active.admission.id+":"+active.admission.supervisor.id}
+            admission={active.admission.id} recipient={active.admission.supervisor.id} refresh={load}/>}
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs font-bold">
             <span>الرسالة موجّهة إلى:</span>
             <select disabled={meeting} className="rounded-xl border px-3 py-2" value={audience} onChange={(e) => setAudience(e.target.value)}>

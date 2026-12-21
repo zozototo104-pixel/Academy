@@ -2,6 +2,11 @@ import { routeStateFromLocation } from './app-routes'
 
 const meetingStatuses = ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED']
 
+export function fileConversationAvailable(app:{status:string;supervisionMode?:string|null;programId?:string|null}) {
+  return !!app.programId && meetingStatuses.includes(app.status) &&
+    (app.supervisionMode === 'HUMAN' || app.supervisionMode === 'HYBRID')
+}
+
 export function humanRecipientAvailable(app: {
   supervisionMode: string | null
   status: string
