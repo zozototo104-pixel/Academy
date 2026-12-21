@@ -42,9 +42,14 @@ export async function GET(request: NextRequest) {
     const activeSession = getActiveDirectorDisplaySession(actor.id);
 
     // Strip internal actorId from response; never expose API keys or raw env vars.
+    // Restrict ownerReason (env var names and budget status) to ADMIN only.
+    const isAdmin = actor.role === "ADMIN";
     return json({
       defaultMode: evaluation.defaultMode,
-      options: evaluation.options,
+      options: evaluation.options.map((option) => ({
+        ...option,
+        ownerReason: isAdmin ? option.ownerReason : null,
+      })),
       simulated: evaluation.simulated,
       mockScenario: evaluation.mockScenario,
       humanVsDigitalNotice: evaluation.humanVsDigitalNotice,
@@ -141,9 +146,13 @@ export async function POST(request: NextRequest) {
     const chosen = evaluation.options.find((item) => item.id === mode);
 
     if (!chosen || !chosen.available) {
+      const reason =
+        actor.role === "ADMIN"
+          ? (chosen?.ownerReason ?? chosen?.userReason ?? "خيار العرض المطلوب غير متاح.")
+          : (chosen?.userReason ?? "خيار العرض المطلوب غير متاح.");
       return json({
         code: "ANAM_MODE_UNAVAILABLE",
-        reason: chosen?.ownerReason ?? chosen?.userReason ?? "خيار العرض المطلوب غير متاح.",
+        reason,
         fallbackMode: "local_3d",
       }, 409);
     }

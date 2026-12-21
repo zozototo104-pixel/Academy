@@ -170,4 +170,58 @@ describe("Anam display options policy, privacy allowlist, and bounded session li
     expect(s2.ttlSeconds).toBe(60);
     expect(getActiveDirectorDisplaySession("actor-a", new Date(t0.getTime() + 61_000))).toBeNull();
   });
+
+  test("GET and POST restrict ownerReason details to ADMIN role only", () => {
+    const result = Bun.spawnSync([process.execPath, "-e", String.raw`
+      import { mock } from "bun:test";
+      import assert from "node:assert/strict";
+      import { NextRequest } from "next/server";
+
+      process.env.VERCEL_ENV = "preview";
+      process.env.AACT_CAMPUS_DIRECTOR_QA = "true";
+
+      let actor: any = { id: "stu-1", role: "STUDENT", status: "ACTIVE" };
+      mock.module("@/lib/auth", () => ({ getCurrentUser: async () => actor }));
+      mock.module("@/lib/campus-rate-limit", () => ({ campusRateLimitResponse: async () => null }));
+      mock.module("@/lib/db", () => ({
+        db: {
+          campusDirectorBooking: {
+            findFirst: async () => ({ id: "book-1" }),
+          },
+        },
+      }));
+
+      const { GET, POST } = await import("./src/app/api/campus/director/display/route.ts");
+
+      // Student GET strips ownerReason while keeping userReason.
+      const stuGet = await GET(new NextRequest("http://127.0.0.1/api/campus/director/display?scenario=paid_unverified"));
+      assert.equal(stuGet.status, 200);
+      const stuBody = await stuGet.json();
+      assert.ok(stuBody.options.every((o: any) => o.ownerReason === null));
+      assert.ok(stuBody.options.find((o: any) => o.id === "anam_paid")?.userReason?.length > 0);
+
+      // Student POST 409 returns userReason, not ownerReason.
+      const stuPost = await POST(new NextRequest("http://127.0.0.1/api/campus/director/display", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "start", mode: "anam_paid", consent: true, bookingId: "book-1", scenario: "paid_unverified" }),
+      }));
+      assert.equal(stuPost.status, 409);
+      const stuPostBody = await stuPost.json();
+      assert.ok(!stuPostBody.reason.includes("محاكاة:"));
+
+      // Supervisor GET also strips ownerReason.
+      actor = { id: "sup-1", role: "SUPERVISOR", status: "ACTIVE" };
+      const supGet = await GET(new NextRequest("http://127.0.0.1/api/campus/director/display?scenario=paid_unverified"));
+      const supBody = await supGet.json();
+      assert.ok(supBody.options.every((o: any) => o.ownerReason === null));
+
+      // Admin GET retains ownerReason for diagnostics.
+      actor = { id: "adm-1", role: "ADMIN", status: "ACTIVE" };
+      const admGet = await GET(new NextRequest("http://127.0.0.1/api/campus/director/display?scenario=paid_unverified"));
+      const admBody = await admGet.json();
+      assert.ok(admBody.options.find((o: any) => o.id === "anam_paid")?.ownerReason?.length > 0);
+    `], { cwd: process.cwd(), stderr: "pipe" });
+    expect({ exit: result.exitCode, error: result.stderr.toString() }).toEqual({ exit: 0, error: "" });
+  });
 });
