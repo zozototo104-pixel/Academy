@@ -145,10 +145,14 @@ export async function POST(request: NextRequest) {
               : []
             // Public catalogue only, after the plan: no session, no
             // application record, and titles stay behind fact tokens.
+            // Published general admission requirements ride along so a
+            // conditions question answers from the same official read;
+            // they never decide the asker's eligibility.
             const catalogFacts = wantsCatalog
               ? catalogFactsToTypedFacts(
                   await import('@/lib/campus-catalog-facts')
-                    .then(m => m.readCampusCatalogFacts()), plan)
+                    .then(m => m.readCampusCatalogFacts(
+                      { includeAdmissionRequirements: true })), plan)
               : []
             const assignmentFacts = wantsAssignments
               ? assignmentFactsToTypedFacts(

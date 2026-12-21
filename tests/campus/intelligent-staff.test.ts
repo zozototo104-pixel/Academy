@@ -1647,6 +1647,23 @@ test('public catalogue and personal admission stay separate, compound keeps both
     assert.match(priced[2].value,/الساعات التدريبية غير مذكورة/)
     assert.match(priced[2].value,/مدة الدراسة المعلنة غير مذكورة/)
     assert.doesNotMatch(priced[2].value,/\\d+ (دولار|ساعة)/)
+    // Published general admission requirements, combined: a doctorate's
+    // minimum education alone never stands in for its master/experience
+    // conditions, and the general conditions never decide eligibility.
+    const conditioned=catalogFactsToTypedFacts({status:'ok',truncated:false,programs:[
+      {title:'دكتوراه بشروط',category:'DOCTORATE',publishedAdmissionRequirements:{
+        minEducation:'BACHELOR',minAge:25,minYearsExperience:8,
+        requireMasterForDoctorate:true,allowExperienceEquivalency:true}},
+      {title:'برنامج بلا شروط',category:'DIPLOMA'},
+      {title:'شروط فاسدة',category:'DIPLOMA',publishedAdmissionRequirements:{
+        minEducation:'PHD',minAge:-1,minYearsExperience:1.5}}]},plan)
+    assert.match(conditioned[0].value,/الشروط العامة المعلنة: المؤهل الأدنى البكالوريوس/)
+    assert.match(conditioned[0].value,/الحد الأدنى للعمر 25 سنة/)
+    assert.match(conditioned[0].value,/خبرة لا تقل عن 8 سنوات/)
+    assert.match(conditioned[0].value,/يشترط ماجستير مهني أو أكاديمي لمسار الدكتوراه أو معادلة خبرات موثقة حسب قرار الإدارة/)
+    assert.match(conditioned[0].value,/لا تقرر أهليتك ولا تعد قبولًا/)
+    assert.match(conditioned[1].value,/الشروط العامة المعلنة غير مذكورة في المصدر الرسمي/)
+    assert.doesNotMatch(conditioned[2].value,/PHD|-1|1\\.5|المؤهل الأدنى|الحد الأدنى للعمر|خبرة لا تقل/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

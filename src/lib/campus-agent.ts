@@ -601,18 +601,25 @@ export function admissionFactsToTypedFacts(
 
 // الملك's official public catalogue read (readCampusCatalogFacts): open
 // published study programmes only, no session and no application record.
-// Titles/categories/published fees/training hours/declared duration
-// stay behind fact tokens; only the type reaches the provider. Listing
-// is never a seat reservation or admission, the published fee is not a
-// personal balance/waiver/payment decision, training hours are not
-// calendar study duration, the declared duration is only what admin
-// recorded (never derived from hours), unknown fields are named
+// Titles/categories/published fees/training hours/declared duration/
+// published general admission requirements stay behind fact tokens; only
+// the type reaches the provider. Listing is never a seat reservation or
+// admission, the published fee is not a personal balance/waiver/payment
+// decision, training hours are not calendar study duration, the declared
+// duration is only what admin recorded (never derived from hours), the
+// general requirements are combined as published (a doctorate's minimum
+// education alone never stands in for its master/experience conditions)
+// and never decide the asker's eligibility, unknown fields are named
 // unknown, and a read failure is never an empty catalogue.
 export type CampusCatalogRead =
   | { status: 'ok'; truncated: boolean; programs: readonly {
       title: string; category: string
       publishedPriceUsd?: number; trainingHours?: number
-      publishedDurationLabel?: string }[] }
+      publishedDurationLabel?: string
+      publishedAdmissionRequirements?: {
+        minEducation?: string; minAge?: number; minYearsExperience?: number
+        requireMasterForDoctorate?: boolean; allowExperienceEquivalency?: boolean
+      } }[] }
   | { status: 'unavailable' }
 
 export function catalogFactsToTypedFacts(
@@ -646,11 +653,37 @@ export function catalogFactsToTypedFacts(
     const duration = durationLabel
       ? 'مدة الدراسة المعلنة ' + durationLabel
       : 'مدة الدراسة المعلنة غير مذكورة في المصدر الرسمي'
+    // Published general requirements combined, source-validated values
+    // only: an unlisted education level or invalid number is omitted,
+    // never rendered raw, and the whole set never decides eligibility.
+    const req = program.publishedAdmissionRequirements
+    const educationAr: Record<string, string> = {
+      NONE: 'غير محدد', HIGH_SCHOOL: 'الثانوية العامة',
+      BACHELOR: 'البكالوريوس', MASTER: 'الماجستير (مهني أو أكاديمي)',
+    }
+    const reqParts: string[] = []
+    if (req?.minEducation && educationAr[req.minEducation])
+      reqParts.push('المؤهل الأدنى ' + educationAr[req.minEducation])
+    if (typeof req?.minAge === 'number' && Number.isSafeInteger(req.minAge) && req.minAge > 0)
+      reqParts.push('الحد الأدنى للعمر ' + req.minAge + ' سنة')
+    if (typeof req?.minYearsExperience === 'number' &&
+        Number.isSafeInteger(req.minYearsExperience) && req.minYearsExperience > 0)
+      reqParts.push('خبرة لا تقل عن ' + req.minYearsExperience + ' سنوات')
+    if (req?.requireMasterForDoctorate === true)
+      reqParts.push('يشترط ماجستير مهني أو أكاديمي لمسار الدكتوراه' +
+        (req.allowExperienceEquivalency === true
+          ? ' أو معادلة خبرات موثقة حسب قرار الإدارة' : ''))
+    else if (req?.allowExperienceEquivalency === true)
+      reqParts.push('معادلة الخبرة الموثقة ممكنة حسب قرار الإدارة')
+    const requirements = reqParts.length
+      ? 'الشروط العامة المعلنة: ' + reqParts.join('، ') +
+        '؛ وهي لا تقرر أهليتك ولا تعد قبولًا'
+      : 'الشروط العامة المعلنة غير مذكورة في المصدر الرسمي'
     return {
       type: 'program_catalog', source: 'official-public-catalog',
       value: 'برنامج مفتوح للتسجيل حاليًا: «' + program.title + '»' +
         (categoryAr[program.category] ? '؛ تصنيفه ' + categoryAr[program.category] : '') +
-        '؛ ' + fee + '؛ ' + hours + '؛ ' + duration +
+        '؛ ' + fee + '؛ ' + hours + '؛ ' + duration + '؛ ' + requirements +
         '؛ ظهوره في القائمة ليس حجز مقعد ولا قبولًا، والرسوم المنشورة ليست رصيدك الشخصي ولا إعفاءً ولا قرار دفع',
     }
   })
@@ -1558,7 +1591,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
             'اختر فقط من الأدوات المسموحة ما يلزم لمعنى السؤال والمتابعة، واحترم النفي والاستثناء والترتيب والضمائر.',
             'لا تختر صلاحية ولا هوية ولا قيمة. عند غموض حقيقي فقط ضع clarification قصيرًا وtools فارغة.',
             'scholarships.offers للعروض العامة فقط وscholarships.status لسجل السائل الخاص فقط؛ supervisor.notes وlectures.schedule لسجل السائل الشخصي فقط لا للتعليمات العامة.',
-            'programs.catalog للبرامج المفتوحة والمقارنة العامة فقط وadmissions.status لطلب السائل الخاص فقط؛ لا سعر أو مدة أو حجز مقعد أو قبول من الكتالوج.',
+            'programs.catalog للبرامج المفتوحة والمقارنة العامة ورسومها وساعاتها ومدتها المعلنة وشروطها العامة فقط وadmissions.status لطلب السائل الخاص فقط؛ لا حجز مقعد أو قبول أو قرار أهلية من الكتالوج.',
             'supervisor.students لطلاب المشرف المعيّنين فقط وadmin.transactions لمعاملات الإدارة فقط وreviews.status لحالة المراجعات حسب الدور؛ library.search للبحث في المكتبة وlibrary.explain لشرح مادة مصرحة؛ المحاضرات غير دعوات الاجتماعات فلا تخلطهما.',
             'الأدوات: ' + CAMPUS_TOOL_NAMES.join(', '),
             'الشكل: {"tools":[{"name":"exams.attempts","ordinal":2}],"excluded":["finance"]}',
