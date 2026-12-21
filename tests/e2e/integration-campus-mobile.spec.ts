@@ -146,11 +146,13 @@ test('stalled staff model times out, recovers, and lightweight view releases the
   const requestTimes: number[] = []
   let sealRequests = 0
   let released = false
-  const requestsAfterRelease: string[] = []
+  const requestsAfterRelease: Array<{ path: string; observedAt: number; startTime: () => number }> = []
   page.on('request', request => {
     const path = new URL(request.url()).pathname
     if (path === '/aact-logo.png') sealRequests++
-    if (released && (path.startsWith('/campus/'))) requestsAfterRelease.push(path)
+    if (released && path.startsWith('/campus/')) {
+      requestsAfterRelease.push({ path, observedAt: Date.now(), startTime: () => request.timing().startTime })
+    }
   })
   await page.route('**/woman-suit.glb*', route => {
     requestTimes.push(Date.now())
@@ -179,14 +181,31 @@ test('stalled staff model times out, recovers, and lightweight view releases the
   await expect(page.getByRole('button', { name: /تحدث مع مسؤولة البحوث والشهادات/ })).toBeVisible()
   await expect(page.getByRole('alert').filter({ hasText: 'عناصر ناقصة' })).toHaveCount(0)
 
+  const lightweight = page.getByRole('button', { name: 'العرض الخفيف', exact: true })
+  await lightweight.evaluate(element => {
+    element.addEventListener('click', () => {
+      document.documentElement.dataset.qaLightweightClickAt = String(performance.timeOrigin + performance.now())
+    }, { capture: true, once: true })
+  })
   released = true
-  await tapScene(page.getByRole('button', { name: 'العرض الخفيف', exact: true }))
+  await tapScene(lightweight)
   await expect(page.getByRole('heading', { name: 'دليل مكاتب الأكاديمية' })).toBeVisible()
   await expect(page.locator('main canvas')).toHaveCount(0)
   await expect(page).toHaveURL(/#directory$/)
   await expect(page.getByRole('button', { name: /^مسؤولة البحوث والشهادات/ })).toBeVisible()
   await page.waitForTimeout(750)
-  expect(requestsAfterRelease).toEqual([])
+  if (requestsAfterRelease.length) {
+    const clickAt = await page.evaluate(() => Number(document.documentElement.dataset.qaLightweightClickAt) || null)
+    const requests = requestsAfterRelease.map(({ path, observedAt, startTime }) => {
+      const startedAt = startTime()
+      return { path, observedAt, startedAt, deltaFromClickMs: clickAt !== null && startedAt > 0 ? startedAt - clickAt : null }
+    })
+    await test.info().attach('lightweight-transition-timing', {
+      body: JSON.stringify({ clickAt, requests }, null, 2),
+      contentType: 'application/json',
+    })
+  }
+  expect(requestsAfterRelease.map(request => request.path)).toEqual([])
 
   // Releasing must not poison the next scene: starting 3D again recreates it
   // and loads the staff model for the new scene.
