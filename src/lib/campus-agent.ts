@@ -80,6 +80,7 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
   const domainTerms: [string, RegExp][] = [
     ['finance', /فاتور|مالي|دفع|سداد|قسط/], ['exams', /امتحان|اختبار|التماس/],
     ['assignments', /واجب|تكليف/], ['lectures', /محاضر/], ['certificates', /شهاد/],
+    ['support', /شكوى|شكواي|طلبات الدعم|طلب الدعم|طلب مساعدة|حالة طلبي/],
   ]
   const mentioned = domainTerms.filter(([, term]) => term.test(query.question)).map(([d]) => d)
   const excluded = new Set(domainTerms
@@ -163,6 +164,7 @@ export function typedFactsFromAuthorizedReply(reply: Reply, plan: CampusSemantic
     : /رسالة|أطروحة|مناقشة/.test(line) ? 'thesis_status'
     : /لقاء|موعد/.test(line) ? 'meeting_schedule'
     : /امتحان|اختبار/.test(line) ? 'exam_status'
+    : /طلب دعم|طلبات الدعم|شكوى|شكاوى/.test(line) ? 'support_status'
     : /طلب الالتحاق|قبول|وثائق|مستند/.test(line) ? 'admission_status'
     : /وحدة|تقدم|فصل/.test(line) ? 'program_progress'
     : 'authorized_record'
@@ -241,6 +243,44 @@ export function examFactsToTypedFacts(
     }
   }
   return out
+}
+
+
+// الملك's official support read (readCampusSupportFacts): the caller's own
+// campus requests/complaints only, counts with no text or identifiers.
+// Counts are private record values, so they stay behind fact tokens and
+// are restored locally; only the type reaches the provider. A status
+// answer never replies, closes or creates a request.
+export type CampusSupportRead =
+  | { status: 'ok'; facts: Record<'requests' | 'complaints',
+      { new: number; inProgress: number; contacted: number; closed: number; other: number; writtenReplies: number }> }
+  | { status: 'not_accessible' | 'unavailable' }
+
+export function supportFactsToTypedFacts(
+  read: CampusSupportRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('support') ||
+      !plan.tools.some(tool => tool.name === 'support.status')) return []
+  // Read failure is not «zero requests»: throw for the honest
+  // retrieval_failed reply, exactly like the exam tool.
+  if (read.status === 'unavailable') throw new Error('CAMPUS_SUPPORT_FACTS_UNAVAILABLE')
+  if (read.status === 'not_accessible') return [{ type: 'support_status',
+    source: 'official-support-record',
+    value: 'حالة طلبات الدعم والشكاوى الخاصة بك غير متاحة من جلستك الحالية' }]
+  const describe = (kind: 'requests' | 'complaints') => {
+    const c = read.facts[kind]
+    const total = c.new + c.inProgress + c.contacted + c.closed + c.other
+    const noun = kind === 'requests' ? 'طلبات الدعم' : 'الشكاوى'
+    if (!total) return 'لا تظهر لك ' + (kind === 'requests' ? 'طلبات دعم' : 'شكاوى') + ' مسجلة في المقر'
+    // CONTACTED alone is not a written reply; both are reported as read.
+    return noun + ' الخاصة بك في المقر: المجموع ' + total +
+      '؛ جديدة ' + c.new + '، قيد المعالجة ' + c.inProgress +
+      '، تم التواصل ' + c.contacted + '، مغلقة ' + c.closed +
+      '، حالات أخرى ' + c.other + '؛ ردود مكتوبة مسجلة ' + c.writtenReplies
+  }
+  return (['requests', 'complaints'] as const).map(kind => ({
+    type: 'support_status', source: 'official-support-record', value: describe(kind),
+  }))
 }
 
 // The displayed exam order is the order the phrasing actually presented

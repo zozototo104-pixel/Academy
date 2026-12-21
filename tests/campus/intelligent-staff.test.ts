@@ -385,3 +385,49 @@ test('exam reference absent/failure cases hold through the talk API, visitor mee
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('official support status becomes private typed facts; unavailable is never zero', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const sent=[]; let calls=0
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++; sent.push(JSON.stringify(opts))
+      if(calls===1) return JSON.stringify({tools:[{name:'support.status'}],excluded:[]})
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب سجلك: '+tokens.join('؛ ')
+    }}))
+    const {composeCampusReply,supportFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    const plan={tools:[{name:'support.status'}],excluded:[]}
+    const ok={status:'ok',facts:{
+      requests:{new:7,inProgress:2,contacted:3,closed:4,other:1,writtenReplies:5},
+      complaints:{new:0,inProgress:0,contacted:0,closed:0,other:0,writtenReplies:0}}}
+    const facts=supportFactsToTypedFacts(ok,plan)
+    assert.equal(facts.length,2)
+    assert.match(facts[0].value,/طلبات الدعم.*المجموع 17/)
+    assert.match(facts[0].value,/جديدة 7.*قيد المعالجة 2.*تم التواصل 3.*مغلقة 4.*حالات أخرى 1/)
+    assert.match(facts[0].value,/ردود مكتوبة مسجلة 5/)
+    assert.match(facts[1].value,/لا تظهر لك شكاوى مسجلة/)
+    assert.ok(facts.every(f=>f.type==='support_status'&&f.source==='official-support-record'))
+    // Negation / unselected tool: no support facts at all.
+    assert.deepEqual(supportFactsToTypedFacts(ok,{tools:[],excluded:[]}),[])
+    assert.deepEqual(supportFactsToTypedFacts(ok,{tools:[{name:'support.status'}],excluded:['support']}),[])
+    // Not accessible is its own state, with no invented counts.
+    const denied=supportFactsToTypedFacts({status:'not_accessible'},plan)
+    assert.equal(denied.length,1)
+    assert.match(denied[0].value,/غير متاحة.*جلستك الحالية/)
+    assert.doesNotMatch(denied[0].value,/\\d/)
+    // Read failure throws for the honest retrieval_failed path, never zero.
+    assert.throws(()=>supportFactsToTypedFacts({status:'unavailable'},plan),/CAMPUS_SUPPORT_FACTS_UNAVAILABLE/)
+    // Counts stay behind fact tokens: the provider never sees them.
+    const out=await composeCampusReply({desk:'support',question:'شو حالة طلب الدعم تبعي؟ ورديتوا علي؟'},
+      {desk:'support',intent:'support',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async p=>supportFactsToTypedFacts(ok,p)})
+    assert.equal(out.source,'ai')
+    assert.match(out.answer,/المجموع 17/)
+    assert.doesNotMatch(sent.join('\\n'),/المجموع|ردود مكتوبة|جديدة 7/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

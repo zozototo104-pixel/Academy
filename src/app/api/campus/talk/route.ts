@@ -1,5 +1,5 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { composeCampusReply, examFactsToTypedFacts, orderDisplayedExamFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { composeCampusReply, examFactsToTypedFacts, orderDisplayedExamFacts, supportFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -73,9 +73,23 @@ export async function POST(request: NextRequest) {
           // adapter until their typed tools land. No source is invented.
           toolExecutor: async plan => {
             const adapter = typedFactsFromAuthorizedReply(reply, plan)
-            const nonExam = adapter.filter(fact => !/^(exam_|appeal_)/.test(fact.type))
-            if (!query.programId || plan.excluded.includes('exams') ||
-                !plan.tools.some(tool => tool.name.startsWith('exams.'))) return adapter
+            const wantsExams = !!query.programId && !plan.excluded.includes('exams') &&
+              plan.tools.some(tool => tool.name.startsWith('exams.'))
+            const wantsSupport = !plan.excluded.includes('support') &&
+              plan.tools.some(tool => tool.name === 'support.status')
+            // Official typed sources replace their adapter lines; other
+            // domains keep the authorized-reply adapter until their
+            // tools land. Support reads the session only, after the
+            // plan, and its counts stay behind fact tokens.
+            const base = adapter.filter(fact =>
+              !(wantsExams && /^(exam_|appeal_)/.test(fact.type)) &&
+              !(wantsSupport && fact.type === 'support_status'))
+            const supportFacts = wantsSupport
+              ? supportFactsToTypedFacts(
+                  await import('@/lib/campus-support-facts').then(m => m.readCampusSupportFacts()), plan)
+              : []
+            const nonExam = [...supportFacts, ...base]
+            if (!wantsExams) return nonExam
             const read = await import('@/lib/campus-context')
               .then(m => m.readCampusExamFacts(query.programId!))
             if (read.status === 'unavailable') throw new Error('CAMPUS_EXAM_FACTS_UNAVAILABLE')
