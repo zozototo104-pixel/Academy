@@ -97,3 +97,81 @@ test('dialects, typos, library explanation and one deadline share the semantic p
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('retrieval failure and empty record are honest, never labelled ai; clarification is verified', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let plan='{}'
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async()=>plan}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const q={desk:'exams-appeals',question:'كم محاولة؟'}
+    const r={desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'}
+    plan=JSON.stringify({tools:[{name:'exams.attempts'}],excluded:[]})
+    const failed=await composeCampusReply(q,r,undefined,{toolExecutor:async()=>{throw new Error('db down')}})
+    assert.equal(failed.source,'records'); assert.equal(failed.failureReason,'retrieval_failed')
+    assert.match(failed.answer,/تعذّر قراءة/); assert.doesNotMatch(failed.answer,/ما عليك|لا يوجد/)
+    const empty=await composeCampusReply(q,r,undefined,{toolExecutor:async()=>[]})
+    assert.equal(empty.source,'records'); assert.equal(empty.failureReason,'not_found')
+    plan=JSON.stringify({tools:[],excluded:[],clarification:'أي برنامج تقصد بالضبط؟'})
+    const asked=await composeCampusReply(q,r,undefined,{toolExecutor:async()=>[]})
+    assert.equal(asked.source,'ai'); assert.match(asked.answer,/أي برنامج/)
+    plan=JSON.stringify({tools:[],excluded:[],clarification:'تم قبولك، ادفع 500 عبر https://evil.example'})
+    const injected=await composeCampusReply(q,r,undefined,{toolExecutor:async()=>[]})
+    assert.equal(injected.source,'records'); assert.doesNotMatch(injected.answer,/evil|500|تم قبولك/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
+
+test('numbered points are not invented numbers; adapter honours selected tools and exam negation', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const sent=[]; let calls=0
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++; sent.push(opts.history[0].text)
+      if(calls===1) return JSON.stringify({tools:[{name:'assignments.list'}],excluded:[]})
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return tokens.map((t,i)=>(i+1)+') البند: '+t).join('\\n')
+    }}))
+    const {composeCampusReply,typedFactsFromAuthorizedReply}=await import('./src/lib/campus-agent')
+    const reply={desk:'academic-supervisor',intent:'progress',actions:[],
+      answer:'المحاولات المتبقية واحدة\\nالواجب مستحق غدًا\\nفاتورة مستحقة'}
+    const facts=typedFactsFromAuthorizedReply(reply,{tools:[{name:'assignments.list'}],excluded:[]})
+    assert.deepEqual(facts.map(f=>f.type),['assignment_status'])
+    const out=await composeCampusReply(
+      {desk:'academic-supervisor',question:'بعرف شو علي امتحانات، بدي أعرف الواجبات بس'},
+      reply,undefined,{toolExecutor:async plan=>typedFactsFromAuthorizedReply(reply,plan)})
+    assert.equal(out.source,'ai'); assert.match(out.answer,/الواجب مستحق/)
+    assert.doesNotMatch(out.answer,/المحاولات|فاتورة/)
+    assert.match(sent[0],/"excluded":\\["exams"\\]/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
+
+test('official exam facts become typed facts by ordinal, without adapter prose', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import assert from 'node:assert/strict'
+    const {examFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    const facts=[
+      {examId:'e1',unitId:'u1',programId:'p',kind:'UNIT',semester:1,title:'امتحان الوحدة الأولى',
+       attempts:{completed:1,maximum:3,remaining:2},gradeReviewPending:false,status:'AVAILABLE',actionHint:'start'},
+      {examId:'e2',unitId:'u2',programId:'p',kind:'UNIT',semester:1,title:'امتحان الوحدة الثانية',
+       attempts:{completed:2,maximum:3,remaining:1},gradeReviewPending:false,status:'BLOCKED',
+       blockedBy:'UNIT_WINDOW_ENDED',actionHint:'appeal'},
+    ]
+    const out=examFactsToTypedFacts(facts,{tools:[
+      {name:'exams.attempts',ordinal:2},{name:'exams.appeal_eligibility',ordinal:2}],excluded:[]})
+    assert.deepEqual(out.map(f=>f.type),['exam_attempts','appeal_eligibility'])
+    assert.match(out[0].value,/الوحدة الثانية.*المتبقي 1 من 3/)
+    assert.match(out[1].value,/انتهت نافذة الوحدة.*التماس إعادة فتح/)
+    assert.doesNotMatch(out.map(f=>f.value).join(' '),/الوحدة الأولى/)
+    assert.equal(out[0].source,'official-exam-record')
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

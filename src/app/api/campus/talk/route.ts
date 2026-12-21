@@ -1,5 +1,5 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { composeCampusReply, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { composeCampusReply, examFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -59,9 +59,20 @@ export async function POST(request: NextRequest) {
     const result = profile?.ai!==false && target?.ai!==false
       ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings, approvedFact: approved?.a,
           history, deadlineMs,
-          // الملك owns the official tool contract; until it lands this
-          // adapter exposes only his already-authorized reply as typed facts.
-          toolExecutor: async plan => typedFactsFromAuthorizedReply(reply, plan)})
+          // الملك's official exam tool reads after the plan, from the
+          // session only; other domains still use his authorized reply
+          // adapter until their typed tools land. No source is invented.
+          toolExecutor: async plan => {
+            const adapter = typedFactsFromAuthorizedReply(reply, plan)
+            const nonExam = adapter.filter(fact => !/^(exam_|appeal_)/.test(fact.type))
+            if (!query.programId || plan.excluded.includes('exams') ||
+                !plan.tools.some(tool => tool.name.startsWith('exams.'))) return adapter
+            const read = await import('@/lib/campus-context')
+              .then(m => m.readCampusExamFacts(query.programId!))
+            if (read.status === 'unavailable') throw new Error('CAMPUS_EXAM_FACTS_UNAVAILABLE')
+            if (read.status !== 'ok') return nonExam
+            return [...examFactsToTypedFacts(read.facts, plan), ...nonExam]
+          }})
       : {...reply,source:'records',answer:'تعذّر رد ذكاء المقر لأن ذكاء هذا المكتب متوقف في إعدادات الإدارة، فما راح أعطيك ردًا جاهزًا بدل جوابك. فعّل ذكاء المكتب من إعدادات المقر ثم أعد السؤال.'}
     await countCampus(office,result.source==='ai'?'ai':'records').catch(()=>null)
     // Safe failure class only (no question/facts/provider/model/key), and
