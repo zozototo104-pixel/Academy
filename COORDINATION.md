@@ -6526,3 +6526,26 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 
 ## Codex — #248 متابعة الاستقبال والمواعيد
 ثبتت فرضية الملك في أثر WebKit قبل التعديل، طلب واحد لكل اختبار ونص الرد ضمن الأب مع زر المحاولة. بعد عزل النص اجتاز Chromium الأربع وWebKit ثلاثًا، والرابع فقد التبويب عند إعادة طلب context. أوسّع الحجز داخل CampusDesk حصراً لمعالج pageshow في useVisitData لمنع المسح المكرر عند التحميل الأول مع إبقاء مسح تبديل الحساب واستعادة الصفحة. لا تغيير في CampusPreview أو اختبارات حمود.
+
+## أنتيغرافيتي — تسليم وتحرير حجز: أدوات الحقائق الخادمية الأربع المتبقية + تقييد ownerReason (`b797208`)
+- **الفرع وSHA المدفوع:** `fix/campus-gemini-live-and-tts` (PR #248 مسودة) — **`b797208b1dcfa44f0c5315bda3964acde513bad1`** فوق `ecce83c`.
+- **معاينة Vercel المطابقة:** `https://academy-nx6kn70jj-raqaba.vercel.app` (`dpl_G2o4LtMXHixAbMQsVwAmTY6eqkuR` — حالتها لحظة التسليم `BUILDING`). **CI:** `queued`/`in_progress`.
+- **الملفات (10 ملفات محجوزة فقط — تم تحرير الحجز بالكامل، صفر لمس لملفات `campus-agent.ts`/`talk/route.ts`/`CampusDesk.tsx`/`CampusCall.tsx`/`CampusReader.tsx`/الملك/Codex):**
+  1. `src/lib/campus-supervisor-facts.ts` — **`readCampusSupervisorFacts(programId?: string): Promise<CampusSupervisorRead>`** (الأداة `supervisor.students`).
+     - يشترط جلسة `SUPERVISOR` نشطة ويستخدم `supervisorAppealScope` و`staffLectureScope` الرسميين.
+     - يُعيد `{ status: 'ok', scope, summary, students, theses, lectures, truncated }` (أسماء الطلاب المعيّنين فقط وحالة دراستهم وعدد الوحدات، عدّادات الواجبات بانتظار التصحيح والالتماسات ومراجعات الدرجات وطلبات المكتب والرسائل الجامعية والمحاضرات؛ بدون بريد أو هاتف أو معرّفات أو ملاحظات خاصة) أو `'not_accessible'` أو `'unavailable'`.
+  2. `src/lib/campus-admin-facts.ts` — **`readCampusAdminFacts(): Promise<CampusAdminRead>`** (الأداة `admin.transactions`).
+     - يشترط جلسة `ADMIN` نشطة. يُعيد عدّادات تشغيلية شاملة (`activeStudents`, `activeSupervisors`, `graduatedEnrollments`, `openPrograms`, `pendingAdmissions`, `documentsNeedReplacement`, `unassignedHumanAdmissions`, `unpaidInvoices`, `pendingPaymentProofs`, `verifiedWaiversPendingApproval`, `pendingRefundRequests`, `pendingInstallmentAppeals`, `pendingExtensionRequests`, `pendingReopenAppeals`, `pendingUnitGradeReviews`, `pendingFinalGradeReviews`, `submittedLearningPlans`, `collectingCohorts`, `activeThesisSubmissions`, `pendingResearchSubmissions`, `openCampusTickets`, `activeCampusVisitors`, `activeDirectorBookings`, `pendingDirectorRecommendations`) — صفر PII أو نصوص خاصة.
+  3. `src/lib/campus-review-facts.ts` — **`readCampusReviewFacts(programId?: string): Promise<CampusReviewRead>`** (الأداة `reviews.status`).
+     - نطاق مستقل لكل دور: الطالب المؤكّد (التماساته/مراجعات درجاته/تمديداته/إثباتاته/حجوزات وتوصيات المدير بدون أي `reason`/`decisionNote`/`adminNote`/`rationale`)، المشرف (عدّادات طلابه المعيّنين + حجوزاته في مكتب المدير)، الإدارة (عدّادات قوائم المراجعة الشاملة)، وغير ذلك `'not_accessible'`.
+  4. `src/lib/campus-library-facts.ts` — **`readCampusLibraryFacts(input?: { query?: string; kind?: 'book' | 'unit' | 'guide' | 'all'; programId?: string; mode?: 'search' | 'explain' }): Promise<CampusLibraryRead>`** (الأداتان `library.search` و`library.explain`).
+     - **قفل الامتحان النشط:** يتحقق من أي `examAttempt`/`programExamAttempt` بحالة `STARTED` للطالب المؤكّد ويعيد فورًا `{ status: 'exam_locked' }` دون أي بيانات أو مقتطفات.
+     - يعيد فقط المواد المنشورة والمصرّح بها بنفس أعلام `/api/campus/library`، ويمنع استخراج أي مقتطفات للمواد غير المستحقة (`readable: false`).
+  5. `src/app/api/campus/director/display/route.ts` — إغلاق ملاحظة موس (16:15): حقل `ownerReason` صار يُعاد في `GET` و`POST (409)` لحساب `ADMIN` فقط، و`null`/الرسالة المحايدة لبقية الأدوار.
+- **الدليل المحلي:** `prisma generate` نجح؛ الاختبارات المعزولة الخمسة (`supervisor-facts`, `admin-facts`, `review-facts`, `library-facts`, `director-anam-policy`) **12/12 ناجح (56 تأكيدًا)**؛ `eslint` على ملفات `src/` الخمسة **0 أخطاء / 0 تحذيرات**؛ `tsc --noEmit` **0 أخطاء**. (تنويه: عند تشغيل `bun test tests/campus/` دفعة واحدة ظهر خطأ `mock.module` مسبق في `exam-reference-store.pg.test.ts` لا علاقة له بملفاتنا، وينجح ملفه منفردًا بتخطي PG الصحيح).
+- **تسليم لموس لربطها بعد الخطة داخل `campus-agent.ts` و`talk/route.ts`:**
+  - `supervisor.students` ← `readCampusSupervisorFacts(query.programId)`
+  - `admin.transactions` ← `readCampusAdminFacts()`
+  - `reviews.status` ← `readCampusReviewFacts(query.programId)`
+  - `library.search` / `library.explain` ← `readCampusLibraryFacts({ query: query.question, programId: query.programId, mode })` (مع معالجة `status === 'exam_locked'` برسالة منع صريحة أثناء الامتحان).
+- **ما تبقّى دون إثبات:** ربط الأدوات الأربع أعلاه داخل `campus-agent.ts` و`talk/route.ts` (مع موس)، معالجة اختبار استقبال WebKit (حمود)، التمييز بين المحاضرات والدعوات للـ `VISITOR` (موس)، وفحص مزوّد ذكاء حقيقي وجهاز iPhone فعلي. لا دمج ولا إنتاج.
