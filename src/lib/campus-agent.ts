@@ -254,7 +254,8 @@ export function examFactsToTypedFacts(
 export type CampusSupportRead =
   | { status: 'ok'; facts: Record<'requests' | 'complaints',
       { new: number; inProgress: number; contacted: number; closed: number; other: number; writtenReplies: number }> }
-  | { status: 'not_accessible' | 'unavailable' }
+  | { status: 'not_accessible' }
+  | { status: 'unavailable' }
 
 export function supportFactsToTypedFacts(
   read: CampusSupportRead, plan: CampusSemanticPlan,
@@ -267,8 +268,10 @@ export function supportFactsToTypedFacts(
   if (read.status === 'not_accessible') return [{ type: 'support_status',
     source: 'official-support-record',
     value: 'حالة طلبات الدعم والشكاوى الخاصة بك غير متاحة من جلستك الحالية' }]
+  if (read.status !== 'ok') throw new Error('CAMPUS_SUPPORT_FACTS_UNAVAILABLE')
+  const facts = read.facts
   const describe = (kind: 'requests' | 'complaints') => {
-    const c = read.facts[kind]
+    const c = facts[kind]
     const total = c.new + c.inProgress + c.contacted + c.closed + c.other
     const noun = kind === 'requests' ? 'طلبات الدعم' : 'الشكاوى'
     if (!total) return 'لا تظهر لك ' + (kind === 'requests' ? 'طلبات دعم' : 'شكاوى') + ' مسجلة في المقر'
