@@ -19,11 +19,11 @@ const supervisor: CampusContext = { role: 'SUPERVISOR', name: 'QA', programs: []
   staffFacts: { appeals: 'التماسات إعادة الفتح لطلابك 2', academic: 'تسجيلات طلابك الجارية 5',
     exams: 'مراجعة درجات طلابك 1', schedule: 'محاضرتك 18:00' } }
 const waiting: CampusContext = { role: 'STUDENT', name: 'QA',
-  programs: [{ id: 'p1', title: 'برنامج أول', state: 'waiting', applicantOnly: true, studyMode: 'HUMAN_LECTURER' }],
+  programs: [{ id: 'p1', title: 'برنامج أول', state: 'waiting', supervisor: null, applicantOnly: true, studyMode: 'HUMAN_LECTURER' }],
   cards: [{ programId: 'p1', desk: 'admissions-officer', title: 'برنامج أول', detail: 'بانتظار إطلاق الدفعة', label: 'تتبّع الطلب', href: '/apply' },
     { programId: 'p1', desk: 'finance-scholarships', title: 'برنامج أول', detail: 'فاتورة 1200 غير مسددة', label: 'مراجعة الفاتورة', href: '/pay' }] }
 const active: CampusContext = { role: 'STUDENT', name: 'QA',
-  programs: [{ id: 'p1', title: 'برنامج أول', state: 'active', studyMode: 'AI_SELF_STUDY' }],
+  programs: [{ id: 'p1', title: 'برنامج أول', state: 'active', supervisor: null, studyMode: 'AI_SELF_STUDY' }],
   cards: [{ programId: 'p1', desk: 'academic-supervisor', title: 'برنامج أول', detail: '60٪ · المتبقي التخطيط', label: 'تقدّمي في الوحدات', href: '/p' },
     { programId: 'p1', desk: 'exams-appeals', title: 'برنامج أول', detail: 'رصيد محاولاتك المتبقي 2', label: 'امتحانات البرنامج', href: '/e' }] }
 const guest: CampusContext = { role: 'GUEST', name: null, programs: [], cards: [] }
