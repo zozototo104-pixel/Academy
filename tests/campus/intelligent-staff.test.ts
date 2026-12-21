@@ -801,3 +801,76 @@ test('study and installment facts wire after the plan without opening or payment
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('scholarship facts wire after the plan keeping waiver and waitlist separate', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const sent=[]
+    let calls=0
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++; sent.push(JSON.stringify(opts))
+      if(calls===1) return JSON.stringify({tools:[{name:'scholarships.status'}],excluded:[]})
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب سجلك: '+tokens.join('؛ ')
+    }}))
+    const {composeCampusReply,scholarshipFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    const plan={tools:[{name:'scholarships.status'}],excluded:[]}
+    const ok={status:'ok',scope:'account',truncated:true,
+      waivers:[
+        {programTitle:'دبلوم SECRET-PROG',purpose:'TUITION',status:'REQUESTED'},
+        {programTitle:'ماجستير',purpose:'APPLICATION_FEE',status:'VERIFIED'},
+        {programTitle:'برنامج',purpose:'TUITION',status:'APPROVED'},
+        {programTitle:'برنامج آخر',purpose:'TUITION_INSTALLMENT',status:'PROGRAM_APPLIED'},
+        {programTitle:'برنامج ثالث',purpose:'TUITION',status:'REJECTED'},
+        {programTitle:'برنامج رابع',purpose:'TUITION',status:'CANCELLED'},
+      ],
+      waitlist:{state:'verified',entries:[
+        {programTitle:'دبلوم SECRET-PROG',title:'منحة SECRET-GRANT',status:'WAITING'},
+        {programTitle:'ماجستير',title:'منحة ثانية',status:'NOTIFIED'},
+        {programTitle:'برنامج',title:'منحة ثالثة',status:'FULFILLED'},
+        {programTitle:'برنامج آخر',title:'منحة رابعة',status:'LEFT'},
+      ]}}
+    const facts=scholarshipFactsToTypedFacts(ok,plan)
+    const joined=facts.map(f=>f.value).join('\\n')
+    assert.match(joined,/طلب الإعفاء مسجل.*بانتظار التحقق/)
+    assert.match(joined,/تم التحقق من طلب الإعفاء.*بانتظار اعتماد الإدارة النهائي/)
+    assert.match(joined,/إعفاء معتمد على فاتورة/)
+    assert.match(joined,/اعتماد الإعفاء حالة فاتورة، لا يعني بدء الدراسة/)
+    assert.match(joined,/مطبّق/)
+    assert.match(joined,/طلب الإعفاء.*مرفوض/)
+    assert.match(joined,/طلب الإعفاء.*ملغى/)
+    assert.match(joined,/قائمة انتظار منحة «منحة SECRET-GRANT»/)
+    assert.match(joined,/الانتظار ليس حجزًا ولا اعتمادًا/)
+    assert.match(joined,/تم إشعارك/)
+    assert.match(joined,/الإشعار وحده ليس حجزًا ولا اعتمادًا/)
+    assert.match(joined,/منفصلة عن حالة الإعفاء/)
+    assert.match(joined,/غادرت قائمة انتظار/)
+    assert.match(joined,/قد توجد سجلات منحة أو إعفاء أخرى غير ظاهرة/)
+    assert.doesNotMatch(joined,/كود الإعفاء|تم حجز|بدأت الدراسة/)
+    assert.ok(facts.every(f=>f.type==='scholarship_status'&&f.source==='official-scholarship-record'&&!f.ref))
+    const disabled=scholarshipFactsToTypedFacts({status:'ok',scope:'account',truncated:false,waivers:[],waitlist:{state:'disabled'}},plan)
+    assert.match(disabled.map(f=>f.value).join('\\n'),/غير مفعّل/)
+    assert.match(disabled.map(f=>f.value).join('\\n'),/لا يعني عدم وجود/)
+    assert.deepEqual(scholarshipFactsToTypedFacts(ok,{tools:[],excluded:[]}),[])
+    assert.deepEqual(scholarshipFactsToTypedFacts(ok,{tools:[{name:'scholarships.status'}],excluded:['scholarships']}),[])
+    const denied=scholarshipFactsToTypedFacts({status:'not_accessible'},plan)
+    assert.equal(denied.length,1)
+    assert.doesNotMatch(denied[0].value,/\\d|SECRET/)
+    assert.throws(()=>scholarshipFactsToTypedFacts({status:'unavailable'},plan),/CAMPUS_SCHOLARSHIP_FACTS_UNAVAILABLE/)
+    const empty=scholarshipFactsToTypedFacts({status:'ok',scope:'program',truncated:false,waivers:[],waitlist:{state:'verified',entries:[]}},plan)
+    assert.match(empty[0].value,/لا يظهر لك طلب إعفاء أو انتظار منحة/)
+    // Program/grant names stay behind fact tokens.
+    const executed=[]
+    const out=await composeCampusReply(
+      {desk:'finance-scholarships',question:'منحتي وين وصلت؟'},
+      {desk:'finance-scholarships',intent:'scholarship',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async p=>{executed.push(p);return scholarshipFactsToTypedFacts(ok,p)}})
+    assert.deepEqual(executed[0].tools,[{name:'scholarships.status'}])
+    assert.match(out.answer,/SECRET-PROG/)
+    assert.doesNotMatch(sent.join('\\n'),/SECRET-PROG|SECRET-GRANT/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

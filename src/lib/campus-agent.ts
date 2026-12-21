@@ -96,6 +96,7 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
     ['support', /شكوى|شكواي|طلبات الدعم|طلب الدعم|طلب مساعدة|حالة طلبي/],
     ['admissions', /طلب الالتحاق|قبول|وثائق|مستند/],
     ['program', /تقدم|وحدات|وحدة|منهج/],
+    ['scholarships', /منح|إعفاء|اعفاء/],
   ]
   const mentioned = domainTerms.filter(([, term]) => term.test(query.question)).map(([d]) => d)
   const excluded = new Set(domainTerms
@@ -694,6 +695,79 @@ export function installmentFactsToTypedFacts(
   if (read.truncated) out.push({ type: 'installment_status',
     source: 'official-installment-record',
     value: 'هذه طلبات التقسيط الظاهرة فقط، وقد توجد طلبات تقسيط أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
+  return out
+}
+
+// الملك's official scholarship read (readCampusScholarshipFacts): the
+// verified student's own waiver-invoice states and program-scholarship
+// waitlist entries only, never public campaign offers. Waiver state and
+// waitlist state stay separate and are never linked, «notified» is
+// neither a seat reservation nor an approval, a disabled waitlist
+// system is not an empty record, and waiver approval is an invoice
+// state, not a comprehensive scholarship announcement or study start.
+// Program/grant names stay behind fact tokens; no amount, waiver code
+// or private reason ever appears, and a question changes nothing.
+export type CampusScholarshipRead =
+  | { status: 'ok'; scope: 'account' | 'program'; truncated: boolean
+      waivers: readonly { programTitle: string; purpose: string
+        status: 'REQUESTED' | 'VERIFIED' | 'APPROVED' | 'PROGRAM_APPLIED' | 'REJECTED' | 'CANCELLED' }[]
+      waitlist: { state: 'disabled' } | { state: 'verified'; entries: readonly {
+        programTitle: string; title: string
+        status: 'WAITING' | 'NOTIFIED' | 'FULFILLED' | 'LEFT' }[] } }
+  | { status: 'not_accessible' }
+  | { status: 'unavailable' }
+
+export function scholarshipFactsToTypedFacts(
+  read: CampusScholarshipRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('scholarships') ||
+      !plan.tools.some(tool => tool.name === 'scholarships.status')) return []
+  // Read failure is not «no scholarship»: throw for the honest
+  // retrieval_failed reply, exactly like the other official tools.
+  if (read.status === 'unavailable') throw new Error('CAMPUS_SCHOLARSHIP_FACTS_UNAVAILABLE')
+  if (read.status === 'not_accessible') return [{ type: 'scholarship_status',
+    source: 'official-scholarship-record',
+    value: 'بيانات المنحة والإعفاء الخاصة بك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
+  if (read.status !== 'ok') throw new Error('CAMPUS_SCHOLARSHIP_FACTS_UNAVAILABLE')
+  const purposeAr: Record<string, string> = {
+    APPLICATION_FEE: 'رسوم التقديم وحجز المقعد', TUITION: 'الرسوم الدراسية',
+    TUITION_INSTALLMENT: 'قسط الرسوم الدراسية',
+  }
+  const waiverAr: Record<string, string> = {
+    REQUESTED: 'طلب الإعفاء مسجل بانتظار التحقق',
+    VERIFIED: 'تم التحقق من طلب الإعفاء وبانتظار اعتماد الإدارة النهائي',
+    APPROVED: 'إعفاء معتمد على فاتورة؛ اعتماد الإعفاء حالة فاتورة، لا يعني بدء الدراسة',
+    PROGRAM_APPLIED: 'إعفاء معتمد ومطبّق على فاتورة؛ اعتماد الإعفاء حالة فاتورة، لا يعني بدء الدراسة',
+    REJECTED: 'طلب الإعفاء مرفوض',
+    CANCELLED: 'طلب الإعفاء ملغى',
+  }
+  const out: CampusTypedFact[] = read.waivers.map(waiver => ({
+    type: 'scholarship_status', source: 'official-scholarship-record',
+    value: (waiverAr[waiver.status] ?? 'حالة إعفاء مسجلة') + ' (' +
+      (purposeAr[waiver.purpose] ?? 'رسوم مسجلة') + ') في «' + waiver.programTitle + '»',
+  }))
+  if (read.waitlist.state === 'disabled') {
+    out.push({ type: 'scholarship_status', source: 'official-scholarship-record',
+      value: 'نظام قوائم انتظار المنح غير مفعّل حاليًا؛ تعطيله لا يعني عدم وجود طلب إعفاء أو منحة مسجلة لك' })
+  } else {
+    for (const entry of read.waitlist.entries) {
+      const head = 'قائمة انتظار منحة «' + entry.title + '» لبرنامج «' + entry.programTitle + '»: '
+      out.push({ type: 'scholarship_status', source: 'official-scholarship-record',
+        value: entry.status === 'WAITING'
+          ? 'أنت في ' + head + 'الانتظار ليس حجزًا ولا اعتمادًا، وحالة الانتظار منفصلة عن حالة الإعفاء'
+          : entry.status === 'NOTIFIED'
+          ? 'تم إشعارك بخصوص ' + head + 'الإشعار وحده ليس حجزًا ولا اعتمادًا، وحالة الانتظار منفصلة عن حالة الإعفاء'
+          : entry.status === 'FULFILLED'
+          ? 'حالة انتظارك في ' + head + 'مسجلة مكتملة في قائمة الانتظار، وهي منفصلة عن حالة الإعفاء'
+          : 'غادرت ' + head + 'حالة الانتظار منفصلة عن حالة الإعفاء' })
+    }
+    if (!read.waivers.length && !read.waitlist.entries.length && !read.truncated)
+      out.push({ type: 'scholarship_status', source: 'official-scholarship-record',
+        value: 'لا يظهر لك طلب إعفاء أو انتظار منحة مسجل في النطاق المختار' })
+  }
+  if (read.truncated) out.push({ type: 'scholarship_status',
+    source: 'official-scholarship-record',
+    value: 'هذه أحدث سجلات المنحة والإعفاء الظاهرة فقط، وقد توجد سجلات منحة أو إعفاء أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
   return out
 }
 

@@ -1,5 +1,5 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { admissionFactsToTypedFacts, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, orderDisplayedExamFacts, studyFactsToTypedFacts, supportFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { admissionFactsToTypedFacts, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, orderDisplayedExamFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supportFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -89,12 +89,14 @@ export async function POST(request: NextRequest) {
               plan.tools.some(tool => tool.name === 'program.progress' || tool.name === 'program.units')
             const wantsInstallments = !plan.excluded.includes('finance') &&
               plan.tools.some(tool => tool.name === 'finance.installments')
+            const wantsScholarships = !plan.excluded.includes('scholarships') &&
+              plan.tools.some(tool => tool.name === 'scholarships.status')
             // Official typed sources replace their adapter lines; other
             // domains keep the authorized-reply adapter until their
             // tools land. Support and finance read the session only,
             // after the plan, and their private values stay behind
             // fact tokens.
-            const base = adapter.filter(fact =>
+            let base = adapter.filter(fact =>
               !(wantsExams && /^(exam_|appeal_)/.test(fact.type)) &&
               !(wantsSupport && fact.type === 'support_status') &&
               !(wantsFinance && fact.type === 'invoice') &&
@@ -142,7 +144,22 @@ export async function POST(request: NextRequest) {
                   await import('@/lib/campus-installment-facts')
                     .then(m => m.readCampusInstallmentFacts(query.programId)), plan)
               : []
-            const nonExam = [...studyFacts, ...installmentFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts, ...base]
+            // Personal scholarship record only: when the session cannot
+            // read it (visitor), public scholarship offers in the
+            // authorized reply stay untouched instead of being replaced
+            // by a private-record answer.
+            let scholarshipFacts: ReturnType<typeof scholarshipFactsToTypedFacts> = []
+            if (wantsScholarships) {
+              const scholarshipRead = await import('@/lib/campus-scholarship-facts')
+                .then(m => m.readCampusScholarshipFacts(query.programId))
+              if (scholarshipRead.status === 'ok') {
+                base = base.filter(fact => fact.type !== 'scholarship_status')
+                scholarshipFacts = scholarshipFactsToTypedFacts(scholarshipRead, plan)
+              } else if (scholarshipRead.status === 'unavailable') {
+                scholarshipFacts = scholarshipFactsToTypedFacts(scholarshipRead, plan)
+              }
+            }
+            const nonExam = [...scholarshipFacts, ...studyFacts, ...installmentFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts, ...base]
             if (!wantsExams) return nonExam
             const read = await import('@/lib/campus-context')
               .then(m => m.readCampusExamFacts(query.programId!))
