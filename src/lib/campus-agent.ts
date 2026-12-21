@@ -60,7 +60,7 @@ function publicTask(intent: string | undefined, question: string) {
 // ---------------------------------------------------------------------------
 export const CAMPUS_TOOL_NAMES = [
   'account.context','program.progress','program.units','assignments.list','exams.list','exams.attempts',
-  'exams.appeal_eligibility','finance.invoices','finance.installments','scholarships.offers','scholarships.status','admissions.status',
+  'exams.appeal_eligibility','finance.invoices','finance.installments','scholarships.offers','scholarships.status','admissions.status','programs.catalog',
   'thesis.status','supervisor.notes','lectures.schedule','meetings.schedule','certificates.status',
   'reviews.status','admin.transactions','supervisor.students','library.search','library.explain','support.status',
 ] as const
@@ -95,6 +95,7 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
     ['assignments', /واجب|تكليف/], ['lectures', /محاضر/], ['certificates', /شهاد/],
     ['support', /شكوى|شكواي|طلبات الدعم|طلب الدعم|طلب مساعدة|حالة طلبي/],
     ['admissions', /طلب الالتحاق|قبول|وثائق|مستند/],
+    ['programs', /البرامج المفتوحة|البرامج المتاحة|مقارنة البرامج/],
     ['program', /تقدم|وحدات|وحدة|منهج/],
     ['scholarships', /منح|إعفاء|اعفاء/],
     ['supervisor', /مشرف|إشراف|اشراف/],
@@ -143,6 +144,14 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
   const personalScholarships = /إعفائي|اعفائي|منحتي|طلب الإعفاء|حالة إعفاء|قائمة انتظاري|إعفاء فاتورتي/.test(query.question)
   if (publicScholarships && !personalScholarships) excluded.add('scholarships.status')
   if (personalScholarships && !publicScholarships) excluded.add('scholarships.offers')
+  // The public open-programme catalogue and the asker's own application
+  // are separate tools: a catalogue/comparison question never reads the
+  // private application record, a personal application question never
+  // answers from the public list, and a compound question keeps both.
+  const publicCatalog = /(?:البرامج|برامج)\s+(?:المفتوحة|المتاحة|المعروضة)|شو البرامج|ما البرامج|قارن(?:وا|ي)?\s+(?:بين\s+)?البرامج|مقارنة\s+(?:بين\s+)?البرامج|أي برنامج (?:يناسب|أختار|اختار)|برنامج يناسبني/.test(query.question)
+  const personalAdmission = /طلب تسجيلي|طلب الالتحاق (?:الخاص|تبعي|بتاعي)|شو صار بطلب|حالة طلب(?:ي| الالتحاق)|وثائقي|مستنداتي|قبولي|طلب القبول تبعي/.test(query.question)
+  if (publicCatalog && !personalAdmission) excluded.add('admissions.status')
+  if (personalAdmission && !publicCatalog) excluded.add('programs.catalog')
   // General supervision instructions and a supervisor's own role data are
   // never replaced by a student's supervision counts.
   if (/طلابي|حساب المشرف|كمشرف/.test(query.question) ||
@@ -261,6 +270,7 @@ function parseSemanticPlan(raw: string, excluded: string[], allowedOrdinals: num
 // contract lands: split its authorized lines into typed facts and let the
 // semantic plan exclude whole domains. This never invents a source.
 function factDomain(type: string) {
+  if (/catalog/.test(type)) return 'programs'
   if (/invoice|finance|installment/.test(type)) return 'finance'
   if (/exam_|appeal/.test(type)) return 'exams'
   if (/assignment/.test(type)) return 'assignments'
@@ -569,6 +579,41 @@ export function admissionFactsToTypedFacts(
   if (read.truncated) out.push({ type: 'admission_status',
     source: 'official-admission-record',
     value: 'هذه أحدث طلبات الالتحاق الظاهرة فقط، وقد توجد طلبات أقدم غير ظاهرة هنا؛ لا يُنفى ما لم يظهر في هذه القائمة' })
+  return out
+}
+
+
+// الملك's official public catalogue read (readCampusCatalogFacts): open
+// published study programmes only, no session and no application record.
+// Titles/categories stay behind fact tokens; only the type reaches the
+// provider. Listing is never a seat reservation, admission, price or
+// duration, and a read failure is never an empty catalogue.
+export type CampusCatalogRead =
+  | { status: 'ok'; truncated: boolean; programs: readonly { title: string; category: string }[] }
+  | { status: 'unavailable' }
+
+export function catalogFactsToTypedFacts(
+  read: CampusCatalogRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('programs') || plan.excluded.includes('programs.catalog') ||
+      !plan.tools.some(tool => tool.name === 'programs.catalog')) return []
+  if (read.status === 'unavailable') throw new Error('CAMPUS_CATALOG_FACTS_UNAVAILABLE')
+  const categoryAr: Record<string, string> = {
+    DIPLOMA: 'دبلوم', MASTER: 'ماجستير', DOCTORATE: 'دكتوراه',
+    BACHELOR: 'بكالوريوس', COURSE: 'دورة', CERTIFICATE: 'شهادة',
+  }
+  const out: CampusTypedFact[] = read.programs.map(program => ({
+    type: 'program_catalog', source: 'official-public-catalog',
+    value: 'برنامج مفتوح للتسجيل حاليًا: «' + program.title + '»' +
+      (categoryAr[program.category] ? '؛ تصنيفه ' + categoryAr[program.category] : '') +
+      '؛ ظهوره في القائمة ليس حجز مقعد ولا قبولًا، ولا يثبت سعرًا أو مدة',
+  }))
+  if (!out.length && !read.truncated) out.push({ type: 'program_catalog',
+    source: 'official-public-catalog',
+    value: 'لا تظهر برامج دراسية مفتوحة للتسجيل في المصدر الرسمي حاليًا' })
+  if (read.truncated) out.push({ type: 'program_catalog',
+    source: 'official-public-catalog',
+    value: 'هذه أول البرامج المفتوحة الظاهرة فقط، وقد توجد برامج مفتوحة أخرى غير ظاهرة هنا؛ لا تُنفى ما لم يظهر في هذه القائمة' })
   return out
 }
 
@@ -1417,6 +1462,7 @@ function publicTopics(text: string, topic: string) {
     /تخصص|تخصّص/.test(text) && 'كيف أختار التخصص',
     /أسجل|اسجل/.test(text) && 'كيف أسجل',
     /فاتور/.test(text) && 'فاتورتي',
+    /برامج (?:المفتوحة|المتاحة)|قارن.*برامج|مقارنة.*برامج/.test(text) && 'البرامج المفتوحة للتسجيل والمقارنة العامة',
     /تحي[ةه]|مرحبا|سلام|صباح|مساء/.test(text) && 'تحية قصيرة',
     /محاول/.test(text) && 'كم محاولة بقيت لكل اختبار',
     /ما بدي|لا أريد|مش/.test(text) && 'تجنّب ما استبعده السائل والتزم بالبنود المحددة فقط',
@@ -1466,6 +1512,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
             'اختر فقط من الأدوات المسموحة ما يلزم لمعنى السؤال والمتابعة، واحترم النفي والاستثناء والترتيب والضمائر.',
             'لا تختر صلاحية ولا هوية ولا قيمة. عند غموض حقيقي فقط ضع clarification قصيرًا وtools فارغة.',
             'scholarships.offers للعروض العامة فقط وscholarships.status لسجل السائل الخاص فقط؛ supervisor.notes وlectures.schedule لسجل السائل الشخصي فقط لا للتعليمات العامة.',
+            'programs.catalog للبرامج المفتوحة والمقارنة العامة فقط وadmissions.status لطلب السائل الخاص فقط؛ لا سعر أو مدة أو حجز مقعد أو قبول من الكتالوج.',
             'supervisor.students لطلاب المشرف المعيّنين فقط وadmin.transactions لمعاملات الإدارة فقط وreviews.status لحالة المراجعات حسب الدور؛ library.search للبحث في المكتبة وlibrary.explain لشرح مادة مصرحة؛ المحاضرات غير دعوات الاجتماعات فلا تخلطهما.',
             'الأدوات: ' + CAMPUS_TOOL_NAMES.join(', '),
             'الشكل: {"tools":[{"name":"exams.attempts","ordinal":2}],"excluded":["finance"]}',

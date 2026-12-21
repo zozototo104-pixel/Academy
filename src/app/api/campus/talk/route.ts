@@ -1,5 +1,5 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, catalogFactsToTypedFacts, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -81,6 +81,9 @@ export async function POST(request: NextRequest) {
               plan.tools.some(tool => tool.name === 'finance.invoices')
             const wantsAdmissions = !plan.excluded.includes('admissions') &&
               plan.tools.some(tool => tool.name === 'admissions.status')
+            const wantsCatalog = !plan.excluded.includes('programs') &&
+              !plan.excluded.includes('programs.catalog') &&
+              plan.tools.some(tool => tool.name === 'programs.catalog')
             const wantsAssignments = !plan.excluded.includes('assignments') &&
               plan.tools.some(tool => tool.name === 'assignments.list')
             const wantsCertificates = !plan.excluded.includes('certificates') &&
@@ -124,7 +127,8 @@ export async function POST(request: NextRequest) {
               !(wantsSupervision && fact.type === 'supervisor_notes') &&
               !(wantsLectures && fact.type === 'lecture_schedule') &&
               !(wantsMeetings && fact.type === 'meeting_schedule') &&
-              !(wantsInstallments && fact.type === 'installment_status'))
+              !(wantsInstallments && fact.type === 'installment_status') &&
+              !(wantsCatalog && fact.type === 'authorized_record'))
             const supportFacts = wantsSupport
               ? supportFactsToTypedFacts(
                   await import('@/lib/campus-support-facts').then(m => m.readCampusSupportFacts()), plan)
@@ -138,6 +142,13 @@ export async function POST(request: NextRequest) {
               ? admissionFactsToTypedFacts(
                   await import('@/lib/campus-admission-facts')
                     .then(m => m.readCampusAdmissionFacts(query.programId)), plan)
+              : []
+            // Public catalogue only, after the plan: no session, no
+            // application record, and titles stay behind fact tokens.
+            const catalogFacts = wantsCatalog
+              ? catalogFactsToTypedFacts(
+                  await import('@/lib/campus-catalog-facts')
+                    .then(m => m.readCampusCatalogFacts()), plan)
               : []
             const assignmentFacts = wantsAssignments
               ? assignmentFactsToTypedFacts(
@@ -242,7 +253,7 @@ export async function POST(request: NextRequest) {
                       mode: plan.tools.some(tool => tool.name === 'library.explain')
                         ? 'explain' : 'search' })), plan)
               : []
-            const nonExam = [...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts, ...base]
+            const nonExam = [...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts, ...base]
             if (!wantsExams) return nonExam
             const read = await import('@/lib/campus-context')
               .then(m => m.readCampusExamFacts(query.programId!))

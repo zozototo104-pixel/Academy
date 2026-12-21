@@ -1520,3 +1520,48 @@ test('same question differentiates admin student supervisor visitor guest gradua
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+
+test('public catalogue and personal admission stay separate, compound keeps both', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const sent=[]
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      sent.push(JSON.stringify(opts))
+      if(opts.system.includes('مخطط دلالي'))
+        return JSON.stringify({tools:[{name:'programs.catalog'},{name:'admissions.status'}],excluded:[]})
+      const tokens=[...opts.history[0].text.matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0])
+      return tokens.join('؛ ')
+    }}))
+    const {composeCampusReply,catalogFactsToTypedFacts,admissionFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    const plans=[]
+    const ask=question=>composeCampusReply({desk:'admissions-officer',question},
+      {desk:'admissions-officer',intent:'register',actions:[],answer:'دليل قديم لا يظهر'},undefined,
+      {toolExecutor:async plan=>{plans.push(plan.tools.map(t=>t.name));return [
+        ...catalogFactsToTypedFacts({status:'ok',truncated:true,
+          programs:[{title:'برنامج عام مميز',category:'DIPLOMA'}]},plan),
+        ...admissionFactsToTypedFacts({status:'ok',scope:'account',truncated:false,applications:[
+          {programId:null,programTitle:'برنامج خاص مميز',status:'UNDER_REVIEW',studyMode:null,
+           documents:{state:'NOT_APPLICABLE'}}]},plan)]}})
+    const pub=await ask('شو البرامج المفتوحة للتسجيل؟ قارن بينها')
+    assert.equal(pub.source,'ai'); assert.deepEqual(plans.at(-1),['programs.catalog'])
+    assert.match(pub.answer,/برنامج عام مميز/); assert.match(pub.answer,/ليس حجز مقعد ولا قبول/)
+    assert.doesNotMatch(pub.answer,/برنامج خاص مميز|دليل قديم/)
+    const own=await ask('شو صار بطلب تسجيلي؟')
+    assert.deepEqual(plans.at(-1),['admissions.status'])
+    assert.match(own.answer,/برنامج خاص مميز/); assert.doesNotMatch(own.answer,/برنامج عام مميز/)
+    const both=await ask('شو البرامج المفتوحة للتسجيل؟ وشو صار بطلب تسجيلي؟')
+    assert.deepEqual(plans.at(-1),['programs.catalog','admissions.status'])
+    assert.match(both.answer,/برنامج عام مميز/); assert.match(both.answer,/برنامج خاص مميز/)
+    assert.doesNotMatch(sent.join('\\n'),/برنامج عام مميز|برنامج خاص مميز|DIPLOMA|دليل قديم/)
+    const plan={tools:[{name:'programs.catalog'}],excluded:[]}
+    assert.throws(()=>catalogFactsToTypedFacts({status:'unavailable'},plan),/CATALOG_FACTS_UNAVAILABLE/)
+    assert.match(catalogFactsToTypedFacts({status:'ok',truncated:false,programs:[]},plan)[0].value,/لا تظهر برامج/)
+    assert.deepEqual(catalogFactsToTypedFacts({status:'ok',truncated:false,programs:[]},
+      {tools:[{name:'admissions.status'}],excluded:[]}),[])
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
