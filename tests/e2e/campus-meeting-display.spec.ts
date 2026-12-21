@@ -4,8 +4,9 @@ import { test, expect, type Locator, type Page } from '@playwright/test'
 // Synthetic invite, SDK substitute and media controls. No remote Zoom or attendance.
 async function capture(page: Page, target: Page | Locator, path: string) {
   try {
-    await target.screenshot({ path, animations: 'disabled', timeout: 3000 })
-  } catch {
+    await target.screenshot({ path, animations: 'disabled', timeout: 15_000 })
+  } catch (err) {
+    if (page.context().browser()?.browserType().name() !== 'chromium') throw err
     const cdp = await page.context().newCDPSession(page)
     try {
       const res = await cdp.send('Page.captureScreenshot', { format: 'png' })
