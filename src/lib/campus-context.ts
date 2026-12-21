@@ -1,5 +1,6 @@
 import { zonedTimeToUtc } from './lectures/recurrence'
 import type { ScheduleEntry } from './campus-schedule'
+import type { StudentExamFact } from './student-exam-summary'
 import { directorMayOwnCase } from './campus-director-read'
 import { accountMeetings } from './account-meetings'
 import { bookingLabel, bookingStatus } from './campus-office'
@@ -199,7 +200,21 @@ async function readPersonalMeetingSchedule(userId: string, now: Date, time: Intl
     })) ?? null
 }
 
-export async function readCampusContext(selectedProgramId?: string, includeExams = false, includeAssignments = false, question = "", includePlan = false, today?: {userId:string;at:Date}): Promise<CampusContext> {
+type CampusExamRead = { status: 'ok'; facts: StudentExamFact[] } | { status: 'unavailable' | 'not_accessible' }
+
+/** Server-only read. Never accepts a user, exam or unit ID from the browser/model. */
+export async function readCampusExamFacts(programId: string): Promise<CampusExamRead> {
+  if (!programId) return { status: 'not_accessible' }
+  let result: CampusExamRead = { status: 'not_accessible' }
+  try {
+    await readCampusContext(programId, true, false, "", false, undefined, read => { result = read })
+    return result
+  } catch {
+    return { status: 'unavailable' }
+  }
+}
+
+export async function readCampusContext(selectedProgramId?: string, includeExams = false, includeAssignments = false, question = "", includePlan = false, today?: {userId:string;at:Date}, onExamRead?: (read: CampusExamRead) => void): Promise<CampusContext> {
   const wantsInstallments = asksTuitionInstallment(question)
   // Status-aware read: suspended accounts get their restricted identity
   // (name + DISABLED role, public cards only), never a visitor disguise.
@@ -825,11 +840,15 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
         const done = JSON.parse(enrollment.completedUnits || '[]')
         const result = unitProgress(program.units, academic.versionId, done)
         if (detailRequested && canModifyEnrollmentStudy(enrollment)) {
-          const visible = visibleProgressUnits(today ? program.units.filter(unit=>unit.status==='APPROVED') : program.units,current.versionId,
+          const typedRequested = !!onExamRead && selectedProgramId === id
+          const visible = visibleProgressUnits(today || typedRequested ? program.units.filter(unit=>unit.status==='APPROVED') : program.units,current.versionId,
             !!program.learningPlan?.progressiveMaterialsEnabled,new Set(program.books.map(b=>b.id)))
           try {
-            const { studentExamSummary } = await import('./student-exam-summary')
-            const exams = await studentExamSummary(user.id,id,visible.map(u=>u.id),today?.at)
+            const { studentExamSummary, studentExamReadBundle } = await import('./student-exam-summary')
+            const unitIds = visible.map(u => u.id)
+            const typed = typedRequested ? await studentExamReadBundle(user.id, id, unitIds, today?.at) : null
+            const exams = typed ? typed.cards : await studentExamSummary(user.id, id, unitIds, today?.at)
+            if (typed) onExamRead?.(typed.accessible ? { status: 'ok', facts: typed.facts } : { status: 'not_accessible' })
             for (const exam of exams) {
               const { todayExam, ...card } = exam
               if (today && todayExam && program.academicApproved && program.academicReadinessStatus==='APPROVED' &&
@@ -843,6 +862,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
               detail:'لا يظهر امتحان وحدة أو فصل منشور ضمن المواد المتاحة لك.',label:'امتحانات البرنامج',href:programLink(id) + '?section=exams'})
           } catch (error) {
             if (today) throw error
+            if (selectedProgramId === id) onExamRead?.({ status: 'unavailable' })
             cards.push({desk:'exams-appeals',programId:id,title:enrollment.program.titleAr,
               detail:'تعذّر التحقق من رصيد المحاولات الآن. افتح صفحة البرنامج للتحقق.',label:'امتحانات البرنامج',href:programLink(id) + '?section=exams'})
           }
@@ -881,6 +901,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
             ? '، أول وحدة ظاهرة «' + next.title + '» في الفصل ' + next.semester : '')
       })().catch(error => {
         if (today) throw error
+        if (selectedProgramId === id) onExamRead?.({ status: 'unavailable' })
         return 'تعذّر التحقق من تقدم الوحدات. افتح البرنامج لتحديث السجل.'
       })
       cards.push({ desk: 'academic-supervisor', programId: id, title: enrollment.program.titleAr,

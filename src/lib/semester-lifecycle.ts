@@ -147,6 +147,7 @@ export async function submissionWindowCheck(
     unitId?: string | null
     now?: Date
     includeClosesAt?: boolean
+    requireVerifiedRead?: boolean
   },
 ): Promise<WindowVerdict> {
   const now = args.now ?? new Date()
@@ -160,7 +161,10 @@ export async function submissionWindowCheck(
       { id: args.enrollment.id, userId: args.enrollment.userId, programId: args.enrollment.programId },
       args.semester,
       (args.program as any)?.category,
-    ).catch(() => ({ open: false, reasons: ['تعذر التحقق من فتح الفصل؛ أعد المحاولة لاحقًا'] }))
+    ).catch(error => {
+      if (args.requireVerifiedRead) throw error
+      return { open: false, reasons: ['تعذر التحقق من فتح الفصل؛ أعد المحاولة لاحقًا'] }
+    })
     if (!gate.open) {
       return {
         ok: false,
