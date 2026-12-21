@@ -1532,8 +1532,8 @@ test('public catalogue and personal admission stay separate, compound keeps both
       sent.push(JSON.stringify(opts))
       if(opts.system.includes('مخطط دلالي'))
         return JSON.stringify({tools:[{name:'programs.catalog'},{name:'admissions.status'}],excluded:[]})
-      const tokens=[...opts.history[0].text.matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0])
-      return tokens.join('؛ ')
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب المصدر الرسمي: '+tokens.join('؛ ')
     }}))
     const {composeCampusReply,catalogFactsToTypedFacts,admissionFactsToTypedFacts}=await import('./src/lib/campus-agent')
     const plans=[]
@@ -1561,6 +1561,76 @@ test('public catalogue and personal admission stay separate, compound keeps both
     assert.match(catalogFactsToTypedFacts({status:'ok',truncated:false,programs:[]},plan)[0].value,/لا تظهر برامج/)
     assert.deepEqual(catalogFactsToTypedFacts({status:'ok',truncated:false,programs:[]},
       {tools:[{name:'admissions.status'}],excluded:[]}),[])
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
+
+test('planner nested metadata never executes, invoices plural excluded, unknown base dropped', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const plannerReplies=[
+      // Truncated outer object: the excluded list inside it is not a plan.
+      '{"excluded":["finance.invoices"],"tools":[{"name":"assignments.list"}]',
+      JSON.stringify({tools:[{name:'assignments.list'}],excluded:[]}),
+      // Nested metadata is not a tool request either.
+      JSON.stringify({meta:{tools:['finance.invoices']},excluded:[]}),
+      JSON.stringify({tools:[{name:'assignments.list'}],excluded:[]}),
+      // A genuinely standalone tool array stays accepted.
+      JSON.stringify(['assignments.list']),
+      // Planner asks for both; local refusal of the plural must win.
+      JSON.stringify({tools:[{name:'finance.invoices'},{name:'assignments.list'}],excluded:[]}),
+      JSON.stringify({tools:[{name:'admin.transactions'}],excluded:[]}),
+    ]
+    mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request}))
+    mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({voice:false,ai:true,faq:[],instructions:''}),
+      countCampus:async()=>null}))
+    mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>({
+      context:{role:'ADMIN',name:'مدير',programs:[],cards:[],staffFacts:{}},
+      reply:{desk:'admissions-officer',intent:'unknown',actions:[],answer:
+        'ما طابقت سؤالك مع خدمة محددة، جرّب صياغة ثانية'}})}))
+    mock.module('@/lib/campus-admin-facts',()=>({readCampusAdminFacts:async()=>({status:'ok',counts:{
+      activeCampusVisitors:5,activeStudents:9,activeSupervisors:2,openPrograms:3,graduatedEnrollments:4,
+      pendingAdmissions:6,documentsNeedReplacement:1,unassignedHumanAdmissions:2,collectingCohorts:1,
+      submittedLearningPlans:1,unpaidInvoices:7,pendingPaymentProofs:2,verifiedWaiversPendingApproval:1,
+      pendingRefundRequests:0,pendingInstallmentAppeals:1,pendingExtensionRequests:0,pendingReopenAppeals:1,
+      pendingUnitGradeReviews:2,pendingFinalGradeReviews:1,activeThesisSubmissions:3,
+      pendingResearchSubmissions:1,openCampusTickets:2,activeDirectorBookings:1,
+      pendingDirectorRecommendations:1}})}))
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',
+      buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('مخطط دلالي')) return plannerReplies.shift()
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب السجل: '+tokens.join('؛ ')
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const executed=[]
+    const ask=question=>composeCampusReply({desk:'admissions-officer',question},
+      {desk:'admissions-officer',intent:'general',actions:[],answer:'دليل'},
+      undefined,{toolExecutor:async plan=>{executed.push(plan.tools.map(t=>t.name));return [
+        {type:'assignment_status',value:'واجبك الحالي ظاهر',source:'official'},
+        {type:'invoice',value:'فاتورة لا تظهر',source:'official'}]}})
+    let out=await ask('شو واجباتي؟')
+    assert.deepEqual(executed.at(-1),['assignments.list'])
+    out=await ask('شو واجباتي؟')
+    assert.deepEqual(executed.at(-1),['assignments.list'])
+    out=await ask('شو واجباتي؟')
+    assert.deepEqual(executed.at(-1),['assignments.list'])
+    out=await ask('ما بدي الفواتير، بدي واجباتي بس')
+    assert.deepEqual(executed.at(-1),['assignments.list'])
+    assert.doesNotMatch(out.answer,/فاتورة لا تظهر/)
+    // Unknown intent with official facts: the unmatched-service base line
+    // must not ride under the official answer.
+    const {POST}=await import('./src/app/api/campus/talk/route')
+    const res=await POST(new Request('http://campus.test/api/campus/talk',{method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({desk:'admissions-officer',question:'شو المعاملات المعلقة عندي؟'})}))
+    const json=await res.json()
+    assert.match(json.answer,/5 حاضر/)
+    assert.doesNotMatch(json.answer,/ما طابقت سؤالك/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

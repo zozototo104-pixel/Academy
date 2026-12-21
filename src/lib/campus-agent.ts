@@ -91,7 +91,7 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
   }
   const ordinals = [...new Set(mentions.sort((a, b) => a.at - b.at).map(m => m.ordinal))]
   const domainTerms: [string, RegExp][] = [
-    ['finance', /فاتور|مالي|دفع|سداد|قسط/], ['exams', /امتحان|اختبار|التماس/],
+    ['finance', /فاتور|فواتير|مالي|دفع|سداد|قسط/], ['exams', /امتحان|اختبار|التماس/],
     ['assignments', /واجب|تكليف/], ['lectures', /محاضر/], ['certificates', /شهاد/],
     ['support', /شكوى|شكواي|طلبات الدعم|طلب الدعم|طلب مساعدة|حالة طلبي/],
     ['admissions', /طلب الالتحاق|قبول|وثائق|مستند/],
@@ -195,24 +195,34 @@ function parseSemanticPlan(raw: string, excluded: string[], allowedOrdinals: num
   // a recovered shape never widens what may execute.
   const cleaned = raw.replace(/<think>[\s\S]*?<\/think>/gi, ' ')
     .replace(/```(?:json)?/gi, ' ')
-  // Balanced JSON candidates only: a greedy first-{ to last-} match
-  // breaks as soon as prose or a reasoning block surrounds the plan.
+  // Top-level balanced JSON candidates only: a greedy first-{ to last-}
+  // match breaks as soon as prose surrounds the plan, and an inner
+  // fragment (an excluded list or nested metadata inside a truncated or
+  // auxiliary object) is never a tool request — only a structure that
+  // stands on its own at the top level may be read as the plan.
   const candidates: string[] = []
-  for (let i = 0; i < cleaned.length; i++) {
-    if (cleaned[i] !== '{' && cleaned[i] !== '[') continue
-    const open = cleaned[i], close = open === '{' ? '}' : ']'
-    let depth = 0, inString = false, escaped = false
-    for (let j = i; j < cleaned.length; j++) {
-      const ch = cleaned[j]
+  {
+    const stack: string[] = []
+    let start = -1, inString = false, escaped = false
+    for (let i = 0; i < cleaned.length; i++) {
+      const ch = cleaned[i]
       if (inString) {
         if (escaped) escaped = false
         else if (ch === '\\') escaped = true
         else if (ch === '"') inString = false
         continue
       }
-      if (ch === '"') inString = true
-      else if (ch === open) depth++
-      else if (ch === close && --depth === 0) { candidates.push(cleaned.slice(i, j + 1)); break }
+      if (ch === '"') { if (stack.length) inString = true; continue }
+      if (ch === '{' || ch === '[') {
+        if (!stack.length) start = i
+        stack.push(ch === '{' ? '}' : ']')
+      } else if ((ch === '}' || ch === ']') && stack.length &&
+          stack[stack.length - 1] === ch) {
+        stack.pop()
+        if (!stack.length && start >= 0) {
+          candidates.push(cleaned.slice(start, i + 1)); start = -1
+        }
+      }
     }
   }
   for (const candidate of candidates) {
@@ -1461,7 +1471,7 @@ function publicTopics(text: string, topic: string) {
     /(?:شو|ماذا|ايش|إيش)\s+علي/.test(text) && 'يسأل عن المطلوب منه الآن',
     /تخصص|تخصّص/.test(text) && 'كيف أختار التخصص',
     /أسجل|اسجل/.test(text) && 'كيف أسجل',
-    /فاتور/.test(text) && 'فاتورتي',
+    /فاتور|فواتير/.test(text) && 'فاتورتي',
     /برامج (?:المفتوحة|المتاحة)|قارن.*برامج|مقارنة.*برامج/.test(text) && 'البرامج المفتوحة للتسجيل والمقارنة العامة',
     /تحي[ةه]|مرحبا|سلام|صباح|مساء/.test(text) && 'تحية قصيرة',
     /محاول/.test(text) && 'كم محاولة بقيت لكل اختبار',
