@@ -331,6 +331,16 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (publicVisitor && /حسابي (?:موقوف|معطل|مغلق)|تعطيل (?:هذا )?الحساب|ايقاف حسابي/.test(text))
     return {desk:'support',intent:'support',answer:'إذا ظهرت لك رسالة تعطيل الحساب عند الدخول، تواصل مع الإدارة لمراجعتها. لا ترسل كلمة المرور أو رمز التحقق.',
       actions:[{label:'طلب مراجعة الحساب',href:'/contact'}]}
+  // Follow-up on an existing personal ticket must not reopen login or
+  // send a supervisor to their student roster. The hub owns ticket access.
+  if (!context.admin && /(?:طلب|تذكر[هة]|بلاغ)(?:ي)? (?:ال)?دعم/.test(text)) {
+    if (context.role==='GUEST')
+      return {desk:'support',intent:'support',answer:'متابعة طلب الزائر عبر قناة التواصل العامة.',
+        actions:[{label:'التواصل مع الأكاديمية',href:'/contact'}]}
+    if (context.role==='VISITOR' || context.role==='STUDENT' || context.role==='SUPERVISOR')
+      return {desk:'support',intent:'support',answer:'طلبات المراجعة والردود المتاحة لهذا الحساب في قسم متابعة الطلبات.',
+        actions:[{label:'متابعة طلباتي',href:'/campus#review'}]}
+  }
   const unpaid = /غير (?:ال)?(?:مدفوع|مسدد)|لم (?:تدفع|يدفع|تسدد|يسدد)|مش (?:مدفوع|مسدد)|ما دفع/.test(text)
   const countPayments = !installments && !unpaid && !/محاضر|جلسات|شهاد|تخرج|التحاق|قبول|التماس|مراجع|اعفا|منح|تقسيط|استرداد|ايراد|رسالة|الرسائل/.test(text) && /دفع|مدفوع|سداد|دفعات/.test(text) && /كم|عدد|عداد|احصا|مجموع العمليات/.test(text) && !/مبلغ|قيمه|قيمة|قيمت|دولار|اليوم|الشهر|امس|اسبوع/.test(text)
   if (context.role==='SUPERVISOR' && countPayments) return {
@@ -486,9 +496,29 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       answer:exact.map(c=>c.title+' — '+c.detail).join('\n')+'\nراجع شروط البرنامج واختر نمط الدراسة وأرفق الوثائق قبل تأكيد الطلب.',
       actions:exact.map(c=>({label:'ابدأ طلب '+c.title,href:c.href}))}
   }
-  if (publicVisitor && (wantsDocument || /شهاداتي|شهادتي|تحقق من شهاد/.test(text)) && topics.length<=1)
-    return {desk:'research',intent:'certificates',answer:'يمكنك التحقق من وثيقة صادرة عبر صفحة التحقق العامة. تظهر الشهادات الشخصية لصاحبها بعد اعتماد التخرج.',
-      actions:[{label:'التحقق من شهادة',href:'/verify'}]}
+  // A compound public question must not fall through to personal
+  // certificate retrieval or a student's payment dashboard.
+  if (publicVisitor && !publishing.test(text) && (wantsDocument || !ceremony.test(text)) &&
+      (wantsDocument || /شهاداتي|شهادتي|تحقق من شهاد|فاتورتي|فواتيري/.test(text)) &&
+      topics.every(t=>['research','certificates','pay'].includes(t.id))) {
+    const facts:string[]=[]
+    const actions:NonNullable<CampusReply['actions']>=[]
+    const certificate=wantsDocument || topics.some(t=>t.id==='certificates')
+    if (certificate) {
+      facts.push('يمكنك التحقق من وثيقة صادرة عبر صفحة التحقق العامة. تظهر الشهادات الشخصية لصاحبها بعد اعتماد التخرج.')
+      actions.push({label:'التحقق من شهادة',href:'/verify'})
+    }
+    if (topics.some(t=>t.id==='research')) {
+      facts.push('تظهر متابعة الرسالة بعد الالتحاق ببرنامج يتطلبها وفتح مرحلتها.')
+      actions.push({label:'برامج القبول',href:'/apply'})
+    }
+    if (topics.some(t=>t.id==='pay')) {
+      facts.push('لا تتاح فواتير الطالب في جلسة الزائر. يمكن الاستفسار من المالية عبر التواصل الرسمي.')
+      actions.push({label:'التواصل مع المالية',href:'/contact'})
+    }
+    if (actions.length) return {desk:certificate?'research':'finance-scholarships',
+      intent:topics.length>1?topics.map(t=>t.id).join('+'):certificate?'certificates':'pay',answer:facts.join('\n'),actions}
+  }
   if (context.role==='STUDENT' && wantsDocument && !/تحقق|صح[ةه]|مزور|توثيق|اصلي/.test(text))
     return certificateDocumentReply(context,programId ?? record?.id)
   if (publicVisitor && /رسالتي|رساله التخرج|رسالة التخرج/.test(text) && topics.length<=1 && !publishing.test(text))
