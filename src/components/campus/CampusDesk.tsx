@@ -253,8 +253,10 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     const controller = new AbortController();
     request.current = controller;
     setTab("chat");
-    if (completed.current && reply && submitted) {
-      const previousTurn = { question: submitted, answer: reply.answer, source: reply.source, intent: reply.intent };
+    // Archive what the student saw, but keep only successful questions in model context.
+    // Retrying the same failed turn replaces it instead of duplicating it in the log.
+    if (reply && submitted && (completed.current || submitted !== asked)) {
+      const previousTurn = { question: submitted, answer: reply.answer, source: reply.source, intent: reply.intent, failureReason: reply.failureReason };
       setHistory(turns => [...turns.slice(-7), previousTurn]);
     }
     completed.current = false;

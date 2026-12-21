@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test'
 import { visits } from '../../src/lib/campus-intents'
 
-test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } })
+const localJourney = process.env.BROWSER_JOURNEY_LOCAL === '1' && process.env.E2E_BASE_URL === 'https://127.0.0.1:3443'
+test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 }, ignoreHTTPSErrors: localJourney })
 
 test('reception quick questions send once per explicit tap, never when merely navigating', async ({ page, baseURL }) => {
   if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL)) {
@@ -55,9 +56,11 @@ test('conversation keeps attribution and separate AI explanation after follow-up
     { answer: 'رد بدون مصدر' },
   ]
   let sent = 0
-  await page.route('**/api/campus/talk', route => route.fulfill({ json: {
-    desk: 'reception', ...replies[sent++],
-  } }))
+  const history: (string[] | undefined)[] = []
+  await page.route('**/api/campus/talk', route => {
+    history.push(route.request().postDataJSON().history)
+    return route.fulfill({ json: { desk: 'reception', ...replies[sent++] } })
+  })
   await page.goto('/campus#desk=reception', { waitUntil: 'domcontentloaded' })
   const panel = page.getByRole('region', { name: /^حوار / })
   const log = panel.getByRole('log')
@@ -70,5 +73,6 @@ test('conversation keeps attribution and separate AI explanation after follow-up
     await expect(log.getByText(title, { exact: true })).toHaveCount(1)
   }
   await expect(log.getByText('تعذّر صياغة الذكاء الآن', { exact: true })).toHaveCount(2)
+  expect(history).toEqual([undefined, undefined, ['سؤال تجريبي 2'], ['سؤال تجريبي 2']])
   expect(sent).toBe(4)
 })
