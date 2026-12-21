@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
     const user = await accessUser()
     if (user?.role !== 'ADMIN') return NextResponse.json({ error: 'هذا العرض متاح للإدارة فقط.' }, { status:403,headers })
     const period = month()
-    const offices = [...directory.map(({ id, role })=>({ id,label:role })),{ id:'faculty-exams',label:'مكتب الامتحانات في الطابق الأكاديمي' }]
+    const offices = directory.map(({ id, role })=>({ id,label:role }))
     const keys = offices.flatMap(({ id })=>campusMetricEvents.map(event=>'CAMPUS_TOTAL_'+period+'_'+id+'_'+event))
     const rows = await db.setting.findMany({ where:{ key:{ in:keys } }, select:{ key:true,value:true } })
     return NextResponse.json(readCampusMetricRows(period,offices,rows),{ headers })
