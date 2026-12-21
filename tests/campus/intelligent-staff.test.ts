@@ -171,6 +171,8 @@ test('official exam facts become typed facts by ordinal, without adapter prose',
     assert.match(out[1].value,/انتهت نافذة الوحدة.*التماس إعادة فتح/)
     assert.doesNotMatch(out.map(f=>f.value).join(' '),/الوحدة الأولى/)
     assert.equal(out[0].source,'official-exam-record')
+    const absent=examFactsToTypedFacts(facts,{tools:[{name:'exams.attempts',ordinal:5}],excluded:[]})
+    assert.match(absent[0].value,/لا يظهر امتحان بهذا الترتيب/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

@@ -183,7 +183,7 @@ export function typedFactsFromAuthorizedReply(reply: Reply, plan: CampusSemantic
 export function examFactsToTypedFacts(facts: StudentExamFact[], plan: CampusSemanticPlan): CampusTypedFact[] {
   const statusAr: Record<StudentExamFact['status'], string> = {
     PASSED: 'اجتزته', NEEDS_REVIEW: 'النتيجة بانتظار المراجعة', SUBMITTED: 'التسليم قيد التصحيح',
-    STARTED: 'لديك محاولة بدأت بالفعل', AVAILABLE: 'متاح الآن', BLOCKED: 'مقفل حاليًا', EXHAUSTED: 'استنفدت المحاولات',
+    STARTED: 'لديك محاولة بدأت بالفعل', AVAILABLE: 'يظهر متاحًا في السجل الحالي ويُعاد التحقق رسميًا عند الفتح', BLOCKED: 'مقفل حاليًا', EXHAUSTED: 'استنفدت المحاولات',
   }
   const blockedAr: Record<string, string> = {
     UNIT_WINDOW_ENDED: 'انتهت نافذة الوحدة', SEMESTER_CLOSED: 'أُغلق الفصل واعتُمدت نتيجته',
@@ -191,6 +191,10 @@ export function examFactsToTypedFacts(facts: StudentExamFact[], plan: CampusSema
     TUITION: 'بوابة الرسوم لم تُستكمل', READINESS: 'لم تؤكد الجاهزية للامتحان بعد',
   }
   const ordinal = plan.tools.find(tool => tool.ordinal)?.ordinal
+  // «الثاني» resolves against the current official list only; an absent
+  // ordinal asks instead of guessing another exam.
+  if (ordinal && ordinal > facts.length) return [{ type: 'exam_status', source: 'official-exam-record',
+    value: 'لا يظهر امتحان بهذا الترتيب في قائمة امتحاناتك الحالية؛ يلزم تحديد اسم الامتحان المقصود' }]
   const selected = ordinal ? facts.slice(ordinal - 1, ordinal) : facts
   const wanted = new Set(plan.tools.map(tool => tool.name))
   const out: CampusTypedFact[] = []
@@ -204,7 +208,7 @@ export function examFactsToTypedFacts(facts: StudentExamFact[], plan: CampusSema
         ' محاولات (استُخدمت ' + fact.attempts.completed + ')' })
     if (wanted.has('exams.appeal_eligibility')) out.push({ ...base, type: 'appeal_eligibility',
       value: fact.title + ': ' + (fact.actionHint === 'appeal'
-        ? 'انتهت نافذة الوحدة، ويظهر في السجل مسار التماس إعادة فتح لهذا الامتحان'
+        ? 'انتهت نافذة الوحدة، ويظهر إمكان مراجعة نموذج التماس إعادة فتح لهذا الامتحان، دون أن يعني ذلك قبولًا أو تنفيذًا'
         : fact.gradeReviewPending ? 'طلب مراجعة الدرجة قيد النظر'
         : 'لا يظهر في السجل مسار التماس مفتوح لهذا الامتحان الآن') })
   }
