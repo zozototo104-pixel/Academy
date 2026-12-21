@@ -700,6 +700,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const own = enrollments.filter(e => canReadEnrollmentStudy(e) && (!selectedProgramId || e.programId === selectedProgramId))
     const deadlines = today && own.some(e=>canModifyEnrollmentStudy(e))
       ? await (await import('./student-assignments')).studentAssignments(user) : []
+    const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeZone: 'Asia/Gaza' })
     const extensions = own.length ? await db.programExtensionRequest.findMany({
       where: { userId: user.id, enrollmentId: { in: own.map(e => e.id) } },
       select: { enrollmentId: true, programId: true, semester: true, status: true, requestedDays: true, grantedDays: true, validUntil: true, adminNote: true },
@@ -723,7 +724,6 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       orderBy: { createdAt: 'desc' },
     }).catch(() => null) : []
     const { getEnrollmentDeadline } = await import('@/lib/program-duration')
-    const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeZone: 'Asia/Gaza' })
     for (const enrollment of own) {
       const id = enrollment.programId
       if (today && canModifyEnrollmentStudy(enrollment)) {
