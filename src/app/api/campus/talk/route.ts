@@ -1,5 +1,5 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { admissionFactsToTypedFacts, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, orderDisplayedExamFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { admissionFactsToTypedFacts, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -95,6 +95,8 @@ export async function POST(request: NextRequest) {
               plan.tools.some(tool => tool.name === 'supervisor.notes')
             const wantsLectures = !plan.excluded.includes('lectures') &&
               plan.tools.some(tool => tool.name === 'lectures.schedule')
+            const wantsMeetings = !plan.excluded.includes('meetings') &&
+              plan.tools.some(tool => tool.name === 'meetings.schedule')
             // Official typed sources replace their adapter lines; other
             // domains keep the authorized-reply adapter until their
             // tools land. Support and finance read the session only,
@@ -110,6 +112,7 @@ export async function POST(request: NextRequest) {
               !(wantsStudy && (fact.type === 'program_progress' || fact.type === 'program_units')) &&
               !(wantsSupervision && fact.type === 'supervisor_notes') &&
               !(wantsLectures && fact.type === 'lecture_schedule') &&
+              !(wantsMeetings && fact.type === 'meeting_schedule') &&
               !(wantsInstallments && fact.type === 'installment_status'))
             const supportFacts = wantsSupport
               ? supportFactsToTypedFacts(
@@ -160,6 +163,15 @@ export async function POST(request: NextRequest) {
                   await import('@/lib/campus-lecture-facts')
                     .then(m => m.readCampusLectureFacts(query.programId)), plan)
               : []
+            // Personal invites are never filtered by the selected
+            // program (the source guarantees it); the kind follows what
+            // the question explicitly asked for.
+            const meetingFacts = wantsMeetings
+              ? meetingFactsToTypedFacts(
+                  await import('@/lib/campus-meeting-facts')
+                    .then(m => m.readCampusMeetingFacts(query.programId,
+                      meetingKindForQuestion(query.question))), plan)
+              : []
             // Personal scholarship record only: a public offer line is a
             // separate fact (scholarship_offer) and stays untouched when
             // the personal record is read, so a compound question keeps
@@ -176,7 +188,7 @@ export async function POST(request: NextRequest) {
                 scholarshipFacts = scholarshipFactsToTypedFacts(scholarshipRead, plan)
               }
             }
-            const nonExam = [...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...studyFacts, ...installmentFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts, ...base]
+            const nonExam = [...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts, ...base]
             if (!wantsExams) return nonExam
             const read = await import('@/lib/campus-context')
               .then(m => m.readCampusExamFacts(query.programId!))

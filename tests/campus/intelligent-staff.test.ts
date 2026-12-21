@@ -1049,3 +1049,80 @@ test('study denial boundaries, scholarship offer separation, supervision and lec
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('meeting schedule keeps personal invites and advisor appointments separate at the talk API', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let plan={tools:[{name:'meetings.schedule'}],excluded:[]}
+    const kinds=[]; const sent=[]
+    mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request}))
+    mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({voice:false,ai:true,faq:[],instructions:''}),
+      countCampus:async()=>null}))
+    mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>({
+      context:{role:'STUDENT',name:'طالب',programs:[{id:'p',title:'برنامج'}],cards:[],staffFacts:{}},
+      reply:{desk:'advisor',intent:'meetings',actions:[],answer:'لقاء قديم في جدولك'}})}))
+    mock.module('@/lib/campus-meeting-facts',()=>({readCampusMeetingFacts:async(programId,kind)=>{
+      kinds.push(kind)
+      const personal={meetings:[{title:'لقاء SECRET-INVITE',startsAt:'2026-12-22T10:00:00.000Z',
+        endsAt:'2026-12-22T11:00:00.000Z',state:'SCHEDULED'}],truncated:false}
+      const advisor={appointments:[{programTitle:'برنامج SECRET-PROG',
+        startsAt:'2026-12-23T10:00:00.000Z',state:'requested'}],truncated:false}
+      return {status:'ok',
+        ...(kind!=='advisor'?{personal}:{}),...(kind!=='personal'?{advisor}:{})}}}))
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',
+      buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      sent.push(JSON.stringify(opts))
+      if(opts.system.includes('مخطط دلالي')) return JSON.stringify(plan)
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب السجل: '+tokens.join('؛ ')
+    }}))
+    const {POST}=await import('./src/app/api/campus/talk/route')
+    const {meetingFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    const ask=async question=>{
+      const res=await POST(new Request('http://campus.test/api/campus/talk',{method:'POST',
+        headers:{'content-type':'application/json'},
+        body:JSON.stringify({desk:'advisor',programId:'other-program',question})}))
+      return {status:res.status,json:await res.json()}
+    }
+    // Explicit personal invite: kind=personal even with another program
+    // selected, and no advisor section is read or shown.
+    let out=await ask('شو دعواتي الشخصية؟')
+    assert.match(out.json.answer,/SECRET-INVITE/)
+    assert.doesNotMatch(out.json.answer,/SECRET-PROG|لقاء قديم/)
+    assert.deepEqual(kinds,['personal'])
+    // Explicit advisor appointment: kind=advisor only; a requested slot
+    // is never presented as approved.
+    out=await ask('متى موعدي مع المشرف؟')
+    assert.match(out.json.answer,/SECRET-PROG/)
+    assert.match(out.json.answer,/ليس موعدًا معتمدًا/)
+    assert.doesNotMatch(out.json.answer,/SECRET-INVITE/)
+    assert.deepEqual(kinds,['personal','advisor'])
+    // Compound: both sections, kept separate.
+    out=await ask('شو دعواتي الشخصية ومتى موعدي مع المشرف؟')
+    assert.match(out.json.answer,/SECRET-INVITE/)
+    assert.match(out.json.answer,/SECRET-PROG/)
+    assert.deepEqual(kinds,['personal','advisor','all'])
+    assert.doesNotMatch(sent.join('\\n'),/SECRET-INVITE|SECRET-PROG/)
+    // Converter states: unavailable is never empty, empty sections are
+    // explicit, truncation never denies what is not shown.
+    const denied=meetingFactsToTypedFacts({status:'not_accessible'},plan)
+    assert.equal(denied.length,1)
+    assert.doesNotMatch(denied[0].value,/\\d|SECRET/)
+    assert.throws(()=>meetingFactsToTypedFacts({status:'unavailable'},plan),
+      /CAMPUS_MEETING_FACTS_UNAVAILABLE/)
+    const empty=meetingFactsToTypedFacts({status:'ok',
+      personal:{meetings:[],truncated:true},
+      advisor:{appointments:[],truncated:false}},plan)
+    assert.doesNotMatch(empty.map(f=>f.value).join('\\n'),/لا تظهر دعوة شخصية/)
+    assert.match(empty.map(f=>f.value).join('\\n'),/قد توجد دعوات أخرى/)
+    assert.match(empty.map(f=>f.value).join('\\n'),/لا يظهر موعد مع المشرف/)
+    const guest=meetingFactsToTypedFacts({status:'ok',
+      personal:{meetings:[],truncated:false}},plan)
+    assert.doesNotMatch(guest.map(f=>f.value).join('\\n'),/موعد مع المشرف/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

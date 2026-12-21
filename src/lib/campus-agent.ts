@@ -152,6 +152,10 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
   if (/كيف تعمل المحاضرات|كيف (?:أحضر|احضر) المحاضرات|تسجيلات المحاضرات/.test(query.question) &&
       !/محاضرتي|محاضراتي|جدولي|متى محاضر/.test(query.question))
     excluded.add('lectures.schedule')
+  // An admin/supervisor schedule is never answered from a student's own
+  // personal invites or advisor appointments.
+  if (/جدول الإدارة|اجتماعات الإدارة|طلابي|حساب المشرف/.test(query.question))
+    excluded.add('meetings.schedule')
   return {
     desk: reply.desk, intent: reply.intent ?? 'general', ordinals, excluded: [...excluded],
     dimensions: publicTopics(query.question, reply.intent ?? 'general'),
@@ -934,6 +938,79 @@ export function lectureFactsToTypedFacts(
   if (read.truncated) out.push({ type: 'lecture_schedule',
     source: 'official-lecture-record',
     value: 'هذه المحاضرات الظاهرة فقط، وقد توجد محاضرات أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
+  return out
+}
+
+// الملك's official meeting read (readCampusMeetingFacts): personal
+// invites claimed by this account and advisor appointments with the
+// current assigned supervisor are separate sections with separate
+// kinds. A personal invite is never filtered by the selected program,
+// a requested advisor slot is not an approved appointment, and no
+// entry token, link or attendance is read or implied by asking.
+export type CampusMeetingKind = 'all' | 'personal' | 'advisor'
+export type CampusMeetingRead =
+  | { status: 'ok'
+      personal?: { truncated: boolean; meetings: readonly {
+        title: string; startsAt: string; endsAt: string; state: 'SCHEDULED' | 'LIVE' }[] }
+      advisor?: { truncated: boolean; appointments: readonly {
+        programTitle: string; startsAt: string
+        state: 'requested' | 'confirmed' | 'current' }[] } }
+  | { status: 'not_accessible' }
+  | { status: 'unavailable' }
+
+// Explicitly asking for one kind reads only that kind; a compound or
+// general meeting question reads both sections and keeps them separate.
+export function meetingKindForQuestion(question: string): CampusMeetingKind {
+  const personal = /دعواتي|دعوة شخصية|دعوات شخصية|لقاء الدكتور|دعوتي/.test(question)
+  const advisor = /موعدي مع المشرف|موعد مع المشرف|لقاء المشرف|موعد المشرف|لقائي مع مشرفي/.test(question)
+  return personal && !advisor ? 'personal' : advisor && !personal ? 'advisor' : 'all'
+}
+
+export function meetingFactsToTypedFacts(
+  read: CampusMeetingRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('meetings') ||
+      !plan.tools.some(tool => tool.name === 'meetings.schedule')) return []
+  if (read.status === 'unavailable') throw new Error('CAMPUS_MEETING_FACTS_UNAVAILABLE')
+  if (read.status === 'not_accessible') return [{ type: 'meeting_schedule',
+    source: 'official-meeting-record',
+    value: 'جدول لقاءاتك غير متاح من جلستك الحالية' }]
+  if (read.status !== 'ok') throw new Error('CAMPUS_MEETING_FACTS_UNAVAILABLE')
+  const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' })
+  const when = (value: string) => {
+    const parsed = new Date(value)
+    return Number.isNaN(parsed.getTime()) ? 'موعد غير متحقق في السجل' : date.format(parsed)
+  }
+  const out: CampusTypedFact[] = []
+  if (read.personal) {
+    for (const meeting of read.personal.meetings) out.push({ type: 'meeting_schedule',
+      source: 'official-meeting-record',
+      value: 'دعوة شخصية: «' + meeting.title + '» تبدأ ' + when(meeting.startsAt) +
+        ' وتنتهي ' + when(meeting.endsAt) + ' بتوقيت غزة؛ ' + (meeting.state === 'LIVE'
+          ? 'حالتها في السجل جارية الآن، وهذا ليس إذن دخول ولا إثبات حضور'
+          : 'حالتها في السجل مجدولة') })
+    if (!read.personal.meetings.length && !read.personal.truncated)
+      out.push({ type: 'meeting_schedule', source: 'official-meeting-record',
+        value: 'لا تظهر دعوة شخصية مسجلة لحسابك حاليًا' })
+    if (read.personal.truncated)
+      out.push({ type: 'meeting_schedule', source: 'official-meeting-record',
+        value: 'هذه الدعوات الشخصية الظاهرة فقط، وقد توجد دعوات أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
+  }
+  if (read.advisor) {
+    const stateAr = { requested: 'طلب موعد بانتظار التأكيد، والمطلوب ليس موعدًا معتمدًا',
+      confirmed: 'موعد مؤكد في السجل', current: 'الفترة الحالية للموعد في السجل' }
+    for (const appointment of read.advisor.appointments) out.push({ type: 'meeting_schedule',
+      source: 'official-meeting-record',
+      value: 'موعد مع المشرف في «' + appointment.programTitle + '»: ' +
+        when(appointment.startsAt) + ' بتوقيت غزة؛ ' + stateAr[appointment.state] +
+        '؛ الاستفسار لا يفتح بابًا ولا يسجّل حضورًا' })
+    if (!read.advisor.appointments.length && !read.advisor.truncated)
+      out.push({ type: 'meeting_schedule', source: 'official-meeting-record',
+        value: 'لا يظهر موعد مع المشرف مسجل لك في النطاق المختار' })
+    if (read.advisor.truncated)
+      out.push({ type: 'meeting_schedule', source: 'official-meeting-record',
+        value: 'هذه مواعيد المشرف الظاهرة فقط، وقد توجد مواعيد أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
+  }
   return out
 }
 
