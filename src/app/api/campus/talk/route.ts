@@ -1,5 +1,5 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { composeCampusReply, examFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { composeCampusReply, examFactsToTypedFacts, orderDisplayedExamFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -109,23 +109,32 @@ export async function POST(request: NextRequest) {
     // Safe failure class only (no question/facts/provider/model/key), and
     // only for the admin who owns the panel settings — it names where the
     // phrasing stopped instead of leaving a bare «تعذّر».
-    const { failureReason, ...visible } = result as typeof result & { failureReason?: string }
+    const { failureReason, displayedExamRefs, ...visible } = result as typeof result &
+      { failureReason?: string; displayedExamRefs?: string[] }
     // Persist the displayed order only after a successful AI list reply;
     // a store failure never fails the reply, it just issues no handle.
     let issuedReference: string | undefined
     if (result.source === 'ai' && displayedExams) {
-      issuedReference = await (async () => {
-        const [{ storeCampusExamReference }, { makeCampusExamListSnapshot }, { db }] = await Promise.all([
-          import('@/lib/campus-exam-reference-store'),
-          import('@/lib/campus-exam-conversation'),
-          import('@/lib/db'),
-        ])
-        const snapshot = makeCampusExamListSnapshot(displayedExams.scope, displayedExams.facts)
-        return snapshot ? await storeCampusExamReference(db, snapshot) ?? undefined : undefined
-      })().catch(() => undefined)
+      // Store the order the reply actually presented, not retrieval
+      // order. Incomplete presented order stores nothing.
+      const presented = orderDisplayedExamFacts(displayedExams.facts, displayedExamRefs)
+      if (presented) {
+        issuedReference = await (async () => {
+          const [{ storeCampusExamReference }, { makeCampusExamListSnapshot }, { db }] = await Promise.all([
+            import('@/lib/campus-exam-reference-store'),
+            import('@/lib/campus-exam-conversation'),
+            import('@/lib/db'),
+          ])
+          const snapshot = makeCampusExamListSnapshot(displayedExams.scope, presented)
+          return snapshot ? await storeCampusExamReference(db, snapshot) ?? undefined : undefined
+        })().catch(() => undefined)
+      }
     }
+    // A new full list was shown: replace the handle, or clear it (null)
+    // when storing failed — never leave the previous list's handle live.
     return NextResponse.json({ ...(context.admin && failureReason ? { ...visible, failureReason } : visible),
-      ...(issuedReference ? { examReference: issuedReference } : {}) }, { headers })
+      ...(issuedReference ? { examReference: issuedReference }
+        : displayedExams ? { examReference: null } : {}) }, { headers })
   } catch {
     return NextResponse.json({ error: 'تعذّر قراءة بيانات المقر حاليًا. أعد المحاولة أو افتح الخدمة مباشرة.' }, { status: 503, headers })
   }

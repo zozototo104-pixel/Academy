@@ -244,6 +244,22 @@ export function examFactsToTypedFacts(
   return out
 }
 
+// The displayed exam order is the order the phrasing actually presented
+// the exam fact tokens in, never the retrieval order: the model may
+// reorder tokens, and «الثاني» must mean the second exam the student
+// saw. Reorder the retrieved facts by those refs; any missing, extra or
+// duplicated ref means no snapshot may be stored at all.
+export function orderDisplayedExamFacts(
+  facts: StudentExamFact[], displayedRefs: readonly string[] | undefined,
+): StudentExamFact[] | null {
+  if (!displayedRefs?.length || displayedRefs.length !== facts.length) return null
+  const byId = new Map(facts.map(fact => [fact.examId, fact]))
+  if (byId.size !== facts.length) return null
+  const ordered = displayedRefs.map(ref => byId.get(ref))
+  return ordered.every((fact): fact is StudentExamFact => !!fact) &&
+    new Set(displayedRefs).size === displayedRefs.length ? ordered : null
+}
+
 type CampusReplyFailure = 'provider_error' | 'provider_timeout' | 'token_rejected' | 'invention_rejected' | 'campus_deadline' | 'retrieval_failed' | 'not_found'
 
 // Safe diagnosis only: never log the question, facts, provider, model,
@@ -399,6 +415,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     // count cannot drift onto another exam. Never send user prose.
     let facts = dedupeLines(factAnswer, displayHeadings)
     let factTypes: (string | undefined)[] = []
+    let factRefs: (string | undefined)[] = []
     if (typedFacts) {
       const seenValues = new Set<string>()
       const aligned = typedFacts.filter(fact => {
@@ -408,6 +425,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       })
       facts = aligned.map(fact => fact.value.trim())
       factTypes = aligned.map(fact => fact.type)
+      factRefs = aligned.map(fact => fact.ref)
       factAnswer = facts.join('\n')
     }
     if (!facts.length) return fallback
@@ -504,7 +522,15 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       const prose = new Set(sentences).size === sentences.length ? composed : [...new Set(sentences)].join(' ')
       // Restore once, after deduplication, so that protected text stays intact.
       const answer = prose.replace(/\{\{F\d+\}\}/g, token => values.get(token)!)
-      return { ...reply, source: 'ai', answer }
+      // Internal only (stripped by the route): exam refs in the order
+      // their tokens were actually presented, first appearance each.
+      const displayedExamRefs: string[] = []
+      for (const token of prose.match(/\{\{F\d+\}\}/g) ?? []) {
+        const ref = factRefs[Number(token.slice(3, -2)) - 1]
+        if (ref && !displayedExamRefs.includes(ref)) displayedExamRefs.push(ref)
+      }
+      return { ...reply, source: 'ai', answer,
+        ...(displayedExamRefs.length ? { displayedExamRefs } : {}) }
     }
     return { ...fallback, ...(lastFailure ? { failureReason: lastFailure } : {}) }
   }

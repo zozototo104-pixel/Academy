@@ -254,3 +254,45 @@ test('exam ordinal follows the displayed list per tool, disappeared target asks 
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('displayed exam order follows presented token order, not retrieval order', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('مخطط دلالي'))
+        return JSON.stringify({tools:[{name:'exams.list'},{name:'exams.attempts'}],excluded:[]})
+      // Phrasing presents the compound facts reordered: ج, أ, ب.
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب سجلك: '+[tokens[2],tokens[0],tokens[1],tokens[4],tokens[3],tokens[5]].join('؛ ')
+    }}))
+    const {composeCampusReply,examFactsToTypedFacts,orderDisplayedExamFacts}=await import('./src/lib/campus-agent')
+    const {makeCampusExamListSnapshot,resolveCampusExamTargets}=await import('./src/lib/campus-exam-conversation')
+    const fact=(examId,title,remaining)=>({examId,unitId:'u-'+examId,programId:'p',kind:'UNIT',semester:1,title,
+      attempts:{completed:3-remaining,maximum:3,remaining},gradeReviewPending:false,status:'BLOCKED',
+      blockedBy:'UNIT_WINDOW_ENDED',actionHint:'appeal'})
+    const retrieved=[fact('e1','امتحان أ',2),fact('e2','امتحان ب',1),fact('e3','امتحان ج',3)]
+    const plan={tools:[{name:'exams.list'},{name:'exams.attempts'}],excluded:[]}
+    const reply=await composeCampusReply(
+      {desk:'exams-appeals',question:'شو امتحاناتي وكم محاولة بقي لكل واحد؟'},
+      {desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async()=>examFactsToTypedFacts(retrieved,plan)})
+    assert.equal(reply.source,'ai')
+    assert.deepEqual(reply.displayedExamRefs,['e3','e1','e2'])
+    const presented=orderDisplayedExamFacts(retrieved,reply.displayedExamRefs)
+    assert.deepEqual(presented.map(f=>f.examId),['e3','e1','e2'])
+    // «الثاني» on the same conversation is أ, the second actually shown.
+    const scope={actorId:'a',sessionId:'s',programId:'p',conversationId:'c',desk:'exams-appeals'}
+    const snapshot=makeCampusExamListSnapshot(scope,presented)
+    const targets=resolveCampusExamTargets(scope,snapshot,retrieved,[{name:'exams.attempts',ordinal:2}])
+    assert.equal(targets[0].status,'ok')
+    assert.equal(targets[0].facts[0].examId,'e1')
+    // Incomplete or duplicated presented order stores nothing.
+    assert.equal(orderDisplayedExamFacts(retrieved,['e3','e1']),null)
+    assert.equal(orderDisplayedExamFacts(retrieved,['e3','e1','e1']),null)
+    assert.equal(orderDisplayedExamFacts(retrieved,undefined),null)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
