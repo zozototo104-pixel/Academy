@@ -27,10 +27,10 @@ function phase2ErrorResponse(e: unknown, fallback: string) {
   return NextResponse.json({ error: fallback }, { status: 500 })
 }
 
-function attemptTiming(startedAt: Date, durationMin: number) {
+function attemptTiming(startedAt: Date, durationMin: number, serverReceivedAt: Date) {
   const serverNow = new Date()
   const deadlineAt = new Date(new Date(startedAt).getTime() + durationMin * 60_000)
-  return { serverNow, deadlineAt, remainingSeconds: Math.max(0, Math.floor((+deadlineAt - +serverNow) / 1000)) }
+  return { serverNow, serverReceivedAt, deadlineAt, remainingSeconds: Math.max(0, Math.floor((+deadlineAt - +serverNow) / 1000)) }
 }
 
 async function loadInvitationByToken(token: string) {
@@ -67,6 +67,7 @@ async function loadInvitationByToken(token: string) {
 // الرابط وحده يفتح الامتحان؛ الأسئلة تُرسَل بالترتيب المخلط لهذه
 // المحاولة فقط، ومن غير الإجابة الصحيحة أبداً.
 export async function GET(req: NextRequest) {
+  const serverReceivedAt = new Date()
   try {
     const token = String(req.nextUrl.searchParams.get('token') || '').trim()
     if (!token) return NextResponse.json({ error: 'رابط الدعوة ناقص' }, { status: 400 })
@@ -104,7 +105,7 @@ export async function GET(req: NextRequest) {
       }
       // STARTED — use terms frozen at the moment this attempt began.
       const terms = parseComprehensiveAttemptTerms(attempt.questionSnapshot, exam)
-      const timing = attemptTiming(attempt.startedAt, terms.durationMin)
+      const timing = attemptTiming(attempt.startedAt, terms.durationMin, serverReceivedAt)
       if (timing.remainingSeconds <= 0) {
         await db.comprehensiveExamAttempt.updateMany({ where: { id: attempt.id, status: 'STARTED' }, data: { status: 'EXPIRED' } })
         return NextResponse.json({ error: 'انتهى وقت الامتحان', code: 'ATTEMPT_EXPIRED' }, { status: 410 })
@@ -176,7 +177,7 @@ export async function GET(req: NextRequest) {
       status: 'STARTED',
       attemptId,
       questions: display,
-      ...attemptTiming(startedAt, exam.durationMin),
+      ...attemptTiming(startedAt, exam.durationMin, serverReceivedAt),
       durationMin: exam.durationMin,
       passScore: exam.passScore,
       examTitle: exam.title,

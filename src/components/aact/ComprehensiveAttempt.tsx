@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { monotonicExamDeadline, displayExamSeconds } from '@/lib/comprehensive-exam-clock'
+import { monotonicExamDeadline, displayExamSeconds, examDeliveryUncertainty, examTimeRange, isConfirmedComprehensiveResult } from '@/lib/comprehensive-exam-clock'
 
 type DisplayQuestion = {
   questionId: string
@@ -16,6 +16,7 @@ type ExamState = {
   attemptId: string
   questions: DisplayQuestion[]
   monotonicDeadline: number
+  deliveryUncertainty: number
   durationMin: number
   passScore: number
   examTitle: string
@@ -55,7 +56,7 @@ export function ComprehensiveAttempt({ token, campus }: Props) {
   const [answers, setAnswers] = useState<Record<string, number | null>>({})
   const latestAnswers = useRef<Record<string, number | null>>({})
   const autoAttempt = useRef<string | null>(null)
-  const [remaining, setRemaining] = useState(0)
+  const [{ latest: remaining, earliest }, setRemaining] = useState({ latest: 0, earliest: 0 })
   const [submitting, setSubmitting] = useState(false)
   const submittedRef = useRef(false)
 
@@ -64,6 +65,8 @@ export function ComprehensiveAttempt({ token, campus }: Props) {
       if (submittedRef.current || !available) return
       submittedRef.current = true
       setSubmitting(true)
+      setError('')
+      const unconfirmed = 'لم نتأكّد من وصول نتيجة التسليم. أعد المحاولة من نفس الصفحة؛ إجاباتك لم تُمسح.'
       try {
         const r = await fetch(url ?? '/api/comprehensive-exams/attempt', {
           method: 'POST',
@@ -72,13 +75,15 @@ export function ComprehensiveAttempt({ token, campus }: Props) {
             ...(url ? { action: 'submit', invitationId, attemptId: exam?.attemptId } : { token }),
             answers: Object.entries(currentAnswers).map(([questionId, selectedOption]) => ({ questionId, selectedOption })),
           }),
-        })
-        const d = await r.json().catch(() => ({}))
-        if (backup.current && (r.ok || d?.code === 'ALREADY_SUBMITTED')) {
+        }).catch(() => { throw new Error(unconfirmed) })
+        const d = await r.json().catch(() => null)
+        const duplicate = d?.code === 'ALREADY_SUBMITTED'
+        if ((r.ok || duplicate) && !isConfirmedComprehensiveResult(d)) throw new Error(unconfirmed)
+        if (backup.current && (r.ok || duplicate)) {
           try { sessionStorage.removeItem(backup.current) } catch { /* optional storage */ }
         }
         if (!r.ok) {
-          if (d?.code === 'ALREADY_SUBMITTED') {
+          if (duplicate) {
             setResult({ score: d?.score ?? 0, passed: !!d?.passed, qualified: false, certificateSerial: null, qualificationError: null })
             return
           }
@@ -104,6 +109,7 @@ export function ComprehensiveAttempt({ token, campus }: Props) {
   useEffect(() => {
     if (!available || requested.current) return
     requested.current = true
+    const sentAt = performance.now()
     const request = url
       ? fetch(url, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'open', invitationId }) })
@@ -113,6 +119,7 @@ export function ComprehensiveAttempt({ token, campus }: Props) {
       .then(({ ok, d }) => {
         if (!ok) throw new Error(d?.error || 'تعذر فتح الامتحان')
         if (d?.status === 'GRADED') {
+          if (!isConfirmedComprehensiveResult(d)) throw new Error('تعذّر التحقّق من النتيجة. افتح الدعوة نفسها بعد عودة الاتصال.')
           setResult({
             score: d?.score ?? 0,
             passed: !!d?.passed,
@@ -137,16 +144,18 @@ export function ComprehensiveAttempt({ token, campus }: Props) {
         }
         const now = performance.now()
         const deadline = monotonicExamDeadline(d?.deadlineAt, d?.serverNow, now, d?.remainingSeconds ?? 0)
+        const uncertainty = examDeliveryUncertainty(sentAt, now, d?.serverReceivedAt, d?.serverNow) ?? 0
         setExam({
           attemptId: d?.attemptId,
           questions: Array.isArray(d?.questions) ? d.questions : [],
           monotonicDeadline: deadline,
+          deliveryUncertainty: uncertainty,
           durationMin: d?.durationMin ?? 0,
           passScore: d?.passScore ?? 60,
           examTitle: d?.examTitle || 'الامتحان الشامل',
           programTitle: d?.programTitle || '',
         })
-        setRemaining(displayExamSeconds(deadline, now))
+        setRemaining(examTimeRange(deadline, now, uncertainty))
       })
       .catch((err: any) => setError(err?.message || 'تعذر فتح الامتحان'))
       .finally(() => setLoading(false))
@@ -156,9 +165,9 @@ export function ComprehensiveAttempt({ token, campus }: Props) {
   useEffect(() => {
     if (!exam || result) return
     const tick = () => {
-      const seconds = displayExamSeconds(exam.monotonicDeadline, performance.now())
-      setRemaining(seconds)
-      if (seconds === 0 && autoAttempt.current !== exam.attemptId && !submittedRef.current) {
+      const clock = examTimeRange(exam.monotonicDeadline, performance.now(), exam.deliveryUncertainty)
+      setRemaining(current => current.latest === clock.latest && current.earliest === clock.earliest ? current : clock)
+      if (clock.latest === 0 && autoAttempt.current !== exam.attemptId && !submittedRef.current) {
         autoAttempt.current = exam.attemptId
         void submit(latestAnswers.current)
       }
@@ -237,8 +246,9 @@ export function ComprehensiveAttempt({ token, campus }: Props) {
         </div>
         <div className="text-left">
           <div className={`text-xl font-black tabular-nums ${remaining < 300 ? 'text-red-700' : 'text-teal-700'}`} dir="ltr">
-            {formatTime(remaining)}
+            {remaining > 0 && remaining - earliest > 1 ? `${formatTime(earliest)}–${formatTime(remaining)}` : formatTime(remaining)}
           </div>
+          {remaining > 0 && remaining - earliest > 1 && <p className="text-[11px] text-amber-800">الوقت تقريبي بسبب تأخّر الاتصال. لا تؤخّر التسليم.</p>}
           <div className="text-[11px] font-bold text-slate-500">
             أجبت عن {answeredCount} من {exam.questions.length} — النجاح {exam.passScore}%
           </div>
