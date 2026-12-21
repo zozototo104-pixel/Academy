@@ -126,3 +126,24 @@ test('targeted public catalogue finds programmes beyond its cap and keeps both s
   `], {cwd:process.cwd(),stderr:'pipe'})
   expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
 })
+
+test('a qualified search never confuses the same specialization across degrees', () => {
+  const p = Bun.spawnSync([process.execPath, '-e', String.raw`
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+    const row={titleAr:'الإدارة المالية',titleEn:null,credentialType:null,active:true,registrationStatus:'OPEN',admissionRules:{}}
+    mock.module('@/lib/db',()=>({db:{program:{findMany:async () => [
+      {...row,slug:'dip',category:'DIPLOMA'},
+      {...row,slug:'ms',category:'MASTERS'},
+      {...row,slug:'phd',category:'DOCTORATE'},
+    ]}}}))
+    const {readCampusCatalogFacts}=await import('./src/lib/campus-catalog-facts.ts')
+    const result=await readCampusCatalogFacts({focusTitles:['دبلوم الإدارة المالية','ماجستير الادارة الماليه']})
+    assert.deepEqual(result.programs.map(x=>x.category),['DIPLOMA','MASTERS'])
+    assert.deepEqual(result.search,{matched:2,unmatched:0})
+    const missing=await readCampusCatalogFacts({focusTitles:['شهادة دولية الإدارة المالية','ماجستير الادارة الماليه']})
+    assert.deepEqual(missing.programs.map(x=>x.category),['MASTERS'])
+    assert.deepEqual(missing.search,{matched:1,unmatched:1})
+  `], {cwd:process.cwd(),stderr:'pipe'})
+  expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
+})

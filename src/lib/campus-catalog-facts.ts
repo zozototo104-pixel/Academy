@@ -85,7 +85,13 @@ function normalizedTitle(value: string) {
     .replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 }
 
-function targetCatalogue<T extends { titleAr: string; titleEn: string | null }>(rows: T[], titles: readonly string[]) {
+const catalogueDegreePrefixes = [
+  ['شهاده دوليه', 'INTL_CERT'], ['الدبلوم', 'DIPLOMA'], ['دبلوم', 'DIPLOMA'],
+  ['الماجستير', 'MASTERS'], ['ماجستير', 'MASTERS'], ['الدكتوراه', 'DOCTORATE'],
+  ['دكتوراه مهنيه', 'DOCTORATE'], ['دكتوراه', 'DOCTORATE'],
+] as const
+
+function targetCatalogue<T extends { titleAr: string; titleEn: string | null; category: string }>(rows: T[], titles: readonly string[]) {
   const targets = [...new Set(titles.slice(0, 3)
     .map(title => normalizedTitle(title.slice(0, 120)))
     .filter(title => title.length >= 3 && title.split(' ').length <= 8))]
@@ -93,10 +99,13 @@ function targetCatalogue<T extends { titleAr: string; titleEn: string | null }>(
     row, names: [normalizedTitle(row.titleAr), normalizedTitle(row.titleEn ?? '')],
   }))
   const matches = targets.map(title => {
-    const words = title.split(' ')
+    const degree = catalogueDegreePrefixes.find(([prefix]) => title.startsWith(prefix + ' '))
+    const subject = degree ? title.slice(degree[0].length + 1) : title
+    const words = subject.split(' ')
     const ranked = indexed.flatMap(item => {
-      const exact = item.names.some(name => name === title)
-      const phrase = item.names.some(name => (' ' + name + ' ').includes(' ' + title + ' '))
+      if (degree && item.row.category !== degree[1]) return []
+      const exact = item.names.some(name => name === title || name === subject)
+      const phrase = item.names.some(name => (' ' + name + ' ').includes(' ' + subject + ' '))
       const allWords = item.names.some(name => words.every(word => (' ' + name + ' ').includes(' ' + word + ' ')))
       return exact || phrase || allWords ? [{ row: item.row, rank: exact ? 3 : phrase ? 2 : 1 }] : []
     })
