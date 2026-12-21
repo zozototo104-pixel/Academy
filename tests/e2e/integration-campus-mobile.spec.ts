@@ -76,7 +76,7 @@ test('employee chat keeps its draft and in-flight reply when switching mobile ta
   await page.route('**/api/campus/talk', async route => {
     calls++
     if (calls === 1) await new Promise<void>(resolve => { reply = resolve })
-    await route.fulfill({ json: { desk: 'research', source: 'records', answer: 'هذا الرد التجريبي من المكتب.' } })
+    await route.fulfill({ json: { desk: 'research', source: 'ai', answer: 'هذا الرد التجريبي من المكتب.' } })
   })
   await page.goto('/campus#desk=research', { waitUntil: 'domcontentloaded' })
   const panel = page.getByRole('region', { name: 'حوار مسؤولة البحوث والشهادات' })
