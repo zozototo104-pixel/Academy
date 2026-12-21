@@ -1,0 +1,233 @@
+import { expect, test } from 'bun:test'
+
+test('buildCampusPublicKnowledge excludes closed, QA, generic, unapproved units, restricted books, prices, and payment details', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+
+    let capturedWhere = null
+    mock.module('@/lib/db', () => ({
+      db: {
+        program: {
+          findMany: async args => {
+            capturedWhere = args
+            return [
+              {
+                slug: 'public-mba',
+                titleAr: 'الماجستير العام المفتوح',
+                titleEn: 'Public MBA',
+                category: 'MASTERS',
+                hours: 60,
+                price: 999,
+                active: true,
+                registrationStatus: 'OPEN',
+                admissionRules: {},
+                description: 'برنامج إداري عام منشور للجميع.',
+                learningPlan: { deferredEnrollmentEnabled: false, progressiveMaterialsEnabled: false },
+                books: [{ title: 'كتاب الإدارة المنشور', titleEn: 'Published Book', author: 'مؤلف عام' }],
+                units: [{ title: 'وحدة التخطيط المعتمدة', semester: 1 }],
+              },
+              {
+                slug: 'qa-full-journey-demo',
+                titleAr: 'برنامج جودة رحلة كاملة QA تجريبي',
+                titleEn: 'QA Full Journey Program Demo',
+                category: 'DIPLOMA',
+                hours: 10,
+                price: 123,
+                active: true,
+                registrationStatus: 'OPEN',
+                admissionRules: {},
+                description: 'QA_SECRET_PROGRAM',
+                learningPlan: null,
+                books: [{ title: 'كتاب QA مخفي', titleEn: '', author: '' }],
+                units: [{ title: 'وحدة QA مخفية', semester: 1 }],
+              },
+              {
+                slug: 'qa-sandbox-1',
+                titleAr: 'برنامج اختبار اصطناعي',
+                titleEn: 'QA Sandbox',
+                category: 'DIPLOMA',
+                hours: 10,
+                active: true,
+                registrationStatus: 'OPEN',
+                admissionRules: {},
+                description: 'QA_SANDBOX_SECRET',
+                learningPlan: null,
+                books: [],
+                units: [],
+              },
+              {
+                slug: 'academic-researcher-track',
+                titleAr: 'برنامج الباحث المغلق',
+                titleEn: 'Closed Researcher',
+                category: 'SERVICE',
+                hours: 20,
+                active: true,
+                registrationStatus: 'OPEN',
+                admissionRules: { researchIntakeApproved: false },
+                description: 'CLOSED_RESEARCHER_SECRET',
+                learningPlan: null,
+                books: [],
+                units: [],
+              },
+              {
+                slug: 'all-specializations-diploma',
+                titleAr: 'دبلوم كافة التخصصات',
+                titleEn: 'All Specializations',
+                category: 'DIPLOMA',
+                hours: 40,
+                active: true,
+                registrationStatus: 'OPEN',
+                admissionRules: {},
+                description: 'GENERIC_TRACK_SECRET',
+                learningPlan: null,
+                books: [],
+                units: [],
+              },
+              {
+                slug: 'restricted-cohort-program',
+                titleAr: 'برنامج دفعة مقيّدة',
+                titleEn: 'Restricted Cohort',
+                category: 'MASTERS',
+                hours: 50,
+                active: true,
+                registrationStatus: 'OPEN',
+                admissionRules: {},
+                description: 'برنامج مفتوح بوصف عام فقط.',
+                learningPlan: { deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true },
+                books: [{ title: 'RESTRICTED_BOOK_SECRET', titleEn: '', author: '' }],
+                units: [{ title: 'RESTRICTED_UNIT_SECRET', semester: 1 }],
+              },
+            ]
+          },
+        },
+        setting: { findMany: async () => [], findUnique: async () => null },
+      },
+    }))
+    mock.module('@/lib/payments', () => ({
+      getGatewayConfig: async () => { throw new Error('payment config must not be read') },
+      paymentDiagnostics: async () => { throw new Error('payment diagnostics must not be read') },
+    }))
+    mock.module('@/lib/academic-research', () => ({
+      ACADEMIC_RESEARCHER_SLUG: 'academic-researcher-track',
+      isAcademicResearchIntakeOpen: p => p.active && p.registrationStatus === 'OPEN' && p.admissionRules?.researchIntakeApproved === true,
+    }))
+    const { buildCampusPublicKnowledge } = await import('./src/lib/platform-agent')
+    const out = await buildCampusPublicKnowledge('الماجستير العام المفتوح')
+
+    assert.equal(capturedWhere.where.active, true)
+    assert.equal(capturedWhere.where.registrationStatus, 'OPEN')
+    assert.equal(capturedWhere.select.units.where.status, 'APPROVED')
+    assert.equal(capturedWhere.select.price, undefined)
+    assert.equal(capturedWhere.select._count, undefined)
+    assert.ok(out.includes('الماجستير العام المفتوح'))
+    assert.ok(out.includes('كتاب الإدارة المنشور'))
+    assert.ok(out.includes('وحدة التخطيط المعتمدة'))
+    assert.ok(out.includes('برنامج دفعة مقيّدة'))
+    for (const forbidden of [
+      'QA_SECRET_PROGRAM', 'QA_SANDBOX_SECRET', 'CLOSED_RESEARCHER_SECRET',
+      'GENERIC_TRACK_SECRET', 'RESTRICTED_BOOK_SECRET', 'RESTRICTED_UNIT_SECRET',
+      '999', '123', 'USDT', 'Binance', 'IBAN', 'دولار',
+    ]) {
+      assert.ok(!out.includes(forbidden), 'unexpected leak: ' + forbidden)
+    }
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
+
+test('/api/campus/talk enables AI for visitor, unverified public, student public/lesson, and keeps personal/staff/disabled on records', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+    mock.module('next/server', () => ({ NextResponse: Response, NextRequest: Request }))
+    mock.module('@/lib/campus-hub', () => ({
+      deskProfile: async () => ({ voice: false, ai: true, faq: [], instructions: '' }),
+      countCampus: async () => null,
+    }))
+    mock.module('@/lib/campus-rate-limit', () => ({ campusRateLimitResponse: async () => null }))
+    mock.module('@/lib/campus-access', () => ({ voicePermission: async () => null, automaticVoice: async () => false }))
+
+    let currentContext = { name: null, role: 'GUEST', programs: [], cards: [] }
+    mock.module('@/lib/campus-context', () => ({
+      readCampusContext: async () => currentContext,
+      applicationLabels: {},
+    }))
+    mock.module('@/lib/platform-agent', () => ({
+      buildCampusPublicKnowledge: async () => 'PUBLIC_ONLY',
+      buildPlatformAgentSystem: (role, data) => role + ' ' + data,
+    }))
+    mock.module('@/lib/campus-lesson', () => ({
+      findCampusLesson: async () => ({ title: 'التعلم النشط', answer: 'وحدة منشورة: التعلم النشط' }),
+    }))
+    let calls = 0
+    let llmReply = 'يمكنك مقارنة النمطين من حيث التوقيت والتوجيه المباشر قبل اختيار البرنامج.'
+    mock.module('@/lib/text-ai', () => ({
+      textAiComplete: async input => {
+        calls++
+        assert.equal(input.confirmedFreeOnly, true)
+        assert.equal(input.storedFreeRankingOnly, true)
+        assert.ok(!/987|PRIVATE_NAME|رقم هويتي/.test(JSON.stringify(input)))
+        return llmReply
+      },
+    }))
+
+    const { POST } = await import('./src/app/api/campus/talk/route')
+    const ask = async (desk, question, programId) => {
+      const res = await POST(new Request('https://campus.invalid/api/campus/talk', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ desk, question, programId }),
+      }))
+      return res.json()
+    }
+
+    // 1. GUEST public
+    currentContext = { name: null, role: 'GUEST', programs: [], cards: [] }
+    assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟')).source, 'ai')
+
+    // 2. VISITOR (signed-in visitor) public
+    currentContext = { name: 'زائر', role: 'VISITOR', programs: [], cards: [] }
+    assert.equal((await ask('finance-scholarships', 'ما الفرق بين المنحة والإعفاء؟')).source, 'ai')
+
+    // 3. UNVERIFIED public allowed, personal blocked (verify-email)
+    currentContext = { name: 'غير مؤكد', role: 'UNVERIFIED', programs: [], cards: [] }
+    assert.equal((await ask('admissions-officer', 'ما البرامج المتاحة؟')).source, 'ai')
+    const callsAfterUnverifiedPublic = calls
+    assert.equal((await ask('finance-scholarships', 'كم فاتورتي؟')).source, 'records')
+    assert.equal(calls, callsAfterUnverifiedPublic)
+
+    // 4. STUDENT with applicantOnly waiting program can still ask conceptual public questions & lesson
+    currentContext = {
+      name: 'PRIVATE_NAME',
+      role: 'STUDENT',
+      programs: [
+        { id: 'p-wait', title: 'برنامج منتظر', studyMode: 'HUMAN_LECTURER', state: 'waiting', applicantOnly: true, supervisor: null },
+        { id: 'p-act', title: 'برنامج نشط', studyMode: 'AI_SELF_STUDY', state: 'active', study: true, supervisor: null },
+      ],
+      cards: [{ desk: 'finance-scholarships', programId: 'p-act', title: 'فاتورة', detail: '987 USD', label: 'مراجعة الفاتورة', href: '/dashboard?tab=payments' }],
+    }
+    assert.equal((await ask('admissions-officer', 'شو الفرق بين الدراسة الذاتية والمحاضر البشري؟')).source, 'ai')
+    assert.equal((await ask('lecturer', 'اشرحلي وحدة التعلم النشط', 'p-act')).source, 'ai')
+
+    // 5. Personal questions, staff, disabled, PII, and unsafe LLM outputs stay on records
+    const beforeBlocked = calls
+    assert.equal((await ask('finance-scholarships', 'كم علي؟', 'p-act')).source, 'records')
+    assert.equal((await ask('exams-appeals', 'كم محاولاتي؟', 'p-act')).source, 'records')
+    assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟ رقم هويتي 12345678')).source, 'records')
+    currentContext = { name: 'موقوف', role: 'DISABLED', programs: [], cards: [] }
+    assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟')).source, 'records')
+    currentContext = { name: 'مشرف', role: 'SUPERVISOR', programs: [], staffSummary: 'طلابك 3', cards: [] }
+    assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟')).source, 'records')
+    currentContext = { name: 'مدير', role: 'ADMIN', admin: true, programs: [], staffSummary: 'إدارة', cards: [] }
+    assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟')).source, 'records')
+    assert.equal(calls, beforeBlocked) // PII, personal, disabled, supervisor, and admin all stayed off the LLM
+
+    // Unsafe LLM output containing digits or URL falls back to records
+    currentContext = { name: null, role: 'GUEST', programs: [], cards: [] }
+    llmReply = 'الرسوم 500 دولار عبر https://example.invalid'
+    assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟')).source, 'records')
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

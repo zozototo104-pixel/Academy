@@ -9,6 +9,38 @@ export const dynamic = 'force-dynamic'
 
 const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' }
 
+function normalizePublicText(value: string) {
+  return value.normalize('NFKC').toLowerCase()
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/[ً-ْـٰ]/g, '')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+const RECORDS_ONLY_INTENTS = new Set([
+  'verify-email', 'disabled', 'researcher', 'choose-program', 'exam-records', 'raise-result',
+  'staff', 'status', 'payment-history', 'support', 'clarify',
+  'monitor', 'switch-study', 'admin-payments', 'personal-meetings',
+])
+const PUBLIC_STUDENT_QUESTION = /^(?:ما الفرق|شو الفرق|الفرق بين|ما المقصود|ما معني|شو معني|اشرح ?لي|اشرح |فهمني|وضح ?لي|كيف اختار التخصص|كيف تعمل|ما شروط|كيف اكتب خطه البحث)/
+const PERSONAL_RECORD_TERM = /محاولاتي|درجتي|علامتي|حسابي|فاتورتي|فواتيري|شهادتي|شهاداتي|طلبي|برنامجي|مشرفي|سجلي|معدلي|نتيجتي|امتحاناتي|امتحاني|محاضراتي|محاضرتي|واجباتي|تقدمي|مواعيدي|رسالتي|دفعتي/
+
+function isCampusPublicExplainable(
+  role: string | undefined,
+  question: string,
+  intent: string | undefined,
+) {
+  if (role === 'DISABLED' || role === 'ADMIN' || role === 'SUPERVISOR') return false
+  if (intent && RECORDS_ONLY_INTENTS.has(intent)) return false
+  if (!role || role === 'GUEST' || role === 'VISITOR' || role === 'UNVERIFIED') return true
+  if (role !== 'STUDENT') return false
+  if (intent === 'lesson') return true
+  const normalized = normalizePublicText(question)
+  return PUBLIC_STUDENT_QUESTION.test(normalized) && !PERSONAL_RECORD_TERM.test(normalized)
+}
+
 export async function POST(request: NextRequest) {
   if (request.headers.get('sec-fetch-site') === 'cross-site' ||
       !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') || '')) {
@@ -46,11 +78,7 @@ export async function POST(request: NextRequest) {
     }
     // Only a public question can be explained externally. A personal question
     // starts with the live answer, even when a similar FAQ exists.
-    const publicQuestion = !context.role || context.role==='GUEST' ||
-      (context.role==='STUDENT' && !context.programs.some(p=>p.applicantOnly) &&
-        /^(?:ما الفرق بين|ما المقصود ب|ما معنى|اشرح لي|كيف أختار التخصص)/.test(query.question) &&
-        !/محاولاتي|درجتي|حسابي|فاتورتي|شهادتي|طلبي|برنامجي|مشرفي|سجلي|معدلي|نتيجتي/.test(query.question) &&
-        !['researcher','choose-program','exam-records','raise-result','staff','status','payment-history','support','lesson'].includes(reply.intent ?? ''))
+    const publicQuestion = isCampusPublicExplainable(context.role, query.question, reply.intent)
     const approved=publicQuestion ? profile?.faq.find(pair=>pair.q===query.question) : undefined
     // The account-specific answer is already assembled locally.
     const response = publicQuestion && profile?.ai!==false && target?.ai!==false
