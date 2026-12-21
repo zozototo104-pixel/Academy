@@ -431,3 +431,77 @@ test('official support status becomes private typed facts; unavailable is never 
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('official finance facts wire after the plan, proof is not payment, ordinals keep every target', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const sent=[]
+    let calls=0
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++; sent.push(JSON.stringify(opts))
+      if(calls===1) return JSON.stringify({tools:[
+        {name:'exams.attempts',ordinal:1},{name:'exams.attempts',ordinal:2},
+        {name:'exams.attempts',ordinal:2},{name:'finance.invoices'}],excluded:[]})
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب سجلك: '+tokens.join('؛ ')
+    }}))
+    const {composeCampusReply,financeFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    const plan={tools:[{name:'finance.invoices'}],excluded:[]}
+    const ok={status:'ok',scope:'account',truncated:true,invoices:[
+      {invoiceNo:'INV-SECRET-1',programId:'p',purpose:'TUITION',paymentStatus:'UNPAID',
+       proofStatus:'PENDING',amountCents:8800,currency:'USD',refundStatus:null},
+      {invoiceNo:'INV-SECRET-2',programId:'p',purpose:'APPLICATION_FEE',paymentStatus:'UNPAID',
+       proofStatus:'ACCEPTED',amountCents:3000,currency:'USD',refundStatus:null},
+      {invoiceNo:'INV-SECRET-3',programId:'p',purpose:'TUITION',paymentStatus:'PAID',
+       proofStatus:null,amountCents:5000,currency:'USD',refundStatus:'REQUESTED'},
+    ]}
+    const facts=financeFactsToTypedFacts(ok,plan)
+    const joined=facts.map(f=>f.value).join('\\n')
+    assert.match(joined,/INV-SECRET-1.*غير مدفوعة.*88\\.00 USD/)
+    // Proof pending/accepted is not payment and never says pay again.
+    assert.match(joined,/إثبات.*بانتظار مراجعة الإدارة.*ليس سداد/)
+    assert.match(joined,/لا حاجة لإعادة الدفع/)
+    assert.match(joined,/INV-SECRET-3.*مدفوعة.*طلب الاسترداد قيد مراجعة الإدارة/)
+    // Truncated: older invoices are neither summed nor denied.
+    assert.match(joined,/أقدم.*غير ظاهرة/)
+    assert.ok(facts.every(f=>f.source==='official-finance-record'&&!f.ref))
+    assert.deepEqual(financeFactsToTypedFacts(ok,{tools:[],excluded:[]}),[])
+    assert.deepEqual(financeFactsToTypedFacts(ok,{tools:[{name:'finance.invoices'}],excluded:['finance']}),[])
+    const denied=financeFactsToTypedFacts({status:'not_accessible'},plan)
+    assert.equal(denied.length,1)
+    assert.doesNotMatch(denied[0].value,/\\d/)
+    assert.throws(()=>financeFactsToTypedFacts({status:'unavailable'},plan),/CAMPUS_FINANCE_FACTS_UNAVAILABLE/)
+    const empty=financeFactsToTypedFacts({status:'ok',scope:'account',truncated:false,invoices:[]},plan)
+    assert.match(empty[0].value,/لا تظهر لك فواتير/)
+    // «للأول والثاني» keeps both targets of the same tool; the duplicate
+    // ordinal collapses by tool+target, not by tool name alone.
+    const executed=[]
+    const out=await composeCampusReply(
+      {desk:'exams-appeals',question:'كم محاولة بقيت للأول والثاني؟ وشو وضع فواتيري؟'},
+      {desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async p=>{executed.push(p);return financeFactsToTypedFacts(ok,p)}})
+    assert.equal(out.source,'ai')
+    assert.deepEqual(executed[0].tools,[
+      {name:'exams.attempts',ordinal:1},{name:'exams.attempts',ordinal:2},{name:'finance.invoices'}])
+    assert.match(sent[0],/ordinals[^0-9]*1,2\\]/)
+    // Private invoice values stay behind tokens, never reach the provider.
+    assert.doesNotMatch(sent.join('\\n'),/INV-SECRET|88\\.00/)
+    // A date is not an ordinal; «رقم ٢» is.
+    calls=0; sent.length=0
+    await composeCampusReply(
+      {desk:'exams-appeals',question:'امتحان ديسمبر 2026 كم محاولة بقيت له؟'},
+      {desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async()=>[{type:'exam_attempts',value:'المتبقي محاولة',source:'exam-record'}]})
+    assert.match(sent[0],/ordinals[^0-9]*\\]/)
+    calls=0; sent.length=0
+    await composeCampusReply(
+      {desk:'exams-appeals',question:'امتحان رقم ٢ كم محاولة بقيت له؟'},
+      {desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async()=>[{type:'exam_attempts',value:'المتبقي محاولة',source:'exam-record'}]})
+    assert.match(sent[0],/ordinals[^0-9]*2\\]/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

@@ -74,9 +74,22 @@ export type ComposeOptions = { privateValues?: (string | null | undefined)[]; ap
 const toolDomain = (name: string) => name.split('.')[0]
 function semanticRepresentation(query: Question, reply: Reply, history: string[]) {
   const text = [query.question, ...history].join(' ')
-  const ordinal = /الثاني|التاني|ثانيهم|2/.test(query.question) ? 2
-    : /الأول|الاول|أولهم|1/.test(query.question) ? 1
-    : /الثالث|التالت|3/.test(query.question) ? 3 : undefined
+  // Every ordinal target in order of mention («للأول والثاني» keeps both).
+  // A bare number is never an ordinal («امتحان ديسمبر 2026» has none);
+  // «رقم ٢» / «رقم 2» is. The question text itself stays local.
+  const ordinalWords: [RegExp, number][] = [
+    [/الأول|للأول|الاول|أولهم|الأولى|للأولى/g, 1], [/الثاني|للثاني|التاني|ثانيهم|الثانية|للثانية/g, 2],
+    [/الثالث|للثالث|التالت|الثالثة/g, 3], [/الرابع|للرابع|الرابعة/g, 4], [/الخامس|للخامس|الخامسة/g, 5],
+  ]
+  const mentions: { at: number; ordinal: number }[] = []
+  for (const [word, ordinal] of ordinalWords)
+    for (const hit of query.question.matchAll(word)) mentions.push({ at: hit.index, ordinal })
+  for (const hit of query.question.matchAll(/رقم\s*([0-9٠-٩۰-۹]{1,2})(?![0-9٠-٩۰-۹])/g)) {
+    const ordinal = Number(hit[1].replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/[۰-۹]/g, d => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))))
+    if (ordinal >= 1 && ordinal <= 20) mentions.push({ at: hit.index, ordinal })
+  }
+  const ordinals = [...new Set(mentions.sort((a, b) => a.at - b.at).map(m => m.ordinal))]
   const domainTerms: [string, RegExp][] = [
     ['finance', /فاتور|مالي|دفع|سداد|قسط/], ['exams', /امتحان|اختبار|التماس/],
     ['assignments', /واجب|تكليف/], ['lectures', /محاضر/], ['certificates', /شهاد/],
@@ -94,7 +107,7 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
     if (wanted.length) for (const d of mentioned) if (!wanted.includes(d)) excluded.add(d)
   }
   return {
-    desk: reply.desk, intent: reply.intent ?? 'general', ordinal, excluded: [...excluded],
+    desk: reply.desk, intent: reply.intent ?? 'general', ordinals, excluded: [...excluded],
     dimensions: publicTopics(query.question, reply.intent ?? 'general'),
     historyTopics: [...new Set(history.flatMap(h => visits.filter(v => v.match.test(h)).map(v => v.label)))],
     followUp: history.length > 0,
@@ -117,10 +130,14 @@ function parseSemanticPlan(raw: string, excluded: string[]): CampusSemanticPlan 
     for (const item of Array.isArray(value.tools) ? value.tools : []) {
       const call = item as { name?: unknown; ordinal?: unknown }
       if (typeof call.name !== 'string' || !(CAMPUS_TOOL_NAMES as readonly string[]).includes(call.name)) continue
-      if (banned.has(toolDomain(call.name)) || seen.has(call.name)) continue
-      seen.add(call.name)
+      if (banned.has(toolDomain(call.name))) continue
       const ordinal = Number.isInteger(call.ordinal) && Number(call.ordinal) >= 1 && Number(call.ordinal) <= 20
         ? Number(call.ordinal) : undefined
+      // Dedupe by tool + target, never by tool name alone: «للأول والثاني»
+      // is the same tool twice with two different targets.
+      const key = call.name + ':' + (ordinal ?? '')
+      if (seen.has(key)) continue
+      seen.add(key)
       tools.push({ name: call.name as CampusToolName, ...(ordinal ? { ordinal } : {}) })
       if (tools.length >= 6) break
     }
@@ -153,7 +170,8 @@ function factDomain(type: string) {
 }
 
 export function typedFactsFromAuthorizedReply(reply: Reply, plan: CampusSemanticPlan): CampusTypedFact[] {
-  const classify = (line: string) => /فاتور|مبلغ|دفع|سداد|قسط/.test(line) ? 'invoice'
+  const classify = (line: string) => /قسط|تقسيط/.test(line) && !/فاتور/.test(line) ? 'installment_status'
+    : /فاتور|مبلغ|دفع|سداد|قسط/.test(line) ? 'invoice'
     : /محاول/.test(line) || (/متبقي/.test(line) && !/مقعد|رصيد|مبلغ/.test(line)) ? 'exam_attempts'
     : /مقفل|مغلق|ينتظر|اعتماد نتيجة/.test(line) ? 'exam_lock_reason'
     : /التماس|اعتراض/.test(line) ? 'appeal_eligibility'
@@ -284,6 +302,72 @@ export function supportFactsToTypedFacts(
   return (['requests', 'complaints'] as const).map(kind => ({
     type: 'support_status', source: 'official-support-record', value: describe(kind),
   }))
+}
+
+// الملك's official finance read (readCampusFinanceFacts): the verified
+// student's own invoices only, invoice state kept separate from the latest
+// proof state. Amounts and invoice numbers are private record values, so
+// they stay behind fact tokens and are restored locally; only the type
+// reaches the provider. A pending/accepted proof is not payment and never
+// means «pay again»; a truncated list neither sums nor denies older
+// invoices. No payable action is decided or opened here.
+export type CampusFinanceRead =
+  | { status: 'ok'; scope: 'program' | 'account'; truncated: boolean; invoices: readonly {
+      invoiceNo: string; programId: string | null; purpose: string
+      paymentStatus: string; proofStatus: 'PENDING' | 'ACCEPTED' | 'REJECTED' | null
+      amountCents: number | null; currency: string | null; refundStatus: string | null }[] }
+  | { status: 'not_accessible' }
+  | { status: 'unavailable' }
+
+export function financeFactsToTypedFacts(
+  read: CampusFinanceRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('finance') ||
+      !plan.tools.some(tool => tool.name === 'finance.invoices')) return []
+  // Read failure is not «no invoices»: throw for the honest
+  // retrieval_failed reply, exactly like the exam and support tools.
+  if (read.status === 'unavailable') throw new Error('CAMPUS_FINANCE_FACTS_UNAVAILABLE')
+  if (read.status === 'not_accessible') return [{ type: 'invoice_status',
+    source: 'official-finance-record',
+    value: 'بيانات فواتيرك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
+  if (read.status !== 'ok') throw new Error('CAMPUS_FINANCE_FACTS_UNAVAILABLE')
+  const purposeAr: Record<string, string> = {
+    APPLICATION_FEE: 'رسوم التقديم وحجز المقعد', TUITION: 'رسوم دراسية',
+    ACCREDITATION_APP: 'رسوم طلب الاعتماد', ACCREDITATION: 'رسوم الاعتماد',
+  }
+  const refundAr: Record<string, string> = {
+    REQUESTED: 'طلب الاسترداد قيد مراجعة الإدارة ولم يُصرف بعد',
+    APPROVED: 'اعتُمد طلب الاسترداد وبانتظار الصرف',
+    PAID: 'صُرف الاسترداد', REJECTED: 'رُفض طلب الاسترداد وبقي الإيصال قائمًا',
+  }
+  const describe = (invoice: (typeof read.invoices)[number]) => {
+    const amount = invoice.amountCents !== null && invoice.currency
+      ? '؛ المبلغ ' + (invoice.amountCents / 100).toFixed(2) + ' ' + invoice.currency : ''
+    const head = 'فاتورة ' + invoice.invoiceNo +
+      ' (' + (purposeAr[invoice.purpose] ?? 'رسوم مسجلة') + '): '
+    if (invoice.paymentStatus === 'PAID') return head + 'مدفوعة' + amount +
+      (invoice.refundStatus ? '؛ ' + (refundAr[invoice.refundStatus] ?? 'حالة طلب الاسترداد مسجلة في السجل') : '')
+    if (invoice.paymentStatus === 'WAIVED') return head + 'مُعفاة' + amount
+    // UNPAID: the proof state never upgrades the invoice to paid.
+    const proof = invoice.proofStatus === 'PENDING'
+      ? '؛ إثبات الدفع بانتظار مراجعة الإدارة، والإثبات وحده ليس سدادًا مؤكدًا على الفاتورة، ولا حاجة لإعادة الدفع أثناء انتظار المراجعة'
+      : invoice.proofStatus === 'ACCEPTED'
+      ? '؛ إثبات الدفع مقبول إداريًا، لكن حالة الفاتورة ما تزال غير مدفوعة في السجل، فالإثبات المقبول وحده ليس تسجيل سداد، ولا حاجة لإعادة الدفع قبل مراجعة الإدارة للسجل'
+      : invoice.proofStatus === 'REJECTED'
+      ? '؛ رُفض إثبات الدفع المرفوع، ويلزم إثبات جديد عبر ملف الفاتورة الرسمي'
+      : ''
+    return head + 'غير مدفوعة' + amount + proof
+  }
+  const out: CampusTypedFact[] = read.invoices.map(invoice => ({
+    type: 'invoice_status', source: 'official-finance-record', value: describe(invoice),
+  }))
+  if (!out.length && !read.truncated) out.push({ type: 'invoice_status',
+    source: 'official-finance-record',
+    value: 'لا تظهر لك فواتير مسجلة في النطاق المختار' })
+  if (read.truncated) out.push({ type: 'invoice_status',
+    source: 'official-finance-record',
+    value: 'هذه أحدث الفواتير الظاهرة فقط، وقد توجد فواتير أقدم غير ظاهرة هنا؛ لا يُجمع ولا يُنفى ما لم يظهر في هذه القائمة' })
+  return out
 }
 
 // The displayed exam order is the order the phrasing actually presented
