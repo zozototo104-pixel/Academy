@@ -558,7 +558,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       const grantLines = asksGrant ? [
         ...grants.map(c=>c.title+' · '+c.detail),
         ...waiverBills.map(c=>'إعفاء فاتورتك: '+c.title+' · '+c.detail),
-        ...(/كيف (?:اقدم|استفيد)|اقدم عليها|التقديم عليها/.test(text) ? grantStepsFor(true) : []),
+        ...(/كيف (?:اقدم|استفيد)|اقدم عليها|التقديم عليها/.test(text) ? [grantStepsFor(true)] : []),
         ...(grants.length || waiverBills.length ? [] :
           [context.grantStatus === 'disabled' ? 'قائمة المنح غير مفعّلة في بيئة المعاينة هذه، فلا أستطيع تسمية منح منها الآن.'
             : context.grantStatus === 'unverified' ? 'تعذّر التحقق من منح هذا البرنامج الآن، فلا أستطيع تأكيد وجود منحة أو عدمها.'
