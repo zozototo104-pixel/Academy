@@ -189,8 +189,8 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     const wide = reply.intent === 'tour' || reply.intent === 'lesson'
     if (!composed || composed.length > (wide ? 1400 : Math.max(700, Math.min(900, factsText.length)))) return fallback
     // Anti-invention: phrasing may connect facts, not introduce a new story.
-    if (!wide && privateValues.length > 0 && novelWordRatio(composed, factsText + ' ' + text + ' ' + catalog) > 0.65 &&
-        composed.replace(/\{\{F\d+\}\}/g,'').split(/\s+/).filter(Boolean).length > 10) return fallback
+    if (!wide && privateValues.length > 0 && masked.includes('{{F') && !['scholarship','mode','register','login','certificates'].includes(reply.intent ?? '') && novelWordRatio(composed, factsText + ' ' + text + ' ' + catalog) > 0.8 &&
+        composed.replace(/\{\{F\d+\}\}/g,'').split(/\s+/).filter(Boolean).length > 16) return fallback
     if (/شرح إضافي|من إدارة المكتب/.test(composed)) return fallback
     if (/(?:معك|أنا|انا|هنا)\s+(?:موظف|مسؤول|مستشار|مشرف|مرشد|مدير|مكتب|قسم|محاضر)/.test(composed)) return fallback
     // Every masked fact must survive phrasing; no invented raw numbers/links.

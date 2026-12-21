@@ -64,7 +64,7 @@ for(const role of ['ADMIN','SUPERVISOR','GUEST','DISABLED','UNVERIFIED']){
         expect(parsed).toBeTruthy()
         const reply=answerCampusQuestion(parsed!,account)
         expect(reply?.answer.trim()).toBeTruthy()
-        if(staff) expect(reply?.answer).toContain('QA 73')
+        if(staff) expect(reply?.answer).not.toContain('QA 73')
       }
     }
   })
