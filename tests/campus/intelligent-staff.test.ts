@@ -1744,8 +1744,16 @@ test('catalogue dialogue targets only titles named in the question and never den
     import assert from 'node:assert/strict'
     const {catalogFocusTitles,catalogFactsToTypedFacts}=await import('./src/lib/campus-agent')
     assert.deepEqual(catalogFocusTitles('قارن بين دبلوم إدارة الأزمات ودبلوم الموارد البشرية من حيث الرسوم'),
-      ['إدارة الأزمات','الموارد البشرية'])
-    assert.deepEqual(catalogFocusTitles('شو رسوم دبلوم إدارة الأزمات؟'),['إدارة الأزمات'])
+      ['دبلوم إدارة الأزمات','دبلوم الموارد البشرية'])
+    assert.deepEqual(catalogFocusTitles('شو رسوم دبلوم إدارة الأزمات؟'),['دبلوم إدارة الأزمات'])
+    // Same specialization at two degrees stays two distinct sides, and
+    // stop words match whole words only: فيزياء/معلوماتية are subjects,
+    // not the stop words في/معلومات they happen to start with.
+    assert.deepEqual(catalogFocusTitles('قارن دبلوم الإدارة المالية وماجستير الإدارة المالية'),
+      ['دبلوم الإدارة المالية','ماجستير الإدارة المالية'])
+    assert.deepEqual(catalogFocusTitles('شو رسوم ماجستير فيزياء تطبيقية؟'),['ماجستير فيزياء تطبيقية'])
+    assert.deepEqual(catalogFocusTitles('شو رسوم ماجستير معلوماتية صحية؟'),['ماجستير معلوماتية صحية'])
+    assert.deepEqual(catalogFocusTitles('شو معلومات عن ماجستير إدارة الأعمال؟'),['ماجستير إدارة الأعمال'])
     assert.deepEqual(catalogFocusTitles('قارن بين «إدارة الأزمات» و«الموارد البشرية»'),
       ['إدارة الأزمات','الموارد البشرية'])
     assert.deepEqual(catalogFocusTitles('شو البرامج المفتوحة للتسجيل؟ قارن بينها'),[])
@@ -1762,6 +1770,17 @@ test('catalogue dialogue targets only titles named in the question and never den
     assert.match(partial[0].value,/دبلوم إدارة الأزمات/)
     assert.match(partial.at(-1).value,/طرف.*لم يظهر/)
     assert.match(partial.at(-1).value,/لا يُخترع/)
+    // An invalid quoted name reaches the source as a target it filters
+    // out (search 0/0): that is named invalid, never an empty catalogue.
+    // A genuinely empty catalogue (no search) keeps its own wording.
+    assert.deepEqual(catalogFocusTitles('كم مدة «!!!»؟'),['!!!'])
+    const invalid=catalogFactsToTypedFacts({status:'ok',truncated:false,programs:[],
+      search:{matched:0,unmatched:0}},plan)
+    assert.match(invalid[0].value,/غير صالح/)
+    assert.doesNotMatch(invalid[0].value,/لا تظهر برامج دراسية مفتوحة/)
+    assert.doesNotMatch(invalid[0].value,/لم يظهر.*العروض المفتوحة المطابقة/)
+    const empty=catalogFactsToTypedFacts({status:'ok',truncated:false,programs:[]},plan)
+    assert.match(empty[0].value,/لا تظهر برامج دراسية مفتوحة/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

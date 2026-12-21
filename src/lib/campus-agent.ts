@@ -628,11 +628,17 @@ export type CampusCatalogRead =
 // catalogue limit. Only quoted titles and category/programme phrases
 // («دبلوم إدارة الأزمات», «برنامج إدارة المشاريع») count; a generic
 // catalogue question extracts nothing and keeps the full open list.
-// The category word itself is dropped because the source matches title
-// words and a title may not carry its category. Nothing here reads the
-// asker's record, and the extracted phrases stay on the server.
+// A named degree (دبلوم/ماجستير/دكتوراه/شهادة) is preserved in the
+// target because the source distinguishes degrees of the same
+// specialization; only the generic برنامج/تخصص is dropped. Stop words
+// match whole words only, so فيزياء/معلوماتية are subjects, not the
+// stop words في/معلومات. An invalid quoted name («!!!») still passes
+// through so the source reports it as an unsearchable target (search
+// 0/0) instead of the dialogue guessing; the adapter names it invalid.
+// Nothing here reads the asker's record, and the extracted phrases
+// stay on the server.
 export function catalogFocusTitles(question: string): string[] {
-  const stop = /^(?:من|حيث|مع|في|عن|إلى|على|كم|شو|هل|الفرق|مقارنة|قارن|بين|بدي|أريد|اريد|عايز|ما|هي|هو|رسوم|سعر|أسعار|تكلفة|ساعات|مدة|شروط|المفتوح|المفتوحة|المتاح|المتاحة|التسجيل|الدراسة|العامة|المعلنة|حاليا|حاليًا|الآن|ممكن|أعرف|اعرف|خبرني|احكيلي|تفاصيل|معلومات|قبول|التحاق|يناسبني|أختار|اختار)/
+  const stop = /^(?:من|حيث|مع|في|عن|إلى|على|كم|شو|هل|الفرق|مقارنة|قارن|بين|بدي|أريد|اريد|عايز|ما|هي|هو|رسوم|سعر|أسعار|تكلفة|ساعات|مدة|شروط|المفتوح|المفتوحة|المتاح|المتاحة|التسجيل|الدراسة|العامة|المعلنة|حاليا|حاليًا|الآن|ممكن|أعرف|اعرف|خبرني|احكيلي|تفاصيل|معلومات|قبول|التحاق|يناسبني|أختار|اختار)$/
   const found: string[] = []
   const push = (phrase: string) => {
     const clean = phrase.trim().replace(/\s+/g, ' ')
@@ -640,14 +646,18 @@ export function catalogFocusTitles(question: string): string[] {
   }
   for (const hit of question.matchAll(/[«"]([^«»"]{3,80})[»"]/g)) push(hit[1])
   if (found.length) return found.slice(0, 3)
-  const phrase = /(?:^|\s)(?:و)?(?:دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)\s+([\p{L}]+(?:\s+(?!و(?:دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)\s)[\p{L}]+){0,3})/gu
+  const phrase = /(?:^|\s)(?:و)?(دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)\s+([\p{L}]+(?:\s+(?!و(?:دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)\s)[\p{L}]+){0,3})/gu
   for (const hit of question.matchAll(phrase)) {
     const words: string[] = []
-    for (const word of hit[1].split(/\s+/)) {
+    for (const word of hit[2].split(/\s+/)) {
       if (stop.test(word) || /^و(?:دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)$/.test(word)) break
       words.push(word)
     }
-    if (words.length && words.join(' ').length >= 3) push(words.join(' '))
+    if (words.length && words.join(' ').length >= 3) {
+      const degree = hit[1] === 'شهادة' ? 'شهادة دولية'
+        : hit[1] === 'برنامج' || hit[1] === 'تخصص' ? '' : hit[1]
+      push((degree ? degree + ' ' : '') + words.join(' '))
+    }
     if (found.length >= 3) break
   }
   return found.slice(0, 3)
@@ -718,6 +728,14 @@ export function catalogFactsToTypedFacts(
         '؛ ظهوره في القائمة ليس حجز مقعد ولا قبولًا، والرسوم المنشورة ليست رصيدك الشخصي ولا إعفاءً ولا قرار دفع',
     }
   })
+  // A target the source filtered out as unsearchable (search 0/0, e.g.
+  // an invalid quoted name) is named invalid: it was never searched,
+  // so it is neither a missing side nor an empty catalogue.
+  if (read.search && read.search.matched === 0 && read.search.unmatched === 0)
+    out.push({ type: 'program_catalog', source: 'official-public-catalog',
+      value: 'الاسم المذكور في سؤالك غير صالح للبحث في الكتالوج الرسمي، فلم يُبحث عنه؛ ' +
+        'اكتب اسم البرنامج أو التخصص كما هو معلن حتى أتحقق من العروض المفتوحة المطابقة، ' +
+        'وهذا لا يعني أن الكتالوج فارغ ولا أن البرنامج غير متاح' })
   // A named side that matched no open public offering is shown as
   // missing, never invented and never read as a decision that it is
   // unavailable; it also never turns into an empty-catalogue claim.
