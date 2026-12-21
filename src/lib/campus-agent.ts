@@ -15,7 +15,7 @@ const specialists: Record<Question['desk'], PlatformAgentKind> = {
 }
 
 const sensitive = /(?:كود|رمز|otp|password|كلمة (?:المرور|السر))[^؟?\n]{0,24}[a-z0-9٠-٩]{3,}|[a-z]{2,}-[a-z0-9-]{4,}|(?:[0-9٠-٩۰-۹][\s.-]*){6}|@|https?:|(?:كلمة المرور|كلمه السر|رمز التحقق|password|otp)\s*[:=]/i
-const unsafe = /[0-9٠-٩۰-۹@<>]|(?:https?:|www\.|\.com\b|\.org\b|\/dashboard|\/apply)|(?<!\p{L})(?:تم|جرى)\s+(?:ال)?(?:دفع|سداد|تسديد|قبول|اعتماد|حجز|إرسال|ارسال|تسجيل|تأكيد|تاكيد|تفعيل)|(?:فاتورتك|الفاتورة|دفعتك|طلبك|الطلب|إثباتك|حجزك|تسجيلك)\s+(?:مدفوع|مسدد|مقبول|معتمد|مؤكد|مرفوض)|(?:دولار|دينار|شيكل|مجانا|مضمون)/iu
+const unsafe = /@|<>|(?:https?:|www\.|\.com\b|\.org\b|\/dashboard|\/apply)|(?<!\p{L})(?:تم|جرى)\s+(?:ال)?(?:دفع|سداد|تسديد|قبول|اعتماد|حجز|إرسال|ارسال|تسجيل|تأكيد|تاكيد|تفعيل)|(?:فاتورتك|الفاتورة|دفعتك|طلبك|الطلب|إثباتك|حجزك|تسجيلك)\s+(?:مدفوع|مسدد|مقبول|معتمد|مؤكد|مرفوض)|(?:دولار|دينار|شيكل|مجانا|مضمون)/iu
 
 // Retrieve public knowledge by topic only. Never include a transcript or student record.
 function publicTask(intent: string | undefined, question: string) {
@@ -57,7 +57,82 @@ function publicTask(intent: string | undefined, question: string) {
 // No appended explanation, no appended FAQ, no unrelated cards, no repeats.
 // Failure is explicit. The client never receives a canned success.
 // ---------------------------------------------------------------------------
-export type ComposeOptions = { privateValues?: (string | null | undefined)[]; approvedFact?: string; displayHeadings?: (string | null | undefined)[] }
+export const CAMPUS_TOOL_NAMES = [
+  'account.context','program.progress','program.units','assignments.list','exams.list','exams.attempts',
+  'exams.appeal_eligibility','finance.invoices','finance.installments','scholarships.status','admissions.status',
+  'thesis.status','supervisor.notes','lectures.schedule','meetings.schedule','certificates.status',
+  'reviews.status','admin.transactions','supervisor.students','library.search','library.explain','support.status',
+] as const
+export type CampusToolName = typeof CAMPUS_TOOL_NAMES[number]
+export type CampusToolCall = { name: CampusToolName; ordinal?: number }
+export type CampusSemanticPlan = { tools: CampusToolCall[]; excluded: string[]; clarification?: string }
+export type CampusTypedFact = { type: string; value: string; source: string; ref?: string }
+export type CampusToolExecutor = (plan: CampusSemanticPlan) => Promise<CampusTypedFact[]>
+export type ComposeOptions = { privateValues?: (string | null | undefined)[]; approvedFact?: string; displayHeadings?: (string | null | undefined)[]; history?: string[]; deadlineMs?: number; toolExecutor?: CampusToolExecutor }
+
+const toolDomain = (name: string) => name.split('.')[0]
+function semanticRepresentation(query: Question, reply: Reply, history: string[]) {
+  const text = [query.question, ...history].join(' ')
+  const ordinal = /الثاني|التاني|ثانيهم|2/.test(query.question) ? 2
+    : /الأول|الاول|أولهم|1/.test(query.question) ? 1
+    : /الثالث|التالت|3/.test(query.question) ? 3 : undefined
+  const excluded = [
+    /(?:ما بدي|لا أريد|مش عايز|بدون|بس|فقط)[^؟?\n]{0,30}(?:فاتور|فواتير|مالي)/.test(query.question) && 'finance',
+    /(?:ما بدي|لا أريد|مش عايز|بدون)[^؟?\n]{0,30}(?:امتحان|اختبار)/.test(query.question) && 'exams',
+  ].filter(Boolean) as string[]
+  return {
+    desk: reply.desk, intent: reply.intent ?? 'general', ordinal, excluded,
+    dimensions: publicTopics(query.question, reply.intent ?? 'general'),
+    historyTopics: [...new Set(history.flatMap(h => visits.filter(v => v.match.test(h)).map(v => v.label)))],
+    followUp: history.length > 0,
+    // Meaning only: no raw private question, name, value or hidden record.
+    compound: /و(?:شو|متى|كم|كيف|ليش)|،|؛/.test(query.question),
+    asksWhy: /ليش|ليه|لماذا|سبب/.test(text), asksHow: /كيف|شلون|ازاي|إزاي/.test(text),
+  }
+}
+
+function parseSemanticPlan(raw: string, excluded: string[]): CampusSemanticPlan | null {
+  const match = raw.match(/\{[\s\S]*\}/)
+  if (!match) return null
+  try {
+    const value = JSON.parse(match[0]) as { tools?: unknown; excluded?: unknown; clarification?: unknown }
+    const banned = new Set([...excluded, ...(Array.isArray(value.excluded) ? value.excluded.filter((x): x is string => typeof x === 'string') : [])])
+    const seen = new Set<string>()
+    const tools: CampusToolCall[] = []
+    for (const item of Array.isArray(value.tools) ? value.tools : []) {
+      const call = item as { name?: unknown; ordinal?: unknown }
+      if (typeof call.name !== 'string' || !(CAMPUS_TOOL_NAMES as readonly string[]).includes(call.name)) continue
+      if (banned.has(toolDomain(call.name)) || seen.has(call.name)) continue
+      seen.add(call.name)
+      const ordinal = Number.isInteger(call.ordinal) && Number(call.ordinal) >= 1 && Number(call.ordinal) <= 20
+        ? Number(call.ordinal) : undefined
+      tools.push({ name: call.name as CampusToolName, ...(ordinal ? { ordinal } : {}) })
+      if (tools.length >= 6) break
+    }
+    return { tools, excluded: [...banned],
+      ...(typeof value.clarification === 'string' && value.clarification.trim()
+        ? { clarification: value.clarification.trim().slice(0, 180) } : {}) }
+  } catch { return null }
+}
+
+// Adapter for الملك's authorized record resolver until its typed tool
+// contract lands: split its authorized lines into typed facts and let the
+// semantic plan exclude whole domains. This never invents a source.
+export function typedFactsFromAuthorizedReply(reply: Reply, plan: CampusSemanticPlan): CampusTypedFact[] {
+  const classify = (line: string) => /فاتور|مبلغ|دفع|سداد|قسط/.test(line) ? 'invoice'
+    : /محاول/.test(line) ? 'exam_attempts'
+    : /مقفل|مغلق|ينتظر|اعتماد نتيجة/.test(line) ? 'exam_lock_reason'
+    : /التماس|اعتراض/.test(line) ? 'appeal_eligibility'
+    : /شهاد/.test(line) ? 'certificate_status'
+    : /محاضر|لقاء/.test(line) ? 'lecture_schedule'
+    : /واجب|تكليف/.test(line) ? 'assignment_status'
+    : /منح|إعفاء|اعفاء/.test(line) ? 'scholarship_status'
+    : 'authorized_record'
+  return dedupeLines(reply.answer, []).map(value => ({ type: classify(value), value, source: 'authorized-campus-record' }))
+    .filter(fact => !(plan.excluded.includes('finance') && fact.type === 'invoice'))
+    .filter(fact => !(plan.excluded.includes('exams') && fact.type.startsWith('exam_')))
+}
+
 
 type CampusReplyFailure = 'provider_error' | 'provider_timeout' | 'token_rejected' | 'invention_rejected' | 'campus_deadline'
 
@@ -98,15 +173,6 @@ function shortFallback(reply: Reply, _bareTitles: string[], failureReason?: Camp
   // action buttons from the record stay available below it.
   return { ...reply, source: 'records', ...(failureReason ? { failureReason } : {}),
     answer: 'تعذّر على ذكاء المقر صياغة الرد الآن، فما راح أعطيك ردًا جاهزًا بدل جوابك. أعد المحاولة بعد قليل، أو افتح الخدمة المطلوبة من الأزرار أسفل هذا الرد.' }
-}
-
-function novelWordRatio(composed: string, known: string) {
-  const words = (t: string) => t.replace(/\{\{F\d+\}\}/g, ' ')
-    .split(/[^\p{L}]+/u).map(w => w.trim()).filter(w => w.length >= 3)
-  const knownSet = new Set(words(known))
-  const out = words(composed)
-  if (!out.length) return 0
-  return out.filter(w => !knownSet.has(w)).length / out.length
 }
 
 // Only a closed set of public topics leaves the server. The full question
@@ -151,11 +217,44 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
   if (!text) return fallback
   const office = directory.find(p => p.id === reply.desk)
   if (!office) return fallback
-  const deadlineMs = Date.now() + CAMPUS_REPLY_COMPOSE_TIMEOUT_MS
+  const deadlineMs = options.deadlineMs ?? Date.now() + CAMPUS_REPLY_COMPOSE_TIMEOUT_MS
   const run = async () => {
     const [{ buildPlatformAgentSystem, buildCampusPublicKnowledge }, { textAiComplete }] =
       await Promise.all([import('./platform-agent'), import('./text-ai')])
     let factAnswer = reply.answer
+    let typedFacts: CampusTypedFact[] | undefined
+    if (options.toolExecutor) {
+      const history = [...(options.history ?? []), ...(previous ? [previous] : [])]
+        .filter((h): h is string => typeof h === 'string' && !!h.trim()).slice(-10)
+      const representation = semanticRepresentation(query, reply, history)
+      const planned = await textAiComplete({
+        system: [
+          'أنت مخطط دلالي لمكتب جامعي. أعد JSON فقط بلا شرح.',
+          'اختر فقط من الأدوات المسموحة ما يلزم لمعنى السؤال والمتابعة، واحترم النفي والاستثناء والترتيب والضمائر.',
+          'لا تختر صلاحية ولا هوية ولا قيمة. عند غموض حقيقي فقط ضع clarification قصيرًا وtools فارغة.',
+          'الأدوات: ' + CAMPUS_TOOL_NAMES.join(', '),
+          'الشكل: {"tools":[{"name":"exams.attempts","ordinal":2}],"excluded":["finance"]}',
+        ].join('\n'),
+        history: [{ role: 'user', text: 'تمثيل دلالي آمن: ' + JSON.stringify(representation) }],
+        purpose: 'CHAT', taskLevel: 'GENERAL', preserveDbSettingsConnectionError: true,
+        temperature: 0, maxOutputTokens: 220, deadlineMs,
+      }).catch(() => '')
+      const semanticPlan = parseSemanticPlan(planned, representation.excluded) ?? undefined
+      if (!semanticPlan || (!semanticPlan.tools.length && !semanticPlan.clarification)) {
+        logCampusReplyFailure('provider_error'); return { ...fallback, failureReason: 'provider_error' as const }
+      }
+      if (semanticPlan.clarification && !semanticPlan.tools.length) {
+        return { ...reply, source: 'ai', answer: semanticPlan.clarification }
+      }
+      typedFacts = (await options.toolExecutor(semanticPlan)).filter(fact =>
+        fact?.value?.trim() && fact?.source?.trim() &&
+        !(semanticPlan.excluded.includes('finance') && /invoice|finance/.test(fact.type)) &&
+        !(semanticPlan.excluded.includes('exams') && fact.type.startsWith('exam_')))
+      if (!typedFacts.length) {
+        return { ...reply, source: 'ai', answer: 'بحثت في المصدر الرسمي المسموح لهذا السؤال، وما ظهر سجل مؤكد أقدر أبني عليه جوابًا. حدّد البرنامج أو الخدمة المقصودة، أو افتح الخدمة من الأزرار أسفل الرد لمراجعتها مباشرة.' }
+      }
+      factAnswer = typedFacts.map(fact => fact.value.trim()).join('\n')
+    }
     let lessonTitle: string | undefined
     if (reply.intent === 'lesson') {
       const lesson = await import('./campus-lesson').then(m => m.findCampusLesson(text, query.programId)).catch(() => undefined)
@@ -177,17 +276,13 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     // platform prompt even told them not to show internal codes), which
     // turned a reachable provider into token_rejected twice. One token
     // keeps every fact intact and local without inventing anything.
-    const attemptFacts = (attempt: number) => {
+    const attemptFacts = (_attempt: number) => {
       const values = new Map<string,string>()
-      if (attempt > 0) {
-        values.set('{{F1}}', factsText)
-      } else {
-        // Keep the tail together for long lists. Do not silently omit records.
-        for (const fact of facts.length > 6 ? [...facts.slice(0,5), facts.slice(5).join('\n')] : facts) {
-          values.set('{{F' + (values.size + 1) + '}}', fact)
-        }
-      }
-      const lines = [...values.keys()]
+      // One typed fact per protected slot, on every attempt. Never collapse
+      // the whole authorized answer into a single paste-back token.
+      for (const fact of facts) values.set('{{F' + (values.size + 1) + '}}', fact)
+      const lines = [...values.keys()].map((token, i) => typedFacts?.[i]
+        ? 'حقيقة ' + typedFacts[i].type + ' من مصدر رسمي: ' + token : token)
       const required = [...values.keys()]
       if (approved && !factsText.includes(approved)) {
         const token = '{{F' + (values.size + 1) + '}}'
@@ -242,8 +337,6 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         })).trim()
       } catch (error) { fail(providerFailure(error, deadlineMs), attempt); continue }
       if (!composed || composed.length > (wide ? 1400 : Math.max(700, Math.min(900, factsText.length)))) { fail('invention_rejected', attempt); continue }
-      if (!wide && privateValues.length > 0 && masked.includes('{{F') && !['scholarship','mode','register','login','certificates'].includes(reply.intent ?? '') && novelWordRatio(composed, factsText + ' ' + text + ' ' + catalog) > 0.8 &&
-          composed.replace(/\{\{F\d+\}\}/g,'').split(/\s+/).filter(Boolean).length > 16) { fail('invention_rejected', attempt); continue }
       if (/شرح إضافي|من إدارة المكتب/.test(composed)) { fail('invention_rejected', attempt); continue }
       // Ambiguous lesson: phrasing must ask which unit, never explain one.
       if (reply.intent === 'lesson' && !lessonTitle && !/أي وحدة|حدّد|حدد|اختر/.test(composed)) { fail('invention_rejected', attempt); continue }
@@ -255,7 +348,14 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       const normalizedProse = withoutTokens.normalize('NFKC').replace(/[\p{M}\p{Cf}ـ]/gu, '')
       if (unsafe.test(normalizedProse)) { fail('invention_rejected', attempt); continue }
       const tokens = composed.match(/\{\{F\d+\}\}/g) ?? []
-      if (!/\p{L}/u.test(withoutTokens) || tokens.length > values.size || tokens.some((token,i) => token !== '{{F' + (i+1) + '}}')) { fail('token_rejected', attempt); continue }
+      if (!/\p{L}/u.test(withoutTokens) || tokens.length < required.length || tokens.length > values.size ||
+          new Set(tokens).size !== tokens.length || tokens.some(token => !values.has(token))) { fail('token_rejected', attempt); continue }
+      // Meaning check, not style: generated prose may not introduce a number,
+      // private value or link that is absent from the typed facts/catalog.
+      const proseNumbers = normalizedProse.match(/[0-9٠-٩۰-۹]+(?:[.,][0-9٠-٩۰-۹]+)?/g) ?? []
+      const sourcedNumbers = new Set((catalog + ' ' + topic).match(/[0-9٠-٩۰-۹]+(?:[.,][0-9٠-٩۰-۹]+)?/g) ?? [])
+      if (!wide && proseNumbers.some(n => !sourcedNumbers.has(n))) { fail('invention_rejected', attempt); continue }
+      if (privateValues.some(v => normalizedProse.includes(v.normalize('NFKC')))) { fail('invention_rejected', attempt); continue }
       const sentences = composed.split(/(?<=[.。!؟?])\s+/).map(s => s.trim()).filter(Boolean)
       const prose = new Set(sentences).size === sentences.length ? composed : [...new Set(sentences)].join(' ')
       // Restore once, after deduplication, so that protected text stays intact.
@@ -267,7 +367,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([run(), new Promise<typeof fallback>(resolve => {
-      timer = setTimeout(() => { logCampusReplyFailure('campus_deadline'); resolve(fallback) }, CAMPUS_REPLY_COMPOSE_TIMEOUT_MS + 500)
+      timer = setTimeout(() => { logCampusReplyFailure('campus_deadline'); resolve(fallback) }, Math.max(0, deadlineMs - Date.now()) + 500)
     })])
   } catch {
     logCampusReplyFailure(Date.now() >= deadlineMs ? 'campus_deadline' : 'provider_error')

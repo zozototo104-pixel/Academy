@@ -36,6 +36,7 @@ test('composer retries phrasing before any emergency fallback', () => {
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       calls++
+      if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       if(calls===1) return 'جواب عام بلا حقائق.'
       return 'المتبقي عليك '+tokens.join(' و')+' بحسب سجلك.'
@@ -115,6 +116,7 @@ test('admin at reception and administration gets AI phrasing, not the numbers st
     let calls=0
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       calls++
+      if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
       assert.ok(!/إدارة اختبار المقر 247/.test(JSON.stringify(opts)))
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       return 'بحسب سجل اليوم '+tokens.join('، ')+'.'
@@ -203,7 +205,7 @@ test('phrasing diagnostics name only the safe failure class', () => {
   expect(result.exitCode).toBe(0)
 })
 
-test('staff status retry uses one protected fact block without the conflicting catalog prompt', () => {
+test('staff status retry keeps typed fact slots without the conflicting catalog prompt without the conflicting catalog prompt', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
@@ -213,9 +215,10 @@ test('staff status retry uses one protected fact block without the conflicting c
       buildPlatformAgentSystem:()=>'لا تعرض أكواد داخلية CATALOG_MARKER',
     }))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-      calls++; sent+=JSON.stringify(opts)+'\\n'
+      calls++
+      sent+=JSON.stringify(opts)+'\\n'
       if(calls===1) return 'وضع المقر مستقر الآن.'
-      return 'وضع المقر الآن بحسب السجل: {{F1}}'
+      return 'وضع المقر الآن بحسب السجل: {{F2}} ثم {{F1}}'
     }}))
     const {composeCampusReply}=await import('./src/lib/campus-agent')
     const reply={desk:'reception',intent:'staff',actions:[],

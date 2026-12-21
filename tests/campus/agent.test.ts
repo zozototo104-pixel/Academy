@@ -57,6 +57,7 @@ test('guest and student use platform AI with public context, isolated actions an
     }))
     mock.module('@/lib/text-ai', () => ({textAiComplete: async input => {
       calls++
+      if(input.system.includes('مخطط دلالي')) return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
       assert.equal(input.confirmedFreeOnly,undefined)
       assert.equal(input.storedFreeRankingOnly,undefined)
       assert.equal(input.purpose,"CHAT")
@@ -108,7 +109,7 @@ test('guest and student use platform AI with public context, isolated actions an
     }
     response='يمكنك متابعة الخطوات عبر مكتب القبول.'
     assert.equal((await ask('رقم هويتي 12345678')).source,'ai')
-    assert.equal(calls,11)
+    assert.equal(calls,18) // semantic plan + composition per turn, retries included
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

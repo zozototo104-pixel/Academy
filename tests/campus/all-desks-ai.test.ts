@@ -24,10 +24,11 @@ test('all campus offices compose suggestions and free questions from the current
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>''}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async options=>{
       calls++
+      if(options.system.includes('مخطط دلالي')) return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
       const payload=JSON.stringify([options.system,options.history])
       assert.doesNotMatch(payload,/اسم تجريبي|برنامج افتراضي|معرف_خاص|تفصيل خاص|ضوء البنفسج|إرشاد المكتب المعتمد/)
       assert.ok(!payload.includes(String(count)))
-      const tokens=[...new Set(options.history[0].text.split('\\n').slice(1).join(' ').match(/\\{\\{F\\d+\\}\\}/g))]
+      const tokens=[...new Set(options.history[0].text.match(/\\{\\{F\\d+\\}\\}/g))]
       return 'حصيلة المتابعة الآن '+tokens.join(' و')
     }}))
     const {POST}=await import('./src/app/api/campus/talk/route')

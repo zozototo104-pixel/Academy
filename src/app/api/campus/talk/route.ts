@@ -1,5 +1,6 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { composeCampusReply } from '@/lib/campus-agent'
+import { composeCampusReply, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
 import { parseCampusQuestion } from '@/lib/campus-talk'
@@ -11,6 +12,7 @@ export const maxDuration = 60
 const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' }
 
 export async function POST(request: NextRequest) {
+  const deadlineMs = Date.now() + CAMPUS_REPLY_COMPOSE_TIMEOUT_MS
   if (request.headers.get('sec-fetch-site') === 'cross-site' ||
       !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') || '')) {
     return NextResponse.json({ error: 'افتح الحوار من المقر.' }, { status: 400, headers })
@@ -32,6 +34,9 @@ export async function POST(request: NextRequest) {
     // Re-read only what the current cookie can see. Never accept client-supplied
     // context, transcripts, identity, supervisor, balances or links as evidence.
     const previous = typeof body.previous === 'string' && body.previous.length <= 500 ? body.previous : undefined
+    const history = Array.isArray(body.history)
+      ? body.history.filter((h: unknown): h is string => typeof h === 'string' && !!h.trim() && h.length <= 500).slice(-10)
+      : undefined
     const { context, reply } = await supervisorRecords(request,query,previous)
     if (!reply) {
       return NextResponse.json({ error: 'هذا البرنامج غير متاح في جلستك. حدّث المقر واختر برنامجًا من القائمة.' }, { status: 403, headers })
@@ -52,7 +57,11 @@ export async function POST(request: NextRequest) {
     const displayHeadings=[context.name,...(context.programs ?? []).map(p=>p.title)]
     const privateValues=[...displayHeadings,...Object.values(context.staffFacts ?? {})]
     const result = profile?.ai!==false && target?.ai!==false
-      ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings, approvedFact: approved?.a})
+      ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings, approvedFact: approved?.a,
+          history, deadlineMs,
+          // الملك owns the official tool contract; until it lands this
+          // adapter exposes only his already-authorized reply as typed facts.
+          toolExecutor: async plan => typedFactsFromAuthorizedReply(reply, plan)})
       : {...reply,source:'records',answer:'تعذّر رد ذكاء المقر لأن ذكاء هذا المكتب متوقف في إعدادات الإدارة، فما راح أعطيك ردًا جاهزًا بدل جوابك. فعّل ذكاء المكتب من إعدادات المقر ثم أعد السؤال.'}
     await countCampus(office,result.source==='ai'?'ai':'records').catch(()=>null)
     // Safe failure class only (no question/facts/provider/model/key), and
