@@ -53,7 +53,7 @@ test('composer falls back short when AI drops a fact placeholder', () => {
 import { answerCampusQuestion } from '../../src/lib/campus-talk'
 import type { CampusContext } from '../../src/lib/campus-context'
 
-const financeCtx = (remaining: number | null, state = 'active'): CampusContext => ({
+const financeCtx = (remaining: number | null, state: 'active' | 'waiting' = 'active'): CampusContext => ({
   name: 'طالب', grantStatus: 'verified',
   programs: [{ id: 'p1', title: 'دبلوم الإدارة', supervisor: null, state, applicantOnly: state === 'waiting' }],
   cards: remaining === null ? [] : [
