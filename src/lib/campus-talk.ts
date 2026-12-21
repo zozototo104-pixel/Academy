@@ -333,7 +333,13 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       actions:[{label:'طلب مراجعة الحساب',href:'/contact'}]}
   // Follow-up on an existing personal ticket must not reopen login or
   // send a supervisor to their student roster. The hub owns ticket access.
-  if (!context.admin && /(?:طلب|تذكر[هة]|بلاغ)(?:ي)? (?:ال)?دعم/.test(text)) {
+  const ticketFollowUp = /(?:طلب|تذكر[هة]|تذكرت|بلاغ)(?:ي)? (?:ب?ال)?دعم/.test(text) ||
+    (/(?:^|\s)[وبلف]?(?:بلاغي|شكواي|شكوتي|البلاغ|الشكوي|الشكو[هة]|التذكر[هة])(?=$|[^ء-ي])/.test(text) &&
+      /شو صار|ايش صار|وين وصل|حال[هة]|رد|تابع|متابع|اجاب|جاوب|اغلق|اتسكر/.test(text))
+  if (ticketFollowUp && context.admin && context.role==='ADMIN' && !(context.staffSummary && context.staffFacts?.requests))
+    return {desk:'administration',intent:'staff',answer:'تعذّر التحقق من عدد البلاغات المفتوحة الآن.',
+      actions:[{label:'مراجعة بلاغات وطلبات المقر',href:'/admin?tab=campus&section=requests'}]}
+  if (!context.admin && ticketFollowUp) {
     if (context.role==='GUEST')
       return {desk:'support',intent:'support',answer:'متابعة طلب الزائر عبر قناة التواصل العامة.',
         actions:[{label:'التواصل مع الأكاديمية',href:'/contact'}]}
@@ -369,7 +375,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     // «شو وضع المقر اليوم» سؤال عن حال المقر الآن، لا طلب ملخص الإدارة
     // كله: الحاضرون والبلاغات المفتوحة فقط للمخول، وبنطاق المشرف طلابه.
     const campusToday = /وضع المقر|حال المقر|اخبار المقر|المقر اليوم/.test(text)
-    const requests = problems || campusToday || (!review && (/طلبات المراجع|طلب مراجع|دعم|لم يعرف/.test(text) || (admin && /معامل(?:ات|[ةه])|معلق(?:ات|[ةه])|مهام اليوم|لازم اخلص/.test(text))))
+    const requests = problems || campusToday || (admin && ticketFollowUp) || (!review && (/طلبات المراجع|طلب مراجع|دعم|لم يعرف/.test(text) || (admin && /معامل(?:ات|[ةه])|معلق(?:ات|[ةه])|مهام اليوم|لازم اخلص/.test(text))))
     const detail = [
       !campusToday && /التحاق|قبول|تسجيل/.test(text) && facts?.admissions,
       requests && admin && (problems || campusToday ? facts?.issues ?? facts?.requests ?? 'تعذّر التحقق من بلاغات المقر. افتح طلبات المراجعة للتحقق.' : facts?.requests),
