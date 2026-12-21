@@ -19,6 +19,9 @@ on:
       - 'src/components/aact/StudentLectures.tsx'
       - 'tests/lectures/**'
       - 'tests/campus/director-disposable-db.pg.test.ts'
+      - 'tests/campus/exam-reference-store.pg.test.ts'
+      - 'src/lib/campus-exam-reference-store.ts'
+      - 'src/lib/campus-exam-conversation.ts'
       - 'tests/exams/program-exam-appeal-transaction.pg.test.ts'
       - 'tests/e2e/student-external-zoom.spec.ts'
       - 'tests/backup/upgrade-recovery-compatibility.pg.test.ts'
@@ -66,6 +69,10 @@ jobs:
         env:
           AACT_DIRECTOR_PG_PROOF: '1'
         run: bun test --isolate tests/campus/director-disposable-db.pg.test.ts
+      - name: Prove private exam conversation references on disposable PostgreSQL
+        env:
+          AACT_EXAM_REFERENCE_PG_PROOF: '1'
+        run: bun test --isolate tests/campus/exam-reference-store.pg.test.ts
       - name: Prove semester appeal notification rollback on disposable PostgreSQL
         env:
           AACT_SEMESTER_APPEAL_PG_PROOF: '1'

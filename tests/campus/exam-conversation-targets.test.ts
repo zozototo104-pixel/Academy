@@ -51,3 +51,13 @@ test('snapshot preserves displayed order without titles, results or attempts; un
   expect(fresh.facts).toEqual([c,a])
   expect(resolveCampusExamTargets(scope, ordered, [a,c], [{...attempts,ordinal:0}], now)[0].status).toBe('needs_target')
 })
+
+test('the displayed order wins even when retrieval and composer ordering differ', () => {
+  const retrieved = [a,b,c]
+  const displayed = [retrieved[1],retrieved[0],retrieved[2]]
+  const differentOrder = makeCampusExamListSnapshot(scope, displayed, now)!
+  const next = [exam('A', 0, { status: 'EXHAUSTED' }), c, b]
+  const [result] = resolveCampusExamTargets(scope, differentOrder, next, [attempts], now+1)
+  expect(result.status).toBe('ok')
+  expect(result.facts.map(fact => [fact.examId,fact.attempts.remaining])).toEqual([['A',0]])
+})
