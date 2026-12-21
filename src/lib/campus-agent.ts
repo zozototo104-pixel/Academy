@@ -1281,10 +1281,11 @@ export function libraryToTypedFacts(
   if (plan.excluded.includes('library') ||
       !plan.tools.some(tool => tool.name === 'library.search' || tool.name === 'library.explain')) return []
   if (read.status === 'unavailable') throw new Error('CAMPUS_LIBRARY_FACTS_UNAVAILABLE')
-  if (read.status === 'exam_locked') return [{ type: 'library_item', source: 'official-library-record',
+  if (read.status === 'exam_locked') return [{ type: 'library_locked', source: 'official-library-record',
     value: 'مساعدة المكتبة مقفلة أثناء امتحانك الجاري، فلا أبحث ولا أشرح حتى ينتهي الامتحان' }]
   const kindAr = { book: 'كتاب', unit: 'وحدة', guide: 'دليل' }
-  const out: CampusTypedFact[] = read.items.map(item => ({ type: 'library_item',
+  const out: CampusTypedFact[] = read.items.map(item => ({
+    type: item.readable && item.excerpts?.length ? 'library_excerpt' : 'library_item',
     source: 'official-library-record',
     value: kindAr[item.kind] + ' «' + item.title + '» في «' + item.programTitle + '»' +
       (item.semester ? ' الفصل ' + item.semester : '') +
@@ -1293,7 +1294,7 @@ export function libraryToTypedFacts(
       (item.downloadable ? ' وقابل للتنزيل' : '') +
       (item.readable && item.excerpts?.length
         ? '؛ مقتطف مصرح: ' + item.excerpts.join(' … ') : '') }))
-  if (!out.length) out.push({ type: 'library_item', source: 'official-library-record',
+  if (!out.length) out.push({ type: 'library_empty', source: 'official-library-record',
     value: 'لا تظهر مادة مطابقة مسموحة في مكتبة المقر لهذا البحث' })
   if (read.truncated) out.push({ type: 'library_item', source: 'official-library-record',
     value: 'هذه النتائج الظاهرة فقط، وقد توجد مواد أخرى غير ظاهرة هنا' })
@@ -1407,6 +1408,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     let factAnswer = reply.answer
     let typedFacts: CampusTypedFact[] | undefined
     let ordinalClarification: string | undefined
+    let libraryExcluded = false
     if (options.toolExecutor) {
       const history = [...(options.history ?? []), ...(previous ? [previous] : [])]
         .filter((h): h is string => typeof h === 'string' && !!h.trim()).slice(-10)
@@ -1447,6 +1449,14 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         logCampusReplyFailure('invention_rejected')
         return { ...fallback, failureReason: 'invention_rejected' as const }
       }
+      libraryExcluded = semanticPlan.excluded.includes('library')
+      // A lesson explanation may only come from the structured library
+      // source, whose current-edition and exam-lock guards are final.
+      // The planner cannot omit that source for a lesson intent, and no
+      // legacy lesson lookup runs after retrieval to replace its facts.
+      if (reply.intent === 'lesson' && !libraryExcluded &&
+          !semanticPlan.tools.some(tool => tool.name === 'library.search' || tool.name === 'library.explain'))
+        semanticPlan.tools.push({ name: 'library.explain' })
       let retrieved: CampusTypedFact[]
       try {
         retrieved = await options.toolExecutor(semanticPlan)
@@ -1465,16 +1475,14 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       }
       factAnswer = typedFacts.map(fact => fact.value.trim()).join('\n')
     }
-    let lessonTitle: string | undefined
-    if (reply.intent === 'lesson') {
-      const lesson = await import('./campus-lesson').then(m => m.findCampusLesson(text, query.programId)).catch(() => undefined)
-      if (lesson) {
-        lessonTitle = lesson.title
-        factAnswer = lesson.answer
-        // The authorized lesson is the fact source here; executor facts
-        // must not silently replace it during alignment below.
-        typedFacts = undefined
-      }
+    const libraryFacts = typedFacts?.filter(fact => factDomain(fact.type) === 'library') ?? []
+    const libraryLocked = libraryFacts.some(fact => fact.type === 'library_locked')
+    const libraryExcerpt = libraryFacts.some(fact => fact.type === 'library_excerpt')
+    if (reply.intent === 'lesson' && libraryFacts.length && typedFacts) {
+      // The pre-plan guide line («write the unit title») is not a library
+      // fact and must not dilute or override the structured source.
+      typedFacts = typedFacts.filter(fact => fact.source !== 'authorized-campus-record')
+      factAnswer = typedFacts.map(fact => fact.value.trim()).join('\n')
     }
     const topic = publicTask(reply.intent, text) || office.specialty
     // Each authorized line is atomic, so a score or remaining attempt
@@ -1514,12 +1522,19 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       }
       return { values, required, masked: lines.join('\n') }
     }
-    // The unit title may be members-only material: it stays inside the
-    // masked fact tokens restored locally and never reaches the provider.
-    const maskedQuestion = lessonTitle
-      ? 'اشرح مفهوم الوحدة المطابقة المذكورة في الحقائق المقنعة بمثال تطبيقي وسؤال للفهم، دون تخمين عنوانها أو محتواها.'
-      : reply.intent === 'lesson' ? 'اسأل أي وحدة يقصد السائل قبل الشرح، واطلب تحديد الفصل.'
-      : publicTopics(text,topic) + ' · صغ جوابًا مباشرًا يضع البيان الموثق في موضعه من دون تخمين محتواه.'
+    // Titles and excerpts may be members-only material: they stay inside
+    // masked fact tokens restored locally and never reach the provider.
+    // Only an authorized excerpt fact may be explained; a locked, empty
+    // or unreadable library result is stated as-is, never explained.
+    const maskedQuestion = libraryLocked
+      ? 'اذكر حجب مساعدة المكتبة كما في الحقائق المقنعة دون بحث أو شرح أي مادة، وأجب عن بقية أجزاء السؤال من حقائقها فقط.'
+      : libraryExcerpt
+        ? 'اشرح مفهوم المادة المطابقة من المقتطف المصرح في الحقائق المقنعة فقط بمثال تطبيقي وسؤال للفهم، دون تخمين عنوانها أو محتوى خارج المقتطف.'
+        : reply.intent === 'lesson' && libraryFacts.length
+          ? 'اعرض نتيجة المكتبة كما في الحقائق المقنعة واسأل أي جزء أو وحدة يقصد السائل، دون شرح محتوى غير موجود في الحقائق.'
+          : reply.intent === 'lesson' && !libraryExcluded
+            ? 'اسأل أي وحدة يقصد السائل قبل الشرح، واطلب تحديد الفصل.'
+            : publicTopics(text,topic) + ' · صغ جوابًا مباشرًا يضع البيان الموثق في موضعه من دون تخمين محتواه.'
     // The general platform prompt carries a program catalog and tells the
     // model not to show internal codes — both fight the masked-token
     // contract and bloat a private/staff status reply. Only public-topic
@@ -1564,7 +1579,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       if (!composed || composed.length > (wide ? 1400 : Math.max(700, Math.min(900, factsText.length)))) { fail('invention_rejected', attempt); continue }
       if (/شرح إضافي|من إدارة المكتب/.test(composed)) { fail('invention_rejected', attempt); continue }
       // Ambiguous lesson: phrasing must ask which unit, never explain one.
-      if (reply.intent === 'lesson' && !lessonTitle && !/أي وحدة|حدّد|حدد|اختر/.test(composed)) { fail('invention_rejected', attempt); continue }
+      if (reply.intent === 'lesson' && !libraryFacts.length && !libraryExcluded && !/أي وحدة|حدّد|حدد|اختر/.test(composed)) { fail('invention_rejected', attempt); continue }
       if (/(?:معك|أنا|انا|هنا)\s+(?:موظف|مسؤول|مستشار|مشرف|مرشد|مدير|مكتب|قسم|محاضر)/.test(composed)) { fail('invention_rejected', attempt); continue }
       if (required.some(token => !composed.includes(token))) { fail('token_rejected', attempt); continue }
       const withoutTokens = composed.replace(/\{\{F\d+\}\}/g, '')

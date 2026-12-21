@@ -157,8 +157,14 @@ test('/api/campus/talk composes one masked AI answer for every role; PII is cut,
       buildCampusPublicKnowledge: async () => 'PUBLIC_ONLY',
       buildPlatformAgentSystem: (role, data) => role + ' ' + data,
     }))
+    let lessonCalls = 0
     mock.module('@/lib/campus-lesson', () => ({
-      findCampusLesson: async () => ({ title: 'التعلم النشط', answer: 'وحدة منشورة: التعلم النشط' }),
+      findCampusLesson: async () => { lessonCalls++; return { title: 'التعلم النشط', answer: 'وحدة منشورة: التعلم النشط' } },
+    }))
+    mock.module('@/lib/campus-library-facts', () => ({
+      readCampusLibraryFacts: async () => ({ status: 'ok', mode: 'explain', libraryEntitled: true,
+        truncated: false, items: [{ kind: 'unit', title: 'التعلم النشط', programTitle: 'برنامج نشط',
+          semester: 1, readable: true, downloadable: false, excerpts: ['مقتطف مصرح'] }] }),
     }))
     let calls = 0
     let llmReply = 'يمكنك مقارنة النمطين من حيث التوقيت والتوجيه المباشر قبل اختيار البرنامج.'
@@ -209,6 +215,7 @@ test('/api/campus/talk composes one masked AI answer for every role; PII is cut,
     }
     assert.equal((await ask('admissions-officer', 'شو الفرق بين الدراسة الذاتية والمحاضر البشري؟')).source, 'ai')
     assert.equal((await ask('lecturer', 'اشرحلي وحدة التعلم النشط', 'p-act')).source, 'ai')
+    assert.equal(lessonCalls, 0)
 
     // 5. Personal, staff and disabled questions compose from masked record facts
     const personal = await ask('finance-scholarships', 'كم علي؟', 'p-act')

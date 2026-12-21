@@ -57,31 +57,30 @@ test('lecturer explains an approved lesson and asks before choosing between simi
   const result = Bun.spawnSync([process.execPath, '-e', `
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
-    const row = {id:'x',title:'التعلم النشط',semester:1,program:{titleAr:'التربية'}}
-    let rows=[row], sent=''
-    mock.module('@/lib/learning-material-policy',()=>({publicCurriculumProgram:{active:true}}))
-    mock.module('@/lib/auth',()=>({getCurrentUser:async()=>null}))
-    mock.module('@/lib/db',()=>({db:{setting:{findMany:async({where})=>where.key.in.map(key=>({key,value:'read:'+'a'.repeat(64)}))},unit:{
-      findMany:async ({where})=>{assert.equal(where.status,'APPROVED');assert.equal(where.programId,'p');return rows},
-      findFirst:async ({where})=>{assert.equal(where.cohortCurriculumVersionId,null);return {summary:'ON_HOST_ONLY'}}
-    }}}))
+    const item={kind:'unit',title:'التعلم النشط',programTitle:'التربية',semester:1,
+      readable:true,downloadable:false,excerpts:['مشاركة الطلاب في بناء المعرفة']}
+    let items=[item], sent=''
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>''}))
-    mock.module('@/lib/open-source-llm',()=>({localChatComplete:async()=>''}))
-    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{sent=JSON.stringify(opts);if(/أي وحدة/.test(opts.history[0].text)){const t=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]);return 'أي وحدة تقصد؟ حدّد الفصل '+t.join(' ')+' حتى أشرحها لك.'}const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]);return 'في الوحدة المطابقة بالفصل '+tokens.join(' ')+'، مثال تطبيقي من الصف: جرّب بنفسك ثم قارن نتيجتك.'}}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{sent=JSON.stringify(opts);
+      if(opts.system.includes('مخطط دلالي'))return JSON.stringify({tools:[{name:'library.explain'}],excluded:[]})
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      if(/أي جزء/.test(opts.history[0].text))return 'أي وحدة تقصد؟ حدّد الفصل '+tokens.join(' ')+' حتى أشرحها لك.'
+      return 'في الوحدة المطابقة '+tokens.join(' ')+'، مثال تطبيقي من الصف: جرّب بنفسك ثم قارن نتيجتك.'}}))
     const {answerCampusQuestion}=await import('./src/lib/campus-talk')
-    const {explainCampusReply}=await import('./src/lib/campus-agent')
+    const {composeCampusReply,libraryToTypedFacts}=await import('./src/lib/campus-agent')
     const q={desk:'lecturer',programId:'p',question:'اشرحلي وحدة التعلم النشط بلهجتي'}
     const answer=answerCampusQuestion(q,{name:'student',programs:[{id:'p'}],cards:[]})
     assert.equal(answer.intent,'lesson')
-    const reply=await explainCampusReply(q,answer)
+    const explain=()=>composeCampusReply(q,answer,undefined,{toolExecutor:async plan=>
+      libraryToTypedFacts({status:'ok',mode:'explain',libraryEntitled:true,truncated:false,items},plan)})
+    const reply=await explain()
     assert.match(reply.answer,/التعلم النشط/)
     assert.match(reply.answer,/مثال تطبيقي/)
-    assert.doesNotMatch(sent,/التعلم النشط/)
-    assert.doesNotMatch(sent,/ON_HOST_ONLY/)
+    assert.doesNotMatch(sent,/التعلم النشط|مشاركة الطلاب/)
     assert.match(sent,/عربية محكية بسيطة/)
-    assert.doesNotMatch(sent,/بلهجتي|اشرحلي وحدة|ON_HOST_ONLY/)
-    rows.push({...row,id:'b',semester:2})
-    assert.match((await explainCampusReply(q,answer)).answer,/أي وحدة/)
+    assert.doesNotMatch(sent,/بلهجتي|اشرحلي وحدة/)
+    items=[{...item,excerpts:[]},{...item,semester:2,excerpts:[]}]
+    assert.match((await explain()).answer,/أي وحدة/)
   `])
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

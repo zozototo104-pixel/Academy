@@ -1282,26 +1282,46 @@ test('lecture question never plans meeting invites and vice versa; compound keep
   expect(result.exitCode).toBe(0)
 })
 
-test('protected lesson title never reaches the provider, restored locally only', () => {
+test('library dialogue path: exam lock is final and explanation uses structured facts only', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
-    const sent=[]
+    const sent=[]; let lessonCalls=0
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
-    mock.module('@/lib/campus-lesson',()=>({findCampusLesson:async()=>({
+    mock.module('@/lib/campus-lesson',()=>({findCampusLesson:async()=>{lessonCalls++;return {
       title:'عنوان وحدة محمية مميز جدا',
-      answer:'الوحدة المطابقة في المكتبة\\nعنوان وحدة محمية مميز جدا · برنامج · الفصل 1\\nاختر شروح الوحدات لقراءة الدرس.'})}))
+      answer:'الوحدة المطابقة في المكتبة\\nعنوان وحدة محمية مميز جدا · برنامج · الفصل 1\\nمقتطف مصرح مميز'}}}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       sent.push(JSON.stringify(opts))
+      if(opts.system.includes('مخطط دلالي'))
+        return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
-      return 'وجدت الوحدة المطابقة، وهذه بياناتها: '+tokens.join(' ')
+      return 'حسب حقائق المكتبة الرسمية: '+tokens.join(' ')
     }}))
-    const {composeCampusReply}=await import('./src/lib/campus-agent')
-    const out=await composeCampusReply({desk:'research',question:'اشرحلي الوحدة'},
-      {desk:'research',intent:'lesson',actions:[],answer:'جاهز'})
-    assert.equal(out.source,'ai')
-    assert.match(out.answer,/عنوان وحدة محمية مميز جدا/)
-    assert.doesNotMatch(sent.join('\\n'),/عنوان وحدة محمية مميز جدا/)
+    const {composeCampusReply,libraryToTypedFacts}=await import('./src/lib/campus-agent')
+    const query={desk:'research',question:'اشرحلي الوحدة'}
+    const reply={desk:'research',intent:'lesson',actions:[],answer:'اكتب عنوان الوحدة'}
+    const executor=read=>async plan=>{
+      assert.ok(plan.tools.some(tool=>tool.name==='library.explain'),
+        'lesson intent must consult the structured library source')
+      return libraryToTypedFacts(read,plan)
+    }
+    const locked=await composeCampusReply(query,reply,undefined,
+      {toolExecutor:executor({status:'exam_locked'})})
+    assert.match(locked.answer,/مقفلة أثناء امتحانك/)
+    assert.doesNotMatch(locked.answer,/عنوان وحدة محمية|مقتطف مصرح/)
+    assert.doesNotMatch(sent.join('\\n'),/عنوان وحدة محمية|مقتطف مصرح|اشرح مفهوم الوحدة/)
+    const allowed=await composeCampusReply(query,reply,undefined,
+      {toolExecutor:executor({status:'ok',mode:'explain',libraryEntitled:true,truncated:false,
+        items:[{kind:'unit',title:'عنوان وحدة محمية مميز جدا',programTitle:'برنامج',semester:1,
+          readable:true,downloadable:false,excerpts:['مقتطف مصرح مميز']}]})})
+    assert.equal(allowed.source,'ai')
+    assert.match(allowed.answer,/عنوان وحدة محمية مميز جدا/)
+    assert.match(allowed.answer,/مقتطف مصرح مميز/)
+    assert.doesNotMatch(sent.join('\\n'),/عنوان وحدة محمية|مقتطف مصرح/)
+    const noExecutor=await composeCampusReply(query,reply)
+    assert.doesNotMatch(noExecutor.answer,/عنوان وحدة محمية|مقتطف مصرح/)
+    assert.equal(lessonCalls,0,'legacy lesson branch must never read a lesson')
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
