@@ -99,15 +99,34 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
     ['scholarships', /منح|إعفاء|اعفاء/],
   ]
   const mentioned = domainTerms.filter(([, term]) => term.test(query.question)).map(([d]) => d)
+  // Only an explicit refusal excludes a topic. Bare «مش» («مش عارف شو
+  // الوحدات») and descriptive «غير» («غير مكتمل من الوحدات») describe the
+  // asker or the record; they never refuse it.
+  const refusal = (term: RegExp) => new RegExp(
+    // The refusal scope stops at a clause boundary: «ما بدي الوحدات، بدي
+    // الفاتورة» refuses units only, never the invoice asked after it.
+    '(?:ما بدي|ما بدّي|مش بدي|لا أريد|مش عايز|ما عايز|بدون|بلا)[^؟?\\n،,؛]{0,30}(?:' + term.source + ')',
+  ).test(query.question)
   const excluded = new Set(domainTerms
-    .filter(([, term]) => new RegExp('(?:ما بدي|لا أريد|مش عايز|مش|بدون|بلا|غير)[^؟?\\n]{0,30}(?:' + term.source + ')').test(query.question))
-    .map(([d]) => d))
+    .filter(([d, term]) => d !== 'program' && refusal(term)).map(([d]) => d))
+  // Progress and units are separate tools: refusing one («ما بدي الوحدات،
+  // بس بدي التقدم») must not delete the other when it is requested.
+  if (refusal(/وحدات|وحدة|منهج/)) excluded.add('program.units')
+  if (refusal(/تقدم/)) excluded.add('program.progress')
   // «بعرف شو علي امتحانات، بدي الواجبات بس»: the wanted domain after the
   // last «بدي» excludes every other mentioned domain.
   if (/بس|فقط/.test(query.question)) {
     const tail = query.question.split(/بدي|أريد|اريد|عايز|بدّي/).pop() ?? ''
     const wanted = domainTerms.filter(([, term]) => term.test(tail)).map(([d]) => d)
-    if (wanted.length) for (const d of mentioned) if (!wanted.includes(d)) excluded.add(d)
+    if (wanted.length) {
+      for (const d of mentioned) if (!wanted.includes(d)) excluded.add(d)
+      if (wanted.includes('program')) {
+        // Only the study tool named in the tail is wanted; the other
+        // mentioned study tool stays excluded.
+        if (/تقدم/.test(tail)) { excluded.delete('program.progress'); if (/وحدات|وحدة|منهج/.test(query.question)) excluded.add('program.units') }
+        if (/وحدات|وحدة|منهج/.test(tail)) { excluded.delete('program.units'); if (/تقدم/.test(query.question) && !/تقدم/.test(tail)) excluded.add('program.progress') }
+      }
+    }
   }
   return {
     desk: reply.desk, intent: reply.intent ?? 'general', ordinals, excluded: [...excluded],
@@ -127,14 +146,15 @@ function parseSemanticPlan(raw: string, excluded: string[], allowedOrdinals: num
     const value = JSON.parse(match[0]) as { tools?: unknown; excluded?: unknown; clarification?: unknown }
     const knownDomains = new Set(CAMPUS_TOOL_NAMES.map(toolDomain))
     const banned = new Set([...excluded, ...(Array.isArray(value.excluded)
-      ? value.excluded.filter((x): x is string => typeof x === 'string' && knownDomains.has(x)) : [])])
+      ? value.excluded.filter((x): x is string => typeof x === 'string' &&
+        (knownDomains.has(x) || (CAMPUS_TOOL_NAMES as readonly string[]).includes(x))) : [])])
     const seen = new Set<string>()
     const tools: CampusToolCall[] = []
     let unsupportedOrdinal = false
     for (const item of Array.isArray(value.tools) ? value.tools : []) {
       const call = item as { name?: unknown; ordinal?: unknown }
       if (typeof call.name !== 'string' || !(CAMPUS_TOOL_NAMES as readonly string[]).includes(call.name)) continue
-      if (banned.has(toolDomain(call.name))) continue
+      if (banned.has(toolDomain(call.name)) || banned.has(call.name)) continue
       const ordinal = Number.isInteger(call.ordinal) && Number(call.ordinal) >= 1 && Number(call.ordinal) <= 20
         ? Number(call.ordinal) : undefined
       // An ordinal the question never mentioned («امتحان ديسمبر 2026» has
@@ -592,8 +612,10 @@ export type CampusStudyRead =
 export function studyFactsToTypedFacts(
   read: CampusStudyRead, plan: CampusSemanticPlan,
 ): CampusTypedFact[] {
-  const wantsProgress = plan.tools.some(tool => tool.name === 'program.progress')
-  const wantsUnits = plan.tools.some(tool => tool.name === 'program.units')
+  const wantsProgress = plan.tools.some(tool => tool.name === 'program.progress') &&
+    !plan.excluded.includes('program.progress')
+  const wantsUnits = plan.tools.some(tool => tool.name === 'program.units') &&
+    !plan.excluded.includes('program.units')
   if (plan.excluded.includes('program') || (!wantsProgress && !wantsUnits)) return []
   // Read failure is not «no enrollment»: throw for the honest
   // retrieval_failed reply, exactly like the other official tools.

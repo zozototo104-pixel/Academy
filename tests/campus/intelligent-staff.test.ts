@@ -874,3 +874,38 @@ test('scholarship facts wire after the plan keeping waiver and waitlist separate
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('descriptive negation never blocks study tools; refusing units keeps requested progress', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let plan=''; let calls=0
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.history?.[0]?.text?.includes('{{F')) {
+        const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+        return tokens.join(' ')
+      }
+      return plan
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const ask=async(question,tools)=>{
+      plan=JSON.stringify({tools:tools.map(name=>({name})),excluded:[]})
+      const executed=[]
+      await composeCampusReply({desk:'exams-appeals',question},
+        {desk:'exams-appeals',intent:'general',actions:[],answer:'جاهز'},undefined,
+        {toolExecutor:async p=>{executed.push(p);return p.tools.map(t=>({type:t.name,value:'حقيقة '+t.name,source:'official'}))}})
+      return executed[0]?.tools.map(t=>t.name) ?? []
+    }
+    // «مش عارف» is not knowing, «غير مكتمل» describes the units: neither
+    // refuses the topic, so the planner's study tool must survive.
+    assert.deepEqual(await ask('مش عارف شو الوحدات المتاحة إلي',['program.units']),['program.units'])
+    assert.deepEqual(await ask('شو عندي غير مكتمل من الوحدات؟',['program.units']),['program.units'])
+    // Refusing units must not delete the explicitly requested progress.
+    assert.deepEqual(await ask('ما بدي الوحدات، بس بدي التقدم',['program.units','program.progress']),['program.progress'])
+    // True refusal still excludes the refused topic only.
+    assert.deepEqual(await ask('ما بدي أعرف الوحدات، بدي الفاتورة',['program.units','finance.invoices']),['finance.invoices'])
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
