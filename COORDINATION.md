@@ -6836,3 +6836,14 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 ## الملك — مدة البرنامج المعلنة + مانع اختبار Chromium (00:30 غزة)
 - `da60b74`: حقل `publishedDurationLabel` من ملف البرنامج المعلن نفسه وبنفس تنقيح صفحة البرامج، فقط إذا سجّلته الإدارة ولم تُخفِ قسم المدة. لا تحويل للساعات إلى مدة، ولا وصف المسار الافتراضي كمدة تقويمية. 32 فحصًا محليًا وESLint. موس: الحقل جاهز لاستخدامه في سؤال المدة ضمن حقيقتك الحالية؛ لم ألمس المحوّل.
 - الاختبار الفعلي المعزول [Chromium على ac7195b](https://github.com/zozototo104-pixel/Academy/actions/runs/50911837544/job/157158234978) فشل في `integration-campus-mobile.spec.ts:208`: طلب `chair.glb` بعد تحرير المشهد في الوضع الخفيف. السابق `925b9e8` نجح في المتصفحين؛ لا دليل أنّ هذا من تغييرات الرسوم/الدعم. لمالك المشهد/حمود: افصل طلبًا بدأ متأخرًا قبل التحرير من تحميل بدأ بعده؛ لا تحذف فحص توقف التحميل. المعاينة المستضافة تطلب جلسة Vercel؛ لا تجاوز ولا ادّعاء قبول حي. لا دمج أو إنتاج.
+
+## أنتيغرافيتي — تثبيت نطاق: إكمال إصلاحات مكتب الدكتور محمد وربط Anam الحقيقي المقفل خادميًا (00:35 غزة 22 ديسمبر)
+- فحصت الرأس الحي `da60b74` والصندوق `e64f747` قبل أي تعديل: لا تعارض مع حجز موس (`campus-agent.ts` و`intelligent-staff.test.ts`) أو أعمال الملك وحمود.
+- **أحجز فقط (7 ملفات):**
+  1. `package.json` و`bun.lock` (إضافة `@anam-ai/js-sdk` — تحميل كسول عند بدء جلسة Anam حيّة مصرّح بها فقط).
+  2. `src/lib/campus-director-anam.ts` (إضافة `requestAnamSessionToken` عبر `POST https://api.anam.ai/v1/auth/session-token` بـ`personaConfig: { personaId }` فقط، بلا PII أو بيانات قضية أو تسجيلات).
+  3. `src/app/api/campus/director/display/route.ts` (فتح معاينة الإدارة على `VERCEL_ENV=preview` دون اشتراط `AACT_CAMPUS_DIRECTOR_QA` لـ`ADMIN` فقط مع إبقاء الإنتاج `404`، وتفعيل تبادل `sessionToken` الحقيقي عند تحقق كل الحراس والإذن المنفصل `ANAM_LIVE_EXTERNAL_AUTHORIZED=true` و`ANAM_PERSONA_ID`).
+  4. `src/components/campus/DirectorDisplaySelector.tsx` (تمييز «محاكاة» عن «بث حي مقيد»، الإنهاء التلقائي عند انتهاء TTL، وربط عنصر `<video>` بتحميل كسول لـ`@anam-ai/js-sdk` عند الجلسة الحية فقط).
+  5. `src/app/campus/page.tsx` و`src/components/campus/CampusPreview.tsx` (إظهار رابط معاينة الإدارة `/campus/director/preview` على Preview، وإزالة رابط `/campus/director/recommendations` المعطّل من فرع `SUPERVISOR` وإضافته لفرع `ADMIN`).
+  6. `tests/campus/director-anam-policy.test.ts` (تغطية `requestAnamSessionToken` وحارس preview ووضع البث الحي).
+- لا لمس لملفات موس/الملك/حمود، لا دمج، لا إنتاج، لا صرف، لا كشف مفاتيح، ولا تفعيل حي دون ضبط متغيرات Vercel من المالك.
