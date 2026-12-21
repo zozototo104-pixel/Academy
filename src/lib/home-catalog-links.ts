@@ -10,6 +10,20 @@ export type HomeCatalogDestination =
  * for its kind.
  * Service offerings are transient service requests, not study enrollment.
  */
+/**
+ * A static home entry (featured ticker, service card) may present itself as
+ * available only when the live catalog response proves its record exists.
+ * Cached display state never proves availability, and an absent service must
+ * not lead to an empty filtered list.
+ */
+export function homeCatalogEntryAvailable(
+  slug: string,
+  catalogSlugs: readonly string[],
+  catalogLive: boolean,
+): boolean {
+  return catalogLive && catalogSlugs.includes(slug)
+}
+
 export function homeCatalogDestination(
   slug: string,
   catalogSlugs: readonly string[],

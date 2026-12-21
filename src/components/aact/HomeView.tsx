@@ -2,7 +2,7 @@
 
 import { useAppStore } from '@/lib/store'
 import { SERVICE_OFFERINGS } from '@/lib/academyData'
-import { homeCatalogDestination } from '@/lib/home-catalog-links'
+import { homeCatalogDestination, homeCatalogEntryAvailable } from '@/lib/home-catalog-links'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
@@ -470,17 +470,30 @@ export function HomeView() {
             <div ref={trackRef} className="aact-marquee-track py-2">
               {[0, 1].map((copy) => (
                 <div key={copy} className="flex shrink-0 items-center" aria-hidden={copy === 1}>
-                  {FEATURED_TICKER.map((f, i) => (
+                  {FEATURED_TICKER.map((f, i) => {
+                    // A slug entry whose record the live catalog does not
+                    // prove must not look like a working card landing on an
+                    // empty filtered list; same gate as the service cards.
+                    const entryAvailable = !f.slug || homeCatalogEntryAvailable(
+                      f.slug,
+                      programs.map((program) => program.slug),
+                      catalogLive,
+                    )
+                    return (
                     <button
                       key={`${copy}-${i}`}
+                      disabled={!entryAvailable}
                       onClick={() => (f.slug ? openCatalogEntry(f.slug) : openPrograms(f.filter || 'ALL'))}
-                      className="group mx-1 flex shrink-0 items-center gap-1.5 rounded-full border border-[#d2ad5a]/25 bg-white/5 px-3.5 py-1.5 text-[10px] font-bold whitespace-nowrap text-white transition hover:border-[#d2ad5a] hover:bg-[#bf1646]/20 sm:text-[11px]"
+                      className="group mx-1 flex shrink-0 items-center gap-1.5 rounded-full border border-[#d2ad5a]/25 bg-white/5 px-3.5 py-1.5 text-[10px] font-bold whitespace-nowrap text-white transition hover:border-[#d2ad5a] hover:bg-[#bf1646]/20 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-[#d2ad5a]/25 disabled:hover:bg-white/5 sm:text-[11px]"
                     >
                       <f.icon className="h-3.5 w-3.5 shrink-0 text-[#d2ad5a] transition group-hover:scale-110" />
                       <span>{f.t}</span>
-                      {f.hint && <span className="hidden text-[9px] font-black text-[#d2ad5a] sm:inline">· {f.hint}</span>}
+                      {!entryAvailable
+                        ? <span className="hidden text-[9px] font-black text-[#d2ad5a] sm:inline">· غير متاحة حالياً</span>
+                        : f.hint && <span className="hidden text-[9px] font-black text-[#d2ad5a] sm:inline">· {f.hint}</span>}
                     </button>
-                  ))}
+                    )
+                  })}
                 </div>
               ))}
             </div>
@@ -628,7 +641,7 @@ export function HomeView() {
             // until the loaded researcher program proves researchIntakeOpen.
             const researchIntakeClosed = s.slug === 'academic-researcher-accreditation'
               && programs.find((p) => p.slug === s.slug)?.researchIntakeOpen !== true
-            const serviceAvailable = catalogLive && programs.some((p) => p.slug === s.slug)
+            const serviceAvailable = homeCatalogEntryAvailable(s.slug, programs.map((p) => p.slug), catalogLive)
             return (
               <Card key={s.slug} className="aact-card group overflow-hidden border-[#1d2947]/10 bg-white">
                 <div className="relative h-40 overflow-hidden bg-[#1d2947]">

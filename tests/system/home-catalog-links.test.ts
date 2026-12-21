@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { homeCatalogDestination } from '../../src/lib/home-catalog-links'
+import { homeCatalogDestination, homeCatalogEntryAvailable } from '../../src/lib/home-catalog-links'
 
 const serviceSlugs = ['ready-packages-self-learning', 'consulting-section']
 
@@ -60,4 +60,31 @@ test('home view gates detail links on the live catalog, not cached display state
   const source = await Bun.file(new URL('../../src/components/aact/HomeView.tsx', import.meta.url)).text()
   expect(source).toContain('setCatalogLive(true)')
   expect(source).not.toContain('const catalogKnown = !loading')
+})
+
+test('featured ticker entry is available only when the live catalog proves it', async () => {
+  // Live catalog without the ready-packages service (QA preview): the ticker
+  // must not present a working card that lands on an empty SERVICE list.
+  expect(homeCatalogEntryAvailable(
+    'ready-packages-self-learning',
+    ['campus-247-qa-master'],
+    true,
+  )).toBe(false)
+
+  // Cached-only presence proves nothing until the live list arrives.
+  expect(homeCatalogEntryAvailable(
+    'ready-packages-self-learning',
+    ['ready-packages-self-learning'],
+    false,
+  )).toBe(false)
+
+  expect(homeCatalogEntryAvailable(
+    'ready-packages-self-learning',
+    ['ready-packages-self-learning'],
+    true,
+  )).toBe(true)
+
+  const source = await Bun.file(new URL('../../src/components/aact/HomeView.tsx', import.meta.url)).text()
+  expect(source).toContain('homeCatalogEntryAvailable')
+  expect(source).toContain('غير متاحة حالياً')
 })
