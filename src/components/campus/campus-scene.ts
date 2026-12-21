@@ -60,6 +60,8 @@ export interface CampusSceneApi {
   setOverview(overview: boolean): void;
   setNight(night: boolean): void;
   teleport(room: CampusRoomId): void;
+  setMeetingSeat(index: number | null): void;
+  meetingScreen(): { left: number; top: number; width: number; height: number } | null;
   /** Resolves after every texture and model is in and the first
    * real frame has been rendered. The page keeps its loading screen
    * up until then, so no placeholder figure is ever shown. */
@@ -90,6 +92,57 @@ export interface CampusSceneOptions {
   startYaw?: number;
   startPitch?: number;
   startDistance?: number;
+}
+
+export interface MeetingSeatPose {
+  eye: readonly [number, number, number];
+  target: readonly [number, number, number];
+}
+
+export interface MeetingScreenBounds {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** Three seated viewpoints inside the Floor 2 executive "meetings" hall (center x=12, z=-5). */
+export const MEETING_SEATS: readonly MeetingSeatPose[] = [
+  { eye: [12.0, 1.38, -3.50], target: [12.0, 1.58, -8.72] },
+  { eye: [11.05, 1.36, -3.72], target: [12.05, 1.58, -8.72] },
+  { eye: [12.95, 1.36, -3.72], target: [11.95, 1.58, -8.72] },
+] as const;
+
+/** Four world-space corners of the inner north-wall presentation screen (z=-8.72). */
+export const MEETING_SCREEN_CORNERS: readonly (readonly [number, number, number])[] = [
+  [9.62, 3.42, -8.72],
+  [14.38, 3.42, -8.72],
+  [9.62, 1.10, -8.72],
+  [14.38, 1.10, -8.72],
+] as const;
+
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+
+/** Project the 3D meeting room wall screen through a camera into inscribed 0..1 viewport fractions. */
+export function projectMeetingScreen(camera: THREE.Camera): MeetingScreenBounds | null {
+  camera.updateMatrixWorld(true);
+  const viewPoint = new THREE.Vector3();
+  const ndc = new THREE.Vector3();
+  const pts: { u: number; v: number }[] = [];
+  for (const [cx, cy, cz] of MEETING_SCREEN_CORNERS) {
+    viewPoint.set(cx, cy, cz).applyMatrix4(camera.matrixWorldInverse);
+    if (viewPoint.z >= -0.1) return null;
+    ndc.set(cx, cy, cz).project(camera);
+    pts.push({ u: (ndc.x + 1) / 2, v: (1 - ndc.y) / 2 });
+  }
+  const [tl, tr, bl, br] = pts;
+  const left = clamp01(Math.max(tl.u, bl.u));
+  const right = clamp01(Math.min(tr.u, br.u));
+  const top = clamp01(Math.max(tl.v, tr.v));
+  const bottom = clamp01(Math.min(bl.v, br.v));
+  const width = right - left;
+  const height = bottom - top;
+  return width > 0.05 && height > 0.05 ? { left, top, width, height } : null;
 }
 
 const NAVY = "#1c2a4a";
@@ -477,6 +530,14 @@ export function createCampusScene(
   let assetsDone = 0;
   let drawReady = false;
   let assetFailures: string[] = [];
+  let meetingSeat: number | null = null;
+  let meetingSeatFrames = 0;
+  const markMeetingDirty = (frames = 4) => { meetingSeatFrames = Math.max(meetingSeatFrames, frames); };
+  canvas.dataset.staff = "loading";
+  const publishDegraded = () => {
+    canvas.dataset.degradedAssets = assetFailures.join(",");
+    callbacks.onDegraded?.([...assetFailures]);
+  };
   const trackAsset = (promise: Promise<unknown>) => {
     assetPromises.push(promise.then(() => {
       assetsDone += 1;
@@ -512,8 +573,13 @@ export function createCampusScene(
         if (disposed) { release(loaded); done?.(); return; }
         entry.base.source = loaded.source;
         entry.failed = false;
-        assetFailures = assetFailures.filter(f => f !== entry.url.split("/").pop());
+        const file = entry.url.split("/").pop();
+        if (file && assetFailures.includes(file)) {
+          assetFailures = assetFailures.filter(f => f !== file);
+          if (drawReady) publishDegraded();
+        }
         syncTextureEntry(entry);
+        if (meetingSeat !== null) markMeetingDirty(4);
         done?.();
       },
       undefined,
@@ -530,7 +596,7 @@ export function createCampusScene(
         }
         entry.failed = true;
         assetFailures = recordAssetFailure(assetFailures, entry.url);
-        if (drawReady) callbacks.onDegraded?.(assetFailures);
+        if (drawReady) publishDegraded();
         done?.();
       },
     );
@@ -1931,6 +1997,64 @@ export function createCampusScene(
       box(shell,x,.04,2*s,2.25,.025,.28,brass(),0,false);
       board(x,3.41,1.84*s,angle,h.role,2.2,annex);
       box(shell,x,.02,z,6.9,.04,5.5,M.carpet,0,false);
+      if (h.id === "meetings") {
+        // Dedicated north-wall presentation screen (front face matches MEETING_SCREEN_CORNERS at z=-8.72).
+        box(shell,x,2.26,-8.79,4.96,2.52,0.08,M.walnutDark);
+        box(shell,x,3.535,-8.74,5.00,0.035,0.03,brass(),0,false);
+        box(shell,x,0.985,-8.74,5.00,0.035,0.03,brass(),0,false);
+        box(shell,x,2.26,-8.74,4.76,2.32,0.04,M.navy,0,false);
+        for (const side of [-1,1]) {
+          for (const dx of [2.82,3.08,3.34]) {
+            box(shell,x+side*dx,2.02,-8.84,0.09,3.35,0.07,M.walnut,0,false);
+          }
+          box(shell,x+side*3.56,2.35,-8.74,0.09,0.9,0.12,SHARED.bulb,0,false);
+        }
+        // Room plaque sits above the display frame so it never obscures the screen.
+        board(x,3.74,-8.72,0,h.role,2.1,annex);
+        // Low walnut + marble media credenza underneath the display.
+        box(shell,x,0.31,-8.40,4.30,0.62,0.56,M.walnut);
+        box(shell,x,0.64,-8.40,4.38,0.05,0.62,M.marble);
+        // Central executive conference table.
+        box(shell,x,0.74,-5.65,1.92,0.08,2.92,M.walnut);
+        box(shell,x,0.788,-5.65,1.16,0.016,2.28,M.leather,0,false);
+        for (const side of [-1,1]) {
+          box(shell,x+side*0.60,0.788,-5.65,0.025,0.012,2.30,brass(),0,false);
+        }
+        for (const pz of [-6.45,-4.85]) {
+          box(shell,x,0.35,pz,0.62,0.70,0.34,M.walnutDark);
+          box(shell,x,0.025,pz,0.72,0.05,0.44,brass(),0,false);
+        }
+        // Conference hub puck and agenda folios on the table.
+        cyl(shell,x,0.808,-5.65,0.16,0.18,0.035,M.walnutDark);
+        cyl(shell,x,0.827,-5.65,0.09,0.09,0.008,brass());
+        for (const side of [-1,1]) {
+          for (const fz of [-6.35,-4.95]) {
+            box(shell,x+side*0.72,0.795,fz,0.28,0.016,0.21,side<0?M.ivory:M.navy,0,false);
+          }
+        }
+        // Six side conference chairs (three west, three east).
+        for (const side of [-1,1]) {
+          const cx = x + side * 1.38;
+          for (const cz of [-6.55,-5.65,-4.75]) {
+            box(shell,cx,0.20,cz,0.12,0.40,0.12,M.walnutDark,0,false);
+            box(shell,cx,0.03,cz,0.46,0.04,0.46,M.walnutDark,0,false);
+            box(shell,cx,0.45,cz,0.52,0.08,0.50,M.velvet,0,false);
+            box(shell,cx+side*0.24,0.78,cz,0.09,0.58,0.50,M.velvet,0,false);
+            for (const arm of [-0.24,0.24]) {
+              box(shell,cx+side*0.02,0.63,cz+arm,0.44,0.05,0.06,M.walnut,0,false);
+            }
+          }
+        }
+        // South head chair positioned behind Seat 0's eye (z=-3.50) so it never clips the camera.
+        box(shell,x,0.20,-3.58,0.12,0.40,0.12,M.walnutDark,0,false);
+        box(shell,x,0.03,-3.58,0.48,0.04,0.48,M.walnutDark,0,false);
+        box(shell,x,0.45,-3.58,0.54,0.08,0.50,M.velvet,0,false);
+        box(shell,x,0.78,-3.32,0.54,0.58,0.09,M.velvet,0,false);
+        for (const arm of [-0.26,0.26]) {
+          box(shell,x+arm,0.63,-3.56,0.06,0.05,0.44,M.walnut,0,false);
+        }
+        continue;
+      }
       box(shell,x,.49,s*7.55,3.9,.98,1,M.walnut);
       box(shell,x,1,s*7.55,4,.08,1.14,M.marble);
       box(shell,x,2.45,8.83*s,5.8,2.6,.08,M.walnutDark);
@@ -2067,6 +2191,7 @@ export function createCampusScene(
 
   type Gltf = Awaited<ReturnType<GLTFLoader["loadAsync"]>>;
   const cache = new Map<string, Promise<Gltf | null>>();
+  const exhaustedModels = new Set<string>();
   const visitorFile = `${CAMPUS_VISITOR_MODEL}.glb`;
   const characterRequests = new Map<string, number>();
   const readModel = async (name: string): Promise<Gltf | null> => {
@@ -2087,6 +2212,7 @@ export function createCampusScene(
             throw new Error("Campus character rig is missing its required animation");
           }
         }
+        exhaustedModels.delete(name);
         if (!disposed) return model;
         model.scenes.forEach(releaseMeshes);
         return null;
@@ -2099,6 +2225,7 @@ export function createCampusScene(
           navigator.onLine === false ? "offline" : error instanceof SyntaxError ? "parse" : "load";
         console.warn("[campus] model unavailable", file, reason, attempt + 1);
         if (attempt >= (character ? 2 : 1)) {
+          exhaustedModels.add(name);
           assetFailures = recordAssetFailure(assetFailures, file);
           return null;
         }
@@ -2127,51 +2254,59 @@ export function createCampusScene(
     });
   };
 
+  const attachingFigures = new WeakMap<Figure, Promise<void>>();
   /** Attach only the selected rig; the office remains usable if it is unavailable. */
-  const attachCharacter = async (
+  const attachCharacter = (
     figure: Figure, model: string,
     opts: { scale?: number; tint?: string; hair?: string; blouse?: string; envMapIntensity?: number } = {},
-  ) => {
-    const gltf = await loadModel(model);
-    if (disposed || !gltf) return;
-    const obj = cloneSkinned(gltf.scene);
-    obj.scale.setScalar(opts.scale ?? 1);
-    dress(obj, true, true);
-    obj.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (!mesh.isMesh) return;
-      const wasArray = Array.isArray(mesh.material);
-      const materials = wasArray ? (mesh.material as THREE.Material[]) : [mesh.material as THREE.Material];
-      const tinted = materials.map((m) => {
-        const c = (m as THREE.MeshStandardMaterial).clone();
-        if (opts.tint && /suit|jacket|trousers|outfit/i.test(c.name)) c.color = new THREE.Color(opts.tint);
-        if (opts.hair && /^hair$/i.test(c.name)) c.color = new THREE.Color(opts.hair);
-        if (opts.blouse && /blouse/i.test(c.name)) c.color = new THREE.Color(opts.blouse);
-        if (/^(skin|mouth)$/i.test(c.name)) {
-          if (c.roughness >= 0.99 || Number.isNaN(c.roughness)) c.roughness = 0.64;
-          c.envMapIntensity = opts.envMapIntensity ?? 0.65;
-        } else if (/^hair$/i.test(c.name)) {
-          c.envMapIntensity = opts.envMapIntensity ?? 0.65;
-        } else if (/suit|jacket|trousers|outfit|blouse/i.test(c.name)) {
-          c.envMapIntensity = opts.envMapIntensity ?? 0.48;
-        }
-        return c;
+  ): Promise<void> => {
+    if (figure.mixer) return Promise.resolve();
+    const existing = attachingFigures.get(figure);
+    if (existing) return existing;
+    const task = (async () => {
+      const gltf = await loadModel(model);
+      if (disposed || !gltf || figure.mixer) return;
+      const obj = cloneSkinned(gltf.scene);
+      obj.scale.setScalar(opts.scale ?? 1);
+      dress(obj, true, true);
+      obj.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const wasArray = Array.isArray(mesh.material);
+        const materials = wasArray ? (mesh.material as THREE.Material[]) : [mesh.material as THREE.Material];
+        const tinted = materials.map((m) => {
+          const c = (m as THREE.MeshStandardMaterial).clone();
+          if (opts.tint && /suit|jacket|trousers|outfit/i.test(c.name)) c.color = new THREE.Color(opts.tint);
+          if (opts.hair && /^hair$/i.test(c.name)) c.color = new THREE.Color(opts.hair);
+          if (opts.blouse && /blouse/i.test(c.name)) c.color = new THREE.Color(opts.blouse);
+          if (/^(skin|mouth)$/i.test(c.name)) {
+            if (c.roughness >= 0.99 || Number.isNaN(c.roughness)) c.roughness = 0.64;
+            c.envMapIntensity = opts.envMapIntensity ?? 0.65;
+          } else if (/^hair$/i.test(c.name)) {
+            c.envMapIntensity = opts.envMapIntensity ?? 0.65;
+          } else if (/suit|jacket|trousers|outfit|blouse/i.test(c.name)) {
+            c.envMapIntensity = opts.envMapIntensity ?? 0.48;
+          }
+          return c;
+        });
+        mesh.material = wasArray ? tinted : tinted[0];
       });
-      mesh.material = wasArray ? tinted : tinted[0];
-    });
-    figure.group.clear();
-    figure.group.add(obj);
-    const mixer = new THREE.AnimationMixer(obj);
-    figure.mixer = mixer;
-    mixers.push(mixer);
-    for (const clip of gltf.animations) {
-      const action = mixer.clipAction(clip);
-      action.setLoop(THREE.LoopRepeat, Infinity);
-      figure.actions.set(clip.name, action);
-    }
-    figure.current = "";
-    playClip(figure, "Idle", 0);
-    mixer.update(Math.random() * 2);
+      figure.group.clear();
+      figure.group.add(obj);
+      const mixer = new THREE.AnimationMixer(obj);
+      figure.mixer = mixer;
+      mixers.push(mixer);
+      for (const clip of gltf.animations) {
+        const action = mixer.clipAction(clip);
+        action.setLoop(THREE.LoopRepeat, Infinity);
+        figure.actions.set(clip.name, action);
+      }
+      figure.current = "";
+      playClip(figure, "Idle", 0);
+      mixer.update(Math.random() * 2);
+    })().finally(() => { attachingFigures.delete(figure); });
+    attachingFigures.set(figure, task);
+    return task;
   };
 
   const attachVisitor = async () => {
@@ -2195,8 +2330,12 @@ export function createCampusScene(
     }
     if (disposed) return;
     canvas.dataset.visitor = player.mixer ? "ready" : "hidden";
-    if (player.mixer) assetFailures = assetFailures.filter(file => file !== visitorFile);
-    else cache.delete(CAMPUS_VISITOR_MODEL);
+    if (player.mixer) {
+      exhaustedModels.delete(CAMPUS_VISITOR_MODEL);
+      assetFailures = assetFailures.filter(file => file !== visitorFile);
+    } else if (!exhaustedModels.has(CAMPUS_VISITOR_MODEL)) {
+      cache.delete(CAMPUS_VISITOR_MODEL);
+    }
   };
   const publishCharacters = () => {
     canvas.dataset.characters = [
@@ -2204,6 +2343,14 @@ export function createCampusScene(
       ...staffFigures.filter(({person, figure}) => !!figure.mixer &&
         (person.id !== "advisor" || !neutralAdvisor)).map(({person}) => person.id),
     ].join(",");
+    const anyStaffMissing = staffFigures.some(
+      ({ person, figure }) => defaultStaffModel(person.id) === CAMPUS_STAFF_MODEL && !figure.mixer,
+    );
+    canvas.dataset.staff = !anyStaffMissing
+      ? "ready"
+      : exhaustedModels.has(CAMPUS_STAFF_MODEL)
+        ? "degraded"
+        : "loading";
   };
   let staffLoadInFlight: Promise<void> | undefined;
   const attachStaff = async (model: string, filter?: (person: typeof directory[number]) => boolean) => {
@@ -2222,21 +2369,22 @@ export function createCampusScene(
     const file = model + ".glb";
     const anyMissing = staffFigures.some(({ person, figure }) => defaultStaffModel(person.id) === model && !figure.mixer);
     if (incomplete) {
-      cache.delete(model);
+      if (!exhaustedModels.has(model)) cache.delete(model);
       assetFailures = recordAssetFailure(assetFailures, file);
     } else if (!anyMissing) {
+      exhaustedModels.delete(model);
       assetFailures = assetFailures.filter(failed => failed !== file);
     }
     publishCharacters();
   };
   const ensureFloorStaff = (up: boolean): Promise<void> => {
-    if (disposed) return Promise.resolve();
+    if (disposed || exhaustedModels.has(CAMPUS_STAFF_MODEL)) return Promise.resolve();
     const isFloor = (person: typeof directory[number]) => faculty.includes(person) === up;
     if (!staffFigures.some(({ person, figure }) => defaultStaffModel(person.id) === CAMPUS_STAFF_MODEL && isFloor(person) && !figure.mixer)) {
       return Promise.resolve();
     }
     return attachStaff(CAMPUS_STAFF_MODEL, isFloor).then(() => {
-      if (!disposed) callbacks.onDegraded?.(assetFailures);
+      if (!disposed) publishDegraded();
     });
   };
   const loadDeferredStaff = async () => {
@@ -2246,11 +2394,14 @@ export function createCampusScene(
       await new Promise(resolve => setTimeout(resolve, 0));
       if (disposed) return;
       await attachStaff(CAMPUS_STAFF_MODEL, person => !faculty.includes(person));
-      if (disposed) return;
+      if (disposed || exhaustedModels.has(CAMPUS_STAFF_MODEL)) {
+        if (!disposed) { publishCharacters(); publishDegraded(); }
+        return;
+      }
       await new Promise(resolve => setTimeout(resolve, 0));
       if (disposed) return;
       await attachStaff(CAMPUS_STAFF_MODEL, person => faculty.includes(person));
-      if (!disposed) callbacks.onDegraded?.(assetFailures);
+      if (!disposed) publishDegraded();
     })().finally(() => { staffLoadInFlight = undefined; });
     return staffLoadInFlight;
   };
@@ -2271,11 +2422,13 @@ export function createCampusScene(
         const gltf = await loadModel(model);
         if (disposed) continue;
         if (!gltf) {
-          cache.delete(model);
           failedFurniture.add(model);
+          exhaustedModels.add(model);
+          assetFailures = recordAssetFailure(assetFailures, `${model}.glb`);
           continue;
         }
         failedFurniture.delete(model);
+        exhaustedModels.delete(model);
         assetFailures = assetFailures.filter(file => file !== `${model}.glb`);
         if (placedFurniture.has(model)) continue;
         placedFurniture.add(model);
@@ -2293,21 +2446,40 @@ export function createCampusScene(
     };
     const concurrency = small ? [worker()] : [worker(), worker()];
     await Promise.all(concurrency);
-    if (!disposed) callbacks.onDegraded?.(assetFailures);
+    if (!disposed) publishDegraded();
   };
   let recovering: Promise<void> | undefined;
   const retryCharacters = () => {
     if (disposed) return Promise.resolve();
     if (!recovering) {
       recovering = (async () => {
+        const retryVisitor = assetFailures.includes(visitorFile);
+        const retryReception = assetFailures.includes(CAMPUS_RECEPTIONIST_MODEL + ".glb");
+        const retryStaff = assetFailures.includes(CAMPUS_STAFF_MODEL + ".glb");
+        if (retryVisitor) {
+          exhaustedModels.delete(CAMPUS_VISITOR_MODEL);
+          cache.delete(CAMPUS_VISITOR_MODEL);
+        }
+        if (retryReception) {
+          exhaustedModels.delete(CAMPUS_RECEPTIONIST_MODEL);
+          cache.delete(CAMPUS_RECEPTIONIST_MODEL);
+        }
+        if (retryStaff) {
+          exhaustedModels.delete(CAMPUS_STAFF_MODEL);
+          cache.delete(CAMPUS_STAFF_MODEL);
+        }
+        for (const m of failedFurniture) {
+          exhaustedModels.delete(m);
+          cache.delete(m);
+        }
         await Promise.all([
-          assetFailures.includes(visitorFile) ? attachVisitor() : Promise.resolve(),
-          assetFailures.includes(CAMPUS_RECEPTIONIST_MODEL + ".glb") ? attachStaff(CAMPUS_RECEPTIONIST_MODEL) : Promise.resolve(),
+          retryVisitor ? attachVisitor() : Promise.resolve(),
+          retryReception ? attachStaff(CAMPUS_RECEPTIONIST_MODEL) : Promise.resolve(),
         ]);
-        if (assetFailures.includes(CAMPUS_STAFF_MODEL + ".glb")) await attachStaff(CAMPUS_STAFF_MODEL);
+        if (retryStaff) await attachStaff(CAMPUS_STAFF_MODEL);
         if (failedFurniture.size) await loadFurniture(new Set(failedFurniture));
         retryFailedTextures();
-        if (!disposed) { publishCharacters(); callbacks.onDegraded?.(assetFailures); }
+        if (!disposed) { publishCharacters(); publishDegraded(); }
       })().finally(() => { recovering = undefined; });
     }
     return recovering;
@@ -2319,18 +2491,24 @@ export function createCampusScene(
     if (disposed) return;
     publishCharacters();
     callbacks.onProgress?.(1);
-    callbacks.onDegraded?.(assetFailures);
+    publishDegraded();
     renderer.compile(scene, camera);
     renderer.render(scene, camera);
     drawReady = true;
     void loadDeferredStaff()
       .catch(() => {
-        if (!disposed) callbacks.onDegraded?.(recordAssetFailure(assetFailures, CAMPUS_STAFF_MODEL + ".glb"));
+        if (!disposed) {
+          assetFailures = recordAssetFailure(assetFailures, CAMPUS_STAFF_MODEL + ".glb");
+          publishDegraded();
+        }
       })
       .finally(() => {
         if (disposed) return;
         void loadFurniture().catch(() => {
-          if (!disposed) callbacks.onDegraded?.(recordAssetFailure(assetFailures, "furniture"));
+          if (!disposed) {
+            assetFailures = recordAssetFailure(assetFailures, "furniture");
+            publishDegraded();
+          }
         });
       });
     // One same-origin, non-blocking request, even with every desk visible.
@@ -2398,6 +2576,8 @@ export function createCampusScene(
   const wingCameraWalls = [...hallWalls,...sliding.filter(d=>d.parent===annex).map(d=>d.collider)];
   const walls = () => wing ? wingCameraWalls : upstairs ? upperWalls : CAMERA_COLLIDERS;
   const arrive = (up: boolean, point: Vec2, activity=false, heading=0) => {
+    meetingSeat = null;
+    delete canvas.dataset.meetingSeat;
     wing = activity;
     resize();
     annex.visible = wing;
@@ -2483,6 +2663,11 @@ export function createCampusScene(
   canvas.addEventListener("wheel", onWheel, { passive: true });
 
   const frameDesk = () => {
+    if (wing && meetingSeat !== null) {
+      camera.fov = camera.aspect < 1.0 ? 70 : camera.aspect < 1.4 ? 60 : 52;
+      camera.updateProjectionMatrix();
+      return;
+    }
     const base = camera.aspect < 0.7 ? (wing ? 78 : 62) : camera.aspect < 1.1 ? 61 : 55;
     // In split view keep the whole desk sign in frame even on narrow panels.
     const split = speaker && canvas.clientWidth < window.innerWidth * .7;
@@ -2490,12 +2675,21 @@ export function createCampusScene(
     camera.fov = Math.max(base, Math.min(92, desk));
     camera.updateProjectionMatrix();
   };
+  const applyMeetingSeatCamera = (index: number) => {
+    const seat = MEETING_SEATS[index];
+    camera.position.set(seat.eye[0], seat.eye[1], seat.eye[2]);
+    cameraTarget.set(seat.target[0], seat.target[1], seat.target[2]);
+    frameDesk();
+    camera.lookAt(cameraTarget);
+    camera.updateMatrixWorld(true);
+  };
   const resize = () => {
     const w = canvas.clientWidth || window.innerWidth;
     const h = canvas.clientHeight || window.innerHeight;
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     frameDesk();
+    if (wing && meetingSeat !== null) markMeetingDirty(4);
   };
   resize();
   const observer = new ResizeObserver(resize);
@@ -2546,6 +2740,7 @@ export function createCampusScene(
         Object.values(m).forEach(v => { if (v instanceof THREE.Texture) v.needsUpdate = true; });
       }
     });
+    if (wing && meetingSeat !== null) markMeetingDirty(4);
     if (!raf) raf = requestAnimationFrame(animate);
   };
   canvas.addEventListener("webglcontextlost", onContextLost);
@@ -2767,6 +2962,18 @@ export function createCampusScene(
       camera.lookAt(frameTarget);
       player.group.visible = false;
     }
+    if (wing && meetingSeat !== null && !overview) {
+      const seat = MEETING_SEATS[meetingSeat];
+      camera.position.set(seat.eye[0], seat.eye[1], seat.eye[2]);
+      cameraTarget.set(seat.target[0], seat.target[1], seat.target[2]);
+      frameTarget = cameraTarget;
+      camera.lookAt(frameTarget);
+      player.group.visible = false;
+      if (floorDrawn && wallsDrawn) {
+        if (meetingSeatFrames <= 0) return;
+        meetingSeatFrames -= 1;
+      }
+    }
     sun.position.set(pos.x + 14, 17, pos.z + 24);
     sun.target.position.set(pos.x, 0, pos.z);
     floorDrawn=false;
@@ -2901,7 +3108,10 @@ export function createCampusScene(
       keys.clear();
       joystick = { x: 0, y: 0 };
     },
-    setOverview(o) { overview = o; },
+    setOverview(o) {
+      overview = o;
+      if (wing && meetingSeat !== null) markMeetingDirty(4);
+    },
     setNight(night) {
       scene.background = new THREE.Color(night ? "#101a2c" : "#aebfd0");
       scene.environmentIntensity = night ? 0.16 : 0.38;
@@ -2923,12 +3133,37 @@ export function createCampusScene(
         if (g.mat.map !== next) { g.mat.map = next; g.mat.needsUpdate = true; }
       });
       renderer.toneMappingExposure = night ? 1.18 : 1.06;
+      if (wing && meetingSeat !== null) markMeetingDirty(4);
     },
     teleport(room) {
       destination = null;
       const target = CAMPUS_ROOMS.find((r) => r.id === room);
       if (!target) return;
       arrive(false, target.arrival);
+    },
+    setMeetingSeat(index) {
+      if (index === null || index === undefined) {
+        meetingSeat = null;
+        delete canvas.dataset.meetingSeat;
+        frameDesk();
+        return;
+      }
+      const seat = Math.max(0, Math.min(MEETING_SEATS.length - 1, Math.trunc(index)));
+      if (!wing) {
+        buildAnnex();
+        arrive(true, halls[3].position, true, 0);
+      }
+      meetingSeat = seat;
+      overview = false;
+      speaker = undefined;
+      canvas.dataset.meetingSeat = String(seat);
+      applyMeetingSeatCamera(seat);
+      markMeetingDirty(4);
+    },
+    meetingScreen() {
+      if (disposed || !wing || meetingSeat === null || overview || guidedLift) return null;
+      applyMeetingSeatCamera(meetingSeat);
+      return projectMeetingScreen(camera);
     },
     whenReady,
     retryCharacters,

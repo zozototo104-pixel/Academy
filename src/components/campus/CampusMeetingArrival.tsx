@@ -3,11 +3,6 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import type { CampusSceneApi } from './campus-scene'
 
-type Surface = {left:number;top:number;width:number;height:number}
-type MeetingScene = CampusSceneApi & {
-  setMeetingSeat?(index:number):void
-  meetingScreen?():Surface|null
-}
 type Seat = { seat: string; name: string }
 type Stage = 'loading' | 'walk' | 'lift' | 'hall' | 'seated'
 const steps: Record<Stage, string> = {
@@ -37,7 +32,7 @@ export default function CampusMeetingArrival({ roomUrl, alreadySeated = false, i
   const initialSeat = useRef(alreadySeated)
   useEffect(() => {
     let disposed = false, done = false, frame = 0
-    let api: MeetingScene | undefined
+    let api: CampusSceneApi | undefined
     const controller = new AbortController()
     const element = canvas.current
     if (!element) return
@@ -52,8 +47,21 @@ export default function CampusMeetingArrival({ roomUrl, alreadySeated = false, i
     const light = () => {
       if (disposed) return
       release()
+      setSeatIndex(null)
       setFallback(true)
       if (!done) { done = true; setStage('seated'); finish.current() }
+    }
+    const projectOnce = () => {
+      if (!api || disposed) return
+      const rect = api.meetingScreen()
+      if (rect && surface.current && rect.width > 0 && rect.height > 0) {
+        const bounds = [rect.left, rect.top, rect.width, rect.height].map(v => v.toFixed(5)).join(',')
+        if (surface.current.dataset.projection !== bounds) {
+          surface.current.dataset.projection = bounds
+          for (const key of ['left', 'top', 'width', 'height'] as const)
+            surface.current.style.setProperty('--' + key, rect[key] * 100 + '%')
+        }
+      }
     }
     const stop = () => {
       if (disposed || done) return
@@ -64,31 +72,22 @@ export default function CampusMeetingArrival({ roomUrl, alreadySeated = false, i
       try {
         api.wing('meetings')
         api.setPaused(true)
-        if (api.setMeetingSeat && api.meetingScreen) {
-          changeSeat.current = index => {
-            api?.setMeetingSeat?.(index)
-            setSeatIndex(index)
-          }
-          changeSeat.current(0)
+        changeSeat.current = index => {
+          api?.setMeetingSeat(index)
+          setSeatIndex(index)
+          projectOnce()
         }
+        changeSeat.current(0)
       } catch { return light() }
       done = true
       setStage('seated')
       finish.current()
       const project = () => {
         if (!api || disposed) return
-        const rect = api.meetingScreen?.()
-        if (rect && surface.current && rect.width>0 && rect.height>0) {
-          const bounds = [rect.left,rect.top,rect.width,rect.height].map(v=>v.toFixed(5)).join(',')
-          if (surface.current.dataset.projection !== bounds) {
-            surface.current.dataset.projection = bounds
-            for (const key of ['left','top','width','height'] as const)
-              surface.current.style.setProperty('--'+key,rect[key]*100+'%')
-          }
-        }
+        projectOnce()
         frame = requestAnimationFrame(project)
       }
-      if (api.meetingScreen) project()
+      project()
     }
     let timeout = window.setTimeout(light, 24000)
     let ready = false, direct = initialSeat.current || matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -103,7 +102,7 @@ export default function CampusMeetingArrival({ roomUrl, alreadySeated = false, i
       ready = true
       if (direct) return stop()
       clearTimeout(timeout)
-      timeout = window.setTimeout(stop, 42000)
+      timeout = window.setTimeout(stop, 75000)
       const walk = (arrive: () => void) => {
         if (!api) return stop()
         const start = api.location()
@@ -182,7 +181,7 @@ export default function CampusMeetingArrival({ roomUrl, alreadySeated = false, i
       <canvas ref={canvas} className={fallback?"hidden":"pointer-events-none block aspect-video min-h-52 w-full"} aria-hidden="true" />
       <div ref={surface} aria-label="شاشة قاعة الاجتماع"
         className={fallback?"relative w-full overflow-auto":expanded && screen?"absolute inset-0 overflow-auto bg-slate-950":
-          "absolute left-[var(--left,24%)] top-[var(--top,5%)] h-[var(--height,30%)] w-[var(--width,52%)] overflow-auto rounded bg-slate-950 shadow-lg"}
+          "absolute left-[var(--left,24%)] top-[var(--top,5%)] h-[var(--height,30%)] w-[var(--width,52%)] overflow-auto rounded border border-amber-200/35 bg-slate-950 shadow-lg"}
         hidden={stage!=='seated' || (fallback&&!screen)}>
         {screen || <div className="grid h-full place-items-center border border-amber-200/40 bg-gradient-to-b from-slate-800 to-slate-950 text-center">
           <span className="px-2 text-sm font-bold text-amber-100">{inVideo?'الاجتماع متصل':'شاشة الاجتماع'}</span>

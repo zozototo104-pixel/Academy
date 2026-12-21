@@ -56,6 +56,16 @@ type InviteState = {
   notes?: MeetingNote[]
 }
 
+export function isMeetingZoomEligible(
+  state: Pick<InviteState, 'level' | 'joinOpen' | 'joinOpensAt' | 'effectiveStatus'> | null,
+  nowMs: number,
+): boolean {
+  if (!state || state.level !== 'FULL') return false
+  if (state.effectiveStatus === 'CANCELLED' || state.effectiveStatus === 'ENDED') return false
+  const opensAtMs = state.joinOpensAt ? new Date(state.joinOpensAt).getTime() : 0
+  return !!state.joinOpen || (opensAtMs > 0 && nowMs >= opensAtMs)
+}
+
 const PROVIDER_LABEL: Record<string, string> = {
   ZOOM: 'Zoom',
   MEET: 'Google Meet',
@@ -306,8 +316,38 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
   const [aiDeviceMode, setAiDeviceMode] = useState(false)
   const [zoomConfig, setZoomConfig] = useState<null | { signature: string; sdkKey: string; meetingNumber: string; userName: string; password: string }>(null)
   const [joinedZoom,markZoom]=useState(false)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const [noteText, setNoteText] = useState('')
+  const [noteBusy, setNoteBusy] = useState(false)
+  const [question, setQuestion] = useState('')
+  const [askBusy, setAskBusy] = useState(false)
+  const [assistantAnswer, setAssistantAnswer] = useState<string | null>(null)
+  const [assistantGreeting, setAssistantGreeting] = useState<string | null>(null)
+  const [assistantError, setAssistantError] = useState<string | null>(null)
+  // تفريغ محلي لصوت صاحب الجهاز فقط؛ لا يدّعي سماع Zoom الخارجي.
+  const [transcriptOn, setTranscriptOn] = useState(false)
+  const [transcriptError, setTranscriptError] = useState<string | null>(null)
+  const transcriptActiveRef = useRef(false)
+  const recognitionRef = useRef<any>(null)
+  const recognitionRestartRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const stopTranscript = useCallback(() => {
+    transcriptActiveRef.current = false
+    if (recognitionRestartRef.current) clearTimeout(recognitionRestartRef.current)
+    recognitionRestartRef.current = null
+    try { recognitionRef.current?.abort() } catch { /* unavailable */ }
+    recognitionRef.current = null
+    setTranscriptOn(false)
+  }, [])
+  const meeting = data?.meeting
+  const isPlatform = meeting?.provider === 'PLATFORM'
+  const cancelled = data?.effectiveStatus === 'CANCELLED'
+  const ended = data?.effectiveStatus === 'ENDED'
+  const opensAtMs = data?.joinOpensAt ? new Date(data.joinOpensAt).getTime() : 0
+  const joinOpenNow = !!data?.joinOpen || (opensAtMs > 0 && nowMs >= opensAtMs && !cancelled && !ended)
+  const zoomSessionEligible = isMeetingZoomEligible(data, nowMs)
+
   useEffect(()=>{
-    if(aiDeviceMode||(!joinedZoom&&!inRoom)||!globalThis.crypto?.randomUUID)return
+    if(aiDeviceMode||(!joinedZoom&&!inRoom)||(!inRoom&&!zoomSessionEligible)||!globalThis.crypto?.randomUUID)return
     const tab=crypto.randomUUID()
     const send=(action:string)=>fetch('/api/campus/office',{method:'POST',keepalive:true,headers:{'content-type':'application/json'},
       body:JSON.stringify({action,tab})}).catch(()=>null)
@@ -317,7 +357,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
     const timer=setInterval(beat,15000)
     window.addEventListener('pagehide',end)
     return ()=>{clearInterval(timer);window.removeEventListener('pagehide',end);end()}
-  },[aiDeviceMode,inRoom,joinedZoom])
+  },[aiDeviceMode,inRoom,joinedZoom,zoomSessionEligible])
   const [zoomError, setZoomError] = useState<string | null>(null)
   const [zoomExternalUrl, setZoomExternalUrl] = useState<string | null>(null)
   const [showZoomAudioHint, setShowZoomAudioHint] = useState(false)
@@ -328,7 +368,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
   }, [zoomConfig])
   const zoomRootRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (!zoomConfig || !zoomRootRef.current) return
+    if (!zoomConfig || !zoomSessionEligible || !zoomRootRef.current) return
     let cancelled = false
     let leave: (()=>void) | undefined
     const loadScript = (src: string) => new Promise<void>((resolve, reject) => {
@@ -351,7 +391,17 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
         const sdk = (window as any).ZoomMtgEmbedded
         if (!sdk?.createClient) throw new Error('مكتبة Zoom غير متاحة')
         const client = sdk.createClient()
-        if (campus) leave = () => { void Promise.resolve().then(()=>client.leaveMeeting?.()).catch(()=>{}) }
+        let joinedOrJoining = false
+        let left = false
+        let observer: ResizeObserver | undefined
+        const leaveOnce = () => {
+          observer?.disconnect()
+          observer = undefined
+          if (left || !joinedOrJoining) return
+          left = true
+          void Promise.resolve().then(() => client.leaveMeeting?.()).catch(() => {})
+        }
+        leave = leaveOnce
         const root = zoomRootRef.current
         if (!root) return
         const size = () => ({width:root.clientWidth,height:root.clientHeight})
@@ -359,16 +409,15 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
         await client.init({ zoomAppRoot: root, language: 'en-US', patchJsMedia: true, leaveOnPageUnload: true,
           ...(campus ? {customize:{video:video()}} : {}) })
         if (cancelled) return
+        joinedOrJoining = true
         await client.join(zoomConfig)
-        if(cancelled){leave?.();return}
+        if(cancelled){leaveOnce();return}
         if(campus && client.updateVideoOptions && typeof ResizeObserver!=='undefined'){
-          const observer=new ResizeObserver(()=>{
+          observer=new ResizeObserver(()=>{
             if(!cancelled && root.clientWidth && root.clientHeight)
               void Promise.resolve().then(()=>client.updateVideoOptions(video())).catch(()=>{})
           })
           observer.observe(root)
-          const disconnect=leave
-          leave=()=>{observer.disconnect();disconnect?.()}
         }
         if(!cancelled){
           markZoom(true)
@@ -384,22 +433,8 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
     }
     void start()
     return () => { cancelled = true; leave?.() }
-  }, [zoomConfig,campus])
+  }, [zoomConfig, campus, zoomSessionEligible, stopTranscript])
 
-  const [nowMs, setNowMs] = useState(() => Date.now())
-  const [noteText, setNoteText] = useState('')
-  const [noteBusy, setNoteBusy] = useState(false)
-  const [question, setQuestion] = useState('')
-  const [askBusy, setAskBusy] = useState(false)
-  const [assistantAnswer, setAssistantAnswer] = useState<string | null>(null)
-  const [assistantGreeting, setAssistantGreeting] = useState<string | null>(null)
-  const [assistantError, setAssistantError] = useState<string | null>(null)
-  // تفريغ محلي لصوت صاحب الجهاز فقط؛ لا يدّعي سماع Zoom الخارجي.
-  const [transcriptOn, setTranscriptOn] = useState(false)
-  const [transcriptError, setTranscriptError] = useState<string | null>(null)
-  const transcriptActiveRef = useRef(false)
-  const recognitionRef = useRef<any>(null)
-  const recognitionRestartRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // إنشاء حساب زائر من صفحة الدعوة نفسها (للضيف بلا حساب)
   const [regName, setRegName] = useState('')
   const [regEmail, setRegEmail] = useState('')
@@ -409,6 +444,14 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
   const [regError, setRegError] = useState<string | null>(null)
   const autoClaimTried = useRef(false)
 
+  const clearIneligibleZoom = useCallback(() => {
+    stopTranscript()
+    markZoom(false)
+    setZoomConfig(null)
+    setShowZoomAudioHint(false)
+    setCampusExternalUrl(null)
+  }, [stopTranscript])
+
   const load = useCallback((signal?: AbortSignal): Promise<InviteState | undefined> => {
     return fetch(basePath, { cache: 'no-store', signal }).then(async (res) => {
       const d = await res.json().catch(() => null)
@@ -417,15 +460,17 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
         const state = d as InviteState
         setData(state)
         setFailed(false)
+        if (!isMeetingZoomEligible(state, Date.now())) clearIneligibleZoom()
         return state
       }
       setData({ level: 'NONE', joinOpen: false, joinOpensAt: '', effectiveStatus: '' })
+      clearIneligibleZoom()
       return undefined
     }).catch(() => {
       if (!signal?.aborted) setFailed(true)
       return undefined
     })
-  }, [basePath])
+  }, [basePath, clearIneligibleZoom])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -487,15 +532,6 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
     } finally {
       setAskBusy(false)
     }
-  }
-
-  const stopTranscript = () => {
-    transcriptActiveRef.current = false
-    if (recognitionRestartRef.current) clearTimeout(recognitionRestartRef.current)
-    recognitionRestartRef.current = null
-    try { recognitionRef.current?.abort() } catch { /* unavailable */ }
-    recognitionRef.current = null
-    setTranscriptOn(false)
   }
 
   const toggleTranscript = () => {
@@ -719,6 +755,17 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, data?.level])
 
+  // Close active Zoom sessions, transcript capture, and presence heartbeat if the invite expires/ends/cancels.
+  useEffect(() => {
+    if (zoomSessionEligible) return
+    if (!zoomConfig && !joinedZoom && !campusExternalUrl && !showZoomAudioHint) return
+    let active = true
+    queueMicrotask(() => {
+      if (active) clearIneligibleZoom()
+    })
+    return () => { active = false }
+  }, [zoomSessionEligible, zoomConfig, joinedZoom, campusExternalUrl, showZoomAudioHint, clearIneligibleZoom])
+
   if (inRoom) {
     return (
       <div className="mx-auto min-h-screen max-w-5xl p-3 sm:p-5" dir="rtl">
@@ -754,13 +801,6 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
       </div>
     )
   }
-
-  const meeting = data?.meeting
-  const isPlatform = meeting?.provider === 'PLATFORM'
-  const cancelled = data?.effectiveStatus === 'CANCELLED'
-  const ended = data?.effectiveStatus === 'ENDED'
-  const opensAtMs = data?.joinOpensAt ? new Date(data.joinOpensAt).getTime() : 0
-  const joinOpenNow = !!data?.joinOpen || (opensAtMs > 0 && nowMs >= opensAtMs && !cancelled && !ended)
 
   const activeCampusArrival = campus && headingToCampus && data?.level === 'FULL' && joinOpenNow && !cancelled && !ended
   const meetingEntryControls = meeting && <>

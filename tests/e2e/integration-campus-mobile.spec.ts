@@ -136,6 +136,12 @@ async function expectCampusSceneReady(page: import('@playwright/test').Page) {
   return canvas
 }
 
+async function expectStaffCharactersReady(page: import('@playwright/test').Page, canvas: Locator) {
+  await expect(canvas).toHaveAttribute('data-staff', 'ready', { timeout: 60_000 })
+  await expect(canvas).toHaveAttribute('data-characters', /\bresearch\b/, { timeout: 15_000 })
+  await expect(page.getByRole('alert').filter({ hasText: 'عناصر ناقصة' })).toHaveCount(0)
+}
+
 test('stalled staff model times out, recovers, and lightweight view releases the scene', async ({ page }) => {
   test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
   test.setTimeout(240_000)
@@ -158,6 +164,7 @@ test('stalled staff model times out, recovers, and lightweight view releases the
 
   await page.goto('/campus', { waitUntil: 'domcontentloaded' })
   const canvas = await expectCampusSceneReady(page)
+  await expectStaffCharactersReady(page, canvas)
   expect(requestTimes).toHaveLength(2)
   expect(requestTimes[1] - requestTimes[0]).toBeGreaterThanOrEqual(7_500)
   expect(requestTimes[1] - requestTimes[0]).toBeLessThan(20_000)
@@ -187,7 +194,8 @@ test('stalled staff model times out, recovers, and lightweight view releases the
   // and loads the staff model for the new scene.
   released = false
   await tapScene(page.getByRole('button', { name: 'تشغيل التجوّل الثلاثي الأبعاد' }))
-  await expectCampusSceneReady(page)
+  const restarted = await expectCampusSceneReady(page)
+  await expectStaffCharactersReady(page, restarted)
   // Under software WebGL the restarted scene can itself hit the loader's 8s
   // deadline once (run 50101851175); recovery is still bounded, and any
   // fourth request must be that deadline retry, not a duplicate load.
@@ -212,15 +220,24 @@ for (const failures of [1, 3]) {
     })
 
     await page.goto('/campus', { waitUntil: 'domcontentloaded' })
+    const canvas = page.locator('main canvas').first()
     if (failures === 3) {
       // Exhaustion leaves the desks empty with a restart offer, never a
       // primitive capsule presented as the final staff member.
       const alert = page.getByRole('alert').filter({ hasText: 'عناصر ناقصة (1)' })
       await expect(alert).toBeVisible({ timeout: 100_000 })
+      await expect(canvas).toHaveAttribute('data-staff', 'degraded', { timeout: 15_000 })
       expect(attempts).toBe(3)
+      // Switching floors must not bypass the automatic retry cap.
+      await tapScene(page.getByRole('button', { name: 'المكتبة العامة' }))
+      await expect(canvas).toHaveAttribute('data-floor', '1', { timeout: 20_000 })
+      await page.waitForTimeout(600)
+      expect(attempts).toBe(3)
+      await tapScene(page.getByRole('button', { name: 'إغلاق المكتبة ×' }))
       await tapScene(alert.getByRole('button', { name: 'إعادة تشغيل المشهد' }))
     }
-    await expectCampusSceneReady(page)
+    const readyCanvas = await expectCampusSceneReady(page)
+    await expectStaffCharactersReady(page, readyCanvas)
     // After exhaustion the restart can hit the 8s loader deadline once under
     // software WebGL (run 50101851175); allow only that bounded extra retry.
     expect(attempts).toBeGreaterThanOrEqual(failures + 1)
