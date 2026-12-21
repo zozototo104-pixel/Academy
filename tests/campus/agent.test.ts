@@ -63,13 +63,14 @@ test('guest and student use platform AI with public context, isolated actions an
       assert.equal(input.taskLevel,"GENERAL")
       assert.equal(input.preserveDbSettingsConnectionError,true)
       for (const key of ["skipAutoSelection","preferredModels","preferredProviders","restrictToModels"]) assert.equal(input[key],undefined)
-      assert.match(input.history[0].text,/أختار التخصص|وسيلة السداد/)
-      assert.doesNotMatch(JSON.stringify(input),/المناسب إلي|معنى فاتورتي|PRIVATE_DESK_STYLE/)
+      assert.match(input.history[0].text,/أختار التخصص|فاتورتي|كيف أسجل/)
+      assert.doesNotMatch(JSON.stringify(input),/PRIVATE_DESK_STYLE|PRIVATE_NAME|PRIVATE_SUPERVISOR|PRIVATE_INVOICE/)
       assert.ok(input.system.includes('ADMISSIONS OFFICIAL'))
-      assert.ok(input.system.includes('حالة السائل العامة فقط'))
+      assert.ok(input.system.includes('الرد الظاهر الوحيد'))
       assert.ok(!/PRIVATE|شو الخطوة|987 USD/.test(JSON.stringify(input)))
       if (!response) throw Object.assign(Error('database unavailable'),{code:'P1001'})
-      return response
+      const tokens=[...input.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return response.startsWith('يمكنك') ? response+(input.history[0].text.includes('إرشاد معتمد')?' إرشاد معتمد':'')+(tokens.length?' '+tokens.join(' '):'') : response
     }}))
     const {POST} = await import('./src/app/api/campus/talk/route')
     const ask = async question => (await POST(new Request('https://campus.invalid/api/campus/talk',{
@@ -78,8 +79,8 @@ test('guest and student use platform AI with public context, isolated actions an
     }))).json()
     const visitor=await ask('كيف أختار التخصص المناسب إلي؟')
     assert.equal(visitor.source,'ai')
-    assert.ok(visitor.answer.indexOf('شرح إضافي')>=0 && visitor.answer.indexOf(response)>visitor.answer.indexOf('شرح إضافي'))
-    assert.ok(visitor.answer.endsWith('إرشاد معتمد'))
+    assert.ok(!visitor.answer.includes('شرح إضافي') && !visitor.answer.includes('من إدارة المكتب') && visitor.answer.includes(response))
+    assert.ok(visitor.answer.includes('إرشاد معتمد'))
     const blocked = await POST(new Request('https://campus.invalid/api/campus/talk',{
       method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({desk:'reception',question:'كيف أسجل؟',voice:true,active:true})
@@ -96,7 +97,7 @@ test('guest and student use platform AI with public context, isolated actions an
     const q = 'شو معنى فاتورتي وكيف أسددها؟'
     const good = await ask(q)
     assert.equal(good.source,'ai')
-    assert.ok(good.answer.indexOf('987 USD')>=0 && good.answer.indexOf('987 USD')<good.answer.indexOf(response))
+    assert.ok(good.answer.includes('987 USD') && good.answer.includes(response) && !good.answer.includes('شرح إضافي'))
     assert.equal(good.actions[0].href,'/dashboard?tab=payments')
     for (response of ['ادفع 555 دولار','https://example.invalid','تم اعتماد منحتك','']) {
       const safe = await ask(q)

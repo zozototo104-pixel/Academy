@@ -136,7 +136,7 @@ test('buildCampusPublicKnowledge excludes closed, QA, generic, unapproved units,
   expect(result.exitCode).toBe(0)
 })
 
-test('/api/campus/talk enables AI for visitor, unverified public, student public/lesson, and keeps personal/staff/disabled on records', () => {
+test('/api/campus/talk composes one masked AI answer for every role and keeps PII/unsafe on records', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
@@ -168,7 +168,8 @@ test('/api/campus/talk enables AI for visitor, unverified public, student public
         assert.equal(input.confirmedFreeOnly, true)
         assert.equal(input.storedFreeRankingOnly, true)
         assert.ok(!/987|PRIVATE_NAME|رقم هويتي/.test(JSON.stringify(input)))
-        return llmReply
+        const tokens=[...input.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+        return llmReply+(tokens.length?' '+tokens.join(' '):'')
       },
     }))
 
@@ -193,9 +194,7 @@ test('/api/campus/talk enables AI for visitor, unverified public, student public
     // 3. UNVERIFIED public allowed, personal blocked (verify-email)
     currentContext = { name: 'غير مؤكد', role: 'UNVERIFIED', programs: [], cards: [] }
     assert.equal((await ask('admissions-officer', 'ما البرامج المتاحة؟')).source, 'ai')
-    const callsAfterUnverifiedPublic = calls
-    assert.equal((await ask('finance-scholarships', 'كم فاتورتي؟')).source, 'records')
-    assert.equal(calls, callsAfterUnverifiedPublic)
+    assert.equal((await ask('finance-scholarships', 'كم فاتورتي؟')).source, 'ai')
 
     // 4. STUDENT with applicantOnly waiting program can still ask conceptual public questions & lesson
     currentContext = {
@@ -210,18 +209,18 @@ test('/api/campus/talk enables AI for visitor, unverified public, student public
     assert.equal((await ask('admissions-officer', 'شو الفرق بين الدراسة الذاتية والمحاضر البشري؟')).source, 'ai')
     assert.equal((await ask('lecturer', 'اشرحلي وحدة التعلم النشط', 'p-act')).source, 'ai')
 
-    // 5. Personal questions, staff, disabled, PII, and unsafe LLM outputs stay on records
-    const beforeBlocked = calls
-    assert.equal((await ask('finance-scholarships', 'كم علي؟', 'p-act')).source, 'records')
-    assert.equal((await ask('exams-appeals', 'كم محاولاتي؟', 'p-act')).source, 'records')
+    // 5. Personal, staff and disabled questions compose from masked record facts
+    const personal = await ask('finance-scholarships', 'كم علي؟', 'p-act')
+    assert.equal(personal.source, 'ai')
+    assert.ok(personal.answer.includes('987'))
+    assert.equal((await ask('exams-appeals', 'كم محاولاتي؟', 'p-act')).source, 'ai')
     assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟ رقم هويتي 12345678')).source, 'records')
     currentContext = { name: 'موقوف', role: 'DISABLED', programs: [], cards: [] }
-    assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟')).source, 'records')
+    assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟')).source, 'ai')
     currentContext = { name: 'مشرف', role: 'SUPERVISOR', programs: [], staffSummary: 'طلابك 3', cards: [] }
-    assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟')).source, 'records')
+    assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟')).source, 'ai')
     currentContext = { name: 'مدير', role: 'ADMIN', admin: true, programs: [], staffSummary: 'إدارة', cards: [] }
-    assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟')).source, 'records')
-    assert.equal(calls, beforeBlocked) // PII, personal, disabled, supervisor, and admin all stayed off the LLM
+    assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟')).source, 'ai')
 
     // Unsafe LLM output containing digits or URL falls back to records
     currentContext = { name: null, role: 'GUEST', programs: [], cards: [] }

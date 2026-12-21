@@ -67,7 +67,7 @@ test('lecturer explains an approved lesson and asks before choosing between simi
     }}}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>''}))
     mock.module('@/lib/open-source-llm',()=>({localChatComplete:async()=>''}))
-    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{sent=JSON.stringify(opts);return 'مثال تطبيقي من الصف'}}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{sent=JSON.stringify(opts);const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]);return 'في وحدة التعلم النشط بالفصل '+tokens.join(' ')+'، مثال تطبيقي من الصف: جرّب بنفسك ثم قارن نتيجتك.'}}))
     const {answerCampusQuestion}=await import('./src/lib/campus-talk')
     const {explainCampusReply}=await import('./src/lib/campus-agent')
     const q={desk:'lecturer',programId:'p',question:'اشرحلي وحدة التعلم النشط بلهجتي'}
