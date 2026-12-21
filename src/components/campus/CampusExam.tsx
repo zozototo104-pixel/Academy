@@ -2,7 +2,8 @@
 
 import {ReopenAppeal} from "../aact/ReopenAppeal";
 import {InRoomAction} from "./CampusService";
-import { useRef, useState } from "react";
+import { ComprehensiveAttempt } from "../aact/ComprehensiveAttempt";
+import { useEffect, useRef, useState } from "react";
 import { unitExamListCopy, type UnitExamListState } from "@/lib/unit-exam-list-state";
 
 type Work = { total: number; missingTitles: string[] };
@@ -13,8 +14,8 @@ type Brief = {
 };
 type Exam = {
   id: string; title: string; semester: number; decisionBrief?: Brief | null;
-  progression?: { open: boolean }; activityWindow?: { open: boolean; canResume?: boolean };
-  readiness?: { readyMarked: boolean }; tuitionGate?: { allowed: boolean };
+  progression?: { open: boolean; reasons?: string[] }; activityWindow?: { open: boolean; canResume?: boolean; message?: string };
+  readiness?: { readyMarked: boolean }; tuitionGate?: { allowed: boolean; message?: string };
 };
 export type ExamRecord = {
   program: { id: string; titleAr: string }; enrollmentId: string; decisionActive: boolean; archiveMode?: string | null;
@@ -92,9 +93,53 @@ function Raise({ data, exam, refresh }: { data: ExamRecord; exam: Exam; refresh:
   </div>;
 }
 
+type Invitation = { id: string; title: string; expiresAt: string; status: string }
+
+function Invitations({ data }: { data: ExamRecord }) {
+  const [rows, setRows] = useState<Invitation[]>()
+  const [selected, select] = useState<Invitation>()
+  const [revision, refresh] = useState(0)
+  const url = "/api/campus/exam-invitations?" + new URLSearchParams({
+    programId: data.program.id, enrollmentId: data.enrollmentId,
+  })
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch(url, { cache: "no-store", signal: controller.signal }).then(async response => {
+      if (!response.ok) throw new Error()
+      const record = await response.json()
+      if (!controller.signal.aborted) setRows(record.invitations)
+    }).catch(() => { if (!controller.signal.aborted) setRows(undefined) })
+    return () => controller.abort()
+  }, [url, revision])
+  if (selected) return <div role="dialog" aria-modal="true" aria-label="الامتحان الشامل"
+    className="fixed inset-0 z-50 overflow-auto bg-white p-3 text-slate-900">
+    <button className="min-h-11 underline" type="button" onClick={() => {
+      if (!window.confirm("العودة إلى الركن؟ الوقت يستمر إذا كانت المحاولة جارية.")) return
+      select(undefined)
+      refresh(n => n + 1)
+    }}>العودة إلى ركن الامتحان</button>
+    <ComprehensiveAttempt key={selected.id} campus={{ url, invitationId: selected.id, enrollmentId: data.enrollmentId }}/>
+  </div>
+  return <details className="my-3">
+    <summary className="min-h-11 cursor-pointer">دعوات الامتحان الشامل للمعادلة</summary>
+    {!rows ? <button type="button" className={button} onClick={() => refresh(n => n + 1)}>إعادة التحقق من الدعوات</button>
+      : !rows.length ? <p>لا تظهر دعوة باسم حسابك لهذا البرنامج. إن كنت تتوقع دعوة راجع مكتب القبول.</p>
+      : rows.map(row => <div className="my-2" key={row.id}>
+        <p>{row.title}</p>
+        {row.status === "PENDING" && <p>نهاية صلاحية الدعوة بتوقيت غزة · {new Date(row.expiresAt).toLocaleString("ar-PS", { timeZone: "Asia/Gaza" })}</p>}
+        {row.status === "EXPIRED" ? <p>انتهى الوقت. راجع الإدارة.</p> :
+          <button type="button" className={button} onClick={() => {
+            if (row.status === "PENDING" && !window.confirm("بدء الامتحان الشامل الآن؟ يبدأ المؤقّت عند فتح الدعوة الصالحة.")) return
+            select(row)
+          }}>{row.status === "PENDING" ? "بدء الامتحان الشامل" : row.status === "STARTED" ? "استئناف الامتحان الشامل" : "عرض نتيجة الشامل"}</button>}
+      </div>)}
+  </details>
+}
+
 export function CampusExam({ data, refresh }: { data: ExamRecord; refresh: () => void }) {
   if (data.archiveMode) return <p>البرنامج مؤرشف، راجع حالة التسجيل والتجديد في البرنامج.</p>;
   return <>
+    {data.enrollmentId && <Invitations key={data.enrollmentId} data={data}/>}
     {data.semesterExams.length>0 && <InRoomAction semesterPanel onReturn={refresh}
       href={"/dashboard/program/"+encodeURIComponent(data.program.id)+"?section=exams"}
       label="مراجعة شروط الفصل وتأكيد الجاهزية" className={button+" inline-flex min-h-11 items-center"}/>}
@@ -105,6 +150,9 @@ export function CampusExam({ data, refresh }: { data: ExamRecord; refresh: () =>
       return <div key={e.id} className="my-3 border-t border-white/30 pt-2">
         <b>{e.title} · الفصل {e.semester}</b>
         {end && <p>نهاية فترة الفصل بتوقيت غزة · {new Date(end).toLocaleString("ar-PS",{ timeZone:"Asia/Gaza" })}</p>}
+        {!ready && <p>{e.progression?.reasons?.join(" · ") || e.tuitionGate?.message ||
+          e.activityWindow?.message || (e.readiness?.readyMarked === false ?
+            "راجع متطلبات الفصل وأكّد الجاهزية من الركن." : "تعذّر تأكيد إتاحة الامتحان. حدّث السجل.")}</p>}
         {ready && <InRoomAction onReturn={refresh} className="block min-h-11 py-2 underline" href={"/exam/"+encodeURIComponent(e.id)+"?kind=final"} label={"امتحان الفصل · "+e.title}/>}
         <Raise data={data} exam={e} refresh={refresh} />
       </div>;

@@ -26,3 +26,30 @@ export function sameDraftScope(scope: ExamDraftScope, draft?: Partial<ExamDraftS
     scope.examId === draft.examId && scope.examType === draft.examType &&
     scope.attemptId === draft.attemptId && scope.startedAtMs === draft.startedAtMs
 }
+
+export type DraftAnswer = { questionId: string; selectedOption?: number; answerText?: string }
+export type ScopedAnswers = ExamDraftScope & {
+  answers: DraftAnswer[]
+  current: number
+  updatedAt?: string
+  pending?: boolean
+}
+
+export function readScopedAnswers(scope: ExamDraftScope, draft: unknown): ScopedAnswers | null {
+  const value = draft as ScopedAnswers | null
+  if (!value || !sameDraftScope(scope, value) || !Array.isArray(value.answers) || !value.answers.length ||
+      !Number.isInteger(value.current) || value.current < 0) return null
+  return value.answers.every(a => a && typeof a.questionId === 'string' &&
+    (a.selectedOption === undefined || Number.isInteger(a.selectedOption)) &&
+    (a.answerText === undefined || typeof a.answerText === 'string')) ? value : null
+}
+
+// Ignore page position, timestamps and JSON field order when comparing edits.
+export function differentAnswers(a: DraftAnswer[], b: DraftAnswer[]) {
+  const byId = new Map(b.map(answer => [answer.questionId, answer]))
+  return a.length !== b.length || a.some(answer => {
+    const other = byId.get(answer.questionId)
+    return !other || other.selectedOption !== answer.selectedOption ||
+      (other.answerText ?? '') !== (answer.answerText ?? '')
+  })
+}

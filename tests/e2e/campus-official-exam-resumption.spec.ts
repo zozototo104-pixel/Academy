@@ -448,3 +448,158 @@ for (const semester of [false, true]) {
     expect(await db.examDraft.count({ where: secondWhere })).toBe(0)
   })
 }
+
+for (const semester of [false, true]) {
+  test((semester ? 'semester' : 'unit') + ' offline choice and concurrent revision keep the same attempt', async ({ page }) => {
+    test.setTimeout(150000)
+    const { exam, attempts, where } = await fixture(page, semester)
+    const draftURL = origin + '/api/exam-draft'
+    const open = async () => {
+      const read = page.waitForResponse(r => r.url().startsWith(draftURL + '?examId=' + exam.id))
+      await page.goto(origin + '/exam/' + exam.id + (semester ? '?kind=final' : ''), { waitUntil: 'domcontentloaded' })
+      expect((await read).ok()).toBeTruthy()
+      if (semester) await page.getByRole('button', { name: /بدء الامتحان بدون/ }).click()
+      await expect(page.getByRole('radio').first()).toBeVisible()
+    }
+    await open()
+    const [first] = await attempts()
+    const response = () => page.waitForResponse(r => r.url() === draftURL && r.request().method() === 'POST')
+    const radio = page.getByRole('radio')
+    const ack = response()
+    await radio.first().check()
+    expect((await ack).status()).toBe(200)
+    const failed = page.waitForEvent('requestfailed', r => r.url() === draftURL)
+    await page.context().setOffline(true)
+    await radio.nth(1).check()
+    await failed
+    await page.context().setOffline(false)
+    await open()
+    await expect(radio.first()).toBeChecked()
+    const choice = page.getByRole('button', { name: 'استخدام إجابات الجهاز وحفظها' })
+    await expect(choice).toBeVisible()
+    const record = () => db.examDraft.findFirstOrThrow({ where })
+    expect(JSON.parse((await record()).answersJson)[0].selectedOption).toBe(0)
+    const saved = response()
+    await choice.click()
+    expect((await saved).status()).toBe(200)
+    await expect(radio.nth(1)).toBeChecked()
+    const revision = await record()
+    expect(JSON.parse(revision.answersJson)[0].selectedOption).toBe(1)
+
+    // A second client saves while this page still has the previous revision.
+    const read = await page.request.get(draftURL + '?examId=' + exam.id + '&examType=' + revision.examType)
+    const { draft } = await read.json()
+    const other = await page.request.post(draftURL, {
+      data: { ...draft, expectedUpdatedAt: draft.updatedAt, answers: [{ ...draft.answers[0], selectedOption: 2 }] },
+    })
+    expect(other.status()).toBe(200)
+    const conflict = response()
+    await radio.first().check()
+    expect((await conflict).status()).toBe(409)
+    await page.getByRole('button', { name: 'اعتماد النسخة السحابية' }).click()
+    await expect(radio.nth(2)).toBeChecked()
+    expect(JSON.parse((await record()).answersJson)[0].selectedOption).toBe(2)
+    expect(await attempts()).toEqual([first])
+  })
+}
+
+test('account-bound comprehensive invitation only starts on confirmation and resumes in the corner', async ({ page }) => {
+  test.setTimeout(120000)
+  const { where, programId } = await fixture(page, false)
+  const userId = where.userId
+  const enrollment = await db.enrollment.findUniqueOrThrow({ where: { userId_programId: { userId, programId } } })
+  const exam = await db.comprehensiveExam.create({ data: {
+    programId, status: 'READY', level: 'DIPLOMA', title: 'اختبار المعادلة الوهمي',
+    questions: { create: { order: 1, type: 'MCQ', text: 'سؤال اصطناعي', source: 'MANUAL', status: 'APPROVED',
+      options: JSON.stringify(['أ', 'ب', 'ج', 'د']), correctAnswer: '0' } },
+  } })
+  const candidate = await db.comprehensiveExamCandidate.create({ data: {
+    userId, examId: exam.id, status: 'APPROVED', submittedBy: 'ADMIN', fullName: 'مرشح وهمي',
+    email: crypto.randomUUID() + '@example.invalid', nationalId: crypto.randomUUID(),
+    idDocumentFileKey: 'qa', idDocumentFileName: 'qa', externalCertificateFileKey: 'qa', externalCertificateFileName: 'qa',
+  } })
+  const invitation = await db.comprehensiveExamInvitation.create({ data: {
+    candidateId: candidate.id, token: crypto.randomUUID().replaceAll('-', '').repeat(2),
+    expiresAt: new Date(Date.now() + 3600000),
+  } })
+  const url = origin + '/api/campus/exam-invitations?programId=' + programId + '&enrollmentId=' + enrollment.id
+  const list = await (await page.request.get(url)).json()
+  expect(list.invitations).toMatchObject([{ id: invitation.id, status: 'PENDING' }])
+  expect(JSON.stringify(list)).not.toContain(invitation.token)
+  expect((await page.request.get(url + 'x')).status()).toBe(403)
+  const attempts = () => db.comprehensiveExamAttempt.findMany({ where: { invitationId: invitation.id } })
+  const work = origin + '/campus/work/' + programId + '/exams'
+  const enter = async () => {
+    await page.goto(work, { waitUntil: 'domcontentloaded' })
+    await page.getByText('دعوات الامتحان الشامل للمعادلة', { exact: true }).click()
+  }
+  await enter()
+  expect(await attempts()).toHaveLength(0)
+  const opened = page.waitForResponse(r => r.url() === url && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'بدء الامتحان الشامل' }).click()
+  const body = await (await opened).json()
+  expect(body.status).toBe('STARTED')
+  expect(body.questions[0]).not.toHaveProperty('correctAnswer')
+  expect(JSON.stringify(body)).not.toContain(invitation.token)
+  const [first] = await attempts()
+  await page.getByRole('radio').first().check()
+  await enter()
+  await page.getByRole('button', { name: 'استئناف الامتحان الشامل' }).click()
+  await expect(page.getByRole('radio').first()).toBeChecked()
+  expect(await attempts()).toEqual([first])
+  const send = page.waitForResponse(r => r.url() === url && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'تسليم الامتحان', exact: true }).click()
+  expect((await send).ok()).toBeTruthy()
+  expect(await attempts()).toMatchObject([{ id: first.id, status: 'GRADED' }])
+  const other = await fixture(page, false)
+  expect(other.where.userId).not.toBe(userId)
+  expect((await page.request.get(url)).status()).toBe(403)
+  for (const action of ['open', 'submit']) {
+    expect((await page.request.post(url, { data: { action, invitationId: invitation.id, attemptId: first.id, answers: [] } })).status()).toBe(403)
+  }
+})
+
+test('semester appeal from the official result has one owner and no duplicate', async ({ page }) => {
+  test.setTimeout(150000)
+  const { frame, radio, attempts, first, programId } = await launch(page, true)
+  await radio.nth(1).check()
+  await frame.getByRole('button', { name: 'تسليم وتصحيح آلي' }).click()
+  await frame.getByRole('button', { name: 'اعتراض على النتيجة' }).click()
+  const reason = 'طلب مراجعة اصطناعي لتصحيح سؤال الفصل'
+  await frame.getByPlaceholder(/اكتب سبب الاعتراض بالتفصيل/).fill(reason)
+  const url = origin + '/api/program-exam/appeal'
+  const response = page.waitForResponse(r => r.url() === url && r.request().method() === 'POST')
+  await frame.getByRole('button', { name: 'إرسال الاعتراض للمراجعة اليدوية' }).click()
+  expect((await response).ok()).toBeTruthy()
+  expect(await attempts()).toMatchObject([{ id: first.id, appealStatus: 'PENDING', appealReason: reason }])
+  const official = await page.request.get(url + '?programId=' + programId)
+  expect((await official.json()).attempts).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: first.id, kind: 'SEMESTER', status: 'PENDING' }),
+  ]))
+  const repeat = await page.request.post(url, { data: { attemptId: first.id, reason } })
+  expect(repeat.status()).toBe(409)
+  expect(await attempts()).toHaveLength(1)
+})
+
+test('semester raise requires consent and round-trips to the official decision', async ({ page }) => {
+  test.setTimeout(150000)
+  const { frame, radio, room, programId } = await launch(page, true)
+  await radio.first().check()
+  const result = page.waitForResponse(r => r.url() === origin + '/api/program-exam/submit')
+  await frame.getByRole('button', { name: 'تسليم وتصحيح آلي' }).click()
+  expect((await result).ok()).toBeTruthy()
+  await room.getByRole('button', { name: 'إغلاق والعودة للمقر' }).click()
+  await room.getByRole('button', { name: /مراجعة ورفع نتيجة الفصل/ }).click()
+  const confirm = room.getByRole('button', { name: /تأكيد طلب رفع نتيجة الفصل/ })
+  await expect(confirm).toBeDisabled()
+  await room.getByRole('checkbox', { name: /أطلب إنهاء هذا/ }).check()
+  const decision = page.waitForResponse(r => r.url() === origin + '/api/progress' && r.request().method() === 'POST')
+  await confirm.click()
+  const response = await decision
+  expect(response.ok()).toBeTruthy()
+  const { status } = (await response.json()).decision
+  expect(['INTENT', 'RAISED']).toContain(status)
+  const progress = await (await page.request.get(origin + '/api/progress?programId=' + programId)).json()
+  expect(progress.semesterExams[0].decisionBrief.decision.status).toBe(status)
+  expect(await db.semesterDecision.count({ where: { enrollmentId: progress.enrollmentId, semester: 1 } })).toBe(1)
+})
