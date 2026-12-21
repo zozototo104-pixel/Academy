@@ -1,5 +1,5 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { admissionFactsToTypedFacts, assignmentFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, orderDisplayedExamFacts, supportFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { admissionFactsToTypedFacts, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, orderDisplayedExamFacts, supportFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -83,6 +83,8 @@ export async function POST(request: NextRequest) {
               plan.tools.some(tool => tool.name === 'admissions.status')
             const wantsAssignments = !plan.excluded.includes('assignments') &&
               plan.tools.some(tool => tool.name === 'assignments.list')
+            const wantsCertificates = !plan.excluded.includes('certificates') &&
+              plan.tools.some(tool => tool.name === 'certificates.status')
             // Official typed sources replace their adapter lines; other
             // domains keep the authorized-reply adapter until their
             // tools land. Support and finance read the session only,
@@ -93,7 +95,8 @@ export async function POST(request: NextRequest) {
               !(wantsSupport && fact.type === 'support_status') &&
               !(wantsFinance && fact.type === 'invoice') &&
               !(wantsAdmissions && fact.type === 'admission_status') &&
-              !(wantsAssignments && fact.type === 'assignment_status'))
+              !(wantsAssignments && fact.type === 'assignment_status') &&
+              !(wantsCertificates && fact.type === 'certificate_status'))
             const supportFacts = wantsSupport
               ? supportFactsToTypedFacts(
                   await import('@/lib/campus-support-facts').then(m => m.readCampusSupportFacts()), plan)
@@ -113,7 +116,12 @@ export async function POST(request: NextRequest) {
                   await import('@/lib/campus-assignment-facts')
                     .then(m => m.readCampusAssignmentFacts(query.programId)), plan)
               : []
-            const nonExam = [...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts, ...base]
+            const certificateFacts = wantsCertificates
+              ? certificateFactsToTypedFacts(
+                  await import('@/lib/campus-certificate-facts')
+                    .then(m => m.readCampusCertificateFacts(query.programId)), plan)
+              : []
+            const nonExam = [...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts, ...base]
             if (!wantsExams) return nonExam
             const read = await import('@/lib/campus-context')
               .then(m => m.readCampusExamFacts(query.programId!))

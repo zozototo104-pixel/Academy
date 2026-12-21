@@ -656,3 +656,57 @@ test('assignment facts wire after the plan without promising submission', () => 
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('certificate facts wire after the plan without download or ceremony claims', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const sent=[]
+    let calls=0
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++; sent.push(JSON.stringify(opts))
+      if(calls===1) return JSON.stringify({tools:[{name:'certificates.status'}],excluded:[]})
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب سجلك: '+tokens.join('؛ ')
+    }}))
+    const {composeCampusReply,certificateFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    const plan={tools:[{name:'certificates.status'}],excluded:[]}
+    const ok={status:'ok',scope:'account',truncated:true,certificates:[
+      {programTitle:'دبلوم SECRET-PROG',type:'PROGRAM_COMPLETION',status:'AVAILABLE',issuedAt:'2026-11-29T10:00:00.000Z'},
+      {programTitle:'ماجستير',type:'COMPREHENSIVE_EXAM',status:'NEEDS_REVIEW',issuedAt:null},
+      {programTitle:'اعتماد باحث',type:'ACADEMIC_RESEARCHER',status:'AVAILABLE',issuedAt:'2026-12-01T10:00:00.000Z'},
+      {programTitle:'اعتماد آخر',type:'ACADEMIC_RESEARCHER',status:'NEEDS_REVIEW',issuedAt:null},
+      {programTitle:'برنامج',type:'SOMETHING_ELSE',status:'AVAILABLE',issuedAt:null},
+    ]}
+    const facts=certificateFactsToTypedFacts(ok,plan)
+    const joined=facts.map(f=>f.value).join('\\n')
+    assert.match(joined,/متاحة في سجلك/)
+    assert.match(joined,/تاريخ الإصدار المسجل/)
+    assert.match(joined,/لا تعني تنزيلًا أو حفلًا أو تأكيد استلام/)
+    assert.match(joined,/بحاجة إلى مراجعة رسمية/)
+    assert.match(joined,/اعتماد الباحث الأكاديمي.*سارٍ/)
+    assert.doesNotMatch(joined,/SOMETHING_ELSE|رقم الشهادة|QR/)
+    assert.match(joined,/قد توجد شهادات أخرى غير ظاهرة/)
+    assert.ok(facts.every(f=>f.type==='certificate_status'&&f.source==='official-certificate-record'&&!f.ref))
+    assert.deepEqual(certificateFactsToTypedFacts(ok,{tools:[],excluded:[]}),[])
+    assert.deepEqual(certificateFactsToTypedFacts(ok,{tools:[{name:'certificates.status'}],excluded:['certificates']}),[])
+    const denied=certificateFactsToTypedFacts({status:'not_accessible'},plan)
+    assert.equal(denied.length,1)
+    assert.doesNotMatch(denied[0].value,/\\d|SECRET/)
+    assert.throws(()=>certificateFactsToTypedFacts({status:'unavailable'},plan),/CAMPUS_CERTIFICATE_FACTS_UNAVAILABLE/)
+    const empty=certificateFactsToTypedFacts({status:'ok',scope:'program',truncated:false,certificates:[]},plan)
+    assert.match(empty[0].value,/لا تظهر لك شهادات/)
+    // Certificate program names and dates stay behind fact tokens.
+    const executed=[]
+    const out=await composeCampusReply(
+      {desk:'administration',question:'شو وضع شهاداتي؟'},
+      {desk:'administration',intent:'certificates',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async p=>{executed.push(p);return certificateFactsToTypedFacts(ok,p)}})
+    assert.deepEqual(executed[0].tools,[{name:'certificates.status'}])
+    assert.match(out.answer,/SECRET-PROG/)
+    assert.doesNotMatch(sent.join('\\n'),/SECRET-PROG/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

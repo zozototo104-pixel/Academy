@@ -512,6 +512,64 @@ export function assignmentFactsToTypedFacts(
   return out
 }
 
+// الملك's official certificate read (readCampusCertificateFacts): the
+// verified owner's own certificates only, availability separated from
+// needs-review by the official eligibility result. Program name, type and
+// date are private record values, so they stay behind fact tokens and are
+// restored locally; only the type reaches the provider. «Available» never
+// means download, ceremony or confirmed receipt, no financial/admin reason
+// is stated, and no serial, QR or file key ever appears here.
+export type CampusCertificateRead =
+  | { status: 'ok'; scope: 'account' | 'program'; truncated: boolean; certificates: readonly {
+      programTitle: string; type: string
+      status: 'AVAILABLE' | 'NEEDS_REVIEW'; issuedAt: string | null }[] }
+  | { status: 'not_accessible' }
+  | { status: 'unavailable' }
+
+export function certificateFactsToTypedFacts(
+  read: CampusCertificateRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('certificates') ||
+      !plan.tools.some(tool => tool.name === 'certificates.status')) return []
+  // Read failure is not «no certificates»: throw for the honest
+  // retrieval_failed reply, exactly like the other official tools.
+  if (read.status === 'unavailable') throw new Error('CAMPUS_CERTIFICATE_FACTS_UNAVAILABLE')
+  if (read.status === 'not_accessible') return [{ type: 'certificate_status',
+    source: 'official-certificate-record',
+    value: 'بيانات شهاداتك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
+  if (read.status !== 'ok') throw new Error('CAMPUS_CERTIFICATE_FACTS_UNAVAILABLE')
+  const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeZone: 'Asia/Gaza' })
+  const typeAr: Record<string, string> = {
+    PROGRAM_COMPLETION: 'شهادة إتمام برنامج',
+    COMPREHENSIVE_EXAM: 'شهادة الامتحان الشامل',
+    ACADEMIC_RESEARCHER: 'اعتماد الباحث الأكاديمي',
+  }
+  const describe = (certificate: (typeof read.certificates)[number]) => {
+    const head = (typeAr[certificate.type] ?? 'شهادة مسجلة') +
+      ' في «' + certificate.programTitle + '»: '
+    if (certificate.status !== 'AVAILABLE')
+      return head + 'بحاجة إلى مراجعة رسمية قبل إتاحتها في سجلك'
+    // The source only marks a researcher accreditation available with an
+    // active, unexpired, owner-bound profile, so «سارٍ» is its reading.
+    const state = certificate.type === 'ACADEMIC_RESEARCHER'
+      ? 'سارٍ ومتاح في سجلك' : 'متاحة في سجلك'
+    const issued = certificate.issuedAt
+      ? '؛ تاريخ الإصدار المسجل ' + date.format(new Date(certificate.issuedAt)) : ''
+    return head + state + issued +
+      '؛ الإتاحة هنا لا تعني تنزيلًا أو حفلًا أو تأكيد استلام'
+  }
+  const out: CampusTypedFact[] = read.certificates.map(certificate => ({
+    type: 'certificate_status', source: 'official-certificate-record', value: describe(certificate),
+  }))
+  if (!out.length && !read.truncated) out.push({ type: 'certificate_status',
+    source: 'official-certificate-record',
+    value: 'لا تظهر لك شهادات مسجلة في النطاق المختار' })
+  if (read.truncated) out.push({ type: 'certificate_status',
+    source: 'official-certificate-record',
+    value: 'هذه أحدث الشهادات الظاهرة فقط، وقد توجد شهادات أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
+  return out
+}
+
 // The displayed exam order is the order the phrasing actually presented
 // the exam fact tokens in, never the retrieval order: the model may
 // reorder tokens, and «الثاني» must mean the second exam the student
