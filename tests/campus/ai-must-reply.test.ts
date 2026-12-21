@@ -1,0 +1,143 @@
+import { expect, test } from 'bun:test'
+
+// Haris 2026-12-21 15:00: «بدي الذكاء اللي يرد» و«ما بدي ردود جاهزة».
+// The visible answer must be actual AI phrasing (source ai). A records /
+// ready answer is an emergency only, must name the failure, and is never
+// counted as success.
+
+test('provider failure yields a short honest emergency, not a ready answer in disguise', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let calls=0
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async()=>{calls++;throw new Error('NO_STORED_FREE_CANDIDATE')}}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const reply={desk:'finance-scholarships',intent:'pay',actions:[],
+      answer:'فاتورتك بمبلغ 1200 دولار والمتبقي 1200 دولار.'}
+    const out=await composeCampusReply({desk:'finance-scholarships',question:'كم المتبقي؟'},reply)
+    assert.equal(out.source,'records')
+    assert.match(out.answer,/تعذّر|تعذر/)
+    assert.match(out.answer,/ذكاء/)
+    assert.doesNotMatch(out.answer,/1200/)
+    assert.ok(out.answer.length<220)
+    assert.ok(calls>=1)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
+
+test('composer retries phrasing before any emergency fallback', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let calls=0
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      if(calls===1) return 'جواب عام بلا حقائق.'
+      return 'المتبقي عليك '+tokens.join(' و')+' بحسب سجلك.'
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const reply={desk:'finance-scholarships',intent:'pay',actions:[],
+      answer:'فاتورتك بمبلغ 1200 دولار والمتبقي 1200 دولار.'}
+    const out=await composeCampusReply({desk:'finance-scholarships',question:'كم المتبقي؟'},reply)
+    assert.equal(out.source,'ai')
+    assert.match(out.answer,/1200/)
+    assert.equal(calls,2)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
+
+test('one Preview GEMINI_API_KEY is enough when no free ranking is stored', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const db={
+      aiUsageLog:{create:async()=>({})},
+      user:{findUnique:async()=>null},
+      keyRateWindow:{upsert:async()=>({}),findUnique:async()=>({count:1})},
+      setting:{findMany:async()=>[],findUnique:async()=>null,upsert:async()=>({})},
+    }
+    mock.module('@/lib/db',()=>({db}))
+    process.env.GEMINI_API_KEY='qa-mocked-gemini-key'
+    delete process.env.GEMINI_API_KEYS
+    delete process.env.GEMINI_TEXT_MODEL
+    const seen=[]
+    globalThis.fetch=async(input,init)=>{
+      seen.push(String(input))
+      assert.match(String(input),/generativelanguage\\.googleapis\\.com/)
+      assert.ok(!JSON.stringify(init).includes('PRIVATE_FACT'))
+      return Response.json({candidates:[{content:{parts:[{text:'صياغة ذكاء'}]}}]})
+    }
+    const {textAiComplete,__setTextAiSettingStoreForTests,__resetTextAiStateForTests}=await import('./src/lib/text-ai')
+    __resetTextAiStateForTests()
+    __setTextAiSettingStoreForTests({
+      async read(keys){return Object.fromEntries(keys.map(k=>[k,'']))},
+      async write(){},async delete(){},async scan(){return{}},
+    })
+    const out=await textAiComplete({
+      system:'نظام',history:[{role:'user',text:'سؤال {{F1}}'}],purpose:'CHAT',
+      confirmedFreeOnly:true,storedFreeRankingOnly:true,deadlineMs:Date.now()+10000,
+    })
+    assert.equal(out,'صياغة ذكاء')
+    assert.equal(seen.length,1)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
+
+test('admin at reception and administration gets AI phrasing, not the numbers stack', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request}))
+    mock.module('@/lib/campus-hub',()=>({
+      deskProfile:async()=>({voice:false,ai:true,faq:[],instructions:''}),
+      countCampus:async()=>null,
+    }))
+    mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+    mock.module('@/lib/campus-access',()=>({voicePermission:async()=>null,automaticVoice:async()=>false}))
+    let currentReply=null
+    mock.module('@/lib/supervisor-records',()=>({
+      supervisorRecords:async()=>({
+        context:{role:'ADMIN',admin:true,name:'إدارة اختبار المقر 247',programs:[],staffFacts:{}},
+        reply:currentReply,
+      }),
+    }))
+    mock.module('@/lib/platform-agent',()=>({
+      buildCampusPublicKnowledge:async()=>'',
+      buildPlatformAgentSystem:()=>'نظام',
+    }))
+    let calls=0
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++
+      assert.ok(!/إدارة اختبار المقر 247/.test(JSON.stringify(opts)))
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'بحسب سجل اليوم '+tokens.join('، ')+'.'
+    }}))
+    const {POST}=await import('./src/app/api/campus/talk/route')
+    const ask=async(desk,question)=>{
+      const res=await POST(new Request('https://campus.invalid/api/campus/talk',{
+        method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({desk,question}),
+      }))
+      return res.json()
+    }
+    currentReply={desk:'reception',intent:'staff',actions:[],answer:'طلبات الالتحاق المعلقة 0 · الفواتير غير المسددة 0'}
+    const today=await ask('reception','شو وضع المقر اليوم')
+    assert.equal(today.source,'ai')
+    currentReply={desk:'administration',intent:'staff',actions:[],answer:'لا مشاكل مفتوحة ظاهرة في السجل'}
+    const problems=await ask('administration','هل في مشاكل')
+    assert.equal(problems.source,'ai')
+    currentReply={desk:'administration',intent:'monitor',hallId:'study-hall',actions:[],
+      answer:'أهلًا إدارة اختبار المقر 247، حسابك إداري. افتح قاعة المذاكرة واختر الطالب لمتابعة نشاطه الحالي.'}
+    const monitor=await ask('reception','بدي أتابع الطلاب')
+    assert.equal(monitor.source,'ai')
+    assert.ok(calls>=3)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

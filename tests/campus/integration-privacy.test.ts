@@ -45,7 +45,13 @@ test('campus endpoints ignore identity hints, isolate consecutive sessions and f
       assert.equal(context.name, actor || null)
       const reply = await check(await ask(undefined),200)
       assert.ok(!reply.answer.includes('injected'))
-      if (actor) assert.ok(reply.answer.includes('advisor-' + actor))
+      if (actor) {
+        // No provider in this isolated run: honest AI emergency, never a
+        // ready record answer and never another session's supervisor.
+        assert.equal(reply.source, 'records')
+        assert.match(reply.answer, /تعذّر/)
+        assert.ok(!reply.answer.includes('advisor-' + actor))
+      }
       if (actor !== 'alpha') {
         assert.ok(!JSON.stringify({context,reply}).includes('advisor-alpha'))
         await check(await ask('alpha'),403)

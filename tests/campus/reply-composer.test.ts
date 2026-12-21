@@ -32,7 +32,7 @@ test('composer sends masked facts only and returns one AI answer', () => {
   expect(result.exitCode).toBe(0)
 })
 
-test('composer falls back short when AI drops a fact placeholder', () => {
+test('composer emergency names AI failure when phrasing drops a fact placeholder twice', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
@@ -43,8 +43,8 @@ test('composer falls back short when AI drops a fact placeholder', () => {
       answer:'فاتورتك بمبلغ 1200 دولار والمتبقي 1200 دولار.\\nفاتورتك بمبلغ 1200 دولار والمتبقي 1200 دولار.'}
     const out=await composeCampusReply({desk:'finance-scholarships',question:'كم المتبقي؟'},reply)
     assert.equal(out.source,'records')
-    assert.match(out.answer,/1200/)
-    assert.equal(out.answer.split('1200').length-1,2)
+    assert.match(out.answer,/تعذّر/)
+    assert.doesNotMatch(out.answer,/1200/)
   `])
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

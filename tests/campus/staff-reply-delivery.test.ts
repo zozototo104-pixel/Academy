@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 
-test('staff reply delivery keeps the single fact and follows changes in the signed-in record', () => {
+test('staff reply emergency names AI failure instead of delivering a ready fact', () => {
   const run = Bun.spawnSync([process.execPath, '-e', `
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
@@ -37,11 +37,12 @@ test('staff reply delivery keeps the single fact and follows changes in the sign
         fact = 'طلبات المراجعة المفتوحة من السجل: ' + count
         const reply = await ask()
         assert.equal(reply.source, 'records')
-        assert.equal(reply.answer, fact)
+        assert.match(reply.answer, /تعذّر/)
+        assert.ok(!reply.answer.includes(fact))
       }
     }
     fact = 'عنوان البرنامج'
-    assert.match((await ask()).answer, /معلومة مؤكدة/)
+    assert.match((await ask()).answer, /تعذّر/)
   `], { cwd: process.cwd() })
   expect({ code: run.exitCode, stderr: run.stderr.toString() }).toEqual({ code: 0, stderr: '' })
 })

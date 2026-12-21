@@ -41,9 +41,8 @@ export async function POST(request: NextRequest) {
     const profile=await deskProfile(office).catch(restricted)
     const target=query.desk===reply.desk?profile:await deskProfile(reply.desk).catch(restricted)
     if(voice==="member" && (profile?.voice===false||target?.voice===false)) return NextResponse.json({error:'الصوت متوقف لهذا المكتب.'},{status:403,headers})
-    if(reply.intent==='voice' && (voice==='admin'||(!voice&&await import('@/lib/campus-access').then(async m=>m.automaticVoice(await m.accessUser()))))){
-      return NextResponse.json({...reply,source:'records',answer:'الصوت مجاني ومفعّل تلقائيًا لحساب الإدارة مع جميع الموظفين. وافق على استخدام الصوت، اضغط «بدء المحادثة الصوتية» واسمح للمتصفح باستخدام الميكروفون.'},{headers})
-    }
+    // No ready-answer shortcuts (Haris 2026-12-21): even the voice
+    // question is phrased by the AI from the record facts below.
     // Single reply owner: AI phrasing is the only visible answer, bound to
     // this asker's question and record facts (masked before any provider
     // call). An approved FAQ is a fact source for the composer, never
@@ -53,7 +52,7 @@ export async function POST(request: NextRequest) {
     const privateValues=[...displayHeadings,...Object.values(context.staffFacts ?? {})]
     const result = profile?.ai!==false && target?.ai!==false
       ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings, approvedFact: approved?.a})
-      : {...reply,source:'records'}
+      : {...reply,source:'records',answer:'تعذّر رد ذكاء المقر لأن ذكاء هذا المكتب متوقف في إعدادات الإدارة، فما راح أعطيك ردًا جاهزًا بدل جوابك. فعّل ذكاء المكتب من إعدادات المقر ثم أعد السؤال.'}
     await countCampus(office,result.source==='ai'?'ai':'records').catch(()=>null)
     return NextResponse.json(result, { headers })
   } catch {

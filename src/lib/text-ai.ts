@@ -4686,13 +4686,26 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   let taskSettings = baseSettings
   const taskPurpose = effectiveOpts.purpose || 'CHAT'
   const savedRanking = baseSettings.autoRankings[taskPurpose] || []
-  const storedFreeCandidates = effectiveOpts.storedFreeRankingOnly ? savedRanking.filter((candidate) => {
+  let storedFreeCandidates = effectiveOpts.storedFreeRankingOnly ? savedRanking.filter((candidate) => {
     const provider = candidate.provider as ConcreteProvider
     return !candidate.excludedReason && candidate.costTier === 'free' &&
       autoCostTier(candidate, baseSettings.providerTiers[provider], baseSettings.autoPaidModels, baseSettings.autoCompatTier) === 'free' &&
       modelCapabilitiesFor(provider, baseSettings, candidate.model)?.costTier !== 'paid' &&
       providerKeys(baseSettings, provider).length > 0
   }) : null
+  // Campus reply law (Haris 2026-12-21): the AI must actually reply, and
+  // one key the owner saves in the Preview environment must be enough.
+  // Only when NO ranking was ever stored (a saved manual order, even a
+  // paid/unknown one, still stands untouched) an env GEMINI_API_KEY
+  // becomes the single free candidate on a known free-tier flash-lite
+  // model. No discovery, no paid tier, no public gateway.
+  if (storedFreeCandidates && !storedFreeCandidates.length && !savedRanking.length &&
+      env('GEMINI_API_KEY') && baseSettings.providerTiers.GEMINI !== 'PAID') {
+    const model = normalizeGeminiTextModel(env('GEMINI_TEXT_MODEL') || 'gemini-2.5-flash-lite')
+    if (!baseSettings.autoPaidModels.has(model.toLowerCase())) {
+      storedFreeCandidates = [{ provider: 'GEMINI', model, costTier: 'free' }]
+    }
+  }
   if (storedFreeCandidates && !storedFreeCandidates.length) throw new Error('TEXT_AI_NO_STORED_FREE_CANDIDATE')
   // Decision 3 (Haris 2026-11-24): the bootstrap result is evidence for
   // the choke point below — a failed discovery, a lost lease and a

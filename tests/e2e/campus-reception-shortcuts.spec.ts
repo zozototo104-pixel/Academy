@@ -66,8 +66,9 @@ test('conversation keeps attribution and separate AI explanation after follow-up
     await panel.getByRole('button', { name: 'إرسال', exact: true }).tap()
     await expect(log.getByText(label, { exact: index !== 1 })).toBeVisible()
   }
-  for (const title of ['من سجلّ امتحانات برنامجك', 'بمساعدة ذكاء المنصة', 'شرح إضافي', 'من دليل المقر والبيانات المتاحة']) {
+  for (const title of ['بمساعدة ذكاء المنصة', 'شرح إضافي']) {
     await expect(log.getByText(title, { exact: true })).toHaveCount(1)
   }
+  await expect(log.getByText('تعذّر صياغة الذكاء الآن', { exact: true })).toHaveCount(2)
   expect(sent).toBe(4)
 })

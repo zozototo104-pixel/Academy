@@ -63,7 +63,7 @@ test('guest and student use platform AI with public context, isolated actions an
       assert.equal(input.taskLevel,"GENERAL")
       assert.equal(input.preserveDbSettingsConnectionError,true)
       for (const key of ["skipAutoSelection","preferredModels","preferredProviders","restrictToModels"]) assert.equal(input[key],undefined)
-      assert.match(input.history[0].text,/أختار التخصص|فاتورتي|كيف أسجل/)
+      assert.match(input.history[0].text,/أختار التخصص|فاتورتي|كيف أسجل|قيمة حساسة محجوبة/)
       assert.doesNotMatch(JSON.stringify(input),/PRIVATE_DESK_STYLE|PRIVATE_NAME|PRIVATE_SUPERVISOR|PRIVATE_INVOICE/)
       assert.ok(input.system.includes('ADMISSIONS OFFICIAL'))
       assert.ok(input.system.includes('الرد الظاهر الوحيد'))
@@ -102,11 +102,13 @@ test('guest and student use platform AI with public context, isolated actions an
     for (response of ['ادفع 555 دولار','https://example.invalid','تم اعتماد منحتك','']) {
       const safe = await ask(q)
       assert.equal(safe.source,'records')
-      assert.ok(safe.answer.includes('987 USD'))
+      assert.match(safe.answer,/تعذّر/)
+      assert.ok(!safe.answer.includes('987 USD'))
       assert.deepEqual(safe.actions, good.actions)
     }
-    assert.equal((await ask('رقم هويتي 12345678')).source,'records')
-    assert.equal(calls,6)
+    response='يمكنك متابعة الخطوات عبر مكتب القبول.'
+    assert.equal((await ask('رقم هويتي 12345678')).source,'ai')
+    assert.equal(calls,11)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

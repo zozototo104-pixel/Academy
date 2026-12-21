@@ -134,7 +134,7 @@ function MessageDraft({ program, office, question, meeting }: {
 type Reply = { schedule?:ReturnType<typeof studentSchedule>; hallId?:string; source?: "ai" | "records"; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
 type ReplyText = Pick<Reply, "answer" | "source" | "intent">;
 function ReplySource({ reply }: { reply: ReplyText }) {
-  return reply.source ? <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : reply.intent === "exam-records" ? "من سجلّ امتحانات برنامجك" : "من دليل المقر والبيانات المتاحة"}</div> : null;
+  return reply.source ? <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "تعذّر صياغة الذكاء الآن"}</div> : null;
 }
 function ReplyBody({ reply }: { reply: ReplyText }) {
   if (reply.source !== "ai") return reply.answer;

@@ -136,7 +136,7 @@ test('buildCampusPublicKnowledge excludes closed, QA, generic, unapproved units,
   expect(result.exitCode).toBe(0)
 })
 
-test('/api/campus/talk composes one masked AI answer for every role and keeps PII/unsafe on records', () => {
+test('/api/campus/talk composes one masked AI answer for every role; PII is cut, unsafe phrasing emergencies', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
@@ -214,7 +214,7 @@ test('/api/campus/talk composes one masked AI answer for every role and keeps PI
     assert.equal(personal.source, 'ai')
     assert.ok(personal.answer.includes('987'))
     assert.equal((await ask('exams-appeals', 'كم محاولاتي؟', 'p-act')).source, 'ai')
-    assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟ رقم هويتي 12345678')).source, 'records')
+    assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟ رقم هويتي 12345678')).source, 'ai')
     currentContext = { name: 'موقوف', role: 'DISABLED', programs: [], cards: [] }
     assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟')).source, 'ai')
     currentContext = { name: 'مشرف', role: 'SUPERVISOR', programs: [], staffSummary: 'طلابك 3', cards: [] }
