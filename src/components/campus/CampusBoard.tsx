@@ -6,7 +6,7 @@ import {CampusPeers} from "./CampusPeers";
 import type {Social,Contact} from "../../lib/campus-layout";
 import {Seats,useRoom} from "./CampusPresence";
 import type {Person} from "./campus-seats";
-import {Participation,Attendance} from "./CampusJoin";
+import {Participation,Attendance,EmbeddedZoomScreen} from "./CampusJoin";
 type Sheet={text:string;ink:string[]};
 type Room={canShare?:boolean;contact?:Contact;title:string;attendance?:string;people:Person[];join:string|null;early:boolean;live:boolean;manager:boolean;raised:boolean;board:Sheet|null;hands:{slot:string;name:string;text:string}[]};
 const button="rounded-lg bg-teal-800 px-3 py-2 text-white disabled:opacity-50";
@@ -36,6 +36,8 @@ function Drawing({sheet,change}:{sheet:Sheet;change?:(next:Sheet)=>void}){
 }
 function Session({id,programId,leave}:{id:string;programId:string;leave:()=>void}){
   const [zoom,connected]=useState(false);
+  const [zoomOpen,setZoomOpen]=useState(false);
+  const [zoomStatus,setZoomStatus]=useState("");
   const [draft,edit]=useState<Sheet>();
   const [question,type]=useState("");
   const [busy,lock]=useState(false);
@@ -46,6 +48,12 @@ function Session({id,programId,leave}:{id:string;programId:string;leave:()=>void
   const [social,share]=useState<Social>();
   const {room,choose,error,position,pendingSeat,seatNotice,notify}=useRoom<Room>(url,"lecture-hall",id,revision,gesture,zoom,social);
   const confirmed=room?.canShare===true;
+  const embeddedAvailable=room?.join==="embedded";
+  const showScreen=embeddedAvailable&&zoomOpen;
+  if(!embeddedAvailable&&zoomOpen){
+    setZoomOpen(false);
+    setZoomStatus("");
+  }
   useEffect(()=>{
     if(!social)return;
     const stop=()=>share(undefined);
@@ -74,13 +82,15 @@ function Session({id,programId,leave}:{id:string;programId:string;leave:()=>void
       <h4 className="font-bold">{room.title}</h4>
       {!room.manager&&<p className="text-sm">{room.attendance==="PRESENT"?"اعتمد المحاضر حضورك":room.attendance==="ABSENT"?"سُجّل غيابك، راجع المحاضر":room.attendance==="JOINED"?"سُجّلت محاولة الانضمام بانتظار تأكيد المحاضر":"المقعد لا يسجّل حضورًا رسميًا"}</p>}
       <p>{room.early?"بانتظار الموعد · يمكنك الاستعداد والانضمام المبكر":room.live?"اللقاء جارٍ":"ضمن الموعد المحدّد"}</p>
-      <Seats position={position} people={social?room.people:room.people.map(({seat,mine,teacher,signal,zoom})=>({seat,mine,teacher,signal,zoom}))} choose={choose} manager={room.manager} pendingSeat={pendingSeat} seatNotice={seatNotice} notify={notify}/>
+      <Seats position={position} people={social?room.people:room.people.map(({seat,mine,teacher,signal,zoom})=>({seat,mine,teacher,signal,zoom}))} choose={choose} manager={room.manager} pendingSeat={pendingSeat} seatNotice={seatNotice} notify={notify}
+        screen={showScreen?<EmbeddedZoomScreen id={id} connected={connected} onStatus={setZoomStatus}/>:undefined}/>
       {confirmed&&<CampusPeers url={url} people={room.people} social={social} contact={room.contact} share={share}/>}
       {!room.manager&&!room.raised&&<div className="flex flex-wrap gap-2">
         {Object.entries({writing:"تدوين الملاحظات",applause:"تصفيق",wave:"تحية"}).map(([key,label])=>
           <button className={button} key={key} aria-pressed={gesture===key} onClick={()=>pose(gesture===key?"":key)}>{gesture===key?"إيقاف · ":""}{label}</button>)}
       </div>}
-      {room.join&&<Participation id={id} join={room.join} connected={connected}/>}
+      {room.join&&<Participation id={id} join={room.join} connected={connected}
+        inRoom open={showScreen} onOpenChange={next=>{setZoomOpen(next);if(!next){connected(false);setZoomStatus("");}}} statusMessage={zoomStatus}/>}
       {room.manager&&<>
         <Attendance id={id}/>
         <p className="text-sm text-slate-600">القاعة تتبع موعد المحاضرة الرسمي. مغادرتك لا تغلقها للطلاب. إذا كنت تستضيف Zoom، أنهِ الفيديو من أدوات المضيف.</p>

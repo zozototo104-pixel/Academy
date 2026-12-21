@@ -1,5 +1,5 @@
 "use client";
-import {useEffect,useMemo,useRef,useState} from "react";
+import {useEffect,useMemo,useRef,useState,type ReactNode} from "react";
 import type {Location,Social} from "../../lib/campus-layout";
 import type {Person,seating} from "./campus-seats";
 import type {Program} from "./CampusDesk";
@@ -81,14 +81,18 @@ export function useRoom<T extends {people:Person[];returnKey?:string}>(url:strin
   return {room,error,choose,position,pendingSeat,seatNotice,notify};
 }
 const gestures:Record<string,string>={writing:"يدوّن",hand:"يده مرفوعة",wave:"يلقي التحيّة",help:"يطلب المساعدة",ready:"جاهز",applause:"يصفّق"};
-export function Seats({people,choose,manager=false,position,pendingSeat,seatNotice,notify}:{position?:{current:Location|undefined};people:Person[];choose:(n:number)=>void;manager?:boolean;pendingSeat?:number;seatNotice?:string;notify?:(message:string)=>void}){
+export function Seats({people,choose,manager=false,position,pendingSeat,seatNotice,notify,screen}:{position?:{current:Location|undefined};people:Person[];choose:(n:number)=>void;manager?:boolean;pendingSeat?:number;seatNotice?:string;notify?:(message:string)=>void;screen?:ReactNode}){
   const mine=people.find(p=>p.mine)?.seat;
   const [page,turn]=useState(Math.floor(((mine||1)-1)/24));
   const offset=page*24;
   const canvas=useRef<HTMLCanvasElement>(null);
+  const surface=useRef<HTMLDivElement>(null);
   const stage=useRef<ReturnType<typeof seating>|null>(null);
   const [simple,fallback]=useState(()=>typeof WebGL2RenderingContext==="undefined");
   const [walking,walk]=useState(false);
+  const [expanded,expand]=useState(false);
+  const isExpanded=Boolean(expanded&&screen);
+  if(!screen&&expanded)expand(false);
   const pick=useRef(choose);
   const [localNotice,setLocalNotice]=useState("");
   const notice=seatNotice||localNotice;
@@ -105,7 +109,7 @@ export function Seats({people,choose,manager=false,position,pendingSeat,seatNoti
   }
   const sitRef=useRef(sit);
   useEffect(()=>{sayRef.current=say;peopleRef.current=people;sitRef.current=sit;});
-  function toggle(){stage.current?.walk(!walking);walk(!walking);}
+  function toggle(){const next=!walking;if(next)expand(false);stage.current?.walk(next);walk(next);}
 
   const [loaded,ready]=useState(false);
   useEffect(()=>{pick.current=choose;},[choose]);
@@ -117,6 +121,43 @@ export function Seats({people,choose,manager=false,position,pendingSeat,seatNoti
     }).catch(()=>{if(active)fallback(true);});
     return ()=>{active=false;stage.current?.dispose();stage.current=null;};
   },[simple,position]);
+  useEffect(()=>{
+    const el=surface.current;
+    if(!el)return;
+    if(simple||isExpanded||!screen){
+      el.style.visibility="";
+      el.style.pointerEvents="";
+      delete el.dataset.screenVisible;
+      return;
+    }
+    let raf=0;
+    let active=true;
+    const sync=()=>{
+      if(!active||!surface.current)return;
+      const rect=stage.current?.screen();
+      if(rect){
+        surface.current.style.visibility="";
+        surface.current.style.pointerEvents="";
+        surface.current.dataset.screenVisible="1";
+        const bounds=[rect.left,rect.top,rect.width,rect.height].map(v=>v.toFixed(5)).join(",");
+        if(surface.current.dataset.projection!==bounds){
+          surface.current.dataset.projection=bounds;
+          for(const key of ["left","top","width","height"] as const)
+            surface.current.style.setProperty("--"+key,rect[key]*100+"%");
+        }
+      }else if(loaded){
+        surface.current.style.visibility="hidden";
+        surface.current.style.pointerEvents="none";
+        surface.current.dataset.screenVisible="0";
+      }
+    };
+    sync();
+    if(walking){
+      const tick=()=>{if(!active)return;sync();raf=requestAnimationFrame(tick);};
+      raf=requestAnimationFrame(tick);
+    }
+    return ()=>{active=false;cancelAnimationFrame(raf);};
+  },[simple,loaded,screen,walking,isExpanded]);
   const shown=useMemo(()=>pendingSeat&&pendingSeat!==mine?people.some(p=>p.mine)?people.map(p=>p.mine?{...p,seat:pendingSeat}:p):[...people,{seat:pendingSeat,mine:true,teacher:false,signal:"",zoom:false}]:people,[people,pendingSeat,mine]);
   useEffect(()=>{if(loaded)stage.current?.draw(shown,offset);},[shown,loaded,offset]);
   const last=Math.max(1,...people.map(p=>p.seat||0));
@@ -124,10 +165,22 @@ export function Seats({people,choose,manager=false,position,pendingSeat,seatNoti
     <div className="flex flex-wrap justify-between gap-2"><b>الموجودون الآن · {people.length}</b>
     {people.some(p=>p.teacher)&&<span className="text-teal-200">المحاضر أو المشرف موجود</span>}
     {!manager&&<b className="text-amber-200">{mine?"مقعدك "+mine:"متابعة دون مقعد"}</b>}</div>
-    {!simple&&<canvas ref={canvas} className="w-full rounded-xl" aria-label="مقاعد القاعة المباشرة"/>}
-    {!manager&&!simple&&loaded&&<div className="flex flex-wrap gap-2">
-      <button className={btn} onClick={toggle}>{walking?(mine?"اجلس في مقعدك":"عرض القاعة"):"تجوّل بين المقاعد"}</button>
-      {walking&&<><span>اضغط مطوّلًا للسير في الممر أو اختر كرسيًا للجلوس. يبقى مقعدك محجوزًا.</span>
+    <div className={simple?"relative":"relative isolate overflow-hidden rounded-xl"+(isExpanded?" min-h-[62dvh]":"")}>
+      {!simple&&<canvas ref={canvas} className="block w-full rounded-xl" aria-label="مقاعد القاعة المباشرة"/>}
+      {screen&&<div key="lecture-screen" ref={surface} aria-label="شاشة قاعة المحاضرة"
+        className={simple?"relative h-[62dvh] w-full overflow-hidden rounded-xl border border-amber-200/35 bg-slate-950":
+          isExpanded?"absolute inset-0 z-10 overflow-hidden rounded-xl border border-amber-200/35 bg-slate-950":
+          "absolute left-[var(--left,31.4%)] top-[var(--top,9.1%)] h-[var(--height,26.7%)] w-[var(--width,37.2%)] overflow-hidden rounded border border-amber-200/45 bg-slate-950 shadow-lg"}>
+        {screen}
+      </div>}
+    </div>
+    {!simple&&(loaded||screen)&&<div className="flex flex-wrap gap-2">
+      {!manager&&loaded&&<button type="button" className={btn} onClick={toggle}>{walking?(mine?"اجلس في مقعدك":"عرض القاعة"):"تجوّل بين المقاعد"}</button>}
+      {screen&&<button type="button" aria-pressed={isExpanded} className={btn}
+        onClick={()=>{if(walking){stage.current?.walk(false);walk(false);}expand(v=>!v);}}>
+        {isExpanded?"العودة إلى المقاعد":"تكبير شاشة المحاضرة"}
+      </button>}
+      {!manager&&loaded&&walking&&<><span>اضغط مطوّلًا للسير في الممر أو اختر كرسيًا للجلوس. يبقى مقعدك محجوزًا.</span>
         {Object.entries({forward:"↑ للأمام",back:"↓ للخلف",right:"→ يمين",left:"← يسار"}).map(([key,label])=>
           <button key={key} className={btn+" touch-none select-none"} onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);stage.current?.move(key)}}
             onLostPointerCapture={()=>stage.current?.move("")} onKeyDown={()=>stage.current?.move(key)} onKeyUp={()=>stage.current?.move("")} onBlur={()=>stage.current?.move("")}>{label}</button>)}</>}

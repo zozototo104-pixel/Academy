@@ -4,13 +4,37 @@ export type Person={caption?:string;peer?:Peer;seat:number|null;mine:boolean;tea
 
 import {loadCast,type Actor,type Cast} from './campus-cast'
 export type SeatState='free'|'occupied'|'mine'
+export const LECTURE_BOARD_CORNERS: ReadonlyArray<readonly [number, number, number]> = [
+  [-3, 3.6, -4.24],
+  [3, 3.6, -4.24],
+  [-3, 1.0, -4.24],
+  [3, 1.0, -4.24],
+]
+export type LectureScreenRect = { left: number; top: number; width: number; height: number }
+export function projectLectureScreen(cam: T.Camera): LectureScreenRect | null {
+  cam.updateMatrixWorld()
+  const pts = LECTURE_BOARD_CORNERS.map(([x, y, z]) => {
+    const v = new T.Vector3(x, y, z).project(cam)
+    return { x: (v.x + 1) / 2, y: (1 - v.y) / 2, z: v.z }
+  })
+  if (pts.some(p => p.z < -1 || p.z > 1)) return null
+  const clamp = (n: number) => Math.max(0, Math.min(1, n))
+  const left = clamp(Math.max(pts[0].x, pts[2].x))
+  const right = clamp(Math.min(pts[1].x, pts[3].x))
+  const top = clamp(Math.max(pts[0].y, pts[1].y))
+  const bottom = clamp(Math.min(pts[2].y, pts[3].y))
+  const width = right - left
+  const height = bottom - top
+  if (width < 0.05 || height < 0.05) return null
+  return { left, top, width, height }
+}
 export function seating(canvas:HTMLCanvasElement,select:(n:number,state?:SeatState)=>void,failed:()=>void,locate?:(p?:Location)=>void,study=false){
   const renderer=new T.WebGLRenderer({canvas,antialias:true,alpha:false})
   renderer.setSize(880,480,false)
   const camera=new T.OrthographicCamera(-7.1,7.1,3.87,-3.87,.1,80)
-  camera.position.set(study?0:2,study?9:10.8,15)
-  camera.lookAt(0,study?1.5:1,0)
-  if(study){camera.zoom=.87;camera.updateProjectionMatrix()}
+  if(study){camera.position.set(0,9,15);camera.lookAt(0,1.5,0);camera.zoom=.87}
+  else{camera.position.set(0,8.8,15);camera.lookAt(0,1.45,-.4);camera.zoom=.88}
+  camera.updateProjectionMatrix()
   const scene=new T.Scene()
   scene.background=new T.Color('#162c40')
   scene.add(new T.HemisphereLight(0xfff6e4,0xb4c2de,1.9))
@@ -166,11 +190,14 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number,state?:SeatSta
     const found=pick(event)
     if(found){setHighlight(found.seat);select(found.seat,found.state)}
   }
+  const onLost=(event:Event)=>{event.preventDefault();if(!closed)failed()}
+  canvas.addEventListener('webglcontextlost',onLost)
   canvas.addEventListener('click',tap)
   canvas.addEventListener('pointermove',hover)
   canvas.addEventListener('pointerdown',press)
   canvas.addEventListener('pointerleave',leave)
   const api={
+    screen(){return study?null:projectLectureScreen(walking?perspective:camera)},
     flipPage(delta:number){
       if(!sheet)return
       turning=performance.now()
@@ -261,6 +288,7 @@ export function seating(canvas:HTMLCanvasElement,select:(n:number,state?:SeatSta
     },
     dispose(){
       closed=true;labels.forEach(removeLabel);cancelAnimationFrame(frame);actors.forEach(a=>a.remove());walker?.remove();cast?.dispose()
+      canvas.removeEventListener('webglcontextlost',onLost)
       canvas.removeEventListener('click',tap);canvas.removeEventListener('pointermove',hover);canvas.removeEventListener('pointerdown',press);canvas.removeEventListener('pointerleave',leave);canvas.style.cursor=''
       for(const mesh of [cubes,rounds]){mesh.geometry.dispose();mesh.dispose()}
       sheet?.geometry.dispose();sheet?.material.dispose()

@@ -18,25 +18,70 @@ export function ExternalMeeting({children}:{children:ReactNode}){
   </div>;
 }
 
-export function Participation({id,join,connected}:{id:string;join:string;connected:(v:boolean)=>void}){
-  const [open,display]=useState(false);
-  const [busy,lock]=useState(false);
-  const [msg,tell]=useState("");
+export type LectureJoinMode = "embedded" | "external";
+export function lectureJoinMode(join:string):LectureJoinMode{
+  return join==="embedded"?"embedded":"external";
+}
+
+export function EmbeddedZoomScreen({
+  id,
+  connected,
+  onStatus,
+  startOnLoad=true,
+  className="h-full w-full border-0 bg-white",
+}:{
+  id:string;
+  connected:(v:boolean)=>void;
+  onStatus?:(message:string)=>void;
+  startOnLoad?:boolean;
+  className?:string;
+}){
   const frame=useRef<HTMLIFrameElement>(null);
-  const requested=useRef(false);
+  const requested=useRef(startOnLoad);
+  const onStatusRef=useRef(onStatus);
+  useEffect(()=>{onStatusRef.current=onStatus;},[onStatus]);
   useEffect(()=>{
     function receive(e:MessageEvent){
       if(!frame.current||e.origin!==location.origin||e.source!==frame.current.contentWindow||e.data?.id!==id)return;
       if(e.data.type==="campus-zoom"){
         connected(e.data.connected===true);
-        tell(e.data.connected===true?"أبلغ Zoom عن الاتصال. اعتماد الحضور بيد المحاضر.":"انتهى اتصال Zoom.");
+        onStatusRef.current?.(e.data.connected===true?"أبلغ Zoom عن الاتصال. اعتماد الحضور بيد المحاضر.":"انتهى اتصال Zoom.");
       }
     }
     window.addEventListener("message",receive);
     return ()=>{window.removeEventListener("message",receive);connected(false);};
   },[id,connected]);
+  return <iframe ref={frame} src={"/lecture-room/"+encodeURIComponent(id)} title="لقاء Zoom المباشر"
+    allow="camera 'self'; microphone 'self'; fullscreen 'self'; display-capture 'self'" allowFullScreen
+    onLoad={()=>{if(requested.current){requested.current=false;frame.current?.contentWindow?.postMessage({type:"campus-start",id},location.origin);}}}
+    className={className}/>;
+}
+
+export function Participation({
+  id,
+  join,
+  connected,
+  inRoom=false,
+  open:controlledOpen,
+  onOpenChange,
+  statusMessage,
+}:{
+  id:string;
+  join:string;
+  connected:(v:boolean)=>void;
+  inRoom?:boolean;
+  open?:boolean;
+  onOpenChange?:(open:boolean)=>void;
+  statusMessage?:string;
+}){
+  const [open,display]=useState(false);
+  const [busy,lock]=useState(false);
+  const [msg,tell]=useState("");
+  const mode=lectureJoinMode(join);
+  const isOpen=controlledOpen??open;
+  const setOpen=(next:boolean)=>{if(onOpenChange)onOpenChange(next);else display(next);};
   async function participate(){
-    if(join==="embedded"){requested.current=true;display(true);return;}
+    if(mode==="embedded"){setOpen(true);return;}
     const tab=window.open("about:blank","_blank");
     if(!tab){tell("اسمح بفتح تبويب اللقاء وأعد المحاولة.");return;}
     tab.opener=null;
@@ -52,20 +97,20 @@ export function Participation({id,join,connected}:{id:string;join:string;connect
     }catch(e){tab.close();tell(e instanceof Error?e.message:"تعذّر فتح اللقاء.");}
     finally{lock(false);}
   }
-  if(join!=="embedded")return <ExternalMeeting>
+  if(mode!=="embedded")return <ExternalMeeting>
     <button type="button" disabled={busy} className={btn+" min-h-11"} onClick={()=>void participate()}>فتح اللقاء في تبويب جديد ↗</button>
     <p role="status">{msg}</p>
   </ExternalMeeting>;
   return <div className="my-2 space-y-2">
-    {!open?<button disabled={busy} className={btn} onClick={()=>void participate()}>بدء المشاركة عبر Zoom</button>:<>
-      <iframe ref={frame} src={"/lecture-room/"+encodeURIComponent(id)} title="لقاء Zoom المباشر"
-        allow="camera 'self'; microphone 'self'; fullscreen 'self'; display-capture 'self'" allowFullScreen
-        onLoad={()=>{if(requested.current){requested.current=false;frame.current?.contentWindow?.postMessage({type:"campus-start",id},location.origin);}}}
-        className="h-[62dvh] w-full rounded-xl border bg-white"/>
-      <button className={btn} onClick={()=>{connected(false);display(false);tell("");}}>إغلاق Zoom والعودة للمقاعد</button>{" "}
+    {!isOpen?<>
+      <button type="button" disabled={busy} className={btn} onClick={()=>void participate()}>بدء المشاركة عبر Zoom</button>
+      {inRoom&&<p className="text-xs text-slate-600">يُعرض البث على شاشة القاعة بعد البدء دون تشغيل تلقائي للصوت أو الكاميرا.</p>}
+    </>:<>
+      {!inRoom&&<EmbeddedZoomScreen id={id} connected={connected} onStatus={tell} className="h-[62dvh] w-full rounded-xl border bg-white"/>}
+      <button type="button" className={btn} onClick={()=>{connected(false);setOpen(false);tell("");}}>إغلاق Zoom والعودة للمقاعد</button>{" "}
       <a className="underline" href={"/lecture-room/"+encodeURIComponent(id)} target="_blank" rel="noopener noreferrer">فتح القاعة في تبويب مستقل</a>
     </>}
-    <p role="status">{msg}</p>
+    <p role="status">{statusMessage||msg}</p>
   </div>;
 }
 

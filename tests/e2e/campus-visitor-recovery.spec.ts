@@ -1,7 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 
 // Serve a local build with WebGL. Only the visitor model is fault-injected.
 test.use({ viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true });
+const tapScene = (locator: Locator) => locator.tap({ timeout: 90_000 });
 
 for (const failures of [1, 3]) {
   test(`visitor recovers from ${failures} failed requests without a page reload`, async ({ page }) => {
@@ -18,14 +19,17 @@ for (const failures of [1, 3]) {
     if (failures === 3) {
       await expect(canvas).toHaveAttribute("data-visitor", "hidden");
       expect(attempts).toBe(3);
-      await page.getByRole("button", { name: /^المصعد ↑/ }).tap();
+      await tapScene(page.getByRole("button", { name: "المصعد ↕" }));
+      const lift = page.getByRole("dialog", { name: "المصعد · اختر الطابق" });
+      await expect(lift).toBeVisible();
+      await tapScene(lift.getByRole("button", { name: "الأول · الشؤون الأكاديمية" }));
       await expect(canvas).toHaveAttribute("data-floor", "1", { timeout: 20_000 });
       await expect(canvas).toHaveAttribute("data-position", /^-?[0-9.]+,-?[0-9.]+$/);
       const original = await canvas.elementHandle();
       const position = await canvas.getAttribute("data-position");
       const bar = await alert.boundingBox();
       expect(bar!.y + bar!.height).toBeLessThanOrEqual((await visit.boundingBox())!.y);
-      await alert.getByRole("button", { name: "إعادة المحاولة" }).tap();
+      await tapScene(alert.getByRole("button", { name: "إعادة المحاولة" }));
       await expect(alert).toHaveCount(0, { timeout: 30_000 });
       expect(await canvas.evaluate((current, prior) => current === prior, original)).toBe(true);
       await expect(canvas).toHaveAttribute("data-floor", "1");
@@ -60,13 +64,13 @@ test("the scene uses one official seal and switches to the lightweight directory
   const canvas = page.locator("main canvas").first();
   await expect(canvas).toHaveAttribute("data-academy-seal", "ready", { timeout: 90_000 });
   expect(sealRequests).toBe(1);
-  await page.getByRole("button", { name: "العرض الخفيف" }).tap();
+  await tapScene(page.getByRole("button", { name: "العرض الخفيف" }));
   const directory = page.getByRole("heading", { name: "دليل مكاتب الأكاديمية" });
   await expect(directory).toBeFocused();
   await expect(page).toHaveURL(/\?source=qa#directory$/);
   await page.reload();
   await expect(directory).toBeVisible();
-  await page.getByRole("button", { name: "تشغيل التجوّل الثلاثي الأبعاد" }).tap();
+  await tapScene(page.getByRole("button", { name: "تشغيل التجوّل الثلاثي الأبعاد" }));
   await expect(page.getByRole("button", { name: "العرض الخفيف" })).toBeVisible({ timeout: 90_000 });
   await expect(page).toHaveURL(/\?source=qa$/);
 });
