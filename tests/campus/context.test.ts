@@ -20,6 +20,8 @@ describe('campus context isolation', () => {
       let includeFinanceFixtures = false
       let manyUnpaid = false
       let manyInstallments = false
+      let manyExtensions = false
+      let nullProgramInstallment = false
       let busyPrograms = false, studyMode=null
       const lecturesRead = [], assessmentsRead = []
       const app = { id:'a1',programRef:{slug:'course',category:'DIPLOMA'}, program:'Course', programId:'p1', status:'SUPERVISOR_ASSIGNED', supervisionMode:'HUMAN',
@@ -114,9 +116,16 @@ describe('campus context isolation', () => {
           return assessments.filter(r=>q.where.admissionId.in.includes(r.admissionId)).slice(0,q.take).map(r=>({...r,attempts:[]}))
         }},
         reopenAppeal:{findMany:()=>{ if(!manyInstallments) throw Error('not mocked'); return Promise.resolve([]) }},
-        programExtensionRequest:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{enrollmentId:'en1',programId:'p1',semester:null,status:'PENDING',requestedDays:30,grantedDays:20,validUntil:new Date('2027-01-15T12:00:00Z'),adminNote:null}] }},
+        programExtensionRequest:{findMany:async q=>{assert.equal(q.where.userId,'s1'); const rows=manyExtensions?Array.from({length:6},(_,i)=>({enrollmentId:'en1',programId:'p1',semester:null,status:'PENDING',requestedDays:30+i,grantedDays:null,validUntil:null,adminNote:null})):[{enrollmentId:'en1',programId:'p1',semester:null,status:'PENDING',requestedDays:30,grantedDays:20,validUntil:new Date('2027-01-15T12:00:00Z'),adminNote:null}]; return rows.slice(0,q.take)}},
         tuitionInstallmentAppeal:{findMany:async q=>{
           assert.equal(q.take,6)
+          if(nullProgramInstallment){
+            const rows=[{admissionId:'a1',programId:null,status:'PENDING',requestedInitialAmount:80,approvedInitialAmount:null,proposedSchedule:null},
+              {admissionId:'a1',programId:'p2',status:'PENDING',requestedInitialAmount:90,approvedInitialAmount:null,proposedSchedule:null}]
+            if(JSON.stringify(q.where).includes('"programId":null')) return rows
+            if(q.where.programId) return rows.filter(r=>r.programId===q.where.programId)
+            return rows
+          }
           if(!manyInstallments) return []
           return Array.from({length:6},(_,i)=>({admissionId:'a1',programId:'p1',status:i?'REJECTED':'APPROVED',requestedInitialAmount:100,approvedInitialAmount:i?null:100,proposedSchedule:null})).slice(0,q.take)
         }},
@@ -224,6 +233,22 @@ describe('campus context isolation', () => {
       assert.ok(installmentOverflow?.detail.includes('قرارات التقسيط الأقدم غير معروضة'))
       assert.equal(separated.cards.filter(c=>c.label==='حالة التقسيط').length,5)
       manyUnpaid = false
+      manyInstallments = false
+      // Extension overflow must be named, not silently truncated at five.
+      manyExtensions = true
+      const extensionOverflow = await readCampusContext()
+      assert.equal(extensionOverflow.cards.filter(c=>c.label==='حالة طلب التجديد أو التمديد').length,5)
+      assert.ok(extensionOverflow.cards.some(c=>c.title==='طلبات تجديد أو تمديد أقدم غير معروضة هنا'))
+      manyExtensions = false
+      // A legacy installment plan with no programId, bound to the selected
+      // program's own admission, stays visible; another program's plan does not.
+      nullProgramInstallment = true
+      manyInstallments = true
+      const legacyPlan = await readCampusContext('p1')
+      const legacyCards = legacyPlan.cards.filter(c=>c.label==='حالة التقسيط')
+      assert.equal(legacyCards.length,1)
+      assert.ok(legacyCards[0].detail.includes('80.00'))
+      nullProgramInstallment = false
       manyInstallments = false
       busyPrograms = true
       applications = [app,{...app,id:'a2',programId:'p2',program:'Course B'}]

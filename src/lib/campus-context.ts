@@ -704,9 +704,13 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const extensions = own.length ? await db.programExtensionRequest.findMany({
       where: { userId: user.id, enrollmentId: { in: own.map(e => e.id) } },
       select: { enrollmentId: true, programId: true, semester: true, status: true, requestedDays: true, grantedDays: true, validUntil: true, adminNote: true },
-      orderBy: { createdAt: 'desc' }, take: 5,
+      orderBy: { createdAt: 'desc' }, take: 6,
     }).catch(() => []) : []
-    for (const request of extensions) {
+    if (extensions.length > 5) cards.push({ desk: 'admissions-officer',
+      title: 'طلبات تجديد أو تمديد أقدم غير معروضة هنا',
+      detail: 'يوجد أكثر من 5 طلبات تجديد أو تمديد في سجلك؛ المعروض هنا أحدث 5 فقط.',
+      label: 'فتح لوحة الطالب', href: '/dashboard' })
+    for (const request of extensions.slice(0, 5)) {
       const enrollment = own.find(e => e.id === request.enrollmentId)
       if (!enrollment || enrollment.programId !== request.programId) continue
       cards.push({ desk: 'admissions-officer', programId: request.programId, title: enrollment.program.titleAr,
@@ -838,7 +842,9 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
         recordType: 'semester-appeals', label: 'فتح لوحة البرنامج', href: programLink(enrollment.programId) })
     }
     const installment = await db.tuitionInstallmentAppeal.findMany({
-      where: { ...(selectedProgramId ? { programId: selectedProgramId } : {}), OR: [{ userId: user.id }, { admissionId: { in: applications.map(a => a.id) } }] },
+      where: { OR: [{ userId: user.id }, { admissionId: { in: applications.map(a => a.id) } }],
+        ...(selectedProgramId ? { AND: [{ OR: [{ programId: selectedProgramId },
+          { programId: null, admissionId: { in: applications.filter(a => a.programId === selectedProgramId).map(a => a.id) } }] }] } : {}) },
       select: { admissionId: true, programId: true, status: true, requestedInitialAmount: true, approvedInitialAmount: true, proposedSchedule: true },
       orderBy: { createdAt: 'desc' }, take: 6,
     }).catch(() => [])
@@ -848,8 +854,9 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       label: 'عرض خطة الرسوم الحالية', href: '/dashboard?tab=payments' })
     for (const plan of installment.slice(0, 5)) {
       if (selectedProgramId && plan.programId && plan.programId !== selectedProgramId) continue
-      const title = programs.find(p => p.id === plan.programId)?.title ?? 'طلب التقسيط'
-      cards.push({ desk: 'finance-scholarships', programId: plan.programId ?? undefined, title,
+      const boundProgramId = plan.programId ?? applications.find(a => a.id === plan.admissionId)?.programId ?? undefined
+      const title = programs.find(p => p.id === boundProgramId)?.title ?? 'طلب التقسيط'
+      cards.push({ desk: 'finance-scholarships', programId: boundProgramId, title,
         detail: 'حالة طلب التقسيط: ' + (({ PENDING: 'قيد المراجعة', APPROVED: 'مقبول', REJECTED: 'مرفوض', CANCELLED: 'ملغي' } as Record<string,string>)[plan.status] ?? plan.status) +
           (plan.approvedInitialAmount != null ? ' · الدفعة الأولى المعتمدة ' + plan.approvedInitialAmount.toFixed(2) + ' دولار' :
            ' · المبلغ الأول المطلوب ' + plan.requestedInitialAmount.toFixed(2) + ' دولار') +
