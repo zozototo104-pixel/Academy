@@ -1395,3 +1395,128 @@ test('semantic planner survives think blocks and loose tool shapes, retries once
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('same question differentiates admin student supervisor visitor guest graduate waiting suspended', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let current
+    const sent=[]
+    mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request}))
+    mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({voice:false,ai:true,faq:[],instructions:''}),
+      countCampus:async()=>null}))
+    mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>({
+      context:{role:current.role,admin:current.key==='admin',name:current.name,
+        programs:current.program?[{id:'p',title:current.program,state:current.state}]:[],
+        cards:[],staffFacts:{}},
+      reply:{desk:current.desk,intent:current.intent,actions:[],answer:current.marker}})}))
+    mock.module('@/lib/campus-admin-facts',()=>({readCampusAdminFacts:async()=>current.key==='admin'
+      ? {status:'ok',counts:{activeCampusVisitors:41,activeStudents:42,activeSupervisors:43,
+          openPrograms:44,graduatedEnrollments:45,pendingAdmissions:46,documentsNeedReplacement:47,
+          unassignedHumanAdmissions:48,collectingCohorts:49,submittedLearningPlans:50,
+          unpaidInvoices:51,pendingPaymentProofs:52,verifiedWaiversPendingApproval:53,
+          pendingRefundRequests:54,pendingInstallmentAppeals:55,pendingExtensionRequests:56,
+          pendingReopenAppeals:57,pendingUnitGradeReviews:58,pendingFinalGradeReviews:59,
+          activeThesisSubmissions:60,pendingResearchSubmissions:61,openCampusTickets:62,
+          activeDirectorBookings:63,pendingDirectorRecommendations:64}}
+      : {status:'not_accessible'}}))
+    mock.module('@/lib/campus-supervisor-facts',()=>({readCampusSupervisorFacts:async()=>current.key==='supervisor'
+      ? {status:'ok',scope:'account',summary:{currentStudents:2,currentEnrollments:2,
+          graduatedEnrollments:0,expiredEnrollments:0,pendingAssignments:3,
+          pendingUnitGradeReviews:0,pendingFinalGradeReviews:0,pendingReopenAppeals:0,
+          pendingOfficeRequests:0,assignedTheses:0,upcomingLectures:0},
+          students:[{studentName:'طالب المشرف المميز',programTitle:'برنامج الإشراف',
+            studyState:'CURRENT',completedUnitsCount:4}],theses:[],lectures:[],
+          truncated:{students:false,theses:false,lectures:false}}
+      : {status:'not_accessible'}}))
+    const studentReviews={reopenAppeals:[],unitGradeReviewsPending:1,unitGradeReviewsReviewed:0,
+      finalGradeReviewsPending:0,finalGradeReviewsReviewed:0,extensionRequests:[],
+      paymentProofsPending:0,paymentProofsRejected:0,directorBookingsActive:0,
+      directorRecommendationsPending:0,directorRecommendationsDecided:0}
+    mock.module('@/lib/campus-review-facts',()=>({readCampusReviewFacts:async()=>
+      current.key==='admin' ? {status:'ok',role:'ADMIN',scope:'platform',counts:{
+        reopenAppeals:71,unitGradeReviews:72,finalGradeReviews:73,extensionRequests:74,
+        paymentProofs:75,refundRequests:76,installmentAppeals:77,campusTickets:78,
+        directorRecommendations:79}}
+      : current.key==='supervisor' ? {status:'ok',role:'SUPERVISOR',scope:'account',counts:{
+          pendingReopenAppeals:81,pendingUnitGradeReviews:82,pendingFinalGradeReviews:83,
+          submittedTheses:84,directorBookingsActive:85}}
+      : ['student','graduate','waiting'].includes(current.key)
+        ? {status:'ok',role:'STUDENT',scope:'account',reviews:studentReviews,
+            truncated:{reopenAppeals:false,extensionRequests:false}}
+        : {status:'not_accessible'}}))
+    mock.module('@/lib/campus-meeting-facts',()=>({readCampusMeetingFacts:async()=>current.key==='visitor'
+      ? {status:'ok',personal:{meetings:[{title:'دعوة الزائر الشخصية',
+          startsAt:'2027-01-02T10:00:00.000Z',endsAt:'2027-01-02T11:00:00.000Z',state:'SCHEDULED'}],
+          truncated:false},advisor:null}
+      : {status:'not_accessible'}}))
+    mock.module('@/lib/campus-certificate-facts',()=>({readCampusCertificateFacts:async()=>current.key==='graduate'
+      ? {status:'ok',truncated:false,certificates:[{type:'PROGRAM_COMPLETION',
+          programTitle:'برنامج الخريج المميز',status:'AVAILABLE',issuedAt:'2026-12-01T00:00:00.000Z'}]}
+      : {status:'not_accessible'}}))
+    mock.module('@/lib/campus-admission-facts',()=>({readCampusAdmissionFacts:async()=>current.key==='waiting'
+      ? {status:'ok',truncated:false,applications:[{programTitle:'برنامج المنتظر المميز',
+          status:'AWAITING_TUITION',studyMode:'HUMAN_LECTURER',
+          documents:{state:'VERIFIED',missing:[],replacements:[]}}]}
+      : {status:'not_accessible'}}))
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',
+      buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      sent.push(JSON.stringify(opts))
+      if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:[
+        {name:'account.context'},{name:'admin.transactions'},{name:'supervisor.students'},
+        {name:'reviews.status'},{name:'meetings.schedule'},{name:'certificates.status'},
+        {name:'admissions.status'}],excluded:[]})
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب سجل جلستك: '+tokens.join(' ')
+    }}))
+    const {POST}=await import('./src/app/api/campus/talk/route')
+    const cases=[
+      {key:'admin',role:'ADMIN',desk:'administration',intent:'staff',name:'مدير اصطناعي',
+        marker:'علامة مكتب المدير وحده',must:/41 حاضر/,mustNot:/طالب المشرف المميز|دعوة الزائر/},
+      {key:'student',role:'STUDENT',desk:'academic-supervisor',intent:'schedule',name:'طالب اصطناعي',
+        program:'برنامج الطالب',state:'active',marker:'علامة حساب الطالب وحده',
+        must:/مراجعاتك/,mustNot:/41 حاضر|طالب المشرف المميز|دعوة الزائر/},
+      {key:'supervisor',role:'SUPERVISOR',desk:'advisor',intent:'staff',name:'مشرف اصطناعي',
+        marker:'علامة حساب المشرف وحده',must:/طالب المشرف المميز/,
+        mustNot:/41 حاضر|دعوة الزائر|برنامج الخريج/},
+      {key:'visitor',role:'VISITOR',desk:'reception',intent:'personal-meetings',name:'زائر مسجل',
+        marker:'علامة الزائر المسجل وحده',must:/دعوة الزائر الشخصية/,
+        mustNot:/41 حاضر|طالب المشرف المميز|برنامج الخريج/},
+      {key:'guest',role:'GUEST',desk:'reception',intent:'visitor',name:null,
+        marker:'علامة الزائر غير المسجل العامة',must:/غير متاحة من جلستك/,
+        mustNot:/41 حاضر|طالب المشرف المميز|دعوة الزائر|برنامج الخريج/},
+      {key:'graduate',role:'STUDENT',desk:'research',intent:'certificates',name:'خريج اصطناعي',
+        program:'برنامج الخريج المميز',state:'GRADUATED',marker:'علامة حساب الخريج وحده',
+        must:/برنامج الخريج المميز/,mustNot:/41 حاضر|طالب المشرف المميز|دعوة الزائر/},
+      {key:'waiting',role:'STUDENT',desk:'admissions-officer',intent:'status',name:'منتظر اصطناعي',
+        program:'برنامج المنتظر المميز',state:'waiting',marker:'علامة حساب المنتظر وحده',
+        must:/برنامج المنتظر المميز/,mustNot:/41 حاضر|طالب المشرف المميز|دعوة الزائر/},
+      {key:'suspended',role:'DISABLED',desk:'support',intent:'support',name:'موقوف اصطناعي',
+        marker:'حسابك مقيد ومراجعة الإدارة هي الطريق',must:/حسابك مقيد/,
+        mustNot:/41 حاضر|طالب المشرف المميز|دعوة الزائر|برنامج الخريج|برنامج المنتظر/},
+    ]
+    const answers={}
+    for(const item of cases){
+      current=item
+      const response=await POST(new Request('http://campus.test/api/campus/talk',{method:'POST',
+        headers:{'content-type':'application/json','sec-fetch-site':'same-origin'},
+        body:JSON.stringify({desk:item.desk,question:'شو علي اليوم؟',
+          ...(item.program?{programId:'p'}:{})})}))
+      assert.equal(response.status,200,item.key)
+      const body=await response.json()
+      answers[item.key]=body.answer
+      assert.equal(body.source,'ai',item.key)
+      assert.match(body.answer,new RegExp(item.marker),item.key)
+      assert.match(body.answer,item.must,item.key)
+      assert.doesNotMatch(body.answer,item.mustNot,item.key)
+      for(const other of cases.filter(other=>other.key!==item.key))
+        assert.doesNotMatch(body.answer,new RegExp(other.marker),item.key+' leaked '+other.key)
+    }
+    assert.equal(new Set(Object.values(answers)).size,cases.length)
+    assert.doesNotMatch(sent.join('\\n'),/علامة مكتب المدير|طالب المشرف المميز|دعوة الزائر الشخصية|برنامج الخريج المميز|برنامج المنتظر المميز/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

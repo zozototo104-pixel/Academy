@@ -246,7 +246,7 @@ function parseSemanticPlan(raw: string, excluded: string[], allowedOrdinals: num
       if (seen.has(key)) continue
       seen.add(key)
       tools.push({ name: name as CampusToolName, ...(ordinal ? { ordinal } : {}) })
-      if (tools.length >= 6) break
+      if (tools.length >= 12) break
     }
     return { tools, excluded: [...banned],
       ...(unsupportedOrdinal ? { unsupportedOrdinal: true as const,
