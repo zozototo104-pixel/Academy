@@ -790,7 +790,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
               detail:'تعذّر التحقق من رصيد المحاولات الآن. افتح صفحة البرنامج للتحقق.',label:'امتحانات البرنامج',href:programLink(id) + '?section=exams'})
           }
         }
-        const remaining = visibleProgressUnits(today ? result.remaining.filter(unit=>unit.status==='APPROVED') : result.remaining, current.versionId,
+        const remaining = visibleProgressUnits(result.remaining.filter(unit=>unit.status==='APPROVED'), current.versionId,
           !!program.learningPlan?.progressiveMaterialsEnabled, new Set(program.books.map(b => b.id)))
         const [next] = remaining
         if ((today || (includePlan && selectedProgramId===id)) && canModifyEnrollmentStudy(enrollment)) {

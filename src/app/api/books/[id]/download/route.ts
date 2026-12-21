@@ -1,6 +1,6 @@
-import { readWork, saveWork, workScope } from '@/lib/private-study-work'
+import { readWork, workScope } from '@/lib/private-study-work'
 import { bookKey, edition, readerKey } from '@/lib/book-edition'
-import { readingMark } from '@/lib/reading-mark'
+import { savePdfPosition } from '@/lib/pdf-bookmark'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { visibleStudyBooks } from '@/lib/learning-material-policy'
@@ -80,6 +80,19 @@ async function bookRequest(req: NextRequest, context: RouteContext, write: boole
     const historicFile = historicLocalBookKey(book.fileUrl)
     const historicKey = !book.storageKey ? historicFile || (book.fileUrl ? null : historicLink) : null
     const hasStoredFile = Boolean(book.fileName || book.storageKey || book.fileUrl || book.data || historicKey)
+    const openFile=async()=> {
+      let streamed = await getFileStreamFromStorageOrBase64({
+        provider: historicKey ? 'local' : book.storageProvider,
+        key: book.storageKey || historicKey,
+        url: book.fileUrl,
+        data: book.data,
+        mimeType: book.mimeType,
+      })
+      if (!streamed && historicKey && book.data) {
+        streamed = await getFileStreamFromStorageOrBase64({ data: book.data, mimeType: book.mimeType })
+      }
+      return streamed
+    }
     // The desk and dashboard share the protected file and the library's
     // account/edition bookmark. A library flag never grants course access.
     const reader = req.nextUrl?.searchParams.get('reader')
@@ -89,7 +102,7 @@ async function bookRequest(req: NextRequest, context: RouteContext, write: boole
       const flag = (await db.setting.findUnique({where:{key:bookKey(id)}}))?.value
       const version = flag?.split(':').pop() === fingerprint ? flag : fingerprint
       const scope = workScope(user.id, 'library', 'book:'+id, readerKey(user.id,id,version))
-      if (write) return await saveWork(user.id, scope, await req.json().catch(()=>null), v=>readingMark(v)!==null)
+      if (write) return await savePdfPosition(user.id,scope,await req.json().catch(()=>null),fingerprint,openFile)
       if (reader === 'position') return NextResponse.json(await readWork(user.id,scope), {headers:{'Cache-Control':'private, no-store'}})
       if (reader !== scope) return new NextResponse(null, {status:409})
     }
@@ -97,17 +110,7 @@ async function bookRequest(req: NextRequest, context: RouteContext, write: boole
       return NextResponse.redirect(book.link, { status: 302 })
     }
 
-    let streamed = await getFileStreamFromStorageOrBase64({
-      provider: historicKey ? 'local' : book.storageProvider,
-      key: book.storageKey || historicKey,
-      url: book.fileUrl,
-      data: book.data,
-      mimeType: book.mimeType,
-    })
-
-    if (!streamed && historicKey && book.data) {
-      streamed = await getFileStreamFromStorageOrBase64({ data: book.data, mimeType: book.mimeType })
-    }
+    const streamed=await openFile()
     if (!streamed) {
       if (book.link && !historicLink) return NextResponse.redirect(book.link, { status: 302 })
       return NextResponse.json({ error: 'لا يوجد ملف أو رابط متاح لهذا الكتاب' }, { status: 404 })

@@ -22,7 +22,7 @@ export function useAssignmentAttachment(draftKey:string){
   function field(disabled:boolean){
     return <section className="min-w-0 space-y-2 text-sm leading-6">
       <input ref={picker} type="file" aria-label="ملف الواجب" className="block min-h-11 w-full min-w-0 max-w-full" disabled={disabled}
-        onChange={e=>{const next=e.target.files?.[0];if(next)choose(next);else setFile(undefined)}}/>
+        onChange={e=>choose(e.currentTarget.files?.[0])}/>
       <p role="status">{missing?"استعدنا الدفتر دون الملف. أعد اختيار المرفق قبل التسليم أو ألغِ إرفاقه.":
         file?"الملف مختار في هذا الدفتر فقط. أعد اختياره إذا غادرت أو حدّثت الصفحة.":
         "المسودة تحفظ النص فقط. أرفق الملف عند التسليم."}</p>

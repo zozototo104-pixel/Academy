@@ -46,7 +46,12 @@ test('official channel gates file bytes on both parties, current admission, enro
     assert.equal(record.scope,'SUPERVISION')
     assert.equal(writes,1);assert.equal(notifications,1)
     assert.equal((await (await get()).text()),pdf)
-    actor={id:'b',role:'SUPERVISOR'};assert.equal((await get()).status,200)
+    actor={id:'b',role:'SUPERVISOR'}
+    const download=await get()
+    assert.equal(download.status,200)
+    assert.equal(download.headers.get('content-disposition'),'attachment; filename="supervision.pdf"')
+    assert.equal(download.headers.get('content-type'),'application/pdf')
+    assert.equal(await download.text(),pdf)
     actor={id:'admin',role:'ADMIN'};assert.equal((await get()).status,403)
     actor={id:'other',role:'STUDENT'};assert.equal((await get()).status,403)
     app.supervisorId='c';app.supervisor.id='c'

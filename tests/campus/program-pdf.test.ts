@@ -1,6 +1,6 @@
 import {expect,test} from "bun:test"
 import {readPdfBytes} from "../../src/lib/campus-lecture-pdf"
-import {readingMark} from "../../src/lib/reading-mark"
+import {unitSection,readerPage,readingMark} from "../../src/lib/reading-mark"
 
 test("reader bounds streamed bytes even when storage omits its size",async()=>{
   const pdf=(data:string)=>new Response(data,{headers:{"Content-Type":"application/pdf"}})
@@ -17,7 +17,10 @@ test("book position reuses published library revision, rechecks cohort, account 
     import {mock} from "bun:test"
     import {NextRequest} from "next/server"
     let user="A", released=true, status="ACTIVE", flag=""
-    const book={id:"b",programId:"p",fileName:"qa.pdf",data:"aaa",mimeType:"application/pdf"}
+    const {PDFDocument}=await import("pdf-lib")
+    const pdf=await PDFDocument.create()
+    pdf.addPage();pdf.addPage()
+    const book={id:"b",programId:"p",fileName:"qa.pdf",data:await pdf.saveAsBase64(),mimeType:"application/pdf"}
     const records=new Map()
     mock.module("@/lib/auth",()=>({getCurrentUser:async()=>({id:user,role:"STUDENT"}),requireUser:async()=>({id:user,role:"STUDENT"})}))
     mock.module("@/lib/db",()=>({db:{
@@ -42,6 +45,8 @@ test("book position reuses published library revision, rechecks cohort, account 
     flag="read:"+edition(book)
     const mark=await (await read()).json()
     assert.equal(mark.scope,workScope("A","library","book:b",hash("reader:A:b:"+flag)))
+    assert.equal((await save({...mark,value:JSON.stringify({page:3,note:"",star:false})})).status,400)
+    assert.equal((await (await read()).json()).revision,0)
     mark.value=JSON.stringify({page:2,note:"mine",star:true})
     assert.equal((await save(mark,"cross-site")).status,403)
     assert.equal((await save(mark)).status,200)
@@ -61,4 +66,11 @@ test("book position reuses published library revision, rechecks cohort, account 
     assert.equal((await (await read()).json()).value,"")
   `])
   if(result.exitCode)throw Error(result.stderr.toString())
+})
+
+test("restoring a shortened unit or document stays inside its actual pages",()=>{
+  for(const n of ["-1","9","1.5","Infinity"])expect(unitSection(n,2)).toBe(0)
+  expect(unitSection("1",2)).toBe(1)
+  expect(readerPage(99,2)).toBe(2)
+  expect(readerPage(NaN,2)).toBe(1)
 })

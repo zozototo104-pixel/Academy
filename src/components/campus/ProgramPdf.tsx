@@ -1,8 +1,8 @@
 "use client"
-import {useEffect,useRef,useState} from "react"
+import {useCallback,useEffect,useRef,useState} from "react"
 import type {PDFDocumentProxy, RenderTask} from "pdfjs-dist"
 import {StudySave,type SavedWork} from "../aact/StudySave"
-import {readingMark} from "@/lib/reading-mark"
+import {readingMark,readerPage} from "@/lib/reading-mark"
 import {readPdfBytes} from "@/lib/campus-lecture-pdf"
 
 const button="min-h-11 min-w-11 rounded-lg bg-teal-800 px-3 text-sm text-white disabled:opacity-50"
@@ -17,7 +17,7 @@ export default function ProgramPdf({id,title,onTurn,children}:{id:string;title:s
   const [rendered,record]=useState(1)
   const [zoom,resize]=useState(1)
   const [visible,show]=useState(false)
-  const canvas=useRef<HTMLCanvasElement>(null)
+  const ready=useCallback((n:number)=>{record(n);show(true)},[])
   useEffect(()=>{
     const controller=new AbortController()
     const {signal}=controller
@@ -30,40 +30,20 @@ export default function ProgramPdf({id,title,onTurn,children}:{id:string;title:s
       const initial=position.value?readingMark(position.value):{page:1,note:"",star:false}
       if(!initial||!position.scope)throw Error()
       const bytes=await readPdfBytes(await fetch(href+"?reader="+encodeURIComponent(position.scope),options))
-      const engine=await import("pdfjs-dist/legacy/build/pdf.min.mjs")
-      if(signal.aborted)return
-      engine.GlobalWorkerOptions.workerSrc=new URL("pdfjs-dist/legacy/build/pdf.worker.min.mjs",import.meta.url).toString()
-      const task=engine.getDocument({data:bytes,isEvalSupported:false,enableXfa:false})
+      const task=await openPdf(bytes)
+      if(signal.aborted){void task.destroy().catch(()=>{});return}
       dispose=()=>{void task.destroy().catch(()=>{})}
       const pdf=await task.promise
       if(signal.aborted)return
+      initial.page=readerPage(initial.page,pdf.numPages)
       record(initial.page)
-      turn(Math.min(pdf.numPages,initial.page))
+      turn(initial.page)
       setBook({pdf,position,initial})
     }
     void load().catch(e=>{if(!signal.aborted)report(e instanceof RangeError?"حجم الملف أكبر من سعة القارئ. راجع مسؤول البرنامج لنسخة أصغر.":"تعذّر عرض الكتاب. تحقق من الاتصال وإتاحة الملف لبرنامجك ثم أعد المحاولة.")})
     return ()=>{controller.abort();dispose?.()}
   },[href,attempt])
 
-  useEffect(()=>{
-    const el=canvas.current
-    if(!book||!el)return
-    let cancelled=false,job:RenderTask|undefined
-    async function draw(pdf:PDFDocumentProxy,target:HTMLCanvasElement){
-      const sheet=await pdf.getPage(page)
-      if(cancelled)return
-      const {width,height}=sheet.getViewport({scale:1})
-      const scale=Math.min(1650*zoom/width,3000/height,3000/width)
-      const viewport=sheet.getViewport({scale})
-      target.width=Math.ceil(viewport.width)
-      target.height=Math.ceil(viewport.height)
-      job=sheet.render({canvas:target,viewport})
-      await job.promise
-      if(!cancelled){record(page);show(true)}
-    }
-    void draw(book.pdf,el).catch(()=>{if(!cancelled)report("تعذّر عرض الصفحة. أعد المحاولة لاستعادة آخر موضع محفوظ.")})
-    return ()=>{cancelled=true;job?.cancel()}
-  },[book,page,zoom])
   function move(delta:number){
     show(false);turn(page+delta);onTurn?.(delta)
   }
@@ -79,12 +59,44 @@ export default function ProgramPdf({id,title,onTurn,children}:{id:string;title:s
         <button type="button" aria-label="تكبير الصفحة" className={button} disabled={zoom>=2||!visible} onClick={()=>resize(zoom+.5)}>+</button>
         <button type="button" aria-label="تصغير الصفحة" className={button} disabled={zoom<=1||!visible} onClick={()=>resize(zoom-.5)}>−</button>
       </nav>
-      <div key={page} className="max-h-[51dvh] overflow-auto overscroll-contain">
-        <canvas dir="ltr" aria-label={title+" · صفحة "+page} ref={canvas} className="block max-w-none" style={{width:zoom*100+"%"}}/>
-      </div>
+      <PdfPage pdf={book.pdf} title={title} page={page} zoom={zoom} ready={ready} report={report}/>
       <StudySave key={book.position.scope} target={{url:href}} initial={{...book.position,value:book.position.value||JSON.stringify(book.initial)}}
         value={JSON.stringify({...book.initial,page:rendered})} label="موضع الكتاب"/>
       {visible&&children}
     </>}
   </section>
+}
+
+export async function openPdf(bytes:Uint8Array){
+  const engine=await import("pdfjs-dist/legacy/build/pdf.min.mjs")
+  engine.GlobalWorkerOptions.workerSrc=new URL("pdfjs-dist/legacy/build/pdf.worker.min.mjs",import.meta.url).toString()
+  return engine.getDocument({data:bytes,isEvalSupported:false,enableXfa:false})
+}
+
+export function PdfPage({pdf,title,page,zoom=1,ready,report}:{
+  pdf:PDFDocumentProxy;title:string;page:number;zoom?:number;ready:(page:number)=>void;report:(error:string)=>void
+}){
+  const canvas=useRef<HTMLCanvasElement>(null)
+  useEffect(()=>{
+    const el=canvas.current
+    if(!el)return
+    let cancelled=false,job:RenderTask|undefined
+    async function draw(pdf:PDFDocumentProxy,target:HTMLCanvasElement){
+      const sheet=await pdf.getPage(page)
+      if(cancelled)return
+      const {width,height}=sheet.getViewport({scale:1})
+      const scale=Math.min(1650*zoom/width,3000/height,3000/width)
+      const viewport=sheet.getViewport({scale})
+      target.width=Math.ceil(viewport.width)
+      target.height=Math.ceil(viewport.height)
+      job=sheet.render({canvas:target,viewport})
+      await job.promise
+      if(!cancelled){ready(page)}
+    }
+    void draw(pdf,el).catch(()=>{if(!cancelled)report("تعذّر عرض الصفحة. أعد المحاولة لاستعادة آخر موضع محفوظ.")})
+    return ()=>{cancelled=true;job?.cancel()}
+  },[pdf,page,zoom,ready,report])
+  return <div key={page} className="max-h-[51dvh] overflow-auto overscroll-contain">
+        <canvas dir="ltr" aria-label={title+" · صفحة "+page} ref={canvas} className="block max-w-none" style={{width:zoom*100+"%"}}/>
+      </div>
 }

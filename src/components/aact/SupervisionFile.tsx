@@ -4,26 +4,21 @@ import {useRef,useState} from 'react'
 const endpoint='/api/supervisor/messages/file'
 
 export function SupervisionAttachment({message}:{message:{id:string;mode:string}}){
-  const [busy,wait]=useState(false)
+  const [attempt,retry]=useState(0)
   const [error,report]=useState(false)
   if(message.mode!=='FILE_S3'&&message.mode!=='FILE_LOCAL')return null
-  async function download(){
-    wait(true);report(false)
-    try{
-      const response=await fetch(endpoint+'?id='+encodeURIComponent(message.id),{cache:'no-store',redirect:'error'})
-      if(!response.ok||response.headers.get('content-type')!=='application/pdf')throw Error()
-      const link=document.createElement('a')
-      link.download='supervision.pdf'
-      link.href=URL.createObjectURL(await response.blob())
-      link.click()
-      setTimeout(()=>URL.revokeObjectURL(link.href),30000)
-    }catch{report(true)}
-    finally{wait(false)}
-  }
+  // Keep the user's tap on the authenticated HTTP attachment. A delayed Blob
+  // click can be ignored by WebKit inside the campus service frame.
   return <>
-    <button type="button" className="min-h-11 underline" onClick={download} disabled={busy}>
-      {busy?'جارٍ التحقق من إتاحة الملف…':'تنزيل ملف الإشراف'}
+    <button type="button" className="min-h-11 underline" onClick={()=>{report(false);retry(n=>n+1)}}>
+      تنزيل ملف الإشراف
     </button>
+    {attempt>0&&<iframe hidden key={attempt} title="استجابة تنزيل المرفق"
+      src={endpoint+'?id='+encodeURIComponent(message.id)}
+      onLoad={event=>{
+        // Attachment responses do not replace the initial blank document.
+        if(event.currentTarget.contentDocument?.URL!=='about:blank')report(true)
+      }}/>}
     {error&&<p role="alert">تعذّر تنزيل الملف. تحقق من الاتصال وتعيين المشرف ثم أعد المحاولة.</p>}
   </>
 }

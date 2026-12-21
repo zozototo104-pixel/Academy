@@ -1,3 +1,4 @@
+import { savePdfPosition } from '@/lib/pdf-bookmark'
 import { readerKey } from '@/lib/book-edition'
 import { readingMark } from '@/lib/reading-mark'
 import { readWork, saveWork, workScope } from '@/lib/private-study-work'
@@ -90,14 +91,15 @@ export async function POST(request: NextRequest) {
     const reader=data.get('reader')==='1'
     const user=reader?await accessUser():null
     const scope=user?readerKey(user.id,id,flag):''
-    if(user && reader && !download && data.get('bookmark')){
+    const writingBook=kind==='book' && user && reader && !download && data.get('bookmark') && data.get('bookmark')!=='get'
+    if(!writingBook && user && reader && !download && data.get('bookmark')){
       if(await fingerprint(kind,id)!==flag.split(':').pop())return locked()
       const key=workScope(user.id,'library',kind+':'+id,scope)
       if(data.get('bookmark')==='get')return NextResponse.json(await readWork(user.id,key),{headers})
       const body=JSON.parse(String(data.get('bookmark')))
       return await saveWork(user.id,key,body,value=>readingMark(value)!==null)
     }
-    if(data.get('bookmark'))return locked()
+    if(data.get('bookmark')&&!writingBook)return locked()
     const readerHeaders=reader?{'X-Reader-Key':scope}:{'X-Reader-Key':''}
     const fileHeaders = (name: string, type: string, allowInline: boolean) => ({
       ...headers, ...readerHeaders, 'Content-Type': type, 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'self'",
@@ -114,9 +116,17 @@ export async function POST(request: NextRequest) {
       const legacy = !book.storageKey && (historicLocalBookKey(book.fileUrl) || historicLocalBookKey(book.link))
       const key = book.storageKey || legacy || null
       if (key && (key.startsWith('/') || key.includes('..') || key.includes('\\'))) return unavailable()
-      let file = await getFileStreamFromStorageOrBase64({ provider: legacy ? 'local' : book.storageProvider,
+      const openFile=async()=>{
+        let file = await getFileStreamFromStorageOrBase64({ provider: legacy ? 'local' : book.storageProvider,
         key, url: book.fileUrl, data: book.data, mimeType: book.mimeType })
-      if (!file && book.data) file = await getFileStreamFromStorageOrBase64({ data: book.data, mimeType: book.mimeType })
+        if (!file && book.data) file = await getFileStreamFromStorageOrBase64({ data: book.data, mimeType: book.mimeType })
+        return file
+      }
+      if(writingBook && user){
+        return await savePdfPosition(user.id,workScope(user.id,'library','book:'+id,scope),
+          JSON.parse(String(data.get('bookmark'))),edition(book),openFile)
+      }
+      const file=await openFile()
       if (!file) {
         if (book.link && /^https:\/\//i.test(book.link)) return NextResponse.redirect(book.link, { status: 303, headers })
         return unavailable()

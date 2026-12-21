@@ -1,4 +1,5 @@
 "use client";
+import {unitSection} from "@/lib/reading-mark"
 import {StudySave,type SavedWork} from "@/components/aact/StudySave"
 
 import {useEffect, useRef, useState} from "react";
@@ -70,7 +71,7 @@ function UnitReader({programId,id,close,full,onTurn,closeLabel="العودة ل�
       if(abort.signal.aborted)return;
       if(value.program.id!==programId || value.unit.id!==id || value.archiveMode)
         return report("تغيّرت إتاحة الوحدة لهذا البرنامج. ارجع لتحديث خطتك.");
-      turn(Number(value.bookmark?.value)||0);
+      turn(unitSection(value.bookmark?.value,value.unit.content.length));
       set(value);
     }).catch(e=>{if(!abort.signal.aborted)report(e.message||"تعذّر فتح الوحدة.")});
     return ()=>abort.abort();
