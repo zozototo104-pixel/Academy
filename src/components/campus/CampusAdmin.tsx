@@ -2,6 +2,7 @@
 
 import {LiveAdmin} from "./CampusPresence";
 import CampusStudyHall from "./CampusStudyHall";
+import CampusMetrics from "./CampusMetrics";
 import {ManageHub} from "./CampusHub";
 import CampusGraduationInvites from "./CampusGraduationInvites";
 import { useEffect, useState } from "react";
@@ -10,8 +11,11 @@ import type {CatalogMode} from "../../lib/campus-catalog-page";
 type Offer = { cents:number; days:number } | null;
 type Catalog = { items:{id:string;title:string;program:{titleAr:string};mode:string}[]; more:boolean; kind:string; mode:CatalogMode; nextAfter:string|null; scanIncomplete:boolean; annual:Offer; library:Offer; voice:Offer };
 type Lookup = {account:{id:string;email:string;name:string};voice:{automatic?:boolean;enabled:boolean;manual:boolean;waiting:boolean;receipt?:string;until?:number}};
-type Section = "now"|"requests"|"staff"|"announcements"|"study"|"library"|"prices"|"voice"|"graduation";
+type Section = "overview"|"metrics"|"privacy"|"now"|"requests"|"staff"|"announcements"|"study"|"library"|"prices"|"voice"|"graduation";
 const sections:{id:Section;label:string;hint:string}[]=[
+  {id:"overview",label:"نظرة عامة",hint:"أقسام المقر وبياناتها المثبتة"},
+  {id:"metrics",label:"المحادثات والأداء",hint:"عدادات شهرية مجمّعة للمكاتب وتشخيص الحد المتاح"},
+  {id:"privacy",label:"الخصوصية والصلاحيات",hint:"ما تظهره القياسات وما لا تحفظه"},
   {id:"now",label:"المقر الآن",hint:"الحاضرون والقاعات ببطاقات"},
   {id:"requests",label:"طلبات المراجعة",hint:"الشكاوى والردود"},
   {id:"staff",label:"الموظفون والمكاتب",hint:"الأسماء والزي والصوت والأسئلة"},
@@ -23,9 +27,9 @@ const sections:{id:Section;label:string;hint:string}[]=[
   {id:"graduation",label:"الخريجون السابقون",hint:"دعوة وحفل التخرج"},
 ];
 const groups:{label:string;items:Section[]}[]=[
-  {label:"متابعة المقر",items:["now","study","requests"]},
-  {label:"المكاتب والتواصل",items:["staff","announcements","voice"]},
-  {label:"خدمات الأكاديمية",items:["library","prices","graduation"]},
+  {label:"متابعة المقر",items:["overview","now","study","requests"]},
+  {label:"المكاتب والتواصل",items:["staff","announcements","voice","privacy"]},
+  {label:"خدمات الأكاديمية",items:["library","prices","graduation","metrics"]},
 ];
 const input = "min-h-11 min-w-0 rounded-lg border border-slate-300 bg-white p-2 text-sm";
 const button = "min-h-11 rounded-lg bg-teal-800 px-3 py-2 font-bold text-white disabled:opacity-50";
@@ -119,6 +123,17 @@ export default function CampusAdmin({initialSection}:{initialSection?:string}={}
     <h3 className="border-r-4 border-teal-700 pr-2 text-base font-black">{sections.find(s=>s.id===section)?.label}</h3>
     <p role="status" className="font-bold">{note}</p>
 
+    {section==="overview"&&<div className="grid gap-2 sm:grid-cols-2">
+      {sections.filter(item=>item.id!=="overview").map(item=><button key={item.id} type="button" onClick={()=>setSection(item.id)} className={card+" min-h-11 text-start"}>
+        <strong className="block">{item.label}</strong><span className="text-slate-600">{item.hint}</span>
+      </button>)}
+    </div>}
+    {section==="metrics"&&<CampusMetrics/>}
+    {section==="privacy"&&<section className={card+" space-y-2"}>
+      <h4 className="font-black">ما يظهر في تشخيص المقر</h4>
+      <p>القياسات هنا أعداد مجمّعة حسب المكتب والشهر، ولا تحتوي على نصوص الأسئلة أو الملفات أو بيانات الدخول أو مفاتيح المزوّدين.</p>
+      <p>الطلبات الخاصة لها تبويب مستقل؛ تبقى صلاحية فتح الطلب أو الخدمة من الخادم. قياسات الذكاء لا تثبت أن المعاملة نُفّذت.</p>
+    </section>}
     {section==="now"&&<LiveAdmin/>}
     {section==="requests"&&<ManageHub section="requests"/>}
     {section==="staff"&&<ManageHub section="staff"/>}
