@@ -179,10 +179,44 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
 }
 
 function parseSemanticPlan(raw: string, excluded: string[], allowedOrdinals: number[]): CampusSemanticPlan | null {
-  const match = raw.match(/\{[\s\S]*\}/)
-  if (!match) return null
-  try {
-    const value = JSON.parse(match[0]) as { tools?: unknown; excluded?: unknown; clarification?: unknown }
+  // Some providers wrap the plan in a reasoning block or loose shapes
+  // (a bare tool-name array, string tools, {tool: ...} instead of
+  // {name: ...}). Recover the plan from those shapes, but every tool
+  // still passes the same allowlist, exclusion and ordinal gates below:
+  // a recovered shape never widens what may execute.
+  const cleaned = raw.replace(/<think>[\s\S]*?<\/think>/gi, ' ')
+    .replace(/```(?:json)?/gi, ' ')
+  // Balanced JSON candidates only: a greedy first-{ to last-} match
+  // breaks as soon as prose or a reasoning block surrounds the plan.
+  const candidates: string[] = []
+  for (let i = 0; i < cleaned.length; i++) {
+    if (cleaned[i] !== '{' && cleaned[i] !== '[') continue
+    const open = cleaned[i], close = open === '{' ? '}' : ']'
+    let depth = 0, inString = false, escaped = false
+    for (let j = i; j < cleaned.length; j++) {
+      const ch = cleaned[j]
+      if (inString) {
+        if (escaped) escaped = false
+        else if (ch === '\\') escaped = true
+        else if (ch === '"') inString = false
+        continue
+      }
+      if (ch === '"') inString = true
+      else if (ch === open) depth++
+      else if (ch === close && --depth === 0) { candidates.push(cleaned.slice(i, j + 1)); break }
+    }
+  }
+  for (const candidate of candidates) {
+    let parsed: unknown
+    try { parsed = JSON.parse(candidate) } catch { continue }
+    const value = (Array.isArray(parsed) ? { tools: parsed }
+      : parsed && typeof parsed === 'object' ? parsed : null) as
+      { tools?: unknown; excluded?: unknown; clarification?: unknown;
+        name?: unknown; tool?: unknown; ordinal?: unknown } | null
+    if (!value) continue
+    const rawTools = Array.isArray(value.tools) ? value.tools
+      : typeof value.name === 'string' || typeof value.tool === 'string' ? [value] : null
+    if (!rawTools && typeof value.clarification !== 'string') continue
     const knownDomains = new Set(CAMPUS_TOOL_NAMES.map(toolDomain))
     const banned = new Set([...excluded, ...(Array.isArray(value.excluded)
       ? value.excluded.filter((x): x is string => typeof x === 'string' &&
@@ -190,12 +224,17 @@ function parseSemanticPlan(raw: string, excluded: string[], allowedOrdinals: num
     const seen = new Set<string>()
     const tools: CampusToolCall[] = []
     let unsupportedOrdinal = false
-    for (const item of Array.isArray(value.tools) ? value.tools : []) {
-      const call = item as { name?: unknown; ordinal?: unknown }
-      if (typeof call.name !== 'string' || !(CAMPUS_TOOL_NAMES as readonly string[]).includes(call.name)) continue
-      if (banned.has(toolDomain(call.name)) || banned.has(call.name)) continue
-      const ordinal = Number.isInteger(call.ordinal) && Number(call.ordinal) >= 1 && Number(call.ordinal) <= 20
-        ? Number(call.ordinal) : undefined
+    for (const item of rawTools ?? []) {
+      const call = (typeof item === 'string' ? { name: item }
+        : item && typeof item === 'object' ? item : {}) as
+        { name?: unknown; tool?: unknown; ordinal?: unknown; target?: unknown }
+      const name = typeof call.name === 'string' ? call.name
+        : typeof call.tool === 'string' ? call.tool : undefined
+      if (!name || !(CAMPUS_TOOL_NAMES as readonly string[]).includes(name)) continue
+      if (banned.has(toolDomain(name)) || banned.has(name)) continue
+      const rawOrdinal = call.ordinal ?? call.target
+      const ordinal = Number.isInteger(rawOrdinal) && Number(rawOrdinal) >= 1 && Number(rawOrdinal) <= 20
+        ? Number(rawOrdinal) : undefined
       // An ordinal the question never mentioned («امتحان ديسمبر 2026» has
       // none) is a planner invention: it never reaches the executor, so
       // attempts are never attributed to another exam. The supported
@@ -203,10 +242,10 @@ function parseSemanticPlan(raw: string, excluded: string[], allowedOrdinals: num
       if (ordinal && !allowedOrdinals.includes(ordinal)) { unsupportedOrdinal = true; continue }
       // Dedupe by tool + target, never by tool name alone: «للأول والثاني»
       // is the same tool twice with two different targets.
-      const key = call.name + ':' + (ordinal ?? '')
+      const key = name + ':' + (ordinal ?? '')
       if (seen.has(key)) continue
       seen.add(key)
-      tools.push({ name: call.name as CampusToolName, ...(ordinal ? { ordinal } : {}) })
+      tools.push({ name: name as CampusToolName, ...(ordinal ? { ordinal } : {}) })
       if (tools.length >= 6) break
     }
     return { tools, excluded: [...banned],
@@ -214,7 +253,8 @@ function parseSemanticPlan(raw: string, excluded: string[], allowedOrdinals: num
         clarification: 'أي امتحان تقصد بالضبط؟ حدّد ترتيبه في القائمة التي ظهرت لك حتى لا أنسب الجواب لامتحان آخر.' }
         : typeof value.clarification === 'string' && value.clarification.trim()
         ? { clarification: value.clarification.trim().slice(0, 180) } : {}) }
-  } catch { return null }
+  }
+  return null
 }
 
 // Adapter for الملك's authorized record resolver until its typed tool
@@ -1413,21 +1453,32 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       const history = [...(options.history ?? []), ...(previous ? [previous] : [])]
         .filter((h): h is string => typeof h === 'string' && !!h.trim()).slice(-10)
       const representation = semanticRepresentation(query, reply, history)
-      const planned = await textAiComplete({
-        system: [
-          'أنت مخطط دلالي لمكتب جامعي. أعد JSON فقط بلا شرح.',
-          'اختر فقط من الأدوات المسموحة ما يلزم لمعنى السؤال والمتابعة، واحترم النفي والاستثناء والترتيب والضمائر.',
-          'لا تختر صلاحية ولا هوية ولا قيمة. عند غموض حقيقي فقط ضع clarification قصيرًا وtools فارغة.',
-          'scholarships.offers للعروض العامة فقط وscholarships.status لسجل السائل الخاص فقط؛ supervisor.notes وlectures.schedule لسجل السائل الشخصي فقط لا للتعليمات العامة.',
-          'supervisor.students لطلاب المشرف المعيّنين فقط وadmin.transactions لمعاملات الإدارة فقط وreviews.status لحالة المراجعات حسب الدور؛ library.search للبحث في المكتبة وlibrary.explain لشرح مادة مصرحة؛ المحاضرات غير دعوات الاجتماعات فلا تخلطهما.',
-          'الأدوات: ' + CAMPUS_TOOL_NAMES.join(', '),
-          'الشكل: {"tools":[{"name":"exams.attempts","ordinal":2}],"excluded":["finance"]}',
-        ].join('\n'),
-        history: [{ role: 'user', text: 'تمثيل دلالي آمن: ' + JSON.stringify(representation) }],
-        purpose: 'CHAT', taskLevel: 'GENERAL', preserveDbSettingsConnectionError: true,
-        temperature: 0, maxOutputTokens: 220, deadlineMs,
-      }).catch(() => '')
-      const semanticPlan = parseSemanticPlan(planned, representation.excluded, representation.ordinals) ?? undefined
+      // One retry only, and only when the first plan is unusable
+      // (provider error, unparseable or empty): live logs showed the
+      // planner failing whole replies with no second chance. A valid
+      // plan or clarification is never re-asked.
+      let semanticPlan: CampusSemanticPlan | undefined
+      for (let plannerAttempt = 0; plannerAttempt < 2 && !semanticPlan; plannerAttempt++) {
+        if (Date.now() >= deadlineMs) break
+        const planned = await textAiComplete({
+          system: [
+            'أنت مخطط دلالي لمكتب جامعي. أعد JSON فقط بلا شرح وبلا كتلة تفكير.',
+            'اختر فقط من الأدوات المسموحة ما يلزم لمعنى السؤال والمتابعة، واحترم النفي والاستثناء والترتيب والضمائر.',
+            'لا تختر صلاحية ولا هوية ولا قيمة. عند غموض حقيقي فقط ضع clarification قصيرًا وtools فارغة.',
+            'scholarships.offers للعروض العامة فقط وscholarships.status لسجل السائل الخاص فقط؛ supervisor.notes وlectures.schedule لسجل السائل الشخصي فقط لا للتعليمات العامة.',
+            'supervisor.students لطلاب المشرف المعيّنين فقط وadmin.transactions لمعاملات الإدارة فقط وreviews.status لحالة المراجعات حسب الدور؛ library.search للبحث في المكتبة وlibrary.explain لشرح مادة مصرحة؛ المحاضرات غير دعوات الاجتماعات فلا تخلطهما.',
+            'الأدوات: ' + CAMPUS_TOOL_NAMES.join(', '),
+            'الشكل: {"tools":[{"name":"exams.attempts","ordinal":2}],"excluded":["finance"]}',
+            ...(plannerAttempt ? ['محاولة ثانية: أعد كائن JSON واحدًا فقط بالشكل أعلاه حرفيًا، بلا أي نص قبله أو بعده.'] : []),
+          ].join('\n'),
+          history: [{ role: 'user', text: 'تمثيل دلالي آمن: ' + JSON.stringify(representation) }],
+          purpose: 'CHAT', taskLevel: 'GENERAL', preserveDbSettingsConnectionError: true,
+          temperature: 0, maxOutputTokens: 400, json: true, deadlineMs,
+        }).catch(() => '')
+        const parsedPlan = parseSemanticPlan(planned, representation.excluded, representation.ordinals)
+        if (parsedPlan && (parsedPlan.tools.length || parsedPlan.clarification))
+          semanticPlan = parsedPlan
+      }
       if (!semanticPlan || (!semanticPlan.tools.length && !semanticPlan.clarification)) {
         logCampusReplyFailure('provider_error'); return { ...fallback, failureReason: 'provider_error' as const }
       }

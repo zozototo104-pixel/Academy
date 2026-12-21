@@ -1326,3 +1326,72 @@ test('library dialogue path: exam lock is final and explanation uses structured 
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('semantic planner survives think blocks and loose tool shapes, retries once, stays allowlisted', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let plannerReplies=[]; const plannerOpts=[]; const executed=[]
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('مخطط دلالي')){
+        plannerOpts.push(opts)
+        const reply=plannerReplies.shift()
+        if(reply instanceof Error) throw reply
+        return reply
+      }
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب سجلك: '+tokens.join(' ')
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const executor=async plan=>{executed.push(plan)
+      return plan.tools.map(t=>({type:t.name,value:'حقيقة '+t.name,source:'official'}))}
+    // A reasoning block plus string/{tool} shapes must not lose the plan,
+    // and an unlisted tool in the same reply must still never execute.
+    plannerReplies=['<think>أفكر {"tools":[{"name":"admin.delete_everything"}]}</think>\\n'+
+      JSON.stringify({tools:['finance.invoices',{tool:'exams.attempts',ordinal:2},
+        {tool:'admin.delete_everything'}],excluded:[]})]
+    const loose=await composeCampusReply(
+      {desk:'exams-appeals',question:'الثاني كم محاولة بقيت؟ وشو فواتيري؟'},
+      {desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:executor})
+    assert.equal(loose.source,'ai')
+    assert.deepEqual(executed.at(-1).tools,
+      [{name:'finance.invoices'},{name:'exams.attempts',ordinal:2}])
+    assert.equal(plannerOpts.at(-1).json,true)
+    assert.equal(plannerOpts.at(-1).maxOutputTokens,400)
+    // A bare array of tool names is a plan, not a provider failure.
+    plannerReplies=[JSON.stringify(['admin.transactions'])]
+    const bare=await composeCampusReply(
+      {desk:'administration',question:'شو المعاملات المعلقة؟'},
+      {desk:'administration',intent:'staff',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:executor})
+    assert.equal(bare.source,'ai')
+    assert.deepEqual(executed.at(-1).tools,[{name:'admin.transactions'}])
+    // One retry after a planner error/garbage, then the real plan runs.
+    plannerReplies=[new Error('provider down'),
+      JSON.stringify({tools:[{name:'exams.attempts'}],excluded:[]})]
+    const before=plannerOpts.length
+    const retried=await composeCampusReply(
+      {desk:'exams-appeals',question:'كم محاولة بقيت؟'},
+      {desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:executor})
+    assert.equal(retried.source,'ai')
+    assert.equal(plannerOpts.length-before,2)
+    assert.deepEqual(executed.at(-1).tools,[{name:'exams.attempts'}])
+    // Repeated garbage fails honestly after exactly one retry, no execution.
+    plannerReplies=['ليس JSON','ما زال ليس JSON']
+    const executedBefore=executed.length
+    const failedBefore=plannerOpts.length
+    const failed=await composeCampusReply(
+      {desk:'exams-appeals',question:'كم محاولة بقيت؟'},
+      {desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:executor})
+    assert.equal(failed.source,'records')
+    assert.equal(failed.failureReason,'provider_error')
+    assert.equal(plannerOpts.length-failedBefore,2)
+    assert.equal(executed.length,executedBefore)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
