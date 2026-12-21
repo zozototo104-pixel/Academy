@@ -186,6 +186,19 @@ async function modeCards(offers: CampusCard[]): Promise<CampusCard[]> {
   })
 }
 
+async function readPersonalMeetingSchedule(userId: string, now: Date, time: Intl.DateTimeFormat): Promise<ScheduleEntry[] | null> {
+  const invites = await accountMeetings(userId, now).catch(() => null)
+  return invites?.filter(({meeting}) => ['LIVE','SCHEDULED'].includes(meeting.effectiveStatus))
+    .sort((a,b) => +a.meeting.startsAt - +b.meeting.startsAt)
+    .map(({inviteId, meeting}) => ({
+      kind: 'دعوة شخصية' as const, startsAt: meeting.startsAt.toISOString(),
+      detail: [meeting.title, meeting.hostName, time.format(meeting.startsAt)+' بتوقيت غزة',
+        meeting.joinOpen ? 'الدخول متاح الآن' : 'لم يفتح الدخول بعد'].filter(Boolean).join(' · '),
+      label: (meeting.joinOpen ? 'دخول اللقاء · ' : 'تفاصيل اللقاء · ') + meeting.title,
+      href: '/campus/meeting/claimed/'+encodeURIComponent(inviteId),
+    })) ?? null
+}
+
 export async function readCampusContext(selectedProgramId?: string, includeExams = false, includeAssignments = false, question = "", includePlan = false, today?: {userId:string;at:Date}): Promise<CampusContext> {
   const wantsInstallments = asksTuitionInstallment(question)
   // Status-aware read: suspended accounts get their restricted identity
@@ -288,7 +301,13 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) {
     const role = !user ? 'GUEST' : user.status !== 'ACTIVE' ? 'DISABLED' :
       user.role === 'VISITOR' && !shouldRequireEmailVerification(user) ? 'VISITOR' : 'UNVERIFIED'
-    return { name: user?.name ?? null, role, programs: [], ...publicView, cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(null)] }
+    // Claimed meeting invitations belong to the verified visitor's account, not to an enrolment.
+    const personalMeetings = user && role === 'VISITOR'
+      ? await readPersonalMeetingSchedule(user.id, new Date(), new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' }))
+      : undefined
+    return { name: user?.name ?? null, role, programs: [], ...publicView,
+      ...(personalMeetings !== undefined ? { personalMeetings } : {}),
+      cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(null)] }
   }
 
   // Ownership predicates are shared with the student portal. No record repair or writes on this path.
@@ -431,20 +450,11 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
 
   const now = new Date()
   const time = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' })
-  const [allowed, invites] = await Promise.all([
+  const [allowed, personalMeetings] = await Promise.all([
     getActiveLectureProgramIds(user.id, false, true),
-    today ? [] : accountMeetings(user.id, now).catch(() => null),
+    today ? [] : readPersonalMeetingSchedule(user.id, now, time),
   ])
   const allowedLectures = new Set(allowed)
-  const personalMeetings: ScheduleEntry[] | null = invites?.filter(({meeting}) => ['LIVE','SCHEDULED'].includes(meeting.effectiveStatus))
-    .sort((a,b) => +a.meeting.startsAt - +b.meeting.startsAt)
-    .map(({inviteId, meeting}) => ({
-      kind: 'دعوة شخصية' as const, startsAt: meeting.startsAt.toISOString(),
-      detail: [meeting.title, meeting.hostName, time.format(meeting.startsAt)+' بتوقيت غزة',
-        meeting.joinOpen ? 'الدخول متاح الآن' : 'لم يفتح الدخول بعد'].filter(Boolean).join(' · '),
-      label: (meeting.joinOpen ? 'دخول اللقاء · ' : 'تفاصيل اللقاء · ') + meeting.title,
-      href: '/campus/meeting/claimed/'+encodeURIComponent(inviteId),
-    })) ?? null
   const lectureIds: string[] = []
   const assessmentAdmissions: string[] = []
   const { graduationResearchRequirement, readEnrollmentSnapshot } = await import('@/lib/rules-snapshot')
