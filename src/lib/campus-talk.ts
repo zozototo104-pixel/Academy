@@ -346,7 +346,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     const admin = !!context.admin
     if (!admin && context.role==='SUPERVISOR' && /اصعد|تصعيد|ارفع شكوي/.test(text)) {
       return {desk:'administration',intent:'staff',
-        answer:'المشرف · '+context.name+'\nافتح طلب المراجعة في هذا المكتب، واكتب المشكلة من دون كلمات مرور أو رموز تحقق. بعد الإرسال يظهر رقم الطلب لمتابعة رد الإدارة.'+'\n'+context.staffSummary,
+        answer:'المشرف · '+context.name+'\nافتح طلب المراجعة في هذا المكتب، واكتب المشكلة من دون كلمات مرور أو رموز تحقق. بعد الإرسال يظهر رقم الطلب لمتابعة رد الإدارة.',
         actions:[{label:'فتح طلب مراجعة للإدارة',href:'/campus#review'}]}
     }
     const lecture = /محاضر|جلسات|حضور/.test(text)
@@ -355,17 +355,21 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     const research = /رسال[ةه]|الرسائل الجامعي|تسليمات الرسائل|رسائل طلابي|بحث|مناقش/.test(text)
     const facts = context.staffFacts
     const problems = admin && /مشاكل|مشكل(?:ات|[ةه])|شكاو|شكوي|بلاغ|اعطال|عطل|خلل|اخطاء|مشكله/.test(text)
-    const requests = problems || (!review && /طلبات المراجع|طلب مراجع|دعم|لم يعرف/.test(text))
+    // «شو وضع المقر اليوم» سؤال عن حال المقر الآن، لا طلب ملخص الإدارة
+    // كله: الحاضرون والبلاغات المفتوحة فقط للمخول، وبنطاق المشرف طلابه.
+    const campusToday = /وضع المقر|حال المقر|اخبار المقر|المقر اليوم/.test(text)
+    const requests = problems || campusToday || (!review && /طلبات المراجع|طلب مراجع|دعم|لم يعرف/.test(text))
     const detail = [
-      /التحاق|قبول|تسجيل/.test(text) && facts?.admissions,
-      requests && (problems ? facts?.issues ?? facts?.requests ?? 'تعذّر التحقق من بلاغات المقر. افتح طلبات المراجعة للتحقق.' : facts?.requests),
-      /حاضرون|متصل|التدريب|المقر الان/.test(text) && facts?.presence,
+      !campusToday && /التحاق|قبول|تسجيل/.test(text) && facts?.admissions,
+      requests && admin && (problems || campusToday ? facts?.issues ?? facts?.requests ?? 'تعذّر التحقق من بلاغات المقر. افتح طلبات المراجعة للتحقق.' : facts?.requests),
+      (/حاضرون|متصل|التدريب|المقر الان/.test(text) || campusToday) && facts?.presence,
+      campusToday && !admin && facts?.appeals,
       (/تقدم|وحدات|قراء[هة]|تسجيل/.test(text) || (!research && /طلابي/.test(text))) && facts?.academic,
-      installments && (admin ? facts?.installments : 'قرارات التقسيط لدى الإدارة. '+(facts?.finance ?? context.staffSummary)),
+      installments && (admin ? facts?.installments : 'قرارات التقسيط لدى الإدارة.'+(facts?.finance ? ' '+facts.finance : '')),
       !installments && (!asksGradeReview(text) || /اعاد[هة] فتح/.test(text)) && /التماس|اعاد[ةه] فتح/.test(text) && facts?.appeals,
       review && /محاول/.test(text) && !/طلاب|طالب/.test(text) &&
         (admin ? 'حساب الإدارة' : 'حساب المشرف') + ' لا يملك محاولات شخصية. حدّد الطالب والاختبار ضمن صلاحيتك لمراجعة حالته.',
-      review && (facts?.exams ?? context.staffSummary),
+      review && facts?.exams,
       (unpaid || /فواتير|فاتور/.test(text)) && facts?.unpaid,
       (finance || unpaid) && !installments && (!unpaid || !facts?.unpaid || /اعفا|ايراد|مبالغ/.test(text)) && facts?.finance,
       (lecture || /مواعيد/.test(text)) && facts?.schedule,
@@ -387,9 +391,24 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       : research || /شهاد|تخرج/.test(text) ? 'research'
       : /التحاق|قبول|تسجيل|برامج/.test(text) ? 'admissions-officer'
       : admin ? 'administration' : 'advisor'
-    return { desk: staffDesk, intent: 'staff',
+    // Root logic (Haris): the staff gate answers only questions inside the
+    // asker's staff scope, with only the facts that question asked for.
+    // Anything else falls through to the general reply logic — the full
+    // staff summary is never a fallback answer to an unmatched question.
+    if (!detail.length && /انا زائر|أنا زائر/.test(text)) return { desk: 'reception', intent: 'staff',
+      answer: 'أنت مسجل دخولك بحساب ' + (admin ? 'الإدارة' : 'المشرف') + '، فتظهر لك خدمات نطاقك لا صفحات الزوار. اسأل عن طلبات المقر أو طلابك ضمن صلاحيتك.',
+      actions: [{ href, label: admin ? 'فتح الإدارة' : 'طلابي' }] }
+    if (!detail.length && /فاتورتي|دراستي|محاولاتي|رسالتي|شهادتي|برنامجي|تقدمي|مواعيدي|فصلي|التماسا|التماسًا|ادفع|تقسيط|استرداد|وصلت|عندي سؤال عن الدرس|المحاضرات والرسالة/.test(text))
+      return { desk: staffDesk, intent: 'staff',
+        answer: 'حسابك حساب ' + (admin ? 'إدارة' : 'مشرف') + '، فلا سجل طالب شخصي لهذا السؤال في جلستك. حدّد الطالب والبرنامج ضمن صلاحيتك، أو اسأل عن نطاق عملك.',
+        actions: [{ href, label: admin ? 'فتح الإدارة' : 'طلابي' }] }
+    if (!detail.length && /طلابي|غير المسددة|التماس.*معل|شهادات المعلقة|طلبات المقر|حاضرون|بلاغات|عمليات الدفع/.test(text))
+      return { desk: staffDesk, intent: 'staff',
+        answer: 'تعذّر التحقق من هذه الحقيقة في نطاق ' + (admin ? 'الإدارة' : 'إشرافك') + ' الآن. افتح القسم المختص للتحقق بدل رقم غير مؤكد.',
+        actions: [{ href, label: admin ? 'فتح الإدارة' : 'طلابي' }] }
+    if (detail.length) return { desk: staffDesk, intent: 'staff',
       hallId: /المذاكر/.test(text) ? 'study-hall' : lecture ? 'lecture-hall' : undefined,
-      answer: (admin ? 'الإدارة' : 'المشرف') + ' · ' + context.name + '\n' + (detail.length ? detail.join('\n') : context.staffSummary),
+      answer: detail.join('\n'),
       actions: [{ href, label: admin ? (requests ? 'مراجعة بلاغات وطلبات المقر' : installments ? 'مراجعة التقسيط في طلبات الالتحاق' : 'فتح الإدارة') : lecture ? 'محاضراتي' : review ? 'المراجعات' : 'طلابي' }] }
   }
   if ((context.role==='STUDENT' || (context.name && !publicVisitor)) && /لا استطيع الدخول|حسابي مغلق|حسابي ما (?:بيفتح|يفتح|بيشتغل)|لا يفتح حسابي|الدخول الي حسابي|زر او صفح|مشكلتي|لم يعرف المكتب|احتاج دعما|محتاج دعم|بدي دعم|اريد دعم|احتاج مساعد|محتاج مساعد/.test(text)) {
@@ -583,7 +602,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       const asksInvoice = /فاتور|فواتير|كيف ادفع|اسدد|سداد|دفعاتي|مدفوعاتي|ادفع|بدفع/.test(text) ||
         (inherit && priorInvoice && !priorGrant)
       const asksSwitch = /تحويل|احول|اتحول|انتقل|تبديل|اغير.*(?:نمط|مسار)|بدل البشري/.test(text)
-      const asksStatus = /حالة طلب|طلبي|مقعدي|انتظار|اطلاق الدفعه|إطلاق الدفعة|كيف اسجل|كيف التحق/.test(text)
+      const asksStatus = /حالة طلب|طلبي|مقعدي|انتظار|اطلاق الدفعه|إطلاق الدفعة|كيف اسجل|كيف التحق|وضع المقر|شو وضعي|ما وضعي/.test(text)
       // Abu Musab criterion: the bubble must answer the question asked from
       // the record, never restate the waiting notice shown before the press.
       // Appointment, invoices and exam eligibility are separate facts, and a
@@ -966,21 +985,10 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       actions: [{ label: offer.label, href: offer.href }] }
   }
   if (!intent && staff && !/مرحبا|السلام عليكم|اهلا|صباح الخير|مساء الخير/.test(text)) {
-    const unpaid = context.cards.find(c => c.label === 'مراجعة الفاتورة')
-    const waiting = context.cards.find(c => c.label.startsWith('التحويل مجانًا'))
-    const cert = context.cards.find(c => ['فتح الشهادات','شهادة إتمام البرنامج','مراجعة استحقاق الشهادة'].includes(c.label))
-    const progress = context.cards.find(c => c.label === 'تقدّمي في الوحدات')
-    const examCard = context.cards.find(c => c.desk === 'exams-appeals' && isExamRecord(c))
-    const fromRecord = query.desk === 'exams-appeals' && examCard ? 'من سجلك: ' + examCard.title + ' — ' + examCard.detail + '.'
-      : unpaid && ['reception','finance-scholarships'].includes(query.desk) ? 'من سجلك: عندك ' + unpaid.title + ' — ' + unpaid.detail + '. إن كان سؤالك عنها فمكتب المالية والمنح يجيبك بالتفصيل.'
-      : waiting ? 'من سجلك: أنت منتظر إطلاق دفعة «' + waiting.title + '»، ويمكنك التحويل مجانًا للدراسة الذاتية قبل الإطلاق من لوحتك.'
-      : cert ? 'من سجلك: ' + cert.title + ' — ' + cert.detail + '. مكتب البحوث والشهادات يتابعها معك.'
-      : progress ? 'من سجلك: ' + progress.title + ' — ' + progress.detail + '.'
-      : context.name ? 'بحثت في سجلك ولم أطابق سؤالك مع خدمة محددة. اختصاص هذا المكتب هو ' + staff.specialty + '.'
-      : 'كـزائر أرى البرامج والمنح المفتوحة فقط. اختصاص هذا المكتب هو ' + staff.specialty + '.'
-    return guide('unknown', fromRecord + '\nهل تقصد أحد هذه المواضيع؟\n' +
-      staff.topics.map(t => '• ' + t.question).join('\n') +
-      '\nوإن لم يكن أيها، اطلب مراجعة بشرية من هذا المكتب وسيصل طلبك للإدارة بإشعار.')
+    // Root logic: an unmatched question gets a short clarification bound to
+    // this desk — never a dump of the asker's record or a topics list.
+    return guide('unknown',
+      'ما طابقت سؤالك مع خدمة محددة في ' + staff.role + '. حدّد الموضوع بكلمة مثل «فاتورة» أو «منحة» أو «امتحان» أو «شهادة»، أو اطلب مراجعة بشرية من هذا المكتب وسيصل طلبك للإدارة.')
   }
   if (!intent) {
     const answer = /مرحبا|السلام عليكم|اهلا|صباح الخير|مساء الخير/.test(text)
@@ -1148,7 +1156,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (intent === 'scholarship' && relevant.length && !facts.some(fact=>fact.includes('لا يحجز')))
     facts.push('عرض المنحة لا يحجز مقعدًا ولا يغيّر الفاتورة؛ الإصدار والاعتماد بقرار الإدارة.')
   const guidance = context.name ? advice.replace(/سجّل الدخول بحساب الخريج وافتح|سجّل الدخول وافتح/g, 'افتح') : advice
-  const asksHow = /كيف|خطوات|طريقه|اجراءات|كود|رمز|استفيد|اقدم|تقديم|اسجل|ادفع|اسدد|تحقق|اعتماد|انتظار|شروط|وثائق|مستندات|ماذا افعل|شو اعمل|بعدين|نسيت|استعاد|استرداد|تقسيط|اختبر|امتحان|التماس|انتهي|اعيد|اعترض|درجتي|ليش|لازم|بالترتيب|مقفل/.test(text)
+  const asksHow = /كيف|خطوات|طريقه|اجراءات|تسجيل دخول|حساب جديد|بتغطي|تغطي|شو يشمل|ماذا يشمل|شكوى|شكوي|ما حدا رد|تصعيد|مشكلتي|لم تحل|لا استطيع الدخول|الدخول الي حسابي|زر او صفح|لا تعمل|عطل|تفعيل|افعل حسابي|رابط التفعيل|كود|رمز|استفيد|اقدم|تقديم|اسجل|ادفع|اسدد|تحقق|اعتماد|انتظار|شروط|وثائق|مستندات|ماذا افعل|شو اعمل|بعدين|نسيت|استعاد|استرداد|تقسيط|اختبر|امتحان|التماس|انتهي|اعيد|اعترض|درجتي|ليش|لازم|بالترتيب|مقفل/.test(text)
   return { desk, intent, actions, researcher,
-    answer: dedupeLines([...facts, ...(!facts.length || asksHow ? [guidance] : [])].flatMap(part=>part.split('\n'))).join('\n') }
+    answer: dedupeLines([...(facts.length ? facts : ['لا تظهر بيانات مؤكدة لهذا السؤال الآن.']), ...(asksHow ? [guidance] : [])].flatMap(part=>part.split('\n'))).join('\n') }
 }

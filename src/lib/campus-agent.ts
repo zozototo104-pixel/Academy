@@ -74,14 +74,29 @@ function dedupeLines(answer: string, bareTitles: string[]) {
 }
 
 function shortFallback(reply: Reply, bareTitles: string[]) {
-  const lines = dedupeLines(reply.answer, bareTitles)
+  // Root logic: the fallback is bound to the question too — a short records
+  // answer, never the whole deterministic stack. Tour/lesson answers are
+  // explicitly requested listings/explanations and keep a wider cap.
+  const wide = reply.intent === 'tour' || reply.intent === 'lesson'
+  const lines = dedupeLines(reply.answer, bareTitles).slice(0, wide ? 14 : 4)
   let answer = lines.join('\n')
-  if (answer.length > 1200) {
-    answer = answer.slice(0, 1200)
+  const cap = wide ? 1400 : 700
+  if (answer.length > cap) {
+    answer = answer.slice(0, cap)
     const cut = Math.max(answer.lastIndexOf('。'), answer.lastIndexOf('.'), answer.lastIndexOf('\n'))
-    if (cut > 400) answer = answer.slice(0, cut + 1)
+    if (cut > 200) answer = answer.slice(0, cut + 1)
   }
   return { ...reply, source: 'records', answer }
+}
+
+const internalNote = /ملاحظة (?:الإدارة|إدارية)|ملاحظة داخلية|حالة المستند|استبدال (?:المستند|مستند)/
+function novelWordRatio(composed: string, known: string) {
+  const words = (t: string) => t.replace(/\{\{F\d+\}\}/g, ' ')
+    .split(/[^\p{L}]+/u).map(w => w.trim()).filter(w => w.length >= 3)
+  const knownSet = new Set(words(known))
+  const out = words(composed)
+  if (!out.length) return 0
+  return out.filter(w => !knownSet.has(w)).length / out.length
 }
 
 function maskFacts(text: string, privateValues: string[]) {
@@ -133,7 +148,12 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         fallback = shortFallback({ ...reply, answer: lesson.answer }, privateValues)
       }
     }
+    // Internal Arabic prose (admin notes, document status) never reaches a
+    // provider, masked or not. If the asker asked about it, the local
+    // records fallback answers; otherwise those lines are dropped entirely.
+    if (internalNote.test(factAnswer) && /مستند|وثيق|ملاحظة/.test(text)) return fallback
     const factLines = dedupeLines(factAnswer, privateValues)
+      .filter(line => !internalNote.test(line)).slice(0, 6)
     const factsText = [options.approvedFact, ...factLines].filter(Boolean).join('\n')
       .replaceAll('«' + (lessonTitle ?? '\u0000') + '»', lessonTitle ?? '')
     if (!factsText.trim()) return fallback
@@ -166,7 +186,11 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       confirmedFreeOnly: true, storedFreeRankingOnly: true,
       temperature: 0.2, maxOutputTokens: 600, deadlineMs,
     })).trim()
-    if (!composed || composed.length > 1400) return fallback
+    const wide = reply.intent === 'tour' || reply.intent === 'lesson'
+    if (!composed || composed.length > (wide ? 1400 : Math.max(700, Math.min(900, factsText.length)))) return fallback
+    // Anti-invention: phrasing may connect facts, not introduce a new story.
+    if (!wide && privateValues.length > 0 && novelWordRatio(composed, factsText + ' ' + text + ' ' + catalog) > 0.65 &&
+        composed.replace(/\{\{F\d+\}\}/g,'').split(/\s+/).filter(Boolean).length > 10) return fallback
     if (/شرح إضافي|من إدارة المكتب/.test(composed)) return fallback
     if (/(?:معك|أنا|انا|هنا)\s+(?:موظف|مسؤول|مستشار|مشرف|مرشد|مدير|مكتب|قسم|محاضر)/.test(composed)) return fallback
     // Every masked fact must survive phrasing; no invented raw numbers/links.

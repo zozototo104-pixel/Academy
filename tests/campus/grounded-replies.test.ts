@@ -132,7 +132,7 @@ describe('grounded campus replies (no canned templates)', () => {
   test('unknown question guides from record; multi-program lists programmes', () => {
     const unknown = answerCampusQuestion(
       { desk: 'reception', question: 'سؤال غامض تمامًا', programId: 'p1' }, active)!.answer
-    expect(unknown).toContain('من سجلك')
+    expect(unknown).not.toContain('من سجلك')
     expect(unknown).toContain('مراجعة بشرية')
     const choose = answerCampusQuestion(
       { desk: 'academic-supervisor', question: 'ماذا عن المحاضرات والرسالة والشهادة؟' }, multi)!.answer

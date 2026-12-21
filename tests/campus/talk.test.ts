@@ -95,7 +95,7 @@ describe('campus service dialogue', () => {
     expect(ask('حالة رسالة الماجستير')?.desk).toBe('research')
     expect(parseCampusQuestion({ desk: 'faculty-exams', question: 'تقييم' })?.desk).toBe('exams-appeals')
     expect(ask('تسجيل الدخول')?.desk).toBe('support')
-    expect(ask('سؤال غامض')?.answer).toContain('من سجلك')
+    expect(ask('سؤال غامض')?.answer).not.toContain('من سجلك')
     expect(ask('سؤال غامض')?.answer).toContain('مراجعة بشرية')
   })
 })

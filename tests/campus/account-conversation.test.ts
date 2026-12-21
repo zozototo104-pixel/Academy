@@ -86,6 +86,32 @@ test('مسؤولة الإدارة تجيب عن المشاكل من طلبات �
     expect(answerCampusQuestion({desk:'administration',question:'هل في مشاكل وكم فاتورة غير مسددة؟'},ctx)?.answer).toContain('14')
   }
 })
+test('حالات قبول حارس: وضع المقر اليوم والمشاكل والمحاولات بلا تكديس',()=>{
+  const admin:CampusContext={role:'ADMIN',name:'QA',admin:true,programs:[],cards:[],
+    staffSummary:'طلبات الالتحاق المعلقة 3 · طلبات المقر المفتوحة 2 · الفواتير غير المسددة 14 · الحاضرون خلال آخر ٣٥ ثانية 6 · منهم في التدريب 1 · التماسات إعادة الفتح المعلقة 4 · العمليات المدفوعة 91',
+    staffFacts:{admissions:'طلبات الالتحاق المعلقة 3',requests:'طلبات المقر المفتوحة 2',
+      issues:'في المقر 2 من البلاغات وطلبات المراجعة المفتوحة.',
+      presence:'الحاضرون خلال آخر ٣٥ ثانية 6 · منهم في التدريب 1',
+      unpaid:'الفواتير غير المسددة 14',appeals:'التماسات إعادة الفتح المعلقة 4',
+      finance:'المبالغ المدفوعة 500',exams:'طلبات مراجعة الدرجات المعلقة 1'}}
+  const today=answerCampusQuestion({desk:'reception',question:'شو وضع المقر اليوم'},admin)!
+  expect(today.answer).toContain('الحاضرون')
+  expect(today.answer).toContain('البلاغات')
+  expect(today.answer).not.toMatch(/الالتحاق|الفواتير|التماسات إعادة الفتح|العمليات|المبالغ|مراجعة الدرجات/)
+  const problems=answerCampusQuestion({desk:'administration',question:'هل في مشاكل'},admin)!
+  expect(problems.answer).toContain('البلاغات')
+  expect(problems.answer).not.toMatch(/الالتحاق|الفواتير|الحاضرون|العمليات/)
+  // غير المخول لا يرى أرقام الإدارة، ويُجاب من حسابه هو
+  const own=answerCampusQuestion({desk:'reception',question:'شو وضع المقر اليوم',programId:'p1'},waiting)!
+  expect(own.answer).toContain('انتظار')
+  expect(own.answer).not.toMatch(/طلبات الالتحاق المعلقة|الفواتير غير المسددة|الحاضرون|العمليات المدفوعة/)
+  const guest=answerCampusQuestion({desk:'reception',question:'شو وضع المقر اليوم'},
+    {role:'GUEST',name:null,programs:[],cards:[]})!
+  expect(guest.answer).not.toMatch(/طلبات الالتحاق المعلقة|الفواتير غير المسددة|الحاضرون|العمليات المدفوعة/)
+  const exams=answerCampusQuestion({desk:'exams-appeals',question:'كم محاولة بقيت شو اخبار الامتحاناتلي؟',programId:'p1'},waiting)!
+  expect(exams.answer).toContain('لا يظهر سجل محاولات')
+  expect(exams.answer).not.toMatch(/تحويل|الدراسة الذاتية|رسوم|فاتورة|1200/)
+})
 test('موعد الدفعة لا يحدد موعد امتحان المنتظر',()=>{
   const ctx:CampusContext={...waiting,cards:[...waiting.cards,{desk:'admissions-officer',label:'أنماط الدراسة والدفعة',detail:'موعد الدفعة 12 يناير 2027',title:'برنامج أول',programId:'p1',href:'/apply'}]}
   for(const question of ['طيب متى بتفتح الامتحانات؟','متى موعد الامتحان؟','طيب متى بيفتح؟']){

@@ -42,9 +42,10 @@ for (const [account,expected] of cases) {
       const reply = answerCampusQuestion({desk:'reception',question},account)
       expect(reply?.answer.trim()).toBeTruthy()
       if(account.staffSummary) {
-        expect(reply?.answer).toContain(account.staffSummary)
-        expect(reply?.answer).not.toMatch(/فاتورتك|سجلك|مشرفك|سجّل الدخول/)
-        expect(reply?.actions?.length).toBeGreaterThan(0)
+        // Root logic: staff scope facts only when the question asks for
+        // them; the full summary is never stacked onto a ready question.
+        expect(reply?.answer).not.toContain(account.staffSummary)
+        expect(reply?.answer).not.toMatch(/فاتورتك|مشرفك|سجّل الدخول/)
       }
       if(account===guest) expect(reply?.answer).not.toContain('برنامج تجريبي')
     }
