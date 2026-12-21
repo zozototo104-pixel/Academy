@@ -356,6 +356,9 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       if (lesson) {
         lessonTitle = lesson.title
         factAnswer = lesson.answer
+        // The authorized lesson is the fact source here; executor facts
+        // must not silently replace it during alignment below.
+        typedFacts = undefined
       }
     }
     const topic = publicTask(reply.intent, text) || office.specialty

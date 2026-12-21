@@ -175,3 +175,50 @@ test('official exam facts become typed facts by ordinal, without adapter prose',
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('compound question and staff desks plan every requested domain; provider outage stays emergency', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let mode='compound'
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(mode==='down') throw Error('offline')
+      if(opts.system.includes('مخطط دلالي')) return JSON.stringify(mode==='compound'
+        ? {tools:[{name:'program.units'},{name:'assignments.list'},{name:'exams.list'},{name:'lectures.schedule'}],excluded:[]}
+        : {tools:[{name:'supervisor.students'},{name:'admin.transactions'}],excluded:[]})
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب سجلك: '+tokens.join('؛ ')
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const plans=[]
+    const compound=await composeCampusReply(
+      {desk:'academic-supervisor',question:'شو علي قراءة وواجبات وامتحانات ومتى محاضرتي؟'},
+      {desk:'academic-supervisor',intent:'progress',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async plan=>{plans.push(plan);return [
+        {type:'program_progress',value:'القراءة التالية في الوحدة الحالية',source:'program'},
+        {type:'assignment_status',value:'واجب واحد مستحق',source:'assignments'},
+        {type:'exam_status',value:'امتحان واحد متاح',source:'exams'},
+        {type:'lecture_schedule',value:'المحاضرة القادمة مسجلة في جدولك',source:'lectures'}]}})
+    assert.equal(compound.source,'ai')
+    assert.deepEqual(plans[0].tools.map(t=>t.name),
+      ['program.units','assignments.list','exams.list','lectures.schedule'])
+    for(const part of ['القراءة التالية','واجب واحد','امتحان واحد','المحاضرة القادمة'])
+      assert.match(compound.answer,new RegExp(part))
+    mode='staff'
+    const staff=await composeCampusReply({desk:'administration',question:'مين محتاج متابعة اليوم وشو المعاملات المعلقة؟'},
+      {desk:'administration',intent:'staff',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async plan=>{plans.push(plan);return [
+        {type:'supervisor_students',value:'طالب معين يحتاج متابعة لانقطاعه',source:'supervision'},
+        {type:'admin_transactions',value:'معاملة واحدة بانتظار قرار',source:'admin'}]}})
+    assert.equal(staff.source,'ai')
+    assert.deepEqual(plans[1].tools.map(t=>t.name),['supervisor.students','admin.transactions'])
+    mode='down'
+    const down=await composeCampusReply({desk:'reception',question:'شو وضع المقر الان'},
+      {desk:'reception',intent:'staff',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async()=>[{type:'authorized_record',value:'حقيقة',source:'record'}]})
+    assert.equal(down.source,'records'); assert.match(down.answer,/تعذّر/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
