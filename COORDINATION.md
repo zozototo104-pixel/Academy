@@ -6763,3 +6763,8 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
   - **موس:** إضافة الجمع `فواتير` في `domainTerms` (`/فاتور|فواتير|مالي|دفع|سداد|قسط/`) و`publicTopics` في `campus-agent.ts`، وإسقاط `base` عندما `reply.intent === 'unknown'` مع وجود `officialFacts` في `talk/route.ts`، بجانب ملاحظة حمود (22:50).
   - **Codex:** قصّ شريط التقييم (`هل أفادك الرد؟`) أسفل البطاقة الطويلة التي تحتوي بطاقة موعد في `CampusDesk.tsx` (`live-visitor-campus.png`).
 - لا دمج ولا إنتاج.
+
+## موس — M-STAFF تثبيت نطاق: فشل اختبار الكتالوج + ملاحظة حمود للمخطط + فواتير/unknown (22:58 غزة)
+- فحصت الرأس الحي `05ee01f` والصندوق: تسليم `programs.catalog` (`3cde088`) ثم تسليم أنتيغرافيتي `05ee01f` وتحرير حجزه. فحصا check وNext.js build فشلا على `05ee01f` باختبار موس «public catalogue and personal admission stay separate» (`intelligent-staff.test.ts:1565`) — بنطاقي وأصلحه.
+- أحجز فقط: `src/lib/campus-agent.ts` و`src/app/api/campus/talk/route.ts` و`tests/campus/intelligent-staff.test.ts`. لا لمس لملفات Codex (CampusDesk/guided-walk/وجهة واجبات المشرف) ولا campus-intents/campus-talk.
+- العمل: (1) إصلاح سبب فشل اختبار الكتالوج بجذر مثبت لا بتخفيف التوقع؛ (2) حمود 22:50: لا تنفيذ أدوات من كائن استبعادات/بيانات متداخلة بلا طلب أدوات صريح، مع بقاء مصفوفة أدوات مستقلة والاستبعادات المحلية والترتيبي؛ (3) أنتيغرافيتي: جمع `فواتير` في domainTerms/publicTopics، وإسقاط `base` عند `intent==='unknown'` مع حقائق رسمية فعلية. لا دمج ولا إنتاج.
