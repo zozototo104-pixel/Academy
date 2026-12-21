@@ -1,6 +1,7 @@
 import { ACADEMIC_RESEARCHER_SLUG, isAcademicResearchIntakeOpen } from '@/lib/academic-research'
+import { parseAdmissionRules } from '@/lib/admission-required-documents'
 import { db } from '@/lib/db'
-import { isGenericAllSpecializationsProgram } from '@/lib/program-tracks'
+import { academicProfileFromRules, isGenericAllSpecializationsProgram } from '@/lib/program-tracks'
 
 const LIMIT = 12
 type ProgramFact = Readonly<{
@@ -8,6 +9,7 @@ type ProgramFact = Readonly<{
   category: string
   publishedPriceUsd?: number
   trainingHours?: number
+  publishedDurationLabel?: string
 }>
 export type CampusCatalogRead =
   | { status: 'ok'; programs: ProgramFact[]; truncated: boolean }
@@ -44,16 +46,23 @@ export async function readCampusCatalogFacts(): Promise<CampusCatalogRead> {
       (row.slug !== ACADEMIC_RESEARCHER_SLUG || isAcademicResearchIntakeOpen(row)))
     return {
       status: 'ok', truncated: visible.length > LIMIT,
-      programs: visible.slice(0, LIMIT).map(row => ({
-        title: row.titleAr,
-        category: row.category,
-        // These match the public programme page. Hours are not calendar duration;
-        // listed fees are not a quote, private balance, waiver, or payment decision.
-        ...(typeof row.price === 'number' && Number.isSafeInteger(row.price) && row.price >= 0
-          ? { publishedPriceUsd: row.price } : {}),
-        ...(typeof row.hours === 'number' && Number.isSafeInteger(row.hours) && row.hours > 0
-          ? { trainingHours: row.hours } : {}),
-      })),
+      programs: visible.slice(0, LIMIT).map(row => {
+        // Use the same normalized override as the public programme page;
+        // its category fallback is a study track, not a calendar duration.
+        const profile = academicProfileFromRules(parseAdmissionRules(row.admissionRules))
+        const duration = profile?.hiddenSections?.includes('duration') ? undefined : profile?.durationLabel
+        return {
+          title: row.titleAr,
+          category: row.category,
+          // These match the public programme page. Hours are not calendar duration;
+          // listed fees are not a quote, private balance, waiver, or payment decision.
+          ...(typeof row.price === 'number' && Number.isSafeInteger(row.price) && row.price >= 0
+            ? { publishedPriceUsd: row.price } : {}),
+          ...(typeof row.hours === 'number' && Number.isSafeInteger(row.hours) && row.hours > 0
+            ? { trainingHours: row.hours } : {}),
+          ...(duration ? { publishedDurationLabel: duration } : {}),
+        }
+      }),
     }
   } catch {
     return { status: 'unavailable' }

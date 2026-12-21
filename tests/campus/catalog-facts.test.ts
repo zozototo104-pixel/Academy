@@ -62,3 +62,25 @@ test('catalog exposes only published USD fees and training hours, not guessed du
   `], {cwd:process.cwd(),stderr:'pipe'})
   expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
 })
+
+test('catalog reads the published duration only when the public profile shows it', () => {
+  const p = Bun.spawnSync([process.execPath, '-e', String.raw`
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+    const row={slug:'public',titleAr:'متاح',titleEn:null,category:'MASTERS',
+      credentialType:null,active:true,registrationStatus:'OPEN',price:null,hours:72}
+    mock.module('@/lib/db',()=>({db:{program:{findMany:async () => [
+      {...row,admissionRules:{academicProfile:{durationLabel:'سنة دراسية مع مشروع',internalNote:'خاصة'}}},
+      {...row,slug:'public-hidden',titleAr:'المدة مخفية',
+        admissionRules:{academicProfile:{durationLabel:'لا تعرضني',hiddenSections:['duration']}}},
+      {...row,slug:'public-empty',titleAr:'المدة غير مذكورة',admissionRules:{}},
+    ]}}}))
+    const {readCampusCatalogFacts}=await import('./src/lib/campus-catalog-facts.ts')
+    assert.deepEqual(await readCampusCatalogFacts(),{status:'ok',truncated:false,programs:[
+      {title:'متاح',category:'MASTERS',trainingHours:72,publishedDurationLabel:'سنة دراسية مع مشروع'},
+      {title:'المدة مخفية',category:'MASTERS',trainingHours:72},
+      {title:'المدة غير مذكورة',category:'MASTERS',trainingHours:72},
+    ]})
+  `], {cwd:process.cwd(),stderr:'pipe'})
+  expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
+})
