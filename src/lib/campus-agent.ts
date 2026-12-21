@@ -14,7 +14,7 @@ const specialists: Record<Question['desk'], PlatformAgentKind> = {
 }
 
 const sensitive = /(?:كود|رمز|otp|password|كلمة (?:المرور|السر))[^؟?\n]{0,24}[a-z0-9٠-٩]{3,}|[a-z]{2,}-[a-z0-9-]{4,}|(?:[0-9٠-٩۰-۹][\s.-]*){6}|@|https?:|(?:كلمة المرور|كلمه السر|رمز التحقق|password|otp)\s*[:=]/i
-const unsafe = /[0-9٠-٩۰-۹@<>]|(?:https?:|www\.|\.com\b|\.org\b|\/dashboard|\/apply)|(?:تم|جرى)\s+(?:دفع|سداد|قبول|اعتماد|حجز|إرسال|ارسال|تسجيل)|(?:دولار|دينار|شيكل|مجاناً|مجانًا|مضمون)/i
+const unsafe = /[0-9٠-٩۰-۹@<>]|(?:https?:|www\.|\.com\b|\.org\b|\/dashboard|\/apply)|(?<!\p{L})(?:تم|جرى)\s+(?:ال)?(?:دفع|سداد|تسديد|قبول|اعتماد|حجز|إرسال|ارسال|تسجيل|تأكيد|تاكيد|تفعيل)|(?:فاتورتك|الفاتورة|دفعتك|طلبك|الطلب|إثباتك|حجزك|تسجيلك)\s+(?:مدفوع|مسدد|مقبول|معتمد|مؤكد|مرفوض)|(?:دولار|دينار|شيكل|مجانا|مضمون)/iu
 
 // Retrieve public knowledge by topic only. Never include a transcript or student record.
 function publicTask(intent: string | undefined, question: string) {
@@ -95,7 +95,19 @@ function novelWordRatio(composed: string, known: string) {
 // Only a closed set of public topics leaves the server. The full question
 // and authorized answer remain local even if they contain unlabelled prose.
 function publicTopics(text: string, topic: string) {
+  // Preserve what the person is asking about the topic without exporting
+  // their words. Keep multiple dimensions for compound questions.
+  const words = new Set(text.normalize('NFKC').replace(/[\p{M}\p{Cf}ـ]/gu, '')
+    .split(/[^\p{L}]+/u).map(word => word.replace(/^و(?=كم|متى|امتى|إمتى|كيف|ليش|شو|هل|قديش|وين|لماذا)/u, '')))
+  const asks = (...terms: string[]) => terms.some(term => words.has(term))
   const hints = [
+    asks('كم','قديش','بكم','كام') && 'يريد المقدار أو العدد الوارد بالسجل',
+    asks('متى','إمتى','امتى','امتا','موعد','موعدي','الموعد') && 'يسأل عن الموعد أو الوقت',
+    asks('لماذا','ليش','ليه','السبب') && 'يسأل عن السبب إن كان موثقا',
+    asks('كيف','شلون','ازاي','إزاي') && 'يسأل عن خطوات الإجراء',
+    asks('وين','أين','اين','فين') && 'يسأل عن مكان الخدمة',
+    asks('هل','بقدر','مسموح','فيني') && 'يسأل عن الحالة أو الإتاحة الفعلية',
+    /(?:شو|ماذا|ايش|إيش)\s+علي/.test(text) && 'يسأل عن المطلوب منه الآن',
     /تخصص|تخصّص/.test(text) && 'كيف أختار التخصص',
     /أسجل|اسجل/.test(text) && 'كيف أسجل',
     /فاتور/.test(text) && 'فاتورتي',
@@ -201,7 +213,10 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       if (/(?:معك|أنا|انا|هنا)\s+(?:موظف|مسؤول|مستشار|مشرف|مرشد|مدير|مكتب|قسم|محاضر)/.test(composed)) continue
       if (required.some(token => !composed.includes(token))) continue
       const withoutTokens = composed.replace(/\{\{F\d+\}\}/g, '')
-      if (/[0-9٠-٩۰-۹@<>]|https?:|www\./.test(withoutTokens)) continue
+      // Check only generated prose. A payment or admission decision may
+      // appear verbatim in a trusted record restored below.
+      const normalizedProse = withoutTokens.normalize('NFKC').replace(/[\p{M}\p{Cf}ـ]/gu, '')
+      if (unsafe.test(normalizedProse)) continue
       const tokens = composed.match(/\{\{F\d+\}\}/g) ?? []
       if (!/\p{L}/u.test(withoutTokens) || tokens.length > values.size || tokens.some((token,i) => token !== '{{F' + (i+1) + '}}')) continue
       const sentences = composed.split(/(?<=[.。!؟?])\s+/).map(s => s.trim()).filter(Boolean)
