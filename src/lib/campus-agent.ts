@@ -56,7 +56,7 @@ function publicTask(intent: string | undefined, question: string) {
 // No appended explanation, no appended FAQ, no unrelated cards, no repeats.
 // On provider failure: a short deduplicated records fallback, never stacked.
 // ---------------------------------------------------------------------------
-export type ComposeOptions = { privateValues?: (string | null | undefined)[]; approvedFact?: string }
+export type ComposeOptions = { privateValues?: (string | null | undefined)[]; approvedFact?: string; displayHeadings?: (string | null | undefined)[] }
 
 function dedupeLines(answer: string, bareTitles: string[]) {
   const seen = new Set<string>()
@@ -86,7 +86,7 @@ function shortFallback(reply: Reply, bareTitles: string[]) {
     const cut = Math.max(answer.lastIndexOf('。'), answer.lastIndexOf('.'), answer.lastIndexOf('\n'))
     if (cut > 200) answer = answer.slice(0, cut + 1)
   }
-  return { ...reply, source: 'records', answer }
+  return { ...reply, source: 'records', answer: answer || 'ما قدرت أطلع على معلومة مؤكدة تجاوب سؤالك الآن. حدّد المعلومة اللي بتدور عليها أو حاول مرة ثانية.' }
 }
 
 const internalNote = /ملاحظة (?:الإدارة|إدارية)|ملاحظة داخلية|حالة المستند|استبدال (?:المستند|مستند)/
@@ -127,7 +127,10 @@ function maskFacts(text: string, privateValues: string[]) {
 
 export async function composeCampusReply(query: Question, reply: Reply, previous?: string, options: ComposeOptions = {}) {
   const privateValues = (options.privateValues ?? []).filter((v): v is string => !!v && v.trim().length >= 3)
-  let fallback = shortFallback(reply, privateValues)
+  // Values excluded from the provider are not necessarily display headings.
+  // A staff record can be one line exactly matching one of those values.
+  const displayHeadings = (options.displayHeadings ?? []).filter((v): v is string => !!v?.trim())
+  let fallback = shortFallback(reply, displayHeadings)
   const text = query.question
   if (!text || sensitive.test(text.normalize('NFKC'))) return fallback
   const office = directory.find(p => p.id === reply.desk)
@@ -145,14 +148,14 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         if (!lesson.title) return { ...reply, source: 'records', answer: lesson.answer }
         lessonTitle = lesson.title
         factAnswer = lesson.answer
-        fallback = shortFallback({ ...reply, answer: lesson.answer }, privateValues)
+        fallback = shortFallback({ ...reply, answer: lesson.answer }, displayHeadings)
       }
     }
     // Internal Arabic prose (admin notes, document status) never reaches a
     // provider, masked or not. If the asker asked about it, the local
     // records fallback answers; otherwise those lines are dropped entirely.
     if (internalNote.test(factAnswer) && /مستند|وثيق|ملاحظة/.test(text)) return fallback
-    const factLines = dedupeLines(factAnswer, privateValues)
+    const factLines = dedupeLines(factAnswer, displayHeadings)
       .filter(line => !internalNote.test(line)).slice(0, 6)
     const factsText = [options.approvedFact, ...factLines].filter(Boolean).join('\n')
       .replaceAll('«' + (lessonTitle ?? '\u0000') + '»', lessonTitle ?? '')
