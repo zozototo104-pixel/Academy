@@ -125,7 +125,7 @@ function MessageDraft({ program, office, question, meeting }: {
       aria-label={"مسودة " + label} rows={4} className="my-2 w-full rounded-lg bg-white/10 p-2 text-base" />
     <div className="flex flex-wrap gap-2">
       <button type="button" disabled={!draft.trim()} onClick={copy} className="rounded-lg border px-3 py-2">نسخ المسودة</button>
-      <InRoomAction href={href} className="rounded-lg bg-teal-700 px-3 py-2" label={meeting?"فتح الإشراف":"فتح رسائل الإدارة"}/>
+      <InRoomAction href={href} className="rounded-lg bg-teal-700 px-3 py-2" label={meeting?"متابعة طلب اللقاء في الإشراف":"فتح رسائل الإدارة"}/>
     </div>
     <p role="status">{notice}</p>
   </details>;

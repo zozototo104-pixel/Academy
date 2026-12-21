@@ -1,0 +1,22 @@
+import { expect, test } from '@playwright/test'
+
+test('advisor options distinguish the meeting request from general supervision', async ({ page }) => {
+  const path = '/dashboard/program/qa?tab=supervision'
+  await page.route('**/api/campus/context', route => route.fulfill({ json: {
+    role: 'STUDENT', name: 'طالب تجريبي',
+    programs: [{
+      id: 'qa', title: 'برنامج تجريبي', state: 'active', study: true,
+      humanSupervisor: true, supervisor: 'مشرف تجريبي',
+    }],
+    cards: [{ desk: 'advisor', programId: 'qa', title: 'برنامج تجريبي',
+      detail: 'مشرف تجريبي', label: 'فتح الإشراف', href: path }],
+  } }))
+  await page.goto('/campus#desk=advisor', { waitUntil: 'domcontentloaded' })
+  const office = page.getByRole('region', { name: /^حوار / })
+  await office.getByRole('tab', { name: 'خيارات الموظف' }).click()
+  await office.getByText('طلب لقاء مع المشرف', { exact: true }).click()
+  await expect(office.getByRole('link', { name: 'متابعة طلب اللقاء في الإشراف', exact: true }))
+    .toHaveAttribute('href', path + '&campusMeeting=1')
+  await expect(office.getByRole('link', { name: 'فتح الإشراف', exact: true }))
+    .toHaveAttribute('href', path)
+})
