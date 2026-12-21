@@ -505,3 +505,96 @@ test('official finance facts wire after the plan, proof is not payment, ordinals
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('unsupported planner ordinal never reaches the executor, admission facts wire after the plan', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const sent=[]
+    let calls=0
+    let plannerTools=[]
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++; sent.push(JSON.stringify(opts))
+      if(calls===1) return JSON.stringify({tools:plannerTools,excluded:[]})
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب سجلك: '+tokens.join('؛ ')
+    }}))
+    const {composeCampusReply,admissionFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    // A date is not an ordinal: a planner inventing ordinal 2 must not
+    // send the second exam to the executor; the reply asks instead.
+    plannerTools=[{name:'exams.attempts',ordinal:2}]
+    const executed=[]
+    const dateOut=await composeCampusReply(
+      {desk:'exams-appeals',question:'امتحان ديسمبر 2026 كم محاولة بقيت له؟'},
+      {desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async p=>{executed.push(p);return [{type:'exam_attempts',value:'المتبقي محاولة',source:'exam-record'}]}})
+    assert.equal(executed.length,0)
+    assert.notEqual(dateOut.source,'ai')
+    assert.match(dateOut.answer,/أي امتحان تقصد/)
+    // Compound: the unsupported ordinal part is dropped and clarified,
+    // the supported part still executes with no invented target.
+    calls=0; sent.length=0; executed.length=0
+    plannerTools=[{name:'exams.attempts',ordinal:2},{name:'finance.invoices'}]
+    const compound=await composeCampusReply(
+      {desk:'exams-appeals',question:'امتحان ديسمبر 2026 كم محاولة بقيت له؟ وشو وضع فواتيري؟'},
+      {desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async p=>{executed.push(p);return [{type:'invoice_status',value:'فاتورة غير مدفوعة',source:'official-finance-record'}]}})
+    assert.deepEqual(executed[0].tools,[{name:'finance.invoices'}])
+    assert.match(compound.answer,/فاتورة غير مدفوعة/)
+    assert.match(compound.answer,/أي امتحان تقصد/)
+    // A supported ordinal still executes exactly as mentioned.
+    calls=0; sent.length=0; executed.length=0
+    plannerTools=[{name:'exams.attempts',ordinal:2}]
+    await composeCampusReply(
+      {desk:'exams-appeals',question:'امتحان رقم ٢ كم محاولة بقيت له؟'},
+      {desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async p=>{executed.push(p);return [{type:'exam_attempts',value:'المتبقي محاولة',source:'exam-record'}]}})
+    assert.deepEqual(executed[0].tools,[{name:'exams.attempts',ordinal:2}])
+    // Admission facts: missing and replacement stay separate, an
+    // unavailable checklist is never «complete», truncation denies nothing.
+    const plan={tools:[{name:'admissions.status'}],excluded:[]}
+    const ok={status:'ok',scope:'account',truncated:true,applications:[
+      {programId:'p1',programTitle:'دبلوم SECRET-PROG',status:'DOCUMENTS_NEED_REPLACEMENT',
+       studyMode:'AI_SELF_STUDY',documents:{state:'VERIFIED',
+         missing:[{type:'ID',label:'صورة الهوية'}],
+         replacements:[{type:'CERT',label:'الشهادة الجامعية'}]}},
+      {programId:'p2',programTitle:'ماجستير',status:'UNDER_REVIEW',studyMode:null,
+       documents:{state:'UNAVAILABLE'}},
+      {programId:'p3',programTitle:'دكتوراه',status:'AWAITING_FEE',studyMode:'HUMAN_LECTURER',
+       documents:{state:'NOT_APPLICABLE'}},
+    ]}
+    const facts=admissionFactsToTypedFacts(ok,plan)
+    const joined=facts.map(f=>f.value).join('\\n')
+    assert.match(joined,/مطلوب استبدال مستندات/)
+    assert.match(joined,/الناقصة: صورة الهوية/)
+    assert.match(joined,/المطلوب استبدالها: الشهادة الجامعية/)
+    assert.match(joined,/الدراسة بالذكاء الاصطناعي/)
+    assert.match(joined,/تفاصيل المستندات غير متاحة/)
+    assert.doesNotMatch(joined,/المستندات مكتملة/)
+    assert.match(joined,/بانتظار رسوم التقديم/)
+    assert.match(joined,/محاضر بشري/)
+    assert.match(joined,/أقدم.*غير ظاهرة/)
+    assert.ok(facts.every(f=>f.type==='admission_status'&&f.source==='official-admission-record'&&!f.ref))
+    assert.deepEqual(admissionFactsToTypedFacts(ok,{tools:[],excluded:[]}),[])
+    assert.deepEqual(admissionFactsToTypedFacts(ok,{tools:[{name:'admissions.status'}],excluded:['admissions']}),[])
+    const denied=admissionFactsToTypedFacts({status:'not_accessible'},plan)
+    assert.equal(denied.length,1)
+    assert.doesNotMatch(denied[0].value,/\\d/)
+    assert.throws(()=>admissionFactsToTypedFacts({status:'unavailable'},plan),/CAMPUS_ADMISSION_FACTS_UNAVAILABLE/)
+    const empty=admissionFactsToTypedFacts({status:'ok',scope:'program',truncated:false,applications:[]},plan)
+    assert.match(empty[0].value,/لا يظهر لك طلب التحاق/)
+    // Admission values stay behind fact tokens, never reach the provider.
+    calls=0; sent.length=0; executed.length=0
+    plannerTools=[{name:'admissions.status'}]
+    const admOut=await composeCampusReply(
+      {desk:'admissions-officer',question:'شو وضع طلب الالتحاق تبعي وشو ناقصني مستندات؟'},
+      {desk:'admissions-officer',intent:'status',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async p=>{executed.push(p);return admissionFactsToTypedFacts(ok,p)}})
+    assert.deepEqual(executed[0].tools,[{name:'admissions.status'}])
+    assert.match(admOut.answer,/SECRET-PROG/)
+    assert.doesNotMatch(sent.join('\\n'),/SECRET-PROG|صورة الهوية/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

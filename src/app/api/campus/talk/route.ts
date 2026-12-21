@@ -1,5 +1,5 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, orderDisplayedExamFacts, supportFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { admissionFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, orderDisplayedExamFacts, supportFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -79,6 +79,8 @@ export async function POST(request: NextRequest) {
               plan.tools.some(tool => tool.name === 'support.status')
             const wantsFinance = !plan.excluded.includes('finance') &&
               plan.tools.some(tool => tool.name === 'finance.invoices')
+            const wantsAdmissions = !plan.excluded.includes('admissions') &&
+              plan.tools.some(tool => tool.name === 'admissions.status')
             // Official typed sources replace their adapter lines; other
             // domains keep the authorized-reply adapter until their
             // tools land. Support and finance read the session only,
@@ -87,7 +89,8 @@ export async function POST(request: NextRequest) {
             const base = adapter.filter(fact =>
               !(wantsExams && /^(exam_|appeal_)/.test(fact.type)) &&
               !(wantsSupport && fact.type === 'support_status') &&
-              !(wantsFinance && fact.type === 'invoice'))
+              !(wantsFinance && fact.type === 'invoice') &&
+              !(wantsAdmissions && fact.type === 'admission_status'))
             const supportFacts = wantsSupport
               ? supportFactsToTypedFacts(
                   await import('@/lib/campus-support-facts').then(m => m.readCampusSupportFacts()), plan)
@@ -97,7 +100,12 @@ export async function POST(request: NextRequest) {
                   await import('@/lib/campus-finance-facts')
                     .then(m => m.readCampusFinanceFacts(query.programId)), plan)
               : []
-            const nonExam = [...financeFacts, ...supportFacts, ...base]
+            const admissionFacts = wantsAdmissions
+              ? admissionFactsToTypedFacts(
+                  await import('@/lib/campus-admission-facts')
+                    .then(m => m.readCampusAdmissionFacts(query.programId)), plan)
+              : []
+            const nonExam = [...admissionFacts, ...financeFacts, ...supportFacts, ...base]
             if (!wantsExams) return nonExam
             const read = await import('@/lib/campus-context')
               .then(m => m.readCampusExamFacts(query.programId!))

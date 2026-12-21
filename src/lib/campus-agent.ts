@@ -66,7 +66,7 @@ export const CAMPUS_TOOL_NAMES = [
 ] as const
 export type CampusToolName = typeof CAMPUS_TOOL_NAMES[number]
 export type CampusToolCall = { name: CampusToolName; ordinal?: number }
-export type CampusSemanticPlan = { tools: CampusToolCall[]; excluded: string[]; clarification?: string }
+export type CampusSemanticPlan = { tools: CampusToolCall[]; excluded: string[]; clarification?: string; unsupportedOrdinal?: true }
 export type CampusTypedFact = { type: string; value: string; source: string; ref?: string }
 export type CampusToolExecutor = (plan: CampusSemanticPlan) => Promise<CampusTypedFact[]>
 export type ComposeOptions = { privateValues?: (string | null | undefined)[]; approvedFact?: string; displayHeadings?: (string | null | undefined)[]; history?: string[]; deadlineMs?: number; toolExecutor?: CampusToolExecutor }
@@ -94,6 +94,7 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
     ['finance', /فاتور|مالي|دفع|سداد|قسط/], ['exams', /امتحان|اختبار|التماس/],
     ['assignments', /واجب|تكليف/], ['lectures', /محاضر/], ['certificates', /شهاد/],
     ['support', /شكوى|شكواي|طلبات الدعم|طلب الدعم|طلب مساعدة|حالة طلبي/],
+    ['admissions', /طلب الالتحاق|قبول|وثائق|مستند/],
   ]
   const mentioned = domainTerms.filter(([, term]) => term.test(query.question)).map(([d]) => d)
   const excluded = new Set(domainTerms
@@ -117,7 +118,7 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
   }
 }
 
-function parseSemanticPlan(raw: string, excluded: string[]): CampusSemanticPlan | null {
+function parseSemanticPlan(raw: string, excluded: string[], allowedOrdinals: number[]): CampusSemanticPlan | null {
   const match = raw.match(/\{[\s\S]*\}/)
   if (!match) return null
   try {
@@ -127,12 +128,18 @@ function parseSemanticPlan(raw: string, excluded: string[]): CampusSemanticPlan 
       ? value.excluded.filter((x): x is string => typeof x === 'string' && knownDomains.has(x)) : [])])
     const seen = new Set<string>()
     const tools: CampusToolCall[] = []
+    let unsupportedOrdinal = false
     for (const item of Array.isArray(value.tools) ? value.tools : []) {
       const call = item as { name?: unknown; ordinal?: unknown }
       if (typeof call.name !== 'string' || !(CAMPUS_TOOL_NAMES as readonly string[]).includes(call.name)) continue
       if (banned.has(toolDomain(call.name))) continue
       const ordinal = Number.isInteger(call.ordinal) && Number(call.ordinal) >= 1 && Number(call.ordinal) <= 20
         ? Number(call.ordinal) : undefined
+      // An ordinal the question never mentioned («امتحان ديسمبر 2026» has
+      // none) is a planner invention: it never reaches the executor, so
+      // attempts are never attributed to another exam. The supported
+      // parts of a compound question still run; this part asks instead.
+      if (ordinal && !allowedOrdinals.includes(ordinal)) { unsupportedOrdinal = true; continue }
       // Dedupe by tool + target, never by tool name alone: «للأول والثاني»
       // is the same tool twice with two different targets.
       const key = call.name + ':' + (ordinal ?? '')
@@ -142,7 +149,9 @@ function parseSemanticPlan(raw: string, excluded: string[]): CampusSemanticPlan 
       if (tools.length >= 6) break
     }
     return { tools, excluded: [...banned],
-      ...(typeof value.clarification === 'string' && value.clarification.trim()
+      ...(unsupportedOrdinal ? { unsupportedOrdinal: true as const,
+        clarification: 'أي امتحان تقصد بالضبط؟ حدّد ترتيبه في القائمة التي ظهرت لك حتى لا أنسب الجواب لامتحان آخر.' }
+        : typeof value.clarification === 'string' && value.clarification.trim()
         ? { clarification: value.clarification.trim().slice(0, 180) } : {}) }
   } catch { return null }
 }
@@ -370,6 +379,77 @@ export function financeFactsToTypedFacts(
   return out
 }
 
+// الملك's official admission read (readCampusAdmissionFacts): the verified
+// applicant's own applications only, under the portal ownership constraint.
+// Program titles and document labels are private record values, so they
+// stay behind fact tokens and are restored locally; only the type reaches
+// the provider. Missing documents and replacement documents stay separate,
+// an unavailable checklist is never «complete», and a status question never
+// creates an application or moves/uploads a document.
+export type CampusAdmissionRead =
+  | { status: 'ok'; scope: 'account' | 'program'; truncated: boolean; applications: readonly {
+      programId: string | null; programTitle: string; status: string
+      studyMode: 'AI_SELF_STUDY' | 'HUMAN_LECTURER' | null
+      documents: { state: 'NOT_APPLICABLE' } | { state: 'UNAVAILABLE' }
+        | { state: 'VERIFIED'; missing: readonly { type: string; label: string }[]
+            replacements: readonly { type: string; label: string }[] } }[] }
+  | { status: 'not_accessible' }
+  | { status: 'unavailable' }
+
+export function admissionFactsToTypedFacts(
+  read: CampusAdmissionRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('admissions') ||
+      !plan.tools.some(tool => tool.name === 'admissions.status')) return []
+  // Read failure is not «no application»: throw for the honest
+  // retrieval_failed reply, exactly like the exam/support/finance tools.
+  if (read.status === 'unavailable') throw new Error('CAMPUS_ADMISSION_FACTS_UNAVAILABLE')
+  if (read.status === 'not_accessible') return [{ type: 'admission_status',
+    source: 'official-admission-record',
+    value: 'بيانات طلب الالتحاق الخاصة بك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
+  if (read.status !== 'ok') throw new Error('CAMPUS_ADMISSION_FACTS_UNAVAILABLE')
+  const statusAr: Record<string, string> = {
+    UPLOADING_DOCUMENTS: 'رفع المستندات', STAGED: 'جاري رفع المستندات',
+    PENDING: 'تم التقديم', DOCUMENTS_NEED_REPLACEMENT: 'مطلوب استبدال مستندات',
+    AWAITING_FEE: 'بانتظار رسوم التقديم', UNDER_REVIEW: 'قيد الدراسة',
+    AWAITING_TUITION: 'راجع تفاصيل القبول والرسوم', SUPERVISOR_ASSIGNED: 'تم تعيين مشرف',
+    THESIS: 'إعداد بحث التخرج', SCHEDULED: 'مجدول للمناقشة',
+    RESULT_APPROVED: 'تم اعتماد النتيجة', CERTIFIED: 'تم إصدار الشهادة',
+    REJECTED: 'غير مقبول',
+  }
+  const describe = (application: (typeof read.applications)[number]) => {
+    const head = 'طلب الالتحاق في «' + application.programTitle + '»: الحالة ' +
+      (statusAr[application.status] ?? 'مسجلة في السجل')
+    // The chosen study mode is the application's choice, never a claim
+    // that studying has started.
+    const mode = application.studyMode === 'AI_SELF_STUDY'
+      ? '؛ نمط الدراسة المختار في الطلب: الدراسة بالذكاء الاصطناعي'
+      : application.studyMode === 'HUMAN_LECTURER'
+      ? '؛ نمط الدراسة المختار في الطلب: الدراسة بمحاضر بشري' : ''
+    const documents = application.documents.state === 'UNAVAILABLE'
+      ? '؛ تفاصيل المستندات غير متاحة حاليًا، فلا أستطيع تأكيد اكتمالها'
+      : application.documents.state === 'VERIFIED'
+      ? (application.documents.missing.length
+          ? '؛ المستندات الناقصة: ' + application.documents.missing.map(doc => doc.label).join('، ') : '') +
+        (application.documents.replacements.length
+          ? '؛ المستندات المطلوب استبدالها: ' + application.documents.replacements.map(doc => doc.label).join('، ') : '') +
+        (!application.documents.missing.length && !application.documents.replacements.length
+          ? '؛ لا تظهر مستندات ناقصة أو مطلوب استبدالها في قائمة هذا الطلب' : '')
+      : ''
+    return head + mode + documents
+  }
+  const out: CampusTypedFact[] = read.applications.map(application => ({
+    type: 'admission_status', source: 'official-admission-record', value: describe(application),
+  }))
+  if (!out.length && !read.truncated) out.push({ type: 'admission_status',
+    source: 'official-admission-record',
+    value: 'لا يظهر لك طلب التحاق مسجل في النطاق المختار' })
+  if (read.truncated) out.push({ type: 'admission_status',
+    source: 'official-admission-record',
+    value: 'هذه أحدث طلبات الالتحاق الظاهرة فقط، وقد توجد طلبات أقدم غير ظاهرة هنا؛ لا يُنفى ما لم يظهر في هذه القائمة' })
+  return out
+}
+
 // The displayed exam order is the order the phrasing actually presented
 // the exam fact tokens in, never the retrieval order: the model may
 // reorder tokens, and «الثاني» must mean the second exam the student
@@ -476,6 +556,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       await Promise.all([import('./platform-agent'), import('./text-ai')])
     let factAnswer = reply.answer
     let typedFacts: CampusTypedFact[] | undefined
+    let ordinalClarification: string | undefined
     if (options.toolExecutor) {
       const history = [...(options.history ?? []), ...(previous ? [previous] : [])]
         .filter((h): h is string => typeof h === 'string' && !!h.trim()).slice(-10)
@@ -492,9 +573,16 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         purpose: 'CHAT', taskLevel: 'GENERAL', preserveDbSettingsConnectionError: true,
         temperature: 0, maxOutputTokens: 220, deadlineMs,
       }).catch(() => '')
-      const semanticPlan = parseSemanticPlan(planned, representation.excluded) ?? undefined
+      const semanticPlan = parseSemanticPlan(planned, representation.excluded, representation.ordinals) ?? undefined
       if (!semanticPlan || (!semanticPlan.tools.length && !semanticPlan.clarification)) {
         logCampusReplyFailure('provider_error'); return { ...fallback, failureReason: 'provider_error' as const }
+      }
+      if (semanticPlan.unsupportedOrdinal && semanticPlan.clarification) {
+        // Local fixed clarification, not model prose and not an ai answer:
+        // ask which exam instead of executing an invented target. In a
+        // compound question the supported parts still answer first.
+        if (!semanticPlan.tools.length) return { ...reply, source: 'records', answer: semanticPlan.clarification }
+        ordinalClarification = semanticPlan.clarification
       }
       if (semanticPlan.clarification && !semanticPlan.tools.length) {
         // A clarification is model prose too: it may ask, never decide,
@@ -655,7 +743,8 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         const ref = factRefs[Number(token.slice(3, -2)) - 1]
         if (ref && !displayedExamRefs.includes(ref)) displayedExamRefs.push(ref)
       }
-      return { ...reply, source: 'ai', answer,
+      return { ...reply, source: 'ai',
+        answer: ordinalClarification ? answer + '\n' + ordinalClarification : answer,
         ...(displayedExamRefs.length ? { displayedExamRefs } : {}) }
     }
     return { ...fallback, ...(lastFailure ? { failureReason: lastFailure } : {}) }
