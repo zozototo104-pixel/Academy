@@ -208,7 +208,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
   const [reply, setReply] = useState<Reply>();
   const [pending, setPending] = useState(false);
   const [retryQuestion, setRetryQuestion] = useState("");
-  const previousAnsweredQuestion = useRef("");
+  const answeredQuestions = useRef<string[]>([]);
   const [history, setHistory] = useState<Array<{ question: string } & ReplyText>>([]);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [tab, setTab] = useState<"chat" | "options">("chat");
@@ -268,7 +268,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     try {
       const res = await fetch("/api/campus/talk", {
         method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ desk, voice, question: asked, programId: program?.id ?? (data.programs.length === 1 ? data.programs[0].id : undefined), previous: previousAnsweredQuestion.current || undefined }), signal: controller.signal,
+        body: JSON.stringify({ desk, voice, question: asked, programId: program?.id ?? (data.programs.length === 1 ? data.programs[0].id : undefined), previous: answeredQuestions.current.at(-1), history: answeredQuestions.current.length ? answeredQuestions.current : undefined }), signal: controller.signal,
       });
       const result = await res.json();
       if (request.current !== controller) return;
@@ -278,7 +278,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
           setRetryQuestion(asked);
           return String(result.answer);
         }
-        previousAnsweredQuestion.current = asked.slice(0, 500);
+        answeredQuestions.current = [...answeredQuestions.current.slice(-9), asked.slice(0, 500)];
         completed.current = true;
         setQuestion("");
         const matches = offers.filter(card => normalize(asked).includes(normalize(card.title)));

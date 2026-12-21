@@ -7,7 +7,7 @@ test('campus retry keeps the question and does not adopt a failed turn or anothe
   if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL)) {
     throw new Error('Campus conversation fixtures require a loopback preview')
   }
-  const requests: { question: string; programId?: string; previous?: string }[] = []
+  const requests: { question: string; programId?: string; previous?: string; history?: string[] }[] = []
   await page.route('**/api/campus/context*', route => route.fulfill({ json: {
     role: 'STUDENT', name: 'طالب اصطناعي', cards: [],
     programs: [{ id: 'qa-a', title: 'البرنامج أ' }, { id: 'qa-b', title: 'البرنامج ب' }],
@@ -56,9 +56,22 @@ test('campus retry keeps the question and does not adopt a failed turn or anothe
   await expect(field).toHaveValue('')
   expect(requests.slice(1, 4).map(request => [request.question, request.programId, request.previous]))
     .toEqual(Array.from({ length: 3 }, () => ['كم محاولة بقيت؟', 'qa-a', 'امتحاناتي']))
+
+  for (const [index, question] of ['الثاني ليش مقفل؟', 'طيب بقدر أقدم التماس؟', 'ما بدي فواتير، شو علي واجبات؟',
+    'ارجع للامتحان الأول', 'امتى موعده؟', 'وإيش المطلوب قبل الامتحان؟', 'مين مشرف البرنامج؟',
+    'الدكتور رد علي؟', 'شو أعمل هسا؟', 'احكيلي عن المحاضرات وبعدين ارجع للامتحانات'].entries()) {
+    await send(question)
+    await expect(panel.getByText('رد اصطناعي ' + (5 + index), { exact: true })).toBeVisible()
+  }
+  const history = requests.at(-1)?.history
+  expect(history).toHaveLength(10)
+  expect(history?.filter(question=>question==='كم محاولة بقيت؟')).toHaveLength(1)
+  expect(history?.[0]).toBe('كم محاولة بقيت؟')
+  expect(history?.at(-1)).toBe('شو أعمل هسا؟')
   await select('qa-b')
   await send('ليش الثاني مقفل؟')
-  await expect(panel.getByText('رد اصطناعي 5')).toBeVisible()
+  await expect(panel.getByText('رد اصطناعي 15', { exact: true })).toBeVisible()
   expect(requests.at(-1)).toMatchObject({ question: 'ليش الثاني مقفل؟', programId: 'qa-b' })
   expect(requests.at(-1)?.previous).toBeUndefined()
+  expect(requests.at(-1)?.history).toBeUndefined()
 })
