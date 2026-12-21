@@ -529,10 +529,26 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       }
       // Answer only the parts asked about. The applicant gate used to dump
       // tracking, switch and status cards around every finance answer.
-      const asksGrant = topics.some(t=>t.id==='scholarship') || /منح|اعفا/.test(text)
-      const asksInvoice = /فاتور|فواتير|كيف ادفع|اسدد|سداد|دفعاتي|مدفوعاتي/.test(text)
+      // A bare follow-up inherits the previous topic only at the same
+      // finance/admissions desks and for the same programme; a desk or
+      // programme change, or an ambiguous reference, never reuses it.
+      const priorText = previous && previous.length <= 500 ? normalize(previous) : ''
+      const priorGrant = /منح|اعفا/.test(priorText)
+      const priorInvoice = /فاتور|فواتير/.test(priorText)
+      const bareFollow = !topics.length &&
+        (/^(?:طيب\s*)?(?:و?كيف|قديش|كم|وين|شو|وبعدين|بعدين|ليه|ليش|متي)/.test(text) ||
+          /اقدم عليها|عليها[؟? ]*$/.test(text))
+      const followDesk = ['finance-scholarships','admissions-officer','reception'].includes(query.desk)
+      const priorOtherProgram = context.programs.some(other => other.id !== record.id &&
+        other.title.length > 2 && priorText.includes(normalize(other.title)))
+      const inherit = bareFollow && followDesk && !priorOtherProgram
+      const asksGrant = topics.some(t=>t.id==='scholarship') || /منح|اعفا/.test(text) ||
+        (inherit && priorGrant && !priorInvoice)
+      const asksInvoice = /فاتور|فواتير|كيف ادفع|اسدد|سداد|دفعاتي|مدفوعاتي|ادفع|بدفع/.test(text) ||
+        (inherit && priorInvoice && !priorGrant)
       const asksSwitch = /تحويل|احول|اتحول|انتقل|تبديل|اغير.*(?:نمط|مسار)|بدل البشري/.test(text)
       const asksStatus = /حالة طلب|طلبي|مقعدي|انتظار|اطلاق الدفعه|إطلاق الدفعة|كيف اسجل|كيف التحق/.test(text)
+      const ambiguousFollow = bareFollow && !asksGrant && !asksInvoice && !asksSwitch && !asksStatus
       const grants = asksGrant ? context.cards.filter(c => c.programId === record.id &&
         ['مراجعة المنحة','منحة ممتلئة'].includes(c.label)) : []
       const bills = asksInvoice ? own.filter(c=>['مراجعة الفاتورة','سجل المدفوعات'].includes(c.label)) : []
@@ -542,6 +558,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       const grantLines = asksGrant ? [
         ...grants.map(c=>c.title+' · '+c.detail),
         ...waiverBills.map(c=>'إعفاء فاتورتك: '+c.title+' · '+c.detail),
+        ...(/كيف (?:اقدم|استفيد)|اقدم عليها|التقديم عليها/.test(text) ? grantStepsFor(true) : []),
         ...(grants.length || waiverBills.length ? [] :
           [context.grantStatus === 'disabled' ? 'قائمة المنح غير مفعّلة في بيئة المعاينة هذه، فلا أستطيع تسمية منح منها الآن.'
             : context.grantStatus === 'unverified' ? 'تعذّر التحقق من منح هذا البرنامج الآن، فلا أستطيع تأكيد وجود منحة أو عدمها.'
@@ -550,9 +567,14 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       const sections: { at: number; lines: string[] }[] = []
       const at = (pattern: RegExp) => { const found = text.search(pattern); return found < 0 ? Number.MAX_SAFE_INTEGER : found }
       if (asksGrant) sections.push({ at: at(/منح|اعفا/), lines: grantLines })
-      if (asksInvoice) sections.push({ at: at(/فاتور|فواتير|كيف ادفع|اسدد|سداد|دفعاتي|مدفوعاتي/),
-        lines: bills.length ? bills.map(c=>c.title+' · '+c.detail)
-          : ['لم تظهر فاتورة مسجلة لحسابك في هذا البرنامج.'] })
+      if (asksInvoice) sections.push({ at: at(/فاتور|فواتير|كيف ادفع|اسدد|سداد|دفعاتي|مدفوعاتي|ادفع|بدفع/),
+        lines: [...(bills.length ? bills.map(c=>c.title+' · '+c.detail)
+          : ['لم تظهر فاتورة مسجلة لحسابك في هذا البرنامج.']),
+          ...(asksGrant && /تغطي|كلها|كامل/.test(text) &&
+            !own.some(c=>c.waiver && c.label==='مراجعة الفاتورة')
+            ? ['لا يظهر في سجلك إعفاء مؤكد يغطي الرسوم كلها؛ التغطية بحسب قرار المنحة وبندها، وما لم يصدر إعفاء للفاتورة يبقى المستحق كما هو مسجل فيها.'] : [])] })
+      if (ambiguousFollow) sections.push({ at: 0,
+        lines: ['على شو بتسأل بالضبط؟ حدّد إن قصدك المنحة ولا الفاتورة ولا حالة طلبك، حتى أجاوبك من سجلك بدون تخمين.'] })
       if (asksSwitch) sections.push({ at: at(/تحويل|احول|اتحول|انتقل|تبديل|اغير|بدل البشري/),
         lines: [switchCard ? switchCard.detail : 'لا يظهر خيار تحويل مؤكد لهذا الحساب والبرنامج الآن.'] })
       if (/وين اروح|اين اذهب|أين أذهب|وين مكتب/.test(text)) sections.push({ at: 0,
@@ -572,7 +594,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         lines: [title, tracking ? tracking.detail : status,
           record.state === 'waiting' ? 'عند إطلاق الدفعة سيصلك إشعار وتبدأ الدراسة من حسابك.' :
           record.state === 'unpaid' ? 'راجع فاتورتك من المالية لإتمام السداد وتفعيل الطلب.' : ''] })
-      for (const topic of otherTopics) sections.push({ at: Number.MAX_SAFE_INTEGER,
+      for (const topic of otherTopics) sections.push({ at: at(topic.match),
         lines: [topic.title+': '+(review ? 'يبدأ بعد تأكيد السداد وتفعيل البرنامج، ولا يظهر سجل له قبل ذلك.'
           : record.state === 'waiting' ? 'لم تبدأ الدراسة بعد، فيبدأ هذا السجل بعد إطلاق الدفعة وتفعيل حسابك في البرنامج.'
           : record.state === 'unpaid' ? 'يبدأ بعد إتمام السداد وتفعيل الطلب، ولا يظهر سجل له قبل ذلك.'
@@ -584,11 +606,20 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         ...(switchCard ? [action(switchCard)] : []),
         ...(asksStatus && tracking ? [action(tracking)] : []),
       ].filter((item,index,all)=>all.findIndex(other=>other.href===item.href && other.label===item.label)===index)
-      return { desk: asksGrant || asksInvoice ? 'finance-scholarships' : 'admissions-officer',
+      const topicIntent = (topic: typeof otherTopics[number]) =>
+        topic.id === 'appeal' && /محاول/.test(text) ? 'attempts' : topic.id
+      return { desk: asksGrant || asksInvoice ? 'finance-scholarships'
+          : otherTopics.length && !asksSwitch ? otherTopics[0].desk
+          : ambiguousFollow ? query.desk : 'admissions-officer',
         intent: [asksGrant && 'scholarship', asksInvoice && 'payment-history', asksSwitch && 'switch-study',
-          !asksGrant && !asksInvoice && !asksSwitch && 'status'].filter(Boolean).join('+'),
+          ...otherTopics.map(topicIntent),
+          ambiguousFollow && 'clarify',
+          !asksGrant && !asksInvoice && !asksSwitch && !otherTopics.length && !ambiguousFollow && 'status']
+          .filter(Boolean).join('+'),
         answer: sections.flatMap(section=>section.lines).join('\n'),
-        actions: relevantActions.length ? relevantActions : [{label:'متابعة الطلب',href:'/apply?tab=track'}] }
+        actions: relevantActions.length ? relevantActions
+          : otherTopics.length || ambiguousFollow ? []
+          : [{label:'متابعة الطلب',href:'/apply?tab=track'}] }
     }
     if (record.state && /مواعيدي|جدول دراستي/.test(text)) {
       if (record.state==='EXPIRED') return {desk:'academic-supervisor',intent:'schedule',

@@ -175,6 +175,60 @@ describe('grounded campus replies (no canned templates)', () => {
     expect(noInvoices.answer).not.toContain('منحة التفوق')
   })
 
+  test('waiting follow-ups inherit grant/invoice topic, compound keeps payment part', () => {
+    const grantFollow = answerCampusQuestion({ desk: 'finance-scholarships',
+      question: 'طيب كيف أقدّم عليها؟', programId: 'p1' }, waiting, 'شو في منح متاحة لبرنامجي؟')!
+    expect(grantFollow.intent).toContain('scholarship')
+    expect(grantFollow.answer).toContain('منحة التفوق')
+    expect(grantFollow.answer).toContain('لا تُعِد تقديمه')
+    expect(grantFollow.answer).not.toContain('بانتظار إطلاق الدفعة')
+
+    const withBill: CampusContext = { ...waiting, cards: [...waiting.cards,
+      { desk: 'finance-scholarships', programId: 'p1', title: 'فاتورة AACT-INV-9',
+        detail: 'دبلوم الإدارة · الإجمالي 1200.00 USD · المتبقي 1200.00 USD · غير مدفوعة',
+        label: 'مراجعة الفاتورة', href: '/dashboard?tab=payments&invoice=AACT-INV-9' }] }
+    const invoiceFollow = answerCampusQuestion({ desk: 'finance-scholarships',
+      question: 'طيب قديش؟', programId: 'p1' }, withBill, 'شو فواتيري؟')!
+    expect(invoiceFollow.intent).toContain('payment-history')
+    expect(invoiceFollow.answer).toContain('المتبقي 1200.00 USD')
+    expect(invoiceFollow.answer).not.toContain('بانتظار إطلاق الدفعة')
+
+    const compound = answerCampusQuestion({ desk: 'finance-scholarships',
+      question: 'هل المنحة بتغطي الرسوم كلها ولا لازم أدفع؟', programId: 'p1' }, withBill)!
+    expect(compound.answer).toContain('منحة التفوق')
+    expect(compound.answer).toContain('فاتورة AACT-INV-9')
+    expect(compound.answer).toContain('لا يظهر في سجلك إعفاء مؤكد يغطي الرسوم كلها')
+
+    // Desk or programme change must not carry the old inference, and an
+    // ambiguous reference asks one clarification instead of payment status.
+    const deskChange = answerCampusQuestion({ desk: 'exams-appeals',
+      question: 'طيب قديش؟', programId: 'p1' }, withBill, 'شو فواتيري؟')!
+    expect(deskChange.intent).toBe('clarify')
+    expect(deskChange.answer).not.toContain('AACT-INV-9')
+    const programChange = answerCampusQuestion({ desk: 'finance-scholarships',
+      question: 'طيب كيف أقدّم عليها؟', programId: 'p1' },
+      { ...waiting, programs: [...waiting.programs,
+        { id: 'p2', title: 'ماجستير التسويق', supervisor: null }] },
+      'شو في منح متاحة لماجستير التسويق؟')!
+    expect(programChange.intent).toBe('clarify')
+    expect(programChange.answer).not.toContain('منحة التفوق')
+    const ambiguous = answerCampusQuestion({ desk: 'finance-scholarships',
+      question: 'طيب قديش؟', programId: 'p1' }, waiting)!
+    expect(ambiguous.intent).toBe('clarify')
+    expect(ambiguous.answer).toContain('حدّد إن قصدك المنحة ولا الفاتورة')
+    expect(ambiguous.answer).not.toContain('بانتظار إطلاق الدفعة')
+  })
+
+  test('waiting exam-attempts question starts with exams, no switch, no invented zero', () => {
+    const reply = answerCampusQuestion({ desk: 'exams-appeals',
+      question: 'كم محاولة امتحان عندي؟', programId: 'p1' }, waiting)!
+    expect(reply.desk).toBe('exams-appeals')
+    expect(reply.intent).toBe('attempts')
+    expect(reply.answer.startsWith('الامتحانات والالتماسات')).toBe(true)
+    expect(reply.answer).not.toContain('التحويل مجانًا')
+    expect(reply.answer).not.toMatch(/(^|\s)0(\s|$)/)
+  })
+
   test('grant list does not append the full procedure unless asked how', () => {
     const list = answerCampusQuestion({ desk: 'finance-scholarships',
       question: 'شو في منح متاحة؟' }, guest)!
