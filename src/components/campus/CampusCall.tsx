@@ -198,7 +198,8 @@ export default function CampusCall({
         await check()
         const local = await campusLocalDictation(Speech)
         if (stopped) return
-        const rec = local ?? new Speech()
+        if (!local) return stop('جهازك ما بيدعم تحويل الكلام العربي إلى نص محليًا. اكتب سؤالك لنفس الموظف بدل إرسال تسجيلك لخدمة خارجية.')
+        const rec = local
         mic = rec
         rec.lang = 'ar-SA'
         rec.continuous = false
@@ -296,7 +297,7 @@ export default function CampusCall({
         <input type="checkbox" checked={consent} disabled={live} onChange={(e) => agree(e.target.checked)} />{' '}
         {mode === 'gemini'
           ? 'أوافق على إرسال صوت الميكروفون إلى Google Gemini Live طوال الاتصال. تسري حدود جلسات المنصة. لن أذكر أسرارًا أو رموز تحقق.'
-          : 'أوافق على إرسال كلامي تلقائيًا بعد كل سؤال. قد تعالج خدمة المتصفح كلامي، وقد يعالج مزوّد المنصة السؤال. الرد يُقرأ بصوت عربي محلي فقط. سأستخدم مكانًا خاصًا ولن أذكر أسرارًا.'}
+          : 'أوافق على استخدام الميكروفون لتحويل كلامي إلى نص على جهازي. يُرسل النص لنفس محادثة الموظف، ويُقرأ الرد بصوت محلي إذا توفر. لن أذكر أسرارًا أو رموز تحقق.'}
       </label>
       <button
         type="button"

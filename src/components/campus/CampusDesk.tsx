@@ -432,7 +432,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     </div>
     <div className="shrink-0 border-t border-white/15 bg-[#101e31] px-3 pb-[max(.75rem,env(safe-area-inset-bottom))] pt-2.5 sm:px-4">
       {canOfferVoice && voiceOpen && <div id={voiceId} className="max-h-[24dvh] overflow-y-auto">
-        <CampusPass plan="voice" disabledOffice={profile?.voice===false}><CampusCall desk={desk} programId={academicProgram?.id} allowLive={profile?.ai!==false} pitch={profile?.pitch} ask={text=>ask(text,true)} disabled={pending} /></CampusPass>
+        <CampusPass plan="voice" disabledOffice={profile?.voice===false}><CampusCall desk={desk} programId={academicProgram?.id} allowLive={false} pitch={profile?.pitch} ask={text=>ask(text,true)} disabled={pending} /></CampusPass>
       </div>}
       <form aria-label="إرسال سؤال للموظف" className="flex min-w-0 items-center gap-2" onSubmit={e => { e.preventDefault(); void ask(question); }}>
         <input value={question} onChange={e => setQuestion(e.target.value)} disabled={pending} maxLength={500}

@@ -21,6 +21,7 @@ export function Reader({id,title,kind,close}:{id:string;title:string;kind:string
   const [msg,tell]=useState("");
   const [hits,list]=useState<ReturnType<typeof excerpts>>();
   const [busy,wait]=useState(false);
+  const activeSearch=useRef<AbortController|null>(null);
   useEffect(()=>{
     const controller=new AbortController();
     const element=modal.current;
@@ -55,28 +56,36 @@ export function Reader({id,title,kind,close}:{id:string;title:string;kind:string
           if(saved)edit({...saved,page:readerPage(saved.page,count)});
           restore(record)
         }catch{tell("تعذّر استعادة موضع القراءة من الحساب. أعد فتح المادة للمزامنة.")}
-        if(!controller.signal.aborted)show({pdf,count,pages,key:local});
+        if(!controller.signal.aborted){wait(false);list(undefined);show({pdf,count,pages,key:local});}
       }catch{if(!controller.signal.aborted)show(null);}
     }
     void load();
-    return ()=>{controller.abort();element?.close();document.removeEventListener("visibilitychange",exit);dispose?.();};
+    return ()=>{controller.abort();activeSearch.current?.abort();activeSearch.current=null;element?.close();document.removeEventListener("visibilitychange",exit);dispose?.();};
   },[id,kind]);
   function update(next:typeof empty){
     edit(next);
     if(doc?.key)try{localStorage.setItem(doc.key,JSON.stringify(next));}catch{tell("لم تُحفظ التغييرات على الجهاز.");}
   }
   const go=(page:number)=>update({...mark,page:readerPage(page,doc?.count??1)});
-  async function ask(query:string){
+  async function searchText(query:string){
     if(!doc||!query.trim())return;
+    activeSearch.current?.abort();
+    const controller=new AbortController();
+    activeSearch.current=controller;
     wait(true);tell("");list(undefined);
     try{
-      if(doc.pdf){
-        const r=await open(kind,id,{query,page:String(mark.page)});
-        if(!r.ok)throw Error();
-        list((await r.json()).hits);
-      }else list(excerpts(doc.pages.map((text,i)=>({text,page:i+1})),query));
-    }catch{tell("تعذّر استخراج النص. استخدم البحث داخل الملف أو افتحه مستقلًا.");}
-    finally{wait(false);}
+      const result=doc.pdf ? await open(kind,id,{query,page:String(mark.page)},controller.signal).then(async response=>{
+        if(!response.ok)throw Error();
+        return (await response.json()).hits as ReturnType<typeof excerpts>;
+      }) : excerpts(doc.pages.map((text,i)=>({text,page:i+1})),query);
+      if(activeSearch.current===controller&&!controller.signal.aborted)list(result);
+    }catch{if(activeSearch.current===controller&&!controller.signal.aborted)tell("تعذّر استخراج النص. استخدم البحث داخل الملف أو افتحه مستقلًا.");}
+    finally{
+      if(activeSearch.current===controller){
+        activeSearch.current=null;
+        wait(false);
+      }
+    }
   }
   return <dialog ref={modal} onCancel={close} dir="rtl" className="m-auto max-h-[95dvh] w-[min(96vw,950px)] space-y-3 overflow-auto rounded-2xl bg-[#fffaf0] p-4 text-slate-900 backdrop:bg-black/80">
     <header className="flex justify-between gap-4"><h3 className="font-bold">{title}</h3><button className={button} onClick={close}>رجوع</button></header>
@@ -92,8 +101,8 @@ export function Reader({id,title,kind,close}:{id:string;title:string;kind:string
     {doc.pdf?<PdfPage title={title} pdf={doc.pdf} page={mark.page} ready={recordPage} report={tell}/>:<article className="whitespace-pre-wrap break-words bg-white p-5 text-lg leading-10">{doc.pages[mark.page-1]}</article>}
     <p className="text-xs">{doc.key?"تُحفظ الصفحة المحددة من أزرار القارئ والمفضلة والملاحظة على هذا الجهاز لحسابك. تجنّب الأجهزة المشتركة.":"للحفظ على الجهاز افتح المادة من حسابك."}</p>
     <textarea className="w-full rounded-xl border bg-white p-2" maxLength={2500} placeholder="ملاحظاتي على المادة" value={mark.note} onChange={e=>update({...mark,note:e.target.value})}/>
-    <form className="flex gap-2" onSubmit={e=>{e.preventDefault();void ask(String(new FormData(e.currentTarget).get("query")));}}><input name="query" maxLength={160} required className="min-w-0 flex-1 rounded border p-2" placeholder="اسأل أمين المكتبة عن موضوع من النص"/><button disabled={busy} className={button}>{busy?"أبحث…":"البحث عن إجابة"}</button></form>
-    <p className="text-xs">{doc.pdf?"بحث في عشر صفحات بدءًا من الصفحة المحددة لملفات PDF النصية حتى 12 ميغابايت.":"أرقام الصفحات حسب تقسيم القارئ."}</p>
+    <form className="flex gap-2" onSubmit={e=>{e.preventDefault();void searchText(String(new FormData(e.currentTarget).get("query")));}}><input name="query" maxLength={160} required className="min-w-0 flex-1 rounded border p-2" aria-label="ابحث حرفيًا في نص المادة" placeholder="كلمة أو عبارة من النص"/><button disabled={busy} className={button}>{busy?"أبحث…":"ابحث في النص"}</button></form>
+    <p className="text-xs">هذا بحث حرفي، مش جواب من أمين المكتبة. {doc.pdf?"بحث في عشر صفحات بدءًا من الصفحة المحددة لملفات PDF النصية حتى 12 ميغابايت.":"أرقام الصفحات حسب تقسيم القارئ."}</p>
     {hits&&!hits.length&&<p>ما وجدت نصًا مطابقًا. جرّب مصطلحًا آخر أو صفحة أخرى.</p>}
     {hits?.map((h,i)=><button className="block rounded-lg bg-teal-50 p-3 text-right" key={i} onClick={()=>go(h.page)}>ص {h.page} · {h.text}</button>)}
     {!doc.pdf&&<details><summary>شرائح وتدريب على الصفحة</summary><Slides key={mark.page} text={doc.pages[mark.page-1]}/></details>}
