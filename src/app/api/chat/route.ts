@@ -79,18 +79,25 @@ export async function POST(req: NextRequest) {
       const {reply:record}=await supervisorRecords(req,{desk:'academic-supervisor',question:userText,
         programId:typeof programId==='string'?programId:undefined})
       if(!record)return NextResponse.json({error:'حدّث قائمة برامجك واختر البرنامج المتاح.'},{status:403})
+      const headers={'Cache-Control':'private, no-store'}
+      const { composeStudyRecord } = await import('@/lib/study-record-reply')
+      const answer = await composeStudyRecord(userText, record)
+      if (!answer) return NextResponse.json({
+        error: 'تعذّر إعداد رد المشرف الذكي من سجلك الآن. أعد المحاولة.',
+      }, {status:503,headers})
+      await recordAiUsage({userId:user.id,provider:'MODEL_ROUTER_OR_FALLBACK',model:'ACADEMIC_SUPERVISOR',
+        taskType:'CHAT',inputText:userText,outputText:answer})
       const base={userId:user.id,mode:chatMode,kind:'STUDY_RECORD'}
       const [,saved]=await db.$transaction([
         db.chatMessage.create({data:{...base,role:'user',content:userText}}),
-        db.chatMessage.create({data:{...base,role:'assistant',content:record.answer}}),
+        db.chatMessage.create({data:{...base,role:'assistant',content:answer}}),
       ])
-      const meta={messageId:saved.id,agent:'ACADEMIC_SUPERVISOR',engine:'LOCAL_RULE'}
-      const headers={'Cache-Control':'private, no-store'}
+      const meta={messageId:saved.id,agent:'ACADEMIC_SUPERVISOR',engine:'MODEL_ROUTER_OR_FALLBACK',source:'ai'}
       if(stream===true && chatMode==='TEXT'){
-        return new Response([JSON.stringify({type:'chunk',text:record.answer}),JSON.stringify({type:'done',...meta}),''].join('\n'),
+        return new Response([JSON.stringify({type:'chunk',text:answer}),JSON.stringify({type:'done',...meta}),''].join('\n'),
           {headers:{...headers,'Content-Type':'application/x-ndjson; charset=utf-8'}})
       }
-      return NextResponse.json({reply:record.answer,...meta},{headers})
+      return NextResponse.json({reply:answer,...meta},{headers})
     }
     await db.chatMessage.create({data:{userId:user.id,role:'user',content:userText.slice(0,4000),mode:chatMode}})
 
