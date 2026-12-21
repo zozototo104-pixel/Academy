@@ -6,7 +6,7 @@ import { directorReminderDraft } from './campus-director-reminder-policy'
 const LEAD_MS = 30 * 60_000
 
 export function directorReminderQaIdentity(env: NodeJS.ProcessEnv) {
-  if (!directorPreviewEnabled(env) ||
+  if (!directorPreviewEnabled({ VERCEL_ENV: env.VERCEL_ENV, AACT_CAMPUS_DIRECTOR_QA: env.AACT_CAMPUS_DIRECTOR_QA }) ||
       env.AACT_CAMPUS_DIRECTOR_REMINDER_QA !== 'true' ||
       env.AACT_PREVIEW_DB_ISOLATED !== 'true') return null
   const identity = env.AACT_QA_DB_IDENTITY
