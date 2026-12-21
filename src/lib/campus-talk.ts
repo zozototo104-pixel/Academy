@@ -198,6 +198,16 @@ const compositeTopics: { id: string; title: string; match: RegExp; desk: Desk;
     cards: c => ['خطة الرسوم والتقسيط','حالة التقسيط','مراجعة الفاتورة'].includes(c.label) },
 ]
 
+function dedupeLines(lines: string[]) {
+  const seen = new Set<string>()
+  return lines.filter(line => {
+    const key = normalize(line)
+    if (!key || seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 function compositeReply(topics: typeof compositeTopics, context: CampusContext,
   programId: string | undefined, programTitle: string | undefined): CampusReply {
   const sections: string[] = []
@@ -249,7 +259,7 @@ function compositeReply(topics: typeof compositeTopics, context: CampusContext,
       actions.push({ label: card.label + ' · ' + card.title, href: card.href })
   })
   return { desk: topics[0].desk, intent: topics.map(t => t.id).join('+'),
-    answer: sections.join('\n\n'), actions }
+    answer: dedupeLines(sections.flatMap(section=>section.split('\n'))).join('\n'), actions }
 }
 
 // A newer accreditation must never displace the programme completion in a reply.
@@ -497,7 +507,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       if (plans.length) return {desk:'finance-scholarships',intent:'installments',
         answer:[title,admission?.detail,...plans.map(c=>c.detail)].filter(Boolean).join('\n'),actions:[action(plans[0])]}
     }
-    if (record.applicantOnly && !/عطل|مشكله|شكوي|دعم|كلم[هة] المرور|حسابي ما|لا استطيع الدخول|زر او صفح/.test(text)) {
+    if (record.applicantOnly && !/عطل|مشكله|شكوي|دعم|كلم[هة] المرور|حسابي ما|لا استطيع الدخول|زر او صفح|اقسام المقر|اين اذهب لسؤالي|انا زائر|لم يعرف المكتب/.test(text)) {
       const cards = own.filter(c => c.label === 'تتبّع الطلب' || c.label === 'مراجعة الفاتورة' || c.label.startsWith('التحويل مجانًا'))
       const review = record.state === 'unpaid' && paymentReview(cards,record.id)
       const status = review || (record.state === 'waiting' ? 'بانتظار إطلاق الدفعة' : record.state === 'unpaid' ? 'بانتظار السداد'
@@ -507,30 +517,78 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         const bills = own.filter(c=>['مراجعة الفاتورة','سجل المدفوعات'].includes(c.label))
         const tracking = own.find(c=>c.label==='تتبّع الطلب')
         return {desk:'finance-scholarships',intent:installments?'installments':'payment-history',
-          answer:[title,onlyPending ? null : review || (record.state==='waiting' ? status : tracking?.detail) || status,...bills.map(c=>c.title+' · '+c.detail),
-            !bills.length && 'لم تظهر فاتورة مرتبطة بهذا البرنامج. راجع حالة الطلب قبل أي تحويل.',
-            installments && 'لم تظهر خطة تقسيط مرتبطة بهذا الطلب. راجع المالية للتحقق من أهليتك.'].filter(Boolean).join('\n'),
+          answer:installments ? [title,onlyPending ? null : review || (record.state==='waiting' ? status : tracking?.detail) || status,...bills.map(c=>c.title+' · '+c.detail),
+            !bills.length && 'لم تظهر فاتورة مسجلة لحسابك في هذا البرنامج.',
+            'لم تظهر خطة تقسيط مرتبطة بهذا الطلب. راجع المالية للتحقق من أهليتك.'].filter(Boolean).join('\n')
+            : bills.length ? [...bills.map(c=>c.title+' · '+c.detail),
+              ...(bills.some(c=>c.proofPending) && bills.some(c=>!c.proofPending && c.label==='مراجعة الفاتورة')
+                ? ['توجد فواتير أخرى مفتوحة غير الفاتورة قيد المراجعة؛ راجع كل فاتورة على حدة قبل أي تحويل.'] : [])].join('\n')
+            : 'لم تظهر فاتورة مسجلة لحسابك في هذا البرنامج.',
           actions:bills.length ? bills.map(action) : [tracking ? action(tracking) : {label:'متابعة الطلب',href:'/apply?tab=track'},
             {label:'مراجعة المدفوعات',href:'/dashboard?tab=payments'}]}
       }
-      // The applicant gate must not swallow a scholarship question: grants
-      // for this programme and any waiver on his own invoice are answered
-      // by name alongside the application status.
+      // Answer only the parts asked about. The applicant gate used to dump
+      // tracking, switch and status cards around every finance answer.
       const asksGrant = topics.some(t=>t.id==='scholarship') || /منح|اعفا/.test(text)
+      const asksInvoice = /فاتور|فواتير|كيف ادفع|اسدد|سداد|دفعاتي|مدفوعاتي/.test(text)
+      const asksSwitch = /تحويل|احول|اتحول|انتقل|تبديل|اغير.*(?:نمط|مسار)|بدل البشري/.test(text)
+      const asksStatus = /حالة طلب|طلبي|مقعدي|انتظار|اطلاق الدفعه|إطلاق الدفعة|كيف اسجل|كيف التحق/.test(text)
       const grants = asksGrant ? context.cards.filter(c => c.programId === record.id &&
         ['مراجعة المنحة','منحة ممتلئة'].includes(c.label)) : []
-      const waiverBills = asksGrant ? own.filter(c => c.waiver && c.label === 'مراجعة الفاتورة') : []
+      const bills = asksInvoice ? own.filter(c=>['مراجعة الفاتورة','سجل المدفوعات'].includes(c.label)) : []
+      const waiverBills = asksGrant && !asksInvoice ? own.filter(c => c.waiver && c.label === 'مراجعة الفاتورة') : []
+      const switchCard = asksSwitch ? cards.find(c=>c.label.startsWith('التحويل مجانًا')) : undefined
+      const tracking = cards.find(c=>c.label==='تتبّع الطلب')
       const grantLines = asksGrant ? [
-        ...waiverBills.map(c=>c.title+' · '+c.detail),
         ...grants.map(c=>c.title+' · '+c.detail),
+        ...waiverBills.map(c=>'إعفاء فاتورتك: '+c.title+' · '+c.detail),
         ...(grants.length || waiverBills.length ? [] :
-          [context.grantStatus === 'unverified' ? 'تعذّر التحقق من منح هذا البرنامج الآن. راجع نموذج الطلب أو أعد المحاولة.'
+          [context.grantStatus === 'disabled' ? 'قائمة المنح غير مفعّلة في بيئة المعاينة هذه، فلا أستطيع تسمية منح منها الآن.'
+            : context.grantStatus === 'unverified' ? 'تعذّر التحقق من منح هذا البرنامج الآن، فلا أستطيع تأكيد وجود منحة أو عدمها.'
             : 'لا تظهر منحة متاحة حاليًا لهذا البرنامج. المنحة لا تُحجز بالسؤال عنها، وتُصدر بقرار الإدارة.']),
       ] : []
-      return { desk: asksGrant ? 'finance-scholarships' : 'admissions-officer', intent: asksGrant ? 'scholarship' : 'status',
-        answer: [title, ...cards.map(c=>c.title+' · '+c.detail), ...grantLines,
-        ...(topics.length > 1 ? topics.filter(t=>t.id!=='scholarship').map((t,i)=>(i+1)+') '+t.title+' · '+(review?'بعد تأكيد السداد وتفعيل البرنامج':status)) : onlyPending && !asksGrant ? [] : [status])].join('\n'),
-        actions: [...grants.filter(c=>c.label==='مراجعة المنحة').map(action), ...(cards.length ? cards.map(action) : [{label:'متابعة الطلب',href:'/apply?tab=track'}])] }
+      const sections: { at: number; lines: string[] }[] = []
+      const at = (pattern: RegExp) => { const found = text.search(pattern); return found < 0 ? Number.MAX_SAFE_INTEGER : found }
+      if (asksGrant) sections.push({ at: at(/منح|اعفا/), lines: grantLines })
+      if (asksInvoice) sections.push({ at: at(/فاتور|فواتير|كيف ادفع|اسدد|سداد|دفعاتي|مدفوعاتي/),
+        lines: bills.length ? bills.map(c=>c.title+' · '+c.detail)
+          : ['لم تظهر فاتورة مسجلة لحسابك في هذا البرنامج.'] })
+      if (asksSwitch) sections.push({ at: at(/تحويل|احول|اتحول|انتقل|تبديل|اغير|بدل البشري/),
+        lines: [switchCard ? switchCard.detail : 'لا يظهر خيار تحويل مؤكد لهذا الحساب والبرنامج الآن.'] })
+      if (/وين اروح|اين اذهب|أين أذهب|وين مكتب/.test(text)) sections.push({ at: 0,
+        lines: ['مكانك الآن مكتب القبول والمالية لمتابعة طلبك، لأن برنامجك لم يبدأ بعد.', tracking ? tracking.detail : status] })
+      if (/تقسيط|استرداد|استرجاع/.test(text)) {
+        const plans = own.filter(c=>['خطة الرسوم والتقسيط','حالة التقسيط'].includes(c.label))
+        const paidBills = own.filter(c=>['سجل المدفوعات','مراجعة الفاتورة'].includes(c.label))
+        sections.push({ at: at(/تقسيط|استرداد|استرجاع/), lines: [
+          ...(plans.length ? plans.map(c=>c.detail) : ['لا تظهر خطة تقسيط مرتبطة بهذا الطلب؛ التقسيط يحتاج طلبًا واعتماد الإدارة.']),
+          ...(/استرداد|استرجاع/.test(text) ? [paidBills.length
+            ? 'فواتيرك: ' + paidBills.map(c=>c.title+' · '+c.detail).join('؛ ') + '. الاسترداد لا يُعتمد تلقائيًا؛ يحتاج قرار الإدارة.'
+            : 'لا تظهر فاتورة مدفوعة في سجلك لهذا البرنامج، فلا يوجد مبلغ مدفوع لاسترداده. الاسترداد لا يُعتمد تلقائيًا.'] : []),
+        ] })
+      }
+      const otherTopics = topics.filter(t=>!['scholarship','pay','where','installments'].includes(t.id))
+      if (asksStatus || (!sections.length && !otherTopics.length)) sections.push({ at: at(/حالة طلب|طلبي|مقعدي|انتظار|اطلاق|إطلاق|كيف اسجل|كيف التحق/),
+        lines: [title, tracking ? tracking.detail : status,
+          record.state === 'waiting' ? 'عند إطلاق الدفعة سيصلك إشعار وتبدأ الدراسة من حسابك.' :
+          record.state === 'unpaid' ? 'راجع فاتورتك من المالية لإتمام السداد وتفعيل الطلب.' : ''] })
+      for (const topic of otherTopics) sections.push({ at: Number.MAX_SAFE_INTEGER,
+        lines: [topic.title+': '+(review ? 'يبدأ بعد تأكيد السداد وتفعيل البرنامج، ولا يظهر سجل له قبل ذلك.'
+          : record.state === 'waiting' ? 'لم تبدأ الدراسة بعد، فيبدأ هذا السجل بعد إطلاق الدفعة وتفعيل حسابك في البرنامج.'
+          : record.state === 'unpaid' ? 'يبدأ بعد إتمام السداد وتفعيل الطلب، ولا يظهر سجل له قبل ذلك.'
+          : status)] })
+      sections.sort((a,b)=>a.at-b.at)
+      const relevantActions = [
+        ...grants.filter(c=>c.label==='مراجعة المنحة').map(action),
+        ...bills.map(action), ...waiverBills.map(action),
+        ...(switchCard ? [action(switchCard)] : []),
+        ...(asksStatus && tracking ? [action(tracking)] : []),
+      ].filter((item,index,all)=>all.findIndex(other=>other.href===item.href && other.label===item.label)===index)
+      return { desk: asksGrant || asksInvoice ? 'finance-scholarships' : 'admissions-officer',
+        intent: [asksGrant && 'scholarship', asksInvoice && 'payment-history', asksSwitch && 'switch-study',
+          !asksGrant && !asksInvoice && !asksSwitch && 'status'].filter(Boolean).join('+'),
+        answer: sections.flatMap(section=>section.lines).join('\n'),
+        actions: relevantActions.length ? relevantActions : [{label:'متابعة الطلب',href:'/apply?tab=track'}] }
     }
     if (record.state && /مواعيدي|جدول دراستي/.test(text)) {
       if (record.state==='EXPIRED') return {desk:'academic-supervisor',intent:'schedule',
@@ -947,5 +1005,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     if (door[intent]) actions.push(door[intent])
   }
   const guidance = context.name ? advice.replace(/سجّل الدخول بحساب الخريج وافتح|سجّل الدخول وافتح/g, 'افتح') : advice
-  return { desk, intent, actions, researcher, answer: [...facts, guidance].join('\n') }
+  const asksHow = /كيف|خطوات|طريقه|اجراءات|كود|رمز|استفيد|اقدم|تقديم|اسجل|ادفع|اسدد|تحقق|اعتماد|انتظار|شروط|وثائق|مستندات|ماذا افعل|شو اعمل|بعدين|نسيت|استعاد|استرداد|تقسيط|اختبر|امتحان|التماس|انتهي|اعيد|اعترض|درجتي/.test(text)
+  return { desk, intent, actions, researcher,
+    answer: dedupeLines([...facts, ...(!facts.length || asksHow ? [guidance] : [])].flatMap(part=>part.split('\n'))).join('\n') }
 }

@@ -168,7 +168,7 @@ describe('campus context isolation', () => {
         assert.equal(view.role,!visitor?'GUEST':visitor.status==='DISABLED'?'DISABLED':visitor.role==='SUPERVISOR'?'SUPERVISOR':'UNVERIFIED')
         if(visitor?.role==='SUPERVISOR') assert.match(view.staffSummary,/تسجيلات جارية 0 .*المعلقة 0$/)
         assert.ok(!JSON.stringify(view).includes('assigned-student'))
-        assert.equal(view.grantStatus,'unverified')
+        assert.equal(view.grantStatus,'disabled')
         assert.equal(view.programs.length,0)
         assert.equal(view.cards.length,2)
         assert.ok(view.cards.some(c=>c.label==='أنماط الدراسة والدفعة'))
@@ -211,7 +211,7 @@ describe('campus context isolation', () => {
       assert.deepEqual(scoped.cards.filter(c=>c.completionId).map(c=>[c.completionId,c.title]),[['legacy','Older completion']])
       const bill = scoped.cards.find(c=>c.title==='فاتورة direct')
       assert.equal(bill?.programId,'p2')
-      assert.equal(bill?.detail,'Course B · 39.00 USD')
+      assert.equal(bill?.detail,'Course B · الإجمالي 39.00 USD · المدفوع 0.00 USD · المتبقي 0.00 USD')
       assert.ok(!scoped.cards.some(c=>c.title==='فاتورة foreign'||c.title==='فاتورة conflict'))
       includeFinanceFixtures = false
       manyUnpaid = true
@@ -294,7 +294,7 @@ describe('campus context isolation', () => {
       assert.ok(personal.cards.some(c=>c.href==='/dashboard/program/p1?tab=thesis' && c.detail==='مطلوب تعديل البحث'))
       assert.deepEqual(personal.cards.filter(c=>c.desk==='academic-supervisor').map(c=>c.detail),['approval pending'])
       assert.equal(personal.cards.filter(c=>c.title==='Grant').length,1)
-      assert.ok(personal.cards.some(c=>c.href.endsWith('invoice=I%261') && c.detail.includes('2.35 USD')))
+      assert.ok(personal.cards.some(c=>c.href.endsWith('invoice=I%261') && c.detail.includes('الإجمالي 2.35 USD') && c.detail.includes('المدفوع 0.00 USD') && c.detail.includes('المتبقي 2.35 USD') && c.detail.includes('غير مدفوعة') && c.detail.includes('الاستحقاق: غير مسجل')))
       assert.ok(!/hidden|other|s1@test|admissionId/.test(JSON.stringify(personal)))
       for (const requirement of [false, null]) {
         researchRequired = requirement

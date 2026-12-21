@@ -144,7 +144,45 @@ describe('grounded campus replies (no canned templates)', () => {
       question: 'شو في منح لبرنامجي؟', programId: 'p1' }, waiting)!
     expect(reply.answer).toContain('منحة التفوق')
     expect(reply.answer).toContain('خصم 25٪')
-    expect(reply.answer).toContain('بانتظار إطلاق الدفعة')
+    expect(reply.answer).not.toContain('بانتظار إطلاق الدفعة')
+  })
+
+  test('waiting finance reply answers grants and invoices without stacking account state', () => {
+    const financeWaiting: CampusContext = { ...waiting, grantStatus: 'verified',
+      cards: waiting.cards.filter(c => c.label !== 'مراجعة المنحة') }
+    const grantsOnly = answerCampusQuestion({ desk: 'finance-scholarships',
+      question: 'هل توجد منح أو إعفاءات؟', programId: 'p1' }, financeWaiting)!
+    expect(grantsOnly.answer).toContain('لا تظهر منحة متاحة حاليًا لهذا البرنامج')
+    expect(grantsOnly.answer).not.toContain('التحويل مجانًا')
+    expect(grantsOnly.answer).not.toContain('مقعد انتظار')
+    expect(grantsOnly.answer).not.toContain('بانتظار إطلاق الدفعة')
+
+    const both = answerCampusQuestion({ desk: 'finance-scholarships',
+      question: 'شو في منح وشو فواتيري؟', programId: 'p1' },
+      { ...waiting, cards: [...waiting.cards,
+        { desk: 'finance-scholarships', programId: 'p1', title: 'فاتورة AACT-INV-9',
+          detail: 'دبلوم الإدارة · رسوم دراسية · الإجمالي 1200.00 USD · المدفوع 0.00 USD · المتبقي 1200.00 USD · غير مدفوعة · الاستحقاق: غير مسجل',
+          label: 'مراجعة الفاتورة', href: '/dashboard?tab=payments&invoice=AACT-INV-9' }] })!
+    expect(both.answer.indexOf('منحة التفوق')).toBeLessThan(both.answer.indexOf('فاتورة AACT-INV-9'))
+    expect(both.answer).toContain('المتبقي 1200.00 USD')
+    expect(both.answer).not.toContain('التحويل مجانًا')
+    expect(both.answer).not.toContain('مقعد انتظار')
+
+    const noInvoices = answerCampusQuestion({ desk: 'finance-scholarships',
+      question: 'شو فواتيري؟', programId: 'p1' }, waiting)!
+    expect(noInvoices.answer).toContain('لم تظهر فاتورة مسجلة لحسابك في هذا البرنامج')
+    expect(noInvoices.answer).not.toContain('التحويل مجانًا')
+    expect(noInvoices.answer).not.toContain('منحة التفوق')
+  })
+
+  test('grant list does not append the full procedure unless asked how', () => {
+    const list = answerCampusQuestion({ desk: 'finance-scholarships',
+      question: 'شو في منح متاحة؟' }, guest)!
+    expect(list.answer).toContain('منحة التفوق')
+    expect(list.answer).not.toContain('تفقّد بريدك')
+    const how = answerCampusQuestion({ desk: 'finance-scholarships',
+      question: 'كيف أستفيد من المنحة وأدخل الكود؟' }, guest)!
+    expect(how.answer).toContain('الكود')
   })
 
   test('composite keeps scholarship section for an active student', () => {

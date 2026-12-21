@@ -34,7 +34,7 @@ export type CampusProgram = { officeAppointment?:ScheduleEntry; researchRequired
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
 type CampusCard = { recordType?: 'semester-appeals'; ceremonyReceived?:boolean; completionId?:string; proofPending?:boolean; reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
-export type CampusContext = { personalMeetings?:ScheduleEntry[] | null; role?:string; supervisorDirectorAccess?:boolean; staffSummary?:string; staffFacts?:Record<string,string>; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified'; todayTasks?: CampusTodayTask[] }
+export type CampusContext = { personalMeetings?:ScheduleEntry[] | null; role?:string; supervisorDirectorAccess?:boolean; staffSummary?:string; staffFacts?:Record<string,string>; admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' | 'disabled'; todayTasks?: CampusTodayTask[] }
 
 export const applicationLabels: Record<string, string> = {
   UPLOADING_DOCUMENTS: 'رفع المستندات', AWAITING_FEE: 'بانتظار رسوم التقديم', UNDER_REVIEW: 'قيد الدراسة',
@@ -43,7 +43,7 @@ export const applicationLabels: Record<string, string> = {
   RESULT_APPROVED: 'تم اعتماد النتيجة', CERTIFIED: 'تم إصدار الشهادة', REJECTED: 'غير مقبول', PENDING: 'تم التقديم',
 }
 
-async function publicCards(): Promise<{ cards: CampusCard[]; grantStatus: 'verified' | 'unverified' }> {
+async function publicCards(): Promise<{ cards: CampusCard[]; grantStatus: 'verified' | 'unverified' | 'disabled' }> {
   const programs = await db.program.findMany({
     where: { active: true, registrationStatus: 'OPEN' },
     select: { id: true, slug: true, titleAr: true, titleEn: true, price: true, category: true, credentialType: true, active: true, registrationStatus: true, admissionRules: true },
@@ -74,7 +74,7 @@ async function publicCards(): Promise<{ cards: CampusCard[]; grantStatus: 'verif
     !['SERVICE', 'ACCREDITATION'].includes(p.category) && p.credentialType !== 'SERVICE',
   ).map(program => [program.id, program]))
   // A disabled feed cannot establish that the academy has no active grants.
-  if (!scholarshipOrganizationEnabled()) return { cards: offers, grantStatus: 'unverified' }
+  if (!scholarshipOrganizationEnabled()) return { cards: offers, grantStatus: 'disabled' }
   if (!eligible.size) return { cards: offers, grantStatus: 'verified' }
 
   const now = new Date()
@@ -273,7 +273,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       status: { in: statuses },
     },
     select: { refundClaim: { select: { amountCents: true, currency: true, refundRequest: { select: { status: true, dueCents: true, currency: true, dueBy: true } } } }, proofs: { orderBy: { createdAt: 'desc' }, take: 1, select: { status: true } },
-      status:true, receiptNo:true, invoiceNo: true, waiverStatus: true, amount: true, amountCents: true, currency: true, admissionId: true,
+      status:true, receiptNo:true, invoiceNo: true, purpose:true, description:true, waiverStatus: true, amount: true, amountCents: true, originalAmount:true, originalAmountCents:true, waivedAmount:true, waivedAmountCents:true, paidAt:true, createdAt:true, currency: true, admissionId: true,
       enrollmentId: true, enrollment: { select: { userId: true, programId: true, program: { select: { titleAr: true } } } } },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 21,
   })
@@ -361,11 +361,25 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       kind:'payment',programId:paymentProgramId,resourceId:invoice.invoiceNo,title:'مراجعة فاتورة '+invoice.invoiceNo,
       programTitle:application?.program || registered?.program.titleAr || undefined,
     })
-    const amount = invoice.amountCents == null ? invoice.amount : invoice.amountCents / 100
+    const cents = (value: number | null | undefined, fallback: number | null | undefined) =>
+      value != null ? value : Math.round((fallback ?? 0) * 100)
+    const currentCents = cents(invoice.amountCents, invoice.amount)
+    const totalCents = cents(invoice.originalAmountCents, invoice.originalAmount) || currentCents
+    const waivedCents = cents(invoice.waivedAmountCents, invoice.waivedAmount) ||
+      (invoice.status === 'WAIVED' ? totalCents : 0)
+    const paidCents = invoice.status === 'PAID' ? currentCents : 0
+    const remainingCents = invoice.status === 'UNPAID' ? currentCents : 0
+    const money = (value: number) => (value / 100).toFixed(2) + ' ' + invoice.currency
+    const purpose = ({ APPLICATION_FEE: 'رسوم التقديم وحجز المقعد', TUITION: 'رسوم دراسية',
+      ACCREDITATION_APP: 'رسوم طلب الاعتماد', ACCREDITATION: 'رسوم الاعتماد', OTHER: invoice.description || 'رسوم أخرى' } as Record<string,string>)[invoice.purpose] || invoice.description || invoice.purpose
     cards.push({
       desk: 'finance-scholarships', title: 'فاتورة ' + invoice.invoiceNo, proofPending,
       waiver: invoice.status !== 'UNPAID' ? undefined : invoice.waiverStatus === 'REQUESTED' ? 'REQUESTED' : invoice.waiverStatus === 'VERIFIED' ? 'VERIFIED' : undefined,
-      detail: [application?.program || registered?.program.titleAr, amount.toFixed(2) + ' ' + invoice.currency,
+      detail: [application?.program || registered?.program.titleAr, purpose,
+        'الإجمالي ' + money(totalCents), 'المدفوع ' + money(paidCents),
+        waivedCents ? 'المعفى ' + money(waivedCents) : '', 'المتبقي ' + money(remainingCents),
+        invoice.status === 'UNPAID' ? 'الاستحقاق: غير مسجل' : '',
+        invoice.paidAt ? 'تاريخ السداد ' + new Date(invoice.paidAt).toLocaleDateString('ar', { timeZone: 'Asia/Gaza' }) : '',
         invoice.status === 'PAID' ? 'مدفوعة' + (invoice.receiptNo ? ' · إيصال ' + invoice.receiptNo : '') +
           (invoice.refundClaim?.refundRequest ? ' · ' + (({
             REQUESTED: 'طلب الاسترداد قيد مراجعة الإدارة ولم يُصرف بعد · حصة هذه الفاتورة ' + (invoice.refundClaim.amountCents / 100).toFixed(2) + ' ' + invoice.refundClaim.currency,
