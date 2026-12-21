@@ -65,15 +65,17 @@ export function useVisitData(onClear?: () => void) {
         return true;
       }, request.signal);
     };
+    // Mount already reads the account. A normal pageshow may arrive after typing starts.
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) refresh(); };
     void refresh();
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("pagehide", clear);
-    window.addEventListener("pageshow", refresh);
+    window.addEventListener("pageshow", restore);
     return () => {
       controller?.abort();
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("pagehide", clear);
-      window.removeEventListener("pageshow", refresh);
+      window.removeEventListener("pageshow", restore);
     };
   }, [version, onClear]);
   return { data, retry: () => update(n => n + 1) };
@@ -139,7 +141,7 @@ function ReplySource({ reply }: { reply: ReplyText }) {
   return reply.source ? <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "تعذّر صياغة الذكاء الآن" + (failure ? " — " + failure : "")}</div> : null;
 }
 function ReplyBody({ reply }: { reply: ReplyText }) {
-  if (reply.source !== "ai") return reply.answer;
+  if (reply.source !== "ai") return <p>{reply.answer}</p>;
   return reply.answer.split("\n\nشرح إضافي\n").map((part, i) => i === 0
     ? <p key={i} className="text-base leading-7 text-white">{part}</p>
     : <div key={i} className="mt-3 border-t border-white/20 pt-2"><strong className="block text-teal-200">شرح إضافي</strong>{part}</div>);
@@ -387,7 +389,8 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
       {retryQuestion && <button type="button" disabled={pending}
         className="mb-2 block min-h-11 rounded-lg border border-amber-300/60 px-3 py-2 text-amber-100"
         onClick={() => void ask(retryQuestion)}>أعد محاولة نفس السؤال</button>}
-      {reply.schedule?.length ? <CampusSchedule rows={reply.schedule} office={openMeetings}/> : <ReplyBody reply={reply}/>}
+      <ReplyBody reply={reply}/>
+      {reply.schedule?.length ? <CampusSchedule rows={reply.schedule} office={openMeetings}/> : null}
       {hall && openHall && <div className="my-2 flex flex-wrap gap-2">
         <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={()=>openHall(hall,false)}>فتح {hall.role}</button>
         {canWalk && <button type="button" className="rounded-lg bg-white/10 p-2" onClick={()=>openHall(hall,true)}>دلّني مشيًا إلى {hall.role}</button>}

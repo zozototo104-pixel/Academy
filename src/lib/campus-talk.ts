@@ -429,19 +429,17 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const wantsDocument = explicitCertificateDocument(text)
   const topics = compositeTopics.filter(t => t.match.test(text))
   const directMeeting = /لقاء|اجتماع|مقابل[هة] مع|موعد.{0,15}(?:دكتور|مشرف|محاضر|استاذ)/.test(text)
-  // A registered visitor's claimed personal invitations are his too
-  // (Codex coordination on d5eb5e9); studentSchedule stays Codex's file,
-  // so until it covers VISITOR the talk path reads the same account
-  // invitations from context, and an unreadable read (null) is stated,
-  // never reported as «no invitation».
-  if ((context.role === 'STUDENT' || context.role === 'VISITOR') && directMeeting &&
-      !/امتحان|واجب|اختبار|شهاد|تخرج|مناقش|فاتور|تقسيط|درس|وحدات|منح|دفع|مشكلة/.test(text) &&
-      !/محاضراتي|محاضرتي|محاضرات الدفع/.test(text)) {
+  // Visitors have no cohort. For personal calendar questions only, show their
+  // claimed invitations under their own label, never as program lectures.
+  const visitorCalendar = context.role === 'VISITOR' &&
+    topics.length === 1 && topics[0].id === 'lecture' &&
+    /محاضراتي|محاضرتي|(?:عندي|الي|علي)\s+(?:من\s+)?محاضر|محاضر(?:ات|ة|ه)\s+(?:الي|عندي)/.test(text) &&
+    !/كيف|شلون|ازاي|تسجيل|مسجل|شريح|فيديو|ملفات|بدون|ما بدي|لا اريد|مش حاب|باستثناء/.test(text)
+  const personalMeeting = directMeeting && !/محاضراتي|محاضرتي|محاضرات الدفع/.test(text)
+  if ((context.role === 'STUDENT' || context.role === 'VISITOR') && (personalMeeting || visitorCalendar) &&
+      !/امتحان|واجب|اختبار|شهاد|تخرج|مناقش|فاتور|تقسيط|درس|وحدات|منح|دفع|مشكلة/.test(text)) {
     const program = record?.state === 'active' ? record : undefined
-    const own = studentSchedule(context,program)
-    const schedule = own.length || context.role !== 'VISITOR' ? own
-      : [...(context.personalMeetings ?? [])].sort((a,b) =>
-          Number(!!a.pending)-Number(!!b.pending) || Date.parse(a.startsAt)-Date.parse(b.startsAt))
+    const schedule = studentSchedule(context, program)
     const next = schedule[0]
     if (next) return { desk:'lecturer', intent:'personal-meetings', schedule,
       answer:next.kind+' · '+next.detail, actions:[{label:next.label,href:next.href}] }
