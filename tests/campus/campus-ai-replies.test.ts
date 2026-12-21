@@ -165,6 +165,7 @@ test('/api/campus/talk composes one masked AI answer for every role; PII is cut,
     mock.module('@/lib/text-ai', () => ({
       textAiComplete: async input => {
         calls++
+        if(input.system.includes('مخطط دلالي')) return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
         assert.equal(input.confirmedFreeOnly, undefined)
         assert.equal(input.storedFreeRankingOnly, undefined)
         assert.ok(!/987|PRIVATE_NAME|رقم هويتي/.test(JSON.stringify(input)))
