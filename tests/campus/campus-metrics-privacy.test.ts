@@ -24,7 +24,12 @@ test('campus diagnostics rejects non-admin before reading metrics and selects di
       reads++
       assert.deepEqual(args.select,{key:true,value:true})
       assert.ok(args.where.key.in.every(key=>/^CAMPUS_TOTAL_2026-12_.+_(visit|ai|records)$/.test(key)))
-      return [{key:'CAMPUS_TOTAL_2026-12_reception_ai',value:'7'}]
+      assert.equal(new Set(args.where.key.in).size,args.where.key.in.length)
+      return [
+        {key:'CAMPUS_TOTAL_2026-12_reception_ai',value:'7'},
+        {key:'CAMPUS_TOTAL_2026-12_faculty-exams_ai',value:'3'},
+        {key:'CAMPUS_TOTAL_2026-12_faculty-exams_records',value:'2'},
+      ]
     }}}}))
     const { GET }=await import('./src/app/api/campus/metrics/route')
     for (role of [null,'STUDENT','SUPERVISOR']) assert.equal((await GET(new Request('https://local.invalid/api/campus/metrics'))).status,403)
@@ -35,7 +40,9 @@ test('campus diagnostics rejects non-admin before reading metrics and selects di
     assert.equal(reads,1)
     assert.match(response.headers.get('cache-control'),/no-store/)
     const body=await response.json()
-    assert.equal(body.totals.ai,7)
+    assert.equal(body.totals.ai,10)
+    assert.equal(body.totals.records,2)
+    assert.equal(body.offices.filter(office=>office.id==='faculty-exams').length,1)
     assert.deepEqual(Object.keys(body),['month','offices','totals'])
   `],{cwd:process.cwd()})
   expect({code:run.exitCode,stderr:run.stderr.toString()}).toEqual({code:0,stderr:''})
