@@ -285,8 +285,8 @@ export function ExamView() {
         const examType = activeExamKind === 'final' ? 'PROGRAM' : 'UNIT'
         const scope = d.exam.draftScope
         const localKey = scope ? localDraftKey(scope) : null
-        // Unscoped backups cannot be attributed to the signed-in student.
-        try { window.localStorage.removeItem(`aact-exam-draft:${examType}:${activeExamId}`) } catch { /* storage disabled */ }
+        // Do not read or remove unscoped backups: this browser might be shared.
+        // Only the exact attempt key below can supply an alternative.
         function localBackup() {
           if (!scope || !localKey) return null
           try { return readScopedAnswers(scope, JSON.parse(window.localStorage.getItem(localKey) || 'null')) }
