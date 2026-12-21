@@ -114,7 +114,7 @@ describe('campus context isolation', () => {
           return assessments.filter(r=>q.where.admissionId.in.includes(r.admissionId)).slice(0,q.take).map(r=>({...r,attempts:[]}))
         }},
         reopenAppeal:{findMany:()=>{ if(!manyInstallments) throw Error('not mocked'); return Promise.resolve([]) }},
-        programExtensionRequest:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{enrollmentId:'en1',programId:'p1',semester:null,status:'PENDING',requestedDays:30}] }},
+        programExtensionRequest:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{enrollmentId:'en1',programId:'p1',semester:null,status:'PENDING',requestedDays:30,grantedDays:20,validUntil:new Date('2027-01-15T12:00:00Z'),adminNote:null}] }},
         tuitionInstallmentAppeal:{findMany:async q=>{
           assert.equal(q.take,6)
           if(!manyInstallments) return []
@@ -189,7 +189,7 @@ describe('campus context isolation', () => {
       assert.ok(scoped.cards.find(c=>c.title==='فاتورة new0')?.detail.includes('طلب الاسترداد قيد مراجعة الإدارة ولم يُصرف بعد'))
       assert.ok(scoped.cards.find(c=>c.title==='فاتورة new1')?.detail.includes('رُفض طلب الاسترداد وبقي الإيصال قائمًا'), scoped.cards.find(c=>c.title==='فاتورة new1')?.detail)
       assert.ok(scoped.cards.find(c=>c.title==='فاتورة new2')?.detail.includes('صُرف الاسترداد'))
-      assert.ok(scoped.cards.some(c=>c.label==='حالة طلب التجديد أو التمديد' && c.detail.includes('قيد مراجعة الإدارة') && c.detail.includes('30 يومًا')))
+      assert.ok(scoped.cards.some(c=>c.label==='حالة طلب التجديد أو التمديد' && c.detail.includes('قيد مراجعة الإدارة') && c.detail.includes('30 يومًا') && c.detail.includes('المدة المعتمدة 20 يومًا') && c.detail.includes('سارٍ حتى '+new Intl.DateTimeFormat('ar',{dateStyle:'medium',timeZone:'Asia/Gaza'}).format(new Date('2027-01-15T12:00:00Z')))))
       assert.ok(scoped.cards.some(c=>c.title==='فواتير مدفوعة أو معفاة أقدم غير معروضة هنا'))
       assert.ok(!scoped.cards.some(c=>c.title==='فواتير غير مدفوعة أقدم غير معروضة هنا'))
       assert.equal(scoped.cards.find(c=>c.label==='مراجعة الفاتورة')?.title,'فاتورة I&1')
