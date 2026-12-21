@@ -1,4 +1,4 @@
-import { composeCampusReply } from './campus-agent'
+import { composeCampusReply, typedFactsFromAuthorizedReply } from './campus-agent'
 import type { answerCampusQuestion } from './campus-talk'
 
 type RecordReply = NonNullable<ReturnType<typeof answerCampusQuestion>>
@@ -22,21 +22,15 @@ function publicQuestion(question: string) {
 export async function composeStudyRecord(question: string, record: RecordReply) {
   const fact = record.answer.trim()
   if (!fact) return null
-  // The shared composer requests confirmed-free models only. Let the
-  // platform's router resolve stored rankings or saved eligible providers.
-  // Keep the entire verified result together. Swapping two independent
-  // placeholders could associate the wrong attempt count with an exam.
-  const slot = '«بيان أكاديمي محمي»'
+  // Same semantic planner + typed-fact composer as the campus. Each
+  // authorized record line is its own protected fact; never paste the
+  // whole record back through one slot.
   const result = await composeCampusReply(
-    {
-      desk: 'academic-supervisor',
-      question: publicQuestion(question) +
-        '؟ صغ جوابًا مباشرًا لسؤالي وضع تفاصيل السجل المحمية في مكانها مرة واحدة. لا تستنتج حالة أو نتيجة من الرمز.',
-    },
-    { desk: record.desk, intent: record.intent, answer: slot },
+    { desk: 'academic-supervisor', question: publicQuestion(question) },
+    record,
+    undefined,
+    { toolExecutor: async plan => typedFactsFromAuthorizedReply(record, plan) },
   )
-  if (result.source !== 'ai') return null
-  const parts = result.answer.split(slot)
-  if (parts.length !== 2 || !/\p{L}/u.test(parts.join('')) || /\{\{F/.test(result.answer)) return null
-  return parts.join(fact)
+  if (result.source !== 'ai' || /\{\{F/.test(result.answer)) return null
+  return result.answer
 }

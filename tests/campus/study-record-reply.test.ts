@@ -32,8 +32,9 @@ test('platform chat uses the authorized program in text, streamed and voice repl
       providerCalls++
       if(down) throw Error('offline')
       assert.doesNotMatch(JSON.stringify(options),/private-user|حاسوب|روبوت|الفيزياء|الفاتورة|بيان سري|المتبقي/)
+      if(options.system.includes('مخطط دلالي')) return JSON.stringify({tools:[{name:'exams.attempts'}],excluded:[]})
       assert.match(options.history[0].text,/محاولة/)
-      return 'بالنسبة للمحاولات، هذه تفاصيل كل امتحان. {{F1}}'
+      const tokens=[...options.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]); return 'بالنسبة للمحاولات، هذه تفاصيل كل امتحان. '+tokens.join(' ')
     }}))
     mock.module('@/lib/campus-context',()=>({readCampusContext:async()=>({
       role:'STUDENT',name:'بيان سري',
@@ -71,7 +72,7 @@ test('platform chat uses the authorized program in text, streamed and voice repl
       assert.equal(writes.at(-1).content,answer)
     }
     assert.equal((await ask({programId:'غير متاح'})).status,403)
-    assert.equal(providerCalls,3)
+    assert.equal(providerCalls,6) // planner + composer per turn
     down=true
     for (const opts of [{stream:true},{mode:'VOICE'}]){
       const outage=await ask(opts)
