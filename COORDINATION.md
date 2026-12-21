@@ -5453,3 +5453,30 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 - **الرأس/المعاينة:** #248 على `f257049` مسودة، CI 14 ناجحة/4 متخطاة/3 جارية/0 فشل عند الفحص، ومعاينته نجحت: https://academy-kguh54ig7-raqaba.vercel.app/campus (محمية بتسجيل Vercel؛ فحص API مباشر من خارج المتصفح محجوب بحماية النشر، وموصّل Neon قطع الاتصال).
 - **فحص كود على الرأس نفسه:** context 4/4، account-doors 48/48، today 5/5، talk 21/21، access 1/1، study-hall 3/3 — كل ملف بتشغيل مستقل. هذا دليل كود لا ضغط واجهة حي.
 - **المتبقي لضغط الواجهة:** بطاقة إدخال آمن واحدة على نطاق المعاينة الثابت أعلاه لحساب `campus247-human@aact.test` أولًا ثم باقي الخمسة تباعًا على النطاق نفسه؛ كلمات البذرة صحيحة فلا إعادة تهيئة. لا دمج/إنتاج/بيانات حقيقية.
+
+## أنتيغرافيتي — تسليم A1 الدفعة 2 (قاعة المحاضرة + اختبار تعافي الزائر) — 21 ديسمبر 2026
+- الدفع: `dcb8f9d8c9a96eca01a668edf4ded5163a5466e1` فوق `f2570494` على مسودة #248 (`fix/campus-gemini-live-and-tts`).
+- الملفات الستة المحجوزة فقط:
+  - `tests/e2e/campus-visitor-recovery.spec.ts`
+  - `src/components/campus/campus-seats.ts`
+  - `src/components/campus/CampusPresence.tsx`
+  - `src/components/campus/CampusJoin.tsx`
+  - `src/components/campus/CampusBoard.tsx`
+  - `tests/campus/lecture-hall-screen.test.ts` (جديد)
+- ما أُنجز:
+  1. `campus-visitor-recovery.spec.ts`: تحديث محدّد المصعد من `/^المصعد ↑/` إلى حوار `المصعد ↕` ← `المصعد · اختر الطابق` ← `الأول · الشؤون الأكاديمية` مع مساعد `tapScene` بمهلة `90_000` تحت SwiftShader دون إضعاف أي تأكيد (`attempts === 3`، `data-visitor="hidden"`، `data-floor="1"`، ثبات عنصر `<canvas>`، `sealRequests === 1`، روابط `?source=qa#directory` و`?source=qa`).
+  2. قاعة المحاضرة (`campus-seats.ts`، `CampusPresence.tsx`، `CampusJoin.tsx`، `CampusBoard.tsx`):
+     - تصدير `LECTURE_BOARD_CORNERS` و`LectureScreenRect` و`projectLectureScreen` وتعديل الكاميرا الأرثوغرافيّة للقاعة (غير وضع `study`) لإظهار اللوح الأمامي مستويًا فوق الصف الأمامي دون قصّ، وتعريض `api.screen()`.
+     - إضافة مستمع `webglcontextlost` في `campus-seats.ts` وإزالته في `dispose()` للرجوع النظيف لشبكة المقاعد عند فقدان سياق WebGL.
+     - إضافة فتحة `screen?: ReactNode` اختياريّة في `Seats` (`key="lecture-screen"`, `aria-label="شاشة قاعة المحاضرة"`) مع مزامنة `requestAnimationFrame` أثناء المشي فقط، وزر `تكبير شاشة المحاضرة` / `العودة إلى المقاعد`، وعرض بديل كامل في وضع `simple` دون إعادة تركيب الإطار.
+     - فصل صريح بين Zoom المدمج والروابط الخارجية عبر `LectureJoinMode`/`lectureJoinMode` واستخراج `EmbeddedZoomScreen` (مستمع `message` آمن ومنفصل عن تحديث `onStatus`)، مع تمريره في `Seats` من `CampusBoard.tsx` وإلغاء التشغيل فور خروج `room.join` عن `"embedded"` (دون `useEffect` زائد أو `setState` داخل أثر)، وبقاء ضوابط المحاضر (`Attendance`) والسبورة (`Drawing`) ورفع اليد ونصوص الحضور الرسمي كما هي.
+- الأدلة المحلية على الكود (فوق `b7bdcfca` ثم إعادة التحقق بعد إعادة التثبيت فوق `f2570494`):
+  - `bun run test:campus` بعد التثبيت: **402 pass / 8 skip / 0 fail** (8,979 expect، 86 ملفًا) ومنها `lecture-hall-screen.test.ts` (6/6) و`seat-feedback.test.ts` و`meeting-options.test.tsx` و`admin-tab.test.ts` و`meeting-3d-room.test.ts`.
+  - `eslint` على الملفات الستة: **0 أخطاء، 0 تحذيرات** (أُزيل تحذيرا `react-hooks/set-state-in-effect` بحراس حالة أثناء التصيير).
+  - `tsc --noEmit` (بـ `NODE_OPTIONS="--max-old-space-size=4096"`): **exit 0** قبل التثبيت وبعده.
+  - `next build` (`standalone`): **exit 0** (قبل التثبيت على نفس الملفات الستة).
+  - `tests/e2e/campus-visitor-recovery.spec.ts` على خادم محلي `127.0.0.1:3019` بـ Chromium + SwiftShader (`320×568` touch): **4/4 pass (4.1m)**.
+- حدود صريحة:
+  - التحقق الحي جرى محليًا على Chromium + SwiftShader فقط (لم يُشغَّل Zoom حي، لا كاميرا/ميكروفون، لا WebKit/iPhone فعلي، لا بيانات حقيقية).
+  - ملاحظتا موس اللاحقتان لـ A1 (إضافة حارس loopback إلى `campus-visitor-recovery.spec.ts`، ومعالجة `forceContextLoss` في سياقات WebGL الثانوية وتنوّع الشخصيات) لم تُلمسا ضمن هذه الدفعة وتبقيان بندًا لاحقًا.
+  - لا دمج، لا إنتاج، لا فرع جديد، لا دفع قسري، لا لمس لأي `stash`.
