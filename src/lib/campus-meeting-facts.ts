@@ -38,7 +38,9 @@ export async function readCampusMeetingFacts(programId?: string, kind: CampusMee
             meeting: { status: 'SCHEDULED', endsAt: { gte: now } },
           },
           select: { meeting: { select: { title: true, status: true, startsAt: true, endsAt: true } } },
-          orderBy: [{ meeting: { startsAt: 'asc' } }, { id: 'asc' }], take: LIMIT + 1,
+          // Multiple valid claims for one meeting consume a single calendar slot.
+          distinct: ['meetingId'],
+          orderBy: [{ meeting: { startsAt: 'asc' } }, { meetingId: 'asc' }, { id: 'asc' }], take: LIMIT + 1,
         })
         return { meetings: rows.slice(0, LIMIT).flatMap(({ meeting }): PersonalMeeting[] => {
           if (meeting.endsAt <= meeting.startsAt) return []

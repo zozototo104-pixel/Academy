@@ -7,10 +7,9 @@ export async function accountMeetings(userId: string, now = new Date(), startsTh
   const invites = await db.adminMeetingInvite.findMany({
     where: {
       claimedByUserId: userId,
-      // Campus reminders need current invitations before applying the list cap.
+      // Filter before choosing one usable claim per meeting, including in My meetings.
+      revokedAt: null, expiresAt: { gt: now },
       ...(startsThrough ? {
-        revokedAt: null,
-        expiresAt: { gt: now },
         meeting: { status: { not: 'CANCELLED' as const }, startsAt: { lte: startsThrough }, endsAt: { gt: now } },
       } : {}),
     },
@@ -21,8 +20,9 @@ export async function accountMeetings(userId: string, now = new Date(), startsTh
         provider: true, hostName: true, status: true,
       } },
     },
+    distinct: ['meetingId'],
     orderBy: startsThrough
-      ? [{ meeting: { startsAt: 'asc' } }, { id: 'asc' }]
+      ? [{ meeting: { startsAt: 'asc' } }, { meetingId: 'asc' }, { id: 'asc' }]
       : { createdAt: 'desc' },
     take: 100,
   })
