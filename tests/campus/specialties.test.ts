@@ -67,7 +67,7 @@ test('lecturer explains an approved lesson and asks before choosing between simi
     }}}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>''}))
     mock.module('@/lib/open-source-llm',()=>({localChatComplete:async()=>''}))
-    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{sent=JSON.stringify(opts);if(/أي وحدة/.test(opts.history[0].text)){const t=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]);return 'أي وحدة تقصد؟ حدّد الفصل '+t.join(' ')+' حتى أشرحها لك.'}const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]);return 'في وحدة التعلم النشط بالفصل '+tokens.join(' ')+'، مثال تطبيقي من الصف: جرّب بنفسك ثم قارن نتيجتك.'}}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{sent=JSON.stringify(opts);if(/أي وحدة/.test(opts.history[0].text)){const t=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]);return 'أي وحدة تقصد؟ حدّد الفصل '+t.join(' ')+' حتى أشرحها لك.'}const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]);return 'في الوحدة المعتمدة '+tokens.join(' ')+'، مثال تطبيقي من الصف: جرّب بنفسك ثم قارن نتيجتك.'}}))
     const {answerCampusQuestion}=await import('./src/lib/campus-talk')
     const {explainCampusReply}=await import('./src/lib/campus-agent')
     const q={desk:'lecturer',programId:'p',question:'اشرحلي وحدة التعلم النشط بلهجتي'}
@@ -76,7 +76,8 @@ test('lecturer explains an approved lesson and asks before choosing between simi
     const reply=await explainCampusReply(q,answer)
     assert.match(reply.answer,/التعلم النشط/)
     assert.match(reply.answer,/مثال تطبيقي/)
-    assert.match(sent,/التعلم النشط/)
+    assert.doesNotMatch(sent,/التعلم النشط/)
+    assert.ok(sent.includes('{{F1}}'))
     assert.doesNotMatch(sent,/ON_HOST_ONLY/)
     assert.match(sent,/عربية محكية بسيطة/)
     assert.doesNotMatch(sent,/بلهجتي|اشرحلي وحدة|ON_HOST_ONLY/)
