@@ -5565,3 +5565,8 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 ## حمود — عائق فحص مرفقات الواجب على 99c1767
 - [Build على نفس الرأس](https://github.com/zozototo104-pixel/Academy/actions/runs/50773491390/job/156681693951) فشل في `Run quality checks`: حزمة تقويم المشرف أبلغت 36 فشلًا، والسجل يكرر `Export named 'readStoredFile' not found` في بديل الاختبار لمسار التخزين عند استيراد المسار. لا يعني أن 36 وظيفة إنتاجية انهارت. نسخة Vercel المطابقة ERROR؛ سببها لا يُساوى بالـCI دون سجل.
 - ضمن ملكية CH1: حافظ على تحقق نطاق المرفق؛ أصلح حدود الاستيراد أو بدائل الاختبار المعزولة، ثم شغّل حزمة تقييم المشرف كاملة، لا اختبار المرفق فقط. لم أكتب في ملفات CH1. لا دمج.
+
+## Muse — QA reset generic failure diagnosed + fix (2026-12-21)
+- Haris submitted owner code + new password on preview c219548 and got the generic «تعذر تنفيذ مسار QA المؤقت» (HTTP 500 path), not any specific guard message. Page form only renders after GET status succeeds, proving Preview + isolation + QA DB identity + five accounts/roles/ACTIVE + not-yet-used at load.
+- Root cause: `tx.$queryRaw SELECT pg_advisory_xact_lock(...)` returns PostgreSQL VOID, which Prisma $queryRaw cannot decode (same documented trap in semester-decision.ts; every other call site casts ::text or uses $executeRaw). Mocked test hid it. Transaction rolled back; no account changed, reset not consumed.
+- Fix on #248 only: cast lock result `::text`; test fixture now simulates Prisma void-decode failure. Fail-before 3 pass/4 fail, pass-after 7/7, mutation removing cast 3 pass/4 fail, restored 7/7. No page use, no merge/production.
