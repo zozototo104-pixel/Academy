@@ -37,3 +37,28 @@ test('catalog returns public open study programmes only and separates denial fro
   `], {cwd:process.cwd(),stderr:'pipe'})
   expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
 })
+
+test('catalog exposes only published USD fees and training hours, not guessed duration', () => {
+  const p = Bun.spawnSync([process.execPath, '-e', String.raw`
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+    const row={slug:'public',titleAr:'متاح',titleEn:null,category:'DIPLOMA',
+      credentialType:null,active:true,registrationStatus:'OPEN',admissionRules:{private:'do not copy'}}
+    mock.module('@/lib/db',()=>({db:{program:{findMany:async ({select}) => {
+      assert.equal(select.price,true); assert.equal(select.hours,true)
+      return [
+        {...row,price:0,hours:24},
+        {...row,slug:'public-unknown',titleAr:'بدون تفاصيل',price:null,hours:null},
+        {...row,slug:'invalid',titleAr:'قيم غير صالحة',price:-1,hours:0},
+        {...row,slug:'closed',titleAr:'مغلق',registrationStatus:'CLOSED',price:91,hours:10},
+      ]
+    }}}}))
+    const {readCampusCatalogFacts}=await import('./src/lib/campus-catalog-facts.ts')
+    assert.deepEqual(await readCampusCatalogFacts(),{status:'ok',truncated:false,programs:[
+      {title:'متاح',category:'DIPLOMA',publishedPriceUsd:0,trainingHours:24},
+      {title:'بدون تفاصيل',category:'DIPLOMA'},
+      {title:'قيم غير صالحة',category:'DIPLOMA'},
+    ]})
+  `], {cwd:process.cwd(),stderr:'pipe'})
+  expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
+})
