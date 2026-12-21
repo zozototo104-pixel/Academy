@@ -14,7 +14,7 @@ import {
   gradeAssignmentSubmission,
 } from '@/lib/supervisor-assignment-grading'
 
-import { readStoredFile } from '@/lib/storage'
+import { getFileBufferFromStorageOrBase64 } from '@/lib/storage'
 import { respondWithSupervisorAssignmentAttachment } from '@/lib/supervisor-assignment-attachment'
 
 export const runtime = 'nodejs'
@@ -173,7 +173,7 @@ export async function GET(req: NextRequest) {
           },
         }),
         assertScope: assertSupervisorScope,
-        read: readStoredFile,
+        read: getFileBufferFromStorageOrBase64,
       })
     }
     const detail = await loadSupervisorAssignmentDetail(submissionId, user)

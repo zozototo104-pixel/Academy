@@ -13,7 +13,7 @@ const fixture = () => {
   return {
     deps: {
       load: async (id: string) => id === 'submitted' ? current : null,
-      assertScope: async (user: typeof actor, submission: typeof row) => {
+      assertScope: async (user: typeof actor, submission: Pick<typeof row, 'assignment'>) => {
         checks++
         if (user.role !== 'ADMIN' && (user.id !== owner || submission.assignment.programId !== 'program-a'))
           throw Object.assign(new Error('FORBIDDEN'), { status: 403 })
