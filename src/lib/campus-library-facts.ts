@@ -88,6 +88,112 @@ function comprehensiveWindowOpen(
   return now < new Date(attempt.startedAt).getTime() + durationMin * 60_000
 }
 
+const LIBRARY_STOPWORDS = new Set([
+  'اشرحلي', 'اشرح', 'فهمني', 'مثال', 'اعطيني', 'معنى', 'معني', 'مفهوم',
+  'الدرس', 'درس', 'الوحدة', 'الوحده', 'وحدة', 'وحده',
+  'الكتاب', 'كتاب', 'كتب', 'المكتبة', 'المكتبه', 'بالمكتبة', 'بالمكتبه',
+  'الدليل', 'دليل', 'مرجع', 'مراجع', 'المادة', 'الماده', 'مادة', 'ماده',
+  'ابحث', 'ابحثلي', 'وين', 'أين', 'اين', 'شو', 'ماذا', 'ما', 'هل',
+  'في', 'عن', 'من', 'على', 'علي', 'ممكن', 'بدي', 'كيف',
+  'لخصلي', 'لخص', 'الفرق', 'بين', 'عندكم', 'متاح', 'متاحة', 'متاحه',
+  'اريد', 'أريد', 'ابي', 'أبي', 'اقرأ', 'اقرا', 'قراءة', 'قراءه',
+  'البرنامج', 'برنامج', 'هذا', 'هذه', 'التي', 'الذي',
+  'فيه', 'فيها', 'لها', 'له', 'معلومات', 'تفاصيل',
+  'المحاضرة', 'المحاضره', 'تتكلم', 'يحكي', 'بتحكي', 'انذكر',
+  'موجود', 'موجودة', 'موجوده',
+  'what', 'books', 'library', 'explain', 'about', 'the', 'for',
+])
+
+function normalizeStopword(word: string): string {
+  return word.toLowerCase().replace(/[أإآٱ]/g, 'ا').replace(/[ً-ْـ]/g, '').replace(/ة/g, 'ه')
+}
+
+const NORMALIZED_LIBRARY_STOPWORDS = new Set([...LIBRARY_STOPWORDS].map(normalizeStopword))
+
+/**
+ * Extracts meaningful search terms (with safe hamza variants) from a natural
+ * Arabic/English library question. Returns [] for generic browse queries so
+ * callers list top permitted items instead of matching the full sentence.
+ */
+export function extractLibrarySearchTerms(query: string): string[] {
+  const words = query.normalize('NFKC').match(/[\p{L}\p{N}]{2,}/gu) ?? []
+  const core: string[] = []
+  const seenCore = new Set<string>()
+  for (const raw of words) {
+    const clean = raw.replace(/[ً-ْـ]/g, '')
+    const key = normalizeStopword(clean)
+    if (clean.length < 2 || NORMALIZED_LIBRARY_STOPWORDS.has(key) || seenCore.has(key)) continue
+    seenCore.add(key)
+    core.push(clean)
+    if (core.length >= 6) break
+  }
+
+  const variants: string[] = []
+  const seen = new Set<string>()
+  const add = (value: string) => {
+    const trimmed = value.trim()
+    if (trimmed.length < 2 || seen.has(trimmed)) return
+    seen.add(trimmed)
+    variants.push(trimmed)
+  }
+
+  for (const term of core) {
+    add(term)
+    const plainHamza = term.replace(/[أإآٱ]/g, 'ا')
+    add(plainHamza)
+    if (plainHamza.startsWith('الا') && plainHamza.length > 3) {
+      add('الإ' + plainHamza.slice(3))
+      add('الأ' + plainHamza.slice(3))
+    }
+    if (variants.length >= 12) break
+  }
+  return variants.slice(0, 12)
+}
+
+export type CampusExamLockUser = {
+  id: string
+  email?: string | null
+  role?: string | null
+  emailVerifiedAt?: Date | string | null
+  status?: string | null
+}
+
+/**
+ * Returns true if the account has an active STARTED unit/program exam attempt
+ * (for verified students) or a linked comprehensive exam attempt inside its
+ * official frozen window (even before email verification). Throws on DB error
+ * so callers fail closed.
+ */
+export async function hasActiveCampusExamLock(user: CampusExamLockUser | null | undefined): Promise<boolean> {
+  if (!user) return false
+  const verified =
+    typeof user.email === 'string' && typeof user.role === 'string'
+      ? isVerifiedStudent({
+          id: user.id,
+          email: user.email,
+          role: user.role,
+          emailVerifiedAt: user.emailVerifiedAt,
+        })
+      : false
+  const [activeUnitExam, activeProgramExam, comprehensiveAttempts] = await Promise.all([
+    verified
+      ? db.examAttempt.findFirst({ where: { userId: user.id, status: 'STARTED' }, select: { id: true } })
+      : null,
+    verified
+      ? db.programExamAttempt.findFirst({ where: { userId: user.id, status: 'STARTED' }, select: { id: true } })
+      : null,
+    db.comprehensiveExamAttempt.findMany({
+      where: { status: 'STARTED', candidate: { userId: user.id } },
+      select: { startedAt: true, questionSnapshot: true, exam: { select: { durationMin: true } } },
+    }),
+  ])
+  return Boolean(
+    activeUnitExam ||
+      activeProgramExam ||
+      comprehensiveAttempts.some((attempt) => comprehensiveWindowOpen(attempt, Date.now())),
+  )
+}
+
 /**
  * Official read-only library search/explain fact reader.
  * Enforces:
@@ -111,33 +217,14 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}): Pr
 
   try {
     const user = await accessUser()
-    if (user) {
-      const verified = isVerifiedStudent(user)
-      const [activeUnitExam, activeProgramExam, comprehensiveAttempts] = await Promise.all([
-        verified
-          ? db.examAttempt.findFirst({ where: { userId: user.id, status: 'STARTED' }, select: { id: true } })
-          : null,
-        verified
-          ? db.programExamAttempt.findFirst({ where: { userId: user.id, status: 'STARTED' }, select: { id: true } })
-          : null,
-        db.comprehensiveExamAttempt.findMany({
-          where: { status: 'STARTED', candidate: { userId: user.id } },
-          select: { startedAt: true, questionSnapshot: true, exam: { select: { durationMin: true } } },
-        }),
-      ])
-      if (
-        activeUnitExam ||
-        activeProgramExam ||
-        comprehensiveAttempts.some((attempt) => comprehensiveWindowOpen(attempt, Date.now()))
-      ) {
-        return { status: 'exam_locked' }
-      }
+    if (await hasActiveCampusExamLock(user)) {
+      return { status: 'exam_locked' }
     }
 
     const paid = await allowed('library')
     const kinds: CampusLibraryKind[] =
       requestedKind === 'all' ? ['book', 'unit', 'guide'] : [requestedKind]
-    const keyword = query ? { contains: query, mode: 'insensitive' as const } : undefined
+    const searchTerms = extractLibrarySearchTerms(query)
     const items: CampusLibraryItemFact[] = []
     let truncated = false
 
@@ -168,8 +255,13 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}): Pr
             ...(programId ? { programId } : {}),
             AND: [
               books,
-              ...(keyword
-                ? [{ OR: [{ title: keyword }, { author: keyword }, { titleEn: keyword }, { program: { titleAr: keyword } }] }]
+              ...(searchTerms.length
+                ? [{
+                    OR: searchTerms.flatMap((term) => {
+                      const keyword = { contains: term, mode: 'insensitive' as const }
+                      return [{ title: keyword }, { author: keyword }, { titleEn: keyword }, { program: { titleAr: keyword } }]
+                    }),
+                  }]
                 : []),
             ],
           },
@@ -215,7 +307,14 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}): Pr
             ...units,
             id: { in: permittedIds },
             ...(programId ? { programId } : {}),
-            ...(keyword ? { OR: [{ title: keyword }, { program: { titleAr: keyword } }] } : {}),
+            ...(searchTerms.length
+              ? {
+                  OR: searchTerms.flatMap((term) => {
+                    const keyword = { contains: term, mode: 'insensitive' as const }
+                    return [{ title: keyword }, { program: { titleAr: keyword } }]
+                  }),
+                }
+              : {}),
           },
           select: {
             id: true,
@@ -284,7 +383,14 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}): Pr
             ...(programId ? { programId } : {}),
             AND: [
               guides,
-              ...(keyword ? [{ OR: [{ title: keyword }, { program: { titleAr: keyword } }] }] : []),
+              ...(searchTerms.length
+                ? [{
+                    OR: searchTerms.flatMap((term) => {
+                      const keyword = { contains: term, mode: 'insensitive' as const }
+                      return [{ title: keyword }, { program: { titleAr: keyword } }]
+                    }),
+                  }]
+                : []),
             ],
           },
           select: {

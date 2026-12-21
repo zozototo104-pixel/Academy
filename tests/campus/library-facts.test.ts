@@ -225,3 +225,172 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
   `], { cwd: process.cwd(), stderr: 'pipe' } as any)
   expect({ exit: result.exitCode, error: result.stderr.toString() }).toEqual({ exit: 0, error: '' })
 })
+
+test('extractLibrarySearchTerms and findCampusLesson handle natural Arabic queries, hamza variants, exam locks, and edition checks', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', String.raw`
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+    import { createHash } from 'node:crypto'
+
+    const hash = (s: string) => createHash('sha256').update(s).digest('hex')
+    const textEdition = (row: any) =>
+      hash(JSON.stringify(Object.entries(row).sort(([a], [b]) => a.localeCompare(b))))
+    const dummyHash = 'b'.repeat(64)
+
+    let actor: any = { id: 'stu-2', email: 'stu2@example.test', status: 'ACTIVE', role: 'STUDENT', emailVerifiedAt: new Date() }
+    let hasActiveUnitExam = false
+    let comprehensive: any[] = []
+    let failLock = false
+    let editionAuthorized = true
+    const capturedBookWheres: any[] = []
+    const capturedUnitWheres: any[] = []
+
+    const activeLearningUnit = {
+      id: 'unit-active',
+      title: 'التعلم النشط',
+      summary: 'يشرح التعلم النشط خطوات إشراك المتعلم.',
+      content: '[]',
+      objectives: '[]',
+      semester: 1,
+      program: { titleAr: 'برنامج الإدارة' },
+    }
+    const mgmtBook = {
+      id: 'book-mgmt',
+      title: 'الإدارة الاستراتيجية',
+      author: 'د. سليم',
+      year: '2026',
+      semester: 1,
+      program: { titleAr: 'برنامج الإدارة' },
+    }
+
+    mock.module('@/lib/campus-access', () => ({
+      accessUser: async () => actor,
+      allowed: async () => true,
+      bookKey: (id: string) => 'CAMPUS_READ_' + hash(id),
+      edition: () => dummyHash,
+      hash,
+      sourceSelect: {},
+    }))
+    mock.module('@/lib/db', () => ({
+      db: {
+        examAttempt: {
+          findFirst: async () => {
+            if (failLock) throw new Error('lock db down')
+            return hasActiveUnitExam ? { id: 'ex-2' } : null
+          },
+        },
+        programExamAttempt: { findFirst: async () => null },
+        comprehensiveExamAttempt: {
+          findMany: async (args: any) => comprehensive.filter((r) => r.candidateUserId === args.where.candidate.userId),
+        },
+        setting: {
+          findMany: async () => [
+            { key: 'CAMPUS_READ_' + hash('book-mgmt'), value: 'read:' + dummyHash },
+            {
+              key: 'CAMPUS_UNIT_' + hash('unit-active'),
+              value: 'read:' + (editionAuthorized
+                ? textEdition({
+                    title: activeLearningUnit.title,
+                    summary: activeLearningUnit.summary,
+                    content: activeLearningUnit.content,
+                    objectives: activeLearningUnit.objectives,
+                  })
+                : dummyHash),
+            },
+          ],
+        },
+        book: {
+          findMany: async (args: any) => {
+            if (!args.select?.title) return [{ id: 'book-mgmt', programId: 'prog-1' }]
+            capturedBookWheres.push(args.where)
+            const serialized = JSON.stringify(args.where)
+            const hasKeywordFilter = Array.isArray(args.where.AND) && args.where.AND.some((clause: any) =>
+              Array.isArray(clause?.OR) && clause.OR.some((entry: any) => 'title' in entry || 'author' in entry || 'titleEn' in entry))
+            if (serialized.includes('الإدارة') || !hasKeywordFilter) {
+              return [mgmtBook]
+            }
+            return []
+          },
+        },
+        unit: {
+          findMany: async (args: any) => {
+            if (!args.select?.title) return [{ id: 'unit-active', programId: 'prog-1' }]
+            capturedUnitWheres.push(args.where)
+            const serialized = JSON.stringify(args.where)
+            if (serialized.includes('التعلم') || serialized.includes('النشط')) {
+              return [activeLearningUnit]
+            }
+            return []
+          },
+        },
+        programStudyGuide: {
+          findMany: async () => [],
+        },
+      },
+    }))
+
+    const { extractLibrarySearchTerms, readCampusLibraryFacts } = await import('./src/lib/campus-library-facts.ts')
+    const { findCampusLesson } = await import('./src/lib/campus-lesson.ts')
+
+    // 1. Natural-language query strips filler words and does NOT pass full raw sentence to Prisma.
+    const lessonTerms = extractLibrarySearchTerms('اشرحلي درس التعلم النشط')
+    assert.ok(lessonTerms.includes('التعلم'))
+    assert.ok(lessonTerms.includes('النشط'))
+    assert.ok(!lessonTerms.includes('اشرحلي'))
+    assert.ok(!lessonTerms.includes('درس'))
+    const explainRes = await readCampusLibraryFacts({ query: 'اشرحلي درس التعلم النشط', kind: 'unit', mode: 'explain' })
+    assert.equal(explainRes.status, 'ok')
+    assert.equal(explainRes.items.length, 1)
+    assert.equal(explainRes.items[0].title, 'التعلم النشط')
+    assert.ok(explainRes.items[0].excerpts && explainRes.items[0].excerpts.length >= 1)
+    const lastUnitWhere = JSON.stringify(capturedUnitWheres.at(-1))
+    assert.ok(!lastUnitWhere.includes('اشرحلي درس التعلم النشط'))
+    assert.ok(!lastUnitWhere.includes('summary'))
+    assert.ok(!lastUnitWhere.includes('content'))
+
+    // 2. Generic browse query produces empty terms and omits keyword OR filter.
+    assert.deepEqual(extractLibrarySearchTerms('شو في كتب بالمكتبة؟'), [])
+    const browseRes = await readCampusLibraryFacts({ query: 'شو في كتب بالمكتبة؟', kind: 'book', mode: 'search' })
+    assert.equal(browseRes.status, 'ok')
+    assert.equal(browseRes.items.length, 1)
+    assert.equal(browseRes.items[0].title, 'الإدارة الاستراتيجية')
+    assert.ok(!JSON.stringify(capturedBookWheres.at(-1)).includes('"title":'))
+
+    // 3. Hamza-insensitive query includes الإدارة variant so Postgres ILIKE matches.
+    const hamzaTerms = extractLibrarySearchTerms('وين كتاب الادارة؟')
+    assert.ok(hamzaTerms.includes('الادارة'))
+    assert.ok(hamzaTerms.includes('الإدارة'))
+    const hamzaRes = await readCampusLibraryFacts({ query: 'وين كتاب الادارة؟', kind: 'book', mode: 'search' })
+    assert.equal(hamzaRes.status, 'ok')
+    assert.equal(hamzaRes.items[0]?.title, 'الإدارة الاستراتيجية')
+
+    // 4. findCampusLesson respects active exam locks (unit & comprehensive) and fails closed on DB error.
+    hasActiveUnitExam = true
+    assert.equal(await findCampusLesson('اشرحلي درس التعلم النشط'), undefined)
+    hasActiveUnitExam = false
+
+    const snapshot = JSON.stringify({ questions: [{}], durationMin: 90, passScore: 60 })
+    comprehensive = [{
+      candidateUserId: 'stu-2',
+      startedAt: new Date(Date.now() - 10 * 60_000),
+      questionSnapshot: snapshot,
+      exam: { durationMin: 90 },
+    }]
+    assert.equal(await findCampusLesson('اشرحلي درس التعلم النشط'), undefined)
+    comprehensive = []
+
+    failLock = true
+    assert.equal(await findCampusLesson('اشرحلي درس التعلم النشط'), undefined)
+    failLock = false
+
+    // 5. findCampusLesson denies units whose textEdition does not match the permission flag.
+    editionAuthorized = false
+    assert.equal(await findCampusLesson('اشرحلي درس التعلم النشط'), undefined)
+
+    // 6. Unlocked and current-edition unit returns safely.
+    editionAuthorized = true
+    const found = await findCampusLesson('اشرحلي درس التعلم النشط')
+    assert.equal(found?.title, 'التعلم النشط')
+  `], { cwd: process.cwd(), stderr: 'pipe' } as any)
+  expect({ exit: result.exitCode, error: result.stderr.toString() }).toEqual({ exit: 0, error: '' })
+})
