@@ -51,7 +51,7 @@ test('composer retries phrasing before any emergency fallback', () => {
   expect(result.exitCode).toBe(0)
 })
 
-test('one Preview GEMINI_API_KEY is enough when no free ranking is stored', () => {
+test('saved-settings Gemini key is enough when no free ranking is stored', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
@@ -62,7 +62,7 @@ test('one Preview GEMINI_API_KEY is enough when no free ranking is stored', () =
       setting:{findMany:async()=>[],findUnique:async()=>null,upsert:async()=>({})},
     }
     mock.module('@/lib/db',()=>({db}))
-    process.env.GEMINI_API_KEY='qa-mocked-gemini-key'
+    delete process.env.GEMINI_API_KEY
     delete process.env.GEMINI_API_KEYS
     delete process.env.GEMINI_TEXT_MODEL
     const seen=[]
@@ -75,7 +75,7 @@ test('one Preview GEMINI_API_KEY is enough when no free ranking is stored', () =
     const {textAiComplete,__setTextAiSettingStoreForTests,__resetTextAiStateForTests}=await import('./src/lib/text-ai')
     __resetTextAiStateForTests()
     __setTextAiSettingStoreForTests({
-      async read(keys){return Object.fromEntries(keys.map(k=>[k,'']))},
+      async read(keys){return Object.fromEntries(keys.map(k=>[k,k==='GEMINI_API_KEY'?'qa-saved-gemini-key':k==='AI_PROVIDER_FALLBACK_ORDER'?'GEMINI':'']))},
       async write(){},async delete(){},async scan(){return{}},
     })
     const out=await textAiComplete({

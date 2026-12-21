@@ -4677,6 +4677,48 @@ async function buildAutoNoModelError(args: {
   })
 }
 
+// Campus reply law (Haris 2026-12-21): «بدي الذكاء اللي يرد» and his
+// provider keys (non-Gemini and Gemini) are saved in the Preview platform
+// settings themselves. A stored auto ranking must not be a second,
+// invisible requirement: when no stored free ranking exists, derive the
+// candidates from the providers whose keys are saved in THIS environment's
+// settings, in Haris's manual order, admitting only models with a free
+// proof already known to the router (admin FREE tier, free-model marker,
+// free-plan static catalog, or a custom provider saved free-only). Paid
+// tiers/models and unknown catalogs stay out; no env key is required and
+// no provider is forced.
+function savedSettingsFreeCandidates(s: Settings): AutoCandidate[] {
+  const out: AutoCandidate[] = []
+  for (const provider of providerOrder(s, 'GENERAL')) {
+    if (s.providerTiers[provider] === 'PAID') continue
+    if (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID') continue
+    const custom = s.customProviders?.find((entry) => entry.id === provider && entry.enabled)
+    const models = [...new Set([modelFor(s, provider), ...staticTextModelsForProvider(provider, s)].filter(Boolean))]
+    let admitted = 0
+    for (const model of models) {
+      if (admitted >= 3) break
+      if (!validModelName(model) || !modelCapabilityAllowed(model)) continue
+      if (s.autoPaidModels.has(model.toLowerCase())) continue
+      if (modelCapabilitiesFor(provider, s, model)?.costTier === 'paid') continue
+      if (provider === 'APINEX' && APINEX_SUBSCRIPTION_ONLY_MODELS.has(model.toLowerCase())) continue
+      const freeProof =
+        s.providerTiers[provider] === 'FREE' ||
+        (provider === 'OPENAI_COMPAT' && s.autoCompatTier?.toUpperCase() === 'FREE') ||
+        (custom ? !custom.allowPaid : false) ||
+        /(^|\/)free\/|:free$/i.test(model) ||
+        (provider === 'GEMINI' && /flash-lite/i.test(model)) ||
+        ((provider === 'GROQ' || provider === 'MISTRAL' || provider === 'CLOUDFLARE') &&
+          staticTextModelsForProvider(provider, s).includes(model)) ||
+        (provider === 'OPENAI_COMPAT' && isNvidiaOpenAiCompatibleBaseUrl(s.openaiCompatBaseUrl) &&
+          NVIDIA_OPENAI_COMPAT_CALLABLE_MODEL_IDS.has(model.toLowerCase()))
+      if (!freeProof) continue
+      out.push({ provider, model, costTier: 'free' })
+      admitted += 1
+    }
+  }
+  return out
+}
+
 export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   const attachments = normalizedAttachments(opts)
   const visionCall = attachments.length > 0
@@ -4693,18 +4735,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       modelCapabilitiesFor(provider, baseSettings, candidate.model)?.costTier !== 'paid' &&
       providerKeys(baseSettings, provider).length > 0
   }) : null
-  // Campus reply law (Haris 2026-12-21): the AI must actually reply, and
-  // one key the owner saves in the Preview environment must be enough.
-  // Only when NO ranking was ever stored (a saved manual order, even a
-  // paid/unknown one, still stands untouched) an env GEMINI_API_KEY
-  // becomes the single free candidate on a known free-tier flash-lite
-  // model. No discovery, no paid tier, no public gateway.
-  if (storedFreeCandidates && !storedFreeCandidates.length && !savedRanking.length &&
-      env('GEMINI_API_KEY') && baseSettings.providerTiers.GEMINI !== 'PAID') {
-    const model = normalizeGeminiTextModel(env('GEMINI_TEXT_MODEL') || 'gemini-2.5-flash-lite')
-    if (!baseSettings.autoPaidModels.has(model.toLowerCase())) {
-      storedFreeCandidates = [{ provider: 'GEMINI', model, costTier: 'free' }]
-    }
+  // No stored free ranking: the keys Haris saved in this environment's
+  // platform settings are enough. Derive free-proven candidates from those
+  // saved providers in his manual order instead of demanding a ranking
+  // row or an env key for one named provider.
+  if (storedFreeCandidates && !storedFreeCandidates.length) {
+    storedFreeCandidates = savedSettingsFreeCandidates(baseSettings)
   }
   if (storedFreeCandidates && !storedFreeCandidates.length) throw new Error('TEXT_AI_NO_STORED_FREE_CANDIDATE')
   // Decision 3 (Haris 2026-11-24): the bootstrap result is evidence for
