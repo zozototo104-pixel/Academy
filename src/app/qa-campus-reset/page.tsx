@@ -6,6 +6,7 @@ type Status = { ready: boolean; alreadyUsed: boolean; accounts: number }
 
 export default function QaCampusResetPage() {
   const [status, setStatus] = useState<Status | null>(null)
+  const [authorizationCode, setAuthorizationCode] = useState('')
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [message, setMessage] = useState('جارٍ التحقق من بيئة QA…')
@@ -20,7 +21,7 @@ export default function QaCampusResetPage() {
         setStatus(data)
         setMessage(data.alreadyUsed
           ? 'استُعمل هذا المسار سابقًا ولا يمكن إعادة استعماله.'
-          : 'اختر كلمة مرور جديدة مرة واحدة لحسابات QA الخمسة.')
+          : 'أدخل رمز إذن المالك واختر كلمة مرور جديدة مرة واحدة لحسابات QA الخمسة.')
       })
       .catch((error) => setMessage(error instanceof Error ? error.message : 'المسار غير متاح'))
   }, [])
@@ -37,10 +38,11 @@ export default function QaCampusResetPage() {
       const response = await fetch('/api/qa-campus-reset', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ password, authorizationCode }),
       })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'تعذر التنفيذ')
+      setAuthorizationCode('')
       setPassword('')
       setConfirm('')
       setDone(true)
@@ -60,6 +62,19 @@ export default function QaCampusResetPage() {
         <p style={{ lineHeight: 1.8, margin: '0 0 18px' }}>{message}</p>
         {status?.ready && !done ? (
           <form onSubmit={submit} style={{ display: 'grid', gap: 12 }}>
+            <label>
+              رمز إذن المالك
+              <input
+                type="password"
+                autoComplete="one-time-code"
+                minLength={16}
+                maxLength={128}
+                required
+                value={authorizationCode}
+                onChange={(event) => setAuthorizationCode(event.target.value)}
+                style={{ width: '100%', marginTop: 6, padding: 12, borderRadius: 10, border: '1px solid #cbd5e1' }}
+              />
+            </label>
             <label>
               كلمة المرور الجديدة
               <input

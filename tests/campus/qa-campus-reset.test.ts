@@ -10,6 +10,7 @@ const env = {
   VERCEL_ENV: 'preview',
   AACT_PREVIEW_DB_ISOLATED: 'true',
   AACT_QA_DB_IDENTITY: 'academy-db:br-qa:academy_campus_247_qa',
+  QA_CAMPUS_RESET_CODE: 'owner-only-code-123',
 }
 
 function fixture(options: {
@@ -88,6 +89,7 @@ describe('temporary QA campus password reset', () => {
       db: db as never,
       env,
       password: 'owner-chosen-password',
+      authorizationCode: 'owner-only-code-123',
       hashPassword: () => 'salt:hash',
     })
 
@@ -111,6 +113,7 @@ describe('temporary QA campus password reset', () => {
         db: db as never,
         env: badEnv,
         password: 'owner-chosen-password',
+      authorizationCode: 'owner-only-code-123',
         hashPassword: () => 'salt:hash',
       }), 'QA_RESET_DISABLED')
       expect(state.updates).toHaveLength(0)
@@ -125,6 +128,7 @@ describe('temporary QA campus password reset', () => {
       db: db as never,
       env,
       password: 'owner-chosen-password',
+      authorizationCode: 'owner-only-code-123',
       hashPassword: () => 'salt:hash',
     }), 'QA_DATABASE_MISMATCH')
     expect(state.updates).toHaveLength(0)
@@ -142,6 +146,7 @@ describe('temporary QA campus password reset', () => {
       db: db as never,
       env,
       password: 'owner-chosen-password',
+      authorizationCode: 'owner-only-code-123',
       hashPassword: () => 'salt:hash',
     }), 'QA_ACCOUNTS_MISMATCH')
     expect(state.updates).toHaveLength(0)
@@ -153,6 +158,7 @@ describe('temporary QA campus password reset', () => {
       db: db as never,
       env,
       password: 'owner-chosen-password',
+      authorizationCode: 'owner-only-code-123',
       hashPassword: () => 'salt:hash',
     }), 'QA_RESET_ALREADY_USED')
     expect(state.updates).toHaveLength(0)
@@ -161,5 +167,33 @@ describe('temporary QA campus password reset', () => {
       alreadyUsed: true,
       accounts: 5,
     })
+  })
+})
+
+describe('temporary QA campus reset authorization', () => {
+  test('missing or wrong owner code is refused before any write', async () => {
+    for (const authorizationCode of ['', 'wrong-code-123456']) {
+      const { db, state } = fixture()
+      await expectCode(resetQaCampusPasswords({
+        db: db as never,
+        env,
+        password: 'owner-chosen-password',
+        authorizationCode,
+        hashPassword: () => 'salt:hash',
+      }), 'QA_RESET_UNAUTHORIZED')
+      expect(state.updates).toHaveLength(0)
+    }
+  })
+
+  test('missing owner-code configuration fails closed', async () => {
+    const { db, state } = fixture()
+    await expectCode(resetQaCampusPasswords({
+      db: db as never,
+      env: { ...env, QA_CAMPUS_RESET_CODE: '' },
+      password: 'owner-chosen-password',
+      authorizationCode: 'owner-only-code-123',
+      hashPassword: () => 'salt:hash',
+    }), 'QA_RESET_UNAUTHORIZED')
+    expect(state.updates).toHaveLength(0)
   })
 })

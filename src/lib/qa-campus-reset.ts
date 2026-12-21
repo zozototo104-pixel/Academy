@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 
 export const QA_CAMPUS_RESET_DATABASE = 'academy_campus_247_qa'
@@ -15,6 +16,8 @@ type QaCampusResetEnv = {
   VERCEL_ENV?: string
   AACT_PREVIEW_DB_ISOLATED?: string
   AACT_QA_DB_IDENTITY?: string
+  QA_CAMPUS_RESET_CODE?: string
+  [key: string]: string | undefined
 }
 
 type QaCampusResetDb = {
@@ -29,6 +32,16 @@ export class QaCampusResetError extends Error {
   ) {
     super(message)
     this.name = 'QaCampusResetError'
+  }
+}
+
+function assertOwnerAuthorized(env: QaCampusResetEnv, authorizationCode: string) {
+  const configured = env.QA_CAMPUS_RESET_CODE || ''
+  const supplied = authorizationCode || ''
+  const configuredHash = createHash('sha256').update(configured).digest()
+  const suppliedHash = createHash('sha256').update(supplied).digest()
+  if (configured.length < 16 || supplied.length < 16 || !timingSafeEqual(configuredHash, suppliedHash)) {
+    throw new QaCampusResetError('QA_RESET_UNAUTHORIZED', 403, 'رمز إذن مالك QA غير صالح')
   }
 }
 
@@ -106,9 +119,11 @@ export async function resetQaCampusPasswords(input: {
   db: QaCampusResetDb
   env: QaCampusResetEnv
   password: string
+  authorizationCode: string
   hashPassword: (password: string) => string
 }) {
   expectedIdentity(input.env)
+  assertOwnerAuthorized(input.env, input.authorizationCode)
   if (input.password.length < 12 || input.password.length > 128) {
     throw new QaCampusResetError('QA_PASSWORD_INVALID', 400, 'كلمة المرور يجب أن تكون بين 12 و128 حرفًا')
   }

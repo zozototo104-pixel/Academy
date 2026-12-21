@@ -37,7 +37,8 @@ export async function POST(req: NextRequest) {
     }
     const body = await req.json().catch(() => ({}))
     const password = typeof body?.password === 'string' ? body.password : ''
-    const result = await resetQaCampusPasswords({ db, env: process.env, password, hashPassword })
+    const authorizationCode = typeof body?.authorizationCode === 'string' ? body.authorizationCode : ''
+    const result = await resetQaCampusPasswords({ db, env: process.env, password, authorizationCode, hashPassword })
     return NextResponse.json(result, { headers: noStore })
   } catch (error) {
     return failure(error)
