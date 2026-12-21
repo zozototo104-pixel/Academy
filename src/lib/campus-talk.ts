@@ -1,3 +1,4 @@
+import { asksProgramProgress } from './supervisor-record-question'
 import { studentSchedule, type ScheduleEntry } from './campus-schedule'
 import { campusDoor, paymentReview, restrictedCampusAccount } from './campus-door'
 import { officeIntent } from './campus-specialties'
@@ -285,7 +286,7 @@ function certificateDocumentReply(context: CampusContext, programId?: string): C
 export function answerCampusQuestion(query: Question, context: CampusContext, previous?: string): CampusReply | null {
   const restriction = restrictedCampusAccount(context)
   const publicTopic = /منح|اعفا|برامج|برنامج|تسجيل|اسجل|انماط|اقسام|زائر|رسوم|دفع|تقسيط|مكتب|قاعات|تحقق من شهاد/.test(normalize(query.question))
-  const personalTopic = /برنامجي|تسجيلي|وحداتي|واجباتي|اختباراتي|محاولاتي|فاتورتي|فواتيري|طلبي|حسابي|شهادتي|شهاداتي|مشرفي|محاضرتي|محاضراتي|تقدمي|دراستي|امتحاني|امتحاناتي|رسالتي|مواعيدي/.test(normalize(query.question))
+  const personalTopic = /برامجي|برنامجي|تسجيلي|وحداتي|واجباتي|اختباراتي|محاولاتي|فاتورتي|فواتيري|طلبي|حسابي|شهادتي|شهاداتي|مشرفي|محاضرتي|محاضراتي|تقدمي|دراستي|امتحاني|امتحاناتي|رسالتي|مواعيدي/.test(normalize(query.question))
   const staleProgram = !!query.programId && !context.programs.some(p=>p.id===query.programId) && !context.cards.some(c=>c.programId===query.programId)
   if (restriction && (staleProgram || !(restriction.intent === 'verify-email' && publicTopic && !personalTopic)))
     return { desk: 'support', intent: restriction.intent, answer: restriction.message,
@@ -344,7 +345,9 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       (/تقدم|وحدات|قراء[هة]|تسجيل/.test(text) || (!research && /طلابي/.test(text))) && facts?.academic,
       installments && (admin ? facts?.installments : 'قرارات التقسيط لدى الإدارة. '+(facts?.finance ?? context.staffSummary)),
       !installments && (!asksGradeReview(text) || /اعاد[هة] فتح/.test(text)) && /التماس|اعاد[ةه] فتح/.test(text) && facts?.appeals,
-      review && facts?.exams,
+      review && /محاول/.test(text) && !/طلاب|طالب/.test(text) &&
+        (admin ? 'حساب الإدارة' : 'حساب المشرف') + ' لا يملك محاولات شخصية. حدّد الطالب والاختبار ضمن صلاحيتك لمراجعة حالته.',
+      review && (facts?.exams ?? context.staffSummary),
       (unpaid || /فواتير|فاتور/.test(text)) && facts?.unpaid,
       (finance || unpaid) && !installments && (!unpaid || !facts?.unpaid || /اعفا|ايراد|مبالغ/.test(text)) && facts?.finance,
       (lecture || /مواعيد/.test(text)) && facts?.schedule,
@@ -372,9 +375,17 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       actions: [{ href, label: admin ? (installments ? 'مراجعة التقسيط في طلبات الالتحاق' : 'فتح الإدارة') : lecture ? 'محاضراتي' : review ? 'المراجعات' : 'طلابي' }] }
   }
   if ((context.role==='STUDENT' || (context.name && !publicVisitor)) && /لا استطيع الدخول|حسابي مغلق|حسابي ما (?:بيفتح|يفتح|بيشتغل)|لا يفتح حسابي|الدخول الي حسابي|زر او صفح|مشكلتي|لم يعرف المكتب|احتاج دعما|محتاج دعم|بدي دعم|اريد دعم|احتاج مساعد|محتاج مساعد/.test(text)) {
-    return {desk:'support',intent:'support',answer:'أهلًا '+context.name+'، جلستك الحالية فعّالة وبريدك مؤكّد. '+
-      'اذكر اسم الصفحة والزر ورسالة الخطأ في طلب مراجعة من هذا المكتب. لن تُرسل أي بيانات قبل تأكيد الطلب.',
-      actions:[{label:'التواصل مع الدعم',href:'/contact'}]}
+    const issue = /زر او صفح/.test(text)
+      ? 'احفظ ما كتبته قبل تحديث الصفحة. إذا بقي العطل، اذكر اسم الصفحة والزر ورسالة الخطأ في طلب المراجعة.'
+      : /مشكلتي/.test(text)
+      ? 'إذا أرسلت طلبًا من قبل، راجع رد الإدارة في «متابعة طلباتي». إذا لم تفتح طلبًا، اذكر المكتب وما جرّبته لحل المشكلة.'
+      : /لم يعرف المكتب/.test(text)
+      ? 'يمكنك طلب مراجعة بشرية من هنا. اكتب السؤال الذي لم يُجب عنه الموظف وحدّد المكتب ليصل إلى الإدارة.'
+      : /الدخول|حسابي/.test(text)
+      ? 'إذا تعذّر الدخول من جهاز آخر، تأكد من استخدام بريد هذا الحساب. عند نسيان كلمة المرور استخدم استعادتها من شاشة الدخول. لا ترسل كلمة المرور أو رمز التحقق.'
+      : 'ما الذي تحتاج مساعدة فيه؟ اذكر اسم الخدمة وما حدث معك. يمكنك رفع طلب مراجعة بشرية من هنا.'
+    return {desk:'support',intent:'support',answer:'أهلًا '+context.name+'، جلستك الحالية فعّالة. '+issue,
+      actions:[{label:'طلب مراجعة أو متابعة طلباتي',href:'/campus#review'}]}
   }
   const record = selected ?? (!programId && context.programs.length === 1 ? context.programs[0] : undefined)
   const wantsDocument = explicitCertificateDocument(text)
@@ -400,9 +411,9 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     return {desk:'lecturer', intent:'personal-meetings',answer:lines.join('\n'),
       actions:[{label:'مراجعة موعد مع الإدارة',href:'/campus#review'}]}
   }
-  const reading = /قراء[ةه]|اقرا|وحدات|وحد[هة]|دروس/.test(text)
+  const reading = asksProgramProgress(text) || /قراء[ةه]|اقرا|وحدات|وحد[هة]|دروس/.test(text)
   const exams = asksExamRecord(text) || asksGradeReview(text) || /لمتحان|امتحنات|اختبارت/.test(text)
-  const identity = /برنامجي|انا زائر|كيف اسجل|حالة طلبي|حال[هة] طلب الالتحاق|حال[هة] قبولي|وين اروح|اين اذهب/.test(text)
+  const identity = /برامجي|برنامجي|انا زائر|كيف اسجل|حالة طلبي|حال[هة] طلب الالتحاق|حال[هة] قبولي|وين اروح|اين اذهب/.test(text)
   if (!programId && context.programs.length > 1 && (installments || reading || identity || exams || wantsDocument || ceremony.test(text) || /درس|واجب|تكليف|مواعيدي|مشرفي|رسالتي|شهاداتي|محاضرتي|وصلت في دراستي|حال[هة] طلبي/.test(text)))
     return { desk: exams ? 'exams-appeals' : query.desk, intent: exams ? 'appeal' : 'choose-program', answer: 'اختر البرنامج المقصود أولًا من القائمة: ' + context.programs.map(p => p.title).join('، ') }
 
@@ -488,15 +499,16 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
           'التجديد يمر بمراجعة الإدارة: افتح برنامجك وراجع حالة التسجيل، ثم اطلب مراجعة بشرية من مكتب الإدارة واذكر اسم البرنامج وتاريخ انتهاء المدة. لا يبدأ التجديد ولا تُحتسب مدة جديدة قبل اعتماد الإدارة.'].join('\n'),
         actions:[{label:'مراجعة البرنامج والتجديد',href:programPage},{label:'طلب مراجعة من الإدارة',href:'/campus#review'}]}
     }
-    if (!installments && record.state && !record.applicantOnly && /حال[هة] طلب|طلبي|كيف اسجل|كيف التحق/.test(text)) {
+    const asksOwnProgram = /^(?:(?:ما|شو|ايش|ما هي|ما هو|وين) )?(?:برامجي|برنامجي)[؟?!. ]*$/.test(text)
+    if (!installments && record.state && !record.applicantOnly && (asksOwnProgram || /حال[هة] طلب|طلبي|كيف اسجل|كيف التحق/.test(text))) {
       const application = own.find(c=>c.label==='تتبّع الطلب')
       const status = record.state==='GRADUATED' ? 'تخرّجت من هذا البرنامج.' :
         record.state==='EXPIRED' ? 'انتهت مدة الدراسة. راجع إمكانية التجديد.' : 'أنت مسجّل حاليًا في هذا البرنامج.'
       const newProgram = record.state==='GRADUATED' && /اسجل|التحق/.test(text)
       return {desk:'admissions-officer',intent:'status',answer:[title,status,
-        application ? 'حالة طلب الالتحاق · '+application.detail : 'لا يظهر طلب قبول منفصل مرتبط بهذا التسجيل.',
+        asksOwnProgram ? '' : application ? 'حالة طلب الالتحاق · '+application.detail : 'لا يظهر طلب قبول منفصل مرتبط بهذا التسجيل.',
         newProgram?'يمكنك التقدّم لبرنامج جديد من القبول.':''].filter(Boolean).join('\n'),
-        actions:newProgram?[{label:'برامج جديدة',href:'/apply'}]:[application?action(application):{label:'فتح البرنامج',href:programPage}]}
+        actions:newProgram?[{label:'برامج جديدة',href:'/apply'}]:[application&&!asksOwnProgram?action(application):{label:'فتح البرنامج',href:programPage}]}
     }
     if (installments && !/استرد|استرجاع/.test(text) && topics.length===1 && topics[0].id==='installments') {
       const admission = record.applicantOnly ? own.find(c=>c.label==='تتبّع الطلب') : undefined
@@ -541,7 +553,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       const priorText = previous && previous.length <= 500 ? normalize(previous) : ''
       const priorGrant = /منح|اعفا/.test(priorText)
       const priorInvoice = /فاتور|فواتير/.test(priorText)
-      const bareFollow = !topics.length &&
+      const bareFollow = !topics.length && !/اسجل|التحق|تسجيل|التحاق|طلبي|برنامج|نمط|احول|تحويل|تبديل|انتقل/.test(text) &&
         (/^(?:طيب\s*)?(?:و?كيف|قديش|كم|وين|شو|وبعدين|بعدين|ليه|ليش|متي)/.test(text) ||
           /اقدم عليها|عليها[؟? ]*$/.test(text))
       const followDesk = ['finance-scholarships','admissions-officer','reception'].includes(query.desk)
@@ -565,7 +577,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         ['exams-appeals','admissions-officer','reception'].includes(query.desk)
       const appointmentFollow = bareFollow && priorAppointment && !priorOtherProgram && followDesk
       const asksAppointment = (/موعد|متى|متي|امتى/.test(text) &&
-          /اطلاق|دفع[ةه]|تبدا|تبدأ|بداي[ةه]|انتظار|يفتح|بيفتح/.test(text)) ||
+          /اطلاق|دفع[ةه]|تبدا|تبدأ|بداي[ةه]|انتظار|يفتح|بيفتح|بتفتح|تفتح/.test(text)) ||
         appointmentFollow || (examFollow && /موعد|متى|متي|يفتح|بيفتح/.test(text))
       const asksExam = topics.some(t=>t.id==='appeal') || examFollow
       const asksMode = /فرق|انماط|نمط/.test(text) && /ذاتي|محاضر|بشري|ذكاء/.test(text)
@@ -1036,6 +1048,8 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const facts = relevant
     .map(card => [card.title, card.detail].filter(Boolean).join(' — '))
   if (intent === 'scholarship') {
+    if (context.grantStatus === 'disabled' && !candidates.length)
+      facts.push('قائمة المنح غير مفعّلة حاليًا. لا أستطيع تأكيد عرض متاح. اطلب من مكتب القبول التحقق من منح البرنامج.')
     if (context.grantStatus === 'verified') facts.push('المنح المنتهية لا تظهر ضمن عروض التقديم. راجع تاريخ انتهاء المنحة والمقاعد المتاحة قبل التقديم.')
     if (context.grantStatus === 'unverified') facts.push('تعذّر التحقق من كل المنح الآن. راجع نموذج الطلب أو أعد المحاولة.')
     else if (context.grantStatus === 'verified' && !candidates.some(grantOpen)) {

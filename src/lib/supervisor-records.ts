@@ -1,3 +1,4 @@
+import { normalizeExamWording } from './supervisor-record-question'
 import { gradeReviewLines } from '@/components/campus/campus-academic'
 import { asksExamRecord, asksGradeReview } from '@/lib/campus-intents'
 import { readCampusContext } from '@/lib/campus-context'
@@ -6,6 +7,11 @@ import { answerCampusQuestion, type Question } from '@/lib/campus-talk'
 
 // Both chat surfaces use the current session. Never include this result in model history.
 export async function supervisorRecords(request:NextRequest, query:Question, previous?:string) {
+  const question=normalizeExamWording(query.question)
+  const attemptsFollowUp=query.desk==='exams-appeals' && previous && previous.length<=500 &&
+    /محاول|امتحان|اختبار/.test(previous) && !/فاتور|منح|تقسيط|وحدات|واجب|برنامج/.test(previous) &&
+    /^(?:طيب\s+)?كم (?:بقي|تبقى|تبقي|باقي|ضايل) لي[؟?!. ]*$/.test(question)
+  query={...query,question:attemptsFollowUp?'كم محاولة بقيت لي؟':question}
   const context = await readCampusContext(query.programId, asksExamRecord(query.question), /واجب|تكليف/.test(query.question), query.question)
   if (context.role==='STUDENT' && asksGradeReview(query.question)) {
     const selected = query.programId ? context.programs.find(p=>p.id===query.programId)
