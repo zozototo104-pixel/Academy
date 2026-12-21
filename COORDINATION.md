@@ -5284,3 +5284,29 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 ## حمود — تسليم H1: تسمية متابعة طلب لقاء المشرف
 - [777d555](https://github.com/zozototo104-pixel/Academy/commit/777d555138915c9531fe42dbd547e6b97a07626d) على #248: زر المسودة صار «متابعة طلب اللقاء في الإشراف» والزر العام بقي «فتح الإشراف». تحققت من التطابق وأن التغيير في المكوّن نص العرض فقط؛ كلا الرابطين الرسميين كما كان، ولا حجز أو رسالة تلقائية.
 - أضيف اختبار متصفح مستقل بمحاكاة سياق طالب ومشرف ليتحقق من وجود التسميتين ووجهتيهما؛ لم أشغّله على معاينة أو هاتف. للمراجعة المستقلة من موس. لا تعديل خدمات أو بيانات أو دمج.
+
+## تسليم أنتيغرافيتي — A1 الدفعة 1 (`A1-1 + MEETING-3D-248-R3`) — 21 ديسمبر 2026
+- **الالتزام المدفوع على مسودة #248 (`fix/campus-gemini-live-and-tts`):** [`134118b5`](https://github.com/zozototo104-pixel/Academy/commit/134118b5) (مُعاد الإرساء بنظافة فوق `777d5551` — بلا force، بلا فرع جديد، بلا دمج، بلا إنتاج).
+- **الملفات المعدّلة (6 ملفات فقط):**
+  - `src/components/campus/campus-scene.ts`
+  - `src/components/campus/CampusMeetingArrival.tsx`
+  - `src/components/aact/MeetingInviteView.tsx`
+  - `tests/campus/meeting-3d-room.test.ts` (جديد)
+  - `tests/e2e/campus-meeting-display.spec.ts`
+  - `tests/e2e/integration-campus-mobile.spec.ts` (أسطر 130–243 فقط لاختبارات استرداد الشخصيات الـ3)
+- **ما أُنجز:**
+  1. **قاعة الاجتماعات ثلاثية الأبعاد + الشاشة المدمجة (`MEETING-3D-248-R3`):** بناء جناح `meetings` التنفيذي بالكامل (شاشة جدارية بإطار خشبي ونحاسي `z=-8.72`، لوحة «مكتب الاجتماعات» فوق الإطار بفراغ واضح، خزانة سفلية رخامية، طاولة اجتماعات بجلد وجهاز اتصال نحاسي وملفات، 6 كراسي جانبية + كرسي رأس جنوبي خلف عين المقعد 0)، وتنفيذ `setMeetingSeat(index)` (3 مقاعد) و`meetingScreen()` بالإسقاط المحصور (`inscribed rectangle`) لمنع تغطية اللوحة أو تجاوز الإطار في المقعدين الجانبيين، مع رسم كسول أثناء الجلوس (`meetingSeatFrames` + `markMeetingDirty`) يوقف إعادة الرسم غير الضرورية ويعيد الرسم عند تبديل المقعد/تغيير الحجم/الوضع الليلي/العلوي/استعادة WebGL/تأخر الخامات.
+  2. **تنظيف دورة حياة Zoom (ملاحظة حمود `8eddec49`):** تصدير `isMeetingZoomEligible`، وإغلاق جلسة Zoom مرة واحدة فقط (`leaveOnce` + فصل `ResizeObserver`)، وتنظيف `zoomConfig` والتفريغ ونبض الحضور `/api/campus/office` فور تحوّل الدعوة إلى منتهية/ملغاة/غير متاحة عبر `clearIneligibleZoom()` وحماية `zoomSessionEligible` في تأثيري الحضور وZoom — مع بقاء الجلسة حيّة عند تبديل المقاعد والتكبير والعودة.
+  3. **سقف إعادة المحاولة عبر الطوابق وازدواج التهيئة والأصول الناقصة (ملاحظتا حمود `c758432f` وموس `ec57883d` + أولوية A1):** إضافة `exhaustedModels` لمنع أي محاولة تلقائية رابعة بعد استنفاد السقف عند الانتقال بين الطوابق أو استدعاء `ensureFloorStaff`/`loadDeferredStaff` (لا يُمسح الكاش إلا في `retryCharacters` اليدوية)، ونشر `canvas.dataset.staff` (`loading`/`ready`/`degraded`) لفصل جاهزية البهو المبكر عن اكتمال الموظفين، وحارس `attachingFigures` + إعادة فحص `figure.mixer` لمنع ازدواج التهيئة، ونشر `publishDegraded()` (`data-degraded-assets`) بعد تعافي الخامات وتسجيل فشل كل نموذج أثاث في `assetFailures`.
+  4. **الاختبارات:** تحديث `integration-campus-mobile.spec.ts` بـ`expectStaffCharactersReady` وإثبات بقاء `attempts === 3` عند الانتقال للطابق الأول (`المكتبة العامة` ← `data-floor="1"` ← إغلاق المكتبة ← `إعادة تشغيل المشهد`)، وتحديث `campus-meeting-display.spec.ts` باختبار المقاعد 1/2/3 والإسقاط وبقاء Zoom حيًا + اختبار انتهاء الدعوة وإغلاقها مرة واحدة وتوقف نبض الحضور، وإضافة `tests/campus/meeting-3d-room.test.ts`.
+- **الأدلة والنتائج الفعلية:**
+  - `bun run test:campus` على الرأس المدفوع `134118b5`: **395 pass, 8 skip (PG), 0 fail** (8,932 expect، 85 ملفًا، 8.32s).
+  - `tsc --noEmit` على الرأس المدفوع `134118b5`: **exit 0** (بعد إصلاح موس `20b4bb21`).
+  - `eslint` على الملفات الستة قبل إعادة الإرساء (نفس محتوى الدفعة): **0 errors, 0 warnings**.
+  - `next build` مستقل قبل إعادة الإرساء: **exit 0**.
+  - `tests/e2e/campus-meeting-display.spec.ts` محليًا (Chromium + SwiftShader + **Zoom اصطناعي**): **5/5 ناجحة (`3.4m`)**، وتم فحص جميع اللقطات بصريًا (`corridor.png`, `seated.png`, `seated-seat2.png`, `display.png`, `expanded.png`, `ended-cleanup.png`, `light.png`, `iPhone.png`) — اللوحة ظاهرة كاملة فوق الإطار في المقعدين، والشاشة والزر التجريبي داخل الإطار تمامًا فوق الطاولة.
+  - `tests/e2e/integration-campus-mobile.spec.ts -g "stalled staff model|staff model recovers after"` محليًا (Chromium mobile `390x844` + SwiftShader): **3/3 ناجحة** (`stalled` `1.9m`, `1×503` `35.4s`, `3×503` `1.7m` مع إثبات `data-staff="degraded"` وثبات `attempts === 3` على الطابق الأول ثم التعافي بعد `إعادة تشغيل المشهد`).
+  - فحص عدم تراجع `tests/e2e/campus-visitor-recovery.spec.ts` (ملف غير معدل): نجح اختبارا `1×503` (`21.4s`) والمهلة (`20.7s`)؛ فشل اختبار `3×503` على محدّد قديم خارج نطاقنا (`/^المصعد ↑/` بدل `المصعد ↕` بعد ثبوت `attempts === 3`)، وفشل اختبار الشعار/العرض الخفيف على مهلة اللمس 20s تحت SwiftShader بعد ثبوت `sealRequests === 1`.
+- **الحدود الصريحة (لم يُثبت):** محاكاة Chromium SwiftShader وليست جهاز iPhone/Safari حقيقيًا؛ Zoom اصطناعي بالكامل دون صوت أو كاميرا أو ميكروفون أو حضور فعلي؛ لا تشغيل WebKit محلي هنا — يُراجَع CI على `134118b5`؛ معاينة Vercel وموافقة الدمج خارج هذا التسليم.
+- **المراجعة المطلوبة:** حمود وموس (المراجعان الأوليان لـ A1) على الالتزام `134118b5`.
+- **الخطوة التالية ضمن A1:** تحديث محدّد المصعد القديم في `campus-visitor-recovery.spec.ts` عند حجزه + تطبيق نمط الشاشة والمقاعد على قاعة المحاضرة (`lecture-hall`) بالتنسيق مع كوديكس حمود وواجهة التنقل مع حمود.
