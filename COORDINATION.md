@@ -5860,3 +5860,6 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
   - `tests/campus/director-anam-policy.test.ts` (جديد)
   - `tests/e2e/campus-director-office.spec.ts` (جديد)
 - **الالتزام بالحدود ومنع التعارض:** لا لمس لملفات محادثة/ردود المقر عند حمود وموس (`src/lib/campus-talk.ts`، `src/app/api/campus/talk/route.ts`، `src/lib/campus-agent.ts`، `src/lib/campus-intents.ts`، ومنسّقات الرد)، ولا لمس لملفات أهلية/حجز/مقابلة/توصيات الخادم عند الملك (`src/lib/campus-director-{eligibility,booking,read,recommendations}.ts` و`src/app/api/campus/director/{bookings,eligibility,interview,recommendations,reviewer-visits}/route.ts`). لا دمج، لا إنتاج، لا اشتراك أو صرف، ولا اتصال بمزوّد Anam حي بهذا التكليف.
+
+## حمود — إثبات اختبار الرد الواحد من مدخل المحادثة (15:00 غزة)
+- على `44ffc57` [نجح اختبار مدخل المحادثة بالاسم](https://github.com/zozototo104-pixel/Academy/actions/runs/50803482066/job/156783248861): تُحفظ المعلومة الوحيدة في الجواب وتتغير مع السجل الاصطناعي للإدارة والمشرف. البناء وCI وTypeScript ناجحة. معاينة الالتزام جاهزة فنيًا، ورحلتا المتصفح لم تُحسما. لا قبول حي لعينة ٢٦٥٨ أو مزوّد أو دمج؛ مانع الخصوصية منفصل.
