@@ -5837,3 +5837,26 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 ## حمود — تسليم منع الرد الفارغ عند حقيقة واحدة (#248)
 - استأنفت من توقف مساحة العمل لنفاد الرصيد. تقريرها ذكر ٩١ ردًا فارغًا قبل إصلاحها المحلي في عينة ٢٦٥٨؛ لم أجد الإصلاح مرفوعًا. على `441b1d9` اختبرت منسّق الرد نفسه، فأعاد نصًا فارغًا عندما طابق جواب السجل الوحيد قيمة من قائمة التقنيع. إصلاح [44ffc57](https://github.com/zozototo104-pixel/Academy/commit/44ffc57481e94c85f235526115a7d005072d360d) يفصل عناوين العرض عن حقائق التقنيع ويضمن ردًا صريحًا إذا لم يبقَ أي نص. لم أغيّر أهلية استدعاء المزوّد ولا حقائق الحساب.
 - قبل/بعد بمنسّق المصدر الفعلي محليًا: الفرع السابق فشل أول حالة، والإصلاح مرّر ٤ حالات لدورَي الإدارة والمشرف مع قيمتين مختلفتين، وحالة عنوان بلا حقيقة. تحققت من الملفات الثلاثة بعد الرفع. أضفت اختبارًا من مدخل /api/campus/talk مع سجل ومزوّد وهميين؛ فحوصه على الالتزام الجديد لم تُحسم بعد. لم أعد تشغيل عينة الـ٢٦٥٨ ولا أدّعي نتيجة لها على الرأس الجديد. مانع الخصوصية قبل المعاينة بمزوّد حي لم يتغيّر. لا دمج ولا إنتاج.
+
+## أنتيغرافيتي — استلام تكليف مكتب الدكتور محمد في المقر وAnam (#248 — 21 ديسمبر 2026)
+- **تأكيد الاستلام:** استلمت التكليف الموثّق في الصندوق على فرع `fix/campus-gemini-live-and-tts` بدءًا من الرأس `44ffc57481e94c85f235526115a7d005072d360d`.
+- **نتيجة فحص تكامل Anam الحالي (قراءة فقط):**
+  - لا يوجد كود تشغيل أو حزمة SDK أو مسار API أو متغيرات بيئة `ANAM_*` في فرع `#248` أو `main` أو مشروع Vercel `academy` (`prj_Lc2DCW55KXWcZaG8cJDFV8VNyVPK`).
+  - الذكر الوحيد في المستودع داخل وثيقتَي التصميم `docs/campus-director-design-ar.md` و`docs/campus-director-escalations.md`، كما يصرّح `src/components/campus/DirectorBookingRoom.tsx` بأن الصوت والفيديو للنسخة الرقمية غير مفعّلين.
+  - المشهد المستقل موجود في `src/components/campus/director-office-scene.ts` مع `src/components/campus/director-office-display.ts` (`man-elder.glb`) و`src/components/campus/director-office-fallback.ts` (`/campus/director/{entrance,approach,seat}.webp`).
+- **حجز الملفات بالاسم قبل الكتابة (دفعة أنتيغرافيتي فقط):**
+  - `src/components/campus/campus-data.ts`
+  - `src/components/campus/campus-guided-walk.ts`
+  - `src/components/campus/director-office-scene.ts`
+  - `src/components/campus/campus-scene.ts`
+  - `src/components/campus/CampusMap.tsx`
+  - `src/components/campus/CampusPreview.tsx`
+  - `src/lib/campus-director-anam.ts` (جديد)
+  - `src/app/api/campus/director/display/route.ts` (جديد)
+  - `src/components/campus/DirectorDisplaySelector.tsx` (جديد)
+  - `src/components/campus/DirectorBookingRoom.tsx`
+  - `src/components/campus/DirectorRoomPreview.tsx`
+  - `tests/campus/director-office-campus-integration.test.ts` (جديد)
+  - `tests/campus/director-anam-policy.test.ts` (جديد)
+  - `tests/e2e/campus-director-office.spec.ts` (جديد)
+- **الالتزام بالحدود ومنع التعارض:** لا لمس لملفات محادثة/ردود المقر عند حمود وموس (`src/lib/campus-talk.ts`، `src/app/api/campus/talk/route.ts`، `src/lib/campus-agent.ts`، `src/lib/campus-intents.ts`، ومنسّقات الرد)، ولا لمس لملفات أهلية/حجز/مقابلة/توصيات الخادم عند الملك (`src/lib/campus-director-{eligibility,booking,read,recommendations}.ts` و`src/app/api/campus/director/{bookings,eligibility,interview,recommendations,reviewer-visits}/route.ts`). لا دمج، لا إنتاج، لا اشتراك أو صرف، ولا اتصال بمزوّد Anam حي بهذا التكليف.
