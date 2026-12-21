@@ -159,32 +159,60 @@ async function accessCards(user: { id: string; role: string; status: string; ema
   } catch { return [] }
 }
 
-// Study-mode facts per open programme: both modes exist for every programme;
-// the collecting cohort (date/seats) is read live when one exists.
-async function modeCards(offers: CampusCard[]): Promise<CampusCard[]> {
-  const ids = [...new Set(offers.filter(o => o.desk === 'admissions-officer').map(o => o.programId).filter(Boolean))] as string[]
-  if (!ids.length) return []
-  const cohorts = await Promise.resolve().then(() => db.learningCohort.findMany({
-    where: { programId: { in: ids }, status: { in: ['COLLECTING', 'RECOMMENDED', 'SCHEDULE_APPROVED'] } },
+// Catalogue dates are informational. A pending applicant's date must come
+// from their own current reservation, never from another cohort in the catalogue.
+async function modeCards(offers: CampusCard[], ownCohorts?: ReadonlyMap<string, Date | null>): Promise<CampusCard[]> {
+  const eligibleOffers = offers.filter((o): o is CampusCard & { programId: string } => o.desk === 'admissions-officer' && !!o.programId)
+  const ids = [...new Set(eligibleOffers.filter(o => !ownCohorts?.has(o.programId)).map(o => o.programId))]
+  const cohorts = ids.length ? await Promise.resolve().then(() => db.learningCohort.findMany({
+    where: { programId: { in: ids }, activatedAt: null,
+      status: { in: ['COLLECTING', 'RECOMMENDED', 'SCHEDULE_APPROVED'] },
+      plan: { status: 'APPROVED', teachingMode: { not: 'SELF_STUDY' }, program: { active: true },
+        supervisor: { role: 'SUPERVISOR', status: 'ACTIVE' } } },
     select: { programId: true, title: true, status: true, minimumStudents: true, maximumStudents: true,
-      plannedStartAt: true, scheduledStartAt: true, activatedAt: true,
-      _count: { select: { waitingRegistrations: true, members: true } } },
-    orderBy: [{ createdAt: 'desc' }],
-  })).catch(() => [])
+      planRevision: true, scheduledStartAt: true, activatedAt: true,
+      plan: { select: { revision: true, deferredEnrollmentEnabled: true } },
+      _count: { select: {
+        waitingRegistrations: { where: { releasedAt: null, activatedAt: null } },
+        members: { where: { releasedAt: null } },
+      } } },
+    orderBy: [{ scheduledStartAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+  })).catch(() => null) : []
   const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeZone: 'Asia/Gaza' })
-  return offers.filter(o => o.desk === 'admissions-officer').map(offer => {
-    const cohort = cohorts.find(c => c.programId === offer.programId)
-    const start = cohort?.scheduledStartAt ?? cohort?.plannedStartAt
-    const taken = cohort ? Math.max(cohort._count.waitingRegistrations, cohort._count.members) : 0
-    const seats = cohort?.maximumStudents != null
-      ? 'المقاعد المتبقية في الدفعة ' + Math.max(0, cohort.maximumStudents - taken) + ' من ' + cohort.maximumStudents
-      : cohort?.minimumStudents != null ? 'تنطلق الدفعة عند اكتمال ' + cohort.minimumStudents + ' طالبًا على الأقل' : ''
+  return eligibleOffers.map(offer => {
+    const personal = ownCohorts?.has(offer.programId)
+    const matching = personal ? [] : (cohorts ?? []).filter(c => c.programId === offer.programId &&
+      !c.activatedAt && c.planRevision === c.plan.revision)
+    const approved = matching.find(c => c.status === 'SCHEDULE_APPROVED' && c.scheduledStartAt)
+    const collecting = matching.find(c => c.status === 'COLLECTING' && c.plan.deferredEnrollmentEnabled &&
+      !c._count.members && (c.maximumStudents == null || c._count.waitingRegistrations < c.maximumStudents))
+    const start = personal ? ownCohorts?.get(offer.programId) : approved?.scheduledStartAt
+    const cohort = approved ?? collecting ?? matching.find(c => c.status === 'RECOMMENDED' || c.status === 'COLLECTING')
+    const seats = collecting?.maximumStudents != null
+      ? 'المقاعد المتبقية في دفعة التجميع ' + (collecting.maximumStudents - collecting._count.waitingRegistrations) + ' من ' + collecting.maximumStudents
+      : collecting?.minimumStudents != null ? 'الحد الأدنى للدفعة ' + collecting.minimumStudents + ' طالبًا' : ''
     return { desk: 'admissions-officer', programId: offer.programId, title: offer.title,
       detail: ['الدراسة الذاتية بالذكاء الاصطناعي تبدأ فورًا بلا انتظار، والمحاضر البشري ينتظر إطلاق الدفعة، وبنفس الرسوم والقواعد ولا تبديل بعد الاختيار إلا تحويل المنتظر مجانًا للذاتي قبل الإطلاق',
-        cohort ? 'الدفعة الحالية «' + cohort.title + '»' + (cohort.activatedAt ? ' انطلقت' : ' قيد التجميع') : 'لا دفعة بشرية مجمّعة معلنة حاليًا لهذا البرنامج',
+        personal ? (start ? 'تاريخ الإطلاق من حجزك الحالي' : 'لا يظهر موعد معتمد في طلبك الحالي')
+          : cohort ? 'الدفعة الحالية «' + cohort.title + '»' + (approved ? ' بموعد معتمد' : cohort.status === 'RECOMMENDED' ? ' قيد مراجعة الموعد' : ' قيد التجميع')
+          : cohorts === null ? 'تعذّر التحقق من جدول الدفعات' : 'لا دفعة بشرية مجمّعة معلنة حاليًا لهذا البرنامج',
         start ? 'موعد الدفعة ' + date.format(start) : '', seats].filter(Boolean).join(' · '),
       label: 'أنماط الدراسة والدفعة', href: offer.href }
   })
+}
+
+type CampusWaitingCohort = {
+  plan: { revision: number; status: string; teachingMode: string; program: { active: boolean }; supervisor: { role: string; status: string } }
+  cohort: { programId: string; planRevision: number; status: string; scheduledStartAt: Date | null; activatedAt: Date | null } | null
+}
+
+function confirmedWaitingStart(waiting: CampusWaitingCohort | null, programId: string): Date | null {
+  const plan = waiting?.plan
+  const cohort = waiting?.cohort
+  if (!cohort || cohort.programId !== programId || cohort.activatedAt || cohort.status !== 'SCHEDULE_APPROVED' ||
+      !plan || plan.status !== 'APPROVED' || plan.teachingMode === 'SELF_STUDY' || plan.revision !== cohort.planRevision ||
+      !plan.program.active || plan.supervisor.role !== 'SUPERVISOR' || plan.supervisor.status !== 'ACTIVE') return null
+  return cohort.scheduledStartAt
 }
 
 async function readPersonalMeetingSchedule(userId: string, now: Date, time: Intl.DateTimeFormat): Promise<ScheduleEntry[] | null> {
@@ -352,7 +380,11 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
         files: { select: { docType: true } },
         programRef: { select: { slug: true, category: true, admissionRules: true } },
         supervisor: { select: { id:true, name: true, status: true, role: true } },
-        learningWaitingRegistration: { select: { userId: true, programId: true, activatedAt: true, releasedAt: true } },
+        learningWaitingRegistration: { select: { userId: true, programId: true, activatedAt: true, releasedAt: true,
+          plan: { select: { revision: true, status: true, teachingMode: true, program: { select: { active: true } },
+            supervisor: { select: { role: true, status: true } } } },
+          cohort: { select: { programId: true, planRevision: true, status: true, scheduledStartAt: true, activatedAt: true } },
+        } },
       },
       orderBy: { createdAt: 'desc' },
     }),
@@ -639,6 +671,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       },
     }
   }) : null
+  const ownCohortSchedules = new Map<string, Date | null>()
   for (const app of applications) {
     // Requests can predate enrolment. Expose their program for filtering,
     // without granting study or supervision tools.
@@ -656,6 +689,11 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     // «بانتظار التجهيز أو إطلاق الدفعة» with the free-transfer card, never
     // «استكمل الدفع أولًا» as if payment alone opened the hall.
     if ((reserved || prePlan) && applicant && applicant.state !== 'rejected') applicant.state = 'waiting'
+    if (app.programId && (prePlan || reserved || (app.studyModeChoice === 'HUMAN_LECTURER' && isPrePlanHumanWaitingStatus(app.status)))) {
+      const start = reserved && app.studyModeChoice !== 'AI_SELF_STUDY' ? confirmedWaitingStart(waiting, app.programId) : null
+      // Multiple current requests for the same program are ambiguous.
+      ownCohortSchedules.set(app.programId, ownCohortSchedules.has(app.programId) ? null : start)
+    }
     const canReviewSwitch = app.programId && (!selectedProgramId || app.programId === selectedProgramId) &&
       waitingRead && !waitingRead.enrolled.has(app.programId) &&
       app.studyModeChoice === 'HUMAN_LECTURER' && (reserved || prePlan?.programId === app.programId)
@@ -942,5 +980,12 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
         label: 'حالة التقسيط', href: '/dashboard?tab=payments&plan='+encodeURIComponent(plan.admissionId) })
     }
   } catch (error) { if (today) throw error /* ordinary context may still show facts above */ }
-  return { role: user.role, name: user.name, programs, personalMeetings, ...(today ? {todayTasks} : {}), cards: [...cards, ...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], grantStatus: publicView.grantStatus }
+  const modeOffers = [...publicView.cards]
+  for (const program of programs) {
+    if (!ownCohortSchedules.has(program.id) || modeOffers.some(c => c.desk === 'admissions-officer' && c.programId === program.id)) continue
+    // The student's own reservation remains visible after public registration closes.
+    modeOffers.push({ desk: 'admissions-officer', programId: program.id, title: program.title,
+      detail: '', label: 'حالة انتظار الدفعة', href: '/campus/counter/cohorts?programId=' + encodeURIComponent(program.id) })
+  }
+  return { role: user.role, name: user.name, programs, personalMeetings, ...(today ? {todayTasks} : {}), cards: [...cards, ...publicView.cards, ...await modeCards(modeOffers, ownCohortSchedules), ...await accessCards(user)], grantStatus: publicView.grantStatus }
 }
