@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getCurrentUser } from '@/lib/auth'
+import { invitationDisplayStatus } from '@/lib/comprehensive-exam-clock'
 import { db } from '@/lib/db'
 import { canModifyEnrollmentStudy, studyPeriodFields } from '@/lib/enrollment-status'
 import { isVerifiedStudent } from '@/lib/student-record-ownership'
@@ -30,9 +31,10 @@ export async function GET(req: NextRequest) {
       candidate: { select: { exam: { select: { title: true } } } } },
     orderBy: { createdAt: 'desc' },
   })
-  return NextResponse.json({ invitations: rows.map(row => ({
+  const serverNow = new Date()
+  return NextResponse.json({ serverNow, invitations: rows.map(row => ({
     id: row.id, title: row.candidate.exam.title, expiresAt: row.expiresAt,
-    status: row.attempt?.status ?? row.status,
+    status: row.attempt?.status ?? invitationDisplayStatus(row.status, row.expiresAt, +serverNow),
   })) }, { headers: { 'Cache-Control': 'private, no-store' } })
 }
 

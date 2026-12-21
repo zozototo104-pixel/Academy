@@ -4,6 +4,7 @@ import {ReopenAppeal} from "../aact/ReopenAppeal";
 import {InRoomAction} from "./CampusService";
 import { ComprehensiveAttempt } from "../aact/ComprehensiveAttempt";
 import { useEffect, useRef, useState } from "react";
+import { invitationDisplayStatus } from "@/lib/comprehensive-exam-clock";
 import { unitExamListCopy, type UnitExamListState } from "@/lib/unit-exam-list-state";
 
 type Work = { total: number; missingTitles: string[] };
@@ -98,6 +99,9 @@ type Invitation = { id: string; title: string; expiresAt: string; status: string
 function Invitations({ data }: { data: ExamRecord }) {
   const [rows, setRows] = useState<Invitation[]>()
   const [selected, select] = useState<Invitation>()
+  const [viewTime, setViewTime] = useState<number | null>(null)
+  const time = useRef<{ server: number; received: number } | null>(null)
+  const currentTime = () => time.current ? time.current.server + performance.now() - time.current.received : Date.now()
   const [revision, refresh] = useState(0)
   const url = "/api/campus/exam-invitations?" + new URLSearchParams({
     programId: data.program.id, enrollmentId: data.enrollmentId,
@@ -107,10 +111,29 @@ function Invitations({ data }: { data: ExamRecord }) {
     fetch(url, { cache: "no-store", signal: controller.signal }).then(async response => {
       if (!response.ok) throw new Error()
       const record = await response.json()
-      if (!controller.signal.aborted) setRows(record.invitations)
+      if (!controller.signal.aborted) {
+        const server = Date.parse(record.serverNow)
+        time.current = { server: Number.isFinite(server) ? server : Date.now(), received: performance.now() }
+        setViewTime(time.current.server)
+        setRows(record.invitations)
+      }
     }).catch(() => { if (!controller.signal.aborted) setRows(undefined) })
     return () => controller.abort()
   }, [url, revision])
+  const hasPending = rows?.some(row => row.status === "PENDING")
+  useEffect(() => {
+    if (!hasPending || selected) return
+    const update = () => {
+      const anchor = time.current
+      if (anchor) setViewTime(anchor.server + performance.now() - anchor.received)
+    }
+    const id = window.setInterval(update, 1000)
+    document.addEventListener("visibilitychange", update)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener("visibilitychange", update)
+    }
+  }, [hasPending, selected])
   if (selected) return <div role="dialog" aria-modal="true" aria-label="الامتحان الشامل"
     className="fixed inset-0 z-50 overflow-auto bg-white p-3 text-slate-900">
     <button className="min-h-11 underline" type="button" onClick={() => {
@@ -124,15 +147,22 @@ function Invitations({ data }: { data: ExamRecord }) {
     <summary className="min-h-11 cursor-pointer">دعوات الامتحان الشامل للمعادلة</summary>
     {!rows ? <button type="button" className={button} onClick={() => refresh(n => n + 1)}>إعادة التحقق من الدعوات</button>
       : !rows.length ? <p>لا تظهر دعوة باسم حسابك لهذا البرنامج. إن كنت تتوقع دعوة راجع مكتب القبول.</p>
-      : rows.map(row => <div className="my-2" key={row.id}>
+      : rows.map(row => {
+        const status = invitationDisplayStatus(row.status, row.expiresAt, viewTime ?? NaN)
+        return <div className="my-2" key={row.id}>
         <p>{row.title}</p>
-        {row.status === "PENDING" && <p>نهاية صلاحية الدعوة بتوقيت غزة · {new Date(row.expiresAt).toLocaleString("ar-PS", { timeZone: "Asia/Gaza" })}</p>}
-        {row.status === "EXPIRED" ? <p>انتهى الوقت. راجع الإدارة.</p> :
+        {status === "PENDING" && <p>نهاية صلاحية الدعوة بتوقيت غزة · {new Date(row.expiresAt).toLocaleString("ar-PS", { timeZone: "Asia/Gaza" })}</p>}
+        {status === "EXPIRED" ? <p>انتهى الوقت. راجع الإدارة.</p> :
           <button type="button" className={button} onClick={() => {
-            if (row.status === "PENDING" && !window.confirm("بدء الامتحان الشامل الآن؟ يبدأ المؤقّت عند فتح الدعوة الصالحة.")) return
+            if (status === "PENDING" && !window.confirm("بدء الامتحان الشامل الآن؟ يبدأ المؤقّت عند فتح الدعوة الصالحة.")) return
+            if (invitationDisplayStatus(row.status, row.expiresAt, currentTime()) === "EXPIRED") {
+              setRows(visible => visible?.map(x => x.id === row.id ? { ...x, status: "EXPIRED" } : x))
+              refresh(n => n + 1)
+              return
+            }
             select(row)
-          }}>{row.status === "PENDING" ? "بدء الامتحان الشامل" : row.status === "STARTED" ? "استئناف الامتحان الشامل" : "عرض نتيجة الشامل"}</button>}
-      </div>)}
+          }}>{status === "PENDING" ? "بدء الامتحان الشامل" : status === "STARTED" ? "استئناف الامتحان الشامل" : "عرض نتيجة الشامل"}</button>}
+      </div>})}
   </details>
 }
 

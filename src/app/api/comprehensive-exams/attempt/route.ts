@@ -27,9 +27,10 @@ function phase2ErrorResponse(e: unknown, fallback: string) {
   return NextResponse.json({ error: fallback }, { status: 500 })
 }
 
-function remainingSeconds(startedAt: Date, durationMin: number) {
-  const elapsedMs = Date.now() - new Date(startedAt).getTime()
-  return Math.max(0, Math.floor(durationMin * 60 - elapsedMs / 1000))
+function attemptTiming(startedAt: Date, durationMin: number) {
+  const serverNow = new Date()
+  const deadlineAt = new Date(new Date(startedAt).getTime() + durationMin * 60_000)
+  return { serverNow, deadlineAt, remainingSeconds: Math.max(0, Math.floor((+deadlineAt - +serverNow) / 1000)) }
 }
 
 async function loadInvitationByToken(token: string) {
@@ -103,8 +104,8 @@ export async function GET(req: NextRequest) {
       }
       // STARTED — use terms frozen at the moment this attempt began.
       const terms = parseComprehensiveAttemptTerms(attempt.questionSnapshot, exam)
-      const left = remainingSeconds(attempt.startedAt, terms.durationMin)
-      if (left <= 0) {
+      const timing = attemptTiming(attempt.startedAt, terms.durationMin)
+      if (timing.remainingSeconds <= 0) {
         await db.comprehensiveExamAttempt.updateMany({ where: { id: attempt.id, status: 'STARTED' }, data: { status: 'EXPIRED' } })
         return NextResponse.json({ error: 'انتهى وقت الامتحان', code: 'ATTEMPT_EXPIRED' }, { status: 410 })
       }
@@ -114,7 +115,7 @@ export async function GET(req: NextRequest) {
         status: 'RESUMED',
         attemptId: attempt.id,
         questions: display,
-        remainingSeconds: left,
+        ...timing,
         durationMin: terms.durationMin,
         passScore: terms.passScore,
         examTitle: exam.title,
@@ -147,7 +148,7 @@ export async function GET(req: NextRequest) {
     const attemptId = randomUUID()
     const snapshot = buildComprehensiveAttemptSnapshot(questions as any)
     const display = buildComprehensiveAttemptDisplay(attemptId, snapshot)
-    await db.$transaction(async (tx) => {
+    const startedAt = await db.$transaction(async (tx) => {
       // Claim a pending invitation before creating a unique attempt.
       // A second tab cannot create or replace another attempt.
       const claim = await tx.comprehensiveExamInvitation.updateMany({
@@ -157,6 +158,7 @@ export async function GET(req: NextRequest) {
       if (claim.count !== 1) {
         throw new ComprehensiveExamPhase2Error(409, 'INVITATION_ALREADY_USED', 'بدأ الامتحان في نافذة أخرى — حدّث الصفحة للاستئناف')
       }
+      const startedAt = new Date()
       await tx.comprehensiveExamAttempt.create({
         data: {
           id: attemptId,
@@ -165,15 +167,16 @@ export async function GET(req: NextRequest) {
           examId: exam.id,
           questionSnapshot: JSON.stringify({ questions: snapshot, durationMin: exam.durationMin, passScore: exam.passScore }),
           status: 'STARTED',
-          startedAt: new Date(),
+          startedAt,
         },
       })
+      return startedAt
     })
     return NextResponse.json({
       status: 'STARTED',
       attemptId,
       questions: display,
-      remainingSeconds: exam.durationMin * 60,
+      ...attemptTiming(startedAt, exam.durationMin),
       durationMin: exam.durationMin,
       passScore: exam.passScore,
       examTitle: exam.title,

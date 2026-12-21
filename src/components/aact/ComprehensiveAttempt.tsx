@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { monotonicExamDeadline, displayExamSeconds } from '@/lib/comprehensive-exam-clock'
 
 type DisplayQuestion = {
   questionId: string
@@ -14,7 +15,7 @@ type DisplayQuestion = {
 type ExamState = {
   attemptId: string
   questions: DisplayQuestion[]
-  remainingSeconds: number
+  monotonicDeadline: number
   durationMin: number
   passScore: number
   examTitle: string
@@ -52,6 +53,8 @@ export function ComprehensiveAttempt({ token, campus }: Props) {
   const [exam, setExam] = useState<ExamState | null>(null)
   const [result, setResult] = useState<ResultState | null>(null)
   const [answers, setAnswers] = useState<Record<string, number | null>>({})
+  const latestAnswers = useRef<Record<string, number | null>>({})
+  const autoAttempt = useRef<string | null>(null)
   const [remaining, setRemaining] = useState(0)
   const [submitting, setSubmitting] = useState(false)
   const submittedRef = useRef(false)
@@ -102,9 +105,9 @@ export function ComprehensiveAttempt({ token, campus }: Props) {
     if (!available || requested.current) return
     requested.current = true
     const request = url
-      ? fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      ? fetch(url, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'open', invitationId }) })
-      : fetch(`/api/comprehensive-exams/attempt?token=${encodeURIComponent(token ?? '')}`)
+      : fetch(`/api/comprehensive-exams/attempt?token=${encodeURIComponent(token ?? '')}`, { cache: 'no-store' })
     request
       .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
       .then(({ ok, d }) => {
@@ -128,36 +131,47 @@ export function ComprehensiveAttempt({ token, campus }: Props) {
               const index = stored?.[q.questionId]
               if (Number.isInteger(index) && index >= 0 && index < q.displayOptions.length) valid[q.questionId] = index
             }
+            latestAnswers.current = valid
             setAnswers(valid)
           } catch { /* Never change server time or attempt to recover a different snapshot. */ }
         }
+        const now = performance.now()
+        const deadline = monotonicExamDeadline(d?.deadlineAt, d?.serverNow, now, d?.remainingSeconds ?? 0)
         setExam({
           attemptId: d?.attemptId,
           questions: Array.isArray(d?.questions) ? d.questions : [],
-          remainingSeconds: d?.remainingSeconds ?? 0,
+          monotonicDeadline: deadline,
           durationMin: d?.durationMin ?? 0,
           passScore: d?.passScore ?? 60,
           examTitle: d?.examTitle || 'الامتحان الشامل',
           programTitle: d?.programTitle || '',
         })
-        setRemaining(d?.remainingSeconds ?? 0)
+        setRemaining(displayExamSeconds(deadline, now))
       })
       .catch((err: any) => setError(err?.message || 'تعذر فتح الامتحان'))
       .finally(() => setLoading(false))
   }, [token, available, url, enrollmentId, invitationId])
 
-  // Countdown — at zero the exam submits itself with the answers given.
-  // The zero-check lives inside the timer callback (not the effect body)
-  // so no state is set synchronously from the effect.
+  // The visible clock never restarts on edits or after a suspended tab.
   useEffect(() => {
     if (!exam || result) return
-    if (remaining <= 0) return
-    const t = setTimeout(() => {
-      if (remaining - 1 <= 0) submit(answers)
-      else setRemaining((v) => v - 1)
-    }, 1000)
-    return () => clearTimeout(t)
-  }, [exam, result, remaining, answers, submit])
+    const tick = () => {
+      const seconds = displayExamSeconds(exam.monotonicDeadline, performance.now())
+      setRemaining(seconds)
+      if (seconds === 0 && autoAttempt.current !== exam.attemptId && !submittedRef.current) {
+        autoAttempt.current = exam.attemptId
+        void submit(latestAnswers.current)
+      }
+    }
+    const timer = window.setInterval(tick, 250)
+    document.addEventListener('visibilitychange', tick)
+    window.addEventListener('focus', tick)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', tick)
+      window.removeEventListener('focus', tick)
+    }
+  }, [exam, result, submit])
 
   if (loading) {
     return (
@@ -253,8 +267,11 @@ export function ComprehensiveAttempt({ token, campus }: Props) {
                     type="radio"
                     name={q.questionId}
                     checked={answers[q.questionId] === oi}
+                    disabled={remaining === 0 || submitting}
                     onChange={() => {
-                      const next = { ...answers, [q.questionId]: oi }
+                      if (displayExamSeconds(exam.monotonicDeadline, performance.now()) === 0 || submittedRef.current) return
+                      const next = { ...latestAnswers.current, [q.questionId]: oi }
+                      latestAnswers.current = next
                       setAnswers(next)
                       if (backup.current) {
                         try { sessionStorage.setItem(backup.current, JSON.stringify(next)) }
@@ -275,7 +292,7 @@ export function ComprehensiveAttempt({ token, campus }: Props) {
 
       <button
         onClick={() => {
-          if (!campus || window.confirm('تأكيد تسليم إجابات الشامل للتصحيح؟')) submit(answers)
+          if (!campus || window.confirm('تأكيد تسليم إجابات الشامل للتصحيح؟')) submit(latestAnswers.current)
         }}
         disabled={submitting}
         className="mt-6 w-full rounded-xl bg-teal-700 px-4 py-3 text-sm font-black text-white disabled:opacity-50"
