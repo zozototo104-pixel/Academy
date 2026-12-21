@@ -246,7 +246,7 @@ function compositeReply(topics: typeof compositeTopics, context: CampusContext,
         actions.push(recordings,meetings)
       }
       lines.push('اعتماد الحضور الرسمي بيد المحاضر أو الإدارة. الجلوس في القاعة وحده لا يسجّل حضورك.')
-      sections.push((index+1)+') '+topic.title+':\n'+lines.join('\n'))
+      sections.push((index+1)+') '+topic.title+': '+lines[0]+(lines.length>1?'\n'+lines.slice(1).join('\n'):''))
       return
     }
     if (!lines.length && context.programs.some(p=>p.id===programId && p.state==='GRADUATED')) {
@@ -257,7 +257,7 @@ function compositeReply(topics: typeof compositeTopics, context: CampusContext,
       if (topic.id==='research' && programId && context.programs.some(p=>p.id===programId && p.state==='active'))
         actions.push({label:'مراجعة متطلبات البحث',href:'/dashboard/program/'+encodeURIComponent(programId)+'?tab=thesis'})
     }
-    sections.push((index + 1) + ') ' + topic.title + ':\n' + lines.join('\n'))
+    sections.push((index + 1) + ') ' + topic.title + ': ' + lines[0] + (lines.length > 1 ? '\n' + lines.slice(1).join('\n') : ''))
     for (const card of cards) if (!actions.some(a => a.href === card.href))
       actions.push({ label: card.label + ' · ' + card.title, href: card.href })
   })
@@ -359,7 +359,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     // «شو وضع المقر اليوم» سؤال عن حال المقر الآن، لا طلب ملخص الإدارة
     // كله: الحاضرون والبلاغات المفتوحة فقط للمخول، وبنطاق المشرف طلابه.
     const campusToday = /وضع المقر|حال المقر|اخبار المقر|المقر اليوم/.test(text)
-    const requests = problems || campusToday || (!review && /طلبات المراجع|طلب مراجع|دعم|لم يعرف/.test(text))
+    const requests = problems || campusToday || (!review && (/طلبات المراجع|طلب مراجع|دعم|لم يعرف/.test(text) || (admin && /معامل(?:ات|[ةه])|معلق(?:ات|[ةه])|مهام اليوم|لازم اخلص/.test(text))))
     const detail = [
       !campusToday && /التحاق|قبول|تسجيل/.test(text) && facts?.admissions,
       requests && admin && (problems || campusToday ? facts?.issues ?? facts?.requests ?? 'تعذّر التحقق من بلاغات المقر. افتح طلبات المراجعة للتحقق.' : facts?.requests),
