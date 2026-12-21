@@ -608,9 +608,12 @@ export function catalogFactsToTypedFacts(
   if (plan.excluded.includes('programs') || plan.excluded.includes('programs.catalog') ||
       !plan.tools.some(tool => tool.name === 'programs.catalog')) return []
   if (read.status === 'unavailable') throw new Error('CAMPUS_CATALOG_FACTS_UNAVAILABLE')
+  // Official platform category keys/labels (PROGRAM_CATEGORY_AR in
+  // program-tracks.ts): MASTERS/INTL_CERT, never MASTER/CERTIFICATE.
   const categoryAr: Record<string, string> = {
-    DIPLOMA: 'دبلوم', MASTER: 'ماجستير', DOCTORATE: 'دكتوراه',
-    BACHELOR: 'بكالوريوس', COURSE: 'دورة', CERTIFICATE: 'شهادة',
+    MASTERS: 'الماجستير المهني', DOCTORATE: 'الدكتوراه المهنية',
+    DIPLOMA: 'الدبلومات المهنية', INTL_CERT: 'الشهادات الدولية',
+    ACCREDITATION: 'الاعتمادات المهنية',
   }
   const out: CampusTypedFact[] = read.programs.map(program => ({
     type: 'program_catalog', source: 'official-public-catalog',
