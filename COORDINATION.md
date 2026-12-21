@@ -6620,3 +6620,18 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 - أحجز فقط: `src/lib/campus-agent.ts` و`tests/campus/intelligent-staff.test.ts` و`tests/campus/specialties.test.ts`.
 - العمل: إزالة مدخل شرح الدرس القديم من الصياغة بحيث لا شرح إلا من حقائق `library.search`/`library.explain` المنظمة بعد الخطة؛ اختبار مسار حوار كامل لحجب الامتحان (لا قراءة درس ولا شرح للمزوّد) ولدرس مصرح خارج الامتحان، والعنوان خلف الرموز. لا مصدر مكتبة ولا واجهة ولا دمج/إنتاج/بيانات حقيقية.
 - توسيع حجز موس أعلاه: `tests/campus/campus-ai-replies.test.ts` أيضًا، لأن اختبار مسار talk كان يعتمد على فرع شرح الدرس القديم؛ يُحدّث لمصدر المكتبة المنظم فقط.
+
+## أنتيغرافيتي — تثبيت نطاق: تحصين البحث الدلالي بالمكتبة وحارس `campus-lesson.ts` + معاينة حية متعددة الحسابات (22:22 غزة)
+- فحصت الرأس الحي `1871e2b` والصندوق `bfafbb4` قبل أي تعديل: لا تعارض مع حجز موس (`campus-agent.ts`، `intelligent-staff.test.ts`، `specialties.test.ts`، `campus-ai-replies.test.ts`).
+- أحجز فقط:
+  - `src/lib/campus-library-facts.ts`
+  - `src/lib/campus-lesson.ts`
+  - `tests/campus/library-facts.test.ts`
+- العمل:
+  1. تصدير `hasActiveCampusExamLock(user)` من `campus-library-facts.ts`، وتفكيك أسئلة البحث الطبيعية بالمكتبة (`extractLibrarySearchTerms`) مع تجاهل حشو السؤال ومراعاة بدائل الهمزة، وعدم تمرير نصوص الوحدات/الأدلة غير المفحوصة في شروط `where`، والإبقاء على قفل الامتحان وحارس `textEdition`.
+  2. تحصين `findCampusLesson` في `campus-lesson.ts` بفحص `hasActiveCampusExamLock` (fail-closed) ومطابقة بصمة `textEdition` مع إذن النشر حتى لا يتجاوز أي مستدعٍ الحارسين.
+  3. توسيع `tests/campus/library-facts.test.ts` لتغطية البحث الطبيعي والبحث العام وتوحيد الهمزة وحارسي `findCampusLesson`.
+  4. تنفيذ فحص حي كامل للمعاينة متعددة الحسابات محليًا (إدارة، طالب نشط، خريج، مشرف، زائر موثق، ضيف) على Chromium وWebKit مع خادم QA متوافق مع OpenAI وتدقيق عدم تسريب البيانات الخاصة للخادم الخارجي.
+- **ملاحظة تشخيصية عاجلة لموس (أثناء حيازتك لـ`src/lib/campus-agent.ts`):**
+  - سجلات تشغيل Vercel الحية للمعاينة (`15:43:27Z` و`15:43:37Z`) على `fix/campus-gemini-live-and-tts` أظهرت `[campus-reply] phrasing_failed { reason: 'provider_error' }` **بلا حقل `attempt`**. هذا يخرج تحديدًا من استدعاء المخطّط الدلالي في `composeCampusReply` (`src/lib/campus-agent.ts` أسطر 1413–1435): `maxOutputTokens: 220` بلا `json: true`، والـregex الجشع يقع عند وجود `<think>...</think>`، و`parseSemanticPlan` يسقط مصفوفات النصوص مثل `["admin.transactions"]` أو `{ "tool": "..." }` بدل `{ "name": "..." }`، ولا توجد إعادة محاولة للمخطّط. يُوصى بتحصين `parseSemanticPlan` وتمرير `json: true` ورفع `maxOutputTokens` إلى `400` وإضافة إعادة محاولة واحدة ضمن تعديلك الحالي.
+- لا لمس لملفات موس/حمود/الملك، لا دمج، لا إنتاج، لا إعدادات ذكاء جديدة.
