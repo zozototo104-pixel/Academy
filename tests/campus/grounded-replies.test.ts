@@ -238,9 +238,16 @@ describe('grounded campus replies (no canned templates)', () => {
     const appointment = answerCampusQuestion({ desk: 'admissions-officer',
       question: 'متى موعد إطلاق الدفعة؟', programId: 'p1' }, waiting)!
     expect(appointment.intent).toContain('appointment')
-    expect(appointment.answer).toContain('غير مسجل')
+    expect(appointment.answer).toContain('لا يظهر عندي موعد مؤكد')
+    expect(appointment.answer).not.toContain('لا يوجد موعد')
     expect(appointment.answer).toContain('سيصلك إشعار')
     expect(appointment.answer).not.toContain(notice)
+    const announced = answerCampusQuestion({ desk: 'admissions-officer',
+      question: 'متى موعد إطلاق الدفعة؟', programId: 'p1' },
+      { ...waiting, cards: waiting.cards.map(c => c.label === 'أنماط الدراسة والدفعة'
+        ? { ...c, detail: c.detail + ' · موعد الدفعة 15 يناير 2027' } : c) })!
+    expect(announced.answer).toContain('15 يناير 2027')
+    expect(announced.answer).not.toContain('لا يظهر عندي موعد مؤكد')
     const invoices = answerCampusQuestion({ desk: 'finance-scholarships',
       question: 'شو فواتيري؟', programId: 'p1' }, withBill)!
     expect(invoices.answer).toContain('فاتورة AACT-INV-9')
@@ -259,7 +266,7 @@ describe('grounded campus replies (no canned templates)', () => {
       question: 'طيب متى بيفتح؟', programId: 'p1' }, waiting, 'كم محاولة امتحان عندي؟')!
     expect(examFollow.intent).toContain('attempts')
     expect(examFollow.answer).toContain('غير مفتوح لك بعد')
-    expect(examFollow.answer).toContain('غير مسجل')
+    expect(examFollow.answer).toContain('لا يظهر عندي موعد مؤكد')
     expect(examFollow.answer).not.toContain('على شو بتسأل')
     const appointmentFollow = answerCampusQuestion({ desk: 'admissions-officer',
       question: 'وبعدين شو بصير؟', programId: 'p1' }, waiting, 'متى موعد إطلاق الدفعة؟')!

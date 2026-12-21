@@ -607,19 +607,22 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       const otherTopics = topics.filter(t=>!['scholarship','pay','where','installments','appeal'].includes(t.id))
       if (asksAppointment) {
         const launchDetail = tracking?.detail ?? ''
-        const launchDateRecorded = /\d/.test(launchDetail) &&
-          /يناير|فبراير|مارس|ابريل|أبريل|مايو|يونيو|يوليو|اغسطس|أغسطس|سبتمبر|اكتوبر|أكتوبر|نوفمبر|ديسمبر|\d{1,2}[\/-]\d{1,2}/.test(launchDetail)
-        sections.push({ at: at(/موعد|متى|متي|امتى/), lines: launchDateRecorded
-          ? ['موعد إطلاق دفعة «'+record.title+'» المسجل في سجلك: '+launchDetail,
+        // The announced cohort date comes from the programme's mode card,
+        // which reads the cohort's scheduled/planned start fields; the
+        // tracking card carries no launch date, so never mine it for one.
+        const announced = own.find(c=>c.label==='أنماط الدراسة والدفعة')?.detail
+          .match(/موعد الدفعة ([^·]+)/)?.[1]?.trim()
+        sections.push({ at: at(/موعد|متى|متي|امتى/), lines: announced
+          ? ['موعد الدفعة الحالية المعلن لبرنامج «'+record.title+'» في السجل: '+announced+'.',
              'عند الإطلاق سيصلك إشعار وتبدأ الدراسة من حسابك.']
           : record.state === 'waiting'
-          ? ['موعد إطلاق دفعة «'+record.title+'» غير مسجل في سجلك حتى الآن، فلا أذكر لك تاريخًا غير مؤكد.',
+          ? ['لا يظهر عندي موعد مؤكد لإطلاق دفعة «'+record.title+'» حتى الآن، فلا أذكر لك تاريخًا غير مؤكد.',
              launchDetail.includes('لا يوجد حجز مقعد')
                ? 'المسار البشري بانتظار التجهيز أو إطلاق الدفعة، ولا حجز مقعد مسجل لك حتى الآن.'
                : 'مقعدك محفوظ في الدفعة بانتظار اكتمالها وإطلاقها.',
              'الخطوة التالية: عند تحديد الموعد وإطلاق الدفعة سيصلك إشعار وتبدأ الدراسة من حسابك؛ تابع حالة طلبك من القبول.']
           : record.state === 'unpaid'
-          ? ['موعد بدء «'+record.title+'» غير مسجل في سجلك حتى الآن.',
+          ? ['لا يظهر عندي موعد مؤكد لبدء «'+record.title+'» حتى الآن.',
              review ? 'يبدأ بعد تأكيد السداد وتفعيل الطلب؛ تابع حالة فاتورتك من المالية.'
                : 'يبدأ بعد إتمام السداد وتفعيل الطلب؛ راجع فاتورتك من المالية.']
           : [title, tracking ? tracking.detail : status] })
