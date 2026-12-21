@@ -60,7 +60,7 @@ function publicTask(intent: string | undefined, question: string) {
 // ---------------------------------------------------------------------------
 export const CAMPUS_TOOL_NAMES = [
   'account.context','program.progress','program.units','assignments.list','exams.list','exams.attempts',
-  'exams.appeal_eligibility','finance.invoices','finance.installments','scholarships.status','admissions.status',
+  'exams.appeal_eligibility','finance.invoices','finance.installments','scholarships.offers','scholarships.status','admissions.status',
   'thesis.status','supervisor.notes','lectures.schedule','meetings.schedule','certificates.status',
   'reviews.status','admin.transactions','supervisor.students','library.search','library.explain','support.status',
 ] as const
@@ -97,6 +97,7 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
     ['admissions', /طلب الالتحاق|قبول|وثائق|مستند/],
     ['program', /تقدم|وحدات|وحدة|منهج/],
     ['scholarships', /منح|إعفاء|اعفاء/],
+    ['supervisor', /مشرف|إشراف|اشراف/],
   ]
   const mentioned = domainTerms.filter(([, term]) => term.test(query.question)).map(([d]) => d)
   // Only an explicit refusal excludes a topic. Bare «مش» («مش عارف شو
@@ -104,8 +105,9 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
   // asker or the record; they never refuse it.
   const refusal = (term: RegExp) => new RegExp(
     // The refusal scope stops at a clause boundary: «ما بدي الوحدات، بدي
-    // الفاتورة» refuses units only, never the invoice asked after it.
-    '(?:ما بدي|ما بدّي|مش بدي|لا أريد|مش عايز|ما عايز|بدون|بلا)[^؟?\\n،,؛]{0,30}(?:' + term.source + ')',
+    // الفاتورة» refuses units only, never the invoice asked after it. A
+    // full stop is a boundary too: «ما بدي الوحدات. بدي التقدم».
+    '(?:ما بدي|ما بدّي|مش بدي|لا أريد|مش عايز|ما عايز|بدون|بلا)[^؟?\\n،,؛.!…]{0,30}(?:' + term.source + ')',
   ).test(query.question)
   const excluded = new Set(domainTerms
     .filter(([d, term]) => d !== 'program' && refusal(term)).map(([d]) => d))
@@ -114,7 +116,10 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
   if (refusal(/وحدات|وحدة|منهج/)) excluded.add('program.units')
   if (refusal(/تقدم/)) excluded.add('program.progress')
   // «بعرف شو علي امتحانات، بدي الواجبات بس»: the wanted domain after the
-  // last «بدي» excludes every other mentioned domain.
+  // last «بدي» excludes every other mentioned domain. But a final
+  // «بس/فقط» after a refusal («ما بدي الوحدات بس») is still a refusal:
+  // the limiting branch may never un-exclude an explicitly refused topic.
+  const refused = new Set(excluded)
   if (/بس|فقط/.test(query.question)) {
     const tail = query.question.split(/بدي|أريد|اريد|عايز|بدّي/).pop() ?? ''
     const wanted = domainTerms.filter(([, term]) => term.test(tail)).map(([d]) => d)
@@ -127,7 +132,26 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
         if (/وحدات|وحدة|منهج/.test(tail)) { excluded.delete('program.units'); if (/تقدم/.test(query.question) && !/تقدم/.test(tail)) excluded.add('program.progress') }
       }
     }
+    for (const topic of refused) excluded.add(topic)
   }
+  // Public scholarship offers and the asker's own waiver/waitlist record
+  // are separate tools: a public-only question never reads the personal
+  // record, a personal-only question never shows the public offer, and a
+  // compound question keeps both parts separate.
+  const publicScholarships = /المنح (?:المفتوحة|المتاحة|العامة|المعروضة)|منح (?:مفتوحة|متاحة|عامة)|شو المنح|في منح|عروض المنح/.test(query.question)
+  const personalScholarships = /إعفائي|اعفائي|منحتي|طلب الإعفاء|حالة إعفاء|قائمة انتظاري|إعفاء فاتورتي/.test(query.question)
+  if (publicScholarships && !personalScholarships) excluded.add('scholarships.status')
+  if (personalScholarships && !publicScholarships) excluded.add('scholarships.offers')
+  // General supervision instructions and a supervisor's own role data are
+  // never replaced by a student's supervision counts.
+  if (/طلابي|حساب المشرف|كمشرف/.test(query.question) ||
+      (/كيف.*(?:أتواصل|اتواصل|أراسل|اراسل).*مشرف/.test(query.question) &&
+        !/مشرفي|رسائل|ملاحظات/.test(query.question)))
+    excluded.add('supervisor.notes')
+  // How lectures work in general is not the asker's own schedule.
+  if (/كيف تعمل المحاضرات|كيف (?:أحضر|احضر) المحاضرات|تسجيلات المحاضرات/.test(query.question) &&
+      !/محاضرتي|محاضراتي|جدولي|متى محاضر/.test(query.question))
+    excluded.add('lectures.schedule')
   return {
     desk: reply.desk, intent: reply.intent ?? 'general', ordinals, excluded: [...excluded],
     dimensions: publicTopics(query.question, reply.intent ?? 'general'),
@@ -201,7 +225,13 @@ function factDomain(type: string) {
 }
 
 export function typedFactsFromAuthorizedReply(reply: Reply, plan: CampusSemanticPlan): CampusTypedFact[] {
-  const classify = (line: string) => /قسط|تقسيط/.test(line) && !/فاتور/.test(line) ? 'installment_status'
+  // A public scholarship offer and the asker's own waiver/waitlist line
+  // are different facts with different tools; the personal markers win
+  // first so «إعفاء فاتورتك» is never an offer or a plain invoice.
+  const classify = (line: string) => /إعفاء فاتورتك|طلب الإعفاء|قائمة انتظار|في سجلك إعفاء/.test(line) ? 'scholarship_status'
+    : /منح/.test(line) ? 'scholarship_offer'
+    : /مشرفك في|المشرف المعيّن لك|لا مشرف معيّن ظاهر/.test(line) ? 'supervisor_notes'
+    : /قسط|تقسيط/.test(line) && !/فاتور/.test(line) ? 'installment_status'
     : /فاتور|مبلغ|دفع|سداد|قسط/.test(line) ? 'invoice'
     : /محاول/.test(line) || (/متبقي/.test(line) && !/مقعد|رصيد|مبلغ/.test(line)) ? 'exam_attempts'
     : /مقفل|مغلق|ينتظر|اعتماد نتيجة/.test(line) ? 'exam_lock_reason'
@@ -209,7 +239,7 @@ export function typedFactsFromAuthorizedReply(reply: Reply, plan: CampusSemantic
     : /شهاد/.test(line) ? 'certificate_status'
     : /محاضر/.test(line) ? 'lecture_schedule'
     : /واجب|تكليف/.test(line) ? 'assignment_status'
-    : /منح|إعفاء|اعفاء/.test(line) ? 'scholarship_status'
+    : /إعفاء|اعفاء/.test(line) ? 'scholarship_status'
     : /رسالة|أطروحة|مناقشة/.test(line) ? 'thesis_status'
     : /لقاء|موعد/.test(line) ? 'meeting_schedule'
     : /امتحان|اختبار/.test(line) ? 'exam_status'
@@ -218,8 +248,16 @@ export function typedFactsFromAuthorizedReply(reply: Reply, plan: CampusSemantic
     : /وحدة|تقدم|فصل/.test(line) ? 'program_progress'
     : 'authorized_record'
   const selected = new Set(plan.tools.map(tool => toolDomain(tool.name)))
+  const toolSelected = (name: CampusToolName) => plan.tools.some(tool => tool.name === name)
   return dedupeLines(reply.answer, []).map(value => ({ type: classify(value), value, source: 'authorized-campus-record' }))
     .filter(fact => !plan.excluded.includes(factDomain(fact.type)))
+    // Same-domain tools are not interchangeable: a public offer needs
+    // scholarships.offers, the personal record needs scholarships.status,
+    // and a student's supervisor line needs supervisor.notes (never a
+    // supervisor-role tool).
+    .filter(fact => fact.type !== 'scholarship_offer' || toolSelected('scholarships.offers'))
+    .filter(fact => fact.type !== 'scholarship_status' || toolSelected('scholarships.status'))
+    .filter(fact => fact.type !== 'supervisor_notes' || toolSelected('supervisor.notes'))
     // Classified facts follow the plan; unclassified authorized context
     // lines stay, since dropping them empties legitimate record replies
     // whose wording the classifier does not know yet.
@@ -793,6 +831,112 @@ export function scholarshipFactsToTypedFacts(
   return out
 }
 
+// الملك's official supervision read (readCampusSupervisionFacts): the
+// verified student's own assigned-supervisor state and visible message
+// counts only. AI supervision is never a human supervisor, an ambiguous
+// record chooses nobody, counts are not unread counts, and no note text
+// is read, sent or shown. Names, programs and counts stay behind fact
+// tokens; a question sends nothing and starts no meeting.
+export type CampusSupervisionRead =
+  | { status: 'ok'; scope: 'account' | 'program'; truncated: boolean
+      supervision: readonly { programTitle: string; scopeState: 'verified' | 'ambiguous'
+        mode: 'AI' | 'HUMAN' | 'HYBRID' | 'UNVERIFIED'
+        supervisor: { state: 'verified'; name: string; messages: number } | { state: 'unverified' }
+        visibleResearchMessages: number | null }[] }
+  | { status: 'not_accessible' }
+  | { status: 'unavailable' }
+
+export function supervisionFactsToTypedFacts(
+  read: CampusSupervisionRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('supervisor') ||
+      !plan.tools.some(tool => tool.name === 'supervisor.notes')) return []
+  if (read.status === 'unavailable') throw new Error('CAMPUS_SUPERVISION_FACTS_UNAVAILABLE')
+  if (read.status === 'not_accessible') return [{ type: 'supervisor_notes',
+    source: 'official-supervision-record',
+    value: 'بيانات الإشراف الخاصة بك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
+  if (read.status !== 'ok') throw new Error('CAMPUS_SUPERVISION_FACTS_UNAVAILABLE')
+  const describe = (item: (typeof read.supervision)[number]) => {
+    const research = item.visibleResearchMessages === null
+      ? 'عدد رسائل البحث الظاهرة لك غير متحقق في هذا السجل، وهذا لا يعني صفرًا'
+      : 'رسائل البحث الظاهرة لك من المشرف في البحث المرتبط: ' + item.visibleResearchMessages +
+        ' (العدد ليس عددًا غير مقروء)'
+    if (item.scopeState === 'ambiguous')
+      return 'سجل الإشراف في «' + item.programTitle + '» متعارض بين أكثر من سجل، ' +
+        'فلا أختار مشرفًا من بينها ولا أنسب لك اسمًا؛ ' + research
+    const head = item.mode === 'AI'
+      ? 'إشرافك في «' + item.programTitle + '» ذكي بالذكاء الاصطناعي، والذكاء الاصطناعي ليس مشرفًا بشريًا'
+      : item.supervisor.state === 'verified'
+      ? 'مشرفك البشري المعيّن في «' + item.programTitle + '» هو «' + item.supervisor.name +
+        '»؛ رسائله الظاهرة لك في قناة الإشراف: ' + item.supervisor.messages +
+        ' (العدد ليس عددًا غير مقروء)'
+      : item.mode === 'HUMAN' || item.mode === 'HYBRID'
+      ? 'نمط إشرافك في «' + item.programTitle + '» ' +
+        (item.mode === 'HYBRID' ? 'مدمج' : 'بشري') +
+        '، لكن لا يظهر مشرف بشري معيّن موثّق حاليًا في سجلك'
+      : 'نمط الإشراف في «' + item.programTitle + '» غير متحقق في السجل الحالي'
+    return head + '؛ ' + research
+  }
+  const out: CampusTypedFact[] = read.supervision.map(item => ({
+    type: 'supervisor_notes', source: 'official-supervision-record', value: describe(item),
+  }))
+  if (!out.length && !read.truncated) out.push({ type: 'supervisor_notes',
+    source: 'official-supervision-record',
+    value: 'لا يظهر سجل إشراف مسجل لك في النطاق المختار' })
+  if (read.truncated) out.push({ type: 'supervisor_notes',
+    source: 'official-supervision-record',
+    value: 'هذه سجلات الإشراف الظاهرة فقط، وقد توجد سجلات إشراف أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
+  return out
+}
+
+// الملك's official lecture read (readCampusLectureFacts): the entitled
+// student's own upcoming schedule only. A disabled feature, an
+// inaccessible session and an empty schedule are three different
+// states; «جارية» is a record state, never entry permission or proof of
+// attendance, and no link, passcode, recording or file is read.
+export type CampusLectureRead =
+  | { status: 'ok'; scope: 'account' | 'program'; truncated: boolean
+      sessions: readonly { programTitle: string; title: string; lecturerName: string
+        startsAt: string; endsAt: string; status: 'SCHEDULED' | 'LIVE' }[] }
+  | { status: 'not_accessible' }
+  | { status: 'disabled' }
+  | { status: 'unavailable' }
+
+export function lectureFactsToTypedFacts(
+  read: CampusLectureRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('lectures') ||
+      !plan.tools.some(tool => tool.name === 'lectures.schedule')) return []
+  if (read.status === 'unavailable') throw new Error('CAMPUS_LECTURE_FACTS_UNAVAILABLE')
+  if (read.status === 'disabled') return [{ type: 'lecture_schedule',
+    source: 'official-lecture-record',
+    value: 'ميزة المحاضرات المباشرة غير مفعّلة حاليًا في المنصة، وهذا لا يعني أن جدولك فارغ' }]
+  if (read.status === 'not_accessible') return [{ type: 'lecture_schedule',
+    source: 'official-lecture-record',
+    value: 'جدول محاضراتك غير متاح من جلستك الحالية أو البرنامج المختار' }]
+  if (read.status !== 'ok') throw new Error('CAMPUS_LECTURE_FACTS_UNAVAILABLE')
+  const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' })
+  const when = (value: string) => {
+    const parsed = new Date(value)
+    return Number.isNaN(parsed.getTime()) ? 'موعد غير متحقق في السجل' : date.format(parsed)
+  }
+  const out: CampusTypedFact[] = read.sessions.map(session => ({
+    type: 'lecture_schedule', source: 'official-lecture-record',
+    value: 'محاضرة «' + session.title + '» في «' + session.programTitle + '» مع «' +
+      session.lecturerName + '»: تبدأ ' + when(session.startsAt) + ' وتنتهي ' +
+      when(session.endsAt) + ' بتوقيت غزة؛ ' + (session.status === 'LIVE'
+        ? 'حالتها في السجل جارية الآن، وهذا ليس إذن دخول ولا إثبات حضور'
+        : 'حالتها في السجل مجدولة'),
+  }))
+  if (!out.length && !read.truncated) out.push({ type: 'lecture_schedule',
+    source: 'official-lecture-record',
+    value: 'لا تظهر محاضرة قادمة مسجلة لك في النطاق المختار' })
+  if (read.truncated) out.push({ type: 'lecture_schedule',
+    source: 'official-lecture-record',
+    value: 'هذه المحاضرات الظاهرة فقط، وقد توجد محاضرات أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
+  return out
+}
+
 // The displayed exam order is the order the phrasing actually presented
 // the exam fact tokens in, never the retrieval order: the model may
 // reorder tokens, and «الثاني» must mean the second exam the student
@@ -909,6 +1053,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
           'أنت مخطط دلالي لمكتب جامعي. أعد JSON فقط بلا شرح.',
           'اختر فقط من الأدوات المسموحة ما يلزم لمعنى السؤال والمتابعة، واحترم النفي والاستثناء والترتيب والضمائر.',
           'لا تختر صلاحية ولا هوية ولا قيمة. عند غموض حقيقي فقط ضع clarification قصيرًا وtools فارغة.',
+          'scholarships.offers للعروض العامة فقط وscholarships.status لسجل السائل الخاص فقط؛ supervisor.notes وlectures.schedule لسجل السائل الشخصي فقط لا للتعليمات العامة.',
           'الأدوات: ' + CAMPUS_TOOL_NAMES.join(', '),
           'الشكل: {"tools":[{"name":"exams.attempts","ordinal":2}],"excluded":["finance"]}',
         ].join('\n'),

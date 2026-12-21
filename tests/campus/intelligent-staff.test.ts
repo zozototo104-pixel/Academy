@@ -909,3 +909,143 @@ test('descriptive negation never blocks study tools; refusing units keeps reques
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('study denial boundaries, scholarship offer separation, supervision and lecture wiring hold at the talk API', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let plan={tools:[],excluded:[]}
+    let replyAnswer='جاهز'; let replyDesk='finance-scholarships'; let replyIntent='scholarship'
+    let scholarshipReads=0; let supervisionReads=0; let lectureReads=0
+    const sent=[]
+    mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request}))
+    mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({voice:false,ai:true,faq:[],instructions:''}),
+      countCampus:async()=>null}))
+    mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>({
+      context:{role:'STUDENT',name:'طالب',programs:[{id:'p',title:'برنامج'}],cards:[],staffFacts:{}},
+      reply:{desk:replyDesk,intent:replyIntent,actions:[],answer:replyAnswer}})}))
+    mock.module('@/lib/campus-scholarship-facts',()=>({readCampusScholarshipFacts:async()=>{
+      scholarshipReads++
+      return {status:'ok',scope:'account',truncated:false,waivers:[],
+        waitlist:{state:'verified',entries:[]}}}}))
+    mock.module('@/lib/campus-supervision-facts',()=>({readCampusSupervisionFacts:async()=>{
+      supervisionReads++
+      return {status:'ok',scope:'program',truncated:false,supervision:[{
+        programTitle:'برنامج SECRET-PROG',scopeState:'verified',mode:'HUMAN',
+        supervisor:{state:'verified',name:'مشرف SECRET-NAME',messages:3},
+        visibleResearchMessages:2}]}}}))
+    mock.module('@/lib/campus-lecture-facts',()=>({readCampusLectureFacts:async()=>{
+      lectureReads++
+      return {status:'ok',scope:'program',truncated:false,sessions:[{
+        programTitle:'برنامج SECRET-PROG',title:'محاضرة SECRET-TITLE',
+        lecturerName:'محاضر SECRET-LEC',startsAt:'2026-12-22T10:00:00.000Z',
+        endsAt:'2026-12-22T11:00:00.000Z',status:'LIVE'}]}}}))
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',
+      buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      sent.push(JSON.stringify(opts))
+      if(opts.system.includes('مخطط دلالي')) return JSON.stringify(plan)
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب السجل: '+tokens.join('؛ ')
+    }}))
+    const {POST}=await import('./src/app/api/campus/talk/route')
+    const {composeCampusReply,supervisionFactsToTypedFacts,lectureFactsToTypedFacts}=
+      await import('./src/lib/campus-agent')
+    const ask=async body=>{
+      const res=await POST(new Request('http://campus.test/api/campus/talk',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify(body)}))
+      return {status:res.status,json:await res.json()}
+    }
+    // Public offers and the personal waiver record are separate parts:
+    // a public question never reads the personal record, a personal
+    // question never shows the public offer, a compound keeps both.
+    replyAnswer='منحة دراسة تجريبية — تغطي الرسوم الدراسية\\nإعفاء فاتورتك: برنامج خاص · قيد المراجعة'
+    plan={tools:[{name:'scholarships.offers'},{name:'scholarships.status'}],excluded:[]}
+    let out=await ask({desk:'finance-scholarships',programId:'p',question:'شو المنح المفتوحة؟'})
+    assert.equal(out.status,200)
+    assert.match(out.json.answer,/منحة دراسة تجريبية/)
+    assert.doesNotMatch(out.json.answer,/إعفاء فاتورتك|لا يظهر لك طلب إعفاء/)
+    assert.equal(scholarshipReads,0)
+    out=await ask({desk:'finance-scholarships',programId:'p',question:'شو صار بإعفائي؟'})
+    assert.match(out.json.answer,/لا يظهر لك طلب إعفاء/)
+    assert.doesNotMatch(out.json.answer,/منحة دراسة تجريبية/)
+    assert.equal(scholarshipReads,1)
+    out=await ask({desk:'finance-scholarships',programId:'p',
+      question:'شو المنح المفتوحة وشو صار بإعفائي؟'})
+    assert.match(out.json.answer,/منحة دراسة تجريبية/)
+    assert.match(out.json.answer,/لا يظهر لك طلب إعفاء/)
+    assert.equal(scholarshipReads,2)
+    // Supervisor notes read after the plan from the session source; the
+    // old adapter line is replaced and names/counts stay behind tokens.
+    replyDesk='advisor'; replyIntent='contact'
+    replyAnswer='مشرفك في «برنامج قديم» هو اسم قديم'
+    plan={tools:[{name:'supervisor.notes'}],excluded:[]}
+    out=await ask({desk:'advisor',programId:'p',question:'مين مشرفي وكم رسالة وصلتني منه؟'})
+    assert.match(out.json.answer,/SECRET-NAME/)
+    assert.match(out.json.answer,/3/)
+    assert.doesNotMatch(out.json.answer,/اسم قديم/)
+    assert.equal(supervisionReads,1)
+    assert.doesNotMatch(sent.join('\\n'),/SECRET-NAME|SECRET-PROG/)
+    // Lecture schedule likewise; LIVE is a record state only.
+    replyDesk='lecturer'; replyIntent='lecture'
+    replyAnswer='محاضرة قديمة في جدولك'
+    plan={tools:[{name:'lectures.schedule'}],excluded:[]}
+    out=await ask({desk:'lecturer',programId:'p',question:'متى محاضرتي الجاية؟'})
+    assert.match(out.json.answer,/SECRET-TITLE/)
+    assert.match(out.json.answer,/جارية/)
+    assert.match(out.json.answer,/ليس إذن دخول/)
+    assert.doesNotMatch(out.json.answer,/محاضرة قديمة/)
+    assert.equal(lectureReads,1)
+    assert.doesNotMatch(sent.join('\\n'),/SECRET-TITLE|SECRET-LEC/)
+    // Converter states stay separate; unavailable is never empty/zero.
+    const supPlan={tools:[{name:'supervisor.notes'}],excluded:[]}
+    const denied=supervisionFactsToTypedFacts({status:'not_accessible'},supPlan)
+    assert.equal(denied.length,1)
+    assert.doesNotMatch(denied[0].value,/\\d|SECRET/)
+    assert.throws(()=>supervisionFactsToTypedFacts({status:'unavailable'},supPlan),
+      /CAMPUS_SUPERVISION_FACTS_UNAVAILABLE/)
+    const aiMode=supervisionFactsToTypedFacts({status:'ok',scope:'account',truncated:false,
+      supervision:[{programTitle:'برنامج',scopeState:'verified',mode:'AI',
+        supervisor:{state:'unverified'},visibleResearchMessages:null}]},supPlan)
+    assert.match(aiMode[0].value,/الذكاء الاصطناعي/)
+    assert.doesNotMatch(aiMode[0].value,/مشرفك البشري المعيّن/)
+    const ambiguous=supervisionFactsToTypedFacts({status:'ok',scope:'account',truncated:true,
+      supervision:[{programTitle:'برنامج',scopeState:'ambiguous',mode:'UNVERIFIED',
+        supervisor:{state:'unverified'},visibleResearchMessages:null}]},supPlan)
+    assert.match(ambiguous.map(f=>f.value).join('\\n'),/متعارض/)
+    assert.match(ambiguous.map(f=>f.value).join('\\n'),/قد توجد سجلات إشراف أخرى/)
+    const lecPlan={tools:[{name:'lectures.schedule'}],excluded:[]}
+    const disabled=lectureFactsToTypedFacts({status:'disabled'},lecPlan)
+    assert.match(disabled[0].value,/غير مفعّلة/)
+    assert.doesNotMatch(disabled[0].value,/لا تظهر محاضرة/)
+    assert.throws(()=>lectureFactsToTypedFacts({status:'unavailable'},lecPlan),
+      /CAMPUS_LECTURE_FACTS_UNAVAILABLE/)
+    const empty=lectureFactsToTypedFacts(
+      {status:'ok',scope:'program',sessions:[],truncated:false},lecPlan)
+    assert.match(empty[0].value,/لا تظهر محاضرة/)
+    // Denial boundaries: final «بس/فقط» keeps the refusal, and a full
+    // stop ends the refusal scope before a positive request.
+    const askPlan=async(question,tools)=>{
+      plan={tools:tools.map(name=>({name})),excluded:[]}
+      const executed=[]
+      await composeCampusReply({desk:'exams-appeals',question},
+        {desk:'exams-appeals',intent:'general',actions:[],answer:'جاهز'},undefined,
+        {toolExecutor:async p=>{executed.push(p)
+          return p.tools.map(t=>({type:t.name,value:'حقيقة '+t.name,source:'official'}))}})
+      return executed[0]?.tools.map(t=>t.name) ?? []
+    }
+    assert.deepEqual(await askPlan('ما بدي الوحدات بس',['program.units']),[])
+    assert.deepEqual(await askPlan('لا أريد الوحدات فقط',['program.units']),[])
+    assert.deepEqual(await askPlan('ما بدي الوحدات. بدي التقدم',
+      ['program.units','program.progress']),['program.progress'])
+    assert.deepEqual(await askPlan('مش عارف شو الوحدات المتاحة إلي',
+      ['program.units']),['program.units'])
+    assert.deepEqual(await askPlan('ما بدي الوحدات، بس بدي التقدم',
+      ['program.units','program.progress']),['program.progress'])
+    assert.deepEqual(await askPlan('بعرف شو علي امتحانات، بدي الواجبات بس',
+      ['exams.list','assignments.list']),['assignments.list'])
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

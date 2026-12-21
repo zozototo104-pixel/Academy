@@ -1,5 +1,5 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { admissionFactsToTypedFacts, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, orderDisplayedExamFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supportFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { admissionFactsToTypedFacts, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, orderDisplayedExamFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -91,6 +91,10 @@ export async function POST(request: NextRequest) {
               plan.tools.some(tool => tool.name === 'finance.installments')
             const wantsScholarships = !plan.excluded.includes('scholarships') &&
               plan.tools.some(tool => tool.name === 'scholarships.status')
+            const wantsSupervision = !plan.excluded.includes('supervisor') &&
+              plan.tools.some(tool => tool.name === 'supervisor.notes')
+            const wantsLectures = !plan.excluded.includes('lectures') &&
+              plan.tools.some(tool => tool.name === 'lectures.schedule')
             // Official typed sources replace their adapter lines; other
             // domains keep the authorized-reply adapter until their
             // tools land. Support and finance read the session only,
@@ -104,6 +108,8 @@ export async function POST(request: NextRequest) {
               !(wantsAssignments && fact.type === 'assignment_status') &&
               !(wantsCertificates && fact.type === 'certificate_status') &&
               !(wantsStudy && (fact.type === 'program_progress' || fact.type === 'program_units')) &&
+              !(wantsSupervision && fact.type === 'supervisor_notes') &&
+              !(wantsLectures && fact.type === 'lecture_schedule') &&
               !(wantsInstallments && fact.type === 'installment_status'))
             const supportFacts = wantsSupport
               ? supportFactsToTypedFacts(
@@ -144,10 +150,21 @@ export async function POST(request: NextRequest) {
                   await import('@/lib/campus-installment-facts')
                     .then(m => m.readCampusInstallmentFacts(query.programId)), plan)
               : []
-            // Personal scholarship record only: when the session cannot
-            // read it (visitor), public scholarship offers in the
-            // authorized reply stay untouched instead of being replaced
-            // by a private-record answer.
+            const supervisionFacts = wantsSupervision
+              ? supervisionFactsToTypedFacts(
+                  await import('@/lib/campus-supervision-facts')
+                    .then(m => m.readCampusSupervisionFacts(query.programId)), plan)
+              : []
+            const lectureFacts = wantsLectures
+              ? lectureFactsToTypedFacts(
+                  await import('@/lib/campus-lecture-facts')
+                    .then(m => m.readCampusLectureFacts(query.programId)), plan)
+              : []
+            // Personal scholarship record only: a public offer line is a
+            // separate fact (scholarship_offer) and stays untouched when
+            // the personal record is read, so a compound question keeps
+            // both parts; when the session cannot read the personal
+            // record (visitor), the public offer likewise stays.
             let scholarshipFacts: ReturnType<typeof scholarshipFactsToTypedFacts> = []
             if (wantsScholarships) {
               const scholarshipRead = await import('@/lib/campus-scholarship-facts')
@@ -159,7 +176,7 @@ export async function POST(request: NextRequest) {
                 scholarshipFacts = scholarshipFactsToTypedFacts(scholarshipRead, plan)
               }
             }
-            const nonExam = [...scholarshipFacts, ...studyFacts, ...installmentFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts, ...base]
+            const nonExam = [...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...studyFacts, ...installmentFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts, ...base]
             if (!wantsExams) return nonExam
             const read = await import('@/lib/campus-context')
               .then(m => m.readCampusExamFacts(query.programId!))
