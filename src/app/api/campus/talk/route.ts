@@ -1,5 +1,5 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { admissionFactsToTypedFacts, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { admissionFactsToTypedFacts, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -97,6 +97,8 @@ export async function POST(request: NextRequest) {
               plan.tools.some(tool => tool.name === 'lectures.schedule')
             const wantsMeetings = !plan.excluded.includes('meetings') &&
               plan.tools.some(tool => tool.name === 'meetings.schedule')
+            const wantsThesis = !plan.excluded.includes('thesis') &&
+              plan.tools.some(tool => tool.name === 'thesis.status')
             // Official typed sources replace their adapter lines; other
             // domains keep the authorized-reply adapter until their
             // tools land. Support and finance read the session only,
@@ -188,7 +190,23 @@ export async function POST(request: NextRequest) {
                 scholarshipFacts = scholarshipFactsToTypedFacts(scholarshipRead, plan)
               }
             }
-            const nonExam = [...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts, ...base]
+            // Graduation-research stage from the official bound record
+            // only. On an ok read it replaces the old adapter thesis
+            // line; when the session cannot read a personal stage
+            // (visitor/non-student) the general service guide stays
+            // separate and untouched, like the scholarship offer.
+            let thesisFacts: ReturnType<typeof thesisFactsToTypedFacts> = []
+            if (wantsThesis) {
+              const thesisRead = await import('@/lib/campus-thesis-facts')
+                .then(m => m.readCampusThesisFacts(query.programId))
+              if (thesisRead.status === 'ok') {
+                base = base.filter(fact => fact.type !== 'thesis_status')
+                thesisFacts = thesisFactsToTypedFacts(thesisRead, plan)
+              } else {
+                thesisFacts = thesisFactsToTypedFacts(thesisRead, plan)
+              }
+            }
+            const nonExam = [...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts, ...base]
             if (!wantsExams) return nonExam
             const read = await import('@/lib/campus-context')
               .then(m => m.readCampusExamFacts(query.programId!))

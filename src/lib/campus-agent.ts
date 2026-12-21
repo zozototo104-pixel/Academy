@@ -98,6 +98,7 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
     ['program', /تقدم|وحدات|وحدة|منهج/],
     ['scholarships', /منح|إعفاء|اعفاء/],
     ['supervisor', /مشرف|إشراف|اشراف/],
+    ['thesis', /بحث التخرج|رسالتي|أطروحة|مناقشة/],
   ]
   const mentioned = domainTerms.filter(([, term]) => term.test(query.question)).map(([d]) => d)
   // Only an explicit refusal excludes a topic. Bare «مش» («مش عارف شو
@@ -244,7 +245,7 @@ export function typedFactsFromAuthorizedReply(reply: Reply, plan: CampusSemantic
     : /محاضر/.test(line) ? 'lecture_schedule'
     : /واجب|تكليف/.test(line) ? 'assignment_status'
     : /إعفاء|اعفاء/.test(line) ? 'scholarship_status'
-    : /رسالة|أطروحة|مناقشة/.test(line) ? 'thesis_status'
+    : /بحث التخرج في|رسالة|أطروحة|مناقشة/.test(line) ? 'thesis_status'
     : /لقاء|موعد/.test(line) ? 'meeting_schedule'
     : /امتحان|اختبار/.test(line) ? 'exam_status'
     : /طلب دعم|طلبات الدعم|شكوى|شكاوى/.test(line) ? 'support_status'
@@ -258,10 +259,17 @@ export function typedFactsFromAuthorizedReply(reply: Reply, plan: CampusSemantic
     // Same-domain tools are not interchangeable: a public offer needs
     // scholarships.offers, the personal record needs scholarships.status,
     // and a student's supervisor line needs supervisor.notes (never a
-    // supervisor-role tool).
-    .filter(fact => fact.type !== 'scholarship_offer' || toolSelected('scholarships.offers'))
-    .filter(fact => fact.type !== 'scholarship_status' || toolSelected('scholarships.status'))
-    .filter(fact => fact.type !== 'supervisor_notes' || toolSelected('supervisor.notes'))
+    // supervisor-role tool). An explicitly excluded tool always blocks
+    // its line; a general account.context plan keeps the authorized
+    // record lines instead of emptying the reply (b1bdb4e regression:
+    // the supervisor line was dropped and the answer fell to records).
+    .filter(fact => {
+      const tool = fact.type === 'scholarship_offer' ? 'scholarships.offers'
+        : fact.type === 'scholarship_status' ? 'scholarships.status'
+        : fact.type === 'supervisor_notes' ? 'supervisor.notes' : null
+      return !tool || (!plan.excluded.includes(tool) &&
+        (toolSelected(tool) || toolSelected('account.context')))
+    })
     // Classified facts follow the plan; unclassified authorized context
     // lines stay, since dropping them empties legitimate record replies
     // whose wording the classifier does not know yet.
@@ -1011,6 +1019,78 @@ export function meetingFactsToTypedFacts(
       out.push({ type: 'meeting_schedule', source: 'official-meeting-record',
         value: 'هذه مواعيد المشرف الظاهرة فقط، وقد توجد مواعيد أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
   }
+  return out
+}
+
+// الملك's official graduation-research read (readCampusThesisFacts): the
+// verified student's bound submission stage only, from his own
+// registration's pinned requirements. Not-required, unverified rules,
+// ambiguous registration/submission and no bound submission are distinct
+// states; unverified rules are never an exemption, ambiguity chooses
+// nothing, and a saved scheduling stage is not a current appointment or
+// entry permission. No title, comment, file or grade is read, and asking
+// uploads nothing and starts no defence.
+export type CampusThesisRead =
+  | { status: 'ok'; scope: 'account' | 'program'; truncated: boolean
+      research: readonly (
+        | { programTitle: string; state: 'NOT_REQUIRED' | 'UNVERIFIED_RULES' |
+            'AMBIGUOUS_REGISTRATION' | 'AMBIGUOUS_SUBMISSION' |
+            'NO_BOUND_SUBMISSION' | 'UNKNOWN_STAGE' }
+        | { programTitle: string; state: 'RECORDED'; stage: string })[] }
+  | { status: 'not_accessible' }
+  | { status: 'unavailable' }
+
+export function thesisFactsToTypedFacts(
+  read: CampusThesisRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('thesis') ||
+      !plan.tools.some(tool => tool.name === 'thesis.status')) return []
+  if (read.status === 'unavailable') throw new Error('CAMPUS_THESIS_FACTS_UNAVAILABLE')
+  if (read.status === 'not_accessible') return [{ type: 'thesis_status',
+    source: 'official-thesis-record',
+    value: 'مرحلة بحث التخرج الخاصة بك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
+  if (read.status !== 'ok') throw new Error('CAMPUS_THESIS_FACTS_UNAVAILABLE')
+  const stageAr: Record<string, string> = {
+    PLAN_SUBMITTED: 'خطة بحث التخرج مسلّمة في السجل',
+    PLAN_APPROVED: 'خطة بحث التخرج معتمدة في السجل',
+    PLAN_NEEDS_REVISION: 'خطة بحث التخرج تحتاج تعديلًا في السجل',
+    NEEDS_REVISION: 'بحث التخرج يحتاج تعديلًا في السجل',
+    FINAL_NEEDS_REVISION: 'بحث التخرج النهائي يحتاج تعديلًا في السجل',
+    SUBMITTED: 'بحث التخرج النهائي مسلّم في السجل',
+    SCHEDULED: 'مرحلة جدولة مسجلة لبحث التخرج في السجل، وهذا لا يعني أن موعدًا ما زال قائمًا أو أن الدخول الآن ممكن',
+    RESULT_APPROVED: 'نتيجة بحث التخرج معتمدة في السجل',
+  }
+  const describe = (item: (typeof read.research)[number]) => {
+    const head = 'بحث التخرج في «' + item.programTitle + '»: '
+    switch (item.state) {
+      case 'NOT_REQUIRED':
+        return head + 'غير مطلوب حسب متطلبات تسجيلك'
+      case 'UNVERIFIED_RULES':
+        return head + 'لم يمكن التحقق من متطلب البحث من نسخة متطلبات تسجيلك، ' +
+          'وهذا لا يعني أنه غير مطلوب ولا يُستبدل بإعفاء'
+      case 'AMBIGUOUS_REGISTRATION':
+        return head + 'يوجد أكثر من طلب دراسة مرتبط، فلا أختار تسجيلًا من بينها ولا أنسب لك مرحلة'
+      case 'AMBIGUOUS_SUBMISSION':
+        return head + 'يوجد أكثر من تسليم مرتبط بهذا التسجيل، فلا أختار تسليمًا من بينها ولا أنسب لك مرحلة'
+      case 'NO_BOUND_SUBMISSION':
+        return head + 'مطلوب، ولا يظهر تسليم مرتبط بهذا التسجيل؛ ' +
+          'وهذا لا ينفي بحثًا تاريخيًا بلا رابط'
+      case 'UNKNOWN_STAGE':
+        return head + 'مرحلته المسجلة غير متحقق منها هنا، فلا أسمّيها ولا أخمّنها'
+      case 'RECORDED':
+        return head + (stageAr[item.stage] ??
+          'مرحلته المسجلة غير متحقق منها هنا، فلا أسمّيها ولا أخمّنها')
+    }
+  }
+  const out: CampusTypedFact[] = read.research.map(item => ({
+    type: 'thesis_status', source: 'official-thesis-record', value: describe(item),
+  }))
+  if (!out.length && !read.truncated) out.push({ type: 'thesis_status',
+    source: 'official-thesis-record',
+    value: 'لا يظهر سجل بحث تخرج مسجل لك في النطاق المختار' })
+  if (read.truncated) out.push({ type: 'thesis_status',
+    source: 'official-thesis-record',
+    value: 'هذه سجلات البحث الظاهرة فقط، وقد توجد سجلات بحث أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
   return out
 }
 

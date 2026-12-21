@@ -1126,3 +1126,87 @@ test('meeting schedule keeps personal invites and advisor appointments separate 
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('thesis status wires the official stage after the plan and account context keeps the supervisor line', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let plan={tools:[{name:'thesis.status'}],excluded:[]}
+    let read={status:'ok',scope:'program',truncated:false,research:[
+      {programTitle:'برنامج SECRET-PROG',state:'RECORDED',stage:'SCHEDULED'}]}
+    const sent=[]
+    mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request}))
+    mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({voice:false,ai:true,faq:[],instructions:''}),
+      countCampus:async()=>null}))
+    mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>({
+      context:{role:'STUDENT',name:'طالب',programs:[{id:'p',title:'برنامج'}],cards:[],staffFacts:{}},
+      reply:{desk:'research',intent:'research',actions:[],answer:
+        'بحث التخرج في برنامج قديم · لم يظهر تسليم مرتبط بهذا التسجيل.\\n'+
+        'دليل خدمة البحث العام: راجع شروط التسليم في مكتب البحث.'}})}))
+    mock.module('@/lib/campus-thesis-facts',()=>({readCampusThesisFacts:async()=>read}))
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',
+      buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      sent.push(JSON.stringify(opts))
+      if(opts.system.includes('مخطط دلالي')) return JSON.stringify(plan)
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب السجل: '+tokens.join('؛ ')
+    }}))
+    const {POST}=await import('./src/app/api/campus/talk/route')
+    const {thesisFactsToTypedFacts,typedFactsFromAuthorizedReply}=await import('./src/lib/campus-agent')
+    const ask=async question=>{
+      const res=await POST(new Request('http://campus.test/api/campus/talk',{method:'POST',
+        headers:{'content-type':'application/json'},
+        body:JSON.stringify({desk:'research',programId:'p',question})}))
+      return {status:res.status,json:await res.json()}
+    }
+    // Official stage replaces the old adapter line; a saved scheduling
+    // stage is never a current appointment or entry permission.
+    let out=await ask('شو مرحلة بحث التخرج عندي؟')
+    assert.match(out.json.answer,/SECRET-PROG/)
+    assert.match(out.json.answer,/جدولة مسجلة/)
+    assert.match(out.json.answer,/لا يعني/)
+    assert.doesNotMatch(out.json.answer,/برنامج قديم/)
+    assert.doesNotMatch(sent.join('\\n'),/SECRET-PROG/)
+    // Non-student: personal stage unavailable, general guide stays separate.
+    read={status:'not_accessible'}
+    out=await ask('شو مرحلة بحث التخرج عندي؟')
+    assert.match(out.json.answer,/غير متاحة/)
+    assert.match(out.json.answer,/دليل خدمة البحث العام/)
+    // Converter states stay distinct; unverified rules are never an
+    // exemption, ambiguity chooses nothing, unavailable is never empty.
+    const conv=state=>thesisFactsToTypedFacts({status:'ok',scope:'program',
+      truncated:false,research:[{programTitle:'برنامج',state}]},plan)[0].value
+    assert.match(conv('NOT_REQUIRED'),/غير مطلوب/)
+    assert.match(conv('UNVERIFIED_RULES'),/لا يعني أنه غير مطلوب/)
+    assert.match(conv('AMBIGUOUS_REGISTRATION'),/لا أختار/)
+    assert.match(conv('AMBIGUOUS_SUBMISSION'),/لا أختار/)
+    assert.match(conv('NO_BOUND_SUBMISSION'),/لا ينفي بحثًا تاريخيًا/)
+    assert.match(conv('UNKNOWN_STAGE'),/غير متحقق/)
+    assert.throws(()=>thesisFactsToTypedFacts({status:'unavailable'},plan),
+      /CAMPUS_THESIS_FACTS_UNAVAILABLE/)
+    const empty=thesisFactsToTypedFacts({status:'ok',scope:'account',
+      research:[],truncated:true},plan)
+    assert.doesNotMatch(empty.map(f=>f.value).join('\\n'),/لا يظهر سجل بحث/)
+    assert.match(empty.map(f=>f.value).join('\\n'),/قد توجد سجلات بحث أخرى/)
+    // Regression on b1bdb4e: an account.context plan must not empty the
+    // authorized reply by dropping the supervisor line, while an
+    // explicitly excluded tool still blocks its line.
+    const reply={desk:'admissions-officer',intent:'unknown',actions:[],answer:
+      'مشرفك في «Course» هو PRIVATE_SUPERVISOR'}
+    const kept=typedFactsFromAuthorizedReply(reply,
+      {tools:[{name:'account.context'}],excluded:[]})
+    assert.equal(kept.length,1)
+    const blocked=typedFactsFromAuthorizedReply(reply,
+      {tools:[{name:'account.context'}],excluded:['supervisor.notes']})
+    assert.equal(blocked.length,0)
+    const offer={desk:'finance-scholarships',intent:'general',actions:[],answer:
+      'منحة دراسة تجريبية — تغطي الرسوم\\nفي سجلك إعفاء فاتورتك قيد المراجعة'}
+    const publicOnly=typedFactsFromAuthorizedReply(offer,
+      {tools:[{name:'account.context'}],excluded:['scholarships.status']})
+    assert.deepEqual(publicOnly.map(f=>f.type),['scholarship_offer'])
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
