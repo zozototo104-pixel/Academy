@@ -1,5 +1,5 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { admissionFactsToTypedFacts, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, orderDisplayedExamFacts, supportFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { admissionFactsToTypedFacts, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, orderDisplayedExamFacts, studyFactsToTypedFacts, supportFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -85,6 +85,10 @@ export async function POST(request: NextRequest) {
               plan.tools.some(tool => tool.name === 'assignments.list')
             const wantsCertificates = !plan.excluded.includes('certificates') &&
               plan.tools.some(tool => tool.name === 'certificates.status')
+            const wantsStudy = !plan.excluded.includes('program') &&
+              plan.tools.some(tool => tool.name === 'program.progress' || tool.name === 'program.units')
+            const wantsInstallments = !plan.excluded.includes('finance') &&
+              plan.tools.some(tool => tool.name === 'finance.installments')
             // Official typed sources replace their adapter lines; other
             // domains keep the authorized-reply adapter until their
             // tools land. Support and finance read the session only,
@@ -96,7 +100,9 @@ export async function POST(request: NextRequest) {
               !(wantsFinance && fact.type === 'invoice') &&
               !(wantsAdmissions && fact.type === 'admission_status') &&
               !(wantsAssignments && fact.type === 'assignment_status') &&
-              !(wantsCertificates && fact.type === 'certificate_status'))
+              !(wantsCertificates && fact.type === 'certificate_status') &&
+              !(wantsStudy && (fact.type === 'program_progress' || fact.type === 'program_units')) &&
+              !(wantsInstallments && fact.type === 'installment_status'))
             const supportFacts = wantsSupport
               ? supportFactsToTypedFacts(
                   await import('@/lib/campus-support-facts').then(m => m.readCampusSupportFacts()), plan)
@@ -121,7 +127,22 @@ export async function POST(request: NextRequest) {
                   await import('@/lib/campus-certificate-facts')
                     .then(m => m.readCampusCertificateFacts(query.programId)), plan)
               : []
-            const nonExam = [...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts, ...base]
+            // One study read serves both tools; unit titles are read
+            // only when the plan actually asked for units. Installments
+            // replace only the old installment adapter lines, so a
+            // compound invoice question keeps its invoice facts.
+            const studyFacts = wantsStudy
+              ? studyFactsToTypedFacts(
+                  await import('@/lib/campus-study-facts')
+                    .then(m => m.readCampusStudyFacts(query.programId,
+                      plan.tools.some(tool => tool.name === 'program.units'))), plan)
+              : []
+            const installmentFacts = wantsInstallments
+              ? installmentFactsToTypedFacts(
+                  await import('@/lib/campus-installment-facts')
+                    .then(m => m.readCampusInstallmentFacts(query.programId)), plan)
+              : []
+            const nonExam = [...studyFacts, ...installmentFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts, ...base]
             if (!wantsExams) return nonExam
             const read = await import('@/lib/campus-context')
               .then(m => m.readCampusExamFacts(query.programId!))

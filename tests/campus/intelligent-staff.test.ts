@@ -710,3 +710,94 @@ test('certificate facts wire after the plan without download or ceremony claims'
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('study and installment facts wire after the plan without opening or payment claims', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const sent=[]
+    let calls=0
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++; sent.push(JSON.stringify(opts))
+      if(calls===1) return JSON.stringify({tools:[{name:'program.progress'},{name:'program.units'},{name:'finance.installments'}],excluded:[]})
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب سجلك: '+tokens.join('؛ ')
+    }}))
+    const {composeCampusReply,studyFactsToTypedFacts,installmentFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    const studyPlan={tools:[{name:'program.progress'},{name:'program.units'}],excluded:[]}
+    const study={status:'ok',scope:'account',truncated:true,programs:[
+      {programTitle:'دبلوم SECRET-PROG',studyState:'CURRENT',progress:{completed:3,total:10,percent:30},
+        visibleUnits:{rows:[{title:'وحدة SECRET-UNIT',semester:1,complete:true},{title:'وحدة ثانية',semester:1,complete:false}],truncated:true}},
+      {programTitle:'ماجستير',studyState:'GRADUATED',progress:{completed:8,total:8,percent:100},
+        visibleUnits:{rows:[],truncated:false}},
+      {programTitle:'برنامج منتهٍ',studyState:'EXPIRED',progress:{completed:1,total:4,percent:25}},
+    ]}
+    const studyFacts=studyFactsToTypedFacts(study,studyPlan)
+    const studyJoined=studyFacts.map(f=>f.value).join('\\n')
+    assert.match(studyJoined,/أكملت 3 من 10/)
+    assert.match(studyJoined,/30/)
+    assert.match(studyJoined,/تسجيل حالي/)
+    assert.match(studyJoined,/خريج/)
+    assert.match(studyJoined,/منتهٍ/)
+    assert.match(studyJoined,/وحدة SECRET-UNIT.*مكتملة/)
+    assert.match(studyJoined,/وحدة ثانية.*غير مكتملة/)
+    assert.match(studyJoined,/عدم ظهور وحدة لا يعني عدم وجود منهج/)
+    assert.match(studyJoined,/قد توجد وحدات أخرى غير ظاهرة/)
+    assert.match(studyJoined,/قد توجد برامج أخرى غير ظاهرة/)
+    assert.doesNotMatch(studyJoined,/تم فتح|تم تعليم/)
+    assert.ok(studyFacts.every(f=>['program_progress','program_units'].includes(f.type)&&f.source==='official-study-record'&&!f.ref))
+    const progressOnly=studyFactsToTypedFacts(study,{tools:[{name:'program.progress'}],excluded:[]})
+    assert.doesNotMatch(progressOnly.map(f=>f.value).join('\\n'),/SECRET-UNIT/)
+    const unitsOnly=studyFactsToTypedFacts(study,{tools:[{name:'program.units'}],excluded:[]})
+    assert.doesNotMatch(unitsOnly.map(f=>f.value).join('\\n'),/أكملت/)
+    assert.deepEqual(studyFactsToTypedFacts(study,{tools:[],excluded:[]}),[])
+    assert.deepEqual(studyFactsToTypedFacts(study,{tools:[{name:'program.progress'}],excluded:['program']}),[])
+    const studyDenied=studyFactsToTypedFacts({status:'not_accessible'},studyPlan)
+    assert.equal(studyDenied.length,1)
+    assert.doesNotMatch(studyDenied[0].value,/\\d|SECRET/)
+    assert.throws(()=>studyFactsToTypedFacts({status:'unavailable'},studyPlan),/CAMPUS_STUDY_FACTS_UNAVAILABLE/)
+    const studyEmpty=studyFactsToTypedFacts({status:'ok',scope:'program',truncated:false,programs:[]},studyPlan)
+    assert.match(studyEmpty[0].value,/لا يظهر لك تسجيل دراسة/)
+    const installmentPlan={tools:[{name:'finance.installments'}],excluded:[]}
+    const installments={status:'ok',scope:'account',truncated:true,requests:[
+      {programTitle:'دبلوم SECRET-PROG',status:'PENDING',requestedFirstCents:5000,approvedFirstCents:null,currency:'USD'},
+      {programTitle:'ماجستير',status:'APPROVED',requestedFirstCents:8000,approvedFirstCents:6000,currency:'USD'},
+      {programTitle:'برنامج',status:'REJECTED',requestedFirstCents:7000,approvedFirstCents:null,currency:'USD'},
+      {programTitle:'برنامج آخر',status:'CANCELLED',requestedFirstCents:null,approvedFirstCents:null,currency:'USD'},
+      {programTitle:'برنامج ثالث',status:'UNKNOWN',requestedFirstCents:null,approvedFirstCents:null,currency:'USD'},
+    ]}
+    const installmentFacts=installmentFactsToTypedFacts(installments,installmentPlan)
+    const installmentJoined=installmentFacts.map(f=>f.value).join('\\n')
+    assert.match(installmentJoined,/قيد المراجعة/)
+    assert.match(installmentJoined,/المقترحة.*50\\.00 USD/)
+    assert.match(installmentJoined,/لا مبلغ معتمد رسميًا/)
+    assert.match(installmentJoined,/المعتمدة رسميًا 60\\.00 USD/)
+    assert.match(installmentJoined,/الموافقة وحدها ليست تفعيلًا ولا دفعًا ولا إنشاء فاتورة/)
+    assert.match(installmentJoined,/مرفوض/)
+    assert.match(installmentJoined,/ملغى/)
+    assert.match(installmentJoined,/غير معروفة/)
+    assert.match(installmentJoined,/قد توجد طلبات تقسيط أخرى غير ظاهرة/)
+    assert.doesNotMatch(installmentJoined,/تم تفعيل|تم الدفع|أُنشئت فاتورة/)
+    assert.ok(installmentFacts.every(f=>f.type==='installment_status'&&f.source==='official-installment-record'&&!f.ref))
+    assert.deepEqual(installmentFactsToTypedFacts(installments,{tools:[],excluded:[]}),[])
+    assert.deepEqual(installmentFactsToTypedFacts(installments,{tools:[{name:'finance.installments'}],excluded:['finance']}),[])
+    const installmentDenied=installmentFactsToTypedFacts({status:'not_accessible'},installmentPlan)
+    assert.equal(installmentDenied.length,1)
+    assert.doesNotMatch(installmentDenied[0].value,/\\d|SECRET/)
+    assert.throws(()=>installmentFactsToTypedFacts({status:'unavailable'},installmentPlan),/CAMPUS_INSTALLMENT_FACTS_UNAVAILABLE/)
+    const installmentEmpty=installmentFactsToTypedFacts({status:'ok',scope:'program',truncated:false,requests:[]},installmentPlan)
+    assert.match(installmentEmpty[0].value,/لا يظهر لك طلب تقسيط/)
+    // Program/unit names and amounts stay behind fact tokens.
+    const executed=[]
+    const out=await composeCampusReply(
+      {desk:'academic-supervisor',question:'شو تقدمي ووحداتي ووضع طلب التقسيط؟'},
+      {desk:'academic-supervisor',intent:'progress',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async p=>{executed.push(p);return [...studyFactsToTypedFacts(study,p),...installmentFactsToTypedFacts(installments,p)]}})
+    assert.deepEqual(executed[0].tools,[{name:'program.progress'},{name:'program.units'},{name:'finance.installments'}])
+    assert.match(out.answer,/SECRET-PROG/)
+    assert.doesNotMatch(sent.join('\\n'),/SECRET-PROG|SECRET-UNIT/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

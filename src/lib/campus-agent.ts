@@ -95,6 +95,7 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
     ['assignments', /واجب|تكليف/], ['lectures', /محاضر/], ['certificates', /شهاد/],
     ['support', /شكوى|شكواي|طلبات الدعم|طلب الدعم|طلب مساعدة|حالة طلبي/],
     ['admissions', /طلب الالتحاق|قبول|وثائق|مستند/],
+    ['program', /تقدم|وحدات|وحدة|منهج/],
   ]
   const mentioned = domainTerms.filter(([, term]) => term.test(query.question)).map(([d]) => d)
   const excluded = new Set(domainTerms
@@ -567,6 +568,132 @@ export function certificateFactsToTypedFacts(
   if (read.truncated) out.push({ type: 'certificate_status',
     source: 'official-certificate-record',
     value: 'هذه أحدث الشهادات الظاهرة فقط، وقد توجد شهادات أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
+  return out
+}
+
+// الملك's official study read (readCampusStudyFacts): the verified
+// student's own enrollments only, progress against the fixed cohort
+// denominator, unit titles only where the source verified release,
+// version and semester gate. Program/unit titles and counts are private
+// record values, so they stay behind fact tokens and are restored
+// locally; only the type reaches the provider. A missing unit title
+// never means no curriculum, a program name never grants entitlement,
+// and a status question marks nothing complete and opens nothing.
+export type CampusStudyRead =
+  | { status: 'ok'; scope: 'account' | 'program'; truncated: boolean; programs: readonly {
+      programTitle: string; studyState: 'CURRENT' | 'GRADUATED' | 'EXPIRED'
+      progress: { completed: number; total: number; percent: number }
+      visibleUnits?: { rows: readonly { title: string; semester: number; complete: boolean }[]
+        truncated: boolean } }[] }
+  | { status: 'not_accessible' }
+  | { status: 'unavailable' }
+
+export function studyFactsToTypedFacts(
+  read: CampusStudyRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  const wantsProgress = plan.tools.some(tool => tool.name === 'program.progress')
+  const wantsUnits = plan.tools.some(tool => tool.name === 'program.units')
+  if (plan.excluded.includes('program') || (!wantsProgress && !wantsUnits)) return []
+  // Read failure is not «no enrollment»: throw for the honest
+  // retrieval_failed reply, exactly like the other official tools.
+  if (read.status === 'unavailable') throw new Error('CAMPUS_STUDY_FACTS_UNAVAILABLE')
+  if (read.status === 'not_accessible') return [{ type: 'program_progress',
+    source: 'official-study-record',
+    value: 'بيانات تقدمك ووحداتك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
+  if (read.status !== 'ok') throw new Error('CAMPUS_STUDY_FACTS_UNAVAILABLE')
+  const stateAr: Record<string, string> = {
+    CURRENT: 'تسجيل حالي', GRADUATED: 'سجل خريج', EXPIRED: 'سجل منتهٍ',
+  }
+  const out: CampusTypedFact[] = []
+  for (const program of read.programs) {
+    if (wantsProgress) out.push({ type: 'program_progress', source: 'official-study-record',
+      value: 'تقدمك في «' + program.programTitle + '» (' +
+        (stateAr[program.studyState] ?? 'حالة مسجلة') + '): أكملت ' +
+        program.progress.completed + ' من ' + program.progress.total +
+        ' وحدة (' + program.progress.percent + '٪)؛ هذا تقدم مسجل فقط، ولا يعني فتح وحدة أو تعليم إكمال' })
+    if (!wantsUnits) continue
+    if (!program.visibleUnits) {
+      out.push({ type: 'program_units', source: 'official-study-record',
+        value: 'عناوين وحدات «' + program.programTitle +
+          '» غير متاحة في هذه القراءة؛ عدم ظهور وحدة لا يعني عدم وجود منهج' })
+      continue
+    }
+    if (!program.visibleUnits.rows.length) out.push({ type: 'program_units',
+      source: 'official-study-record',
+      value: 'لا تظهر لك وحدات متاحة العناوين في «' + program.programTitle +
+        '» حاليًا؛ عدم ظهور وحدة لا يعني عدم وجود منهج' })
+    for (const unit of program.visibleUnits.rows) out.push({ type: 'program_units',
+      source: 'official-study-record',
+      value: 'وحدة ظاهرة لك في «' + program.programTitle + '» (الفصل ' + unit.semester +
+        '): «' + unit.title + '» — ' + (unit.complete ? 'مكتملة' : 'غير مكتملة') + ' في سجلك' })
+    if (program.visibleUnits.truncated) out.push({ type: 'program_units',
+      source: 'official-study-record',
+      value: 'هذه عناوين الوحدات الظاهرة فقط في «' + program.programTitle +
+        '»، وقد توجد وحدات أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
+  }
+  if (!read.programs.length && !read.truncated) out.push({ type: 'program_progress',
+    source: 'official-study-record',
+    value: 'لا يظهر لك تسجيل دراسة مسجل في النطاق المختار' })
+  if (read.truncated) out.push({ type: 'program_progress', source: 'official-study-record',
+    value: 'هذه البرامج الظاهرة فقط، وقد توجد برامج أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
+  return out
+}
+
+// الملك's official installment read (readCampusInstallmentFacts): saved
+// request decisions traced to the verified student's own admission only.
+// The proposed first amount stays separate from the officially approved
+// one; a rejected or pending request has no approved amount even if an
+// old number remains. Program names and amounts are private record
+// values behind fact tokens. Approval alone is never activation,
+// payment or a created invoice, and a status question decides nothing.
+export type CampusInstallmentRead =
+  | { status: 'ok'; scope: 'account' | 'program'; truncated: boolean; requests: readonly {
+      programTitle: string; status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED' | 'UNKNOWN'
+      requestedFirstCents: number | null; approvedFirstCents: number | null
+      currency: 'USD' }[] }
+  | { status: 'not_accessible' }
+  | { status: 'unavailable' }
+
+export function installmentFactsToTypedFacts(
+  read: CampusInstallmentRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('finance') ||
+      !plan.tools.some(tool => tool.name === 'finance.installments')) return []
+  // Read failure is not «no request»: throw for the honest
+  // retrieval_failed reply, exactly like the other official tools.
+  if (read.status === 'unavailable') throw new Error('CAMPUS_INSTALLMENT_FACTS_UNAVAILABLE')
+  if (read.status === 'not_accessible') return [{ type: 'installment_status',
+    source: 'official-installment-record',
+    value: 'بيانات طلبات التقسيط الخاصة بك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
+  if (read.status !== 'ok') throw new Error('CAMPUS_INSTALLMENT_FACTS_UNAVAILABLE')
+  const money = (cents: number | null, currency: string) => cents !== null
+    ? (cents / 100).toFixed(2) + ' ' + currency : null
+  const describe = (request: (typeof read.requests)[number]) => {
+    const head = 'طلب تقسيط في «' + request.programTitle + '»: '
+    const proposed = money(request.requestedFirstCents, request.currency)
+    const proposedText = proposed ? '؛ الدفعة الأولى المقترحة في الطلب ' + proposed : ''
+    if (request.status === 'APPROVED') {
+      const approved = money(request.approvedFirstCents, request.currency)
+      return head + 'معتمد' + proposedText +
+        (approved ? '؛ الدفعة الأولى المعتمدة رسميًا ' + approved : '') +
+        '؛ الموافقة وحدها ليست تفعيلًا ولا دفعًا ولا إنشاء فاتورة'
+    }
+    if (request.status === 'PENDING')
+      return head + 'مسجل قيد المراجعة' + proposedText + '، ولا مبلغ معتمد رسميًا بعد'
+    if (request.status === 'REJECTED')
+      return head + 'مرفوض' + proposedText + '، ولا مبلغ معتمد رسميًا'
+    if (request.status === 'CANCELLED') return head + 'ملغى، ولا مبلغ معتمد رسميًا'
+    return head + 'حالة طلب التقسيط مسجلة بصورة غير معروفة في السجل'
+  }
+  const out: CampusTypedFact[] = read.requests.map(request => ({
+    type: 'installment_status', source: 'official-installment-record', value: describe(request),
+  }))
+  if (!out.length && !read.truncated) out.push({ type: 'installment_status',
+    source: 'official-installment-record',
+    value: 'لا يظهر لك طلب تقسيط مسجل في النطاق المختار' })
+  if (read.truncated) out.push({ type: 'installment_status',
+    source: 'official-installment-record',
+    value: 'هذه طلبات التقسيط الظاهرة فقط، وقد توجد طلبات تقسيط أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
   return out
 }
 
