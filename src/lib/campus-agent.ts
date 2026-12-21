@@ -157,6 +157,16 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
   // personal invites or advisor appointments.
   if (/جدول الإدارة|اجتماعات الإدارة|طلابي|حساب المشرف/.test(query.question))
     excluded.add('meetings.schedule')
+  // Lectures and meeting invitations are different records: asking for
+  // one never answers from the other; a compound question keeps both.
+  const asksLectures = /محاضر/.test(query.question)
+  const asksMeetings = /لقاء|اجتماع|دعوة|دعوات/.test(query.question)
+  if (asksLectures && !asksMeetings) excluded.add('meetings')
+  if (asksMeetings && !asksLectures) excluded.add('lectures')
+  // A student's own supervisor line is never a supervisor-role roster,
+  // and a supervisor's roster is never the student's notes.
+  if (/مشرفي|ملاحظات المشرف|رسائل المشرف/.test(query.question) && !/طلابي/.test(query.question))
+    excluded.add('supervisor.students')
   return {
     desk: reply.desk, intent: reply.intent ?? 'general', ordinals, excluded: [...excluded],
     dimensions: publicTopics(query.question, reply.intent ?? 'general'),
@@ -1094,6 +1104,202 @@ export function thesisFactsToTypedFacts(
   return out
 }
 
+
+// Antigravity's remaining official readers (b797208), wired after the
+// plan from the verified session only. Names, titles and excerpts stay
+// behind fact tokens; only the fact type reaches the provider.
+export type CampusSupervisorStudentsRead =
+  | { status: 'ok'; scope: 'account' | 'program'
+      summary: { currentStudents: number; currentEnrollments: number; graduatedEnrollments: number
+        expiredEnrollments: number; pendingAssignments: number; pendingUnitGradeReviews: number
+        pendingFinalGradeReviews: number; pendingReopenAppeals: number; pendingOfficeRequests: number
+        assignedTheses: number; upcomingLectures: number }
+      students: readonly { studentName: string; programTitle: string
+        studyState: 'CURRENT' | 'GRADUATED' | 'EXPIRED'; completedUnitsCount: number }[]
+      theses: readonly { studentName: string; programTitle: string; title: string
+        status: string; defenseDate: string | null }[]
+      lectures: readonly { title: string; startsAt: string; endsAt: string
+        status: 'SCHEDULED' | 'LIVE' }[]
+      truncated: { students: boolean; theses: boolean; lectures: boolean } }
+  | { status: 'not_accessible' } | { status: 'unavailable' }
+
+export function supervisorStudentsToTypedFacts(
+  read: CampusSupervisorStudentsRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('supervisor') || plan.excluded.includes('supervisor.students') ||
+      !plan.tools.some(tool => tool.name === 'supervisor.students')) return []
+  if (read.status === 'unavailable') throw new Error('CAMPUS_SUPERVISOR_FACTS_UNAVAILABLE')
+  if (read.status === 'not_accessible') return [{ type: 'supervisor_students',
+    source: 'official-supervision-record',
+    value: 'بيانات طلاب الإشراف غير متاحة من جلستك الحالية' }]
+  const s = read.summary
+  const out: CampusTypedFact[] = [{ type: 'supervisor_students', source: 'official-supervision-record',
+    value: 'نطاق إشرافك: ' + s.currentStudents + ' طالب حالي في ' + s.currentEnrollments +
+      ' تسجيل حالي، و' + s.graduatedEnrollments + ' تسجيل مكتمل، و' + s.expiredEnrollments +
+      ' تسجيل منتهٍ؛ بانتظارك ' + s.pendingAssignments + ' واجب للتصحيح، و' +
+      s.pendingUnitGradeReviews + ' مراجعة درجة وحدة، و' + s.pendingFinalGradeReviews +
+      ' مراجعة نتيجة فصل، و' + s.pendingReopenAppeals + ' التماس إعادة فتح، و' +
+      s.pendingOfficeRequests + ' طلب مكتب، و' + s.assignedTheses + ' بحث تخرج معيّن، و' +
+      s.upcomingLectures + ' محاضرة قادمة أو جارية' }]
+  const stateAr = { CURRENT: 'دراسته حالية', GRADUATED: 'مكتمل', EXPIRED: 'منتهٍ' }
+  for (const student of read.students) out.push({ type: 'supervisor_students',
+    source: 'official-supervision-record',
+    value: 'طالب معيّن لك: «' + student.studentName + '» في «' + student.programTitle + '»؛ ' +
+      stateAr[student.studyState] + '، وأكمل ' + student.completedUnitsCount + ' وحدة' })
+  if (!read.students.length && !read.truncated.students) out.push({ type: 'supervisor_students',
+    source: 'official-supervision-record', value: 'لا يظهر طالب معيّن لك في النطاق المختار' })
+  for (const thesis of read.theses) out.push({ type: 'supervisor_students',
+    source: 'official-supervision-record',
+    value: 'بحث تخرج معيّن لك: «' + thesis.title + '» للطالب «' + thesis.studentName +
+      '» في «' + thesis.programTitle + '»؛ حالته المسجلة ' + thesis.status +
+      (thesis.defenseDate ? ' وموعد مناقشته المسجل ' + thesis.defenseDate : '') })
+  const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' })
+  for (const lecture of read.lectures) {
+    const parsed = new Date(lecture.startsAt)
+    out.push({ type: 'supervisor_students', source: 'official-supervision-record',
+      value: 'محاضرة في نطاقك: «' + lecture.title + '» تبدأ ' +
+        (Number.isNaN(parsed.getTime()) ? 'بموعد غير متحقق في السجل' : date.format(parsed) + ' بتوقيت غزة') +
+        (lecture.status === 'LIVE' ? ' وحالتها جارية الآن' : ' وحالتها مجدولة') })
+  }
+  if (read.truncated.students || read.truncated.theses || read.truncated.lectures)
+    out.push({ type: 'supervisor_students', source: 'official-supervision-record',
+      value: 'هذه القوائم الظاهرة فقط، وقد توجد عناصر أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر' })
+  return out
+}
+
+export type CampusAdminTransactionsRead =
+  | { status: 'ok'; counts: Record<string, number> }
+  | { status: 'not_accessible' } | { status: 'unavailable' }
+
+export function adminTransactionsToTypedFacts(
+  read: CampusAdminTransactionsRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('admin') ||
+      !plan.tools.some(tool => tool.name === 'admin.transactions')) return []
+  if (read.status === 'unavailable') throw new Error('CAMPUS_ADMIN_FACTS_UNAVAILABLE')
+  if (read.status === 'not_accessible') return [{ type: 'admin_transactions',
+    source: 'official-admin-record', value: 'معاملات الإدارة غير متاحة من جلستك الحالية' }]
+  const c = read.counts
+  const fact = (value: string): CampusTypedFact =>
+    ({ type: 'admin_transactions', source: 'official-admin-record', value })
+  return [
+    fact('المقر والمنصة الآن: ' + c.activeCampusVisitors + ' حاضر في المقر، و' + c.activeStudents +
+      ' طالب نشط، و' + c.activeSupervisors + ' مشرف نشط، و' + c.openPrograms + ' برنامج مفتوح، و' +
+      c.graduatedEnrollments + ' تسجيل مكتمل'),
+    fact('القبول والدفعات: ' + c.pendingAdmissions + ' طلب التحاق بانتظار المعالجة، و' +
+      c.documentsNeedReplacement + ' وثيقة تحتاج استبدالًا، و' + c.unassignedHumanAdmissions +
+      ' طلب بشري بلا مشرف معيّن، و' + c.collectingCohorts + ' دفعة قيد التجميع، و' +
+      c.submittedLearningPlans + ' خطة تعلم مسلّمة'),
+    fact('المالية: ' + c.unpaidInvoices + ' فاتورة غير مسددة، و' + c.pendingPaymentProofs +
+      ' إثبات دفع بانتظار المراجعة، و' + c.verifiedWaiversPendingApproval +
+      ' إعفاء متحقق بانتظار الاعتماد، و' + c.pendingRefundRequests + ' طلب استرداد، و' +
+      c.pendingInstallmentAppeals + ' التماس تقسيط، و' + c.pendingExtensionRequests + ' طلب تمديد'),
+    fact('المراجعات والبحث: ' + c.pendingReopenAppeals + ' التماس إعادة فتح، و' +
+      c.pendingUnitGradeReviews + ' مراجعة درجة وحدة، و' + c.pendingFinalGradeReviews +
+      ' مراجعة نتيجة فصل، و' + c.activeThesisSubmissions + ' بحث تخرج نشط، و' +
+      c.pendingResearchSubmissions + ' بحث بانتظار المراجعة، و' + c.openCampusTickets +
+      ' تذكرة مقر مفتوحة، و' + c.activeDirectorBookings + ' حجز مدير نشط، و' +
+      c.pendingDirectorRecommendations + ' توصية مدير بانتظار القرار'),
+  ]
+}
+
+export type CampusReviewsRead =
+  | { status: 'ok'; role: 'STUDENT'; scope: 'account' | 'program'
+      reviews: { reopenAppeals: readonly { semester: number; status: string; decisionDeadline: string }[]
+        unitGradeReviewsPending: number; unitGradeReviewsReviewed: number
+        finalGradeReviewsPending: number; finalGradeReviewsReviewed: number
+        extensionRequests: readonly { semester: number | null; status: string; requestedDays: number
+          grantedDays: number | null; validUntil: string | null }[]
+        paymentProofsPending: number; paymentProofsRejected: number
+        directorBookingsActive: number; directorRecommendationsPending: number
+        directorRecommendationsDecided: number }
+      truncated: { reopenAppeals: boolean; extensionRequests: boolean } }
+  | { status: 'ok'; role: 'SUPERVISOR'; scope: 'account' | 'program'
+      counts: { pendingReopenAppeals: number; pendingUnitGradeReviews: number
+        pendingFinalGradeReviews: number; submittedTheses: number; directorBookingsActive: number } }
+  | { status: 'ok'; role: 'ADMIN'; scope: 'platform'
+      counts: { reopenAppeals: number; unitGradeReviews: number; finalGradeReviews: number
+        extensionRequests: number; paymentProofs: number; refundRequests: number
+        installmentAppeals: number; campusTickets: number; directorRecommendations: number } }
+  | { status: 'not_accessible' } | { status: 'unavailable' }
+
+export function reviewsToTypedFacts(
+  read: CampusReviewsRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('reviews') ||
+      !plan.tools.some(tool => tool.name === 'reviews.status')) return []
+  if (read.status === 'unavailable') throw new Error('CAMPUS_REVIEW_FACTS_UNAVAILABLE')
+  if (read.status === 'not_accessible') return [{ type: 'reviews_status',
+    source: 'official-review-record', value: 'حالة المراجعات غير متاحة من جلستك الحالية' }]
+  const fact = (value: string): CampusTypedFact =>
+    ({ type: 'reviews_status', source: 'official-review-record', value })
+  if (read.role === 'SUPERVISOR') {
+    const c = read.counts
+    return [fact('مراجعات نطاق إشرافك: ' + c.pendingReopenAppeals + ' التماس إعادة فتح بانتظار المعالجة، و' +
+      c.pendingUnitGradeReviews + ' مراجعة درجة وحدة، و' + c.pendingFinalGradeReviews +
+      ' مراجعة نتيجة فصل، و' + c.submittedTheses + ' بحث تخرج مسلّم، و' +
+      c.directorBookingsActive + ' حجز مدير نشط لك')]
+  }
+  if (read.role === 'ADMIN') {
+    const c = read.counts
+    return [fact('قوائم مراجعة المنصة: ' + c.reopenAppeals + ' التماس إعادة فتح، و' + c.unitGradeReviews +
+      ' مراجعة درجة وحدة، و' + c.finalGradeReviews + ' مراجعة نتيجة فصل، و' + c.extensionRequests +
+      ' طلب تمديد، و' + c.paymentProofs + ' إثبات دفع، و' + c.refundRequests + ' طلب استرداد، و' +
+      c.installmentAppeals + ' التماس تقسيط، و' + c.campusTickets + ' تذكرة مقر، و' +
+      c.directorRecommendations + ' توصية مدير')]
+  }
+  const r = read.reviews
+  const out: CampusTypedFact[] = [fact('مراجعاتك: ' + r.unitGradeReviewsPending +
+    ' مراجعة درجة وحدة بانتظار القرار و' + r.unitGradeReviewsReviewed + ' تمت مراجعتها، و' +
+    r.finalGradeReviewsPending + ' مراجعة نتيجة فصل بانتظار القرار و' + r.finalGradeReviewsReviewed +
+    ' تمت مراجعتها؛ إثباتات دفعك ' + r.paymentProofsPending + ' بانتظار المراجعة و' +
+    r.paymentProofsRejected + ' مرفوضة؛ حجوزات المدير النشطة لك ' + r.directorBookingsActive +
+    ' وتوصياته ' + r.directorRecommendationsPending + ' بانتظار القرار و' +
+    r.directorRecommendationsDecided + ' صدر قرارها')]
+  for (const appeal of r.reopenAppeals) out.push(fact('التماس إعادة فتح للفصل ' + appeal.semester +
+    ': حالته المسجلة ' + appeal.status + ' وآخر موعد مسجل لقراره ' + appeal.decisionDeadline))
+  for (const ext of r.extensionRequests) out.push(fact('طلب تمديد' +
+    (ext.semester ? ' للفصل ' + ext.semester : '') + ': حالته المسجلة ' + ext.status +
+    '، طلبت ' + ext.requestedDays + ' يومًا' +
+    (ext.grantedDays ? ' ومُنح ' + ext.grantedDays + ' يومًا' : '') +
+    (ext.validUntil ? ' حتى ' + ext.validUntil : '')))
+  if (read.truncated.reopenAppeals || read.truncated.extensionRequests)
+    out.push(fact('هذه الطلبات الظاهرة فقط، وقد توجد طلبات أخرى غير ظاهرة هنا'))
+  return out
+}
+
+export type CampusLibraryRead =
+  | { status: 'ok'; mode: 'search' | 'explain'; libraryEntitled: boolean; truncated: boolean
+      items: readonly { kind: 'book' | 'unit' | 'guide'; title: string; programTitle: string
+        semester: number | null; author?: string | null; year?: string | null
+        readable: boolean; downloadable: boolean; excerpts?: string[] }[] }
+  | { status: 'exam_locked' } | { status: 'unavailable' }
+
+export function libraryToTypedFacts(
+  read: CampusLibraryRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('library') ||
+      !plan.tools.some(tool => tool.name === 'library.search' || tool.name === 'library.explain')) return []
+  if (read.status === 'unavailable') throw new Error('CAMPUS_LIBRARY_FACTS_UNAVAILABLE')
+  if (read.status === 'exam_locked') return [{ type: 'library_item', source: 'official-library-record',
+    value: 'مساعدة المكتبة مقفلة أثناء امتحانك الجاري، فلا أبحث ولا أشرح حتى ينتهي الامتحان' }]
+  const kindAr = { book: 'كتاب', unit: 'وحدة', guide: 'دليل' }
+  const out: CampusTypedFact[] = read.items.map(item => ({ type: 'library_item',
+    source: 'official-library-record',
+    value: kindAr[item.kind] + ' «' + item.title + '» في «' + item.programTitle + '»' +
+      (item.semester ? ' الفصل ' + item.semester : '') +
+      (item.author ? ' للمؤلف ' + item.author : '') + (item.year ? ' (' + item.year + ')' : '') +
+      (item.readable ? '؛ متاح لقراءتك' : '؛ عنوانه ظاهر لكن محتواه غير متاح لحسابك') +
+      (item.downloadable ? ' وقابل للتنزيل' : '') +
+      (item.readable && item.excerpts?.length
+        ? '؛ مقتطف مصرح: ' + item.excerpts.join(' … ') : '') }))
+  if (!out.length) out.push({ type: 'library_item', source: 'official-library-record',
+    value: 'لا تظهر مادة مطابقة مسموحة في مكتبة المقر لهذا البحث' })
+  if (read.truncated) out.push({ type: 'library_item', source: 'official-library-record',
+    value: 'هذه النتائج الظاهرة فقط، وقد توجد مواد أخرى غير ظاهرة هنا' })
+  return out
+}
+
 // The displayed exam order is the order the phrasing actually presented
 // the exam fact tokens in, never the retrieval order: the model may
 // reorder tokens, and «الثاني» must mean the second exam the student
@@ -1211,6 +1417,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
           'اختر فقط من الأدوات المسموحة ما يلزم لمعنى السؤال والمتابعة، واحترم النفي والاستثناء والترتيب والضمائر.',
           'لا تختر صلاحية ولا هوية ولا قيمة. عند غموض حقيقي فقط ضع clarification قصيرًا وtools فارغة.',
           'scholarships.offers للعروض العامة فقط وscholarships.status لسجل السائل الخاص فقط؛ supervisor.notes وlectures.schedule لسجل السائل الشخصي فقط لا للتعليمات العامة.',
+          'supervisor.students لطلاب المشرف المعيّنين فقط وadmin.transactions لمعاملات الإدارة فقط وreviews.status لحالة المراجعات حسب الدور؛ library.search للبحث في المكتبة وlibrary.explain لشرح مادة مصرحة؛ المحاضرات غير دعوات الاجتماعات فلا تخلطهما.',
           'الأدوات: ' + CAMPUS_TOOL_NAMES.join(', '),
           'الشكل: {"tools":[{"name":"exams.attempts","ordinal":2}],"excluded":["finance"]}',
         ].join('\n'),
@@ -1307,8 +1514,10 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       }
       return { values, required, masked: lines.join('\n') }
     }
+    // The unit title may be members-only material: it stays inside the
+    // masked fact tokens restored locally and never reaches the provider.
     const maskedQuestion = lessonTitle
-      ? 'اشرح المفهوم في عنوان الوحدة المنشورة «' + lessonTitle + '» بمثال تطبيقي وسؤال للفهم.'
+      ? 'اشرح مفهوم الوحدة المطابقة المذكورة في الحقائق المقنعة بمثال تطبيقي وسؤال للفهم، دون تخمين عنوانها أو محتواها.'
       : reply.intent === 'lesson' ? 'اسأل أي وحدة يقصد السائل قبل الشرح، واطلب تحديد الفصل.'
       : publicTopics(text,topic) + ' · صغ جوابًا مباشرًا يضع البيان الموثق في موضعه من دون تخمين محتواه.'
     // The general platform prompt carries a program catalog and tells the

@@ -1,5 +1,5 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { admissionFactsToTypedFacts, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -99,6 +99,15 @@ export async function POST(request: NextRequest) {
               plan.tools.some(tool => tool.name === 'meetings.schedule')
             const wantsThesis = !plan.excluded.includes('thesis') &&
               plan.tools.some(tool => tool.name === 'thesis.status')
+            const wantsSupervisorStudents = !plan.excluded.includes('supervisor') &&
+              !plan.excluded.includes('supervisor.students') &&
+              plan.tools.some(tool => tool.name === 'supervisor.students')
+            const wantsAdmin = !plan.excluded.includes('admin') &&
+              plan.tools.some(tool => tool.name === 'admin.transactions')
+            const wantsReviews = !plan.excluded.includes('reviews') &&
+              plan.tools.some(tool => tool.name === 'reviews.status')
+            const wantsLibrary = !plan.excluded.includes('library') &&
+              plan.tools.some(tool => tool.name === 'library.search' || tool.name === 'library.explain')
             // Official typed sources replace their adapter lines; other
             // domains keep the authorized-reply adapter until their
             // tools land. Support and finance read the session only,
@@ -206,7 +215,34 @@ export async function POST(request: NextRequest) {
                 thesisFacts = thesisFactsToTypedFacts(thesisRead, plan)
               }
             }
-            const nonExam = [...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts, ...base]
+            // Antigravity's official readers, session-scoped after the
+            // plan. The library search text stays on this server; only
+            // typed facts behind tokens reach composition, and an
+            // active exam locks library help explicitly.
+            const supervisorStudentFacts = wantsSupervisorStudents
+              ? supervisorStudentsToTypedFacts(
+                  await import('@/lib/campus-supervisor-facts')
+                    .then(m => m.readCampusSupervisorFacts(query.programId)), plan)
+              : []
+            const adminFacts = wantsAdmin
+              ? adminTransactionsToTypedFacts(
+                  await import('@/lib/campus-admin-facts')
+                    .then(m => m.readCampusAdminFacts()), plan)
+              : []
+            const reviewFacts = wantsReviews
+              ? reviewsToTypedFacts(
+                  await import('@/lib/campus-review-facts')
+                    .then(m => m.readCampusReviewFacts(query.programId)), plan)
+              : []
+            const libraryFacts = wantsLibrary
+              ? libraryToTypedFacts(
+                  await import('@/lib/campus-library-facts')
+                    .then(m => m.readCampusLibraryFacts({ query: query.question,
+                      programId: query.programId,
+                      mode: plan.tools.some(tool => tool.name === 'library.explain')
+                        ? 'explain' : 'search' })), plan)
+              : []
+            const nonExam = [...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts, ...base]
             if (!wantsExams) return nonExam
             const read = await import('@/lib/campus-context')
               .then(m => m.readCampusExamFacts(query.programId!))

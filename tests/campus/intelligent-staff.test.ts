@@ -1210,3 +1210,99 @@ test('thesis status wires the official stage after the plan and account context 
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('supervisor/admin/review/library readers convert to typed facts with honest states', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import assert from 'node:assert/strict'
+    const {supervisorStudentsToTypedFacts,adminTransactionsToTypedFacts,reviewsToTypedFacts,libraryToTypedFacts}
+      =await import('./src/lib/campus-agent')
+    const plan=name=>({tools:[{name}],excluded:[]})
+    const sup=supervisorStudentsToTypedFacts({status:'ok',scope:'account',
+      summary:{currentStudents:2,currentEnrollments:2,graduatedEnrollments:1,expiredEnrollments:0,
+        pendingAssignments:3,pendingUnitGradeReviews:1,pendingFinalGradeReviews:0,pendingReopenAppeals:1,
+        pendingOfficeRequests:0,assignedTheses:1,upcomingLectures:1},
+      students:[{studentName:'طالب معيّن',programTitle:'برنامج',studyState:'CURRENT',completedUnitsCount:4}],
+      theses:[],lectures:[],truncated:{students:false,theses:false,lectures:false}},plan('supervisor.students'))
+    assert.match(sup.map(f=>f.value).join(' '),/طالب معيّن/)
+    assert.match(sup[0].value,/3 واجب/)
+    const adm=adminTransactionsToTypedFacts({status:'ok',counts:{activeCampusVisitors:5,activeStudents:9,
+      activeSupervisors:2,openPrograms:3,graduatedEnrollments:4,pendingAdmissions:6,documentsNeedReplacement:1,
+      unassignedHumanAdmissions:2,collectingCohorts:1,submittedLearningPlans:1,unpaidInvoices:7,
+      pendingPaymentProofs:2,verifiedWaiversPendingApproval:1,pendingRefundRequests:0,pendingInstallmentAppeals:1,
+      pendingExtensionRequests:0,pendingReopenAppeals:1,pendingUnitGradeReviews:2,pendingFinalGradeReviews:1,
+      activeThesisSubmissions:3,pendingResearchSubmissions:1,openCampusTickets:2,activeDirectorBookings:1,
+      pendingDirectorRecommendations:1}},plan('admin.transactions'))
+    assert.match(adm.map(f=>f.value).join(' '),/5 حاضر/)
+    const rev=reviewsToTypedFacts({status:'ok',role:'STUDENT',scope:'account',
+      reviews:{reopenAppeals:[{semester:1,status:'PENDING',decisionDeadline:'2026-12-30'}],
+        unitGradeReviewsPending:1,unitGradeReviewsReviewed:2,finalGradeReviewsPending:0,
+        finalGradeReviewsReviewed:1,extensionRequests:[],paymentProofsPending:1,paymentProofsRejected:0,
+        directorBookingsActive:0,directorRecommendationsPending:1,directorRecommendationsDecided:0},
+      truncated:{reopenAppeals:false,extensionRequests:false}},plan('reviews.status'))
+    assert.match(rev.map(f=>f.value).join(' '),/التماس إعادة فتح للفصل 1/)
+    const locked=libraryToTypedFacts({status:'exam_locked'},plan('library.explain'))
+    assert.match(locked[0].value,/مقفلة أثناء امتحانك/)
+    const lib=libraryToTypedFacts({status:'ok',mode:'search',libraryEntitled:false,truncated:false,
+      items:[{kind:'book',title:'عنوان محمي',programTitle:'برنامج',semester:1,readable:false,
+        downloadable:false,excerpts:['مقتطف لا يجب أن يظهر']}]},plan('library.search'))
+    assert.match(lib[0].value,/غير متاح لحسابك/)
+    assert.doesNotMatch(lib[0].value,/مقتطف لا يجب/)
+    assert.throws(()=>adminTransactionsToTypedFacts({status:'unavailable'},plan('admin.transactions')))
+    assert.deepEqual(libraryToTypedFacts({status:'exam_locked'},{tools:[{name:'library.search'}],excluded:['library']}),[])
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
+
+test('lecture question never plans meeting invites and vice versa; compound keeps both', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('مخطط دلالي'))
+        return JSON.stringify({tools:[{name:'lectures.schedule'},{name:'meetings.schedule'}],excluded:[]})
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب سجلك: '+tokens.join(' ')
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const seen=[]
+    const ask=async question=>composeCampusReply({desk:'lecturer',question},
+      {desk:'lecturer',intent:'lecture',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async plan=>{seen.push(plan.tools.map(t=>t.name))
+        return plan.tools.map(t=>({type:t.name,value:'حقيقة '+t.name,source:'official'}))}})
+    await ask('شو عندي محاضرات؟')
+    await ask('شو عندي دعوات اجتماعات؟')
+    await ask('شو عندي محاضرات ودعوات اجتماعات؟')
+    assert.deepEqual(seen[0],['lectures.schedule'])
+    assert.deepEqual(seen[1],['meetings.schedule'])
+    assert.deepEqual(seen[2],['lectures.schedule','meetings.schedule'])
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
+
+test('protected lesson title never reaches the provider, restored locally only', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const sent=[]
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/campus-lesson',()=>({findCampusLesson:async()=>({
+      title:'عنوان وحدة محمية مميز جدا',
+      answer:'الوحدة المطابقة في المكتبة\\nعنوان وحدة محمية مميز جدا · برنامج · الفصل 1\\nاختر شروح الوحدات لقراءة الدرس.'})}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      sent.push(JSON.stringify(opts))
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'وجدت الوحدة المطابقة، وهذه بياناتها: '+tokens.join(' ')
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const out=await composeCampusReply({desk:'research',question:'اشرحلي الوحدة'},
+      {desk:'research',intent:'lesson',actions:[],answer:'جاهز'})
+    assert.equal(out.source,'ai')
+    assert.match(out.answer,/عنوان وحدة محمية مميز جدا/)
+    assert.doesNotMatch(sent.join('\\n'),/عنوان وحدة محمية مميز جدا/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
