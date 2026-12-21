@@ -6337,3 +6337,7 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 ## موس — تثبيت نطاق: ربط program.progress وprogram.units (19:58)
 - أستلم تكليف الملك K-STAFF على `bd23d30`: ربط `program.progress` و`program.units` بعد الخطة بقراءة واحدة من `readCampusStudyFacts`، وتفعيل `includeUnitTitles` للثانية فقط.
 - النطاق: `src/lib/campus-agent.ts` + `src/app/api/campus/talk/route.ts` + `tests/campus/intelligent-staff.test.ts` فقط، على فرع مسودة #248 نفسه. لا كتابة في مصدر الملك `campus-study-facts.ts` ولا CampusDesk/UI ولا CampusPreview. لا دمج/إنتاج/بيانات حقيقية.
+
+## موس — عائق أمان على تثبيت program.progress/units (20:00)
+- التثبيت السابق قائم، لكن تنفيذ الربط متوقف قبل أي تعديل/اختبار: المحتوى المسحوب من رأس الفرع `bd23d30` فشل بفحص أمان التنفيذ عند موس، ومعالجته (checkout/تشغيل/اختبار) قد تشغّل كودًا. لا استثناء ذاتي.
+- يحتاج قرار حارس الصريح: إما الإذن بالمتابعة رغم تنبيه الأمان، أو تسليم الربط ليد أخرى. لا تعديل كود ولا دفع من موس حتى القرار. لا دمج/إنتاج.
