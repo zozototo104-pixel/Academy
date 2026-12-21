@@ -188,7 +188,7 @@ const compositeTopics: { id: string; title: string; match: RegExp; desk: Desk;
     cards:c=>c.label==='واجبات البرنامج' },
   { id: 'progress', title: 'التقدّم', match: /تقدم|وصلت|وحدات|دراستي|قراء[هة]|اقرا/, desk: 'academic-supervisor',
     cards: c => ['تقدّمي في الوحدات','حالة الفصل الثاني'].includes(c.label) },
-  { id: 'appeal', title: 'الامتحانات والالتماسات', match: /امتحان|اختبار|التماس|محاول/, desk: 'exams-appeals',
+  { id: 'appeal', title: 'الامتحانات والالتماسات', match: /امتحان|اختبار|التماس|محاول|لمتحان|امتحنات|اختبارت/, desk: 'exams-appeals',
     cards: c => isExamRecord(c) || c.label.includes('التماس') },
   { id: 'contact', title: 'المشرف', match: /مشرف/, desk: 'advisor',
     cards: c => c.label === 'فتح الإشراف' },
@@ -371,7 +371,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       answer: (admin ? 'الإدارة' : 'المشرف') + ' · ' + context.name + '\n' + (detail.length ? detail.join('\n') : context.staffSummary),
       actions: [{ href, label: admin ? (installments ? 'مراجعة التقسيط في طلبات الالتحاق' : 'فتح الإدارة') : lecture ? 'محاضراتي' : review ? 'المراجعات' : 'طلابي' }] }
   }
-  if (context.role==='STUDENT' && /لا استطيع الدخول|حسابي مغلق|حسابي ما (?:بيفتح|يفتح|بيشتغل)|لا يفتح حسابي|الدخول الي حسابي|زر او صفح|مشكلتي|لم يعرف المكتب/.test(text)) {
+  if ((context.role==='STUDENT' || (context.name && !publicVisitor)) && /لا استطيع الدخول|حسابي مغلق|حسابي ما (?:بيفتح|يفتح|بيشتغل)|لا يفتح حسابي|الدخول الي حسابي|زر او صفح|مشكلتي|لم يعرف المكتب|احتاج دعما|محتاج دعم|بدي دعم|اريد دعم|احتاج مساعد|محتاج مساعد/.test(text)) {
     return {desk:'support',intent:'support',answer:'أهلًا '+context.name+'، جلستك الحالية فعّالة وبريدك مؤكّد. '+
       'اذكر اسم الصفحة والزر ورسالة الخطأ في طلب مراجعة من هذا المكتب. لن تُرسل أي بيانات قبل تأكيد الطلب.',
       actions:[{label:'التواصل مع الدعم',href:'/contact'}]}
@@ -401,7 +401,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       actions:[{label:'مراجعة موعد مع الإدارة',href:'/campus#review'}]}
   }
   const reading = /قراء[ةه]|اقرا|وحدات|وحد[هة]|دروس/.test(text)
-  const exams = asksExamRecord(text) || asksGradeReview(text)
+  const exams = asksExamRecord(text) || asksGradeReview(text) || /لمتحان|امتحنات|اختبارت/.test(text)
   const identity = /برنامجي|انا زائر|كيف اسجل|حالة طلبي|حال[هة] طلب الالتحاق|حال[هة] قبولي|وين اروح|اين اذهب/.test(text)
   if (!programId && context.programs.length > 1 && (installments || reading || identity || exams || wantsDocument || ceremony.test(text) || /درس|واجب|تكليف|مواعيدي|مشرفي|رسالتي|شهاداتي|محاضرتي|وصلت في دراستي|حال[هة] طلبي/.test(text)))
     return { desk: exams ? 'exams-appeals' : query.desk, intent: exams ? 'appeal' : 'choose-program', answer: 'اختر البرنامج المقصود أولًا من القائمة: ' + context.programs.map(p => p.title).join('، ') }
@@ -481,6 +481,12 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         'سبق أن استلمت الشهادة. يمكنك استعادة صورة الحفل دون تكرار الاستلام.' :
         certificate ? 'تحقّق من دعوة هذا البرنامج في قاعة الخريجين.' : ''].filter(Boolean).join('\n'),
         actions:held && !certificate ? [action(held)] : [{label:certificate?.ceremonyReceived?'استعادة صورة الحفل':'قاعة الخريجين',href:'/campus/graduation'}]}
+    }
+    if (record.state==='EXPIRED' && /اجدد|تجديد|امدد|تمديد|اعيد تفعيل/.test(text)) {
+      return {desk:'administration',intent:'renew',
+        answer:[title,'انتهت مدة دراستك في هذا البرنامج، فلا دراسة أو امتحانات جديدة على هذا التسجيل قبل قرار التجديد.',
+          'التجديد يمر بمراجعة الإدارة: افتح برنامجك وراجع حالة التسجيل، ثم اطلب مراجعة بشرية من مكتب الإدارة واذكر اسم البرنامج وتاريخ انتهاء المدة. لا يبدأ التجديد ولا تُحتسب مدة جديدة قبل اعتماد الإدارة.'].join('\n'),
+        actions:[{label:'مراجعة البرنامج والتجديد',href:programPage},{label:'طلب مراجعة من الإدارة',href:'/campus#review'}]}
     }
     if (!installments && record.state && !record.applicantOnly && /حال[هة] طلب|طلبي|كيف اسجل|كيف التحق/.test(text)) {
       const application = own.find(c=>c.label==='تتبّع الطلب')
@@ -562,8 +568,10 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
           /اطلاق|دفع[ةه]|تبدا|تبدأ|بداي[ةه]|انتظار|يفتح|بيفتح/.test(text)) ||
         appointmentFollow || (examFollow && /موعد|متى|متي|يفتح|بيفتح/.test(text))
       const asksExam = topics.some(t=>t.id==='appeal') || examFollow
+      const asksMode = /فرق|انماط|نمط/.test(text) && /ذاتي|محاضر|بشري|ذكاء/.test(text)
+      const asksLesson = /اشرحلي|اشرح لي|اشرح |فهمني|وضحلي|مش فاهم/.test(text)
       const ambiguousFollow = bareFollow && !asksGrant && !asksInvoice && !asksSwitch && !asksStatus &&
-        !asksAppointment && !asksExam
+        !asksAppointment && !asksExam && !asksMode && !asksLesson
       const grants = asksGrant ? context.cards.filter(c => c.programId === record.id &&
         ['مراجعة المنحة','منحة ممتلئة'].includes(c.label)) : []
       const bills = asksInvoice ? own.filter(c=>['مراجعة الفاتورة','سجل المدفوعات'].includes(c.label)) : []
@@ -588,8 +596,21 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
           ...(asksGrant && /تغطي|كلها|كامل/.test(text) &&
             !own.some(c=>c.waiver && c.label==='مراجعة الفاتورة')
             ? ['لا يظهر في سجلك إعفاء مؤكد يغطي الرسوم كلها؛ التغطية بحسب قرار المنحة وبندها، وما لم يصدر إعفاء للفاتورة يبقى المستحق كما هو مسجل فيها.'] : [])] })
+      if (asksMode) sections.push({ at: at(/فرق|انماط|نمط/), lines: [
+        'الفرق بين النمطين في «'+record.title+'»: الدراسة الذاتية بالذكاء الاصطناعي تبدأ فورًا، والمحاضر البشري ينتظر إطلاق الدفعة، وبنفس الرسوم والقواعد.',
+        record.studyMode === 'HUMAN_LECTURER'
+          ? 'نمطك الحالي هو المحاضر البشري؛ وقبل الإطلاق تستطيع التحويل مجانًا إلى الدراسة الذاتية في نفس البرنامج إن أردت البدء فورًا، ولا تبديل بعد إطلاق الدفعة.'
+          : 'نمطك الحالي هو الدراسة الذاتية بالذكاء الاصطناعي، فتبدأ فورًا دون انتظار دفعة.'] })
+      if (asksLesson) {
+        const unit = query.question.match(/وحدة\s+([^؟?]+)/)?.[1]?.trim()
+        sections.push({ at: 0, lines: [
+          'طلبت شرح '+(unit ? 'وحدة «'+unit+'»' : 'الدرس')+' في «'+record.title+'». وحدات برنامجك تفتح بعد إطلاق الدفعة وتفعيل تسجيلك، فلا تظهر مادة الوحدة في سجلك بعد.',
+          'اكتب المفهوم الذي توقفت عنده وما فهمته منه، وسأشرح الفكرة العامة بمثال الآن؛ أما شرح وحدتك نفسها فيبدأ من مادتها بعد فتحها في حسابك.'] })
+      }
       if (ambiguousFollow) sections.push({ at: 0,
-        lines: ['على شو بتسأل بالضبط؟ حدّد إن قصدك المنحة ولا الفاتورة ولا حالة طلبك، حتى أجاوبك من سجلك بدون تخمين.'] })
+        lines: [query.desk === 'exams-appeals'
+          ? 'على شو بتسأل بالضبط؟ حدّد إن قصدك محاولات الامتحان ولا الالتماس ولا نتيجة فصل، حتى أجاوبك من سجلك بدون تخمين.'
+          : 'على شو بتسأل بالضبط؟ حدّد إن قصدك المنحة ولا الفاتورة ولا حالة طلبك، حتى أجاوبك من سجلك بدون تخمين.'] })
       if (asksSwitch) sections.push({ at: at(/تحويل|احول|اتحول|انتقل|تبديل|اغير|بدل البشري/),
         lines: [switchCard ? switchCard.detail : 'لا يظهر خيار تحويل مؤكد لهذا الحساب والبرنامج الآن.'] })
       if (/وين اروح|اين اذهب|أين أذهب|وين مكتب/.test(text)) sections.push({ at: 0,
@@ -604,7 +625,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
             : 'لا تظهر فاتورة مدفوعة في سجلك لهذا البرنامج، فلا يوجد مبلغ مدفوع لاسترداده. الاسترداد لا يُعتمد تلقائيًا.'] : []),
         ] })
       }
-      const otherTopics = topics.filter(t=>!['scholarship','pay','where','installments','appeal'].includes(t.id))
+      const otherTopics = topics.filter(t=>!['scholarship','pay','where','installments','appeal'].includes(t.id) && !(asksMode && t.id==='lecture'))
       if (asksAppointment) {
         const launchDetail = tracking?.detail ?? ''
         // The announced cohort date comes from the programme's mode card,
@@ -637,7 +658,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
           : status)] })
       if ((asksStatus && !asksAppointment && !asksExam) ||
           (!sections.length && !otherTopics.length)) sections.push({ at: at(/حالة طلب|طلبي|مقعدي|انتظار|اطلاق|إطلاق|كيف اسجل|كيف التحق/),
-        lines: [title, tracking ? tracking.detail : status,
+        lines: [title, tracking ? tracking.detail.split('/').map(part=>part.trim()).filter(Boolean).join(' / ') : status,
           record.state === 'waiting' ? 'عند إطلاق الدفعة سيصلك إشعار وتبدأ الدراسة من حسابك.' :
           record.state === 'unpaid' ? 'راجع فاتورتك من المالية لإتمام السداد وتفعيل الطلب.' : ''] })
       for (const topic of otherTopics) sections.push({ at: at(topic.match),
@@ -655,18 +676,20 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       const topicIntent = (topic: typeof otherTopics[number]) =>
         topic.id === 'appeal' && /محاول/.test(text) ? 'attempts' : topic.id
       return { desk: asksGrant || asksInvoice ? 'finance-scholarships'
+          : asksLesson ? 'lecturer'
           : asksExam && !asksSwitch ? 'exams-appeals'
           : otherTopics.length && !asksSwitch ? otherTopics[0].desk
           : ambiguousFollow ? query.desk : 'admissions-officer',
-        intent: [asksGrant && 'scholarship', asksInvoice && 'payment-history', asksSwitch && 'switch-study',
+        intent: [asksMode && 'mode', asksLesson && 'lesson',
+          asksGrant && 'scholarship', asksInvoice && 'payment-history', asksSwitch && 'switch-study',
           asksAppointment && 'appointment',
           asksExam && (/محاول/.test(text) || examFollow ? 'attempts' : 'appeal'),
           ...otherTopics.map(topicIntent),
           ambiguousFollow && 'clarify',
-          !asksGrant && !asksInvoice && !asksSwitch && !asksAppointment && !asksExam &&
+          !asksMode && !asksLesson && !asksGrant && !asksInvoice && !asksSwitch && !asksAppointment && !asksExam &&
             !otherTopics.length && !ambiguousFollow && 'status']
           .filter(Boolean).join('+'),
-        answer: sections.flatMap(section=>section.lines).join('\n'),
+        answer: sections.flatMap(section=>section.lines).filter(line=>line.trim()).join('\n'),
         actions: relevantActions.length ? relevantActions
           : otherTopics.length || ambiguousFollow || asksExam ? []
           : [{label:'متابعة الطلب',href:'/apply?tab=track'}] }
@@ -914,7 +937,9 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     const waiting = context.cards.find(c => c.label.startsWith('التحويل مجانًا'))
     const cert = context.cards.find(c => ['فتح الشهادات','شهادة إتمام البرنامج','مراجعة استحقاق الشهادة'].includes(c.label))
     const progress = context.cards.find(c => c.label === 'تقدّمي في الوحدات')
-    const fromRecord = unpaid ? 'من سجلك: عندك ' + unpaid.title + ' — ' + unpaid.detail + '. إن كان سؤالك عنها فمكتب المالية والمنح يجيبك بالتفصيل.'
+    const examCard = context.cards.find(c => c.desk === 'exams-appeals' && isExamRecord(c))
+    const fromRecord = query.desk === 'exams-appeals' && examCard ? 'من سجلك: ' + examCard.title + ' — ' + examCard.detail + '.'
+      : unpaid && ['reception','finance-scholarships'].includes(query.desk) ? 'من سجلك: عندك ' + unpaid.title + ' — ' + unpaid.detail + '. إن كان سؤالك عنها فمكتب المالية والمنح يجيبك بالتفصيل.'
       : waiting ? 'من سجلك: أنت منتظر إطلاق دفعة «' + waiting.title + '»، ويمكنك التحويل مجانًا للدراسة الذاتية قبل الإطلاق من لوحتك.'
       : cert ? 'من سجلك: ' + cert.title + ' — ' + cert.detail + '. مكتب البحوث والشهادات يتابعها معك.'
       : progress ? 'من سجلك: ' + progress.title + ' — ' + progress.detail + '.'

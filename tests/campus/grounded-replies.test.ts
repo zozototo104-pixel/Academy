@@ -366,3 +366,71 @@ test('appeals follow the selected semester record independently of dashboard but
     }
   }
 })
+
+test('15-role audit routing defects stay fixed in campus-talk', () => {
+  // 1) Waiting student asking the mode difference gets the mode answer,
+  //    not the lecturer desk just because «المحاضر البشري» matched.
+  const mode = answerCampusQuestion({ desk: 'reception',
+    question: 'ما الفرق بين الدراسة الذاتية والمحاضر البشري؟', programId: 'p1' }, waiting)!
+  expect(mode.intent).toContain('mode')
+  expect(mode.desk).not.toBe('lecturer')
+  expect(mode.answer).toContain('تبدأ فورًا')
+  expect(mode.answer).toContain('ينتظر إطلاق الدفعة')
+
+  // 2) Waiting student asking for a unit explanation gets a lesson reply
+  //    naming the unit, not the waiting-status card.
+  const lesson = answerCampusQuestion({ desk: 'lecturer',
+    question: 'اشرحلي وحدة التعلم النشط', programId: 'p1' }, waiting)!
+  expect(lesson.intent).toContain('lesson')
+  expect(lesson.answer).toContain('التعلم النشط')
+  expect(lesson.answer).not.toContain('مقعد انتظار')
+
+  // 3+4) The typo «اللمتحاناتلي» is an exams question for waiting and
+  //      active alike: no grant/invoice clarification, no invoice leak.
+  const waitingTypo = answerCampusQuestion({ desk: 'exams-appeals',
+    question: 'شو اخبار اللمتحاناتلي؟', programId: 'p1' }, waiting)!
+  expect(waitingTypo.desk).toBe('exams-appeals')
+  expect(waitingTypo.intent).not.toContain('clarify')
+  expect(waitingTypo.answer).toContain('الامتحان غير مفتوح')
+  expect(waitingTypo.answer).not.toContain('المنحة ولا الفاتورة')
+  const activeTypo = answerCampusQuestion({ desk: 'exams-appeals',
+    question: 'شو اخبار اللمتحاناتلي؟', programId: 'p1' }, active)!
+  expect(activeTypo.desk).toBe('exams-appeals')
+  expect(activeTypo.intent).not.toBe('unknown')
+  expect(activeTypo.answer).not.toContain('AACT-INV-1')
+
+  // 5) A signed-in active student asking for support is not sent to
+  //    email verification.
+  const support = answerCampusQuestion({ desk: 'reception',
+    question: 'أحتاج دعمًا', programId: 'p1' }, { ...active, role: 'STUDENT' })!
+  expect(support.desk).toBe('support')
+  expect(support.intent).not.toBe('login')
+  expect(support.answer).not.toContain('فعّل بريدك')
+  expect(support.answer).not.toContain('تأكيد البريد')
+
+  // 6) An expired student asking to renew hears about expiry/renewal,
+  //    not an empty appeal absence.
+  const expired: CampusContext = { name: 'منتهي', role: 'STUDENT', grantStatus: 'verified',
+    programs: [{ id: 'p1', title: 'دبلوم الإدارة', supervisor: null, state: 'EXPIRED' }],
+    cards: [...access,
+      { desk: 'academic-supervisor', programId: 'p1', title: 'دبلوم الإدارة',
+        detail: 'انتهت مدة الدراسة', label: 'تقدّمي في الوحدات', href: '/dashboard/program/p1' }] }
+  const renew = answerCampusQuestion({ desk: 'exams-appeals',
+    question: 'كيف أجدد مدة الدراسة؟', programId: 'p1' }, expired)!
+  expect(renew.intent).toContain('renew')
+  expect(renew.answer).toContain('انتهت مدة دراستك')
+  expect(renew.answer).toContain('التجديد')
+  expect(renew.answer).not.toContain('لا تقييم أو التماس ظاهر')
+
+  // 7) A pending applicant's status shows the full admin note with no
+  //    blank segment or blank line.
+  const pending: CampusContext = { ...waiting,
+    programs: [{ id: 'p1', title: 'دبلوم الإدارة', supervisor: null, applicantOnly: true, state: 'pending' }],
+    cards: waiting.cards.map(c => c.label === 'تتبّع الطلب'
+      ? { ...c, detail: 'مطلوب استبدال مستندات /  / ملاحظة الإدارة: أعد رفع صورة الهوية بوضوح' } : c) }
+  const status = answerCampusQuestion({ desk: 'admissions-officer',
+    question: 'ما حالة طلبي؟', programId: 'p1' }, pending)!
+  expect(status.answer).toContain('ملاحظة الإدارة: أعد رفع صورة الهوية بوضوح')
+  expect(status.answer).not.toContain('/  /')
+  expect(status.answer).not.toMatch(/\n\s*\n/)
+})
