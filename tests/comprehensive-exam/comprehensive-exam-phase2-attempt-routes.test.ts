@@ -17,6 +17,7 @@ let enrollments: any[] = []
 let auditRows: any[] = []
 let serialSeq = 41
 let seq = 0
+let attemptInsertDelayMs = 0
 
 const fakeDb: any = {
   $transaction: async (work: (tx: any) => Promise<any>) => work(fakeDb),
@@ -78,6 +79,7 @@ const fakeDb: any = {
     create: async ({ data }: any) => {
       const row = { id: data.id || `att-${++seq}`, score: null, passed: null, submittedAt: null, durationUsedMin: null, createdAt: new Date(), updatedAt: new Date(), ...data }
       attempts.push(row)
+      if (attemptInsertDelayMs) await Bun.sleep(attemptInsertDelayMs)
       return row
     },
     update: async ({ where, data }: any) => {
@@ -238,7 +240,10 @@ function correctAnswersForAttempt() {
   })
 }
 
-beforeEach(reset)
+beforeEach(() => {
+  attemptInsertDelayMs = 0
+  reset()
+})
 
 describe('attempt GET — start and resume', () => {
   test('unknown token is 404', async () => {
@@ -247,12 +252,18 @@ describe('attempt GET — start and resume', () => {
     expect((await res.json()).code).toBe('INVALID_TOKEN')
   })
   test('starts a fresh attempt: shuffled display, no correct answer, invitation USED', async () => {
+    attemptInsertDelayMs = 20
     const res = await attemptRoute.GET(getReq('tok-valid-1'))
     expect(res.status).toBe(200)
     const data = await res.json()
     expect(data.status).toBe('STARTED')
     expect(data.questions.length).toBe(3)
-    expect(data.remainingSeconds).toBe(120 * 60)
+    const startedMs = +attempts[0].startedAt
+    const responseMs = Date.parse(data.serverNow)
+    const deadlineMs = Date.parse(data.deadlineAt)
+    expect(deadlineMs - startedMs).toBe(120 * 60_000)
+    expect(responseMs).toBeGreaterThan(startedMs)
+    expect(data.remainingSeconds).toBe(Math.floor((deadlineMs - responseMs) / 1000))
     expect(JSON.stringify(data.questions)).not.toContain('correctAnswer')
     expect(data.questions[0].displayOptions).toBeDefined()
     expect(invitations[0].status).toBe('USED')
