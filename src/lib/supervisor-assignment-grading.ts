@@ -6,7 +6,7 @@ import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { textAiCompleteJson, textAiCompleteJsonWithMetadata } from '@/lib/text-ai'
 import { extractDocumentText, isPdfLike } from '@/lib/document-extract'
-import { getFileBufferFromStorageOrBase64, getStorageDownloadPathForKey } from '@/lib/storage'
+import { getFileBufferFromStorageOrBase64 } from '@/lib/storage'
 import { notify, audit } from '@/lib/notify'
 import { emailAssignmentGraded } from '@/lib/mailer'
 import { cleanAcademicOutput, looksLikeBrokenGeneratedArabic } from '@/lib/academic-output-quality'
@@ -293,7 +293,7 @@ export async function loadSupervisorAssignmentDetail(submissionId: string, user:
     studentEmail: submission.user?.email || null,
     answerText: submission.answerText || null,
     fileName: submission.fileName || null,
-    fileUrl: submission.fileStorageKey ? getStorageDownloadPathForKey(submission.fileStorageKey) : null,
+    fileUrl: submission.fileStorageKey ? '/api/supervisor/assignments?mode=attachment&submissionId=' + encodeURIComponent(submission.id) : null,
     mimeType: submission.mimeType || null,
     status: submission.status,
     score: submission.score ?? null,
