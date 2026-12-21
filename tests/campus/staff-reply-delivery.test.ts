@@ -44,5 +44,9 @@ test('staff reply emergency names AI failure instead of delivering a ready fact'
     fact = 'عنوان البرنامج'
     assert.match((await ask()).answer, /تعذّر/)
   `], { cwd: process.cwd() })
-  expect({ code: run.exitCode, stderr: run.stderr.toString() }).toEqual({ code: 0, stderr: '' })
+  const stderr = run.stderr.toString()
+  expect(run.exitCode).toBe(0)
+  expect(stderr).toContain('[campus-reply] phrasing_failed')
+  expect(stderr).toContain('provider_error')
+  expect(stderr).not.toMatch(/Synthetic|ما عدد الطلبات|طلبات المراجعة|عنوان البرنامج/)
 })
