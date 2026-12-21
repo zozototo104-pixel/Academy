@@ -1,5 +1,5 @@
 import { readWork, saveWork, workScope } from '@/lib/private-study-work'
-import { bookKey, edition, hash, value } from '@/lib/campus-access'
+import { bookKey, edition, readerKey } from '@/lib/book-edition'
 import { readingMark } from '@/lib/reading-mark'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
@@ -86,9 +86,9 @@ async function bookRequest(req: NextRequest, context: RouteContext, write: boole
     if (write || reader) {
       if (!hasStoredFile) return new NextResponse(null, { status: 404 })
       const fingerprint = edition(book)
-      const flag = await value(bookKey(id))
+      const flag = (await db.setting.findUnique({where:{key:bookKey(id)}}))?.value
       const version = flag?.split(':').pop() === fingerprint ? flag : fingerprint
-      const scope = workScope(user.id, 'library', 'book:'+id, hash('reader:'+user.id+':'+id+':'+version))
+      const scope = workScope(user.id, 'library', 'book:'+id, readerKey(user.id,id,version))
       if (write) return await saveWork(user.id, scope, await req.json().catch(()=>null), v=>readingMark(v)!==null)
       if (reader === 'position') return NextResponse.json(await readWork(user.id,scope), {headers:{'Cache-Control':'private, no-store'}})
       if (reader !== scope) return new NextResponse(null, {status:409})

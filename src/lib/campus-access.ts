@@ -1,17 +1,12 @@
-import { createHash } from 'node:crypto'
+import { hash } from './book-edition'
+export { hash, bookKey, edition, sourceSelect } from './book-edition'
 import { db } from '@/lib/db'
 import { enrollmentArchiveMode, OPEN_ENROLLMENT_STATUSES, studyPeriodFields } from './enrollment-status'
 import { getCurrentUser } from '@/lib/auth'
 
 export const plans = { library: 'CAMPUS_LIBRARY', voice: 'CAMPUS_VOICE' } as const
 export type Plan = keyof typeof plans
-export const hash = (s: string) => createHash('sha256').update(s).digest('hex')
 export const voiceKey = (id: string) => 'CAMPUS_CALL_' + hash(id)
-export const bookKey = (id: string) => 'CAMPUS_READ_' + hash(id)
-export const sourceSelect = { storageKey:true, storageProvider:true, fileUrl:true, link:true, data:true, fileName:true, mimeType:true } as const
-export function edition(b: Record<keyof typeof sourceSelect,string|null>) {
-  return hash(JSON.stringify([b.storageProvider,b.storageKey,b.fileUrl,b.link,b.fileName,b.mimeType,b.data ? hash(b.data) : null]))
-}
 export const value = async (key:string) => (await db.setting.findUnique({where:{key}}))?.value
 export async function save(key:string, value:string) {
   await db.setting.upsert({where:{key},create:{key,value},update:{value}})

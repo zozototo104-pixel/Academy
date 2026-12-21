@@ -19,7 +19,7 @@ test("book position reuses published library revision, rechecks cohort, account 
     let user="A", released=true, status="ACTIVE", flag=""
     const book={id:"b",programId:"p",fileName:"qa.pdf",data:"aaa",mimeType:"application/pdf"}
     const records=new Map()
-    mock.module("@/lib/auth",()=>({requireUser:async()=>({id:user,role:"STUDENT"})}))
+    mock.module("@/lib/auth",()=>({getCurrentUser:async()=>({id:user,role:"STUDENT"}),requireUser:async()=>({id:user,role:"STUDENT"})}))
     mock.module("@/lib/db",()=>({db:{
       enrollment:{findUnique:async({where})=>{assert.equal(where.userId_programId.programId,"p");return {status}}},
       book:{findUnique:async()=>book,findFirst:async({where})=>{assert.equal(where.id,"b");assert.ok(where.OR);return released?book:null}},

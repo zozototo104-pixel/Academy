@@ -1,8 +1,9 @@
+import { readerKey } from '@/lib/book-edition'
 import { readingMark } from '@/lib/reading-mark'
 import { readWork, saveWork, workScope } from '@/lib/private-study-work'
 import { NextRequest, NextResponse } from 'next/server'
 import { excerpts } from '@/lib/campus-reader'
-import { accessUser,hash,allowed, edition, sourceSelect, value } from '@/lib/campus-access'
+import { accessUser,allowed, edition, sourceSelect, value } from '@/lib/campus-access'
 import { fingerprint, materialKey, modeOf, rights, textEdition, guideFields, unitFields } from '@/lib/campus-materials'
 import { db } from '@/lib/db'
 import { active, books, units, guides, sections } from '@/lib/campus-publications'
@@ -62,7 +63,7 @@ export async function GET(request: NextRequest) {
     const user=await accessUser()
     return NextResponse.json({programs,items:pageItems.flatMap(b=>{
       const flag=permissions.get(materialKey(kind,b.id))
-      return flag?[{...b,...rights(flag,paid),readerKey:user?hash('reader:'+user.id+':'+b.id+':'+flag):undefined}]:[]
+      return flag?[{...b,...rights(flag,paid),readerKey:user?readerKey(user.id,b.id,flag):undefined}]:[]
     }),more:items.length>18},{headers})
   } catch { return failure() }
 }
@@ -88,7 +89,7 @@ export async function POST(request: NextRequest) {
     if (!flag || !(download?access.downloadable:data.get('action')==='read'&&access.readable)) return locked()
     const reader=data.get('reader')==='1'
     const user=reader?await accessUser():null
-    const scope=user?hash('reader:'+user.id+':'+id+':'+flag):''
+    const scope=user?readerKey(user.id,id,flag):''
     if(user && reader && !download && data.get('bookmark')){
       if(await fingerprint(kind,id)!==flag.split(':').pop())return locked()
       const key=workScope(user.id,'library',kind+':'+id,scope)
