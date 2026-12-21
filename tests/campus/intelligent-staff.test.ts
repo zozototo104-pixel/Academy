@@ -1628,6 +1628,25 @@ test('public catalogue and personal admission stay separate, compound keeps both
       {title:'ج',category:'ACCREDITATION'},{title:'د',category:'DOCTORATE'}]},plan)
     assert.match(cats[0].value,/الماجستير المهني/); assert.match(cats[1].value,/الشهادات الدولية/)
     assert.match(cats[2].value,/الاعتمادات المهنية/); assert.match(cats[3].value,/الدكتوراه المهنية/)
+    // Published fees/hours from the source, behind the same fact token:
+    // zero fees are preserved, unknown fields are named unknown (never
+    // guessed), training hours are not calendar study duration, and the
+    // published fee is not a personal balance, waiver or payment decision.
+    const priced=catalogFactsToTypedFacts({status:'ok',truncated:false,programs:[
+      {title:'برنامج برسوم',category:'DIPLOMA',publishedPriceUsd:500,trainingHours:120,publishedDurationLabel:'ستة أشهر'},
+      {title:'برنامج بصفر',category:'DIPLOMA',publishedPriceUsd:0},
+      {title:'برنامج مجهول',category:'DIPLOMA'}]},plan)
+    assert.match(priced[0].value,/الرسوم المنشورة 500 دولار/)
+    assert.match(priced[0].value,/الساعات التدريبية 120 ساعة.*ليست مدة تقويمية/)
+    assert.match(priced[0].value,/ليست رصيدك الشخصي ولا إعفاءً ولا قرار دفع/)
+    assert.match(priced[0].value,/مدة الدراسة المعلنة ستة أشهر/)
+    assert.match(priced[1].value,/الرسوم المنشورة 0 دولار/)
+    assert.match(priced[1].value,/الساعات التدريبية غير مذكورة/)
+    assert.match(priced[1].value,/مدة الدراسة المعلنة غير مذكورة/)
+    assert.match(priced[2].value,/الرسوم المنشورة غير مذكورة/)
+    assert.match(priced[2].value,/الساعات التدريبية غير مذكورة/)
+    assert.match(priced[2].value,/مدة الدراسة المعلنة غير مذكورة/)
+    assert.doesNotMatch(priced[2].value,/\\d+ (دولار|ساعة)/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

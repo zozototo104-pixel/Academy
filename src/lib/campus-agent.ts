@@ -601,11 +601,18 @@ export function admissionFactsToTypedFacts(
 
 // الملك's official public catalogue read (readCampusCatalogFacts): open
 // published study programmes only, no session and no application record.
-// Titles/categories stay behind fact tokens; only the type reaches the
-// provider. Listing is never a seat reservation, admission, price or
-// duration, and a read failure is never an empty catalogue.
+// Titles/categories/published fees/training hours/declared duration
+// stay behind fact tokens; only the type reaches the provider. Listing
+// is never a seat reservation or admission, the published fee is not a
+// personal balance/waiver/payment decision, training hours are not
+// calendar study duration, the declared duration is only what admin
+// recorded (never derived from hours), unknown fields are named
+// unknown, and a read failure is never an empty catalogue.
 export type CampusCatalogRead =
-  | { status: 'ok'; truncated: boolean; programs: readonly { title: string; category: string }[] }
+  | { status: 'ok'; truncated: boolean; programs: readonly {
+      title: string; category: string
+      publishedPriceUsd?: number; trainingHours?: number
+      publishedDurationLabel?: string }[] }
   | { status: 'unavailable' }
 
 export function catalogFactsToTypedFacts(
@@ -621,12 +628,32 @@ export function catalogFactsToTypedFacts(
     DIPLOMA: 'الدبلومات المهنية', INTL_CERT: 'الشهادات الدولية',
     ACCREDITATION: 'الاعتمادات المهنية',
   }
-  const out: CampusTypedFact[] = read.programs.map(program => ({
-    type: 'program_catalog', source: 'official-public-catalog',
-    value: 'برنامج مفتوح للتسجيل حاليًا: «' + program.title + '»' +
-      (categoryAr[program.category] ? '؛ تصنيفه ' + categoryAr[program.category] : '') +
-      '؛ ظهوره في القائمة ليس حجز مقعد ولا قبولًا، ولا يثبت سعرًا أو مدة',
-  }))
+  const out: CampusTypedFact[] = read.programs.map(program => {
+    // Source-validated integers only; zero published fees are preserved,
+    // an absent/invalid field is named unknown, never guessed.
+    const fee = typeof program.publishedPriceUsd === 'number' &&
+        Number.isSafeInteger(program.publishedPriceUsd) && program.publishedPriceUsd >= 0
+      ? 'الرسوم المنشورة ' + program.publishedPriceUsd + ' دولار'
+      : 'الرسوم المنشورة غير مذكورة في المصدر الرسمي'
+    const hours = typeof program.trainingHours === 'number' &&
+        Number.isSafeInteger(program.trainingHours) && program.trainingHours > 0
+      ? 'الساعات التدريبية ' + program.trainingHours + ' ساعة، وهي ليست مدة تقويمية للدراسة'
+      : 'الساعات التدريبية غير مذكورة في المصدر الرسمي'
+    // Declared duration only as admin recorded it in the source; absent
+    // means not declared — never converted from training hours.
+    const durationLabel = typeof program.publishedDurationLabel === 'string'
+      ? program.publishedDurationLabel.trim() : ''
+    const duration = durationLabel
+      ? 'مدة الدراسة المعلنة ' + durationLabel
+      : 'مدة الدراسة المعلنة غير مذكورة في المصدر الرسمي'
+    return {
+      type: 'program_catalog', source: 'official-public-catalog',
+      value: 'برنامج مفتوح للتسجيل حاليًا: «' + program.title + '»' +
+        (categoryAr[program.category] ? '؛ تصنيفه ' + categoryAr[program.category] : '') +
+        '؛ ' + fee + '؛ ' + hours + '؛ ' + duration +
+        '؛ ظهوره في القائمة ليس حجز مقعد ولا قبولًا، والرسوم المنشورة ليست رصيدك الشخصي ولا إعفاءً ولا قرار دفع',
+    }
+  })
   if (!out.length && !read.truncated) out.push({ type: 'program_catalog',
     source: 'official-public-catalog',
     value: 'لا تظهر برامج دراسية مفتوحة للتسجيل في المصدر الرسمي حاليًا' })
