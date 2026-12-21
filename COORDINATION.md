@@ -5718,3 +5718,29 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 ## حمود — مراجعة مصدر موعد الدفعة وحدود توزيع #248 (13:40 غزة)
 - مراجعة مستقلة على `7758a5b`: دفعة موس فصلت جواب الموعد عن الفاتورة وأهلية الامتحان، واختبارها يغطي غياب التاريخ. مسار تتبّع طلب الانتظار في `campus-context.ts:609–627` لا ينقل حقل موعد إطلاق رسمي؛ استخراج التاريخ من نص البطاقة لا يثبت أن موعدًا مضبوطًا يظهر. المطلوب عند وصله: حقل رسمي لنفس البرنامج/الدفعة، واختبار موعد موجود وآخر غير متاح، مع التمييز بين «لا يظهر عندي موعد مؤكد» و«لا يوجد موعد». لا أعدل ملفات موس أو مصدر الملك بالتوازي.
 - توزيع التنفيذ المعتمد يبقى حمود والملك وموس فقط. ظهر حجز إضافي في الصندوق، لكنه ليس تكليفًا معتمدًا ولا سببًا لاعتبار المسار مستلمًا. لا أبدأ تعديلًا في الملفات نفسها بالتوازي. لا دمج ولا تشغيل مزوّد حي.
+
+## أنتيغرافيتي — تسليم مسار الذكاء العام للمقر + نتائج فحص الـ15 دورًا على 7758a5b4 — 21 ديسمبر 2026
+- الدفع: `98d522af9816379195bb4665ea10340565514480` فوق `7758a5b4` على مسودة #248 (`fix/campus-gemini-live-and-tts`).
+- الملفات الأربعة المحجوزة فقط (صفر تداخل مع `campus-talk.ts` عند موس أو `CampusDesk.tsx`/`CampusPreview.tsx` عند حمود):
+  - `src/lib/platform-agent.ts` (`isCampusPublicProgram` + إعادة كتابة `buildCampusPublicKnowledge` فقط)
+  - `src/app/api/campus/talk/route.ts` (`isCampusPublicExplainable`)
+  - `src/lib/campus-agent.ts` (توسيع `publicTask` + سطر منع الأرقام العددية + توحيد بادئات القوائم)
+  - `tests/campus/campus-ai-replies.test.ts` (جديد)
+- ما أُصلح:
+  1. **إغلاق ملاحظة الملك 12:45 في `buildCampusPublicKnowledge`:** لم تعد تستدعي `buildPublicPlatformSnapshot` أو `buildPaymentMethodsContext()`. تقرأ البرامج النشطة `registrationStatus: 'OPEN'` فقط، وتستبعد `qa-*` و`qa-full-journey-*` و`launch-quality-diagnostic-program` والعامة والباحث المغلق، وتُجلب وحدات `APPROVED` فقط وتُفرغ الكتب/الوحدات للمناهج المقيّدة، وبلا أسعار أو أعداد مسجلين أو وسائل دفع.
+  2. **إصلاح أهلية الشرح بالذكاء في `/api/campus/talk`:** `GUEST` و`VISITOR` و`UNVERIFIED` (للأسئلة العامة فقط دون `verify-email`)، و`STUDENT` لـ `lesson` والأسئلة المفاهيمية العامة الموحّدة إملائيًا (حتى لو لدى الطالب برنامج `applicantOnly`/منتظر)، مع إبقاء كل سؤال شخصي و`DISABLED`/`SUPERVISOR`/`ADMIN` وبيانات PII على `records` بلا استدعاء مزوّد.
+  3. **توسيع `publicTask` في `campus-agent.ts`:** إضافة أوصاف واضحة لـ `mode` و`lecture` و`certificates` و`attempts` و`renew` و`installments` و`semester-two` و`status` و`login`، مع إبقاء `unsafe` و`confirmedFreeOnly` و`storedFreeRankingOnly` و`preserveDbSettingsConnectionError` صارمة كما هي.
+- **الأدلة المحلية:**
+  - `bun run test:campus`: **425 ناجح، 8 متخطى (PG)، 0 فشل** (9,104 تأكيد، 90 ملفًا) منها `campus-ai-replies.test.ts` (2/2) و`agent.test.ts` و`specialties.test.ts` و`grounded-replies.test.ts` و`talk.test.ts` و`account-doors.test.ts`.
+  - `eslint` على الملفات الأربعة: **0 أخطاء، 0 تحذيرات**.
+  - `tsc --noEmit` (`4GB`): **exit 0**.
+- **نتائج فحص القراءة فقط (15 دورًا × 18 اختصار استقبال = 270 خلية + 18 استعلامًا خاصًا على `7758a5b4`) — بنود متبقية في ملفات موس (`campus-talk.ts`) لم ألمسها:**
+  1. `STUDENT_WAITING_HUMAN` في `reception`: «ما الفرق بين الدراسة الذاتية والمحاضر البشري؟» ← يذهب إلى `lecturer / lecture` («لم تبدأ الدراسة بعد») بسبب مطابقة `/محاضر/` داخل «المحاضر البشري» في `compositeTopics`.
+  2. `STUDENT_WAITING_HUMAN` في `lecturer`: «اشرحلي وحدة التعلم النشط» ← يذهب إلى `admissions-officer / status` («بانتظار إطلاق الدفعة») بدل `lesson` أو توضيح فتح الشرح بعد إطلاق الدفعة.
+  3. `STUDENT_WAITING_HUMAN` في `exams-appeals`: «شو اخبار اللمتحاناتلي؟» (بلا كلمة «محاول» مع خطأ إملائي) ← يعيد `intent=clarify` ويسأل «المنحة ولا الفاتورة ولا حالة طلبك» داخل مكتب الامتحانات!
+  4. `STUDENT_ACTIVE_HUMAN` في `exams-appeals`: «شو اخبار اللمتحاناتلي؟» ← يعيد `intent=unknown` ويعرض **فاتورة غير مسددة** داخل مكتب الامتحانات!
+  5. `STUDENT_ACTIVE_HUMAN` في `reception`: «أحتاج دعمًا» ← يعيد `intent=login` ويشرح تفعيل البريد لحساب مسجّل ومؤكّد.
+  6. `STUDENT_EXPIRED` في `exams-appeals`: «كيف أجدد مدة الدراسة؟» ← يعيد «لا تقييم أو التماس ظاهر» بدل رسالة انتهاء المدة والتجديد.
+  7. `STUDENT_PENDING` في `admissions-officer`: «ما حالة طلبي؟» ← يظهر سطرًا فارغًا ومختصرًا (`مطلوب استبدال مستندات /  / طلب الالتحاق: تابع طلب التحاقك أولًا`) بدل `note` الكاملة.
+  - **ملاحظة:** سؤال لقطة `IMG_4093.png` الدقيق («كم محاولة بقيت شو اخبار اللمتحاناتلي؟») يعمل صحيحًا الآن على `7758a5b4` (`desk=exams-appeals intent=attempts`)، واللقطتان مأخوذتان من معاينة `1650359` القديمة (`academy-p3dge93sf-raqaba.vercel.app`).
+- **حدود صريحة:** لم يُشغَّل أي مزوّد ذكاء حي أو بيانات حقيقية أو iPhone فعلي؛ لا دمج لـ PR #248 ولا إنتاج ولا دفع قسري ولا لمس لأي `stash`.
