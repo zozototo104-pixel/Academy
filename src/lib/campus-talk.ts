@@ -338,9 +338,11 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     const finance = /مالي[ةه]|منح|دفع|مدفوع|سداد|اعفا|تقسيط|استرداد|فاتور|فواتير|رسوم|ايراد/.test(text)
     const research = /رسال[ةه]|الرسائل الجامعي|تسليمات الرسائل|رسائل طلابي|بحث|مناقش/.test(text)
     const facts = context.staffFacts
+    const problems = admin && /مشاكل|مشكل(?:ات|[ةه])|شكاو|شكوي|بلاغ|اعطال|عطل|خلل|اخطاء|مشكله/.test(text)
+    const requests = problems || (!review && /طلبات المراجع|طلب مراجع|دعم|لم يعرف/.test(text))
     const detail = [
       /التحاق|قبول|تسجيل/.test(text) && facts?.admissions,
-      !review && /طلبات المراجع|طلب مراجع|شكوي|مشكل[ةه]|دعم|بلاغات|لم يعرف/.test(text) && facts?.requests,
+      requests && (problems ? facts?.issues ?? facts?.requests ?? 'تعذّر التحقق من بلاغات المقر. افتح طلبات المراجعة للتحقق.' : facts?.requests),
       /حاضرون|متصل|التدريب|المقر الان/.test(text) && facts?.presence,
       (/تقدم|وحدات|قراء[هة]|تسجيل/.test(text) || (!research && /طلابي/.test(text))) && facts?.academic,
       installments && (admin ? facts?.installments : 'قرارات التقسيط لدى الإدارة. '+(facts?.finance ?? context.staffSummary)),
@@ -355,7 +357,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       /شهاد|تخرج|خريج/.test(text) && facts?.certificates,
     ].filter(Boolean).map((line,index,all)=>all.length>1 ? (index+1)+') '+line : line)
     const campus = /لم يعرف|زر|حسابي|المقر|شكوي|مشكله|المذاكر|دعم/.test(text)
-    const adminDesk = /المذاكر/.test(text) ? 'study' : !review && /طلبات المراجع|طلب مراجع|شكوي|مشكل[ةه]|دعم|بلاغات|لم يعرف/.test(text) ? 'requests' : undefined
+    const adminDesk = requests ? 'requests' : /المذاكر/.test(text) ? 'study' : undefined
     // The academy reviews tuition appeals on the admission card.
     const queue = installments || /التحاق|قبول/.test(text) ? 'admissions' :
       lecture ? 'lectures' : finance || unpaid ? 'finance' : /شهاد/.test(text) ? 'certs' :
@@ -372,7 +374,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
     return { desk: staffDesk, intent: 'staff',
       hallId: /المذاكر/.test(text) ? 'study-hall' : lecture ? 'lecture-hall' : undefined,
       answer: (admin ? 'الإدارة' : 'المشرف') + ' · ' + context.name + '\n' + (detail.length ? detail.join('\n') : context.staffSummary),
-      actions: [{ href, label: admin ? (installments ? 'مراجعة التقسيط في طلبات الالتحاق' : 'فتح الإدارة') : lecture ? 'محاضراتي' : review ? 'المراجعات' : 'طلابي' }] }
+      actions: [{ href, label: admin ? (requests ? 'مراجعة بلاغات وطلبات المقر' : installments ? 'مراجعة التقسيط في طلبات الالتحاق' : 'فتح الإدارة') : lecture ? 'محاضراتي' : review ? 'المراجعات' : 'طلابي' }] }
   }
   if ((context.role==='STUDENT' || (context.name && !publicVisitor)) && /لا استطيع الدخول|حسابي مغلق|حسابي ما (?:بيفتح|يفتح|بيشتغل)|لا يفتح حسابي|الدخول الي حسابي|زر او صفح|مشكلتي|لم يعرف المكتب|احتاج دعما|محتاج دعم|بدي دعم|اريد دعم|احتاج مساعد|محتاج مساعد/.test(text)) {
     const issue = /زر او صفح/.test(text)
@@ -638,7 +640,10 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         ] })
       }
       const otherTopics = topics.filter(t=>!['scholarship','pay','where','installments','appeal'].includes(t.id) && !(asksMode && t.id==='lecture'))
-      if (asksAppointment) {
+      const examTime = asksExam && /موعد|متي|امتي|وقت|يفتح|تفتح/.test(text)
+      if (examTime) sections.push({ at: at(/موعد|متي|امتي|وقت|يفتح|تفتح/),
+        lines:['لا يظهر عندي موعد مؤكد للامتحان في «'+record.title+'». راجع جدول الامتحانات بعد تفعيل الدراسة.'] })
+      if (asksAppointment && (!examTime || /اطلاق|دفع[ةه]/.test(text))) {
         const launchDetail = tracking?.detail ?? ''
         // The announced cohort date comes from the programme's mode card,
         // which reads the cohort's scheduled/planned start fields; the

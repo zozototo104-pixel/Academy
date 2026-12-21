@@ -7,6 +7,7 @@ import { assignmentReminders, canRemindPayment, isExamDueToday, isLectureDueToda
 import { asksTuitionInstallment } from './campus-intents'
 import { isPrePlanHumanWaitingStatus } from './learning-waiting-registration'
 import { assignedStaffFacts, staffSchedule, staffCertificates } from './campus-staff'
+import { supervisorProgress } from './campus-supervisor-progress'
 import { supervisorAppealScope } from './supervisor-appeal-scope'
 import { cutoff } from './campus-presence'
 import { getAcademicCohortScope, getCurrentCohortContentScope } from './cohort-curriculum-scope'
@@ -220,6 +221,9 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       } : {}),
       admissions:'طلبات الالتحاق المعلقة '+admissionCount,
       requests:'طلبات المقر المفتوحة '+requests,
+      issues: requests === 0
+        ? 'ما في بلاغات أو طلبات مراجعة مفتوحة بالمقر حاليًا. هذا بحسب سجل المقر فقط، وحالة الموقع التقنية تحتاج فحصًا منفصلًا.'
+        : 'في المقر '+requests+' من البلاغات وطلبات المراجعة المفتوحة. افتح الطلبات لمراجعتها والرد عليها. العدد لا يعني وجود أعطال تقنية بالضرورة.',
       presence:'الحاضرون خلال آخر ٣٥ ثانية '+visitors+' · منهم في التدريب '+training,
       unpaid:'الفواتير غير المسددة '+unpaid,
       appeals:'التماسات إعادة الفتح المعلقة '+appeals,
@@ -248,7 +252,8 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       ...await staffCertificates(question,pairs ?? []),
       ...(question ? {...await assignedStaffFacts(pairs ?? []),schedule:await staffSchedule(user,question)} : {}),
       appeals:'التماسات إعادة الفتح المعلقة لطلابك '+appeals,
-      academic:'تسجيلات طلابك الجارية '+current+' · تسجيلات التخرّج '+graduates }
+      academic:'تسجيلات طلابك الجارية '+current+' · تسجيلات التخرّج '+graduates+
+        await supervisorProgress(user.id,currentRows,question) }
     return { ...publicView, role: user.role, supervisorDirectorAccess: directorMayOwnCase(user), staffFacts, name: user.name, programs: [], cards: [...publicView.cards, ...await modeCards(publicView.cards)],
       staffSummary: 'عدد طلابك بتسجيلات جارية ' + currentStudents + ' · التماسات إعادة الفتح المعلقة ' + appeals }
   }

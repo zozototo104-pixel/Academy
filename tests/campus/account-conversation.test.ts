@@ -72,3 +72,25 @@ test('بعد اختيار البرنامج، سؤال الهوية لا يتحو
     expect(answer).not.toMatch(/برنامج سابق|التقديم مفتوح|طلب قبول منفصل/)
   }
 })
+
+test('مسؤولة الإدارة تجيب عن المشاكل من طلبات المقر دون ملخص مالي أو ادعاء سلامة الموقع',()=>{
+  for(const requests of [0,3]){
+    const ctx:CampusContext={role:'ADMIN',name:'QA',admin:true,staffSummary:'العمليات المدفوعة 91 · الحاضرون 6',programs:[],cards:[],
+      staffFacts:{requests:'طلبات المقر المفتوحة '+requests,unpaid:'الفواتير غير المسددة 14'}}
+    for(const question of ['هل في مشاكل','هل في مشاكل؟','فيه مشاكل بالمقر؟','في شكاوى؟','هل يوجد بلاغ؟','في مشكلات تقنية؟','هل في أعطال؟']){
+      const reply=answerCampusQuestion({desk:'administration',question},ctx)!
+      expect(reply.answer).toContain(ctx.staffFacts!.requests)
+      expect(reply.answer).not.toMatch(/عمليات|الحاضرون|الفواتير|الموقع سليم/)
+      expect(reply.actions?.[0].href).toBe('/admin?tab=campus&section=requests')
+    }
+    expect(answerCampusQuestion({desk:'administration',question:'هل في مشاكل وكم فاتورة غير مسددة؟'},ctx)?.answer).toContain('14')
+  }
+})
+test('موعد الدفعة لا يحدد موعد امتحان المنتظر',()=>{
+  const ctx:CampusContext={...waiting,cards:[...waiting.cards,{desk:'admissions-officer',label:'أنماط الدراسة والدفعة',detail:'موعد الدفعة 12 يناير 2027',title:'برنامج أول',programId:'p1',href:'/apply'}]}
+  for(const question of ['طيب متى بتفتح الامتحانات؟','متى موعد الامتحان؟','طيب متى بيفتح؟']){
+    const reply=answerCampusQuestion({desk:'exams-appeals',question,programId:'p1'},ctx,'كم محاولة بقيت لي؟')!
+    expect(reply.answer).toContain('موعد مؤكد للامتحان')
+    expect(reply.answer).not.toContain('12 يناير')
+  }
+})
