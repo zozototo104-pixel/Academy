@@ -6,7 +6,7 @@ type SupportCounts = {
   new: number; inProgress: number; contacted: number; closed: number; other: number; writtenReplies: number
 }
 type SupportFacts = { requests: SupportCounts; complaints: SupportCounts }
-type Result = { status: 'ok'; facts: SupportFacts } | { status: 'not_accessible' | 'unavailable' }
+export type CampusSupportRead = { status: 'ok'; facts: SupportFacts } | { status: 'not_accessible' } | { status: 'unavailable' }
 const emptyCounts = (): SupportCounts => ({
   new: 0, inProgress: 0, contacted: 0, closed: 0, other: 0, writtenReplies: 0,
 })
@@ -15,7 +15,7 @@ const emptyCounts = (): SupportCounts => ({
  * No arbitrary actor, ticket ID or program is accepted. Even staff see only
  * their own requests here; the admin inbox uses a different authorized tool.
  */
-export async function readCampusSupportFacts(): Promise<Result> {
+export async function readCampusSupportFacts(): Promise<CampusSupportRead> {
   try {
     const user = await accessUser()
     if (!user || user.status !== 'ACTIVE' || shouldRequireEmailVerification(user)) return { status: 'not_accessible' }

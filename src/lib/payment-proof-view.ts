@@ -13,6 +13,19 @@ export function paymentProofView(invoice: Invoice) {
   }
 }
 
+type ListedInvoice = {
+  purpose: string; status: string; admissionId?: string | null; waiverStatus?: string | null; waiverCodes?: { status: string }[]
+}
+
+// An approved installment replaces the original unpaid full tuition invoice,
+// except while an official waiver workflow still needs that invoice.
+export function visibleOnStudentInvoiceList(invoice: ListedInvoice, approvedInstallments: ReadonlySet<string>) {
+  const activeWaiver = invoice.waiverStatus === 'REQUESTED' || invoice.waiverStatus === 'VERIFIED' ||
+    invoice.waiverCodes?.some(code => code.status === 'ISSUED' || code.status === 'VERIFIED')
+  return Boolean(activeWaiver || !(invoice.purpose === 'TUITION' && invoice.status === 'UNPAID' &&
+    invoice.admissionId && approvedInstallments.has(invoice.admissionId)))
+}
+
 export function invoiceDestination(invoice: Invoice, waiver: boolean, counter: boolean) {
   if (invoice.status !== 'UNPAID') return 'invoice'
   if (waiver) return 'waiver'

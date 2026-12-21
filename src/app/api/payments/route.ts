@@ -8,6 +8,7 @@ import { isProductionRuntime, sandboxPaymentsAllowed, sandboxPaymentsBlockedMess
 import { getAdmissionTuitionPlan } from '@/lib/tuition-installments'
 import { repairVerifiedStudentRecordOwnership, studentAdmissionOwnershipWhere, studentPaymentOwnershipWhere } from '@/lib/student-record-ownership'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
+import { visibleOnStudentInvoiceList } from '@/lib/payment-proof-view'
 
 // GET /api/payments — فواتير المستخدم (حسب حسابه أو بريده في طلبات الالتحاق)
 export async function GET(req: NextRequest) {
@@ -82,10 +83,7 @@ export async function GET(req: NextRequest) {
     for (const a of ownAdmissions) refById[a.id] = a.reference
     const tuitionPlans = (await Promise.all(admissionIds.map((id) => getAdmissionTuitionPlan(id)))).filter(Boolean)
     const approvedInstallmentAdmissions = new Set(tuitionPlans.filter((p: any) => p?.appealStatus === 'APPROVED').map((p: any) => p.admissionId))
-    const visiblePayments = payments.filter((p) => {
-      const hasActiveWaiver = ['REQUESTED', 'VERIFIED'].includes(String(p.waiverStatus || '')) || (p.waiverCodes || []).some((code) => ['ISSUED', 'VERIFIED'].includes(String(code.status || '')))
-      return hasActiveWaiver || !(p.purpose === 'TUITION' && p.status === 'UNPAID' && p.admissionId && approvedInstallmentAdmissions.has(p.admissionId))
-    })
+    const visiblePayments = payments.filter(payment => visibleOnStudentInvoiceList(payment, approvedInstallmentAdmissions))
     return NextResponse.json({
       payments: visiblePayments.map((p) => ({
         ...p,

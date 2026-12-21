@@ -266,13 +266,14 @@ function requiredCoverageRatioForSemester(semester: number, semestersCount?: num
   return normalizedSemester <= 1 ? 0.5 : 1
 }
 
-async function findActiveAppeal(admissionId: string) {
+export async function readActiveTuitionInstallmentAppeal(admissionId: string, options: { requireVerifiedRead?: boolean } = {}) {
   try {
     return await db.tuitionInstallmentAppeal.findFirst({
       where: { admissionId, status: { in: ['PENDING', 'APPROVED'] } },
       orderBy: { createdAt: 'desc' },
     })
   } catch (e) {
+    if (options.requireVerifiedRead) throw e
     // يحافظ على عمل لوحة الإدارة والطالب إذا لم يتم تشغيل db push بعد إضافة جدول التقسيط.
     console.warn('tuition installment appeal table is not ready yet:', e)
     return null
@@ -289,7 +290,7 @@ export async function getAdmissionTuitionPlan(admissionId: string): Promise<Tuit
   })
   if (!app) return null
   const [appeal, availablePayments] = await Promise.all([
-    findActiveAppeal(app.id),
+    readActiveTuitionInstallmentAppeal(app.id),
     withoutPaidRefundClaims(db, app.payments),
   ])
   const totalTuition = inferTotalTuition(app.payments, Number(app.programRef?.price || 0))
@@ -337,7 +338,7 @@ export async function getStudentTuitionPlan(userId: string, programId: string): 
 async function studentTuitionPlanFromEvidence(evidence: Awaited<ReturnType<typeof readStudentTuitionEvidence>>): Promise<TuitionPlanSummary | null> {
   const { admission: app, coverage, availablePayments } = evidence
   if (!app) return null
-  const appeal = await findActiveAppeal(app.id)
+  const appeal = await readActiveTuitionInstallmentAppeal(app.id)
   const totalTuition = coverage.due
   const paidTuition = coverage.covered
   const remainingTuition = roundMoney(Math.max(0, totalTuition - paidTuition))
