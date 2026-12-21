@@ -15,6 +15,7 @@ import {Review} from "./CampusHub";
 import type {Profile} from "../../lib/campus-hub";
 import CampusCall from "./CampusCall";
 import { retryReadOnReconnect } from "./lecture-return-retry";
+import { CAMPUS_REPLY_CLIENT_TIMEOUT_MS } from "../../lib/campus-reply-timeout";
 
 export type Program = import('../../lib/campus-context').CampusProgram;
 export type VisitData = import('../../lib/campus-context').CampusContext;
@@ -259,7 +260,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,p
     setSubmitted(asked);
     setFilter("");
     setReply(undefined);
-    const timer = window.setTimeout(() => controller.abort(), 20000);
+    const timer = window.setTimeout(() => controller.abort(), CAMPUS_REPLY_CLIENT_TIMEOUT_MS);
     try {
       const res = await fetch("/api/campus/talk", {
         method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },

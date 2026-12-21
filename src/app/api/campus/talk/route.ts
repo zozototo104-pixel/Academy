@@ -6,6 +6,7 @@ import { parseCampusQuestion } from '@/lib/campus-talk'
 import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' }
 

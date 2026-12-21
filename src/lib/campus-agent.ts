@@ -4,6 +4,7 @@ import { emailSteps, examStepsFor, retrySteps, grantSteps, registrationSteps, tr
 import { directory } from '../components/campus/campus-data'
 import type { PlatformAgentKind } from './platform-agent'
 import type { answerCampusQuestion, Question } from './campus-talk'
+import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from './campus-reply-timeout'
 
 type Reply = NonNullable<ReturnType<typeof answerCampusQuestion>>
 const specialists: Record<Question['desk'], PlatformAgentKind> = {
@@ -57,6 +58,22 @@ function publicTask(intent: string | undefined, question: string) {
 // Failure is explicit. The client never receives a canned success.
 // ---------------------------------------------------------------------------
 export type ComposeOptions = { privateValues?: (string | null | undefined)[]; approvedFact?: string; displayHeadings?: (string | null | undefined)[] }
+
+type CampusReplyFailure = 'provider_error' | 'provider_timeout' | 'token_rejected' | 'invention_rejected' | 'campus_deadline'
+
+// Safe diagnosis only: never log the question, facts, provider, model,
+// settings or keys. This distinguishes a slow panel-configured router from
+// a phrasing that arrived but failed the token/invention gates.
+function logCampusReplyFailure(reason: CampusReplyFailure, attempt?: number) {
+  console.warn('[campus-reply] phrasing_failed', { reason, ...(attempt === undefined ? {} : { attempt: attempt + 1 }) })
+}
+
+function providerFailure(error: unknown, deadlineMs: number): CampusReplyFailure {
+  if (Date.now() >= deadlineMs) return 'campus_deadline'
+  const value = error as { code?: unknown; status?: unknown; message?: unknown } | null
+  const text = [value?.code, value?.status, value?.message].filter(Boolean).join(' ')
+  return /504|timeout|timed out|deadline|abort|etimedout/i.test(text) ? 'provider_timeout' : 'provider_error'
+}
 
 function dedupeLines(answer: string, bareTitles: string[]) {
   const seen = new Set<string>()
@@ -134,7 +151,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
   if (!text) return fallback
   const office = directory.find(p => p.id === reply.desk)
   if (!office) return fallback
-  const deadlineMs = Date.now() + 13000
+  const deadlineMs = Date.now() + CAMPUS_REPLY_COMPOSE_TIMEOUT_MS
   const run = async () => {
     const [{ buildPlatformAgentSystem, buildCampusPublicKnowledge }, { textAiComplete }] =
       await Promise.all([import('./platform-agent'), import('./text-ai')])
@@ -172,7 +189,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       : reply.intent === 'lesson' ? 'اسأل أي وحدة يقصد السائل قبل الشرح، واطلب تحديد الفصل.'
       : publicTopics(text,topic) + ' · صغ جوابًا مباشرًا يضع البيان الموثق في موضعه من دون تخمين محتواه.'
     const catalog = await buildCampusPublicKnowledge(topic).catch(() => '')
-    if (Date.now() >= deadlineMs) return fallback
+    if (Date.now() >= deadlineMs) { logCampusReplyFailure('campus_deadline'); return fallback }
     const agent = reply.intent === 'certificates' ? 'CERTIFICATES' : specialists[reply.desk]
     const system = buildPlatformAgentSystem(agent, catalog) + '\n' + [
       'أنت في مقر الأكاديمية في مكتب ' + office.role + ' ومهمتك ' + office.specialty + '.',
@@ -190,7 +207,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     // Attempts before any emergency: a rejected phrasing is retried once
     // with a stricter instruction; only repeated failure is an emergency.
     for (let attempt = 0; attempt < 2; attempt++) {
-      if (Date.now() >= deadlineMs) break
+      if (Date.now() >= deadlineMs) { logCampusReplyFailure('campus_deadline', attempt); break }
       let composed = ''
       try {
         composed = (await textAiComplete({
@@ -203,22 +220,22 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
           // the existing auto/manual mechanism — no campus bypass.
           temperature: 0.2, maxOutputTokens: 600, deadlineMs,
         })).trim()
-      } catch { continue }
-      if (!composed || composed.length > (wide ? 1400 : Math.max(700, Math.min(900, factsText.length)))) continue
+      } catch (error) { logCampusReplyFailure(providerFailure(error, deadlineMs), attempt); continue }
+      if (!composed || composed.length > (wide ? 1400 : Math.max(700, Math.min(900, factsText.length)))) { logCampusReplyFailure('invention_rejected', attempt); continue }
       if (!wide && privateValues.length > 0 && masked.includes('{{F') && !['scholarship','mode','register','login','certificates'].includes(reply.intent ?? '') && novelWordRatio(composed, factsText + ' ' + text + ' ' + catalog) > 0.8 &&
-          composed.replace(/\{\{F\d+\}\}/g,'').split(/\s+/).filter(Boolean).length > 16) continue
-      if (/شرح إضافي|من إدارة المكتب/.test(composed)) continue
+          composed.replace(/\{\{F\d+\}\}/g,'').split(/\s+/).filter(Boolean).length > 16) { logCampusReplyFailure('invention_rejected', attempt); continue }
+      if (/شرح إضافي|من إدارة المكتب/.test(composed)) { logCampusReplyFailure('invention_rejected', attempt); continue }
       // Ambiguous lesson: phrasing must ask which unit, never explain one.
-      if (reply.intent === 'lesson' && !lessonTitle && !/أي وحدة|حدّد|حدد|اختر/.test(composed)) continue
-      if (/(?:معك|أنا|انا|هنا)\s+(?:موظف|مسؤول|مستشار|مشرف|مرشد|مدير|مكتب|قسم|محاضر)/.test(composed)) continue
-      if (required.some(token => !composed.includes(token))) continue
+      if (reply.intent === 'lesson' && !lessonTitle && !/أي وحدة|حدّد|حدد|اختر/.test(composed)) { logCampusReplyFailure('invention_rejected', attempt); continue }
+      if (/(?:معك|أنا|انا|هنا)\s+(?:موظف|مسؤول|مستشار|مشرف|مرشد|مدير|مكتب|قسم|محاضر)/.test(composed)) { logCampusReplyFailure('invention_rejected', attempt); continue }
+      if (required.some(token => !composed.includes(token))) { logCampusReplyFailure('token_rejected', attempt); continue }
       const withoutTokens = composed.replace(/\{\{F\d+\}\}/g, '')
       // Check only generated prose. A payment or admission decision may
       // appear verbatim in a trusted record restored below.
       const normalizedProse = withoutTokens.normalize('NFKC').replace(/[\p{M}\p{Cf}ـ]/gu, '')
-      if (unsafe.test(normalizedProse)) continue
+      if (unsafe.test(normalizedProse)) { logCampusReplyFailure('invention_rejected', attempt); continue }
       const tokens = composed.match(/\{\{F\d+\}\}/g) ?? []
-      if (!/\p{L}/u.test(withoutTokens) || tokens.length > values.size || tokens.some((token,i) => token !== '{{F' + (i+1) + '}}')) continue
+      if (!/\p{L}/u.test(withoutTokens) || tokens.length > values.size || tokens.some((token,i) => token !== '{{F' + (i+1) + '}}')) { logCampusReplyFailure('token_rejected', attempt); continue }
       const sentences = composed.split(/(?<=[.。!؟?])\s+/).map(s => s.trim()).filter(Boolean)
       const prose = new Set(sentences).size === sentences.length ? composed : [...new Set(sentences)].join(' ')
       // Restore once, after deduplication, so that protected text stays intact.
@@ -230,9 +247,10 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([run(), new Promise<typeof fallback>(resolve => {
-      timer = setTimeout(() => resolve(fallback), 13500)
+      timer = setTimeout(() => { logCampusReplyFailure('campus_deadline'); resolve(fallback) }, CAMPUS_REPLY_COMPOSE_TIMEOUT_MS + 500)
     })])
   } catch {
+    logCampusReplyFailure(Date.now() >= deadlineMs ? 'campus_deadline' : 'provider_error')
     return fallback
   } finally {
     clearTimeout(timer)

@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 
 // Haris 2026-12-21 15:00: «بدي الذكاء اللي يرد» و«ما بدي ردود جاهزة».
 // The visible answer must be actual AI phrasing (source ai). A records /
@@ -137,6 +138,66 @@ test('admin at reception and administration gets AI phrasing, not the numbers st
     const monitor=await ask('reception','بدي أتابع الطلاب')
     assert.equal(monitor.source,'ai')
     assert.ok(calls>=3)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
+
+test('reception admin reply survives a provider slower than the old campus cutoff', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let sent=''
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      sent=JSON.stringify(opts)
+      assert.ok(opts.deadlineMs-Date.now()>50000,'campus deadline must leave room for auto setup, one provider attempt and router transition')
+      await new Promise(resolve=>setTimeout(resolve,14000))
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'وضع المقر الآن بحسب السجل: '+tokens.join('، ')+'.'
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const reply={desk:'reception',intent:'staff',actions:[],
+      answer:'طلبات الالتحاق المعلقة 7 · الفواتير غير المسددة 3'}
+    const out=await composeCampusReply(
+      {desk:'reception',question:'شو وضع المقر الان'},reply,undefined,
+      {privateValues:['إدارة اختبار خاصة']})
+    assert.equal(out.source,'ai')
+    assert.match(out.answer,/طلبات الالتحاق المعلقة 7/)
+    assert.doesNotMatch(sent,/طلبات الالتحاق المعلقة 7|إدارة اختبار خاصة|شو وضع المقر الان/)
+    assert.match(sent,/\\{\\{F1\\}\\}/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+
+  const desk = readFileSync('src/components/campus/CampusDesk.tsx', 'utf8')
+  const route = readFileSync('src/app/api/campus/talk/route.ts', 'utf8')
+  expect(desk).toContain('CAMPUS_REPLY_CLIENT_TIMEOUT_MS')
+  expect(route).toContain('export const maxDuration = 60')
+}, 20_000)
+
+test('phrasing diagnostics name only the safe failure class', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const logs=[]
+    const originalWarn=console.warn
+    console.warn=(...args)=>logs.push(JSON.stringify(args))
+    let calls=0
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async()=>{
+      calls++
+      if(calls===1) return 'جواب بلا رموز.'
+      return 'المبلغ 999 دولار {{F1}}'
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const reply={desk:'reception',intent:'staff',actions:[],answer:'حقيقة خاصة 123'}
+    const out=await composeCampusReply({desk:'reception',question:'شو وضع المقر الان'},reply)
+    console.warn=originalWarn
+    assert.equal(out.source,'records')
+    assert.match(logs.join('\\n'),/token_rejected/)
+    assert.match(logs.join('\\n'),/invention_rejected/)
+    assert.doesNotMatch(logs.join('\\n'),/شو وضع المقر|حقيقة خاصة|123|999/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
