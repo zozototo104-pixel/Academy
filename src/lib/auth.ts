@@ -172,6 +172,14 @@ export async function getSessionUserForStatus() {
   }
 }
 
+/** Read-only binding for private campus exam references. No cookie credential is returned. */
+export async function getVerifiedStudentCampusSession() {
+  const session = await readSession()
+  if (!session || +session.expiresAt <= Date.now() || session.user.status !== 'ACTIVE' ||
+      session.user.role !== 'STUDENT' || !session.user.emailVerifiedAt || !session.user.email.trim()) return null
+  return { actorId: session.userId, sessionId: session.id }
+}
+
 export async function requireUser() {
   const user = await getCurrentUser()
   if (!user) throw new Error('UNAUTHORIZED')

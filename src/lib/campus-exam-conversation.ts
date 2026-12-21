@@ -1,7 +1,7 @@
 import type { StudentExamFact } from './student-exam-summary'
 
 const MAX_REFERENCES = 20
-const MAX_AGE_MS = 15 * 60 * 1000
+export const CAMPUS_EXAM_REFERENCE_TTL_MS = 15 * 60 * 1000
 
 export type CampusExamConversationScope = Readonly<{
   actorId: string
@@ -41,7 +41,7 @@ export function makeCampusExamListSnapshot(
 
 function validSnapshot(scope: CampusExamConversationScope, snapshot: CampusExamListSnapshot, now: number) {
   return Number.isSafeInteger(now) && Number.isSafeInteger(snapshot.shownAt) &&
-    snapshot.shownAt <= now && now - snapshot.shownAt < MAX_AGE_MS &&
+    snapshot.shownAt <= now && now - snapshot.shownAt < CAMPUS_EXAM_REFERENCE_TTL_MS &&
     scope.actorId === snapshot.scope.actorId && scope.sessionId === snapshot.scope.sessionId &&
     scope.programId === snapshot.scope.programId && scope.conversationId === snapshot.scope.conversationId &&
     scope.desk === snapshot.scope.desk

@@ -106,6 +106,23 @@ model Session {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   expiresAt DateTime
   createdAt DateTime @default(now())
+  campusExamReferences CampusExamReference[]
+}
+
+// Short-lived pointers to an already displayed list, not academic records.
+model CampusExamReference {
+  id             String   @id
+  sessionId      String
+  session        Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  conversationId String
+  programId      String
+  desk           String
+  examReferences Json
+  shownAt        DateTime
+  expiresAt      DateTime
+
+  @@index([sessionId])
+  @@index([expiresAt])
 }
 
 model AiLiveUsage {
