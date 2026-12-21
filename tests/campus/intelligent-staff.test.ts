@@ -598,3 +598,61 @@ test('unsupported planner ordinal never reaches the executor, admission facts wi
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('assignment facts wire after the plan without promising submission', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const sent=[]
+    let calls=0
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++; sent.push(JSON.stringify(opts))
+      if(calls===1) return JSON.stringify({tools:[{name:'assignments.list'}],excluded:[]})
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب سجلك: '+tokens.join('؛ ')
+    }}))
+    const {composeCampusReply,assignmentFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    const plan={tools:[{name:'assignments.list'}],excluded:[]}
+    const ok={status:'ok',scope:'program',truncated:true,assignments:[
+      {programTitle:'دبلوم SECRET-PROG',title:'واجب SECRET-TITLE',semester:1,
+       opensAt:'2027-01-01T08:00:00.000Z',dueAt:'2027-01-15T10:00:00.000Z',submissionStatus:'NO_SUBMISSION'},
+      {programTitle:'دبلوم',title:'واجب ثانٍ',semester:1,opensAt:null,dueAt:null,submissionStatus:'SUBMITTED'},
+      {programTitle:'دبلوم',title:'واجب ثالث',semester:2,opensAt:null,dueAt:null,submissionStatus:'GRADED'},
+      {programTitle:'دبلوم',title:'واجب رابع',semester:2,opensAt:null,dueAt:null,submissionStatus:'NEEDS_REVISION'},
+      {programTitle:'دبلوم',title:null,semester:2,opensAt:null,dueAt:null,submissionStatus:'UNKNOWN'},
+    ]}
+    const facts=assignmentFactsToTypedFacts(ok,plan)
+    const joined=facts.map(f=>f.value).join('\\n')
+    assert.match(joined,/لا يظهر تسليم مسجل/)
+    assert.match(joined,/موعد التسليم المسجل/)
+    assert.match(joined,/تسليمك مسجل وبانتظار التصحيح/)
+    assert.match(joined,/تم تصحيح تسليمك/)
+    assert.match(joined,/طلب تعديل مسجل على تسليمك/)
+    assert.match(joined,/طلب التعديل وحده ليس إذنًا/)
+    assert.match(joined,/حالة التسليم مسجلة بصورة غير معروفة/)
+    assert.match(joined,/عنوانه ومواعيده غير ظاهرة/)
+    assert.doesNotMatch(joined,/يمكنك التسليم|يمكنك إعادة التسليم|درجتك/)
+    assert.match(joined,/قد توجد واجبات أخرى غير ظاهرة/)
+    assert.ok(facts.every(f=>f.type==='assignment_status'&&f.source==='official-assignment-record'&&!f.ref))
+    assert.deepEqual(assignmentFactsToTypedFacts(ok,{tools:[],excluded:[]}),[])
+    assert.deepEqual(assignmentFactsToTypedFacts(ok,{tools:[{name:'assignments.list'}],excluded:['assignments']}),[])
+    const denied=assignmentFactsToTypedFacts({status:'not_accessible'},plan)
+    assert.equal(denied.length,1)
+    assert.doesNotMatch(denied[0].value,/\\d|SECRET/)
+    assert.throws(()=>assignmentFactsToTypedFacts({status:'unavailable'},plan),/CAMPUS_ASSIGNMENT_FACTS_UNAVAILABLE/)
+    const empty=assignmentFactsToTypedFacts({status:'ok',scope:'account',truncated:false,assignments:[]},plan)
+    assert.match(empty[0].value,/لا تظهر لك واجبات/)
+    // Assignment names and dates stay behind fact tokens, never reach the provider.
+    const executed=[]
+    const out=await composeCampusReply(
+      {desk:'academic-supervisor',question:'شو وضع واجباتي ومتى مواعيدها؟'},
+      {desk:'academic-supervisor',intent:'progress',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async p=>{executed.push(p);return assignmentFactsToTypedFacts(ok,p)}})
+    assert.deepEqual(executed[0].tools,[{name:'assignments.list'}])
+    assert.match(out.answer,/SECRET-TITLE/)
+    assert.doesNotMatch(sent.join('\\n'),/SECRET-PROG|SECRET-TITLE/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

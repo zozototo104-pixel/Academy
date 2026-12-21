@@ -450,6 +450,68 @@ export function admissionFactsToTypedFacts(
   return out
 }
 
+// الملك's official assignment read (readCampusAssignmentFacts): the verified
+// student's own assignments only, submission status without answer text,
+// grade, feedback or attachments. Program/assignment names and dates are
+// private record values, so they stay behind fact tokens and are restored
+// locally; only the type reaches the provider. A deadline, a previous
+// submission or a revision request never by itself promises that the
+// student can submit or resubmit, and a status question submits nothing.
+export type CampusAssignmentRead =
+  | { status: 'ok'; scope: 'account' | 'program'; truncated: boolean; assignments: readonly {
+      programTitle: string; title: string | null; semester: number
+      opensAt: string | null; dueAt: string | null
+      submissionStatus: 'NO_SUBMISSION' | 'SUBMITTED' | 'GRADED' | 'NEEDS_REVISION' | 'UNKNOWN' }[] }
+  | { status: 'not_accessible' }
+  | { status: 'unavailable' }
+
+export function assignmentFactsToTypedFacts(
+  read: CampusAssignmentRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('assignments') ||
+      !plan.tools.some(tool => tool.name === 'assignments.list')) return []
+  // Read failure is not «no assignments»: throw for the honest
+  // retrieval_failed reply, exactly like the other official tools.
+  if (read.status === 'unavailable') throw new Error('CAMPUS_ASSIGNMENT_FACTS_UNAVAILABLE')
+  if (read.status === 'not_accessible') return [{ type: 'assignment_status',
+    source: 'official-assignment-record',
+    value: 'بيانات واجباتك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
+  if (read.status !== 'ok') throw new Error('CAMPUS_ASSIGNMENT_FACTS_UNAVAILABLE')
+  const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' })
+  const statusAr: Record<string, string> = {
+    NO_SUBMISSION: 'لا يظهر تسليم مسجل منك لهذا الواجب',
+    SUBMITTED: 'تسليمك مسجل وبانتظار التصحيح',
+    GRADED: 'تم تصحيح تسليمك',
+    // A revision request is a recorded state, not permission to resubmit.
+    NEEDS_REVISION: 'طلب تعديل مسجل على تسليمك، وطلب التعديل وحده ليس إذنًا بالتسليم أو إعادة التسليم',
+    UNKNOWN: 'حالة التسليم مسجلة بصورة غير معروفة في السجل',
+  }
+  const describe = (assignment: (typeof read.assignments)[number]) => {
+    // A hidden title (availability lost) is never invented, and neither
+    // are its dates; only the recorded submission state is reported.
+    const head = assignment.title
+      ? 'واجب «' + assignment.title + '» في «' + assignment.programTitle +
+        '» (الفصل ' + assignment.semester + '): '
+      : 'واجب في «' + assignment.programTitle + '» (الفصل ' + assignment.semester +
+        ') عنوانه ومواعيده غير ظاهرة في سجلك الحالي: '
+    const opens = assignment.title && assignment.opensAt
+      ? '؛ موعد الفتح المسجل ' + date.format(new Date(assignment.opensAt)) : ''
+    const due = assignment.title && assignment.dueAt
+      ? '؛ موعد التسليم المسجل ' + date.format(new Date(assignment.dueAt)) : ''
+    return head + (statusAr[assignment.submissionStatus] ?? statusAr.UNKNOWN) + opens + due
+  }
+  const out: CampusTypedFact[] = read.assignments.map(assignment => ({
+    type: 'assignment_status', source: 'official-assignment-record', value: describe(assignment),
+  }))
+  if (!out.length && !read.truncated) out.push({ type: 'assignment_status',
+    source: 'official-assignment-record',
+    value: 'لا تظهر لك واجبات مسجلة في النطاق المختار' })
+  if (read.truncated) out.push({ type: 'assignment_status',
+    source: 'official-assignment-record',
+    value: 'هذه الواجبات الظاهرة فقط وفق ترتيب بوابة الواجبات، وقد توجد واجبات أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
+  return out
+}
+
 // The displayed exam order is the order the phrasing actually presented
 // the exam fact tokens in, never the retrieval order: the model may
 // reorder tokens, and «الثاني» must mean the second exam the student
