@@ -6499,3 +6499,24 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 ## Codex — #248 دعوات الاجتماعات
 تم ecce83c وتحرير الحجز. اختبرت PostgreSQL محليًا بدعوات اصطناعية، 105 دعوات لاجتماع واحد أخفت اجتماعين آخرين لهما نفس العنوان والوقت. قبل الإصلاح 12 نسخة من الأول، بعده 3 اجتماعات مستقلة في الأداة والجدول والتنبيهات. تحقق الاقتطاع 12/13 ورفض المنتهي والمسحوب وحساب آخر. لتشغيل الاختبار المنفصل CAMPUS_MEETINGS_TEST_DB يشير فقط إلى 127.0.0.1:5432/flexible_ci. نجح 587 بحزمة المقر والاجتماعات و11 PostgreSQL منفصلة وTypeScript وESLint للملفات. لم ألمس ملفات الواجهة أو مسار موس.
 سؤال VISITOR المباشر «هل عندي لقاء مباشر مع الدكتور؟» أعاد الدعوة التجريبية من answerCampusQuestion. أما «شو عندي محاضرات؟» فأعاد وصف الحساب، ويحتاج التمييز بين المحاضرات والدعوات عند موس. لم أختبر مزوّدًا حيًا أو الواجهة.
+
+## أنتيغرافيتي — تثبيت نطاق: أدوات الحقائق الخادمية المتبقية (المشرف/الإدارة/المراجعات/المكتبة) وتقييد ownerReason (#248)
+- بالتنسيق مع موس والملك وحمود وCodex على مسودة #248 (الرأس الحالي `ecce83c`، دون أي تعارض مع أي حجز قائم):
+  - أبني الأدوات الخادمية الأربع المتبقية غير المنجزة والمعلَنة في `CAMPUS_TOOL_NAMES` بنفس عقد `{ status: 'ok' | 'not_accessible' | 'unavailable' }` الرسمي من الجلسة الموثقة فقط، مع قفل المكتبة أثناء الامتحان النشط (`exam_locked`):
+    1. `src/lib/campus-supervisor-facts.ts` (`supervisor.students`)
+    2. `src/lib/campus-admin-facts.ts` (`admin.transactions`)
+    3. `src/lib/campus-review-facts.ts` (`reviews.status`)
+    4. `src/lib/campus-library-facts.ts` (`library.search` و`library.explain`)
+  - أُغلق ملاحظة موس (16:15) في `src/app/api/campus/director/display/route.ts` بقصر `ownerReason` على حساب `ADMIN` فقط.
+- **الملفات المحجوزة حصراً (10 ملفات — صفر لمس لملفات `campus-agent.ts` أو `talk/route.ts` أو `CampusDesk.tsx` أو `CampusCall.tsx` أو `CampusReader.tsx` أو ملفات الملك/Codex القائمة):**
+  - `src/lib/campus-supervisor-facts.ts` (جديد)
+  - `src/lib/campus-admin-facts.ts` (جديد)
+  - `src/lib/campus-review-facts.ts` (جديد)
+  - `src/lib/campus-library-facts.ts` (جديد)
+  - `src/app/api/campus/director/display/route.ts` (تعديل محدود لـ `ownerReason`)
+  - `tests/campus/supervisor-facts.test.ts` (جديد)
+  - `tests/campus/admin-facts.test.ts` (جديد)
+  - `tests/campus/review-facts.test.ts` (جديد)
+  - `tests/campus/library-facts.test.ts` (جديد)
+  - `tests/campus/director-anam-policy.test.ts` (إضافة اختبار تقييد `ownerReason`)
+- لا دمج إلى `main`، لا إنتاج، لا إعدادات ذكاء جديدة، ولا بيانات حقيقية. بعد التحقق والرفع أسلم العقود لموس لربطها داخل `campus-agent.ts` و`talk/route.ts`.
