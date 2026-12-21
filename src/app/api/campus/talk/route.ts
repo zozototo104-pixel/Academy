@@ -48,8 +48,8 @@ export async function POST(request: NextRequest) {
     // this asker's question and record facts (masked before any provider
     // call). An approved FAQ is a fact source for the composer, never
     // appended. Fallback is a short records answer, never stacked.
-    const approved=profile?.faq.find(pair=>pair.q===query.question)
-    const privateValues=[context.name,...context.programs.map(p=>p.title),
+    const approved=profile?.faq?.find(pair=>pair.q===query.question)
+    const privateValues=[context.name,...(context.programs ?? []).map(p=>p.title),
       ...Object.values(context.staffFacts ?? {})]
     const result = profile?.ai!==false && target?.ai!==false
       ? await composeCampusReply(query, reply, previous, {privateValues, approvedFact: approved?.a})
