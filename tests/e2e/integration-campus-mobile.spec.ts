@@ -200,6 +200,14 @@ test('stalled staff model times out, recovers, and lightweight view releases the
       const startedAt = startTime()
       return { path, observedAt, startedAt, deltaFromClickMs: clickAt !== null && startedAt > 0 ? startedAt - clickAt : null }
     })
+    // The failed browser job keeps text logs even when the trace is not uploaded.
+    // Log only a public model basename (or a generic label) and relative times.
+    console.log('CAMPUS_LIGHTWEIGHT_TIMING: ' + JSON.stringify(requests.map(request => ({
+      asset: /^\/campus\/models\/[a-z0-9_-]+\.glb$/i.test(request.path)
+        ? request.path.split('/').at(-1) : 'other-campus-request',
+      requestStartOffsetMs: request.deltaFromClickMs,
+      observedOffsetMs: clickAt === null ? null : request.observedAt - clickAt,
+    }))))
     await test.info().attach('lightweight-transition-timing', {
       body: JSON.stringify({ clickAt, requests }, null, 2),
       contentType: 'application/json',
