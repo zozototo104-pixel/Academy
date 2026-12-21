@@ -84,7 +84,23 @@ export async function POST(request: NextRequest) {
             const session = conversationId
               ? await import('@/lib/auth').then(m => m.getVerifiedStudentCampusSession()).catch(() => null)
               : null
-            if (!session || !conversationId) return [...examFactsToTypedFacts(read.facts, plan), ...nonExam]
+            // An ordinal means the displayed list, never today's order:
+            // with no handle, or no verified conversation to bind it to,
+            // ordinal tools ask for the exam name instead of resolving
+            // «الثاني» against the current record (حمود/الملك criterion).
+            if (!session || !conversationId || !examReference) {
+              if (!examTools.some(tool => tool.ordinal)) {
+                if (session && conversationId && read.facts.length) {
+                  displayedExams = { scope: { actorId: session.actorId, sessionId: session.sessionId,
+                    programId: query.programId!, conversationId, desk: query.desk }, facts: read.facts }
+                }
+                return [...examFactsToTypedFacts(read.facts, plan), ...nonExam]
+              }
+              const targets = examTools.map(tool => tool.ordinal
+                ? { tool, status: 'needs_target' as const, facts: [] }
+                : { tool, status: 'ok' as const, facts: read.facts })
+              return [...examFactsToTypedFacts(read.facts, plan, targets), ...nonExam]
+            }
             const scope = { actorId: session.actorId, sessionId: session.sessionId,
               programId: query.programId!, conversationId, desk: query.desk }
             // A full ordered list with no ordinal is what will be displayed;
@@ -92,7 +108,6 @@ export async function POST(request: NextRequest) {
             if (read.facts.length && examTools.every(tool => !tool.ordinal)) {
               displayedExams = { scope, facts: read.facts }
             }
-            if (!examReference) return [...examFactsToTypedFacts(read.facts, plan), ...nonExam]
             const [{ loadCampusExamReference }, { resolveCampusExamTargets }, { db }] = await Promise.all([
               import('@/lib/campus-exam-reference-store'),
               import('@/lib/campus-exam-conversation'),
@@ -130,11 +145,14 @@ export async function POST(request: NextRequest) {
         })().catch(() => undefined)
       }
     }
-    // A new full list was shown: replace the handle, or clear it (null)
-    // when storing failed — never leave the previous list's handle live.
+    // Replace the handle only when a new list was actually shown and
+    // stored; clear it (null) only when that shown list could not be
+    // pinned. Phrasing failure, or a reply presenting no exam list,
+    // keeps the previous handle — the field is simply omitted.
+    const shownUnpinnable = result.source === 'ai' && !!displayedExams && !!displayedExamRefs?.length
     return NextResponse.json({ ...(context.admin && failureReason ? { ...visible, failureReason } : visible),
       ...(issuedReference ? { examReference: issuedReference }
-        : displayedExams ? { examReference: null } : {}) }, { headers })
+        : shownUnpinnable ? { examReference: null } : {}) }, { headers })
   } catch {
     return NextResponse.json({ error: 'تعذّر قراءة بيانات المقر حاليًا. أعد المحاولة أو افتح الخدمة مباشرة.' }, { status: 503, headers })
   }

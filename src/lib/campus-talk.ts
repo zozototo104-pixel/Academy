@@ -429,11 +429,19 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   const wantsDocument = explicitCertificateDocument(text)
   const topics = compositeTopics.filter(t => t.match.test(text))
   const directMeeting = /لقاء|اجتماع|مقابل[هة] مع|موعد.{0,15}(?:دكتور|مشرف|محاضر|استاذ)/.test(text)
-  if (context.role === 'STUDENT' && directMeeting &&
+  // A registered visitor's claimed personal invitations are his too
+  // (Codex coordination on d5eb5e9); studentSchedule stays Codex's file,
+  // so until it covers VISITOR the talk path reads the same account
+  // invitations from context, and an unreadable read (null) is stated,
+  // never reported as «no invitation».
+  if ((context.role === 'STUDENT' || context.role === 'VISITOR') && directMeeting &&
       !/امتحان|واجب|اختبار|شهاد|تخرج|مناقش|فاتور|تقسيط|درس|وحدات|منح|دفع|مشكلة/.test(text) &&
       !/محاضراتي|محاضرتي|محاضرات الدفع/.test(text)) {
     const program = record?.state === 'active' ? record : undefined
-    const schedule = studentSchedule(context,program)
+    const own = studentSchedule(context,program)
+    const schedule = own.length || context.role !== 'VISITOR' ? own
+      : [...(context.personalMeetings ?? [])].sort((a,b) =>
+          Number(!!a.pending)-Number(!!b.pending) || Date.parse(a.startsAt)-Date.parse(b.startsAt))
     const next = schedule[0]
     if (next) return { desk:'lecturer', intent:'personal-meetings', schedule,
       answer:next.kind+' · '+next.detail, actions:[{label:next.label,href:next.href}] }

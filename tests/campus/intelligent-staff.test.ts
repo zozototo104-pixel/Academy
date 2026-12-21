@@ -296,3 +296,92 @@ test('displayed exam order follows presented token order, not retrieval order', 
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('exam reference absent/failure cases hold through the talk API, visitor meeting is honest', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const fact=(examId,title)=>({examId,unitId:'u-'+examId,programId:'p',kind:'UNIT',semester:1,title,
+      attempts:{completed:1,maximum:3,remaining:2},gradeReviewPending:false,status:'BLOCKED',
+      blockedBy:'UNIT_WINDOW_ENDED',actionHint:'appeal'})
+    const facts=[fact('e1','امتحان أ'),fact('e2','امتحان ب')]
+    let plan={tools:[{name:'exams.attempts',ordinal:2}],excluded:[]}
+    let phrasing='tokens'; let storeFails=false
+    mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request}))
+    mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({voice:false,ai:true,faq:[],instructions:''}),
+      countCampus:async()=>null}))
+    mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>({
+      context:{role:'STUDENT',name:'طالب',programs:[{id:'p',title:'برنامج'}],cards:[],staffFacts:{}},
+      reply:{desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'}})}))
+    mock.module('@/lib/campus-context',()=>({readCampusExamFacts:async()=>({status:'ok',facts})}))
+    mock.module('@/lib/auth',()=>({getVerifiedStudentCampusSession:async()=>({actorId:'a',sessionId:'s'})}))
+    mock.module('@/lib/db',()=>({db:{}}))
+    mock.module('@/lib/campus-exam-reference-store',()=>({
+      loadCampusExamReference:async()=>null,storeCampusExamReference:async()=>storeFails?null:'handle-1'}))
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',
+      buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('مخطط دلالي')) return JSON.stringify(plan)
+      if(phrasing==='fail') throw new Error('provider down')
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      if(phrasing==='partial') return 'حسب سجلك: '+tokens[0]
+      return 'حسب سجلك: '+tokens.join('؛ ')
+    }}))
+    const {POST}=await import('./src/app/api/campus/talk/route')
+    const ask=async body=>{
+      const res=await POST(new Request('http://campus.test/api/campus/talk',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify(body)}))
+      return {status:res.status,json:await res.json()}
+    }
+    const base={desk:'exams-appeals',programId:'p',conversationId:'c1'}
+    // Ordinal with no reference sent (absent/cleared): clarify, never
+    // resolve «الثاني» from today's order, and keep (omit) the field.
+    let out=await ask({...base,question:'الثاني كم محاولة بقي له؟'})
+    assert.equal(out.status,200)
+    assert.match(out.json.answer,/تحديد اسم الامتحان المقصود/)
+    assert.doesNotMatch(out.json.answer,/امتحان ب/)
+    assert.ok(!('examReference' in out.json))
+    // Phrasing failure after tools prepared a list: emergency, reference kept.
+    plan={tools:[{name:'exams.list'}],excluded:[]}; phrasing='fail'
+    out=await ask({...base,question:'شو امتحاناتي؟',examReference:'old-handle'})
+    assert.equal(out.json.source,'records')
+    assert.ok(!('examReference' in out.json))
+    // Partial phrasing is rejected, so no new list was shown: keep.
+    phrasing='partial'
+    out=await ask({...base,question:'شو امتحاناتي؟',examReference:'old-handle'})
+    assert.equal(out.json.source,'records')
+    assert.ok(!('examReference' in out.json))
+    // New list shown but storing it failed: clear with null, never
+    // leave the previous list's handle live against the new display.
+    phrasing='tokens'; storeFails=true
+    out=await ask({...base,question:'شو امتحاناتي؟',examReference:'old-handle'})
+    assert.equal(out.json.source,'ai')
+    assert.equal(out.json.examReference,null)
+    storeFails=false
+    // Full list shown and stored: replace with the issued handle.
+    phrasing='tokens'
+    out=await ask({...base,question:'شو امتحاناتي؟',examReference:'old-handle'})
+    assert.equal(out.json.source,'ai')
+    assert.equal(out.json.examReference,'handle-1')
+    // Registered visitor: personal invitation answers, unreadable is
+    // stated, empty is empty — never a student-only fallthrough.
+    const {answerCampusQuestion}=await import('./src/lib/campus-talk')
+    const visitor={name:'زائر',role:'VISITOR',programs:[],cards:[]}
+    const entry={kind:'دعوة شخصية',startsAt:'2026-12-22T10:00:00Z',detail:'لقاء الدكتور غدًا',
+      href:'/campus/meeting/claimed/x',label:'دخول اللقاء'}
+    let reply=answerCampusQuestion({desk:'lecturer',question:'عندي لقاء مع الدكتور؟'},
+      {...visitor,personalMeetings:[entry]})
+    assert.equal(reply.intent,'personal-meetings')
+    assert.match(reply.answer,/لقاء الدكتور/)
+    reply=answerCampusQuestion({desk:'lecturer',question:'عندي لقاء مع الدكتور؟'},
+      {...visitor,personalMeetings:null})
+    assert.match(reply.answer,/تعذّر تحديث دعوات/)
+    assert.doesNotMatch(reply.answer,/لا تظهر دعوة/)
+    reply=answerCampusQuestion({desk:'lecturer',question:'عندي لقاء مع الدكتور؟'},
+      {...visitor,personalMeetings:[]})
+    assert.match(reply.answer,/لا تظهر دعوة شخصية/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

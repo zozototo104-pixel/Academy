@@ -198,10 +198,9 @@ export function examFactsToTypedFacts(
   }
   // Each tool keeps its own ordinal. With الملك's displayed-list targets,
   // «الثاني» is the exam actually shown second, re-read from the official
-  // record; a disappeared target asks for the exam name instead of
-  // substituting the next item. Without targets (no opaque handle sent
-  // back yet) the ordinal reads the current official list, and an absent
-  // ordinal still asks instead of guessing another exam.
+  // record; a disappeared or unpinned target (no valid displayed-list
+  // reference) asks for the exam name instead of substituting the next
+  // item or resolving against today's order.
   const out: CampusTypedFact[] = []
   let askedTarget = false
   for (const tool of plan.tools) {
@@ -213,7 +212,7 @@ export function examFactsToTypedFacts(
         if (!askedTarget) {
           askedTarget = true
           out.push({ type: 'exam_status', source: 'official-exam-record',
-            value: 'الامتحان المقصود بترتيبه في القائمة المعروضة لم يعد ظاهرًا في سجلك الحالي؛ يلزم تحديد اسم الامتحان المقصود' })
+            value: 'الامتحان المقصود بترتيبه لا يمكن تثبيته من قائمة معروضة محفوظة في هذه المحادثة أو لم يعد ظاهرًا في سجلك الحالي؛ يلزم تحديد اسم الامتحان المقصود' })
         }
         continue
       }
