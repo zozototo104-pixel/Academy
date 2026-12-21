@@ -84,3 +84,22 @@ test('catalog reads the published duration only when the public profile shows it
   `], {cwd:process.cwd(),stderr:'pipe'})
   expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
 })
+
+test('requested public requirements are read only for open visible programmes', () => {
+  const p = Bun.spawnSync([process.execPath, '-e', String.raw`
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+    const row={slug:'open',titleAr:'مفتوح',titleEn:null,category:'MASTERS',credentialType:null,
+      active:true,registrationStatus:'OPEN',admissionRules:{minAge:22,customRules:'not in the typed result'}}
+    mock.module('@/lib/db',()=>({db:{program:{findMany:async () => [
+      row,{...row,slug:'closed',titleAr:'مغلق',registrationStatus:'CLOSED'},
+    ]}}}))
+    const {readCampusCatalogFacts}=await import('./src/lib/campus-catalog-facts.ts')
+    assert.deepEqual((await readCampusCatalogFacts({includeAdmissionRequirements:true})).programs,[
+      { title:'مفتوح', category:'MASTERS', publishedAdmissionRequirements:{minEducation:'BACHELOR',minAge:22,
+        requireMasterForDoctorate:false,allowExperienceEquivalency:false} },
+    ])
+    assert.deepEqual((await readCampusCatalogFacts()).programs,[{title:'مفتوح',category:'MASTERS'}])
+  `], {cwd:process.cwd(),stderr:'pipe'})
+  expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
+})

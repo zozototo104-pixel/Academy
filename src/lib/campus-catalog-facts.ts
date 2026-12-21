@@ -1,5 +1,6 @@
 import { ACADEMIC_RESEARCHER_SLUG, isAcademicResearchIntakeOpen } from '@/lib/academic-research'
 import { parseAdmissionRules } from '@/lib/admission-required-documents'
+import { publicCampusStudyRequirements } from '@/lib/campus-catalog-requirements'
 import { db } from '@/lib/db'
 import { academicProfileFromRules, isGenericAllSpecializationsProgram } from '@/lib/program-tracks'
 
@@ -10,6 +11,7 @@ type ProgramFact = Readonly<{
   publishedPriceUsd?: number
   trainingHours?: number
   publishedDurationLabel?: string
+  publishedAdmissionRequirements?: NonNullable<ReturnType<typeof publicCampusStudyRequirements>>
 }>
 export type CampusCatalogRead =
   | { status: 'ok'; programs: ProgramFact[]; truncated: boolean }
@@ -18,7 +20,7 @@ export type CampusCatalogRead =
 /** Public admissions offerings, not a student's application or entitlement.
  * No curriculum, staff data, application record, or claim of a reserved seat.
  */
-export async function readCampusCatalogFacts(): Promise<CampusCatalogRead> {
+export async function readCampusCatalogFacts(options?: { includeAdmissionRequirements?: boolean }): Promise<CampusCatalogRead> {
   try {
     const rows = await db.program.findMany({
       where: {
@@ -51,6 +53,7 @@ export async function readCampusCatalogFacts(): Promise<CampusCatalogRead> {
         // its category fallback is a study track, not a calendar duration.
         const profile = academicProfileFromRules(parseAdmissionRules(row.admissionRules))
         const duration = profile?.hiddenSections?.includes('duration') ? undefined : profile?.durationLabel
+        const requirements = options?.includeAdmissionRequirements ? publicCampusStudyRequirements(row) : null
         return {
           title: row.titleAr,
           category: row.category,
@@ -61,6 +64,7 @@ export async function readCampusCatalogFacts(): Promise<CampusCatalogRead> {
           ...(typeof row.hours === 'number' && Number.isSafeInteger(row.hours) && row.hours > 0
             ? { trainingHours: row.hours } : {}),
           ...(duration ? { publishedDurationLabel: duration } : {}),
+          ...(requirements ? { publishedAdmissionRequirements: requirements } : {}),
         }
       }),
     }
