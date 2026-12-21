@@ -69,7 +69,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
   const [progress, setProgress] = useState(0);
   const [sceneAttempt, setSceneAttempt] = useState(0);
   const [chooseDirectory, setChooseDirectory] = useState(false);
-  const switchingToDirectory = useRef(false);
+  const releaseForDirectory = useRef<(() => void) | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [shareLink, setShareLink] = useState("");
   const lastDeskHash = useRef<string | null>(null);
@@ -248,6 +248,12 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
       // Give the renderer its own context-loss callback before releasing it.
       queueMicrotask(useFallback);
     };
+    const stopForDirectory = () => {
+      cancelled = true;
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      releaseScene(false);
+    };
+    releaseForDirectory.current = stopForDirectory;
     canvas.addEventListener("webglcontextlost", onContextLost);
     // three.js is fetched here and nowhere else, so /campus is the only
     // route that ever pays for the 3D bundle.
@@ -288,7 +294,8 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     return () => {
       cancelled = true;
       canvas.removeEventListener("webglcontextlost", onContextLost);
-      releaseScene(!switchingToDirectory.current);
+      if (releaseForDirectory.current === stopForDirectory) releaseForDirectory.current = null;
+      releaseScene();
     };
   }, [chooseDirectory, sceneAttempt, openLift]);
 
@@ -297,7 +304,8 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
   }, [simpleView, talkingTo]);
 
   function enterDirectory() {
-    switchingToDirectory.current = true;
+    // Stop pending scene work in the click handler, not the later effect cleanup.
+    releaseForDirectory.current?.();
     window.history.replaceState(window.history.state, "", "#directory");
     lastDeskHash.current = "#directory";
     joystickId.current = null;
@@ -312,7 +320,6 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
       window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
       lastDeskHash.current = null;
     }
-    switchingToDirectory.current = false;
     setChooseDirectory(false);
     joystickId.current = null;
     setKnob({ x: 0, y: 0 });

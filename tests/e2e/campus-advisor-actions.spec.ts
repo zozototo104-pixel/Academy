@@ -1,6 +1,9 @@
 import { expect, test } from '@playwright/test'
 
-test('advisor options distinguish the meeting request from general supervision', async ({ page }) => {
+test('advisor options distinguish the meeting request from general supervision', async ({ page, baseURL }) => {
+  if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL)) {
+    throw new Error('Advisor action fixtures require a loopback-only preview')
+  }
   const path = '/dashboard/program/qa?tab=supervision'
   await page.route('**/api/campus/context', route => route.fulfill({ json: {
     role: 'STUDENT', name: 'طالب تجريبي',
