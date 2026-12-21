@@ -25,7 +25,10 @@ test('platform chat uses the authorized program in text, streamed and voice repl
       platformAgentComplete:async()=>assert.fail(),platformAgentStream:async()=>assert.fail(),
       buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'',
     }))
-    mock.module('@/lib/text-ai',()=>({autoRankingForPurpose:async()=>ranking,textAiComplete:async options=>{
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async options=>{
+      assert.equal(options.confirmedFreeOnly,true)
+      assert.equal(options.storedFreeRankingOnly,true)
+      if(!ranking.some(entry=>entry.costTier==='free' && !entry.excludedReason)) throw Error('NO_STORED_FREE_CANDIDATE')
       providerCalls++
       if(down) throw Error('offline')
       assert.doesNotMatch(JSON.stringify(options),/private-user|حاسوب|روبوت|الفيزياء|الفاتورة|بيان سري|المتبقي/)

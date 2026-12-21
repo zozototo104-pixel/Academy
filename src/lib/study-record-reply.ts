@@ -1,4 +1,3 @@
-import { autoRankingForPurpose } from './text-ai'
 import { composeCampusReply } from './campus-agent'
 import type { answerCampusQuestion } from './campus-talk'
 
@@ -23,10 +22,8 @@ function publicQuestion(question: string) {
 export async function composeStudyRecord(question: string, record: RecordReply) {
   const fact = record.answer.trim()
   if (!fact) return null
-  // The regular student portal must not opt into a preview-only key path.
-  // Leave model selection, exclusion and budget enforcement to the platform.
-  const ranking = await autoRankingForPurpose('CHAT').catch(() => [])
-  if (!ranking.some(candidate => !candidate.excludedReason && candidate.costTier === 'free')) return null
+  // The shared composer requests confirmed-free models only. Let the
+  // platform's router resolve stored rankings or saved eligible providers.
   // Keep the entire verified result together. Swapping two independent
   // placeholders could associate the wrong attempt count with an exam.
   const slot = '«بيان أكاديمي محمي»'

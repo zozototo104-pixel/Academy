@@ -18,14 +18,14 @@ test('all campus offices compose suggestions and free questions from the current
     mock.module('@/lib/supervisor-records',()=>({
       supervisorRecords:async(_,q)=>({
         context:{role,name:'اسم تجريبي',programs:[{title:'برنامج افتراضي'}]},
-        reply:allowed?{desk:q.desk,intent:'staff',actions:[],answer:'عدد الطلبات في السجل '+count}:null
+        reply:allowed?{desk:q.desk,intent:'staff',actions:[],answer:'تفصيل خاص من سجل العمل '+count}:null
       })
     }))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>''}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async options=>{
       calls++
-      const payload=JSON.stringify(options)
-      assert.doesNotMatch(payload,/اسم تجريبي|برنامج افتراضي|معرف_خاص/)
+      const payload=JSON.stringify([options.system,options.history])
+      assert.doesNotMatch(payload,/اسم تجريبي|برنامج افتراضي|معرف_خاص|تفصيل خاص|ضوء البنفسج|إرشاد المكتب المعتمد/)
       assert.ok(!payload.includes(String(count)))
       const tokens=[...new Set(options.history[0].text.split('\\n').slice(1).join(' ').match(/\\{\\{F\\d+\\}\\}/g))]
       return 'حصيلة المتابعة الآن '+tokens.join(' و')
@@ -39,7 +39,7 @@ test('all campus offices compose suggestions and free questions from the current
     }
     for(const actor of roles){
       role=actor
-      for(const desk of offices) for(const question of [suggestion,'هل في مشاكل في برنامج افتراضي؟']){
+      for(const desk of offices) for(const question of [suggestion,'هل في مشاكل في برنامج افتراضي؟ ضوء البنفسج']){
         count++
         const before=calls
         const response=await ask(desk,question)
@@ -47,7 +47,7 @@ test('all campus offices compose suggestions and free questions from the current
         const out=await response.json()
         assert.ok(calls>before,desk+' '+actor)
         assert.equal(out.source,'ai')
-        assert.equal(out.answer,'حصيلة المتابعة الآن '+count)
+        assert.equal(out.answer,'حصيلة المتابعة الآن تفصيل خاص من سجل العمل '+count+(question===suggestion?' وإرشاد المكتب المعتمد':''))
       }
     }
     const before=calls
