@@ -1561,6 +1561,11 @@ test('public catalogue and personal admission stay separate, compound keeps both
     assert.match(catalogFactsToTypedFacts({status:'ok',truncated:false,programs:[]},plan)[0].value,/لا تظهر برامج/)
     assert.deepEqual(catalogFactsToTypedFacts({status:'ok',truncated:false,programs:[]},
       {tools:[{name:'admissions.status'}],excluded:[]}),[])
+    const cats=catalogFactsToTypedFacts({status:'ok',truncated:false,programs:[
+      {title:'أ',category:'MASTERS'},{title:'ب',category:'INTL_CERT'},
+      {title:'ج',category:'ACCREDITATION'},{title:'د',category:'DOCTORATE'}]},plan)
+    assert.match(cats[0].value,/الماجستير المهني/); assert.match(cats[1].value,/الشهادات الدولية/)
+    assert.match(cats[2].value,/الاعتمادات المهنية/); assert.match(cats[3].value,/الدكتوراه المهنية/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
