@@ -13,6 +13,7 @@ import {
   type CampusStaff,
 } from "./campus-data";
 import { CampusMap, Navigator } from "./CampusMap";
+import { nearbyCampusHall } from "./campus-hall-navigation";
 import {Review,track,useHub} from "./CampusHub";
 import {readLectureSeat,forgetLectureSeat,returningLecture} from "./lecture-return";
 import { retryReadOnReconnect } from "./lecture-return-retry";
@@ -731,7 +732,8 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
   const showVisitNav = status === "ready" && !talkingTo && !showMap;
   const interestCard=data?.cards.find(c=>c.label==="فتح طلب الالتحاق" && c.programId===interest);
   const arrived=!!destination && (nearId===destination.id || hall===destination.id || (inLibrary && destination.id==="library"));
-  const hallLabel=hall && hidden.includes(hall) ? undefined : halls.find(h=>h.id===hall)?.role;
+  const nearbyHall = nearbyCampusHall(hall, halls, hidden);
+  const hallLabel = nearbyHall?.role;
 
   const localTasks = (destination:string,selectedId?:string) => todayRead.status==="ready" &&
     <HallTodayTasks tasks={todayRead.snapshot.tasks} destination={destination} programId={selectedId}
@@ -920,7 +922,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
       {status==="ready" && !talkingTo && !showMap && <>
         {destination && <Navigator api={apiRef} stop={destination} open={openMap} arrived={arrived} goFloor={()=>goFloor(floorOf(destination.id))} cancel={stopTodayGuide}/>}
         {wing && !activity && !destination && hall==="lecture-hall" && data?.name && data.programs.length===1 && campusDoor(hall,data,data.programs[0]).access==="enter" && <LectureDoor enter={id=>{enterSession(id);openStop(halls[0]);}}/>}
-        {wing && <button type="button" className="absolute bottom-[22%] left-1/2 z-20 -translate-x-1/2 rounded-xl bg-teal-800 px-4 py-3 text-xs font-bold" onClick={()=>hall?openStop(stops.find(s=>s.id===hall)!):openMap()}>{hallLabel?"دخول · "+hallLabel:"دليل القاعات"}</button>}
+        {wing && <button type="button" className="absolute bottom-[22%] left-1/2 z-20 -translate-x-1/2 rounded-xl bg-teal-800 px-4 py-3 text-xs font-bold" onClick={()=>nearbyHall?openStop(nearbyHall):openMap()}>{nearbyHall?"دخول · "+nearbyHall.role:"دليل القاعات"}</button>}
       </>}
       {status === "loading" && (
         <div className="absolute inset-0 z-40 grid place-items-center bg-[#0c1424]">
