@@ -1004,8 +1004,10 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       actions.push({label:'مراجعة متطلبات البحث',href:'/dashboard/program/'+encodeURIComponent(program.id)+'?tab=thesis'})
     if (door[intent]) actions.push(door[intent])
   }
+  if (intent === 'scholarship' && relevant.length && !facts.some(fact=>fact.includes('لا يحجز')))
+    facts.push('عرض المنحة لا يحجز مقعدًا ولا يغيّر الفاتورة؛ الإصدار والاعتماد بقرار الإدارة.')
   const guidance = context.name ? advice.replace(/سجّل الدخول بحساب الخريج وافتح|سجّل الدخول وافتح/g, 'افتح') : advice
-  const asksHow = /كيف|خطوات|طريقه|اجراءات|كود|رمز|استفيد|اقدم|تقديم|اسجل|ادفع|اسدد|تحقق|اعتماد|انتظار|شروط|وثائق|مستندات|ماذا افعل|شو اعمل|بعدين|نسيت|استعاد|استرداد|تقسيط|اختبر|امتحان|التماس|انتهي|اعيد|اعترض|درجتي/.test(text)
+  const asksHow = /كيف|خطوات|طريقه|اجراءات|كود|رمز|استفيد|اقدم|تقديم|اسجل|ادفع|اسدد|تحقق|اعتماد|انتظار|شروط|وثائق|مستندات|ماذا افعل|شو اعمل|بعدين|نسيت|استعاد|استرداد|تقسيط|اختبر|امتحان|التماس|انتهي|اعيد|اعترض|درجتي|ليش|لازم|بالترتيب|مقفل/.test(text)
   return { desk, intent, actions, researcher,
     answer: dedupeLines([...facts, ...(!facts.length || asksHow ? [guidance] : [])].flatMap(part=>part.split('\n'))).join('\n') }
 }
