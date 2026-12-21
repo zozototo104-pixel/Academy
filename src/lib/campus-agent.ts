@@ -203,8 +203,8 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     // The general platform prompt carries a program catalog and tells the
     // model not to show internal codes — both fight the masked-token
     // contract and bloat a private/staff status reply. Only public-topic
-    // intents keep it; record-bound replies get the focused prompt below.
-    const catalogReply = ['lesson','tour','register','scholarship','mode','certificates'].includes(reply.intent ?? '')
+    // intents keep it; staff/monitor record replies get the focused prompt.
+    const catalogReply = !['staff','monitor'].includes(reply.intent ?? '')
     const catalog = catalogReply ? await buildCampusPublicKnowledge(topic).catch(() => '') : ''
     if (Date.now() >= deadlineMs) { logCampusReplyFailure('campus_deadline'); return { ...fallback, failureReason: 'campus_deadline' as const } }
     const agent = reply.intent === 'certificates' ? 'CERTIFICATES' : specialists[reply.desk]
