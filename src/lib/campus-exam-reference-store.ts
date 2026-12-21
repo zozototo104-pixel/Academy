@@ -9,6 +9,10 @@ const boundedKey = (value: string) => /^[a-zA-Z0-9_-]{1,120}$/.test(value)
 const handlePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const validScope = (scope: CampusExamConversationScope) => Object.values(scope).every(boundedKey)
 
+// Prisma binds JavaScript Date as timestamptz; these columns are TIMESTAMP(3)
+// with UTC values. Explicit UTC at the SQL boundary avoids implicit conversion
+// to the connection's timezone on both comparisons and INSERT.
+
 function parseReferences(input: unknown): Reference[] | null {
   if (!Array.isArray(input) || input.length < 1 || input.length > 20) return null
   const output: Reference[] = []
@@ -35,9 +39,9 @@ export async function storeCampusExamReference(
   const inserted = await db.$queryRaw<{ id: string }[]>`
     INSERT INTO "CampusExamReference" ("id","sessionId","conversationId","programId","desk","examReferences","shownAt","expiresAt")
     SELECT ${id}, s."id", ${scope.conversationId}, ${scope.programId}, ${scope.desk},
-           ${JSON.stringify(references)}::jsonb, ${new Date(shownAt)}, ${new Date(expiresAt)}
+           ${JSON.stringify(references)}::jsonb, (${new Date(shownAt)}::timestamptz AT TIME ZONE 'UTC'), (${new Date(expiresAt)}::timestamptz AT TIME ZONE 'UTC')
     FROM "Session" s JOIN "User" u ON u."id" = s."userId"
-    WHERE s."id" = ${scope.sessionId} AND u."id" = ${scope.actorId} AND s."expiresAt" > ${new Date(now)}
+    WHERE s."id" = ${scope.sessionId} AND u."id" = ${scope.actorId} AND s."expiresAt" > (${new Date(now)}::timestamptz AT TIME ZONE 'UTC')
       AND u."status" = 'ACTIVE' AND u."role" = 'STUDENT' AND u."emailVerifiedAt" IS NOT NULL
     RETURNING "id"`
   return inserted[0]?.id ?? null
@@ -54,7 +58,7 @@ export async function loadCampusExamReference(
     JOIN "Session" s ON s."id" = r."sessionId" JOIN "User" u ON u."id" = s."userId"
     WHERE r."id" = ${handle} AND s."id" = ${scope.sessionId} AND u."id" = ${scope.actorId}
       AND r."conversationId" = ${scope.conversationId} AND r."programId" = ${scope.programId} AND r."desk" = ${scope.desk}
-      AND r."shownAt" <= ${new Date(now)} AND r."expiresAt" > ${new Date(now)} AND s."expiresAt" > ${new Date(now)}
+      AND r."shownAt" <= (${new Date(now)}::timestamptz AT TIME ZONE 'UTC') AND r."expiresAt" > (${new Date(now)}::timestamptz AT TIME ZONE 'UTC') AND s."expiresAt" > (${new Date(now)}::timestamptz AT TIME ZONE 'UTC')
       AND u."status" = 'ACTIVE' AND u."role" = 'STUDENT' AND u."emailVerifiedAt" IS NOT NULL`
   const references = parseReferences(stored?.examReferences)
   return stored && references ? { scope: { ...scope }, shownAt: +stored.shownAt, references } : null
@@ -64,7 +68,7 @@ export async function loadCampusExamReference(
 export function pruneCampusExamReferences(db: ReferenceDatabase, now = new Date()) {
   return db.$executeRaw`
     DELETE FROM "CampusExamReference" WHERE "id" IN (
-      SELECT "id" FROM "CampusExamReference" WHERE "expiresAt" <= ${now}
+      SELECT "id" FROM "CampusExamReference" WHERE "expiresAt" <= (${now}::timestamptz AT TIME ZONE 'UTC')
       ORDER BY "expiresAt" LIMIT 250 FOR UPDATE SKIP LOCKED
     )`
 }
