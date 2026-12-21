@@ -1738,3 +1738,31 @@ test('planner nested metadata never executes, invoices plural excluded, unknown 
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('catalogue dialogue targets only titles named in the question and never denies a missing side', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import assert from 'node:assert/strict'
+    const {catalogFocusTitles,catalogFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    assert.deepEqual(catalogFocusTitles('قارن بين دبلوم إدارة الأزمات ودبلوم الموارد البشرية من حيث الرسوم'),
+      ['إدارة الأزمات','الموارد البشرية'])
+    assert.deepEqual(catalogFocusTitles('شو رسوم دبلوم إدارة الأزمات؟'),['إدارة الأزمات'])
+    assert.deepEqual(catalogFocusTitles('قارن بين «إدارة الأزمات» و«الموارد البشرية»'),
+      ['إدارة الأزمات','الموارد البشرية'])
+    assert.deepEqual(catalogFocusTitles('شو البرامج المفتوحة للتسجيل؟ قارن بينها'),[])
+    assert.deepEqual(catalogFocusTitles('شو صار بطلب تسجيلي في برنامج إدارة الأزمات؟'),['إدارة الأزمات'])
+    const plan={tools:[{name:'programs.catalog'}],excluded:[]}
+    const missing=catalogFactsToTypedFacts({status:'ok',truncated:false,programs:[],
+      search:{matched:0,unmatched:1}},plan)
+    assert.match(missing[0].value,/لم يظهر.*العروض المفتوحة المطابقة/)
+    assert.match(missing[0].value,/ليس قرارًا بعدم إتاحته/)
+    assert.doesNotMatch(missing[0].value,/لا تظهر برامج دراسية مفتوحة/)
+    const partial=catalogFactsToTypedFacts({status:'ok',truncated:false,
+      programs:[{title:'دبلوم إدارة الأزمات',category:'DIPLOMA'}],
+      search:{matched:1,unmatched:1}},plan)
+    assert.match(partial[0].value,/دبلوم إدارة الأزمات/)
+    assert.match(partial.at(-1).value,/طرف.*لم يظهر/)
+    assert.match(partial.at(-1).value,/لا يُخترع/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

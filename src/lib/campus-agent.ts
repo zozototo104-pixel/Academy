@@ -612,7 +612,8 @@ export function admissionFactsToTypedFacts(
 // and never decide the asker's eligibility, unknown fields are named
 // unknown, and a read failure is never an empty catalogue.
 export type CampusCatalogRead =
-  | { status: 'ok'; truncated: boolean; programs: readonly {
+  | { status: 'ok'; truncated: boolean; search?: { matched: number; unmatched: number }
+      programs: readonly {
       title: string; category: string
       publishedPriceUsd?: number; trainingHours?: number
       publishedDurationLabel?: string
@@ -621,6 +622,36 @@ export type CampusCatalogRead =
         requireMasterForDoctorate?: boolean; allowExperienceEquivalency?: boolean
       } }[] }
   | { status: 'unavailable' }
+
+// Local extraction of the titles/specializations the asker explicitly
+// named, for الملك's server-side focusTitles targeting before the
+// catalogue limit. Only quoted titles and category/programme phrases
+// («دبلوم إدارة الأزمات», «برنامج إدارة المشاريع») count; a generic
+// catalogue question extracts nothing and keeps the full open list.
+// The category word itself is dropped because the source matches title
+// words and a title may not carry its category. Nothing here reads the
+// asker's record, and the extracted phrases stay on the server.
+export function catalogFocusTitles(question: string): string[] {
+  const stop = /^(?:من|حيث|مع|في|عن|إلى|على|كم|شو|هل|الفرق|مقارنة|قارن|بين|بدي|أريد|اريد|عايز|ما|هي|هو|رسوم|سعر|أسعار|تكلفة|ساعات|مدة|شروط|المفتوح|المفتوحة|المتاح|المتاحة|التسجيل|الدراسة|العامة|المعلنة|حاليا|حاليًا|الآن|ممكن|أعرف|اعرف|خبرني|احكيلي|تفاصيل|معلومات|قبول|التحاق|يناسبني|أختار|اختار)/
+  const found: string[] = []
+  const push = (phrase: string) => {
+    const clean = phrase.trim().replace(/\s+/g, ' ')
+    if (clean.length >= 3 && !found.includes(clean)) found.push(clean)
+  }
+  for (const hit of question.matchAll(/[«"]([^«»"]{3,80})[»"]/g)) push(hit[1])
+  if (found.length) return found.slice(0, 3)
+  const phrase = /(?:^|\s)(?:و)?(?:دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)\s+([\p{L}]+(?:\s+(?!و(?:دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)\s)[\p{L}]+){0,3})/gu
+  for (const hit of question.matchAll(phrase)) {
+    const words: string[] = []
+    for (const word of hit[1].split(/\s+/)) {
+      if (stop.test(word) || /^و(?:دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)$/.test(word)) break
+      words.push(word)
+    }
+    if (words.length && words.join(' ').length >= 3) push(words.join(' '))
+    if (found.length >= 3) break
+  }
+  return found.slice(0, 3)
+}
 
 export function catalogFactsToTypedFacts(
   read: CampusCatalogRead, plan: CampusSemanticPlan,
@@ -687,6 +718,15 @@ export function catalogFactsToTypedFacts(
         '؛ ظهوره في القائمة ليس حجز مقعد ولا قبولًا، والرسوم المنشورة ليست رصيدك الشخصي ولا إعفاءً ولا قرار دفع',
     }
   })
+  // A named side that matched no open public offering is shown as
+  // missing, never invented and never read as a decision that it is
+  // unavailable; it also never turns into an empty-catalogue claim.
+  if (read.search && read.search.unmatched > 0) out.push({ type: 'program_catalog',
+    source: 'official-public-catalog',
+    value: (read.search.matched > 0
+      ? 'طرف مذكور في سؤالك لم يظهر في العروض المفتوحة المطابقة حاليًا؛ '
+      : 'البرنامج أو التخصص المذكور في سؤالك لم يظهر في العروض المفتوحة المطابقة حاليًا؛ ') +
+      'عدم ظهوره ليس قرارًا بعدم إتاحته، ولا يُخترع له عرض أو رسوم أو شروط' })
   if (!out.length && !read.truncated) out.push({ type: 'program_catalog',
     source: 'official-public-catalog',
     value: 'لا تظهر برامج دراسية مفتوحة للتسجيل في المصدر الرسمي حاليًا' })
