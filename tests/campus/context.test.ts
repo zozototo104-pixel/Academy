@@ -70,7 +70,7 @@ describe('campus context isolation', () => {
           if(q.where.status.in.includes('PAID')){
             assert.deepEqual(q.where.status.in,['PAID','WAIVED'])
             assert.equal(q.where.AND[0].userId,'s1')
-            return includeFinanceFixtures ? Array.from({length:21},(_,i)=>({invoiceNo:'new'+i,status:'PAID',admissionId:'a1',currency:'USD',amountCents:100,...(i===0?{refundClaim:{refundRequest:{status:'REQUESTED',dueCents:7000,currency:'USD',dueBy:new Date('2099-01-01')}}}:i===1?{refundClaim:{refundRequest:{status:'REJECTED',dueCents:7000,currency:'USD'}}}:i===2?{refundClaim:{refundRequest:{status:'PAID',dueCents:7000,currency:'USD'}}}:{})})).slice(0,q.take) : []
+            return includeFinanceFixtures ? Array.from({length:21},(_,i)=>({invoiceNo:'new'+i,status:'PAID',admissionId:'a1',currency:'USD',amountCents:100,...(i===0?{refundClaim:{amountCents:4000,currency:'USD',refundRequest:{status:'REQUESTED',dueCents:10000,currency:'USD',dueBy:new Date('2099-01-01')}}}:i===1?{refundClaim:{refundRequest:{status:'REJECTED',dueCents:7000,currency:'USD'}}}:i===2?{refundClaim:{amountCents:6000,currency:'USD',refundRequest:{status:'PAID',dueCents:10000,currency:'USD'}}}:{})})).slice(0,q.take) : []
           }
           assert.deepEqual(q.where.status.in,['UNPAID'])
           if(manyUnpaid) return Array.from({length:21},(_,i)=>({invoiceNo:'open'+i,status:'UNPAID',admissionId:'a1',currency:'USD',amountCents:100})).slice(0,q.take)
@@ -186,9 +186,10 @@ describe('campus context isolation', () => {
       includeFinanceFixtures = true
       const scoped = await readCampusContext()
       assert.equal(scoped.cards.filter(c=>c.label==='سجل المدفوعات').length,20)
-      assert.ok(scoped.cards.find(c=>c.title==='فاتورة new0')?.detail.includes('طلب الاسترداد قيد مراجعة الإدارة ولم يُصرف بعد'))
+      assert.ok(scoped.cards.find(c=>c.title==='فاتورة new0')?.detail.includes('طلب الاسترداد قيد مراجعة الإدارة ولم يُصرف بعد · حصة هذه الفاتورة 40.00 USD'), scoped.cards.find(c=>c.title==='فاتورة new0')?.detail)
       assert.ok(scoped.cards.find(c=>c.title==='فاتورة new1')?.detail.includes('رُفض طلب الاسترداد وبقي الإيصال قائمًا'), scoped.cards.find(c=>c.title==='فاتورة new1')?.detail)
-      assert.ok(scoped.cards.find(c=>c.title==='فاتورة new2')?.detail.includes('صُرف الاسترداد'))
+      assert.ok(scoped.cards.find(c=>c.title==='فاتورة new2')?.detail.includes('صُرف الاسترداد · حصة هذه الفاتورة 60.00 USD'), scoped.cards.find(c=>c.title==='فاتورة new2')?.detail)
+      assert.ok(!scoped.cards.find(c=>c.title==='فاتورة new2')?.detail.includes('100.00'))
       assert.ok(scoped.cards.some(c=>c.label==='حالة طلب التجديد أو التمديد' && c.detail.includes('قيد مراجعة الإدارة') && c.detail.includes('30 يومًا') && c.detail.includes('المدة المعتمدة 20 يومًا') && c.detail.includes('سارٍ حتى '+new Intl.DateTimeFormat('ar',{dateStyle:'medium',timeZone:'Asia/Gaza'}).format(new Date('2027-01-15T12:00:00Z')))))
       assert.ok(scoped.cards.some(c=>c.title==='فواتير مدفوعة أو معفاة أقدم غير معروضة هنا'))
       assert.ok(!scoped.cards.some(c=>c.title==='فواتير غير مدفوعة أقدم غير معروضة هنا'))
@@ -302,6 +303,7 @@ describe('campus context isolation', () => {
       assert.equal(applicant.applicantOnly,true)
       assert.equal(applicant.admissionId,undefined)
       assert.equal(applicant.supervisor,null)
+      assert.ok(applicant.note?.includes('مطلوب استبدال مستندات'), applicant.note)
       actor=null
       assert.ok(!/Student|Advisor|I%261/.test(JSON.stringify(await readCampusContext())))
     `], { cwd: join(import.meta.dir, '../..') })

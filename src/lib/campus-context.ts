@@ -272,7 +272,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       ],
       status: { in: statuses },
     },
-    select: { refundClaim: { select: { refundRequest: { select: { status: true, dueCents: true, currency: true, dueBy: true } } } }, proofs: { orderBy: { createdAt: 'desc' }, take: 1, select: { status: true } },
+    select: { refundClaim: { select: { amountCents: true, currency: true, refundRequest: { select: { status: true, dueCents: true, currency: true, dueBy: true } } } }, proofs: { orderBy: { createdAt: 'desc' }, take: 1, select: { status: true } },
       status:true, receiptNo:true, invoiceNo: true, waiverStatus: true, amount: true, amountCents: true, currency: true, admissionId: true,
       enrollmentId: true, enrollment: { select: { userId: true, programId: true, program: { select: { titleAr: true } } } } },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 21,
@@ -368,9 +368,9 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       detail: [application?.program || registered?.program.titleAr, amount.toFixed(2) + ' ' + invoice.currency,
         invoice.status === 'PAID' ? 'مدفوعة' + (invoice.receiptNo ? ' · إيصال ' + invoice.receiptNo : '') +
           (invoice.refundClaim?.refundRequest ? ' · ' + (({
-            REQUESTED: 'طلب الاسترداد قيد مراجعة الإدارة ولم يُصرف بعد',
-            APPROVED: 'اعتُمد طلب الاسترداد وبانتظار الصرف' + (invoice.refundClaim.refundRequest.dueBy ? ' حتى ' + new Date(invoice.refundClaim.refundRequest.dueBy).toLocaleDateString('ar', { timeZone: 'Asia/Gaza' }) : ''),
-            PAID: 'صُرف الاسترداد ' + (invoice.refundClaim.refundRequest.dueCents / 100).toFixed(2) + ' ' + invoice.refundClaim.refundRequest.currency,
+            REQUESTED: 'طلب الاسترداد قيد مراجعة الإدارة ولم يُصرف بعد · حصة هذه الفاتورة ' + (invoice.refundClaim.amountCents / 100).toFixed(2) + ' ' + invoice.refundClaim.currency,
+            APPROVED: 'اعتُمد طلب الاسترداد وبانتظار الصرف · حصة هذه الفاتورة ' + (invoice.refundClaim.amountCents / 100).toFixed(2) + ' ' + invoice.refundClaim.currency + (invoice.refundClaim.refundRequest.dueBy ? ' حتى ' + new Date(invoice.refundClaim.refundRequest.dueBy).toLocaleDateString('ar', { timeZone: 'Asia/Gaza' }) : ''),
+            PAID: 'صُرف الاسترداد · حصة هذه الفاتورة ' + (invoice.refundClaim.amountCents / 100).toFixed(2) + ' ' + invoice.refundClaim.currency,
             REJECTED: 'رُفض طلب الاسترداد وبقي الإيصال قائمًا',
           } as Record<string,string>)[invoice.refundClaim.refundRequest.status] ?? 'حالة طلب الاسترداد ' + invoice.refundClaim.refundRequest.status) : '') :
         invoice.status === 'WAIVED' ? 'مُعفاة' :
@@ -571,7 +571,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     // Requests can predate enrolment. Expose their program for filtering,
     // without granting study or supervision tools.
     if (app.programId && !programs.some(p => p.id === app.programId)) {
-      programs.push({ id: app.programId, title: app.program, supervisor: null, applicantOnly: true, note: ['CERTIFIED','RESULT_APPROVED','SCHEDULED','THESIS','SUPERVISOR_ASSIGNED'].includes(app.status)
+      programs.push({ id: app.programId, title: app.program, supervisor: null, applicantOnly: true, note: app.status === 'DOCUMENTS_NEED_REPLACEMENT' ? 'مطلوب استبدال مستندات في طلب القبول. راجع مكتب القبول لاستبدالها.' : ['CERTIFIED','RESULT_APPROVED','SCHEDULED','THESIS','SUPERVISOR_ASSIGNED'].includes(app.status)
         ? applicationLabels[app.status] + ' · لا يظهر تسجيل دراسي مرتبط بهذا الطلب. راجع حالة الطلب مع الإدارة.' : undefined,
         state: app.status === 'REJECTED' ? 'rejected' : app.status === 'AWAITING_FEE' || app.status === 'AWAITING_TUITION' ? 'unpaid' : 'pending', studyMode: parseStudentStudyMode(app.studyModeChoice) ?? undefined })
     }
