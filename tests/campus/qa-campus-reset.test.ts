@@ -34,6 +34,8 @@ function fixture(options: {
     $queryRaw: async (strings: TemplateStringsArray) => {
       const sql = strings.join(' ')
       if (sql.includes('pg_advisory_xact_lock')) {
+        // pg_advisory_xact_lock returns PostgreSQL VOID, which Prisma $queryRaw cannot decode.
+        if (!sql.includes('::text')) throw new Error('Failed to deserialize column of type void')
         state.locks += 1
         return [{ pg_advisory_xact_lock: '' }]
       }

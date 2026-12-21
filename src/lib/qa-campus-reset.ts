@@ -130,7 +130,7 @@ export async function resetQaCampusPasswords(input: {
   const passwordHash = input.hashPassword(input.password)
 
   return input.db.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${QA_CAMPUS_RESET_ACTION}))`
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${QA_CAMPUS_RESET_ACTION}))::text`
     const users = await verifyInsideTransaction(tx, input.env)
     if (await alreadyUsed(tx)) {
       throw new QaCampusResetError('QA_RESET_ALREADY_USED', 409, 'استُعمل مسار QA المؤقت سابقًا ولا يمكن إعادة استعماله')
