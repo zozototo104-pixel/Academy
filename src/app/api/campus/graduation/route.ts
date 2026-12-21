@@ -46,7 +46,7 @@ async function read(request: NextRequest, write: boolean) {
       orderBy: { issuedAt: 'desc' },
     })
     let pendingReview=false
-    const events: { programId?: string; started: boolean; completed: boolean; appointment: string; href: string; program: string; name?: string }[] = []
+    const events: { certificateId: string; programId?: string; started: boolean; completed: boolean; appointment: string; href: string; program: string; name?: string }[] = []
     for (const cert of rows) {
       // Historical imports may predate enrollment links. Never match by name,
       // program title or email. Reject conflicting ownership even for legacy awards.
@@ -92,7 +92,7 @@ async function read(request: NextRequest, write: boolean) {
       }
       const { appointment, href } = graduationInvitation(cert)
       const previous = cert.legacy || Date.now() - cert.issuedAt.getTime() > 25 * 3600000
-      events.push({ programId: enrollment?.programId ?? cert.admission?.programId ?? undefined, started: !!cert.ceremony, completed: !!cert.ceremony?.completedAt,
+      events.push({ certificateId: cert.id, programId: enrollment?.programId ?? cert.admission?.programId ?? undefined, started: !!cert.ceremony, completed: !!cert.ceremony?.completedAt,
         appointment: previous ? 'احتفالك متاح الآن' : appointment, href, program: cert.program, ...(id ? { name: cert.holderName } : {}) })
     }
     return id && !events.length ? reply({}, 404) : reply({ events, pendingReview })

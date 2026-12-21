@@ -4,7 +4,9 @@ import {StudySave,type SavedWork} from "@/components/aact/StudySave"
 import {useEffect, useRef, useState} from "react";
 import StudyPulse from "./StudyPulse";
 import type {seating} from "./campus-seats";
-type UnitData = { bookmark?:SavedWork; archiveMode?: string | null; program: {id:string}; unit: {id:string; title:string; content:{heading:string;body:string}[]} };
+import ProgramPdf from "./ProgramPdf";
+type Source={id:string;title:string;hasFile:boolean;isUnitSource?:boolean};
+type UnitData = { books?:Source[]; bookmark?:SavedWork; archiveMode?: string | null; program: {id:string}; unit: {id:string; title:string; content:{heading:string;body:string}[]} };
 import {api} from "@/lib/store";
 
 const control="min-h-11 rounded-xl bg-teal-800 px-3 text-sm font-bold text-white disabled:opacity-50";
@@ -45,7 +47,12 @@ export function ReadingDesk({reading,turn,lecture=false}:{reading:boolean;turn:n
   </div>
 }
 
-export function StudyBook({programId,id,close,full,onTurn,closeLabel="العودة للخطة"}:{onTurn:(delta:number)=>void;programId:string;id:string;close:()=>void;full?:()=>void;closeLabel?:string}) {
+export function StudyBook(props:Parameters<typeof UnitReader>[0]){
+  return <UnitReader key={JSON.stringify([props.programId,props.id])} {...props}/>
+}
+
+function UnitReader({programId,id,close,full,onTurn,closeLabel="العودة للخطة"}:{onTurn:(delta:number)=>void;programId:string;id:string;close:()=>void;full?:()=>void;closeLabel?:string}) {
+  const [source,select]=useState<Source>();
   const [data,set]=useState<UnitData>();
   const [error,report]=useState("");
   const [zoom,resize]=useState(18);
@@ -68,6 +75,9 @@ export function StudyBook({programId,id,close,full,onTurn,closeLabel="العود
     }).catch(e=>{if(!abort.signal.aborted)report(e.message||"تعذّر فتح الوحدة.")});
     return ()=>abort.abort();
   },[id,programId]);
+  const files=data?.books?.filter(b=>b.hasFile)??[];
+  const original=files.find(b=>b.isUnitSource)
+  const others=files.filter(b=>!b.isUnitSource)
   const pages=data?.unit.content ?? [];
   const section=pages[page];
   function flip(delta:number) {
@@ -94,19 +104,29 @@ export function StudyBook({programId,id,close,full,onTurn,closeLabel="العود
     }catch(e){report(e instanceof Error?e.message:"تعذّر حفظ الإكمال.")}
     finally{submitting.current=false;busy(false)}
   }
-  return <div className="space-y-2 rounded-xl bg-[#583726] p-2">
+  return <>
+  {source&& <div className="min-w-0 space-y-2">
+    <button type="button" className={control} onClick={()=>select(undefined)}>العودة إلى نص الوحدة</button>
+    <ProgramPdf key={source.id} id={source.id} title={source.title} onTurn={onTurn}><StudyPulse kind="book" id={source.id}/></ProgramPdf>
+  </div>}
+  <div hidden={!!source} className="space-y-2 rounded-xl bg-[#583726] p-2">
     <header className="flex flex-wrap items-center justify-between gap-2">
       <button className={control} onClick={close}>{closeLabel}</button>
       <strong className="text-amber-100">{data?.unit.title}</strong>
       {full && <button className={control} onClick={full}>الوحدة كاملة ومرفقاتها</button>}
     </header>
+    {original&&<button type="button" className={control} onClick={()=>select(original)}>الكتاب الأصلي · {original.title}</button>}
+    {!!others.length&&<details className="rounded-lg bg-amber-50 p-2 text-slate-900">
+      <summary className="min-h-11 cursor-pointer py-2 font-bold">كتب البرنامج المتاحة ({others.length})</summary>
+      {others.map(item=><button type="button" className="block min-h-11 w-full border-t text-right text-teal-900" key={item.id} onClick={()=>select(item)}>{item.title}</button>)}
+    </details>}
     {error && <p role="alert" className="bg-white p-2">{error}</p>}
     {!data&&!error&&<p role="status" className="text-white">جارٍ فتح الكتاب…</p>}
     {data && !section && <p className="text-white">لم نجد أقسام قراءة في هذه الوحدة. {full ? " افتح الوحدة كاملة لمراجعة موادها." : ""}</p>}
     {section && <>
       {data?.bookmark && <div className="text-amber-100"><StudySave key={data.bookmark.scope} initial={{...data.bookmark,value:data.bookmark.value||"0"}}
         value={String(page)} target={{url:"/api/unit?id="+encodeURIComponent(id)}} label="موضع القراءة"/></div>}
-      <StudyPulse kind="unit" id={id}/>
+      {!source&&<StudyPulse kind="unit" id={id}/>}
       <div className="flex flex-wrap gap-2">
         <input type="search" aria-label="بحث في الكتاب" className="min-h-11 min-w-0 flex-1 rounded-lg bg-white px-2 text-base text-slate-900" placeholder="بحث في الكتاب" value={query} onChange={e=>search(e.target.value)}/>
         <button className={control} disabled={zoom>=30} onClick={()=>resize(zoom+2)}>تكبير</button>
@@ -136,4 +156,5 @@ export function StudyBook({programId,id,close,full,onTurn,closeLabel="العود
       </nav>
     </>}
   </div>
+  </>
 }

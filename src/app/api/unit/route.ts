@@ -134,7 +134,7 @@ async function unitRequest(req: NextRequest, bookmark:boolean) {
         exam: unit.exam?.status === 'READY' ? { id: unit.exam.id, title: unit.exam.title, passScore: unit.exam.passScore } : null,
       },
       program: unit.program,
-      books: books.map((b) => ({ id: b.id, title: b.title, author: b.author, year: b.year, hasFile: !!b.fileName, link: b.link, source: b.source })),
+      books: books.map((b) => ({ id: b.id, title: b.title, author: b.author, year: b.year, isUnitSource: b.id === unit.sourceBookId, hasFile: !!b.fileName, link: b.link, source: b.source })),
       finalExam,
       semesterExams: semesterExams.filter((e) => e.questionCount > 0),
     }, { headers: privateResponse })

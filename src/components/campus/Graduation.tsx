@@ -38,7 +38,7 @@ export function CeremonyCertificate({id}:{id:string}) {
   </>
 }
 
-type Invitation={programId?:string;started:boolean;completed:boolean;name:string;program:string;appointment:string;href:string}
+type Invitation={certificateId:string;programId?:string;started:boolean;completed:boolean;name:string;program:string;appointment:string;href:string}
 const path='/api/campus/graduation'
 const button='inline-block select-none rounded-full bg-[#f2ce82] px-5 py-3 text-base font-bold text-[#101e37] shadow disabled:opacity-60'
 export function Invitations({standalone=false,programId}:{standalone?:boolean;programId?:string}){
@@ -72,7 +72,10 @@ export function Invitations({standalone=false,programId}:{standalone?:boolean;pr
   if(!matching.length)return <p>لا تظهر دعوة مرتبطة بهذا البرنامج. <InRoomAction className="underline" href="/campus/graduation" label="مراجعة دعوات الحساب والشهادات القديمة"/></p>
   return matching.map(e=>{
     const label=e.completed?'استعادة صورة التخرّج':(e.started?'استكمال حفل تخرّجي':'حفل تخرّجي')+' · '+e.program+' · '+e.appointment
-    return <div key={e.href}>
+    return <div key={e.href} className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-400/40 p-3">
+      {standalone&&<p className="w-full font-bold">{e.program}</p>}
+      {standalone&&<CeremonyCertificate key={e.certificateId} id={e.certificateId}/>}
+      {standalone&&!e.completed&&<p className="w-full text-sm">عرض الشهادة وتنزيلها متاحان دون بدء الحفل أو تسجيل استلامها فيه.</p>}
       {e.completed&&<p>اكتمل حفل تخرّجك · {e.program} · تم الاستلام</p>}
       {standalone?<a className={button} href={e.href}>{label}</a>:<InRoomAction className={button} href={e.href} label={label}/>}
     </div>

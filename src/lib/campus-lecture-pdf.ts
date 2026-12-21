@@ -15,3 +15,26 @@ export async function probeLecturePdf(href:string,signal:AbortSignal,load:(href:
   if(size>limit)return "large";
   return true;
 }
+
+// Check actual bytes too. Remote storage can omit Content-Length.
+export async function readPdfBytes(response:Response,limit=LIMIT) {
+  const reader=response.body?.getReader()
+  if(!reader)throw Error('Missing PDF')
+  try {
+    if(!response.ok || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/pdf')throw Error('Not a PDF')
+    if(Number(response.headers.get('content-length'))>limit)throw new RangeError()
+    const chunks:Uint8Array[]=[]
+    let size=0
+    for(;;){
+      const {done,value}=await reader.read()
+      if(done)break
+      size+=value.length
+      if(size>limit)throw new RangeError()
+      chunks.push(value)
+    }
+    const bytes=new Uint8Array(size)
+    let offset=0
+    for(const part of chunks){bytes.set(part,offset);offset+=part.length}
+    return bytes
+  } finally { await reader.cancel().catch(()=>{}) }
+}

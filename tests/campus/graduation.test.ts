@@ -57,6 +57,8 @@ test('private graduation rechecks owner, valid record and eligibility on receipt
     assert.equal((await POST(req('?id=cert-1&action=enter','cross-site'))).status,400)
     assert.equal((await (await GET(req(''))).json()).events[0].name,undefined)
     const item=(await (await GET(req())).json()).events[0]
+    assert.equal(item.certificateId,'cert-1')
+    assert.equal(row.ceremony,undefined)
     assert.equal(item.name,'graduate')
     assert.equal(item.programId,'p')
     assert.equal(item.serial,undefined)
@@ -89,6 +91,8 @@ test('private graduation rechecks owner, valid record and eligibility on receipt
     assert.equal((await GET(req())).status,410)
     assert.equal((await POST(req())).status,410)
     assert.equal((await (await GET(req(''))).json()).events[0].completed,true)
+    assert.equal((await (await GET(req(''))).json()).events[0].certificateId,'cert-1')
+    assert.equal(JSON.stringify(row.ceremony),beforePhoto)
     row.ceremony=null
     revoked=true
     assert.equal((await POST(req())).status,404)

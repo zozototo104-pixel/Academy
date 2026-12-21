@@ -1,9 +1,10 @@
 "use client";
 
 import {useEffect,useState} from "react";
+import ProgramPdf from "./ProgramPdf";
 import {probeLecturePdf} from "../../lib/campus-lecture-pdf";
 
-export function LecturePdfView({id,title}:{id:string;title:string}) {
+function NativeViewer({id,title}:{id:string;title:string}) {
   const [state,setState]=useState<"loading"|"ready"|"large"|"failed">("loading");
   const href="/api/books/"+encodeURIComponent(id)+"/download";
   useEffect(()=>{
@@ -22,4 +23,15 @@ export function LecturePdfView({id,title}:{id:string;title:string}) {
     {state==="ready" && <iframe src={href} title={title+" (PDF)"} className="h-[55dvh] min-h-64 w-full rounded-lg border"/>}
     {(state==="ready" || state==="large") && <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center underline">افتح في عارض المنصة</a>}
   </section>;
+}
+
+
+export function LecturePdfView({id,title}:{id:string;title:string}) {
+  const [native,choose]=useState(false)
+  return <div className="min-w-0 space-y-2">
+    {native?<NativeViewer id={id} title={title}/>:<ProgramPdf key={id} id={id} title={title}/>}
+    <button type="button" className="min-h-11 underline" onClick={()=>choose(!native)}>
+      {native?"العودة للقارئ وحفظ الصفحة":"فتح عارض الجهاز داخل القاعة دون حفظ الصفحة"}
+    </button>
+  </div>
 }

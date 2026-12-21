@@ -1,3 +1,6 @@
+import { readWork, saveWork, workScope } from '@/lib/private-study-work'
+import { bookKey, edition, hash, value } from '@/lib/campus-access'
+import { readingMark } from '@/lib/reading-mark'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { visibleStudyBooks } from '@/lib/learning-material-policy'
@@ -22,7 +25,15 @@ function safeFileName(value: string, fallback = 'aact-book') {
     .slice(0, 140) || fallback
 }
 
-export async function GET(_req: NextRequest, context: RouteContext) {
+export async function GET(req: NextRequest, context: RouteContext) {
+  return bookRequest(req, context, false)
+}
+export async function PUT(req: NextRequest, context: RouteContext) {
+  if (req.headers.get('sec-fetch-site') !== 'same-origin') return new NextResponse(null, { status: 403 })
+  return bookRequest(req, context, true)
+}
+
+async function bookRequest(req: NextRequest, context: RouteContext, write: boolean) {
   try {
     const user = await requireUser()
     const { id } = await Promise.resolve(context.params)
@@ -69,6 +80,19 @@ export async function GET(_req: NextRequest, context: RouteContext) {
     const historicFile = historicLocalBookKey(book.fileUrl)
     const historicKey = !book.storageKey ? historicFile || (book.fileUrl ? null : historicLink) : null
     const hasStoredFile = Boolean(book.fileName || book.storageKey || book.fileUrl || book.data || historicKey)
+    // The desk and dashboard share the protected file and the library's
+    // account/edition bookmark. A library flag never grants course access.
+    const reader = req.nextUrl?.searchParams.get('reader')
+    if (write || reader) {
+      if (!hasStoredFile) return new NextResponse(null, { status: 404 })
+      const fingerprint = edition(book)
+      const flag = await value(bookKey(id))
+      const version = flag?.split(':').pop() === fingerprint ? flag : fingerprint
+      const scope = workScope(user.id, 'library', 'book:'+id, hash('reader:'+user.id+':'+id+':'+version))
+      if (write) return await saveWork(user.id, scope, await req.json().catch(()=>null), v=>readingMark(v)!==null)
+      if (reader === 'position') return NextResponse.json(await readWork(user.id,scope), {headers:{'Cache-Control':'private, no-store'}})
+      if (reader !== scope) return new NextResponse(null, {status:409})
+    }
     if (!hasStoredFile && book.link) {
       return NextResponse.redirect(book.link, { status: 302 })
     }
