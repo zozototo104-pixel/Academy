@@ -132,6 +132,16 @@ function MessageDraft({ program, office, question, meeting }: {
 }
 
 type Reply = { schedule?:ReturnType<typeof studentSchedule>; hallId?:string; source?: "ai" | "records"; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
+type ReplyText = Pick<Reply, "answer" | "source" | "intent">;
+function ReplySource({ reply }: { reply: ReplyText }) {
+  return reply.source ? <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : reply.intent === "exam-records" ? "من سجلّ امتحانات برنامجك" : "من دليل المقر والبيانات المتاحة"}</div> : null;
+}
+function ReplyBody({ reply }: { reply: ReplyText }) {
+  if (reply.source !== "ai") return reply.answer;
+  return reply.answer.split("\n\nشرح إضافي\n").map((part, i) => i === 0
+    ? <p key={i} className="text-base leading-7 text-white">{part}</p>
+    : <div key={i} className="mt-3 border-t border-white/20 pt-2"><strong className="block text-teal-200">شرح إضافي</strong>{part}</div>);
+}
 
 function answerActions(reply: Reply) {
   // Buttons come from the student's actual record cards only; no fixed
@@ -195,7 +205,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,p
   const [submitted, setSubmitted] = useState("");
   const [reply, setReply] = useState<Reply>();
   const [pending, setPending] = useState(false);
-  const [history, setHistory] = useState<Array<{ question: string; answer: string }>>([]);
+  const [history, setHistory] = useState<Array<{ question: string } & ReplyText>>([]);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [tab, setTab] = useState<"chat" | "options">("chat");
   const tabId = useId();
@@ -240,7 +250,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,p
     request.current = controller;
     setTab("chat");
     if (completed.current && reply && submitted) {
-      const previousTurn = { question: submitted, answer: reply.answer };
+      const previousTurn = { question: submitted, answer: reply.answer, source: reply.source, intent: reply.intent };
       setHistory(turns => [...turns.slice(-7), previousTurn]);
     }
     completed.current = false;
@@ -351,7 +361,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,p
     <div role="log" aria-label="رسائل المحادثة مع الموظف" className="mt-3 space-y-2">
     {history.map((turn,i)=><div key={i} className="space-y-2">
       <p className={outgoing}><span className="sr-only">أنت: </span>{turn.question}</p>
-      <p className={incoming}><span className="sr-only">الموظف: </span>{turn.answer}</p>
+      <div className={incoming}><span className="sr-only">الموظف: </span><ReplySource reply={turn}/><ReplyBody reply={turn}/></div>
     </div>)}
     {submitted && <div ref={activeTurn} className="space-y-2">
       <p className={outgoing}><span className="sr-only">أنت: </span>{submitted}</p>
@@ -359,11 +369,8 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,p
     </div>}
     {reply && <div className={incoming+" my-2"}>
       <span className="sr-only">الموظف: </span>
-      {reply.source && <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : reply.intent === "exam-records" ? "من سجلّ امتحانات برنامجك" : "من دليل المقر والبيانات المتاحة"}</div>}
-      {reply.schedule?.length ? <CampusSchedule rows={reply.schedule} office={openMeetings}/> : reply.source==="ai" ? reply.answer.split("\n\nشرح إضافي\n").map((part,i)=>i===0
-        ? <p key={i} className="text-base leading-7 text-white">{part}</p>
-        : <div key={i} className="mt-3 border-t border-white/20 pt-2"><strong className="block text-teal-200">شرح إضافي</strong>{part}</div>)
-        : reply.answer}
+      <ReplySource reply={reply}/>
+      {reply.schedule?.length ? <CampusSchedule rows={reply.schedule} office={openMeetings}/> : <ReplyBody reply={reply}/>}
       {hall && openHall && <div className="my-2 flex flex-wrap gap-2">
         <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={()=>openHall(hall,false)}>فتح {hall.role}</button>
         {canWalk && <button type="button" className="rounded-lg bg-white/10 p-2" onClick={()=>openHall(hall,true)}>دلّني مشيًا إلى {hall.role}</button>}
