@@ -418,8 +418,12 @@ test('official support status becomes private typed facts; unavailable is never 
     assert.equal(denied.length,1)
     assert.match(denied[0].value,/غير متاحة.*جلستك الحالية/)
     assert.doesNotMatch(denied[0].value,/\\d/)
-    // Read failure throws for the honest retrieval_failed path, never zero.
-    assert.throws(()=>supportFactsToTypedFacts({status:'unavailable'},plan),/CAMPUS_SUPPORT_FACTS_UNAVAILABLE/)
+    // Read failure is a named unreadable part, never zero and never a
+    // throw that would erase the rest of a compound answer.
+    const unreadable=supportFactsToTypedFacts({status:'unavailable'},plan)
+    assert.equal(unreadable.length,1)
+    assert.match(unreadable[0].value,/تعذّرت قراءة.*طلبات الدعم/)
+    assert.doesNotMatch(unreadable[0].value,/لا تظهر|المجموع|\\d/)
     // Counts stay behind fact tokens: the provider never sees them.
     const out=await composeCampusReply({desk:'support',question:'شو حالة طلب الدعم تبعي؟ ورديتوا علي؟'},
       {desk:'support',intent:'support',actions:[],answer:'جاهز'},undefined,
@@ -472,7 +476,10 @@ test('official finance facts wire after the plan, proof is not payment, ordinals
     const denied=financeFactsToTypedFacts({status:'not_accessible'},plan)
     assert.equal(denied.length,1)
     assert.doesNotMatch(denied[0].value,/\\d/)
-    assert.throws(()=>financeFactsToTypedFacts({status:'unavailable'},plan),/CAMPUS_FINANCE_FACTS_UNAVAILABLE/)
+    const unreadable=financeFactsToTypedFacts({status:'unavailable'},plan)
+    assert.equal(unreadable.length,1)
+    assert.match(unreadable[0].value,/تعذّرت قراءة فواتيرك/)
+    assert.doesNotMatch(unreadable[0].value,/لا تظهر|\\d/)
     const empty=financeFactsToTypedFacts({status:'ok',scope:'account',truncated:false,invoices:[]},plan)
     assert.match(empty[0].value,/لا تظهر لك فواتير/)
     // «للأول والثاني» keeps both targets of the same tool; the duplicate
@@ -501,6 +508,61 @@ test('official finance facts wire after the plan, proof is not payment, ordinals
       {desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'},undefined,
       {toolExecutor:async()=>[{type:'exam_attempts',value:'المتبقي محاولة',source:'exam-record'}]})
     assert.match(sent[0],/ordinals[^0-9]*2\\]/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
+
+test('compound support+invoice question keeps the available part when one reader fails', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const sent=[]; let calls=0
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++; sent.push(JSON.stringify(opts))
+      if(calls%2===1) return JSON.stringify({tools:[
+        {name:'support.status'},{name:'finance.invoices'}],excluded:[]})
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب سجلك: '+tokens.join('؛ ')
+    }}))
+    const {composeCampusReply,supportFactsToTypedFacts,financeFactsToTypedFacts}=
+      await import('./src/lib/campus-agent')
+    const supportOk={status:'ok',facts:{
+      requests:{new:1,inProgress:2,contacted:0,closed:0,other:0,writtenReplies:1},
+      complaints:{new:0,inProgress:0,contacted:0,closed:0,other:0,writtenReplies:0}}}
+    const financeOk={status:'ok',scope:'account',truncated:false,invoices:[
+      {invoiceNo:'INV-SECRET-9',programId:'p',purpose:'TUITION',paymentStatus:'PAID',
+       proofStatus:null,amountCents:4200,currency:'USD',refundStatus:null}]}
+    const unavailable={status:'unavailable'}
+    // Same aggregation order as the talk route: support facts, then finance.
+    const ask=(supportRead,financeRead)=>composeCampusReply(
+      {desk:'support',question:'شو صار بطلب الدعم تبعي؟ وشو وضع فاتورتي؟'},
+      {desk:'support',intent:'support',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async plan=>[
+        ...supportFactsToTypedFacts(supportRead,plan),
+        ...financeFactsToTypedFacts(financeRead,plan)]})
+    // Support read fails: the invoice is still answered from the record and
+    // the failed part is named, never reported as zero/empty.
+    let out=await ask(unavailable,financeOk)
+    assert.equal(out.source,'ai')
+    assert.match(out.answer,/INV-SECRET-9.*مدفوعة/)
+    assert.match(out.answer,/تعذّرت قراءة.*طلبات الدعم/)
+    assert.doesNotMatch(out.answer,/لا تظهر لك طلبات دعم|المجموع 0/)
+    // Finance read fails: support counts survive, invoices are not denied.
+    out=await ask(supportOk,unavailable)
+    assert.equal(out.source,'ai')
+    assert.match(out.answer,/طلبات الدعم.*المجموع 3/)
+    assert.match(out.answer,/تعذّرت قراءة فواتيرك/)
+    assert.doesNotMatch(out.answer,/لا تظهر لك فواتير/)
+    // Both fail: both parts are named as unreadable, neither is empty.
+    out=await ask(unavailable,unavailable)
+    assert.equal(out.source,'ai')
+    assert.match(out.answer,/تعذّرت قراءة.*طلبات الدعم/)
+    assert.match(out.answer,/تعذّرت قراءة فواتيرك/)
+    assert.doesNotMatch(out.answer,/لا تظهر لك طلبات دعم|لا تظهر لك فواتير|المجموع 0/)
+    // Private values stay behind tokens in every case.
+    assert.doesNotMatch(sent.join('\\n'),/INV-SECRET-9|المجموع 3/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

@@ -431,9 +431,12 @@ export function supportFactsToTypedFacts(
 ): CampusTypedFact[] {
   if (plan.excluded.includes('support') ||
       !plan.tools.some(tool => tool.name === 'support.status')) return []
-  // Read failure is not «zero requests»: throw for the honest
-  // retrieval_failed reply, exactly like the exam tool.
-  if (read.status === 'unavailable') throw new Error('CAMPUS_SUPPORT_FACTS_UNAVAILABLE')
+  // Read failure is not «zero requests», and in a compound question it
+  // must not erase the parts that were read: name this part as
+  // unreadable (حمود 2026-12-22) instead of throwing away the reply.
+  if (read.status === 'unavailable') return [{ type: 'support_status',
+    source: 'official-support-record',
+    value: 'تعذّرت قراءة حالة طلبات الدعم والشكاوى الخاصة بك حاليًا، فلا أستطيع تأكيد وجودها أو عدمه من السجل الآن' }]
   if (read.status === 'not_accessible') return [{ type: 'support_status',
     source: 'official-support-record',
     value: 'حالة طلبات الدعم والشكاوى الخاصة بك غير متاحة من جلستك الحالية' }]
@@ -475,9 +478,12 @@ export function financeFactsToTypedFacts(
 ): CampusTypedFact[] {
   if (plan.excluded.includes('finance') ||
       !plan.tools.some(tool => tool.name === 'finance.invoices')) return []
-  // Read failure is not «no invoices»: throw for the honest
-  // retrieval_failed reply, exactly like the exam and support tools.
-  if (read.status === 'unavailable') throw new Error('CAMPUS_FINANCE_FACTS_UNAVAILABLE')
+  // Read failure is not «no invoices», and in a compound question it
+  // must not erase the parts that were read: name this part as
+  // unreadable (حمود 2026-12-22) instead of throwing away the reply.
+  if (read.status === 'unavailable') return [{ type: 'invoice_status',
+    source: 'official-finance-record',
+    value: 'تعذّرت قراءة فواتيرك حاليًا، فلا أستطيع تأكيد وجودها أو عدمه من السجل الآن' }]
   if (read.status === 'not_accessible') return [{ type: 'invoice_status',
     source: 'official-finance-record',
     value: 'بيانات فواتيرك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
