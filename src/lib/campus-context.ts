@@ -1,3 +1,4 @@
+import { zonedTimeToUtc } from './lectures/recurrence'
 import type { ScheduleEntry } from './campus-schedule'
 import { directorMayOwnCase } from './campus-director-read'
 import { accountMeetings } from './account-meetings'
@@ -214,7 +215,22 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       ' · الحاضرون خلال آخر ٣٥ ثانية ' + visitors + ' · منهم في التدريب ' + training +
       ' · التماسات إعادة الفتح المعلقة ' + appeals +
       (paidTransactions == null ? '' : ' · العمليات المدفوعة ' + paidTransactions)
+    let campusToday: string | undefined
+    const campusOverview = /المقر|حرك[ةه] اليوم/.test(question) &&
+      /وضع|أحوال|احوال|حال[ةه]|حرك[ةه]|أخبار|اخبار|ملخص|تقرير|كيف|نشاط|اليوم/.test(question) &&
+      !/أمس|امس|أسبوع|اسبوع|الشهر|السابق|الماضي/.test(question)
+    if (campusOverview) {
+      const now = new Date()
+      const day = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Gaza'}).format(now)
+      const received = await db.humanHandoffRequest.count({where:{
+        source:'CAMPUS',createdAt:{gte:zonedTimeToUtc(day,'00:00','Asia/Gaza'),lte:now}
+      }}).catch(()=>undefined)
+      campusToday = received == null ? 'تعذّر التحقق من طلبات اليوم.' :
+        received === 0 ? 'ما وصل المقر أي طلب مراجعة اليوم بتوقيت غزة.' :
+        'طلبات المراجعة الواردة اليوم بتوقيت غزة، بما فيها المغلقة، عددها '+received+'.'
+    }
     const staffFacts = {
+      ...(campusToday ? {campusToday} : {}),
       ...await staffCertificates(question),
       ...(wantsInstallments ? {
         installments:'التماسات التقسيط بانتظار قرار الإدارة '+await db.tuitionInstallmentAppeal.count({where:{status:'PENDING'}}),
@@ -232,7 +248,15 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
         ' · فواتير بانتظار اعتماد الإعفاء ' + waivers,
       exams: 'طلبات مراجعة الدرجات المعلقة · الوحدات ' + reviewUnits + ' · الفصول ' + reviewFinals,
     }
-    return { ...publicView, role: user.role, staffSummary, staffFacts, cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], admin: true, paidTransactions, name: user.name, programs: [] }
+    // The welcome dashboard is not a default answer to an unrecognised question.
+    // Keep current occupancy separate from daily intake and the all-time open queue.
+    const scopedSummary = !question ? staffSummary
+      : campusToday && /زار|زيار|زوار|دخل|دخول/.test(question)
+        ? 'لا يتوفر إجمالي زوار اليوم في عدّاد الحضور. '+staffFacts.presence
+      : campusToday ? [staffFacts.presence,campusToday,staffFacts.requests+' من جميع الأيام.'].join('\n')
+      : /ملخص عام|مؤشرات المنصة|تقرير عام/.test(question) ? staffSummary
+      : 'حدّد ما تريد مراجعته بحساب الإدارة، مثل طلبات القبول أو البلاغات أو الحضور، حتى أتحقق من السجل المناسب.'
+    return { ...publicView, role: user.role, staffSummary:scopedSummary, staffFacts, cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], admin: true, paidTransactions, name: user.name, programs: [] }
   }
   if (user?.status === 'ACTIVE' && user.role === 'SUPERVISOR') {
     const scope = await supervisorAppealScope(user)
@@ -249,13 +273,17 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     // historical assignment ever made to this supervisor.
     const currentStudents = new Set(currentRows.map(e=>e.userId)).size
     const staffFacts = {
+      students:'عدد طلابك بتسجيلات جارية '+currentStudents,
       ...await staffCertificates(question,pairs ?? []),
       ...(question ? {...await assignedStaffFacts(pairs ?? []),schedule:await staffSchedule(user,question)} : {}),
       appeals:'التماسات إعادة الفتح المعلقة لطلابك '+appeals,
       academic:'تسجيلات طلابك الجارية '+current+' · تسجيلات التخرّج '+graduates+
         await supervisorProgress(user.id,currentRows,question) }
     return { ...publicView, role: user.role, supervisorDirectorAccess: directorMayOwnCase(user), staffFacts, name: user.name, programs: [], cards: [...publicView.cards, ...await modeCards(publicView.cards)],
-      staffSummary: 'عدد طلابك بتسجيلات جارية ' + currentStudents + ' · التماسات إعادة الفتح المعلقة ' + appeals }
+      staffSummary: !question || /ملخص|تقرير عام/.test(question)
+        ? staffFacts.students + ' · التماسات إعادة الفتح المعلقة ' + appeals
+        : /طالب|طلاب|تسجيل/.test(question) ? staffFacts.students
+        : 'حدّد ما تريد مراجعته ضمن نطاق إشرافك، مثل لقاءاتك أو التماسات طلابك أو تقدمهم.' }
   }
   if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) {
     const role = !user ? 'GUEST' : user.status !== 'ACTIVE' ? 'DISABLED' :
