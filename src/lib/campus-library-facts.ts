@@ -1,5 +1,5 @@
 import { accessUser, allowed } from '@/lib/campus-access'
-import { materialKey, modeOf, rights } from '@/lib/campus-materials'
+import { materialKey, modeOf, rights, textEdition } from '@/lib/campus-materials'
 import { books, guides, sections, units } from '@/lib/campus-publications'
 import { excerpts } from '@/lib/campus-reader'
 import { db } from '@/lib/db'
@@ -62,12 +62,42 @@ function buildSafeExcerpts(rawSections: string[], query: string): string[] {
     .filter(Boolean)
 }
 
+// Official comprehensive window: terms frozen in the attempt snapshot at
+// start (same bounds as parseComprehensiveAttemptTerms), else the exam's
+// current duration. An attempt past its window never locks the library.
+function comprehensiveWindowOpen(
+  attempt: { startedAt: Date; questionSnapshot: string | null; exam: { durationMin: number } },
+  now: number,
+): boolean {
+  let durationMin = attempt.exam.durationMin
+  try {
+    const saved = JSON.parse(attempt.questionSnapshot || '')
+    if (
+      saved &&
+      !Array.isArray(saved) &&
+      Array.isArray(saved.questions) &&
+      Number.isSafeInteger(saved.durationMin) &&
+      saved.durationMin >= 10 &&
+      saved.durationMin <= 480
+    ) {
+      durationMin = saved.durationMin
+    }
+  } catch {
+    // Unreadable snapshot keeps the exam duration, as the official route does.
+  }
+  return now < new Date(attempt.startedAt).getTime() + durationMin * 60_000
+}
+
 /**
  * Official read-only library search/explain fact reader.
  * Enforces:
- * 1) Active exam lock (`exam_locked`) for verified students with any STARTED exam attempt.
+ * 1) Active exam lock (`exam_locked`) for verified students with any STARTED
+ *    unit/program attempt, and for any signed-in account whose linked
+ *    comprehensive candidate has a STARTED attempt inside its official window.
  * 2) Exact same publication & permission flags as `/api/campus/library`.
- * 3) Zero excerpts for unreadable (`members`-only without entitlement) items.
+ * 3) Zero excerpts for unreadable (`members`-only without entitlement) items,
+ *    and zero excerpts when the publication permission was issued for a
+ *    different content edition than the current unit/guide text.
  * 4) Zero storage keys, URLs, or internal item IDs returned.
  */
 export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}): Promise<CampusLibraryRead> {
@@ -81,12 +111,25 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}): Pr
 
   try {
     const user = await accessUser()
-    if (user && isVerifiedStudent(user)) {
-      const [activeUnitExam, activeProgramExam] = await Promise.all([
-        db.examAttempt.findFirst({ where: { userId: user.id, status: 'STARTED' }, select: { id: true } }),
-        db.programExamAttempt.findFirst({ where: { userId: user.id, status: 'STARTED' }, select: { id: true } }),
+    if (user) {
+      const verified = isVerifiedStudent(user)
+      const [activeUnitExam, activeProgramExam, comprehensiveAttempts] = await Promise.all([
+        verified
+          ? db.examAttempt.findFirst({ where: { userId: user.id, status: 'STARTED' }, select: { id: true } })
+          : null,
+        verified
+          ? db.programExamAttempt.findFirst({ where: { userId: user.id, status: 'STARTED' }, select: { id: true } })
+          : null,
+        db.comprehensiveExamAttempt.findMany({
+          where: { status: 'STARTED', candidate: { userId: user.id } },
+          select: { startedAt: true, questionSnapshot: true, exam: { select: { durationMin: true } } },
+        }),
       ])
-      if (activeUnitExam || activeProgramExam) {
+      if (
+        activeUnitExam ||
+        activeProgramExam ||
+        comprehensiveAttempts.some((attempt) => comprehensiveWindowOpen(attempt, Date.now()))
+      ) {
         return { status: 'exam_locked' }
       }
     }
@@ -191,6 +234,17 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}): Pr
           const flag = permissions.get(materialKey('unit', row.id))
           if (!flag) continue
           const access = rights(flag, paid)
+          // Same current-edition guard as the official library read route:
+          // a permission issued for older text never releases excerpts.
+          const editionAuthorized =
+            'summary' in row &&
+            flag.split(':').pop() ===
+              textEdition({
+                title: row.title,
+                summary: row.summary,
+                content: 'content' in row ? row.content : null,
+                objectives: 'objectives' in row ? row.objectives : null,
+              })
           const item: CampusLibraryItemFact = {
             kind: 'unit',
             title: row.title,
@@ -198,7 +252,7 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}): Pr
             semester: row.semester ?? null,
             readable: access.readable,
             downloadable: access.downloadable,
-            ...(mode === 'explain' && query && access.readable
+            ...(mode === 'explain' && query && access.readable && editionAuthorized
               ? {
                   excerpts: buildSafeExcerpts(
                     [
@@ -257,6 +311,18 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}): Pr
           const flag = permissions.get(materialKey('guide', row.id))
           if (!flag) continue
           const access = rights(flag, paid)
+          const editionAuthorized =
+            'overview' in row &&
+            flag.split(':').pop() ===
+              textEdition({
+                title: row.title,
+                overview: row.overview,
+                objectives: 'objectives' in row ? row.objectives : null,
+                sections: 'sections' in row ? row.sections : null,
+                activities: 'activities' in row ? row.activities : null,
+                discussionQuestions: 'discussionQuestions' in row ? row.discussionQuestions : null,
+                keyTerms: 'keyTerms' in row ? row.keyTerms : null,
+              })
           const item: CampusLibraryItemFact = {
             kind: 'guide',
             title: row.title,
@@ -264,7 +330,7 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}): Pr
             semester: row.semester ?? null,
             readable: access.readable,
             downloadable: access.downloadable,
-            ...(mode === 'explain' && query && access.readable
+            ...(mode === 'explain' && query && access.readable && editionAuthorized
               ? {
                   excerpts: buildSafeExcerpts(
                     [

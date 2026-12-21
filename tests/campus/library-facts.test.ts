@@ -7,11 +7,31 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
     import { createHash } from 'node:crypto'
 
     const hash = (s: string) => createHash('sha256').update(s).digest('hex')
+    // Same current-edition fingerprint as campus-materials textEdition.
+    const textEdition = (row: any) =>
+      hash(JSON.stringify(Object.entries(row).sort(([a], [b]) => a.localeCompare(b))))
     let actor: any = { id: 'stu-1', email: 'stu@example.test', status: 'ACTIVE', role: 'STUDENT', emailVerifiedAt: new Date() }
     let hasActiveExam = false
     let libraryPaid = false
     let failDb = false
+    let editionAuthorized = true
+    let comprehensive: any[] = []
     const dummyHash = 'a'.repeat(64)
+    const unitText = {
+      title: 'وحدة التخطيط الاستراتيجي',
+      summary: 'يشرح هذا الفصل مفهوم التخطيط الاستراتيجي وتحديد الأهداف.',
+      content: '[]',
+      objectives: '[]',
+    }
+    const guideText = {
+      title: 'دليل التخطيط الاستراتيجي',
+      overview: 'نظرة عامة على التخطيط الاستراتيجي وتحديد الأهداف.',
+      objectives: '[]',
+      sections: '[]',
+      activities: '[]',
+      discussionQuestions: '[]',
+      keyTerms: '[]',
+    }
 
     mock.module('@/lib/campus-access', () => ({
       accessUser: async () => actor,
@@ -25,6 +45,13 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
       db: {
         examAttempt: { findFirst: async () => (hasActiveExam ? { id: 'ex-1' } : null) },
         programExamAttempt: { findFirst: async () => null },
+        comprehensiveExamAttempt: {
+          findMany: async (args: any) => {
+            assert.equal(args.where.status, 'STARTED')
+            // Candidate link scopes the lock to the signed-in account only.
+            return comprehensive.filter((row) => row.candidateUserId === args.where.candidate.userId)
+          },
+        },
         setting: {
           findMany: async (args: any) => {
             if (failDb) throw new Error('private db failure')
@@ -37,7 +64,18 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
             }
             if (prefix === 'CAMPUS_UNIT_') {
               return [
-                { key: 'CAMPUS_UNIT_' + hash('unit-members'), value: 'members:' + dummyHash },
+                {
+                  key: 'CAMPUS_UNIT_' + hash('unit-members'),
+                  value: 'members:' + (editionAuthorized ? textEdition(unitText) : dummyHash),
+                },
+              ]
+            }
+            if (prefix === 'CAMPUS_GUIDE_') {
+              return [
+                {
+                  key: 'CAMPUS_GUIDE_' + hash('guide-members'),
+                  value: 'members:' + (editionAuthorized ? textEdition(guideText) : dummyHash),
+                },
               ]
             }
             return []
@@ -69,17 +107,35 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
             return [
               {
                 id: 'unit-members',
-                title: 'وحدة التخطيط الاستراتيجي',
+                title: unitText.title,
                 semester: 1,
                 program: { titleAr: 'برنامج الإدارة' },
-                summary: 'يشرح هذا الفصل مفهوم التخطيط الاستراتيجي وتحديد الأهداف.',
-                objectives: '[]',
-                content: '[]',
+                summary: unitText.summary,
+                objectives: unitText.objectives,
+                content: unitText.content,
               },
             ]
           },
         },
-        programStudyGuide: { findMany: async () => [] },
+        programStudyGuide: {
+          findMany: async (args: any) => {
+            if (!args.select?.title) return [{ id: 'guide-members', programId: 'prog-1' }]
+            return [
+              {
+                id: 'guide-members',
+                title: guideText.title,
+                semester: 1,
+                program: { titleAr: 'برنامج الإدارة' },
+                overview: guideText.overview,
+                objectives: guideText.objectives,
+                sections: guideText.sections,
+                activities: guideText.activities,
+                discussionQuestions: guideText.discussionQuestions,
+                keyTerms: guideText.keyTerms,
+              },
+            ]
+          },
+        },
       },
     }))
 
@@ -104,7 +160,8 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
     assert.ok(!JSON.stringify(freeRes).includes('unit-members'))
     assert.ok(!JSON.stringify(freeRes).includes('تحديد الأهداف'))
 
-    // 3. With library entitlement: members unit is readable and explain returns bounded safe excerpts.
+    // 3. With entitlement and a permission for the current edition: explain
+    // returns bounded safe excerpts for the unit and the guide.
     libraryPaid = true
     const paidRes = await readCampusLibraryFacts({ query: 'التخطيط', kind: 'unit', mode: 'explain' })
     assert.equal(paidRes.status, 'ok')
@@ -112,10 +169,59 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
     assert.equal(paidRes.items[0].readable, true)
     assert.ok(paidRes.items[0].excerpts && paidRes.items[0].excerpts.length >= 1)
     assert.ok(paidRes.items[0].excerpts![0].includes('التخطيط'))
+    const guideRes = await readCampusLibraryFacts({ query: 'التخطيط', kind: 'guide', mode: 'explain' })
+    assert.equal(guideRes.status, 'ok')
+    assert.ok(guideRes.items[0].excerpts && guideRes.items[0].excerpts.length >= 1)
 
-    // 4. DB failure returns unavailable.
+    // 4. A permission issued for an older edition releases no text at all,
+    // even with entitlement: title listing only, never excerpts.
+    editionAuthorized = false
+    const staleUnit = await readCampusLibraryFacts({ query: 'التخطيط', kind: 'unit', mode: 'explain' })
+    assert.equal(staleUnit.status, 'ok')
+    assert.equal(staleUnit.items[0].excerpts, undefined)
+    assert.ok(!JSON.stringify(staleUnit).includes('تحديد الأهداف'))
+    const staleGuide = await readCampusLibraryFacts({ query: 'التخطيط', kind: 'guide', mode: 'explain' })
+    assert.equal(staleGuide.status, 'ok')
+    assert.equal(staleGuide.items[0].excerpts, undefined)
+    assert.ok(!JSON.stringify(staleGuide).includes('تحديد الأهداف'))
+    editionAuthorized = true
+
+    // 5. A comprehensive attempt inside its official window locks search and
+    // explain for the linked account, even before email verification.
+    const snapshot = JSON.stringify({ questions: [{}], durationMin: 120, passScore: 60 })
+    comprehensive = [{
+      candidateUserId: 'stu-1',
+      startedAt: new Date(Date.now() - 30 * 60_000),
+      questionSnapshot: snapshot,
+      exam: { durationMin: 120 },
+    }]
+    assert.deepEqual(await readCampusLibraryFacts({ query: 'التخطيط', mode: 'explain' }), { status: 'exam_locked' })
+    assert.deepEqual(await readCampusLibraryFacts({ query: 'التخطيط', mode: 'search' }), { status: 'exam_locked' })
+    actor = { ...actor, emailVerifiedAt: null }
+    assert.deepEqual(await readCampusLibraryFacts({ query: 'التخطيط', mode: 'explain' }), { status: 'exam_locked' })
+    actor = { ...actor, emailVerifiedAt: new Date() }
+
+    // 6. Past the frozen window the lock ends; another account's attempt
+    // never locks this account.
+    comprehensive = [{
+      candidateUserId: 'stu-1',
+      startedAt: new Date(Date.now() - 121 * 60_000),
+      questionSnapshot: snapshot,
+      exam: { durationMin: 120 },
+    }]
+    assert.equal((await readCampusLibraryFacts({ query: 'التخطيط', kind: 'unit', mode: 'explain' })).status, 'ok')
+    comprehensive = [{
+      candidateUserId: 'someone-else',
+      startedAt: new Date(),
+      questionSnapshot: snapshot,
+      exam: { durationMin: 120 },
+    }]
+    assert.equal((await readCampusLibraryFacts({ query: 'التخطيط', kind: 'unit', mode: 'explain' })).status, 'ok')
+    comprehensive = []
+
+    // 7. DB failure returns unavailable, never text.
     failDb = true
     assert.deepEqual(await readCampusLibraryFacts({ query: 'كتاب' }), { status: 'unavailable' })
-  `], { cwd: process.cwd(), stderr: 'pipe' })
+  `], { cwd: process.cwd(), stderr: 'pipe' } as any)
   expect({ exit: result.exitCode, error: result.stderr.toString() }).toEqual({ exit: 0, error: '' })
 })
