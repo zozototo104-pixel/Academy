@@ -40,3 +40,34 @@ test('reception quick questions send once per explicit tap, never when merely na
     expect(requests).toHaveLength(i + 1)
   }
 })
+
+test('conversation keeps attribution and separate AI explanation after follow-ups', async ({ page, baseURL }) => {
+  if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL)) {
+    throw new Error('Conversation fixtures require a loopback-only preview')
+  }
+  await page.route('**/api/campus/context', route => route.fulfill({ json: {
+    role: 'VISITOR', name: null, programs: [], cards: [],
+  } }))
+  const replies = [
+    { source: 'records', intent: 'exam-records', answer: 'سجل الامتحان التجريبي' },
+    { source: 'ai', intent: 'mode', answer: 'الحقائق التجريبية\n\nشرح إضافي\nمثال اصطناعي منفصل' },
+    { source: 'records', intent: 'status', answer: 'رد السجل الثالث' },
+    { answer: 'رد بدون مصدر' },
+  ]
+  let sent = 0
+  await page.route('**/api/campus/talk', route => route.fulfill({ json: {
+    desk: 'reception', ...replies[sent++],
+  } }))
+  await page.goto('/campus#desk=reception', { waitUntil: 'domcontentloaded' })
+  const panel = page.getByRole('region', { name: /^حوار / })
+  const log = panel.getByRole('log')
+  for (const [index, label] of ['سجل الامتحان التجريبي', 'مثال اصطناعي منفصل', 'رد السجل الثالث', 'رد بدون مصدر'].entries()) {
+    await panel.getByRole('textbox', { name: 'سؤال للدليل' }).fill('سؤال تجريبي ' + (index + 1))
+    await panel.getByRole('button', { name: 'إرسال', exact: true }).tap()
+    await expect(log.getByText(label, { exact: index !== 1 })).toBeVisible()
+  }
+  for (const title of ['من سجلّ امتحانات برنامجك', 'بمساعدة ذكاء المنصة', 'شرح إضافي', 'من دليل المقر والبيانات المتاحة']) {
+    await expect(log.getByText(title, { exact: true })).toHaveCount(1)
+  }
+  expect(sent).toBe(4)
+})
