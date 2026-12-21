@@ -67,7 +67,7 @@ function mapAssignment(a: any, enrollment: AssignmentEnrollment, units: Assignme
   }
 }
 
-export async function studentAssignments(user: {id:string}, programId?:string) {
+export async function studentAssignments(user: {id:string}, programId?:string, options?: { submissionStatusOnly: true }) {
     const enrollments = await db.enrollment.findMany({
       where: { userId: user.id, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] }, ...(programId ? { programId } : {}) },
       select: { id: true, programId: true, createdAt: true, extensionDays: true, cohortCurriculumVersionId: true },
@@ -109,7 +109,10 @@ export async function studentAssignments(user: {id:string}, programId?:string) {
       orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }],
       include: {
         program: { select: { titleAr: true, category: true, maxStudyDays: true, semestersCount: true, learningPlan: { select: { progressiveMaterialsEnabled: true } } } },
-        submissions: { where: { userId: user.id }, take: 1 },
+        submissions: {
+          where: { userId: user.id }, take: 1,
+          ...(options?.submissionStatusOnly ? { select: { status: true } } : {}),
+        },
       },
     })
 
