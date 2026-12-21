@@ -187,7 +187,8 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
           history: [{ role: 'user', text: 'سؤال السائل: ' + maskedQuestion + '\n\nحقائق سجله والمنصة (مقنّعة):\n' + masked }],
           purpose: 'CHAT', taskLevel: 'GENERAL',
           preserveDbSettingsConnectionError: true,
-          confirmedFreeOnly: true, storedFreeRankingOnly: true,
+          // Provider use follows Haris's admin-panel settings only, via
+          // the existing auto/manual mechanism — no campus bypass.
           temperature: 0.2, maxOutputTokens: 600, deadlineMs,
         })).trim()
       } catch { continue }

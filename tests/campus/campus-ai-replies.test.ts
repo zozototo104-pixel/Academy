@@ -165,8 +165,8 @@ test('/api/campus/talk composes one masked AI answer for every role; PII is cut,
     mock.module('@/lib/text-ai', () => ({
       textAiComplete: async input => {
         calls++
-        assert.equal(input.confirmedFreeOnly, true)
-        assert.equal(input.storedFreeRankingOnly, true)
+        assert.equal(input.confirmedFreeOnly, undefined)
+        assert.equal(input.storedFreeRankingOnly, undefined)
         assert.ok(!/987|PRIVATE_NAME|رقم هويتي/.test(JSON.stringify(input)))
         const tokens=[...input.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
         return llmReply+(tokens.length?' '+tokens.join(' '):'')

@@ -11,7 +11,7 @@ test('provider failure yields a short honest emergency, not a ready answer in di
     import assert from 'node:assert/strict'
     let calls=0
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
-    mock.module('@/lib/text-ai',()=>({textAiComplete:async()=>{calls++;throw new Error('NO_STORED_FREE_CANDIDATE')}}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async()=>{calls++;throw new Error('TEXT_AI_ROUTER_NOT_CONFIGURED')}}))
     const {composeCampusReply}=await import('./src/lib/campus-agent')
     const reply={desk:'finance-scholarships',intent:'pay',actions:[],
       answer:'فاتورتك بمبلغ 1200 دولار والمتبقي 1200 دولار.'}
@@ -51,7 +51,7 @@ test('composer retries phrasing before any emergency fallback', () => {
   expect(result.exitCode).toBe(0)
 })
 
-test('saved-settings Gemini key is enough when no free ranking is stored', () => {
+test('saved-settings Gemini key is enough through the existing panel mechanism', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
@@ -80,10 +80,10 @@ test('saved-settings Gemini key is enough when no free ranking is stored', () =>
     })
     const out=await textAiComplete({
       system:'نظام',history:[{role:'user',text:'سؤال {{F1}}'}],purpose:'CHAT',
-      confirmedFreeOnly:true,storedFreeRankingOnly:true,deadlineMs:Date.now()+10000,
+      deadlineMs:Date.now()+10000,
     })
     assert.equal(out,'صياغة ذكاء')
-    assert.equal(seen.length,1)
+    assert.equal(seen.filter(u=>u.includes('generateContent')).length,1)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

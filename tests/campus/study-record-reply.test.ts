@@ -4,7 +4,7 @@ test('platform chat uses the authorized program in text, streamed and voice repl
   const run = Bun.spawnSync([process.execPath, '-e', `
     import assert from 'node:assert/strict'
     import {mock} from 'bun:test'
-    let remaining=2, providerCalls=0, down=false, ranking=[]
+    let remaining=2, providerCalls=0, down=false, providerAvailable=false
     const writes=[]
     mock.module('@/lib/db',()=>({db:{
       chatMessage:{findMany:async()=>[],create:async({data})=>{writes.push(data);return {id:'saved'}}},
@@ -26,9 +26,9 @@ test('platform chat uses the authorized program in text, streamed and voice repl
       buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'',
     }))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async options=>{
-      assert.equal(options.confirmedFreeOnly,true)
-      assert.equal(options.storedFreeRankingOnly,true)
-      if(!ranking.some(entry=>entry.costTier==='free' && !entry.excludedReason)) throw Error('NO_STORED_FREE_CANDIDATE')
+      assert.equal(options.confirmedFreeOnly,undefined)
+      assert.equal(options.storedFreeRankingOnly,undefined)
+      if(!providerAvailable) throw Error('TEXT_AI_ROUTER_NOT_CONFIGURED')
       providerCalls++
       if(down) throw Error('offline')
       assert.doesNotMatch(JSON.stringify(options),/private-user|حاسوب|روبوت|الفيزياء|الفاتورة|بيان سري|المتبقي/)
@@ -52,11 +52,9 @@ test('platform chat uses the authorized program in text, streamed and voice repl
         programId:'حاسوب',message:'كم محاولة بقيت لي؟',...opts
       })
     }))
-    for (ranking of [[],[{costTier:'paid'}],[{costTier:'free',excludedReason:'blocked'}]]){
-      assert.equal((await ask()).status,503)
-      assert.equal(providerCalls,0)
-    }
-    ranking=[{costTier:'free'}]
+    assert.equal((await ask()).status,503)
+    assert.equal(providerCalls,0)
+    providerAvailable=true
     for(const opts of [{},{stream:true},{mode:'VOICE'}]){
       remaining++
       const res=await ask(opts)

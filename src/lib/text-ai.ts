@@ -174,10 +174,6 @@ export interface TextAiAttachment {
 }
 
 export interface TextAiCallOpts {
-  /** Exclude paid and unclassified requests before provider execution. */
-  confirmedFreeOnly?: boolean
-  /** Use only an explicitly free, already stored ranking; never discover on this request. */
-  storedFreeRankingOnly?: boolean
   system: string
   history: TextAiTurn[]
   temperature?: number
@@ -4677,48 +4673,6 @@ async function buildAutoNoModelError(args: {
   })
 }
 
-// Campus reply law (Haris 2026-12-21): «بدي الذكاء اللي يرد» and his
-// provider keys (non-Gemini and Gemini) are saved in the Preview platform
-// settings themselves. A stored auto ranking must not be a second,
-// invisible requirement: when no stored free ranking exists, derive the
-// candidates from the providers whose keys are saved in THIS environment's
-// settings, in Haris's manual order, admitting only models with a free
-// proof already known to the router (admin FREE tier, free-model marker,
-// free-plan static catalog, or a custom provider saved free-only). Paid
-// tiers/models and unknown catalogs stay out; no env key is required and
-// no provider is forced.
-function savedSettingsFreeCandidates(s: Settings): AutoCandidate[] {
-  const out: AutoCandidate[] = []
-  for (const provider of providerOrder(s, 'GENERAL')) {
-    if (s.providerTiers[provider] === 'PAID') continue
-    if (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID') continue
-    const custom = s.customProviders?.find((entry) => entry.id === provider && entry.enabled)
-    const models = [...new Set([modelFor(s, provider), ...staticTextModelsForProvider(provider, s)].filter(Boolean))]
-    let admitted = 0
-    for (const model of models) {
-      if (admitted >= 3) break
-      if (!validModelName(model) || !modelCapabilityAllowed(model)) continue
-      if (s.autoPaidModels.has(model.toLowerCase())) continue
-      if (modelCapabilitiesFor(provider, s, model)?.costTier === 'paid') continue
-      if (provider === 'APINEX' && APINEX_SUBSCRIPTION_ONLY_MODELS.has(model.toLowerCase())) continue
-      const freeProof =
-        s.providerTiers[provider] === 'FREE' ||
-        (provider === 'OPENAI_COMPAT' && s.autoCompatTier?.toUpperCase() === 'FREE') ||
-        (custom ? !custom.allowPaid : false) ||
-        /(^|\/)free\/|:free$/i.test(model) ||
-        (provider === 'GEMINI' && /flash-lite/i.test(model)) ||
-        ((provider === 'GROQ' || provider === 'MISTRAL' || provider === 'CLOUDFLARE') &&
-          staticTextModelsForProvider(provider, s).includes(model)) ||
-        (provider === 'OPENAI_COMPAT' && isNvidiaOpenAiCompatibleBaseUrl(s.openaiCompatBaseUrl) &&
-          NVIDIA_OPENAI_COMPAT_CALLABLE_MODEL_IDS.has(model.toLowerCase()))
-      if (!freeProof) continue
-      out.push({ provider, model, costTier: 'free' })
-      admitted += 1
-    }
-  }
-  return out
-}
-
 export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   const attachments = normalizedAttachments(opts)
   const visionCall = attachments.length > 0
@@ -4727,29 +4681,13 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   const baseSettings = await settings(preserveDbError)
   let taskSettings = baseSettings
   const taskPurpose = effectiveOpts.purpose || 'CHAT'
-  const savedRanking = baseSettings.autoRankings[taskPurpose] || []
-  let storedFreeCandidates = effectiveOpts.storedFreeRankingOnly ? savedRanking.filter((candidate) => {
-    const provider = candidate.provider as ConcreteProvider
-    return !candidate.excludedReason && candidate.costTier === 'free' &&
-      autoCostTier(candidate, baseSettings.providerTiers[provider], baseSettings.autoPaidModels, baseSettings.autoCompatTier) === 'free' &&
-      modelCapabilitiesFor(provider, baseSettings, candidate.model)?.costTier !== 'paid' &&
-      providerKeys(baseSettings, provider).length > 0
-  }) : null
-  // No stored free ranking: the keys Haris saved in this environment's
-  // platform settings are enough. Derive free-proven candidates from those
-  // saved providers in his manual order instead of demanding a ranking
-  // row or an env key for one named provider.
-  if (storedFreeCandidates && !storedFreeCandidates.length) {
-    storedFreeCandidates = savedSettingsFreeCandidates(baseSettings)
-  }
-  if (storedFreeCandidates && !storedFreeCandidates.length) throw new Error('TEXT_AI_NO_STORED_FREE_CANDIDATE')
   // Decision 3 (Haris 2026-11-24): the bootstrap result is evidence for
   // the choke point below — a failed discovery, a lost lease and a
   // proven-empty pool are three different answers, and only the last
   // one records a "no model" event for Haris to choose on.
   let bootstrapOutcome: AutoNoModelBootstrapSummary | null = null
   let bootstrapConfiguredProviders: string[] = []
-  if (!storedFreeCandidates && baseSettings.autoMode && !effectiveOpts.skipAutoSelection &&
+  if (baseSettings.autoMode && !effectiveOpts.skipAutoSelection &&
     !(baseSettings.autoRankings[taskPurpose] || []).some((item) => !item.excludedReason)) {
     try {
       const autoRefresh = await import('./ai-auto-refresh')
@@ -4793,7 +4731,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   // Keep the verifier exclusion contract for all other providers and requests.
   if (allowAlborihiCrossFamilyVerifier) excluded.delete('ALBORIHI')
   const verifierCall = isVerifierCall(effectiveOpts)
-  const stickyScope = storedFreeCandidates ? null : stickyScopeForRequest(s, effectiveOpts, verifierCall, taskLevel)
+  const stickyScope = stickyScopeForRequest(s, effectiveOpts, verifierCall, taskLevel)
   let preferredModels = verifierCall
     ? (s.verifierStrict ? s.verifierPreferred : [...(effectiveOpts.preferredModels || []), ...s.verifierPreferred])
     : (effectiveOpts.preferredModels || [])
@@ -4810,7 +4748,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     autoMode: s.autoMode && effectiveOpts.skipAutoSelection !== true,
     // AUTO probes use CHAT under the hood. Apply verifier eligibility
     // here, before the empty-pool check or any such probe can run.
-    ranking: (storedFreeCandidates ?? s.autoRankings[taskPurpose] ?? [])
+    ranking: (s.autoRankings[taskPurpose] ?? [])
       .map(candidate => {
         if (!s.autoMode || effectiveOpts.skipAutoSelection) return candidate
         const provider = candidate.provider as ConcreteProvider
@@ -5035,8 +4973,6 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     // chosen order stands, but a full daily/monthly cap (or paid OFF)
     // must mean zero provider calls, and spend is reserved before calling.
     const paidCall = autoPaid || (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID')
-    if (effectiveOpts.confirmedFreeOnly && (paidCall || s.providerTiers[provider] === 'PAID' ||
-        (autoResolution.autoOverride && batch.tier !== 'free'))) continue
     if (paidCall) {
       if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, autoPaid, preserveDbError)
       if (!paidAvailable) {
@@ -5053,19 +4989,10 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       if (selectedModel && !academicModelAllowed(provider, selectedModel) && !providerPreferredModels.includes(selectedModel)) noteNoCandidate(provider, selectedModel, 'NOT_IN_ALLOWLIST')
     }
     const fallbackModels = autoResolution.autoOverride || probePinnedProviders || (verifierCall && s.verifierStrict) ? []
-      : storedFreeCandidates ? storedFreeCandidates.filter((candidate) => candidate.provider === provider).map((candidate) => candidate.model)
       : await modelFallbacks(s, provider, taskLevel, exploreModels, effectiveOpts.purpose)
     const sameProviderAlborihiReview = allowAlborihiCrossFamilyVerifier && provider === 'ALBORIHI'
     const discoveredAlborihiModels = sameProviderAlborihiReview ? freeModelDiscoveryEntry('ALBORIHI', s) : null
     const candidateModels = applyModelRestriction(strictCandidateModelsForRequest(s, provider, [...new Set([...providerPreferredModels, ...fallbackModels])], taskLevel, verifierCall, autoResolution.autoOverride), provider, effectiveRestrictToModels)
-      .filter(model => {
-        if (storedFreeCandidates) return storedFreeCandidates.some((candidate) => candidate.provider === provider && candidate.model === model)
-        if (!effectiveOpts.confirmedFreeOnly) return true
-        const tier = modelCapabilitiesFor(provider, s, model)?.costTier
-        if (tier === 'paid' || s.autoPaidModels.has(model.toLowerCase())) return false
-        if (autoResolution.autoOverride) return batch.tier === 'free' && batch.models?.includes(model)
-        return tier === 'free' || s.providerTiers[provider] === 'FREE'
-      })
       .filter((model) => !discoveredAlborihiModels?.discoveryOk || discoveredAlborihiModels.models.some((id) => id.toLowerCase() === model.toLowerCase()))
     const eligibleFamily = (model: string) => {
       if (!sameProviderAlborihiReview) return modelFamilyAllowed(model, excludedFamilies)
