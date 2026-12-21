@@ -170,7 +170,7 @@ type Props = {
   openService?: (service: Service) => void;
   move: (id: string, walk: boolean, question?: string) => void; canWalk: boolean;
 };
-export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,prior,remember,onInterest,desk, data, program, initialQuestion = "", shortcutQuestion, onShortcutConsumed, questions = [], openHall, openService, openLibrary, move, canWalk }: Props) {
+export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,remember,onInterest,desk, data, program, initialQuestion = "", shortcutQuestion, onShortcutConsumed, questions = [], openHall, openService, openLibrary, move, canWalk }: Props) {
   const [filter, setFilter] = useState("");
   const offers = data.cards.filter(card => card.label === "فتح طلب الالتحاق" && card.href.startsWith("/apply?program="));
   const normalize = (value: string) => value.replace(/[أإآ]/g, "ا").replace(/[ً-ْـ]/g, "").toLowerCase().trim();
@@ -207,6 +207,8 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,p
   const [submitted, setSubmitted] = useState("");
   const [reply, setReply] = useState<Reply>();
   const [pending, setPending] = useState(false);
+  const [retryQuestion, setRetryQuestion] = useState("");
+  const previousAnsweredQuestion = useRef("");
   const [history, setHistory] = useState<Array<{ question: string } & ReplyText>>([]);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [tab, setTab] = useState<"chat" | "options">("chat");
@@ -245,7 +247,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,p
       scroll.scrollTop += turn.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 8;
     }
   }, [submitted, pending, tab]);
-  const ask = async (text: string, voice = false, allowServiceOpen = true) => {
+  const ask = async (text: string, voice = false) => {
     const asked = text.trim();
     if (!asked || request.current) return;
     const controller = new AbortController();
@@ -257,6 +259,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,p
     }
     completed.current = false;
     setPending(true);
+    setRetryQuestion("");
     setQuestion(asked);
     setSubmitted(asked);
     setFilter("");
@@ -265,13 +268,18 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,p
     try {
       const res = await fetch("/api/campus/talk", {
         method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ desk, voice, question: asked, programId: program?.id, previous: [reply?submitted:prior,interest].filter(Boolean).join(" ").slice(0,500) || undefined }), signal: controller.signal,
+        body: JSON.stringify({ desk, voice, question: asked, programId: program?.id ?? (data.programs.length === 1 ? data.programs[0].id : undefined), previous: previousAnsweredQuestion.current || undefined }), signal: controller.signal,
       });
       const result = await res.json();
       if (request.current !== controller) return;
       if (res.ok && typeof result?.answer === "string") {
-        completed.current = true;
         setReply(result);
+        if (result.source === "records") {
+          setRetryQuestion(asked);
+          return String(result.answer);
+        }
+        previousAnsweredQuestion.current = asked.slice(0, 500);
+        completed.current = true;
         setQuestion("");
         const matches = offers.filter(card => normalize(asked).includes(normalize(card.title)));
         if(!matches.length && result.intent==="register" && interest && /عليه|فيه|لهذا البرنامج|بهذا البرنامج/.test(asked)){
@@ -280,17 +288,19 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,p
         const selected=matches.length===1?matches[0]:undefined;
         if(selected?.programId) onInterest?.(selected.programId);
         remember?.(visits.find(v=>v.id===result.intent)?.label || directory.find(p=>p.id===(result.desk||desk))?.role || "");
-        if (allowServiceOpen && !voice && result.intent === "register" && matches.length === 1 &&
-            /^(?:بدي|اريد|سجلني|قدملي|قدم لي|افتح لي)/.test(normalize(asked)) &&
-            /التحاق|اسجل|سجلني|اقدم|قدملي|قدم لي|طلب تسجيل/.test(normalize(asked)) &&
-            result.actions?.some((item: Service) => item.href === matches[0].href)) {
-          openService?.({ href: matches[0].href, label: "طلب التحاق · " + matches[0].title });
-        }
+        // Finding a matching service is not confirmation. Its official
+        // action stays visible below the reply until the user chooses it.
         return String(result.answer);
       }
-      else setReply({ desk, answer: typeof result?.error === "string" ? result.error : "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
+      else {
+        if (res.status !== 401 && res.status !== 403) setRetryQuestion(asked);
+        setReply({ desk, answer: typeof result?.error === "string" ? result.error : "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
+      }
     } catch {
-      if (request.current === controller) setReply({ desk, answer: "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
+      if (request.current === controller) {
+        setRetryQuestion(asked);
+        setReply({ desk, answer: "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
+      }
     } finally {
       window.clearTimeout(timer);
       if (request.current === controller) {
@@ -301,7 +311,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,p
   };
   const submitShortcut = useEffectEvent((question: string) => {
     onShortcutConsumed?.();
-    void ask(question, false, false);
+    void ask(question);
   });
   useEffect(() => {
     if (!shortcutQuestion) return;
@@ -372,6 +382,9 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,p
     {reply && <div className={incoming+" my-2"}>
       <span className="sr-only">الموظف: </span>
       <ReplySource reply={reply}/>
+      {retryQuestion && <button type="button" disabled={pending}
+        className="mb-2 block min-h-11 rounded-lg border border-amber-300/60 px-3 py-2 text-amber-100"
+        onClick={() => void ask(retryQuestion)}>أعد محاولة نفس السؤال</button>}
       {reply.schedule?.length ? <CampusSchedule rows={reply.schedule} office={openMeetings}/> : <ReplyBody reply={reply}/>}
       {hall && openHall && <div className="my-2 flex flex-wrap gap-2">
         <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={()=>openHall(hall,false)}>فتح {hall.role}</button>

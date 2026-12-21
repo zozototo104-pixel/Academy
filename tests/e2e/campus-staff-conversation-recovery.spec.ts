@@ -1,0 +1,55 @@
+import { expect, test } from '@playwright/test'
+
+test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } })
+
+test('campus retry keeps the question and does not adopt a failed turn or another program as context', async ({ page, baseURL }) => {
+  if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL)) {
+    throw new Error('Campus conversation fixtures require a loopback preview')
+  }
+  const requests: { question: string; programId?: string; previous?: string }[] = []
+  await page.route('**/api/campus/context*', route => route.fulfill({ json: {
+    role: 'STUDENT', name: 'طالب اصطناعي', cards: [],
+    programs: [{ id: 'qa-a', title: 'البرنامج أ' }, { id: 'qa-b', title: 'البرنامج ب' }],
+  } }))
+  await page.route('**/api/campus/talk', route => {
+    const request = route.request().postDataJSON()
+    requests.push(request)
+    if (requests.length === 2) return route.fulfill({ status: 503, json: { error: 'تعذّر الوصول مؤقتًا' } })
+    if (requests.length === 3) return route.fulfill({ json: { desk: request.desk, source: 'records', answer: 'تعذّر رد الذكاء مؤقتًا' } })
+    return route.fulfill({ json: { desk: request.desk, source: 'ai', answer: 'رد اصطناعي ' + requests.length } })
+  })
+  await page.goto('/campus#desk=reception', { waitUntil: 'domcontentloaded' })
+  const panel = page.getByRole('region', { name: /^حوار / })
+  const options = panel.getByRole('tab', { name: 'خيارات الموظف' })
+  const chat = panel.getByRole('tab', { name: 'المحادثة' })
+  const select = async (id: string) => {
+    await options.click()
+    await panel.getByRole('combobox', { name: 'اختر البرنامج' }).selectOption(id)
+    await chat.click()
+  }
+  await select('qa-a')
+  const field = panel.getByRole('textbox', { name: 'سؤال للدليل' })
+  const send = async (question: string) => {
+    await field.fill(question)
+    await panel.getByRole('button', { name: 'إرسال', exact: true }).click()
+  }
+  await send('امتحاناتي')
+  await expect(panel.getByText('رد اصطناعي 1')).toBeVisible()
+  await send('كم محاولة بقيت؟')
+  const retry = panel.getByRole('button', { name: 'أعد محاولة نفس السؤال' })
+  await expect(retry).toBeVisible()
+  await expect(field).toHaveValue('كم محاولة بقيت؟')
+  await retry.click()
+  await expect(panel.getByText('تعذّر رد الذكاء مؤقتًا')).toBeVisible()
+  await expect(field).toHaveValue('كم محاولة بقيت؟')
+  await retry.click()
+  await expect(panel.getByText('رد اصطناعي 4')).toBeVisible()
+  await expect(field).toHaveValue('')
+  expect(requests.slice(1, 4).map(request => [request.question, request.programId, request.previous]))
+    .toEqual(Array.from({ length: 3 }, () => ['كم محاولة بقيت؟', 'qa-a', 'امتحاناتي']))
+  await select('qa-b')
+  await send('ليش الثاني مقفل؟')
+  await expect(panel.getByText('رد اصطناعي 5')).toBeVisible()
+  expect(requests.at(-1)).toMatchObject({ question: 'ليش الثاني مقفل؟', programId: 'qa-b' })
+  expect(requests.at(-1)?.previous).toBeUndefined()
+})
