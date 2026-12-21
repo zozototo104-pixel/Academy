@@ -13,12 +13,13 @@ test("campus management, tickets and prompts are scoped to the session",()=>{
     import assert from "node:assert/strict"
     import {NextRequest} from "next/server"
     const store=new Map(), tickets=[], notes=[], mails=[], audits=[], inbox=[]
-    let user=null, sessionUser=null, lock=Promise.resolve(), locks=0
+    let user=null, sessionUser=null, lock=Promise.resolve(), locks=0, failReplyNotice=false
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/mail',()=>({makeBasicEmailHtml:(t,b,l)=>b+l,sendMail:async m=>{mails.push(m);return {ok:true}}}))
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>user,getSessionUserForStatus:async()=>sessionUser}))
     mock.module('@/lib/db',()=>({db:{async $transaction(run){
       let release
+      const snapshot=failReplyNotice?{reply:tickets[0]?.campusReply,notes:notes.length}:null
       try{return await run({
       ...this,$queryRaw:async(sql,...values)=>{
         assert.ok(sql.join('?').includes('FOR UPDATE'))
@@ -30,11 +31,17 @@ test("campus management, tickets and prompts are scoped to the session",()=>{
       },
       humanHandoffRequest:{...this.humanHandoffRequest,updateMany:async({where})=>({count:where.source==='CAMPUS'&&where.id==='1'?1:0})},
       campusTicketReply:{findUnique:async()=>tickets[0].campusReply,upsert:async({create,update})=>{tickets[0].campusReply=tickets[0].campusReply?{...tickets[0].campusReply,...update}:create}}
-    })}finally{release?.()}},setting:{
+    })}catch(error){
+      if(snapshot){tickets[0].campusReply=snapshot.reply;notes.length=snapshot.notes}
+      throw error
+    }finally{release?.()}},setting:{
       findMany:async()=>Array.from(store.values()),
       upsert:async({create})=>store.set(create.key,create)
     },user:{findMany:async()=>[{id:'admin1',email:'a@x.test'},{id:'admin2',email:'b@x.test'}]},
-      notification:{createMany:async({data})=>notes.push(...data),create:async({data})=>notes.push(data)},
+      notification:{createMany:async({data})=>notes.push(...data),create:async({data})=>{
+        if(failReplyNotice&&data.title==='رد الإدارة على طلبك بالمقر')throw Error('injected reply notification write failure')
+        notes.push(data)
+      }},
       emailLog:{create:async()=>({})},
       contactMessage:{create:async({data})=>{inbox.push(data);return {id:'c'+inbox.length}},update:async({where,data})=>{inbox[Number(where.id.slice(1))-1].message=data.message}},
       auditLog:{create:async({data})=>{audits.push(data);return {}}},
@@ -100,7 +107,15 @@ test("campus management, tickets and prompts are scoped to the session",()=>{
     assert.equal((await (await get('?admin=1')).json()).profiles.support.voiceGender,'male')
     assert.equal((await (await get('?admin=1')).json()).tickets.length,2)
     const mailsBeforeReply=mails.length
+    const notesBeforeReply=notes.length
+    failReplyNotice=true
+    assert.equal((await post(response)).status,503)
+    assert.equal(tickets[0].campusReply,undefined)
+    assert.equal(notes.length,notesBeforeReply)
+    assert.equal(mails.length,mailsBeforeReply)
+    failReplyNotice=false
     assert.equal((await post(response)).status,200)
+    assert.equal(notes.length,notesBeforeReply+1)
     assert.ok(notes.some(n=>n.userId==='a'&&n.title.includes('رد الإدارة')))
     assert.equal(mails.length,mailsBeforeReply+1)
     assert.equal(mails.at(-1).to,'student@x.test')

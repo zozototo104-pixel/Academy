@@ -91,18 +91,24 @@ export async function POST(req:NextRequest){
         if(prior?.authorId===user.id && (prior.body===message || prior.body.endsWith('\n\n'+message)))return 'duplicate'
         const replyBody=prior?prior.body+'\n\n'+message:message
         if(replyBody.length>6000)return 'full'
+        const ticket=await tx.humanHandoffRequest.findFirst({where:{id:body.id,source},select:{requesterId:true,subject:true,email:true}})
+        if(!ticket)return false
         const changed=await tx.humanHandoffRequest.updateMany({where:{id:body.id,source,status:{not:'CLOSED'}},
           data:{status:'CONTACTED',contactedAt:new Date(),assignedToId:user.id,assignedAt:new Date()}})
         if(!changed.count)return false
         await tx.campusTicketReply.upsert({where:{ticketId:body.id},create:{ticketId:body.id,...data},update:{...data,body:replyBody}})
-        return true
+        // A retry of a saved reply must not silently skip a lost in-app notice.
+        if(ticket.requesterId&&ticket.requesterId!==user.id)await tx.notification.create({data:{
+          userId:ticket.requesterId,type:'AGENT',title:'رد الإدارة على طلبك بالمقر',
+          body:(ticket.subject+'\n\n'+message).slice(0,1800),link:'/campus',
+        }})
+        return {ticket}
       })
       if(!updated)return deny()
       if(updated==='duplicate')return result({ok:true,duplicate:true})
       if(updated==='full')return result({error:'لم يُحفظ الرد. بلغ سجل الردود حد النص.'},409)
-      const ticket=await db.humanHandoffRequest.findFirst({where:{id:body.id,source},select:{requesterId:true,subject:true,email:true}}).catch(()=>null)
-      if(ticket?.requesterId&&ticket.requesterId!==user.id)await db.notification.create({data:{userId:ticket.requesterId,type:'AGENT',title:'رد الإدارة على طلبك بالمقر',body:(ticket.subject+'\n\n'+message).slice(0,1800),link:'/campus'}}).catch(()=>{})
-      if(ticket?.email&&ticket.requesterId!==user.id){
+      const {ticket}=updated
+      if(ticket.email&&ticket.requesterId!==user.id){
         const appUrl=(process.env.NEXT_PUBLIC_APP_URL||process.env.APP_URL||process.env.NEXTAUTH_URL||'').replace(/\/$/,'')
         const text=[ticket.subject,'',message,'','يمكنك متابعة الطلب من مقر الأكاديمية.'].join('\n')
         const sent=await sendMail({to:ticket.email,subject:'رد الإدارة على طلبك بالمقر',text,
