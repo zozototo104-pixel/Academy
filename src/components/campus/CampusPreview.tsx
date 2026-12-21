@@ -5,7 +5,7 @@ import { studentSchedule } from "../../lib/campus-schedule";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  CAMPUS_ROOMS, floorOf, halls, stops, liftLandings, type Stop,
+  CAMPUS_ROOMS, floorOf, halls, stops, liftLandings, directorDoorArrival, type Stop,
   directory,
   faculty,
   roomLabel,
@@ -46,7 +46,19 @@ type Status = "loading" | "ready" | "simple" | "error";
 export default function CampusPreview({ exitHref = "/", directorEnabled=false }: { directorEnabled?:boolean; exitHref?: "/" | "/admin" | "/dashboard" } = {}) {
   const [library, setLibrary] = useState<Shelf | null>(null);
   const studyStop = halls.find(h=>h.id==="study-hall")!;
+  const directorStop = stops.find(s=>s.id==="director-office")!;
   const [inLibrary, setInLibrary] = useState(false);
+  const [directorZone, setDirectorZone] = useState<"outside" | "door" | "inside">("outside");
+  const [directorPanelOpen, setDirectorPanelOpen] = useState(false);
+  const [directorWalkBusy, setDirectorWalkBusy] = useState(false);
+  const [directorWalkNotice, setDirectorWalkNotice] = useState("");
+  const directorWalkControl = useRef<AbortController | null>(null);
+  const [directorCheck, setDirectorCheck] = useState<{
+    status: "idle" | "loading" | "ready" | "error";
+    eligible?: boolean;
+    hasBooking?: boolean;
+    bookingStage?: string;
+  }>({ status: "idle" });
   const [service, showService] = useState<Service | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const apiRef = useRef<CampusSceneApi | null>(null);
@@ -300,6 +312,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
       api = createCampusScene(canvas, {
         onLift:openLift, onFloor: setUp, onHall:setHall, onWing:setWing,
         onLibrary: setInLibrary,
+        onDirectorZone: setDirectorZone,
         onStairs: setStairs,
         onNear: setNearId,
         onRoom: setRoom,
@@ -503,6 +516,173 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
   const alternate = activity && data && chosen && door?.access==="door" ? alternateHall(activity,data,chosen) : undefined;
   const receptionData = data && program ? {...data, programs:[program], cards:data.cards.filter(c=>!c.programId||c.programId===program.id||c.label==="فتح طلب الالتحاق")} : data;
   const hallData = data && chosen ? {...data, programs:[chosen], cards:data.cards.filter(c=>!c.programId||c.programId===chosen.id)} : data;
+  const cancelDirectorWalk = useCallback(() => {
+    directorWalkControl.current?.abort();
+    directorWalkControl.current = null;
+    setDirectorWalkBusy(false);
+    setDirectorWalkNotice("");
+    apiRef.current?.guide(null);
+  }, []);
+  useEffect(() => () => directorWalkControl.current?.abort(), []);
+  // Read-only server status probe when inspecting Dr. Mohammad's office.
+  // Never mutates bookings, never records attendance, never exposes case details in the 3D HUD.
+  const directorVisible = directorPanelOpen || directorZone !== "outside";
+  useEffect(() => {
+    if (!directorVisible || !directorEnabled || !data || (data.role !== "STUDENT" && data.role !== "SUPERVISOR")) {
+      return;
+    }
+    const controller = new AbortController();
+    void (async () => {
+      await Promise.resolve();
+      if (controller.signal.aborted) return;
+      setDirectorCheck({ status: "loading" });
+      try {
+        const res = await fetch("/api/campus/director/bookings", {
+          cache: "no-store",
+          credentials: "same-origin",
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (!res.ok) {
+          setDirectorCheck({ status: "ready", eligible: false, hasBooking: false });
+          return;
+        }
+        const payload = await res.json() as { cases?: unknown[]; booking?: { stage?: string } | null };
+        if (controller.signal.aborted) return;
+        const eligible = Array.isArray(payload.cases) && payload.cases.length > 0;
+        const hasBooking = Boolean(payload.booking);
+        setDirectorCheck({ status: "ready", eligible, hasBooking, bookingStage: payload.booking?.stage });
+      } catch {
+        if (!controller.signal.aborted) setDirectorCheck({ status: "error" });
+      }
+    })();
+    return () => controller.abort();
+  }, [directorVisible, directorEnabled, data]);
+  const walkToDirectorOffice = useCallback((stop: Stop = directorStop) => {
+    cancelTodayWalk();
+    cancelDirectorWalk();
+    if (talkingTo) closeDialogue();
+    setShowMap(false);
+    setOverview(false);
+    setDirectorPanelOpen(false);
+    const api = apiRef.current;
+    if (!api || status !== "ready") {
+      setDirectorPanelOpen(true);
+      return;
+    }
+    api.setOverview(false);
+    api.setPaused(false);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setDirectorWalkNotice("تقليل الحركة مفعّل. اتبع دليل الطريق أو اضغط «الانتقال إلى باب المكتب».");
+      setDestination(stop);
+      api.guide("director-office");
+      canvasRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    setDestination(null);
+    setDirectorWalkBusy(true);
+    setDirectorWalkNotice("جارٍ المشي نحو مكتب الدكتور محمد…");
+    const controller = new AbortController();
+    directorWalkControl.current = controller;
+    void walkCampusTask({
+      location: () => api.location(),
+      guide: (id) => api.guide(id),
+      followGuidePoint: (point, heading) => api.followGuidePoint(point, heading),
+      rideLift: async (floor, signal) => {
+        const from = api.location().floor;
+        if (!(await api.guideMeetingLift(signal, from, floor)) || signal.aborted || apiRef.current !== api) return false;
+        if (floor === 2) api.wing();
+        else api.lift(floor === 1);
+        return api.location().floor === floor;
+      },
+    }, "director-office", {
+      signal: controller.signal,
+      onStage: (stage) => {
+        if (stage === "lift") setDirectorWalkNotice("في المصعد إلى الطابق الأول…");
+        else if (stage === "arrival") setDirectorWalkNotice("وصلت إلى مكتب الدكتور محمد.");
+        else setDirectorWalkNotice("جارٍ المشي نحو باب مكتب الدكتور محمد…");
+      },
+    }).then((result) => {
+      if (directorWalkControl.current !== controller) return;
+      directorWalkControl.current = null;
+      setDirectorWalkBusy(false);
+      if (result === "cancelled") {
+        setDirectorWalkNotice("أُلغي الوصول التلقائي وبقيت في مكانك.");
+      } else if (result === "arrived") {
+        setDirectorWalkNotice("");
+        setDirectorPanelOpen(true);
+        // Face the interior desk plaque and representative figure.
+        api.followGuidePoint(api.location(), Math.PI);
+      } else {
+        setDirectorWalkNotice("تعذّر إكمال المشي التلقائي. اتبع دليل الطريق أو افتح لوحة المكتب.");
+        setDestination(stop);
+        api.guide("director-office");
+      }
+    });
+  }, [cancelTodayWalk, cancelDirectorWalk, closeDialogue, directorStop, status, talkingTo]);
+  const exitDirectorToDoor = useCallback(() => {
+    cancelTodayWalk();
+    cancelDirectorWalk();
+    const api = apiRef.current;
+    if (!api || status !== "ready") return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      api.directorOffice("door");
+      setDirectorPanelOpen(true);
+      return;
+    }
+    const start = api.location();
+    const points = [
+      { x: start.x, z: start.z },
+      { x: directorDoorArrival.x, z: 6.0 },
+      { x: directorDoorArrival.x, z: directorDoorArrival.z },
+    ];
+    const controller = new AbortController();
+    directorWalkControl.current = controller;
+    setDirectorWalkBusy(true);
+    setDirectorWalkNotice("جارٍ الخروج إلى الممر…");
+    let frame = 0;
+    let last: number | undefined;
+    let at = 0;
+    let distance = 0;
+    const finish = (cancelled: boolean) => {
+      cancelAnimationFrame(frame);
+      controller.signal.removeEventListener("abort", onAbort);
+      if (directorWalkControl.current !== controller) return;
+      directorWalkControl.current = null;
+      setDirectorWalkBusy(false);
+      if (cancelled) {
+        setDirectorWalkNotice("أُلغي الخروج وبقيت في مكانك.");
+      } else {
+        setDirectorWalkNotice("");
+        api.followGuidePoint(directorDoorArrival, Math.PI);
+        setDirectorPanelOpen(true);
+      }
+    };
+    const onAbort = () => finish(true);
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+    const step = (now: number) => {
+      if (controller.signal.aborted) return;
+      const dt = last === undefined ? 0 : Math.min(80, Math.max(0, now - last));
+      last = now;
+      distance += dt * 3.9 / 1000;
+      while (at < points.length - 1) {
+        const a = points[at]!, b = points[at + 1]!;
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        const heading = Math.atan2(b.x - a.x, a.z - b.z);
+        if (distance < len) {
+          const r = distance / len;
+          api.followGuidePoint({ x: a.x + (b.x - a.x) * r, z: a.z + (b.z - a.z) * r }, heading);
+          frame = requestAnimationFrame(step);
+          return;
+        }
+        api.followGuidePoint(b, heading);
+        distance -= len;
+        at++;
+      }
+      finish(false);
+    };
+    frame = requestAnimationFrame(step);
+  }, [cancelTodayWalk, cancelDirectorWalk, status]);
   const openStop = (stop:Stop,walk=false,explore=false) => {
     if(hidden.includes(stop.id)) return;
     pickDoorProgram("");
@@ -519,6 +699,14 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     setDestination(null);
     apiRef.current?.guide(null);
     apiRef.current?.setPaused(true);
+    if (stop.id === "director-office") {
+      if (status === "ready") {
+        walkToDirectorOffice(stop);
+      } else {
+        setDirectorPanelOpen(true);
+      }
+      return;
+    }
     if(stop.id==="library") {
       if(!inLibrary) apiRef.current?.library();
       setLibrary("research");
@@ -767,7 +955,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
   </>;
   const showVisitNav = status === "ready" && !talkingTo && !showMap;
   const interestCard=data?.cards.find(c=>c.label==="فتح طلب الالتحاق" && c.programId===interest);
-  const arrived=!!destination && (nearId===destination.id || hall===destination.id || (inLibrary && destination.id==="library"));
+  const arrived=!!destination && (nearId===destination.id || hall===destination.id || (inLibrary && destination.id==="library") || (directorZone!=="outside" && destination.id==="director-office"));
   const nearbyHall = nearbyCampusHall(hall, halls, hidden);
   const hallLabel = nearbyHall?.role;
 
@@ -876,7 +1064,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
         <div className="pointer-events-auto rounded-2xl border border-white/15 bg-[#0d1628]/90 px-2.5 py-1.5 sm:px-4 sm:py-2.5 shadow-xl">
           <h1 className="whitespace-nowrap text-[12px] font-black leading-tight sm:text-xl">مقر الأكاديمية الافتراضي</h1>
           <p className="text-[10px] leading-4 text-sky-200/90 sm:text-xs">
-            {wing ? hallLabel || "الثاني · الأنشطة" : up ? inLibrary ? "الأول · المكتبة العامة" : "الأول · الشؤون الأكاديمية" : roomLabel(room)} · معاينة تجريبية
+            {wing ? hallLabel || "الثاني · الأنشطة" : up ? directorZone !== "outside" ? "الأول · مكتب الدكتور محمد" : inLibrary ? "الأول · المكتبة العامة" : "الأول · الشؤون الأكاديمية" : roomLabel(room)} · معاينة تجريبية
           </p>
           <details className="mt-1 max-w-[11rem] text-[11px] leading-5 text-sky-100">
             <summary className="cursor-pointer">كيف أتجوّل؟</summary>
@@ -959,7 +1147,132 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
       </nav>
         {showVisitNav && todayBadge}
       </div>
-      {showMap && <CampusMap hidden={hidden} counts={live?.counts} api={apiRef} close={closeMap} choose={openStop} current={destination} canWalk={status==="ready"}/>}
+      {showMap && <CampusMap hidden={hidden} counts={live?.counts} api={apiRef} close={closeMap} choose={openStop} onAutoWalk={walkToDirectorOffice} current={destination} canWalk={status==="ready"}/>}
+      {(directorWalkBusy || directorWalkNotice) && !showMap && !talkingTo && (
+        <aside aria-label="حالة الوصول إلى مكتب الدكتور محمد" role="status"
+          className="absolute bottom-28 left-3 z-[68] max-w-[min(88vw,24rem)] space-y-2 rounded-xl border border-amber-200/40 bg-[#0d1628]/95 p-3 text-sm shadow-2xl">
+          <p className="font-bold text-amber-100">{directorWalkNotice || "جارٍ الوصول…"}</p>
+          <div className="flex flex-wrap gap-2">
+            {directorWalkBusy && (
+              <button type="button" onClick={cancelDirectorWalk}
+                className="min-h-10 rounded-lg bg-red-900/80 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-800">
+                إلغاء الوصول
+              </button>
+            )}
+            {!directorWalkBusy && status === "ready" && (
+              <button type="button" onClick={() => { apiRef.current?.directorOffice("door"); setDirectorWalkNotice(""); setDirectorPanelOpen(true); }}
+                className="min-h-10 rounded-lg bg-teal-800 px-3 py-1.5 text-xs font-bold text-white">
+                عرض مدخل المكتب
+              </button>
+            )}
+            <button type="button" onClick={cancelDirectorWalk}
+              className="min-h-10 rounded-lg bg-white/10 px-3 py-1.5 text-xs text-white/90">
+              إغلاق
+            </button>
+          </div>
+        </aside>
+      )}
+      {directorVisible && !showMap && !talkingTo && !activity && !library && !service && (
+        <aside aria-label="مكتب الدكتور محمد — مدير الأكاديمية"
+          className="absolute inset-x-3 bottom-4 z-[66] mx-auto max-h-[68dvh] max-w-md overflow-y-auto rounded-2xl border border-[#c9a45c]/70 bg-[#0d1628] p-4 text-sm text-white shadow-2xl sm:inset-x-auto sm:right-4">
+          <div className="mb-2 flex items-start justify-between gap-2">
+            <div>
+              <p className="text-[11px] font-bold text-amber-200">
+                {simpleView
+                  ? "الدليل الخفيف (بلا عرض ثلاثي الأبعاد)"
+                  : directorZone === "inside"
+                    ? "داخل مكتب الدكتور محمد"
+                    : "عند باب مكتب الدكتور محمد — الطابق الأول"}
+              </p>
+              <h2 className="text-base font-black">مكتب الدكتور محمد — مدير الأكاديمية</h2>
+            </div>
+            <button type="button" onClick={() => setDirectorPanelOpen(false)}
+              className="min-h-9 rounded-full bg-white/10 px-3 text-xs font-bold">
+              إخفاء
+            </button>
+          </div>
+          <p className="mb-3 rounded-xl bg-white/5 p-2.5 text-xs leading-5 text-sky-100">
+            إظهار اللافتة أو دخول الغرفة المرئية لا يمنح صلاحية مقابلة ولا يسجّل حضورًا.
+            {!simpleView && " الشخصية التمثيلية داخل المكتب ليست صورة حقيقية للدكتور محمد."}
+          </p>
+          {!directorEnabled ? (
+            <p className="mb-3 rounded-xl bg-amber-950/70 p-2.5 text-xs text-amber-100">
+              بوابة المقابلات الرسمية لمكتب الدكتور محمد مغلقة في هذه البيئة حاليًا. يمكنك العودة إلى الاستقبال أو مراجعة المكتب المختص.
+            </p>
+          ) : !data?.name || data.role === "UNVERIFIED" ? (
+            <div className="mb-3 space-y-2 rounded-xl bg-white/5 p-3 text-xs">
+              <p>الدخول للمقابلة وقراءة القضايا يتطلب حسابًا موثقًا ويتحقق منه الخادم مباشرة.</p>
+              <a href="/auth" className="inline-flex min-h-10 items-center rounded-lg bg-amber-300 px-3 font-black text-slate-950">تسجيل الدخول</a>
+            </div>
+          ) : data.role === "ADMIN" ? (
+            <div className="mb-3 space-y-2 rounded-xl bg-white/5 p-3 text-xs">
+              <p>بصفتك إدارة، يمكنك مراجعة التوصيات المرفوعة واعتمادها (دون تنفيذ تلقائي) أو معاينة خيارات العرض الرقمي/Anam.</p>
+              <div className="flex flex-wrap gap-2">
+                <a href="/admin?tab=director-recommendations" className="inline-flex min-h-10 items-center rounded-lg bg-teal-700 px-3 font-bold text-white">مراجعة واعتماد التوصيات</a>
+                <a href="/campus/director/preview" className="inline-flex min-h-10 items-center rounded-lg bg-amber-300 px-3 font-black text-slate-950">معاينة الإدارة وخيارات العرض</a>
+              </div>
+            </div>
+          ) : data.role === "SUPERVISOR" ? (
+            <div className="mb-3 space-y-2 rounded-xl bg-white/5 p-3 text-xs">
+              {directorCheck.status === "loading" && <p role="status">جارٍ التحقق من صلاحية المكتب لهذا الحساب…</p>}
+              {directorCheck.status === "ready" && (directorCheck.eligible || directorCheck.hasBooking) && (
+                <p>توجد حالة مؤهلة أو موعد مسجّل لهذا الحساب لدى الخادم. التحقق الكامل والمحادثة الكتابية مع المراجع البشري داخل الخدمة الرسمية.</p>
+              )}
+              {directorCheck.status === "ready" && !directorCheck.eligible && !directorCheck.hasBooking && !data.supervisorDirectorAccess && (
+                <p>لا توجد حاليًا حالة مقترح مرفوض مؤهلة أو تعيين مراجعة لهذا الحساب. تواصل مع الإدارة إذا كانت هناك حالة بحاجة للنظر.</p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <a href="/campus/director" className="inline-flex min-h-10 items-center rounded-lg bg-teal-700 px-3 font-bold text-white">بوابة مكتب الدكتور محمد</a>
+                <a href="/campus/director/recommendations" className="inline-flex min-h-10 items-center rounded-lg bg-white/15 px-3 font-bold text-white">واجهة المراجع البشري والتوصيات</a>
+              </div>
+            </div>
+          ) : (
+            <div className="mb-3 space-y-2 rounded-xl bg-white/5 p-3 text-xs">
+              {directorCheck.status === "loading" && <p role="status">جارٍ التحقق من أهلية الحساب لدى الخادم…</p>}
+              {directorCheck.status === "error" && <p role="alert">تعذّر التحقق الآن. أعد المحاولة من البوابة الرسمية.</p>}
+              {directorCheck.status === "ready" && (directorCheck.eligible || directorCheck.hasBooking) ? (
+                <>
+                  <p className="font-bold text-emerald-200">
+                    {directorCheck.hasBooking
+                      ? "لديك موعد مسجّل لدى مكتب الدكتور محمد. افتح الخدمة الرسمية لمتابعة الانتظار أو المقابلة الكتابية مع المراجع البشري."
+                      : "يوجد قرار رفض موثّق مؤهل للحجز. لا تُعرض تفاصيل القضية هنا حفاظًا على الخصوصية."}
+                  </p>
+                  <a href="/campus/director" className="inline-flex min-h-10 items-center rounded-lg bg-amber-300 px-3 font-black text-slate-950">فتح بوابة الحجز والمقابلة الرسمية</a>
+                </>
+              ) : directorCheck.status === "ready" ? (
+                <>
+                  <p>لا توجد حاليًا قضية رفض موثّقة مؤهلة لهذا الحساب. الخطوة التالية: راجع المكتب المختص بحالتك أو الاستقبال.</p>
+                  <a href="/campus/director" className="inline-flex min-h-10 items-center rounded-lg bg-white/15 px-3 font-bold text-white">التحقق من البوابة الرسمية</a>
+                </>
+              ) : null}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {status === "ready" && directorZone === "door" && (
+              <button type="button" onClick={() => walkToDirectorOffice()}
+                className="min-h-10 rounded-lg bg-teal-700 px-3 text-xs font-bold text-white">
+                ادخل المكتب (معاينة الغرفة)
+              </button>
+            )}
+            {status === "ready" && directorZone === "inside" && (
+              <button type="button" onClick={exitDirectorToDoor}
+                className="min-h-10 rounded-lg bg-teal-700 px-3 text-xs font-bold text-white">
+                الخروج إلى الممر
+              </button>
+            )}
+            <button type="button" onClick={() => {
+              cancelDirectorWalk();
+              setDirectorPanelOpen(false);
+              if (status === "ready") {
+                apiRef.current?.teleport("lobby");
+                setDirectorZone("outside");
+              }
+            }} className="min-h-10 rounded-lg border border-white/20 px-3 text-xs text-white/90">
+              العودة إلى البهو
+            </button>
+          </div>
+        </aside>
+      )}
       {status==="ready" && !talkingTo && !showMap && <>
         {destination && <Navigator api={apiRef} stop={destination} open={openMap} arrived={arrived} goFloor={()=>goFloor(floorOf(destination.id))} cancel={stopTodayGuide}/>}
         {wing && !activity && !destination && hall==="lecture-hall" && data?.name && data.programs.length===1 && campusDoor(hall,data,data.programs[0]).access==="enter" && <LectureDoor enter={id=>{enterSession(id);openStop(halls[0]);}}/>}
@@ -1010,6 +1323,11 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
             )}
             <button type="button" className="mb-3 rounded-xl bg-teal-800 px-5 py-3 font-bold" onClick={openMap}>خريطة المقر والقاعات</button>
             <button type="button" onClick={retryScene} className="mb-4 rounded-full bg-teal-800 px-4 py-2 font-bold">{status === "simple" ? "تشغيل التجوّل الثلاثي الأبعاد" : "إعادة تشغيل التجوّل"}</button>
+            <button type="button" className="mb-4 block w-full rounded-xl border border-[#e8cd96]/60 bg-[#1a2c47] px-4 py-3 text-right font-bold text-amber-100"
+              onClick={() => setDirectorPanelOpen(true)}>
+              <b>مكتب الدكتور محمد — مدير الأكاديمية (الطابق الأول)</b>
+              <span className="block text-xs font-normal text-sky-100">وصول عبر الدليل الخفيف (بلا عرض ثلاثي الأبعاد) — التحقق من الأهلية والموعد عبر الخدمة الرسمية</span>
+            </button>
             <button type="button" className="mb-4 block w-full rounded-xl bg-[#eed29a] px-4 py-3 font-bold text-slate-900" onClick={() => openLibrary("research")}>المكتبة العامة · الأبحاث والكتب وشروح الوحدات</button>
             {!hidden.includes("study-hall") && <button type="button" className="mb-4 block w-full rounded-xl bg-teal-800 px-4 py-3 font-bold text-white" onClick={() => openStop(studyStop)}>قاعة المذاكرة · من يذاكر الآن</button>}
             {[...CAMPUS_ROOMS, {id:"faculty", name:"الطابق الأول", tagline:"المشرفون والمحاضرون والامتحانات والبحوث"}].map((r) => (

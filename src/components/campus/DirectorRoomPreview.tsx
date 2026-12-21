@@ -4,11 +4,12 @@ import {useEffect,useRef,useState} from "react";
 import Image from "next/image";
 import type {DIRECTOR_OFFICE_VIEWS} from "./director-office-scene";
 import {DIRECTOR_FALLBACK} from "./director-office-fallback";
+import {DirectorDisplaySelector} from "./DirectorDisplaySelector";
 
 type View=keyof typeof DIRECTOR_OFFICE_VIEWS;
 
 // Visual QA only. Entering the scene cannot create a booking or open audio/video.
-export function DirectorRoomPreview() {
+export function DirectorRoomPreview({showDisplayOptions=true}:{showDisplayOptions?:boolean}={}) {
   const canvas=useRef<HTMLCanvasElement>(null);
   const move=useRef<(view:View,instant?:boolean)=>void>(()=>{});
   const [view,select]=useState<View>("entrance");
@@ -135,5 +136,6 @@ export function DirectorRoomPreview() {
     </p>
     {status==="ready"&&figure==="unavailable"&&<p role="status" className="text-sm text-slate-700">لم تحمل الشخصية التجريبية. ما زال بإمكانك معاينة المكتب.</p>}
     <p className="text-sm text-slate-700">الشخصية الرجالية في المشهد تمثيلية، وليست صورة أو نسخة رقمية للدكتور محمد.</p>
+    {showDisplayOptions&&<DirectorDisplaySelector preview={true}/>}
   </section>;
 }

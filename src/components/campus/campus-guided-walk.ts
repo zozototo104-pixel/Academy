@@ -32,8 +32,8 @@ const browserClock = {
   cancel: (id: number) => cancelAnimationFrame(id),
 }
 const separation = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.z - b.z)
-// The badge can direct a closed task to the separate appeals desk.
-const STOPS = new Set([...Object.values(destinationByKind), 'exams-appeals', 'lecturer'])
+// The badge can direct a closed task to the separate appeals desk; the map can auto-walk to Dr. Mohammad's office.
+const STOPS = new Set([...Object.values(destinationByKind), 'exams-appeals', 'lecturer', 'director-office'])
 const validFloor = (value: number) => Number.isInteger(value) && value >= 0 && value <= 2
 
 // Same pathfinder and movement API as the invitation arrival. A paused

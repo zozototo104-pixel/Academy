@@ -4,6 +4,7 @@ import {useCallback,useEffect,useRef,useState,type FormEvent} from 'react'
 import {DirectorRoomPreview} from './DirectorRoomPreview'
 import {DirectorCaseStatus} from './DirectorCaseStatus'
 import {DirectorInterviewChat} from './DirectorInterviewChat'
+import {DirectorDisplaySelector} from './DirectorDisplaySelector'
 import {directorCaseKindLabel} from '@/lib/campus-director-case-label'
 
 function returnToScene(event: React.MouseEvent<HTMLAnchorElement>){
@@ -46,6 +47,7 @@ export function DirectorBookingRoom({recommendationsEnabled=false,viewerId}:{rec
   const [dateKey,chooseDate]=useState('')
   const [summary,setSummary]=useState('')
   const [time,setTime]=useState(Date.now)
+  const [displayCleanup,setDisplayCleanup]=useState(0)
   const active=useRef<AbortController|null>(null)
 
   const load=useCallback(async(signal:AbortSignal)=>{
@@ -134,10 +136,13 @@ export function DirectorBookingRoom({recommendationsEnabled=false,viewerId}:{rec
       {booking?<section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
         <h2 className="text-xl font-black">{inside?'وصلت إلى المكتب':booking.caseChanged?'تغيّرت القضية':clockEnded?'انتهى وقت الموعد':'غرفة الانتظار الخاصة'}</h2>
         <p>موعدك: {showDate(booking.startsAt)} بتوقيت غزة. النهاية: {showDate(booking.endsAt)}.</p>
-        {inside?<><DirectorRoomPreview/>
+        {inside?<><DirectorRoomPreview showDisplayOptions={false}/>
+          <p className="rounded-xl bg-teal-50 p-3 text-sm font-semibold text-teal-950">
+            تمييز واضح: <strong>المقابلة الكتابية أدناه مع المراجع البشري المعيّن</strong>، بينما خيارات <strong>العرض الرقمي/Anam</strong> مسار مستقل تجريبي ولا ترسل بيانات قضيتك لأي مزوّد خارجي.
+          </p>
           {recommendationsEnabled&&<DirectorInterviewChat key={booking.id} bookingId={booking.id}/>}
-          <p className="rounded-xl bg-amber-50 p-3">الصوت والفيديو مع النسخة الرقمية للدكتور محمد غير مفعّلين في هذه المعاينة.</p>
-          <button type="button" className={secondary} disabled={busy} onClick={()=>void act({action:'end',bookingId:booking.id})}>إنهاء الزيارة</button>
+          <DirectorDisplaySelector bookingId={booking.id} cleanupToken={displayCleanup}/>
+          <button type="button" className={secondary} disabled={busy} onClick={()=>{setDisplayCleanup(n=>n+1);void act({action:'end',bookingId:booking.id})}}>إنهاء الزيارة</button>
         </>:booking.caseChanged?<>
           <p>قرار القضية لم يعد مطابقًا للحجز. راجع القرار المحدّث.</p>
           <button type="button" className={secondary} disabled={busy} onClick={()=>void act({action:booking.state==='IN_SESSION'?'end':'cancel',bookingId:booking.id})}>إغلاق الحجز</button>

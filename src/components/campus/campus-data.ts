@@ -570,13 +570,33 @@ export const libraryArrival = { x: 14.1, z: 3.1 };
 export function insideLibrary(pos: Vec2) {
   return pos.x > 12.9 && pos.x < 16 && pos.z > .5 && pos.z < 5.7;
 }
+// Dr. Mohammad's office sits directly off the south side of the Floor 1 corridor,
+// between the central lift (x=-1.6..1.6) and the east library (x=12.9..16.0).
+// The standalone director-office-scene group is mounted at (6.8, 0, 8.3) rotated π
+// so its local +Z doorway (width 1.28m) aligns with world z=6.0 facing the corridor.
+export const DIRECTOR_OFFICE_WORLD = {
+  x: 6.8, z: 8.3, doorZ: 6.0, doorWidth: 1.28, width: 5.8, depth: 4.6,
+} as const;
+export const directorDoorArrival: Vec2 = { x: 6.8, z: 4.7 };
+export const directorInteriorArrival: Vec2 = { x: 7.35, z: 7.45 };
+export function insideDirectorOffice(pos: Vec2) {
+  return pos.x > 3.9 && pos.x < 9.7 && pos.z > 6.05 && pos.z < 10.6;
+}
+export function atDirectorDoor(pos: Vec2) {
+  return Math.abs(pos.x - DIRECTOR_OFFICE_WORLD.x) < 1.9 && pos.z >= 3.6 && pos.z <= 6.05;
+}
 export const upperWalls: Collider[] = [
   { id: "library-north", x: 14.4, z: .5, w: 3.2, d: .2 },
   { id: "library-south", x: 14.4, z: 5.7, w: 3.2, d: .2 },
   { id: "library-jamb-a", x: 12.9, z: 1.25, w: .2, d: 1.5 },
   { id: "library-jamb-b", x: 12.9, z: 4.95, w: .2, d: 1.5 },
   { id: "north", x: 0, z: -7, w: 32, d: .2 },
-  { id: "south", x: 0, z: 6, w: 32, d: .2 },
+  // South wall split around the 1.28m Director Office doorway (x = 6.16..7.44).
+  { id: "south-west", x: -4.92, z: 6, w: 22.16, d: .2 },
+  { id: "south-east", x: 11.72, z: 6, w: 8.56, d: .2 },
+  { id: "director-west", x: 3.9, z: 8.3, w: .2, d: 4.6 },
+  { id: "director-east", x: 9.7, z: 8.3, w: .2, d: 4.6 },
+  { id: "director-south", x: 6.8, z: 10.6, w: 5.8, d: .2 },
   ...[-16, 16].map(x => ({ id: "side"+x, x, z: -.5, w: .2, d: 13 })),
   ...[-8, 0, 8].map(x => ({ id: "divider"+x, x, z: -3.5, w: .2, d: 7 })),
   ...[-14.5, -8, 0, 8, 14.5].map(x => ({ id: "hall"+x, x, z: 0, w: Math.abs(x) > 8 ? 3 : 6, d: .2 })),
@@ -585,6 +605,14 @@ export const upperDesks = faculty.map(p => ({ id: p.id, x: p.position.x, z: -4.3
 export const upperSolid = [...upperWalls, ...upperDesks,
   { id: "library-shelves", x: 15.54, z: 3.1, w: .52, d: 4.85 },
   { id: "library-table", x: 14, z: 4.98, w: 1.95, d: 1 },
+  // Director Office furniture colliders transformed via wx = 6.8 - lx, wz = 8.3 - lz.
+  { id: "director-desk", x: 6.8, z: 8.94, w: 1.85, d: .8 },
+  { id: "director-visitor-chair", x: 6.32, z: 7.49, w: .74, d: .72 },
+  { id: "director-chair", x: 6.8, z: 9.83, w: .74, d: .72 },
+  { id: "director-plant", x: 4.81, z: 8.22, w: .5, d: .5 },
+  { id: "director-bookcase-w", x: 4.73, z: 10.31, w: 1.24, d: .45 },
+  { id: "director-bookcase-e", x: 8.87, z: 10.31, w: 1.24, d: .45 },
+  { id: "director-figure", x: 7.88, z: 9.75, w: .5, d: .5 },
   ...faculty.map(p => ({ id: p.id+"-person", ...p.position, w: .5, d: .5 }))];
 export function facultyNear(pos: Vec2) {
   return faculty.find(p => Math.hypot(p.position.x-pos.x, p.position.z-pos.z) <= TALK_RADIUS &&
@@ -667,10 +695,16 @@ export function hallAt(p:Vec2) {
   return halls.find(h=>h.id==="study-hall"?p.x< -16.2:h.id==="lounge"?p.x>16:Math.abs(p.x-h.position.x)<4 && p.z*Math.sign(h.position.z)>2.3);
 }
 export const libraryStop = {id:"library",role:"المكتبة العامة",specialty:"كتب ومحاضرات ورقية وشروح وأبحاث واشتراكات",position:libraryArrival};
-export const stops: Stop[] = [...directory,libraryStop,...halls];
-export type Stop = CampusStaff | typeof libraryStop;
+export const directorOfficeStop = {
+  id: "director-office",
+  role: "مكتب الدكتور محمد — مدير الأكاديمية",
+  specialty: "مراجعة القرارات الموثّقة والمواعيد الخاصة بمكتب مدير الأكاديمية",
+  position: directorInteriorArrival,
+};
+export const stops: Stop[] = [...directory,libraryStop,directorOfficeStop,...halls];
+export type Stop = CampusStaff | typeof libraryStop | typeof directorOfficeStop;
 export function floorOf(id:string) {
-  return halls.some(h=>h.id===id)?2:id==="library" || faculty.some(f=>f.id===id)?1:0;
+  return halls.some(h=>h.id===id)?2:id==="library" || id==="director-office" || faculty.some(f=>f.id===id)?1:0;
 }
 // Position on the wall, outward rotation, and the clear space in front of each door.
 export const liftLandings = [
@@ -687,7 +721,7 @@ export function campusRoute(start: Vec2, up: boolean, id: string, wing=false): V
   const floor = wing ? 2 : up ? 1 : 0;
   const target = floorOf(id);
   const goal = floor === target ? ("room" in stop ? deskStop(stop) : stop.position) :
-    wing || target === 2 ? liftStop(floor) : stairLanding(up);
+    wing || target === 2 || id === "director-office" ? liftStop(floor) : stairLanding(up);
   const solids = wing ? hallSolid : up ? upperSolid : CAMPUS_COLLIDERS;
   const clear = (a: Vec2, b: Vec2) =>
     solids.every(c => segmentEntry(a, b, c, PLAYER_RADIUS - 1e-6) === null);

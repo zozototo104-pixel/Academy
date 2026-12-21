@@ -208,19 +208,18 @@ function plan() {
   return parts;
 }
 
-/** Room geometry is batched; only the browser supplies the two small name textures. */
-export function createDirectorOfficeScene(nameTexture?: (label:string)=>T.Texture|null) {
-  const scene=new T.Scene();
-  scene.name="director-office-preview";
-  scene.background=new T.Color(0xbeb3a2);
-  scene.add(new T.HemisphereLight(0xfdebd3,0xb2bbc3,1.9));
-  const windowLight=new T.DirectionalLight(0xffe5bb,2.3);
-  windowLight.position.set(-3,4,1.4);
-  scene.add(windowLight);
-  const fill=new T.DirectionalLight(0xfff8ee,.65);
-  fill.position.set(2.3,2.8,3.9);
-  scene.add(fill);
+export interface DirectorOfficeGroupOptions {
+  entryLabel?: string;
+  deskLabel?: string;
+}
 
+/** Reusable batched room geometry (local coords); mounts standalone or inside Campus Floor 1. */
+export function createDirectorOfficeGroup(
+  nameTexture?: (label: string, id: "entry" | "desk") => T.Texture | null,
+  options?: DirectorOfficeGroupOptions,
+) {
+  const group = new T.Group();
+  group.name = "director-office-group";
   const geometry = {
     box: new T.BoxGeometry(1,1,1),
     round: new T.CylinderGeometry(.5,.46,1,20),
@@ -233,6 +232,7 @@ export function createDirectorOfficeScene(nameTexture?: (label:string)=>T.Textur
     const batch=byMaterial.get(key);
     if(batch)batch.push(part); else byMaterial.set(key,[part]);
   }
+  const batchesList: T.InstancedMesh[] = [];
   const matrix=new T.Matrix4(), position=new T.Vector3(), scale=new T.Vector3(), quaternion=new T.Quaternion(), euler=new T.Euler();
   for(const [name,parts] of byMaterial){
     const first=parts[0];
@@ -250,25 +250,27 @@ export function createDirectorOfficeScene(nameTexture?: (label:string)=>T.Textur
       batch.setMatrixAt(i,matrix);
     });
     batch.computeBoundingSphere();
-    scene.add(batch);
+    batchesList.push(batch);
+    group.add(batch);
   }
   const directorSeat=new T.Group();
   directorSeat.name="director-seat-anchor";
   directorSeat.position.set(...DIRECTOR_SEAT);
   directorSeat.rotation.y=Math.PI;
-  scene.add(directorSeat);
+  group.add(directorSeat);
   const plaques = DIRECTOR_PLAQUES.flatMap(({id,label,position,width,height})=>{
-    const texture = nameTexture?.(label);
+    const text = id === "entry" ? (options?.entryLabel ?? label) : (options?.deskLabel ?? label);
+    const texture = nameTexture?.(text, id);
     if(!texture)return [];
     const plaque = new T.Mesh(new T.PlaneGeometry(width,height),new T.MeshBasicMaterial({map:texture,toneMapped:false}));
     plaque.name="director-plaque-"+id;
     plaque.position.set(position[0],position[1],position[2]);
-    scene.add(plaque);
+    group.add(plaque);
     return [plaque];
   });
   let disposed=false;
   return {
-    scene,
+    group,
     directorSeat,
     batches: byMaterial.size,
     parts: [...byMaterial.values()].reduce((total,batch)=>total+batch.length,0),
@@ -280,9 +282,43 @@ export function createDirectorOfficeScene(nameTexture?: (label:string)=>T.Textur
         plaque.material.map?.dispose();
         plaque.material.dispose();
       }
-      scene.traverse(object=>{if(object instanceof T.InstancedMesh)object.dispose()});
+      for(const mesh of batchesList) mesh.dispose();
       for(const g of Object.values(geometry)) g.dispose();
       for(const material of materials.values()) material.dispose();
+      group.clear();
+    },
+  };
+}
+
+/** Room geometry is batched; only the browser supplies the two small name textures. */
+export function createDirectorOfficeScene(nameTexture?: (label:string)=>T.Texture|null) {
+  const scene=new T.Scene();
+  scene.name="director-office-preview";
+  scene.background=new T.Color(0xbeb3a2);
+  scene.add(new T.HemisphereLight(0xfdebd3,0xb2bbc3,1.9));
+  const windowLight=new T.DirectionalLight(0xffe5bb,2.3);
+  windowLight.position.set(-3,4,1.4);
+  scene.add(windowLight);
+  const fill=new T.DirectionalLight(0xfff8ee,.65);
+  fill.position.set(2.3,2.8,3.9);
+  scene.add(fill);
+
+  const built = createDirectorOfficeGroup(nameTexture ? (label) => nameTexture(label) : undefined);
+  // Keep direct children of scene identical to standalone expectations (InstancedMesh, directorSeat, plaques).
+  while (built.group.children.length > 0) {
+    const child = built.group.children[0]!;
+    scene.add(child);
+  }
+  let disposed=false;
+  return {
+    scene,
+    directorSeat: built.directorSeat,
+    batches: built.batches,
+    parts: built.parts,
+    dispose(){
+      if(disposed)return;
+      disposed=true;
+      built.dispose();
       scene.clear();
     },
   };

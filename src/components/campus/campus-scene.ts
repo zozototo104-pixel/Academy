@@ -23,7 +23,9 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   directory, faculty, facultyNear, upperWalls, upperSolid, upperDesks, deskStop, CAMERA_COLLIDERS, CAMPUS_COLLIDERS,
-  halls, hallAt, hallWalls, hallSolid, liftLandings, liftStop, libraryArrival, insideLibrary, CAMPUS_ROOMS, campusRoute, stairLanding, atStairs,
+  halls, hallAt, hallWalls, hallSolid, liftLandings, liftStop, libraryArrival, insideLibrary,
+  DIRECTOR_OFFICE_WORLD, directorDoorArrival, directorInteriorArrival, insideDirectorOffice, atDirectorDoor,
+  CAMPUS_ROOMS, campusRoute, stairLanding, atStairs,
 
   DOOR_CENTRES,
   PLAYER_SPAWN,
@@ -50,6 +52,7 @@ export interface CampusSceneApi {
   uniforms(colors:Record<string,string>):void;
   wing(id?:string): void;
   library(): void;
+  directorOffice(stage?: "door" | "inside"): void;
   lift(up: boolean): void;
   stairs(up: boolean): void;
   guide(id: string | null): void;
@@ -74,6 +77,7 @@ interface Callbacks {
   onHall?(id:string|null): void;
   onWing?(active:boolean): void;
   onLibrary?(inside: boolean): void;
+  onDirectorZone?(zone: "outside" | "door" | "inside"): void;
   onFloor?(up: boolean): void;
   onLift?(): void;
   onStairs?(near: boolean): void;
@@ -1814,12 +1818,31 @@ export function createCampusScene(
   upper.visible = false;
   box(upper, 0, -.1, -.5, 32, .2, 13, M.parquet);
   const roof = box(upper, 0, 4.1, -.5, 32, .2, 13, M.ceiling, 0, false);
+  const directorShell = new THREE.Group();
+  directorShell.name = "director-office-placeholder-walls";
+  upper.add(directorShell);
   for (const wall of upperWalls) {
     const { x, z, w, d } = wall;
+    if (wall.id.startsWith("director-")) {
+      box(directorShell, x, 2, z, w, 4, d, M.plasterWarm);
+      continue;
+    }
     box(upper, x, 2, z, w, 4, d, wall.id === "north" ? M.navyWall : M.plasterWarm);
     box(upper, x, .11, z, w+.04, .22, d+.04, M.walnutDark);
     box(upper, x, 3.84, z, w+.08, .06, d+.08, SHARED.cove, 0, false);
   }
+  // Frame the Director Office doorway in the Floor 1 south wall and hang its corridor plaque.
+  const dxDoor = DIRECTOR_OFFICE_WORLD.x, dzDoor = DIRECTOR_OFFICE_WORLD.doorZ, dwDoor = DIRECTOR_OFFICE_WORLD.doorWidth;
+  box(upper, dxDoor, 3.06, dzDoor, dwDoor, 1.88, .2, M.plasterWarm);
+  box(upper, dxDoor, 3.84, dzDoor, dwDoor + .08, .06, .28, SHARED.cove, 0, false);
+  for (const side of [-1, 1]) {
+    box(upper, dxDoor + side * (dwDoor / 2 + .04), 1.07, dzDoor - .04, .1, 2.14, .26, M.walnutDark);
+  }
+  box(upper, dxDoor, 2.18, dzDoor - .04, dwDoor + .22, .12, .28, M.walnutDark);
+  box(upper, dxDoor, 2.66, dzDoor - .11, 3.12, .62, .05, M.walnutDark);
+  board(dxDoor, 2.66, dzDoor - .15, Math.PI, "مكتب الدكتور محمد — مدير الأكاديمية", 2.95, upper);
+  // Subtle ceiling soffit light in front of the Director Office door.
+  box(upper, dxDoor, 3.96, dzDoor - .95, 1.6, .04, .12, SHARED.bulb, 0, false);
   // East reading room. Leave the corridor and both nearby office doors clear.
   const shelves = new THREE.Group();
   upper.add(shelves);
@@ -1849,6 +1872,7 @@ export function createCampusScene(
   board(12.75, 3.22, 3.1, -Math.PI/2, "المكتبة العامة", 2.05, upper);
   board(15.72, 3.46, 3.1, -Math.PI/2, "المكتبة العامة", 3.27, upper);
   box(upper, 0, 2, .12, 5.75, 4, .04, M.slats);
+  board(.42, 3.46, .22, 0, "مكتب الدكتور محمد  ⟶", 2.15, upper);
   board(.42, 2.92, .22, 0, "الطابق الأول", 2.15, upper);
   board(.42, 2.28, .22, 0, "الامتحانات  ⟶", 2.15, upper);
   board(.42, 1.65, .22, 0, "مكتب المشرف  ⟶", 2.15, upper);
@@ -1950,7 +1974,49 @@ export function createCampusScene(
   // after batching, so the lamp inherits the same transform as its support.
   addBrandLamp(shelves, 9.56, .91, 3.7);
   for (const { x, z } of upperDesks) addBrandLamp(upper, x + 1.18, .95, z + .13);
-  mergeStatic(upper, null, [roof, shelves, liftDoors[1], ...advisorSignMeshes, ...brandOrbs]);
+  mergeStatic(upper, null, [roof, shelves, directorShell, liftDoors[1], ...advisorSignMeshes, ...brandOrbs]);
+
+  // Lazy-mount Dr. Mohammad's batched 3D office inside Floor 1 only when Floor 1 is visited.
+  let directorMountStarted = false;
+  let directorGroupDispose: (() => void) | null = null;
+  let directorFigureDispose: (() => void) | null = null;
+  const directorZoneGroup = new THREE.Group();
+  directorZoneGroup.name = "director-office-mounted";
+  directorZoneGroup.position.set(DIRECTOR_OFFICE_WORLD.x, 0, DIRECTOR_OFFICE_WORLD.z);
+  directorZoneGroup.rotation.y = Math.PI;
+  upper.add(directorZoneGroup);
+  const ensureDirectorOffice = () => {
+    if (directorMountStarted || disposed) return;
+    directorMountStarted = true;
+    canvas.dataset.directorOffice = "loading";
+    void Promise.all([
+      import("./director-office-scene"),
+      import("./director-office-display"),
+    ]).then(([office, display]) => {
+      if (disposed) return;
+      const mounted = office.createDirectorOfficeGroup(
+        (label, id) => (id === "entry" ? null : plaqueTexture(label)),
+        { deskLabel: "الدكتور محمد" },
+      );
+      directorGroupDispose = mounted.dispose;
+      directorZoneGroup.add(mounted.group);
+      directorShell.visible = false;
+      canvas.dataset.directorOffice = "ready";
+      void display.loadDirectorFigure(assetAbort.signal).then((model) => {
+        if (disposed) { model.dispose(); return; }
+        directorFigureDispose = model.dispose;
+        directorZoneGroup.add(model.root);
+      }).catch(() => {
+        if (!disposed) {
+          canvas.dataset.directorFigure = "unavailable";
+        }
+      });
+    }).catch(() => {
+      if (!disposed) {
+        canvas.dataset.directorOffice = "degraded";
+      }
+    });
+  };
 
   // Generic points of light identify offices with tasks without exposing details.
   const students:{student:Figure;side:number}[]=[];
@@ -2531,9 +2597,11 @@ export function createCampusScene(
   let distance = options.startDistance ?? 4.4;
   let overview = false;
   let paused = false;
+  let pausedRendered = false;
   let upstairs = false, wing = false;
   let currentHall:string|null = null;
   let libraryNear = false;
+  let directorZone: "outside" | "door" | "inside" = "outside";
   let stairsNear = false;
   let destination: string | null = null;
   let pathStart: Vec2 | null = null;
@@ -2576,6 +2644,7 @@ export function createCampusScene(
   const wingCameraWalls = [...hallWalls,...sliding.filter(d=>d.parent===annex).map(d=>d.collider)];
   const walls = () => wing ? wingCameraWalls : upstairs ? upperWalls : CAMERA_COLLIDERS;
   const arrive = (up: boolean, point: Vec2, activity=false, heading=0) => {
+    pausedRendered = false;
     meetingSeat = null;
     delete canvas.dataset.meetingSeat;
     wing = activity;
@@ -2597,7 +2666,10 @@ export function createCampusScene(
     camera.position.set(eye.x, 2, eye.z);
     cameraTarget.set(pos.x+dx*2, 1.3, pos.z+dz*2);
     callbacks.onFloor?.(up);
-    if (!activity) void ensureFloorStaff(up);
+    if (!activity) {
+      if (up) ensureDirectorOffice();
+      void ensureFloorStaff(up);
+    }
   };
   let joystick = { x: 0, y: 0 };
   const keys = new Set<string>();
@@ -2684,6 +2756,7 @@ export function createCampusScene(
     camera.updateMatrixWorld(true);
   };
   const resize = () => {
+    pausedRendered = false;
     const w = canvas.clientWidth || window.innerWidth;
     const h = canvas.clientHeight || window.innerHeight;
     renderer.setSize(w, h, false);
@@ -2729,6 +2802,7 @@ export function createCampusScene(
   const onContextRestored = () => {
     if (disposed) return;
     contextLost = false;
+    pausedRendered = false;
     canvas.dataset.webglContext = "restored";
     scene.traverse(obj => {
       const mesh = obj as THREE.Mesh;
@@ -2751,6 +2825,9 @@ export function createCampusScene(
     raf = requestAnimationFrame(animate);
     const rawDt = clock.getDelta();
     if (!drawReady || document.hidden) return; // render only after critical assets and when visible
+    if (paused && !speaker && !guidedLift && meetingSeat === null) {
+      if (pausedRendered) return;
+    }
     const dt = Math.min(rawDt, 0.12);
     // Adaptive resolution: a phone that cannot hold the frame drops pixel
     // ratio in steps and earns it back only with real headroom.
@@ -2851,6 +2928,16 @@ export function createCampusScene(
     if (browsing !== libraryNear) {
       libraryNear = browsing;
       callbacks.onLibrary?.(browsing);
+    }
+    const nextDirectorZone: "outside" | "door" | "inside" =
+      !wing && upstairs
+        ? (insideDirectorOffice(pos) ? "inside" : atDirectorDoor(pos) ? "door" : "outside")
+        : "outside";
+    if (nextDirectorZone !== directorZone) {
+      directorZone = nextDirectorZone;
+      if (directorZone !== "outside") ensureDirectorOffice();
+      canvas.dataset.directorZone = directorZone;
+      callbacks.onDirectorZone?.(directorZone);
     }
     const onLanding = !wing && atStairs(pos, upstairs);
     if (onLanding !== stairsNear) {
@@ -2974,11 +3061,20 @@ export function createCampusScene(
         meetingSeatFrames -= 1;
       }
     }
+    if (!wing && upstairs && insideDirectorOffice(pos) && !overview && !speaker && !guidedLift) {
+      // Frame the interior from just inside the doorway, matching DIRECTOR_OFFICE_VIEWS.seat in world space.
+      camera.position.set(6.32, 1.38, 7.25);
+      cameraTarget.set(7.05, 1.15, 9.75);
+      frameTarget = cameraTarget;
+      camera.lookAt(frameTarget);
+      player.group.visible = false;
+    }
     sun.position.set(pos.x + 14, 17, pos.z + 24);
     sun.target.position.set(pos.x, 0, pos.z);
     floorDrawn=false;
     wallsDrawn=false;
     renderer.render(scene, camera);
+    if (paused && !speaker && !guidedLift && meetingSeat === null) pausedRendered = true;
     const structure=wing && floorDrawn && wallsDrawn ? "rendered" : "hidden";
     if(canvas.dataset.activityBuilding!==structure)canvas.dataset.activityBuilding=structure;
     // Measured budget, readable by tests and by anyone inspecting the page:
@@ -3059,6 +3155,10 @@ export function createCampusScene(
       arrive(true,h?.position ?? liftStop(2),true,heading);
     },
     library() { arrive(true, libraryArrival, false, Math.PI / 2); },
+    directorOffice(stage = "door") {
+      destination = null;
+      arrive(true, stage === "inside" ? directorInteriorArrival : directorDoorArrival, false, Math.PI);
+    },
     lift(up) { arrive(up, liftStop(up?1:0), false, up ? Math.PI : -Math.PI/2); },
     stairs(up) {
       if (up !== upstairs && atStairs(pos, upstairs)) arrive(up, stairLanding(up));
@@ -3105,14 +3205,17 @@ export function createCampusScene(
       speaker = directory.find(person => person.id === id);
       frameDesk();
       paused = p;
+      pausedRendered = false;
       keys.clear();
       joystick = { x: 0, y: 0 };
     },
     setOverview(o) {
       overview = o;
+      pausedRendered = false;
       if (wing && meetingSeat !== null) markMeetingDirty(4);
     },
     setNight(night) {
+      pausedRendered = false;
       scene.background = new THREE.Color(night ? "#101a2c" : "#aebfd0");
       scene.environmentIntensity = night ? 0.16 : 0.38;
       hemi.intensity = night ? 0.18 : 0.38;
@@ -3192,6 +3295,10 @@ export function createCampusScene(
         mixer.uncacheRoot(mixer.getRoot());
       });
       mixers.length = 0;
+      directorFigureDispose?.();
+      directorFigureDispose = null;
+      directorGroupDispose?.();
+      directorGroupDispose = null;
       releaseMeshes(scene);
       if (shell.parent !== annex) releaseMeshes(shell);
       if (annexCeiling.parent !== annex) releaseMeshes(annexCeiling);
