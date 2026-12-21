@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 
-test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } })
+const localJourney = process.env.BROWSER_JOURNEY_LOCAL === '1' && process.env.E2E_BASE_URL === 'https://127.0.0.1:3443'
+test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 }, ignoreHTTPSErrors: localJourney })
 
 test('campus retry keeps the question and does not adopt a failed turn or another program as context', async ({ page, baseURL }) => {
   if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL)) {
@@ -17,6 +18,14 @@ test('campus retry keeps the question and does not adopt a failed turn or anothe
     if (requests.length === 2) return route.fulfill({ status: 503, json: { error: 'تعذّر الوصول مؤقتًا' } })
     if (requests.length === 3) return route.fulfill({ json: { desk: request.desk, source: 'records', answer: 'تعذّر رد الذكاء مؤقتًا' } })
     return route.fulfill({ json: { desk: request.desk, source: 'ai', answer: 'رد اصطناعي ' + requests.length } })
+  })
+  await page.addInitScript(() => {
+    const canvas = HTMLCanvasElement.prototype
+    canvas.getContext = new Proxy(canvas.getContext, {
+      apply(target, self, args) {
+        return /webgl/i.test(args[0]) ? null : Reflect.apply(target, self, args)
+      },
+    })
   })
   await page.goto('/campus#desk=reception', { waitUntil: 'domcontentloaded' })
   const panel = page.getByRole('region', { name: /^حوار / })
