@@ -1,3 +1,4 @@
+import { studyModeLabelAr } from './study-mode-choice'
 import { asksProgramProgress } from './supervisor-record-question'
 import { studentSchedule, type ScheduleEntry } from './campus-schedule'
 import { campusDoor, paymentReview, restrictedCampusAccount } from './campus-door'
@@ -285,7 +286,12 @@ function certificateDocumentReply(context: CampusContext, programId?: string): C
 
 export function answerCampusQuestion(query: Question, context: CampusContext, previous?: string): CampusReply | null {
   const restriction = restrictedCampusAccount(context)
-  const publicTopic = /منح|اعفا|برامج|برنامج|تسجيل|اسجل|انماط|اقسام|زائر|رسوم|دفع|تقسيط|مكتب|قاعات|تحقق من شهاد/.test(normalize(query.question))
+  // A mode comparison is public even if the word "lecturer" also matches a session.
+  const wording = normalize(query.question)
+  const compareModes = /فرق|قارن|مقارن|اختلاف/.test(wording) &&
+    /ذاتي|ذكاء/.test(wording) && /بشري/.test(wording) &&
+    !/موعد|لقاء|جلس[هة]|محاضرات|محاضرتي|امتحان|فاتور|تحويل|احول|طلبي|منح|واجب|وحدات/.test(wording)
+  const publicTopic = compareModes || /منح|اعفا|برامج|برنامج|تسجيل|اسجل|انماط|اقسام|زائر|رسوم|دفع|تقسيط|مكتب|قاعات|تحقق من شهاد/.test(normalize(query.question))
   const personalTopic = /برامجي|برنامجي|تسجيلي|وحداتي|واجباتي|اختباراتي|محاولاتي|فاتورتي|فواتيري|طلبي|حسابي|شهادتي|شهاداتي|مشرفي|محاضرتي|محاضراتي|تقدمي|دراستي|امتحاني|امتحاناتي|رسالتي|مواعيدي/.test(normalize(query.question))
   const staleProgram = !!query.programId && !context.programs.some(p=>p.id===query.programId) && !context.cards.some(c=>c.programId===query.programId)
   if (restriction && (staleProgram || !(restriction.intent === 'verify-email' && publicTopic && !personalTopic)))
@@ -297,6 +303,16 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
 
   // A tuition appeal belongs to finance. Keep any other exam question intact.
   const text = normalize(query.question).replace(/التماس(?:ات)? (?:ال)?(?:تقسيط|اقساط|قسط)/g, 'تقسيط')
+  const modeProgram = (!context.role || context.role==='STUDENT') ? selected ?? (!programId && context.programs.length===1 ? context.programs[0] : undefined) : undefined
+  if (compareModes && !modeProgram?.applicantOnly && modeProgram?.state!=='waiting') {
+    const label = studyModeLabelAr(modeProgram?.studyMode)
+    const record = modeProgram && label ? 'نمط الدراسة المسجّل في «'+modeProgram.title+'» هو '+label+'.' : ''
+    return {desk:'admissions-officer',intent:'mode',actions:[],answer:[
+      record,
+      'الدراسة الذاتية بالذكاء الاصطناعي تبدأ فور التفعيل. الدراسة بمحاضر بشري تنتظر إطلاق الدفعة وتتابع جدول محاضراتها. الرسوم والقواعد واحدة في النمطين.',
+      'ويمكن دعوة طالب الدراسة الذاتية إلى لقاء خاص مع دكتور دون تغيير نمط الدراسة.'
+    ].filter(Boolean).join('\n')}
+  }
   const installments = asksTuitionInstallment(text)
   if (context.role==='STUDENT' && (publishing.test(text) || /بواب[هة] الباحث|اعتماد الباحث|ابحاثي المنشور/.test(text))) {
     const portal=context.cards.find(c=>c.href==='/dashboard?tab=researcher')

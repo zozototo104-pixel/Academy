@@ -94,3 +94,21 @@ test('موعد الدفعة لا يحدد موعد امتحان المنتظر',
     expect(reply.answer).not.toContain('12 يناير')
   }
 })
+
+test('مقارنة النمطين لا تتحول إلى جدول محاضرات أو تقرير تقدم',()=>{
+  const contexts:CampusContext[]=[
+    {...active,programs:[{...active.programs[0],studyMode:'AI_SELF_STUDY'}]},
+    {...multi,programs:[{...multi.programs[1],studyMode:'HUMAN_LECTURER'}]},
+    {...active,role:'ADMIN',programs:[],staffSummary:'ملخص',staffFacts:{schedule:'موعد جلسة'}},
+    {...active,role:'SUPERVISOR',programs:[],staffSummary:'ملخص'},
+    {...active,role:'UNVERIFIED',programs:[],cards:[]}
+  ]
+  for(const ctx of contexts) for(const desk of ['reception','lecturer','administration','exams-appeals'] as const){
+    const reply=answerCampusQuestion({desk,question:'ما الفرق بين الدراسة الذاتية والمحاضر البشري؟',programId:ctx.programs[0]?.id},ctx)!
+    expect(reply.intent).toBe('mode')
+    expect(reply.answer).toContain('إطلاق الدفعة')
+    expect(reply.answer).toContain('الرسوم')
+    expect(reply.answer).not.toMatch(/موعد جلسة|المتبقي التخطيط/)
+    if(ctx.programs.length)expect(reply.answer).toContain(ctx.programs[0].title)
+  }
+})
