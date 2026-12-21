@@ -2,7 +2,7 @@
 import { CampusSchedule } from "./CampusSchedule";
 import { studentSchedule } from "../../lib/campus-schedule";
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from "react";
 import { InRoomAction, canOpenService, PaymentGuide, ServiceFallback, type Service } from "./CampusService";
 import {campusSuggestions} from "../../lib/campus-suggestions";
 import { visits } from "./campus-services";
@@ -151,12 +151,14 @@ type Props = {
   profile?:Profile;
   interest?:string;prior?:string;remember?:(topic:string)=>void;onInterest?:(id:string)=>void;
   desk: string; data: VisitData; program?: Program; initialQuestion?: string; questions?: string[];
+  shortcutQuestion?: string | null;
+  onShortcutConsumed?: () => void;
   openHall?: (hall:typeof halls[number],walk:boolean) => void;
   openLibrary?: (shelf: Shelf) => void;
   openService?: (service: Service) => void;
   move: (id: string, walk: boolean, question?: string) => void; canWalk: boolean;
 };
-export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,prior,remember,onInterest,desk, data, program, initialQuestion = "", questions = [], openHall, openService, openLibrary, move, canWalk }: Props) {
+export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,prior,remember,onInterest,desk, data, program, initialQuestion = "", shortcutQuestion, onShortcutConsumed, questions = [], openHall, openService, openLibrary, move, canWalk }: Props) {
   const [filter, setFilter] = useState("");
   const offers = data.cards.filter(card => card.label === "فتح طلب الالتحاق" && card.href.startsWith("/apply?program="));
   const normalize = (value: string) => value.replace(/[أإآ]/g, "ا").replace(/[ً-ْـ]/g, "").toLowerCase().trim();
@@ -231,7 +233,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,p
       scroll.scrollTop += turn.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 8;
     }
   }, [submitted, pending, tab]);
-  const ask = async (text: string, voice = false) => {
+  const ask = async (text: string, voice = false, allowServiceOpen = true) => {
     const asked = text.trim();
     if (!asked || request.current) return;
     const controller = new AbortController();
@@ -266,7 +268,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,p
         const selected=matches.length===1?matches[0]:undefined;
         if(selected?.programId) onInterest?.(selected.programId);
         remember?.(visits.find(v=>v.id===result.intent)?.label || directory.find(p=>p.id===(result.desk||desk))?.role || "");
-        if (!voice && result.intent === "register" && matches.length === 1 &&
+        if (allowServiceOpen && !voice && result.intent === "register" && matches.length === 1 &&
             /^(?:بدي|اريد|سجلني|قدملي|قدم لي|افتح لي)/.test(normalize(asked)) &&
             /التحاق|اسجل|سجلني|اقدم|قدملي|قدم لي|طلب تسجيل/.test(normalize(asked)) &&
             result.actions?.some((item: Service) => item.href === matches[0].href)) {
@@ -285,6 +287,16 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,p
       }
     }
   };
+  const submitShortcut = useEffectEvent((question: string) => {
+    onShortcutConsumed?.();
+    void ask(question, false, false);
+  });
+  useEffect(() => {
+    if (!shortcutQuestion) return;
+    // Defer until this desk is mounted. An abandoned mount cancels its send.
+    const queued = window.setTimeout(() => submitShortcut(shortcutQuestion), 0);
+    return () => window.clearTimeout(queued);
+  }, [shortcutQuestion]);
   const academicProgram = program ?? (data.programs.length === 1 ? data.programs[0] : undefined);
   const openMeetings = openHall ? () => openHall(halls.find(h=>h.id==="meetings")!,false) : undefined;
   const hall = halls.find(h=>h.id===reply?.hallId);

@@ -92,6 +92,8 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
   const transfer = useRef<{ desk: string; question: string } | null>(null);
   const [forwarded, setForwarded] = useState("");
   const [topicId, setTopicId] = useState<string | null>(null);
+  const [shortcutQuestion, setShortcutQuestion] = useState<string | null>(null);
+  const consumeShortcut = useCallback(() => setShortcutQuestion(null), []);
   const [up, setUp] = useState(false);
   const [stairs, setStairs] = useState(false);
   const [destination, setDestination] = useState<Stop | null>(null);
@@ -124,6 +126,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     enterSession("");
     chooseInterest(""); remember(""); selectProgram("");
     setForwarded("");
+    setShortcutQuestion(null);
     cancelTodayWalk();
   }, [cancelTodayWalk]);
   const { data, retry } = useVisitData(clearTransfer);
@@ -382,6 +385,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     setCollapsed(false);
     setShareLink("");
     setTopicId(null);
+    setShortcutQuestion(null);
     setShowMap(false);
     apiRef.current?.setPaused(true, person.id);
   }, [syncDirectory]);
@@ -392,6 +396,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     restoreFocusRef.current = true;
     setTalkingTo(null);
     setTopicId(null);
+    setShortcutQuestion(null);
     apiRef.current?.setPaused(false);
   }, [syncDirectory]);
 
@@ -449,12 +454,16 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     apiRef.current?.setJoystick(0, 0);
   };
 
-  const visit = (id: string) => {
+  const visit = (id: string, askShortcut = false) => {
     const person = id === "reception" ? directory[0] : id === "appeal" ? directory.find(p => p.id === "faculty-exams") : deskFor(id);
     if (!person) return;
     if (status === "ready") apiRef.current?.visit(person.id);
     openDialogue(person);
     setTopicId(id === "reception" ? null : id);
+    if (askShortcut) {
+      const question = person.topics.find(item => item.id === id)?.question ?? visits.find(item => item.id === id)?.label;
+      if (question) setShortcutQuestion(question);
+    }
   };
 
   const move = (id: string, walk: boolean, question?: string, exact=false) => {
@@ -741,7 +750,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
       <div className="grid gap-2">
         {visits.map(v => (
           <div className="flex gap-1.5" key={v.id}>
-            <button type="button" onClick={() => visit(v.id)} className="flex-1 rounded-xl border border-teal-300/25 bg-teal-900 px-2 py-2 text-sm font-bold hover:bg-teal-700">{v.label}</button>
+            <button type="button" onClick={() => visit(v.id, true)} className="flex-1 rounded-xl border border-teal-300/25 bg-teal-900 px-2 py-2 text-sm font-bold hover:bg-teal-700">{v.label}</button>
             {status === "ready" && <button type="button" onClick={() => move(deskFor(v.id)?.id ?? "reception",true)} className="rounded-xl bg-white/10 px-3 text-xs text-amber-100">دلّني مشيًا</button>}
           </div>
         ))}
@@ -1138,7 +1147,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
             openStop(room,walk);
             if (!walk && program && !hidden.includes(room.id)) pickDoorProgram(program.id);
           }} profile={profile} key={JSON.stringify([talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary}
-            interest={interestCard?.title} remember={remember} prior={prior} onInterest={chooseInterest} initialQuestion={topic?.question ?? forwarded} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
+            interest={interestCard?.title} remember={remember} prior={prior} onInterest={chooseInterest} initialQuestion={topic?.question ?? forwarded} shortcutQuestion={shortcutQuestion} onShortcutConsumed={consumeShortcut} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
           </div>
         </section>
       )}

@@ -1,0 +1,42 @@
+import { expect, test } from '@playwright/test'
+import { visits } from '../../src/lib/campus-intents'
+
+test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } })
+
+test('reception quick questions send once per explicit tap, never when merely navigating', async ({ page, baseURL }) => {
+  if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL)) {
+    throw new Error('Reception fixtures require a loopback-only preview')
+  }
+  const requests: { desk: string; question: string; programId?: string }[] = []
+  await page.route('**/api/campus/context', route => route.fulfill({ json: {
+    role: 'STUDENT', name: 'طالب تجريبي',
+    programs: [{
+      id: 'qa', title: 'برنامج تجريبي', state: 'waiting', study: false,
+      studyMode: 'HUMAN_LECTURER', humanSupervisor: false,
+    }], cards: [],
+  } }))
+  await page.route('**/api/campus/talk', route => {
+    const request = route.request().postDataJSON()
+    requests.push(request)
+    return route.fulfill({ json: {
+      source: 'records', desk: request.desk, answer: 'رد تجريبي رقم ' + requests.length,
+    } })
+  })
+  await page.goto('/campus#desk=reception', { waitUntil: 'domcontentloaded' })
+  const panel = page.getByRole('region', { name: /^حوار / })
+  await expect(panel.getByRole('tab', { name: 'المحادثة' })).toBeVisible()
+  expect(requests).toHaveLength(0)
+  for (const [i, visit] of visits.entries()) {
+    await panel.getByRole('tab', { name: 'خيارات الموظف' }).tap()
+    await panel.getByRole('button', { name: visit.label, exact: true }).tap()
+    await expect(panel.getByRole('tab', { name: 'المحادثة' })).toHaveAttribute('aria-selected', 'true')
+    await expect(panel.getByRole('log').getByText('رد تجريبي رقم ' + (i + 1), { exact: true })).toBeVisible()
+    expect(requests).toHaveLength(i + 1)
+    expect(requests[i].question.trim()).not.toHaveLength(0)
+    expect(requests[i].desk).not.toBe('reception')
+    await panel.getByRole('tab', { name: 'خيارات الموظف' }).tap()
+    await panel.getByRole('button', { name: 'خدمة أخرى من الاستقبال' }).tap()
+    await expect(panel.getByRole('tab', { name: 'المحادثة' })).toBeVisible()
+    expect(requests).toHaveLength(i + 1)
+  }
+})
