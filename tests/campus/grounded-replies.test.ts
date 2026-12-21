@@ -229,6 +229,54 @@ describe('grounded campus replies (no canned templates)', () => {
     expect(reply.answer).not.toMatch(/(^|\s)0(\s|$)/)
   })
 
+  test('abu musab criterion: changing the question changes the waiting reply', () => {
+    const notice = waiting.cards.find(c => c.label === 'تتبّع الطلب')!.detail
+    const withBill: CampusContext = { ...waiting, cards: [...waiting.cards,
+      { desk: 'finance-scholarships', programId: 'p1', title: 'فاتورة AACT-INV-9',
+        detail: 'دبلوم الإدارة · الإجمالي 1200.00 USD · المتبقي 1200.00 USD · غير مدفوعة',
+        label: 'مراجعة الفاتورة', href: '/dashboard?tab=payments&invoice=AACT-INV-9' }] }
+    const appointment = answerCampusQuestion({ desk: 'admissions-officer',
+      question: 'متى موعد إطلاق الدفعة؟', programId: 'p1' }, waiting)!
+    expect(appointment.intent).toContain('appointment')
+    expect(appointment.answer).toContain('غير مسجل')
+    expect(appointment.answer).toContain('سيصلك إشعار')
+    expect(appointment.answer).not.toContain(notice)
+    const invoices = answerCampusQuestion({ desk: 'finance-scholarships',
+      question: 'شو فواتيري؟', programId: 'p1' }, withBill)!
+    expect(invoices.answer).toContain('فاتورة AACT-INV-9')
+    expect(invoices.answer).toContain('المتبقي 1200.00 USD')
+    expect(invoices.answer).not.toContain('موعد إطلاق')
+    expect(invoices.answer).not.toContain(notice)
+    const exam = answerCampusQuestion({ desk: 'exams-appeals',
+      question: 'كم محاولة امتحان عندي؟', programId: 'p1' }, waiting)!
+    expect(exam.answer).toContain('غير مفتوح لك بعد')
+    expect(exam.answer).toContain('لا يظهر سجل محاولات')
+    expect(exam.answer).not.toContain(notice)
+    expect(new Set([appointment.answer, invoices.answer, exam.answer]).size).toBe(3)
+    // A follow-up in the same round inherits its topic, not a clarification
+    // and not the static waiting notice.
+    const examFollow = answerCampusQuestion({ desk: 'exams-appeals',
+      question: 'طيب متى بيفتح؟', programId: 'p1' }, waiting, 'كم محاولة امتحان عندي؟')!
+    expect(examFollow.intent).toContain('attempts')
+    expect(examFollow.answer).toContain('غير مفتوح لك بعد')
+    expect(examFollow.answer).toContain('غير مسجل')
+    expect(examFollow.answer).not.toContain('على شو بتسأل')
+    const appointmentFollow = answerCampusQuestion({ desk: 'admissions-officer',
+      question: 'وبعدين شو بصير؟', programId: 'p1' }, waiting, 'متى موعد إطلاق الدفعة؟')!
+    expect(appointmentFollow.intent).toContain('appointment')
+    expect(appointmentFollow.answer).toContain('سيصلك إشعار')
+    expect(appointmentFollow.answer).not.toContain('على شو بتسأل')
+    // The same attempts question for an active account reads its real balance.
+    const activeExam = answerCampusQuestion({ desk: 'exams-appeals',
+      question: 'كم محاولة بقيت لي؟', programId: 'p1' },
+      { ...active, cards: [...active.cards,
+        { desk: 'exams-appeals', programId: 'p1', title: 'دبلوم الإدارة',
+          detail: 'رصيد محاولاتك المتبقي 2 محاولة', label: 'امتحانات البرنامج',
+          href: '/dashboard/program/p1?section=exams' }] })!
+    expect(activeExam.answer).toContain('رصيد محاولاتك المتبقي 2 محاولة')
+    expect(activeExam.answer).not.toContain('غير مفتوح لك بعد')
+  })
+
   test('grant list does not append the full procedure unless asked how', () => {
     const list = answerCampusQuestion({ desk: 'finance-scholarships',
       question: 'شو في منح متاحة؟' }, guest)!

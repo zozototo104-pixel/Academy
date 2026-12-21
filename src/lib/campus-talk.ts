@@ -548,7 +548,22 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         (inherit && priorInvoice && !priorGrant)
       const asksSwitch = /تحويل|احول|اتحول|انتقل|تبديل|اغير.*(?:نمط|مسار)|بدل البشري/.test(text)
       const asksStatus = /حالة طلب|طلبي|مقعدي|انتظار|اطلاق الدفعه|إطلاق الدفعة|كيف اسجل|كيف التحق/.test(text)
-      const ambiguousFollow = bareFollow && !asksGrant && !asksInvoice && !asksSwitch && !asksStatus
+      // Abu Musab criterion: the bubble must answer the question asked from
+      // the record, never restate the waiting notice shown before the press.
+      // Appointment, invoices and exam eligibility are separate facts, and a
+      // follow-up in the same round inherits its own topic.
+      const priorExam = /محاول|امتحان|اختبار|التماس/.test(priorText)
+      const priorAppointment = /موعد|متى|متي/.test(priorText) &&
+        /اطلاق|دفع[ةه]|تبدا|تبدأ|انتظار/.test(priorText)
+      const examFollow = bareFollow && priorExam && !priorGrant && !priorInvoice && !priorOtherProgram &&
+        ['exams-appeals','admissions-officer','reception'].includes(query.desk)
+      const appointmentFollow = bareFollow && priorAppointment && !priorOtherProgram && followDesk
+      const asksAppointment = (/موعد|متى|متي|امتى/.test(text) &&
+          /اطلاق|دفع[ةه]|تبدا|تبدأ|بداي[ةه]|انتظار|يفتح|بيفتح/.test(text)) ||
+        appointmentFollow || (examFollow && /موعد|متى|متي|يفتح|بيفتح/.test(text))
+      const asksExam = topics.some(t=>t.id==='appeal') || examFollow
+      const ambiguousFollow = bareFollow && !asksGrant && !asksInvoice && !asksSwitch && !asksStatus &&
+        !asksAppointment && !asksExam
       const grants = asksGrant ? context.cards.filter(c => c.programId === record.id &&
         ['مراجعة المنحة','منحة ممتلئة'].includes(c.label)) : []
       const bills = asksInvoice ? own.filter(c=>['مراجعة الفاتورة','سجل المدفوعات'].includes(c.label)) : []
@@ -589,8 +604,36 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
             : 'لا تظهر فاتورة مدفوعة في سجلك لهذا البرنامج، فلا يوجد مبلغ مدفوع لاسترداده. الاسترداد لا يُعتمد تلقائيًا.'] : []),
         ] })
       }
-      const otherTopics = topics.filter(t=>!['scholarship','pay','where','installments'].includes(t.id))
-      if (asksStatus || (!sections.length && !otherTopics.length)) sections.push({ at: at(/حالة طلب|طلبي|مقعدي|انتظار|اطلاق|إطلاق|كيف اسجل|كيف التحق/),
+      const otherTopics = topics.filter(t=>!['scholarship','pay','where','installments','appeal'].includes(t.id))
+      if (asksAppointment) {
+        const launchDetail = tracking?.detail ?? ''
+        const launchDateRecorded = /\d/.test(launchDetail) &&
+          /يناير|فبراير|مارس|ابريل|أبريل|مايو|يونيو|يوليو|اغسطس|أغسطس|سبتمبر|اكتوبر|أكتوبر|نوفمبر|ديسمبر|\d{1,2}[\/-]\d{1,2}/.test(launchDetail)
+        sections.push({ at: at(/موعد|متى|متي|امتى/), lines: launchDateRecorded
+          ? ['موعد إطلاق دفعة «'+record.title+'» المسجل في سجلك: '+launchDetail,
+             'عند الإطلاق سيصلك إشعار وتبدأ الدراسة من حسابك.']
+          : record.state === 'waiting'
+          ? ['موعد إطلاق دفعة «'+record.title+'» غير مسجل في سجلك حتى الآن، فلا أذكر لك تاريخًا غير مؤكد.',
+             launchDetail.includes('لا يوجد حجز مقعد')
+               ? 'المسار البشري بانتظار التجهيز أو إطلاق الدفعة، ولا حجز مقعد مسجل لك حتى الآن.'
+               : 'مقعدك محفوظ في الدفعة بانتظار اكتمالها وإطلاقها.',
+             'الخطوة التالية: عند تحديد الموعد وإطلاق الدفعة سيصلك إشعار وتبدأ الدراسة من حسابك؛ تابع حالة طلبك من القبول.']
+          : record.state === 'unpaid'
+          ? ['موعد بدء «'+record.title+'» غير مسجل في سجلك حتى الآن.',
+             review ? 'يبدأ بعد تأكيد السداد وتفعيل الطلب؛ تابع حالة فاتورتك من المالية.'
+               : 'يبدأ بعد إتمام السداد وتفعيل الطلب؛ راجع فاتورتك من المالية.']
+          : [title, tracking ? tracking.detail : status] })
+      }
+      if (asksExam) sections.push({ at: topics.some(t=>t.id==='appeal') ? at(/امتحان|اختبار|التماس|محاول/) : 0,
+        lines: ['الامتحانات والالتماسات: ' + (review
+          ? 'الامتحان غير مفتوح لك بعد في '+title+'، لأن تأكيد السداد وتفعيل البرنامج لم يكتملا. لا يظهر سجل محاولات لحسابك في هذا البرنامج، فلا يوجد عدد محاولات مسجل أذكره لك. بعد التفعيل تظهر أهليتك ومحاولاتك داخل البرنامج.'
+          : record.state === 'waiting'
+          ? 'الامتحان غير مفتوح لك بعد في '+title+'، لأن الدراسة لم تبدأ قبل إطلاق الدفعة. لا يظهر سجل محاولات لحسابك في هذا البرنامج، فلا يوجد عدد محاولات مسجل أذكره لك. بعد إطلاق الدفعة وتفعيل تسجيلك تظهر أهليتك ومحاولاتك داخل البرنامج.'
+          : record.state === 'unpaid'
+          ? 'الامتحان غير مفتوح لك بعد في '+title+'، لأن السداد وتفعيل الطلب لم يكتملا. لا يظهر سجل محاولات لحسابك في هذا البرنامج، فلا يوجد عدد محاولات مسجل أذكره لك. بعد التفعيل تظهر أهليتك ومحاولاتك داخل البرنامج.'
+          : status)] })
+      if ((asksStatus && !asksAppointment && !asksExam) ||
+          (!sections.length && !otherTopics.length)) sections.push({ at: at(/حالة طلب|طلبي|مقعدي|انتظار|اطلاق|إطلاق|كيف اسجل|كيف التحق/),
         lines: [title, tracking ? tracking.detail : status,
           record.state === 'waiting' ? 'عند إطلاق الدفعة سيصلك إشعار وتبدأ الدراسة من حسابك.' :
           record.state === 'unpaid' ? 'راجع فاتورتك من المالية لإتمام السداد وتفعيل الطلب.' : ''] })
@@ -604,21 +647,25 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
         ...grants.filter(c=>c.label==='مراجعة المنحة').map(action),
         ...bills.map(action), ...waiverBills.map(action),
         ...(switchCard ? [action(switchCard)] : []),
-        ...(asksStatus && tracking ? [action(tracking)] : []),
+        ...((asksStatus || asksAppointment) && tracking ? [action(tracking)] : []),
       ].filter((item,index,all)=>all.findIndex(other=>other.href===item.href && other.label===item.label)===index)
       const topicIntent = (topic: typeof otherTopics[number]) =>
         topic.id === 'appeal' && /محاول/.test(text) ? 'attempts' : topic.id
       return { desk: asksGrant || asksInvoice ? 'finance-scholarships'
+          : asksExam && !asksSwitch ? 'exams-appeals'
           : otherTopics.length && !asksSwitch ? otherTopics[0].desk
           : ambiguousFollow ? query.desk : 'admissions-officer',
         intent: [asksGrant && 'scholarship', asksInvoice && 'payment-history', asksSwitch && 'switch-study',
+          asksAppointment && 'appointment',
+          asksExam && (/محاول/.test(text) || examFollow ? 'attempts' : 'appeal'),
           ...otherTopics.map(topicIntent),
           ambiguousFollow && 'clarify',
-          !asksGrant && !asksInvoice && !asksSwitch && !otherTopics.length && !ambiguousFollow && 'status']
+          !asksGrant && !asksInvoice && !asksSwitch && !asksAppointment && !asksExam &&
+            !otherTopics.length && !ambiguousFollow && 'status']
           .filter(Boolean).join('+'),
         answer: sections.flatMap(section=>section.lines).join('\n'),
         actions: relevantActions.length ? relevantActions
-          : otherTopics.length || ambiguousFollow ? []
+          : otherTopics.length || ambiguousFollow || asksExam ? []
           : [{label:'متابعة الطلب',href:'/apply?tab=track'}] }
     }
     if (record.state && /مواعيدي|جدول دراستي/.test(text)) {
