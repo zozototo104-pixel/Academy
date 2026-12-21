@@ -39,6 +39,7 @@ import { useCampusToday } from "./use-campus-today";
 import { fetchTodaySnapshot, recheckTodayArrival } from "./campus-today-response";
 import { taskKey, type CampusTodayTask } from "./campus-today-tasks";
 import { walkCampusTask } from "./campus-guided-walk";
+import { createContextRecovery } from "./campus-context-recovery";
 
 type Status = "loading" | "ready" | "simple" | "error";
 
@@ -74,6 +75,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
   const [shareLink, setShareLink] = useState("");
   const lastDeskHash = useRef<string | null>(null);
   const [degraded, setDegraded] = useState<string[]>([]);
+  const [contextRecovering, setContextRecovering] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const missingVisitor = degraded.includes(`${CAMPUS_VISITOR_MODEL}.glb`);
   const missingReception = degraded.includes("campus-receptionist.glb");
@@ -238,23 +240,39 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     const useFallback = () => {
       if (cancelled) return;
       cancelled = true;
+      recovery.dispose();
       canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
+      setContextRecovering(false);
       setShowMap(false);
       setStatus("error");
       releaseScene();
     };
+    // A transient context loss (phone GPU pressure, e.g. opening the map
+    // over the still-rendering scene) restores itself; the scene already
+    // handles restore. Only fall back to light mode if it never returns.
+    const recovery = createContextRecovery({
+      onRecovered: () => { if (!cancelled) setContextRecovering(false); },
+      onExpired: useFallback,
+    });
     const onContextLost = (event: Event) => {
       event.preventDefault();
-      // Give the renderer its own context-loss callback before releasing it.
-      queueMicrotask(useFallback);
+      if (cancelled) return;
+      setContextRecovering(true);
+      recovery.lost();
     };
+    const onContextRestored = () => { recovery.restored(); };
     const stopForDirectory = () => {
       cancelled = true;
+      recovery.dispose();
       canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
+      setContextRecovering(false);
       releaseScene(false);
     };
     releaseForDirectory.current = stopForDirectory;
     canvas.addEventListener("webglcontextlost", onContextLost);
+    canvas.addEventListener("webglcontextrestored", onContextRestored);
     // three.js is fetched here and nowhere else, so /campus is the only
     // route that ever pays for the 3D bundle.
     (async () => {
@@ -293,7 +311,9 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     })().catch(useFallback);
     return () => {
       cancelled = true;
+      recovery.dispose();
       canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
       if (releaseForDirectory.current === stopForDirectory) releaseForDirectory.current = null;
       releaseScene();
     };
@@ -881,6 +901,11 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
         </div>
       </header>
 
+      {contextRecovering && status === "ready" && (
+        <div role="status" className="absolute inset-x-2 top-20 z-40 mx-auto w-fit max-w-[95%] rounded-xl bg-[#0d1628]/95 px-3 py-2 text-xs font-bold text-sky-100 sm:top-24">
+          توقّف العرض ثلاثي الأبعاد لحظيًا، جارٍ استرداده…
+        </div>
+      )}
       {degraded.length > 0 && status === "ready" && !showMap && !talkingTo && (
         <div role="alert" className="absolute inset-x-2 top-20 z-30 mx-auto flex w-fit max-w-[95%] items-center gap-2 rounded-xl bg-[#2a1f08]/95 px-2 py-1 text-xs text-amber-100 sm:top-24">
           <span>
