@@ -103,3 +103,26 @@ test('requested public requirements are read only for open visible programmes', 
   `], {cwd:process.cwd(),stderr:'pipe'})
   expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
 })
+
+test('targeted public catalogue finds programmes beyond its cap and keeps both sides of a comparison', () => {
+  const p = Bun.spawnSync([process.execPath, '-e', String.raw`
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+    const row={titleEn:null,category:'DIPLOMA',credentialType:null,active:true,registrationStatus:'OPEN',admissionRules:{}}
+    mock.module('@/lib/db',()=>({db:{program:{findMany:async () => [
+      ...Array.from({length:16},(_,i)=>({...row,slug:'sample-'+i,titleAr:'دبلوم إدارة '+i})),
+      {...row,slug:'crisis',titleAr:'إدارة الأزمات'},
+      {...row,slug:'closed',titleAr:'التخصص المخفي',registrationStatus:'CLOSED'},
+    ]}}}))
+    const {readCampusCatalogFacts}=await import('./src/lib/campus-catalog-facts.ts')
+    assert.equal((await readCampusCatalogFacts()).programs.some(x=>x.title==='إدارة الأزمات'),false)
+    const comparison=await readCampusCatalogFacts({focusTitles:['دبلوم ادارة','إدَارة الأزمات']})
+    assert.equal(comparison.programs[1].title,'إدارة الأزمات')
+    assert.equal(comparison.programs.length,12)
+    assert.equal(comparison.truncated,true)
+    assert.deepEqual(comparison.search,{matched:2,unmatched:0})
+    const absent=await readCampusCatalogFacts({focusTitles:['التخصص المخفي','غير موجود']})
+    assert.deepEqual(absent,{status:'ok',programs:[],truncated:false,search:{matched:0,unmatched:2}})
+  `], {cwd:process.cwd(),stderr:'pipe'})
+  expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
+})

@@ -14,13 +14,16 @@ type ProgramFact = Readonly<{
   publishedAdmissionRequirements?: NonNullable<ReturnType<typeof publicCampusStudyRequirements>>
 }>
 export type CampusCatalogRead =
-  | { status: 'ok'; programs: ProgramFact[]; truncated: boolean }
+  | { status: 'ok'; programs: ProgramFact[]; truncated: boolean; search?: { matched: number; unmatched: number } }
   | { status: 'unavailable' }
 
 /** Public admissions offerings, not a student's application or entitlement.
  * No curriculum, staff data, application record, or claim of a reserved seat.
  */
-export async function readCampusCatalogFacts(options?: { includeAdmissionRequirements?: boolean }): Promise<CampusCatalogRead> {
+export async function readCampusCatalogFacts(options?: {
+  includeAdmissionRequirements?: boolean
+  focusTitles?: readonly string[]
+}): Promise<CampusCatalogRead> {
   try {
     const rows = await db.program.findMany({
       where: {
@@ -46,9 +49,12 @@ export async function readCampusCatalogFacts(options?: { includeAdmissionRequire
       row.slug !== 'launch-quality-diagnostic-program' && !row.titleAr.startsWith('برنامج جودة رحلة كاملة QA') &&
       !row.titleEn?.startsWith('QA Full Journey Program') &&
       (row.slug !== ACADEMIC_RESEARCHER_SLUG || isAcademicResearchIntakeOpen(row)))
+    const target = options?.focusTitles === undefined ? null : targetCatalogue(visible, options.focusTitles)
+    const matching = target?.rows ?? visible
     return {
-      status: 'ok', truncated: visible.length > LIMIT,
-      programs: visible.slice(0, LIMIT).map(row => {
+      status: 'ok', truncated: matching.length > LIMIT,
+      ...(target ? { search: target.search } : {}),
+      programs: matching.slice(0, LIMIT).map(row => {
         // Use the same normalized override as the public programme page;
         // its category fallback is a study track, not a calendar duration.
         const profile = academicProfileFromRules(parseAdmissionRules(row.admissionRules))
@@ -71,4 +77,36 @@ export async function readCampusCatalogFacts(options?: { includeAdmissionRequire
   } catch {
     return { status: 'unavailable' }
   }
+}
+
+function normalizedTitle(value: string) {
+  return value.normalize('NFKC').toLowerCase().replace(/[أإآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/[\p{M}ـ]/gu, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+}
+
+function targetCatalogue<T extends { titleAr: string; titleEn: string | null }>(rows: T[], titles: readonly string[]) {
+  const targets = [...new Set(titles.slice(0, 3)
+    .map(title => normalizedTitle(title.slice(0, 120)))
+    .filter(title => title.length >= 3 && title.split(' ').length <= 8))]
+  const indexed = rows.map(row => ({
+    row, names: [normalizedTitle(row.titleAr), normalizedTitle(row.titleEn ?? '')],
+  }))
+  const matches = targets.map(title => {
+    const words = title.split(' ')
+    const ranked = indexed.flatMap(item => {
+      const exact = item.names.some(name => name === title)
+      const phrase = item.names.some(name => (' ' + name + ' ').includes(' ' + title + ' '))
+      const allWords = item.names.some(name => words.every(word => (' ' + name + ' ').includes(' ' + word + ' ')))
+      return exact || phrase || allWords ? [{ row: item.row, rank: exact ? 3 : phrase ? 2 : 1 }] : []
+    })
+    return ranked.sort((a, b) => b.rank - a.rank).map(item => item.row)
+  })
+  const found = matches.filter(list => list.length > 0)
+  const result = new Set<T>()
+  // Give each comparison subject a chance before filling remaining slots.
+  const depth = Math.max(0, ...found.map(list => list.length))
+  for (let index = 0; index < depth; index++)
+    for (const list of found) if (list[index]) result.add(list[index])
+  return { rows: [...result], search: { matched: found.length, unmatched: targets.length - found.length } }
 }
