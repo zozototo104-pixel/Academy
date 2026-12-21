@@ -84,6 +84,9 @@ export async function POST(req: NextRequest) {
       const answer = await composeStudyRecord(userText, record)
       if (!answer) return NextResponse.json({
         error: 'تعذّر إعداد رد المشرف الذكي من سجلك الآن. أعد المحاولة.',
+        code: 'STUDY_RECORD_AI_UNAVAILABLE',
+        // Separate, opt-in record view. Never persist this as an assistant turn.
+        record: record.answer,
       }, {status:503,headers})
       await recordAiUsage({userId:user.id,provider:'MODEL_ROUTER_OR_FALLBACK',model:'ACADEMIC_SUPERVISOR',
         taskType:'CHAT',inputText:userText,outputText:answer})
@@ -92,9 +95,9 @@ export async function POST(req: NextRequest) {
         db.chatMessage.create({data:{...base,role:'user',content:userText}}),
         db.chatMessage.create({data:{...base,role:'assistant',content:answer}}),
       ])
-      const meta={messageId:saved.id,agent:'ACADEMIC_SUPERVISOR',engine:'MODEL_ROUTER_OR_FALLBACK',source:'ai'}
+      const meta={messageId:saved.id,agent:'ACADEMIC_SUPERVISOR',engine:'MODEL_ROUTER_OR_FALLBACK',source:'ai',kind:'STUDY_RECORD'}
       if(stream===true && chatMode==='TEXT'){
-        return new Response([JSON.stringify({type:'chunk',text:answer}),JSON.stringify({type:'done',...meta}),''].join('\n'),
+        return new Response([JSON.stringify({type:'chunk',text:answer,kind:meta.kind}),JSON.stringify({type:'done',...meta}),''].join('\n'),
           {headers:{...headers,'Content-Type':'application/x-ndjson; charset=utf-8'}})
       }
       return NextResponse.json({reply:answer,...meta},{headers})

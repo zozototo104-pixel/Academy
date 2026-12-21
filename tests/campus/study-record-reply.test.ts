@@ -61,6 +61,7 @@ test('platform chat uses the authorized program in text, streamed and voice repl
       assert.equal(res.status,200)
       const events=(await res.text()).trim().split('\\n').map(s=>JSON.parse(s))
       const answer=events[0].text??events[0].reply
+      assert.ok(events.every(event=>event.kind==='STUDY_RECORD'))
       assert.equal(events.at(-1).source,'ai')
       assert.match(answer,/بالنسبة للمحاولات/)
       assert.ok(answer.includes('الفيزياء المتبقي '+remaining))
@@ -72,7 +73,16 @@ test('platform chat uses the authorized program in text, streamed and voice repl
     assert.equal((await ask({programId:'غير متاح'})).status,403)
     assert.equal(providerCalls,3)
     down=true
-    assert.equal((await ask()).status,503)
+    for (const opts of [{stream:true},{mode:'VOICE'}]){
+      const outage=await ask(opts)
+      assert.equal(outage.status,503)
+      assert.match(outage.headers.get('cache-control'),/no-store/)
+      const body=await outage.json()
+      assert.equal(body.code,'STUDY_RECORD_AI_UNAVAILABLE')
+      assert.ok(body.record.includes('الفيزياء المتبقي '+remaining))
+      assert.doesNotMatch(body.record,/روبوت|الفاتورة/)
+      assert.equal(body.reply,undefined)
+    }
     assert.equal(writes.length,6)
   `])
   if (run.exitCode) throw Error(run.stderr.toString())
