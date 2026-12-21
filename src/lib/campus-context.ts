@@ -15,6 +15,7 @@ import { visibleProgressUnits, unitProgress } from './unit-progress'
 import { isStudyAdmission, pendingAdmissionStatuses } from './admission-stats'
 import { parseStudentStudyMode, isHumanLecturerAdmission } from '@/lib/study-mode-choice'
 import { resolveAdmissionRequiredDocuments } from '@/lib/admission-required-documents'
+import { extractAdmissionDocumentReplacement } from '@/lib/admission-document-replacement'
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
 import { db } from '@/lib/db'
 import { getSessionUserForStatus } from '@/lib/auth'
@@ -269,9 +270,9 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
           { OR: [{ admissionId: { not: null } }, { enrollmentId: { not: null } }] },
         ] : []),
       ],
-      status: { in: statuses }, refundClaim: null,
+      status: { in: statuses },
     },
-    select: { proofs: { orderBy: { createdAt: 'desc' }, take: 1, select: { status: true } },
+    select: { refundClaim: { select: { refundRequest: { select: { status: true, dueCents: true, currency: true, dueBy: true } } } }, proofs: { orderBy: { createdAt: 'desc' }, take: 1, select: { status: true } },
       status:true, receiptNo:true, invoiceNo: true, waiverStatus: true, amount: true, amountCents: true, currency: true, admissionId: true,
       enrollmentId: true, enrollment: { select: { userId: true, programId: true, program: { select: { titleAr: true } } } } },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 21,
@@ -280,8 +281,9 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     db.admissionApplication.findMany({
       where: studentAdmissionOwnershipWhere(user),
       select: {
-        id: true, programId: true, program: true, status: true, supervisionMode: true, studyModeChoice:true, deferredStudyProgramId:true,
-        programRef: { select: { slug: true, category: true } },
+        id: true, programId: true, program: true, status: true, supervisionMode: true, studyModeChoice:true, deferredStudyProgramId:true, notes: true,
+        files: { select: { docType: true } },
+        programRef: { select: { slug: true, category: true, admissionRules: true } },
         supervisor: { select: { id:true, name: true, status: true, role: true } },
         learningWaitingRegistration: { select: { userId: true, programId: true, activatedAt: true, releasedAt: true } },
       },
@@ -364,7 +366,13 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       desk: 'finance-scholarships', title: 'فاتورة ' + invoice.invoiceNo, proofPending,
       waiver: invoice.status !== 'UNPAID' ? undefined : invoice.waiverStatus === 'REQUESTED' ? 'REQUESTED' : invoice.waiverStatus === 'VERIFIED' ? 'VERIFIED' : undefined,
       detail: [application?.program || registered?.program.titleAr, amount.toFixed(2) + ' ' + invoice.currency,
-        invoice.status === 'PAID' ? 'مدفوعة' + (invoice.receiptNo ? ' · إيصال ' + invoice.receiptNo : '') :
+        invoice.status === 'PAID' ? 'مدفوعة' + (invoice.receiptNo ? ' · إيصال ' + invoice.receiptNo : '') +
+          (invoice.refundClaim?.refundRequest ? ' · ' + (({
+            REQUESTED: 'طلب الاسترداد قيد مراجعة الإدارة ولم يُصرف بعد',
+            APPROVED: 'اعتُمد طلب الاسترداد وبانتظار الصرف' + (invoice.refundClaim.refundRequest.dueBy ? ' حتى ' + new Date(invoice.refundClaim.refundRequest.dueBy).toLocaleDateString('ar', { timeZone: 'Asia/Gaza' }) : ''),
+            PAID: 'صُرف الاسترداد ' + (invoice.refundClaim.refundRequest.dueCents / 100).toFixed(2) + ' ' + invoice.refundClaim.refundRequest.currency,
+            REJECTED: 'رُفض طلب الاسترداد وبقي الإيصال قائمًا',
+          } as Record<string,string>)[invoice.refundClaim.refundRequest.status] ?? 'حالة طلب الاسترداد ' + invoice.refundClaim.refundRequest.status) : '') :
         invoice.status === 'WAIVED' ? 'مُعفاة' :
         proof ? proof.label + '. ' + proof.detail :
         invoice.waiverStatus === 'VERIFIED' ? 'تم التحقق من الكود بانتظار اعتماد الإدارة' :
@@ -588,6 +596,19 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       detail: reserved ? 'مقعد انتظار بانتظار إطلاق الدفعة' : [
         applicationLabels[app.status] ?? 'راجع حالة الطلب',
         prePlan ? 'المسار البشري بانتظار التجهيز أو إطلاق الدفعة؛ لا يوجد حجز مقعد حتى الآن.' : '',
+        ...(() => {
+          if (!['UPLOADING_DOCUMENTS','STAGED','PENDING','DOCUMENTS_NEED_REPLACEMENT'].includes(app.status)) return []
+          const docs = resolveAdmissionRequiredDocuments({ slug: app.programRef?.slug, category: app.programRef?.category, admissionRules: app.programRef?.admissionRules })
+          const uploaded = new Set((app.files ?? []).map(f => f.docType))
+          const missing = docs.requiredDocs.filter(doc => !uploaded.has(doc.type))
+          const replacement = app.status === 'DOCUMENTS_NEED_REPLACEMENT' ? extractAdmissionDocumentReplacement(app.notes) : null
+          const replacementLabels = replacement?.docTypes.map(type => docs.allKnownDocs.find(doc => doc.type === type)?.label ?? type) ?? []
+          return [
+            missing.length ? 'الوثائق الناقصة: ' + missing.map(doc => doc.label).join('، ') : '',
+            replacementLabels.length ? 'المطلوب استبدال: ' + replacementLabels.join('، ') : '',
+            replacement?.note ? 'ملاحظة الإدارة: ' + replacement.note : '',
+          ].filter(Boolean)
+        })(),
       ].filter(Boolean).join(' · '),
       href: '/apply?tab=track', label: 'تتبّع الطلب' })
   }
@@ -679,6 +700,23 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const own = enrollments.filter(e => canReadEnrollmentStudy(e) && (!selectedProgramId || e.programId === selectedProgramId))
     const deadlines = today && own.some(e=>canModifyEnrollmentStudy(e))
       ? await (await import('./student-assignments')).studentAssignments(user) : []
+    const extensions = own.length ? await db.programExtensionRequest.findMany({
+      where: { userId: user.id, enrollmentId: { in: own.map(e => e.id) } },
+      select: { enrollmentId: true, programId: true, semester: true, status: true, requestedDays: true, grantedDays: true, validUntil: true, adminNote: true },
+      orderBy: { createdAt: 'desc' }, take: 5,
+    }).catch(() => []) : []
+    for (const request of extensions) {
+      const enrollment = own.find(e => e.id === request.enrollmentId)
+      if (!enrollment || enrollment.programId !== request.programId) continue
+      cards.push({ desk: 'admissions-officer', programId: request.programId, title: enrollment.program.titleAr,
+        detail: 'طلب ' + (request.semester ? 'تجديد الفصل ' + request.semester : 'تجديد أو تمديد البرنامج') + ': ' +
+          (({ PENDING: 'قيد مراجعة الإدارة', APPROVED: 'معتمد', REJECTED: 'مرفوض' } as Record<string,string>)[request.status] ?? request.status) +
+          ' · المدة المطلوبة ' + request.requestedDays + ' يومًا' +
+          (request.grantedDays != null ? ' · المدة المعتمدة ' + request.grantedDays + ' يومًا' : '') +
+          (request.validUntil ? ' · سارٍ حتى ' + date.format(request.validUntil) : '') +
+          (request.adminNote ? ' · ملاحظة الإدارة: ' + request.adminNote : ''),
+        label: 'حالة طلب التجديد أو التمديد', href: programLink(request.programId) })
+    }
     const appeals = own.length ? await db.reopenAppeal.findMany({
       where: { userId: user.id, enrollmentId: { in: own.map(e => e.id) } },
       select: { enrollmentId: true, unitId:true, semester: true, status: true, decisionDeadline: true },

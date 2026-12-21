@@ -45,7 +45,7 @@ describe('campus context isolation', () => {
         }},
         thesisSubmission:{findMany:async q=>{
           assert.equal(q.where.userId,'s1')
-          assert.deepEqual(q.where.admissionId.in,busyPrograms?['a1','a2']:['a1'])
+          assert.deepEqual(q.where.admissionId.in,busyPrograms?['a1','a2']:q.where.admissionId.in.includes('a4')?['a1','a4']:['a1'])
           assert.equal(q.select.defenseMeetingUrl,undefined)
           return [{admissionId:'a1',status:'NEEDS_REVISION',defenseMeetingUrl:'hidden'},{admissionId:'a8',status:'other'}]
         }},
@@ -66,11 +66,11 @@ describe('campus context isolation', () => {
         }},
         payment:{findMany:async q=>{
           assert.equal(q.take,21)
-          assert.equal(q.where.refundClaim,null)
+          assert.equal(q.where.refundClaim,undefined)
           if(q.where.status.in.includes('PAID')){
             assert.deepEqual(q.where.status.in,['PAID','WAIVED'])
             assert.equal(q.where.AND[0].userId,'s1')
-            return includeFinanceFixtures ? Array.from({length:21},(_,i)=>({invoiceNo:'new'+i,status:'PAID',admissionId:'a1',currency:'USD',amountCents:100})).slice(0,q.take) : []
+            return includeFinanceFixtures ? Array.from({length:21},(_,i)=>({invoiceNo:'new'+i,status:'PAID',admissionId:'a1',currency:'USD',amountCents:100,...(i===0?{refundClaim:{refundRequest:{status:'REQUESTED',dueCents:7000,currency:'USD',dueBy:new Date('2099-01-01')}}}:i===1?{refundClaim:{refundRequest:{status:'REJECTED',dueCents:7000,currency:'USD'}}}:i===2?{refundClaim:{refundRequest:{status:'PAID',dueCents:7000,currency:'USD'}}}:{})})).slice(0,q.take) : []
           }
           assert.deepEqual(q.where.status.in,['UNPAID'])
           if(manyUnpaid) return Array.from({length:21},(_,i)=>({invoiceNo:'open'+i,status:'UNPAID',admissionId:'a1',currency:'USD',amountCents:100})).slice(0,q.take)
@@ -114,6 +114,7 @@ describe('campus context isolation', () => {
           return assessments.filter(r=>q.where.admissionId.in.includes(r.admissionId)).slice(0,q.take).map(r=>({...r,attempts:[]}))
         }},
         reopenAppeal:{findMany:()=>{ if(!manyInstallments) throw Error('not mocked'); return Promise.resolve([]) }},
+        programExtensionRequest:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{enrollmentId:'en1',programId:'p1',semester:null,status:'PENDING',requestedDays:30}] }},
         tuitionInstallmentAppeal:{findMany:async q=>{
           assert.equal(q.take,6)
           if(!manyInstallments) return []
@@ -185,6 +186,10 @@ describe('campus context isolation', () => {
       includeFinanceFixtures = true
       const scoped = await readCampusContext()
       assert.equal(scoped.cards.filter(c=>c.label==='سجل المدفوعات').length,20)
+      assert.ok(scoped.cards.find(c=>c.title==='فاتورة new0')?.detail.includes('طلب الاسترداد قيد مراجعة الإدارة ولم يُصرف بعد'))
+      assert.ok(scoped.cards.find(c=>c.title==='فاتورة new1')?.detail.includes('رُفض طلب الاسترداد وبقي الإيصال قائمًا'), scoped.cards.find(c=>c.title==='فاتورة new1')?.detail)
+      assert.ok(scoped.cards.find(c=>c.title==='فاتورة new2')?.detail.includes('صُرف الاسترداد'))
+      assert.ok(scoped.cards.some(c=>c.label==='حالة طلب التجديد أو التمديد' && c.detail.includes('قيد مراجعة الإدارة') && c.detail.includes('30 يومًا')))
       assert.ok(scoped.cards.some(c=>c.title==='فواتير مدفوعة أو معفاة أقدم غير معروضة هنا'))
       assert.ok(!scoped.cards.some(c=>c.title==='فواتير غير مدفوعة أقدم غير معروضة هنا'))
       assert.equal(scoped.cards.find(c=>c.label==='مراجعة الفاتورة')?.title,'فاتورة I&1')
@@ -285,7 +290,14 @@ describe('campus context isolation', () => {
       assert.equal((await readCampusContext()).programs[0].admissionId,undefined)
       applications=[{...app,supervisionMode:'AI'}]
       assert.equal((await readCampusContext()).programs[0].admissionId,undefined)
-      applications=[app,{...app,id:'a4',programRef:null,programId:'p3',status:'UNDER_REVIEW'}]
+      applications=[app,{...app,id:'a4',program:'Course C',programId:'p3',status:'DOCUMENTS_NEED_REPLACEMENT',
+        programRef:{slug:'course-c',category:'DIPLOMA',admissionRules:{requiredDocuments:['DEGREE','ID']}},
+        files:[{docType:'ID'}],
+        notes:'---AACT_DOCUMENT_REPLACEMENT_REQUEST---\\n'+JSON.stringify({note:'الصورة غير واضحة',docTypes:['DEGREE'],previousStatus:'UNDER_REVIEW',requestedAt:'2099-01-01\'})+'\\n---END_AACT_DOCUMENT_REPLACEMENT_REQUEST---'}]
+      const documentCard=(await readCampusContext()).cards.find(c=>c.programId==='p3' && c.desk==='admissions-officer')
+      assert.ok(documentCard?.detail.includes('مطلوب استبدال مستندات'))
+      assert.ok(documentCard?.detail.includes('الوثائق الناقصة'))
+      assert.ok(documentCard?.detail.includes('الصورة غير واضحة'))
       const applicant=(await readCampusContext()).programs.find(p=>p.id==='p3')
       assert.equal(applicant.applicantOnly,true)
       assert.equal(applicant.admissionId,undefined)
