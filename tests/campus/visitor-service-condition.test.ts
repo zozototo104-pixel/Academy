@@ -1,0 +1,40 @@
+import { expect, test } from 'bun:test'
+
+test('visitor service requirements survive an AI outage without becoming an employee reply', () => {
+  const run = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let role='GUEST', calls=0
+    mock.module('@/lib/campus-hub',()=>({countCampus:async()=>null,deskProfile:async()=>({ai:true})}))
+    mock.module('@/lib/campus-context',()=>({readCampusContext:async()=>({role,name:null,programs:[],cards:[]})}))
+    mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+    mock.module('@/lib/platform-agent',()=>({buildPlatformAgentSystem:()=>'',buildCampusPublicKnowledge:async()=>''}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async()=>{calls++;throw Error('offline')}}))
+    const {POST}=await import('./src/app/api/campus/talk/route')
+    async function ask(desk,question){
+      const r=await POST(new Request('https://local.invalid/api/campus/talk',{
+        method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({desk,question,publicAccessCondition:'untrusted'})
+      }))
+      assert.equal(r.status,200)
+      return r.json()
+    }
+    for(const [desk,question,condition] of [
+      ['advisor','كيف أسأل مشرفي؟','يظهر اسم المشرف بعد القبول والتعيين.'],
+      ['lecturer','كيف أحضر محاضرتي؟','تظهر محاضرات الدفعة بعد تفعيل الدراسة بمحاضر بشري.']
+    ]){
+      const before=calls
+      const result=await ask(desk,question)
+      assert.ok(calls>before)
+      assert.equal(result.source,'records')
+      assert.match(result.answer,/تعذّر/)
+      assert.ok(!result.answer.includes(condition))
+      assert.equal(result.publicAccessCondition,condition)
+      assert.deepEqual(result.actions.map(a=>a.href),['/apply'])
+    }
+    role='ADMIN'
+    assert.equal((await ask('advisor','كيف أسأل مشرفي؟')).publicAccessCondition,undefined)
+  `])
+  if (run.exitCode) throw Error(run.stderr.toString())
+  expect(run.exitCode).toBe(0)
+})

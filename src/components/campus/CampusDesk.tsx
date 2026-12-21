@@ -131,7 +131,7 @@ function MessageDraft({ program, office, question, meeting }: {
   </details>;
 }
 
-type Reply = { schedule?:ReturnType<typeof studentSchedule>; hallId?:string; source?: "ai" | "records"; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
+type Reply = { publicAccessCondition?: string; schedule?:ReturnType<typeof studentSchedule>; hallId?:string; source?: "ai" | "records"; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
 type ReplyText = Pick<Reply, "answer" | "source" | "intent">;
 function ReplySource({ reply }: { reply: ReplyText }) {
   return reply.source ? <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "تعذّر صياغة الذكاء الآن"}</div> : null;
@@ -389,6 +389,12 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,p
       {reply.intent === "escalate" && <PaymentGuide contactOnly />}
       {!reply.source && openService && <ServiceFallback open={openService} />}
       {(reply.intent === "pay" || (reply.intent === "scholarship" && /أدفع|ادفع|أسدد|اسدد|الدفع/.test(submitted))) && <PaymentGuide />}
+      {reply.source === 'records' && reply.publicAccessCondition && (
+        <aside aria-label="شرط إتاحة الخدمة" className="mt-3 rounded-lg border border-white/20 bg-black/20 p-3 text-sm leading-6">
+          <strong className="block text-teal-200">شرط إتاحة الخدمة</strong>
+          <p>{reply.publicAccessCondition}</p>
+        </aside>
+      )}
       <div className="mt-2 flex flex-wrap gap-2">
         {!reply.schedule?.length && answerActions(reply).map(([href, label]) => action(href, label))}
       </div>

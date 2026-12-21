@@ -143,6 +143,7 @@ function resolveTopic(intent: CampusIntent, text: string, signedIn = false, stat
 }
 
 type CampusReply = {
+  publicAccessCondition?: string
   schedule?: ScheduleEntry[]
   hallId?: string
   desk: Desk
@@ -501,9 +502,14 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   }
   if (publicVisitor && /مشرفي|محاضرتي|كيف تعمل المحاضرات/.test(text) && topics.length<=1) {
     const advisor = /مشرفي/.test(text)
+    const publicAccessCondition = advisor
+      ? 'يظهر اسم المشرف بعد القبول والتعيين.'
+      : 'تظهر محاضرات الدفعة بعد تفعيل الدراسة بمحاضر بشري.'
     return {desk:advisor?'advisor':'lecturer',intent:advisor?'contact':'lecture',
-      answer:advisor?'يظهر اسم المشرف بعد القبول والتعيين. يمكنك زيارة مكتب مشرف البرنامج للتعرّف على الخدمة.':
-        'تظهر محاضرات الدفعة بعد تفعيل الدراسة بمحاضر بشري. يحدّد جدول البرنامج مواعيدها.',
+      publicAccessCondition,
+      answer:publicAccessCondition + (advisor
+        ? ' يمكنك زيارة مكتب مشرف البرنامج للتعرّف على الخدمة.'
+        : ' يحدّد جدول البرنامج مواعيدها.'),
       actions:[{label:'البرامج والتقديم',href:'/apply'}]}
   }
   if (publicVisitor && /التماس|اعتراض علي درج|محاولاتي/.test(text) && topics.length<=1)
