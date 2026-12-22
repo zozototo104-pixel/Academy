@@ -7,6 +7,7 @@ import type { PlatformAgentKind } from './platform-agent'
 import type { answerCampusQuestion, Question } from './campus-talk'
 import type { StudentExamFact } from './student-exam-summary'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from './campus-reply-timeout'
+import { staffReferralFact } from './campus-staff-data-map'
 
 type Reply = NonNullable<ReturnType<typeof answerCampusQuestion>>
 const specialists: Record<Question['desk'], PlatformAgentKind> = {
@@ -1998,6 +1999,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     let factAnswer = reply.answer
     let typedFacts: CampusTypedFact[] | undefined
     let ordinalClarification: string | undefined
+    let staffReferral: string | undefined
     let libraryExcluded = false
     if (options.toolExecutor) {
       const history = [...(options.history ?? []), ...(previous && previous !== options.history?.at(-1) ? [previous] : [])]
@@ -2164,6 +2166,15 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         fact?.value?.trim() && fact?.source?.trim() &&
         !(signedIn && fact.type === 'today_access') &&
         !semanticPlan.excluded.includes(factDomain(fact.type)))
+      // Staff data map: an out-of-specialty question is answered from the
+      // owning desk's official record and the asker is directed to that
+      // office to act (Haris 2026-12-22). Referral is navigation, not a
+      // record claim, so it is appended after the AI answer like the
+      // ordinal clarification instead of adding a required fact token
+      // that can sink an otherwise sound phrasing.
+      const referral = staffReferralFact(query.desk,
+        semanticPlan.tools.map(tool => tool.name))
+      if (referral && typedFacts.length) staffReferral = referral.value
       // Identity is not desk-dependent: planner code, composer instruction
       // and wrong-identity guards always carry it. The identity fact itself
       // is stated when the question/follow-up is about the asker's state,
@@ -2409,7 +2420,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         if (ref && !displayedExamRefs.includes(ref)) displayedExamRefs.push(ref)
       }
       return { ...reply, source: 'ai',
-        answer: ordinalClarification ? answer + '\n' + ordinalClarification : answer,
+        answer: [answer, ordinalClarification, staffReferral].filter(Boolean).join('\n'),
         ...(displayedExamRefs.length ? { displayedExamRefs } : {}) }
     }
     return { ...fallback, ...(lastFailure ? { failureReason: lastFailure } : {}) }
