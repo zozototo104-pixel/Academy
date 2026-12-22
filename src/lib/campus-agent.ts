@@ -638,7 +638,7 @@ export type CampusCatalogRead =
 // Nothing here reads the asker's record, and the extracted phrases
 // stay on the server.
 export function catalogFocusTitles(question: string): string[] {
-  const stop = /^(?:من|حيث|مع|في|عن|إلى|على|كم|شو|هل|الفرق|مقارنة|قارن|بين|بدي|أريد|اريد|عايز|ما|هي|هو|رسوم|سعر|أسعار|تكلفة|ساعات|مدة|شروط|المفتوح|المفتوحة|المتاح|المتاحة|التسجيل|الدراسة|العامة|المعلنة|حاليا|حاليًا|الآن|ممكن|أعرف|اعرف|خبرني|احكيلي|تفاصيل|معلومات|قبول|التحاق|يناسبني|أختار|اختار)$/
+  const stop = /^(?:من|حيث|مع|في|عن|إلى|على|كم|شو|هل|الفرق|مقارنة|قارن|بين|بدي|أريد|اريد|عايز|ما|هي|هو|رسوم|سعر|أسعار|تكلفة|ساعات|مدة|شروط|المفتوح|المفتوحة|المتاح|المتاحة|التسجيل|للتسجيل|الدراسة|العامة|المعلنة|حاليا|حاليًا|الآن|ممكن|أعرف|اعرف|خبرني|احكيلي|تفاصيل|معلومات|قبول|التحاق|يناسبني|أختار|اختار)$/
   const found: string[] = []
   const push = (phrase: string) => {
     const clean = phrase.trim().replace(/\s+/g, ' ')
@@ -656,6 +656,13 @@ export function catalogFocusTitles(question: string): string[] {
       if (stop.test(word) || /^و(?:دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)$/.test(word)) break
       words.push(word)
     }
+    // A degree alone names a category, not a specialization: when the
+    // phrase backtracks to bare «شهادة» at the end of the question,
+    // «دولية» is the rest of the degree phrase, never a programme
+    // name — dropping it leaves no target, so the question stays a
+    // generic category request instead of picking an unnamed offering
+    // or claiming no match for a name nobody mentioned.
+    if (hit[1] === 'شهادة' && words[0] === 'دولية') words.shift()
     if (words.length && words.join(' ').length >= 3) {
       const degree = hit[1].startsWith('شهادة') ? 'شهادة دولية'
         : hit[1] === 'برنامج' || hit[1] === 'تخصص' ? '' : hit[1]

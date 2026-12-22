@@ -1763,6 +1763,13 @@ test('catalogue dialogue targets only titles named in the question and never den
       ['شهادة دولية إدارة المشاريع'])
     assert.deepEqual(catalogFocusTitles('قارن شهادة دولية في إدارة المشاريع ودبلوم إدارة المشاريع'),
       ['شهادة دولية إدارة المشاريع','دبلوم إدارة المشاريع'])
+    // A degree alone names a category, not a specialization: it must
+    // not rebuild «شهادة دولية دولية», pick an unnamed offering, or
+    // treat «للتسجيل» as a programme name. No target = generic open
+    // list with its category labels, never a false no-match claim.
+    assert.deepEqual(catalogFocusTitles('شو رسوم شهادة دولية؟'),[])
+    assert.deepEqual(catalogFocusTitles('كم رسوم شهادة دولية للتسجيل؟'),[])
+    assert.deepEqual(catalogFocusTitles('شو رسوم دبلوم للتسجيل؟'),[])
     assert.deepEqual(catalogFocusTitles('قارن بين «إدارة الأزمات» و«الموارد البشرية»'),
       ['إدارة الأزمات','الموارد البشرية'])
     assert.deepEqual(catalogFocusTitles('شو البرامج المفتوحة للتسجيل؟ قارن بينها'),[])
