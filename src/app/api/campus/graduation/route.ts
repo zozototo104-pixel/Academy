@@ -21,7 +21,8 @@ async function read(request: NextRequest, write: boolean) {
     if ((id !== null && !/^[\w-]{1,128}$/.test(id)) ||
         (write && (!id || request.headers.get('sec-fetch-site') !== 'same-origin'))) return reply({}, 400)
     const user = await getCurrentUser()
-    if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) return reply({}, 401)
+    if (!user) return reply({}, 401)
+    if (user.status !== 'ACTIVE' || !isVerifiedStudent(user)) return reply({}, 403)
     const limited = await campusRateLimitResponse(request, 'context', headers, user.id)
     if (limited) return limited
     const now = new Date()
@@ -92,7 +93,7 @@ async function read(request: NextRequest, write: boolean) {
       }
       const { appointment, href } = graduationInvitation(cert)
       const previous = cert.legacy || Date.now() - cert.issuedAt.getTime() > 25 * 3600000
-      events.push({ certificateId: cert.id, programId: enrollment?.programId ?? cert.admission?.programId ?? undefined, started: !!cert.ceremony, completed: !!cert.ceremony?.completedAt,
+      events.push({ certificateId: cert.id, programId: enrollment?.programId ?? cert.admission?.programId ?? undefined, started: write || !!cert.ceremony, completed: (write && action === 'receive') || !!cert.ceremony?.completedAt,
         appointment: previous ? 'احتفالك متاح الآن' : appointment, href, program: cert.program, ...(id ? { name: cert.holderName } : {}) })
     }
     return id && !events.length ? reply({}, 404) : reply({ events, pendingReview })
