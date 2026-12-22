@@ -392,7 +392,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       },
       orderBy: { createdAt: 'desc' },
     }),
-    invoicesFor(['UNPAID']),
+    invoicesFor(['UNPAID', 'PENDING']),
     invoicesFor(['PAID', 'WAIVED']),
     db.enrollment.findMany({
       where: { userId: user.id, status: { in: [...OPEN_ENROLLMENT_STATUSES, 'EXPIRED', 'PENDING_PAYMENT'] } },
@@ -471,7 +471,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const waivedCents = cents(invoice.waivedAmountCents, invoice.waivedAmount) ||
       (invoice.status === 'WAIVED' ? totalCents : 0)
     const paidCents = invoice.status === 'PAID' ? currentCents : 0
-    const remainingCents = invoice.status === 'UNPAID' ? currentCents : 0
+    const remainingCents = invoice.status === 'UNPAID' || invoice.status === 'PENDING' ? currentCents : 0
     const money = (value: number) => (value / 100).toFixed(2) + ' ' + invoice.currency
     const purpose = ({ APPLICATION_FEE: 'رسوم التقديم وحجز المقعد', TUITION: 'رسوم دراسية',
       ACCREDITATION_APP: 'رسوم طلب الاعتماد', ACCREDITATION: 'رسوم الاعتماد', OTHER: invoice.description || 'رسوم أخرى' } as Record<string,string>)[invoice.purpose] || invoice.description || invoice.purpose
@@ -481,7 +481,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       detail: [application?.program || registered?.program.titleAr, purpose,
         'الإجمالي ' + money(totalCents), 'المدفوع ' + money(paidCents),
         waivedCents ? 'المعفى ' + money(waivedCents) : '', 'المتبقي ' + money(remainingCents),
-        invoice.status === 'UNPAID' ? 'الاستحقاق: غير مسجل' : '',
+        invoice.status === 'UNPAID' || invoice.status === 'PENDING' ? 'الاستحقاق: غير مسجل' : '',
         invoice.paidAt ? 'تاريخ السداد ' + new Date(invoice.paidAt).toLocaleDateString('ar', { timeZone: 'Asia/Gaza' }) : '',
         invoice.status === 'PAID' ? 'مدفوعة' + (invoice.receiptNo ? ' · إيصال ' + invoice.receiptNo : '') +
           (invoice.refundClaim?.refundRequest ? ' · ' + (({
@@ -493,7 +493,8 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
         invoice.status === 'WAIVED' ? 'مُعفاة' :
         proof ? proof.label + '. ' + proof.detail :
         invoice.waiverStatus === 'VERIFIED' ? 'تم التحقق من الكود بانتظار اعتماد الإدارة' :
-          invoice.waiverStatus === 'REQUESTED' ? 'راجع خانة كود الإعفاء قبل الدفع' : invoice.status === 'UNPAID' ? 'غير مدفوعة' : ''].filter(Boolean).join(' · '),
+          invoice.waiverStatus === 'REQUESTED' ? 'راجع خانة كود الإعفاء قبل الدفع' : invoice.status === 'UNPAID' ? 'غير مدفوعة' :
+          invoice.status === 'PENDING' ? 'قيد المراجعة ولم يُؤكد السداد' : ''].filter(Boolean).join(' · '),
       href: '/dashboard?tab=payments&invoice=' + encodeURIComponent(invoice.invoiceNo), label: invoice.status === 'PAID' || invoice.status === 'WAIVED' ? 'سجل المدفوعات' : 'مراجعة الفاتورة',
       programId: application?.programId ?? registered?.programId ?? undefined,
     })

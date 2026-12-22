@@ -59,11 +59,11 @@ export async function readCampusFinanceFacts(programId?: string): Promise<Financ
         },
       })
     }
-    const [current, history] = await Promise.all([load(['UNPAID'], MAX_CURRENT), load(['PAID','WAIVED'], MAX_HISTORY)])
+    const [current, history] = await Promise.all([load(['UNPAID','PENDING'], MAX_CURRENT), load(['PAID','WAIVED'], MAX_HISTORY)])
     const distinctBills = [...new Map([...current.slice(0, MAX_CURRENT), ...history.slice(0, MAX_HISTORY)]
       .map(row => [row.invoiceNo, row])).values()]
     const admissions = [...new Set(distinctBills.flatMap(invoice =>
-      invoice.purpose === 'TUITION' && invoice.status === 'UNPAID' && invoice.admissionId ? [invoice.admissionId] : []))]
+      invoice.purpose === 'TUITION' && ['UNPAID','PENDING'].includes(invoice.status) && invoice.admissionId ? [invoice.admissionId] : []))]
     const approved = new Set<string>()
     for (const id of admissions) {
       if ((await readActiveTuitionInstallmentAppeal(id,{ requireVerifiedRead: true }))?.status === 'APPROVED') approved.add(id)

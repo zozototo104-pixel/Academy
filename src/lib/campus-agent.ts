@@ -739,14 +739,17 @@ export function financeFactsToTypedFacts(
     if (invoice.paymentStatus === 'PAID') return head + 'مدفوعة' + amount +
       (invoice.refundStatus ? '؛ ' + (refundAr[invoice.refundStatus] ?? 'حالة طلب الاسترداد مسجلة في السجل') : '')
     if (invoice.paymentStatus === 'WAIVED') return head + 'مُعفاة' + amount
-    // UNPAID: the proof state never upgrades the invoice to paid.
+    // UNPAID/PENDING are open states: proof never upgrades either to paid.
     const proof = invoice.proofStatus === 'PENDING'
       ? '؛ إثبات الدفع بانتظار مراجعة الإدارة، والإثبات وحده ليس سدادًا مؤكدًا على الفاتورة، ولا حاجة لإعادة الدفع أثناء انتظار المراجعة'
       : invoice.proofStatus === 'ACCEPTED'
-      ? '؛ إثبات الدفع مقبول إداريًا، لكن حالة الفاتورة ما تزال غير مدفوعة في السجل، فالإثبات المقبول وحده ليس تسجيل سداد، ولا حاجة لإعادة الدفع قبل مراجعة الإدارة للسجل'
+      ? '؛ إثبات الدفع مقبول إداريًا، لكن حالة الفاتورة ما تزال غير مؤكدة السداد في السجل، فالإثبات المقبول وحده ليس تسجيل سداد، ولا حاجة لإعادة الدفع قبل مراجعة الإدارة للسجل'
       : invoice.proofStatus === 'REJECTED'
       ? '؛ رُفض إثبات الدفع المرفوع، ويلزم إثبات جديد عبر ملف الفاتورة الرسمي'
       : ''
+    if (invoice.paymentStatus === 'PENDING') return head +
+      'قيد المراجعة ولم يُؤكد سدادها' + amount + proof +
+      '؛ ولا تُجمع كمبلغ إضافي فوق خطة الرسوم أو التقسيط المعتمد ما لم تؤكد الإدارة ذلك'
     return head + 'غير مدفوعة' + amount + proof
   }
   const out: CampusTypedFact[] = read.invoices.map(invoice => ({

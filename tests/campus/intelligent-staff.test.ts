@@ -462,6 +462,8 @@ test('official finance facts wire after the plan, proof is not payment, ordinals
        proofStatus:'ACCEPTED',amountCents:3000,currency:'USD',refundStatus:null},
       {invoiceNo:'INV-SECRET-3',programId:'p',purpose:'TUITION',paymentStatus:'PAID',
        proofStatus:null,amountCents:5000,currency:'USD',refundStatus:'REQUESTED'},
+      {invoiceNo:'INV-SECRET-600',programId:'p',purpose:'TUITION',paymentStatus:'PENDING',
+       proofStatus:'PENDING',amountCents:60000,currency:'USD',refundStatus:null},
     ]}
     const facts=financeFactsToTypedFacts(ok,plan)
     const joined=facts.map(f=>f.value).join('\\n')
@@ -470,6 +472,8 @@ test('official finance facts wire after the plan, proof is not payment, ordinals
     assert.match(joined,/إثبات.*بانتظار مراجعة الإدارة.*ليس سداد/)
     assert.match(joined,/لا حاجة لإعادة الدفع/)
     assert.match(joined,/INV-SECRET-3.*مدفوعة.*طلب الاسترداد قيد مراجعة الإدارة/)
+    assert.match(joined,/INV-SECRET-600.*قيد المراجعة ولم يُؤكد سدادها.*600\\.00 USD.*لا تُجمع كمبلغ إضافي فوق خطة الرسوم أو التقسيط المعتمد/)
+    assert.doesNotMatch(joined,/لا تظهر لك فواتير/)
     // Truncated: older invoices are neither summed nor denied.
     assert.match(joined,/أقدم.*غير ظاهرة/)
     assert.ok(facts.every(f=>f.source==='official-finance-record'&&!f.ref))
@@ -496,7 +500,7 @@ test('official finance facts wire after the plan, proof is not payment, ordinals
       {name:'exams.attempts',ordinal:1},{name:'exams.attempts',ordinal:2},{name:'finance.invoices'}])
     assert.match(sent[0],/ordinals[^0-9]*1,2\\]/)
     // Private invoice values stay behind tokens, never reach the provider.
-    assert.doesNotMatch(sent.join('\\n'),/INV-SECRET|88\\.00/)
+    assert.doesNotMatch(sent.join('\\n'),/INV-SECRET|88\\.00|600\\.00/)
     // A date is not an ordinal; «رقم ٢» is.
     calls=0; sent.length=0
     await composeCampusReply(

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { visibleOnStudentInvoiceList } from '../../src/lib/payment-proof-view'
+import { paymentProofView, visibleOnStudentInvoiceList } from '../../src/lib/payment-proof-view'
 
 test('official invoice visibility preserves active waivers but hides unpaid full tuition superseded by approved installments', () => {
   const invoice = { purpose:'TUITION',status:'UNPAID',admissionId:'a1' }
@@ -10,6 +10,11 @@ test('official invoice visibility preserves active waivers but hides unpaid full
   expect(visibleOnStudentInvoiceList({...invoice,waiverCodes:[{status:'VERIFIED'}]},approved)).toBe(true)
   expect(visibleOnStudentInvoiceList({...invoice,waiverStatus:'REJECTED'},approved)).toBe(false)
   expect(visibleOnStudentInvoiceList({...invoice,admissionId:null},approved)).toBe(true)
+  // A dashboard-visible open invoice whose settlement is still pending is
+  // not the superseded UNPAID full-tuition bill: its proof workflow remains
+  // part of the student's official record even beside an approved plan.
+  expect(visibleOnStudentInvoiceList({...invoice,status:'PENDING'},approved)).toBe(true)
+  expect(paymentProofView({status:'PENDING',proofs:[{status:'PENDING'}]})?.status).toBe('PENDING')
 })
 
 test('finance tools use only official owned invoices and distinguish proof, settlement, ambiguity and outage', () => {
@@ -27,6 +32,7 @@ test('finance tools use only official owned invoices and distinguish proof, sett
       row('private-accepted',{proofs:[{status:'ACCEPTED'}]}),
       row('private-superseded',{admissionId:'split'}),
       row('private-waiver',{admissionId:'split',waiverCodes:[{status:'ISSUED'}]}),
+      row('private-open-600',{status:'PENDING',amountCents:60000,amount:600,admissionId:'split'}),
     ]
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>user}))
     mock.module('@/lib/db',()=>({db:{
@@ -49,10 +55,12 @@ test('finance tools use only official owned invoices and distinguish proof, sett
     assert.equal(result.status,'ok')
     assert.deepEqual(result.invoices.map(f=>[f.invoiceNo,f.paymentStatus,f.proofStatus]),[
       ['private-pending','UNPAID','PENDING'],['private-accepted','UNPAID','ACCEPTED'],
-      ['private-waiver','UNPAID','PENDING'],['private-paid','PAID',null],
+      ['private-waiver','UNPAID','PENDING'],['private-open-600','PENDING','PENDING'],
+      ['private-paid','PAID',null],
     ])
     assert.equal(result.invoices[0].amountCents,12000)
-    assert.equal(result.invoices[3].refundStatus,'REQUESTED')
+    assert.equal(result.invoices.find(f=>f.invoiceNo==='private-open-600')?.amountCents,60000)
+    assert.equal(result.invoices.find(f=>f.invoiceNo==='private-paid')?.refundStatus,'REQUESTED')
     assert.equal(result.scope,'program')
     assert.equal(result.truncated,false)
     assert(query.where.AND.some(clause=>clause.OR?.some(p=>p.userId==='student-a'&&p.payerEmail==='a@example.test')))

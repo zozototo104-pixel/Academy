@@ -2,7 +2,10 @@
 type Invoice = { status: string; method?: string | null; proofs?: { status: string }[] }
 
 export function paymentProofView(invoice: Invoice) {
-  if (invoice.status !== 'UNPAID') return
+  // UNPAID is the current open-invoice state; PENDING is the older open
+  // state still shown on the student's dashboard while settlement/proof
+  // review is unresolved. Neither state confirms payment by itself.
+  if (invoice.status !== 'UNPAID' && invoice.status !== 'PENDING') return
   switch (invoice.proofs?.[0]?.status) {
     case 'PENDING':
       return { status: 'PENDING', label: 'إثبات الدفع قيد مراجعة الإدارة', detail: 'لم يتأكد السداد بعد. لا تكرر التحويل لهذه الفاتورة.' }
@@ -17,8 +20,10 @@ type ListedInvoice = {
   purpose: string; status: string; admissionId?: string | null; waiverStatus?: string | null; waiverCodes?: { status: string }[]
 }
 
-// An approved installment replaces the original unpaid full tuition invoice,
-// except while an official waiver workflow still needs that invoice.
+// An approved installment replaces the original UNPAID full tuition invoice,
+// except while an official waiver workflow still needs that invoice. A
+// PENDING invoice is already in an unresolved settlement/proof workflow and
+// remains visible on the dashboard, so it is not silently superseded here.
 export function visibleOnStudentInvoiceList(invoice: ListedInvoice, approvedInstallments: ReadonlySet<string>) {
   const activeWaiver = invoice.waiverStatus === 'REQUESTED' || invoice.waiverStatus === 'VERIFIED' ||
     invoice.waiverCodes?.some(code => code.status === 'ISSUED' || code.status === 'VERIFIED')

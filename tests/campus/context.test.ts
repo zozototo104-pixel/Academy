@@ -74,7 +74,7 @@ describe('campus context isolation', () => {
             assert.equal(q.where.AND[0].userId,'s1')
             return includeFinanceFixtures ? Array.from({length:21},(_,i)=>({invoiceNo:'new'+i,status:'PAID',admissionId:'a1',currency:'USD',amountCents:100,...(i===0?{refundClaim:{amountCents:4000,currency:'USD',refundRequest:{status:'REQUESTED',dueCents:10000,currency:'USD',dueBy:new Date('2099-01-01')}}}:i===1?{refundClaim:{refundRequest:{status:'REJECTED',dueCents:7000,currency:'USD'}}}:i===2?{refundClaim:{amountCents:6000,currency:'USD',refundRequest:{status:'PAID',dueCents:10000,currency:'USD'}}}:{})})).slice(0,q.take) : []
           }
-          assert.deepEqual(q.where.status.in,['UNPAID'])
+          assert.deepEqual(q.where.status.in,['UNPAID','PENDING'])
           if(manyUnpaid) return Array.from({length:21},(_,i)=>({invoiceNo:'open'+i,status:'UNPAID',admissionId:'a1',currency:'USD',amountCents:100})).slice(0,q.take)
           assert.equal(q.where.AND[0].userId,'s1')
           if(newerOpen){
@@ -91,6 +91,7 @@ describe('campus context isolation', () => {
             {invoiceNo:'other',admissionId:'a3'},
             ...(includeFinanceFixtures ? [
               {invoiceNo:'direct',amountCents:3900,currency:'USD',enrollmentId:'en2',enrollment:{userId:'s1',programId:'p2',program:{titleAr:'Course B'}}},
+              {invoiceNo:'open-600',status:'PENDING',purpose:'TUITION',amountCents:60000,currency:'USD',admissionId:'a1',proofs:[{status:'PENDING'}]},
               {invoiceNo:'foreign',amountCents:5500,currency:'USD',enrollmentId:'en3',enrollment:{userId:'other',programId:'p1'}},
               {invoiceNo:'conflict',amountCents:4500,currency:'USD',admissionId:'a1',enrollmentId:'en2',enrollment:{userId:'s1',programId:'p2'}},
             ] : [])]
@@ -213,6 +214,11 @@ describe('campus context isolation', () => {
       assert.equal(bill?.programId,'p2')
       assert.equal(bill?.detail,'Course B · الإجمالي 39.00 USD · المدفوع 0.00 USD · المتبقي 0.00 USD')
       assert.ok(!scoped.cards.some(c=>c.title==='فاتورة foreign'||c.title==='فاتورة conflict'))
+      const open600 = scoped.cards.find(c=>c.title==='فاتورة open-600')
+      assert.equal(open600?.label,'مراجعة الفاتورة')
+      assert.equal(open600?.href,'/dashboard?tab=payments&invoice=open-600')
+      assert.ok(open600?.detail.includes('المتبقي 600.00 USD'))
+      assert.ok(open600?.detail.includes('إثبات الدفع قيد مراجعة الإدارة'))
       includeFinanceFixtures = false
       manyUnpaid = true
       const overflow = await readCampusContext()
