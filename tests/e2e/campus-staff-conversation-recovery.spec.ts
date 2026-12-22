@@ -75,3 +75,124 @@ test('campus retry keeps the question and does not adopt a failed turn or anothe
   expect(requests.at(-1)?.previous).toBeUndefined()
   expect(requests.at(-1)?.history).toBeUndefined()
 })
+
+test('campus exam record opens only by explicit choice and resets without touching progress', async ({ page, baseURL }) => {
+  if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL)) {
+    throw new Error('Campus exam fixtures require an explicit loopback URL')
+  }
+  const origin = new URL(baseURL).origin
+  const programId = 'qa-exam-disclosure'
+  const examTitles = ['الامتحان الأول التجريبي', 'الامتحان الثاني التجريبي', 'الامتحان الثالث التجريبي']
+  const progressReads: string[] = []
+  const examReads: string[] = []
+  const writes: string[] = []
+  const replies: Record<string, { intent: string; answer: string }> = {
+    'الثاني ليش مقفل؟': { intent: 'attempts', answer: 'الامتحان الثاني التجريبي مغلق' },
+    'والثالث؟': { intent: 'attempts', answer: 'حدّد اسم الامتحان المقصود' },
+    'وين وصلت بدراستي؟': { intent: 'progress', answer: 'هذا تقدّمك الدراسي' },
+  }
+  await page.route('**/*', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.origin !== origin) return route.abort()
+    if (!url.pathname.startsWith('/api/')) return route.continue()
+    if (url.pathname === '/api/campus/talk' && request.method() === 'POST') {
+      const { question } = request.postDataJSON()
+      const reply = replies[question]
+      if (!reply) return route.fulfill({ status: 400, json: { error: 'Unexpected fixture question' } })
+      return route.fulfill({ json: { ...reply, desk: 'reception', source: 'ai', actions: [] } })
+    }
+    if (url.pathname === '/api/campus/presence' && request.method() === 'POST') {
+      return route.fulfill({ json: { ok: true } })
+    }
+    if (request.method() !== 'GET') {
+      if (/\/(?:exam[^/]*|program-exam|comprehensive-exams|progress|reopen-appeals)(?:\/|$)/.test(url.pathname)) {
+        writes.push(url.pathname)
+      }
+      return route.abort()
+    }
+    if (url.pathname === '/api/auth/me') {
+      return route.fulfill({ json: { user: { id: 'qa-student', role: 'STUDENT' } } })
+    }
+    if (url.pathname === '/api/campus/context') {
+      return route.fulfill({ json: {
+        role: 'STUDENT', name: 'طالب اصطناعي', cards: [],
+        programs: [{ id: programId, title: 'برنامج تجريبي', supervisor: null, state: 'active', study: true }],
+      } })
+    }
+    if (url.pathname === '/api/progress') {
+      const exam = url.searchParams.get('examSummary') === '1'
+      const reads = exam ? examReads : progressReads
+      reads.push(url.pathname + url.search)
+      return route.fulfill({ json: {
+        program: { id: programId, titleAr: 'برنامج تجريبي' },
+        progress: 43, units: [],
+        semesterExams: exam ? examTitles.map((title, i) => ({ id: 'mock-' + i, title, semester: i + 1 })) : [],
+      } })
+    }
+    if (url.pathname === '/api/program-exam/appeal') {
+      examReads.push(url.pathname + url.search)
+      return route.fulfill({ json: { attempts: [] } })
+    }
+    if (url.pathname === '/api/reopen-appeals') {
+      examReads.push(url.pathname + url.search)
+      return route.fulfill({ json: { appeals: [] } })
+    }
+    return route.fulfill({ status: 404, json: {} })
+  })
+  await page.addInitScript(() => {
+    const canvas = HTMLCanvasElement.prototype
+    canvas.getContext = new Proxy(canvas.getContext, {
+      apply(target, self, args) {
+        return /webgl/i.test(args[0]) ? null : Reflect.apply(target, self, args)
+      },
+    })
+  })
+  await page.goto('/campus#desk=reception', { waitUntil: 'domcontentloaded' })
+  const panel = page.getByRole('region', { name: /^حوار / })
+  const field = panel.getByRole('textbox', { name: 'سؤال للدليل' })
+  const send = async (question: string) => {
+    await field.fill(question)
+    await panel.getByRole('button', { name: 'إرسال', exact: true }).click()
+  }
+  const show = panel.getByRole('button', { name: 'عرض سجل الامتحانات والالتماسات الكامل' })
+  const hide = panel.getByRole('button', { name: 'إخفاء سجل الامتحانات والالتماسات' })
+  const record = panel.getByText('من سجل البرنامج', { exact: true })
+
+  await send('الثاني ليش مقفل؟')
+  await expect(panel.getByText('الامتحان الثاني التجريبي مغلق', { exact: true })).toBeVisible()
+  await expect(show).toHaveAttribute('aria-expanded', 'false')
+  await expect(panel.getByText(/الامتحان الأول التجريبي|الامتحان الثالث التجريبي/)).toHaveCount(0)
+  await expect(record).toHaveCount(0)
+  expect(examReads).toEqual([])
+
+  await show.click()
+  for (const title of examTitles) {
+    await expect(panel.getByText(title + ' · راجع تفاصيل الامتحان في البرنامج', { exact: true })).toBeVisible()
+  }
+  const expectedExamReads = [
+    '/api/program-exam/appeal?programId=' + programId,
+    '/api/progress?programId=' + programId + '&examSummary=1',
+    '/api/reopen-appeals?view=status',
+  ].sort()
+  expect([...new Set(examReads)].sort()).toEqual(expectedExamReads)
+  const afterFirstOpen = examReads.length
+  await hide.click()
+  await expect(record).toHaveCount(0)
+
+  await show.click()
+  await expect(panel.getByText(examTitles[0] + ' · راجع تفاصيل الامتحان في البرنامج', { exact: true })).toBeVisible()
+  expect([...new Set(examReads.slice(afterFirstOpen))].sort()).toEqual(expectedExamReads)
+  const afterSecondOpen = examReads.length
+  await send('والثالث؟')
+  await expect(panel.getByText('حدّد اسم الامتحان المقصود', { exact: true })).toBeVisible()
+  await expect(show).toHaveAttribute('aria-expanded', 'false')
+  await expect(record).toHaveCount(0)
+  expect(examReads).toHaveLength(afterSecondOpen)
+
+  await send('وين وصلت بدراستي؟')
+  await expect(panel.getByText('نسبة التقدّم المسجّلة 43٪', { exact: true })).toBeVisible()
+  expect([...new Set(progressReads)]).toEqual(['/api/progress?programId=' + programId])
+  expect(examReads).toHaveLength(afterSecondOpen)
+  expect(writes).toEqual([])
+})
