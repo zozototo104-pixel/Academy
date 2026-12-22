@@ -4,7 +4,7 @@ import { invitationDisplayStatus } from '@/lib/comprehensive-exam-clock'
 import { db } from '@/lib/db'
 import { canModifyEnrollmentStudy, studyPeriodFields } from '@/lib/enrollment-status'
 import { isVerifiedStudent } from '@/lib/student-record-ownership'
-import { GET as openAttempt, POST as submitAttempt } from '@/app/api/comprehensive-exams/attempt/route'
+import { openAttempt, submitAttempt } from '@/app/api/comprehensive-exams/attempt/handler'
 
 const denied = () => NextResponse.json({ error: 'تعذّر تأكيد الدعوة لهذا الحساب والبرنامج.' }, { status: 403 })
 
@@ -41,6 +41,10 @@ export async function GET(req: NextRequest) {
 // Keep the invitation credential server-side. The official handlers alone
 // validate the window, claim/resume, grade and issue a result.
 export async function POST(req: NextRequest) {
+  // Stamp receipt before the session/enrollment/invitation reads so a
+  // submission that arrived inside the exam grace period is not lost
+  // to connector read delay. Server-generated only; never client data.
+  const serverReceivedAtMs = Date.now()
   if (req.headers.get('content-type')?.split(';')[0] !== 'application/json') return denied()
   const candidate = await access(req)
   const body = await req.json().catch(() => null)
@@ -53,12 +57,12 @@ export async function POST(req: NextRequest) {
   const url = new URL('/api/comprehensive-exams/attempt', req.url)
   if (body.action === 'open') {
     url.searchParams.set('token', invitation.token)
-    return openAttempt(new NextRequest(url))
+    return openAttempt(new NextRequest(url), serverReceivedAtMs)
   }
   if (body.action !== 'submit' || !invitation.attempt || invitation.attempt.id !== body.attemptId ||
       !Array.isArray(body.answers)) return denied()
   return submitAttempt(new NextRequest(url, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ token: invitation.token, answers: body.answers }),
-  }))
+  }), serverReceivedAtMs)
 }

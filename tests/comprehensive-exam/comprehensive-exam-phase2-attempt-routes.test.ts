@@ -433,3 +433,115 @@ describe('attempt POST — submit and grade', () => {
     expect(data.certificateSerial).toMatch(/^AACT-C-/)
   })
 })
+
+describe('attempt deadline boundaries — receipt time and network grace', () => {
+  // Fixed clock: the attempt starts at T0 with the seeded 120-minute
+  // duration, so the deadline and the 15s grace end are exact values
+  // passed to the internal handlers as server receipt times.
+  const T0 = 1_700_000_000_000
+  const DEADLINE = T0 + 120 * 60_000
+  const GRACE_END = DEADLINE + 15_000
+
+  async function startAtT0() {
+    await attemptRoute.GET(getReq('tok-valid-1'))
+    attempts[0].startedAt = new Date(T0)
+  }
+
+  test('resume 1ms before the deadline shows questions; at the deadline it does not, and state is untouched', async () => {
+    await startAtT0()
+    const handler = await import('../../src/app/api/comprehensive-exams/attempt/handler')
+    const before = await handler.openAttempt(getReq('tok-valid-1'), DEADLINE - 1)
+    expect(before.status).toBe(200)
+    const beforeData = await before.json()
+    expect(beforeData.status).toBe('RESUMED')
+    expect(beforeData.questions.length).toBe(3)
+
+    const at = await handler.openAttempt(getReq('tok-valid-1'), DEADLINE)
+    expect(at.status).toBe(410)
+    expect((await at.json()).code).toBe('ATTEMPT_EXPIRED')
+    // Reopening must not cancel a submission still inside the grace.
+    expect(attempts[0].status).toBe('STARTED')
+  })
+
+  test('reopen 1ms after the deadline, then submit inside the grace: graded once, one certificate', async () => {
+    await startAtT0()
+    const handler = await import('../../src/app/api/comprehensive-exams/attempt/handler')
+    const reopen = await handler.openAttempt(getReq('tok-valid-1'), DEADLINE + 1)
+    expect(reopen.status).toBe(410)
+    expect(attempts[0].status).toBe('STARTED')
+
+    const res = await handler.submitAttempt(
+      postReq({ token: 'tok-valid-1', answers: correctAnswersForAttempt() }),
+      DEADLINE + 1,
+    )
+    expect(res.status).toBe(200)
+    expect((await res.json()).score).toBe(100)
+    expect(attempts[0].status).toBe('GRADED')
+    expect(certificates).toHaveLength(1)
+  })
+
+  test('a submission received inside the grace survives a reopen received after the grace', async () => {
+    await startAtT0()
+    const handler = await import('../../src/app/api/comprehensive-exams/attempt/handler')
+    // The second tab's reopen is processed first, but its receipt
+    // time is after the grace end; the submission arrived in time.
+    const reopen = await handler.openAttempt(getReq('tok-valid-1'), GRACE_END + 1_000)
+    expect(reopen.status).toBe(410)
+    expect(attempts[0].status).toBe('STARTED')
+
+    const res = await handler.submitAttempt(
+      postReq({ token: 'tok-valid-1', answers: correctAnswersForAttempt() }),
+      DEADLINE + 1_000,
+    )
+    expect(res.status).toBe(200)
+    expect(attempts[0].status).toBe('GRADED')
+    expect(certificates).toHaveLength(1)
+  })
+
+  test('submit exactly at the grace end is accepted; 1ms later it expires the attempt', async () => {
+    await startAtT0()
+    const handler = await import('../../src/app/api/comprehensive-exams/attempt/handler')
+    const res = await handler.submitAttempt(
+      postReq({ token: 'tok-valid-1', answers: correctAnswersForAttempt() }),
+      GRACE_END,
+    )
+    expect(res.status).toBe(200)
+    expect(attempts[0].status).toBe('GRADED')
+  })
+
+  test('submit 1ms after the grace end is 410, marks EXPIRED, and issues no certificate', async () => {
+    await startAtT0()
+    const handler = await import('../../src/app/api/comprehensive-exams/attempt/handler')
+    const res = await handler.submitAttempt(
+      postReq({ token: 'tok-valid-1', answers: correctAnswersForAttempt() }),
+      GRACE_END + 1,
+    )
+    expect(res.status).toBe(410)
+    expect((await res.json()).code).toBe('ATTEMPT_EXPIRED')
+    expect(attempts[0].status).toBe('EXPIRED')
+    expect(certificates).toHaveLength(0)
+
+    // An EXPIRED attempt is never reopened by a backdated receipt.
+    const retry = await handler.submitAttempt(
+      postReq({ token: 'tok-valid-1', answers: correctAnswersForAttempt() }),
+      DEADLINE + 1,
+    )
+    expect(retry.status).toBe(410)
+    expect(attempts[0].status).toBe('EXPIRED')
+    expect(certificates).toHaveLength(0)
+  })
+
+  test('a revoked invitation cannot submit inside the grace', async () => {
+    await startAtT0()
+    invitations[0].status = 'REVOKED'
+    const handler = await import('../../src/app/api/comprehensive-exams/attempt/handler')
+    const res = await handler.submitAttempt(
+      postReq({ token: 'tok-valid-1', answers: correctAnswersForAttempt() }),
+      DEADLINE + 1,
+    )
+    expect(res.status).toBe(410)
+    expect((await res.json()).code).toBe('INVITATION_REVOKED')
+    expect(attempts[0].status).toBe('STARTED')
+    expect(certificates).toHaveLength(0)
+  })
+})
