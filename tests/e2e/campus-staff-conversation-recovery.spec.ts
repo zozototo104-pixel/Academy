@@ -191,7 +191,11 @@ test('campus exam record opens only by explicit choice and resets without touchi
   expect(examReads).toHaveLength(afterSecondOpen)
 
   await send('وين وصلت بدراستي؟')
-  await expect(panel.getByText('نسبة التقدّم المسجّلة 43٪', { exact: true })).toBeVisible()
+  // Progress also renders in the staff-options tab; scope to the conversation
+  // tab so the assertion stays strict instead of matching both copies.
+  await expect(
+    panel.getByRole('tabpanel', { name: 'المحادثة' }).getByText('نسبة التقدّم المسجّلة 43٪', { exact: true }),
+  ).toBeVisible()
   expect([...new Set(progressReads)]).toEqual(['/api/progress?programId=' + programId])
   expect(examReads).toHaveLength(afterSecondOpen)
   expect(writes).toEqual([])
