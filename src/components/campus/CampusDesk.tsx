@@ -442,10 +442,12 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
           <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => openLibrary("unit")}>شروح الوحدات</button>
           <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => openLibrary("research")}>الأبحاث العلمية</button>
         </div>}
-      {data.name && academicProgram && academicProgram.study && !reply.answer.includes("اختر البرنامج المقصود") &&
-        ["progress", "semester-two", "appeal", "attempts", "renew", "raise-result"].includes(reply.intent ?? "") &&
-        <AcademicAnswer key={academicProgram.id + submitted} programId={academicProgram.id} question={submitted}
-          exams={["appeal", "attempts", "renew", "raise-result"].includes(reply.intent ?? "")} />}
+      {data.name && academicProgram && academicProgram.study && !reply.answer.includes("اختر البرنامج المقصود") && (
+        ["progress", "semester-two"].includes(reply.intent ?? "")
+          ? <AcademicAnswer key={academicProgram.id + submitted} programId={academicProgram.id} question={submitted} exams={false} />
+          : ["appeal", "attempts", "renew", "raise-result"].includes(reply.intent ?? "") &&
+            <ExamRecordDisclosure key={academicProgram.id + submitted} programId={academicProgram.id} question={submitted} />
+      )}
       {reply.intent === "escalate" && <PaymentGuide contactOnly />}
       {!reply.source && openService && <ServiceFallback open={openService} />}
       {(reply.intent === "pay" || (reply.intent === "scholarship" && /أدفع|ادفع|أسدد|اسدد|الدفع/.test(submitted))) && <PaymentGuide />}
@@ -530,6 +532,21 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
       </div>)}
     </details>}
     {shortcuts}
+    </div>
+  </div>;
+}
+
+function ExamRecordDisclosure({ programId, question }: { programId: string; question: string }) {
+  const [open, setOpen] = useState(false);
+  const recordId = useId();
+  return <div className="my-2">
+    <button type="button" aria-expanded={open} aria-controls={recordId}
+      className="min-h-11 rounded-lg border border-white/20 px-3 text-sm"
+      onClick={() => setOpen(value => !value)}>
+      {open ? "إخفاء سجل الامتحانات والالتماسات" : "عرض سجل الامتحانات والالتماسات الكامل"}
+    </button>
+    <div id={recordId} hidden={!open}>
+      {open && <AcademicAnswer programId={programId} question={question} exams />}
     </div>
   </div>;
 }
