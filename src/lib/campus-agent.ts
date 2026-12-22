@@ -683,8 +683,13 @@ export function catalogFocusTitles(question: string): string[] {
 // specialization word stays a title target and yields no category;
 // a generic question names none and keeps the full open list. The
 // category keys are the platform's own (PROGRAM_CATEGORY_AR), and
-// the phrases stay on the server like the extracted titles.
+// the phrases stay on the server like the extracted titles. A degree
+// word inside a quoted title («مهارات إعداد رسالة ماجستير») is part
+// of that title, not a category request, so quoted spans are removed
+// before scanning; a degree named outside the quotes in a compound
+// question still extracts its category.
 export function catalogFocusCategories(question: string): string[] {
+  question = question.replace(/[«"][^«»"]*[»"]/g, ' ')
   const stop = /^(?:من|حيث|مع|في|عن|إلى|على|كم|شو|هل|الفرق|مقارنة|قارن|بين|بدي|أريد|اريد|عايز|ما|هي|هو|رسوم|سعر|أسعار|تكلفة|ساعات|مدة|شروط|المفتوح|المفتوحة|المتاح|المتاحة|التسجيل|للتسجيل|الدراسة|العامة|المعلنة|حاليا|حاليًا|الآن|ممكن|أعرف|اعرف|خبرني|احكيلي|تفاصيل|معلومات|قبول|التحاق|يناسبني|أختار|اختار)$/
   const degrees: Record<string, string> = {
     'دبلوم': 'DIPLOMA', 'دبلومات': 'DIPLOMA', 'ماجستير': 'MASTERS',

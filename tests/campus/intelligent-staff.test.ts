@@ -1783,6 +1783,15 @@ test('catalogue dialogue targets only titles named in the question and never den
     assert.deepEqual(catalogFocusCategories('شو رسوم الدبلومات المفتوحة؟'),['DIPLOMA'])
     assert.deepEqual(catalogFocusCategories('شو رسوم شهادة دولية في إدارة المشاريع؟'),[])
     assert.deepEqual(catalogFocusCategories('شو البرامج المفتوحة للتسجيل؟ قارن بينها'),[])
+    // A degree word inside a quoted title is part of that title, not a
+    // category request: it must not pull in unrelated offerings of
+    // that category. A degree named outside the quotes in a compound
+    // question still extracts its category.
+    assert.deepEqual(catalogFocusTitles('شو رسوم «مهارات إعداد رسالة ماجستير»؟'),
+      ['مهارات إعداد رسالة ماجستير'])
+    assert.deepEqual(catalogFocusCategories('شو رسوم «مهارات إعداد رسالة ماجستير»؟'),[])
+    assert.deepEqual(catalogFocusCategories('شو رسوم "مهارات إعداد رسالة ماجستير"؟'),[])
+    assert.deepEqual(catalogFocusCategories('شو رسوم «مهارات إعداد رسالة ماجستير» وشو رسوم الدبلومات؟'),['DIPLOMA'])
     assert.deepEqual(catalogFocusTitles('قارن بين «إدارة الأزمات» و«الموارد البشرية»'),
       ['إدارة الأزمات','الموارد البشرية'])
     assert.deepEqual(catalogFocusTitles('شو البرامج المفتوحة للتسجيل؟ قارن بينها'),[])
