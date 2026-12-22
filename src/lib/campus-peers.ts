@@ -3,7 +3,6 @@ import {timingSafeEqual,createHmac,createCipheriv,createDecipheriv,randomBytes} 
 import {db} from '@/lib/db'
 import {digest,validTab} from './campus-presence'
 import {adjacent,chair,type Social,type Peer,type Contact,type Exchange} from './campus-layout'
-import {notifyHandoffAdmins} from './human-handoff'
 
 // Only short-lived, tab-bound aliases leave the server. No user or attendance IDs.
 const token=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)
@@ -121,17 +120,17 @@ export async function classroomPeers(sessionId:string,room:string,actor:string,t
       return tx.humanHandoffRequest.create({data:{source:'CAMPUS',requesterId:user.id,
         name:user.name,email:user.email,subject:'بلاغ تواصل في المحاضرة',sourceRef:'lecture-hall',
         message:'جلسة '+sessionId+' · الطالب المبلّغ عنه '+target.user.name+' · معرّف الحساب '+target.userId+' · مقعد '+seat},
-        select:{id:true,message:true}})
+        select:{id:true}})
     })
     if(reported){
-      // A lecture contact report must reach an admin, not sit in a hidden list.
-      const admins=(await db.user.findMany({where:{role:'ADMIN',status:'ACTIVE'},select:{id:true,email:true}}).catch(()=>[]))
+      // Keep identifying report details only in the authenticated review queue.
+      // There is no lecture-moderation mailing list; notify reviewers in-app.
+      const admins=(await db.user.findMany({where:{role:'ADMIN',status:'ACTIVE'},select:{id:true}}).catch(()=>[]))
         .filter(admin=>admin.id!==user.id)
-      const appUrl=(process.env.NEXT_PUBLIC_APP_URL||process.env.APP_URL||process.env.NEXTAUTH_URL||'').replace(/\/$/,'')
-      const link='/admin?tab=campus'
-      await notifyHandoffAdmins(admins,
-        ['بلاغ تواصل جديد في المحاضرة',`من: ${user.name} (${user.email})`,'',reported.message].join('\n'),
-        link,appUrl+link,'بلاغ تواصل في المحاضرة','CAMPUS_LECTURE_REPORT')
+      if(admins.length)await db.notification.createMany({data:admins.map(admin=>({
+        userId:admin.id,type:'AGENT',title:'بلاغ تواصل في المحاضرة',
+        body:'يوجد بلاغ يحتاج مراجعة داخل لوحة الإدارة.',link:'/admin?tab=campus',
+      }))}).catch(()=>{})
       await db.auditLog.create({data:{actorId:user.id,actorName:user.name,action:'CAMPUS_LECTURE_REPORT_SUBMITTED',
         entity:'HumanHandoff',entityId:reported.id,details:JSON.stringify({sessionId,seat}).slice(0,3000)}}).catch(()=>{})
     }

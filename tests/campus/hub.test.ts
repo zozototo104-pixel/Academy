@@ -13,6 +13,7 @@ test("campus management, tickets and prompts are scoped to the session",()=>{
     import assert from "node:assert/strict"
     import {NextRequest} from "next/server"
     const store=new Map(), tickets=[], notes=[], mails=[], audits=[], inbox=[]
+    let recipient={status:'ACTIVE',email:'current-login@x.test',emailVerifiedAt:new Date(),notificationEmail:'current-notice@x.test'}
     let user=null, sessionUser=null, lock=Promise.resolve(), locks=0, failReplyNotice=false
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/mail',()=>({makeBasicEmailHtml:(t,b,l)=>b+l,sendMail:async m=>{mails.push(m);return {ok:true}}}))
@@ -37,7 +38,7 @@ test("campus management, tickets and prompts are scoped to the session",()=>{
     }finally{release?.()}},setting:{
       findMany:async()=>Array.from(store.values()),
       upsert:async({create})=>store.set(create.key,create)
-    },user:{findMany:async()=>[{id:'admin1',email:'a@x.test'},{id:'admin2',email:'b@x.test'}]},
+    },user:{findUnique:async({where})=>where.id==='a'?recipient:null,findMany:async()=>[{id:'admin1',email:'a@x.test'},{id:'admin2',email:'b@x.test'}]},
       notification:{createMany:async({data})=>notes.push(...data),create:async({data})=>{
         if(failReplyNotice&&data.title==='رد الإدارة على طلبك بالمقر')throw Error('injected reply notification write failure')
         notes.push(data)
@@ -118,15 +119,22 @@ test("campus management, tickets and prompts are scoped to the session",()=>{
     assert.equal(notes.length,notesBeforeReply+1)
     assert.ok(notes.some(n=>n.userId==='a'&&n.title.includes('رد الإدارة')))
     assert.equal(mails.length,mailsBeforeReply+1)
-    assert.equal(mails.at(-1).to,'student@x.test')
-    assert.ok(mails.at(-1).text.includes('Private answer'))
+    assert.equal(mails.at(-1).to,'current-notice@x.test')
+    assert.ok(!JSON.stringify(mails.at(-1)).includes('Private answer'))
+    assert.ok(!JSON.stringify(mails.at(-1)).includes(tickets[0].subject))
     const beforeRetry=notes.length
     assert.equal((await (await post(response)).json()).duplicate,true)
     assert.equal(notes.length,beforeRetry)
     assert.equal(mails.length,mailsBeforeReply+1)
+    recipient={...recipient,notificationEmail:null,emailVerifiedAt:null}
     assert.equal((await post({action:'reply',id:'1',message:'Second answer'})).status,200)
+    assert.equal(mails.length,mailsBeforeReply+1)
     assert.ok(tickets[0].campusReply.body.includes('Private answer'))
     assert.ok(tickets[0].campusReply.body.includes('Second answer'))
+    recipient={...recipient,emailVerifiedAt:new Date()}
+    assert.equal((await post({action:'reply',id:'1',message:'Third answer'})).status,200)
+    assert.equal(mails.at(-1).to,'current-login@x.test')
+    assert.ok(!JSON.stringify(mails.at(-1)).includes('Third answer'))
     user={id:'b',role:'STUDENT'}
     assert.equal((await (await get()).json()).tickets.length,0)
     user={id:'a',role:'STUDENT',emailVerifiedAt:new Date()}

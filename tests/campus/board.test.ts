@@ -12,7 +12,8 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     const blocks=new Set(),reports=[]
     const sent=new Set()
     const setting={createMany:async({data:[{key}]})=>{if(sent.has(key))return {count:0};sent.add(key);return {count:1}},findMany:async()=>[...blocks].map(key=>({key})),upsert:async({create})=>blocks.add(create.key)}
-    const alerts=[],audits=[]
+    const alerts=[],audits=[],mails=[]
+    mock.module('@/lib/mail',()=>({makeBasicEmailHtml:(t,b)=>t+b,sendMail:async m=>{mails.push(m);return {ok:true}}}))
     const humanHandoffRequest={create:async({data})=>{reports.push(data);return {id:'report-1',message:data.message}}}
     const stored=new Map()
     const seats=new Map()
@@ -174,6 +175,9 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     assert.equal(alerts.length,1)
     assert.equal(alerts[0].userId,'admin-1')
     assert.match(alerts[0].title,/بلاغ تواصل/)
+    assert.equal(mails.length,0)
+    assert(!JSON.stringify(alerts[0]).includes(reports[0].message))
+    assert.match(reports[0].message,/المبلّغ عنه/)
     assert.equal(audits.some(a=>a.action==='CAMPUS_LECTURE_REPORT_SUBMITTED'),true)
     assert(!JSON.stringify(reports).includes('only for pair'))
     assert.equal((await share('learner',pairA)).contact,undefined)

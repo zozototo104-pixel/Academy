@@ -91,7 +91,7 @@ export async function POST(req:NextRequest){
         if(prior?.authorId===user.id && (prior.body===message || prior.body.endsWith('\n\n'+message)))return 'duplicate'
         const replyBody=prior?prior.body+'\n\n'+message:message
         if(replyBody.length>6000)return 'full'
-        const ticket=await tx.humanHandoffRequest.findFirst({where:{id:body.id,source},select:{requesterId:true,subject:true,email:true}})
+        const ticket=await tx.humanHandoffRequest.findFirst({where:{id:body.id,source},select:{requesterId:true,subject:true}})
         if(!ticket)return false
         const changed=await tx.humanHandoffRequest.updateMany({where:{id:body.id,source,status:{not:'CLOSED'}},
           data:{status:'CONTACTED',contactedAt:new Date(),assignedToId:user.id,assignedAt:new Date()}})
@@ -108,12 +108,20 @@ export async function POST(req:NextRequest){
       if(updated==='duplicate')return result({ok:true,duplicate:true})
       if(updated==='full')return result({error:'لم يُحفظ الرد. بلغ سجل الردود حد النص.'},409)
       const {ticket}=updated
-      if(ticket.email&&ticket.requesterId!==user.id){
+      // The saved ticket may hold a former address. Resolve only the
+      // current verified account destination after committing the in-app reply.
+      const recipient=ticket.requesterId&&ticket.requesterId!==user.id
+        ? await db.user.findUnique({where:{id:ticket.requesterId},
+          select:{status:true,email:true,emailVerifiedAt:true,notificationEmail:true}}).catch(()=>null)
+        : null
+      const to=recipient?.status==='ACTIVE'&&recipient.emailVerifiedAt
+        ? (recipient.notificationEmail?.trim()||recipient.email.trim()) : ''
+      if(to){
         const appUrl=(process.env.NEXT_PUBLIC_APP_URL||process.env.APP_URL||process.env.NEXTAUTH_URL||'').replace(/\/$/,'')
-        const text=[ticket.subject,'',message,'','يمكنك متابعة الطلب من مقر الأكاديمية.'].join('\n')
-        const sent=await sendMail({to:ticket.email,subject:'رد الإدارة على طلبك بالمقر',text,
+        const text='في تحديث على طلبك بالمقر. سجّل الدخول إلى الأكاديمية للاطّلاع عليه.'
+        const sent=await sendMail({to,subject:'رد الإدارة على طلبك بالمقر',text,
           html:makeBasicEmailHtml('رد الإدارة على طلبك بالمقر',text,appUrl?appUrl+'/campus':'/campus')}).catch(()=>({ok:false,error:'mail failed'}))
-        await db.emailLog.create({data:{to:ticket.email,subject:'رد الإدارة على طلبك بالمقر',event:'CAMPUS_TICKET_REPLY',
+        await db.emailLog.create({data:{to,subject:'رد الإدارة على طلبك بالمقر',event:'CAMPUS_TICKET_REPLY',
           status:sent.ok?('skipped' in sent&&sent.skipped?'SKIPPED':'SENT'):'FAILED',
           error:sent.ok?null:('error' in sent?sent.error||'mail failed':'mail failed')}}).catch(()=>{})
       }
