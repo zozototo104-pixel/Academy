@@ -137,6 +137,8 @@ export function campusDirectorInquiry(question: string, previous?: string): Camp
     if (/موعدي|حجزي|موعد المقابل[ةه]/.test(text) && /امتى|امتي|متى|متي|وين|حال[ةه]|شو صار|موعدي/.test(text))
       return 'booking'
   }
+  if ((director.test(text) || (previous && director.test(previous))) &&
+      /قضيتي|قضاياي|القضي[ةه] السابق[ةه]|القضايا السابق[ةه]/.test(text)) return 'case'
   if (director.test(text) && /رفض|مرفوض|عالق/.test(text) &&
       /تقسيط|التماس/.test(text) && /حجز|مقابل[ةه]|راجع|طلب|التماس/.test(text)) return 'case'
 }

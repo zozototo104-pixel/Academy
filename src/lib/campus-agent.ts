@@ -105,7 +105,7 @@ export function staffInvoiceCountPair(question: string, role: string): StaffInvo
   if (!staffInvoiceOnly(invoice)) return
   const text = other.replace(/ة/g, 'ه').replace(/[؟?!. ]+$/, '').trim()
   if (role === 'ADMIN' &&
-      /^(?:كم|قديش|كام)(?: عدد)? (?:طلب(?:ات)? (?:ال)?(?:التحاق|قبول)|طلبات الالتحاق)(?: (?:عندنا|المعلقه|قيد المراجعه|بانتظار المراجعه))?$/.test(text))
+      /^(?:كم|قديش|كام)(?: عدد)? (?:طلب(?:ات)? (?:ال)?(?:التحاق|قبول)|طلبات الالتحاق)(?: (?:عندنا|(?:ال)?معلق(?:ه)?|قيد المراجعه|بانتظار المراجعه))?$/.test(text))
     return 'admissions'
   if (role === 'SUPERVISOR' &&
       /^(?:كم|قديش|كام)(?: عدد)? (?:طلابي|الطلاب(?: المعي[نّ]+ين)?|طالب)(?: (?:المعي[نّ]+ين|الي|عندي|حاليا))*$/.test(text))
@@ -2103,6 +2103,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         : '') +
       (selectedProgram ? ';selected=' + (selectedProgram.state ?? 'unknown') : '')
     : null
+  const installmentOnly = options.financeFocus === 'installments'
   const run = async () => {
     if (Date.now() >= deadlineMs) { logCampusReplyFailure('campus_deadline'); return { ...fallback, failureReason: 'campus_deadline' as const } }
     const [{ buildPlatformAgentSystem, buildCampusPublicKnowledge }, { textAiComplete }] =
@@ -2315,15 +2316,15 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       // when the focus program is waiting (Haris's naming law), or when
       // this desk has no substantive record fact yet — never stacked onto
       // an answer that already speaks from the asker's record.
-      const identityRelevant = waitingStudent || representation.remainingAgenda ||
+      const identityRelevant = !installmentOnly && (waitingStudent || representation.remainingAgenda ||
         representation.appealQuestion || representation.directorQuestion ||
         /وضعي|حالتي|حالة حسابي|برنامجي|برامجي|صفتي|مين أنا|من أنا|أين وصلت|وين وصلت|الخطوة الجاية|الخطوة التالية/.test(
           [text, previous ?? '', ...history].join(' ')) ||
-        !typedFacts.some(fact => !/لا يظهر|غير متاحة|لا يوجد سجل|لا سجل/.test(fact.value))
+        !typedFacts.some(fact => !/لا يظهر|غير متاحة|لا يوجد سجل|لا سجل/.test(fact.value)))
       if (identityFact && identityRelevant)
         typedFacts = [{ type: 'account_identity', source: 'official-account-state', value: identityFact },
           ...typedFacts]
-      if (waitingFact && !identityFact && !typedFacts.some(fact =>
+      if (!installmentOnly && waitingFact && !identityFact && !typedFacts.some(fact =>
         /منتظر إطلاق دفعة|بانتظار إطلاق الدفعة|بانتظار التجهيز أو إطلاق الدفعة/.test(fact.value)))
         typedFacts = [{ type: 'account_state', source: 'official-account-state', value: waitingFact },
           ...typedFacts]
@@ -2334,9 +2335,9 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       }
       factAnswer = typedFacts.map(fact => fact.value.trim()).join('\n')
     }
-    if (!typedFacts && identityFact && !factAnswer.includes(identityFact))
+    if (!installmentOnly && !typedFacts && identityFact && !factAnswer.includes(identityFact))
       factAnswer = identityFact + '\n' + factAnswer
-    if (!typedFacts && waitingFact &&
+    if (!installmentOnly && !typedFacts && waitingFact &&
         !/منتظر إطلاق دفعة|بانتظار إطلاق الدفعة/.test(factAnswer))
       factAnswer = waitingFact + '\n' + factAnswer
     const libraryFacts = typedFacts?.filter(fact => factDomain(fact.type) === 'library') ?? []
@@ -2442,10 +2443,12 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       signedIn
         ? 'السائل مسجل دخوله بدوره (' + askerRole + ') والحقائق من سجله هو؛ لا تطلب منه تسجيل الدخول أبدًا ولا تحيله لسجل أو قائمة خارج الحقائق المزودة.'
         : 'السائل زائر بلا حساب؛ أجبه كزائر من المعلومات العامة المزودة ولا تطلب منه تسجيل الدخول ليعرف جواب سؤاله العام.',
-      identity
+      installmentOnly
+        ? 'أجب عن التقسيط فقط من سجل البرنامج المطلوب. لا تسرد هوية السائل أو برامجه الأخرى ولا حالة الدراسة.'
+        : identity
         ? 'هوية السائل وحالة برامجه في حقيقة account_identity المقنعة هي صفته الرسمية عند هذا المكتب: عامله بها وحدها، وميّز حالة كل برنامج عن غيره ولا تخلط برنامجًا بآخر، ولا تنسب له صفة أو برنامجًا أو صلاحية غيرها؛ خطوته الصحيحة من حقائق هذا المكتب أو التوجيه للمكتب المختص.'
         : '',
-      waitingStudent
+      waitingStudent && !installmentOnly
         ? 'السائل طالب منتظر إطلاق دفعة المحاضر البشري ولم تبدأ دراسته بعد: عامله بهذه الصفة عند هذا المكتب، وسمِّ حالة الانتظار في جوابك، ولا تدّعِ أن وحدات أو امتحانات أو محاضرات متاحة له قبل الإطلاق؛ خطوته الصحيحة من حقائق هذا المكتب أو التوجيه للمكتب المختص.'
         : '',
       /بلهجتي|بالعامية|بلهجة بسيطة/.test(text) ? 'استخدم عربية محكية بسيطة.' : '',

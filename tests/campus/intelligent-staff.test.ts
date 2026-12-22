@@ -2677,7 +2677,7 @@ test('seq259 staff amount follow-up inherits the role invoice statistic when the
     assert.match(adminFollow.answer,/7 فاتورة غير مسددة/,adminFollow.answer)
     assert.doesNotMatch(adminFollow.answer,/ما طابقت|غير متاحة/)
     plannerNoise=true
-    const adminCompound=await ask({desk:'administration',question:'كم عدد الفواتير غير المسددة؟ وكم طلب التحاق عندنا؟'})
+    const adminCompound=await ask({desk:'administration',question:'كم عدد الفواتير غير المسددة وكم طلب قبول معلق؟'})
     plannerNoise=false
     mode='supervisor'
     const supFirst=await ask({desk:'finance-scholarships',question:'ما حالة فواتير طلابي؟'})

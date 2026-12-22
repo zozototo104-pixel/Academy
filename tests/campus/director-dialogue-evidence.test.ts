@@ -38,6 +38,8 @@ test('director reasoning survives planner failure and never equates an appointme
     }
     const previous='بدي أراجع الدكتور محمد بخصوص طلب تقسيط مرفوض'
     const own=await ask(previous)
+    assert.match(await ask('ما قضيتي السابقة في مكتب الدكتور محمد؟'),/طلب تقسيط مرفوض/)
+    assert.doesNotMatch(await ask('ما قضيتي السابقة في مكتب الدكتور محمد؟','p2'),/في سجلك قضية موثقة/)
     assert.match(own,/طلب تقسيط مرفوض/)
     assert.doesNotMatch(await ask(previous,'p2'),/في سجلك قضية موثقة/)
     owner=false
