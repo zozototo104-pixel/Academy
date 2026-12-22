@@ -13,7 +13,7 @@ test('all campus offices compose suggestions and free questions from the current
     let role, calls = 0, count = 2410, enabled = true, allowed = true
     mock.module('@/lib/campus-rate-limit', () => ({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/campus-hub', () => ({
-      countCampus:async()=>null,deskProfile:async()=>({ai:enabled,faq:[{q:suggestion,a:'إرشاد المكتب المعتمد'}]})
+      countCampus:async()=>null,deskProfile:async()=>({ai:enabled,faq:[{q:suggestion,a:'قيمة قالب ثابتة 900'}]})
     }))
     mock.module('@/lib/supervisor-records',()=>({
       supervisorRecords:async(_,q)=>({
@@ -26,16 +26,16 @@ test('all campus offices compose suggestions and free questions from the current
       calls++
       if(options.system.includes('مخطط دلالي')) return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
       const payload=JSON.stringify([options.system,options.history])
-      assert.doesNotMatch(payload,/اسم تجريبي|برنامج افتراضي|معرف_خاص|تفصيل خاص|ضوء البنفسج|إرشاد المكتب المعتمد/)
+      assert.doesNotMatch(payload,/اسم تجريبي|برنامج افتراضي|معرف_خاص|تفصيل خاص|ضوء البنفسج|قيمة قالب ثابتة|900/)
       assert.ok(!payload.includes(String(count)))
       const tokens=[...new Set(options.history[0].text.match(/\\{\\{F\\d+\\}\\}/g))]
       return 'حصيلة المتابعة الآن '+tokens.join(' و')
     }}))
     const {POST}=await import('./src/app/api/campus/talk/route')
-    async function ask(desk,question){
+    async function ask(desk,question,source='suggestion'){
       return POST(new Request('https://campus.invalid/api/campus/talk',{
         method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({desk,question,programId:'معرف_خاص',source:'ai',answer:'جواب من العميل'})
+        body:JSON.stringify({desk,question,programId:'معرف_خاص',source,answer:'جواب من العميل'})
       }))
     }
     for(const actor of roles){
@@ -48,8 +48,17 @@ test('all campus offices compose suggestions and free questions from the current
         const out=await response.json()
         assert.ok(calls>before,desk+' '+actor)
         assert.equal(out.source,'ai')
-        assert.equal(out.answer,'حصيلة المتابعة الآن تفصيل خاص من سجل العمل '+count+(question===suggestion?' وإرشاد المكتب المعتمد':''))
+        assert.equal(out.answer,'حصيلة المتابعة الآن تفصيل خاص من سجل العمل '+count)
       }
+    }
+    // الملك's case: the same suggested and typed question must follow the
+    // switched account record (131, then 252), never the fixed FAQ value.
+    for(const source of ['suggestion','typed']) for(const record of [131,252]){
+      count=record
+      const out=await (await ask('administration',suggestion,source)).json()
+      assert.equal(out.source,'ai')
+      assert.equal(out.answer,'حصيلة المتابعة الآن تفصيل خاص من سجل العمل '+record)
+      assert.ok(!out.answer.includes('900'))
     }
     const before=calls
     allowed=false

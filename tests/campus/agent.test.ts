@@ -65,13 +65,13 @@ test('guest and student use platform AI with public context, isolated actions an
       assert.equal(input.preserveDbSettingsConnectionError,true)
       for (const key of ["skipAutoSelection","preferredModels","preferredProviders","restrictToModels"]) assert.equal(input[key],undefined)
       assert.match(input.history[0].text,/أختار التخصص|فاتورتي|كيف أسجل|قيمة حساسة محجوبة/)
-      assert.doesNotMatch(JSON.stringify(input),/PRIVATE_DESK_STYLE|PRIVATE_NAME|PRIVATE_SUPERVISOR|PRIVATE_INVOICE/)
+      assert.doesNotMatch(JSON.stringify(input),/PRIVATE_DESK_STYLE|PRIVATE_NAME|PRIVATE_SUPERVISOR|PRIVATE_INVOICE|إرشاد معتمد/)
       assert.ok(input.system.includes('ADMISSIONS OFFICIAL'))
       assert.ok(input.system.includes('الرد الظاهر الوحيد'))
       assert.ok(!/PRIVATE|شو الخطوة|987 USD/.test(JSON.stringify(input)))
       if (!response) throw Object.assign(Error('database unavailable'),{code:'P1001'})
       const tokens=[...input.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
-      return response.startsWith('يمكنك') ? response+(input.history[0].text.includes('إرشاد معتمد')?' إرشاد معتمد':'')+(tokens.length?' '+tokens.join(' '):'') : response
+      return response.startsWith('يمكنك') ? response+(tokens.length?' '+tokens.join(' '):'') : response
     }}))
     const {POST} = await import('./src/app/api/campus/talk/route')
     const ask = async question => (await POST(new Request('https://campus.invalid/api/campus/talk',{
@@ -81,7 +81,7 @@ test('guest and student use platform AI with public context, isolated actions an
     const visitor=await ask('كيف أختار التخصص المناسب إلي؟')
     assert.equal(visitor.source,'ai')
     assert.ok(!visitor.answer.includes('شرح إضافي') && !visitor.answer.includes('من إدارة المكتب') && visitor.answer.includes(response))
-    assert.ok(visitor.answer.includes('إرشاد معتمد'))
+    assert.ok(!visitor.answer.includes('إرشاد معتمد'))
     const blocked = await POST(new Request('https://campus.invalid/api/campus/talk',{
       method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({desk:'reception',question:'كيف أسجل؟',voice:true,active:true})

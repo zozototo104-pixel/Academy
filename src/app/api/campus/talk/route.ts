@@ -51,9 +51,10 @@ export async function POST(request: NextRequest) {
     // question is phrased by the AI from the record facts below.
     // Single reply owner: AI phrasing is the only visible answer, bound to
     // this asker's question and record facts (masked before any provider
-    // call). An approved FAQ is a fact source for the composer, never
-    // appended. Fallback is a short records answer, never stacked.
-    const approved=profile?.faq?.find(pair=>pair.q===query.question)
+    // call). Suggested-question buttons stay, but their FAQ answers are
+    // never passed to the composer: a fixed template value must not sit
+    // beside, or override, this asker's live record. Fallback is a short
+    // records answer, never stacked.
     // الملك's displayed-exam reference: the browser only echoes an opaque
     // handle + conversation id; identity comes from the verified session.
     // The handle never reaches the model or the answer text.
@@ -66,7 +67,7 @@ export async function POST(request: NextRequest) {
     const displayHeadings=[context.name,...(context.programs ?? []).map(p=>p.title)]
     const privateValues=[...displayHeadings,...Object.values(context.staffFacts ?? {})]
     const result = profile?.ai!==false && target?.ai!==false
-      ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings, approvedFact: approved?.a,
+      ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings,
           history, deadlineMs,
           // الملك's official exam tool reads after the plan, from the
           // session only; other domains still use his authorized reply
