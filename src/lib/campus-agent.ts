@@ -231,6 +231,12 @@ function mandatoryTools(query: Question, reply: Reply,
   // record or not at all.
   if (representation.agenda && askerRole === 'SUPERVISOR')
     add('supervisor.students')
+  // Likewise an admin's day at any desk is the admin record, not only
+  // personal reminders: at reception the reply died on fact tokens
+  // while the administration desk answered from operational data
+  // (live 2026-12-22).
+  if (representation.agenda && askerRole === 'ADMIN')
+    add('admin.transactions')
   // Staff areas follow the desk/role, never a generic account summary.
   const intents = (reply.intent ?? '').split('+')
   if (askerRole === 'ADMIN' && (intents.includes('monitor') ||
@@ -2126,13 +2132,30 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     const factsText = facts.join('\n')
     // Every attempt keeps one typed fact per protected slot. Collapsing
     // the authorized answer into one paste-back token is forbidden.
-    const attemptFacts = (_attempt: number) => {
+    const attemptFacts = (_attempt: number, regroupAgenda = false) => {
       const values = new Map<string,string>()
-      // One typed fact per protected slot, on every attempt. Never collapse
-      // the whole authorized answer into a single paste-back token.
-      for (const fact of facts) values.set('{{F' + (values.size + 1) + '}}', fact)
-      const lines = [...values.keys()].map((token, i) => factTypes[i]
-        ? 'حقيقة ' + factTypes[i] + ' من مصدر رسمي: ' + token : token)
+      const slotTypes: (string | undefined)[] = []
+      // One typed fact per protected slot. Never collapse the whole
+      // authorized answer into a single paste-back token. The one
+      // regrouping: after a token-drop rejection, consecutive agenda
+      // tasks share a slot — every value stays a verified fact behind
+      // its token, only the number of tokens the composer must carry
+      // shrinks (admin reception agenda died token_rejected twice live
+      // 2026-12-22 while the same record answered at his own desk).
+      facts.forEach((fact, i) => {
+        const type = factTypes[i]
+        const lastToken = [...values.keys()].at(-1)
+        if (regroupAgenda && !factRefs.some(Boolean) &&
+            type === 'today_task' && lastToken &&
+            slotTypes.at(-1) === 'today_task') {
+          values.set(lastToken, values.get(lastToken) + '؛ ' + fact)
+          return
+        }
+        values.set('{{F' + (values.size + 1) + '}}', fact)
+        slotTypes.push(type)
+      })
+      const lines = [...values.keys()].map((token, i) => slotTypes[i]
+        ? 'حقيقة ' + slotTypes[i] + ' من مصدر رسمي: ' + token : token)
       const required = [...values.keys()]
       return { values, required, masked: lines.join('\n') }
     }
@@ -2196,7 +2219,8 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     let lastFailure: CampusReplyFailure | undefined
     const fail = (reason: CampusReplyFailure, attempt: number) => { lastFailure = reason; logCampusReplyFailure(reason, attempt) }
     for (let attempt = 0; attempt < 2; attempt++) {
-      const { values, required, masked } = attemptFacts(attempt)
+      const { values, required, masked } =
+        attemptFacts(attempt, lastFailure === 'token_rejected')
       if (Date.now() >= deadlineMs) { fail('campus_deadline', attempt); break }
       let composed = ''
       try {
@@ -2212,6 +2236,10 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
           temperature: 0.2, maxOutputTokens: 600, deadlineMs,
         })).trim()
       } catch (error) { fail(providerFailure(error, deadlineMs), attempt); continue }
+      // A token written with spaces inside its braces is the same
+      // verified slot, not an invented one; normalise spelling only —
+      // unknown token ids still fail validation below.
+      composed = composed.replace(/\{\s*\{\s*(F\d+)\s*\}\s*\}/g, '{{$1}}')
       if (!composed || composed.length > (wide ? 1800 : Math.max(1000, Math.min(1600, factsText.length + 500)))) { fail('invention_rejected', attempt); continue }
       if (/شرح إضافي|من إدارة المكتب/.test(composed)) { fail('invention_rejected', attempt); continue }
       // The asker never sees who composed the reply or a placeholder

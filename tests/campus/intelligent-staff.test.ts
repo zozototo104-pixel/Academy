@@ -2373,3 +2373,49 @@ test('supervisor agenda reads his roster at reception; provider names, placehold
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('admin agenda at reception reads admin record and token-drop retry regroups verified facts, invented tokens still rejected', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let mode='admin', composeCalls=0
+    const plans=[]
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('مخطط دلالي'))
+        return JSON.stringify({tools:[{name:'today.tasks'}],excluded:[]})
+      composeCalls++
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      if(mode==='invented') return 'جواب مخترع {{F99}}'
+      // Live behaviour: with many slots the composer drops most tokens
+      // on both attempts; only a regrouped short slot list survives.
+      if(tokens.length>3) return 'عليك اليوم: '+tokens[0]
+      return 'عليك اليوم من سجل الإدارة: '+tokens.join(' ثم ')
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const executor=async plan=>{
+      plans.push(plan.tools.map(t=>t.name))
+      const facts=[1,2,3,4,5].map(i=>({type:'today_task',value:'مهمة إدارة رقم '+i,source:'campus-today'}))
+      if(plan.tools.some(t=>t.name==='admin.transactions'))
+        facts.push({type:'admin_transactions',value:'طلبات إتمام معلقة في سجل الإدارة',source:'official-admin-record'})
+      return facts
+    }
+    const out=await composeCampusReply(
+      {desk:'reception',question:'شو علي اليوم؟'},
+      {desk:'reception',intent:'today',actions:[],answer:'جاهز'},undefined,
+      {askerRole:'ADMIN',askerIdentity:{role:'ADMIN',programs:[]},toolExecutor:executor})
+    assert.ok(plans[0].includes('admin.transactions'),JSON.stringify(plans))
+    assert.equal(out.source,'ai')
+    for(const i of [1,2,3,4,5]) assert.match(out.answer,new RegExp('مهمة إدارة رقم '+i))
+    assert.match(out.answer,/طلبات إتمام معلقة/)
+    mode='invented'; composeCalls=0
+    const invented=await composeCampusReply(
+      {desk:'reception',question:'شو علي اليوم؟'},
+      {desk:'reception',intent:'today',actions:[],answer:'جاهز'},undefined,
+      {askerRole:'ADMIN',askerIdentity:{role:'ADMIN',programs:[]},toolExecutor:executor})
+    assert.equal(invented.source,'records')
+    assert.doesNotMatch(invented.answer,/جواب مخترع|F99/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
