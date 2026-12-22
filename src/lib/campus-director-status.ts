@@ -31,7 +31,10 @@ export async function readCampusDirectorStatus(
         ? 'EXECUTION_UNVERIFIED' : row?.status
       return { status: 'ok', kind, record: state ? { state } : null }
     }
-    if (!directorPreviewEnabled(process.env)) return { status: 'not_accessible', kind }
+    if (!directorPreviewEnabled({
+      VERCEL_ENV: process.env.VERCEL_ENV,
+      AACT_CAMPUS_DIRECTOR_QA: process.env.AACT_CAMPUS_DIRECTOR_QA,
+    })) return { status: 'not_accessible', kind }
     const now = new Date()
     const row = await db.campusDirectorBooking.findFirst({
       where: { ownerId: owner.id, activeOwnerId: owner.id, endsAt: { gt: now },
