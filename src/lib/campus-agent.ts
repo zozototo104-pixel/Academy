@@ -653,10 +653,14 @@ export function catalogFocusTitles(question: string): string[] {
     }
   }
   for (const hit of question.matchAll(/[«"]([^«»"]{3,80})[»"]/g)) push(hit.index, hit[1])
-  // Explicit phrases are scanned outside the quotes only (blanked at
-  // the same length, so mention order against quoted titles holds).
+  // Explicit phrases are scanned outside the quotes only. The quoted
+  // span is blanked at the same length (so mention order against
+  // quoted titles holds) with a separator character, not spaces: a
+  // quote is a boundary an explicit phrase must not cross, so a
+  // descriptor before it («برنامج «إدارة الجودة» للطلاب») cannot
+  // swallow the words after it into an invented second target.
   const outsideQuotes = question.replace(/[«"][^«»"]*[»"]/g,
-    span => ' '.repeat(span.length))
+    span => '·'.repeat(span.length))
   // «شهادة دولية» is one degree phrase matched whole (never rebuilt as
   // «شهادة دولية دولية»), and an optional «في» may separate the degree
   // from the specialization name («شهادة دولية في إدارة المشاريع»).

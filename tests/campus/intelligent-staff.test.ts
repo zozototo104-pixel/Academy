@@ -1806,6 +1806,13 @@ test('catalogue dialogue targets only titles named in the question and never den
     assert.deepEqual(catalogFocusTitles('قارن «إدارة الجودة» وبرنامج إدارة الجودة'),
       ['إدارة الجودة'])
     assert.deepEqual(catalogFocusCategories('قارن «إدارة الجودة» ودبلوم إدارة الأزمات'),[])
+    // A quote is a separator an explicit phrase must not cross: a
+    // descriptor before the quote («برنامج»/«دبلوم») must not swallow
+    // the words after it into a second, invented target.
+    assert.deepEqual(catalogFocusTitles('شو رسوم برنامج «إدارة الجودة» للطلاب؟'),
+      ['إدارة الجودة'])
+    assert.deepEqual(catalogFocusTitles('شو رسوم دبلوم «إدارة الجودة» وهل التسجيل مفتوح؟'),
+      ['إدارة الجودة'])
     assert.deepEqual(catalogFocusTitles('شو البرامج المفتوحة للتسجيل؟ قارن بينها'),[])
     assert.deepEqual(catalogFocusTitles('شو صار بطلب تسجيلي في برنامج إدارة الأزمات؟'),['إدارة الأزمات'])
     const plan={tools:[{name:'programs.catalog'}],excluded:[]}
