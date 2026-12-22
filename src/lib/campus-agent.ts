@@ -1,3 +1,4 @@
+import { campusRequestPlan } from './campus-request-plan'
 import type { CampusDirectorStatusRead } from './campus-director-status'
 import type { CampusDirectorInquiry } from './campus-intents'
 import type { CampusFinanceFocus } from '@/lib/campus-intents'
@@ -123,6 +124,7 @@ function explicitLibraryRequest(question: string, reply: Reply): 'library.search
 
 function semanticRepresentation(query: Question, reply: Reply, history: string[]) {
   const text = [query.question, ...history].join(' ')
+  const request = campusRequestPlan(query.question, history.at(-1))
   // Every ordinal target in order of mention («للأول والثاني» keeps both).
   // A bare number is never an ordinal («امتحان ديسمبر 2026» has none);
   // «رقم ٢» / «رقم 2» is. The question text itself stays local.
@@ -162,6 +164,7 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
   ).test(query.question)
   const excluded = new Set(domainTerms
     .filter(([d, term]) => d !== 'program' && refusal(term)).map(([d]) => d))
+  for (const clause of request.clauses) if (clause.operation === 'excluded') excluded.add(clause.topic)
   // Progress and units are separate tools: refusing one («ما بدي الوحدات،
   // بس بدي التقدم») must not delete the other when it is requested.
   if (refusal(/وحدات|وحدة|منهج/)) excluded.add('program.units')
@@ -226,7 +229,7 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
   if (/مشرفي|ملاحظات المشرف|رسائل المشرف/.test(query.question) && !/طلابي/.test(query.question))
     excluded.add('supervisor.students')
   return {
-    desk: reply.desk, intent: reply.intent ?? 'general', ordinals, excluded: [...excluded],
+    desk: reply.desk, intent: reply.intent ?? 'general', ordinals, excluded: [...excluded], request,
     agenda: agendaIntent(query.question, history),
     remainingAgenda: agendaIntent(query.question, history) === 'personal' &&
       /ضايل|باقي|تبقى|المطلوب مني/.test(query.question) && !/اليوم/.test(query.question),
@@ -289,6 +292,14 @@ function mandatoryTools(query: Question, reply: Reply,
     if (tools.some(tool => tool.name === name)) return
     tools.push({ name })
   }
+  for (const clause of representation.request.clauses) {
+    if (clause.operation === 'excluded') continue
+    if (clause.topic === 'admissions') add('admissions.status')
+    if (clause.topic === 'support') add('support.status')
+    if (clause.topic === 'scholarships') add('scholarships.offers')
+  }
+  if (representation.request.complete && tools.length) return tools
+
   if (representation.agenda) {
     add('today.tasks')
     // A student's remaining-work agenda is his whole near record, not
@@ -2239,6 +2250,13 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         if (!semanticPlan.excluded.includes('library') && !semanticPlan.excluded.includes(source))
           semanticPlan = { tools: [{ name: source }], excluded: semanticPlan.excluded }
       }
+      // If every clause maps to a known record, an unrelated planner
+      // suggestion must not widen the read or replace an explicit clause.
+      if (representation.request.complete && mandatory.length) {
+        const allowed = mandatory.filter(tool => !representation.excluded.includes(toolDomain(tool.name)) &&
+          !representation.excluded.includes(tool.name))
+        if (allowed.length) semanticPlan = { tools: allowed, excluded: representation.excluded }
+      }
       if (options.directorInquiry)
         semanticPlan = { tools: [{ name: 'director.case' }], excluded: [] }
       if (options.staffInvoiceOnly && (askerRole === 'ADMIN' || askerRole === 'SUPERVISOR')) {
@@ -2301,6 +2319,17 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         fact?.value?.trim() && fact?.source?.trim() &&
         !(signedIn && fact.type === 'today_access') &&
         !semanticPlan.excluded.includes(factDomain(fact.type)))
+      if (representation.request.complete) {
+        const order = representation.request.clauses.filter(clause => clause.operation !== 'excluded')
+          .map(clause => clause.topic)
+        const position = (fact: CampusTypedFact) => {
+          const domain = factDomain(fact.type)
+          const index = order.findIndex(wanted => wanted === domain ||
+            (fact.type === 'record_source_unavailable' && fact.source === 'official-' + wanted + '-status'))
+          return index < 0 ? order.length : index
+        }
+        typedFacts.sort((a, b) => position(a) - position(b))
+      }
       // Staff data map: an out-of-specialty question is answered from the
       // owning desk's official record and the asker is directed to that
       // office to act (Haris 2026-12-22). Referral is navigation, not a

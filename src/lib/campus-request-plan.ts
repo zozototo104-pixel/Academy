@@ -1,0 +1,79 @@
+/** Closed local intent projection. Clause text is used here only and never
+ * sent to the provider. Only the official reader resolves owner/record IDs. */
+export type CampusRequestTopic = 'admissions' | 'support' | 'scholarships' | 'finance'
+export type CampusRequestOperation = 'status' | 'offers' | 'excluded'
+export type CampusRequestClause = {
+  topic: CampusRequestTopic
+  operation: CampusRequestOperation
+  relation?: 'previous-topic'
+}
+export type CampusRequestPlan = {
+  clauses: CampusRequestClause[]
+  complete: boolean
+}
+type OwnedTopic = 'admissions' | 'support'
+type PublicTopic = 'scholarships'
+type ReadHint = { topic: OwnedTopic; operation: 'status' } | { topic: PublicTopic; operation: 'offers' }
+
+const normalize = (text: string) => text.normalize('NFKC').replace(/[أإآٱ]/g, 'ا')
+  .replace(/[ً-ْـٰ]/g, '').replace(/ة/g, 'ه').replace(/\s+/g, ' ').trim()
+const terms: Record<CampusRequestTopic, RegExp> = {
+  admissions: /التحاق|قبول|وثائق|مستند|اوراق|(?:ال)?ورق/,
+  support: /تذكر[هة]|(?:طلب|طلبات) الدعم|بلاغ الدعم/,
+  scholarships: /منح|اعفا/,
+  finance: /فاتور|فواتير|دفع|سداد|قسط|رسوم/,
+}
+const status = /حال[هة]|شو صار|ايش صار|وين وصل|شو وضع|ناقص|كامل|مكتمل|وصل|تبديل|استبدال/
+const personal = /تبعي|بتاعي|الخاص بي|فتحتها|فتحت هال|رفعتها|قدمتها|المرفوع/
+const anaphora = /^(?:و?طيب )?(?:(?:شو|ايش|ايه) صار (?:فيها|فيه|عليها|عليه)|(?:وين|اين|فين) وصل(?:ت)?)[ ؟?!.]*$/
+function readHint(part: string): ReadHint | undefined {
+  // Do not treat someone else's ticket or a request for instructions as
+  // a personal read. The official reader still enforces ownership.
+  if (terms.support.test(part) && status.test(part) &&
+      (personal.test(part) || /تذكرتي|طلبي للدعم/.test(part))) return { topic: 'support', operation: 'status' }
+  if ((terms.admissions.test(part) || /قبولي/.test(part)) &&
+      (/(?:وثائقي|مستنداتي|اوراقي|قبولي)/.test(part) ||
+       (personal.test(part) && status.test(part)))) return { topic: 'admissions', operation: 'status' }
+  if (/(?:المنح|منح) (?:المتاحه|المفتوحه|المعروضه|العامه|متاحه|مفتوحه|عامه)/.test(part))
+    return { topic: 'scholarships', operation: 'offers' }
+}
+
+function explicitParts(text: string): CampusRequestPlan {
+  const parts = normalize(text).split(/[؟?،,؛;]+|\s+و(?=(?:شو|ايش|كم|قديش|متى|كيف|بدي|هل|وين|ليش|اين|وبدي)\s)/)
+    .map(x => x.trim()).filter(Boolean)
+  const clauses: CampusRequestClause[] = []
+  let complete = parts.length > 0
+  for (const part of parts) {
+    // «مش الفاتورة» refuses a topic; «مش مدفوعة» is a status and
+    // «مش عارف» is not refusal. The refusal ends with this clause.
+    if (/^(?:مش (?:ال|فاتور)|ما بدي |لا اريد |بدون |بلا )/.test(part) &&
+        !/^(?:مش عارف|مش فاهم|مش متاكد|مش قادر)/.test(part)) {
+      const excluded = (Object.keys(terms) as CampusRequestTopic[]).filter(k => terms[k].test(part))
+      if (!excluded.length) complete = false
+      clauses.push(...excluded.map(topic => ({ topic, operation: 'excluded' as const })))
+    } else {
+      const hint = readHint(part)
+      if (hint) {
+        clauses.push(hint)
+        // A partial match must not suppress another requested domain when
+        // it has no clear punctuation or connective of its own.
+        if ((Object.keys(terms) as CampusRequestTopic[]).some(topic =>
+          topic !== hint.topic && terms[topic].test(part)) ||
+          /امتحان|اختبار|محاضر|شهاد|مكتبه|بحث التخرج|واجب|الدكتور محمد|مشرفي|دعوه|اجتماع/.test(part))
+          complete = false
+      } else complete = false
+    }
+  }
+  return { clauses: clauses.filter((clause, index) =>
+    clauses.findIndex(x => x.topic === clause.topic && x.operation === clause.operation) === index), complete }
+}
+
+export function campusRequestPlan(question: string, previous?: string): CampusRequestPlan {
+  const current = explicitParts(question)
+  if (current.clauses.length || !previous || !anaphora.test(normalize(question))) return current
+  const prior = explicitParts(previous)
+  // History is a topic hint only, never authorization or a result to
+  // reuse. An ambiguous antecedent produces no inherited record read.
+  if (!prior.complete || prior.clauses.length !== 1 || prior.clauses[0].operation !== 'status') return current
+  return { clauses: [{ ...prior.clauses[0], relation: 'previous-topic' }], complete: true }
+}

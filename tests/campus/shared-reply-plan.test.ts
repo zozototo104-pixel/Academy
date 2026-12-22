@@ -1,0 +1,59 @@
+import { expect, test } from 'bun:test'
+
+test('the common request plan orders requested sources, scopes refusal and inherits only a clear topic', () => {
+  const child=Bun.spawnSync([process.execPath,'-e',String.raw`
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const plans=[], semantic=[]
+    let noisy=false
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async({system,history})=>{
+      if(system.includes('مخطط دلالي')){
+        semantic.push(history[0].text)
+        return noisy ? JSON.stringify({tools:[{name:'programs.catalog'},{name:'finance.invoices'}],excluded:[]}) : 'planner down'
+      }
+      return 'من سجلك: '+[...history[0].text.matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join('؛ ')
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    async function ask(question,previous){
+      plans.length=0
+      const out=await composeCampusReply({desk:'reception',question},
+        {desk:'reception',intent:'unknown',answer:'ما طابقت سؤالك',actions:[]},previous,{
+          askerRole:'STUDENT',toolExecutor:async plan=>{
+            const tools=plan.tools.map(x=>x.name)
+            plans.push(tools)
+            return [
+              ...(tools.includes('admissions.status')?[{type:'admission_status',source:'official-admission',value:'سجل القبول: وثيقة تحتاج تحديث'}]:[]),
+              ...(tools.includes('support.status')?[{type:'support_status',source:'official-support',value:'سجل الدعم: طلب قيد المعالجة'}]:[]),
+              ...(tools.includes('scholarships.offers')?[{type:'scholarship_offer',source:'official-scholarships',value:'منح عامة منشورة'}]:[]),
+              ...(tools.includes('finance.invoices')?[{type:'invoice_status',source:'official-finance',value:'غير مطلوب'}]:[]),
+            ]
+          }
+        })
+      return out.answer
+    }
+    for (const question of ['الورق تبعي كامل ولا في شي بدو تبديل؟','وثائقي ناقصة؟']){
+      assert.match(await ask(question),/سجل القبول/)
+      assert.deepEqual(plans,[['admissions.status']])
+    }
+    const ticket='التذكرة اللي فتحتها مبارح شو صار فيها؟'
+    for (const q of [ticket,'وين وصل طلب الدعم تبعي؟']){
+      assert.match(await ask(q),/سجل الدعم/)
+      assert.deepEqual(plans,[['support.status']])
+    }
+    assert.match(await ask('شو صار فيها؟',ticket),/سجل الدعم/)
+    assert.deepEqual(plans,[['support.status']])
+    noisy=true
+    const pair=await ask('التذكرة اللي فتحتها مبارح شو صار فيها؟ وبالنسبة لقبولي، وثائقي ناقصة؟')
+    assert.deepEqual(plans,[['support.status','admissions.status']])
+    assert.match(pair,/سجل الدعم.*سجل القبول/)
+    await ask('وثائقي ناقصة وهل عندي امتحان؟')
+    assert.ok(plans.flat().includes('exams.list'),'a recognized clause must not hide another requested domain')
+    const refused=await ask('مش الفاتورة، بدي أعرف المنح المتاحة')
+    assert.deepEqual(plans,[['scholarships.offers']])
+    assert.match(refused,/منح عامة/)
+    assert.doesNotMatch(semantic.join(' '),/التذكرة اللي فتحتها|الورق تبعي/)
+  `],{cwd:process.cwd(),stderr:'pipe'})
+  if(child.exitCode) throw Error(child.stderr.toString())
+  expect(child.exitCode).toBe(0)
+})
