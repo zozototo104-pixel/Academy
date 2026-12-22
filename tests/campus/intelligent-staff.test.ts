@@ -2672,3 +2672,62 @@ test('seq259 staff amount follow-up inherits the role invoice statistic when the
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('final audit: personal tuition balance is finance, never catalogue register', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    import {answerCampusQuestion} from './src/lib/campus-talk'
+    const programs=[{id:'p1',title:'برنامج مكرر',state:'active',applicantOnly:false},
+      {id:'p2',title:'برنامج مكرر',state:'active',applicantOnly:false}]
+    const planCard=programId=>({desk:'finance-scholarships',label:'خطة الرسوم والتقسيط',
+      title:'برنامج مكرر',href:'/dashboard?tab=payments',programId,
+      detail:'المتبقي '+(programId==='p2'?'465.00':'590.00')+' USD'})
+    const context={role:'STUDENT',name:'طالب تجريبي',programs,cards:[planCard('p1'),
+      {desk:'admissions-officer',label:'فتح طلب الالتحاق',title:'برنامج مكرر',
+       detail:'رسوم منشورة 1000',href:'/apply?program=p1',programId:'p1'}]}
+    mock.module('next/server',()=>({NextRequest:Request,NextResponse:Response}))
+    mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+    mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:true,faq:[]}),
+      countCampus:async()=>{}}))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,query,previous)=>
+      ({context,reply:answerCampusQuestion(query,context,previous)})}))
+    mock.module('@/lib/campus-context',()=>({readCampusContext:async programId=>({
+      role:'STUDENT',name:'طالب تجريبي',programs,cards:[planCard(programId||'p1')]})}))
+    mock.module('@/lib/campus-finance-facts',()=>({readCampusFinanceFacts:async programId=>({
+      status:'ok',scope:'program',truncated:false,invoices:programId==='p2'?[]:[
+        {invoiceNo:'QA-A113',programId:'p1',purpose:'TUITION',paymentStatus:'UNPAID',
+         proofStatus:null,amountCents:12300,currency:'USD',refundStatus:null}]})}))
+    mock.module('@/lib/campus-installment-facts',()=>({readCampusInstallmentFacts:async()=>(
+      {status:'ok',scope:'program',truncated:false,requests:[]})}))
+    mock.module('@/app/api/campus/today/route',()=>({GET:async()=>Response.json({
+      accountId:'qa',checkedAt:new Date().toISOString(),tasks:[]})}))
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('مخطط دلالي')) return 'نص غير قابل للتحليل'
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب السجل المصرّح: '+tokens.join('؛ ')+'.'
+    }}))
+    const {POST}=await import('./src/app/api/campus/talk/route')
+    const ask=async body=>{const res=await POST(new Request(
+      'https://campus.invalid/api/campus/talk',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify(body)}))
+      assert.equal(res.status,200);return res.json()}
+    for(const question of ['كم باقي من خطة الرسوم؟','كم باقي علي من الرسوم؟','دفعت الرسوم ولا لسا؟']){
+      const reply=await ask({desk:'finance-scholarships',question,programId:'p1'})
+      assert.match(reply.answer,/590\\.00/,question+' :: '+reply.answer)
+      assert.doesNotMatch(reply.answer,/اكتب اسم البرنامج|رسومه المنشورة/,question)
+    }
+    const switched=await ask({desk:'finance-scholarships',
+      question:'كم باقي من خطة الرسوم؟',programId:'p2'})
+    assert.match(switched.answer,/465\\.00/,switched.answer)
+    assert.doesNotMatch(switched.answer,/590\\.00/)
+    // Published catalogue fees for a named programme stay catalogue.
+    const catalogue=answerCampusQuestion(
+      {desk:'admissions-officer',question:'كم رسوم برنامج مكرر؟',programId:'p1'},context)
+    assert.equal(catalogue.intent,'register')
+    assert.match(catalogue.answer,/رسوم منشورة 1000/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

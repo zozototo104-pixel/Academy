@@ -1022,7 +1022,14 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (prior === 'scholarship' && /^(?:و?كيف|وين|شو|متي|وبعدين)/.test(text) && /كود|تحقق|تاكيد|انتظار|اعتماد/.test(text) && !/البريد|حسابي|دخول/.test(text)) intent = 'scholarship'
   else if (prior === 'scholarship' && follow && (!intent || ['register', 'status'].includes(intent))) intent = 'scholarship'
   else if (!intent && follow && prior) intent = prior
-  if (exact.length && (!intent || (intent === 'status' && !/طلبي|حال[ةه]|تتبع|ناقص/.test(text)))) intent = 'register'
+  // A signed-in student's own tuition-plan balance / paid state is his
+  // finance record, never the published catalogue: «كم باقي من خطة
+  // الرسوم؟» with a programme already selected must not ask for the
+  // programme name or route to admissions (final audit A088DF4).
+  const personalTuitionBalance = context.role === 'STUDENT' &&
+    (/(?:باقي|متبقي|ضايل|تبقي).{0,24}(?:رسوم|خط[ةه]|علي)|(?:رسوم|خط[ةه] الرسوم).{0,24}(?:باقي|متبقي)|(?:دفعت|سددت) (?:ال)?رسوم|علي (?:رسوم|دفع)/.test(text))
+  if (personalTuitionBalance) intent = 'installments'
+  if (!personalTuitionBalance && exact.length && (!intent || (intent === 'status' && !/طلبي|حال[ةه]|تتبع|ناقص/.test(text)))) intent = 'register'
   if (/^(?:بدي|اريد|ممكن|كيف).*(?:اقدم طلب التحاق|تقدملي طلب|تسجلني|سجلني)/.test(text) && !/منح|اعفا|دفع/.test(text)) intent = 'register'
   // Published tuition and the student's outstanding invoices are separate records.
   if (intent !== 'scholarship' && intent !== 'installments' && !/حجز المقعد/.test(text) &&
