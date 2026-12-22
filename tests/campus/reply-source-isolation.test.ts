@@ -4,14 +4,14 @@ test('each requested official source keeps its own outcome in a compound reply',
   const run = Bun.spawnSync([process.execPath, '-e', String.raw`
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
-    let supportState='throws', financeState='ok'
+    let supportState='throws', financeState='ok', officeEnabled=true, role='STUDENT'
     const forwarded=[]
     mock.module('next/server',()=>({NextRequest:Request,NextResponse:Response}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/campus-context',()=>({readCampusContext:async()=>({role:'STUDENT',cards:[]})}))
-    mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true}),countCampus:async()=>{}}))
+    mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:officeEnabled}),countCampus:async()=>{}}))
     mock.module('@/lib/supervisor-records',()=>({
-      supervisorRecords:async()=>({context:{role:'STUDENT',programs:[{id:'p1',title:'QA برنامج'}],grantStatus:'verified',cards:[{programId:'p1',title:'QA_PUBLIC_GRANT',detail:'مقاعد متاحة',label:'مراجعة المنحة',href:'/apply?program=p1'}]},
+      supervisorRecords:async()=>({context:{role,programs:[{id:'p1',title:'QA برنامج'}],grantStatus:'verified',cards:[{programId:'p1',title:'QA_PUBLIC_GRANT',detail:'مقاعد متاحة',label:'مراجعة المنحة',href:'/apply?program=p1'}]},
         reply:{desk:'support',intent:'unknown',answer:'ما طابقت سؤالك',actions:[]}})
     }))
     mock.module('@/lib/campus-support-facts',()=>({readCampusSupportFacts:async()=>{
@@ -74,6 +74,22 @@ test('each requested official source keeps its own outcome in a compound reply',
     assert.doesNotMatch(grantsAndApply,/غير متاحة من جلستك|تعذّرت قراءة/)
     assert.deepEqual(visibleActions.map(a=>a.href),['/apply'])
     assert.doesNotMatch(forwarded.join(' '),/QA-PRIVATE-INVOICE|PRIVATE_SUPPORT_ERROR|PRIVATE_FINANCE_ERROR/)
+    officeEnabled=false
+    role='GUEST'
+    const providerCalls=forwarded.length
+    const noAI=await ask('نسيت كلمة المرور، كيف أسجل؟')
+    assert.match(noAI,/متوقف في إعدادات الإدارة/)
+    assert.deepEqual(visibleActions.map(a=>a.href),['/forgot-password','/apply'])
+    await ask('ما بدي استعادة كلمة المرور')
+    assert.deepEqual(visibleActions,[])
+    await ask('كيف أسجل الدخول؟')
+    assert.deepEqual(visibleActions,[])
+    for (const blockedRole of ['ADMIN','SUPERVISOR','DISABLED']) {
+      role=blockedRole
+      await ask('كيف أسجل؟')
+      assert.deepEqual(visibleActions,[])
+    }
+    assert.equal(forwarded.length,providerCalls)
   `],{cwd:process.cwd(),stderr:'pipe'})
   if(run.exitCode) throw Error(run.stderr.toString())
   expect(run.exitCode).toBe(0)

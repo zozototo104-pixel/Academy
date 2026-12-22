@@ -1,4 +1,5 @@
 import { passwordRecoverySteps, registrationStepsFor } from '@/lib/campus-procedures'
+import { campusRequestPlan } from '@/lib/campus-request-plan'
 import { readCampusFactSection, safeCampusSourceResult } from '@/lib/campus-source-outcomes'
 import { campusDirectorInquiry, campusFinanceFocus } from '@/lib/campus-intents'
 import { countCampus, deskProfile } from '@/lib/campus-hub'
@@ -13,6 +14,14 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' }
+
+function officialProcedureActions(access: boolean, application: boolean, role?: string) {
+  const actions: { href: string; label: string }[] = []
+  if (access) actions.push({ href: '/forgot-password', label: 'فتح استعادة كلمة المرور داخل المقر' })
+  if (application && !['ADMIN', 'SUPERVISOR', 'DISABLED'].includes(role ?? ''))
+    actions.push({ href: '/apply', label: 'فتح نموذج الالتحاق داخل المقر' })
+  return actions
+}
 
 export async function POST(request: NextRequest) {
   const startedAt = Date.now()
@@ -101,8 +110,17 @@ export async function POST(request: NextRequest) {
     const privateValues=[...displayHeadings,...Object.values(context.staffFacts ?? {})]
     let agendaReadFailed = false
     let financeAccessDenied = false
-    const procedureActions: { href: string; label: string }[] = []
-    const result = profile?.ai!==false && target?.ai!==false
+    const officeAiDisabled = profile?.ai === false || target?.ai === false
+    // Opening a public form is an official action, not a generated reply.
+    // Keep it available without a provider for an explicit local plan only.
+    const standaloneRequest = officeAiDisabled ? campusRequestPlan(query.question) : null
+    const procedureActions = standaloneRequest?.complete
+      ? officialProcedureActions(
+          standaloneRequest.clauses.some(clause => clause.operation === 'access-guidance'),
+          standaloneRequest.clauses.some(clause => clause.operation === 'application-guidance'),
+          context.role)
+      : []
+    const result = !officeAiDisabled
       ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings, financeFocus, directorInquiry, staffInvoiceOnly: focusedStaffInvoices,
           history, deadlineMs, askerRole: context.role ?? null,
           askerIdentity: { role: context.role ?? null,
@@ -121,11 +139,7 @@ export async function POST(request: NextRequest) {
               plan.tools.some(tool => tool.name === 'support.access_help')
             const applicationGuide = requested.some(clause => clause.operation === 'application-guidance') &&
               plan.tools.some(tool => tool.name === 'admissions.application_help')
-            if (accessGuide && !procedureActions.some(action => action.href === '/forgot-password'))
-              procedureActions.push({ href: '/forgot-password', label: 'فتح استعادة كلمة المرور داخل المقر' })
-            if (applicationGuide && !['ADMIN', 'SUPERVISOR', 'DISABLED'].includes(context.role ?? '') &&
-                !procedureActions.some(action => action.href === '/apply'))
-              procedureActions.push({ href: '/apply', label: 'فتح نموذج الالتحاق داخل المقر' })
+            procedureActions.push(...officialProcedureActions(accessGuide, applicationGuide, context.role))
             const procedureFacts = [
               ...(accessGuide ? [{ type: 'support_access_help', source: 'official-account-procedure',
                 value: passwordRecoverySteps }] : []),
@@ -573,7 +587,7 @@ export async function POST(request: NextRequest) {
           }})
       : {...reply,source:'records',answer:'تعذّر رد ذكاء المقر لأن ذكاء هذا المكتب متوقف في إعدادات الإدارة، فما راح أعطيك ردًا جاهزًا بدل جوابك. فعّل ذكاء المكتب من إعدادات المقر ثم أعد السؤال.'}
     await countCampus(office,result.source==='ai'?'ai':'records',{
-      elapsedMs: Date.now()-startedAt, disabled: profile?.ai===false || target?.ai===false,
+      elapsedMs: Date.now()-startedAt, disabled: officeAiDisabled,
       failure: 'failureReason' in result ? result.failureReason : undefined, agendaReadFailed,
     }).catch(()=>null)
     // Safe failure class only (no question/facts/provider/model/key), and
