@@ -94,6 +94,15 @@ export function staffInvoiceOnly(question: string, previous?: string): boolean {
   return /^(?:(?:طيب )?(?:كم|قديش|كام)(?: عدد)?|عدد|(?:ما|شو|ايش) (?:هي )?(?:حاله|وضع)) (?:ال)?(?:فاتوره|فواتير)(?: (?:الطلاب|طلابي|طلابي المعينين|لطلابي|في المنصه|عندنا|المستحقه|غير (?:ال)?(?:مسدده|مدفوعه)|(?:ال)?معلقه|فقط|بس))*$/.test(text)
 }
 
+// Physical directions are not a retrieval request. For standalone
+// searches/explanations keep the question on the authorized reader.
+function explicitLibraryRequest(question: string, reply: Reply): 'library.search' | 'library.explain' | undefined {
+  if (reply.intent !== 'library') return undefined
+  const text = question.normalize('NFKC').replace(/[أإآٱ]/g, 'ا').replace(/[ً-ْـٰ]/g, '').trim()
+  if (/^(?:ممكن )?(?:اشرح(?:لي| لي)?|شرح)\s/.test(text)) return 'library.explain'
+  if (/^(?:ممكن )?(?:ابحث(?:لي| لي)?|دور(?:لي| لي)?|فتش(?:لي| لي)?)\s/.test(text)) return 'library.search'
+}
+
 function semanticRepresentation(query: Question, reply: Reply, history: string[]) {
   const text = [query.question, ...history].join(' ')
   // Every ordinal target in order of mention («للأول والثاني» keeps both).
@@ -215,6 +224,7 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
     // «طيب قديش؟» right after an invoice question is an invoice question
     // for the mandatory role tool below, never a student-ledger read and
     // never inherited across a topic switch (seq259).
+    libraryRequest: explicitLibraryRequest(query.question, reply),
     invoiceQuestion: /فاتور|فواتير/.test(query.question) ||
       bareAmountFollowUp(query.question, history.at(-1), /فاتور|فواتير/),
     appealQuestion: /التماس|اعتراض/.test(query.question),
@@ -305,6 +315,7 @@ function mandatoryTools(query: Question, reply: Reply,
       /طلابي|متابعة.*طالب|طالب.*متابعة/.test(query.question))
     add('supervisor.students')
   if (intents.includes('lesson')) add('library.explain')
+  if (representation.libraryRequest) add(representation.libraryRequest)
   // A waiting student's finance answer is invoices plus the tuition
   // plan behind them: with no invoice issued yet, the plan summary
   // (due/paid/remaining) is the record, and a bare amount follow-up
@@ -2174,12 +2185,19 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         if (!semanticPlan.tools.length) return { ...reply, source: 'records', answer: semanticPlan.clarification }
         ordinalClarification = semanticPlan.clarification
       }
+      if (representation.libraryRequest &&
+          !/[،؛]|[؟?].+|و(?:شو|ايش|كم|قديش|متى|متي|كيف|ليش|هل)\s/.test(query.question)) {
+        const source = representation.libraryRequest
+        if (!semanticPlan.excluded.includes('library') && !semanticPlan.excluded.includes(source))
+          semanticPlan = { tools: [{ name: source }], excluded: semanticPlan.excluded }
+      }
       if (options.staffInvoiceOnly && (askerRole === 'ADMIN' || askerRole === 'SUPERVISOR')) {
         semanticPlan = { tools: [{ name: askerRole === 'ADMIN' ? 'admin.transactions' : 'supervisor.students' }], excluded: [] }
       }
       if (options.financeFocus && askerRole === 'STUDENT') {
         // Keep the narrow official finance scope regardless of planner noise.
-        semanticPlan = { tools: [{ name: 'finance.invoices' }], excluded: [] }
+        semanticPlan = { tools: [{ name: options.financeFocus === 'installments'
+          ? 'finance.installments' : 'finance.invoices' }], excluded: [] }
       }
       if (semanticPlan.clarification && !semanticPlan.tools.length &&
           !(/امتحان|اختبار|محاول|التماس/.test(semanticPlan.clarification) &&

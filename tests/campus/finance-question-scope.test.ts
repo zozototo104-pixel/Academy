@@ -14,7 +14,7 @@ test('personal finance focuses the selected ledger without confusing plan balanc
       detail: 'المسدّد أو المعفى 610 من 1200 دولار · المتبقي '+(i === 0 ? '590' : '465')+' دولار',
     }))
     const context = { role: 'STUDENT', name: 'Synthetic', programs, cards }
-    let paymentReads = 0, installmentReads = 0, planReads = 0, namedRole = 'STUDENT'
+    let paymentReads = 0, installmentReads = 0, planReads = 0, namedRole = 'STUDENT', noisyPlanner = false
     mock.module('next/server', () => ({ NextRequest: Request, NextResponse: Response }))
     mock.module('@/lib/campus-context', () => ({ readCampusContext: async () => { planReads++; return context } }))
     mock.module('@/lib/campus-hub', () => ({
@@ -43,7 +43,7 @@ test('personal finance focuses the selected ledger without confusing plan balanc
       buildCampusPublicKnowledge: async () => '', buildPlatformAgentSystem: () => 'اختبار',
     }))
     mock.module('@/lib/text-ai', () => ({ textAiComplete: async options => {
-      if (options.system.includes('مخطط دلالي')) return 'unexpected planner text'
+      if (options.system.includes('مخطط دلالي')) return noisyPlanner ? JSON.stringify({tools:[{name:'programs.catalog'}],excluded:[]}) : 'unexpected planner text'
       const tokens = [...options.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m => m[0])
       return 'حسب السجل: '+tokens.join('؛ ')+'.'
     } }))
@@ -68,14 +68,28 @@ test('personal finance focuses the selected ledger without confusing plan balanc
       ['new-thread', await ask('طيب قديش؟', 'p2'), /تقصد|أي مبلغ/, /590|123|465|ما طابقت/],
       ['compound', await ask('كم مبلغ الفاتورة وكم باقي من خطة الرسوم؟'), /123\\.00[\\s\\S]*590|590[\\s\\S]*123\\.00/, /اسم البرنامج/],
     ]
+    noisyPlanner = true
+    all.push(
+      ['punctuated-invoice', await ask('كم قيمة الفاتورة، بدون تفاصيل ثانية؟'), /123/, /590|التقسيط|تعذّرت قراءة/],
+      ['paused-invoice', await ask('كم قيمة الفاتورة؟ بدون تفاصيل ثانية'), /123/, /590|التقسيط|تعذّرت قراءة/],
+      ['comma-due', await ask('قديش لازم أدفع اليوم، بالضبط؟'), /موعد استحقاق.*(?:غير|لا)/, /590|123|465/],
+      ['invoice-id', await ask('شو رقم فاتورتي؟'), /QA-P1/, /590|التقسيط|تعذّرت قراءة|القبول/],
+      ['invoice-exists', await ask('هل صدرت فاتورة؟', 'p2'), /لا تظهر.*فواتير/, /465|التقسيط|القبول/],
+      ['no-invoice-plan', await ask('في رسوم علي حتى لو ما صدرت فاتورة؟', 'p2'), /465/, /123|التقسيط|لا تظهر.*فواتير/],
+      ['no-invoice-paid-plan', await ask('دفعت الرسوم ولا لسا؟', 'p2'), /المسدّد أو المعفى 610/, /465|123|التقسيط|القبول/],
+      ['installment-only', await ask('كم باقي من الأقساط؟'), /لا يظهر.*تقسيط/, /590|123|القبول/],
+      ['invoice-follow-up', await ask('طيب قديش؟', 'p1', ['ما حالة فواتيري؟']), /123/, /590|التقسيط|القبول/],
+      ['compound-focused', await ask('كم قيمة الفاتورة، وكم باقي من خطة الرسوم؟'), /123[\\s\\S]*590|590[\\s\\S]*123/, /التقسيط|القبول/],
+    )
     const bad = all.flatMap(([key, result, yes, no]) => !yes.test(result.answer) || no.test(result.answer) ? [{key, answer: result.answer}] : [])
     assert.deepEqual(bad, [])
     assert.ok(paymentReads)
     assert.ok(planReads)
-    assert.ok(installmentReads, 'compound routing keeps normal finance tools')
+    assert.ok(installmentReads, 'installment inquiry reads the official installment source')
     const before = paymentReads
     namedRole = 'SUPERVISOR'
-    const staff = await ask('كم مبلغ الفاتورة فقط؟')
+    const staff = await ask('ما حالة فاتورتي الشخصية؟')
+    assert.match(staff.answer, /لا أقدر.*فاتورتك الشخصية|فاتورة شخصية.*غير متاحة/)
     assert.doesNotMatch(staff.answer, /123|590/)
     assert.equal(paymentReads, before)
   `], { cwd: process.cwd(), stderr: 'pipe' })

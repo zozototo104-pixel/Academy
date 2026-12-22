@@ -51,6 +51,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ desk: 'finance-scholarships', intent: 'unknown', source: 'records',
         answer: 'تقصد مبلغ فاتورة، ولا المتبقي من خطة الرسوم؟', actions: [] }, { headers })
     }
+    if ((context.role === 'ADMIN' || context.role === 'SUPERVISOR') &&
+        /^\s*(?:(?:ما|شو|ايش) (?:حال[ةه]|وضع|رقم) |(?:كم|قديش) (?:مبلغ|قيم[ةه]) )?فاتورتي الشخصي[ةه][؟?!. ]*$/
+          .test(query.question.normalize('NFKC').replace(/[أإآٱ]/g, 'ا').replace(/[ً-ْـٰ]/g, ''))) {
+      return NextResponse.json({ desk: 'finance-scholarships', intent: 'staff', source: 'records',
+        answer: 'لا أقدر أقرأ فاتورتك الشخصية من دور الموظف؛ الأرقام المتاحة هون تخص نطاق عملك.', actions: [] }, { headers })
+    }
     const focusedStaffInvoices = (context.role === 'ADMIN' || context.role === 'SUPERVISOR') &&
       staffInvoiceOnly(query.question, previous ?? history?.at(-1))
     const reply = financeFocus ? { ...baseReply, desk: 'finance-scholarships' as const,
@@ -267,8 +273,14 @@ export async function POST(request: NextRequest) {
             // An explicit denial wins over older context and temporary
             // failures in either financial source. Keep independently
             // authorized typed facts, not legacy/unclassified card prose.
+            const noVerifiedInvoice = financeRead?.status === 'ok' &&
+              !financeRead.truncated && !financeRead.invoices.length
+            const planPaymentFallback = financeFocus === 'payment-status' && noVerifiedInvoice
+            const overviewPlanFallback = financeFocus === 'invoice-overview' && noVerifiedInvoice
+            const needsFocusedPlan = financeFocus === 'plan' || financeFocus === 'invoice-and-plan' ||
+              planPaymentFallback || overviewPlanFallback
             const tuitionPlanFacts = !financeAccessDenied &&
-              (!financeFocus || financeFocus === 'plan') &&
+              (!financeFocus || needsFocusedPlan) &&
               (wantsFinance || wantsInstallments) && context.role === 'STUDENT'
               ? await import('@/lib/campus-context')
                   .then(m => m.readCampusContext(query.programId, false, false, 'تقسيط'))
@@ -277,17 +289,20 @@ export async function POST(request: NextRequest) {
                       .filter(card => card.label === 'خطة الرسوم والتقسيط' &&
                         (!query.programId || card.programId === query.programId))
                       .map(card => {
-                        const balance = card.detail.split(' · ').find(part => /المتبقي/.test(part))
+                        const detail = card.detail.split(' · ').find(part =>
+                          planPaymentFallback ? /^المسدّد أو المعفى /.test(part) : /^المتبقي /.test(part))
                         return { type: 'tuition_plan', source: 'official-tuition-plan',
-                          value: 'خطة رسوم «' + card.title + '»: ' + (balance ??
-                            (financeFocus ? 'لا يتوفر رصيد متبقٍ مؤكد من سجل الخطة الآن' : card.detail)) }
+                          value: 'خطة رسوم «' + card.title + '»: ' + (detail ??
+                            (planPaymentFallback ? 'لا تتوفر حالة سداد مؤكدة من سجل الخطة الآن' :
+                              financeFocus ? 'لا يتوفر رصيد متبقٍ مؤكد من سجل الخطة الآن' : card.detail)) }
                       }))
                   .catch(() => [{ type: 'tuition_plan', source: 'official-tuition-plan',
                     value: 'تعذّرت قراءة ملخص خطة الرسوم حاليًا، فلا أستطيع تأكيد المتبقي من السجل الآن' }])
               : []
-            if (financeFocus === 'plan' && financeRead?.status === 'ok' && !tuitionPlanFacts.length) {
+            if (needsFocusedPlan && financeRead?.status === 'ok' && !tuitionPlanFacts.length) {
               tuitionPlanFacts.push({ type: 'tuition_plan', source: 'official-tuition-plan',
-                value: 'لا يظهر رصيد مؤكد لخطة الرسوم في النطاق المختار' })
+                value: planPaymentFallback ? 'لا تظهر حالة سداد مؤكدة لخطة الرسوم في النطاق المختار' :
+                  'لا يظهر رصيد مؤكد لخطة الرسوم في النطاق المختار' })
             }
             const supervisionFacts = wantsSupervision
               ? supervisionFactsToTypedFacts(

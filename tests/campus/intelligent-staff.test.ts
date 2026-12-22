@@ -1418,7 +1418,7 @@ test('library dialogue path: exam lock is final and explanation uses structured 
   const result = Bun.spawnSync([process.execPath, '-e', `
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
-    const sent=[]; let lessonCalls=0
+    const sent=[]; let lessonCalls=0, losePlanner=false
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/campus-lesson',()=>({findCampusLesson:async()=>{lessonCalls++;return {
       title:'عنوان وحدة محمية مميز جدا',
@@ -1426,7 +1426,7 @@ test('library dialogue path: exam lock is final and explanation uses structured 
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       sent.push(JSON.stringify(opts))
       if(opts.system.includes('مخطط دلالي'))
-        return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
+        return losePlanner ? 'planner not available' : JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       return 'حسب حقائق المكتبة الرسمية: '+tokens.join(' ')
     }}))
@@ -1451,6 +1451,26 @@ test('library dialogue path: exam lock is final and explanation uses structured 
     assert.match(allowed.answer,/عنوان وحدة محمية مميز جدا/)
     assert.match(allowed.answer,/مقتطف مصرح مميز/)
     assert.doesNotMatch(sent.join('\\n'),/عنوان وحدة محمية|مقتطف مصرح/)
+    losePlanner=true
+    const libraryReply={...reply,intent:'library'}
+    const inspect=async (question, expected, read)=>{
+      const observed=[]
+      const out=await composeCampusReply({desk:'research',question},libraryReply,undefined,{
+        toolExecutor:async plan=>{
+          observed.push(...plan.tools.map(tool=>tool.name))
+          return libraryToTypedFacts(read,plan)
+        }})
+      assert.deepEqual(observed.filter(name=>name.startsWith('library.')),expected)
+      return out
+    }
+    const lockedExplicit=await inspect('اشرح دليل الوحدة من المكتبة',['library.explain'],{status:'exam_locked'})
+    assert.match(lockedExplicit.answer,/مقفلة أثناء امتحانك/)
+    assert.doesNotMatch(lockedExplicit.answer,/مقتطف مصرح|عنوان وحدة محمية/)
+    const search=await inspect('ابحث في المكتبة عن كتاب المحاسبة',['library.search'],{
+      status:'ok',mode:'search',libraryEntitled:true,truncated:false,
+      items:[{kind:'book',title:'QA_AUTHORIZED_BOOK',readable:true,downloadable:false,excerpts:[]}]})
+    assert.match(search.answer,/QA_AUTHORIZED_BOOK/)
+    await inspect('وين المكتبة؟',[],{status:'exam_locked'})
     const noExecutor=await composeCampusReply(query,reply)
     assert.doesNotMatch(noExecutor.answer,/عنوان وحدة محمية|مقتطف مصرح/)
     assert.equal(lessonCalls,0,'legacy lesson branch must never read a lesson')

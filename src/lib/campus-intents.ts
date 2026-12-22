@@ -79,7 +79,7 @@ export function asksGradeReview(question: string) {
 // study plan, and what is due today. Compound questions keep their
 // ordinary multi-source routing. The server applies this only for the
 // authenticated student and never takes facts from chat history.
-export type CampusFinanceFocus = 'invoice' | 'plan' | 'due-date' | 'clarify'
+export type CampusFinanceFocus = 'invoice' | 'invoice-overview' | 'plan' | 'due-date' | 'installments' | 'payment-status' | 'invoice-and-plan' | 'clarify'
 
 export function campusFinanceFocus(
   question: string, previous: string | undefined, inFinanceDesk: boolean,
@@ -91,17 +91,31 @@ export function campusFinanceFocus(
     if (bareAmount.test(previous.trim())) return undefined
     return campusFinanceFocus(previous, undefined, false)
   }
-  const text = question.normalize('NFKC').replace(/[أإآٱ]/g, 'ا').replace(/[ً-ْـٰ]/g, '')
+  const text = question.normalize('NFKC').replace(/[أإآٱ]/g, 'ا').replace(/[ً-ْـٰ]/g, '').trim()
+    // Terminal qualifiers are not a second request. Preserve every
+    // other separator, especially before a genuine second question.
+    .replace(/[،,؛؟?]+\s*(?=(?:بالضبط|فقط|بس|بدون تفاصيل(?: ثاني[ةه]| اضافي[ةه])?)[؟?!. ]*$)/, ' ')
+  if (/^(?:كم|قديش|كام) (?:مبلغ|قيم[ةه]) (?:ال)?فاتور[ةه](?:\s*[،,؛؟?]\s*|\s+)و\s*(?:كم|قديش|كام) (?:باقي|ضايل|المتبقي) من خط[ةه] (?:ال)?رسوم[؟?!. ]*$/.test(text))
+    return 'invoice-and-plan'
+  if (/^(?:في|هل في|هل هناك) رسوم (?:علي|عليا)(?:،)? حتى لو ما صدرت فاتور[ةه][؟?!. ]*$/.test(text))
+    return 'plan'
   if (/،|؛|[؟?].+|و(?:شو|ايش|كم|قديش|متى|متي|كيف|ليش|هل)\s|وال(?:منح|تقسيط|اقساط|محاضر|امتحان|شهاد|قبول|فاتور|خطة)/.test(text))
     return undefined
   const bill = /فاتور|فواتير/.test(text)
   const plan = /خط[ةه] (?:ال)?رسوم|(?:باقي|متبقي|تبقى|ضايل|المتبقي).{0,20}الرسوم/.test(text)
-  if ((bill && plan) || /منح|اعفا|تقسيط|اقساط|استرداد/.test(text)) return undefined
+  if ((bill && plan) || /منح|اعفا|استرداد/.test(text)) return undefined
+  if (!bill && !plan && /^(?:كم|قديش|كام) (?:باقي|ضايل|المتبقي) (?:من )?(?:ال)?(?:اقساط|تقسيط)[؟?!. ]*$/.test(text))
+    return 'installments'
+  if (/تقسيط|اقساط/.test(text)) return undefined
   if ((bill && /موعد استحقاق|متى تستحق|متي تستحق|موعد السداد|متى ادفع|متي ادفع/.test(text)) ||
       (/اليوم/.test(text) && /استحق|مستحق|لازم ادفع|المطلوب (?:ادفع|دفع)/.test(text)))
     return 'due-date'
   if (plan) return 'plan'
-  if (bill && /كم|قديش|مبلغ|قيم[ةه]|فقط|بدون تفاصيل|بس/.test(text)) return 'invoice'
-  if (/^(?:هل )?دفعت (?:ال)?رسوم.*(?:لسا|لا|بعد|ام لا|ولا)/.test(text)) return 'invoice'
+  if (/^(?:(?:ما|شو|ايش) (?:حال[ةه]|وضع) فواتيري|(?:شو|ايش) فواتيري)[؟?!. ]*$/.test(text))
+    return 'invoice-overview'
+  if (bill && (/كم|قديش|مبلغ|قيم[ةه]|فقط|بدون تفاصيل|بس/.test(text) ||
+      /^(?:(?:شو|ايش|ما|وين) (?:هو )?(?:رقم|حال[ةه]|وضع) فاتورتي|هل (?:صدرت|انصدرت) (?:ال)?فاتور[ةه])[؟?!. ]*$/.test(text)))
+    return 'invoice'
+  if (/^(?:هل )?دفعت (?:ال)?رسوم.*(?:لسا|لا|بعد|ام لا|ولا)/.test(text)) return 'payment-status'
   return undefined
 }
