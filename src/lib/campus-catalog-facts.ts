@@ -14,7 +14,8 @@ type ProgramFact = Readonly<{
   publishedAdmissionRequirements?: NonNullable<ReturnType<typeof publicCampusStudyRequirements>>
 }>
 export type CampusCatalogRead =
-  | { status: 'ok'; programs: ProgramFact[]; truncated: boolean; search?: { matched: number; unmatched: number } }
+  | { status: 'ok'; programs: ProgramFact[]; truncated: boolean; search?: { matched: number; unmatched: number }
+      categorySearch?: { matched: number; unmatched: number } }
   | { status: 'unavailable' }
 
 /** Public admissions offerings, not a student's application or entitlement.
@@ -23,6 +24,7 @@ export type CampusCatalogRead =
 export async function readCampusCatalogFacts(options?: {
   includeAdmissionRequirements?: boolean
   focusTitles?: readonly string[]
+  focusCategories?: readonly string[]
 }): Promise<CampusCatalogRead> {
   try {
     const rows = await db.program.findMany({
@@ -50,10 +52,28 @@ export async function readCampusCatalogFacts(options?: {
       !row.titleEn?.startsWith('QA Full Journey Program') &&
       (row.slug !== ACADEMIC_RESEARCHER_SLUG || isAcademicResearchIntakeOpen(row)))
     const target = options?.focusTitles === undefined ? null : targetCatalogue(visible, options.focusTitles)
-    const matching = target?.rows ?? visible
+    // A degree named with no specialization is a category request:
+    // filter the visible offerings to the named categories before
+    // the limit, so a category whose first open offering sits past
+    // twelve offerings of other categories still reaches the
+    // answer. Only the platform's study categories count; an
+    // unlisted value is dropped, never a filter of its own. Named
+    // titles and named categories interleave, so neither side of a
+    // compound question is crowded out by the other.
+    const categories = [...new Set((options?.focusCategories ?? [])
+      .filter(category => ['DIPLOMA', 'MASTERS', 'DOCTORATE', 'INTL_CERT'].includes(category)))]
+    const categoryLists = categories.map(category =>
+      visible.filter(row => row.category === category))
+    const categorySearch = categories.length ? {
+      matched: categoryLists.filter(list => list.length > 0).length,
+      unmatched: categoryLists.filter(list => list.length === 0).length,
+    } : null
+    const lists = [...(target ? [target.rows] : []), ...categoryLists]
+    const matching = lists.length ? interleave(lists) : visible
     return {
       status: 'ok', truncated: matching.length > LIMIT,
       ...(target ? { search: target.search } : {}),
+      ...(categorySearch ? { categorySearch } : {}),
       programs: matching.slice(0, LIMIT).map(row => {
         // Use the same normalized override as the public programme page;
         // its category fallback is a study track, not a calendar duration.
@@ -112,10 +132,16 @@ function targetCatalogue<T extends { titleAr: string; titleEn: string | null; ca
     return ranked.sort((a, b) => b.rank - a.rank).map(item => item.row)
   })
   const found = matches.filter(list => list.length > 0)
+  return { rows: interleave(found),
+    search: { matched: found.length, unmatched: targets.length - found.length } }
+}
+
+// Give each list a chance before filling remaining slots, without
+// repeating a row that appears in more than one list.
+function interleave<T>(lists: readonly (readonly T[])[]): T[] {
   const result = new Set<T>()
-  // Give each comparison subject a chance before filling remaining slots.
-  const depth = Math.max(0, ...found.map(list => list.length))
+  const depth = Math.max(0, ...lists.map(list => list.length))
   for (let index = 0; index < depth; index++)
-    for (const list of found) if (list[index]) result.add(list[index])
-  return { rows: [...result], search: { matched: found.length, unmatched: targets.length - found.length } }
+    for (const list of lists) if (list[index]) result.add(list[index])
+  return [...result]
 }

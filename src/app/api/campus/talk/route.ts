@@ -1,5 +1,5 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, catalogFactsToTypedFacts, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -149,15 +149,19 @@ export async function POST(request: NextRequest) {
             // conditions question answers from the same official read;
             // they never decide the asker's eligibility. Titles the
             // asker explicitly named are extracted locally and target
-            // the public offerings before the catalogue limit; a
-            // generic question extracts none and keeps the open list.
+            // the public offerings before the catalogue limit, and a
+            // degree named with no specialization passes its category
+            // for the same pre-limit filter; a generic question
+            // extracts neither and keeps the open list.
             const catalogFocus = wantsCatalog ? catalogFocusTitles(query.question) : []
+            const catalogCategories = wantsCatalog ? catalogFocusCategories(query.question) : []
             const catalogFacts = wantsCatalog
               ? catalogFactsToTypedFacts(
                   await import('@/lib/campus-catalog-facts')
                     .then(m => m.readCampusCatalogFacts(
                       { includeAdmissionRequirements: true,
-                        ...(catalogFocus.length ? { focusTitles: catalogFocus } : {}) })), plan)
+                        ...(catalogFocus.length ? { focusTitles: catalogFocus } : {}),
+                        ...(catalogCategories.length ? { focusCategories: catalogCategories } : {}) })), plan)
               : []
             const assignmentFacts = wantsAssignments
               ? assignmentFactsToTypedFacts(

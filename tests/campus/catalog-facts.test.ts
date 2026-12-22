@@ -147,3 +147,31 @@ test('a qualified search never confuses the same specialization across degrees',
   `], {cwd:process.cwd(),stderr:'pipe'})
   expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
 })
+
+test('a named category is filtered before the cap so its thirteenth row still arrives', () => {
+  const p = Bun.spawnSync([process.execPath, '-e', String.raw`
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+    const row={titleEn:null,credentialType:null,active:true,registrationStatus:'OPEN',admissionRules:{}}
+    mock.module('@/lib/db',()=>({db:{program:{findMany:async () => [
+      ...Array.from({length:12},(_,i)=>({...row,slug:'dip-'+i,titleAr:'دبلوم '+i,category:'DIPLOMA'})),
+      {...row,slug:'cert-13',titleAr:'شهادة دولية في إدارة الجودة',category:'INTL_CERT'},
+      {...row,slug:'cert-closed',titleAr:'شهادة مغلقة',category:'INTL_CERT',registrationStatus:'CLOSED'},
+    ]}}}))
+    const {readCampusCatalogFacts}=await import('./src/lib/campus-catalog-facts.ts')
+    // Without the category the thirteenth row never reaches the answer.
+    assert.equal((await readCampusCatalogFacts()).programs.some(x=>x.category==='INTL_CERT'),false)
+    const filtered=await readCampusCatalogFacts({focusCategories:['INTL_CERT']})
+    assert.deepEqual(filtered.programs.map(x=>x.title),['شهادة دولية في إدارة الجودة'])
+    assert.equal(filtered.truncated,false)
+    assert.deepEqual(filtered.categorySearch,{matched:1,unmatched:0})
+    const absent=await readCampusCatalogFacts({focusCategories:['MASTERS']})
+    assert.deepEqual(absent.programs,[])
+    assert.deepEqual(absent.categorySearch,{matched:0,unmatched:1})
+    // An unlisted category value is dropped, never a filter of its own.
+    const invalid=await readCampusCatalogFacts({focusCategories:['SERVICE','x']})
+    assert.equal(invalid.programs.length,12)
+    assert.equal(invalid.categorySearch,undefined)
+  `], {cwd:process.cwd(),stderr:'pipe'})
+  expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
+})

@@ -1742,7 +1742,7 @@ test('planner nested metadata never executes, invoices plural excluded, unknown 
 test('catalogue dialogue targets only titles named in the question and never denies a missing side', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import assert from 'node:assert/strict'
-    const {catalogFocusTitles,catalogFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    const {catalogFocusTitles,catalogFocusCategories,catalogFactsToTypedFacts}=await import('./src/lib/campus-agent')
     assert.deepEqual(catalogFocusTitles('قارن بين دبلوم إدارة الأزمات ودبلوم الموارد البشرية من حيث الرسوم'),
       ['دبلوم إدارة الأزمات','دبلوم الموارد البشرية'])
     assert.deepEqual(catalogFocusTitles('شو رسوم دبلوم إدارة الأزمات؟'),['دبلوم إدارة الأزمات'])
@@ -1770,6 +1770,19 @@ test('catalogue dialogue targets only titles named in the question and never den
     assert.deepEqual(catalogFocusTitles('شو رسوم شهادة دولية؟'),[])
     assert.deepEqual(catalogFocusTitles('كم رسوم شهادة دولية للتسجيل؟'),[])
     assert.deepEqual(catalogFocusTitles('شو رسوم دبلوم للتسجيل؟'),[])
+    // A degree alone is a category request the server must filter
+    // before its cap, so the category is extracted on its own; a
+    // degree with a specialization stays a title target, and a
+    // generic question names no category.
+    assert.deepEqual(catalogFocusCategories('شو رسوم شهادة دولية؟'),['INTL_CERT'])
+    assert.deepEqual(catalogFocusCategories('كم رسوم شهادة دولية للتسجيل؟'),['INTL_CERT'])
+    assert.deepEqual(catalogFocusCategories('شو رسوم دبلوم للتسجيل؟'),['DIPLOMA'])
+    assert.deepEqual(catalogFocusCategories('شو رسوم ماجستير؟ ودكتوراه؟'),['MASTERS','DOCTORATE'])
+    assert.deepEqual(catalogFocusCategories('قارن دبلوم إدارة الأزمات وشهادة دولية'),['INTL_CERT'])
+    assert.deepEqual(catalogFocusCategories('شو رسوم الشهادات الدولية؟'),['INTL_CERT'])
+    assert.deepEqual(catalogFocusCategories('شو رسوم الدبلومات المفتوحة؟'),['DIPLOMA'])
+    assert.deepEqual(catalogFocusCategories('شو رسوم شهادة دولية في إدارة المشاريع؟'),[])
+    assert.deepEqual(catalogFocusCategories('شو البرامج المفتوحة للتسجيل؟ قارن بينها'),[])
     assert.deepEqual(catalogFocusTitles('قارن بين «إدارة الأزمات» و«الموارد البشرية»'),
       ['إدارة الأزمات','الموارد البشرية'])
     assert.deepEqual(catalogFocusTitles('شو البرامج المفتوحة للتسجيل؟ قارن بينها'),[])
@@ -1797,6 +1810,14 @@ test('catalogue dialogue targets only titles named in the question and never den
     assert.doesNotMatch(invalid[0].value,/لم يظهر.*العروض المفتوحة المطابقة/)
     const empty=catalogFactsToTypedFacts({status:'ok',truncated:false,programs:[]},plan)
     assert.match(empty[0].value,/لا تظهر برامج دراسية مفتوحة/)
+    // A named category with no open offering is named as that
+    // category only: never an empty catalogue, never a decision
+    // that the category is unavailable.
+    const noCategory=catalogFactsToTypedFacts({status:'ok',truncated:false,programs:[],
+      categorySearch:{matched:0,unmatched:1}},plan)
+    assert.match(noCategory[0].value,/الفئة المذكورة/)
+    assert.match(noCategory[0].value,/ليس قرارًا بعدم إتاحتها/)
+    assert.doesNotMatch(noCategory[0].value,/لا تظهر برامج دراسية مفتوحة/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

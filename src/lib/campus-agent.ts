@@ -613,6 +613,7 @@ export function admissionFactsToTypedFacts(
 // unknown, and a read failure is never an empty catalogue.
 export type CampusCatalogRead =
   | { status: 'ok'; truncated: boolean; search?: { matched: number; unmatched: number }
+      categorySearch?: { matched: number; unmatched: number }
       programs: readonly {
       title: string; category: string
       publishedPriceUsd?: number; trainingHours?: number
@@ -671,6 +672,44 @@ export function catalogFocusTitles(question: string): string[] {
     if (found.length >= 3) break
   }
   return found.slice(0, 3)
+}
+
+// A degree named with no specialization («شو رسوم شهادة دولية؟») is a
+// category request, not a title target: catalogFocusTitles extracts
+// nothing for it, so the category itself is extracted here for the
+// source to filter before its catalogue limit — otherwise twelve
+// offerings of other categories ahead of it would leave the answer
+// with none of the category asked about. A degree followed by a
+// specialization word stays a title target and yields no category;
+// a generic question names none and keeps the full open list. The
+// category keys are the platform's own (PROGRAM_CATEGORY_AR), and
+// the phrases stay on the server like the extracted titles.
+export function catalogFocusCategories(question: string): string[] {
+  const stop = /^(?:من|حيث|مع|في|عن|إلى|على|كم|شو|هل|الفرق|مقارنة|قارن|بين|بدي|أريد|اريد|عايز|ما|هي|هو|رسوم|سعر|أسعار|تكلفة|ساعات|مدة|شروط|المفتوح|المفتوحة|المتاح|المتاحة|التسجيل|للتسجيل|الدراسة|العامة|المعلنة|حاليا|حاليًا|الآن|ممكن|أعرف|اعرف|خبرني|احكيلي|تفاصيل|معلومات|قبول|التحاق|يناسبني|أختار|اختار)$/
+  const degrees: Record<string, string> = {
+    'دبلوم': 'DIPLOMA', 'دبلومات': 'DIPLOMA', 'ماجستير': 'MASTERS',
+    'دكتوراه': 'DOCTORATE', 'دكتوراة': 'DOCTORATE',
+    'شهادة': 'INTL_CERT', 'شهادات': 'INTL_CERT',
+  }
+  const bare = (word: string) => word.replace(/[؟?،,.؛:«»"()]/g, '')
+    .replace(/^و(?=(?:ال)?(?:دبلوم|دبلومات|ماجستير|دكتوراه|دكتوراة|شهادة|شهادات)$)/, '')
+    .replace(/^ال(?=(?:دبلوم|دبلومات|ماجستير|دكتوراه|دكتوراة|شهادة|شهادات)$)/, '')
+  const words = question.split(/\s+/).map(bare).filter(Boolean)
+  const found: string[] = []
+  for (let i = 0; i < words.length; i++) {
+    const category = degrees[words[i]]
+    if (!category) continue
+    // «شهادة دولية» is one degree phrase: consume «دولية» with it so
+    // it is never read as the specialization that follows.
+    let next = i + 1
+    if ((words[i] === 'شهادة' || words[i] === 'شهادات') &&
+        (words[next] === 'دولية' || words[next] === 'الدولية')) next++
+    if (words[next] === 'في') next++
+    const following = words[next]
+    if ((!following || stop.test(following) || degrees[following]) &&
+        !found.includes(category)) found.push(category)
+  }
+  return found
 }
 
 export function catalogFactsToTypedFacts(
@@ -755,6 +794,15 @@ export function catalogFactsToTypedFacts(
       ? 'طرف مذكور في سؤالك لم يظهر في العروض المفتوحة المطابقة حاليًا؛ '
       : 'البرنامج أو التخصص المذكور في سؤالك لم يظهر في العروض المفتوحة المطابقة حاليًا؛ ') +
       'عدم ظهوره ليس قرارًا بعدم إتاحته، ولا يُخترع له عرض أو رسوم أو شروط' })
+  // A named category with no open offering in the source is named as
+  // that category only: it is neither an empty catalogue nor a
+  // decision that the category is unavailable, and no offering or
+  // fee is invented for it.
+  if (read.categorySearch && read.categorySearch.unmatched > 0)
+    out.push({ type: 'program_catalog', source: 'official-public-catalog',
+      value: 'الفئة المذكورة في سؤالك لا تظهر لها عروض مفتوحة للتسجيل في المصدر الرسمي حاليًا؛ ' +
+        'عدم ظهورها ليس قرارًا بعدم إتاحتها، ولا يُخترع لها عرض أو رسوم أو شروط، ' +
+        'وهذا لا يعني أن الكتالوج فارغ' })
   if (!out.length && !read.truncated) out.push({ type: 'program_catalog',
     source: 'official-public-catalog',
     value: 'لا تظهر برامج دراسية مفتوحة للتسجيل في المصدر الرسمي حاليًا' })
