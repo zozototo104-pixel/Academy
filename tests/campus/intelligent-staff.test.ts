@@ -2499,3 +2499,94 @@ test('student remaining agenda, appeal eligibility and rejected director case re
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('seq251 finance follow-up survives planner failure and staff invoice counts use role statistics', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let mode='student', financeCalls=0
+    const programs=[{id:'p1',title:'برنامج أول',state:'active',applicantOnly:false},
+      {id:'p2',title:'برنامج ثانٍ',state:'active',applicantOnly:false}]
+    mock.module('next/server',()=>({NextRequest:Request,NextResponse:Response}))
+    mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+    mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:true,faq:[]}),
+      countCampus:async()=>{}}))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>{
+      if(mode==='admin') return {context:{role:'ADMIN',admin:true,name:'مدير تجريبي',programs:[],
+        staffFacts:{unpaid:'الفواتير غير المسددة 7'},cards:[]},
+        reply:{desk:'administration',intent:'staff',actions:[],
+          answer:'الفواتير غير المسددة 7'}}
+      if(mode==='supervisor') return {context:{role:'SUPERVISOR',name:'مشرف تجريبي',programs:[],
+        staffFacts:{finance:'الفواتير غير المسدّدة المرتبطة ببرامج طلابك المعيّنين 3'},cards:[]},
+        reply:{desk:'finance-scholarships',intent:'staff',actions:[],
+          answer:'الفواتير غير المسدّدة المرتبطة ببرامج طلابك المعيّنين 3'}}
+      return {context:{role:'STUDENT',name:'طالب تجريبي',programs,cards:[]},
+        reply:{desk:'finance-scholarships',intent:'unknown',actions:[],
+          answer:'ما طابقت سؤالك مع خدمة محددة'}}
+    }}))
+    mock.module('@/lib/campus-context',()=>({readCampusContext:async()=>({
+      role:'STUDENT',name:'طالب تجريبي',programs,cards:[]})}))
+    mock.module('@/lib/campus-finance-facts',()=>({readCampusFinanceFacts:async programId=>{
+      financeCalls++
+      if(mode!=='student') return {status:'not_accessible'}
+      const amountCents=programId==='p2'?46500:12300
+      return {status:'ok',scope:'program',truncated:false,invoices:[
+        {invoiceNo:'QA-'+programId,programId,purpose:'TUITION',paymentStatus:'UNPAID',
+         proofStatus:null,amountCents,currency:'USD',refundStatus:null}]}
+    }}))
+    mock.module('@/lib/campus-installment-facts',()=>({readCampusInstallmentFacts:async()=>(
+      mode==='student'?{status:'ok',scope:'program',truncated:false,requests:[]}
+        :{status:'not_accessible'})}))
+    mock.module('@/lib/campus-admin-facts',()=>({readCampusAdminFacts:async()=>({status:'ok',counts:{
+      activeCampusVisitors:0,activeStudents:0,activeSupervisors:0,openPrograms:0,
+      graduatedEnrollments:0,pendingAdmissions:0,documentsNeedReplacement:0,
+      unassignedHumanAdmissions:0,collectingCohorts:0,submittedLearningPlans:0,
+      unpaidInvoices:7,pendingPaymentProofs:0,verifiedWaiversPendingApproval:0,
+      pendingRefundRequests:0,pendingInstallmentAppeals:0,pendingExtensionRequests:0,
+      pendingReopenAppeals:0,pendingUnitGradeReviews:0,pendingFinalGradeReviews:0,
+      activeThesisSubmissions:0,pendingResearchSubmissions:0,openCampusTickets:0,
+      activeDirectorBookings:0,pendingDirectorRecommendations:0}})}))
+    mock.module('@/lib/campus-supervisor-facts',()=>({readCampusSupervisorFacts:async()=>({
+      status:'ok',scope:'account',summary:{currentStudents:1,currentEnrollments:1,
+        graduatedEnrollments:0,expiredEnrollments:0,pendingAssignments:0,
+        pendingUnitGradeReviews:0,pendingFinalGradeReviews:0,pendingReopenAppeals:0,
+        pendingOfficeRequests:0,assignedTheses:0,upcomingLectures:0},
+      students:[],theses:[],lectures:[],truncated:{students:false,theses:false,lectures:false}})}))
+    mock.module('@/app/api/campus/today/route',()=>({GET:async()=>Response.json({
+      accountId:'qa',checkedAt:new Date().toISOString(),tasks:[]})}))
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('مخطط دلالي')) return 'نص غير قابل للتحليل'
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب السجل المصرّح: '+tokens.join('؛ ')+'.'
+    }}))
+    const {POST}=await import('./src/app/api/campus/talk/route')
+    const ask=async(body)=>{const res=await POST(new Request(
+      'https://campus.invalid/api/campus/talk',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify(body)}))
+      assert.equal(res.status,200);return res.json()}
+    const first=await ask({desk:'finance-scholarships',question:'ما حالة فواتيري؟',programId:'p1'})
+    assert.match(first.answer,/123\\.00 USD/,first.answer)
+    const follow=await ask({desk:'finance-scholarships',question:'طيب قديش؟',programId:'p1',
+      previous:'ما حالة فواتيري؟',history:['ما حالة فواتيري؟']})
+    assert.equal(follow.source,'ai')
+    assert.match(follow.answer,/123\\.00 USD/,follow.answer)
+    assert.doesNotMatch(follow.answer,/ما طابقت|غير متاحة/)
+    const switched=await ask({desk:'finance-scholarships',question:'طيب قديش؟',programId:'p2',
+      previous:'ما حالة فواتيري؟',history:['ما حالة فواتيري؟']})
+    assert.match(switched.answer,/465\\.00 USD/,switched.answer)
+    assert.doesNotMatch(switched.answer,/123\\.00/)
+    mode='admin'; financeCalls=0
+    const admin=await ask({desk:'administration',question:'كم عدد الفواتير غير المسددة؟'})
+    assert.match(admin.answer,/7 فاتورة غير مسددة/,admin.answer)
+    assert.doesNotMatch(admin.answer,/غير متاحة|ما طابقت/)
+    assert.equal(financeCalls,0)
+    mode='supervisor'; financeCalls=0
+    const supervisor=await ask({desk:'finance-scholarships',question:'ما حالة فواتير طلابي؟'})
+    assert.match(supervisor.answer,/طلابك المعيّنين 3/,supervisor.answer)
+    assert.doesNotMatch(supervisor.answer,/غير متاحة|ما طابقت/)
+    assert.equal(financeCalls,0)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

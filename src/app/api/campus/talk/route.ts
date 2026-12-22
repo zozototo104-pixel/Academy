@@ -317,10 +317,22 @@ export async function POST(request: NextRequest) {
             // plan. The library search text stays on this server; only
             // typed facts behind tokens reach composition, and an
             // active exam locks library help explicitly.
-            const supervisorStudentFacts = wantsSupervisorStudents
-              ? supervisorStudentsToTypedFacts(
-                  await import('@/lib/campus-supervisor-facts')
-                    .then(m => m.readCampusSupervisorFacts(query.programId)), plan)
+            const supervisorRead = wantsSupervisorStudents
+              ? await import('@/lib/campus-supervisor-facts')
+                  .then(m => m.readCampusSupervisorFacts(query.programId))
+              : null
+            const supervisorStudentFacts = supervisorRead
+              ? [...supervisorStudentsToTypedFacts(supervisorRead, plan),
+                  // The supervisor's authorized unpaid-invoice count for
+                  // his assigned student/programme pairs, already read
+                  // into this session's context by assignedStaffFacts.
+                  // Aggregate only: no individual invoice is read here,
+                  // and an out-of-scope programme read adds nothing.
+                  ...(supervisorRead.status === 'ok' && context.role === 'SUPERVISOR' &&
+                      /فاتور|فواتير/.test(query.question) && context.staffFacts?.finance
+                    ? [{ type: 'supervisor_students', source: 'official-supervision-record',
+                        value: context.staffFacts.finance }]
+                    : [])]
               : []
             const adminFacts = wantsAdmin
               ? adminTransactionsToTypedFacts(

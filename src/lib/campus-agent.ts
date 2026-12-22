@@ -185,6 +185,17 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
     agenda: agendaIntent(query.question, history),
     remainingAgenda: agendaIntent(query.question, history) === 'personal' &&
       /ضايل|باقي|تبقى|المطلوب مني/.test(query.question) && !/اليوم/.test(query.question),
+    // A bare amount follow-up («طيب قديش؟») after a finance question
+    // inherits that topic locally, so a failed semantic planner can
+    // never strand it as unknown (CK audit fa99291e). The executor
+    // still reads only this session and the currently selected
+    // programme, so switching programme reads the new record and
+    // never leaks the previous programme's amount.
+    amountFollowUp: /^(?:طيب\s*)?(?:قديش|كم|بكم|كام)(?:\s+(?:عليا|علي|المبلغ|المتبقي|المستحق))?[؟?!. ]*$/
+        .test(query.question.trim()) &&
+      /فاتور|فواتير|دفعات|مدفوعات|سداد|قسط|أقساط|اقساط|تقسيط|رسوم/
+        .test(history.at(-1) ?? ''),
+    invoiceQuestion: /فاتور|فواتير/.test(query.question),
     appealQuestion: /التماس|اعتراض/.test(query.question),
     directorQuestion: /(?:الدكتور محمد|دكتور محمد|مدير الأكاديمية)/.test(query.question) &&
       /رفض|قضية|مقابلة|أقدم|اقدم|طلب|حجز/.test(query.question),
@@ -281,6 +292,20 @@ function mandatoryTools(query: Question, reply: Reply,
   if (intents.some(intent => ['pay','payment-history','installments'].includes(intent))) {
     add('finance.invoices'); add('finance.installments')
   }
+  // Bare amount follow-up after finance: mandatory local inheritance,
+  // independent of the semantic planner and of the computed intent
+  // (active/graduate replies arrive as unknown here).
+  if (representation.amountFollowUp && askerRole !== 'ADMIN' && askerRole !== 'SUPERVISOR') {
+    add('finance.invoices'); add('finance.installments')
+  }
+  // Staff invoice questions are aggregate statistics of the asker's
+  // own authorized scope, never a student's invoice ledger: route
+  // them to the role statistic tool. The student finance reader
+  // stays closed to staff and no individual invoice is read.
+  if (representation.invoiceQuestion && askerRole === 'ADMIN')
+    add('admin.transactions')
+  if (representation.invoiceQuestion && askerRole === 'SUPERVISOR')
+    add('supervisor.students')
   // Every area the question names, compound or not: «شو عليا امتحانات»
   // retrieves exams and «شو عليا دفعات» retrieves payments, exactly as
   // the platform agent goes to the asked area of the asker's record.
@@ -306,6 +331,9 @@ function mandatoryTools(query: Question, reply: Reply,
     if (!term.test(query.question)) continue
     if (name === 'admin.transactions' && askerRole && askerRole !== 'ADMIN') continue
     if (name === 'supervisor.students' && askerRole && askerRole !== 'SUPERVISOR') continue
+    // Student-ledger tools are never mandatory for staff roles.
+    if (toolDomain(name) === 'finance' &&
+        (askerRole === 'ADMIN' || askerRole === 'SUPERVISOR')) continue
     add(name)
   }
   return tools.slice(0, 12)
@@ -2077,6 +2105,13 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         return { ...reply, source: 'records',
           answer: 'حدّد الموضوع الذي تريد معرفته حتى أجيبك من سجلك مباشرة.' }
       }
+      // A planner-chosen student-ledger tool for an admin/supervisor
+      // would be denied by the finance reader and its denial used to
+      // erase the authorized role statistic (keptBase). Staff invoice
+      // questions execute only their role statistic tool above.
+      if (askerRole === 'ADMIN' || askerRole === 'SUPERVISOR')
+        semanticPlan.tools = semanticPlan.tools.filter(tool =>
+          toolDomain(tool.name) !== 'finance')
       // A standalone personal area keeps only its own record tools:
       // a planner-chosen scholarship/admission/catalogue tool must not
       // stand in for the student's remaining work, appeal eligibility
