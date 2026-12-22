@@ -646,7 +646,10 @@ export function catalogFocusTitles(question: string): string[] {
   }
   for (const hit of question.matchAll(/[«"]([^«»"]{3,80})[»"]/g)) push(hit[1])
   if (found.length) return found.slice(0, 3)
-  const phrase = /(?:^|\s)(?:و)?(دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)\s+([\p{L}]+(?:\s+(?!و(?:دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)\s)[\p{L}]+){0,3})/gu
+  // «شهادة دولية» is one degree phrase matched whole (never rebuilt as
+  // «شهادة دولية دولية»), and an optional «في» may separate the degree
+  // from the specialization name («شهادة دولية في إدارة المشاريع»).
+  const phrase = /(?:^|\s)(?:و)?(شهادة\s+دولية|دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)\s+(?:في\s+)?([\p{L}]+(?:\s+(?!و(?:دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)\s)[\p{L}]+){0,3})/gu
   for (const hit of question.matchAll(phrase)) {
     const words: string[] = []
     for (const word of hit[2].split(/\s+/)) {
@@ -654,7 +657,7 @@ export function catalogFocusTitles(question: string): string[] {
       words.push(word)
     }
     if (words.length && words.join(' ').length >= 3) {
-      const degree = hit[1] === 'شهادة' ? 'شهادة دولية'
+      const degree = hit[1].startsWith('شهادة') ? 'شهادة دولية'
         : hit[1] === 'برنامج' || hit[1] === 'تخصص' ? '' : hit[1]
       push((degree ? degree + ' ' : '') + words.join(' '))
     }

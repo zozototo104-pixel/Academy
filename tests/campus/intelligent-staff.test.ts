@@ -1754,6 +1754,15 @@ test('catalogue dialogue targets only titles named in the question and never den
     assert.deepEqual(catalogFocusTitles('شو رسوم ماجستير فيزياء تطبيقية؟'),['ماجستير فيزياء تطبيقية'])
     assert.deepEqual(catalogFocusTitles('شو رسوم ماجستير معلوماتية صحية؟'),['ماجستير معلوماتية صحية'])
     assert.deepEqual(catalogFocusTitles('شو معلومات عن ماجستير إدارة الأعمال؟'),['ماجستير إدارة الأعمال'])
+    // «شهادة دولية» is one degree phrase, matched once: with or without
+    // the «في» separator the target never repeats «دولية», and it stays
+    // distinct from a diploma in the same specialization.
+    assert.deepEqual(catalogFocusTitles('شو رسوم شهادة دولية في إدارة المشاريع؟'),
+      ['شهادة دولية إدارة المشاريع'])
+    assert.deepEqual(catalogFocusTitles('شو رسوم شهادة دولية إدارة المشاريع؟'),
+      ['شهادة دولية إدارة المشاريع'])
+    assert.deepEqual(catalogFocusTitles('قارن شهادة دولية في إدارة المشاريع ودبلوم إدارة المشاريع'),
+      ['شهادة دولية إدارة المشاريع','دبلوم إدارة المشاريع'])
     assert.deepEqual(catalogFocusTitles('قارن بين «إدارة الأزمات» و«الموارد البشرية»'),
       ['إدارة الأزمات','الموارد البشرية'])
     assert.deepEqual(catalogFocusTitles('شو البرامج المفتوحة للتسجيل؟ قارن بينها'),[])
