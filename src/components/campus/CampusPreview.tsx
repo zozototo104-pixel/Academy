@@ -141,7 +141,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     setShortcutQuestion(null);
     cancelTodayWalk();
   }, [cancelTodayWalk]);
-  const { data, retry } = useVisitData(clearTransfer);
+  const { data, retry, retryAfterService, checkingService, dialogueGeneration } = useVisitData(clearTransfer);
   const directorEntry = directorEnabled && data?.role==="SUPERVISOR" && data.supervisorDirectorAccess
     ? ["administration","reception"].includes(talkingTo?.id??"") && "مراجعة رفض مقترح أكاديمي أو متابعة قرار"
     : directorEnabled && data?.role==="STUDENT" && ["administration","reception","exams-appeals","finance-scholarships"].includes(talkingTo?.id??"") && "مراجعة رفض موثّق أو متابعة قرار";
@@ -1015,7 +1015,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
         setLibrary(null);
         if (!talkingTo) apiRef.current?.setPaused(false);
       }} />}
-      {service && <CampusService service={service} close={() => { setService(null); retry(); if(!talkingTo && !activity && !library){apiRef.current?.setPaused(false);restoreVisitFocus();} }} />}
+      {service && <CampusService service={service} close={() => { setService(null); if(talkingTo) retryAfterService(); else retry(); if(!talkingTo && !activity && !library){apiRef.current?.setPaused(false);restoreVisitFocus();} }} />}
       {/* Site announcements belong to the platform shell, not to a
           full-screen 3D room: hidden here, in campus code only. The root
           layout itself is untouched — see docs/campus-preview.md. */}
@@ -1429,7 +1429,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
             {data === null && <button type="button" onClick={retry} className="mb-2 text-sm text-amber-100">تعذّر تحديث الخدمات · أعد المحاولة</button>}
             {dialogueShortcuts}
           </div>}
-          {data && <CampusDesk today={localTasks(talkingTo.id,greetingProgram?.id)} greeting={greeting} context={<div className="py-2">
+          {data && <CampusDesk checkingService={checkingService} today={localTasks(talkingTo.id,greetingProgram?.id)} greeting={greeting} context={<div className="py-2">
           {officeLinkTools}
           <button type="button" onClick={openMap} className="mb-2 rounded-xl bg-white/10 p-2 text-xs">خريطة المقر والقاعات</button>
           {hub?.news?.[talkingTo.id] && <p className="whitespace-pre-line rounded-lg bg-amber-100 p-2 text-slate-900">{hub.news[talkingTo.id]}</p>}
@@ -1464,7 +1464,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
           </div>} shortcuts={dialogueShortcuts} openHall={(room,walk)=>{
             openStop(room,walk);
             if (!walk && program && !hidden.includes(room.id)) pickDoorProgram(program.id);
-          }} profile={profile} key={JSON.stringify([talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary}
+          }} profile={profile} key={JSON.stringify([dialogueGeneration, talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary}
             interest={interestCard?.title} remember={remember} prior={prior} onInterest={chooseInterest} initialQuestion={topic?.question ?? forwarded} shortcutQuestion={shortcutQuestion} onShortcutConsumed={consumeShortcut} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
           </div>
         </section>
