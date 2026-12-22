@@ -544,7 +544,8 @@ test('waiting human finance keeps identity, tuition plan and amount follow-up', 
       accountId:'waiting-qa',checkedAt:new Date().toISOString(),tasks:[]})}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-      calls++; sent.push(JSON.stringify(opts))
+      // Prose only: deadlineMs metadata can contain «1200» by chance.
+      calls++; sent.push(JSON.stringify({system:opts.system,history:opts.history}))
       if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:[
         {name:calls===1?'finance.invoices':'account.context'}],excluded:[]})
       composeCalls++

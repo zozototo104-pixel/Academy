@@ -40,7 +40,10 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
     })}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>''}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-      assert.doesNotMatch(JSON.stringify(opts),/سري|فاتورة خاصة|internal-|private-bill|813|مزور|دعوة شخصية|برنامج ثانٍ/)
+      // Privacy covers the prose sent to the provider (system+history),
+      // not numeric call metadata: deadlineMs can contain «813» by
+      // chance and must not masquerade as a leaked private value.
+      assert.doesNotMatch(JSON.stringify({system:opts.system,history:opts.history}),/سري|فاتورة خاصة|internal-|private-bill|813|مزور|دعوة شخصية|برنامج ثانٍ/)
       if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:index>=12
         ? [{name:'today.tasks'},{name:'exams.list'}]
         : [7,8,11].includes(index) ? [{name:'today.tasks'},{name:'finance.invoices'}] : [{name:'today.tasks'}]})
