@@ -2,7 +2,7 @@ import { supervisorAppealScope } from '@/lib/supervisor-appeal-scope'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { resolveExamAppeal, type AttemptKind } from '@/lib/supervisor-grade-review'
-import { isAssignedStudent, requireSupervisor, supervisorStudentIds } from '@/lib/supervisor-scope'
+import { requireSupervisor } from '@/lib/supervisor-scope'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -52,16 +52,12 @@ export async function GET(req: NextRequest) {
     const actor = await requireSupervisor()
     if (req?.nextUrl.searchParams.get('view') === 'reopen') return await readReopenAppeals(actor)
     // Administration must see pending appeals even for direct enrollments
-    // without an admission application or an assigned supervisor.
-    if (actor.role !== 'ADMIN' && !(await supervisorStudentIds(actor)).length) {
-      return NextResponse.json({ appeals: [] })
-    }
-    // A student can have multiple programmes with different supervisors.
-    const assignedPairs = actor.role === 'ADMIN' ? [] : await db.admissionApplication.findMany({
-      where: { supervisorId: actor.id, userId: { not: null }, programId: { not: null } },
-      select: { userId: true, programId: true },
-    })
-    if (actor.role !== 'ADMIN' && !assignedPairs.length) return NextResponse.json({ appeals: [] })
+    // without an admission application or an assigned supervisor. A
+    // supervisor sees only pairs whose LATEST assignment is still theirs;
+    // an older admission row must not resurrect a transferred student.
+    const scope = await supervisorAppealScope(actor)
+    if (!scope) return NextResponse.json({ appeals: [] })
+    const assignedPairs = actor.role === 'ADMIN' ? [] : (scope as { OR: Array<{ userId: string; programId: string }> }).OR
     const unitScope = actor.role === 'ADMIN'
       ? {}
       : { OR: assignedPairs.map((p) => ({ userId: p.userId!, exam: { unit: { programId: p.programId! } } })) }
@@ -115,15 +111,8 @@ export async function PATCH(req: NextRequest) {
     if (!attemptId) return NextResponse.json({ error: 'معرف المحاولة مطلوب' }, { status: 400 })
     if (action !== 'APPROVE' && action !== 'REJECT') return NextResponse.json({ error: 'قرار الالتماس غير صالح' }, { status: 400 })
 
-    const dbAny = db as any
-    const attempt: any = type === 'UNIT'
-      ? await dbAny.examAttempt.findUnique({ where: { id: attemptId }, select: { userId: true, exam: { select: { unit: { select: { programId: true } } } } } })
-      : await dbAny.programExamAttempt.findUnique({ where: { id: attemptId }, select: { userId: true, exam: { select: { programId: true } } } })
-    if (!attempt) return NextResponse.json({ error: 'المحاولة غير موجودة' }, { status: 404 })
-    const programId = type === 'UNIT' ? attempt.exam?.unit?.programId : attempt.exam?.programId
-    if (!programId || !(await isAssignedStudent(actor, attempt.userId, programId))) {
-      return NextResponse.json({ error: 'هذا الالتماس ليس ضمن الطالب والبرنامج المعيّنين عليك' }, { status: 403 })
-    }
+    // No separate pre-check: resolveExamAppeal re-verifies the latest
+    // assignment locked inside the decision transaction itself.
     const result = await resolveExamAppeal(actor, type, attemptId, action, String(body?.response || ''), body?.finalScore)
     return NextResponse.json({ ok: true, ...result })
   } catch (e: any) {

@@ -4,6 +4,7 @@ import { requireUser } from '@/lib/auth'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { isAssignedStudent } from '@/lib/supervisor-scope'
+import { lockLatestSupervisorAssignment } from '@/lib/supervisor-appeal-scope'
 import { getSemesterState, windowContextFor } from '@/lib/semester-lifecycle'
 import { isAactTestEmail } from '@/lib/prod-safety'
 
@@ -173,8 +174,14 @@ async function resolveAppealWithNotification(
   finalScore: number | null,
   passed: boolean | null,
   response: string,
-): Promise<boolean> {
+  resolver: { id: string; role: string },
+  programId: string,
+): Promise<boolean | 'FORBIDDEN'> {
   return db.$transaction(async (tx) => {
+    // Authoritative at save time: the supervisor's decision is bound to
+    // the latest assignment for this student/programme, locked against a
+    // concurrent transfer. The route pre-check alone could go stale.
+    if (!(await lockLatestSupervisorAssignment(tx as any, resolver, studentId, programId))) return 'FORBIDDEN' as const
     const resolved = await tx.programExamAttempt.updateMany({
       where: { id: attemptId, appealStatus: 'PENDING' },
       data: data as any,
@@ -239,8 +246,11 @@ export async function PATCH(req: NextRequest) {
       const resolved = await resolveAppealWithNotification(
         attempt.id,
         { finalScore: clamped, passed, appealStatus: 'REVIEWED', appealResponse, reviewedById: resolver.id, reviewedAt: new Date() },
-        attempt.userId, attempt.exam.title, clamped, passed, appealResponse,
+        attempt.userId, attempt.exam.title, clamped, passed, appealResponse, resolver, attempt.exam.programId,
       )
+      if (resolved === 'FORBIDDEN') {
+        return NextResponse.json({ error: 'هذا الاعتراض ليس لطالب معيّن عليك في هذا البرنامج' }, { status: 403 })
+      }
       if (!resolved) {
         return NextResponse.json({ error: 'هذا الاعتراض حُسم من جلسة أخرى ولا يمكن الكتابة فوق القرار.' }, { status: 409 })
       }
@@ -268,8 +278,11 @@ export async function PATCH(req: NextRequest) {
     const resolved = await resolveAppealWithNotification(
       attempt.id,
       { appealStatus: 'REVIEWED', appealResponse, reviewedById: resolver.id, reviewedAt: new Date() },
-      attempt.userId, attempt.exam.title, finalScore, passed, appealResponse,
+      attempt.userId, attempt.exam.title, finalScore, passed, appealResponse, resolver, attempt.exam.programId,
     )
+    if (resolved === 'FORBIDDEN') {
+      return NextResponse.json({ error: 'هذا الاعتراض ليس لطالب معيّن عليك في هذا البرنامج' }, { status: 403 })
+    }
     if (!resolved) {
       return NextResponse.json({ error: 'هذا الاعتراض حُسم من جلسة أخرى ولا يمكن الكتابة فوق القرار.' }, { status: 409 })
     }

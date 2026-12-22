@@ -13,7 +13,7 @@ export async function supervisorAppealScope(actor: {id:string; role:string}) {
     const programIds = [...new Set(candidates.map((a) => a.programId).filter((id): id is string => Boolean(id)))]
     const assignments = await db.admissionApplication.findMany({
       where: { userId: { in: userIds }, programId: { in: programIds } },
-      orderBy: [{ supervisorAt: 'desc' }, { createdAt: 'desc' }],
+      orderBy: [{ supervisorAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }, { id: 'desc' }],
       select: { userId: true, programId: true, supervisorId: true },
     })
     const latest = new Map<string, string | null>()
@@ -28,4 +28,26 @@ export async function supervisorAppealScope(actor: {id:string; role:string}) {
   }
 
   return {}
+}
+
+// Authoritative assignment check at decision-save time. Locking every
+// admission row for this student/programme inside the caller's transaction
+// serialises the decision against a supervision transfer updating any of
+// those rows: either the transfer commits first and this check sees the new
+// supervisor (or AI-only null), or the decision commits first and the
+// transfer waits. An older row naming this supervisor never suffices.
+export async function lockLatestSupervisorAssignment(
+  tx: { $queryRaw: <T>(query: TemplateStringsArray, ...values: unknown[]) => Promise<T> },
+  actor: { id: string; role: string },
+  studentUserId: string,
+  programId: string,
+): Promise<boolean> {
+  if (actor.role === 'ADMIN') return true
+  if (actor.role !== 'SUPERVISOR' || !studentUserId || !programId) return false
+  const rows = await tx.$queryRaw<Array<{ supervisorId: string | null }>>`
+    SELECT "supervisorId" FROM "AdmissionApplication"
+    WHERE "userId" = ${studentUserId} AND "programId" = ${programId}
+    ORDER BY "supervisorAt" DESC NULLS LAST, "createdAt" DESC, "id" DESC
+    FOR UPDATE`
+  return rows[0]?.supervisorId === actor.id
 }
