@@ -70,7 +70,9 @@ export type CampusToolCall = { name: CampusToolName; ordinal?: number }
 export type CampusSemanticPlan = { tools: CampusToolCall[]; excluded: string[]; clarification?: string; unsupportedOrdinal?: true }
 export type CampusTypedFact = { type: string; value: string; source: string; ref?: string }
 export type CampusToolExecutor = (plan: CampusSemanticPlan) => Promise<CampusTypedFact[]>
-export type ComposeOptions = { privateValues?: (string | null | undefined)[]; displayHeadings?: (string | null | undefined)[]; history?: string[]; deadlineMs?: number; toolExecutor?: CampusToolExecutor; askerRole?: string | null; askerState?: string | null; askerProgram?: string | null }
+export type CampusAskerProgram = { title: string; state?: string | null; studyMode?: string | null; note?: string | null; applicantOnly?: boolean }
+export type CampusAskerIdentity = { role?: string | null; programs?: CampusAskerProgram[]; selectedProgramTitle?: string | null }
+export type ComposeOptions = { privateValues?: (string | null | undefined)[]; displayHeadings?: (string | null | undefined)[]; history?: string[]; deadlineMs?: number; toolExecutor?: CampusToolExecutor; askerRole?: string | null; askerState?: string | null; askerProgram?: string | null; askerIdentity?: CampusAskerIdentity | null }
 
 const toolDomain = (name: string) => name.split('.')[0]
 function semanticRepresentation(query: Question, reply: Reply, history: string[]) {
@@ -1833,15 +1835,70 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
   const deadlineMs = options.deadlineMs ?? Date.now() + CAMPUS_REPLY_COMPOSE_TIMEOUT_MS
   const askerRole = options.askerRole?.trim() || null
   const signedIn = !!askerRole && askerRole !== 'GUEST'
-  // Haris 2026-12-22: every employee treats the human-lecturer student
-  // as a waiting student, not only finance/scholarships. The state comes
-  // from the verified session context (route), never from the model or
-  // the client, and reaches planner + composer at every desk.
-  const waitingStudent = signedIn && options.askerState === 'waiting'
+  // Haris 2026-12-22: every account is bound to every employee by its
+  // role, program(s) and record — the waiting-student rule generalised.
+  // Identity comes from the verified session context (route), never from
+  // the model or the client. The planner sees role/state codes only;
+  // program titles reach the composer behind a masked fact token.
+  const identity: CampusAskerIdentity | null = options.askerIdentity
+    ?? (options.askerState === 'waiting'
+      ? { role: askerRole, programs: [{ title: options.askerProgram?.trim() || 'برنامجك',
+          state: 'waiting', studyMode: 'HUMAN_LECTURER' }],
+          selectedProgramTitle: options.askerProgram?.trim() || null }
+      : null)
+  const identityRole = identity?.role?.trim() || askerRole
+  const identityPrograms = (identity?.programs ?? [])
+    .filter(program => program?.title?.trim())
+  const selectedProgram = identity?.selectedProgramTitle
+    ? identityPrograms.find(program => program.title === identity.selectedProgramTitle)
+    : undefined
+  const focusProgram = selectedProgram
+    ?? (identityPrograms.length === 1 ? identityPrograms[0] : undefined)
+  const stateLabel = (state?: string | null) => ({
+    pending: 'طلب التحاق قيد المعالجة', unpaid: 'بانتظار السداد (غير مدفوع)',
+    rejected: 'غير مقبول', waiting: 'منتظر إطلاق دفعة المحاضر البشري',
+    active: 'طالب نشط', GRADUATED: 'خريج (برنامج مكتمل)',
+    EXPIRED: 'انتهت مدة الدراسة',
+  } as Record<string, string>)[state ?? ''] ?? 'حالة مسجلة في حسابك'
+  const modeLabel = (mode?: string | null) => mode === 'AI_SELF_STUDY'
+    ? 'دراسة ذاتية بالذكاء الاصطناعي' : mode === 'HUMAN_LECTURER'
+    ? 'محاضر بشري' : ''
+  const roleLabel = ({
+    GUEST: 'زائر بلا حساب', VISITOR: 'زائر مسجل',
+    UNVERIFIED: 'حساب غير مؤكد البريد (يلزم تأكيد البريد)',
+    DISABLED: 'حساب موقوف/مقيد', ADMIN: 'إدارة', SUPERVISOR: 'مشرف',
+    STUDENT: identityPrograms.some(program => program.state === 'active')
+      ? 'طالب نشط' : 'طالب/متقدم مسجل',
+  } as Record<string, string>)[identityRole ?? ''] ?? 'حساب مسجل'
+  const identityFact = identity
+    ? 'هويتك في سجلك: أنت ' + roleLabel +
+      (identityPrograms.length
+        ? '؛ برامجك وحالة كل برنامج: ' + identityPrograms.map(program =>
+            '«' + program.title.trim() + '» — ' + stateLabel(program.state) +
+            (modeLabel(program.studyMode) ? '، ' + modeLabel(program.studyMode) : '') +
+            (program.note?.trim() ? '، ' + program.note.trim() : '')).join('؛ ')
+        : identityRole === 'STUDENT'
+          ? '؛ لا يظهر برنامج مرتبط بحسابك في سجل المقر الحالي'
+          : '') +
+      (selectedProgram
+        ? '؛ البرنامج المختار لهذا السؤال: «' + selectedProgram.title.trim() +
+          '» — ' + stateLabel(selectedProgram.state)
+        : '') + '.'
+    : null
+  const waitingStudent = signedIn && focusProgram?.state === 'waiting'
   const waitingFact = waitingStudent
     ? 'حالتك في سجلك: أنت طالب منتظر إطلاق دفعة المحاضر البشري' +
-      (options.askerProgram?.trim() ? ' في «' + options.askerProgram.trim() + '»' : '') +
+      (focusProgram?.title?.trim() ? ' في «' + focusProgram.title.trim() + '»' : '') +
       '؛ لم تبدأ دراستك بعد، فلا وحدات ولا امتحانات ولا محاضرات قبل الإطلاق.'
+    : null
+  const identityCode = identity
+    ? (identityRole ?? 'GUEST') +
+      (identityPrograms.length
+        ? '[' + identityPrograms.map(program =>
+            (program.state ?? 'unknown') +
+            (program.studyMode ? ':' + program.studyMode : '')).join('+') + ']'
+        : '') +
+      (selectedProgram ? ';selected=' + (selectedProgram.state ?? 'unknown') : '')
     : null
   const run = async () => {
     if (Date.now() >= deadlineMs) { logCampusReplyFailure('campus_deadline'); return { ...fallback, failureReason: 'campus_deadline' as const } }
@@ -1855,7 +1912,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       const history = [...(options.history ?? []), ...(previous && previous !== options.history?.at(-1) ? [previous] : [])]
         .filter((h): h is string => typeof h === 'string' && !!h.trim()).slice(-10)
       const representation = { ...semanticRepresentation(query, reply, history),
-        asker: waitingStudent ? 'waiting-student' : signedIn ? askerRole : 'visitor' }
+        asker: waitingStudent ? 'waiting-student' : identityCode ?? (signedIn ? askerRole : 'visitor') }
       // One retry only, and only when the first plan is unusable
       // (provider error, unparseable or empty): live logs showed the
       // planner failing whole replies with no second chance. A valid
@@ -1991,11 +2048,20 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         fact?.value?.trim() && fact?.source?.trim() &&
         !(signedIn && fact.type === 'today_access') &&
         !semanticPlan.excluded.includes(factDomain(fact.type)))
-      // Identity is not desk-dependent: even when this desk's reader has
-      // no record yet (no exams/lectures/units before launch), the reply
-      // is built on the waiting state from the asker's own record. Skip
-      // only when a retrieved fact already states it, to avoid stacking.
-      if (waitingFact && !typedFacts.some(fact =>
+      // Identity is not desk-dependent: planner code, composer instruction
+      // and wrong-identity guards always carry it. The identity fact itself
+      // is stated when the question/follow-up is about the asker's state,
+      // when the focus program is waiting (Haris's naming law), or when
+      // this desk has no substantive record fact yet — never stacked onto
+      // an answer that already speaks from the asker's record.
+      const identityRelevant = waitingStudent ||
+        /وضعي|حالتي|حالة حسابي|برنامجي|برامجي|صفتي|مين أنا|من أنا|أين وصلت|وين وصلت|الخطوة الجاية|الخطوة التالية/.test(
+          [text, previous ?? '', ...history].join(' ')) ||
+        !typedFacts.some(fact => !/لا يظهر|غير متاحة|لا يوجد سجل|لا سجل/.test(fact.value))
+      if (identityFact && identityRelevant)
+        typedFacts = [{ type: 'account_identity', source: 'official-account-state', value: identityFact },
+          ...typedFacts]
+      if (waitingFact && !identityFact && !typedFacts.some(fact =>
         /منتظر إطلاق دفعة|بانتظار إطلاق الدفعة|بانتظار التجهيز أو إطلاق الدفعة/.test(fact.value)))
         typedFacts = [{ type: 'account_state', source: 'official-account-state', value: waitingFact },
           ...typedFacts]
@@ -2006,6 +2072,8 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       }
       factAnswer = typedFacts.map(fact => fact.value.trim()).join('\n')
     }
+    if (!typedFacts && identityFact && !factAnswer.includes(identityFact))
+      factAnswer = identityFact + '\n' + factAnswer
     if (!typedFacts && waitingFact &&
         !/منتظر إطلاق دفعة|بانتظار إطلاق الدفعة/.test(factAnswer))
       factAnswer = waitingFact + '\n' + factAnswer
@@ -2084,6 +2152,9 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       signedIn
         ? 'السائل مسجل دخوله بدوره (' + askerRole + ') والحقائق من سجله هو؛ لا تطلب منه تسجيل الدخول أبدًا ولا تحيله لسجل أو قائمة خارج الحقائق المزودة.'
         : 'السائل زائر بلا حساب؛ أجبه كزائر من المعلومات العامة المزودة ولا تطلب منه تسجيل الدخول ليعرف جواب سؤاله العام.',
+      identity
+        ? 'هوية السائل وحالة برامجه في حقيقة account_identity المقنعة هي صفته الرسمية عند هذا المكتب: عامله بها وحدها، وميّز حالة كل برنامج عن غيره ولا تخلط برنامجًا بآخر، ولا تنسب له صفة أو برنامجًا أو صلاحية غيرها؛ خطوته الصحيحة من حقائق هذا المكتب أو التوجيه للمكتب المختص.'
+        : '',
       waitingStudent
         ? 'السائل طالب منتظر إطلاق دفعة المحاضر البشري ولم تبدأ دراسته بعد: عامله بهذه الصفة عند هذا المكتب، وسمِّ حالة الانتظار في جوابك، ولا تدّعِ أن وحدات أو امتحانات أو محاضرات متاحة له قبل الإطلاق؛ خطوته الصحيحة من حقائق هذا المكتب أو التوجيه للمكتب المختص.'
         : '',
@@ -2118,14 +2189,30 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       // Sound phrasing: never demand login from a signed-in asker, and
       // never answer a visitor's general question with a login demand.
       if (/(?:سجّ?ل|سجل|تسجيل) (?:الدخول|دخول)/.test(composed.replace(/\{\{F\d+\}\}/g, ''))) { fail('invention_rejected', attempt); continue }
-      // Identity is session-derived, never model-derived: a signed-in
-      // asker (waiting student included) must never be answered as a
-      // visitor or told their record is unavailable «بجلسة الزائر».
-      if (signedIn && /زائر/.test(composed.replace(/\{\{F\d+\}\}/g, ''))) { fail('invention_rejected', attempt); continue }
-      // A waiting student has not started studying: phrasing that claims
-      // started study or available units/exams/lectures before launch is
-      // invention, at every desk, and is retried like the visitor claim.
-      if (waitingStudent && /(?:بدأت دراست|دراستك بدأت|وحداتك متاحة|امتحاناتك متاحة|محاضراتك متاحة|يمكنك دخول الوحدات|امتحانك القادم|محاضرتك القادمة)/.test(composed.replace(/\{\{F\d+\}\}/g, ''))) { fail('invention_rejected', attempt); continue }
+      // Identity is session-derived, never model-derived. Direct-address
+      // claims only, so legitimate talk about other people (admin on
+      // visitors/students, a student on their supervisor) still passes:
+      // a signed-in non-visitor is never «أنت زائر»/«بجلسة الزائر», and
+      // a registered visitor keeps their own visitor identity.
+      const identityProse = composed.replace(/\{\{F\d+\}\}/g, '')
+      if (signedIn && identityRole !== 'VISITOR' &&
+          /(?:أنت زائر|انت زائر|كـ?زائر|بجلسة الزائر|حسابك حساب زائر|حساب زائر)/.test(identityProse)) { fail('invention_rejected', attempt); continue }
+      // Started-study claims belong only to an active program. Guest,
+      // visitor, unverified, disabled, admin, supervisor and every
+      // non-active student state (pending/unpaid/rejected/waiting/
+      // graduated/expired, with no active program beside it) must never
+      // be phrased as studying now, at any desk.
+      const hasActiveProgram = identityPrograms.some(program => program.state === 'active')
+      if (identity && !hasActiveProgram &&
+          /(?:بدأت دراست|دراستك بدأت|وحداتك متاحة|امتحاناتك متاحة|محاضراتك متاحة|يمكنك دخول الوحدات|امتحانك القادم|محاضرتك القادمة|أنت طالب نشط|انت طالب نشط)/.test(identityProse)) { fail('invention_rejected', attempt); continue }
+      // And the reverse: an active asker with no graduated/waiting
+      // program beside it is never addressed as graduate or waiting.
+      if (identity && hasActiveProgram &&
+          !identityPrograms.some(program => program.state === 'GRADUATED') &&
+          /(?:أنت خريج|انت خريج|تخرجت من برنامجك)/.test(identityProse)) { fail('invention_rejected', attempt); continue }
+      if (identity && hasActiveProgram &&
+          !identityPrograms.some(program => program.state === 'waiting') &&
+          /(?:أنت منتظر|انت منتظر|منتظر إطلاق دفعة)/.test(identityProse)) { fail('invention_rejected', attempt); continue }
       // Ambiguous lesson: phrasing must ask which unit, never explain one.
       if (reply.intent === 'lesson' && !libraryFacts.length && !libraryExcluded && !/أي وحدة|حدّد|حدد|اختر/.test(composed)) { fail('invention_rejected', attempt); continue }
       if (/(?:معك|أنا|انا|هنا)\s+(?:موظف|مسؤول|مستشار|مشرف|مرشد|مدير|مكتب|قسم|محاضر)/.test(composed)) { fail('invention_rejected', attempt); continue }

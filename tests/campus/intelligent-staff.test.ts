@@ -2167,3 +2167,137 @@ test('waiting student is a waiting student at every desk, never visitor or activ
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('every account identity reaches every desk with its own program states', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const sent=[]; let current=null, attempt=0
+    mock.module('next/server',()=>({NextRequest:Request,NextResponse:Response}))
+    mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+    mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:true,faq:[]}),
+      countCampus:async()=>{}}))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(req,query)=>({
+      context:{role:current.role,name:current.name,programs:current.programs,cards:[],
+        staffFacts:{},admin:current.role==='ADMIN'},
+      reply:{desk:query.desk,intent:'general',actions:[],
+        answer:'لا يظهر سجل مفصّل لهذا السؤال في حسابك الآن.'}})}))
+    const na=async()=>({status:'not_accessible'})
+    for(const name of ['campus-finance-facts','campus-installment-facts','campus-admission-facts',
+      'campus-study-facts','campus-lecture-facts','campus-certificate-facts',
+      'campus-assignment-facts','campus-scholarship-facts','campus-thesis-facts',
+      'campus-supervision-facts','campus-support-facts','campus-library-facts',
+      'campus-meeting-facts','campus-admin-facts','campus-supervisor-facts',
+      'campus-review-facts'])
+      mock.module('@/lib/'+name,()=>Object.fromEntries(
+        ['readCampusFinanceFacts','readCampusInstallmentFacts','readCampusAdmissionFacts',
+         'readCampusStudyFacts','readCampusLectureFacts','readCampusCertificateFacts',
+         'readCampusAssignmentFacts','readCampusScholarshipFacts','readCampusThesisFacts',
+         'readCampusSupervisionFacts','readCampusSupportFacts','readCampusLibraryFacts',
+         'readCampusMeetingFacts','readCampusAdminFacts','readCampusSupervisorFacts',
+         'readCampusReviewFacts'].map(fn=>[fn,na])))
+    mock.module('@/lib/campus-context',()=>({readCampusContext:async()=>({
+      role:current.role,name:current.name,programs:current.programs,cards:[]}),
+      readCampusExamFacts:na}))
+    mock.module('@/app/api/campus/today/route',()=>({GET:async()=>Response.json({
+      accountId:'identity-qa',checkedAt:new Date().toISOString(),tasks:[]})}))
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',
+      buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      sent.push(JSON.stringify(opts))
+      if(opts.system.includes('مخطط دلالي'))
+        return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
+      attempt++
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      if(attempt===1 && current.wrong) return current.wrong+' '+tokens.join('؛ ')+'.'
+      return 'حسب سجل حسابك: '+tokens.join('؛ ')+'.'
+    }}))
+    const {POST}=await import('./src/app/api/campus/talk/route')
+    const prog=(id,title,state,studyMode)=>({id,title,state,studyMode,supervisor:null,
+      applicantOnly:['pending','unpaid','rejected','waiting'].includes(state)})
+    const started='بدأت دراستك ووحداتك متاحة الآن:'
+    const cases=[
+      {key:'guest',role:'GUEST',name:null,programs:[],label:/زائر بلا حساب/,wrong:started},
+      {key:'visitor',role:'VISITOR',name:'زائر مسجل مميز',programs:[],label:/زائر مسجل/,wrong:started},
+      {key:'unverified',role:'UNVERIFIED',name:'غير مؤكد مميز',programs:[],label:/غير مؤكد.*بريد|تأكيد البريد/,wrong:started},
+      {key:'disabled',role:'DISABLED',name:'موقوف مميز',programs:[],label:/موقوف|مقيد/,wrong:started},
+      {key:'pending',role:'STUDENT',name:'متقدم مميز',label:/طلب التحاق قيد/,
+        programs:[prog('p1','برنامج القيد المميز','pending','AI_SELF_STUDY')],wrong:started},
+      {key:'unpaid',role:'STUDENT',name:'غير مدفوع مميز',label:/بانتظار السداد|غير مدفوع/,
+        programs:[prog('p1','برنامج السداد المميز','unpaid','HUMAN_LECTURER')],wrong:started},
+      {key:'rejected',role:'STUDENT',name:'مرفوض مميز',label:/غير مقبول/,
+        programs:[prog('p1','برنامج الرفض المميز','rejected','AI_SELF_STUDY')],wrong:started},
+      {key:'active-ai',role:'STUDENT',name:'نشط ذكاء مميز',label:/طالب نشط.*ذكاء|دراسة ذاتية بالذكاء/,
+        programs:[prog('p1','برنامج الذكاء النشط المميز','active','AI_SELF_STUDY')],
+        wrong:'أنت خريج ومنتظر إطلاق دفعة:'},
+      {key:'active-human',role:'STUDENT',name:'نشط بشري مميز',label:/طالب نشط.*محاضر بشري/,
+        programs:[prog('p1','برنامج البشري النشط المميز','active','HUMAN_LECTURER')],
+        wrong:'أنت خريج ومنتظر إطلاق دفعة:'},
+      {key:'graduate',role:'STUDENT',name:'خريج مميز',label:/خريج|برنامج مكتمل/,
+        programs:[prog('p1','برنامج التخرج المميز','GRADUATED','AI_SELF_STUDY')],wrong:started},
+      {key:'expired',role:'STUDENT',name:'منتهي مميز',label:/انتهت مدة الدراسة/,
+        programs:[prog('p1','برنامج الانتهاء المميز','EXPIRED','HUMAN_LECTURER')],wrong:started},
+      {key:'multi',role:'STUDENT',name:'متعدد مميز',label:/طالب نشط/,
+        programs:[prog('p1','برنامج النشاط المتعدد','active','AI_SELF_STUDY'),
+          prog('p2','برنامج التخرج المتعدد','GRADUATED','HUMAN_LECTURER'),
+          prog('p3','برنامج الانتظار المتعدد','waiting','HUMAN_LECTURER')]},
+      {key:'supervisor',role:'SUPERVISOR',name:'مشرف مميز',programs:[],label:/مشرف/,wrong:started},
+      {key:'admin',role:'ADMIN',name:'إدارة مميزة',programs:[],label:/إدارة/,wrong:started},
+    ]
+    const desks=['reception','admissions-officer','finance-scholarships','academic-supervisor',
+      'advisor','lecturer','exams-appeals','research','administration','support']
+    const ask=async(desk,question,programId,previous)=>{
+      attempt=0
+      const res=await POST(new Request('https://campus.invalid/api/campus/talk',{method:'POST',
+        headers:{'content-type':'application/json'},
+        body:JSON.stringify({desk,question,programId,previous,
+          history:previous?[previous]:undefined})}))
+      assert.equal(res.status,200,current.key+'/'+desk)
+      return res.json()
+    }
+    for(const [index,item] of cases.entries()){
+      current=item
+      // Three desks per account plus a follow-up; desks rotate so the
+      // whole matrix covers every desk across accounts.
+      for(let step=0;step<3;step++){
+        const desk=desks[(index+step*3)%desks.length]
+        const out=await ask(desk,'شو وضعي عندكم؟',item.programs[0]?.id)
+        assert.equal(out.source,'ai',item.key+'/'+desk+' '+JSON.stringify(out))
+        assert.match(out.answer,item.label,item.key+'/'+desk+' '+out.answer)
+        for(const program of item.programs)
+          assert.match(out.answer,new RegExp(program.title),item.key+'/'+desk)
+        if(item.wrong) assert.doesNotMatch(out.answer,
+          /بدأت دراستك|وحداتك متاحة|أنت خريج ومنتظر/,item.key+'/'+desk+' '+out.answer)
+        if(!['guest','visitor'].includes(item.key))
+          assert.doesNotMatch(out.answer,/أنت زائر|بجلسة الزائر/,item.key+'/'+desk)
+      }
+      const follow=await ask(desks[index%desks.length],'طيب وشو الخطوة الجاية؟',
+        item.programs[0]?.id,'شو وضعي عندكم؟')
+      assert.match(follow.answer,item.label,item.key+'/follow-up '+follow.answer)
+    }
+    // Multi-program: selected program is the focus, others keep states.
+    current=cases.find(item=>item.key==='multi')
+    const selected=await ask('exams-appeals','شو وضعي بهالبرنامج؟','p3')
+    assert.match(selected.answer,/البرنامج المختار.*برنامج الانتظار المتعدد.*منتظر إطلاق دفعة/)
+    assert.match(selected.answer,/برنامج النشاط المتعدد.*نشط/)
+    assert.match(selected.answer,/برنامج التخرج المتعدد.*خريج|برنامج التخرج المتعدد.*مكتمل/)
+    // Record swap: answer follows the new record, old title disappears.
+    current={...cases.find(item=>item.key==='graduate'),
+      programs:[prog('p9','برنامج بعد التبديل المميز','active','AI_SELF_STUDY')]}
+    const swapped=await ask('reception','شو وضعي عندكم؟','p9')
+    assert.match(swapped.answer,/برنامج بعد التبديل المميز/)
+    assert.doesNotMatch(swapped.answer,/برنامج التخرج المميز/)
+    // Planner sees role/state codes only; private titles/names never sent.
+    const payload=sent.join('\\n')
+    assert.match(payload,/STUDENT/)
+    assert.match(payload,/GRADUATED/)
+    for(const item of cases){
+      if(item.name) assert.doesNotMatch(payload,new RegExp(item.name),item.key)
+      for(const program of item.programs)
+        assert.doesNotMatch(payload,new RegExp(program.title),item.key)
+    }
+    assert.doesNotMatch(payload,/برنامج بعد التبديل المميز/)
+  `], { cwd: process.cwd(), stderr: 'pipe' } )
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
