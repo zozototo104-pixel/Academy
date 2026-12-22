@@ -189,6 +189,54 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
   }
 }
 
+// Live 2026-12-22: planner provider failure/garbage killed every reply
+// in seconds («تعذّر صياغة الذكاء الآن» for visitor, waiting and AI
+// student alike) even though the authorized facts and the composer were
+// reachable. A failed planner degrades to a local plan derived from the
+// already-computed intent/negation representation — allowlisted tools
+// only, exclusions honoured, no identity or value invented — and the AI
+// still composes under Haris's panel settings. If composition itself
+// fails, the honest emergency remains.
+function localSemanticPlan(query: Question, reply: Reply,
+  representation: ReturnType<typeof semanticRepresentation>): CampusSemanticPlan {
+  const byIntent: Record<string, CampusToolName[]> = {
+    attempts: ['exams.attempts'], appeal: ['exams.list', 'exams.appeal_eligibility'],
+    pay: ['finance.invoices'], installments: ['finance.installments'],
+    scholarship: ['scholarships.status', 'scholarships.offers'],
+    status: ['admissions.status'], register: ['programs.catalog'],
+    progress: ['program.progress', 'assignments.list'],
+    lecture: ['lectures.schedule'], certificates: ['certificates.status'],
+    research: ['thesis.status'], contact: ['supervisor.notes'],
+    support: ['support.status'], escalate: ['support.status'],
+    mode: ['admissions.status'], renew: ['admissions.status'],
+    'semester-two': ['program.progress'], lesson: ['library.explain'],
+    staff: [reply.desk === 'administration' ? 'admin.transactions' : 'supervisor.students'],
+    monitor: ['admin.transactions'],
+  }
+  const tools: CampusToolCall[] = []
+  const add = (name: CampusToolName) => {
+    if (representation.excluded.includes(toolDomain(name)) ||
+        representation.excluded.includes(name)) return
+    if (tools.some(tool => tool.name === name)) return
+    const ordinal = name.startsWith('exams.') && representation.ordinals.length === 1
+      ? representation.ordinals[0] : undefined
+    tools.push({ name, ...(ordinal ? { ordinal } : {}) })
+  }
+  if (representation.agenda) add('today.tasks')
+  for (const name of byIntent[reply.intent ?? ''] ?? []) add(name)
+  // Compound parts the intent alone would miss, from local domain terms.
+  const compound: [RegExp, CampusToolName][] = [
+    [/فاتور|فواتير/, 'finance.invoices'], [/واجب|تكليف/, 'assignments.list'],
+    [/امتحان|اختبار/, 'exams.list'], [/محاضر/, 'lectures.schedule'],
+    [/شهاد/, 'certificates.status'], [/منح|إعفاء|اعفاء/, 'scholarships.status'],
+    [/مشرف/, 'supervisor.notes'], [/وحدات|وحدة|منهج/, 'program.units'],
+  ]
+  if (representation.compound)
+    for (const [term, name] of compound) if (term.test(query.question)) add(name)
+  if (!tools.length) add('account.context')
+  return { tools: tools.slice(0, 12), excluded: representation.excluded }
+}
+
 function parseSemanticPlan(raw: string, excluded: string[], allowedOrdinals: number[]): CampusSemanticPlan | null {
   // Some providers wrap the plan in a reasoning block or loose shapes
   // (a bare tool-name array, string tools, {tool: ...} instead of
@@ -1655,7 +1703,8 @@ function shortFallback(reply: Reply, _bareTitles: string[], failureReason?: Camp
   // does not dress the deterministic stack up as an answer. Official
   // action buttons from the record stay available below it.
   return { ...reply, source: 'records', ...(failureReason ? { failureReason } : {}),
-    answer: 'تعذّر على ذكاء المقر صياغة الرد الآن، فما راح أعطيك ردًا جاهزًا بدل جوابك. أعد المحاولة بعد قليل، أو افتح الخدمة المطلوبة من الأزرار أسفل هذا الرد.' }
+    answer: 'تعذّر على ذكاء المقر صياغة الرد الآن، فما راح أعطيك ردًا جاهزًا بدل جوابك. أعد المحاولة بعد قليل' +
+      (reply.actions?.length ? '، أو افتح الخدمة المطلوبة من الأزرار أسفل هذا الرد.' : '.') }
 }
 
 // Only a closed set of public topics leaves the server. The full question
@@ -1740,18 +1789,25 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
           temperature: 0, maxOutputTokens: 400, json: true, deadlineMs,
         }).catch(() => '')
         const parsedPlan = parseSemanticPlan(planned, representation.excluded, representation.ordinals)
-        if (parsedPlan && (parsedPlan.tools.length || parsedPlan.clarification))
-          semanticPlan = parsedPlan
+        // A parsed empty plan is a valid plan (refused topic only); only
+        // an unparseable/failed planner degrades to the local plan below.
+        if (parsedPlan) semanticPlan = parsedPlan
       }
-      if (!semanticPlan || (!semanticPlan.tools.length && !semanticPlan.clarification)) {
-        logCampusReplyFailure('provider_error'); return { ...fallback, failureReason: 'provider_error' as const }
+      // Only a planner that never produced a plan degrades locally; a
+      // valid empty plan (refused topic only) keeps its meaning below.
+      if (!semanticPlan) semanticPlan = localSemanticPlan(query, reply, representation)
+      else if (!semanticPlan.tools.length && !semanticPlan.clarification &&
+          !semanticPlan.unsupportedOrdinal) {
+        return { ...reply, source: 'records',
+          answer: 'حدّد الموضوع الذي تريد معرفته حتى أجيبك من سجلك مباشرة.' }
       }
       // Preserve other requested tools and the office's account-specific
       // facts. An unrelated or excluded query cannot trigger a broad read.
       if (!representation.agenda || semanticPlan.excluded.length) {
         semanticPlan.tools = semanticPlan.tools.filter(tool => tool.name !== 'today.tasks')
       }
-      if (semanticPlan.unsupportedOrdinal && semanticPlan.clarification) {
+      if (semanticPlan.unsupportedOrdinal && semanticPlan.clarification &&
+          /امتحان|اختبار|محاول|التماس/.test(query.question)) {
         // Local fixed clarification, not model prose and not an ai answer:
         // ask which exam instead of executing an invented target. In a
         // compound question the supported parts still answer first.
@@ -1769,6 +1825,9 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         logCampusReplyFailure('invention_rejected')
         return { ...fallback, failureReason: 'invention_rejected' as const }
       }
+      if (!semanticPlan.tools.length && !semanticPlan.clarification &&
+          semanticPlan.unsupportedOrdinal)
+        semanticPlan = localSemanticPlan(query, reply, representation)
       libraryExcluded = semanticPlan.excluded.includes('library')
       // A lesson explanation may only come from the structured library
       // source, whose current-edition and exam-lock guards are final.
@@ -1784,14 +1843,16 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         // Retrieval failure is not «nothing due» and not a provider failure.
         logCampusReplyFailure('retrieval_failed')
         return { ...reply, source: 'records', failureReason: 'retrieval_failed' as const,
-          answer: 'تعذّر قراءة سجلك من المصدر الرسمي الآن، فما راح أخمّن جوابًا. أعد المحاولة بعد قليل، أو افتح الخدمة المطلوبة من الأزرار أسفل هذا الرد.' }
+          answer: 'تعذّر قراءة سجلك من المصدر الرسمي الآن، فما راح أخمّن جوابًا. أعد المحاولة بعد قليل' +
+            (reply.actions?.length ? '، أو افتح الخدمة المطلوبة من الأزرار أسفل هذا الرد.' : '.') }
       }
       typedFacts = retrieved.filter(fact =>
         fact?.value?.trim() && fact?.source?.trim() &&
         !semanticPlan.excluded.includes(factDomain(fact.type)))
       if (!typedFacts.length) {
         return { ...reply, source: 'records', failureReason: 'not_found' as const,
-          answer: 'ما ظهر في المصدر الرسمي المسموح لهذا السؤال سجل مؤكد أقدر أبني عليه جوابًا. حدّد البرنامج أو الخدمة المقصودة، أو افتح الخدمة من الأزرار أسفل الرد لمراجعتها مباشرة.' }
+          answer: 'ما ظهر في المصدر الرسمي المسموح لهذا السؤال سجل مؤكد أقدر أبني عليه جوابًا. حدّد البرنامج أو الخدمة المقصودة' +
+            (reply.actions?.length ? '، أو افتح الخدمة من الأزرار أسفل الرد لمراجعتها مباشرة.' : '.') }
       }
       factAnswer = typedFacts.map(fact => fact.value.trim()).join('\n')
     }
@@ -1882,7 +1943,8 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       let composed = ''
       try {
         composed = (await textAiComplete({
-          system: system + (prior ? '\nموضوع السؤال السابق فقط: ' + prior : '') +
+          system: system + '\nالرموز المطلوبة كلها مرة واحدة: ' + required.join(' ') +
+            (prior ? '\nموضوع السؤال السابق فقط: ' + prior : '') +
             (attempt ? '\nمحاولة ثانية: التزم حرفيًا بالحقائق والرموز، جواب أقصر، بلا أي رقم أو رابط أو عنوان.' : ''),
           history: [{ role: 'user', text: 'سؤال السائل: ' + maskedQuestion + '\n\nحقائق سجله والمنصة (مقنّعة):\n' + masked }],
           purpose: 'CHAT', taskLevel: 'GENERAL',
@@ -1892,7 +1954,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
           temperature: 0.2, maxOutputTokens: 600, deadlineMs,
         })).trim()
       } catch (error) { fail(providerFailure(error, deadlineMs), attempt); continue }
-      if (!composed || composed.length > (wide ? 1400 : Math.max(700, Math.min(900, factsText.length)))) { fail('invention_rejected', attempt); continue }
+      if (!composed || composed.length > (wide ? 1800 : Math.max(1000, Math.min(1600, factsText.length + 500)))) { fail('invention_rejected', attempt); continue }
       if (/شرح إضافي|من إدارة المكتب/.test(composed)) { fail('invention_rejected', attempt); continue }
       // Ambiguous lesson: phrasing must ask which unit, never explain one.
       if (reply.intent === 'lesson' && !libraryFacts.length && !libraryExcluded && !/أي وحدة|حدّد|حدد|اختر/.test(composed)) { fail('invention_rejected', attempt); continue }

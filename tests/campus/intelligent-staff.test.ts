@@ -1441,18 +1441,27 @@ test('semantic planner survives think blocks and loose tool shapes, retries once
     assert.equal(retried.source,'ai')
     assert.equal(plannerOpts.length-before,2)
     assert.deepEqual(executed.at(-1).tools,[{name:'exams.attempts'}])
-    // Repeated garbage fails honestly after exactly one retry, no execution.
+    // Repeated planner garbage must not kill the whole reply (live
+    // 2026-12-22: every account got a fast «تعذّر»): after one retry a
+    // local plan from the question intent runs the allowlisted tool and
+    // the AI still composes from official facts under panel settings.
     plannerReplies=['ليس JSON','ما زال ليس JSON']
-    const executedBefore=executed.length
     const failedBefore=plannerOpts.length
-    const failed=await composeCampusReply(
+    const recovered=await composeCampusReply(
       {desk:'exams-appeals',question:'كم محاولة بقيت؟'},
       {desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'},undefined,
       {toolExecutor:executor})
-    assert.equal(failed.source,'records')
-    assert.equal(failed.failureReason,'provider_error')
+    assert.equal(recovered.source,'ai')
     assert.equal(plannerOpts.length-failedBefore,2)
-    assert.equal(executed.length,executedBefore)
+    assert.deepEqual(executed.at(-1).tools,[{name:'exams.attempts'}])
+    // Emergency text never promises service buttons that do not exist.
+    plannerReplies=[JSON.stringify({tools:[{name:'exams.attempts'}],excluded:[]})]
+    const noButtons=await composeCampusReply(
+      {desk:'exams-appeals',question:'كم محاولة بقيت؟'},
+      {desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'},undefined,
+      {toolExecutor:async()=>{throw new Error('db down')}})
+    assert.equal(noButtons.source,'records')
+    assert.doesNotMatch(noButtons.answer,/الأزرار أسفل/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
