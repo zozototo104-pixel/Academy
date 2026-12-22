@@ -1,4 +1,4 @@
-import { campusRequestPlan } from './campus-request-plan'
+import { campusRequestPlan, type CampusRequestPlan } from './campus-request-plan'
 import type { CampusDirectorStatusRead } from './campus-director-status'
 import type { CampusDirectorInquiry } from './campus-intents'
 import type { CampusFinanceFocus } from '@/lib/campus-intents'
@@ -67,12 +67,12 @@ function publicTask(intent: string | undefined, question: string) {
 export const CAMPUS_TOOL_NAMES = [
   'today.tasks','account.context','program.progress','program.units','assignments.list','exams.list','exams.attempts',
   'exams.appeal_eligibility','finance.invoices','finance.installments','scholarships.offers','scholarships.status','admissions.status','programs.catalog',
-  'thesis.status','supervisor.notes','lectures.schedule','meetings.schedule','certificates.status',
+  'admissions.application_help','support.access_help','thesis.status','supervisor.notes','lectures.schedule','meetings.schedule','certificates.status',
   'reviews.status','director.case','admin.transactions','supervisor.students','library.search','library.explain','support.status',
 ] as const
 export type CampusToolName = typeof CAMPUS_TOOL_NAMES[number]
 export type CampusToolCall = { name: CampusToolName; ordinal?: number }
-export type CampusSemanticPlan = { tools: CampusToolCall[]; excluded: string[]; clarification?: string; unsupportedOrdinal?: true }
+export type CampusSemanticPlan = { tools: CampusToolCall[]; excluded: string[]; clarification?: string; unsupportedOrdinal?: true; request?: CampusRequestPlan }
 export type CampusTypedFact = { type: string; value: string; source: string; ref?: string }
 export type CampusToolExecutor = (plan: CampusSemanticPlan) => Promise<CampusTypedFact[]>
 export type CampusAskerProgram = { title: string; state?: string | null; studyMode?: string | null; note?: string | null; applicantOnly?: boolean }
@@ -294,9 +294,15 @@ function mandatoryTools(query: Question, reply: Reply,
   }
   for (const clause of representation.request.clauses) {
     if (clause.operation === 'excluded') continue
-    if (clause.topic === 'admissions') add('admissions.status')
-    if (clause.topic === 'support') add('support.status')
-    if (clause.topic === 'scholarships') add('scholarships.offers')
+    if (clause.operation === 'application-guidance') add('admissions.application_help')
+    else if (clause.operation === 'access-guidance') add('support.access_help')
+    else if (clause.operation === 'invoice' && askerRole !== 'ADMIN' && askerRole !== 'SUPERVISOR')
+      add('finance.invoices')
+    else if (clause.operation === 'schedule') add('lectures.schedule')
+    else if (clause.operation === 'progress') add('program.progress')
+    else if (clause.topic === 'admissions') add('admissions.status')
+    else if (clause.topic === 'support') add('support.status')
+    else if (clause.topic === 'scholarships') add('scholarships.offers')
   }
   if (representation.request.complete && tools.length) return tools
 
@@ -2252,7 +2258,8 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       }
       // If every clause maps to a known record, an unrelated planner
       // suggestion must not widen the read or replace an explicit clause.
-      if (representation.request.complete && mandatory.length) {
+      if (representation.request.complete && mandatory.length &&
+          !(representation.invoiceQuestion && (askerRole === 'ADMIN' || askerRole === 'SUPERVISOR'))) {
         const allowed = mandatory.filter(tool => !representation.excluded.includes(toolDomain(tool.name)) &&
           !representation.excluded.includes(tool.name))
         if (allowed.length) semanticPlan = { tools: allowed, excluded: representation.excluded }
@@ -2294,7 +2301,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         semanticPlan.tools.push({ name: 'library.explain' })
       let retrieved: CampusTypedFact[]
       try {
-        retrieved = await options.toolExecutor(semanticPlan)
+        retrieved = await options.toolExecutor({ ...semanticPlan, request: representation.request })
       } catch {
         // A mandatory area reader failing must not erase the authorized
         // account record for the same asker: retry once with the

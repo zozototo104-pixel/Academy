@@ -1,7 +1,7 @@
 /** Closed local intent projection. Clause text is used here only and never
  * sent to the provider. Only the official reader resolves owner/record IDs. */
-export type CampusRequestTopic = 'admissions' | 'support' | 'scholarships' | 'finance'
-export type CampusRequestOperation = 'status' | 'offers' | 'excluded'
+export type CampusRequestTopic = 'admissions' | 'support' | 'scholarships' | 'finance' | 'lectures' | 'program'
+export type CampusRequestOperation = 'status' | 'offers' | 'access-guidance' | 'application-guidance' | 'invoice' | 'schedule' | 'progress' | 'excluded'
 export type CampusRequestClause = {
   topic: CampusRequestTopic
   operation: CampusRequestOperation
@@ -11,9 +11,7 @@ export type CampusRequestPlan = {
   clauses: CampusRequestClause[]
   complete: boolean
 }
-type OwnedTopic = 'admissions' | 'support'
-type PublicTopic = 'scholarships'
-type ReadHint = { topic: OwnedTopic; operation: 'status' } | { topic: PublicTopic; operation: 'offers' }
+type ReadHint = Omit<CampusRequestClause, 'relation'>
 
 const normalize = (text: string) => text.normalize('NFKC').replace(/[أإآٱ]/g, 'ا')
   .replace(/[ً-ْـٰ]/g, '').replace(/ة/g, 'ه').replace(/\s+/g, ' ').trim()
@@ -22,11 +20,26 @@ const terms: Record<CampusRequestTopic, RegExp> = {
   support: /تذكر[هة]|(?:طلب|طلبات) الدعم|بلاغ الدعم/,
   scholarships: /منح|اعفا/,
   finance: /فاتور|فواتير|دفع|سداد|قسط|رسوم/,
+  lectures: /محاضر/,
+  program: /خط[هة] (?:ال)?دراس[هة]|تقدمي/,
 }
 const status = /حال[هة]|شو صار|ايش صار|وين وصل|شو وضع|ناقص|كامل|مكتمل|وصل|تبديل|استبدال/
 const personal = /تبعي|بتاعي|الخاص بي|فتحتها|فتحت هال|رفعتها|قدمتها|المرفوع/
 const anaphora = /^(?:و?طيب )?(?:(?:شو|ايش|ايه) صار (?:فيها|فيه|عليها|عليه)|(?:وين|اين|فين) وصل(?:ت)?)[ ؟?!.]*$/
 function readHint(part: string): ReadHint | undefined {
+  if (/(?:كلم[هة] (?:المرور|السر)|باسورد|باسوورد)/.test(part) &&
+      /نسيت|ناسي|استعاد|ارجع|استرجع|اغير|ما بتذكر/.test(part))
+    return { topic: 'support', operation: 'access-guidance' }
+  if (/^(?:كيف|شو طريق[هة]|شو خطوات) (?:اسجل|التسجيل|اقدّم|اقدم|التقديم)/
+      .test(part) && !/دخول|حساب|دفع|التحقق/.test(part))
+    return { topic: 'admissions', operation: 'application-guidance' }
+  if (/فاتور/.test(part) && /كم|قديش|قيم[هة]|مبلغ|رقم|فاتورتي|اصدار|صدرت/.test(part) &&
+      !/استحق|موعد السداد|اليوم|متبقي الخطة|خط[هة] الرسوم/.test(part))
+    return { topic: 'finance', operation: 'invoice' }
+  if (/محاضرتي|محاضراتي|الدفعة تبعتي/.test(part) && /موعد|امتى|امتي|متى|متي|جدول|الجا[ييةه]/.test(part))
+    return { topic: 'lectures', operation: 'schedule' }
+  if (terms.program.test(part) && /كم|قديش|باقي|ضايل|متبقي|وصلت|شو وضع/.test(part))
+    return { topic: 'program', operation: 'progress' }
   // Do not treat someone else's ticket or a request for instructions as
   // a personal read. The official reader still enforces ownership.
   if (terms.support.test(part) && status.test(part) &&
@@ -34,7 +47,7 @@ function readHint(part: string): ReadHint | undefined {
   if ((terms.admissions.test(part) || /قبولي/.test(part)) &&
       (/(?:وثائقي|مستنداتي|اوراقي|قبولي)/.test(part) ||
        (personal.test(part) && status.test(part)))) return { topic: 'admissions', operation: 'status' }
-  if (/(?:المنح|منح) (?:المتاحه|المفتوحه|المعروضه|العامه|متاحه|مفتوحه|عامه)/.test(part))
+  if (/(?:المنح|منح) (?:المتاحه|المفتوحه|المعروضه|العامه|متاحه|مفتوحه|عامه)(?: حاليا)?$/.test(part))
     return { topic: 'scholarships', operation: 'offers' }
 }
 
@@ -59,7 +72,7 @@ function explicitParts(text: string): CampusRequestPlan {
         // it has no clear punctuation or connective of its own.
         if ((Object.keys(terms) as CampusRequestTopic[]).some(topic =>
           topic !== hint.topic && terms[topic].test(part)) ||
-          /امتحان|اختبار|محاضر|شهاد|مكتبه|بحث التخرج|واجب|الدكتور محمد|مشرفي|دعوه|اجتماع/.test(part))
+          /امتحان|اختبار|شهاد|مكتبه|بحث التخرج|واجب|الدكتور محمد|مشرفي|دعوه|اجتماع/.test(part))
           complete = false
       } else complete = false
     }

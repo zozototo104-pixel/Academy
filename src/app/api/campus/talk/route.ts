@@ -1,3 +1,4 @@
+import { passwordRecoverySteps, registrationStepsFor } from '@/lib/campus-procedures'
 import { readCampusFactSection, safeCampusSourceResult } from '@/lib/campus-source-outcomes'
 import { campusDirectorInquiry, campusFinanceFocus } from '@/lib/campus-intents'
 import { countCampus, deskProfile } from '@/lib/campus-hub'
@@ -112,6 +113,38 @@ export async function POST(request: NextRequest) {
           // session only; other domains still use his authorized reply
           // adapter until their typed tools land. No source is invented.
           toolExecutor: async plan => {
+            const requested = plan.request?.clauses ?? []
+            const invoiceWithoutPlan = requested.some(clause => clause.operation === 'invoice') &&
+              !/(?:خط[ةه] (?:ال)?رسوم|باقي (?:علي )?من الرسوم|تقسيط|أقساط|اقساط)/.test(query.question)
+            const procedureFacts = [
+              ...(requested.some(clause => clause.operation === 'access-guidance') &&
+                  plan.tools.some(tool => tool.name === 'support.access_help')
+                ? [{ type: 'support_access_help', source: 'official-account-procedure', value: passwordRecoverySteps }] : []),
+              ...(requested.some(clause => clause.operation === 'application-guidance') &&
+                  plan.tools.some(tool => tool.name === 'admissions.application_help')
+                ? [{ type: 'admission_help', source: 'official-admission-procedure',
+                    value: registrationStepsFor(Boolean(context.role && !['GUEST', 'UNVERIFIED', 'DISABLED'].includes(context.role))) }] : []),
+            ]
+            // These are the existing public grant cards from the platform
+            // context, never an estimate from the program catalogue or a
+            // personal waiver. Preserve a partially unreadable source.
+            const wantsPublicGrants = requested.some(clause => clause.operation === 'offers') &&
+              plan.tools.some(tool => tool.name === 'scholarships.offers')
+            const publicGrantFacts = wantsPublicGrants ? (() => {
+              const grantFact = (value: string) => ({
+                type: 'scholarship_offer', source: 'official-public-scholarships', value,
+              })
+              const open = context.cards.filter(card => card.label === 'مراجعة المنحة' &&
+                card.href.startsWith('/apply?program=') && (!query.programId || card.programId === query.programId))
+              const facts = open.slice(0, 8).map(card => grantFact(card.title + ' — ' + card.detail))
+              if (context.grantStatus === 'unverified' || !context.grantStatus)
+                facts.push(grantFact('تعذّر التحقق من كل المنح المتاحة حاليًا.'))
+              else if (context.grantStatus === 'disabled')
+                facts.push(grantFact('قائمة المنح العامة غير مفعّلة حاليًا.'))
+              else if (!open.length) facts.push(grantFact('لا تظهر منح عامة متاحة في النطاق المختار حاليًا.'))
+              if (open.length > 8) facts.push(grantFact('هذه بعض المنح المتاحة، وليس القائمة كاملة.'))
+              return facts
+            })() : []
             const todayFacts = plan.tools.some(tool => tool.name === 'today.tasks')
               ? await import('@/lib/campus-today-dialogue').then(({agendaFacts,agendaUsesProgramme}) => {
                   const scoped = agendaUsesProgramme(query.question, previous ? [previous] : history)
@@ -186,7 +219,8 @@ export async function POST(request: NextRequest) {
               !(wantsLectures && fact.type === 'lecture_schedule') &&
               !(wantsMeetings && fact.type === 'meeting_schedule') &&
               !(wantsInstallments && fact.type === 'installment_status') &&
-              !(wantsCatalog && fact.type === 'authorized_record'))
+              !(wantsCatalog && fact.type === 'authorized_record') &&
+              !(wantsPublicGrants && fact.type === 'scholarship_offer'))
             const supportFacts = wantsSupport
               ? await readCampusFactSection('support', async () => supportFactsToTypedFacts(
                   await import('@/lib/campus-support-facts').then(m => m.readCampusSupportFacts()), plan))
@@ -285,6 +319,7 @@ export async function POST(request: NextRequest) {
               planPaymentFallback || overviewPlanFallback
             const tuitionPlanFacts = !financeAccessDenied &&
               (!financeFocus || needsFocusedPlan) &&
+              (!invoiceWithoutPlan || needsFocusedPlan) &&
               (wantsFinance || wantsInstallments) && context.role === 'STUDENT'
               ? await import('@/lib/campus-context')
                   .then(m => m.readCampusContext(query.programId, false, false, 'تقسيط'))
@@ -471,7 +506,7 @@ export async function POST(request: NextRequest) {
                       mode: plan.tools.some(tool => tool.name === 'library.explain')
                         ? 'explain' : 'search' })), plan))
               : []
-            const officialFacts = [...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...directorFacts, ...semesterFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
+            const officialFacts = [...procedureFacts, ...publicGrantFacts, ...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...directorFacts, ...semesterFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
             // An unmatched-service base line («ما طابقت سؤالك») must not
             // ride under real official facts that answer the question.
             const agendaOnly = todayFacts.length > 0 && plan.tools.every(tool => tool.name === 'today.tasks')

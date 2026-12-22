@@ -1055,7 +1055,7 @@ test('study denial boundaries, scholarship offer separation, supervision and lec
       countCampus:async()=>null}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>({
-      context:{role:'STUDENT',name:'طالب',programs:[{id:'p',title:'برنامج'}],cards:[],staffFacts:{}},
+      context:{role:'STUDENT',name:'طالب',programs:[{id:'p',title:'برنامج'}],grantStatus:'verified',cards:[{desk:'finance-scholarships',title:'منحة دراسة تجريبية',label:'مراجعة المنحة',programId:'p',href:'/apply?program=p',detail:'تغطي الرسوم الدراسية'}],staffFacts:{}},
       reply:{desk:replyDesk,intent:replyIntent,actions:[],answer:replyAnswer}})}))
     mock.module('@/lib/campus-scholarship-facts',()=>({readCampusScholarshipFacts:async()=>{
       scholarshipReads++

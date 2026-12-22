@@ -3,7 +3,7 @@ import { asksProgramProgress } from './supervisor-record-question'
 import { studentSchedule, type ScheduleEntry } from './campus-schedule'
 import { campusDoor, paymentReview, restrictedCampusAccount } from './campus-door'
 import { officeIntent } from './campus-specialties'
-import { emailSteps, examStepsFor, retrySteps, raiseSteps, grantStepsFor, registrationStepsFor, trackingSteps, paymentSteps } from './campus-procedures'
+import { emailSteps, passwordRecoverySteps, examStepsFor, retrySteps, raiseSteps, grantStepsFor, registrationStepsFor, trackingSteps, paymentSteps } from './campus-procedures'
 import { directory, faculty, halls } from '../components/campus/campus-data'
 import { asksGradeReview, asksTuitionInstallment, asksExamRecord, campusDestination, suggest, type CampusIntent } from './campus-intents'
 import type { CampusContext } from './campus-context'
@@ -59,7 +59,7 @@ function resolveTopic(intent: CampusIntent, text: string, signedIn = false, stat
       advice: 'احتفظ بنص الخطأ واسم الصفحة ووقت المشكلة. احفظ بياناتك قبل التحديث، ثم جرّب متصفحًا محدثًا. إذا وقع العطل بعد الإرسال أو الدفع فتأكد من حالة الطلب أو الفاتورة قبل تكراره. أرسل للدعم الخطوات وصورة بعد إخفاء بياناتك الخاصة.' }
     case 'login':
       if (!/نسيت|استعاد|باسورد|كلم[ةه] (?:السر|المرور)/.test(text)) return { desk: 'support', advice: emailSteps }
-      return { desk: 'support', advice: 'افتح تسجيل الدخول ثم اختر استعادة كلمة المرور وراجع بريدك. لا تشارك رابط الاستعادة.\n' + emailSteps }
+      return { desk: 'support', advice: passwordRecoverySteps + '\n' + emailSteps }
     case 'escalate':
       if (/رقمكم|واتس|العنوان|موقعكم|ايميل|اتواصل مع الاكاديمي/.test(text))
         return { desk: 'reception', advice: 'اختر وسيلة التواصل الرسمية أدناه. اذكر البرنامج والخدمة المطلوبة. عند متابعة طلب سابق جهّز كود التتبّع لمراسلتك الخاصة مع الإدارة، ولا تضعه في الحوار العام.' }
@@ -1027,7 +1027,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   // الرسوم؟» with a programme already selected must not ask for the
   // programme name or route to admissions (final audit A088DF4).
   const personalTuitionBalance = context.role === 'STUDENT' &&
-    (/(?:باقي|متبقي|ضايل|تبقي).{0,24}(?:رسوم|خط[ةه]|علي)|(?:رسوم|خط[ةه] الرسوم).{0,24}(?:باقي|متبقي)|(?:دفعت|سددت) (?:ال)?رسوم|علي (?:رسوم|دفع)/.test(text))
+    (/(?:باقي|متبقي|ضايل|تبقي).{0,24}(?:رسوم|خط[ةه] (?:ال)?رسوم)|(?:رسوم|خط[ةه] الرسوم).{0,24}(?:باقي|متبقي)|(?:دفعت|سددت) (?:ال)?رسوم|علي (?:رسوم|دفع)/.test(text))
   if (personalTuitionBalance) intent = 'installments'
   if (!personalTuitionBalance && exact.length && (!intent || (intent === 'status' && !/طلبي|حال[ةه]|تتبع|ناقص/.test(text)))) intent = 'register'
   if (/^(?:بدي|اريد|ممكن|كيف).*(?:اقدم طلب التحاق|تقدملي طلب|تسجلني|سجلني)/.test(text) && !/منح|اعفا|دفع/.test(text)) intent = 'register'

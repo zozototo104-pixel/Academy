@@ -11,7 +11,7 @@ test('each requested official source keeps its own outcome in a compound reply',
     mock.module('@/lib/campus-context',()=>({readCampusContext:async()=>({role:'STUDENT',cards:[]})}))
     mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true}),countCampus:async()=>{}}))
     mock.module('@/lib/supervisor-records',()=>({
-      supervisorRecords:async()=>({context:{role:'STUDENT',programs:[{id:'p1',title:'QA برنامج'}],cards:[]},
+      supervisorRecords:async()=>({context:{role:'STUDENT',programs:[{id:'p1',title:'QA برنامج'}],grantStatus:'verified',cards:[{programId:'p1',title:'QA_PUBLIC_GRANT',detail:'مقاعد متاحة',label:'مراجعة المنحة',href:'/apply?program=p1'}]},
         reply:{desk:'support',intent:'unknown',answer:'ما طابقت سؤالك',actions:[]}})
     }))
     mock.module('@/lib/campus-support-facts',()=>({readCampusSupportFacts:async()=>{
@@ -37,10 +37,10 @@ test('each requested official source keeps its own outcome in a compound reply',
       return 'حسب السجل: '+[...opts.history[0].text.matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join('؛ ')
     }}))
     const {POST}=await import('./src/app/api/campus/talk/route')
-    const ask=async()=>{
+    const ask=async(question='شو حالة طلبات الدعم؟ وشو وضع فاتورتي؟')=>{
       const response=await POST(new Request('https://campus.invalid/api/campus/talk',{
         method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({
-          desk:'support',programId:'p1',question:'شو حالة طلبات الدعم؟ وشو وضع فاتورتي؟'
+          desk:'support',programId:'p1',question
         })
       }))
       assert.equal(response.status,200)
@@ -62,6 +62,12 @@ test('each requested official source keeps its own outcome in a compound reply',
     assert.match(denied,/QA-PRIVATE-INVOICE.*مدفوعة/)
     assert.match(denied,/غير متاحة/)
     assert.doesNotMatch(denied,/تعذّرت قراءة.*الدعم/)
+    const helpAndBill=await ask('نسيت كلمة المرور وكم قيمة فاتورتي؟')
+    assert.match(helpAndBill,/استعادة كلمة المرور.*QA-PRIVATE-INVOICE/)
+    assert.doesNotMatch(helpAndBill,/خطة الرسوم|حالة طلبات الدعم/)
+    const grantsAndApply=await ask('شو المنح المتاحة وكيف أسجل؟')
+    assert.match(grantsAndApply,/QA_PUBLIC_GRANT.*اختر البرنامج/)
+    assert.doesNotMatch(grantsAndApply,/غير متاحة من جلستك|تعذّرت قراءة/)
     assert.doesNotMatch(forwarded.join(' '),/QA-PRIVATE-INVOICE|PRIVATE_SUPPORT_ERROR|PRIVATE_FINANCE_ERROR/)
   `],{cwd:process.cwd(),stderr:'pipe'})
   if(run.exitCode) throw Error(run.stderr.toString())

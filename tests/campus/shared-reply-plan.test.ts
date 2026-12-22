@@ -26,7 +26,11 @@ test('the common request plan orders requested sources, scopes refusal and inher
               ...(tools.includes('admissions.status')?[{type:'admission_status',source:'official-admission',value:'سجل القبول: وثيقة تحتاج تحديث'}]:[]),
               ...(tools.includes('support.status')?[{type:'support_status',source:'official-support',value:'سجل الدعم: طلب قيد المعالجة'}]:[]),
               ...(tools.includes('scholarships.offers')?[{type:'scholarship_offer',source:'official-scholarships',value:'منح عامة منشورة'}]:[]),
-              ...(tools.includes('finance.invoices')?[{type:'invoice_status',source:'official-finance',value:'غير مطلوب'}]:[]),
+              ...(tools.includes('finance.invoices')?[{type:'invoice_status',source:'official-finance',value:'السجل المالي: مبلغ الفاتورة'}]:[]),
+              ...(tools.includes('support.access_help')?[{type:'support_access_help',source:'official-support',value:'إجراء استعادة كلمة المرور'}]:[]),
+              ...(tools.includes('admissions.application_help')?[{type:'admission_help',source:'official-admission',value:'خطوات تقديم الطلب'}]:[]),
+              ...(tools.includes('program.progress')?[{type:'program_progress',source:'official-program',value:'سجل خطة الدراسة'}]:[]),
+              ...(tools.includes('lectures.schedule')?[{type:'lecture_schedule',source:'official-lectures',value:'سجل موعد المحاضرة'}]:[]),
             ]
           }
         })
@@ -52,6 +56,18 @@ test('the common request plan orders requested sources, scopes refusal and inher
     const refused=await ask('مش الفاتورة، بدي أعرف المنح المتاحة')
     assert.deepEqual(plans,[['scholarships.offers']])
     assert.match(refused,/منح عامة/)
+    const helpAndBill=await ask('نسيت كلمة المرور وكم قيمة فاتورتي؟')
+    assert.deepEqual(plans,[['support.access_help','finance.invoices']])
+    assert.match(helpAndBill,/استعادة كلمة المرور.*مبلغ الفاتورة/)
+    const offerAndApply=await ask('شو المنح المتاحة وكيف أسجل؟')
+    assert.deepEqual(plans,[['scholarships.offers','admissions.application_help']])
+    assert.match(offerAndApply,/منح عامة.*خطوات تقديم الطلب/)
+    const billAndLecture=await ask('كم قيمة الفاتورة ومتى محاضرتي؟')
+    assert.deepEqual(plans,[['finance.invoices','lectures.schedule']])
+    assert.match(billAndLecture,/مبلغ الفاتورة.*موعد المحاضرة/)
+    const study=await ask('كم باقي من خطة الدراسة؟')
+    assert.deepEqual(plans,[['program.progress']])
+    assert.match(study,/خطة الدراسة/)
     assert.doesNotMatch(semantic.join(' '),/التذكرة اللي فتحتها|الورق تبعي/)
   `],{cwd:process.cwd(),stderr:'pipe'})
   if(child.exitCode) throw Error(child.stderr.toString())
