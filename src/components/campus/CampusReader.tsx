@@ -87,7 +87,7 @@ export function Reader({id,title,kind,close}:{id:string;title:string;kind:string
       }
     }
   }
-  return <dialog ref={modal} onCancel={close} dir="rtl" className="m-auto max-h-[95dvh] w-[min(96vw,950px)] space-y-3 overflow-auto rounded-2xl bg-[#fffaf0] p-4 text-slate-900 backdrop:bg-black/80">
+  return <dialog ref={modal} onCancel={close} aria-label={title} dir="rtl" className="m-auto max-h-[95dvh] w-[min(96vw,950px)] space-y-3 overflow-auto rounded-2xl bg-[#fffaf0] p-4 text-slate-900 backdrop:bg-black/80">
     <header className="flex justify-between gap-4"><h3 className="font-bold">{title}</h3><button className={button} onClick={close}>رجوع</button></header>
     {!doc?<p>{doc===null?"تعذّرت المعاينة. حدّث الصلاحية أو جرّب الفتح المستقل للملفات الخارجية.":"جارٍ فتح المادة…"}</p>:<>
     <div aria-busy={!!doc.pdf&&rendered!==mark.page} className="flex flex-wrap items-center gap-2">
