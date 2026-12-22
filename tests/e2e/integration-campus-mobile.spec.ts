@@ -194,12 +194,20 @@ test('stalled staff model times out, recovers, and lightweight view releases the
   await expect(page).toHaveURL(/#directory$/)
   await expect(page.getByRole('button', { name: /^مسؤولة البحوث والشهادات/ })).toBeVisible()
   await page.waitForTimeout(750)
-  if (requestsAfterRelease.length) {
-    const clickAt = await page.evaluate(() => Number(document.documentElement.dataset.qaLightweightClickAt) || null)
-    const requests = requestsAfterRelease.map(({ path, observedAt, startTime }) => {
-      const startedAt = startTime()
-      return { path, observedAt, startedAt, deltaFromClickMs: clickAt !== null && startedAt > 0 ? startedAt - clickAt : null }
-    })
+  const clickAt = await page.evaluate(() => Number(document.documentElement.dataset.qaLightweightClickAt) || null)
+  expect(clickAt, 'The lightweight button must record its real click').not.toBeNull()
+  const requests = requestsAfterRelease.map(({ path, observedAt, startTime }) => {
+    const startedAt = startTime()
+    return {
+      path, observedAt, startedAt,
+      deltaFromClickMs: clickAt !== null && Number.isFinite(startedAt) && startedAt > 0 ? startedAt - clickAt : null,
+    }
+  })
+  // The listener is armed before tapping so it cannot miss a request.
+  // Exclude only loads proven to have started before the real click.
+  const requestsStartedAfterRelease = requests.filter(request =>
+    request.deltaFromClickMs === null || request.deltaFromClickMs >= 0)
+  if (requestsStartedAfterRelease.length) {
     // The failed browser job keeps text logs even when the trace is not uploaded.
     // Log only a public model basename (or a generic label) and relative times.
     console.log('CAMPUS_LIGHTWEIGHT_TIMING: ' + JSON.stringify(requests.map(request => ({
@@ -213,7 +221,7 @@ test('stalled staff model times out, recovers, and lightweight view releases the
       contentType: 'application/json',
     })
   }
-  expect(requestsAfterRelease.map(request => request.path)).toEqual([])
+  expect(requestsStartedAfterRelease.map(request => request.path)).toEqual([])
 
   // Releasing must not poison the next scene: starting 3D again recreates it
   // and loads the staff model for the new scene.
