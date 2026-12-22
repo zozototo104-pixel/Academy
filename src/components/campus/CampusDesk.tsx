@@ -497,6 +497,9 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     <div role="tabpanel" id={tabId+"-options-panel"} aria-labelledby={tabId+"-options"} hidden={tab!=="options"}
       className={tab==="options"?"min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3 sm:px-4":"hidden"}>
       {context}
+    {desk==="support" && data.role==="GUEST" && <div className="mb-3 text-sm">
+      {action("/forgot-password", "استعادة كلمة المرور")}
+    </div>}
     {(desk==="reception" ? !context : ["advisor","lecturer"].includes(desk)) &&
       <CampusSchedule rows={studentSchedule(data,academicProgram)} office={openMeetings}/>}
     {switchCard && <section className="mb-3 rounded-xl border border-amber-200/40 bg-slate-900/60 p-3 text-sm">

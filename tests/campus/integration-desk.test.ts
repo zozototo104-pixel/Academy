@@ -37,6 +37,19 @@ test('meeting drafts go through the selected programme and unavailable channels 
   expect(render('support', undefined, null)).not.toContain('/dashboard?tab=messages')
 })
 
+test('signed-out support can open official password recovery without asking the assistant', () => {
+  const view = (desk: string, role: string, checkingService = false) =>
+    renderToStaticMarkup(createElement(CampusDesk, {
+      desk, data: { role, name: role === 'GUEST' ? null : 'QA', programs: [], cards: [] },
+      checkingService, canWalk: false, move: () => {}, openService: () => {},
+    }))
+  expect(view('support', 'GUEST')).toMatch(/<a [^>]*href="\/forgot-password"[^>]*>استعادة كلمة المرور<\/a>/)
+  expect(view('reception', 'GUEST')).not.toContain('href="/forgot-password"')
+  for (const role of ['VISITOR', 'STUDENT', 'UNVERIFIED', 'DISABLED'])
+    expect(view('support', role)).not.toContain('href="/forgot-password"')
+  expect(view('support', 'GUEST', true)).not.toContain('href="/forgot-password"')
+})
+
 test('the finance desk filters other programme grants as strictly as the dialogue', () => {
   const html = render('finance-scholarships', p)
   expect(html).toContain('Grant first')
