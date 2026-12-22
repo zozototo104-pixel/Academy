@@ -53,7 +53,11 @@ test('out-of-specialty question refers to the owning office, own desk does not',
   expect(staffReferralFact('finance-scholarships', ['today.tasks', 'account.context']))
     .toBeUndefined()
   const director = staffReferralFact('reception', ['director.case'])
-  expect(director?.value).toContain('الدكتور محمد')
+  expect(director?.value).toContain('إلى مكتب الدكتور محمد')
+  const mixed = staffReferralFact('reception', ['supervisor.notes', 'lectures.schedule', 'director.case'])
+  expect(mixed?.value).toContain('إلى مكتب مشرف البرنامج ومكتب المحاضِرة ومكتب الدكتور محمد')
+  expect(mixed?.value).not.toContain('مكتب مكتب')
+  expect(staffReferralFact('reception', ['library.search'])?.value).toContain('إلى المكتبة العامة')
 })
 
 test('referral remains optional and does not assert that a denied or unavailable invoice was read', () => {

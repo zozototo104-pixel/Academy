@@ -1,6 +1,6 @@
 import { campusFinanceFocus } from '@/lib/campus-intents'
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, bareAmountFollowUp, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, directorCaseToTypedFacts, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, bareAmountFollowUp, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, directorCaseToTypedFacts, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, staffInvoiceOnly, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -51,6 +51,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ desk: 'finance-scholarships', intent: 'unknown', source: 'records',
         answer: 'تقصد مبلغ فاتورة، ولا المتبقي من خطة الرسوم؟', actions: [] }, { headers })
     }
+    const focusedStaffInvoices = (context.role === 'ADMIN' || context.role === 'SUPERVISOR') &&
+      staffInvoiceOnly(query.question, previous ?? history?.at(-1))
     const reply = financeFocus ? { ...baseReply, desk: 'finance-scholarships' as const,
       intent: 'payment-history', answer: '',
       actions: [{ label: 'عرض سجل المدفوعات', href: '/dashboard?tab=payments' }] } : baseReply
@@ -89,7 +91,7 @@ export async function POST(request: NextRequest) {
     let agendaReadFailed = false
     let financeAccessDenied = false
     const result = profile?.ai!==false && target?.ai!==false
-      ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings, financeFocus,
+      ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings, financeFocus, staffInvoiceOnly: focusedStaffInvoices,
           history, deadlineMs, askerRole: context.role ?? null,
           askerIdentity: { role: context.role ?? null,
             programs: askerPrograms.map(p=>({title:p.title,state:p.state ?? null,
@@ -116,7 +118,7 @@ export async function POST(request: NextRequest) {
                     value:'تعذّرت قراءة مهام اليوم، فلا أستطيع تأكيد وجود تذكيرات أو عدمها الآن.'}]
                 })
               : []
-            const adapter = financeFocus ? [] : typedFactsFromAuthorizedReply(reply, plan)
+            const adapter = financeFocus || focusedStaffInvoices ? [] : typedFactsFromAuthorizedReply(reply, plan)
             const wantsExams = !!query.programId && !plan.excluded.includes('exams') &&
               plan.tools.some(tool => tool.name.startsWith('exams.'))
             const wantsSupport = !plan.excluded.includes('support') &&
@@ -347,7 +349,11 @@ export async function POST(request: NextRequest) {
                   .then(m => m.readCampusSupervisorFacts(query.programId))
               : null
             const supervisorStudentFacts = supervisorRead
-              ? [...supervisorStudentsToTypedFacts(supervisorRead, plan),
+              ? [...(focusedStaffInvoices && supervisorRead.status === 'ok'
+                  ? context.staffFacts?.finance ? [] : [{ type: 'supervisor_students',
+                      source: 'official-supervision-record',
+                      value: 'تعذّرت قراءة عدد الفواتير غير المسدّدة في نطاق إشرافك الآن' }]
+                  : supervisorStudentsToTypedFacts(supervisorRead, plan)),
                   // The supervisor's authorized unpaid-invoice count for
                   // his assigned student/programme pairs, already read
                   // into this session's context by assignedStaffFacts.
@@ -362,13 +368,15 @@ export async function POST(request: NextRequest) {
                           previous ?? history?.at(-1), /فاتور|فواتير/)) &&
                       context.staffFacts?.finance
                     ? [{ type: 'supervisor_students', source: 'official-supervision-record',
-                        value: context.staffFacts.finance }]
+                        value: (focusedStaffInvoices && query.programId
+                          ? 'هذا العدد لكل نطاق إشرافك وليس للبرنامج المختار وحده: ' : '') +
+                          context.staffFacts.finance }]
                     : [])]
               : []
             const adminFacts = wantsAdmin
               ? adminTransactionsToTypedFacts(
                   await import('@/lib/campus-admin-facts')
-                    .then(m => m.readCampusAdminFacts()), plan)
+                    .then(m => m.readCampusAdminFacts()), plan, focusedStaffInvoices)
               : []
             const reviewFacts = wantsReviews
               ? reviewsToTypedFacts(

@@ -150,10 +150,11 @@ export function staffReferralFact(
       !!entry && entry.desk !== currentDesk && entry.desk !== 'reception')
     .map(entry => [entry.desk, entry])).values()]
   if (!owners.length) return undefined
-  const names = owners.map(entry => entry.roleAr).join(' و')
+  const names = owners.map(({ desk, roleAr }) =>
+    desk === 'library' || roleAr.startsWith('مكتب ') ? roleAr : 'مكتب ' + roleAr).join(' و')
   return {
     type: 'staff_referral',
     source: 'official-staff-data-map',
-    value: 'للمتابعة عند الحاجة، توجّه إلى مكتب ' + names + ' داخل المقر.',
+    value: 'للمتابعة عند الحاجة، توجّه إلى ' + names + ' داخل المقر.',
   }
 }

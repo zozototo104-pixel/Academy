@@ -2596,7 +2596,7 @@ test('seq259 staff amount follow-up inherits the role invoice statistic when the
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
     import {answerCampusQuestion} from './src/lib/campus-talk'
-    let mode='admin', financeCalls=0
+    let mode='admin', financeCalls=0, plannerNoise=false, supervisorAccessible=true
     const contexts={
       admin:{role:'ADMIN',admin:true,name:'مدير تجريبي',programs:[],cards:[],
         staffFacts:{unpaid:'الفواتير غير المسددة 7',finance:'المالية العامة متاحة'}},
@@ -2625,17 +2625,19 @@ test('seq259 staff amount follow-up inherits the role invoice statistic when the
       pendingReopenAppeals:0,pendingUnitGradeReviews:0,pendingFinalGradeReviews:0,
       activeThesisSubmissions:0,pendingResearchSubmissions:0,openCampusTickets:0,
       activeDirectorBookings:0,pendingDirectorRecommendations:0}})}))
-    mock.module('@/lib/campus-supervisor-facts',()=>({readCampusSupervisorFacts:async()=>({
+    mock.module('@/lib/campus-supervisor-facts',()=>({readCampusSupervisorFacts:async()=>!supervisorAccessible ? { status:'not_accessible' } : ({
       status:'ok',scope:'account',summary:{currentStudents:1,currentEnrollments:1,
         graduatedEnrollments:0,expiredEnrollments:0,pendingAssignments:0,
         pendingUnitGradeReviews:0,pendingFinalGradeReviews:0,pendingReopenAppeals:0,
         pendingOfficeRequests:0,assignedTheses:0,upcomingLectures:0},
-      students:[],theses:[],lectures:[],truncated:{students:false,theses:false,lectures:false}})}))
+      students:[{studentName:'QA_ROSTER_ONLY',programTitle:'QA_PROGRAM',studyState:'CURRENT',completedUnitsCount:4}],theses:[],lectures:[],truncated:{students:false,theses:false,lectures:false}})}))
     mock.module('@/app/api/campus/today/route',()=>({GET:async()=>Response.json({
       accountId:'qa',checkedAt:new Date().toISOString(),tasks:[]})}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-      if(opts.system.includes('مخطط دلالي')) return 'نص غير قابل للتحليل'
+      if(opts.system.includes('مخطط دلالي')) return plannerNoise
+        ? JSON.stringify({tools:[{name:'programs.catalog'},{name:'supervisor.students'}],excluded:[]})
+        : 'نص غير قابل للتحليل'
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       return 'حسب السجل المصرّح: '+tokens.join('؛ ')+'.'
     }}))
@@ -2650,6 +2652,7 @@ test('seq259 staff amount follow-up inherits the role invoice statistic when the
       previous:'كم عدد الفواتير غير المسددة؟',history:['كم عدد الفواتير غير المسددة؟']})
     assert.match(adminFollow.answer,/7 فاتورة غير مسددة/,adminFollow.answer)
     assert.doesNotMatch(adminFollow.answer,/ما طابقت|غير متاحة/)
+    const adminCompound=await ask({desk:'administration',question:'كم عدد الفواتير غير المسددة؟ وكم طلب التحاق عندنا؟'})
     mode='supervisor'
     const supFirst=await ask({desk:'finance-scholarships',question:'ما حالة فواتير طلابي؟'})
     assert.match(supFirst.answer,/طلابك المعيّنين 3/,supFirst.answer)
@@ -2657,7 +2660,22 @@ test('seq259 staff amount follow-up inherits the role invoice statistic when the
       previous:'ما حالة فواتير طلابي؟',history:['ما حالة فواتير طلابي؟']})
     assert.match(supFollow.answer,/طلابك المعيّنين 3/,supFollow.answer)
     assert.doesNotMatch(supFollow.answer,/ما طابقت|غير متاحة/)
+    plannerNoise=true
+    const supCount=await ask({desk:'advisor',question:'قديش عدد الفواتير غير المسدّدة لطلابي بس؟'})
+    plannerNoise=false
+    const supCompound=await ask({desk:'advisor',question:'ما حالة فواتير طلابي؟ ومين الطلاب المعيّنين إلي؟'})
     assert.equal(financeCalls,0)
+    const tooBroad = [adminFirst,adminFollow,supFirst,supFollow,supCount]
+      .map(({answer})=>answer).filter(answer=>/حاضر في المقر|طلب التحاق|إثبات دفع|QA_ROSTER_ONLY|أكمل 4|واجب للتصحيح/.test(answer))
+    assert.deepEqual(tooBroad,[])
+    assert.match(supCount.answer,/طلابك المعيّنين 3/)
+    assert.match(adminCompound.answer,/طلب التحاق/)
+    assert.match(supCompound.answer,/QA_ROSTER_ONLY/)
+    supervisorAccessible=false
+    const denied=await ask({desk:'advisor',question:'ما حالة فواتير طلابي؟'})
+    assert.match(denied.answer,/غير متاحة/)
+    assert.doesNotMatch(denied.answer,/طلابك المعيّنين 3|QA_ROSTER_ONLY/)
+    supervisorAccessible=true
     // Topic switch: a bare amount after a non-invoice topic inherits nothing.
     mode='admin'
     const adminSwitched=await ask({desk:'administration',question:'طيب قديش؟',

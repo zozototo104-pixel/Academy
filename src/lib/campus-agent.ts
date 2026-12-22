@@ -74,7 +74,7 @@ export type CampusTypedFact = { type: string; value: string; source: string; ref
 export type CampusToolExecutor = (plan: CampusSemanticPlan) => Promise<CampusTypedFact[]>
 export type CampusAskerProgram = { title: string; state?: string | null; studyMode?: string | null; note?: string | null; applicantOnly?: boolean }
 export type CampusAskerIdentity = { role?: string | null; programs?: CampusAskerProgram[]; selectedProgramTitle?: string | null }
-export type ComposeOptions = { financeFocus?: Exclude<CampusFinanceFocus, 'clarify'>; privateValues?: (string | null | undefined)[]; displayHeadings?: (string | null | undefined)[]; history?: string[]; deadlineMs?: number; toolExecutor?: CampusToolExecutor; askerRole?: string | null; askerState?: string | null; askerProgram?: string | null; askerIdentity?: CampusAskerIdentity | null }
+export type ComposeOptions = { staffInvoiceOnly?: boolean; financeFocus?: Exclude<CampusFinanceFocus, 'clarify'>; privateValues?: (string | null | undefined)[]; displayHeadings?: (string | null | undefined)[]; history?: string[]; deadlineMs?: number; toolExecutor?: CampusToolExecutor; askerRole?: string | null; askerState?: string | null; askerProgram?: string | null; askerIdentity?: CampusAskerIdentity | null }
 
 const toolDomain = (name: string) => name.split('.')[0]
 // A bare amount follow-up («طيب قديش؟») inherits only the immediately
@@ -85,6 +85,15 @@ export function bareAmountFollowUp(question: string,
   return /^(?:طيب\s*)?(?:قديش|كم|بكم|كام)(?:\s+(?:عليا|علي|المبلغ|المتبقي|المستحق))?[؟?!. ]*$/
       .test(question.trim()) && topic.test(previousTopic ?? '')
 }
+// Standalone staff counts/status (including a bare follow-up) do not
+// imply a request for a roster, payment proofs, or the general dashboard.
+export function staffInvoiceOnly(question: string, previous?: string): boolean {
+  const target = bareAmountFollowUp(question, previous, /فاتور|فواتير/) ? previous! : question
+  const text = target.normalize('NFKC').replace(/[أإآٱ]/g, 'ا').replace(/[ً-ْـٰ]/g, '')
+    .replace(/ة/g, 'ه').replace(/[؟?!.]+$/, '').trim().replace(/\s+/g, ' ')
+  return /^(?:(?:طيب )?(?:كم|قديش|كام)(?: عدد)?|عدد|(?:ما|شو|ايش) (?:هي )?(?:حاله|وضع)) (?:ال)?(?:فاتوره|فواتير)(?: (?:الطلاب|طلابي|طلابي المعينين|لطلابي|في المنصه|عندنا|المستحقه|غير (?:ال)?(?:مسدده|مدفوعه)|(?:ال)?معلقه|فقط|بس))*$/.test(text)
+}
+
 function semanticRepresentation(query: Question, reply: Reply, history: string[]) {
   const text = [query.question, ...history].join(' ')
   // Every ordinal target in order of mention («للأول والثاني» keeps both).
@@ -1695,7 +1704,7 @@ export type CampusAdminTransactionsRead =
   | { status: 'not_accessible' } | { status: 'unavailable' }
 
 export function adminTransactionsToTypedFacts(
-  read: CampusAdminTransactionsRead, plan: CampusSemanticPlan,
+  read: CampusAdminTransactionsRead, plan: CampusSemanticPlan, invoiceOnly = false,
 ): CampusTypedFact[] {
   if (plan.excluded.includes('admin') ||
       !plan.tools.some(tool => tool.name === 'admin.transactions')) return []
@@ -1705,6 +1714,7 @@ export function adminTransactionsToTypedFacts(
   const c = read.counts
   const fact = (value: string): CampusTypedFact =>
     ({ type: 'admin_transactions', source: 'official-admin-record', value })
+  if (invoiceOnly) return [fact('على مستوى المنصة: ' + c.unpaidInvoices + ' فاتورة غير مسددة')]
   return [
     fact('المقر والمنصة الآن: ' + c.activeCampusVisitors + ' حاضر في المقر، و' + c.activeStudents +
       ' طالب نشط، و' + c.activeSupervisors + ' مشرف نشط، و' + c.openPrograms + ' برنامج مفتوح، و' +
@@ -2160,6 +2170,9 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         // compound question the supported parts still answer first.
         if (!semanticPlan.tools.length) return { ...reply, source: 'records', answer: semanticPlan.clarification }
         ordinalClarification = semanticPlan.clarification
+      }
+      if (options.staffInvoiceOnly && (askerRole === 'ADMIN' || askerRole === 'SUPERVISOR')) {
+        semanticPlan = { tools: [{ name: askerRole === 'ADMIN' ? 'admin.transactions' : 'supervisor.students' }], excluded: [] }
       }
       if (options.financeFocus && askerRole === 'STUDENT') {
         // Keep the narrow official finance scope regardless of planner noise.
