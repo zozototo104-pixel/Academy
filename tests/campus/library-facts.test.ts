@@ -11,7 +11,10 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
     const textEdition = (row: any) =>
       hash(JSON.stringify(Object.entries(row).sort(([a], [b]) => a.localeCompare(b))))
     let actor: any = { id: 'stu-1', email: 'stu@example.test', status: 'ACTIVE', role: 'STUDENT', emailVerifiedAt: new Date() }
+    process.env.AACT_UNIT_EXAM_DURATION_MIN = '60'
     let hasActiveExam = false
+    let unitStartedAt = new Date()
+    let programAttempts: any[] = []
     let libraryPaid = false
     let failDb = false
     let editionAuthorized = true
@@ -43,8 +46,8 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
     }))
     mock.module('@/lib/db', () => ({
       db: {
-        examAttempt: { findFirst: async () => (hasActiveExam ? { id: 'ex-1' } : null) },
-        programExamAttempt: { findFirst: async () => null },
+        examAttempt: { findFirst: async () => (hasActiveExam ? { id: 'ex-1', createdAt: unitStartedAt } : null) },
+        programExamAttempt: { findFirst: async () => programAttempts[0] ?? null, findMany: async () => programAttempts },
         comprehensiveExamAttempt: {
           findMany: async (args: any) => {
             assert.equal(args.where.status, 'STARTED')
@@ -144,6 +147,17 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
     // 1. Active exam locks library search & explain completely.
     hasActiveExam = true
     assert.deepEqual(await readCampusLibraryFacts({ query: 'التخطيط', mode: 'explain' }), { status: 'exam_locked' })
+
+    // A persisted STARTED status must not strand a finished student.
+    unitStartedAt = new Date(Date.now() - 63 * 60_000)
+    assert.equal((await readCampusLibraryFacts({ query: 'التخطيط', mode: 'explain' })).status, 'ok')
+    const old = new Date(Date.now() - 63 * 60_000)
+    const nearing = new Date(Date.now() - 61 * 60_000)
+    programAttempts = [{ startedAt: null, createdAt: old, exam: { durationMin: 60 } }]
+    assert.equal((await readCampusLibraryFacts({ query: 'التخطيط', mode: 'explain' })).status, 'ok')
+    programAttempts.push({ startedAt: nearing, createdAt: nearing, exam: { durationMin: 60 } })
+    assert.deepEqual(await readCampusLibraryFacts({ query: 'التخطيط', mode: 'explain' }), { status: 'exam_locked' })
+    programAttempts = []
 
     // 2. Without library entitlement: public book is readable, members unit is unreadable with NO excerpts.
     hasActiveExam = false
@@ -276,10 +290,10 @@ test('extractLibrarySearchTerms and findCampusLesson handle natural Arabic queri
         examAttempt: {
           findFirst: async () => {
             if (failLock) throw new Error('lock db down')
-            return hasActiveUnitExam ? { id: 'ex-2' } : null
+            return hasActiveUnitExam ? { id: 'ex-2', createdAt: new Date() } : null
           },
         },
-        programExamAttempt: { findFirst: async () => null },
+        programExamAttempt: { findFirst: async () => null, findMany: async () => [] },
         comprehensiveExamAttempt: {
           findMany: async (args: any) => comprehensive.filter((r) => r.candidateUserId === args.where.candidate.userId),
         },

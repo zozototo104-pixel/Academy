@@ -158,6 +158,16 @@ export type CampusExamLockUser = {
   status?: string | null
 }
 
+// Match the official unit and semester submit routes. Keep answer assistance
+// locked through their existing submission grace, but never mutate attempts.
+const UNIT_EXAM_DURATION_MIN = Math.max(1, Number(process.env.AACT_UNIT_EXAM_DURATION_MIN || 60))
+const STANDARD_EXAM_SUBMIT_GRACE_MS = 120_000
+
+function standardExamWindowOpen(startedAt: Date, durationMin: number, now: number) {
+  const deadline = startedAt.getTime() + durationMin * 60_000 + STANDARD_EXAM_SUBMIT_GRACE_MS
+  return !Number.isFinite(deadline) || now <= deadline
+}
+
 /**
  * Returns true if the account has an active STARTED unit/program exam attempt
  * (for verified students) or a linked comprehensive exam attempt inside its
@@ -175,29 +185,35 @@ export async function hasActiveCampusExamLock(user: CampusExamLockUser | null | 
           emailVerifiedAt: user.emailVerifiedAt,
         })
       : false
-  const [activeUnitExam, activeProgramExam, comprehensiveAttempts] = await Promise.all([
+  const [unitAttempt, programAttempts, comprehensiveAttempts] = await Promise.all([
     verified
-      ? db.examAttempt.findFirst({ where: { userId: user.id, status: 'STARTED' }, select: { id: true } })
+      ? db.examAttempt.findFirst({
+          where: { userId: user.id, status: 'STARTED' },
+          orderBy: { createdAt: 'desc' },
+          select: { createdAt: true },
+        })
       : null,
     verified
-      ? db.programExamAttempt.findFirst({ where: { userId: user.id, status: 'STARTED' }, select: { id: true } })
-      : null,
+      ? db.programExamAttempt.findMany({
+          where: { userId: user.id, status: 'STARTED' },
+          select: { startedAt: true, createdAt: true, exam: { select: { durationMin: true } } },
+        })
+      : [],
     db.comprehensiveExamAttempt.findMany({
       where: { status: 'STARTED', candidate: { userId: user.id } },
       select: { startedAt: true, questionSnapshot: true, exam: { select: { durationMin: true } } },
     }),
   ])
-  return Boolean(
-    activeUnitExam ||
-      activeProgramExam ||
-      comprehensiveAttempts.some((attempt) => comprehensiveWindowOpen(attempt, Date.now())),
-  )
+  const now = Date.now()
+  return Boolean(unitAttempt && standardExamWindowOpen(unitAttempt.createdAt, UNIT_EXAM_DURATION_MIN, now)) ||
+    programAttempts.some(attempt => standardExamWindowOpen(attempt.startedAt || attempt.createdAt, attempt.exam.durationMin, now)) ||
+    comprehensiveAttempts.some(attempt => comprehensiveWindowOpen(attempt, now))
 }
 
 /**
  * Official read-only library search/explain fact reader.
  * Enforces:
- * 1) Active exam lock (`exam_locked`) for verified students with any STARTED
+ * 1) Active exam lock (`exam_locked`) for verified students with a timed STARTED
  *    unit/program attempt, and for any signed-in account whose linked
  *    comprehensive candidate has a STARTED attempt inside its official window.
  * 2) Exact same publication & permission flags as `/api/campus/library`.
