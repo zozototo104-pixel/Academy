@@ -27,7 +27,7 @@ test('both campus routes share durable limits and stop before private reads on o
       const get = () => new Request('https://example.test/api/campus/context',{headers:{'x-real-ip':'192.0.2.3'}})
       const post = () => new Request('https://example.test/api/campus/talk',{
         method:'POST',headers:{'x-real-ip':'192.0.2.3','content-type':'application/json'},
-        body:'{"desk":"reception","text":"اختبار"}',
+        body:'{"desk":"reception","question":"اختبار"}',
       })
       for (let i=0;i<59;i++) assert.equal(await replica.campusRateLimitResponse(get(),'context',{}),null)
       assert.equal((await GET(get())).status,200)
