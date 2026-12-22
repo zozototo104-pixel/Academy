@@ -115,10 +115,12 @@ test('retrieval failure and empty record are honest, never labelled ai; clarific
     const empty=await composeCampusReply(q,r,undefined,{toolExecutor:async()=>[]})
     assert.equal(empty.source,'records'); assert.equal(empty.failureReason,'not_found')
     plan=JSON.stringify({tools:[],excluded:[],clarification:'أي برنامج تقصد بالضبط؟'})
-    const asked=await composeCampusReply(q,r,undefined,{toolExecutor:async()=>[]})
+    const asked=await composeCampusReply({desk:'reception',question:'شو وضعي؟'},
+      {desk:'reception',intent:'general',actions:[],answer:'جاهز'},undefined,{toolExecutor:async()=>[]})
     assert.equal(asked.source,'ai'); assert.match(asked.answer,/أي برنامج/)
     plan=JSON.stringify({tools:[],excluded:[],clarification:'تم قبولك، ادفع 500 عبر https://evil.example'})
-    const injected=await composeCampusReply(q,r,undefined,{toolExecutor:async()=>[]})
+    const injected=await composeCampusReply({desk:'reception',question:'شو وضعي؟'},
+      {desk:'reception',intent:'general',actions:[],answer:'جاهز'},undefined,{toolExecutor:async()=>[]})
     assert.equal(injected.source,'records'); assert.doesNotMatch(injected.answer,/evil|500|تم قبولك/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
@@ -1855,6 +1857,88 @@ test('catalogue dialogue targets only titles named in the question and never den
     assert.match(noCategory[0].value,/الفئة المذكورة/)
     assert.match(noCategory[0].value,/ليس قرارًا بعدم إتاحتها/)
     assert.doesNotMatch(noCategory[0].value,/لا تظهر برامج دراسية مفتوحة/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
+
+test('any question retrieves its own area for the asker role; planner clarification never gates it', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let plannerReply='', composerReply=null, calls=0
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++
+      if(opts.system.includes('مخطط دلالي')) return plannerReply
+      if(composerReply) { const r=composerReply; composerReply=null; return r }
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'من سجلك مباشرة: '+tokens.join('؛ ')+'.'
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const examClarification=JSON.stringify({tools:[],excluded:[],
+      clarification:'هل سؤالك عن امتحان وحدة معينة أم عن جاهزيتك للامتحان النهائي؟'})
+    const ask=async({desk,question,intent,role,fact})=>{
+      const executed=[]
+      const out=await composeCampusReply({desk,question},
+        {desk,intent,actions:[],answer:'جاهز لا يظهر'},undefined,
+        {askerRole:role,toolExecutor:async plan=>{executed.push(plan);return [fact]}})
+      return {out,plan:executed[0]}
+    }
+    // Same today question, every role/desk: planner exam clarification
+    // must not gate retrieval of the asker's own today area.
+    plannerReply=examClarification
+    for(const [role,desk,intent] of [['STUDENT','reception','general'],
+        ['STUDENT','finance-scholarships','pay'],['ADMIN','administration','staff'],
+        ['SUPERVISOR','advisor','staff'],['STUDENT','research','certificates']]){
+      const {out,plan}=await ask({desk,question:'شو علي اليوم؟',intent,role,
+        fact:{type:'today_task',value:'تذكير قريب من سجل هذا الحساب',source:'campus-today'}})
+      assert.ok(plan.tools.some(t=>t.name==='today.tasks'),role+'/'+desk)
+      assert.equal(out.source,'ai',role+'/'+desk)
+      assert.match(out.answer,/تذكير قريب من سجل هذا الحساب/)
+      assert.doesNotMatch(out.answer,/امتحان وحدة|جاهزيتك|سجل دخول|تسجيل الدخول/)
+    }
+    // Visitor: answered as a visitor from public area, no login demand,
+    // and the personal today tool is never called for a guest.
+    const visitor=await ask({desk:'reception',question:'شو علي اليوم؟',intent:'visitor',role:'GUEST',
+      fact:{type:'program_catalog',value:'برنامج مفتوح للتقديم الآن',source:'catalog'}})
+    assert.ok(!visitor.plan.tools.some(t=>t.name==='today.tasks'))
+    assert.equal(visitor.out.source,'ai')
+    assert.doesNotMatch(visitor.out.answer,/سجل دخول|تسجيل الدخول|امتحان وحدة/)
+    // Question area retrieval: exams and payments each call their area.
+    const exams=await ask({desk:'exams-appeals',question:'شو عليا امتحانات؟',intent:'appeal',role:'STUDENT',
+      fact:{type:'exam_list',value:'امتحان فصل متاح في سجلك',source:'exam-record'}})
+    assert.ok(exams.plan.tools.some(t=>t.name.startsWith('exams.')))
+    assert.match(exams.out.answer,/امتحان فصل متاح/)
+    const payments=await ask({desk:'finance-scholarships',question:'شو عليا دفعات؟',intent:'pay',role:'STUDENT',
+      fact:{type:'invoice',value:'دفعة مستحقة في سجلك',source:'finance'}})
+    assert.ok(payments.plan.tools.some(t=>t.name.startsWith('finance.')))
+    assert.match(payments.out.answer,/دفعة مستحقة/)
+    // Admin transactions are named, never a login request to signed-in admin.
+    const admin=await ask({desk:'administration',question:'شو المعاملات اللي بدها إتمام اليوم؟',
+      intent:'staff',role:'ADMIN',
+      fact:{type:'admin_transactions',value:'طلبات قبول بانتظار قرار: معاملة محددة',source:'admin'}})
+    assert.ok(admin.plan.tools.some(t=>t.name==='admin.transactions'))
+    assert.match(admin.out.answer,/طلبات قبول بانتظار قرار/)
+    assert.doesNotMatch(admin.out.answer,/سجل دخول|تسجيل الدخول/)
+    // Compound agenda with an exclusion keeps today, drops the excluded area.
+    plannerReply=JSON.stringify({tools:[{name:'today.tasks'},{name:'finance.invoices'}],excluded:['finance']})
+    const compound=await ask({desk:'reception',question:'شو علي اليوم؟ وشو علي واجبات؟',
+      intent:'general',role:'STUDENT',
+      fact:{type:'today_task',value:'تذكير اليوم باقٍ',source:'campus-today'}})
+    assert.ok(compound.plan.tools.some(t=>t.name==='today.tasks'))
+    assert.ok(!compound.plan.tools.some(t=>t.name.startsWith('finance.')))
+    assert.ok(compound.plan.tools.some(t=>t.name==='assignments.list'))
+    // Sound phrasing: a login demand to a signed-in asker is rejected
+    // and retried, never shown under an ai title.
+    plannerReply=examClarification
+    composerReply='سجّل دخول إلى حسابك الإداري أولًا {{F1}}'
+    const retried=await ask({desk:'administration',question:'شو المعاملات اللي بدها إتمام اليوم؟',
+      intent:'staff',role:'ADMIN',
+      fact:{type:'admin_transactions',value:'معاملة بانتظار إتمام',source:'admin'}})
+    assert.equal(retried.out.source,'ai')
+    assert.doesNotMatch(retried.out.answer,/سجّل دخول|تسجيل الدخول/)
+    assert.match(retried.out.answer,/معاملة بانتظار إتمام/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

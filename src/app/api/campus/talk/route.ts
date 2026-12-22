@@ -70,7 +70,7 @@ export async function POST(request: NextRequest) {
     let agendaReadFailed = false
     const result = profile?.ai!==false && target?.ai!==false
       ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings,
-          history, deadlineMs,
+          history, deadlineMs, askerRole: context.role ?? null,
           // الملك's official exam tool reads after the plan, from the
           // session only; other domains still use his authorized reply
           // adapter until their typed tools land. No source is invented.
