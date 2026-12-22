@@ -156,7 +156,7 @@ export async function getCurrentUser() {
 // not silently treated as a visitor. This grants nothing — every caller
 // must branch on status !== 'ACTIVE' before exposing any record, and
 // getCurrentUser above remains the only authenticated identity.
-export async function getSessionUserForStatus() {
+export async function getSessionUserForStatus({ propagateLookupFailure = false } = {}) {
   try {
     const session = await readSession()
     if (!session || session.expiresAt < new Date()) return suspendedFromCookie()
@@ -167,7 +167,10 @@ export async function getSessionUserForStatus() {
     await db.session.deleteMany({ where: { id: session.id } }).catch(() => {})
     await rememberSuspended(session.user.id)
     return session.user
-  } catch {
+  } catch (error) {
+    // Opt-in callers with a retry state must not treat an unavailable
+    // authenticated-session lookup as a confirmed anonymous visit.
+    if (propagateLookupFailure) throw error
     return null
   }
 }

@@ -246,7 +246,11 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   const wantsInstallments = asksTuitionInstallment(question)
   // Status-aware read: suspended accounts get their restricted identity
   // (name + DISABLED role, public cards only), never a visitor disguise.
-  const [user, publicView] = await Promise.all([getSessionUserForStatus(), publicCards()])
+  // A temporary session read failure is not a guest: let the campus error
+  // boundary provide a retry instead of answering for the wrong audience.
+  const [user, publicView] = await Promise.all([
+    getSessionUserForStatus({ propagateLookupFailure: true }), publicCards(),
+  ])
   if (today && (!user || user.id !== today.userId || user.status !== 'ACTIVE' || !isVerifiedStudent(user))) throw Error('CAMPUS_TODAY_AUTH_CHANGED')
   const todayTasks: CampusTodayTask[] = []
   if (user?.role === 'ADMIN' && user.status === 'ACTIVE') {
