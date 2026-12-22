@@ -152,11 +152,18 @@ export async function POST(request: NextRequest) {
               ? supportFactsToTypedFacts(
                   await import('@/lib/campus-support-facts').then(m => m.readCampusSupportFacts()), plan)
               : []
-            const financeFacts = wantsFinance
-              ? financeFactsToTypedFacts(
-                  await import('@/lib/campus-finance-facts')
-                    .then(m => m.readCampusFinanceFacts(query.programId)), plan)
-              : []
+            const financeRead = wantsFinance
+              ? await import('@/lib/campus-finance-facts')
+                  .then(m => m.readCampusFinanceFacts(query.programId))
+              : null
+            const financeFacts = financeRead ? financeFactsToTypedFacts(financeRead, plan) : []
+            // A failed official read must not erase the authorized
+            // context card already read for this same session/program:
+            // keep it beside the honest unreadable line. A denied read
+            // (not_accessible) restores nothing.
+            if (financeRead?.status === 'unavailable') {
+              base = [...base, ...adapter.filter(fact => fact.type === 'invoice')]
+            }
             const admissionFacts = wantsAdmissions
               ? admissionFactsToTypedFacts(
                   await import('@/lib/campus-admission-facts')
@@ -202,11 +209,15 @@ export async function POST(request: NextRequest) {
                     .then(m => m.readCampusStudyFacts(query.programId,
                       plan.tools.some(tool => tool.name === 'program.units'))), plan)
               : []
-            const installmentFacts = wantsInstallments
-              ? installmentFactsToTypedFacts(
-                  await import('@/lib/campus-installment-facts')
-                    .then(m => m.readCampusInstallmentFacts(query.programId)), plan)
-              : []
+            const installmentRead = wantsInstallments
+              ? await import('@/lib/campus-installment-facts')
+                  .then(m => m.readCampusInstallmentFacts(query.programId))
+              : null
+            const installmentFacts = installmentRead
+              ? installmentFactsToTypedFacts(installmentRead, plan) : []
+            if (installmentRead?.status === 'unavailable') {
+              base = [...base, ...adapter.filter(fact => fact.type === 'installment_status')]
+            }
             // Tuition-plan summary from the same session context the
             // portal reads (الملك's context card): a waiting student
             // with no invoice issued yet still has a plan record

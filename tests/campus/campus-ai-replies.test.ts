@@ -164,6 +164,14 @@ test('/api/campus/talk composes one masked AI answer for every role; PII is cut,
       readCampusCatalogFacts: async () => { catalogueCalls++; return {status:'ok',truncated:false,
         programs:[{title:'دبلوم تجريبي منشور',category:'DIPLOMA'}]} },
     }))
+    // Finance intent now mandates the official invoice/installment
+    // readers; a failed read must keep the authorized context card.
+    mock.module('@/lib/campus-finance-facts', () => ({
+      readCampusFinanceFacts: async () => ({ status: 'unavailable' }),
+    }))
+    mock.module('@/lib/campus-installment-facts', () => ({
+      readCampusInstallmentFacts: async () => ({ status: 'unavailable' }),
+    }))
     let lessonCalls = 0
     mock.module('@/lib/campus-lesson', () => ({
       findCampusLesson: async () => { lessonCalls++; return { title: 'التعلم النشط', answer: 'وحدة منشورة: التعلم النشط' } },
