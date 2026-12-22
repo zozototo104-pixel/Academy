@@ -76,6 +76,14 @@ export type CampusAskerIdentity = { role?: string | null; programs?: CampusAsker
 export type ComposeOptions = { privateValues?: (string | null | undefined)[]; displayHeadings?: (string | null | undefined)[]; history?: string[]; deadlineMs?: number; toolExecutor?: CampusToolExecutor; askerRole?: string | null; askerState?: string | null; askerProgram?: string | null; askerIdentity?: CampusAskerIdentity | null }
 
 const toolDomain = (name: string) => name.split('.')[0]
+// A bare amount follow-up («طيب قديش؟») inherits only the immediately
+// previous topic: after an invoice question it is still about invoices,
+// after any other topic it inherits nothing (seq259 topic-switch bound).
+export function bareAmountFollowUp(question: string,
+  previousTopic: string | null | undefined, topic: RegExp): boolean {
+  return /^(?:طيب\s*)?(?:قديش|كم|بكم|كام)(?:\s+(?:عليا|علي|المبلغ|المتبقي|المستحق))?[؟?!. ]*$/
+      .test(question.trim()) && topic.test(previousTopic ?? '')
+}
 function semanticRepresentation(query: Question, reply: Reply, history: string[]) {
   const text = [query.question, ...history].join(' ')
   // Every ordinal target in order of mention («للأول والثاني» keeps both).
@@ -191,11 +199,14 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
     // still reads only this session and the currently selected
     // programme, so switching programme reads the new record and
     // never leaks the previous programme's amount.
-    amountFollowUp: /^(?:طيب\s*)?(?:قديش|كم|بكم|كام)(?:\s+(?:عليا|علي|المبلغ|المتبقي|المستحق))?[؟?!. ]*$/
-        .test(query.question.trim()) &&
-      /فاتور|فواتير|دفعات|مدفوعات|سداد|قسط|أقساط|اقساط|تقسيط|رسوم/
-        .test(history.at(-1) ?? ''),
-    invoiceQuestion: /فاتور|فواتير/.test(query.question),
+    amountFollowUp: bareAmountFollowUp(query.question, history.at(-1),
+      /فاتور|فواتير|دفعات|مدفوعات|سداد|قسط|أقساط|اقساط|تقسيط|رسوم/),
+    // Staff follow-up inherits the role invoice statistic the same way:
+    // «طيب قديش؟» right after an invoice question is an invoice question
+    // for the mandatory role tool below, never a student-ledger read and
+    // never inherited across a topic switch (seq259).
+    invoiceQuestion: /فاتور|فواتير/.test(query.question) ||
+      bareAmountFollowUp(query.question, history.at(-1), /فاتور|فواتير/),
     appealQuestion: /التماس|اعتراض/.test(query.question),
     directorQuestion: /(?:الدكتور محمد|دكتور محمد|مدير الأكاديمية)/.test(query.question) &&
       /رفض|قضية|مقابلة|أقدم|اقدم|طلب|حجز/.test(query.question),

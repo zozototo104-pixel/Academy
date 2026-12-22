@@ -1,5 +1,5 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, directorCaseToTypedFacts, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, bareAmountFollowUp, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, directorCaseToTypedFacts, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -329,7 +329,13 @@ export async function POST(request: NextRequest) {
                   // Aggregate only: no individual invoice is read here,
                   // and an out-of-scope programme read adds nothing.
                   ...(supervisorRead.status === 'ok' && context.role === 'SUPERVISOR' &&
-                      /فاتور|فواتير/.test(query.question) && context.staffFacts?.finance
+                      (/فاتور|فواتير/.test(query.question) ||
+                        // «طيب قديش؟» right after his invoice question
+                        // inherits the same aggregate (seq259); a topic
+                        // switch inherits nothing.
+                        bareAmountFollowUp(query.question,
+                          previous ?? history?.at(-1), /فاتور|فواتير/)) &&
+                      context.staffFacts?.finance
                     ? [{ type: 'supervisor_students', source: 'official-supervision-record',
                         value: context.staffFacts.finance }]
                     : [])]

@@ -2590,3 +2590,85 @@ test('seq251 finance follow-up survives planner failure and staff invoice counts
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('seq259 staff amount follow-up inherits the role invoice statistic when the planner fails', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    import {answerCampusQuestion} from './src/lib/campus-talk'
+    let mode='admin', financeCalls=0
+    const contexts={
+      admin:{role:'ADMIN',admin:true,name:'مدير تجريبي',programs:[],cards:[],
+        staffFacts:{unpaid:'الفواتير غير المسددة 7',finance:'المالية العامة متاحة'}},
+      supervisor:{role:'SUPERVISOR',name:'مشرف تجريبي',programs:[],cards:[],
+        staffFacts:{finance:'الفواتير غير المسدّدة المرتبطة ببرامج طلابك المعيّنين 3',
+          students:'طلابك المعيّنون 1'}}}
+    mock.module('next/server',()=>({NextRequest:Request,NextResponse:Response}))
+    mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+    mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:true,faq:[]}),
+      countCampus:async()=>{}}))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,query,previous)=>{
+      const context=contexts[mode]
+      return {context,reply:answerCampusQuestion(query,context,previous)}
+    }}))
+    mock.module('@/lib/campus-context',()=>({readCampusContext:async()=>contexts[mode]}))
+    mock.module('@/lib/campus-finance-facts',()=>({readCampusFinanceFacts:async()=>{
+      financeCalls++;return {status:'not_accessible'}}}))
+    mock.module('@/lib/campus-installment-facts',()=>({readCampusInstallmentFacts:async()=>(
+      {status:'not_accessible'})}))
+    mock.module('@/lib/campus-admin-facts',()=>({readCampusAdminFacts:async()=>({status:'ok',counts:{
+      activeCampusVisitors:0,activeStudents:0,activeSupervisors:0,openPrograms:0,
+      graduatedEnrollments:0,pendingAdmissions:0,documentsNeedReplacement:0,
+      unassignedHumanAdmissions:0,collectingCohorts:0,submittedLearningPlans:0,
+      unpaidInvoices:7,pendingPaymentProofs:0,verifiedWaiversPendingApproval:0,
+      pendingRefundRequests:0,pendingInstallmentAppeals:0,pendingExtensionRequests:0,
+      pendingReopenAppeals:0,pendingUnitGradeReviews:0,pendingFinalGradeReviews:0,
+      activeThesisSubmissions:0,pendingResearchSubmissions:0,openCampusTickets:0,
+      activeDirectorBookings:0,pendingDirectorRecommendations:0}})}))
+    mock.module('@/lib/campus-supervisor-facts',()=>({readCampusSupervisorFacts:async()=>({
+      status:'ok',scope:'account',summary:{currentStudents:1,currentEnrollments:1,
+        graduatedEnrollments:0,expiredEnrollments:0,pendingAssignments:0,
+        pendingUnitGradeReviews:0,pendingFinalGradeReviews:0,pendingReopenAppeals:0,
+        pendingOfficeRequests:0,assignedTheses:0,upcomingLectures:0},
+      students:[],theses:[],lectures:[],truncated:{students:false,theses:false,lectures:false}})}))
+    mock.module('@/app/api/campus/today/route',()=>({GET:async()=>Response.json({
+      accountId:'qa',checkedAt:new Date().toISOString(),tasks:[]})}))
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('مخطط دلالي')) return 'نص غير قابل للتحليل'
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب السجل المصرّح: '+tokens.join('؛ ')+'.'
+    }}))
+    const {POST}=await import('./src/app/api/campus/talk/route')
+    const ask=async(body)=>{const res=await POST(new Request(
+      'https://campus.invalid/api/campus/talk',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify(body)}))
+      assert.equal(res.status,200);return res.json()}
+    const adminFirst=await ask({desk:'administration',question:'كم عدد الفواتير غير المسددة؟'})
+    assert.match(adminFirst.answer,/7 فاتورة غير مسددة/,adminFirst.answer)
+    const adminFollow=await ask({desk:'administration',question:'طيب قديش؟',
+      previous:'كم عدد الفواتير غير المسددة؟',history:['كم عدد الفواتير غير المسددة؟']})
+    assert.match(adminFollow.answer,/7 فاتورة غير مسددة/,adminFollow.answer)
+    assert.doesNotMatch(adminFollow.answer,/ما طابقت|غير متاحة/)
+    mode='supervisor'
+    const supFirst=await ask({desk:'finance-scholarships',question:'ما حالة فواتير طلابي؟'})
+    assert.match(supFirst.answer,/طلابك المعيّنين 3/,supFirst.answer)
+    const supFollow=await ask({desk:'finance-scholarships',question:'طيب قديش؟',
+      previous:'ما حالة فواتير طلابي؟',history:['ما حالة فواتير طلابي؟']})
+    assert.match(supFollow.answer,/طلابك المعيّنين 3/,supFollow.answer)
+    assert.doesNotMatch(supFollow.answer,/ما طابقت|غير متاحة/)
+    assert.equal(financeCalls,0)
+    // Topic switch: a bare amount after a non-invoice topic inherits nothing.
+    mode='admin'
+    const adminSwitched=await ask({desk:'administration',question:'طيب قديش؟',
+      previous:'ما حالة المحاضرات اليوم؟',history:['ما حالة المحاضرات اليوم؟']})
+    assert.doesNotMatch(adminSwitched.answer,/7 فاتورة غير مسددة/,adminSwitched.answer)
+    mode='supervisor'
+    const supSwitched=await ask({desk:'finance-scholarships',question:'طيب قديش؟',
+      previous:'ما حالة المحاضرات اليوم؟',history:['ما حالة المحاضرات اليوم؟']})
+    assert.doesNotMatch(supSwitched.answer,/طلابك المعيّنين 3/,supSwitched.answer)
+    assert.equal(financeCalls,0)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
