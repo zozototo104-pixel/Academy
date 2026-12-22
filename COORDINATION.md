@@ -7373,3 +7373,7 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
   - Deployed QA preview smoke and legacy fixture regressions
   - Authenticated full student journey — registration to certificate
   - Research mechanisms — ${{ matrix.group }}
+
+
+## استلام كوديكس الملك — فرق التصحيحات بعد FINANCE-60 وPachat 361
+بدأت إعادة المواضع المتعثرة فقط، وفصلت فاتورة 600 على 11f048a عن تصحيحات f239c95 ومتابعة المدير على c8c4281. الرأس الحي عند الفحص 27e7ebe وفرق الأخير اختبار rate-limit فقط. محاكاة محلية معزولة بلا تغيير المنتج أو مزود حي أو دمج.
