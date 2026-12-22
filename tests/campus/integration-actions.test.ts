@@ -1,3 +1,4 @@
+import { serviceSource } from '../../src/components/campus/CampusService'
 import { expect, test } from 'bun:test'
 import { answerCampusQuestion } from '../../src/lib/campus-talk'
 import { suggest, visits } from '../../src/lib/campus-intents'
@@ -107,4 +108,10 @@ test('free questions at every desk get detailed, grounded answers', () => {
       (reply.actions?.length ?? 0) > 0 || /أول|ثم|افتح|راجع|خطوة/.test(reply.answer),
       desk + ': ' + question).toBe(true)
   }
+})
+
+test('access recovery and application open the original platform service inside the campus', () => {
+  expect(serviceSource('/forgot-password')).toBe('/forgot-password')
+  expect(serviceSource('/apply')).toBe('/apply')
+  expect(serviceSource('/forgot-password?next=https://outside.invalid')).toBeNull()
 })

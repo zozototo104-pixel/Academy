@@ -101,6 +101,7 @@ export async function POST(request: NextRequest) {
     const privateValues=[...displayHeadings,...Object.values(context.staffFacts ?? {})]
     let agendaReadFailed = false
     let financeAccessDenied = false
+    const procedureActions: { href: string; label: string }[] = []
     const result = profile?.ai!==false && target?.ai!==false
       ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings, financeFocus, directorInquiry, staffInvoiceOnly: focusedStaffInvoices,
           history, deadlineMs, askerRole: context.role ?? null,
@@ -116,14 +117,20 @@ export async function POST(request: NextRequest) {
             const requested = plan.request?.clauses ?? []
             const invoiceWithoutPlan = requested.some(clause => clause.operation === 'invoice') &&
               !/(?:خط[ةه] (?:ال)?رسوم|باقي (?:علي )?من الرسوم|تقسيط|أقساط|اقساط)/.test(query.question)
+            const accessGuide = requested.some(clause => clause.operation === 'access-guidance') &&
+              plan.tools.some(tool => tool.name === 'support.access_help')
+            const applicationGuide = requested.some(clause => clause.operation === 'application-guidance') &&
+              plan.tools.some(tool => tool.name === 'admissions.application_help')
+            if (accessGuide && !procedureActions.some(action => action.href === '/forgot-password'))
+              procedureActions.push({ href: '/forgot-password', label: 'فتح استعادة كلمة المرور داخل المقر' })
+            if (applicationGuide && !['ADMIN', 'SUPERVISOR', 'DISABLED'].includes(context.role ?? '') &&
+                !procedureActions.some(action => action.href === '/apply'))
+              procedureActions.push({ href: '/apply', label: 'فتح نموذج الالتحاق داخل المقر' })
             const procedureFacts = [
-              ...(requested.some(clause => clause.operation === 'access-guidance') &&
-                  plan.tools.some(tool => tool.name === 'support.access_help')
-                ? [{ type: 'support_access_help', source: 'official-account-procedure', value: passwordRecoverySteps }] : []),
-              ...(requested.some(clause => clause.operation === 'application-guidance') &&
-                  plan.tools.some(tool => tool.name === 'admissions.application_help')
-                ? [{ type: 'admission_help', source: 'official-admission-procedure',
-                    value: registrationStepsFor(Boolean(context.role && !['GUEST', 'UNVERIFIED', 'DISABLED'].includes(context.role))) }] : []),
+              ...(accessGuide ? [{ type: 'support_access_help', source: 'official-account-procedure',
+                value: passwordRecoverySteps }] : []),
+              ...(applicationGuide ? [{ type: 'admission_help', source: 'official-admission-procedure',
+                value: registrationStepsFor(Boolean(context.role && !['GUEST', 'UNVERIFIED', 'DISABLED'].includes(context.role))) }] : []),
             ]
             // These are the existing public grant cards from the platform
             // context, never an estimate from the program catalogue or a
@@ -598,11 +605,15 @@ export async function POST(request: NextRequest) {
     // pinned. Phrasing failure, or a reply presenting no exam list,
     // keeps the previous handle — the field is simply omitted.
     const shownUnpinnable = result.source === 'ai' && !!displayedExams && !!displayedExamRefs?.length
-    const response = financeAccessDenied ? { ...visible,
-      actions: visible.actions?.filter(action =>
+    const withProcedure = procedureActions.length
+      ? { ...visible, actions: [...new Map([...(visible.actions ?? []), ...procedureActions]
+          .map(action => [action.href, action])).values()] }
+      : visible
+    const response = financeAccessDenied ? { ...withProcedure,
+      actions: withProcedure.actions?.filter(action =>
         !/[?&](?:tab|section)=payments(?:[&#]|$)|^\/payments(?:[/?#]|$)/.test(action.href) &&
         !/فاتور|إيصال|إيصالات|مدفوع|تقسيط|الدفع|السداد/.test(action.label))
-    } : visible
+    } : withProcedure
     return NextResponse.json({ ...(context.admin && failureReason ? { ...response, failureReason } : response),
       ...(issuedReference ? { examReference: issuedReference }
         : shownUnpinnable ? { examReference: null } : {}) }, { headers })

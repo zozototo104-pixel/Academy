@@ -37,6 +37,7 @@ test('each requested official source keeps its own outcome in a compound reply',
       return 'حسب السجل: '+[...opts.history[0].text.matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join('؛ ')
     }}))
     const {POST}=await import('./src/app/api/campus/talk/route')
+    let visibleActions=[]
     const ask=async(question='شو حالة طلبات الدعم؟ وشو وضع فاتورتي؟')=>{
       const response=await POST(new Request('https://campus.invalid/api/campus/talk',{
         method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({
@@ -44,7 +45,9 @@ test('each requested official source keeps its own outcome in a compound reply',
         })
       }))
       assert.equal(response.status,200)
-      return (await response.json()).answer
+      const data=await response.json()
+      visibleActions=data.actions
+      return data.answer
     }
     const supportLoss=await ask()
     assert.match(supportLoss,/QA-PRIVATE-INVOICE.*مدفوعة/)
@@ -65,9 +68,11 @@ test('each requested official source keeps its own outcome in a compound reply',
     const helpAndBill=await ask('نسيت كلمة المرور وكم قيمة فاتورتي؟')
     assert.match(helpAndBill,/استعادة كلمة المرور.*QA-PRIVATE-INVOICE/)
     assert.doesNotMatch(helpAndBill,/خطة الرسوم|حالة طلبات الدعم/)
+    assert.deepEqual(visibleActions.map(a=>a.href),['/forgot-password'])
     const grantsAndApply=await ask('شو المنح المتاحة وكيف أسجل؟')
     assert.match(grantsAndApply,/QA_PUBLIC_GRANT.*اختر البرنامج/)
     assert.doesNotMatch(grantsAndApply,/غير متاحة من جلستك|تعذّرت قراءة/)
+    assert.deepEqual(visibleActions.map(a=>a.href),['/apply'])
     assert.doesNotMatch(forwarded.join(' '),/QA-PRIVATE-INVOICE|PRIVATE_SUPPORT_ERROR|PRIVATE_FINANCE_ERROR/)
   `],{cwd:process.cwd(),stderr:'pipe'})
   if(run.exitCode) throw Error(run.stderr.toString())

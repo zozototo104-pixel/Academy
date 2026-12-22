@@ -9,7 +9,7 @@ export type Service = { href: string; label: string };
 
 // Only the academy's approved routes may be mounted here.
 export function canOpenService(href: string) {
-  return ["/campus/director","/verify","/contact","/login","/dashboard","/campus/graduation","/campus/counter/cohorts","/directory","/agent"].includes(href)
+  return ["/campus/director","/verify","/contact","/login","/forgot-password","/dashboard","/campus/graduation","/campus/counter/cohorts","/directory","/agent"].includes(href)
     || /^\/campus\/work\/[a-zA-Z0-9_-]+\/assignments\?item=[a-zA-Z0-9_-]+$/.test(href)
     || /^\/campus\/counter\/cohorts\?programId=[a-zA-Z0-9_-]+$/.test(href)
     || /^\/campus\/meeting\/claimed\/[a-zA-Z0-9_-]+$/.test(href)
