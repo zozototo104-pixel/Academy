@@ -633,28 +633,38 @@ export type CampusCatalogRead =
 // target because the source distinguishes degrees of the same
 // specialization; only the generic برنامج/تخصص is dropped. Stop words
 // match whole words only, so فيزياء/معلوماتية are subjects, not the
-// stop words في/معلومات. An invalid quoted name («!!!») still passes
+// stop words في/معلومات. A comparison may mix a quoted title with an
+// explicit specialization outside the quotes («إدارة الجودة» ودبلوم
+// إدارة الأزمات): both sides are collected in mention order, either
+// way round, deduplicated; the explicit-phrase scan blanks quoted
+// spans so a degree inside a quoted title is never re-extracted as a
+// second target. An invalid quoted name («!!!») still passes
 // through so the source reports it as an unsearchable target (search
 // 0/0) instead of the dialogue guessing; the adapter names it invalid.
 // Nothing here reads the asker's record, and the extracted phrases
 // stay on the server.
 export function catalogFocusTitles(question: string): string[] {
   const stop = /^(?:من|حيث|مع|في|عن|إلى|على|كم|شو|هل|الفرق|مقارنة|قارن|بين|بدي|أريد|اريد|عايز|ما|هي|هو|رسوم|سعر|أسعار|تكلفة|ساعات|مدة|شروط|المفتوح|المفتوحة|المتاح|المتاحة|التسجيل|للتسجيل|الدراسة|العامة|المعلنة|حاليا|حاليًا|الآن|ممكن|أعرف|اعرف|خبرني|احكيلي|تفاصيل|معلومات|قبول|التحاق|يناسبني|أختار|اختار)$/
-  const found: string[] = []
-  const push = (phrase: string) => {
+  const found: { at: number; phrase: string }[] = []
+  const push = (at: number, phrase: string) => {
     const clean = phrase.trim().replace(/\s+/g, ' ')
-    if (clean.length >= 3 && !found.includes(clean)) found.push(clean)
+    if (clean.length >= 3 && !found.some(entry => entry.phrase === clean)) {
+      found.push({ at, phrase: clean })
+    }
   }
-  for (const hit of question.matchAll(/[«"]([^«»"]{3,80})[»"]/g)) push(hit[1])
-  if (found.length) return found.slice(0, 3)
+  for (const hit of question.matchAll(/[«"]([^«»"]{3,80})[»"]/g)) push(hit.index, hit[1])
+  // Explicit phrases are scanned outside the quotes only (blanked at
+  // the same length, so mention order against quoted titles holds).
+  const outsideQuotes = question.replace(/[«"][^«»"]*[»"]/g,
+    span => ' '.repeat(span.length))
   // «شهادة دولية» is one degree phrase matched whole (never rebuilt as
   // «شهادة دولية دولية»), and an optional «في» may separate the degree
   // from the specialization name («شهادة دولية في إدارة المشاريع»).
   const phrase = /(?:^|\s)(?:و)?(شهادة\s+دولية|دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)\s+(?:في\s+)?([\p{L}]+(?:\s+(?!و(?:دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)\s)[\p{L}]+){0,3})/gu
-  for (const hit of question.matchAll(phrase)) {
+  for (const hit of outsideQuotes.matchAll(phrase)) {
     const words: string[] = []
     for (const word of hit[2].split(/\s+/)) {
-      if (stop.test(word) || /^و(?:دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)$/.test(word)) break
+      if (word === 'و' || stop.test(word) || /^و(?:دبلوم|ماجستير|دكتوراه|دكتوراة|شهادة|برنامج|تخصص)$/.test(word)) break
       words.push(word)
     }
     // A degree alone names a category, not a specialization: when the
@@ -667,11 +677,10 @@ export function catalogFocusTitles(question: string): string[] {
     if (words.length && words.join(' ').length >= 3) {
       const degree = hit[1].startsWith('شهادة') ? 'شهادة دولية'
         : hit[1] === 'برنامج' || hit[1] === 'تخصص' ? '' : hit[1]
-      push((degree ? degree + ' ' : '') + words.join(' '))
+      push(hit.index, (degree ? degree + ' ' : '') + words.join(' '))
     }
-    if (found.length >= 3) break
   }
-  return found.slice(0, 3)
+  return found.sort((a, b) => a.at - b.at).slice(0, 3).map(entry => entry.phrase)
 }
 
 // A degree named with no specialization («شو رسوم شهادة دولية؟») is a

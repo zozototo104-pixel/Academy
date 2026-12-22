@@ -1794,6 +1794,18 @@ test('catalogue dialogue targets only titles named in the question and never den
     assert.deepEqual(catalogFocusCategories('شو رسوم «مهارات إعداد رسالة ماجستير» وشو رسوم الدبلومات؟'),['DIPLOMA'])
     assert.deepEqual(catalogFocusTitles('قارن بين «إدارة الأزمات» و«الموارد البشرية»'),
       ['إدارة الأزمات','الموارد البشرية'])
+    // A comparison mixing a quoted title with an explicit specialization
+    // outside the quotes targets both sides, in mention order, either
+    // way round — the extractor must not stop after the first quote.
+    // No duplicate when both name the same side, and the explicit degree
+    // outside the quotes is a title target, not an extra category.
+    assert.deepEqual(catalogFocusTitles('قارن «إدارة الجودة» ودبلوم إدارة الأزمات'),
+      ['إدارة الجودة','دبلوم إدارة الأزمات'])
+    assert.deepEqual(catalogFocusTitles('قارن دبلوم إدارة الأزمات و«إدارة الجودة»'),
+      ['دبلوم إدارة الأزمات','إدارة الجودة'])
+    assert.deepEqual(catalogFocusTitles('قارن «إدارة الجودة» وبرنامج إدارة الجودة'),
+      ['إدارة الجودة'])
+    assert.deepEqual(catalogFocusCategories('قارن «إدارة الجودة» ودبلوم إدارة الأزمات'),[])
     assert.deepEqual(catalogFocusTitles('شو البرامج المفتوحة للتسجيل؟ قارن بينها'),[])
     assert.deepEqual(catalogFocusTitles('شو صار بطلب تسجيلي في برنامج إدارة الأزمات؟'),['إدارة الأزمات'])
     const plan={tools:[{name:'programs.catalog'}],excluded:[]}
