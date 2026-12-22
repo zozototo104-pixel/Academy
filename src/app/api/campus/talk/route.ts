@@ -75,6 +75,7 @@ export async function POST(request: NextRequest) {
       ? askerPrograms.find(p=>p.id===query.programId) : undefined
     const privateValues=[...displayHeadings,...Object.values(context.staffFacts ?? {})]
     let agendaReadFailed = false
+    let financeAccessDenied = false
     const result = profile?.ai!==false && target?.ai!==false
       ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings,
           history, deadlineMs, askerRole: context.role ?? null,
@@ -168,6 +169,7 @@ export async function POST(request: NextRequest) {
               ? await import('@/lib/campus-finance-facts')
                   .then(m => m.readCampusFinanceFacts(query.programId))
               : null
+            financeAccessDenied ||= financeRead?.status === 'not_accessible'
             const financeFacts = financeRead ? financeFactsToTypedFacts(financeRead, plan) : []
             // A failed official read must not erase the authorized
             // context card already read for this same session/program:
@@ -225,8 +227,11 @@ export async function POST(request: NextRequest) {
               ? await import('@/lib/campus-installment-facts')
                   .then(m => m.readCampusInstallmentFacts(query.programId))
               : null
-            const installmentFacts = installmentRead
-              ? installmentFactsToTypedFacts(installmentRead, plan) : []
+            financeAccessDenied ||= installmentRead?.status === 'not_accessible'
+            const installmentFacts = installmentRead?.status === 'unavailable'
+              ? [{ type: 'installment_status', source: 'official-installment-record',
+                  value: 'تعذّرت قراءة طلبات التقسيط حاليًا، فلا أستطيع تأكيد وجودها أو عدمه من السجل الآن' }]
+              : installmentRead ? installmentFactsToTypedFacts(installmentRead, plan) : []
             if (installmentRead?.status === 'unavailable') {
               base = [...base, ...adapter.filter(fact => fact.type === 'installment_status')]
             }
@@ -238,7 +243,11 @@ export async function POST(request: NextRequest) {
             // card is only read for a verified student session and
             // only its balance segment becomes a fact, behind the
             // same fact tokens as every private value.
-            const tuitionPlanFacts = (wantsFinance || wantsInstallments) && context.role === 'STUDENT'
+            // An explicit denial wins over older context and temporary
+            // failures in either financial source. Keep independently
+            // authorized typed facts, not legacy/unclassified card prose.
+            const tuitionPlanFacts = !financeAccessDenied &&
+              (wantsFinance || wantsInstallments) && context.role === 'STUDENT'
               ? await import('@/lib/campus-context')
                   .then(m => m.readCampusContext(query.programId, false, false, 'تقسيط'))
                   .then(planContext => planContext.role !== 'STUDENT' ? [] :
@@ -333,7 +342,8 @@ export async function POST(request: NextRequest) {
             // An unmatched-service base line («ما طابقت سؤالك») must not
             // ride under real official facts that answer the question.
             const agendaOnly = todayFacts.length > 0 && plan.tools.every(tool => tool.name === 'today.tasks')
-            const keptBase = agendaOnly || (reply.intent === 'unknown' && officialFacts.length) ? [] : base
+            const keptBase = financeAccessDenied || agendaOnly ||
+              (reply.intent === 'unknown' && officialFacts.length) ? [] : base
             const nonExam = [...officialFacts, ...keptBase]
             if (!wantsExams) return nonExam
             const read = await import('@/lib/campus-context')
@@ -420,7 +430,12 @@ export async function POST(request: NextRequest) {
     // pinned. Phrasing failure, or a reply presenting no exam list,
     // keeps the previous handle — the field is simply omitted.
     const shownUnpinnable = result.source === 'ai' && !!displayedExams && !!displayedExamRefs?.length
-    return NextResponse.json({ ...(context.admin && failureReason ? { ...visible, failureReason } : visible),
+    const response = financeAccessDenied ? { ...visible,
+      actions: visible.actions?.filter(action =>
+        !/[?&](?:tab|section)=payments(?:[&#]|$)|^\/payments(?:[/?#]|$)/.test(action.href) &&
+        !/فاتور|إيصال|إيصالات|مدفوع|تقسيط|الدفع|السداد/.test(action.label))
+    } : visible
+    return NextResponse.json({ ...(context.admin && failureReason ? { ...response, failureReason } : response),
       ...(issuedReference ? { examReference: issuedReference }
         : shownUnpinnable ? { examReference: null } : {}) }, { headers })
   } catch {

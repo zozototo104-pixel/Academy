@@ -1945,6 +1945,16 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       // Only a planner that never produced a plan degrades locally; a
       // valid empty plan (refused topic only) keeps its meaning below.
       if (!semanticPlan) semanticPlan = localSemanticPlan(query, reply, representation)
+      // A valid planner can omit the target. Keep explicitly requested
+      // ranks instead of letting an unranked exam call read the whole list.
+      if (representation.ordinals.length) {
+        const scoped = semanticPlan.tools.flatMap(tool =>
+          toolDomain(tool.name) === 'exams' && tool.ordinal === undefined
+            ? representation.ordinals.map(ordinal => ({ ...tool, ordinal }))
+            : [tool])
+        semanticPlan.tools = scoped.filter((tool, i) => scoped.findIndex(t =>
+          t.name === tool.name && t.ordinal === tool.ordinal) === i).slice(0, 12)
+      }
       // The asked area is mandatory (Haris: any question goes to its
       // area in the asker's platform record and comes back with its
       // facts). Planner tools union with it under explicit negation;

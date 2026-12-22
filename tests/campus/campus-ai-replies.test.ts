@@ -166,11 +166,13 @@ test('/api/campus/talk composes one masked AI answer for every role; PII is cut,
     }))
     // Finance intent now mandates the official invoice/installment
     // readers; a failed read must keep the authorized context card.
+    let financeReadStatus = 'unavailable'
+    let installmentReadStatus = 'unavailable'
     mock.module('@/lib/campus-finance-facts', () => ({
-      readCampusFinanceFacts: async () => ({ status: 'unavailable' }),
+      readCampusFinanceFacts: async () => ({ status: financeReadStatus }),
     }))
     mock.module('@/lib/campus-installment-facts', () => ({
-      readCampusInstallmentFacts: async () => ({ status: 'unavailable' }),
+      readCampusInstallmentFacts: async () => ({ status: installmentReadStatus }),
     }))
     let lessonCalls = 0
     mock.module('@/lib/campus-lesson', () => ({
@@ -242,6 +244,16 @@ test('/api/campus/talk composes one masked AI answer for every role; PII is cut,
     const personal = await ask('finance-scholarships', 'كم علي؟', 'p-act')
     assert.equal(personal.source, 'ai')
     assert.ok(personal.answer.includes('987'))
+    assert.ok(personal.actions.some(action => action.href.includes('tab=payments')))
+    financeReadStatus = 'not_accessible'
+    for (const installment of ['unavailable', 'not_accessible']) {
+      installmentReadStatus = installment
+      const denied = await ask('finance-scholarships', 'كم علي؟', 'p-act')
+      assert.doesNotMatch(denied.answer, /987/)
+      assert.ok(!denied.actions.some(action => action.href.includes('tab=payments')))
+      assert.match(denied.answer, /غير متاحة من جلستك الحالية|البرنامج المختار/)
+    }
+    financeReadStatus = installmentReadStatus = 'unavailable'
     assert.equal((await ask('exams-appeals', 'كم محاولاتي؟', 'p-act')).source, 'ai')
     assert.equal((await ask('admissions-officer', 'ما الفرق بين أنماط الدراسة؟ رقم هويتي 12345678')).source, 'ai')
     currentContext = { name: 'موقوف', role: 'DISABLED', programs: [], cards: [] }

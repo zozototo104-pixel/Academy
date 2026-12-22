@@ -10,7 +10,7 @@ test('exam follow-up plans tools, honours ordinal and invoice negation, composes
     let calls=0
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-      calls++; sent.push(JSON.stringify(opts))
+      calls++; sent.push(JSON.stringify({system:opts.system,history:opts.history}))
       if(calls===1) return JSON.stringify({tools:[
         {name:'exams.list'},{name:'exams.attempts',ordinal:2},{name:'exams.appeal_eligibility',ordinal:2},
         {name:'finance.invoices'},{name:'admin.delete_everything'}],excluded:['finance']})
@@ -1532,7 +1532,7 @@ test('semantic planner survives think blocks and loose tool shapes, retries once
   expect(result.exitCode).toBe(0)
 })
 
-test('planner-down local plan keeps exam ordinals: single, pair, compound invoice, absent reference', () => {
+for (const plannerDown of [true, false]) test('exam ordinals stay scoped when the planner '+(plannerDown ? 'fails' : 'omits ranks'), () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
@@ -1563,7 +1563,9 @@ test('planner-down local plan keeps exam ordinals: single, pair, compound invoic
       return facts
     }
     const ask=async question=>{
-      plannerReplies=['ليس JSON','ما زال ليس JSON']
+      plannerReplies=${plannerDown}
+        ? ['ليس JSON','ما زال ليس JSON']
+        : [JSON.stringify({tools:[{name:'exams.attempts'}],excluded:[]})]
       return composeCampusReply({desk:'exams-appeals',question},
         {desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'},undefined,
         {toolExecutor:executor,askerRole:'STUDENT'})
