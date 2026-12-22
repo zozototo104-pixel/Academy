@@ -69,6 +69,37 @@ test('campus phone without WebGL reaches both faculty services and returns to re
   await reachable(reception)
 })
 
+test('the library reading dialog exposes the material title as its accessible name', async ({ page }) => {
+  test.skip(!local, 'Use the isolated browser runner with synthetic library responses')
+  const id = 'reader-accessibility-fixture'
+  const title = 'مادة اختبار القارئ'
+  const excerpt = 'هذه فقرة اصطناعية من مادة الاختبار.'
+  const readRequests: string[][] = []
+  await page.route(/\/api\/public\/academic-research(?:\?|$)/, route =>
+    route.fulfill({ json: { submissions: [], pagination: { hasMoreSubmissions: false } } }))
+  await page.route(/\/api\/campus\/library(?:\?|$)/, async route => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: { items: [{ id, title, readable: true }], more: false, programs: [] } })
+      return
+    }
+    const body = new URLSearchParams(route.request().postData() ?? '')
+    readRequests.push(['id', 'kind', 'action', 'reader'].map(key => body.get(key) ?? ''))
+    await route.fulfill({ contentType: 'text/plain; charset=utf-8', body: excerpt })
+  })
+
+  await page.goto('/campus#directory', { waitUntil: 'domcontentloaded' })
+  await page.getByRole('button', { name: 'المكتبة العامة · الأبحاث والكتب وشروح الوحدات', exact: true }).tap()
+  const library = page.getByRole('dialog', { name: 'المكتبة العامة', exact: true })
+  await library.getByRole('button', { name: 'الكتب وشروح الوحدات', exact: true }).tap()
+  await library.getByRole('button', { name: 'مطالعة', exact: true }).tap()
+  const reader = page.getByRole('dialog', { name: title, exact: true })
+  await expect(reader.getByText(excerpt, { exact: true })).toBeVisible()
+  expect(readRequests).toEqual([[id, 'book', 'read', '1']])
+  await reader.getByRole('button', { name: 'رجوع', exact: true }).tap()
+  await expect(reader).toHaveCount(0)
+  await expect(library.getByRole('heading', { name: title, exact: true })).toBeVisible()
+})
+
 test('employee chat keeps its draft and in-flight reply when switching mobile tabs', async ({ page }) => {
   test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
   let reply!: () => void
