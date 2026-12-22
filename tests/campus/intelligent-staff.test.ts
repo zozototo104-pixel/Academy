@@ -1469,6 +1469,78 @@ test('semantic planner survives think blocks and loose tool shapes, retries once
   expect(result.exitCode).toBe(0)
 })
 
+test('planner-down local plan keeps exam ordinals: single, pair, compound invoice, absent reference', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let plannerReplies=[]; const executed=[]
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('مخطط دلالي')) return plannerReplies.shift()
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'حسب سجلك: '+tokens.join('؛ ')
+    }}))
+    const {composeCampusReply,examFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    const {makeCampusExamListSnapshot,resolveCampusExamTargets}=await import('./src/lib/campus-exam-conversation')
+    const fact=(examId,title,remaining)=>({examId,unitId:'u-'+examId,programId:'p',kind:'UNIT',semester:1,title,
+      attempts:{completed:3-remaining,maximum:3,remaining},gradeReviewPending:false,status:'BLOCKED',
+      blockedBy:'UNIT_WINDOW_ENDED',actionHint:'appeal'})
+    // Displayed أ/ب/ج; the current official record reordered to ج/أ/ب/د.
+    const displayed=[fact('e1','امتحان أ',2),fact('e2','امتحان ب',1),fact('e3','امتحان ج',3)]
+    const current=[displayed[2],displayed[0],displayed[1],fact('e4','امتحان د',0)]
+    const scope={actorId:'a',sessionId:'s',programId:'p',conversationId:'c',desk:'exams-appeals'}
+    let snapshot=makeCampusExamListSnapshot(scope,displayed)
+    const executor=async plan=>{
+      executed.push(plan)
+      const examTools=plan.tools.filter(t=>t.name.startsWith('exams.'))
+      const targets=resolveCampusExamTargets(scope,snapshot,current,examTools)
+      const facts=examFactsToTypedFacts(current,plan,targets)
+      if(plan.tools.some(t=>t.name==='finance.invoices'))
+        facts.push({type:'invoice',value:'فاتورتك بانتظار الدفع',source:'official-finance-record'})
+      return facts
+    }
+    const ask=async question=>{
+      plannerReplies=['ليس JSON','ما زال ليس JSON']
+      return composeCampusReply({desk:'exams-appeals',question},
+        {desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'},undefined,
+        {toolExecutor:executor,askerRole:'STUDENT'})
+    }
+    // Planner down, single ordinal: attempts belong to displayed ب only,
+    // never to the whole reordered current list.
+    const single=await ask('كم محاولة بقيت للامتحان الثاني؟')
+    assert.equal(single.source,'ai')
+    assert.deepEqual(executed.at(-1).tools.filter(t=>t.name.startsWith('exams.')),
+      [{name:'exams.attempts',ordinal:2}])
+    assert.match(single.answer,/امتحان ب.*المتبقي 1 من 3/)
+    assert.doesNotMatch(single.answer,/امتحان أ|امتحان ج|امتحان د/)
+    // Planner down, two ordinals: exactly the two targets, in order.
+    const pair=await ask('كم محاولة بقيت للأول والثاني؟')
+    assert.equal(pair.source,'ai')
+    assert.deepEqual(executed.at(-1).tools.filter(t=>t.name.startsWith('exams.')),
+      [{name:'exams.attempts',ordinal:1},{name:'exams.attempts',ordinal:2}])
+    assert.ok(pair.answer.indexOf('امتحان أ')<pair.answer.indexOf('امتحان ب'))
+    assert.doesNotMatch(pair.answer,/امتحان ج|امتحان د/)
+    // Compound: the available invoice answer survives beside ب.
+    const compound=await ask('كم محاولة بقيت للامتحان الثاني؟ وشو فاتورتي؟')
+    assert.equal(compound.source,'ai')
+    assert.ok(executed.at(-1).tools.some(t=>t.name==='finance.invoices'))
+    assert.ok(executed.at(-1).tools.some(t=>t.name==='exams.attempts'&&t.ordinal===2))
+    assert.match(compound.answer,/امتحان ب.*المتبقي 1 من 3/)
+    assert.match(compound.answer,/فاتورتك بانتظار الدفع/)
+    assert.doesNotMatch(compound.answer,/امتحان أ|امتحان ج|امتحان د/)
+    // No displayed-list reference: ask which exam, never substitute
+    // today's second item.
+    snapshot=null
+    const absent=await ask('كم محاولة بقيت للامتحان الثاني؟')
+    assert.deepEqual(executed.at(-1).tools.filter(t=>t.name.startsWith('exams.')),
+      [{name:'exams.attempts',ordinal:2}])
+    assert.match(absent.answer,/تحديد اسم الامتحان المقصود/)
+    assert.doesNotMatch(absent.answer,/امتحان أ|امتحان ب|امتحان ج|امتحان د/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
+
 test('same question differentiates admin student supervisor visitor guest graduate waiting suspended', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import {mock} from 'bun:test'

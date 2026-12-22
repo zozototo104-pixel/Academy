@@ -210,10 +210,16 @@ function mandatoryTools(query: Question, reply: Reply,
   const add = (name: CampusToolName) => {
     if (representation.excluded.includes(toolDomain(name)) ||
         representation.excluded.includes(name)) return
+    // Every mentioned exam target keeps its own call: «للأول والثاني»
+    // is the same tool twice, never one unranked call over the list.
+    if (name.startsWith('exams.') && representation.ordinals.length) {
+      for (const ordinal of representation.ordinals)
+        if (!tools.some(tool => tool.name === name && tool.ordinal === ordinal))
+          tools.push({ name, ordinal })
+      return
+    }
     if (tools.some(tool => tool.name === name)) return
-    const ordinal = name.startsWith('exams.') && representation.ordinals.length === 1
-      ? representation.ordinals[0] : undefined
-    tools.push({ name, ...(ordinal ? { ordinal } : {}) })
+    tools.push({ name })
   }
   if (representation.agenda) add('today.tasks')
   // Staff areas follow the desk/role, never a generic account summary.
@@ -275,12 +281,25 @@ function localSemanticPlan(query: Question, reply: Reply,
     'personal-meetings': ['meetings.schedule'],
   }
   for (const part of (reply.intent ?? '').split('+'))
-    for (const name of byIntent[part] ?? [])
-      if (!tools.some(tool => tool.name === name) &&
-          !representation.excluded.includes(toolDomain(name)) &&
-          !representation.excluded.includes(name)) tools.push({ name })
+    for (const name of byIntent[part] ?? []) {
+      if (representation.excluded.includes(toolDomain(name)) ||
+          representation.excluded.includes(name)) continue
+      // The intent's exam tool inherits the mentioned targets: dropping
+      // the ordinal here (حمود 2026-12-22) turned «الامتحان الثاني»
+      // into attempts for the whole current list once exams.list —
+      // the only call carrying the rank — was deduped away below.
+      const targets: (number | undefined)[] =
+        name.startsWith('exams.') && representation.ordinals.length
+          ? representation.ordinals : [undefined]
+      for (const ordinal of targets)
+        if (!tools.some(tool => tool.name === name && tool.ordinal === ordinal))
+          tools.push({ name, ...(ordinal ? { ordinal } : {}) })
+    }
+  // exams.list is redundant only for a target another exam tool already
+  // covers at the same rank (or an unranked list beside any exam tool).
   const deduped = tools.filter(tool => !(tool.name === 'exams.list' &&
-    tools.some(t => t.name.startsWith('exams.') && t.name !== 'exams.list')))
+    tools.some(t => t.name.startsWith('exams.') && t.name !== 'exams.list' &&
+      (t.ordinal === tool.ordinal || !tool.ordinal))))
   tools.length = 0; tools.push(...deduped)
   if (!tools.length &&
       !representation.excluded.includes('account') &&
@@ -1864,9 +1883,13 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       if (mandatory.length) {
         const merged = [...semanticPlan.tools]
         for (const tool of mandatory)
-          if (!merged.some(t => t.name === tool.name) &&
+          // Dedupe by tool + target: a second ranked call is a second
+          // exam, and a ranked exams.list is dropped only when another
+          // exam tool already covers that same rank.
+          if (!merged.some(t => t.name === tool.name && t.ordinal === tool.ordinal) &&
               !(tool.name === 'exams.list' &&
-                merged.some(t => t.name.startsWith('exams.'))) &&
+                merged.some(t => t.name.startsWith('exams.') &&
+                  (t.ordinal === tool.ordinal || !tool.ordinal))) &&
               !semanticPlan.excluded.includes(toolDomain(tool.name)) &&
               !semanticPlan.excluded.includes(tool.name)) merged.push(tool)
         semanticPlan = { ...semanticPlan, tools: merged.slice(0, 12),
