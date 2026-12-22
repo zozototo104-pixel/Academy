@@ -2713,11 +2713,14 @@ test('final audit: personal tuition balance is finance, never catalogue register
       'https://campus.invalid/api/campus/talk',{method:'POST',
         headers:{'content-type':'application/json'},body:JSON.stringify(body)}))
       assert.equal(res.status,200);return res.json()}
-    for(const question of ['كم باقي من خطة الرسوم؟','كم باقي علي من الرسوم؟','دفعت الرسوم ولا لسا؟']){
+    for(const question of ['كم باقي من خطة الرسوم؟','كم باقي علي من الرسوم؟']){
       const reply=await ask({desk:'finance-scholarships',question,programId:'p1'})
       assert.match(reply.answer,/590\\.00/,question+' :: '+reply.answer)
       assert.doesNotMatch(reply.answer,/اكتب اسم البرنامج|رسومه المنشورة/,question)
     }
+    const paid=await ask({desk:'finance-scholarships',question:'دفعت الرسوم ولا لسا؟',programId:'p1'})
+    assert.match(paid.answer,/غير مدفوعة/,paid.answer)
+    assert.doesNotMatch(paid.answer,/590\\.00|رسومه المنشورة/,paid.answer)
     const switched=await ask({desk:'finance-scholarships',
       question:'كم باقي من خطة الرسوم؟',programId:'p2'})
     assert.match(switched.answer,/465\\.00/,switched.answer)

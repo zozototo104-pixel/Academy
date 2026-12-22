@@ -1,3 +1,4 @@
+import { campusFinanceFocus } from '@/lib/campus-intents'
 import { countCampus, deskProfile } from '@/lib/campus-hub'
 import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, bareAmountFollowUp, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, directorCaseToTypedFacts, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
@@ -38,10 +39,21 @@ export async function POST(request: NextRequest) {
     const history = Array.isArray(body.history)
       ? body.history.filter((h: unknown): h is string => typeof h === 'string' && !!h.trim() && h.length <= 500).slice(-10)
       : undefined
-    const { context, reply } = await supervisorRecords(request,query,previous)
-    if (!reply) {
+    const { context, reply: baseReply } = await supervisorRecords(request,query,previous)
+    if (!baseReply) {
       return NextResponse.json({ error: 'هذا البرنامج غير متاح في جلستك. حدّث المقر واختر برنامجًا من القائمة.' }, { status: 403, headers })
     }
+    const financeFocus = context.role === 'STUDENT' &&
+      (query.programId ? context.programs.some(program => program.id === query.programId) : true)
+        ? campusFinanceFocus(query.question, previous ?? history?.at(-1), query.desk === 'finance-scholarships')
+        : undefined
+    if (financeFocus === 'clarify') {
+      return NextResponse.json({ desk: 'finance-scholarships', intent: 'unknown', source: 'records',
+        answer: 'تقصد مبلغ فاتورة، ولا المتبقي من خطة الرسوم؟', actions: [] }, { headers })
+    }
+    const reply = financeFocus ? { ...baseReply, desk: 'finance-scholarships' as const,
+      intent: 'payment-history', answer: '',
+      actions: [{ label: 'عرض سجل المدفوعات', href: '/dashboard?tab=payments' }] } : baseReply
     // Provider selection follows the platform settings. Account records stay here.
     const office=body.desk==='faculty-exams'?'faculty-exams':query.desk
     const restricted=()=>({voice:false,ai:false,faq:[],instructions:''})
@@ -77,7 +89,7 @@ export async function POST(request: NextRequest) {
     let agendaReadFailed = false
     let financeAccessDenied = false
     const result = profile?.ai!==false && target?.ai!==false
-      ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings,
+      ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings, financeFocus,
           history, deadlineMs, askerRole: context.role ?? null,
           askerIdentity: { role: context.role ?? null,
             programs: askerPrograms.map(p=>({title:p.title,state:p.state ?? null,
@@ -104,7 +116,7 @@ export async function POST(request: NextRequest) {
                     value:'تعذّرت قراءة مهام اليوم، فلا أستطيع تأكيد وجود تذكيرات أو عدمها الآن.'}]
                 })
               : []
-            const adapter = typedFactsFromAuthorizedReply(reply, plan)
+            const adapter = financeFocus ? [] : typedFactsFromAuthorizedReply(reply, plan)
             const wantsExams = !!query.programId && !plan.excluded.includes('exams') &&
               plan.tools.some(tool => tool.name.startsWith('exams.'))
             const wantsSupport = !plan.excluded.includes('support') &&
@@ -172,7 +184,12 @@ export async function POST(request: NextRequest) {
                   .then(m => m.readCampusFinanceFacts(query.programId))
               : null
             financeAccessDenied ||= financeRead?.status === 'not_accessible'
-            const financeFacts = financeRead ? financeFactsToTypedFacts(financeRead, plan) : []
+            const financeFacts = financeRead?.status === 'ok' && financeFocus === 'due-date'
+              ? [{ type: 'invoice_status', source: 'official-finance-record',
+                  value: 'موعد استحقاق مؤكد غير متاح في سجل الفواتير المعروض؛ لا أقدر أحدّد مبلغًا مستحقًا اليوم من هذا السجل' }]
+              : financeFocus === 'plan' && financeRead?.status === 'ok'
+                ? []
+                : financeRead ? financeFactsToTypedFacts(financeRead, plan) : []
             // A failed official read must not erase the authorized
             // context card already read for this same session/program:
             // keep it beside the honest unreadable line. A denied read
@@ -249,6 +266,7 @@ export async function POST(request: NextRequest) {
             // failures in either financial source. Keep independently
             // authorized typed facts, not legacy/unclassified card prose.
             const tuitionPlanFacts = !financeAccessDenied &&
+              (!financeFocus || financeFocus === 'plan') &&
               (wantsFinance || wantsInstallments) && context.role === 'STUDENT'
               ? await import('@/lib/campus-context')
                   .then(m => m.readCampusContext(query.programId, false, false, 'تقسيط'))
@@ -256,12 +274,19 @@ export async function POST(request: NextRequest) {
                     planContext.cards
                       .filter(card => card.label === 'خطة الرسوم والتقسيط' &&
                         (!query.programId || card.programId === query.programId))
-                      .map(card => ({ type: 'tuition_plan', source: 'official-tuition-plan',
-                        value: 'خطة رسوم «' + card.title + '»: ' +
-                          (card.detail.split(' · ').find(part => /المتبقي/.test(part)) ?? card.detail) })))
+                      .map(card => {
+                        const balance = card.detail.split(' · ').find(part => /المتبقي/.test(part))
+                        return { type: 'tuition_plan', source: 'official-tuition-plan',
+                          value: 'خطة رسوم «' + card.title + '»: ' + (balance ??
+                            (financeFocus ? 'لا يتوفر رصيد متبقٍ مؤكد من سجل الخطة الآن' : card.detail)) }
+                      }))
                   .catch(() => [{ type: 'tuition_plan', source: 'official-tuition-plan',
                     value: 'تعذّرت قراءة ملخص خطة الرسوم حاليًا، فلا أستطيع تأكيد المتبقي من السجل الآن' }])
               : []
+            if (financeFocus === 'plan' && financeRead?.status === 'ok' && !tuitionPlanFacts.length) {
+              tuitionPlanFacts.push({ type: 'tuition_plan', source: 'official-tuition-plan',
+                value: 'لا يظهر رصيد مؤكد لخطة الرسوم في النطاق المختار' })
+            }
             const supervisionFacts = wantsSupervision
               ? supervisionFactsToTypedFacts(
                   await import('@/lib/campus-supervision-facts')

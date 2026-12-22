@@ -1,3 +1,4 @@
+import type { CampusFinanceFocus } from '@/lib/campus-intents'
 import { agendaIntent } from './campus-today-dialogue'
 import { visits } from './campus-intents'
 import { responsibilities } from './campus-specialties'
@@ -73,7 +74,7 @@ export type CampusTypedFact = { type: string; value: string; source: string; ref
 export type CampusToolExecutor = (plan: CampusSemanticPlan) => Promise<CampusTypedFact[]>
 export type CampusAskerProgram = { title: string; state?: string | null; studyMode?: string | null; note?: string | null; applicantOnly?: boolean }
 export type CampusAskerIdentity = { role?: string | null; programs?: CampusAskerProgram[]; selectedProgramTitle?: string | null }
-export type ComposeOptions = { privateValues?: (string | null | undefined)[]; displayHeadings?: (string | null | undefined)[]; history?: string[]; deadlineMs?: number; toolExecutor?: CampusToolExecutor; askerRole?: string | null; askerState?: string | null; askerProgram?: string | null; askerIdentity?: CampusAskerIdentity | null }
+export type ComposeOptions = { financeFocus?: Exclude<CampusFinanceFocus, 'clarify'>; privateValues?: (string | null | undefined)[]; displayHeadings?: (string | null | undefined)[]; history?: string[]; deadlineMs?: number; toolExecutor?: CampusToolExecutor; askerRole?: string | null; askerState?: string | null; askerProgram?: string | null; askerIdentity?: CampusAskerIdentity | null }
 
 const toolDomain = (name: string) => name.split('.')[0]
 // A bare amount follow-up («طيب قديش؟») inherits only the immediately
@@ -2111,7 +2112,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
               !semanticPlan.excluded.includes(tool.name)) merged.push(tool)
         semanticPlan = { ...semanticPlan, tools: merged.slice(0, 12),
           ...(semanticPlan.unsupportedOrdinal ? {} : { clarification: undefined }) }
-      } else if (!semanticPlan.tools.length && !semanticPlan.clarification &&
+      } else if (!options.financeFocus && !semanticPlan.tools.length && !semanticPlan.clarification &&
           !semanticPlan.unsupportedOrdinal) {
         return { ...reply, source: 'records',
           answer: 'حدّد الموضوع الذي تريد معرفته حتى أجيبك من سجلك مباشرة.' }
@@ -2159,6 +2160,10 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         // compound question the supported parts still answer first.
         if (!semanticPlan.tools.length) return { ...reply, source: 'records', answer: semanticPlan.clarification }
         ordinalClarification = semanticPlan.clarification
+      }
+      if (options.financeFocus && askerRole === 'STUDENT') {
+        // Keep the narrow official finance scope regardless of planner noise.
+        semanticPlan = { tools: [{ name: 'finance.invoices' }], excluded: [] }
       }
       if (semanticPlan.clarification && !semanticPlan.tools.length &&
           !(/امتحان|اختبار|محاول|التماس/.test(semanticPlan.clarification) &&

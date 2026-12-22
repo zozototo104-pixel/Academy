@@ -1,0 +1,84 @@
+import { expect, test } from 'bun:test'
+
+test('personal finance focuses the selected ledger without confusing plan balance and invoice', () => {
+  const run = Bun.spawnSync([process.execPath, '-e', `
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+    const programs = [
+      { id: 'p1', title: 'برنامج متشابه', state: 'active', studyMode: 'HUMAN_LECTURER' },
+      { id: 'p2', title: 'برنامج متشابه', state: 'active', studyMode: 'AI_SELF_STUDY' },
+    ]
+    const cards = programs.map((p, i) => ({
+      programId: p.id, desk: 'finance-scholarships', title: p.title,
+      label: 'خطة الرسوم والتقسيط', href: '/dashboard?tab=payments',
+      detail: 'المسدّد أو المعفى 610 من 1200 دولار · المتبقي '+(i === 0 ? '590' : '465')+' دولار',
+    }))
+    const context = { role: 'STUDENT', name: 'Synthetic', programs, cards }
+    let paymentReads = 0, installmentReads = 0, planReads = 0, namedRole = 'STUDENT'
+    mock.module('next/server', () => ({ NextRequest: Request, NextResponse: Response }))
+    mock.module('@/lib/campus-context', () => ({ readCampusContext: async () => { planReads++; return context } }))
+    mock.module('@/lib/campus-hub', () => ({
+      deskProfile: async () => ({ ai: true, voice: false, faq: [] }), countCampus: async () => {},
+    }))
+    mock.module('@/lib/campus-rate-limit', () => ({ campusRateLimitResponse: async () => null }))
+    mock.module('@/lib/supervisor-records', () => ({ supervisorRecords: async (_request, query, previous) => {
+      const { answerCampusQuestion } = await import('./src/lib/campus-talk')
+      const c = { ...context, role: namedRole }
+      return { context: c, reply: answerCampusQuestion(query, c, previous) }
+    } }))
+    mock.module('@/lib/campus-finance-facts', () => ({ readCampusFinanceFacts: async programId => {
+      paymentReads++
+      return { status: 'ok', scope: 'program', truncated: false, invoices: programId === 'p1' ? [{
+        invoiceNo: 'QA-P1', purpose: 'TUITION', programId, paymentStatus: 'UNPAID',
+        proofStatus: null, amountCents: 12300, currency: 'USD', refundStatus: null,
+      }] : [] }
+    } }))
+    mock.module('@/lib/campus-installment-facts', () => ({ readCampusInstallmentFacts: async () => {
+      installmentReads++; return { status: 'ok', scope: 'program', truncated: false, requests: [] }
+    } }))
+    mock.module('@/lib/campus-catalog-facts', () => ({ readCampusCatalogFacts: async () => {
+      throw Error('personal focused query should not buy a public catalogue read')
+    } }))
+    mock.module('@/lib/platform-agent', () => ({
+      buildCampusPublicKnowledge: async () => '', buildPlatformAgentSystem: () => 'اختبار',
+    }))
+    mock.module('@/lib/text-ai', () => ({ textAiComplete: async options => {
+      if (options.system.includes('مخطط دلالي')) return 'unexpected planner text'
+      const tokens = [...options.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m => m[0])
+      return 'حسب السجل: '+tokens.join('؛ ')+'.'
+    } }))
+    const { POST } = await import('./src/app/api/campus/talk/route')
+    async function ask(question, programId = 'p1', history = []) {
+      const r = await POST(new Request('https://campus.invalid/api/campus/talk', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ desk: 'finance-scholarships', question, programId, history }),
+      }))
+      assert.equal(r.status, 200, question)
+      return r.json()
+    }
+    const all = [
+      ['plan1', await ask('كم باقي من خطة الرسوم؟'), /590/, /123|اسم البرنامج|قيود التقسيط/],
+      ['plan2', await ask('كم باقي علي من الرسوم؟', 'p2'), /465/, /590|123|اسم البرنامج/],
+      ['invoice-only', await ask('كم مبلغ الفاتورة فقط؟'), /123\\.00/, /590|التقسيط/],
+      ['invoice-without-details', await ask('كم قيمة الفاتورة بدون تفاصيل ثانية؟'), /123\\.00/, /590|التقسيط/],
+      ['missing-invoice', await ask('كم قيمة الفاتورة فقط؟', 'p2'), /لا تظهر.*فواتير/, /465|590|123|التقسيط/],
+      ['due-today', await ask('قديش لازم أدفع اليوم بالضبط؟'), /موعد استحقاق.*(?:غير|لا)/, /590|123|465/],
+      ['due-date', await ask('متى موعد استحقاق الفاتورة؟'), /موعد استحقاق.*(?:غير|لا)/, /590|123|465/],
+      ['payment-status', await ask('دفعت الرسوم ولا لسا؟'), /غير مدفوعة/, /590|اسم البرنامج/],
+      ['new-thread', await ask('طيب قديش؟', 'p2'), /تقصد|أي مبلغ/, /590|123|465|ما طابقت/],
+      ['compound', await ask('كم مبلغ الفاتورة وكم باقي من خطة الرسوم؟'), /123\\.00[\\s\\S]*590|590[\\s\\S]*123\\.00/, /اسم البرنامج/],
+    ]
+    const bad = all.flatMap(([key, result, yes, no]) => !yes.test(result.answer) || no.test(result.answer) ? [{key, answer: result.answer}] : [])
+    assert.deepEqual(bad, [])
+    assert.ok(paymentReads)
+    assert.ok(planReads)
+    assert.ok(installmentReads, 'compound routing keeps normal finance tools')
+    const before = paymentReads
+    namedRole = 'SUPERVISOR'
+    const staff = await ask('كم مبلغ الفاتورة فقط؟')
+    assert.doesNotMatch(staff.answer, /123|590/)
+    assert.equal(paymentReads, before)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (run.exitCode) throw Error(run.stderr.toString())
+  expect(run.exitCode).toBe(0)
+})

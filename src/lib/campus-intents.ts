@@ -74,3 +74,34 @@ export function asksGradeReview(question: string) {
   return /اعتراض|اعترض|مراجع|التماس/.test(text) && /درج|علام|نتيج|تصحيح/.test(text) &&
     !/واجب|تكليف|تقسيط|استرداد/.test(text)
 }
+
+// A narrow record question must not mix an issued bill, the overall
+// study plan, and what is due today. Compound questions keep their
+// ordinary multi-source routing. The server applies this only for the
+// authenticated student and never takes facts from chat history.
+export type CampusFinanceFocus = 'invoice' | 'plan' | 'due-date' | 'clarify'
+
+export function campusFinanceFocus(
+  question: string, previous: string | undefined, inFinanceDesk: boolean,
+): CampusFinanceFocus | undefined {
+  const bareAmount = /^(?:طيب\s*)?(?:قديش|كم|بكم|كام)(?:\s+(?:عليا|علي|المبلغ|المتبقي|المستحق))?[؟?!. ]*$/
+  if (bareAmount.test(question.trim())) {
+    if (!previous?.trim()) return inFinanceDesk && /^(?:طيب\s*)?(?:قديش|كم|بكم|كام)[؟?!. ]*$/.test(question.trim())
+      ? 'clarify' : undefined
+    if (bareAmount.test(previous.trim())) return undefined
+    return campusFinanceFocus(previous, undefined, false)
+  }
+  const text = question.normalize('NFKC').replace(/[أإآٱ]/g, 'ا').replace(/[ً-ْـٰ]/g, '')
+  if (/،|؛|[؟?].+|و(?:شو|ايش|كم|قديش|متى|متي|كيف|ليش|هل)\s|وال(?:منح|تقسيط|اقساط|محاضر|امتحان|شهاد|قبول|فاتور|خطة)/.test(text))
+    return undefined
+  const bill = /فاتور|فواتير/.test(text)
+  const plan = /خط[ةه] (?:ال)?رسوم|(?:باقي|متبقي|تبقى|ضايل|المتبقي).{0,20}الرسوم/.test(text)
+  if ((bill && plan) || /منح|اعفا|تقسيط|اقساط|استرداد/.test(text)) return undefined
+  if ((bill && /موعد استحقاق|متى تستحق|متي تستحق|موعد السداد|متى ادفع|متي ادفع/.test(text)) ||
+      (/اليوم/.test(text) && /استحق|مستحق|لازم ادفع|المطلوب (?:ادفع|دفع)/.test(text)))
+    return 'due-date'
+  if (plan) return 'plan'
+  if (bill && /كم|قديش|مبلغ|قيم[ةه]|فقط|بدون تفاصيل|بس/.test(text)) return 'invoice'
+  if (/^(?:هل )?دفعت (?:ال)?رسوم.*(?:لسا|لا|بعد|ام لا|ولا)/.test(text)) return 'invoice'
+  return undefined
+}
