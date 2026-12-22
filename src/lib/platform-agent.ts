@@ -613,8 +613,8 @@ function isCampusPublicProgram(program: {
   )
 }
 
-// Public-only campus catalogue for the external explainer. Never reads payment
-// methods, prices, enrollment counts, draft/unapproved units, closed or QA programs.
+// Send programme catalogue metadata only. A public programme does not
+// make its attached study materials public; campus resolves them separately.
 export async function buildCampusPublicKnowledge(query: string): Promise<string> {
   try {
     const rows = await db.program.findMany({
@@ -626,30 +626,15 @@ export async function buildCampusPublicKnowledge(query: string): Promise<string>
         titleAr: true,
         titleEn: true,
         category: true,
-        hours: true,
         active: true,
         registrationStatus: true,
         admissionRules: true,
         description: true,
-        learningPlan: { select: { deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true } },
-        books: {
-          where: { program: publicCurriculumProgram },
-          orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }],
-          take: 6,
-          select: { title: true, titleEn: true, author: true },
-        },
-        units: {
-          where: { program: publicCurriculumProgram, status: 'APPROVED' },
-          orderBy: [{ semester: 'asc' }, { order: 'asc' }],
-          take: 6,
-          select: { title: true, semester: true },
-        },
       },
     }).catch(() => [])
 
     const publicRows = (rows as any[])
       .filter((row) => isCampusPublicProgram(row))
-      .map((row) => hasRestrictedCurriculum(row.learningPlan) ? { ...row, books: [], units: [] } : row)
       .map((program) => ({ program, score: scoreCatalogProgram(program, query) }))
       .sort((a, b) =>
         (b.score - a.score) ||
@@ -662,13 +647,7 @@ export async function buildCampusPublicKnowledge(query: string): Promise<string>
     if (!selected.length) return ''
 
     const lines = selected.map(({ program: p }, index) => {
-      const books = p.books?.length
-        ? ` مراجع منشورة: ${p.books.slice(0, 4).map((b: any) => `«${b.title || b.titleEn}»${b.author ? ` — ${b.author}` : ''}`).join('، ')}.`
-        : ''
-      const units = p.units?.length
-        ? ` وحدات معتمدة: ${p.units.slice(0, 4).map((u: any) => u.title).join('، ')}.`
-        : ''
-      return `${index + 1}. ${p.titleAr || p.titleEn}${p.titleEn ? ` (${p.titleEn})` : ''} — ${p.category || 'برنامج أكاديمي'}.\n   الوصف: ${compactText(p.description, 220) || 'غير متاح'}${books}${units}`
+      return `${index + 1}. ${p.titleAr || p.titleEn}${p.titleEn ? ` (${p.titleEn})` : ''} — ${p.category || 'برنامج أكاديمي'}.\n   الوصف: ${compactText(p.description, 220) || 'غير متاح'}`
     }).join('\n')
 
     return 'فهرس البرامج العامة المفتوحة للتقديم حاليًا (للتوضيح العام فقط؛ الرسوم والبيانات الشخصية يعرضها الخادم وحده):\n' + lines

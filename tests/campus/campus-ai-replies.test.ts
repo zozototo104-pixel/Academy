@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 
-test('buildCampusPublicKnowledge excludes closed, QA, generic, unapproved units, restricted books, prices, and payment details', () => {
+test('buildCampusPublicKnowledge excludes closed, QA, generic, all book and unit rows, prices, and payment details', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
@@ -117,16 +117,17 @@ test('buildCampusPublicKnowledge excludes closed, QA, generic, unapproved units,
 
     assert.equal(capturedWhere.where.active, true)
     assert.equal(capturedWhere.where.registrationStatus, 'OPEN')
-    assert.equal(capturedWhere.select.units.where.status, 'APPROVED')
+    assert.equal(capturedWhere.select.books, undefined)
+    assert.equal(capturedWhere.select.units, undefined)
     assert.equal(capturedWhere.select.price, undefined)
     assert.equal(capturedWhere.select._count, undefined)
     assert.ok(out.includes('الماجستير العام المفتوح'))
-    assert.ok(out.includes('كتاب الإدارة المنشور'))
-    assert.ok(out.includes('وحدة التخطيط المعتمدة'))
+    assert.ok(out.includes('برنامج إداري عام منشور للجميع.'))
     assert.ok(out.includes('برنامج دفعة مقيّدة'))
     for (const forbidden of [
       'QA_SECRET_PROGRAM', 'QA_SANDBOX_SECRET', 'CLOSED_RESEARCHER_SECRET',
       'GENERIC_TRACK_SECRET', 'RESTRICTED_BOOK_SECRET', 'RESTRICTED_UNIT_SECRET',
+      'كتاب الإدارة المنشور', 'وحدة التخطيط المعتمدة', 'Published Book', 'مؤلف عام',
       '999', '123', 'USDT', 'Binance', 'IBAN', 'دولار',
     ]) {
       assert.ok(!out.includes(forbidden), 'unexpected leak: ' + forbidden)
