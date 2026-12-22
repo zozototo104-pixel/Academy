@@ -224,6 +224,13 @@ function mandatoryTools(query: Question, reply: Reply,
     tools.push({ name })
   }
   if (representation.agenda) add('today.tasks')
+  // A supervisor's day is his assigned roster and its pending work, at
+  // any desk: without the official supervision record the composer
+  // invented «ما يقارب 0 طالب» at reception (live 2026-12-22) while his
+  // own office counted his real students. The count comes from the
+  // record or not at all.
+  if (representation.agenda && askerRole === 'SUPERVISOR')
+    add('supervisor.students')
   // Staff areas follow the desk/role, never a generic account summary.
   const intents = (reply.intent ?? '').split('+')
   if (askerRole === 'ADMIN' && (intents.includes('monitor') ||
@@ -274,8 +281,9 @@ function mandatoryTools(query: Question, reply: Reply,
 }
 
 function localSemanticPlan(query: Question, reply: Reply,
-  representation: ReturnType<typeof semanticRepresentation>): CampusSemanticPlan {
-  const tools = mandatoryTools(query, reply, representation)
+  representation: ReturnType<typeof semanticRepresentation>,
+  askerRole?: string | null): CampusSemanticPlan {
+  const tools = mandatoryTools(query, reply, representation, askerRole)
   const byIntent: Record<string, CampusToolName[]> = {
     attempts: ['exams.attempts'], appeal: ['exams.list', 'exams.appeal_eligibility'],
     'exam-records': ['exams.list'], pay: ['finance.invoices'],
@@ -1944,7 +1952,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       }
       // Only a planner that never produced a plan degrades locally; a
       // valid empty plan (refused topic only) keeps its meaning below.
-      if (!semanticPlan) semanticPlan = localSemanticPlan(query, reply, representation)
+      if (!semanticPlan) semanticPlan = localSemanticPlan(query, reply, representation, askerRole)
       // A valid planner can omit the target. Keep explicitly requested
       // ranks instead of letting an unranked exam call read the whole list.
       if (representation.ordinals.length) {
@@ -2022,7 +2030,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       }
       if (!semanticPlan.tools.length &&
           (!semanticPlan.clarification || semanticPlan.unsupportedOrdinal))
-        semanticPlan = localSemanticPlan(query, reply, representation)
+        semanticPlan = localSemanticPlan(query, reply, representation, askerRole)
       libraryExcluded = semanticPlan.excluded.includes('library')
       // A lesson explanation may only come from the structured library
       // source, whose current-edition and exam-lock guards are final.
@@ -2147,7 +2155,16 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     // model not to show internal codes — both fight the masked-token
     // contract and bloat a private/staff status reply. Only public-topic
     // intents keep it; staff/monitor record replies get the focused prompt.
-    const catalogReply = !['staff','monitor'].includes(reply.intent ?? '')
+    // A personal agenda or certificate-status answer speaks from the
+    // asker's record alone: the general catalog in front of it made a
+    // graduate's «شو حالة شهادتي؟» open with general issuance conditions
+    // before his own status (live 2026-12-22), and its numbers licensed
+    // invented counts in prose. Public-topic questions keep the catalog.
+    const personalRecordReply = typedFacts?.some(fact =>
+      fact.type === 'today_tasks' || fact.type === 'certificate_status' ||
+      fact.type === 'supervisor_students') ?? false
+    const catalogReply = !['staff','monitor'].includes(reply.intent ?? '') &&
+      !personalRecordReply
     const catalog = catalogReply ? await buildCampusPublicKnowledge(topic).catch(() => '') : ''
     if (Date.now() >= deadlineMs) { logCampusReplyFailure('campus_deadline'); return { ...fallback, failureReason: 'campus_deadline' as const } }
     const agent = reply.intent === 'certificates' ? 'CERTIFICATES' : specialists[reply.desk]
@@ -2159,6 +2176,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       'الحقائق المزودة هي مصدرك الوحيد عن حالة السائل. لا تخترع حقيقة ولا رقمًا ولا اسمًا ولا موعدًا، ولا تدّعِ تنفيذ إجراء. إن غابت معلومة من الحقائق قل صراحة إنها غير ظاهرة في السجل بدل اختراعها.',
       'كل رمز يمثل بندًا محميًا كاملاً. صغ الرد حسب الموضوع، واستخدم كل رمز مطلوب مرة واحدة وبترتيب منطقي يناسب أجزاء السؤال. دون تخمين نتيجة أو رقم أو رابط أو تكرار نص البند.',
       'لا تكرر معلومة، ولا تضف بطاقات أو مواضيع لم يسأل عنها، واختصر على قد السؤال. إن كان في الحقائق خطوة عملية تالية اذكرها أخيرًا بجملة واحدة.',
+      'ابدأ بحالة السائل من سجله مباشرة ولا تسبقها بشرح عام أو شروط عامة إلا إن سأل عنها صراحة. لا تذكر اسم مزود أو نموذج ذكاء أبدًا، ولا تكتب رابطًا أو عنصرًا نائبًا مثل [رابط]؛ الوجهة الحقيقية زر إجراء أسفل الرد.',
       signedIn
         ? 'السائل مسجل دخوله بدوره (' + askerRole + ') والحقائق من سجله هو؛ لا تطلب منه تسجيل الدخول أبدًا ولا تحيله لسجل أو قائمة خارج الحقائق المزودة.'
         : 'السائل زائر بلا حساب؛ أجبه كزائر من المعلومات العامة المزودة ولا تطلب منه تسجيل الدخول ليعرف جواب سؤاله العام.',
@@ -2196,6 +2214,17 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       } catch (error) { fail(providerFailure(error, deadlineMs), attempt); continue }
       if (!composed || composed.length > (wide ? 1800 : Math.max(1000, Math.min(1600, factsText.length + 500)))) { fail('invention_rejected', attempt); continue }
       if (/شرح إضافي|من إدارة المكتب/.test(composed)) { fail('invention_rejected', attempt); continue }
+      // The asker never sees who composed the reply or a placeholder
+      // where a link should be: a graduate's answer carried
+      // «[رابط لم يظهر] (DeepSeek - تمت المعالجة بواسطة ذكاء اصطناعي
+      // سحابي)» live 2026-12-22. Provider/model names, attribution
+      // tails and bracketed placeholders are rejected and retried; a
+      // real destination is an action button, never prose. An
+      // approximate count («ما يقارب 0 طالب») is likewise invented —
+      // known counts live inside the masked record facts.
+      const proseOnly = composed.replace(/\{\{F\d+\}\}/g, '')
+      if (/\[(?:رابط|link)[^\]]*\]|رابط لم يظهر|تمت المعالجة بواسطة|بواسطة ذكاء اصطناعي|ما يقارب|تقريبًا\s*[0-9٠-٩]|\b(?:DeepSeek|Gemini|Groq|Qwen|OpenRouter|APINEX|OpenAI|ChatGPT|Claude|Anthropic|Llama|Mistral)\b/i
+        .test(proseOnly)) { fail('invention_rejected', attempt); continue }
       // Sound phrasing: never demand login from a signed-in asker, and
       // never answer a visitor's general question with a login demand.
       if (/(?:سجّ?ل|سجل|تسجيل) (?:الدخول|دخول)/.test(composed.replace(/\{\{F\d+\}\}/g, ''))) { fail('invention_rejected', attempt); continue }

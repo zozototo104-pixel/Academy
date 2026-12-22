@@ -2304,3 +2304,72 @@ test('every account identity reaches every desk with its own program states', ()
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('supervisor agenda reads his roster at reception; provider names, placeholders and general certificate preamble never reach the asker', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let mode='supervisor', count=3, composeCalls=0
+    const plans=[], sent=[]
+    mock.module('@/lib/platform-agent',()=>({
+      buildCampusPublicKnowledge:async()=>'CATALOG_GENERAL 0',
+      buildPlatformAgentSystem:()=>'CATALOG_SYSTEM الشروط العامة لإصدار شهادة',
+    }))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      sent.push(opts.system+'\\n'+opts.history[0].text)
+      if(opts.system.includes('مخطط دلالي'))
+        return JSON.stringify({tools:[{name:mode==='cert'?'certificates.status':'today.tasks'}],excluded:[]})
+      composeCalls++
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      if(mode==='supervisor' && composeCalls===1)
+        return 'أنت مسؤول عن الإشراف على ما يقارب 0 طالب اليوم: '+tokens.join(' ثم ')
+      if(mode==='graduate' && composeCalls===1)
+        return 'حالتك من سجلك: '+tokens.join(' ثم ')+' ابدأ من هنا: [رابط لم يظهر] (DeepSeek - تمت المعالجة بواسطة ذكاء اصطناعي سحابي)'
+      return 'من سجلك مباشرة: '+tokens.join(' ثم ')
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const executor=async plan=>{
+      plans.push(plan.tools.map(t=>t.name))
+      const facts=[]
+      if(plan.tools.some(t=>t.name==='today.tasks'))
+        facts.push({type:'today_tasks',value:'عليك متابعة مجدولة اليوم',source:'official-today-record'})
+      if(plan.tools.some(t=>t.name==='supervisor.students'))
+        facts.push({type:'supervisor_students',value:'نطاق إشرافك: '+count+' طالب حالي',source:'official-supervision-record'})
+      if(plan.tools.some(t=>t.name==='certificates.status'))
+        facts.push({type:'certificate_status',value:'شهادة إتمام برنامج في «برنامج الخريج»: بحاجة إلى مراجعة رسمية قبل إتاحتها في سجلك',source:'official-certificate-record'})
+      return facts
+    }
+    const supervisor=await composeCampusReply(
+      {desk:'reception',question:'شو علي اليوم؟'},
+      {desk:'reception',intent:'today',actions:[],answer:'جاهز'},undefined,
+      {askerRole:'SUPERVISOR',askerIdentity:{role:'SUPERVISOR',programs:[]},toolExecutor:executor})
+    assert.ok(plans[0].includes('supervisor.students'),JSON.stringify(plans))
+    assert.equal(supervisor.source,'ai')
+    assert.match(supervisor.answer,/3 طالب حالي/)
+    assert.doesNotMatch(supervisor.answer,/ما يقارب|0 طالب/)
+    count=5; composeCalls=0
+    const swapped=await composeCampusReply(
+      {desk:'reception',question:'شو علي اليوم؟'},
+      {desk:'reception',intent:'today',actions:[],answer:'جاهز'},undefined,
+      {askerRole:'SUPERVISOR',askerIdentity:{role:'SUPERVISOR',programs:[]},toolExecutor:executor})
+    assert.match(swapped.answer,/5 طالب حالي/)
+    assert.doesNotMatch(swapped.answer,/3 طالب حالي/)
+    mode='graduate'; composeCalls=0
+    const graduate=await composeCampusReply(
+      {desk:'reception',question:'شو علي اليوم؟'},
+      {desk:'reception',intent:'today',actions:[],answer:'جاهز'},undefined,
+      {askerRole:'STUDENT',askerIdentity:{role:'STUDENT',programs:[{title:'برنامج الخريج',state:'GRADUATED'}]},toolExecutor:executor})
+    assert.equal(graduate.source,'ai')
+    assert.doesNotMatch(graduate.answer,/DeepSeek|رابط لم يظهر|\\[رابط/)
+    mode='cert'; composeCalls=0; sent.length=0
+    const cert=await composeCampusReply(
+      {desk:'research',question:'شو حالة شهادتي؟'},
+      {desk:'research',intent:'certificates',actions:[],answer:'جاهز'},undefined,
+      {askerRole:'STUDENT',askerIdentity:{role:'STUDENT',programs:[{title:'برنامج الخريج',state:'GRADUATED'}]},toolExecutor:executor})
+    assert.equal(cert.source,'ai')
+    assert.match(cert.answer,/بحاجة إلى مراجعة رسمية/)
+    assert.doesNotMatch(sent.join('\\n'),/CATALOG_GENERAL|CATALOG_SYSTEM/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
