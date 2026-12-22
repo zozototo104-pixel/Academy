@@ -181,7 +181,10 @@ test('/api/campus/talk composes one masked AI answer for every role; PII is cut,
         if(input.system.includes('مخطط دلالي')) return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
         assert.equal(input.confirmedFreeOnly, undefined)
         assert.equal(input.storedFreeRankingOnly, undefined)
-        assert.ok(!/987|PRIVATE_NAME|رقم هويتي/.test(JSON.stringify(input)))
+        // Privacy covers the prose sent to the provider (system+history),
+        // not numeric call metadata: deadlineMs can contain «987» by
+        // chance and must not masquerade as a leaked private value.
+        assert.ok(!/987|PRIVATE_NAME|رقم هويتي/.test(JSON.stringify({ system: input.system, history: input.history })))
         const tokens=[...input.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
         return llmReply+(tokens.length?' '+tokens.join(' '):'')
       },
