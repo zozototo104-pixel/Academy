@@ -94,6 +94,22 @@ export function staffInvoiceOnly(question: string, previous?: string): boolean {
   return /^(?:(?:طيب )?(?:كم|قديش|كام)(?: عدد)?|عدد|(?:ما|شو|ايش) (?:هي )?(?:حاله|وضع)) (?:ال)?(?:فاتوره|فواتير)(?: (?:الطلاب|طلابي|طلابي المعينين|لطلابي|في المنصه|عندنا|المستحقه|غير (?:ال)?(?:مسدده|مدفوعه)|(?:ال)?معلقه|فقط|بس))*$/.test(text)
 }
 
+export type StaffInvoiceCompanion = 'admissions' | 'assigned-students'
+export function staffInvoiceCountPair(question: string, role: string): StaffInvoiceCompanion | undefined {
+  const parts = question.normalize('NFKC').replace(/[أإآٱ]/g, 'ا').replace(/[ً-ْـٰ]/g, '')
+    .trim().split(/\s*[؟?،؛]\s*و\s*|\s+و(?=(?:كم|قديش|كام)\s)/)
+  if (parts.length !== 2) return
+  const [invoice, other] = staffInvoiceOnly(parts[0]) ? parts : [parts[1], parts[0]]
+  if (!staffInvoiceOnly(invoice)) return
+  const text = other.replace(/ة/g, 'ه').replace(/[؟?!. ]+$/, '').trim()
+  if (role === 'ADMIN' &&
+      /^(?:كم|قديش|كام)(?: عدد)? (?:طلب(?:ات)? (?:ال)?(?:التحاق|قبول)|طلبات الالتحاق)(?: (?:عندنا|المعلقه|قيد المراجعه|بانتظار المراجعه))?$/.test(text))
+    return 'admissions'
+  if (role === 'SUPERVISOR' &&
+      /^(?:كم|قديش|كام)(?: عدد)? (?:طلابي|الطلاب(?: المعي[نّ]+ين)?|طالب)(?: (?:المعي[نّ]+ين|الي|عندي|حاليا))*$/.test(text))
+    return 'assigned-students'
+}
+
 // Physical directions are not a retrieval request. For standalone
 // searches/explanations keep the question on the authorized reader.
 function explicitLibraryRequest(question: string, reply: Reply): 'library.search' | 'library.explain' | undefined {
@@ -1718,7 +1734,7 @@ export type CampusAdminTransactionsRead =
   | { status: 'not_accessible' } | { status: 'unavailable' }
 
 export function adminTransactionsToTypedFacts(
-  read: CampusAdminTransactionsRead, plan: CampusSemanticPlan, invoiceOnly = false,
+  read: CampusAdminTransactionsRead, plan: CampusSemanticPlan, invoiceOnly = false, companion?: StaffInvoiceCompanion,
 ): CampusTypedFact[] {
   if (plan.excluded.includes('admin') ||
       !plan.tools.some(tool => tool.name === 'admin.transactions')) return []
@@ -1728,7 +1744,10 @@ export function adminTransactionsToTypedFacts(
   const c = read.counts
   const fact = (value: string): CampusTypedFact =>
     ({ type: 'admin_transactions', source: 'official-admin-record', value })
-  if (invoiceOnly) return [fact('على مستوى المنصة: ' + c.unpaidInvoices + ' فاتورة غير مسددة')]
+  if (invoiceOnly) return [
+    fact('على مستوى المنصة: ' + c.unpaidInvoices + ' فاتورة غير مسددة'),
+    ...(companion === 'admissions' ? [fact(c.pendingAdmissions + ' طلب التحاق بانتظار المعالجة')] : []),
+  ]
   return [
     fact('المقر والمنصة الآن: ' + c.activeCampusVisitors + ' حاضر في المقر، و' + c.activeStudents +
       ' طالب نشط، و' + c.activeSupervisors + ' مشرف نشط، و' + c.openPrograms + ' برنامج مفتوح، و' +

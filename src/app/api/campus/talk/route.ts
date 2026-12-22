@@ -1,6 +1,6 @@
 import { campusDirectorInquiry, campusFinanceFocus } from '@/lib/campus-intents'
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, bareAmountFollowUp, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, directorCaseToTypedFacts, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, staffInvoiceOnly, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, bareAmountFollowUp, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, directorCaseToTypedFacts, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, staffInvoiceCountPair, staffInvoiceOnly, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -58,8 +58,10 @@ export async function POST(request: NextRequest) {
         answer: 'لا أقدر أقرأ فاتورتك الشخصية من دور الموظف؛ الأرقام المتاحة هون تخص نطاق عملك.', actions: [] }, { headers })
     }
     const directorInquiry = campusDirectorInquiry(query.question, previous ?? history?.at(-1))
+    const staffInvoiceCompanion = (context.role === 'ADMIN' || context.role === 'SUPERVISOR')
+      ? staffInvoiceCountPair(query.question, context.role) : undefined
     const focusedStaffInvoices = (context.role === 'ADMIN' || context.role === 'SUPERVISOR') &&
-      staffInvoiceOnly(query.question, previous ?? history?.at(-1))
+      (Boolean(staffInvoiceCompanion) || staffInvoiceOnly(query.question, previous ?? history?.at(-1)))
     const reply = financeFocus ? { ...baseReply, desk: 'finance-scholarships' as const,
       intent: 'payment-history', answer: '',
       actions: [{ label: 'عرض سجل المدفوعات', href: '/dashboard?tab=payments' }] } : baseReply
@@ -370,6 +372,9 @@ export async function POST(request: NextRequest) {
                       source: 'official-supervision-record',
                       value: 'تعذّرت قراءة عدد الفواتير غير المسدّدة في نطاق إشرافك الآن' }]
                   : supervisorStudentsToTypedFacts(supervisorRead, plan)),
+                  ...(supervisorRead.status === 'ok' && staffInvoiceCompanion === 'assigned-students'
+                    ? [{ type: 'supervisor_students', source: 'official-supervision-record',
+                        value: 'عدد طلابك الحاليين المعيّنين: ' + supervisorRead.summary.currentStudents }] : []),
                   // The supervisor's authorized unpaid-invoice count for
                   // his assigned student/programme pairs, already read
                   // into this session's context by assignedStaffFacts.
@@ -392,7 +397,7 @@ export async function POST(request: NextRequest) {
             const adminFacts = wantsAdmin
               ? adminTransactionsToTypedFacts(
                   await import('@/lib/campus-admin-facts')
-                    .then(m => m.readCampusAdminFacts()), plan, focusedStaffInvoices)
+                    .then(m => m.readCampusAdminFacts()), plan, focusedStaffInvoices, staffInvoiceCompanion)
               : []
             const reviewFacts = wantsReviews
               ? reviewsToTypedFacts(

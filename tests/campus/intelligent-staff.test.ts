@@ -2676,7 +2676,9 @@ test('seq259 staff amount follow-up inherits the role invoice statistic when the
       previous:'كم عدد الفواتير غير المسددة؟',history:['كم عدد الفواتير غير المسددة؟']})
     assert.match(adminFollow.answer,/7 فاتورة غير مسددة/,adminFollow.answer)
     assert.doesNotMatch(adminFollow.answer,/ما طابقت|غير متاحة/)
+    plannerNoise=true
     const adminCompound=await ask({desk:'administration',question:'كم عدد الفواتير غير المسددة؟ وكم طلب التحاق عندنا؟'})
+    plannerNoise=false
     mode='supervisor'
     const supFirst=await ask({desk:'finance-scholarships',question:'ما حالة فواتير طلابي؟'})
     assert.match(supFirst.answer,/طلابك المعيّنين 3/,supFirst.answer)
@@ -2686,6 +2688,7 @@ test('seq259 staff amount follow-up inherits the role invoice statistic when the
     assert.doesNotMatch(supFollow.answer,/ما طابقت|غير متاحة/)
     plannerNoise=true
     const supCount=await ask({desk:'advisor',question:'قديش عدد الفواتير غير المسدّدة لطلابي بس؟'})
+    const supNumericPair=await ask({desk:'advisor',question:'قديش عدد الفواتير غير المسدّدة لطلابي؟ وكم عدد الطلاب المعيّنين إلي؟'})
     plannerNoise=false
     const supCompound=await ask({desk:'advisor',question:'ما حالة فواتير طلابي؟ ومين الطلاب المعيّنين إلي؟'})
     assert.equal(financeCalls,0)
@@ -2693,7 +2696,12 @@ test('seq259 staff amount follow-up inherits the role invoice statistic when the
       .map(({answer})=>answer).filter(answer=>/حاضر في المقر|طلب التحاق|إثبات دفع|QA_ROSTER_ONLY|أكمل 4|واجب للتصحيح/.test(answer))
     assert.deepEqual(tooBroad,[])
     assert.match(supCount.answer,/طلابك المعيّنين 3/)
-    assert.match(adminCompound.answer,/طلب التحاق/)
+    assert.match(adminCompound.answer,/7 فاتورة غير مسددة/)
+    assert.match(adminCompound.answer,/0 طلب التحاق/)
+    assert.doesNotMatch(adminCompound.answer,/حاضر في المقر|إثبات دفع|تسجيل مكتمل|تعذّرت قراءة/)
+    assert.match(supNumericPair.answer,/طلابك المعيّنين 3/)
+    assert.match(supNumericPair.answer,/عدد طلابك الحاليين المعيّنين: 1/)
+    assert.doesNotMatch(supNumericPair.answer,/QA_ROSTER_ONLY|أكمل 4|واجب للتصحيح|تعذّرت قراءة/)
     assert.match(supCompound.answer,/QA_ROSTER_ONLY/)
     supervisorAccessible=false
     const denied=await ask({desk:'advisor',question:'ما حالة فواتير طلابي؟'})
