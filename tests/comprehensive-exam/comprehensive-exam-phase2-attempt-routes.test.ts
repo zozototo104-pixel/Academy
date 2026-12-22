@@ -522,6 +522,21 @@ describe('attempt deadline boundaries — receipt time and network grace', () =>
     expect(certificates).toHaveLength(0)
   })
 
+  test('an on-time submission still grades its frozen snapshot after administrative retirement', async () => {
+    await startAtT0()
+    exams[0].status = 'ARCHIVED'
+    exams[0].durationMin = 10
+    exams[0].passScore = 99
+    const handler = await import('../../src/app/api/comprehensive-exams/attempt/handler')
+    const res = await handler.submitAttempt(
+      postReq({ token: 'tok-valid-1', answers: correctAnswersForAttempt() }),
+      GRACE_END,
+    )
+    expect(res.status).toBe(200)
+    expect(attempts[0].status).toBe('GRADED')
+    expect(certificates).toHaveLength(1)
+  })
+
   test('an already expired attempt cannot be graded inside the grace', async () => {
     await startAtT0()
     attempts[0].status = 'EXPIRED'

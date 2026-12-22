@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { audit } from '@/lib/notify'
+import type { Prisma } from '@prisma/client'
+import { COMPREHENSIVE_SUBMISSION_GRACE_MS, parseComprehensiveAttemptTerms } from '@/lib/comprehensive-exam-clock'
 import {
   COMPREHENSIVE_EXAM_QUESTION_COUNT,
   COMPREHENSIVE_EXAM_POINTS_PER_QUESTION,
@@ -10,6 +12,23 @@ import {
 import { internetQuestionAcademicIssue } from '@/lib/comprehensive-exam'
 
 export const runtime = 'nodejs'
+
+async function countOpenAttemptWindows(tx: Prisma.TransactionClient, examId: string, checkedAt: number) {
+  const attempts = await tx.comprehensiveExamAttempt.findMany({
+    where: { examId, status: 'STARTED' },
+    select: { startedAt: true, questionSnapshot: true },
+  })
+  return attempts.filter(attempt => {
+    // Never infer retirement from editable exam settings or malformed legacy
+    // snapshots. Both terms must be frozen to preserve delayed grading if
+    // the exam is unpublished and the settings are later edited.
+    const { durationMin, passScore } = parseComprehensiveAttemptTerms(attempt.questionSnapshot, {
+      durationMin: NaN, passScore: NaN,
+    })
+    const deadline = attempt.startedAt.getTime() + durationMin * 60_000 + COMPREHENSIVE_SUBMISSION_GRACE_MS
+    return !Number.isFinite(passScore) || !Number.isFinite(deadline) || deadline >= checkedAt
+  }).length
+}
 
 // POST /api/admin/comprehensive-exams/[id]/publish
 // { action: 'publish' } — ينجح فقط مع 100 سؤال معتمد بالضبط.
@@ -26,7 +45,9 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     if (action === 'unpublish') {
       if (exam.status !== 'READY') return NextResponse.json({ error: 'الامتحان ليس منشوراً' }, { status: 409 })
       const result = await db.$transaction(async (tx) => {
-        const activeAttempts = await tx.comprehensiveExamAttempt.count({ where: { examId: id, status: 'STARTED' } })
+        // Change publication status only, not the attempt. A timely request
+        // still being read can finish against its immutable snapshot.
+        const activeAttempts = await countOpenAttemptWindows(tx, id, Date.now())
         const pendingInvitations = await tx.comprehensiveExamInvitation.count({
           where: { status: 'PENDING', candidate: { examId: id } },
         })
@@ -51,7 +72,9 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
         return NextResponse.json({ error: 'لا يمكن أرشفة حالة الامتحان الحالية' }, { status: 409 })
       }
       const result = await db.$transaction(async (tx) => {
-        const activeAttempts = await tx.comprehensiveExamAttempt.count({ where: { examId: id, status: 'STARTED' } })
+        // Change publication status only, not the attempt. A timely request
+        // still being read can finish against its immutable snapshot.
+        const activeAttempts = await countOpenAttemptWindows(tx, id, Date.now())
         const pendingInvitations = await tx.comprehensiveExamInvitation.count({
           where: { status: 'PENDING', candidate: { examId: id } },
         })

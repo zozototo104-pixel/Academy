@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { COMPREHENSIVE_SUBMISSION_GRACE_MS } from '@/lib/comprehensive-exam-clock'
 import {
   buildComprehensiveAttemptDisplay,
   buildComprehensiveAttemptSnapshot,
@@ -20,7 +21,6 @@ import {
 // so deadline decisions never depend on when database reads finish.
 // The receipt time is generated on the server only: it is never read
 // from a header or the request body, so a client cannot backdate it.
-const SUBMISSION_NETWORK_GRACE_MS = 15_000
 
 function phase2ErrorResponse(e: unknown, fallback: string) {
   if (e instanceof ComprehensiveExamPhase2Error) {
@@ -240,7 +240,7 @@ export async function submitAttempt(req: NextRequest, serverReceivedAtMs: number
     // reached the server inside the grace period stays valid however
     // long the session/invitation/attempt reads took. An attempt that
     // is already EXPIRED (or revoked above) is never reopened here.
-    if (serverReceivedAtMs > deadlineMs + SUBMISSION_NETWORK_GRACE_MS) {
+    if (serverReceivedAtMs > deadlineMs + COMPREHENSIVE_SUBMISSION_GRACE_MS) {
       // Reject this request, not the attempt: a submission received on
       // time may still be awaiting its session, invitation or attempt read.
       return NextResponse.json({ error: 'انتهى وقت الامتحان قبل الإرسال', code: 'ATTEMPT_EXPIRED' }, { status: 410 })
