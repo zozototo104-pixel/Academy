@@ -294,7 +294,14 @@ export async function POST(request: NextRequest) {
             if (!wantsExams) return nonExam
             const read = await import('@/lib/campus-context')
               .then(m => m.readCampusExamFacts(query.programId!))
-            if (read.status === 'unavailable') throw new Error('CAMPUS_EXAM_FACTS_UNAVAILABLE')
+              .catch(() => ({status:'unavailable' as const}))
+            if (read.status === 'unavailable') {
+              // A failure in the official exam reader must not erase facts
+              // already obtained from a different requested official source.
+              if (!officialFacts.length) throw new Error('CAMPUS_EXAM_FACTS_UNAVAILABLE')
+              return [...officialFacts, {type:'exam_unavailable',source:'student-exams',
+                value:'تعذّرت قراءة الامتحانات الآن، فلا أستطيع تأكيد حالتها.'}]
+            }
             if (read.status !== 'ok') return nonExam
             const examTools = plan.tools.filter(tool => tool.name.startsWith('exams.'))
             const session = conversationId

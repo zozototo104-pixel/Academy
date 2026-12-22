@@ -14,17 +14,21 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
       context:{role:'STUDENT',name:'اسم سري',programs:[],cards:[]},
       reply:{desk:'reception',intent:'unknown',actions:[],answer:'جواب غير متعلق'}
     })}))
+    mock.module('@/lib/campus-context',()=>({readCampusExamFacts:async ()=>
+      index===14 ? {status:'ok',facts:[{examId:'internal-exam',programId:'p',unitId:null,kind:'SEMESTER',
+        semester:1,title:'اختبار مصرح',attempts:{completed:0,maximum:2,remaining:2},gradeReviewPending:false,status:'AVAILABLE'}]} :
+        {status:'unavailable'}
+    }))
     mock.module('@/app/api/campus/today/route',()=>({GET:async req=>{
       assert.equal(req,current)
       reads++
-      if(index===5 || index===8) return new Response(null,{status:503})
+      if(index===5 || index===8 || index===13 || index===14) return new Response(null,{status:503})
       const now=new Date()
       if(index>=9) {
         const invite={kind:'meeting',scope:'general',resourceId:'internal-meeting',title:'دعوة شخصية',
           dueAt:new Date(+now+300000).toISOString()}
         const payment=(programId,title)=>({kind:'payment',programId,programTitle:'مشروع سري',resourceId:'internal-'+programId,title})
-        return Response.json({accountId:'internal-id',checkedAt:now.toISOString(),tasks:index===9 ? [invite] :
-          index===11 ? [invite] : [invite,payment('p','رسوم البرنامج'),payment('p2','رسوم من برنامج ثانٍ')]})
+        return Response.json({accountId:'internal-id',checkedAt:now.toISOString(),tasks:[9,11,12].includes(index) ? [invite] : [invite,payment('p','رسوم البرنامج'),payment('p2','رسوم من برنامج ثانٍ')]})
       }
       return Response.json({accountId:'internal-id',checkedAt:now.toISOString(),tasks:[
         {kind:'payment',programId:'p',programTitle:'مشروع سري',resourceId:'internal-invoice',title:'فاتورة خاصة '+index}
@@ -37,7 +41,9 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>''}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       assert.doesNotMatch(JSON.stringify(opts),/سري|فاتورة خاصة|internal-|private-bill|813|مزور|دعوة شخصية|برنامج ثانٍ/)
-      if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:[7,8,11].includes(index) ? [{name:'today.tasks'},{name:'finance.invoices'}] : [{name:'today.tasks'}]})
+      if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:index>=12
+        ? [{name:'today.tasks'},{name:'exams.list'}]
+        : [7,8,11].includes(index) ? [{name:'today.tasks'},{name:'finance.invoices'}] : [{name:'today.tasks'}]})
       const slots=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(match=>match[0])
       return 'حسب سجلك الحالي '+slots.join(' و')+'.'
     }}))
@@ -102,6 +108,22 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
     const programFinance=await ask('شو علي اليوم، وكم دفعت في هالبرنامج؟',[],'p')
     assert.match(programFinance.answer,/دعوة شخصية/)
     assert.match(programFinance.answer,/813.00 USD/)
+    index=12
+    const examUnavailable=await ask('شو علي اليوم، وشو امتحاناتي؟',[],'p')
+    assert.equal(examUnavailable.source,'ai')
+    assert.match(examUnavailable.answer,/دعوة شخصية/)
+    assert.match(examUnavailable.answer,/تعذّرت قراءة الامتحانات/)
+    assert.doesNotMatch(examUnavailable.answer,/لا امتحانات|لا يوجد امتحان/)
+    index=13
+    const bothUnavailable=await ask('شو علي اليوم، وشو امتحاناتي؟',[],'p')
+    assert.match(bothUnavailable.answer,/تعذّرت قراءة مهام اليوم/)
+    assert.match(bothUnavailable.answer,/تعذّرت قراءة الامتحانات/)
+    assert.doesNotMatch(bothUnavailable.answer,/جواب غير متعلق|دعوة شخصية|لا امتحانات|لا تظهر تذكيرات|لا يوجد امتحان/)
+    index=14
+    const agendaUnavailable=await ask('شو علي اليوم، وشو امتحاناتي؟',[],'p')
+    assert.match(agendaUnavailable.answer,/تعذّرت قراءة مهام اليوم/)
+    assert.match(agendaUnavailable.answer,/اختبار مصرح/)
+    assert.doesNotMatch(agendaUnavailable.answer,/تعذّرت قراءة الامتحانات|internal-exam/)
   `],{cwd:process.cwd(),stderr:'pipe'})
   expect(result.exitCode,new TextDecoder().decode(result.stderr)).toBe(0)
 })
