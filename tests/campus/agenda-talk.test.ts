@@ -18,7 +18,15 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
       assert.equal(req,current)
       reads++
       if(index===5 || index===8) return new Response(null,{status:503})
-      return Response.json({accountId:'internal-id',checkedAt:new Date().toISOString(),tasks:[
+      const now=new Date()
+      if(index>=9) {
+        const invite={kind:'meeting',scope:'general',resourceId:'internal-meeting',title:'دعوة شخصية',
+          dueAt:new Date(+now+300000).toISOString()}
+        const payment=(programId,title)=>({kind:'payment',programId,programTitle:'مشروع سري',resourceId:'internal-'+programId,title})
+        return Response.json({accountId:'internal-id',checkedAt:now.toISOString(),tasks:index===9 ? [invite] :
+          index===11 ? [invite] : [invite,payment('p','رسوم البرنامج'),payment('p2','رسوم من برنامج ثانٍ')]})
+      }
+      return Response.json({accountId:'internal-id',checkedAt:now.toISOString(),tasks:[
         {kind:'payment',programId:'p',programTitle:'مشروع سري',resourceId:'internal-invoice',title:'فاتورة خاصة '+index}
       ]})
     }}))
@@ -28,15 +36,16 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
     })}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>''}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-      assert.doesNotMatch(JSON.stringify(opts),/سري|فاتورة خاصة|internal-|private-bill|813|مزور/)
-      if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:index>=7 ? [{name:'today.tasks'},{name:'finance.invoices'}] : [{name:'today.tasks'}]})
-      return index>=7 ? 'حسب سجلك {{F1}} و{{F2}}.' : 'حسب مهامك الحالية {{F1}}.'
+      assert.doesNotMatch(JSON.stringify(opts),/سري|فاتورة خاصة|internal-|private-bill|813|مزور|دعوة شخصية|برنامج ثانٍ/)
+      if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:[7,8,11].includes(index) ? [{name:'today.tasks'},{name:'finance.invoices'}] : [{name:'today.tasks'}]})
+      const slots=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(match=>match[0])
+      return 'حسب سجلك الحالي '+slots.join(' و')+'.'
     }}))
     const {POST}=await import('./src/app/api/campus/talk/route')
-    async function ask(question,history=[]){
+    async function ask(question,history=[],programId){
       current=new Request('https://campus.invalid/api/campus/talk',{method:'POST',
         headers:{'content-type':'application/json'},body:JSON.stringify({desk:'reception',
-          accountId:'مزور',tasks:[{title:'مزور'}],question,voice,history,previous:history.at(-1)})})
+          accountId:'مزور',tasks:[{title:'مزور'}],question,voice,programId,history,previous:history.at(-1)})})
       const response=await POST(current)
       assert.equal(response.status,200)
       return response.json()
@@ -75,6 +84,24 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
     assert.match(partial.answer,/تعذّرت قراءة مهام/)
     assert.doesNotMatch(partial.answer,/فاتورة خاصة 7|لا تظهر تذكيرات/)
     assert.doesNotMatch(JSON.stringify(metrics),/سري|internal-|فاتورة خاصة/)
+    index=9
+    const ambient=await ask('شو علي اليوم؟',[],'p')
+    assert.match(ambient.answer,/دعوة شخصية/)
+    assert.doesNotMatch(ambient.answer,/لا تظهر تذكيرات/)
+    index=10
+    const scoped=await ask('شو علي اليوم في هالبرنامج؟',[],'p')
+    assert.match(scoped.answer,/رسوم البرنامج/)
+    assert.doesNotMatch(scoped.answer,/دعوة شخصية|برنامج ثانٍ/)
+    const sameScope=await ask('طيب شو بقي؟',['شو علي اليوم في هالبرنامج؟'],'p')
+    assert.match(sameScope.answer,/رسوم البرنامج/)
+    assert.doesNotMatch(sameScope.answer,/دعوة شخصية|برنامج ثانٍ/)
+    const noScope=await ask('شو علي اليوم في هالبرنامج؟')
+    assert.match(noScope.answer,/حدّد البرنامج/)
+    assert.doesNotMatch(noScope.answer,/دعوة شخصية|برنامج ثانٍ/)
+    index=11
+    const programFinance=await ask('شو علي اليوم، وكم دفعت في هالبرنامج؟',[],'p')
+    assert.match(programFinance.answer,/دعوة شخصية/)
+    assert.match(programFinance.answer,/813.00 USD/)
   `],{cwd:process.cwd(),stderr:'pipe'})
   expect(result.exitCode,new TextDecoder().decode(result.stderr)).toBe(0)
 })

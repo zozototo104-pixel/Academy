@@ -76,8 +76,13 @@ export async function POST(request: NextRequest) {
           // adapter until their typed tools land. No source is invented.
           toolExecutor: async plan => {
             const todayFacts = plan.tools.some(tool => tool.name === 'today.tasks')
-              ? await import('@/lib/campus-today-dialogue').then(({agendaFacts}) =>
-                  agendaFacts(async () => (await import('@/app/api/campus/today/route')).GET(request), query.programId))
+              ? await import('@/lib/campus-today-dialogue').then(({agendaFacts,agendaUsesProgramme}) => {
+                  const scoped = agendaUsesProgramme(query.question, previous ? [previous] : history)
+                  if (scoped && !query.programId) return [{type:'today_program_required',source:'campus-today',
+                    value:'حدّد البرنامج في المقر حتى أقدر أعرض تذكيراته لحاله.'}]
+                  return agendaFacts(async () => (await import('@/app/api/campus/today/route')).GET(request),
+                    scoped ? query.programId : undefined)
+                })
                 .catch(error => {
                   // A missing agenda must not hide a separately authorized answer.
                   if (!plan.tools.some(tool => tool.name !== 'today.tasks')) throw error

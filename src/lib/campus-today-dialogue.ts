@@ -3,16 +3,24 @@ import type {CampusTypedFact} from './campus-agent'
 
 // A standalone personal agenda, never "what happened today" or a request
 // about someone else. Compound and domain-specific questions keep their plan.
-export function asksPersonalAgenda(question:string) {
-  const text = question.normalize('NFKC').replace(/[\p{M}\p{Cf}ـ]/gu,'')
+const programmeSuffix = /\s+(?:(?:في |ضمن |على |ب )?(?:هالبرنامج|هذا البرنامج|البرنامج الحالي|البرنامج المحدد)|(?:في |ضمن |على )?برنامجي)$/
+function agendaWords(question:string) {
+  return question.normalize('NFKC').replace(/[\p{M}\p{Cf}ـ]/gu,'')
     .replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه')
     .replace(/[؟?!.,،]+/g,' ').trim().replace(/\s+/g,' ')
+}
+export function asksPersonalAgenda(question:string) {
+  const text = agendaWords(question).replace(programmeSuffix,'')
   return /^(?:طيب |ممكن |لو سمحت )?(?:اليوم )?(?:(?:شو|ايش|وش|ماذا|ايه|ما)(?: (?:في|باقي|ضايل|لازم|المطلوب|مطلوب))? (?:علي|عندي|مني|اعمل|اسوي|مهامي|وضعي)|مهامي|جدولي|شو لازم اعمله) (?:اليوم|هسا|هلا|الان|اليووم)$/.test(text) ||
     /^(?:اليوم (?:شو|ايش|وش) (?:علي|عندي)|(?:اعرض|ورجيني|فرجيني) (?:مهامي|جدولي) اليوم)$/.test(text)
 }
 
 // History can identify the subject of a follow-up, never its facts. A
 // different intervening question ends an implicit agenda reference.
+function agendaParts(text:string) {
+  return text.split(/\s*[،,؛؟?]+\s*|\s+و(?=كم |شو |متي |متى |كيف |هل |ايش |ليش |وين )/)
+    .map(part=>part.replace(/^و(?=كم |شو |متي |متى |كيف |هل |ايش |ليش |وين )/,'')).filter(Boolean)
+}
 export function agendaIntent(question:string, history:readonly string[] = []) {
   if (asksPersonalAgenda(question)) return 'personal'
   const normalized = question.normalize('NFKC').replace(/[\p{M}\p{Cf}ـ]/gu,'')
@@ -20,11 +28,20 @@ export function agendaIntent(question:string, history:readonly string[] = []) {
   if (/(?:بدون|بلا |ما بدي|مش |لا اريد|لا تعرض|ما تحكي|باستثناء|غير |فقط|بس |لطالب|للطالب)/.test(normalized)) return
   const refresh = /^(?:طيب )?(?:شو (?:بقي|ضل|تغير|باقي)|وبعدها|حدث(?:ها|لي القائمة)|لسا نفس المهام)[؟?!. ]*$/
   if (refresh.test(normalized) && asksPersonalAgenda(history.at(-1) ?? '')) return 'refresh'
-  const parts = normalized.split(/\s*[،,؛؟?]+\s*|\s+و(?=كم |شو |متي |متى |كيف |هل |ايش |ليش |وين )/)
-    .map(part=>part.replace(/^و(?=كم |شو |متي |متى |كيف |هل |ايش |ليش |وين )/,'')).filter(Boolean)
+  const parts = agendaParts(normalized)
   if (parts.length>1 && parts.some(asksPersonalAgenda) &&
       parts.every(part=>asksPersonalAgenda(part) || /^(?:كم|شو|متى|متي|كيف|هل|ايش|ليش|وين) .+/.test(part)))
     return 'compound'
+}
+
+// The desk's current programme also supports other tools (e.g. an invoice).
+// It narrows the agenda only when the agenda clause itself says so.
+export function agendaUsesProgramme(question:string, history:readonly string[] = []):boolean {
+  const intent = agendaIntent(question,history)
+  if (!intent) return false
+  const explicitAgenda = (text:string) => asksPersonalAgenda(text) && programmeSuffix.test(agendaWords(text))
+  if (intent === 'refresh') return explicitAgenda(history.at(-1) ?? '')
+  return intent === 'compound' ? agendaParts(question).some(explicitAgenda) : explicitAgenda(question)
 }
 
 // Read only the session-authorized internal route. The response's account
