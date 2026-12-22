@@ -22,64 +22,98 @@ export type Program = import('../../lib/campus-context').CampusProgram;
 export type VisitData = import('../../lib/campus-context').CampusContext;
 type Card = VisitData["cards"][number];
 
+// Read only the account key from the existing authenticated session endpoint.
+async function campusViewer(signal: AbortSignal) {
+  try {
+    const response = await fetch("/api/auth/me", { cache: "no-store", signal });
+    if (!response.ok) return null;
+    const { user } = await response.json();
+    return typeof user?.id === "string" && user.id && typeof user.role === "string"
+      ? JSON.stringify([user.id, user.role]) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function useVisitData(onClear?: () => void) {
   const [data, setData] = useState<VisitData | null>();
   const [version, update] = useState(0);
+  const [checkingService, setCheckingService] = useState(false);
+  const [dialogueGeneration, invalidateDialogue] = useState(0);
+  const viewer = useRef<string | null>(null);
+  const preserveNextRead = useRef(false);
   useEffect(() => {
     let controller: AbortController | undefined;
-    const clear = () => {
-      controller?.abort();
+    const revoked = () => {
+      viewer.current = null;
+      setCheckingService(false);
+      invalidateDialogue(n => n + 1);
       onClear?.();
       setData(undefined);
     };
-    const refresh = () => {
-      clear();
+    const clear = () => { controller?.abort(); revoked(); };
+    const refresh = (preserve = false) => {
+      const priorViewer = preserve && !document.hidden ? viewer.current : null;
+      if (!priorViewer) clear();
+      else controller?.abort();
       if (document.hidden) return;
       const request = new AbortController();
       controller = request;
 
       retryReadOnReconnect(async () => {
-        let response: Response;
-        try {
-          response = await fetch("/api/campus/context", { cache: "no-store", signal: request.signal });
-        } catch {
-          if (request.signal.aborted) return true;
-          setData(null);
-          return false;
-        }
+        const before = await campusViewer(request.signal);
         if (request.signal.aborted) return true;
-        if (!response.ok) {
-          setData(null);
-          // Permission and rate-limit responses are not connectivity failures.
-          return ![408, 502, 503, 504].includes(response.status);
-        }
         try {
+          const response = await fetch("/api/campus/context", { cache: "no-store", signal: request.signal });
+          if (request.signal.aborted) return true;
+          if (!response.ok) {
+            if (priorViewer) revoked();
+            setData(null);
+            return ![408, 502, 503, 504].includes(response.status);
+          }
           const next = await response.json();
           if (request.signal.aborted) return true;
-          setData(Array.isArray(next?.cards) && Array.isArray(next?.programs) ? next : null);
+          const after = before ? await campusViewer(request.signal) : null;
+          if (request.signal.aborted) return true;
+          const valid = Array.isArray(next?.cards) && Array.isArray(next?.programs);
+          const viewerChangedDuringRead = !!before && before !== after;
+          const sameViewer = valid && before && !viewerChangedDuringRead && next.role !== "DISABLED" && next.role !== "GUEST" ? before : null;
+          if (priorViewer && priorViewer !== sameViewer) revoked();
+          viewer.current = sameViewer;
+          setData(valid && !viewerChangedDuringRead && (!priorViewer || sameViewer) ? next : null);
+          setCheckingService(false);
+          return true;
         } catch {
           if (request.signal.aborted) return true;
+          if (priorViewer) revoked();
           setData(null);
-          // Response streaming can also stop while the connection is down.
           return navigator.onLine !== false;
         }
-        return true;
       }, request.signal);
     };
-    // Mount already reads the account. A normal pageshow may arrive after typing starts.
     const restore = (event: PageTransitionEvent) => { if (event.persisted) refresh(); };
-    void refresh();
-    document.addEventListener("visibilitychange", refresh);
+    const visibility = () => refresh();
+    const preserve = preserveNextRead.current;
+    preserveNextRead.current = false;
+    void refresh(preserve);
+    document.addEventListener("visibilitychange", visibility);
     window.addEventListener("pagehide", clear);
     window.addEventListener("pageshow", restore);
     return () => {
       controller?.abort();
-      document.removeEventListener("visibilitychange", refresh);
+      document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("pagehide", clear);
       window.removeEventListener("pageshow", restore);
     };
   }, [version, onClear]);
-  return { data, retry: () => update(n => n + 1) };
+  return { data, checkingService, dialogueGeneration,
+    retry: () => { preserveNextRead.current = false; update(n => n + 1); },
+    retryAfterService: () => {
+      preserveNextRead.current = true;
+      setCheckingService(true);
+      update(n => n + 1);
+    },
+  };
 }
 
 export function lectureTiming(start?: string, end?: string, now = Date.now()) {
@@ -166,6 +200,7 @@ type Props = {
   profile?:Profile;
   interest?:string;prior?:string;remember?:(topic:string)=>void;onInterest?:(id:string)=>void;
   desk: string; data: VisitData; program?: Program; initialQuestion?: string; questions?: string[];
+  checkingService?: boolean;
   shortcutQuestion?: string | null;
   onShortcutConsumed?: () => void;
   openHall?: (hall:typeof halls[number],walk:boolean) => void;
@@ -173,7 +208,7 @@ type Props = {
   openService?: (service: Service) => void;
   move: (id: string, walk: boolean, question?: string) => void; canWalk: boolean;
 };
-export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,remember,onInterest,desk, data, program, initialQuestion = "", shortcutQuestion, onShortcutConsumed, questions = [], openHall, openService, openLibrary, move, canWalk }: Props) {
+export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,remember,onInterest,desk, data, program, initialQuestion = "", checkingService = false, shortcutQuestion, onShortcutConsumed, questions = [], openHall, openService, openLibrary, move, canWalk }: Props) {
   const [filter, setFilter] = useState("");
   const offers = data.cards.filter(card => card.label === "فتح طلب الالتحاق" && card.href.startsWith("/apply?program="));
   const normalize = (value: string) => value.replace(/[أإآ]/g, "ا").replace(/[ً-ْـ]/g, "").toLowerCase().trim();
@@ -322,11 +357,11 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     void ask(question);
   });
   useEffect(() => {
-    if (!shortcutQuestion) return;
+    if (checkingService || !shortcutQuestion) return;
     // Defer until this desk is mounted. An abandoned mount cancels its send.
     const queued = window.setTimeout(() => submitShortcut(shortcutQuestion), 0);
     return () => window.clearTimeout(queued);
-  }, [shortcutQuestion]);
+  }, [checkingService, shortcutQuestion]);
   const academicProgram = program ?? (data.programs.length === 1 ? data.programs[0] : undefined);
   const openMeetings = openHall ? () => openHall(halls.find(h=>h.id==="meetings")!,false) : undefined;
   const hall = halls.find(h=>h.id===reply?.hallId);
@@ -357,6 +392,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     (!data.programs.length || data.programs.some(p=>p.state!=="EXPIRED")) && (profile?.voice!==false || data.admin);
   const outgoing = "ms-auto w-fit max-w-[92%] whitespace-pre-line break-words rounded-2xl rounded-ee-sm bg-teal-800 px-3.5 py-2.5 text-sm leading-6 text-white [overflow-wrap:anywhere]";
   const incoming = "me-auto w-fit max-w-[94%] whitespace-pre-line break-words rounded-2xl rounded-es-sm border border-sky-200/15 bg-[#182941] px-3.5 py-2.5 text-sm leading-6 text-slate-100 [overflow-wrap:anywhere]";
+  if (checkingService) return <p role="status" className="p-3">جارٍ التحقق من الحساب قبل استعادة الحوار…</p>;
   return <div dir="rtl" className="flex min-h-0 flex-1 flex-col">
     <div ref={tabList} role="tablist" aria-label="الحوار وخيارات الموظف"
       className="flex shrink-0 gap-1 border-b border-white/10 bg-[#111e31] px-3 sm:px-4"
