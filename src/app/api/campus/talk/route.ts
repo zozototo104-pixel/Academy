@@ -1,6 +1,6 @@
 import { campusDirectorInquiry, campusFinanceFocus } from '@/lib/campus-intents'
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, bareAmountFollowUp, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, directorCaseToTypedFacts, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, staffInvoiceCountPair, staffInvoiceOnly, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, bareAmountFollowUp, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, directorCaseToTypedFacts, directorStatusToTypedFacts, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, staffInvoiceCountPair, staffInvoiceOnly, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -407,8 +407,10 @@ export async function POST(request: NextRequest) {
             // Dr Mohammed's case comes from the official eligibility
             // reader over this session's own rejected records only —
             // never from the catalogue or the admission area.
-            const directorFacts = wantsDirectorCase
-              ? directorCaseToTypedFacts(await (async () => {
+            const directorFacts = wantsDirectorCase && (directorInquiry === 'booking' || directorInquiry === 'recommendation')
+              ? directorStatusToTypedFacts(await import('@/lib/campus-director-status')
+                  .then(m => m.readCampusDirectorStatus(directorInquiry, query.programId)))
+              : wantsDirectorCase ? directorCaseToTypedFacts(await (async () => {
                   if (directorInquiry === 'procedure') return { status: 'procedure' as const }
                   const [{ getCurrentUser }, { directorMayOwnCase, readDirectorCases }] =
                     await Promise.all([import('@/lib/auth'), import('@/lib/campus-director-read')])

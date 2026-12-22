@@ -45,7 +45,12 @@ test('campus review facts scope strictly by role, strip private rationale text, 
         thesisSubmission: { count: async () => { dbCalls++; return 2 } },
         campusDirectorBooking: { count: async () => { dbCalls++; return 1 } },
         campusDirectorRecommendation: {
-          count: async (args: any) => { dbCalls++; return args.where.status === 'PENDING' ? 1 : 0 },
+          count: async (args: any) => {
+            dbCalls++
+            const filter=args.where.status
+            return filter === 'PENDING' ? 1 :
+              ['APPROVED_NOT_EXECUTED','EXECUTED','REJECTED'].filter(status=>filter.in?.includes(status)).length
+          },
         },
       },
     }))
@@ -64,6 +69,7 @@ test('campus review facts scope strictly by role, strip private rationale text, 
     assert.equal(stu.reviews.paymentProofsPending, 1)
     assert.equal(stu.reviews.directorBookingsActive, 1)
     assert.equal(stu.reviews.directorRecommendationsPending, 1)
+    assert.equal(stu.reviews.directorRecommendationsDecided, 3)
     for (const forbidden of ['reason', 'decisionNote', 'adminNote', 'rationale', 'stu@example.test']) {
       assert.ok(!JSON.stringify(stu).includes(forbidden), 'leaked: ' + forbidden)
     }

@@ -1,3 +1,5 @@
+import type { CampusDirectorStatusRead } from './campus-director-status'
+import type { CampusDirectorInquiry } from './campus-intents'
 import type { CampusFinanceFocus } from '@/lib/campus-intents'
 import { agendaIntent } from './campus-today-dialogue'
 import { visits } from './campus-intents'
@@ -74,7 +76,7 @@ export type CampusTypedFact = { type: string; value: string; source: string; ref
 export type CampusToolExecutor = (plan: CampusSemanticPlan) => Promise<CampusTypedFact[]>
 export type CampusAskerProgram = { title: string; state?: string | null; studyMode?: string | null; note?: string | null; applicantOnly?: boolean }
 export type CampusAskerIdentity = { role?: string | null; programs?: CampusAskerProgram[]; selectedProgramTitle?: string | null }
-export type ComposeOptions = { directorInquiry?: 'procedure' | 'case'; staffInvoiceOnly?: boolean; financeFocus?: Exclude<CampusFinanceFocus, 'clarify'>; privateValues?: (string | null | undefined)[]; displayHeadings?: (string | null | undefined)[]; history?: string[]; deadlineMs?: number; toolExecutor?: CampusToolExecutor; askerRole?: string | null; askerState?: string | null; askerProgram?: string | null; askerIdentity?: CampusAskerIdentity | null }
+export type ComposeOptions = { directorInquiry?: CampusDirectorInquiry; staffInvoiceOnly?: boolean; financeFocus?: Exclude<CampusFinanceFocus, 'clarify'>; privateValues?: (string | null | undefined)[]; displayHeadings?: (string | null | undefined)[]; history?: string[]; deadlineMs?: number; toolExecutor?: CampusToolExecutor; askerRole?: string | null; askerState?: string | null; askerProgram?: string | null; askerIdentity?: CampusAskerIdentity | null }
 
 const toolDomain = (name: string) => name.split('.')[0]
 // A bare amount follow-up («طيب قديش؟») inherits only the immediately
@@ -1872,6 +1874,30 @@ export function directorCaseToTypedFacts(
       (item.semester ? ' للفصل ' + item.semester : '') +
       '، صدر قرارها في ' + date.format(new Date(item.decidedAt)) +
       '؛ هذه القضية تؤهلك لطلب مقابلة الدكتور محمد من مكتبه في المقر أو حجز موعدها إن ظهر الحجز متاحًا، وملف القضية يصل قبل المقابلة. الدكتور محمد يرفع توصية ولا يعدك بنتيجة، والتنفيذ بعد اعتماد الإدارة' }))
+}
+
+export function directorStatusToTypedFacts(read: CampusDirectorStatusRead): CampusTypedFact[] {
+  const label = read.kind === 'booking' ? 'موعد مكتب الدكتور محمد' : 'توصية مكتب الدكتور محمد'
+  const fact = (value: string): CampusTypedFact =>
+    ({ type: 'director_case', source: 'official-director-record', value })
+  if (read.status === 'not_accessible') return [fact('بيانات ' + label + ' غير متاحة من جلستك الحالية')]
+  if (read.status !== 'ok') return [fact('تعذّرت قراءة ' + label + ' الآن، فلا أستطيع تأكيد حالته')]
+  if (!read.record) return [fact('لا يظهر ' + label + ' في النطاق المختار' +
+    (read.kind === 'booking' ? ' بموعد حالي مؤكد' : ' في السجل الحالي'))]
+  if (read.kind === 'booking') {
+    const format = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' })
+    return [fact('موعدك عند الدكتور محمد مسجّل في ' + format.format(read.record.startsAt) +
+      ' بتوقيت غزة؛ حالة الحجز ' + (read.record.state === 'IN_SESSION' ? 'المقابلة جارية' : 'محجوز'))]
+  }
+  const states: Record<string, string> = {
+    PENDING: 'بانتظار قرار الإدارة',
+    APPROVED_NOT_EXECUTED: 'معتمدة من الإدارة ولم تُنفّذ',
+    EXECUTED: 'مسجّلة كمنفّذة بإثبات رسمي',
+    EXECUTION_UNVERIFIED: 'لا أستطيع تأكيد التنفيذ لغياب الإثبات من السجل المعروض',
+    REJECTED: 'مرفوضة بقرار الإدارة',
+  }
+  return [fact('أحدث توصية لك في النطاق المختار: ' + (states[read.record.state] ??
+    'الحالة المسجلة غير معروفة، فلا أستطيع تأكيد القرار أو التنفيذ'))]
 }
 
 export type CampusLibraryRead =

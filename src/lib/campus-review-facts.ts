@@ -190,7 +190,7 @@ export async function readCampusReviewFacts(programId?: string): Promise<CampusR
         db.campusDirectorRecommendation.count({
           where: {
             ownerId: user.id,
-            status: { in: ['APPROVED', 'REJECTED'] },
+            status: { in: ['APPROVED_NOT_EXECUTED', 'EXECUTED', 'REJECTED'] },
             ...(programId ? { programId } : {}),
           },
         }),

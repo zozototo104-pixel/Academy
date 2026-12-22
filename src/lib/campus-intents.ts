@@ -122,13 +122,21 @@ export function campusFinanceFocus(
 
 // A procedural follow-up may inherit the office, never an action or case
 // status. A real compound question retains its other official paths.
-export function campusDirectorInquiry(question: string, previous?: string): 'procedure' | 'case' | undefined {
+export type CampusDirectorInquiry = 'procedure' | 'case' | 'booking' | 'recommendation'
+
+export function campusDirectorInquiry(question: string, previous?: string): CampusDirectorInquiry | undefined {
   const director = /(?:الدكتور محمد|دكتور محمد|مدير الأكاديمية|مكتب المدير)/
   const text = question.normalize('NFKC').replace(/[ً-ْـٰ]/g, '').trim()
   if (/،|؛|[؟?].+|و(?:شو|ايش|كم|قديش|متى|متي|كيف|ليش|هل)\s/.test(text)) return undefined
   if ((director.test(text) || (previous && director.test(previous))) &&
       /تنفيذ|تنف[ّ]?ذ/.test(text) && /توصي[ةه]|حجز|موعد|اعتماد|موافق[ةه]/.test(text) &&
       /يعني|معناه|يدل|لحاله|لوحده|يعتبر/.test(text)) return 'procedure'
+  if (director.test(text) || (previous && director.test(previous))) {
+    if (/توصي[ةه]|توصيتي/.test(text) && /شو صار|ايش صار|حال[ةه]|وضع|اعتمد|تنفذ|انرفض/.test(text))
+      return 'recommendation'
+    if (/موعدي|حجزي|موعد المقابل[ةه]/.test(text) && /امتى|امتي|متى|متي|وين|حال[ةه]|شو صار|موعدي/.test(text))
+      return 'booking'
+  }
   if (director.test(text) && /رفض|مرفوض|عالق/.test(text) &&
       /تقسيط|التماس/.test(text) && /حجز|مقابل[ةه]|راجع|طلب|التماس/.test(text)) return 'case'
 }

@@ -18,6 +18,11 @@ test('director reasoning survives planner failure and never equates an appointme
         return user.id === 'owned' ? [{programId:'p1',type:'INSTALLMENT_REJECTED',decidedAt:new Date('2025-05-03T12:00:00Z').toISOString()}] : []
       }
     }))
+    mock.module('@/lib/campus-director-status',()=>({
+      readCampusDirectorStatus:async(kind,programId)=>programId!=='p1'||!owner ? {status:'ok',kind,record:null} :
+        { status:'ok',kind,record:kind==='booking' ? {state:'BOOKED',startsAt:new Date('2030-05-03T12:00:00Z')} :
+          {state:'APPROVED_NOT_EXECUTED'} }
+    }))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async({system,history})=>{
       if(system.includes('مخطط دلالي')) return 'unavailable structured planner'
@@ -47,6 +52,14 @@ test('director reasoning survives planner failure and never equates an appointme
       assert.doesNotMatch(answer,/في سجلك قضية موثقة|ما طابقت/)
     }
     assert.equal(reads,before)
+    owner=true
+    assert.match(await ask('شو صار بتوصية الدكتور محمد؟'),/معتمدة.*لم تُنفّذ/)
+    assert.match(await ask('موعدي عند الدكتور محمد إمتى؟'),/موعدك.*بتوقيت غزة/)
+    assert.match(await ask('طيب شو صار بالتوصية؟','p1','reception',previous),/معتمدة.*لم تُنفّذ/)
+    assert.doesNotMatch(await ask('شو صار بتوصية الدكتور محمد؟','p2'),/معتمدة/)
+    owner=false
+    assert.doesNotMatch(await ask('موعدي عند الدكتور محمد إمتى؟'),/موعدك.*بتوقيت غزة/)
+
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
