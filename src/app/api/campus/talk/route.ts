@@ -1,3 +1,4 @@
+import { readCampusFactSection, safeCampusSourceResult } from '@/lib/campus-source-outcomes'
 import { campusDirectorInquiry, campusFinanceFocus } from '@/lib/campus-intents'
 import { countCampus, deskProfile } from '@/lib/campus-hub'
 import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, bareAmountFollowUp, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, directorCaseToTypedFacts, directorStatusToTypedFacts, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, staffInvoiceCountPair, staffInvoiceOnly, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
@@ -187,12 +188,12 @@ export async function POST(request: NextRequest) {
               !(wantsInstallments && fact.type === 'installment_status') &&
               !(wantsCatalog && fact.type === 'authorized_record'))
             const supportFacts = wantsSupport
-              ? supportFactsToTypedFacts(
-                  await import('@/lib/campus-support-facts').then(m => m.readCampusSupportFacts()), plan)
+              ? await readCampusFactSection('support', async () => supportFactsToTypedFacts(
+                  await import('@/lib/campus-support-facts').then(m => m.readCampusSupportFacts()), plan))
               : []
             const financeRead = wantsFinance
-              ? await import('@/lib/campus-finance-facts')
-                  .then(m => m.readCampusFinanceFacts(query.programId))
+              ? await safeCampusSourceResult(() => import('@/lib/campus-finance-facts')
+                  .then(m => m.readCampusFinanceFacts(query.programId)))
               : null
             financeAccessDenied ||= financeRead?.status === 'not_accessible'
             const financeFacts = financeRead?.status === 'ok' && financeFocus === 'due-date'
@@ -209,9 +210,9 @@ export async function POST(request: NextRequest) {
               base = [...base, ...adapter.filter(fact => fact.type === 'invoice')]
             }
             const admissionFacts = wantsAdmissions
-              ? admissionFactsToTypedFacts(
+              ? await readCampusFactSection('admissions', async () => admissionFactsToTypedFacts(
                   await import('@/lib/campus-admission-facts')
-                    .then(m => m.readCampusAdmissionFacts(query.programId)), plan)
+                    .then(m => m.readCampusAdmissionFacts(query.programId)), plan))
               : []
             // Public catalogue only, after the plan: no session, no
             // application record, and titles stay behind fact tokens.
@@ -226,36 +227,36 @@ export async function POST(request: NextRequest) {
             const catalogFocus = wantsCatalog ? catalogFocusTitles(query.question) : []
             const catalogCategories = wantsCatalog ? catalogFocusCategories(query.question) : []
             const catalogFacts = wantsCatalog
-              ? catalogFactsToTypedFacts(
+              ? await readCampusFactSection('catalog', async () => catalogFactsToTypedFacts(
                   await import('@/lib/campus-catalog-facts')
                     .then(m => m.readCampusCatalogFacts(
                       { includeAdmissionRequirements: true,
                         ...(catalogFocus.length ? { focusTitles: catalogFocus } : {}),
-                        ...(catalogCategories.length ? { focusCategories: catalogCategories } : {}) })), plan)
+                        ...(catalogCategories.length ? { focusCategories: catalogCategories } : {}) })), plan))
               : []
             const assignmentFacts = wantsAssignments
-              ? assignmentFactsToTypedFacts(
+              ? await readCampusFactSection('assignments', async () => assignmentFactsToTypedFacts(
                   await import('@/lib/campus-assignment-facts')
-                    .then(m => m.readCampusAssignmentFacts(query.programId)), plan)
+                    .then(m => m.readCampusAssignmentFacts(query.programId)), plan))
               : []
             const certificateFacts = wantsCertificates
-              ? certificateFactsToTypedFacts(
+              ? await readCampusFactSection('certificates', async () => certificateFactsToTypedFacts(
                   await import('@/lib/campus-certificate-facts')
-                    .then(m => m.readCampusCertificateFacts(query.programId)), plan)
+                    .then(m => m.readCampusCertificateFacts(query.programId)), plan))
               : []
             // One study read serves both tools; unit titles are read
             // only when the plan actually asked for units. Installments
             // replace only the old installment adapter lines, so a
             // compound invoice question keeps its invoice facts.
             const studyFacts = wantsStudy
-              ? studyFactsToTypedFacts(
+              ? await readCampusFactSection('study', async () => studyFactsToTypedFacts(
                   await import('@/lib/campus-study-facts')
                     .then(m => m.readCampusStudyFacts(query.programId,
-                      plan.tools.some(tool => tool.name === 'program.units'))), plan)
+                      plan.tools.some(tool => tool.name === 'program.units'))), plan))
               : []
             const installmentRead = wantsInstallments
-              ? await import('@/lib/campus-installment-facts')
-                  .then(m => m.readCampusInstallmentFacts(query.programId))
+              ? await safeCampusSourceResult(() => import('@/lib/campus-installment-facts')
+                  .then(m => m.readCampusInstallmentFacts(query.programId)))
               : null
             financeAccessDenied ||= installmentRead?.status === 'not_accessible'
             const installmentFacts = installmentRead?.status === 'unavailable'
@@ -308,23 +309,23 @@ export async function POST(request: NextRequest) {
                   'لا يظهر رصيد مؤكد لخطة الرسوم في النطاق المختار' })
             }
             const supervisionFacts = wantsSupervision
-              ? supervisionFactsToTypedFacts(
+              ? await readCampusFactSection('supervision', async () => supervisionFactsToTypedFacts(
                   await import('@/lib/campus-supervision-facts')
-                    .then(m => m.readCampusSupervisionFacts(query.programId)), plan)
+                    .then(m => m.readCampusSupervisionFacts(query.programId)), plan))
               : []
             const lectureFacts = wantsLectures
-              ? lectureFactsToTypedFacts(
+              ? await readCampusFactSection('lectures', async () => lectureFactsToTypedFacts(
                   await import('@/lib/campus-lecture-facts')
-                    .then(m => m.readCampusLectureFacts(query.programId)), plan)
+                    .then(m => m.readCampusLectureFacts(query.programId)), plan))
               : []
             // Personal invites are never filtered by the selected
             // program (the source guarantees it); the kind follows what
             // the question explicitly asked for.
             const meetingFacts = wantsMeetings
-              ? meetingFactsToTypedFacts(
+              ? await readCampusFactSection('meetings', async () => meetingFactsToTypedFacts(
                   await import('@/lib/campus-meeting-facts')
                     .then(m => m.readCampusMeetingFacts(query.programId,
-                      meetingKindForQuestion(query.question))), plan)
+                      meetingKindForQuestion(query.question))), plan))
               : []
             // Personal scholarship record only: a public offer line is a
             // separate fact (scholarship_offer) and stays untouched when
@@ -333,8 +334,8 @@ export async function POST(request: NextRequest) {
             // record (visitor), the public offer likewise stays.
             let scholarshipFacts: ReturnType<typeof scholarshipFactsToTypedFacts> = []
             if (wantsScholarships) {
-              const scholarshipRead = await import('@/lib/campus-scholarship-facts')
-                .then(m => m.readCampusScholarshipFacts(query.programId))
+              const scholarshipRead = await safeCampusSourceResult(() => import('@/lib/campus-scholarship-facts')
+                .then(m => m.readCampusScholarshipFacts(query.programId)))
               if (scholarshipRead.status === 'ok') {
                 base = base.filter(fact => fact.type !== 'scholarship_status')
                 scholarshipFacts = scholarshipFactsToTypedFacts(scholarshipRead, plan)
@@ -349,8 +350,8 @@ export async function POST(request: NextRequest) {
             // separate and untouched, like the scholarship offer.
             let thesisFacts: ReturnType<typeof thesisFactsToTypedFacts> = []
             if (wantsThesis) {
-              const thesisRead = await import('@/lib/campus-thesis-facts')
-                .then(m => m.readCampusThesisFacts(query.programId))
+              const thesisRead = await safeCampusSourceResult(() => import('@/lib/campus-thesis-facts')
+                .then(m => m.readCampusThesisFacts(query.programId)))
               if (thesisRead.status === 'ok') {
                 base = base.filter(fact => fact.type !== 'thesis_status')
                 thesisFacts = thesisFactsToTypedFacts(thesisRead, plan)
@@ -363,15 +364,16 @@ export async function POST(request: NextRequest) {
             // typed facts behind tokens reach composition, and an
             // active exam locks library help explicitly.
             const supervisorRead = wantsSupervisorStudents
-              ? await import('@/lib/campus-supervisor-facts')
-                  .then(m => m.readCampusSupervisorFacts(query.programId))
+              ? await safeCampusSourceResult(() => import('@/lib/campus-supervisor-facts')
+                  .then(m => m.readCampusSupervisorFacts(query.programId)))
               : null
             const supervisorStudentFacts = supervisorRead
               ? [...(focusedStaffInvoices && supervisorRead.status === 'ok'
                   ? context.staffFacts?.finance ? [] : [{ type: 'supervisor_students',
                       source: 'official-supervision-record',
                       value: 'تعذّرت قراءة عدد الفواتير غير المسدّدة في نطاق إشرافك الآن' }]
-                  : supervisorStudentsToTypedFacts(supervisorRead, plan)),
+                  : await readCampusFactSection('supervision', async () =>
+                      supervisorStudentsToTypedFacts(supervisorRead, plan))),
                   ...(supervisorRead.status === 'ok' && staffInvoiceCompanion === 'assigned-students'
                     ? [{ type: 'supervisor_students', source: 'official-supervision-record',
                         value: 'عدد طلابك الحاليين المعيّنين: ' + supervisorRead.summary.currentStudents }] : []),
@@ -395,34 +397,37 @@ export async function POST(request: NextRequest) {
                     : [])]
               : []
             const adminFacts = wantsAdmin
-              ? adminTransactionsToTypedFacts(
+              ? await readCampusFactSection('admin', async () => adminTransactionsToTypedFacts(
                   await import('@/lib/campus-admin-facts')
-                    .then(m => m.readCampusAdminFacts()), plan, focusedStaffInvoices, staffInvoiceCompanion)
+                    .then(m => m.readCampusAdminFacts()), plan, focusedStaffInvoices, staffInvoiceCompanion))
               : []
             const reviewFacts = wantsReviews
-              ? reviewsToTypedFacts(
+              ? await readCampusFactSection('reviews', async () => reviewsToTypedFacts(
                   await import('@/lib/campus-review-facts')
-                    .then(m => m.readCampusReviewFacts(query.programId)), plan)
+                    .then(m => m.readCampusReviewFacts(query.programId)), plan))
               : []
             // Dr Mohammed's case comes from the official eligibility
             // reader over this session's own rejected records only —
             // never from the catalogue or the admission area.
-            const directorFacts = wantsDirectorCase && (directorInquiry === 'booking' || directorInquiry === 'recommendation')
-              ? directorStatusToTypedFacts(await import('@/lib/campus-director-status')
-                  .then(m => m.readCampusDirectorStatus(directorInquiry, query.programId)))
-              : wantsDirectorCase ? directorCaseToTypedFacts(await (async () => {
-                  if (directorInquiry === 'procedure') return { status: 'procedure' as const }
+            const directorFacts = wantsDirectorCase
+              ? await readCampusFactSection('director', async () => {
+                  if (directorInquiry === 'booking' || directorInquiry === 'recommendation') {
+                    const { readCampusDirectorStatus } = await import('@/lib/campus-director-status')
+                    return directorStatusToTypedFacts(await readCampusDirectorStatus(directorInquiry, query.programId))
+                  }
+                  if (directorInquiry === 'procedure') return directorCaseToTypedFacts({ status: 'procedure' }, plan)
                   const [{ getCurrentUser }, { directorMayOwnCase, readDirectorCases }] =
                     await Promise.all([import('@/lib/auth'), import('@/lib/campus-director-read')])
                   const user = await getCurrentUser()
-                  if (!user || !directorMayOwnCase(user)) return { status: 'not_accessible' as const }
+                  if (!user || !directorMayOwnCase(user))
+                    return directorCaseToTypedFacts({ status: 'not_accessible' }, plan)
                   const cases = await readDirectorCases(user)
-                  return { status: 'ok' as const,
+                  return directorCaseToTypedFacts({ status: 'ok',
                     cases: cases.filter(item => !query.programId || item.programId === query.programId)
                       .map(item => ({ type: item.type,
                         ...('semester' in item && item.semester ? { semester: item.semester } : {}),
-                        decidedAt: item.decidedAt })) }
-                })().catch(() => ({ status: 'unavailable' as const })), plan)
+                        decidedAt: item.decidedAt })) }, plan)
+                })
               : []
             // The student's remaining-work agenda carries his semester
             // deadline from his own stored semester state, beside the
@@ -459,12 +464,12 @@ export async function POST(request: NextRequest) {
                   value: 'تعذّرت قراءة مهلة الفصل حاليًا، فلا أستطيع تأكيد موعدها من السجل الآن' }])
               : []
             const libraryFacts = wantsLibrary
-              ? libraryToTypedFacts(
+              ? await readCampusFactSection('library', async () => libraryToTypedFacts(
                   await import('@/lib/campus-library-facts')
                     .then(m => m.readCampusLibraryFacts({ query: query.question,
                       programId: query.programId,
                       mode: plan.tools.some(tool => tool.name === 'library.explain')
-                        ? 'explain' : 'search' })), plan)
+                        ? 'explain' : 'search' })), plan))
               : []
             const officialFacts = [...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...directorFacts, ...semesterFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
             // An unmatched-service base line («ما طابقت سؤالك») must not
