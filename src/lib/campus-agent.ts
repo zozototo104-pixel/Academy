@@ -1857,8 +1857,9 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       // a planner clarification can never gate or replace retrieval.
       // An unsupported ordinal is genuine ambiguity about which exam:
       // mandatory exam tools must not resurrect the invented target.
+      const unsupportedOrdinal = semanticPlan.unsupportedOrdinal
       const mandatory = mandatoryTools(query, reply, representation, askerRole)
-        .filter(tool => !(semanticPlan.unsupportedOrdinal &&
+        .filter(tool => !(unsupportedOrdinal &&
           toolDomain(tool.name) === 'exams'))
       if (mandatory.length) {
         const merged = [...semanticPlan.tools]
