@@ -1,4 +1,4 @@
-import { campusFinanceFocus } from '@/lib/campus-intents'
+import { campusDirectorInquiry, campusFinanceFocus } from '@/lib/campus-intents'
 import { countCampus, deskProfile } from '@/lib/campus-hub'
 import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, bareAmountFollowUp, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, directorCaseToTypedFacts, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, staffInvoiceOnly, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
@@ -57,6 +57,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ desk: 'finance-scholarships', intent: 'staff', source: 'records',
         answer: 'لا أقدر أقرأ فاتورتك الشخصية من دور الموظف؛ الأرقام المتاحة هون تخص نطاق عملك.', actions: [] }, { headers })
     }
+    const directorInquiry = campusDirectorInquiry(query.question, previous ?? history?.at(-1))
     const focusedStaffInvoices = (context.role === 'ADMIN' || context.role === 'SUPERVISOR') &&
       staffInvoiceOnly(query.question, previous ?? history?.at(-1))
     const reply = financeFocus ? { ...baseReply, desk: 'finance-scholarships' as const,
@@ -97,7 +98,7 @@ export async function POST(request: NextRequest) {
     let agendaReadFailed = false
     let financeAccessDenied = false
     const result = profile?.ai!==false && target?.ai!==false
-      ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings, financeFocus, staffInvoiceOnly: focusedStaffInvoices,
+      ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings, financeFocus, directorInquiry, staffInvoiceOnly: focusedStaffInvoices,
           history, deadlineMs, askerRole: context.role ?? null,
           askerIdentity: { role: context.role ?? null,
             programs: askerPrograms.map(p=>({title:p.title,state:p.state ?? null,
@@ -124,7 +125,7 @@ export async function POST(request: NextRequest) {
                     value:'تعذّرت قراءة مهام اليوم، فلا أستطيع تأكيد وجود تذكيرات أو عدمها الآن.'}]
                 })
               : []
-            const adapter = financeFocus || focusedStaffInvoices ? [] : typedFactsFromAuthorizedReply(reply, plan)
+            const adapter = financeFocus || focusedStaffInvoices || directorInquiry ? [] : typedFactsFromAuthorizedReply(reply, plan)
             const wantsExams = !!query.programId && !plan.excluded.includes('exams') &&
               plan.tools.some(tool => tool.name.startsWith('exams.'))
             const wantsSupport = !plan.excluded.includes('support') &&
@@ -403,6 +404,7 @@ export async function POST(request: NextRequest) {
             // never from the catalogue or the admission area.
             const directorFacts = wantsDirectorCase
               ? directorCaseToTypedFacts(await (async () => {
+                  if (directorInquiry === 'procedure') return { status: 'procedure' as const }
                   const [{ getCurrentUser }, { directorMayOwnCase, readDirectorCases }] =
                     await Promise.all([import('@/lib/auth'), import('@/lib/campus-director-read')])
                   const user = await getCurrentUser()

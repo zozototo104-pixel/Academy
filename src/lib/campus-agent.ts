@@ -74,7 +74,7 @@ export type CampusTypedFact = { type: string; value: string; source: string; ref
 export type CampusToolExecutor = (plan: CampusSemanticPlan) => Promise<CampusTypedFact[]>
 export type CampusAskerProgram = { title: string; state?: string | null; studyMode?: string | null; note?: string | null; applicantOnly?: boolean }
 export type CampusAskerIdentity = { role?: string | null; programs?: CampusAskerProgram[]; selectedProgramTitle?: string | null }
-export type ComposeOptions = { staffInvoiceOnly?: boolean; financeFocus?: Exclude<CampusFinanceFocus, 'clarify'>; privateValues?: (string | null | undefined)[]; displayHeadings?: (string | null | undefined)[]; history?: string[]; deadlineMs?: number; toolExecutor?: CampusToolExecutor; askerRole?: string | null; askerState?: string | null; askerProgram?: string | null; askerIdentity?: CampusAskerIdentity | null }
+export type ComposeOptions = { directorInquiry?: 'procedure' | 'case'; staffInvoiceOnly?: boolean; financeFocus?: Exclude<CampusFinanceFocus, 'clarify'>; privateValues?: (string | null | undefined)[]; displayHeadings?: (string | null | undefined)[]; history?: string[]; deadlineMs?: number; toolExecutor?: CampusToolExecutor; askerRole?: string | null; askerState?: string | null; askerProgram?: string | null; askerIdentity?: CampusAskerIdentity | null }
 
 const toolDomain = (name: string) => name.split('.')[0]
 // A bare amount follow-up («طيب قديش؟») inherits only the immediately
@@ -1826,13 +1826,15 @@ export function reviewsToTypedFacts(
 // the director recommends and Haris approves.
 export type CampusDirectorCaseRead =
   | { status: 'ok'; cases: readonly { type: string; semester?: number; decidedAt: string }[] }
-  | { status: 'not_accessible' } | { status: 'unavailable' }
+  | { status: 'procedure' } | { status: 'not_accessible' } | { status: 'unavailable' }
 
 export function directorCaseToTypedFacts(
   read: CampusDirectorCaseRead, plan: CampusSemanticPlan,
 ): CampusTypedFact[] {
   if (plan.excluded.includes('director') ||
       !plan.tools.some(tool => tool.name === 'director.case')) return []
+  if (read.status === 'procedure') return [{ type: 'director_case', source: 'official-director-workflow',
+    value: 'حجز الموعد ليس قرارًا. توصية الدكتور محمد تذهب للإدارة، وحتى الاعتماد لا يعني التنفيذ. التنفيذ لا يُعدّ مسجّلًا إلا بوجود إثبات رسمي على القرار؛ هذا الشرح لا يؤكد تنفيذ أي قضية بعينها.' }]
   if (read.status === 'unavailable') throw new Error('CAMPUS_DIRECTOR_CASE_UNAVAILABLE')
   if (read.status === 'not_accessible') return [{ type: 'director_case',
     source: 'official-director-record',
@@ -2136,7 +2138,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
               !semanticPlan.excluded.includes(tool.name)) merged.push(tool)
         semanticPlan = { ...semanticPlan, tools: merged.slice(0, 12),
           ...(semanticPlan.unsupportedOrdinal ? {} : { clarification: undefined }) }
-      } else if (!options.financeFocus && !semanticPlan.tools.length && !semanticPlan.clarification &&
+      } else if (!options.financeFocus && !options.directorInquiry && !semanticPlan.tools.length && !semanticPlan.clarification &&
           !semanticPlan.unsupportedOrdinal) {
         return { ...reply, source: 'records',
           answer: 'حدّد الموضوع الذي تريد معرفته حتى أجيبك من سجلك مباشرة.' }
@@ -2177,7 +2179,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         if (!semanticPlan.tools.length)
           semanticPlan.tools.push({ name: 'account.context' })
       }
-      if (semanticPlan.unsupportedOrdinal && semanticPlan.clarification &&
+      if (!options.directorInquiry && semanticPlan.unsupportedOrdinal && semanticPlan.clarification &&
           /امتحان|اختبار|محاول|التماس/.test(query.question)) {
         // Local fixed clarification, not model prose and not an ai answer:
         // ask which exam instead of executing an invented target. In a
@@ -2191,6 +2193,8 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         if (!semanticPlan.excluded.includes('library') && !semanticPlan.excluded.includes(source))
           semanticPlan = { tools: [{ name: source }], excluded: semanticPlan.excluded }
       }
+      if (options.directorInquiry)
+        semanticPlan = { tools: [{ name: 'director.case' }], excluded: [] }
       if (options.staffInvoiceOnly && (askerRole === 'ADMIN' || askerRole === 'SUPERVISOR')) {
         semanticPlan = { tools: [{ name: askerRole === 'ADMIN' ? 'admin.transactions' : 'supervisor.students' }], excluded: [] }
       }

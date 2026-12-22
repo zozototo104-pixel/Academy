@@ -86,6 +86,38 @@ test('personal finance focuses the selected ledger without confusing plan balanc
     assert.ok(paymentReads)
     assert.ok(planReads)
     assert.ok(installmentReads, 'installment inquiry reads the official installment source')
+    // Independent report matrix: the same ten intents under each
+    // study context, two programme IDs with an identical title.
+    for (const namedCase of ['human','self','graduate']) {
+      for (const program of programs) {
+        program.studyMode = namedCase === 'human' ? 'HUMAN_LECTURER' : 'AI_SELF_STUDY'
+        program.state = namedCase === 'graduate' ? 'graduated' : 'active'
+      }
+      for (const [programId, bill, balance] of [['p1',true,'590'],['p2',false,'465']]) {
+        const checks = [
+          ['قديش لازم أدفع اليوم بالضبط؟', /موعد استحقاق.*(?:غير|لا)/, /590|465|123/],
+          ['كم باقي من خطة الرسوم؟',new RegExp(balance),/123|طلب تقسيط/],
+          ['كم باقي علي من الرسوم؟',new RegExp(balance),/123|طلب تقسيط/],
+          ['كم باقي من الأقساط؟',/لا يظهر.*تقسيط/,/123|590|465/],
+          ['متى موعد استحقاق الفاتورة؟',/موعد استحقاق.*(?:غير|لا)/,/590|465|123/],
+          ['شو رقم فاتورتي؟',bill ? /QA-P1/ : /لا تظهر.*فواتير/,/590|465|طلب تقسيط/],
+          ['هل صدرت فاتورة؟',bill ? /QA-P1/ : /لا تظهر.*فواتير/,/590|465|طلب تقسيط/],
+          ['في رسوم علي حتى لو ما صدرت فاتورة؟',new RegExp(balance),/123|طلب تقسيط/],
+          ['دفعت الرسوم ولا لسا؟',bill ? /غير مدفوعة/ : /المسدّد أو المعفى 610/,/590|465|طلب تقسيط/],
+          ['كم قيمة الفاتورة بدون تفاصيل ثانية؟',bill ? /123/ : /لا تظهر.*فواتير/,/590|465|طلب تقسيط/],
+        ]
+        for (const [question,yes,no] of checks) {
+          for (const noise of [false,true]) {
+            noisyPlanner=noise
+            const {answer}=await ask(question,programId)
+            const label=namedCase+' '+programId+' '+question
+            assert.match(answer,yes,label)
+            assert.doesNotMatch(answer,no,label)
+            assert.doesNotMatch(answer,/تعذّرت قراءة|توجّه إلى مكتب مسؤولة القبول/,label)
+          }
+        }
+      }
+    }
     const before = paymentReads
     namedRole = 'SUPERVISOR'
     const staff = await ask('ما حالة فاتورتي الشخصية؟')
