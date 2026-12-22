@@ -6,6 +6,10 @@ import { canModifyEnrollmentStudy, studyPeriodFields } from '@/lib/enrollment-st
 import { isVerifiedStudent } from '@/lib/student-record-ownership'
 import { openAttempt, submitAttempt } from '@/app/api/comprehensive-exams/attempt/handler'
 
+// Bounds submit-request lifetime; see ATTEMPT_EXPIRY_SAFETY_MS in
+// @/lib/comprehensive-exam-expiry (300s safety > 240s bound).
+export const maxDuration = 240
+
 const denied = () => NextResponse.json({ error: 'تعذّر تأكيد الدعوة لهذا الحساب والبرنامج.' }, { status: 403 })
 
 async function access(req: NextRequest) {

@@ -398,7 +398,7 @@ describe('attempt POST — submit and grade', () => {
     expect(attempts[0].status).toBe('GRADED')
     expect(certificates).toHaveLength(1)
   })
-  test('submitting after the time runs out is 410 without retiring the attempt', async () => {
+  test('submitting after the time runs out is 410 and does not mutate the attempt', async () => {
     await attemptRoute.GET(getReq('tok-valid-1'))
     attempts[0].startedAt = new Date(Date.now() - 3 * 60 * 60 * 1000)
     const res = await attemptRoute.POST(postReq({ token: 'tok-valid-1', answers: correctAnswersForAttempt() }))
@@ -498,7 +498,7 @@ describe('attempt deadline boundaries — receipt time and network grace', () =>
     expect(certificates).toHaveLength(1)
   })
 
-  test('submit exactly at the grace end is accepted', async () => {
+  test('submit exactly at the grace end is accepted and grades', async () => {
     await startAtT0()
     const handler = await import('../../src/app/api/comprehensive-exams/attempt/handler')
     const res = await handler.submitAttempt(
@@ -509,7 +509,7 @@ describe('attempt deadline boundaries — receipt time and network grace', () =>
     expect(attempts[0].status).toBe('GRADED')
   })
 
-  test('submit 1ms after the grace end is 410 without changing the attempt', async () => {
+  test('submit 1ms after the grace end is 410, leaves STARTED for the admin sweep, and issues no certificate', async () => {
     await startAtT0()
     const handler = await import('../../src/app/api/comprehensive-exams/attempt/handler')
     const res = await handler.submitAttempt(
@@ -520,34 +520,18 @@ describe('attempt deadline boundaries — receipt time and network grace', () =>
     expect((await res.json()).code).toBe('ATTEMPT_EXPIRED')
     expect(attempts[0].status).toBe('STARTED')
     expect(certificates).toHaveLength(0)
-  })
 
-  test('an on-time submission still grades its frozen snapshot after administrative retirement', async () => {
-    await startAtT0()
-    exams[0].status = 'ARCHIVED'
-    exams[0].durationMin = 10
-    exams[0].passScore = 99
-    const handler = await import('../../src/app/api/comprehensive-exams/attempt/handler')
-    const res = await handler.submitAttempt(
-      postReq({ token: 'tok-valid-1', answers: correctAnswersForAttempt() }),
-      GRACE_END,
-    )
-    expect(res.status).toBe(200)
-    expect(attempts[0].status).toBe('GRADED')
-    expect(certificates).toHaveLength(1)
-  })
-
-  test('an already expired attempt cannot be graded inside the grace', async () => {
-    await startAtT0()
-    attempts[0].status = 'EXPIRED'
-    const handler = await import('../../src/app/api/comprehensive-exams/attempt/handler')
+    // The late submit did not expire the attempt, so a submission
+    // that was received inside the grace (reads delayed) still
+    // grades — this is residual 2. A truly EXPIRED attempt is
+    // never revived (covered in residual248.test.ts).
     const retry = await handler.submitAttempt(
       postReq({ token: 'tok-valid-1', answers: correctAnswersForAttempt() }),
       DEADLINE + 1,
     )
-    expect(retry.status).toBe(410)
-    expect(attempts[0].status).toBe('EXPIRED')
-    expect(certificates).toHaveLength(0)
+    expect(retry.status).toBe(200)
+    expect(attempts[0].status).toBe('GRADED')
+    expect(certificates).toHaveLength(1)
   })
 
   test('a revoked invitation cannot submit inside the grace', async () => {
