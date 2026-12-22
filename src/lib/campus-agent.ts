@@ -63,7 +63,7 @@ export const CAMPUS_TOOL_NAMES = [
   'today.tasks','account.context','program.progress','program.units','assignments.list','exams.list','exams.attempts',
   'exams.appeal_eligibility','finance.invoices','finance.installments','scholarships.offers','scholarships.status','admissions.status','programs.catalog',
   'thesis.status','supervisor.notes','lectures.schedule','meetings.schedule','certificates.status',
-  'reviews.status','admin.transactions','supervisor.students','library.search','library.explain','support.status',
+  'reviews.status','director.case','admin.transactions','supervisor.students','library.search','library.explain','support.status',
 ] as const
 export type CampusToolName = typeof CAMPUS_TOOL_NAMES[number]
 export type CampusToolCall = { name: CampusToolName; ordinal?: number }
@@ -182,6 +182,11 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
   return {
     desk: reply.desk, intent: reply.intent ?? 'general', ordinals, excluded: [...excluded],
     agenda: agendaIntent(query.question, history),
+    remainingAgenda: agendaIntent(query.question, history) === 'personal' &&
+      /ضايل|باقي|تبقى|المطلوب مني/.test(query.question) && !/اليوم/.test(query.question),
+    appealQuestion: /التماس|اعتراض/.test(query.question),
+    directorQuestion: /(?:الدكتور محمد|دكتور محمد|مدير الأكاديمية)/.test(query.question) &&
+      /رفض|قضية|مقابلة|أقدم|اقدم|طلب|حجز/.test(query.question),
     dimensions: publicTopics(query.question, reply.intent ?? 'general'),
     historyTopics: [...new Set(history.flatMap(h => visits.filter(v => v.match.test(h)).map(v => v.label)))],
     followUp: history.length > 0,
@@ -223,7 +228,26 @@ function mandatoryTools(query: Question, reply: Reply,
     if (tools.some(tool => tool.name === name)) return
     tools.push({ name })
   }
-  if (representation.agenda) add('today.tasks')
+  if (representation.agenda) {
+    add('today.tasks')
+    // A student's remaining-work agenda is his whole near record, not
+    // only the badge's near-deadline slice: assignments (soon, overdue,
+    // revision), his next lecture and his study/semester progress are
+    // mandatory at any desk, so a planner-chosen scholarship or
+    // admission area can never stand in for them (live 2026-12-22).
+    if (representation.remainingAgenda && (!askerRole || askerRole === 'STUDENT')) {
+      add('assignments.list'); add('lectures.schedule'); add('program.progress')
+    }
+  }
+  // Appeal eligibility and a rejected case for Dr Mohammed are read
+  // from the asker's own record at any desk: the planner may add, but
+  // may never gate them behind a clarification or a catalogue area.
+  if (representation.appealQuestion) {
+    add('exams.appeal_eligibility'); add('reviews.status')
+  }
+  if (representation.directorQuestion) {
+    add('director.case'); add('reviews.status')
+  }
   // A supervisor's day is his assigned roster and its pending work, at
   // any desk: without the official supervision record the composer
   // invented «ما يقارب 0 طالب» at reception (live 2026-12-22) while his
@@ -291,7 +315,7 @@ function localSemanticPlan(query: Question, reply: Reply,
   askerRole?: string | null): CampusSemanticPlan {
   const tools = mandatoryTools(query, reply, representation, askerRole)
   const byIntent: Record<string, CampusToolName[]> = {
-    attempts: ['exams.attempts'], appeal: ['exams.list', 'exams.appeal_eligibility'],
+    attempts: ['exams.attempts'], appeal: ['exams.appeal_eligibility', 'reviews.status'],
     'exam-records': ['exams.list'], pay: ['finance.invoices'],
     'payment-history': ['finance.invoices'], installments: ['finance.installments'],
     scholarship: ['scholarships.status', 'scholarships.offers'],
@@ -440,6 +464,9 @@ function factDomain(type: string) {
   if (/support/.test(type)) return 'support'
   if (/supervisor/.test(type)) return 'supervisor'
   if (/admin/.test(type)) return 'admin'
+  if (/director/.test(type)) return 'director'
+  if (/today/.test(type)) return 'today'
+  if (/semester_deadline/.test(type)) return 'program'
   if (/review/.test(type)) return 'reviews'
   return 'record'
 }
@@ -541,7 +568,19 @@ export function examFactsToTypedFacts(
           value: 'لا يظهر امتحان بهذا الترتيب في قائمة امتحاناتك الحالية؛ يلزم تحديد اسم الامتحان المقصود' })
       }
     } else selected = facts
-    for (const fact of selected) {
+    // Eligibility answers name the eligible/pending exams only: one
+    // fact per exam in the whole list buried the one expired unit
+    // under token load and invited «حدد الامتحان» (live 2026-12-22).
+    // An ordinal target keeps its exact exam, eligible or not.
+    const eligibilitySelected = tool.name === 'exams.appeal_eligibility' && !tool.ordinal
+      ? selected.filter(fact => fact.actionHint === 'appeal' || fact.gradeReviewPending)
+      : selected
+    if (tool.name === 'exams.appeal_eligibility' && !tool.ordinal && !eligibilitySelected.length) {
+      out.push({ type: 'appeal_eligibility', source: 'official-exam-record',
+        value: 'لا يظهر في سجلك امتحان وحدة انتهت نافذته ومسار التماس إعادة فتحه مفتوح الآن، ولا طلب مراجعة درجة قيد النظر' })
+      continue
+    }
+    for (const fact of eligibilitySelected) {
       const base = { source: 'official-exam-record', ref: fact.examId }
       if (tool.name === 'exams.list') out.push({ ...base, type: 'exam_status',
         value: fact.title + ': ' + statusAr[fact.status] +
@@ -551,7 +590,7 @@ export function examFactsToTypedFacts(
           ' محاولات (استُخدمت ' + fact.attempts.completed + ')' })
       if (tool.name === 'exams.appeal_eligibility') out.push({ ...base, type: 'appeal_eligibility',
         value: fact.title + ': ' + (fact.actionHint === 'appeal'
-          ? 'انتهت نافذة الوحدة، ويظهر إمكان مراجعة نموذج التماس إعادة فتح لهذا الامتحان، دون أن يعني ذلك قبولًا أو تنفيذًا'
+          ? 'انتهت نافذة الوحدة، وأنت مؤهل لتقديم التماس إعادة فتح لهذا الامتحان ما دام الفصل قائمًا: افتح بطاقة الامتحان أو الوحدة، اختر «التماس إعادة فتح الامتحان»، اكتب سبب التأخر وأرسل الطلب؛ القرار للإدارة ولا يعني التقديم قبولًا أو تنفيذًا'
           : fact.gradeReviewPending ? 'طلب مراجعة الدرجة قيد النظر'
           : 'لا يظهر في السجل مسار التماس مفتوح لهذا الامتحان الآن') })
     }
@@ -1699,8 +1738,12 @@ export function reviewsToTypedFacts(
     r.paymentProofsRejected + ' مرفوضة؛ حجوزات المدير النشطة لك ' + r.directorBookingsActive +
     ' وتوصياته ' + r.directorRecommendationsPending + ' بانتظار القرار و' +
     r.directorRecommendationsDecided + ' صدر قرارها')]
+  const appealStateAr: Record<string, string> = {
+    PENDING: 'قيد المراجعة', APPROVED: 'مقبول', REJECTED: 'مرفوض', ARCHIVED: 'مؤرشف',
+  }
   for (const appeal of r.reopenAppeals) out.push(fact('التماس إعادة فتح للفصل ' + appeal.semester +
-    ': حالته المسجلة ' + appeal.status + ' وآخر موعد مسجل لقراره ' + appeal.decisionDeadline))
+    ': حالته المسجلة ' + (appealStateAr[appeal.status] ?? appeal.status) +
+    ' وآخر موعد مسجل لقراره ' + appeal.decisionDeadline))
   for (const ext of r.extensionRequests) out.push(fact('طلب تمديد' +
     (ext.semester ? ' للفصل ' + ext.semester : '') + ': حالته المسجلة ' + ext.status +
     '، طلبت ' + ext.requestedDays + ' يومًا' +
@@ -1709,6 +1752,40 @@ export function reviewsToTypedFacts(
   if (read.truncated.reopenAppeals || read.truncated.extensionRequests)
     out.push(fact('هذه الطلبات الظاهرة فقط، وقد توجد طلبات أخرى غير ظاهرة هنا'))
   return out
+}
+
+// Dr Mohammed's documented-case record: only a prior rejected/stuck
+// case in the asker's own record (official director eligibility
+// reader) may route him to the director office. No case means the
+// original request comes first; a case never promises an outcome —
+// the director recommends and Haris approves.
+export type CampusDirectorCaseRead =
+  | { status: 'ok'; cases: readonly { type: string; semester?: number; decidedAt: string }[] }
+  | { status: 'not_accessible' } | { status: 'unavailable' }
+
+export function directorCaseToTypedFacts(
+  read: CampusDirectorCaseRead, plan: CampusSemanticPlan,
+): CampusTypedFact[] {
+  if (plan.excluded.includes('director') ||
+      !plan.tools.some(tool => tool.name === 'director.case')) return []
+  if (read.status === 'unavailable') throw new Error('CAMPUS_DIRECTOR_CASE_UNAVAILABLE')
+  if (read.status === 'not_accessible') return [{ type: 'director_case',
+    source: 'official-director-record',
+    value: 'قضية الدكتور محمد غير متاحة من جلستك الحالية؛ المقابلة تحتاج حسابًا موثقًا وقضية موثقة سابقة في سجلك' }]
+  if (!read.cases.length) return [{ type: 'director_case',
+    source: 'official-director-record',
+    value: 'لا تظهر في سجلك قضية مرفوضة أو عالقة موثقة تؤهلك لمقابلة الدكتور محمد الآن؛ قدّم طلبك الأصلي أولًا عند المكتب المختص، وبعد قرار مرفوض أو عالق موثق يصبح طلب المقابلة ممكنًا' }]
+  const kindAr: Record<string, string> = {
+    REOPEN_REJECTED: 'التماس إعادة فتح مرفوض',
+    INSTALLMENT_REJECTED: 'طلب تقسيط مرفوض',
+  }
+  const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeZone: 'Asia/Gaza' })
+  return read.cases.map(item => ({ type: 'director_case',
+    source: 'official-director-record',
+    value: 'في سجلك قضية موثقة: ' + (kindAr[item.type] ?? 'قرار مرفوض موثق') +
+      (item.semester ? ' للفصل ' + item.semester : '') +
+      '، صدر قرارها في ' + date.format(new Date(item.decidedAt)) +
+      '؛ هذه القضية تؤهلك لطلب مقابلة الدكتور محمد من مكتبه في المقر أو حجز موعدها إن ظهر الحجز متاحًا، وملف القضية يصل قبل المقابلة. الدكتور محمد يرفع توصية ولا يعدك بنتيجة، والتنفيذ بعد اعتماد الإدارة' }))
 }
 
 export type CampusLibraryRead =
@@ -1941,7 +2018,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
             'لا تختر صلاحية ولا هوية ولا قيمة. عند غموض حقيقي فقط ضع clarification قصيرًا وtools فارغة.',
             'scholarships.offers للعروض العامة فقط وscholarships.status لسجل السائل الخاص فقط؛ supervisor.notes وlectures.schedule لسجل السائل الشخصي فقط لا للتعليمات العامة.',
             'programs.catalog للبرامج المفتوحة والمقارنة العامة ورسومها وساعاتها ومدتها المعلنة وشروطها العامة فقط وadmissions.status لطلب السائل الخاص فقط؛ لا حجز مقعد أو قبول أو قرار أهلية من الكتالوج.',
-            'supervisor.students لطلاب المشرف المعيّنين فقط وadmin.transactions لمعاملات الإدارة فقط وreviews.status لحالة المراجعات حسب الدور؛ library.search للبحث في المكتبة وlibrary.explain لشرح مادة مصرحة؛ المحاضرات غير دعوات الاجتماعات فلا تخلطهما.',
+            'supervisor.students لطلاب المشرف المعيّنين فقط وadmin.transactions لمعاملات الإدارة فقط وreviews.status لحالة المراجعات حسب الدور وdirector.case لقضية مرفوضة موثقة عند الدكتور محمد فقط؛ library.search للبحث في المكتبة وlibrary.explain لشرح مادة مصرحة؛ المحاضرات غير دعوات الاجتماعات فلا تخلطهما.',
             'استخدم today.tasks للتذكيرات الشخصية عند وجود agenda فقط. refresh يعني إعادة قراءة المهام، وcompound يتطلب أدوات بقية السؤال أيضًا.',
             'الأدوات: ' + CAMPUS_TOOL_NAMES.join(', '),
             'الشكل: {"tools":[{"name":"exams.attempts","ordinal":2}],"excluded":["finance"]}',
@@ -1998,6 +2075,21 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         return { ...reply, source: 'records',
           answer: 'حدّد الموضوع الذي تريد معرفته حتى أجيبك من سجلك مباشرة.' }
       }
+      // A standalone personal area keeps only its own record tools:
+      // a planner-chosen scholarship/admission/catalogue tool must not
+      // stand in for the student's remaining work, appeal eligibility
+      // or documented director case (live matrix-3, 2026-12-22). A
+      // compound question naming another area keeps that area too.
+      const otherAreaNamed = /فاتور|فواتير|دفع|سداد|قسط|منح|إعفاء|اعفاء|طلب الالتحاق|قبول|وثائق|البرامج المفتوحة|البرامج المتاحة|شهاد|شكوى|طلبات الدعم|بحث التخرج|رسالتي|مكتبة|لقاء|اجتماع|مشرفي/.test(query.question)
+      if (!otherAreaNamed && representation.remainingAgenda)
+        semanticPlan.tools = semanticPlan.tools.filter(tool =>
+          ['today.tasks','assignments.list','lectures.schedule','program.progress','exams.list','reviews.status','supervisor.students','admin.transactions'].includes(tool.name))
+      if (!otherAreaNamed && representation.appealQuestion && !representation.directorQuestion)
+        semanticPlan.tools = semanticPlan.tools.filter(tool =>
+          tool.name.startsWith('exams.') || ['reviews.status','director.case'].includes(tool.name))
+      if (!otherAreaNamed && representation.directorQuestion)
+        semanticPlan.tools = semanticPlan.tools.filter(tool =>
+          tool.name.startsWith('exams.') || ['reviews.status','director.case'].includes(tool.name))
       // Today tasks drop only with no agenda or an explicit today
       // exclusion — never because another area was excluded.
       if (!representation.agenda || semanticPlan.excluded.includes('today') ||
@@ -2078,7 +2170,8 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       // when the focus program is waiting (Haris's naming law), or when
       // this desk has no substantive record fact yet — never stacked onto
       // an answer that already speaks from the asker's record.
-      const identityRelevant = waitingStudent ||
+      const identityRelevant = waitingStudent || representation.remainingAgenda ||
+        representation.appealQuestion || representation.directorQuestion ||
         /وضعي|حالتي|حالة حسابي|برنامجي|برامجي|صفتي|مين أنا|من أنا|أين وصلت|وين وصلت|الخطوة الجاية|الخطوة التالية/.test(
           [text, previous ?? '', ...history].join(' ')) ||
         !typedFacts.some(fact => !/لا يظهر|غير متاحة|لا يوجد سجل|لا سجل/.test(fact.value))
@@ -2137,17 +2230,16 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       const slotTypes: (string | undefined)[] = []
       // One typed fact per protected slot. Never collapse the whole
       // authorized answer into a single paste-back token. The one
-      // regrouping: after a token-drop rejection, consecutive agenda
-      // tasks share a slot — every value stays a verified fact behind
+      // regrouping: after a token-drop rejection, consecutive facts
+      // of one type share a slot — every value stays a verified fact behind
       // its token, only the number of tokens the composer must carry
       // shrinks (admin reception agenda died token_rejected twice live
       // 2026-12-22 while the same record answered at his own desk).
       facts.forEach((fact, i) => {
         const type = factTypes[i]
         const lastToken = [...values.keys()].at(-1)
-        if (regroupAgenda && !factRefs.some(Boolean) &&
-            type === 'today_task' && lastToken &&
-            slotTypes.at(-1) === 'today_task') {
+        if (regroupAgenda && !factRefs.some(Boolean) && type && lastToken &&
+            slotTypes.at(-1) === type) {
           values.set(lastToken, values.get(lastToken) + '؛ ' + fact)
           return
         }
@@ -2184,8 +2276,10 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     // before his own status (live 2026-12-22), and its numbers licensed
     // invented counts in prose. Public-topic questions keep the catalog.
     const personalRecordReply = typedFacts?.some(fact =>
-      fact.type === 'today_tasks' || fact.type === 'certificate_status' ||
-      fact.type === 'supervisor_students') ?? false
+      ['today_task','today_empty','assignment_status','lecture_schedule',
+       'program_progress','semester_deadline','appeal_eligibility',
+       'reviews_status','director_case','certificate_status',
+       'supervisor_students'].includes(fact.type)) ?? false
     const catalogReply = !['staff','monitor'].includes(reply.intent ?? '') &&
       !personalRecordReply
     const catalog = catalogReply ? await buildCampusPublicKnowledge(topic).catch(() => '') : ''

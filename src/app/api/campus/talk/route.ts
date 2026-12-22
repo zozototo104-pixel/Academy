@@ -1,5 +1,5 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
+import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, directorCaseToTypedFacts, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
@@ -141,6 +141,8 @@ export async function POST(request: NextRequest) {
               plan.tools.some(tool => tool.name === 'admin.transactions')
             const wantsReviews = !plan.excluded.includes('reviews') &&
               plan.tools.some(tool => tool.name === 'reviews.status')
+            const wantsDirectorCase = !plan.excluded.includes('director') &&
+              plan.tools.some(tool => tool.name === 'director.case')
             const wantsLibrary = !plan.excluded.includes('library') &&
               plan.tools.some(tool => tool.name === 'library.search' || tool.name === 'library.explain')
             // Official typed sources replace their adapter lines; other
@@ -330,6 +332,57 @@ export async function POST(request: NextRequest) {
                   await import('@/lib/campus-review-facts')
                     .then(m => m.readCampusReviewFacts(query.programId)), plan)
               : []
+            // Dr Mohammed's case comes from the official eligibility
+            // reader over this session's own rejected records only —
+            // never from the catalogue or the admission area.
+            const directorFacts = wantsDirectorCase
+              ? directorCaseToTypedFacts(await (async () => {
+                  const [{ getCurrentUser }, { directorMayOwnCase, readDirectorCases }] =
+                    await Promise.all([import('@/lib/auth'), import('@/lib/campus-director-read')])
+                  const user = await getCurrentUser()
+                  if (!user || !directorMayOwnCase(user)) return { status: 'not_accessible' as const }
+                  const cases = await readDirectorCases(user)
+                  return { status: 'ok' as const,
+                    cases: cases.filter(item => !query.programId || item.programId === query.programId)
+                      .map(item => ({ type: item.type,
+                        ...('semester' in item && item.semester ? { semester: item.semester } : {}),
+                        decidedAt: item.decidedAt })) }
+                })().catch(() => ({ status: 'unavailable' as const })), plan)
+              : []
+            // The student's remaining-work agenda carries his semester
+            // deadline from his own stored semester state, beside the
+            // assignment/lecture/progress facts.
+            const semesterFacts = wantsStudy && context.role === 'STUDENT' &&
+              plan.tools.some(tool => tool.name === 'program.progress')
+              ? await (async () => {
+                  const [{ getCurrentUser }, { db }] =
+                    await Promise.all([import('@/lib/auth'), import('@/lib/db')])
+                  const user = await getCurrentUser()
+                  if (!user) return []
+                  const enrollments = await db.enrollment.findMany({
+                    where: { userId: user.id, ...(query.programId ? { programId: query.programId } : {}) },
+                    select: { id: true, programId: true },
+                  })
+                  if (!enrollments.length) return []
+                  const states = await db.enrollmentSemesterState.findMany({
+                    where: { enrollmentId: { in: enrollments.map(row => row.id) },
+                      status: 'OPEN', submissionDeadline: { not: null } },
+                    orderBy: [{ submissionDeadline: 'asc' }], take: 5,
+                    select: { enrollmentId: true, semester: true, submissionDeadline: true },
+                  })
+                  const date = new Intl.DateTimeFormat('ar',
+                    { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' })
+                  return states.map(state => {
+                    const programId = enrollments.find(row => row.id === state.enrollmentId)?.programId
+                    const title = askerPrograms.find(program => program.id === programId)?.title
+                    return { type: 'semester_deadline', source: 'official-semester-record',
+                      value: 'مهلة الفصل ' + state.semester +
+                        (title ? ' في «' + title + '»' : '') +
+                        ' تنتهي في ' + date.format(state.submissionDeadline!) + ' بتوقيت غزة' }
+                  })
+                })().catch(() => [{ type: 'semester_deadline', source: 'official-semester-record',
+                  value: 'تعذّرت قراءة مهلة الفصل حاليًا، فلا أستطيع تأكيد موعدها من السجل الآن' }])
+              : []
             const libraryFacts = wantsLibrary
               ? libraryToTypedFacts(
                   await import('@/lib/campus-library-facts')
@@ -338,7 +391,7 @@ export async function POST(request: NextRequest) {
                       mode: plan.tools.some(tool => tool.name === 'library.explain')
                         ? 'explain' : 'search' })), plan)
               : []
-            const officialFacts = [...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
+            const officialFacts = [...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...directorFacts, ...semesterFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
             // An unmatched-service base line («ما طابقت سؤالك») must not
             // ride under real official facts that answer the question.
             const agendaOnly = todayFacts.length > 0 && plan.tools.every(tool => tool.name === 'today.tasks')

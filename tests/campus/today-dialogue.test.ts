@@ -9,11 +9,11 @@ const read = (tasks:unknown[]) => async () => Response.json({checkedAt,accountId
 
 test('personal agenda variants are distinct from public, negated, third party and compound requests', () => {
   for (const q of ['شو عليّ اليوم؟','شو ضايل علي اليوم','إيش عندي اليوم','اليوم شو علي','ما المطلوب مني اليوم؟',
-    'شو لازم أعمل اليوم','مهامي اليوم','ورجيني جدولي اليوم','شو علي اليووم','ماذا عليّ اليوم؟']) {
+    'شو لازم أعمل اليوم','مهامي اليوم','ورجيني جدولي اليوم','شو علي اليووم','ماذا عليّ اليوم؟','شو ضايل عليا؟','شو باقي علي؟','ما المطلوب مني؟','مهامي']) {
     assert.ok(asksPersonalAgenda(q),q)
   }
   for (const q of ['شو وضع المقر اليوم؟','شو عليه اليوم','ما بدي مهامي اليوم','امتحاني اليوم؟',
-    'شو علي اليوم وكم دفعت','شو علي اليوم بدون الفواتير','مهام أحمد اليوم']) assert.equal(asksPersonalAgenda(q),false,q)
+    'شو علي اليوم وكم دفعت','شو علي اليوم بدون الفواتير','مهام أحمد اليوم','شو ضايل على أحمد؟','شو ضايل عليا واجبات؟']) assert.equal(asksPersonalAgenda(q),false,q)
 })
 
 test('five independent reads of the same agenda preserve changes and do not export identifiers', async () => {

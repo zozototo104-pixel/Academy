@@ -1544,7 +1544,7 @@ for (const plannerDown of [true, false]) test('exam ordinals stay scoped when th
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       return 'حسب سجلك: '+tokens.join('؛ ')
     }}))
-    const {composeCampusReply,examFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    const {composeCampusReply,examFactsToTypedFacts,directorCaseToTypedFacts}=await import('./src/lib/campus-agent')
     const {makeCampusExamListSnapshot,resolveCampusExamTargets}=await import('./src/lib/campus-exam-conversation')
     const fact=(examId,title,remaining)=>({examId,unitId:'u-'+examId,programId:'p',kind:'UNIT',semester:1,title,
       attempts:{completed:3-remaining,maximum:3,remaining},gradeReviewPending:false,status:'BLOCKED',
@@ -2415,6 +2415,86 @@ test('admin agenda at reception reads admin record and token-drop retry regroups
       {askerRole:'ADMIN',askerIdentity:{role:'ADMIN',programs:[]},toolExecutor:executor})
     assert.equal(invented.source,'records')
     assert.doesNotMatch(invented.answer,/جواب مخترع|F99/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
+
+test('student remaining agenda, appeal eligibility and rejected director case read only his record', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let calls=0
+    const sent=[]
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'CATALOG_MARKER منحة معلقة 100',buildPlatformAgentSystem:()=>'نظام CATALOG_MARKER'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++; sent.push(JSON.stringify({system:opts.system,history:opts.history}))
+      if(calls===1) return JSON.stringify({tools:[{name:'scholarships.status'},{name:'admissions.status'}],excluded:[]})
+      if(calls===3) return JSON.stringify({tools:[],excluded:[],clarification:'حدد الامتحان المقصود؟'})
+      if(calls===5) return JSON.stringify({tools:[{name:'programs.catalog'},{name:'admissions.status'}],excluded:[]})
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return 'من سجلك: '+tokens.join(' ثم ')
+    }}))
+    const {composeCampusReply,examFactsToTypedFacts,directorCaseToTypedFacts}=await import('./src/lib/campus-agent')
+    const plans=[]
+    const executor=async plan=>{
+      plans.push(plan.tools.map(t=>t.name))
+      const facts=[]
+      const has=n=>plan.tools.some(t=>t.name===n)
+      if(has('today.tasks')) facts.push({type:'today_task',value:'واجب يستحق غدا',source:'campus-today'})
+      if(has('assignments.list')) facts.push({type:'assignment_status',value:'واجب منتهي غير مسلم وواجب يحتاج تعديلا',source:'official-assignment-record'})
+      if(has('lectures.schedule')) facts.push({type:'lecture_schedule',value:'محاضرة بعد ساعتين',source:'official-lecture-record'})
+      if(has('program.progress')) facts.push({type:'program_progress',value:'مهلة الفصل بعد يومين',source:'official-study-record'})
+      if(has('exams.appeal_eligibility')) facts.push({type:'appeal_eligibility',value:'وحدة منتهية مؤهلة لالتماس إعادة فتح وكيفية التقديم من بطاقتها',source:'official-exam-record'})
+      if(has('reviews.status')) facts.push({type:'review_status',value:'التماس إعادة فتح مرفوض موثق',source:'official-review-record'})
+      if(has('director.case')) facts.push({type:'director_case',value:'قضية رفض موثقة جاهزة لطلب مقابلة الدكتور محمد',source:'official-director-record'})
+      if(has('scholarships.status')) facts.push({type:'scholarship_status',value:'منحة معلقة 100',source:'official-scholarship-record'})
+      if(has('admissions.status')) facts.push({type:'admission_status',value:'تسجيل ودفع وبرنامج غير مفتوح',source:'official-admission-record'})
+      if(has('programs.catalog')) facts.push({type:'catalog_program',value:'برنامج غير مفتوح',source:'official-catalog'})
+      return facts
+    }
+    const identity={askerRole:'STUDENT',askerIdentity:{role:'STUDENT',programs:[{title:'برنامج المصفوفة',state:'active',studyMode:'AI_SELF_STUDY'}],selectedProgramTitle:'برنامج المصفوفة'},toolExecutor:executor}
+    const agenda=await composeCampusReply({desk:'exams-appeals',question:'شو ضايل عليا؟'},
+      {desk:'exams-appeals',intent:'general',actions:[],answer:'جاهز'},undefined,identity)
+    assert.equal(agenda.source,'ai',agenda.answer)
+    for(const term of ['طالب نشط','برنامج المصفوفة','واجب يستحق غدا','واجب منتهي','محاضرة بعد ساعتين','مهلة الفصل'])
+      assert.match(agenda.answer,new RegExp(term))
+    assert.doesNotMatch(agenda.answer,/منحة معلقة|تسجيل ودفع/)
+    assert.ok(plans[0].includes('today.tasks')&&plans[0].includes('assignments.list')&&
+      plans[0].includes('lectures.schedule')&&plans[0].includes('program.progress'),JSON.stringify(plans))
+    assert.ok(!plans[0].includes('scholarships.status')&&!plans[0].includes('admissions.status'),JSON.stringify(plans))
+    const appeal=await composeCampusReply({desk:'exams-appeals',question:'باقدر أقدم التماس وكيف؟'},
+      {desk:'exams-appeals',intent:'appeal',actions:[],answer:'جاهز'},undefined,identity)
+    assert.equal(appeal.source,'ai',appeal.answer)
+    assert.match(appeal.answer,/وحدة منتهية مؤهلة/)
+    assert.match(appeal.answer,/كيفية التقديم/)
+    assert.doesNotMatch(appeal.answer,/حدد الامتحان/)
+    assert.ok(plans[1].includes('exams.appeal_eligibility')&&plans[1].includes('reviews.status'),JSON.stringify(plans))
+    const director=await composeCampusReply({desk:'exams-appeals',question:'إذا تم الرفض بدي أقدم للدكتور محمد'},
+      {desk:'exams-appeals',intent:'general',actions:[],answer:'جاهز'},undefined,identity)
+    assert.equal(director.source,'ai',director.answer)
+    assert.match(director.answer,/التماس إعادة فتح مرفوض موثق/)
+    assert.match(director.answer,/قضية رفض موثقة.*الدكتور محمد/)
+    assert.doesNotMatch(director.answer,/برنامج غير مفتوح|تسجيل ودفع/)
+    assert.ok(plans[2].includes('director.case')&&plans[2].includes('reviews.status'),JSON.stringify(plans))
+    assert.ok(!plans[2].includes('programs.catalog')&&!plans[2].includes('admissions.status'),JSON.stringify(plans))
+    assert.doesNotMatch(sent.join('\\n'),/CATALOG_MARKER|برنامج المصفوفة/)
+    const exam=(id,title,actionHint)=>({examId:id,unitId:id,programId:'p',kind:'UNIT',semester:1,title,
+      attempts:{completed:1,maximum:3,remaining:2},gradeReviewPending:false,status:'BLOCKED',blockedBy:'UNIT_WINDOW_ENDED',actionHint})
+    const eligibility=examFactsToTypedFacts([
+      exam('a','امتحان عادي',undefined),exam('b','امتحان الوحدة المنتهية','appeal'),exam('c','امتحان آخر',undefined),
+    ],{tools:[{name:'exams.appeal_eligibility'}],excluded:[]})
+    assert.equal(eligibility.length,1)
+    assert.match(eligibility[0].value,/امتحان الوحدة المنتهية/)
+    assert.match(eligibility[0].value,/التماس إعادة فتح.*اكتب سبب|اكتب سبب.*التماس إعادة فتح/)
+    const directorFacts=directorCaseToTypedFacts({status:'ok',cases:[
+      {type:'REOPEN_REJECTED',semester:1,decidedAt:'2026-12-20T08:00:00.000Z'}]},
+      {tools:[{name:'director.case'}],excluded:[]})
+    assert.match(directorFacts[0].value,/التماس إعادة فتح مرفوض.*الدكتور محمد/)
+    assert.match(directorFacts[0].value,/يرفع توصية|توصية/)
+    const noCase=directorCaseToTypedFacts({status:'ok',cases:[]},
+      {tools:[{name:'director.case'}],excluded:[]})
+    assert.match(noCase[0].value,/طلبك الأصلي أولًا/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

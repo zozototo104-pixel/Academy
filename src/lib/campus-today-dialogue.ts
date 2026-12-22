@@ -12,7 +12,12 @@ function agendaWords(question:string) {
 export function asksPersonalAgenda(question:string) {
   const text = agendaWords(question).replace(programmeSuffix,'')
   return /^(?:طيب |ممكن |لو سمحت )?(?:اليوم )?(?:(?:شو|ايش|وش|ماذا|ايه|ما)(?: (?:في|باقي|ضايل|لازم|المطلوب|مطلوب))? (?:علي|عندي|مني|اعمل|اسوي|مهامي|وضعي)|مهامي|جدولي|شو لازم اعمله) (?:اليوم|هسا|هلا|الان|اليووم)$/.test(text) ||
-    /^(?:اليوم (?:شو|ايش|وش) (?:علي|عندي)|(?:اعرض|ورجيني|فرجيني) (?:مهامي|جدولي) اليوم)$/.test(text)
+    /^(?:اليوم (?:شو|ايش|وش) (?:علي|عندي)|(?:اعرض|ورجيني|فرجيني) (?:مهامي|جدولي) اليوم)$/.test(text) ||
+    // «شو ضايل عليا؟» is the same personal remaining-work agenda
+    // without the word today (live matrix-3 student, 2026-12-22):
+    // it must read his assignments/lecture/semester record, never
+    // fall through to scholarship/admission/catalogue areas.
+    /^(?:طيب |ممكن |لو سمحت )?(?:(?:شو|ايش|وش|ماذا|ايه|ما) (?:ضايل|باقي|تبقي|المطلوب|مطلوب) (?:عليا|علي|عندي|مني)|ما (?:الذي )?(?:تبقي|بقي) علي|مهامي|جدولي|شو المطلوب مني)$/.test(text)
 }
 
 // History can identify the subject of a follow-up, never its facts. A
