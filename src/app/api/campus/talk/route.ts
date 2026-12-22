@@ -207,6 +207,27 @@ export async function POST(request: NextRequest) {
                   await import('@/lib/campus-installment-facts')
                     .then(m => m.readCampusInstallmentFacts(query.programId)), plan)
               : []
+            // Tuition-plan summary from the same session context the
+            // portal reads (الملك's context card): a waiting student
+            // with no invoice issued yet still has a plan record
+            // (due/paid/remaining), and the finance answer must carry
+            // it instead of reading as an empty visitor session. The
+            // card is only read for a verified student session and
+            // only its balance segment becomes a fact, behind the
+            // same fact tokens as every private value.
+            const tuitionPlanFacts = (wantsFinance || wantsInstallments) && context.role === 'STUDENT'
+              ? await import('@/lib/campus-context')
+                  .then(m => m.readCampusContext(query.programId, false, false, 'تقسيط'))
+                  .then(planContext => planContext.role !== 'STUDENT' ? [] :
+                    planContext.cards
+                      .filter(card => card.label === 'خطة الرسوم والتقسيط' &&
+                        (!query.programId || card.programId === query.programId))
+                      .map(card => ({ type: 'tuition_plan', source: 'official-tuition-plan',
+                        value: 'خطة رسوم «' + card.title + '»: ' +
+                          (card.detail.split(' · ').find(part => /المتبقي/.test(part)) ?? card.detail) })))
+                  .catch(() => [{ type: 'tuition_plan', source: 'official-tuition-plan',
+                    value: 'تعذّرت قراءة ملخص خطة الرسوم حاليًا، فلا أستطيع تأكيد المتبقي من السجل الآن' }])
+              : []
             const supervisionFacts = wantsSupervision
               ? supervisionFactsToTypedFacts(
                   await import('@/lib/campus-supervision-facts')
@@ -285,7 +306,7 @@ export async function POST(request: NextRequest) {
                       mode: plan.tools.some(tool => tool.name === 'library.explain')
                         ? 'explain' : 'search' })), plan)
               : []
-            const officialFacts = [...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
+            const officialFacts = [...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
             // An unmatched-service base line («ما طابقت سؤالك») must not
             // ride under real official facts that answer the question.
             const agendaOnly = todayFacts.length > 0 && plan.tools.every(tool => tool.name === 'today.tasks')

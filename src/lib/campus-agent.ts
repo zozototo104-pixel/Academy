@@ -233,6 +233,14 @@ function mandatoryTools(query: Question, reply: Reply,
       /طلابي|متابعة.*طالب|طالب.*متابعة/.test(query.question))
     add('supervisor.students')
   if (intents.includes('lesson')) add('library.explain')
+  // A waiting student's finance answer is invoices plus the tuition
+  // plan behind them: with no invoice issued yet, the plan summary
+  // (due/paid/remaining) is the record, and a bare amount follow-up
+  // («طيب قديش؟») inherits it through the computed intent even when
+  // the planner returns only account.context.
+  if (intents.some(intent => ['pay','payment-history','installments'].includes(intent))) {
+    add('finance.invoices'); add('finance.installments')
+  }
   // Every area the question names, compound or not: «شو عليا امتحانات»
   // retrieves exams and «شو عليا دفعات» retrieves payments, exactly as
   // the platform agent goes to the asked area of the asker's record.
@@ -2086,6 +2094,10 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       // Sound phrasing: never demand login from a signed-in asker, and
       // never answer a visitor's general question with a login demand.
       if (/(?:سجّ?ل|سجل|تسجيل) (?:الدخول|دخول)/.test(composed.replace(/\{\{F\d+\}\}/g, ''))) { fail('invention_rejected', attempt); continue }
+      // Identity is session-derived, never model-derived: a signed-in
+      // asker (waiting student included) must never be answered as a
+      // visitor or told their record is unavailable «بجلسة الزائر».
+      if (signedIn && /زائر/.test(composed.replace(/\{\{F\d+\}\}/g, ''))) { fail('invention_rejected', attempt); continue }
       // Ambiguous lesson: phrasing must ask which unit, never explain one.
       if (reply.intent === 'lesson' && !libraryFacts.length && !libraryExcluded && !/أي وحدة|حدّد|حدد|اختر/.test(composed)) { fail('invention_rejected', attempt); continue }
       if (/(?:معك|أنا|انا|هنا)\s+(?:موظف|مسؤول|مستشار|مشرف|مرشد|مدير|مكتب|قسم|محاضر)/.test(composed)) { fail('invention_rejected', attempt); continue }

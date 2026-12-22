@@ -515,6 +515,69 @@ test('official finance facts wire after the plan, proof is not payment, ordinals
   expect(result.exitCode).toBe(0)
 })
 
+test('waiting human finance keeps identity, tuition plan and amount follow-up', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const sent=[]; let calls=0, composeCalls=0
+    mock.module('next/server',()=>({NextRequest:Request,NextResponse:Response}))
+    mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+    mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:true,faq:[]}),
+      countCampus:async()=>{}}))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>({
+      context:{role:'STUDENT',name:'منتظر تجريبي',programs:[
+        {id:'p-wait',title:'برنامج منتظر',state:'waiting',applicantOnly:true,
+         studyMode:'HUMAN_LECTURER',supervisor:null}],cards:[]},
+      reply:{desk:'finance-scholarships',intent:'payment-history',actions:[],
+        answer:'لم تظهر فاتورة مسجلة لحسابك في هذا البرنامج.'}
+    })}))
+    mock.module('@/lib/campus-context',()=>({readCampusContext:async()=>({
+      role:'STUDENT',name:'منتظر تجريبي',programs:[],cards:[
+        {desk:'finance-scholarships',programId:'p-wait',title:'برنامج منتظر',
+         label:'خطة الرسوم والتقسيط',href:'/dashboard?tab=payments&plan=a1',
+         detail:'المسدّد أو المعفى 0 من 1200 دولار · المتبقي 1200 دولار · يمكنك تقديم التماس تقسيط. القرار للإدارة.'}]})}))
+    mock.module('@/lib/campus-finance-facts',()=>({readCampusFinanceFacts:async()=>({
+      status:'ok',scope:'program',truncated:false,invoices:[]})}))
+    mock.module('@/lib/campus-installment-facts',()=>({readCampusInstallmentFacts:async()=>({
+      status:'ok',scope:'program',truncated:false,requests:[]})}))
+    mock.module('@/app/api/campus/today/route',()=>({GET:async()=>Response.json({
+      accountId:'waiting-qa',checkedAt:new Date().toISOString(),tasks:[]})}))
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++; sent.push(JSON.stringify(opts))
+      if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:[
+        {name:calls===1?'finance.invoices':'account.context'}],excluded:[]})
+      composeCalls++
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      // The live defect: composition called the signed-in waiting
+      // student a visitor. That phrasing must be rejected and retried.
+      if(composeCalls===1) return 'بيانات فواتيرك غير متاحة بجلسة الزائر: '+tokens.join('؛ ')
+      return 'حسب سجل حسابك: '+tokens.join('؛ ')+'.'
+    }}))
+    const {POST}=await import('./src/app/api/campus/talk/route')
+    const ask=async(question,previous)=>{const res=await POST(new Request(
+      'https://campus.invalid/api/campus/talk',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify({
+          desk:'finance-scholarships',question,programId:'p-wait',previous,
+          history:previous?[previous]:undefined})}));assert.equal(res.status,200);return res.json()}
+    const invoices=await ask('شو فواتيري؟')
+    assert.equal(invoices.source,'ai')
+    assert.match(invoices.answer,/لا تظهر لك فواتير/)
+    assert.match(invoices.answer,/المتبقي 1200/)
+    assert.doesNotMatch(invoices.answer,/زائر/)
+    const amount=await ask('طيب قديش؟','شو فواتيري؟')
+    assert.equal(amount.source,'ai')
+    assert.match(amount.answer,/المتبقي 1200/)
+    assert.doesNotMatch(amount.answer,/زائر|تعذّر/)
+    const today=await ask('شو علي اليوم؟')
+    assert.equal(today.source,'ai')
+    assert.doesNotMatch(today.answer,/زائر|تعذّر/)
+    assert.doesNotMatch(sent.join('\\n'),/1200|منتظر تجريبي|برنامج منتظر/)
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
+
 test('compound support+invoice question keeps the available part when one reader fails', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import {mock} from 'bun:test'
