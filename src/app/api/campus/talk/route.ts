@@ -66,11 +66,24 @@ export async function POST(request: NextRequest) {
     let displayedExams: {scope:import('@/lib/campus-exam-conversation').CampusExamConversationScope,
       facts:import('@/lib/student-exam-summary').StudentExamFact[]} | undefined
     const displayHeadings=[context.name,...(context.programs ?? []).map(p=>p.title)]
+    // Waiting identity from the verified session context only: the
+    // selected program when one is chosen, else a lone waiting program
+    // with no active/graduated one beside it. Every desk receives it.
+    const askerPrograms=context.programs ?? []
+    const selectedProgram=query.programId
+      ? askerPrograms.find(p=>p.id===query.programId) : undefined
+    const waitingPrograms=askerPrograms.filter(p=>p.state==='waiting')
+    const askerProgram=selectedProgram?.state==='waiting' ? selectedProgram
+      : !selectedProgram && waitingPrograms.length===1 &&
+        !askerPrograms.some(p=>p.state==='active'||p.state==='GRADUATED')
+        ? waitingPrograms[0] : undefined
     const privateValues=[...displayHeadings,...Object.values(context.staffFacts ?? {})]
     let agendaReadFailed = false
     const result = profile?.ai!==false && target?.ai!==false
       ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings,
           history, deadlineMs, askerRole: context.role ?? null,
+          askerState: askerProgram ? 'waiting' : null,
+          askerProgram: askerProgram?.title ?? null,
           // الملك's official exam tool reads after the plan, from the
           // session only; other domains still use his authorized reply
           // adapter until their typed tools land. No source is invented.

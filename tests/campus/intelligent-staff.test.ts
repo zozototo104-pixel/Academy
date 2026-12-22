@@ -2078,3 +2078,92 @@ test('any question retrieves its own area for the asker role; planner clarificat
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('waiting student is a waiting student at every desk, never visitor or active', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const sent=[]; let account='waiting', composeAttempt=0
+    mock.module('next/server',()=>({NextRequest:Request,NextResponse:Response}))
+    mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+    mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:true,faq:[]}),
+      countCampus:async()=>{}}))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(req,query)=>({
+      context: account==='visitor'
+        ? {role:'GUEST',name:null,programs:[],cards:[]}
+        : {role:'STUDENT',name:'منتظر تجريبي',programs:[
+            {id:'p-wait',title:'برنامج المنتظر المميز',supervisor:null,
+             state:account==='waiting'?'waiting':'active',
+             applicantOnly:account==='waiting',studyMode:'HUMAN_LECTURER'}],cards:[]},
+      reply:{desk:query.desk,intent:'general',actions:[],
+        answer:'لا يظهر سجل مفصّل لهذا السؤال في حسابك الآن.'}
+    })}))
+    const na=async()=>({status:'not_accessible'})
+    mock.module('@/lib/campus-context',()=>({readCampusContext:async()=>({
+      role:'STUDENT',name:'منتظر تجريبي',programs:[],cards:[]}),
+      readCampusExamFacts:na}))
+    mock.module('@/lib/campus-finance-facts',()=>({readCampusFinanceFacts:async()=>({
+      status:'ok',scope:'program',truncated:false,invoices:[]})}))
+    mock.module('@/lib/campus-installment-facts',()=>({readCampusInstallmentFacts:async()=>({
+      status:'ok',scope:'program',truncated:false,requests:[]})}))
+    mock.module('@/lib/campus-admission-facts',()=>({readCampusAdmissionFacts:na}))
+    mock.module('@/lib/campus-study-facts',()=>({readCampusStudyFacts:na}))
+    mock.module('@/lib/campus-lecture-facts',()=>({readCampusLectureFacts:na}))
+    mock.module('@/lib/campus-certificate-facts',()=>({readCampusCertificateFacts:na}))
+    mock.module('@/lib/campus-assignment-facts',()=>({readCampusAssignmentFacts:na}))
+    mock.module('@/lib/campus-scholarship-facts',()=>({readCampusScholarshipFacts:na}))
+    mock.module('@/lib/campus-thesis-facts',()=>({readCampusThesisFacts:na}))
+    mock.module('@/lib/campus-supervision-facts',()=>({readCampusSupervisionFacts:na}))
+    mock.module('@/lib/campus-support-facts',()=>({readCampusSupportFacts:na}))
+    mock.module('@/lib/campus-library-facts',()=>({readCampusLibraryFacts:na}))
+    mock.module('@/lib/campus-meeting-facts',()=>({readCampusMeetingFacts:na}))
+    mock.module('@/app/api/campus/today/route',()=>({GET:async()=>Response.json({
+      accountId:'waiting-qa',checkedAt:new Date().toISOString(),tasks:[]})}))
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      sent.push(JSON.stringify(opts))
+      if(opts.system.includes('مخطط دلالي'))
+        return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
+      composeAttempt++
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      // First phrasing at every desk claims the study already started;
+      // for a waiting student that must be rejected and retried.
+      if(composeAttempt%2===1 && account==='waiting')
+        return 'بدأت دراستك ووحداتك متاحة الآن: '+tokens.join('؛ ')+'.'
+      return 'حسب سجل حسابك: '+tokens.join('؛ ')+'.'
+    }}))
+    const {POST}=await import('./src/app/api/campus/talk/route')
+    const ask=async(desk,question,previous)=>{const res=await POST(new Request(
+      'https://campus.invalid/api/campus/talk',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify({
+          desk,question,programId:'p-wait',previous,
+          history:previous?[previous]:undefined})}));assert.equal(res.status,200,desk);return res.json()}
+    const desks=[
+      ['reception','شو وضعي عندكم؟'],['admissions-officer','ما حالة دفعتي؟'],
+      ['finance-scholarships','شو فواتيري؟'],['academic-supervisor','أين وصلت في تقدمي؟'],
+      ['advisor','مين مشرفي وشو ملاحظات المشرف؟'],['lecturer','شو محاضراتي الجاية؟'],
+      ['exams-appeals','شو عليا امتحانات؟'],['research','شو حالة رسالتي وشهاداتي؟'],
+      ['administration','شو وضعي عند الإدارة؟'],['support','ليش ما بقدر أوصل لخدماتي؟']]
+    for(const [desk,question] of desks){
+      for(const q of [question,'طيب وشو الخطوة الجاية؟']){
+        const out=await ask(desk,q,q===question?undefined:question)
+        assert.equal(out.source,'ai',desk+' '+q+' '+JSON.stringify(out))
+        assert.match(out.answer,/منتظر إطلاق دفعة/,desk+' '+q+' '+out.answer)
+        assert.match(out.answer,/برنامج المنتظر المميز/,desk+' '+q)
+        assert.doesNotMatch(out.answer,/زائر|بدأت دراستك|وحداتك متاحة/,desk+' '+q)
+      }
+    }
+    // Identity reaches planner+composer as a state, never as private text.
+    assert.match(sent.join('\\n'),/waiting-student/)
+    assert.doesNotMatch(sent.join('\\n'),/منتظر تجريبي|برنامج المنتظر المميز/)
+    // Visitor and active student must not inherit the waiting identity.
+    for(const who of ['visitor','active']){
+      account=who; composeAttempt=0
+      const out=await ask('exams-appeals','شو عليا امتحانات؟')
+      assert.equal(out.source,'ai',who)
+      assert.doesNotMatch(out.answer,/منتظر إطلاق دفعة/,who+' '+out.answer)
+    }
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
