@@ -12,7 +12,8 @@ export const maxDuration = 60
 const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' }
 
 export async function POST(request: NextRequest) {
-  const deadlineMs = Date.now() + CAMPUS_REPLY_COMPOSE_TIMEOUT_MS
+  const startedAt = Date.now()
+  const deadlineMs = startedAt + CAMPUS_REPLY_COMPOSE_TIMEOUT_MS
   if (request.headers.get('sec-fetch-site') === 'cross-site' ||
       !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') || '')) {
     return NextResponse.json({ error: 'افتح الحوار من المقر.' }, { status: 400, headers })
@@ -66,6 +67,7 @@ export async function POST(request: NextRequest) {
       facts:import('@/lib/student-exam-summary').StudentExamFact[]} | undefined
     const displayHeadings=[context.name,...(context.programs ?? []).map(p=>p.title)]
     const privateValues=[...displayHeadings,...Object.values(context.staffFacts ?? {})]
+    let agendaReadFailed = false
     const result = profile?.ai!==false && target?.ai!==false
       ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings,
           history, deadlineMs,
@@ -73,6 +75,17 @@ export async function POST(request: NextRequest) {
           // session only; other domains still use his authorized reply
           // adapter until their typed tools land. No source is invented.
           toolExecutor: async plan => {
+            const todayFacts = plan.tools.some(tool => tool.name === 'today.tasks')
+              ? await import('@/lib/campus-today-dialogue').then(({agendaFacts}) =>
+                  agendaFacts(async () => (await import('@/app/api/campus/today/route')).GET(request), query.programId))
+                .catch(error => {
+                  // A missing agenda must not hide a separately authorized answer.
+                  if (!plan.tools.some(tool => tool.name !== 'today.tasks')) throw error
+                  agendaReadFailed = true
+                  return [{type:'today_unavailable', source:'campus-today',
+                    value:'تعذّرت قراءة مهام اليوم، فلا أستطيع تأكيد وجود تذكيرات أو عدمها الآن.'}]
+                })
+              : []
             const adapter = typedFactsFromAuthorizedReply(reply, plan)
             const wantsExams = !!query.programId && !plan.excluded.includes('exams') &&
               plan.tools.some(tool => tool.name.startsWith('exams.'))
@@ -267,10 +280,11 @@ export async function POST(request: NextRequest) {
                       mode: plan.tools.some(tool => tool.name === 'library.explain')
                         ? 'explain' : 'search' })), plan)
               : []
-            const officialFacts = [...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
+            const officialFacts = [...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
             // An unmatched-service base line («ما طابقت سؤالك») must not
             // ride under real official facts that answer the question.
-            const keptBase = reply.intent === 'unknown' && officialFacts.length ? [] : base
+            const agendaOnly = todayFacts.length > 0 && plan.tools.every(tool => tool.name === 'today.tasks')
+            const keptBase = agendaOnly || (reply.intent === 'unknown' && officialFacts.length) ? [] : base
             const nonExam = [...officialFacts, ...keptBase]
             if (!wantsExams) return nonExam
             const read = await import('@/lib/campus-context')
@@ -317,7 +331,10 @@ export async function POST(request: NextRequest) {
             return [...examFactsToTypedFacts(read.facts, plan, targets), ...nonExam]
           }})
       : {...reply,source:'records',answer:'تعذّر رد ذكاء المقر لأن ذكاء هذا المكتب متوقف في إعدادات الإدارة، فما راح أعطيك ردًا جاهزًا بدل جوابك. فعّل ذكاء المكتب من إعدادات المقر ثم أعد السؤال.'}
-    await countCampus(office,result.source==='ai'?'ai':'records').catch(()=>null)
+    await countCampus(office,result.source==='ai'?'ai':'records',{
+      elapsedMs: Date.now()-startedAt, disabled: profile?.ai===false || target?.ai===false,
+      failure: 'failureReason' in result ? result.failureReason : undefined, agendaReadFailed,
+    }).catch(()=>null)
     // Safe failure class only (no question/facts/provider/model/key), and
     // only for the admin who owns the panel settings — it names where the
     // phrasing stopped instead of leaving a bare «تعذّر».

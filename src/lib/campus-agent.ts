@@ -1,3 +1,4 @@
+import { agendaIntent } from './campus-today-dialogue'
 import { visits } from './campus-intents'
 import { responsibilities } from './campus-specialties'
 import { emailSteps, examStepsFor, retrySteps, grantSteps, registrationSteps, trackingSteps, paymentSteps } from './campus-procedures'
@@ -59,7 +60,7 @@ function publicTask(intent: string | undefined, question: string) {
 // Failure is explicit. The client never receives a canned success.
 // ---------------------------------------------------------------------------
 export const CAMPUS_TOOL_NAMES = [
-  'account.context','program.progress','program.units','assignments.list','exams.list','exams.attempts',
+  'today.tasks','account.context','program.progress','program.units','assignments.list','exams.list','exams.attempts',
   'exams.appeal_eligibility','finance.invoices','finance.installments','scholarships.offers','scholarships.status','admissions.status','programs.catalog',
   'thesis.status','supervisor.notes','lectures.schedule','meetings.schedule','certificates.status',
   'reviews.status','admin.transactions','supervisor.students','library.search','library.explain','support.status',
@@ -178,6 +179,7 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
     excluded.add('supervisor.students')
   return {
     desk: reply.desk, intent: reply.intent ?? 'general', ordinals, excluded: [...excluded],
+    agenda: agendaIntent(query.question, history),
     dimensions: publicTopics(query.question, reply.intent ?? 'general'),
     historyTopics: [...new Set(history.flatMap(h => visits.filter(v => v.match.test(h)).map(v => v.label)))],
     followUp: history.length > 0,
@@ -1665,6 +1667,7 @@ function publicTopics(text: string, topic: string) {
     .split(/[^\p{L}]+/u).map(word => word.replace(/^و(?=كم|متى|امتى|إمتى|كيف|ليش|شو|هل|قديش|وين|لماذا)/u, '')))
   const asks = (...terms: string[]) => terms.some(term => words.has(term))
   const hints = [
+    agendaIntent(text) && 'يسأل عن تذكيرات حسابه القريبة من قائمة مهام اليوم',
     asks('كم','قديش','بكم','كام') && 'يريد المقدار أو العدد الوارد بالسجل',
     asks('متى','إمتى','امتى','امتا','موعد','موعدي','الموعد') && 'يسأل عن الموعد أو الوقت',
     asks('لماذا','ليش','ليه','السبب') && 'يسأل عن السبب إن كان موثقا',
@@ -1709,7 +1712,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     let ordinalClarification: string | undefined
     let libraryExcluded = false
     if (options.toolExecutor) {
-      const history = [...(options.history ?? []), ...(previous ? [previous] : [])]
+      const history = [...(options.history ?? []), ...(previous && previous !== options.history?.at(-1) ? [previous] : [])]
         .filter((h): h is string => typeof h === 'string' && !!h.trim()).slice(-10)
       const representation = semanticRepresentation(query, reply, history)
       // One retry only, and only when the first plan is unusable
@@ -1727,6 +1730,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
             'scholarships.offers للعروض العامة فقط وscholarships.status لسجل السائل الخاص فقط؛ supervisor.notes وlectures.schedule لسجل السائل الشخصي فقط لا للتعليمات العامة.',
             'programs.catalog للبرامج المفتوحة والمقارنة العامة ورسومها وساعاتها ومدتها المعلنة وشروطها العامة فقط وadmissions.status لطلب السائل الخاص فقط؛ لا حجز مقعد أو قبول أو قرار أهلية من الكتالوج.',
             'supervisor.students لطلاب المشرف المعيّنين فقط وadmin.transactions لمعاملات الإدارة فقط وreviews.status لحالة المراجعات حسب الدور؛ library.search للبحث في المكتبة وlibrary.explain لشرح مادة مصرحة؛ المحاضرات غير دعوات الاجتماعات فلا تخلطهما.',
+            'استخدم today.tasks للتذكيرات الشخصية عند وجود agenda فقط. refresh يعني إعادة قراءة المهام، وcompound يتطلب أدوات بقية السؤال أيضًا.',
             'الأدوات: ' + CAMPUS_TOOL_NAMES.join(', '),
             'الشكل: {"tools":[{"name":"exams.attempts","ordinal":2}],"excluded":["finance"]}',
             ...(plannerAttempt ? ['محاولة ثانية: أعد كائن JSON واحدًا فقط بالشكل أعلاه حرفيًا، بلا أي نص قبله أو بعده.'] : []),
@@ -1741,6 +1745,11 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       }
       if (!semanticPlan || (!semanticPlan.tools.length && !semanticPlan.clarification)) {
         logCampusReplyFailure('provider_error'); return { ...fallback, failureReason: 'provider_error' as const }
+      }
+      // Preserve other requested tools and the office's account-specific
+      // facts. An unrelated or excluded query cannot trigger a broad read.
+      if (!representation.agenda || semanticPlan.excluded.length) {
+        semanticPlan.tools = semanticPlan.tools.filter(tool => tool.name !== 'today.tasks')
       }
       if (semanticPlan.unsupportedOrdinal && semanticPlan.clarification) {
         // Local fixed clarification, not model prose and not an ai answer:
@@ -1831,7 +1840,9 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     // masked fact tokens restored locally and never reach the provider.
     // Only an authorized excerpt fact may be explained; a locked, empty
     // or unreadable library result is stated as-is, never explained.
-    const maskedQuestion = libraryLocked
+    const maskedQuestion = typedFacts?.some(f => f.source === 'campus-today') && agendaIntent(text,previous ? [previous] : options.history) === 'refresh'
+      ? 'أعد عرض الحالة الحالية للتذكيرات من القراءة الجديدة فقط ولا تفترض ما تغير.'
+      : libraryLocked
       ? 'اذكر حجب مساعدة المكتبة كما في الحقائق المقنعة دون بحث أو شرح أي مادة، وأجب عن بقية أجزاء السؤال من حقائقها فقط.'
       : libraryExcerpt
         ? 'اشرح مفهوم المادة المطابقة من المقتطف المصرح في الحقائق المقنعة فقط بمثال تطبيقي وسؤال للفهم، دون تخمين عنوانها أو محتوى خارج المقتطف.'

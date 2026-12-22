@@ -1,4 +1,5 @@
 "use client";
+import { createDialogueReference } from "./campus-dialogue-reference";
 import { CampusSchedule } from "./CampusSchedule";
 import { studentSchedule } from "../../lib/campus-schedule";
 
@@ -210,6 +211,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
   const [reply, setReply] = useState<Reply>();
   const [pending, setPending] = useState(false);
   const [retryQuestion, setRetryQuestion] = useState("");
+  const reference = useRef<ReturnType<typeof createDialogueReference> | null>(null);
   const answeredQuestions = useRef<string[]>([]);
   const [history, setHistory] = useState<Array<{ question: string } & ReplyText>>([]);
   const [voiceOpen, setVoiceOpen] = useState(false);
@@ -259,7 +261,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     // Retrying the same failed turn replaces it instead of duplicating it in the log.
     if (reply && submitted && (completed.current || submitted !== asked)) {
       const previousTurn = { question: submitted, answer: reply.answer, source: reply.source, intent: reply.intent, failureReason: reply.failureReason };
-      setHistory(turns => [...turns.slice(-7), previousTurn]);
+      setHistory(turns => [...turns.slice(-9), previousTurn]);
     }
     completed.current = false;
     setPending(true);
@@ -270,13 +272,15 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     setReply(undefined);
     const timer = window.setTimeout(() => controller.abort(), CAMPUS_REPLY_CLIENT_TIMEOUT_MS);
     try {
+      const dialogue = reference.current ??= createDialogueReference();
       const res = await fetch("/api/campus/talk", {
         method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ desk, voice, question: asked, programId: program?.id ?? (data.programs.length === 1 ? data.programs[0].id : undefined), previous: answeredQuestions.current.at(-1), history: answeredQuestions.current.length ? answeredQuestions.current : undefined }), signal: controller.signal,
+        body: JSON.stringify({ ...dialogue.fields(), desk, voice, question: asked, programId: program?.id ?? (data.programs.length === 1 ? data.programs[0].id : undefined), previous: answeredQuestions.current.at(-1), history: answeredQuestions.current.length ? answeredQuestions.current : undefined }), signal: controller.signal,
       });
       const result = await res.json();
       if (request.current !== controller) return;
       if (res.ok && typeof result?.answer === "string") {
+        dialogue.accept(result);
         setReply(result);
         if (result.source === "records") {
           setRetryQuestion(asked);

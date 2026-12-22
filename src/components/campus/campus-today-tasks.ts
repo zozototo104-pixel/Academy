@@ -63,7 +63,7 @@ export function validTodayTasks(input: unknown, now = Date.now()): CampusTodayTa
     const title = text(row.title, 200)
     // Invoice numbers and similar real ids stay valid; URLs do not.
     const resourceId = text(row.resourceId, 128)
-    if (!KINDS.has(String(row.kind)) || !title || !resourceId) continue
+    if (typeof row.kind !== 'string' || !KINDS.has(row.kind) || !title || !resourceId) continue
     if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(resourceId) || resourceId.includes('..')) continue
     const kind = row.kind as TodayTaskKind
     // An unpaid invoice may carry no due date at all; every other kind

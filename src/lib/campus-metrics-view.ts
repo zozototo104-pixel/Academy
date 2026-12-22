@@ -24,3 +24,34 @@ export function readCampusMetricRows(month: string, offices: CampusOfficeDefinit
   })
   return { month, offices: entries, totals }
 }
+
+export const diagnosticEvents = ['samples','elapsedMs','phrasing','retrieval','invention','missing','disabled'] as const
+type DiagnosticEvent = typeof diagnosticEvents[number]
+export type ReplyTiming = { elapsedMs:number; failure?:unknown; disabled:boolean; agendaReadFailed?:boolean }
+export function replyCounters(timing:ReplyTiming):Partial<Record<DiagnosticEvent,number>> {
+  const counters:Partial<Record<DiagnosticEvent,number>> = {samples:1,elapsedMs:Math.max(0,Math.round(timing.elapsedMs))}
+  if (timing.agendaReadFailed) counters.retrieval=1
+  if (timing.disabled) counters.disabled=1
+  else switch(timing.failure) {
+    case 'retrieval_failed': counters.retrieval=1; break
+    case 'invention_rejected': counters.invention=1; break
+    case 'not_found': counters.missing=1; break
+    case 'provider_error': case 'provider_timeout': case 'token_rejected': case 'campus_deadline':
+      counters.phrasing=1
+  }
+  return counters
+}
+
+export function readReplyDiagnostics(period:string, ids:string[], rows:{key:string;value:string}[]) {
+  const values = new Map(rows.map(row=>[row.key,row.value]))
+  return ids.map(id=>{
+    const read = (event:DiagnosticEvent) => {
+      const raw = values.get('CAMPUS_TOTAL_'+period+'_'+id+'_'+event)
+      return raw && /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : 0
+    }
+    const samples = read('samples')
+    return {id,samples, averageMs:samples ? Math.round(read('elapsedMs')/samples) : null,
+      phrasing:read('phrasing'),retrieval:read('retrieval'),invention:read('invention'),
+      missing:read('missing'),disabled:read('disabled')}
+  })
+}
