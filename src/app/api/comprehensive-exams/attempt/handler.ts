@@ -241,7 +241,8 @@ export async function submitAttempt(req: NextRequest, serverReceivedAtMs: number
     // long the session/invitation/attempt reads took. An attempt that
     // is already EXPIRED (or revoked above) is never reopened here.
     if (serverReceivedAtMs > deadlineMs + SUBMISSION_NETWORK_GRACE_MS) {
-      await db.comprehensiveExamAttempt.updateMany({ where: { id: attempt.id, status: 'STARTED' }, data: { status: 'EXPIRED' } })
+      // Reject this request, not the attempt: a submission received on
+      // time may still be awaiting its session, invitation or attempt read.
       return NextResponse.json({ error: 'انتهى وقت الامتحان قبل الإرسال', code: 'ATTEMPT_EXPIRED' }, { status: 410 })
     }
     const rawAnswers = Array.isArray(body?.answers) ? body.answers : []

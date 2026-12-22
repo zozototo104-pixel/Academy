@@ -398,13 +398,13 @@ describe('attempt POST — submit and grade', () => {
     expect(attempts[0].status).toBe('GRADED')
     expect(certificates).toHaveLength(1)
   })
-  test('submitting after the time runs out is 410 and the attempt expires', async () => {
+  test('submitting after the time runs out is 410 without retiring the attempt', async () => {
     await attemptRoute.GET(getReq('tok-valid-1'))
     attempts[0].startedAt = new Date(Date.now() - 3 * 60 * 60 * 1000)
     const res = await attemptRoute.POST(postReq({ token: 'tok-valid-1', answers: correctAnswersForAttempt() }))
     expect(res.status).toBe(410)
     expect((await res.json()).code).toBe('ATTEMPT_EXPIRED')
-    expect(attempts[0].status).toBe('EXPIRED')
+    expect(attempts[0].status).toBe('STARTED')
     expect(certificates.length).toBe(0)
   })
   test('a duplicate that appears at qualification time keeps the graded pass but blocks the certificate', async () => {
@@ -498,7 +498,7 @@ describe('attempt deadline boundaries — receipt time and network grace', () =>
     expect(certificates).toHaveLength(1)
   })
 
-  test('submit exactly at the grace end is accepted; 1ms later it expires the attempt', async () => {
+  test('submit exactly at the grace end is accepted', async () => {
     await startAtT0()
     const handler = await import('../../src/app/api/comprehensive-exams/attempt/handler')
     const res = await handler.submitAttempt(
@@ -509,7 +509,7 @@ describe('attempt deadline boundaries — receipt time and network grace', () =>
     expect(attempts[0].status).toBe('GRADED')
   })
 
-  test('submit 1ms after the grace end is 410, marks EXPIRED, and issues no certificate', async () => {
+  test('submit 1ms after the grace end is 410 without changing the attempt', async () => {
     await startAtT0()
     const handler = await import('../../src/app/api/comprehensive-exams/attempt/handler')
     const res = await handler.submitAttempt(
@@ -518,10 +518,14 @@ describe('attempt deadline boundaries — receipt time and network grace', () =>
     )
     expect(res.status).toBe(410)
     expect((await res.json()).code).toBe('ATTEMPT_EXPIRED')
-    expect(attempts[0].status).toBe('EXPIRED')
+    expect(attempts[0].status).toBe('STARTED')
     expect(certificates).toHaveLength(0)
+  })
 
-    // An EXPIRED attempt is never reopened by a backdated receipt.
+  test('an already expired attempt cannot be graded inside the grace', async () => {
+    await startAtT0()
+    attempts[0].status = 'EXPIRED'
+    const handler = await import('../../src/app/api/comprehensive-exams/attempt/handler')
     const retry = await handler.submitAttempt(
       postReq({ token: 'tok-valid-1', answers: correctAnswersForAttempt() }),
       DEADLINE + 1,
