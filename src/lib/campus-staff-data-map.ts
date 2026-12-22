@@ -137,8 +137,8 @@ export function staffOwnerOfTool(tool: string): CampusStaffDataEntry | undefined
 
 /**
  * Out-of-specialty referral: when the planned tools belong to another
- * desk, the answer still comes from that owner's official record, and the
- * asker is directed to the owner's office to act. Reception agenda and
+ * desk, offer its office as an optional in-campus destination. A plan
+ * identifies the owner, not whether the reader succeeded. Reception agenda and
  * account identity are cross-desk by design and never refer away.
  */
 export function staffReferralFact(
@@ -154,8 +154,6 @@ export function staffReferralFact(
   return {
     type: 'staff_referral',
     source: 'official-staff-data-map',
-    value: 'هذا الموضوع من تخصص ' + names +
-      '، والجواب أعلاه من سجل صاحب التخصص نفسه؛ لتنفيذ أي إجراء فيه توجّه إلى مكتب ' +
-      names + ' في المقر',
+    value: 'للمتابعة عند الحاجة، توجّه إلى مكتب ' + names + ' داخل المقر.',
   }
 }

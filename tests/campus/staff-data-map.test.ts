@@ -55,3 +55,31 @@ test('out-of-specialty question refers to the owning office, own desk does not',
   const director = staffReferralFact('reception', ['director.case'])
   expect(director?.value).toContain('الدكتور محمد')
 })
+
+test('referral remains optional and does not assert that a denied or unavailable invoice was read', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', `
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:[{name:'finance.invoices'}],excluded:[]})
+      const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(x=>x[0])
+      return 'النتيجة: '+tokens.join('؛ ')
+    }}))
+    const {composeCampusReply,financeFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    const read={status:'ok',scope:'program',truncated:false,invoices:[{invoiceNo:'DEMO-ONLY',programId:'p',
+      purpose:'TUITION',paymentStatus:'UNPAID',proofStatus:null,amountCents:45600,currency:'USD',refundStatus:null}]}
+    for(const [value, expected] of [[{status:'not_accessible'},'غير متاحة'],[{status:'unavailable'},'تعذّرت قراءة'],[read,'456.00']]){
+      const out=await composeCampusReply({desk:'reception',question:'كم فاتورتي؟'},
+        {desk:'reception',intent:'payment-history',actions:[],answer:'غير متاح'},undefined,
+        {askerRole:'STUDENT',toolExecutor:async plan=>financeFactsToTypedFacts(value,plan)})
+      assert.equal(out.source,'ai')
+      assert.ok(out.answer.includes(expected),out.answer)
+      assert.match(out.answer,/للمتابعة عند الحاجة.*مكتب مسؤولة الدفع والمنح/)
+      assert.doesNotMatch(out.answer,/الجواب أعلاه من سجل/)
+      if(value.status!=='ok') assert.doesNotMatch(out.answer,/456|DEMO-ONLY/)
+    }
+  `], { cwd: process.cwd(), stderr: 'pipe' })
+  if (result.exitCode) throw new Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})
