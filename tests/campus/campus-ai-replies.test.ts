@@ -148,6 +148,7 @@ test('/api/campus/talk composes one masked AI answer for every role; PII is cut,
     }))
     mock.module('@/lib/campus-rate-limit', () => ({ campusRateLimitResponse: async () => null }))
     mock.module('@/lib/campus-access', () => ({ voicePermission: async () => null, automaticVoice: async () => false }))
+    mock.module('@/lib/db', () => ({ db: {} }))
 
     let currentContext = { name: null, role: 'GUEST', programs: [], cards: [] }
     mock.module('@/lib/campus-context', () => ({
@@ -157,6 +158,11 @@ test('/api/campus/talk composes one masked AI answer for every role; PII is cut,
     mock.module('@/lib/platform-agent', () => ({
       buildCampusPublicKnowledge: async () => 'PUBLIC_ONLY',
       buildPlatformAgentSystem: (role, data) => role + ' ' + data,
+    }))
+    let catalogueCalls = 0
+    mock.module('@/lib/campus-catalog-facts', () => ({
+      readCampusCatalogFacts: async () => { catalogueCalls++; return {status:'ok',truncated:false,
+        programs:[{title:'دبلوم تجريبي منشور',category:'DIPLOMA'}]} },
     }))
     let lessonCalls = 0
     mock.module('@/lib/campus-lesson', () => ({
@@ -201,7 +207,10 @@ test('/api/campus/talk composes one masked AI answer for every role; PII is cut,
 
     // 3. UNVERIFIED public allowed, personal blocked (verify-email)
     currentContext = { name: 'غير مؤكد', role: 'UNVERIFIED', programs: [], cards: [] }
-    assert.equal((await ask('admissions-officer', 'ما البرامج المتاحة؟')).source, 'ai')
+    const publicCatalogue = await ask('admissions-officer', 'ما البرامج المتاحة؟')
+    assert.equal(publicCatalogue.source, 'ai')
+    assert.match(publicCatalogue.answer, /دبلوم تجريبي منشور/)
+    assert.equal(catalogueCalls,1)
     assert.equal((await ask('finance-scholarships', 'كم فاتورتي؟')).source, 'ai')
 
     // 4. STUDENT with applicantOnly waiting program can still ask conceptual public questions & lesson
