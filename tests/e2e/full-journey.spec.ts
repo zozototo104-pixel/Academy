@@ -889,7 +889,12 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     // A 200 with user:null is intentionally a valid anonymous /me response.
     // Require the actual logged-in identity, in both browser and API context.
     await expect.poll(async () => page.evaluate(async () => (await (await fetch('/api/auth/me', { cache: 'no-store' })).json()).user?.id ?? null)).toBe(who.id)
-    await expect.poll(async () => (await (await page.request.get('/api/auth/me')).json()).user?.id ?? null).toBe(who.id)
+    await expect.poll(async () => {
+      // Retry one connection reset on this read-only loopback check, not an HTTP failure.
+      const identity = await page.request.get('/api/auth/me', { maxRetries: 1 })
+      if (identity.status() !== 200) return null
+      return (await identity.json()).user?.id ?? null
+    }).toBe(who.id)
   }
   const request = (body: object) => body
   function route(method: string, pathname: string) {
