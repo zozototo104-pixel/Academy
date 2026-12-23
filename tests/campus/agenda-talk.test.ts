@@ -91,6 +91,8 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
     const failed=await ask('شو علي اليوم؟')
     assert.equal(failed.source,'records')
     assert.equal(failed.outcome,'unavailable') // ordered path: agenda failure is the part outcome, metrics carry no private detail
+    assert.equal(metrics.at(-1).agendaReadFailed,true,'ordered agenda failure reaches the safe counter')
+    assert.equal(metrics.at(-1).failure,'retrieval_failed','ordered agenda failure class reaches the safe counter')
     assert.doesNotMatch(failed.answer,/لا تظهر تذكيرات|فاتورة خاصة/)
     await ask('شو وضع المقر اليوم؟')
     assert.equal(reads,6)
@@ -114,6 +116,8 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
     assert.equal(partial.parts[0].outcome,'unavailable')
     assert.match(partial.answer,/تعذّرت قراءة (مهام|المصدر الرسمي)/)
     assert.doesNotMatch(partial.answer,/فاتورة خاصة 7|لا تظهر تذكيرات/)
+    assert.equal(metrics.at(-1).agendaReadFailed,true,'partial ordered agenda failure reaches the safe counter')
+    assert.equal(metrics.at(-1).failure,'retrieval_failed','partial ordered agenda failure class reaches the safe counter')
     assert.doesNotMatch(JSON.stringify(metrics),/سري|internal-|فاتورة خاصة/)
     index=9
     const ambient=await ask('شو علي اليوم؟',[],'p')

@@ -318,7 +318,7 @@ export async function POST(request: NextRequest) {
             const allowed=indexSelectionLists.get(sourceIndex)??[]
             const seen=new Set<string>()
             return clause.operations.every(operation=>{
-              const operationKey=operation.tool+':'+(operation.ordinal??'');if(!allowed.includes(operation.tool)||seen.has(operationKey))return false
+              const operationKey=operation.tool+':'+(operation.ordinal??'');if(!allowed.some(tool=>tool===operation.tool)||seen.has(operationKey))return false
               seen.add(operationKey)
               const invocation=plan.invocations.get(JSON.stringify(operation))
               if(!invocation||invocation.tool.name!==operation.tool)return false
@@ -344,10 +344,11 @@ export async function POST(request: NextRequest) {
           // names exactly its service and no clause is blocked;
           // rebuilding from the reference text alone would lose the
           // antecedent programme.
-          const inheritedOperations=aiEnabled&&inheritedBoundTopic&&orderedPlan&&!orderedPlan.overflow
-            ? orderedPlan.clauses.flatMap(clause=>clause.operations.map(operation=>({index:clause.index,tool:operation.tool,
-              scopeKind:orderedPlan.registry.verified(operation.scope)?.kind,
-              field:orderedPlan.invocations.get(JSON.stringify(operation))?.field}))) : []
+          const inheritedPlan=aiEnabled&&inheritedBoundTopic&&orderedPlan&&!orderedPlan.overflow?orderedPlan:undefined
+          const inheritedOperations=inheritedPlan
+            ? inheritedPlan.clauses.flatMap(clause=>clause.operations.map(operation=>({index:clause.index,tool:operation.tool,
+              scopeKind:inheritedPlan.registry.verified(operation.scope)?.kind,
+              field:inheritedPlan.invocations.get(JSON.stringify(operation))?.field}))) : []
           const inheritedField=inheritedOperations.length===1
             ? indexToolFields.get(inheritedOperations[0].index+':'+inheritedOperations[0].tool) : undefined
           const inheritedScope=inheritedOperations.length===1
@@ -629,8 +630,10 @@ export async function POST(request: NextRequest) {
           })
           .catch(error => {
             // A missing agenda must not hide a separately authorized answer.
-            if (!plan.tools.some(tool => tool.name !== 'today.tasks')) throw error
+            // Record the safe failure class even when this single-tool
+            // ordered read rethrows, so metrics never lose it.
             effects.agendaReadFailed = true
+            if (!plan.tools.some(tool => tool.name !== 'today.tasks')) throw error
             return [{type:'today_unavailable', source:'campus-today',
               value:'تعذّرت قراءة مهام اليوم، فلا أستطيع تأكيد وجود تذكيرات أو عدمها الآن.'}]
           })
@@ -1231,6 +1234,7 @@ export async function POST(request: NextRequest) {
           staffInvoiceCompanion:undefined,supportTarget:campusSupportTarget(invocation.operationText),previous:undefined,history:undefined,
           procedureActions:actions,effects:localEffects,boundScope:scope,selectedField:invocation.field,
         })({tools:[invocation.tool],excluded:[],request:campusRequestPlan(invocation.operationText),strictSource:true})
+          .finally(()=>{if(localEffects.agendaReadFailed)agendaReadFailed=true})
         if(invocation.tool.name==='library.search'||invocation.tool.name==='library.explain'){
           registerCampusLibraryGuard(libraryPositions,orderedPlan.clauses,operation,{scope,entitled:localEffects.libraryEntitled===true})
         }
@@ -1434,7 +1438,7 @@ export async function POST(request: NextRequest) {
         composed={...composed,parts,answer:parts.map(part=>part.answer).join('\n'),source:any?composed.source:'records',outcome}
       }
       await countCampus(office,composed.source==='ai'?'ai':'records',{elapsedMs:Date.now()-startedAt,disabled:officeAiDisabled,
-        failure:composed.failureReason}).catch(()=>null)
+        failure:composed.failureReason??(agendaReadFailed?'retrieval_failed':undefined),agendaReadFailed}).catch(()=>null)
       const {failureReason,displayedExamRefsByClause,...visible}=composed
       // A model result may reorder a list. Only persist the validated
       // displayed facts of exactly one successful, authorized list clause.
@@ -1491,7 +1495,7 @@ export async function POST(request: NextRequest) {
     displayedExams=readEffects.displayedExams
     await countCampus(office,result.source==='ai'?'ai':'records',{
       elapsedMs: Date.now()-startedAt, disabled: officeAiDisabled,
-      failure: 'failureReason' in result ? result.failureReason : undefined, agendaReadFailed,
+      failure: ('failureReason' in result ? result.failureReason : undefined) ?? (agendaReadFailed ? 'retrieval_failed' : undefined), agendaReadFailed,
     }).catch(()=>null)
     // Safe failure class only (no question/facts/provider/model/key), and
     // only for the admin who owns the panel settings — it names where the

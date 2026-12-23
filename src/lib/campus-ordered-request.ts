@@ -81,7 +81,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
     if(!tools.length||new Set(tools.map(tool=>tool.name)).size!==1)return undefined
     const name=tools[0].name
     return {topic:name.split('.')[0],operation:name,evidence:'server-operation'}
-  }}).segments).map(segment=>({...segment,sourceIndex:segment.sourceIndex??segment.index}))
+  }}).segments).map((segment:CampusRequestSegment&{sourceIndex?:number})=>({...segment,sourceIndex:segment.sourceIndex??segment.index}))
   // Apply the server-verified selection to the very same unresolved span.
   // Re-running the generic parser changes the operation code and can
   // discard accepted service names (for example the underscore in a
@@ -149,7 +149,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
     if(aiList?.length&&segment.state==='resolved')return aiList.flatMap(name=>{const ordinalTools=lookup(operationText).filter(t=>t.name===name&&t.ordinal);return ordinalTools.length?ordinalTools:[{name}]})
     const candidates=isAlternative(operationText)
     if(candidates&&segment.state==='resolved'&&candidates.some(name=>name===segment.operation))return candidates.map(name=>({name}))
-    if(segment.operation&&boundPilot.has(segment.operation as CampusToolName)&&(semantic?.indexSelections?.get(sourceKey(segment))??semantic?.selections?.get(operationText))===segment.operation&&(semantic.verifiedSegments||segment.evidence.includes('context-unit')))return [{name:segment.operation as CampusToolName}]
+    if(segment.operation&&boundPilot.has(segment.operation as CampusToolName)&&(semantic?.indexSelections?.get(sourceKey(segment))??semantic?.selections?.get(operationText))===segment.operation&&(semantic?.verifiedSegments||segment.evidence.includes('context-unit')))return [{name:segment.operation as CampusToolName}]
     if(context.role==='SUPERVISOR'&&(campusSupervisorCountFields(operationText).length||campusStaffCountIntent(operationText)))return [{name:'supervisor.students'}]
     if(context.role==='ADMIN'&&(campusAdminCountFields(operationText).length||campusStaffCountIntent(operationText)))return [{name:'admin.transactions'}]
     if(context.role==='STUDENT'&&campusStudentReviewTarget(operationText))return [{name:'reviews.status'}]
