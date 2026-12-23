@@ -2,12 +2,23 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { getSettingNum, nextInvoiceNo } from '@/lib/settings'
-import { notify, audit } from '@/lib/notify'
+import { isAactTestEmail } from '@/lib/prod-safety'
 import { emailAdmissionSubmitted, emailServiceRequestSubmitted } from '@/lib/mailer'
 import { resolvePostReplacementAdmissionStatus, resolveProgramAdmissionDocumentRequirements } from '@/lib/admission-document-requirements'
 import { verifyAdmissionUploadToken } from '@/lib/admission-upload-token'
 import { admissionUploadAllowed, pendingAdmissionUploadDocuments } from '@/lib/admission-upload-recovery'
 import { extractAdmissionDocumentReplacement, stripAdmissionDocumentReplacement } from '@/lib/admission-document-replacement'
+
+// Invoice numbers are globally unique. A conflict aborts the whole locked
+// decision; retry it as a unit, never replay only the invoice insertion.
+async function withFinalizeRetry<T>(work: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await work() }
+    catch (error: any) {
+      if (attempt >= 5 || !['P2002', 'P2034'].includes(error?.code)) throw error
+    }
+  }
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -19,155 +30,214 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'معرّف الطلب أو كود التتبع مطلوب لإكمال التقديم' }, { status: 400 })
     }
 
-    const app = await db.admissionApplication.findFirst({
-      where: applicationId ? { id: applicationId } : { reference },
-      include: {
-        programRef: { select: { id: true, titleAr: true, category: true, slug: true, registrationStatus: true, admissionRules: true } },
-        files: { select: { id: true, docType: true, fileName: true, size: true, createdAt: true } },
-        payments: { select: { id: true, invoiceNo: true, purpose: true, amount: true, status: true, description: true } },
-        user: { select: { id: true, name: true, email: true, role: true } },
-      },
-    })
-    if (!app) return NextResponse.json({ error: 'لم يتم العثور على طلب الالتحاق' }, { status: 404 })
-
     const me = await getCurrentUser()
-    const tokenAllowed = !me && verifyAdmissionUploadToken(uploadToken, app)
-    if (!admissionUploadAllowed(me, app, tokenAllowed)) {
-      return NextResponse.json({ error: 'رابط إكمال التقديم غير صالح أو انتهت صلاحيته. أعد فتح نموذج التقديم وأرسل الطلب من جديد.' }, { status: 403 })
-    }
-
-    const isDocumentReplacement = app.status === 'DOCUMENTS_NEED_REPLACEMENT'
-    const replacementRequest = isDocumentReplacement ? extractAdmissionDocumentReplacement(app.notes) : null
-    if (!isDocumentReplacement && app.programRef?.registrationStatus && app.programRef.registrationStatus !== 'OPEN') {
-      return NextResponse.json({ error: 'التسجيل في هذا البرنامج غير مفتوح حالياً. لا يمكن إكمال الطلب.', code: 'REGISTRATION_CLOSED' }, { status: 403 })
-    }
-    if (!['UPLOADING_DOCUMENTS', 'STAGED', 'PENDING', 'AWAITING_FEE', 'UNDER_REVIEW', 'DOCUMENTS_NEED_REPLACEMENT'].includes(app.status)) {
-      return NextResponse.json({ error: 'لا يمكن إكمال هذا الطلب لأنه انتقل إلى مرحلة لاحقة' }, { status: 400 })
-    }
-    if (isDocumentReplacement && !replacementRequest) {
-      return NextResponse.json({ error: 'طلب استبدال المرفقات غير مكتمل من جهة الإدارة. تواصل مع الإدارة لتجديد الطلب.' }, { status: 400 })
-    }
-
-    const docRequirements = resolveProgramAdmissionDocumentRequirements(app.programRef, (app.files || []).map((f) => f.docType))
-    const isServiceRequest = docRequirements.isServiceRequest
-    const requiredDocList = docRequirements.requiredDocs
-    const missing = docRequirements.missingDocs
-
-    if (missing.length > 0) {
-      return NextResponse.json({
-        error: isServiceRequest ? 'لا يمكن إكمال طلب الخدمة: مرفقات الخدمة المطلوبة غير مكتملة' : 'لا يمكن إكمال الطلب: المستندات المطلوبة غير مكتملة. ارفع المستندات الناقصة أولاً',
-        missing: missing.map((m) => m.label),
-      }, { status: 400 })
-    }
-
-    // The recovering client may have lost the response after the official
-    // submission committed. Replaying that same submission must not send
-    // another receipt/notification or create a second invoice.
-    if (body.resume === true && app.status === 'AWAITING_FEE' && !isServiceRequest) {
-      const existing = app.payments.find(p => p.purpose === 'APPLICATION_FEE')
-      if (existing) return NextResponse.json({
-        message: `طلبك (${app.reference}) مكتمل ومسجل بالفعل. تابع فاتورة رسوم التقديم الحالية.`,
-        reference: app.reference,
-        applicationFee: existing.amount,
-        documentsCount: app.files.length,
-        invoice: { invoiceNo: existing.invoiceNo, amount: existing.amount, purpose: existing.purpose, description: existing.description },
-      })
-    }
-
-    // طلب قيد الدراسة أصلاً (طلب خدمة مُستلم، أو طلب دراسة رسوم تقديمه مسددة): إعادة الإنهاء
-    // نجاح عديم الأثر — لا إعادة كتابة للحالة إلى AWAITING_FEE ولا فواتير أو رسائل تقديم مكررة.
-    // (رمز الرفع صالح 24 ساعة وغير مرتبط بالحالة، فتكرار النداء به كان يرجع بالطلب الحي للخلف.)
-    if (app.status === 'UNDER_REVIEW') {
-      const settledFee = (app.payments || []).find((p) => p.purpose === 'APPLICATION_FEE') || null
-      const feesSettled = isServiceRequest || Boolean(settledFee && ['PAID', 'WAIVED'].includes(settledFee.status))
-      if (feesSettled) {
-        return NextResponse.json({
-          message: `طلبك (${app.reference}) مُستلم أصلاً وهو قيد دراسة الإدارة الآن — لا حاجة لإعادة إكمال التقديم.`,
-          reference: app.reference,
-          applicationFee: isServiceRequest ? 0 : (settledFee?.amount ?? 0),
-          documentsCount: (app.files || []).length,
-          invoice: settledFee ? {
-            invoiceNo: settledFee.invoiceNo,
-            amount: settledFee.amount,
-            purpose: settledFee.purpose,
-            description: settledFee.description,
-          } : null,
-        })
+    const outcome = await withFinalizeRetry(() => db.$transaction(async tx => {
+      // The same row lock is used by file uploads and by duplicate POST.
+      // Read the application and documents ONLY after acquiring it.
+      if (applicationId) {
+        await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${applicationId} FOR UPDATE`
+      } else {
+        await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE reference = ${reference} FOR UPDATE`
       }
-      // رسوم تقديم غير مسددة رغم حالة قيد الدراسة (نقل يدوي): يكمل المسار العادي أدناه
-      // ليعيد الطلب إلى مرحلة انتظار الرسوم ويُصدر فاتورتها إن لم توجد.
-    }
-
-
-    if (isDocumentReplacement && replacementRequest) {
-      const staleOrMissing = pendingAdmissionUploadDocuments([], docRequirements.allKnownDocs, app.files || [], replacementRequest)
-        .map(doc => doc.type)
-      if (staleOrMissing.length > 0) {
-        return NextResponse.json({
-          error: 'لم يتم رفع كل المرفقات التي طلبت الإدارة استبدالها بعد.',
-          missing: staleOrMissing,
-        }, { status: 400 })
-      }
-    }
-
-    const owner = app.user || (app.email ? await db.user.findUnique({ where: { email: app.email.trim().toLowerCase() } }) : null)
-    const selectedTitle = app.programRef?.titleAr || app.program
-    const nextStatus = isDocumentReplacement
-      ? resolvePostReplacementAdmissionStatus(replacementRequest?.previousStatus, isServiceRequest)
-      : (isServiceRequest ? 'UNDER_REVIEW' : 'AWAITING_FEE')
-    const appFee = isServiceRequest ? 0 : await getSettingNum('FEE_APPLICATION')
-    if (!isServiceRequest && appFee <= 0) {
-      return NextResponse.json({ error: 'رسوم التقديم غير مضبوطة بقيمة صالحة أكبر من صفر.' }, { status: 500 })
-    }
-
-    const existingFee = app.payments.find((p) => p.purpose === 'APPLICATION_FEE') || null
-    const feeInvoice = isServiceRequest ? null : (existingFee || await db.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${app.id} FOR UPDATE`
-      const duplicate = await tx.payment.findFirst({ where: { admissionId: app.id, purpose: 'APPLICATION_FEE' } })
-      if (duplicate) return duplicate
-      return tx.payment.create({
-        data: {
-          admissionId: app.id,
-          userId: owner?.id || null,
-          invoiceNo: await nextInvoiceNo(),
-          purpose: 'APPLICATION_FEE',
-          description: `رسوم التقديم وحجز المقعد (غير مستردة) — ${selectedTitle}`,
-          amount: appFee,
-          payerName: app.fullName,
-          payerEmail: app.email,
-          payerCountry: app.country,
+      const app = await tx.admissionApplication.findFirst({
+        where: applicationId ? { id: applicationId } : { reference },
+        include: {
+          programRef: { select: { id: true, titleAr: true, category: true, slug: true, registrationStatus: true, admissionRules: true } },
+          files: { select: { id: true, docType: true, fileName: true, size: true, createdAt: true } },
+          payments: { select: { id: true, invoiceNo: true, purpose: true, amount: true, status: true, description: true } },
+          user: { select: { id: true, name: true, email: true, role: true } },
         },
       })
-    }))
+      if (!app) return NextResponse.json({ error: 'لم يتم العثور على طلب الالتحاق' }, { status: 404 })
 
-    const updateData: any = {
-      status: nextStatus,
-      documents: JSON.stringify((app.files || []).map((f) => f.docType)),
-      userId: owner?.id || app.userId || null,
-    }
-    if (isDocumentReplacement) updateData.notes = stripAdmissionDocumentReplacement(app.notes)
+      const tokenAllowed = !me && verifyAdmissionUploadToken(uploadToken, app)
+      if (!admissionUploadAllowed(me, app, tokenAllowed)) {
+        return NextResponse.json({ error: 'رابط إكمال التقديم غير صالح أو انتهت صلاحيته. أعد فتح نموذج التقديم وأرسل الطلب من جديد.' }, { status: 403 })
+      }
 
-    await db.admissionApplication.update({
-      where: { id: app.id },
-      data: updateData,
-    })
+      const isDocumentReplacement = app.status === 'DOCUMENTS_NEED_REPLACEMENT'
+      const replacementRequest = isDocumentReplacement ? extractAdmissionDocumentReplacement(app.notes) : null
+      if (!isDocumentReplacement && app.programRef?.registrationStatus && app.programRef.registrationStatus !== 'OPEN') {
+        return NextResponse.json({ error: 'التسجيل في هذا البرنامج غير مفتوح حالياً. لا يمكن إكمال الطلب.', code: 'REGISTRATION_CLOSED' }, { status: 403 })
+      }
+      if (!['UPLOADING_DOCUMENTS', 'STAGED', 'PENDING', 'AWAITING_FEE', 'UNDER_REVIEW', 'DOCUMENTS_NEED_REPLACEMENT'].includes(app.status)) {
+        return NextResponse.json({ error: 'لا يمكن إكمال هذا الطلب لأنه انتقل إلى مرحلة لاحقة' }, { status: 400 })
+      }
+      if (isDocumentReplacement && !replacementRequest) {
+        return NextResponse.json({ error: 'طلب استبدال المرفقات غير مكتمل من جهة الإدارة. تواصل مع الإدارة لتجديد الطلب.' }, { status: 400 })
+      }
 
-    if (owner?.id) {
-      await notify(
-        owner.id,
-        'ADMISSION',
-        isDocumentReplacement
-          ? 'تم استلام المرفقات المعدّلة'
-          : isServiceRequest ? 'تم استلام طلب الخدمة — قيد دراسة الإدارة' : `تم استلام طلب الالتحاق — سدد رسوم التقديم (${appFee}$)`,
-        isDocumentReplacement
-          ? `تم استلام المرفقات المعدّلة لطلبك (${app.reference}) وإعادته إلى مرحلة المتابعة مع الإدارة.`
+      const docRequirements = resolveProgramAdmissionDocumentRequirements(app.programRef, (app.files || []).map((f) => f.docType))
+      const isServiceRequest = docRequirements.isServiceRequest
+      const requiredDocList = docRequirements.requiredDocs
+      const missing = docRequirements.missingDocs
+
+      if (missing.length > 0) {
+        return NextResponse.json({
+          error: isServiceRequest ? 'لا يمكن إكمال طلب الخدمة: مرفقات الخدمة المطلوبة غير مكتملة' : 'لا يمكن إكمال الطلب: المستندات المطلوبة غير مكتملة. ارفع المستندات الناقصة أولاً',
+          missing: missing.map((m) => m.label),
+        }, { status: 400 })
+      }
+
+      // The recovering client may have lost the response after the official
+      // submission committed. Replaying that same submission must not send
+      // another receipt/notification or create a second invoice.
+      if (app.status === 'AWAITING_FEE' && !isServiceRequest) {
+        const existing = app.payments.find(p => p.purpose === 'APPLICATION_FEE')
+        // Preserve the first completion of a legacy pre-fee record, but a
+        // committed submission audit also prevents retries by older clients
+        // that do not yet send resume:true.
+        const priorSubmission = existing && body.resume !== true
+          ? await tx.auditLog.findFirst({
+              where: { entity: 'AdmissionApplication', entityId: app.id, action: { in: ['SUBMIT_ADMISSION', 'RESUBMIT_ADMISSION_DOCUMENTS'] } },
+              select: { id: true },
+            })
+          : null
+        if (existing && (body.resume === true || priorSubmission)) return NextResponse.json({
+          message: `طلبك (${app.reference}) مكتمل ومسجل بالفعل. تابع فاتورة رسوم التقديم الحالية.`,
+          reference: app.reference,
+          applicationFee: existing.amount,
+          documentsCount: app.files.length,
+          invoice: { invoiceNo: existing.invoiceNo, amount: existing.amount, purpose: existing.purpose, description: existing.description },
+        })
+      }
+
+      // A replacement can restore PENDING (or an unpaid UNDER_REVIEW).
+      // A retry of that committed replacement must not change its stage.
+      if (['PENDING', 'UNDER_REVIEW'].includes(app.status)) {
+        const completedReplacement = await tx.auditLog.findFirst({
+          where: {
+            entity: 'AdmissionApplication', entityId: app.id, action: 'RESUBMIT_ADMISSION_DOCUMENTS',
+            details: { endsWith: `— عادت الحالة إلى ${app.status}` },
+          },
+          select: { id: true },
+        })
+        if (completedReplacement) {
+          const fee = app.payments.find(p => p.purpose === 'APPLICATION_FEE')
+          return NextResponse.json({
+            message: `تم استلام المرفقات المعدّلة لطلبك ${app.reference} وإعادتها للإدارة للمراجعة.`,
+            reference: app.reference, documentsCount: app.files.length, applicationFee: fee?.amount ?? 0,
+            invoice: fee ? { invoiceNo: fee.invoiceNo, amount: fee.amount, purpose: fee.purpose, description: fee.description } : null,
+          })
+        }
+      }
+
+      // طلب قيد الدراسة أصلاً (طلب خدمة مُستلم، أو طلب دراسة رسوم تقديمه مسددة): إعادة الإنهاء
+      // نجاح عديم الأثر — لا إعادة كتابة للحالة إلى AWAITING_FEE ولا فواتير أو رسائل تقديم مكررة.
+      // (رمز الرفع صالح 24 ساعة وغير مرتبط بالحالة، فتكرار النداء به كان يرجع بالطلب الحي للخلف.)
+      if (app.status === 'UNDER_REVIEW') {
+        const settledFee = (app.payments || []).find((p) => p.purpose === 'APPLICATION_FEE') || null
+        const feesSettled = isServiceRequest || Boolean(settledFee && ['PAID', 'WAIVED'].includes(settledFee.status))
+        if (feesSettled) {
+          return NextResponse.json({
+            message: `طلبك (${app.reference}) مُستلم أصلاً وهو قيد دراسة الإدارة الآن — لا حاجة لإعادة إكمال التقديم.`,
+            reference: app.reference,
+            applicationFee: isServiceRequest ? 0 : (settledFee?.amount ?? 0),
+            documentsCount: (app.files || []).length,
+            invoice: settledFee ? {
+              invoiceNo: settledFee.invoiceNo,
+              amount: settledFee.amount,
+              purpose: settledFee.purpose,
+              description: settledFee.description,
+            } : null,
+          })
+        }
+        // رسوم تقديم غير مسددة رغم حالة قيد الدراسة (نقل يدوي): يكمل المسار العادي أدناه
+        // ليعيد الطلب إلى مرحلة انتظار الرسوم ويُصدر فاتورتها إن لم توجد.
+      }
+
+
+      if (isDocumentReplacement && replacementRequest) {
+        const staleOrMissing = pendingAdmissionUploadDocuments([], docRequirements.allKnownDocs, app.files || [], replacementRequest)
+          .map(doc => doc.type)
+        if (staleOrMissing.length > 0) {
+          return NextResponse.json({
+            error: 'لم يتم رفع كل المرفقات التي طلبت الإدارة استبدالها بعد.',
+            missing: staleOrMissing,
+          }, { status: 400 })
+        }
+      }
+
+      const owner = app.user || (app.email ? await tx.user.findUnique({ where: { email: app.email.trim().toLowerCase() } }) : null)
+      const selectedTitle = app.programRef?.titleAr || app.program
+      const nextStatus = isDocumentReplacement
+        ? resolvePostReplacementAdmissionStatus(replacementRequest?.previousStatus, isServiceRequest)
+        : (isServiceRequest ? 'UNDER_REVIEW' : 'AWAITING_FEE')
+      // Only study applications read the official fee, on the same locked connection.
+      const appFee = isServiceRequest ? 0 : await getSettingNum('FEE_APPLICATION', tx)
+      if (!isServiceRequest && appFee <= 0) {
+        return NextResponse.json({ error: 'رسوم التقديم غير مضبوطة بقيمة صالحة أكبر من صفر.' }, { status: 500 })
+      }
+
+      const existingFee = app.payments.find((p) => p.purpose === 'APPLICATION_FEE') || null
+      const feeInvoice = isServiceRequest ? null : (existingFee || await tx.payment.findFirst({
+        where: { admissionId: app.id, purpose: 'APPLICATION_FEE' },
+      }) || await tx.payment.create({
+          data: {
+            admissionId: app.id,
+            userId: owner?.id || null,
+            invoiceNo: await nextInvoiceNo(tx),
+            purpose: 'APPLICATION_FEE',
+            description: `رسوم التقديم وحجز المقعد (غير مستردة) — ${selectedTitle}`,
+            amount: appFee,
+            payerName: app.fullName,
+            payerEmail: app.email,
+            payerCountry: app.country,
+          },
+        }))
+
+      const updateData: any = {
+        status: nextStatus,
+        documents: JSON.stringify((app.files || []).map((f) => f.docType)),
+        userId: owner?.id || app.userId || null,
+      }
+      if (isDocumentReplacement) updateData.notes = stripAdmissionDocumentReplacement(app.notes)
+
+      await tx.admissionApplication.update({
+        where: { id: app.id },
+        data: updateData,
+      })
+
+      // The decision, invoice, and submission audit commit together. The audit
+      // is also the durable no-op marker for older non-resume callers.
+      await tx.auditLog.create({ data: {
+        actorId: owner?.id || null,
+        actorName: owner?.name || app.fullName,
+        action: isDocumentReplacement ? 'RESUBMIT_ADMISSION_DOCUMENTS' : isServiceRequest ? 'SUBMIT_SERVICE_REQUEST' : 'SUBMIT_ADMISSION',
+        entity: 'AdmissionApplication',
+        entityId: app.id,
+        details: isDocumentReplacement
+          ? `${app.reference} — استبدال مرفقات: ${replacementRequest?.docTypes.join(', ') || '—'} — عادت الحالة إلى ${nextStatus}`
           : isServiceRequest
-            ? `طلبك (${app.reference}) لخدمة «${selectedTitle}» وصل للإدارة مع ${(app.files || []).length} ملف/مرفق. ستصلك تعليمات المتابعة أو التسعير أو الموعد بعد المراجعة.`
-            : `طلبك (${app.reference}) ببرنامج «${selectedTitle}» مكتمل بالبيانات والمستندات (${(app.files || []).length}/${requiredDocList.length}) والإقرار. سدد رسوم التقديم وحجز المقعد ${appFee}$ (غير مستردة) ليُحوَّل ملفك للإدارة للدراسة.`,
-        'apply'
-      )
-    }
+            ? `${app.reference} — طلب خدمة: ${selectedTitle} — مرفقات: ${(app.files || []).length} + إقرار`
+            : `${app.reference} — ${selectedTitle} — مستندات: ${(app.files || []).length}/${requiredDocList.length} + إقرار — فاتورة رسوم تقديم ${appFee}$`,
+      } })
+      // Preserve notify()'s synthetic-account exclusion. Saving the actual
+      // in-platform notification within the decision transaction makes it
+      // survive a lost HTTP/commit response without creating a second one.
+      if (owner?.id && !isAactTestEmail(owner.email)) {
+        await tx.notification.create({ data: {
+          userId: owner.id,
+          type: 'ADMISSION',
+          title: isDocumentReplacement
+            ? 'تم استلام المرفقات المعدّلة'
+            : isServiceRequest ? 'تم استلام طلب الخدمة — قيد دراسة الإدارة' : `تم استلام طلب الالتحاق — سدد رسوم التقديم (${appFee}$)`,
+          body: isDocumentReplacement
+            ? `تم استلام المرفقات المعدّلة لطلبك (${app.reference}) وإعادته إلى مرحلة المتابعة مع الإدارة.`
+            : isServiceRequest
+              ? `طلبك (${app.reference}) لخدمة «${selectedTitle}» وصل للإدارة مع ${(app.files || []).length} ملف/مرفق. ستصلك تعليمات المتابعة أو التسعير أو الموعد بعد المراجعة.`
+              : `طلبك (${app.reference}) ببرنامج «${selectedTitle}» مكتمل بالبيانات والمستندات (${(app.files || []).length}/${requiredDocList.length}) والإقرار. سدد رسوم التقديم وحجز المقعد ${appFee}$ (غير مستردة) ليُحوَّل ملفك للإدارة للدراسة.`,
+          link: 'apply',
+        } })
+      }
+      return { app, selectedTitle, isDocumentReplacement, isServiceRequest, appFee, requiredDocList, feeInvoice }
+    }))
+    if (outcome instanceof Response) return outcome
+    const { app, selectedTitle, isDocumentReplacement, isServiceRequest, appFee, requiredDocList, feeInvoice } = outcome
 
+    // External mail is best effort and deliberately outside the transaction.
+    // Only the winner can attempt it; an ambiguous commit before this point
+    // may lose that attempt. The platform notification is already durable.
     if (!isDocumentReplacement) {
       if (app.programRef?.slug === 'academic-researcher-accreditation') {
         import('@/lib/mailer')
@@ -179,18 +249,6 @@ export async function POST(req: NextRequest) {
         emailAdmissionSubmitted(app.email, app.fullName, app.reference, selectedTitle, appFee).catch(() => {})
       }
     }
-
-    await audit(
-      owner ? { id: owner.id, name: owner.name } : { name: app.fullName },
-      isDocumentReplacement ? 'RESUBMIT_ADMISSION_DOCUMENTS' : isServiceRequest ? 'SUBMIT_SERVICE_REQUEST' : 'SUBMIT_ADMISSION',
-      'AdmissionApplication',
-      app.id,
-      isDocumentReplacement
-        ? `${app.reference} — استبدال مرفقات: ${replacementRequest?.docTypes.join(', ') || '—'} — عادت الحالة إلى ${nextStatus}`
-        : isServiceRequest
-          ? `${app.reference} — طلب خدمة: ${selectedTitle} — مرفقات: ${(app.files || []).length} + إقرار`
-          : `${app.reference} — ${selectedTitle} — مستندات: ${(app.files || []).length}/${requiredDocList.length} + إقرار — فاتورة رسوم تقديم ${appFee}$`
-    )
 
     return NextResponse.json({
       message: isDocumentReplacement

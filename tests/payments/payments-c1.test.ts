@@ -46,6 +46,8 @@ const db: any = {
     findFirst: async ({ where }: any) => duplicateInstallmentInvoice ? { id: 'existing-payment', invoiceNo: duplicateInstallmentInvoice, amount: 50, purpose: where?.purpose || 'TUITION_INSTALLMENT', description: 'فاتورة موجودة' } : null,
     create: async ({ data }: any) => { calls.push(`payment.create:${data.purpose}`); return { id: 'payment-new', ...data } },
   },
+  notification: { create: async ({ data }: any) => { calls.push('notification.create'); return data } },
+  auditLog: { findFirst: async () => null, create: async ({ data }: any) => data },
   user: { findUnique: async () => ({ id: 'student-1', name: 'طالب', email: 'student@example.test', role: 'STUDENT' }) },
   admissionApplication: {
     findFirst: async () => ({

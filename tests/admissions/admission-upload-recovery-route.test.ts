@@ -16,11 +16,16 @@ let databaseFailure = false
 let stateChangesDuringStorage = false
 let loseCommitReply = false
 let notifications = 0
+let submittedEmails = 0
+let feeReads = 0
+let failFeeRead = false
+let auditRows: any[] = []
+let lockTail: Promise<void> = Promise.resolve()
 let createdApplications = 0
 let selectedProgram: any
 const deleted: string[] = []
 const programRef = { id: 'qa-program', titleAr: 'برنامج اصطناعي', slug: 'qa-program', category: 'MASTERS', registrationStatus: 'OPEN', admissionRules: { requiredDocuments: ['ID', 'CV'] } }
-const appRow = () => ({ ...app, files: [...files], payments: [...payments], programRef, user: owner })
+const appRow = () => ({ ...app, files: [...files], payments: [...payments], programRef: selectedProgram, user: owner })
 const docData = (type: string, when = new Date()) => ({ id: 'qa-doc-' + type, docType: type, createdAt: when, size: 120, fileName: type + '.pdf', storageKey: 'test/' + type })
 const dbMock: any = {
   admissionApplication: {
@@ -48,15 +53,39 @@ const dbMock: any = {
     findFirst: async () => payments.find(p => p.purpose === 'APPLICATION_FEE') || null,
     create: async ({ data }: any) => { const row = { ...data, id: 'qa-invoice', status: 'UNPAID' }; payments.push(row); return row },
   },
+  notification: { create: async ({ data }: any) => { notifications++; return data } },
+  auditLog: {
+    create: async ({ data }: any) => { const row = { ...data, id: 'audit-' + auditRows.length }; auditRows.push(row); return row },
+    findFirst: async ({ where }: any) => auditRows.find(row =>
+      row.entity === where.entity && row.entityId === where.entityId &&
+      (where.action?.in ? where.action.in.includes(row.action) : row.action === where.action) &&
+      (!where.details?.endsWith || row.details?.endsWith(where.details.endsWith))) || null,
+  },
   $queryRaw: async () => [],
   $executeRaw: async () => 0,
-  $transaction: async (fn: any) => { const result = await fn(dbMock); if (loseCommitReply) throw new Error('synthetic lost commit response'); return result },
+  $transaction: async (fn: any) => {
+    let release: (() => void) | undefined
+    // Model the row-lock boundary, not entry to the transaction. A read
+    // before $queryRaw still races and would reproduce the original bug.
+    const tx = { ...dbMock, $queryRaw: async () => {
+      if (release) return []
+      const previous = lockTail
+      lockTail = new Promise<void>(resolve => { release = resolve })
+      await previous
+      return []
+    } }
+    try {
+      const result = await fn(tx)
+      if (loseCommitReply) throw new Error('synthetic lost commit response')
+      return result
+    } finally { release?.() }
+  },
 }
 mock.module('@/lib/db', () => ({ db: dbMock }))
 mock.module('@/lib/auth', () => ({ getCurrentUser: async () => actor }))
 mock.module('@/lib/notify', () => ({ notify: async () => { notifications++ }, audit: async () => {} }))
-mock.module('@/lib/settings', () => ({ getSetting: async () => null, getSettings: async () => ({}), getSettingNum: async () => 30, getSettingJson: async (_key: string, fallback: any) => fallback, getHomeStats: async () => ({}), getOfficialContact: async () => ({}), nextInvoiceNo: async () => 'QA-INVOICE' }))
-mock.module('@/lib/mailer', () => ({ emailAdminNewAdmissionRequest: async () => {}, emailAdmissionSubmitted: async () => {}, emailServiceRequestSubmitted: async () => {} }))
+mock.module('@/lib/settings', () => ({ getSetting: async () => null, getSettings: async () => ({}), getSettingNum: async (_key: string, tx?: any) => { feeReads++; if (failFeeRead) throw new Error('synthetic settings DB unavailable'); if (tx && !tx.$queryRaw) throw new Error('fee must use the locked connection'); return 30 }, getSettingJson: async (_key: string, fallback: any) => fallback, getHomeStats: async () => ({}), getOfficialContact: async () => ({}), nextInvoiceNo: async () => 'QA-INVOICE' }))
+mock.module('@/lib/mailer', () => ({ emailAdminNewAdmissionRequest: async () => {}, emailAdmissionSubmitted: async () => { submittedEmails++ }, emailServiceRequestSubmitted: async () => { submittedEmails++ } }))
 mock.module('@/lib/storage', () => ({
   storeFileBuffer: async (input: any) => {
     if (storageFailure) throw new Error('synthetic storage failure')
@@ -87,7 +116,7 @@ const complete = (token = '', resume = true) => finalize(new NextRequest('http:/
   body: JSON.stringify({ applicationId: app.id, reference: app.reference, uploadToken: token, resume }),
 }))
 beforeEach(() => {
-  actor = owner; files = []; payments = []; notifications = 0; createdApplications = 0; selectedProgram = { ...programRef }; writes = 0; storageFailure = false; databaseFailure = false; stateChangesDuringStorage = false; loseCommitReply = false; deleted.length = 0
+  actor = owner; files = []; payments = []; notifications = 0; submittedEmails = 0; feeReads = 0; failFeeRead = false; auditRows = []; lockTail = Promise.resolve(); createdApplications = 0; selectedProgram = { ...programRef }; writes = 0; storageFailure = false; databaseFailure = false; stateChangesDuringStorage = false; loseCommitReply = false; deleted.length = 0
   app = { id: 'qa-application', reference: 'QA-REFERENCE', userId: owner.id, email: owner.email, fullName: owner.name, country: 'الأردن', program: programRef.titleAr, programId: programRef.id, createdAt: new Date(), status: 'UPLOADING_DOCUMENTS', notes: null }
 })
 
@@ -116,6 +145,101 @@ describe('official admission upload recovery', () => {
     expect(files.map(doc => doc.docType)).toEqual(['ID'])
     expect(payments).toHaveLength(0)
     expect(notifications).toBe(0)
+  })
+
+  test.each([true, false])('simultaneous study completion (resume=%s) commits one invoice, audit, and notification', async (resume) => {
+    files = [docData('ID'), docData('CV')]
+    const replies = await Promise.all([complete('', resume), complete('', resume)])
+    expect(replies.map(response => response.status)).toEqual([200, 200])
+    const bodies = await Promise.all(replies.map(response => response.json()))
+    expect(bodies[0].invoice.invoiceNo).toBe(bodies[1].invoice.invoiceNo)
+    expect(app.status).toBe('AWAITING_FEE')
+    expect(payments).toHaveLength(1)
+    expect(auditRows.map(row => row.action)).toEqual(['SUBMIT_ADMISSION'])
+    expect(notifications).toBe(1)
+    expect(submittedEmails).toBe(1)
+  })
+
+  test('simultaneous recovery of an existing fee notifies only the winner', async () => {
+    files = [docData('ID'), docData('CV')]
+    payments = [{ id: 'qa-invoice', invoiceNo: 'QA-ONE', purpose: 'APPLICATION_FEE', status: 'UNPAID', amount: 30 }]
+    const replies = await Promise.all([complete(), complete()])
+    expect(replies.map(response => response.status)).toEqual([200, 200])
+    expect(payments).toHaveLength(1)
+    expect(auditRows).toHaveLength(1)
+    expect(notifications).toBe(1)
+    expect(submittedEmails).toBe(1)
+  })
+
+  test('simultaneous service completion enters UNDER_REVIEW once without billing', async () => {
+    selectedProgram = { ...programRef, category: 'SERVICE' }
+    files = [docData('ID'), docData('CV')]
+    const replies = await Promise.all([complete(), complete()])
+    expect(replies.map(response => response.status)).toEqual([200, 200])
+    expect(app.status).toBe('UNDER_REVIEW')
+    expect(payments).toHaveLength(0)
+    expect(auditRows.map(row => row.action)).toEqual(['SUBMIT_SERVICE_REQUEST'])
+    expect(notifications).toBe(1)
+    expect(submittedEmails).toBe(1)
+    expect(feeReads).toBe(0)
+  })
+
+  test('simultaneous replacement restoring PENDING keeps that state and does not submit again', async () => {
+    app.status = 'DOCUMENTS_NEED_REPLACEMENT'
+    app.notes = appendAdmissionDocumentReplacement(null, { note: 'QA replacement', docTypes: ['ID'], previousStatus: 'PENDING' })
+    files = [docData('ID'), docData('CV')]
+    const replies = await Promise.all([complete(), complete()])
+    expect(replies.map(response => response.status)).toEqual([200, 200])
+    expect(app.status).toBe('PENDING')
+    expect(payments).toHaveLength(1)
+    expect(auditRows.map(row => row.action)).toEqual(['RESUBMIT_ADMISSION_DOCUMENTS'])
+    expect(notifications).toBe(1)
+    expect(submittedEmails).toBe(0)
+  })
+
+  test('lost commit reply preserves the in-platform notification; email attempt is not claimed', async () => {
+    files = [docData('ID'), docData('CV')]
+    loseCommitReply = true
+    expect((await complete()).status).toBe(500)
+    expect(app.status).toBe('AWAITING_FEE')
+    expect(payments).toHaveLength(1)
+    expect(auditRows).toHaveLength(1)
+    expect(notifications).toBe(1)
+    expect(submittedEmails).toBe(0)
+    loseCommitReply = false
+    expect((await complete()).status).toBe(200)
+    expect(payments).toHaveLength(1)
+    expect(auditRows).toHaveLength(1)
+    expect(notifications).toBe(1)
+    expect(submittedEmails).toBe(0)
+  })
+
+  test('settings outage is a generic source failure, not a missing fee; service makes no fee read', async () => {
+    files = [docData('ID'), docData('CV')]
+    failFeeRead = true
+    const failed = await complete()
+    expect(failed.status).toBe(500)
+    expect((await failed.json()).error).toBe('تعذر إكمال تقديم الطلب، حاول مرة أخرى')
+    expect(app.status).toBe('UPLOADING_DOCUMENTS')
+    expect(payments).toHaveLength(0)
+    expect(notifications).toBe(0)
+    feeReads = 0
+    selectedProgram = { ...programRef, category: 'SERVICE' }
+    expect((await complete()).status).toBe(200)
+    expect(feeReads).toBe(0)
+    expect(app.status).toBe('UNDER_REVIEW')
+  })
+
+  test('synthetic aact.test account is excluded from in-platform notices', async () => {
+    const originalEmail = owner.email
+    try {
+      owner.email = 'qa.notice@aact.test'
+      app.email = owner.email
+      files = [docData('ID'), docData('CV')]
+      expect((await complete()).status).toBe(200)
+      expect(notifications).toBe(0)
+      expect(auditRows).toHaveLength(1)
+    } finally { owner.email = originalEmail }
   })
 
   test('zero bytes and storage failure cannot create a document or finalize; same admission resumes', async () => {

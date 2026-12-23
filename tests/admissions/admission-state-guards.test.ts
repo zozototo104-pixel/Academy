@@ -9,6 +9,7 @@ let users: Row[] = []
 let programs: Row[] = []
 let payments: Row[] = []
 let appUpdates: Row[] = []
+let submissionAudits: Row[] = []
 let decisionEmails = 0
 let submittedEmails = 0
 let serviceSubmittedEmails = 0
@@ -56,6 +57,16 @@ const dbMock: Row = {
   },
   $transaction: async (fn: any) => fn({
     $queryRaw: async () => [],
+    admissionApplication: dbMock.admissionApplication,
+    user: dbMock.user,
+    notification: { create: async ({ data }: any) => { notifyCalls++; return data } },
+    auditLog: {
+      findFirst: async ({ where }: any) => submissionAudits.find(row =>
+        row.entityId === where.entityId &&
+        (where.action?.in ? where.action.in.includes(row.action) : row.action === where.action) &&
+        (!where.details?.endsWith || row.details?.endsWith(where.details.endsWith))) || null,
+      create: async ({ data }: any) => { submissionAudits.push(data); return data },
+    },
     payment: {
       findFirst: async ({ where }: any) => paymentsOf(where.admissionId).find((p) => p.purpose === where.purpose) || null,
       create: async ({ data }: any) => { payments.push(data); return data },
@@ -180,6 +191,7 @@ beforeEach(() => {
   programs = [{ id: 'prog-1', slug: 'masters-mgmt', category: 'MASTERS', price: 700, admissionRules: null, titleAr: 'ماجستير مهني' }]
   payments = []
   appUpdates = []
+  submissionAudits = []
   decisionEmails = 0
   submittedEmails = 0
   serviceSubmittedEmails = 0

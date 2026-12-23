@@ -17,9 +17,12 @@ const poolUrl = new URL(url || 'postgresql://unused@127.0.0.1:1/academy_audit')
 poolUrl.searchParams.set('connection_limit', '2')
 const raw = new PrismaClient({ datasources: { db: { url: poolUrl.toString() } } })
 let failPayment = false
+let failFinalizeAudit = false
+let failFinalizeNotice = false
 let collision = false
 let disableDeferredAfterProgramRead = false
 let invoiceWrites = 0
+let finalizeEmails = 0
 let uploadSequence = 0
 const removedUploads: string[] = []
 const db = raw.$extends({ query: {
@@ -30,6 +33,14 @@ const db = raw.$extends({ query: {
       await raw.programLearningPlan.update({ where: { programId }, data: { deferredEnrollmentEnabled: false } })
     }
     return result
+  } },
+  notification: { async create({ args, query }) {
+    if (failFinalizeNotice && args.data.type === 'ADMISSION') throw new Error('injected notification write failure')
+    return query(args)
+  } },
+  auditLog: { async create({ args, query }) {
+    if (failFinalizeAudit && args.data.action === 'SUBMIT_ADMISSION') throw new Error('injected submission audit failure')
+    return query(args)
   } },
   payment: { async create({ args, query }) {
   invoiceWrites++
@@ -51,7 +62,7 @@ mock.module('@/lib/auth', () => ({ getCurrentUser: async () => student }))
 mock.module('@/lib/rate-limit', () => ({ enforceApiRateLimit: () => null, clientIpFromHeaders: () => '127.0.0.1' }))
 mock.module('@/lib/notify', () => ({ notify: async () => {}, audit: async () => {} }))
 mock.module('@/lib/mailer', () => ({
-  emailAdminNewAdmissionRequest: async () => {}, emailAdmissionSubmitted: async () => {}, emailServiceRequestSubmitted: async () => {},
+  emailAdminNewAdmissionRequest: async () => {}, emailAdmissionSubmitted: async () => { finalizeEmails++ }, emailServiceRequestSubmitted: async () => {},
 }))
 mock.module('@/lib/storage', () => ({
   getStorageDownloadPathForKey: () => '', storageErrorMessage: () => 'test storage error',
@@ -61,12 +72,14 @@ mock.module('@/lib/storage', () => ({
 mock.module('@/lib/admission-ai', () => ({ resolveRules: () => ({ requiredDocuments: ['PHOTO'], minAge: 16 }) }))
 
 const { POST } = await import('../../src/app/api/admissions/route')
+const { POST: finalize } = await import('../../src/app/api/admissions/finalize/route')
 
 async function cleanup() {
   await raw.payment.deleteMany({ where: { OR: [
     { userId: student.id }, { invoiceNo: { startsWith: 'AUDIT-INV-' } },
   ] } })
-  await raw.auditLog.deleteMany({ where: { actorId: student.id, action: 'DEFERRED_STUDY_ACKNOWLEDGED' } })
+  await raw.notification.deleteMany({ where: { userId: student.id } })
+  await raw.auditLog.deleteMany({ where: { actorId: student.id, action: { in: ['DEFERRED_STUDY_ACKNOWLEDGED', 'SUBMIT_ADMISSION', 'SUBMIT_SERVICE_REQUEST', 'RESUBMIT_ADMISSION_DOCUMENTS'] } } })
   await raw.admissionApplication.deleteMany({ where: { userId: student.id } })
   await raw.programLearningPlan.deleteMany({ where: { programId } })
 }
@@ -80,7 +93,7 @@ beforeAll(async () => {
     } })
   }
 })
-beforeEach(async () => { if (url) await cleanup(); failPayment = false; collision = false; invoiceWrites = 0; uploadSequence = 0; removedUploads.length = 0 })
+beforeEach(async () => { if (url) await cleanup(); failPayment = false; failFinalizeAudit = false; failFinalizeNotice = false; collision = false; invoiceWrites = 0; finalizeEmails = 0; uploadSequence = 0; removedUploads.length = 0 })
 afterAll(async () => {
   if (url) {
     await cleanup()
@@ -179,6 +192,88 @@ pgTest('staged applications still wait for document finalization before billing'
   expect(result.body.staged).toBe(true)
   expect(await raw.payment.count({ where: { userId: student.id } })).toBe(0)
 })
+
+async function finish(applicationId: string, resume = true) {
+  const response = await finalize(new NextRequest('http://localhost/api/admissions/finalize', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ applicationId, resume }),
+  }))
+  return { status: response.status, body: await response.json() }
+}
+
+for (const resume of [true, false]) {
+  pgTest(`concurrent finalization with resume=${resume} commits one invoice and submission across two real connections`, async () => {
+    const staged = await submit(true)
+    expect(staged.status).toBe(200)
+    const id = staged.body.applicationId
+    const [first, second] = await Promise.all([finish(id, resume), finish(id, resume)])
+    expect([first.status, second.status]).toEqual([200, 200])
+    expect(first.body.invoice.invoiceNo).toBe(second.body.invoice.invoiceNo)
+    expect(await raw.admissionApplication.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: 'AWAITING_FEE' })
+    expect(await raw.payment.count({ where: { admissionId: id, purpose: 'APPLICATION_FEE' } })).toBe(1)
+    expect(await raw.auditLog.count({ where: { entityId: id, action: 'SUBMIT_ADMISSION' } })).toBe(1)
+    expect(await raw.notification.count({ where: { userId: student.id, type: 'ADMISSION' } })).toBe(1)
+    expect(finalizeEmails).toBe(1)
+  }, 20000)
+}
+
+pgTest('failed invoice allocation rolls back finalization and leaves the same staged application retryable', async () => {
+  const staged = await submit(true)
+  expect(staged.status).toBe(200)
+  const id = staged.body.applicationId
+  failPayment = true
+  expect((await finish(id)).status).toBe(500)
+  expect(await raw.admissionApplication.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: 'UPLOADING_DOCUMENTS' })
+  expect(await raw.payment.count({ where: { admissionId: id } })).toBe(0)
+  expect(await raw.auditLog.count({ where: { entityId: id, action: 'SUBMIT_ADMISSION' } })).toBe(0)
+  expect(await raw.notification.count({ where: { userId: student.id, type: 'ADMISSION' } })).toBe(0)
+  failPayment = false
+  expect((await finish(id)).status).toBe(200)
+  expect(await raw.payment.count({ where: { admissionId: id } })).toBe(1)
+  expect(await raw.notification.count({ where: { userId: student.id, type: 'ADMISSION' } })).toBe(1)
+})
+
+pgTest('failed submission audit rolls back both invoice and application state', async () => {
+  const staged = await submit(true)
+  expect(staged.status).toBe(200)
+  const id = staged.body.applicationId
+  failFinalizeAudit = true
+  expect((await finish(id)).status).toBe(500)
+  expect(await raw.admissionApplication.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: 'UPLOADING_DOCUMENTS' })
+  expect(await raw.payment.count({ where: { admissionId: id } })).toBe(0)
+  expect(await raw.notification.count({ where: { userId: student.id, type: 'ADMISSION' } })).toBe(0)
+  failFinalizeAudit = false
+  expect((await finish(id)).status).toBe(200)
+  expect(await raw.auditLog.count({ where: { entityId: id, action: 'SUBMIT_ADMISSION' } })).toBe(1)
+  expect(await raw.notification.count({ where: { userId: student.id, type: 'ADMISSION' } })).toBe(1)
+})
+
+pgTest('failed in-platform notification write rolls back the entire finalize decision', async () => {
+  const staged = await submit(true)
+  expect(staged.status).toBe(200)
+  const id = staged.body.applicationId
+  failFinalizeNotice = true
+  expect((await finish(id)).status).toBe(500)
+  expect(await raw.admissionApplication.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: 'UPLOADING_DOCUMENTS' })
+  expect(await raw.payment.count({ where: { admissionId: id } })).toBe(0)
+  expect(await raw.auditLog.count({ where: { entityId: id, action: 'SUBMIT_ADMISSION' } })).toBe(0)
+  expect(await raw.notification.count({ where: { userId: student.id, type: 'ADMISSION' } })).toBe(0)
+  expect(finalizeEmails).toBe(0)
+  failFinalizeNotice = false
+  expect((await finish(id)).status).toBe(200)
+  expect(await raw.notification.count({ where: { userId: student.id, type: 'ADMISSION' } })).toBe(1)
+})
+
+pgTest('finalization of distinct requests with two connections allocates distinct invoices', async () => {
+  const first = await submit(true)
+  const second = await submit(true, otherProgramId)
+  expect([first.status, second.status]).toEqual([200, 200])
+  const [a, b] = await Promise.all([finish(first.body.applicationId), finish(second.body.applicationId)])
+  expect([a.status, b.status]).toEqual([200, 200])
+  expect(a.body.invoice.invoiceNo).not.toBe(b.body.invoice.invoiceNo)
+  expect(await raw.payment.count({ where: { userId: student.id, purpose: 'APPLICATION_FEE' } })).toBe(2)
+  expect(await raw.notification.count({ where: { userId: student.id, type: 'ADMISSION' } })).toBe(2)
+}, 20000)
 
 pgTest('a switch after reading deferred terms cannot leave a signed application or invoice under stale terms', async () => {
   await raw.user.upsert({ where: { id: planSupervisorId }, update: {}, create: {

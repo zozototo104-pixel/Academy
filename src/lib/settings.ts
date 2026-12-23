@@ -173,13 +173,13 @@ export async function getSettings(): Promise<Record<string, string>> {
   return map
 }
 
-export async function getSetting(key: string): Promise<string> {
-  const row = await db.setting.findUnique({ where: { key } })
+export async function getSetting(key: string, client: Pick<typeof db, 'setting'> = db): Promise<string> {
+  const row = await client.setting.findUnique({ where: { key } })
   return row?.value ?? DEFAULT_SETTINGS.find((d) => d.key === key)?.value ?? ''
 }
 
-export async function getSettingNum(key: string): Promise<number> {
-  const v = await getSetting(key)
+export async function getSettingNum(key: string, client: Pick<typeof db, 'setting'> = db): Promise<number> {
+  const v = await getSetting(key, client)
   const n = parseFloat(v)
   return isNaN(n) ? 0 : n
 }
