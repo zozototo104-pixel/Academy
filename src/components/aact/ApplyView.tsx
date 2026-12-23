@@ -93,7 +93,7 @@ if (typeof window !== 'undefined') {
 
 // قراءة مسودة طلب الالتحاق/الخدمة المحفوظة قبل الدخول — null عند
 // غيابها أو فسادها، مع تسجيل التحذير بدل ابتلاع الخطأ بصمت.
-function readApplyDraft(): { form?: Record<string, string>; selectedCategory?: string; specializationProgramId?: string; studyModeChoice?: StudentStudyMode; acknowledged?: boolean } | null {
+function readApplyDraft(): { form?: Record<string, string>; selectedCategory?: string; programId?: string; specializationProgramId?: string; studyModeChoice?: StudentStudyMode; acknowledged?: boolean } | null {
   if (typeof window === 'undefined') return null
   try {
     let raw = sessionStorage.getItem(APPLY_DRAFT_KEY)
@@ -316,6 +316,12 @@ export function ApplyView() {
   const { user, applyProgramTitle, applyProgramId, navigate, applyTab: activeTab, setApplyTab } = useAppStore()
   const [programs, setPrograms] = useState<ProgramLite[]>([])
   const [selectedCategory, setSelectedCategory] = useState(() => readApplyDraft()?.selectedCategory || '')
+  const [chosenProgramId, setChosenProgramId] = useState(() => {
+    const draft = readApplyDraft()
+    return draft ? draft.programId || '' : applyProgramId || ''
+  })
+  const previousPrefill = useRef({ id: applyProgramId, title: applyProgramTitle })
+  const urlProgramConsumed = useRef(false)
   const [specializationProgramId, setSpecializationProgramId] = useState(() => readApplyDraft()?.specializationProgramId || '')
   const [generalDisclosureConsentText, setGeneralDisclosureConsentText] = useState('')
   const setActiveTab = (tab: string) => setApplyTab(tab === 'track' ? 'track' : 'apply')
@@ -347,7 +353,7 @@ export function ApplyView() {
     birthDate: '',
     address: '',
     education: 'BACHELOR',
-    program: '',
+    program: applyProgramTitle || '',
     notes: '',
     ...(readApplyDraft()?.form || {}),
   }))
@@ -437,29 +443,35 @@ export function ApplyView() {
         country: f.country || (user.country && SUPPORTED_COUNTRIES.includes(user.country) ? user.country : ''),
       }))
     }
-    if (applyProgramTitle) {
-      setForm((f) => ({ ...f, program: applyProgramTitle }))
-    }
-  }, [user, applyProgramTitle])
+  }, [user])
+
+  // Entry links are an initial choice, not a permanent override of the
+  // editable form. A fresh explicit link can replace it; a login/user
+  // update must not restore a stale programme over the saved selection.
+  useEffect(() => {
+    const prior = previousPrefill.current
+    previousPrefill.current = { id: applyProgramId, title: applyProgramTitle }
+    if (prior.id === applyProgramId && prior.title === applyProgramTitle) return
+    if (!applyProgramId && !applyProgramTitle) return
+    urlProgramConsumed.current = true
+    setChosenProgramId(applyProgramId || '')
+    setSelectedCategory('')
+    setSpecializationProgramId('')
+    setForm((f) => ({ ...f, program: applyProgramTitle || '' }))
+  }, [applyProgramId, applyProgramTitle])
 
   useEffect(() => {
-    if (!programs.length || form.program || typeof window === 'undefined') return
+    if (urlProgramConsumed.current || !programs.length || typeof window === 'undefined') return
+    urlProgramConsumed.current = true
+    if (chosenProgramId || form.program) return
     const requested = new URLSearchParams(window.location.search).get('program')?.trim()
     if (!requested) return
     const matched = programs.find((x) => x.slug === requested || x.id === requested)
     if (!matched) return
-    const timer = window.setTimeout(() => {
-      setForm((f) => (f.program ? f : { ...f, program: matched.titleAr }))
-      setSelectedCategory((prev) => prev || matched.category)
-    }, 0)
-    return () => window.clearTimeout(timer)
-  }, [programs, form.program])
-
-  useEffect(() => {
-    if (!form.program || selectedCategory) return
-    const p = programs.find((x) => x.titleAr === form.program)
-    if (p) setSelectedCategory(p.category)
-  }, [programs, form.program, selectedCategory])
+    setChosenProgramId(matched.id)
+    setForm((f) => ({ ...f, program: matched.titleAr }))
+    setSelectedCategory(matched.category)
+  }, [programs, form.program, chosenProgramId])
 
   useEffect(() => {
     if (!user || user.role !== 'STUDENT') {
@@ -502,10 +514,18 @@ export function ApplyView() {
     [programs, selectedCategory]
   )
 
-  const selectedProgram = useMemo(
-    () => programs.find((p) => (applyProgramId && p.id === applyProgramId) || (!applyProgramId && p.titleAr === form.program)) || null,
-    [programs, form.program, applyProgramId]
-  )
+  const selectedProgram = useMemo(() => {
+    const candidates = selectedCategory ? filteredPrograms : programs
+    if (chosenProgramId) return candidates.find((p) => p.id === chosenProgramId) || null
+    // Older saved drafts used a title. Only recover a unique match; the
+    // actual dropdown and all new drafts use the canonical programme ID.
+    if (!form.program) return null
+    const matches = candidates.filter((p) => p.titleAr === form.program)
+    return matches.length === 1 ? matches[0] : null
+  }, [programs, filteredPrograms, selectedCategory, chosenProgramId, form.program])
+  useEffect(() => {
+    if (selectedProgram && !selectedCategory) setSelectedCategory(selectedProgram.category)
+  }, [selectedProgram, selectedCategory])
   const selectedFlow = getServiceFlow(selectedProgram?.slug)
   const isServiceRequest = selectedFlow ? !selectedFlow.isStudyProgram : selectedCategory === 'SERVICE'
   const isEquivalencyService = selectedFlow?.kind === 'CERTIFICATE_EQUIVALENCY'
@@ -651,7 +671,7 @@ export function ApplyView() {
     }
     if (!user) {
       // بوابة الدخول: حفظ المسودة نصوصاً ثم رسالة وزر لشاشة الدخول.
-      try { sessionStorage.setItem(APPLY_DRAFT_KEY, JSON.stringify({ form, selectedCategory, specializationProgramId, studyModeChoice, acknowledged })) } catch (e) { console.warn('Failed to save application draft.', e) }
+      try { sessionStorage.setItem(APPLY_DRAFT_KEY, JSON.stringify({ form, selectedCategory, programId: selectedProgramId, specializationProgramId, studyModeChoice, acknowledged })) } catch (e) { console.warn('Failed to save application draft.', e) }
       setLoginPrompt(true)
       return
     }
@@ -659,7 +679,7 @@ export function ApplyView() {
       toast({ title: 'تنبيه', description: 'يرجى اختيار نوع الطلب أولاً: برنامج دراسي أو خدمة مهنية', variant: 'destructive' })
       return
     }
-    if (!form.program || !selectedProgramId) {
+    if (!selectedProgram || !selectedProgramId) {
       toast({ title: 'تنبيه', description: isServiceRequest ? 'يرجى اختيار الخدمة المطلوبة' : 'يرجى اختيار التخصص أو البرنامج المرغوب', variant: 'destructive' })
       return
     }
@@ -709,7 +729,7 @@ export function ApplyView() {
       Object.entries(form).forEach(([key, value]) => {
         if (value) fd.append(key, value)
       })
-      fd.set('program', form.program)
+      fd.set('program', selectedProgram.titleAr)
       fd.set('fullName', form.fullName.trim().replace(/\s+/g, ' '))
       fd.set('phone', normalizePhone(form.phone))
       fd.append('programId', selectedProgramId)
@@ -1299,7 +1319,10 @@ export function ApplyView() {
                           <Select
                             value={selectedCategory}
                             onValueChange={(v) => {
+                              if (!v) return
+                              urlProgramConsumed.current = true
                               setSelectedCategory(v)
+                              setChosenProgramId('')
                               setSpecializationProgramId('')
                               setForm((f) => ({ ...f, program: '' }))
                             }}
@@ -1313,11 +1336,18 @@ export function ApplyView() {
 
                         <div className="space-y-2">
                           <Label>{selectedCategory === 'SERVICE' ? 'الخدمة المطلوبة *' : selectedCategory === 'MASTERS' || selectedCategory === 'DOCTORATE' ? 'التخصص المطلوب *' : 'البرنامج / الدبلوم *'}</Label>
-                          <Select value={form.program} onValueChange={(v) => { setSpecializationProgramId(''); setForm({ ...form, program: v }) }} disabled={!selectedCategory}>
+                          <Select value={selectedProgramId} onValueChange={(v) => {
+                            const selected = filteredPrograms.find((p) => p.id === v)
+                            if (!selected) return
+                            urlProgramConsumed.current = true
+                            setChosenProgramId(selected.id)
+                            setSpecializationProgramId('')
+                            setForm((f) => ({ ...f, program: selected.titleAr }))
+                          }} disabled={!selectedCategory}>
                             <SelectTrigger><SelectValue placeholder={selectedCategory === 'SERVICE' ? 'اختر الخدمة المطلوبة' : selectedCategory ? 'اختر التخصص أو البرنامج' : 'اختر نوع الطلب أولاً'} /></SelectTrigger>
                             <SelectContent className="max-h-72">
                               {filteredPrograms.map((p) => (
-                                <SelectItem key={p.id} value={p.titleAr}>
+                                <SelectItem key={p.id} value={p.id}>
                                   {(p.category === 'MASTERS' || p.category === 'DOCTORATE') ? (p.specialty || p.titleAr) : p.titleAr} {p.price != null ? `— ${p.price}${"$"}` : ''}
                                 </SelectItem>
                               ))}
@@ -1608,7 +1638,7 @@ export function ApplyView() {
                         <p>سبب الرفض: {tracked.rejectionReason}</p>
                         <Button type="button" size="sm" className="bg-[#0f2b46] text-xs font-extrabold text-[#f5f0e1] hover:bg-[#12365c]" onClick={() => {
                           const prog = programs.find((x) => x.slug === tracked.programSlug)
-                          if (prog) { setForm((f) => ({ ...f, program: prog.titleAr })); setSelectedCategory(prog.category) }
+                          if (prog) { urlProgramConsumed.current = true; setChosenProgramId(prog.id); setForm((f) => ({ ...f, program: prog.titleAr })); setSelectedCategory(prog.category) }
                           setActiveTab('apply')
                         }}>إعادة تقديم طلب باحث أكاديمي مع بيان الاستكمال</Button>
                       </div>

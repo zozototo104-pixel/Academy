@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -372,4 +372,139 @@ createRoot(document.getElementById('root')).render(<StudentLearningCohorts />)`)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+
+const origin = 'http://127.0.0.1:8138'
+const programs = [
+  { id: 'p-a', slug: 'qa-a', titleAr: 'ماجستير تجريبي', category: 'MASTERS', specialty: 'علم النفس التجريبي', price: 800, registrationStatus: 'OPEN' },
+  { id: 'p-b', slug: 'qa-b', titleAr: 'ماجستير تجريبي', category: 'MASTERS', specialty: 'إدارة تجريبية', price: 400, registrationStatus: 'OPEN' },
+  { id: 'p-c', slug: 'qa-c', titleAr: 'شهادة دولية تجريبية', category: 'INTL_CERT', price: 200, registrationStatus: 'OPEN' },
+]
+
+async function setup(page: Page, prefilled: boolean) {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const dir = mkdtempSync(join(process.cwd(), '.apply-selection-'))
+  const entry = join(dir, 'fixture.tsx')
+  const output = join(dir, 'fixture.js')
+  let script: string
+  try {
+    writeFileSync(entry, `import {createRoot} from 'react-dom/client'
+import {ApplyView} from '@/components/aact/ApplyView'
+import {useAppStore} from '@/lib/store'
+useAppStore.setState({user:{id:'qa',role:'STUDENT',name:'طالب اختبار تجريبي',email:'qa@example.test'},view:'apply',applyTab:'apply',applyProgramId:${prefilled ? "'p-a'" : 'null'},applyProgramTitle:${prefilled ? "'ماجستير تجريبي'" : 'null'}})
+createRoot(document.getElementById('root')!).render(<ApplyView />)`)
+    execFileSync('bun', ['build', entry, '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile=' + output])
+    script = readFileSync(output, 'utf8')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+  const availability: string[] = []
+  const posts: string[] = []
+  let holdB = false
+  let releaseB: (() => void) | undefined
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url())
+    if (url.origin !== origin) return route.abort()
+    if (route.request().method() !== 'GET') {
+      if (url.pathname === '/api/admissions' && route.request().method() === 'POST') {
+        posts.push(route.request().postData() || '')
+        // No admission is ever created; only capture the real multipart payload.
+        return route.fulfill({ status: 400, json: { error: 'توقف اختبار معزول قبل الإنشاء' } })
+      }
+      return route.abort()
+    }
+    if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>' })
+    if (url.pathname === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: script })
+    if (url.pathname === '/api/programs') return route.fulfill({ json: { programs } })
+    if (url.pathname === '/api/settings') return route.fulfill({ json: { values: { FEE_APPLICATION: '30' } } })
+    if (url.pathname === '/api/admissions') return route.fulfill({ json: { applications: [] } })
+    if (url.pathname === '/api/payments/scholarship-availability') {
+      const id = url.searchParams.get('programId') || ''
+      availability.push(id)
+      const program = programs.find(p => p.id === id)
+      if (id === 'p-b' && holdB) await new Promise<void>(resolve => { releaseB = resolve })
+      const generalOffer = program && id !== 'p-c' ? {
+        definitionId: 'qa-grant', title: 'منحة ' + id, valueMode: 'PERCENT', percentBps: 5000,
+        coverage: 'TUITION', originalCents: program.price * 100, discountCents: program.price * 50, discountedCents: program.price * 50,
+      } : null
+      return route.fulfill({ json: { enabled: true, campaigns: [], generalOffer } })
+    }
+    return route.abort()
+  })
+  return { availability, posts, hold: () => { holdB = true }, release: () => releaseB?.() }
+}
+
+const grant = (page: Page) => page.getByText(/منحة عامة متاحة:/)
+const type = (page: Page) => page.getByRole('combobox').nth(2)
+const programme = (page: Page) => page.getByRole('combobox').nth(3)
+
+test('isolated flexible learning workspaces: the application prefill never overrides the current scholarship or admission programme', async ({ page }) => {
+  const { availability, posts } = await setup(page, true)
+  await page.goto(origin)
+  await expect(programme(page)).toHaveText(/علم النفس التجريبي/)
+  await expect(grant(page)).toHaveText('منحة عامة متاحة: منحة p-a')
+  await programme(page).click()
+  await page.getByRole('option', { name: /إدارة تجريبية/ }).click()
+  await expect(grant(page)).toHaveText('منحة عامة متاحة: منحة p-b')
+  await expect(page.getByText(/اخترت:.*إدارة تجريبية/)).toBeVisible()
+  await expect(page.getByText(/اخترت:.*علم النفس التجريبي/)).toHaveCount(0)
+  await type(page).click()
+  await page.getByRole('option', { name: 'الشهادات الدولية', exact: true }).click()
+  await expect(grant(page)).toHaveCount(0)
+  await expect(page.getByText(/اخترت:/)).toHaveCount(0)
+  await programme(page).click()
+  await page.getByRole('option', { name: /شهادة دولية تجريبية/ }).click()
+  await expect.poll(() => availability).toEqual(['p-a', 'p-b', 'p-c'])
+  await expect(grant(page)).toHaveCount(0)
+  expect(posts).toEqual([])
+  await page.locator('#ad-name').fill('طالب اختبار تجريبي')
+  await page.locator('#ad-email').fill('qa@example.test')
+  await page.locator('#ad-nid').fill('QA123456')
+  await page.locator('#ad-phone').fill('+15550101010')
+  await page.locator('#ad-country').click()
+  await page.getByRole('option', { name: 'الأردن', exact: true }).click()
+  for (const input of await page.locator('input[type=file]').all()) {
+    await input.setInputFiles({ name: 'synthetic.txt', mimeType: 'text/plain', buffer: Buffer.from('Only synthetic fixture') })
+  }
+  await page.getByRole('checkbox').check()
+  await page.getByRole('button', { name: 'تقديم طلب الالتحاق وإصدار فاتورة رسوم التقديم' }).click()
+  await expect.poll(() => posts.length).toEqual(1)
+  expect(posts[0]).toMatch(/name="programId"\r\n\r\np-c\r\n/)
+  expect(posts[0]).toMatch(/name="program"\r\n\r\nشهادة دولية تجريبية\r\n/)
+  expect(posts[0]).not.toMatch(/name="programId"\r\n\r\np-a\r\n/)
+})
+
+test('isolated flexible learning workspaces: a restored canonical draft wins over an old link and late offers stay hidden', async ({ page }) => {
+  const { availability, hold, release } = await setup(page, true)
+  await page.addInitScript(() => sessionStorage.setItem('aact-apply-draft', JSON.stringify({
+    programId: 'p-b', selectedCategory: 'MASTERS', form: { program: 'ماجستير تجريبي' },
+  })))
+  hold()
+  await page.goto(origin)
+  await expect(programme(page)).toHaveText(/إدارة تجريبية/)
+  await expect.poll(() => availability).toEqual(['p-b'])
+  await type(page).click()
+  await page.getByRole('option', { name: 'الشهادات الدولية', exact: true }).click()
+  await expect(grant(page)).toHaveCount(0)
+  await programme(page).click()
+  await page.getByRole('option', { name: /شهادة دولية تجريبية/ }).click()
+  await expect.poll(() => availability).toEqual(['p-b', 'p-c'])
+  const late = page.waitForResponse(response => response.url().includes('scholarship-availability?programId=p-b'))
+  release()
+  await (await late).finished()
+  await expect(grant(page)).toHaveCount(0)
+  await expect(programme(page)).toHaveText(/شهادة دولية تجريبية/)
+})
+
+test('isolated flexible learning workspaces: a URL programme is consumed once, not restored when the applicant clears it', async ({ page }) => {
+  const { availability } = await setup(page, false)
+  await page.goto(origin + '/?program=qa-b')
+  await expect(programme(page)).toHaveText(/إدارة تجريبية/)
+  await expect(grant(page)).toHaveText('منحة عامة متاحة: منحة p-b')
+  await type(page).click()
+  await page.getByRole('option', { name: 'الشهادات الدولية', exact: true }).click()
+  await expect(grant(page)).toHaveCount(0)
+  await programme(page).click()
+  await page.getByRole('option', { name: /شهادة دولية تجريبية/ }).click()
+  await expect.poll(() => availability).toEqual(['p-b', 'p-c'])
+  await expect(grant(page)).toHaveCount(0)
 })
