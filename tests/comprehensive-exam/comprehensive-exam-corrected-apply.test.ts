@@ -173,6 +173,10 @@ mock.module('@/lib/enrollment-completion', () => ({ completeEnrollmentIfEligible
 mock.module('@/lib/student-record-ownership', () => ({
   repairVerifiedStudentRecordOwnership: async () => null,
   studentAdmissionOwnershipWhere: () => ({}),
+  studentPaymentOwnershipWhere: (user: {id: string; email: string}) => {
+    const email = user.email.trim().toLowerCase()
+    return { OR: [{ userId: user.id, payerEmail: email }, { admission: { is: { userId: user.id, email } } }] }
+  },
   studentOwnsAdmission: () => true,
 }))
 
