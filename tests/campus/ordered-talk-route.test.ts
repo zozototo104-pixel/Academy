@@ -116,3 +116,38 @@ test('actual talk route executes bound independent clauses in order, calls platf
  if(child.exitCode)throw Error(child.stderr.toString())
  expect(child.exitCode).toBe(0)
 })
+
+test('a public visitor asking about their supervisor or lecture gets safe service navigation, not a private read',()=>{
+ const child=Bun.spawnSync([process.execPath,'-e',String.raw`
+  import {mock} from 'bun:test'
+  import assert from 'node:assert/strict'
+  let reads=0,model=0
+  mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request}))
+  mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+  mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,_prior,bind)=>{
+    const context={name:null,role:'GUEST',programs:[],cards:[]}
+    bind?.({actorId:null,role:'GUEST',publicProgramIds:[],enrolled:[],admissions:[]})
+    const {answerCampusQuestion}=await import('./src/lib/campus-talk')
+    return {context,reply:answerCampusQuestion(q,context)}
+  }}))
+  mock.module('@/lib/campus-supervision-facts',()=>({readCampusSupervisionFacts:async()=>{reads++;throw Error('private read')}}))
+  mock.module('@/lib/campus-lecture-facts',()=>({readCampusLectureFacts:async()=>{reads++;throw Error('private read')}}))
+  mock.module('@/lib/text-ai',()=>({textAiComplete:async()=>{model++;throw Error('not needed for access condition')}}))
+  const {POST}=await import('./src/app/api/campus/talk/route')
+  for(const [question,desk,condition] of [
+    ['من مشرفي؟','advisor',/يظهر اسم المشرف بعد القبول والتعيين/],
+    ['متى محاضرتي؟','lecturer',/تظهر محاضرات الدفعة بعد تفعيل الدراسة/],
+  ]){
+    const response=await POST(new Request('http://localhost/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'reception',question})}))
+    assert.equal(response.status,200)
+    const body=await response.json()
+    assert.equal(body.desk,desk);assert.equal(body.outcome,'denied');assert.equal(body.contextAmbiguous,true)
+    assert.match(body.publicAccessCondition,condition)
+    assert.deepEqual(body.actions,[{label:'البرامج والتقديم',href:'/apply'}])
+    assert.equal(body.parts,undefined)
+  }
+  assert.equal(reads,0);assert.equal(model,0)
+ `],{cwd:process.cwd(),stderr:'pipe'})
+ if(child.exitCode)throw Error(child.stderr.toString())
+ expect(child.exitCode).toBe(0)
+})

@@ -93,7 +93,7 @@ export function campusFollowUpFields(state: FollowUpState) {
 }
 export function nextCampusFollowUp(state: FollowUpState, status: number, turn: WireTurn | undefined, question: string): FollowUpState {
   const {outcome,useAsAntecedent} = campusTurnDisposition(status,turn)
-  if (outcome === 'denied' || (status >= 200 && status < 300 &&
+  if (outcome === 'denied' || outcome === 'clarify' || (status >= 200 && status < 300 &&
       (turn?.contextAmbiguous === true || (turn?.parts !== undefined && !useAsAntecedent))))
     return {topics:[],ambiguous:true}
   // Repeated references keep the last explicit subject. Do not turn

@@ -91,6 +91,20 @@ export async function POST(request: NextRequest) {
     if(orderedPlan?.overflow)return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
       answer:'قسّم سؤالك إلى عدد أقل من الأجزاء حتى أتحقق من كل مصدر دون إسقاط شيء.',actions:[]},{headers})
     if(orderedPlan&&!orderedPlan.overflow)orderedRegistry=orderedPlan.registry
+    // Public visitors asking for a gated service need the official
+    // access condition and navigation, not a student's private record.
+    // Keep only the canonical public application action; no provider call
+    // or student dashboard action. Mixed/ambiguous requests keep their
+    // independent ordered outcomes rather than collapsing into guidance.
+    if(orderedPlan&&!orderedPlan.overflow&&orderedPlan.work.length===1&&
+      orderedPlan.work[0].segment.state==='resolved'&&
+      ['GUEST','VISITOR','UNVERIFIED'].includes(context.role??'')&&
+      orderedPlan.immediate.get(1)==='denied'&&
+      'publicAccessCondition' in baseReply&&typeof baseReply.publicAccessCondition==='string'){
+      return NextResponse.json({desk:baseReply.desk,intent:baseReply.intent,source:'records',outcome:'denied',
+        answer:baseReply.answer,publicAccessCondition:baseReply.publicAccessCondition,
+        actions:baseReply.actions.filter(action=>action.href==='/apply'),contextAmbiguous:true},{headers})
+    }
     if(!orderedPlan&&privateCampusProgramConflict(query.question,context,query.programId))
       return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
         answer:'البرنامج المقصود في كلامك مختلف عن البرنامج المختار أو يشير لأكثر من برنامج. حدّد البرنامج من القائمة حتى أقرأ سجله الصحيح دون خلط.',actions:[]},{headers})

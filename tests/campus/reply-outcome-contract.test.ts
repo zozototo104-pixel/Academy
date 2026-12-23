@@ -106,3 +106,15 @@ test('only a verified single indexed answer can carry a stable follow-up topic',
   ]) assert.deepEqual(fields(next(resolved,200,wire,'آخر سؤال')),{followUpContext:'ambiguous'})
   assert.deepEqual(fields(next(resolved,403,undefined,'طلب خارج النطاق')),{followUpContext:'ambiguous'})
 })
+
+test('a legacy clarification clears an older topic, but a transport error does not', async () => {
+  const {campusFollowUpFields: fields, nextCampusFollowUp: next} = await import('../../src/components/campus/campus-reply-outcome')
+  const subject = 'متى محاضرتي؟'
+  const answer = {source:'records' as const,outcome:'answer'}
+  const opened = next({topics:[],ambiguous:false},200,answer,subject)
+  assert.deepEqual(fields(next(opened,503,undefined,'طلب مستقل')),{previous:subject,history:[subject]})
+  const clarification = next(opened,200,{source:'records',outcome:'clarify'},'طلب مستقل')
+  assert.deepEqual(fields(clarification),{followUpContext:'ambiguous'})
+  assert.deepEqual(fields(next(clarification,503,undefined,'طيب قديش؟')),{followUpContext:'ambiguous'})
+  assert.deepEqual(fields(next(clarification,200,answer,'قديش فاتورتي؟')),{previous:'قديش فاتورتي؟',history:['قديش فاتورتي؟']})
+})

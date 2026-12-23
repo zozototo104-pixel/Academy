@@ -76,12 +76,12 @@ test('campus retry keeps the question and does not adopt a failed turn or anothe
   expect(requests.at(-1)?.history).toBeUndefined()
 })
 
-test('explicit financial and exam clarifications do not look like failed replies or replace the last resolved topic', async ({ page, baseURL }) => {
+test('explicit financial and exam clarifications clear old context without making the reply retryable', async ({ page, baseURL }) => {
   if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL)) {
     throw new Error('Campus clarification fixtures require a loopback preview')
   }
   const origin = new URL(baseURL).origin
-  const requests: { question: string; previous?: string; history?: string[] }[] = []
+  const requests: { question: string; previous?: string; history?: string[]; followUpContext?: string }[] = []
   const financialClarification = 'تقصد مبلغ فاتورة، ولا المتبقي من خطة الرسوم؟'
   const examClarification = 'حدّد اسم الامتحان المقصود'
   const providerFailure = 'تعذّر رد الذكاء مؤقتًا'
@@ -158,8 +158,13 @@ test('explicit financial and exam clarifications do not look like failed replies
   await expect(field).toHaveValue('ما المطلوب اليوم؟')
   await retry.click()
   await expect(field).toHaveValue('')
-  expect(requests.slice(1).every(item => item.previous === 'ما مواعيد محاضراتي؟' &&
-    item.history?.length === 1 && item.history[0] === item.previous)).toBe(true)
+  expect(requests[1]).toMatchObject({question:'قديش؟',previous:'ما مواعيد محاضراتي؟',history:['ما مواعيد محاضراتي؟']})
+  expect(requests[2]?.question).toBe('والثاني؟')
+  for (const request of requests.slice(2)) {
+    expect(request.followUpContext).toBe('ambiguous')
+    expect(request.previous).toBeUndefined()
+    expect(request.history).toBeUndefined()
+  }
 })
 
 test.describe('indexed Campus finance follow-up', () => {
