@@ -480,7 +480,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
       {reply.intent === "escalate" && <PaymentGuide contactOnly />}
       {!reply.source && openService && <ServiceFallback open={openService} />}
       {(reply.intent === "pay" || (reply.intent === "scholarship" && /أدفع|ادفع|أسدد|اسدد|الدفع/.test(submitted))) && <PaymentGuide />}
-      {reply.source === 'records' && reply.publicAccessCondition && (
+      {reply.source === 'records' && reply.publicAccessCondition && !reply.answer.includes(reply.publicAccessCondition) && (
         <aside aria-label="شرط إتاحة الخدمة" className="mt-3 rounded-lg border border-white/20 bg-black/20 p-3 text-sm leading-6">
           <strong className="block text-teal-200">شرط إتاحة الخدمة</strong>
           <p>{reply.publicAccessCondition}</p>
