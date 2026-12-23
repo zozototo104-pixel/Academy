@@ -9,7 +9,7 @@ test('actual talk route executes bound independent clauses in order, calls platf
     {id:'p-a',title:'إدارة المشاريع والقيادة',state:'active',study:true,supervisor:null},
     {id:'p-b',title:'التدريب والقيادة',state:'active',study:true,supervisor:null}],grantStatus:'verified'}
   const binding={actorId:'owner',role:'STUDENT',publicProgramIds:[],enrolled:[{programId:'p-a',enrollmentId:'e-a'},{programId:'p-b',enrollmentId:'e-b'}],admissions:[{programId:'p-a',admissionId:'a-a'},{programId:'p-b',admissionId:'a-b'}],certificates:[{programId:'p-a',certificateId:'cert-a'},{programId:'p-b',certificateId:'cert-b'}]}
-  mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request}))
+  mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request,after:()=>{}}))
   mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
   mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:false,faq:[],instructions:''}),countCampus:async()=>null}))
   mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,_old,bind)=>{bind?.(binding);return {context,reply:{desk:q.desk,intent:'unknown',answer:'STALE RAW',actions:[]}}}}))
@@ -122,8 +122,9 @@ test('a public visitor asking about their supervisor or lecture gets safe servic
   import {mock} from 'bun:test'
   import assert from 'node:assert/strict'
   let reads=0,model=0
-  mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request}))
+  mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request,after:()=>{}}))
   mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+  mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:false,faq:[],instructions:''}),countCampus:async()=>null}))
   mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,_prior,bind)=>{
     const context={name:null,role:'GUEST',programs:[],cards:[]}
     bind?.({actorId:null,role:'GUEST',publicProgramIds:[],enrolled:[],admissions:[]})
