@@ -30,8 +30,14 @@ const localOperations:Record<string,CampusToolName>={
   'scholarships:status':'scholarships.status','scholarships:offers':'scholarships.offers','lectures:schedule':'lectures.schedule',
   'program:progress':'program.progress','program:units':'program.units','training:plan':'training.plan','academic-record:transcript':'academic-record.transcript',
 }
-export type CampusOrderedInvocation={operation:CampusSourceOperation;query:Question;operationText:string;tool:CampusToolCall}
-export function planCampusOrderedRequest(query:Question,context:CampusContext,binding:CampusReadBinding|undefined,deadlineMs:number,previous?:string,semantic?:{includeUnresolved?:boolean;selections?:ReadonlyMap<string,CampusToolName>;alternatives?:ReadonlyMap<string,readonly CampusToolName[]>;verifiedSegments?:readonly CampusRequestSegment[]}){
+export type CampusOrderedInvocation={operation:CampusSourceOperation;query:Question;operationText:string;tool:CampusToolCall;field?:string}
+// `index` is the clause position after any merge/renumbering (answer
+// order); `sourceIndex` is the original segment position that semantic
+// index selections/fields are keyed by. They diverge when an unresolved
+// run merges, so every index-keyed read must use sourceIndex.
+type IndexedSegment=CampusRequestSegment&{sourceIndex:number}
+const sourceKey=(segment:IndexedSegment)=>segment.sourceIndex+1
+export function planCampusOrderedRequest(query:Question,context:CampusContext,binding:CampusReadBinding|undefined,deadlineMs:number,previous?:string,semantic?:{includeUnresolved?:boolean;selections?:ReadonlyMap<string,CampusToolName>;fields?:ReadonlyMap<string,string>;aiSelections?:ReadonlySet<string>;indexSelections?:ReadonlyMap<number,CampusToolName>;indexFields?:ReadonlyMap<number,string>;aiIndexSelections?:ReadonlySet<number>;alternatives?:ReadonlyMap<string,readonly CampusToolName[]>;verifiedSegments?:readonly (CampusRequestSegment&{sourceIndex?:number})[]}){
   if(!binding||context.role!==binding.role)return undefined
   const owned=context.programs??[]
   const published=context.cards.filter(c=>c.label==='فتح طلب الالتحاق'&&c.programId&&c.href.startsWith('/apply?program='))
@@ -70,25 +76,25 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
     }
     return tools
   }
-  let segments=semantic?.verifiedSegments?structuredClone([...semantic.verifiedSegments]):campusRequestSegments(query.question,undefined,{protectedNames:names,isLexicalWawWord:context.role==='ADMIN'?isCampusLexicalWawWord:undefined,resolveOperation:text=>{
+  let segments:IndexedSegment[]=(semantic?.verifiedSegments?structuredClone([...semantic.verifiedSegments]):campusRequestSegments(query.question,undefined,{protectedNames:names,isLexicalWawWord:context.role==='ADMIN'?isCampusLexicalWawWord:undefined,resolveOperation:text=>{
     const tools=lookup(text)
     if(!tools.length||new Set(tools.map(tool=>tool.name)).size!==1)return undefined
     const name=tools[0].name
     return {topic:name.split('.')[0],operation:name,evidence:'server-operation'}
-  }}).segments
+  }}).segments).map(segment=>({...segment,sourceIndex:segment.sourceIndex??segment.index}))
   // Apply the server-verified selection to the very same unresolved span.
   // Re-running the generic parser changes the operation code and can
   // discard accepted service names (for example the underscore in a
   // registered public procedure). Explicit exclusions and ambiguity
   // can never acquire a new operation at this stage.
-  if(semantic?.verifiedSegments&&(semantic.selections||semantic.alternatives)){
+  if(semantic?.verifiedSegments&&(semantic.selections||semantic.indexSelections||semantic.alternatives)){
     segments=segments.map(segment=>{
       const plain=segment.state==='clarify'&&segment.evidence[0]==='unresolved'&&segment.evidence.every(e=>e==='unresolved'||e==='context-unit')
       const nominal=['GUEST','VISITOR'].includes(context.role??'GUEST')&&segment.state==='compound-clarify'&&segment.evidence.length===1&&segment.evidence[0]==='compound-unresolved'
       if(!plain&&!nominal)return segment
       const text=campusRequestSegmentText(query.question,segment,names)
       const candidates=semantic.alternatives?.get(text.operation)
-      const chosen=semantic.selections?.get(text.operation)??(candidates?.length===2&&candidates.every(t=>publicTools.has(t))?candidates[0]:undefined)
+      const chosen=semantic.indexSelections?.get(sourceKey(segment))??semantic.selections?.get(text.operation)??(candidates?.length===2&&candidates.every(t=>publicTools.has(t))?candidates[0]:undefined)
       return chosen&&boundPilot.has(chosen)&&(!nominal||publicTools.has(chosen))?{...segment,state:'resolved' as const,topic:chosen.split('.')[0],operation:chosen}:segment
     })
   }
@@ -97,20 +103,20 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
   // unprotected request with a single explicit interrogative; never merge
   // independent resolved/excluded, protected, or multi-question positions.
   const unresolved=(s:CampusRequestSegment)=>s.state==='clarify'&&s.evidence.length===1&&s.evidence[0]==='unresolved'
-  const mergedSegments:CampusRequestSegment[]=[]
+  const mergedSegments:IndexedSegment[]=[]
   for(let i=0;i<segments.length;){
     if(!unresolved(segments[i])){mergedSegments.push(segments[i++]);continue}
     let end=i+1
     while(end<segments.length&&unresolved(segments[end]))end++
     const run=segments.slice(i,end)
     if(run.length>1){
-      const merged:CampusRequestSegment={index:0,start:run[0].start,end:run.at(-1)!.end,state:'clarify',evidence:['unresolved','context-unit']}
+      const merged:IndexedSegment={index:0,sourceIndex:run[0].sourceIndex,start:run[0].start,end:run.at(-1)!.end,state:'clarify',evidence:['unresolved','context-unit']}
       const text=campusRequestSegmentText(query.question,merged,names)
       const interrogatives=text.operation.match(/(?:^|\s)(?:و)?(?:مين|وين|اين|فين|كيف|شلون|شو|ايش|ماذا|كم|قديش|كام|متى|امتى|ليش|ليه|لماذا|هل)(?=\s|[؟?,،;؛.!]|$)/g)??[]
       const independentImperative=run.some(s=>/^(?:و)?(?:بدي|اريد|عايز|اعرض|اشرح|افتح|قدم|ارسل)(?=\s|$)/.test(campusRequestSegmentText(query.question,s,names).operation))
       if(interrogatives.length===1&&!independentImperative&&(text.operation.match(/[؟?]/g)??[]).length<=1&&
         !/(?:^|\s)(?:و)?(?:ما بدي|مش بدي|لا اريد|ما بطلب|لا اطلب|بدون|بلا)(?=\s|$)/.test(text.operation)){
-        const chosen=semantic?.selections?.get(text.operation)
+        const chosen=semantic?.indexSelections?.get(sourceKey(run[0]))??semantic?.selections?.get(text.operation)
         mergedSegments.push(chosen&&boundPilot.has(chosen)?{...merged,state:'resolved',topic:chosen.split('.')[0],operation:chosen}:merged)
         i=end;continue
       }
@@ -126,10 +132,10 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
     return ['GUEST','VISITOR'].includes(context.role??'GUEST')&&candidates?.length===2&&
       new Set(candidates).size===2&&candidates.every(t=>t==='admissions.application_help'||t==='programs.catalog')?candidates:undefined
   }
-  const toolsFor=(segment:CampusRequestSegment,operationText:string):CampusToolCall[]=>{
+  const toolsFor=(segment:IndexedSegment,operationText:string):CampusToolCall[]=>{
     const candidates=isAlternative(operationText)
     if(candidates&&segment.state==='resolved'&&candidates.some(name=>name===segment.operation))return candidates.map(name=>({name}))
-    if(segment.operation&&boundPilot.has(segment.operation as CampusToolName)&&semantic?.selections?.get(operationText)===segment.operation&&(semantic.verifiedSegments||segment.evidence.includes('context-unit')))return [{name:segment.operation as CampusToolName}]
+    if(segment.operation&&boundPilot.has(segment.operation as CampusToolName)&&(semantic?.indexSelections?.get(sourceKey(segment))??semantic?.selections?.get(operationText))===segment.operation&&(semantic.verifiedSegments||segment.evidence.includes('context-unit')))return [{name:segment.operation as CampusToolName}]
     if(context.role==='SUPERVISOR'&&(campusSupervisorCountFields(operationText).length||campusStaffCountIntent(operationText)))return [{name:'supervisor.students'}]
     if(context.role==='ADMIN'&&(campusAdminCountFields(operationText).length||campusStaffCountIntent(operationText)))return [{name:'admin.transactions'}]
     if(context.role==='STUDENT'&&campusStudentReviewTarget(operationText))return [{name:'reviews.status'}]
@@ -183,6 +189,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
   const immediate=new Map<number,'clarify'|'denied'|'unavailable'|'excluded'>()
   const clauses:CampusClauseRead[]=work.map(({segment,text,tools})=>{
     const index=segment.index+1
+    const sourceIndex=sourceKey(segment)
     if(segment.state==='excluded'){immediate.set(index,'excluded');return {index,state:'excluded',operations:[]}}
     if(segment.state!=='resolved'||!tools.length){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
     if(tools.some(t=>!boundPilot.has(t.name))){
@@ -207,7 +214,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
       const directorProcedure=tool.name==='director.case'&&directorKind(text.operation)==='procedure'
       const publicIdentity=identity&&['GUEST','VISITOR','UNVERIFIED','DISABLED'].includes(binding.role)
       const isPublic=publicTools.has(tool.name)||libraryPublic||publicIdentity||directorProcedure
-      if(publicTools.has(tool.name)&&campusHasUnknownPublicTarget(text.operation)){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
+      if(publicTools.has(tool.name)&&!(semantic?.aiSelections?.has(text.operation)||semantic?.aiIndexSelections?.has(sourceIndex))&&campusHasUnknownPublicTarget(text.operation)){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
       const meetingKind=tool.name==='meetings.schedule'?meetingKindForQuestion(text.operation):undefined
       const meetingsProgramme=Boolean(meetingKind&&(named.length||/(?:هالبرنامج|هذا البرنامج|البرنامج الحالي|البرنامج المحدد|برنامجي)/.test(text.operation)))
       // Personal tickets/invites are never narrowed by the UI's current
@@ -253,7 +260,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
       const operation={tool:tool.name,scope,...(tool.ordinal?{ordinal:tool.ordinal}:{}),target:targetKey}
       const programId=isLibrary?target:registry.verified(scope)?.programId
       invocations.set(JSON.stringify(operation),{operation,query:{desk:query.desk,question:text.original,...(programId?{programId}:{})},
-        operationText:text.operation,tool})
+        operationText:text.operation,tool,...((semantic?.indexFields?.get(sourceIndex)??semantic?.fields?.get(text.operation))?{field:semantic?.indexFields?.get(sourceIndex)??semantic?.fields?.get(text.operation)}:{})})
       operations.push(operation)
     }
     return {index,state:'resolved',operations}

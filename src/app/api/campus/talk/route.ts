@@ -93,10 +93,11 @@ export async function POST(request: NextRequest) {
         }else{prior.registry.dispose();ambiguousBoundTopic=true}
       }else if(prior?.overflow)ambiguousBoundTopic=true
     }
-    // The server resolves positively evidenced unfamiliar phrasing from the
-    // closed field map. No provider is asked to select a private reader.
-    // Known/refused/ambiguous-target clauses retain the deterministic
-    // plan, and every chosen service still passes the same bound registry.
+    // Clear clauses keep the deterministic server plan and one provider
+    // composition call. Only unresolved clauses may use the shared
+    // understanding brain on Haris's platform providers; its closed
+    // decision is revalidated here and still passes the bound registry.
+    // Known/refused/ambiguous-target clauses retain the deterministic plan.
     if(readBinding&&!minimalBinding&&!inheritedBoundTopic&&!ambiguousFollowUp&&!isCampusReferenceOnly(query.question)&&
       (!orderedPlan||!orderedPlan.overflow&&orderedPlan.work.some(w=>w.segment.state==='clarify'&&w.segment.evidence.includes('unresolved')||['GUEST','VISITOR'].includes(context.role??'GUEST')&&w.segment.state==='compound-clarify'&&w.segment.evidence.includes('compound-unresolved')))){
       const probe=orderedPlan??planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{includeUnresolved:true})
@@ -104,16 +105,19 @@ export async function POST(request: NextRequest) {
         const publicRole=['GUEST','VISITOR'].includes(context.role??'GUEST')
         const requests=probe.work.filter(w=>w.segment.state==='clarify'&&w.segment.evidence[0]==='unresolved'&&w.segment.evidence.every(e=>e==='unresolved'||e==='context-unit')||
           publicRole&&w.segment.state==='compound-clarify'&&w.segment.evidence.length===1&&w.segment.evidence[0]==='compound-unresolved')
-          .map(w=>({index:w.segment.index+1,operationText:w.text.operation,contextUnit:w.segment.evidence.includes('context-unit'),nominalCompound:w.segment.state==='compound-clarify',desk:query.desk}))
+          .map(w=>({index:(w.segment.sourceIndex??w.segment.index)+1,operationText:w.text.operation,contextUnit:w.segment.evidence.includes('context-unit'),nominalCompound:w.segment.state==='compound-clarify',desk:query.desk}))
         if(requests.length){
           const names=[context.name,...context.programs.map(p=>p.title),...context.cards.map(c=>c.title)].filter((v):v is string=>!!v)
           const fallback=await import('@/lib/campus-semantic-fallback')
           const role=context.role??'GUEST'
           const selected=fallback.selectCampusSemanticFallback(requests.filter(r=>!r.nominalCompound),role,names)
+          const selectedFields=new Map<string,string>()
+          const sharedSelections=new Set<string>()
+          const indexSelections=new Map<number,import('@/lib/campus-agent').CampusToolName>()
+          const indexFields=new Map<number,string>()
+          const aiIndexSelections=new Set<number>()
           const alternatives=new Map<string,readonly import('@/lib/campus-agent').CampusToolName[]>()
-          // For still-unresolved public speech acts use the same closed,
-          // local semantic fields. The configured model is called only
-          // after the official reader, by the existing reply composer.
+          // Public speech acts first use the same closed local fields.
           if(['GUEST','VISITOR'].includes(role)){
             const remaining=requests.filter(r=>!selected.has(r.operationText))
             if(remaining.length){
@@ -126,8 +130,20 @@ export async function POST(request: NextRequest) {
               }
             }
           }
-          if(selected.size||alternatives.size){
-            const next=planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:selected,alternatives,verifiedSegments:probe.work.map(w=>w.segment)})
+          const remainingShared=requests.filter(r=>!selected.has(r.operationText)&&!alternatives.has(r.operationText))
+          if(remainingShared.length){
+            const configured=await deskProfile(query.desk).catch(()=>({ai:false}))
+            if(configured===undefined||configured.ai===true){
+              const [{selectCampusSharedUnderstanding},{textAiComplete}]=await Promise.all([
+                import('@/lib/campus-shared-understanding'),import('@/lib/text-ai')])
+              const shared=await selectCampusSharedUnderstanding(remainingShared,role,names,
+                opts=>textAiComplete({...opts,preserveDbSettingsConnectionError:true}),deadlineMs,configured?.instructions)
+              for(const [index,tool] of shared.selections){indexSelections.set(index,tool);aiIndexSelections.add(index)}
+              for(const [index,field] of shared.fields)indexFields.set(index,field)
+            }
+          }
+          if(selected.size||alternatives.size||indexSelections.size){
+            const next=planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:selected,fields:selectedFields,aiSelections:sharedSelections,indexSelections,indexFields,aiIndexSelections,alternatives,verifiedSegments:probe.work.map(w=>w.segment)})
             if(next&&!next.overflow&&JSON.stringify(next.work.map(w=>w.text.original))===JSON.stringify(probe.work.map(w=>w.text.original))){
               probe.registry.dispose()
               orderedPlan=next
@@ -300,10 +316,10 @@ export async function POST(request: NextRequest) {
       directorInquiry:typeof directorInquiry;focusedStaffInvoices:typeof focusedStaffInvoices
       staffInvoiceCompanion:typeof staffInvoiceCompanion;supportTarget:typeof supportTarget
       previous:typeof previous;history:typeof history;procedureActions:typeof procedureActions
-      effects:OfficialReadEffects;boundScope?:CampusBoundScope
+      effects:OfficialReadEffects;boundScope?:CampusBoundScope;selectedField?:string
     }):import('@/lib/campus-agent').CampusToolExecutor {
       const {query,reply,financeFocus,directorInquiry,focusedStaffInvoices,staffInvoiceCompanion,supportTarget,
-        previous,history,procedureActions,effects,boundScope}=args
+        previous,history,procedureActions,effects,boundScope,selectedField}=args
       return async plan => {
       const requested = plan.request?.clauses ?? []
       const positiveQuestion = campusRequestParts(query.question).filter(part=>!campusIsRefusal(part)).join(' ')
@@ -653,7 +669,7 @@ export async function POST(request: NextRequest) {
         : null
       const supervisorStudentFacts = wantsSupervisorStudents&&plan.strictSource
         ? await readCampusFactSection('supervision',async()=>{
-            const fields=campusSupervisorCountFields(query.question)
+            const fields=selectedField&&Object.hasOwn(supervisorCountLabels,selectedField)?[selectedField as keyof typeof supervisorCountLabels]:campusSupervisorCountFields(query.question)
             if(fields.length!==1||!boundScope)return [{type:'supervisor_students',source:'official-supervision-record',outcome:'clarify' as const,
               value:'حدّد السجل وحالته التي تريد عددها ضمن إشرافك.'}]
             const read=await import('@/lib/campus-supervisor-facts').then(m=>m.readCampusSupervisorFields(fields,boundScope))
@@ -696,7 +712,7 @@ export async function POST(request: NextRequest) {
         ? await readCampusFactSection('admin', async () => {
             if(!plan.strictSource)return adminTransactionsToTypedFacts(await import('@/lib/campus-admin-facts')
               .then(m=>m.readCampusAdminFacts()),plan,focusedStaffInvoices,staffInvoiceCompanion)
-            const fields=campusAdminCountFields(query.question)
+            const fields=selectedField&&Object.hasOwn(adminCountLabels,selectedField)?[selectedField as keyof typeof adminCountLabels]:campusAdminCountFields(query.question)
             if(fields.length!==1)return [{type:'admin_transactions',source:'official-admin-record',outcome:'clarify' as const,
               value:'حدّد السجل وحالته التي تريد عددها في الإدارة.'}]
             const read=await import('@/lib/campus-admin-facts').then(m=>m.readCampusAdminFields(fields,boundScope))
@@ -958,7 +974,7 @@ export async function POST(request: NextRequest) {
         const facts=await officialToolReader({
           query:localQuery,reply:localReply,financeFocus:localFinance,directorInquiry:campusDirectorInquiry(invocation.operationText,antecedent),focusedStaffInvoices:false,
           staffInvoiceCompanion:undefined,supportTarget:campusSupportTarget(invocation.operationText),previous:undefined,history:undefined,
-          procedureActions:actions,effects:localEffects,boundScope:scope,
+          procedureActions:actions,effects:localEffects,boundScope:scope,selectedField:invocation.field,
         })({tools:[invocation.tool],excluded:[],request:campusRequestPlan(invocation.operationText),strictSource:true})
         if(invocation.tool.name==='library.search'||invocation.tool.name==='library.explain'){
           registerCampusLibraryGuard(libraryPositions,orderedPlan.clauses,operation,{scope,entitled:localEffects.libraryEntitled===true})
@@ -973,7 +989,7 @@ export async function POST(request: NextRequest) {
             const actor=await getSessionUserForStatus({propagateLookupFailure:true})
             if(!actor||!campusBoundActorMatches(scope,actor))return {outcome:'denied',reason:'لم تعد صلاحية قراءة نطاق الإشراف متاحة.'}
             if(!await campusSupervisorRosterMatches(scope,actor))return {outcome:'unavailable',reason:'تغيّر نطاق إشرافك أثناء قراءة السجل؛ أعد السؤال.'}
-            const fields=campusSupervisorCountFields(invocation.operationText)
+            const fields=invocation.field&&Object.hasOwn(supervisorCountLabels,invocation.field)?[invocation.field as keyof typeof supervisorCountLabels]:campusSupervisorCountFields(invocation.operationText)
             // Lecturer/series assignment is independent of admission
             // assignment. Re-read that exact enabled lecture set/count
             // rather than assuming the admission roster digest proves it.
