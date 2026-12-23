@@ -80,7 +80,20 @@ export async function POST(request: NextRequest) {
     if (body.voice === true && !voice) {
       return NextResponse.json({error:'الصوت الحي غير مفعّل لحسابك.'},{status:403,headers})
     }
-    const configuredDesk = await deskProfile(query.desk).catch(()=>undefined)
+    // Fail closed on a malformed desk profile (الملك seq1679): only an
+    // absent profile (production default) or explicit ai===true may use
+    // AI understanding, and only explicit ai===false may use the legacy
+    // path. A present profile whose ai is neither boolean ({} or
+    // ai='true'), or a settings read failure, is unavailable before
+    // supervisorRecords or any other record read.
+    let configuredDesk: Awaited<ReturnType<typeof deskProfile>>|undefined
+    let profileReadFailed=false
+    try{configuredDesk=await deskProfile(query.desk)}catch{profileReadFailed=true}
+    if(profileReadFailed||(configuredDesk!==undefined&&
+      (typeof configuredDesk!=='object'||configuredDesk===null||typeof configuredDesk.ai!=='boolean'))){
+      return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'unavailable',
+        answer:'تعذّر التحقق من إعدادات ذكاء هذا المكتب الآن، فلم أقرأ أي سجل. أعد المحاولة بعد قليل.',actions:[]},{headers})
+    }
     let sharedUnderstanding: Awaited<ReturnType<typeof import('@/lib/campus-shared-understanding').selectCampusSharedUnderstanding>>|undefined
     if(configuredDesk===undefined||configuredDesk.ai===true){
       const [{selectCampusSharedUnderstanding},{textAiComplete}]=await Promise.all([
@@ -232,7 +245,13 @@ export async function POST(request: NextRequest) {
             // blocked decision for another reference in the same
             // segment. The planner treats that conflict as blocked.
             if(decision.field){
-              indexToolFields.set(index+':'+decision.service,decision.field)
+              const priorField=indexToolFields.get(index+':'+decision.service)
+              if(priorField&&priorField!==decision.field){
+                // Two different closed fields for one service at the
+                // same source position cannot collapse into one read;
+                // the segment clarifies instead of dropping a field.
+                indexBlocked.set(index,'clarify')
+              }else indexToolFields.set(index+':'+decision.service,decision.field)
               if(!indexFields.has(index))indexFields.set(index,decision.field)
             }
           }else if(decision.blocked){
@@ -277,6 +296,33 @@ export async function POST(request: NextRequest) {
             for(const [part,tool] of meaning)selected.set(part,tool)
           }
         }
+        // Verify the final operations themselves, not only that a
+        // rebuild happened (الملك seq1679): every executable operation
+        // must name a service the AI selected at that same sourceIndex,
+        // carry exactly the selected closed field (required for the
+        // staff-count services, forbidden otherwise), appear at most
+        // once per clause, and never sit on a blocked position.
+        const finalOperationsMatchAllowlist=(plan:typeof probe)=>{
+          if(plan.overflow||plan.clauses.length!==plan.work.length)return false
+          return plan.clauses.every((clause,position)=>{
+            const work=plan.work[position]
+            const sourceIndex=(work.segment.sourceIndex??work.segment.index)+1
+            if(!clause.operations.length)return true
+            if(indexBlocked.has(sourceIndex))return false
+            const allowed=indexSelectionLists.get(sourceIndex)??[]
+            const seen=new Set<string>()
+            return clause.operations.every(operation=>{
+              if(!allowed.includes(operation.tool)||seen.has(operation.tool))return false
+              seen.add(operation.tool)
+              const invocation=plan.invocations.get(JSON.stringify(operation))
+              if(!invocation||invocation.tool.name!==operation.tool)return false
+              const expectedField=indexToolFields.get(sourceIndex+':'+operation.tool)
+              if(operation.tool==='admin.transactions'||operation.tool==='supervisor.students')
+                return !!expectedField&&invocation.field===expectedField
+              return expectedField===undefined&&invocation.field===undefined
+            })
+          })
+        }
         if(selected.size||alternatives.size||indexSelectionLists.size||indexBlocked.size){
           // A reference-only follow-up inherits its programme scope
           // from the antecedent. Keep that single inherited operation
@@ -285,16 +331,23 @@ export async function POST(request: NextRequest) {
           // rebuilding from the reference text alone would lose the
           // antecedent programme.
           const inheritedOperations=aiEnabled&&inheritedBoundTopic&&orderedPlan&&!orderedPlan.overflow
-            ? orderedPlan.clauses.flatMap(clause=>clause.operations.map(operation=>({index:clause.index,tool:operation.tool}))) : []
+            ? orderedPlan.clauses.flatMap(clause=>clause.operations.map(operation=>({index:clause.index,tool:operation.tool,
+              field:orderedPlan.invocations.get(JSON.stringify(operation))?.field}))) : []
+          const inheritedField=inheritedOperations.length===1
+            ? indexToolFields.get(inheritedOperations[0].index+':'+inheritedOperations[0].tool) : undefined
           const inheritedProven=inheritedOperations.length===1&&indexBlocked.size===0&&
             indexSelectionLists.size===1&&
-            JSON.stringify(indexSelectionLists.get(inheritedOperations[0].index))===JSON.stringify([inheritedOperations[0].tool])
+            JSON.stringify(indexSelectionLists.get(inheritedOperations[0].index))===JSON.stringify([inheritedOperations[0].tool])&&
+            ((inheritedOperations[0].tool==='admin.transactions'||inheritedOperations[0].tool==='supervisor.students')
+              ? !!inheritedField&&inheritedOperations[0].field===inheritedField
+              : inheritedField===undefined&&inheritedOperations[0].field===undefined)
           if(inheritedProven){
             aiPlanValidated=true
             if(probe!==orderedPlan)probe.registry.dispose()
           }else{
           const next=planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:selected,fields:selectedFields,aiSelections:sharedSelections,indexSelections,indexSelectionLists,indexFields,indexToolFields,aiIndexSelections,indexBlocked,alternatives,verifiedSegments:probe.work.map(w=>w.segment)})
-          if(next&&!next.overflow&&JSON.stringify(next.work.map(w=>w.text.original))===JSON.stringify(probe.work.map(w=>w.text.original))){
+          if(next&&!next.overflow&&JSON.stringify(next.work.map(w=>w.text.original))===JSON.stringify(probe.work.map(w=>w.text.original))&&
+            (!aiEnabled||finalOperationsMatchAllowlist(next))){
             if(probe!==orderedPlan)probe.registry.dispose()
             if(orderedPlan&&orderedPlan!==probe&&!orderedPlan.overflow)orderedPlan.registry.dispose()
             orderedPlan=next;inheritedBoundTopic=false;aiPlanValidated=true
@@ -457,7 +510,10 @@ export async function POST(request: NextRequest) {
     const privateValues=[...displayHeadings,...Object.values(context.staffFacts ?? {}),...(supportTarget.kind==='specific'?supportTarget.references:[])]
     let agendaReadFailed = false
     let financeAccessDenied = false
-    const officeAiDisabled = profile?.ai === false || target?.ai === false
+    // Absent profile is the production AI-on default; a present profile
+    // is AI-on only with explicit ai===true (false or malformed is off).
+    const profileAiOff=(p:typeof profile)=>p!==undefined&&p?.ai!==true
+    const officeAiDisabled = profileAiOff(profile) || profileAiOff(target)
     // Opening a public form is an official action, not a generated reply.
     // Keep it available without a provider for an explicit local plan only.
     const standaloneRequest = officeAiDisabled ? campusRequestPlan(query.question) : null
@@ -1138,7 +1194,7 @@ export async function POST(request: NextRequest) {
         const localQuery={...invocation.query,question:invocation.operationText}
         const localReply=answerCampusQuestion(localQuery,context)??{desk:query.desk,intent:'unknown',answer:'',actions:[]}
         const localProfile=localReply.desk===query.desk?profile:await deskProfile(localReply.desk).catch(restricted)
-        if(profile?.ai===false||localProfile?.ai===false)return {outcome:'unavailable',facts:[]}
+        if(profileAiOff(profile)||profileAiOff(localProfile))return {outcome:'unavailable',facts:[]}
         // Finance wording heuristics may refine a proposed finance
         // reader only. They must not veto another authorized service
         // (for example today.tasks asked at the finance desk).

@@ -273,3 +273,114 @@ test('rebuild failure or segmentation change never executes the raw plan, and sa
   `])
   if (child.exitCode !== 0) throw new Error(child.stderr.toString() + child.stdout.toString())
 })
+
+test('malformed desk profile fails closed before any read and final operations must match the AI allowlist', () => {
+  const child = Bun.spawnSync([process.execPath, '-e', String.raw`
+    import assert from 'node:assert/strict'
+    import { mock } from 'bun:test'
+    const realPlan = (await import('./src/lib/campus-ordered-request.ts')).planCampusOrderedRequest
+    let profile = { ai:true, voice:false, faq:[], instructions:'' }, mutant = 'none'
+    let todayReads = 0, financeReads = 0, compose = 0, understanding = 0, supervisorReads = 0, bindingReads = 0
+    const user = { id:'owner', role:'STUDENT', status:'ACTIVE', email:'owner@example.test', emailVerifiedAt:new Date() }
+    const context = { name:'Owner', role:'STUDENT', cards:[], programs:[
+      { id:'p-a', title:'برنامج الاختبار', state:'active', study:true, supervisor:null }], grantStatus:'verified' }
+    const binding = { actorId:'owner', role:'STUDENT', publicProgramIds:[],
+      enrolled:[{programId:'p-a',enrollmentId:'e-a'}], admissions:[{programId:'p-a',admissionId:'a-a'}], certificates:[] }
+    mock.module('next/server', () => ({ NextResponse:Response, NextRequest:Request, after:()=>{} }))
+    mock.module('@/lib/campus-rate-limit', () => ({ campusRateLimitResponse:async()=>null }))
+    mock.module('@/lib/auth', () => ({ getSessionUserForStatus:async()=>user, getCurrentUser:async()=>user }))
+    mock.module('@/lib/campus-hub', () => ({ deskProfile:async()=>profile, countCampus:async()=>null }))
+    mock.module('@/lib/campus-ordered-request', () => ({
+      planCampusOrderedRequest:(...args) => {
+        const plan = realPlan(...args)
+        if (args[5]?.verifiedSegments && plan && !plan.overflow && plan.clauses[0]?.operations.length) {
+          if (mutant === 'service')
+            plan.clauses[0].operations[0] = { ...plan.clauses[0].operations[0], tool:'finance.invoices' }
+          if (mutant === 'field')
+            [...plan.invocations.values()][0].field = 'submittedApplicationsToday'
+        }
+        return plan
+      },
+    }))
+    mock.module('@/lib/campus-minimal-binding', () => ({
+      readCampusMinimalBinding:async(session,services) => {
+        bindingReads++; assert.equal(session.id,'owner'); assert.deepEqual(services,['today.tasks'])
+        return { context, binding, minimalBinding:true }
+      },
+    }))
+    mock.module('@/lib/supervisor-records', () => ({
+      supervisorRecords:async(_req,q,_old,bind) => {
+        supervisorReads++; bind?.(binding)
+        return { context, reply:{ desk:q.desk, intent:'unknown', answer:'', actions:[] } }
+      },
+    }))
+    mock.module('@/lib/campus-access', () => ({ accessUser:async()=>user, libraryAllowedForUser:async()=>true }))
+    mock.module('@/lib/campus-today-reader', () => ({
+      campusTodayResponse:async() => {
+        todayReads++
+        return Response.json({ accountId:'owner', checkedAt:new Date().toISOString(), tasks:[
+          { kind:'assignment', programId:'p-a', programTitle:'برنامج الاختبار', resourceId:'task-a',
+            title:'QA task', dueAt:new Date(Date.now()+3600000).toISOString() },
+        ]})
+      },
+    }))
+    mock.module('@/lib/campus-finance-facts', () => ({
+      readCampusFinanceFacts:async() => { financeReads++; throw Error('mismatched finance read') },
+    }))
+    mock.module('@/lib/text-ai', () => ({ textAiComplete:async opts => {
+      if (opts.system.includes('عقل فهم واحد')) {
+        understanding++
+        const input = JSON.parse(opts.history[0].text)
+        return JSON.stringify({ decisions:[
+          { index:1, text:input.question, polarity:'positive', owner:'self', service:'today.tasks', confidence:0.95 },
+        ]})
+      }
+      compose++
+      const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
+      assert.ok(frames.length > 0)
+      return frames.map(f=>f[1]+'\nبحسب سجلك '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join(' و')+'\n'+f[5]).join('\n')
+    }}))
+    const { POST } = await import('./src/app/api/campus/talk/route')
+    const ask = async question => {
+      todayReads = 0; financeReads = 0; compose = 0; understanding = 0; supervisorReads = 0; bindingReads = 0
+      const response = await POST(new Request('http://localhost/api/campus/talk', {
+        method:'POST', headers:{'content-type':'application/json'},
+        body:JSON.stringify({ desk:'reception', programId:'p-a', question }),
+      }))
+      const body = await response.json()
+      assert.equal(response.status,200,JSON.stringify(body))
+      return body
+    }
+    // Malformed profiles fail closed before understanding, context or
+    // any reader, even for a negated appeal request. Only explicit
+    // ai===false may enter the legacy supervisorRecords path.
+    for (const bad of [{}, { ai:'true' }, { ai:null }, null]) {
+      profile = bad; mutant = 'none'
+      const body = await ask('لا تعرض التماس الامتحان')
+      assert.equal(body.outcome,'unavailable',JSON.stringify(bad)+' '+JSON.stringify(body))
+      assert.match(body.answer,/لم أقرأ أي سجل/)
+      assert.deepEqual([understanding,supervisorReads,bindingReads,todayReads,financeReads,compose],[0,0,0,0,0,0],JSON.stringify(bad))
+    }
+    profile = { ai:false, voice:false, faq:[], instructions:'' }
+    const legacy = await ask('شو علي اليوم؟')
+    assert.notEqual(legacy.outcome,'answer',JSON.stringify(legacy))
+    assert.deepEqual([understanding,supervisorReads,bindingReads,todayReads,financeReads,compose],[0,1,0,0,0,0])
+    // Final-operation allowlist: a rebuilt plan whose operation service
+    // or field differs from the AI decision at that sourceIndex must
+    // clarify with zero reader/compose calls, not execute on the
+    // strength of the rebuild alone.
+    profile = { ai:true, voice:false, faq:[], instructions:'' }
+    for (const next of ['service','field']) {
+      mutant = next
+      const body = await ask('شو علي اليوم؟')
+      assert.equal(body.outcome,'clarify',next+' '+JSON.stringify(body))
+      assert.match(body.answer,/حدّد/); assert.match(body.answer,/لم أقرأ أي سجل/)
+      assert.deepEqual([understanding,supervisorReads,bindingReads,todayReads,financeReads,compose],[1,0,1,0,0,0],next)
+    }
+    mutant = 'none'
+    const normal = await ask('شو علي اليوم؟')
+    assert.equal(normal.outcome,'answer',JSON.stringify(normal))
+    assert.deepEqual([understanding,supervisorReads,bindingReads,todayReads,financeReads,compose],[1,0,1,1,0,1])
+  `])
+  if (child.exitCode !== 0) throw new Error(child.stderr.toString() + child.stdout.toString())
+})
