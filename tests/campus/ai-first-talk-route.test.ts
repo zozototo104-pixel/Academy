@@ -298,6 +298,16 @@ test('malformed desk profile fails closed before any read and final operations m
             plan.clauses[0].operations[0] = { ...plan.clauses[0].operations[0], tool:'finance.invoices' }
           if (mutant === 'field')
             [...plan.invocations.values()][0].field = 'submittedApplicationsToday'
+          if (mutant === 'scope-account-to-programme' || mutant === 'scope-programme-to-account') {
+            const operation = plan.clauses[0].operations[0]
+            const invocation = plan.invocations.get(JSON.stringify(operation))
+            plan.invocations.delete(JSON.stringify(operation))
+            operation.scope = mutant === 'scope-account-to-programme'
+              ? plan.registry.scope({ kind:'programme', programId:'p-a' })
+              : plan.registry.scope({ kind:'account' })
+            invocation.operation = operation
+            plan.invocations.set(JSON.stringify(operation), invocation)
+          }
         }
         return plan
       },
@@ -332,7 +342,8 @@ test('malformed desk profile fails closed before any read and final operations m
         understanding++
         const input = JSON.parse(opts.history[0].text)
         return JSON.stringify({ decisions:[
-          { index:1, text:input.question, polarity:'positive', owner:'self', service:'today.tasks', scope:'account', confidence:0.95 },
+          { index:1, text:input.question, polarity:'positive', owner:'self', service:'today.tasks',
+            scope:mutant === 'scope-programme-to-account' ? 'programme' : 'account', confidence:0.95 },
         ]})
       }
       compose++
@@ -370,7 +381,7 @@ test('malformed desk profile fails closed before any read and final operations m
     // clarify with zero reader/compose calls, not execute on the
     // strength of the rebuild alone.
     profile = { ai:true, voice:false, faq:[], instructions:'' }
-    for (const next of ['service','field']) {
+    for (const next of ['service','field','scope-account-to-programme','scope-programme-to-account']) {
       mutant = next
       const body = await ask('شو علي اليوم؟')
       assert.equal(body.outcome,'clarify',next+' '+JSON.stringify(body))

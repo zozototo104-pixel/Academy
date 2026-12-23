@@ -60,6 +60,8 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
         if(q==='شو وضع المقر اليوم؟') decisions=[{index:1,text:q,polarity:'unknown',owner:'unknown',confidence:0.95}]
         else if(q==='شو علي اليوم بدون الفواتير؟') decisions=[d('شو علي اليوم','today.tasks','negative'),d('بدون الفواتير','finance.invoices','negative')]
         else if(q==='طيب شو بقي؟'&&input.previous==='كم دفعت؟') decisions=[d(q,'finance.invoices')]
+        else if(q==='طيب وين وصلت؟') decisions=[{index:1,text:q,polarity:'positive',owner:'self',service:'today.tasks',
+          scope:input.previous==='شو علي اليوم؟'?'programme':'account',confidence:0.95}]
         else if(q.includes('امتحاناتي')) decisions=[d('شو علي اليوم','today.tasks'),d('شو امتحاناتي','exams.list')]
         else if(q.includes('كم دفعت')) decisions=[d(q.split('،')[0].replace(/ وكم دفعت.*$/,''),'today.tasks'),d(q.includes('في هالبرنامج')?'كم دفعت في هالبرنامج':'كم دفعت','finance.invoices')]
         else decisions=[d(q,'today.tasks')]
@@ -129,6 +131,15 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
     const sameScope=await ask('طيب شو بقي؟',['شو علي اليوم في هالبرنامج؟'],'p')
     assert.match(sameScope.answer,/رسوم البرنامج/)
     assert.doesNotMatch(sameScope.answer,/دعوة شخصية|برنامج ثانٍ/)
+    // A reference follow-up may change intent scope while keeping the
+    // same service/position. The inherited operation must not be
+    // proven by service alone: rebuild to the newly proposed scope.
+    const accountToProgramme=await ask('طيب وين وصلت؟',['شو علي اليوم؟'],'p')
+    assert.equal(todayScopes.at(-1),'programme:p','account antecedent rebuilds to proposed programme scope')
+    assert.doesNotMatch(accountToProgramme.answer,/دعوة شخصية|برنامج ثانٍ/)
+    const programmeToAccount=await ask('طيب وين وصلت؟',['شو علي اليوم في هالبرنامج؟'],'p')
+    assert.equal(todayScopes.at(-1),'account:','programme antecedent rebuilds to proposed account scope')
+    assert.match(programmeToAccount.answer,/دعوة شخصية/)
     const noScope=await ask('شو علي اليوم في هالبرنامج؟')
     // Single enrolled programme is the only bound scope, so the
     // scoped wording resolves to it without leaking other tasks.

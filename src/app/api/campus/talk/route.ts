@@ -323,6 +323,14 @@ export async function POST(request: NextRequest) {
               const invocation=plan.invocations.get(JSON.stringify(operation))
               if(!invocation||invocation.tool.name!==operation.tool)return false
               const expectedField=indexToolFields.get(sourceIndex+':'+operation.tool)
+              const expectedScope=indexToolScopes.get(sourceIndex+':'+operation.tool)
+              const verifiedScope=plan.registry.verified(operation.scope)
+              // The semantic scope is part of the positive decision:
+              // a rebuilt operation with the same service/field/index
+              // but account instead of programme (or the reverse) is
+              // a different read and must clarify before any reader.
+              if(!verifiedScope||expectedScope!==undefined&&verifiedScope.kind!==expectedScope)return false
+              if(operation.tool==='today.tasks'&&expectedScope===undefined)return false
               if(operation.tool==='admin.transactions'||operation.tool==='supervisor.students')
                 return !!expectedField&&invocation.field===expectedField
               return expectedField===undefined&&invocation.field===undefined
@@ -338,12 +346,19 @@ export async function POST(request: NextRequest) {
           // antecedent programme.
           const inheritedOperations=aiEnabled&&inheritedBoundTopic&&orderedPlan&&!orderedPlan.overflow
             ? orderedPlan.clauses.flatMap(clause=>clause.operations.map(operation=>({index:clause.index,tool:operation.tool,
+              scopeKind:orderedPlan.registry.verified(operation.scope)?.kind,
               field:orderedPlan.invocations.get(JSON.stringify(operation))?.field}))) : []
           const inheritedField=inheritedOperations.length===1
             ? indexToolFields.get(inheritedOperations[0].index+':'+inheritedOperations[0].tool) : undefined
+          const inheritedScope=inheritedOperations.length===1
+            ? indexToolScopes.get(inheritedOperations[0].index+':'+inheritedOperations[0].tool) : undefined
           const inheritedProven=inheritedOperations.length===1&&indexBlocked.size===0&&
             indexSelectionLists.size===1&&
             JSON.stringify(indexSelectionLists.get(inheritedOperations[0].index))===JSON.stringify([inheritedOperations[0].tool])&&
+            inheritedOperations[0].scopeKind!==undefined&&
+            (inheritedScope===undefined
+              ? inheritedOperations[0].tool!=='today.tasks'
+              : inheritedOperations[0].scopeKind===inheritedScope)&&
             ((inheritedOperations[0].tool==='admin.transactions'||inheritedOperations[0].tool==='supervisor.students')
               ? !!inheritedField&&inheritedOperations[0].field===inheritedField
               : inheritedField===undefined&&inheritedOperations[0].field===undefined)
