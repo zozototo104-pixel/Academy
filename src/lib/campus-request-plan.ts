@@ -30,7 +30,7 @@ const terms: Record<CampusRequestTopic, RegExp> = {
 const status = /حال[هة]|شو صار|ايش صار|وين وصل|شو وضع|ناقص|كامل|مكتمل|وصل|تبديل|استبدال/
 // A negative request is a clause boundary even without punctuation.
 // Descriptive negation is not a request to exclude a source.
-const refusalLead = /^(?:و?(?:ما بدي|لا اريد|مش بدي|مش عايز|ما عايز|بدون|بلا)\s+|مش (?:ال|فاتور))/
+const refusalLead = /^(?:و?(?:ما بدي|لا اريد|مش بدي|مش عايز|ما عايز|مش طالب|ما بطلب|لا اطلب|من دون|بدون|بلا)\s+|مش (?:ال|فاتور))/
 export function campusIsRefusal(part:string):boolean {
   return refusalLead.test(normalize(part)) && !/^(?:مش عارف|مش فاهم|مش متاكد|مش قادر)/.test(normalize(part))
 }
@@ -324,11 +324,15 @@ function expandSpan(span: Span, ctx: SegmentContext, options?: CampusSegmentOpti
         ...expandSpan({text: rightText, start: span.start + transition.index +
           transition[0].length + (rightRaw.length - rightRaw.trimStart().length)}, ctx, options)]
   }
-  for (const match of span.text.matchAll(/\s+و(?=\S)/g)) {
+  for (const match of span.text.matchAll(/\s+(?:و(?=\S)|او\s+)/g)) {
+    if(match[0].trim()==='او'&&!campusIsRefusal(spanTexts(span,ctx).operation))continue
     const leftText = span.text.slice(0, match.index).trim()
     const rightRaw = span.text.slice(match.index + match[0].length)
     const rightText = rightRaw.trim()
     if (!leftText || !rightText) continue
+    // A contrast plus a bare interrogative cannot be an independent
+    // clause (the following waw may belong to a noun, e.g. وضع).
+    if(/^(?:(?:بس|لكن|ولكن)\s+)?(?:شو|ايش|كم|قديش|كام|هل|وين|متى|متي|امتى|كيف|ليش)$/.test(leftText))continue
     const leftKnown = classified({text: leftText, start: span.start}, ctx, options)
     const rightKnown = classified({text: rightText, start: span.start + match.index + match[0].length + (rightRaw.length - rightRaw.trimStart().length)}, ctx, options)
     const nominalPair = !leftKnown && !rightKnown &&
@@ -376,6 +380,8 @@ function segmentOf(span: Span, index: number, ctx: SegmentContext,
         exclusions.push({topic: external.topic ?? 'external',
           operation: external.operation})
     }
+    if (!exclusions.length && /^(?:و?)(?:مش طالب|ما بطلب|لا اطلب)\s+/.test(text))
+      return {...base, state:'excluded',exclusions:[],evidence:['explicit-refusal']}
     if (!exclusions.length)
       return {...base, state: 'clarify', evidence: ['refusal-unresolved']}
     return {...base, state: 'excluded', exclusions,
@@ -488,10 +494,18 @@ export function campusRequestSegments(question: string, previous?: string,
   // A syntactically complete style/politeness suffix is not a source
   // request. Merge only into an already resolved adjacent clause, before
   // refusal propagation; unknown topics and independent questions stay.
-  const styleSuffix=(text:string)=>/^(?:و)?(?:(?:بلا|بدون|من دون) تفاصيل(?: (?:ثانيه|اضافيه|زياده|اخرى))?|بالضبط|بالتحديد|بدقه|باختصار|بالمختصر|ببساطه|لو سمحت|اذا سمحت|من فضلك|الله يرضى عليك|شكرا|فقط|بس)$/.test(text.trim())
+  // A sequence of closed style/politeness atoms is still only metadata.
+  // The entire suffix must match: any real topic or unresolved reference
+  // prevents attachment. No user wording is used to select a record here.
+  const atom = /^(?:و)?(?:(?:بلا|بدون|من دون) تفاصيل(?: (?:ثانيه|اضافيه|زياده|اخرى))?|بالضبط|بالتحديد|بدقه|باختصار|بالمختصر|ببساطه|بشكل مختصر|بشكل مبسط|لو سمحت|لو تكرمت|اذا سمحت|اذا تكرمت|من فضلك|الله يرضى عليك|شكرا|فقط|بس)(?=\s|$)/
+  const styleSuffix=(text:string)=>{
+    let rest=text.trim(),count=0
+    while(rest&&count<12){const match=atom.exec(rest);if(!match)return false;rest=rest.slice(match[0].length).trim();count++}
+    return count>0&&!rest
+  }
   for(let i=1;i<segments.length;){
     const segment=segments[i],prior=segments[i-1]
-    if(segment.state==='clarify'&&prior.state==='resolved'&&styleSuffix(spanTexts(spans[i],ctx).operation)){
+    if(segment.state==='clarify'&&(prior.state==='resolved'||prior.state==='excluded')&&styleSuffix(spanTexts(spans[i],ctx).operation)){
       prior.targetEnd??=prior.end
       prior.end=segment.end
       prior.evidence.push('style-suffix')
@@ -505,7 +519,7 @@ export function campusRequestSegments(question: string, previous?: string,
   let negationScope = false
   segments.forEach((segment, i) => {
     const text = spanTexts(spans[i], ctx).operation
-    const positive = /^(?:و?(?:بدي|اريد|عايز|شو|ايش|كم|قديش|كام|هل|متى|متي|امتى|كيف|وين|ليش))(?=\s|$)/.test(text) ||
+    const positive = /^(?:و?(?:بس|لكن|ولكن)\s+)?(?:و?(?:بدي|اريد|عايز|شو|ايش|كم|قديش|كام|هل|متى|متي|امتى|كيف|وين|ليش))(?=\s|$)/.test(text) ||
       /(?<!ما )(?:^|\s)(?:بدي|اريد|عايز)\s/.test(text)
     if (segment.state === 'excluded') { negationScope = true; return }
     // An unresolved refusal keeps the scope open: its bare nominal
@@ -514,7 +528,12 @@ export function campusRequestSegments(question: string, previous?: string,
       negationScope = true; return
     }
     if (!negationScope) return
-    if (positive) { negationScope = false; return }
+    // Explicit contrast starts a new positive request only when the
+    // following nominal/imperative has independently resolved evidence.
+    // Unknown contrast remains clarification, not an authorized read.
+    const contrasted=/^(?:و?(?:بس|لكن|ولكن))\s+/.test(text)
+    if (positive || contrasted&&segment.state==='resolved') { negationScope = false; return }
+    if(contrasted){negationScope=false;return}
     const exclusions = segment.topic || segment.operation
       ? [{topic: segment.topic ?? 'external',
           ...(segment.operation ? {operation: segment.operation} : {})}]

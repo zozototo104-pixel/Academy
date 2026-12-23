@@ -2,6 +2,7 @@
 import {DraftSave,type SavedWork} from "@/components/aact/StudySave"
 
 import { dashboardDestination, revealDashboardDestination } from '@/lib/dashboard-destination'
+import { campusDashboardProgramme } from '@/lib/campus-dashboard-scope'
 import Link from 'next/link'
 
 import { useAppStore, api, getToken } from '@/lib/store'
@@ -516,6 +517,9 @@ export function DashboardView() {
   const [programs, setPrograms] = useState<any[]>([])
   const [enrollmentsLoadError, setEnrollmentsLoadError] = useState(false)
   const [active, setActive] = useState<ProgressData | null>(null)
+  const [campusProgramme] = useState(() => typeof window === 'undefined' ? null :
+    campusDashboardProgramme(window.location.pathname, window.location.search))
+  const [campusProgrammeUnavailable, setCampusProgrammeUnavailable] = useState(false)
   const [decisionDialog, setDecisionDialog] = useState<{ semester: number; mode: 'ready' | 'raise' } | null>(null)
   const [decisionBusy, setDecisionBusy] = useState(false)
   const openSequence = useRef(0)
@@ -699,8 +703,10 @@ export function DashboardView() {
           return { enrollments: [] as MyEnrollment[] }
         }),
       ])
-      setPrograms(p.programs)
-      setEnrollments(e.enrollments || [])
+      const ownedEnrollments = e.enrollments || []
+      const visibleEnrollments = campusProgramme ? ownedEnrollments.filter(item => item.programId === campusProgramme) : ownedEnrollments
+      setPrograms(campusProgramme ? p.programs.filter(item => item.id === campusProgramme) : p.programs)
+      setEnrollments(visibleEnrollments)
       setEnrollmentsLoadError(enrollmentsFailed)
 
       setServiceDeliverablesLoading(true)
@@ -719,12 +725,12 @@ export function DashboardView() {
         setServiceDeliverables(deliverablesRes.deliverables || [])
       }).catch(() => {}).finally(() => setServiceDeliverablesLoading(false))
 
-      return e.enrollments || []
+      return visibleEnrollments
     } catch {
       setServiceDeliverablesLoading(false)
       return []
     }
-  }, [])
+  }, [campusProgramme])
 
   useEffect(() => {
     let cancelled = false
@@ -732,15 +738,21 @@ export function DashboardView() {
       const enrolls = await loadList()
       if (cancelled) return
       // Prefer the requested enrolled program on return from a learning item.
-      const requestedProgramId = useAppStore.getState().activeProgramId
-      const selected = enrolls.find((x) => x.programId === requestedProgramId && x.status !== 'PENDING_PAYMENT')
-        || enrolls.find((x) => x.status !== 'PENDING_PAYMENT')
+      const requestedProgramId = campusProgramme ?? useAppStore.getState().activeProgramId
+      const exact = enrolls.find((x) => x.programId === requestedProgramId && x.status !== 'PENDING_PAYMENT')
+      if (campusProgramme) {
+        if (!exact) { setCampusProgrammeUnavailable(true); return }
+        await open(exact.programId)
+        return
+      }
+      const selected = exact || enrolls.find((x) => x.status !== 'PENDING_PAYMENT')
       if (selected) await open(selected.programId)
     })()
     return () => { cancelled = true }
-  }, [loadList])
+  }, [campusProgramme, loadList])
 
   const open = async (programId: string, refreshStudy = false) => {
+    if (campusProgramme && programId !== campusProgramme) return
     if (refreshStudy && requestedProgramRef.current !== programId) return
     requestedProgramRef.current = programId
     const sequence = ++openSequence.current
@@ -748,6 +760,12 @@ export function DashboardView() {
     try {
       const d = await api<ProgressData>(`/api/progress?programId=${programId}`)
       if (sequence !== openSequence.current) return
+      const outsideCampusScope = campusProgramme && (d.program?.id !== campusProgramme || d.status === 'PENDING_PAYMENT' ||
+        (d.archiveMode && new URLSearchParams(window.location.search).get('tab') === 'supervision'))
+      if (outsideCampusScope) {
+        setCampusProgrammeUnavailable(true)
+        return
+      }
       const switched = Boolean(active && active.program.id !== programId)
       if (switched) {
         setGuideAvailability(null)
@@ -787,7 +805,8 @@ export function DashboardView() {
     } catch (e: any) {
       if (sequence === openSequence.current) {
         requestedProgramRef.current = useAppStore.getState().activeProgramId
-        toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
+        if (campusProgramme) setCampusProgrammeUnavailable(true)
+        else toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
       }
     } finally {
       if (sequence === openSequence.current) setLoadingActive(false)
@@ -927,7 +946,7 @@ export function DashboardView() {
   }, [user, navigate])
 
   useEffect(() => {
-    if (!user) return
+    if (!user || campusProgramme) return
     const academicTabs = ['programs', 'supervision', 'thesis', 'transcript', 'certs']
     if (!studentSummary && serviceDeliverablesLoading) return
     const hasStudySummary = (studentSummary?.summary?.studyRequests || 0) > 0 || !!studentSummary?.summary?.latestStudy
@@ -942,10 +961,17 @@ export function DashboardView() {
     if (hasStudySummary && !hasServiceSummary && dashboardTab === 'deliverables') {
       setDashboardTab('payments')
     }
-  }, [user, enrollments.length, serviceDeliverables.length, serviceDeliverablesLoading, dashboardTab, studentSummary, navigate])
+  }, [user, campusProgramme, enrollments.length, serviceDeliverables.length, serviceDeliverablesLoading, dashboardTab, studentSummary, navigate])
 
   if (!user) {
     return null
+  }
+  if (campusProgramme && (campusProgrammeUnavailable || active?.program.id !== campusProgramme)) {
+    return <p className="p-6 text-sm" role={campusProgrammeUnavailable ? 'alert' : 'status'}>
+      {campusProgrammeUnavailable
+        ? 'لا يمكن فتح البرنامج المحدد من تسجيلك الحالي. ارجع للمقر وراجع حالة التسجيل أو الدفع.'
+        : 'جارٍ التحقق من تسجيلك في البرنامج المحدد…'}
+    </p>
   }
 
   const hasStudyApplication = (studentSummary?.summary?.studyRequests || 0) > 0 || !!studentSummary?.summary?.latestStudy

@@ -67,9 +67,9 @@ function mapAssignment(a: any, enrollment: AssignmentEnrollment, units: Assignme
   }
 }
 
-export async function studentAssignments(user: {id:string}, programId?:string, options?: { submissionStatusOnly: true }) {
+export async function studentAssignments(user: {id:string}, programId?:string, options?: { submissionStatusOnly: true; enrollmentIds?:readonly string[] }) {
     const enrollments = await db.enrollment.findMany({
-      where: { userId: user.id, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] }, ...(programId ? { programId } : {}) },
+      where: { userId: user.id, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] }, ...(programId ? { programId } : {}),...(options?.enrollmentIds?{id:{in:[...options.enrollmentIds]}}:{}) },
       select: { id: true, programId: true, createdAt: true, extensionDays: true, cohortCurriculumVersionId: true },
     })
     const enrollmentMap = new Map(enrollments.map((e) => [e.programId, e]))
@@ -92,7 +92,7 @@ export async function studentAssignments(user: {id:string}, programId?:string, o
       const [academic, current] = await Promise.all([
         getAcademicCohortScopeForEnrollment(db, enrollment),
         enrollment.cohortCurriculumVersionId
-          ? getCurrentCohortContentScope(db, user.id, enrollment.programId) : null,
+          ? getCurrentCohortContentScope(db, user.id, enrollment.programId,new Date(),options?.enrollmentIds?enrollment.id:undefined) : null,
       ])
       return { programId: enrollment.programId, academic, currentVersionId: current?.versionId ?? null }
     }))
@@ -127,6 +127,13 @@ export async function studentAssignments(user: {id:string}, programId?:string, o
     const progressive = assignments.filter(a => a.program.learningPlan?.progressiveMaterialsEnabled && audienceAllows(a))
     const readable = await readableProgressiveAssignments(db, user.id, progressive)
 
+    if(options?.enrollmentIds){
+      // Catch a removed/replaced registration before returning material
+      // metadata read through the official current audience checks.
+      const current=await db.enrollment.findMany({where:{userId:user.id,id:{in:enrollments.map(e=>e.id)},
+        status:{in:[...STUDY_READ_ENROLLMENT_STATUSES]}},select:{id:true}})
+      if(current.length!==enrollments.length)throw Error('CAMPUS_BOUND_ENROLLMENT_CHANGED')
+    }
     return assignments.map((a) => {
       const showPrompt = audienceAllows(a) && (!a.program.learningPlan?.progressiveMaterialsEnabled || readable.has(a.id))
       // Existing submissions are the student's record, not an entitlement to

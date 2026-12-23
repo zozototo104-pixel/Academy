@@ -64,16 +64,30 @@ export async function POST(request: NextRequest) {
       ? body.history.filter((h: unknown): h is string => typeof h === 'string' && !!h.trim() && h.length <= 500).slice(-10)
       : undefined
     let readBinding:CampusReadBinding|undefined
-    // Capture metadata only for a possible multi-part question.
-    const possibleCompound=campusRequestParts(query.question).length>1||/\s+و\S|\s+(?:ما بدي|بدون|بلا)\s/.test(query.question)
+    // Bind the verified account on single and compound requests; adding
+    // a polite suffix must never switch scientific/source authority.
     const { context, reply: baseReply } = await supervisorRecords(request,query,previous,
-      possibleCompound?binding=>{readBinding=binding}:undefined)
+      binding=>{readBinding=binding})
     if (!baseReply) {
       return NextResponse.json({ error: 'هذا البرنامج غير متاح في جلستك. حدّث المقر واختر برنامجًا من القائمة.' }, { status: 403, headers })
     }
     const antecedent = previous ?? history?.at(-1)
     const requestPlan = campusRequestPlan(query.question, antecedent)
-    const orderedPlan=possibleCompound?planCampusOrderedRequest(query,context,readBinding,deadlineMs):undefined
+    let orderedPlan=planCampusOrderedRequest(query,context,readBinding,deadlineMs)
+    let inheritedBoundTopic=false, ambiguousBoundTopic=false
+    // A short reference is only a topic hint, not a saved answer. Rebuild
+    // the SAME bound operation from its single previous resolved request
+    // against this session and the fresh source snapshot. The previous
+    // wording may include a style adjunct or an explicitly named programme.
+    if(!orderedPlan&&isCampusReferenceOnly(query.question)&&antecedent&&!isCampusReferenceOnly(antecedent)){
+      const prior=planCampusOrderedRequest({...query,question:antecedent},context,readBinding,deadlineMs)
+      if(prior&&!prior.overflow){
+        const positive=prior.work.filter(item=>item.segment.state!=='excluded')
+        if(positive.length===1&&positive[0].segment.state==='resolved'&&positive[0].tools.length===1){
+          orderedPlan=prior;inheritedBoundTopic=true
+        }else{prior.registry.dispose();ambiguousBoundTopic=true}
+      }else if(prior?.overflow)ambiguousBoundTopic=true
+    }
     if(orderedPlan?.overflow)return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
       answer:'قسّم سؤالك إلى عدد أقل من الأجزاء حتى أتحقق من كل مصدر دون إسقاط شيء.',actions:[]},{headers})
     if(orderedPlan&&!orderedPlan.overflow)orderedRegistry=orderedPlan.registry
@@ -87,9 +101,9 @@ export async function POST(request: NextRequest) {
     const antecedentFinance = antecedent ? campusFinanceFocus(antecedent,undefined,false) : undefined
     const singleFinancialReference = antecedentFinance && !['clarify','invoice-and-plan'].includes(antecedentFinance) ||
       Boolean(antecedent && (context.role==='ADMIN'||context.role==='SUPERVISOR') && staffInvoiceOnly(antecedent))
-    const confirmedSingleTopic = Boolean(antecedentPlan?.complete && priorTargets.length===1 || singleFinancialReference)
+    const confirmedSingleTopic = inheritedBoundTopic || Boolean(antecedentPlan?.complete && priorTargets.length===1 || singleFinancialReference)
     if (isCampusReferenceOnly(query.question) &&
-        (ambiguousFollowUp || !antecedent?.trim() || isCampusReferenceOnly(antecedent) || priorTargets.length>1 || !confirmedSingleTopic)) {
+        (ambiguousFollowUp || ambiguousBoundTopic || !antecedent?.trim() || isCampusReferenceOnly(antecedent) || priorTargets.length>1 || !confirmedSingleTopic)) {
       return NextResponse.json({ desk: query.desk, intent: 'unknown', source: 'records',
         outcome: 'clarify', answer: !isUnscopedCampusRemainder(query.question)
           ? 'أي سجل تقصد؟ حدّد الموضوع حتى أتابعه معك من المصدر الرسمي.'
@@ -396,12 +410,12 @@ export async function POST(request: NextRequest) {
       const assignmentFacts = wantsAssignments
         ? await readCampusFactSection('assignments', async () => assignmentFactsToTypedFacts(
             await import('@/lib/campus-assignment-facts')
-              .then(m => m.readCampusAssignmentFacts(query.programId)), plan))
+              .then(m => m.readCampusAssignmentFacts(query.programId,boundScope)), plan))
         : []
       const certificateFacts = wantsCertificates
         ? await readCampusFactSection('certificates', async () => certificateFactsToTypedFacts(
             await import('@/lib/campus-certificate-facts')
-              .then(m => m.readCampusCertificateFacts(query.programId)), plan))
+              .then(m => m.readCampusCertificateFacts(query.programId,boundScope)), plan))
         : []
       // One study read serves both tools; unit titles are read
       // only when the plan actually asked for units. Installments
@@ -485,12 +499,12 @@ export async function POST(request: NextRequest) {
       const supervisionFacts = wantsSupervision
         ? await readCampusFactSection('supervision', async () => supervisionFactsToTypedFacts(
             await import('@/lib/campus-supervision-facts')
-              .then(m => m.readCampusSupervisionFacts(query.programId)), plan))
+              .then(m => m.readCampusSupervisionFacts(query.programId,boundScope)), plan))
         : []
       const lectureFacts = wantsLectures
         ? await readCampusFactSection('lectures', async () => lectureFactsToTypedFacts(
             await import('@/lib/campus-lecture-facts')
-              .then(m => m.readCampusLectureFacts(query.programId)), plan))
+              .then(m => m.readCampusLectureFacts(query.programId,boundScope)), plan))
         : []
       // Personal invites are never filtered by the selected
       // program (the source guarantees it); the kind follows what
@@ -525,7 +539,7 @@ export async function POST(request: NextRequest) {
       let thesisFacts: ReturnType<typeof thesisFactsToTypedFacts> = []
       if (wantsThesis) {
         const thesisRead = await safeCampusSourceResult(() => import('@/lib/campus-thesis-facts')
-          .then(m => m.readCampusThesisFacts(query.programId)))
+          .then(m => m.readCampusThesisFacts(query.programId,boundScope)))
         if (thesisRead.status === 'ok') {
           base = base.filter(fact => fact.type !== 'thesis_status')
           thesisFacts = thesisFactsToTypedFacts(thesisRead, plan)
@@ -606,7 +620,7 @@ export async function POST(request: NextRequest) {
       // The student's remaining-work agenda carries his semester
       // deadline from his own stored semester state, beside the
       // assignment/lecture/progress facts.
-      const semesterFacts = wantsStudy && context.role === 'STUDENT' &&
+      const semesterFacts = !plan.strictSource && wantsStudy && context.role === 'STUDENT' &&
         plan.tools.some(tool => tool.name === 'program.progress')
         ? await (async () => {
             const [{ getCurrentUser }, { db }] =
@@ -782,6 +796,16 @@ export async function POST(request: NextRequest) {
           if(scope.kind==='account'&&invocation.tool.name==='admissions.status')actions.push({label:'متابعة طلب الالتحاق داخل المقر',href:'/apply?tab=track'})
           if(invocation.tool.name.startsWith('program.')&&scope.programId)
             actions.push({label:'فتح البرنامج داخل المقر',href:'/dashboard/program/'+encodeURIComponent(scope.programId)+'?section=units'})
+          if(scope.programId){
+            const exactDestinations:Record<string,{label:string;query:string}>={
+              'assignments.list':{label:'فتح الواجبات داخل المقر',query:'section=assignments'},
+              'lectures.schedule':{label:'فتح المحاضرات داخل المقر',query:'tab=lectures'},
+              'supervisor.notes':{label:'فتح الإشراف داخل المقر',query:'tab=supervision'},
+              'thesis.status':{label:'فتح بحث التخرج داخل المقر',query:'tab=thesis'},
+            }
+            const destination=exactDestinations[invocation.tool.name]
+            if(destination)actions.push({label:destination.label,href:'/dashboard/program/'+encodeURIComponent(scope.programId)+'?'+destination.query})
+          }
           if((invocation.tool.name==='programs.catalog'||invocation.tool.name==='scholarships.offers')&&scope.programId)
             actions.push({label:'فتح البرنامج المنشور داخل المقر',href:'/apply?program='+encodeURIComponent(scope.programId)})
         }
@@ -803,8 +827,8 @@ export async function POST(request: NextRequest) {
         return [{index:result.index,question:work.text.original,outcome,facts,actions,
           identityPrograms:programId?askerPrograms.filter(p=>p.id===programId):askerPrograms}]
       })
-      if(!verified.length)return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
-        answer:'حدّد المعلومة التي تريدها من السجل الرسمي.',actions:[],contextAmbiguous:true},{headers})
+      if(!verified.length)return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'answer',
+        answer:'تمام، لن أعرض المعلومات التي طلبت عدم عرضها.',actions:[],contextAmbiguous:true},{headers})
       // Recheck after retrieval and before any model call. A session
       // revoked while an independent read was in flight cannot carry its
       // previously authorized facts or actions into the next stage.
@@ -833,7 +857,7 @@ export async function POST(request: NextRequest) {
       await countCampus(office,composed.source==='ai'?'ai':'records',{elapsedMs:Date.now()-startedAt,disabled:officeAiDisabled,
         failure:composed.failureReason}).catch(()=>null)
       const {failureReason,...visible}=composed
-      return NextResponse.json({desk:query.desk,intent:'unknown',...visible,actions:[],contextAmbiguous:true,
+      return NextResponse.json({desk:query.desk,intent:'unknown',...visible,actions:[],contextAmbiguous:verified.length!==1||visible.outcome==='clarify',
         ...(context.admin&&failureReason?{failureReason}:{})},{headers})
     }
     const result = !officeAiDisabled

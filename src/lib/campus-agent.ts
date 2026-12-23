@@ -1680,6 +1680,7 @@ export function supervisionFactsToTypedFacts(
   }
   const out: CampusTypedFact[] = read.supervision.map(item => ({
     type: 'supervisor_notes', source: 'official-supervision-record', value: describe(item),
+    ...(plan.strictSource&&item.scopeState==='ambiguous'?{outcome:'clarify' as const}:{}),
   }))
   if (!out.length && !read.truncated) out.push({ type: 'supervisor_notes', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-supervision-record',
@@ -1873,6 +1874,8 @@ export function thesisFactsToTypedFacts(
   }
   const out: CampusTypedFact[] = read.research.map(item => ({
     type: 'thesis_status', source: 'official-thesis-record', value: describe(item),
+    ...(plan.strictSource&&['AMBIGUOUS_REGISTRATION','AMBIGUOUS_SUBMISSION'].includes(item.state)?{outcome:'clarify' as const}:{}),
+    ...(plan.strictSource&&['UNVERIFIED_RULES','UNKNOWN_STAGE'].includes(item.state)?{outcome:'unavailable' as const}:{}),
   }))
   if (!out.length && !read.truncated) out.push({ type: 'thesis_status', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-thesis-record',

@@ -8,9 +8,9 @@ import { isLecturesEnabledForProgram } from './config'
 
 // Program ids the student is actively enrolled in AND where the lectures
 // feature is enabled (global flag + pilot scope).
-export async function getActiveLectureProgramIds(userId: string, includeArchived = false, liveOnly = false): Promise<string[]> {
+export async function getActiveLectureProgramIds(userId: string, includeArchived = false, liveOnly = false, enrollmentIds?:readonly string[]): Promise<string[]> {
   const enrollments = await db.enrollment.findMany({
-    where: { userId, status: includeArchived ? { in: [...STUDY_READ_ENROLLMENT_STATUSES] } : 'ACTIVE' },
+    where: { userId, ...(enrollmentIds?{id:{in:[...enrollmentIds]}}:{}), status: includeArchived ? { in: [...STUDY_READ_ENROLLMENT_STATUSES] } : 'ACTIVE' },
     include: { program: { select: studyPeriodFields } },
   })
   return enrollments.filter(e => (includeArchived && !liveOnly) || (allowsLiveLectures(e) && !enrollmentArchiveMode(e)))

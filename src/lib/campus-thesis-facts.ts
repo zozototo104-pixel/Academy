@@ -1,3 +1,5 @@
+import type {CampusBoundScope} from '@/lib/campus-read-binding'
+import {campusStudentScopeAllows,campusEnrollmentIdWhere} from '@/lib/campus-record-scope'
 import { getCurrentUser } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { isStudyAdmission } from '@/lib/admission-stats'
@@ -22,13 +24,15 @@ export type CampusThesisRead =
  * submissions, no title, file, comments, grade, or permission to submit/join.
  * SCHEDULED is a saved stage, not confirmation of a current appointment.
  */
-export async function readCampusThesisFacts(programId?: string): Promise<CampusThesisRead> {
+export async function readCampusThesisFacts(programId?: string,boundScope?:CampusBoundScope): Promise<CampusThesisRead> {
   if (programId !== undefined && !/^[a-zA-Z0-9_-]{1,120}$/.test(programId)) return { status: 'not_accessible' }
   try {
     const user = await getCurrentUser()
     if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) return { status: 'not_accessible' }
+    if(!campusStudentScopeAllows(boundScope,user,programId))return {status:'not_accessible'}
+    if(boundScope?.kind==='programme'&&(!boundScope.enrollmentIds.length||!boundScope.admissionIds.length))return {status:'not_accessible'}
     const registrations = await db.enrollment.findMany({
-      where: { userId: user.id, status: { in: ['ACTIVE', 'COMPLETED'] }, ...(programId ? { programId } : {}) },
+      where: { userId: user.id,...campusEnrollmentIdWhere(boundScope), status: { in: ['ACTIVE', 'COMPLETED'] }, ...(programId ? { programId } : {}) },
       select: { id: true, programId: true, program: { select: { titleAr: true, slug: true, category: true } } },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: LIMIT + 1,
     })
@@ -40,7 +44,7 @@ export async function readCampusThesisFacts(programId?: string): Promise<CampusT
         select: { id: true }, take: 2,
       })
       if (!candidates.length) return null
-      if (candidates.length > 1) return { programTitle, state: 'AMBIGUOUS_REGISTRATION' }
+      if (candidates.length > 1 || boundScope&&!boundScope.admissionIds.includes(candidates[0].id)) return { programTitle, state: 'AMBIGUOUS_REGISTRATION' }
       const admission = await db.admissionApplication.findFirst({
         where: { ...studentAdmissionOwnershipWhere(user), id: candidates[0].id, programId: enrollment.programId, status: { not: 'REJECTED' } },
         select: { id: true },

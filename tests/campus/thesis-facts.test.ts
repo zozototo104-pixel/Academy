@@ -7,19 +7,20 @@ test('thesis facts honor the exact registration, pinned research requirement and
     let actor={id:'student-a',role:'STUDENT',status:'ACTIVE',email:'A@EXAMPLE.TEST',emailVerifiedAt:new Date()}
     const enrollment={id:'private-enrollment',programId:'p1',program:{titleAr:'Official programme',category:'DIPLOMA',slug:'test'}}
     let rules=true, many=false, duplicate=false, bound=true, failed=false, calls=0, thesisCalls=0, stage='SCHEDULED'
-    let admissionQuery,thesisQuery
+    let admissionQuery,thesisQuery,enrollmentQuery,candidateId='private-admission'
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>actor}))
     mock.module('@/lib/rules-snapshot',()=>({readEnrollmentSnapshot:async()=>rules,graduationResearchRequirement:value=>value}))
     mock.module('@/lib/db',()=>({db:{
       enrollment:{findMany:async({where})=>{
-        calls++
+        calls++;enrollmentQuery=where
+        if(where.id&&!where.id.in.includes(enrollment.id))return []
         if(failed)throw Error('PRIVATE DIAGNOSTIC')
         return where.userId==='student-a'&&(!where.programId||where.programId==='p1')?[enrollment]:[]
       }},
       admissionApplication:{
         findMany:async({where})=>{
           assert.deepEqual(where,{userId:'student-a',programId:'p1',status:{not:'REJECTED'}})
-          return many?[{id:'private-admission'},{id:'private-ambiguous'}]:[{id:'private-admission'}]
+          return many?[{id:'private-admission'},{id:'private-ambiguous'}]:[{id:candidateId}]
         },
         findFirst:async spec=>{admissionQuery=spec;return {id:'private-admission'}},
       },
@@ -36,6 +37,15 @@ test('thesis facts honor the exact registration, pinned research requirement and
     assert.deepEqual(admissionQuery.where,{userId:'student-a',email:'a@example.test',id:'private-admission',programId:'p1',status:{not:'REJECTED'}})
     assert.deepEqual(thesisQuery,{where:{userId:'student-a',admissionId:'private-admission'},select:{status:true},take:2})
     assert.doesNotMatch(JSON.stringify(result),/PRIVATE|private-admission|private-enrollment|committee|defenseDate|grade/)
+    const scope={actorId:'student-a',role:'STUDENT',kind:'programme',programId:'p1',admissionIds:['private-admission'],enrollmentIds:['private-enrollment']}
+    assert.equal((await readCampusThesisFacts('p1',scope)).research[0].stage,'SCHEDULED')
+    assert.deepEqual(enrollmentQuery.id.in,['private-enrollment'])
+    candidateId='new-admission'
+    const oldBound=thesisCalls
+    assert.equal((await readCampusThesisFacts('p1',scope)).research[0].state,'AMBIGUOUS_REGISTRATION')
+    assert.equal(thesisCalls,oldBound)
+    candidateId='private-admission'
+    assert.deepEqual(await readCampusThesisFacts('p1',{...scope,enrollmentIds:[]}),{status:'not_accessible'})
     const old=thesisCalls
     rules=false
     assert.equal((await readCampusThesisFacts('p1')).research[0].state,'NOT_REQUIRED')

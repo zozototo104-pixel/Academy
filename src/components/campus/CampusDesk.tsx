@@ -4,6 +4,7 @@ import { CampusSchedule } from "./CampusSchedule";
 import { studentSchedule } from "../../lib/campus-schedule";
 
 import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from "react";
+import { campusScopedDashboardHref } from "../../lib/campus-dashboard-scope";
 import { InRoomAction, canOpenService, PaymentGuide, ServiceFallback, type Service } from "./CampusService";
 import {campusSuggestions} from "../../lib/campus-suggestions";
 import { visits } from "./campus-services";
@@ -170,7 +171,7 @@ function MessageDraft({ program, office, question, meeting }: {
   </details>;
 }
 
-type Reply = { publicAccessCondition?: string; schedule?:ReturnType<typeof studentSchedule>; hallId?:string; source?: "ai" | "records"; outcome?: ReplyOutcome; parts?: ReplyPart[]; failureReason?: string; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
+type Reply = { publicAccessCondition?: string; schedule?:ReturnType<typeof studentSchedule>; hallId?:string; source?: "ai" | "records"; outcome?: ReplyOutcome; parts?: ReplyPart[]; contextAmbiguous?: boolean; failureReason?: string; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
 type ReplyText = Pick<Reply, "answer" | "source" | "intent" | "outcome" | "parts" | "failureReason">;
 function ReplySource({ reply }: { reply: ReplyText }) {
   if (campusReplyParts(reply.parts).length) return null;
@@ -251,7 +252,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
       onClick={()=>move("reception",false)}>{label}</button>;
     if (href.startsWith("/exam/")) return <InRoomAction key={href} className="min-h-11 rounded-lg bg-teal-700 px-3 py-2" href={href} label={label}/>;
     const inline = openService && canOpenService(href);
-    return <a key={href} href={href} target="_blank" rel="noopener noreferrer"
+    return <a key={href} href={campusScopedDashboardHref(href)} target="_blank" rel="noopener noreferrer"
       onClick={event => {
         if (inline && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
           event.preventDefault();

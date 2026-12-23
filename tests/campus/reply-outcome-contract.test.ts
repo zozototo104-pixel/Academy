@@ -84,3 +84,25 @@ test('only unindexed legacy parts retain the old general action area', () => {
     [{...legacy[0],index:0},legacy[1]], [{...legacy[0],actions:[]},legacy[1]],
   ]) expect(campusLegacyActionArea(mixed)).toBe(false)
 })
+
+test('only a verified single indexed answer can carry a stable follow-up topic', async () => {
+  const {campusFollowUpFields: fields, nextCampusFollowUp: next} = await import('../../src/components/campus/campus-reply-outcome')
+  const question = 'قديش مبلغ فاتورتي، لو تكرمت؟'
+  const one = {source:'records' as const,outcome:'answer',contextAmbiguous:false,
+    parts:[{index:1,outcome:'answer',answer:'مبلغ اصطناعي مثبت'}]}
+  const resolved = next({topics:[],ambiguous:false},200,one,question)
+  const explicit = {previous:question,history:[question]}
+  assert.deepEqual(fields(resolved),explicit)
+  shows(200,one,'answer',false,true)
+  assert.deepEqual(fields(next(resolved,200,one,'طيب قديش؟')),explicit)
+  assert.deepEqual(fields(next(resolved,200,one,'طيب كم بقي؟')),explicit)
+  for(const wire of [
+    {...one,contextAmbiguous:undefined}, {...one,contextAmbiguous:true},
+    {...one,parts:[{...one.parts[0],index:0}]}, {...one,parts:[{...one.parts[0],index:13}]},
+    {...one,parts:[{...one.parts[0],index:undefined}]},
+    {...one,parts:[{...one.parts[0],outcome:'denied'}]},
+    {...one,parts:[one.parts[0],{...one.parts[0],index:2}]},
+    {...one,outcome:'clarify'},
+  ]) assert.deepEqual(fields(next(resolved,200,wire,'آخر سؤال')),{followUpContext:'ambiguous'})
+  assert.deepEqual(fields(next(resolved,403,undefined,'طلب خارج النطاق')),{followUpContext:'ambiguous'})
+})

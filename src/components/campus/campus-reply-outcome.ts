@@ -1,4 +1,5 @@
-import { campusReplyParts, isCampusReplyOutcome, type CampusReplyOutcome, type CampusReplyPart } from '../../lib/campus-dialogue-contract'
+import { CAMPUS_REPLY_PARTS_LIMIT, campusReplyParts, isCampusReplyOutcome, type CampusReplyOutcome, type CampusReplyPart } from '../../lib/campus-dialogue-contract'
+import { isCampusReferenceOnly } from '../../lib/campus-request-plan'
 export { campusReplyParts }
 export type ReplyOutcome = CampusReplyOutcome
 export type ReplyPart = CampusReplyPart
@@ -58,6 +59,12 @@ export function campusTurnDisposition(status: number, turn: WireTurn | undefined
   const parts = campusReplyParts(turn.parts)
   if (parts.length) {
     if (parts.every(p => p.outcome === 'unavailable')) return disposition('unavailable', true)
+    const [single] = parts
+    // Only an explicit, successful single indexed server reply may be
+    // carried forward. It is a wording hint, never record authority.
+    if (parts.length === 1 && turn.contextAmbiguous === false && turn.outcome === 'answer' &&
+        !turn.failureReason && single.outcome === 'answer' && typeof single.index === 'number' &&
+        single.index >= 1 && single.index <= CAMPUS_REPLY_PARTS_LIMIT) return disposition('answer')
     // A mixed or multi-part turn must not cause a global retry or replace
     // the most recent single resolved antecedent.
     const actionable = parts.find(p => p.outcome === 'confirmation_required')
@@ -85,11 +92,13 @@ export function campusFollowUpFields(state: FollowUpState) {
   }
 }
 export function nextCampusFollowUp(state: FollowUpState, status: number, turn: WireTurn | undefined, question: string): FollowUpState {
-  if (status >= 200 && status < 300 && (turn?.contextAmbiguous === true || campusReplyParts(turn?.parts).length))
-    return {topics:[],ambiguous:true}
   const {outcome,useAsAntecedent} = campusTurnDisposition(status,turn)
-  if (outcome === 'denied') return {topics:[],ambiguous:true}
-  if (!useAsAntecedent) return state
+  if (outcome === 'denied' || (status >= 200 && status < 300 &&
+      (turn?.contextAmbiguous === true || (turn?.parts !== undefined && !useAsAntecedent))))
+    return {topics:[],ambiguous:true}
+  // Repeated references keep the last explicit subject. Do not turn
+  // "how much?" into its own antecedent or reuse any returned value.
+  if (!useAsAntecedent || isCampusReferenceOnly(question)) return state
   const prior = state.ambiguous ? [] : state.topics
   return {topics:[...prior.slice(-9),question.slice(0,500)],ambiguous:false}
 }

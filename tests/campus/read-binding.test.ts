@@ -58,3 +58,12 @@ test('request scope expires and explicit cleanup revokes all tokens without reus
   expect(other.verified(old)).toBeUndefined()
   expect(other.scope({kind:'account'})).toBeUndefined()
 })
+
+test('direct certificate scope survives absent admission/registration without granting other record identifiers',()=>{
+  const registry=createCampusReadRegistry({...student,enrolled:[],admissions:[],certificates:[{programId:'historical',certificateId:'owned-cert'}]})
+  const scope=registry.verified(registry.scope({kind:'programme',programId:'historical'})!)!
+  expect(scope.certificateIds).toEqual(['owned-cert'])
+  expect(scope.admissionIds).toEqual([])
+  expect(scope.enrollmentIds).toEqual([])
+  expect(Object.isFrozen(scope.certificateIds)).toBe(true)
+})

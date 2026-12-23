@@ -5,7 +5,7 @@ test('certificate facts enforce all owner links, exact programme scope and curre
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
     let actor={id:'student-a',role:'STUDENT',status:'ACTIVE',email:'a@example.test',emailVerifiedAt:new Date()}
-    let query,calls=0,failed=false,extra=false
+    let query,calls=0,failed=false,extra=false,legacyLink=false
     const callsToEligibility=[]
     const base={id:'private-id',userId:'student-a',type:'PROGRAM_COMPLETION',
       program:'Official title',issuedAt:new Date('2026-12-05T12:00Z'),serial:'PRIVATE SERIAL',
@@ -31,7 +31,10 @@ test('certificate facts enforce all owner links, exact programme scope and curre
       calls++;query=spec
       if(failed)throw Error('private diagnostic')
       if(actor.id!=='student-a')return []
-      return extra?Array.from({length:11},()=>base):records
+      return extra?Array.from({length:11},()=>base):legacyLink?[
+        {...base,id:'legacy-link',admission:{programId:null},enrollment:{programId:'p1'}},
+        {...base,id:'no-programme',admission:{programId:null},enrollment:null},
+      ]:records
     }}}}))
     const {readCampusCertificateFacts}=await import('./src/lib/campus-certificate-facts.ts')
     const result=await readCampusCertificateFacts('p1')
@@ -39,7 +42,7 @@ test('certificate facts enforce all owner links, exact programme scope and curre
     assert.equal(result.scope,'program')
     assert.deepEqual(query.where.AND,[
       {OR:[{userId:null},{userId:'student-a'}]},
-      {OR:[{admissionId:null},{admission:{is:{userId:'student-a',programId:'p1'}}}]},
+      {OR:[{admissionId:null},{admission:{is:{userId:'student-a',OR:[{programId:'p1'},{programId:null}]}}}]},
       {OR:[{enrollmentId:null},{enrollment:{is:{userId:'student-a',programId:'p1'}}}]},
       {OR:[{admission:{is:{userId:'student-a',programId:'p1'}}},{enrollment:{is:{userId:'student-a',programId:'p1'}}}]},
     ])
@@ -54,6 +57,18 @@ test('certificate facts enforce all owner links, exact programme scope and curre
     assert.equal(result.certificates[0].issuedAt,'2026-12-05T12:00:00.000Z')
     assert.equal(result.certificates[1].issuedAt,null)
     assert.doesNotMatch(JSON.stringify(result),/PRIVATE|private-id|student-a/)
+    const scope={actorId:'student-a',role:'STUDENT',kind:'programme',programId:'p1',admissionIds:[],enrollmentIds:[],certificateIds:['private-id']}
+    const scoped=await readCampusCertificateFacts('p1',scope)
+    assert.equal(scoped.status,'ok')
+    assert.deepEqual(query.where.id.in,['private-id'])
+    assert.equal(scoped.certificates.length,1)
+    assert.equal(scoped.certificates[0].status,'AVAILABLE')
+    assert.deepEqual(await readCampusCertificateFacts('p1',{...scope,certificateIds:undefined}),{status:'unavailable'})
+    legacyLink=true
+    const inherited=await readCampusCertificateFacts('p1',{...scope,certificateIds:['legacy-link','no-programme']})
+    assert.equal(inherited.certificates.length,1)
+    assert.equal(inherited.certificates[0].status,'AVAILABLE')
+    legacyLink=false
     extra=true
     const capped=await readCampusCertificateFacts()
     assert.equal(capped.certificates.length,10)

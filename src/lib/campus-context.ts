@@ -255,9 +255,9 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   if (today && (!user || user.id !== today.userId || user.status !== 'ACTIVE' || !isVerifiedStudent(user))) throw Error('CAMPUS_TODAY_AUTH_CHANGED')
   // Internal request binding reuses this very session and the exact records
   // already selected below. It never appears in the returned CampusContext.
-  const reportBinding=(role:string,enrolled:CampusReadBinding['enrolled']=[],admissions:CampusReadBinding['admissions']=[])=>{
+  const reportBinding=(role:string,enrolled:CampusReadBinding['enrolled']=[],admissions:CampusReadBinding['admissions']=[],certificates?:CampusReadBinding['certificates'])=>{
     if(!onReadBinding)return
-    onReadBinding({actorId:user?.id??null,role,enrolled,admissions,
+    onReadBinding({actorId:user?.id??null,role,enrolled,admissions,...(certificates?{certificates}:{}),
       publicProgramIds:[...new Set(publicView.cards.filter(card=>card.label==='فتح طلب الالتحاق'&&!!card.programId).map(card=>card.programId!))]})
   }
   const todayTasks: CampusTodayTask[] = []
@@ -427,6 +427,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
         id: true, type: true, ceremony:{select:{userId:true,completedAt:true}}, userId: true, admissionId: true, enrollmentId: true, serial: true,
         program: true, grade: true, legacy: true,
         enrollment: { select: { userId: true, programId: true } },
+        admission:{select:{programId:true}},
       },
       orderBy: [{ issuedAt: 'desc' }, { id: 'desc' }],
     }),
@@ -1021,7 +1022,12 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     // invoice, so capture only IDs for all of this verified user's rows.
     const financialEnrollmentIds=await db.enrollment.findMany({where:{userId:user.id},select:{id:true,programId:true}})
     reportBinding(user.role,financialEnrollmentIds.map(en=>({programId:en.programId,enrollmentId:en.id})),
-      applications.map(app=>({programId:app.programId,admissionId:app.id})))
+      applications.map(app=>({programId:app.programId,admissionId:app.id})),
+      certificates.flatMap(cert=>{
+        const a=cert.admission?.programId??null,e=cert.enrollment?.programId??null
+        if(a&&e&&a!==e)return []
+        return [{programId:a??e,certificateId:cert.id}]
+      }))
   }
   return { role: user.role, name: user.name, programs, personalMeetings, ...(today ? {todayTasks} : {}), cards: [...cards, ...publicView.cards, ...await modeCards(modeOffers, ownCohortSchedules), ...await accessCards(user)], grantStatus: publicView.grantStatus }
 }

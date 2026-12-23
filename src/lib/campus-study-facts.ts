@@ -77,7 +77,7 @@ export async function readCampusStudyFacts(
           books: { where: visibleStudyBooks(user.id), select: { id: true } },
         },
       })
-      const current = await getCurrentCohortContentScope(db, user.id, enrollment.programId)
+      const current = await getCurrentCohortContentScope(db, user.id, enrollment.programId,new Date(),boundScope?enrollment.id:undefined)
       const bookIds = visible.books.map(book => book.id)
       const scope = current.versionId ? { OR: [{ cohortCurriculumVersionId: null }, { cohortCurriculumVersionId: current.versionId }] }
         : { cohortCurriculumVersionId: null }
@@ -106,6 +106,11 @@ export async function readCampusStudyFacts(
         truncated: units.length > UNIT_LIMIT,
       } }
     }))
+    if(boundScope){
+      const ids=enrollments.slice(0,PROGRAM_LIMIT).map(e=>e.id)
+      const current=await db.enrollment.findMany({where:{userId:user.id,id:{in:ids},status:{in:[...STUDY_READ_ENROLLMENT_STATUSES]}},select:{id:true}})
+      if(current.length!==ids.length)return {status:'not_accessible'}
+    }
     return { status: 'ok', scope: programId ? 'program' : 'account', programs, truncated: enrollments.length > PROGRAM_LIMIT }
   } catch {
     return { status: 'unavailable' }

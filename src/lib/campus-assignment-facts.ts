@@ -1,3 +1,5 @@
+import type {CampusBoundScope} from '@/lib/campus-read-binding'
+import {campusStudentScopeAllows,campusEnrollmentIdWhere} from '@/lib/campus-record-scope'
 import { getCurrentUser } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { STUDY_READ_ENROLLMENT_STATUSES } from '@/lib/enrollment-status'
@@ -33,19 +35,21 @@ function submissionStatus(submission: { status: string } | null): SubmissionStat
  * submitted text, grades, feedback or attachments. A deadline or previous
  * submission does not by itself mean a student can submit or resubmit.
  */
-export async function readCampusAssignmentFacts(programId?: string): Promise<CampusAssignmentRead> {
+export async function readCampusAssignmentFacts(programId?: string,boundScope?:CampusBoundScope): Promise<CampusAssignmentRead> {
   if (programId !== undefined && !/^[a-zA-Z0-9_-]{1,120}$/.test(programId)) return { status: 'not_accessible' }
   try {
     const user = await getCurrentUser()
     if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) return { status: 'not_accessible' }
+    if(!campusStudentScopeAllows(boundScope,user,programId))return {status:'not_accessible'}
+    if(boundScope?.kind==='programme'&&!boundScope.enrollmentIds.length)return {status:'not_accessible'}
     if (programId) {
       const enrollment = await db.enrollment.findFirst({
-        where: { userId: user.id, programId, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] } },
+        where: { userId: user.id, programId,...campusEnrollmentIdWhere(boundScope), status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] } },
         select: { id: true },
       })
       if (!enrollment) return { status: 'not_accessible' }
     }
-    const rows = await studentAssignments(user, programId, { submissionStatusOnly: true })
+    const rows = await studentAssignments(user, programId, { submissionStatusOnly: true,...(boundScope?{enrollmentIds:boundScope.enrollmentIds}:{}) })
     return {
       status: 'ok', scope: programId ? 'program' : 'account', truncated: rows.length > LIMIT,
       assignments: rows.slice(0, LIMIT).map(row => ({

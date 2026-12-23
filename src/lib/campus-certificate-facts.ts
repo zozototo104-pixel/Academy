@@ -1,3 +1,5 @@
+import type {CampusBoundScope} from '@/lib/campus-read-binding'
+import {campusStudentScopeAllows} from '@/lib/campus-record-scope'
 import type { Prisma } from '@prisma/client'
 import { getCurrentUser } from '@/lib/auth'
 import { db } from '@/lib/db'
@@ -17,7 +19,11 @@ export type CampusCertificateRead =
   | { status: 'unavailable' }
 
 function ownCertificateWhere(userId: string, programId?: string): Prisma.CertificateWhereInput {
-  const admission = { is: { userId, ...(programId ? { programId } : {}) } }
+  // A legacy admission may omit a programme while the original owned
+  // enrollment records it exactly. A different non-null programme is
+  // still disallowed, and the final OR requires an exact original link.
+  const admission = { is: { userId, ...(programId ? { OR:[{programId},{programId:null}] } : {}) } }
+  const exactAdmission = {is:{userId,...(programId?{programId}:{})}}
   const enrollment = { is: { userId, ...(programId ? { programId } : {}) } }
   return {
     valid: true, revokedAt: null,
@@ -25,7 +31,7 @@ function ownCertificateWhere(userId: string, programId?: string): Prisma.Certifi
       { OR: [{ userId: null }, { userId }] },
       { OR: [{ admissionId: null }, { admission }] },
       { OR: [{ enrollmentId: null }, { enrollment }] },
-      ...(programId ? [{ OR: [{ admission }, { enrollment }] }] : []),
+      ...(programId ? [{ OR: [{ admission:exactAdmission }, { enrollment }] }] : []),
     ],
     OR: [
       { userId },
@@ -40,12 +46,16 @@ function ownCertificateWhere(userId: string, programId?: string): Prisma.Certifi
  * from a certificate number, similar title, name, or typed email. Ceremony
  * access/receipt and document download are separate official actions.
  */
-export async function readCampusCertificateFacts(programId?: string): Promise<CampusCertificateRead> {
+export async function readCampusCertificateFacts(programId?: string,boundScope?:CampusBoundScope): Promise<CampusCertificateRead> {
   if (programId !== undefined && !/^[a-zA-Z0-9_-]{1,120}$/.test(programId)) return { status: 'not_accessible' }
   try {
     const user = await getCurrentUser()
     if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) return { status: 'not_accessible' }
-    const where = ownCertificateWhere(user.id, programId)
+    if(!campusStudentScopeAllows(boundScope,user,programId))return {status:'not_accessible'}
+    // Certificates have their own official ownership projection; an
+    // admission email change must not erase a directly owned certificate.
+    if(boundScope&&boundScope.certificateIds===undefined)return {status:'unavailable'}
+    const where = {...ownCertificateWhere(user.id, programId),...(boundScope?{id:{in:[...boundScope.certificateIds!]}}:{})}
     const records = await db.certificate.findMany({
       where, orderBy: [{ issuedAt: 'desc' }, { id: 'desc' }], take: LIMIT + 1,
       select: {
@@ -61,8 +71,9 @@ export async function readCampusCertificateFacts(programId?: string): Promise<Ca
     const now = new Date()
     const certificates: CertificateFact[] = []
     for (const record of records.slice(0, LIMIT)) {
+      if(boundScope&&!boundScope.certificateIds!.includes(record.id))continue
       const a = record.admission?.programId, e = record.enrollment?.programId
-      if (a && e && a !== e) continue
+      if (a && e && a !== e || programId && a!==programId && e!==programId) continue
       const researcher = record.academicResearcherProfile
       if (researcher && researcher.userId !== user.id) continue
       // Unlike a scan of old PDFs, this can establish that an annual

@@ -5,7 +5,7 @@ test('study progress keeps the pinned academic denominator; unit titles require 
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
     let actor={id:'student-a',role:'STUDENT',status:'ACTIVE',email:'a@example.test',emailVerifiedAt:new Date()}
-    let query, detailsRead=0, calls=0, error=false, invalid=false, ended=false, hidden=false, extra=false, advanced=false
+    let query, detailsRead=0, calls=0, error=false, invalid=false, ended=false, hidden=false, extra=false, advanced=false,revoke=false,boundWhere,pinnedId
     const gateCalls=[]
     const visible={id:'u1',title:'Available unit',semester:1,cohortCurriculumVersionId:null,sourceBookId:'released'}
     const next={...visible,id:'u4',title:'Second semester title',semester:2,cohortCurriculumVersionId:'cohort'}
@@ -14,15 +14,15 @@ test('study progress keeps the pinned academic denominator; unit titles require 
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>actor}))
     mock.module('@/lib/cohort-curriculum-scope',()=>({
       getAcademicCohortScopeForEnrollment:async()=>({versionId:'cohort'}),
-      getCurrentCohortContentScope:async()=>({versionId:hidden?null:'cohort'}),
+      getCurrentCohortContentScope:async(_db,_user,_program,_now,expected)=>{pinnedId=expected;return {versionId:hidden?null:'cohort'}},
     }))
     mock.module('@/lib/progression',()=>({progressionGate:async(client,enrollment,semester)=>{
       gateCalls.push([enrollment,semester])
       return {open:advanced,reasons:['PRIVATE EARLIER RESULT']}
     }}))
     mock.module('@/lib/db',()=>({db:{
-      enrollment:{findMany:async({where})=>{
-        calls++
+      enrollment:{findMany:async({where,select})=>{
+        calls++;if(where.id){boundWhere=where;if(!where.id.in.includes(enrolled.id)||revoke&&Object.keys(select).length===1)return []}
         if(error)throw Error('PRIVATE DIAGNOSTIC')
         if(where.userId!=='student-a'||where.programId&&where.programId!=='p1')return []
         return [{...enrolled,status:ended?'CERTIFIED':'ACTIVE',completedUnits:invalid?'{}':enrolled.completedUnits}]
@@ -65,6 +65,14 @@ test('study progress keeps the pinned academic denominator; unit titles require 
     assert.equal(query.take,16)
     assert.deepEqual(gateCalls,[[{id:'private-enrollment',userId:'student-a',programId:'p1'},2]])
     assert.doesNotMatch(JSON.stringify(titles),/PRIVATE|private-enrollment|student-a|Second semester title/)
+    const scope={actorId:'student-a',role:'STUDENT',kind:'programme',programId:'p1',admissionIds:[],enrollmentIds:['private-enrollment']}
+    assert.equal((await readCampusStudyFacts('p1',true,scope)).status,'ok')
+    assert.equal(pinnedId,'private-enrollment')
+    assert.deepEqual(boundWhere.id.in,['private-enrollment'])
+    revoke=true
+    assert.deepEqual(await readCampusStudyFacts('p1',true,scope),{status:'not_accessible'})
+    revoke=false
+    assert.deepEqual(await readCampusStudyFacts('p1',true,{...scope,enrollmentIds:['elsewhere']}),{status:'not_accessible'})
     advanced=true
     assert.equal((await readCampusStudyFacts('p1',true)).programs[0].visibleUnits.rows[1].title,'Second semester title')
     hidden=true

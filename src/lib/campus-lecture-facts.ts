@@ -1,3 +1,5 @@
+import type {CampusBoundScope} from '@/lib/campus-read-binding'
+import {campusStudentScopeAllows} from '@/lib/campus-record-scope'
 import { getCurrentUser } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { getActiveLectureProgramIds } from '@/lib/lectures/access'
@@ -20,18 +22,20 @@ export type CampusLectureRead =
  * Personal links, passcodes, recordings and attendance are never queried.
  * A scheduled or live flag is not confirmation of participation.
  */
-export async function readCampusLectureFacts(programId?: string): Promise<CampusLectureRead> {
+export async function readCampusLectureFacts(programId?: string,boundScope?:CampusBoundScope): Promise<CampusLectureRead> {
   if (programId !== undefined && !/^[a-zA-Z0-9_-]{1,120}$/.test(programId)) return { status: 'not_accessible' }
   try {
     const user = await getCurrentUser()
     if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) return { status: 'not_accessible' }
+    if(!campusStudentScopeAllows(boundScope,user,programId))return {status:'not_accessible'}
+    if(boundScope&&!boundScope.enrollmentIds.length)return {status:'not_accessible'}
     if (!isLecturesEnabled()) return { status: 'disabled' }
-    const entitled = (await getActiveLectureProgramIds(user.id)).filter(id => !programId || id === programId)
+    const entitled = (await getActiveLectureProgramIds(user.id,false,false,boundScope?.enrollmentIds)).filter(id => !programId || id === programId)
     if (!entitled.length) return { status: 'not_accessible' }
 
     const rows = await db.lectureSession.findMany({
       where: {
-        series: studentLectureAudience(user.id, entitled), status: { in: ['SCHEDULED', 'LIVE'] },
+        series: studentLectureAudience(user.id, entitled,boundScope?.enrollmentIds), status: { in: ['SCHEDULED', 'LIVE'] },
         endsAt: { gt: new Date() },
       },
       select: {

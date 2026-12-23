@@ -5,15 +5,15 @@ test('campus lecture facts follow the official owner and cohort audience, and ne
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
     let actor={id:'student-a',role:'STUDENT',status:'ACTIVE',email:'a@example.test',emailVerifiedAt:new Date()}
-    let active=['p1','p2'], lookup, spec, off=false, failed=false, count=0, extra=false
+    let active=['p1','p2'], lookup, capturedIds, spec, off=false, failed=false, count=0, extra=false
     const start=new Date('2099-02-20T12:00Z')
     const end=new Date('2099-02-20T13:00Z')
     const base={title:'Course lecture',startsAt:start,endsAt:end,status:'SCHEDULED',
       series:{program:{titleAr:'Own programme'},supervisor:{name:'Series lecturer'}},meetingPasscode:'PRIVATE PASSCODE',meetingUrl:'PRIVATE LINK'}
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>actor}))
     mock.module('@/lib/lectures/config',()=>({isLecturesEnabled:()=>!off}))
-    mock.module('@/lib/lectures/access',()=>({getActiveLectureProgramIds:async id=>{
-      lookup=id
+    mock.module('@/lib/lectures/access',()=>({getActiveLectureProgramIds:async (id,_archive,_live,ids)=>{
+      lookup=id;capturedIds=ids
       if(failed)throw Error('PRIVATE DIAGNOSTIC')
       return active
     }}))
@@ -41,6 +41,13 @@ test('campus lecture facts follow the official owner and cohort audience, and ne
     assert.equal(result.sessions[1].lecturerName,'Session lecturer')
     assert.deepEqual(result.sessions.map(x=>x.status),['SCHEDULED','LIVE'])
     assert.doesNotMatch(JSON.stringify(result),/PRIVATE|student-a/)
+    const scope={actorId:'student-a',role:'STUDENT',kind:'programme',programId:'p1',admissionIds:[],enrollmentIds:['e-p1']}
+    const scoped=await readCampusLectureFacts('p1',scope)
+    assert.equal(scoped.status,'ok')
+    assert.deepEqual(capturedIds,['e-p1'])
+    assert.deepEqual(spec.where.series.program.is.enrollments.some.id.in,['e-p1'])
+    assert.deepEqual(spec.where.series.OR[1].cohort.is.members.some.enrollment.id.in,['e-p1'])
+    assert.deepEqual(await readCampusLectureFacts('p1',{...scope,enrollmentIds:[]}),{status:'not_accessible'})
     assert.deepEqual(await readCampusLectureFacts('p3'),{status:'not_accessible'})
     extra=true
     const capped=await readCampusLectureFacts()

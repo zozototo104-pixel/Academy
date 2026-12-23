@@ -17,7 +17,7 @@ test('campus assignments share portal visibility and deadlines, with status-only
       {...base,id:'new',submissions:[]},
       {...base,id:'legacy-status',submissions:[{status:'UNKNOWN_OLD_STATE'}]},
     ]
-    let query, calls=0, failed=false, extra=false
+    let query, calls=0, failed=false, extra=false, boundWhere, revoke=false
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>actor}))
     mock.module('./src/lib/cohort-curriculum-scope.ts',()=>({
       getAcademicCohortScopeForEnrollment:async()=>({unit:{}}),
@@ -26,8 +26,8 @@ test('campus assignments share portal visibility and deadlines, with status-only
     mock.module('./src/lib/cohort-study-resource-visibility.ts',()=>({readableProgressiveAssignments:async()=>new Set()}))
     mock.module('@/lib/db',()=>({db:{
       enrollment:{
-        findFirst:async({where})=>where.userId==='student-a'&&where.programId==='p1'?{id:'enrollment'}:null,
-        findMany:async({where})=>{calls++; return where.userId==='student-a'?[{id:'enrollment',programId:'p1',createdAt:new Date('2026-12-01T12:00Z'),extensionDays:0}]:[]},
+        findFirst:async({where})=>where.userId==='student-a'&&where.programId==='p1'&&(!where.id||where.id.in.includes('enrollment'))?{id:'enrollment'}:null,
+        findMany:async({where,select})=>{calls++;if(where.id){boundWhere=where;if(!where.id.in.includes('enrollment')||revoke&&Object.keys(select).length===1)return []}return where.userId==='student-a'?[{id:'enrollment',programId:'p1',createdAt:new Date('2026-12-01T12:00Z'),extensionDays:0}]:[]},
       },
       semesterResultApproval:{findMany:async()=>[]},
       programExtensionRequest:{findMany:async()=>[{enrollmentId:'enrollment',semester:1,validUntil:end}]},
@@ -50,6 +50,13 @@ test('campus assignments share portal visibility and deadlines, with status-only
     assert.equal(result.assignments[1].dueAt,null)
     assert.equal(result.assignments[1].opensAt,null)
     assert.doesNotMatch(JSON.stringify(result),/PRIVATE|Prompt must not be returned|enrollment/)
+    const scope={actorId:'student-a',role:'STUDENT',kind:'programme',programId:'p1',admissionIds:[],enrollmentIds:['enrollment']}
+    assert.equal((await readCampusAssignmentFacts('p1',scope)).status,'ok')
+    assert.deepEqual(boundWhere.id.in,['enrollment'])
+    revoke=true
+    assert.deepEqual(await readCampusAssignmentFacts('p1',scope),{status:'unavailable'})
+    revoke=false
+    assert.deepEqual(await readCampusAssignmentFacts('p1',{...scope,enrollmentIds:['other']}),{status:'not_accessible'})
     assert.deepEqual(await readCampusAssignmentFacts('p2'),{status:'not_accessible'})
     extra=true
     const truncated=await readCampusAssignmentFacts()

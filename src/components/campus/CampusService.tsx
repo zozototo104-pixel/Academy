@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import {CampusCounter} from "./CampusCounter";
 import {track} from "./CampusHub";
+import { campusScopedDashboardHref } from "../../lib/campus-dashboard-scope";
 import { paymentInstructions } from "../../lib/campus-procedures";
 
 export type Service = { href: string; label: string };
@@ -68,7 +69,7 @@ export function serviceSource(href:string, semesterPanel=false) {
   if(work)return "/campus/work/"+work[1]+"/"+work[2];
   const lecture=/^\/dashboard\/program\/([a-zA-Z0-9_-]+)\?tab=lectures$/.exec(href);
   if(lecture)return "/campus/lectures/"+lecture[1];
-  return counterTarget(href)?.src ?? href;
+  return counterTarget(href)?.src ?? campusScopedDashboardHref(href);
 }
 
 export function InRoomAction({href,label,className,semesterPanel,onReturn}:{href:string;label:string;className?:string;semesterPanel?:boolean;onReturn?:()=>void}){

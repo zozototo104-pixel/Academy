@@ -8,6 +8,7 @@ export type CampusReadBinding=Readonly<{
   role:string
   enrolled:readonly Readonly<{programId:string;enrollmentId:string}>[]
   admissions:readonly Readonly<{programId:string|null;admissionId:string}>[]
+  certificates?:readonly Readonly<{programId:string|null;certificateId:string}>[]
   publicProgramIds:readonly string[]
 }>
 type CampusScopeChoice={kind:'account'}|{kind:'programme';programId:string}|{kind:'public';programId?:string}
@@ -18,6 +19,7 @@ export type CampusBoundScope=Readonly<{
   programId?:string
   enrollmentIds:readonly string[]
   admissionIds:readonly string[]
+  certificateIds?:readonly string[]
 }>
 
 /** A token is meaningful only inside the request registry that minted it.
@@ -55,9 +57,12 @@ export function createCampusReadRegistry(binding:CampusReadBinding,options?:{dea
     const admissionIds=choice.kind==='programme'||choice.kind==='account'
       ? [...new Set(verifiedBinding.admissions.filter(row=>choice.kind==='account'||row.programId===programId).map(row=>row.admissionId))].sort()
       : []
-    if(choice.kind==='programme'&&(!programId||(!enrollmentIds.length&&!admissionIds.length)))return undefined
+    const certificateIds=verifiedBinding.certificates!==undefined&&choice.kind!=='public'
+      ? [...new Set(verifiedBinding.certificates.filter(row=>choice.kind==='account'||row.programId===programId).map(row=>row.certificateId))].sort()
+      : undefined
+    if(choice.kind==='programme'&&(!programId||(!enrollmentIds.length&&!admissionIds.length&&!certificateIds?.length)))return undefined
     const descriptor={kind:choice.kind,actorId,role,...(programId?{programId}:{}),
-      enrollmentIds:Object.freeze(enrollmentIds),admissionIds:Object.freeze(admissionIds)}
+      enrollmentIds:Object.freeze(enrollmentIds),admissionIds:Object.freeze(admissionIds),...(certificateIds?{certificateIds:Object.freeze(certificateIds)}:{})}
     const key=JSON.stringify(descriptor)
     const existing=keys.get(key)
     if(existing)return existing

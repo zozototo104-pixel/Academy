@@ -12,7 +12,8 @@ const allowed=new Set<string>(CAMPUS_TOOL_NAMES)
 // This is the initial source-bound migration, not a second staff or AI
 // engine. Later reader groups join after implementing the same contract.
 const boundPilot=new Set<CampusToolName>(['admissions.status','finance.invoices','finance.installments','scholarships.status',
-  'scholarships.offers','programs.catalog','admissions.application_help','support.access_help'])
+  'scholarships.offers','programs.catalog','admissions.application_help','support.access_help','program.progress','program.units',
+  'assignments.list','certificates.status','supervisor.notes','lectures.schedule','thesis.status'])
 const publicTools=new Set<CampusToolName>(['scholarships.offers','programs.catalog','admissions.application_help','support.access_help'])
 const localOperations:Record<string,CampusToolName>={
   'admissions:status':'admissions.status','admissions:cohort-launch':'admissions.cohort_launch',
@@ -42,7 +43,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
     const name=tools[0].name
     return {topic:name.split('.')[0],operation:name,evidence:'server-operation'}
   }}).segments
-  if(segments.length<2)return undefined
+  if(!segments.length)return undefined
   // Bound all positions, including excluded ones, before any read.
   if(segments.length>12)return {overflow:true as const}
   const toolsFor=(segment:CampusRequestSegment,operationText:string):CampusToolCall[]=>{
@@ -64,6 +65,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
   const hasPilot=work.some(w=>w.tools.some(t=>boundPilot.has(t.name)))
   const hasUnbound=work.some(w=>w.tools.some(t=>!boundPilot.has(t.name)))
   if(hasUnbound&&!hasPilot)return undefined
+  if(segments.length===1&&!hasPilot&&segments[0].state!=='excluded')return undefined
   // Staff's aggregate finance is not the student's own invoice ledger.
   if((context.role==='ADMIN'||context.role==='SUPERVISOR')&&work.some(w=>w.tools.some(t=>t.name.startsWith('finance.'))))return undefined
   const registry=createCampusReadRegistry(binding,{deadlineMs})

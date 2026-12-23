@@ -162,6 +162,122 @@ test('explicit financial and exam clarifications do not look like failed replies
     item.history?.length === 1 && item.history[0] === item.previous)).toBe(true)
 })
 
+test.describe('indexed Campus finance follow-up', () => {
+  test.use({ serviceWorkers: 'block' })
+
+  for (const opening of ['قديش مبلغ فاتورتي؟', 'قديش مبلغ فاتورتي، لو تكرمت؟']) {
+    test('uses a fresh read for one verified subject and drops it when scope changes: ' + opening, async ({ page, baseURL }) => {
+      if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL))
+        throw Error('Campus finance fixtures require a loopback preview')
+      const origin = new URL(baseURL).origin
+      const requests: { question: string; programId?: string; previous?: string; history?: string[]; followUpContext?: string }[] = []
+      const reads: { programme: string; cents: number }[] = []
+      const follow = 'طيب قديش؟'
+      const compound = 'قديش فاتورتي وشو صار بقبولي؟'
+      const denied = 'اقرأ فاتورة طالب غيري'
+      const clarify = 'حدد السجل الذي تقصده'
+      let cents = 11100
+      const financePart = () => {
+        reads.push({ programme: 'qa-a', cents })
+        return { index: 1, outcome: 'answer', answer: 'الفاتورة الاصطناعية: ' + (cents / 100).toFixed(2) }
+      }
+
+      await page.route('**/*', route => {
+        const request = route.request()
+        const url = new URL(request.url())
+        if (url.origin !== origin) return route.abort()
+        if (!url.pathname.startsWith('/api/')) return route.continue()
+        if (url.pathname === '/api/auth/me') return route.fulfill({ json: { user: {id:'qa-student', role:'STUDENT'} } })
+        if (url.pathname === '/api/campus/context') return route.fulfill({ json: {
+          role:'STUDENT', name:'طالب اصطناعي', cards:[],
+          programs:[{id:'qa-a', title:'البرنامج أ'}, {id:'qa-b', title:'البرنامج ب'}],
+        } })
+        if (url.pathname === '/api/campus/presence') return route.fulfill({json:{ok:true}})
+        if (url.pathname !== '/api/campus/talk' || request.method() !== 'POST') return route.abort()
+        const payload = request.postDataJSON() as (typeof requests)[number] & { desk: string }
+        requests.push(payload)
+        const base = {desk:payload.desk, source:'records', intent:'unknown', actions:[]}
+        if (payload.question === denied) {
+          return route.fulfill({ status:403, json:{error:'غير مصرح من الحساب الاصطناعي'} })
+        }
+        if (payload.question === compound) {
+          const parts = [financePart(), {index:2, outcome:'answer', answer:'القبول الاصطناعي قيد المراجعة'}]
+          return route.fulfill({json:{...base, outcome:'answer', answer:parts.map(p=>p.answer).join('\n'), parts, contextAmbiguous:true}})
+        }
+        if (payload.programId === 'qa-a' && (payload.question === opening ||
+            (payload.question === follow && payload.previous === opening && !payload.followUpContext))) {
+          const part = financePart()
+          return route.fulfill({json:{...base, outcome:'answer',answer:part.answer,parts:[part],contextAmbiguous:false}})
+        }
+        return route.fulfill({json:{...base, outcome:'clarify',answer:clarify}})
+      })
+
+      await page.addInitScript(() => {
+        const canvas = HTMLCanvasElement.prototype
+        canvas.getContext = new Proxy(canvas.getContext, {
+          apply(target, self, args) {
+            return /webgl/i.test(args[0]) ? null : Reflect.apply(target, self, args)
+          },
+        })
+      })
+      await page.goto('/campus#desk=reception', { waitUntil:'domcontentloaded' })
+      const panel = page.getByRole('region', {name:/^حوار /})
+      const select = async (id: string) => {
+        await panel.getByRole('tab', {name:'خيارات الموظف'}).click()
+        await panel.getByRole('combobox', {name:'اختر البرنامج'}).selectOption(id)
+        await panel.getByRole('tab', {name:'المحادثة'}).click()
+      }
+      const ask = async (question: string, answer: string) => {
+        const sent = page.waitForResponse(response => new URL(response.url()).pathname === '/api/campus/talk' &&
+          response.request().postDataJSON()?.question === question)
+        await panel.getByRole('textbox', {name:'سؤال للدليل'}).fill(question)
+        const send = panel.getByRole('button', {name:'إرسال', exact:true})
+        await send.click()
+        await sent
+        await expect(panel.getByRole('log').getByText(answer).last()).toBeVisible()
+        await expect(panel.getByText('جارٍ تجهيز الرد…', {exact:true})).toHaveCount(0)
+      }
+      const confirmed = (amount: string) => 'الفاتورة الاصطناعية: ' + amount
+      const expectNoInheritance = () => {
+        expect(requests.at(-1)?.previous).toBeUndefined()
+        expect(requests.at(-1)?.history).toBeUndefined()
+      }
+
+      await select('qa-a')
+      await ask(opening, confirmed('111.00'))
+      cents = 22700
+      await ask(follow, confirmed('227.00'))
+      expect(requests.at(-1)).toMatchObject({question:follow,programId:'qa-a',previous:opening,history:[opening]})
+      cents = 23100
+      await ask(follow, confirmed('231.00'))
+      expect(requests.at(-1)).toMatchObject({question:follow,programId:'qa-a',previous:opening,history:[opening]})
+      expect(reads).toEqual([{programme:'qa-a',cents:11100},{programme:'qa-a',cents:22700},{programme:'qa-a',cents:23100}])
+
+      await ask(compound, 'القبول الاصطناعي قيد المراجعة')
+      await ask(follow, clarify)
+      expectNoInheritance()
+      expect(requests.at(-1)?.followUpContext).toBe('ambiguous')
+      expect(reads).toHaveLength(4)
+
+      cents = 34800
+      await ask(opening, confirmed('348.00'))
+      await ask(denied, 'غير مصرح من الحساب الاصطناعي')
+      await ask(follow, clarify)
+      expectNoInheritance()
+      expect(requests.at(-1)?.followUpContext).toBe('ambiguous')
+      expect(reads).toHaveLength(5)
+
+      cents = 46600
+      await ask(opening, confirmed('466.00'))
+      await select('qa-b')
+      await ask(follow, clarify)
+      expect(requests.at(-1)?.programId).toBe('qa-b')
+      expectNoInheritance()
+      expect(reads).toHaveLength(6)
+    })
+  }
+})
+
 test('campus exam record opens only by explicit choice and resets without touching progress', async ({ page, baseURL }) => {
   if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL)) {
     throw new Error('Campus exam fixtures require an explicit loopback URL')
@@ -624,4 +740,62 @@ test('compound reply opens the current clause action only and forgets stale prog
   expect(posted).toEqual(['qa-a','qa-a','qa-b','qa-a','qa-b','qa-b','qa-b'])
   expect(opened).toEqual([path('qa-a')])
   expect(new URL(page.url()).pathname).toBe('/campus')
+})
+
+test.describe('strict Campus programme destination', () => {
+  test.use({ serviceWorkers: 'block' })
+  for (const scenario of ['removed', 'pending-payment', 'matching', 'legacy'] as const) {
+    test('a Campus deep link never falls back from B to A: ' + scenario, async ({ page, baseURL }) => {
+      if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL))
+        throw Error('Programme destination fixtures require a loopback preview')
+      const origin = new URL(baseURL).origin
+      const requested: string[] = []
+      const titleA = 'برنامج ألف اصطناعي'
+      const titleB = 'برنامج باء اصطناعي'
+      const selector = scenario === 'removed' || scenario === 'legacy' ? 'tab=supervision' : 'section=units'
+      const selected = scenario === 'legacy' ? 'qa-a' : 'qa-b'
+      await page.route('**/*', route => {
+        const request = route.request()
+        const url = new URL(request.url())
+        if (url.origin !== origin) return route.abort()
+        if (!url.pathname.startsWith('/api/')) return route.continue()
+        if (request.method() !== 'GET') return route.abort()
+        switch (url.pathname) {
+          case '/api/auth/me': return route.fulfill({json:{user:{id:'qa-student',name:'طالب اصطناعي',role:'STUDENT'}}})
+          case '/api/programs': return route.fulfill({json:{programs:[{id:'qa-a',titleAr:titleA},{id:'qa-b',titleAr:titleB}]}})
+          case '/api/my/enrollments': return route.fulfill({json:{enrollments:[
+            {id:'en-a',programId:'qa-a',status:'ACTIVE'},
+            ...(scenario==='pending-payment'||scenario==='matching'?[{id:'en-b',programId:'qa-b',status:scenario==='matching'?'ACTIVE':'PENDING_PAYMENT'}]:[]),
+          ]}})
+          case '/api/progress': {
+            const id = url.searchParams.get('programId')
+            if (!id) return route.abort()
+            requested.push(id)
+            const title = id === 'qa-a' ? titleA : titleB
+            return route.fulfill({json:{
+              enrollmentId:id==='qa-a'?'en-a':'en-b',status:'ACTIVE',progress:0,completedUnits:[],units:[],semesterExams:[],
+              program:{id,titleAr:title,titleEn:title,hours:60,units:[],books:[],curriculumReadiness:{approved:true}},
+            }})
+          }
+          case '/api/chat': return route.fulfill({json:{messages:[]}})
+          case '/api/assignments': return route.fulfill({json:{assignments:[]}})
+          case '/api/my/learning-cohorts': return route.fulfill({json:{cohorts:[]}})
+          case '/api/notifications': return route.fulfill({json:{notifications:[],unread:0,total:0}})
+          default: return route.abort()
+        }
+      })
+      const marker = scenario === 'legacy' ? '' : '&campusProgramScope=1'
+      await page.goto('/dashboard/program/qa-b?' + selector + marker, {waitUntil:'domcontentloaded'})
+      if (scenario === 'removed' || scenario === 'pending-payment') {
+        await expect(page.getByRole('alert').filter({hasText:'لا يمكن فتح البرنامج المحدد'})).toBeVisible()
+        expect(requested).toEqual([])
+        await expect(page.getByText(titleA,{exact:true})).toHaveCount(0)
+      } else {
+        await expect.poll(() => [...new Set(requested)]).toEqual([selected])
+        await expect(page.getByText(scenario==='legacy'?titleA:titleB,{exact:true}).first()).toBeVisible()
+        await expect(page.getByText('لا يمكن فتح البرنامج المحدد',{exact:false})).toHaveCount(0)
+      }
+      expect(new URL(page.url()).pathname).toBe('/dashboard/program/qa-b')
+    })
+  }
 })

@@ -127,3 +127,11 @@ test('official transcript link preserves a single selected programme without acc
     'https://example.invalid/dashboard?tab=transcript',
   ]) expect(serviceSource(href)).toBeNull()
 })
+
+test('campus units and supervision keep an explicit strict programme inside the dashboard', () => {
+  expect(serviceSource('/dashboard/program/qa-b?section=units')).toBe('/dashboard/program/qa-b?section=units&campusProgramScope=1')
+  expect(serviceSource('/dashboard/program/qa-b?tab=supervision')).toBe('/dashboard/program/qa-b?tab=supervision&campusProgramScope=1')
+  expect(serviceSource('/dashboard/program/qa-b?tab=thesis')).toBe('/campus/counter/thesis?programId=qa-b')
+  expect(serviceSource('/dashboard/program/qa-b?tab=lectures')).toBe('/campus/lectures/qa-b')
+  expect(serviceSource('/dashboard/program/qa-b?section=assignments')).toBe('/campus/work/qa-b/assignments')
+})

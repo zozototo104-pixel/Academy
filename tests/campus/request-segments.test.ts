@@ -201,3 +201,41 @@ test('style-only modifiers do not invent another semantic request or swallow rea
   expect(campusRequestSegments('لو سمحت').segments.map(s=>s.state)).toEqual(['clarify'])
   expect(campusRequestSegments('كم فاتورتي، لو سمحت، كم قيمة إعفائي؟').segments.map(s=>s.state)).toEqual(['resolved','resolved'])
 })
+
+test('negation scope spans a disjunction while compound politeness does not become a request',()=>{
+  for(const [negative,positive] of [
+    ['من دون فاتورة أو قسط، مش طالب الكشف المالي','شو صار بقبولي'],
+    ['بلا منح أو فواتير','شو وضع وثائقي'],
+    ['لا أريد القسط أو فاتورتي','كم قيمة منحتي'],
+  ]){
+    const neg=campusRequestSegments(negative)
+    expect(neg.complete,negative).toBeTrue()
+    expect(neg.segments.every(s=>s.state==='excluded'),negative).toBeTrue()
+    const mixed=campusRequestSegments(negative+'، بس '+positive)
+    expect(mixed.segments.slice(0,-1).every(s=>s.state==='excluded'),negative).toBeTrue()
+    expect(mixed.segments.at(-1)?.state,positive).toBe('resolved')
+  }
+  for(const q of ['كم قيمة فاتورتي','شو وضع وثائقي','شو منحتي']){
+    const baseline=campusRequestSegments(q)
+    for(const adjunct of ['بشكل مختصر لو تكرمت','لو تكرمت بشكل مبسط','بدقة من فضلك','باختصار إذا سمحت']){
+      const actual=campusRequestSegments(q+'، '+adjunct+'؟')
+      expect(actual.segments.map(s=>[s.state,s.operation]),q+' '+adjunct).toEqual(baseline.segments.map(s=>[s.state,s.operation]))
+      expect(actual.complete).toBe(baseline.complete)
+    }
+  }
+  expect(campusRequestSegments('بشكل مختصر لو تكرمت').segments[0].state).toBe('clarify')
+  expect(campusRequestSegments('كم فاتورتي، لو تكرمت بشكل مختصر، والموضوع الثاني؟').segments.map(s=>s.state)).toEqual(['resolved','clarify'])
+})
+
+test('contrast permits an independently resolved nominal or imperative and style can attach to exclusions',()=>{
+  for(const q of ['بدون أقساط، بس فاتورتي','بلا منح، لكن تقدمي','بلا فاتورة، لكن أعرض كشف درجاتي']){
+    const r=campusRequestSegments(q)
+    expect(r.segments.map(s=>s.state),q).toEqual(['excluded','resolved'])
+  }
+  for(const q of ['لا أريد قسط، باختصار لو تكرمت','كم فاتورتي، بلا قسط، باختصار لو تكرمت']){
+    const r=campusRequestSegments(q)
+    expect(r.complete,q).toBeTrue()
+    expect(r.segments.at(-1)?.state).toBe('excluded')
+    expect(r.segments.at(-1)?.evidence).toContain('style-suffix')
+  }
+})
