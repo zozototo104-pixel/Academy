@@ -1,3 +1,5 @@
+import {campusEnrollmentProgramState,campusApplicationProgramState,campusOwnWaitingReservation} from './campus-account-program-state'
+import {confirmedWaitingStart} from './campus-cohort-reservation'
 import {campusStaffCountIntent,campusAdminCountFields} from './campus-admin-fields'
 import {campusSupervisorCountFields} from './campus-supervisor-fields'
 import {campusActorEmailDigest,campusSupervisorRosterDigest,type CampusReadBinding} from './campus-read-binding'
@@ -202,20 +204,6 @@ async function modeCards(offers: CampusCard[], ownCohorts?: ReadonlyMap<string, 
         start ? 'موعد الدفعة ' + date.format(start) : '', seats].filter(Boolean).join(' · '),
       label: 'أنماط الدراسة والدفعة', href: offer.href }
   })
-}
-
-type CampusWaitingCohort = {
-  plan: { revision: number; status: string; teachingMode: string; program: { active: boolean }; supervisor: { role: string; status: string } }
-  cohort: { programId: string; planRevision: number; status: string; scheduledStartAt: Date | null; activatedAt: Date | null } | null
-}
-
-function confirmedWaitingStart(waiting: CampusWaitingCohort | null, programId: string): Date | null {
-  const plan = waiting?.plan
-  const cohort = waiting?.cohort
-  if (!cohort || cohort.programId !== programId || cohort.activatedAt || cohort.status !== 'SCHEDULE_APPROVED' ||
-      !plan || plan.status !== 'APPROVED' || plan.teachingMode === 'SELF_STUDY' || plan.revision !== cohort.planRevision ||
-      !plan.program.active || plan.supervisor.role !== 'SUPERVISOR' || plan.supervisor.status !== 'ACTIVE') return null
-  return cohort.scheduledStartAt
 }
 
 async function readPersonalMeetingSchedule(userId: string, now: Date, time: Intl.DateTimeFormat): Promise<ScheduleEntry[] | null> {
@@ -549,7 +537,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       programs.push({ id, title, supervisor: null, applicantOnly: true, state: 'unpaid' })
       continue
     }
-    const entry: CampusProgram = { id, title, researchRequired:requirements.get(enrollment.id), supervisor: null, state: archive ?? 'active', study: canModifyEnrollmentStudy(enrollment) }
+    const entry: CampusProgram = { id, title, researchRequired:requirements.get(enrollment.id), supervisor: null, state: campusEnrollmentProgramState(enrollment,now), study: canModifyEnrollmentStudy(enrollment) }
     // Half-active phases carry one explicit meaning everywhere (door, desk,
     // greeting): registered and supervised, but unit study is not open.
     if (!archive && enrollment.status !== 'ACTIVE') entry.note =
@@ -713,11 +701,10 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     if (app.programId && !programs.some(p => p.id === app.programId)) {
       programs.push({ id: app.programId, title: app.program, supervisor: null, applicantOnly: true, note: app.status === 'DOCUMENTS_NEED_REPLACEMENT' ? 'مطلوب استبدال مستندات في طلب القبول. راجع مكتب القبول لاستبدالها.' : ['CERTIFIED','RESULT_APPROVED','SCHEDULED','THESIS','SUPERVISOR_ASSIGNED'].includes(app.status)
         ? applicationLabels[app.status] + ' · لا يظهر تسجيل دراسي مرتبط بهذا الطلب. راجع حالة الطلب مع الإدارة.' : undefined,
-        state: app.status === 'REJECTED' ? 'rejected' : app.status === 'AWAITING_FEE' || app.status === 'AWAITING_TUITION' ? 'unpaid' : 'pending', studyMode: parseStudentStudyMode(app.studyModeChoice) ?? undefined })
+        state: campusApplicationProgramState(app.status), studyMode: parseStudentStudyMode(app.studyModeChoice) ?? undefined })
     }
     const waiting = app.learningWaitingRegistration
-    const reserved = waiting && waiting.userId === user.id && waiting.programId === app.programId &&
-      !waiting.activatedAt && !waiting.releasedAt && app.status === 'AWAITING_TUITION'
+    const reserved = campusOwnWaitingReservation(app,user.id)
     const applicant = programs.find(p => p.id === app.programId && p.applicantOnly)
     const prePlan = waitingRead?.proposed.get(app.id)
     // Pre-plan human waiting is waiting, not unpaid: the door must say

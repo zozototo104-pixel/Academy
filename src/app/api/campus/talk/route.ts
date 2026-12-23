@@ -71,7 +71,7 @@ export async function POST(request: NextRequest) {
     let readBinding:CampusReadBinding|undefined
     // Bind the verified account on single and compound requests; adding
     // a polite suffix must never switch scientific/source authority.
-    const { context, reply: baseReply } = await supervisorRecords(request,query,previous,
+    const { context, reply: baseReply, minimalBinding } = await supervisorRecords(request,query,previous,
       binding=>{readBinding=binding})
     if (!baseReply) {
       return NextResponse.json({ error: 'هذا البرنامج غير متاح في جلستك. حدّث المقر واختر برنامجًا من القائمة.' }, { status: 403, headers })
@@ -93,6 +93,8 @@ export async function POST(request: NextRequest) {
         }else{prior.registry.dispose();ambiguousBoundTopic=true}
       }else if(prior?.overflow)ambiguousBoundTopic=true
     }
+    if(minimalBinding&&!orderedPlan)return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
+      answer:'حدّد حالة الحساب أو البرنامج أو الدفعة التي تقصدها حتى أتحقق من السجل.',actions:[]},{headers})
     if(orderedPlan?.overflow)return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
       answer:'قسّم سؤالك إلى عدد أقل من الأجزاء حتى أتحقق من كل مصدر دون إسقاط شيء.',actions:[]},{headers})
     if(orderedPlan&&!orderedPlan.overflow)orderedRegistry=orderedPlan.registry
@@ -130,7 +132,7 @@ export async function POST(request: NextRequest) {
           ? 'تقصد مبلغ فاتورة، ولا المتبقي من خطة الرسوم؟'
           : 'متبقي من شو بالضبط: الرسوم، وحدات الدراسة، موعد، أو شيء ثاني؟', actions: [] }, { headers })
     }
-    if (context.role === 'STUDENT' && requestPlan.complete &&
+    if (!orderedPlan && context.role === 'STUDENT' && requestPlan.complete &&
         requestPlan.clauses.length === 1 && requestPlan.clauses[0].operation === 'cohort-launch') {
       const selected = query.programId ? context.programs.find(p => p.id === query.programId)
         : context.programs.length === 1 ? context.programs[0] : undefined
@@ -235,6 +237,7 @@ export async function POST(request: NextRequest) {
       financeAccessDenied:boolean
       displayedExams:typeof displayedExams
       libraryEntitled?:boolean
+      cohortStartsAt?:string
     }
     const readEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
     function officialToolReader(args:{
@@ -309,7 +312,7 @@ export async function POST(request: NextRequest) {
           })
         : []
       const adapter = financeFocus || focusedStaffInvoices || directorInquiry ||
-        (plan.strictSource&&!plan.tools.every(tool=>tool.name==='account.context')) ? [] : typedFactsFromAuthorizedReply(reply, plan)
+        plan.strictSource ? [] : typedFactsFromAuthorizedReply(reply, plan)
       const wantsExams = !!query.programId && !plan.excluded.includes('exams') &&
         plan.tools.some(tool => tool.name.startsWith('exams.'))
       const wantsSupport = !plan.excluded.includes('support') &&
@@ -419,7 +422,12 @@ export async function POST(request: NextRequest) {
       // degree named with no specialization passes its category
       // for the same pre-limit filter; a generic question
       // extracts neither and keeps the open list.
-      const cohortFacts = wantsCohortLaunch ? [campusCohortLaunchFact(context, query.programId)] : []
+      const cohortFacts = wantsCohortLaunch ? plan.strictSource&&boundScope
+        ? await import('@/lib/campus-bound-cohort').then(async m=>{const current=await m.readBoundCohortLaunch(boundScope);if(current.status==='approved')effects.cohortStartsAt=current.startsAt;return m.boundCohortLaunchToFacts(current)})
+        : [campusCohortLaunchFact(context, query.programId)] : []
+      const accountFacts = plan.strictSource&&boundScope&&plan.tools.some(tool=>tool.name==='account.context')
+        ? await import('@/lib/campus-account-status').then(m=>m.readBoundCampusAccount(boundScope,context))
+        : []
       const catalogFocus = wantsCatalog && !boundScope?.programId ? catalogFocusTitles(query.question) : []
       const catalogCategories = wantsCatalog && !boundScope?.programId ? catalogFocusCategories(query.question) : []
       const catalogFacts = wantsCatalog
@@ -757,7 +765,7 @@ export async function POST(request: NextRequest) {
         return [...groups.flat(),...(ids.length>8?[{type:'academic_transcript',source,tool,value:'هذه بعض البرامج؛ افتح السجل الأكاديمي لعرض الباقي.'}]:[])]
       })().catch(()=>[{type:'academic_transcript',source:'official-transcript',tool:{name:'academic-record.transcript' as const},outcome:'unavailable' as const,value:'تعذّرت قراءة السجل الأكاديمي الآن.'}]):[]
       if(wantsTraining||wantsTranscript)base=base.filter(fact=>fact.type!=='authorized_record')
-      const officialFacts = [...procedureFacts, ...trainingFacts, ...transcriptFacts, ...cohortFacts, ...publicGrantFacts, ...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...directorFacts, ...semesterFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
+      const officialFacts = [...accountFacts,...procedureFacts, ...trainingFacts, ...transcriptFacts, ...cohortFacts, ...publicGrantFacts, ...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...directorFacts, ...semesterFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
       // An unmatched-service base line («ما طابقت سؤالك») must not
       // ride under real official facts that answer the question.
       const agendaOnly = todayFacts.length > 0 && plan.tools.every(tool => tool.name === 'today.tasks')
@@ -868,6 +876,21 @@ export async function POST(request: NextRequest) {
               if(current.status!=='ok'||JSON.stringify(fields.flatMap(field=>typeof current.counts[field]==='number'?['ضمن إشرافك الحالي: '+current.counts[field]+' '+supervisorCountLabels[field]]:[]))!==JSON.stringify(available.map(f=>f.value)))
                 return {outcome:'unavailable',reason:'تغيّر نطاق المحاضرات أو تعذّر التحقق منه؛ أعد السؤال.'}
             }
+          })
+        }
+        if(exactOutcome==='answer'&&invocation.tool.name==='account.context'){
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
+            const state=await import('@/lib/campus-account-status').then(m=>m.verifyCampusAccountScope(scope,available.map(f=>f.value)))
+            if(state!=='allowed')return {outcome:state,reason:'لم تعد حالة الحساب أو ارتباط سجله مؤكدة؛ أعد السؤال.'}
+          })
+        }
+        if(exactOutcome==='answer'&&invocation.tool.name==='admissions.cohort_launch'){
+          const startsAt=localEffects.cohortStartsAt
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
+            const module=await import('@/lib/campus-bound-cohort')
+            const fresh=await module.readBoundCohortLaunch(scope)
+            if(fresh.status==='not_accessible')return {outcome:'denied',reason:'لم تعد صلاحية حجز الدفعة متاحة.'}
+            if(fresh.status!=='approved'||!startsAt||fresh.startsAt!==startsAt)return {outcome:'unavailable',reason:'تغيّر موعد الدفعة أو تعذّر التحقق منه؛ أعد السؤال.'}
           })
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='academic-record.transcript'){

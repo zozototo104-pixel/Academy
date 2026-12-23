@@ -1,3 +1,6 @@
+import {campusRequestParts,campusRequestPlan} from './campus-request-plan'
+import {campusAccountInquiry} from './campus-account-inquiry'
+import {readCampusAccountContext} from './campus-account-status'
 import { normalizeExamWording } from './supervisor-record-question'
 import { gradeReviewLines } from '@/components/campus/campus-academic'
 import { asksExamRecord, asksGradeReview } from '@/lib/campus-intents'
@@ -13,6 +16,19 @@ export async function supervisorRecords(request:NextRequest, query:Question, pre
     /محاول|امتحان|اختبار/.test(previous) && !/فاتور|منح|تقسيط|وحدات|واجب|برنامج/.test(previous) &&
     /^(?:طيب\s+)?كم (?:بقي|تبقى|تبقي|باقي|ضايل) لي[؟?!. ]*$/.test(question)
   query={...query,question:attemptsFollowUp?'كم محاولة بقيت لي؟':question}
+  // Account/own-cohort questions do not require a finance or certificate
+  // dashboard to load, including a compound request with an independently
+  // bound invoice/application part. Other established service routes retain
+  // their original context until their minimal planner binding is ready.
+  const parts=campusRequestParts(query.question)
+  const plans=parts.map(p=>({identity:campusAccountInquiry(p),plan:campusRequestPlan(p)}))
+  if(onReadBinding&&plans.some(p=>p.identity||p.plan.clauses.some(c=>c.operation==='cohort-launch'))&&
+      plans.every(p=>p.identity||p.plan.clauses.length>0&&p.plan.clauses.every(c=>['cohort-launch','invoice','installments','status','excluded'].includes(c.operation)&&
+        ['admissions','finance'].includes(c.topic)||c.operation==='excluded'))){
+    const {context,binding}=await readCampusAccountContext()
+    onReadBinding(binding)
+    return {context,reply:{desk:query.desk,intent:'unknown' as const,answer:'',actions:[]},minimalBinding:true}
+  }
   const context = await readCampusContext(query.programId, asksExamRecord(query.question), /واجب|تكليف/.test(query.question), query.question, false, undefined, undefined,onReadBinding)
   if (context.role==='STUDENT' && asksGradeReview(query.question)) {
     const selected = query.programId ? context.programs.find(p=>p.id===query.programId)

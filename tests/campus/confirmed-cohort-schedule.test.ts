@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import {confirmedWaitingStart} from '../../src/lib/campus-cohort-reservation'
 import { answerCampusQuestion } from '../../src/lib/campus-talk'
 
 const source = readFileSync('src/lib/campus-context.ts', 'utf8')
@@ -49,8 +50,7 @@ test('public schedule cannot impersonate the awaiting student’s own cohort', a
 })
 
 test('an owned reservation must also have a current plan and an active assigned supervisor', () => {
-  const read = new Function(js + '\nreturn confirmedWaitingStart')
-    () as (waiting: unknown, programId: string) => Date | null
+  const read = confirmedWaitingStart
   const waitingPlan = { revision: 2, status: 'APPROVED', teachingMode: 'HUMAN_LED', program: { active: true },
     supervisor: { role: 'SUPERVISOR', status: 'ACTIVE' } }
   expect(read({ plan: waitingPlan, cohort: row }, 'p1')).toEqual(start)
