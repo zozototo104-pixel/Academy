@@ -112,3 +112,43 @@ test('unresolved card wording gets bounded source candidates, not a keyword answ
   `],{cwd:process.cwd(),stderr:'pipe'})
   expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
 })
+
+test('a requested source token is explicitly required among candidates and omission fails closed without retry',()=>{
+  const p=Bun.spawnSync([process.execPath,'-e',String.raw`
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let calls=0,omit=true
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++
+      const required=opts.history[0].text.match(/حقيقة invoice_status من مصدر رسمي: (\{\{F\d+\}\})/)
+      const candidate=opts.history[0].text.match(/حقيقة installment_status من مصدر رسمي: (\{\{F\d+\}\})/)
+      assert.ok(required&&candidate)
+      assert.match(opts.system,/الرموز اللازمة للشقوق الصريحة/)
+      assert.ok(opts.system.includes(required[1]))
+      assert.ok(!opts.system.includes(candidate[1]))
+      return 'من سجلك '+(omit?candidate[1]:required[1])
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const question='كم قيمة فاتورتي؟ وشو قصة الإجراء الثاني؟'
+    const run=()=>composeCampusReply({desk:'finance-scholarships',question},
+      {desk:'finance-scholarships',intent:'unknown',answer:'',actions:[]},undefined,
+      {serverFirst:true,askerRole:'STUDENT',toolExecutor:async plan=>{
+        assert.ok(plan.tools.some(t=>t.name==='finance.invoices'))
+        return [
+          {type:'invoice_status',source:'official-finance-record',value:'قيمة أولى مؤكدة'},
+          {type:'installment_status',source:'official-installment-record',value:'قيمة اختيارية أخرى'}
+        ]
+      }})
+    const bad=await run()
+    assert.equal(calls,1);assert.equal(bad.source,'records')
+    assert.doesNotMatch(bad.answer,/قيمة اختيارية أخرى/)
+    omit=false;calls=0
+    const good=await run()
+    assert.equal(calls,1);assert.equal(good.source,'ai')
+    assert.match(good.answer,/قيمة أولى مؤكدة/);assert.doesNotMatch(good.answer,/قيمة اختيارية أخرى/)
+  `],{cwd:process.cwd(),stderr:'pipe'})
+  if(p.exitCode)throw new Error(p.stderr.toString())
+  expect(p.exitCode).toBe(0)
+  expect(p.stderr.toString()).toContain('token_rejected')
+})

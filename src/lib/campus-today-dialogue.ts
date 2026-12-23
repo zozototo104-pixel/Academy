@@ -55,7 +55,7 @@ export async function agendaFacts(read:()=>Promise<Response>, programId?:string|
   const response = await read()
   const fact = (type:string,value:string) => ({type,value,source:'campus-today'})
   if (response.status === 401 || response.status === 403)
-    return [fact('today_access','عرض المهام يتطلب حسابًا مؤهلًا ومسجّل الدخول.')]
+    return [{...fact('today_access','عرض المهام غير متاح من جلستك الحالية؛ يلزم حساب مؤهل.'),outcome:'denied'}]
   if (!response.ok) throw new Error('today_unavailable')
   const data = await response.json()
   const at = Date.parse(data?.checkedAt)

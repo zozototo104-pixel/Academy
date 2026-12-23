@@ -14,7 +14,7 @@ import type { StudentExamFact } from './student-exam-summary'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from './campus-reply-timeout'
 import { CAMPUS_REPLY_PARTS_LIMIT, type CampusReplyOutcome, type CampusReplyPart } from './campus-dialogue-contract'
 import { projectCampusLanguage } from './campus-semantic-language'
-import { CAMPUS_STAFF_DATA_MAP, staffReferralFact } from './campus-staff-data-map'
+import { CAMPUS_STAFF_DATA_MAP, staffCardAllowsCandidate, staffReferralFact } from './campus-staff-data-map'
 
 type Reply = NonNullable<ReturnType<typeof answerCampusQuestion>>
 const specialists: Record<Question['desk'], PlatformAgentKind> = {
@@ -167,7 +167,18 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
   ).test(query.question)
   const excluded = new Set(domainTerms
     .filter(([d, term]) => d !== 'program' && refusal(term)).map(([d]) => d))
-  for (const clause of request.clauses) if (clause.operation === 'excluded') excluded.add(clause.topic)
+  // Explicit refusal targets an operation if the clause names one,
+  // not every reader in that domain. A separate broad refusal still wins.
+  const scopeTools={scholarships:{status:'scholarships.status',offers:'scholarships.offers'},
+    finance:{invoice:'finance.invoices',installments:'finance.installments'},
+    program:{progress:'program.progress',units:'program.units'}} as Record<string,Record<string,string>>
+  const exclusions=request.clauses.filter(clause=>clause.operation==='excluded')
+  for(const clause of exclusions) {
+    const tool=clause.excludedOperation&&scopeTools[clause.topic]?.[clause.excludedOperation]
+    if(!tool) { excluded.add(clause.topic);continue }
+    if(!exclusions.some(other=>other.topic===clause.topic&&!other.excludedOperation)) excluded.delete(clause.topic)
+    excluded.add(tool)
+  }
   // Progress and units are separate tools: refusing one («ما بدي الوحدات،
   // بس بدي التقدم») must not delete the other when it is requested.
   if (refusal(/وحدات|وحدة|منهج/)) excluded.add('program.units')
@@ -302,6 +313,7 @@ function mandatoryTools(query: Question, reply: Reply,
     else if (clause.operation === 'access-guidance') add('support.access_help')
     else if (clause.operation === 'invoice' && askerRole !== 'ADMIN' && askerRole !== 'SUPERVISOR')
       add('finance.invoices')
+    else if (clause.operation==='installments' && askerRole!=='ADMIN' && askerRole!=='SUPERVISOR') add('finance.installments')
     else if (clause.operation === 'cohort-launch' && (!askerRole || askerRole === 'STUDENT')) add('admissions.cohort_launch')
     else if (clause.operation === 'schedule') add('lectures.schedule')
     else if (clause.operation === 'progress') add('program.progress')
@@ -488,11 +500,9 @@ function serverCardReadPlan(query: Question, reply: Reply,
   const cardNames=explicit.length
     ? CAMPUS_STAFF_DATA_MAP.flatMap(entry=>entry.tools.filter(name=>domains.has(toolDomain(name))))
     : card?.tools??[]
-  const publicReaders = new Set<string>(['programs.catalog','scholarships.offers'])
-  const studentReaders = new Set<string>(['admissions.status','admissions.cohort_launch','finance.invoices','finance.installments','scholarships.status'])
   const candidates=cardNames.filter((name):name is CampusToolName=>
     (CAMPUS_TOOL_NAMES as readonly string[]).includes(name) &&
-    (publicReaders.has(name) || askerRole==='STUDENT' && studentReaders.has(name)) &&
+    staffCardAllowsCandidate(name,askerRole) &&
     !representation.excluded.includes(toolDomain(name)) && !representation.excluded.includes(name))
       .map(name=>({name}))
   const tools=[...explicit,...candidates.filter(candidate=>!explicit.some(tool=>tool.name===candidate.name))]
@@ -2423,7 +2433,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       }
       typedFacts = retrieved.filter(fact =>
         fact?.value?.trim() && fact?.source?.trim() &&
-        !(signedIn && fact.type === 'today_access') &&
+        !(signedIn && fact.type === 'today_access' && !options.serverFirst) &&
         !semanticPlan.excluded.includes(factDomain(fact.type)))
       if (representation.request.complete) {
         const order = representation.request.clauses.filter(clause => clause.operation !== 'excluded')
@@ -2607,6 +2617,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     const system = (catalogReply ? buildPlatformAgentSystem(agent, catalog) + '\n' : '') + [
       'أنت في مقر الأكاديمية في مكتب ' + office.role + ' ومهمتك ' + office.specialty + '.',
       responsibilities[reply.desk],
+      ...(options.serverFirst && identityCode ? ['سياق الجلسة الموثق برموز فقط: '+(waitingStudent?'waiting-student؛ ':'')+identityCode]:[]),
       'مهمتك الوحيدة: صياغة جواب واحد طبيعي هو الرد الظاهر الوحيد للسائل، مربوط بسؤاله هو وببيانات المنصة وحسابه هو كما في الحقائق المزودة.',
       'جاوب على أجزاء السؤال فقط وبترتيبها، واحترم النفي إن وجد، وابدأ بالجواب مباشرة بلا تقديم نفسك وبلا عنوان برنامج وبلا عناوين مثل شرح إضافي أو من إدارة المكتب.',
       ...(mixedSourceParts.length?['هناك أجزاء تعذّرت أو لم يُسمح بقراءتها. الخادم يعرض نتيجتها الصريحة مستقلًا. صغ جوابًا فقط للحقائق المرفقة، ولا تدّعِ نجاح بقية الأجزاء.']:[]),
@@ -2645,7 +2656,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       let composed = ''
       try {
         composed = (await textAiComplete({
-          system: system + (cardCandidates ? '\nاختر الرموز المناسبة مرة واحدة فقط، أو استوضح بوضوح.' : '\nالرموز المطلوبة كلها مرة واحدة: ' + required.join(' ')) +
+          system: system + (cardCandidates ? (required.length?'\nالرموز اللازمة للشقوق الصريحة، استخدم كلًا منها مرة واحدة: '+required.join(' ')+'؛ بقية الرموز اختيارية حسب السؤال.':'\nاختر الرموز المناسبة مرة واحدة فقط، أو استوضح بوضوح.') : '\nالرموز المطلوبة كلها مرة واحدة: ' + required.join(' ')) +
             (prior ? '\nموضوع السؤال السابق فقط: ' + prior : '') +
             (attempt ? '\nمحاولة ثانية: التزم حرفيًا بالحقائق والرموز، جواب أقصر، بلا أي رقم أو رابط أو عنوان.' : ''),
           history: [{ role: 'user', text: 'سؤال السائل: ' + maskedQuestion +

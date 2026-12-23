@@ -1,11 +1,12 @@
 /** Closed local intent projection. Clause text is used here only and never
  * sent to the provider. Only the official reader resolves owner/record IDs. */
 export type CampusRequestTopic = 'admissions' | 'support' | 'scholarships' | 'finance' | 'lectures' | 'program'
-export type CampusRequestOperation = 'status' | 'offers' | 'access-guidance' | 'application-guidance' | 'invoice' | 'schedule' | 'cohort-launch' | 'progress' | 'excluded'
+export type CampusRequestOperation = 'status' | 'offers' | 'access-guidance' | 'application-guidance' | 'invoice' | 'schedule' | 'cohort-launch' | 'progress' | 'installments' | 'units' | 'excluded'
 export type CampusRequestClause = {
   topic: CampusRequestTopic
   operation: CampusRequestOperation
   relation?: 'previous-topic'
+  excludedOperation?: Exclude<CampusRequestOperation,'excluded'>
 }
 export type CampusRequestPlan = {
   clauses: CampusRequestClause[]
@@ -19,9 +20,9 @@ const terms: Record<CampusRequestTopic, RegExp> = {
   admissions: /التحاق|قبول|وثائق|مستند|اوراق|(?:ال)?ورق|دفعتي|دفعتنا|الدفعه|الفوج/,
   support: /تذكر[هة]|(?:طلب|طلبات) الدعم|بلاغ الدعم/,
   scholarships: /منح|اعفا/,
-  finance: /فاتور|فواتير|دفع|سداد|قسط|رسوم/,
+  finance: /فاتور|فواتير|دفع|سداد|قسط|اقساط|تقسيط|رسوم/,
   lectures: /محاضر/,
-  program: /خط[هة] (?:ال)?دراس[هة]|تقدمي/,
+  program: /خط[هة] (?:ال)?دراس[هة]|تقدم|وحدات|وحد[هة]|منهج/,
 }
 const status = /حال[هة]|شو صار|ايش صار|وين وصل|شو وضع|ناقص|كامل|مكتمل|وصل|تبديل|استبدال/
 const personal = /تبعي|بتاعي|الخاص بي|فتحتها|فتحت هال|رفعتها|قدمتها|المرفوع/
@@ -57,6 +58,11 @@ function readHint(part: string): ReadHint | undefined {
   if (/فاتور/.test(part) && /كم|قديش|قيم[هة]|مبلغ|رقم|فاتورتي|اصدار|صدرت/.test(part) &&
       !/استحق|موعد السداد|اليوم|متبقي الخطة|خط[هة] الرسوم/.test(part))
     return { topic: 'finance', operation: 'invoice' }
+  if (/(?:^|\s)(?:دفعت|سددت|دفعنا|سددنا)(?:$|\s|[؟?])/.test(part) &&
+      /كم|قديش|كام|هل|شو|ايش/.test(part))
+    return {topic:'finance',operation:'invoice'}
+  if (/قسط|اقساط|تقسيط/.test(part) && /كم|قديش|باقي|ضايل|متبقي|حال[هة]|وضع/.test(part) && !/فاتور/.test(part))
+    return {topic:'finance',operation:'installments'}
   // Cohort launch is the learner's reservation, not a lecture calendar
   // or the date of an application. The route binds it to the chosen program.
   const cohortSubject = /(?:الدفعه|دفعتي|دفعتنا|الفوج|فوجي|فوجنا)/
@@ -68,7 +74,7 @@ function readHint(part: string): ReadHint | undefined {
     return { topic: 'admissions', operation: 'cohort-launch' }
   if (/محاضرتي|محاضراتي|الدفعة تبعتي/.test(part) && /موعد|امتى|امتي|متى|متي|جدول|الجا[ييةه]/.test(part))
     return { topic: 'lectures', operation: 'schedule' }
-  if (terms.program.test(part) && /كم|قديش|باقي|ضايل|متبقي|وصلت|شو وضع/.test(part))
+  if (/خط[هة] (?:ال)?دراس[هة]|تقدمي/.test(part) && /كم|قديش|باقي|ضايل|متبقي|وصلت|شو وضع/.test(part))
     return { topic: 'program', operation: 'progress' }
   // Do not treat someone else's ticket or a request for instructions as
   // a personal read. The official reader still enforces ownership.
@@ -92,7 +98,7 @@ function readHint(part: string): ReadHint | undefined {
 // meaningful noun-first request. Do not split every word starting with و:
 // the word may be a record noun, or a continuation of the same request.
 export function campusRequestParts(text: string): string[] {
-  const explicit = normalize(text).split(/[؟?،,؛;]+|\s+و(?=(?:شو|ايش|كم|قديش|كام|متى|متي|امتى|امتي|كيف|بدي|هل|وين|ليش|اين|وبدي)\s)/)
+  const explicit = normalize(text).split(/[؟?،,؛;!…]+|\.(?=\s|$)|\s+و(?=(?:شو|ايش|كم|قديش|كام|متى|متي|امتى|امتي|كيف|بدي|هل|وين|ليش|اين|وبدي)\s)/)
     .map(x => x.trim()).filter(Boolean)
   const memo = new Map<string, string[]>()
   const split = (part: string): string[] => {
@@ -118,6 +124,23 @@ export function campusRequestParts(text: string): string[] {
   return explicit.flatMap(split)
 }
 
+
+function operationOfRefusal(topic:CampusRequestTopic,part:string):Exclude<CampusRequestOperation,'excluded'>|undefined {
+  if(topic==='scholarships') {
+    const personal=campusScholarshipScopes(part).personal
+    const publicOffer=/(?:عروض|متاح|متوفر|مفتوح|معروض|مطروح|عامه)/.test(part)
+    if(personal!==publicOffer)return personal?'status':'offers'
+  }
+  if(topic==='finance'){
+    const invoice=/فاتور|فواتير/.test(part),installments=/قسط|اقساط|تقسيط/.test(part)
+    if(invoice!==installments)return invoice?'invoice':'installments'
+  }
+  if(topic==='program'){
+    const progress=/تقدم|خط[هة] (?:ال)?دراس[هة]/.test(part),units=/وحدات|وحد[هة]|منهج/.test(part)
+    if(progress!==units)return progress?'progress':'units'
+  }
+}
+
 function explicitParts(text: string): CampusRequestPlan {
   const parts = campusRequestParts(text)
   const clauses: CampusRequestClause[] = []
@@ -129,7 +152,10 @@ function explicitParts(text: string): CampusRequestPlan {
         !/^(?:مش عارف|مش فاهم|مش متاكد|مش قادر)/.test(part)) {
       const excluded = (Object.keys(terms) as CampusRequestTopic[]).filter(k => terms[k].test(part))
       if (!excluded.length) complete = false
-      clauses.push(...excluded.map(topic => ({ topic, operation: 'excluded' as const })))
+      clauses.push(...excluded.map(topic => {
+        const excludedOperation=operationOfRefusal(topic,part)
+        return {topic,operation:'excluded' as const,...(excludedOperation?{excludedOperation}:{})}
+      }))
     } else {
       const hint = readHint(part)
       if (hint) {
@@ -148,7 +174,7 @@ function explicitParts(text: string): CampusRequestPlan {
     }
   }
   return { clauses: clauses.filter((clause, index) =>
-    clauses.findIndex(x => x.topic === clause.topic && x.operation === clause.operation) === index), complete }
+    clauses.findIndex(x => x.topic === clause.topic && x.operation === clause.operation && x.excludedOperation===clause.excludedOperation) === index), complete }
 }
 
 export function campusRequestPlan(question: string, previous?: string): CampusRequestPlan {

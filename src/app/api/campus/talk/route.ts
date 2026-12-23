@@ -65,9 +65,12 @@ export async function POST(request: NextRequest) {
     // program from the desk name alone. A known antecedent may be resolved.
     const antecedentPlan = antecedent ? campusRequestPlan(antecedent) : null
     const priorTargets = antecedentPlan?.clauses.filter(c => c.operation !== 'excluded') ?? []
+    const antecedentFinance = antecedent ? campusFinanceFocus(antecedent,undefined,false) : undefined
+    const singleFinancialReference = antecedentFinance && !['clarify','invoice-and-plan'].includes(antecedentFinance) ||
+      Boolean(antecedent && (context.role==='ADMIN'||context.role==='SUPERVISOR') && staffInvoiceOnly(antecedent))
+    const confirmedSingleTopic = Boolean(antecedentPlan?.complete && priorTargets.length===1 || singleFinancialReference)
     if (isCampusReferenceOnly(query.question) &&
-        (ambiguousFollowUp || !antecedent?.trim() || isCampusReferenceOnly(antecedent) || priorTargets.length > 1 ||
-          (priorTargets.length === 1 && !antecedentPlan?.complete))) {
+        (ambiguousFollowUp || !antecedent?.trim() || isCampusReferenceOnly(antecedent) || priorTargets.length>1 || !confirmedSingleTopic)) {
       return NextResponse.json({ desk: query.desk, intent: 'unknown', source: 'records',
         outcome: 'clarify', answer: !isUnscopedCampusRemainder(query.question)
           ? 'أي سجل تقصد؟ حدّد الموضوع حتى أتابعه معك من المصدر الرسمي.'
@@ -157,15 +160,16 @@ export async function POST(request: NextRequest) {
           standaloneRequest.clauses.some(clause => clause.operation === 'application-guidance'),
           context.role)
       : []
-    const serverFirst = [query.desk,reply.desk].some(desk => desk==='admissions-officer'||desk==='finance-scholarships')
+    // Every speaking desk now reads its official card before invoking the
+    // single existing platform AI service.
+    const serverFirst = true
     const safeLanguage=serverFirst?projectCampusLanguage(query.question,privateValues):undefined
     if (safeLanguage?.parts.length && safeLanguage.parts.every(part=>part.symbols.includes('PROTECTED')))
       return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
         answer:'لخصوصيتك لا تكتب رقمًا شخصيًا أو بيانات دخول هنا. حدّد المعلومة التي تريد معرفتها من سجلك فقط.',actions:[]},{headers})
     const result = !officeAiDisabled
       ? await composeCampusReply(query, reply, previous, {
-          // Three initial services share two current desks. Read their
-          // official records first; the existing platform AI composes.
+          // The current platform AI is only invoked after scoped records.
           serverFirst,
           privateValues, displayHeadings, financeFocus, directorInquiry, staffInvoiceOnly: focusedStaffInvoices,
           history, deadlineMs, askerRole: context.role ?? null,

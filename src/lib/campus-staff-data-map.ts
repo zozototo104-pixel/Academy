@@ -127,6 +127,55 @@ export const CAMPUS_STATION_OWNERS: Readonly<Record<string, CampusDeskId>> = {
   'study-hall': 'academic-supervisor',
 }
 
+/** Candidate-read policy for the staff card, not authorization.
+ * Every official reader still validates the live session and record.
+ * Explicit operations (exam references, library searches, procedures,
+ * agendas and the director's case) must never be guessed by a default
+ * card read. Public catalogue and authenticated role sources are distinct.
+ */
+type DefaultReaderScope = 'public'|'student'|'verified-account'|'supervisor'|'admin'|'review-role'|'explicit'
+export const CAMPUS_CARD_READER_SCOPES: Readonly<Record<string,DefaultReaderScope>> = {
+  'account.context':'public',
+  'today.tasks':'explicit',
+  'programs.catalog':'public',
+  'admissions.application_help':'explicit',
+  'admissions.status':'student',
+  'admissions.cohort_launch':'student',
+  'finance.invoices':'student',
+  'finance.installments':'student',
+  'scholarships.offers':'public',
+  'scholarships.status':'student',
+  'program.progress':'student',
+  'program.units':'student',
+  'assignments.list':'student',
+  'exams.list':'student',
+  'exams.attempts':'explicit',
+  'exams.appeal_eligibility':'explicit',
+  'reviews.status':'review-role',
+  'supervisor.notes':'student',
+  'supervisor.students':'supervisor',
+  'meetings.schedule':'verified-account',
+  'lectures.schedule':'student',
+  'thesis.status':'student',
+  'certificates.status':'student',
+  'admin.transactions':'admin',
+  'support.status':'verified-account',
+  'support.access_help':'explicit',
+  'director.case':'explicit',
+  'library.search':'explicit',
+  'library.explain':'explicit',
+}
+export function staffCardAllowsCandidate(tool:string,role?:string|null):boolean {
+  const scope=CAMPUS_CARD_READER_SCOPES[tool]
+  if(scope==='public')return true
+  if(scope==='student')return role==='STUDENT'
+  if(scope==='supervisor')return role==='SUPERVISOR'
+  if(scope==='admin')return role==='ADMIN'
+  if(scope==='review-role')return role==='STUDENT'||role==='SUPERVISOR'||role==='ADMIN'
+  if(scope==='verified-account')return role==='STUDENT'||role==='SUPERVISOR'||role==='ADMIN'||role==='VISITOR'
+  return false
+}
+
 const ownerByTool = new Map<string, CampusStaffDataEntry>()
 for (const entry of CAMPUS_STAFF_DATA_MAP)
   for (const tool of entry.tools) ownerByTool.set(tool, entry)

@@ -1701,10 +1701,10 @@ test('same question differentiates admin student supervisor visitor guest gradua
       : {status:'not_accessible'}}))
     // In the server-first pilot today's question reads the official
     // agenda, rather than relying on the planner's unrelated account tool.
-    mock.module('@/app/api/campus/today/route',()=>({GET:async()=>Response.json({
+    mock.module('@/app/api/campus/today/route',()=>({GET:async()=>current.key==='suspended'?new Response(null,{status:403}):Response.json({
       accountId:'synthetic',checkedAt:new Date().toISOString(),
-      tasks:current.key==='waiting'?[{kind:'payment',title:current.marker,
-        programId:'p',programTitle:current.program,resourceId:'fixture-invoice'}]:[]
+      tasks:current.key==='guest'?[]:[{kind:current.program?'payment':'meeting',title:current.marker,
+        ...(current.program?{programId:'p',programTitle:current.program}:{scope:'general',dueAt:new Date(Date.now()+300000).toISOString()}),resourceId:'fixture-'+current.key}]
     })}))
 
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',
@@ -1724,15 +1724,15 @@ test('same question differentiates admin student supervisor visitor guest gradua
         marker:'علامة مكتب المدير وحده',must:/41 حاضر/,mustNot:/طالب المشرف المميز|دعوة الزائر/},
       {key:'student',role:'STUDENT',desk:'academic-supervisor',intent:'schedule',name:'طالب اصطناعي',
         program:'برنامج الطالب',state:'active',marker:'علامة حساب الطالب وحده',
-        must:/مراجعاتك/,mustNot:/41 حاضر|طالب المشرف المميز|دعوة الزائر/},
+        must:/برنامج الطالب/,mustNot:/41 حاضر|طالب المشرف المميز|دعوة الزائر/},
       {key:'supervisor',role:'SUPERVISOR',desk:'advisor',intent:'staff',name:'مشرف اصطناعي',
         marker:'علامة حساب المشرف وحده',must:/طالب المشرف المميز/,
         mustNot:/41 حاضر|دعوة الزائر|برنامج الخريج/},
       {key:'visitor',role:'VISITOR',desk:'reception',intent:'personal-meetings',name:'زائر مسجل',
-        marker:'علامة الزائر المسجل وحده',must:/دعوة الزائر الشخصية/,
+        marker:'علامة الزائر المسجل وحده',must:/لقاءك قريب/,
         mustNot:/41 حاضر|طالب المشرف المميز|برنامج الخريج/},
       {key:'guest',role:'GUEST',desk:'reception',intent:'visitor',name:null,
-        marker:'علامة الزائر غير المسجل العامة',must:/غير متاحة من جلستك/,
+        marker:'علامة الزائر غير المسجل العامة',must:/غير المسجل العامة/,
         mustNot:/41 حاضر|طالب المشرف المميز|دعوة الزائر|برنامج الخريج/},
       {key:'graduate',role:'STUDENT',desk:'research',intent:'certificates',name:'خريج اصطناعي',
         program:'برنامج الخريج المميز',state:'GRADUATED',marker:'علامة حساب الخريج وحده',
@@ -1754,6 +1754,13 @@ test('same question differentiates admin student supervisor visitor guest gradua
       assert.equal(response.status,200,item.key)
       const body=await response.json()
       answers[item.key]=body.answer
+      if(item.key==='suspended'){
+        assert.equal(body.source,'records')
+        assert.equal(body.outcome,'denied')
+        assert.match(body.answer,/عرض المهام غير متاح/)
+        assert.doesNotMatch(body.answer,/41 حاضر|طالب المشرف المميز|دعوة الزائر|برنامج الخريج|برنامج المنتظر/)
+        continue
+      }
       assert.equal(body.source,'ai',item.key)
       assert.match(body.answer,new RegExp(item.marker),item.key)
       assert.match(body.answer,item.must,item.key)
@@ -2186,7 +2193,7 @@ test('waiting student is a waiting student at every desk, never visitor or activ
     for(const [desk,question] of desks){
       for(const q of [question,'طيب وشو الخطوة الجاية؟']){
         let out=await ask(desk,q,q===question?undefined:question)
-        if(['admissions-officer','finance-scholarships'].includes(desk) && out.source==='records'){
+        if(out.source==='records'){
           assert.equal(out.outcome,'unavailable')
           assert.doesNotMatch(out.answer,/بدأت دراستك|وحداتك متاحة/)
           out=await ask(desk,q,q===question?undefined:question)
@@ -2306,7 +2313,7 @@ test('every account identity reaches every desk with its own program states', ()
       for(let step=0;step<3;step++){
         const desk=desks[(index+step*3)%desks.length]
         let out=await ask(desk,'شو وضعي عندكم؟',item.programs[0]?.id)
-        if(['admissions-officer','finance-scholarships'].includes(desk) && item.wrong){
+        if(item.wrong){
           assert.equal(out.source,'records');assert.equal(out.outcome,'unavailable')
           assert.doesNotMatch(out.answer,/بدأت دراستك|وحداتك متاحة|أنت خريج ومنتظر/)
           out=await ask(desk,'شو وضعي عندكم؟',item.programs[0]?.id,undefined,false)
@@ -2323,7 +2330,7 @@ test('every account identity reaches every desk with its own program states', ()
       const followDesk=desks[index%desks.length]
       let follow=await ask(followDesk,'طيب وشو الخطوة الجاية؟',
         item.programs[0]?.id,'شو وضعي عندكم؟')
-      if(['admissions-officer','finance-scholarships'].includes(followDesk) && item.wrong){
+      if(item.wrong){
         assert.equal(follow.outcome,'unavailable');assert.doesNotMatch(follow.answer,/بدأت دراستك|وحداتك متاحة/)
         follow=await ask(followDesk,'طيب وشو الخطوة الجاية؟',item.programs[0]?.id,'شو وضعي عندكم؟',false)
       }

@@ -24,7 +24,7 @@ test('all campus offices compose suggestions and free questions from the current
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>''}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async options=>{
       calls++
-      if(options.system.includes('مخطط دلالي')) return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
+      assert.doesNotMatch(options.system,/مخطط دلالي/,'no external campus planner at any desk')
       const payload=JSON.stringify([options.system,options.history])
       assert.doesNotMatch(payload,/اسم تجريبي|برنامج افتراضي|معرف_خاص|تفصيل خاص|ضوء البنفسج|قيمة قالب ثابتة|900/)
       assert.ok(!payload.includes(String(count)))
@@ -46,7 +46,7 @@ test('all campus offices compose suggestions and free questions from the current
         const response=await ask(desk,question)
         assert.equal(response.status,200)
         const out=await response.json()
-        assert.ok(calls>before,desk+' '+actor)
+        assert.equal(calls,before+1,desk+' '+actor+' must invoke the central AI once')
         assert.equal(out.source,'ai')
         assert.equal(out.answer,'حصيلة المتابعة الآن تفصيل خاص من سجل العمل '+count)
       }
