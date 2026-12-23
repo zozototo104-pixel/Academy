@@ -5,8 +5,16 @@ test('visitor service requirements survive an AI outage without becoming an empl
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
     let role='GUEST', calls=0
+    mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request,after:()=>{}}))
     mock.module('@/lib/campus-hub',()=>({countCampus:async()=>null,deskProfile:async()=>({ai:true})}))
     mock.module('@/lib/campus-context',()=>({readCampusContext:async()=>({role,name:null,programs:[],cards:[]})}))
+    mock.module('@/lib/auth',()=>({
+      getSessionUserForStatus:async()=>role==='ADMIN'
+        ? {id:'admin',role:'ADMIN',status:'ACTIVE',email:'admin@example.test',emailVerifiedAt:new Date()} : null,
+      getCurrentUser:async()=>null,
+    }))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>{throw Error('no record read during AI outage')}}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async()=>{throw Error('no binding during AI outage')}}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/platform-agent',()=>({buildPlatformAgentSystem:()=>'',buildCampusPublicKnowledge:async()=>''}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async()=>{calls++;throw Error('offline')}}))

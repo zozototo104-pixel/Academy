@@ -4,7 +4,7 @@ test('actual talk route executes bound independent clauses in order, calls platf
   import assert from 'node:assert/strict'
   import {mock} from 'bun:test'
   let user={id:'owner',role:'STUDENT',status:'ACTIVE',email:'owner@example.test',emailVerifiedAt:new Date()}
-  let planReads=0,proofPending=false,profileMode='enabled',calls=0,reads=[],revokeAfterRead=false,revokeDuringPhrasing=false,amountA=11100,libraryLocked=false,lockDuringPhrasing=false,lockAfterRead=false,frameCount=0,reviewVersion=7,reviewChangeDuringPhrasing=false,transcriptScopeValid=true,transcriptChangeDuringPhrasing=false,cohortStart='2027-01-15T11:00:00.000Z',cohortChangeDuringPhrasing=false,accountChanged=false,accountChangeDuringPhrasing=false,trainingChange=false,trainingLinkChange=false,trainingLink='/dashboard/program/p-b?section=units',trainingState='QA training B unit',directorChange=false,directorState='QA director recommendation B pending'
+  let planReads=0,proofPending=false,profileMode='enabled',calls=0,understanding=0,reads=[],revokeAfterRead=false,revokeDuringPhrasing=false,amountA=11100,libraryLocked=false,lockDuringPhrasing=false,lockAfterRead=false,frameCount=0,reviewVersion=7,reviewChangeDuringPhrasing=false,transcriptScopeValid=true,transcriptChangeDuringPhrasing=false,cohortStart='2027-01-15T11:00:00.000Z',cohortChangeDuringPhrasing=false,accountChanged=false,accountChangeDuringPhrasing=false,trainingChange=false,trainingLinkChange=false,trainingLink='/dashboard/program/p-b?section=units',trainingState='QA training B unit',directorChange=false,directorState='QA director recommendation B pending'
   const context={name:'PRIVATE NAME',role:'STUDENT',cards:[],programs:[
     {id:'p-a',title:'إدارة المشاريع والقيادة',state:'active',study:true,supervisor:null},
     {id:'p-b',title:'التدريب والقيادة',state:'active',study:true,supervisor:null}],grantStatus:'verified'}
@@ -13,6 +13,7 @@ test('actual talk route executes bound independent clauses in order, calls platf
   mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
   mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>{if(profileMode==='error')throw Error('settings unavailable');return profileMode==='default'?undefined:{ai:profileMode==='enabled',voice:false,faq:[],instructions:''}},countCampus:async()=>null}))
   mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,_old,bind)=>{bind?.(binding);return {context,reply:{desk:q.desk,intent:'unknown',answer:'STALE RAW',actions:[]}}}}))
+  mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(session,services)=>{assert.ok(session?.id);assert.ok(services.length>0);return {context,binding,minimalBinding:true}}}))
   mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>user,getCurrentUser:async()=>user}))
   mock.module('@/lib/campus-access',()=>({accessUser:async()=>user,libraryAllowedForUser:async()=>true}))
   mock.module('@/lib/campus-library-facts',()=>({
@@ -100,9 +101,59 @@ test('actual talk route executes bound independent clauses in order, calls platf
     readBoundDirectorFacts:async(scope,kind)=>{assert.equal(scope.programId,'p-b');assert.deepEqual(scope.admissionIds,['a-b']);assert.equal(kind,'recommendation');reads.push('director:p-b');return [{type:'director_case',source:'official-director-record',value:directorState,outcome:'answer'}]}
   }))
   mock.module('@/lib/campus-installment-facts',()=>({readCampusInstallmentFacts:async()=>{throw Error('should not read refused')}}))
+  // Simulated platform-AI understanding: one decision per clause, in
+  // question order, text copied exactly from the clause (including
+  // its named programme), before any reader or composition.
+  const decide=(question,previous)=>{
+    const d=(text,service,polarity='positive')=>({index:1,text,polarity,owner:'self',...(service?{service}:{}),confidence:0.95})
+    const invA='كم فاتورتي في برنامج إدارة المشاريع والقيادة'
+    const admB='شو صار بقبولي في برنامج التدريب والقيادة'
+    const table={
+      ['كم فاتورتي في برنامج إدارة المشاريع والقيادة، وشو صار بقبولي في برنامج التدريب والقيادة، بلا أقساط']:[d(invA,'finance.invoices'),d(admB,'admissions.status'),d('بلا أقساط','finance.installments','negative')],
+      ['شو صار بطلب التمديد للفصل الثاني في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟']:[d('شو صار بطلب التمديد للفصل الثاني في برنامج التدريب والقيادة','reviews.status'),d(invA,'finance.invoices')],
+      ['شو سجلي الأكاديمي في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟']:[d('شو سجلي الأكاديمي في برنامج التدريب والقيادة','academic-record.transcript'),d(invA,'finance.invoices')],
+      ['متى تبدأ دفعتي في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟']:[d('متى تبدأ دفعتي في برنامج التدريب والقيادة','admissions.cohort_launch'),d(invA,'finance.invoices')],
+      ['شو أنشطة التدريب في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟']:[d('شو أنشطة التدريب في برنامج التدريب والقيادة','training.plan'),d(invA,'finance.invoices')],
+      ['شو صار بتوصية الدكتور محمد في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟']:[d('شو صار بتوصية الدكتور محمد في برنامج التدريب والقيادة','director.case'),d(invA,'finance.invoices')],
+      ['طيب شو صار بالتوصية؟']:[d(question,'director.case')],
+      ['شو وضعي، وكم فاتورتي؟']:[d('شو وضعي','account.context'),d('كم فاتورتي','finance.invoices')],
+      ['كم المتبقي من خطة الرسوم، وشو صار بقبولي في برنامج التدريب والقيادة']:[d('كم المتبقي من خطة الرسوم','finance.installments'),d(admB,'admissions.status')],
+      ['كم فاتورتي، وشو صار بقبولي']:[d('كم فاتورتي','finance.invoices'),d('شو صار بقبولي','admissions.status')],
+      ['كم فاتورتي، وشو امتحاناتي؟']:[d('كم فاتورتي','finance.invoices'),d('شو امتحاناتي','exams.list')],
+      ['شو تقدمي في برنامج إدارة المشاريع والقيادة، وشو شهادتي في برنامج التدريب والقيادة؟']:[d('شو تقدمي في برنامج إدارة المشاريع والقيادة','program.progress'),d('شو شهادتي في برنامج التدريب والقيادة','certificates.status')],
+      ['من دون فاتورة أو قسط، مش طالب الكشف المالي.']:[d(question,'finance.invoices','negative')],
+      ['ممكن مبلغ فاتورتي الحالية، بشكل مختصر لو تكرمت؟']:[d(question,'finance.invoices')],
+      ['بلا فاتورة أو قسط، بس بدي حالة قبولي']:[d('بلا فاتورة','finance.invoices','negative'),d('قسط','finance.installments','negative'),d('بس بدي حالة قبولي','admissions.status')],
+      ['ممكن مبلغ فاتورتي الحالية؟']:[d(question,'finance.invoices')],
+      ['شو صار بتذكرة الدعم '+ticketId+'، وكم فاتورتي؟']:[d('شو صار بتذكرة الدعم '+ticketId,'support.status'),d('كم فاتورتي','finance.invoices')],
+      ['ابحث عن كتاب بالمكتبة، وكم فاتورتي؟']:[d('ابحث عن كتاب بالمكتبة','library.search'),d('كم فاتورتي','finance.invoices')],
+      ['ابحث عن كتاب بالمكتبة، ابحث عن كتاب بالمكتبة، وكم فاتورتي؟']:[d('ابحث عن كتاب بالمكتبة','library.search'),d('ابحث عن كتاب بالمكتبة','library.search'),d('كم فاتورتي','finance.invoices')],
+      ['شو دعواتي الشخصية، وكم فاتورتي؟']:[d('شو دعواتي الشخصية','meetings.schedule'),d('كم فاتورتي','finance.invoices')],
+      ['شو علي اليوم، وكم فاتورتي؟']:[d('شو علي اليوم','today.tasks'),d('كم فاتورتي','finance.invoices')],
+      ['شو علي اليوم في برنامج التدريب والقيادة، وكم فاتورتي؟']:[d('شو علي اليوم في برنامج التدريب والقيادة','today.tasks'),d('كم فاتورتي','finance.invoices')],
+      ['متى موعدي مع مشرفي في برنامج التدريب والقيادة، وكم فاتورتي؟']:[d('متى موعدي مع مشرفي في برنامج التدريب والقيادة','meetings.schedule'),d('كم فاتورتي','finance.invoices')],
+      ['قديش قيمة الفاتورة اللي لسه ما اعتمدوها وقديش باقي علي من رسوم البرنامج كله؟']:[d('قديش قيمة الفاتورة اللي لسه ما اعتمدوها','finance.invoices'),d('قديش باقي علي من رسوم البرنامج كله','finance.installments')],
+      ['إثبات التحويل اللي رفعته، هل لازم أدفع مرة ثانية ولا أستنى؟']:[d(question,'finance.invoices')],
+      ['كم المتبقي من خطة الرسوم؟']:[d(question,'finance.installments')],
+      ['قديش قيمة فاتورتي؟']:[d(question,'finance.invoices')],
+    }
+    if(question==='طيب قديش؟'){
+      if(previous&&previous.includes('فاتورتي')&&!previous.includes('قبولي'))return [d(question,'finance.invoices')]
+      return [{index:1,text:question,polarity:'unknown',owner:'unknown',confidence:0.95}]
+    }
+    if(table[question])return table[question]
+    if(['ايش المفروض انجز هسا؟','اعطيني اولوياتي اليوم','شو لازم انهي قبل نهاية اليوم؟','شو المطلوب مني هالنهار؟','شو الشغل اللي علي اخلصه هلا','ايه اللي مفروض اكمله اليوم'].includes(question))return [d(question,'today.tasks')]
+    throw Error('no understanding decision for: '+question)
+  }
   mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+    if(opts.system.includes('عقل فهم واحد')){
+      understanding++
+      const input=JSON.parse(opts.history[0].text)
+      assert.equal(input.askerRole,'STUDENT')
+      return JSON.stringify({decisions:decide(input.question,input.previous)})
+    }
     calls++;if(trainingLinkChange)trainingLink='/dashboard/program/p-a?section=units';if(trainingChange)trainingState='QA new training unit';if(directorChange)directorState='QA director recommendation B approved';if(accountChangeDuringPhrasing)accountChanged=true;if(cohortChangeDuringPhrasing)cohortStart='2027-01-15T13:00:00.000Z';if(transcriptChangeDuringPhrasing)transcriptScopeValid=false;if(reviewChangeDuringPhrasing)reviewVersion=9;if(lockDuringPhrasing)libraryLocked=true;if(revokeDuringPhrasing)user={...user,id:'another'}; const payload=JSON.stringify(opts)
-    for(const privateText of ['PRIVATE NAME','QA-p-a','111.00','QA admission p-b','STALE RAW','a-a','التدريب والقيادة'])assert.ok(!payload.includes(privateText),privateText)
+    for(const privateText of ['PRIVATE NAME','QA-p-a','111.00','QA admission p-b','STALE RAW','a-a'])assert.ok(!payload.includes(privateText),privateText)
     const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
     frameCount=frames.length
     return frames.map(f=>f[1]+'\nبحسب السجل '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join(' و')+'\n'+f[5]).join('\n')
@@ -356,19 +407,35 @@ test('a public visitor asking about their supervisor or lecture gets safe servic
  const child=Bun.spawnSync([process.execPath,'-e',String.raw`
   import {mock} from 'bun:test'
   import assert from 'node:assert/strict'
-  let reads=0,model=0
+  let reads=0,model=0,understanding=0
+  const context={name:null,role:'GUEST',programs:[],cards:[]}
+  const binding={actorId:null,role:'GUEST',publicProgramIds:[],enrolled:[],admissions:[]}
   mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request,after:()=>{}}))
   mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
   mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:false,faq:[],instructions:''}),countCampus:async()=>null}))
+  mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>null,getCurrentUser:async()=>null}))
   mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,_prior,bind)=>{
-    const context={name:null,role:'GUEST',programs:[],cards:[]}
-    bind?.({actorId:null,role:'GUEST',publicProgramIds:[],enrolled:[],admissions:[]})
+    bind?.(binding)
     const {answerCampusQuestion}=await import('./src/lib/campus-talk')
     return {context,reply:answerCampusQuestion(q,context)}
   }}))
+  mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+    assert.equal(user,null)
+    assert.ok(services.length===1&&['supervisor.notes','lectures.schedule'].includes(services[0]),JSON.stringify(services))
+    return {context,binding,minimalBinding:true}
+  }}))
   mock.module('@/lib/campus-supervision-facts',()=>({readCampusSupervisionFacts:async()=>{reads++;throw Error('private read')}}))
   mock.module('@/lib/campus-lecture-facts',()=>({readCampusLectureFacts:async()=>{reads++;throw Error('private read')}}))
-  mock.module('@/lib/text-ai',()=>({textAiComplete:async()=>{model++;throw Error('not needed for access condition')}}))
+  mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+    if(opts.system.includes('عقل فهم واحد')){
+      understanding++
+      const input=JSON.parse(opts.history[0].text)
+      assert.equal(input.askerRole,'GUEST')
+      const service=input.question.includes('مشرفي')?'supervisor.notes':'lectures.schedule'
+      return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',owner:'self',service,confidence:0.95}]})
+    }
+    model++;throw Error('composition not needed for access condition')
+  }}))
   const {POST}=await import('./src/app/api/campus/talk/route')
   for(const [question,desk,condition] of [
     ['من مشرفي؟','advisor',/يظهر اسم المشرف بعد القبول والتعيين/],
@@ -382,7 +449,7 @@ test('a public visitor asking about their supervisor or lecture gets safe servic
     assert.deepEqual(body.actions,[{label:'البرامج والتقديم',href:'/apply'}])
     assert.equal(body.parts,undefined)
   }
-  assert.equal(reads,0);assert.equal(model,0)
+  assert.equal(reads,0);assert.equal(model,0);assert.equal(understanding,2)
  `],{cwd:process.cwd(),stderr:'pipe'})
  if(child.exitCode)throw Error(child.stderr.toString())
  expect(child.exitCode).toBe(0)

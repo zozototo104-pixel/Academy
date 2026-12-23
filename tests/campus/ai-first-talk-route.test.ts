@@ -163,3 +163,113 @@ test('talk route order is session, AI understanding of original text, authorized
   `])
   if (child.exitCode !== 0) throw new Error(child.stderr.toString() + child.stdout.toString())
 })
+
+test('rebuild failure or segmentation change never executes the raw plan, and same-segment conflicts clarify inseparably', () => {
+  const child = Bun.spawnSync([process.execPath, '-e', String.raw`
+    import assert from 'node:assert/strict'
+    import { mock } from 'bun:test'
+    const realPlan = (await import('./src/lib/campus-ordered-request.ts')).planCampusOrderedRequest
+    let mode = 'normal', todayReads = 0, financeReads = 0, compose = 0, understanding = 0
+    const user = { id:'owner', role:'STUDENT', status:'ACTIVE', email:'owner@example.test', emailVerifiedAt:new Date() }
+    const context = { name:'Owner', role:'STUDENT', cards:[], programs:[
+      { id:'p-a', title:'برنامج الاختبار', state:'active', study:true, supervisor:null }], grantStatus:'verified' }
+    const binding = { actorId:'owner', role:'STUDENT', publicProgramIds:[],
+      enrolled:[{programId:'p-a',enrollmentId:'e-a'}], admissions:[{programId:'p-a',admissionId:'a-a'}], certificates:[] }
+    mock.module('next/server', () => ({ NextResponse:Response, NextRequest:Request, after:()=>{} }))
+    mock.module('@/lib/campus-rate-limit', () => ({ campusRateLimitResponse:async()=>null }))
+    mock.module('@/lib/auth', () => ({ getSessionUserForStatus:async()=>user, getCurrentUser:async()=>user }))
+    mock.module('@/lib/campus-hub', () => ({
+      deskProfile:async()=>({ ai:true, voice:false, faq:[], instructions:'' }),
+      countCampus:async()=>null,
+    }))
+    mock.module('@/lib/campus-ordered-request', () => ({
+      planCampusOrderedRequest:(...args) => {
+        const plan = realPlan(...args)
+        // Mutant: only the positional rebuild (verifiedSegments) is
+        // broken, exactly where a raw-probe fallback used to read the
+        // refused finance clause.
+        if (args[5]?.verifiedSegments && mode === 'fail') { plan?.registry?.dispose(); return undefined }
+        if (args[5]?.verifiedSegments && mode === 'change' && plan && !plan.overflow)
+          plan.work[0].text.original += ' mutant'
+        return plan
+      },
+    }))
+    mock.module('@/lib/campus-minimal-binding', () => ({
+      readCampusMinimalBinding:async(session,services) => {
+        assert.equal(session.id,'owner'); assert.ok(services.length > 0)
+        return { context, binding, minimalBinding:true }
+      },
+    }))
+    mock.module('@/lib/supervisor-records', () => ({
+      supervisorRecords:async() => { throw Error('supervisorRecords must not run in AI mode') },
+    }))
+    mock.module('@/lib/campus-access', () => ({ accessUser:async()=>user, libraryAllowedForUser:async()=>true }))
+    mock.module('@/lib/campus-today-reader', () => ({
+      campusTodayResponse:async(_req,scope) => {
+        todayReads++; assert.equal(scope.actorId,'owner')
+        return Response.json({ accountId:'owner', checkedAt:new Date().toISOString(), tasks:[
+          { kind:'assignment', programId:'p-a', programTitle:'برنامج الاختبار', resourceId:'task-a',
+            title:'QA task', dueAt:new Date(Date.now()+3600000).toISOString() },
+        ]})
+      },
+    }))
+    mock.module('@/lib/campus-finance-facts', () => ({
+      readCampusFinanceFacts:async() => { financeReads++; throw Error('refused finance read') },
+    }))
+    mock.module('@/lib/text-ai', () => ({ textAiComplete:async opts => {
+      if (opts.system.includes('عقل فهم واحد')) {
+        understanding++
+        const input = JSON.parse(opts.history[0].text)
+        if (input.question === 'شو علي اليوم، بلا فاتورة')
+          return JSON.stringify({ decisions:[
+            { index:1, text:'شو علي اليوم', polarity:'positive', owner:'self', service:'today.tasks', confidence:0.95 },
+            { index:1, text:'بلا فاتورة', polarity:'negative', owner:'self', service:'finance.invoices', confidence:0.95 },
+          ]})
+        assert.equal(input.question,'شو علي اليوم؟')
+        const positive = { index:1, text:'شو علي اليوم؟', polarity:'positive', owner:'self', service:'today.tasks', confidence:0.95 }
+        const blocked = { index:1, text:'علي اليوم', polarity:'unknown', owner:'unknown', confidence:0.95 }
+        return JSON.stringify({ decisions: mode === 'conflict-blocked-first' ? [blocked,positive] : [positive,blocked] })
+      }
+      compose++
+      const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
+      assert.ok(frames.length > 0)
+      return frames.map(f=>f[1]+'\nبحسب سجلك '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join(' و')+'\n'+f[5]).join('\n')
+    }}))
+    const { POST } = await import('./src/app/api/campus/talk/route')
+    const ask = async question => {
+      todayReads = 0; financeReads = 0; compose = 0; understanding = 0
+      const response = await POST(new Request('http://localhost/api/campus/talk', {
+        method:'POST', headers:{'content-type':'application/json'},
+        body:JSON.stringify({ desk:'reception', programId:'p-a', question }),
+      }))
+      const body = await response.json()
+      assert.equal(response.status,200,JSON.stringify(body))
+      return body
+    }
+    // Sanity: the same today-positive / invoice-negative request reads
+    // today once, never finance, when the rebuild is intact.
+    mode = 'normal'
+    const normal = await ask('شو علي اليوم، بلا فاتورة')
+    assert.equal(normal.outcome,'answer',JSON.stringify(normal))
+    assert.deepEqual([todayReads,financeReads,compose,understanding],[1,0,1,1])
+    // Mutants: rebuild undefined or next.work mutated must clarify
+    // inseparably with zero extra reader/compose calls.
+    for (const mutant of ['fail','change']) {
+      mode = mutant
+      const body = await ask('شو علي اليوم، بلا فاتورة')
+      assert.equal(body.outcome,'clarify',mutant+' '+JSON.stringify(body))
+      assert.match(body.answer,/لم أقرأ أي سجل/)
+      assert.deepEqual([todayReads,financeReads,compose,understanding],[0,0,0,1],mutant)
+    }
+    // Conflicting decisions for different references in one segment,
+    // in either order: the positive cannot delete the block.
+    for (const conflict of ['conflict-positive-first','conflict-blocked-first']) {
+      mode = conflict
+      const body = await ask('شو علي اليوم؟')
+      assert.equal(body.outcome,'clarify',conflict+' '+JSON.stringify(body))
+      assert.deepEqual(body.parts.map(part=>part.outcome),['clarify'],conflict)
+      assert.deepEqual([todayReads,financeReads,compose,understanding],[0,0,0,1],conflict)
+    }
+  `])
+  if (child.exitCode !== 0) throw new Error(child.stderr.toString() + child.stdout.toString())
+})

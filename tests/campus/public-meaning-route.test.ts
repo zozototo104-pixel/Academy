@@ -6,14 +6,25 @@ test('local semantic selection for novel public phrasing binds the same official
   import {mock} from 'bun:test'
   const context={role:'GUEST',name:null,programs:[],cards:[]}
   const binding={role:'GUEST',actorId:null,enrolled:[],admissions:[],publicProgramIds:[]}
-  let composition=0,enabled=true,profileMode='configured'
+  let composition=0,understanding=0,enabled=true,profileMode='configured'
   mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request,after:()=>{}}))
   mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
   mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>profileMode==='default'?undefined:profileMode==='malformed'?{}:({ai:enabled,voice:false,faq:[],instructions:''}),countCampus:async()=>null}))
   mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,_old,bind)=>{bind(binding);return {context,reply:{desk:q.desk,intent:'unknown',answer:'STALE RAW',actions:[]}}}}))
+  mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{assert.equal(user,null);assert.deepEqual(services,['admissions.application_help']);return {context,binding,minimalBinding:true}}}))
   mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>null,getCurrentUser:async()=>null}))
   mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-   const payload=JSON.stringify(opts.history);assert.doesNotMatch(payload,/اسم خاص|هشاشة|٣٤٥٦٧٨|qa@example.invalid|STALE RAW|لو سمحت|بدي اسجل/)
+   if(opts.system.includes('عقل فهم واحد')){
+    understanding++
+    const input=JSON.parse(opts.history[0].text),question=input.question
+    assert.equal(input.askerRole,'GUEST')
+    if(question==='بدي اسجل والتماس امتحان')return JSON.stringify({decisions:[
+      {index:1,text:'بدي اسجل',polarity:'positive',owner:'public',service:'admissions.application_help',confidence:0.95},
+      {index:1,text:'التماس امتحان',polarity:'unknown',owner:'unknown',confidence:0.95}]})
+    if(positives.includes(question))return JSON.stringify({decisions:[{index:1,text:question,polarity:'positive',owner:'public',service:'admissions.application_help',confidence:0.95}]})
+    return JSON.stringify({decisions:[{index:1,text:question,polarity:'unknown',owner:'unknown',confidence:0.95}]})
+   }
+   const payload=JSON.stringify(opts.history);assert.doesNotMatch(payload,/اسم خاص|هشاشة|٣٤٥٦٧٨|qa@example.invalid|STALE RAW|لو سمحت/)
    assert.ok(!opts.system.includes('اختر الخدمة العامة الرسمية'),'no model before official source')
    composition++;const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
    assert.equal(frames.length,1);assert.match(frames[0][4],/admission_help/)

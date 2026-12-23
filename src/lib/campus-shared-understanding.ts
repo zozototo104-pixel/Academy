@@ -43,6 +43,11 @@ function allowedTools(role: string): CampusToolName[] {
     if (tool === 'director.case') return ['STUDENT', 'VISITOR', 'SUPERVISOR'].includes(role)
     if (tool === 'today.tasks') return ['STUDENT', 'ADMIN', 'SUPERVISOR'].includes(role)
     if (tool === 'library.search' || tool === 'library.explain') return role !== 'GUEST'
+    // A guest may name their supervisor/lecture so the server can
+    // return the public access condition; the planner denies the
+    // private read before any reader runs.
+    if (tool === 'supervisor.notes' || tool === 'lectures.schedule')
+      return ['STUDENT', 'GUEST', 'VISITOR', 'UNVERIFIED'].includes(role)
     if (['exams.attempts', 'exams.appeal_eligibility', 'training.plan', 'academic-record.transcript'].includes(tool))
       return role === 'STUDENT'
     return staffCardAllowsCandidate(tool, role)

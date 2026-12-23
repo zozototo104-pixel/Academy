@@ -210,6 +210,12 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
     if(tools.some(t=>!boundPilot.has(t.name))){
       immediate.set(index,'unavailable');return {index,state:'clarify',operations:[]}
     }
+    // Guest supervisor/lecture naming only earns the public access
+    // condition; no private operation is ever created for it.
+    if(['GUEST','VISITOR','UNVERIFIED','DISABLED'].includes(binding.role)&&
+      tools.some(t=>t.name==='supervisor.notes'||t.name==='lectures.schedule')){
+      immediate.set(index,'denied');return {index,state:'clarify',operations:[]}
+    }
     const allPrograms=[...owned,...published,...staffPrograms]
     const scopeSymbols=projectCampusLanguage(text.operation).parts.flatMap(p=>p.symbols)
     const aggregateProgramSubject=context.role==='ADMIN'&&tools.length===1&&tools[0].name==='admin.transactions'&&

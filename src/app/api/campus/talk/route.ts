@@ -91,9 +91,17 @@ export async function POST(request: NextRequest) {
         {question:query.question,previous:antecedent})
     }
     const aiUnderstandingEnabled=configuredDesk===undefined||configuredDesk.ai===true
+    // Public access conditions are navigation, not a record read. Keep
+    // them available to a guest when understanding is unavailable, but
+    // never derive them for an authenticated/staff session.
+    const publicAccessReply=['GUEST','VISITOR','UNVERIFIED'].includes(sessionRole)
+      ? answerCampusQuestion(query,{role:sessionRole,name:null,programs:[],cards:[]}) : null
+    const publicAccessCondition=publicAccessReply&&'publicAccessCondition' in publicAccessReply&&
+      typeof publicAccessReply.publicAccessCondition==='string' ? publicAccessReply.publicAccessCondition : undefined
     if(aiUnderstandingEnabled&&!sharedUnderstanding?.clauseDecisions.length){
       return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'unavailable',
-        answer:'تعذّر فهم سؤالك بالذكاء الآن، فلم أقرأ أي سجل. أعد المحاولة بعد قليل.',actions:[]},{headers})
+        answer:'تعذّر فهم سؤالك بالذكاء الآن، فلم أقرأ أي سجل. أعد المحاولة بعد قليل.',
+        ...(publicAccessCondition?{publicAccessCondition,actions:[{label:'البرامج والتقديم',href:'/apply'}]}:{actions:[]})},{headers})
     }
     const proposedServices=sharedUnderstanding?.clauseDecisions.flatMap(decision=>decision.service?[decision.service]:[])??[]
     // A blocked/clarify/schema-rejected decision is a hard stop for that
@@ -137,6 +145,12 @@ export async function POST(request: NextRequest) {
     const requestPlan = campusRequestPlan(query.question, antecedent)
     let orderedPlan=planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent)
     let inheritedBoundTopic=false, ambiguousBoundTopic=false
+    // In AI mode a plan may execute only after the rebuild with the
+    // positional AI decisions is accepted unchanged, or an inherited
+    // single operation is proven against a positive decision at the
+    // same position. A raw deterministic probe/inherited plan is
+    // never executable on its own.
+    let aiPlanValidated=false
     if(!orderedPlan&&isCampusReferenceOnly(query.question)&&antecedent&&!isCampusReferenceOnly(antecedent)){
       const prior=planCampusOrderedRequest({...query,question:antecedent},context,readBinding,deadlineMs)
       if(prior&&!prior.overflow){
@@ -214,13 +228,18 @@ export async function POST(request: NextRequest) {
             indexSelectionLists.set(index,list)
             if(!indexSelections.has(index))indexSelections.set(index,decision.service)
             aiIndexSelections.add(index)
-            indexBlocked.delete(index)
+            // A positive decision for one reference never deletes a
+            // blocked decision for another reference in the same
+            // segment. The planner treats that conflict as blocked.
             if(decision.field){
               indexToolFields.set(index+':'+decision.service,decision.field)
               if(!indexFields.has(index))indexFields.set(index,decision.field)
             }
-          }else if(decision.blocked&&!indexSelectionLists.has(index)){
-            indexBlocked.set(index,decision.blocked)
+          }else if(decision.blocked){
+            // Retain the block even when a positive decision for a
+            // different reference already mapped to this segment;
+            // clarify is stronger than a plain exclusion.
+            if(indexBlocked.get(index)!=='clarify')indexBlocked.set(index,decision.blocked)
           }
         }
         const requests=probe.work.map(w=>({
@@ -239,7 +258,11 @@ export async function POST(request: NextRequest) {
               indexBlocked.set(index,'clarify')
           }
         }
-        const fallbackRequests=aiEnabled?[]:requests.filter(r=>r.unresolved&&!indexSelectionLists.has(r.index)&&!indexBlocked.has(r.index))
+        // Only an explicitly disabled desk may use the legacy local
+        // fallback. A malformed profile (ai neither true nor false)
+        // fails closed: no understanding, no fallback, no composition.
+        const legacyFallbackEnabled=configuredDesk?.ai===false
+        const fallbackRequests=legacyFallbackEnabled?requests.filter(r=>r.unresolved&&!indexSelectionLists.has(r.index)&&!indexBlocked.has(r.index)):[]
         const fallback=await import('@/lib/campus-semantic-fallback')
         const selected=fallback.selectCampusSemanticFallback(fallbackRequests.filter(r=>!r.nominalCompound),role,names)
         const selectedFields=new Map<string,string>()
@@ -247,7 +270,7 @@ export async function POST(request: NextRequest) {
         const alternatives=new Map<string,readonly import('@/lib/campus-agent').CampusToolName[]>()
         if(publicRole){
           const remaining=fallbackRequests.filter(r=>!selected.has(r.operationText))
-          if(remaining.length&&!aiEnabled){
+          if(remaining.length&&legacyFallbackEnabled){
             const publicMeaning=await import('@/lib/campus-public-meaning')
             for(const [part,tools] of publicMeaning.selectCampusPublicAlternatives(remaining,role,names))alternatives.set(part,tools)
             const meaning=publicMeaning.selectCampusPublicMeaning(remaining.filter(r=>!alternatives.has(r.operationText)),role,names)
@@ -255,17 +278,45 @@ export async function POST(request: NextRequest) {
           }
         }
         if(selected.size||alternatives.size||indexSelectionLists.size||indexBlocked.size){
+          // A reference-only follow-up inherits its programme scope
+          // from the antecedent. Keep that single inherited operation
+          // only when a positive AI decision at the same position
+          // names exactly its service and no clause is blocked;
+          // rebuilding from the reference text alone would lose the
+          // antecedent programme.
+          const inheritedOperations=aiEnabled&&inheritedBoundTopic&&orderedPlan&&!orderedPlan.overflow
+            ? orderedPlan.clauses.flatMap(clause=>clause.operations.map(operation=>({index:clause.index,tool:operation.tool}))) : []
+          const inheritedProven=inheritedOperations.length===1&&indexBlocked.size===0&&
+            indexSelectionLists.size===1&&
+            JSON.stringify(indexSelectionLists.get(inheritedOperations[0].index))===JSON.stringify([inheritedOperations[0].tool])
+          if(inheritedProven){
+            aiPlanValidated=true
+            if(probe!==orderedPlan)probe.registry.dispose()
+          }else{
           const next=planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:selected,fields:selectedFields,aiSelections:sharedSelections,indexSelections,indexSelectionLists,indexFields,indexToolFields,aiIndexSelections,indexBlocked,alternatives,verifiedSegments:probe.work.map(w=>w.segment)})
           if(next&&!next.overflow&&JSON.stringify(next.work.map(w=>w.text.original))===JSON.stringify(probe.work.map(w=>w.text.original))){
             if(probe!==orderedPlan)probe.registry.dispose()
             if(orderedPlan&&orderedPlan!==probe&&!orderedPlan.overflow)orderedPlan.registry.dispose()
-            orderedPlan=next;inheritedBoundTopic=false
+            orderedPlan=next;inheritedBoundTopic=false;aiPlanValidated=true
+          }else if(aiEnabled){
+            // Rebuild failed or segmentation changed: the raw probe /
+            // inherited deterministic plan must not execute, because
+            // it was built before the positional AI blocks were
+            // applied (a refused clause could be read). Clarify the
+            // inseparable request with zero reader/compose calls.
+            if(next&&!next.overflow)next.registry.dispose()
+            if(probe!==orderedPlan)probe.registry.dispose()
+            if(orderedPlan&&!orderedPlan.overflow)orderedPlan.registry.dispose()
+            return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
+              answer:'تعذّر فصل بنود سؤالك بصورة مؤكدة، فلم أقرأ أي سجل. حدّد كل بند لوحده حتى أتحقق من المصدر الرسمي دون قراءة بند رفضته.',
+              actions:[],contextAmbiguous:true},{headers})
           }else{
             if(next&&!next.overflow)next.registry.dispose()
             if(!inheritedBoundTopic){
               if(probe!==orderedPlan&&orderedPlan&&!orderedPlan.overflow)orderedPlan.registry.dispose()
               orderedPlan=probe
             }else if(probe!==orderedPlan)probe.registry.dispose()
+          }
           }
         }else if(!orderedPlan){
           orderedPlan=probe
@@ -278,20 +329,31 @@ export async function POST(request: NextRequest) {
       answer:'حدّد حالة الحساب أو البرنامج أو الدفعة التي تقصدها حتى أتحقق من السجل.',actions:[]},{headers})
     if(orderedPlan?.overflow)return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
       answer:'قسّم سؤالك إلى عدد أقل من الأجزاء حتى أتحقق من كل مصدر دون إسقاط شيء.',actions:[]},{headers})
+    if(aiUnderstandingEnabled&&orderedPlan&&!aiPlanValidated&&
+      orderedPlan.clauses.some(clause=>clause.operations.length>0)){
+      // No validated rebuild/inherited proof: never execute a raw
+      // deterministic plan in AI mode.
+      orderedPlan.registry.dispose()
+      return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
+        answer:'تعذّر فصل بنود سؤالك بصورة مؤكدة، فلم أقرأ أي سجل. حدّد كل بند لوحده حتى أتحقق من المصدر الرسمي دون قراءة بند رفضته.',
+        actions:[],contextAmbiguous:true},{headers})
+    }
     if(orderedPlan&&!orderedPlan.overflow)orderedRegistry=orderedPlan.registry
     // Public visitors asking for a gated service need the official
     // access condition and navigation, not a student's private record.
     // Keep only the canonical public application action; no provider call
     // or student dashboard action. Mixed/ambiguous requests keep their
     // independent ordered outcomes rather than collapsing into guidance.
+    const accessReply=('publicAccessCondition' in baseReply&&typeof baseReply.publicAccessCondition==='string')
+      ? baseReply : publicAccessReply
     if(orderedPlan&&!orderedPlan.overflow&&orderedPlan.work.length===1&&
       orderedPlan.work[0].segment.state==='resolved'&&
       ['GUEST','VISITOR','UNVERIFIED'].includes(context.role??'')&&
-      orderedPlan.immediate.get(1)==='denied'&&
-      'publicAccessCondition' in baseReply&&typeof baseReply.publicAccessCondition==='string'){
-      return NextResponse.json({desk:baseReply.desk,intent:baseReply.intent,source:'records',outcome:'denied',
-        answer:baseReply.answer,publicAccessCondition:baseReply.publicAccessCondition,
-        actions:(baseReply.actions??[]).filter(action=>action.href==='/apply'),contextAmbiguous:true},{headers})
+      orderedPlan.immediate.get(1)==='denied'&&accessReply&&
+      'publicAccessCondition' in accessReply&&typeof accessReply.publicAccessCondition==='string'){
+      return NextResponse.json({desk:accessReply.desk,intent:accessReply.intent,source:'records',outcome:'denied',
+        answer:accessReply.answer,publicAccessCondition:accessReply.publicAccessCondition,
+        actions:(accessReply.actions??[]).filter(action=>action.href==='/apply'),contextAmbiguous:true},{headers})
     }
     if(!orderedPlan&&privateCampusProgramConflict(query.question,context,query.programId))
       return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',

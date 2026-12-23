@@ -32,15 +32,23 @@ test('actual talk route reads exactly the authorized source before a single mask
  const actor={id:'owner',role:'STUDENT',status:'ACTIVE',email:'qa@example.invalid',emailVerifiedAt:new Date()}
  const context={role:'STUDENT',name:'PRIVATE NAME',programs:[{id:'a',title:'QA A',state:'active',study:true}],cards:[]}
  const binding={actorId:'owner',role:'STUDENT',enrolled:[{programId:'a',enrollmentId:'ea'}],admissions:[],publicProgramIds:[]}
- let calls=[],reads=0,wrong=false,aiEnabled=true,defaultProfile=false,profileError=false
+ let calls=[],reads=0,understanding=0,wrong=false,aiEnabled=true,defaultProfile=false,profileError=false
  mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request,after:()=>{}}))
  mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
  mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>{if(profileError)throw Error('db down');return defaultProfile?undefined:{ai:aiEnabled,voice:false,faq:[],instructions:''}},countCampus:async()=>null}))
  mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,_old,bind)=>{bind(binding);return {context,reply:{desk:q.desk,intent:'unknown',answer:'',actions:[]}}}}))
+ mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{assert.equal(user.id,'owner');assert.deepEqual(services,['account.context']);return {context,binding,minimalBinding:true}}}))
  mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>actor,getCurrentUser:async()=>actor}))
  mock.module('@/lib/campus-account-status',()=>({readBoundCampusAccount:async(scope)=>{assert.equal(scope.kind,'account');assert.equal(scope.actorId,'owner');reads++;return [{type:'account_context',source:'official-account-status',value:'QA authorized status B'}]},verifyCampusAccountScope:async()=> 'allowed'}))
  mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-   const raw=JSON.stringify(opts);assert.doesNotMatch(raw,/PRIVATE NAME|QA authorized status B|qa@example.invalid|حساباتي/)
+   if(opts.system.includes('عقل فهم واحد')){
+     understanding++;assert.equal(reads,0,'understanding before reader')
+     const input=JSON.parse(opts.history[0].text),question=input.question
+     assert.equal(input.askerRole,'STUDENT')
+     if(question==='شو وضع حساباتي الخاصة؟')return JSON.stringify({decisions:[{index:1,text:question,polarity:'positive',owner:'self',service:'account.context',confidence:0.95}]})
+     return JSON.stringify({decisions:[{index:1,text:question,polarity:'unknown',owner:'unknown',confidence:0.95}]})
+   }
+   const raw=JSON.stringify(opts);assert.doesNotMatch(raw,/PRIVATE NAME|QA authorized status B|qa@example.invalid/)
    assert.ok(!opts.system.includes('مخطط طلب جامعي'));assert.equal(reads,1)
    if(wrong){calls.push('compose');return '{"choices":[{"index":1,"tool":"admin.transactions"}]}'}
    calls.push('compose')
@@ -65,11 +73,12 @@ test('actual talk route reads exactly the authorized source before a single mask
  assert.notEqual(unavailable.outcome,'answer');assert.deepEqual(calls,[]);assert.equal(reads,0)
  profileError=false;defaultProfile=true
  const uncovered=await ask('لو تكرمت هل إثبات التحويل تبعي وصل وعلامة')
- assert.equal(uncovered.outcome,'clarify');assert.deepEqual(calls,[]);assert.equal(reads,0);assert.equal(uncovered.parts.length,1)
+ assert.equal(uncovered.outcome,'clarify');assert.deepEqual(calls,[]);assert.equal(reads,0);assert.equal(uncovered.parts,undefined)
  for(const q of ['أنا شو وضع الطقس اليوم؟','أنا شو وضع السوق؟','أنا شو وضع هادا؟','شو وضعي بالسوق؟']){
    const unrelated=await ask(q);assert.equal(unrelated.outcome,'clarify');assert.deepEqual(calls,[]);assert.equal(reads,0)
  }
  `],{cwd:process.cwd(),stderr:'pipe'})
+ if(p.exitCode!==0)console.error(p.stderr.toString())
  expect(p.exitCode).toBe(0)
  expect(p.stderr.toString()).toMatch(/reason: "token_rejected"/)
  expect(p.stderr.toString()).not.toMatch(/PRIVATE NAME|QA authorized status B|qa@example.invalid/)
@@ -216,13 +225,22 @@ test('actual visitor talk route carries the bound procedure through official rea
   import {mock} from 'bun:test'
   const context={role:'GUEST',name:null,programs:[],cards:[]}
   const binding={role:'GUEST',actorId:null,enrolled:[],admissions:[],publicProgramIds:[]}
-  let calls=0,fail=false
+  let calls=0,understanding=0,fail=false
+  const positives=['كيف ممكن اقدم طلب','كيف بدي اقدم طلب','انا بدي اقدم طلب التحاق','بدي اقدم طلب التحاق','بدي افتح طلب التسجيل','كيف بقدر اسجل عندكم']
   mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request,after:()=>{}}))
   mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
   mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:false,faq:[],instructions:''}),countCampus:async()=>null}))
   mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,_old,bind)=>{bind(binding);return {context,reply:{desk:q.desk,intent:'unknown',answer:'STALE RAW',actions:[]}}}}))
+  mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{assert.equal(user,null);assert.deepEqual(services,['admissions.application_help']);return {context,binding,minimalBinding:true}}}))
   mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>null,getCurrentUser:async()=>null}))
   mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+    if(opts.system.includes('عقل فهم واحد')){
+      understanding++
+      const input=JSON.parse(opts.history[0].text),question=input.question
+      assert.equal(input.askerRole,'GUEST')
+      if(positives.includes(question))return JSON.stringify({decisions:[{index:1,text:question,polarity:'positive',owner:'public',service:'admissions.application_help',confidence:0.95}]})
+      return JSON.stringify({decisions:[{index:1,text:question,polarity:'unknown',owner:'unknown',confidence:0.95}]})
+    }
     calls++;if(fail)return 'wrong output'
     const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
     assert.equal(frames.length,1);assert.match(frames[0][4],/admission_help/);assert.doesNotMatch(JSON.stringify(opts),/STALE RAW/);assert.match(JSON.stringify(opts),/اختر البرنامج لفتح طلبه هنا/)
