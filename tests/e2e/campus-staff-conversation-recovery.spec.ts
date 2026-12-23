@@ -337,6 +337,12 @@ test('the academic record action opens the exact selected scope inside campus', 
   expect(new URL(page.url()).pathname).toBe('/campus')
 })
 
+test.describe('isolated transcript routing', () => {
+  // Keep the loopback API fixtures in control of this real dashboard iframe.
+  // A PWA worker can claim the frame on WebKit and bypass Playwright's routed
+  // responses, mixing synthetic session state with real unauthenticated HTTP.
+  test.use({ serviceWorkers: 'block' })
+
 test('the real academic record renders only the selected programme after reopening inside campus', async ({ page, baseURL }) => {
   if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL))
     throw new Error('Campus transcript fixtures require a loopback preview')
@@ -454,4 +460,5 @@ test('the real academic record renders only the selected programme after reopeni
   expect(reads).toHaveLength(beforeUnavailable)
   expect(questions).toEqual(['qa-a', 'qa-b', 'qa-b'])
   expect([...new Set(reads)]).toEqual(['?programId=qa-a', '?programId=qa-b'])
+})
 })
