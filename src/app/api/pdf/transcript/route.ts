@@ -5,6 +5,10 @@ import { pdfDate, pdfPercent, pdfResponse, pdfSafeText } from '@/lib/pdf/officia
 import { buildTranscriptPdf } from '@/lib/transcript-pdf'
 import { loadArabicCanvas } from '@/lib/pdf-arabic'
 import { calculateFinalGrade } from '@/lib/final-grade'
+import { transcriptGrade } from '@/lib/transcript-grade'
+import { parseOptionalRecordScope } from '@/lib/program-scope'
+import { isVerifiedStudent } from '@/lib/student-record-ownership'
+import { readTranscriptAdmissionsForEnrollments } from '@/lib/transcript-source'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -18,21 +22,18 @@ function passText(value?: boolean | null) {
 export async function GET(req: NextRequest) {
   try {
     const user = await requireUser()
-    const enrollmentId = req.nextUrl.searchParams.get('enrollmentId') || undefined
-
-    const admission = await db.admissionApplication.findFirst({
-      where: { OR: [{ userId: user.id }, { email: user.email }], status: { not: 'REJECTED' } },
-      orderBy: { createdAt: 'desc' },
-      select: { reference: true, fullName: true, country: true, status: true, supervisor: { select: { name: true } } },
-    }).catch(() => null)
+    const scope=parseOptionalRecordScope(req.nextUrl.searchParams,'enrollmentId')
+    if(scope.kind==='invalid')return NextResponse.json({error:'حدّد تسجيلًا صحيحًا'},{status:400})
+    const enrollmentId=scope.kind==='record'?scope.id:undefined
+    if(enrollmentId&&!isVerifiedStudent(user))return NextResponse.json({error:'السجل غير متاح من جلستك'},{status:403})
 
     const enrollments = await db.enrollment.findMany({
       where: { userId: user.id, ...(enrollmentId ? { id: enrollmentId } : {}) },
       orderBy: { createdAt: 'desc' },
       include: { program: { select: { id: true, titleAr: true, titleEn: true, category: true, hours: true } } },
     })
-
     if (enrollmentId && enrollments.length === 0) return NextResponse.json({ error: 'السجل غير موجود' }, { status: 404 })
+    const {byEnrollment,headerAdmission:admission}=await readTranscriptAdmissionsForEnrollments(user,enrollments)
 
     const sections: any[] = [
       {
@@ -53,6 +54,7 @@ export async function GET(req: NextRequest) {
     let total = 0
 
     for (const en of enrollments) {
+      const programAdmission=byEnrollment.get(en.id)??null
       const [unitAttempts, programAttempts, gradebook] = await Promise.all([
         db.examAttempt.findMany({
           where: { userId: user.id, exam: { unit: { programId: en.programId } } },
@@ -64,7 +66,7 @@ export async function GET(req: NextRequest) {
           orderBy: { createdAt: 'desc' },
           include: { exam: { select: { title: true, passScore: true, semester: true } } },
         }),
-        calculateFinalGrade({ userId: user.id, programId: en.programId, admissionId: null }).catch(() => null),
+        calculateFinalGrade({ userId: user.id, programId: en.programId, admissionId: programAdmission?.id??null }).catch(() => null),
       ])
 
       const rows = [
@@ -92,6 +94,7 @@ export async function GET(req: NextRequest) {
         if (typeof r.score === 'number') scorePool.push(r.score)
       }
 
+      const displayedGrade=transcriptGrade(en.status,en.finalScore,gradebook)
       sections.push({
         title: `البرنامج / ${en.program.titleAr}`,
         rows: [
@@ -99,9 +102,11 @@ export async function GET(req: NextRequest) {
           { label: 'التصنيف', value: en.program.category },
           { label: 'الساعات', value: en.program.hours, dir: 'ltr' as const },
           { label: 'حالة التسجيل', value: en.status },
+          { label: 'مرجع قبول البرنامج', value: programAdmission?.reference || '—', dir:'ltr' as const },
+          { label: 'مشرف البرنامج', value: programAdmission?.supervisor?.name || '—' },
           { label: 'تاريخ التسجيل', value: pdfDate(en.createdAt), dir: 'ltr' as const },
           { label: 'رقم الشهادة', value: en.certificateNo || '—', dir: 'ltr' as const },
-          { label: 'الدرجة النهائية', value: gradebook?.score != null ? pdfPercent(gradebook.score) : en.finalScore != null ? pdfPercent(en.finalScore) : 'قيد الاكتمال', dir: 'ltr' as const },
+          { label: 'الدرجة النهائية', value: displayedGrade.score != null ? pdfPercent(displayedGrade.score) : displayedGrade.status==='unavailable' ? 'تعذّر التحقق من الدرجة' : 'قيد الاكتمال', dir: 'ltr' as const },
         ],
       })
 

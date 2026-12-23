@@ -219,8 +219,9 @@ export async function POST(request: NextRequest) {
               const grantFact = (value: string) => ({
                 type: 'scholarship_offer', source: 'official-public-scholarships', value,
               })
-              const targets=publicGrantProgramTargets(query.question,context,query.programId)
+              const {targets,unresolved}=publicGrantProgramTargets(query.question,context,query.programId)
               const targetIds=new Set(targets.map(p=>p.id))
+              if(unresolved&&!targets.length)return [{...grantFact('حدّد اسم البرنامج في الدليل الرسمي حتى أتحقق من منح البرنامج المقصود.'),outcome:'clarify' as const}]
               const open = context.cards.filter(card => card.label === 'مراجعة المنحة' &&
                 card.href.startsWith('/apply?program=') && (targetIds.size ? Boolean(card.programId&&targetIds.has(card.programId)) : !query.programId || card.programId === query.programId))
               if(targets.length>8)return [{...grantFact('حدّد عددًا أقل من البرامج حتى أعرض منح كل برنامج دون إسقاط أي منها.'),outcome:'clarify' as const}]
@@ -235,7 +236,7 @@ export async function POST(request: NextRequest) {
                 facts.push(grantFact('قائمة المنح العامة غير مفعّلة حاليًا.'))
               else if (!open.length&&!targets.length) facts.push(grantFact('لا تظهر منح عامة متاحة في النطاق المختار حاليًا.'))
               if (open.length > visible.length) facts.push(grantFact('هذه بعض المنح المتاحة، وليس القائمة كاملة.'))
-              return facts
+              return [...facts,...(unresolved?[{...grantFact('حدّد اسم البرنامج الآخر في الدليل الرسمي حتى أتحقق من منحه بصورة مستقلة.'),outcome:'clarify' as const}]:[])]
             })() : []
             const todayFacts = plan.tools.some(tool => tool.name === 'today.tasks')
               ? await import('@/lib/campus-today-dialogue').then(({agendaFacts,agendaUsesProgramme}) => {
@@ -613,13 +614,17 @@ export async function POST(request: NextRequest) {
               : []
             const trainingFacts = wantsTraining ? await (async()=>{
               const {trainingPlanToFacts}=await import('@/lib/campus-academic-activity-facts')
-              if(context.role!=='STUDENT')return trainingPlanToFacts(null)
+              if(context.role!=='STUDENT')return trainingPlanToFacts(null,'denied')
               const active=askerPrograms.filter(p=>p.state==='active'&&p.study)
               const target=query.programId??(active.length===1?active[0].id:undefined)
               if(!target&&active.length>1)return [{type:'training_plan',source:'official-campus-study-plan',tool:{name:'training.plan' as const},outcome:'clarify' as const,value:'حدّد برنامج التدريب من حسابك.'}]
-              if(!target)return trainingPlanToFacts(null)
-              const {readCampusStudyPlan}=await import('@/lib/campus-study-plan')
-              return trainingPlanToFacts(await readCampusStudyPlan(target))
+              if(!target)return trainingPlanToFacts(null,'empty')
+              const selected=askerPrograms.find(p=>p.id===target)
+              if(!selected)return trainingPlanToFacts(null,'denied')
+              if(selected.state!=='active'||!selected.study)return trainingPlanToFacts(null,'empty')
+              const {readCampusStudyPlanResult}=await import('@/lib/campus-study-plan')
+              const result=await readCampusStudyPlanResult(target)
+              return result.status==='ok'?trainingPlanToFacts(result.plan):trainingPlanToFacts(null,result.status)
             })().catch(()=>[{type:'training_plan',source:'official-campus-study-plan',tool:{name:'training.plan' as const},outcome:'unavailable' as const,value:'تعذّرت قراءة خطة التدريب الآن.'}]):[]
             const transcriptFacts = wantsTranscript ? await (async()=>{
               const source='official-transcript',tool={name:'academic-record.transcript' as const}
@@ -635,7 +640,13 @@ export async function POST(request: NextRequest) {
                 if(!response.ok)return [{type:'academic_transcript',source,tool,outcome:response.status===401||response.status===403?'denied' as const:'unavailable' as const,value:'تعذّرت قراءة السجل الأكاديمي لأحد البرامج المطلوبة.'}]
                 return academicTranscriptToFacts(await response.json(),id)
               }))
-              procedureActions.push({label:'فتح السجل الأكاديمي داخل المقر',href:'/dashboard?tab=transcript'})
+              const readable=groups.map((facts,index)=>facts.some(fact=>!fact.outcome||fact.outcome==='answer')?ids[index]:null).filter((id):id is string=>!!id)
+              if(query.programId&&readable.length || !query.programId&&readable.length===ids.length)
+                procedureActions.push({label:'فتح السجل الأكاديمي داخل المقر',href:'/dashboard?tab=transcript'+(query.programId?'&programId='+encodeURIComponent(query.programId):'')})
+              else if(!query.programId)for(const id of readable){
+                const title=askerPrograms.find(program=>program.id===id)?.title
+                if(title)procedureActions.push({label:'فتح السجل الأكاديمي · '+title,href:'/dashboard?tab=transcript&programId='+encodeURIComponent(id)})
+              }
               return [...groups.flat(),...(ids.length>8?[{type:'academic_transcript',source,tool,value:'هذه بعض البرامج؛ افتح السجل الأكاديمي لعرض الباقي.'}]:[])]
             })().catch(()=>[{type:'academic_transcript',source:'official-transcript',tool:{name:'academic-record.transcript' as const},outcome:'unavailable' as const,value:'تعذّرت قراءة السجل الأكاديمي الآن.'}]):[]
             if(wantsTraining||wantsTranscript)base=base.filter(fact=>fact.type!=='authorized_record')

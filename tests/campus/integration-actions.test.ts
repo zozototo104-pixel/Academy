@@ -115,3 +115,15 @@ test('access recovery and application open the original platform service inside 
   expect(serviceSource('/apply')).toBe('/apply')
   expect(serviceSource('/forgot-password?next=https://outside.invalid')).toBeNull()
 })
+
+test('official transcript link preserves a single selected programme without accepting extra parameters', () => {
+  expect(serviceSource('/dashboard?tab=transcript')).toBe('/dashboard?tab=transcript')
+  expect(serviceSource('/dashboard?tab=transcript&programId=qa-a')).toBe('/dashboard?tab=transcript&programId=qa-a')
+  for (const href of [
+    '/dashboard?tab=transcript&programId=',
+    '/dashboard?tab=transcript&programId=qa-a&programId=qa-b',
+    '/dashboard?tab=transcript&programId=%2Fadmin',
+    '/dashboard?tab=transcript&next=https://example.invalid',
+    'https://example.invalid/dashboard?tab=transcript',
+  ]) expect(serviceSource(href)).toBeNull()
+})

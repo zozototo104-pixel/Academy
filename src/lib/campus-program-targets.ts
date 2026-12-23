@@ -10,7 +10,7 @@ const positive = (question:string) => campusRequestParts(question).filter(part=>
 /** Exact title spans only, compared inside the authenticated server. If a
  * longer title contains a shorter one, the longest matching span wins. An
  * identical title can still refer to several IDs; never choose the first. */
-export function namedCampusProgramGroups(question:string,targets:readonly ProgramTarget[]):ProgramTarget[][] {
+function matchCampusProgramGroups(question:string,targets:readonly ProgramTarget[]) {
   const wording=normalize(question),groups=new Map<string,ProgramTarget[]>()
   for(const target of targets){
     const label=normalize(target.title)
@@ -30,7 +30,60 @@ export function namedCampusProgramGroups(question:string,targets:readonly Progra
   const accepted:typeof matches=[]
   for(const match of matches.sort((a,b)=>(b.end-b.start)-(a.end-a.start)||a.start-b.start))
     if(!accepted.some(other=>other.start<match.end&&match.start<other.end))accepted.push(match)
-  return accepted.sort((a,b)=>a.start-b.start).map(match=>match.targets)
+  return {wording,labels:groups,matches:accepted.sort((a,b)=>a.start-b.start)}
+}
+
+type ProgramReference = {kind:'resolved';targets:ProgramTarget[]} | {kind:'unresolved'}
+
+/** Resolve explicit references, not just substrings. A named target is a
+ * complete label. A current-selection reference may use the selector;
+ * an unresolved explicit name or ordinal may not. */
+export function campusProgramReferences(question:string,targets:readonly ProgramTarget[]):ProgramReference[]{
+  const {wording,labels,matches}=matchCampusProgramGroups(question,targets)
+  const resolved: {start:number;end:number;reference:ProgramReference}[]=[]
+  // A syntactic boundary separates a record request/qualifier from its
+  // programme label. A word which extends a title is not that boundary.
+  const boundary=/(?:^| )(?:اليوم|حاليا|الان|امس|غدا|لو|اذا|بعد|قبل|حسب|من دون|بدون|فقط|لحاله|كم|قديش|شو|ايش|هل|متي|امتي|كيف|وين|بدي)(?: |$)/u
+  const coordinated=/(?:^| )و(?=(?:برنامج|البرنامج|في |لبرنامج |ببرنامج |كم |شو |ايش |قديش |هل |بدي |عروض |منح |فاتور|قسط|تقدم|وحدات))/gu
+  function endOfSpan(start:number):number{
+    // Do not split an exact known multiword label on a word which
+    // happens to be grammatical outside that label.
+    const known=matches.find(match=>match.start===start)
+    const scan=known?.end??start
+    const tail=wording.slice(scan)
+    const qualifier=tail.search(boundary)
+    const conjunction=tail.search(coordinated)
+    const nextKnown=matches.find(match=>match.start>scan&&wording.slice(scan,match.start).trim()==='و')
+    const nextBoundary=nextKnown?nextKnown.start-1-scan:tail.length
+    return scan+Math.min(qualifier<0?tail.length:qualifier,conjunction<0?tail.length:conjunction,nextBoundary)
+  }
+  const markers=/(?:^| )[ولب]?(?:برنامج|البرنامج)(?: |$)/gu
+  for(const marker of wording.matchAll(markers)){
+    const afterMarker=marker.index+marker[0].length
+    const withMarker=matches.find(match=>match.start>=marker.index&&match.start<afterMarker&&match.end>afterMarker)
+    const start=withMarker?.start??afterMarker
+    const end=endOfSpan(start)
+    const label=wording.slice(start,end).trim()
+    if((!label&&marker[0].includes('البرنامج'))||/^(?:الحالي|المختار|المحدد|تبعي|الخاص بي)$/.test(label))continue
+    const group=labels.get(label)
+    resolved.push({start:marker.index,end,reference:group?{kind:'resolved',targets:group}:{kind:'unresolved'}})
+  }
+  for(const match of matches){
+    if(resolved.some(span=>span.start<match.end&&match.start<span.end))continue
+    const prefix=wording.slice(0,match.start)
+    // A known name introduced as a target can be the beginning of a
+    // different, longer unknown name. Do not silently use the shorter.
+    if(/(?:^| )(?:في |ل|ب|و)$/u.test(prefix)){
+      const end=endOfSpan(match.start)
+      const label=wording.slice(match.start,end).trim()
+      if(label!==wording.slice(match.start,match.end)&&!labels.has(label)){
+        resolved.push({start:match.start,end,reference:{kind:'unresolved'}})
+        continue
+      }
+    }
+    resolved.push({start:match.start,end:match.end,reference:{kind:'resolved',targets:match.targets}})
+  }
+  return resolved.sort((a,b)=>a.start-b.start).map(item=>item.reference)
 }
 
 function privateProgramPart(part:string):boolean {
@@ -57,14 +110,16 @@ export function privateCampusProgramConflict(question:string,context:CampusConte
   const own=context.programs??[]
   const ownedIds=new Set(own.map(p=>p.id))
   const known=[...own,...publishedProgramTargets(context)]
-  const groups=positive(question).filter(privateProgramPart).flatMap(part=>namedCampusProgramGroups(part,known))
+  const references=positive(question).filter(privateProgramPart).flatMap(part=>campusProgramReferences(part,known))
+  if(references.some(reference=>reference.kind==='unresolved'))return true
+  const groups=references.flatMap(reference=>reference.kind==='resolved'?[reference.targets]:[])
   if(!groups.length)return false
   if(selectedId&&ownedIds.has(selectedId)&&groups.every(group=>group.some(p=>p.id===selectedId)))return false
   if(selectedId)return true
   return own.length>1 || groups.some(group=>!group.some(p=>ownedIds.has(p.id))) || new Set(groups.flat().map(p=>p.id)).size>1
 }
 
-export function publicGrantProgramTargets(question:string,context:CampusContext,selectedId?:string):ProgramTarget[] {
+export function publicGrantProgramTargets(question:string,context:CampusContext,selectedId?:string):{targets:ProgramTarget[];unresolved:boolean} {
   // Names come from published programmes or verified enrolment titles,
   // not arbitrary private card text. An enrolled programme absent from
   // the public catalogue can be checked for current public availability.
@@ -72,7 +127,9 @@ export function publicGrantProgramTargets(question:string,context:CampusContext,
   // the person has one programme selected privately.
   const published=publishedProgramTargets(context)
   const parts=positive(question).filter(part=>campusScholarshipScopes(part).public)
-  const named=parts.flatMap(part=>namedCampusProgramGroups(part,[...published,...(context.programs??[])])).flat()
-  const result=named.length?named:published.filter(p=>p.id===selectedId)
-  return result.filter((p,index)=>result.findIndex(other=>other.id===p.id)===index)
+  const references=parts.flatMap(part=>campusProgramReferences(part,[...published,...(context.programs??[])]))
+  const named=references.flatMap(reference=>reference.kind==='resolved'&&reference.targets.length===1?reference.targets:[])
+  const unresolved=references.some(reference=>reference.kind==='unresolved'||reference.targets.length!==1)
+  const result=references.length?named:published.filter(p=>p.id===selectedId)
+  return {targets:result.filter((p,index)=>result.findIndex(other=>other.id===p.id)===index),unresolved}
 }

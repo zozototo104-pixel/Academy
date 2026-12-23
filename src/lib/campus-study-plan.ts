@@ -20,7 +20,16 @@ export function studyPlan(context:CampusContext, programId:string) {
 export type StudyPlan = NonNullable<ReturnType<typeof studyPlan>>
 
 /** The training hall and employee read exactly the same scoped plan. */
-export async function readCampusStudyPlan(programId:string):Promise<StudyPlan|null>{
+export type StudyPlanRead={status:'ok';plan:StudyPlan}|{status:'denied'}|{status:'empty'}
+export async function readCampusStudyPlanResult(programId:string):Promise<StudyPlanRead>{
   const {readCampusContext}=await import('./campus-context')
-  return studyPlan(await readCampusContext(programId,true,true,'',true),programId)
+  const context=await readCampusContext(programId,true,true,'',true)
+  if(context.role!=='STUDENT'||!context.programs.some(program=>program.id===programId))return {status:'denied'}
+  const plan=studyPlan(context,programId)
+  return plan?{status:'ok',plan}:{status:'empty'}
+}
+// Existing hall endpoint preserves its public null/403 contract.
+export async function readCampusStudyPlan(programId:string):Promise<StudyPlan|null>{
+  const result=await readCampusStudyPlanResult(programId)
+  return result.status==='ok'?result.plan:null
 }

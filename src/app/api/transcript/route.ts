@@ -4,7 +4,10 @@ import { visibleStudyBooks } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
 import { academicProfileFromRules } from '@/lib/program-tracks'
 import { calculateFinalGrade } from '@/lib/final-grade'
-import { isVerifiedStudent, studentAdmissionOwnershipWhere } from '@/lib/student-record-ownership'
+import { isVerifiedStudent } from '@/lib/student-record-ownership'
+import { parseOptionalProgramScope } from '@/lib/program-scope'
+import { transcriptGrade } from '@/lib/transcript-grade'
+import { readTranscriptAdmissionsForEnrollments } from '@/lib/transcript-source'
 
 /**
  * 14.1 — السجل الأكاديمي الرسمي للطالب (Academic Transcript)
@@ -16,20 +19,12 @@ import { isVerifiedStudent, studentAdmissionOwnershipWhere } from '@/lib/student
 export async function GET(request?:NextRequest) {
   try {
     const user = await requireUser()
-    const programId=request?.nextUrl.searchParams.get('programId')||undefined
-    if(programId&&!/^[a-zA-Z0-9_-]{1,128}$/.test(programId))return NextResponse.json({error:'حدّد برنامجًا صحيحًا'},{status:400})
+    const scope=parseOptionalProgramScope(request?.nextUrl.searchParams)
+    if(scope.kind==='invalid')return NextResponse.json({error:'حدّد برنامجًا صحيحًا'},{status:400})
+    const programId=scope.kind==='program'?scope.programId:undefined
     if(programId&&!isVerifiedStudent(user))return NextResponse.json({error:'السجل غير متاح من جلستك'},{status:403})
 
-    const [admission, enrollments] = await Promise.all([
-      db.admissionApplication.findFirst({
-        where: { ...(programId?{...studentAdmissionOwnershipWhere(user),programId}:{userId:user.id}), status: { not: 'REJECTED' } },
-        orderBy: { createdAt: 'desc' },
-        select: {
-          reference: true, fullName: true, country: true, status: true, approvedAt: true, thesisDeadline: true,
-          supervisor: { select: { name: true } },
-        },
-      }).catch(() => null),
-      db.enrollment.findMany({
+    const enrollments = await db.enrollment.findMany({
         where: { userId: user.id,...(programId?{programId}:{}) },
         orderBy: { createdAt: 'desc' },
         include: { program: { select: {
@@ -40,8 +35,8 @@ export async function GET(request?:NextRequest) {
           programExams: { orderBy: [{ semester: 'asc' }, { createdAt: 'desc' }], select: { title: true, semester: true, status: true, _count: { select: { questions: true } } } },
           _count: { select: { units: true } },
         } } },
-      }),
-    ])
+      })
+    const {byEnrollment,headerAdmission:admission}=await readTranscriptAdmissionsForEnrollments(user,enrollments)
 
     const programs: any[] = []
     let totalExams = 0
@@ -49,11 +44,7 @@ export async function GET(request?:NextRequest) {
     const scores: number[] = []
 
     for (const en of enrollments) {
-      const programAdmission = await db.admissionApplication.findFirst({
-        where: { ...(programId?studentAdmissionOwnershipWhere(user):{OR:[{userId:user.id},{email:user.email}]}), programId: en.programId, status: { not: 'REJECTED' } },
-        orderBy: { createdAt: 'desc' },
-        select: { id: true, reference: true, status: true },
-      }).catch(() => null)
+      const programAdmission=byEnrollment.get(en.id)??null
 
       // اختبارات الوحدات: أفضل نتيجة لكل امتحان
       const unitExams = await db.exam.findMany({
@@ -142,11 +133,13 @@ export async function GET(request?:NextRequest) {
       try { completedUnits = JSON.parse(en.completedUnits || '[]').length } catch (error) { console.warn('Failed to parse transcript completed units JSON.', error) }
       const finalGrade = await calculateFinalGrade({ userId: user.id, programId: en.programId, admissionId: programAdmission?.id || null }).catch((error) => { console.warn('Failed to calculate transcript final grade.', error); return null })
 
+      const displayedGrade=transcriptGrade(en.status,en.finalScore,finalGrade)
       programs.push({
         enrollmentId: en.id,
         programId: en.programId,
         admissionReference: programAdmission?.reference || null,
         admissionStatus: programAdmission?.status || null,
+        supervisor: programAdmission?.supervisor?.name || null,
         title: en.program.titleAr,
         titleEn: en.program.titleEn,
         description: en.program.description,
@@ -159,7 +152,8 @@ export async function GET(request?:NextRequest) {
         exams: en.program.programExams.map((e) => ({ title: e.title, semester: e.semester, status: e.status, questionCount: e._count.questions })),
         academicProfile: academicProfileFromRules(en.program.admissionRules),
         status: en.status,
-        finalScore: finalGrade?.score ?? en.finalScore,
+        finalScore: displayedGrade.score,
+        gradeStatus: displayedGrade.status,
         gradebook: finalGrade,
         certificateNo: en.certificateNo,
         enrolledAt: en.createdAt,

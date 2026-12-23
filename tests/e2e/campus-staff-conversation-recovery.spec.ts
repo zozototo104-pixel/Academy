@@ -286,3 +286,172 @@ test('campus exam record opens only by explicit choice and resets without touchi
   expect(examReads).toHaveLength(afterSecondOpen)
   expect(writes).toEqual([])
 })
+
+test('the academic record action opens the exact selected scope inside campus', async ({ page, baseURL }) => {
+  if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL))
+    throw new Error('Campus transcript fixtures require a loopback preview')
+  const href = '/dashboard?tab=transcript&programId=qa-a'
+  const opened: string[] = []
+  const origin = new URL(baseURL).origin
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url())
+    if (url.origin !== origin || url.pathname.startsWith('/api/')) return route.abort()
+    return route.continue()
+  })
+  await page.route('**/api/auth/me', route => route.fulfill({ json: {user:{id:'qa-student',role:'STUDENT'}} }))
+  await page.route('**/api/campus/presence', route => route.fulfill({ json: {ok:true} }))
+  await page.route('**/api/campus/context*', route => route.fulfill({ json: {
+    role: 'STUDENT', name: 'طالب اصطناعي', cards: [],
+    programs: [{ id: 'qa-a', title: 'البرنامج أ' }, { id: 'qa-b', title: 'البرنامج ب' }],
+  } }))
+  await page.route('**/api/campus/talk', route => route.fulfill({ json: {
+    desk: 'reception', source: 'records', outcome: 'answer', answer: 'سجل اختبار مصطنع',
+    actions: [{ label: 'فتح السجل الأكاديمي داخل المقر', href }],
+  } }))
+  await page.route('**/dashboard?*', route => {
+    const url = new URL(route.request().url())
+    if (url.pathname !== '/dashboard' || url.searchParams.get('tab') !== 'transcript') return route.continue()
+    opened.push(url.pathname + url.search)
+    return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>سجل اختباري</title>' })
+  })
+  await page.addInitScript(() => {
+    const canvas = HTMLCanvasElement.prototype
+    canvas.getContext = new Proxy(canvas.getContext, {
+      apply(target, self, args) { return /webgl/i.test(args[0]) ? null : Reflect.apply(target, self, args) },
+    })
+  })
+  await page.goto('/campus#desk=reception', { waitUntil: 'domcontentloaded' })
+  const panel = page.getByRole('region', { name: /^حوار / })
+  await panel.getByRole('tab', { name: 'خيارات الموظف' }).click()
+  await panel.getByRole('combobox', { name: 'اختر البرنامج' }).selectOption('qa-a')
+  await panel.getByRole('tab', { name: 'المحادثة' }).click()
+  await panel.getByRole('textbox', { name: 'سؤال للدليل' }).fill('وين سجلي الأكاديمي؟')
+  await panel.getByRole('button', { name: 'إرسال', exact: true }).click()
+  const action = panel.getByRole('link', { name: 'فتح السجل الأكاديمي داخل المقر' })
+  await expect(action).toHaveAttribute('href', href)
+  expect(opened).toEqual([])
+  await action.click()
+  const dialog = page.getByRole('dialog', { name: 'فتح السجل الأكاديمي داخل المقر' })
+  await expect(dialog.locator('iframe')).toHaveAttribute('src', href)
+  await expect.poll(() => opened).toEqual([href])
+  expect(new URL(page.url()).pathname).toBe('/campus')
+})
+
+test('the real academic record renders only the selected programme after reopening inside campus', async ({ page, baseURL }) => {
+  if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL))
+    throw new Error('Campus transcript fixtures require a loopback preview')
+  const origin = new URL(baseURL).origin
+  const label = 'فتح السجل الأكاديمي داخل المقر'
+  const titleA = 'سجل مصطنع فريد للبرنامج أ'
+  const titleB = 'سجل مصطنع فريد للبرنامج ب'
+  const programs = [
+    { id: 'qa-a', title: 'البرنامج أ', state: 'active', study: true },
+    { id: 'qa-b', title: 'البرنامج ب', state: 'active', study: true },
+  ]
+  const student = { id: 'qa-student', role: 'STUDENT', name: 'طالب اصطناعي', emailVerified: true }
+  const tabHref = (id: string) => '/dashboard?tab=transcript&programId=' + id
+  const reads: string[] = []
+  const questions: string[] = []
+  let recordUnavailable=false
+  await page.route('**/*', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.origin !== origin) return route.abort()
+    // Exercise the real dashboard and TranscriptTab, not a stub HTML page.
+    if (!url.pathname.startsWith('/api/')) return route.continue()
+    if (url.pathname === '/api/campus/talk' && request.method() === 'POST') {
+      const { programId } = request.postDataJSON() as { programId?: string }
+      if (programId !== 'qa-a' && programId !== 'qa-b') return route.fulfill({ status: 400, json: {} })
+      questions.push(programId)
+      if(recordUnavailable)return route.fulfill({json:{desk:'reception',source:'records',outcome:'unavailable',answer:'تعذّرت قراءة السجل الأكاديمي الآن.',actions:[]}})
+      return route.fulfill({ json: {
+        desk: 'reception', source: 'records', outcome: 'answer', answer: 'هذا كشف البرنامج المختار.',
+        actions: [{ label, href: tabHref(programId) }],
+      } })
+    }
+    if (url.pathname === '/api/campus/presence' && request.method() === 'POST')
+      return route.fulfill({ json: { ok: true } })
+    if (request.method() !== 'GET') return route.abort()
+    switch (url.pathname) {
+      case '/api/auth/me': return route.fulfill({ json: { user: student } })
+      case '/api/campus/context': return route.fulfill({ json: {
+        role: 'STUDENT', name: student.name, cards: [], programs,
+      } })
+      case '/api/programs': return route.fulfill({ json: { programs: [] } })
+      case '/api/my/enrollments': return route.fulfill({ json: {
+        enrollments: programs.map(p => ({ id: 'enrollment-' + p.id, programId: p.id, status: 'ACTIVE' })),
+      } })
+      case '/api/chat': return route.fulfill({ json: { messages: [] } })
+      case '/api/my/micro-credentials': return route.fulfill({ json: { earned: [], available: [] } })
+      case '/api/service-deliverables': return route.fulfill({ json: { deliverables: [] } })
+      case '/api/notifications': return route.fulfill({ json: { notifications: [], unread: 0, total: 0 } })
+      case '/api/transcript': {
+        const ids = url.searchParams.getAll('programId')
+        reads.push(url.search)
+        if (ids.length !== 1 || !['qa-a', 'qa-b'].includes(ids[0]))
+          return route.fulfill({ status: 400, json: { error: 'A single programme is required by this fixture' } })
+        const title = ids[0] === 'qa-a' ? titleA : titleB
+        return route.fulfill({ json: {
+          student, summary: { programsCount: 1 },
+          programs: [ids[0]==='qa-a'?{id:ids[0],title,status:'ACTIVE',gradeStatus:'recorded',gradebook:{score:0},finalScore:0}:{id:ids[0],title,status:'ACTIVE',gradeStatus:'unavailable',gradebook:{score:null},finalScore:null}],
+        } })
+      }
+      default: return route.abort()
+    }
+  })
+  await page.addInitScript(() => {
+    const canvas = HTMLCanvasElement.prototype
+    canvas.getContext = new Proxy(canvas.getContext, {
+      apply(target, self, args) { return /webgl/i.test(args[0]) ? null : Reflect.apply(target, self, args) },
+    })
+  })
+  await page.goto('/campus#desk=reception', { waitUntil: 'domcontentloaded' })
+  const panel = page.getByRole('region', { name: /^حوار / })
+  const action = panel.getByRole('link', { name: label, exact: true })
+  const dialog = page.getByRole('dialog', { name: label, exact: true })
+  const askForProgramme = async (id: string,available=true) => {
+    await panel.getByRole('tab', { name: 'خيارات الموظف' }).click()
+    await panel.getByRole('combobox', { name: 'اختر البرنامج' }).selectOption(id)
+    await panel.getByRole('tab', { name: 'المحادثة' }).click()
+    await panel.getByRole('textbox', { name: 'سؤال للدليل' }).fill('وين سجلي الأكاديمي؟')
+    await panel.getByRole('button', { name: 'إرسال', exact: true }).click()
+    if(available)await expect(action).toHaveAttribute('href', tabHref(id))
+    else await expect(panel.getByText('تعذّرت قراءة السجل الأكاديمي الآن.',{exact:true})).toBeVisible()
+    await expect(dialog).toHaveCount(0)
+  }
+  const show = async (id: string, title: string, excluded: string, grade: string) => {
+    const before = reads.length
+    await action.click()
+    await expect(dialog.locator('iframe')).toHaveAttribute('src', tabHref(id))
+    const record = dialog.frameLocator('iframe')
+    await expect(record.getByRole('heading', { name: 'السجل الأكاديمي', exact: true })).toBeVisible()
+    await expect(record.getByText(title, { exact: true })).toBeVisible()
+    await expect(record.getByText(excluded, { exact: true })).toHaveCount(0)
+    await expect(record.getByText('الدرجة النهائية: ' + grade, { exact: true })).toBeVisible()
+    if(id==='qa-b'){
+      await expect(record.getByText('الدرجة النهائية: 93%',{exact:true})).toHaveCount(0)
+      await expect(record.getByText('الدرجة النهائية: قيد الاكتمال',{exact:true})).toHaveCount(0)
+    }
+    expect([...new Set(reads.slice(before))]).toEqual(['?programId=' + id])
+    expect(new URL(page.url()).pathname).toBe('/campus')
+    await dialog.getByRole('button', { name: 'إغلاق والعودة للمقر' }).click()
+    await expect(dialog).toHaveCount(0)
+  }
+  await askForProgramme('qa-a')
+  expect(reads).toEqual([])
+  await show('qa-a', titleA, titleB, '0%')
+  const afterFirstOpen = reads.length
+  await askForProgramme('qa-b')
+  expect(reads).toHaveLength(afterFirstOpen)
+  await show('qa-b', titleB, titleA, 'تعذّر التحقق')
+  recordUnavailable=true
+  const beforeUnavailable=reads.length
+  await askForProgramme('qa-b',false)
+  // Historical turns retain text, not executable links. The current
+  // unavailable reply cannot open an academic record.
+  await expect(action).toHaveCount(0)
+  await expect(dialog).toHaveCount(0)
+  expect(reads).toHaveLength(beforeUnavailable)
+  expect(questions).toEqual(['qa-a', 'qa-b', 'qa-b'])
+  expect([...new Set(reads)]).toEqual(['?programId=qa-a', '?programId=qa-b'])
+})

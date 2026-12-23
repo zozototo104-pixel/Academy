@@ -1,4 +1,5 @@
 import { expect,test } from 'bun:test'
+import {campusProgramReferences} from '../../src/lib/campus-program-targets'
 
 test('a private record cannot silently use a different selected programme, and public targets are independent',()=>{
   const p=Bun.spawnSync([process.execPath,'-e',String.raw`
@@ -30,7 +31,7 @@ test('a private record cannot silently use a different selected programme, and p
     const {POST}=await import('./src/app/api/campus/talk/route')
     const ask=async(question,programId='p1')=>{const res=await POST(new Request('https://campus.invalid/api/campus/talk',{
       method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'finance-scholarships',question,programId})}));assert.equal(res.status,200);return res.json()}
-    for(const question of ['كم قيمة فاتورتي في إدارة المشاريع؟','كم فاتورتي في القيادة الإدارية وكم فاتورتي في إدارة المشاريع؟','كم فاتورتي في علوم الحاسوب؟']){
+    for(const question of ['كم قيمة فاتورتي في إدارة المشاريع؟','كم فاتورتي في القيادة الإدارية وكم فاتورتي في إدارة المشاريع؟','كم فاتورتي في علوم الحاسوب؟','كم فاتورتي في برنامج إدارة المشاريع الرقمية؟','كم فاتورتي في إدارة المشاريع الرقمية؟','كم فاتورتي في البرنامج الثاني؟','كم فاتورتي لبرنامج المحاسبة؟','شو كشف علاماتي في برنامج البرمجة؟','شو تقدمي في برنامج القيادة الرقمية؟']){
       reads=0;calls=0;const out=await ask(question)
       assert.equal(out.outcome,'clarify',out.answer);assert.equal(reads,0);assert.equal(calls,0)
       assert.doesNotMatch(out.answer,/123|456/)
@@ -40,6 +41,15 @@ test('a private record cannot silently use a different selected programme, and p
     assert.equal(notSelected.outcome,'clarify');assert.equal(reads,0);assert.equal(calls,0)
     const matched=await ask('كم قيمة فاتورتي في إدارة المشاريع؟','p2')
     assert.equal(matched.source,'ai');assert.match(matched.answer,/456\.00/);assert.doesNotMatch(matched.answer,/123/)
+    const selected=await ask('كم فاتورتي في البرنامج الحالي؟','p2')
+    assert.match(selected.answer,/456\.00/)
+    const unknownPublic=await ask('شو عروض المنح في برنامج إدارة المشاريع الرقمية؟')
+    assert.equal(unknownPublic.outcome,'clarify',unknownPublic.answer)
+    assert.doesNotMatch(unknownPublic.answer,/عرض قيادة|عرض مشاريع/)
+    const partial=await ask('شو عروض المنح في برنامج القيادة الإدارية وعروض المنح في برنامج المحاسبة؟')
+    assert.match(partial.answer,/عرض قيادة منشور/)
+    assert.doesNotMatch(partial.answer,/عرض مشاريع منشور/)
+    assert.ok(partial.parts?.some(p=>p.outcome==='clarify'),JSON.stringify(partial))
     const publicResult=await ask('شو عروض المنح في القيادة الإدارية وعروض المنح في إدارة المشاريع؟')
     assert.equal(publicResult.source,'ai');assert.match(publicResult.answer,/عرض قيادة منشور/);assert.match(publicResult.answer,/عرض مشاريع منشور/)
     assert.doesNotMatch(publicResult.answer,/456|123|إدارة الجودة/)
@@ -54,4 +64,18 @@ test('a private record cannot silently use a different selected programme, and p
   `],{cwd:process.cwd(),stderr:'pipe'})
   if(p.exitCode)throw new Error(p.stderr.toString())
   expect(p.exitCode).toBe(0)
+})
+
+test('programme references preserve complete official labels, explicit ambiguity and selected-default independently',()=>{
+  const targets=[{id:'p1',title:'برنامج قيادة'},{id:'p2',title:'التعليم عن بعد'},{id:'p3',title:'إدارة المشاريع'}]
+  const ids=(text:string)=>campusProgramReferences(text,targets).map(reference=>reference.kind==='resolved'?reference.targets.map(target=>target.id):'unresolved')
+  expect(ids('في برنامج قيادة')).toEqual([['p1']])
+  expect(ids('في برنامج قيادة رقمية')).toEqual(['unresolved'])
+  expect(ids('في برنامج التعليم عن بعد')).toEqual([['p2']])
+  expect(ids('في إدارة المشاريع اليوم')).toEqual([['p3']])
+  expect(ids('في إدارة المشاريع والتعليم عن بعد')).toEqual([['p3'],['p2']])
+  expect(ids('في البرنامج')).toEqual([])
+  expect(ids('في البرنامج الحالي')).toEqual([])
+  expect(ids('في البرنامج الثالث')).toEqual(['unresolved'])
+  expect(ids('في برنامج غير معروف')).toEqual(['unresolved'])
 })

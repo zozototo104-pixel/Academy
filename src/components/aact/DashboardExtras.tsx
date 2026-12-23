@@ -4,6 +4,8 @@ import { campusPaymentMethods, invoiceDestination, paymentProofView } from '../.
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { api, getToken } from '@/lib/store'
+import { parseOptionalProgramScope } from '@/lib/program-scope'
+import { transcriptGradeFromRecord } from '@/lib/transcript-grade'
 import { trainerPortalHref } from '@/lib/trainer-portal-scope'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -962,11 +964,26 @@ export function TranscriptTab() {
   const { toast } = useToast()
   const [data, setData] = useState<TranscriptData | null>(null)
   const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
   const [pdfBusy, setPdfBusy] = useState<string | null>(null)
   useEffect(() => {
-    api<TranscriptData>('/api/transcript').then((d) => setData(d)).catch(() => setData(null)).finally(() => setLoading(false))
+    const controller = new AbortController()
+    const scope = parseOptionalProgramScope(new URLSearchParams(window.location.search))
+    const endpoint = '/api/transcript' + (scope.kind === 'program' ? '?programId=' + encodeURIComponent(scope.programId) : '')
+    const load = scope.kind === 'invalid'
+      ? Promise.reject(new Error('Invalid programme scope'))
+      : api<TranscriptData>(endpoint, { signal: controller.signal })
+    load.then(d => {
+      if (!controller.signal.aborted) setData(d)
+    }).catch(() => {
+      if (!controller.signal.aborted) setFailed(true)
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false)
+    })
+    return () => controller.abort()
   }, [])
   if (loading) return <div className='flex h-40 items-center justify-center'><Loader2 className='h-8 w-8 animate-spin text-[#c9a227]' /></div>
+  if (failed) return <p role="status" className="p-6 text-sm">تعذّر فتح السجل الأكاديمي للنطاق المطلوب. ارجع للخدمة واختر البرنامج من جديد.</p>
   return (
     <Card className='border-[#0f2b46]/10 bg-white'>
       <CardContent className='p-6'>
@@ -984,8 +1001,9 @@ export function TranscriptTab() {
           <p className='p-8 text-center text-sm text-slate-400'>لا توجد برامج مكتملة في السجل بعد</p>
         ) : (
           <div className='mt-4 grid gap-4'>
-            {data.programs.map((p, i) => (
-              <div key={p.enrollmentId || p.id || i} className='rounded-2xl border border-slate-100 bg-slate-50 p-4'>
+            {data.programs.map((p, i) => {
+              const grade=transcriptGradeFromRecord(p)
+              return <div key={p.enrollmentId || p.id || i} className='rounded-2xl border border-slate-100 bg-slate-50 p-4'>
                 <div className='flex flex-wrap items-start justify-between gap-2'>
                   <div>
                     <p className='font-black text-[#0f2b46]'>{p.title || p.programTitle || 'برنامج'}</p>
@@ -998,13 +1016,13 @@ export function TranscriptTab() {
                         PDF
                       </Button>
                     ) : null}
-                    <Badge className={p.gradebook?.score != null || p.finalScore != null ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>
-                      الدرجة النهائية: {p.gradebook?.score != null ? `${p.gradebook.score}%` : p.finalScore != null ? `${p.finalScore}%` : 'قيد الاكتمال'}
+                    <Badge className={grade.score !== null ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>
+                      الدرجة النهائية: {grade.score !== null ? `${grade.score}%` : grade.status==='unavailable' ? 'تعذّر التحقق' : 'قيد الاكتمال'}
                     </Badge>
                   </div>
                 </div>
               </div>
-            ))}
+            })}
           </div>
         )}
       </CardContent>
