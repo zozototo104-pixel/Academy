@@ -123,7 +123,12 @@ function testPrivateStoragePolicy() {
   const adminAdmissions = file('src/app/api/admin/admissions/route.ts')
   assert(adminAdmissions.includes('getStorageDownloadPathForKey(file.storageKey)'), 'admin admission documents must expose protected file URLs')
   const studentAdmissions = file('src/app/api/admissions/route.ts')
-  assert(studentAdmissions.includes('files: { select: { id: true, docType: true, fileName: true, size: true, storageKey: true } }'), 'student admissions GET must select document storage keys')
+  const admissionDocumentSelect = studentAdmissions.match(/files:\s*\{\s*select:\s*\{([^{}]*)\}\s*\}/)?.[1] || ''
+  for (const field of ['id', 'docType', 'fileName', 'size', 'storageKey', 'createdAt']) {
+    assert(new RegExp(`(?:^|,)\\s*${field}\\s*:\\s*true\\s*(?:,|$)`).test(admissionDocumentSelect), `student admissions GET must select document field ${field}`)
+  }
+  const serializedAdmissionDocuments = studentAdmissions.match(/documents:\s*\(app\.files\s*\|\|\s*\[\]\)\.map\(\(f:\s*any\)\s*=>\s*\(\{([^{}]*)\}\)\)/)?.[1] || ''
+  assert(serializedAdmissionDocuments && !/\b(?:storageKey|storageUrl|storageProvider|data)\s*:|\.\.\./.test(serializedAdmissionDocuments), 'student admission documents must not expose raw storage metadata or spread unfiltered fields')
   assert(studentAdmissions.includes('fileUrl: f.storageKey ? getStorageDownloadPathForKey(f.storageKey) : null'), 'student admissions GET must expose protected document file URLs')
   const dashboardSummary = file('src/app/api/my/dashboard-summary/route.ts')
   assert(dashboardSummary.includes('files: { select: { id: true, docType: true, fileName: true, size: true, storageKey: true } }'), 'student dashboard summary must select admission documents')
