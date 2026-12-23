@@ -64,7 +64,12 @@ export function campusProgramReferences(question:string,targets:readonly Program
     const start=withMarker?.start??afterMarker
     const end=endOfSpan(start)
     const label=wording.slice(start,end).trim()
-    if((!label&&marker[0].includes('البرنامج'))||/^(?:الحالي|المختار|المحدد|تبعي|الخاص بي)$/.test(label))continue
+    // A definite current programme may carry a whole-scope quantifier,
+    // not an explicit programme title. Exact names still win; an unknown
+    // longer title remains unresolved and a multi-programme session still
+    // requires selection at the ownership boundary.
+    if((!label&&marker[0].includes('البرنامج'))||/^(?:الحالي|المختار|المحدد|تبعي|الخاص بي)$/.test(label)||
+      marker[0].includes('البرنامج')&&!labels.has(label)&&/^(?:كله|بالكامل|كاملا|كامل)$/.test(label))continue
     const group=labels.get(label)
     resolved.push({start:marker.index,end,reference:group?{kind:'resolved',targets:group}:{kind:'unresolved'}})
   }

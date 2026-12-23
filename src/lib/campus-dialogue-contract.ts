@@ -6,7 +6,7 @@ export const CAMPUS_REPLY_OUTCOMES = [
   'answer', 'clarify', 'denied', 'empty', 'unavailable', 'confirmation_required',
 ] as const
 export type CampusReplyOutcome = typeof CAMPUS_REPLY_OUTCOMES[number]
-export type CampusReplyPart = { outcome: CampusReplyOutcome; answer: string; index?:number; actions?:{href:string;label:string}[] }
+export type CampusReplyPart = { outcome: CampusReplyOutcome; answer: string; index?:number; recordFallback?:true; actions?:{href:string;label:string}[] }
 // The maximum number of authorized reads in one plan is also the upper
 // bound of independently reported parts, not a separate browser limit.
 export const CAMPUS_REPLY_PARTS_LIMIT = 12

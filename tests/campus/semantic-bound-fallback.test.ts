@@ -15,6 +15,10 @@ test('semantic fallback only offers closed service candidates and never exports 
  expect(wrong.selections.size).toBe(0)
  const refuse=await chooseCampusSemanticFallback(requests,'STUDENT',[],Date.now()+3000,async()=> '{"choices":[{"index":1,"tool":null}]}')
  expect(refuse.selections.size).toBe(0)
+ const liability={index:1,operationText:'قديش باقي علي من رسوم البرنامج كله؟'}
+ expect(campusSemanticFallbackCandidates([liability],'STUDENT',[]).map(c=>c.allowed)).toEqual([['finance.installments']])
+ expect(campusSemanticFallbackCandidates([liability],'ADMIN',[])).toEqual([])
+ expect(campusSemanticFallbackCandidates([{index:1,operationText:'قديش رسوم البرنامج؟'}],'STUDENT',[])).toEqual([])
  const account=requests[0].operationText
  expect(campusSemanticFallbackCandidates([{index:1,operationText:'قديش فاتورتي'}],'ADMIN',[])).toEqual([])
  expect(campusSemanticFallbackCandidates([{index:1,operationText:'قديش فاتورتي'}],'SUPERVISOR',[])).toEqual([])
@@ -59,4 +63,65 @@ test('actual talk route uses masked semantic selection then exactly the authoriz
  assert.notEqual(disabled.outcome,'answer');assert.deepEqual(calls,[]);assert.equal(reads,0)
  `],{cwd:process.cwd(),stderr:'pipe'})
  expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
+})
+
+test('one governing question with contextual clauses keeps one public source, unlike independent asks',async()=>{
+ const {planCampusOrderedRequest}=await import('../../src/lib/campus-ordered-request')
+ const context:Parameters<typeof planCampusOrderedRequest>[1]={role:'GUEST',name:null,programs:[],cards:[]}
+ const binding={actorId:null,role:'GUEST',enrolled:[],admissions:[],publicProgramIds:[]}
+ const questions=['لو حبيت أنضم للأكاديمية ولسه ما عندي حساب، مين المكتب اللي بفهمني خطوات البداية؟','إذا أنا جديد ولسه ما عندي حساب، وين أتعلم إجراءات الالتحاق؟']
+ for(const question of questions){
+  const q={desk:'reception' as const,question}
+  const probe=planCampusOrderedRequest(q,context,binding,Date.now()+10000,undefined,{includeUnresolved:true})
+  if(!probe||probe.overflow)throw Error('no plan')
+  expect(probe.work).toHaveLength(1)
+  const segment=probe.work[0]
+  expect(segment.segment.evidence).toEqual(['unresolved','context-unit'])
+  const requests=[{index:1,operationText:segment.text.operation,contextUnit:true}]
+  expect(campusSemanticFallbackCandidates(requests,'GUEST',[]).map(c=>c.allowed)).toEqual([['admissions.application_help']])
+  const proposed=await chooseCampusSemanticFallback(requests,'GUEST',[],Date.now()+10000,async opts=>{
+    expect(JSON.stringify(opts.history)).not.toContain('حساب')
+    return '{"choices":[{"index":1,"tool":"admissions.application_help"}]}'
+  })
+  const plan=planCampusOrderedRequest(q,context,binding,Date.now()+10000,undefined,{selections:proposed.selections})
+  if(!plan||plan.overflow)throw Error('no bound plan')
+  expect(plan.clauses).toHaveLength(1)
+  expect(plan.clauses[0].state).toBe('resolved')
+  const op=plan.clauses[0].operations[0]
+  expect(op.tool).toBe('admissions.application_help')
+  expect(plan.registry.verified(op.scope)?.kind).toBe('public')
+  expect(plan.registry.verified(op.scope)?.actorId).toBeNull()
+  plan.registry.dispose();probe.registry.dispose()
+ }
+ const independent=planCampusOrderedRequest({desk:'reception',question:'شو الموضوع الأول وشو الموضوع الثاني؟'},context,binding,Date.now()+10000,undefined,{includeUnresolved:true})
+ if(!independent||independent.overflow)throw Error('no independent plan')
+ expect(independent.work).toHaveLength(2)
+ independent.registry.dispose()
+ const protectedCandidates=campusSemanticFallbackCandidates([{index:1,operationText:'لو كنت طالبًا، وين أقدم طلبًا لشخص آخر؟',contextUnit:true}],'GUEST',[])
+ expect(protectedCandidates).toEqual([])
+})
+
+test('a separate whole-program liability preserves its own ledger beside an invoice',async()=>{
+ const {planCampusOrderedRequest}=await import('../../src/lib/campus-ordered-request')
+ const context:Parameters<typeof planCampusOrderedRequest>[1]={role:'STUDENT',name:null,programs:[{id:'p',title:'QA P',state:'waiting',study:false,supervisor:null}],cards:[]}
+ const binding={actorId:'owner',role:'STUDENT',enrolled:[],admissions:[{programId:'p',admissionId:'a'}],publicProgramIds:[]}
+ const q={desk:'finance-scholarships' as const,question:'قديش قيمة الفاتورة اللي لسه ما اعتمدوها وقديش باقي علي من رسوم البرنامج كله؟'}
+ const probe=planCampusOrderedRequest(q,context,binding,Date.now()+10000,undefined,{includeUnresolved:true})
+ if(!probe||probe.overflow)throw Error('no plan')
+ expect(probe.work.map(w=>w.segment.state)).toEqual(['resolved','clarify'])
+ const requests=[{index:2,operationText:probe.work[1].text.operation}]
+ const selection=await chooseCampusSemanticFallback(requests,'STUDENT',[],Date.now()+10000,async()=> '{"choices":[{"index":2,"tool":"finance.installments"}]}')
+ const plan=planCampusOrderedRequest(q,context,binding,Date.now()+10000,undefined,{selections:selection.selections})
+ if(!plan||plan.overflow)throw Error('no bound plan')
+ expect(plan.clauses.map(c=>c.operations.map(op=>op.tool))).toEqual([['finance.invoices'],['finance.installments']])
+ for(const clause of plan.clauses)for(const op of clause.operations)expect(plan.registry.verified(op.scope)?.actorId).toBe('owner')
+ const {campusProgramReferences}=await import('../../src/lib/campus-program-targets')
+ expect(campusProgramReferences('رسوم البرنامج بالكامل؟',context.programs)).toEqual([])
+ expect(campusProgramReferences('رسوم البرنامج المجهول بالكامل؟',context.programs)).toEqual([{kind:'unresolved'}])
+ const multiContext={...context,programs:[...context.programs,{...context.programs[0],id:'other',title:'QA B'}]}
+ const multiBinding={...binding,admissions:[...binding.admissions,{programId:'other',admissionId:'b'}]}
+ const multi=planCampusOrderedRequest(q,multiContext,multiBinding,Date.now()+10000,undefined,{selections:selection.selections})
+ if(!multi||multi.overflow)throw Error('no mixed plan')
+ expect(multi.immediate.get(2)).toBe('clarify')
+ multi.registry.dispose();probe.registry.dispose();plan.registry.dispose()
 })

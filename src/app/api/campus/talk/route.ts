@@ -102,8 +102,8 @@ export async function POST(request: NextRequest) {
       (!orderedPlan||!orderedPlan.overflow&&orderedPlan.work.some(w=>w.segment.state==='clarify'&&w.segment.evidence.includes('unresolved')))){
       const probe=orderedPlan??planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{includeUnresolved:true})
       if(probe&&!probe.overflow){
-        const requests=probe.work.filter(w=>w.segment.state==='clarify'&&w.segment.evidence.length===1&&w.segment.evidence[0]==='unresolved')
-          .map(w=>({index:w.segment.index+1,operationText:w.text.operation}))
+        const requests=probe.work.filter(w=>w.segment.state==='clarify'&&w.segment.evidence[0]==='unresolved'&&w.segment.evidence.every(e=>e==='unresolved'||e==='context-unit'))
+          .map(w=>({index:w.segment.index+1,operationText:w.text.operation,contextUnit:w.segment.evidence.includes('context-unit')}))
         if(requests.length){
           const names=[context.name,...context.programs.map(p=>p.title),...context.cards.map(c=>c.title)].filter((v):v is string=>!!v)
           const fallback=await import('@/lib/campus-semantic-fallback')
@@ -1127,7 +1127,11 @@ export async function POST(request: NextRequest) {
       const presentedLists=visible.parts.filter(p=>p.outcome==='answer'&&p.index!==undefined&&
         examDisplays.has(p.index)&&displayedExamRefsByClause?.[p.index]?.length)
       let issuedReference:string|undefined
-      if(visible.source==='ai'&&presentedLists.length===1){
+      // The record-only fallback displays list rows without a model-verified
+      // order handle. Explicitly invalidate a previous list only when
+      // fallback rows survived the final authorization checks.
+      const recordListVisible=visible.parts.some(p=>p.recordFallback&&p.index!==undefined&&examDisplays.has(p.index))
+      if(!recordListVisible&&visible.source==='ai'&&presentedLists.length===1){
         const index=presentedLists[0].index!,entries=examDisplays.get(index)!
         if(entries.length===1){
           const display=entries[0],ordered=orderDisplayedExamFacts(display.facts,displayedExamRefsByClause![index])
@@ -1140,7 +1144,7 @@ export async function POST(request: NextRequest) {
         }
       }
       return NextResponse.json({desk:query.desk,intent:'unknown',...visible,actions:[],contextAmbiguous:verified.length!==1||visible.outcome==='clarify',
-        ...(visible.source==='ai'&&presentedLists.length?{examReference:issuedReference??null}:{}),
+        ...(recordListVisible?{examReference:null,examReferenceReset:true}:visible.source==='ai'&&presentedLists.length?{examReference:issuedReference??null}:{}),
         ...(context.admin&&failureReason?{failureReason}:{})},{headers})
     }
     const result = !officeAiDisabled

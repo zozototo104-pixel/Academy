@@ -3,7 +3,7 @@ test('bound exam order follows the displayed list, never current order or a repl
  const run=Bun.spawnSync([process.execPath,'-e',String.raw`
  import {mock} from 'bun:test'
  import assert from 'node:assert/strict'
- let enrollment='eb',refs=new Map(),version=0,changeDuring=false,reads=[]
+ let enrollment='eb',refs=new Map(),version=0,changeDuring=false,failList=false,reads=[]
  const actor={id:'owner',role:'STUDENT',status:'ACTIVE',email:'qa@example.invalid',emailVerifiedAt:new Date()}
  const context={role:'STUDENT',name:'PRIVATE',programs:[{id:'a',title:'إدارة المشاريع',state:'active',study:true},{id:'b',title:'التدريب والقيادة',state:'active',study:true}],cards:[]}
  mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request,after:()=>{}}))
@@ -29,7 +29,7 @@ test('bound exam order follows the displayed list, never current order or a repl
    if(changeDuring)version++
    assert.doesNotMatch(JSON.stringify(opts),/private-e1|private-e2|QA امتحان واحد|QA امتحان اثنين|111.00/)
    const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
-   return frames.map(f=>f[1]+'\nحسب السجل '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).reverse().join(' و')+'\n'+f[5]).join('\n')
+   return frames.map(f=>f[1]+'\n'+(failList&&f[4].includes('exam')?'رد غير صالح 999 ':'حسب السجل ')+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).reverse().join(' و')+'\n'+f[5]).join('\n')
  }}))
  const {POST}=await import('./src/app/api/campus/talk/route')
  const ask=async(question,examReference)=>{const r=await POST(new Request('https://campus.invalid/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'exams-appeals',programId:'a',conversationId:'chat',question,examReference})}));assert.equal(r.status,200);return r.json()}
@@ -45,6 +45,17 @@ test('bound exam order follows the displayed list, never current order or a repl
  const both=await ask('كم محاولة بقيت للامتحان الأول والثاني في برنامج التدريب والقيادة؟',list.examReference)
  assert.match(both.answer,/QA امتحان واحد/);assert.match(both.answer,/QA امتحان اثنين/)
  assert.equal(both.examReference,undefined)
+ failList=true
+ const fallbackMixed=await ask('شو امتحاناتي في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع؟',list.examReference)
+ assert.deepEqual(fallbackMixed.parts.map(p=>p.outcome),['unavailable','answer'])
+ assert.match(fallbackMixed.parts[0].answer,/QA امتحان واحد[\s\S]*QA امتحان اثنين/)
+ assert.equal(fallbackMixed.examReference,null)
+ assert.equal(fallbackMixed.examReferenceReset,true)
+ const fallbackOnly=await ask('شو امتحاناتي في برنامج التدريب والقيادة؟',list.examReference)
+ assert.equal(fallbackOnly.source,'records')
+ assert.equal(fallbackOnly.examReference,null)
+ assert.equal(fallbackOnly.examReferenceReset,true)
+ failList=false
  enrollment='eb-new'
  const replaced=await ask('كم محاولة بقيت للامتحان الثاني في برنامج التدريب والقيادة؟',list.examReference)
  assert.equal(replaced.outcome,'clarify');assert.doesNotMatch(replaced.answer,/QA امتحان واحد|QA امتحان اثنين/)
@@ -53,5 +64,8 @@ test('bound exam order follows the displayed list, never current order or a repl
  assert.deepEqual(drift.parts.map(p=>p.outcome),['unavailable','answer']);assert.doesNotMatch(drift.parts[0].answer,/QA امتحان/);assert.match(drift.parts[1].answer,/111.00/)
  assert.deepEqual(drift.parts[0].actions,[]);assert.equal(drift.examReference,undefined)
  `],{cwd:process.cwd(),stderr:'pipe'})
- expect({exit:run.exitCode,error:run.stderr.toString()}).toEqual({exit:0,error:''})
+ if(run.exitCode)throw Error(run.stderr.toString())
+ expect(run.stderr.toString().match(/phrasing_failed/g)).toHaveLength(2)
+ expect(run.stderr.toString()).not.toContain('private-e')
+ expect(run.exitCode).toBe(0)
 })

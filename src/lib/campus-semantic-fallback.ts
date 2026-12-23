@@ -1,7 +1,7 @@
 import {projectCampusLanguage,type CampusLanguageSymbol} from './campus-semantic-language'
 import type {CampusToolName} from './campus-agent'
 
-type Request={index:number;operationText:string}
+type Request={index:number;operationText:string;contextUnit?:boolean}
 type Choice={index:number;language:ReturnType<typeof projectCampusLanguage>;allowed:CampusToolName[]}
 /** The fixed vocabulary selects possible *services*, never facts or
  * answers. The configured model may choose only among these services.
@@ -10,20 +10,20 @@ type Choice={index:number;language:ReturnType<typeof projectCampusLanguage>;allo
 function possibleServices(symbols:readonly CampusLanguageSymbol[],role:string):CampusToolName[]{
  const has=(...names:CampusLanguageSymbol[])=>names.some(n=>symbols.includes(n))
  if(has('PROTECTED','OTHER_PERSON','POSSESSIVE_OTHER','ACTION_CANCEL')||!has('WHAT','WHEN','HOW','WHY','WHERE','WHETHER','QUANTITY','STATUS','WANT','ACTION_READ','ACTION_EXPLAIN','MINE','POSSESSIVE_SELF','REMAINING','ELIGIBILITY'))return []
- const personal=has('POSSESSIVE_SELF','MINE'),general=has('GENERAL')
+ const personal=has('POSSESSIVE_SELF','MINE')||has('LIABILITY_SELF')&&has('REMAINING')&&has('FEE'),general=has('GENERAL')
  const student=role==='STUDENT',staff=role==='ADMIN'||role==='SUPERVISOR'
  const allowed=new Set<CampusToolName>()
  const add=(...tools:CampusToolName[])=>tools.forEach(t=>allowed.add(t))
- if(has('ACCOUNT')&&has('STATUS','WHAT','POSSESSIVE_SELF','MINE'))add('account.context')
+ if(has('ACCOUNT')&&has('STATUS','WHAT','POSSESSIVE_SELF','MINE')&&!(has('NOT')&&has('APPLICATION','PROCEDURE')&&!personal))add('account.context')
  if(has('SUPPORT')&&personal&&(student||role==='VISITOR'))add('support.status')
  if(has('PASSWORD')&&has('HOW','WHY','ACTION_READ'))add('support.access_help')
  if(has('PROGRAM')&&general&&!personal)add('programs.catalog')
  if(has('SCHOLARSHIP')&&general&&!personal)add('scholarships.offers')
- if(has('APPLICATION')&&has('HOW','ACTION_SUBMIT')&&!personal)add('admissions.application_help')
+ if(has('APPLICATION')&&has('HOW','ACTION_SUBMIT','PROCEDURE','WHERE','START')&&!personal)add('admissions.application_help')
  if(student){
    if(has('COHORT','BATCH_OR_PAYMENT')&&has('LAUNCH','START')&&personal)add('admissions.cohort_launch')
    else if(personal&&(has('INVOICE')||has('SETTLEMENT')&&has('BATCH_OR_PAYMENT')))add('finance.invoices')
-   if(personal&&(has('INSTALLMENT')||has('PLAN')&&has('FEE')))add('finance.installments')
+   if(personal&&(has('INSTALLMENT')||has('PLAN')&&has('FEE')||has('PROGRAM')&&has('FEE')&&has('REMAINING')&&!has('INVOICE')))add('finance.installments')
    // A bare fee/balance may mean an invoice or the remaining tuition
    // plan. Do not infer which private ledger the asker intended.
    if(has('SCHOLARSHIP')&&personal)add('scholarships.status')
@@ -52,9 +52,10 @@ function possibleServices(symbols:readonly CampusLanguageSymbol[],role:string):C
 export function campusSemanticFallbackCandidates(requests:readonly Request[],role:string,privateValues:readonly string[]):Choice[]{
  return requests.flatMap(r=>{
    const language=projectCampusLanguage(r.operationText,privateValues)
-   if(language.overflow||language.parts.length!==1)return []
-   const symbols=language.parts[0].symbols
-   const allowed=possibleServices(symbols,role)
+   if(language.overflow||!language.parts.length||language.parts.length!==1&&!r.contextUnit)return []
+   const symbols=language.parts.flatMap(part=>part.symbols)
+   if(symbols.length>64)return []
+   const allowed=possibleServices(symbols,role).filter(tool=>!r.contextUnit||tool!=='account.context'||language.parts.at(-1)?.symbols.includes('ACCOUNT')||!symbols.includes('APPLICATION'))
    return allowed.length?[{index:r.index,language,allowed}]:[]
  })
 }

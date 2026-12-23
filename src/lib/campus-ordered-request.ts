@@ -68,16 +68,31 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
     }
     return tools
   }
-  const segments=campusRequestSegments(query.question,undefined,{protectedNames:names,resolveOperation:text=>{
+  let segments=campusRequestSegments(query.question,undefined,{protectedNames:names,resolveOperation:text=>{
     const tools=lookup(text)
     if(!tools.length||new Set(tools.map(tool=>tool.name)).size!==1)return undefined
     const name=tools[0].name
     return {topic:name.split('.')[0],operation:name,evidence:'server-operation'}
   }}).segments
+  // A subordinate condition/background and the one governing question
+  // are not independent source requests. Only coalesce a wholly unresolved,
+  // unprotected request with a single explicit interrogative; never merge
+  // independent resolved/excluded, protected, or multi-question positions.
+  if(segments.length>1&&segments.every(s=>s.state==='clarify'&&s.evidence.length===1&&s.evidence[0]==='unresolved')){
+    const merged:CampusRequestSegment={index:0,start:segments[0].start,end:segments.at(-1)!.end,state:'clarify',evidence:['unresolved','context-unit']}
+    const text=campusRequestSegmentText(query.question,merged,names)
+    const interrogatives=text.operation.match(/(?:^|\s)(?:و)?(?:مين|وين|اين|فين|كيف|شلون|شو|ايش|ماذا|كم|قديش|كام|متى|امتى|ليش|ليه|لماذا|هل)(?=\s|[؟?,،;؛.!]|$)/g)??[]
+    if(interrogatives.length===1&&(text.operation.match(/[؟?]/g)??[]).length<=1&&
+      !/(?:^|\s)(?:و)?(?:ما بدي|مش بدي|لا اريد|ما بطلب|لا اطلب|بدون|بلا)(?=\s|$)/.test(text.operation)){
+      const chosen=semantic?.selections?.get(text.operation)
+      segments=[chosen&&boundPilot.has(chosen)?{...merged,state:'resolved',topic:chosen.split('.')[0],operation:chosen}:merged]
+    }
+  }
   if(!segments.length)return undefined
   // Bound all positions, including excluded ones, before any read.
   if(segments.length>12)return {overflow:true as const}
   const toolsFor=(segment:CampusRequestSegment,operationText:string):CampusToolCall[]=>{
+    if(segment.evidence.includes('context-unit')&&segment.operation&&boundPilot.has(segment.operation as CampusToolName)&&semantic?.selections?.get(operationText)===segment.operation)return [{name:segment.operation as CampusToolName}]
     if(context.role==='SUPERVISOR'&&(campusSupervisorCountFields(operationText).length||campusStaffCountIntent(operationText)))return [{name:'supervisor.students'}]
     if(context.role==='ADMIN'&&(campusAdminCountFields(operationText).length||campusStaffCountIntent(operationText)))return [{name:'admin.transactions'}]
     if(context.role==='STUDENT'&&campusStudentReviewTarget(operationText))return [{name:'reviews.status'}]

@@ -45,3 +45,15 @@ test('unavailable replacement clears the handle and another mounted desk starts 
     assert.ok(!first.fields().examReference)
   }
 })
+
+test('a displayed official fallback list invalidates old exam order, but ordinary records do not',()=>{
+ const r=createDialogueReference()
+ r.accept({source:'ai',examReference:'old'})
+ r.accept({source:'records',examReference:null})
+ assert.equal(r.fields().examReference,'old')
+ r.accept({source:'records',examReference:null,examReferenceReset:true})
+ assert.equal(r.fields().examReference,undefined)
+ r.accept({source:'ai',examReference:'new'})
+ r.accept({source:'ai',examReference:null,examReferenceReset:true})
+ assert.equal(r.fields().examReference,undefined)
+})

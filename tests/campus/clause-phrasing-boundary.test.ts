@@ -1,5 +1,5 @@
 import {expect,test} from 'bun:test'
-import {campusClauseFrame,verifyCampusClausePhrasing} from '../../src/lib/campus-clause-phrasing'
+import {campusClauseFrame,verifyCampusClauseDocument,verifyCampusClausePhrasing} from '../../src/lib/campus-clause-phrasing'
 const nonce='QaFrozen123'
 const specs=[
   {index:1,allowed:['{{F1}}'],required:['{{F1}}']},
@@ -52,4 +52,22 @@ test('checker exceptions close the generated answer instead of restoring any pro
     if(spec.index===3)throw Error('synthetic checker failure')
     return true
   }).map(part=>part.outcome==='answer'?'answer':part.reason)).toEqual(['boundary','boundary'])
+})
+
+test('structured documents retain the same closed slot ownership, local failures and ordered boundaries',()=>{
+  const doc=(parts:unknown)=>verifyCampusClauseDocument(JSON.stringify({nonce,parts}),nonce,specs,text=>!/\p{Nd}/u.test(text.replace(/\{\{F\d+\}\}/g,'')))
+  const first={index:1,text:'{{F1}} بحسب السجل'}, third={index:3,text:'{{F2}} بحسب السجل'}
+  expect(doc([first,third]).map(r=>r.outcome)).toEqual(['answer','answer'])
+  expect(doc([third]).map(r=>r.outcome)).toEqual(['unavailable','answer'])
+  expect(doc([first,{...third,text:'{{F2}} 99'}]).map(r=>r.outcome)).toEqual(['answer','unavailable'])
+  for(const malformed of [[{...first,text:'{{F2}}'},third],[third,first],[first,{...third,action:'approve'}],[first,{index:2,text:'{{F2}}'}],[first,{...third,text:'{{F2}} [[Cfake:1]]'}]])
+    expect(doc(malformed).map(r=>r.outcome)).toEqual(['unavailable','unavailable'])
+})
+
+test('duplicate JSON keys and wrong nonce fail closed before wire conversion',()=>{
+  const verifyDocument=(raw:string)=>verifyCampusClauseDocument(raw,nonce,specs,()=>true).map(r=>r.outcome)
+  expect(verifyDocument('{"nonce":"QaFrozen123","nonce":"QaFrozen123","parts":[{"index":1,"text":"{{F1}}"},{"index":3,"text":"{{F2}}"}]}')).toEqual(['unavailable','unavailable'])
+  expect(verifyDocument('{"nonce":"QaFrozen123","parts":[{"index":1,"text":"ignored","text":"{{F1}}"},{"index":3,"text":"{{F2}}"}]}')).toEqual(['unavailable','unavailable'])
+  expect(verifyDocument('{"nonce":"OtherNonce1","parts":[{"index":1,"text":"{{F1}}"},{"index":3,"text":"{{F2}}"}]}')).toEqual(['unavailable','unavailable'])
+  expect(verifyDocument(JSON.stringify({nonce,parts:[{index:1,text:'قال "text": {{F1}}'},{index:3,text:'{{F2}}'}]}))).toEqual(['answer','answer'])
 })

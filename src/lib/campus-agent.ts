@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto'
-import {campusClauseFrame,verifyCampusClausePhrasing,type CampusClauseSlots} from './campus-clause-phrasing'
+import {campusClauseFrame,verifyCampusClauseDocument,type CampusClauseSlots} from './campus-clause-phrasing'
 import { campusSupportTarget } from './campus-support-target'
 import { campusRequestParts, campusIsRefusal, campusRequestPlan, campusScholarshipScopes, type CampusRequestPlan } from './campus-request-plan'
 import type { ScholarshipCoverage } from './campus-scholarship-facts'
@@ -2890,7 +2890,18 @@ export async function composeCampusVerifiedClauses(
     const available=clause.facts.filter(f=>(!f.outcome||f.outcome==='answer')&&!!f.value.trim())
     const tokens:string[]=[]
     const masked:string[]=[]
+    // Equivalent list entries from the same official field form one
+    // obligatory slot. Preserve every value, order and distinct field;
+    // exam references remain individually bound to their displayed row.
+    const grouped:CampusTypedFact[]=[]
+    const sameField=new Map<string,number>()
     for(const fact of available){
+      const key=fact.source+'\u0000'+fact.type
+      const existing=!fact.ref?sameField.get(key):undefined
+      if(existing!==undefined&&existing===grouped.length-1)grouped[existing]={...grouped[existing],value:grouped[existing].value+'\n'+fact.value}
+      else{if(!fact.ref)sameField.set(key,grouped.length);grouped.push(fact)}
+    }
+    for(const fact of grouped){
       const token='{{F'+(values.size+1)+'}}'
       values.set(token,fact.value)
       if(fact.ref&&fact.source==='official-exam-record')examRefs.set(token,fact.ref)
@@ -2913,33 +2924,8 @@ export async function composeCampusVerifiedClauses(
   }
   let failureReason:CampusReplyFailure|undefined
   if(specs.length){
-    let composed=''
-    try{
-      if(Date.now()>=options.deadlineMs)throw Error('CAMPUS_DEADLINE')
-      const {textAiComplete}=await import('./text-ai')
-      const office=directory.find(p=>p.id===query.desk)
-      if(!office)throw Error('CAMPUS_OFFICE_INVALID')
-      let timer:ReturnType<typeof setTimeout>|undefined
-      try{
-        composed=(await Promise.race([
-          textAiComplete({
-            system:[
-              'أنت موظف أكاديمية في مكتب '+office.role+'. '+responsibilities[query.desk],
-              'صياغة طبيعية مختصرة لكل جزء من السؤال، من الحقائق الرسمية المقنعة فقط.',
-              'أعد كل إطار بالترتيب، بعلامة فتح وإغلاق مطابقة على سطر منفصل، ولا تكتب خارج الإطارات.',
-              'استخدم كل رمز في إطاره مرة واحدة فقط. لا تنقل رمزًا بين الأجزاء، ولا تشير لإجابة جزء آخر.',
-              'لا تخمّن كلام UNKNOWN أو اسمًا أو رقمًا أو حالة أو رابطًا أو تنفيذ إجراء. لا تعرض مقدمات أو أسماء مزودين.',
-              'دور الجلسة الموثق: '+(options.askerRole??'GUEST')+'. اكتب جوابًا مستقلًا لكل جزء.',
-            ].join('\n'),
-            history:[{role:'user',text:promptParts.join('\n')}],
-            purpose:'CHAT',taskLevel:'GENERAL',preserveDbSettingsConnectionError:true,
-            temperature:0.2,maxOutputTokens:Math.min(2400,Math.max(600,specs.length*180)),deadlineMs:options.deadlineMs,
-          }),
-          new Promise<string>((_,reject)=>{timer=setTimeout(()=>reject(Error('CAMPUS_DEADLINE')),Math.max(0,options.deadlineMs-Date.now()))}),
-        ])).trim()
-      }finally{clearTimeout(timer)}
-    }catch(error){failureReason=providerFailure(error,options.deadlineMs)}
-    const checked=verifyCampusClausePhrasing(composed,nonce,specs,(text,spec)=>{
+    const office=directory.find(p=>p.id===query.desk)
+    const validate=(text:string,spec:CampusClauseSlots)=>{
       const clause=byIndex.get(spec.index)!
       const prose=text.replace(/\{\{F\d+\}\}/g,'')
       if(text.length>1600||!/\p{L}/u.test(prose)||
@@ -2949,7 +2935,48 @@ export async function composeCampusVerifiedClauses(
         hasIdentity:true,identityPrograms:clause.identityPrograms,privateValues:options.privateValues,
         wide:false,sourcedText:'',requireLessonClarification:false,
       }).valid
-    })
+    }
+    const generate=async(target:readonly CampusClauseSlots[],repair:boolean)=>{
+      let composed=''
+      try{
+        if(Date.now()>=options.deadlineMs)throw Error('CAMPUS_DEADLINE')
+        const {textAiComplete}=await import('./text-ai')
+        if(!office)throw Error('CAMPUS_OFFICE_INVALID')
+        let timer:ReturnType<typeof setTimeout>|undefined
+        try{
+          const selected=new Set(target.map(spec=>spec.index))
+          const attemptDeadline=repair?options.deadlineMs:Math.min(options.deadlineMs,Math.max(Date.now()+1000,options.deadlineMs-4000))
+          composed=(await Promise.race([
+            textAiComplete({
+              system:[
+                'أنت موظف أكاديمية في مكتب '+office.role+'. '+responsibilities[query.desk],
+                'صياغة طبيعية مختصرة لكل جزء من السؤال، من الحقائق الرسمية المقنعة فقط.',
+                'أعد كائن JSON فقط: {"nonce":"'+nonce+'","parts":[{"index":1,"text":"بحسب سجلك {{F1}}"}]}. استخدم رقم الموضع الحقيقي لا رقم المثال، وأعد nonce حرفيًا.',
+                'كل حقيقة في المقطع المقنّع جاهزة بذاتها؛ اربطها بجملة قصيرة ولا تعِد صياغة قيمة الرمز أو تخمّن محتواه.',
+                'استخدم كل رمز في موضعه مرة واحدة فقط. لا تنقل رمزًا بين الأجزاء، ولا تشير لإجابة جزء آخر.',
+                'لا تخمّن كلام UNKNOWN أو اسمًا أو رقمًا أو حالة أو رابطًا أو تنفيذ إجراء. لا تكتب أرقامًا أو وحدات نقدية أو أحكام دفع خارج الرموز. لا تعرض مقدمات أو أسماء مزودين.',
+                'دور الجلسة الموثق: '+(options.askerRole??'GUEST')+'. اكتب جوابًا مستقلًا لكل جزء.',
+                ...(repair?['أعد فقط المواضع المطلوبة بترتيبها وبصياغة أقصر، مع جميع رموز كل موضع كما هي حرفيًا.']:[]),
+              ].join('\n'),
+              history:[{role:'user',text:promptParts.filter((_part,i)=>selected.has(specs[i].index)).join('\n')}],
+              purpose:'CHAT',taskLevel:'GENERAL',preserveDbSettingsConnectionError:true,
+              json:true,temperature:repair?0:0.1,maxOutputTokens:Math.min(2400,Math.max(600,target.length*180)),deadlineMs:attemptDeadline,
+            }),
+            new Promise<string>((_,reject)=>{timer=setTimeout(()=>reject(Error('CAMPUS_DEADLINE')),Math.max(0,attemptDeadline-Date.now()))}),
+          ])).trim()
+        }finally{clearTimeout(timer)}
+      }catch(error){failureReason=providerFailure(error,options.deadlineMs)}
+      return verifyCampusClauseDocument(composed,nonce,target,validate)
+    }
+    let checked=await generate(specs,false)
+    const failed=checked.filter(part=>part.outcome!=='answer')
+    // Retry only rejected positions, never feed untrusted output back to
+    // the model, and never re-read sources or exceed the request deadline.
+    if(failed.length&&options.deadlineMs-Date.now()>3500&&
+      (!failureReason||failureReason==='token_rejected')){
+      const retry=await generate(specs.filter(spec=>failed.some(p=>p.index===spec.index)),true)
+      checked=checked.map(part=>part.outcome==='answer'?part:retry.find(p=>p.index===part.index)??part)
+    }
     for(const part of checked){
       const clause=byIndex.get(part.index)!
       if(part.outcome==='answer'){
@@ -2958,12 +2985,13 @@ export async function composeCampusVerifiedClauses(
       }
       parts.set(part.index,part.outcome==='answer'
         ? {index:part.index,outcome:'answer',answer:[part.maskedText.replace(/\{\{F\d+\}\}/g,token=>values.get(token)!),...clause.facts.filter(f=>f.outcome&&f.outcome!=='answer').map(f=>f.value)].join('؛ '),actions:[...clause.actions]}
-        : {index:part.index,outcome:'unavailable',answer:[formulationFailure,...clause.facts.filter(f=>f.outcome&&f.outcome!=='answer').map(f=>f.value)].join('؛ '),actions:[...clause.actions]})
+        : {index:part.index,outcome:'unavailable',recordFallback:true,answer:[formulationFailure,'المعلومات التالية من السجل الرسمي، وليست جوابًا مصاغًا بالذكاء:',...clause.facts.filter(f=>!!f.value.trim()).map(f=>f.value)].join('\n'),actions:[...clause.actions]})
       if(part.outcome!=='answer')failureReason??='token_rejected'
     }
     if(failureReason)logCampusReplyFailure(failureReason)
   }
-  const result=ordered.map(clause=>parts.get(clause.index)!)
+  const result=ordered.map(clause=>parts.get(clause.index)!).filter((part,i,all)=>
+    part.outcome!=='clarify'||part.actions?.length||i===0||all[i-1].outcome!=='clarify'||all[i-1].answer!==part.answer)
   const source=result.some(p=>p.outcome==='answer')?'ai':'records'
   const outcome:CampusReplyOutcome=source==='ai'?'answer':result.some(p=>p.outcome==='unavailable')?'unavailable':
     result.some(p=>p.outcome==='clarify')?'clarify':result.some(p=>p.outcome==='denied')?'denied':

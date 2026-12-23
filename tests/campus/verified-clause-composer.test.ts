@@ -4,17 +4,23 @@ test('verified clauses use the existing composer once, keep source outcomes and 
   const result=Bun.spawnSync([process.execPath,'-e',`
     import assert from 'node:assert/strict'
     import {mock} from 'bun:test'
-    let calls=0,mode='valid'
+    let calls=0,mode='valid',repairCalls=0
     mock.module('@/lib/text-ai',()=>({textAiComplete:async(opts)=>{
       calls++
       const payload=JSON.stringify(opts)
       for(const secret of ['تعذر التحقق من قرار المراجعة','SECRETNAME','PRIVATE-RECORD-88','6123','/dashboard?tab=payments','hidden-id'])assert.ok(!payload.includes(secret),secret)
       const input=opts.history[0].text
       const frames=[...input.matchAll(/(\\[\\[C([A-Za-z0-9]+):(\\d+)\\]\\])([\\s\\S]*?)(\\[\\[\\/C\\2:\\3\\]\\])/g)]
-      assert.deepEqual(frames.map(f=>Number(f[3])),[1,3])
+      const indexes=frames.map(f=>Number(f[3]))
       const slot=frame=>[...frame[4].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join(' و')
-      if(mode==='foreign')return frames.map((f,i)=>f[1]+'\\nالجواب '+slot(frames[1-i])+'\\n'+f[5]).join('\\n')
-      return frames.map((f,i)=>f[1]+'\\n'+(mode==='invalid-local'&&i===1?'العدد ۹۹۹ '+slot(f):'بحسب السجل '+slot(f))+'\\n'+f[5]).join('\\n')
+      assert.ok(opts.json)
+      const repair=opts.system.includes('أعد فقط المواضع المطلوبة')
+      if(repair)repairCalls++
+      if(mode==='foreign')return JSON.stringify({nonce:frames[0][2],parts:frames.map((f,i)=>({index:Number(f[3]),text:'الجواب '+slot(frames[1-i])}))})
+      if(mode==='invalid-local')return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),text:Number(f[3])===3?'العدد ۹۹۹ '+slot(f):'بحسب السجل '+slot(f)}))})
+      if(mode==='repair'&&!repair)return JSON.stringify({nonce:frames[0][2],parts:[{index:1,text:'بحسب السجل '+slot(frames[0])}]})
+      if(mode==='repair'&&repair)assert.deepEqual(indexes,[3])
+      return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),text:'بحسب السجل '+slot(f)}))})
     }}))
     const {composeCampusVerifiedClauses}=await import('./src/lib/campus-agent')
     const action={href:'/dashboard?tab=payments&programId=hidden-id',label:'السجل'}
@@ -43,12 +49,61 @@ test('verified clauses use the existing composer once, keep source outcomes and 
     mode='foreign'
     const invalid=await composeCampusVerifiedClauses(query,plan,options)
     assert.deepEqual(invalid.parts.map(p=>p.outcome),['unavailable','clarify','unavailable','denied'])
-    assert.ok(!invalid.answer.includes('PRIVATE-RECORD-88'))
-    assert.equal(calls,3)
+    assert.ok(invalid.parts[0].answer.includes('المعلومات التالية من السجل الرسمي'))
+    assert.ok(invalid.parts[0].answer.includes('PRIVATE-RECORD-88'))
+    assert.ok(!invalid.parts[0].answer.includes('الشهادة جاهزة'))
+    assert.ok(!invalid.parts[2].answer.includes('PRIVATE-RECORD-88'))
+    assert.equal(invalid.source,'records')
+    assert.equal(calls,5)
+    assert.equal(repairCalls,2)
+    mode='repair'
+    const repaired=await composeCampusVerifiedClauses(query,plan,options)
+    assert.equal(repaired.source,'ai')
+    assert.deepEqual(repaired.parts.map(p=>p.outcome),['answer','clarify','answer','denied'])
+    assert.equal(calls,7)
+    assert.equal(repairCalls,3)
     const noRead=await composeCampusVerifiedClauses(query,[plan[1],plan[3]],options)
     assert.equal(noRead.source,'records')
-    assert.equal(calls,3)
+    assert.equal(calls,7)
   `],{cwd:process.cwd(),stderr:'pipe'})
   if(result.exitCode)throw Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
+})
+
+test('same-field list entries remain complete and a provider outage exposes only rechecked official records, with one clarification',()=>{
+ const result=Bun.spawnSync([process.execPath,'-e',String.raw`
+ import assert from 'node:assert/strict'
+ import {mock} from 'bun:test'
+ let calls=0,fail=false
+ mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+   calls++
+   if(fail)throw Error('synthetic provider unavailable')
+   const data=opts.history[0].text
+   assert.doesNotMatch(data,/SYNTHETIC RECORD A|SYNTHETIC RECORD B|PRIVATE INPUT/)
+   const nonce=data.match(/\[\[C([A-Za-z0-9]+):/)[1]
+   const tokens=[...data.matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0])
+   assert.equal(tokens.length,1)
+   return JSON.stringify({nonce,parts:[{index:1,text:'حسب السجل '+tokens[0]}]})
+ }}))
+ const {composeCampusVerifiedClauses}=await import('./src/lib/campus-agent')
+ const query={desk:'finance-scholarships',question:'PRIVATE INPUT'}
+ const options={askerRole:'STUDENT',privateValues:[],deadlineMs:Date.now()+10000}
+ const record={index:1,question:'شو فواتيري؟',outcome:'answer',facts:[
+   {type:'invoice',source:'official',value:'SYNTHETIC RECORD A'},
+   {type:'invoice',source:'official',value:'SYNTHETIC RECORD B'}],actions:[],identityPrograms:[]}
+ const clarify=index=>({index,question:'غير محدد',outcome:'clarify',facts:[],actions:[],identityPrograms:[]})
+ const good=await composeCampusVerifiedClauses(query,[record,clarify(2),clarify(3)],options)
+ assert.equal(good.source,'ai');assert.equal(good.parts.length,2)
+ assert.match(good.parts[0].answer,/SYNTHETIC RECORD A\nSYNTHETIC RECORD B/)
+ assert.equal(good.parts[1].outcome,'clarify')
+ fail=true
+ const fallback=await composeCampusVerifiedClauses(query,[record,clarify(2),clarify(3)],options)
+ assert.equal(calls,2)
+ assert.equal(fallback.source,'records');assert.equal(fallback.parts[0].outcome,'unavailable')
+ assert.match(fallback.parts[0].answer,/المعلومات التالية من السجل الرسمي/)
+ assert.match(fallback.parts[0].answer,/SYNTHETIC RECORD A\nSYNTHETIC RECORD B/)
+ assert.equal(fallback.parts.length,2)
+ `],{cwd:process.cwd(),stderr:'pipe'})
+ if(result.exitCode)throw Error(result.stderr.toString())
+ expect(result.exitCode).toBe(0)
 })

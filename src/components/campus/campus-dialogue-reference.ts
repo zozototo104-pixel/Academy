@@ -8,7 +8,8 @@ export function createDialogueReference() {
       if (!conversationId) return {}
       return examReference ? {conversationId, examReference} : {conversationId}
     },
-    accept(reply: {source?:string; examReference?:unknown}) {
+    accept(reply: {source?:string; examReference?:unknown; examReferenceReset?:unknown}) {
+      if (reply.examReferenceReset===true&&reply.examReference===null) {examReference=undefined;return}
       if (reply.source !== 'ai' || !Object.hasOwn(reply,'examReference')) return
       const value = reply.examReference
       // Missing means an unrelated turn. Explicit null invalidates the old

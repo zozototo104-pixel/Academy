@@ -86,3 +86,62 @@ export function verifyCampusClausePhrasing(
     return failed()
   }
 }
+
+// JSON.parse accepts last-wins duplicate keys; forbid them on the wire.
+// Read strings as complete JSON tokens so quoted prose cannot become a key.
+function uniqueJsonKeys(text:string):boolean{
+  const stack:(Set<string>|null)[]=[]
+  for(let i=0;i<text.length;i++){
+    const ch=text[i]
+    if(ch==='{'||ch==='['){stack.push(ch==='{'?new Set():null);continue}
+    if(ch==='}'||ch===']'){stack.pop();continue}
+    if(ch!=='"')continue
+    const start=i
+    while(++i<text.length){
+      if(text[i]==='\\'){i++;continue}
+      if(text[i]==='"')break
+    }
+    let next=i+1
+    while(/\s/.test(text[next]??''))next++
+    if(text[next]!==':')continue
+    const keys=stack.at(-1)
+    if(!keys)return false
+    const key=JSON.parse(text.slice(start,i+1)) as string
+    if(keys.has(key))return false
+    keys.add(key)
+  }
+  return true
+}
+
+/** The provider may return a structured document rather than reproduce
+ * transport framing. Convert only the closed, validated wire shape to
+ * the same existing owner/boundary/slot validator. No facts are restored
+ * here and malformed or cross-clause data cannot become an answer. */
+export function verifyCampusClauseDocument(
+  raw:string,nonce:string,specs:readonly CampusClauseSlots[],
+  validateProse:(maskedText:string,spec:CampusClauseSlots)=>boolean,
+):CampusClausePhrasingResult[]{
+  const failed=():CampusClausePhrasingResult[]=>[...specs].sort((a,b)=>a.index-b.index)
+    .map(spec=>({index:spec.index,outcome:'unavailable',reason:'boundary'}))
+  const text=raw.trim()
+  // A valid legacy framed reply is still subject to the very same strict
+  // verifier; do not attempt to salvage malformed provider text.
+  if(text.startsWith('[['))return verifyCampusClausePhrasing(text,nonce,specs,validateProse)
+  if(text.length>24_000)return failed()
+  try{
+    const parsed:unknown=JSON.parse(text)
+    if(!uniqueJsonKeys(text))return failed()
+    if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||
+      Object.keys(parsed).length!==2||!('nonce' in parsed)||parsed.nonce!==nonce||!('parts' in parsed)||!Array.isArray(parsed.parts)||
+      parsed.parts.length>24)return failed()
+    const frames:string[]=[]
+    for(const entry of parsed.parts){
+      if(!entry||typeof entry!=='object'||Array.isArray(entry)||Object.keys(entry).length!==2||
+        !Number.isInteger(entry.index)||typeof entry.text!=='string'||
+        !specs.some(spec=>spec.index===entry.index)||entry.text.length>1600||
+        /\[\[|\]\]/.test(entry.text))return failed()
+      frames.push(campusClauseFrame(nonce,entry.index),entry.text,campusClauseFrame(nonce,entry.index,true))
+    }
+    return verifyCampusClausePhrasing(frames.join('\n'),nonce,specs,validateProse)
+  }catch{return failed()}
+}
