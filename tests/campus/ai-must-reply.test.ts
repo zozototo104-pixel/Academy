@@ -113,7 +113,18 @@ test('admin at reception and administration gets AI phrasing, not the numbers st
       buildCampusPublicKnowledge:async()=>'',
       buildPlatformAgentSystem:()=>'نظام',
     }))
-    let calls=0
+    let calls=0,adminReads=0,adminAvailable=false
+    // The aggregate reader is deliberately unavailable: navigation to a
+    // verified admin's own monitor must not depend on reading counts.
+    mock.module('@/lib/campus-admin-facts',()=>({readCampusAdminFacts:async()=>{
+      adminReads++;return adminAvailable?{status:'ok',counts:{activeStudents:12,activeSupervisors:2,
+        activeCampusVisitors:3,openPrograms:4,graduatedEnrollments:5,pendingAdmissions:0,documentsNeedReplacement:0,
+        unassignedHumanAdmissions:0,collectingCohorts:0,submittedLearningPlans:0,unpaidInvoices:0,
+        pendingPaymentProofs:0,verifiedWaiversPendingApproval:0,pendingRefundRequests:0,pendingInstallmentAppeals:0,
+        pendingExtensionRequests:0,pendingReopenAppeals:0,pendingUnitGradeReviews:0,pendingFinalGradeReviews:0,
+        activeThesisSubmissions:0,pendingResearchSubmissions:0,openCampusTickets:0,activeDirectorBookings:0,
+        pendingDirectorRecommendations:0}}:{status:'not_accessible'}
+    }}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       calls++
       if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
@@ -137,9 +148,19 @@ test('admin at reception and administration gets AI phrasing, not the numbers st
     assert.equal(problems.source,'ai')
     currentReply={desk:'administration',intent:'monitor',hallId:'study-hall',actions:[],
       answer:'أهلًا إدارة اختبار المقر 247، حسابك إداري. افتح قاعة المذاكرة واختر الطالب لمتابعة نشاطه الحالي.'}
+    const beforeMonitor=adminReads
     const monitor=await ask('reception','بدي أتابع الطلاب')
     assert.equal(monitor.source,'ai')
-    assert.ok(calls>=3)
+    assert.equal(adminReads,beforeMonitor,'navigation must not read unrelated aggregate records')
+    assert.equal(monitor.hallId,'study-hall')
+    assert.doesNotMatch(monitor.answer,/معاملات الإدارة غير متاحة|فاتورة/)
+
+    adminAvailable=true
+    const stats=await ask('reception','كم عدد الطلاب؟')
+    assert.equal(adminReads,beforeMonitor+1,'a requested count still reads the official source')
+    assert.equal(stats.source,'ai')
+    assert.match(stats.answer,/12 طالب نشط/)
+    assert.ok(calls>=4)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

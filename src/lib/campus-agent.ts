@@ -353,8 +353,12 @@ function mandatoryTools(query: Question, reply: Reply,
   if (representation.agenda && askerRole === 'ADMIN')
     add('admin.transactions')
   // Staff areas follow the desk/role, never a generic account summary.
+  // A monitor destination is navigation from the verified account, not
+  // a request for unrelated operational counts. Actual record questions
+  // retain the admin reader even if the legacy navigation intent matched.
   const intents = (reply.intent ?? '').split('+')
-  if (askerRole === 'ADMIN' && (intents.includes('monitor') ||
+  const monitorRecords = intents.includes('monitor') && /كم|قديش|عدد|احصا|إحصا|مجموع|حالة|حاله|وضع|تقرير|نشاط.*الطلاب/.test(query.question)
+  if (askerRole === 'ADMIN' && (monitorRecords ||
       intents.includes('admin-payments') ||
       (intents.includes('staff') && reply.desk === 'administration' &&
         /معاملات|طلبات|بلاغات|إتمام|اتمام|معلقة/.test(query.question))))
