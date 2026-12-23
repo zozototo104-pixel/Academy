@@ -56,34 +56,49 @@ export async function POST(request: NextRequest) {
 
   let orderedRegistry:{dispose():void}|undefined
   try {
-    const voice=body.voice===true?await import('@/lib/campus-access').then(m=>m.voicePermission()):null
-    if (body.voice === true) {
-      if (!voice) return NextResponse.json({error:'الصوت الحي غير مفعّل لحسابك.'},{status:403,headers})
-    }
-    // Re-read only what the current cookie can see. Never accept client-supplied
-    // context, transcripts, identity, supervisor, balances or links as evidence.
-    // A browser hint can only remove context; it never grants scope.
+    // Acceptance order (الملك seq1618, حمود seq1620): verify the session
+    // only, then platform AI understands the original full text, then an
+    // authorized reader fetches the closed service from the question
+    // owner's account/permissions, then platform AI composes. No record
+    // context is read before understanding, and the model never supplies
+    // identity or programme. Text, ready-question buttons and follow-ups
+    // all enter through this same CampusDesk talk route.
     const ambiguousFollowUp = body.followUpContext === 'ambiguous'
     const previous = !ambiguousFollowUp && typeof body.previous === 'string' && body.previous.length <= 500 ? body.previous : undefined
     const history = !ambiguousFollowUp && Array.isArray(body.history)
       ? body.history.filter((h: unknown): h is string => typeof h === 'string' && !!h.trim() && h.length <= 500).slice(-10)
       : undefined
+    const antecedent = previous ?? history?.at(-1)
+    const sessionUser = await import('@/lib/auth').then(m=>m.getSessionUserForStatus({propagateLookupFailure:true}))
+    const sessionRole = !sessionUser ? 'GUEST'
+      : sessionUser.status !== 'ACTIVE' ? 'DISABLED'
+      : sessionUser.role === 'ADMIN' || sessionUser.role === 'SUPERVISOR' ? sessionUser.role
+      : sessionUser.role === 'STUDENT' && sessionUser.emailVerifiedAt && sessionUser.email?.trim() ? 'STUDENT'
+      : sessionUser.role === 'VISITOR' && sessionUser.emailVerifiedAt ? 'VISITOR'
+      : 'UNVERIFIED'
+    const configuredDesk = await deskProfile(query.desk).catch(()=>({ai:false}))
+    let sharedUnderstanding: Awaited<ReturnType<typeof import('@/lib/campus-shared-understanding').selectCampusSharedUnderstanding>>|undefined
+    if(configuredDesk===undefined||configuredDesk.ai===true){
+      const [{selectCampusSharedUnderstanding},{textAiComplete}]=await Promise.all([
+        import('@/lib/campus-shared-understanding'),import('@/lib/text-ai')])
+      sharedUnderstanding=await selectCampusSharedUnderstanding(
+        [{index:1,operationText:query.question,desk:query.desk}],sessionRole,
+        opts=>textAiComplete({...opts,preserveDbSettingsConnectionError:true}),deadlineMs,(configuredDesk as {instructions?:string}|undefined)?.instructions,
+        {question:query.question,previous:antecedent})
+    }
+    const voice=body.voice===true?await import('@/lib/campus-access').then(m=>m.voicePermission()):null
+    if (body.voice === true && !voice) {
+      return NextResponse.json({error:'الصوت الحي غير مفعّل لحسابك.'},{status:403,headers})
+    }
     let readBinding:CampusReadBinding|undefined
-    // Bind the verified account on single and compound requests; adding
-    // a polite suffix must never switch scientific/source authority.
     const { context, reply: baseReply, minimalBinding } = await supervisorRecords(request,query,previous,
       binding=>{readBinding=binding})
     if (!baseReply) {
       return NextResponse.json({ error: 'هذا البرنامج غير متاح في جلستك. حدّث المقر واختر برنامجًا من القائمة.' }, { status: 403, headers })
     }
-    const antecedent = previous ?? history?.at(-1)
     const requestPlan = campusRequestPlan(query.question, antecedent)
     let orderedPlan=planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent)
     let inheritedBoundTopic=false, ambiguousBoundTopic=false
-    // A short reference is only a topic hint, not a saved answer. Rebuild
-    // the SAME bound operation from its single previous resolved request
-    // against this session and the fresh source snapshot. The previous
-    // wording may include a style adjunct or an explicitly named programme.
     if(!orderedPlan&&isCampusReferenceOnly(query.question)&&antecedent&&!isCampusReferenceOnly(antecedent)){
       const prior=planCampusOrderedRequest({...query,question:antecedent},context,readBinding,deadlineMs)
       if(prior&&!prior.overflow){
@@ -93,72 +108,89 @@ export async function POST(request: NextRequest) {
         }else{prior.registry.dispose();ambiguousBoundTopic=true}
       }else if(prior?.overflow)ambiguousBoundTopic=true
     }
-    // Clear clauses keep the deterministic server plan and one provider
-    // composition call. Only unresolved clauses may use the shared
-    // understanding brain on Haris's platform providers; its closed
-    // decision is revalidated here and still passes the bound registry.
-    // Known/refused/ambiguous-target clauses retain the deterministic plan.
-    if(readBinding&&!minimalBinding&&!inheritedBoundTopic&&!ambiguousFollowUp&&!isCampusReferenceOnly(query.question)&&
-      (!orderedPlan||!orderedPlan.overflow&&orderedPlan.work.some(w=>w.segment.state==='clarify'&&w.segment.evidence.includes('unresolved')||['GUEST','VISITOR'].includes(context.role??'GUEST')&&w.segment.state==='compound-clarify'&&w.segment.evidence.includes('compound-unresolved')))){
-      const probe=orderedPlan??planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{includeUnresolved:true})
+    if(readBinding){
+      const probe=planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{includeUnresolved:true})??orderedPlan
       if(probe&&!probe.overflow){
         const publicRole=['GUEST','VISITOR'].includes(context.role??'GUEST')
-        const requests=probe.work.filter(w=>w.segment.state==='clarify'&&w.segment.evidence[0]==='unresolved'&&w.segment.evidence.every(e=>e==='unresolved'||e==='context-unit')||
-          publicRole&&w.segment.state==='compound-clarify'&&w.segment.evidence.length===1&&w.segment.evidence[0]==='compound-unresolved')
-          .map(w=>({index:(w.segment.sourceIndex??w.segment.index)+1,operationText:w.text.operation,contextUnit:w.segment.evidence.includes('context-unit'),nominalCompound:w.segment.state==='compound-clarify',desk:query.desk}))
-        if(requests.length){
-          const names=[context.name,...context.programs.map(p=>p.title),...context.cards.map(c=>c.title)].filter((v):v is string=>!!v)
-          const fallback=await import('@/lib/campus-semantic-fallback')
-          const role=context.role??'GUEST'
-          const selected=fallback.selectCampusSemanticFallback(requests.filter(r=>!r.nominalCompound),role,names)
-          const selectedFields=new Map<string,string>()
-          const sharedSelections=new Set<string>()
-          const indexSelections=new Map<number,import('@/lib/campus-agent').CampusToolName>()
-          const indexFields=new Map<number,string>()
-          const aiIndexSelections=new Set<number>()
-          const alternatives=new Map<string,readonly import('@/lib/campus-agent').CampusToolName[]>()
-          // Public speech acts first use the same closed local fields.
-          if(['GUEST','VISITOR'].includes(role)){
-            const remaining=requests.filter(r=>!selected.has(r.operationText))
-            if(remaining.length){
-              const configured=await deskProfile(query.desk).catch(()=>({ai:false}))
-              if(configured===undefined||configured.ai===true){
-                const publicMeaning=await import('@/lib/campus-public-meaning')
-                for(const [part,tools] of publicMeaning.selectCampusPublicAlternatives(remaining,role,names))alternatives.set(part,tools)
-                const meaning=publicMeaning.selectCampusPublicMeaning(remaining.filter(r=>!alternatives.has(r.operationText)),role,names)
-                for(const [part,tool] of meaning)selected.set(part,tool)
-              }
-            }
+        const names=[context.name,...context.programs.map(p=>p.title),...context.cards.map(c=>c.title)].filter((v):v is string=>!!v)
+        const role=context.role??'GUEST'
+        const indexSelections=new Map<number,import('@/lib/campus-agent').CampusToolName>()
+        const indexSelectionLists=new Map<number,import('@/lib/campus-agent').CampusToolName[]>()
+        const indexFields=new Map<number,string>()
+        const indexToolFields=new Map<string,string>()
+        const aiIndexSelections=new Set<number>()
+        const indexBlocked=new Map<number,'excluded'|'clarify'>()
+        const normalizeClause=(text:string)=>text.normalize('NFKC').replace(/[أإآٱ]/g,'ا')
+          .replace(/[ً-ْـٰ]/g,'').replace(/ة/g,'ه').replace(/\s+/g,' ').trim()
+        let segmentCursor=0
+        for(const decision of sharedUnderstanding?.clauseDecisions??[]){
+          const decisionText=normalizeClause(decision.text)
+          let found=-1
+          for(let i=segmentCursor;i<probe.work.length;i++){
+            const segmentText=normalizeClause(probe.work[i].text.original)
+            if(segmentText.includes(decisionText)||decisionText.includes(segmentText)){found=i;break}
           }
-          const remainingShared=requests.filter(r=>!selected.has(r.operationText)&&!alternatives.has(r.operationText))
-          if(remainingShared.length){
-            const configured=await deskProfile(query.desk).catch(()=>({ai:false}))
-            if(configured===undefined||configured.ai===true){
-              const [{selectCampusSharedUnderstanding},{textAiComplete}]=await Promise.all([
-                import('@/lib/campus-shared-understanding'),import('@/lib/text-ai')])
-              const shared=await selectCampusSharedUnderstanding(remainingShared,role,names,
-                opts=>textAiComplete({...opts,preserveDbSettingsConnectionError:true}),deadlineMs,configured?.instructions)
-              for(const [index,tool] of shared.selections){indexSelections.set(index,tool);aiIndexSelections.add(index)}
-              for(const [index,field] of shared.fields)indexFields.set(index,field)
+          if(found<0&&probe.work.length===1)found=0
+          if(found<0)continue
+          segmentCursor=found
+          const work=probe.work[found]
+          const index=(work.segment.sourceIndex??work.segment.index)+1
+          if(decision.service){
+            const list=indexSelectionLists.get(index)??[]
+            if(!list.includes(decision.service))list.push(decision.service)
+            indexSelectionLists.set(index,list)
+            if(!indexSelections.has(index))indexSelections.set(index,decision.service)
+            aiIndexSelections.add(index)
+            indexBlocked.delete(index)
+            if(decision.field){
+              indexToolFields.set(index+':'+decision.service,decision.field)
+              if(!indexFields.has(index))indexFields.set(index,decision.field)
             }
+          }else if(decision.blocked&&!indexSelectionLists.has(index)){
+            indexBlocked.set(index,decision.blocked)
           }
-          if(selected.size||alternatives.size||indexSelections.size){
-            const next=planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:selected,fields:selectedFields,aiSelections:sharedSelections,indexSelections,indexFields,aiIndexSelections,alternatives,verifiedSegments:probe.work.map(w=>w.segment)})
-            if(next&&!next.overflow&&JSON.stringify(next.work.map(w=>w.text.original))===JSON.stringify(probe.work.map(w=>w.text.original))){
-              probe.registry.dispose()
-              orderedPlan=next
-            }else{
-              if(next&&!next.overflow)next.registry.dispose()
+        }
+        const requests=probe.work.map(w=>({
+          index:(w.segment.sourceIndex??w.segment.index)+1,
+          operationText:w.text.operation,
+          unresolved:w.segment.state==='clarify'&&w.segment.evidence[0]==='unresolved'&&w.segment.evidence.every(e=>e==='unresolved'||e==='context-unit')||
+            publicRole&&w.segment.state==='compound-clarify'&&w.segment.evidence.length===1&&w.segment.evidence[0]==='compound-unresolved',
+          nominalCompound:w.segment.state==='compound-clarify',
+          desk:query.desk,
+        }))
+        const fallbackRequests=requests.filter(r=>r.unresolved&&!indexSelectionLists.has(r.index)&&!indexBlocked.has(r.index))
+        const fallback=await import('@/lib/campus-semantic-fallback')
+        const selected=fallback.selectCampusSemanticFallback(fallbackRequests.filter(r=>!r.nominalCompound),role,names)
+        const selectedFields=new Map<string,string>()
+        const sharedSelections=new Set<string>()
+        const alternatives=new Map<string,readonly import('@/lib/campus-agent').CampusToolName[]>()
+        if(publicRole){
+          const remaining=fallbackRequests.filter(r=>!selected.has(r.operationText))
+          if(remaining.length&&(configuredDesk===undefined||configuredDesk.ai===true)){
+            const publicMeaning=await import('@/lib/campus-public-meaning')
+            for(const [part,tools] of publicMeaning.selectCampusPublicAlternatives(remaining,role,names))alternatives.set(part,tools)
+            const meaning=publicMeaning.selectCampusPublicMeaning(remaining.filter(r=>!alternatives.has(r.operationText)),role,names)
+            for(const [part,tool] of meaning)selected.set(part,tool)
+          }
+        }
+        if(selected.size||alternatives.size||indexSelectionLists.size||indexBlocked.size){
+          const next=planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:selected,fields:selectedFields,aiSelections:sharedSelections,indexSelections,indexSelectionLists,indexFields,indexToolFields,aiIndexSelections,indexBlocked,alternatives,verifiedSegments:probe.work.map(w=>w.segment)})
+          if(next&&!next.overflow&&JSON.stringify(next.work.map(w=>w.text.original))===JSON.stringify(probe.work.map(w=>w.text.original))){
+            if(probe!==orderedPlan)probe.registry.dispose()
+            if(orderedPlan&&orderedPlan!==probe&&!orderedPlan.overflow)orderedPlan.registry.dispose()
+            orderedPlan=next;inheritedBoundTopic=false
+          }else{
+            if(next&&!next.overflow)next.registry.dispose()
+            if(!inheritedBoundTopic){
+              if(probe!==orderedPlan&&orderedPlan&&!orderedPlan.overflow)orderedPlan.registry.dispose()
               orderedPlan=probe
-            }
-          }else if(!orderedPlan){
-            // No explicit locally evidenced service: retain the
-            // unresolved position. Do not fall back to reading an
-            // entire employee card or the account for an unrelated
-            // question.
-            orderedPlan=probe
+            }else if(probe!==orderedPlan)probe.registry.dispose()
           }
-        }else if(!orderedPlan)probe.registry.dispose()
+        }else if(!orderedPlan){
+          orderedPlan=probe
+        }else if(probe!==orderedPlan){
+          probe.registry.dispose()
+        }
       }
     }
     if(minimalBinding&&!orderedPlan)return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',

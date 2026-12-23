@@ -1,12 +1,11 @@
 import { CAMPUS_TOOL_NAMES, type CampusToolName } from './campus-agent'
 import { adminCountLabels, type CampusAdminField } from './campus-admin-fields'
 import { supervisorCountLabels, type CampusSupervisorField } from './campus-supervisor-fields'
-import { campusHasUnknownPublicTarget, projectCampusLanguage } from './campus-semantic-language'
 import { CAMPUS_STAFF_DATA_MAP, staffCardAllowsCandidate, staffOwnerOfTool } from './campus-staff-data-map'
 import { responsibilities } from './campus-specialties'
-import { campusIsRefusal } from './campus-request-plan'
 
 export type CampusSharedRequest = { index: number; operationText: string; desk?: string }
+export type CampusSharedContext = { question?: string; previous?: string }
 export type CampusSharedComplete = (opts: {
   system: string
   history: { role: 'user'; text: string }[]
@@ -21,6 +20,17 @@ export type CampusSharedComplete = (opts: {
 export type CampusSharedUnderstanding = {
   selections: Map<number, CampusToolName>
   fields: Map<number, CampusAdminField | CampusSupervisorField>
+  // Explicit AI decisions that must suppress any deterministic fallback
+  // read for the same clause: negative/other-person clauses are excluded,
+  // unknown or invalid choices clarify instead of reading a guessed service.
+  blocked: Map<number, 'excluded' | 'clarify'>
+  clauseDecisions: {
+    index: number
+    text: string
+    service?: CampusToolName
+    field?: CampusAdminField | CampusSupervisorField
+    blocked?: 'excluded' | 'clarify'
+  }[]
 }
 const publicTools = new Set<CampusToolName>([
   'programs.catalog', 'scholarships.offers', 'admissions.application_help', 'support.access_help',
@@ -52,6 +62,7 @@ function serviceCatalog(role: string, desk?: string) {
 }
 type Decision = {
   index: number
+  text?: string
   polarity: 'positive' | 'negative' | 'unknown'
   owner: 'self' | 'public' | 'other' | 'unknown'
   service?: string
@@ -66,61 +77,37 @@ function parseDecisions(text: string): Decision[] | undefined {
   } catch { return undefined }
 }
 /**
- * One shared understanding brain for every campus employee, used only
- * for clauses the deterministic server could not resolve. The model
- * receives a sanitized clause, role code and closed staff catalogue;
- * no account name, record, program title, identifier or fact. It cannot
- * authorize a read: the server revalidates polarity, owner, role,
- * specialty and field before the bound official reader runs.
+ * One shared understanding brain for every campus employee. Haris's
+ * decision (Pachat seq1597-1608): the platform AI understands the
+ * asker's full question text first, exactly as written, with no
+ * deletion and no masking. The model only chooses a closed official
+ * service/field; it cannot authorize a read. The server then
+ * revalidates polarity, owner, role, specialty and field, fetches
+ * the service from the question owner's own account/permissions, and
+ * the platform AI composes the answer from those official facts.
  */
 export async function selectCampusSharedUnderstanding(
   requests: readonly CampusSharedRequest[],
   role: string,
-  privateValues: readonly string[],
   complete: CampusSharedComplete,
   deadlineMs?: number,
   deskInstructions?: string,
+  context?: CampusSharedContext,
 ): Promise<CampusSharedUnderstanding> {
   const selections = new Map<number, CampusToolName>()
   const fields = new Map<number, CampusAdminField | CampusSupervisorField>()
-  const prepared = requests.flatMap(request => {
-    const hesitationOnly = /^(?:مش|مو|ما)\s+(?:عارف|عرفان|فاهم|متأكد|متاكد)\b/.test(request.operationText.trim())
-    if (!hesitationOnly && (campusIsRefusal(request.operationText) ||
-      /(?:^|\s)(?:ما|مش|مو|لا|لن|بدون|بلا)(?=\s|$)/.test(request.operationText))) return []
-    const language = projectCampusLanguage(request.operationText, privateValues)
-    const symbols = language.parts.flatMap(part => part.symbols)
-    const knownPrivate = privateValues.some(v => v.trim().length >= 3 && request.operationText.includes(v))
-    if (language.overflow || symbols.some(s => [
-      'POSSESSIVE_OTHER', 'OTHER_PERSON', 'NUMBER_REFERENCE', 'NOT', 'WITHOUT', 'ACTION_CANCEL',
-    ].includes(s)) || !knownPrivate && symbols.some(s => [
-      'PROTECTED', 'PRIVATE', 'PRIVATE_REFERENCE',
-    ].includes(s))) return []
-    const evidence = [
-      'ACADEMY','GENERAL','STUDENT_ROLE','FIRST_PERSON','MINE','POSSESSIVE_SELF','MY_PAST_ACTION',
-      'LIABILITY_SELF','ACTIVITY_SELF','AGENDA','ACCOUNT','APPLICATION','DOCUMENT','SCHOLARSHIP',
-      'INVOICE','FEE','INSTALLMENT','EXAM','ASSIGNMENT','PROGRAM','STUDY','UNIT','LECTURE',
-      'SUPERVISION','THESIS','CERTIFICATE','TRAINING','LIBRARY','MEETING','SUPPORT','PASSWORD',
-      'ADMIN','COHORT','BATCH_OR_PAYMENT','PAYMENT_PROOF','SETTLEMENT','PLAN','GRADE','APPEAL',
-    ]
-    if (['GUEST','VISITOR'].includes(role) && campusHasUnknownPublicTarget(request.operationText)) return []
-    if (['GUEST','VISITOR'].includes(role) && symbols.some(symbol => [
-      'EXAM','APPEAL','ASSIGNMENT','INVOICE','INSTALLMENT','THESIS','CERTIFICATE','SUPERVISION','LECTURE','TRAINING',
-    ].includes(symbol))) return []
-    if (['GUEST','VISITOR'].includes(role) && symbols.includes('STATUS') &&
-      !symbols.some(symbol => ['GENERAL','STUDENT_ROLE','PROCEDURE','HOW','WHERE'].includes(symbol))) return []
-    const evidenceCount = symbols.filter(symbol => evidence.includes(symbol)).length
-    if (!evidenceCount) return []
-    if (symbols.includes('UNKNOWN')) return []
-    return [{ ...request, symbols }]
-  })
-  if (!prepared.length) return { selections, fields }
+  const blocked = new Map<number, 'excluded' | 'clarify'>()
+  const clauseDecisions: CampusSharedUnderstanding['clauseDecisions'] = []
+  const prepared = requests.filter(request => request.operationText.trim().length > 0)
+  if (!prepared.length) return { selections, fields, blocked, clauseDecisions }
   const allowed = new Set(allowedTools(role))
   const system = [
-    'أنت عقل فهم واحد مشترك لكل موظفي مقر أكاديمية. افهم اللهجة والسياق والضمائر والنفي، ولا تجب عن السؤال.',
-    'لكل بند أعد قرارًا واحدًا فقط: polarity positive/negative/unknown، owner self/public/other/unknown، service من القائمة المغلقة أو احذفها عند الاستيضاح، وfield فقط لخدمتي admin.transactions وsupervisor.students.',
+    'أنت عقل فهم واحد مشترك لكل موظفي مقر أكاديمية. افهم نص السؤال كاملًا كما كتبه صاحبه، باللهجة والسياق والضمائر والنفي والمتابعة، ولا تجب عن السؤال.',
+    'النص يصلك كاملًا بلا حذف أو تقنيع. أي اسم أو رقم أو تفاصيل داخل النص هي جزء من كلام صاحب السؤال لفهم قصده فقط؛ لا تعتبرها إثبات هوية ولا صلاحية ولا مصدر بيانات، ولا تضفها كحقل هوية أو برنامج في قرارك.',
+    'قسّم السؤال المركب إلى بنوده بترتيب ورودها. لكل بند أعد قرارًا واحدًا فقط مع text منسوخ حرفيًا من نص السؤال لذلك البند، وpolarity positive/negative/unknown، وowner self/public/other/unknown، وservice من القائمة المغلقة أو احذفها عند الاستيضاح، وfield فقط لخدمتي admin.transactions وsupervisor.students.',
     'لا تختر هوية أو صلاحية أو سجلًا أو رقمًا أو رابطًا أو إجراء تنفيذ. طلب الغير أو النفي أو الهدف المجهول لا يختار خدمة.',
     'الموظف الحالي شخصية وتخصص، لكن السؤال قد يخص موظفًا آخر؛ اختر صاحب الخدمة الصحيح ولا تحصر نفسك بالمكتب الحالي.',
-    'أعد JSON فقط بالشكل {"decisions":[{"index":1,"polarity":"positive","owner":"self","service":"finance.invoices","confidence":0.9}]}',
+    'أعد JSON فقط بالشكل {"decisions":[{"index":1,"text":"نص البند حرفيًا","polarity":"positive","owner":"self","service":"finance.invoices","confidence":0.9}]}. index هو رقم البند المرسل، وtext يحدد موضع البند داخل السؤال الكامل.',
     'شخصية الموظف الحالي: ' + JSON.stringify((() => { const e = CAMPUS_STAFF_DATA_MAP.find(x => x.desk === prepared[0]?.desk); return e ? { desk: e.desk, roleAr: e.roleAr, specialtyAr: e.specialtyAr } : null })()),
     'مسؤوليات المكتب الحالي: ' + String(responsibilities[prepared[0]?.desk as keyof typeof responsibilities] ?? ''),
     'قائمة الخدمات: ' + JSON.stringify(serviceCatalog(role, prepared[0]?.desk)),
@@ -132,7 +119,9 @@ export async function selectCampusSharedUnderstanding(
       history: [{ role: 'user', text: JSON.stringify({
         askerRole: role,
         currentDesk: prepared[0]?.desk,
-        clauses: prepared.map(({ index, symbols }) => ({ index, symbols })),
+        question: context?.question,
+        previous: context?.previous,
+        clauses: prepared.map(({ index, operationText }) => ({ index, text: operationText })),
       }) }],
       temperature: 0,
       maxOutputTokens: 500,
@@ -142,32 +131,52 @@ export async function selectCampusSharedUnderstanding(
       deadlineMs,
       validate: text => { if (!parseDecisions(text)) throw new Error('invalid shared understanding') },
     })
-  } catch { return { selections, fields } }
+  } catch { return { selections, fields, blocked, clauseDecisions } }
   const decisions = parseDecisions(raw)
-  if (!decisions) return { selections, fields }
-  for (const request of prepared) {
-    const matches = decisions.filter(d => d?.index === request.index)
-    if (matches.length !== 1) continue
-    const decision = matches[0]
-    if (!decision || Object.keys(decision).some(k => !['index','polarity','owner','service','field','confidence'].includes(k))) continue
-    if (decision.polarity !== 'positive') continue
-    if (!['self', 'public'].includes(decision.owner)) continue
+  if (!decisions) return { selections, fields, blocked, clauseDecisions }
+  const seenDecisionKeys = new Set<string>()
+  for (const decision of decisions) {
+    const request = prepared.find(item => item.index === decision?.index)
+    if (!request) continue
+    const text = typeof decision.text === 'string' && decision.text.trim() ? decision.text.trim() : request.operationText
+    const decisionKey = request.index + '\u0000' + text
+    const block = (state: 'excluded' | 'clarify') => {
+      if (!selections.has(request.index)) blocked.set(request.index, state)
+      clauseDecisions.push({ index: request.index, text, blocked: state })
+    }
+    if (seenDecisionKeys.has(decisionKey)) {
+      selections.delete(request.index); fields.delete(request.index); blocked.set(request.index, 'clarify')
+      for (let i = clauseDecisions.length - 1; i >= 0; i--)
+        if (clauseDecisions[i].index === request.index && clauseDecisions[i].text === text) clauseDecisions.splice(i, 1)
+      clauseDecisions.push({ index: request.index, text, blocked: 'clarify' })
+      continue
+    }
+    seenDecisionKeys.add(decisionKey)
+    if (!decision || typeof decision !== 'object' || Object.keys(decision).some(k => !['index','text','polarity','owner','service','field','confidence'].includes(k))) { block('clarify'); continue }
+    if (decision.polarity !== 'positive') { block(decision.polarity === 'negative' ? 'excluded' : 'clarify'); continue }
+    if (!['self', 'public'].includes(decision.owner)) { block(decision.owner === 'other' ? 'excluded' : 'clarify'); continue }
     if (decision.confidence !== undefined && (typeof decision.confidence !== 'number' ||
-      !Number.isFinite(decision.confidence) || decision.confidence < 0.55 || decision.confidence > 1)) continue
+      !Number.isFinite(decision.confidence) || decision.confidence < 0.55 || decision.confidence > 1)) { block('clarify'); continue }
     const service = decision.service as CampusToolName | undefined
-    if (!service || !allowed.has(service) || !staffOwnerOfTool(service)) continue
-    if (publicTools.has(service) && decision.owner !== 'public' && ['GUEST', 'VISITOR'].includes(role)) continue
-    if (!publicTools.has(service) && decision.owner !== 'self') continue
-    if (decision.field !== undefined && service !== 'admin.transactions' && service !== 'supervisor.students') continue
+    if (!service || !allowed.has(service) || !staffOwnerOfTool(service)) { block('clarify'); continue }
+    if (publicTools.has(service) && decision.owner !== 'public' && ['GUEST', 'VISITOR'].includes(role)) { block('clarify'); continue }
+    if (!publicTools.has(service) && decision.owner !== 'self') { block('clarify'); continue }
+    if (decision.field !== undefined && service !== 'admin.transactions' && service !== 'supervisor.students') { block('clarify'); continue }
+    let field: CampusAdminField | CampusSupervisorField | undefined
     if (service === 'admin.transactions') {
-      if (!decision.field || !Object.hasOwn(adminCountLabels, decision.field)) continue
-      fields.set(request.index, decision.field as CampusAdminField)
+      if (!decision.field || !Object.hasOwn(adminCountLabels, decision.field)) { block('clarify'); continue }
+      field = decision.field as CampusAdminField
     }
     if (service === 'supervisor.students') {
-      if (!decision.field || !Object.hasOwn(supervisorCountLabels, decision.field)) continue
-      fields.set(request.index, decision.field as CampusSupervisorField)
+      if (!decision.field || !Object.hasOwn(supervisorCountLabels, decision.field)) { block('clarify'); continue }
+      field = decision.field as CampusSupervisorField
     }
-    selections.set(request.index, service)
+    clauseDecisions.push({ index: request.index, text, service, ...(field ? { field } : {}) })
+    if (!selections.has(request.index)) {
+      selections.set(request.index, service)
+      if (field) fields.set(request.index, field)
+      blocked.delete(request.index)
+    }
   }
-  return { selections, fields }
+  return { selections, fields, blocked, clauseDecisions }
 }

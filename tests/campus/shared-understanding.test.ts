@@ -5,17 +5,15 @@ const completeWith = (decisions: unknown, seen?: string[]) => async (opts: any) 
   return JSON.stringify({ decisions })
 }
 describe('shared campus understanding brain', () => {
-  test('fresh student wording selects one bound service without private values in prompt', async () => {
+  test('fresh student wording selects one bound service from the full original text', async () => {
     const seen: string[] = []
     const result = await selectCampusSharedUnderstanding(
       [{ index: 1, operationText: 'شو الشغل اللي عليّ أخلصه هلا؟', desk: 'finance-scholarships' }],
-      'STUDENT', ['أحمد', 'برنامج سري'],
+      'STUDENT',
       completeWith([{ index: 1, polarity: 'positive', owner: 'self', service: 'assignments.list', confidence: 0.9 }], seen),
     )
     expect(result.selections.get(1)).toBe('assignments.list')
-    expect(seen[0]).not.toContain('أحمد')
-    expect(seen[0]).not.toContain('برنامج سري')
-    expect(seen[0]).not.toContain('شو الشغل')
+    expect(seen[0]).toContain('شو الشغل اللي عليّ أخلصه هلا؟')
   })
   test('negation, other person and unknown target never select a reader', async () => {
     const result = await selectCampusSharedUnderstanding(
@@ -23,7 +21,7 @@ describe('shared campus understanding brain', () => {
         { index: 1, operationText: 'ما تعرض فاتورتي' },
         { index: 2, operationText: 'شوف فاتورة زميلي' },
         { index: 3, operationText: 'شو وضع الشي اللي هناك؟' },
-      ], 'STUDENT', [],
+      ], 'STUDENT',
       completeWith([
         { index: 1, polarity: 'negative', owner: 'self', service: 'finance.invoices' },
         { index: 2, polarity: 'positive', owner: 'other', service: 'finance.invoices' },
@@ -31,33 +29,36 @@ describe('shared campus understanding brain', () => {
       ]),
     )
     expect(result.selections.size).toBe(0)
+    expect(result.blocked.get(1)).toBe('excluded')
+    expect(result.blocked.get(2)).toBe('excluded')
+    expect(result.blocked.get(3)).toBe('clarify')
   })
   test('role allowlist rejects admin service for a student', async () => {
     const result = await selectCampusSharedUnderstanding(
-      [{ index: 1, operationText: 'شو وصلنا من الصبح؟' }], 'STUDENT', [],
+      [{ index: 1, operationText: 'شو وصلنا من الصبح؟' }], 'STUDENT',
       completeWith([{ index: 1, polarity: 'positive', owner: 'self', service: 'admin.transactions', field: 'submittedApplicationsToday' }]),
     )
     expect(result.selections.size).toBe(0)
   })
   test('admin and supervisor decisions must carry a closed official field', async () => {
     const admin = await selectCampusSharedUnderstanding(
-      [{ index: 1, operationText: 'شو طلبات اليوم؟', desk: 'administration' }], 'ADMIN', [],
+      [{ index: 1, operationText: 'شو طلبات اليوم؟', desk: 'administration' }], 'ADMIN',
       completeWith([{ index: 1, polarity: 'positive', owner: 'self', service: 'admin.transactions', field: 'resubmittedDocumentsToday' }]),
     )
     expect(admin.fields.get(1)).toBe('resubmittedDocumentsToday')
     const supervisor = await selectCampusSharedUnderstanding(
-      [{ index: 1, operationText: 'شو واجباتي اليوم؟', desk: 'advisor' }], 'SUPERVISOR', [],
+      [{ index: 1, operationText: 'شو واجباتي اليوم؟', desk: 'advisor' }], 'SUPERVISOR',
       completeWith([{ index: 1, polarity: 'positive', owner: 'self', service: 'supervisor.students', field: 'pendingAssignments' }]),
     )
     expect(supervisor.fields.get(1)).toBe('pendingAssignments')
   })
   test('malformed provider output and duplicate decisions fail closed', async () => {
     const malformed = await selectCampusSharedUnderstanding(
-      [{ index: 1, operationText: 'من وين أبلش؟' }], 'VISITOR', [], async () => 'not json',
+      [{ index: 1, operationText: 'من وين أبلش؟' }], 'VISITOR', async () => 'not json',
     )
     expect(malformed.selections.size).toBe(0)
     const duplicate = await selectCampusSharedUnderstanding(
-      [{ index: 1, operationText: 'من وين أبلش؟' }], 'VISITOR', [],
+      [{ index: 1, operationText: 'من وين أبلش؟' }], 'VISITOR',
       completeWith([
         { index: 1, polarity: 'positive', owner: 'public', service: 'admissions.application_help' },
         { index: 1, polarity: 'positive', owner: 'public', service: 'programs.catalog' },
@@ -65,31 +66,30 @@ describe('shared campus understanding brain', () => {
     )
     expect(duplicate.selections.size).toBe(0)
   })
-  test('provider receives closed symbols only, never raw private wording', async () => {
+  test('provider receives the full original wording with no deletion or masking', async () => {
     const seen: string[] = []
-    await selectCampusSharedUnderstanding(
-      [{ index: 1, operationText: 'شو الشغل اللي عليّ أخلصه هلا؟' }],
-      'STUDENT', ['أحمد محمد علي'],
-      completeWith([{ index: 1, polarity: 'positive', owner: 'self', service: 'assignments.list', confidence: 0.9 }], seen),
+    const question = "أنا أحمد، شو الشغل اللي عليّ أخلصه ٠٥٩٩ و500 و'سر خاص'؟"
+    const result = await selectCampusSharedUnderstanding(
+      [{ index: 1, operationText: question }],
+      'STUDENT',
+      completeWith([{ index: 1, text: question, polarity: 'positive', owner: 'self', service: 'assignments.list', confidence: 0.9 }], seen),
+      undefined, undefined, { question },
     )
-    expect(seen[0]).not.toContain('أحمد')
-    expect(seen[0]).not.toContain('شو الشغل')
-    let calls = 0
-    await selectCampusSharedUnderstanding(
-      [{ index: 1, operationText: "شو الشغل اللي عليّ أخلصه ٠٥٩٩ و500 و'سر خاص'؟" }],
-      'STUDENT', [], async () => { calls++; return '{"decisions":[]}' },
-    )
-    expect(calls).toBe(0)
+    expect(result.selections.get(1)).toBe('assignments.list')
+    expect(seen[0]).toContain(question)
+    expect(seen[0]).toContain('أحمد')
+    expect(seen[0]).toContain('٠٥٩٩')
+    expect(seen[0]).not.toContain('UNKNOWN')
   })
   test('prototype field names fail closed and identical clauses bind by position', async () => {
     const field = await selectCampusSharedUnderstanding(
-      [{ index: 1, operationText: 'شو وصلنا من الصبح؟' }], 'ADMIN', [],
+      [{ index: 1, operationText: 'شو وصلنا من الصبح؟' }], 'ADMIN',
       completeWith([{ index: 1, polarity: 'positive', owner: 'self', service: 'admin.transactions', field: 'toString', confidence: 0.9 }]),
     )
     expect(field.selections.size).toBe(0)
     const duplicate = await selectCampusSharedUnderstanding(
       [{ index: 1, operationText: 'شو الشغل اللي عليّ أخلصه هلا؟' }, { index: 2, operationText: 'شو الشغل اللي عليّ أخلصه هلا؟' }],
-      'STUDENT', [],
+      'STUDENT',
       completeWith([
         { index: 1, polarity: 'positive', owner: 'self', service: 'assignments.list', confidence: 0.9 },
         { index: 2, polarity: 'positive', owner: 'self', service: 'today.tasks', confidence: 0.9 },
@@ -98,36 +98,55 @@ describe('shared campus understanding brain', () => {
     expect(duplicate.selections.get(1)).toBe('assignments.list')
     expect(duplicate.selections.get(2)).toBe('today.tasks')
   })
-  test('identifier-like clause is never sent to provider', async () => {
-    let calls = 0
+  test('identifier-like wording is understood from the original text, never as authority', async () => {
+    const seen: string[] = []
+    const question = 'شوف طلبي abcdefghijklmnop123456'
     const result = await selectCampusSharedUnderstanding(
-      [{ index: 1, operationText: 'شوف طلبي abcdefghijklmnop123456' }], 'STUDENT', [],
-      async () => { calls++; return '{"decisions":[]}' },
+      [{ index: 1, operationText: question }], 'STUDENT',
+      completeWith([{ index: 1, text: question, polarity: 'positive', owner: 'self', service: 'admissions.status', confidence: 0.9 }], seen),
+      undefined, undefined, { question },
     )
-    expect(calls).toBe(0)
-    expect(result.selections.size).toBe(0)
+    expect(seen[0]).toContain(question)
+    expect(result.selections.get(1)).toBe('admissions.status')
+    expect(result.clauseDecisions[0]).not.toHaveProperty('programId')
+    expect(result.clauseDecisions[0]).not.toHaveProperty('actorId')
   })
 
   test('confidence, when present, must be a finite number in 0..1', async () => {
     const request = [{ index: 1, operationText: 'شو الشغل اللي عليّ أخلصه هلا؟' }]
     for (const confidence of [2, -0.1, 0, 0.54, '0.9', null, true]) {
-      const result = await selectCampusSharedUnderstanding(request, 'STUDENT', [],
+      const result = await selectCampusSharedUnderstanding(request, 'STUDENT',
         completeWith([{ index: 1, polarity: 'positive', owner: 'self', service: 'assignments.list', confidence }]))
       expect(result.selections.size).toBe(0)
     }
     // 1e999 parses to Infinity; NaN cannot appear in JSON at all.
-    const infinite = await selectCampusSharedUnderstanding(request, 'STUDENT', [],
+    const infinite = await selectCampusSharedUnderstanding(request, 'STUDENT',
       async () => '{"decisions":[{"index":1,"polarity":"positive","owner":"self","service":"assignments.list","confidence":1e999}]}')
     expect(infinite.selections.size).toBe(0)
     for (const confidence of [0.55, 1, undefined]) {
-      const result = await selectCampusSharedUnderstanding(request, 'STUDENT', [],
+      const result = await selectCampusSharedUnderstanding(request, 'STUDENT',
         completeWith([{ index: 1, polarity: 'positive', owner: 'self', service: 'assignments.list', confidence }]))
       expect(result.selections.get(1)).toBe('assignments.list')
     }
     // A field on a service without closed fields fails closed.
-    const strayField = await selectCampusSharedUnderstanding(request, 'STUDENT', [],
+    const strayField = await selectCampusSharedUnderstanding(request, 'STUDENT',
       completeWith([{ index: 1, polarity: 'positive', owner: 'self', service: 'assignments.list', field: 'pendingAssignments', confidence: 0.9 }]))
     expect(strayField.selections.size).toBe(0)
+  })
+  test('one full compound question returns ordered clause decisions with exact text', async () => {
+    const question = 'شو المطلوب مني هلا، وكم فاتورتي؟'
+    const result = await selectCampusSharedUnderstanding(
+      [{ index: 1, operationText: question }], 'STUDENT',
+      completeWith([
+        { index: 1, text: 'شو المطلوب مني هلا', polarity: 'positive', owner: 'self', service: 'today.tasks', confidence: 0.9 },
+        { index: 1, text: 'كم فاتورتي؟', polarity: 'positive', owner: 'self', service: 'finance.invoices', confidence: 0.9 },
+      ]),
+      undefined, undefined, { question },
+    )
+    expect(result.clauseDecisions.map(d => [d.text, d.service])).toEqual([
+      ['شو المطلوب مني هلا', 'today.tasks'],
+      ['كم فاتورتي؟', 'finance.invoices'],
+    ])
   })
   test('merged unresolved run keeps sourceIndex so two selected fields stay with their clauses', async () => {
     const { planCampusOrderedRequest } = await import('@/lib/campus-ordered-request')

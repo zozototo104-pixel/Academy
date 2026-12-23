@@ -3027,13 +3027,12 @@ export async function composeCampusVerifiedClauses(
       parts.set(clause.index,{index:clause.index,outcome:'unavailable',answer:absent.unavailable})
       continue
     }
-    const language=projectCampusLanguage(clause.question,options.privateValues)
-    if(language.overflow||language.parts.some(part=>part.symbols.includes('PROTECTED'))){
-      parts.set(clause.index,{index:clause.index,outcome:'clarify',answer:absent.clarify})
-      continue
-    }
+    // Haris's decision: composition receives the asker's clause exactly
+    // as written, with no deletion or masking. Official fact values stay
+    // behind bound tokens only so the model cannot invent, swap or
+    // retype a number/name; the server restores each exact value locally.
     specs.push({index:clause.index,allowed:tokens,required:requiredTokens})
-    promptParts.push([campusClauseFrame(nonce,clause.index),JSON.stringify(language),...masked,campusClauseFrame(nonce,clause.index,true)].join('\n'))
+    promptParts.push([campusClauseFrame(nonce,clause.index),'سؤال صاحب الحساب كاملًا: '+clause.question,...masked,campusClauseFrame(nonce,clause.index,true)].join('\n'))
   }
   let failureReason:CampusReplyFailure|undefined
   if(specs.length){
@@ -3078,7 +3077,7 @@ export async function composeCampusVerifiedClauses(
                 'نص الإجراء العام المنشور مكتوب كما هو مع رمزه: مقدمة ربط طبيعية واحدة قصيرة فقط، واذكر رمزه مرة واحدة ليعرض خطواته الرسمية؛ لا تعدّد الخطوات ولا تلخّصها ولا تعيد صياغتها في مقدمتك. الوحدة المصدرية المرتبطة والحقيقة الشخصية خلف رمز: اربطهما بجملة طبيعية قصيرة ولا تفكك الوحدة ولا تنقل رقمًا أو عملة أو مدة أو عددًا منها لبرنامج أو نوع أو نطاق آخر ولا تخمّن محتوى الرمز.',
                 'استخدم كل رمز في موضعه مرة واحدة فقط. لا تنقل رمزًا بين الأجزاء، ولا تشير لإجابة جزء آخر.',
                 'إذا وجدت مجموعات مرشحة اختيارية، اختر مجموعة واحدة كاملة فقط إذا كان معناها المطلوب واضحًا. لا تجمع المجموعات. إن لم يتضح المقصود اسأل سؤالًا قصيرًا دون رموز اختيارية. كل الرموز غير الاختيارية لازمة.',
-                'لا تخمّن كلام UNKNOWN ولا تخترع اسمًا أو رقمًا أو حالة أو رابطًا أو تنفيذ إجراء. رقم عدد خطوات الإجراء العام المنشور مسموح كما هو؛ أي رقم مالي أو عملة أو «مجانا/مضمون» وأرقام الرسوم والمنح والمدة وأعداد سجلات الإدارة لا تُكتب في كلامك أبدًا، بل تبقى داخل وحدتها المرتبطة برمزها وبترتيبها، والإجراء العام يشرح الخطوات بلا أسعار.',
+                'افهم سؤال صاحب الحساب كاملًا كما كتبه، ولا تخترع اسمًا أو رقمًا أو حالة أو رابطًا أو تنفيذ إجراء. رقم عدد خطوات الإجراء العام المنشور مسموح كما هو؛ أي رقم مالي أو عملة أو «مجانا/مضمون» وأرقام الرسوم والمنح والمدة وأعداد سجلات الإدارة لا تُكتب في كلامك أبدًا، بل تبقى داخل وحدتها المرتبطة برمزها وبترتيبها، والإجراء العام يشرح الخطوات بلا أسعار.',
                 'دور الجلسة الموثق: '+(options.askerRole??'GUEST')+'. اكتب جوابًا مستقلًا لكل جزء.',
               ].join('\n'),
               history:[{role:'user',text:promptParts.filter((_part,i)=>selected.has(specs[i].index)).join('\n')}],

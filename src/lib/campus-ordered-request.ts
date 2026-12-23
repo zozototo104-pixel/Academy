@@ -37,7 +37,7 @@ export type CampusOrderedInvocation={operation:CampusSourceOperation;query:Quest
 // run merges, so every index-keyed read must use sourceIndex.
 type IndexedSegment=CampusRequestSegment&{sourceIndex:number}
 const sourceKey=(segment:IndexedSegment)=>segment.sourceIndex+1
-export function planCampusOrderedRequest(query:Question,context:CampusContext,binding:CampusReadBinding|undefined,deadlineMs:number,previous?:string,semantic?:{includeUnresolved?:boolean;selections?:ReadonlyMap<string,CampusToolName>;fields?:ReadonlyMap<string,string>;aiSelections?:ReadonlySet<string>;indexSelections?:ReadonlyMap<number,CampusToolName>;indexFields?:ReadonlyMap<number,string>;aiIndexSelections?:ReadonlySet<number>;alternatives?:ReadonlyMap<string,readonly CampusToolName[]>;verifiedSegments?:readonly (CampusRequestSegment&{sourceIndex?:number})[]}){
+export function planCampusOrderedRequest(query:Question,context:CampusContext,binding:CampusReadBinding|undefined,deadlineMs:number,previous?:string,semantic?:{includeUnresolved?:boolean;selections?:ReadonlyMap<string,CampusToolName>;fields?:ReadonlyMap<string,string>;aiSelections?:ReadonlySet<string>;indexSelections?:ReadonlyMap<number,CampusToolName>;indexFields?:ReadonlyMap<number,string>;aiIndexSelections?:ReadonlySet<number>;indexBlocked?:ReadonlyMap<number,'excluded'|'clarify'>;indexSelectionLists?:ReadonlyMap<number,readonly CampusToolName[]>;indexToolFields?:ReadonlyMap<string,string>;alternatives?:ReadonlyMap<string,readonly CampusToolName[]>;verifiedSegments?:readonly (CampusRequestSegment&{sourceIndex?:number})[]}){
   if(!binding||context.role!==binding.role)return undefined
   const owned=context.programs??[]
   const published=context.cards.filter(c=>c.label==='فتح طلب الالتحاق'&&c.programId&&c.href.startsWith('/apply?program='))
@@ -87,14 +87,24 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
   // discard accepted service names (for example the underscore in a
   // registered public procedure). Explicit exclusions and ambiguity
   // can never acquire a new operation at this stage.
-  if(semantic?.verifiedSegments&&(semantic.selections||semantic.indexSelections||semantic.alternatives)){
+  if(semantic?.verifiedSegments&&(semantic.selections||semantic.indexSelections||semantic.alternatives||semantic.indexBlocked)){
     segments=segments.map(segment=>{
+      const blocked=semantic.indexBlocked?.get(sourceKey(segment))
+      if(blocked)return {...segment,state:blocked==='excluded'?'excluded' as const:'clarify' as const,topic:undefined,operation:undefined,evidence:['ai-'+blocked]}
       const plain=segment.state==='clarify'&&segment.evidence[0]==='unresolved'&&segment.evidence.every(e=>e==='unresolved'||e==='context-unit')
       const nominal=['GUEST','VISITOR'].includes(context.role??'GUEST')&&segment.state==='compound-clarify'&&segment.evidence.length===1&&segment.evidence[0]==='compound-unresolved'
+      const aiList=semantic.indexSelectionLists?.get(sourceKey(segment))?.filter(tool=>boundPilot.has(tool))
+      const aiChosen=aiList?.[0]??semantic.indexSelections?.get(sourceKey(segment))
+      // AI understanding runs first on the full question text. Its closed
+      // service choice may therefore replace a deterministic resolved
+      // operation, while excluded clauses and server scope/permission
+      // checks below remain authoritative.
+      if(aiChosen&&(segment.state==='resolved'||aiList?.length)&&boundPilot.has(aiChosen))
+        return {...segment,state:'resolved' as const,topic:aiChosen.split('.')[0],operation:aiChosen}
       if(!plain&&!nominal)return segment
       const text=campusRequestSegmentText(query.question,segment,names)
       const candidates=semantic.alternatives?.get(text.operation)
-      const chosen=semantic.indexSelections?.get(sourceKey(segment))??semantic.selections?.get(text.operation)??(candidates?.length===2&&candidates.every(t=>publicTools.has(t))?candidates[0]:undefined)
+      const chosen=aiChosen??semantic.selections?.get(text.operation)??(candidates?.length===2&&candidates.every(t=>publicTools.has(t))?candidates[0]:undefined)
       return chosen&&boundPilot.has(chosen)&&(!nominal||publicTools.has(chosen))?{...segment,state:'resolved' as const,topic:chosen.split('.')[0],operation:chosen}:segment
     })
   }
@@ -133,6 +143,8 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
       new Set(candidates).size===2&&candidates.every(t=>t==='admissions.application_help'||t==='programs.catalog')?candidates:undefined
   }
   const toolsFor=(segment:IndexedSegment,operationText:string):CampusToolCall[]=>{
+    const aiList=semantic?.indexSelectionLists?.get(sourceKey(segment))?.filter(tool=>boundPilot.has(tool))
+    if(aiList?.length&&segment.state==='resolved')return aiList.map(name=>({name}))
     const candidates=isAlternative(operationText)
     if(candidates&&segment.state==='resolved'&&candidates.some(name=>name===segment.operation))return candidates.map(name=>({name}))
     if(segment.operation&&boundPilot.has(segment.operation as CampusToolName)&&(semantic?.indexSelections?.get(sourceKey(segment))??semantic?.selections?.get(operationText))===segment.operation&&(semantic.verifiedSegments||segment.evidence.includes('context-unit')))return [{name:segment.operation as CampusToolName}]
@@ -260,7 +272,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
       const operation={tool:tool.name,scope,...(tool.ordinal?{ordinal:tool.ordinal}:{}),target:targetKey}
       const programId=isLibrary?target:registry.verified(scope)?.programId
       invocations.set(JSON.stringify(operation),{operation,query:{desk:query.desk,question:text.original,...(programId?{programId}:{})},
-        operationText:text.operation,tool,...((semantic?.indexFields?.get(sourceIndex)??semantic?.fields?.get(text.operation))?{field:semantic?.indexFields?.get(sourceIndex)??semantic?.fields?.get(text.operation)}:{})})
+        operationText:text.operation,tool,...((semantic?.indexToolFields?.get(sourceIndex+':'+tool.name)??semantic?.indexFields?.get(sourceIndex)??semantic?.fields?.get(text.operation))?{field:semantic?.indexToolFields?.get(sourceIndex+':'+tool.name)??semantic?.indexFields?.get(sourceIndex)??semantic?.fields?.get(text.operation)}:{})})
       operations.push(operation)
     }
     return {index,state:'resolved',operations}
