@@ -382,7 +382,8 @@ const programs = [
   { id: 'p-c', slug: 'qa-c', titleAr: 'شهادة دولية تجريبية', category: 'INTL_CERT', price: 200, registrationStatus: 'OPEN' },
 ]
 
-async function setup(page: Page, prefilled: boolean) {
+async function setup(page: Page, prefilled: boolean, sameGrant = false) {
+  const catalogue = sameGrant ? programs.map(p => p.id === 'p-b' ? { ...p, titleAr: 'ماجستير الإدارة التجريبي' } : p) : programs
   await page.setViewportSize({ width: 390, height: 844 })
   const dir = mkdtempSync(join(process.cwd(), '.apply-selection-'))
   const entry = join(dir, 'fixture.tsx')
@@ -399,8 +400,8 @@ createRoot(document.getElementById('root')!).render(<ApplyView />)`)
   } finally { rmSync(dir, { recursive: true, force: true }) }
   const availability: string[] = []
   const posts: string[] = []
-  let holdB = false
-  let releaseB: (() => void) | undefined
+  let heldProgram = ''
+  let releaseOffer: (() => void) | undefined
   await page.route('**/*', async route => {
     const url = new URL(route.request().url())
     if (url.origin !== origin) return route.abort()
@@ -414,23 +415,23 @@ createRoot(document.getElementById('root')!).render(<ApplyView />)`)
     }
     if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>' })
     if (url.pathname === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: script })
-    if (url.pathname === '/api/programs') return route.fulfill({ json: { programs } })
+    if (url.pathname === '/api/programs') return route.fulfill({ json: { programs: catalogue } })
     if (url.pathname === '/api/settings') return route.fulfill({ json: { values: { FEE_APPLICATION: '30' } } })
     if (url.pathname === '/api/admissions') return route.fulfill({ json: { applications: [] } })
     if (url.pathname === '/api/payments/scholarship-availability') {
       const id = url.searchParams.get('programId') || ''
       availability.push(id)
-      const program = programs.find(p => p.id === id)
-      if (id === 'p-b' && holdB) await new Promise<void>(resolve => { releaseB = resolve })
+      const program = catalogue.find(p => p.id === id)
+      if (id === heldProgram) await new Promise<void>(resolve => { releaseOffer = resolve })
       const generalOffer = program && id !== 'p-c' ? {
-        definitionId: 'qa-grant', title: 'منحة ' + id, valueMode: 'PERCENT', percentBps: 5000,
+        definitionId: 'qa-grant', title: sameGrant ? 'منحة نهاية العام التجريبية' : 'منحة ' + id, valueMode: 'PERCENT', percentBps: 5000,
         coverage: 'TUITION', originalCents: program.price * 100, discountCents: program.price * 50, discountedCents: program.price * 50,
       } : null
       return route.fulfill({ json: { enabled: true, campaigns: [], generalOffer } })
     }
     return route.abort()
   })
-  return { availability, posts, hold: () => { holdB = true }, release: () => releaseB?.() }
+  return { availability, posts, hold: (id = 'p-b') => { heldProgram = id }, release: () => releaseOffer?.() }
 }
 
 const grant = (page: Page) => page.getByText(/منحة عامة متاحة:/)
@@ -507,4 +508,48 @@ test('isolated flexible learning workspaces: a URL programme is consumed once, n
   await page.getByRole('option', { name: /شهادة دولية تجريبية/ }).click()
   await expect.poll(() => availability).toEqual(['p-b', 'p-c'])
   await expect(grant(page)).toHaveCount(0)
+})
+
+
+test('isolated flexible learning workspaces: a general grant keeps the same identity while the selected programme changes its price', async ({ page }) => {
+  const { availability, posts, hold, release } = await setup(page, true, true)
+  hold('p-a')
+  await page.goto(origin)
+  await expect(programme(page)).toHaveText(/علم النفس التجريبي/)
+  await expect.poll(() => availability).toEqual(['p-a'])
+  await expect(grant(page)).toHaveCount(0)
+  await programme(page).click()
+  await page.getByRole('option', { name: /إدارة تجريبية/ }).click()
+  await expect.poll(() => availability).toEqual(['p-a', 'p-b'])
+  await expect(grant(page)).toHaveText('منحة عامة متاحة: منحة نهاية العام التجريبية')
+  const price = page.getByText(/سعر البرنامج:/)
+  await expect(price).toContainText('$400')
+  await expect(price).toContainText('$200')
+  const late = page.waitForResponse(response => response.url().includes('scholarship-availability?programId=p-a'))
+  release()
+  await (await late).finished()
+  await expect(grant(page)).toHaveText('منحة عامة متاحة: منحة نهاية العام التجريبية')
+  await expect(price).toContainText('$400')
+  await expect(price).toContainText('$200')
+  await expect(price).not.toContainText('$800')
+  await expect(page.getByText(/اخترت:.*إدارة تجريبية/)).toBeVisible()
+  expect(posts).toEqual([])
+  await page.locator('#ad-name').fill('طالب اختبار تجريبي')
+  await page.locator('#ad-email').fill('qa@example.test')
+  await page.locator('#ad-nid').fill('QA123456')
+  await page.locator('#ad-phone').fill('+15550101010')
+  await page.locator('#ad-country').click()
+  await page.getByRole('option', { name: 'الأردن', exact: true }).click()
+  for (const input of await page.locator('input[type=file]').all()) {
+    await input.setInputFiles({ name: 'synthetic.txt', mimeType: 'text/plain', buffer: Buffer.from('Only synthetic fixture') })
+  }
+  await page.getByRole('checkbox').check()
+  await expect(price).toContainText('$400')
+  await expect(price).toContainText('$200')
+  await expect(price).not.toContainText('$800')
+  await page.getByRole('button', { name: 'تقديم طلب الالتحاق وإصدار فاتورة رسوم التقديم' }).click()
+  await expect.poll(() => posts.length).toEqual(1)
+  expect(posts[0]).toMatch(/name="programId"\r\n\r\np-b\r\n/)
+  expect(posts[0]).toMatch(/name="program"\r\n\r\nماجستير الإدارة التجريبي\r\n/)
+  expect(posts[0]).not.toMatch(/name="programId"\r\n\r\np-a\r\n/)
 })
