@@ -65,16 +65,16 @@ test('official transcript source applies the same owner lock with an optional pr
     const queries=[];let active=true,studyRole='STUDENT',studyUnavailable=false
     mock.module('next/server',()=>({NextRequest:class extends Request{get nextUrl(){return new URL(this.url)}},NextResponse:Response}))
     mock.module('@/lib/auth',()=>({requireUser:async()=>({id:'owner',name:'QA',email:'private@example.invalid',role:'STUDENT',emailVerifiedAt:new Date(),createdAt:new Date()})}))
-    mock.module('@/lib/db',()=>({db:{admissionApplication:{findFirst:async q=>{queries.push(q.where);return null}},enrollment:{findMany:async q=>{queries.push(q.where);return []}}}}))
+    mock.module('@/lib/db',()=>({db:{admissionApplication:{findMany:async q=>{queries.push(q.where);return []}},enrollment:{findMany:async q=>{queries.push(q.where);return []}}}}))
     mock.module('@/lib/learning-material-policy',()=>({visibleStudyBooks:()=>({})}))
-    mock.module('@/lib/final-grade',()=>({calculateFinalGrade:async()=>null}))
+    mock.module('@/lib/final-grade',()=>({rawProgramAttemptScore:attempt=>attempt.score,calculateFinalGrade:async()=>null}))
     mock.module('@/lib/program-tracks',()=>({academicProfileFromRules:()=>({})}))
     mock.module('@/lib/campus-context',()=>({readCampusContext:async(...args)=>{
       assert.deepEqual(args,['p',true,true,'',true]);if(studyUnavailable)throw Error('synthetic source unavailable');return {role:studyRole,programs:[{id:'p',title:'برنامج',state:active?'active':'waiting',study:active}],cards:[]}
     }}))
     const {GET}=await import('./src/app/api/transcript/route')
     const req={nextUrl:new URL('https://campus.invalid/api/transcript?programId=p')}
-    let r=await GET(req);assert.equal(r.status,200);assert.deepEqual(queries,[{userId:'owner',programId:'p'}]);queries.length=0
+    let r=await GET(req);assert.equal(r.status,404);assert.deepEqual(queries,[{userId:'owner',programId:'p'}]);queries.length=0
     for (const suffix of ['?programId=', '?programId','?programId=p&programId=q','?programId=p&programId=p','?programId=%2Fadmin','?programId=%20','?programId='+ 'a'.repeat(129)]) {
       r=await GET({nextUrl:new URL('https://campus.invalid/api/transcript'+suffix)})
       assert.equal(r.status,400,suffix);assert.deepEqual(queries,[],suffix)
@@ -142,14 +142,14 @@ test('official transcript endpoint never reintroduces a stale active final score
     mock.module('next/server',()=>({NextRequest:class extends Request{get nextUrl(){return new URL(this.url)}},NextResponse:Response}))
     mock.module('@/lib/auth',()=>({requireUser:async()=>({id:'owner',name:'QA',email:'test@example.invalid',role:'STUDENT',emailVerifiedAt:new Date(),createdAt:new Date()})}))
     mock.module('@/lib/db',()=>({db:{
-      admissionApplication:{findFirst:async()=>null},
+      admissionApplication:{findMany:async()=>[]},
       enrollment:{findMany:async()=>[{id:'en',programId:'p',status,finalScore:91,completedUnits:'[]',createdAt:new Date(),program:{
         titleAr:'اختبار',titleEn:'QA',units:[],books:[],assignments:[],programExams:[],_count:{units:0}
       }}]},
       exam:{findMany:async()=>[]},programExam:{findMany:async()=>[]},programAssignment:{findMany:async()=>[]}
     }}))
     mock.module('@/lib/learning-material-policy',()=>({visibleStudyBooks:()=>({})}))
-    mock.module('@/lib/final-grade',()=>({calculateFinalGrade:async()=>{if(failed)throw Error('synthetic unavailable');return calculation}}))
+    mock.module('@/lib/final-grade',()=>({rawProgramAttemptScore:attempt=>attempt.score,calculateFinalGrade:async()=>{if(failed)throw Error('synthetic unavailable');return calculation}}))
     mock.module('@/lib/program-tracks',()=>({academicProfileFromRules:()=>({})}))
     const {GET}=await import('./src/app/api/transcript/route')
     const read=async()=>{const r=await GET({nextUrl:new URL('https://campus.invalid/api/transcript?programId=p')});assert.equal(r.status,200);return (await r.json()).programs[0]}
@@ -157,7 +157,7 @@ test('official transcript endpoint never reintroduces a stale active final score
     failed=true;row=await read();assert.equal(row.finalScore,null);assert.equal(row.gradeStatus,'unavailable')
     status='COMPLETED';row=await read();assert.equal(row.finalScore,91);assert.equal(row.gradeStatus,'historical')
     status='ACTIVE';failed=false;calculation={score:0};row=await read();assert.equal(row.finalScore,0);assert.equal(row.gradeStatus,'recorded')
-    calculation={score:NaN};row=await read();assert.equal(row.gradebook.score,null);assert.equal(row.finalScore,null);assert.equal(row.gradeStatus,'unavailable')
+    calculation={score:NaN};row=await read();assert.equal(row.gradebook,null);assert.equal(row.finalScore,null);assert.equal(row.gradeStatus,'unavailable')
     const {transcriptGradeFromRecord}=await import('./src/lib/transcript-grade')
     assert.deepEqual(transcriptGradeFromRecord(row),{status:'unavailable',score:null})
   `],{cwd:process.cwd(),stderr:'pipe'})
@@ -176,13 +176,13 @@ test('PDF and JSON use the same programme admission and cannot fall back to anot
     mock.module('@/lib/auth',()=>({requireUser:async()=>({id:'owner',name:'QA',email:'test@example.invalid',role:'STUDENT',emailVerifiedAt:new Date(),createdAt:new Date()})}))
     mock.module('@/lib/db',()=>({db:{
       enrollment:{findMany:async q=>rows.filter(row=>q.where.userId==='owner'&&(!q.where.id||q.where.id===row.id)&&(!q.where.programId||q.where.programId===row.programId))},
-      admissionApplication:{findFirst:async q=>{queries.push(q.where);const id=q.where.programId??'b';return {id:'ad-'+id,reference:'REF-'+id,supervisor:{name:'SUP-'+id}}}},
+      admissionApplication:{findMany:async q=>{queries.push(q.where);const id=q.where.programId??'b';return [{id:'ad-'+id,reference:'REF-'+id,status:'APPROVED',supervisor:{name:'SUP-'+id}}]}},
       exam:{findMany:async()=>[]},programExam:{findMany:async()=>[]},programAssignment:{findMany:async()=>[]},
       examAttempt:{findMany:async()=>[]},programExamAttempt:{findMany:async()=>[]},
     }}))
     mock.module('@/lib/learning-material-policy',()=>({visibleStudyBooks:()=>({})}))
     mock.module('@/lib/program-tracks',()=>({academicProfileFromRules:()=>({})}))
-    mock.module('@/lib/final-grade',()=>({calculateFinalGrade:async input=>{grades.push(input);return {score:input.admissionId==='ad-a'?0:93}}}))
+    mock.module('@/lib/final-grade',()=>({rawProgramAttemptScore:attempt=>attempt.score,calculateFinalGrade:async input=>{grades.push(input);return {score:input.admissionId==='ad-a'?0:93}}}))
     mock.module('@/lib/pdf/official',()=>({pdfDate:()=>'',pdfPercent:v=>String(v)+'%',pdfResponse:value=>Response.json(value),pdfSafeText:v=>String(v)}))
     mock.module('@/lib/transcript-pdf',()=>({buildTranscriptPdf:value=>value}))
     mock.module('@/lib/pdf-arabic',()=>({loadArabicCanvas:async()=>null}))

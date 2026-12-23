@@ -12,7 +12,7 @@ export function trainingPlanToFacts(plan:StudyPlan|null,absence:'denied'|'empty'
     ...rows.slice(0,8).map(row=>fact(row)),...(rows.length>8?[fact('هذه بعض الأنشطة في الخطة؛ افتح القاعة لعرض الباقي.')]:[]),
     ...(!rows.length?[fact('لا تظهر أنشطة متبقية في القراءة الحالية للخطة؛ راجعها داخل قاعة التدريب.')]:[])]
 }
-export type TranscriptSummary={programs?:{programId:string;title:string;status:string;finalScore?:number|null;gradebook?:{score?:number|null}|null;gradeStatus?:unknown;completedUnits?:number;unitsCount?:number}[]}
+export type TranscriptSummary={programs?:{programId:string;enrollmentId?:string;title:string;status:string;finalScore?:number|null;gradebook?:{score?:number|null}|null;gradeStatus?:unknown;completedUnits?:number;unitsCount?:number}[]}
 export function academicTranscriptToFacts(data:TranscriptSummary,programId?:string):CampusTypedFact[]{
   const fact=(value:string,outcome?:CampusTypedFact['outcome']):CampusTypedFact=>({type:'academic_transcript',source:'official-transcript',tool:{name:'academic-record.transcript'},value,...(outcome?{outcome}:{})})
   if(!Array.isArray(data?.programs))return [fact('تعذّرت قراءة السجل الأكاديمي الآن.','unavailable')]

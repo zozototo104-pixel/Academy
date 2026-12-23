@@ -4,7 +4,7 @@ import { campusPaymentMethods, invoiceDestination, paymentProofView } from '../.
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { api, getToken } from '@/lib/store'
-import { parseOptionalProgramScope } from '@/lib/program-scope'
+import { parseOptionalProgramScope,parseOptionalRecordScope } from '@/lib/program-scope'
 import { transcriptGradeFromRecord } from '@/lib/transcript-grade'
 import { trainerPortalHref } from '@/lib/trainer-portal-scope'
 import { useToast } from '@/hooks/use-toast'
@@ -968,9 +968,14 @@ export function TranscriptTab() {
   const [pdfBusy, setPdfBusy] = useState<string | null>(null)
   useEffect(() => {
     const controller = new AbortController()
-    const scope = parseOptionalProgramScope(new URLSearchParams(window.location.search))
-    const endpoint = '/api/transcript' + (scope.kind === 'program' ? '?programId=' + encodeURIComponent(scope.programId) : '')
-    const load = scope.kind === 'invalid'
+    const params = new URLSearchParams(window.location.search)
+    const scope = parseOptionalProgramScope(params)
+    const enrollment = parseOptionalRecordScope(params,'enrollmentId')
+    const query=new URLSearchParams()
+    if(scope.kind==='program')query.set('programId',scope.programId)
+    if(enrollment.kind==='record')query.set('enrollmentId',enrollment.id)
+    const endpoint = '/api/transcript' + (query.size?'?'+query.toString():'')
+    const load = scope.kind === 'invalid'||enrollment.kind==='invalid'
       ? Promise.reject(new Error('Invalid programme scope'))
       : api<TranscriptData>(endpoint, { signal: controller.signal })
     load.then(d => {
@@ -1010,8 +1015,8 @@ export function TranscriptTab() {
                     <p className='mt-1 text-[11px] font-bold text-slate-500'>الحالة: {p.status || '—'}{p.certificateNo ? ` — شهادة ${p.certificateNo}` : ''}</p>
                   </div>
                   <div className='flex flex-wrap items-center gap-2'>
-                    {p.enrollmentId ? (
-                      <Button type='button' size='sm' variant='outline' disabled={pdfBusy === p.enrollmentId} onClick={async () => { setPdfBusy(p.enrollmentId); await openAuthenticatedPdf(`/api/pdf/transcript?enrollmentId=${encodeURIComponent(p.enrollmentId)}`, `AACT-TRANSCRIPT-${p.enrollmentId}.pdf`, (message) => toast({ title: 'تعذر فتح PDF السجل الأكاديمي', description: message, variant: 'destructive' })); setPdfBusy(null) }} className='border-[#c9a227]/40 font-bold text-[#a8841a]'>
+                    {p.enrollmentId && p.programId ? (
+                      <Button type='button' size='sm' variant='outline' disabled={pdfBusy === p.enrollmentId} onClick={async () => { setPdfBusy(p.enrollmentId); await openAuthenticatedPdf(`/api/pdf/transcript?programId=${encodeURIComponent(p.programId)}&enrollmentId=${encodeURIComponent(p.enrollmentId)}`, `AACT-TRANSCRIPT-${p.enrollmentId}.pdf`, (message) => toast({ title: 'تعذر فتح PDF السجل الأكاديمي', description: message, variant: 'destructive' })); setPdfBusy(null) }} className='border-[#c9a227]/40 font-bold text-[#a8841a]'>
                         {pdfBusy === p.enrollmentId ? <Loader2 className='ml-1 h-3.5 w-3.5 animate-spin' /> : <FileText className='ml-1 h-3.5 w-3.5' />}
                         PDF
                       </Button>

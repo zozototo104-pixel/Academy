@@ -3,9 +3,10 @@ import { db } from '@/lib/db'
 import { visibleStudyBooks } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
 import { academicProfileFromRules } from '@/lib/program-tracks'
-import { calculateFinalGrade } from '@/lib/final-grade'
+import { calculateFinalGrade, rawProgramAttemptScore } from '@/lib/final-grade'
 import { isVerifiedStudent } from '@/lib/student-record-ownership'
-import { parseOptionalProgramScope } from '@/lib/program-scope'
+import { parseTranscriptScope } from '@/lib/program-scope'
+import { buildTranscriptRows, publicGradebook, summarizeTranscriptRows, transcriptGradebookPlan, transcriptScopeOutcome, type TranscriptRow } from '@/lib/transcript-record'
 import { transcriptGrade } from '@/lib/transcript-grade'
 import { readTranscriptAdmissionsForEnrollments } from '@/lib/transcript-source'
 
@@ -19,13 +20,16 @@ import { readTranscriptAdmissionsForEnrollments } from '@/lib/transcript-source'
 export async function GET(request?:NextRequest) {
   try {
     const user = await requireUser()
-    const scope=parseOptionalProgramScope(request?.nextUrl.searchParams)
-    if(scope.kind==='invalid')return NextResponse.json({error:'حدّد برنامجًا صحيحًا'},{status:400})
-    const programId=scope.kind==='program'?scope.programId:undefined
-    if(programId&&!isVerifiedStudent(user))return NextResponse.json({error:'السجل غير متاح من جلستك'},{status:403})
+    const scope=parseTranscriptScope(request?.nextUrl.searchParams)
+    if(scope.kind==='invalid')return NextResponse.json({error:'حدّد نطاق سجل صحيحًا'},{status:400})
+    const programId=scope.kind==='program'||scope.kind==='program-enrollment'?scope.programId:undefined
+    const enrollmentId=scope.kind==='enrollment'||scope.kind==='program-enrollment'?scope.enrollmentId:undefined
+    // The official record is a verified-student record in every scope;
+    // an unscoped request must not bypass the check a scoped one enforces.
+    if(!isVerifiedStudent(user))return NextResponse.json({error:'السجل غير متاح من جلستك'},{status:403})
 
     const enrollments = await db.enrollment.findMany({
-        where: { userId: user.id,...(programId?{programId}:{}) },
+        where: { userId: user.id,...(programId?{programId}:{}),...(enrollmentId?{id:enrollmentId}:{}) },
         orderBy: { createdAt: 'desc' },
         include: { program: { select: {
           id: true, titleAr: true, titleEn: true, description: true, category: true, hours: true, admissionRules: true,
@@ -36,12 +40,12 @@ export async function GET(request?:NextRequest) {
           _count: { select: { units: true } },
         } } },
       })
-    const {byEnrollment,headerAdmission:admission}=await readTranscriptAdmissionsForEnrollments(user,enrollments)
+    if(transcriptScopeOutcome(scope,enrollments.length)==='not-found')
+      return NextResponse.json({error:'السجل غير موجود'},{status:404})
+    const {byEnrollment,ambiguousByEnrollment,headerAdmission:admission,headerAdmissionAmbiguous}=await readTranscriptAdmissionsForEnrollments(user,enrollments)
 
     const programs: any[] = []
-    let totalExams = 0
-    let passedExams = 0
-    const scores: number[] = []
+    const allRows: TranscriptRow[] = []
 
     for (const en of enrollments) {
       const programAdmission=byEnrollment.get(en.id)??null
@@ -52,7 +56,7 @@ export async function GET(request?:NextRequest) {
         select: {
           title: true, passScore: true,
           unit: { select: { order: true, title: true } },
-          attempts: { where: { userId: user.id }, select: { score: true, passed: true, submittedAt: true }, orderBy: { score: 'desc' } },
+          attempts: { where: { userId: user.id }, select: { status: true, score: true, passed: true, appealStatus: true, submittedAt: true }, orderBy: { submittedAt: 'desc' } },
         },
       })
 
@@ -61,7 +65,7 @@ export async function GET(request?:NextRequest) {
         where: { programId: en.programId, status: 'READY' },
         select: {
           title: true, passScore: true, semester: true,
-          attempts: { where: { userId: user.id }, select: { score: true, finalScore: true, passed: true, submittedAt: true }, orderBy: { createdAt: 'desc' } },
+          attempts: { where: { userId: user.id }, select: { status: true, appealStatus: true, score: true, finalScore: true, feedback: true, passed: true, submittedAt: true, createdAt: true, answers: { select: { points: true, maxPoints: true } } }, orderBy: { createdAt: 'desc' } },
         },
       })
 
@@ -70,68 +74,29 @@ export async function GET(request?:NextRequest) {
         orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }],
         select: {
           title: true, points: true, semester: true,
-          submissions: { where: { userId: user.id }, select: { score: true, status: true, submittedAt: true, gradedAt: true }, take: 1 },
+          submissions: { where: { userId: user.id }, select: { score: true, status: true, submittedAt: true, gradedAt: true }, orderBy: { submittedAt: 'desc' }, take: 1 },
         },
       })
 
-      const unitRows = unitExams
-        .sort((a, b) => a.unit.order - b.unit.order)
-        .map((ex) => {
-          const best = ex.attempts[0]
-          totalExams++
-          if (best?.passed) passedExams++
-          if (best?.score != null) scores.push(best.score)
-          return {
-            kind: 'UNIT' as const,
-            title: ex.title,
-            part: ex.unit.title,
-            passScore: ex.passScore,
-            bestScore: best?.score ?? null,
-            passed: best?.passed ?? false,
-            date: best?.submittedAt ?? null,
-          }
-        })
-
-      const semRows = semExams
-        .sort((a, b) => a.semester - b.semester)
-        .map((ex) => {
-          const bestScore = Math.max(0, ...ex.attempts.map((a) => a.finalScore ?? a.score ?? 0)) || null
-          const anyPassed = ex.attempts.some((a) => a.passed)
-          totalExams++
-          if (anyPassed) passedExams++
-          if (bestScore != null) scores.push(bestScore)
-          return {
-            kind: 'SEMESTER' as const,
-            title: ex.title,
-            part: `الفصل الدراسي ${ex.semester === 2 ? 'الثاني' : 'الأول'}`,
-            passScore: ex.passScore,
-            bestScore,
-            passed: anyPassed,
-            date: ex.attempts.find((a) => a.passed)?.submittedAt ?? ex.attempts[0]?.submittedAt ?? null,
-          }
-        })
-
-      const assignmentRows = assignmentAssessments.map((a) => {
-        const sub = a.submissions[0]
-        const pct = sub?.score != null && a.points > 0 ? Math.round((sub.score / a.points) * 100) : null
-        const passed = sub?.status === 'GRADED' && pct != null && pct >= 60
-        totalExams++
-        if (passed) passedExams++
-        if (pct != null) scores.push(pct)
-        return {
-          kind: 'ASSIGNMENT' as const,
-          title: a.title,
-          part: `واجب الفصل ${a.semester === 2 ? 'الثاني' : a.semester === 3 ? 'المشروع/البحث' : 'الأول'}`,
-          passScore: 60,
-          bestScore: pct,
-          passed,
-          date: sub?.gradedAt ?? sub?.submittedAt ?? null,
-        }
+      // The same row set (unit + semester + assignment, each once) and the
+      // same summary the PDF prints; the semester score is the engine's
+      // own rawProgramAttemptScore, not a second formula.
+      const rows = buildTranscriptRows({
+        unitExams, programExams: semExams, assignments: assignmentAssessments,
+        programAttemptScore: rawProgramAttemptScore,
       })
+      allRows.push(...rows)
 
       let completedUnits = 0
       try { completedUnits = JSON.parse(en.completedUnits || '[]').length } catch (error) { console.warn('Failed to parse transcript completed units JSON.', error) }
-      const finalGrade = await calculateFinalGrade({ userId: user.id, programId: en.programId, admissionId: programAdmission?.id || null }).catch((error) => { console.warn('Failed to calculate transcript final grade.', error); return null })
+      const gradebookPlan = transcriptGradebookPlan({
+        ambiguous: ambiguousByEnrollment.get(en.id) ?? false,
+        admissionId: programAdmission?.id,
+      })
+      // Ambiguous admission: never run the calculator with a widened
+      // admissionId=null; the grade presents as unavailable instead.
+      const finalGrade = gradebookPlan.kind === 'blocked' ? null
+        : await calculateFinalGrade({ userId: user.id, programId: en.programId, admissionId: gradebookPlan.admissionId }).catch((error) => { console.warn('Failed to calculate transcript final grade.', error); return null })
 
       const displayedGrade=transcriptGrade(en.status,en.finalScore,finalGrade)
       programs.push({
@@ -139,6 +104,7 @@ export async function GET(request?:NextRequest) {
         programId: en.programId,
         admissionReference: programAdmission?.reference || null,
         admissionStatus: programAdmission?.status || null,
+        admissionAmbiguous: ambiguousByEnrollment.get(en.id) ?? false,
         supervisor: programAdmission?.supervisor?.name || null,
         title: en.program.titleAr,
         titleEn: en.program.titleEn,
@@ -154,15 +120,17 @@ export async function GET(request?:NextRequest) {
         status: en.status,
         finalScore: displayedGrade.score,
         gradeStatus: displayedGrade.status,
-        gradebook: finalGrade,
+        gradeUnavailableReason: gradebookPlan.kind === 'blocked' && displayedGrade.status === 'unavailable'
+          ? gradebookPlan.reason : null,
+        gradebook: publicGradebook(displayedGrade.status, finalGrade),
         certificateNo: en.certificateNo,
         enrolledAt: en.createdAt,
         completedUnits,
-        rows: [...unitRows, ...semRows, ...assignmentRows],
+        rows,
       })
     }
 
-    const avg = scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null
+    const rowSummary = summarizeTranscriptRows(allRows)
 
     return NextResponse.json({
       student: {
@@ -172,14 +140,16 @@ export async function GET(request?:NextRequest) {
         reference: admission?.reference || null,
         supervisor: admission?.supervisor?.name || null,
         admissionStatus: admission?.status || null,
+        admissionAmbiguous: headerAdmissionAmbiguous,
         joinedAt: user.createdAt,
       },
       programs,
       summary: {
+        // Row summary over best final results only; the official grade is
+        // each programme's finalScore/gradeStatus, never this average.
+        basis: 'best-final-rows',
         programsCount: programs.length,
-        totalExams,
-        passedExams,
-        averageScore: avg,
+        ...rowSummary,
       },
       generatedAt: new Date().toISOString(),
     })

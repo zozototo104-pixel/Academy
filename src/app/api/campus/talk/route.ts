@@ -731,6 +731,11 @@ export async function POST(request: NextRequest) {
       const transcriptFacts = wantsTranscript ? await (async()=>{
         const source='official-transcript',tool={name:'academic-record.transcript' as const}
         if(context.role!=='STUDENT')return [{type:'academic_transcript',source,tool,outcome:'denied' as const,value:'السجل الأكاديمي الشخصي غير متاح من دور حسابك الحالي.'}]
+        if(boundScope&&plan.strictSource){
+          const read=await import('@/lib/campus-academic-record-reader').then(m=>m.readBoundAcademicRecord(boundScope,request.url))
+          procedureActions.push(...read.actions)
+          return read.facts
+        }
         const {GET}=await import('@/app/api/transcript/route')
         const {academicTranscriptToFacts}=await import('@/lib/campus-academic-activity-facts')
         const ids= query.programId ? [query.programId] : [...new Set(askerPrograms.filter(program=>!program.applicantOnly).map(program=>program.id))]
@@ -863,6 +868,12 @@ export async function POST(request: NextRequest) {
               if(current.status!=='ok'||JSON.stringify(fields.flatMap(field=>typeof current.counts[field]==='number'?['ضمن إشرافك الحالي: '+current.counts[field]+' '+supervisorCountLabels[field]]:[]))!==JSON.stringify(available.map(f=>f.value)))
                 return {outcome:'unavailable',reason:'تغيّر نطاق المحاضرات أو تعذّر التحقق منه؛ أعد السؤال.'}
             }
+          })
+        }
+        if(exactOutcome==='answer'&&invocation.tool.name==='academic-record.transcript'){
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
+            const state=await import('@/lib/campus-academic-record-reader').then(m=>m.verifyBoundAcademicRecordScope(scope))
+            if(state!=='allowed')return {outcome:state,reason:state==='denied'?'لم تعد صلاحية السجل الأكاديمي متاحة.':'تغيّر التسجيل أثناء تجهيز السجل، حدّد التسجيل مجددًا.'}
           })
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='reviews.status'){

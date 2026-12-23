@@ -156,7 +156,7 @@ function component(key: string, label: string, weight: number, value: ComponentS
   return { key, label, weight, score, weighted: score == null ? 0 : score * weight / 100, ready: complete }
 }
 
-function percentFromAnswers(answers: ScoredAnswer[]) {
+function percentFromAnswers(answers: readonly ScoredAnswer[]) {
   const max = answers.reduce((sum, answer) => sum + Math.max(0, Number(answer.maxPoints || 0)), 0)
   if (max <= 0) return null
   const points = answers.reduce((sum, answer) => sum + Math.max(0, Number(answer.points || 0)), 0)
@@ -214,12 +214,15 @@ async function scopedUnitQuizAverage(scope: AcademicScope, client: DbClient, use
   return complete ? percent : { score: percent, complete: false, gradedComplete }
 }
 
-function rawProgramAttemptScore(attempt: {
+/** Exported for transcript presentation only: the semester row must show
+ * the exact score this engine averages (raw, before any coursework cap),
+ * never a second formula. Exporting changes no calculation. */
+export function rawProgramAttemptScore(attempt: {
   score: number | null
   finalScore?: number | null
   appealStatus?: string | null
   feedback?: string | null
-  answers?: ScoredAnswer[]
+  answers?: readonly ScoredAnswer[]
 }): number | null {
   // A manually resolved appeal is a separate, explicit final exam decision.
   if (attempt.appealStatus === 'REVIEWED' && typeof attempt.finalScore === 'number') return clampPercent(attempt.finalScore)

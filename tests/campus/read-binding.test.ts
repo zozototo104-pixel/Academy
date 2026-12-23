@@ -6,7 +6,7 @@ test('a programme scope records only its verified enrolment and admissions, neve
   const registry=createCampusReadRegistry(student)
   const scope=registry.scope({kind:'programme',programId:'p1'})!
   expect(scope).toBeTruthy()
-  expect(registry.verified(scope)).toEqual({kind:'programme',actorId:'owner-a',role:'STUDENT',programId:'p1',enrollmentIds:['en-a'],admissionIds:['ad-current','ad-old']})
+  expect(registry.verified(scope)).toEqual({kind:'programme',actorId:'owner-a',role:'STUDENT',programId:'p1',enrollmentIds:['en-a'],enrollmentPairs:[{enrollmentId:'en-a',programId:'p1'}],admissionIds:['ad-current','ad-old']})
   expect(registry.scope({kind:'programme',programId:'p1'})).toBe(scope)
   expect(registry.verified(registry.scope({kind:'programme',programId:'p2'})!)?.enrollmentIds).toEqual([])
   expect(registry.verified(registry.scope({kind:'programme',programId:'p2'})!)?.admissionIds).toEqual(['ad-waiting'])
@@ -43,6 +43,8 @@ test('the account scope is a frozen authority snapshot and a later context mutat
   expect(account.admissionIds).toEqual(['ad-current','ad-old','ad-waiting'])
   expect(Object.isFrozen(account)).toBe(true)
   expect(Object.isFrozen(account.enrollmentIds)).toBe(true)
+  expect(Object.isFrozen(account.enrollmentPairs)).toBe(true)
+  expect(Object.isFrozen(account.enrollmentPairs?.[0])).toBe(true)
 })
 
 test('request scope expires and explicit cleanup revokes all tokens without reuse',()=>{

@@ -17,7 +17,7 @@ const allowed=new Set<string>(CAMPUS_TOOL_NAMES)
 // engine. Later reader groups join after implementing the same contract.
 const boundPilot=new Set<CampusToolName>(['admissions.status','finance.invoices','finance.installments','scholarships.status',
   'scholarships.offers','programs.catalog','admissions.application_help','support.access_help','program.progress','program.units',
-  'assignments.list','certificates.status','supervisor.notes','lectures.schedule','thesis.status','support.status','meetings.schedule','library.search','library.explain','today.tasks','admin.transactions','supervisor.students','reviews.status'])
+  'assignments.list','certificates.status','supervisor.notes','lectures.schedule','thesis.status','support.status','meetings.schedule','library.search','library.explain','today.tasks','admin.transactions','supervisor.students','reviews.status','academic-record.transcript'])
 const publicTools=new Set<CampusToolName>(['scholarships.offers','programs.catalog','admissions.application_help','support.access_help'])
 const localOperations:Record<string,CampusToolName>={
   'admissions:status':'admissions.status','admissions:cohort-launch':'admissions.cohort_launch',
@@ -132,7 +132,8 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
       // programme as a filter, not a student's enrolment entitlement.
       const agenda=tool.name==='today.tasks'
       const programmeAgenda=agenda&&(named.length>0||agendaUsesProgramme(text.operation))
-      const accountOnly=tool.name==='support.status'||tool.name==='admin.transactions'||meetingKind==='personal'||meetingKind==='all'&&!meetingsProgramme||agenda&&!programmeAgenda
+      const transcriptAccount=tool.name==='academic-record.transcript'&&/كل برامجي|جميع برامجي|السجل بالكامل|سجلي الكامل|سجل كل البرامج/.test(text.operation)
+      const accountOnly=transcriptAccount||tool.name==='support.status'||tool.name==='admin.transactions'||meetingKind==='personal'||meetingKind==='all'&&!meetingsProgramme||agenda&&!programmeAgenda
       if(accountOnly&&(named.length||meetingKind==='personal'&&meetingsProgramme)){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
       const staffScope=tool.name==='supervisor.students'
       if(tool.name==='reviews.status'&&context.role!=='STUDENT'){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}

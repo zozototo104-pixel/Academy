@@ -119,8 +119,12 @@ test('access recovery and application open the original platform service inside 
 test('official transcript link preserves a single selected programme without accepting extra parameters', () => {
   expect(serviceSource('/dashboard?tab=transcript')).toBe('/dashboard?tab=transcript')
   expect(serviceSource('/dashboard?tab=transcript&programId=qa-a')).toBe('/dashboard?tab=transcript&programId=qa-a')
+  expect(serviceSource('/dashboard?tab=transcript&programId=qa-a&enrollmentId=e-a')).toBe('/dashboard?tab=transcript&programId=qa-a&enrollmentId=e-a')
   for (const href of [
     '/dashboard?tab=transcript&programId=',
+    '/dashboard?tab=transcript&programId=qa-a&enrollmentId=e-a&enrollmentId=e-b',
+    '/dashboard?tab=transcript&enrollmentId=e-a',
+    '/dashboard?tab=transcript&programId=qa-a&enrollmentId=%2Fadmin',
     '/dashboard?tab=transcript&programId=qa-a&programId=qa-b',
     '/dashboard?tab=transcript&programId=%2Fadmin',
     '/dashboard?tab=transcript&next=https://example.invalid',

@@ -476,10 +476,11 @@ test('the real academic record renders only the selected programme after reopeni
     { id: 'qa-b', title: 'البرنامج ب', state: 'active', study: true },
   ]
   const student = { id: 'qa-student', role: 'STUDENT', name: 'طالب اصطناعي', emailVerified: true }
-  const tabHref = (id: string) => '/dashboard?tab=transcript&programId=' + id
+  const tabHref = (id: string) => '/dashboard?tab=transcript&programId=' + id + '&enrollmentId=enrollment-' + id
   const reads: string[] = []
+  const pdfReads:string[]=[]
   const questions: string[] = []
-  let recordUnavailable=false
+  let recordUnavailable=false,oldEnrollmentRemoved=false
   await page.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
@@ -512,15 +513,22 @@ test('the real academic record renders only the selected programme after reopeni
       case '/api/my/micro-credentials': return route.fulfill({ json: { earned: [], available: [] } })
       case '/api/service-deliverables': return route.fulfill({ json: { deliverables: [] } })
       case '/api/notifications': return route.fulfill({ json: { notifications: [], unread: 0, total: 0 } })
+      case '/api/pdf/transcript': {
+        pdfReads.push(url.search)
+        const valid=url.search==='?programId=qa-b&enrollmentId=enrollment-qa-b'&&oldEnrollmentRemoved
+        return route.fulfill({status:valid?404:400,json:{error:'السجل غير موجود'}})
+      }
       case '/api/transcript': {
         const ids = url.searchParams.getAll('programId')
+        const enrollmentIds = url.searchParams.getAll('enrollmentId')
         reads.push(url.search)
-        if (ids.length !== 1 || !['qa-a', 'qa-b'].includes(ids[0]))
+        if (ids.length !== 1 || !['qa-a', 'qa-b'].includes(ids[0]) || enrollmentIds.length!==1 || enrollmentIds[0]!=='enrollment-'+ids[0])
           return route.fulfill({ status: 400, json: { error: 'A single programme is required by this fixture' } })
+        if(oldEnrollmentRemoved&&ids[0]==='qa-b')return route.fulfill({status:404,json:{error:'السجل غير موجود'}})
         const title = ids[0] === 'qa-a' ? titleA : titleB
         return route.fulfill({ json: {
           student, summary: { programsCount: 1 },
-          programs: [ids[0]==='qa-a'?{id:ids[0],title,status:'ACTIVE',gradeStatus:'recorded',gradebook:{score:0},finalScore:0}:{id:ids[0],title,status:'ACTIVE',gradeStatus:'unavailable',gradebook:{score:null},finalScore:null}],
+          programs: [ids[0]==='qa-a'?{id:ids[0],programId:ids[0],enrollmentId:enrollmentIds[0],title,status:'ACTIVE',gradeStatus:'recorded',gradebook:{score:0},finalScore:0}:{id:ids[0],programId:ids[0],enrollmentId:enrollmentIds[0],title,status:'ACTIVE',gradeStatus:'unavailable',gradebook:{score:null},finalScore:null}],
         } })
       }
       default: return route.abort()
@@ -558,8 +566,18 @@ test('the real academic record renders only the selected programme after reopeni
     if(id==='qa-b'){
       await expect(record.getByText('الدرجة النهائية: 93%',{exact:true})).toHaveCount(0)
       await expect(record.getByText('الدرجة النهائية: قيد الاكتمال',{exact:true})).toHaveCount(0)
+      // After rendering the owned row, its enrollment is replaced. PDF
+      // must still request that exact pair and surface the 404, with no
+      // second request for some replacement or broader program.
+      oldEnrollmentRemoved=true
+      const pdfResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/pdf/transcript')
+      await record.getByRole('button',{name:'PDF',exact:true}).click()
+      expect((await pdfResponse).status()).toBe(404)
+      await expect(record.getByText('تعذر فتح PDF السجل الأكاديمي',{exact:true})).toBeVisible()
+      expect(pdfReads).toEqual(['?programId=qa-b&enrollmentId=enrollment-qa-b'])
+      oldEnrollmentRemoved=false
     }
-    expect([...new Set(reads.slice(before))]).toEqual(['?programId=' + id])
+    expect([...new Set(reads.slice(before))]).toEqual(['?programId=' + id + '&enrollmentId=enrollment-' + id])
     expect(new URL(page.url()).pathname).toBe('/campus')
     await dialog.getByRole('button', { name: 'إغلاق والعودة للمقر' }).click()
     await expect(dialog).toHaveCount(0)
@@ -571,6 +589,17 @@ test('the real academic record renders only the selected programme after reopeni
   await askForProgramme('qa-b')
   expect(reads).toHaveLength(afterFirstOpen)
   await show('qa-b', titleB, titleA, 'تعذّر التحقق')
+  // The old enrollment was removed after the employee prepared a link.
+  // The dashboard must request that exact old pair, never fallback to A
+  // or to a replacement in program B.
+  await askForProgramme('qa-b')
+  oldEnrollmentRemoved=true
+  const beforeRemoved=reads.length
+  await action.click()
+  await expect(dialog.frameLocator('iframe').getByText('تعذّر فتح السجل الأكاديمي للنطاق المطلوب. ارجع للخدمة واختر البرنامج من جديد.',{exact:true})).toBeVisible()
+  expect([...new Set(reads.slice(beforeRemoved))]).toEqual(['?programId=qa-b&enrollmentId=enrollment-qa-b'])
+  await dialog.getByRole('button',{name:'إغلاق والعودة للمقر'}).click()
+  await expect(dialog).toHaveCount(0)
   recordUnavailable=true
   const beforeUnavailable=reads.length
   await askForProgramme('qa-b',false)
@@ -579,8 +608,8 @@ test('the real academic record renders only the selected programme after reopeni
   await expect(action).toHaveCount(0)
   await expect(dialog).toHaveCount(0)
   expect(reads).toHaveLength(beforeUnavailable)
-  expect(questions).toEqual(['qa-a', 'qa-b', 'qa-b'])
-  expect([...new Set(reads)]).toEqual(['?programId=qa-a', '?programId=qa-b'])
+  expect(questions).toEqual(['qa-a', 'qa-b', 'qa-b', 'qa-b'])
+  expect([...new Set(reads)]).toEqual(['?programId=qa-a&enrollmentId=enrollment-qa-a', '?programId=qa-b&enrollmentId=enrollment-qa-b'])
 })
 })
 

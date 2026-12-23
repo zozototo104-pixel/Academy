@@ -22,6 +22,7 @@ export type CampusBoundScope=Readonly<{
   role:string
   programId?:string
   enrollmentIds:readonly string[]
+  enrollmentPairs?:readonly Readonly<{enrollmentId:string;programId:string}>[]
   admissionIds:readonly string[]
   certificateIds?:readonly string[]
   supervisorRosterDigest?:string
@@ -59,6 +60,11 @@ export function createCampusReadRegistry(binding:CampusReadBinding,options?:{dea
     const enrollmentIds=choice.kind==='programme'||choice.kind==='account'
       ? [...new Set(verifiedBinding.enrolled.filter(row=>choice.kind==='account'||row.programId===programId).map(row=>row.enrollmentId))].sort()
       : []
+    const enrollmentPairs=choice.kind!=='public'&&role==='STUDENT'
+      ? Object.freeze([...new Map(verifiedBinding.enrolled.filter(row=>choice.kind==='account'||row.programId===programId)
+          .map(row=>[JSON.stringify([row.enrollmentId,row.programId]),Object.freeze({enrollmentId:row.enrollmentId,programId:row.programId})] as const)).values()]
+          .sort((a,b)=>a.enrollmentId.localeCompare(b.enrollmentId)||a.programId.localeCompare(b.programId)))
+      : undefined
     const admissionIds=choice.kind==='programme'||choice.kind==='account'
       ? [...new Set(verifiedBinding.admissions.filter(row=>choice.kind==='account'||row.programId===programId).map(row=>row.admissionId))].sort()
       : []
@@ -67,7 +73,7 @@ export function createCampusReadRegistry(binding:CampusReadBinding,options?:{dea
       : undefined
     if(choice.kind==='programme'&&(!programId||role==='STUDENT'&&(!enrollmentIds.length&&!admissionIds.length&&!certificateIds?.length)))return undefined
     const descriptor={kind:choice.kind,actorId,role,...(actorEmailDigest?{actorEmailDigest}:{}),...(role==='SUPERVISOR'&&verifiedBinding.supervisorRosterDigest?{supervisorRosterDigest:verifiedBinding.supervisorRosterDigest}:{}),...(programId?{programId}:{}),
-      enrollmentIds:Object.freeze(enrollmentIds),admissionIds:Object.freeze(admissionIds),...(certificateIds?{certificateIds:Object.freeze(certificateIds)}:{})}
+      enrollmentIds:Object.freeze(enrollmentIds),...(enrollmentPairs?{enrollmentPairs}:{}),admissionIds:Object.freeze(admissionIds),...(certificateIds?{certificateIds:Object.freeze(certificateIds)}:{})}
     const key=JSON.stringify(descriptor)
     const existing=keys.get(key)
     if(existing)return existing
