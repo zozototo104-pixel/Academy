@@ -93,6 +93,36 @@ export async function POST(request: NextRequest) {
         }else{prior.registry.dispose();ambiguousBoundTopic=true}
       }else if(prior?.overflow)ambiguousBoundTopic=true
     }
+    // The actual platform model can resolve a positive unfamiliar
+    // phrasing using only masked linguistic symbols and a closed set of
+    // candidate services. Never give it the user's raw words or authority.
+    // Known/refused/ambiguous-target clauses retain the deterministic
+    // plan, and every chosen service still passes the same bound registry.
+    if(readBinding&&!minimalBinding&&!inheritedBoundTopic&&!ambiguousFollowUp&&!isCampusReferenceOnly(query.question)&&
+      (!orderedPlan||!orderedPlan.overflow&&orderedPlan.work.some(w=>w.segment.state==='clarify'&&w.segment.evidence.includes('unresolved')))){
+      const probe=orderedPlan??planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{includeUnresolved:true})
+      if(probe&&!probe.overflow){
+        const requests=probe.work.filter(w=>w.segment.state==='clarify'&&w.segment.evidence.length===1&&w.segment.evidence[0]==='unresolved')
+          .map(w=>({index:w.segment.index+1,operationText:w.text.operation}))
+        if(requests.length){
+          const names=[context.name,...context.programs.map(p=>p.title),...context.cards.map(c=>c.title)].filter((v):v is string=>!!v)
+          const fallback=await import('@/lib/campus-semantic-fallback')
+          const role=context.role??'GUEST'
+          if(fallback.campusSemanticFallbackCandidates(requests,role,names).length){
+            const setting=await deskProfile(body.desk==='faculty-exams'?'faculty-exams':query.desk).catch(()=>null)
+            const proposed=setting&&setting.ai!==false?await fallback.chooseCampusSemanticFallback(requests,role,names,deadlineMs):{attempted:true,selections:new Map()}
+            const next=proposed.selections.size?planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:proposed.selections}):undefined
+            if(next&&!next.overflow&&JSON.stringify(next.work.map(w=>w.text.original))===JSON.stringify(probe.work.map(w=>w.text.original))){
+              probe.registry.dispose()
+              orderedPlan=next
+            }else{
+              if(next&&!next.overflow)next.registry.dispose()
+              orderedPlan=probe
+            }
+          }else if(!orderedPlan)probe.registry.dispose()
+        }else if(!orderedPlan)probe.registry.dispose()
+      }
+    }
     if(minimalBinding&&!orderedPlan)return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
       answer:'حدّد حالة الحساب أو البرنامج أو الدفعة التي تقصدها حتى أتحقق من السجل.',actions:[]},{headers})
     if(orderedPlan?.overflow)return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',

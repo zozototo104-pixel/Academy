@@ -29,7 +29,7 @@ const localOperations:Record<string,CampusToolName>={
   'program:progress':'program.progress','program:units':'program.units','training:plan':'training.plan','academic-record:transcript':'academic-record.transcript',
 }
 export type CampusOrderedInvocation={operation:CampusSourceOperation;query:Question;operationText:string;tool:CampusToolCall}
-export function planCampusOrderedRequest(query:Question,context:CampusContext,binding:CampusReadBinding|undefined,deadlineMs:number,previous?:string){
+export function planCampusOrderedRequest(query:Question,context:CampusContext,binding:CampusReadBinding|undefined,deadlineMs:number,previous?:string,semantic?:{includeUnresolved?:boolean;selections?:ReadonlyMap<string,CampusToolName>}){
   if(!binding||context.role!==binding.role)return undefined
   const owned=context.programs??[]
   const published=context.cards.filter(c=>c.label==='فتح طلب الالتحاق'&&c.programId&&c.href.startsWith('/apply?program='))
@@ -62,6 +62,10 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
     // Same official finance intent policy as the existing single query;
     // only a positively resolved finance focus can supply a missing tool.
     if(!tools.length&&focus&&focus!=='clarify')return [{name:focus==='installments'?'finance.installments':'finance.invoices'}]
+    if(!tools.length){
+      const chosen=semantic?.selections?.get(text)
+      if(chosen&&boundPilot.has(chosen))return [{name:chosen}]
+    }
     return tools
   }
   const segments=campusRequestSegments(query.question,undefined,{protectedNames:names,resolveOperation:text=>{
@@ -113,7 +117,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
   const staffCountRequest=['ADMIN','SUPERVISOR'].includes(context.role??'')&&campusStaffCountIntent(query.question)
   const hasUnbound=work.some(w=>w.tools.some(t=>!boundPilot.has(t.name)))
   if(hasUnbound&&!hasPilot)return undefined
-  if(segments.length===1&&!hasPilot&&segments[0].state!=='excluded'&&!staffCountRequest)return undefined
+  if(!semantic?.includeUnresolved&&segments.length===1&&!hasPilot&&segments[0].state!=='excluded'&&!staffCountRequest)return undefined
   // Staff's aggregate finance is not the student's own invoice ledger.
   if((context.role==='ADMIN'||context.role==='SUPERVISOR')&&work.some(w=>w.tools.some(t=>t.name.startsWith('finance.'))))return undefined
   const registry=createCampusReadRegistry(binding,{deadlineMs})

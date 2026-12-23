@@ -961,11 +961,23 @@ interface TranscriptData {
 }
 
 export function TranscriptTab() {
-  const { toast } = useToast()
   const [data, setData] = useState<TranscriptData | null>(null)
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
   const [pdfBusy, setPdfBusy] = useState<string | null>(null)
+  const [pdfFailure,setPdfFailure]=useState<{enrollmentId:string;message:string}|null>(null)
+  async function openTranscriptPdf(programId:string,enrollmentId:string){
+    setPdfBusy(enrollmentId)
+    setPdfFailure(null)
+    const showError=(message:string)=>setPdfFailure({enrollmentId,message})
+    try{
+      await openAuthenticatedPdf(`/api/pdf/transcript?programId=${encodeURIComponent(programId)}&enrollmentId=${encodeURIComponent(enrollmentId)}`,`AACT-TRANSCRIPT-${enrollmentId}.pdf`,showError)
+    }catch{
+      // A popup can be refused before the PDF request starts. Keep the
+      // error visible in the actual transcript frame, not only a toast.
+      showError('تعذر فتح ملف PDF. أعد المحاولة.')
+    }finally{setPdfBusy(null)}
+  }
   useEffect(() => {
     const controller = new AbortController()
     const params = new URLSearchParams(window.location.search)
@@ -1016,7 +1028,7 @@ export function TranscriptTab() {
                   </div>
                   <div className='flex flex-wrap items-center gap-2'>
                     {p.enrollmentId && p.programId ? (
-                      <Button type='button' size='sm' variant='outline' disabled={pdfBusy === p.enrollmentId} onClick={async () => { setPdfBusy(p.enrollmentId); await openAuthenticatedPdf(`/api/pdf/transcript?programId=${encodeURIComponent(p.programId)}&enrollmentId=${encodeURIComponent(p.enrollmentId)}`, `AACT-TRANSCRIPT-${p.enrollmentId}.pdf`, (message) => toast({ title: 'تعذر فتح PDF السجل الأكاديمي', description: message, variant: 'destructive' })); setPdfBusy(null) }} className='border-[#c9a227]/40 font-bold text-[#a8841a]'>
+                      <Button type='button' size='sm' variant='outline' disabled={pdfBusy!==null} onClick={()=>void openTranscriptPdf(p.programId,p.enrollmentId)} className='border-[#c9a227]/40 font-bold text-[#a8841a]'>
                         {pdfBusy === p.enrollmentId ? <Loader2 className='ml-1 h-3.5 w-3.5 animate-spin' /> : <FileText className='ml-1 h-3.5 w-3.5' />}
                         PDF
                       </Button>
@@ -1026,6 +1038,10 @@ export function TranscriptTab() {
                     </Badge>
                   </div>
                 </div>
+                {pdfFailure&&pdfFailure.enrollmentId===p.enrollmentId&&<div role='alert' className='mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800'>
+                  <p className='font-bold'>تعذر فتح PDF السجل الأكاديمي</p>
+                  <p>{pdfFailure.message}</p>
+                </div>}
               </div>
             })}
           </div>

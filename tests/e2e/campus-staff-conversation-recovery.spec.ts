@@ -480,7 +480,10 @@ test('the real academic record renders only the selected programme after reopeni
   const reads: string[] = []
   const pdfReads:string[]=[]
   const questions: string[] = []
-  let recordUnavailable=false,oldEnrollmentRemoved=false
+  let recordUnavailable=false,oldEnrollmentRemoved=false,pdfMode:'missing'|'network'|'success'='missing'
+  const {jsPDF}=await import('jspdf')
+  const fixturePdf=new jsPDF();fixturePdf.text('Synthetic scoped transcript',10,10)
+  const pdfBytes=Buffer.from(fixturePdf.output('arraybuffer'))
   await page.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
@@ -515,8 +518,11 @@ test('the real academic record renders only the selected programme after reopeni
       case '/api/notifications': return route.fulfill({ json: { notifications: [], unread: 0, total: 0 } })
       case '/api/pdf/transcript': {
         pdfReads.push(url.search)
-        const valid=url.search==='?programId=qa-b&enrollmentId=enrollment-qa-b'&&oldEnrollmentRemoved
-        return route.fulfill({status:valid?404:400,json:{error:'السجل غير موجود'}})
+        const valid=url.search==='?programId=qa-b&enrollmentId=enrollment-qa-b'
+        if(!valid)return route.fulfill({status:400,json:{error:'السجل غير موجود'}})
+        if(pdfMode==='network')return route.abort('failed')
+        if(pdfMode==='success'&&!oldEnrollmentRemoved)return route.fulfill({status:200,contentType:'application/pdf',body:pdfBytes})
+        return route.fulfill({status:404,json:{error:'السجل غير موجود'}})
       }
       case '/api/transcript': {
         const ids = url.searchParams.getAll('programId')
@@ -573,8 +579,41 @@ test('the real academic record renders only the selected programme after reopeni
       const pdfResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/pdf/transcript')
       await record.getByRole('button',{name:'PDF',exact:true}).click()
       expect((await pdfResponse).status()).toBe(404)
-      await expect(record.getByText('تعذر فتح PDF السجل الأكاديمي',{exact:true})).toBeVisible()
+      const alert=record.getByRole('alert').filter({hasText:'تعذر فتح PDF السجل الأكاديمي'})
+      await expect(alert).toBeVisible()
+      await expect(alert.getByText('السجل غير موجود',{exact:true})).toBeVisible()
+      const button=record.getByRole('button',{name:'PDF',exact:true})
+      await expect(button).toBeEnabled()
       expect(pdfReads).toEqual(['?programId=qa-b&enrollmentId=enrollment-qa-b'])
+      // Simulate a blocked popup and observe the existing download fallback
+      // in the frame, without launching an external PDF viewer in CI.
+      await record.locator('body').evaluate(()=>{
+        window.open=()=>null
+        document.addEventListener('click',event=>{
+          const anchor=event.target
+          if(anchor instanceof HTMLAnchorElement&&anchor.download){
+            document.body.dataset.qaPdfDownload=anchor.download
+            document.body.dataset.qaPdfBlob=anchor.href
+            event.preventDefault()
+          }
+        })
+      })
+      pdfMode='network'
+      await button.click()
+      await expect(alert).toBeVisible()
+      await expect(button).toBeEnabled()
+      expect(pdfReads).toEqual(Array(2).fill('?programId=qa-b&enrollmentId=enrollment-qa-b'))
+      pdfMode='success'
+      oldEnrollmentRemoved=false
+      const successfulPdf=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/pdf/transcript'&&r.status()===200)
+      await button.click()
+      expect((await successfulPdf).headers()['content-type']).toContain('application/pdf')
+      await expect(record.locator('body')).toHaveAttribute('data-qa-pdf-download','AACT-TRANSCRIPT-enrollment-qa-b.pdf')
+      await expect(record.locator('body')).toHaveAttribute('data-qa-pdf-blob',/^blob:/)
+      await expect(alert).toHaveCount(0)
+      await expect(button).toBeEnabled()
+      expect(pdfReads).toEqual(Array(3).fill('?programId=qa-b&enrollmentId=enrollment-qa-b'))
+      pdfMode='missing'
       oldEnrollmentRemoved=false
     }
     expect([...new Set(reads.slice(before))]).toEqual(['?programId=' + id + '&enrollmentId=enrollment-' + id])
