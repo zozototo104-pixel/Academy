@@ -92,7 +92,7 @@ describe('shared campus understanding brain', () => {
       'STUDENT',
       completeWith([
         { index: 1, polarity: 'positive', owner: 'self', service: 'assignments.list', confidence: 0.9 },
-        { index: 2, polarity: 'positive', owner: 'self', service: 'today.tasks', confidence: 0.9 },
+        { index: 2, polarity: 'positive', owner: 'self', service: 'today.tasks', scope:'account', confidence: 0.9 },
       ]),
     )
     expect(duplicate.selections.get(1)).toBe('assignments.list')
@@ -138,7 +138,7 @@ describe('shared campus understanding brain', () => {
     const result = await selectCampusSharedUnderstanding(
       [{ index: 1, operationText: question }], 'STUDENT',
       completeWith([
-        { index: 1, text: 'شو المطلوب مني هلا', polarity: 'positive', owner: 'self', service: 'today.tasks', confidence: 0.9 },
+        { index: 1, text: 'شو المطلوب مني هلا', polarity: 'positive', owner: 'self', service: 'today.tasks', scope:'account', confidence: 0.9 },
         { index: 1, text: 'كم فاتورتي؟', polarity: 'positive', owner: 'self', service: 'finance.invoices', confidence: 0.9 },
       ]),
       undefined, undefined, { question },

@@ -30,7 +30,7 @@ test('model prose cannot confirm an unverified action, even alongside the correc
   expect(result.exitCode).toBe(0)
 })
 
-test('same topic retains distinct and compound questions without sending the original prose', () => {
+test('same topic retains distinct and compound questions verbatim while record values stay masked', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
@@ -49,10 +49,16 @@ test('same topic retains distinct and compound questions without sending the ori
       ['قديش بقي ومتى أدفع الفاتورة؟',true,true,false],
     ]) {
       await composeCampusReply({desk:reply.desk,question:q+' تفاصيل سرية'},reply)
-      assert.equal(prompt.includes('المقدار أو العدد'),amount)
-      assert.equal(prompt.includes('الموعد أو الوقت'),time)
-      assert.equal(prompt.includes('يسأل عن السبب'),reason)
-      assert.doesNotMatch(prompt,/تفاصيل سرية|قيمة خاصة/)
+      // AI-first: composition receives the asker's full original
+      // question, so amount/time/reason dimensions (incl. compound)
+      // are retained in his own words; the authorized record value
+      // itself stays behind its masked token.
+      assert.ok(prompt.includes(q+' تفاصيل سرية'),q)
+      assert.equal(/كم بقي|قديش بقي/.test(prompt),amount)
+      assert.equal(/متى تستحق|متى أدفع/.test(prompt),time)
+      assert.equal(prompt.includes('ليش تأخرت'),reason)
+      assert.doesNotMatch(prompt,/قيمة خاصة/)
+      assert.match(prompt,/\{\{F1\}\}/)
     }
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())

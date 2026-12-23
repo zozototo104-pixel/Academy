@@ -1,6 +1,6 @@
 import { expect,test } from 'bun:test'
 
-test('verified clauses use the existing composer once, keep source outcomes and never send raw questions, facts or URLs',()=>{
+test('verified clauses use the existing composer once, keep source outcomes, send the clause verbatim and never send fact values or URLs',()=>{
   const result=Bun.spawnSync([process.execPath,'-e',`
     import assert from 'node:assert/strict'
     import {mock} from 'bun:test'
@@ -8,7 +8,8 @@ test('verified clauses use the existing composer once, keep source outcomes and 
     mock.module('@/lib/text-ai',()=>({textAiComplete:async(opts)=>{
       calls++
       const payload=JSON.stringify(opts)
-      for(const secret of ['تعذر التحقق من قرار المراجعة','SECRETNAME','PRIVATE-RECORD-88','6123','/dashboard?tab=payments','hidden-id'])assert.ok(!payload.includes(secret),secret)
+      for(const secret of ['تعذر التحقق من قرار المراجعة','PRIVATE-RECORD-88','6123','/dashboard?tab=payments','hidden-id'])assert.ok(!payload.includes(secret),secret)
+      assert.ok(payload.includes('كم فاتورتي في SECRETNAME؟'))
       const input=opts.history[0].text
       const frames=[...input.matchAll(/(\\[\\[C([A-Za-z0-9]+):(\\d+)\\]\\])([\\s\\S]*?)(\\[\\[\\/C\\2:\\3\\]\\])/g)]
       const slot=frame=>[...frame[4].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join(' و')

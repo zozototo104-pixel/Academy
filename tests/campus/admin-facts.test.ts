@@ -3,6 +3,7 @@ import { expect, test } from 'bun:test'
 test('campus admin facts return official operational counts for active ADMIN only and fail closed otherwise', () => {
   const result = Bun.spawnSync([process.execPath, '-e', String.raw`
     import { mock } from 'bun:test'
+    mock.module('@prisma/client',()=>({Prisma:{JsonNull:null,DbNull:null},PrismaClient:class{}}))
     import assert from 'node:assert/strict'
 
     let actor: any = { id: 'adm-1', status: 'ACTIVE', role: 'ADMIN' }

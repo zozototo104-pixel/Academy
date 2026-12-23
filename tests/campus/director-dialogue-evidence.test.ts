@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 
-test('director reasoning survives planner failure and never equates an appointment or recommendation with execution', () => {
+test('director reasoning survives understanding-stage service choice and never equates an appointment or recommendation with execution', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
@@ -11,7 +11,26 @@ test('director reasoning survives planner failure and never equates an appointme
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>({
       context,reply:{desk:'reception',intent:'unknown',answer:'ما طابقت سؤالك',actions:[]}})}))
-    mock.module('@/lib/auth',()=>({getCurrentUser:async()=>({id:owner?'owned':'other'})}))
+    mock.module('@/lib/auth',()=>{
+      const user=()=>({id:owner?'owned':'other',role:'STUDENT',status:'ACTIVE',
+        email:(owner?'owned':'other')+'@example.test',emailVerifiedAt:new Date()})
+      return {getSessionUserForStatus:async()=>user(),getCurrentUser:async()=>user()}
+    })
+    mock.module('@/lib/campus-access',()=>({
+      accessUser:async()=>({id:owner?'owned':'other',role:'STUDENT',status:'ACTIVE'}),
+      libraryAllowedForUser:async()=>true}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.ok(services.length>0)
+      return {context:{role:'STUDENT',name:'QA',grantStatus:'verified',staffFacts:{},
+          programs:context.programs.map(pr=>({...pr,state:'active',study:true,supervisor:null})),cards:[]},
+        binding:{actorId:user.id,role:'STUDENT',publicProgramIds:[],
+          enrolled:context.programs.map(pr=>({programId:pr.id,enrollmentId:'e-'+pr.id})),
+          admissions:context.programs.map(pr=>({programId:pr.id,admissionId:'a-'+pr.id})),certificates:[]},
+        minimalBinding:true}}}))
+    mock.module('@/lib/db',()=>({db:{
+      enrollment:{findMany:async({where})=>context.programs.filter(pr=>!where.programId||pr.id===where.programId).map(pr=>({id:'e-'+pr.id,programId:pr.id}))},
+      admissionApplication:{findMany:async({where})=>context.programs.filter(pr=>!where.programId||pr.id===where.programId).map(pr=>({id:'a-'+pr.id}))},
+    }}))
     mock.module('@/lib/campus-director-read',()=>({
       directorMayOwnCase:()=>true,readDirectorCases:async(user)=>{
         reads++
@@ -23,9 +42,35 @@ test('director reasoning survives planner failure and never equates an appointme
         { status:'ok',kind,record:kind==='booking' ? {state:'BOOKED',startsAt:new Date('2030-05-03T12:00:00Z')} :
           {state:'APPROVED_NOT_EXECUTED'} }
     }))
+    mock.module('@/lib/campus-bound-director',()=>({
+      readBoundDirectorFacts:async(scope,kind,plan)=>{
+        assert.equal(scope.actorId,owner?'owned':'other')
+        const {directorCaseToTypedFacts,directorStatusToTypedFacts}=await import('./src/lib/campus-agent')
+        if(kind==='procedure')return directorCaseToTypedFacts({status:'procedure'},plan)
+        if(kind==='booking'||kind==='recommendation'){
+          const record=scope.programId==='p1'&&owner
+            ? kind==='booking' ? {state:'BOOKED',startsAt:new Date('2030-05-03T12:00:00Z')}
+              : {state:'APPROVED_NOT_EXECUTED'}
+            : null
+          return directorStatusToTypedFacts({status:'ok',kind,record})
+            .map(f=>({...f,outcome:record?'answer':'empty'}))
+        }
+        reads++
+        const cases=owner&&scope.programId==='p1'
+          ? [{type:'INSTALLMENT_REJECTED',decidedAt:new Date('2025-05-03T12:00:00Z').toISOString()}] : []
+        return directorCaseToTypedFacts({status:'ok',cases},plan)
+      }}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async({system,history})=>{
+      if(system.includes('عقل فهم واحد')){
+        const input=JSON.parse(history[0].text)
+        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
+          owner:'self',service:'director.case',confidence:0.95}]})
+      }
       if(system.includes('مخطط دلالي')) return 'unavailable structured planner'
+      const frames=[...history[0].text.matchAll(/(\\[\\[C([A-Za-z0-9]+):(\\d+)\\]\\])([\\s\\S]*?)(\\[\\[\\/C\\2:\\3\\]\\])/g)]
+      if(frames.length)return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),
+        text:'من السجل: '+[...f[4].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join('؛ ')}))})
       return 'من السجل: '+[...history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join('؛ ')
     }}))
     const { POST }=await import('./src/app/api/campus/talk/route')
@@ -36,7 +81,7 @@ test('director reasoning survives planner failure and never equates an appointme
       assert.equal(r.status,200)
       return (await r.json()).answer
     }
-    const previous='بدي أراجع الدكتور محمد بخصوص طلب تقسيط مرفوض'
+    const previous='ما قضيتي السابقة في مكتب الدكتور محمد؟'
     const own=await ask(previous)
     assert.match(await ask('ما قضيتي السابقة في مكتب الدكتور محمد؟'),/طلب تقسيط مرفوض/)
     assert.doesNotMatch(await ask('ما قضيتي السابقة في مكتب الدكتور محمد؟','p2'),/في سجلك قضية موثقة/)

@@ -1,14 +1,19 @@
 import {expect,test} from 'bun:test'
 
-test('specific campus support requests read only the signed-in owner and never send a raw ticket ID to the model',()=>{
+test('specific campus support requests read only the signed-in owner and send a ticket ID only as written in the question itself',()=>{
   const p=Bun.spawnSync([process.execPath,'-e',String.raw`
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
     const own='c'+'a'.repeat(24),other='c'+'b'.repeat(24)
-    let actor={id:'account-a',role:'STUDENT',status:'ACTIVE',emailVerifiedAt:new Date()},calls=0,reads=0,aggregate=0,examReads=0
+    let actor={id:'account-a',role:'STUDENT',status:'ACTIVE',email:'a@example.test',emailVerifiedAt:new Date()},calls=0,reads=0,aggregate=0,examReads=0
     let rows=[{id:own,status:'IN_PROGRESS',createdAt:new Date('2026-12-20T12:00:00Z'),campusReply:{ticketId:own}},
       {id:'c'+'d'.repeat(24),status:'CLOSED',createdAt:new Date('2026-12-21T12:00:00Z'),campusReply:null}]
-    mock.module('@/lib/campus-access',()=>({accessUser:async()=>actor}))
+    mock.module('@/lib/campus-access',()=>({accessUser:async()=>actor,libraryAllowedForUser:async()=>true}))
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>actor,getCurrentUser:async()=>actor}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.equal(user.id,actor.id);assert.ok(services.length>0)
+      return {context:{role:'STUDENT',name:'QA',programs:[],cards:[],staffFacts:{},grantStatus:'verified'},
+        binding:{actorId:actor.id,role:'STUDENT',publicProgramIds:[],enrolled:[],admissions:[],certificates:[]},minimalBinding:true}}}))
     mock.module('@/lib/email-verification',()=>({shouldRequireEmailVerification:user=>!user.emailVerifiedAt}))
     mock.module('@/lib/db',()=>({db:{humanHandoffRequest:{findMany:async arg=>{
       reads++;assert.equal(arg.where.requesterId,actor.id);assert.equal(arg.where.source,'CAMPUS')
@@ -24,7 +29,20 @@ test('specific campus support requests read only the signed-in owner and never s
     mock.module('@/lib/campus-support-facts',()=>({readCampusSupportFacts:async()=>{aggregate++;return {status:'unavailable'}}}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-      calls++;assert.doesNotMatch(JSON.stringify(opts),new RegExp(own+'|'+other+'|account-a'))
+      if(opts.system.includes('عقل فهم واحد')){
+        const input=JSON.parse(opts.history[0].text)
+        const service=input.question.includes('تسجيل دخول')?'support.access_help':'support.status'
+        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
+          owner:service==='support.access_help'?'public':'self',service,confidence:0.95}]})
+      }
+      calls++;const payload=JSON.stringify(opts)
+      assert.doesNotMatch(payload,/account-a/)
+      // The ID may appear once, inside the asker's own verbatim
+      // question; the record value itself stays behind its token.
+      assert.ok(payload.split(own).length-1<=1);assert.ok(payload.split(other).length-1<=1)
+      const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
+      if(frames.length)return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),
+        text:'من السجل '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join('؛ ')}))})
       const tokens=[...opts.history[0].text.matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]);return 'من السجل '+tokens.join('؛ ')
     }}))
     const {POST}=await import('./src/app/api/campus/talk/route')

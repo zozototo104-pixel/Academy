@@ -37,7 +37,12 @@ test('exam follow-up plans tools, honours ordinal and invoice negation, composes
     assert.doesNotMatch(out.answer,/نص جاهز|فاتورة سرية|999/)
     assert.deepEqual(executed[0].tools.map(t=>t.name),['exams.list','exams.attempts','exams.appeal_eligibility'])
     assert.equal(executed[0].tools[1].ordinal,2)
-    assert.doesNotMatch(sent.join('\\n'),/الثاني ليش مقفل|فاتورة سرية|999|نص جاهز/)
+    // AI-first contract: the semantic planner still sees no raw
+    // question or fact values; composition receives the asker's own
+    // question verbatim but fact values stay behind tokens.
+    assert.doesNotMatch(sent[0],/الثاني ليش مقفل|فاتورة سرية|999|نص جاهز/)
+    assert.match(sent[1],/الثاني ليش مقفل/)
+    assert.doesNotMatch(sent[1],/فاتورة سرية|999|نص جاهز|المحاولة المتبقية واحدة|ينتظر اعتماد/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
@@ -317,15 +322,37 @@ test('exam reference absent/failure cases hold through the talk API, visitor mee
       context:{role:'STUDENT',name:'طالب',programs:[{id:'p',title:'برنامج'}],cards:[],staffFacts:{}},
       reply:{desk:'exams-appeals',intent:'attempts',actions:[],answer:'جاهز'}})}))
     mock.module('@/lib/campus-context',()=>({readCampusExamFacts:async()=>({status:'ok',facts})}))
-    mock.module('@/lib/auth',()=>({getVerifiedStudentCampusSession:async()=>({actorId:'a',sessionId:'s'})}))
+    const sessionUser={id:'a',role:'STUDENT',status:'ACTIVE',email:'a@example.test',emailVerifiedAt:new Date()}
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>sessionUser,getCurrentUser:async()=>sessionUser,
+      getVerifiedStudentCampusSession:async()=>({actorId:'a',sessionId:'s'})}))
+    mock.module('@/lib/campus-access',()=>({accessUser:async()=>sessionUser,libraryAllowedForUser:async()=>true}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.equal(user.id,'a');assert.ok(services.length>0)
+      return {context:{role:'STUDENT',name:'طالب',programs:[{id:'p',title:'برنامج',state:'active',study:true,supervisor:null}],cards:[],staffFacts:{},grantStatus:'verified'},
+        binding:{actorId:'a',role:'STUDENT',publicProgramIds:[],enrolled:[{programId:'p',enrollmentId:'e-p'}],
+          admissions:[{programId:'p',admissionId:'a-p'}],certificates:[]},minimalBinding:true}}}))
     mock.module('@/lib/db',()=>({db:{}}))
     mock.module('@/lib/campus-exam-reference-store',()=>({
       loadCampusExamReference:async()=>null,storeCampusExamReference:async()=>storeFails?null:'handle-1'}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',
       buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('عقل فهم واحد')){
+        const input=JSON.parse(opts.history[0].text)
+        // An ordinal with no antecedent/reference in the conversation
+        // is ambiguous to understanding: clarify, never read a list
+        // and resolve «الثاني» from today's order.
+        if(input.question.startsWith('الثاني')&&!input.previous)
+          return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'unknown',owner:'unknown',confidence:0.95}]})
+        return JSON.stringify({decisions:plan.tools.map(tool=>({index:1,text:input.question,
+          polarity:'positive',owner:'self',service:tool.name,confidence:0.95}))})
+      }
       if(opts.system.includes('مخطط دلالي')) return JSON.stringify(plan)
       if(phrasing==='fail') throw new Error('provider down')
+      const frames=[...opts.history[0].text.matchAll(/(\\[\\[C[A-Za-z0-9]+:\\d+\\]\\])([\\s\\S]*?)(\\[\\[\\/C[A-Za-z0-9]+:\\d+\\]\\])/g)]
+      if(frames.length) return frames.map(f=>{
+        const tokens=[...f[2].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+        return f[1]+'\\nحسب سجلك: '+(phrasing==='partial'?tokens[0]:tokens.join('؛ '))+'\\n'+f[3]}).join('\\n')
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       if(phrasing==='partial') return 'حسب سجلك: '+tokens[0]
       return 'حسب سجلك: '+tokens.join('؛ ')
@@ -341,19 +368,27 @@ test('exam reference absent/failure cases hold through the talk API, visitor mee
     // resolve «الثاني» from today's order, and keep (omit) the field.
     let out=await ask({...base,question:'الثاني كم محاولة بقي له؟'})
     assert.equal(out.status,200)
-    assert.match(out.json.answer,/تحديد اسم الامتحان المقصود/)
-    assert.doesNotMatch(out.json.answer,/امتحان ب/)
+    assert.equal(out.json.outcome,'clarify')
+    assert.match(out.json.answer,/حدّد الموضوع أو الخدمة/)
+    assert.match(out.json.answer,/دون قراءة سجل غير مطلوب/)
+    assert.doesNotMatch(out.json.answer,/امتحان أ|امتحان ب/)
     assert.ok(!('examReference' in out.json))
-    // Phrasing failure after tools prepared a list: emergency, reference kept.
+    // Phrasing failure after tools prepared a list: the record-only
+    // fallback list is shown without a model-verified order, so the
+    // previous handle is explicitly invalidated, never kept live
+    // against this new display.
     plan={tools:[{name:'exams.list'}],excluded:[]}; phrasing='fail'
     out=await ask({...base,question:'شو امتحاناتي؟',examReference:'old-handle'})
     assert.equal(out.json.source,'records')
-    assert.ok(!('examReference' in out.json))
-    // Partial phrasing is rejected, so no new list was shown: keep.
+    assert.equal(out.json.examReference,null)
+    assert.equal(out.json.examReferenceReset,true)
+    // Partial phrasing is likewise rejected to the record fallback:
+    // same explicit invalidation, no stale handle survives.
     phrasing='partial'
     out=await ask({...base,question:'شو امتحاناتي؟',examReference:'old-handle'})
     assert.equal(out.json.source,'records')
-    assert.ok(!('examReference' in out.json))
+    assert.equal(out.json.examReference,null)
+    assert.equal(out.json.examReferenceReset,true)
     // New list shown but storing it failed: clear with null, never
     // leave the previous list's handle live against the new display.
     phrasing='tokens'; storeFails=true
@@ -546,16 +581,50 @@ test('waiting human finance keeps identity, tuition plan and amount follow-up', 
       status:'ok',scope:'program',truncated:false,requests:[]})}))
     mock.module('@/app/api/campus/today/route',()=>({GET:async()=>Response.json({
       accountId:'waiting-qa',checkedAt:new Date().toISOString(),tasks:[]})}))
+    const sessionUser={id:'waiting-qa',role:'STUDENT',status:'ACTIVE',email:'waiting@example.test',emailVerifiedAt:new Date()}
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>sessionUser,getCurrentUser:async()=>sessionUser}))
+    mock.module('@/lib/campus-access',()=>({accessUser:async()=>sessionUser,libraryAllowedForUser:async()=>true}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.equal(user.id,'waiting-qa');assert.ok(services.length>0)
+      return {context:{role:'STUDENT',name:'منتظر تجريبي',programs:[
+          {id:'p-wait',title:'برنامج منتظر',state:'waiting',applicantOnly:true,
+           studyMode:'HUMAN_LECTURER',supervisor:null}],cards:[],staffFacts:{},grantStatus:'verified'},
+        binding:{actorId:'waiting-qa',role:'STUDENT',publicProgramIds:[],enrolled:[],
+          admissions:[{programId:'p-wait',admissionId:'a1'}],certificates:[]},minimalBinding:true}}}))
+    mock.module('@/lib/tuition-installments',()=>({getAdmissionTuitionPlan:async(id,bound)=>{
+      assert.equal(id,'a1');assert.equal(bound.scope.programId,'p-wait')
+      return {admissionId:'a1',program:'برنامج منتظر',paidTuition:0,totalTuition:1200,remainingTuition:1200}}}))
+    mock.module('@/lib/campus-today-reader',()=>({campusTodayResponse:async(_req,scope)=>{
+      assert.equal(scope.actorId,'waiting-qa')
+      return Response.json({accountId:'waiting-qa',checkedAt:new Date().toISOString(),tasks:[
+        {kind:'assignment',programId:'p-wait',programTitle:'برنامج منتظر',resourceId:'task-wait',
+         title:'متابعة طلب الالتحاق',dueAt:new Date(Date.now()+3600000).toISOString()}]})}}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       // Prose only: deadlineMs metadata can contain «1200» by chance.
       calls++; sent.push(JSON.stringify({system:opts.system,history:opts.history}))
+      if(opts.system.includes('عقل فهم واحد')){
+        const input=JSON.parse(opts.history[0].text)
+        if(input.question.includes('فواتيري')&&input.question.includes('خطة الرسوم'))
+          return JSON.stringify({decisions:[
+            {index:1,text:'شو فواتيري؟',polarity:'positive',owner:'self',service:'finance.invoices',confidence:0.95},
+            {index:1,text:'شو المتبقي من خطة الرسوم؟',polarity:'positive',owner:'self',service:'finance.installments',confidence:0.95}]})
+        const service=input.question.includes('علي اليوم')?'today.tasks'
+          :input.question.includes('قديش')?'finance.installments':'finance.invoices'
+        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
+          owner:'self',service,...(service==='today.tasks'?{scope:'account'}:{}),confidence:0.95}]})
+      }
       if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:[
-        {name:calls===1?'finance.invoices':'account.context'}],excluded:[]})
+        {name:'finance.invoices'}],excluded:[]})
       composeCalls++
+      const frames=[...opts.history[0].text.matchAll(/(\\[\\[C[A-Za-z0-9]+:\\d+\\]\\])([\\s\\S]*?)(\\[\\[\\/C[A-Za-z0-9]+:\\d+\\]\\])/g)]
+      if(frames.length) return frames.map(f=>{
+        const tokens=[...f[2].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+        // The live defect: composition called the signed-in waiting
+        // student a visitor. That phrasing must be rejected, never shown.
+        const prose=composeCalls===1?'بيانات فواتيرك غير متاحة بجلسة الزائر: ':'حسب سجل حسابك: '
+        return f[1]+'\\n'+prose+tokens.join('؛ ')+'\\n'+f[3]}).join('\\n')
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
-      // The live defect: composition called the signed-in waiting
-      // student a visitor. That phrasing must be rejected and retried.
       if(composeCalls===1) return 'بيانات فواتيرك غير متاحة بجلسة الزائر: '+tokens.join('؛ ')
       return 'حسب سجل حسابك: '+tokens.join('؛ ')+'.'
     }}))
@@ -565,23 +634,29 @@ test('waiting human finance keeps identity, tuition plan and amount follow-up', 
         headers:{'content-type':'application/json'},body:JSON.stringify({
           desk:'finance-scholarships',question,programId:'p-wait',previous,
           history:previous?[previous]:undefined})}));assert.equal(res.status,200);return res.json()}
-    const unsafeAttempt=await ask('شو فواتيري؟')
+    // A bound invoice read never silently acquires the tuition-plan
+    // ledger: the plan is its own explicitly understood clause.
+    const financeQuestion='شو فواتيري؟ وشو المتبقي من خطة الرسوم؟'
+    const unsafeAttempt=await ask(financeQuestion)
     assert.equal(unsafeAttempt.source,'records')
     assert.equal(unsafeAttempt.outcome,'unavailable')
-    assert.doesNotMatch(unsafeAttempt.answer,/زائر|1200/)
-    const invoices=await ask('شو فواتيري؟') // explicit user retry, not a second automatic provider cycle
+    assert.doesNotMatch(unsafeAttempt.answer,/زائر/)
+    assert.match(unsafeAttempt.answer,/ليست جوابًا مصاغًا بالذكاء/)
+    assert.match(unsafeAttempt.answer,/المتبقي 1200/)
+    const invoices=await ask(financeQuestion) // explicit user retry, not a second automatic provider cycle
     assert.equal(invoices.source,'ai')
     assert.match(invoices.answer,/لا تظهر لك فواتير/)
     assert.match(invoices.answer,/المتبقي 1200/)
     assert.doesNotMatch(invoices.answer,/زائر/)
-    const amount=await ask('طيب قديش؟','شو فواتيري؟')
+    const amount=await ask('طيب قديش؟','شو المتبقي من خطة الرسوم؟')
     assert.equal(amount.source,'ai')
     assert.match(amount.answer,/المتبقي 1200/)
     assert.doesNotMatch(amount.answer,/زائر|تعذّر/)
     const today=await ask('شو علي اليوم؟')
     assert.equal(today.source,'ai')
+    assert.match(today.answer,/متابعة طلب الالتحاق/)
     assert.doesNotMatch(today.answer,/زائر|تعذّر/)
-    assert.doesNotMatch(sent.join('\\n'),/1200|منتظر تجريبي|برنامج منتظر/)
+    assert.doesNotMatch(sent.join('\\n'),/1200|منتظر تجريبي|برنامج منتظر|متابعة طلب الالتحاق/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
@@ -1061,6 +1136,16 @@ test('study denial boundaries, scholarship offer separation, supervision and lec
     mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>({
       context:{role:'STUDENT',name:'طالب',programs:[{id:'p',title:'برنامج'}],grantStatus:'verified',cards:[{desk:'finance-scholarships',title:'منحة دراسة تجريبية',label:'مراجعة المنحة',programId:'p',href:'/apply?program=p',detail:'تغطي الرسوم الدراسية'}],staffFacts:{}},
       reply:{desk:replyDesk,intent:replyIntent,actions:[],answer:replyAnswer}})}))
+    const sessionUser={id:'student-qa',role:'STUDENT',status:'ACTIVE',email:'student@example.test',emailVerifiedAt:new Date()}
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>sessionUser,getCurrentUser:async()=>sessionUser}))
+    mock.module('@/lib/campus-access',()=>({accessUser:async()=>sessionUser,libraryAllowedForUser:async()=>true}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.equal(user.id,'student-qa');assert.ok(services.length>0)
+      return {context:{role:'STUDENT',name:'طالب',programs:[{id:'p',title:'برنامج',state:'active',study:true,supervisor:null}],
+          grantStatus:'verified',cards:[{desk:'finance-scholarships',title:'منحة دراسة تجريبية',label:'مراجعة المنحة',programId:'p',href:'/apply?program=p',detail:'تغطي الرسوم الدراسية'}],staffFacts:{}},
+        binding:{actorId:'student-qa',role:'STUDENT',publicProgramIds:['p'],
+          enrolled:[{programId:'p',enrollmentId:'e-p'}],admissions:[{programId:'p',admissionId:'a-p'}],certificates:[]},
+        minimalBinding:true}}}))
     mock.module('@/lib/campus-scholarship-facts',()=>({readCampusScholarshipFacts:async()=>{
       scholarshipReads++
       return {status:'ok',scope:'account',truncated:false,waivers:[],
@@ -1081,7 +1166,22 @@ test('study denial boundaries, scholarship offer separation, supervision and lec
       buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       sent.push(JSON.stringify(opts))
+      if(opts.system.includes('عقل فهم واحد')){
+        const input=JSON.parse(opts.history[0].text),q=input.question
+        const d=(text,service,owner='self')=>({index:1,text,polarity:'positive',owner,service,confidence:0.95})
+        const decisions=q.includes('المنح المفتوحة')&&q.includes('إعفائي')
+          ?[d('شو المنح المفتوحة','scholarships.offers','public'),d('شو صار بإعفائي؟','scholarships.status')]
+          :q.includes('المنح المفتوحة')?[d(q,'scholarships.offers','public')]
+          :q.includes('إعفائي')?[d(q,'scholarships.status')]
+          :q.includes('مشرفي')?[d(q,'supervisor.notes')]
+          :q.includes('محاضرتي')?[d(q,'lectures.schedule')]
+          :[d(q,'account.context')]
+        return JSON.stringify({decisions})
+      }
       if(opts.system.includes('مخطط دلالي')) return JSON.stringify(plan)
+      const frames=[...opts.history[0].text.matchAll(/(\\[\\[C[A-Za-z0-9]+:\\d+\\]\\])([\\s\\S]*?)(\\[\\[\\/C[A-Za-z0-9]+:\\d+\\]\\])/g)]
+      if(frames.length) return frames.map(f=>f[1]+'\\nحسب السجل: '+
+        [...f[2].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join('؛ ')+'\\n'+f[3]).join('\\n')
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       return 'حسب السجل: '+tokens.join('؛ ')
     }}))
@@ -1199,6 +1299,18 @@ test('meeting schedule keeps personal invites and advisor appointments separate 
     mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>({
       context:{role:'STUDENT',name:'طالب',programs:[{id:'p',title:'برنامج'}],cards:[],staffFacts:{}},
       reply:{desk:'advisor',intent:'meetings',actions:[],answer:'لقاء قديم في جدولك'}})}))
+    const sessionUser={id:'student-qa',role:'STUDENT',status:'ACTIVE',email:'student@example.test',emailVerifiedAt:new Date()}
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>sessionUser,getCurrentUser:async()=>sessionUser}))
+    mock.module('@/lib/campus-access',()=>({accessUser:async()=>sessionUser,libraryAllowedForUser:async()=>true}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.equal(user.id,'student-qa');assert.ok(services.length>0&&services.every(service=>service==='meetings.schedule'))
+      return {context:{role:'STUDENT',name:'طالب',programs:[
+          {id:'p',title:'برنامج',state:'active',study:true,supervisor:null},
+          {id:'other-program',title:'برنامج آخر',state:'active',study:true,supervisor:null}],
+          cards:[],staffFacts:{},grantStatus:'verified'},
+        binding:{actorId:'student-qa',role:'STUDENT',publicProgramIds:[],
+          enrolled:[{programId:'p',enrollmentId:'e-p'},{programId:'other-program',enrollmentId:'e-other'}],
+          admissions:[{programId:'p',admissionId:'a-p'}],certificates:[]},minimalBinding:true}}}))
     mock.module('@/lib/campus-meeting-facts',()=>({readCampusMeetingFacts:async(programId,kind)=>{
       kinds.push(kind)
       const personal={meetings:[{title:'لقاء SECRET-INVITE',startsAt:'2026-12-22T10:00:00.000Z',
@@ -1211,7 +1323,16 @@ test('meeting schedule keeps personal invites and advisor appointments separate 
       buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       sent.push(JSON.stringify(opts))
+      if(opts.system.includes('عقل فهم واحد')){
+        const input=JSON.parse(opts.history[0].text),q=input.question
+        const d=text=>({index:1,text,polarity:'positive',owner:'self',service:'meetings.schedule',confidence:0.95})
+        return JSON.stringify({decisions:q.includes('دعواتي الشخصية')&&q.includes('موعدي مع المشرف')
+          ?[d('شو دعواتي الشخصية'),d('متى موعدي مع المشرف؟')]:[d(q)]})
+      }
       if(opts.system.includes('مخطط دلالي')) return JSON.stringify(plan)
+      const frames=[...opts.history[0].text.matchAll(/(\\[\\[C[A-Za-z0-9]+:\\d+\\]\\])([\\s\\S]*?)(\\[\\[\\/C[A-Za-z0-9]+:\\d+\\]\\])/g)]
+      if(frames.length) return frames.map(f=>f[1]+'\\nحسب السجل: '+
+        [...f[2].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join('؛ ')+'\\n'+f[3]).join('\\n')
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       return 'حسب السجل: '+tokens.join('؛ ')
     }}))
@@ -1236,11 +1357,12 @@ test('meeting schedule keeps personal invites and advisor appointments separate 
     assert.match(out.json.answer,/ليس موعدًا معتمدًا/)
     assert.doesNotMatch(out.json.answer,/SECRET-INVITE/)
     assert.deepEqual(kinds,['personal','advisor'])
-    // Compound: both sections, kept separate.
+    // Compound: each clause reads only its own section, kept separate
+    // (no single 'all' read mixing personal invites and advisor slots).
     out=await ask('شو دعواتي الشخصية ومتى موعدي مع المشرف؟')
     assert.match(out.json.answer,/SECRET-INVITE/)
     assert.match(out.json.answer,/SECRET-PROG/)
-    assert.deepEqual(kinds,['personal','advisor','all'])
+    assert.deepEqual(kinds,['personal','advisor','personal','advisor'])
     assert.doesNotMatch(sent.join('\\n'),/SECRET-INVITE|SECRET-PROG/)
     // Converter states: unavailable is never empty, empty sections are
     // explicit, truncation never denies what is not shown.
@@ -1281,11 +1403,29 @@ test('thesis status wires the official stage after the plan and account context 
         'بحث التخرج في برنامج قديم · لم يظهر تسليم مرتبط بهذا التسجيل.\\n'+
         'دليل خدمة البحث العام: راجع شروط التسليم في مكتب البحث.'}})}))
     mock.module('@/lib/campus-thesis-facts',()=>({readCampusThesisFacts:async()=>read}))
+    const sessionUser={id:'student-qa',role:'STUDENT',status:'ACTIVE',email:'student@example.test',emailVerifiedAt:new Date()}
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>sessionUser,getCurrentUser:async()=>sessionUser}))
+    mock.module('@/lib/campus-access',()=>({accessUser:async()=>sessionUser,libraryAllowedForUser:async()=>true}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.equal(user.id,'student-qa');assert.deepEqual(services,['thesis.status'])
+      return {context:{role:'STUDENT',name:'طالب',programs:[{id:'p',title:'برنامج',state:'active',study:true,supervisor:null}],
+          cards:[],staffFacts:{},grantStatus:'verified'},
+        binding:{actorId:'student-qa',role:'STUDENT',publicProgramIds:[],
+          enrolled:[{programId:'p',enrollmentId:'e-p'}],admissions:[{programId:'p',admissionId:'a-p'}],certificates:[]},
+        minimalBinding:true}}}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',
       buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       sent.push(JSON.stringify(opts))
+      if(opts.system.includes('عقل فهم واحد')){
+        const input=JSON.parse(opts.history[0].text)
+        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
+          owner:'self',service:'thesis.status',confidence:0.95}]})
+      }
       if(opts.system.includes('مخطط دلالي')) return JSON.stringify(plan)
+      const frames=[...opts.history[0].text.matchAll(/(\\[\\[C[A-Za-z0-9]+:\\d+\\]\\])([\\s\\S]*?)(\\[\\[\\/C[A-Za-z0-9]+:\\d+\\]\\])/g)]
+      if(frames.length) return frames.map(f=>f[1]+'\\nحسب السجل: '+
+        [...f[2].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join('؛ ')+'\\n'+f[3]).join('\\n')
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       return 'حسب السجل: '+tokens.join('؛ ')
     }}))
@@ -1305,11 +1445,13 @@ test('thesis status wires the official stage after the plan and account context 
     assert.match(out.json.answer,/لا يعني/)
     assert.doesNotMatch(out.json.answer,/برنامج قديم/)
     assert.doesNotMatch(sent.join('\\n'),/SECRET-PROG/)
-    // Non-student: personal stage unavailable, general guide stays separate.
+    // Non-student: personal stage denied; no general guide or old
+    // adapter line rides along with the denied personal read.
     read={status:'not_accessible'}
     out=await ask('شو مرحلة بحث التخرج عندي؟')
+    assert.equal(out.json.outcome,'denied')
     assert.match(out.json.answer,/غير متاحة/)
-    assert.match(out.json.answer,/دليل خدمة البحث العام/)
+    assert.doesNotMatch(out.json.answer,/دليل خدمة البحث العام|برنامج قديم|SECRET-PROG/)
     // Converter states stay distinct; unverified rules are never an
     // exemption, ambiguity chooses nothing, unavailable is never empty.
     const conv=state=>thesisFactsToTypedFacts({status:'ok',scope:'program',
@@ -1650,7 +1792,10 @@ test('same question differentiates admin student supervisor visitor guest gradua
         programs:current.program?[{id:'p',title:current.program,state:current.state}]:[],
         cards:[],staffFacts:{}},
       reply:{desk:current.desk,intent:current.intent,actions:[],answer:current.marker}})}))
-    mock.module('@/lib/campus-admin-facts',()=>({readCampusAdminFacts:async()=>current.key==='admin'
+    mock.module('@/lib/campus-admin-facts',()=>({readCampusAdminFields:async(fields,scope)=>{
+      assert.equal(current.key,'admin');assert.equal(scope.actorId,'admin-qa')
+      return {status:'ok',counts:Object.fromEntries(fields.map(f=>[f,41]))}},
+      readCampusAdminFacts:async()=>current.key==='admin'
       ? {status:'ok',counts:{activeCampusVisitors:41,activeStudents:42,activeSupervisors:43,
           openPrograms:44,graduatedEnrollments:45,pendingAdmissions:46,documentsNeedReplacement:47,
           unassignedHumanAdmissions:48,collectingCohorts:49,submittedLearningPlans:50,
@@ -1660,7 +1805,11 @@ test('same question differentiates admin student supervisor visitor guest gradua
           activeThesisSubmissions:60,pendingResearchSubmissions:61,openCampusTickets:62,
           activeDirectorBookings:63,pendingDirectorRecommendations:64}}
       : {status:'not_accessible'}}))
-    mock.module('@/lib/campus-supervisor-facts',()=>({readCampusSupervisorFacts:async()=>current.key==='supervisor'
+    mock.module('@/lib/campus-supervisor-facts',()=>({readCampusSupervisorFields:async(fields,scope)=>{
+      assert.equal(current.key,'supervisor');assert.equal(scope.actorId,'supervisor-qa')
+      return {status:'ok',counts:Object.fromEntries(fields.map(f=>[f,2]))}},
+      campusSupervisorRosterMatches:async()=>true,
+      readCampusSupervisorFacts:async()=>current.key==='supervisor'
       ? {status:'ok',scope:'account',summary:{currentStudents:2,currentEnrollments:2,
           graduatedEnrollments:0,expiredEnrollments:0,pendingAssignments:3,
           pendingUnitGradeReviews:0,pendingFinalGradeReviews:0,pendingReopenAppeals:0,
@@ -1686,7 +1835,7 @@ test('same question differentiates admin student supervisor visitor guest gradua
             truncated:{reopenAppeals:false,extensionRequests:false}}
         : {status:'not_accessible'}}))
     mock.module('@/lib/campus-meeting-facts',()=>({readCampusMeetingFacts:async()=>current.key==='visitor'
-      ? {status:'ok',personal:{meetings:[{title:'دعوة الزائر الشخصية',
+      ? {status:'ok',personal:{meetings:[{title:'علامة الزائر المسجل وحده',
           startsAt:'2027-01-02T10:00:00.000Z',endsAt:'2027-01-02T11:00:00.000Z',state:'SCHEDULED'}],
           truncated:false},advisor:null}
       : {status:'not_accessible'}}))
@@ -1706,30 +1855,77 @@ test('same question differentiates admin student supervisor visitor guest gradua
       tasks:current.key==='guest'?[]:[{kind:current.program?'payment':'meeting',title:current.marker,
         ...(current.program?{programId:'p',programTitle:current.program}:{scope:'general',dueAt:new Date(Date.now()+300000).toISOString()}),resourceId:'fixture-'+current.key}]
     })}))
-
+    const sessionFor=()=>current.key==='guest'?null:{
+      id:current.key+'-qa',role:current.key==='suspended'?'STUDENT':current.role,
+      status:current.key==='suspended'?'SUSPENDED':'ACTIVE',
+      email:current.key+'@example.test',emailVerifiedAt:new Date()}
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>sessionFor(),getCurrentUser:async()=>sessionFor()}))
+    mock.module('@/lib/campus-access',()=>({accessUser:async()=>sessionFor(),libraryAllowedForUser:async()=>true}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.ok(services.length>0)
+      const role=current.key==='guest'?'GUEST':current.role
+      return {context:{role,admin:current.key==='admin',name:current.name,
+          programs:current.program?[{id:'p',title:current.program,state:current.state,study:true,supervisor:null}]:[],
+          cards:[],staffFacts:{},grantStatus:'verified'},
+        binding:{actorId:user?.id??null,role,publicProgramIds:[],
+          enrolled:current.program?[{programId:'p',enrollmentId:'e-p'}]:[],
+          admissions:current.program?[{programId:'p',admissionId:'a-p'}]:[],certificates:[]},
+        minimalBinding:true}}}))
+    mock.module('@/lib/campus-today-reader',()=>({campusTodayResponse:async(_req,scope)=>{
+      assert.equal(scope.actorId,current.key+'-qa')
+      return Response.json({accountId:current.key+'-qa',checkedAt:new Date().toISOString(),
+        tasks:[{kind:current.program?'payment':'meeting',title:current.marker,
+          ...(current.program?{programId:'p',programTitle:current.program}
+            :{scope:'general',dueAt:new Date(Date.now()+300000).toISOString()}),
+          resourceId:'fixture-'+current.key}]})}}))
+    mock.module('@/lib/campus-catalog-facts',()=>({readCampusCatalogFacts:async()=>{
+      assert.equal(current.key,'guest')
+      return {status:'ok',truncated:false,programs:[
+        {title:'علامة الزائر غير المسجل العامة',category:'DIPLOMA',publishedPriceUsd:0}]}}}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',
       buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       sent.push(JSON.stringify(opts))
+      if(opts.system.includes('عقل فهم واحد')){
+        const input=JSON.parse(opts.history[0].text)
+        const d=(text,service,extra={})=>({index:1,text,polarity:'positive',...(service==='today.tasks'?{scope:/برنامج/.test(text)?'programme':'account'}:{}),
+          owner:service==='programs.catalog'?'public':'self',service,confidence:0.95,...extra})
+        // Same wording, same understanding shape per role: the
+        // differentiation must come from the authorized readers and
+        // the asker's own record, never from a different question.
+        const decisions=input.askerRole==='ADMIN'
+          ?[d(input.question,'admin.transactions',{field:'activeCampusVisitors'})]
+          :input.askerRole==='SUPERVISOR'
+          ?[d(input.question,'supervisor.students',{field:'currentStudents'})]
+          :input.askerRole==='STUDENT'
+          ?[d('شو علي','today.tasks'),d('علي اليوم','certificates.status'),d('اليوم؟','admissions.status')]
+          :input.askerRole==='VISITOR'?[d(input.question,'meetings.schedule')]
+          :input.askerRole==='GUEST'?[d(input.question,'programs.catalog')]
+          :[d(input.question,'today.tasks')]
+        return JSON.stringify({decisions})
+      }
       if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:[
         {name:'account.context'},{name:'admin.transactions'},{name:'supervisor.students'},
         {name:'reviews.status'},{name:'meetings.schedule'},{name:'certificates.status'},
         {name:'admissions.status'}],excluded:[]})
+      const frames=[...opts.history[0].text.matchAll(/(\\[\\[C[A-Za-z0-9]+:\\d+\\]\\])([\\s\\S]*?)(\\[\\[\\/C[A-Za-z0-9]+:\\d+\\]\\])/g)]
+      if(frames.length) return frames.map(f=>f[1]+'\\nحسب سجل جلستك: '+
+        [...f[2].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join(' ')+'\\n'+f[3]).join('\\n')
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       return 'حسب سجل جلستك: '+tokens.join(' ')
     }}))
     const {POST}=await import('./src/app/api/campus/talk/route')
     const cases=[
       {key:'admin',role:'ADMIN',desk:'administration',intent:'staff',name:'مدير اصطناعي',
-        marker:'علامة مكتب المدير وحده',must:/41 حاضر/,mustNot:/طالب المشرف المميز|دعوة الزائر/},
+        marker:'على مستوى المنصة',must:/41 حاضر/,mustNot:/طالب المشرف المميز|دعوة الزائر/},
       {key:'student',role:'STUDENT',desk:'academic-supervisor',intent:'schedule',name:'طالب اصطناعي',
         program:'برنامج الطالب',state:'active',marker:'علامة حساب الطالب وحده',
         must:/برنامج الطالب/,mustNot:/41 حاضر|طالب المشرف المميز|دعوة الزائر/},
       {key:'supervisor',role:'SUPERVISOR',desk:'advisor',intent:'staff',name:'مشرف اصطناعي',
-        marker:'علامة حساب المشرف وحده',must:/طالب المشرف المميز/,
-        mustNot:/41 حاضر|دعوة الزائر|برنامج الخريج/},
+        marker:'ضمن إشرافك الحالي',must:/ضمن إشرافك الحالي: 2/,
+        mustNot:/41 حاضر|طالب المشرف المميز|دعوة الزائر|برنامج الخريج/},
       {key:'visitor',role:'VISITOR',desk:'reception',intent:'personal-meetings',name:'زائر مسجل',
-        marker:'علامة الزائر المسجل وحده',must:/لقاءك قريب/,
+        marker:'علامة الزائر المسجل وحده',must:/دعوة شخصية/,
         mustNot:/41 حاضر|طالب المشرف المميز|برنامج الخريج/},
       {key:'guest',role:'GUEST',desk:'reception',intent:'visitor',name:null,
         marker:'علامة الزائر غير المسجل العامة',must:/غير المسجل العامة/,
@@ -1755,10 +1951,12 @@ test('same question differentiates admin student supervisor visitor guest gradua
       const body=await response.json()
       answers[item.key]=body.answer
       if(item.key==='suspended'){
+        // A disabled session authorizes no today read at all:
+        // understanding cannot select it, nothing is read or shown.
         assert.equal(body.source,'records')
-        assert.equal(body.outcome,'denied')
-        assert.match(body.answer,/عرض المهام غير متاح/)
-        assert.doesNotMatch(body.answer,/41 حاضر|طالب المشرف المميز|دعوة الزائر|برنامج الخريج|برنامج المنتظر/)
+        assert.equal(body.outcome,'clarify')
+        assert.match(body.answer,/حدّد الموضوع أو الخدمة/)
+        assert.doesNotMatch(body.answer,/41 حاضر|طالب المشرف المميز|دعوة الزائر|برنامج الخريج|برنامج المنتظر|علامة/)
         continue
       }
       assert.equal(body.source,'ai',item.key)
@@ -1769,7 +1967,7 @@ test('same question differentiates admin student supervisor visitor guest gradua
         assert.doesNotMatch(body.answer,new RegExp(other.marker),item.key+' leaked '+other.key)
     }
     assert.equal(new Set(Object.values(answers)).size,cases.length)
-    assert.doesNotMatch(sent.join('\\n'),/علامة مكتب المدير|طالب المشرف المميز|دعوة الزائر الشخصية|برنامج الخريج المميز|برنامج المنتظر المميز/)
+    assert.doesNotMatch(sent.join('\\n'),/علامة حساب الطالب|علامة الزائر المسجل|علامة الزائر غير المسجل|علامة حساب الخريج|علامة حساب المنتظر|طالب المشرف المميز|برنامج الخريج المميز|برنامج المنتظر المميز/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
@@ -1886,7 +2084,19 @@ test('planner nested metadata never executes, invoices plural excluded, unknown 
       context:{role:'ADMIN',name:'مدير',programs:[],cards:[],staffFacts:{}},
       reply:{desk:'admissions-officer',intent:'unknown',actions:[],answer:
         'ما طابقت سؤالك مع خدمة محددة، جرّب صياغة ثانية'}})}))
-    mock.module('@/lib/campus-admin-facts',()=>({readCampusAdminFacts:async()=>({status:'ok',counts:{
+    const sessionUser={id:'admin-qa',role:'ADMIN',status:'ACTIVE',email:'admin@example.test',emailVerifiedAt:new Date()}
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>sessionUser,getCurrentUser:async()=>sessionUser}))
+    mock.module('@/lib/campus-access',()=>({accessUser:async()=>sessionUser,libraryAllowedForUser:async()=>true}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.equal(user.id,'admin-qa');assert.deepEqual(services,['admin.transactions'])
+      return {context:{role:'ADMIN',name:'مدير',admin:true,programs:[],cards:[],staffFacts:{},grantStatus:'verified'},
+        binding:{actorId:'admin-qa',role:'ADMIN',publicProgramIds:[],enrolled:[],admissions:[],certificates:[]},
+        minimalBinding:true}}}))
+    mock.module('@/lib/campus-admin-facts',()=>({readCampusAdminFields:async(fields,scope)=>{
+      assert.equal(scope.actorId,'admin-qa')
+      const counts={activeCampusVisitors:5,pendingAdmissions:6}
+      return {status:'ok',counts:Object.fromEntries(fields.map(f=>[f,counts[f]]))}},
+      readCampusAdminFacts:async()=>({status:'ok',counts:{
       activeCampusVisitors:5,activeStudents:9,activeSupervisors:2,openPrograms:3,graduatedEnrollments:4,
       pendingAdmissions:6,documentsNeedReplacement:1,unassignedHumanAdmissions:2,collectingCohorts:1,
       submittedLearningPlans:1,unpaidInvoices:7,pendingPaymentProofs:2,verifiedWaiversPendingApproval:1,
@@ -1897,7 +2107,15 @@ test('planner nested metadata never executes, invoices plural excluded, unknown 
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',
       buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('عقل فهم واحد')){
+        const input=JSON.parse(opts.history[0].text)
+        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
+          owner:'self',service:'admin.transactions',field:'pendingAdmissions',confidence:0.95}]})
+      }
       if(opts.system.includes('مخطط دلالي')) return plannerReplies.shift()
+      const frames=[...opts.history[0].text.matchAll(/(\\[\\[C[A-Za-z0-9]+:\\d+\\]\\])([\\s\\S]*?)(\\[\\[\\/C[A-Za-z0-9]+:\\d+\\]\\])/g)]
+      if(frames.length) return frames.map(f=>f[1]+'\\nحسب السجل: '+
+        [...f[2].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join('؛ ')+'\\n'+f[3]).join('\\n')
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       return 'حسب السجل: '+tokens.join('؛ ')
     }}))
@@ -1924,7 +2142,9 @@ test('planner nested metadata never executes, invoices plural excluded, unknown 
       headers:{'content-type':'application/json'},
       body:JSON.stringify({desk:'admissions-officer',question:'شو المعاملات المعلقة عندي؟'})}))
     const json=await res.json()
-    assert.match(json.answer,/5 حاضر/)
+    assert.equal(res.status,200)
+    assert.equal(json.source,'ai')
+    assert.match(json.answer,/6 طلب التحاق بانتظار المعالجة/)
     assert.doesNotMatch(json.answer,/ما طابقت سؤالك/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
@@ -2165,18 +2385,58 @@ test('waiting student is a waiting student at every desk, never visitor or activ
     mock.module('@/lib/campus-meeting-facts',()=>({readCampusMeetingFacts:na}))
     mock.module('@/app/api/campus/today/route',()=>({GET:async()=>Response.json({
       accountId:'waiting-qa',checkedAt:new Date().toISOString(),tasks:[]})}))
+    const sessionFor=()=>account==='visitor'?null:{
+      id:'waiting-qa',role:'STUDENT',status:'ACTIVE',
+      email:'waiting@example.test',emailVerifiedAt:new Date()}
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>sessionFor(),getCurrentUser:async()=>sessionFor()}))
+    mock.module('@/lib/campus-access',()=>({accessUser:async()=>sessionFor(),libraryAllowedForUser:async()=>true}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.deepEqual(services,['account.context'])
+      if(account==='visitor')return {context:{role:'GUEST',name:null,programs:[],cards:[],staffFacts:{}},
+        binding:{actorId:null,role:'GUEST',publicProgramIds:[],enrolled:[],admissions:[],certificates:[]},
+        minimalBinding:true}
+      return {context:{role:'STUDENT',name:'منتظر تجريبي',programs:[
+          {id:'p-wait',title:'برنامج المنتظر المميز',supervisor:null,
+           state:account==='waiting'?'waiting':'active',
+           applicantOnly:account==='waiting',studyMode:'HUMAN_LECTURER'}],
+          cards:[],staffFacts:{},grantStatus:'verified'},
+        binding:{actorId:'waiting-qa',role:'STUDENT',publicProgramIds:[],
+          enrolled:account==='waiting'?[]:[{programId:'p-wait',enrollmentId:'e-wait'}],
+          admissions:[{programId:'p-wait',admissionId:'a-wait'}],certificates:[]},
+        minimalBinding:true}}}))
+    mock.module('@/lib/campus-account-status',()=>({
+      campusAccountInquiry:()=>true,
+      readBoundCampusAccount:async(scope,context)=>{
+        assert.equal(context.role,account==='visitor'?'GUEST':'STUDENT')
+        const value=account==='waiting'
+          ?'حسابك منتظر إطلاق دفعة في «برنامج المنتظر المميز»؛ الدراسة لم تبدأ بعد.'
+          :account==='active'?'حسابك طالب نشط في «برنامج المنتظر المميز».'
+          :'لا يظهر حساب طالب مسجل في هذه الجلسة.'
+        return [{type:'account_context',source:'official-account-status',value}]},
+      verifyCampusAccountScope:async()=>'allowed'}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       sent.push(JSON.stringify(opts))
+      if(opts.system.includes('عقل فهم واحد')){
+        const input=JSON.parse(opts.history[0].text)
+        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
+          owner:'self',service:'account.context',confidence:0.95}]})
+      }
       if(opts.system.includes('مخطط دلالي'))
         return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
       composeAttempt++
+      const frames=[...opts.history[0].text.matchAll(/(\\[\\[C[A-Za-z0-9]+:\\d+\\]\\])([\\s\\S]*?)(\\[\\[\\/C[A-Za-z0-9]+:\\d+\\]\\])/g)]
+      if(frames.length) return frames.map(f=>{
+        const tokens=[...f[2].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+        // First phrasing at every desk claims the study already started;
+        // for a waiting student that must be rejected, never shown.
+        const prose=composeAttempt%2===1&&account==='waiting'
+          ?'بدأت دراستك ووحداتك متاحة الآن: ':'حسب المصدر الرسمي: '
+        return f[1]+'\\n'+prose+tokens.join('؛ ')+'\\n'+f[3]}).join('\\n')
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
-      // First phrasing at every desk claims the study already started;
-      // for a waiting student that must be rejected and retried.
       if(composeAttempt%2===1 && account==='waiting')
         return 'بدأت دراستك ووحداتك متاحة الآن: '+tokens.join('؛ ')+'.'
-      return 'حسب سجل حسابك: '+tokens.join('؛ ')+'.'
+      return 'حسب المصدر الرسمي: '+tokens.join('؛ ')+'.'
     }}))
     const {POST}=await import('./src/app/api/campus/talk/route')
     const ask=async(desk,question,previous)=>{const res=await POST(new Request(
@@ -2204,8 +2464,10 @@ test('waiting student is a waiting student at every desk, never visitor or activ
         assert.doesNotMatch(out.answer,/زائر|بدأت دراستك|وحداتك متاحة/,desk+' '+q)
       }
     }
-    // Identity reaches planner+composer as a state, never as private text.
-    assert.match(sent.join('\\n'),/waiting-student/)
+    // Identity reaches understanding+composer as a verified role,
+    // never as private name/program text.
+    assert.match(sent.join('\\n'),/askerRole[^A-Z]*STUDENT/)
+    assert.match(sent.join('\\n'),/دور الجلسة الموثق: STUDENT/)
     assert.doesNotMatch(sent.join('\\n'),/منتظر تجريبي|برنامج المنتظر المميز/)
     // Visitor and active student must not inherit the waiting identity.
     for(const who of ['visitor','active']){
@@ -2252,16 +2514,66 @@ test('every account identity reaches every desk with its own program states', ()
       readCampusExamFacts:na}))
     mock.module('@/app/api/campus/today/route',()=>({GET:async()=>Response.json({
       accountId:'identity-qa',checkedAt:new Date().toISOString(),tasks:[]})}))
+    const sessionFor=()=>current.key==='guest'?null:{
+      id:current.key+'-qa',
+      role:['unverified','disabled'].includes(current.key)?'STUDENT':current.role,
+      status:current.key==='disabled'?'SUSPENDED':'ACTIVE',
+      email:current.key+'@example.test',
+      emailVerifiedAt:current.key==='unverified'?null:new Date()}
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>sessionFor(),getCurrentUser:async()=>sessionFor()}))
+    mock.module('@/lib/campus-access',()=>({accessUser:async()=>sessionFor(),libraryAllowedForUser:async()=>true}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.deepEqual(services,['account.context'])
+      return {context:{role:current.role,name:current.name,admin:current.role==='ADMIN',
+          programs:current.programs.map(program=>({...program,study:true})),
+          cards:[],staffFacts:{},grantStatus:'verified'},
+        binding:{actorId:user?.id??null,role:current.role,publicProgramIds:[],
+          enrolled:current.programs.map(program=>({programId:program.id,enrollmentId:'e-'+program.id})),
+          admissions:current.programs.map(program=>({programId:program.id,admissionId:'a-'+program.id})),
+          certificates:[]},minimalBinding:true}}}))
+    mock.module('@/lib/campus-account-status',()=>({
+      campusAccountInquiry:()=>true,
+      readBoundCampusAccount:async(scope,context)=>{
+        assert.equal(context.role,current.role)
+        const title=current.programs[0]?.title
+        const values={
+          guest:'أنت زائر بلا حساب مسجل.',
+          visitor:'أنت زائر مسجل.',
+          unverified:'حسابك غير مؤكد؛ يلزم تأكيد البريد.',
+          disabled:'حسابك موقوف ومقيد.',
+          pending:'طلب التحاق قيد المراجعة في «'+title+'».',
+          unpaid:'طلبك بانتظار السداد في «'+title+'».',
+          rejected:'طلبك غير مقبول في «'+title+'».',
+          'active-ai':'طالب نشط بدراسة ذاتية بالذكاء في «'+title+'».',
+          'active-human':'طالب نشط مع محاضر بشري في «'+title+'».',
+          graduate:'خريج برنامج مكتمل: «'+title+'».',
+          expired:'انتهت مدة الدراسة في «'+title+'».',
+          multi:'برنامج النشاط المتعدد طالب نشط فيه؛ برنامج التخرج المتعدد خريج برنامج مكتمل؛ البرنامج المختار برنامج الانتظار المتعدد منتظر إطلاق دفعة.',
+          supervisor:'أنت مشرف في الأكاديمية.',
+          admin:'أنت إدارة الأكاديمية.',
+        }
+        return [{type:'account_context',source:'official-account-status',value:values[current.key]}]},
+      verifyCampusAccountScope:async()=>'allowed'}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',
       buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       sent.push(JSON.stringify(opts))
+      if(opts.system.includes('عقل فهم واحد')){
+        const input=JSON.parse(opts.history[0].text)
+        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
+          owner:'self',service:'account.context',confidence:0.95}]})
+      }
       if(opts.system.includes('مخطط دلالي'))
         return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
       attempt++
+      const frames=[...opts.history[0].text.matchAll(/(\\[\\[C[A-Za-z0-9]+:\\d+\\]\\])([\\s\\S]*?)(\\[\\[\\/C[A-Za-z0-9]+:\\d+\\]\\])/g)]
+      if(frames.length) return frames.map(f=>{
+        const tokens=[...f[2].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+        const prose=attempt===1&&current.wrong?current.wrong+' ':'حسب المصدر الرسمي: '
+        return f[1]+'\\n'+prose+tokens.join('؛ ')+'\\n'+f[3]}).join('\\n')
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       if(attempt===1 && current.wrong) return current.wrong+' '+tokens.join('؛ ')+'.'
-      return 'حسب سجل حسابك: '+tokens.join('؛ ')+'.'
+      return 'حسب المصدر الرسمي: '+tokens.join('؛ ')+'.'
     }}))
     const {POST}=await import('./src/app/api/campus/talk/route')
     const prog=(id,title,state,studyMode)=>({id,title,state,studyMode,supervisor:null,
@@ -2348,10 +2660,13 @@ test('every account identity reaches every desk with its own program states', ()
     const swapped=await ask('reception','شو وضعي عندكم؟','p9')
     assert.match(swapped.answer,/برنامج بعد التبديل المميز/)
     assert.doesNotMatch(swapped.answer,/برنامج التخرج المميز/)
-    // Planner sees role/state codes only; private titles/names never sent.
+    // Understanding/composer see verified role codes only; private
+    // titles/names and program states never reach the provider.
     const payload=sent.join('\\n')
     assert.match(payload,/STUDENT/)
-    assert.match(payload,/GRADUATED/)
+    assert.match(payload,/SUPERVISOR/)
+    assert.match(payload,/ADMIN/)
+    assert.doesNotMatch(payload,/GRADUATED|EXPIRED/)
     for(const item of cases){
       if(item.name) assert.doesNotMatch(payload,new RegExp(item.name),item.key)
       for(const program of item.programs)
@@ -2558,7 +2873,7 @@ test('student remaining agenda, appeal eligibility and rejected director case re
   expect(result.exitCode).toBe(0)
 })
 
-test('seq251 finance follow-up survives planner failure and staff invoice counts use role statistics', () => {
+test('seq251 finance follow-up re-reads through understanding and staff invoice counts use role statistics', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
@@ -2595,7 +2910,10 @@ test('seq251 finance follow-up survives planner failure and staff invoice counts
     mock.module('@/lib/campus-installment-facts',()=>({readCampusInstallmentFacts:async()=>(
       mode==='student'?{status:'ok',scope:'program',truncated:false,requests:[]}
         :{status:'not_accessible'})}))
-    mock.module('@/lib/campus-admin-facts',()=>({readCampusAdminFacts:async()=>({status:'ok',counts:{
+    mock.module('@/lib/campus-admin-facts',()=>({readCampusAdminFields:async(fields,scope)=>{
+      assert.equal(mode,'admin');assert.equal(scope.actorId,'admin-qa')
+      return {status:'ok',counts:Object.fromEntries(fields.map(f=>[f,7]))}},
+      readCampusAdminFacts:async()=>({status:'ok',counts:{
       activeCampusVisitors:0,activeStudents:0,activeSupervisors:0,openPrograms:0,
       graduatedEnrollments:0,pendingAdmissions:0,documentsNeedReplacement:0,
       unassignedHumanAdmissions:0,collectingCohorts:0,submittedLearningPlans:0,
@@ -2604,7 +2922,11 @@ test('seq251 finance follow-up survives planner failure and staff invoice counts
       pendingReopenAppeals:0,pendingUnitGradeReviews:0,pendingFinalGradeReviews:0,
       activeThesisSubmissions:0,pendingResearchSubmissions:0,openCampusTickets:0,
       activeDirectorBookings:0,pendingDirectorRecommendations:0}})}))
-    mock.module('@/lib/campus-supervisor-facts',()=>({readCampusSupervisorFacts:async()=>({
+    mock.module('@/lib/campus-supervisor-facts',()=>({readCampusSupervisorFields:async(fields,scope)=>{
+      assert.equal(mode,'supervisor');assert.equal(scope.actorId,'supervisor-qa')
+      return {status:'ok',counts:Object.fromEntries(fields.map(f=>[f,3]))}},
+      campusSupervisorRosterMatches:async()=>true,
+      readCampusSupervisorFacts:async()=>({
       status:'ok',scope:'account',summary:{currentStudents:1,currentEnrollments:1,
         graduatedEnrollments:0,expiredEnrollments:0,pendingAssignments:0,
         pendingUnitGradeReviews:0,pendingFinalGradeReviews:0,pendingReopenAppeals:0,
@@ -2612,9 +2934,35 @@ test('seq251 finance follow-up survives planner failure and staff invoice counts
       students:[],theses:[],lectures:[],truncated:{students:false,theses:false,lectures:false}})}))
     mock.module('@/app/api/campus/today/route',()=>({GET:async()=>Response.json({
       accountId:'qa',checkedAt:new Date().toISOString(),tasks:[]})}))
+    const sessionFor=()=>({id:mode+'-qa',role:mode==='admin'?'ADMIN':mode==='supervisor'?'SUPERVISOR':'STUDENT',
+      status:'ACTIVE',email:mode+'@example.test',emailVerifiedAt:new Date()})
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>sessionFor(),getCurrentUser:async()=>sessionFor()}))
+    mock.module('@/lib/campus-access',()=>({accessUser:async()=>sessionFor(),libraryAllowedForUser:async()=>true}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.ok(services.length>0)
+      const role=user.role
+      return {context:{role,admin:mode==='admin',name:'تجريبي',
+          programs:mode==='student'?programs.map(program=>({...program,study:true,supervisor:null})):[],cards:[],staffFacts:{},grantStatus:'verified'},
+        binding:{actorId:user.id,role,publicProgramIds:[],
+          enrolled:mode==='student'?programs.map(program=>({programId:program.id,enrollmentId:'e-'+program.id})):[],
+          admissions:mode==='student'?programs.map(program=>({programId:program.id,admissionId:'a-'+program.id})):[],
+          certificates:[]},minimalBinding:true}}}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('عقل فهم واحد')){
+        const input=JSON.parse(opts.history[0].text)
+        const decision=input.askerRole==='ADMIN'
+          ?{service:'admin.transactions',field:'unpaidInvoices'}
+          :input.askerRole==='SUPERVISOR'
+          ?{service:'supervisor.students',field:'unpaidInvoices'}
+          :{service:'finance.invoices'}
+        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
+          owner:'self',confidence:0.95,...decision}]})
+      }
       if(opts.system.includes('مخطط دلالي')) return 'نص غير قابل للتحليل'
+      const frames=[...opts.history[0].text.matchAll(/(\\[\\[C[A-Za-z0-9]+:\\d+\\]\\])([\\s\\S]*?)(\\[\\[\\/C[A-Za-z0-9]+:\\d+\\]\\])/g)]
+      if(frames.length) return frames.map(f=>f[1]+'\\nحسب السجل المصرّح: '+
+        [...f[2].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join('؛ ')+'\\n'+f[3]).join('\\n')
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       return 'حسب السجل المصرّح: '+tokens.join('؛ ')+'.'
     }}))
@@ -2635,13 +2983,13 @@ test('seq251 finance follow-up survives planner failure and staff invoice counts
     assert.match(switched.answer,/465\\.00 USD/,switched.answer)
     assert.doesNotMatch(switched.answer,/123\\.00/)
     mode='admin'; financeCalls=0
-    const admin=await ask({desk:'administration',question:'كم عدد الفواتير غير المسددة؟'})
+    const admin=await ask({desk:'administration',question:'كم فاتورة غير مسددة؟'})
     assert.match(admin.answer,/7 فاتورة غير مسددة/,admin.answer)
     assert.doesNotMatch(admin.answer,/غير متاحة|ما طابقت/)
     assert.equal(financeCalls,0)
     mode='supervisor'; financeCalls=0
-    const supervisor=await ask({desk:'finance-scholarships',question:'ما حالة فواتير طلابي؟'})
-    assert.match(supervisor.answer,/طلابك المعيّنين 3/,supervisor.answer)
+    const supervisor=await ask({desk:'finance-scholarships',question:'كم فاتورة غير مسددة عند طلابي؟'})
+    assert.match(supervisor.answer,/3 فاتورة غير مسددة مرتبطة بنطاق إشرافك/,supervisor.answer)
     assert.doesNotMatch(supervisor.answer,/غير متاحة|ما طابقت/)
     assert.equal(financeCalls,0)
   `], { cwd: process.cwd(), stderr: 'pipe' })
@@ -2649,7 +2997,7 @@ test('seq251 finance follow-up survives planner failure and staff invoice counts
   expect(result.exitCode).toBe(0)
 })
 
-test('seq259 staff amount follow-up inherits the role invoice statistic when the planner fails', () => {
+test('seq259 staff amount follow-up inherits the role invoice statistic through understanding', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
@@ -2674,7 +3022,11 @@ test('seq259 staff amount follow-up inherits the role invoice statistic when the
       financeCalls++;return {status:'not_accessible'}}}))
     mock.module('@/lib/campus-installment-facts',()=>({readCampusInstallmentFacts:async()=>(
       {status:'not_accessible'})}))
-    mock.module('@/lib/campus-admin-facts',()=>({readCampusAdminFacts:async()=>({status:'ok',counts:{
+    mock.module('@/lib/campus-admin-facts',()=>({readCampusAdminFields:async(fields,scope)=>{
+      assert.equal(mode,'admin');assert.equal(scope.actorId,'admin-qa')
+      const counts={unpaidInvoices:7,pendingAdmissions:0}
+      return {status:'ok',counts:Object.fromEntries(fields.map(f=>[f,counts[f]]))}},
+      readCampusAdminFacts:async()=>({status:'ok',counts:{
       activeCampusVisitors:0,activeStudents:0,activeSupervisors:0,openPrograms:0,
       graduatedEnrollments:0,pendingAdmissions:0,documentsNeedReplacement:0,
       unassignedHumanAdmissions:0,collectingCohorts:0,submittedLearningPlans:0,
@@ -2683,7 +3035,13 @@ test('seq259 staff amount follow-up inherits the role invoice statistic when the
       pendingReopenAppeals:0,pendingUnitGradeReviews:0,pendingFinalGradeReviews:0,
       activeThesisSubmissions:0,pendingResearchSubmissions:0,openCampusTickets:0,
       activeDirectorBookings:0,pendingDirectorRecommendations:0}})}))
-    mock.module('@/lib/campus-supervisor-facts',()=>({readCampusSupervisorFacts:async()=>!supervisorAccessible ? { status:'not_accessible' } : ({
+    mock.module('@/lib/campus-supervisor-facts',()=>({readCampusSupervisorFields:async(fields,scope)=>{
+      assert.equal(mode,'supervisor');assert.equal(scope.actorId,'supervisor-qa')
+      if(!supervisorAccessible)return {status:'not_accessible'}
+      const counts={unpaidInvoices:3,currentStudents:1}
+      return {status:'ok',counts:Object.fromEntries(fields.map(f=>[f,counts[f]]))}},
+      campusSupervisorRosterMatches:async()=>supervisorAccessible,
+      readCampusSupervisorFacts:async()=>!supervisorAccessible ? { status:'not_accessible' } : ({
       status:'ok',scope:'account',summary:{currentStudents:1,currentEnrollments:1,
         graduatedEnrollments:0,expiredEnrollments:0,pendingAssignments:0,
         pendingUnitGradeReviews:0,pendingFinalGradeReviews:0,pendingReopenAppeals:0,
@@ -2691,11 +3049,41 @@ test('seq259 staff amount follow-up inherits the role invoice statistic when the
       students:[{studentName:'QA_ROSTER_ONLY',programTitle:'QA_PROGRAM',studyState:'CURRENT',completedUnitsCount:4}],theses:[],lectures:[],truncated:{students:false,theses:false,lectures:false}})}))
     mock.module('@/app/api/campus/today/route',()=>({GET:async()=>Response.json({
       accountId:'qa',checkedAt:new Date().toISOString(),tasks:[]})}))
+    const sessionFor=()=>({id:mode+'-qa',role:mode==='admin'?'ADMIN':'SUPERVISOR',
+      status:'ACTIVE',email:mode+'@example.test',emailVerifiedAt:new Date()})
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>sessionFor(),getCurrentUser:async()=>sessionFor()}))
+    mock.module('@/lib/campus-access',()=>({accessUser:async()=>sessionFor(),libraryAllowedForUser:async()=>true}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.ok(services.length>0)
+      return {context:{...contexts[mode],grantStatus:'verified'},
+        binding:{actorId:user.id,role:user.role,publicProgramIds:[],enrolled:[],admissions:[],certificates:[]},
+        minimalBinding:true}}}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('عقل فهم واحد')){
+        const input=JSON.parse(opts.history[0].text),q=input.question
+        const d=(text,service,field)=>({index:1,text,polarity:'positive',owner:'self',service,field,confidence:0.95})
+        // A bare amount after a non-invoice topic is ambiguous to
+        // understanding: clarify and inherit nothing.
+        if(q==='طيب قديش؟'&&input.previous?.includes('المحاضرات'))
+          return JSON.stringify({decisions:[{index:1,text:q,polarity:'unknown',owner:'unknown',confidence:0.95}]})
+        const decisions=input.askerRole==='ADMIN'
+          ?q.includes('طلب التحاق بانتظار')
+            ?[d('كم فاتورة غير مسددة','admin.transactions','unpaidInvoices'),
+              d('كم طلب التحاق بانتظار المعالجة؟','admin.transactions','pendingAdmissions')]
+            :[d(q,'admin.transactions','unpaidInvoices')]
+          :q.includes('الطلاب المعيّنين إلي')
+            ?[d(q.split('؟')[0]+'؟','supervisor.students','unpaidInvoices'),
+              d(q.split('؟')[1].trim().replace(/^و/,'')+'؟','supervisor.students','currentStudents')]
+            :[d(q,'supervisor.students','unpaidInvoices')]
+        return JSON.stringify({decisions})
+      }
       if(opts.system.includes('مخطط دلالي')) return plannerNoise
         ? JSON.stringify({tools:[{name:'programs.catalog'},{name:'supervisor.students'}],excluded:[]})
         : 'نص غير قابل للتحليل'
+      const frames=[...opts.history[0].text.matchAll(/(\\[\\[C[A-Za-z0-9]+:\\d+\\]\\])([\\s\\S]*?)(\\[\\[\\/C[A-Za-z0-9]+:\\d+\\]\\])/g)]
+      if(frames.length) return frames.map(f=>f[1]+'\\nحسب السجل المصرّح: '+
+        [...f[2].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join('؛ ')+'\\n'+f[3]).join('\\n')
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       return 'حسب السجل المصرّح: '+tokens.join('؛ ')+'.'
     }}))
@@ -2704,42 +3092,45 @@ test('seq259 staff amount follow-up inherits the role invoice statistic when the
       'https://campus.invalid/api/campus/talk',{method:'POST',
         headers:{'content-type':'application/json'},body:JSON.stringify(body)}))
       assert.equal(res.status,200);return res.json()}
-    const adminFirst=await ask({desk:'administration',question:'كم عدد الفواتير غير المسددة؟'})
+    const adminFirst=await ask({desk:'administration',question:'كم فاتورة غير مسددة؟'})
     assert.match(adminFirst.answer,/7 فاتورة غير مسددة/,adminFirst.answer)
     const adminFollow=await ask({desk:'administration',question:'طيب قديش؟',
-      previous:'كم عدد الفواتير غير المسددة؟',history:['كم عدد الفواتير غير المسددة؟']})
+      previous:'كم فاتورة غير مسددة؟',history:['كم فاتورة غير مسددة؟']})
     assert.match(adminFollow.answer,/7 فاتورة غير مسددة/,adminFollow.answer)
     assert.doesNotMatch(adminFollow.answer,/ما طابقت|غير متاحة/)
     plannerNoise=true
-    const adminCompound=await ask({desk:'administration',question:'كم عدد الفواتير غير المسددة وكم طلب قبول معلق؟'})
+    const adminCompound=await ask({desk:'administration',question:'كم فاتورة غير مسددة وكم طلب التحاق بانتظار المعالجة؟'})
     plannerNoise=false
     mode='supervisor'
-    const supFirst=await ask({desk:'finance-scholarships',question:'ما حالة فواتير طلابي؟'})
-    assert.match(supFirst.answer,/طلابك المعيّنين 3/,supFirst.answer)
+    const supFirst=await ask({desk:'finance-scholarships',question:'كم فاتورة غير مسددة عند طلابي؟'})
+    assert.match(supFirst.answer,/3 فاتورة غير مسددة مرتبطة بنطاق إشرافك/,supFirst.answer)
     const supFollow=await ask({desk:'finance-scholarships',question:'طيب قديش؟',
-      previous:'ما حالة فواتير طلابي؟',history:['ما حالة فواتير طلابي؟']})
-    assert.match(supFollow.answer,/طلابك المعيّنين 3/,supFollow.answer)
+      previous:'كم فاتورة غير مسددة عند طلابي؟',history:['كم فاتورة غير مسددة عند طلابي؟']})
+    assert.match(supFollow.answer,/3 فاتورة غير مسددة مرتبطة بنطاق إشرافك/,supFollow.answer)
     assert.doesNotMatch(supFollow.answer,/ما طابقت|غير متاحة/)
     plannerNoise=true
-    const supCount=await ask({desk:'advisor',question:'قديش عدد الفواتير غير المسدّدة لطلابي بس؟'})
-    const supNumericPair=await ask({desk:'advisor',question:'قديش عدد الفواتير غير المسدّدة لطلابي؟ وكم عدد الطلاب المعيّنين إلي؟'})
+    const supCount=await ask({desk:'advisor',question:'كم فاتورة غير مسددة عند طلابي بس؟'})
+    const supNumericPair=await ask({desk:'advisor',question:'كم فاتورة غير مسددة عند طلابي؟ وكم عدد الطلاب المعيّنين إلي؟'})
     plannerNoise=false
-    const supCompound=await ask({desk:'advisor',question:'ما حالة فواتير طلابي؟ ومين الطلاب المعيّنين إلي؟'})
+    const supCompound=await ask({desk:'advisor',question:'كم فاتورة غير مسددة عند طلابي؟ ومين الطلاب المعيّنين إلي؟'})
     assert.equal(financeCalls,0)
     const tooBroad = [adminFirst,adminFollow,supFirst,supFollow,supCount]
       .map(({answer})=>answer).filter(answer=>/حاضر في المقر|طلب التحاق|إثبات دفع|QA_ROSTER_ONLY|أكمل 4|واجب للتصحيح/.test(answer))
     assert.deepEqual(tooBroad,[])
-    assert.match(supCount.answer,/طلابك المعيّنين 3/)
+    assert.match(supCount.answer,/3 فاتورة غير مسددة مرتبطة بنطاق إشرافك/)
     assert.match(adminCompound.answer,/7 فاتورة غير مسددة/)
     assert.match(adminCompound.answer,/0 طلب التحاق/)
     assert.doesNotMatch(adminCompound.answer,/حاضر في المقر|إثبات دفع|تسجيل مكتمل|تعذّرت قراءة/)
-    assert.match(supNumericPair.answer,/طلابك المعيّنين 3/)
-    assert.match(supNumericPair.answer,/عدد طلابك الحاليين المعيّنين: 1/)
+    assert.match(supNumericPair.answer,/3 فاتورة غير مسددة مرتبطة بنطاق إشرافك/)
+    assert.match(supNumericPair.answer,/ضمن إشرافك الحالي: 1 طالب بتسجيل جارٍ/)
     assert.doesNotMatch(supNumericPair.answer,/QA_ROSTER_ONLY|أكمل 4|واجب للتصحيح|تعذّرت قراءة/)
-    assert.match(supCompound.answer,/QA_ROSTER_ONLY/)
+    assert.match(supCompound.answer,/3 فاتورة غير مسددة مرتبطة بنطاق إشرافك/)
+    assert.match(supCompound.answer,/ضمن إشرافك الحالي: 1 طالب بتسجيل جارٍ/)
+    assert.doesNotMatch(supCompound.answer,/QA_ROSTER_ONLY|أكمل 4/)
     supervisorAccessible=false
-    const denied=await ask({desk:'advisor',question:'ما حالة فواتير طلابي؟'})
-    assert.match(denied.answer,/غير متاحة/)
+    const denied=await ask({desk:'advisor',question:'كم فاتورة غير مسددة عند طلابي؟'})
+    assert.equal(denied.outcome,'denied')
+    assert.match(denied.answer,/غير متاح/)
     assert.doesNotMatch(denied.answer,/طلابك المعيّنين 3|QA_ROSTER_ONLY/)
     supervisorAccessible=true
     // Topic switch: a bare amount after a non-invoice topic inherits nothing.
@@ -2750,7 +3141,7 @@ test('seq259 staff amount follow-up inherits the role invoice statistic when the
     mode='supervisor'
     const supSwitched=await ask({desk:'finance-scholarships',question:'طيب قديش؟',
       previous:'ما حالة المحاضرات اليوم؟',history:['ما حالة المحاضرات اليوم؟']})
-    assert.doesNotMatch(supSwitched.answer,/طلابك المعيّنين 3/,supSwitched.answer)
+    assert.doesNotMatch(supSwitched.answer,/3 فاتورة غير مسددة مرتبطة بنطاق إشرافك/,supSwitched.answer)
     assert.equal(financeCalls,0)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
@@ -2786,9 +3177,38 @@ test('final audit: personal tuition balance is finance, never catalogue register
       {status:'ok',scope:'program',truncated:false,requests:[]})}))
     mock.module('@/app/api/campus/today/route',()=>({GET:async()=>Response.json({
       accountId:'qa',checkedAt:new Date().toISOString(),tasks:[]})}))
+    const sessionUser={id:'student-qa',role:'STUDENT',status:'ACTIVE',email:'student@example.test',emailVerifiedAt:new Date()}
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>sessionUser,getCurrentUser:async()=>sessionUser}))
+    mock.module('@/lib/campus-access',()=>({accessUser:async()=>sessionUser,libraryAllowedForUser:async()=>true}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.equal(user.id,'student-qa');assert.ok(services.length>0)
+      return {context:{...context,programs:programs.map(program=>({...program,study:true,supervisor:null})),
+          staffFacts:{},grantStatus:'verified'},
+        binding:{actorId:'student-qa',role:'STUDENT',publicProgramIds:[],
+          enrolled:programs.map(program=>({programId:program.id,enrollmentId:'e-'+program.id})),
+          admissions:programs.map(program=>({programId:program.id,admissionId:'a-'+program.id})),
+          certificates:[]},minimalBinding:true}}}))
+    mock.module('@/lib/tuition-installments',()=>({getAdmissionTuitionPlan:async(id,bound)=>{
+      assert.equal(bound.scope.programId,id==='a-p2'?'p2':'p1')
+      return {admissionId:id,program:'برنامج مكرر',paidTuition:0,totalTuition:1000,
+        remainingTuition:id==='a-p2'?'465.00':'590.00'}}}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('عقل فهم واحد')){
+        const input=JSON.parse(opts.history[0].text),q=input.question
+        const d=(text,service,polarity='positive')=>({index:1,text,polarity,owner:'self',service,...(service==='today.tasks'?{scope:'account'}:{}),confidence:0.95})
+        const decisions=q.includes('بلا أقساط')
+          ?[d('كم قيمة فاتورتي','finance.invoices'),d('بلا أقساط','finance.installments','negative')]
+          :q.includes('بدون التقسيط')
+          ?[d('كم فاتورتي','finance.invoices'),d('بدون التقسيط','finance.installments','negative')]
+          :q.includes('دفعت الرسوم')?[d(q,'finance.invoices')]
+          :[d(q,'finance.installments')]
+        return JSON.stringify({decisions})
+      }
       if(opts.system.includes('مخطط دلالي')) return 'نص غير قابل للتحليل'
+      const frames=[...opts.history[0].text.matchAll(/(\\[\\[C[A-Za-z0-9]+:\\d+\\]\\])([\\s\\S]*?)(\\[\\[\\/C[A-Za-z0-9]+:\\d+\\]\\])/g)]
+      if(frames.length) return frames.map(f=>f[1]+'\\nحسب السجل المصرّح: '+
+        [...f[2].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join('؛ ')+'\\n'+f[3]).join('\\n')
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       return 'حسب السجل المصرّح: '+tokens.join('؛ ')+'.'
     }}))

@@ -3,13 +3,16 @@ test('bound exam order follows the displayed list, never current order or a repl
  const run=Bun.spawnSync([process.execPath,'-e',String.raw`
  import {mock} from 'bun:test'
  import assert from 'node:assert/strict'
- let enrollment='eb',refs=new Map(),version=0,changeDuring=false,failList=false,reads=[]
+ let enrollment='eb',refs=new Map(),version=0,changeDuring=false,failList=false,reads=[],understanding=0,supervisorReads=0
  const actor={id:'owner',role:'STUDENT',status:'ACTIVE',email:'qa@example.invalid',emailVerifiedAt:new Date()}
  const context={role:'STUDENT',name:'PRIVATE',programs:[{id:'a',title:'إدارة المشاريع',state:'active',study:true},{id:'b',title:'التدريب والقيادة',state:'active',study:true}],cards:[]}
  mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request,after:()=>{}}))
  mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
  mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:false,faq:[],instructions:''}),countCampus:async()=>null}))
- mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,_old,bind)=>{bind({actorId:'owner',role:'STUDENT',enrolled:[{programId:'a',enrollmentId:'ea'},{programId:'b',enrollmentId:enrollment}],admissions:[],publicProgramIds:[]});return {context,reply:{desk:q.desk,intent:'unknown',answer:'',actions:[]}}}}))
+ mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>{supervisorReads++;throw Error('supervisorRecords must not run in AI mode')}}))
+ mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+   assert.equal(user.id,'owner');assert.ok(services.length>0)
+   return {context,binding:{actorId:'owner',role:'STUDENT',enrolled:[{programId:'a',enrollmentId:'ea'},{programId:'b',enrollmentId:enrollment}],admissions:[],publicProgramIds:[]},minimalBinding:true}}}))
  mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>actor,getCurrentUser:async()=>actor,getVerifiedStudentCampusSession:async()=>({actorId:'owner',sessionId:'session-test'})}))
  const make=(id,title,remaining)=>({examId:id,unitId:id,programId:'b',kind:'UNIT',semester:1,title,attempts:{remaining,maximum:5,completed:5-remaining},status:'AVAILABLE',gradeReviewPending:false})
  mock.module('@/lib/campus-context',()=>({readCampusExamFacts:async(p,scope)=>{
@@ -26,6 +29,18 @@ test('bound exam order follows the displayed list, never current order or a repl
  }))
  mock.module('@/lib/db',()=>({db:{}}))
  mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+   if(opts.system.includes('عقل فهم واحد')){
+     understanding++
+     const input=JSON.parse(opts.history[0].text),q=input.question
+     assert.equal(input.askerRole,'STUDENT')
+     assert.doesNotMatch(JSON.stringify(opts),/private-e1|private-e2|QA امتحان واحد|QA امتحان اثنين|111\.00|qa@example\.invalid/)
+     const d=(text,service)=>({index:1,text,polarity:'positive',owner:'self',service,confidence:0.95})
+     const exams='شو امتحاناتي في برنامج التدريب والقيادة',invoice='كم فاتورتي في برنامج إدارة المشاريع؟'
+     const decisions=q===exams+'، و'+invoice?[d(exams,'exams.list'),d(invoice,'finance.invoices')]
+       :q.includes('فاتورتي')?[d(q,'finance.invoices')]
+        :[d(q,q.includes('محاولة')?'exams.attempts':'exams.list')]
+     return JSON.stringify({decisions})
+   }
    if(changeDuring)version++
    assert.doesNotMatch(JSON.stringify(opts),/private-e1|private-e2|QA امتحان واحد|QA امتحان اثنين|111.00/)
    const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
@@ -62,7 +77,7 @@ test('bound exam order follows the displayed list, never current order or a repl
  changeDuring=true
  const drift=await ask('شو امتحاناتي في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع؟')
  assert.deepEqual(drift.parts.map(p=>p.outcome),['unavailable','answer']);assert.doesNotMatch(drift.parts[0].answer,/QA امتحان/);assert.match(drift.parts[1].answer,/111.00/)
- assert.deepEqual(drift.parts[0].actions,[]);assert.equal(drift.examReference,undefined)
+ assert.deepEqual(drift.parts[0].actions,[]);assert.equal(drift.examReference,undefined);assert.equal(supervisorReads,0);assert.equal(understanding,7)
  `],{cwd:process.cwd(),stderr:'pipe'})
  if(run.exitCode)throw Error(run.stderr.toString())
  expect(run.stderr.toString().match(/phrasing_failed/g)).toHaveLength(2)

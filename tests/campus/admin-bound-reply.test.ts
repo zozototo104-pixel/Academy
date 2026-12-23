@@ -3,17 +3,17 @@ test('admin counts select the requested official fields and never imply another 
  const p=Bun.spawnSync([process.execPath,'-e',String.raw`
   import {mock} from 'bun:test'
   import assert from 'node:assert/strict'
-  let actor={id:'admin-a',role:'ADMIN',status:'ACTIVE',email:'qa@example.test'},calls=0
+  let actor={id:'admin-a',role:'ADMIN',status:'ACTIVE',email:'qa@example.test'},calls=0,understanding=0,supervisorReads=0
   let read=[]
   mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request,after:()=>{}}))
   mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
   mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:false,faq:[],instructions:''}),countCampus:async()=>null}))
   mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>actor,getCurrentUser:async()=>actor}))
-  mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,_old,bind)=>{
-    bind?.({actorId:actor.id,role:actor.role,publicProgramIds:[],enrolled:[],admissions:[]})
+  mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>{supervisorReads++;throw Error('supervisorRecords must not run in AI mode')}}))
+  mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+    assert.equal(user.id,actor.id);assert.deepEqual([...new Set(services)],['admin.transactions'])
     return {context:{role:actor.role,name:'QA Admin',admin:true,programs:[],cards:[],staffFacts:{}},
-      reply:{desk:q.desk,intent:'unknown',answer:'STALE ADMIN CARD',actions:[]}}
-  }}))
+      binding:{actorId:actor.id,role:actor.role,publicProgramIds:[],enrolled:[],admissions:[]},minimalBinding:true}}}))
   mock.module('@/lib/campus-admin-facts',()=>({
     readCampusAdminFields:async(fields,scope)=>{
       read.push(fields);assert.equal(scope.kind,'account');assert.equal(scope.actorId,actor.id)
@@ -22,6 +22,19 @@ test('admin counts select the requested official fields and never imply another 
     readCampusAdminFacts:async()=>{throw Error('must not read all queues')}
   }))
   mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+    if(opts.system.includes('عقل فهم واحد')){
+      understanding++
+      const input=JSON.parse(opts.history[0].text),q=input.question
+      assert.equal(input.askerRole,'ADMIN')
+      assert.doesNotMatch(JSON.stringify(opts),/STALE ADMIN|QA Admin|qa@example\.test/)
+      const d=(text,field)=>field?{index:1,text,polarity:'positive',owner:'self',service:'admin.transactions',field,confidence:0.95}
+        :{index:1,text,polarity:'unknown',owner:'unknown',confidence:0.95}
+      const table={
+        'كم فاتورة غير مسددة، وكم طالب نشط؟':[d('كم فاتورة غير مسددة','unpaidInvoices'),d('كم طالب نشط','activeStudents')],
+        'كم طالب غير نشط، وكم فاتورة غير مسددة؟':[d('كم طالب غير نشط'),d('كم فاتورة غير مسددة','unpaidInvoices')],
+      }
+      return JSON.stringify({decisions:table[q]??[d(q)]})
+    }
     calls++;const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
     return frames.map(f=>f[1]+'\nبحسب السجل '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join(' و')+'\n'+f[5]).join('\n')
   }}))
@@ -42,7 +55,7 @@ test('admin counts select the requested official fields and never imply another 
   assert.deepEqual(negative.parts.map(p=>p.outcome),['clarify','answer'])
   assert.match(negative.parts[1].answer,/17/);assert.doesNotMatch(negative.parts[0].answer,/24/)
   assert.deepEqual(read.at(-1),['unpaidInvoices']);assert.equal(calls,2)
-  const countBefore=read.length;assert.equal((await ask('كم طلب تمديد غير معلق؟')).outcome,'clarify');assert.equal(read.length,countBefore)
+  const countBefore=read.length;assert.equal((await ask('كم طلب تمديد غير معلق؟')).outcome,'clarify');assert.equal(read.length,countBefore);assert.equal(understanding,5);assert.equal(supervisorReads,0)
  `],{cwd:process.cwd(),stderr:'pipe'})
  if(p.exitCode)throw Error(p.stderr.toString())
  expect(p.exitCode).toBe(0)

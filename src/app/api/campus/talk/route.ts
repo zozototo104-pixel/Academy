@@ -183,6 +183,7 @@ export async function POST(request: NextRequest) {
         const indexSelectionLists=new Map<number,import('@/lib/campus-agent').CampusToolName[]>()
         const indexFields=new Map<number,string>()
         const indexToolFields=new Map<string,string>()
+        const indexToolScopes=new Map<string,'account'|'programme'|'public'>()
         const aiIndexSelections=new Set<number>()
         const indexBlocked=new Map<number,'excluded'|'clarify'>()
         const normalizeClause=(text:string)=>text.normalize('NFKC').replace(/[أإآٱ]/g,'ا')
@@ -244,6 +245,11 @@ export async function POST(request: NextRequest) {
             // A positive decision for one reference never deletes a
             // blocked decision for another reference in the same
             // segment. The planner treats that conflict as blocked.
+            if(decision.scope){
+              const priorScope=indexToolScopes.get(index+':'+decision.service)
+              if(priorScope&&priorScope!==decision.scope)indexBlocked.set(index,'clarify')
+              else indexToolScopes.set(index+':'+decision.service,decision.scope)
+            }
             if(decision.field){
               const priorField=indexToolFields.get(index+':'+decision.service)
               if(priorField&&priorField!==decision.field){
@@ -312,8 +318,8 @@ export async function POST(request: NextRequest) {
             const allowed=indexSelectionLists.get(sourceIndex)??[]
             const seen=new Set<string>()
             return clause.operations.every(operation=>{
-              if(!allowed.includes(operation.tool)||seen.has(operation.tool))return false
-              seen.add(operation.tool)
+              const operationKey=operation.tool+':'+(operation.ordinal??'');if(!allowed.includes(operation.tool)||seen.has(operationKey))return false
+              seen.add(operationKey)
               const invocation=plan.invocations.get(JSON.stringify(operation))
               if(!invocation||invocation.tool.name!==operation.tool)return false
               const expectedField=indexToolFields.get(sourceIndex+':'+operation.tool)
@@ -345,7 +351,7 @@ export async function POST(request: NextRequest) {
             aiPlanValidated=true
             if(probe!==orderedPlan)probe.registry.dispose()
           }else{
-          const next=planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:selected,fields:selectedFields,aiSelections:sharedSelections,indexSelections,indexSelectionLists,indexFields,indexToolFields,aiIndexSelections,indexBlocked,alternatives,verifiedSegments:probe.work.map(w=>w.segment)})
+          const next=planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:selected,fields:selectedFields,aiSelections:sharedSelections,indexSelections,indexSelectionLists,indexFields,indexToolFields,indexToolScopes,aiIndexSelections,indexBlocked,alternatives,verifiedSegments:probe.work.map(w=>w.segment)})
           if(next&&!next.overflow&&JSON.stringify(next.work.map(w=>w.text.original))===JSON.stringify(probe.work.map(w=>w.text.original))&&
             (!aiEnabled||finalOperationsMatchAllowlist(next))){
             if(probe!==orderedPlan)probe.registry.dispose()
@@ -1437,7 +1443,8 @@ export async function POST(request: NextRequest) {
           })().catch(()=>undefined)
         }
       }
-      return NextResponse.json({desk:query.desk,intent:'unknown',...visible,actions:[],contextAmbiguous:verified.length!==1||visible.outcome==='clarify',
+      const monitorReply=context.admin&&visible.outcome==='answer'?answerCampusQuestion(query,context):undefined
+      return NextResponse.json({desk:query.desk,intent:'unknown',...visible,actions:[],contextAmbiguous:verified.length!==1||visible.outcome==='clarify',...(monitorReply?.intent==='monitor'&&monitorReply.hallId?{hallId:monitorReply.hallId}:{}),
         ...(recordListVisible?{examReference:null,examReferenceReset:true}:visible.source==='ai'&&presentedLists.length?{examReference:issuedReference??null}:{}),
         ...(context.admin&&failureReason?{failureReason}:{})},{headers})
     }

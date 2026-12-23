@@ -39,7 +39,7 @@ test('own cohort date cannot be borrowed from a catalogue, another program or am
   expect(campusCohortLaunchFact({role:'GUEST',programs:[b]},'b').value).not.toContain(expected)
 })
 
-test('route: ambiguous amount is a successful clarification without provider call; exact cohort source survives noisy planner', () => {
+test('route: ambiguous amount is a successful clarification without composition call; exact cohort source survives noisy planner', () => {
   const result=Bun.spawnSync([process.execPath,'-e',String.raw`
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
@@ -54,11 +54,58 @@ test('route: ambiguous amount is a successful clarification without provider cal
     mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(req,q)=>({context:current,reply:{
       desk:q.desk,intent:'status',answer:'طلب الالتحاق في البرنامج الآخر، حالة القبول قيد المراجعة',actions:[]
     }})}))
+    mock.module('@/lib/auth',()=>{
+      const user=()=>current.role==='GUEST'?null:{
+        id:'actor-qa',role:current.role==='UNVERIFIED'||current.role==='DISABLED'?'STUDENT':current.role,
+        status:current.role==='DISABLED'?'DISABLED':'ACTIVE',email:'actor@example.test',
+        emailVerifiedAt:current.role==='UNVERIFIED'?null:new Date()}
+      return {getSessionUserForStatus:async()=>user(),getCurrentUser:async()=>user()}
+    })
+    mock.module('@/lib/campus-access',()=>({
+      accessUser:async()=>current.role==='GUEST'?null:{id:'actor-qa',role:current.role,status:'ACTIVE'},
+      libraryAllowedForUser:async()=>true}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.ok(services.length>0)
+      return {context:{...current,cards:[],staffFacts:{},grantStatus:'verified'},
+        binding:{actorId:user?.id??null,role:current.role,publicProgramIds:[],enrolled:[],
+          admissions:current.programs.map(pr=>({programId:pr.id,admissionId:'a-'+pr.id})),certificates:[]},
+        minimalBinding:true}}}))
+    mock.module('@/lib/campus-bound-cohort',()=>({
+      readBoundCohortLaunch:async scope=>{
+        assert.equal(scope.kind,'programme')
+        const program=current.programs.find(pr=>pr.id===scope.programId)
+        if(!program)return {status:'not_accessible'}
+        if(!program.cohortLaunch)return {status:'unavailable'}
+        return program.cohortLaunch
+      },
+      boundCohortLaunchToFacts:read=>{
+        const fact=(value,outcome)=>({type:'admission_cohort_launch',source:'official-cohort-reservation',
+          tool:{name:'admissions.cohort_launch'},value,outcome})
+        if(read.status==='not_accessible')return [fact('موعد الدفعة الشخصية غير متاح من جلستك الحالية.','denied')]
+        if(read.status==='unavailable')return [fact('تعذّر التحقق من موعد إطلاق دفعتك من السجل الرسمي.','unavailable')]
+        if(read.status==='ambiguous')return [fact('يظهر أكثر من طلب انتظار لهذا البرنامج؛ حدّد الطلب من السجل.','clarify')]
+        if(read.status==='none')return [fact('لا يظهر موعد إطلاق معتمد في طلبك الحالي.','empty')]
+        const date=new Date(read.startsAt)
+        return [fact('موعد إطلاق دفعتك المعتمد في حجزك الحالي: '+
+          new Intl.DateTimeFormat('ar',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Gaza'}).format(date)+
+          ' بتوقيت غزة.','answer')]
+      }}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>{throw Error('No public catalogue for a personal launch')},buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-      calls++; sent.push(JSON.stringify(opts))
+      sent.push(JSON.stringify(opts))
+      if(opts.system.includes('عقل فهم واحد')){
+        const input=JSON.parse(opts.history[0].text),q=input.question
+        if(['قديش ضايل؟','كم متبقي؟','شو صار فيها؟'].includes(q))
+          return JSON.stringify({decisions:[{index:1,text:q,polarity:'unknown',owner:'unknown',confidence:0.95}]})
+        return JSON.stringify({decisions:[{index:1,text:q,polarity:'positive',owner:'self',
+          service:'admissions.cohort_launch',confidence:0.95}]})
+      }
+      calls++
       if(opts.system.includes('مخطط دلالي'))
         return JSON.stringify({tools:[{name:'programs.catalog'},{name:'admissions.status'}],excluded:[]})
+      const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
+      if(frames.length)return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),
+        text:'الجواب من سجلك: '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join('؛ ')}))})
       return 'الجواب من سجلك: '+[...opts.history[0].text.matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join('؛ ')
     }}))
     const {POST}=await import('./src/app/api/campus/talk/route')
@@ -105,7 +152,8 @@ test('route: ambiguous amount is a successful clarification without provider cal
     const choose=await ask('admissions-officer','امتى بتنطلق دفعتي؟')
     assert.equal(choose.outcome,'clarify');assert.equal(calls,0)
     const base=await ask('admissions-officer','كم وقت لاطلاق الدفعة','p1')
-    assert.equal(base.source,'ai');assert.match(base.answer,/لا يظهر موعد إطلاق معتمد/)
+    assert.equal(base.source,'records');assert.equal(base.outcome,'empty')
+    assert.match(base.answer,/لا يظهر موعد إطلاق معتمد/)
     assert.doesNotMatch(base.answer,/هويتك|طلب الالتحاق|البرنامج الآخر|آخر QA شخصي/)
     const other=await ask('lecturer','قديش ضايل لتبلش دفعتنا؟','p2')
     assert.equal(other.source,'ai');assert.match(other.answer,/موعد إطلاق دفعتك المعتمد/)

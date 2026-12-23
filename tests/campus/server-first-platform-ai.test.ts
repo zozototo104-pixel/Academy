@@ -1,6 +1,6 @@
 import { expect,test } from 'bun:test'
 
-test('current platform service receives scoped official facts before its only call, with no tool requirement or parallel fallback',()=>{
+test('understanding precedes the scoped official read and composition receives its facts, with no tool requirement or parallel fallback',()=>{
   const p=Bun.spawnSync([process.execPath,'-e',String.raw`
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
@@ -9,7 +9,7 @@ test('current platform service receives scoped official facts before its only ca
       {id:'p2',title:'QA private match',state:'active',studyMode:'AI_SELF_STUDY'}
     ]
     const context={role:'STUDENT',name:'SYNTHETIC PRIVATE PERSON',programs,grantStatus:'verified',cards:[{programId:'p1',label:'مراجعة المنحة',href:'/apply?program=p1',title:'عرض منح عام منشور',detail:'متاح للتقديم'}]}
-    let events=[],calls=0,fail=false,readFail=false,enabled=true
+    let events=[],calls=0,understanding=0,fail=false,readFail=false,enabled=true
     mock.module('next/server',()=>({NextRequest:Request,NextResponse:Response}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:enabled,voice:false,faq:[]}),countCampus:async()=>{}}))
@@ -17,6 +17,17 @@ test('current platform service receives scoped official facts before its only ca
       const {answerCampusQuestion}=await import('./src/lib/campus-talk')
       return {context,reply:answerCampusQuestion(q,context,prev)}
     }}))
+    mock.module('@/lib/auth',()=>{const user={id:'student-qa',role:'STUDENT',status:'ACTIVE',
+      email:'student@example.test',emailVerifiedAt:new Date()}
+      return {getSessionUserForStatus:async()=>user,getCurrentUser:async()=>user}})
+    mock.module('@/lib/campus-access',()=>({accessUser:async()=>({id:'student-qa',role:'STUDENT',status:'ACTIVE'}),
+      libraryAllowedForUser:async()=>true}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.equal(user.id,'student-qa');assert.ok(services.length>0)
+      return {context,binding:{actorId:'student-qa',role:'STUDENT',publicProgramIds:['p1'],
+        enrolled:[{programId:'p2',enrollmentId:'e2'}],
+        admissions:[{programId:'p1',admissionId:'a1'},{programId:'p2',admissionId:'a2'}],certificates:[]},
+        minimalBinding:true}}}))
     mock.module('@/lib/campus-scholarship-facts',()=>({readCampusScholarshipFacts:async(program,coverage)=>{
       assert.equal(coverage,true);events.push('read:'+program)
       if(readFail)return {status:'unavailable'}
@@ -28,35 +39,47 @@ test('current platform service receives scoped official facts before its only ca
     mock.module('@/lib/campus-finance-facts',()=>({readCampusFinanceFacts:async()=>{throw Error('wrong reader')}}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      if(opts.system.includes('عقل فهم واحد')){
+        understanding++;events.push('understand')
+        const input=JSON.parse(opts.history[0].text),q=input.question
+        const d=(text,service,owner='self')=>({index:1,text,polarity:'positive',owner,service,confidence:0.95})
+        const decisions=q.startsWith('أي منح متوفرة')
+          ? [d('أي منح متوفرة عندكم','scholarships.offers','public'),d('منحتي بتغطي الفصل القادم','scholarships.status')]
+          : [d(q,'scholarships.status')]
+        return JSON.stringify({decisions})
+      }
       calls++;events.push('platform')
       assert.ok(events.some(e=>e.startsWith('read:')),'official read must precede AI')
       assert.ok(!opts.system.includes('مخطط دلالي'),'no planner')
       assert.equal(opts.tools,undefined)
       const payload=JSON.stringify({system:opts.system,history:opts.history})
-      assert.doesNotMatch(payload,/SYNTHETIC PRIVATE PERSON|QA private match|843|منحتي بتغطي/)
-      assert.match(opts.history[0].text,/ترتيب المعاني الآمن/)
+      assert.doesNotMatch(payload,/SYNTHETIC PRIVATE PERSON|QA private match|843/)
+      assert.match(opts.history[0].text,/سؤال صاحب الحساب كاملًا:/)
       if(fail)throw Error('platform router exhausted')
+      const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
+      if(frames.length)return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),
+        text:'من سجلك '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join('؛ ')}))})
       const tokens=[...opts.history[0].text.matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0])
       return 'من سجلك '+tokens.join('؛ ')
     }}))
     const {POST}=await import('./src/app/api/campus/talk/route')
     async function ask(question,programId,previous){
-      events=[];calls=0
+      events=[];calls=0;understanding=0
       const res=await POST(new Request('https://campus.invalid/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'finance-scholarships',question,programId,previous})}))
       assert.equal(res.status,200)
       return res.json()
     }
     const first='منحتي بتغطي الفصل الجاي؟'
     const a=await ask(first,'p1')
-    assert.deepEqual(events,['read:p1','platform']);assert.equal(calls,1)
+    assert.deepEqual(events,['understand','read:p1','platform']);assert.equal(calls,1);assert.equal(understanding,1)
     assert.equal(a.source,'ai');assert.match(a.answer,/منحة دراسية كاملة معتمدة/);assert.match(a.answer,/لاحقة.*نفس الطلب/);assert.doesNotMatch(a.answer,/843/)
     const b=await ask('هل تستمر منحتي للفصل القادم؟','p2')
-    assert.deepEqual(events,['read:p2','platform']);assert.equal(b.source,'ai')
+    assert.deepEqual(events,['understand','read:p2','platform']);assert.equal(b.source,'ai')
     assert.match(b.answer,/لا توجد.*منحة دراسية كاملة/);assert.match(b.answer,/843.00/);assert.match(b.answer,/ليس مبلغ فصل/)
     const next=await ask('وكم ضايل عليّ منها؟','p2',first)
-    assert.deepEqual(events,['read:p2','platform']);assert.equal(next.source,'ai');assert.match(next.answer,/843.00/)
+    assert.deepEqual(events,['understand','read:p2','platform']);assert.equal(next.source,'ai');assert.match(next.answer,/843.00/)
     const publicAndPersonal=await ask('أي منح متوفرة عندكم ومنحتي بتغطي الفصل القادم؟','p1')
-    assert.deepEqual(events,['read:p1','platform']);assert.equal(publicAndPersonal.source,'ai')
+    assert.deepEqual(events,['understand','read:p1','platform']);assert.equal(publicAndPersonal.source,'ai')
     assert.match(publicAndPersonal.answer,/عرض منح عام منشور/)
     assert.match(publicAndPersonal.answer,/منحة دراسية كاملة معتمدة/)
     assert.doesNotMatch(publicAndPersonal.answer,/843/)
@@ -71,7 +94,9 @@ test('current platform service receives scoped official facts before its only ca
     fail=true
     const failed=await ask(first,'p1')
     assert.equal(calls,1);assert.equal(failed.outcome,'unavailable');assert.equal(failed.source,'records')
-    assert.doesNotMatch(failed.answer,/QA private match|منحة دراسية كاملة معتمدة/)
+    assert.match(failed.answer,/تعذّرت صياغة جواب الذكاء/)
+    assert.match(failed.answer,/المعلومات التالية من السجل الرسمي، وليست جوابًا مصاغًا بالذكاء/)
+    assert.doesNotMatch(failed.answer,/SYNTHETIC PRIVATE PERSON/)
     enabled=false
     const disabled=await ask(first,'p1')
     assert.equal(calls,0);assert.equal(disabled.outcome,'unavailable')

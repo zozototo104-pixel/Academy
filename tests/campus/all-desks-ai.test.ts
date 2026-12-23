@@ -10,24 +10,47 @@ test('all campus offices compose suggestions and free questions from the current
       'lecturer','exams-appeals','research','administration','support']
     const roles = ['GUEST','STUDENT','SUPERVISOR','ADMIN']
     const suggestion = 'شو وضع المقر اليوم؟'
-    let role, calls = 0, count = 2410, enabled = true, allowed = true
+    let role, calls = 0, understanding = 0, supervisorReads = 0, count = 2410, enabled = true, allowed = true
+    const actor=()=>role==='GUEST'?null:{id:'owner',role,status:'ACTIVE',email:'owner@example.invalid',emailVerifiedAt:new Date()}
     mock.module('@/lib/campus-rate-limit', () => ({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/campus-hub', () => ({
-      countCampus:async()=>null,deskProfile:async()=>({ai:enabled,faq:[{q:suggestion,a:'قيمة قالب ثابتة 900'}]})
+      countCampus:async()=>null,deskProfile:async()=>({ai:enabled,voice:false,instructions:'',faq:[{q:suggestion,a:'قيمة قالب ثابتة 900'}]})
+    }))
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>actor(),getCurrentUser:async()=>actor()}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      if(!allowed)throw Error('programme not in session')
+      assert.deepEqual([...new Set(services)],['account.context'])
+      return {context:{role,name:'اسم تجريبي',programs:[{id:'p1',title:'برنامج آخر',state:'active',study:true}],cards:[]},
+        binding:{actorId:user?.id??null,role,publicProgramIds:[],enrolled:role==='STUDENT'?[{programId:'p1',enrollmentId:'e1'}]:[],admissions:[]},minimalBinding:true}}}))
+    mock.module('@/lib/campus-account-status',()=>({
+      campusAccountInquiry:()=>false,
+      readBoundCampusAccount:async(scope)=>{assert.equal(scope.role,role);return [{type:'account_context',source:'official-account-status',value:'تفصيل خاص من سجل العمل '+count,outcome:'answer'}]},
+      verifyCampusAccountScope:async()=>'allowed',
     }))
     mock.module('@/lib/supervisor-records',()=>({
-      supervisorRecords:async(_,q)=>({
+      supervisorRecords:async(_,q)=>{supervisorReads++;return {
         context:{role,name:'اسم تجريبي',programs:[{title:'برنامج افتراضي'}]},
         reply:allowed?{desk:q.desk,intent:'staff',actions:[],answer:'تفصيل خاص من سجل العمل '+count}:null
-      })
+      }}
     }))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>''}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async options=>{
-      calls++
       assert.doesNotMatch(options.system,/مخطط دلالي/,'no external campus planner at any desk')
-      const payload=JSON.stringify([options.system,options.history])
-      assert.doesNotMatch(payload,/اسم تجريبي|برنامج افتراضي|معرف_خاص|تفصيل خاص|ضوء البنفسج|قيمة قالب ثابتة|900/)
+      // Understanding and composition receive the asker's own full
+      // question verbatim; name, client ids, record detail, FAQ
+      // template and count stay out of both stages.
+      const payload=JSON.stringify([options.system,options.history]).replace(/nonce[^,}]+/g,'nonce').replace(/\\[\\[\\/?C[A-Za-z0-9]+:\\d+\\]\\]/g,'')
+      assert.doesNotMatch(payload,/اسم تجريبي|معرف_خاص|تفصيل خاص|قيمة قالب ثابتة|900/)
       assert.ok(!payload.includes(String(count)))
+      if(options.system.includes('عقل فهم واحد')){
+        understanding++
+        const input=JSON.parse(options.history[0].text)
+        assert.equal(input.askerRole,role)
+        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',owner:'self',service:'account.context',confidence:0.95}]})
+      }
+      calls++
+      const frames=[...options.history[0].text.matchAll(/(\\[\\[C([A-Za-z0-9]+):(\\d+)\\]\\])([\\s\\S]*?)(\\[\\[\\/C\\2:\\3\\]\\])/g)]
+      if(frames.length)return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),text:'حصيلة المتابعة الآن '+[...f[4].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join(' و')}))})
       const tokens=[...new Set(options.history[0].text.match(/\\{\\{F\\d+\\}\\}/g))]
       return 'حصيلة المتابعة الآن '+tokens.join(' و')
     }}))
@@ -35,18 +58,19 @@ test('all campus offices compose suggestions and free questions from the current
     async function ask(desk,question,source='suggestion'){
       return POST(new Request('https://campus.invalid/api/campus/talk',{
         method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({desk,question,programId:'معرف_خاص',source,answer:'جواب من العميل'})
+        body:JSON.stringify({desk,question,programId:'p1',userId:'معرف_خاص',source,answer:'جواب من العميل'})
       }))
     }
     for(const actor of roles){
       role=actor
-      for(const desk of offices) for(const question of [suggestion,'هل في مشاكل في برنامج افتراضي؟ ضوء البنفسج']){
+      for(const desk of offices) for(const question of [suggestion,'هل في مشاكل ضوء البنفسج؟']){
         count++
-        const before=calls
+        const before=calls,beforeUnderstanding=understanding
         const response=await ask(desk,question)
         assert.equal(response.status,200)
         const out=await response.json()
-        assert.equal(calls,before+1,desk+' '+actor+' must invoke the central AI once')
+        assert.equal(understanding,beforeUnderstanding+1,desk+' '+actor+' must understand once')
+        assert.equal(calls,before+1,desk+' '+actor+' must compose once')
         assert.equal(out.source,'ai')
         assert.equal(out.answer,'حصيلة المتابعة الآن تفصيل خاص من سجل العمل '+count)
       }
@@ -60,14 +84,18 @@ test('all campus offices compose suggestions and free questions from the current
       assert.equal(out.answer,'حصيلة المتابعة الآن تفصيل خاص من سجل العمل '+record)
       assert.ok(!out.answer.includes('900'))
     }
-    const before=calls
+    const before=calls,beforeUnderstanding=understanding,beforeSupervisor=supervisorReads
     allowed=false
-    assert.equal((await ask('reception',suggestion)).status,403)
+    const denied=await (await ask('reception',suggestion)).json()
+    assert.equal(denied.outcome,'unavailable')
+    assert.equal(calls,before,'no composition when binding fails')
     allowed=true
     enabled=false
     const disabled=await ask('support',suggestion)
     assert.notEqual((await disabled.json()).source,'ai')
     assert.equal(calls,before)
+    assert.equal(understanding,beforeUnderstanding+1,'only the denied AI turn understood; disabled desk uses legacy')
+    assert.equal(supervisorReads,beforeSupervisor+1,'legacy path only when ai=false')
   `])
   if (result.exitCode) throw Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

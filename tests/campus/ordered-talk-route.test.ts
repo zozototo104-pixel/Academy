@@ -105,7 +105,7 @@ test('actual talk route executes bound independent clauses in order, calls platf
   // question order, text copied exactly from the clause (including
   // its named programme), before any reader or composition.
   const decide=(question,previous)=>{
-    const d=(text,service,polarity='positive')=>({index:1,text,polarity,owner:'self',...(service?{service}:{}),confidence:0.95})
+    const d=(text,service,polarity='positive')=>({index:1,text,polarity,owner:'self',...(service?{service}:{}),...(service==='today.tasks'?{scope:/برنامج/.test(text)?'programme':'account'}:{}),confidence:0.95})
     const invA='كم فاتورتي في برنامج إدارة المشاريع والقيادة'
     const admB='شو صار بقبولي في برنامج التدريب والقيادة'
     const table={

@@ -37,7 +37,7 @@ export type CampusOrderedInvocation={operation:CampusSourceOperation;query:Quest
 // run merges, so every index-keyed read must use sourceIndex.
 type IndexedSegment=CampusRequestSegment&{sourceIndex:number}
 const sourceKey=(segment:IndexedSegment)=>segment.sourceIndex+1
-export function planCampusOrderedRequest(query:Question,context:CampusContext,binding:CampusReadBinding|undefined,deadlineMs:number,previous?:string,semantic?:{includeUnresolved?:boolean;selections?:ReadonlyMap<string,CampusToolName>;fields?:ReadonlyMap<string,string>;aiSelections?:ReadonlySet<string>;indexSelections?:ReadonlyMap<number,CampusToolName>;indexFields?:ReadonlyMap<number,string>;aiIndexSelections?:ReadonlySet<number>;indexBlocked?:ReadonlyMap<number,'excluded'|'clarify'>;indexSelectionLists?:ReadonlyMap<number,readonly CampusToolName[]>;indexToolFields?:ReadonlyMap<string,string>;alternatives?:ReadonlyMap<string,readonly CampusToolName[]>;verifiedSegments?:readonly (CampusRequestSegment&{sourceIndex?:number})[]}){
+export function planCampusOrderedRequest(query:Question,context:CampusContext,binding:CampusReadBinding|undefined,deadlineMs:number,previous?:string,semantic?:{includeUnresolved?:boolean;selections?:ReadonlyMap<string,CampusToolName>;fields?:ReadonlyMap<string,string>;aiSelections?:ReadonlySet<string>;indexSelections?:ReadonlyMap<number,CampusToolName>;indexFields?:ReadonlyMap<number,string>;aiIndexSelections?:ReadonlySet<number>;indexBlocked?:ReadonlyMap<number,'excluded'|'clarify'>;indexSelectionLists?:ReadonlyMap<number,readonly CampusToolName[]>;indexToolFields?:ReadonlyMap<string,string>;indexToolScopes?:ReadonlyMap<string,'account'|'programme'|'public'>;alternatives?:ReadonlyMap<string,readonly CampusToolName[]>;verifiedSegments?:readonly (CampusRequestSegment&{sourceIndex?:number})[]}){
   if(!binding||context.role!==binding.role)return undefined
   const owned=context.programs??[]
   const published=context.cards.filter(c=>c.label==='فتح طلب الالتحاق'&&c.programId&&c.href.startsWith('/apply?program='))
@@ -146,7 +146,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
   }
   const toolsFor=(segment:IndexedSegment,operationText:string):CampusToolCall[]=>{
     const aiList=semantic?.indexSelectionLists?.get(sourceKey(segment))?.filter(tool=>boundPilot.has(tool))
-    if(aiList?.length&&segment.state==='resolved')return aiList.map(name=>({name}))
+    if(aiList?.length&&segment.state==='resolved')return aiList.flatMap(name=>{const ordinalTools=lookup(operationText).filter(t=>t.name===name&&t.ordinal);return ordinalTools.length?ordinalTools:[{name}]})
     const candidates=isAlternative(operationText)
     if(candidates&&segment.state==='resolved'&&candidates.some(name=>name===segment.operation))return candidates.map(name=>({name}))
     if(segment.operation&&boundPilot.has(segment.operation as CampusToolName)&&(semantic?.indexSelections?.get(sourceKey(segment))??semantic?.selections?.get(operationText))===segment.operation&&(semantic.verifiedSegments||segment.evidence.includes('context-unit')))return [{name:segment.operation as CampusToolName}]
@@ -242,11 +242,27 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
       // programme or another person's record. Library uses publication
       // programme as a filter, not a student's enrolment entitlement.
       const agenda=tool.name==='today.tasks'
-      const programmeAgenda=agenda&&(named.length>0||agendaUsesProgramme(text.operation))
+      const semanticScope=semantic?.indexToolScopes?.get(sourceIndex+':'+tool.name)
+      if(semanticScope==='public'&&!publicTools.has(tool.name)){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
+      if(semanticScope&&semanticScope!=='public'&&publicTools.has(tool.name)){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
+      // An explicitly other programme («برنامجي الثاني») is not the
+      // selected programme and not the whole account: clarify, no reader.
+      if(agenda&&!named.length&&/(?:برنامجي|هذا البرنامج|البرنامج)\s+(?:الثاني|الثانيه|الاخر)(?=\s|$)/.test(text.operation)){
+        immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}
+      }
+      // AI already selected today.tasks for this clause. A this-programme
+      // reference in it (including attached forms such as «بهذا البرنامج»,
+      // which the standalone-agenda suffix grammar does not recognise)
+      // scopes the reader to the explicitly selected programme: the
+      // registry then denies an unowned programme instead of silently
+      // falling back to the whole account agenda, and an owned programme
+      // reader stays restricted to that programme.
+      const programmeAgenda=agenda&&semanticScope!=='account'&&(semanticScope==='programme'||named.length>0||agendaUsesProgramme(text.operation)||agendaUsesProgramme(query.question,previous?[previous]:[])||
+        /(?:^|\s)(?:في |ضمن |على |[بل])?(?:للبرنامج|هالبرنامج|هذا البرنامج|هادا البرنامج|البرنامج الحالي|البرنامج المحدد|البرنامج المختار|البرنامج|برنامجي)(?!\s+(?:الثاني|الثانيه|الاخر))(?=\s|$)/.test(text.operation))
       const transcriptAccount=tool.name==='academic-record.transcript'&&/كل برامجي|جميع برامجي|السجل بالكامل|سجلي الكامل|سجل كل البرامج/.test(text.operation)
       const identitySymbols=identity?projectCampusLanguage(text.operation).parts.flatMap(part=>part.symbols):[]
       const identityProgramme=identity&&(named.length>0||/(?:برنامجي|هذا البرنامج|البرنامج المحدد)/.test(text.operation)||identitySymbols.includes('DURATION')&&identitySymbols.includes('STUDY'))
-      const accountOnly=directorProcedure||identity&&!identityProgramme||transcriptAccount||tool.name==='support.status'||tool.name==='admin.transactions'||meetingKind==='personal'||meetingKind==='all'&&!meetingsProgramme||agenda&&!programmeAgenda
+      const accountOnly=semanticScope==='account'||directorProcedure||identity&&!identityProgramme||transcriptAccount||tool.name==='support.status'||tool.name==='admin.transactions'||meetingKind==='personal'||meetingKind==='all'&&!meetingsProgramme||agenda&&!programmeAgenda
       if(accountOnly&&(named.length||meetingKind==='personal'&&meetingsProgramme)){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
       const staffScope=tool.name==='supervisor.students'
       if(tool.name==='reviews.status'&&context.role!=='STUDENT'){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
@@ -263,7 +279,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
       if(staffScope&&explicitStaffProgram&&(!target||campusSupervisorCountFields(text.operation).includes('pendingOfficeRequests'))){
         immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}
       }
-      if(((programmeAgenda||meetingsProgramme||identityProgramme)&&!target)||!isPublic&&!accountOnly&&!isLibrary&&(!meetingKind||meetingKind==='advisor')&&!target&&owned.length>1){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
+      if(((programmeAgenda||meetingsProgramme||identityProgramme||semanticScope==='programme')&&!target)||!isPublic&&!accountOnly&&!isLibrary&&(!meetingKind||meetingKind==='advisor')&&!target&&owned.length>1){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
       if(isLibrary&&target&&!binding.publicProgramIds.includes(target)&&!owned.some(p=>p.id===target)){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
       if(publicIdentity&&target){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
       if(isPublic&&!isLibrary&&target&&!binding.publicProgramIds.includes(target)){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}

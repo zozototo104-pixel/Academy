@@ -69,13 +69,13 @@ test('talk route order is session, AI understanding of original text, authorized
         if (currentQuestion.includes('سقوط المزود')) throw Error('provider unavailable')
         if (currentQuestion === 'شو المطلوب مني هلا؟ شو المطلوب مني هلا؟')
           return JSON.stringify({ decisions:[
-            { index:1, text:'شو المطلوب مني هلا؟', polarity:'positive', owner:'self', service:'today.tasks', confidence:0.95 },
-            { index:1, text:'شو المطلوب مني هلا؟', polarity:'negative', owner:'self', service:'today.tasks', confidence:0.95 },
+            { index:1, text:'شو المطلوب مني هلا؟', polarity:'positive', owner:'self', service:'today.tasks', scope:'account', confidence:0.95 },
+            { index:1, text:'شو المطلوب مني هلا؟', polarity:'negative', owner:'self', service:'today.tasks', scope:'account', confidence:0.95 },
           ]})
         if (currentQuestion === 'ما تعرض المطلوب مني هلا؟ شو المطلوب مني هلا؟')
           return JSON.stringify({ decisions:[
-            { index:1, text:'ما تعرض المطلوب مني هلا؟', polarity:'negative', owner:'self', service:'today.tasks', confidence:0.95 },
-            { index:1, text:'شو المطلوب مني هلا؟', polarity:'positive', owner:'self', service:'today.tasks', confidence:0.95 },
+            { index:1, text:'ما تعرض المطلوب مني هلا؟', polarity:'negative', owner:'self', service:'today.tasks', scope:'account', confidence:0.95 },
+            { index:1, text:'شو المطلوب مني هلا؟', polarity:'positive', owner:'self', service:'today.tasks', scope:'account', confidence:0.95 },
           ]})
         if (currentQuestion.includes('ما تعرض التماس'))
           return JSON.stringify({ decisions:[{ index:1, text:currentQuestion, polarity:'negative', owner:'self', service:'reviews.status', confidence:0.95 }]})
@@ -87,7 +87,7 @@ test('talk route order is session, AI understanding of original text, authorized
           return JSON.stringify({ decisions:[{ index:1, text:currentQuestion, polarity:'positive', owner:'self', service:'today.tasks', actorId:'owner', confidence:0.95 }]})
         return JSON.stringify({ decisions:[{
           index:1, text:currentQuestion, polarity:'positive', owner:'self',
-          service:'today.tasks', confidence:0.95,
+          service:'today.tasks', scope:'account', confidence:0.95,
         }]})
       }
       events.push('compose')
@@ -222,11 +222,11 @@ test('rebuild failure or segmentation change never executes the raw plan, and sa
         const input = JSON.parse(opts.history[0].text)
         if (input.question === 'شو علي اليوم، بلا فاتورة')
           return JSON.stringify({ decisions:[
-            { index:1, text:'شو علي اليوم', polarity:'positive', owner:'self', service:'today.tasks', confidence:0.95 },
+            { index:1, text:'شو علي اليوم', polarity:'positive', owner:'self', service:'today.tasks', scope:'account', confidence:0.95 },
             { index:1, text:'بلا فاتورة', polarity:'negative', owner:'self', service:'finance.invoices', confidence:0.95 },
           ]})
         assert.equal(input.question,'شو علي اليوم؟')
-        const positive = { index:1, text:'شو علي اليوم؟', polarity:'positive', owner:'self', service:'today.tasks', confidence:0.95 }
+        const positive = { index:1, text:'شو علي اليوم؟', polarity:'positive', owner:'self', service:'today.tasks', scope:'account', confidence:0.95 }
         const blocked = { index:1, text:'علي اليوم', polarity:'unknown', owner:'unknown', confidence:0.95 }
         return JSON.stringify({ decisions: mode === 'conflict-blocked-first' ? [blocked,positive] : [positive,blocked] })
       }
@@ -332,7 +332,7 @@ test('malformed desk profile fails closed before any read and final operations m
         understanding++
         const input = JSON.parse(opts.history[0].text)
         return JSON.stringify({ decisions:[
-          { index:1, text:input.question, polarity:'positive', owner:'self', service:'today.tasks', confidence:0.95 },
+          { index:1, text:input.question, polarity:'positive', owner:'self', service:'today.tasks', scope:'account', confidence:0.95 },
         ]})
       }
       compose++

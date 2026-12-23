@@ -3,6 +3,7 @@ import { expect, test } from 'bun:test'
 test('catalog returns public open study programmes only and separates denial from empty results', () => {
   const p = Bun.spawnSync([process.execPath, '-e', String.raw`
     import { mock } from 'bun:test'
+    mock.module('@prisma/client',()=>({Prisma:{JsonNull:null,DbNull:null},PrismaClient:class{}}))
     import assert from 'node:assert/strict'
     let failed=false,long=false,empty=false,spec
     const normal={slug:'published',titleAr:'برنامج منشور',titleEn:null,category:'DIPLOMA',
@@ -41,6 +42,7 @@ test('catalog returns public open study programmes only and separates denial fro
 test('catalog exposes only published USD fees and training hours, not guessed duration', () => {
   const p = Bun.spawnSync([process.execPath, '-e', String.raw`
     import { mock } from 'bun:test'
+    mock.module('@prisma/client',()=>({Prisma:{JsonNull:null,DbNull:null},PrismaClient:class{}}))
     import assert from 'node:assert/strict'
     const row={slug:'public',titleAr:'متاح',titleEn:null,category:'DIPLOMA',
       credentialType:null,active:true,registrationStatus:'OPEN',admissionRules:{private:'do not copy'}}
@@ -66,6 +68,7 @@ test('catalog exposes only published USD fees and training hours, not guessed du
 test('catalog reads the published duration only when the public profile shows it', () => {
   const p = Bun.spawnSync([process.execPath, '-e', String.raw`
     import { mock } from 'bun:test'
+    mock.module('@prisma/client',()=>({Prisma:{JsonNull:null,DbNull:null},PrismaClient:class{}}))
     import assert from 'node:assert/strict'
     const row={slug:'public',titleAr:'متاح',titleEn:null,category:'MASTERS',
       credentialType:null,active:true,registrationStatus:'OPEN',price:null,hours:72}
@@ -88,6 +91,7 @@ test('catalog reads the published duration only when the public profile shows it
 test('requested public requirements are read only for open visible programmes', () => {
   const p = Bun.spawnSync([process.execPath, '-e', String.raw`
     import { mock } from 'bun:test'
+    mock.module('@prisma/client',()=>({Prisma:{JsonNull:null,DbNull:null},PrismaClient:class{}}))
     import assert from 'node:assert/strict'
     const row={slug:'open',titleAr:'مفتوح',titleEn:null,category:'MASTERS',credentialType:null,
       active:true,registrationStatus:'OPEN',admissionRules:{minAge:22,customRules:'not in the typed result'}}
@@ -107,6 +111,7 @@ test('requested public requirements are read only for open visible programmes', 
 test('targeted public catalogue finds programmes beyond its cap and keeps both sides of a comparison', () => {
   const p = Bun.spawnSync([process.execPath, '-e', String.raw`
     import { mock } from 'bun:test'
+    mock.module('@prisma/client',()=>({Prisma:{JsonNull:null,DbNull:null},PrismaClient:class{}}))
     import assert from 'node:assert/strict'
     const row={titleEn:null,category:'DIPLOMA',credentialType:null,active:true,registrationStatus:'OPEN',admissionRules:{}}
     mock.module('@/lib/db',()=>({db:{program:{findMany:async () => [
@@ -130,6 +135,7 @@ test('targeted public catalogue finds programmes beyond its cap and keeps both s
 test('a qualified search never confuses the same specialization across degrees', () => {
   const p = Bun.spawnSync([process.execPath, '-e', String.raw`
     import { mock } from 'bun:test'
+    mock.module('@prisma/client',()=>({Prisma:{JsonNull:null,DbNull:null},PrismaClient:class{}}))
     import assert from 'node:assert/strict'
     const row={titleAr:'الإدارة المالية',titleEn:null,credentialType:null,active:true,registrationStatus:'OPEN',admissionRules:{}}
     mock.module('@/lib/db',()=>({db:{program:{findMany:async () => [
@@ -151,6 +157,7 @@ test('a qualified search never confuses the same specialization across degrees',
 test('a named category is filtered before the cap so its thirteenth row still arrives', () => {
   const p = Bun.spawnSync([process.execPath, '-e', String.raw`
     import { mock } from 'bun:test'
+    mock.module('@prisma/client',()=>({Prisma:{JsonNull:null,DbNull:null},PrismaClient:class{}}))
     import assert from 'node:assert/strict'
     const row={titleEn:null,credentialType:null,active:true,registrationStatus:'OPEN',admissionRules:{}}
     mock.module('@/lib/db',()=>({db:{program:{findMany:async () => [

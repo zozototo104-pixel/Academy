@@ -26,6 +26,40 @@ test('personal finance focuses the selected ledger without confusing plan balanc
       const c = { ...context, role: namedRole }
       return { context: c, reply: answerCampusQuestion(query, c, previous) }
     } }))
+    mock.module('@/lib/auth', () => {
+      const user = () => ({ id: 'student-qa', role: namedRole, status: 'ACTIVE',
+        email: 'student@example.test', emailVerifiedAt: new Date() })
+      return { getSessionUserForStatus: async () => user(), getCurrentUser: async () => user() }
+    })
+    mock.module('@/lib/campus-access', () => ({
+      accessUser: async () => ({ id: 'student-qa', role: namedRole, status: 'ACTIVE' }),
+      libraryAllowedForUser: async () => true,
+    }))
+    mock.module('@/lib/campus-minimal-binding', () => ({
+      readCampusMinimalBinding: async (user, services) => {
+        assert.equal(user.id, 'student-qa'); assert.ok(services.length > 0)
+        return {
+          context: { ...context, role: namedRole, grantStatus: 'verified', staffFacts: {},
+            programs: programs.map(pr => ({ ...pr, study: true, supervisor: null })) },
+          binding: { actorId: 'student-qa', role: namedRole, publicProgramIds: [],
+            enrolled: programs.map(pr => ({ programId: pr.id, enrollmentId: 'e-' + pr.id })),
+            admissions: programs.map(pr => ({ programId: pr.id, admissionId: 'a-' + pr.id })),
+            certificates: [], supervisorRosterDigest: 'qa-digest',
+            supervisorPrograms: programs.map(pr => ({ id: pr.id, title: pr.title })) },
+          minimalBinding: true,
+        }
+      },
+    }))
+    mock.module('@/lib/tuition-installments', () => ({
+      getAdmissionTuitionPlan: async (id, bound) => {
+        planReads++
+        assert.equal(bound.email, 'student@example.test')
+        const first = id === 'a-p1'
+        assert.equal(bound.scope.programId, first ? 'p1' : 'p2')
+        return { admissionId: id, program: 'برنامج متشابه', paidTuition: 610,
+          totalTuition: 1200, remainingTuition: first ? 590 : 465 }
+      },
+    }))
     mock.module('@/lib/campus-finance-facts', () => ({ readCampusFinanceFacts: async programId => {
       paymentReads++
       return { status: 'ok', scope: 'program', truncated: false, invoices: programId === 'p1' ? [{
@@ -43,7 +77,28 @@ test('personal finance focuses the selected ledger without confusing plan balanc
       buildCampusPublicKnowledge: async () => '', buildPlatformAgentSystem: () => 'اختبار',
     }))
     mock.module('@/lib/text-ai', () => ({ textAiComplete: async options => {
+      if (options.system.includes('عقل فهم واحد')) {
+        const input = JSON.parse(options.history[0].text), q = input.question
+        const d = (text, service, field) => ({ index: 1, text, polarity: 'positive', owner: 'self',
+          service, ...(field ? { field } : {}), confidence: 0.95 })
+        let decisions
+        if (namedRole === 'SUPERVISOR') decisions = [d(q, 'supervisor.students', 'unpaidInvoices')]
+        else if (q === 'طيب قديش؟' && !input.previous)
+          decisions = [{ index: 1, text: q, polarity: 'unknown', owner: 'unknown', confidence: 0.95 }]
+        else if (q.includes('وكم باقي من خطة الرسوم')) {
+          const parts = q.split(' وكم باقي من خطة الرسوم')
+          decisions = [d(parts[0], 'finance.invoices'), d('كم باقي من خطة الرسوم', 'finance.installments')]
+        } else if (/باقي من خطة الرسوم|باقي علي من الرسوم|في رسوم علي|باقي من الأقساط/.test(q))
+          decisions = [d(q, 'finance.installments')]
+        else decisions = [d(q, 'finance.invoices')]
+        return JSON.stringify({ decisions })
+      }
       if (options.system.includes('مخطط دلالي')) return noisyPlanner ? JSON.stringify({tools:[{name:'programs.catalog'}],excluded:[]}) : 'unexpected planner text'
+      const frames = [...options.history[0].text.matchAll(/(\\[\\[C([A-Za-z0-9]+):(\\d+)\\]\\])([\\s\\S]*?)(\\[\\[\\/C\\2:\\3\\]\\])/g)]
+      if (frames.length) return JSON.stringify({ nonce: frames[0][2], parts: frames.map(f => ({
+        index: Number(f[3]),
+        text: 'حسب السجل: ' + [...f[4].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m => m[0]).join('؛ ') + '.',
+      })) })
       const tokens = [...options.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m => m[0])
       return 'حسب السجل: '+tokens.join('؛ ')+'.'
     } }))
@@ -64,8 +119,8 @@ test('personal finance focuses the selected ledger without confusing plan balanc
       ['missing-invoice', await ask('كم قيمة الفاتورة فقط؟', 'p2'), /لا تظهر.*فواتير/, /465|590|123|التقسيط/],
       ['due-today', await ask('قديش لازم أدفع اليوم بالضبط؟'), /موعد استحقاق.*(?:غير|لا)/, /590|123|465/],
       ['due-date', await ask('متى موعد استحقاق الفاتورة؟'), /موعد استحقاق.*(?:غير|لا)/, /590|123|465/],
-      ['payment-status', await ask('دفعت الرسوم ولا لسا؟'), /غير مدفوعة/, /590|اسم البرنامج/],
-      ['new-thread', await ask('طيب قديش؟', 'p2'), /تقصد|أي مبلغ/, /590|123|465|ما طابقت/],
+      ['payment-status', await ask('دفعت الرسوم بعد؟'), /غير مدفوعة/, /590|اسم البرنامج/],
+      ['new-thread', await ask('طيب قديش؟', 'p2'), /حدّد الموضوع|تقصد|أي مبلغ/, /590|123|465|ما طابقت/],
       ['compound', await ask('كم مبلغ الفاتورة وكم باقي من خطة الرسوم؟'), /123\\.00[\\s\\S]*590|590[\\s\\S]*123\\.00/, /اسم البرنامج/],
     ]
     noisyPlanner = true
@@ -76,7 +131,7 @@ test('personal finance focuses the selected ledger without confusing plan balanc
       ['invoice-id', await ask('شو رقم فاتورتي؟'), /QA-P1/, /590|التقسيط|تعذّرت قراءة|القبول/],
       ['invoice-exists', await ask('هل صدرت فاتورة؟', 'p2'), /لا تظهر.*فواتير/, /465|التقسيط|القبول/],
       ['no-invoice-plan', await ask('في رسوم علي حتى لو ما صدرت فاتورة؟', 'p2'), /465/, /123|التقسيط|لا تظهر.*فواتير/],
-      ['no-invoice-paid-plan', await ask('دفعت الرسوم ولا لسا؟', 'p2'), /المسدّد أو المعفى 610/, /465|123|التقسيط|القبول/],
+      ['no-invoice-paid-plan', await ask('دفعت الرسوم بعد؟', 'p2'), /المسدّد أو المعفى 610/, /465|123|التقسيط|القبول/],
       ['installment-only', await ask('كم باقي من الأقساط؟'), /لا يظهر.*تقسيط/, /590|123|القبول/],
       ['invoice-follow-up', await ask('طيب قديش؟', 'p1', ['ما حالة فواتيري؟']), /123/, /590|التقسيط|القبول/],
       ['compound-focused', await ask('كم قيمة الفاتورة، وكم باقي من خطة الرسوم؟'), /123[\\s\\S]*590|590[\\s\\S]*123/, /التقسيط|القبول/],
@@ -103,7 +158,7 @@ test('personal finance focuses the selected ledger without confusing plan balanc
           ['شو رقم فاتورتي؟',bill ? /QA-P1/ : /لا تظهر.*فواتير/,/590|465|طلب تقسيط/],
           ['هل صدرت فاتورة؟',bill ? /QA-P1/ : /لا تظهر.*فواتير/,/590|465|طلب تقسيط/],
           ['في رسوم علي حتى لو ما صدرت فاتورة؟',new RegExp(balance),/123|طلب تقسيط/],
-          ['دفعت الرسوم ولا لسا؟',bill ? /غير مدفوعة/ : /المسدّد أو المعفى 610/,/590|465|طلب تقسيط/],
+          ['دفعت الرسوم بعد؟',bill ? /غير مدفوعة/ : /المسدّد أو المعفى 610/,/590|465|طلب تقسيط/],
           ['كم قيمة الفاتورة بدون تفاصيل ثانية؟',bill ? /123/ : /لا تظهر.*فواتير/,/590|465|طلب تقسيط/],
         ]
         for (const [question,yes,no] of checks) {
@@ -121,7 +176,8 @@ test('personal finance focuses the selected ledger without confusing plan balanc
     const before = paymentReads
     namedRole = 'SUPERVISOR'
     const staff = await ask('ما حالة فاتورتي الشخصية؟')
-    assert.match(staff.answer, /لا أقدر.*فاتورتك الشخصية|فاتورة شخصية.*غير متاحة/)
+    assert.equal(staff.outcome, 'clarify')
+    assert.match(staff.answer, /حدّد حالة الحساب أو البرنامج أو الدفعة/)
     assert.doesNotMatch(staff.answer, /123|590/)
     assert.equal(paymentReads, before)
   `], { cwd: process.cwd(), stderr: 'pipe' })

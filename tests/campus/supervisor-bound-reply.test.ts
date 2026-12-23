@@ -9,6 +9,13 @@ test('supervisor compound counts bind the current roster and invalidate on reass
   mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
   mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:false,faq:[],instructions:''}),countCampus:async()=>null}))
   mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>actor,getCurrentUser:async()=>actor}))
+  mock.module('@/lib/campus-access',()=>({accessUser:async()=>actor,libraryAllowedForUser:async()=>true}))
+  mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+    assert.equal(user.id,actor.id);assert.ok(services.length>0)
+    return {context:{role:actor.role,name:'QA Supervisor',programs:[],cards:[],staffFacts:{},grantStatus:'verified'},
+      binding:{actorId:actor.id,role:actor.role,publicProgramIds:[],enrolled:[],admissions:[],certificates:[],
+        supervisorRosterDigest:'qa-digest',supervisorPrograms:[{id:'a',title:'برنامج الإدارة'},{id:'b',title:'برنامج القيادة'}]},
+      minimalBinding:true}}}))
   mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,_old,bind)=>{
     bind?.({actorId:actor.id,role:actor.role,publicProgramIds:[],enrolled:[],admissions:[],supervisorRosterDigest:'qa-digest',supervisorPrograms:[{id:'a',title:'برنامج الإدارة'},{id:'b',title:'برنامج القيادة'}]})
     return {context:{role:actor.role,name:'QA Supervisor',programs:[],cards:[],staffFacts:{}},
@@ -27,6 +34,23 @@ test('supervisor compound counts bind the current roster and invalidate on reass
     return {status:'ok',facts:{requests:{...zero,new:9},complaints:zero}}
   }}))
   mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+    if(opts.system.includes('عقل فهم واحد')){
+      const input=JSON.parse(opts.history[0].text),q=input.question
+      const sup=(text,field)=>({index:1,text,polarity:'positive',owner:'self',service:'supervisor.students',field,confidence:0.95})
+      const support=text=>({index:1,text,polarity:'positive',owner:'self',service:'support.status',confidence:0.95})
+      const clarify=text=>({index:1,text,polarity:'unknown',owner:'unknown',confidence:0.95})
+      const table={
+        'كم فاتورة غير مسددة، وكم طالب حالي؟':[sup('كم فاتورة غير مسددة','unpaidInvoices'),sup('كم طالب حالي','currentStudents')],
+        'كم طالب حالي في برنامج القيادة؟':[sup(q,'currentStudents')],
+        'كم طالب حالي في برنامجي؟':[clarify(q)],
+        'كم طالب حالي، وشو حالة طلبات الدعم تبعتي؟':[sup('كم طالب حالي','currentStudents'),support('شو حالة طلبات الدعم تبعتي')],
+        'كم محاضرة قادمة، وشو حالة طلبات الدعم تبعتي؟':[sup('كم محاضرة قادمة','upcomingLectures'),support('شو حالة طلبات الدعم تبعتي')],
+        'كم طالب غير نشط، وكم فاتورة غير مسددة؟':[clarify('كم طالب غير نشط'),sup('كم فاتورة غير مسددة','unpaidInvoices')],
+        'كم واجب غير معلق؟':[clarify(q)],
+      }
+      if(!table[q])throw Error('no understanding decision for: '+q)
+      return JSON.stringify({decisions:table[q]})
+    }
     calls++;if(change)rosterValid=false;if(lectureChange)lectureCount=3;const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
     return frames.map(f=>f[1]+'\nبحسب السجل '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join(' و')+'\n'+f[5]).join('\n')
   }}))

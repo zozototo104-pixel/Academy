@@ -5,7 +5,7 @@ import {campusIsRefusal} from './campus-request-plan'
 
 // A standalone personal agenda, never "what happened today" or a request
 // about someone else. Compound and domain-specific questions keep their plan.
-const programmeSuffix = /\s+(?:(?:في |ضمن |على |ب )?(?:هالبرنامج|هذا البرنامج|البرنامج الحالي|البرنامج المحدد)|(?:في |ضمن |على )?برنامجي|(?:في|ضمن|على) (?:برنامج|البرنامج))$/
+const programmeSuffix = /\s+(?:(?:الخاصه |الخاص )?(?:(?:في |ضمن |على |ب |ل )?(?:هالبرنامج|هذا البرنامج|هادا البرنامج|البرنامج الحالي|البرنامج المحدد|البرنامج المختار)|[بل](?:هالبرنامج|هذا البرنامج|هادا البرنامج|برنامجي|البرنامج)|للبرنامج(?: المحدد| المختار| الحالي)?|(?:في |ضمن |على )?برنامجي(?: المختار| المحدد)?|(?:في|ضمن|على) (?:برنامج|البرنامج)))$/
 function agendaWords(question:string) {
   return question.normalize('NFKC').replace(/[\p{M}\p{Cf}ـ]/gu,'')
     .replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه')

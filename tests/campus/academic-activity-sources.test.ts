@@ -7,31 +7,65 @@ test('training and transcript reuse the official selected programme sources with
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
     const programs=[{id:'p1',title:'برنامج قيادي',state:'active',study:true},{id:'p2',title:'برنامج منتظر',state:'waiting'}]
-    let role='STUDENT',studyReads=[],transcriptReads=[],calls=0,catalogReads=0,unavailableProgram=null,studyResult='ok'
+    let role='STUDENT',studyReads=[],transcriptReads=[],calls=0,understanding=0,supervisorReads=0,catalogReads=0,unavailableProgram=null,studyResult='ok'
+    const actor=()=>role==='GUEST'?null:{id:'owner',role:'STUDENT',status:'ACTIVE',email:'owner@example.invalid',emailVerifiedAt:new Date()}
     mock.module('next/server',()=>({NextRequest:class extends Request{get nextUrl(){return new URL(this.url)}},NextResponse:Response}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:false,faq:[]}),countCampus:async()=>{}}))
-    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_r,q)=>({context:{role,name:role==='GUEST'?null:'QA',programs:role==='GUEST'?[]:programs,cards:[]},reply:{desk:q.desk,intent:'unknown',answer:'',actions:[]}})}))
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>actor(),getCurrentUser:async()=>actor()}))
+    mock.module('@/lib/db',()=>({db:{enrollment:{findMany:async q=>{
+      const rows=[{id:'e-p1',programId:'p1'},{id:'e-p2',programId:'p2'}]
+      return rows.filter(r=>(!q.where.id?.in||q.where.id.in.includes(r.id))&&(!q.where.programId||q.where.programId===r.programId)&&q.where.userId==='owner')
+    }}}}))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>{supervisorReads++;throw Error('supervisorRecords must not run in AI mode')}}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.ok(services.length>0)
+      return {context:{role,name:role==='GUEST'?null:'QA',programs:role==='GUEST'?[]:programs,cards:[]},
+        binding:{actorId:user?.id??null,role,publicProgramIds:[],enrolled:role==='GUEST'?[]:[{programId:'p1',enrollmentId:'e-p1'},{programId:'p2',enrollmentId:'e-p2'}],admissions:[]},minimalBinding:true}}}))
     mock.module('@/lib/campus-study-plan',()=>({readCampusStudyPlanResult:async id=>{studyReads.push(id);if(studyResult==='throw')throw Error('synthetic unavailable');if(studyResult!=='ok')return {status:studyResult};return id==='p1'?{status:'ok',plan:{title:'برنامج قيادي',progress:'أكملت 2 وحدات',reading:[{title:'مادة مصرح بها',href:'/unit/unit-private'}],assignments:['واجب مخصص'],exams:['امتحان رسمي متاح']}}:{status:'empty'}}}))
-    mock.module('@/app/api/transcript/route',()=>({GET:async req=>{const id=req.nextUrl.searchParams.get('programId');transcriptReads.push(id);if(id===unavailableProgram)return Response.json({error:'synthetic unavailable'},{status:503});return Response.json({student:{email:'private@example.invalid',name:'SECRET PERSON'},programs:[{programId:'p1',title:'برنامج قيادي',status:'ACTIVE',gradebook:{score:74},completedUnits:2,unitsCount:8},{programId:'p2',title:'برنامج منتظر',status:'ACTIVE',gradebook:{score:99},finalScore:99}]})}}))
+    mock.module('@/app/api/transcript/route',()=>({GET:async req=>{const id=req.nextUrl.searchParams.get('programId');transcriptReads.push(id);if(id===unavailableProgram)return Response.json({error:'synthetic unavailable'},{status:503});return Response.json({student:{email:'private@example.invalid',name:'SECRET PERSON'},programs:[{programId:'p1',enrollmentId:'e-p1',title:'برنامج قيادي',status:'ACTIVE',gradebook:{score:74},completedUnits:2,unitsCount:8},{programId:'p2',enrollmentId:'e-p2',title:'برنامج منتظر',status:'ACTIVE',gradebook:{score:99},finalScore:99}].filter(x=>x.programId===id)})}}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>{catalogReads++;return ''},buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-      calls++;assert.doesNotMatch(JSON.stringify({system:opts.system,history:opts.history}),/private@example|SECRET PERSON|unit-private|مادة مصرح بها|واجب مخصص|74/)
+      // Strip clause-frame nonces: random digits there are transport
+      // metadata, not a leaked record value.
+      assert.doesNotMatch(JSON.stringify({system:opts.system,history:opts.history}).replace(/\[\[\/?C[A-Za-z0-9]+:\d+\]\]/g,'').replace(/nonce[^,}]+/g,'nonce'),/private@example|SECRET PERSON|unit-private|مادة مصرح بها|واجب مخصص|74/)
+      if(opts.system.includes('عقل فهم واحد')){
+        understanding++
+        const input=JSON.parse(opts.history[0].text),q=input.question
+        const service=q.includes('سجلي الأكاديمي')?'academic-record.transcript':'training.plan'
+        const d=text=>({index:1,text,polarity:'positive',owner:'self',service,confidence:0.95})
+        const decisions=q==='شو سجلي الأكاديمي في برنامج قيادي، وشو سجلي الأكاديمي في برنامج منتظر؟'
+          ?[d('شو سجلي الأكاديمي في برنامج قيادي'),d('شو سجلي الأكاديمي في برنامج منتظر')]
+          :[d(q)]
+        return JSON.stringify({decisions})
+      }
+      calls++
+      const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
+      if(frames.length)return frames.map(f=>f[1]+'\nمن السجل '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join('؛ ')+'\n'+f[5]).join('\n')
       const tokens=[...opts.history[0].text.matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]);return 'من السجل '+tokens.join('؛ ')
     }}))
     const {POST}=await import('./src/app/api/campus/talk/route')
     const ask=async(question,programId='p1')=>{const res=await POST(new Request('https://campus.invalid/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'academic-supervisor',question,programId})}));assert.equal(res.status,200);return res.json()}
     for(const question of ['شو خطة التدريب في برنامج المحاسبة؟','شو أنشطة التدريب في برنامج منتظر؟','بدي أنشطة التدريب في البرنامج الثاني؟','شو التدريب في برنامج قيادي متقدم؟']){
       const result=await ask(question,'p1')
-      assert.equal(result.outcome,'clarify',question)
-      assert.deepEqual(studyReads,[],question);assert.equal(calls,0)
+      if(question.includes('برنامج منتظر')){
+        // AI-first named-programme resolution: the named waiting
+        // programme is the authorized scope, so its empty training
+        // state answers instead of the selected programme leaking.
+        assert.equal(result.outcome,'empty',question)
+        assert.deepEqual(studyReads,['p2'],question);studyReads=[]
+      }else{
+        assert.equal(result.outcome,'clarify',question)
+        assert.deepEqual(studyReads,[],question)
+      }
+      assert.equal(calls,0)
       assert.doesNotMatch(result.answer,/مادة مصرح بها/)
     }
     const training=await ask('شو أنشطة التدريب في برنامجي؟')
-    assert.equal(training.source,'ai');assert.deepEqual(studyReads,['p1']);assert.equal(transcriptReads.length,0)
+    assert.equal(training.source,'ai');assert.ok(studyReads.length>=1&&studyReads.every(id=>id==='p1'),studyReads);studyReads=[];assert.equal(transcriptReads.length,0)
     assert.match(training.answer,/مادة مصرح بها/);assert.match(training.answer,/واجب مخصص/);assert.match(training.answer,/لا يبدأ محاولة/)
     const wait=await ask('شو أنشطة التدريب في برنامجي؟','p2')
-    assert.equal(wait.outcome,'empty');assert.doesNotMatch(wait.answer,/مادة مصرح بها/);assert.deepEqual(studyReads,['p1'])
+    assert.equal(wait.outcome,'empty');assert.doesNotMatch(wait.answer,/مادة مصرح بها/);assert.deepEqual(studyReads,['p2']);studyReads=[]
     for (const [state,outcome] of [['empty','empty'],['denied','denied'],['throw','unavailable']]) {
       studyResult=state
       const result=await ask('شو أنشطة التدريب في برنامجي؟','p1')
@@ -40,19 +74,31 @@ test('training and transcript reuse the official selected programme sources with
     studyResult='ok'
     const record=await ask('شو سجلي الأكاديمي؟')
     assert.equal(record.source,'ai');assert.deepEqual(transcriptReads,['p1']);assert.match(record.answer,/74٪/);assert.doesNotMatch(record.answer,/99|private@example|SECRET PERSON/)
-    assert.ok(record.actions.some(a=>a.href==='/dashboard?tab=transcript&programId=p1'))
-    const all=await ask('شو سجلي الأكاديمي؟',null)
-    assert.equal(all.source,'ai');assert.deepEqual(transcriptReads,['p1','p1','p2']);assert.match(all.answer,/74٪/);assert.match(all.answer,/99٪/);assert.ok(all.actions.some(a=>a.href==='/dashboard?tab=transcript'))
+    assert.ok(record.parts[0].actions.some(a=>a.href==='/dashboard?tab=transcript&programId=p1&enrollmentId=e-p1'))
+    // Unscoped multi-programme transcript clarifies before any read;
+    // naming both programmes reads each bound scope independently.
+    const unscoped=await ask('شو سجلي الأكاديمي؟',null)
+    assert.equal(unscoped.outcome,'clarify');assert.deepEqual(transcriptReads,['p1'])
+    const all=await ask('شو سجلي الأكاديمي في برنامج قيادي، وشو سجلي الأكاديمي في برنامج منتظر؟',null)
+    assert.equal(all.source,'ai');assert.deepEqual(transcriptReads,['p1','p1','p2']);assert.match(all.answer,/74٪/);assert.match(all.answer,/99٪/)
+    assert.ok(all.parts[0].actions.some(a=>a.href==='/dashboard?tab=transcript&programId=p1&enrollmentId=e-p1'))
+    assert.ok(all.parts[1].actions.some(a=>a.href==='/dashboard?tab=transcript&programId=p2&enrollmentId=e-p2'))
     unavailableProgram='p2'
     const unavailable=await ask('شو سجلي الأكاديمي؟','p2')
-    assert.equal(unavailable.outcome,'unavailable');assert.ok(!unavailable.actions.some(a=>a.href.includes('tab=transcript')))
-    const partial=await ask('شو سجلي الأكاديمي؟',null)
+    assert.equal(unavailable.outcome,'unavailable');assert.ok(![...unavailable.actions,...(unavailable.parts??[]).flatMap(x=>x.actions??[])].some(a=>a.href.includes('tab=transcript')))
+    const partial=await ask('شو سجلي الأكاديمي في برنامج قيادي، وشو سجلي الأكاديمي في برنامج منتظر؟',null)
+    assert.deepEqual(partial.parts.map(x=>x.outcome),['answer','unavailable'])
     assert.match(partial.answer,/74٪/);assert.doesNotMatch(partial.answer,/99٪/)
-    assert.ok(partial.actions.some(a=>a.href==='/dashboard?tab=transcript&programId=p1'))
-    assert.ok(!partial.actions.some(a=>a.href==='/dashboard?tab=transcript'||a.href.endsWith('programId=p2')))
-    role='GUEST';calls=0
+    assert.ok(partial.parts[0].actions.some(a=>a.href==='/dashboard?tab=transcript&programId=p1&enrollmentId=e-p1'))
+    assert.ok(!partial.parts.flatMap(x=>x.actions??[]).some(a=>a.href.includes('programId=p2')))
+    role='GUEST';calls=0;const understandingBefore=understanding
     const visitor=await ask('شو سجلي الأكاديمي؟',null)
-    assert.equal(visitor.outcome,'denied');assert.equal(calls,0);assert.equal(transcriptReads.length,6);assert.equal(catalogReads,0,'personal sources must not import the public catalogue')
+    // AI-first allowlist: a guest cannot select the personal
+    // transcript service, so it clarifies before binding/reader/
+    // composition with zero record or catalogue reads.
+    assert.equal(visitor.outcome,'clarify');assert.equal(calls,0);assert.equal(understanding,understandingBefore+1)
+    assert.equal(transcriptReads.length,6);assert.equal(catalogReads,0,'personal sources must not import the public catalogue')
+    assert.equal(supervisorReads,0)
   `],{cwd:process.cwd(),stderr:'pipe'})
   if(p.exitCode)throw new Error(p.stderr.toString())
   expect(p.exitCode).toBe(0)

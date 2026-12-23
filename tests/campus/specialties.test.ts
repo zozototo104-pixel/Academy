@@ -76,9 +76,11 @@ test('lecturer explains an approved lesson and asks before choosing between simi
     const reply=await explain()
     assert.match(reply.answer,/التعلم النشط/)
     assert.match(reply.answer,/مثال تطبيقي/)
-    assert.doesNotMatch(sent,/التعلم النشط|مشاركة الطلاب/)
+    // AI-first: the asker's own question reaches composition verbatim;
+    // the approved excerpt itself stays behind its token.
+    assert.match(sent,/اشرحلي وحدة التعلم النشط بلهجتي/)
+    assert.doesNotMatch(sent,/مشاركة الطلاب/)
     assert.match(sent,/عربية محكية بسيطة/)
-    assert.doesNotMatch(sent,/بلهجتي|اشرحلي وحدة/)
     items=[{...item,excerpts:[]},{...item,semester:2,excerpts:[]}]
     assert.match((await explain()).answer,/أي وحدة/)
   `])

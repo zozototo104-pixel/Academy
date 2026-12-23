@@ -102,12 +102,18 @@ test('admin at reception and administration gets AI phrasing, not the numbers st
     }))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/campus-access',()=>({voicePermission:async()=>null,automaticVoice:async()=>false}))
-    let currentReply=null
-    mock.module('@/lib/supervisor-records',()=>({
-      supervisorRecords:async()=>({
-        context:{role:'ADMIN',admin:true,name:'إدارة اختبار المقر 247',programs:[],staffFacts:{}},
-        reply:currentReply,
-      }),
+    let currentReply=null, supervisorReads=0
+    const actor={id:'admin-1',role:'ADMIN',status:'ACTIVE',email:'admin@example.invalid',emailVerifiedAt:new Date()}
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>actor,getCurrentUser:async()=>actor}))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>{supervisorReads++;throw Error('supervisorRecords must not run in AI mode')}}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.equal(user.id,'admin-1');assert.ok(services.length>0)
+      return {context:{role:'ADMIN',admin:true,name:'إدارة اختبار المقر 247',programs:[],cards:[],staffFacts:{}},
+        binding:{actorId:'admin-1',role:'ADMIN',publicProgramIds:[],enrolled:[],admissions:[]},minimalBinding:true}}}))
+    mock.module('@/lib/campus-account-status',()=>({
+      campusAccountInquiry:()=>false,
+      readBoundCampusAccount:async(scope)=>{assert.equal(scope.role,'ADMIN');return [{type:'account_context',source:'official-account-status',value:currentReply.answer,outcome:'answer'}]},
+      verifyCampusAccountScope:async()=>'allowed',
     }))
     mock.module('@/lib/platform-agent',()=>({
       buildCampusPublicKnowledge:async()=>'',
@@ -116,19 +122,31 @@ test('admin at reception and administration gets AI phrasing, not the numbers st
     let calls=0,adminReads=0,adminAvailable=false
     // The aggregate reader is deliberately unavailable: navigation to a
     // verified admin's own monitor must not depend on reading counts.
-    mock.module('@/lib/campus-admin-facts',()=>({readCampusAdminFacts:async()=>{
-      adminReads++;return adminAvailable?{status:'ok',counts:{activeStudents:12,activeSupervisors:2,
-        activeCampusVisitors:3,openPrograms:4,graduatedEnrollments:5,pendingAdmissions:0,documentsNeedReplacement:0,
-        unassignedHumanAdmissions:0,collectingCohorts:0,submittedLearningPlans:0,unpaidInvoices:0,
-        pendingPaymentProofs:0,verifiedWaiversPendingApproval:0,pendingRefundRequests:0,pendingInstallmentAppeals:0,
-        pendingExtensionRequests:0,pendingReopenAppeals:0,pendingUnitGradeReviews:0,pendingFinalGradeReviews:0,
-        activeThesisSubmissions:0,pendingResearchSubmissions:0,openCampusTickets:0,activeDirectorBookings:0,
-        pendingDirectorRecommendations:0}}:{status:'not_accessible'}
-    }}))
+    mock.module('@/lib/campus-admin-facts',()=>({
+      readCampusAdminFields:async(fields,scope)=>{
+        adminReads++;assert.equal(scope.actorId,'admin-1');assert.deepEqual(fields,['activeStudents'])
+        return adminAvailable?{status:'ok',counts:{activeStudents:12}}:{status:'not_accessible'}
+      },
+      readCampusAdminFacts:async()=>{throw Error('must not read all queues')},
+    }))
+    let understanding=0
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      assert.ok(!/إدارة اختبار المقر 247/.test(JSON.stringify({system:opts.system,history:opts.history}).replace(/nonce[^,}]+/g,'nonce')))
+      if(opts.system.includes('عقل فهم واحد')){
+        understanding++
+        const input=JSON.parse(opts.history[0].text),q=input.question
+        assert.equal(input.askerRole,'ADMIN')
+        const d=(text,service,extra={})=>({index:1,text,polarity:'positive',owner:'self',service,confidence:0.95,...extra})
+        const decisions=q==='كم عدد الطلاب؟'?[d(q,'admin.transactions',{field:'activeStudents'})]
+          :q==='بدي أفتح قاعة المذاكرة بلا تقرير'?[d('بدي أفتح قاعة المذاكرة','account.context'),
+              {index:1,text:'بلا تقرير',polarity:'negative',owner:'self',service:'admin.transactions',field:'activeStudents',confidence:0.95}]
+          :[d(q,'account.context')]
+        return JSON.stringify({decisions})
+      }
       calls++
-      if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
-      assert.ok(!/إدارة اختبار المقر 247/.test(JSON.stringify(opts)))
+      const frames=[...opts.history[0].text.matchAll(/(\\[\\[C([A-Za-z0-9]+):(\\d+)\\]\\])([\\s\\S]*?)(\\[\\[\\/C\\2:\\3\\]\\])/g)]
+      if(frames.length)return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),
+        text:'بحسب سجل اليوم '+[...f[4].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join('، ')+'.'}))})
       const tokens=[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       return 'بحسب سجل اليوم '+tokens.join('، ')+'.'
     }}))
@@ -163,7 +181,7 @@ test('admin at reception and administration gets AI phrasing, not the numbers st
     assert.equal(adminReads,beforeMonitor+1,'a requested count still reads the official source')
     assert.equal(stats.source,'ai')
     assert.match(stats.answer,/12 طالب نشط/)
-    assert.ok(calls>=4)
+    assert.ok(calls>=4);assert.equal(supervisorReads,0);assert.equal(understanding,5)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
@@ -190,7 +208,10 @@ test('reception admin reply survives a provider slower than the old campus cutof
       {privateValues:['إدارة اختبار خاصة']})
     assert.equal(out.source,'ai')
     assert.match(out.answer,/طلبات الالتحاق المعلقة 7/)
-    assert.doesNotMatch(sent,/طلبات الالتحاق المعلقة 7|إدارة اختبار خاصة|شو وضع المقر الان/)
+    // AI-first: the asker's own full question reaches composition
+    // verbatim; record values and private names stay masked.
+    assert.match(sent,/شو وضع المقر الان/)
+    assert.doesNotMatch(sent,/طلبات الالتحاق المعلقة 7|إدارة اختبار خاصة/)
     assert.match(sent,/\\{\\{F1\\}\\}/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
