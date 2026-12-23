@@ -76,7 +76,7 @@ export const CAMPUS_TOOL_NAMES = [
 export type CampusToolName = typeof CAMPUS_TOOL_NAMES[number]
 export type CampusToolCall = { name: CampusToolName; ordinal?: number }
 export type CampusSemanticPlan = { tools: CampusToolCall[]; excluded: string[]; clarification?: string; unsupportedOrdinal?: true; request?: CampusRequestPlan }
-export type CampusTypedFact = { type: string; value: string; source: string; ref?: string; outcome?: CampusReplyOutcome }
+export type CampusTypedFact = { type: string; value: string; source: string; ref?: string; outcome?: CampusReplyOutcome; tool?: CampusToolCall }
 export type CampusToolExecutor = (plan: CampusSemanticPlan) => Promise<CampusTypedFact[]>
 export type CampusAskerProgram = { title: string; state?: string | null; studyMode?: string | null; note?: string | null; applicantOnly?: boolean }
 export type CampusAskerIdentity = { role?: string | null; programs?: CampusAskerProgram[]; selectedProgramTitle?: string | null }
@@ -370,6 +370,10 @@ function mandatoryTools(query: Question, reply: Reply,
     add('supervisor.students')
   if (intents.includes('lesson')) add('library.explain')
   if (representation.libraryRequest) add(representation.libraryRequest)
+  // Attempts are an operation, not a generic exam-list lookup. Its
+  // requested target is retained by add() and the official exam reader.
+  if(intents.includes('attempts')||campusRequestParts(query.question).filter(part=>!campusIsRefusal(part)).some(part=>/محاول/.test(part)))
+    add('exams.attempts')
   // A waiting student's finance answer is invoices plus the tuition
   // plan behind them: with no invoice issued yet, the plan summary
   // (due/paid/remaining) is the record, and a bare amount follow-up
@@ -416,6 +420,8 @@ function mandatoryTools(query: Question, reply: Reply,
   if(campusScholarshipScopes(query.question).public) add('scholarships.offers')
   for (const [term, name] of areas) {
     if (!term.test(query.question)) continue
+    if(name==='exams.list'&&tools.some(tool=>tool.name==='exams.attempts')&&
+       !/امتحاناتي|قائم[ةه] (?:ال)?امتحانات|شو (?:ال)?امتحانات|اختباراتي/.test(query.question))continue
     if (name === 'admin.transactions' && askerRole && askerRole !== 'ADMIN') continue
     if (name === 'supervisor.students' && askerRole && askerRole !== 'SUPERVISOR') continue
     // Student-ledger tools are never mandatory for staff roles.
@@ -735,28 +741,21 @@ export function examFactsToTypedFacts(
   // reference) asks for the exam name instead of substituting the next
   // item or resolving against today's order.
   const out: CampusTypedFact[] = []
-  let askedTarget = false
   for (const tool of plan.tools) {
     if (!tool.name.startsWith('exams.')) continue
     const target = targets?.find(item => item.tool.name === tool.name && item.tool.ordinal === tool.ordinal)
     let selected: StudentExamFact[]
     if (target) {
       if (target.status === 'needs_target') {
-        if (!askedTarget) {
-          askedTarget = true
-          out.push({ type: 'exam_status', source: 'official-exam-record',
-            value: 'الامتحان المقصود بترتيبه لا يمكن تثبيته من قائمة معروضة محفوظة في هذه المحادثة أو لم يعد ظاهرًا في سجلك الحالي؛ يلزم تحديد اسم الامتحان المقصود' })
-        }
+        out.push({ type: 'exam_status', source: 'official-exam-record', tool, outcome:'clarify',
+          value: 'الامتحان المقصود بترتيبه'+(tool.ordinal?' ('+tool.ordinal+')':'')+' لا يمكن تثبيته من قائمة معروضة محفوظة في هذه المحادثة أو لم يعد ظاهرًا في سجلك الحالي؛ يلزم تحديد اسم الامتحان المقصود' })
         continue
       }
       selected = target.facts
     } else if (tool.ordinal) {
       selected = facts.slice(tool.ordinal - 1, tool.ordinal)
-      if (!selected.length && !askedTarget) {
-        askedTarget = true
-        out.push({ type: 'exam_status', source: 'official-exam-record',
-          value: 'لا يظهر امتحان بهذا الترتيب في قائمة امتحاناتك الحالية؛ يلزم تحديد اسم الامتحان المقصود' })
-      }
+      if (!selected.length) out.push({ type: 'exam_status', source: 'official-exam-record', tool, outcome:'clarify',
+        value: 'لا يظهر امتحان بهذا الترتيب ('+tool.ordinal+') في قائمة امتحاناتك الحالية؛ يلزم تحديد اسم الامتحان المقصود' })
     } else selected = facts
     // Eligibility answers name the eligible/pending exams only: one
     // fact per exam in the whole list buried the one expired unit
@@ -766,12 +765,12 @@ export function examFactsToTypedFacts(
       ? selected.filter(fact => fact.actionHint === 'appeal' || fact.gradeReviewPending)
       : selected
     if (tool.name === 'exams.appeal_eligibility' && !tool.ordinal && !eligibilitySelected.length) {
-      out.push({ type: 'appeal_eligibility', source: 'official-exam-record',
+      out.push({ type: 'appeal_eligibility', source: 'official-exam-record', tool,
         value: 'لا يظهر في سجلك امتحان وحدة انتهت نافذته ومسار التماس إعادة فتحه مفتوح الآن، ولا طلب مراجعة درجة قيد النظر' })
       continue
     }
     for (const fact of eligibilitySelected) {
-      const base = { source: 'official-exam-record', ref: fact.examId }
+      const base = { source: 'official-exam-record', ref: fact.examId, tool }
       if (tool.name === 'exams.list') out.push({ ...base, type: 'exam_status',
         value: fact.title + ': ' + statusAr[fact.status] +
           (fact.blockedBy ? ' — ' + (blockedAr[fact.blockedBy] ?? 'سبب رسمي مسجل في بوابة الامتحان') : '') })
@@ -2451,6 +2450,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       typedFacts = retrieved.filter(fact =>
         fact?.value?.trim() && fact?.source?.trim() &&
         !(signedIn && fact.type === 'today_access' && !options.serverFirst) &&
+        (!options.serverFirst||!fact.tool||semanticPlan.tools.some(tool=>tool.name===fact.tool!.name&&tool.ordinal===fact.tool!.ordinal)) &&
         !semanticPlan.excluded.includes(factDomain(fact.type)))
       if (representation.request.complete) {
         const order = representation.request.clauses.filter(clause => clause.operation !== 'excluded')
@@ -2545,7 +2545,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     // an AI opinion. For a mixed pilot turn the available facts are
     // composed once; failed parts are kept separately without asking
     // the model to invent or repeat their content.
-    if (options.serverFirst && typedFacts && campusRequestParts(query.question).length>1) {
+    if (options.serverFirst && typedFacts && !cardCandidates) {
       const failures=typedFacts.filter(fact=>fact.outcome&&fact.outcome!=='answer')
       const available=typedFacts.filter(fact=>!fact.outcome||fact.outcome==='answer')
       if (failures.length && available.some(fact=>fact.source!=='official-account-state')) {
@@ -2556,7 +2556,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
           if(existing) existing.answer+='؛ '+failure.value
           else grouped.set(key,{outcome:failure.outcome!,answer:failure.value})
         }
-        if(grouped.size<CAMPUS_REPLY_PARTS_LIMIT) {
+        if(grouped.size+mixedSourceParts.length<CAMPUS_REPLY_PARTS_LIMIT) {
           mixedSourceParts=[...mixedSourceParts,...grouped.values()]
           const blocked=new Set(failures.map(f=>f.value.trim()))
           const indexes=facts.map((fact,i)=>blocked.has(fact)?-1:i).filter(i=>i>=0)

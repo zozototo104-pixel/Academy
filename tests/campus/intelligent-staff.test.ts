@@ -2823,3 +2823,37 @@ test('final audit: personal tuition balance is finance, never catalogue register
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('server-first exam operations retain exact target and independently expose an unresolved target',()=>{
+  const p=Bun.spawnSync([process.execPath,'-e',String.raw`
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let calls=0
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>''}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++;assert.doesNotMatch(opts.system,/مخطط دلالي|e1|e2/)
+      assert.doesNotMatch(opts.history[0].text,/e1|e2|يلزم تحديد اسم الامتحان/)
+      const tokens=[...opts.history[0].text.matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0])
+      return 'حسب السجل: '+tokens.join('؛ ')
+    }}))
+    const {composeCampusReply,examFactsToTypedFacts}=await import('./src/lib/campus-agent')
+    const fact=(examId,title,remaining)=>({examId,unitId:'u-'+examId,programId:'p',kind:'UNIT',semester:1,title,
+      attempts:{completed:3-remaining,maximum:3,remaining},gradeReviewPending:false,status:'AVAILABLE',actionHint:'start'})
+    const current=[fact('e1','امتحان أ',2),fact('e2','امتحان ب',1)]
+    const plan={tools:[{name:'exams.attempts',ordinal:1},{name:'exams.attempts',ordinal:2}],excluded:[]}
+    const targets=[{tool:plan.tools[0],status:'ok',facts:[current[0]]},{tool:plan.tools[1],status:'needs_target',facts:[]}]
+    const result=await composeCampusReply({desk:'exams-appeals',question:'كم محاولة بقيت للأول والثاني؟'},
+      {desk:'exams-appeals',intent:'attempts',answer:'',actions:[]},undefined,{serverFirst:true,askerRole:'STUDENT',toolExecutor:async actual=>{
+        assert.deepEqual(actual.tools,plan.tools)
+        const facts=examFactsToTypedFacts(current,actual,targets)
+        assert.deepEqual(facts.map(f=>f.tool),plan.tools)
+        assert.equal(facts[1].outcome,'clarify')
+        return facts
+      }})
+    assert.equal(calls,1);assert.equal(result.source,'ai');assert.match(result.answer,/امتحان أ.*المتبقي 2 من 3/)
+    assert.doesNotMatch(result.answer,/امتحان ب/)
+    assert.deepEqual(result.parts?.map(part=>part.outcome),['answer','clarify'])
+  `],{cwd:process.cwd(),stderr:'pipe'})
+  if(p.exitCode)throw new Error(p.stderr.toString())
+  expect(p.exitCode).toBe(0)
+})
