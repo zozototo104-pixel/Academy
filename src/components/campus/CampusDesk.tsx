@@ -169,9 +169,10 @@ function MessageDraft({ program, office, question, meeting }: {
   </details>;
 }
 
-type Reply = { publicAccessCondition?: string; schedule?:ReturnType<typeof studentSchedule>; hallId?:string; source?: "ai" | "records"; failureReason?: string; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
-type ReplyText = Pick<Reply, "answer" | "source" | "intent" | "failureReason">;
+type Reply = { publicAccessCondition?: string; schedule?:ReturnType<typeof studentSchedule>; hallId?:string; source?: "ai" | "records"; outcome?: "clarify"; failureReason?: string; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
+type ReplyText = Pick<Reply, "answer" | "source" | "intent" | "outcome" | "failureReason">;
 function ReplySource({ reply }: { reply: ReplyText }) {
+  if (reply.outcome === "clarify") return null;
   const failure = { provider_error: "المزوّد رفض أو لم يرد", provider_timeout: "مهلة المزوّد", token_rejected: "رفض رموز الحقائق", invention_rejected: "رفض صياغة غير موثقة", campus_deadline: "انتهت مهلة المقر" }[reply.failureReason || ""];
   return reply.source ? <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "تعذّر صياغة الذكاء الآن" + (failure ? " — " + failure : "")}</div> : null;
 }
@@ -295,7 +296,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     // Archive what the student saw, but keep only successful questions in model context.
     // Retrying the same failed turn replaces it instead of duplicating it in the log.
     if (reply && submitted && (completed.current || submitted !== asked)) {
-      const previousTurn = { question: submitted, answer: reply.answer, source: reply.source, intent: reply.intent, failureReason: reply.failureReason };
+      const previousTurn = { question: submitted, answer: reply.answer, source: reply.source, intent: reply.intent, outcome: reply.outcome, failureReason: reply.failureReason };
       setHistory(turns => [...turns.slice(-9), previousTurn]);
     }
     completed.current = false;
@@ -317,6 +318,11 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
       if (res.ok && typeof result?.answer === "string") {
         dialogue.accept(result);
         setReply(result);
+        if (result.outcome === "clarify") {
+          completed.current = true;
+          setQuestion("");
+          return String(result.answer);
+        }
         if (result.source === "records") {
           setRetryQuestion(asked);
           return String(result.answer);

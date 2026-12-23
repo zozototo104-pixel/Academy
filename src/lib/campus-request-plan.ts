@@ -1,7 +1,7 @@
 /** Closed local intent projection. Clause text is used here only and never
  * sent to the provider. Only the official reader resolves owner/record IDs. */
 export type CampusRequestTopic = 'admissions' | 'support' | 'scholarships' | 'finance' | 'lectures' | 'program'
-export type CampusRequestOperation = 'status' | 'offers' | 'access-guidance' | 'application-guidance' | 'invoice' | 'schedule' | 'progress' | 'excluded'
+export type CampusRequestOperation = 'status' | 'offers' | 'access-guidance' | 'application-guidance' | 'invoice' | 'schedule' | 'cohort-launch' | 'progress' | 'excluded'
 export type CampusRequestClause = {
   topic: CampusRequestTopic
   operation: CampusRequestOperation
@@ -16,7 +16,7 @@ type ReadHint = Omit<CampusRequestClause, 'relation'>
 const normalize = (text: string) => text.normalize('NFKC').replace(/[أإآٱ]/g, 'ا')
   .replace(/[ً-ْـٰ]/g, '').replace(/ة/g, 'ه').replace(/\s+/g, ' ').trim()
 const terms: Record<CampusRequestTopic, RegExp> = {
-  admissions: /التحاق|قبول|وثائق|مستند|اوراق|(?:ال)?ورق/,
+  admissions: /التحاق|قبول|وثائق|مستند|اوراق|(?:ال)?ورق|دفعتي|دفعتنا|الدفعه|الفوج/,
   support: /تذكر[هة]|(?:طلب|طلبات) الدعم|بلاغ الدعم/,
   scholarships: /منح|اعفا/,
   finance: /فاتور|فواتير|دفع|سداد|قسط|رسوم/,
@@ -26,6 +26,10 @@ const terms: Record<CampusRequestTopic, RegExp> = {
 const status = /حال[هة]|شو صار|ايش صار|وين وصل|شو وضع|ناقص|كامل|مكتمل|وصل|تبديل|استبدال/
 const personal = /تبعي|بتاعي|الخاص بي|فتحتها|فتحت هال|رفعتها|قدمتها|المرفوع/
 const anaphora = /^(?:و?طيب )?(?:(?:شو|ايش|ايه) صار (?:فيها|فيه|عليها|عليه)|(?:وين|اين|فين) وصل(?:ت)?)[ ؟?!.]*$/
+// A quantity without a subject is not authority to choose a record.
+export function isUnscopedCampusRemainder(question: string): boolean {
+  return /^(?:و?طيب )?(?:كم|قديش|كام|بكم)(?: (?:باقي|ضايل|متبقي|المتبقي|تبقى|بقي))?[ ؟?!.]*$/.test(normalize(question))
+}
 function readHint(part: string): ReadHint | undefined {
   if (/(?:كلم[هة] (?:المرور|السر)|باسورد|باسوورد)/.test(part) &&
       /نسيت|ناسي|استعاد|ارجع|استرجع|اغير|ما بتذكر/.test(part))
@@ -36,6 +40,15 @@ function readHint(part: string): ReadHint | undefined {
   if (/فاتور/.test(part) && /كم|قديش|قيم[هة]|مبلغ|رقم|فاتورتي|اصدار|صدرت/.test(part) &&
       !/استحق|موعد السداد|اليوم|متبقي الخطة|خط[هة] الرسوم/.test(part))
     return { topic: 'finance', operation: 'invoice' }
+  // Cohort launch is the learner's reservation, not a lecture calendar
+  // or the date of an application. The route binds it to the chosen program.
+  const cohortSubject = /(?:الدفعه|دفعتي|دفعتنا|الفوج|فوجي|فوجنا)/
+  const launchVerb = /(?:اطلاق|انطلاق|بدء|تفعيل|(?:ب?[يتن])?(?:بدا|بلش|فتح|نطلق))/
+  if (cohortSubject.test(part) && launchVerb.test(part) &&
+      /(?:متى|متي|امتى|امتي|امتا|كم|قديش|موعد|وقت|تاريخ|باقي|ضايل|متبقي|هل|شو)/.test(part) &&
+      !/محاضر(?:تي|ات|ه)|امتحان|اختبار|فاتور|قسط|سداد|دفع رسوم|شهاد/.test(part) &&
+      !/(?:الدفعه (?:الاولى|الاولي|الثانيه|التانيه)|دفعه ماليه)/.test(part))
+    return { topic: 'admissions', operation: 'cohort-launch' }
   if (/محاضرتي|محاضراتي|الدفعة تبعتي/.test(part) && /موعد|امتى|امتي|متى|متي|جدول|الجا[ييةه]/.test(part))
     return { topic: 'lectures', operation: 'schedule' }
   if (terms.program.test(part) && /كم|قديش|باقي|ضايل|متبقي|وصلت|شو وضع/.test(part))
@@ -70,8 +83,12 @@ function explicitParts(text: string): CampusRequestPlan {
         clauses.push(hint)
         // A partial match must not suppress another requested domain when
         // it has no clear punctuation or connective of its own.
+        // In a confirmed cohort-launch clause, «الدفعة» is a cohort,
+        // not a payment. Keep independently named finance terms intact.
+        const domainsText = hint.operation === 'cohort-launch'
+          ? part.replace(/(?:الدفعه|دفعتي|دفعتنا|الفوج)/g, ' ') : part
         if ((Object.keys(terms) as CampusRequestTopic[]).some(topic =>
-          topic !== hint.topic && terms[topic].test(part)) ||
+          topic !== hint.topic && terms[topic].test(domainsText)) ||
           /امتحان|اختبار|شهاد|مكتبه|بحث التخرج|واجب|الدكتور محمد|مشرفي|دعوه|اجتماع/.test(part))
           complete = false
       } else complete = false
@@ -83,8 +100,13 @@ function explicitParts(text: string): CampusRequestPlan {
 
 export function campusRequestPlan(question: string, previous?: string): CampusRequestPlan {
   const current = explicitParts(question)
-  if (current.clauses.length || !previous || !anaphora.test(normalize(question))) return current
+  if (current.clauses.length || !previous) return current
   const prior = explicitParts(previous)
+  // Bare follow-up inherits a unique cohort-launch request, not a stored date.
+  if (isUnscopedCampusRemainder(question) && prior.complete && prior.clauses.length === 1 &&
+      prior.clauses[0].operation === 'cohort-launch')
+    return { clauses: [{ ...prior.clauses[0], relation: 'previous-topic' }], complete: true }
+  if (!anaphora.test(normalize(question))) return current
   // History is a topic hint only, never authorization or a result to
   // reuse. An ambiguous antecedent produces no inherited record read.
   if (!prior.complete || prior.clauses.length !== 1 || prior.clauses[0].operation !== 'status') return current

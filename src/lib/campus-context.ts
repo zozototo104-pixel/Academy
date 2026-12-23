@@ -33,7 +33,7 @@ import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { countOccupiedSeats, scholarshipOrganizationEnabled } from '@/lib/scholarship-waitlist'
 import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessment-attempt-policy'
 
-export type CampusProgram = { officeAppointment?:ScheduleEntry; researchRequired?: boolean | null; state?: "pending"|"waiting"|"unpaid"|"rejected"|"active"|"GRADUATED"|"EXPIRED"; note?:string; study?:boolean; lectures?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
+export type CampusProgram = { cohortLaunch?: { status: 'approved'; startsAt: string } | { status: 'none' | 'ambiguous' }; officeAppointment?:ScheduleEntry; researchRequired?: boolean | null; state?: "pending"|"waiting"|"unpaid"|"rejected"|"active"|"GRADUATED"|"EXPIRED"; note?:string; study?:boolean; lectures?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
 type CampusCard = { recordType?: 'semester-appeals'; ceremonyReceived?:boolean; completionId?:string; proofPending?:boolean; reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
@@ -677,6 +677,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     }
   }) : null
   const ownCohortSchedules = new Map<string, Date | null>()
+  const ambiguousOwnCohorts = new Set<string>()
   for (const app of applications) {
     // Requests can predate enrolment. Expose their program for filtering,
     // without granting study or supervision tools.
@@ -697,6 +698,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     if (app.programId && (prePlan || reserved || (app.studyModeChoice === 'HUMAN_LECTURER' && isPrePlanHumanWaitingStatus(app.status)))) {
       const start = reserved && app.studyModeChoice !== 'AI_SELF_STUDY' ? confirmedWaitingStart(waiting, app.programId) : null
       // Multiple current requests for the same program are ambiguous.
+      if (ownCohortSchedules.has(app.programId)) ambiguousOwnCohorts.add(app.programId)
       ownCohortSchedules.set(app.programId, ownCohortSchedules.has(app.programId) ? null : start)
     }
     const canReviewSwitch = app.programId && (!selectedProgramId || app.programId === selectedProgramId) &&
@@ -985,6 +987,16 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
         label: 'حالة التقسيط', href: '/dashboard?tab=payments&plan='+encodeURIComponent(plan.admissionId) })
     }
   } catch (error) { if (today) throw error /* ordinary context may still show facts above */ }
+  // The same owner-scoped fact serves both the mode card and the dialogue.
+  // Missing field means no verified waiting-reservation read for this
+  // program, not a confirmed absence of a date. Multiple requests need
+  // disambiguation even if a public or one of the private rows has a date.
+  for (const program of programs) {
+    if (program.state !== 'waiting' || !ownCohortSchedules.has(program.id)) continue
+    const start = ownCohortSchedules.get(program.id)
+    program.cohortLaunch = ambiguousOwnCohorts.has(program.id) ? { status: 'ambiguous' }
+      : start ? { status: 'approved', startsAt: start.toISOString() } : { status: 'none' }
+  }
   const modeOffers = [...publicView.cards]
   for (const program of programs) {
     if (!ownCohortSchedules.has(program.id) || modeOffers.some(c => c.desk === 'admissions-officer' && c.programId === program.id)) continue

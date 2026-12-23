@@ -76,6 +76,92 @@ test('campus retry keeps the question and does not adopt a failed turn or anothe
   expect(requests.at(-1)?.history).toBeUndefined()
 })
 
+test('explicit financial and exam clarifications do not look like failed replies or replace the last resolved topic', async ({ page, baseURL }) => {
+  if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL)) {
+    throw new Error('Campus clarification fixtures require a loopback preview')
+  }
+  const origin = new URL(baseURL).origin
+  const requests: { question: string; previous?: string; history?: string[] }[] = []
+  const financialClarification = 'تقصد مبلغ فاتورة، ولا المتبقي من خطة الرسوم؟'
+  const examClarification = 'حدّد اسم الامتحان المقصود'
+  const providerFailure = 'تعذّر رد الذكاء مؤقتًا'
+  let recoveryAttempts = 0
+  await page.route('**/*', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.origin !== origin) return route.abort()
+    if (url.pathname === '/api/auth/me') {
+      return route.fulfill({ json: { user: { id: 'qa-student', role: 'STUDENT' } } })
+    }
+    if (url.pathname === '/api/campus/context') {
+      return route.fulfill({ json: {
+        role: 'STUDENT', name: 'طالب اصطناعي', cards: [],
+        programs: [{ id: 'qa-one', title: 'برنامج تجريبي' }],
+      } })
+    }
+    if (url.pathname === '/api/campus/talk' && request.method() === 'POST') {
+      const payload = request.postDataJSON()
+      requests.push(payload)
+      const base = { desk: payload.desk, intent: 'unknown', actions: [] }
+      if (payload.question === 'قديش؟') {
+        return route.fulfill({ json: { ...base, source: 'records', outcome: 'clarify', answer: financialClarification } })
+      }
+      if (payload.question === 'والثاني؟') {
+        return route.fulfill({ json: { ...base, intent: 'attempts', source: 'records', outcome: 'clarify', answer: examClarification } })
+      }
+      if (payload.question === 'ما المطلوب اليوم؟') {
+        recoveryAttempts++
+        if (recoveryAttempts === 1) return route.fulfill({ status: 503, json: { error: 'تعذّر الوصول مؤقتًا' } })
+        if (recoveryAttempts === 2) return route.fulfill({ json: { ...base, source: 'records', answer: providerFailure } })
+      }
+      return route.fulfill({ json: { ...base, source: 'ai', answer: 'نتيجة اصطناعية' } })
+    }
+    if (url.pathname === '/api/campus/presence') return route.fulfill({ json: { ok: true } })
+    if (url.pathname.startsWith('/api/')) return route.abort()
+    return route.continue()
+  })
+  await page.addInitScript(() => {
+    const canvas = HTMLCanvasElement.prototype
+    canvas.getContext = new Proxy(canvas.getContext, {
+      apply(target, self, args) {
+        return /webgl/i.test(args[0]) ? null : Reflect.apply(target, self, args)
+      },
+    })
+  })
+  await page.goto('/campus#desk=reception', { waitUntil: 'domcontentloaded' })
+  const panel = page.getByRole('region', { name: /^حوار / })
+  await panel.getByRole('tab', { name: 'المحادثة' }).click()
+  const field = panel.getByRole('textbox', { name: 'سؤال للدليل' })
+  const retry = panel.getByRole('button', { name: 'أعد محاولة نفس السؤال' })
+  const failureBadge = panel.getByText(/تعذّر صياغة الذكاء الآن/)
+  const send = async (question: string) => {
+    await field.fill(question)
+    await panel.getByRole('button', { name: 'إرسال', exact: true }).click()
+  }
+  await send('ما مواعيد محاضراتي؟')
+  await expect(panel.getByText('نتيجة اصطناعية')).toBeVisible()
+  for (const [question, answer] of [['قديش؟', financialClarification], ['والثاني؟', examClarification]]) {
+    await send(question)
+    await expect(panel.getByText(answer, { exact: true })).toBeVisible()
+    await expect(field).toHaveValue('')
+    await expect(retry).toHaveCount(0)
+    await expect(failureBadge).toHaveCount(0)
+  }
+  await expect(panel.getByText(financialClarification, { exact: true })).toBeVisible()
+  await send('ما المطلوب اليوم؟')
+  await expect(panel.getByText('تعذّر الوصول مؤقتًا')).toBeVisible()
+  await expect(field).toHaveValue('ما المطلوب اليوم؟')
+  await expect(retry).toBeVisible()
+  await retry.click()
+  await expect(panel.getByText(providerFailure)).toBeVisible()
+  await expect(failureBadge).toBeVisible()
+  await expect(field).toHaveValue('ما المطلوب اليوم؟')
+  await retry.click()
+  await expect(field).toHaveValue('')
+  expect(requests.slice(1).every(item => item.previous === 'ما مواعيد محاضراتي؟' &&
+    item.history?.length === 1 && item.history[0] === item.previous)).toBe(true)
+})
+
 test('campus exam record opens only by explicit choice and resets without touching progress', async ({ page, baseURL }) => {
   if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL)) {
     throw new Error('Campus exam fixtures require an explicit loopback URL')

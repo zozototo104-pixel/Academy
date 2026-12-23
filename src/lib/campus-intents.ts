@@ -84,7 +84,7 @@ export type CampusFinanceFocus = 'invoice' | 'invoice-overview' | 'plan' | 'due-
 export function campusFinanceFocus(
   question: string, previous: string | undefined, inFinanceDesk: boolean,
 ): CampusFinanceFocus | undefined {
-  const bareAmount = /^(?:طيب\s*)?(?:قديش|كم|بكم|كام)(?:\s+(?:عليا|علي|المبلغ|المتبقي|المستحق))?[؟?!. ]*$/
+  const bareAmount = /^(?:طيب\s*)?(?:قديش|كم|بكم|كام)(?:\s+(?:عليا|علي|المبلغ|المتبقي|متبقي|باقي|ضايل|المستحق))?[؟?!. ]*$/
   if (bareAmount.test(question.trim())) {
     if (!previous?.trim()) return inFinanceDesk && /^(?:طيب\s*)?(?:قديش|كم|بكم|كام)[؟?!. ]*$/.test(question.trim())
       ? 'clarify' : undefined

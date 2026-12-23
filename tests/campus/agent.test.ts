@@ -40,9 +40,19 @@ test('guest and student use platform AI with public context, isolated actions an
     mock.module('@/lib/campus-access',()=>({voicePermission:async()=>permission}))
     let student = false
     mock.module('@/lib/campus-context', () => ({readCampusContext: async () => student ?
-      {name:'PRIVATE_NAME',programs:[{id:'account',title:'Course',supervisor:'PRIVATE_SUPERVISOR'}],
+      {name:'PRIVATE_NAME',role:'STUDENT',programs:[{id:'account',title:'Course',supervisor:'PRIVATE_SUPERVISOR'}],
        cards:[{desk:'finance-scholarships',programId:'account',title:'PRIVATE_INVOICE',detail:'987 USD',label:'مراجعة الفاتورة',href:'/dashboard?tab=payments'}]}
-      : {name:null,programs:[],cards:[]}}))
+      : {name:null,role:'GUEST',programs:[],cards:[]}}))
+    // The typed reader is the authoritative finance boundary; a mocked
+    // context card alone must not evade its owner/role guard.
+    mock.module('@/lib/campus-finance-facts',()=>({readCampusFinanceFacts:async()=>student
+      ? {status:'ok',scope:'account',truncated:false,invoices:[{invoiceNo:'PRIVATE_INVOICE',
+        programId:'account',purpose:'TUITION',paymentStatus:'UNPAID',
+        proofStatus:null,amountCents:98700,currency:'USD',refundStatus:null}]}
+      : {status:'not_accessible'}}))
+    mock.module('@/lib/campus-installment-facts',()=>({readCampusInstallmentFacts:async()=>student
+      ? {status:'ok',scope:'account',truncated:false,requests:[]}
+      : {status:'not_accessible'}}))
     let calls = 0, response = 'يمكنك متابعة الخطوات عبر مكتب القبول.'
     mock.module('@/lib/open-source-llm', () => ({localChatComplete: async opts => {
       assert.equal(opts.loopbackOnly,true)
@@ -98,13 +108,13 @@ test('guest and student use platform AI with public context, isolated actions an
     const q = 'شو معنى فاتورتي وكيف أسددها؟'
     const good = await ask(q)
     assert.equal(good.source,'ai')
-    assert.ok(good.answer.includes('987 USD') && good.answer.includes(response) && !good.answer.includes('شرح إضافي'))
+    assert.ok(good.answer.includes('987.00 USD') && good.answer.includes(response) && !good.answer.includes('شرح إضافي'))
     assert.equal(good.actions[0].href,'/dashboard?tab=payments')
     for (response of ['ادفع 555 دولار','https://example.invalid','تم اعتماد منحتك','']) {
       const safe = await ask(q)
       assert.equal(safe.source,'records')
       assert.match(safe.answer,/تعذّر/)
-      assert.ok(!safe.answer.includes('987 USD'))
+      assert.ok(!safe.answer.includes('987.00 USD'))
       assert.deepEqual(safe.actions, good.actions)
     }
     response='يمكنك متابعة الخطوات عبر مكتب القبول.'

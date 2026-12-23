@@ -1,5 +1,6 @@
 import { passwordRecoverySteps, registrationStepsFor } from '@/lib/campus-procedures'
-import { campusRequestPlan } from '@/lib/campus-request-plan'
+import { campusRequestPlan, isUnscopedCampusRemainder } from '@/lib/campus-request-plan'
+import { campusCohortLaunchFact } from '@/lib/campus-cohort-launch'
 import { readCampusFactSection, safeCampusSourceResult } from '@/lib/campus-source-outcomes'
 import { campusDirectorInquiry, campusFinanceFocus } from '@/lib/campus-intents'
 import { countCampus, deskProfile } from '@/lib/campus-hub'
@@ -54,13 +55,42 @@ export async function POST(request: NextRequest) {
     if (!baseReply) {
       return NextResponse.json({ error: 'هذا البرنامج غير متاح في جلستك. حدّث المقر واختر برنامجًا من القائمة.' }, { status: 403, headers })
     }
+    const antecedent = previous ?? history?.at(-1)
+    const requestPlan = campusRequestPlan(query.question, antecedent)
+    // No substantive topic means no authority to choose a ledger or
+    // program from the desk name alone. A known antecedent may be resolved.
+    const antecedentPlan = antecedent ? campusRequestPlan(antecedent) : null
+    const priorTargets = antecedentPlan?.clauses.filter(c => c.operation !== 'excluded') ?? []
+    if (isUnscopedCampusRemainder(query.question) &&
+        (!antecedent?.trim() || isUnscopedCampusRemainder(antecedent) || priorTargets.length > 1)) {
+      return NextResponse.json({ desk: query.desk, intent: 'unknown', source: 'records',
+        outcome: 'clarify', answer: query.desk === 'finance-scholarships'
+          ? 'تقصد مبلغ فاتورة، ولا المتبقي من خطة الرسوم؟'
+          : 'متبقي من شو بالضبط: الرسوم، وحدات الدراسة، موعد، أو شيء ثاني؟', actions: [] }, { headers })
+    }
+    if (context.role === 'STUDENT' && requestPlan.complete &&
+        requestPlan.clauses.length === 1 && requestPlan.clauses[0].operation === 'cohort-launch') {
+      const selected = query.programId ? context.programs.find(p => p.id === query.programId)
+        : context.programs.length === 1 ? context.programs[0] : undefined
+      const clarification = !query.programId && context.programs.length > 1
+        ? 'أي برنامج تقصد؟ اختر البرنامج من حسابك حتى أتحقق من موعد دفعته.'
+        : selected?.cohortLaunch?.status === 'ambiguous'
+          ? 'يظهر أكثر من طلب انتظار لنفس البرنامج. حدّد الطلب المقصود لدى القبول حتى نتحقق من موعده.'
+          : undefined
+      if (clarification) return NextResponse.json({ desk:'admissions-officer', intent:'unknown', source:'records',
+        outcome:'clarify', answer:clarification, actions:[] }, { headers })
+      if (selected?.state === 'waiting' && !selected.cohortLaunch) {
+        return NextResponse.json({ desk:'admissions-officer', intent:'unknown', source:'records',
+          answer:'تعذّر التحقق من موعد إطلاق دفعتك من السجل الرسمي الآن. أعد المحاولة بعد قليل.', actions:[] }, { headers })
+      }
+    }
     const financeFocus = context.role === 'STUDENT' &&
       (query.programId ? context.programs.some(program => program.id === query.programId) : true)
         ? campusFinanceFocus(query.question, previous ?? history?.at(-1), query.desk === 'finance-scholarships')
         : undefined
     if (financeFocus === 'clarify') {
       return NextResponse.json({ desk: 'finance-scholarships', intent: 'unknown', source: 'records',
-        answer: 'تقصد مبلغ فاتورة، ولا المتبقي من خطة الرسوم؟', actions: [] }, { headers })
+        outcome: 'clarify', answer: 'تقصد مبلغ فاتورة، ولا المتبقي من خطة الرسوم؟', actions: [] }, { headers })
     }
     if ((context.role === 'ADMIN' || context.role === 'SUPERVISOR') &&
         /^\s*(?:(?:ما|شو|ايش) (?:حال[ةه]|وضع|رقم) |(?:كم|قديش) (?:مبلغ|قيم[ةه]) )?فاتورتي الشخصي[ةه][؟?!. ]*$/
@@ -191,6 +221,8 @@ export async function POST(request: NextRequest) {
               plan.tools.some(tool => tool.name === 'finance.invoices')
             const wantsAdmissions = !plan.excluded.includes('admissions') &&
               plan.tools.some(tool => tool.name === 'admissions.status')
+            const wantsCohortLaunch = !plan.excluded.includes('admissions') &&
+              plan.tools.some(tool => tool.name === 'admissions.cohort_launch')
             const wantsCatalog = !plan.excluded.includes('programs') &&
               !plan.excluded.includes('programs.catalog') &&
               plan.tools.some(tool => tool.name === 'programs.catalog')
@@ -228,11 +260,12 @@ export async function POST(request: NextRequest) {
             // tools land. Support and finance read the session only,
             // after the plan, and their private values stay behind
             // fact tokens.
-            let base = adapter.filter(fact =>
+            const cohortOnly = wantsCohortLaunch && plan.tools.every(tool => tool.name === 'admissions.cohort_launch')
+            let base = cohortOnly ? [] : adapter.filter(fact =>
               !(wantsExams && /^(exam_|appeal_)/.test(fact.type)) &&
               !(wantsSupport && fact.type === 'support_status') &&
               !(wantsFinance && fact.type === 'invoice') &&
-              !(wantsAdmissions && fact.type === 'admission_status') &&
+              !((wantsAdmissions || wantsCohortLaunch) && fact.type === 'admission_status') &&
               !(wantsAssignments && fact.type === 'assignment_status') &&
               !(wantsCertificates && fact.type === 'certificate_status') &&
               !(wantsStudy && (fact.type === 'program_progress' || fact.type === 'program_units')) &&
@@ -279,6 +312,7 @@ export async function POST(request: NextRequest) {
             // degree named with no specialization passes its category
             // for the same pre-limit filter; a generic question
             // extracts neither and keeps the open list.
+            const cohortFacts = wantsCohortLaunch ? [campusCohortLaunchFact(context, query.programId)] : []
             const catalogFocus = wantsCatalog ? catalogFocusTitles(query.question) : []
             const catalogCategories = wantsCatalog ? catalogFocusCategories(query.question) : []
             const catalogFacts = wantsCatalog
@@ -527,7 +561,7 @@ export async function POST(request: NextRequest) {
                       mode: plan.tools.some(tool => tool.name === 'library.explain')
                         ? 'explain' : 'search' })), plan))
               : []
-            const officialFacts = [...procedureFacts, ...publicGrantFacts, ...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...directorFacts, ...semesterFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
+            const officialFacts = [...procedureFacts, ...cohortFacts, ...publicGrantFacts, ...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...directorFacts, ...semesterFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
             // An unmatched-service base line («ما طابقت سؤالك») must not
             // ride under real official facts that answer the question.
             const agendaOnly = todayFacts.length > 0 && plan.tools.every(tool => tool.name === 'today.tasks')
