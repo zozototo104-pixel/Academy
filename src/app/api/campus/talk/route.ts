@@ -103,7 +103,7 @@ export async function POST(request: NextRequest) {
       'publicAccessCondition' in baseReply&&typeof baseReply.publicAccessCondition==='string'){
       return NextResponse.json({desk:baseReply.desk,intent:baseReply.intent,source:'records',outcome:'denied',
         answer:baseReply.answer,publicAccessCondition:baseReply.publicAccessCondition,
-        actions:baseReply.actions.filter(action=>action.href==='/apply'),contextAmbiguous:true},{headers})
+        actions:(baseReply.actions??[]).filter(action=>action.href==='/apply'),contextAmbiguous:true},{headers})
     }
     if(!orderedPlan&&privateCampusProgramConflict(query.question,context,query.programId))
       return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
