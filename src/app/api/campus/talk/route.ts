@@ -271,6 +271,8 @@ export async function POST(request: NextRequest) {
               plan.tools.some(tool => tool.name === 'assignments.list')
             const wantsCertificates = !plan.excluded.includes('certificates') &&
               plan.tools.some(tool => tool.name === 'certificates.status')
+            const wantsTraining = plan.tools.some(tool=>tool.name==='training.plan') && !plan.excluded.includes('training')
+            const wantsTranscript = plan.tools.some(tool=>tool.name==='academic-record.transcript') && !plan.excluded.includes('academic-record')
             const wantsStudy = !plan.excluded.includes('program') &&
               plan.tools.some(tool => tool.name === 'program.progress' || tool.name === 'program.units')
             const wantsInstallments = !plan.excluded.includes('finance') &&
@@ -609,7 +611,35 @@ export async function POST(request: NextRequest) {
                       mode: plan.tools.some(tool => tool.name === 'library.explain')
                         ? 'explain' : 'search' })), plan))
               : []
-            const officialFacts = [...procedureFacts, ...cohortFacts, ...publicGrantFacts, ...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...directorFacts, ...semesterFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
+            const trainingFacts = wantsTraining ? await (async()=>{
+              const {trainingPlanToFacts}=await import('@/lib/campus-academic-activity-facts')
+              if(context.role!=='STUDENT')return trainingPlanToFacts(null)
+              const active=askerPrograms.filter(p=>p.state==='active'&&p.study)
+              const target=query.programId??(active.length===1?active[0].id:undefined)
+              if(!target&&active.length>1)return [{type:'training_plan',source:'official-campus-study-plan',tool:{name:'training.plan' as const},outcome:'clarify' as const,value:'حدّد برنامج التدريب من حسابك.'}]
+              if(!target)return trainingPlanToFacts(null)
+              const {readCampusStudyPlan}=await import('@/lib/campus-study-plan')
+              return trainingPlanToFacts(await readCampusStudyPlan(target))
+            })().catch(()=>[{type:'training_plan',source:'official-campus-study-plan',tool:{name:'training.plan' as const},outcome:'unavailable' as const,value:'تعذّرت قراءة خطة التدريب الآن.'}]):[]
+            const transcriptFacts = wantsTranscript ? await (async()=>{
+              const source='official-transcript',tool={name:'academic-record.transcript' as const}
+              if(context.role!=='STUDENT')return [{type:'academic_transcript',source,tool,outcome:'denied' as const,value:'السجل الأكاديمي الشخصي غير متاح من دور حسابك الحالي.'}]
+              const {GET}=await import('@/app/api/transcript/route')
+              const {academicTranscriptToFacts}=await import('@/lib/campus-academic-activity-facts')
+              const ids= query.programId ? [query.programId] : [...new Set(askerPrograms.filter(program=>!program.applicantOnly).map(program=>program.id))]
+              if(!ids.length)return academicTranscriptToFacts({programs:[]})
+              const groups=await Promise.all(ids.slice(0,8).map(async id=>{
+                const url=new URL('/api/transcript',request.url)
+                url.searchParams.set('programId',id)
+                const response=await GET(new NextRequest(url))
+                if(!response.ok)return [{type:'academic_transcript',source,tool,outcome:response.status===401||response.status===403?'denied' as const:'unavailable' as const,value:'تعذّرت قراءة السجل الأكاديمي لأحد البرامج المطلوبة.'}]
+                return academicTranscriptToFacts(await response.json(),id)
+              }))
+              procedureActions.push({label:'فتح السجل الأكاديمي داخل المقر',href:'/dashboard?tab=transcript'})
+              return [...groups.flat(),...(ids.length>8?[{type:'academic_transcript',source,tool,value:'هذه بعض البرامج؛ افتح السجل الأكاديمي لعرض الباقي.'}]:[])]
+            })().catch(()=>[{type:'academic_transcript',source:'official-transcript',tool:{name:'academic-record.transcript' as const},outcome:'unavailable' as const,value:'تعذّرت قراءة السجل الأكاديمي الآن.'}]):[]
+            if(wantsTraining||wantsTranscript)base=base.filter(fact=>fact.type!=='authorized_record')
+            const officialFacts = [...procedureFacts, ...trainingFacts, ...transcriptFacts, ...cohortFacts, ...publicGrantFacts, ...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...directorFacts, ...semesterFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
             // An unmatched-service base line («ما طابقت سؤالك») must not
             // ride under real official facts that answer the question.
             const agendaOnly = todayFacts.length > 0 && plan.tools.every(tool => tool.name === 'today.tasks')

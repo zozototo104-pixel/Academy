@@ -35,7 +35,7 @@ export function namedCampusProgramGroups(question:string,targets:readonly Progra
 
 function privateProgramPart(part:string):boolean {
   const clauses=campusRequestPlan(part).clauses.filter(c=>c.operation!=='excluded')
-  if(clauses.some(c=>c.topic==='finance'||c.topic==='program'||c.topic==='lectures'||
+  if(clauses.some(c=>c.topic==='finance'||c.topic==='program'||c.topic==='lectures'||c.topic==='training'||c.topic==='academic-record'||
     (c.topic==='admissions'&&c.operation!=='application-guidance')||
     (c.topic==='scholarships'&&c.operation==='status')))return true
   // These personal record domains use the same verified programme selector;

@@ -18,3 +18,9 @@ export function studyPlan(context:CampusContext, programId:string) {
   }
 }
 export type StudyPlan = NonNullable<ReturnType<typeof studyPlan>>
+
+/** The training hall and employee read exactly the same scoped plan. */
+export async function readCampusStudyPlan(programId:string):Promise<StudyPlan|null>{
+  const {readCampusContext}=await import('./campus-context')
+  return studyPlan(await readCampusContext(programId,true,true,'',true),programId)
+}

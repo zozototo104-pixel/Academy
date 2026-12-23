@@ -72,7 +72,7 @@ export const CAMPUS_TOOL_NAMES = [
   'today.tasks','account.context','program.progress','program.units','assignments.list','exams.list','exams.attempts',
   'exams.appeal_eligibility','finance.invoices','finance.installments','scholarships.offers','scholarships.status','admissions.status','admissions.cohort_launch','programs.catalog',
   'admissions.application_help','support.access_help','thesis.status','supervisor.notes','lectures.schedule','meetings.schedule','certificates.status',
-  'reviews.status','director.case','admin.transactions','supervisor.students','library.search','library.explain','support.status',
+  'reviews.status','director.case','admin.transactions','supervisor.students','library.search','library.explain','support.status','training.plan','academic-record.transcript',
 ] as const
 export type CampusToolName = typeof CAMPUS_TOOL_NAMES[number]
 export type CampusToolCall = { name: CampusToolName; ordinal?: number }
@@ -153,7 +153,8 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
     ['programs', /البرامج المفتوحة|البرامج المتاحة|مقارنة البرامج/],
     ['program', /تقدم|وحدات|وحدة|منهج/],
     ['scholarships', /منح|إعفاء|اعفاء/],
-    ['supervisor', /مشرف|إشراف|اشراف/],
+    ['supervisor', /مشرف|إشراف|اشراف/], ['training', /تدريب|اتدرب|تمارين|تجريبي/],
+    ['academic-record', /سجل.*[أا]كاديمي|كشف (?:ال)?(?:درجات|علامات)|transcript/i],
     ['thesis', /بحث التخرج|رسالتي|أطروحة|مناقشة/],
   ]
   const mentioned = domainTerms.filter(([, term]) => term.test(query.question)).map(([d]) => d)
@@ -315,6 +316,8 @@ function mandatoryTools(query: Question, reply: Reply,
     else if (clause.operation === 'schedule') add('lectures.schedule')
     else if (clause.operation === 'progress') add('program.progress')
     else if (clause.operation === 'units') add('program.units')
+    else if (clause.operation === 'plan' && clause.topic==='training') add('training.plan')
+    else if (clause.operation === 'transcript') add('academic-record.transcript')
     else if (clause.topic === 'admissions') add('admissions.status')
     else if (clause.topic === 'support') add('support.status')
     else if (clause.topic === 'scholarships') add(clause.operation==='offers'?'scholarships.offers':'scholarships.status')
@@ -632,6 +635,8 @@ function parseSemanticPlan(raw: string, excluded: string[], allowedOrdinals: num
 // contract lands: split its authorized lines into typed facts and let the
 // semantic plan exclude whole domains. This never invents a source.
 function factDomain(type: string) {
+  if(type.startsWith('training_'))return 'training'
+  if(type.startsWith('academic_transcript'))return 'academic-record'
   if (/catalog/.test(type)) return 'programs'
   if (/invoice|finance|installment/.test(type)) return 'finance'
   if (/exam_|appeal/.test(type)) return 'exams'
@@ -2629,7 +2634,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       ['today_task','today_empty','assignment_status','lecture_schedule',
        'program_progress','semester_deadline','appeal_eligibility',
        'reviews_status','director_case','certificate_status',
-       'supervisor_students','admission_cohort_launch'].includes(fact.type)) ?? false
+       'supervisor_students','admission_cohort_launch','training_plan','academic_transcript','support_status'].includes(fact.type)) ?? false
     const catalogReply = !['staff','monitor'].includes(reply.intent ?? '') &&
       !personalRecordReply
     const catalog = catalogReply ? await buildCampusPublicKnowledge(topic).catch(() => '') : ''

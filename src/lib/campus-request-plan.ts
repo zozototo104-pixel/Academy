@@ -1,8 +1,8 @@
 import {campusSupportTarget} from './campus-support-target'
 /** Closed local intent projection. Clause text is used here only and never
  * sent to the provider. Only the official reader resolves owner/record IDs. */
-export type CampusRequestTopic = 'admissions' | 'support' | 'scholarships' | 'finance' | 'lectures' | 'program'
-export type CampusRequestOperation = 'status' | 'offers' | 'access-guidance' | 'application-guidance' | 'invoice' | 'schedule' | 'cohort-launch' | 'progress' | 'installments' | 'units' | 'excluded'
+export type CampusRequestTopic = 'admissions' | 'support' | 'scholarships' | 'finance' | 'lectures' | 'program' | 'training' | 'academic-record'
+export type CampusRequestOperation = 'status' | 'offers' | 'access-guidance' | 'application-guidance' | 'invoice' | 'schedule' | 'cohort-launch' | 'progress' | 'installments' | 'units' | 'plan' | 'transcript' | 'excluded'
 export type CampusRequestClause = {
   topic: CampusRequestTopic
   operation: CampusRequestOperation
@@ -24,6 +24,8 @@ const terms: Record<CampusRequestTopic, RegExp> = {
   finance: /فاتور|فواتير|دفع|سداد|قسط|اقساط|تقسيط|رسوم/,
   lectures: /محاضر/,
   program: /خط[هة] (?:ال)?دراس[هة]|تقدم|وحدات|وحد[هة]|منهج/,
+  training: /تدريب|اتدرب|تمارين|تمرين|(?:امتحان|اختبار) تجريبي/,
+  'academic-record': /سجل(?:ي|ك)? (?:ال)?اكاديمي|كشف (?:ال)?(?:الدرجات|درجات|العلامات|علامات)|transcript/i,
 }
 const status = /حال[هة]|شو صار|ايش صار|وين وصل|شو وضع|ناقص|كامل|مكتمل|وصل|تبديل|استبدال/
 // A negative request is a clause boundary even without punctuation.
@@ -56,6 +58,9 @@ export function campusScholarshipScopes(text:string) {
 }
 
 function readHint(part: string): ReadHint | undefined {
+  if(terms['academic-record'].test(part))return {topic:'academic-record',operation:'transcript'}
+  if(terms.training.test(part)&&!/ساعات|مد[هة]|رسوم|شهاد|وين|اين|طابق|كيف اروح/.test(part)&&
+    /بدي|اريد|ممكن|شو|ايش|كم|متاح|انشط[هة]|اتدرب|تجريبي|تمارين/.test(part))return {topic:'training',operation:'plan'}
   if (/(?:كلم[هة] (?:المرور|السر)|باسورد|باسوورد)/.test(part) &&
       /نسيت|ناسي|استعاد|ارجع|استرجع|اغير|ما بتذكر/.test(part))
     return { topic: 'support', operation: 'access-guidance' }
@@ -185,11 +190,12 @@ function explicitParts(text: string): CampusRequestPlan {
         // In a confirmed cohort-launch clause, «الدفعة» is a cohort,
         // not a payment. Keep independently named finance terms intact.
         const domainsText = hint.operation === 'cohort-launch'
-          ? part.replace(/(?:الدفعه|دفعتي|دفعتنا|الفوج)/g, ' ') : part
+          ? part.replace(/(?:الدفعه|دفعتي|دفعتنا|الفوج)/g, ' ')
+          : hint.topic==='training'?part.replace(/(?:امتحان|اختبار) تجريبي/g,' '):part
         if ((Object.keys(terms) as CampusRequestTopic[]).some(topic =>
           topic !== hint.topic && terms[topic].test(domainsText)) ||
           operationEvidence(hint.topic,part).length>1 ||
-          /امتحان|اختبار|شهاد|مكتبه|بحث التخرج|واجب|الدكتور محمد|مشرفي|دعوه|اجتماع/.test(part))
+          /امتحان|اختبار|شهاد|مكتبه|بحث التخرج|واجب|الدكتور محمد|مشرفي|دعوه|اجتماع/.test(domainsText))
           complete = false
       } else complete = false
     }

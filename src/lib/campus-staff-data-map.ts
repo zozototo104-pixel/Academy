@@ -50,15 +50,15 @@ export const CAMPUS_STAFF_DATA_MAP: readonly CampusStaffDataEntry[] = [
     actionsAr: 'رفع إثبات دفع وطلب تقسيط عبر المنصة؛ المال لا يتحرك داخلها والتأكيد للإدارة' },
   { desk: 'academic-supervisor', roleAr: 'المشرفة الأكاديمية',
     specialtyAr: 'تقدم الدراسة والوحدات والواجبات ومهلة الفصل والانتقال للفصل الثاني',
-    tools: ['program.progress', 'program.units', 'assignments.list'],
-    source: 'campus-study-facts.ts + campus-assignment-facts.ts',
+    tools: ['program.progress', 'program.units', 'assignments.list','training.plan'],
+    source: 'campus-study-facts.ts + campus-assignment-facts.ts + campus-study-plan.ts',
     models: ['Enrollment', 'Unit', 'ProgramAssignment', 'AssignmentSubmission', 'EnrollmentSemesterState'],
     accountBindingAr: 'بـuserId وprogramId المختار؛ تعدد البرامج يُفصل لكل برنامج',
     actionsAr: 'فتح وحدة/واجب وتسليم عبر المنصة وينسجل؛ لا اعتماد نتيجة' },
   { desk: 'exams-appeals', roleAr: 'مسؤولة الامتحانات والالتماسات',
     specialtyAr: 'الامتحانات والمحاولات والدرجات وأهلية الالتماس وإعادة الفتح وتمديد الفصل',
-    tools: ['exams.list', 'exams.attempts', 'exams.appeal_eligibility', 'reviews.status'],
-    source: 'campus-context.ts (exam facts) + campus-review-facts.ts',
+    tools: ['exams.list', 'exams.attempts', 'exams.appeal_eligibility', 'reviews.status','academic-record.transcript'],
+    source: 'campus-context.ts (exam facts) + campus-review-facts.ts + official transcript route',
     models: ['Exam', 'ExamAttempt', 'ProgramExam', 'ProgramExamAttempt', 'ReopenAppeal', 'ProgramExtensionRequest', 'MercyRequest', 'ExceptionalReview', 'EnrollmentSemesterState'],
     accountBindingAr: 'المحاولة والالتماس بـuserId وenrollmentId وprogramId وunitId',
     actionsAr: 'بدء/استئناف امتحان بضغطة صريحة وتقديم التماس عبر المنصة؛ فحص الإتاحة قراءة فقط' },
@@ -164,6 +164,8 @@ export const CAMPUS_CARD_READER_SCOPES: Readonly<Record<string,DefaultReaderScop
   'director.case':'explicit',
   'library.search':'explicit',
   'library.explain':'explicit',
+  'training.plan':'explicit',
+  'academic-record.transcript':'explicit',
 }
 export function staffCardAllowsCandidate(tool:string,role?:string|null):boolean {
   const scope=CAMPUS_CARD_READER_SCOPES[tool]

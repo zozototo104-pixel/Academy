@@ -1,9 +1,10 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { visibleStudyBooks } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
 import { academicProfileFromRules } from '@/lib/program-tracks'
 import { calculateFinalGrade } from '@/lib/final-grade'
+import { isVerifiedStudent, studentAdmissionOwnershipWhere } from '@/lib/student-record-ownership'
 
 /**
  * 14.1 — السجل الأكاديمي الرسمي للطالب (Academic Transcript)
@@ -12,13 +13,16 @@ import { calculateFinalGrade } from '@/lib/final-grade'
  * يُعرض للطالب في بوابته ويمكن طباعته كوثيقة رسمية.
  */
 
-export async function GET() {
+export async function GET(request?:NextRequest) {
   try {
     const user = await requireUser()
+    const programId=request?.nextUrl.searchParams.get('programId')||undefined
+    if(programId&&!/^[a-zA-Z0-9_-]{1,128}$/.test(programId))return NextResponse.json({error:'حدّد برنامجًا صحيحًا'},{status:400})
+    if(programId&&!isVerifiedStudent(user))return NextResponse.json({error:'السجل غير متاح من جلستك'},{status:403})
 
     const [admission, enrollments] = await Promise.all([
       db.admissionApplication.findFirst({
-        where: { userId: user.id, status: { not: 'REJECTED' } },
+        where: { ...(programId?{...studentAdmissionOwnershipWhere(user),programId}:{userId:user.id}), status: { not: 'REJECTED' } },
         orderBy: { createdAt: 'desc' },
         select: {
           reference: true, fullName: true, country: true, status: true, approvedAt: true, thesisDeadline: true,
@@ -26,7 +30,7 @@ export async function GET() {
         },
       }).catch(() => null),
       db.enrollment.findMany({
-        where: { userId: user.id },
+        where: { userId: user.id,...(programId?{programId}:{}) },
         orderBy: { createdAt: 'desc' },
         include: { program: { select: {
           id: true, titleAr: true, titleEn: true, description: true, category: true, hours: true, admissionRules: true,
@@ -46,7 +50,7 @@ export async function GET() {
 
     for (const en of enrollments) {
       const programAdmission = await db.admissionApplication.findFirst({
-        where: { OR: [{ userId: user.id }, { email: user.email }], programId: en.programId, status: { not: 'REJECTED' } },
+        where: { ...(programId?studentAdmissionOwnershipWhere(user):{OR:[{userId:user.id},{email:user.email}]}), programId: en.programId, status: { not: 'REJECTED' } },
         orderBy: { createdAt: 'desc' },
         select: { id: true, reference: true, status: true },
       }).catch(() => null)
