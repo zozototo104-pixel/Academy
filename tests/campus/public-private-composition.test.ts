@@ -5,8 +5,28 @@ test('procedure verbatim natural, bound fee/duration and admin counts cannot swa
     import assert from 'node:assert/strict'
     import {mock} from 'bun:test'
     let mode='natural'
+    // The random clause nonce and request deadline are transport metadata, not facts.
+    // Ignore only exact frame lines, the system JSON example and numeric deadline;
+    // a matching number elsewhere in the payload must still be detected.
+    function payloadWithoutFrameNonce(opts,nonce){
+      const frame=new RegExp('^\\[\\[/?C'+nonce+':(?:[1-9]|1[0-2])\\]\\]$','gm')
+      const {deadlineMs,...modelInput}=opts
+      assert.ok(deadlineMs===undefined||typeof deadlineMs==='number','numeric internal deadline only')
+      return JSON.stringify({...modelInput,
+        system:opts.system.replace('{"nonce":"'+nonce+'","parts":','{"nonce":"[frame]","parts":'),
+        history:opts.history.map(item=>({...item,text:item.text.replace(frame,'[clause frame]')})),
+      })
+    }
+    const collision='7004506123abcdefabcd'
+    const metadata={deadlineMs:1798054704506,system:'أعد كائن JSON فقط: {"nonce":"'+collision+'","parts":[]}',history:[{role:'user',text:'[[C'+collision+':1]]\nإجراء عام\n[[/C'+collision+':1]]'}]}
+    for(const value of ['700','450','6123']) assert.ok(!payloadWithoutFrameNonce(metadata,collision).includes(value))
+    for(const value of ['700','450','6123','PRIVATE-INVOICE-77']) {
+      const leak={...metadata,history:[{...metadata.history[0],text:metadata.history[0].text+'\n'+value}]}
+      assert.ok(payloadWithoutFrameNonce(leak,collision).includes(value),'real content still scanned: '+value)
+    }
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-      const payload=JSON.stringify(opts)
+      const nonce=opts.history[0].text.match(/\[\[C([A-Za-z0-9]+):/)[1]
+      const payload=payloadWithoutFrameNonce(opts,nonce)
       // Published procedure verbatim; bound units and personal record masked.
       assert.ok(payload.includes('خطوات التسجيل الرسمية'), 'procedure verbatim')
       assert.ok(!payload.includes('PRIVATE-INVOICE-77'), 'private masked')
@@ -16,7 +36,6 @@ test('procedure verbatim natural, bound fee/duration and admin counts cannot swa
       assert.ok(!payload.includes('برنامج ألفا'), 'bound program masked with its value')
       assert.ok(!payload.includes('طلبات اليوم الواردة: 7'), 'admin count masked with its scope')
       assert.ok(!payload.includes('طلبات الالتحاق بانتظار المعالجة: 13'), 'admin count masked with its type')
-      const nonce=opts.history[0].text.match(/\[\[C([A-Za-z0-9]+):/)[1]
       if(mode==='visitor'){
         assert.ok(payload.includes('سجّل الدخول'), 'visitor procedure login step verbatim')
         return JSON.stringify({nonce,parts:[{index:1,
