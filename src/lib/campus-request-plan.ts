@@ -30,6 +30,14 @@ const anaphora = /^(?:و?طيب )?(?:(?:شو|ايش|ايه) صار (?:فيها|�
 export function isUnscopedCampusRemainder(question: string): boolean {
   return /^(?:و?طيب )?(?:كم|قديش|كام|بكم)(?: (?:باقي|ضايل|متبقي|المتبقي|تبقى|بقي))?[ ؟?!.]*$/.test(normalize(question))
 }
+/** A reference-only expression needs context; it cannot select a record
+ * from the desk or the requester's role on its own. */
+export function isCampusReferenceOnly(question: string): boolean {
+  const text=normalize(question)
+  return isUnscopedCampusRemainder(question) || anaphora.test(text) ||
+    /^(?:و?طيب )?و?(?:كم|قديش|كام|بكم)(?: (?:باقي|ضايل|متبقي|المتبقي|تبقى|بقي|علي|عليا))* (?:منها|منه|عليها|عليه)[ ؟?!.]*$/.test(text)
+}
+
 function readHint(part: string): ReadHint | undefined {
   if (/(?:كلم[هة] (?:المرور|السر)|باسورد|باسوورد)/.test(part) &&
       /نسيت|ناسي|استعاد|ارجع|استرجع|اغير|ما بتذكر/.test(part))
@@ -62,6 +70,10 @@ function readHint(part: string): ReadHint | undefined {
        (personal.test(part) && status.test(part)))) return { topic: 'admissions', operation: 'status' }
   if (/(?:المنح|منح) (?:المتاحه|المفتوحه|المعروضه|العامه|متاحه|مفتوحه|عامه)(?: حاليا)?$/.test(part))
     return { topic: 'scholarships', operation: 'offers' }
+  // This identifies the requested personal record, not the answer or
+  // whether future fees are covered. An authorized reader decides that.
+  if (/منحتي|اعفائي|طلب (?:ال)?اعفاء|قائم[هة] انتظاري/.test(part))
+    return {topic:'scholarships',operation:'status'}
 }
 
 // Use one clause boundary policy across the planner and scoped readers.
@@ -136,9 +148,10 @@ export function campusRequestPlan(question: string, previous?: string): CampusRe
   if (isUnscopedCampusRemainder(question) && prior.complete && prior.clauses.length === 1 &&
       prior.clauses[0].operation === 'cohort-launch')
     return { clauses: [{ ...prior.clauses[0], relation: 'previous-topic' }], complete: true }
-  if (!anaphora.test(normalize(question))) return current
+  if (!isCampusReferenceOnly(question)) return current
   // History is a topic hint only, never authorization or a result to
   // reuse. An ambiguous antecedent produces no inherited record read.
-  if (!prior.complete || prior.clauses.length !== 1 || prior.clauses[0].operation !== 'status') return current
+  if (!prior.complete || prior.clauses.length !== 1 ||
+      !['status','invoice','cohort-launch','schedule','progress'].includes(prior.clauses[0].operation)) return current
   return { clauses: [{ ...prior.clauses[0], relation: 'previous-topic' }], complete: true }
 }

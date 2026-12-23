@@ -118,8 +118,10 @@ test('guest and student use platform AI with public context, isolated actions an
       assert.deepEqual(safe.actions, good.actions)
     }
     response='يمكنك متابعة الخطوات عبر مكتب القبول.'
-    assert.equal((await ask('رقم هويتي 12345678')).source,'ai')
-    assert.equal(calls,18) // semantic plan + composition per turn, retries included
+    const protectedTurn=await ask('رقم هويتي 12345678')
+    assert.equal(protectedTurn.outcome,'clarify');assert.equal(protectedTurn.source,'records')
+    assert.doesNotMatch(protectedTurn.answer,/12345678/)
+    assert.equal(calls,6) // server-first pilot: one platform call per turn, even on failure
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

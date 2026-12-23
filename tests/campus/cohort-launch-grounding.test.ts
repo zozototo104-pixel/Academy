@@ -62,9 +62,9 @@ test('route: ambiguous amount is a successful clarification without provider cal
       return 'الجواب من سجلك: '+[...opts.history[0].text.matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join('؛ ')
     }}))
     const {POST}=await import('./src/app/api/campus/talk/route')
-    async function ask(desk,question,programId,previous){
+    async function ask(desk,question,programId,previous,extra={}){
       const res=await POST(new Request('https://campus.invalid/api/campus/talk',{method:'POST',
-      headers:{'content-type':'application/json'},body:JSON.stringify({desk,question,programId,previous})}))
+      headers:{'content-type':'application/json'},body:JSON.stringify({desk,question,programId,previous,...extra})}))
       assert.equal(res.status,200);return res.json()
     }
     const studentContext = current
@@ -83,6 +83,19 @@ test('route: ambiguous amount is a successful clarification without provider cal
     current=studentContext
     const compoundFollow=await ask('admissions-officer','كم متبقي؟','p1','كم قيمة فاتورتي ومتى بتنطلق دفعتي؟')
     assert.equal(compoundFollow.outcome,'clarify');assert.equal(calls,0)
+    // A browser-supplied ambiguity hint may only remove the prior
+    // topic; stale or contradictory history cannot restore it.
+    for (const question of ['كم متبقي؟','شو صار فيها؟']) {
+      const unresolved=await ask('admissions-officer',question,'p1','كم قيمة فاتورتي؟',{
+        followUpContext:'ambiguous', history:['كم قيمة فاتورتي؟']
+      })
+      assert.equal(unresolved.outcome,'clarify');assert.equal(calls,0);assert.deepEqual(unresolved.actions,[])
+    }
+    current={...studentContext,programs:[{...studentContext.programs[0],cohortLaunch:undefined}]}
+    const unavailable=await ask('admissions-officer','كم وقت لاطلاق الدفعة؟','p1')
+    assert.equal(unavailable.outcome,'unavailable');assert.equal(calls,0)
+    assert.match(unavailable.answer,/تعذّر التحقق/)
+    current=studentContext
     const multiRequests= {...current, programs:[{...current.programs[0],cohortLaunch:{status:'ambiguous'}}]}
     current=multiRequests
     const ambiguous=await ask('admissions-officer','متى يبدأ الفوج؟','p1')

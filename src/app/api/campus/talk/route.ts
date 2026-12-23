@@ -1,5 +1,7 @@
 import { passwordRecoverySteps, registrationStepsFor } from '@/lib/campus-procedures'
-import { campusRequestPlan, isUnscopedCampusRemainder } from '@/lib/campus-request-plan'
+import { campusRequestParts, campusRequestPlan, isCampusReferenceOnly, isUnscopedCampusRemainder } from '@/lib/campus-request-plan'
+import { projectCampusLanguage } from '@/lib/campus-semantic-language'
+import type { CampusReplyOutcome } from '@/lib/campus-dialogue-contract'
 import { campusCohortLaunchFact } from '@/lib/campus-cohort-launch'
 import { readCampusFactSection, safeCampusSourceResult } from '@/lib/campus-source-outcomes'
 import { campusDirectorInquiry, campusFinanceFocus } from '@/lib/campus-intents'
@@ -47,8 +49,10 @@ export async function POST(request: NextRequest) {
     }
     // Re-read only what the current cookie can see. Never accept client-supplied
     // context, transcripts, identity, supervisor, balances or links as evidence.
-    const previous = typeof body.previous === 'string' && body.previous.length <= 500 ? body.previous : undefined
-    const history = Array.isArray(body.history)
+    // A browser hint can only remove context; it never grants scope.
+    const ambiguousFollowUp = body.followUpContext === 'ambiguous'
+    const previous = !ambiguousFollowUp && typeof body.previous === 'string' && body.previous.length <= 500 ? body.previous : undefined
+    const history = !ambiguousFollowUp && Array.isArray(body.history)
       ? body.history.filter((h: unknown): h is string => typeof h === 'string' && !!h.trim() && h.length <= 500).slice(-10)
       : undefined
     const { context, reply: baseReply } = await supervisorRecords(request,query,previous)
@@ -61,10 +65,13 @@ export async function POST(request: NextRequest) {
     // program from the desk name alone. A known antecedent may be resolved.
     const antecedentPlan = antecedent ? campusRequestPlan(antecedent) : null
     const priorTargets = antecedentPlan?.clauses.filter(c => c.operation !== 'excluded') ?? []
-    if (isUnscopedCampusRemainder(query.question) &&
-        (!antecedent?.trim() || isUnscopedCampusRemainder(antecedent) || priorTargets.length > 1)) {
+    if (isCampusReferenceOnly(query.question) &&
+        (ambiguousFollowUp || !antecedent?.trim() || isCampusReferenceOnly(antecedent) || priorTargets.length > 1 ||
+          (priorTargets.length === 1 && !antecedentPlan?.complete))) {
       return NextResponse.json({ desk: query.desk, intent: 'unknown', source: 'records',
-        outcome: 'clarify', answer: query.desk === 'finance-scholarships'
+        outcome: 'clarify', answer: !isUnscopedCampusRemainder(query.question)
+          ? 'أي سجل تقصد؟ حدّد الموضوع حتى أتابعه معك من المصدر الرسمي.'
+          : query.desk === 'finance-scholarships'
           ? 'تقصد مبلغ فاتورة، ولا المتبقي من خطة الرسوم؟'
           : 'متبقي من شو بالضبط: الرسوم، وحدات الدراسة، موعد، أو شيء ثاني؟', actions: [] }, { headers })
     }
@@ -81,7 +88,7 @@ export async function POST(request: NextRequest) {
         outcome:'clarify', answer:clarification, actions:[] }, { headers })
       if (selected?.state === 'waiting' && !selected.cohortLaunch) {
         return NextResponse.json({ desk:'admissions-officer', intent:'unknown', source:'records',
-          answer:'تعذّر التحقق من موعد إطلاق دفعتك من السجل الرسمي الآن. أعد المحاولة بعد قليل.', actions:[] }, { headers })
+          outcome:'unavailable', answer:'تعذّر التحقق من موعد إطلاق دفعتك من السجل الرسمي الآن. أعد المحاولة بعد قليل.', actions:[] }, { headers })
       }
     }
     const financeFocus = context.role === 'STUDENT' &&
@@ -95,7 +102,7 @@ export async function POST(request: NextRequest) {
     if ((context.role === 'ADMIN' || context.role === 'SUPERVISOR') &&
         /^\s*(?:(?:ما|شو|ايش) (?:حال[ةه]|وضع|رقم) |(?:كم|قديش) (?:مبلغ|قيم[ةه]) )?فاتورتي الشخصي[ةه][؟?!. ]*$/
           .test(query.question.normalize('NFKC').replace(/[أإآٱ]/g, 'ا').replace(/[ً-ْـٰ]/g, ''))) {
-      return NextResponse.json({ desk: 'finance-scholarships', intent: 'staff', source: 'records',
+      return NextResponse.json({ desk: 'finance-scholarships', intent: 'staff', source: 'records', outcome: 'denied',
         answer: 'لا أقدر أقرأ فاتورتك الشخصية من دور الموظف؛ الأرقام المتاحة هون تخص نطاق عملك.', actions: [] }, { headers })
     }
     const directorInquiry = campusDirectorInquiry(query.question, previous ?? history?.at(-1))
@@ -150,8 +157,17 @@ export async function POST(request: NextRequest) {
           standaloneRequest.clauses.some(clause => clause.operation === 'application-guidance'),
           context.role)
       : []
+    const serverFirst = [query.desk,reply.desk].some(desk => desk==='admissions-officer'||desk==='finance-scholarships')
+    const safeLanguage=serverFirst?projectCampusLanguage(query.question,privateValues):undefined
+    if (safeLanguage?.parts.length && safeLanguage.parts.every(part=>part.symbols.includes('PROTECTED')))
+      return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
+        answer:'لخصوصيتك لا تكتب رقمًا شخصيًا أو بيانات دخول هنا. حدّد المعلومة التي تريد معرفتها من سجلك فقط.',actions:[]},{headers})
     const result = !officeAiDisabled
-      ? await composeCampusReply(query, reply, previous, {privateValues, displayHeadings, financeFocus, directorInquiry, staffInvoiceOnly: focusedStaffInvoices,
+      ? await composeCampusReply(query, reply, previous, {
+          // Three initial services share two current desks. Read their
+          // official records first; the existing platform AI composes.
+          serverFirst,
+          privateValues, displayHeadings, financeFocus, directorInquiry, staffInvoiceOnly: focusedStaffInvoices,
           history, deadlineMs, askerRole: context.role ?? null,
           askerIdentity: { role: context.role ?? null,
             programs: askerPrograms.map(p=>({title:p.title,state:p.state ?? null,
@@ -179,7 +195,7 @@ export async function POST(request: NextRequest) {
             // These are the existing public grant cards from the platform
             // context, never an estimate from the program catalogue or a
             // personal waiver. Preserve a partially unreadable source.
-            const wantsPublicGrants = requested.some(clause => clause.operation === 'offers') &&
+            const wantsPublicGrants = (serverFirst || requested.some(clause => clause.operation === 'offers')) &&
               plan.tools.some(tool => tool.name === 'scholarships.offers')
             const publicGrantFacts = wantsPublicGrants ? (() => {
               const grantFact = (value: string) => ({
@@ -425,12 +441,12 @@ export async function POST(request: NextRequest) {
             let scholarshipFacts: ReturnType<typeof scholarshipFactsToTypedFacts> = []
             if (wantsScholarships) {
               const scholarshipRead = await safeCampusSourceResult(() => import('@/lib/campus-scholarship-facts')
-                .then(m => m.readCampusScholarshipFacts(query.programId)))
-              if (scholarshipRead.status === 'ok') {
+                .then(m => m.readCampusScholarshipFacts(query.programId, serverFirst)))
+              if (scholarshipRead.status === 'ok' || scholarshipRead.status === 'not_accessible') {
                 base = base.filter(fact => fact.type !== 'scholarship_status')
                 scholarshipFacts = scholarshipFactsToTypedFacts(scholarshipRead, plan)
-              } else if (scholarshipRead.status === 'unavailable') {
-                scholarshipFacts = scholarshipFactsToTypedFacts(scholarshipRead, plan)
+              } else {
+                scholarshipFacts = await readCampusFactSection('scholarships',async()=>scholarshipFactsToTypedFacts(scholarshipRead, plan))
               }
             }
             // Graduation-research stage from the official bound record
@@ -657,12 +673,19 @@ export async function POST(request: NextRequest) {
       ? { ...visible, actions: [...new Map([...(visible.actions ?? []), ...procedureActions]
           .map(action => [action.href, action])).values()] }
       : visible
-    const response = financeAccessDenied ? { ...withProcedure,
+    // Explicit outcome is orthogonal to answer source; older composed
+    // replies always fall back to unavailable when AI phrasing failed.
+    const outcome: CampusReplyOutcome = 'outcome' in result && result.outcome === 'clarify'
+      ? 'clarify' : result.source === 'ai' ? 'answer' : 'unavailable'
+    const response = financeAccessDenied ? { ...withProcedure, outcome,
       actions: withProcedure.actions?.filter(action =>
         !/[?&](?:tab|section)=payments(?:[&#]|$)|^\/payments(?:[/?#]|$)/.test(action.href) &&
         !/فاتور|إيصال|إيصالات|مدفوع|تقسيط|الدفع|السداد/.test(action.label))
-    } : withProcedure
+    } : { ...withProcedure, outcome }
+    const contextAmbiguous = requestPlan.clauses.filter(clause => clause.operation !== 'excluded').length > 1 ||
+      !requestPlan.complete && campusRequestParts(query.question).length > 1
     return NextResponse.json({ ...(context.admin && failureReason ? { ...response, failureReason } : response),
+      ...(contextAmbiguous ? { contextAmbiguous: true } : {}),
       ...(issuedReference ? { examReference: issuedReference }
         : shownUnpinnable ? { examReference: null } : {}) }, { headers })
   } catch {

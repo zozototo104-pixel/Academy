@@ -10,6 +10,7 @@ import { visits } from "./campus-services";
 import { pathForView } from "../../lib/app-routes";
 import { directory, halls } from "./campus-data";
 import type { Shelf } from "./CampusLibrary";
+import { campusFollowUpFields, campusReplyParts, campusTurnDisposition, nextCampusFollowUp, type FollowUpState, type ReplyOutcome, type ReplyPart } from "./campus-reply-outcome";
 import { AcademicAnswer } from "./CampusAcademic";
 import { CampusPass } from "./CampusPass";
 import {Review} from "./CampusHub";
@@ -169,14 +170,23 @@ function MessageDraft({ program, office, question, meeting }: {
   </details>;
 }
 
-type Reply = { publicAccessCondition?: string; schedule?:ReturnType<typeof studentSchedule>; hallId?:string; source?: "ai" | "records"; outcome?: "clarify"; failureReason?: string; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
-type ReplyText = Pick<Reply, "answer" | "source" | "intent" | "outcome" | "failureReason">;
+type Reply = { publicAccessCondition?: string; schedule?:ReturnType<typeof studentSchedule>; hallId?:string; source?: "ai" | "records"; outcome?: ReplyOutcome; parts?: ReplyPart[]; failureReason?: string; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
+type ReplyText = Pick<Reply, "answer" | "source" | "intent" | "outcome" | "parts" | "failureReason">;
 function ReplySource({ reply }: { reply: ReplyText }) {
-  if (reply.outcome === "clarify") return null;
+  if (campusReplyParts(reply.parts).length) return null;
+  const { outcome, retry } = campusTurnDisposition(200, reply);
+  if (outcome === "confirmation_required") return <p role="status" className="mb-1 text-xs text-teal-200">الإجراء بانتظار تأكيدك داخل الخدمة الرسمية.</p>;
+  if (outcome === "unavailable" && reply.outcome === "unavailable") return <p role="status" className="mb-1 text-xs text-amber-200">تعذّر إكمال الطلب الآن</p>;
+  if (outcome !== "answer" && !retry) return null;
+  if (outcome === "answer" && reply.source === "records") return <p className="mb-1 text-xs text-teal-200">من سجل الأكاديمية</p>;
   const failure = { provider_error: "المزوّد رفض أو لم يرد", provider_timeout: "مهلة المزوّد", token_rejected: "رفض رموز الحقائق", invention_rejected: "رفض صياغة غير موثقة", campus_deadline: "انتهت مهلة المقر" }[reply.failureReason || ""];
   return reply.source ? <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "تعذّر صياغة الذكاء الآن" + (failure ? " — " + failure : "")}</div> : null;
 }
 function ReplyBody({ reply }: { reply: ReplyText }) {
+  const parts = campusReplyParts(reply.parts);
+  const labels = { answer: "الجواب", clarify: "بحاجة لتوضيح", denied: "غير متاح لحسابك", empty: "لا يظهر في السجل", unavailable: "تعذّر هذا الجزء", confirmation_required: "بانتظار تأكيدك في الخدمة الرسمية" };
+  if (parts.length) return <ol aria-label="نتائج أجزاء السؤال" className="space-y-2">{parts.map((part, i) =>
+    <li key={i}><strong>{labels[part.outcome]}: </strong>{part.answer}</li>)}</ol>;
   if (reply.source !== "ai") return <p>{reply.answer}</p>;
   return reply.answer.split("\n\nشرح إضافي\n").map((part, i) => i === 0
     ? <p key={i} className="text-base leading-7 text-white">{part}</p>
@@ -248,7 +258,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
   const [pending, setPending] = useState(false);
   const [retryQuestion, setRetryQuestion] = useState("");
   const reference = useRef<ReturnType<typeof createDialogueReference> | null>(null);
-  const answeredQuestions = useRef<string[]>([]);
+  const followUp = useRef<FollowUpState>({topics:[],ambiguous:false});
   const [history, setHistory] = useState<Array<{ question: string } & ReplyText>>([]);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [tab, setTab] = useState<"chat" | "options">("chat");
@@ -296,7 +306,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     // Archive what the student saw, but keep only successful questions in model context.
     // Retrying the same failed turn replaces it instead of duplicating it in the log.
     if (reply && submitted && (completed.current || submitted !== asked)) {
-      const previousTurn = { question: submitted, answer: reply.answer, source: reply.source, intent: reply.intent, outcome: reply.outcome, failureReason: reply.failureReason };
+      const previousTurn = { question: submitted, answer: reply.answer, source: reply.source, intent: reply.intent, outcome: reply.outcome, parts: reply.parts, failureReason: reply.failureReason };
       setHistory(turns => [...turns.slice(-9), previousTurn]);
     }
     completed.current = false;
@@ -311,23 +321,24 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
       const dialogue = reference.current ??= createDialogueReference();
       const res = await fetch("/api/campus/talk", {
         method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...dialogue.fields(), desk, voice, question: asked, programId: program?.id ?? (data.programs.length === 1 ? data.programs[0].id : undefined), previous: answeredQuestions.current.at(-1), history: answeredQuestions.current.length ? answeredQuestions.current : undefined }), signal: controller.signal,
+        body: JSON.stringify({ ...dialogue.fields(), desk, voice, question: asked, programId: program?.id ?? (data.programs.length === 1 ? data.programs[0].id : undefined), ...campusFollowUpFields(followUp.current) }), signal: controller.signal,
       });
       const result = await res.json();
       if (request.current !== controller) return;
       if (res.ok && typeof result?.answer === "string") {
         dialogue.accept(result);
         setReply(result);
-        if (result.outcome === "clarify") {
+        const disposition = campusTurnDisposition(res.status, result);
+        followUp.current = nextCampusFollowUp(followUp.current, res.status, result, asked);
+        if (disposition.retry) {
+          setRetryQuestion(asked);
+          return String(result.answer);
+        }
+        if (!disposition.useAsAntecedent) {
           completed.current = true;
           setQuestion("");
           return String(result.answer);
         }
-        if (result.source === "records") {
-          setRetryQuestion(asked);
-          return String(result.answer);
-        }
-        answeredQuestions.current = [...answeredQuestions.current.slice(-9), asked.slice(0, 500)];
         completed.current = true;
         setQuestion("");
         const matches = offers.filter(card => normalize(asked).includes(normalize(card.title)));
@@ -342,6 +353,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
         return String(result.answer);
       }
       else {
+        followUp.current = nextCampusFollowUp(followUp.current, res.status, undefined, asked);
         if (res.status !== 401 && res.status !== 403) setRetryQuestion(asked);
         setReply({ desk, answer: typeof result?.error === "string" ? result.error : "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
       }

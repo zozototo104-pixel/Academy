@@ -58,3 +58,47 @@ test('scholarship evidence separates waitlist notices from approved waivers and 
   `], {cwd:process.cwd(),stderr:'pipe'})
   expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
 })
+
+test('coverage uses the owned admission, approved invoice credit and official tuition balance', () => {
+  const p=Bun.spawnSync([process.execPath,'-e',String.raw`
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let selected='a', full=true, failPlan=false, plans=0
+    const app=(id, programId, scholarshipFull)=>({id,programId,program:'title-'+programId,scholarshipFull})
+    const actor={id:'student',role:'STUDENT',status:'ACTIVE',email:'QA@example.test',emailVerifiedAt:new Date()}
+    mock.module('@/lib/auth',()=>({getCurrentUser:async()=>actor}))
+    mock.module('@/lib/scholarship-waitlist',()=>({scholarshipOrganizationEnabled:()=>false}))
+    mock.module('@/lib/tuition-installments',()=>({getStudentTuitionPlan:async(user,program)=>{
+      assert.equal(user,actor.id);assert.equal(program,'p1');plans++
+      if(failPlan)throw Error('private plan')
+      return {admissionId:selected,remainingTuition:full?0:71}
+    }}))
+    mock.module('@/lib/db',()=>({db:{
+      admissionApplication:{findMany:async spec=>{
+        assert.equal(spec.select.scholarshipFull,true)
+        return spec.where.programId==='p1'?[app('a','p1',full)]:
+          spec.where.programId==='p2'?[app('b','p2',true)]:[app('a','p1',full),app('b','p2',true)]
+      }},
+      payment:{findMany:async spec=>{
+        assert.equal(spec.select.waivedAmountCents,true)
+        const invoice={admissionId:'a',purpose:'TUITION',waiverStatus:'APPROVED',originalAmountCents:10000,waivedAmountCents:full?10000:2900,amountCents:full?0:7100,currency:'USD',status:full?'WAIVED':'UNPAID',enrollment:{programId:'p1'}}
+        return [invoice,{...invoice,admissionId:'b'}, {...invoice,waiverStatus:'VERIFIED'}, {...invoice,originalAmountCents:1}, {...invoice,enrollment:{programId:'p2'}}]
+      }}
+    }}))
+    const {readCampusScholarshipFacts}=await import('./src/lib/campus-scholarship-facts')
+    const all=await readCampusScholarshipFacts(undefined,true)
+    assert.deepEqual(all.coverage,{state:'selection_required'});assert.equal(plans,0)
+    const approved=await readCampusScholarshipFacts('p1',true)
+    assert.deepEqual(approved.coverage,{state:'verified',programTitle:'title-p1',fullProgramGrant:true,remainingTuition:0,invoiceCredits:[{purpose:'TUITION',originalCents:10000,waivedCents:10000,invoiceChargeCents:0,currency:'USD',paymentStatus:'WAIVED'}]})
+    full=false
+    const partial=await readCampusScholarshipFacts('p1',true)
+    assert.equal(partial.coverage.fullProgramGrant,false);assert.equal(partial.coverage.remainingTuition,71)
+    assert.equal(partial.coverage.invoiceCredits.length,1);assert.equal(partial.coverage.invoiceCredits[0].waivedCents,2900)
+    selected='b'
+    assert.deepEqual((await readCampusScholarshipFacts('p1',true)).coverage,{state:'unavailable'})
+    selected='a';failPlan=true
+    const failed=await readCampusScholarshipFacts('p1',true)
+    assert.equal(failed.status,'ok');assert.deepEqual(failed.coverage,{state:'unavailable'})
+  `],{cwd:process.cwd(),stderr:'pipe'})
+  expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
+})

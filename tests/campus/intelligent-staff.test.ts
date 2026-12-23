@@ -565,7 +565,11 @@ test('waiting human finance keeps identity, tuition plan and amount follow-up', 
         headers:{'content-type':'application/json'},body:JSON.stringify({
           desk:'finance-scholarships',question,programId:'p-wait',previous,
           history:previous?[previous]:undefined})}));assert.equal(res.status,200);return res.json()}
-    const invoices=await ask('شو فواتيري؟')
+    const unsafeAttempt=await ask('شو فواتيري؟')
+    assert.equal(unsafeAttempt.source,'records')
+    assert.equal(unsafeAttempt.outcome,'unavailable')
+    assert.doesNotMatch(unsafeAttempt.answer,/زائر|1200/)
+    const invoices=await ask('شو فواتيري؟') // explicit user retry, not a second automatic provider cycle
     assert.equal(invoices.source,'ai')
     assert.match(invoices.answer,/لا تظهر لك فواتير/)
     assert.match(invoices.answer,/المتبقي 1200/)
@@ -1695,6 +1699,14 @@ test('same question differentiates admin student supervisor visitor guest gradua
           status:'AWAITING_TUITION',studyMode:'HUMAN_LECTURER',
           documents:{state:'VERIFIED',missing:[],replacements:[]}}]}
       : {status:'not_accessible'}}))
+    // In the server-first pilot today's question reads the official
+    // agenda, rather than relying on the planner's unrelated account tool.
+    mock.module('@/app/api/campus/today/route',()=>({GET:async()=>Response.json({
+      accountId:'synthetic',checkedAt:new Date().toISOString(),
+      tasks:current.key==='waiting'?[{kind:'payment',title:current.marker,
+        programId:'p',programTitle:current.program,resourceId:'fixture-invoice'}]:[]
+    })}))
+
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',
       buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
@@ -2173,7 +2185,12 @@ test('waiting student is a waiting student at every desk, never visitor or activ
       ['administration','شو وضعي عند الإدارة؟'],['support','ليش ما بقدر أوصل لخدماتي؟']]
     for(const [desk,question] of desks){
       for(const q of [question,'طيب وشو الخطوة الجاية؟']){
-        const out=await ask(desk,q,q===question?undefined:question)
+        let out=await ask(desk,q,q===question?undefined:question)
+        if(['admissions-officer','finance-scholarships'].includes(desk) && out.source==='records'){
+          assert.equal(out.outcome,'unavailable')
+          assert.doesNotMatch(out.answer,/بدأت دراستك|وحداتك متاحة/)
+          out=await ask(desk,q,q===question?undefined:question)
+        }
         assert.equal(out.source,'ai',desk+' '+q+' '+JSON.stringify(out))
         assert.match(out.answer,/منتظر إطلاق دفعة/,desk+' '+q+' '+out.answer)
         assert.match(out.answer,/برنامج المنتظر المميز/,desk+' '+q)
@@ -2273,8 +2290,8 @@ test('every account identity reaches every desk with its own program states', ()
     ]
     const desks=['reception','admissions-officer','finance-scholarships','academic-supervisor',
       'advisor','lecturer','exams-appeals','research','administration','support']
-    const ask=async(desk,question,programId,previous)=>{
-      attempt=0
+    const ask=async(desk,question,programId,previous,injectInvalid=true)=>{
+      attempt=injectInvalid?0:1
       const res=await POST(new Request('https://campus.invalid/api/campus/talk',{method:'POST',
         headers:{'content-type':'application/json'},
         body:JSON.stringify({desk,question,programId,previous,
@@ -2288,7 +2305,12 @@ test('every account identity reaches every desk with its own program states', ()
       // whole matrix covers every desk across accounts.
       for(let step=0;step<3;step++){
         const desk=desks[(index+step*3)%desks.length]
-        const out=await ask(desk,'شو وضعي عندكم؟',item.programs[0]?.id)
+        let out=await ask(desk,'شو وضعي عندكم؟',item.programs[0]?.id)
+        if(['admissions-officer','finance-scholarships'].includes(desk) && item.wrong){
+          assert.equal(out.source,'records');assert.equal(out.outcome,'unavailable')
+          assert.doesNotMatch(out.answer,/بدأت دراستك|وحداتك متاحة|أنت خريج ومنتظر/)
+          out=await ask(desk,'شو وضعي عندكم؟',item.programs[0]?.id,undefined,false)
+        }
         assert.equal(out.source,'ai',item.key+'/'+desk+' '+JSON.stringify(out))
         assert.match(out.answer,item.label,item.key+'/'+desk+' '+out.answer)
         for(const program of item.programs)
@@ -2298,8 +2320,13 @@ test('every account identity reaches every desk with its own program states', ()
         if(!['guest','visitor'].includes(item.key))
           assert.doesNotMatch(out.answer,/أنت زائر|بجلسة الزائر/,item.key+'/'+desk)
       }
-      const follow=await ask(desks[index%desks.length],'طيب وشو الخطوة الجاية؟',
+      const followDesk=desks[index%desks.length]
+      let follow=await ask(followDesk,'طيب وشو الخطوة الجاية؟',
         item.programs[0]?.id,'شو وضعي عندكم؟')
+      if(['admissions-officer','finance-scholarships'].includes(followDesk) && item.wrong){
+        assert.equal(follow.outcome,'unavailable');assert.doesNotMatch(follow.answer,/بدأت دراستك|وحداتك متاحة/)
+        follow=await ask(followDesk,'طيب وشو الخطوة الجاية؟',item.programs[0]?.id,'شو وضعي عندكم؟',false)
+      }
       assert.match(follow.answer,item.label,item.key+'/follow-up '+follow.answer)
     }
     // Multi-program: selected program is the focus, others keep states.

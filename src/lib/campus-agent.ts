@@ -1,4 +1,5 @@
 import { campusRequestPlan, type CampusRequestPlan } from './campus-request-plan'
+import type { ScholarshipCoverage } from './campus-scholarship-facts'
 import type { CampusDirectorStatusRead } from './campus-director-status'
 import type { CampusDirectorInquiry } from './campus-intents'
 import type { CampusFinanceFocus } from '@/lib/campus-intents'
@@ -11,7 +12,8 @@ import type { PlatformAgentKind } from './platform-agent'
 import type { answerCampusQuestion, Question } from './campus-talk'
 import type { StudentExamFact } from './student-exam-summary'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from './campus-reply-timeout'
-import { staffReferralFact } from './campus-staff-data-map'
+import { projectCampusLanguage } from './campus-semantic-language'
+import { CAMPUS_STAFF_DATA_MAP, staffReferralFact } from './campus-staff-data-map'
 
 type Reply = NonNullable<ReturnType<typeof answerCampusQuestion>>
 const specialists: Record<Question['desk'], PlatformAgentKind> = {
@@ -77,7 +79,7 @@ export type CampusTypedFact = { type: string; value: string; source: string; ref
 export type CampusToolExecutor = (plan: CampusSemanticPlan) => Promise<CampusTypedFact[]>
 export type CampusAskerProgram = { title: string; state?: string | null; studyMode?: string | null; note?: string | null; applicantOnly?: boolean }
 export type CampusAskerIdentity = { role?: string | null; programs?: CampusAskerProgram[]; selectedProgramTitle?: string | null }
-export type ComposeOptions = { directorInquiry?: CampusDirectorInquiry; staffInvoiceOnly?: boolean; financeFocus?: Exclude<CampusFinanceFocus, 'clarify'>; privateValues?: (string | null | undefined)[]; displayHeadings?: (string | null | undefined)[]; history?: string[]; deadlineMs?: number; toolExecutor?: CampusToolExecutor; askerRole?: string | null; askerState?: string | null; askerProgram?: string | null; askerIdentity?: CampusAskerIdentity | null }
+export type ComposeOptions = { serverFirst?: boolean; directorInquiry?: CampusDirectorInquiry; staffInvoiceOnly?: boolean; financeFocus?: Exclude<CampusFinanceFocus, 'clarify'>; privateValues?: (string | null | undefined)[]; displayHeadings?: (string | null | undefined)[]; history?: string[]; deadlineMs?: number; toolExecutor?: CampusToolExecutor; askerRole?: string | null; askerState?: string | null; askerProgram?: string | null; askerIdentity?: CampusAskerIdentity | null }
 
 const toolDomain = (name: string) => name.split('.')[0]
 // A bare amount follow-up («طيب قديش؟») inherits only the immediately
@@ -303,7 +305,7 @@ function mandatoryTools(query: Question, reply: Reply,
     else if (clause.operation === 'progress') add('program.progress')
     else if (clause.topic === 'admissions') add('admissions.status')
     else if (clause.topic === 'support') add('support.status')
-    else if (clause.topic === 'scholarships') add('scholarships.offers')
+    else if (clause.topic === 'scholarships') add(clause.operation==='offers'?'scholarships.offers':'scholarships.status')
   }
   if (representation.request.complete && tools.length) return tools
 
@@ -451,6 +453,41 @@ function localSemanticPlan(query: Question, reply: Reply,
       !representation.excluded.includes('account.context'))
     tools.push({ name: 'account.context' })
   return { tools: tools.slice(0, 12), excluded: representation.excluded }
+}
+
+/** Card-first server retrieval. Explicit scope constraints narrow the
+ * readers; otherwise the employee's existing card supplies bounded
+ * candidates. The model does not decide which database query runs.
+ * Candidate facts are not forced into the visible answer.
+ */
+function serverCardReadPlan(query: Question, reply: Reply,
+  representation: ReturnType<typeof semanticRepresentation>,
+  askerRole?: string | null): { plan: CampusSemanticPlan; candidates: boolean } {
+  const explicit=mandatoryTools(query,reply,representation,askerRole)
+  if (explicit.length) return {plan:{tools:explicit,excluded:representation.excluded},candidates:false}
+  // A general policy/account question already has a session-bound
+  // source; do not fetch the employee's entire catalogue or ledger.
+  if (['mode','staff','monitor'].includes(reply.intent??'') &&
+      !representation.excluded.includes('account') &&
+      !representation.excluded.includes('account.context'))
+    return {plan:{tools:[{name:'account.context'}],excluded:representation.excluded},candidates:false}
+  const card=CAMPUS_STAFF_DATA_MAP.find(entry=>entry.desk===reply.desk) ??
+    CAMPUS_STAFF_DATA_MAP.find(entry=>entry.desk===query.desk)
+  const publicReaders = new Set<string>(['programs.catalog','scholarships.offers'])
+  const studentReaders = new Set<string>(['admissions.status','admissions.cohort_launch','finance.invoices','finance.installments','scholarships.status'])
+  const tools=(card?.tools??[]).filter((name):name is CampusToolName=>
+    (CAMPUS_TOOL_NAMES as readonly string[]).includes(name) &&
+    (publicReaders.has(name) || askerRole==='STUDENT' && studentReaders.has(name)) &&
+    !representation.excluded.includes(toolDomain(name)) && !representation.excluded.includes(name))
+      .map(name=>({name}))
+  // The already-authorized account context is a shared card candidate,
+  // not a new read or a substitute for a named record. It can explain a
+  // person's state if the specialized data is not available.
+  if (!representation.excluded.includes('account') &&
+      !representation.excluded.includes('account.context') &&
+      !tools.some(tool=>tool.name==='account.context')) tools.push({name:'account.context'})
+  // Opening/submitting a procedure is never a default card read.
+  return {plan:{tools:tools.slice(0,12),excluded:representation.excluded},candidates:tools.length>0}
 }
 
 function parseSemanticPlan(raw: string, excluded: string[], allowedOrdinals: number[]): CampusSemanticPlan | null {
@@ -1369,12 +1406,13 @@ export function installmentFactsToTypedFacts(
 // neither a seat reservation nor an approval, a disabled waitlist
 // system is not an empty record, and waiver approval is an invoice
 // state, not a comprehensive scholarship announcement or study start.
-// Program/grant names stay behind fact tokens; no amount, waiver code
-// or private reason ever appears, and a question changes nothing.
+// Program/grant names and confirmed ledger values stay behind fact tokens;
+// no waiver code or private reason ever appears, and a question changes nothing.
 export type CampusScholarshipRead =
   | { status: 'ok'; scope: 'account' | 'program'; truncated: boolean
       waivers: readonly { programTitle: string; purpose: string
         status: 'REQUESTED' | 'VERIFIED' | 'APPROVED' | 'PROGRAM_APPLIED' | 'REJECTED' | 'CANCELLED' }[]
+      coverage?: ScholarshipCoverage
       waitlist: { state: 'disabled' } | { state: 'verified'; entries: readonly {
         programTitle: string; title: string
         status: 'WAITING' | 'NOTIFIED' | 'FULFILLED' | 'LEFT' }[] } }
@@ -1425,10 +1463,30 @@ export function scholarshipFactsToTypedFacts(
           ? 'حالة انتظارك في ' + head + 'مسجلة مكتملة في قائمة الانتظار، وهي منفصلة عن حالة الإعفاء'
           : 'غادرت ' + head + 'حالة الانتظار منفصلة عن حالة الإعفاء' })
     }
-    if (!read.waivers.length && !read.waitlist.entries.length && !read.truncated)
+    if (!read.waivers.length && !read.waitlist.entries.length && !read.truncated &&
+        !(read.coverage?.state==='verified' && read.coverage.fullProgramGrant))
       out.push({ type: 'scholarship_status', source: 'official-scholarship-record',
         value: 'لا يظهر لك طلب إعفاء أو انتظار منحة مسجل في النطاق المختار' })
   }
+  const coverage=read.coverage
+  const addCoverage=(type:string,value:string)=>out.push({type,source:'official-scholarship-coverage',value})
+  if (coverage?.state==='verified') {
+    addCoverage('scholarship_coverage', coverage.fullProgramGrant
+      ? 'منحة دراسية كاملة معتمدة على طلب قبول برنامج «'+coverage.programTitle+'». فواتيره الدراسية اللاحقة لنفس الطلب تُنشأ معفاة ما دام الاعتماد قائمًا؛ لا يعني ذلك إتاحة الفصل أو بدء الدراسة.'
+      : 'لا توجد في السجل علامة منحة دراسية كاملة مستمرة لطلب قبول برنامج «'+coverage.programTitle+'». الإعفاء الجزئي المعتمد يتعلق بالفاتورة، ولا يثبت تغطية فاتورة أو فصل لاحق.')
+    addCoverage('scholarship_tuition_balance',coverage.remainingTuition===null
+      ? 'لم تتوفر قيمة المتبقي المؤكدة من خطة الرسوم.'
+      : 'المتبقي الإجمالي من خطة رسوم البرنامج وفق السجل الرسمي: '+coverage.remainingTuition.toFixed(2)+' USD؛ وليس مبلغ فصل أو تاريخ استحقاق.')
+    for (const invoice of coverage.invoiceCredits) {
+      const money=(cents:number)=>(cents/100).toFixed(2)+' '+invoice.currency
+      addCoverage('scholarship_credit', (purposeAr[invoice.purpose]??'فاتورة رسوم')+' — قيمة الفاتورة الأصلية '+money(invoice.originalCents)+
+        '، الإعفاء المطبّق '+money(invoice.waivedCents)+'، قيمة الفاتورة بعد الإعفاء '+money(invoice.invoiceChargeCents)+
+        '، حالة السداد '+(invoice.paymentStatus==='PAID'?'مدفوعة':invoice.paymentStatus==='WAIVED'?'معفاة':invoice.paymentStatus==='UNPAID'?'غير مدفوعة':'بحالة مسجلة')+
+        '؛ هذه قيمة فاتورة محددة وليست رصيد البرنامج.')
+    }
+  } else if (coverage?.state==='selection_required') addCoverage('scholarship_coverage','حدّد البرنامج المقصود حتى نقرأ استمرارية منحته وخطة رسومه من الطلب الصحيح.')
+  else if (coverage?.state==='no_record') addCoverage('scholarship_coverage','لا يظهر طلب قبول مرتبط بحسابك يمكن التحقق من تغطية منحة دراسته.')
+  else if (coverage?.state==='unavailable') addCoverage('scholarship_coverage','تعذّرت قراءة تغطية المنحة أو خطة رسوم البرنامج من السجل الرسمي الآن؛ لا يمكن تأكيد الاستمرارية أو المتبقي.')
   if (read.truncated) out.push({ type: 'scholarship_status',
     source: 'official-scholarship-record',
     value: 'هذه أحدث سجلات المنحة والإعفاء الظاهرة فقط، وقد توجد سجلات منحة أو إعفاء أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
@@ -2131,6 +2189,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     let ordinalClarification: string | undefined
     let staffReferral: string | undefined
     let libraryExcluded = false
+    let cardCandidates = false
     if (options.toolExecutor) {
       const history = [...(options.history ?? []), ...(previous && previous !== options.history?.at(-1) ? [previous] : [])]
         .filter((h): h is string => typeof h === 'string' && !!h.trim()).slice(-10)
@@ -2140,7 +2199,12 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       // (provider error, unparseable or empty): live logs showed the
       // planner failing whole replies with no second chance. A valid
       // plan or clarification is never re-asked.
-      let semanticPlan: CampusSemanticPlan | undefined
+      // Server-first pilot: the existing official record selection is
+      // run before asking the platform AI, with no provider planning call.
+      // This is a staged migration of the current path, not a second AI.
+      const cardPlan=options.serverFirst?serverCardReadPlan(query,reply,representation,askerRole):undefined
+      cardCandidates=cardPlan?.candidates??false
+      let semanticPlan: CampusSemanticPlan | undefined = cardPlan?.plan
       for (let plannerAttempt = 0; plannerAttempt < 2 && !semanticPlan; plannerAttempt++) {
         if (Date.now() >= deadlineMs) break
         const planned = await textAiComplete({
@@ -2289,7 +2353,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         logCampusReplyFailure('invention_rejected')
         return { ...fallback, failureReason: 'invention_rejected' as const }
       }
-      if (!semanticPlan.tools.length &&
+      if (!options.serverFirst && !semanticPlan.tools.length &&
           (!semanticPlan.clarification || semanticPlan.unsupportedOrdinal))
         semanticPlan = localSemanticPlan(query, reply, representation, askerRole)
       libraryExcluded = semanticPlan.excluded.includes('library')
@@ -2356,7 +2420,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
         /^(?:شو|ايش|ما|ما هي|ما هو|أي|اي) (?:هو |هي )?برنامجي[؟?!. ]*$|^(?:شو|ايش|ما|ما هي) برامجي[؟?!. ]*$/.test(text.trim())
       const substantive = typedFacts.some(fact => fact.type === 'admission_cohort_launch' ||
         !/لا يظهر|لا تظهر|غير متاح[ةه]?|لا يوجد سجل|لا سجل/.test(fact.value))
-      const identityRelevant = !installmentOnly && (identityRequested || representation.remainingAgenda ||
+      const identityRelevant = !installmentOnly && (identityRequested || cardCandidates || representation.remainingAgenda ||
         representation.appealQuestion || representation.directorQuestion || !substantive)
       if (identityFact && identityRelevant)
         typedFacts = [{ type: 'account_identity', source: 'official-account-state', value: identityFact },
@@ -2433,7 +2497,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       })
       const lines = [...values.keys()].map((token, i) => slotTypes[i]
         ? 'حقيقة ' + slotTypes[i] + ' من مصدر رسمي: ' + token : token)
-      const required = [...values.keys()]
+      const required = cardCandidates ? [] : [...values.keys()]
       return { values, required, masked: lines.join('\n') }
     }
     // Titles and excerpts may be members-only material: they stay inside
@@ -2476,7 +2540,9 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       'مهمتك الوحيدة: صياغة جواب واحد طبيعي هو الرد الظاهر الوحيد للسائل، مربوط بسؤاله هو وببيانات المنصة وحسابه هو كما في الحقائق المزودة.',
       'جاوب على أجزاء السؤال فقط وبترتيبها، واحترم النفي إن وجد، وابدأ بالجواب مباشرة بلا تقديم نفسك وبلا عنوان برنامج وبلا عناوين مثل شرح إضافي أو من إدارة المكتب.',
       'الحقائق المزودة هي مصدرك الوحيد عن حالة السائل. لا تخترع حقيقة ولا رقمًا ولا اسمًا ولا موعدًا، ولا تدّعِ تنفيذ إجراء. إن غابت معلومة من الحقائق قل صراحة إنها غير ظاهرة في السجل بدل اختراعها.',
-      'كل رمز يمثل بندًا محميًا كاملاً. صغ الرد حسب الموضوع، واستخدم كل رمز مطلوب مرة واحدة وبترتيب منطقي يناسب أجزاء السؤال. دون تخمين نتيجة أو رقم أو رابط أو تكرار نص البند.',
+      cardCandidates
+        ? 'كل رمز يمثل حقيقة محمية من بطاقة الموظف. اختر فقط الرموز التي تجيب عن المطلوب، ولا تسرد جميع البيانات. إذا لم يتضح المقصود اسأل سؤال توضيح واحدًا بلا ادعاء حالة أو رقم.'
+        : 'كل رمز يمثل بندًا محميًا كاملاً. صغ الرد حسب الموضوع، واستخدم كل رمز مطلوب مرة واحدة وبترتيب منطقي يناسب أجزاء السؤال. دون تخمين نتيجة أو رقم أو رابط أو تكرار نص البند.',
       'لا تكرر معلومة، ولا تضف بطاقات أو مواضيع لم يسأل عنها، واختصر على قد السؤال. إن كان في الحقائق خطوة عملية تالية اذكرها أخيرًا بجملة واحدة.',
       'ابدأ بالمعلومة التي سأل عنها من سجله مباشرة؛ لا تسرد هويته أو حالة قبول أو شروطًا عامة ما لم تكن ذات صلة بسؤاله. لا تذكر اسم مزود أو نموذج ذكاء أبدًا، ولا تكتب رابطًا أو عنصرًا نائبًا مثل [رابط]؛ الوجهة الحقيقية زر إجراء أسفل الرد.',
       signedIn
@@ -2499,17 +2565,23 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     // with a stricter instruction; only repeated failure is an emergency.
     let lastFailure: CampusReplyFailure | undefined
     const fail = (reason: CampusReplyFailure, attempt: number) => { lastFailure = reason; logCampusReplyFailure(reason, attempt) }
-    for (let attempt = 0; attempt < 2; attempt++) {
+    // The platform router itself chooses/retries available providers.
+    // The pilot must not start a second provider-selection cycle.
+    for (let attempt = 0; attempt < (options.serverFirst ? 1 : 2); attempt++) {
       const { values, required, masked } =
         attemptFacts(attempt, lastFailure === 'token_rejected')
       if (Date.now() >= deadlineMs) { fail('campus_deadline', attempt); break }
       let composed = ''
       try {
         composed = (await textAiComplete({
-          system: system + '\nالرموز المطلوبة كلها مرة واحدة: ' + required.join(' ') +
+          system: system + (cardCandidates ? '\nاختر الرموز المناسبة مرة واحدة فقط، أو استوضح بوضوح.' : '\nالرموز المطلوبة كلها مرة واحدة: ' + required.join(' ')) +
             (prior ? '\nموضوع السؤال السابق فقط: ' + prior : '') +
             (attempt ? '\nمحاولة ثانية: التزم حرفيًا بالحقائق والرموز، جواب أقصر، بلا أي رقم أو رابط أو عنوان.' : ''),
-          history: [{ role: 'user', text: 'سؤال السائل: ' + maskedQuestion + '\n\nحقائق سجله والمنصة (مقنّعة):\n' + masked }],
+          history: [{ role: 'user', text: 'سؤال السائل: ' + maskedQuestion +
+            (options.serverFirst ? '\nترتيب المعاني الآمن للسؤال (UNKNOWN يعني كلامًا لم يُنقل، لا تخمّنه): ' +
+              JSON.stringify(projectCampusLanguage(query.question, privateValues)) +
+              (previous ? '\nسياق المتابعة الآمن: ' + JSON.stringify(projectCampusLanguage(previous, privateValues)) : '') : '') +
+            '\n\nحقائق سجله والمنصة (مقنّعة):\n' + masked }],
           purpose: 'CHAT', taskLevel: 'GENERAL',
           preserveDbSettingsConnectionError: true,
           // Provider use follows Haris's admin-panel settings only, via
@@ -2584,6 +2656,11 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       const sourcedNumbers = new Set((catalog + ' ' + topic).match(/[0-9٠-٩۰-۹]+(?:[.,][0-9٠-٩۰-۹]+)?/g) ?? [])
       if (!wide && proseNumbers.some(n => !sourcedNumbers.has(n))) { fail('invention_rejected', attempt); continue }
       if (privateValues.some(v => normalizedProse.includes(v.normalize('NFKC')))) { fail('invention_rejected', attempt); continue }
+      if (cardCandidates && !tokens.length) {
+        if (/[؟?]$/.test(composed.trim()) && composed.length<=180 && !proseNumbers.length)
+          return {...reply, source:'ai',outcome:'clarify' as const,answer:composed,actions:[]}
+        fail('token_rejected',attempt);continue
+      }
       const sentences = composed.split(/(?<=[.。!؟?])\s+/).map(s => s.trim()).filter(Boolean)
       const prose = new Set(sentences).size === sentences.length ? composed : [...new Set(sentences)].join(' ')
       // Restore once, after deduplication, so that protected text stays intact.

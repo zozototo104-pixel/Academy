@@ -3,6 +3,7 @@ import type { CampusTypedFact } from './campus-agent'
 const sourceLabels = {
   support: 'طلبات الدعم',
   admissions: 'طلبات القبول',
+  scholarships: 'المنح والإعفاءات',
   catalog: 'دليل البرامج المنشورة',
   assignments: 'الواجبات',
   certificates: 'الشهادات',

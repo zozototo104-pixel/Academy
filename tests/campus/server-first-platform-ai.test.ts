@@ -1,0 +1,100 @@
+import { expect,test } from 'bun:test'
+
+test('current platform service receives scoped official facts before its only call, with no tool requirement or parallel fallback',()=>{
+  const p=Bun.spawnSync([process.execPath,'-e',String.raw`
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const programs=[
+      {id:'p1',title:'QA private match',state:'waiting',studyMode:'HUMAN_LECTURER'},
+      {id:'p2',title:'QA private match',state:'active',studyMode:'AI_SELF_STUDY'}
+    ]
+    const context={role:'STUDENT',name:'SYNTHETIC PRIVATE PERSON',programs,cards:[]}
+    let events=[],calls=0,fail=false,enabled=true
+    mock.module('next/server',()=>({NextRequest:Request,NextResponse:Response}))
+    mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+    mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:enabled,voice:false,faq:[]}),countCampus:async()=>{}}))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,prev)=>{
+      const {answerCampusQuestion}=await import('./src/lib/campus-talk')
+      return {context,reply:answerCampusQuestion(q,context,prev)}
+    }}))
+    mock.module('@/lib/campus-scholarship-facts',()=>({readCampusScholarshipFacts:async(program,coverage)=>{
+      assert.equal(coverage,true);events.push('read:'+program)
+      const full=program==='p1'
+      return {status:'ok',scope:'program',truncated:false,waivers:[],waitlist:{state:'disabled'},
+        coverage:{state:'verified',programTitle:'QA private match',fullProgramGrant:full,
+          remainingTuition:full?0:843,invoiceCredits:[]}}
+    }}))
+    mock.module('@/lib/campus-finance-facts',()=>({readCampusFinanceFacts:async()=>{throw Error('wrong reader')}}))
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++;events.push('platform')
+      assert.ok(events.some(e=>e.startsWith('read:')),'official read must precede AI')
+      assert.ok(!opts.system.includes('مخطط دلالي'),'no planner')
+      assert.equal(opts.tools,undefined)
+      const payload=JSON.stringify(opts)
+      assert.doesNotMatch(payload,/SYNTHETIC PRIVATE PERSON|QA private match|843|منحتي بتغطي/)
+      assert.match(opts.history[0].text,/ترتيب المعاني الآمن/)
+      if(fail)throw Error('platform router exhausted')
+      const tokens=[...opts.history[0].text.matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0])
+      return 'من سجلك '+tokens.join('؛ ')
+    }}))
+    const {POST}=await import('./src/app/api/campus/talk/route')
+    async function ask(question,programId,previous){
+      events=[];calls=0
+      const res=await POST(new Request('https://campus.invalid/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'finance-scholarships',question,programId,previous})}))
+      assert.equal(res.status,200)
+      return res.json()
+    }
+    const first='منحتي بتغطي الفصل الجاي؟'
+    const a=await ask(first,'p1')
+    assert.deepEqual(events,['read:p1','platform']);assert.equal(calls,1)
+    assert.equal(a.source,'ai');assert.match(a.answer,/منحة دراسية كاملة معتمدة/);assert.match(a.answer,/لاحقة.*نفس الطلب/);assert.doesNotMatch(a.answer,/843/)
+    const b=await ask('هل تستمر منحتي للفصل القادم؟','p2')
+    assert.deepEqual(events,['read:p2','platform']);assert.equal(b.source,'ai')
+    assert.match(b.answer,/لا توجد.*منحة دراسية كاملة/);assert.match(b.answer,/843.00/);assert.match(b.answer,/ليس مبلغ فصل/)
+    const next=await ask('وكم ضايل عليّ منها؟','p2',first)
+    assert.deepEqual(events,['read:p2','platform']);assert.equal(next.source,'ai');assert.match(next.answer,/843.00/)
+    fail=true
+    const failed=await ask(first,'p1')
+    assert.equal(calls,1);assert.equal(failed.outcome,'unavailable');assert.equal(failed.source,'records')
+    assert.doesNotMatch(failed.answer,/QA private match|منحة دراسية كاملة معتمدة/)
+    enabled=false
+    const disabled=await ask(first,'p1')
+    assert.equal(calls,0);assert.equal(disabled.outcome,'unavailable')
+  `],{cwd:process.cwd(),stderr:'pipe'})
+  if(p.exitCode) throw new Error(p.stderr.toString())
+  expect(p.exitCode).toBe(0)
+  expect(p.stderr.toString()).toContain('provider_error')
+  expect(p.stderr.toString()).not.toMatch(/SYNTHETIC PRIVATE PERSON|QA private match|843/)
+})
+
+test('unresolved card wording gets bounded source candidates, not a keyword answer or all facts in the visible reply',()=>{
+  const p=Bun.spawnSync([process.execPath,'-e',String.raw`
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    let reads=0,calls=0
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++;assert.equal(reads,1);assert.doesNotMatch(opts.system,/مخطط دلالي/)
+      const payload=opts.history[0].text
+      assert.doesNotMatch(payload,/111.00|222.00|PRIVATE RECORD/)
+      const selected=payload.match(/حقيقة scholarship_status من مصدر رسمي: (\{\{F\d+\}\})/)
+      assert.ok(selected);return 'الجواب من السجل: '+selected[1]
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    const result=await composeCampusReply({desk:'finance-scholarships',question:'شو قصة الموضوع عندكم؟'},
+      {desk:'finance-scholarships',intent:'unknown',answer:'',actions:[]},undefined,
+      {serverFirst:true,askerRole:'STUDENT',toolExecutor:async plan=>{
+        reads++
+        assert.ok(plan.tools.some(t=>t.name==='scholarships.status'))
+        assert.ok(plan.tools.some(t=>t.name==='finance.invoices'))
+        assert.ok(plan.tools.every(t=>!t.name.startsWith('exams.')&&!t.name.startsWith('admin.')))
+        return [
+          {type:'invoice_status',source:'official-finance-record',value:'PRIVATE RECORD 111.00 USD'},
+          {type:'scholarship_status',source:'official-scholarship-record',value:'منحة مسجلة 222.00 USD'}
+        ]
+      }})
+    assert.equal(calls,1);assert.equal(result.source,'ai');assert.match(result.answer,/222.00/);assert.doesNotMatch(result.answer,/111.00|PRIVATE RECORD/)
+  `],{cwd:process.cwd(),stderr:'pipe'})
+  expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
+})
