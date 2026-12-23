@@ -318,7 +318,7 @@ export async function POST(request: NextRequest) {
             const allowed=indexSelectionLists.get(sourceIndex)??[]
             const seen=new Set<string>()
             return clause.operations.every(operation=>{
-              const operationKey=operation.tool+':'+(operation.ordinal??'');if(!allowed.includes(operation.tool)||seen.has(operationKey))return false
+              const operationKey=operation.tool+':'+(operation.ordinal??'');if(!allowed.some(tool=>tool===operation.tool)||seen.has(operationKey))return false
               seen.add(operationKey)
               const invocation=plan.invocations.get(JSON.stringify(operation))
               if(!invocation||invocation.tool.name!==operation.tool)return false
@@ -344,10 +344,11 @@ export async function POST(request: NextRequest) {
           // names exactly its service and no clause is blocked;
           // rebuilding from the reference text alone would lose the
           // antecedent programme.
-          const inheritedOperations=aiEnabled&&inheritedBoundTopic&&orderedPlan&&!orderedPlan.overflow
-            ? orderedPlan.clauses.flatMap(clause=>clause.operations.map(operation=>({index:clause.index,tool:operation.tool,
-              scopeKind:orderedPlan.registry.verified(operation.scope)?.kind,
-              field:orderedPlan.invocations.get(JSON.stringify(operation))?.field}))) : []
+          const inheritedPlan=aiEnabled&&inheritedBoundTopic&&orderedPlan&&!orderedPlan.overflow?orderedPlan:undefined
+          const inheritedOperations=inheritedPlan
+            ? inheritedPlan.clauses.flatMap(clause=>clause.operations.map(operation=>({index:clause.index,tool:operation.tool,
+              scopeKind:inheritedPlan.registry.verified(operation.scope)?.kind,
+              field:inheritedPlan.invocations.get(JSON.stringify(operation))?.field}))) : []
           const inheritedField=inheritedOperations.length===1
             ? indexToolFields.get(inheritedOperations[0].index+':'+inheritedOperations[0].tool) : undefined
           const inheritedScope=inheritedOperations.length===1
@@ -1348,6 +1349,8 @@ export async function POST(request: NextRequest) {
         operationActions.set(JSON.stringify(operation),exactOutcome==='answer'?actions:[])
         return {outcome:exactOutcome,facts}
       })
+      const retrievalFailed=results.some(result=>result.missing.length>0||result.results.some(r=>r.outcome==='unavailable'))
+      const agendaReadFailed=results.some(result=>result.results.some(r=>r.operation.tool==='today.tasks'&&r.outcome==='unavailable'))
       const verified:CampusVerifiedClause[]=results.flatMap(result=>{
         if(result.state==='excluded')return []
         const work=orderedPlan.work.find(w=>w.segment.index+1===result.index)!
@@ -1434,7 +1437,7 @@ export async function POST(request: NextRequest) {
         composed={...composed,parts,answer:parts.map(part=>part.answer).join('\n'),source:any?composed.source:'records',outcome}
       }
       await countCampus(office,composed.source==='ai'?'ai':'records',{elapsedMs:Date.now()-startedAt,disabled:officeAiDisabled,
-        failure:composed.failureReason}).catch(()=>null)
+        failure:composed.failureReason??(retrievalFailed?'retrieval_failed':undefined),agendaReadFailed}).catch(()=>null)
       const {failureReason,displayedExamRefsByClause,...visible}=composed
       // A model result may reorder a list. Only persist the validated
       // displayed facts of exactly one successful, authorized list clause.

@@ -144,7 +144,7 @@ export async function readCampusMinimalBinding(
     }
     if (proposed.has('supervisor.students')) {
       const scope = await supervisorAppealScope(user)
-      const pairs = scope && 'OR' in scope ? scope.OR : []
+      const pairs = scope && 'OR' in scope && scope.OR ? scope.OR : []
       const assignedProgramIds = [...new Set(pairs.map(pair => pair.programId))]
       const supervisorPrograms = assignedProgramIds.length
         ? (await db.program.findMany({
