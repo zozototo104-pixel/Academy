@@ -12,6 +12,7 @@ test('only terminal, allowlisted outcomes contribute to diagnostic counters',()=
   }
   assert.deepEqual(replyCounters({...basic,failure:'secret@example.com'}),{samples:1,elapsedMs:123})
   assert.deepEqual(replyCounters({...basic,disabled:true}),{samples:1,elapsedMs:123,disabled:1})
+  assert.deepEqual(replyCounters({...basic,failure:'provider_error',retrievalFailed:true}),{samples:1,elapsedMs:123,retrieval:1,phrasing:1})
 })
 
 test('diagnostics stay scoped to the requested month and office, legacy responses unchanged',()=>{

@@ -1437,7 +1437,7 @@ export async function POST(request: NextRequest) {
         composed={...composed,parts,answer:parts.map(part=>part.answer).join('\n'),source:any?composed.source:'records',outcome}
       }
       await countCampus(office,composed.source==='ai'?'ai':'records',{elapsedMs:Date.now()-startedAt,disabled:officeAiDisabled,
-        failure:composed.failureReason??(retrievalFailed?'retrieval_failed':undefined),agendaReadFailed}).catch(()=>null)
+        failure:composed.failureReason,agendaReadFailed,retrievalFailed}).catch(()=>null)
       const {failureReason,displayedExamRefsByClause,...visible}=composed
       // A model result may reorder a list. Only persist the validated
       // displayed facts of exactly one successful, authorized list clause.

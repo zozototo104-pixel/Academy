@@ -92,7 +92,7 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
     assert.equal(failed.source,'records')
     assert.equal(failed.outcome,'unavailable') // ordered path: agenda failure is the part outcome, metrics carry no private detail
     assert.equal(metrics.at(-1).agendaReadFailed,true,'single agenda 503 increments safe retrieval counter')
-    assert.equal(metrics.at(-1).failure,'retrieval_failed')
+    assert.equal(metrics.at(-1).retrievalFailed,true)
     assert.doesNotMatch(failed.answer,/لا تظهر تذكيرات|فاتورة خاصة/)
     await ask('شو وضع المقر اليوم؟')
     assert.equal(reads,6)
@@ -115,7 +115,7 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
     assert.match(partial.answer,/813.00 USD/)
     assert.equal(partial.parts[0].outcome,'unavailable')
     assert.equal(metrics.at(-1).agendaReadFailed,true,'partial agenda 503 increments safe retrieval counter')
-    assert.equal(metrics.at(-1).failure,'retrieval_failed')
+    assert.equal(metrics.at(-1).retrievalFailed,true)
     assert.match(partial.answer,/تعذّرت قراءة (مهام|المصدر الرسمي)/)
     assert.doesNotMatch(partial.answer,/فاتورة خاصة 7|لا تظهر تذكيرات/)
     assert.doesNotMatch(JSON.stringify(metrics),/سري|internal-|فاتورة خاصة/)

@@ -27,10 +27,10 @@ export function readCampusMetricRows(month: string, offices: CampusOfficeDefinit
 
 export const diagnosticEvents = ['samples','elapsedMs','phrasing','retrieval','invention','missing','disabled'] as const
 type DiagnosticEvent = typeof diagnosticEvents[number]
-export type ReplyTiming = { elapsedMs:number; failure?:unknown; disabled:boolean; agendaReadFailed?:boolean }
+export type ReplyTiming = { elapsedMs:number; failure?:unknown; disabled:boolean; agendaReadFailed?:boolean; retrievalFailed?:boolean }
 export function replyCounters(timing:ReplyTiming):Partial<Record<DiagnosticEvent,number>> {
   const counters:Partial<Record<DiagnosticEvent,number>> = {samples:1,elapsedMs:Math.max(0,Math.round(timing.elapsedMs))}
-  if (timing.agendaReadFailed) counters.retrieval=1
+  if (timing.agendaReadFailed || timing.retrievalFailed) counters.retrieval=1
   if (timing.disabled) counters.disabled=1
   else switch(timing.failure) {
     case 'retrieval_failed': counters.retrieval=1; break
