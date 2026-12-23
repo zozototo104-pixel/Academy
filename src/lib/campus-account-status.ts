@@ -76,7 +76,8 @@ async function readAccountSnapshot(scope?:CampusBoundScope):Promise<AccountRead>
    if(!programs.length)return {status:'allowed',context,binding:currentBinding,facts:[...out,fact('لا يظهر برنامج مرتبط بحسابك في النطاق المطلوب.')]}
    const phases:Record<string,string>={THESIS:'في مرحلة إعداد بحث التخرج',SUPERVISOR_ASSIGNED:'تم تعيين المشرف وبانتظار تفعيل الدراسة',COMPLETED:'التسجيل مكتمل دون شهادة صادرة مرتبطة به'}
    const describe=(p:typeof programs[number])=>(p.state==='active'&&p.phase&&phases[p.phase]?phases[p.phase]:p.state?states[p.state]:'حالة التسجيل غير معروفة من السجل')+
-     (p.studyMode==='HUMAN_LECTURER'?'؛ دراسة بمحاضر بشري':p.studyMode==='AI_SELF_STUDY'?'؛ دراسة ذاتية بالذكاء الاصطناعي':'')
+     (p.studyMode==='HUMAN_LECTURER'?'؛ دراسة بمحاضر بشري':p.studyMode==='AI_SELF_STUDY'?'؛ دراسة ذاتية بالذكاء الاصطناعي':'')+
+     (p.state==='waiting'&&p.applicantOnly?'؛ لم يبدأ التسجيل الدراسي؛ لا تُحتسب فترة الانتظار قبل التفعيل من مدة الدراسة.':'')
    for(const id of new Set(programs.map(p=>p.id))){
      const entries=programs.filter(p=>p.id===id)
      out.push(fact('برنامج «'+entries[0].title+'»: '+(entries.length===1?describe(entries[0]):

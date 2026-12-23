@@ -1,5 +1,5 @@
 import {expect,test} from 'bun:test'
-import {campusSemanticFallbackCandidates,chooseCampusSemanticFallback} from '../../src/lib/campus-semantic-fallback'
+import {campusSemanticFallbackCandidates,chooseCampusSemanticFallback,hasUncoveredCampusFields} from '../../src/lib/campus-semantic-fallback'
 test('semantic fallback only offers closed service candidates and never exports raw unknown wording',async()=>{
  const requests=[{index:1,operationText:'شو وضع حساباتي الخاصة'},{index:2,operationText:'شو وضعي مع طالب آخر'},{index:3,operationText:'شو السر @example.invalid'},{index:4,operationText:'قديش رصيدي'}]
  const candidates=campusSemanticFallbackCandidates(requests,'STUDENT',['SECRET'])
@@ -124,4 +124,67 @@ test('a separate whole-program liability preserves its own ledger beside an invo
  if(!multi||multi.overflow)throw Error('no mixed plan')
  expect(multi.immediate.get(2)).toBe('clarify')
  multi.registry.dispose();probe.registry.dispose();plan.registry.dispose()
+})
+
+test('complete singleton selects only one known service without an unnecessary model vote',async()=>{
+ const request={index:1,operationText:'كم باقي علي من رسوم البرنامج بالكامل'}
+ // The closed projection of the first phrasing may be incomplete; the
+ // second is a fully recognized operator, liability, field and scope.
+ const complete={index:2,operationText:'قديش باقي علي من رسوم البرنامج كله'}
+ const choices=campusSemanticFallbackCandidates([complete],'STUDENT',[])
+ expect(choices[0]?.language.parts[0]?.incomplete).toBeFalse()
+ let modelCalls=0
+ const chosen=await chooseCampusSemanticFallback([complete],'STUDENT',[],Date.now()+10000,async()=>{modelCalls++;return '{"choices":[]}'},{resolveCompleteSingleton:true})
+ expect(modelCalls).toBe(0)
+ expect(chosen.selections.get(complete.operationText)).toBe('finance.installments')
+ expect(campusSemanticFallbackCandidates([request],'ADMIN',[])).toEqual([])
+ const uncertain={index:3,operationText:'شو وضع حساباتي الخاصة'}
+ await chooseCampusSemanticFallback([uncertain],'STUDENT',[],Date.now()+10000,async()=>{modelCalls++;return '{"choices":[{"index":3,"tool":null}]}'},{resolveCompleteSingleton:true})
+ expect(modelCalls).toBe(1)
+})
+test('context attaches to a governing question without swallowing a second authorized source',async()=>{
+ const {planCampusOrderedRequest}=await import('../../src/lib/campus-ordered-request')
+ const context:Parameters<typeof planCampusOrderedRequest>[1]={role:'STUDENT',name:null,programs:[{id:'p',title:'QA P',state:'waiting',study:false,supervisor:null}],cards:[]}
+ const binding={actorId:'owner',role:'STUDENT',enrolled:[],admissions:[{programId:'p',admissionId:'a'}],publicProgramIds:[]}
+ const questions:{question:string;tools:import('../../src/lib/campus-agent').CampusToolName[]}[]=[
+  {question:'إثبات التحويل اللي رفعته، هل لازم أدفع مرة ثانية ولا أستنى؟',tools:['finance.invoices']},
+  {question:'أنا لسه منتظر، هل انحسبت مدة الدراسة علي وأنا ما بلشت، ومتى رح تفتح الدفعة؟',tools:['account.context','admissions.cohort_launch']},
+ ]
+ for(const {question,tools} of questions){
+  const q={desk:'reception' as const,programId:'p',question}
+  const probe=planCampusOrderedRequest(q,context,binding,Date.now()+10000,undefined,{includeUnresolved:true})
+  if(!probe||probe.overflow)throw Error('no context plan')
+  const requests=probe.work.filter(w=>w.segment.state==='clarify'&&w.segment.evidence[0]==='unresolved')
+    .map(w=>({index:w.segment.index+1,operationText:w.text.operation,contextUnit:w.segment.evidence.includes('context-unit')}))
+  expect(requests).toHaveLength(1)
+  expect(campusSemanticFallbackCandidates(requests,'STUDENT',[])[0]?.allowed).toEqual([tools[0]])
+  expect(campusSemanticFallbackCandidates(requests,'GUEST',[])).toEqual([])
+  const proposed=await chooseCampusSemanticFallback(requests,'STUDENT',[],Date.now()+10000,async opts=>{
+   const input=JSON.parse(opts.history[0].text)
+   return JSON.stringify({choices:input.choices.map((c:{index:number;allowed:string[]})=>({index:c.index,tool:c.allowed[0]}))})
+  })
+  const next=planCampusOrderedRequest(q,context,binding,Date.now()+10000,undefined,{selections:proposed.selections})
+  if(!next||next.overflow)throw Error('no bound context plan')
+  expect(next.clauses.flatMap(c=>c.operations.map(op=>op.tool))).toEqual(tools)
+  expect(next.registry.verified(next.clauses[0].operations[0].scope)?.programId).toBe('p')
+  probe.registry.dispose();next.registry.dispose()
+ }
+})
+
+test('a complete singleton cannot drop an extra explicit ledger, grade, library, or numeric field',async()=>{
+ const cases=[
+  'هل إثبات التحويل تبعي وصل وعلامة',
+  'كم باقي علي من رسوم البرنامج كله وعلامة',
+  'هل إثبات التحويل تبعي وصل ومكتبة',
+  'كم باقي علي من رسوم البرنامج كله 17',
+ ]
+ let calls=0
+ for(const operationText of cases){
+  const request=[{index:1,operationText}]
+  expect(hasUncoveredCampusFields(request,'STUDENT',[])).toBeTrue()
+  expect(campusSemanticFallbackCandidates(request,'STUDENT',[])).toEqual([])
+  const result=await chooseCampusSemanticFallback(request,'STUDENT',[],Date.now()+10000,async()=>{calls++;return '{"choices":[]}'},{resolveCompleteSingleton:true})
+  expect(result.selections.size).toBe(0)
+ }
+ expect(calls).toBe(0)
 })

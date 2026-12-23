@@ -11,6 +11,7 @@ import {campusProgramReferences} from './campus-program-targets'
 import {CAMPUS_TOOL_NAMES,resolveCampusClauseTools,meetingKindForQuestion,type CampusToolCall,type CampusToolName} from './campus-agent'
 import {createCampusReadRegistry,type CampusReadBinding} from './campus-read-binding'
 import type {CampusContext} from './campus-context'
+import {projectCampusLanguage} from './campus-semantic-language'
 import {answerCampusQuestion,type Question} from './campus-talk'
 import type {CampusClauseRead,CampusSourceOperation} from './campus-clause-source'
 
@@ -61,7 +62,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
     const focus=context.role==='STUDENT'?campusFinanceFocus(text,undefined,false):undefined
     // Same official finance intent policy as the existing single query;
     // only a positively resolved finance focus can supply a missing tool.
-    if(!tools.length&&focus&&focus!=='clarify')return [{name:focus==='installments'?'finance.installments':'finance.invoices'}]
+    if(!tools.length&&focus&&focus!=='clarify'&&focus!=='invoice-and-plan')return [{name:focus==='installments'||focus==='plan'?'finance.installments':'finance.invoices'}]
     if(!tools.length){
       const chosen=semantic?.selections?.get(text)
       if(chosen&&boundPilot.has(chosen))return [{name:chosen}]
@@ -78,16 +79,28 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
   // are not independent source requests. Only coalesce a wholly unresolved,
   // unprotected request with a single explicit interrogative; never merge
   // independent resolved/excluded, protected, or multi-question positions.
-  if(segments.length>1&&segments.every(s=>s.state==='clarify'&&s.evidence.length===1&&s.evidence[0]==='unresolved')){
-    const merged:CampusRequestSegment={index:0,start:segments[0].start,end:segments.at(-1)!.end,state:'clarify',evidence:['unresolved','context-unit']}
-    const text=campusRequestSegmentText(query.question,merged,names)
-    const interrogatives=text.operation.match(/(?:^|\s)(?:و)?(?:مين|وين|اين|فين|كيف|شلون|شو|ايش|ماذا|كم|قديش|كام|متى|امتى|ليش|ليه|لماذا|هل)(?=\s|[؟?,،;؛.!]|$)/g)??[]
-    if(interrogatives.length===1&&(text.operation.match(/[؟?]/g)??[]).length<=1&&
-      !/(?:^|\s)(?:و)?(?:ما بدي|مش بدي|لا اريد|ما بطلب|لا اطلب|بدون|بلا)(?=\s|$)/.test(text.operation)){
-      const chosen=semantic?.selections?.get(text.operation)
-      segments=[chosen&&boundPilot.has(chosen)?{...merged,state:'resolved',topic:chosen.split('.')[0],operation:chosen}:merged]
+  const unresolved=(s:CampusRequestSegment)=>s.state==='clarify'&&s.evidence.length===1&&s.evidence[0]==='unresolved'
+  const mergedSegments:CampusRequestSegment[]=[]
+  for(let i=0;i<segments.length;){
+    if(!unresolved(segments[i])){mergedSegments.push(segments[i++]);continue}
+    let end=i+1
+    while(end<segments.length&&unresolved(segments[end]))end++
+    const run=segments.slice(i,end)
+    if(run.length>1){
+      const merged:CampusRequestSegment={index:0,start:run[0].start,end:run.at(-1)!.end,state:'clarify',evidence:['unresolved','context-unit']}
+      const text=campusRequestSegmentText(query.question,merged,names)
+      const interrogatives=text.operation.match(/(?:^|\s)(?:و)?(?:مين|وين|اين|فين|كيف|شلون|شو|ايش|ماذا|كم|قديش|كام|متى|امتى|ليش|ليه|لماذا|هل)(?=\s|[؟?,،;؛.!]|$)/g)??[]
+      const independentImperative=run.some(s=>/^(?:و)?(?:بدي|اريد|عايز|اعرض|اشرح|افتح|قدم|ارسل)(?=\s|$)/.test(campusRequestSegmentText(query.question,s,names).operation))
+      if(interrogatives.length===1&&!independentImperative&&(text.operation.match(/[؟?]/g)??[]).length<=1&&
+        !/(?:^|\s)(?:و)?(?:ما بدي|مش بدي|لا اريد|ما بطلب|لا اطلب|بدون|بلا)(?=\s|$)/.test(text.operation)){
+        const chosen=semantic?.selections?.get(text.operation)
+        mergedSegments.push(chosen&&boundPilot.has(chosen)?{...merged,state:'resolved',topic:chosen.split('.')[0],operation:chosen}:merged)
+        i=end;continue
+      }
     }
+    mergedSegments.push(...run);i=end
   }
+  segments=mergedSegments.map((segment,index)=>({...segment,index}))
   if(!segments.length)return undefined
   // Bound all positions, including excluded ones, before any read.
   if(segments.length>12)return {overflow:true as const}
@@ -132,7 +145,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
   const staffCountRequest=['ADMIN','SUPERVISOR'].includes(context.role??'')&&campusStaffCountIntent(query.question)
   const hasUnbound=work.some(w=>w.tools.some(t=>!boundPilot.has(t.name)))
   if(hasUnbound&&!hasPilot)return undefined
-  if(!semantic?.includeUnresolved&&segments.length===1&&!hasPilot&&segments[0].state!=='excluded'&&!staffCountRequest)return undefined
+  if(!semantic?.includeUnresolved&&segments.length===1&&!hasPilot&&segments[0].state!=='excluded'&&!staffCountRequest&&!segments[0].evidence.includes('context-unit'))return undefined
   // Staff's aggregate finance is not the student's own invoice ledger.
   if((context.role==='ADMIN'||context.role==='SUPERVISOR')&&work.some(w=>w.tools.some(t=>t.name.startsWith('finance.'))))return undefined
   const registry=createCampusReadRegistry(binding,{deadlineMs})
@@ -166,7 +179,8 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
       const agenda=tool.name==='today.tasks'
       const programmeAgenda=agenda&&(named.length>0||agendaUsesProgramme(text.operation))
       const transcriptAccount=tool.name==='academic-record.transcript'&&/كل برامجي|جميع برامجي|السجل بالكامل|سجلي الكامل|سجل كل البرامج/.test(text.operation)
-      const identityProgramme=identity&&(named.length>0||/(?:برنامجي|هذا البرنامج|البرنامج المحدد)/.test(text.operation))
+      const identitySymbols=identity?projectCampusLanguage(text.operation).parts.flatMap(part=>part.symbols):[]
+      const identityProgramme=identity&&(named.length>0||/(?:برنامجي|هذا البرنامج|البرنامج المحدد)/.test(text.operation)||identitySymbols.includes('DURATION')&&identitySymbols.includes('STUDY'))
       const accountOnly=directorProcedure||identity&&!identityProgramme||transcriptAccount||tool.name==='support.status'||tool.name==='admin.transactions'||meetingKind==='personal'||meetingKind==='all'&&!meetingsProgramme||agenda&&!programmeAgenda
       if(accountOnly&&(named.length||meetingKind==='personal'&&meetingsProgramme)){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
       const staffScope=tool.name==='supervisor.students'

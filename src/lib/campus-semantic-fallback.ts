@@ -10,7 +10,7 @@ type Choice={index:number;language:ReturnType<typeof projectCampusLanguage>;allo
 function possibleServices(symbols:readonly CampusLanguageSymbol[],role:string):CampusToolName[]{
  const has=(...names:CampusLanguageSymbol[])=>names.some(n=>symbols.includes(n))
  if(has('PROTECTED','OTHER_PERSON','POSSESSIVE_OTHER','ACTION_CANCEL')||!has('WHAT','WHEN','HOW','WHY','WHERE','WHETHER','QUANTITY','STATUS','WANT','ACTION_READ','ACTION_EXPLAIN','MINE','POSSESSIVE_SELF','REMAINING','ELIGIBILITY'))return []
- const personal=has('POSSESSIVE_SELF','MINE')||has('LIABILITY_SELF')&&has('REMAINING')&&has('FEE'),general=has('GENERAL')
+ const personal=has('POSSESSIVE_SELF','MINE','MY_PAST_ACTION')||has('LIABILITY_SELF')&&(has('REMAINING')&&has('FEE')||has('DURATION')&&has('STUDY')),general=has('GENERAL')
  const student=role==='STUDENT',staff=role==='ADMIN'||role==='SUPERVISOR'
  const allowed=new Set<CampusToolName>()
  const add=(...tools:CampusToolName[])=>tools.forEach(t=>allowed.add(t))
@@ -22,7 +22,7 @@ function possibleServices(symbols:readonly CampusLanguageSymbol[],role:string):C
  if(has('APPLICATION')&&has('HOW','ACTION_SUBMIT','PROCEDURE','WHERE','START')&&!personal)add('admissions.application_help')
  if(student){
    if(has('COHORT','BATCH_OR_PAYMENT')&&has('LAUNCH','START')&&personal)add('admissions.cohort_launch')
-   else if(personal&&(has('INVOICE')||has('SETTLEMENT')&&has('BATCH_OR_PAYMENT')))add('finance.invoices')
+   else if(personal&&(has('INVOICE','PAYMENT_PROOF')||has('SETTLEMENT')&&has('BATCH_OR_PAYMENT')))add('finance.invoices')
    if(personal&&(has('INSTALLMENT')||has('PLAN')&&has('FEE')||has('PROGRAM')&&has('FEE')&&has('REMAINING')&&!has('INVOICE')))add('finance.installments')
    // A bare fee/balance may mean an invoice or the remaining tuition
    // plan. Do not infer which private ledger the asker intended.
@@ -34,7 +34,8 @@ function possibleServices(symbols:readonly CampusLanguageSymbol[],role:string):C
      else add('exams.list')
    }
    if(has('ASSIGNMENT')&&personal)add('assignments.list')
-   if(has('UNIT','STUDY')&&personal)add(has('UNIT')?'program.units':'program.progress')
+   if(has('DURATION')&&has('STUDY')&&has('WAITING','START','TIME_COUNT')&&personal)add('account.context')
+   else if(has('UNIT','STUDY')&&personal)add(has('UNIT')?'program.units':'program.progress')
    if(has('TRAINING')&&personal)add('training.plan')
    if(has('LECTURE')&&personal)add('lectures.schedule')
    if(has('SUPERVISION')&&personal)add('supervisor.notes')
@@ -49,22 +50,84 @@ function possibleServices(symbols:readonly CampusLanguageSymbol[],role:string):C
  // supplies those tools only when a concrete official field is known.
  return [...allowed]
 }
+// Closed service compatibility. A named programme is a scope qualifier;
+// a distinct record domain or numeric reference is not. This prevents
+// a complete projection from appearing unambiguous merely because an
+// additional field has no candidate in the current planner.
+const explicitFields=new Set<CampusLanguageSymbol>([
+ 'ACCOUNT','PASSWORD','SUPPORT','APPLICATION','DOCUMENT','SCHOLARSHIP','INVOICE','FEE',
+ 'BATCH_OR_PAYMENT','COHORT','INSTALLMENT','SETTLEMENT','PAYMENT_PROOF','PLAN','STUDY','UNIT',
+ 'HUMAN','SELF_PACED','SUPERVISION','LECTURE','MEETING','EXAM','ATTEMPT','APPEAL','ASSIGNMENT',
+ 'GRADE','CERTIFICATE','THESIS','TRAINING','LIBRARY','ADMIN','DURATION','TIME_COUNT',
+])
+const serviceFields:Partial<Record<CampusToolName,readonly CampusLanguageSymbol[]>>={
+ 'account.context':['ACCOUNT','STUDY','DURATION','TIME_COUNT','HUMAN','SELF_PACED'],
+ 'support.status':['SUPPORT'],'support.access_help':['ACCOUNT','PASSWORD','SUPPORT'],
+ 'programs.catalog':['STUDY','HUMAN','SELF_PACED'],'scholarships.offers':['SCHOLARSHIP'],
+ 'scholarships.status':['SCHOLARSHIP'],'admissions.application_help':['APPLICATION','DOCUMENT','STUDY','HUMAN','SELF_PACED'],
+ 'admissions.status':['APPLICATION','DOCUMENT'],'admissions.cohort_launch':['COHORT','BATCH_OR_PAYMENT','HUMAN','STUDY'],
+ 'finance.invoices':['INVOICE','FEE','SETTLEMENT','BATCH_OR_PAYMENT','PAYMENT_PROOF'],
+ 'finance.installments':['FEE','PLAN','INSTALLMENT','STUDY','SETTLEMENT'],
+ 'exams.list':['EXAM'],'exams.attempts':['EXAM','ATTEMPT'],'exams.appeal_eligibility':['EXAM','APPEAL'],
+ 'assignments.list':['ASSIGNMENT'],'program.units':['UNIT','STUDY'],'program.progress':['STUDY','UNIT'],
+ 'training.plan':['TRAINING','PLAN'],'lectures.schedule':['LECTURE'],'supervisor.notes':['SUPERVISION'],
+ 'thesis.status':['THESIS'],'certificates.status':['CERTIFICATE'],'meetings.schedule':['MEETING','SUPERVISION'],
+ 'library.search':['LIBRARY'],'library.explain':['LIBRARY','UNIT','STUDY'],
+}
+function coversExplicitFields(tool:CampusToolName,symbols:readonly CampusLanguageSymbol[]):boolean{
+ const fields=serviceFields[tool]
+ return !!fields&&!symbols.includes('NUMBER_REFERENCE')&&
+   symbols.every(s=>!explicitFields.has(s)||fields.includes(s))
+}
+function completeSinglePart(language:ReturnType<typeof projectCampusLanguage>){
+ return language.parts.length===1&&!language.parts[0].incomplete
+}
+// Distinct complete fields may need separately bound positions. If no
+// candidate covers them all, keep the position as an honest clarification,
+// rather than lending authority to the old broad-card fallback.
+export function hasUncoveredCampusFields(requests:readonly Request[],role:string,privateValues:readonly string[]):boolean{
+ return requests.some(request=>{
+   const language=projectCampusLanguage(request.operationText,privateValues)
+   if(language.overflow||!completeSinglePart(language))return false
+   const symbols=language.parts[0].symbols
+   const allowed=possibleServices(symbols,role)
+   return allowed.length>0&&!allowed.some(tool=>coversExplicitFields(tool,symbols))
+ })
+}
 export function campusSemanticFallbackCandidates(requests:readonly Request[],role:string,privateValues:readonly string[]):Choice[]{
  return requests.flatMap(r=>{
    const language=projectCampusLanguage(r.operationText,privateValues)
    if(language.overflow||!language.parts.length||language.parts.length!==1&&!r.contextUnit)return []
    const symbols=language.parts.flatMap(part=>part.symbols)
    if(symbols.length>64)return []
-   const allowed=possibleServices(symbols,role).filter(tool=>!r.contextUnit||tool!=='account.context'||language.parts.at(-1)?.symbols.includes('ACCOUNT')||!symbols.includes('APPLICATION'))
+   const allowed=possibleServices(symbols,role).filter(tool=>(!completeSinglePart(language)||coversExplicitFields(tool,symbols))&&(!r.contextUnit||tool!=='account.context'||language.parts.at(-1)?.symbols.includes('ACCOUNT')||!symbols.includes('APPLICATION')))
    return allowed.length?[{index:r.index,language,allowed}]:[]
  })
 }
 export async function chooseCampusSemanticFallback(requests:readonly Request[],role:string,privateValues:readonly string[],deadlineMs:number,
- model?:typeof import('./text-ai').textAiComplete):Promise<{attempted:boolean;selections:Map<string,CampusToolName>}>{
- const choices=campusSemanticFallbackCandidates(requests,role,privateValues)
+ model?:typeof import('./text-ai').textAiComplete,options?:{resolveCompleteSingleton?:boolean}):Promise<{attempted:boolean;selections:Map<string,CampusToolName>}>{
+ let choices=campusSemanticFallbackCandidates(requests,role,privateValues)
  const selections=new Map<string,CampusToolName>()
  if(!choices.length)return {attempted:false,selections}
  if(Date.now()>=deadlineMs)return {attempted:true,selections}
+ // A complete and unambiguous semantic projection can read the one
+ // allowlisted source directly. No provider vote can change that source;
+ // the same registry still authorizes its actor/target. Uncertain or
+ // multiple choices go to the existing model, not a guess.
+ if(options?.resolveCompleteSingleton){
+   const proved=choices.filter(c=>{
+     if(c.allowed.length!==1||c.language.parts.length!==1||c.allowed[0]==='account.context')return false
+     const part=c.language.parts[0]
+     return !part.incomplete&&coversExplicitFields(c.allowed[0],part.symbols)&&part.symbols.some(s=>['WHAT','WHEN','HOW','WHY','WHERE','WHETHER','QUANTITY'].includes(s))&&
+       !part.symbols.some(s=>['NOT','WITHOUT','OR','PROTECTED','PRIVATE_REFERENCE','PRIVATE','OTHER_PERSON','POSSESSIVE_OTHER','ACTION_CANCEL','ACTION_SUBMIT','UNKNOWN'].includes(s))
+   })
+   for(const choice of proved){
+     const request=requests.find(r=>r.index===choice.index)!
+     selections.set(request.operationText,choice.allowed[0])
+   }
+   choices=choices.filter(c=>!proved.includes(c))
+   if(!choices.length)return {attempted:false,selections}
+ }
  try{
    const complete=model??(await import('./text-ai')).textAiComplete
    const raw=await complete({system:[
@@ -84,7 +147,7 @@ export async function chooseCampusSemanticFallback(requests:readonly Request[],r
      if(!choice||row.tool!==null&&!choice.allowed.includes(row.tool))return {attempted:true,selections:new Map()}
      seen.add(row.index)
      const operation=requests.find(r=>r.index===row.index)!.operationText
-     if(byOperation.has(operation)&&byOperation.get(operation)!==row.tool)return {attempted:true,selections:new Map()}
+     if(selections.has(operation)&&selections.get(operation)!==row.tool||byOperation.has(operation)&&byOperation.get(operation)!==row.tool)return {attempted:true,selections:new Map()}
      byOperation.set(operation,row.tool)
    }
    for(const [operation,tool] of byOperation){

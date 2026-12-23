@@ -107,3 +107,30 @@ test('same-field list entries remain complete and a provider outage exposes only
  if(result.exitCode)throw Error(result.stderr.toString())
  expect(result.exitCode).toBe(0)
 })
+
+test('verified composition rejects broad unrelated prose and retries with only the requested facts',()=>{
+ const result=Bun.spawnSync([process.execPath,'-e',String.raw`
+ import assert from 'node:assert/strict'
+ import {mock} from 'bun:test'
+ let calls=0
+ mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+   calls++
+   assert.doesNotMatch(opts.system,/اشرح التحقق من الإعفاء/)
+   const data=opts.history[0].text
+   const nonce=data.match(/\[\[C([A-Za-z0-9]+):/)[1]
+   const token=data.match(/\{\{F\d+\}\}/)[0]
+   const text=calls===1?'كلام تعريفي عام لا يتعلق بالسؤال. '.repeat(18)+token:'حسب السجل '+token
+   return JSON.stringify({nonce,parts:[{index:1,text}]})
+ }}))
+ const {composeCampusVerifiedClauses}=await import('./src/lib/campus-agent')
+ const query={desk:'finance-scholarships',question:'ما الرصيد؟'}
+ const record={index:1,question:'ما الرصيد؟',outcome:'answer',facts:[{type:'plan_remaining',source:'official',value:'رصيد اصطناعي من المصدر'}],actions:[],identityPrograms:[]}
+ const result=await composeCampusVerifiedClauses(query,[record],{askerRole:'STUDENT',privateValues:[],deadlineMs:Date.now()+10000})
+ assert.equal(calls,2)
+ assert.equal(result.source,'ai')
+ assert.match(result.answer,/رصيد اصطناعي/)
+ assert.doesNotMatch(result.answer,/كلام تعريفي/)
+ `],{cwd:process.cwd(),stderr:'pipe'})
+ if(result.exitCode)throw Error(result.stderr.toString())
+ expect(result.exitCode).toBe(0)
+})

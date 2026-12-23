@@ -110,7 +110,7 @@ export async function POST(request: NextRequest) {
           const role=context.role??'GUEST'
           if(fallback.campusSemanticFallbackCandidates(requests,role,names).length){
             const setting=await deskProfile(body.desk==='faculty-exams'?'faculty-exams':query.desk).catch(()=>null)
-            const proposed=setting&&setting.ai!==false?await fallback.chooseCampusSemanticFallback(requests,role,names,deadlineMs):{attempted:true,selections:new Map()}
+            const proposed=setting&&setting.ai!==false?await fallback.chooseCampusSemanticFallback(requests,role,names,deadlineMs,undefined,{resolveCompleteSingleton:true}):{attempted:true,selections:new Map()}
             const next=proposed.selections.size?planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:proposed.selections}):undefined
             if(next&&!next.overflow&&JSON.stringify(next.work.map(w=>w.text.original))===JSON.stringify(probe.work.map(w=>w.text.original))){
               probe.registry.dispose()
@@ -119,7 +119,10 @@ export async function POST(request: NextRequest) {
               if(next&&!next.overflow)next.registry.dispose()
               orderedPlan=probe
             }
-          }else if(!orderedPlan)probe.registry.dispose()
+          }else if(!orderedPlan){
+            if(fallback.hasUncoveredCampusFields(requests,role,names))orderedPlan=probe
+            else probe.registry.dispose()
+          }
         }else if(!orderedPlan)probe.registry.dispose()
       }
     }

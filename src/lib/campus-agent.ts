@@ -2928,7 +2928,7 @@ export async function composeCampusVerifiedClauses(
     const validate=(text:string,spec:CampusClauseSlots)=>{
       const clause=byIndex.get(spec.index)!
       const prose=text.replace(/\{\{F\d+\}\}/g,'')
-      if(text.length>1600||!/\p{L}/u.test(prose)||
+      if(text.length>1600||prose.trim().length>Math.min(240,Math.max(120,spec.allowed.length*75))||!/\p{L}/u.test(prose)||
         /شرح إضافي|من إدارة المكتب|كما سبق|كما ذكرت|كما قلنا|الجزء (?:السابق|التالي|الأول|الثاني)|انظر (?:أعلاه|أدناه)/.test(prose))return false
       return validateCampusMaskedProse(text,{
         signedIn:!!options.askerRole&&options.askerRole!=='GUEST',identityRole:options.askerRole,
@@ -2949,8 +2949,8 @@ export async function composeCampusVerifiedClauses(
           composed=(await Promise.race([
             textAiComplete({
               system:[
-                'أنت موظف أكاديمية في مكتب '+office.role+'. '+responsibilities[query.desk],
-                'صياغة طبيعية مختصرة لكل جزء من السؤال، من الحقائق الرسمية المقنعة فقط.',
+                'أنت موظف أكاديمية في مكتب '+office.role+'. لا تشرح دور المكتب العام.',
+                'أجب فقط عن المطلوب في هذا الجزء اعتمادًا على حقائقه الرسمية؛ جملة ربط قصيرة، لا تعريفات دراسية أو إرشادات لا يطلبها السؤال.',
                 'أعد كائن JSON فقط: {"nonce":"'+nonce+'","parts":[{"index":1,"text":"بحسب سجلك {{F1}}"}]}. استخدم رقم الموضع الحقيقي لا رقم المثال، وأعد nonce حرفيًا.',
                 'كل حقيقة في المقطع المقنّع جاهزة بذاتها؛ اربطها بجملة قصيرة ولا تعِد صياغة قيمة الرمز أو تخمّن محتواه.',
                 'استخدم كل رمز في موضعه مرة واحدة فقط. لا تنقل رمزًا بين الأجزاء، ولا تشير لإجابة جزء آخر.',

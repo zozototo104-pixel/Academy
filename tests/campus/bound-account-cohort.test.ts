@@ -36,6 +36,8 @@ test('account state and cohort date derive from verified roles and frozen author
  const context={role:'STUDENT',name:'PRIVATE NAME',programs:[{id:'a',title:'QA A',state:'GRADUATED',supervisor:null},{id:'b',title:'QA B',state:'waiting',studyMode:'HUMAN_LECTURER',supervisor:null}],cards:[]}
  let facts=await readBoundCampusAccount(account,context)
  assert.match(facts[1].value,/خريج/);assert.match(facts[2].value,/بانتظار إطلاق الدفعة/)
+ assert.doesNotMatch(facts[1].value,/لا تُحتسب فترة الانتظار/)
+ assert.match(facts[2].value,/لا تُحتسب فترة الانتظار قبل التفعيل من مدة الدراسة/)
  assert.doesNotMatch(JSON.stringify(facts),/PRIVATE NAME/)
  const expected=facts.map(f=>f.value);graduated=false;assert.equal(await verifyCampusAccountScope(account,expected),'unavailable');graduated=true;assert.equal(await verifyCampusAccountScope(account,expected),'allowed')
  for(const [status,label] of [['ACTIVE','تسجيل نشط'],['PENDING_PAYMENT','بانتظار السداد'],['SUPERVISOR_ASSIGNED','تم تعيين المشرف'],['THESIS','مرحلة إعداد بحث التخرج'],['COMPLETED','دون شهادة'],['CERTIFIED','خريج'],['EXPIRED','انتهت مدة الدراسة'],['LEGACY_CUSTOM','حالة التسجيل غير معروفة']]){
@@ -45,6 +47,7 @@ test('account state and cohort date derive from verified roles and frozen author
  changed=true;assert.equal((await readBoundCampusAccount(account,context))[0].outcome,'unavailable');changed=false
  const bFacts=await readBoundCampusAccount({...b,admissionIds:['ab']},context)
  assert.match(bFacts[1].value,/QA B/);assert.doesNotMatch(JSON.stringify(bFacts),/QA A/)
+ assert.match(bFacts[1].value,/لا تُحتسب فترة الانتظار قبل التفعيل من مدة الدراسة/)
  multiApplications=true
  const mixedApps=await readBoundCampusAccount({...b,admissionIds:['ab','ab2']},context)
  assert.match(mixedApps[1].value,/طلب التحاق: بانتظار إطلاق الدفعة/)
