@@ -25,6 +25,12 @@ const terms: Record<CampusRequestTopic, RegExp> = {
   program: /خط[هة] (?:ال)?دراس[هة]|تقدم|وحدات|وحد[هة]|منهج/,
 }
 const status = /حال[هة]|شو صار|ايش صار|وين وصل|شو وضع|ناقص|كامل|مكتمل|وصل|تبديل|استبدال/
+// A negative request is a clause boundary even without punctuation.
+// Descriptive negation is not a request to exclude a source.
+const refusalLead = /^(?:و?(?:ما بدي|لا اريد|مش بدي|مش عايز|ما عايز|بدون|بلا)\s+|مش (?:ال|فاتور))/
+export function campusIsRefusal(part:string):boolean {
+  return refusalLead.test(normalize(part)) && !/^(?:مش عارف|مش فاهم|مش متاكد|مش قادر)/.test(normalize(part))
+}
 const personal = /تبعي|بتاعي|الخاص بي|فتحتها|فتحت هال|رفعتها|قدمتها|المرفوع/
 const anaphora = /^(?:و?طيب )?(?:(?:شو|ايش|ايه) صار (?:فيها|فيه|عليها|عليه)|(?:وين|اين|فين) وصل(?:ت)?)[ ؟?!.]*$/
 // A quantity without a subject is not authority to choose a record.
@@ -100,6 +106,10 @@ function readHint(part: string): ReadHint | undefined {
 export function campusRequestParts(text: string): string[] {
   const explicit = normalize(text).split(/[؟?،,؛;!…]+|\.(?=\s|$)|\s+و(?=(?:شو|ايش|كم|قديش|كام|متى|متي|امتى|امتي|كيف|بدي|هل|وين|ليش|اين|وبدي)\s)/)
     .map(x => x.trim()).filter(Boolean)
+  const scoped = explicit.flatMap(part => part.split(/\s+(?=و?(?:بلا|بدون|ما بدي|لا اريد|مش بدي|مش عايز|ما عايز)\s+(?!تفاصيل(?: ثانيه| اضافيه)?$))/))
+    .flatMap(part => campusIsRefusal(part)
+      ? part.split(/\s+(?=(?:بس|لكن|ولكن)\s+(?:بدي|اريد|عايز|كم|قديش|شو|ايش|هل|وين|متى|كيف)\s+)/)
+      : [part]).map(part=>part.trim()).filter(Boolean)
   const memo = new Map<string, string[]>()
   const split = (part: string): string[] => {
     const cached = memo.get(part)
@@ -121,7 +131,7 @@ export function campusRequestParts(text: string): string[] {
     memo.set(part, unsplit)
     return unsplit
   }
-  return explicit.flatMap(split)
+  return scoped.flatMap(split)
 }
 
 
@@ -148,8 +158,7 @@ function explicitParts(text: string): CampusRequestPlan {
   for (const part of parts) {
     // «مش الفاتورة» refuses a topic; «مش مدفوعة» is a status and
     // «مش عارف» is not refusal. The refusal ends with this clause.
-    if (/^(?:مش (?:ال|فاتور)|ما بدي |لا اريد |بدون |بلا )/.test(part) &&
-        !/^(?:مش عارف|مش فاهم|مش متاكد|مش قادر)/.test(part)) {
+    if (campusIsRefusal(part)) {
       const excluded = (Object.keys(terms) as CampusRequestTopic[]).filter(k => terms[k].test(part))
       if (!excluded.length) complete = false
       clauses.push(...excluded.map(topic => {

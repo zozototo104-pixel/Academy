@@ -2809,6 +2809,11 @@ test('final audit: personal tuition balance is finance, never catalogue register
       question:'كم باقي من خطة الرسوم؟',programId:'p2'})
     assert.match(switched.answer,/465\\.00/,switched.answer)
     assert.doesNotMatch(switched.answer,/590\\.00/)
+    for(const question of ['كم قيمة فاتورتي بلا أقساط؟','كم فاتورتي بدون التقسيط؟']){
+      const reply=await ask({desk:'finance-scholarships',question,programId:'p1'})
+      assert.match(reply.answer,/123\\.00/,question+' :: '+reply.answer)
+      assert.doesNotMatch(reply.answer,/590\\.00|المتبقي من خطة/,question+' :: '+reply.answer)
+    }
     // Published catalogue fees for a named programme stay catalogue.
     const catalogue=answerCampusQuestion(
       {desk:'admissions-officer',question:'كم رسوم برنامج مكرر؟',programId:'p1'},context)

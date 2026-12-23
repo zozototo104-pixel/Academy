@@ -1,5 +1,5 @@
 import { passwordRecoverySteps, registrationStepsFor } from '@/lib/campus-procedures'
-import { campusRequestParts, campusRequestPlan, isCampusReferenceOnly, isUnscopedCampusRemainder } from '@/lib/campus-request-plan'
+import { campusIsRefusal, campusRequestParts, campusRequestPlan, isCampusReferenceOnly, isUnscopedCampusRemainder } from '@/lib/campus-request-plan'
 import { projectCampusLanguage } from '@/lib/campus-semantic-language'
 import { isCampusReplyOutcome, type CampusReplyOutcome } from '@/lib/campus-dialogue-contract'
 import { campusCohortLaunchFact } from '@/lib/campus-cohort-launch'
@@ -183,8 +183,9 @@ export async function POST(request: NextRequest) {
           // adapter until their typed tools land. No source is invented.
           toolExecutor: async plan => {
             const requested = plan.request?.clauses ?? []
+            const positiveQuestion = campusRequestParts(query.question).filter(part=>!campusIsRefusal(part)).join(' ')
             const invoiceWithoutPlan = requested.some(clause => clause.operation === 'invoice') &&
-              !/(?:خط[ةه] (?:ال)?رسوم|باقي (?:علي )?من الرسوم|تقسيط|أقساط|اقساط)/.test(query.question)
+              !/(?:خط[ةه] (?:ال)?رسوم|باقي (?:علي )?من الرسوم|تقسيط|أقساط|اقساط)/.test(positiveQuestion)
             const accessGuide = requested.some(clause => clause.operation === 'access-guidance') &&
               plan.tools.some(tool => tool.name === 'support.access_help')
             const applicationGuide = requested.some(clause => clause.operation === 'application-guidance') &&

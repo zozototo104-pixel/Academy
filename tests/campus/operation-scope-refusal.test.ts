@@ -15,12 +15,17 @@ test('refusing one operation does not exclude a requested sibling reader in the 
       ['ما بدي منحتي الشخصية، شو المنح المفتوحة؟','scholarships.offers','scholarships.status'],
       ['كم قيمة فاتورتي؟ بلا اقساط','finance.invoices','finance.installments'],
       ['ما بدي الفاتورة، كم باقي من التقسيط؟','finance.installments','finance.invoices'],
+      ['بدي إعفائي بلا عروض المنح','scholarships.status','scholarships.offers'],
+      ['كم فاتورتي بدون اقساط','finance.invoices','finance.installments'],
+      ['كم تقدمي بدون الوحدات','program.progress','program.units'],
+      ['بدي الوحدات بلا التقدم','program.units','program.progress'],
+      ['ما بدي التقسيط بس بدي فاتورتي','finance.invoices','finance.installments'],
     ]){
       let plan
-      const result=await composeCampusReply({desk:'finance-scholarships',question:q},
+      const result=await composeCampusReply({desk:wants.startsWith('program.')?'academic-supervisor':'finance-scholarships',question:q},
         {desk:'finance-scholarships',intent:'unknown',answer:'',actions:[]},undefined,
         {askerRole:'STUDENT',serverFirst:true,toolExecutor:async p=>{
-          plan=p;return [{type:wants==='scholarships.offers'?'scholarship_offer':wants==='scholarships.status'?'scholarship_status':wants==='finance.invoices'?'invoice_status':'installment_status',
+          plan=p;return [{type:wants==='scholarships.offers'?'scholarship_offer':wants==='scholarships.status'?'scholarship_status':wants==='finance.invoices'?'invoice_status':wants==='finance.installments'?'installment_status':wants==='program.progress'?'program_progress':'program_units',
             source:'official-record',value:'سجل مسموح ومميز'}]
         }})
       assert.ok(plan?.tools.some(t=>t.name===wants),q+' '+JSON.stringify(plan))

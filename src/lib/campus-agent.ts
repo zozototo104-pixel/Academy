@@ -1,4 +1,4 @@
-import { campusRequestParts, campusRequestPlan, campusScholarshipScopes, type CampusRequestPlan } from './campus-request-plan'
+import { campusRequestParts, campusIsRefusal, campusRequestPlan, campusScholarshipScopes, type CampusRequestPlan } from './campus-request-plan'
 import type { ScholarshipCoverage } from './campus-scholarship-facts'
 import type { CampusDirectorStatusRead } from './campus-director-status'
 import type { CampusDirectorInquiry } from './campus-intents'
@@ -159,12 +159,8 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
   // Only an explicit refusal excludes a topic. Bare «مش» («مش عارف شو
   // الوحدات») and descriptive «غير» («غير مكتمل من الوحدات») describe the
   // asker or the record; they never refuse it.
-  const refusal = (term: RegExp) => new RegExp(
-    // The refusal scope stops at a clause boundary: «ما بدي الوحدات، بدي
-    // الفاتورة» refuses units only, never the invoice asked after it. A
-    // full stop is a boundary too: «ما بدي الوحدات. بدي التقدم».
-    '(?:ما بدي|ما بدّي|مش بدي|لا أريد|مش عايز|ما عايز|بدون|بلا)[^؟?\\n،,؛.!…]{0,30}(?:' + term.source + ')',
-  ).test(query.question)
+  const refusal = (term: RegExp) => campusRequestParts(query.question)
+    .some(part => campusIsRefusal(part) && term.test(part))
   const excluded = new Set(domainTerms
     .filter(([d, term]) => d !== 'program' && refusal(term)).map(([d]) => d))
   // Explicit refusal targets an operation if the clause names one,
@@ -682,7 +678,10 @@ export function typedFactsFromAuthorizedReply(reply: Reply, plan: CampusSemantic
     .filter(fact => {
       const tool = fact.type === 'scholarship_offer' ? 'scholarships.offers'
         : fact.type === 'scholarship_status' ? 'scholarships.status'
-        : fact.type === 'supervisor_notes' ? 'supervisor.notes' : null
+        : fact.type === 'supervisor_notes' ? 'supervisor.notes'
+        : fact.type === 'installment_status' ? 'finance.installments'
+        : fact.type === 'invoice' ? 'finance.invoices'
+        : null
       return !tool || (!plan.excluded.includes(tool) &&
         (toolSelected(tool) || toolSelected('account.context')))
     })
