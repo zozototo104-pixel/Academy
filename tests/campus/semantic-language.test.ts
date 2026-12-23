@@ -22,3 +22,15 @@ test('arbitrary private prose, identifiers and values are never copied; sibling 
   expect(unknown.parts[0].incomplete).toBeTrue()
   expect(JSON.stringify(unknown)).not.toContain('النعرة')
 })
+
+test('grammatical subject and relative markers do not conflate a student with another person',()=>{
+ const self=projectCampusLanguage('أنا طالب، مين المشرف المعيّن إلي؟')
+ expect(self.parts[0].symbols).toContain('FIRST_PERSON')
+ expect(self.parts[0].symbols).toContain('STUDENT_ROLE')
+ expect(self.parts[0].symbols).not.toContain('OTHER_PERSON')
+ expect(self.parts[1].symbols).toContain('MINE')
+ const relative=projectCampusLanguage('المكتب اللي بيرشد الطلاب')
+ expect(relative.parts[0].symbols).toContain('RELATIVE')
+ expect(relative.parts[0].symbols).not.toContain('MINE')
+ expect(projectCampusLanguage('طالب آخر').parts[0].symbols).toContain('OTHER_PERSON')
+})

@@ -4,22 +4,19 @@ test('verified clauses use the existing composer once, keep source outcomes and 
   const result=Bun.spawnSync([process.execPath,'-e',`
     import assert from 'node:assert/strict'
     import {mock} from 'bun:test'
-    let calls=0,mode='valid',repairCalls=0
+    let calls=0,mode='valid'
     mock.module('@/lib/text-ai',()=>({textAiComplete:async(opts)=>{
       calls++
       const payload=JSON.stringify(opts)
       for(const secret of ['تعذر التحقق من قرار المراجعة','SECRETNAME','PRIVATE-RECORD-88','6123','/dashboard?tab=payments','hidden-id'])assert.ok(!payload.includes(secret),secret)
       const input=opts.history[0].text
       const frames=[...input.matchAll(/(\\[\\[C([A-Za-z0-9]+):(\\d+)\\]\\])([\\s\\S]*?)(\\[\\[\\/C\\2:\\3\\]\\])/g)]
-      const indexes=frames.map(f=>Number(f[3]))
       const slot=frame=>[...frame[4].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join(' و')
       assert.ok(opts.json)
-      const repair=opts.system.includes('أعد فقط المواضع المطلوبة')
-      if(repair)repairCalls++
+      assert.ok(!opts.system.includes('أعد فقط المواضع المطلوبة'))
       if(mode==='foreign')return JSON.stringify({nonce:frames[0][2],parts:frames.map((f,i)=>({index:Number(f[3]),text:'الجواب '+slot(frames[1-i])}))})
       if(mode==='invalid-local')return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),text:Number(f[3])===3?'العدد ۹۹۹ '+slot(f):'بحسب السجل '+slot(f)}))})
-      if(mode==='repair'&&!repair)return JSON.stringify({nonce:frames[0][2],parts:[{index:1,text:'بحسب السجل '+slot(frames[0])}]})
-      if(mode==='repair'&&repair)assert.deepEqual(indexes,[3])
+      if(mode==='missing')return JSON.stringify({nonce:frames[0][2],parts:[{index:1,text:'بحسب السجل '+slot(frames[0])}]})
       return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),text:'بحسب السجل '+slot(f)}))})
     }}))
     const {composeCampusVerifiedClauses}=await import('./src/lib/campus-agent')
@@ -54,17 +51,15 @@ test('verified clauses use the existing composer once, keep source outcomes and 
     assert.ok(!invalid.parts[0].answer.includes('الشهادة جاهزة'))
     assert.ok(!invalid.parts[2].answer.includes('PRIVATE-RECORD-88'))
     assert.equal(invalid.source,'records')
-    assert.equal(calls,5)
-    assert.equal(repairCalls,2)
-    mode='repair'
+    assert.equal(calls,3)
+    mode='missing'
     const repaired=await composeCampusVerifiedClauses(query,plan,options)
     assert.equal(repaired.source,'ai')
-    assert.deepEqual(repaired.parts.map(p=>p.outcome),['answer','clarify','answer','denied'])
-    assert.equal(calls,7)
-    assert.equal(repairCalls,3)
+    assert.deepEqual(repaired.parts.map(p=>p.outcome),['answer','clarify','unavailable','denied'])
+    assert.equal(calls,4)
     const noRead=await composeCampusVerifiedClauses(query,[plan[1],plan[3]],options)
     assert.equal(noRead.source,'records')
-    assert.equal(calls,7)
+    assert.equal(calls,4)
   `],{cwd:process.cwd(),stderr:'pipe'})
   if(result.exitCode)throw Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
@@ -108,7 +103,7 @@ test('same-field list entries remain complete and a provider outage exposes only
  expect(result.exitCode).toBe(0)
 })
 
-test('verified composition rejects broad unrelated prose and retries with only the requested facts',()=>{
+test('verified composition rejects broad unrelated prose and returns checked official records without a second call',()=>{
  const result=Bun.spawnSync([process.execPath,'-e',String.raw`
  import assert from 'node:assert/strict'
  import {mock} from 'bun:test'
@@ -126,8 +121,9 @@ test('verified composition rejects broad unrelated prose and retries with only t
  const query={desk:'finance-scholarships',question:'ما الرصيد؟'}
  const record={index:1,question:'ما الرصيد؟',outcome:'answer',facts:[{type:'plan_remaining',source:'official',value:'رصيد اصطناعي من المصدر'}],actions:[],identityPrograms:[]}
  const result=await composeCampusVerifiedClauses(query,[record],{askerRole:'STUDENT',privateValues:[],deadlineMs:Date.now()+10000})
- assert.equal(calls,2)
- assert.equal(result.source,'ai')
+ assert.equal(calls,1)
+ assert.equal(result.source,'records')
+ assert.equal(result.parts[0].outcome,'unavailable')
  assert.match(result.answer,/رصيد اصطناعي/)
  assert.doesNotMatch(result.answer,/كلام تعريفي/)
  `],{cwd:process.cwd(),stderr:'pipe'})

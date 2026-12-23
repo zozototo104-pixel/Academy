@@ -5,6 +5,9 @@
 // this map only names ownership so planning, referral and tests cannot
 // drift apart. Human-readable twin: خريطة-بيانات-موظفي-المقر-الكاملة.md.
 
+import type {CampusLanguageSymbol} from './campus-semantic-language'
+import type {CampusToolName} from './campus-agent'
+
 export type CampusDeskId =
   | 'reception' | 'admissions-officer' | 'finance-scholarships'
   | 'academic-supervisor' | 'advisor' | 'lecturer' | 'exams-appeals'
@@ -176,6 +179,23 @@ export function staffCardAllowsCandidate(tool:string,role?:string|null):boolean 
   if(scope==='review-role')return role==='STUDENT'||role==='SUPERVISOR'||role==='ADMIN'
   if(scope==='verified-account')return role==='STUDENT'||role==='SUPERVISOR'||role==='ADMIN'||role==='VISITOR'
   return false
+}
+
+export const CAMPUS_SERVICE_FIELDS:Readonly<Record<CampusToolName,readonly CampusLanguageSymbol[]>>={
+ 'account.context':['ACCOUNT','STUDY','DURATION','TIME_COUNT','HUMAN','SELF_PACED'],
+ 'support.status':['SUPPORT'],'support.access_help':['ACCOUNT','PASSWORD','SUPPORT'],
+ 'programs.catalog':['STUDY','HUMAN','SELF_PACED'],'scholarships.offers':['SCHOLARSHIP'],
+ 'scholarships.status':['SCHOLARSHIP'],'admissions.application_help':['APPLICATION','DOCUMENT','STUDY','HUMAN','SELF_PACED'],
+ 'admissions.status':['APPLICATION','DOCUMENT'],'admissions.cohort_launch':['COHORT','BATCH_OR_PAYMENT','HUMAN','STUDY'],
+ 'finance.invoices':['INVOICE','FEE','SETTLEMENT','BATCH_OR_PAYMENT','PAYMENT_PROOF'],
+ 'finance.installments':['FEE','PLAN','INSTALLMENT','STUDY','SETTLEMENT'],
+ 'exams.list':['EXAM'],'exams.attempts':['EXAM','ATTEMPT'],'exams.appeal_eligibility':['EXAM','APPEAL'],
+ 'assignments.list':['ASSIGNMENT'],'program.units':['UNIT','STUDY'],'program.progress':['STUDY','UNIT'],
+ 'training.plan':['TRAINING','PLAN'],'lectures.schedule':['LECTURE'],'supervisor.notes':['SUPERVISION'],
+ 'thesis.status':['THESIS'],'certificates.status':['CERTIFICATE'],'meetings.schedule':['MEETING','SUPERVISION'],
+ 'library.search':['LIBRARY'],'library.explain':['LIBRARY','UNIT','STUDY'],
+ 'today.tasks':[],'admin.transactions':['ADMIN'],'supervisor.students':['SUPERVISION'],
+ 'reviews.status':['APPEAL'],'director.case':['ADMIN'],'academic-record.transcript':['GRADE'],
 }
 
 const ownerByTool = new Map<string, CampusStaffDataEntry>()

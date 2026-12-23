@@ -2936,7 +2936,7 @@ export async function composeCampusVerifiedClauses(
         wide:false,sourcedText:'',requireLessonClarification:false,
       }).valid
     }
-    const generate=async(target:readonly CampusClauseSlots[],repair:boolean)=>{
+    const generate=async(target:readonly CampusClauseSlots[])=>{
       let composed=''
       try{
         if(Date.now()>=options.deadlineMs)throw Error('CAMPUS_DEADLINE')
@@ -2945,7 +2945,7 @@ export async function composeCampusVerifiedClauses(
         let timer:ReturnType<typeof setTimeout>|undefined
         try{
           const selected=new Set(target.map(spec=>spec.index))
-          const attemptDeadline=repair?options.deadlineMs:Math.min(options.deadlineMs,Math.max(Date.now()+1000,options.deadlineMs-4000))
+          const attemptDeadline=options.deadlineMs
           composed=(await Promise.race([
             textAiComplete({
               system:[
@@ -2956,11 +2956,10 @@ export async function composeCampusVerifiedClauses(
                 'استخدم كل رمز في موضعه مرة واحدة فقط. لا تنقل رمزًا بين الأجزاء، ولا تشير لإجابة جزء آخر.',
                 'لا تخمّن كلام UNKNOWN أو اسمًا أو رقمًا أو حالة أو رابطًا أو تنفيذ إجراء. لا تكتب أرقامًا أو وحدات نقدية أو أحكام دفع خارج الرموز. لا تعرض مقدمات أو أسماء مزودين.',
                 'دور الجلسة الموثق: '+(options.askerRole??'GUEST')+'. اكتب جوابًا مستقلًا لكل جزء.',
-                ...(repair?['أعد فقط المواضع المطلوبة بترتيبها وبصياغة أقصر، مع جميع رموز كل موضع كما هي حرفيًا.']:[]),
               ].join('\n'),
               history:[{role:'user',text:promptParts.filter((_part,i)=>selected.has(specs[i].index)).join('\n')}],
               purpose:'CHAT',taskLevel:'GENERAL',preserveDbSettingsConnectionError:true,
-              json:true,temperature:repair?0:0.1,maxOutputTokens:Math.min(2400,Math.max(600,target.length*180)),deadlineMs:attemptDeadline,
+              json:true,temperature:0.1,maxOutputTokens:Math.min(2400,Math.max(600,target.length*180)),deadlineMs:attemptDeadline,
             }),
             new Promise<string>((_,reject)=>{timer=setTimeout(()=>reject(Error('CAMPUS_DEADLINE')),Math.max(0,attemptDeadline-Date.now()))}),
           ])).trim()
@@ -2968,15 +2967,10 @@ export async function composeCampusVerifiedClauses(
       }catch(error){failureReason=providerFailure(error,options.deadlineMs)}
       return verifyCampusClauseDocument(composed,nonce,target,validate)
     }
-    let checked=await generate(specs,false)
-    const failed=checked.filter(part=>part.outcome!=='answer')
-    // Retry only rejected positions, never feed untrusted output back to
-    // the model, and never re-read sources or exceed the request deadline.
-    if(failed.length&&options.deadlineMs-Date.now()>3500&&
-      (!failureReason||failureReason==='token_rejected')){
-      const retry=await generate(specs.filter(spec=>failed.some(p=>p.index===spec.index)),true)
-      checked=checked.map(part=>part.outcome==='answer'?part:retry.find(p=>p.index===part.index)??part)
-    }
+    // A malformed answer does not grant another campus provider call.
+    // This leaves authoritative records visible as an explicitly marked
+    // fallback; the caller revalidates the source before delivery.
+    const checked=await generate(specs)
     for(const part of checked){
       const clause=byIndex.get(part.index)!
       if(part.outcome==='answer'){

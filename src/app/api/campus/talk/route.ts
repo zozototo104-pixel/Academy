@@ -93,9 +93,8 @@ export async function POST(request: NextRequest) {
         }else{prior.registry.dispose();ambiguousBoundTopic=true}
       }else if(prior?.overflow)ambiguousBoundTopic=true
     }
-    // The actual platform model can resolve a positive unfamiliar
-    // phrasing using only masked linguistic symbols and a closed set of
-    // candidate services. Never give it the user's raw words or authority.
+    // The server resolves positively evidenced unfamiliar phrasing from the
+    // closed field map. No provider is asked to select a private reader.
     // Known/refused/ambiguous-target clauses retain the deterministic
     // plan, and every chosen service still passes the same bound registry.
     if(readBinding&&!minimalBinding&&!inheritedBoundTopic&&!ambiguousFollowUp&&!isCampusReferenceOnly(query.question)&&
@@ -103,15 +102,14 @@ export async function POST(request: NextRequest) {
       const probe=orderedPlan??planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{includeUnresolved:true})
       if(probe&&!probe.overflow){
         const requests=probe.work.filter(w=>w.segment.state==='clarify'&&w.segment.evidence[0]==='unresolved'&&w.segment.evidence.every(e=>e==='unresolved'||e==='context-unit'))
-          .map(w=>({index:w.segment.index+1,operationText:w.text.operation,contextUnit:w.segment.evidence.includes('context-unit')}))
+          .map(w=>({index:w.segment.index+1,operationText:w.text.operation,contextUnit:w.segment.evidence.includes('context-unit'),desk:query.desk}))
         if(requests.length){
           const names=[context.name,...context.programs.map(p=>p.title),...context.cards.map(c=>c.title)].filter((v):v is string=>!!v)
           const fallback=await import('@/lib/campus-semantic-fallback')
           const role=context.role??'GUEST'
           if(fallback.campusSemanticFallbackCandidates(requests,role,names).length){
-            const setting=await deskProfile(body.desk==='faculty-exams'?'faculty-exams':query.desk).catch(()=>({ai:false as const}))
-            const proposed=setting?.ai!==false?await fallback.chooseCampusSemanticFallback(requests,role,names,deadlineMs,undefined,{resolveCompleteSingleton:true}):{attempted:true,selections:new Map()}
-            const next=proposed.selections.size?planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:proposed.selections}):undefined
+            const selected=fallback.selectCampusSemanticFallback(requests,role,names)
+            const next=selected.size?planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:selected}):undefined
             if(next&&!next.overflow&&JSON.stringify(next.work.map(w=>w.text.original))===JSON.stringify(probe.work.map(w=>w.text.original))){
               probe.registry.dispose()
               orderedPlan=next
@@ -120,8 +118,11 @@ export async function POST(request: NextRequest) {
               orderedPlan=probe
             }
           }else if(!orderedPlan){
-            if(fallback.hasUncoveredCampusFields(requests,role,names))orderedPlan=probe
-            else probe.registry.dispose()
+            // No explicit locally evidenced service: retain the
+            // unresolved position. Do not fall back to reading an
+            // entire employee card or the account for an unrelated
+            // question.
+            orderedPlan=probe
           }
         }else if(!orderedPlan)probe.registry.dispose()
       }

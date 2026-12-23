@@ -1,20 +1,16 @@
 import {expect,test} from 'bun:test'
-import {campusSemanticFallbackCandidates,chooseCampusSemanticFallback,hasUncoveredCampusFields,campusSemanticPlanBalance} from '../../src/lib/campus-semantic-fallback'
+import {campusSemanticFallbackCandidates,selectCampusSemanticFallback,hasUncoveredCampusFields,campusSemanticPlanBalance} from '../../src/lib/campus-semantic-fallback'
 test('semantic fallback only offers closed service candidates and never exports raw unknown wording',async()=>{
  const requests=[{index:1,operationText:'شو وضع حساباتي الخاصة'},{index:2,operationText:'شو وضعي مع طالب آخر'},{index:3,operationText:'شو السر @example.invalid'},{index:4,operationText:'قديش رصيدي'}]
  const candidates=campusSemanticFallbackCandidates(requests,'STUDENT',['SECRET'])
  expect(candidates.map(c=>[c.index,c.allowed])).toEqual([[1,['account.context']]])
- const good=await chooseCampusSemanticFallback(requests,'STUDENT',[],Date.now()+3000,async opts=>{
-   const payload=JSON.stringify(opts)
-   expect(payload).not.toContain('حساباتي')
-   expect(payload).not.toContain('example.invalid')
-   return '{"choices":[{"index":1,"tool":"account.context"}]}'
- })
- expect(good.selections.get(requests[0].operationText)).toBe('account.context')
- const wrong=await chooseCampusSemanticFallback(requests,'STUDENT',[],Date.now()+3000,async()=> '{"choices":[{"index":1,"tool":"admin.transactions"}]}')
- expect(wrong.selections.size).toBe(0)
- const refuse=await chooseCampusSemanticFallback(requests,'STUDENT',[],Date.now()+3000,async()=> '{"choices":[{"index":1,"tool":null}]}')
- expect(refuse.selections.size).toBe(0)
+ const good=selectCampusSemanticFallback(requests,'STUDENT',[])
+ expect(good.get(requests[0].operationText)).toBe('account.context')
+ expect([...good.keys()]).toEqual([requests[0].operationText])
+ for(const denied of ['شو وضعي مع طالب آخر','شو السر @example.invalid','قديش رصيدي','شو حساب الطالب','أنا بدي شو وضع حساب الطالب','أنا شو وضع الطقس اليوم؟','أنا شو وضع السوق؟','أنا شو وضع هادا؟','شو وضعي بالسوق؟','شو وضعي فيه؟']){
+   expect(selectCampusSemanticFallback([{index:1,operationText:denied}],'STUDENT',[]).size).toBe(0)
+ }
+ expect(selectCampusSemanticFallback([{index:1,operationText:'شو وضعي الحالي في الأكاديمية؟',desk:'reception'}],'GUEST',[]).size).toBe(0)
  const liability={index:1,operationText:'قديش باقي علي من رسوم البرنامج كله؟'}
  expect(campusSemanticFallbackCandidates([liability],'STUDENT',[]).map(c=>c.allowed)).toEqual([['finance.installments']])
  expect(campusSemanticFallbackCandidates([liability],'ADMIN',[])).toEqual([])
@@ -24,13 +20,12 @@ test('semantic fallback only offers closed service candidates and never exports 
  expect(campusSemanticFallbackCandidates([{index:1,operationText:'قديش فاتورتي'}],'SUPERVISOR',[])).toEqual([])
  expect(campusSemanticFallbackCandidates([{index:1,operationText:'بدي الغي لقاءاتي'}],'STUDENT',[])).toEqual([])
  const multiple=[{index:1,operationText:account},{index:2,operationText:'وين لقاءاتي'}]
- const chosen=await chooseCampusSemanticFallback(multiple,'STUDENT',[],Date.now()+3000,async()=> '{"choices":[{"index":1,"tool":"account.context"},{"index":2,"tool":"meetings.schedule"}]}')
- expect(chosen.selections.size).toBe(2)
+ const chosen=selectCampusSemanticFallback(multiple,'STUDENT',[])
+ expect(chosen.size).toBe(2)
  const repeated=[{index:1,operationText:account},{index:2,operationText:account}]
- const conflict=await chooseCampusSemanticFallback(repeated,'STUDENT',[],Date.now()+3000,async()=> '{"choices":[{"index":1,"tool":"account.context"},{"index":2,"tool":null}]}')
- expect(conflict.selections.size).toBe(0)
+ expect(selectCampusSemanticFallback(repeated,'STUDENT',[]).size).toBe(1)
 })
-test('actual talk route uses masked semantic selection then exactly the authorized source for unfamiliar wording',()=>{
+test('actual talk route reads exactly the authorized source before a single masked composition',()=>{
  const p=Bun.spawnSync([process.execPath,'-e',String.raw`
  import {mock} from 'bun:test'
  import assert from 'node:assert/strict'
@@ -46,7 +41,8 @@ test('actual talk route uses masked semantic selection then exactly the authoriz
  mock.module('@/lib/campus-account-status',()=>({readBoundCampusAccount:async(scope)=>{assert.equal(scope.kind,'account');assert.equal(scope.actorId,'owner');reads++;return [{type:'account_context',source:'official-account-status',value:'QA authorized status B'}]},verifyCampusAccountScope:async()=> 'allowed'}))
  mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
    const raw=JSON.stringify(opts);assert.doesNotMatch(raw,/PRIVATE NAME|QA authorized status B|qa@example.invalid|حساباتي/)
-   if(opts.system.includes('مخطط طلب جامعي')){calls.push('plan');return wrong?'{"choices":[{"index":1,"tool":"admin.transactions"}]}':'{"choices":[{"index":1,"tool":"account.context"}]}'}
+   assert.ok(!opts.system.includes('مخطط طلب جامعي'));assert.equal(reads,1)
+   if(wrong){calls.push('compose');return '{"choices":[{"index":1,"tool":"admin.transactions"}]}'}
    calls.push('compose')
    const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
    return frames.map(f=>f[1]+'\nحسب السجل '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join(' و')+'\n'+f[5]).join('\n')
@@ -54,24 +50,29 @@ test('actual talk route uses masked semantic selection then exactly the authoriz
  const {POST}=await import('./src/app/api/campus/talk/route')
  const ask=async(q)=>{const r=await POST(new Request('https://campus.invalid/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'reception',question:q})}));assert.equal(r.status,200);return r.json()}
  const answer=await ask('شو وضع حساباتي الخاصة؟')
- assert.match(answer.answer,/QA authorized status B/);assert.deepEqual(calls,['plan','compose']);assert.equal(reads,1)
+ assert.match(answer.answer,/QA authorized status B/);assert.deepEqual(calls,['compose']);assert.equal(reads,1)
  calls=[];reads=0;wrong=true
  const rejected=await ask('شو وضع حساباتي الخاصة؟')
- assert.equal(rejected.outcome,'clarify');assert.deepEqual(calls,['plan']);assert.equal(reads,0);assert.doesNotMatch(rejected.answer,/QA authorized/)
+ assert.equal(rejected.outcome,'unavailable');assert.deepEqual(calls,['compose']);assert.equal(reads,1);assert.match(rejected.answer,/QA authorized/);assert.equal(rejected.source,'records')
  calls=[];reads=0;wrong=false;aiEnabled=false
  const disabled=await ask('شو وضع حساباتي الخاصة؟')
  assert.notEqual(disabled.outcome,'answer');assert.deepEqual(calls,[]);assert.equal(reads,0)
  defaultProfile=true;aiEnabled=true
  const defaulted=await ask('شو وضع حساباتي الخاصة؟')
- assert.match(defaulted.answer,/QA authorized status B/);assert.deepEqual(calls,['plan','compose']);assert.equal(reads,1)
+ assert.match(defaulted.answer,/QA authorized status B/);assert.deepEqual(calls,['compose']);assert.equal(reads,1)
  calls=[];reads=0;profileError=true
  const unavailable=await ask('شو وضع حساباتي الخاصة؟')
  assert.notEqual(unavailable.outcome,'answer');assert.deepEqual(calls,[]);assert.equal(reads,0)
  profileError=false;defaultProfile=true
  const uncovered=await ask('لو تكرمت هل إثبات التحويل تبعي وصل وعلامة')
  assert.equal(uncovered.outcome,'clarify');assert.deepEqual(calls,[]);assert.equal(reads,0);assert.equal(uncovered.parts.length,1)
+ for(const q of ['أنا شو وضع الطقس اليوم؟','أنا شو وضع السوق؟','أنا شو وضع هادا؟','شو وضعي بالسوق؟']){
+   const unrelated=await ask(q);assert.equal(unrelated.outcome,'clarify');assert.deepEqual(calls,[]);assert.equal(reads,0)
+ }
  `],{cwd:process.cwd(),stderr:'pipe'})
- expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
+ expect(p.exitCode).toBe(0)
+ expect(p.stderr.toString()).toMatch(/reason: "token_rejected"/)
+ expect(p.stderr.toString()).not.toMatch(/PRIVATE NAME|QA authorized status B|qa@example.invalid/)
 })
 
 test('one governing question with contextual clauses keeps one public source, unlike independent asks',async()=>{
@@ -88,11 +89,8 @@ test('one governing question with contextual clauses keeps one public source, un
   expect(segment.segment.evidence).toEqual(['unresolved','context-unit'])
   const requests=[{index:1,operationText:segment.text.operation,contextUnit:true}]
   expect(campusSemanticFallbackCandidates(requests,'GUEST',[]).map(c=>c.allowed)).toEqual([['admissions.application_help']])
-  const proposed=await chooseCampusSemanticFallback(requests,'GUEST',[],Date.now()+10000,async opts=>{
-    expect(JSON.stringify(opts.history)).not.toContain('حساب')
-    return '{"choices":[{"index":1,"tool":"admissions.application_help"}]}'
-  })
-  const plan=planCampusOrderedRequest(q,context,binding,Date.now()+10000,undefined,{selections:proposed.selections})
+  const proposed=selectCampusSemanticFallback(requests,'GUEST',[])
+  const plan=planCampusOrderedRequest(q,context,binding,Date.now()+10000,undefined,{selections:proposed})
   if(!plan||plan.overflow)throw Error('no bound plan')
   expect(plan.clauses).toHaveLength(1)
   expect(plan.clauses[0].state).toBe('resolved')
@@ -119,8 +117,8 @@ test('a separate whole-program liability preserves its own ledger beside an invo
  if(!probe||probe.overflow)throw Error('no plan')
  expect(probe.work.map(w=>w.segment.state)).toEqual(['resolved','clarify'])
  const requests=[{index:2,operationText:probe.work[1].text.operation}]
- const selection=await chooseCampusSemanticFallback(requests,'STUDENT',[],Date.now()+10000,async()=> '{"choices":[{"index":2,"tool":"finance.installments"}]}')
- const plan=planCampusOrderedRequest(q,context,binding,Date.now()+10000,undefined,{selections:selection.selections})
+ const selection=selectCampusSemanticFallback(requests,'STUDENT',[])
+ const plan=planCampusOrderedRequest(q,context,binding,Date.now()+10000,undefined,{selections:selection})
  if(!plan||plan.overflow)throw Error('no bound plan')
  expect(plan.clauses.map(c=>c.operations.map(op=>op.tool))).toEqual([['finance.invoices'],['finance.installments']])
  for(const clause of plan.clauses)for(const op of clause.operations)expect(plan.registry.verified(op.scope)?.actorId).toBe('owner')
@@ -129,7 +127,7 @@ test('a separate whole-program liability preserves its own ledger beside an invo
  expect(campusProgramReferences('رسوم البرنامج المجهول بالكامل؟',context.programs)).toEqual([{kind:'unresolved'}])
  const multiContext={...context,programs:[...context.programs,{...context.programs[0],id:'other',title:'QA B'}]}
  const multiBinding={...binding,admissions:[...binding.admissions,{programId:'other',admissionId:'b'}]}
- const multi=planCampusOrderedRequest(q,multiContext,multiBinding,Date.now()+10000,undefined,{selections:selection.selections})
+ const multi=planCampusOrderedRequest(q,multiContext,multiBinding,Date.now()+10000,undefined,{selections:selection})
  if(!multi||multi.overflow)throw Error('no mixed plan')
  expect(multi.immediate.get(2)).toBe('clarify')
  multi.registry.dispose();probe.registry.dispose();plan.registry.dispose()
@@ -142,14 +140,13 @@ test('complete singleton selects only one known service without an unnecessary m
  const complete={index:2,operationText:'قديش باقي علي من رسوم البرنامج كله'}
  const choices=campusSemanticFallbackCandidates([complete],'STUDENT',[])
  expect(choices[0]?.language.parts[0]?.incomplete).toBeFalse()
- let modelCalls=0
- const chosen=await chooseCampusSemanticFallback([complete],'STUDENT',[],Date.now()+10000,async()=>{modelCalls++;return '{"choices":[]}'},{resolveCompleteSingleton:true})
- expect(modelCalls).toBe(0)
- expect(chosen.selections.get(complete.operationText)).toBe('finance.installments')
+ const chosen=selectCampusSemanticFallback([complete],'STUDENT',[])
+ expect(chosen.get(complete.operationText)).toBe('finance.installments')
  expect(campusSemanticFallbackCandidates([request],'ADMIN',[])).toEqual([])
- const uncertain={index:3,operationText:'شو وضع حساباتي الخاصة'}
- await chooseCampusSemanticFallback([uncertain],'STUDENT',[],Date.now()+10000,async()=>{modelCalls++;return '{"choices":[{"index":3,"tool":null}]}'},{resolveCompleteSingleton:true})
- expect(modelCalls).toBe(1)
+ const ownAccount={index:3,operationText:'شو وضع حساباتي الخاصة'}
+ expect(selectCampusSemanticFallback([ownAccount],'STUDENT',[]).get(ownAccount.operationText)).toBe('account.context')
+ for(const q of ['هل أنا طالب بدأ الدراسة؟','شو وضعي الحالي في الأكاديمية؟'])
+   expect(selectCampusSemanticFallback([{index:1,operationText:q,desk:'reception'}],'STUDENT',[]).get(q)).toBe('account.context')
 })
 test('context attaches to a governing question without swallowing a second authorized source',async()=>{
  const {planCampusOrderedRequest}=await import('../../src/lib/campus-ordered-request')
@@ -168,11 +165,8 @@ test('context attaches to a governing question without swallowing a second autho
   expect(requests).toHaveLength(1)
   expect(campusSemanticFallbackCandidates(requests,'STUDENT',[])[0]?.allowed).toEqual([tools[0]])
   expect(campusSemanticFallbackCandidates(requests,'GUEST',[])).toEqual([])
-  const proposed=await chooseCampusSemanticFallback(requests,'STUDENT',[],Date.now()+10000,async opts=>{
-   const input=JSON.parse(opts.history[0].text)
-   return JSON.stringify({choices:input.choices.map((c:{index:number;allowed:string[]})=>({index:c.index,tool:c.allowed[0]}))})
-  })
-  const next=planCampusOrderedRequest(q,context,binding,Date.now()+10000,undefined,{selections:proposed.selections})
+  const proposed=selectCampusSemanticFallback(requests,'STUDENT',[])
+  const next=planCampusOrderedRequest(q,context,binding,Date.now()+10000,undefined,{selections:proposed})
   if(!next||next.overflow)throw Error('no bound context plan')
   expect(next.clauses.flatMap(c=>c.operations.map(op=>op.tool))).toEqual(tools)
   expect(next.registry.verified(next.clauses[0].operations[0].scope)?.programId).toBe('p')
@@ -190,15 +184,13 @@ test('a complete singleton cannot drop an extra explicit ledger, grade, library,
   'معلش كم باقي علي من رسوم البرنامج كله وعلامة',
   'لو تكرمت هل إثبات التحويل تبعي وصل ومكتبة',
  ]
- let calls=0
  for(const operationText of cases){
   const request=[{index:1,operationText}]
   expect(hasUncoveredCampusFields(request,'STUDENT',[])).toBeTrue()
   expect(campusSemanticFallbackCandidates(request,'STUDENT',[])).toEqual([])
-  const result=await chooseCampusSemanticFallback(request,'STUDENT',[],Date.now()+10000,async()=>{calls++;return '{"choices":[]}'},{resolveCompleteSingleton:true})
-  expect(result.selections.size).toBe(0)
+  const result=selectCampusSemanticFallback(request,'STUDENT',[])
+  expect(result.size).toBe(0)
  }
- expect(calls).toBe(0)
 })
 
 test('focused remaining tuition does not suppress a requested installment field',()=>{

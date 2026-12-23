@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
-  CAMPUS_STAFF_DATA_MAP, CAMPUS_STATION_OWNERS, CAMPUS_CARD_READER_SCOPES, staffCardAllowsCandidate,
+  CAMPUS_STAFF_DATA_MAP, CAMPUS_STATION_OWNERS, CAMPUS_CARD_READER_SCOPES, CAMPUS_SERVICE_FIELDS, staffCardAllowsCandidate,
   staffOwnerOfTool, staffReferralFact,
 } from '../../src/lib/campus-staff-data-map'
 import { CAMPUS_TOOL_NAMES } from '../../src/lib/campus-agent'
@@ -23,6 +23,7 @@ test('every campus tool has exactly one owning desk in the map', () => {
 
 test('the shared card policy covers every tool and defaults only to the owning authorized role',()=>{
   expect(Object.keys(CAMPUS_CARD_READER_SCOPES).sort()).toEqual([...CAMPUS_TOOL_NAMES].sort())
+  expect(Object.keys(CAMPUS_SERVICE_FIELDS).sort()).toEqual([...CAMPUS_TOOL_NAMES].sort())
   for(const tool of ['finance.invoices','scholarships.status','admissions.status','program.progress','exams.list'])
     for(const role of ['GUEST','VISITOR','UNVERIFIED','DISABLED','SUPERVISOR','ADMIN'])
       expect(staffCardAllowsCandidate(tool,role)).toBeFalse()
