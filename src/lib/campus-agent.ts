@@ -313,6 +313,7 @@ function mandatoryTools(query: Question, reply: Reply,
     else if (clause.operation === 'cohort-launch' && (!askerRole || askerRole === 'STUDENT')) add('admissions.cohort_launch')
     else if (clause.operation === 'schedule') add('lectures.schedule')
     else if (clause.operation === 'progress') add('program.progress')
+    else if (clause.operation === 'units') add('program.units')
     else if (clause.topic === 'admissions') add('admissions.status')
     else if (clause.topic === 'support') add('support.status')
     else if (clause.topic === 'scholarships') add(clause.operation==='offers'?'scholarships.offers':'scholarships.status')
@@ -411,6 +412,7 @@ function mandatoryTools(query: Question, reply: Reply,
     [/شكوى|طلبات الدعم|حالة طلبي/, 'support.status'],
     [/البرامج المفتوحة|البرامج المتاحة|شو البرامج/, 'programs.catalog'],
   ]
+  if(campusScholarshipScopes(query.question).public) add('scholarships.offers')
   for (const [term, name] of areas) {
     if (!term.test(query.question)) continue
     if (name === 'admin.transactions' && askerRole && askerRole !== 'ADMIN') continue

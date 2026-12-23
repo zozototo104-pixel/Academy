@@ -67,7 +67,7 @@ function readHint(part: string): ReadHint | undefined {
   if (/(?:^|\s)(?:دفعت|سددت|دفعنا|سددنا)(?:$|\s|[؟?])/.test(part) &&
       /كم|قديش|كام|هل|شو|ايش/.test(part))
     return {topic:'finance',operation:'invoice'}
-  if (/قسط|اقساط|تقسيط/.test(part) && /كم|قديش|باقي|ضايل|متبقي|حال[هة]|وضع/.test(part) && !/فاتور/.test(part))
+  if (/قسط|اقساط|تقسيط/.test(part) && /كم|قديش|باقي|ضايل|متبقي|حال[هة]|وضع|قسطي|اقساطي|تقسيطي/.test(part) && !/فاتور/.test(part))
     return {topic:'finance',operation:'installments'}
   // Cohort launch is the learner's reservation, not a lecture calendar
   // or the date of an application. The route binds it to the chosen program.
@@ -80,8 +80,12 @@ function readHint(part: string): ReadHint | undefined {
     return { topic: 'admissions', operation: 'cohort-launch' }
   if (/محاضرتي|محاضراتي|الدفعة تبعتي/.test(part) && /موعد|امتى|امتي|متى|متي|جدول|الجا[ييةه]/.test(part))
     return { topic: 'lectures', operation: 'schedule' }
-  if (/خط[هة] (?:ال)?دراس[هة]|تقدمي/.test(part) && /كم|قديش|باقي|ضايل|متبقي|وصلت|شو وضع/.test(part))
+  if (/خط[هة] (?:ال)?دراس[هة]|تقدمي/.test(part) && /كم|قديش|باقي|ضايل|متبقي|وصلت|شو وضع|تقدمي/.test(part))
     return { topic: 'program', operation: 'progress' }
+  // Inventory/status is distinct from opening or explaining a lesson.
+  if (/وحدات|منهج/.test(part) && /وحداتي|منهجي|شو|ايش|بدي|اريد|ما هي|اي وحد/.test(part) &&
+      !/شرح|اقرا|قراء|افتح|فتح وحد|امتحان|اختبار|تسليم/.test(part))
+    return {topic:'program',operation:'units'}
   // Do not treat someone else's ticket or a request for instructions as
   // a personal read. The official reader still enforces ownership.
   if (terms.support.test(part) && status.test(part) &&
@@ -135,20 +139,25 @@ export function campusRequestParts(text: string): string[] {
 }
 
 
-function operationOfRefusal(topic:CampusRequestTopic,part:string):Exclude<CampusRequestOperation,'excluded'>|undefined {
+function operationEvidence(topic:CampusRequestTopic,part:string):Exclude<CampusRequestOperation,'excluded'>[] {
   if(topic==='scholarships') {
     const personal=campusScholarshipScopes(part).personal
     const publicOffer=/(?:عروض|متاح|متوفر|مفتوح|معروض|مطروح|عامه)/.test(part)
-    if(personal!==publicOffer)return personal?'status':'offers'
+    return [...(personal?['status' as const]:[]),...(publicOffer?['offers' as const]:[])]
   }
   if(topic==='finance'){
     const invoice=/فاتور|فواتير/.test(part),installments=/قسط|اقساط|تقسيط/.test(part)
-    if(invoice!==installments)return invoice?'invoice':'installments'
+    return [...(invoice?['invoice' as const]:[]),...(installments?['installments' as const]:[])]
   }
   if(topic==='program'){
     const progress=/تقدم|خط[هة] (?:ال)?دراس[هة]/.test(part),units=/وحدات|وحد[هة]|منهج/.test(part)
-    if(progress!==units)return progress?'progress':'units'
+    return [...(progress?['progress' as const]:[]),...(units?['units' as const]:[])]
   }
+  return []
+}
+function operationOfRefusal(topic:CampusRequestTopic,part:string):Exclude<CampusRequestOperation,'excluded'>|undefined {
+  const evidence=operationEvidence(topic,part)
+  return evidence.length===1?evidence[0]:undefined
 }
 
 function explicitParts(text: string): CampusRequestPlan {
@@ -177,6 +186,7 @@ function explicitParts(text: string): CampusRequestPlan {
           ? part.replace(/(?:الدفعه|دفعتي|دفعتنا|الفوج)/g, ' ') : part
         if ((Object.keys(terms) as CampusRequestTopic[]).some(topic =>
           topic !== hint.topic && terms[topic].test(domainsText)) ||
+          operationEvidence(hint.topic,part).length>1 ||
           /امتحان|اختبار|شهاد|مكتبه|بحث التخرج|واجب|الدكتور محمد|مشرفي|دعوه|اجتماع/.test(part))
           complete = false
       } else complete = false
