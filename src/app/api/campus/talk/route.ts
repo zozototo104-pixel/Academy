@@ -1,9 +1,10 @@
+import {registerCampusLibraryGuard,blockedCampusLibraryPositions,type CampusLibraryGuard,type CampusLibraryBlock} from '@/lib/campus-library-guards'
 import {planCampusOrderedRequest} from '@/lib/campus-ordered-request'
 import {executeCampusClauseReads} from '@/lib/campus-clause-executor'
 import {campusBoundActorMatches,type CampusReadBinding,type CampusBoundScope} from '@/lib/campus-read-binding'
 import {composeCampusVerifiedClauses,type CampusTypedFact,type CampusVerifiedClause} from '@/lib/campus-agent'
 import {answerCampusQuestion} from '@/lib/campus-talk'
-import { campusSupportTarget } from '@/lib/campus-support-target'
+import { campusSupportTarget, campusSupportAggregateKind } from '@/lib/campus-support-target'
 import { privateCampusProgramConflict, publicGrantProgramTargets } from '@/lib/campus-program-targets'
 import { passwordRecoverySteps, registrationStepsFor } from '@/lib/campus-procedures'
 import { campusIsRefusal, campusRequestParts, campusRequestPlan, isCampusReferenceOnly, isUnscopedCampusRemainder } from '@/lib/campus-request-plan'
@@ -229,6 +230,7 @@ export async function POST(request: NextRequest) {
       agendaReadFailed:boolean
       financeAccessDenied:boolean
       displayedExams:typeof displayedExams
+      libraryEntitled?:boolean
     }
     const readEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
     function officialToolReader(args:{
@@ -289,8 +291,10 @@ export async function POST(request: NextRequest) {
             const scoped = agendaUsesProgramme(query.question, previous ? [previous] : history)
             if (scoped && !query.programId) return [{type:'today_program_required',source:'campus-today',
               value:'حدّد البرنامج في المقر حتى أقدر أعرض تذكيراته لحاله.'}]
-            return agendaFacts(async () => (await import('@/app/api/campus/today/route')).GET(request),
-              scoped ? query.programId : undefined)
+            return agendaFacts(async () => boundScope
+              ?(await import('@/lib/campus-today-reader')).campusTodayResponse(request,boundScope)
+              :(await import('@/app/api/campus/today/route')).GET(request),
+              boundScope?.kind==='programme'?boundScope.programId:scoped?query.programId:undefined,boundScope?.actorId)
           })
           .catch(error => {
             // A missing agenda must not hide a separately authorized answer.
@@ -372,9 +376,10 @@ export async function POST(request: NextRequest) {
         ? await readCampusFactSection('support', async () => {
             if(supportTarget.kind==='specific'||supportTarget.kind==='clarify'){
               const {readCampusSupportTicketFacts,supportTicketFactsToTypedFacts}=await import('@/lib/campus-support-ticket-facts')
-              return supportTicketFactsToTypedFacts(supportTarget.kind==='clarify'?{status:'clarify'}:await readCampusSupportTicketFacts(supportTarget))
+              return supportTicketFactsToTypedFacts(supportTarget.kind==='clarify'?{status:'clarify'}:await readCampusSupportTicketFacts(supportTarget,boundScope))
             }
-            return supportFactsToTypedFacts(await import('@/lib/campus-support-facts').then(m=>m.readCampusSupportFacts()),plan)
+            const kind=plan.strictSource?campusSupportAggregateKind(query.question):'all'
+            return supportFactsToTypedFacts(await import('@/lib/campus-support-facts').then(m=>m.readCampusSupportFacts(boundScope,kind)),plan,kind)
           })
         : []
       const financeRead = wantsFinance
@@ -527,7 +532,7 @@ export async function POST(request: NextRequest) {
         ? await readCampusFactSection('meetings', async () => meetingFactsToTypedFacts(
             await import('@/lib/campus-meeting-facts')
               .then(m => m.readCampusMeetingFacts(query.programId,
-                meetingKindForQuestion(query.question))), plan))
+                meetingKindForQuestion(query.question),boundScope)), plan))
         : []
       // Personal scholarship record only: a public offer line is a
       // separate fact (scholarship_offer) and stays untouched when
@@ -666,12 +671,14 @@ export async function POST(request: NextRequest) {
             value: 'تعذّرت قراءة مهلة الفصل حاليًا، فلا أستطيع تأكيد موعدها من السجل الآن' }])
         : []
       const libraryFacts = wantsLibrary
-        ? await readCampusFactSection('library', async () => libraryToTypedFacts(
-            await import('@/lib/campus-library-facts')
-              .then(m => m.readCampusLibraryFacts({ query: query.question,
-                programId: query.programId,
-                mode: plan.tools.some(tool => tool.name === 'library.explain')
-                  ? 'explain' : 'search' })), plan))
+        ? await readCampusFactSection('library', async () => {
+            const read=await import('@/lib/campus-library-facts').then(m => m.readCampusLibraryFacts({
+              query:query.question,programId:query.programId,
+              mode:plan.tools.some(tool=>tool.name==='library.explain')?'explain':'search'
+            },boundScope))
+            if(read.status==='ok')effects.libraryEntitled=read.libraryEntitled
+            return libraryToTypedFacts(read,plan)
+          })
         : []
       const trainingFacts = wantsTraining ? await (async()=>{
         const {trainingPlanToFacts}=await import('@/lib/campus-academic-activity-facts')
@@ -772,6 +779,7 @@ export async function POST(request: NextRequest) {
     }
     if(orderedPlan&&!orderedPlan.overflow){
       const operationActions=new Map<string,{href:string;label:string}[]>()
+      const libraryPositions=new Map<number,CampusLibraryGuard[]>()
       const privatePositions=new Map(orderedPlan.clauses.flatMap(clause=>{
         const scopes=clause.operations.map(operation=>orderedPlan.registry.verified(operation.scope))
           .filter((scope):scope is CampusBoundScope=>!!scope&&scope.kind!=='public')
@@ -795,9 +803,12 @@ export async function POST(request: NextRequest) {
         const actions:{href:string;label:string}[]=[]
         const facts=await officialToolReader({
           query:localQuery,reply:localReply,financeFocus:localFinance,directorInquiry:undefined,focusedStaffInvoices:false,
-          staffInvoiceCompanion:undefined,supportTarget:{kind:'none'},previous:undefined,history:undefined,
+          staffInvoiceCompanion:undefined,supportTarget:campusSupportTarget(invocation.operationText),previous:undefined,history:undefined,
           procedureActions:actions,effects:localEffects,boundScope:scope,
         })({tools:[invocation.tool],excluded:[],request:campusRequestPlan(invocation.operationText),strictSource:true})
+        if(invocation.tool.name==='library.search'||invocation.tool.name==='library.explain'){
+          registerCampusLibraryGuard(libraryPositions,orderedPlan.clauses,operation,{scope,entitled:localEffects.libraryEntitled===true})
+        }
         const available=facts.filter(f=>!f.outcome||f.outcome==='answer')
         const outcome=available.length?'answer':facts.some(f=>f.outcome==='unavailable')?'unavailable':
           facts.some(f=>f.outcome==='denied')?'denied':facts.some(f=>f.outcome==='clarify')?'clarify':'empty'
@@ -854,19 +865,46 @@ export async function POST(request: NextRequest) {
           return [...privatePositions.values()].flat().every(scope=>campusBoundActorMatches(scope,user))?'allowed':'denied'
         }catch{return 'unavailable'}
       }
+      async function revalidateLibrary(){
+        if(!libraryPositions.size)return new Map<number,CampusLibraryBlock>()
+        try{
+          const {accessUser,libraryAllowedForUser}=await import('@/lib/campus-access')
+          const {hasActiveCampusExamLock}=await import('@/lib/campus-library-facts')
+          const actor=await accessUser()
+          const locked=await hasActiveCampusExamLock(actor)
+          let currentEntitled:Promise<boolean>|undefined
+          return await blockedCampusLibraryPositions(libraryPositions,async({scope,entitled})=>{
+            if(locked)return {outcome:'denied',reason:'مساعدة المكتبة مقفلة أثناء امتحانك الجاري؛ لا أبحث ولا أشرح حتى ينتهي الامتحان.'}
+            if((scope.kind==='public'?(actor?.id??null)!==scope.actorId:!campusBoundActorMatches(scope,actor))||
+              entitled&&!await (currentEntitled??=libraryAllowedForUser(actor)))
+              return {outcome:'denied',reason:'لم تعد صلاحية قراءة المكتبة متاحة في الجلسة الحالية.'}
+          })
+        }catch{
+          return new Map([...libraryPositions.keys()].map(index=>[index,{outcome:'unavailable' as const,reason:'تعذّر التحقق من صلاحية المكتبة الآن.'}]))
+        }
+      }
       const beforeComposition=await revalidatePrivate()
-      const authorized=verified.map(part=>beforeComposition!=='allowed'&&privatePositions.has(part.index)
-        ? {...part,outcome:beforeComposition,facts:[],actions:[]} : part)
+      const libraryBefore=await revalidateLibrary()
+      const authorized=verified.map(part=>{
+        const library=libraryBefore.get(part.index)
+        const outcome=beforeComposition!=='allowed'&&privatePositions.has(part.index)?beforeComposition:library?.outcome
+        return outcome?{...part,outcome,facts:library&&outcome===library.outcome?[{type:'library_access',source:'official-library-record',outcome,value:library.reason}]:[],actions:[]}:part
+      })
       let composed=await composeCampusVerifiedClauses(query,authorized,{askerRole:context.role??null,
         privateValues:privateValues.filter((v):v is string=>!!v&&v.trim().length>=3),deadlineMs})
-      // The provider never received private values, but the response
-      // still must not restore them if the session changed during phrasing.
+      // Re-check exam lock as well as current actor/entitlement after
+      // phrasing: a newly started exam cannot restore old excerpts.
       const beforeDelivery=await revalidatePrivate()
-      if(beforeDelivery!=='allowed'&&beforeComposition==='allowed'){
-        const parts=composed.parts.map(part=>privatePositions.has(part.index!)
-          ? {index:part.index,outcome:beforeDelivery,answer:beforeDelivery==='denied'?'تم تقييد الوصول إلى سجلك؛ أعد تسجيل الدخول من حسابك.':'تعذّر التحقق من صلاحية الجلسة الآن.',actions:[]}:part)
+      const libraryAfter=await revalidateLibrary()
+      if(beforeDelivery!=='allowed'&&beforeComposition==='allowed'||libraryAfter.size){
+        const parts=composed.parts.map(part=>{
+          const library=libraryAfter.get(part.index!)
+          const outcome=privatePositions.has(part.index!)&&beforeDelivery!=='allowed'?beforeDelivery:library?.outcome
+          return outcome?{index:part.index,outcome,answer:library&&outcome===library.outcome?library.reason:outcome==='denied'?'لم تعد صلاحية قراءة هذا السجل متاحة في الجلسة الحالية.':'تعذّر التحقق من صلاحية الجلسة الآن.',actions:[]}:part
+        })
         const any=parts.some(part=>part.outcome==='answer')
-        composed={...composed,parts,answer:parts.map(part=>part.answer).join('\n'),source:any?'ai':'records',outcome:any?'answer':beforeDelivery}
+        const outcome=any?'answer':parts.some(part=>part.outcome==='unavailable')?'unavailable':'denied'
+        composed={...composed,parts,answer:parts.map(part=>part.answer).join('\n'),source:any?composed.source:'records',outcome}
       }
       await countCampus(office,composed.source==='ai'?'ai':'records',{elapsedMs:Date.now()-startedAt,disabled:officeAiDisabled,
         failure:composed.failureReason}).catch(()=>null)

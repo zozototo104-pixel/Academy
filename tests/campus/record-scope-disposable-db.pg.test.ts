@@ -19,17 +19,62 @@ integration('actual finance, admission and plan SQL restrict both linked records
       const {readCampusFinanceFacts}=await import('@/lib/campus-finance-facts')
       const {readCampusAdmissionFacts}=await import('@/lib/campus-admission-facts')
       const {getAdmissionTuitionPlan}=await import('@/lib/tuition-installments')
+      const {readCampusCertificateFacts}=await import('@/lib/campus-certificate-facts')
+      const {readCampusSupportFacts}=await import('@/lib/campus-support-facts')
+      const {readCampusSupportTicketFacts}=await import('@/lib/campus-support-ticket-facts')
       const {createCampusReadRegistry}=await import('@/lib/campus-read-binding')
       await tx.user.createMany({data:[{...actor,password:'synthetic',name:'QA owner'},{...actor,id:id('other'),email:id('other')+'@example.test',password:'synthetic',name:'QA other'}]})
       await tx.program.createMany({data:['a','b','c'].map(p=>({id:id(p),slug:id(p),titleAr:'QA '+p,description:'Synthetic scope',category:'MASTERS',price:500}))})
       await tx.enrollment.createMany({data:[{id:id('ea'),userId:actor.id,programId:id('a'),status:'CERTIFIED'},{id:id('eb'),userId:actor.id,programId:id('b'),status:'LEGACY_ARCHIVED_UNKNOWN'}]})
       const admission=(a:string,p:string)=>({id:id(a),reference:id(a),fullName:'QA',email,phone:'000',country:'QA',education:'BACHELOR',program:'QA '+p,programId:id(p),userId:actor.id,status:'CERTIFIED'})
       await tx.admissionApplication.createMany({data:[admission('aa','a'),admission('ab','b')]})
+      // Legacy owned admission with no programme can rely on its exact
+      // original enrollment; a different nonnull link cannot.
+      await tx.admissionApplication.create({data:{...admission('legacy-null','a'),programId:null}})
+      const certificate=(suffix:string,fields:Record<string,any>)=>({id:id(suffix),serial:id('serial-'+suffix),
+        qrToken:id('qr-'+suffix),type:'PROGRAM_COMPLETION',holderName:'QA',program:'QA '+suffix,
+        userId:actor.id,legacy:true,...fields})
+      await tx.certificate.createMany({data:[
+        certificate('legacy-valid',{admissionId:id('legacy-null'),enrollmentId:id('ea')}),
+        certificate('legacy-no-program',{admissionId:id('legacy-null'),enrollmentId:null}),
+        certificate('wrong-link',{type:'ACCREDITATION',admissionId:id('ab'),enrollmentId:id('ea')}),
+        certificate('foreign-cert',{type:'AGENCY',admissionId:id('legacy-null'),enrollmentId:id('ea'),userId:id('other')}),
+      ]})
+      const ticket=()=> 'c'+randomUUID().replaceAll('-','').slice(0,24)
+      const complaint=ticket(),request=ticket(),foreign=ticket(),notCampus=ticket()
+      await tx.humanHandoffRequest.createMany({data:[
+        {id:complaint,requesterId:actor.id,source:'CAMPUS',name:'QA',subject:'شكوى · QA',message:'PRIVATE COMPLAINT',status:'NEW'},
+        {id:request,requesterId:actor.id,source:'CAMPUS',name:'QA',subject:'QA request',message:'PRIVATE REQUEST',status:'CONTACTED'},
+        {id:foreign,requesterId:id('other'),source:'CAMPUS',name:'QA',subject:'شكوى · QA',message:'PRIVATE FOREIGN',status:'NEW'},
+        {id:notCampus,requesterId:actor.id,source:'CHAT',name:'QA',subject:'شكوى · QA',message:'PRIVATE OTHER SOURCE',status:'NEW'},
+      ]})
+      await tx.campusTicketReply.create({data:{ticketId:request,body:'PRIVATE REPLY',authorId:id('other')}})
       const registry=createCampusReadRegistry({actorId:actor.id,role:actor.role,publicProgramIds:[],
         enrolled:[{programId:id('a'),enrollmentId:id('ea')},{programId:id('b'),enrollmentId:id('eb')}],
-        admissions:[{programId:id('a'),admissionId:id('aa')},{programId:id('b'),admissionId:id('ab')}]})
+        admissions:[{programId:id('a'),admissionId:id('aa')},{programId:id('b'),admissionId:id('ab')}],
+        certificates:[{programId:id('a'),certificateId:id('legacy-valid')},{programId:null,certificateId:id('legacy-no-program')},
+          {programId:id('a'),certificateId:id('wrong-link')},{programId:id('a'),certificateId:id('foreign-cert')}]})
       const account=registry.verified(registry.scope({kind:'account'})!)!
       const a=registry.verified(registry.scope({kind:'programme',programId:id('a')})!)!
+      const certs=await readCampusCertificateFacts(id('a'),a)
+      expect(certs.status).toBe('ok')
+      if(certs.status==='ok')expect(certs.certificates.map(c=>c.programTitle)).toEqual(['QA legacy-valid'])
+      const complaints=await readCampusSupportFacts(account,'complaints')
+      expect(complaints.status).toBe('ok')
+      if(complaints.status==='ok'){
+        expect(complaints.facts.complaints.new).toBe(1)
+        expect(complaints.facts.requests.contacted).toBe(0)
+      }
+      const requests=await readCampusSupportFacts(account,'requests')
+      if(requests.status==='ok'){
+        expect(requests.facts.complaints.new).toBe(0)
+        expect(requests.facts.requests.contacted).toBe(1)
+        expect(requests.facts.requests.writtenReplies).toBe(1)
+      }else throw Error('support request SQL failed')
+      const specific=await readCampusSupportTicketFacts({kind:'specific',references:[request,foreign,notCampus]},account)
+      expect(specific.status).toBe('ok')
+      if(specific.status==='ok')expect(specific.rows.map(r=>r.id)).toEqual([request])
+      expect(JSON.stringify(specific)).not.toContain('PRIVATE')
       const payment=(suffix:string,fields:Record<string,unknown>)=>({id:id(suffix),invoiceNo:id(suffix),purpose:'OTHER',
         description:'Synthetic',amount:50,amountCents:5000,currency:'USD',status:'PAID',payerEmail:email,userId:actor.id,...fields})
       await tx.payment.createMany({data:[

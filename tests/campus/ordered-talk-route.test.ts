@@ -4,7 +4,7 @@ test('actual talk route executes bound independent clauses in order, calls platf
   import assert from 'node:assert/strict'
   import {mock} from 'bun:test'
   let user={id:'owner',role:'STUDENT',status:'ACTIVE',email:'owner@example.test',emailVerifiedAt:new Date()}
-  let calls=0,reads=[],revokeAfterRead=false,revokeDuringPhrasing=false,amountA=11100
+  let calls=0,reads=[],revokeAfterRead=false,revokeDuringPhrasing=false,amountA=11100,libraryLocked=false,lockDuringPhrasing=false,lockAfterRead=false,frameCount=0
   const context={name:'PRIVATE NAME',role:'STUDENT',cards:[],programs:[
     {id:'p-a',title:'إدارة المشاريع والقيادة',state:'active',study:true,supervisor:null},
     {id:'p-b',title:'التدريب والقيادة',state:'active',study:true,supervisor:null}],grantStatus:'verified'}
@@ -14,6 +14,36 @@ test('actual talk route executes bound independent clauses in order, calls platf
   mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:false,faq:[],instructions:''}),countCampus:async()=>null}))
   mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,_old,bind)=>{bind?.(binding);return {context,reply:{desk:q.desk,intent:'unknown',answer:'STALE RAW',actions:[]}}}}))
   mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>user,getCurrentUser:async()=>user}))
+  mock.module('@/lib/campus-access',()=>({accessUser:async()=>user,libraryAllowedForUser:async()=>true}))
+  mock.module('@/lib/campus-library-facts',()=>({
+    hasActiveCampusExamLock:async()=>libraryLocked,
+    readCampusLibraryFacts:async(input,scope)=>{
+      assert.equal(scope.kind,'account');assert.equal(scope.actorId,'owner')
+      assert.equal(input.programId,'p-a');reads.push('library:p-a')
+      const result=libraryLocked?{status:'exam_locked'}:{status:'ok',mode:'search',libraryEntitled:true,items:[{kind:'book',title:'QA library book',programTitle:'QA A',semester:1,readable:true,downloadable:false}],truncated:false}
+      if(lockAfterRead)libraryLocked=true
+      return result
+    }
+  }))
+  mock.module('@/lib/campus-meeting-facts',()=>({readCampusMeetingFacts:async(p,kind,scope)=>{
+    assert.equal(scope.actorId,'owner')
+    if(scope.kind==='programme'){
+      assert.equal(p,'p-b');assert.equal(kind,'advisor')
+      reads.push('meeting:p-b')
+      return {status:'ok',advisor:{appointments:[{programTitle:'QA advisor B',startsAt:'2099-01-01T00:00:00Z',state:'confirmed'}],truncated:false}}
+    }
+    assert.equal(scope.kind,'account');assert.equal(p,undefined);assert.equal(kind,'personal')
+    reads.push('meeting:account')
+    return {status:'ok',personal:{meetings:[{title:'QA invitation',startsAt:'2099-01-01T00:00:00Z',endsAt:'2099-01-01T01:00:00Z',state:'SCHEDULED'}],truncated:false}}
+  }}))
+  mock.module('@/lib/campus-today-reader',()=>({campusTodayResponse:async(_req,scope)=>{
+    assert.equal(scope.actorId,'owner')
+    reads.push('today:'+scope.kind+':'+(scope.programId||'all'))
+    const checkedAt=new Date().toISOString(),dueAt=new Date(Date.now()+1800000).toISOString()
+    return Response.json({accountId:'owner',checkedAt,tasks:scope.kind==='programme'?
+      [{kind:'assignment',programId:scope.programId,programTitle:'QA agenda B',resourceId:'task-b',title:'QA task B',dueAt}]:
+      [{kind:'meeting',scope:'general',programId:null,programName:'دعوة شخصية',resourceId:'invite',title:'QA personal agenda',dueAt,endsAt:new Date(Date.now()+3600000).toISOString()}]})
+  }}))
   mock.module('@/lib/campus-finance-facts',()=>({readCampusFinanceFacts:async(p,scope)=>{
     reads.push('invoice:'+p);if(revokeAfterRead)user={...user,id:'another'};assert.equal(scope.actorId,'owner');assert.deepEqual(scope.admissionIds,[p==='p-a'?'a-a':'a-b'])
     return {status:'ok',scope:'program',truncated:false,invoices:[{invoiceNo:'QA-'+p,purpose:'TUITION',paymentStatus:'PAID',proofStatus:null,amountCents:p==='p-a'?amountA:22200,currency:'USD',refundStatus:null}]}
@@ -34,11 +64,20 @@ test('actual talk route executes bound independent clauses in order, calls platf
     assert.equal(p,'p-b');assert.deepEqual(scope.certificateIds,['cert-b']);reads.push('certificate:'+p)
     return {status:'ok',scope:'program',truncated:false,certificates:[{programTitle:'QA certificate B',type:'PROGRAM_COMPLETION',status:'AVAILABLE',issuedAt:null}]}
   }}))
+  const ticketId='c'+'a'.repeat(24)
+  mock.module('@/lib/campus-support-ticket-facts',()=>({
+    readCampusSupportTicketFacts:async(target,scope)=>{
+      assert.equal(scope.kind,'account');assert.equal(scope.actorId,'owner');assert.deepEqual(target.references,[ticketId])
+      reads.push('ticket');return {status:'ok'}
+    },
+    supportTicketFactsToTypedFacts:()=>[{type:'support_status',source:'official-support-ticket',tool:{name:'support.status'},value:'QA ticket in progress',outcome:'answer'}]
+  }))
   mock.module('@/lib/campus-installment-facts',()=>({readCampusInstallmentFacts:async()=>{throw Error('should not read refused')}}))
   mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-    calls++;if(revokeDuringPhrasing)user={...user,id:'another'}; const payload=JSON.stringify(opts)
+    calls++;if(lockDuringPhrasing)libraryLocked=true;if(revokeDuringPhrasing)user={...user,id:'another'}; const payload=JSON.stringify(opts)
     for(const privateText of ['PRIVATE NAME','QA-p-a','111.00','QA admission p-b','STALE RAW','a-a','التدريب والقيادة'])assert.ok(!payload.includes(privateText),privateText)
     const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
+    frameCount=frames.length
     return frames.map(f=>f[1]+'\nبحسب السجل '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join(' و')+'\n'+f[5]).join('\n')
   }}))
   const {POST}=await import('./src/app/api/campus/talk/route')
@@ -108,7 +147,66 @@ test('actual talk route executes bound independent clauses in order, calls platf
   assert.equal(ambiguousFollow.outcome,'clarify');assert.equal(reads.length,0);assert.equal(calls,10)
   const switched=await ask('طيب قديش؟','كم فاتورتي؟','ambiguous')
   assert.equal(switched.outcome,'clarify');assert.equal(calls,10)
+  reads=[]
+  const support=await ask('شو صار بتذكرة الدعم '+ticketId+'، وكم فاتورتي؟')
+  assert.deepEqual(support.parts.map(p=>p.outcome),['answer','answer'])
+  assert.match(support.parts[0].answer,/QA ticket in progress/)
+  assert.deepEqual(reads.sort(),['invoice:p-a','ticket']);assert.equal(calls,11)
+  reads=[]
+  const library=await ask('ابحث عن كتاب بالمكتبة، وكم فاتورتي؟')
+  assert.deepEqual(library.parts.map(p=>p.outcome),['answer','answer'])
+  assert.match(library.parts[0].answer,/QA library book/)
+  assert.deepEqual(reads.sort(),['invoice:p-a','library:p-a']);assert.equal(calls,12)
+  reads=[];lockDuringPhrasing=true
+  const locked=await ask('ابحث عن كتاب بالمكتبة، وكم فاتورتي؟')
+  assert.deepEqual(locked.parts.map(p=>p.outcome),['denied','answer'])
+  assert.doesNotMatch(locked.answer,/QA library book/);assert.match(locked.parts[0].answer,/امتحانك الجاري/)
+  assert.match(locked.parts[1].answer,/345.00/)
+  assert.equal(calls,13)
+  libraryLocked=false;lockDuringPhrasing=false;reads=[]
+  const meeting=await ask('شو دعواتي الشخصية، وكم فاتورتي؟')
+  assert.deepEqual(meeting.parts.map(p=>p.outcome),['answer','answer'])
+  assert.match(meeting.parts[0].answer,/QA invitation/)
+  assert.deepEqual(reads.sort(),['invoice:p-a','meeting:account']);assert.equal(calls,14)
+  reads=[]
+  const agenda=await ask('شو علي اليوم، وكم فاتورتي؟')
+  assert.deepEqual(agenda.parts.map(p=>p.outcome),['answer','answer'])
+  assert.match(agenda.parts[0].answer,/QA personal agenda/)
+  assert.deepEqual(reads.sort(),['invoice:p-a','today:account:all']);assert.equal(calls,15)
+  reads=[]
+  const agendaB=await ask('شو علي اليوم في برنامج التدريب والقيادة، وكم فاتورتي؟')
+  assert.deepEqual(agendaB.parts.map(p=>p.outcome),['answer','answer'])
+  assert.match(agendaB.parts[0].answer,/QA task B/)
+  assert.deepEqual(reads.sort(),['invoice:p-a','today:programme:p-b']);assert.equal(calls,16)
+  reads=[];lockDuringPhrasing=true
+  const repeated='ابحث عن كتاب بالمكتبة، ابحث عن كتاب بالمكتبة، وكم فاتورتي؟'
+  const duplicateAfter=await ask(repeated)
+  assert.deepEqual(duplicateAfter.parts.map(p=>p.outcome),['denied','denied','answer'])
+  assert.doesNotMatch(duplicateAfter.answer,/QA library book/)
+  assert.match(duplicateAfter.parts[2].answer,/345.00/)
+  assert.deepEqual(reads.sort(),['invoice:p-a','library:p-a']);assert.equal(calls,17)
+  reads=[];libraryLocked=false;lockDuringPhrasing=false;lockAfterRead=true
+  const duplicateBefore=await ask(repeated)
+  assert.deepEqual(duplicateBefore.parts.map(p=>p.outcome),['denied','denied','answer'])
+  assert.equal(frameCount,1);assert.doesNotMatch(duplicateBefore.answer,/QA library book/)
+  assert.match(duplicateBefore.parts[2].answer,/345.00/)
+  assert.deepEqual(reads.sort(),['invoice:p-a','library:p-a']);assert.equal(calls,18)
+  lockAfterRead=false;libraryLocked=false
+  reads=[]
+  const advisor=await ask('متى موعدي مع مشرفي في برنامج التدريب والقيادة، وكم فاتورتي؟')
+  assert.deepEqual(advisor.parts.map(p=>p.outcome),['answer','answer'])
+  assert.match(advisor.parts[0].answer,/QA advisor B/);assert.doesNotMatch(advisor.parts[0].answer,/QA invitation/)
+  assert.deepEqual(reads.sort(),['invoice:p-a','meeting:p-b']);assert.equal(calls,19)
   const {planCampusOrderedRequest}=await import('./src/lib/campus-ordered-request.ts')
+  const missingMeetingProgram=planCampusOrderedRequest({desk:'advisor',question:'شو اجتماعاتي في برنامجي؟'},context,binding,Date.now()+5000)
+  assert.equal(missingMeetingProgram.immediate.get(1),'clarify');assert.equal(missingMeetingProgram.invocations.size,0)
+  missingMeetingProgram.registry.dispose()
+  const onlyProgramMeeting=planCampusOrderedRequest({desk:'advisor',question:'شو اجتماعاتي في برنامجي؟'},
+    {...context,programs:[context.programs[1]]},binding,Date.now()+5000)
+  assert.equal(onlyProgramMeeting.work.length,1)
+  const sole=[...onlyProgramMeeting.invocations.values()][0]
+  assert.equal(sole.query.programId,'p-b');assert.equal(onlyProgramMeeting.registry.verified(sole.operation.scope).kind,'programme')
+  onlyProgramMeeting.registry.dispose()
   for(const q of ['شو امتحاناتي؟','شو امتحاناتي، بشكل مختصر لو تكرمت؟']){
     assert.equal(planCampusOrderedRequest({desk:'exams-appeals',question:q,programId:'p-a'},context,binding,Date.now()+5000),undefined)
   }

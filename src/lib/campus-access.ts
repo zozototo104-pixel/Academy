@@ -61,8 +61,12 @@ export async function voicePermission() {
   if(automaticVoice(user))return 'admin'
   return user && !(await planRestriction(user,'voice')) && (await entitlement(user.id,'voice')).enabled ? 'member' : null
 }
+// Both the official library and the bound reader use the same entitlement
+// formula; the latter supplies its already verified server actor.
+export async function libraryAllowedForUser(user:Awaited<ReturnType<typeof getCurrentUser>>) {
+  return !!user && !(await planRestriction(user,'library')) && (await entitlement(user.id,'library')).enabled
+}
 export async function allowed(plan:Plan) {
   if(plan==='voice')return !!await voicePermission()
-  const user = await getCurrentUser()
-  return !!user && !(await planRestriction(user,plan)) && (await entitlement(user.id,plan)).enabled
+  return libraryAllowedForUser(await getCurrentUser())
 }

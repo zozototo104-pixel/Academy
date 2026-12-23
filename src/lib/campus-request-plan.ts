@@ -19,7 +19,7 @@ const normalize = (text: string) => text.normalize('NFKC').replace(/[أإآٱ]/g
   .replace(/[ً-ْـٰ]/g, '').replace(/ة/g, 'ه').replace(/\s+/g, ' ').trim()
 const terms: Record<CampusRequestTopic, RegExp> = {
   admissions: /التحاق|قبول|وثائق|مستند|اوراق|(?:ال)?ورق|دفعتي|دفعتنا|الدفعه|الفوج/,
-  support: /تذكر[هة]|تذكرتي|تذاكر|(?:طلب|طلبات) الدعم|بلاغ الدعم|بلاغي|شكواي|شكوتي/,
+  support: /تذكر[هة]|تذكرتي|تذاكر|(?:طلب|طلبات) الدعم|بلاغ الدعم|بلاغي|شكواي|شكوتي|شكاو[ىي]/,
   scholarships: /منح|اعفا/,
   finance: /فاتور|فواتير|دفع|سداد|قسط|اقساط|تقسيط|رسوم/,
   lectures: /محاضر/,
@@ -355,7 +355,7 @@ const unsupportedDomains: {code: string, term: RegExp, covers: RegExp}[] = [
   {code: 'thesis', term: /بحث التخرج/, covers: /thesis/},
   {code: 'director', term: /الدكتور محمد/, covers: /director/},
   {code: 'supervisor', term: /مشرفي/, covers: /supervisor/},
-  {code: 'invitation', term: /دعوه/, covers: /invit/},
+  {code: 'invitation', term: /دعوه/, covers: /invit|meeting/},
   {code: 'meeting', term: /اجتماع/, covers: /meeting/},
 ]
 
@@ -400,7 +400,8 @@ function segmentOf(span: Span, index: number, ctx: SegmentContext,
         .filter(topic => topic !== external.topic && terms[topic].test(text))
       const uncovered = unsupportedDomains
         .filter(d => d.term.test(text) &&
-          !d.covers.test(`${external.topic ?? ''} ${external.operation}`))
+          !d.covers.test(`${external.topic ?? ''} ${external.operation}`)&&
+          !(d.code==='supervisor'&&external.operation==='meetings.schedule'&&/موعد|لقاء|اجتماع/.test(text)&&!/رسائل|ملاحظات|اسم|من مشرفي/.test(text)))
       if (extra.length || uncovered.length)
         return {...base, state: 'clarify', topic: external.topic,
           operation: external.operation,

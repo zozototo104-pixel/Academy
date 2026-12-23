@@ -1,11 +1,12 @@
+import {agendaUsesProgramme} from './campus-today-dialogue'
 import {campusFinanceFocus} from './campus-intents'
 import {createHash} from 'node:crypto'
 import {campusRequestSegmentText,campusRequestSegments,type CampusRequestSegment} from './campus-request-plan'
 import {campusProgramReferences} from './campus-program-targets'
-import {CAMPUS_TOOL_NAMES,resolveCampusClauseTools,type CampusToolCall,type CampusToolName} from './campus-agent'
+import {CAMPUS_TOOL_NAMES,resolveCampusClauseTools,meetingKindForQuestion,type CampusToolCall,type CampusToolName} from './campus-agent'
 import {createCampusReadRegistry,type CampusReadBinding} from './campus-read-binding'
 import type {CampusContext} from './campus-context'
-import type {Question} from './campus-talk'
+import {answerCampusQuestion,type Question} from './campus-talk'
 import type {CampusClauseRead,CampusSourceOperation} from './campus-clause-source'
 
 const allowed=new Set<string>(CAMPUS_TOOL_NAMES)
@@ -13,7 +14,7 @@ const allowed=new Set<string>(CAMPUS_TOOL_NAMES)
 // engine. Later reader groups join after implementing the same contract.
 const boundPilot=new Set<CampusToolName>(['admissions.status','finance.invoices','finance.installments','scholarships.status',
   'scholarships.offers','programs.catalog','admissions.application_help','support.access_help','program.progress','program.units',
-  'assignments.list','certificates.status','supervisor.notes','lectures.schedule','thesis.status'])
+  'assignments.list','certificates.status','supervisor.notes','lectures.schedule','thesis.status','support.status','meetings.schedule','library.search','library.explain','today.tasks'])
 const publicTools=new Set<CampusToolName>(['scholarships.offers','programs.catalog','admissions.application_help','support.access_help'])
 const localOperations:Record<string,CampusToolName>={
   'admissions:status':'admissions.status','admissions:cohort-launch':'admissions.cohort_launch',
@@ -30,7 +31,17 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
     .map(c=>({id:c.programId!,title:c.title}))
   const names=[...new Set([...owned,...published].map(p=>p.title))]
   const lookup=(text:string):CampusToolCall[]=>{
-    const tools=resolveCampusClauseTools({...query,question:text},{desk:query.desk,intent:'unknown',answer:'',actions:[]},context.role??null)
+    const localQuery={...query,question:text}
+    const localReply=answerCampusQuestion(localQuery,context)
+    let tools=resolveCampusClauseTools(localQuery,{desk:query.desk,intent:localReply?.intent==='library'?'library':'unknown',answer:'',actions:[]},context.role??null)
+
+    // A named advisor is the participant of an appointment, not a
+    // request for their supervision notes. An independent notes request
+    // remains a separate operation (or unresolved if unsplittable).
+    if(meetingKindForQuestion(text)==='advisor'&&!/رسائل|ملاحظات|اسم|من مشرفي/.test(text)){
+      tools=tools.filter(t=>t.name!=='supervisor.notes')
+      if(!tools.some(t=>t.name==='meetings.schedule'))tools.push({name:'meetings.schedule'})
+    }
     const focus=context.role==='STUDENT'?campusFinanceFocus(text,undefined,false):undefined
     // Same official finance intent policy as the existing single query;
     // only a positively resolved finance focus can supply a missing tool.
@@ -85,21 +96,35 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
     }
     const operations:CampusSourceOperation[]=[]
     for(const tool of tools){
-      const isPublic=publicTools.has(tool.name)
-      const target=named[0]?.id??query.programId??(!isPublic&&owned.length===1?owned[0].id:undefined)
-      if(!isPublic&&!target&&owned.length>1){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
-      if(isPublic&&target&&!binding.publicProgramIds.includes(target)){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
-      const scope=isPublic
+      const isLibrary=tool.name==='library.search'||tool.name==='library.explain'
+      const libraryPublic=isLibrary&&(!binding.actorId||['GUEST','UNVERIFIED','DISABLED'].includes(binding.role))
+      const isPublic=publicTools.has(tool.name)||libraryPublic
+      const meetingKind=tool.name==='meetings.schedule'?meetingKindForQuestion(text.operation):undefined
+      const meetingsProgramme=Boolean(meetingKind&&(named.length||/(?:هالبرنامج|هذا البرنامج|البرنامج الحالي|البرنامج المحدد|برنامجي)/.test(text.operation)))
+      // Personal tickets/invites are never narrowed by the UI's current
+      // programme or another person's record. Library uses publication
+      // programme as a filter, not a student's enrolment entitlement.
+      const agenda=tool.name==='today.tasks'
+      const programmeAgenda=agenda&&(named.length>0||agendaUsesProgramme(text.operation))
+      const accountOnly=tool.name==='support.status'||meetingKind==='personal'||meetingKind==='all'&&!meetingsProgramme||agenda&&!programmeAgenda
+      if(accountOnly&&(named.length||meetingKind==='personal'&&meetingsProgramme)){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
+      const target=accountOnly?undefined:named[0]?.id??query.programId??(!isPublic&&!isLibrary&&(!meetingKind||meetingsProgramme||meetingKind==='advisor')&&owned.length===1?owned[0].id:undefined)
+      if(((programmeAgenda||meetingsProgramme)&&!target)||!isPublic&&!accountOnly&&!isLibrary&&(!meetingKind||meetingKind==='advisor')&&!target&&owned.length>1){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
+      if(isLibrary&&target&&!binding.publicProgramIds.includes(target)&&!owned.some(p=>p.id===target)){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
+      if(isPublic&&!isLibrary&&target&&!binding.publicProgramIds.includes(target)){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
+      const scope=isLibrary
+        ? registry.scope({kind:libraryPublic?'public':'account'})
+        : isPublic
         ? registry.scope({kind:'public',...(target&&binding.publicProgramIds.includes(target)?{programId:target}:{})})
         : target?registry.scope({kind:'programme',programId:target}):registry.scope({kind:'account'})
-      if(!scope||isPublic&&named.length>0&&!binding.publicProgramIds.includes(named[0].id)){
+      if(!scope||!isLibrary&&isPublic&&named.length>0&&!binding.publicProgramIds.includes(named[0].id)){
         immediate.set(index,isPublic?'clarify':'denied');return {index,state:'clarify',operations:[]}
       }
       // No collision across target wording/qualifiers, even inside one
       // programme and tool. Digest is request-local and never leaves server.
       const targetKey=createHash('sha256').update(text.original).digest('hex')
       const operation={tool:tool.name,scope,...(tool.ordinal?{ordinal:tool.ordinal}:{}),target:targetKey}
-      const programId=registry.verified(scope)?.programId
+      const programId=isLibrary?target:registry.verified(scope)?.programId
       invocations.set(JSON.stringify(operation),{operation,query:{desk:query.desk,question:text.original,...(programId?{programId}:{})},
         operationText:text.operation,tool})
       operations.push(operation)

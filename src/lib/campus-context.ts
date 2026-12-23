@@ -1,4 +1,4 @@
-import type {CampusReadBinding} from './campus-read-binding'
+import {campusActorEmailDigest,type CampusReadBinding} from './campus-read-binding'
 import { zonedTimeToUtc } from './lectures/recurrence'
 import type { ScheduleEntry } from './campus-schedule'
 import type { StudentExamFact } from './student-exam-summary'
@@ -257,7 +257,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   // already selected below. It never appears in the returned CampusContext.
   const reportBinding=(role:string,enrolled:CampusReadBinding['enrolled']=[],admissions:CampusReadBinding['admissions']=[],certificates?:CampusReadBinding['certificates'])=>{
     if(!onReadBinding)return
-    onReadBinding({actorId:user?.id??null,role,enrolled,admissions,...(certificates?{certificates}:{}),
+    onReadBinding({actorId:user?.id??null,...(user?.email?{actorEmailDigest:campusActorEmailDigest(user.email)}:{}),role,enrolled,admissions,...(certificates?{certificates}:{}),
       publicProgramIds:[...new Set(publicView.cards.filter(card=>card.label==='فتح طلب الالتحاق'&&!!card.programId).map(card=>card.programId!))]})
   }
   const todayTasks: CampusTodayTask[] = []

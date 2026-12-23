@@ -3,7 +3,7 @@ import type {CampusTypedFact} from './campus-agent'
 
 // A standalone personal agenda, never "what happened today" or a request
 // about someone else. Compound and domain-specific questions keep their plan.
-const programmeSuffix = /\s+(?:(?:في |ضمن |على |ب )?(?:هالبرنامج|هذا البرنامج|البرنامج الحالي|البرنامج المحدد)|(?:في |ضمن |على )?برنامجي)$/
+const programmeSuffix = /\s+(?:(?:في |ضمن |على |ب )?(?:هالبرنامج|هذا البرنامج|البرنامج الحالي|البرنامج المحدد)|(?:في |ضمن |على )?برنامجي|(?:في|ضمن|على) (?:برنامج|البرنامج))$/
 function agendaWords(question:string) {
   return question.normalize('NFKC').replace(/[\p{M}\p{Cf}ـ]/gu,'')
     .replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه')
@@ -51,7 +51,7 @@ export function agendaUsesProgramme(question:string, history:readonly string[] =
 
 // Read only the session-authorized internal route. The response's account
 // identifier and resource keys never become facts, even for staff.
-export async function agendaFacts(read:()=>Promise<Response>, programId?:string|null):Promise<CampusTypedFact[]> {
+export async function agendaFacts(read:()=>Promise<Response>, programId?:string|null,expectedActorId?:string|null):Promise<CampusTypedFact[]> {
   const response = await read()
   const fact = (type:string,value:string) => ({type,value,source:'campus-today'})
   if (response.status === 401 || response.status === 403)
@@ -59,14 +59,14 @@ export async function agendaFacts(read:()=>Promise<Response>, programId?:string|
   if (!response.ok) throw new Error('today_unavailable')
   const data = await response.json()
   const at = Date.parse(data?.checkedAt)
-  if (typeof data?.accountId !== 'string' || !data.accountId.trim() ||
+  if (typeof data?.accountId !== 'string' || !data.accountId.trim() || expectedActorId&&data.accountId!==expectedActorId ||
       !Number.isFinite(at) || !Array.isArray(data.tasks)) throw new Error('today_invalid')
   const tasks = validTodayTasks(data.tasks, at)
   if (tasks.length !== data.tasks.length) throw new Error('today_incomplete')
   const visible = tasks.filter(task => !programId || task.programId === programId)
-  if (!visible.length) return [fact('today_empty', programId
+  if (!visible.length) return [{...fact('today_empty', programId
     ? 'لا تظهر تذكيرات قريبة لهذا البرنامج في قائمة مهام اليوم.'
-    : 'لا تظهر تذكيرات قريبة في قائمة مهام اليوم لهذا الحساب.')]
+    : 'لا تظهر تذكيرات قريبة في قائمة مهام اليوم لهذا الحساب.'),...(expectedActorId?{outcome:'empty' as const}:{})}]
   const facts = visible.slice(0,5).map(task => {
     const label = shortPhrase(task, at)
     return fact('today_task', [task.programName, label.includes(task.title) ? '' : task.title, label].filter(Boolean).join(' · '))

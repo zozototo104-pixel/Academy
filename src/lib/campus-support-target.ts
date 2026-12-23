@@ -14,3 +14,11 @@ export function campusSupportTarget(question:string):CampusSupportTarget {
     return {kind:'specific',references:[]}
   return {kind:'none'}
 }
+
+/** A general count may include both groups; a named group must stay independent. */
+export function campusSupportAggregateKind(question:string):'requests'|'complaints'|'all' {
+  const text=normalize(question)
+  const complaints=/شكو[ىي]|شكواي|شكوتي|شكاو[ىي]/.test(text)
+  const requests=/تذاكر|طلبات (?:ال)?دعم|طلباتي|بلاغات/.test(text)
+  return complaints&&!requests?'complaints':requests&&!complaints?'requests':'all'
+}

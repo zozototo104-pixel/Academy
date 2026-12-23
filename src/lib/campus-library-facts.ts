@@ -1,4 +1,5 @@
-import { accessUser, allowed } from '@/lib/campus-access'
+import { campusBoundActorMatches, type CampusBoundScope } from '@/lib/campus-read-binding'
+import { accessUser, allowed, libraryAllowedForUser } from '@/lib/campus-access'
 import { materialKey, modeOf, rights, textEdition } from '@/lib/campus-materials'
 import { books, guides, sections, units } from '@/lib/campus-publications'
 import { excerpts } from '@/lib/campus-reader'
@@ -37,6 +38,7 @@ export type CampusLibraryRead =
       items: CampusLibraryItemFact[]
       truncated: boolean
     }
+  | { status: 'not_accessible' }
   | { status: 'exam_locked' }
   | { status: 'unavailable' }
 
@@ -222,7 +224,7 @@ export async function hasActiveCampusExamLock(user: CampusExamLockUser | null | 
  *    different content edition than the current unit/guide text.
  * 4) Zero storage keys, URLs, or internal item IDs returned.
  */
-export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}): Promise<CampusLibraryRead> {
+export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, boundScope?:CampusBoundScope): Promise<CampusLibraryRead> {
   const programId = input.programId
   if (programId !== undefined && !/^[a-zA-Z0-9_-]{1,120}$/.test(programId)) {
     return { status: 'ok', mode: input.mode ?? 'search', libraryEntitled: false, items: [], truncated: false }
@@ -233,11 +235,17 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}): Pr
 
   try {
     const user = await accessUser()
+    // A public library read never restores membership-only content.
+    // A private read uses the same actor throughout (including paid rights).
+    const boundActorMatches=(actor:Awaited<ReturnType<typeof accessUser>>)=>
+      !boundScope||boundScope.kind==='public'?( !boundScope || (actor?.id??null)===boundScope.actorId ):
+      boundScope.kind==='account'&&campusBoundActorMatches(boundScope,actor)
+    if(!boundActorMatches(user))return {status:'not_accessible'}
     if (await hasActiveCampusExamLock(user)) {
       return { status: 'exam_locked' }
     }
 
-    const paid = await allowed('library')
+    const paid = boundScope?boundScope.kind==='account'&&await libraryAllowedForUser(user):await allowed('library')
     const kinds: CampusLibraryKind[] =
       requestedKind === 'all' ? ['book', 'unit', 'guide'] : [requestedKind]
     const searchTerms = extractLibrarySearchTerms(query)
@@ -478,6 +486,14 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}): Pr
       }
     }
 
+    if(boundScope){
+      const current=await accessUser()
+      if(!boundActorMatches(current))return {status:'not_accessible'}
+      // Exam start or loss of library entitlement during material reads
+      // must not expose the earlier result.
+      if(await hasActiveCampusExamLock(current))return {status:'exam_locked'}
+      if(paid&&!await libraryAllowedForUser(current))return {status:'not_accessible'}
+    }
     return {
       status: 'ok',
       mode,

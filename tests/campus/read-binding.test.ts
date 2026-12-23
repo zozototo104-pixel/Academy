@@ -67,3 +67,12 @@ test('direct certificate scope survives absent admission/registration without gr
   expect(scope.enrollmentIds).toEqual([])
   expect(Object.isFrozen(scope.certificateIds)).toBe(true)
 })
+
+test('same actor with changed verified email cannot restore a bound private record',async()=>{
+  const {campusActorEmailDigest,campusBoundActorMatches}=await import('../../src/lib/campus-read-binding')
+  const actor={id:'owner-a',role:'STUDENT',status:'ACTIVE',email:'OWNER@EXAMPLE.TEST',emailVerifiedAt:new Date()}
+  const binding=createCampusReadRegistry({...student,actorEmailDigest:campusActorEmailDigest(actor.email)})
+  const scope=binding.verified(binding.scope({kind:'programme',programId:'p1'})!)!
+  expect(campusBoundActorMatches(scope,{...actor,email:'owner@example.test'})).toBeTrue()
+  expect(campusBoundActorMatches(scope,{...actor,email:'changed@example.test'})).toBeFalse()
+})

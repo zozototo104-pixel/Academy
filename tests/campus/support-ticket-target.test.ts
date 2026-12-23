@@ -39,6 +39,10 @@ test('specific campus support requests read only the signed-in owner and never s
     const unclear=await ask('شو صار بتذكرتي؟')
     assert.equal(unclear.outcome,'clarify');assert.match(unclear.answer,/رقم طلب الدعم/);assert.equal(aggregate,0)
     actor={...actor,id:'account-b'}
+    const {readCampusSupportTicketFacts}=await import('./src/lib/campus-support-ticket-facts.ts')
+    const beforeRevoked=reads
+    assert.deepEqual(await readCampusSupportTicketFacts({kind:'specific',references:[own]},{kind:'account',actorId:'account-a',role:'STUDENT',admissionIds:[],enrollmentIds:[]}),{status:'not_accessible'})
+    assert.equal(reads,beforeRevoked)
     const foreign=await ask('شو صار بتذكرة الدعم '+own+'؟')
     assert.equal(foreign.outcome,'empty');assert.doesNotMatch(foreign.answer,/قيد المعالجة/)
     const {asksExamRecord}=await import('./src/lib/campus-intents')

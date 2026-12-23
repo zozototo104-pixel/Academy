@@ -1,3 +1,4 @@
+import { campusBoundActorMatches, type CampusBoundScope } from './campus-read-binding'
 import { accessUser } from '@/lib/campus-access'
 import { shouldRequireEmailVerification } from '@/lib/email-verification'
 import { db } from '@/lib/db'
@@ -15,10 +16,11 @@ const emptyCounts = (): SupportCounts => ({
  * No arbitrary actor, ticket ID or program is accepted. Even staff see only
  * their own requests here; the admin inbox uses a different authorized tool.
  */
-export async function readCampusSupportFacts(): Promise<CampusSupportRead> {
+export async function readCampusSupportFacts(boundScope?:CampusBoundScope,kind:'requests'|'complaints'|'all'='all'): Promise<CampusSupportRead> {
   try {
     const user = await accessUser()
-    if (!user || user.status !== 'ACTIVE' || shouldRequireEmailVerification(user)) return { status: 'not_accessible' }
+    if (!user || user.status !== 'ACTIVE' || shouldRequireEmailVerification(user) ||
+        (boundScope && (boundScope.kind!=='account'||!campusBoundActorMatches(boundScope,user)))) return { status: 'not_accessible' }
     // The hub records a complaint by prefixing the generated subject. Read
     // only the classification, statuses and counts in one database snapshot;
     // don't fetch the subject, request/reply text or any personal identifier.
@@ -28,6 +30,7 @@ export async function readCampusSupportFacts(): Promise<CampusSupportRead> {
       FROM "HumanHandoffRequest" t
       LEFT JOIN "CampusTicketReply" r ON r."ticketId" = t."id"
       WHERE t."requesterId" = ${user.id} AND t."source" = ${'CAMPUS'}
+        AND (${kind} = 'all' OR CASE WHEN t."subject" LIKE ${'شكوى · %'} THEN 'complaints' ELSE 'requests' END = ${kind})
       GROUP BY 1, t."status"`
     const facts: SupportFacts = { requests: emptyCounts(), complaints: emptyCounts() }
     for (const row of rows) {

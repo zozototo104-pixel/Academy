@@ -487,7 +487,7 @@ function mandatoryTools(query: Question, reply: Reply,
     [/معاملات|طلبات.*(?:إتمام|اتمام|قرار)/, 'admin.transactions'],
     [/طلابي/, 'supervisor.students'],
     [/بحث التخرج|رسالتي|أطروحة|مناقشة/, 'thesis.status'],
-    [/لقاء|اجتماع|دعوة|دعوات/, 'meetings.schedule'],
+    [/لقاء|اجتماع|دعو[هة]|دعوتي|دعوات|موعد.{0,12}مشرف/, 'meetings.schedule'],
     [/شكوى|طلبات الدعم|حالة طلبي/, 'support.status'],
     [/البرامج المفتوحة|البرامج المتاحة|شو البرامج/, 'programs.catalog'],
   ]
@@ -884,7 +884,7 @@ export type CampusSupportRead =
   | { status: 'unavailable' }
 
 export function supportFactsToTypedFacts(
-  read: CampusSupportRead, plan: CampusSemanticPlan,
+  read: CampusSupportRead, plan: CampusSemanticPlan, requested:'requests'|'complaints'|'all'='all',
 ): CampusTypedFact[] {
   if (plan.excluded.includes('support') ||
       !plan.tools.some(tool => tool.name === 'support.status')) return []
@@ -910,7 +910,7 @@ export function supportFactsToTypedFacts(
       '، تم التواصل ' + c.contacted + '، مغلقة ' + c.closed +
       '، حالات أخرى ' + c.other + '؛ ردود مكتوبة مسجلة ' + c.writtenReplies
   }
-  return (['requests', 'complaints'] as const).map(kind => ({
+  return (['requests', 'complaints'] as const).filter(kind=>requested==='all'||requested===kind).map(kind => ({
     type: 'support_status', source: 'official-support-record', value: describe(kind),
   }))
 }
@@ -1759,8 +1759,8 @@ export type CampusMeetingRead =
 // Explicitly asking for one kind reads only that kind; a compound or
 // general meeting question reads both sections and keeps them separate.
 export function meetingKindForQuestion(question: string): CampusMeetingKind {
-  const personal = /دعواتي|دعوة شخصية|دعوات شخصية|لقاء الدكتور|دعوتي/.test(question)
-  const advisor = /موعدي مع المشرف|موعد مع المشرف|لقاء المشرف|موعد المشرف|لقائي مع مشرفي/.test(question)
+  const personal = /دعواتي|دعو[هة] شخصي[هة]|دعوات شخصي[هة]|لقاء الدكتور|دعوتي/.test(question)
+  const advisor = /(?:موعد(?:ي)?|لقاء(?:ي)?|اجتماع(?:ي)?) (?:مع )?(?:ال)?مشرف(?:ي)?/.test(question)
   return personal && !advisor ? 'personal' : advisor && !personal ? 'advisor' : 'all'
 }
 
@@ -2123,6 +2123,7 @@ export type CampusLibraryRead =
       items: readonly { kind: 'book' | 'unit' | 'guide'; title: string; programTitle: string
         semester: number | null; author?: string | null; year?: string | null
         readable: boolean; downloadable: boolean; excerpts?: string[] }[] }
+  | { status: 'not_accessible' }
   | { status: 'exam_locked' } | { status: 'unavailable' }
 
 export function libraryToTypedFacts(
@@ -2131,6 +2132,7 @@ export function libraryToTypedFacts(
   if (plan.excluded.includes('library') ||
       !plan.tools.some(tool => tool.name === 'library.search' || tool.name === 'library.explain')) return []
   if (read.status === 'unavailable') throw new Error('CAMPUS_LIBRARY_FACTS_UNAVAILABLE')
+  if(read.status==='not_accessible')return [{type:'library_denied',outcome:'denied',source:'official-library-record',value:'لا تتوفر صلاحية قراءة المكتبة من الجلسة الحالية.'}]
   if (read.status === 'exam_locked') return [{ type: 'library_locked', ...(plan.strictSource?{outcome:'denied' as const}:{}), source: 'official-library-record',
     value: 'مساعدة المكتبة مقفلة أثناء امتحانك الجاري، فلا أبحث ولا أشرح حتى ينتهي الامتحان' }]
   const kindAr = { book: 'كتاب', unit: 'وحدة', guide: 'دليل' }

@@ -1,3 +1,5 @@
+import { campusBoundActorMatches, type CampusBoundScope } from '@/lib/campus-read-binding'
+import { enrollmentArchiveMode, OPEN_ENROLLMENT_STATUSES, studyPeriodFields } from '@/lib/enrollment-status'
 import { deriveMeetingStatus } from '@/lib/admin-meetings'
 import { getCurrentUser } from '@/lib/auth'
 import { humanRecipientAvailable } from '@/lib/campus-meeting'
@@ -22,16 +24,19 @@ export type CampusMeetingRead =
  * Advisor times instead need the verified student's exact current assignment.
  * Reading either calendar does not join a room or expose an entry token.
  */
-export async function readCampusMeetingFacts(programId?: string, kind: CampusMeetingKind = 'all'): Promise<CampusMeetingRead> {
+export async function readCampusMeetingFacts(programId?: string, kind: CampusMeetingKind = 'all', boundScope?:CampusBoundScope): Promise<CampusMeetingRead> {
   if (programId !== undefined && !/^[a-zA-Z0-9_-]{1,120}$/.test(programId)) return { status: 'not_accessible' }
   try {
     const user = await getCurrentUser()
-    if (!user || user.status !== 'ACTIVE') return { status: 'not_accessible' }
+    if (!user || user.status !== 'ACTIVE' ||
+        boundScope&&(!campusBoundActorMatches(boundScope,user)||boundScope.kind==='public'||
+          (boundScope.kind==='programme'&&boundScope.programId!==programId)||
+          (kind==='personal'&&boundScope.kind!=='account'))) return { status: 'not_accessible' }
     const wantsAdvisor = kind !== 'personal' && isVerifiedStudent(user)
     if (kind === 'advisor' && !wantsAdvisor) return { status: 'not_accessible' }
     const now = new Date()
     const [personal, advisor] = await Promise.all([
-      kind === 'advisor' ? undefined : (async () => {
+      kind === 'advisor' || boundScope?.kind==='programme' ? undefined : (async () => {
         const rows = await db.adminMeetingInvite.findMany({
           where: {
             claimedByUserId: user.id, revokedAt: null, expiresAt: { gt: now },
@@ -64,7 +69,9 @@ export async function readCampusMeetingFacts(programId?: string, kind: CampusMee
         })
         const current = rows.slice(0, LIMIT).filter((row, index) => row.programId &&
           rows.findIndex(candidate => candidate.programId === row.programId) === index)
-        const owners = current.flatMap(app => app.programId && app.supervisor && humanRecipientAvailable(app, app.supervisor.id)
+        // Keep the real latest admission first; filtering by the snapshot
+        // before this choice could resurrect a replaced historical assignment.
+        const owners = current.flatMap(app => (!boundScope||boundScope.admissionIds.includes(app.id))&&app.programId && app.supervisor && humanRecipientAvailable(app, app.supervisor.id)
           ? [{ ...app, programId: app.programId, host: app.supervisor.id }] : [])
         const found = owners.length ? await db.campusOfficeLine.findMany({
           where: {
@@ -81,6 +88,27 @@ export async function readCampusMeetingFacts(programId?: string, kind: CampusMee
           const state = bookingStatus(slot, now)
           if (!app || app.host !== slot.host || !slot.appointment || !state || state === 'expired') return null
           if (!await meetingAllowed({ userId: user.id, programId: app.programId, supervisorId: app.host })) return null
+          if(boundScope){
+            // The official meeting gate checks current role/membership/host;
+            // intersect with the captured enrollment and exact current
+            // admission so a same-programme replacement cannot revive a slot.
+            const [currentApp,registration]=await Promise.all([
+              db.admissionApplication.findFirst({
+                where:{...studentAdmissionOwnershipWhere(user),programId:app.programId},
+                orderBy:[{createdAt:'desc'},{id:'desc'}],
+                select:{id:true,programId:true,status:true,supervisionMode:true,
+                  supervisor:{select:{id:true,status:true,role:true}}},
+              }),
+              db.enrollment.findFirst({
+                where:{userId:user.id,programId:app.programId,id:{in:[...boundScope.enrollmentIds]},
+                  status:{in:[...OPEN_ENROLLMENT_STATUSES]}},
+                select:{status:true,certificateNo:true,createdAt:true,renewedUntil:true,extensionDays:true,program:{select:studyPeriodFields}},
+              }),
+            ])
+            if(!currentApp||currentApp.id!==app.id||!humanRecipientAvailable(currentApp,app.host)||
+              !registration||enrollmentArchiveMode(registration))return null
+          }
+
           return { programTitle: app.program, startsAt: slot.appointment.toISOString(), state }
         }))
         return { appointments: appointments.filter((row): row is AdvisorMeeting => row !== null),

@@ -5,7 +5,7 @@ test('personal meeting invites keep account scope and advisor appointments requi
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
     let actor={id:'student-a',role:'STUDENT',status:'ACTIVE',email:'A@EXAMPLE.TEST',emailVerifiedAt:new Date()}
-    let allowed=true,failed=false,extra=false,invites=0,slots=0,inviteSpec,ownerSpec,slotSpec,gate
+    let allowed=true,failed=false,extra=false,invites=0,slots=0,inviteSpec,ownerSpec,slotSpec,gate,currentAdmission='private-admission',ownedRegistration=true
     const start=new Date('2099-02-10T12:00Z'), end=new Date('2099-02-10T13:00Z')
     const personal={meeting:{title:'Own invitation',status:'SCHEDULED',startsAt:start,endsAt:end}}
     const host={id:'private-host',status:'ACTIVE',role:'SUPERVISOR'}
@@ -18,7 +18,11 @@ test('personal meeting invites keep account scope and advisor appointments requi
         if(failed)throw Error('PRIVATE DIAGNOSTIC')
         return extra?Array.from({length:13},()=>personal):[personal,{meeting:{...personal.meeting,status:'CANCELLED'}}]
       }},
-      admissionApplication:{findMany:async spec=>{
+      enrollment:{findFirst:async spec=>{
+        assert.deepEqual(spec.where.id.in,['enrollment-p1'])
+        return ownedRegistration?{status:'ACTIVE',renewedUntil:new Date('2099-01-01')}:null
+      }},
+      admissionApplication:{findFirst:async()=>({...app,id:currentAdmission}),findMany:async spec=>{
         ownerSpec=spec
         return spec.where.programId==='p2'?[]:[app,{...app,id:'private-old'}]
       }},
@@ -45,6 +49,24 @@ test('personal meeting invites keep account scope and advisor appointments requi
     assert.deepEqual(gate,{userId:'student-a',programId:'p1',supervisorId:'private-host'})
     assert.doesNotMatch(JSON.stringify(mixed),/private-[a-z]+|student-a|joinOpen|token/)
     assert.equal((await readCampusMeetingFacts('p2')).personal.meetings[0].title,'Own invitation')
+    const bound={kind:'programme',actorId:'student-a',role:'STUDENT',programId:'p1',admissionIds:[app.id],enrollmentIds:['enrollment-p1']}
+    assert.equal((await readCampusMeetingFacts('p1','advisor',bound)).advisor.appointments.length,2)
+    const beforeProgramAll=invites
+    const selectedAll=await readCampusMeetingFacts('p1','all',bound)
+    assert.equal(selectedAll.personal,undefined);assert.equal(selectedAll.advisor.appointments.length,2)
+    assert.equal(invites,beforeProgramAll)
+    currentAdmission='new-admission'
+    assert.equal((await readCampusMeetingFacts('p1','advisor',bound)).advisor.appointments.length,0)
+    currentAdmission=app.id;ownedRegistration=false
+    assert.equal((await readCampusMeetingFacts('p1','advisor',bound)).advisor.appointments.length,0)
+    ownedRegistration=true
+    const beforeWrong=slots
+    assert.equal((await readCampusMeetingFacts('p1','advisor',{...bound,admissionIds:['other']})).advisor.appointments.length,0)
+    assert.equal(slots,beforeWrong)
+    assert.deepEqual(await readCampusMeetingFacts('p2','advisor',bound),{status:'not_accessible'})
+    assert.deepEqual(await readCampusMeetingFacts('p1','personal',bound),{status:'not_accessible'})
+    const account={...bound,kind:'account',programId:undefined}
+    assert.equal((await readCampusMeetingFacts(undefined,'personal',account)).personal.meetings.length,1)
     const prev=invites
     allowed=false
     const advisor=await readCampusMeetingFacts('p1','advisor')

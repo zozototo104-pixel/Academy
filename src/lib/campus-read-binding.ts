@@ -1,10 +1,11 @@
-import {randomUUID} from 'node:crypto'
+import {randomUUID,createHash} from 'node:crypto'
 
 /** Server-only snapshot of the session and programme records already
  * verified by readCampusContext. Never add it to CampusContext's wire
  * response or the provider's prompt. */
 export type CampusReadBinding=Readonly<{
   actorId:string|null
+  actorEmailDigest?:string
   role:string
   enrolled:readonly Readonly<{programId:string;enrollmentId:string}>[]
   admissions:readonly Readonly<{programId:string|null;admissionId:string}>[]
@@ -15,6 +16,7 @@ type CampusScopeChoice={kind:'account'}|{kind:'programme';programId:string}|{kin
 export type CampusBoundScope=Readonly<{
   kind:CampusScopeChoice['kind']
   actorId:string|null
+  actorEmailDigest?:string
   role:string
   programId?:string
   enrollmentIds:readonly string[]
@@ -46,7 +48,7 @@ export function createCampusReadRegistry(binding:CampusReadBinding,options?:{dea
   }
   function scope(choice:CampusScopeChoice):string|undefined {
     if(!active())return undefined
-    const {actorId,role}=verifiedBinding
+    const {actorId,role,actorEmailDigest}=verifiedBinding
     const programId=choice.kind==='account'?undefined:choice.programId
     if(choice.kind!=='public'&&(!actorId||['GUEST','UNVERIFIED','DISABLED'].includes(role)))return undefined
     if(choice.kind==='programme'&&role!=='STUDENT')return undefined
@@ -61,7 +63,7 @@ export function createCampusReadRegistry(binding:CampusReadBinding,options?:{dea
       ? [...new Set(verifiedBinding.certificates.filter(row=>choice.kind==='account'||row.programId===programId).map(row=>row.certificateId))].sort()
       : undefined
     if(choice.kind==='programme'&&(!programId||(!enrollmentIds.length&&!admissionIds.length&&!certificateIds?.length)))return undefined
-    const descriptor={kind:choice.kind,actorId,role,...(programId?{programId}:{}),
+    const descriptor={kind:choice.kind,actorId,role,...(actorEmailDigest?{actorEmailDigest}:{}),...(programId?{programId}:{}),
       enrollmentIds:Object.freeze(enrollmentIds),admissionIds:Object.freeze(admissionIds),...(certificateIds?{certificateIds:Object.freeze(certificateIds)}:{})}
     const key=JSON.stringify(descriptor)
     const existing=keys.get(key)
@@ -73,6 +75,9 @@ export function createCampusReadRegistry(binding:CampusReadBinding,options?:{dea
   return {scope,verified:(token:string)=>active()?scopes.get(token):undefined,dispose}
 }
 
+export function campusActorEmailDigest(email:string){
+  return createHash('sha256').update(email.trim().toLowerCase()).digest('hex')
+}
 /** Re-validate the current session before a private reader. A snapshot
  * only narrows authority; a changed user, role, or verified-student
  * status cannot read under the old binding. Reader-specific record
@@ -81,7 +86,8 @@ export function campusBoundActorMatches(scope:CampusBoundScope,user:{
   id:string;role:string;status:string;email:string;emailVerifiedAt?:Date|string|null
 }|null):boolean{
   if(scope.kind==='public')return true
-  if(!user||user.id!==scope.actorId||user.status!=='ACTIVE'||user.role!==scope.role)return false
+  if(!user||user.id!==scope.actorId||user.status!=='ACTIVE'||user.role!==scope.role||
+    scope.actorEmailDigest&&scope.actorEmailDigest!==campusActorEmailDigest(user.email))return false
   if(scope.role==='STUDENT')return !!user.emailVerifiedAt&&!!user.email.trim()
   if(scope.role==='VISITOR')return !!user.emailVerifiedAt
   return scope.role==='ADMIN'||scope.role==='SUPERVISOR'

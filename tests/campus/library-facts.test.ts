@@ -15,7 +15,7 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
     let hasActiveExam = false
     let unitStartedAt = new Date()
     let programAttempts: any[] = []
-    let libraryPaid = false
+    let libraryPaid = false, lockDuringRead=false, revokeMembership=false
     let failDb = false
     let editionAuthorized = true
     let comprehensive: any[] = []
@@ -39,6 +39,7 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
     mock.module('@/lib/campus-access', () => ({
       accessUser: async () => actor,
       allowed: async () => libraryPaid,
+      libraryAllowedForUser:async user=>user?.id===actor?.id&&libraryPaid,
       bookKey: (id: string) => 'CAMPUS_READ_' + hash(id),
       edition: () => dummyHash,
       hash,
@@ -58,6 +59,8 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
         setting: {
           findMany: async (args: any) => {
             if (failDb) throw new Error('private db failure')
+            if(lockDuringRead){hasActiveExam=true;unitStartedAt=new Date()}
+            if(revokeMembership)libraryPaid=false
             const prefix = args.where.key.startsWith
             if (prefix === 'CAMPUS_READ_') {
               return [
@@ -187,6 +190,18 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
     assert.equal(guideRes.status, 'ok')
     assert.ok(guideRes.items[0].excerpts && guideRes.items[0].excerpts.length >= 1)
 
+    const account={kind:'account',actorId:'stu-1',role:'STUDENT',enrollmentIds:[],admissionIds:[]}
+    const boundPaid=await readCampusLibraryFacts({query:'التخطيط',kind:'unit',mode:'explain'},account)
+    assert.equal(boundPaid.status,'ok');assert.ok(boundPaid.items[0].excerpts?.length)
+    const publicOnly=await readCampusLibraryFacts({query:'التخطيط',kind:'unit',mode:'explain'},{...account,kind:'public'})
+    assert.equal(publicOnly.items[0].excerpts,undefined);assert.equal(publicOnly.libraryEntitled,false)
+    assert.deepEqual(await readCampusLibraryFacts({query:'التخطيط'}, {...account,actorId:'other'}),{status:'not_accessible'})
+    lockDuringRead=true
+    assert.deepEqual(await readCampusLibraryFacts({query:'التخطيط',kind:'unit',mode:'explain'},account),{status:'exam_locked'})
+    lockDuringRead=false;hasActiveExam=false
+    revokeMembership=true
+    assert.deepEqual(await readCampusLibraryFacts({query:'التخطيط',kind:'unit',mode:'explain'},account),{status:'not_accessible'})
+    revokeMembership=false;libraryPaid=true
     // 4. A permission issued for an older edition releases no text at all,
     // even with entitlement: title listing only, never excerpts.
     editionAuthorized = false

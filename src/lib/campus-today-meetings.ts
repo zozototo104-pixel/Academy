@@ -42,14 +42,14 @@ async function readAppointmentTasks(actor:Student,appointments:Appointment[],tit
   return tasks
 }
 
-export async function readStudentTodayMeetings(actor:Student,at:Date):Promise<CampusTodayTask[]> {
+export async function readStudentTodayMeetings(actor:Student,at:Date,programId?:string):Promise<CampusTodayTask[]> {
   const appointments=await db.campusOfficeLine.findMany({
     where:{visitor:actor.id,scope:'advisor',booking:'confirmed',appointment:upcomingWindow(at)},
     select:{id:true,host:true,reference:true,appointment:true},
     orderBy:[{appointment:'asc'},{id:'asc'}],
     take:20,
   })
-  return readAppointmentTasks(actor,appointments,'موعد مؤكد مع المشرف')
+  return (await readAppointmentTasks(actor,appointments,'موعد مؤكد مع المشرف')).filter(task=>!programId||task.programId===programId)
 }
 
 const staffAppointmentReaders={
