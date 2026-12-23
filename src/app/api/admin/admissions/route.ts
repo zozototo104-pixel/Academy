@@ -554,17 +554,6 @@ export async function PATCH(req: NextRequest) {
         // إعادة إرسال نفس الحالة: نجاح بلا أثر (يمنع أيضاً تكرار إشعارات/بريد الرفض)
         return NextResponse.json({ ok: true, application: app })
       }
-      // لا يُعامل الناقص كمقدّم (PENDING/AWAITING_FEE) ولا يقفز لما بعد
-      // القبول بمنحة كاملة أو سداد؛ المصدر قبل القبول فقط حتى لا تُحجب
-      // سجلات نهائية قديمة بشروط جديدة. الرفض مستثنى من هذا الحارس.
-      const PRE_GATE_SOURCE = ['AWAITING_FEE', 'UNDER_REVIEW', 'PENDING', 'UPLOADING_DOCUMENTS', 'STAGED', 'DOCUMENTS_NEED_REPLACEMENT']
-      if (['UNDER_REVIEW', 'AWAITING_FEE', 'PENDING', 'SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED'].includes(status)
-        && (PRE_GATE_SOURCE.includes(String(app.status || ''))
-          // المرفوض يعود للمراجعة عبر المسار العام — يخضع للحارس نفسه
-          || (status === 'UNDER_REVIEW' && app.status === 'REJECTED'))) {
-        const incompleteReview = await incompleteDocumentsResponse()
-        if (incompleteReview) return incompleteReview
-      }
       const FROM = String(app.status || '')
       const POST_GATE_STATUSES = ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED']
       const PRE_GATE_STATUSES = ['AWAITING_FEE', 'UNDER_REVIEW', 'PENDING', 'UPLOADING_DOCUMENTS', 'STAGED', 'DOCUMENTS_NEED_REPLACEMENT']
@@ -624,6 +613,18 @@ export async function PATCH(req: NextRequest) {
           },
           { status: 409 }
         )
+      }
+      // حارس اكتمال المرفقات بعد جدول الانتقالات حتى تبقى أسبقية أخطائه
+      // (مثل التسجيل المؤجل) كما هي: الناقص لا يُعامل كمقدّم
+      // (PENDING/AWAITING_FEE) ولا يقفز لما بعد القبول بمنحة كاملة أو
+      // سداد؛ المصدر قبل القبول فقط حتى لا تُحجب سجلات نهائية قديمة،
+      // والمرفوض العائد للمراجعة يخضع للحارس نفسه. الرفض مستثنى.
+      const PRE_GATE_SOURCE = ['AWAITING_FEE', 'UNDER_REVIEW', 'PENDING', 'UPLOADING_DOCUMENTS', 'STAGED', 'DOCUMENTS_NEED_REPLACEMENT']
+      if (['UNDER_REVIEW', 'AWAITING_FEE', 'PENDING', 'SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED'].includes(status)
+        && (PRE_GATE_SOURCE.includes(String(app.status || ''))
+          || (status === 'UNDER_REVIEW' && app.status === 'REJECTED'))) {
+        const incompleteReview = await incompleteDocumentsResponse()
+        if (incompleteReview) return incompleteReview
       }
     }
 
