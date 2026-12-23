@@ -64,9 +64,39 @@ function readHint(part: string): ReadHint | undefined {
     return { topic: 'scholarships', operation: 'offers' }
 }
 
-function explicitParts(text: string): CampusRequestPlan {
-  const parts = normalize(text).split(/[؟?،,؛;]+|\s+و(?=(?:شو|ايش|كم|قديش|متى|كيف|بدي|هل|وين|ليش|اين|وبدي)\s)/)
+// Use one clause boundary policy across the planner and scoped readers.
+// A conjunction can introduce either an interrogative or an independently
+// meaningful noun-first request. Do not split every word starting with و:
+// the word may be a record noun, or a continuation of the same request.
+export function campusRequestParts(text: string): string[] {
+  const explicit = normalize(text).split(/[؟?،,؛;]+|\s+و(?=(?:شو|ايش|كم|قديش|كام|متى|متي|امتى|امتي|كيف|بدي|هل|وين|ليش|اين|وبدي)\s)/)
     .map(x => x.trim()).filter(Boolean)
+  const memo = new Map<string, string[]>()
+  const split = (part: string): string[] => {
+    const cached = memo.get(part)
+    if (cached) return cached
+    for (const match of part.matchAll(/\s+و(?=\S)/g)) {
+      const left = part.slice(0, match.index).trim()
+      const right = part.slice(match.index + match[0].length).trim()
+      if (!readHint(left) || !right) continue
+      // An independent right clause is recognized before committing the
+      // split; recurse to retain further clauses, in the original order.
+      const rest = split(right)
+      if (readHint(rest[0])) {
+        const result = [left, ...rest]
+        memo.set(part, result)
+        return result
+      }
+    }
+    const unsplit = [part]
+    memo.set(part, unsplit)
+    return unsplit
+  }
+  return explicit.flatMap(split)
+}
+
+function explicitParts(text: string): CampusRequestPlan {
+  const parts = campusRequestParts(text)
   const clauses: CampusRequestClause[] = []
   let complete = parts.length > 0
   for (const part of parts) {

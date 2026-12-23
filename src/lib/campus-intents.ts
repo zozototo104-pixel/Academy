@@ -1,3 +1,5 @@
+import { campusRequestParts } from './campus-request-plan'
+
 // The desk shortcuts and HTTP answers share the same ordered Arabic intents.
 // Specific phrases take precedence over
 // generic words like طلب and برنامج, while still offering other matches.
@@ -99,7 +101,7 @@ export function campusFinanceFocus(
     return 'invoice-and-plan'
   if (/^(?:في|هل في|هل هناك) رسوم (?:علي|عليا)(?:،)? حتى لو ما صدرت فاتور[ةه][؟?!. ]*$/.test(text))
     return 'plan'
-  if (/،|؛|[؟?].+|و(?:شو|ايش|كم|قديش|متى|متي|كيف|ليش|هل)\s|وال(?:منح|تقسيط|اقساط|محاضر|امتحان|شهاد|قبول|فاتور|خطة)/.test(text))
+  if (campusRequestParts(text).length > 1 || /،|؛|[؟?].+|و(?:شو|ايش|كم|قديش|متى|متي|كيف|ليش|هل)\s|وال(?:منح|تقسيط|اقساط|محاضر|امتحان|شهاد|قبول|فاتور|خطة)/.test(text))
     return undefined
   const bill = /فاتور|فواتير/.test(text)
   const plan = /خط[ةه] (?:ال)?رسوم|(?:باقي|متبقي|تبقى|ضايل|المتبقي).{0,20}الرسوم/.test(text)
@@ -127,7 +129,7 @@ export type CampusDirectorInquiry = 'procedure' | 'case' | 'booking' | 'recommen
 export function campusDirectorInquiry(question: string, previous?: string): CampusDirectorInquiry | undefined {
   const director = /(?:الدكتور محمد|دكتور محمد|مدير الأكاديمية|مكتب المدير)/
   const text = question.normalize('NFKC').replace(/[ً-ْـٰ]/g, '').trim()
-  if (/،|؛|[؟?].+|و(?:شو|ايش|كم|قديش|متى|متي|كيف|ليش|هل)\s/.test(text)) return undefined
+  if (campusRequestParts(text).length > 1 || /،|؛|[؟?].+|و(?:شو|ايش|كم|قديش|متى|متي|كيف|ليش|هل)\s/.test(text)) return undefined
   if ((director.test(text) || (previous && director.test(previous))) &&
       /تنفيذ|تنف[ّ]?ذ/.test(text) && /توصي[ةه]|حجز|موعد|اعتماد|موافق[ةه]/.test(text) &&
       /يعني|معناه|يدل|لحاله|لوحده|يعتبر/.test(text)) return 'procedure'

@@ -65,6 +65,19 @@ test('the common request plan orders requested sources, scopes refusal and inher
     const billAndLecture=await ask('كم قيمة الفاتورة ومتى محاضرتي؟')
     assert.deepEqual(plans,[['finance.invoices','lectures.schedule']])
     assert.match(billAndLecture,/مبلغ الفاتورة.*موعد المحاضرة/)
+    // Different clause orders must bind the very same readers even with
+    // a provider plan containing unrelated catalog data.
+    for (const [q, expected] of [
+      ['فاتورتي كم وامتى محاضرتي؟',['finance.invoices','lectures.schedule']],
+      ['امتى محاضرتي وفاتورتي كم؟',['lectures.schedule','finance.invoices']],
+      ['نسيت كلمة المرور وفاتورتي كم؟',['support.access_help','finance.invoices']],
+      ['فاتورتي كم ونسيت كلمة المرور؟',['finance.invoices','support.access_help']],
+    ]) {
+      const answer=await ask(q)
+      assert.deepEqual(plans,[expected])
+      assert.match(answer,/مبلغ الفاتورة/)
+      assert.match(answer,expected.some(t=>t==='lectures.schedule')?/موعد المحاضرة/:/استعادة كلمة المرور/)
+    }
     const study=await ask('كم باقي من خطة الدراسة؟')
     assert.deepEqual(plans,[['program.progress']])
     assert.match(study,/خطة الدراسة/)
