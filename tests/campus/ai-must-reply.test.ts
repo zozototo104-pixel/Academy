@@ -154,6 +154,9 @@ test('admin at reception and administration gets AI phrasing, not the numbers st
     assert.equal(adminReads,beforeMonitor,'navigation must not read unrelated aggregate records')
     assert.equal(monitor.hallId,'study-hall')
     assert.doesNotMatch(monitor.answer,/معاملات الإدارة غير متاحة|فاتورة/)
+    const noReport=await ask('reception','بدي أفتح قاعة المذاكرة بلا تقرير')
+    assert.equal(adminReads,beforeMonitor,'negated statistics do not trigger a reader')
+    assert.equal(noReport.source,'ai')
 
     adminAvailable=true
     const stats=await ask('reception','كم عدد الطلاب؟')

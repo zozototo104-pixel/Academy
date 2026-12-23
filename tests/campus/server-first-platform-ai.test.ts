@@ -113,7 +113,7 @@ test('unresolved card wording gets bounded source candidates, not a keyword answ
   expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
 })
 
-test('a requested source token is explicitly required among candidates and omission fails closed without retry',()=>{
+test('a known source remains required when another clause needs clarification, and omission fails closed without retry',()=>{
   const p=Bun.spawnSync([process.execPath,'-e',String.raw`
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
@@ -122,23 +122,18 @@ test('a requested source token is explicitly required among candidates and omiss
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       calls++
       const required=opts.history[0].text.match(/حقيقة invoice_status من مصدر رسمي: (\{\{F\d+\}\})/)
-      const candidate=opts.history[0].text.match(/حقيقة installment_status من مصدر رسمي: (\{\{F\d+\}\})/)
-      assert.ok(required&&candidate)
-      assert.match(opts.system,/الرموز اللازمة للشقوق الصريحة/)
-      assert.ok(opts.system.includes(required[1]))
-      assert.ok(!opts.system.includes(candidate[1]))
-      return 'من سجلك '+(omit?candidate[1]:required[1])
+      assert.ok(required)
+      assert.doesNotMatch(opts.history[0].text,/حقيقة installment_status/)
+      assert.match(opts.system,/استخدم كل رمز مطلوب/)
+      return omit?'من سجلك معلومة عامة بلا رمز':'من سجلك '+required[1]
     }}))
     const {composeCampusReply}=await import('./src/lib/campus-agent')
     const question='كم قيمة فاتورتي؟ وشو قصة الإجراء الثاني؟'
     const run=()=>composeCampusReply({desk:'finance-scholarships',question},
       {desk:'finance-scholarships',intent:'unknown',answer:'',actions:[]},undefined,
       {serverFirst:true,askerRole:'STUDENT',toolExecutor:async plan=>{
-        assert.ok(plan.tools.some(t=>t.name==='finance.invoices'))
-        return [
-          {type:'invoice_status',source:'official-finance-record',value:'قيمة أولى مؤكدة'},
-          {type:'installment_status',source:'official-installment-record',value:'قيمة اختيارية أخرى'}
-        ]
+        assert.deepEqual(plan.tools.map(t=>t.name),['finance.invoices'])
+        return [{type:'invoice_status',source:'official-finance-record',value:'قيمة أولى مؤكدة'}]
       }})
     const bad=await run()
     assert.equal(calls,1);assert.equal(bad.source,'records')
@@ -147,8 +142,44 @@ test('a requested source token is explicitly required among candidates and omiss
     const good=await run()
     assert.equal(calls,1);assert.equal(good.source,'ai')
     assert.match(good.answer,/قيمة أولى مؤكدة/);assert.doesNotMatch(good.answer,/قيمة اختيارية أخرى/)
+    assert.deepEqual(good.parts?.map(p=>p.outcome),['answer','clarify'])
   `],{cwd:process.cwd(),stderr:'pipe'})
   if(p.exitCode)throw new Error(p.stderr.toString())
   expect(p.exitCode).toBe(0)
   expect(p.stderr.toString()).toContain('token_rejected')
+})
+
+test('known operations in a compound question do not grant sibling reads for an unidentified clause',()=>{
+  const p=Bun.spawnSync([process.execPath,'-e',String.raw`
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>''}))
+    let calls=0
+    mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+      calls++
+      const tokens=[...opts.history[0].text.matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0])
+      return 'من السجل '+tokens.join('؛ ')
+    }}))
+    const {composeCampusReply}=await import('./src/lib/campus-agent')
+    for (const [question,tool,kind] of [
+      ['شو عروض المنح؟ وشو قصة الموضوع الثاني؟','scholarships.offers','scholarship_offer'],
+      ['بدي أعرف إعفائي؟ وشو قصة الموضوع الثاني؟','scholarships.status','scholarship_status'],
+      ['كم قيمة فاتورتي؟ وشو قصة الإجراء الثاني؟','finance.invoices','invoice_status'],
+      ['شو قسطي؟ وشو قصة الإجراء الثاني؟','finance.installments','installment_status'],
+      ['شو تقدمي؟ وشو قصة الموضوع الثاني؟','program.progress','program_progress'],
+      ['شو وحداتي؟ وشو قصة الموضوع الثاني؟','program.units','program_units'],
+    ]) {
+      calls=0
+      const desk=tool.startsWith('program.')?'academic-supervisor':'finance-scholarships'
+      const result=await composeCampusReply({desk,question},{desk,intent:'unknown',answer:'',actions:[]},undefined,{
+        serverFirst:true,askerRole:'STUDENT',toolExecutor:async plan=>{
+          assert.deepEqual(plan.tools.map(t=>t.name),[tool],question)
+          return [{type:kind,source:'official-record',value:'بيان مسجل من المصدر'}]
+        }})
+      assert.equal(calls,1,question);assert.equal(result.source,'ai',question)
+      assert.match(result.answer,/بيان مسجل من المصدر/)
+      assert.deepEqual(result.parts?.map(p=>p.outcome),['answer','clarify'],question)
+    }
+  `],{cwd:process.cwd(),stderr:'pipe'})
+  expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
 })

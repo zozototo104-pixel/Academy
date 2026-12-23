@@ -358,7 +358,8 @@ function mandatoryTools(query: Question, reply: Reply,
   // a request for unrelated operational counts. Actual record questions
   // retain the admin reader even if the legacy navigation intent matched.
   const intents = (reply.intent ?? '').split('+')
-  const monitorRecords = intents.includes('monitor') && /كم|قديش|عدد|احصا|إحصا|مجموع|حالة|حاله|وضع|تقرير|نشاط.*الطلاب/.test(query.question)
+  const monitorRecords = intents.includes('monitor') && campusRequestParts(query.question)
+    .filter(part=>!campusIsRefusal(part)).some(part=>/كم|قديش|عدد|احصا|إحصا|مجموع|حالة|حاله|وضع|تقرير|نشاط.*الطلاب/.test(part))
   if (askerRole === 'ADMIN' && (monitorRecords ||
       intents.includes('admin-payments') ||
       (intents.includes('staff') && reply.desk === 'administration' &&
@@ -483,10 +484,25 @@ function asksOwnAccountState(text:string):boolean {
  */
 function serverCardReadPlan(query: Question, reply: Reply,
   representation: ReturnType<typeof semanticRepresentation>,
-  askerRole?: string | null): { plan: CampusSemanticPlan; candidates: boolean; requiredTools?: CampusToolName[] } {
+  askerRole?: string | null): { plan: CampusSemanticPlan; candidates: boolean; requiredTools?: CampusToolName[]; unresolved?: boolean } {
+  const parts=campusRequestParts(query.question).filter(part=>!campusIsRefusal(part))
+  const unresolvedCompound=!representation.request.complete&&parts.length>1
+  if(unresolvedCompound){
+    // Each positive clause authorizes only its own named readers. An
+    // unnamed second clause is a clarification, not permission to read
+    // every sibling operation in the first clause's service.
+    const scoped=parts.map(part=>{
+      const partQuery={...query,question:part}
+      const partReply={...reply,intent:'unknown'}
+      const partRepresentation=semanticRepresentation(partQuery,partReply,[])
+      return mandatoryTools(partQuery,partReply,partRepresentation,askerRole)
+        .filter(tool=>!representation.excluded.includes(toolDomain(tool.name))&&!representation.excluded.includes(tool.name))
+    })
+    const tools=scoped.flat().filter((tool,index,all)=>all.findIndex(t=>t.name===tool.name&&t.ordinal===tool.ordinal)===index).slice(0,12)
+    if(tools.length)return {plan:{tools,excluded:representation.excluded},candidates:false,unresolved:scoped.some(partTools=>!partTools.length)}
+  }
   const explicit=mandatoryTools(query,reply,representation,askerRole)
-  const unresolvedCompound=!representation.request.complete&&campusRequestParts(query.question).length>1
-  if (explicit.length && !unresolvedCompound) return {plan:{tools:explicit,excluded:representation.excluded},candidates:false}
+  if (explicit.length) return {plan:{tools:explicit,excluded:representation.excluded},candidates:false}
   // A general policy/account question already has a session-bound
   // source; do not fetch the employee's entire catalogue or ledger.
   if (!explicit.length && (asksOwnAccountState(query.question)||['mode','staff','monitor'].includes(reply.intent??'')) &&
@@ -495,13 +511,8 @@ function serverCardReadPlan(query: Question, reply: Reply,
     return {plan:{tools:[{name:'account.context'}],excluded:representation.excluded},candidates:false}
   const card=CAMPUS_STAFF_DATA_MAP.find(entry=>entry.desk===reply.desk) ??
     CAMPUS_STAFF_DATA_MAP.find(entry=>entry.desk===query.desk)
-  // Keep known requests even when another clause is unresolved, and
-  // consider other readers for that same named domain from its card.
-  // No broad expansion to unrelated academic/personal records.
-  const domains=new Set(explicit.map(tool=>toolDomain(tool.name)))
-  const cardNames=explicit.length
-    ? CAMPUS_STAFF_DATA_MAP.flatMap(entry=>entry.tools.filter(name=>domains.has(toolDomain(name))))
-    : card?.tools??[]
+  // Only genuinely unscoped questions can use a bounded employee card.
+  const cardNames=card?.tools??[]
   const candidates=cardNames.filter((name):name is CampusToolName=>
     (CAMPUS_TOOL_NAMES as readonly string[]).includes(name) &&
     staffCardAllowsCandidate(name,askerRole) &&
@@ -2252,6 +2263,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       const cardPlan=options.serverFirst?serverCardReadPlan(query,reply,representation,askerRole):undefined
       cardCandidates=cardPlan?.candidates??false
       requiredCandidateTools=cardPlan?.requiredTools??[]
+      if(cardPlan?.unresolved)mixedSourceParts.push({outcome:'clarify',answer:'وضّح لي الجزء الآخر من سؤالك حتى أقرأ سجله الصحيح.'})
       let semanticPlan: CampusSemanticPlan | undefined = cardPlan?.plan
       for (let plannerAttempt = 0; plannerAttempt < 2 && !semanticPlan; plannerAttempt++) {
         if (Date.now() >= deadlineMs) break
@@ -2297,7 +2309,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       // An unsupported ordinal is genuine ambiguity about which exam:
       // mandatory exam tools must not resurrect the invented target.
       const unsupportedOrdinal = semanticPlan.unsupportedOrdinal
-      const mandatory = mandatoryTools(query, reply, representation, askerRole)
+      const mandatory = (cardPlan?.plan.tools??mandatoryTools(query, reply, representation, askerRole))
         .filter(tool => !(unsupportedOrdinal &&
           toolDomain(tool.name) === 'exams'))
       if (mandatory.length) {
@@ -2545,7 +2557,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
           else grouped.set(key,{outcome:failure.outcome!,answer:failure.value})
         }
         if(grouped.size<CAMPUS_REPLY_PARTS_LIMIT) {
-          mixedSourceParts=[...grouped.values()]
+          mixedSourceParts=[...mixedSourceParts,...grouped.values()]
           const blocked=new Set(failures.map(f=>f.value.trim()))
           const indexes=facts.map((fact,i)=>blocked.has(fact)?-1:i).filter(i=>i>=0)
           facts=indexes.map(i=>facts[i]);factTypes=indexes.map(i=>factTypes[i])
