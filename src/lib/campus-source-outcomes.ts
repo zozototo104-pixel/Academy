@@ -38,7 +38,7 @@ export async function readCampusFactSection(
   try {
     return await read()
   } catch {
-    return [{ type: 'record_source_unavailable', source: 'official-' + source + '-status',
+    return [{ type: 'record_source_unavailable', outcome:'unavailable', source: 'official-' + source + '-status',
       value: 'تعذّرت قراءة ' + sourceLabels[source] + ' الآن؛ لا أقدر أؤكد حالته من السجل.' }]
   }
 }

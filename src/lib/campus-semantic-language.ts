@@ -83,7 +83,7 @@ const vocabulary = {
   COMPLETE: 'كامل مكتمل اكمل ناقص نواقص',
   RESPONSE: 'رد جواب ردود',
   PRIVATE: 'خاص شخصي',
-  GENERAL: 'عام عامه متاح متاحه',
+  GENERAL: 'عام عامه متاح متاحه متوفر متوفره معروض معروضه مطروح مطروحه عروض عندكم',
 } as const
 
 type Lexeme = keyof typeof vocabulary

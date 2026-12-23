@@ -38,6 +38,15 @@ export function isCampusReferenceOnly(question: string): boolean {
     /^(?:و?طيب )?و?(?:كم|قديش|كام|بكم)(?: (?:باقي|ضايل|متبقي|المتبقي|تبقى|بقي|علي|عليا))* (?:منها|منه|عليها|عليه)[ ؟?!.]*$/.test(text)
 }
 
+/** Independent scope evidence for the same service. These are reader
+ * permissions/hints, never an answer or a choice of someone else's ID. */
+export function campusScholarshipScopes(text:string) {
+  const normalized=normalize(text)
+  const personal=/منحتي|اعفائي|طلب (?:ال)?اعفاء|قائم[هة] انتظاري|اعفاء فاتورتي/.test(normalized)
+  const availability=/(?:متاح|متوفر|مفتوح|معروض|مطروح|عامه|عروض|عندكم|في منح)|(?:^|\s)(?:ال)?منح(?:$|\s)/.test(normalized)
+  return {personal,public:terms.scholarships.test(normalized)&&availability}
+}
+
 function readHint(part: string): ReadHint | undefined {
   if (/(?:كلم[هة] (?:المرور|السر)|باسورد|باسوورد)/.test(part) &&
       /نسيت|ناسي|استعاد|ارجع|استرجع|اغير|ما بتذكر/.test(part))
@@ -68,12 +77,14 @@ function readHint(part: string): ReadHint | undefined {
   if ((terms.admissions.test(part) || /قبولي/.test(part)) &&
       (/(?:وثائقي|مستنداتي|اوراقي|قبولي)/.test(part) ||
        (personal.test(part) && status.test(part)))) return { topic: 'admissions', operation: 'status' }
-  if (/(?:المنح|منح) (?:المتاحه|المفتوحه|المعروضه|العامه|متاحه|مفتوحه|عامه)(?: حاليا)?$/.test(part))
-    return { topic: 'scholarships', operation: 'offers' }
-  // This identifies the requested personal record, not the answer or
-  // whether future fees are covered. An authorized reader decides that.
-  if (/منحتي|اعفائي|طلب (?:ال)?اعفاء|قائم[هة] انتظاري/.test(part))
-    return {topic:'scholarships',operation:'status'}
+  // Public availability and a person's entitlement are independent
+  // dimensions. A declarative noun need not follow an interrogative.
+  // If both scopes occur in an unsplittable clause, keep it unresolved
+  // for the server's bounded card candidates rather than select one.
+  const {personal:ownGrant,public:publicGrant}=campusScholarshipScopes(part)
+  if (ownGrant && publicGrant) return undefined
+  if (publicGrant) return {topic:'scholarships',operation:'offers'}
+  if (ownGrant) return {topic:'scholarships',operation:'status'}
 }
 
 // Use one clause boundary policy across the planner and scoped readers.

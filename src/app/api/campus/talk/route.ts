@@ -1,7 +1,7 @@
 import { passwordRecoverySteps, registrationStepsFor } from '@/lib/campus-procedures'
 import { campusRequestParts, campusRequestPlan, isCampusReferenceOnly, isUnscopedCampusRemainder } from '@/lib/campus-request-plan'
 import { projectCampusLanguage } from '@/lib/campus-semantic-language'
-import type { CampusReplyOutcome } from '@/lib/campus-dialogue-contract'
+import { isCampusReplyOutcome, type CampusReplyOutcome } from '@/lib/campus-dialogue-contract'
 import { campusCohortLaunchFact } from '@/lib/campus-cohort-launch'
 import { readCampusFactSection, safeCampusSourceResult } from '@/lib/campus-source-outcomes'
 import { campusDirectorInquiry, campusFinanceFocus } from '@/lib/campus-intents'
@@ -675,8 +675,8 @@ export async function POST(request: NextRequest) {
       : visible
     // Explicit outcome is orthogonal to answer source; older composed
     // replies always fall back to unavailable when AI phrasing failed.
-    const outcome: CampusReplyOutcome = 'outcome' in result && result.outcome === 'clarify'
-      ? 'clarify' : result.source === 'ai' ? 'answer' : 'unavailable'
+    const outcome: CampusReplyOutcome = 'outcome' in result && isCampusReplyOutcome(result.outcome)
+      ? result.outcome : result.source === 'ai' ? 'answer' : 'unavailable'
     const response = financeAccessDenied ? { ...withProcedure, outcome,
       actions: withProcedure.actions?.filter(action =>
         !/[?&](?:tab|section)=payments(?:[&#]|$)|^\/payments(?:[/?#]|$)/.test(action.href) &&
