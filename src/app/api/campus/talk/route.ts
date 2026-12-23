@@ -76,7 +76,11 @@ export async function POST(request: NextRequest) {
       : sessionUser.role === 'STUDENT' && sessionUser.emailVerifiedAt && sessionUser.email?.trim() ? 'STUDENT'
       : sessionUser.role === 'VISITOR' && sessionUser.emailVerifiedAt ? 'VISITOR'
       : 'UNVERIFIED'
-    const configuredDesk = await deskProfile(query.desk).catch(()=>({ai:false}))
+    const voice=body.voice===true?await import('@/lib/campus-access').then(m=>m.voicePermission()):null
+    if (body.voice === true && !voice) {
+      return NextResponse.json({error:'الصوت الحي غير مفعّل لحسابك.'},{status:403,headers})
+    }
+    const configuredDesk = await deskProfile(query.desk).catch(()=>undefined)
     let sharedUnderstanding: Awaited<ReturnType<typeof import('@/lib/campus-shared-understanding').selectCampusSharedUnderstanding>>|undefined
     if(configuredDesk===undefined||configuredDesk.ai===true){
       const [{selectCampusSharedUnderstanding},{textAiComplete}]=await Promise.all([
@@ -89,10 +93,6 @@ export async function POST(request: NextRequest) {
     if((configuredDesk===undefined||configuredDesk.ai===true)&&!sharedUnderstanding?.clauseDecisions.length){
       return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'unavailable',
         answer:'تعذّر فهم سؤالك بالذكاء الآن، فلم أقرأ أي سجل. أعد المحاولة بعد قليل.',actions:[]},{headers})
-    }
-    const voice=body.voice===true?await import('@/lib/campus-access').then(m=>m.voicePermission()):null
-    if (body.voice === true && !voice) {
-      return NextResponse.json({error:'الصوت الحي غير مفعّل لحسابك.'},{status:403,headers})
     }
     let readBinding:CampusReadBinding|undefined
     const { context, reply: baseReply, minimalBinding } = await supervisorRecords(request,query,previous,
@@ -162,7 +162,15 @@ export async function POST(request: NextRequest) {
           nominalCompound:w.segment.state==='compound-clarify',
           desk:query.desk,
         }))
-        const fallbackRequests=requests.filter(r=>r.unresolved&&!indexSelectionLists.has(r.index)&&!indexBlocked.has(r.index))
+        const aiEnabled=configuredDesk===undefined||configuredDesk.ai===true
+        if(aiEnabled){
+          for(const work of probe.work){
+            const index=(work.segment.sourceIndex??work.segment.index)+1
+            if(work.segment.state!=='excluded'&&!indexSelectionLists.has(index)&&!indexBlocked.has(index))
+              indexBlocked.set(index,'clarify')
+          }
+        }
+        const fallbackRequests=aiEnabled?[]:requests.filter(r=>r.unresolved&&!indexSelectionLists.has(r.index)&&!indexBlocked.has(r.index))
         const fallback=await import('@/lib/campus-semantic-fallback')
         const selected=fallback.selectCampusSemanticFallback(fallbackRequests.filter(r=>!r.nominalCompound),role,names)
         const selectedFields=new Map<string,string>()
@@ -170,7 +178,7 @@ export async function POST(request: NextRequest) {
         const alternatives=new Map<string,readonly import('@/lib/campus-agent').CampusToolName[]>()
         if(publicRole){
           const remaining=fallbackRequests.filter(r=>!selected.has(r.operationText))
-          if(remaining.length&&(configuredDesk===undefined||configuredDesk.ai===true)){
+          if(remaining.length&&!aiEnabled){
             const publicMeaning=await import('@/lib/campus-public-meaning')
             for(const [part,tools] of publicMeaning.selectCampusPublicAlternatives(remaining,role,names))alternatives.set(part,tools)
             const meaning=publicMeaning.selectCampusPublicMeaning(remaining.filter(r=>!alternatives.has(r.operationText)),role,names)
@@ -329,10 +337,6 @@ export async function POST(request: NextRequest) {
     // Every speaking desk now reads its official card before invoking the
     // single existing platform AI service.
     const serverFirst = true
-    const safeLanguage=serverFirst?projectCampusLanguage(query.question,privateValues):undefined
-    if (safeLanguage?.parts.length && safeLanguage.parts.every(part=>part.symbols.includes('PROTECTED')))
-      return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
-        answer:'لخصوصيتك لا تكتب رقمًا شخصيًا أو بيانات دخول هنا. حدّد المعلومة التي تريد معرفتها من سجلك فقط.',actions:[]},{headers})
     // The official reader implementation has a single owner. Each invocation
     // receives its own question, target metadata and action accumulator; a
     // compound request must never mutate a sibling's question or actions.

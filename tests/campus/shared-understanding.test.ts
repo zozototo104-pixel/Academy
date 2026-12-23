@@ -148,6 +148,33 @@ describe('shared campus understanding brain', () => {
       ['كم فاتورتي؟', 'finance.invoices'],
     ])
   })
+  test('explicit student services are in the AI catalog and selectable', async () => {
+    for (const service of ['exams.attempts', 'exams.appeal_eligibility', 'training.plan', 'academic-record.transcript']) {
+      const seen: string[] = []
+      const result = await selectCampusSharedUnderstanding(
+        [{ index: 1, operationText: 'شو وضعي؟' }], 'STUDENT',
+        completeWith([{ index: 1, text: 'شو وضعي؟', polarity: 'positive', owner: 'self', service, confidence: 0.9 }], seen),
+      )
+      expect(seen[0]).toContain(service)
+      expect(result.selections.get(1)).toBe(service as never)
+    }
+  })
+  test('AI selection cannot override a deterministic excluded or ambiguous segment', async () => {
+    const { planCampusOrderedRequest } = await import('@/lib/campus-ordered-request')
+    const question = 'ما تعرض فاتورتي'
+    const context: Parameters<typeof planCampusOrderedRequest>[1] = { role: 'STUDENT', name: null, programs: [], cards: [] }
+    const binding = { actorId: 'owner', role: 'STUDENT', enrolled: [], admissions: [], publicProgramIds: [] }
+    for (const state of ['excluded', 'clarify'] as const) {
+      const plan = planCampusOrderedRequest({ desk: 'finance-scholarships', question }, context, binding, Date.now() + 10000, undefined, {
+        indexSelectionLists: new Map([[1, ['finance.invoices']]]),
+        verifiedSegments: [{ index: 0, start: 0, end: question.length, state, evidence: [state === 'excluded' ? 'refusal' : 'ambiguous-target'] }],
+      })
+      if (!plan || plan.overflow) throw new Error('no plan')
+      expect(plan.clauses[0].state).toBe(state === 'excluded' ? 'excluded' : 'clarify')
+      expect(plan.invocations.size).toBe(0)
+      plan.registry.dispose()
+    }
+  })
   test('merged unresolved run keeps sourceIndex so two selected fields stay with their clauses', async () => {
     const { planCampusOrderedRequest } = await import('@/lib/campus-ordered-request')
     const parts = ['لو أنا جديد', 'وين أبلش؟', 'شو وصلنا من الصبح؟', 'شو رجع من الورق اليوم؟']

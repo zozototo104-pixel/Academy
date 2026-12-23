@@ -2760,17 +2760,17 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     // masked fact tokens restored locally and never reach the provider.
     // Only an authorized excerpt fact may be explained; a locked, empty
     // or unreadable library result is stated as-is, never explained.
-    const maskedQuestion = typedFacts?.some(f => f.source === 'campus-today') && agendaIntent(text,previous ? [previous] : options.history) === 'refresh'
+    const questionInstruction = typedFacts?.some(f => f.source === 'campus-today') && agendaIntent(text,previous ? [previous] : options.history) === 'refresh'
       ? 'أعد عرض الحالة الحالية للتذكيرات من القراءة الجديدة فقط ولا تفترض ما تغير.'
       : libraryLocked
-      ? 'اذكر حجب مساعدة المكتبة كما في الحقائق المقنعة دون بحث أو شرح أي مادة، وأجب عن بقية أجزاء السؤال من حقائقها فقط.'
+      ? 'اذكر حجب مساعدة المكتبة كما في الحقائق دون بحث أو شرح أي مادة، وأجب عن بقية أجزاء السؤال من حقائقها فقط.'
       : libraryExcerpt
-        ? 'اشرح مفهوم المادة المطابقة من المقتطف المصرح في الحقائق المقنعة فقط بمثال تطبيقي وسؤال للفهم، دون تخمين عنوانها أو محتوى خارج المقتطف.'
+        ? 'اشرح مفهوم المادة المطابقة من المقتطف المصرح في الحقائق فقط بمثال تطبيقي وسؤال للفهم، دون تخمين عنوانها أو محتوى خارج المقتطف.'
         : reply.intent === 'lesson' && libraryFacts.length
-          ? 'اعرض نتيجة المكتبة كما في الحقائق المقنعة واسأل أي جزء أو وحدة يقصد السائل، دون شرح محتوى غير موجود في الحقائق.'
+          ? 'اعرض نتيجة المكتبة كما في الحقائق واسأل أي جزء أو وحدة يقصد السائل، دون شرح محتوى غير موجود في الحقائق.'
           : reply.intent === 'lesson' && !libraryExcluded
             ? 'اسأل أي وحدة يقصد السائل قبل الشرح، واطلب تحديد الفصل.'
-            : publicTopics(text,topic) + ' · صغ جوابًا مباشرًا يضع البيان الموثق في موضعه من دون تخمين محتواه.'
+            : 'صغ جوابًا مباشرًا يضع البيان الموثق في موضعه من دون تخمين محتواه.'
     // The general platform prompt carries a program catalog and tells the
     // model not to show internal codes — both fight the masked-token
     // contract and bloat a private/staff status reply. Only public-topic
@@ -2794,7 +2794,6 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     const system = (catalog ? buildPlatformAgentSystem(agent, catalog) + '\n' : '') + [
       'أنت في مقر الأكاديمية في مكتب ' + office.role + ' ومهمتك ' + office.specialty + '.',
       responsibilities[reply.desk],
-      ...(options.serverFirst && identityCode ? ['سياق الجلسة الموثق برموز فقط: '+(waitingStudent?'waiting-student؛ ':'')+identityCode]:[]),
       'مهمتك الوحيدة: صياغة جواب واحد طبيعي هو الرد الظاهر الوحيد للسائل، مربوط بسؤاله هو وببيانات المنصة وحسابه هو كما في الحقائق المزودة.',
       'جاوب على أجزاء السؤال فقط وبترتيبها، واحترم النفي إن وجد، وابدأ بالجواب مباشرة بلا تقديم نفسك وبلا عنوان برنامج وبلا عناوين مثل شرح إضافي أو من إدارة المكتب.',
       ...(mixedSourceParts.length?['هناك أجزاء تعذّرت أو لم يُسمح بقراءتها. الخادم يعرض نتيجتها الصريحة مستقلًا. صغ جوابًا فقط للحقائق المرفقة، ولا تدّعِ نجاح بقية الأجزاء.']:[]),
@@ -2837,11 +2836,10 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
           system: system + (cardCandidates ? (required.length?'\nالرموز اللازمة للشقوق الصريحة، استخدم كلًا منها مرة واحدة: '+required.join(' ')+'؛ بقية الرموز اختيارية حسب السؤال.':'\nاختر الرموز المناسبة مرة واحدة فقط، أو استوضح بوضوح.') : '\nالرموز المطلوبة كلها مرة واحدة: ' + required.join(' ')) +
             (prior ? '\nموضوع السؤال السابق فقط: ' + prior : '') +
             (attempt ? '\nمحاولة ثانية: التزم حرفيًا بالحقائق والرموز، جواب أقصر، بلا أي رقم أو رابط أو عنوان.' : ''),
-          history: [{ role: 'user', text: 'سؤال السائل: ' + maskedQuestion +
-            (options.serverFirst ? '\nترتيب المعاني الآمن للسؤال (UNKNOWN يعني كلامًا لم يُنقل، لا تخمّنه): ' +
-              JSON.stringify(projectCampusLanguage(query.question, privateValues)) +
-              (previous ? '\nسياق المتابعة الآمن: ' + JSON.stringify(projectCampusLanguage(previous, privateValues)) : '') : '') +
-            '\n\nحقائق سجله والمنصة (مقنّعة):\n' + masked }],
+          history: [{ role: 'user', text: 'سؤال السائل كاملًا كما كتبه: ' + query.question +
+            (previous ? '\nسؤاله السابق كاملًا: ' + previous : '') +
+            '\nتوجيه الصياغة: ' + questionInstruction +
+            '\n\nحقائق سجله والمنصة الرسمية:\n' + masked }],
           purpose: 'CHAT', taskLevel: 'GENERAL',
           preserveDbSettingsConnectionError: true,
           // Provider use follows Haris's admin-panel settings only, via
@@ -2864,10 +2862,11 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       // approximate count («ما يقارب 0 طالب») is likewise invented —
       // known counts live inside the masked record facts.
       const checkedProse=validateCampusMaskedProse(composed,{
-        signedIn,identityRole,hasIdentity:!!identity,identityPrograms,privateValues,wide,
-        // Only published procedure text licenses prose numbers/currency;
-        // bound units and aggregated catalogue text never do.
-        sourcedText:topic+' '+facts.filter((_,i)=>factComposition[i]==='public-procedure').join(' '),
+        signedIn,identityRole,hasIdentity:!!identity,identityPrograms,
+        privateValues:privateValues.filter(value=>!query.question.includes(value)&&!(previous??'').includes(value)),wide,
+        // Published procedure text and the asker's own exact words license
+        // echoing their numbers; bound units never license a new number.
+        sourcedText:topic+' '+query.question+' '+(previous??'')+' '+facts.filter((_,i)=>factComposition[i]==='public-procedure').join(' '),
         publicProcedure:factComposition.includes('public-procedure'),
         requireLessonClarification:reply.intent==='lesson'&&!libraryFacts.length&&!libraryExcluded,
       })
@@ -3054,8 +3053,9 @@ export async function composeCampusVerifiedClauses(
         /شرح إضافي|من إدارة المكتب|كما سبق|كما ذكرت|كما قلنا|الجزء (?:السابق|التالي|الأول|الثاني)|انظر (?:أعلاه|أدناه)/.test(prose))return false
       return validateCampusMaskedProse(text,{
         signedIn:!!options.askerRole&&options.askerRole!=='GUEST',identityRole:options.askerRole,
-        hasIdentity:true,identityPrograms:clause.identityPrograms,privateValues:options.privateValues,
-        wide:false,sourcedText:publicText,requireLessonClarification:false,publicProcedure:!!publicText,
+        hasIdentity:true,identityPrograms:clause.identityPrograms,
+        privateValues:options.privateValues.filter(value=>!clause.question.includes(value)),
+        wide:false,sourcedText:publicText+' '+clause.question,requireLessonClarification:false,publicProcedure:!!publicText,
       }).valid
     }
     const generate=async(target:readonly CampusClauseSlots[])=>{

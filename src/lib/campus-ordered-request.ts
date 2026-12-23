@@ -99,7 +99,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
       // service choice may therefore replace a deterministic resolved
       // operation, while excluded clauses and server scope/permission
       // checks below remain authoritative.
-      if(aiChosen&&(segment.state==='resolved'||aiList?.length)&&boundPilot.has(aiChosen))
+      if(aiChosen&&(segment.state==='resolved'||plain||nominal)&&boundPilot.has(aiChosen))
         return {...segment,state:'resolved' as const,topic:aiChosen.split('.')[0],operation:aiChosen}
       if(!plain&&!nominal)return segment
       const text=campusRequestSegmentText(query.question,segment,names)

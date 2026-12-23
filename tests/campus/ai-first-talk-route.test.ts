@@ -54,6 +54,7 @@ test('talk route order is session, AI understanding of original text, authorized
         events.push('understand')
         const input = JSON.parse(opts.history[0].text)
         assert.equal(input.question, currentQuestion)
+        if (currentPrevious) assert.equal(input.previous, currentPrevious)
         assert.ok(payload.includes(currentQuestion), 'original text must reach understanding unchanged')
         assert.ok(!payload.includes('owner@example.test'))
         assert.ok(!('actorId' in input) && !('programId' in input))
@@ -71,9 +72,11 @@ test('talk route order is session, AI understanding of original text, authorized
     }}))
     const { POST } = await import('./src/app/api/campus/talk/route')
     let currentQuestion = ''
+    let currentPrevious = undefined
     const desks = ['reception','admissions-officer','finance-scholarships','academic-supervisor','advisor','lecturer','exams-appeals','research','administration','support']
     const ask = async (desk, question, previous) => {
       currentQuestion = question
+      currentPrevious = previous
       events.length = 0
       const response = await POST(new Request('http://localhost/api/campus/talk', {
         method:'POST', headers:{'content-type':'application/json'},

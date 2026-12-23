@@ -43,6 +43,8 @@ function allowedTools(role: string): CampusToolName[] {
     if (tool === 'director.case') return ['STUDENT', 'VISITOR', 'SUPERVISOR'].includes(role)
     if (tool === 'today.tasks') return ['STUDENT', 'ADMIN', 'SUPERVISOR'].includes(role)
     if (tool === 'library.search' || tool === 'library.explain') return role !== 'GUEST'
+    if (['exams.attempts', 'exams.appeal_eligibility', 'training.plan', 'academic-record.transcript'].includes(tool))
+      return role === 'STUDENT'
     return staffCardAllowsCandidate(tool, role)
   })
 }
@@ -110,6 +112,7 @@ export async function selectCampusSharedUnderstanding(
     'أعد JSON فقط بالشكل {"decisions":[{"index":1,"text":"نص البند حرفيًا","polarity":"positive","owner":"self","service":"finance.invoices","confidence":0.9}]}. index هو رقم البند المرسل، وtext يحدد موضع البند داخل السؤال الكامل.',
     'شخصية الموظف الحالي: ' + JSON.stringify((() => { const e = CAMPUS_STAFF_DATA_MAP.find(x => x.desk === prepared[0]?.desk); return e ? { desk: e.desk, roleAr: e.roleAr, specialtyAr: e.specialtyAr } : null })()),
     'مسؤوليات المكتب الحالي: ' + String(responsibilities[prepared[0]?.desk as keyof typeof responsibilities] ?? ''),
+    ...(deskInstructions?.trim() ? ['تعليمات شخصية المكتب من الإدارة: ' + deskInstructions.trim()] : []),
     'قائمة الخدمات: ' + JSON.stringify(serviceCatalog(role, prepared[0]?.desk)),
   ].join('\n')
   let raw = ''
@@ -124,7 +127,7 @@ export async function selectCampusSharedUnderstanding(
         clauses: prepared.map(({ index, operationText }) => ({ index, text: operationText })),
       }) }],
       temperature: 0,
-      maxOutputTokens: 500,
+      maxOutputTokens: 800,
       json: true,
       purpose: 'CHAT',
       taskLevel: 'GENERAL',
@@ -134,7 +137,11 @@ export async function selectCampusSharedUnderstanding(
   } catch { return { selections, fields, blocked, clauseDecisions } }
   const decisions = parseDecisions(raw)
   if (!decisions) return { selections, fields, blocked, clauseDecisions }
-  const seenDecisionKeys = new Set<string>()
+  const seenDecisionKeys = new Map<string, number>()
+  const normalizeDecisionText = (value: string) => value.normalize('NFKC').replace(/[أإآٱ]/g, 'ا')
+    .replace(/[ً-ْـٰ]/g, '').replace(/ة/g, 'ه').replace(/\s+/g, ' ').trim()
+  const sourceText = normalizeDecisionText([context?.previous, context?.question,
+    ...prepared.map(request => request.operationText)].filter(Boolean).join(' '))
   for (const decision of decisions) {
     const request = prepared.find(item => item.index === decision?.index)
     if (!request) continue
@@ -144,14 +151,16 @@ export async function selectCampusSharedUnderstanding(
       if (!selections.has(request.index)) blocked.set(request.index, state)
       clauseDecisions.push({ index: request.index, text, blocked: state })
     }
-    if (seenDecisionKeys.has(decisionKey)) {
+    const occurrences = normalizeDecisionText(text) ? sourceText.split(normalizeDecisionText(text)).length - 1 : 0
+    const seenCount = seenDecisionKeys.get(decisionKey) ?? 0
+    if (!occurrences || seenCount >= occurrences) {
       selections.delete(request.index); fields.delete(request.index); blocked.set(request.index, 'clarify')
       for (let i = clauseDecisions.length - 1; i >= 0; i--)
         if (clauseDecisions[i].index === request.index && clauseDecisions[i].text === text) clauseDecisions.splice(i, 1)
       clauseDecisions.push({ index: request.index, text, blocked: 'clarify' })
       continue
     }
-    seenDecisionKeys.add(decisionKey)
+    seenDecisionKeys.set(decisionKey, seenCount + 1)
     if (!decision || typeof decision !== 'object' || Object.keys(decision).some(k => !['index','text','polarity','owner','service','field','confidence'].includes(k))) { block('clarify'); continue }
     if (decision.polarity !== 'positive') { block(decision.polarity === 'negative' ? 'excluded' : 'clarify'); continue }
     if (!['self', 'public'].includes(decision.owner)) { block(decision.owner === 'other' ? 'excluded' : 'clarify'); continue }
