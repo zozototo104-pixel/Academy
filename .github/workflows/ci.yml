@@ -142,6 +142,19 @@ jobs:
         run: ACADEMY_AUDIT_TEST_DB="${ACADEMY_AUDIT_TEST_DB}?options=-c%20TimeZone%3DAsia%2FGaza" bun test tests/academic/thesis-workflow.pg.test.ts -t "partial OCR never counts"
       - name: Test admission and invoice atomicity
         run: bun test tests/admissions/admission-fee-atomicity.pg.test.ts
+      - name: Verify calendar-day admission counts in isolated PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE academy_audit_daily_admissions'
+          export DATABASE_URL="${DATABASE_URL%/*}/academy_audit_daily_admissions"
+          export DIRECT_URL="$DATABASE_URL"
+          bunx prisma migrate deploy
+          for zone in UTC Asia%2FGaza; do
+            ACADEMY_ADMIN_DAILY_TEST_DB="$DATABASE_URL?options=-c%20TimeZone%3D$zone" \
+              bun test --isolate tests/campus/admin-admission-daily.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/admin-daily-$zone.txt"
+            grep -Eq '^[[:space:]]*2 pass[[:space:]]*$' "$RUNNER_TEMP/admin-daily-$zone.txt"
+          done
       - name: Test outbox transactions, scan and stage leases, and upload recovery
         run: bun test tests/notifications/outbox-transaction.pg.test.ts
       - name: Verify actual research mail transport against isolated loopback SMTP sink

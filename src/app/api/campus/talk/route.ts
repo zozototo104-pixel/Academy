@@ -98,18 +98,36 @@ export async function POST(request: NextRequest) {
     // Known/refused/ambiguous-target clauses retain the deterministic
     // plan, and every chosen service still passes the same bound registry.
     if(readBinding&&!minimalBinding&&!inheritedBoundTopic&&!ambiguousFollowUp&&!isCampusReferenceOnly(query.question)&&
-      (!orderedPlan||!orderedPlan.overflow&&orderedPlan.work.some(w=>w.segment.state==='clarify'&&w.segment.evidence.includes('unresolved')))){
+      (!orderedPlan||!orderedPlan.overflow&&orderedPlan.work.some(w=>w.segment.state==='clarify'&&w.segment.evidence.includes('unresolved')||['GUEST','VISITOR'].includes(context.role??'GUEST')&&w.segment.state==='compound-clarify'&&w.segment.evidence.includes('compound-unresolved')))){
       const probe=orderedPlan??planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{includeUnresolved:true})
       if(probe&&!probe.overflow){
-        const requests=probe.work.filter(w=>w.segment.state==='clarify'&&w.segment.evidence[0]==='unresolved'&&w.segment.evidence.every(e=>e==='unresolved'||e==='context-unit'))
-          .map(w=>({index:w.segment.index+1,operationText:w.text.operation,contextUnit:w.segment.evidence.includes('context-unit'),desk:query.desk}))
+        const publicRole=['GUEST','VISITOR'].includes(context.role??'GUEST')
+        const requests=probe.work.filter(w=>w.segment.state==='clarify'&&w.segment.evidence[0]==='unresolved'&&w.segment.evidence.every(e=>e==='unresolved'||e==='context-unit')||
+          publicRole&&w.segment.state==='compound-clarify'&&w.segment.evidence.length===1&&w.segment.evidence[0]==='compound-unresolved')
+          .map(w=>({index:w.segment.index+1,operationText:w.text.operation,contextUnit:w.segment.evidence.includes('context-unit'),nominalCompound:w.segment.state==='compound-clarify',desk:query.desk}))
         if(requests.length){
           const names=[context.name,...context.programs.map(p=>p.title),...context.cards.map(c=>c.title)].filter((v):v is string=>!!v)
           const fallback=await import('@/lib/campus-semantic-fallback')
           const role=context.role??'GUEST'
-          if(fallback.campusSemanticFallbackCandidates(requests,role,names).length){
-            const selected=fallback.selectCampusSemanticFallback(requests,role,names)
-            const next=selected.size?planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:selected,verifiedSegments:probe.work.map(w=>w.segment)}):undefined
+          const selected=fallback.selectCampusSemanticFallback(requests.filter(r=>!r.nominalCompound),role,names)
+          const alternatives=new Map<string,readonly import('@/lib/campus-agent').CampusToolName[]>()
+          // For still-unresolved public speech acts use the same closed,
+          // local semantic fields. The configured model is called only
+          // after the official reader, by the existing reply composer.
+          if(['GUEST','VISITOR'].includes(role)){
+            const remaining=requests.filter(r=>!selected.has(r.operationText))
+            if(remaining.length){
+              const configured=await deskProfile(query.desk).catch(()=>({ai:false}))
+              if(configured===undefined||configured.ai===true){
+                const publicMeaning=await import('@/lib/campus-public-meaning')
+                for(const [part,tools] of publicMeaning.selectCampusPublicAlternatives(remaining,role,names))alternatives.set(part,tools)
+                const meaning=publicMeaning.selectCampusPublicMeaning(remaining.filter(r=>!alternatives.has(r.operationText)),role,names)
+                for(const [part,tool] of meaning)selected.set(part,tool)
+              }
+            }
+          }
+          if(selected.size||alternatives.size){
+            const next=planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:selected,alternatives,verifiedSegments:probe.work.map(w=>w.segment)})
             if(next&&!next.overflow&&JSON.stringify(next.work.map(w=>w.text.original))===JSON.stringify(probe.work.map(w=>w.text.original))){
               probe.registry.dispose()
               orderedPlan=next
@@ -1069,6 +1087,17 @@ export async function POST(request: NextRequest) {
           result.missing.length||!outcomes.length?'unavailable':outcomes.includes('answer')?'answer':
           outcomes.includes('unavailable')?'unavailable':outcomes.includes('denied')?'denied':outcomes.includes('clarify')?'clarify':'empty'
         const actions=result.results.flatMap(r=>operationActions.get(JSON.stringify(r.operation))??[])
+        // Candidate groups must have all been read in the same bound
+        // public scope. An unavailable alternative cannot silently turn
+        // the other source into the answer. No action or fact is emitted
+        // until one entire group has been selected by the same composer.
+        if(work.alternative){
+          const scopes=result.results.map(r=>orderedPlan.registry.verified(r.operation.scope))
+          const sameScope=scopes.length===2&&scopes.every(s=>s?.kind==='public'&&s.actorId===scopes[0]?.actorId&&s.programId===scopes[0]?.programId)
+          const complete=sameScope&&!result.missing.length&&result.results.every(r=>r.outcome==='answer'&&r.facts.length>0&&r.facts.every(f=>!f.outcome||f.outcome==='answer'))
+          return [{index:result.index,question:work.text.original,outcome:complete?'answer' as const:'clarify' as const,facts:[],actions:[],identityPrograms:[],
+            ...(complete?{alternatives:result.results.map(r=>({key:r.operation.tool,facts:r.facts,actions:[]}))}:{})}]
+        }
         const target= result.results[0]?.operation.scope
         const programId=target?orderedPlan.registry.verified(target)?.programId:undefined
         return [{index:result.index,question:work.text.original,outcome,facts,actions,

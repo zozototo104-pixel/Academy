@@ -239,3 +239,14 @@ test('contrast permits an independently resolved nominal or imperative and style
     expect(r.segments.at(-1)?.evidence).toContain('style-suffix')
   }
 })
+
+test('desire with negated complement cannot authorize any named source',()=>{
+ for(const q of ['بدي ما اقدم طلب التحاق','حابب ما افتح نموذج التسجيل','اريد عدم تقديم طلب','بدي ما اعرض طلباتي','بدي ما اعرف مواعيد محاضراتي','اريد عدم عرض فاتورتي','حابب ما اعرض علاماتي','انا بدي ما اقدم طلب','لو سمحت انا بدي ما افتح نموذج التسجيل','انا اريد ان لا تقدم الطلب','واحنا حابين ما نعرض الفاتورة']){
+  const result=campusRequestSegments(q)
+  expect(result.segments.every(s=>s.state==='excluded'||s.state==='clarify')).toBe(true)
+ }
+ const mixed=campusRequestSegments('بدي ما اعرض فاتورتي لكن بدي اعرف محاضراتي')
+ expect(mixed.segments).toHaveLength(2)
+ expect(mixed.segments[0].state).toBe('excluded')
+ expect(mixed.segments[1].state).not.toBe('excluded')
+})

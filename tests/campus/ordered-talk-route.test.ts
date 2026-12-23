@@ -334,6 +334,14 @@ test('actual talk route executes bound independent clauses in order, calls platf
     assert.notEqual(stopped.outcome,'answer');assert.equal(calls,0);assert.deepEqual(reads,[])
   }
   profileMode='enabled'
+  // New natural near-term agenda questions: one authorized account
+  // reader, no ambient selected programme and one existing AI call.
+  for(const q of ['ايش المفروض انجز هسا؟','اعطيني اولوياتي اليوم','شو لازم انهي قبل نهاية اليوم؟','شو المطلوب مني هالنهار؟','شو الشغل اللي علي اخلصه هلا','ايه اللي مفروض اكمله اليوم']){
+    reads=[];calls=0
+    const answer=await ask(q)
+    assert.equal(answer.source,'ai',JSON.stringify(answer));assert.match(answer.answer,/QA personal agenda/)
+    assert.deepEqual(reads,['today:account:all']);assert.equal(calls,1)
+  }
   for(const q of ['شو امتحاناتي؟','شو امتحاناتي، بشكل مختصر لو تكرمت؟']){
     const plan=planCampusOrderedRequest({desk:'exams-appeals',question:q,programId:'p-a'},context,binding,Date.now()+5000)
     assert.ok(plan&&!plan.overflow);assert.equal(plan.invocations.size,1)

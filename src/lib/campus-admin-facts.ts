@@ -1,10 +1,11 @@
 import { campusBoundActorMatches,type CampusBoundScope } from './campus-read-binding'
-import { campusAdminFields,type CampusAdminField } from './campus-admin-fields'
+import { campusAdminFields,campusAdminOverviewFields,type CampusAdminField } from './campus-admin-fields'
 import { getCurrentUser } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { isStudyAdmission, pendingAdmissionStatuses } from '@/lib/admission-stats'
 import { cutoff } from '@/lib/campus-presence'
 import { active as activeProgramsFilter } from '@/lib/campus-publications'
+import { campusGazaDayBounds,readSubmittedApplicationDay,readResubmittedApplicationDay,readReviewReadyAfterFeeDay,type CampusDailyAdmissionCounts } from './campus-admin-admission-daily'
 
 export type CampusAdminCounts = Readonly<{
   activeStudents: number
@@ -42,8 +43,8 @@ export type CampusAdminRead =
  * Official read-only operational queue counts for an active ADMIN session.
  * Zero PII, zero raw text/subjects, zero keys or credentials.
  */
-export type CampusAdminFieldRead={status:'ok';counts:Partial<CampusAdminCounts>}|{status:'not_accessible'|'unavailable'}
-export async function readCampusAdminFields(requested:readonly CampusAdminField[],bound?:CampusBoundScope):Promise<CampusAdminFieldRead>{
+export type CampusAdminFieldRead={status:'ok';counts:Partial<CampusAdminCounts & CampusDailyAdmissionCounts>}|{status:'not_accessible'|'unavailable'}
+export async function readCampusAdminFields(requested:readonly CampusAdminField[],bound?:CampusBoundScope,now=new Date()):Promise<CampusAdminFieldRead>{
   try {
     const user=await getCurrentUser()
     if(!user||user.status!=='ACTIVE'||user.role!=='ADMIN'||
@@ -56,7 +57,15 @@ export async function readCampusAdminFields(requested:readonly CampusAdminField[
     }).then(rows=>rows.filter(isStudyAdmission))
     // One canonical source per field. Only the requested promises are
     // started, so an unrelated queue failure cannot corrupt this answer.
+    const day=campusGazaDayBounds(now)
+    let dailySubmissions:ReturnType<typeof readSubmittedApplicationDay>|undefined
+    const submissions=()=>dailySubmissions??=readSubmittedApplicationDay(day)
     const reads:Record<CampusAdminField,()=>Promise<number>>={
+      submittedApplicationsToday:async()=> (await submissions()).submittedApplicationsToday,
+      submittedAdmissionsToday:async()=> (await submissions()).submittedAdmissionsToday,
+      submittedServicesToday:async()=> (await submissions()).submittedServicesToday,
+      resubmittedDocumentsToday:()=>readResubmittedApplicationDay(day),
+      admissionsReviewReadyAfterFeeToday:()=>readReviewReadyAfterFeeDay(day),
       activeStudents:()=>db.user.count({where:{role:'STUDENT',status:'ACTIVE'}}),
       activeSupervisors:()=>db.user.count({where:{role:'SUPERVISOR',status:'ACTIVE'}}),
       graduatedEnrollments:()=>db.enrollment.count({where:{status:'COMPLETED',certificateNo:{not:null}}}),
@@ -89,6 +98,6 @@ export async function readCampusAdminFields(requested:readonly CampusAdminField[
 }
 /** Existing admin summary continues to use the same official counts. */
 export async function readCampusAdminFacts():Promise<CampusAdminRead>{
-  const read=await readCampusAdminFields(campusAdminFields)
+  const read=await readCampusAdminFields(campusAdminOverviewFields)
   return read.status==='ok'?{status:'ok',counts:read.counts as CampusAdminCounts}:{status:read.status}
 }

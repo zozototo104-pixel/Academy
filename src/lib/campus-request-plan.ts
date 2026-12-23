@@ -30,7 +30,10 @@ const terms: Record<CampusRequestTopic, RegExp> = {
 const status = /حال[هة]|شو صار|ايش صار|وين وصل|شو وضع|ناقص|كامل|مكتمل|وصل|تبديل|استبدال/
 // A negative request is a clause boundary even without punctuation.
 // Descriptive negation is not a request to exclude a source.
-const refusalLead = /^(?:و?(?:ما بدي|لا اريد|مش بدي|مش عايز|ما عايز|مش طالب|ما بطلب|لا اطلب|من دون|بدون|بلا)\s+|مش (?:ال|فاتور))/
+// A desire with a negated complement is still negative, regardless of
+// which record or public service follows. Do not reinterpret its verb as
+// a separate positive request.
+const refusalLead = /^(?:(?:و?(?:انا|احنا|نحن|اني|انني|طيب|يعني|اسمع|شوف|مرحبا|اهلا|شكرا|تمام|عفوا|لو سمحت|لو تكرمت|اذا سمحت|من فضلك)|يا\s+[\p{L}]+)\s+){0,4}(?:و?(?:(?:ما|مش|لا|لن|مو)\s+(?:بدي|بدنا|اريد|نريد|عايز|عايزين|حابب|حاب|حابه|حابين|احتاج|ناوي|طالب|بطلب|اطلب)|(?:ما|مش|لا)\s+ت(?:فتح|سجل|قدم|عرض|ظهر|ذكر|بين|جيب|طلع|فرج|ورج|عط|قرا|كتب|سرد|حك|شرح|جلب|رسل|كشف|وضح|قول|خبر|شارك|سرب)(?:وا|و|يا|ين|ا|ن|ي)?(?:ني|(?:ها|ه|هم|هن|ك|كم|نا)(?:لي|لنا)?|لي|لنا)?ش?|لن|عدم|من دون|بدون|بلا|(?:بدي|بدنا|اريد|نريد|عايز|عايزين|حابب|حاب|حابه|حابين|احتاج|ناوي|قررت|قررنا)\s+(?:(?:ان|اني|اننا)\s+)?(?:ما|مش|لا|لن|مو|عدم|الا))\s+|مش (?:ال|فاتور))/u
 export function campusIsRefusal(part:string):boolean {
   return refusalLead.test(normalize(part)) && !/^(?:مش عارف|مش فاهم|مش متاكد|مش قادر)/.test(normalize(part))
 }
@@ -275,6 +278,7 @@ export type CampusRequestSegments = {segments: CampusRequestSegment[], complete:
 export type CampusSegmentOptions = {
   protectedNames?: string[]
   protectedSpans?: {start: number, end: number}[]
+  isLexicalWawWord?: (word:string)=>boolean
   /** First argument is the operation text: protected official-name
    * spans are removed whole, so a name can create neither intent nor
    * negation. Second is the true normalized clause at its original
@@ -336,6 +340,7 @@ function expandSpan(span: Span, ctx: SegmentContext, options?: CampusSegmentOpti
     if(match[0].trim()==='او'&&!campusIsRefusal(spanTexts(span,ctx).operation))continue
     const leftText = span.text.slice(0, match.index).trim()
     const rightRaw = span.text.slice(match.index + match[0].length)
+    if(match[0].trim()==='و'&&options?.isLexicalWawWord?.('و'+(rightRaw.match(/^\S+/)?.[0]??'')))continue
     const rightText = rightRaw.trim()
     if (!leftText || !rightText || coordinatedExamRanks(leftText,rightText)) continue
     // A contrast plus a bare interrogative cannot be an independent

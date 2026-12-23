@@ -92,7 +92,7 @@ test('unresolved card wording gets bounded source candidates, not a keyword answ
       calls++;assert.equal(reads,1);assert.doesNotMatch(opts.system,/مخطط دلالي/)
       const payload=opts.history[0].text
       assert.doesNotMatch(payload,/111.00|222.00|PRIVATE RECORD/)
-      const selected=payload.match(/حقيقة scholarship_status من مصدر رسمي: (\{\{F\d+\}\})/)
+      const selected=payload.match(/حقيقة شخصية scholarship_status من مصدر رسمي: (\{\{F\d+\}\})/)
       assert.ok(selected);return 'الجواب من السجل: '+selected[1]
     }}))
     const {composeCampusReply}=await import('./src/lib/campus-agent')
@@ -121,9 +121,9 @@ test('a known source remains required when another clause needs clarification, a
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       calls++
-      const required=opts.history[0].text.match(/حقيقة invoice_status من مصدر رسمي: (\{\{F\d+\}\})/)
+      const required=opts.history[0].text.match(/حقيقة شخصية invoice_status من مصدر رسمي: (\{\{F\d+\}\})/)
       assert.ok(required)
-      assert.doesNotMatch(opts.history[0].text,/حقيقة installment_status/)
+      assert.doesNotMatch(opts.history[0].text,/حقيقة(?: شخصية)? installment_status/)
       assert.match(opts.system,/استخدم كل رمز مطلوب/)
       return omit?'من سجلك معلومة عامة بلا رمز':'من سجلك '+required[1]
     }}))

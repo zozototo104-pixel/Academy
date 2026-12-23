@@ -1,4 +1,4 @@
-import {projectCampusLanguage,type CampusLanguageSymbol} from './campus-semantic-language'
+import {campusHasUnknownPublicTarget,projectCampusLanguage,type CampusLanguageSymbol} from './campus-semantic-language'
 import type {CampusToolName} from './campus-agent'
 import {CAMPUS_SERVICE_FIELDS,staffOwnerOfTool} from './campus-staff-data-map'
 
@@ -76,7 +76,7 @@ const explicitFields=new Set<CampusLanguageSymbol>([
  'ACCOUNT','PASSWORD','SUPPORT','APPLICATION','DOCUMENT','SCHOLARSHIP','INVOICE','FEE',
  'BATCH_OR_PAYMENT','COHORT','INSTALLMENT','SETTLEMENT','PAYMENT_PROOF','PLAN','STUDY','UNIT',
  'HUMAN','SELF_PACED','SUPERVISION','LECTURE','MEETING','EXAM','ATTEMPT','APPEAL','ASSIGNMENT',
- 'GRADE','CERTIFICATE','THESIS','TRAINING','LIBRARY','ADMIN','DURATION','TIME_COUNT',
+ 'GRADE','CERTIFICATE','THESIS','TRAINING','LIBRARY','ADMIN','DURATION','TIME_COUNT','AGENDA',
 ])
 function coversExplicitFields(tool:CampusToolName,symbols:readonly CampusLanguageSymbol[]):boolean{
  const fields=CAMPUS_SERVICE_FIELDS[tool]
@@ -157,6 +157,7 @@ export function selectCampusSemanticFallback(requests:readonly Request[],role:st
    // is checked above for every clause, including contextual units.
    const owner=has('FIRST_PERSON','MINE','POSSESSIVE_SELF','MY_PAST_ACTION','LIABILITY_SELF')
    const publicRequest=choice.allowed[0]==='admissions.application_help'||choice.allowed[0]==='programs.catalog'||choice.allowed[0]==='scholarships.offers'||choice.allowed[0]==='support.access_help'
+   if(publicRequest&&campusHasUnknownPublicTarget(request.operationText))continue
    if((choice.allowed[0]==='account.context'||choice.language.parts.some(part=>part.incomplete))&&!owner&&!publicRequest)continue
    selections.set(request.operationText,choice.allowed[0])
  }

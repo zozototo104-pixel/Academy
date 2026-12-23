@@ -16,6 +16,12 @@ test('personal agenda variants are distinct from public, negated, third party an
     'شو علي اليوم وكم دفعت','شو علي اليوم بدون الفواتير','مهام أحمد اليوم','شو ضايل على أحمد؟','شو ضايل عليا واجبات؟']) assert.equal(asksPersonalAgenda(q),false,q)
 })
 
+test('semantic agenda generalizes task, obligation, ownership and nearby time without accepting another domain', () => {
+  for(const q of ['ايش المفروض انجز هسا؟','ماذا يلزمني اتمم اليوم؟','اعطيني اولوياتي اليوم','رتبلي اجندتي','شو مطلوب مني هاليوم؟','شو لازم انهي قبل نهاية اليوم؟','شو المطلوب مني هالنهار؟','شو الشغل اللي علي اخلصه هلا','ايه اللي مفروض اكمله اليوم','شو لازم اخلصه','شو لازم اعمل'])
+    assert.ok(asksPersonalAgenda(q),q)
+  for(const q of ['مهام غيري اليوم','شو المطلوب من احمد اليوم','شو لازم ادفع اليوم','شو لازم اخلص واجبات اليوم','لا تعرض اولوياتي','موعد الطالب اليوم','شو المطلوب مني بالمؤتمر'])assert.equal(asksPersonalAgenda(q),false,q)
+})
+
 test('five independent reads of the same agenda preserve changes and do not export identifiers', async () => {
   const cases = [[],[base],[{...base,kind:'payment',title:'رسوم',dueAt:null}],
     [{...base,kind:'exam',title:'اختبار'}],[{...base,kind:'grading',title:'تصحيح'}]]

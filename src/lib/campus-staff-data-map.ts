@@ -194,7 +194,7 @@ export const CAMPUS_SERVICE_FIELDS:Readonly<Record<CampusToolName,readonly Campu
  'training.plan':['TRAINING','PLAN'],'lectures.schedule':['LECTURE'],'supervisor.notes':['SUPERVISION'],
  'thesis.status':['THESIS'],'certificates.status':['CERTIFICATE'],'meetings.schedule':['MEETING','SUPERVISION'],
  'library.search':['LIBRARY'],'library.explain':['LIBRARY','UNIT','STUDY'],
- 'today.tasks':[],'admin.transactions':['ADMIN'],'supervisor.students':['SUPERVISION'],
+ 'today.tasks':['AGENDA'],'admin.transactions':['ADMIN'],'supervisor.students':['SUPERVISION'],
  'reviews.status':['APPEAL'],'director.case':['ADMIN'],'academic-record.transcript':['GRADE'],
 }
 

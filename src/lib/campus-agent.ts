@@ -6,7 +6,7 @@ import type { ScholarshipCoverage } from './campus-scholarship-facts'
 import type { CampusDirectorStatusRead } from './campus-director-status'
 import type { CampusDirectorInquiry } from './campus-intents'
 import type { CampusFinanceFocus } from '@/lib/campus-intents'
-import { agendaIntent } from './campus-today-dialogue'
+import { agendaHasNearTime, agendaIntent } from './campus-today-dialogue'
 import { visits } from './campus-intents'
 import { responsibilities } from './campus-specialties'
 import { emailSteps, examStepsFor, retrySteps, grantSteps, registrationSteps, trackingSteps, paymentSteps } from './campus-procedures'
@@ -18,6 +18,7 @@ import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from './campus-reply-timeout'
 import { CAMPUS_REPLY_PARTS_LIMIT, type CampusReplyOutcome, type CampusReplyPart } from './campus-dialogue-contract'
 import { projectCampusLanguage } from './campus-semantic-language'
 import { CAMPUS_STAFF_DATA_MAP, staffCardAllowsCandidate, staffReferralFact } from './campus-staff-data-map'
+import {campusAdminFields} from './campus-admin-fields'
 
 type Reply = NonNullable<ReturnType<typeof answerCampusQuestion>>
 const specialists: Record<Question['desk'], PlatformAgentKind> = {
@@ -36,16 +37,16 @@ export function validateCampusMaskedProse(composed:string, options:{
   signedIn:boolean;identityRole?:string|null;hasIdentity:boolean
   identityPrograms:readonly {state?:string|null}[]
   privateValues:readonly string[];wide:boolean;sourcedText:string
-  requireLessonClarification:boolean
+  requireLessonClarification:boolean;publicProcedure?:boolean
 }):{valid:boolean;proseNumbers:string[]} {
-  const {signedIn,identityRole,hasIdentity,identityPrograms,privateValues,wide,sourcedText,requireLessonClarification}=options
+  const {signedIn,identityRole,hasIdentity,identityPrograms,privateValues,wide,sourcedText,requireLessonClarification,publicProcedure}=options
   const validate=()=>{
     const proseOnly = composed.replace(/\{\{F\d+\}\}/g, '')
     if (/\[(?:رابط|link)[^\]]*\]|رابط لم يظهر|تمت المعالجة بواسطة|بواسطة ذكاء اصطناعي|ما يقارب|تقريبًا\s*[0-9٠-٩]|\b(?:DeepSeek|Gemini|Groq|Qwen|OpenRouter|APINEX|OpenAI|ChatGPT|Claude|Anthropic|Llama|Mistral)\b/i
       .test(proseOnly)) return false
     // Sound phrasing: never demand login from a signed-in asker, and
     // never answer a visitor's general question with a login demand.
-    if (/(?:سجّ?ل|سجل|تسجيل) (?:الدخول|دخول)/.test(composed.replace(/\{\{F\d+\}\}/g, ''))) return false
+    if ((signedIn||!publicProcedure) && /(?:سجّ?ل|سجل|تسجيل) (?:الدخول|دخول)/.test(composed.replace(/\{\{F\d+\}\}/g, ''))) return false
     // Identity is session-derived, never model-derived. Direct-address
     // claims only, so legitimate talk about other people (admin on
     // visitors/students, a student on their supervisor) still passes:
@@ -78,6 +79,27 @@ export function validateCampusMaskedProse(composed:string, options:{
     // appear verbatim in a trusted record restored below.
     const normalizedProse = withoutTokens.normalize('NFKC').replace(/[\p{M}\p{Cf}ـ]/gu, '')
     if (unsafe.test(normalizedProse)) return false
+    // Financial claims never live in generated free prose, even when a
+    // sourced procedure happens to contain the same word or digit:
+    // prices/fees/grants stay inside their bound source unit behind its
+    // token, and a public procedure explains steps with no prices.
+    // Checking only the first currency word and stripping the rest let
+    // «بالدولار ومجانا ومضمون» through whenever دولار was sourced.
+    const financialWord='(?:رسوم|سعر|مبلغ|تكلفة|كلفة|قسط|أقساط|دفعة|منحة|خصم|إعفاء|اعفاء|نسبة|مدة|طلبات|طلب|طلاب|طالب|مقاعد|مقعد)'
+    const financialNumber='(?:[0-9٠-٩۰-۹]+(?:[.,][0-9٠-٩۰-۹]+)?|صفر|واحد|اثنين|ثلاثة|أربعة|خمسة|ستة|سبعة|ثمانية|تسعة|عشرة|مية|مئة|مائتين|ألف|الفين|خمسمية|سبعمية)'
+    if (/(?:[$€£₪%٪]|\b(?:USD|EUR|GBP|ILS|JOD)\b|دولار|دينار|شيكل|يورو|ريال|درهم|جنيه|ليرة|عملة|مجانا|مجاني|مجانية|بلا مقابل|دون مقابل|مضمون)/iu
+      .test(normalizedProse)) return false
+    if (new RegExp(financialWord+'[^.\\n]{0,24}'+financialNumber+'|'+financialNumber+'[^.\\n]{0,24}'+financialWord,'iu')
+      .test(normalizedProse)) return false
+    // A public-procedure intro links to the official steps; it must not
+    // repeat them before the token restores them once. Two or more
+    // verbatim source segments in free prose is a repeated procedure,
+    // not a natural short introduction.
+    if (publicProcedure) {
+      const normalizedSource=sourcedText.normalize('NFKC').replace(/[\p{M}\p{Cf}ـ]/gu,'')
+      const segments=[...new Set(normalizedSource.split(/[،؛:.\n]+/).map(s=>s.trim()).filter(s=>s.length>=14))]
+      if (segments.filter(segment=>normalizedProse.includes(segment)).length>=2) return false
+    }
     // Meaning check, not style: generated prose may not introduce a number,
     // private value or link that is absent from the typed facts/catalog.
     const digitValue = (raw: string) => Number(raw.replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
@@ -144,7 +166,38 @@ export const CAMPUS_TOOL_NAMES = [
 export type CampusToolName = typeof CAMPUS_TOOL_NAMES[number]
 export type CampusToolCall = { name: CampusToolName; ordinal?: number }
 export type CampusSemanticPlan = { tools: CampusToolCall[]; excluded: string[]; clarification?: string; unsupportedOrdinal?: true; request?: CampusRequestPlan; strictSource?:boolean }
-export type CampusTypedFact = { type: string; value: string; source: string; ref?: string; outcome?: CampusReplyOutcome; tool?: CampusToolCall }
+export type CampusFactSensitivity='public'|'private'
+export type CampusTypedFact = { type: string; value: string; source: string; ref?: string; outcome?: CampusReplyOutcome; tool?: CampusToolCall; sensitivity?: CampusFactSensitivity }
+/** Composition class is decided by the official source, never by wording.
+ * Published procedures (admission/access) reach the model verbatim so it
+ * can answer naturally. Numeric facts are bound source units: catalogue
+ * fees/duration and scholarship offers keep program, value and currency
+ * together, and admin/supervision records keep type, date scope and
+ * permission together — each behind its own token, so no free number from
+ * aggregated text can move to another program, swap with a duration, or
+ * mix today's request count with the admissions count. Admin/supervision
+ * units stay private-sensitivity: bound never means public. Every other
+ * personal record (and anything unclassified) stays private. */
+export type CampusFactComposition='public-procedure'|'bound-source-unit'|'private'
+export function campusFactComposition(fact:Pick<CampusTypedFact,'type'|'source'|'tool'|'sensitivity'>):CampusFactComposition{
+  if(fact.sensitivity==='private')return 'private'
+  if((fact.type==='admission_help'&&fact.source==='official-admission-procedure')||
+    (fact.type==='support_access_help'&&fact.source==='official-account-procedure'))return 'public-procedure'
+  if((fact.type==='program_catalog'&&fact.source==='official-public-catalog')||
+    (fact.type==='scholarship_offer'&&fact.source==='official-public-scholarships')||
+    (fact.type==='admin_transactions'&&fact.source==='official-admin-record')||
+    (fact.type==='supervisor_students'&&fact.source==='official-supervision-record'))return 'bound-source-unit'
+  return 'private'
+}
+export function campusFactSensitivity(fact:Pick<CampusTypedFact,'type'|'source'|'tool'|'sensitivity'>):CampusFactSensitivity{
+  if(fact.sensitivity==='private')return 'private'
+  const published=
+    (fact.type==='program_catalog'&&fact.source==='official-public-catalog')||
+    (fact.type==='scholarship_offer'&&fact.source==='official-public-scholarships')||
+    (fact.type==='admission_help'&&fact.source==='official-admission-procedure')||
+    (fact.type==='support_access_help'&&fact.source==='official-account-procedure')
+  return published?'public':'private'
+}
 export type CampusToolExecutor = (plan: CampusSemanticPlan) => Promise<CampusTypedFact[]>
 export type CampusAskerProgram = { title: string; state?: string | null; studyMode?: string | null; note?: string | null; applicantOnly?: boolean }
 export type CampusAskerIdentity = { role?: string | null; programs?: CampusAskerProgram[]; selectedProgramTitle?: string | null }
@@ -312,7 +365,7 @@ function semanticRepresentation(query: Question, reply: Reply, history: string[]
     desk: reply.desk, intent: reply.intent ?? 'general', ordinals, excluded: [...excluded], request,
     agenda: agendaIntent(query.question, history),
     remainingAgenda: agendaIntent(query.question, history) === 'personal' &&
-      /ضايل|باقي|تبقى|المطلوب مني/.test(query.question) && !/اليوم/.test(query.question),
+      /ضايل|باقي|تبقى|المطلوب مني/.test(query.question) && !agendaHasNearTime(query.question),
     // A bare amount follow-up («طيب قديش؟») after a finance question
     // inherits that topic locally, so a failed semantic planner can
     // never strand it as unknown (CK audit fa99291e). The executor
@@ -2617,6 +2670,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     let factTypes: (string | undefined)[] = []
     let factRefs: (string | undefined)[] = []
     let factSources: (string | undefined)[] = []
+    let factComposition: CampusFactComposition[] = []
     if (typedFacts) {
       const seenValues = new Set<string>()
       const aligned = typedFacts.filter(fact => {
@@ -2628,6 +2682,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       factTypes = aligned.map(fact => fact.type)
       factRefs = aligned.map(fact => fact.ref)
       factSources=aligned.map(fact=>fact.source)
+      factComposition=aligned.map(fact=>campusFactComposition(fact))
       factAnswer = facts.join('\n')
     }
     // A failed/denied official read is a server-owned outcome, not
@@ -2650,7 +2705,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
           const blocked=new Set(failures.map(f=>f.value.trim()))
           const indexes=facts.map((fact,i)=>blocked.has(fact)?-1:i).filter(i=>i>=0)
           facts=indexes.map(i=>facts[i]);factTypes=indexes.map(i=>factTypes[i])
-          factSources=indexes.map(i=>factSources[i]);factRefs=indexes.map(i=>factRefs[i])
+          factSources=indexes.map(i=>factSources[i]);factRefs=indexes.map(i=>factRefs[i]);factComposition=indexes.map(i=>factComposition[i])
         }
       }
     }
@@ -2662,6 +2717,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       const values = new Map<string,string>()
       const slotTypes: (string | undefined)[] = []
       const slotSources: (string | undefined)[]=[]
+      const slotRefs: (string | undefined)[]=[]
       // One typed fact per protected slot. Never collapse the whole
       // authorized answer into a single paste-back token. The one
       // regrouping: after a token-drop rejection, consecutive facts
@@ -2669,22 +2725,36 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       // its token, only the number of tokens the composer must carry
       // shrinks (admin reception agenda died token_rejected twice live
       // 2026-12-22 while the same record answered at his own desk).
+      const lines: string[] = []
+      const boundTokens: string[] = []
       facts.forEach((fact, i) => {
         const type = factTypes[i]
+        // Published procedure verbatim to the model, with its own token
+        // restoring the official steps so they can never be dropped;
+        // bound numeric unit and personal record each behind their own
+        // token, never regrouped together.
+        const bound = factComposition[i]==='bound-source-unit'
+        const procedure = factComposition[i]==='public-procedure'
         const lastToken = [...values.keys()].at(-1)
-        if (regroupAgenda && !factRefs.some(Boolean) && type && lastToken &&
+        if (!bound && !procedure && regroupAgenda && !factRefs.some(Boolean) && type && lastToken &&
             slotTypes.at(-1) === type) {
           values.set(lastToken, values.get(lastToken) + '؛ ' + fact)
           return
         }
-        values.set('{{F' + (values.size + 1) + '}}', fact)
-        slotTypes.push(type);slotSources.push(factSources[i])
+        const token = '{{F' + (values.size + 1) + '}}'
+        values.set(token, fact)
+        if (bound) boundTokens.push(token)
+        slotTypes.push(type);slotSources.push(factSources[i]);slotRefs.push(factRefs[i])
+        lines.push(procedure
+          ? 'نص إجراء عام منشور ' + (type ?? 'official_fact') + ' ' + token + ': ' + fact +
+            ' (مقدمة ربط طبيعية واحدة قصيرة فقط، واذكر رمزه مرة واحدة ليعرض خطواته الرسمية؛ لا تعدّد الخطوات ولا تلخّصها ولا تعيد صياغتها في مقدمتك، ولا تكتب أي سعر أو عملة)'
+          : bound
+          ? 'وحدة مصدرية مرتبطة ' + (type ?? 'official_fact') + ' (نوع ونطاق وقيمة معًا، لا تفككها ولا تنقل رقمًا منها): ' + token
+          : type ? 'حقيقة شخصية ' + type + ' من مصدر رسمي: ' + token : token)
       })
-      const lines = [...values.keys()].map((token, i) => slotTypes[i]
-        ? 'حقيقة ' + slotTypes[i] + ' من مصدر رسمي: ' + token : token)
       const required = cardCandidates ? [...values.keys()].filter((_,index)=>
         requiredCandidateTools.some(tool=>factSupportsTool(slotTypes[index],slotSources[index],tool))) : [...values.keys()]
-      return { values, required, masked: lines.join('\n') }
+      return { values, required, masked: lines.join('\n'), slotRefs, boundTokens }
     }
     // Titles and excerpts may be members-only material: they stay inside
     // masked fact tokens restored locally and never reach the provider.
@@ -2717,10 +2787,11 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
        'supervisor_students','admission_cohort_launch','training_plan','academic_transcript','support_status'].includes(fact.type)) ?? false
     const catalogReply = !['staff','monitor'].includes(reply.intent ?? '') &&
       !personalRecordReply
-    const catalog = catalogReply ? await buildCampusPublicKnowledge(topic).catch(() => '') : ''
+    const hasBoundUnit = factComposition.includes('bound-source-unit')
+    const catalog = catalogReply && !hasBoundUnit ? await buildCampusPublicKnowledge(topic).catch(() => '') : ''
     if (Date.now() >= deadlineMs) { logCampusReplyFailure('campus_deadline'); return { ...fallback, failureReason: 'campus_deadline' as const } }
     const agent = reply.intent === 'certificates' ? 'CERTIFICATES' : specialists[reply.desk]
-    const system = (catalogReply ? buildPlatformAgentSystem(agent, catalog) + '\n' : '') + [
+    const system = (catalog ? buildPlatformAgentSystem(agent, catalog) + '\n' : '') + [
       'أنت في مقر الأكاديمية في مكتب ' + office.role + ' ومهمتك ' + office.specialty + '.',
       responsibilities[reply.desk],
       ...(options.serverFirst && identityCode ? ['سياق الجلسة الموثق برموز فقط: '+(waitingStudent?'waiting-student؛ ':'')+identityCode]:[]),
@@ -2728,6 +2799,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       'جاوب على أجزاء السؤال فقط وبترتيبها، واحترم النفي إن وجد، وابدأ بالجواب مباشرة بلا تقديم نفسك وبلا عنوان برنامج وبلا عناوين مثل شرح إضافي أو من إدارة المكتب.',
       ...(mixedSourceParts.length?['هناك أجزاء تعذّرت أو لم يُسمح بقراءتها. الخادم يعرض نتيجتها الصريحة مستقلًا. صغ جوابًا فقط للحقائق المرفقة، ولا تدّعِ نجاح بقية الأجزاء.']:[]),
       'الحقائق المزودة هي مصدرك الوحيد عن حالة السائل. لا تخترع حقيقة ولا رقمًا ولا اسمًا ولا موعدًا، ولا تدّعِ تنفيذ إجراء. إن غابت معلومة من الحقائق قل صراحة إنها غير ظاهرة في السجل بدل اختراعها.',
+      'أي رقم مالي أو عملة أو «مجانا/مضمون» لا يُكتب في كلامك أبدًا؛ يبقى داخل وحدته المرتبطة برمزها. الإجراء العام المنشور تربطه بمقدمة طبيعية واحدة قصيرة وبرمزه فقط، بلا تعداد خطواته أو تلخيصها وبلا أسعار.',
       cardCandidates
         ? 'كل رمز يمثل حقيقة محمية من بطاقة الموظف. اختر فقط الرموز التي تجيب عن المطلوب، ولا تسرد جميع البيانات. إذا لم يتضح المقصود اسأل سؤال توضيح واحدًا بلا ادعاء حالة أو رقم.'
         : 'كل رمز يمثل بندًا محميًا كاملاً. صغ الرد حسب الموضوع، واستخدم كل رمز مطلوب مرة واحدة وبترتيب منطقي يناسب أجزاء السؤال. دون تخمين نتيجة أو رقم أو رابط أو تكرار نص البند.',
@@ -2756,7 +2828,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
     // The platform router itself chooses/retries available providers.
     // The pilot must not start a second provider-selection cycle.
     for (let attempt = 0; attempt < (options.serverFirst ? 1 : 2); attempt++) {
-      const { values, required, masked } =
+      const { values, required, masked, slotRefs, boundTokens } =
         attemptFacts(attempt, lastFailure === 'token_rejected')
       if (Date.now() >= deadlineMs) { fail('campus_deadline', attempt); break }
       let composed = ''
@@ -2793,17 +2865,23 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       // known counts live inside the masked record facts.
       const checkedProse=validateCampusMaskedProse(composed,{
         signedIn,identityRole,hasIdentity:!!identity,identityPrograms,privateValues,wide,
-        sourcedText:catalog+' '+topic,
+        // Only published procedure text licenses prose numbers/currency;
+        // bound units and aggregated catalogue text never do.
+        sourcedText:topic+' '+facts.filter((_,i)=>factComposition[i]==='public-procedure').join(' '),
+        publicProcedure:factComposition.includes('public-procedure'),
         requireLessonClarification:reply.intent==='lesson'&&!libraryFacts.length&&!libraryExcluded,
       })
       if(!checkedProse.valid){fail('invention_rejected',attempt);continue}
       if (required.some(token => !composed.includes(token))) { fail('token_rejected', attempt); continue }
+      // Bound units keep source order: a later unit may not be presented
+      // under an earlier unit's place in the answer.
+      if (boundTokens.some((token,i)=>i>0 && composed.indexOf(token) < composed.indexOf(boundTokens[i-1]))) { fail('invention_rejected', attempt); continue }
       const withoutTokens = composed.replace(/\{\{F\d+\}\}/g, '')
       const tokens = composed.match(/\{\{F\d+\}\}/g) ?? []
       if (!/\p{L}/u.test(withoutTokens) || tokens.length < required.length || tokens.length > values.size ||
           new Set(tokens).size !== tokens.length || tokens.some(token => !values.has(token))) { fail('token_rejected', attempt); continue }
       const {proseNumbers}=checkedProse
-      if (cardCandidates && !tokens.length) {
+      if (cardCandidates && !tokens.length && values.size) {
         if (/[؟?]$/.test(composed.trim()) && composed.length<=180 && !proseNumbers.length)
           return {...reply, source:'ai',outcome:'clarify' as const,answer:composed,actions:[]}
         fail('token_rejected',attempt);continue
@@ -2816,7 +2894,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       // their tokens were actually presented, first appearance each.
       const displayedExamRefs: string[] = []
       for (const token of prose.match(/\{\{F\d+\}\}/g) ?? []) {
-        const ref = factRefs[Number(token.slice(3, -2)) - 1]
+        const ref = slotRefs[Number(token.slice(3, -2)) - 1]
         if (ref && !displayedExamRefs.includes(ref)) displayedExamRefs.push(ref)
       }
       const composedAnswer=[answer, ordinalClarification, staffReferral].filter(Boolean).join('\n')
@@ -2850,7 +2928,12 @@ export type CampusVerifiedClause={
   facts:readonly CampusTypedFact[]
   actions:readonly {href:string;label:string}[]
   identityPrograms:readonly {state?:string|null}[]
+  /** Server-selected alternatives within one already-authorized domain.
+   * Never copied to fallback or actions until the composer selects one
+   * complete group. key is a closed tool/field identifier, not user text. */
+  alternatives?:readonly {key:string;facts:readonly CampusTypedFact[];actions:readonly {href:string;label:string}[]}[]
 }
+const campusAlternativeKeys=new Set<string>([...CAMPUS_TOOL_NAMES,...campusAdminFields.map(field=>'admin.transactions.'+field)])
 export async function composeCampusVerifiedClauses(
   query:Question,clauses:readonly CampusVerifiedClause[],options:{
     askerRole:string|null;privateValues:readonly string[];deadlineMs:number
@@ -2874,11 +2957,19 @@ export async function composeCampusVerifiedClauses(
   const displayedExamRefsByClause:Record<number,string[]>={}
   const byIndex=new Map(ordered.map(clause=>[clause.index,clause]))
   const specs:CampusClauseSlots[]=[]
+  const boundTokensByClause=new Map<number,string[]>()
+  const alternativesByClause=new Map<number,Map<string,{tokens:string[];facts:readonly CampusTypedFact[];actions:readonly {href:string;label:string}[]}>>()
   const nonce=randomUUID().replace(/-/g,'').slice(0,20)
   const promptParts:string[]=[]
   const parts=new Map<number,CampusReplyPart>()
   for(const clause of ordered){
-    if(clause.outcome!=='answer'||!clause.facts.length){
+    const alternatives=clause.alternatives??[]
+    if(alternatives.length===1||alternatives.length>3||new Set(alternatives.map(a=>a.key)).size!==alternatives.length||
+      alternatives.some(a=>!campusAlternativeKeys.has(a.key)||!a.facts.length||
+        a.facts.some(f=>!!f.ref||f.outcome&&f.outcome!=='answer'))){
+      parts.set(clause.index,{index:clause.index,outcome:'clarify',answer:absent.clarify});continue
+    }
+    if(clause.outcome!=='answer'||!clause.facts.length&&!alternatives.length){
       const outcome=clause.outcome==='answer'?'unavailable':clause.outcome
       const messages=clause.facts.filter(f=>f.outcome===outcome && !!f.value.trim()).map(f=>f.value.trim())
       parts.set(clause.index,{index:clause.index,outcome,answer:messages.join('؛ ')||absent[outcome],
@@ -2893,24 +2984,46 @@ export async function composeCampusVerifiedClauses(
     // Equivalent list entries from the same official field form one
     // obligatory slot. Preserve every value, order and distinct field;
     // exam references remain individually bound to their displayed row.
-    const grouped:CampusTypedFact[]=[]
+    const grouped:{fact:CampusTypedFact;candidate?:string}[]=[]
     const sameField=new Map<string,number>()
-    for(const fact of available){
-      const key=fact.source+'\u0000'+fact.type
-      const existing=!fact.ref?sameField.get(key):undefined
-      if(existing!==undefined&&existing===grouped.length-1)grouped[existing]={...grouped[existing],value:grouped[existing].value+'\n'+fact.value}
-      else{if(!fact.ref)sameField.set(key,grouped.length);grouped.push(fact)}
+    const entries=[...available.map(fact=>({fact,candidate:undefined as string|undefined})),
+      ...alternatives.flatMap(a=>a.facts.filter(f=>!!f.value.trim()).map(fact=>({fact,candidate:a.key})))]
+    for(const {fact,candidate} of entries){
+      const key=(candidate??'')+'\u0000'+fact.source+'\u0000'+fact.type
+      const existing=!fact.ref&&campusFactComposition(fact)!=='bound-source-unit'?sameField.get(key):undefined
+      if(existing!==undefined&&existing===grouped.length-1)grouped[existing]={candidate,fact:{...grouped[existing].fact,value:grouped[existing].fact.value+'\n'+fact.value}}
+      else{if(!fact.ref&&campusFactComposition(fact)!=='bound-source-unit')sameField.set(key,grouped.length);grouped.push({fact,candidate})}
     }
-    for(const fact of grouped){
+    const groups=new Map(alternatives.map(a=>[a.key,{tokens:[] as string[],facts:a.facts,actions:a.actions}]))
+    const requiredTokens:string[]=[]
+    const boundTokens:string[]=[]
+    for(const {fact,candidate} of grouped){
+      const label=/^[a-z_]{1,80}$/.test(fact.type)?fact.type:'official_fact'
+      const composition=campusFactComposition(fact)
+      // Published procedure reaches the model verbatim so it can answer
+      // naturally, with its own token restoring the official steps so
+      // they can never be dropped; a bound numeric unit
+      // (program+value+currency, or admin type+date scope+permission)
+      // and the personal record each stay behind their own token.
       const token='{{F'+(values.size+1)+'}}'
       values.set(token,fact.value)
       if(fact.ref&&fact.source==='official-exam-record')examRefs.set(token,fact.ref)
       tokens.push(token)
-      // Fact labels are server-owned fixed metadata, but enforce a
-      // narrow alphabet at this boundary as defense in depth.
-      masked.push('حقيقة '+(/^[a-z_]{1,80}$/.test(fact.type)?fact.type:'official_fact')+': '+token)
+      if(candidate){groups.get(candidate)!.tokens.push(token);masked.push('مرشح اختياري من المجموعة '+candidate+':')}
+      else requiredTokens.push(token)
+      if(composition==='public-procedure'&&!candidate){
+        masked.push('نص إجراء عام منشور '+label+' '+token+': '+fact.value+
+          ' (مقدمة ربط طبيعية واحدة قصيرة فقط، واذكر رمزه مرة واحدة ليعرض خطواته الرسمية؛ لا تعدّد الخطوات ولا تلخّصها ولا تعيد صياغتها في مقدمتك، ولا تكتب أي سعر أو عملة)')
+      }else if(composition==='public-procedure'&&candidate){
+        masked.push('إجراء عام اختياري '+label+' من مصدر رسمي: '+token+' (الخطوات محجوبة حتى يختار الخادم الرمز، لا تخمّنها)')
+      }else if(composition==='bound-source-unit'){
+        boundTokens.push(token)
+        masked.push('وحدة مصدرية مرتبطة '+label+' (نوع ونطاق وقيمة معًا، لا تفككها ولا تنقل رقمًا منها): '+token)
+      }else masked.push('حقيقة شخصية '+label+': '+token)
     }
-    if(!tokens.length){
+    if(boundTokens.length)boundTokensByClause.set(clause.index,boundTokens)
+    if(groups.size)alternativesByClause.set(clause.index,groups)
+    if(!masked.length){
       parts.set(clause.index,{index:clause.index,outcome:'unavailable',answer:absent.unavailable})
       continue
     }
@@ -2919,7 +3032,7 @@ export async function composeCampusVerifiedClauses(
       parts.set(clause.index,{index:clause.index,outcome:'clarify',answer:absent.clarify})
       continue
     }
-    specs.push({index:clause.index,allowed:tokens,required:tokens})
+    specs.push({index:clause.index,allowed:tokens,required:requiredTokens})
     promptParts.push([campusClauseFrame(nonce,clause.index),JSON.stringify(language),...masked,campusClauseFrame(nonce,clause.index,true)].join('\n'))
   }
   let failureReason:CampusReplyFailure|undefined
@@ -2928,12 +3041,22 @@ export async function composeCampusVerifiedClauses(
     const validate=(text:string,spec:CampusClauseSlots)=>{
       const clause=byIndex.get(spec.index)!
       const prose=text.replace(/\{\{F\d+\}\}/g,'')
-      if(text.length>1600||prose.trim().length>Math.min(240,Math.max(120,spec.allowed.length*75))||!/\p{L}/u.test(prose)||
+      // Only published procedure text licenses prose numbers/currency;
+      // bound units never license a free number from aggregated text.
+      const groups=alternativesByClause.get(spec.index)
+      const presented=new Set(text.match(/\{\{F\d+\}\}/g)??[])
+      const selected=[...(groups?.values()??[])].filter(group=>group.tokens.some(token=>presented.has(token)))
+      if(selected.length>1||selected.some(group=>group.tokens.some(token=>!presented.has(token))))return false
+      if(groups?.size&&!selected.length&&(!/[؟?]$/.test(prose.trim())||prose.trim().length>180||/\p{N}/u.test(prose)))return false
+      const publicText=clause.facts.filter(f=>campusFactComposition(f)==='public-procedure').map(f=>f.value).join('\n')
+      const boundTokens=(boundTokensByClause.get(spec.index)??[]).filter(token=>presented.has(token))
+      if(boundTokens.some((token,i)=>i>0&&text.indexOf(token)<text.indexOf(boundTokens[i-1])))return false
+      if(text.length>1600||prose.trim().length>Math.min(1200,Math.max(300,spec.allowed.length*110,publicText.length+240))||!/\p{L}/u.test(prose)||
         /شرح إضافي|من إدارة المكتب|كما سبق|كما ذكرت|كما قلنا|الجزء (?:السابق|التالي|الأول|الثاني)|انظر (?:أعلاه|أدناه)/.test(prose))return false
       return validateCampusMaskedProse(text,{
         signedIn:!!options.askerRole&&options.askerRole!=='GUEST',identityRole:options.askerRole,
         hasIdentity:true,identityPrograms:clause.identityPrograms,privateValues:options.privateValues,
-        wide:false,sourcedText:'',requireLessonClarification:false,
+        wide:false,sourcedText:publicText,requireLessonClarification:false,publicProcedure:!!publicText,
       }).valid
     }
     const generate=async(target:readonly CampusClauseSlots[])=>{
@@ -2952,9 +3075,10 @@ export async function composeCampusVerifiedClauses(
                 'أنت موظف أكاديمية في مكتب '+office.role+'. لا تشرح دور المكتب العام.',
                 'أجب فقط عن المطلوب في هذا الجزء اعتمادًا على حقائقه الرسمية؛ جملة ربط قصيرة، لا تعريفات دراسية أو إرشادات لا يطلبها السؤال.',
                 'أعد كائن JSON فقط: {"nonce":"'+nonce+'","parts":[{"index":1,"text":"بحسب سجلك {{F1}}"}]}. استخدم رقم الموضع الحقيقي لا رقم المثال، وأعد nonce حرفيًا.',
-                'كل حقيقة في المقطع المقنّع جاهزة بذاتها؛ اربطها بجملة قصيرة ولا تعِد صياغة قيمة الرمز أو تخمّن محتواه.',
+                'نص الإجراء العام المنشور مكتوب كما هو مع رمزه: مقدمة ربط طبيعية واحدة قصيرة فقط، واذكر رمزه مرة واحدة ليعرض خطواته الرسمية؛ لا تعدّد الخطوات ولا تلخّصها ولا تعيد صياغتها في مقدمتك. الوحدة المصدرية المرتبطة والحقيقة الشخصية خلف رمز: اربطهما بجملة طبيعية قصيرة ولا تفكك الوحدة ولا تنقل رقمًا أو عملة أو مدة أو عددًا منها لبرنامج أو نوع أو نطاق آخر ولا تخمّن محتوى الرمز.',
                 'استخدم كل رمز في موضعه مرة واحدة فقط. لا تنقل رمزًا بين الأجزاء، ولا تشير لإجابة جزء آخر.',
-                'لا تخمّن كلام UNKNOWN أو اسمًا أو رقمًا أو حالة أو رابطًا أو تنفيذ إجراء. لا تكتب أرقامًا أو وحدات نقدية أو أحكام دفع خارج الرموز. لا تعرض مقدمات أو أسماء مزودين.',
+                'إذا وجدت مجموعات مرشحة اختيارية، اختر مجموعة واحدة كاملة فقط إذا كان معناها المطلوب واضحًا. لا تجمع المجموعات. إن لم يتضح المقصود اسأل سؤالًا قصيرًا دون رموز اختيارية. كل الرموز غير الاختيارية لازمة.',
+                'لا تخمّن كلام UNKNOWN ولا تخترع اسمًا أو رقمًا أو حالة أو رابطًا أو تنفيذ إجراء. رقم عدد خطوات الإجراء العام المنشور مسموح كما هو؛ أي رقم مالي أو عملة أو «مجانا/مضمون» وأرقام الرسوم والمنح والمدة وأعداد سجلات الإدارة لا تُكتب في كلامك أبدًا، بل تبقى داخل وحدتها المرتبطة برمزها وبترتيبها، والإجراء العام يشرح الخطوات بلا أسعار.',
                 'دور الجلسة الموثق: '+(options.askerRole??'GUEST')+'. اكتب جوابًا مستقلًا لكل جزء.',
               ].join('\n'),
               history:[{role:'user',text:promptParts.filter((_part,i)=>selected.has(specs[i].index)).join('\n')}],
@@ -2977,9 +3101,15 @@ export async function composeCampusVerifiedClauses(
         const refs=[...new Set((part.maskedText.match(/\{\{F\d+\}\}/g)??[]).flatMap(t=>examRefs.has(t)?[examRefs.get(t)!]:[]))]
         if(refs.length)displayedExamRefsByClause[part.index]=refs
       }
-      parts.set(part.index,part.outcome==='answer'
-        ? {index:part.index,outcome:'answer',answer:[part.maskedText.replace(/\{\{F\d+\}\}/g,token=>values.get(token)!),...clause.facts.filter(f=>f.outcome&&f.outcome!=='answer').map(f=>f.value)].join('؛ '),actions:[...clause.actions]}
-        : {index:part.index,outcome:'unavailable',recordFallback:true,answer:[formulationFailure,'المعلومات التالية من السجل الرسمي، وليست جوابًا مصاغًا بالذكاء:',...clause.facts.filter(f=>!!f.value.trim()).map(f=>f.value)].join('\n'),actions:[...clause.actions]})
+      const groups=alternativesByClause.get(part.index)
+      const selected=part.outcome==='answer'&&groups?[...groups.values()].find(group=>group.tokens.some(token=>part.maskedText.includes(token))):undefined
+      if(part.outcome==='answer'&&groups?.size&&!selected&&!clause.facts.length){
+        parts.set(part.index,{index:part.index,outcome:'clarify',answer:part.maskedText,actions:[]})
+      }else if(part.outcome==='unavailable'&&groups?.size&&!clause.facts.length){
+        parts.set(part.index,{index:part.index,outcome:'clarify',answer:absent.clarify,actions:[]})
+      }else parts.set(part.index,part.outcome==='answer'
+        ? {index:part.index,outcome:'answer',answer:[part.maskedText.replace(/\{\{F\d+\}\}/g,token=>values.get(token)!),...clause.facts.filter(f=>f.outcome&&f.outcome!=='answer').map(f=>f.value)].join('؛ '),actions:[...clause.actions,...(selected?.actions??[])]}
+        : {index:part.index,outcome:'unavailable',recordFallback:true,answer:[formulationFailure,'المعلومات التالية من السجل الرسمي، وليست جوابًا مصاغًا بالذكاء:',...clause.facts.filter(f=>!!f.value.trim()).map(f=>f.value),...(groups?.size?[absent.clarify]:[])].join('\n'),actions:[...clause.actions]})
       if(part.outcome!=='answer')failureReason??='token_rejected'
     }
     if(failureReason)logCampusReplyFailure(failureReason)

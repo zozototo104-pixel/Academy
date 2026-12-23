@@ -225,7 +225,7 @@ test('actual visitor talk route carries the bound procedure through official rea
   mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
     calls++;if(fail)return 'wrong output'
     const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
-    assert.equal(frames.length,1);assert.match(frames[0][4],/admission_help/);assert.doesNotMatch(JSON.stringify(opts),/STALE RAW|اختر البرنامج لفتح طلبه هنا/)
+    assert.equal(frames.length,1);assert.match(frames[0][4],/admission_help/);assert.doesNotMatch(JSON.stringify(opts),/STALE RAW/);assert.match(JSON.stringify(opts),/اختر البرنامج لفتح طلبه هنا/)
     return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),text:'تقدر تبدأ من هنا '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join(' و')}))})
   }}))
   const {POST}=await import('./src/app/api/campus/talk/route')
@@ -235,7 +235,7 @@ test('actual visitor talk route carries the bound procedure through official rea
    assert.equal(answer.source,'ai',JSON.stringify(answer));assert.equal(calls,before+1)
    assert.match(answer.answer,/اختر البرنامج/);assert.ok(answer.parts.flatMap(p=>p.actions||[]).some(a=>a.href==='/apply'));assert.doesNotMatch(answer.answer,/STALE RAW/)
   }
-  for(const q of ['بدي الغي طلب التحاق','بدي اقدم طلب لزميلي','شو حالة طلب طالب اخر','شو وضع السوق اليوم']){
+  for(const q of ['بدي الغي طلب التحاق','بدي اقدم طلب لزميلي','شو حالة طلب طالب اخر','شو وضع السوق اليوم','بدي ما اقدم طلب التحاق','حابب ما افتح نموذج التسجيل','اريد عدم تقديم طلب','بدي ما اعرض طلباتي','انا بدي ما اقدم طلب','لو سمحت انا بدي ما افتح نموذج التسجيل','انا اريد ان لا تقدم الطلب','ما حابب اسجل','اريد الا اسجل','لن اقدم طلب','عدم تقديم طلب','قررت ما اقدم طلب','مرحبا انا ما حابب اسجل','يا زلمة بدي ما اقدم طلب','ما تفتح طلب التسجيل','لا تعرض بيانات الطلب','مش تسجل طلب التحاق']){
    const before=calls, result=await ask(q)
    assert.equal(calls,before);assert.notEqual(result.source,'ai');assert.equal((result.parts||[]).flatMap(p=>p.actions||[]).length,0)
   }

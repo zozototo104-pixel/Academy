@@ -1,5 +1,7 @@
 import {shortPhrase, validTodayTasks} from '../components/campus/campus-today-tasks'
 import type {CampusTypedFact} from './campus-agent'
+import {projectCampusLanguage,type CampusLanguageSymbol} from './campus-semantic-language'
+import {campusIsRefusal} from './campus-request-plan'
 
 // A standalone personal agenda, never "what happened today" or a request
 // about someone else. Compound and domain-specific questions keep their plan.
@@ -9,6 +11,28 @@ function agendaWords(question:string) {
     .replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه')
     .replace(/[؟?!.,،]+/g,' ').trim().replace(/\s+/g,' ')
 }
+/** A personal near-term agenda is a semantic speech act, not a list
+ * of complete questions. Require ownership or a self-directed activity,
+ * a task/obligation signal, and near-term context where needed. Any new
+ * domain, third-party reference, or unknown subject remains unresolved. */
+function semanticPersonalAgenda(text:string):boolean {
+  if(text.split(/\s+/u).some((_,i,words)=>campusIsRefusal(words.slice(i).join(' '))))return false
+  const projection=projectCampusLanguage(text)
+  if(projection.overflow||projection.parts.length!==1||projection.parts[0].incomplete)return false
+  const symbols=projection.parts[0].symbols
+  const allowed=new Set<CampusLanguageSymbol>(['WHAT','HOW','WHERE','WHEN','WHETHER','WANT','ACTION_READ','AGENDA','OBLIGATION','ACTIVITY_SELF','TODAY','NOW','NEXT','BEFORE','TIME_END','REMAINING','MINE','FIRST_PERSON','POSSESSIVE_SELF','LIABILITY_SELF','GENERAL','DISCOURSE','IN','ON','FROM','WITH','ONLY','PLURAL','RELATIVE'])
+  if(symbols.some(s=>!allowed.has(s)))return false
+  const has=(...fields:CampusLanguageSymbol[])=>fields.some(s=>symbols.includes(s))
+  const owner=has('MINE','FIRST_PERSON','POSSESSIVE_SELF','LIABILITY_SELF','ACTIVITY_SELF')
+  return owner&&(has('AGENDA') || has('OBLIGATION','REMAINING')&&has('TODAY','NOW','NEXT','REMAINING','ACTIVITY_SELF'))&&
+    has('WHAT','HOW','WHERE','WHEN','WHETHER','WANT','ACTION_READ','AGENDA')
+}
+/** One canonical time qualifier for both intent and the official reader.
+ * Do not reinterpret a recognized dialect day as an all-remaining-work
+ * request merely because its spelling lacks the literal «اليوم». */
+export function agendaHasNearTime(question:string):boolean{
+  return projectCampusLanguage(question).parts.some(p=>p.symbols.some(s=>s==='TODAY'||s==='NOW'||s==='NEXT'))
+}
 export function asksPersonalAgenda(question:string) {
   const text = agendaWords(question).replace(programmeSuffix,'')
   return /^(?:طيب |ممكن |لو سمحت )?(?:اليوم )?(?:(?:شو|ايش|وش|ماذا|ايه|ما)(?: (?:في|باقي|ضايل|لازم|المطلوب|مطلوب))? (?:علي|عندي|مني|اعمل|اسوي|مهامي|وضعي)|مهامي|جدولي|شو لازم اعمله) (?:اليوم|هسا|هلا|الان|اليووم)$/.test(text) ||
@@ -17,7 +41,7 @@ export function asksPersonalAgenda(question:string) {
     // without the word today (live matrix-3 student, 2026-12-22):
     // it must read his assignments/lecture/semester record, never
     // fall through to scholarship/admission/catalogue areas.
-    /^(?:طيب |ممكن |لو سمحت )?(?:(?:شو|ايش|وش|ماذا|ايه|ما) (?:ضايل|باقي|تبقي|المطلوب|مطلوب) (?:عليا|علي|عندي|مني)|ما (?:الذي )?(?:تبقي|بقي) علي|مهامي|جدولي|شو المطلوب مني)$/.test(text)
+    /^(?:طيب |ممكن |لو سمحت )?(?:(?:شو|ايش|وش|ماذا|ايه|ما) (?:ضايل|باقي|تبقي|المطلوب|مطلوب) (?:عليا|علي|عندي|مني)|ما (?:الذي )?(?:تبقي|بقي) علي|مهامي|جدولي|شو المطلوب مني)$/.test(text)||semanticPersonalAgenda(text)
 }
 
 // History can identify the subject of a follow-up, never its facts. A
