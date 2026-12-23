@@ -4,7 +4,7 @@ test('actual talk route executes bound independent clauses in order, calls platf
   import assert from 'node:assert/strict'
   import {mock} from 'bun:test'
   let user={id:'owner',role:'STUDENT',status:'ACTIVE',email:'owner@example.test',emailVerifiedAt:new Date()}
-  let calls=0,reads=[],revokeAfterRead=false,revokeDuringPhrasing=false,amountA=11100,libraryLocked=false,lockDuringPhrasing=false,lockAfterRead=false,frameCount=0
+  let calls=0,reads=[],revokeAfterRead=false,revokeDuringPhrasing=false,amountA=11100,libraryLocked=false,lockDuringPhrasing=false,lockAfterRead=false,frameCount=0,reviewVersion=7,reviewChangeDuringPhrasing=false
   const context={name:'PRIVATE NAME',role:'STUDENT',cards:[],programs:[
     {id:'p-a',title:'إدارة المشاريع والقيادة',state:'active',study:true,supervisor:null},
     {id:'p-b',title:'التدريب والقيادة',state:'active',study:true,supervisor:null}],grantStatus:'verified'}
@@ -39,10 +39,10 @@ test('actual talk route executes bound independent clauses in order, calls platf
   mock.module('@/lib/campus-today-reader',()=>({campusTodayResponse:async(_req,scope)=>{
     assert.equal(scope.actorId,'owner')
     reads.push('today:'+scope.kind+':'+(scope.programId||'all'))
-    const checkedAt=new Date().toISOString(),dueAt=new Date(Date.now()+1800000).toISOString()
+    const observedAt=Date.now(),checkedAt=new Date(observedAt).toISOString(),dueAt=new Date(observedAt+20*60_000).toISOString()
     return Response.json({accountId:'owner',checkedAt,tasks:scope.kind==='programme'?
       [{kind:'assignment',programId:scope.programId,programTitle:'QA agenda B',resourceId:'task-b',title:'QA task B',dueAt}]:
-      [{kind:'meeting',scope:'general',programId:null,programName:'دعوة شخصية',resourceId:'invite',title:'QA personal agenda',dueAt,endsAt:new Date(Date.now()+3600000).toISOString()}]})
+      [{kind:'meeting',scope:'general',programId:null,programName:'دعوة شخصية',resourceId:'invite',title:'QA personal agenda',dueAt,endsAt:new Date(observedAt+3600000).toISOString()}]})
   }}))
   mock.module('@/lib/campus-finance-facts',()=>({readCampusFinanceFacts:async(p,scope)=>{
     reads.push('invoice:'+p);if(revokeAfterRead)user={...user,id:'another'};assert.equal(scope.actorId,'owner');assert.deepEqual(scope.admissionIds,[p==='p-a'?'a-a':'a-b'])
@@ -72,9 +72,13 @@ test('actual talk route executes bound independent clauses in order, calls platf
     },
     supportTicketFactsToTypedFacts:()=>[{type:'support_status',source:'official-support-ticket',tool:{name:'support.status'},value:'QA ticket in progress',outcome:'answer'}]
   }))
+  mock.module('@/lib/campus-review-facts',()=>({readCampusStudentReviewTarget:async(target,scope)=>{
+    assert.deepEqual(target,{family:'extension',semester:2});assert.equal(scope.programId,'p-b');assert.deepEqual(scope.enrollmentIds,['e-b'])
+    reads.push('review:p-b');return {status:'ok',facts:['QA extension B: '+reviewVersion+' days']}
+  }}))
   mock.module('@/lib/campus-installment-facts',()=>({readCampusInstallmentFacts:async()=>{throw Error('should not read refused')}}))
   mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-    calls++;if(lockDuringPhrasing)libraryLocked=true;if(revokeDuringPhrasing)user={...user,id:'another'}; const payload=JSON.stringify(opts)
+    calls++;if(reviewChangeDuringPhrasing)reviewVersion=9;if(lockDuringPhrasing)libraryLocked=true;if(revokeDuringPhrasing)user={...user,id:'another'}; const payload=JSON.stringify(opts)
     for(const privateText of ['PRIVATE NAME','QA-p-a','111.00','QA admission p-b','STALE RAW','a-a','التدريب والقيادة'])assert.ok(!payload.includes(privateText),privateText)
     const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
     frameCount=frames.length
@@ -88,6 +92,20 @@ test('actual talk route executes bound independent clauses in order, calls platf
   assert.match(first.parts[1].answer,/QA admission p-b/)
   assert.deepEqual(reads.sort(),['admission:p-b','invoice:p-a'])
   assert.equal(calls,1);assert.equal(first.actions.length,0);assert.deepEqual(first.parts[0].actions,[]);assert.deepEqual(first.parts[1].actions,[])
+  const priorCalls=calls;reads=[]
+  const review=await ask('شو صار بطلب التمديد للفصل الثاني في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟')
+  assert.deepEqual(review.parts.map(p=>p.outcome),['answer','answer'])
+  assert.match(review.parts[0].answer,/QA extension B/);assert.doesNotMatch(review.parts[0].answer,/111.00/)
+  assert.match(review.parts[1].answer,/111.00/);assert.deepEqual(reads.sort(),['invoice:p-a','review:p-b','review:p-b','review:p-b'])
+  assert.equal(calls,priorCalls+1);calls=priorCalls;reads=[]
+  reviewChangeDuringPhrasing=true
+  const changed=await ask('شو صار بطلب التمديد للفصل الثاني في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟')
+  assert.deepEqual(changed.parts.map(p=>p.outcome),['unavailable','answer'])
+  assert.doesNotMatch(changed.parts[0].answer,/QA extension|7 days|9 days/)
+  assert.match(changed.parts[1].answer,/111.00/)
+  assert.equal(calls,priorCalls+1);calls=priorCalls;reads=[];reviewChangeDuringPhrasing=false;reviewVersion=7
+
+
   reads=[]
   const scopedPlan=await ask('كم المتبقي من خطة الرسوم، وشو صار بقبولي في برنامج التدريب والقيادة')
   assert.deepEqual(scopedPlan.parts.map(p=>p.outcome),['answer','answer'])

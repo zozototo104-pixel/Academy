@@ -1,3 +1,5 @@
+import { campusBoundActorMatches,type CampusBoundScope } from './campus-read-binding'
+import { campusAdminFields,type CampusAdminField } from './campus-admin-fields'
 import { getCurrentUser } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { isStudyAdmission, pendingAdmissionStatuses } from '@/lib/admission-stats'
@@ -40,106 +42,53 @@ export type CampusAdminRead =
  * Official read-only operational queue counts for an active ADMIN session.
  * Zero PII, zero raw text/subjects, zero keys or credentials.
  */
-export async function readCampusAdminFacts(): Promise<CampusAdminRead> {
+export type CampusAdminFieldRead={status:'ok';counts:Partial<CampusAdminCounts>}|{status:'not_accessible'|'unavailable'}
+export async function readCampusAdminFields(requested:readonly CampusAdminField[],bound?:CampusBoundScope):Promise<CampusAdminFieldRead>{
   try {
-    const user = await getCurrentUser()
-    if (!user || user.status !== 'ACTIVE' || user.role !== 'ADMIN') {
-      return { status: 'not_accessible' }
+    const user=await getCurrentUser()
+    if(!user||user.status!=='ACTIVE'||user.role!=='ADMIN'||
+      bound&&(bound.kind!=='account'||!campusBoundActorMatches(bound,user)))return {status:'not_accessible'}
+    if(!requested.length||requested.some(field=>!campusAdminFields.includes(field)))return {status:'unavailable'}
+    let studyAdmissions:Promise<{status:string}[]>|undefined
+    const admissions=()=>studyAdmissions??=db.admissionApplication.findMany({
+      where:{status:{in:pendingAdmissionStatuses}},
+      select:{status:true,programRef:{select:{slug:true,category:true}}},
+    }).then(rows=>rows.filter(isStudyAdmission))
+    // One canonical source per field. Only the requested promises are
+    // started, so an unrelated queue failure cannot corrupt this answer.
+    const reads:Record<CampusAdminField,()=>Promise<number>>={
+      activeStudents:()=>db.user.count({where:{role:'STUDENT',status:'ACTIVE'}}),
+      activeSupervisors:()=>db.user.count({where:{role:'SUPERVISOR',status:'ACTIVE'}}),
+      graduatedEnrollments:()=>db.enrollment.count({where:{status:'COMPLETED',certificateNo:{not:null}}}),
+      openPrograms:()=>db.program.count({where:{...activeProgramsFilter,registrationStatus:'OPEN'}}),
+      pendingAdmissions:async()=> (await admissions()).length,
+      documentsNeedReplacement:async()=> (await admissions()).filter(row=>row.status==='DOCUMENTS_NEED_REPLACEMENT').length,
+      unassignedHumanAdmissions:()=>db.admissionApplication.count({where:{supervisorId:null,supervisionMode:{in:['HUMAN','HYBRID']},status:{in:['AWAITING_TUITION','SUPERVISOR_ASSIGNED','THESIS']}}}),
+      unpaidInvoices:()=>db.payment.count({where:{status:'UNPAID'}}),
+      pendingPaymentProofs:()=>db.paymentProof.count({where:{status:'PENDING'}}),
+      verifiedWaiversPendingApproval:()=>db.payment.count({where:{waiverStatus:'VERIFIED',status:'UNPAID'}}),
+      pendingRefundRequests:()=>db.learningCohortRefundRequest.count({where:{status:'REQUESTED'}}),
+      pendingInstallmentAppeals:()=>db.tuitionInstallmentAppeal.count({where:{status:'PENDING'}}),
+      pendingExtensionRequests:()=>db.programExtensionRequest.count({where:{status:'PENDING'}}),
+      pendingReopenAppeals:()=>db.reopenAppeal.count({where:{status:'PENDING'}}),
+      pendingUnitGradeReviews:()=>db.examAttempt.count({where:{appealStatus:'PENDING'}}),
+      pendingFinalGradeReviews:()=>db.programExamAttempt.count({where:{appealStatus:'PENDING'}}),
+      submittedLearningPlans:()=>db.programLearningPlan.count({where:{status:'SUBMITTED'}}),
+      collectingCohorts:()=>db.learningCohort.count({where:{status:'COLLECTING'}}),
+      activeThesisSubmissions:()=>db.thesisSubmission.count({where:{status:{in:['SUBMITTED','NEEDS_REVISION','SCHEDULED']}}}),
+      pendingResearchSubmissions:()=>db.academicResearchSubmission.count({where:{status:{in:['SUBMITTED','IN_REVIEW']}}}),
+      openCampusTickets:()=>db.humanHandoffRequest.count({where:{source:'CAMPUS',status:{not:'CLOSED'}}}),
+      activeCampusVisitors:()=>db.campusPresence.count({where:{room:'visit',updatedAt:{gte:cutoff()}}}),
+      activeDirectorBookings:()=>db.campusDirectorBooking.count({where:{state:{in:['BOOKED','IN_SESSION']}}}),
+      pendingDirectorRecommendations:()=>db.campusDirectorRecommendation.count({where:{status:'PENDING'}}),
     }
-
-    const [
-      activeStudents,
-      activeSupervisors,
-      graduatedEnrollments,
-      openPrograms,
-      pendingAdmissionRows,
-      unassignedHumanAdmissions,
-      unpaidInvoices,
-      pendingPaymentProofs,
-      verifiedWaiversPendingApproval,
-      pendingRefundRequests,
-      pendingInstallmentAppeals,
-      pendingExtensionRequests,
-      pendingReopenAppeals,
-      pendingUnitGradeReviews,
-      pendingFinalGradeReviews,
-      submittedLearningPlans,
-      collectingCohorts,
-      activeThesisSubmissions,
-      pendingResearchSubmissions,
-      openCampusTickets,
-      activeCampusVisitors,
-      activeDirectorBookings,
-      pendingDirectorRecommendations,
-    ] = await Promise.all([
-      db.user.count({ where: { role: 'STUDENT', status: 'ACTIVE' } }),
-      db.user.count({ where: { role: 'SUPERVISOR', status: 'ACTIVE' } }),
-      db.enrollment.count({ where: { status: 'COMPLETED', certificateNo: { not: null } } }),
-      db.program.count({ where: { ...activeProgramsFilter, registrationStatus: 'OPEN' } }),
-      db.admissionApplication.findMany({
-        where: { status: { in: pendingAdmissionStatuses } },
-        select: { status: true, programRef: { select: { slug: true, category: true } } },
-      }),
-      db.admissionApplication.count({
-        where: {
-          supervisorId: null,
-          supervisionMode: { in: ['HUMAN', 'HYBRID'] },
-          status: { in: ['AWAITING_TUITION', 'SUPERVISOR_ASSIGNED', 'THESIS'] },
-        },
-      }),
-      db.payment.count({ where: { status: 'UNPAID' } }),
-      db.paymentProof.count({ where: { status: 'PENDING' } }),
-      db.payment.count({ where: { waiverStatus: 'VERIFIED', status: 'UNPAID' } }),
-      db.learningCohortRefundRequest.count({ where: { status: 'REQUESTED' } }),
-      db.tuitionInstallmentAppeal.count({ where: { status: 'PENDING' } }),
-      db.programExtensionRequest.count({ where: { status: 'PENDING' } }),
-      db.reopenAppeal.count({ where: { status: 'PENDING' } }),
-      db.examAttempt.count({ where: { appealStatus: 'PENDING' } }),
-      db.programExamAttempt.count({ where: { appealStatus: 'PENDING' } }),
-      db.programLearningPlan.count({ where: { status: 'SUBMITTED' } }),
-      db.learningCohort.count({ where: { status: 'COLLECTING' } }),
-      db.thesisSubmission.count({ where: { status: { in: ['SUBMITTED', 'NEEDS_REVISION', 'SCHEDULED'] } } }),
-      db.academicResearchSubmission.count({ where: { status: { in: ['SUBMITTED', 'IN_REVIEW'] } } }),
-      db.humanHandoffRequest.count({ where: { source: 'CAMPUS', status: { not: 'CLOSED' } } }),
-      db.campusPresence.count({ where: { room: 'visit', updatedAt: { gte: cutoff() } } }),
-      db.campusDirectorBooking.count({ where: { state: { in: ['BOOKED', 'IN_SESSION'] } } }),
-      db.campusDirectorRecommendation.count({ where: { status: 'PENDING' } }),
-    ])
-
-    const studyAdmissions = pendingAdmissionRows.filter(isStudyAdmission)
-    const pendingAdmissions = studyAdmissions.length
-    const documentsNeedReplacement = studyAdmissions.filter((row) => row.status === 'DOCUMENTS_NEED_REPLACEMENT').length
-
-    return {
-      status: 'ok',
-      counts: {
-        activeStudents,
-        activeSupervisors,
-        graduatedEnrollments,
-        openPrograms,
-        pendingAdmissions,
-        documentsNeedReplacement,
-        unassignedHumanAdmissions,
-        unpaidInvoices,
-        pendingPaymentProofs,
-        verifiedWaiversPendingApproval,
-        pendingRefundRequests,
-        pendingInstallmentAppeals,
-        pendingExtensionRequests,
-        pendingReopenAppeals,
-        pendingUnitGradeReviews,
-        pendingFinalGradeReviews,
-        submittedLearningPlans,
-        collectingCohorts,
-        activeThesisSubmissions,
-        pendingResearchSubmissions,
-        openCampusTickets,
-        activeCampusVisitors,
-        activeDirectorBookings,
-        pendingDirectorRecommendations,
-      },
-    }
-  } catch {
-    return { status: 'unavailable' }
-  }
+    const result=await Promise.all([...new Set(requested)].map(async key=>[key,await reads[key]()] as const))
+    if(bound&&!campusBoundActorMatches(bound,await getCurrentUser()))return {status:'not_accessible'}
+    return {status:'ok',counts:Object.fromEntries(result)}
+  }catch{return {status:'unavailable'}}
+}
+/** Existing admin summary continues to use the same official counts. */
+export async function readCampusAdminFacts():Promise<CampusAdminRead>{
+  const read=await readCampusAdminFields(campusAdminFields)
+  return read.status==='ok'?{status:'ok',counts:read.counts as CampusAdminCounts}:{status:read.status}
 }

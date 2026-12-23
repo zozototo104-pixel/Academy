@@ -1,3 +1,4 @@
+import {zonedTimeToUtc} from './lectures/recurrence'
 import { campusBoundActorMatches, type CampusBoundScope } from './campus-read-binding'
 import { accessUser } from '@/lib/campus-access'
 import { shouldRequireEmailVerification } from '@/lib/email-verification'
@@ -10,19 +11,33 @@ type Result = {status:'ok';rows:Ticket[];references:string[]} | {status:'not_acc
 
 /** Same requester/source scope as the official CAMPUS hub. No text, email,
  * subject, or administrative reply body is loaded for a status question. */
-export async function readCampusSupportTicketFacts(target:Extract<CampusSupportTarget,{kind:'specific'}>,boundScope?:CampusBoundScope):Promise<Result>{
+export async function readCampusSupportTicketFacts(target:Extract<CampusSupportTarget,{kind:'specific'}>,boundScope?:CampusBoundScope,now=new Date()):Promise<Result>{
   try{
     const user=await accessUser()
     if(!user||user.status!=='ACTIVE'||shouldRequireEmailVerification(user)||
       (boundScope&&(boundScope.kind!=='account'||!campusBoundActorMatches(boundScope,user))))return {status:'not_accessible'}
     const references=target.references
     if(references.length>3||references.some(ref=>!/^c[a-z0-9]{24}$/i.test(ref)))return {status:'clarify'}
+    const dayDate=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Gaza',dateStyle:'short'}).format(now)
+    const dateOffset=(offset:number)=>{
+      const date=new Date(dayDate+'T00:00:00Z');date.setUTCDate(date.getUTCDate()+offset)
+      return date.toISOString().slice(0,10)
+    }
+    const dayFilter=target.day?{
+      gte:zonedTimeToUtc(dateOffset(target.day==='today'?0:-1),'00:00','Asia/Gaza'),
+      lt:zonedTimeToUtc(dateOffset(target.day==='today'?1:0),'00:00','Asia/Gaza'),
+    }:undefined
     const rows=await db.humanHandoffRequest.findMany({
-      where:{requesterId:user.id,source:'CAMPUS',...(references.length?{id:{in:references}}:{})},
+      where:{requesterId:user.id,source:'CAMPUS',...(references.length?{id:{in:references}}:{}),
+        ...(dayFilter?{createdAt:dayFilter}:{}),
+        ...(target.category==='complaints'?{subject:{startsWith:'شكوى · '}}:target.category==='requests'?{NOT:{subject:{startsWith:'شكوى · '}}}:{})},
       select:{id:true,status:true,createdAt:true,campusReply:{select:{ticketId:true}}},
       orderBy:{createdAt:'desc'},take:references.length||2,
     })
     if(!references.length&&rows.length>1)return {status:'clarify'}
+    // A qualified request with no matching row must not assert absence
+    // of all account tickets; ask for the displayed official reference.
+    if(!rows.length&&(target.day||target.category))return {status:'clarify'}
     return {status:'ok',rows,references}
   }catch{return {status:'unavailable'}}
 }

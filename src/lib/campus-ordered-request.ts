@@ -1,3 +1,6 @@
+import {campusStudentReviewTarget} from './campus-review-target'
+import {campusSupervisorCountFields} from './campus-supervisor-fields'
+import {campusStaffCountIntent,campusAdminCountFields} from './campus-admin-fields'
 import {agendaUsesProgramme} from './campus-today-dialogue'
 import {campusFinanceFocus} from './campus-intents'
 import {createHash} from 'node:crypto'
@@ -14,7 +17,7 @@ const allowed=new Set<string>(CAMPUS_TOOL_NAMES)
 // engine. Later reader groups join after implementing the same contract.
 const boundPilot=new Set<CampusToolName>(['admissions.status','finance.invoices','finance.installments','scholarships.status',
   'scholarships.offers','programs.catalog','admissions.application_help','support.access_help','program.progress','program.units',
-  'assignments.list','certificates.status','supervisor.notes','lectures.schedule','thesis.status','support.status','meetings.schedule','library.search','library.explain','today.tasks'])
+  'assignments.list','certificates.status','supervisor.notes','lectures.schedule','thesis.status','support.status','meetings.schedule','library.search','library.explain','today.tasks','admin.transactions','supervisor.students','reviews.status'])
 const publicTools=new Set<CampusToolName>(['scholarships.offers','programs.catalog','admissions.application_help','support.access_help'])
 const localOperations:Record<string,CampusToolName>={
   'admissions:status':'admissions.status','admissions:cohort-launch':'admissions.cohort_launch',
@@ -29,8 +32,12 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
   const owned=context.programs??[]
   const published=context.cards.filter(c=>c.label==='فتح طلب الالتحاق'&&c.programId&&c.href.startsWith('/apply?program='))
     .map(c=>({id:c.programId!,title:c.title}))
-  const names=[...new Set([...owned,...published].map(p=>p.title))]
+  const staffPrograms=context.role==='SUPERVISOR'?binding.supervisorPrograms??[]:[]
+  const names=[...new Set([...owned,...published,...staffPrograms].map(p=>p.title))]
   const lookup=(text:string):CampusToolCall[]=>{
+    if(context.role==='SUPERVISOR'&&(campusSupervisorCountFields(text).length||campusStaffCountIntent(text)))return [{name:'supervisor.students'}]
+    if(context.role==='ADMIN'&&(campusAdminCountFields(text).length||campusStaffCountIntent(text)))return [{name:'admin.transactions'}]
+    if(context.role==='STUDENT'&&campusStudentReviewTarget(text))return [{name:'reviews.status'}]
     const localQuery={...query,question:text}
     const localReply=answerCampusQuestion(localQuery,context)
     let tools=resolveCampusClauseTools(localQuery,{desk:query.desk,intent:localReply?.intent==='library'?'library':'unknown',answer:'',actions:[]},context.role??null)
@@ -58,6 +65,9 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
   // Bound all positions, including excluded ones, before any read.
   if(segments.length>12)return {overflow:true as const}
   const toolsFor=(segment:CampusRequestSegment,operationText:string):CampusToolCall[]=>{
+    if(context.role==='SUPERVISOR'&&(campusSupervisorCountFields(operationText).length||campusStaffCountIntent(operationText)))return [{name:'supervisor.students'}]
+    if(context.role==='ADMIN'&&(campusAdminCountFields(operationText).length||campusStaffCountIntent(operationText)))return [{name:'admin.transactions'}]
+    if(context.role==='STUDENT'&&campusStudentReviewTarget(operationText))return [{name:'reviews.status'}]
     const mapped=localOperations[segment.topic+':'+segment.operation]
     if(mapped)return [{name:mapped}]
     if(segment.operation&&allowed.has(segment.operation)){
@@ -68,15 +78,31 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
   }
   const work=segments.map(segment=>{
     const text=campusRequestSegmentText(query.question,segment,names)
+    // The same exact typed field may be named in a cross-role domain
+    // (e.g. staff lecture COUNT vs student lecture SCHEDULE). Override
+    // only redundant domain evidence for one known field, not a real
+    // ambiguity, refused segment, or unrelated extra domain.
+    if(segment.state==='clarify'&&segment.evidence.includes('server-operation')){
+      const fields=context.role==='SUPERVISOR'?campusSupervisorCountFields(text.operation):context.role==='ADMIN'?campusAdminCountFields(text.operation):[]
+      const covered:Record<string,string>={
+        upcomingLectures:'lectures',unpaidInvoices:'finance',pendingPaymentProofs:'finance',verifiedWaiversPendingApproval:'scholarships',
+        pendingRefundRequests:'finance',pendingInstallmentAppeals:'finance',pendingAdmissions:'admissions',
+        documentsNeedReplacement:'admissions',unassignedHumanAdmissions:'admissions',collectingCohorts:'admissions',
+        openCampusTickets:'support',submittedLearningPlans:'program',
+      }
+      if(fields.length===1&&covered[fields[0]]&&segment.evidence.every(item=>item==='server-operation'||item==='protected-name'||item==='extra-domain:'+covered[fields[0]])&&
+        segment.evidence.includes('extra-domain:'+covered[fields[0]]))segment={...segment,state:'resolved'}
+    }
     return {segment,text,tools:segment.state==='resolved'?toolsFor(segment,text.operation):[]}
   })
   // Keep established routes intact until each official reader actually
   // intersects these frozen records. Never pretend that a new registry
   // alone makes an unmodified source bound.
   const hasPilot=work.some(w=>w.tools.some(t=>boundPilot.has(t.name)))
+  const staffCountRequest=['ADMIN','SUPERVISOR'].includes(context.role??'')&&campusStaffCountIntent(query.question)
   const hasUnbound=work.some(w=>w.tools.some(t=>!boundPilot.has(t.name)))
   if(hasUnbound&&!hasPilot)return undefined
-  if(segments.length===1&&!hasPilot&&segments[0].state!=='excluded')return undefined
+  if(segments.length===1&&!hasPilot&&segments[0].state!=='excluded'&&!staffCountRequest)return undefined
   // Staff's aggregate finance is not the student's own invoice ledger.
   if((context.role==='ADMIN'||context.role==='SUPERVISOR')&&work.some(w=>w.tools.some(t=>t.name.startsWith('finance.'))))return undefined
   const registry=createCampusReadRegistry(binding,{deadlineMs})
@@ -89,7 +115,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
     if(tools.some(t=>!boundPilot.has(t.name))){
       immediate.set(index,'unavailable');return {index,state:'clarify',operations:[]}
     }
-    const references=campusProgramReferences(text.original,[...owned,...published])
+    const references=campusProgramReferences(text.original,[...owned,...published,...staffPrograms])
     const named=references.flatMap(r=>r.kind==='resolved'&&r.targets.length===1?r.targets:[])
     if(references.some(r=>r.kind==='unresolved'||r.targets.length!==1)||new Set(named.map(p=>p.id)).size>1){
       immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}
@@ -106,9 +132,17 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
       // programme as a filter, not a student's enrolment entitlement.
       const agenda=tool.name==='today.tasks'
       const programmeAgenda=agenda&&(named.length>0||agendaUsesProgramme(text.operation))
-      const accountOnly=tool.name==='support.status'||meetingKind==='personal'||meetingKind==='all'&&!meetingsProgramme||agenda&&!programmeAgenda
+      const accountOnly=tool.name==='support.status'||tool.name==='admin.transactions'||meetingKind==='personal'||meetingKind==='all'&&!meetingsProgramme||agenda&&!programmeAgenda
       if(accountOnly&&(named.length||meetingKind==='personal'&&meetingsProgramme)){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
-      const target=accountOnly?undefined:named[0]?.id??query.programId??(!isPublic&&!isLibrary&&(!meetingKind||meetingsProgramme||meetingKind==='advisor')&&owned.length===1?owned[0].id:undefined)
+      const staffScope=tool.name==='supervisor.students'
+      if(tool.name==='reviews.status'&&context.role!=='STUDENT'){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
+      const explicitStaffProgram=staffScope&&(named.length>0||/برنامجي|لهذا البرنامج|بالبرنامج|في البرنامج/.test(text.operation)||!!query.programId)
+      const target=staffScope
+        ? explicitStaffProgram?named[0]?.id??query.programId??(staffPrograms.length===1?staffPrograms[0].id:undefined):undefined
+        : accountOnly?undefined:named[0]?.id??query.programId??(!isPublic&&!isLibrary&&(!meetingKind||meetingsProgramme||meetingKind==='advisor')&&owned.length===1?owned[0].id:undefined)
+      if(staffScope&&explicitStaffProgram&&(!target||campusSupervisorCountFields(text.operation).includes('pendingOfficeRequests'))){
+        immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}
+      }
       if(((programmeAgenda||meetingsProgramme)&&!target)||!isPublic&&!accountOnly&&!isLibrary&&(!meetingKind||meetingKind==='advisor')&&!target&&owned.length>1){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
       if(isLibrary&&target&&!binding.publicProgramIds.includes(target)&&!owned.some(p=>p.id===target)){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}
       if(isPublic&&!isLibrary&&target&&!binding.publicProgramIds.includes(target)){immediate.set(index,'clarify');return {index,state:'clarify',operations:[]}}

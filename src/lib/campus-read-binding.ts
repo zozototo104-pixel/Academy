@@ -10,6 +10,8 @@ export type CampusReadBinding=Readonly<{
   enrolled:readonly Readonly<{programId:string;enrollmentId:string}>[]
   admissions:readonly Readonly<{programId:string|null;admissionId:string}>[]
   certificates?:readonly Readonly<{programId:string|null;certificateId:string}>[]
+  supervisorRosterDigest?:string
+  supervisorPrograms?:readonly {id:string;title:string}[]
   publicProgramIds:readonly string[]
 }>
 type CampusScopeChoice={kind:'account'}|{kind:'programme';programId:string}|{kind:'public';programId?:string}
@@ -22,6 +24,7 @@ export type CampusBoundScope=Readonly<{
   enrollmentIds:readonly string[]
   admissionIds:readonly string[]
   certificateIds?:readonly string[]
+  supervisorRosterDigest?:string
 }>
 
 /** A token is meaningful only inside the request registry that minted it.
@@ -51,7 +54,7 @@ export function createCampusReadRegistry(binding:CampusReadBinding,options?:{dea
     const {actorId,role,actorEmailDigest}=verifiedBinding
     const programId=choice.kind==='account'?undefined:choice.programId
     if(choice.kind!=='public'&&(!actorId||['GUEST','UNVERIFIED','DISABLED'].includes(role)))return undefined
-    if(choice.kind==='programme'&&role!=='STUDENT')return undefined
+    if(choice.kind==='programme'&&role!=='STUDENT'&&!(role==='SUPERVISOR'&&verifiedBinding.supervisorRosterDigest&&verifiedBinding.supervisorPrograms?.some(p=>p.id===programId)))return undefined
     if(choice.kind==='public'&&programId!==undefined&&!verifiedBinding.publicProgramIds.includes(programId))return undefined
     const enrollmentIds=choice.kind==='programme'||choice.kind==='account'
       ? [...new Set(verifiedBinding.enrolled.filter(row=>choice.kind==='account'||row.programId===programId).map(row=>row.enrollmentId))].sort()
@@ -62,8 +65,8 @@ export function createCampusReadRegistry(binding:CampusReadBinding,options?:{dea
     const certificateIds=verifiedBinding.certificates!==undefined&&choice.kind!=='public'
       ? [...new Set(verifiedBinding.certificates.filter(row=>choice.kind==='account'||row.programId===programId).map(row=>row.certificateId))].sort()
       : undefined
-    if(choice.kind==='programme'&&(!programId||(!enrollmentIds.length&&!admissionIds.length&&!certificateIds?.length)))return undefined
-    const descriptor={kind:choice.kind,actorId,role,...(actorEmailDigest?{actorEmailDigest}:{}),...(programId?{programId}:{}),
+    if(choice.kind==='programme'&&(!programId||role==='STUDENT'&&(!enrollmentIds.length&&!admissionIds.length&&!certificateIds?.length)))return undefined
+    const descriptor={kind:choice.kind,actorId,role,...(actorEmailDigest?{actorEmailDigest}:{}),...(role==='SUPERVISOR'&&verifiedBinding.supervisorRosterDigest?{supervisorRosterDigest:verifiedBinding.supervisorRosterDigest}:{}),...(programId?{programId}:{}),
       enrollmentIds:Object.freeze(enrollmentIds),admissionIds:Object.freeze(admissionIds),...(certificateIds?{certificateIds:Object.freeze(certificateIds)}:{})}
     const key=JSON.stringify(descriptor)
     const existing=keys.get(key)
@@ -91,4 +94,8 @@ export function campusBoundActorMatches(scope:CampusBoundScope,user:{
   if(scope.role==='STUDENT')return !!user.emailVerifiedAt&&!!user.email.trim()
   if(scope.role==='VISITOR')return !!user.emailVerifiedAt
   return scope.role==='ADMIN'||scope.role==='SUPERVISOR'
+}
+
+export function campusSupervisorRosterDigest(pairs:readonly {userId:string;programId:string}[]):string{
+  return createHash('sha256').update(JSON.stringify([...new Set(pairs.map(p=>JSON.stringify([p.userId,p.programId])))].sort())).digest('hex')
 }

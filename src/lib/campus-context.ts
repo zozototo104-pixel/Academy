@@ -1,4 +1,6 @@
-import {campusActorEmailDigest,type CampusReadBinding} from './campus-read-binding'
+import {campusStaffCountIntent,campusAdminCountFields} from './campus-admin-fields'
+import {campusSupervisorCountFields} from './campus-supervisor-fields'
+import {campusActorEmailDigest,campusSupervisorRosterDigest,type CampusReadBinding} from './campus-read-binding'
 import { zonedTimeToUtc } from './lectures/recurrence'
 import type { ScheduleEntry } from './campus-schedule'
 import type { StudentExamFact } from './student-exam-summary'
@@ -255,13 +257,20 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   if (today && (!user || user.id !== today.userId || user.status !== 'ACTIVE' || !isVerifiedStudent(user))) throw Error('CAMPUS_TODAY_AUTH_CHANGED')
   // Internal request binding reuses this very session and the exact records
   // already selected below. It never appears in the returned CampusContext.
-  const reportBinding=(role:string,enrolled:CampusReadBinding['enrolled']=[],admissions:CampusReadBinding['admissions']=[],certificates?:CampusReadBinding['certificates'])=>{
+  const reportBinding=(role:string,enrolled:CampusReadBinding['enrolled']=[],admissions:CampusReadBinding['admissions']=[],certificates?:CampusReadBinding['certificates'],supervisorRosterDigest?:string,supervisorPrograms?:CampusReadBinding['supervisorPrograms'])=>{
     if(!onReadBinding)return
-    onReadBinding({actorId:user?.id??null,...(user?.email?{actorEmailDigest:campusActorEmailDigest(user.email)}:{}),role,enrolled,admissions,...(certificates?{certificates}:{}),
+    onReadBinding({actorId:user?.id??null,...(user?.email?{actorEmailDigest:campusActorEmailDigest(user.email)}:{}),role,enrolled,admissions,...(certificates?{certificates}:{}),...(supervisorRosterDigest?{supervisorRosterDigest}:{}),...(supervisorPrograms?{supervisorPrograms}:{}),
       publicProgramIds:[...new Set(publicView.cards.filter(card=>card.label==='فتح طلب الالتحاق'&&!!card.programId).map(card=>card.programId!))]})
   }
   const todayTasks: CampusTodayTask[] = []
   if (user?.role === 'ADMIN' && user.status === 'ACTIVE') {
+    // A typed staff count does not need the welcome dashboard and must
+    // not fail when an unrelated queue is unavailable. Its route planner
+    // binds the session and independently reads each requested field.
+    if(onReadBinding&&(campusAdminCountFields(question).length||campusStaffCountIntent(question))){
+      reportBinding(user.role)
+      return {...publicView,role:user.role,admin:true,name:user.name,programs:[],staffFacts:{}}
+    }
     // Match the dashboard and never substitute zero when the read fails.
     const paidTransactions = await db.payment.count({ where: { status: 'PAID', refundClaim: null } }).catch(() => undefined)
     const [requests, admissions, unpaid, visitors, appeals, training, revenue, waivers, reviewUnits, reviewFinals] = await Promise.all([
@@ -329,8 +338,16 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   }
   if (user?.status === 'ACTIVE' && user.role === 'SUPERVISOR') {
     const scope = await supervisorAppealScope(user)
-    const appeals = scope ? await db.reopenAppeal.count({ where: { ...scope, status: 'PENDING' } }) : 0
     const pairs = scope && 'OR' in scope ? scope.OR : []
+    const assignedProgramIds=[...new Set((pairs??[]).map(p=>p.programId))]
+    const assignedPrograms=onReadBinding&&assignedProgramIds.length
+      ? (await db.program.findMany({where:{id:{in:assignedProgramIds}},select:{id:true,titleAr:true}})).map(p=>({id:p.id,title:p.titleAr}))
+      : []
+    if(onReadBinding&&(campusSupervisorCountFields(question).length||campusStaffCountIntent(question))){
+      reportBinding(user.role,[],[],undefined,campusSupervisorRosterDigest(pairs??[]),assignedPrograms)
+      return {...publicView,role:user.role,supervisorDirectorAccess:directorMayOwnCase(user),name:user.name,programs:[],staffFacts:{}}
+    }
+    const appeals = scope ? await db.reopenAppeal.count({ where: { ...scope, status: 'PENDING' } }) : 0
     const registrations = pairs?.length ? await db.enrollment.findMany({
       where:{OR:pairs,status:{in:[...OPEN_ENROLLMENT_STATUSES]}},
       include:{program:{select:studyPeriodFields}},
@@ -348,7 +365,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       appeals:'التماسات إعادة الفتح المعلقة لطلابك '+appeals,
       academic:'تسجيلات طلابك الجارية '+current+' · تسجيلات التخرّج '+graduates+
         await supervisorProgress(user.id,currentRows,question) }
-    reportBinding(user.role)
+    reportBinding(user.role,[],[],undefined,campusSupervisorRosterDigest(pairs??[]),assignedPrograms)
     return { ...publicView, role: user.role, supervisorDirectorAccess: directorMayOwnCase(user), staffFacts, name: user.name, programs: [], cards: [...publicView.cards, ...await modeCards(publicView.cards)],
       staffSummary: !question || /ملخص|تقرير عام/.test(question)
         ? staffFacts.students + ' · التماسات إعادة الفتح المعلقة ' + appeals

@@ -1,8 +1,10 @@
 import { getCurrentUser } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { supervisorAppealScope } from '@/lib/supervisor-appeal-scope'
-import { staffLectureScope } from '@/lib/campus-staff'
+import { staffLectureScope,countAssignedUnpaidInvoices } from '@/lib/campus-staff'
 import { isLecturesEnabledForProgram } from '@/lib/lectures/config'
+import { campusBoundActorMatches,campusSupervisorRosterDigest,type CampusBoundScope } from './campus-read-binding'
+import type {CampusSupervisorField} from './campus-supervisor-fields'
 import { enrollmentArchiveMode, OPEN_ENROLLMENT_STATUSES, studyPeriodFields } from '@/lib/enrollment-status'
 
 const STUDENT_LIMIT = 15
@@ -68,6 +70,70 @@ function safeArrayLength(raw: string | null | undefined): number {
   }
 }
 
+type AssignedPair={userId:string;programId:string}
+async function assignedPairs(user:{id:string;role:string},programId?:string):Promise<AssignedPair[]>{
+  const scope=await supervisorAppealScope(user)
+  const pairs=scope&&'OR' in scope&&Array.isArray(scope.OR)?scope.OR:[]
+  return programId?pairs.filter(p=>p.programId===programId):pairs
+}
+const enrollmentStates=async(pairs:AssignedPair[],now:Date)=>{
+  const rows=pairs.length?await db.enrollment.findMany({
+    where:{OR:pairs,status:{in:[...OPEN_ENROLLMENT_STATUSES,'EXPIRED']}},
+    select:{userId:true,status:true,createdAt:true,renewedUntil:true,extensionDays:true,certificateNo:true,program:{select:studyPeriodFields}},
+  }):[]
+  const current=new Set<string>()
+  let currentEnrollments=0,graduatedEnrollments=0,expiredEnrollments=0
+  for(const row of rows){
+    const state=enrollmentArchiveMode(row,now)
+    if(state==='GRADUATED')graduatedEnrollments++
+    else if(state==='EXPIRED')expiredEnrollments++
+    else {currentEnrollments++;current.add(row.userId)}
+  }
+  return {currentStudents:current.size,currentEnrollments,graduatedEnrollments,expiredEnrollments}
+}
+export {enrollmentStates as countAssignedEnrollmentStates}
+export async function campusSupervisorRosterMatches(scope:CampusBoundScope,user:{id:string;role:string}):Promise<boolean>{
+  if(scope.role!=='SUPERVISOR'||!scope.supervisorRosterDigest)return false
+  return scope.supervisorRosterDigest===campusSupervisorRosterDigest(await assignedPairs(user))
+}
+export type CampusSupervisorFieldRead={status:'ok';counts:Partial<Record<CampusSupervisorField,number>>}|{status:'not_accessible'|'unavailable'}
+/** Read only requested authoritative fields. Counts are not bounded by
+ * preview-list length. A roster change during a read is not an empty roster. */
+export async function readCampusSupervisorFields(requested:readonly CampusSupervisorField[],bound:CampusBoundScope):Promise<CampusSupervisorFieldRead>{
+  try{
+    const user=await getCurrentUser()
+    if(bound.kind==='public'||bound.role!=='SUPERVISOR'||!campusBoundActorMatches(bound,user))return {status:'not_accessible'}
+    if(!user||!requested.length)return {status:'unavailable'}
+    const allPairs=await assignedPairs(user)
+    const before=campusSupervisorRosterDigest(allPairs),now=new Date()
+    const pairs=bound.kind==='programme'?allPairs.filter(p=>p.programId===bound.programId):allPairs
+    if(bound.kind==='programme'&&(!pairs.length||requested.includes('pendingOfficeRequests')))return {status:'not_accessible'}
+    if(!bound.supervisorRosterDigest||bound.supervisorRosterDigest!==before)return {status:'unavailable'}
+    let state:ReturnType<typeof enrollmentStates>|undefined
+    const stats=()=>state??=enrollmentStates(pairs,now)
+    const reads:Record<CampusSupervisorField,()=>Promise<number>>={
+      currentStudents:async()=> (await stats()).currentStudents,
+      currentEnrollments:async()=> (await stats()).currentEnrollments,
+      graduatedEnrollments:async()=> (await stats()).graduatedEnrollments,
+      expiredEnrollments:async()=> (await stats()).expiredEnrollments,
+      pendingAssignments:()=>pairs.length?db.assignmentSubmission.count({where:{status:'SUBMITTED',OR:pairs.map(({userId,programId})=>({userId,assignment:{programId}}))}}):Promise.resolve(0),
+      pendingUnitGradeReviews:()=>pairs.length?db.examAttempt.count({where:{appealStatus:'PENDING',OR:pairs.map(({userId,programId})=>({userId,exam:{unit:{programId}}}))}}):Promise.resolve(0),
+      pendingFinalGradeReviews:()=>pairs.length?db.programExamAttempt.count({where:{appealStatus:'PENDING',OR:pairs.map(({userId,programId})=>({userId,exam:{programId}}))}}):Promise.resolve(0),
+      pendingReopenAppeals:()=>pairs.length?db.reopenAppeal.count({where:{status:'PENDING',OR:pairs}}):Promise.resolve(0),
+      pendingOfficeRequests:()=>db.campusOfficeLine.count({where:{host:user.id,OR:[{state:'waiting',expires:{gt:now}},{booking:'requested',appointment:{gt:now}}]}}),
+      assignedTheses:()=>pairs.length?db.thesisSubmission.count({where:{admission:{is:{OR:pairs}}}}):Promise.resolve(0),
+      upcomingLectures:async()=> (await db.lectureSession.findMany({where:{...staffLectureScope(user),status:{in:['SCHEDULED','LIVE']},endsAt:{gt:now},...(bound.kind==='programme'?{series:{programId:bound.programId}}:{})},select:{series:{select:{programId:true}}}})).filter(row=>isLecturesEnabledForProgram(row.series.programId)).length,
+      unpaidInvoices:()=>countAssignedUnpaidInvoices(pairs),
+    }
+    if(requested.some(key=>!Object.hasOwn(reads,key)))return {status:'unavailable'}
+    const entries=await Promise.all([...new Set(requested)].map(async key=>[key,await reads[key]()] as const))
+    const fresh=await getCurrentUser()
+    if(!fresh||!campusBoundActorMatches(bound,fresh))return {status:'not_accessible'}
+    if(campusSupervisorRosterDigest(await assignedPairs(fresh))!==before)return {status:'unavailable'}
+    return {status:'ok',counts:Object.fromEntries(entries)}
+  }catch{return {status:'unavailable'}}
+}
+
 /**
  * Official read-only supervision overview for the signed-in active supervisor.
  * Identity and assignment scope come solely from the authenticated session and
@@ -101,8 +167,7 @@ export async function readCampusSupervisorFacts(programId?: string): Promise<Cam
           ...(programId ? { series: { programId } } : {}),
         },
         orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
-        take: LECTURE_LIMIT + 1,
-        select: {
+                select: {
           title: true,
           startsAt: true,
           endsAt: true,
@@ -165,6 +230,7 @@ export async function readCampusSupervisorFacts(programId?: string): Promise<Cam
       pendingReopenAppeals,
       thesisRows,
       assignedTheses,
+      allEnrollmentStates,
     ] = await Promise.all([
       db.enrollment.findMany({
         where: {
@@ -222,6 +288,7 @@ export async function readCampusSupervisorFacts(programId?: string): Promise<Cam
       db.thesisSubmission.count({
         where: { admission: { is: { OR: pairs } } },
       }),
+      enrollmentStates(pairs,now),
     ])
 
     const visibleEnrollments = enrollments.slice(0, STUDENT_LIMIT)
@@ -231,20 +298,6 @@ export async function readCampusSupervisorFacts(programId?: string): Promise<Cam
       studyState: enrollmentArchiveMode(row, now) ?? 'CURRENT',
       completedUnitsCount: safeArrayLength(row.completedUnits),
     }))
-
-    const currentStudentIds = new Set<string>()
-    let currentEnrollments = 0
-    let graduatedEnrollments = 0
-    let expiredEnrollments = 0
-    for (const row of visibleEnrollments) {
-      const state = enrollmentArchiveMode(row, now) ?? 'CURRENT'
-      if (state === 'GRADUATED') graduatedEnrollments++
-      else if (state === 'EXPIRED') expiredEnrollments++
-      else {
-        currentEnrollments++
-        currentStudentIds.add(row.userId)
-      }
-    }
 
     const theses: AssignedThesisFact[] = thesisRows.slice(0, THESIS_LIMIT).map((row) => ({
       studentName: row.user.name,
@@ -258,10 +311,7 @@ export async function readCampusSupervisorFacts(programId?: string): Promise<Cam
       status: 'ok',
       scope: programId ? 'program' : 'account',
       summary: {
-        currentStudents: currentStudentIds.size,
-        currentEnrollments,
-        graduatedEnrollments,
-        expiredEnrollments,
+        ...allEnrollmentStates,
         pendingAssignments,
         pendingUnitGradeReviews,
         pendingFinalGradeReviews,

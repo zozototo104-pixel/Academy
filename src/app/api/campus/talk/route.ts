@@ -1,4 +1,8 @@
+import {registerCampusSourceGuard,blockedCampusSourcePositions,type CampusSourceGuard} from '@/lib/campus-source-guards'
+import {campusStudentReviewTarget} from '@/lib/campus-review-target'
 import {registerCampusLibraryGuard,blockedCampusLibraryPositions,type CampusLibraryGuard,type CampusLibraryBlock} from '@/lib/campus-library-guards'
+import {supervisorCountLabels,campusSupervisorCountFields} from '@/lib/campus-supervisor-fields'
+import {adminCountLabels,campusAdminCountFields} from '@/lib/campus-admin-fields'
 import {planCampusOrderedRequest} from '@/lib/campus-ordered-request'
 import {executeCampusClauseReads} from '@/lib/campus-clause-executor'
 import {campusBoundActorMatches,type CampusReadBinding,type CampusBoundScope} from '@/lib/campus-read-binding'
@@ -570,11 +574,23 @@ export async function POST(request: NextRequest) {
       // plan. The library search text stays on this server; only
       // typed facts behind tokens reach composition, and an
       // active exam locks library help explicitly.
-      const supervisorRead = wantsSupervisorStudents
+      const supervisorRead = wantsSupervisorStudents&&!plan.strictSource
         ? await safeCampusSourceResult(() => import('@/lib/campus-supervisor-facts')
             .then(m => m.readCampusSupervisorFacts(query.programId)))
         : null
-      const supervisorStudentFacts = supervisorRead
+      const supervisorStudentFacts = wantsSupervisorStudents&&plan.strictSource
+        ? await readCampusFactSection('supervision',async()=>{
+            const fields=campusSupervisorCountFields(query.question)
+            if(fields.length!==1||!boundScope)return [{type:'supervisor_students',source:'official-supervision-record',outcome:'clarify' as const,
+              value:'حدّد السجل وحالته التي تريد عددها ضمن إشرافك.'}]
+            const read=await import('@/lib/campus-supervisor-facts').then(m=>m.readCampusSupervisorFields(fields,boundScope))
+            if(read.status!=='ok')return [{type:'supervisor_students',source:'official-supervision-record',
+              outcome:read.status==='not_accessible'?'denied' as const:'unavailable' as const,
+              value:read.status==='not_accessible'?'هذا السجل غير متاح من جلستك الحالية.':'تعذّرت قراءة السجل المحدد أو تغيّر نطاق إشرافك.'}]
+            return fields.flatMap(field=>typeof read.counts[field]==='number'?[{type:'supervisor_students',source:'official-supervision-record',
+              value:'ضمن إشرافك الحالي: '+read.counts[field]+' '+supervisorCountLabels[field]}]:[])
+          })
+        : supervisorRead
         ? [...(focusedStaffInvoices && supervisorRead.status === 'ok'
             ? context.staffFacts?.finance ? [] : [{ type: 'supervisor_students',
                 source: 'official-supervision-record',
@@ -604,14 +620,32 @@ export async function POST(request: NextRequest) {
               : [])]
         : []
       const adminFacts = wantsAdmin
-        ? await readCampusFactSection('admin', async () => adminTransactionsToTypedFacts(
-            await import('@/lib/campus-admin-facts')
-              .then(m => m.readCampusAdminFacts()), plan, focusedStaffInvoices, staffInvoiceCompanion))
+        ? await readCampusFactSection('admin', async () => {
+            if(!plan.strictSource)return adminTransactionsToTypedFacts(await import('@/lib/campus-admin-facts')
+              .then(m=>m.readCampusAdminFacts()),plan,focusedStaffInvoices,staffInvoiceCompanion)
+            const fields=campusAdminCountFields(query.question)
+            if(fields.length!==1)return [{type:'admin_transactions',source:'official-admin-record',outcome:'clarify' as const,
+              value:'حدّد السجل وحالته التي تريد عددها في الإدارة.'}]
+            const read=await import('@/lib/campus-admin-facts').then(m=>m.readCampusAdminFields(fields,boundScope))
+            if(read.status!=='ok')return [{type:'admin_transactions',source:'official-admin-record',
+              outcome:read.status==='not_accessible'?'denied' as const:'unavailable' as const,
+              value:read.status==='not_accessible'?'معاملات الإدارة غير متاحة من جلستك الحالية.':'تعذّرت قراءة المعاملة المحددة الآن.'}]
+            return fields.flatMap(field=>typeof read.counts[field]==='number'?[{type:'admin_transactions',source:'official-admin-record',
+              value:'على مستوى المنصة: '+read.counts[field]+' '+adminCountLabels[field]}]:[])
+          })
         : []
       const reviewFacts = wantsReviews
-        ? await readCampusFactSection('reviews', async () => reviewsToTypedFacts(
-            await import('@/lib/campus-review-facts')
-              .then(m => m.readCampusReviewFacts(query.programId)), plan))
+        ? await readCampusFactSection('reviews', async () => {
+            if(!plan.strictSource)return reviewsToTypedFacts(await import('@/lib/campus-review-facts').then(m=>m.readCampusReviewFacts(query.programId)),plan)
+            const target=campusStudentReviewTarget(query.question)
+            if(!target||!boundScope)return [{type:'reviews_status',outcome:'clarify',source:'official-review-record',
+              value:'حدّد نوع الطلب أو المراجعة والبرنامج أو الفصل الذي تقصده.'}]
+            const read=await import('@/lib/campus-review-facts').then(m=>m.readCampusStudentReviewTarget(target,boundScope))
+            if(read.status!=='ok')return [{type:'reviews_status',outcome:read.status==='not_accessible'?'denied':read.status==='clarify'?'clarify':'unavailable',source:'official-review-record',
+              value:read.status==='not_accessible'?'هذا السجل غير متاح في نطاق حسابك.':read.status==='clarify'?'يظهر أكثر من سجل من هذا النوع؛ حدّد الطلب أو الامتحان الذي تقصده.':'تعذّرت قراءة سجل المراجعة المحدّد الآن.'}]
+            return read.facts.length?read.facts.map(value=>({type:'reviews_status',source:'official-review-record',value})):
+              [{type:'reviews_status',outcome:'empty',source:'official-review-record',value:'لا يظهر طلب من هذا النوع في السجل المحدّد.'}]
+          })
         : []
       // Dr Mohammed's case comes from the official eligibility
       // reader over this session's own rejected records only —
@@ -780,6 +814,7 @@ export async function POST(request: NextRequest) {
     if(orderedPlan&&!orderedPlan.overflow){
       const operationActions=new Map<string,{href:string;label:string}[]>()
       const libraryPositions=new Map<number,CampusLibraryGuard[]>()
+      const sourcePositions=new Map<number,CampusSourceGuard[]>()
       const privatePositions=new Map(orderedPlan.clauses.flatMap(clause=>{
         const scopes=clause.operations.map(operation=>orderedPlan.registry.verified(operation.scope))
           .filter((scope):scope is CampusBoundScope=>!!scope&&scope.kind!=='public')
@@ -813,6 +848,34 @@ export async function POST(request: NextRequest) {
         const outcome=available.length?'answer':facts.some(f=>f.outcome==='unavailable')?'unavailable':
           facts.some(f=>f.outcome==='denied')?'denied':facts.some(f=>f.outcome==='clarify')?'clarify':'empty'
         const exactOutcome=facts.length?outcome:'unavailable'
+        if(exactOutcome==='answer'&&invocation.tool.name==='supervisor.students'){
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
+            const [{getSessionUserForStatus},{campusSupervisorRosterMatches,readCampusSupervisorFields}]=await Promise.all([import('@/lib/auth'),import('@/lib/campus-supervisor-facts')])
+            const actor=await getSessionUserForStatus({propagateLookupFailure:true})
+            if(!actor||!campusBoundActorMatches(scope,actor))return {outcome:'denied',reason:'لم تعد صلاحية قراءة نطاق الإشراف متاحة.'}
+            if(!await campusSupervisorRosterMatches(scope,actor))return {outcome:'unavailable',reason:'تغيّر نطاق إشرافك أثناء قراءة السجل؛ أعد السؤال.'}
+            const fields=campusSupervisorCountFields(invocation.operationText)
+            // Lecturer/series assignment is independent of admission
+            // assignment. Re-read that exact enabled lecture set/count
+            // rather than assuming the admission roster digest proves it.
+            if(fields.includes('upcomingLectures')){
+              const current=await readCampusSupervisorFields(fields,scope)
+              if(current.status!=='ok'||JSON.stringify(fields.flatMap(field=>typeof current.counts[field]==='number'?['ضمن إشرافك الحالي: '+current.counts[field]+' '+supervisorCountLabels[field]]:[]))!==JSON.stringify(available.map(f=>f.value)))
+                return {outcome:'unavailable',reason:'تغيّر نطاق المحاضرات أو تعذّر التحقق منه؛ أعد السؤال.'}
+            }
+          })
+        }
+        if(exactOutcome==='answer'&&invocation.tool.name==='reviews.status'){
+          const target=campusStudentReviewTarget(invocation.operationText)
+          if(target){
+            const snapshot=JSON.stringify(available.map(f=>f.value))
+            registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
+              const fresh=await import('@/lib/campus-review-facts').then(m=>m.readCampusStudentReviewTarget(target,scope))
+              if(fresh.status==='not_accessible')return {outcome:'denied',reason:'لم تعد صلاحية قراءة المراجعة متاحة.'}
+              if(fresh.status!=='ok'||JSON.stringify(fresh.facts)!==snapshot)return {outcome:'unavailable',reason:'تغيّر سجل المراجعة أو تعذّر التحقق منه؛ أعد السؤال.'}
+            })
+          }
+        }
         // Service navigation belongs to this successful source only.
         // Account-level finance/tracking doors do not execute anything.
         if(exactOutcome==='answer'){
@@ -862,7 +925,9 @@ export async function POST(request: NextRequest) {
         try{
           const {getSessionUserForStatus}=await import('@/lib/auth')
           const user=await getSessionUserForStatus({propagateLookupFailure:true})
-          return [...privatePositions.values()].flat().every(scope=>campusBoundActorMatches(scope,user))?'allowed':'denied'
+          const scopes=[...privatePositions.values()].flat()
+          if(!scopes.every(scope=>campusBoundActorMatches(scope,user)))return 'denied'
+          return 'allowed'
         }catch{return 'unavailable'}
       }
       async function revalidateLibrary(){
@@ -885,10 +950,12 @@ export async function POST(request: NextRequest) {
       }
       const beforeComposition=await revalidatePrivate()
       const libraryBefore=await revalidateLibrary()
+      const sourceBefore=await blockedCampusSourcePositions(sourcePositions)
       const authorized=verified.map(part=>{
-        const library=libraryBefore.get(part.index)
-        const outcome=beforeComposition!=='allowed'&&privatePositions.has(part.index)?beforeComposition:library?.outcome
-        return outcome?{...part,outcome,facts:library&&outcome===library.outcome?[{type:'library_access',source:'official-library-record',outcome,value:library.reason}]:[],actions:[]}:part
+        const library=libraryBefore.get(part.index),source=sourceBefore.get(part.index)
+        const failure=library??source
+        const outcome=beforeComposition!=='allowed'&&privatePositions.has(part.index)?beforeComposition:failure?.outcome
+        return outcome?{...part,outcome,facts:failure&&outcome===failure.outcome?[{type:library?'library_access':'record_source_unavailable',source:library?'official-library-record':'official-source-guard',outcome,value:failure.reason}]:[],actions:[]}:part
       })
       let composed=await composeCampusVerifiedClauses(query,authorized,{askerRole:context.role??null,
         privateValues:privateValues.filter((v):v is string=>!!v&&v.trim().length>=3),deadlineMs})
@@ -896,11 +963,12 @@ export async function POST(request: NextRequest) {
       // phrasing: a newly started exam cannot restore old excerpts.
       const beforeDelivery=await revalidatePrivate()
       const libraryAfter=await revalidateLibrary()
-      if(beforeDelivery!=='allowed'&&beforeComposition==='allowed'||libraryAfter.size){
+      const sourceAfter=await blockedCampusSourcePositions(sourcePositions)
+      if(beforeDelivery!=='allowed'&&beforeComposition==='allowed'||libraryAfter.size||sourceAfter.size){
         const parts=composed.parts.map(part=>{
-          const library=libraryAfter.get(part.index!)
-          const outcome=privatePositions.has(part.index!)&&beforeDelivery!=='allowed'?beforeDelivery:library?.outcome
-          return outcome?{index:part.index,outcome,answer:library&&outcome===library.outcome?library.reason:outcome==='denied'?'لم تعد صلاحية قراءة هذا السجل متاحة في الجلسة الحالية.':'تعذّر التحقق من صلاحية الجلسة الآن.',actions:[]}:part
+          const failure=libraryAfter.get(part.index!)??sourceAfter.get(part.index!)
+          const outcome=privatePositions.has(part.index!)&&beforeDelivery!=='allowed'?beforeDelivery:failure?.outcome
+          return outcome?{index:part.index,outcome,answer:failure&&outcome===failure.outcome?failure.reason:outcome==='denied'?'لم تعد صلاحية قراءة هذا السجل متاحة في الجلسة الحالية.':'تعذّر التحقق من صلاحية الجلسة الآن.',actions:[]}:part
         })
         const any=parts.some(part=>part.outcome==='answer')
         const outcome=any?'answer':parts.some(part=>part.outcome==='unavailable')?'unavailable':'denied'

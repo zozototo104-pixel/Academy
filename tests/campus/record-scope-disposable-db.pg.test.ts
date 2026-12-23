@@ -22,6 +22,7 @@ integration('actual finance, admission and plan SQL restrict both linked records
       const {readCampusCertificateFacts}=await import('@/lib/campus-certificate-facts')
       const {readCampusSupportFacts}=await import('@/lib/campus-support-facts')
       const {readCampusSupportTicketFacts}=await import('@/lib/campus-support-ticket-facts')
+      const {readCampusStudentReviewTarget}=await import('@/lib/campus-review-facts')
       const {createCampusReadRegistry}=await import('@/lib/campus-read-binding')
       await tx.user.createMany({data:[{...actor,password:'synthetic',name:'QA owner'},{...actor,id:id('other'),email:id('other')+'@example.test',password:'synthetic',name:'QA other'}]})
       await tx.program.createMany({data:['a','b','c'].map(p=>({id:id(p),slug:id(p),titleAr:'QA '+p,description:'Synthetic scope',category:'MASTERS',price:500}))})
@@ -75,6 +76,11 @@ integration('actual finance, admission and plan SQL restrict both linked records
       expect(specific.status).toBe('ok')
       if(specific.status==='ok')expect(specific.rows.map(r=>r.id)).toEqual([request])
       expect(JSON.stringify(specific)).not.toContain('PRIVATE')
+      const typedComplaint=await readCampusSupportTicketFacts({kind:'specific',references:[],category:'complaints'},account)
+      expect(typedComplaint.status).toBe('ok')
+      if(typedComplaint.status==='ok')expect(typedComplaint.rows.map(row=>row.id)).toEqual([complaint])
+      expect(await readCampusSupportTicketFacts({kind:'specific',references:[request],category:'complaints'},account)).toEqual({status:'clarify'})
+
       const payment=(suffix:string,fields:Record<string,unknown>)=>({id:id(suffix),invoiceNo:id(suffix),purpose:'OTHER',
         description:'Synthetic',amount:50,amountCents:5000,currency:'USD',status:'PAID',payerEmail:email,userId:actor.id,...fields})
       await tx.payment.createMany({data:[
@@ -90,6 +96,31 @@ integration('actual finance, admission and plan SQL restrict both linked records
         payment('later-admission',{admissionId:id('later-a'),enrollmentId:id('ea')}),
         payment('later-enrollment',{admissionId:id('aa'),enrollmentId:id('ec')}),
       ]})
+      const extension=(suffix:string,fields:Record<string,unknown>)=>({id:id(suffix),enrollmentId:id('ea'),programId:id('a'),
+        userId:actor.id,semester:2,requestedDays:7,reason:'PRIVATE JUSTIFICATION',status:'REJECTED',...fields})
+      await tx.programExtensionRequest.createMany({data:[
+        extension('review-own',{}),
+        extension('review-cross',{programId:id('b')}),
+        extension('review-foreign',{userId:id('other')}),
+        extension('review-later',{enrollmentId:id('ec'),programId:id('c')}),
+        extension('review-first',{semester:1}),
+        extension('review-approved',{status:'APPROVED'}),
+      ]})
+      const extensionCount=await readCampusStudentReviewTarget({family:'extension',semester:2,count:true,collection:true,state:'REJECTED'},a)
+      expect(extensionCount).toEqual({status:'ok',facts:['طلبات التمديد بحالة مرفوض: 1']})
+      const proof=(suffix:string,paymentId:string)=>({id:id(suffix),paymentId:id(paymentId),fileName:'synthetic.pdf',mimeType:'application/pdf',
+        fileSize:1,checksum:id(suffix),storageProvider:'SYNTHETIC',storageKey:id(suffix),status:'REJECTED',note:'PRIVATE PROOF'})
+      await tx.paymentProof.createMany({data:[
+        proof('proof-own','ok-a'),proof('proof-other-program','ok-old'),proof('proof-foreign','foreign-user'),
+        proof('proof-cross','cross-program'),proof('proof-later-a','later-admission'),proof('proof-later-c','later-enrollment'),
+      ]})
+      const scopedProof=await readCampusStudentReviewTarget({family:'proof',count:true,collection:true,state:'REJECTED'},a)
+      expect(scopedProof.status).toBe('ok')
+      if(scopedProof.status==='ok')expect(scopedProof.facts[0]).toContain('1 مرفوضة')
+      const accountProof=await readCampusStudentReviewTarget({family:'proof',count:true,collection:true,state:'REJECTED'},account)
+      expect(accountProof.status).toBe('ok')
+      if(accountProof.status==='ok')expect(accountProof.facts[0]).toContain('2 مرفوضة')
+      expect(JSON.stringify([scopedProof,accountProof,extensionCount])).not.toContain('PRIVATE')
       const scoped=await readCampusFinanceFacts(id('a'),a)
       expect(scoped.status).toBe('ok')
       if(scoped.status==='ok')expect(scoped.invoices.map(i=>i.invoiceNo)).toEqual([id('ok-a')])

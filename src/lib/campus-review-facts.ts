@@ -337,3 +337,82 @@ export async function readCampusReviewFacts(programId?: string): Promise<CampusR
     return { status: 'unavailable' }
   }
 }
+
+import {campusStudentScopeAllows,campusBoundPaymentOwnerWhere} from './campus-record-scope'
+import type {CampusBoundScope} from './campus-read-binding'
+import type {CampusStudentReviewTarget} from './campus-review-target'
+export type CampusBoundReviewRead =
+  | {status:'ok';facts:string[]}
+  | {status:'not_accessible'|'unavailable'|'clarify'}
+/** One official family per clause, current owned record IDs only. No
+ * scores, reasons, feedback or notes, and no cross-program proof count. */
+export async function readCampusStudentReviewTarget(target:CampusStudentReviewTarget,scope:CampusBoundScope):Promise<CampusBoundReviewRead>{
+  try{
+    const user=await getCurrentUser(),programId=scope.programId
+    if(!user||!isVerifiedStudent(user)||!campusStudentScopeAllows(scope,user,programId))return {status:'not_accessible'}
+    const currentEnrollments=()=>db.enrollment.findMany({
+      where:{id:{in:[...scope.enrollmentIds]},userId:user.id,...(programId?{programId}:{})},
+      select:{id:true,programId:true},
+    })
+    // Grade attempts have no enrollment FK; require current verified
+    // enrollment/program intersection before reading those attempt rows.
+    const {family,semester,count,collection,state}=target
+    const usesEnrollment=family!=='proof'
+    const rows=usesEnrollment?await currentEnrollments():[]
+    if(usesEnrollment&&scope.kind==='programme'&&!rows.length)return {status:'not_accessible'}
+    const ids=rows.map(row=>row.id)
+    const programs=[...new Set(rows.map(row=>row.programId))]
+    const ownership={userId:user.id,OR:rows.map(row=>({enrollmentId:row.id,programId:row.programId})),...(state?{status:state}:{})}
+    if(semester===null&&family!=='extension')return {status:'clarify'}
+    const reopenWhere={...ownership,...(typeof semester==='number'?{semester}:{})}
+    const extensionWhere={...ownership,...(semester!==undefined?{semester}:{})}
+    let facts:string[]=[]
+    const statusLabel:Record<string,string>={PENDING:'بانتظار القرار',APPROVED:'مقبول',REJECTED:'مرفوض',ARCHIVED:'مؤرشف',ACCEPTED:'مقبول',REVIEWED:'تمت مراجعته'}
+    if(count&&(family==='reopen'||family==='extension')){
+      const total=ids.length?await (family==='reopen'?db.reopenAppeal.count({where:reopenWhere}):db.programExtensionRequest.count({where:extensionWhere})):0
+      facts=[(family==='reopen'?'التماسات إعادة الفتح':'طلبات التمديد')+(state?' بحالة '+statusLabel[state]:'')+': '+total]
+    }else if(family==='reopen'&&ids.length){
+      const records=await db.reopenAppeal.findMany({where:reopenWhere,orderBy:[{createdAt:'desc'},{id:'desc'}],take:LIMIT+1,
+        select:{semester:true,status:true,decisionDeadline:true}})
+      if(!collection&&records.length>1)return {status:'clarify'}
+      facts=records.slice(0,LIMIT).map(row=>'التماس إعادة فتح للفصل '+row.semester+': '+(statusLabel[row.status]??'حالة غير معروفة')+'، آخر موعد مسجل للقرار '+row.decisionDeadline.toISOString())
+      if(records.length>LIMIT)facts.push('هذه أحدث السجلات المعروضة فقط، وقد توجد طلبات أخرى.')
+    }else if(family==='extension'&&ids.length){
+      const records=await db.programExtensionRequest.findMany({where:extensionWhere,orderBy:[{createdAt:'desc'},{id:'desc'}],take:LIMIT+1,
+        select:{semester:true,status:true,requestedDays:true,grantedDays:true,validUntil:true}})
+      if(!collection&&records.length>1)return {status:'clarify'}
+      facts=records.slice(0,LIMIT).map(row=>'طلب تمديد'+(row.semester===null?' للبرنامج':' للفصل '+row.semester)+': '+(statusLabel[row.status]??'حالة غير معروفة')+'، المطلوب '+row.requestedDays+' يومًا'+(row.grantedDays===null?'':'، الممنوح '+row.grantedDays+' يومًا')+(row.validUntil?'، حتى '+row.validUntil.toISOString():''))
+      if(records.length>LIMIT)facts.push('هذه أحدث السجلات المعروضة فقط، وقد توجد طلبات أخرى.')
+    }else if((family==='unit-grade'||family==='final-grade')&&programs.length){
+      const statuses=(state?[state]:['PENDING','REVIEWED'])
+      const counts=await Promise.all(statuses.map(appealStatus=>family==='unit-grade'
+        ?db.examAttempt.count({where:{userId:user.id,appealStatus,exam:{unit:{programId:{in:programs},...(typeof semester==='number'?{semester}:{})}}}})
+        :db.programExamAttempt.count({where:{userId:user.id,appealStatus,exam:{programId:{in:programs},...(typeof semester==='number'?{semester}:{})}}})))
+      if(!collection&&counts.reduce((a,b)=>a+b,0)>1)return {status:'clarify'}
+      facts=['مراجعات '+(family==='unit-grade'?'نتائج الوحدات':'نتائج امتحانات البرنامج')+': '+statuses.map((value,i)=>counts[i]+' '+(value==='PENDING'?'بانتظار القرار':'تمت مراجعتها')).join('، ')]
+    }else if(family==='proof'){
+      const payment={is:campusBoundPaymentOwnerWhere(scope,user,programId)}
+      const statuses=state?[state]:['PENDING','REJECTED','ACCEPTED']
+      // Programme scope already requires each non-null link to that programme.
+      // Account scope may contain several programmes: never count a proof
+      // attached to conflicting links just because both happen to be owned.
+      const proofRows=await db.paymentProof.findMany({where:{status:{in:statuses},payment},select:{
+        status:true,payment:{select:{admission:{select:{programId:true}},enrollment:{select:{programId:true}}}},
+      }})
+      const matches=proofRows.filter(row=>{
+        const a=row.payment.admission?.programId,e=row.payment.enrollment?.programId
+        return !(a&&e&&a!==e)
+      })
+      const counts=statuses.map(status=>matches.filter(row=>row.status===status).length)
+      if(!collection&&counts.reduce((a,b)=>a+b,0)>1)return {status:'clarify'}
+      facts=['إثباتات دفعك: '+statuses.map((value,i)=>counts[i]+' '+(value==='PENDING'?'بانتظار المراجعة':value==='REJECTED'?'مرفوضة':'مقبولة')).join('، ')+'؛ قبول الإثبات لا يثبت سداد الفاتورة.']
+    }
+    const fresh=await getCurrentUser()
+    if(!fresh||!isVerifiedStudent(fresh)||!campusStudentScopeAllows(scope,fresh,programId))return {status:'not_accessible'}
+    if(usesEnrollment){
+      const key=(list:typeof rows)=>JSON.stringify(list.map(row=>[row.id,row.programId]).sort())
+      if(key(await currentEnrollments())!==key(rows))return {status:'unavailable'}
+    }
+    return {status:'ok',facts}
+  }catch{return {status:'unavailable'}}
+}
