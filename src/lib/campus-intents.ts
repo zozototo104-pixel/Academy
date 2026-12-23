@@ -1,4 +1,4 @@
-import { campusRequestParts } from './campus-request-plan'
+import { campusIsRefusal, campusRequestParts } from './campus-request-plan'
 
 // The desk shortcuts and HTTP answers share the same ordered Arabic intents.
 // Specific phrases take precedence over
@@ -61,7 +61,8 @@ export function campusDestination(text: string) {
 }
 
 export function asksExamRecord(question: string) {
-  const text = String(question ?? '').normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/[ً-ْـ]/g,'')
+  const text = campusRequestParts(String(question??'')).filter(part=>!campusIsRefusal(part))
+    .filter(part=>!(/محاول/.test(part)&&/دخول|تسجيل|دفع|دعم|كلم[هة] (?:السر|المرور)/.test(part)&&!/امتحان|اختبار/.test(part))).join(' ')
   if (/امتحاناتي|اختباراتي|محاولاتي|امتحاني|اختباري|التماسي|(?:علي[اي]?|عندي|المتبقي[هة]?|المطلوب[هة]?).{0,24}(?:امتحان|اختبار|محاول)/.test(text) && !/تجريبي/.test(text)) return true
   return /محاول|امتحان|امتحن|اختبار|التماس|اعتراض|تقييم|نتيج|درجتي|علامتي|مراجع[ةه] الدرج/.test(text) &&
     !/تجريبي|ما هو|ما هي|ما معن[يى]/.test(text)

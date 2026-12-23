@@ -1,3 +1,4 @@
+import { campusSupportTarget } from './campus-support-target'
 import { campusRequestParts, campusIsRefusal, campusRequestPlan, campusScholarshipScopes, type CampusRequestPlan } from './campus-request-plan'
 import type { ScholarshipCoverage } from './campus-scholarship-facts'
 import type { CampusDirectorStatusRead } from './campus-director-status'
@@ -372,8 +373,11 @@ function mandatoryTools(query: Question, reply: Reply,
   if (representation.libraryRequest) add(representation.libraryRequest)
   // Attempts are an operation, not a generic exam-list lookup. Its
   // requested target is retained by add() and the official exam reader.
-  if(intents.includes('attempts')||campusRequestParts(query.question).filter(part=>!campusIsRefusal(part)).some(part=>/محاول/.test(part)))
-    add('exams.attempts')
+  const positiveParts=campusRequestParts(query.question).filter(part=>!campusIsRefusal(part))
+  const examAttempt=positiveParts.some(part=>/محاول/.test(part)&&(/امتحان|اختبار/.test(part)||
+    ((query.desk==='exams-appeals'||intents.includes('attempts'))&&!/دخول|تسجيل|فاتور|دفع|دعم|كلم[هة] (?:السر|المرور)/.test(part))))
+  if(examAttempt||intents.includes('attempts')&&!positiveParts.some(part=>/محاول.*(?:دخول|تسجيل|دفع)|(?:دخول|تسجيل|دفع).*محاول/.test(part)))add('exams.attempts')
+  if(positiveParts.some(part=>campusSupportTarget(part).kind!=='none'))add('support.status')
   // A waiting student's finance answer is invoices plus the tuition
   // plan behind them: with no invoice issued yet, the plan summary
   // (due/paid/remaining) is the record, and a bare amount follow-up
@@ -403,7 +407,7 @@ function mandatoryTools(query: Question, reply: Reply,
     [/فاتور|فواتير|دفعات|مدفوعات|سداد/, 'finance.invoices'],
     [/قسط|أقساط|اقساط|تقسيط/, 'finance.installments'],
     [/واجب|تكليف/, 'assignments.list'],
-    [/امتحان|اختبار|محاول/, 'exams.list'],
+    [/امتحان|اختبار/, 'exams.list'],
     [/محاضر/, 'lectures.schedule'],
     [/شهاد/, 'certificates.status'],
     [/منح|إعفاء|اعفاء/, 'scholarships.status'],

@@ -1,3 +1,4 @@
+import { campusSupportTarget } from '@/lib/campus-support-target'
 import { privateCampusProgramConflict, publicGrantProgramTargets } from '@/lib/campus-program-targets'
 import { passwordRecoverySteps, registrationStepsFor } from '@/lib/campus-procedures'
 import { campusIsRefusal, campusRequestParts, campusRequestPlan, isCampusReferenceOnly, isUnscopedCampusRemainder } from '@/lib/campus-request-plan'
@@ -151,7 +152,15 @@ export async function POST(request: NextRequest) {
     const askerPrograms=context.programs ?? []
     const selectedProgram=query.programId
       ? askerPrograms.find(p=>p.id===query.programId) : undefined
-    const privateValues=[...displayHeadings,...Object.values(context.staffFacts ?? {})]
+    let supportTarget=campusSupportTarget(campusRequestParts(query.question).filter(part=>!campusIsRefusal(part)).join(' '))
+    // A reference-only follow-up inherits a single previously named
+    // ticket, never its old status. The official reader checks ownership
+    // again; a compound or multi-ticket antecedent cannot pick a target.
+    if(supportTarget.kind==='none'&&antecedent&&isCampusReferenceOnly(query.question)&&confirmedSingleTopic){
+      const priorSupport=campusSupportTarget(antecedent)
+      if(priorSupport.kind==='specific')supportTarget=priorSupport.references.length>1?{kind:'clarify'}:priorSupport
+    }
+    const privateValues=[...displayHeadings,...Object.values(context.staffFacts ?? {}),...(supportTarget.kind==='specific'?supportTarget.references:[])]
     let agendaReadFailed = false
     let financeAccessDenied = false
     const officeAiDisabled = profile?.ai === false || target?.ai === false
@@ -307,9 +316,16 @@ export async function POST(request: NextRequest) {
               !(wantsInstallments && fact.type === 'installment_status') &&
               !(wantsCatalog && fact.type === 'authorized_record') &&
               !(wantsPublicGrants && fact.type === 'scholarship_offer'))
+            if(wantsSupport&&(supportTarget.kind==='specific'||supportTarget.kind==='clarify'))
+              base=base.filter(fact=>fact.type!=='authorized_record'&&fact.type!=='support_status')
             const supportFacts = wantsSupport
-              ? await readCampusFactSection('support', async () => supportFactsToTypedFacts(
-                  await import('@/lib/campus-support-facts').then(m => m.readCampusSupportFacts()), plan))
+              ? await readCampusFactSection('support', async () => {
+                  if(supportTarget.kind==='specific'||supportTarget.kind==='clarify'){
+                    const {readCampusSupportTicketFacts,supportTicketFactsToTypedFacts}=await import('@/lib/campus-support-ticket-facts')
+                    return supportTicketFactsToTypedFacts(supportTarget.kind==='clarify'?{status:'clarify'}:await readCampusSupportTicketFacts(supportTarget))
+                  }
+                  return supportFactsToTypedFacts(await import('@/lib/campus-support-facts').then(m=>m.readCampusSupportFacts()),plan)
+                })
               : []
             const financeRead = wantsFinance
               ? await safeCampusSourceResult(() => import('@/lib/campus-finance-facts')

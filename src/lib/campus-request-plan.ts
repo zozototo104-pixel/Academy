@@ -1,3 +1,4 @@
+import {campusSupportTarget} from './campus-support-target'
 /** Closed local intent projection. Clause text is used here only and never
  * sent to the provider. Only the official reader resolves owner/record IDs. */
 export type CampusRequestTopic = 'admissions' | 'support' | 'scholarships' | 'finance' | 'lectures' | 'program'
@@ -18,7 +19,7 @@ const normalize = (text: string) => text.normalize('NFKC').replace(/[أإآٱ]/g
   .replace(/[ً-ْـٰ]/g, '').replace(/ة/g, 'ه').replace(/\s+/g, ' ').trim()
 const terms: Record<CampusRequestTopic, RegExp> = {
   admissions: /التحاق|قبول|وثائق|مستند|اوراق|(?:ال)?ورق|دفعتي|دفعتنا|الدفعه|الفوج/,
-  support: /تذكر[هة]|(?:طلب|طلبات) الدعم|بلاغ الدعم/,
+  support: /تذكر[هة]|تذكرتي|تذاكر|(?:طلب|طلبات) الدعم|بلاغ الدعم|بلاغي|شكواي|شكوتي/,
   scholarships: /منح|اعفا/,
   finance: /فاتور|فواتير|دفع|سداد|قسط|اقساط|تقسيط|رسوم/,
   lectures: /محاضر/,
@@ -88,6 +89,7 @@ function readHint(part: string): ReadHint | undefined {
     return {topic:'program',operation:'units'}
   // Do not treat someone else's ticket or a request for instructions as
   // a personal read. The official reader still enforces ownership.
+  if(campusSupportTarget(part).kind!=='none')return {topic:'support',operation:'status'}
   if (terms.support.test(part) && status.test(part) &&
       (personal.test(part) || /تذكرتي|طلبي للدعم/.test(part))) return { topic: 'support', operation: 'status' }
   if ((terms.admissions.test(part) || /قبولي/.test(part)) &&
