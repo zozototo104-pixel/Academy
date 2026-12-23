@@ -4,14 +4,14 @@ test('actual talk route executes bound independent clauses in order, calls platf
   import assert from 'node:assert/strict'
   import {mock} from 'bun:test'
   let user={id:'owner',role:'STUDENT',status:'ACTIVE',email:'owner@example.test',emailVerifiedAt:new Date()}
-  let calls=0,reads=[],revokeAfterRead=false,revokeDuringPhrasing=false,amountA=11100,libraryLocked=false,lockDuringPhrasing=false,lockAfterRead=false,frameCount=0,reviewVersion=7,reviewChangeDuringPhrasing=false,transcriptScopeValid=true,transcriptChangeDuringPhrasing=false,cohortStart='2027-01-15T11:00:00.000Z',cohortChangeDuringPhrasing=false,accountChanged=false,accountChangeDuringPhrasing=false,trainingChange=false,trainingLinkChange=false,trainingLink='/dashboard/program/p-b?section=units',trainingState='QA training B unit',directorChange=false,directorState='QA director recommendation B pending'
+  let profileMode='enabled',calls=0,reads=[],revokeAfterRead=false,revokeDuringPhrasing=false,amountA=11100,libraryLocked=false,lockDuringPhrasing=false,lockAfterRead=false,frameCount=0,reviewVersion=7,reviewChangeDuringPhrasing=false,transcriptScopeValid=true,transcriptChangeDuringPhrasing=false,cohortStart='2027-01-15T11:00:00.000Z',cohortChangeDuringPhrasing=false,accountChanged=false,accountChangeDuringPhrasing=false,trainingChange=false,trainingLinkChange=false,trainingLink='/dashboard/program/p-b?section=units',trainingState='QA training B unit',directorChange=false,directorState='QA director recommendation B pending'
   const context={name:'PRIVATE NAME',role:'STUDENT',cards:[],programs:[
     {id:'p-a',title:'إدارة المشاريع والقيادة',state:'active',study:true,supervisor:null},
     {id:'p-b',title:'التدريب والقيادة',state:'active',study:true,supervisor:null}],grantStatus:'verified'}
   const binding={actorId:'owner',role:'STUDENT',publicProgramIds:[],enrolled:[{programId:'p-a',enrollmentId:'e-a'},{programId:'p-b',enrollmentId:'e-b'}],admissions:[{programId:'p-a',admissionId:'a-a'},{programId:'p-b',admissionId:'a-b'}],certificates:[{programId:'p-a',certificateId:'cert-a'},{programId:'p-b',certificateId:'cert-b'}]}
   mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request,after:()=>{}}))
   mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
-  mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:false,faq:[],instructions:''}),countCampus:async()=>null}))
+  mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>{if(profileMode==='error')throw Error('settings unavailable');return profileMode==='default'?undefined:{ai:profileMode==='enabled',voice:false,faq:[],instructions:''}},countCampus:async()=>null}))
   mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,_old,bind)=>{bind?.(binding);return {context,reply:{desk:q.desk,intent:'unknown',answer:'STALE RAW',actions:[]}}}}))
   mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>user,getCurrentUser:async()=>user}))
   mock.module('@/lib/campus-access',()=>({accessUser:async()=>user,libraryAllowedForUser:async()=>true}))
@@ -309,6 +309,18 @@ test('actual talk route executes bound independent clauses in order, calls platf
   const sole=[...onlyProgramMeeting.invocations.values()][0]
   assert.equal(sole.query.programId,'p-b');assert.equal(onlyProgramMeeting.registry.verified(sole.operation.scope).kind,'programme')
   onlyProgramMeeting.registry.dispose()
+  reads=[];calls=0;profileMode='default'
+  const combined=await ask('قديش قيمة الفاتورة اللي لسه ما اعتمدوها وقديش باقي علي من رسوم البرنامج كله؟')
+  assert.deepEqual(combined.parts.map(p=>p.outcome),['answer','answer'])
+  assert.match(combined.parts[0].answer,/345.00/);assert.doesNotMatch(combined.parts[0].answer,/375/)
+  assert.match(combined.parts[1].answer,/375/);assert.doesNotMatch(combined.parts[1].answer,/345.00/)
+  assert.deepEqual(reads,['invoice:p-a']);assert.equal(calls,1)
+  for(const mode of ['disabled','error']){
+    profileMode=mode;calls=0;reads=[]
+    const stopped=await ask('قديش قيمة فاتورتي؟')
+    assert.notEqual(stopped.outcome,'answer');assert.equal(calls,0);assert.deepEqual(reads,[])
+  }
+  profileMode='enabled'
   for(const q of ['شو امتحاناتي؟','شو امتحاناتي، بشكل مختصر لو تكرمت؟']){
     const plan=planCampusOrderedRequest({desk:'exams-appeals',question:q,programId:'p-a'},context,binding,Date.now()+5000)
     assert.ok(plan&&!plan.overflow);assert.equal(plan.invocations.size,1)

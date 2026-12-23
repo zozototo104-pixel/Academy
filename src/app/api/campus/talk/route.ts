@@ -109,8 +109,8 @@ export async function POST(request: NextRequest) {
           const fallback=await import('@/lib/campus-semantic-fallback')
           const role=context.role??'GUEST'
           if(fallback.campusSemanticFallbackCandidates(requests,role,names).length){
-            const setting=await deskProfile(body.desk==='faculty-exams'?'faculty-exams':query.desk).catch(()=>null)
-            const proposed=setting&&setting.ai!==false?await fallback.chooseCampusSemanticFallback(requests,role,names,deadlineMs,undefined,{resolveCompleteSingleton:true}):{attempted:true,selections:new Map()}
+            const setting=await deskProfile(body.desk==='faculty-exams'?'faculty-exams':query.desk).catch(()=>({ai:false as const}))
+            const proposed=setting?.ai!==false?await fallback.chooseCampusSemanticFallback(requests,role,names,deadlineMs,undefined,{resolveCompleteSingleton:true}):{attempted:true,selections:new Map()}
             const next=proposed.selections.size?planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:proposed.selections}):undefined
             if(next&&!next.overflow&&JSON.stringify(next.work.map(w=>w.text.original))===JSON.stringify(probe.work.map(w=>w.text.original))){
               probe.registry.dispose()
@@ -494,7 +494,7 @@ export async function POST(request: NextRequest) {
               .then(m => m.readCampusStudyFacts(query.programId,
                 plan.tools.some(tool => tool.name === 'program.units'),boundScope)), plan))
         : []
-      const installmentRead = wantsInstallments
+      const installmentRead = wantsInstallments&&financeFocus!=='plan'
         ? await safeCampusSourceResult(() => import('@/lib/campus-installment-facts')
             .then(m => m.readCampusInstallmentFacts(query.programId,boundScope)))
         : null
@@ -921,7 +921,8 @@ export async function POST(request: NextRequest) {
         const localReply=answerCampusQuestion(localQuery,context)??{desk:query.desk,intent:'unknown',answer:'',actions:[]}
         const localProfile=localReply.desk===query.desk?profile:await deskProfile(localReply.desk).catch(restricted)
         if(profile?.ai===false||localProfile?.ai===false)return {outcome:'unavailable',facts:[]}
-        const localFinance=context.role==='STUDENT'?campusFinanceFocus(invocation.operationText,undefined,localReply.desk==='finance-scholarships'):undefined
+        const localFinance=context.role==='STUDENT'?campusFinanceFocus(invocation.operationText,undefined,localReply.desk==='finance-scholarships')??
+          (invocation.tool.name==='finance.installments'&&await import('@/lib/campus-semantic-fallback').then(m=>m.campusSemanticPlanBalance(invocation.operationText))?'plan':undefined):undefined
         if(localFinance==='clarify')return {outcome:'clarify',facts:[]}
         const localEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
         const actions:{href:string;label:string}[]=[]

@@ -79,8 +79,15 @@ function coversExplicitFields(tool:CampusToolName,symbols:readonly CampusLanguag
  return !!fields&&!symbols.includes('NUMBER_REFERENCE')&&
    symbols.every(s=>!explicitFields.has(s)||fields.includes(s))
 }
-function completeSinglePart(language:ReturnType<typeof projectCampusLanguage>){
- return language.parts.length===1&&!language.parts[0].incomplete
+function fieldsForQuestion(language:ReturnType<typeof projectCampusLanguage>,tool:CampusToolName,contextUnit?:boolean){
+ const symbols=language.parts.flatMap(part=>part.symbols)
+ // A governing public application question may mention the absence of
+ // an account in its preceding context, not ask for account records.
+ // The question's own account symbol, or any other explicit field,
+ // is still required to be consumed.
+ if(contextUnit&&tool==='admissions.application_help'&&language.parts.length>1&&
+   !language.parts.at(-1)?.symbols.includes('ACCOUNT'))return symbols.filter(s=>s!=='ACCOUNT')
+ return symbols
 }
 // Distinct complete fields may need separately bound positions. If no
 // candidate covers them all, keep the position as an honest clarification,
@@ -88,10 +95,10 @@ function completeSinglePart(language:ReturnType<typeof projectCampusLanguage>){
 export function hasUncoveredCampusFields(requests:readonly Request[],role:string,privateValues:readonly string[]):boolean{
  return requests.some(request=>{
    const language=projectCampusLanguage(request.operationText,privateValues)
-   if(language.overflow||!completeSinglePart(language))return false
-   const symbols=language.parts[0].symbols
+   if(language.overflow||!language.parts.length||language.parts.length!==1&&!request.contextUnit)return false
+   const symbols=language.parts.flatMap(part=>part.symbols)
    const allowed=possibleServices(symbols,role)
-   return allowed.length>0&&!allowed.some(tool=>coversExplicitFields(tool,symbols))
+   return allowed.length>0&&!allowed.some(tool=>coversExplicitFields(tool,fieldsForQuestion(language,tool,request.contextUnit)))
  })
 }
 export function campusSemanticFallbackCandidates(requests:readonly Request[],role:string,privateValues:readonly string[]):Choice[]{
@@ -100,9 +107,18 @@ export function campusSemanticFallbackCandidates(requests:readonly Request[],rol
    if(language.overflow||!language.parts.length||language.parts.length!==1&&!r.contextUnit)return []
    const symbols=language.parts.flatMap(part=>part.symbols)
    if(symbols.length>64)return []
-   const allowed=possibleServices(symbols,role).filter(tool=>(!completeSinglePart(language)||coversExplicitFields(tool,symbols))&&(!r.contextUnit||tool!=='account.context'||language.parts.at(-1)?.symbols.includes('ACCOUNT')||!symbols.includes('APPLICATION')))
+   const allowed=possibleServices(symbols,role).filter(tool=>coversExplicitFields(tool,fieldsForQuestion(language,tool,r.contextUnit))&&(!r.contextUnit||tool!=='account.context'||language.parts.at(-1)?.symbols.includes('ACCOUNT')||!symbols.includes('APPLICATION')))
    return allowed.length?[{index:r.index,language,allowed}]:[]
  })
+}
+export function campusSemanticPlanBalance(question:string):boolean{
+ const language=projectCampusLanguage(question)
+ if(language.overflow||language.parts.length!==1)return false
+ const symbols=language.parts[0].symbols
+ return coversExplicitFields('finance.installments',symbols)&&
+   symbols.includes('FEE')&&symbols.includes('REMAINING')&&
+   (symbols.includes('PLAN')||symbols.includes('PROGRAM'))&&!symbols.includes('INSTALLMENT')&&
+   symbols.some(s=>s==='LIABILITY_SELF'||s==='MINE'||s==='POSSESSIVE_SELF')
 }
 export async function chooseCampusSemanticFallback(requests:readonly Request[],role:string,privateValues:readonly string[],deadlineMs:number,
  model?:typeof import('./text-ai').textAiComplete,options?:{resolveCompleteSingleton?:boolean}):Promise<{attempted:boolean;selections:Map<string,CampusToolName>}>{
