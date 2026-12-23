@@ -90,13 +90,47 @@ export async function POST(request: NextRequest) {
         opts=>textAiComplete({...opts,preserveDbSettingsConnectionError:true}),deadlineMs,(configuredDesk as {instructions?:string}|undefined)?.instructions,
         {question:query.question,previous:antecedent})
     }
-    if((configuredDesk===undefined||configuredDesk.ai===true)&&!sharedUnderstanding?.clauseDecisions.length){
+    const aiUnderstandingEnabled=configuredDesk===undefined||configuredDesk.ai===true
+    if(aiUnderstandingEnabled&&!sharedUnderstanding?.clauseDecisions.length){
       return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'unavailable',
         answer:'تعذّر فهم سؤالك بالذكاء الآن، فلم أقرأ أي سجل. أعد المحاولة بعد قليل.',actions:[]},{headers})
     }
+    const proposedServices=sharedUnderstanding?.clauseDecisions.flatMap(decision=>decision.service?[decision.service]:[])??[]
+    // A blocked/clarify/schema-rejected decision is a hard stop for that
+    // clause. If no clause proposed an authorized service, do not enter
+    // supervisorRecords/readCampusContext at all: keyword context there
+    // reads petitions, thesis/message and researcher records before a
+    // reader has been authorized.
+    if(aiUnderstandingEnabled&&sharedUnderstanding?.clauseDecisions.length&&!proposedServices.length){
+      const clarify=sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='clarify')
+      return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',
+        outcome:clarify?'clarify':'answer',
+        answer:clarify?'حدّد الموضوع أو الخدمة التي تقصدها حتى أتحقق من المصدر الرسمي دون قراءة سجل غير مطلوب.'
+          :'تمام، لن أعرض المعلومات التي طلبت عدم عرضها.',
+        actions:[],contextAmbiguous:true},{headers})
+    }
     let readBinding:CampusReadBinding|undefined
-    const { context, reply: baseReply, minimalBinding } = await supervisorRecords(request,query,previous,
-      binding=>{readBinding=binding})
+    let context: Awaited<ReturnType<typeof supervisorRecords>>['context']
+    let baseReply: Awaited<ReturnType<typeof supervisorRecords>>['reply']
+    let minimalBinding: boolean|undefined
+    if(aiUnderstandingEnabled){
+      try{
+        const minimal=await import('@/lib/campus-minimal-binding')
+          .then(m=>m.readCampusMinimalBinding(sessionUser,proposedServices))
+        context=minimal.context
+        readBinding=minimal.binding
+        minimalBinding=minimal.minimalBinding
+        baseReply={desk:query.desk,intent:'unknown',answer:'',actions:[]}
+      }catch{
+        return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'unavailable',
+          answer:'تعذّر التحقق من نطاق حسابك الآن، فلم أقرأ أي سجل. أعد المحاولة بعد قليل.',actions:[]},{headers})
+      }
+    }else{
+      const legacy=await supervisorRecords(request,query,previous,binding=>{readBinding=binding})
+      context=legacy.context
+      baseReply=legacy.reply
+      minimalBinding=legacy.minimalBinding
+    }
     if (!baseReply) {
       return NextResponse.json({ error: 'هذا البرنامج غير متاح في جلستك. حدّث المقر واختر برنامجًا من القائمة.' }, { status: 403, headers })
     }
@@ -126,17 +160,52 @@ export async function POST(request: NextRequest) {
         const indexBlocked=new Map<number,'excluded'|'clarify'>()
         const normalizeClause=(text:string)=>text.normalize('NFKC').replace(/[أإآٱ]/g,'ا')
           .replace(/[ً-ْـٰ]/g,'').replace(/ة/g,'ه').replace(/\s+/g,' ').trim()
-        let segmentCursor=0
+        // Positional references consume successive occurrences of the
+        // same clause text. A repeated phrase therefore binds to its
+        // next segment, while distinct subclauses inside one segment
+        // can still both bind to that segment.
+        const normalizeWithMap=(text:string)=>{
+          let normalized=''
+          const offsets:number[]=[]
+          for(let i=0;i<text.length;i++){
+            const transformed=text[i].normalize('NFKC').replace(/[أإآٱ]/g,'ا')
+              .replace(/[ً-ْـٰ]/g,'').replace(/ة/g,'ه')
+            for(const char of transformed){
+              if(/\s/.test(char)){
+                if(!normalized||normalized.endsWith(' '))continue
+                normalized+=' ';offsets.push(i)
+              }else{
+                normalized+=char;offsets.push(i)
+              }
+            }
+          }
+          if(normalized.endsWith(' ')){normalized=normalized.slice(0,-1);offsets.pop()}
+          return {normalized,offsets}
+        }
+        const normalizedQuestion=normalizeWithMap(query.question)
+        const occurrenceCursors=new Map<string,number>()
         for(const decision of sharedUnderstanding?.clauseDecisions??[]){
           const decisionText=normalizeClause(decision.text)
           let found=-1
-          for(let i=segmentCursor;i<probe.work.length;i++){
-            const segmentText=normalizeClause(probe.work[i].text.original)
-            if(segmentText.includes(decisionText)||decisionText.includes(segmentText)){found=i;break}
+          if(decisionText){
+            const cursor=occurrenceCursors.get(decisionText)??0
+            const match=normalizedQuestion.normalized.indexOf(decisionText,cursor)
+            if(match>=0){
+              occurrenceCursors.set(decisionText,match+decisionText.length)
+              const offset=normalizedQuestion.offsets[match]??0
+              found=probe.work.findIndex(work=>offset>=work.segment.start&&offset<work.segment.end)
+              if(found<0)found=probe.work.findIndex(work=>offset<work.segment.end)
+            }
           }
-          if(found<0&&probe.work.length===1)found=0
+          if(found<0){
+            const candidates=probe.work.flatMap((work,i)=>{
+              const segmentText=normalizeClause(work.text.original)
+              return segmentText.includes(decisionText)||decisionText.includes(segmentText)?[i]:[]
+            })
+            if(candidates.length===1)found=candidates[0]
+            else if(probe.work.length===1)found=0
+          }
           if(found<0)continue
-          segmentCursor=found
           const work=probe.work[found]
           const index=(work.segment.sourceIndex??work.segment.index)+1
           if(decision.service){
@@ -235,7 +304,9 @@ export async function POST(request: NextRequest) {
     const singleFinancialReference = antecedentFinance && !['clarify','invoice-and-plan'].includes(antecedentFinance) ||
       Boolean(antecedent && (context.role==='ADMIN'||context.role==='SUPERVISOR') && staffInvoiceOnly(antecedent))
     const confirmedSingleTopic = inheritedBoundTopic || Boolean(antecedentPlan?.complete && priorTargets.length===1 || singleFinancialReference)
-    if (isCampusReferenceOnly(query.question) &&
+    const hasAuthorizedOrderedRead=Boolean(orderedPlan&&!orderedPlan.overflow&&
+      orderedPlan.clauses.some(clause=>clause.operations.length>0))
+    if (!hasAuthorizedOrderedRead && isCampusReferenceOnly(query.question) &&
         (ambiguousFollowUp || ambiguousBoundTopic || !antecedent?.trim() || isCampusReferenceOnly(antecedent) || priorTargets.length>1 || !confirmedSingleTopic)) {
       return NextResponse.json({ desk: query.desk, intent: 'unknown', source: 'records',
         outcome: 'clarify', answer: !isUnscopedCampusRemainder(query.question)
@@ -1006,8 +1077,13 @@ export async function POST(request: NextRequest) {
         const localReply=answerCampusQuestion(localQuery,context)??{desk:query.desk,intent:'unknown',answer:'',actions:[]}
         const localProfile=localReply.desk===query.desk?profile:await deskProfile(localReply.desk).catch(restricted)
         if(profile?.ai===false||localProfile?.ai===false)return {outcome:'unavailable',facts:[]}
-        const localFinance=context.role==='STUDENT'?campusFinanceFocus(invocation.operationText,undefined,localReply.desk==='finance-scholarships')??
-          (invocation.tool.name==='finance.installments'&&await import('@/lib/campus-semantic-fallback').then(m=>m.campusSemanticPlanBalance(invocation.operationText))?'plan':undefined):undefined
+        // Finance wording heuristics may refine a proposed finance
+        // reader only. They must not veto another authorized service
+        // (for example today.tasks asked at the finance desk).
+        const localFinance=context.role==='STUDENT'&&(invocation.tool.name==='finance.invoices'||invocation.tool.name==='finance.installments')
+          ?campusFinanceFocus(invocation.operationText,undefined,localReply.desk==='finance-scholarships')??
+            (invocation.tool.name==='finance.installments'&&await import('@/lib/campus-semantic-fallback').then(m=>m.campusSemanticPlanBalance(invocation.operationText))?'plan':undefined)
+          :undefined
         if(localFinance==='clarify')return {outcome:'clarify',facts:[]}
         const localEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
         const actions:{href:string;label:string}[]=[]

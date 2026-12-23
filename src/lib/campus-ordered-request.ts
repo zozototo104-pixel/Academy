@@ -87,19 +87,20 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
   // discard accepted service names (for example the underscore in a
   // registered public procedure). Explicit exclusions and ambiguity
   // can never acquire a new operation at this stage.
-  if(semantic?.verifiedSegments&&(semantic.selections||semantic.indexSelections||semantic.alternatives||semantic.indexBlocked)){
+  if(semantic?.verifiedSegments&&(semantic.selections||semantic.indexSelections||semantic.indexSelectionLists||semantic.alternatives||semantic.indexBlocked)){
     segments=segments.map(segment=>{
       const blocked=semantic.indexBlocked?.get(sourceKey(segment))
       if(blocked)return {...segment,state:blocked==='excluded'?'excluded' as const:'clarify' as const,topic:undefined,operation:undefined,evidence:['ai-'+blocked]}
       const plain=segment.state==='clarify'&&segment.evidence[0]==='unresolved'&&segment.evidence.every(e=>e==='unresolved'||e==='context-unit')
       const nominal=['GUEST','VISITOR'].includes(context.role??'GUEST')&&segment.state==='compound-clarify'&&segment.evidence.length===1&&segment.evidence[0]==='compound-unresolved'
+      const aiCompound=segment.state==='compound-clarify'&&segment.evidence.length===1&&segment.evidence[0]==='compound-unresolved'
       const aiList=semantic.indexSelectionLists?.get(sourceKey(segment))?.filter(tool=>boundPilot.has(tool))
       const aiChosen=aiList?.[0]??semantic.indexSelections?.get(sourceKey(segment))
       // AI understanding runs first on the full question text. Its closed
       // service choice may therefore replace a deterministic resolved
       // operation, while excluded clauses and server scope/permission
       // checks below remain authoritative.
-      if(aiChosen&&(segment.state==='resolved'||plain||nominal)&&boundPilot.has(aiChosen))
+      if(aiChosen&&(segment.state==='resolved'||plain||nominal||aiCompound)&&boundPilot.has(aiChosen))
         return {...segment,state:'resolved' as const,topic:aiChosen.split('.')[0],operation:aiChosen}
       if(!plain&&!nominal)return segment
       const text=campusRequestSegmentText(query.question,segment,names)
@@ -126,7 +127,8 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
       const independentImperative=run.some(s=>/^(?:و)?(?:بدي|اريد|عايز|اعرض|اشرح|افتح|قدم|ارسل)(?=\s|$)/.test(campusRequestSegmentText(query.question,s,names).operation))
       if(interrogatives.length===1&&!independentImperative&&(text.operation.match(/[؟?]/g)??[]).length<=1&&
         !/(?:^|\s)(?:و)?(?:ما بدي|مش بدي|لا اريد|ما بطلب|لا اطلب|بدون|بلا)(?=\s|$)/.test(text.operation)){
-        const chosen=semantic?.indexSelections?.get(sourceKey(run[0]))??semantic?.selections?.get(text.operation)
+        const chosen=semantic?.indexSelectionLists?.get(sourceKey(run[0]))?.find(tool=>boundPilot.has(tool))??
+          semantic?.indexSelections?.get(sourceKey(run[0]))??semantic?.selections?.get(text.operation)
         mergedSegments.push(chosen&&boundPilot.has(chosen)?{...merged,state:'resolved',topic:chosen.split('.')[0],operation:chosen}:merged)
         i=end;continue
       }
@@ -193,7 +195,8 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
   const staffCountRequest=['ADMIN','SUPERVISOR'].includes(context.role??'')&&campusStaffCountIntent(query.question)
   const hasUnbound=work.some(w=>w.tools.some(t=>!boundPilot.has(t.name)))
   if(hasUnbound&&!hasPilot)return undefined
-  if(!semantic?.includeUnresolved&&segments.length===1&&!hasPilot&&segments[0].state!=='excluded'&&!staffCountRequest&&!segments[0].evidence.includes('context-unit')&&!segments[0].evidence.includes('refusal-unresolved'))return undefined
+  if(!semantic?.includeUnresolved&&segments.length===1&&!hasPilot&&segments[0].state!=='excluded'&&!staffCountRequest&&!segments[0].evidence.includes('context-unit')&&!segments[0].evidence.includes('refusal-unresolved')&&
+    !semantic?.indexSelectionLists?.size&&!semantic?.indexSelections?.size&&!semantic?.indexBlocked?.size)return undefined
   // Staff's aggregate finance is not the student's own invoice ledger.
   if((context.role==='ADMIN'||context.role==='SUPERVISOR')&&work.some(w=>w.tools.some(t=>t.name.startsWith('finance.'))))return undefined
   const registry=createCampusReadRegistry(binding,{deadlineMs})

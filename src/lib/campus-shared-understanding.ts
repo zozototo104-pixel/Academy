@@ -140,8 +140,11 @@ export async function selectCampusSharedUnderstanding(
   const seenDecisionKeys = new Map<string, number>()
   const normalizeDecisionText = (value: string) => value.normalize('NFKC').replace(/[أإآٱ]/g, 'ا')
     .replace(/[ً-ْـٰ]/g, '').replace(/ة/g, 'ه').replace(/\s+/g, ' ').trim()
-  const sourceText = normalizeDecisionText([context?.previous, context?.question,
-    ...prepared.map(request => request.operationText)].filter(Boolean).join(' '))
+  // Count clause occurrences in the current question once. The request
+  // operationText is that same question in the AI-first route, and the
+  // previous turn is context, not another current clause occurrence.
+  const sourceText = normalizeDecisionText(context?.question ??
+    prepared.map(request => request.operationText).join(' '))
   for (const decision of decisions) {
     const request = prepared.find(item => item.index === decision?.index)
     if (!request) continue

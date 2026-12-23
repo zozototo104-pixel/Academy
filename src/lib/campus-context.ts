@@ -51,7 +51,7 @@ export const applicationLabels: Record<string, string> = {
   RESULT_APPROVED: 'تم اعتماد النتيجة', CERTIFIED: 'تم إصدار الشهادة', REJECTED: 'غير مقبول', PENDING: 'تم التقديم',
 }
 
-async function publicCards(): Promise<{ cards: CampusCard[]; grantStatus: 'verified' | 'unverified' | 'disabled' }> {
+export async function readCampusPublicCards(): Promise<{ cards: CampusCard[]; grantStatus: 'verified' | 'unverified' | 'disabled' }> {
   const programs = await db.program.findMany({
     where: { active: true, registrationStatus: 'OPEN' },
     select: { id: true, slug: true, titleAr: true, titleEn: true, price: true, category: true, credentialType: true, active: true, registrationStatus: true, admissionRules: true },
@@ -253,7 +253,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   // A temporary session read failure is not a guest: let the campus error
   // boundary provide a retry instead of answering for the wrong audience.
   const [user, publicView] = await Promise.all([
-    getSessionUserForStatus({ propagateLookupFailure: true }), publicCards(),
+    getSessionUserForStatus({ propagateLookupFailure: true }), readCampusPublicCards(),
   ])
   if (today && (!user || user.id !== today.userId || user.status !== 'ACTIVE' || !isVerifiedStudent(user))) throw Error('CAMPUS_TODAY_AUTH_CHANGED')
   // Internal request binding reuses this very session and the exact records
