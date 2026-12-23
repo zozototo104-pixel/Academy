@@ -295,6 +295,7 @@ test('extractLibrarySearchTerms and findCampusLesson handle natural Arabic queri
     mock.module('@/lib/campus-access', () => ({
       accessUser: async () => actor,
       allowed: async () => true,
+      libraryAllowedForUser:async user=>user?.id===actor?.id,
       bookKey: (id: string) => 'CAMPUS_READ_' + hash(id),
       edition: () => dummyHash,
       hash,
