@@ -1,3 +1,4 @@
+import { privateCampusProgramConflict, publicGrantProgramTargets } from '@/lib/campus-program-targets'
 import { passwordRecoverySteps, registrationStepsFor } from '@/lib/campus-procedures'
 import { campusIsRefusal, campusRequestParts, campusRequestPlan, isCampusReferenceOnly, isUnscopedCampusRemainder } from '@/lib/campus-request-plan'
 import { projectCampusLanguage } from '@/lib/campus-semantic-language'
@@ -61,6 +62,9 @@ export async function POST(request: NextRequest) {
     }
     const antecedent = previous ?? history?.at(-1)
     const requestPlan = campusRequestPlan(query.question, antecedent)
+    if(privateCampusProgramConflict(query.question,context,query.programId))
+      return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
+        answer:'البرنامج المقصود في كلامك مختلف عن البرنامج المختار أو يشير لأكثر من برنامج. حدّد البرنامج من القائمة حتى أقرأ سجله الصحيح دون خلط.',actions:[]},{headers})
     // No substantive topic means no authority to choose a ledger or
     // program from the desk name alone. A known antecedent may be resolved.
     const antecedentPlan = antecedent ? campusRequestPlan(antecedent) : null
@@ -206,15 +210,22 @@ export async function POST(request: NextRequest) {
               const grantFact = (value: string) => ({
                 type: 'scholarship_offer', source: 'official-public-scholarships', value,
               })
+              const targets=publicGrantProgramTargets(query.question,context,query.programId)
+              const targetIds=new Set(targets.map(p=>p.id))
               const open = context.cards.filter(card => card.label === 'مراجعة المنحة' &&
-                card.href.startsWith('/apply?program=') && (!query.programId || card.programId === query.programId))
-              const facts = open.slice(0, 8).map(card => grantFact(card.title + ' — ' + card.detail))
+                card.href.startsWith('/apply?program=') && (targetIds.size ? Boolean(card.programId&&targetIds.has(card.programId)) : !query.programId || card.programId === query.programId))
+              if(targets.length>8)return [{...grantFact('حدّد عددًا أقل من البرامج حتى أعرض منح كل برنامج دون إسقاط أي منها.'),outcome:'clarify' as const}]
+              const perTarget=Math.max(1,Math.floor(8/Math.max(1,targets.length)))
+              const visible=targets.length?targets.flatMap(target=>open.filter(card=>card.programId===target.id).slice(0,perTarget)):open.slice(0,8)
+              const facts = visible.map(card => grantFact(card.title + ' — ' + card.detail))
+              if(context.grantStatus==='verified')for(const target of targets)
+                if(!open.some(card=>card.programId===target.id)) facts.push(grantFact('لا تظهر منح عامة متاحة لبرنامج «'+target.title+'» حاليًا.'))
               if (context.grantStatus === 'unverified' || !context.grantStatus)
                 facts.push(grantFact('تعذّر التحقق من كل المنح المتاحة حاليًا.'))
               else if (context.grantStatus === 'disabled')
                 facts.push(grantFact('قائمة المنح العامة غير مفعّلة حاليًا.'))
-              else if (!open.length) facts.push(grantFact('لا تظهر منح عامة متاحة في النطاق المختار حاليًا.'))
-              if (open.length > 8) facts.push(grantFact('هذه بعض المنح المتاحة، وليس القائمة كاملة.'))
+              else if (!open.length&&!targets.length) facts.push(grantFact('لا تظهر منح عامة متاحة في النطاق المختار حاليًا.'))
+              if (open.length > visible.length) facts.push(grantFact('هذه بعض المنح المتاحة، وليس القائمة كاملة.'))
               return facts
             })() : []
             const todayFacts = plan.tools.some(tool => tool.name === 'today.tasks')
