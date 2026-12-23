@@ -4,7 +4,7 @@ test('actual talk route executes bound independent clauses in order, calls platf
   import assert from 'node:assert/strict'
   import {mock} from 'bun:test'
   let user={id:'owner',role:'STUDENT',status:'ACTIVE',email:'owner@example.test',emailVerifiedAt:new Date()}
-  let profileMode='enabled',calls=0,reads=[],revokeAfterRead=false,revokeDuringPhrasing=false,amountA=11100,libraryLocked=false,lockDuringPhrasing=false,lockAfterRead=false,frameCount=0,reviewVersion=7,reviewChangeDuringPhrasing=false,transcriptScopeValid=true,transcriptChangeDuringPhrasing=false,cohortStart='2027-01-15T11:00:00.000Z',cohortChangeDuringPhrasing=false,accountChanged=false,accountChangeDuringPhrasing=false,trainingChange=false,trainingLinkChange=false,trainingLink='/dashboard/program/p-b?section=units',trainingState='QA training B unit',directorChange=false,directorState='QA director recommendation B pending'
+  let planReads=0,proofPending=false,profileMode='enabled',calls=0,reads=[],revokeAfterRead=false,revokeDuringPhrasing=false,amountA=11100,libraryLocked=false,lockDuringPhrasing=false,lockAfterRead=false,frameCount=0,reviewVersion=7,reviewChangeDuringPhrasing=false,transcriptScopeValid=true,transcriptChangeDuringPhrasing=false,cohortStart='2027-01-15T11:00:00.000Z',cohortChangeDuringPhrasing=false,accountChanged=false,accountChangeDuringPhrasing=false,trainingChange=false,trainingLinkChange=false,trainingLink='/dashboard/program/p-b?section=units',trainingState='QA training B unit',directorChange=false,directorState='QA director recommendation B pending'
   const context={name:'PRIVATE NAME',role:'STUDENT',cards:[],programs:[
     {id:'p-a',title:'إدارة المشاريع والقيادة',state:'active',study:true,supervisor:null},
     {id:'p-b',title:'التدريب والقيادة',state:'active',study:true,supervisor:null}],grantStatus:'verified'}
@@ -46,14 +46,14 @@ test('actual talk route executes bound independent clauses in order, calls platf
   }}))
   mock.module('@/lib/campus-finance-facts',()=>({readCampusFinanceFacts:async(p,scope)=>{
     reads.push('invoice:'+p);if(revokeAfterRead)user={...user,id:'another'};assert.equal(scope.actorId,'owner');assert.deepEqual(scope.admissionIds,[p==='p-a'?'a-a':'a-b'])
-    return {status:'ok',scope:'program',truncated:false,invoices:[{invoiceNo:'QA-'+p,purpose:'TUITION',paymentStatus:'PAID',proofStatus:null,amountCents:p==='p-a'?amountA:22200,currency:'USD',refundStatus:null}]}
+    return {status:'ok',scope:'program',truncated:false,invoices:[{invoiceNo:'QA-'+p,purpose:'TUITION',paymentStatus:proofPending?'PENDING':'PAID',proofStatus:proofPending?'PENDING':null,amountCents:p==='p-a'?amountA:22200,currency:'USD',refundStatus:null}]}
   }}))
   mock.module('@/lib/campus-admission-facts',()=>({readCampusAdmissionFacts:async(p,scope)=>{
     reads.push('admission:'+p);assert.equal(scope.actorId,'owner');assert.deepEqual(scope.admissionIds,[p==='p-a'?'a-a':'a-b'])
     return {status:'ok',scope:'program',truncated:false,applications:[{programId:p,programTitle:'QA admission '+p,status:'UNDER_REVIEW',studyMode:null,documents:{state:'NOT_APPLICABLE'}}]}
   }}))
   mock.module('@/lib/tuition-installments',()=>({getAdmissionTuitionPlan:async(id,bound)=>{
-    assert.equal(id,'a-a');assert.equal(bound.scope.programId,'p-a');assert.equal(bound.email,'owner@example.test')
+    assert.equal(id,'a-a');assert.equal(bound.scope.programId,'p-a');assert.equal(bound.email,'owner@example.test');planReads++
     return {admissionId:id,program:'QA plan',paidTuition:125,totalTuition:500,remainingTuition:375}
   }}))
   mock.module('@/lib/campus-study-facts',()=>({readCampusStudyFacts:async(p,units,scope)=>{
@@ -315,6 +315,19 @@ test('actual talk route executes bound independent clauses in order, calls platf
   assert.match(combined.parts[0].answer,/345.00/);assert.doesNotMatch(combined.parts[0].answer,/375/)
   assert.match(combined.parts[1].answer,/375/);assert.doesNotMatch(combined.parts[1].answer,/345.00/)
   assert.deepEqual(reads,['invoice:p-a']);assert.equal(calls,1)
+  // A bound invoice source is not authority to read the independent
+  // tuition ledger merely because a new proof phrasing was selected.
+  const beforeProofPlan=planReads;proofPending=true;reads=[];calls=0
+  const proof=await ask('إثبات التحويل اللي رفعته، هل لازم أدفع مرة ثانية ولا أستنى؟')
+  assert.equal(proof.outcome,'answer');assert.match(proof.answer,/بانتظار مراجعة الإدارة/)
+  assert.doesNotMatch(proof.answer,/375|QA plan|خطة رسوم «/)
+  assert.equal(planReads,beforeProofPlan);assert.deepEqual(reads,['invoice:p-a']);assert.equal(calls,1)
+  assert.ok(!proof.parts[0].actions?.some(a=>a.href.includes('&plan=')))
+  // A separately requested plan still has its own official reader.
+  proofPending=false;reads=[];calls=0
+  const remaining=await ask('كم المتبقي من خطة الرسوم؟')
+  assert.equal(remaining.outcome,'answer');assert.match(remaining.answer,/375/)
+  assert.equal(planReads,beforeProofPlan+1);assert.deepEqual(reads,[]);assert.equal(calls,1)
   for(const mode of ['disabled','error']){
     profileMode=mode;calls=0;reads=[]
     const stopped=await ask('قديش قيمة فاتورتي؟')

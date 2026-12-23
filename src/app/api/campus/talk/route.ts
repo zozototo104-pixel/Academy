@@ -524,7 +524,14 @@ export async function POST(request: NextRequest) {
       const overviewPlanFallback = financeFocus === 'invoice-overview' && noVerifiedInvoice
       const needsFocusedPlan = financeFocus === 'plan' || financeFocus === 'invoice-and-plan' ||
         planPaymentFallback || overviewPlanFallback
-      const tuitionPlanFacts = !effects.financeAccessDenied &&
+      // A bound invoice operation cannot silently acquire a second
+      // ledger merely because the wording did not match a legacy focus.
+      // A separate plan operation or an explicitly requested payment
+      // status with a verified absence of invoices is the authority.
+      const planLedgerRequested = !plan.strictSource ||
+        wantsInstallments && (financeFocus==='plan'||financeFocus==='invoice-and-plan') ||
+        planPaymentFallback
+      const tuitionPlanFacts = planLedgerRequested && !effects.financeAccessDenied &&
         (!financeFocus || needsFocusedPlan) &&
         (!invoiceWithoutPlan || needsFocusedPlan) &&
         (wantsFinance || wantsInstallments) && context.role === 'STUDENT'
@@ -559,7 +566,7 @@ export async function POST(request: NextRequest) {
             .catch(() => [{ type: 'tuition_plan', source: 'official-tuition-plan',
               value: 'تعذّرت قراءة ملخص خطة الرسوم حاليًا، فلا أستطيع تأكيد المتبقي من السجل الآن' }])
         : []
-      if (needsFocusedPlan && financeRead?.status === 'ok' && !tuitionPlanFacts.length) {
+      if (planLedgerRequested && needsFocusedPlan && financeRead?.status === 'ok' && !tuitionPlanFacts.length) {
         tuitionPlanFacts.push({ type: 'tuition_plan', source: 'official-tuition-plan',
           value: planPaymentFallback ? 'لا تظهر حالة سداد مؤكدة لخطة الرسوم في النطاق المختار' :
             'لا يظهر رصيد مؤكد لخطة الرسوم في النطاق المختار' })
