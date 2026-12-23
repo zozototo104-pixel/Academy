@@ -30,7 +30,7 @@ const localOperations:Record<string,CampusToolName>={
   'program:progress':'program.progress','program:units':'program.units','training:plan':'training.plan','academic-record:transcript':'academic-record.transcript',
 }
 export type CampusOrderedInvocation={operation:CampusSourceOperation;query:Question;operationText:string;tool:CampusToolCall}
-export function planCampusOrderedRequest(query:Question,context:CampusContext,binding:CampusReadBinding|undefined,deadlineMs:number,previous?:string,semantic?:{includeUnresolved?:boolean;selections?:ReadonlyMap<string,CampusToolName>}){
+export function planCampusOrderedRequest(query:Question,context:CampusContext,binding:CampusReadBinding|undefined,deadlineMs:number,previous?:string,semantic?:{includeUnresolved?:boolean;selections?:ReadonlyMap<string,CampusToolName>;verifiedSegments?:readonly CampusRequestSegment[]}){
   if(!binding||context.role!==binding.role)return undefined
   const owned=context.programs??[]
   const published=context.cards.filter(c=>c.label==='فتح طلب الالتحاق'&&c.programId&&c.href.startsWith('/apply?program='))
@@ -69,12 +69,25 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
     }
     return tools
   }
-  let segments=campusRequestSegments(query.question,undefined,{protectedNames:names,resolveOperation:text=>{
+  let segments=semantic?.verifiedSegments?structuredClone([...semantic.verifiedSegments]):campusRequestSegments(query.question,undefined,{protectedNames:names,resolveOperation:text=>{
     const tools=lookup(text)
     if(!tools.length||new Set(tools.map(tool=>tool.name)).size!==1)return undefined
     const name=tools[0].name
     return {topic:name.split('.')[0],operation:name,evidence:'server-operation'}
   }}).segments
+  // Apply the server-verified selection to the very same unresolved span.
+  // Re-running the generic parser changes the operation code and can
+  // discard accepted service names (for example the underscore in a
+  // registered public procedure). Explicit exclusions and ambiguity
+  // can never acquire a new operation at this stage.
+  if(semantic?.verifiedSegments&&semantic.selections){
+    segments=segments.map(segment=>{
+      if(segment.state!=='clarify'||segment.evidence[0]!=='unresolved'||!segment.evidence.every(e=>e==='unresolved'||e==='context-unit'))return segment
+      const text=campusRequestSegmentText(query.question,segment,names)
+      const chosen=semantic.selections!.get(text.operation)
+      return chosen&&boundPilot.has(chosen)?{...segment,state:'resolved' as const,topic:chosen.split('.')[0],operation:chosen}:segment
+    })
+  }
   // A subordinate condition/background and the one governing question
   // are not independent source requests. Only coalesce a wholly unresolved,
   // unprotected request with a single explicit interrogative; never merge
@@ -105,7 +118,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
   // Bound all positions, including excluded ones, before any read.
   if(segments.length>12)return {overflow:true as const}
   const toolsFor=(segment:CampusRequestSegment,operationText:string):CampusToolCall[]=>{
-    if(segment.evidence.includes('context-unit')&&segment.operation&&boundPilot.has(segment.operation as CampusToolName)&&semantic?.selections?.get(operationText)===segment.operation)return [{name:segment.operation as CampusToolName}]
+    if(segment.operation&&boundPilot.has(segment.operation as CampusToolName)&&semantic?.selections?.get(operationText)===segment.operation&&(semantic.verifiedSegments||segment.evidence.includes('context-unit')))return [{name:segment.operation as CampusToolName}]
     if(context.role==='SUPERVISOR'&&(campusSupervisorCountFields(operationText).length||campusStaffCountIntent(operationText)))return [{name:'supervisor.students'}]
     if(context.role==='ADMIN'&&(campusAdminCountFields(operationText).length||campusStaffCountIntent(operationText)))return [{name:'admin.transactions'}]
     if(context.role==='STUDENT'&&campusStudentReviewTarget(operationText))return [{name:'reviews.status'}]

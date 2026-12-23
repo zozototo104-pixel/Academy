@@ -109,7 +109,7 @@ export async function POST(request: NextRequest) {
           const role=context.role??'GUEST'
           if(fallback.campusSemanticFallbackCandidates(requests,role,names).length){
             const selected=fallback.selectCampusSemanticFallback(requests,role,names)
-            const next=selected.size?planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:selected}):undefined
+            const next=selected.size?planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent,{selections:selected,verifiedSegments:probe.work.map(w=>w.segment)}):undefined
             if(next&&!next.overflow&&JSON.stringify(next.work.map(w=>w.text.original))===JSON.stringify(probe.work.map(w=>w.text.original))){
               probe.registry.dispose()
               orderedPlan=next
@@ -291,10 +291,13 @@ export async function POST(request: NextRequest) {
       const positiveQuestion = campusRequestParts(query.question).filter(part=>!campusIsRefusal(part)).join(' ')
       const invoiceWithoutPlan = requested.some(clause => clause.operation === 'invoice') &&
         !/(?:خط[ةه] (?:ال)?رسوم|باقي (?:علي )?من الرسوم|تقسيط|أقساط|اقساط)/.test(positiveQuestion)
-      const accessGuide = requested.some(clause => clause.operation === 'access-guidance') &&
-        plan.tools.some(tool => tool.name === 'support.access_help')
-      const applicationGuide = requested.some(clause => clause.operation === 'application-guidance') &&
-        plan.tools.some(tool => tool.name === 'admissions.application_help')
+      // The source-bound planner already selected and authorized these
+      // services. Re-parsing the original wording with the old regex here
+      // discards an otherwise valid semantic selection and its real form.
+      const accessGuide = plan.tools.some(tool => tool.name === 'support.access_help') &&
+        (plan.strictSource || requested.some(clause => clause.operation === 'access-guidance'))
+      const applicationGuide = plan.tools.some(tool => tool.name === 'admissions.application_help') &&
+        (plan.strictSource || requested.some(clause => clause.operation === 'application-guidance'))
       procedureActions.push(...officialProcedureActions(accessGuide, applicationGuide, context.role))
       const procedureFacts = [
         ...(accessGuide ? [{ type: 'support_access_help', source: 'official-account-procedure',

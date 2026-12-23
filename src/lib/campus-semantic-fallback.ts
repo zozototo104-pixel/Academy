@@ -31,7 +31,13 @@ function possibleServices(symbols:readonly CampusLanguageSymbol[],role:string,de
  if(has('PASSWORD')&&has('HOW','WHY','ACTION_READ'))add('support.access_help')
  if(has('PROGRAM')&&general&&!personal)add('programs.catalog')
  if(has('SCHOLARSHIP')&&general&&!personal)add('scholarships.offers')
- if(has('APPLICATION')&&has('HOW','ACTION_SUBMIT','PROCEDURE','WHERE','START')&&(!personal||publicContext))add('admissions.application_help')
+ // A request to *open* a public service is a distinct, read-only
+ // operation. It must not depend on whether the visitor used a question
+ // mark or an imperative. Previously only interrogative wording was
+ // passed on to the authorized reader, even with an unambiguous service.
+ const applicationProcedure=has('HOW','PROCEDURE','WHERE')||has('WANT')&&has('ACTION_SUBMIT','OPEN','START')
+ const futurePublicApplication=!directOwnership&&!selfRole&&!ambiguousRole&&['GUEST','VISITOR'].includes(role)
+ if(has('APPLICATION')&&applicationProcedure&&(!personal||publicContext||futurePublicApplication))add('admissions.application_help')
  if(student){
    if(has('COHORT','BATCH_OR_PAYMENT')&&has('LAUNCH','START')&&personal)add('admissions.cohort_launch')
    else if(personal&&(has('INVOICE','PAYMENT_PROOF')||has('SETTLEMENT')&&has('BATCH_OR_PAYMENT')))add('finance.invoices')
@@ -140,7 +146,8 @@ export function selectCampusSemanticFallback(requests:readonly Request[],role:st
    if(!request)continue
    const symbols=choice.language.parts.flatMap(part=>part.symbols)
    const has=(...fields:CampusLanguageSymbol[])=>fields.some(field=>symbols.includes(field))
-   if(!has('WHAT','WHEN','HOW','WHY','WHERE','WHETHER','QUANTITY')||
+   const openProcedure=choice.allowed[0]==='admissions.application_help'&&has('WANT')&&has('APPLICATION')&&has('ACTION_SUBMIT','OPEN','START')&&!has('UNKNOWN','REFER_BACK')
+   if((!has('WHAT','WHEN','HOW','WHY','WHERE','WHETHER','QUANTITY')&&!openProcedure)||
      has('PROTECTED','OTHER_PERSON','PRIVATE_REFERENCE','PRIVATE','POSSESSIVE_OTHER','ACTION_CANCEL','NUMBER_REFERENCE','WITHOUT'))continue
    if(has('NOT')&&(!request.contextUnit||!has('WAITING','START','TIME_COUNT')||has('ACTION_SUBMIT','ACTION_READ','ACTION_EXPLAIN')))continue
    if(has('ACTION_SUBMIT')&&choice.allowed[0]!=='admissions.application_help')continue

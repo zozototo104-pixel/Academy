@@ -199,3 +199,50 @@ test('focused remaining tuition does not suppress a requested installment field'
  expect(campusSemanticPlanBalance('قديش باقي علي من قسطي')).toBeFalse()
  expect(campusSemanticPlanBalance('قديش باقي علي من رسوم البرنامج وكم القسط')).toBeFalse()
 })
+
+test('public procedure imperatives and questions bind the same official service, not a canned answer',async()=>{
+ const examples=['كيف ممكن اقدم طلب','كيف بدي اقدم طلب','بدي اقدم طلب التحاق','انا بدي اقدم طلب التحاق','بدي افتح طلب التسجيل','حابب اقدم طلب قبول','كيف بقدر اسجل عندكم']
+ for(const question of examples){
+  const request={index:1,operationText:question,desk:'reception'}
+  expect(selectCampusSemanticFallback([request],'GUEST',[]).get(question)).toBe('admissions.application_help')
+ }
+ for(const question of ['بدي الغي طلب التحاق','بدي اقدم طلب لزميلي','بدي ارفع وثيقة الطالب الآخر','بدي اقدم طلب التحاق وادفع الرسوم','بدي اقدم طلب التحاق بدون وثائق'])
+   expect(selectCampusSemanticFallback([{index:1,operationText:question,desk:'reception'}],'GUEST',[]).size).toBe(0)
+})
+
+test('actual visitor talk route carries the bound procedure through official reading and its form, even if composition fails',()=>{
+ const child=Bun.spawnSync([process.execPath,'-e',String.raw`
+  import assert from 'node:assert/strict'
+  import {mock} from 'bun:test'
+  const context={role:'GUEST',name:null,programs:[],cards:[]}
+  const binding={role:'GUEST',actorId:null,enrolled:[],admissions:[],publicProgramIds:[]}
+  let calls=0,fail=false
+  mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request,after:()=>{}}))
+  mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+  mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:false,faq:[],instructions:''}),countCampus:async()=>null}))
+  mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,_old,bind)=>{bind(binding);return {context,reply:{desk:q.desk,intent:'unknown',answer:'STALE RAW',actions:[]}}}}))
+  mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>null,getCurrentUser:async()=>null}))
+  mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+    calls++;if(fail)return 'wrong output'
+    const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
+    assert.equal(frames.length,1);assert.match(frames[0][4],/admission_help/);assert.doesNotMatch(JSON.stringify(opts),/STALE RAW|اختر البرنامج لفتح طلبه هنا/)
+    return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),text:'تقدر تبدأ من هنا '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join(' و')}))})
+  }}))
+  const {POST}=await import('./src/app/api/campus/talk/route')
+  const ask=async(question,desk='reception')=>{const r=await POST(new Request('https://qa.invalid/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk,question})}));assert.equal(r.status,200);return r.json()}
+  for(const [question,desk] of [['كيف ممكن اقدم طلب','reception'],['كيف بدي اقدم طلب','reception'],['انا بدي اقدم طلب التحاق','admissions-officer'],['بدي اقدم طلب التحاق','reception'],['بدي افتح طلب التسجيل','admissions-officer'],['كيف بقدر اسجل عندكم','admissions-officer']]){
+   const before=calls,answer=await ask(question,desk)
+   assert.equal(answer.source,'ai',JSON.stringify(answer));assert.equal(calls,before+1)
+   assert.match(answer.answer,/اختر البرنامج/);assert.ok(answer.parts.flatMap(p=>p.actions||[]).some(a=>a.href==='/apply'));assert.doesNotMatch(answer.answer,/STALE RAW/)
+  }
+  for(const q of ['بدي الغي طلب التحاق','بدي اقدم طلب لزميلي','شو حالة طلب طالب اخر','شو وضع السوق اليوم']){
+   const before=calls, result=await ask(q)
+   assert.equal(calls,before);assert.notEqual(result.source,'ai');assert.equal((result.parts||[]).flatMap(p=>p.actions||[]).length,0)
+  }
+  fail=true;const fallback=await ask('بدي اقدم طلب التحاق')
+  assert.equal(fallback.source,'records');assert.equal(fallback.outcome,'unavailable');assert.ok(fallback.parts[0].recordFallback)
+  assert.match(fallback.answer,/اختر البرنامج/);assert.ok(fallback.parts[0].actions.some(a=>a.href==='/apply'))
+ `],{cwd:process.cwd(),stderr:'pipe'})
+ if(child.exitCode!==0)console.error(child.stderr.toString())
+ expect(child.exitCode).toBe(0)
+})
