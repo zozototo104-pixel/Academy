@@ -223,6 +223,42 @@ export async function PATCH(req: NextRequest) {
     const serviceFlow = getServiceFlow(programForFlow?.slug)
     const isStudyRequest = serviceFlow ? serviceFlow.isStudyProgram : programForFlow?.category !== 'SERVICE'
 
+    // حارس اكتمال المرفقات عند الانتقال الإداري: نفس متطلبات الخدمة الرسمية
+    // (resolveProgramAdmissionDocumentRequirements) بلا سياسة جديدة — الناقص
+    // الإلزامي فقط يمنع، والاختياري لا يدخل missingDocs أصلًا. يُستدعى فقط
+    // قبل النقل للمراجعة أو القبول؛ الرفض وطلب الاستكمال لا يمران به.
+    const incompleteDocumentsResponse = async () => {
+      const uploaded = await db.admissionDocument.findMany({
+        where: { admissionId: id },
+        select: { docType: true },
+      })
+      const requirements = resolveProgramAdmissionDocumentRequirements(
+        programForFlow,
+        uploaded.map((file: { docType: string }) => file.docType)
+      )
+      // حالة غير مكتملة قائمة (رفع جارٍ أو استبدال مطلوب): وجود docType
+      // قديم لا يثبت الإكمال — المسار الرسمي للإكمال/الاستبدال (finalize)
+      // وحده ينهيها، فلا يتجاوزها إجراء إداري.
+      const incompleteState = ['UPLOADING_DOCUMENTS', 'STAGED', 'DOCUMENTS_NEED_REPLACEMENT'].includes(String(app.status || ''))
+      let missingDocs = requirements.missingDocs
+      if (incompleteState && !missingDocs.length) {
+        const replacementTypes = extractAdmissionDocumentReplacement(app.notes)?.docTypes || []
+        const labelByType = new Map(requirements.allKnownDocs.map((doc) => [doc.type, doc.label] as const))
+        missingDocs = replacementTypes.map((type: string) => ({ type, label: labelByType.get(type) || type })) as typeof missingDocs
+      }
+      if (!incompleteState && !missingDocs.length) return null
+      return NextResponse.json(
+        {
+          error: missingDocs.length
+            ? `لا يمكن نقل الطلب للمراجعة أو القبول قبل اكتمال المرفقات الإلزامية — الناقص: ${missingDocs.map((doc) => doc.label).join('، ')}. اطلب استكمال المرفقات أو ارفض الطلب.`
+            : 'ملفات الطلب موجودة لكن مسار الإكمال الرسمي لم يُنهَ بعد — لا يمكن تجاوزه بإجراء إداري؛ يلزم إتمام الإكمال/الاستبدال من حساب المتقدم أولًا.',
+          code: 'ADMISSION_DOCUMENTS_INCOMPLETE',
+          missingDocs,
+        },
+        { status: 409 }
+      )
+    }
+
     if (Object.prototype.hasOwnProperty.call(body, 'fullNameEn')) {
       const fullNameEn = normalizeEnglishCertificateName(body.fullNameEn)
       const updated = await db.admissionApplication.update({ where: { id }, data: { fullNameEn } })
@@ -363,6 +399,8 @@ export async function PATCH(req: NextRequest) {
           { status: 409 }
         )
       }
+      const incompleteApproval = await incompleteDocumentsResponse()
+      if (incompleteApproval) return incompleteApproval
       // قاعدة إلزامية: لا إقرار بالقبول قبل سداد الطالب رسوم التقديم (30$)
       const feePaid = await db.payment.findFirst({
         where: { admissionId: id, purpose: 'APPLICATION_FEE', status: { in: ['PAID', 'WAIVED'] } },
@@ -436,6 +474,8 @@ export async function PATCH(req: NextRequest) {
 
     // ===== اعتماد طلب خدمة مهنية عابرة: إنشاء فاتورة خدمة بدون فتح مسار دراسة/بحث تخرج =====
     if (!isStudyRequest && status === 'RESULT_APPROVED') {
+      const incompleteService = await incompleteDocumentsResponse()
+      if (incompleteService) return incompleteService
       data.status = 'RESULT_APPROVED'
       if (!app.approvedAt) data.approvedAt = new Date()
       // خدمة المعادلة: اعتماد الطلب ينشئ مرشح الامتحان الشامل من الطلب
@@ -513,6 +553,17 @@ export async function PATCH(req: NextRequest) {
       if (status === app.status) {
         // إعادة إرسال نفس الحالة: نجاح بلا أثر (يمنع أيضاً تكرار إشعارات/بريد الرفض)
         return NextResponse.json({ ok: true, application: app })
+      }
+      // لا يُعامل الناقص كمقدّم (PENDING/AWAITING_FEE) ولا يقفز لما بعد
+      // القبول بمنحة كاملة أو سداد؛ المصدر قبل القبول فقط حتى لا تُحجب
+      // سجلات نهائية قديمة بشروط جديدة. الرفض مستثنى من هذا الحارس.
+      const PRE_GATE_SOURCE = ['AWAITING_FEE', 'UNDER_REVIEW', 'PENDING', 'UPLOADING_DOCUMENTS', 'STAGED', 'DOCUMENTS_NEED_REPLACEMENT']
+      if (['UNDER_REVIEW', 'AWAITING_FEE', 'PENDING', 'SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED'].includes(status)
+        && (PRE_GATE_SOURCE.includes(String(app.status || ''))
+          // المرفوض يعود للمراجعة عبر المسار العام — يخضع للحارس نفسه
+          || (status === 'UNDER_REVIEW' && app.status === 'REJECTED'))) {
+        const incompleteReview = await incompleteDocumentsResponse()
+        if (incompleteReview) return incompleteReview
       }
       const FROM = String(app.status || '')
       const POST_GATE_STATUSES = ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED']
