@@ -239,6 +239,8 @@ export async function POST(request: NextRequest) {
       libraryEntitled?:boolean
       cohortStartsAt?:string
       trainingSnapshot?:string
+      examSnapshot?:string
+      examScope?:CampusBoundScope
     }
     const readEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
     function officialToolReader(args:{
@@ -792,9 +794,26 @@ export async function POST(request: NextRequest) {
         (reply.intent === 'unknown' && officialFacts.length) ? [] : base
       const nonExam = [...officialFacts, ...keptBase]
       if (!wantsExams) return nonExam
+      // The fallback planner may still read a recognised exam operation.
+      // A real verified request must retain the same exact registration,
+      // even when the ordered parser did not resolve that wording.
+      const scopeForExam:CampusBoundScope|undefined=boundScope??(query.programId&&readBinding?.role==='STUDENT'?{
+        kind:'programme',actorId:readBinding.actorId,actorEmailDigest:readBinding.actorEmailDigest,role:'STUDENT',
+        programId:query.programId,enrollmentIds:readBinding.enrolled.filter(r=>r.programId===query.programId).map(r=>r.enrollmentId),
+        enrollmentPairs:readBinding.enrolled.filter(r=>r.programId===query.programId),
+        admissionIds:readBinding.admissions.filter(r=>r.programId===query.programId).map(r=>r.admissionId)
+      }:undefined)
       const read = await import('@/lib/campus-context')
-        .then(m => m.readCampusExamFacts(query.programId!))
+        .then(m => m.readCampusExamFacts(query.programId!,scopeForExam))
         .catch(() => ({status:'unavailable' as const}))
+      if(scopeForExam){
+        if(read.status!=='ok'){
+          const outcome=read.status==='not_accessible'?'denied':read.status==='clarify'?'clarify':read.status==='empty'?'empty':'unavailable'
+          return [...nonExam,{type:'exam_status',source:'official-exam-record',outcome,value:outcome==='denied'?'سجل الامتحانات غير متاح ضمن صلاحيات حسابك.':outcome==='clarify'?'يظهر أكثر من تسجيل للبرنامج؛ حدّد التسجيل المقصود بالامتحان.':outcome==='empty'?'لا يظهر تسجيل نشط متاح للامتحان في النطاق المحدد.':'تعذّرت قراءة سجل الامتحانات الآن.'}]
+        }
+        if(!read.facts.length)return [...nonExam,{type:'exam_status',source:'official-exam-record',outcome:'empty',value:'لا يظهر امتحان منشور في السجل المتاح لهذا البرنامج.'}]
+        effects.examSnapshot=JSON.stringify(read.facts);effects.examScope=scopeForExam
+      }
       if (read.status === 'unavailable') {
         // A failure in the official exam reader must not erase facts
         // already obtained from a different requested official source.
@@ -807,15 +826,19 @@ export async function POST(request: NextRequest) {
       const session = conversationId
         ? await import('@/lib/auth').then(m => m.getVerifiedStudentCampusSession()).catch(() => null)
         : null
+      const pinnedConversation=conversationId&&scopeForExam
+        ? scopeForExam.enrollmentIds.length===1&&session?.actorId===scopeForExam.actorId
+          ?await import('@/lib/campus-exam-conversation').then(m=>m.enrollmentBoundExamConversation(conversationId,scopeForExam.enrollmentIds[0])):undefined
+        :conversationId
       // An ordinal means the displayed list, never today's order:
       // with no handle, or no verified conversation to bind it to,
       // ordinal tools ask for the exam name instead of resolving
       // «الثاني» against the current record (حمود/الملك criterion).
-      if (!session || !conversationId || !examReference) {
+      if (!session || !pinnedConversation || !examReference) {
         if (!examTools.some(tool => tool.ordinal)) {
-          if (session && conversationId && read.facts.length) {
+          if (session && pinnedConversation && read.facts.length) {
             effects.displayedExams = { scope: { actorId: session.actorId, sessionId: session.sessionId,
-              programId: query.programId!, conversationId, desk: query.desk }, facts: read.facts }
+              programId: query.programId!, conversationId:pinnedConversation, desk: query.desk }, facts: read.facts }
           }
           return [...examFactsToTypedFacts(read.facts, plan), ...nonExam]
         }
@@ -825,7 +848,7 @@ export async function POST(request: NextRequest) {
         return [...examFactsToTypedFacts(read.facts, plan, targets), ...nonExam]
       }
       const scope = { actorId: session.actorId, sessionId: session.sessionId,
-        programId: query.programId!, conversationId, desk: query.desk }
+        programId: query.programId!, conversationId:pinnedConversation, desk: query.desk }
       // A full ordered list with no ordinal is what will be displayed;
       // remember it only if the composed reply actually succeeds.
       if (read.facts.length && examTools.every(tool => !tool.ordinal)) {
@@ -847,6 +870,7 @@ export async function POST(request: NextRequest) {
       const operationActions=new Map<string,{href:string;label:string}[]>()
       const libraryPositions=new Map<number,CampusLibraryGuard[]>()
       const sourcePositions=new Map<number,CampusSourceGuard[]>()
+      const examDisplays=new Map<number,NonNullable<typeof displayedExams>[]>()
       const privatePositions=new Map(orderedPlan.clauses.flatMap(clause=>{
         const scopes=clause.operations.map(operation=>orderedPlan.registry.verified(operation.scope))
           .filter((scope):scope is CampusBoundScope=>!!scope&&scope.kind!=='public')
@@ -911,6 +935,22 @@ export async function POST(request: NextRequest) {
             if(fresh.status==='not_accessible')return {outcome:'denied',reason:'لم تعد صلاحية حجز الدفعة متاحة.'}
             if(fresh.status!=='approved'||!startsAt||fresh.startsAt!==startsAt)return {outcome:'unavailable',reason:'تغيّر موعد الدفعة أو تعذّر التحقق منه؛ أعد السؤال.'}
           })
+        }
+        if(exactOutcome==='answer'&&invocation.tool.name.startsWith('exams.')&&scope.programId){
+          if(localEffects.displayedExams){
+            for(const clause of orderedPlan.clauses.filter(c=>c.operations.some(o=>JSON.stringify(o)===JSON.stringify(operation)))){
+              const entries=examDisplays.get(clause.index)??[]
+              entries.push(localEffects.displayedExams);examDisplays.set(clause.index,entries)
+            }
+          }
+          const snapshot=localEffects.examSnapshot
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
+            const fresh=await import('@/lib/campus-context').then(m=>m.readCampusExamFacts(scope.programId!,scope))
+            if(fresh.status==='not_accessible')return {outcome:'denied',reason:'لم تعد صلاحية سجل الامتحان متاحة.'}
+            if(fresh.status!=='ok'||!snapshot||JSON.stringify(fresh.facts)!==snapshot)
+              return {outcome:'unavailable',reason:'تغيّر سجل الامتحان أو تعذّر التحقق منه؛ أعد السؤال.'}
+          })
+          actions.push({href:'/dashboard/program/'+encodeURIComponent(scope.programId)+'?section=exams',label:'فتح امتحانات البرنامج داخل المقر'})
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='training.plan'&&scope.programId){
           const snapshot=localEffects.trainingSnapshot
@@ -1050,8 +1090,27 @@ export async function POST(request: NextRequest) {
       }
       await countCampus(office,composed.source==='ai'?'ai':'records',{elapsedMs:Date.now()-startedAt,disabled:officeAiDisabled,
         failure:composed.failureReason}).catch(()=>null)
-      const {failureReason,...visible}=composed
+      const {failureReason,displayedExamRefsByClause,...visible}=composed
+      // A model result may reorder a list. Only persist the validated
+      // displayed facts of exactly one successful, authorized list clause.
+      // Multiple separate lists cannot safely supply one ordinal handle.
+      const presentedLists=visible.parts.filter(p=>p.outcome==='answer'&&p.index!==undefined&&
+        examDisplays.has(p.index)&&displayedExamRefsByClause?.[p.index]?.length)
+      let issuedReference:string|undefined
+      if(visible.source==='ai'&&presentedLists.length===1){
+        const index=presentedLists[0].index!,entries=examDisplays.get(index)!
+        if(entries.length===1){
+          const display=entries[0],ordered=orderDisplayedExamFacts(display.facts,displayedExamRefsByClause![index])
+          if(ordered)issuedReference=await (async()=>{
+            const [{storeCampusExamReference},{makeCampusExamListSnapshot},{db}]=await Promise.all([
+              import('@/lib/campus-exam-reference-store'),import('@/lib/campus-exam-conversation'),import('@/lib/db')])
+            const snapshot=makeCampusExamListSnapshot(display.scope,ordered)
+            return snapshot?await storeCampusExamReference(db,snapshot)??undefined:undefined
+          })().catch(()=>undefined)
+        }
+      }
       return NextResponse.json({desk:query.desk,intent:'unknown',...visible,actions:[],contextAmbiguous:verified.length!==1||visible.outcome==='clarify',
+        ...(visible.source==='ai'&&presentedLists.length?{examReference:issuedReference??null}:{}),
         ...(context.admin&&failureReason?{failureReason}:{})},{headers})
     }
     const result = !officeAiDisabled
@@ -1073,6 +1132,12 @@ export async function POST(request: NextRequest) {
       : {...reply,source:'records',answer:'تعذّر رد ذكاء المقر لأن ذكاء هذا المكتب متوقف في إعدادات الإدارة، فما راح أعطيك ردًا جاهزًا بدل جوابك. فعّل ذكاء المكتب من إعدادات المقر ثم أعد السؤال.'}
     agendaReadFailed=readEffects.agendaReadFailed
     financeAccessDenied=readEffects.financeAccessDenied
+    if(readEffects.examScope?.programId&&readEffects.examSnapshot){
+      const fresh=await import('@/lib/campus-context').then(m=>m.readCampusExamFacts(readEffects.examScope!.programId!,readEffects.examScope)).catch(()=>({status:'unavailable' as const}))
+      if(fresh.status!=='ok'||JSON.stringify(fresh.facts)!==readEffects.examSnapshot)
+        return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:fresh.status==='not_accessible'?'denied':'unavailable',
+          answer:'تغيّر سجل الامتحانات أو تعذّر التحقق منه؛ أعد السؤال.',actions:[]},{headers})
+    }
     displayedExams=readEffects.displayedExams
     await countCampus(office,result.source==='ai'?'ai':'records',{
       elapsedMs: Date.now()-startedAt, disabled: officeAiDisabled,

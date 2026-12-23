@@ -14,7 +14,7 @@ export function studyPlan(context:CampusContext, programId:string) {
   const exams = own.filter(c=>c.label==='امتحانات البرنامج')
   return {
     title:program.title, progress:progress?.detail, reading:progress?.reading,
-    unitsHref:progress?.href, assignmentsHref:assignment?.href, examsHref:exams[0]?.href,
+    unitsHref:progress?.href, assignmentsHref:assignment?.href, examsHref:exams.length?exams[0].href:undefined,
     assignments:assignment?.work ?? (assignment ? [assignment.detail] : null),
     exams:exams.filter(c=>!c.passed).map(c=>c.title+' · '+c.detail),
     passed:exams.filter(c=>c.passed).length,

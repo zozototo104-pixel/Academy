@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getVerifiedStudentCampusSession } from '@/lib/auth'
 import { readCampusExamFacts } from '@/lib/campus-context'
-import { resolveCampusExamTargets } from '@/lib/campus-exam-conversation'
+import { enrollmentBoundExamConversation,resolveCampusExamTargets } from '@/lib/campus-exam-conversation'
 import { loadCampusExamReference } from '@/lib/campus-exam-reference-store'
 import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
 import { db } from '@/lib/db'
@@ -38,10 +38,17 @@ export async function POST(req: NextRequest) {
     const limited = await campusRateLimitResponse(req, 'office', headers, session.actorId)
     if (limited) return limited
 
-    const scope = { ...session, programId, conversationId, desk: desk === 'faculty-exams' ? 'exams-appeals' : desk }
+    const enrollment = await db.enrollment.findUnique({
+      where: { userId_programId: { userId: session.actorId, programId } },
+      select: { id: true },
+    })
+    if (!enrollment) return denied()
+    const scope = {...session,programId,conversationId:enrollmentBoundExamConversation(conversationId,enrollment.id),
+      desk:desk==='faculty-exams'?'exams-appeals':desk}
     const snapshot = await loadCampusExamReference(db, scope, examReference)
     if (!snapshot) return refresh()
-    const record = await readCampusExamFacts(programId)
+    const record = await readCampusExamFacts(programId,{kind:'programme',actorId:session.actorId,role:'STUDENT',programId,
+      enrollmentIds:[enrollment.id],enrollmentPairs:[{enrollmentId:enrollment.id,programId}],admissionIds:[]})
     if (record.status === 'unavailable') return unavailable()
     if (record.status !== 'ok') return denied()
     const [target] = resolveCampusExamTargets(scope, snapshot, record.facts, [{ name: 'exams.appeal_eligibility', ordinal }])
@@ -52,16 +59,13 @@ export async function POST(req: NextRequest) {
       return failure(409, 'NOT_ELIGIBLE', 'التماس إعادة فتح هذه الوحدة غير متاح وفق سجل الامتحان الحالي.')
     }
 
-    const enrollment = await db.enrollment.findUnique({
-      where: { userId_programId: { userId: session.actorId, programId } },
-      select: { id: true },
-    })
-    if (!enrollment) return denied()
     const pending = await db.reopenAppeal.findFirst({
       where: { enrollmentId: enrollment.id, userId: session.actorId, programId, unitId: exam.unitId,
         semester: exam.semester, status: 'PENDING' },
       select: { id: true },
     })
+    const fresh=await db.enrollment.findUnique({where:{userId_programId:{userId:session.actorId,programId}},select:{id:true}})
+    if(!fresh||fresh.id!==enrollment.id)return refresh()
     if (pending) return failure(409, 'APPEAL_ALREADY_PENDING', 'التماس هذه الوحدة قيد المراجعة بالفعل. لم يُرسل طلب جديد.')
     return NextResponse.json({ ok: true, review: {
       title: exam.title, programId, unitId: exam.unitId, semester: exam.semester,

@@ -131,6 +131,14 @@ function readHint(part: string): ReadHint | undefined {
 // A conjunction can introduce either an interrogative or an independently
 // meaningful noun-first request. Do not split every word starting with و:
 // the word may be a record noun, or a continuation of the same request.
+/** A coordinated rank is another target of the same operation, not
+ * a new question. Keep its trailing programme qualifier attached to both.
+ * An independently worded second request still gets its own clause. */
+function coordinatedExamRanks(left:string,right:string){
+  const rank='(?:ال)?(?:اول|ثاني|تاني|ثالث|رابع|خامس|سادس|سابع|ثامن|تاسع|عاشر|[0-9٠-٩۰-۹]{1,2})'
+  return /امتحان|اختبار|محاول/.test(left)&&new RegExp('(?:^|\\s)'+rank+'$').test(left.trim())&&
+    new RegExp('^'+rank+'(?:$|\\s+(?:في|ضمن|بالبرنامج|برنامج|من)(?:\\s|$))').test(right.trim())
+}
 export function campusRequestParts(text: string): string[] {
   const explicit = normalize(text).split(/[؟?،,؛;!…]+|\.(?=\s|$)|\s+و(?=(?:شو|ايش|كم|قديش|كام|متى|متي|امتى|امتي|كيف|بدي|هل|وين|ليش|اين|وبدي)\s)/)
     .map(x => x.trim()).filter(Boolean)
@@ -145,7 +153,7 @@ export function campusRequestParts(text: string): string[] {
     for (const match of part.matchAll(/\s+و(?=\S)/g)) {
       const left = part.slice(0, match.index).trim()
       const right = part.slice(match.index + match[0].length).trim()
-      if (!readHint(left) || !right) continue
+      if (!readHint(left) || !right || coordinatedExamRanks(left,right)) continue
       // An independent right clause is recognized before committing the
       // split; recurse to retain further clauses, in the original order.
       const rest = split(right)
@@ -329,7 +337,7 @@ function expandSpan(span: Span, ctx: SegmentContext, options?: CampusSegmentOpti
     const leftText = span.text.slice(0, match.index).trim()
     const rightRaw = span.text.slice(match.index + match[0].length)
     const rightText = rightRaw.trim()
-    if (!leftText || !rightText) continue
+    if (!leftText || !rightText || coordinatedExamRanks(leftText,rightText)) continue
     // A contrast plus a bare interrogative cannot be an independent
     // clause (the following waw may belong to a noun, e.g. وضع).
     if(/^(?:(?:بس|لكن|ولكن)\s+)?(?:شو|ايش|كم|قديش|كام|هل|وين|متى|متي|امتى|كيف|ليش)$/.test(leftText))continue

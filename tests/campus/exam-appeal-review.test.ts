@@ -1,25 +1,28 @@
 import { beforeEach, expect, mock, test } from 'bun:test'
 import { NextRequest } from 'next/server'
-import { makeCampusExamListSnapshot } from '../../src/lib/campus-exam-conversation'
+import { enrollmentBoundExamConversation,makeCampusExamListSnapshot } from '../../src/lib/campus-exam-conversation'
 import type { StudentExamFact } from '../../src/lib/student-exam-summary'
 
 const session = { actorId: 'student-a', sessionId: 'auth-a' }
-const scope = { ...session, conversationId: 'chat-a', programId: 'program-a', desk: 'exams-appeals' }
+const conversationId='chat-a'
+const scope = { ...session, conversationId: enrollmentBoundExamConversation(conversationId,'enrollment-a'), programId: 'program-a', desk: 'exams-appeals' }
 const fact = (examId: string, fields: Partial<StudentExamFact> = {}): StudentExamFact => ({
   examId, kind: 'UNIT', unitId: 'unit-'+examId, programId: scope.programId, title: 'Synthetic '+examId,
   semester: 1, attempts: { remaining: 1, completed: 1, maximum: 2 }, gradeReviewPending: false,
   status: 'BLOCKED', blockedBy: 'UNIT_WINDOW_ENDED', actionHint: 'appeal', ...fields,
 })
 const a = fact('A'), b = fact('B'), c = fact('C')
-const body = { conversationId: scope.conversationId, desk: scope.desk, programId: scope.programId,
+const body = { conversationId, desk: scope.desk, programId: scope.programId,
   ordinal: 2, examReference: '79d43472-79cb-428a-afe4-3fd65c10c01a' }
 let actor: typeof session | null, facts: StudentExamFact[], currentStatus: 'ok'|'unavailable'|'not_accessible'
+let replacement=false
 let pending: boolean, loadedScope: unknown, lookup: unknown, factReads: number, enrollment: boolean, readFails: boolean
 beforeEach(() => {
   actor = session
   facts = [c,a,b]
   currentStatus = 'ok'
   pending = false
+  replacement=false
   loadedScope = undefined
   lookup = undefined
   factReads = 0
@@ -28,7 +31,7 @@ beforeEach(() => {
 })
 mock.module('@/lib/auth', () => ({ getVerifiedStudentCampusSession: async () => actor }))
 mock.module('@/lib/db', () => ({ db: {
-  enrollment: { findUnique: async () => enrollment ? { id: 'enrollment-a' } : null },
+  enrollment: { findUnique: async () => enrollment ? { id: replacement?'enrollment-new':'enrollment-a' } : null },
   reopenAppeal: { findFirst: async ({ where }: { where: unknown }) => {
     lookup = where
     if (readFails) throw Error('synthetic read failure')
@@ -75,6 +78,9 @@ test('changed list or scope never falls back to another exam', async () => {
     expect(res.status).toBe(409)
     expect((await res.json()).code).toBe('TARGET_REFRESH_REQUIRED')
   }
+  replacement=true
+  expect((await post()).status).toBe(409)
+  replacement=false
   facts = [b,c]
   expect((await post()).status).toBe(409)
   expect(lookup).toBeUndefined()

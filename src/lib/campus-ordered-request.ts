@@ -19,7 +19,7 @@ const allowed=new Set<string>(CAMPUS_TOOL_NAMES)
 // engine. Later reader groups join after implementing the same contract.
 const boundPilot=new Set<CampusToolName>(['admissions.status','finance.invoices','finance.installments','scholarships.status',
   'scholarships.offers','programs.catalog','admissions.application_help','support.access_help','program.progress','program.units',
-  'assignments.list','certificates.status','supervisor.notes','lectures.schedule','thesis.status','support.status','meetings.schedule','library.search','library.explain','today.tasks','admin.transactions','supervisor.students','reviews.status','academic-record.transcript','account.context','admissions.cohort_launch','director.case','training.plan'])
+  'assignments.list','certificates.status','supervisor.notes','lectures.schedule','thesis.status','support.status','meetings.schedule','library.search','library.explain','today.tasks','admin.transactions','supervisor.students','reviews.status','academic-record.transcript','account.context','admissions.cohort_launch','director.case','training.plan','exams.list','exams.attempts','exams.appeal_eligibility'])
 const publicTools=new Set<CampusToolName>(['scholarships.offers','programs.catalog','admissions.application_help','support.access_help'])
 const localOperations:Record<string,CampusToolName>={
   'admissions:status':'admissions.status','admissions:cohort-launch':'admissions.cohort_launch',
@@ -66,7 +66,7 @@ export function planCampusOrderedRequest(query:Question,context:CampusContext,bi
   }
   const segments=campusRequestSegments(query.question,undefined,{protectedNames:names,resolveOperation:text=>{
     const tools=lookup(text)
-    if(tools.length!==1)return undefined
+    if(!tools.length||new Set(tools.map(tool=>tool.name)).size!==1)return undefined
     const name=tools[0].name
     return {topic:name.split('.')[0],operation:name,evidence:'server-operation'}
   }}).segments

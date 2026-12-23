@@ -2855,7 +2855,7 @@ export async function composeCampusVerifiedClauses(
   query:Question,clauses:readonly CampusVerifiedClause[],options:{
     askerRole:string|null;privateValues:readonly string[];deadlineMs:number
   }
-):Promise<{source:'ai'|'records';parts:CampusReplyPart[];answer:string;outcome:CampusReplyOutcome;failureReason?:CampusReplyFailure}>{
+):Promise<{source:'ai'|'records';parts:CampusReplyPart[];answer:string;outcome:CampusReplyOutcome;failureReason?:CampusReplyFailure;displayedExamRefsByClause?:Record<number,string[]>}>{
   const ordered=[...clauses].sort((a,b)=>a.index-b.index)
   if(ordered.length<1||ordered.length>CAMPUS_REPLY_PARTS_LIMIT||
     new Set(ordered.map(c=>c.index)).size!==ordered.length||
@@ -2870,6 +2870,8 @@ export async function composeCampusVerifiedClauses(
   }
   const formulationFailure='تعذّرت صياغة جواب الذكاء لهذا الجزء الآن. أعد المحاولة بعد قليل.'
   const values=new Map<string,string>()
+  const examRefs=new Map<string,string>()
+  const displayedExamRefsByClause:Record<number,string[]>={}
   const byIndex=new Map(ordered.map(clause=>[clause.index,clause]))
   const specs:CampusClauseSlots[]=[]
   const nonce=randomUUID().replace(/-/g,'').slice(0,20)
@@ -2891,6 +2893,7 @@ export async function composeCampusVerifiedClauses(
     for(const fact of available){
       const token='{{F'+(values.size+1)+'}}'
       values.set(token,fact.value)
+      if(fact.ref&&fact.source==='official-exam-record')examRefs.set(token,fact.ref)
       tokens.push(token)
       // Fact labels are server-owned fixed metadata, but enforce a
       // narrow alphabet at this boundary as defense in depth.
@@ -2949,6 +2952,10 @@ export async function composeCampusVerifiedClauses(
     })
     for(const part of checked){
       const clause=byIndex.get(part.index)!
+      if(part.outcome==='answer'){
+        const refs=[...new Set((part.maskedText.match(/\{\{F\d+\}\}/g)??[]).flatMap(t=>examRefs.has(t)?[examRefs.get(t)!]:[]))]
+        if(refs.length)displayedExamRefsByClause[part.index]=refs
+      }
       parts.set(part.index,part.outcome==='answer'
         ? {index:part.index,outcome:'answer',answer:[part.maskedText.replace(/\{\{F\d+\}\}/g,token=>values.get(token)!),...clause.facts.filter(f=>f.outcome&&f.outcome!=='answer').map(f=>f.value)].join('؛ '),actions:[...clause.actions]}
         : {index:part.index,outcome:'unavailable',answer:[formulationFailure,...clause.facts.filter(f=>f.outcome&&f.outcome!=='answer').map(f=>f.value)].join('؛ '),actions:[...clause.actions]})
@@ -2961,7 +2968,7 @@ export async function composeCampusVerifiedClauses(
   const outcome:CampusReplyOutcome=source==='ai'?'answer':result.some(p=>p.outcome==='unavailable')?'unavailable':
     result.some(p=>p.outcome==='clarify')?'clarify':result.some(p=>p.outcome==='denied')?'denied':
     result.some(p=>p.outcome==='confirmation_required')?'confirmation_required':'empty'
-  return {source,parts:result,answer:result.map(p=>p.answer).join('\n'),outcome,...(failureReason?{failureReason}:{})}
+  return {source,parts:result,answer:result.map(p=>p.answer).join('\n'),outcome,...(failureReason?{failureReason}:{}),...(Object.keys(displayedExamRefsByClause).length?{displayedExamRefsByClause}:{})}
 }
 
 // Back-compat name: same single-owner composer, no appended explanation.

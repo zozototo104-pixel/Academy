@@ -2,7 +2,7 @@ import {campusEnrollmentProgramState,campusApplicationProgramState,campusOwnWait
 import {confirmedWaitingStart} from './campus-cohort-reservation'
 import {campusStaffCountIntent,campusAdminCountFields} from './campus-admin-fields'
 import {campusSupervisorCountFields} from './campus-supervisor-fields'
-import {campusActorEmailDigest,campusSupervisorRosterDigest,type CampusReadBinding} from './campus-read-binding'
+import {campusActorEmailDigest,campusSupervisorRosterDigest,type CampusReadBinding,type CampusBoundScope} from './campus-read-binding'
 import { zonedTimeToUtc } from './lectures/recurrence'
 import type { ScheduleEntry } from './campus-schedule'
 import type { StudentExamFact } from './student-exam-summary'
@@ -219,14 +219,27 @@ async function readPersonalMeetingSchedule(userId: string, now: Date, time: Intl
     })) ?? null
 }
 
-type CampusExamRead = { status: 'ok'; facts: StudentExamFact[] } | { status: 'unavailable' | 'not_accessible' }
+type CampusExamRead = { status: 'ok'; facts: StudentExamFact[] } | { status: 'unavailable' | 'not_accessible' | 'empty' | 'clarify' }
 
 /** Server-only read. Never accepts a user, exam or unit ID from the browser/model. */
-export async function readCampusExamFacts(programId: string): Promise<CampusExamRead> {
+export async function readCampusExamFacts(programId: string,bound?:CampusBoundScope): Promise<CampusExamRead> {
   if (!programId) return { status: 'not_accessible' }
   let result: CampusExamRead = { status: 'not_accessible' }
   try {
-    await readCampusContext(programId, true, false, "", false, undefined, read => { result = read })
+    let binding:CampusReadBinding|undefined
+    if(bound){
+      const {verifyBoundTrainingScope}=await import('./campus-study-plan')
+      const gate=await verifyBoundTrainingScope(bound,programId)
+      if(gate!=='allowed')return {status:gate==='denied'?'not_accessible':gate}
+      await readCampusContext(programId,true,false,"",false,undefined,read=>{result=read},actual=>{binding=actual})
+      const captured=binding as CampusReadBinding|undefined
+      if(!captured||captured.actorId!==bound.actorId||captured.role!==bound.role||
+        bound.actorEmailDigest&&captured.actorEmailDigest!==bound.actorEmailDigest)return {status:'not_accessible'}
+      const ids=captured.enrolled.filter(r=>r.programId===programId).map(r=>r.enrollmentId)
+      if(ids.length!==1||ids[0]!==bound.enrollmentIds[0])return {status:'unavailable'}
+      const fresh=await verifyBoundTrainingScope(bound,programId)
+      if(fresh!=='allowed')return {status:fresh==='denied'?'not_accessible':fresh}
+    }else await readCampusContext(programId, true, false, "", false, undefined, read => { result = read })
     return result
   } catch {
     return { status: 'unavailable' }

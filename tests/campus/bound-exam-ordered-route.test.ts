@@ -1,0 +1,57 @@
+import {expect,test} from 'bun:test'
+test('bound exam order follows the displayed list, never current order or a replacement enrollment',()=>{
+ const run=Bun.spawnSync([process.execPath,'-e',String.raw`
+ import {mock} from 'bun:test'
+ import assert from 'node:assert/strict'
+ let enrollment='eb',refs=new Map(),version=0,changeDuring=false,reads=[]
+ const actor={id:'owner',role:'STUDENT',status:'ACTIVE',email:'qa@example.invalid',emailVerifiedAt:new Date()}
+ const context={role:'STUDENT',name:'PRIVATE',programs:[{id:'a',title:'إدارة المشاريع',state:'active',study:true},{id:'b',title:'التدريب والقيادة',state:'active',study:true}],cards:[]}
+ mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request,after:()=>{}}))
+ mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
+ mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:false,faq:[],instructions:''}),countCampus:async()=>null}))
+ mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,_old,bind)=>{bind({actorId:'owner',role:'STUDENT',enrolled:[{programId:'a',enrollmentId:'ea'},{programId:'b',enrollmentId:enrollment}],admissions:[],publicProgramIds:[]});return {context,reply:{desk:q.desk,intent:'unknown',answer:'',actions:[]}}}}))
+ mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>actor,getCurrentUser:async()=>actor,getVerifiedStudentCampusSession:async()=>({actorId:'owner',sessionId:'session-test'})}))
+ const make=(id,title,remaining)=>({examId:id,unitId:id,programId:'b',kind:'UNIT',semester:1,title,attempts:{remaining,maximum:5,completed:5-remaining},status:'AVAILABLE',gradeReviewPending:false})
+ mock.module('@/lib/campus-context',()=>({readCampusExamFacts:async(p,scope)=>{
+   assert.equal(p,'b');assert.deepEqual(scope.enrollmentIds,[enrollment]);reads.push('exams:'+p)
+   return {status:'ok',facts:[make('private-e1','QA امتحان واحد',1+version),make('private-e2','QA امتحان اثنين',3)]}
+ }}))
+ mock.module('@/lib/campus-finance-facts',()=>({readCampusFinanceFacts:async(p,scope)=>{
+   assert.equal(p,'a');assert.deepEqual(scope.enrollmentIds,['ea']);reads.push('invoice:a')
+   return {status:'ok',scope:'program',truncated:false,invoices:[{invoiceNo:'QA a',purpose:'TUITION',paymentStatus:'PAID',proofStatus:null,amountCents:11100,currency:'USD',refundStatus:null}]}
+ }}))
+ mock.module('@/lib/campus-exam-reference-store',()=>({
+   storeCampusExamReference:async(_db,snapshot)=>{const handle='test-handle-'+(refs.size+1);refs.set(handle,snapshot);return handle},
+   loadCampusExamReference:async(_db,scope,handle)=>{const s=refs.get(handle);return s&&s.scope.conversationId===scope.conversationId?s:null}
+ }))
+ mock.module('@/lib/db',()=>({db:{}}))
+ mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
+   if(changeDuring)version++
+   assert.doesNotMatch(JSON.stringify(opts),/private-e1|private-e2|QA امتحان واحد|QA امتحان اثنين|111.00/)
+   const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
+   return frames.map(f=>f[1]+'\nحسب السجل '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).reverse().join(' و')+'\n'+f[5]).join('\n')
+ }}))
+ const {POST}=await import('./src/app/api/campus/talk/route')
+ const ask=async(question,examReference)=>{const r=await POST(new Request('https://campus.invalid/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'exams-appeals',programId:'a',conversationId:'chat',question,examReference})}));assert.equal(r.status,200);return r.json()}
+ const list=await ask('شو امتحاناتي في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع؟')
+ assert.deepEqual(list.parts.map(p=>p.outcome),['answer','answer'])
+ assert.match(list.parts[0].answer,/QA امتحان اثنين.*QA امتحان واحد/);assert.match(list.parts[1].answer,/111.00/)
+ assert.ok(list.examReference);assert.deepEqual(refs.get(list.examReference).references.map(x=>x.key),['private-e2','private-e1'])
+ assert.notEqual(refs.get(list.examReference).scope.conversationId,'chat')
+ assert.equal(list.displayedExamRefsByClause,undefined)
+ const ordinal=await ask('كم محاولة بقيت للامتحان الثاني في برنامج التدريب والقيادة؟',list.examReference)
+ assert.match(ordinal.answer,/QA امتحان واحد.*المتبقي 1/);assert.doesNotMatch(ordinal.answer,/QA امتحان اثنين/)
+ assert.equal(ordinal.examReference,undefined)
+ const both=await ask('كم محاولة بقيت للامتحان الأول والثاني في برنامج التدريب والقيادة؟',list.examReference)
+ assert.match(both.answer,/QA امتحان واحد/);assert.match(both.answer,/QA امتحان اثنين/)
+ assert.equal(both.examReference,undefined)
+ enrollment='eb-new'
+ const replaced=await ask('كم محاولة بقيت للامتحان الثاني في برنامج التدريب والقيادة؟',list.examReference)
+ assert.equal(replaced.outcome,'clarify');assert.doesNotMatch(replaced.answer,/QA امتحان واحد|QA امتحان اثنين/)
+ changeDuring=true
+ const drift=await ask('شو امتحاناتي في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع؟')
+ assert.deepEqual(drift.parts.map(p=>p.outcome),['unavailable','answer']);assert.doesNotMatch(drift.parts[0].answer,/QA امتحان/);assert.match(drift.parts[1].answer,/111.00/)
+ assert.deepEqual(drift.parts[0].actions,[]);assert.equal(drift.examReference,undefined)
+ `],{cwd:process.cwd(),stderr:'pipe'})
+ expect({exit:run.exitCode,error:run.stderr.toString()}).toEqual({exit:0,error:''})
+})

@@ -310,7 +310,9 @@ test('actual talk route executes bound independent clauses in order, calls platf
   assert.equal(sole.query.programId,'p-b');assert.equal(onlyProgramMeeting.registry.verified(sole.operation.scope).kind,'programme')
   onlyProgramMeeting.registry.dispose()
   for(const q of ['شو امتحاناتي؟','شو امتحاناتي، بشكل مختصر لو تكرمت؟']){
-    assert.equal(planCampusOrderedRequest({desk:'exams-appeals',question:q,programId:'p-a'},context,binding,Date.now()+5000),undefined)
+    const plan=planCampusOrderedRequest({desk:'exams-appeals',question:q,programId:'p-a'},context,binding,Date.now()+5000)
+    assert.ok(plan&&!plan.overflow);assert.equal(plan.invocations.size,1)
+    const invocation=[...plan.invocations.values()][0];assert.equal(invocation.tool.name,'exams.list');assert.equal(invocation.query.programId,'p-a');assert.deepEqual(plan.registry.verified(invocation.operation.scope).enrollmentIds,['e-a']);plan.registry.dispose()
   }
  `],{cwd:process.cwd(),stderr:'pipe'})
  if(child.exitCode)throw Error(child.stderr.toString())

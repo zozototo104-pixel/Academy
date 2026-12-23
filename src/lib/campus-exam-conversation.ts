@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto'
 import type { StudentExamFact } from './student-exam-summary'
 
 const MAX_REFERENCES = 20
@@ -65,4 +66,11 @@ export function resolveCampusExamTargets<T extends ExamTool>(
     const facts = reference ? authorized.filter(fact => fact.examId === reference.key && fact.kind === reference.kind) : []
     return facts.length === 1 ? { tool, status: 'ok', facts } : { tool, status: 'needs_target', facts: [] }
   })
+}
+
+/** Namespace the existing opaque reference by exact server-verified
+ * registration without an additional DB schema or browser identifier.
+ * Old handles cannot be used after a replacement registration. */
+export function enrollmentBoundExamConversation(conversationId:string,enrollmentId:string):string{
+  return 'e-'+createHash('sha256').update(JSON.stringify([conversationId,enrollmentId])).digest('hex')
 }
