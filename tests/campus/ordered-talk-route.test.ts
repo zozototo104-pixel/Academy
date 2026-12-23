@@ -4,7 +4,7 @@ test('actual talk route executes bound independent clauses in order, calls platf
   import assert from 'node:assert/strict'
   import {mock} from 'bun:test'
   let user={id:'owner',role:'STUDENT',status:'ACTIVE',email:'owner@example.test',emailVerifiedAt:new Date()}
-  let calls=0,reads=[],revokeAfterRead=false,revokeDuringPhrasing=false,amountA=11100,libraryLocked=false,lockDuringPhrasing=false,lockAfterRead=false,frameCount=0,reviewVersion=7,reviewChangeDuringPhrasing=false,transcriptScopeValid=true,transcriptChangeDuringPhrasing=false,cohortStart='2027-01-15T11:00:00.000Z',cohortChangeDuringPhrasing=false,accountChanged=false,accountChangeDuringPhrasing=false
+  let calls=0,reads=[],revokeAfterRead=false,revokeDuringPhrasing=false,amountA=11100,libraryLocked=false,lockDuringPhrasing=false,lockAfterRead=false,frameCount=0,reviewVersion=7,reviewChangeDuringPhrasing=false,transcriptScopeValid=true,transcriptChangeDuringPhrasing=false,cohortStart='2027-01-15T11:00:00.000Z',cohortChangeDuringPhrasing=false,accountChanged=false,accountChangeDuringPhrasing=false,directorChange=false,directorState='QA director recommendation B pending'
   const context={name:'PRIVATE NAME',role:'STUDENT',cards:[],programs:[
     {id:'p-a',title:'إدارة المشاريع والقيادة',state:'active',study:true,supervisor:null},
     {id:'p-b',title:'التدريب والقيادة',state:'active',study:true,supervisor:null}],grantStatus:'verified'}
@@ -93,9 +93,12 @@ test('actual talk route executes bound independent clauses in order, calls platf
     readBoundCampusAccount:async(scope)=>{assert.equal(scope.kind,'account');reads.push('account');return [{type:'account_context',source:'official-account-status',value:'QA account states A and B',outcome:'answer'}]},
     verifyCampusAccountScope:async()=> accountChanged?'unavailable':'allowed',
   }))
+  mock.module('@/lib/campus-bound-director',()=>({
+    readBoundDirectorFacts:async(scope,kind)=>{assert.equal(scope.programId,'p-b');assert.deepEqual(scope.admissionIds,['a-b']);assert.equal(kind,'recommendation');reads.push('director:p-b');return [{type:'director_case',source:'official-director-record',value:directorState,outcome:'answer'}]}
+  }))
   mock.module('@/lib/campus-installment-facts',()=>({readCampusInstallmentFacts:async()=>{throw Error('should not read refused')}}))
   mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-    calls++;if(accountChangeDuringPhrasing)accountChanged=true;if(cohortChangeDuringPhrasing)cohortStart='2027-01-15T13:00:00.000Z';if(transcriptChangeDuringPhrasing)transcriptScopeValid=false;if(reviewChangeDuringPhrasing)reviewVersion=9;if(lockDuringPhrasing)libraryLocked=true;if(revokeDuringPhrasing)user={...user,id:'another'}; const payload=JSON.stringify(opts)
+    calls++;if(directorChange)directorState='QA director recommendation B approved';if(accountChangeDuringPhrasing)accountChanged=true;if(cohortChangeDuringPhrasing)cohortStart='2027-01-15T13:00:00.000Z';if(transcriptChangeDuringPhrasing)transcriptScopeValid=false;if(reviewChangeDuringPhrasing)reviewVersion=9;if(lockDuringPhrasing)libraryLocked=true;if(revokeDuringPhrasing)user={...user,id:'another'}; const payload=JSON.stringify(opts)
     for(const privateText of ['PRIVATE NAME','QA-p-a','111.00','QA admission p-b','STALE RAW','a-a','التدريب والقيادة'])assert.ok(!payload.includes(privateText),privateText)
     const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
     frameCount=frames.length
@@ -143,6 +146,20 @@ test('actual talk route executes bound independent clauses in order, calls platf
   assert.match(shifted.parts[1].answer,/111.00/)
   assert.equal(calls,priorCalls+1);calls=priorCalls;reads=[];cohortChangeDuringPhrasing=false;cohortStart='2027-01-15T11:00:00.000Z'
 
+  const director=await ask('شو صار بتوصية الدكتور محمد في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟')
+  assert.deepEqual(director.parts.map(p=>p.outcome),['answer','answer'])
+  assert.match(director.parts[0].answer,/QA director recommendation B pending/);assert.match(director.parts[1].answer,/111.00/)
+  assert.deepEqual(reads.sort(),['director:p-b','director:p-b','director:p-b','invoice:p-a'])
+  assert.equal(calls,priorCalls+1);calls=priorCalls;reads=[]
+  directorChange=true
+  const changedDirector=await ask('شو صار بتوصية الدكتور محمد في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟')
+  assert.deepEqual(changedDirector.parts.map(p=>p.outcome),['unavailable','answer'])
+  assert.doesNotMatch(changedDirector.parts[0].answer,/QA director/);assert.match(changedDirector.parts[1].answer,/111.00/)
+  assert.equal(calls,priorCalls+1);calls=priorCalls;reads=[];directorChange=false;directorState='QA director recommendation B pending'
+  const directorFollow=await ask('طيب شو صار بالتوصية؟','راجعت الدكتور محمد بخصوص قضيتي في برنامج التدريب والقيادة')
+  assert.match(directorFollow.answer,/QA director recommendation B pending/)
+  assert.deepEqual(reads.sort(),['director:p-b','director:p-b','director:p-b'])
+  assert.equal(calls,priorCalls+1);calls=priorCalls;reads=[]
   const identity=await ask('شو وضعي، وكم فاتورتي؟')
   assert.deepEqual(identity.parts.map(p=>p.outcome),['answer','answer'])
   assert.match(identity.parts[0].answer,/QA account states A and B/);assert.match(identity.parts[1].answer,/111.00/)

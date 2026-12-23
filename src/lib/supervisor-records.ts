@@ -1,6 +1,5 @@
 import {campusRequestParts,campusRequestPlan} from './campus-request-plan'
 import {campusAccountInquiry} from './campus-account-inquiry'
-import {readCampusAccountContext} from './campus-account-status'
 import { normalizeExamWording } from './supervisor-record-question'
 import { gradeReviewLines } from '@/components/campus/campus-academic'
 import { asksExamRecord, asksGradeReview } from '@/lib/campus-intents'
@@ -25,7 +24,7 @@ export async function supervisorRecords(request:NextRequest, query:Question, pre
   if(onReadBinding&&plans.some(p=>p.identity||p.plan.clauses.some(c=>c.operation==='cohort-launch'))&&
       plans.every(p=>p.identity||p.plan.clauses.length>0&&p.plan.clauses.every(c=>['cohort-launch','invoice','installments','status','excluded'].includes(c.operation)&&
         ['admissions','finance'].includes(c.topic)||c.operation==='excluded'))){
-    const {context,binding}=await readCampusAccountContext()
+    const {context,binding}=await import('./campus-account-status').then(m=>m.readCampusAccountContext())
     onReadBinding(binding)
     return {context,reply:{desk:query.desk,intent:'unknown' as const,answer:'',actions:[]},minimalBinding:true}
   }

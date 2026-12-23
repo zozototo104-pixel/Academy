@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client'
+import type {CampusBoundScope} from './campus-read-binding'
 import {db} from './db'
 import {directorCases,directorPreviewEnabled} from './campus-director-eligibility'
 import {isVerifiedStudent,studentAdmissionOwnershipWhere} from './student-record-ownership'
@@ -19,16 +20,16 @@ export function directorMayOwnCase(actor:DirectorApplicant & {status:string}){
     (directorAcademicPreviewEnabled() && actor.role==='SUPERVISOR' && !!actor.emailVerifiedAt && !!actor.email.trim()))
 }
 
-async function supervisorCases(actor:DirectorApplicant,dbRead:DirectorCaseReader){
+async function supervisorCases(actor:DirectorApplicant,dbRead:DirectorCaseReader,bound?:CampusBoundScope){
   if(!directorAcademicPreviewEnabled()||!actor.emailVerifiedAt||!actor.email.trim())return []
   // The proposal reader revalidates the official supervisor scope. Intersect
   // it with the same active request's transaction snapshot, not a supplied program.
   const [admissions,series]=await Promise.all([
     dbRead.admissionApplication.findMany({
-      where:{supervisorId:actor.id,programId:{not:null}},select:{programId:true},distinct:['programId'],
+      where:{supervisorId:actor.id,programId:bound?.programId??{not:null}},select:{programId:true},distinct:['programId'],
     }),
     dbRead.lectureSeries.findMany({
-      where:{supervisorId:actor.id,cohortId:null},select:{programId:true},distinct:['programId'],
+      where:{supervisorId:actor.id,cohortId:null,...(bound?.programId?{programId:bound.programId}:{})},select:{programId:true},distinct:['programId'],
     }),
   ])
   const allowed=new Set([...admissions,...series].flatMap(row=>row.programId?[row.programId]:[]))
@@ -54,15 +55,15 @@ async function supervisorCases(actor:DirectorApplicant,dbRead:DirectorCaseReader
   })
 }
 
-export async function readDirectorCases(actor:DirectorApplicant,dbRead:DirectorCaseReader=db) {
-  if(actor.role==='SUPERVISOR')return supervisorCases(actor,dbRead)
+export async function readDirectorCases(actor:DirectorApplicant,dbRead:DirectorCaseReader=db,bound?:CampusBoundScope) {
+  if(actor.role==='SUPERVISOR')return supervisorCases(actor,dbRead,bound)
   if(!isVerifiedStudent(actor))return []
   const [admissions, enrollments] = await Promise.all([
     dbRead.admissionApplication.findMany({
-      where: studentAdmissionOwnershipWhere(actor),
+      where: {...studentAdmissionOwnershipWhere(actor),...(bound?{id:{in:[...bound.admissionIds]}}:{}),...(bound?.programId?{programId:bound.programId}:{})},
       select: { id: true, programId: true },
     }),
-    dbRead.enrollment.findMany({ where: { userId: actor.id }, select: { id: true, programId: true } }),
+    dbRead.enrollment.findMany({ where: { userId: actor.id, ...(bound?{id:{in:[...bound.enrollmentIds]}}:{}),...(bound?.programId?{programId:bound.programId}:{}) }, select: { id: true, programId: true } }),
   ])
   const orderBy = [{ createdAt: 'desc' as const }, { id: 'desc' as const }]
   const [installments, appeals] = await Promise.all([

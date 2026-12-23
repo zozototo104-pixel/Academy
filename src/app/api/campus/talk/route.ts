@@ -78,7 +78,7 @@ export async function POST(request: NextRequest) {
     }
     const antecedent = previous ?? history?.at(-1)
     const requestPlan = campusRequestPlan(query.question, antecedent)
-    let orderedPlan=planCampusOrderedRequest(query,context,readBinding,deadlineMs)
+    let orderedPlan=planCampusOrderedRequest(query,context,readBinding,deadlineMs,antecedent)
     let inheritedBoundTopic=false, ambiguousBoundTopic=false
     // A short reference is only a topic hint, not a saved answer. Rebuild
     // the SAME bound operation from its single previous resolved request
@@ -660,6 +660,11 @@ export async function POST(request: NextRequest) {
       // never from the catalogue or the admission area.
       const directorFacts = wantsDirectorCase
         ? await readCampusFactSection('director', async () => {
+            if(plan.strictSource&&boundScope){
+              const kind=directorInquiry??campusDirectorInquiry(query.question)
+              if(!kind)return [{type:'director_case',source:'official-director-record',outcome:'clarify',value:'حدّد إن كنت تقصد القضية السابقة أو موعد المقابلة أو حالة التوصية.'}]
+              return import('@/lib/campus-bound-director').then(m=>m.readBoundDirectorFacts(boundScope,kind,plan))
+            }
             if (directorInquiry === 'booking' || directorInquiry === 'recommendation') {
               const { readCampusDirectorStatus } = await import('@/lib/campus-director-status')
               return directorStatusToTypedFacts(await readCampusDirectorStatus(directorInquiry, query.programId))
@@ -850,7 +855,7 @@ export async function POST(request: NextRequest) {
         const localEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
         const actions:{href:string;label:string}[]=[]
         const facts=await officialToolReader({
-          query:localQuery,reply:localReply,financeFocus:localFinance,directorInquiry:undefined,focusedStaffInvoices:false,
+          query:localQuery,reply:localReply,financeFocus:localFinance,directorInquiry:campusDirectorInquiry(invocation.operationText,antecedent),focusedStaffInvoices:false,
           staffInvoiceCompanion:undefined,supportTarget:campusSupportTarget(invocation.operationText),previous:undefined,history:undefined,
           procedureActions:actions,effects:localEffects,boundScope:scope,
         })({tools:[invocation.tool],excluded:[],request:campusRequestPlan(invocation.operationText),strictSource:true})
@@ -887,11 +892,23 @@ export async function POST(request: NextRequest) {
         if(exactOutcome==='answer'&&invocation.tool.name==='admissions.cohort_launch'){
           const startsAt=localEffects.cohortStartsAt
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
-            const module=await import('@/lib/campus-bound-cohort')
-            const fresh=await module.readBoundCohortLaunch(scope)
+            const cohortSource=await import('@/lib/campus-bound-cohort')
+            const fresh=await cohortSource.readBoundCohortLaunch(scope)
             if(fresh.status==='not_accessible')return {outcome:'denied',reason:'لم تعد صلاحية حجز الدفعة متاحة.'}
             if(fresh.status!=='approved'||!startsAt||fresh.startsAt!==startsAt)return {outcome:'unavailable',reason:'تغيّر موعد الدفعة أو تعذّر التحقق منه؛ أعد السؤال.'}
           })
+        }
+        if(exactOutcome==='answer'&&invocation.tool.name==='director.case'){
+          const kind=campusDirectorInquiry(invocation.operationText,antecedent)
+          if(kind&&kind!=='procedure'){
+            const snapshot=JSON.stringify(available.map(f=>f.value))
+            registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
+              const current=await import('@/lib/campus-bound-director').then(m=>m.readBoundDirectorFacts(scope,kind,{tools:[invocation.tool],excluded:[],strictSource:true}))
+              if(current.some(f=>f.outcome==='denied'))return {outcome:'denied',reason:'لم تعد صلاحية سجل مكتب المدير متاحة.'}
+              if(JSON.stringify(current.filter(f=>!f.outcome||f.outcome==='answer').map(f=>f.value))!==snapshot)
+                return {outcome:'unavailable',reason:'تغيّر سجل مكتب المدير أو تعذّر التحقق منه؛ أعد السؤال.'}
+            })
+          }
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='academic-record.transcript'){
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
