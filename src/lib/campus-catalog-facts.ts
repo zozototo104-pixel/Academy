@@ -23,6 +23,7 @@ export type CampusCatalogRead =
  */
 export async function readCampusCatalogFacts(options?: {
   includeAdmissionRequirements?: boolean
+  focusProgramId?:string
   focusTitles?: readonly string[]
   focusCategories?: readonly string[]
 }): Promise<CampusCatalogRead> {
@@ -30,6 +31,7 @@ export async function readCampusCatalogFacts(options?: {
     const rows = await db.program.findMany({
       where: {
         active: true, registrationStatus: 'OPEN', category: { notIn: ['SERVICE', 'ACCREDITATION'] },
+        ...(options?.focusProgramId?{id:options.focusProgramId}:{}),
         AND: [
           { OR: [{ credentialType: null }, { credentialType: { not: 'SERVICE' } }] },
           { NOT: { slug: { startsWith: 'qa-full-journey-' } } },

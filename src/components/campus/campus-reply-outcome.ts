@@ -2,6 +2,45 @@ import { campusReplyParts, isCampusReplyOutcome, type CampusReplyOutcome, type C
 export { campusReplyParts }
 export type ReplyOutcome = CampusReplyOutcome
 export type ReplyPart = CampusReplyPart
+type PresentedPart = ReplyPart & { index?: unknown; actions?: unknown }
+type PartAction = { href: string; label: string }
+
+/** Indexed wire actions belong to the current server result only. Preserve
+ * the text when positional metadata is unusable, but never guess ownership
+ * or promote historical/legacy action metadata to a clickable service. */
+export function campusPartPresentation(wire: unknown, current: boolean) {
+  const parts: PresentedPart[] = campusReplyParts(wire)
+  let lastIndex = 0
+  const indexed = parts.every(part => {
+    const index = part.index
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index > 12 || index <= lastIndex) return false
+    lastIndex = index
+    return true
+  })
+  return parts.map((part, position) => {
+    const actions = new Map<string, PartAction>()
+    // A reader can still supply an official link when only its phrasing
+    // failed. The server never emits one for an unavailable source.
+    const mayAct = part.outcome === 'answer' || part.outcome === 'confirmation_required' || part.outcome === 'unavailable'
+    if (current && indexed && mayAct && Array.isArray(part.actions)) {
+      for (const item of part.actions.slice(0, 8)) {
+        if (!item || typeof item.href !== 'string' || typeof item.label !== 'string' ||
+            !item.href || !item.label.trim() || item.href.length > 512 || item.label.length > 160) continue
+        if (!actions.has(item.href)) actions.set(item.href, {href:item.href, label:item.label.trim()})
+      }
+    }
+    return {index:indexed ? part.index as number : position + 1, outcome:part.outcome, answer:part.answer, actions:[...actions.values()]}
+  })
+}
+/** Only genuine pre-index payloads may keep the old account-level actions.
+ * Missing/invalid indices in a new action-bearing payload cannot opt back in. */
+export function campusLegacyActionArea(wire: unknown): boolean {
+  if (wire === undefined) return true
+  const parts = campusReplyParts(wire)
+  return parts.length > 0 && parts.every(part =>
+    !Object.prototype.hasOwnProperty.call(part, 'index') &&
+    !Object.prototype.hasOwnProperty.call(part, 'actions'))
+}
 type WireTurn = { source?: 'records' | 'ai'; outcome?: unknown; failureReason?: string; parts?: unknown; contextAmbiguous?: unknown }
 type TurnDisposition = {
   outcome: ReplyOutcome

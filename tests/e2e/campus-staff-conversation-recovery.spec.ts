@@ -462,3 +462,166 @@ test('the real academic record renders only the selected programme after reopeni
   expect([...new Set(reads)]).toEqual(['?programId=qa-a', '?programId=qa-b'])
 })
 })
+
+test('compound reply opens the current clause action only and forgets stale programme actions', async ({ page, baseURL }) => {
+  if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL))
+    throw new Error('Campus clause action fixtures require a loopback preview')
+  const origin = new URL(baseURL).origin
+  const opened: string[] = []
+  const posted: string[] = []
+  const path = (id: string) => '/dashboard?tab=transcript&programId=' + id
+  const currentActionA = 'افتح سجل البرنامج أ'
+  const currentActionB = 'افتح سجل البرنامج ب'
+  const globalLabel = 'زر عام لا يتبع أي شق'
+  const ambiguous = 'أي موعد تقصد في هذا الشق؟'
+  const unavailable = 'تعذّر قارئ الامتحان.'
+  const phrasing = 'تعذّرت الصياغة؛ السجل نفسه متاح.'
+  const askLate = 'وين السجل المتأخر للبرنامج أ؟'
+  const lateText = 'هذا رد متأخر من جلسة البرنامج أ.'
+  const legacyQuestion = 'وين أتابع طلب قديم وشو موعده؟'
+  const legacyLabel = 'متابعة الطلب القديمة'
+  const legacyText = 'الطلب موجود في الحساب.'
+  let releaseLate!: () => void
+  const lateGate = new Promise<void>(resolve => { releaseLate = resolve })
+  let lateHandled!: () => void
+  const lateDone = new Promise<void>(resolve => { lateHandled = resolve })
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url())
+    if (url.origin !== origin) return route.abort()
+    if (url.pathname === '/dashboard' && url.searchParams.get('tab') === 'transcript') {
+      opened.push(url.pathname + url.search)
+      return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>سجل QA</title>' })
+    }
+    if (!url.pathname.startsWith('/api/')) return route.continue()
+    if (url.pathname === '/api/auth/me') return route.fulfill({ json: {user:{id:'qa-student',role:'STUDENT'}} })
+    if (url.pathname === '/api/campus/context') return route.fulfill({ json: {
+      role: 'STUDENT', name: 'طالب اصطناعي', cards: [],
+      programs: [{id:'qa-a',title:'البرنامج أ'},{id:'qa-b',title:'البرنامج ب'}],
+    } })
+    if (url.pathname === '/api/campus/presence') return route.fulfill({ json: {ok:true} })
+    if (url.pathname !== '/api/campus/talk' || route.request().method() !== 'POST') return route.abort()
+    const request = route.request().postDataJSON() as {programId:string;question:string}
+    posted.push(request.programId)
+    if(request.question===askLate){
+      await lateGate
+      try {
+        await route.fulfill({json:{
+          desk:'reception',source:'records',outcome:'answer',answer:lateText,
+          parts:[
+            {index:1,outcome:'answer',answer:lateText,actions:[{href:path('qa-a'),label:currentActionA}]},
+            {index:2,outcome:'clarify',answer:'أي سجل تقصد؟'},
+          ],
+        }})
+      } catch {
+        // The old frame aborting the pending request is expected and
+        // separately asserted before this reply is released.
+      } finally { lateHandled() }
+      return
+    }
+    if (request.question === legacyQuestion) return route.fulfill({json:{
+      desk:'reception',source:'records',outcome:'answer',answer:'رد قديم متعدد الأجزاء.',
+      actions:[{href:'/apply?tab=track',label:legacyLabel},{href:'/apply?tab=track',label:legacyLabel}],
+      parts:[{outcome:'answer',answer:legacyText},{outcome:'clarify',answer:'أي موعد تقصد؟'}],
+    }})
+    if (request.programId === 'qa-b') return route.fulfill({json:{
+      desk:'reception',source:'records',outcome:'answer',answer:'سجل البرنامج ب من الخدمة الرسمية.',
+      actions:[{href:path('qa-b'),label:currentActionB}],
+    }})
+    if (posted.length > 1) return route.fulfill({json:{
+      desk:'reception',source:'records',outcome:'answer',answer:'هذا جواب مفرد بلا إجراء.',
+    }})
+    return route.fulfill({json:{
+      desk:'reception',source:'records',outcome:'answer',answer:'نتيجة مركّبة من سجل الاختبار.',
+      actions:[{href:'/forgot-password',label:globalLabel}],
+      parts:[
+        {index:1,outcome:'clarify',answer:ambiguous,actions:[{href:'/contact',label:'زر غير مسموح للاستفسار'}]},
+        {index:2,outcome:'unavailable',answer:unavailable},
+        {index:4,outcome:'unavailable',answer:phrasing,actions:[
+          {href:path('qa-a'),label:currentActionA},{href:'https://external.invalid',label:'زر خارج الأكاديمية'},
+        ]},
+      ],
+    }})
+  })
+  await page.addInitScript(() => {
+    const canvas = HTMLCanvasElement.prototype
+    canvas.getContext = new Proxy(canvas.getContext,{
+      apply(target,self,args){ return /webgl/i.test(args[0]) ? null : Reflect.apply(target,self,args) },
+    })
+  })
+  await page.goto('/campus#desk=reception', { waitUntil:'domcontentloaded' })
+  const panel = page.getByRole('region', {name:/^حوار /})
+  const pick = async (id:string) => {
+    await panel.getByRole('tab',{name:'خيارات الموظف'}).click()
+    await panel.getByRole('combobox',{name:'اختر البرنامج'}).selectOption(id)
+    await panel.getByRole('tab',{name:'المحادثة'}).click()
+  }
+  const ask = async (question:string) => {
+    await panel.getByRole('textbox',{name:'سؤال للدليل'}).fill(question)
+    await panel.getByRole('button',{name:'إرسال',exact:true}).click()
+  }
+  await pick('qa-a')
+  await ask('وين سجلي، وشو صار بالموضوع الثاني؟')
+  const parts = panel.getByRole('list',{name:'نتائج أجزاء السؤال'})
+  const items = parts.getByRole('listitem')
+  await expect(items).toHaveCount(3)
+  await expect(items.nth(0)).toContainText(ambiguous)
+  await expect(items.nth(1)).toContainText(unavailable)
+  await expect(items.nth(2)).toContainText(phrasing)
+  await expect(items.nth(2)).toHaveAttribute('value','4')
+  const link = items.nth(2).getByRole('link',{name:currentActionA,exact:true})
+  await expect(link).toHaveAttribute('href',path('qa-a'))
+  await expect(items.nth(0).getByRole('link')).toHaveCount(0)
+  await expect(items.nth(1).getByRole('link')).toHaveCount(0)
+  await expect(items.nth(2).getByRole('link')).toHaveCount(1)
+  await expect(panel.getByRole('link',{name:globalLabel})).toHaveCount(0)
+  expect(opened).toEqual([])
+  await link.click()
+  const dialog = page.getByRole('dialog',{name:currentActionA,exact:true})
+  await expect(dialog.locator('iframe')).toHaveAttribute('src',path('qa-a'))
+  await expect.poll(() => opened).toEqual([path('qa-a')])
+  await dialog.getByRole('button',{name:'إغلاق والعودة للمقر'}).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(link).toBeVisible()
+
+  await ask('احكيلي توضيح بشكل عام')
+  await expect(panel.getByText('هذا جواب مفرد بلا إجراء.',{exact:true})).toBeVisible()
+  await expect(parts).toContainText(phrasing)
+  await expect(panel.getByRole('link',{name:currentActionA})).toHaveCount(0)
+  await pick('qa-b')
+  await ask('وين سجلي الحالي؟')
+  await expect(panel.getByRole('link',{name:currentActionB,exact:true})).toHaveAttribute('href',path('qa-b'))
+  await expect(panel.getByRole('link',{name:currentActionA})).toHaveCount(0)
+  await pick('qa-a')
+  const matchingLate = (request: import('@playwright/test').Request) =>
+    new URL(request.url()).pathname === '/api/campus/talk' && request.method() === 'POST' &&
+    request.postDataJSON().question === askLate
+  try {
+    const overdue = page.waitForRequest(matchingLate)
+    await ask(askLate)
+    await overdue
+    const aborted = page.waitForEvent('requestfailed', {predicate:matchingLate})
+    await pick('qa-b')
+    await aborted
+    await ask('وين سجلي بعد تبديل البرنامج؟')
+    await expect(panel.getByRole('link',{name:currentActionB,exact:true})).toHaveAttribute('href',path('qa-b'))
+  } finally {
+    releaseLate()
+  }
+  await lateDone
+  await expect(panel.getByText(lateText,{exact:true})).toHaveCount(0)
+  await expect(panel.getByRole('link',{name:currentActionA})).toHaveCount(0)
+  await expect(panel.getByRole('link',{name:currentActionB,exact:true})).toBeVisible()
+  await ask(legacyQuestion)
+  await expect(parts.getByText(legacyText,{exact:false})).toBeVisible()
+  const legacyAction = panel.getByRole('link',{name:legacyLabel,exact:true})
+  await expect(legacyAction).toHaveCount(1)
+  await expect(legacyAction).toHaveAttribute('href','/apply?tab=track')
+  await expect(parts.getByRole('link',{name:legacyLabel})).toHaveCount(0)
+  await ask('وين سجلي الحالي مرة ثانية؟')
+  await expect(panel.getByRole('link',{name:currentActionB,exact:true})).toHaveAttribute('href',path('qa-b'))
+  await expect(parts.getByText(legacyText,{exact:false})).toBeVisible()
+  await expect(legacyAction).toHaveCount(0)
+  expect(posted).toEqual(['qa-a','qa-a','qa-b','qa-a','qa-b','qa-b','qa-b'])
+  expect(opened).toEqual([path('qa-a')])
+  expect(new URL(page.url()).pathname).toBe('/campus')
+})

@@ -57,24 +57,36 @@ export function campusScholarshipScopes(text:string) {
   return {personal,public:terms.scholarships.test(normalized)&&availability}
 }
 
-function readHint(part: string): ReadHint | undefined {
-  if(terms['academic-record'].test(part))return {topic:'academic-record',operation:'transcript'}
+type DetailedHint = ReadHint & {evidence: string}
+function readHintDetailed(part: string, nominal = false): DetailedHint | undefined {
+  // A nominal second request need not repeat the question verb:
+  // «كشف درجاتي وخطة تدريبي» is two requests in either order. These
+  // hints belong to the segment contract only — the established
+  // campusRequestPlan keeps its exact prior behaviour, and a fees /
+  // duration question about a training program is never a plan read.
+  if(nominal&&/خط[هة] (?:ال)?تدريب|خطتي التدريبيه|برنامج تدريبي/.test(part)&&
+    !/رسوم|ساعات|مد[هة]|شهاد|فاتور|قسط|اقساط|دفع|وين|اين|طابق|كيف اروح/.test(part))
+    return {topic:'training',operation:'plan',evidence:'training-plan-nominal'}
+  if(nominal&&/خط[هة] دراستي|خطتي الدراسيه/.test(part)&&
+    !/رسوم|ساعات|مد[هة]|شهاد|فاتور|قسط|اقساط|دفع/.test(part))
+    return {topic:'program',operation:'progress',evidence:'study-progress-nominal'}
+  if(terms['academic-record'].test(part))return {topic:'academic-record',operation:'transcript',evidence:'transcript'}
   if(terms.training.test(part)&&!/ساعات|مد[هة]|رسوم|شهاد|وين|اين|طابق|كيف اروح/.test(part)&&
-    /بدي|اريد|ممكن|شو|ايش|كم|متاح|انشط[هة]|اتدرب|تجريبي|تمارين/.test(part))return {topic:'training',operation:'plan'}
+    /بدي|اريد|ممكن|شو|ايش|كم|متاح|انشط[هة]|اتدرب|تجريبي|تمارين/.test(part))return {topic:'training',operation:'plan',evidence:'plan'}
   if (/(?:كلم[هة] (?:المرور|السر)|باسورد|باسوورد)/.test(part) &&
       /نسيت|ناسي|استعاد|ارجع|استرجع|اغير|ما بتذكر/.test(part))
-    return { topic: 'support', operation: 'access-guidance' }
+    return {topic:'support',operation:'access-guidance',evidence:'access-guidance'}
   if (/^(?:كيف|شو طريق[هة]|شو خطوات) (?:اسجل|التسجيل|اقدّم|اقدم|التقديم)/
       .test(part) && !/دخول|حساب|دفع|التحقق/.test(part))
-    return { topic: 'admissions', operation: 'application-guidance' }
+    return {topic:'admissions',operation:'application-guidance',evidence:'application-guidance'}
   if (/فاتور/.test(part) && /كم|قديش|قيم[هة]|مبلغ|رقم|فاتورتي|اصدار|صدرت/.test(part) &&
       !/استحق|موعد السداد|اليوم|متبقي الخطة|خط[هة] الرسوم/.test(part))
-    return { topic: 'finance', operation: 'invoice' }
+    return {topic:'finance',operation:'invoice',evidence:'invoice'}
   if (/(?:^|\s)(?:دفعت|سددت|دفعنا|سددنا)(?:$|\s|[؟?])/.test(part) &&
       /كم|قديش|كام|هل|شو|ايش/.test(part))
-    return {topic:'finance',operation:'invoice'}
+    return {topic:'finance',operation:'invoice',evidence:'invoice'}
   if (/قسط|اقساط|تقسيط/.test(part) && /كم|قديش|باقي|ضايل|متبقي|حال[هة]|وضع|قسطي|اقساطي|تقسيطي/.test(part) && !/فاتور/.test(part))
-    return {topic:'finance',operation:'installments'}
+    return {topic:'finance',operation:'installments',evidence:'installments'}
   // Cohort launch is the learner's reservation, not a lecture calendar
   // or the date of an application. The route binds it to the chosen program.
   const cohortSubject = /(?:الدفعه|دفعتي|دفعتنا|الفوج|فوجي|فوجنا)/
@@ -83,31 +95,36 @@ function readHint(part: string): ReadHint | undefined {
       /(?:متى|متي|امتى|امتي|امتا|كم|قديش|موعد|وقت|تاريخ|باقي|ضايل|متبقي|هل|شو)/.test(part) &&
       !/محاضر(?:تي|ات|ه)|امتحان|اختبار|فاتور|قسط|سداد|دفع رسوم|شهاد/.test(part) &&
       !/(?:الدفعه (?:الاولى|الاولي|الثانيه|التانيه)|دفعه ماليه)/.test(part))
-    return { topic: 'admissions', operation: 'cohort-launch' }
+    return {topic:'admissions',operation:'cohort-launch',evidence:'cohort-launch'}
   if (/محاضرتي|محاضراتي|الدفعة تبعتي/.test(part) && /موعد|امتى|امتي|متى|متي|جدول|الجا[ييةه]/.test(part))
-    return { topic: 'lectures', operation: 'schedule' }
+    return {topic:'lectures',operation:'schedule',evidence:'schedule'}
   if (/خط[هة] (?:ال)?دراس[هة]|تقدمي/.test(part) && /كم|قديش|باقي|ضايل|متبقي|وصلت|شو وضع|تقدمي/.test(part))
-    return { topic: 'program', operation: 'progress' }
+    return {topic:'program',operation:'progress',evidence:'progress'}
   // Inventory/status is distinct from opening or explaining a lesson.
   if (/وحدات|منهج/.test(part) && /وحداتي|منهجي|شو|ايش|بدي|اريد|ما هي|اي وحد/.test(part) &&
       !/شرح|اقرا|قراء|افتح|فتح وحد|امتحان|اختبار|تسليم/.test(part))
-    return {topic:'program',operation:'units'}
+    return {topic:'program',operation:'units',evidence:'units'}
   // Do not treat someone else's ticket or a request for instructions as
   // a personal read. The official reader still enforces ownership.
-  if(campusSupportTarget(part).kind!=='none')return {topic:'support',operation:'status'}
+  if(campusSupportTarget(part).kind!=='none')return {topic:'support',operation:'status',evidence:'status'}
   if (terms.support.test(part) && status.test(part) &&
-      (personal.test(part) || /تذكرتي|طلبي للدعم/.test(part))) return { topic: 'support', operation: 'status' }
+      (personal.test(part) || /تذكرتي|طلبي للدعم/.test(part))) return {topic:'support',operation:'status',evidence:'status'}
   if ((terms.admissions.test(part) || /قبولي/.test(part)) &&
       (/(?:وثائقي|مستنداتي|اوراقي|قبولي)/.test(part) ||
-       (personal.test(part) && status.test(part)))) return { topic: 'admissions', operation: 'status' }
+       (personal.test(part) && status.test(part)))) return {topic:'admissions',operation:'status',evidence:'status'}
   // Public availability and a person's entitlement are independent
   // dimensions. A declarative noun need not follow an interrogative.
   // If both scopes occur in an unsplittable clause, keep it unresolved
   // for the server's bounded card candidates rather than select one.
   const {personal:ownGrant,public:publicGrant}=campusScholarshipScopes(part)
   if (ownGrant && publicGrant) return undefined
-  if (publicGrant) return {topic:'scholarships',operation:'offers'}
-  if (ownGrant) return {topic:'scholarships',operation:'status'}
+  if (publicGrant) return {topic:'scholarships',operation:'offers',evidence:'offers'}
+  if (ownGrant) return {topic:'scholarships',operation:'status',evidence:'status'}
+}
+
+function readHint(part: string): ReadHint | undefined {
+  const hint=readHintDetailed(part)
+  return hint?{topic:hint.topic,operation:hint.operation}:undefined
 }
 
 // Use one clause boundary policy across the planner and scoped readers.
@@ -218,4 +235,301 @@ export function campusRequestPlan(question: string, previous?: string): CampusRe
   if (!prior.complete || prior.clauses.length !== 1 ||
       !['status','invoice','cohort-launch','schedule','progress'].includes(prior.clauses[0].operation)) return current
   return { clauses: [{ ...prior.clauses[0], relation: 'previous-topic' }], complete: true }
+}
+
+/** Ordered positive-clause contract for the server-first reply.
+ * Every segment keeps its own position in the normalized question and
+ * closed evidence codes only — clause text itself never leaves here.
+ * An unresolved positive segment is `clarify` at its own position; it
+ * never disappears, never widens a neighbour's read, and never falls
+ * back to a whole-desk candidate card. Negation is an `excluded`
+ * segment, outside reading and outside mandatory-token checks. */
+export type CampusRequestSegment = {
+  index: number
+  /** Span in the normalized question (see `normalize` above). */
+  start: number
+  end: number
+  /** End of semantic target before a terminal style-only modifier. */
+  targetEnd?:number
+  state: 'resolved' | 'clarify' | 'compound-clarify' | 'excluded'
+  topic?: string
+  operation?: string
+  relation?: 'previous-topic'
+  exclusions?: {topic: string, operation?: string}[]
+  evidence: string[]
+}
+export type CampusRequestSegments = {segments: CampusRequestSegment[], complete: boolean}
+/** Server-supplied boundaries/operations: official program names must
+ * never be split at their internal conjunction, and operations beyond
+ * the planner's topics come from the server's current official tools —
+ * never from a new per-question dictionary here. The resolver sees the
+ * normalized clause on the server only; its text never leaves. */
+export type CampusSegmentOptions = {
+  protectedNames?: string[]
+  protectedSpans?: {start: number, end: number}[]
+  /** First argument is the operation text: protected official-name
+   * spans are removed whole, so a name can create neither intent nor
+   * negation. Second is the true normalized clause at its original
+   * position, for target determination only. Returned topic /
+   * operation / evidence must be closed codes, never free text. */
+  resolveOperation?: (clause: string, targetClause: string) =>
+    {topic?: string, operation: string, evidence?: string} | undefined
+}
+
+type Span = {text: string, start: number}
+type SegmentContext = {normalized: string, protectedRanges: {start: number, end: number}[]}
+const substantive = (text: string) => text.replace(/^(?:طيب|كمان|ايضا|برضو)\s+/,'').trim().length >= 3
+/** Original normalized text of a (masked) span, and its operation text
+ * with every protected span removed whole. The mask only prevents
+ * splitting; it never reaches intent, negation or target logic. */
+function spanTexts(span: Span, ctx: SegmentContext) {
+  const original = ctx.normalized.slice(span.start, span.start + span.text.length)
+  const operation = original.split('').map((ch, i) =>
+    ctx.protectedRanges.some(r => span.start + i >= r.start && span.start + i < r.end)
+      ? ' ' : ch).join('').replace(/\s+/g, ' ').trim()
+  return {original, operation}
+}
+const closedCode = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= 64 &&
+  /^[a-z][a-z0-9]*(?:[-.:][a-z0-9]+)*$/.test(value)
+function validExternal(external: ReturnType<NonNullable<CampusSegmentOptions['resolveOperation']>>) {
+  if (!external) return undefined
+  if (!closedCode(external.operation) ||
+      (external.topic !== undefined && !closedCode(external.topic)) ||
+      (external.evidence !== undefined && !closedCode(external.evidence)))
+    return 'invalid' as const
+  return external
+}
+const classified = (span: Span, ctx: SegmentContext, options?: CampusSegmentOptions) => {
+  const {original, operation} = spanTexts(span, ctx)
+  return campusIsRefusal(operation) ||
+    Boolean(readHintDetailed(operation, true)) ||
+    Boolean(options?.resolveOperation?.(operation, original))
+}
+
+/** Split an attached conjunction the punctuation policy left whole:
+ * known+unknown, unknown+known, and nominal unknown+unknown each keep
+ * both sides as independent segments in question order. */
+function expandSpan(span: Span, ctx: SegmentContext, options?: CampusSegmentOptions): Span[] {
+  // A positive transition ends a refusal even without a conjunction:
+  // «ما بدي تقسيط بدي فاتورتي» must not swallow the positive half.
+  const transition = [...span.text.matchAll(/\s+(?=(?:بدي|اريد|عايز)\s)/g)]
+    .find(m => !ctx.protectedRanges.some(r=>span.start+m.index>=r.start&&span.start+m.index<r.end) && campusIsRefusal(span.text.slice(0, m.index)))
+  if (transition) {
+    const leftText = span.text.slice(0, transition.index).trim()
+    const rightRaw = span.text.slice(transition.index + transition[0].length)
+    const rightText = rightRaw.trim()
+    if (leftText && rightText && !campusIsRefusal(rightText))
+      return [...expandSpan({text: leftText, start: span.start}, ctx, options),
+        ...expandSpan({text: rightText, start: span.start + transition.index +
+          transition[0].length + (rightRaw.length - rightRaw.trimStart().length)}, ctx, options)]
+  }
+  for (const match of span.text.matchAll(/\s+و(?=\S)/g)) {
+    const leftText = span.text.slice(0, match.index).trim()
+    const rightRaw = span.text.slice(match.index + match[0].length)
+    const rightText = rightRaw.trim()
+    if (!leftText || !rightText) continue
+    const leftKnown = classified({text: leftText, start: span.start}, ctx, options)
+    const rightKnown = classified({text: rightText, start: span.start + match.index + match[0].length + (rightRaw.length - rightRaw.trimStart().length)}, ctx, options)
+    const nominalPair = !leftKnown && !rightKnown &&
+      leftText.split(/\s+/).length >= 2 && rightText.split(/\s+/).length >= 2
+    if (!((leftKnown && substantive(rightText)) ||
+          (rightKnown && substantive(leftText)) || nominalPair)) continue
+    const rightStart = span.start + match.index + match[0].length +
+      (rightRaw.length - rightRaw.trimStart().length)
+    return [...expandSpan({text: leftText, start: span.start}, ctx, options),
+            ...expandSpan({text: rightText, start: rightStart}, ctx, options)]
+  }
+  return [span]
+}
+
+const unsupportedDomains: {code: string, term: RegExp, covers: RegExp}[] = [
+  {code: 'exams', term: /امتحان|اختبار/, covers: /exam/},
+  {code: 'assignments', term: /واجب/, covers: /assign/},
+  {code: 'certificates', term: /شهاد/, covers: /certificat/},
+  {code: 'library', term: /مكتبه/, covers: /librar/},
+  {code: 'thesis', term: /بحث التخرج/, covers: /thesis/},
+  {code: 'director', term: /الدكتور محمد/, covers: /director/},
+  {code: 'supervisor', term: /مشرفي/, covers: /supervisor/},
+  {code: 'invitation', term: /دعوه/, covers: /invit/},
+  {code: 'meeting', term: /اجتماع/, covers: /meeting/},
+]
+
+function segmentOf(span: Span, index: number, ctx: SegmentContext,
+    options?: CampusSegmentOptions): CampusRequestSegment {
+  const base = {index, start: span.start, end: span.start + span.text.length}
+  const {original, operation: text} = spanTexts(span, ctx)
+  if (campusIsRefusal(text)) {
+    const exclusions:{topic:string;operation?:string}[] = (Object.keys(terms) as CampusRequestTopic[])
+      .filter(topic => terms[topic].test(text))
+      .map(topic => {
+        const operation = operationOfRefusal(topic, text)
+        return {topic, ...(operation ? {operation} : {})}
+      })
+    // Negation knows the server resolver's domains exactly as the
+    // positive path does: a refused external operation excludes, it
+    // never falls through to a positive read of its continuation.
+    if (!exclusions.length && options?.resolveOperation) {
+      const rest = text.replace(refusalLead, '').trim()
+      const external = validExternal(options.resolveOperation(rest, original))
+      if (external && external !== 'invalid')
+        exclusions.push({topic: external.topic ?? 'external',
+          operation: external.operation})
+    }
+    if (!exclusions.length)
+      return {...base, state: 'clarify', evidence: ['refusal-unresolved']}
+    return {...base, state: 'excluded', exclusions,
+      evidence: exclusions.map(x => `excluded:${x.topic}${x.operation ? ':' + x.operation : ''}`)}
+  }
+  const hint = readHintDetailed(text, true)
+  if (!hint) {
+    const external = validExternal(options?.resolveOperation?.(text, original))
+    if (external === 'invalid')
+      return {...base, state: 'clarify', evidence: ['invalid-operation-code']}
+    if (external) {
+      // The external path gets the same partial-match guard as the
+      // local hint path: another named domain in an unsplittable
+      // clause clarifies instead of being silently dropped.
+      const extra = (Object.keys(terms) as CampusRequestTopic[])
+        .filter(topic => topic !== external.topic && terms[topic].test(text))
+      const uncovered = unsupportedDomains
+        .filter(d => d.term.test(text) &&
+          !d.covers.test(`${external.topic ?? ''} ${external.operation}`))
+      if (extra.length || uncovered.length)
+        return {...base, state: 'clarify', topic: external.topic,
+          operation: external.operation,
+          evidence: [external.evidence ?? 'server-operation',
+            ...extra.map(topic => `extra-domain:${topic}`),
+            ...uncovered.map(d => `unsupported-domain:${d.code}`)]}
+      return {...base, state: 'resolved', topic: external.topic,
+        operation: external.operation, evidence: [external.evidence ?? 'server-operation']}
+    }
+    // An unsplittable compound the planner cannot resolve is its own
+    // state at its own position — never a widened whole-desk card and
+    // never a licence for an extra read.
+    const compound = text.split(/\s+و(?=\S)/).map(x => x.trim())
+      .filter(x => substantive(x)).length > 1
+    return compound
+      ? {...base, state: 'compound-clarify', evidence: ['compound-unresolved']}
+      : {...base, state: 'clarify', evidence: ['unresolved']}
+  }
+  // A partial match carrying another domain unsplittably is not a
+  // licence to read only the matched half: clarify at this position.
+  const domainsText = hint.operation === 'cohort-launch'
+    ? text.replace(/(?:الدفعه|دفعتي|دفعتنا|الفوج)/g, ' ')
+    : hint.topic === 'training' ? text.replace(/(?:امتحان|اختبار) تجريبي/g, ' ') : text
+  const extra = (Object.keys(terms) as CampusRequestTopic[])
+    .filter(topic => topic !== hint.topic && terms[topic].test(domainsText))
+  const unsupported = /امتحان|اختبار|شهاد|مكتبه|بحث التخرج|واجب|الدكتور محمد|مشرفي|دعوه|اجتماع/.test(domainsText)
+  if (extra.length || unsupported || operationEvidence(hint.topic, text).length > 1)
+    return {...base, state: 'clarify', topic: hint.topic, operation: hint.operation,
+      evidence: [hint.evidence, ...extra.map(topic => `extra-domain:${topic}`),
+        ...(unsupported ? ['unsupported-domain'] : [])]}
+  return {...base, state: 'resolved', topic: hint.topic, operation: hint.operation,
+    evidence: [hint.evidence]}
+}
+
+/** Local-only access to the true normalized target and title-free
+ * operation wording. Use the same protected spans as the splitter. */
+export function campusRequestSegmentText(question:string,segment:Pick<CampusRequestSegment,'start'|'end'|'targetEnd'>,
+  protectedNames:readonly string[]=[]){
+  const normalized=normalize(question)
+  const protectedRanges:{start:number;end:number}[]=[]
+  for(const name of protectedNames){
+    const needle=normalize(name)
+    if(!needle)continue
+    for(let at=normalized.indexOf(needle);at>=0;at=normalized.indexOf(needle,at+1))
+      protectedRanges.push({start:at,end:at+needle.length})
+  }
+  if(!Number.isInteger(segment.start)||!Number.isInteger(segment.end)||segment.start<0||
+    segment.end<=segment.start||segment.end>normalized.length)throw Error('INVALID_CAMPUS_SEGMENT_SPAN')
+  return spanTexts({text:normalized.slice(segment.start,segment.targetEnd??segment.end),start:segment.start},{normalized,protectedRanges})
+}
+
+export function campusRequestSegments(question: string, previous?: string,
+    options?: CampusSegmentOptions): CampusRequestSegments {
+  const normalized = normalize(question)
+  if (previous && isCampusReferenceOnly(question)) {
+    const prior = campusRequestPlan(question, previous)
+    if (prior.complete && prior.clauses.length === 1 && prior.clauses[0].relation === 'previous-topic') {
+      const clause = prior.clauses[0]
+      return {complete: true, segments: [{index: 0, start: 0, end: normalized.length,
+        state: 'resolved', topic: clause.topic,
+        operation: clause.operation as Exclude<CampusRequestOperation,'excluded'>,
+        relation: 'previous-topic', evidence: ['previous-topic']}]}
+    }
+  }
+  // Mask conjunctions/punctuation inside official names at equal length,
+  // so no splitter can cut a name and positions stay in normalized text.
+  const protectedRanges = [...(options?.protectedSpans ?? [])]
+  for (const name of options?.protectedNames ?? []) {
+    const needle = normalize(name)
+    for (let at = normalized.indexOf(needle); needle && at >= 0;
+         at = normalized.indexOf(needle, at + 1))
+      protectedRanges.push({start: at, end: at + needle.length})
+  }
+  const masked = normalized.split('').map((ch, i) =>
+    protectedRanges.some(r => i >= r.start && i < r.end) && /[و؟?،,؛;!]/.test(ch)
+      ? '\uE000' : ch).join('')
+  const ctx: SegmentContext = {normalized, protectedRanges}
+  const spans: Span[] = []
+  let cursor = 0
+  for (const part of campusRequestParts(masked)) {
+    const at = masked.indexOf(part, cursor)
+    const start = at >= 0 ? at : cursor
+    spans.push(...expandSpan({text: part, start}, ctx, options))
+    cursor = start + part.length
+  }
+  const segments = spans.map((span, i) => segmentOf(span, i, ctx, options))
+  segments.forEach((segment, i) => {
+    if (protectedRanges.some(r => segment.start < r.end && r.start < segment.end))
+      segment.evidence.push('protected-name')
+  })
+  // A syntactically complete style/politeness suffix is not a source
+  // request. Merge only into an already resolved adjacent clause, before
+  // refusal propagation; unknown topics and independent questions stay.
+  const styleSuffix=(text:string)=>/^(?:و)?(?:(?:بلا|بدون|من دون) تفاصيل(?: (?:ثانيه|اضافيه|زياده|اخرى))?|بالضبط|بالتحديد|بدقه|باختصار|بالمختصر|ببساطه|لو سمحت|اذا سمحت|من فضلك|الله يرضى عليك|شكرا|فقط|بس)$/.test(text.trim())
+  for(let i=1;i<segments.length;){
+    const segment=segments[i],prior=segments[i-1]
+    if(segment.state==='clarify'&&prior.state==='resolved'&&styleSuffix(spanTexts(spans[i],ctx).operation)){
+      prior.targetEnd??=prior.end
+      prior.end=segment.end
+      prior.evidence.push('style-suffix')
+      segments.splice(i,1);spans.splice(i,1)
+    }else i++
+  }
+  segments.forEach((segment,index)=>{segment.index=index})
+  // Negation scope continues across bare nominal continuations until a
+  // clear positive transition: «ما بدي القسط والفاتورة» excludes both,
+  // while «…بدي فاتورتي» / an interrogative starts a positive request.
+  let negationScope = false
+  segments.forEach((segment, i) => {
+    const text = spanTexts(spans[i], ctx).operation
+    const positive = /^(?:و?(?:بدي|اريد|عايز|شو|ايش|كم|قديش|كام|هل|متى|متي|امتى|كيف|وين|ليش))(?=\s|$)/.test(text) ||
+      /(?<!ما )(?:^|\s)(?:بدي|اريد|عايز)\s/.test(text)
+    if (segment.state === 'excluded') { negationScope = true; return }
+    // An unresolved refusal keeps the scope open: its bare nominal
+    // continuation may be inside the negation, so it must not read.
+    if (segment.evidence.includes('refusal-unresolved')) {
+      negationScope = true; return
+    }
+    if (!negationScope) return
+    if (positive) { negationScope = false; return }
+    const exclusions = segment.topic || segment.operation
+      ? [{topic: segment.topic ?? 'external',
+          ...(segment.operation ? {operation: segment.operation} : {})}]
+      : (Object.keys(terms) as CampusRequestTopic[])
+          .filter(topic => terms[topic].test(text))
+          .map(topic => { const operation = operationOfRefusal(topic, text)
+            return {topic, ...(operation ? {operation} : {})} })
+    if (!exclusions.length) return
+    segment.state = 'excluded'; segment.exclusions = exclusions
+    delete segment.topic; delete segment.operation
+    segment.evidence = [...exclusions.map(x =>
+      `excluded:${x.topic}${x.operation ? ':' + x.operation : ''}`),
+      ...(segment.evidence.includes('protected-name') ? ['protected-name'] : [])]
+  })
+  return {segments,
+    complete: segments.length > 0 &&
+      segments.every(s => s.state !== 'clarify' && s.state !== 'compound-clarify')}
 }

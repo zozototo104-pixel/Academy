@@ -1,0 +1,83 @@
+import {randomUUID} from 'node:crypto'
+
+/** Server-only snapshot of the session and programme records already
+ * verified by readCampusContext. Never add it to CampusContext's wire
+ * response or the provider's prompt. */
+export type CampusReadBinding=Readonly<{
+  actorId:string|null
+  role:string
+  enrolled:readonly Readonly<{programId:string;enrollmentId:string}>[]
+  admissions:readonly Readonly<{programId:string|null;admissionId:string}>[]
+  publicProgramIds:readonly string[]
+}>
+type CampusScopeChoice={kind:'account'}|{kind:'programme';programId:string}|{kind:'public';programId?:string}
+export type CampusBoundScope=Readonly<{
+  kind:CampusScopeChoice['kind']
+  actorId:string|null
+  role:string
+  programId?:string
+  enrollmentIds:readonly string[]
+  admissionIds:readonly string[]
+}>
+
+/** A token is meaningful only inside the request registry that minted it.
+ * The program selector can only narrow already verified programme records.
+ * Reader-specific authorization is still mandatory: a scope is not a
+ * capability to any tool. */
+export function createCampusReadRegistry(binding:CampusReadBinding,options?:{deadlineMs?:number;now?:()=>number}){
+  const requestId=randomUUID()
+  const now=options?.now??Date.now
+  const started=now()
+  const deadline=Math.min(started+60_000,options?.deadlineMs??Infinity)
+  let disposed=false
+  // Snapshot once; a later context mutation may not add authority to this request.
+  const verifiedBinding=structuredClone(binding)
+  const scopes=new Map<string,CampusBoundScope>()
+  const keys=new Map<string,string>()
+  function dispose(){
+    disposed=true
+    scopes.clear();keys.clear()
+  }
+  function active(){
+    if(disposed||now()>=deadline){dispose();return false}
+    return true
+  }
+  function scope(choice:CampusScopeChoice):string|undefined {
+    if(!active())return undefined
+    const {actorId,role}=verifiedBinding
+    const programId=choice.kind==='account'?undefined:choice.programId
+    if(choice.kind!=='public'&&(!actorId||['GUEST','UNVERIFIED','DISABLED'].includes(role)))return undefined
+    if(choice.kind==='programme'&&role!=='STUDENT')return undefined
+    if(choice.kind==='public'&&programId!==undefined&&!verifiedBinding.publicProgramIds.includes(programId))return undefined
+    const enrollmentIds=choice.kind==='programme'||choice.kind==='account'
+      ? [...new Set(verifiedBinding.enrolled.filter(row=>choice.kind==='account'||row.programId===programId).map(row=>row.enrollmentId))].sort()
+      : []
+    const admissionIds=choice.kind==='programme'||choice.kind==='account'
+      ? [...new Set(verifiedBinding.admissions.filter(row=>choice.kind==='account'||row.programId===programId).map(row=>row.admissionId))].sort()
+      : []
+    if(choice.kind==='programme'&&(!programId||(!enrollmentIds.length&&!admissionIds.length)))return undefined
+    const descriptor={kind:choice.kind,actorId,role,...(programId?{programId}:{}),
+      enrollmentIds:Object.freeze(enrollmentIds),admissionIds:Object.freeze(admissionIds)}
+    const key=JSON.stringify(descriptor)
+    const existing=keys.get(key)
+    if(existing)return existing
+    const token=requestId+':'+(scopes.size+1)
+    keys.set(key,token);scopes.set(token,Object.freeze(descriptor))
+    return token
+  }
+  return {scope,verified:(token:string)=>active()?scopes.get(token):undefined,dispose}
+}
+
+/** Re-validate the current session before a private reader. A snapshot
+ * only narrows authority; a changed user, role, or verified-student
+ * status cannot read under the old binding. Reader-specific record
+ * predicates must still execute against the current database. */
+export function campusBoundActorMatches(scope:CampusBoundScope,user:{
+  id:string;role:string;status:string;email:string;emailVerifiedAt?:Date|string|null
+}|null):boolean{
+  if(scope.kind==='public')return true
+  if(!user||user.id!==scope.actorId||user.status!=='ACTIVE'||user.role!==scope.role)return false
+  if(scope.role==='STUDENT')return !!user.emailVerifiedAt&&!!user.email.trim()
+  if(scope.role==='VISITOR')return !!user.emailVerifiedAt
+  return scope.role==='ADMIN'||scope.role==='SUPERVISOR'
+}

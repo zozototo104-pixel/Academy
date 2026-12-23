@@ -1,3 +1,5 @@
+import {campusBoundPaymentOwnerWhere} from '@/lib/campus-record-scope'
+import type {CampusBoundScope} from '@/lib/campus-read-binding'
 import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { paymentAmountDollars } from '@/lib/money'
@@ -203,7 +205,7 @@ export function linkedEnrollmentTuitionAdmissionIds(
 
 export async function resolveEnrollmentTuitionOrigin(
   tx: Prisma.TransactionClient,
-  input: { userId: string; programId: string; enrollmentId?: string },
+  input: { userId: string; programId: string; enrollmentId?: string; bound?:{scope:CampusBoundScope;email:string} },
 ) {
   const enrollments = await tx.enrollment.findMany({
     where: { userId: input.userId, programId: input.programId, ...(input.enrollmentId ? { id: input.enrollmentId } : {}) },
@@ -212,8 +214,13 @@ export async function resolveEnrollmentTuitionOrigin(
   })
   if (enrollments.length > 1 || (input.enrollmentId && enrollments.length !== 1)) throw new CohortFinanceOriginError()
   const enrollment = enrollments[0] ?? null
+  if(input.bound && enrollment && !input.bound.scope.enrollmentIds.includes(enrollment.id))throw new CohortFinanceOriginError()
+  const boundPayments=input.bound?campusBoundPaymentOwnerWhere(input.bound.scope,{id:input.userId,email:input.bound.email,role:input.bound.scope.role},input.programId):undefined
+  // Never silently calculate a partial balance if the official origin
+  // contains a cross-linked or no-longer-owned payment in the live DB.
+  if(enrollment&&boundPayments&&await tx.payment.count({where:{enrollmentId:enrollment.id,NOT:boundPayments}}))throw new CohortFinanceOriginError()
   const enrollmentPayments = enrollment ? await tx.payment.findMany({
-    where: { enrollmentId: enrollment.id },
+    where: { enrollmentId: enrollment.id,...(boundPayments?{AND:[boundPayments]}:{}) },
     select: ENROLLMENT_FINANCE_PAYMENT_SELECT,
   }) : []
   const origins = enrollment ? await findEnrollmentWaitingActivationOrigins(tx, {
@@ -222,29 +229,37 @@ export async function resolveEnrollmentTuitionOrigin(
   const linkedIds = linkedEnrollmentTuitionAdmissionIds(enrollmentPayments, origins)
   if (linkedIds.size > 1) throw new CohortFinanceOriginError()
   const linkedId = [...linkedIds][0]
+  if(input.bound&&linkedId&&!input.bound.scope.admissionIds.includes(linkedId))throw new CohortFinanceOriginError()
+  if(input.bound&&enrollmentPayments.some(payment=>payment.admissionId!==null&&!input.bound!.scope.admissionIds.includes(payment.admissionId)))throw new CohortFinanceOriginError()
   const admissions = await tx.admissionApplication.findMany({
     where: { userId: input.userId, programId: input.programId, ...(linkedId ? { id: linkedId } : {}) },
     take: 2,
     include: {
       payments: {
-        where: { OR: [{ enrollmentId: null }, ...(enrollment ? [{ enrollmentId: enrollment.id }] : [])] },
+        where: { OR: [{ enrollmentId: null }, ...(enrollment ? [{ enrollmentId: enrollment.id }] : [])],...(boundPayments?{AND:[boundPayments]}:{}) },
         select: ENROLLMENT_FINANCE_PAYMENT_SELECT,
       },
+      ...(boundPayments?{_count:{select:{payments:{where:{NOT:boundPayments}}}}}:{}),
       programRef: { select: { price: true } },
     },
   })
   if (admissions.length > 1 || (linkedId && admissions.length !== 1)) throw new CohortFinanceOriginError()
   const admission = admissions[0] ?? null
+  // Preserve the official origin ambiguity rule. Do not filter out
+  // competing admissions by email first; a unique result must itself
+  // still satisfy the captured ID and the portal's fresh email predicate.
+  if(input.bound&&(!admission||!input.bound.scope.admissionIds.includes(admission.id)||
+    admission.email!==input.bound.email||admission._count?.payments))throw new CohortFinanceOriginError()
   // A later application by itself does not prove the origin of an existing
   // registration. Retain the legacy single earlier application fallback.
   if (!linkedId && enrollment && admission && admission.createdAt > enrollment.createdAt) throw new CohortFinanceOriginError()
   return { admission, enrollmentPayments }
 }
 
-async function readStudentTuitionEvidence(userId: string, programId: string) {
+async function readStudentTuitionEvidence(userId: string, programId: string,bound?:{scope:CampusBoundScope;email:string}) {
   const [program, origin] = await Promise.all([
     db.program.findUnique({ where: { id: programId }, select: { price: true } }),
-    resolveEnrollmentTuitionOrigin(db, { userId, programId }),
+    resolveEnrollmentTuitionOrigin(db, { userId, programId,bound }),
   ])
   const payments = uniquePayments([...(origin.admission?.payments ?? []), ...origin.enrollmentPayments])
   const due = inferTotalTuition(payments, Number(program?.price || 0))
@@ -280,15 +295,18 @@ export async function readActiveTuitionInstallmentAppeal(admissionId: string, op
   }
 }
 
-export async function getAdmissionTuitionPlan(admissionId: string): Promise<TuitionPlanSummary | null> {
+export async function getAdmissionTuitionPlan(admissionId: string, bound?:{scope:CampusBoundScope;email:string}): Promise<TuitionPlanSummary | null> {
+  if(bound&&(!bound.scope.actorId||bound.scope.kind==='public'||!bound.scope.admissionIds.includes(admissionId)))return null
+  const boundPayments=bound?campusBoundPaymentOwnerWhere(bound.scope,{id:bound.scope.actorId!,email:bound.email,role:bound.scope.role},bound.scope.programId):undefined
   const app = await db.admissionApplication.findUnique({
-    where: { id: admissionId },
+    where: { id: admissionId,...(bound?{userId:bound.scope.actorId!,email:bound.email,...(bound.scope.programId?{programId:bound.scope.programId}:{})}:{}) },
     include: {
-      payments: { select: TUITION_PAYMENT_SELECT },
+      payments: { select: TUITION_PAYMENT_SELECT,...(boundPayments?{where:boundPayments}:{}) },
+      ...(boundPayments?{_count:{select:{payments:{where:{NOT:boundPayments}}}}}:{}),
       programRef: { select: { price: true } },
     },
   })
-  if (!app) return null
+  if (!app||bound&&app._count?.payments) return null
   const [appeal, availablePayments] = await Promise.all([
     readActiveTuitionInstallmentAppeal(app.id),
     withoutPaidRefundClaims(db, app.payments),
@@ -331,8 +349,9 @@ export async function getAdmissionTuitionPlan(admissionId: string): Promise<Tuit
 // via `withoutPaidRefundClaims`. Pending refund requests (`REQUESTED`/`APPROVED`) keep the receipt
 // counted in the payments ledger and do NOT block semester exams prior to payout; pending requests
 // only freeze cohort waiting/transfer/defer/activation transitions via `cohortRefundBlockedUsers`.
-export async function getStudentTuitionPlan(userId: string, programId: string): Promise<TuitionPlanSummary | null> {
-  return studentTuitionPlanFromEvidence(await readStudentTuitionEvidence(userId, programId))
+export async function getStudentTuitionPlan(userId: string, programId: string,bound?:{scope:CampusBoundScope;email:string}): Promise<TuitionPlanSummary | null> {
+  if(bound&&(bound.scope.actorId!==userId||bound.scope.kind==='public'||(bound.scope.programId&&bound.scope.programId!==programId)))return null
+  return studentTuitionPlanFromEvidence(await readStudentTuitionEvidence(userId, programId,bound))
 }
 
 async function studentTuitionPlanFromEvidence(evidence: Awaited<ReturnType<typeof readStudentTuitionEvidence>>): Promise<TuitionPlanSummary | null> {

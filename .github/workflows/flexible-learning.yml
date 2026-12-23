@@ -20,6 +20,7 @@ on:
       - 'tests/lectures/**'
       - 'tests/campus/director-disposable-db.pg.test.ts'
       - 'tests/campus/exam-reference-store.pg.test.ts'
+      - 'tests/campus/record-scope-disposable-db.pg.test.ts'
       - 'src/lib/campus-exam-reference-store.ts'
       - 'src/lib/campus-exam-conversation.ts'
       - 'tests/exams/program-exam-appeal-transaction.pg.test.ts'
@@ -73,6 +74,10 @@ jobs:
         env:
           AACT_EXAM_REFERENCE_PG_PROOF: '1'
         run: bun test --isolate tests/campus/exam-reference-store.pg.test.ts
+      - name: Prove campus record scope on disposable PostgreSQL
+        env:
+          AACT_CAMPUS_RECORD_SCOPE_PG_PROOF: '1'
+        run: bun test --isolate tests/campus/record-scope-disposable-db.pg.test.ts
       - name: Prove semester appeal notification rollback on disposable PostgreSQL
         env:
           AACT_SEMESTER_APPEAL_PG_PROOF: '1'

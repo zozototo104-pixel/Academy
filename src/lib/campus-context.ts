@@ -1,3 +1,4 @@
+import type {CampusReadBinding} from './campus-read-binding'
 import { zonedTimeToUtc } from './lectures/recurrence'
 import type { ScheduleEntry } from './campus-schedule'
 import type { StudentExamFact } from './student-exam-summary'
@@ -242,7 +243,7 @@ export async function readCampusExamFacts(programId: string): Promise<CampusExam
   }
 }
 
-export async function readCampusContext(selectedProgramId?: string, includeExams = false, includeAssignments = false, question = "", includePlan = false, today?: {userId:string;at:Date}, onExamRead?: (read: CampusExamRead) => void): Promise<CampusContext> {
+export async function readCampusContext(selectedProgramId?: string, includeExams = false, includeAssignments = false, question = "", includePlan = false, today?: {userId:string;at:Date}, onExamRead?: (read: CampusExamRead) => void, onReadBinding?: (binding:CampusReadBinding)=>void): Promise<CampusContext> {
   const wantsInstallments = asksTuitionInstallment(question)
   // Status-aware read: suspended accounts get their restricted identity
   // (name + DISABLED role, public cards only), never a visitor disguise.
@@ -252,6 +253,13 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     getSessionUserForStatus({ propagateLookupFailure: true }), publicCards(),
   ])
   if (today && (!user || user.id !== today.userId || user.status !== 'ACTIVE' || !isVerifiedStudent(user))) throw Error('CAMPUS_TODAY_AUTH_CHANGED')
+  // Internal request binding reuses this very session and the exact records
+  // already selected below. It never appears in the returned CampusContext.
+  const reportBinding=(role:string,enrolled:CampusReadBinding['enrolled']=[],admissions:CampusReadBinding['admissions']=[])=>{
+    if(!onReadBinding)return
+    onReadBinding({actorId:user?.id??null,role,enrolled,admissions,
+      publicProgramIds:[...new Set(publicView.cards.filter(card=>card.label==='فتح طلب الالتحاق'&&!!card.programId).map(card=>card.programId!))]})
+  }
   const todayTasks: CampusTodayTask[] = []
   if (user?.role === 'ADMIN' && user.status === 'ACTIVE') {
     // Match the dashboard and never substitute zero when the read fails.
@@ -316,6 +324,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       : campusToday ? [staffFacts.presence,campusToday,staffFacts.requests+' من جميع الأيام.'].join('\n')
       : /ملخص عام|مؤشرات المنصة|تقرير عام/.test(question) ? staffSummary
       : 'حدّد ما تريد مراجعته بحساب الإدارة، مثل طلبات القبول أو البلاغات أو الحضور، حتى أتحقق من السجل المناسب.'
+    reportBinding(user.role)
     return { ...publicView, role: user.role, staffSummary:scopedSummary, staffFacts, cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(user)], admin: true, paidTransactions, name: user.name, programs: [] }
   }
   if (user?.status === 'ACTIVE' && user.role === 'SUPERVISOR') {
@@ -339,6 +348,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       appeals:'التماسات إعادة الفتح المعلقة لطلابك '+appeals,
       academic:'تسجيلات طلابك الجارية '+current+' · تسجيلات التخرّج '+graduates+
         await supervisorProgress(user.id,currentRows,question) }
+    reportBinding(user.role)
     return { ...publicView, role: user.role, supervisorDirectorAccess: directorMayOwnCase(user), staffFacts, name: user.name, programs: [], cards: [...publicView.cards, ...await modeCards(publicView.cards)],
       staffSummary: !question || /ملخص|تقرير عام/.test(question)
         ? staffFacts.students + ' · التماسات إعادة الفتح المعلقة ' + appeals
@@ -352,6 +362,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const personalMeetings = user && role === 'VISITOR'
       ? await readPersonalMeetingSchedule(user.id, new Date(), new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' }))
       : undefined
+    reportBinding(role)
     return { name: user?.name ?? null, role, programs: [], ...publicView,
       ...(personalMeetings !== undefined ? { personalMeetings } : {}),
       cards: [...publicView.cards, ...await modeCards(publicView.cards), ...await accessCards(null)] }
@@ -1003,6 +1014,14 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     // The student's own reservation remains visible after public registration closes.
     modeOffers.push({ desk: 'admissions-officer', programId: program.id, title: program.title,
       detail: '', label: 'حالة انتظار الدفعة', href: '/campus/counter/cohorts?programId=' + encodeURIComponent(program.id) })
+  }
+  if(onReadBinding){
+    // Study-state filters above are not financial ownership filters.
+    // A historical or unfamiliar enrolment status may still own a real
+    // invoice, so capture only IDs for all of this verified user's rows.
+    const financialEnrollmentIds=await db.enrollment.findMany({where:{userId:user.id},select:{id:true,programId:true}})
+    reportBinding(user.role,financialEnrollmentIds.map(en=>({programId:en.programId,enrollmentId:en.id})),
+      applications.map(app=>({programId:app.programId,admissionId:app.id})))
   }
   return { role: user.role, name: user.name, programs, personalMeetings, ...(today ? {todayTasks} : {}), cards: [...cards, ...publicView.cards, ...await modeCards(modeOffers, ownCohortSchedules), ...await accessCards(user)], grantStatus: publicView.grantStatus }
 }

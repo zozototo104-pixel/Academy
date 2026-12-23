@@ -1,3 +1,5 @@
+import type {CampusBoundScope} from '@/lib/campus-read-binding'
+import {campusStudentScopeAllows,campusAdmissionIdWhere,campusEnrollmentIdWhere} from '@/lib/campus-record-scope'
 import { getCurrentUser } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { isVerifiedStudent, studentAdmissionOwnershipWhere } from '@/lib/student-record-ownership'
@@ -34,13 +36,15 @@ function statusOf(status: string): AppealStatus {
  * installment eligibility. Each record must trace back to an admission owned
  * by the verified student. Any linked enrollment must also belong to them.
  */
-export async function readCampusInstallmentFacts(programId?: string): Promise<CampusInstallmentRead> {
+export async function readCampusInstallmentFacts(programId?: string, boundScope?:CampusBoundScope): Promise<CampusInstallmentRead> {
   if (programId !== undefined && !/^[a-zA-Z0-9_-]{1,120}$/.test(programId)) return { status: 'not_accessible' }
   try {
     const user = await getCurrentUser()
     if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) return { status: 'not_accessible' }
+    if(!campusStudentScopeAllows(boundScope,user,programId))return {status:'not_accessible'}
+    if(boundScope?.kind==='programme'&&!boundScope.admissionIds.length)return {status:'not_accessible'}
     const admissions = await db.admissionApplication.findMany({
-      where: { ...studentAdmissionOwnershipWhere(user), ...(programId ? { programId } : {}) },
+      where: { ...studentAdmissionOwnershipWhere(user), ...campusAdmissionIdWhere(boundScope), ...(programId ? { programId } : {}) },
       select: { id: true, programId: true, program: true },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: APPLICATION_LIMIT + 1,
     })
@@ -49,18 +53,20 @@ export async function readCampusInstallmentFacts(programId?: string): Promise<Ca
     const byAdmission = new Map(latest.map(row => [row.id, row]))
     const programIds = [...new Set(latest.flatMap(row => row.programId ? [row.programId] : []))]
     const enrollments = programIds.length ? await db.enrollment.findMany({
-      where: { userId: user.id, programId: { in: programIds } },
+      where: { userId: user.id,...campusEnrollmentIdWhere(boundScope), programId: { in: programIds } },
       select: { id: true, programId: true },
     }) : []
-    const enrollmentByProgram = new Map(enrollments.map(row => [row.programId, row.id]))
+    const enrollmentsByProgram=new Map<string,string[]>()
+    for(const row of enrollments){const ids=enrollmentsByProgram.get(row.programId)??[];ids.push(row.id);enrollmentsByProgram.set(row.programId,ids)}
     const rows = latest.length ? await db.tuitionInstallmentAppeal.findMany({
       where: { AND: [
         { OR: [{ userId: user.id }, { userId: null }] },
         { OR: latest.map(row => {
-          const enrollmentId = row.programId ? enrollmentByProgram.get(row.programId) : undefined
+          const enrollmentIds = row.programId ? enrollmentsByProgram.get(row.programId)??[] : []
+          const enrollmentId=enrollmentIds.at(-1)
           return { admissionId: row.id, AND: [
             { OR: row.programId ? [{ programId: row.programId }, { programId: null }] : [{ programId: null }] },
-            { OR: enrollmentId ? [{ enrollmentId }, { enrollmentId: null }] : [{ enrollmentId: null }] },
+            { OR: boundScope ? [{enrollmentId:{in:enrollmentIds}}, {enrollmentId:null}] : enrollmentId ? [{ enrollmentId }, { enrollmentId: null }] : [{ enrollmentId: null }] },
           ] }
         }) },
       ] },

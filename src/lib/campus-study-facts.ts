@@ -1,3 +1,5 @@
+import type {CampusBoundScope} from '@/lib/campus-read-binding'
+import {campusStudentScopeAllows,campusEnrollmentIdWhere} from '@/lib/campus-record-scope'
 import type { Prisma } from '@prisma/client'
 import { getCurrentUser } from '@/lib/auth'
 import { db } from '@/lib/db'
@@ -30,13 +32,16 @@ export type CampusStudyRead =
 export async function readCampusStudyFacts(
   programId?: string,
   includeUnitTitles = false,
+  boundScope?:CampusBoundScope,
 ): Promise<CampusStudyRead> {
   if (programId !== undefined && !/^[a-zA-Z0-9_-]{1,120}$/.test(programId)) return { status: 'not_accessible' }
   try {
     const user = await getCurrentUser()
     if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) return { status: 'not_accessible' }
+    if(!campusStudentScopeAllows(boundScope,user,programId))return {status:'not_accessible'}
+    if(boundScope?.kind==='programme'&&!boundScope.enrollmentIds.length)return {status:'not_accessible'}
     const enrollments = await db.enrollment.findMany({
-      where: { userId: user.id, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] }, ...(programId ? { programId } : {}) },
+      where: { userId: user.id,...campusEnrollmentIdWhere(boundScope), status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] }, ...(programId ? { programId } : {}) },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: PROGRAM_LIMIT + 1,
       select: {
         id: true, programId: true, status: true, createdAt: true, extensionDays: true, renewedUntil: true,

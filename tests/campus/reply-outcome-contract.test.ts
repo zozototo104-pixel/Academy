@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import {test} from 'bun:test'
-import {campusTurnDisposition as classify} from '../../src/components/campus/campus-reply-outcome'
+import {expect, test} from 'bun:test'
+import {campusLegacyActionArea, campusPartPresentation, campusTurnDisposition as classify} from '../../src/components/campus/campus-reply-outcome'
 const shows = (status: number, turn: Parameters<typeof classify>[1], outcome: string, retry: boolean, antecedent: boolean) =>
   assert.deepEqual(classify(status, turn), {outcome,retry,keepDraft:retry,useAsAntecedent:antecedent})
 test('the six outcomes render exactly rather than interpreting the answer text', () => {
@@ -43,4 +43,44 @@ test('a compound turn blocks stale antecedents until one new explicit topic reso
   const resolved = next(compound,200,simple,'متى موعد المحاضرة؟')
   assert.deepEqual(fields(resolved),{previous:'متى موعد المحاضرة؟',history:['متى موعد المحاضرة؟']})
   assert.deepEqual(fields(next(resolved,403,undefined,'طلب خارج النطاق')),{followUpContext:'ambiguous'})
+})
+
+test('only current indexed parts retain their own official action candidates', () => {
+  const action = { href: '/dashboard?tab=transcript&programId=p', label: 'السجل الرسمي' }
+  const parts = [
+    { index: 1, outcome: 'clarify', answer: 'أي برنامج؟', actions: [action] },
+    { index: 2, outcome: 'unavailable', answer: 'تعذّرت الصياغة فقط', actions: [action, action] },
+    { index: 3, outcome: 'denied', answer: 'غير متاح', actions: [action] },
+    { index: 4, outcome: 'empty', answer: 'لا يوجد سجل', actions: [action] },
+    { index: 5, outcome: 'unavailable', answer: 'المصدر نفسه تعذّر' },
+    { index: 6, outcome: 'confirmation_required', answer: 'بانتظار تأكيدك', actions: [action] },
+  ]
+  const live = campusPartPresentation(parts, true)
+  expect(live.map(({index}) => index)).toEqual([1, 2, 3, 4, 5, 6])
+  expect(live.map(({actions}) => actions)).toEqual([[], [action], [], [], [], [action]])
+  expect(campusPartPresentation(parts, false).every(p => !p.actions.length)).toBe(true)
+  for (const unstable of [
+    [parts[1], parts[0]], [parts[1], {...parts[0], index: 2}],
+    [parts[1], {...parts[0], index: '3'}], [parts[1], {...parts[0], index: undefined}],
+    [{...parts[1], index: 0}, parts[2]], [{...parts[1], index: -1}, parts[2]],
+    [parts[1], {...parts[2], index: 13}],
+  ]) {
+    const result = campusPartPresentation(unstable, true)
+    expect(result.map(({answer}) => answer)).toEqual(unstable.map(({answer}) => answer))
+    expect(result.map(({index}) => index)).toEqual([1, 2])
+    expect(result.every(p => !p.actions.length)).toBe(true)
+  }
+})
+
+test('only unindexed legacy parts retain the old general action area', () => {
+  const legacy = [
+    {outcome:'answer',answer:'السجل موجود'},
+    {outcome:'unavailable',answer:'تعذّر المصدر الآخر'},
+  ]
+  expect(campusLegacyActionArea(undefined)).toBe(true)
+  expect(campusLegacyActionArea(legacy)).toBe(true)
+  for (const mixed of [
+    [], null, [legacy[0]], [{...legacy[0],index:1},legacy[1]],
+    [{...legacy[0],index:0},legacy[1]], [{...legacy[0],actions:[]},legacy[1]],
+  ]) expect(campusLegacyActionArea(mixed)).toBe(false)
 })

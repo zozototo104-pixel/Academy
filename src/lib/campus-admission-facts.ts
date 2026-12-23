@@ -1,3 +1,5 @@
+import type {CampusBoundScope} from '@/lib/campus-read-binding'
+import {campusStudentScopeAllows,campusAdmissionIdWhere} from '@/lib/campus-record-scope'
 import { getCurrentUser } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { isVerifiedStudent, studentAdmissionOwnershipWhere } from '@/lib/student-record-ownership'
@@ -54,13 +56,15 @@ function applicationDocuments(application: ApplicationEvidence, replacementNotes
  * replacement request server-side; never return its note or attachment.
  * Program choice is a filter, never a claim that admission has activated.
  */
-export async function readCampusAdmissionFacts(programId?: string): Promise<CampusAdmissionRead> {
+export async function readCampusAdmissionFacts(programId?: string, boundScope?:CampusBoundScope): Promise<CampusAdmissionRead> {
   if (programId !== undefined && !/^[a-zA-Z0-9_-]{1,120}$/.test(programId)) return { status: 'not_accessible' }
   try {
     const user = await getCurrentUser()
     if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) return { status: 'not_accessible' }
+    if(!campusStudentScopeAllows(boundScope,user,programId))return {status:'not_accessible'}
 
-    const ownership = { ...studentAdmissionOwnershipWhere(user), ...(programId ? { programId } : {}) }
+    if(boundScope?.kind==='programme'&&!boundScope.admissionIds.length)return {status:'not_accessible'}
+    const ownership = { ...studentAdmissionOwnershipWhere(user), ...campusAdmissionIdWhere(boundScope), ...(programId ? { programId } : {}) }
     const records = await db.admissionApplication.findMany({
       where: ownership,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],

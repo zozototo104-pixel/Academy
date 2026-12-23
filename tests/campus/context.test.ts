@@ -156,8 +156,12 @@ describe('campus context isolation', () => {
       }}))
       const {readCampusContext} = await import('./src/lib/campus-context.ts')
       actor={...student,role:'VISITOR'}
-      const signedVisitor=await readCampusContext()
+      let binding
+      const signedVisitor=await readCampusContext(undefined,false,false,'',false,undefined,undefined,b=>binding=b)
       assert.equal(signedVisitor.role,'VISITOR')
+      assert.equal(binding.actorId,'s1');assert.equal(binding.role,'VISITOR')
+      assert.deepEqual(binding.enrolled,[]);assert.deepEqual(binding.admissions,[])
+      assert.equal(Object.hasOwn(signedVisitor,'actorId'),false)
       assert.equal(signedVisitor.name,student.name)
       assert.equal(signedVisitor.programs.length,0)
       actor={...student,role:'VISITOR',emailVerifiedAt:null}
@@ -194,7 +198,12 @@ describe('campus context isolation', () => {
       assert.equal((await readCampusContext()).supervisorDirectorAccess,false)
       actor=student
       includeFinanceFixtures = true
-      const scoped = await readCampusContext()
+      const scoped = await readCampusContext(undefined,false,false,'',false,undefined,undefined,b=>binding=b)
+      assert.equal(binding.actorId,'s1');assert.equal(binding.role,'STUDENT')
+      assert.deepEqual(binding.enrolled,[{programId:'p1',enrollmentId:'en1'}])
+      assert.deepEqual(binding.admissions,[{programId:'p1',admissionId:'a1'}])
+      assert.ok(binding.publicProgramIds.includes('p1'))
+      assert.equal(Object.hasOwn(scoped,'actorId'),false);assert.equal(Object.hasOwn(scoped,'enrolled'),false)
       assert.equal(scoped.cards.filter(c=>c.label==='سجل المدفوعات').length,20)
       assert.ok(scoped.cards.find(c=>c.title==='فاتورة new0')?.detail.includes('طلب الاسترداد قيد مراجعة الإدارة ولم يُصرف بعد · حصة هذه الفاتورة 40.00 USD'), scoped.cards.find(c=>c.title==='فاتورة new0')?.detail)
       assert.ok(scoped.cards.find(c=>c.title==='فاتورة new1')?.detail.includes('رُفض طلب الاسترداد وبقي الإيصال قائمًا'), scoped.cards.find(c=>c.title==='فاتورة new1')?.detail)

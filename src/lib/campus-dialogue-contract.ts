@@ -6,7 +6,7 @@ export const CAMPUS_REPLY_OUTCOMES = [
   'answer', 'clarify', 'denied', 'empty', 'unavailable', 'confirmation_required',
 ] as const
 export type CampusReplyOutcome = typeof CAMPUS_REPLY_OUTCOMES[number]
-export type CampusReplyPart = { outcome: CampusReplyOutcome; answer: string }
+export type CampusReplyPart = { outcome: CampusReplyOutcome; answer: string; index?:number; actions?:{href:string;label:string}[] }
 // The maximum number of authorized reads in one plan is also the upper
 // bound of independently reported parts, not a separate browser limit.
 export const CAMPUS_REPLY_PARTS_LIMIT = 12
@@ -15,7 +15,7 @@ export function isCampusReplyOutcome(value: unknown): value is CampusReplyOutcom
   return (CAMPUS_REPLY_OUTCOMES as readonly unknown[]).includes(value)
 }
 export function campusReplyParts(parts: unknown): CampusReplyPart[] {
-  if (!Array.isArray(parts) || parts.length < 2 || parts.length > CAMPUS_REPLY_PARTS_LIMIT) return []
+  if (!Array.isArray(parts) || parts.length < 1 || (parts.length===1&&!Number.isInteger(parts[0]?.index)) || parts.length > CAMPUS_REPLY_PARTS_LIMIT) return []
   return parts.every(p => p && typeof p.answer === 'string' && !!p.answer.trim() &&
     isCampusReplyOutcome(p.outcome)) ? parts as CampusReplyPart[] : []
 }

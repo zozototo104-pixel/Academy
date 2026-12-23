@@ -1,3 +1,5 @@
+import {randomUUID} from 'node:crypto'
+import {campusClauseFrame,verifyCampusClausePhrasing,type CampusClauseSlots} from './campus-clause-phrasing'
 import { campusSupportTarget } from './campus-support-target'
 import { campusRequestParts, campusIsRefusal, campusRequestPlan, campusScholarshipScopes, type CampusRequestPlan } from './campus-request-plan'
 import type { ScholarshipCoverage } from './campus-scholarship-facts'
@@ -27,6 +29,71 @@ const specialists: Record<Question['desk'], PlatformAgentKind> = {
 
 const sensitive = /(?:كود|رمز|otp|password|كلمة (?:المرور|السر))[^؟?\n]{0,24}[a-z0-9٠-٩]{3,}|[a-z]{2,}-[a-z0-9-]{4,}|(?:[0-9٠-٩۰-۹][\s.-]*){6}|@|https?:|(?:كلمة المرور|كلمه السر|رمز التحقق|password|otp)\s*[:=]/i
 const unsafe = /@|<>|(?:https?:|www\.|\.com\b|\.org\b|\/dashboard|\/apply)|(?<!\p{L})(?:تم|جرى)\s+(?:ال)?(?:دفع|سداد|تسديد|قبول|اعتماد|حجز|إرسال|ارسال|تسجيل|تأكيد|تاكيد|تفعيل)|(?:فاتورتك|الفاتورة|دفعتك|طلبك|الطلب|إثباتك|حجزك|تسجيلك)\s+(?:مدفوع|مسدد|مقبول|معتمد|مؤكد|مرفوض)|(?:دولار|دينار|شيكل|مجانا|مضمون)/iu
+
+// Shared validation of *generated prose*, before any private fact slot is
+// restored. Compound composition uses the same checks per clause.
+export function validateCampusMaskedProse(composed:string, options:{
+  signedIn:boolean;identityRole?:string|null;hasIdentity:boolean
+  identityPrograms:readonly {state?:string|null}[]
+  privateValues:readonly string[];wide:boolean;sourcedText:string
+  requireLessonClarification:boolean
+}):{valid:boolean;proseNumbers:string[]} {
+  const {signedIn,identityRole,hasIdentity,identityPrograms,privateValues,wide,sourcedText,requireLessonClarification}=options
+  const validate=()=>{
+    const proseOnly = composed.replace(/\{\{F\d+\}\}/g, '')
+    if (/\[(?:رابط|link)[^\]]*\]|رابط لم يظهر|تمت المعالجة بواسطة|بواسطة ذكاء اصطناعي|ما يقارب|تقريبًا\s*[0-9٠-٩]|\b(?:DeepSeek|Gemini|Groq|Qwen|OpenRouter|APINEX|OpenAI|ChatGPT|Claude|Anthropic|Llama|Mistral)\b/i
+      .test(proseOnly)) return false
+    // Sound phrasing: never demand login from a signed-in asker, and
+    // never answer a visitor's general question with a login demand.
+    if (/(?:سجّ?ل|سجل|تسجيل) (?:الدخول|دخول)/.test(composed.replace(/\{\{F\d+\}\}/g, ''))) return false
+    // Identity is session-derived, never model-derived. Direct-address
+    // claims only, so legitimate talk about other people (admin on
+    // visitors/students, a student on their supervisor) still passes:
+    // a signed-in non-visitor is never «أنت زائر»/«بجلسة الزائر», and
+    // a registered visitor keeps their own visitor identity.
+    const identityProse = composed.replace(/\{\{F\d+\}\}/g, '')
+    if (signedIn && identityRole !== 'VISITOR' &&
+        /(?:أنت زائر|انت زائر|كـ?زائر|بجلسة الزائر|حسابك حساب زائر|حساب زائر)/.test(identityProse)) return false
+    // Started-study claims belong only to an active program. Guest,
+    // visitor, unverified, disabled, admin, supervisor and every
+    // non-active student state (pending/unpaid/rejected/waiting/
+    // graduated/expired, with no active program beside it) must never
+    // be phrased as studying now, at any desk.
+    const hasActiveProgram = identityPrograms.some(program => program.state === 'active')
+    if (hasIdentity && !hasActiveProgram &&
+        /(?:بدأت دراست|دراستك بدأت|وحداتك متاحة|امتحاناتك متاحة|محاضراتك متاحة|يمكنك دخول الوحدات|امتحانك القادم|محاضرتك القادمة|أنت طالب نشط|انت طالب نشط)/.test(identityProse)) return false
+    // And the reverse: an active asker with no graduated/waiting
+    // program beside it is never addressed as graduate or waiting.
+    if (hasIdentity && hasActiveProgram &&
+        !identityPrograms.some(program => program.state === 'GRADUATED') &&
+        /(?:أنت خريج|انت خريج|تخرجت من برنامجك)/.test(identityProse)) return false
+    if (hasIdentity && hasActiveProgram &&
+        !identityPrograms.some(program => program.state === 'waiting') &&
+        /(?:أنت منتظر|انت منتظر|منتظر إطلاق دفعة)/.test(identityProse)) return false
+    // Ambiguous lesson: phrasing must ask which unit, never explain one.
+    if (requireLessonClarification && !/أي وحدة|حدّد|حدد|اختر/.test(composed)) return false
+    if (/(?:معك|أنا|انا|هنا)\s+(?:موظف|مسؤول|مستشار|مشرف|مرشد|مدير|مكتب|قسم|محاضر)/.test(composed)) return false
+    const withoutTokens = composed.replace(/\{\{F\d+\}\}/g, '')
+    // Check only generated prose. A payment or admission decision may
+    // appear verbatim in a trusted record restored below.
+    const normalizedProse = withoutTokens.normalize('NFKC').replace(/[\p{M}\p{Cf}ـ]/gu, '')
+    if (unsafe.test(normalizedProse)) return false
+    // Meaning check, not style: generated prose may not introduce a number,
+    // private value or link that is absent from the typed facts/catalog.
+    const digitValue = (raw: string) => Number(raw.replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/[۰-۹]/g, d => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))))
+    const withoutEnumeration = normalizedProse.replace(
+      /(^|\n|\s)\(?([0-9٠-٩۰-۹]{1,2})[).\-–:]\s+/g,
+      (whole, before: string, num: string) => digitValue(num) <= 10 ? before : whole)
+    const proseNumbers = withoutEnumeration.match(/[0-9٠-٩۰-۹]+(?:[.,][0-9٠-٩۰-۹]+)?/g) ?? []
+    const sourcedNumbers = new Set(sourcedText.match(/[0-9٠-٩۰-۹]+(?:[.,][0-9٠-٩۰-۹]+)?/g) ?? [])
+    if (!wide && proseNumbers.some(n => !sourcedNumbers.has(n))) return false
+    if (privateValues.some(v => normalizedProse.includes(v.normalize('NFKC')))) return false
+
+    return {valid:true,proseNumbers}
+  }
+  return validate()||{valid:false,proseNumbers:[]}
+}
 
 // Retrieve public knowledge by topic only. Never include a transcript or student record.
 function publicTask(intent: string | undefined, question: string) {
@@ -76,7 +143,7 @@ export const CAMPUS_TOOL_NAMES = [
 ] as const
 export type CampusToolName = typeof CAMPUS_TOOL_NAMES[number]
 export type CampusToolCall = { name: CampusToolName; ordinal?: number }
-export type CampusSemanticPlan = { tools: CampusToolCall[]; excluded: string[]; clarification?: string; unsupportedOrdinal?: true; request?: CampusRequestPlan }
+export type CampusSemanticPlan = { tools: CampusToolCall[]; excluded: string[]; clarification?: string; unsupportedOrdinal?: true; request?: CampusRequestPlan; strictSource?:boolean }
 export type CampusTypedFact = { type: string; value: string; source: string; ref?: string; outcome?: CampusReplyOutcome; tool?: CampusToolCall }
 export type CampusToolExecutor = (plan: CampusSemanticPlan) => Promise<CampusTypedFact[]>
 export type CampusAskerProgram = { title: string; state?: string | null; studyMode?: string | null; note?: string | null; applicantOnly?: boolean }
@@ -439,6 +506,14 @@ function mandatoryTools(query: Question, reply: Reply,
   return tools.slice(0, 12)
 }
 
+/** Resolve a positive clause using the existing semantic tool rules,
+ * without the employee-card fallback or model planning. The caller
+ * supplies the title-masked operation question and the current role;
+ * an empty list is ambiguity, not authority to read an entire desk. */
+export function resolveCampusClauseTools(query:Question,reply:Reply,askerRole:string|null):CampusToolCall[]{
+  const representation=semanticRepresentation(query,reply,[])
+  return mandatoryTools(query,reply,representation,askerRole)
+}
 function localSemanticPlan(query: Question, reply: Reply,
   representation: ReturnType<typeof semanticRepresentation>,
   askerRole?: string | null): CampusSemanticPlan {
@@ -903,7 +978,7 @@ export function financeFactsToTypedFacts(
   const out: CampusTypedFact[] = read.invoices.map(invoice => ({
     type: 'invoice_status', source: 'official-finance-record', value: describe(invoice),
   }))
-  if (!out.length && !read.truncated) out.push({ type: 'invoice_status',
+  if (!out.length && !read.truncated) out.push({ type: 'invoice_status', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-finance-record',
     value: 'لا تظهر لك فواتير مسجلة في النطاق المختار' })
   if (read.truncated) out.push({ type: 'invoice_status',
@@ -974,7 +1049,7 @@ export function admissionFactsToTypedFacts(
   const out: CampusTypedFact[] = read.applications.map(application => ({
     type: 'admission_status', source: 'official-admission-record', value: describe(application),
   }))
-  if (!out.length && !read.truncated) out.push({ type: 'admission_status',
+  if (!out.length && !read.truncated) out.push({ type: 'admission_status', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-admission-record',
     value: 'لا يظهر لك طلب التحاق مسجل في النطاق المختار' })
   if (read.truncated) out.push({ type: 'admission_status',
@@ -1206,7 +1281,7 @@ export function catalogFactsToTypedFacts(
       value: 'الفئة المذكورة في سؤالك لا تظهر لها عروض مفتوحة للتسجيل في المصدر الرسمي حاليًا؛ ' +
         'عدم ظهورها ليس قرارًا بعدم إتاحتها، ولا يُخترع لها عرض أو رسوم أو شروط، ' +
         'وهذا لا يعني أن الكتالوج فارغ' })
-  if (!out.length && !read.truncated) out.push({ type: 'program_catalog',
+  if (!out.length && !read.truncated) out.push({ type: 'program_catalog', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-public-catalog',
     value: 'لا تظهر برامج دراسية مفتوحة للتسجيل في المصدر الرسمي حاليًا' })
   if (read.truncated) out.push({ type: 'program_catalog',
@@ -1238,7 +1313,7 @@ export function assignmentFactsToTypedFacts(
   // Read failure is not «no assignments»: throw for the honest
   // retrieval_failed reply, exactly like the other official tools.
   if (read.status === 'unavailable') throw new Error('CAMPUS_ASSIGNMENT_FACTS_UNAVAILABLE')
-  if (read.status === 'not_accessible') return [{ type: 'assignment_status',
+  if (read.status === 'not_accessible') return [{ type: 'assignment_status', ...(plan.strictSource?{outcome:'denied' as const}:{}),
     source: 'official-assignment-record',
     value: 'بيانات واجباتك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
   if (read.status !== 'ok') throw new Error('CAMPUS_ASSIGNMENT_FACTS_UNAVAILABLE')
@@ -1268,7 +1343,7 @@ export function assignmentFactsToTypedFacts(
   const out: CampusTypedFact[] = read.assignments.map(assignment => ({
     type: 'assignment_status', source: 'official-assignment-record', value: describe(assignment),
   }))
-  if (!out.length && !read.truncated) out.push({ type: 'assignment_status',
+  if (!out.length && !read.truncated) out.push({ type: 'assignment_status', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-assignment-record',
     value: 'لا تظهر لك واجبات مسجلة في النطاق المختار' })
   if (read.truncated) out.push({ type: 'assignment_status',
@@ -1299,7 +1374,7 @@ export function certificateFactsToTypedFacts(
   // Read failure is not «no certificates»: throw for the honest
   // retrieval_failed reply, exactly like the other official tools.
   if (read.status === 'unavailable') throw new Error('CAMPUS_CERTIFICATE_FACTS_UNAVAILABLE')
-  if (read.status === 'not_accessible') return [{ type: 'certificate_status',
+  if (read.status === 'not_accessible') return [{ type: 'certificate_status', ...(plan.strictSource?{outcome:'denied' as const}:{}),
     source: 'official-certificate-record',
     value: 'بيانات شهاداتك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
   if (read.status !== 'ok') throw new Error('CAMPUS_CERTIFICATE_FACTS_UNAVAILABLE')
@@ -1326,7 +1401,7 @@ export function certificateFactsToTypedFacts(
   const out: CampusTypedFact[] = read.certificates.map(certificate => ({
     type: 'certificate_status', source: 'official-certificate-record', value: describe(certificate),
   }))
-  if (!out.length && !read.truncated) out.push({ type: 'certificate_status',
+  if (!out.length && !read.truncated) out.push({ type: 'certificate_status', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-certificate-record',
     value: 'لا تظهر لك شهادات مسجلة في النطاق المختار' })
   if (read.truncated) out.push({ type: 'certificate_status',
@@ -1363,7 +1438,7 @@ export function studyFactsToTypedFacts(
   // Read failure is not «no enrollment»: throw for the honest
   // retrieval_failed reply, exactly like the other official tools.
   if (read.status === 'unavailable') throw new Error('CAMPUS_STUDY_FACTS_UNAVAILABLE')
-  if (read.status === 'not_accessible') return [{ type: 'program_progress',
+  if (read.status === 'not_accessible') return [{ type: 'program_progress', ...(plan.strictSource?{outcome:'denied' as const}:{}),
     source: 'official-study-record',
     value: 'بيانات تقدمك ووحداتك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
   if (read.status !== 'ok') throw new Error('CAMPUS_STUDY_FACTS_UNAVAILABLE')
@@ -1397,7 +1472,7 @@ export function studyFactsToTypedFacts(
       value: 'هذه عناوين الوحدات الظاهرة فقط في «' + program.programTitle +
         '»، وقد توجد وحدات أخرى غير ظاهرة هنا؛ لا يُعدّ الكل ولا يُنفى ما لم يظهر في هذه القائمة' })
   }
-  if (!read.programs.length && !read.truncated) out.push({ type: 'program_progress',
+  if (!read.programs.length && !read.truncated) out.push({ type: 'program_progress', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-study-record',
     value: 'لا يظهر لك تسجيل دراسة مسجل في النطاق المختار' })
   if (read.truncated) out.push({ type: 'program_progress', source: 'official-study-record',
@@ -1454,7 +1529,7 @@ export function installmentFactsToTypedFacts(
   const out: CampusTypedFact[] = read.requests.map(request => ({
     type: 'installment_status', source: 'official-installment-record', value: describe(request),
   }))
-  if (!out.length && !read.truncated) out.push({ type: 'installment_status',
+  if (!out.length && !read.truncated) out.push({ type: 'installment_status', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-installment-record',
     value: 'لا يظهر لك طلب تقسيط مسجل في النطاق المختار' })
   if (read.truncated) out.push({ type: 'installment_status',
@@ -1578,7 +1653,7 @@ export function supervisionFactsToTypedFacts(
   if (plan.excluded.includes('supervisor') ||
       !plan.tools.some(tool => tool.name === 'supervisor.notes')) return []
   if (read.status === 'unavailable') throw new Error('CAMPUS_SUPERVISION_FACTS_UNAVAILABLE')
-  if (read.status === 'not_accessible') return [{ type: 'supervisor_notes',
+  if (read.status === 'not_accessible') return [{ type: 'supervisor_notes', ...(plan.strictSource?{outcome:'denied' as const}:{}),
     source: 'official-supervision-record',
     value: 'بيانات الإشراف الخاصة بك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
   if (read.status !== 'ok') throw new Error('CAMPUS_SUPERVISION_FACTS_UNAVAILABLE')
@@ -1606,7 +1681,7 @@ export function supervisionFactsToTypedFacts(
   const out: CampusTypedFact[] = read.supervision.map(item => ({
     type: 'supervisor_notes', source: 'official-supervision-record', value: describe(item),
   }))
-  if (!out.length && !read.truncated) out.push({ type: 'supervisor_notes',
+  if (!out.length && !read.truncated) out.push({ type: 'supervisor_notes', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-supervision-record',
     value: 'لا يظهر سجل إشراف مسجل لك في النطاق المختار' })
   if (read.truncated) out.push({ type: 'supervisor_notes',
@@ -1637,7 +1712,7 @@ export function lectureFactsToTypedFacts(
   if (read.status === 'disabled') return [{ type: 'lecture_schedule',
     source: 'official-lecture-record',
     value: 'ميزة المحاضرات المباشرة غير مفعّلة حاليًا في المنصة، وهذا لا يعني أن جدولك فارغ' }]
-  if (read.status === 'not_accessible') return [{ type: 'lecture_schedule',
+  if (read.status === 'not_accessible') return [{ type: 'lecture_schedule', ...(plan.strictSource?{outcome:'denied' as const}:{}),
     source: 'official-lecture-record',
     value: 'جدول محاضراتك غير متاح من جلستك الحالية أو البرنامج المختار' }]
   if (read.status !== 'ok') throw new Error('CAMPUS_LECTURE_FACTS_UNAVAILABLE')
@@ -1654,7 +1729,7 @@ export function lectureFactsToTypedFacts(
         ? 'حالتها في السجل جارية الآن، وهذا ليس إذن دخول ولا إثبات حضور'
         : 'حالتها في السجل مجدولة'),
   }))
-  if (!out.length && !read.truncated) out.push({ type: 'lecture_schedule',
+  if (!out.length && !read.truncated) out.push({ type: 'lecture_schedule', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-lecture-record',
     value: 'لا تظهر محاضرة قادمة مسجلة لك في النطاق المختار' })
   if (read.truncated) out.push({ type: 'lecture_schedule',
@@ -1694,7 +1769,7 @@ export function meetingFactsToTypedFacts(
   if (plan.excluded.includes('meetings') ||
       !plan.tools.some(tool => tool.name === 'meetings.schedule')) return []
   if (read.status === 'unavailable') throw new Error('CAMPUS_MEETING_FACTS_UNAVAILABLE')
-  if (read.status === 'not_accessible') return [{ type: 'meeting_schedule',
+  if (read.status === 'not_accessible') return [{ type: 'meeting_schedule', ...(plan.strictSource?{outcome:'denied' as const}:{}),
     source: 'official-meeting-record',
     value: 'جدول لقاءاتك غير متاح من جلستك الحالية' }]
   if (read.status !== 'ok') throw new Error('CAMPUS_MEETING_FACTS_UNAVAILABLE')
@@ -1760,7 +1835,7 @@ export function thesisFactsToTypedFacts(
   if (plan.excluded.includes('thesis') ||
       !plan.tools.some(tool => tool.name === 'thesis.status')) return []
   if (read.status === 'unavailable') throw new Error('CAMPUS_THESIS_FACTS_UNAVAILABLE')
-  if (read.status === 'not_accessible') return [{ type: 'thesis_status',
+  if (read.status === 'not_accessible') return [{ type: 'thesis_status', ...(plan.strictSource?{outcome:'denied' as const}:{}),
     source: 'official-thesis-record',
     value: 'مرحلة بحث التخرج الخاصة بك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
   if (read.status !== 'ok') throw new Error('CAMPUS_THESIS_FACTS_UNAVAILABLE')
@@ -1799,7 +1874,7 @@ export function thesisFactsToTypedFacts(
   const out: CampusTypedFact[] = read.research.map(item => ({
     type: 'thesis_status', source: 'official-thesis-record', value: describe(item),
   }))
-  if (!out.length && !read.truncated) out.push({ type: 'thesis_status',
+  if (!out.length && !read.truncated) out.push({ type: 'thesis_status', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-thesis-record',
     value: 'لا يظهر سجل بحث تخرج مسجل لك في النطاق المختار' })
   if (read.truncated) out.push({ type: 'thesis_status',
@@ -1833,7 +1908,7 @@ export function supervisorStudentsToTypedFacts(
   if (plan.excluded.includes('supervisor') || plan.excluded.includes('supervisor.students') ||
       !plan.tools.some(tool => tool.name === 'supervisor.students')) return []
   if (read.status === 'unavailable') throw new Error('CAMPUS_SUPERVISOR_FACTS_UNAVAILABLE')
-  if (read.status === 'not_accessible') return [{ type: 'supervisor_students',
+  if (read.status === 'not_accessible') return [{ type: 'supervisor_students', ...(plan.strictSource?{outcome:'denied' as const}:{}),
     source: 'official-supervision-record',
     value: 'بيانات طلاب الإشراف غير متاحة من جلستك الحالية' }]
   const s = read.summary
@@ -1850,7 +1925,7 @@ export function supervisorStudentsToTypedFacts(
     source: 'official-supervision-record',
     value: 'طالب معيّن لك: «' + student.studentName + '» في «' + student.programTitle + '»؛ ' +
       stateAr[student.studyState] + '، وأكمل ' + student.completedUnitsCount + ' وحدة' })
-  if (!read.students.length && !read.truncated.students) out.push({ type: 'supervisor_students',
+  if (!read.students.length && !read.truncated.students) out.push({ type: 'supervisor_students', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-supervision-record', value: 'لا يظهر طالب معيّن لك في النطاق المختار' })
   for (const thesis of read.theses) out.push({ type: 'supervisor_students',
     source: 'official-supervision-record',
@@ -1881,7 +1956,7 @@ export function adminTransactionsToTypedFacts(
   if (plan.excluded.includes('admin') ||
       !plan.tools.some(tool => tool.name === 'admin.transactions')) return []
   if (read.status === 'unavailable') throw new Error('CAMPUS_ADMIN_FACTS_UNAVAILABLE')
-  if (read.status === 'not_accessible') return [{ type: 'admin_transactions',
+  if (read.status === 'not_accessible') return [{ type: 'admin_transactions', ...(plan.strictSource?{outcome:'denied' as const}:{}),
     source: 'official-admin-record', value: 'معاملات الإدارة غير متاحة من جلستك الحالية' }]
   const c = read.counts
   const fact = (value: string): CampusTypedFact =>
@@ -1937,7 +2012,7 @@ export function reviewsToTypedFacts(
   if (plan.excluded.includes('reviews') ||
       !plan.tools.some(tool => tool.name === 'reviews.status')) return []
   if (read.status === 'unavailable') throw new Error('CAMPUS_REVIEW_FACTS_UNAVAILABLE')
-  if (read.status === 'not_accessible') return [{ type: 'reviews_status',
+  if (read.status === 'not_accessible') return [{ type: 'reviews_status', ...(plan.strictSource?{outcome:'denied' as const}:{}),
     source: 'official-review-record', value: 'حالة المراجعات غير متاحة من جلستك الحالية' }]
   const fact = (value: string): CampusTypedFact =>
     ({ type: 'reviews_status', source: 'official-review-record', value })
@@ -1997,10 +2072,10 @@ export function directorCaseToTypedFacts(
   if (read.status === 'procedure') return [{ type: 'director_case', source: 'official-director-workflow',
     value: 'حجز الموعد ليس قرارًا. توصية الدكتور محمد تذهب للإدارة، وحتى الاعتماد لا يعني التنفيذ. التنفيذ لا يُعدّ مسجّلًا إلا بوجود إثبات رسمي على القرار؛ هذا الشرح لا يؤكد تنفيذ أي قضية بعينها.' }]
   if (read.status === 'unavailable') throw new Error('CAMPUS_DIRECTOR_CASE_UNAVAILABLE')
-  if (read.status === 'not_accessible') return [{ type: 'director_case',
+  if (read.status === 'not_accessible') return [{ type: 'director_case', ...(plan.strictSource?{outcome:'denied' as const}:{}),
     source: 'official-director-record',
     value: 'قضية الدكتور محمد غير متاحة من جلستك الحالية؛ المقابلة تحتاج حسابًا موثقًا وقضية موثقة سابقة في سجلك' }]
-  if (!read.cases.length) return [{ type: 'director_case',
+  if (!read.cases.length) return [{ type: 'director_case', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-director-record',
     value: 'لا تظهر في سجلك قضية مرفوضة أو عالقة موثقة تؤهلك لمقابلة الدكتور محمد الآن؛ قدّم طلبك الأصلي أولًا عند المكتب المختص، وبعد قرار مرفوض أو عالق موثق يصبح طلب المقابلة ممكنًا' }]
   const kindAr: Record<string, string> = {
@@ -2053,7 +2128,7 @@ export function libraryToTypedFacts(
   if (plan.excluded.includes('library') ||
       !plan.tools.some(tool => tool.name === 'library.search' || tool.name === 'library.explain')) return []
   if (read.status === 'unavailable') throw new Error('CAMPUS_LIBRARY_FACTS_UNAVAILABLE')
-  if (read.status === 'exam_locked') return [{ type: 'library_locked', source: 'official-library-record',
+  if (read.status === 'exam_locked') return [{ type: 'library_locked', ...(plan.strictSource?{outcome:'denied' as const}:{}), source: 'official-library-record',
     value: 'مساعدة المكتبة مقفلة أثناء امتحانك الجاري، فلا أبحث ولا أشرح حتى ينتهي الامتحان' }]
   const kindAr = { book: 'كتاب', unit: 'وحدة', guide: 'دليل' }
   const out: CampusTypedFact[] = read.items.map(item => ({
@@ -2066,7 +2141,7 @@ export function libraryToTypedFacts(
       (item.downloadable ? ' وقابل للتنزيل' : '') +
       (item.readable && item.excerpts?.length
         ? '؛ مقتطف مصرح: ' + item.excerpts.join(' … ') : '') }))
-  if (!out.length) out.push({ type: 'library_empty', source: 'official-library-record',
+  if (!out.length) out.push({ type: 'library_empty', ...(plan.strictSource?{outcome:'empty' as const}:{}), source: 'official-library-record',
     value: 'لا تظهر مادة مطابقة مسموحة في مكتبة المقر لهذا البحث' })
   if (read.truncated) out.push({ type: 'library_item', source: 'official-library-record',
     value: 'هذه النتائج الظاهرة فقط، وقد توجد مواد أخرى غير ظاهرة هنا' })
@@ -2711,59 +2786,18 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
       // real destination is an action button, never prose. An
       // approximate count («ما يقارب 0 طالب») is likewise invented —
       // known counts live inside the masked record facts.
-      const proseOnly = composed.replace(/\{\{F\d+\}\}/g, '')
-      if (/\[(?:رابط|link)[^\]]*\]|رابط لم يظهر|تمت المعالجة بواسطة|بواسطة ذكاء اصطناعي|ما يقارب|تقريبًا\s*[0-9٠-٩]|\b(?:DeepSeek|Gemini|Groq|Qwen|OpenRouter|APINEX|OpenAI|ChatGPT|Claude|Anthropic|Llama|Mistral)\b/i
-        .test(proseOnly)) { fail('invention_rejected', attempt); continue }
-      // Sound phrasing: never demand login from a signed-in asker, and
-      // never answer a visitor's general question with a login demand.
-      if (/(?:سجّ?ل|سجل|تسجيل) (?:الدخول|دخول)/.test(composed.replace(/\{\{F\d+\}\}/g, ''))) { fail('invention_rejected', attempt); continue }
-      // Identity is session-derived, never model-derived. Direct-address
-      // claims only, so legitimate talk about other people (admin on
-      // visitors/students, a student on their supervisor) still passes:
-      // a signed-in non-visitor is never «أنت زائر»/«بجلسة الزائر», and
-      // a registered visitor keeps their own visitor identity.
-      const identityProse = composed.replace(/\{\{F\d+\}\}/g, '')
-      if (signedIn && identityRole !== 'VISITOR' &&
-          /(?:أنت زائر|انت زائر|كـ?زائر|بجلسة الزائر|حسابك حساب زائر|حساب زائر)/.test(identityProse)) { fail('invention_rejected', attempt); continue }
-      // Started-study claims belong only to an active program. Guest,
-      // visitor, unverified, disabled, admin, supervisor and every
-      // non-active student state (pending/unpaid/rejected/waiting/
-      // graduated/expired, with no active program beside it) must never
-      // be phrased as studying now, at any desk.
-      const hasActiveProgram = identityPrograms.some(program => program.state === 'active')
-      if (identity && !hasActiveProgram &&
-          /(?:بدأت دراست|دراستك بدأت|وحداتك متاحة|امتحاناتك متاحة|محاضراتك متاحة|يمكنك دخول الوحدات|امتحانك القادم|محاضرتك القادمة|أنت طالب نشط|انت طالب نشط)/.test(identityProse)) { fail('invention_rejected', attempt); continue }
-      // And the reverse: an active asker with no graduated/waiting
-      // program beside it is never addressed as graduate or waiting.
-      if (identity && hasActiveProgram &&
-          !identityPrograms.some(program => program.state === 'GRADUATED') &&
-          /(?:أنت خريج|انت خريج|تخرجت من برنامجك)/.test(identityProse)) { fail('invention_rejected', attempt); continue }
-      if (identity && hasActiveProgram &&
-          !identityPrograms.some(program => program.state === 'waiting') &&
-          /(?:أنت منتظر|انت منتظر|منتظر إطلاق دفعة)/.test(identityProse)) { fail('invention_rejected', attempt); continue }
-      // Ambiguous lesson: phrasing must ask which unit, never explain one.
-      if (reply.intent === 'lesson' && !libraryFacts.length && !libraryExcluded && !/أي وحدة|حدّد|حدد|اختر/.test(composed)) { fail('invention_rejected', attempt); continue }
-      if (/(?:معك|أنا|انا|هنا)\s+(?:موظف|مسؤول|مستشار|مشرف|مرشد|مدير|مكتب|قسم|محاضر)/.test(composed)) { fail('invention_rejected', attempt); continue }
+      const checkedProse=validateCampusMaskedProse(composed,{
+        signedIn,identityRole,hasIdentity:!!identity,identityPrograms,privateValues,wide,
+        sourcedText:catalog+' '+topic,
+        requireLessonClarification:reply.intent==='lesson'&&!libraryFacts.length&&!libraryExcluded,
+      })
+      if(!checkedProse.valid){fail('invention_rejected',attempt);continue}
       if (required.some(token => !composed.includes(token))) { fail('token_rejected', attempt); continue }
       const withoutTokens = composed.replace(/\{\{F\d+\}\}/g, '')
-      // Check only generated prose. A payment or admission decision may
-      // appear verbatim in a trusted record restored below.
-      const normalizedProse = withoutTokens.normalize('NFKC').replace(/[\p{M}\p{Cf}ـ]/gu, '')
-      if (unsafe.test(normalizedProse)) { fail('invention_rejected', attempt); continue }
       const tokens = composed.match(/\{\{F\d+\}\}/g) ?? []
       if (!/\p{L}/u.test(withoutTokens) || tokens.length < required.length || tokens.length > values.size ||
           new Set(tokens).size !== tokens.length || tokens.some(token => !values.has(token))) { fail('token_rejected', attempt); continue }
-      // Meaning check, not style: generated prose may not introduce a number,
-      // private value or link that is absent from the typed facts/catalog.
-      const digitValue = (raw: string) => Number(raw.replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
-        .replace(/[۰-۹]/g, d => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))))
-      const withoutEnumeration = normalizedProse.replace(
-        /(^|\n|\s)\(?([0-9٠-٩۰-۹]{1,2})[).\-–:]\s+/g,
-        (whole, before: string, num: string) => digitValue(num) <= 10 ? before : whole)
-      const proseNumbers = withoutEnumeration.match(/[0-9٠-٩۰-۹]+(?:[.,][0-9٠-٩۰-۹]+)?/g) ?? []
-      const sourcedNumbers = new Set((catalog + ' ' + topic).match(/[0-9٠-٩۰-۹]+(?:[.,][0-9٠-٩۰-۹]+)?/g) ?? [])
-      if (!wide && proseNumbers.some(n => !sourcedNumbers.has(n))) { fail('invention_rejected', attempt); continue }
-      if (privateValues.some(v => normalizedProse.includes(v.normalize('NFKC')))) { fail('invention_rejected', attempt); continue }
+      const {proseNumbers}=checkedProse
       if (cardCandidates && !tokens.length) {
         if (/[؟?]$/.test(composed.trim()) && composed.length<=180 && !proseNumbers.length)
           return {...reply, source:'ai',outcome:'clarify' as const,answer:composed,actions:[]}
@@ -2800,6 +2834,129 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
   } finally {
     clearTimeout(timer)
   }
+}
+
+/** An ordered, already authorized clause. Only the server supplies the
+ * outcome, facts and official service actions. No provider can set them. */
+export type CampusVerifiedClause={
+  index:number
+  question:string
+  outcome:CampusReplyOutcome
+  facts:readonly CampusTypedFact[]
+  actions:readonly {href:string;label:string}[]
+  identityPrograms:readonly {state?:string|null}[]
+}
+export async function composeCampusVerifiedClauses(
+  query:Question,clauses:readonly CampusVerifiedClause[],options:{
+    askerRole:string|null;privateValues:readonly string[];deadlineMs:number
+  }
+):Promise<{source:'ai'|'records';parts:CampusReplyPart[];answer:string;outcome:CampusReplyOutcome;failureReason?:CampusReplyFailure}>{
+  const ordered=[...clauses].sort((a,b)=>a.index-b.index)
+  if(ordered.length<1||ordered.length>CAMPUS_REPLY_PARTS_LIMIT||
+    new Set(ordered.map(c=>c.index)).size!==ordered.length||
+    ordered.some(c=>!Number.isInteger(c.index)||c.index<1||c.index>CAMPUS_REPLY_PARTS_LIMIT))
+    throw Error('INVALID_CAMPUS_VERIFIED_CLAUSES')
+  const absent:Record<Exclude<CampusReplyOutcome,'answer'>,string>={
+    clarify:'حدّد المعلومة أو البرنامج المقصود بهذا الجزء حتى أقرأ سجله الصحيح.',
+    denied:'هذه المعلومة غير متاحة ضمن صلاحيات حسابك.',
+    empty:'لا يظهر سجل مؤكد لهذا الجزء.',
+    unavailable:'تعذّرت قراءة المصدر الرسمي لهذا الجزء الآن. أعد المحاولة بعد قليل.',
+    confirmation_required:'افتح الخدمة الرسمية وراجع الإجراء وأكّده بنفسك.',
+  }
+  const formulationFailure='تعذّرت صياغة جواب الذكاء لهذا الجزء الآن. أعد المحاولة بعد قليل.'
+  const values=new Map<string,string>()
+  const byIndex=new Map(ordered.map(clause=>[clause.index,clause]))
+  const specs:CampusClauseSlots[]=[]
+  const nonce=randomUUID().replace(/-/g,'').slice(0,20)
+  const promptParts:string[]=[]
+  const parts=new Map<number,CampusReplyPart>()
+  for(const clause of ordered){
+    if(clause.outcome!=='answer'||!clause.facts.length){
+      const outcome=clause.outcome==='answer'?'unavailable':clause.outcome
+      const messages=clause.facts.filter(f=>f.outcome===outcome && !!f.value.trim()).map(f=>f.value.trim())
+      parts.set(clause.index,{index:clause.index,outcome,answer:messages.join('؛ ')||absent[outcome],
+        ...(outcome==='confirmation_required'?{actions:[...clause.actions]}:{})})
+      continue
+    }
+    // Only answerable facts get slots. A source outage/denial never
+    // becomes model context even when another clause is answerable.
+    const available=clause.facts.filter(f=>(!f.outcome||f.outcome==='answer')&&!!f.value.trim())
+    const tokens:string[]=[]
+    const masked:string[]=[]
+    for(const fact of available){
+      const token='{{F'+(values.size+1)+'}}'
+      values.set(token,fact.value)
+      tokens.push(token)
+      // Fact labels are server-owned fixed metadata, but enforce a
+      // narrow alphabet at this boundary as defense in depth.
+      masked.push('حقيقة '+(/^[a-z_]{1,80}$/.test(fact.type)?fact.type:'official_fact')+': '+token)
+    }
+    if(!tokens.length){
+      parts.set(clause.index,{index:clause.index,outcome:'unavailable',answer:absent.unavailable})
+      continue
+    }
+    const language=projectCampusLanguage(clause.question,options.privateValues)
+    if(language.overflow||language.parts.some(part=>part.symbols.includes('PROTECTED'))){
+      parts.set(clause.index,{index:clause.index,outcome:'clarify',answer:absent.clarify})
+      continue
+    }
+    specs.push({index:clause.index,allowed:tokens,required:tokens})
+    promptParts.push([campusClauseFrame(nonce,clause.index),JSON.stringify(language),...masked,campusClauseFrame(nonce,clause.index,true)].join('\n'))
+  }
+  let failureReason:CampusReplyFailure|undefined
+  if(specs.length){
+    let composed=''
+    try{
+      if(Date.now()>=options.deadlineMs)throw Error('CAMPUS_DEADLINE')
+      const {textAiComplete}=await import('./text-ai')
+      const office=directory.find(p=>p.id===query.desk)
+      if(!office)throw Error('CAMPUS_OFFICE_INVALID')
+      let timer:ReturnType<typeof setTimeout>|undefined
+      try{
+        composed=(await Promise.race([
+          textAiComplete({
+            system:[
+              'أنت موظف أكاديمية في مكتب '+office.role+'. '+responsibilities[query.desk],
+              'صياغة طبيعية مختصرة لكل جزء من السؤال، من الحقائق الرسمية المقنعة فقط.',
+              'أعد كل إطار بالترتيب، بعلامة فتح وإغلاق مطابقة على سطر منفصل، ولا تكتب خارج الإطارات.',
+              'استخدم كل رمز في إطاره مرة واحدة فقط. لا تنقل رمزًا بين الأجزاء، ولا تشير لإجابة جزء آخر.',
+              'لا تخمّن كلام UNKNOWN أو اسمًا أو رقمًا أو حالة أو رابطًا أو تنفيذ إجراء. لا تعرض مقدمات أو أسماء مزودين.',
+              'دور الجلسة الموثق: '+(options.askerRole??'GUEST')+'. اكتب جوابًا مستقلًا لكل جزء.',
+            ].join('\n'),
+            history:[{role:'user',text:promptParts.join('\n')}],
+            purpose:'CHAT',taskLevel:'GENERAL',preserveDbSettingsConnectionError:true,
+            temperature:0.2,maxOutputTokens:Math.min(2400,Math.max(600,specs.length*180)),deadlineMs:options.deadlineMs,
+          }),
+          new Promise<string>((_,reject)=>{timer=setTimeout(()=>reject(Error('CAMPUS_DEADLINE')),Math.max(0,options.deadlineMs-Date.now()))}),
+        ])).trim()
+      }finally{clearTimeout(timer)}
+    }catch(error){failureReason=providerFailure(error,options.deadlineMs)}
+    const checked=verifyCampusClausePhrasing(composed,nonce,specs,(text,spec)=>{
+      const clause=byIndex.get(spec.index)!
+      const prose=text.replace(/\{\{F\d+\}\}/g,'')
+      if(text.length>1600||!/\p{L}/u.test(prose)||
+        /شرح إضافي|من إدارة المكتب|كما سبق|كما ذكرت|كما قلنا|الجزء (?:السابق|التالي|الأول|الثاني)|انظر (?:أعلاه|أدناه)/.test(prose))return false
+      return validateCampusMaskedProse(text,{
+        signedIn:!!options.askerRole&&options.askerRole!=='GUEST',identityRole:options.askerRole,
+        hasIdentity:true,identityPrograms:clause.identityPrograms,privateValues:options.privateValues,
+        wide:false,sourcedText:'',requireLessonClarification:false,
+      }).valid
+    })
+    for(const part of checked){
+      const clause=byIndex.get(part.index)!
+      parts.set(part.index,part.outcome==='answer'
+        ? {index:part.index,outcome:'answer',answer:[part.maskedText.replace(/\{\{F\d+\}\}/g,token=>values.get(token)!),...clause.facts.filter(f=>f.outcome&&f.outcome!=='answer').map(f=>f.value)].join('؛ '),actions:[...clause.actions]}
+        : {index:part.index,outcome:'unavailable',answer:[formulationFailure,...clause.facts.filter(f=>f.outcome&&f.outcome!=='answer').map(f=>f.value)].join('؛ '),actions:[...clause.actions]})
+      if(part.outcome!=='answer')failureReason??='token_rejected'
+    }
+    if(failureReason)logCampusReplyFailure(failureReason)
+  }
+  const result=ordered.map(clause=>parts.get(clause.index)!)
+  const source=result.some(p=>p.outcome==='answer')?'ai':'records'
+  const outcome:CampusReplyOutcome=source==='ai'?'answer':result.some(p=>p.outcome==='unavailable')?'unavailable':
+    result.some(p=>p.outcome==='clarify')?'clarify':result.some(p=>p.outcome==='denied')?'denied':
+    result.some(p=>p.outcome==='confirmation_required')?'confirmation_required':'empty'
+  return {source,parts:result,answer:result.map(p=>p.answer).join('\n'),outcome,...(failureReason?{failureReason}:{})}
 }
 
 // Back-compat name: same single-owner composer, no appended explanation.

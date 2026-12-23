@@ -1,3 +1,5 @@
+import type {CampusBoundScope} from '@/lib/campus-read-binding'
+import {campusStudentScopeAllows,campusAdmissionIdWhere,campusBoundPaymentOwnerWhere} from '@/lib/campus-record-scope'
 import { getCurrentUser } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { isVerifiedStudent, studentAdmissionOwnershipWhere, studentPaymentOwnershipWhere } from '@/lib/student-record-ownership'
@@ -26,13 +28,15 @@ export type CampusScholarshipRead =
  * Coverage, when requested, reads the same approved admission and ledger;
  * never infer a future term or another programme from a partial waiver.
  */
-export async function readCampusScholarshipFacts(programId?: string, includeCoverage = false): Promise<CampusScholarshipRead> {
+export async function readCampusScholarshipFacts(programId?: string, includeCoverage = false, boundScope?:CampusBoundScope): Promise<CampusScholarshipRead> {
   if (programId !== undefined && !/^[a-zA-Z0-9_-]{1,120}$/.test(programId)) return { status: 'not_accessible' }
   try {
     const user = await getCurrentUser()
     if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) return { status: 'not_accessible' }
+    if(!campusStudentScopeAllows(boundScope,user,programId))return {status:'not_accessible'}
+    if(boundScope?.kind==='programme'&&!boundScope.admissionIds.length)return {status:'not_accessible'}
     const admissions = await db.admissionApplication.findMany({
-      where: { ...studentAdmissionOwnershipWhere(user), ...(programId ? { programId } : {}) },
+      where: { ...studentAdmissionOwnershipWhere(user), ...campusAdmissionIdWhere(boundScope), ...(programId ? { programId } : {}) },
       select: { id: true, programId: true, program: true, ...(includeCoverage ? {scholarshipFull:true} : {}) },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: APPLICATION_LIMIT + 1,
     })
@@ -52,7 +56,7 @@ export async function readCampusScholarshipFacts(programId?: string, includeCove
           purpose: { in: ['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT'] },
           waiverStatus: { in: [...visibleWaiverStatuses] },
           AND: [
-            studentPaymentOwnershipWhere(user), excludeTrainerPayments,
+            studentPaymentOwnershipWhere(user), excludeTrainerPayments, ...(boundScope?[campusBoundPaymentOwnerWhere(boundScope,user,programId)]:[]),
             { OR: [{ userId: null }, { userId: user.id }] },
             { OR: [{ enrollmentId: null }, { enrollment: { is: { userId: user.id, ...(programId ? { programId } : {}) } } }] },
             { NOT: { refundClaim: { is: { refundRequest: { is: { status: 'PAID' } } } } } },
@@ -96,7 +100,7 @@ export async function readCampusScholarshipFacts(programId?: string, includeCove
         try {
           // Reuse the platform's balance, not a parallel tuition formula.
           const {getStudentTuitionPlan}=await import('@/lib/tuition-installments')
-          const plan=await getStudentTuitionPlan(user.id,selectedId)
+          const plan=await getStudentTuitionPlan(user.id,selectedId,boundScope?{scope:boundScope,email:user.email.trim().toLowerCase()}:undefined)
           const owner=plan ? byAdmission.get(plan.admissionId) : undefined
           if (!owner || owner.programId!==selectedId || typeof owner.scholarshipFull!=='boolean') coverage={state:'unavailable'}
           else {

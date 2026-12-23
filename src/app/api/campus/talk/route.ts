@@ -1,3 +1,8 @@
+import {planCampusOrderedRequest} from '@/lib/campus-ordered-request'
+import {executeCampusClauseReads} from '@/lib/campus-clause-executor'
+import {campusBoundActorMatches,type CampusReadBinding,type CampusBoundScope} from '@/lib/campus-read-binding'
+import {composeCampusVerifiedClauses,type CampusTypedFact,type CampusVerifiedClause} from '@/lib/campus-agent'
+import {answerCampusQuestion} from '@/lib/campus-talk'
 import { campusSupportTarget } from '@/lib/campus-support-target'
 import { privateCampusProgramConflict, publicGrantProgramTargets } from '@/lib/campus-program-targets'
 import { passwordRecoverySteps, registrationStepsFor } from '@/lib/campus-procedures'
@@ -44,6 +49,7 @@ export async function POST(request: NextRequest) {
   const limited = await campusRateLimitResponse(request, 'talk', headers)
   if (limited) return limited
 
+  let orderedRegistry:{dispose():void}|undefined
   try {
     const voice=body.voice===true?await import('@/lib/campus-access').then(m=>m.voicePermission()):null
     if (body.voice === true) {
@@ -57,13 +63,21 @@ export async function POST(request: NextRequest) {
     const history = !ambiguousFollowUp && Array.isArray(body.history)
       ? body.history.filter((h: unknown): h is string => typeof h === 'string' && !!h.trim() && h.length <= 500).slice(-10)
       : undefined
-    const { context, reply: baseReply } = await supervisorRecords(request,query,previous)
+    let readBinding:CampusReadBinding|undefined
+    // Capture metadata only for a possible multi-part question.
+    const possibleCompound=campusRequestParts(query.question).length>1||/\s+و\S|\s+(?:ما بدي|بدون|بلا)\s/.test(query.question)
+    const { context, reply: baseReply } = await supervisorRecords(request,query,previous,
+      possibleCompound?binding=>{readBinding=binding}:undefined)
     if (!baseReply) {
       return NextResponse.json({ error: 'هذا البرنامج غير متاح في جلستك. حدّث المقر واختر برنامجًا من القائمة.' }, { status: 403, headers })
     }
     const antecedent = previous ?? history?.at(-1)
     const requestPlan = campusRequestPlan(query.question, antecedent)
-    if(privateCampusProgramConflict(query.question,context,query.programId))
+    const orderedPlan=possibleCompound?planCampusOrderedRequest(query,context,readBinding,deadlineMs):undefined
+    if(orderedPlan?.overflow)return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
+      answer:'قسّم سؤالك إلى عدد أقل من الأجزاء حتى أتحقق من كل مصدر دون إسقاط شيء.',actions:[]},{headers})
+    if(orderedPlan&&!orderedPlan.overflow)orderedRegistry=orderedPlan.registry
+    if(!orderedPlan&&privateCampusProgramConflict(query.question,context,query.programId))
       return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
         answer:'البرنامج المقصود في كلامك مختلف عن البرنامج المختار أو يشير لأكثر من برنامج. حدّد البرنامج من القائمة حتى أقرأ سجله الصحيح دون خلط.',actions:[]},{headers})
     // No substantive topic means no authority to choose a ledger or
@@ -99,7 +113,7 @@ export async function POST(request: NextRequest) {
           outcome:'unavailable', answer:'تعذّر التحقق من موعد إطلاق دفعتك من السجل الرسمي الآن. أعد المحاولة بعد قليل.', actions:[] }, { headers })
       }
     }
-    const financeFocus = context.role === 'STUDENT' &&
+    const financeFocus = !orderedPlan && context.role === 'STUDENT' &&
       (query.programId ? context.programs.some(program => program.id === query.programId) : true)
         ? campusFinanceFocus(query.question, previous ?? history?.at(-1), query.desk === 'finance-scholarships')
         : undefined
@@ -180,6 +194,648 @@ export async function POST(request: NextRequest) {
     if (safeLanguage?.parts.length && safeLanguage.parts.every(part=>part.symbols.includes('PROTECTED')))
       return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
         answer:'لخصوصيتك لا تكتب رقمًا شخصيًا أو بيانات دخول هنا. حدّد المعلومة التي تريد معرفتها من سجلك فقط.',actions:[]},{headers})
+    // The official reader implementation has a single owner. Each invocation
+    // receives its own question, target metadata and action accumulator; a
+    // compound request must never mutate a sibling's question or actions.
+    type OfficialReadEffects = {
+      agendaReadFailed:boolean
+      financeAccessDenied:boolean
+      displayedExams:typeof displayedExams
+    }
+    const readEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
+    function officialToolReader(args:{
+      query:NonNullable<typeof query>;reply:NonNullable<typeof reply>;financeFocus:typeof financeFocus
+      directorInquiry:typeof directorInquiry;focusedStaffInvoices:typeof focusedStaffInvoices
+      staffInvoiceCompanion:typeof staffInvoiceCompanion;supportTarget:typeof supportTarget
+      previous:typeof previous;history:typeof history;procedureActions:typeof procedureActions
+      effects:OfficialReadEffects;boundScope?:CampusBoundScope
+    }):import('@/lib/campus-agent').CampusToolExecutor {
+      const {query,reply,financeFocus,directorInquiry,focusedStaffInvoices,staffInvoiceCompanion,supportTarget,
+        previous,history,procedureActions,effects,boundScope}=args
+      return async plan => {
+      const requested = plan.request?.clauses ?? []
+      const positiveQuestion = campusRequestParts(query.question).filter(part=>!campusIsRefusal(part)).join(' ')
+      const invoiceWithoutPlan = requested.some(clause => clause.operation === 'invoice') &&
+        !/(?:خط[ةه] (?:ال)?رسوم|باقي (?:علي )?من الرسوم|تقسيط|أقساط|اقساط)/.test(positiveQuestion)
+      const accessGuide = requested.some(clause => clause.operation === 'access-guidance') &&
+        plan.tools.some(tool => tool.name === 'support.access_help')
+      const applicationGuide = requested.some(clause => clause.operation === 'application-guidance') &&
+        plan.tools.some(tool => tool.name === 'admissions.application_help')
+      procedureActions.push(...officialProcedureActions(accessGuide, applicationGuide, context.role))
+      const procedureFacts = [
+        ...(accessGuide ? [{ type: 'support_access_help', source: 'official-account-procedure',
+          value: passwordRecoverySteps }] : []),
+        ...(applicationGuide ? [{ type: 'admission_help', source: 'official-admission-procedure',
+          value: registrationStepsFor(Boolean(context.role && !['GUEST', 'UNVERIFIED', 'DISABLED'].includes(context.role))) }] : []),
+      ]
+      // These are the existing public grant cards from the platform
+      // context, never an estimate from the program catalogue or a
+      // personal waiver. Preserve a partially unreadable source.
+      const wantsPublicGrants = (serverFirst || requested.some(clause => clause.operation === 'offers')) &&
+        plan.tools.some(tool => tool.name === 'scholarships.offers')
+      const publicGrantFacts = wantsPublicGrants ? (() => {
+        const grantFact = (value: string) => ({
+          type: 'scholarship_offer', source: 'official-public-scholarships', value,
+        })
+        const {targets,unresolved}=publicGrantProgramTargets(query.question,context,query.programId)
+        const targetIds=new Set(targets.map(p=>p.id))
+        if(unresolved&&!targets.length)return [{...grantFact('حدّد اسم البرنامج في الدليل الرسمي حتى أتحقق من منح البرنامج المقصود.'),outcome:'clarify' as const}]
+        const open = context.cards.filter(card => card.label === 'مراجعة المنحة' &&
+          card.href.startsWith('/apply?program=') && (targetIds.size ? Boolean(card.programId&&targetIds.has(card.programId)) : !query.programId || card.programId === query.programId))
+        if(targets.length>8)return [{...grantFact('حدّد عددًا أقل من البرامج حتى أعرض منح كل برنامج دون إسقاط أي منها.'),outcome:'clarify' as const}]
+        const perTarget=Math.max(1,Math.floor(8/Math.max(1,targets.length)))
+        const visible=targets.length?targets.flatMap(target=>open.filter(card=>card.programId===target.id).slice(0,perTarget)):open.slice(0,8)
+        const facts:CampusTypedFact[] = visible.map(card => grantFact(card.title + ' — ' + card.detail))
+        if(context.grantStatus==='verified')for(const target of targets)
+          if(!open.some(card=>card.programId===target.id)) facts.push({...grantFact('لا تظهر منح عامة متاحة لبرنامج «'+target.title+'» حاليًا.'),...(plan.strictSource?{outcome:'empty'}:{})})
+        if (context.grantStatus === 'unverified' || !context.grantStatus)
+          facts.push({...grantFact('تعذّر التحقق من كل المنح المتاحة حاليًا.'),...(plan.strictSource?{outcome:'unavailable'}:{})})
+        else if (context.grantStatus === 'disabled')
+          facts.push({...grantFact('قائمة المنح العامة غير مفعّلة حاليًا.'),...(plan.strictSource?{outcome:'unavailable'}:{})})
+        else if (!open.length&&!targets.length) facts.push({...grantFact('لا تظهر منح عامة متاحة في النطاق المختار حاليًا.'),...(plan.strictSource?{outcome:'empty'}:{})})
+        if (open.length > visible.length) facts.push(grantFact('هذه بعض المنح المتاحة، وليس القائمة كاملة.'))
+        return [...facts,...(unresolved?[{...grantFact('حدّد اسم البرنامج الآخر في الدليل الرسمي حتى أتحقق من منحه بصورة مستقلة.'),outcome:'clarify' as const}]:[])]
+      })() : []
+      const todayFacts = plan.tools.some(tool => tool.name === 'today.tasks')
+        ? await import('@/lib/campus-today-dialogue').then(({agendaFacts,agendaUsesProgramme}) => {
+            const scoped = agendaUsesProgramme(query.question, previous ? [previous] : history)
+            if (scoped && !query.programId) return [{type:'today_program_required',source:'campus-today',
+              value:'حدّد البرنامج في المقر حتى أقدر أعرض تذكيراته لحاله.'}]
+            return agendaFacts(async () => (await import('@/app/api/campus/today/route')).GET(request),
+              scoped ? query.programId : undefined)
+          })
+          .catch(error => {
+            // A missing agenda must not hide a separately authorized answer.
+            if (!plan.tools.some(tool => tool.name !== 'today.tasks')) throw error
+            effects.agendaReadFailed = true
+            return [{type:'today_unavailable', source:'campus-today',
+              value:'تعذّرت قراءة مهام اليوم، فلا أستطيع تأكيد وجود تذكيرات أو عدمها الآن.'}]
+          })
+        : []
+      const adapter = financeFocus || focusedStaffInvoices || directorInquiry ||
+        (plan.strictSource&&!plan.tools.every(tool=>tool.name==='account.context')) ? [] : typedFactsFromAuthorizedReply(reply, plan)
+      const wantsExams = !!query.programId && !plan.excluded.includes('exams') &&
+        plan.tools.some(tool => tool.name.startsWith('exams.'))
+      const wantsSupport = !plan.excluded.includes('support') &&
+        plan.tools.some(tool => tool.name === 'support.status')
+      const wantsFinance = !plan.excluded.includes('finance') &&
+        plan.tools.some(tool => tool.name === 'finance.invoices')
+      const wantsAdmissions = !plan.excluded.includes('admissions') &&
+        plan.tools.some(tool => tool.name === 'admissions.status')
+      const wantsCohortLaunch = !plan.excluded.includes('admissions') &&
+        plan.tools.some(tool => tool.name === 'admissions.cohort_launch')
+      const wantsCatalog = !plan.excluded.includes('programs') &&
+        !plan.excluded.includes('programs.catalog') &&
+        plan.tools.some(tool => tool.name === 'programs.catalog')
+      const wantsAssignments = !plan.excluded.includes('assignments') &&
+        plan.tools.some(tool => tool.name === 'assignments.list')
+      const wantsCertificates = !plan.excluded.includes('certificates') &&
+        plan.tools.some(tool => tool.name === 'certificates.status')
+      const wantsTraining = plan.tools.some(tool=>tool.name==='training.plan') && !plan.excluded.includes('training')
+      const wantsTranscript = plan.tools.some(tool=>tool.name==='academic-record.transcript') && !plan.excluded.includes('academic-record')
+      const wantsStudy = !plan.excluded.includes('program') &&
+        plan.tools.some(tool => tool.name === 'program.progress' || tool.name === 'program.units')
+      const wantsInstallments = !plan.excluded.includes('finance') &&
+        plan.tools.some(tool => tool.name === 'finance.installments')
+      const wantsScholarships = !plan.excluded.includes('scholarships') &&
+        plan.tools.some(tool => tool.name === 'scholarships.status')
+      const wantsSupervision = !plan.excluded.includes('supervisor') &&
+        plan.tools.some(tool => tool.name === 'supervisor.notes')
+      const wantsLectures = !plan.excluded.includes('lectures') &&
+        plan.tools.some(tool => tool.name === 'lectures.schedule')
+      const wantsMeetings = !plan.excluded.includes('meetings') &&
+        plan.tools.some(tool => tool.name === 'meetings.schedule')
+      const wantsThesis = !plan.excluded.includes('thesis') &&
+        plan.tools.some(tool => tool.name === 'thesis.status')
+      const wantsSupervisorStudents = !plan.excluded.includes('supervisor') &&
+        !plan.excluded.includes('supervisor.students') &&
+        plan.tools.some(tool => tool.name === 'supervisor.students')
+      const wantsAdmin = !plan.excluded.includes('admin') &&
+        plan.tools.some(tool => tool.name === 'admin.transactions')
+      const wantsReviews = !plan.excluded.includes('reviews') &&
+        plan.tools.some(tool => tool.name === 'reviews.status')
+      const wantsDirectorCase = !plan.excluded.includes('director') &&
+        plan.tools.some(tool => tool.name === 'director.case')
+      const wantsLibrary = !plan.excluded.includes('library') &&
+        plan.tools.some(tool => tool.name === 'library.search' || tool.name === 'library.explain')
+      // Official typed sources replace their adapter lines; other
+      // domains keep the authorized-reply adapter until their
+      // tools land. Support and finance read the session only,
+      // after the plan, and their private values stay behind
+      // fact tokens.
+      const cohortOnly = wantsCohortLaunch && plan.tools.every(tool => tool.name === 'admissions.cohort_launch')
+      let base = cohortOnly ? [] : adapter.filter(fact =>
+        !(wantsExams && /^(exam_|appeal_)/.test(fact.type)) &&
+        !(wantsSupport && fact.type === 'support_status') &&
+        !(wantsFinance && fact.type === 'invoice') &&
+        !((wantsAdmissions || wantsCohortLaunch) && fact.type === 'admission_status') &&
+        !(wantsAssignments && fact.type === 'assignment_status') &&
+        !(wantsCertificates && fact.type === 'certificate_status') &&
+        !(wantsStudy && (fact.type === 'program_progress' || fact.type === 'program_units')) &&
+        !(wantsSupervision && fact.type === 'supervisor_notes') &&
+        !(wantsLectures && fact.type === 'lecture_schedule') &&
+        !(wantsMeetings && fact.type === 'meeting_schedule') &&
+        !(wantsInstallments && fact.type === 'installment_status') &&
+        !(wantsCatalog && fact.type === 'authorized_record') &&
+        !(wantsPublicGrants && fact.type === 'scholarship_offer'))
+      if(wantsSupport&&(supportTarget.kind==='specific'||supportTarget.kind==='clarify'))
+        base=base.filter(fact=>fact.type!=='authorized_record'&&fact.type!=='support_status')
+      const supportFacts = wantsSupport
+        ? await readCampusFactSection('support', async () => {
+            if(supportTarget.kind==='specific'||supportTarget.kind==='clarify'){
+              const {readCampusSupportTicketFacts,supportTicketFactsToTypedFacts}=await import('@/lib/campus-support-ticket-facts')
+              return supportTicketFactsToTypedFacts(supportTarget.kind==='clarify'?{status:'clarify'}:await readCampusSupportTicketFacts(supportTarget))
+            }
+            return supportFactsToTypedFacts(await import('@/lib/campus-support-facts').then(m=>m.readCampusSupportFacts()),plan)
+          })
+        : []
+      const financeRead = wantsFinance
+        ? await safeCampusSourceResult(() => import('@/lib/campus-finance-facts')
+            .then(m => m.readCampusFinanceFacts(query.programId,boundScope)))
+        : null
+      effects.financeAccessDenied ||= financeRead?.status === 'not_accessible'
+      const financeFacts = financeRead?.status === 'ok' && financeFocus === 'due-date'
+        ? [{ type: 'invoice_status', source: 'official-finance-record',
+            value: 'موعد استحقاق مؤكد غير متاح في سجل الفواتير المعروض؛ لا أقدر أحدّد مبلغًا مستحقًا اليوم من هذا السجل' }]
+        : financeFocus === 'plan' && financeRead?.status === 'ok'
+          ? []
+          : financeRead ? financeFactsToTypedFacts(financeRead, plan) : []
+      // A failed official read must not erase the authorized
+      // context card already read for this same session/program:
+      // keep it beside the honest unreadable line. A denied read
+      // (not_accessible) restores nothing.
+      if (financeRead?.status === 'unavailable') {
+        base = [...base, ...adapter.filter(fact => fact.type === 'invoice')]
+      }
+      const admissionFacts = wantsAdmissions
+        ? await readCampusFactSection('admissions', async () => admissionFactsToTypedFacts(
+            await import('@/lib/campus-admission-facts')
+              .then(m => m.readCampusAdmissionFacts(query.programId,boundScope)), plan))
+        : []
+      // Public catalogue only, after the plan: no session, no
+      // application record, and titles stay behind fact tokens.
+      // Published general admission requirements ride along so a
+      // conditions question answers from the same official read;
+      // they never decide the asker's eligibility. Titles the
+      // asker explicitly named are extracted locally and target
+      // the public offerings before the catalogue limit, and a
+      // degree named with no specialization passes its category
+      // for the same pre-limit filter; a generic question
+      // extracts neither and keeps the open list.
+      const cohortFacts = wantsCohortLaunch ? [campusCohortLaunchFact(context, query.programId)] : []
+      const catalogFocus = wantsCatalog && !boundScope?.programId ? catalogFocusTitles(query.question) : []
+      const catalogCategories = wantsCatalog && !boundScope?.programId ? catalogFocusCategories(query.question) : []
+      const catalogFacts = wantsCatalog
+        ? await readCampusFactSection('catalog', async () => catalogFactsToTypedFacts(
+            await import('@/lib/campus-catalog-facts')
+              .then(m => m.readCampusCatalogFacts(
+                { includeAdmissionRequirements: true,...(boundScope?.kind==='public'&&boundScope.programId?{focusProgramId:boundScope.programId}:{}),
+                  ...(catalogFocus.length ? { focusTitles: catalogFocus } : {}),
+                  ...(catalogCategories.length ? { focusCategories: catalogCategories } : {}) })), plan))
+        : []
+      const assignmentFacts = wantsAssignments
+        ? await readCampusFactSection('assignments', async () => assignmentFactsToTypedFacts(
+            await import('@/lib/campus-assignment-facts')
+              .then(m => m.readCampusAssignmentFacts(query.programId)), plan))
+        : []
+      const certificateFacts = wantsCertificates
+        ? await readCampusFactSection('certificates', async () => certificateFactsToTypedFacts(
+            await import('@/lib/campus-certificate-facts')
+              .then(m => m.readCampusCertificateFacts(query.programId)), plan))
+        : []
+      // One study read serves both tools; unit titles are read
+      // only when the plan actually asked for units. Installments
+      // replace only the old installment adapter lines, so a
+      // compound invoice question keeps its invoice facts.
+      const studyFacts = wantsStudy
+        ? await readCampusFactSection('study', async () => studyFactsToTypedFacts(
+            await import('@/lib/campus-study-facts')
+              .then(m => m.readCampusStudyFacts(query.programId,
+                plan.tools.some(tool => tool.name === 'program.units'),boundScope)), plan))
+        : []
+      const installmentRead = wantsInstallments
+        ? await safeCampusSourceResult(() => import('@/lib/campus-installment-facts')
+            .then(m => m.readCampusInstallmentFacts(query.programId,boundScope)))
+        : null
+      effects.financeAccessDenied ||= installmentRead?.status === 'not_accessible'
+      const installmentFacts = installmentRead?.status === 'unavailable'
+        ? [{ type: 'installment_status', ...(plan.strictSource?{outcome:'unavailable' as const}:{}), source: 'official-installment-record',
+            value: 'تعذّرت قراءة طلبات التقسيط حاليًا، فلا أستطيع تأكيد وجودها أو عدمه من السجل الآن' }]
+        : installmentRead ? installmentFactsToTypedFacts(installmentRead, plan) : []
+      if (installmentRead?.status === 'unavailable') {
+        base = [...base, ...adapter.filter(fact => fact.type === 'installment_status')]
+      }
+      // Tuition-plan summary from the same session context the
+      // portal reads (الملك's context card): a waiting student
+      // with no invoice issued yet still has a plan record
+      // (due/paid/remaining), and the finance answer must carry
+      // it instead of reading as an empty visitor session. The
+      // card is only read for a verified student session and
+      // only its balance segment becomes a fact, behind the
+      // same fact tokens as every private value.
+      // An explicit denial wins over older context and temporary
+      // failures in either financial source. Keep independently
+      // authorized typed facts, not legacy/unclassified card prose.
+      const noVerifiedInvoice = financeRead?.status === 'ok' &&
+        !financeRead.truncated && !financeRead.invoices.length
+      const planPaymentFallback = financeFocus === 'payment-status' && noVerifiedInvoice
+      const overviewPlanFallback = financeFocus === 'invoice-overview' && noVerifiedInvoice
+      const needsFocusedPlan = financeFocus === 'plan' || financeFocus === 'invoice-and-plan' ||
+        planPaymentFallback || overviewPlanFallback
+      const tuitionPlanFacts = !effects.financeAccessDenied &&
+        (!financeFocus || needsFocusedPlan) &&
+        (!invoiceWithoutPlan || needsFocusedPlan) &&
+        (wantsFinance || wantsInstallments) && context.role === 'STUDENT'
+        ? boundScope ? await (async()=>{
+              const {getCurrentUser}=await import('@/lib/auth')
+              const user=await getCurrentUser()
+              if(!campusBoundActorMatches(boundScope,user)||!user)return [{type:'tuition_plan',source:'official-tuition-plan',outcome:'denied' as const,value:'خطة الرسوم غير متاحة من حسابك الحالي.'}]
+              const {getAdmissionTuitionPlan}=await import('@/lib/tuition-installments')
+              const ids=boundScope.admissionIds
+              if(!ids.length)return [{type:'tuition_plan',source:'official-tuition-plan',outcome:'empty' as const,value:'لا يظهر طلب قبول مرتبط بخطة رسوم في النطاق المحدد.'}]
+              if(ids.length>1)return [{type:'tuition_plan',source:'official-tuition-plan',outcome:'clarify' as const,value:'يظهر أكثر من طلب قبول في النطاق. حدّد طلب القبول المقصود حتى لا أخلط الخطط.'}]
+              const planRecord=await getAdmissionTuitionPlan(ids[0],{scope:boundScope,email:user.email.trim().toLowerCase()})
+              if(!planRecord||planRecord.admissionId!==ids[0])return [{type:'tuition_plan',source:'official-tuition-plan',outcome:'unavailable' as const,value:'تعذّر التحقق من خطة الرسوم المحددة الآن.'}]
+              procedureActions.push({label:'فتح خطة الرسوم المحددة داخل المقر',href:'/dashboard?tab=payments&plan='+encodeURIComponent(planRecord.admissionId)})
+              return [{type:'tuition_plan',source:'official-tuition-plan',value:'خطة رسوم «'+planRecord.program+'»: '+
+                (planPaymentFallback?'المسدّد أو المعفى '+planRecord.paidTuition+' من '+planRecord.totalTuition:'المتبقي '+planRecord.remainingTuition)+' دولار.'}]
+            })().catch(()=>[{type:'tuition_plan',source:'official-tuition-plan',outcome:'unavailable' as const,value:'تعذّرت قراءة خطة الرسوم الآن.'}])
+          : await import('@/lib/campus-context')
+            .then(m => m.readCampusContext(query.programId, false, false, 'تقسيط'))
+            .then(planContext => planContext.role !== 'STUDENT' ? [] :
+              planContext.cards
+                .filter(card => card.label === 'خطة الرسوم والتقسيط' &&
+                  (!query.programId || card.programId === query.programId))
+                .map(card => {
+                  const detail = card.detail.split(' · ').find(part =>
+                    planPaymentFallback ? /^المسدّد أو المعفى /.test(part) : /^المتبقي /.test(part))
+                  return { type: 'tuition_plan', source: 'official-tuition-plan',
+                    value: 'خطة رسوم «' + card.title + '»: ' + (detail ??
+                      (planPaymentFallback ? 'لا تتوفر حالة سداد مؤكدة من سجل الخطة الآن' :
+                        financeFocus ? 'لا يتوفر رصيد متبقٍ مؤكد من سجل الخطة الآن' : card.detail)) }
+                }))
+            .catch(() => [{ type: 'tuition_plan', source: 'official-tuition-plan',
+              value: 'تعذّرت قراءة ملخص خطة الرسوم حاليًا، فلا أستطيع تأكيد المتبقي من السجل الآن' }])
+        : []
+      if (needsFocusedPlan && financeRead?.status === 'ok' && !tuitionPlanFacts.length) {
+        tuitionPlanFacts.push({ type: 'tuition_plan', source: 'official-tuition-plan',
+          value: planPaymentFallback ? 'لا تظهر حالة سداد مؤكدة لخطة الرسوم في النطاق المختار' :
+            'لا يظهر رصيد مؤكد لخطة الرسوم في النطاق المختار' })
+      }
+      const supervisionFacts = wantsSupervision
+        ? await readCampusFactSection('supervision', async () => supervisionFactsToTypedFacts(
+            await import('@/lib/campus-supervision-facts')
+              .then(m => m.readCampusSupervisionFacts(query.programId)), plan))
+        : []
+      const lectureFacts = wantsLectures
+        ? await readCampusFactSection('lectures', async () => lectureFactsToTypedFacts(
+            await import('@/lib/campus-lecture-facts')
+              .then(m => m.readCampusLectureFacts(query.programId)), plan))
+        : []
+      // Personal invites are never filtered by the selected
+      // program (the source guarantees it); the kind follows what
+      // the question explicitly asked for.
+      const meetingFacts = wantsMeetings
+        ? await readCampusFactSection('meetings', async () => meetingFactsToTypedFacts(
+            await import('@/lib/campus-meeting-facts')
+              .then(m => m.readCampusMeetingFacts(query.programId,
+                meetingKindForQuestion(query.question))), plan))
+        : []
+      // Personal scholarship record only: a public offer line is a
+      // separate fact (scholarship_offer) and stays untouched when
+      // the personal record is read, so a compound question keeps
+      // both parts; when the session cannot read the personal
+      // record (visitor), the public offer likewise stays.
+      let scholarshipFacts: ReturnType<typeof scholarshipFactsToTypedFacts> = []
+      if (wantsScholarships) {
+        const scholarshipRead = await safeCampusSourceResult(() => import('@/lib/campus-scholarship-facts')
+          .then(m => m.readCampusScholarshipFacts(query.programId, serverFirst,boundScope)))
+        if (scholarshipRead.status === 'ok' || scholarshipRead.status === 'not_accessible') {
+          base = base.filter(fact => fact.type !== 'scholarship_status')
+          scholarshipFacts = scholarshipFactsToTypedFacts(scholarshipRead, plan)
+        } else {
+          scholarshipFacts = await readCampusFactSection('scholarships',async()=>scholarshipFactsToTypedFacts(scholarshipRead, plan))
+        }
+      }
+      // Graduation-research stage from the official bound record
+      // only. On an ok read it replaces the old adapter thesis
+      // line; when the session cannot read a personal stage
+      // (visitor/non-student) the general service guide stays
+      // separate and untouched, like the scholarship offer.
+      let thesisFacts: ReturnType<typeof thesisFactsToTypedFacts> = []
+      if (wantsThesis) {
+        const thesisRead = await safeCampusSourceResult(() => import('@/lib/campus-thesis-facts')
+          .then(m => m.readCampusThesisFacts(query.programId)))
+        if (thesisRead.status === 'ok') {
+          base = base.filter(fact => fact.type !== 'thesis_status')
+          thesisFacts = thesisFactsToTypedFacts(thesisRead, plan)
+        } else {
+          thesisFacts = thesisFactsToTypedFacts(thesisRead, plan)
+        }
+      }
+      // Antigravity's official readers, session-scoped after the
+      // plan. The library search text stays on this server; only
+      // typed facts behind tokens reach composition, and an
+      // active exam locks library help explicitly.
+      const supervisorRead = wantsSupervisorStudents
+        ? await safeCampusSourceResult(() => import('@/lib/campus-supervisor-facts')
+            .then(m => m.readCampusSupervisorFacts(query.programId)))
+        : null
+      const supervisorStudentFacts = supervisorRead
+        ? [...(focusedStaffInvoices && supervisorRead.status === 'ok'
+            ? context.staffFacts?.finance ? [] : [{ type: 'supervisor_students',
+                source: 'official-supervision-record',
+                value: 'تعذّرت قراءة عدد الفواتير غير المسدّدة في نطاق إشرافك الآن' }]
+            : await readCampusFactSection('supervision', async () =>
+                supervisorStudentsToTypedFacts(supervisorRead, plan))),
+            ...(supervisorRead.status === 'ok' && staffInvoiceCompanion === 'assigned-students'
+              ? [{ type: 'supervisor_students', source: 'official-supervision-record',
+                  value: 'عدد طلابك الحاليين المعيّنين: ' + supervisorRead.summary.currentStudents }] : []),
+            // The supervisor's authorized unpaid-invoice count for
+            // his assigned student/programme pairs, already read
+            // into this session's context by assignedStaffFacts.
+            // Aggregate only: no individual invoice is read here,
+            // and an out-of-scope programme read adds nothing.
+            ...(supervisorRead.status === 'ok' && context.role === 'SUPERVISOR' &&
+                (/فاتور|فواتير/.test(query.question) ||
+                  // «طيب قديش؟» right after his invoice question
+                  // inherits the same aggregate (seq259); a topic
+                  // switch inherits nothing.
+                  bareAmountFollowUp(query.question,
+                    previous ?? history?.at(-1), /فاتور|فواتير/)) &&
+                context.staffFacts?.finance
+              ? [{ type: 'supervisor_students', source: 'official-supervision-record',
+                  value: (focusedStaffInvoices && query.programId
+                    ? 'هذا العدد لكل نطاق إشرافك وليس للبرنامج المختار وحده: ' : '') +
+                    context.staffFacts.finance }]
+              : [])]
+        : []
+      const adminFacts = wantsAdmin
+        ? await readCampusFactSection('admin', async () => adminTransactionsToTypedFacts(
+            await import('@/lib/campus-admin-facts')
+              .then(m => m.readCampusAdminFacts()), plan, focusedStaffInvoices, staffInvoiceCompanion))
+        : []
+      const reviewFacts = wantsReviews
+        ? await readCampusFactSection('reviews', async () => reviewsToTypedFacts(
+            await import('@/lib/campus-review-facts')
+              .then(m => m.readCampusReviewFacts(query.programId)), plan))
+        : []
+      // Dr Mohammed's case comes from the official eligibility
+      // reader over this session's own rejected records only —
+      // never from the catalogue or the admission area.
+      const directorFacts = wantsDirectorCase
+        ? await readCampusFactSection('director', async () => {
+            if (directorInquiry === 'booking' || directorInquiry === 'recommendation') {
+              const { readCampusDirectorStatus } = await import('@/lib/campus-director-status')
+              return directorStatusToTypedFacts(await readCampusDirectorStatus(directorInquiry, query.programId))
+            }
+            if (directorInquiry === 'procedure') return directorCaseToTypedFacts({ status: 'procedure' }, plan)
+            const [{ getCurrentUser }, { directorMayOwnCase, readDirectorCases }] =
+              await Promise.all([import('@/lib/auth'), import('@/lib/campus-director-read')])
+            const user = await getCurrentUser()
+            if (!user || !directorMayOwnCase(user))
+              return directorCaseToTypedFacts({ status: 'not_accessible' }, plan)
+            const cases = await readDirectorCases(user)
+            return directorCaseToTypedFacts({ status: 'ok',
+              cases: cases.filter(item => !query.programId || item.programId === query.programId)
+                .map(item => ({ type: item.type,
+                  ...('semester' in item && item.semester ? { semester: item.semester } : {}),
+                  decidedAt: item.decidedAt })) }, plan)
+          })
+        : []
+      // The student's remaining-work agenda carries his semester
+      // deadline from his own stored semester state, beside the
+      // assignment/lecture/progress facts.
+      const semesterFacts = wantsStudy && context.role === 'STUDENT' &&
+        plan.tools.some(tool => tool.name === 'program.progress')
+        ? await (async () => {
+            const [{ getCurrentUser }, { db }] =
+              await Promise.all([import('@/lib/auth'), import('@/lib/db')])
+            const user = await getCurrentUser()
+            if (!user) return []
+            const enrollments = await db.enrollment.findMany({
+              where: { userId: user.id, ...(query.programId ? { programId: query.programId } : {}) },
+              select: { id: true, programId: true },
+            })
+            if (!enrollments.length) return []
+            const states = await db.enrollmentSemesterState.findMany({
+              where: { enrollmentId: { in: enrollments.map(row => row.id) },
+                status: 'OPEN', submissionDeadline: { not: null } },
+              orderBy: [{ submissionDeadline: 'asc' }], take: 5,
+              select: { enrollmentId: true, semester: true, submissionDeadline: true },
+            })
+            const date = new Intl.DateTimeFormat('ar',
+              { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' })
+            return states.map(state => {
+              const programId = enrollments.find(row => row.id === state.enrollmentId)?.programId
+              const title = askerPrograms.find(program => program.id === programId)?.title
+              return { type: 'semester_deadline', source: 'official-semester-record',
+                value: 'مهلة الفصل ' + state.semester +
+                  (title ? ' في «' + title + '»' : '') +
+                  ' تنتهي في ' + date.format(state.submissionDeadline!) + ' بتوقيت غزة' }
+            })
+          })().catch(() => [{ type: 'semester_deadline', source: 'official-semester-record',
+            value: 'تعذّرت قراءة مهلة الفصل حاليًا، فلا أستطيع تأكيد موعدها من السجل الآن' }])
+        : []
+      const libraryFacts = wantsLibrary
+        ? await readCampusFactSection('library', async () => libraryToTypedFacts(
+            await import('@/lib/campus-library-facts')
+              .then(m => m.readCampusLibraryFacts({ query: query.question,
+                programId: query.programId,
+                mode: plan.tools.some(tool => tool.name === 'library.explain')
+                  ? 'explain' : 'search' })), plan))
+        : []
+      const trainingFacts = wantsTraining ? await (async()=>{
+        const {trainingPlanToFacts}=await import('@/lib/campus-academic-activity-facts')
+        if(context.role!=='STUDENT')return trainingPlanToFacts(null,'denied')
+        const active=askerPrograms.filter(p=>p.state==='active'&&p.study)
+        const target=query.programId??(active.length===1?active[0].id:undefined)
+        if(!target&&active.length>1)return [{type:'training_plan',source:'official-campus-study-plan',tool:{name:'training.plan' as const},outcome:'clarify' as const,value:'حدّد برنامج التدريب من حسابك.'}]
+        if(!target)return trainingPlanToFacts(null,'empty')
+        const selected=askerPrograms.find(p=>p.id===target)
+        if(!selected)return trainingPlanToFacts(null,'denied')
+        if(selected.state!=='active'||!selected.study)return trainingPlanToFacts(null,'empty')
+        const {readCampusStudyPlanResult}=await import('@/lib/campus-study-plan')
+        const result=await readCampusStudyPlanResult(target)
+        return result.status==='ok'?trainingPlanToFacts(result.plan):trainingPlanToFacts(null,result.status)
+      })().catch(()=>[{type:'training_plan',source:'official-campus-study-plan',tool:{name:'training.plan' as const},outcome:'unavailable' as const,value:'تعذّرت قراءة خطة التدريب الآن.'}]):[]
+      const transcriptFacts = wantsTranscript ? await (async()=>{
+        const source='official-transcript',tool={name:'academic-record.transcript' as const}
+        if(context.role!=='STUDENT')return [{type:'academic_transcript',source,tool,outcome:'denied' as const,value:'السجل الأكاديمي الشخصي غير متاح من دور حسابك الحالي.'}]
+        const {GET}=await import('@/app/api/transcript/route')
+        const {academicTranscriptToFacts}=await import('@/lib/campus-academic-activity-facts')
+        const ids= query.programId ? [query.programId] : [...new Set(askerPrograms.filter(program=>!program.applicantOnly).map(program=>program.id))]
+        if(!ids.length)return academicTranscriptToFacts({programs:[]})
+        const groups=await Promise.all(ids.slice(0,8).map(async id=>{
+          const url=new URL('/api/transcript',request.url)
+          url.searchParams.set('programId',id)
+          const response=await GET(new NextRequest(url))
+          if(!response.ok)return [{type:'academic_transcript',source,tool,outcome:response.status===401||response.status===403?'denied' as const:'unavailable' as const,value:'تعذّرت قراءة السجل الأكاديمي لأحد البرامج المطلوبة.'}]
+          return academicTranscriptToFacts(await response.json(),id)
+        }))
+        const readable=groups.map((facts,index)=>facts.some(fact=>!fact.outcome||fact.outcome==='answer')?ids[index]:null).filter((id):id is string=>!!id)
+        if(query.programId&&readable.length || !query.programId&&readable.length===ids.length)
+          procedureActions.push({label:'فتح السجل الأكاديمي داخل المقر',href:'/dashboard?tab=transcript'+(query.programId?'&programId='+encodeURIComponent(query.programId):'')})
+        else if(!query.programId)for(const id of readable){
+          const title=askerPrograms.find(program=>program.id===id)?.title
+          if(title)procedureActions.push({label:'فتح السجل الأكاديمي · '+title,href:'/dashboard?tab=transcript&programId='+encodeURIComponent(id)})
+        }
+        return [...groups.flat(),...(ids.length>8?[{type:'academic_transcript',source,tool,value:'هذه بعض البرامج؛ افتح السجل الأكاديمي لعرض الباقي.'}]:[])]
+      })().catch(()=>[{type:'academic_transcript',source:'official-transcript',tool:{name:'academic-record.transcript' as const},outcome:'unavailable' as const,value:'تعذّرت قراءة السجل الأكاديمي الآن.'}]):[]
+      if(wantsTraining||wantsTranscript)base=base.filter(fact=>fact.type!=='authorized_record')
+      const officialFacts = [...procedureFacts, ...trainingFacts, ...transcriptFacts, ...cohortFacts, ...publicGrantFacts, ...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...directorFacts, ...semesterFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
+      // An unmatched-service base line («ما طابقت سؤالك») must not
+      // ride under real official facts that answer the question.
+      const agendaOnly = todayFacts.length > 0 && plan.tools.every(tool => tool.name === 'today.tasks')
+      const keptBase = effects.financeAccessDenied || agendaOnly ||
+        (reply.intent === 'unknown' && officialFacts.length) ? [] : base
+      const nonExam = [...officialFacts, ...keptBase]
+      if (!wantsExams) return nonExam
+      const read = await import('@/lib/campus-context')
+        .then(m => m.readCampusExamFacts(query.programId!))
+        .catch(() => ({status:'unavailable' as const}))
+      if (read.status === 'unavailable') {
+        // A failure in the official exam reader must not erase facts
+        // already obtained from a different requested official source.
+        if (!officialFacts.length) throw new Error('CAMPUS_EXAM_FACTS_UNAVAILABLE')
+        return [...officialFacts, {type:'exam_unavailable',source:'student-exams',
+          value:'تعذّرت قراءة الامتحانات الآن، فلا أستطيع تأكيد حالتها.'}]
+      }
+      if (read.status !== 'ok') return nonExam
+      const examTools = plan.tools.filter(tool => tool.name.startsWith('exams.'))
+      const session = conversationId
+        ? await import('@/lib/auth').then(m => m.getVerifiedStudentCampusSession()).catch(() => null)
+        : null
+      // An ordinal means the displayed list, never today's order:
+      // with no handle, or no verified conversation to bind it to,
+      // ordinal tools ask for the exam name instead of resolving
+      // «الثاني» against the current record (حمود/الملك criterion).
+      if (!session || !conversationId || !examReference) {
+        if (!examTools.some(tool => tool.ordinal)) {
+          if (session && conversationId && read.facts.length) {
+            effects.displayedExams = { scope: { actorId: session.actorId, sessionId: session.sessionId,
+              programId: query.programId!, conversationId, desk: query.desk }, facts: read.facts }
+          }
+          return [...examFactsToTypedFacts(read.facts, plan), ...nonExam]
+        }
+        const targets = examTools.map(tool => tool.ordinal
+          ? { tool, status: 'needs_target' as const, facts: [] }
+          : { tool, status: 'ok' as const, facts: read.facts })
+        return [...examFactsToTypedFacts(read.facts, plan, targets), ...nonExam]
+      }
+      const scope = { actorId: session.actorId, sessionId: session.sessionId,
+        programId: query.programId!, conversationId, desk: query.desk }
+      // A full ordered list with no ordinal is what will be displayed;
+      // remember it only if the composed reply actually succeeds.
+      if (read.facts.length && examTools.every(tool => !tool.ordinal)) {
+        effects.displayedExams = { scope, facts: read.facts }
+      }
+      const [{ loadCampusExamReference }, { resolveCampusExamTargets }, { db }] = await Promise.all([
+        import('@/lib/campus-exam-reference-store'),
+        import('@/lib/campus-exam-conversation'),
+        import('@/lib/db'),
+      ])
+      const snapshot = await loadCampusExamReference(db, scope, examReference).catch(() => null)
+      // Handle sent but snapshot gone/expired/mismatched: ordinal
+      // tools get needs_target and ask — never reindex to today.
+      const targets = resolveCampusExamTargets(scope, snapshot, read.facts, examTools)
+      return [...examFactsToTypedFacts(read.facts, plan, targets), ...nonExam]
+      }
+    }
+    if(orderedPlan&&!orderedPlan.overflow){
+      const operationActions=new Map<string,{href:string;label:string}[]>()
+      const privatePositions=new Map(orderedPlan.clauses.flatMap(clause=>{
+        const scopes=clause.operations.map(operation=>orderedPlan.registry.verified(operation.scope))
+          .filter((scope):scope is CampusBoundScope=>!!scope&&scope.kind!=='public')
+        return scopes.length?[[clause.index,scopes] as const]:[]
+      }))
+      const results=await executeCampusClauseReads<CampusTypedFact>(orderedPlan.clauses,orderedPlan.allowed,orderedPlan.registry.verified,async(operation,scope)=>{
+        const invocation=orderedPlan.invocations.get(JSON.stringify(operation))
+        if(!invocation)return {outcome:'unavailable',facts:[]}
+        if(scope.kind!=='public'){
+          const {getSessionUserForStatus}=await import('@/lib/auth')
+          const user=await getSessionUserForStatus({propagateLookupFailure:true})
+          if(!campusBoundActorMatches(scope,user))return {outcome:'denied',facts:[]}
+        }
+        const localQuery={...invocation.query,question:invocation.operationText}
+        const localReply=answerCampusQuestion(localQuery,context)??{desk:query.desk,intent:'unknown',answer:'',actions:[]}
+        const localProfile=localReply.desk===query.desk?profile:await deskProfile(localReply.desk).catch(restricted)
+        if(profile?.ai===false||localProfile?.ai===false)return {outcome:'unavailable',facts:[]}
+        const localFinance=context.role==='STUDENT'?campusFinanceFocus(invocation.operationText,undefined,localReply.desk==='finance-scholarships'):undefined
+        if(localFinance==='clarify')return {outcome:'clarify',facts:[]}
+        const localEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
+        const actions:{href:string;label:string}[]=[]
+        const facts=await officialToolReader({
+          query:localQuery,reply:localReply,financeFocus:localFinance,directorInquiry:undefined,focusedStaffInvoices:false,
+          staffInvoiceCompanion:undefined,supportTarget:{kind:'none'},previous:undefined,history:undefined,
+          procedureActions:actions,effects:localEffects,boundScope:scope,
+        })({tools:[invocation.tool],excluded:[],request:campusRequestPlan(invocation.operationText),strictSource:true})
+        const available=facts.filter(f=>!f.outcome||f.outcome==='answer')
+        const outcome=available.length?'answer':facts.some(f=>f.outcome==='unavailable')?'unavailable':
+          facts.some(f=>f.outcome==='denied')?'denied':facts.some(f=>f.outcome==='clarify')?'clarify':'empty'
+        const exactOutcome=facts.length?outcome:'unavailable'
+        // Service navigation belongs to this successful source only.
+        // Account-level finance/tracking doors do not execute anything.
+        if(exactOutcome==='answer'){
+          if(scope.kind==='account'&&(invocation.tool.name.startsWith('finance.')||invocation.tool.name==='scholarships.status'))
+            actions.push({label:'فتح المالية داخل المقر',href:'/dashboard?tab=payments'})
+          if(scope.kind==='account'&&invocation.tool.name==='admissions.status')actions.push({label:'متابعة طلب الالتحاق داخل المقر',href:'/apply?tab=track'})
+          if(invocation.tool.name.startsWith('program.')&&scope.programId)
+            actions.push({label:'فتح البرنامج داخل المقر',href:'/dashboard/program/'+encodeURIComponent(scope.programId)+'?section=units'})
+          if((invocation.tool.name==='programs.catalog'||invocation.tool.name==='scholarships.offers')&&scope.programId)
+            actions.push({label:'فتح البرنامج المنشور داخل المقر',href:'/apply?program='+encodeURIComponent(scope.programId)})
+        }
+        operationActions.set(JSON.stringify(operation),exactOutcome==='answer'?actions:[])
+        return {outcome:exactOutcome,facts}
+      })
+      const verified:CampusVerifiedClause[]=results.flatMap(result=>{
+        if(result.state==='excluded')return []
+        const work=orderedPlan.work.find(w=>w.segment.index+1===result.index)!
+        const immediate=orderedPlan.immediate.get(result.index)
+        const facts=result.results.flatMap(r=>r.facts)
+        const outcomes=result.results.map(r=>r.outcome)
+        const outcome=immediate==='denied'?'denied':immediate==='clarify'?'clarify':immediate==='unavailable'?'unavailable':
+          result.missing.length||!outcomes.length?'unavailable':outcomes.includes('answer')?'answer':
+          outcomes.includes('unavailable')?'unavailable':outcomes.includes('denied')?'denied':outcomes.includes('clarify')?'clarify':'empty'
+        const actions=result.results.flatMap(r=>operationActions.get(JSON.stringify(r.operation))??[])
+        const target= result.results[0]?.operation.scope
+        const programId=target?orderedPlan.registry.verified(target)?.programId:undefined
+        return [{index:result.index,question:work.text.original,outcome,facts,actions,
+          identityPrograms:programId?askerPrograms.filter(p=>p.id===programId):askerPrograms}]
+      })
+      if(!verified.length)return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
+        answer:'حدّد المعلومة التي تريدها من السجل الرسمي.',actions:[],contextAmbiguous:true},{headers})
+      // Recheck after retrieval and before any model call. A session
+      // revoked while an independent read was in flight cannot carry its
+      // previously authorized facts or actions into the next stage.
+      async function revalidatePrivate():Promise<'allowed'|'denied'|'unavailable'>{
+        if(!privatePositions.size)return 'allowed'
+        try{
+          const {getSessionUserForStatus}=await import('@/lib/auth')
+          const user=await getSessionUserForStatus({propagateLookupFailure:true})
+          return [...privatePositions.values()].flat().every(scope=>campusBoundActorMatches(scope,user))?'allowed':'denied'
+        }catch{return 'unavailable'}
+      }
+      const beforeComposition=await revalidatePrivate()
+      const authorized=verified.map(part=>beforeComposition!=='allowed'&&privatePositions.has(part.index)
+        ? {...part,outcome:beforeComposition,facts:[],actions:[]} : part)
+      let composed=await composeCampusVerifiedClauses(query,authorized,{askerRole:context.role??null,
+        privateValues:privateValues.filter((v):v is string=>!!v&&v.trim().length>=3),deadlineMs})
+      // The provider never received private values, but the response
+      // still must not restore them if the session changed during phrasing.
+      const beforeDelivery=await revalidatePrivate()
+      if(beforeDelivery!=='allowed'&&beforeComposition==='allowed'){
+        const parts=composed.parts.map(part=>privatePositions.has(part.index!)
+          ? {index:part.index,outcome:beforeDelivery,answer:beforeDelivery==='denied'?'تم تقييد الوصول إلى سجلك؛ أعد تسجيل الدخول من حسابك.':'تعذّر التحقق من صلاحية الجلسة الآن.',actions:[]}:part)
+        const any=parts.some(part=>part.outcome==='answer')
+        composed={...composed,parts,answer:parts.map(part=>part.answer).join('\n'),source:any?'ai':'records',outcome:any?'answer':beforeDelivery}
+      }
+      await countCampus(office,composed.source==='ai'?'ai':'records',{elapsedMs:Date.now()-startedAt,disabled:officeAiDisabled,
+        failure:composed.failureReason}).catch(()=>null)
+      const {failureReason,...visible}=composed
+      return NextResponse.json({desk:query.desk,intent:'unknown',...visible,actions:[],contextAmbiguous:true,
+        ...(context.admin&&failureReason?{failureReason}:{})},{headers})
+    }
     const result = !officeAiDisabled
       ? await composeCampusReply(query, reply, previous, {
           // The current platform AI is only invoked after scoped records.
@@ -194,521 +850,12 @@ export async function POST(request: NextRequest) {
           // الملك's official exam tool reads after the plan, from the
           // session only; other domains still use his authorized reply
           // adapter until their typed tools land. No source is invented.
-          toolExecutor: async plan => {
-            const requested = plan.request?.clauses ?? []
-            const positiveQuestion = campusRequestParts(query.question).filter(part=>!campusIsRefusal(part)).join(' ')
-            const invoiceWithoutPlan = requested.some(clause => clause.operation === 'invoice') &&
-              !/(?:خط[ةه] (?:ال)?رسوم|باقي (?:علي )?من الرسوم|تقسيط|أقساط|اقساط)/.test(positiveQuestion)
-            const accessGuide = requested.some(clause => clause.operation === 'access-guidance') &&
-              plan.tools.some(tool => tool.name === 'support.access_help')
-            const applicationGuide = requested.some(clause => clause.operation === 'application-guidance') &&
-              plan.tools.some(tool => tool.name === 'admissions.application_help')
-            procedureActions.push(...officialProcedureActions(accessGuide, applicationGuide, context.role))
-            const procedureFacts = [
-              ...(accessGuide ? [{ type: 'support_access_help', source: 'official-account-procedure',
-                value: passwordRecoverySteps }] : []),
-              ...(applicationGuide ? [{ type: 'admission_help', source: 'official-admission-procedure',
-                value: registrationStepsFor(Boolean(context.role && !['GUEST', 'UNVERIFIED', 'DISABLED'].includes(context.role))) }] : []),
-            ]
-            // These are the existing public grant cards from the platform
-            // context, never an estimate from the program catalogue or a
-            // personal waiver. Preserve a partially unreadable source.
-            const wantsPublicGrants = (serverFirst || requested.some(clause => clause.operation === 'offers')) &&
-              plan.tools.some(tool => tool.name === 'scholarships.offers')
-            const publicGrantFacts = wantsPublicGrants ? (() => {
-              const grantFact = (value: string) => ({
-                type: 'scholarship_offer', source: 'official-public-scholarships', value,
-              })
-              const {targets,unresolved}=publicGrantProgramTargets(query.question,context,query.programId)
-              const targetIds=new Set(targets.map(p=>p.id))
-              if(unresolved&&!targets.length)return [{...grantFact('حدّد اسم البرنامج في الدليل الرسمي حتى أتحقق من منح البرنامج المقصود.'),outcome:'clarify' as const}]
-              const open = context.cards.filter(card => card.label === 'مراجعة المنحة' &&
-                card.href.startsWith('/apply?program=') && (targetIds.size ? Boolean(card.programId&&targetIds.has(card.programId)) : !query.programId || card.programId === query.programId))
-              if(targets.length>8)return [{...grantFact('حدّد عددًا أقل من البرامج حتى أعرض منح كل برنامج دون إسقاط أي منها.'),outcome:'clarify' as const}]
-              const perTarget=Math.max(1,Math.floor(8/Math.max(1,targets.length)))
-              const visible=targets.length?targets.flatMap(target=>open.filter(card=>card.programId===target.id).slice(0,perTarget)):open.slice(0,8)
-              const facts = visible.map(card => grantFact(card.title + ' — ' + card.detail))
-              if(context.grantStatus==='verified')for(const target of targets)
-                if(!open.some(card=>card.programId===target.id)) facts.push(grantFact('لا تظهر منح عامة متاحة لبرنامج «'+target.title+'» حاليًا.'))
-              if (context.grantStatus === 'unverified' || !context.grantStatus)
-                facts.push(grantFact('تعذّر التحقق من كل المنح المتاحة حاليًا.'))
-              else if (context.grantStatus === 'disabled')
-                facts.push(grantFact('قائمة المنح العامة غير مفعّلة حاليًا.'))
-              else if (!open.length&&!targets.length) facts.push(grantFact('لا تظهر منح عامة متاحة في النطاق المختار حاليًا.'))
-              if (open.length > visible.length) facts.push(grantFact('هذه بعض المنح المتاحة، وليس القائمة كاملة.'))
-              return [...facts,...(unresolved?[{...grantFact('حدّد اسم البرنامج الآخر في الدليل الرسمي حتى أتحقق من منحه بصورة مستقلة.'),outcome:'clarify' as const}]:[])]
-            })() : []
-            const todayFacts = plan.tools.some(tool => tool.name === 'today.tasks')
-              ? await import('@/lib/campus-today-dialogue').then(({agendaFacts,agendaUsesProgramme}) => {
-                  const scoped = agendaUsesProgramme(query.question, previous ? [previous] : history)
-                  if (scoped && !query.programId) return [{type:'today_program_required',source:'campus-today',
-                    value:'حدّد البرنامج في المقر حتى أقدر أعرض تذكيراته لحاله.'}]
-                  return agendaFacts(async () => (await import('@/app/api/campus/today/route')).GET(request),
-                    scoped ? query.programId : undefined)
-                })
-                .catch(error => {
-                  // A missing agenda must not hide a separately authorized answer.
-                  if (!plan.tools.some(tool => tool.name !== 'today.tasks')) throw error
-                  agendaReadFailed = true
-                  return [{type:'today_unavailable', source:'campus-today',
-                    value:'تعذّرت قراءة مهام اليوم، فلا أستطيع تأكيد وجود تذكيرات أو عدمها الآن.'}]
-                })
-              : []
-            const adapter = financeFocus || focusedStaffInvoices || directorInquiry ? [] : typedFactsFromAuthorizedReply(reply, plan)
-            const wantsExams = !!query.programId && !plan.excluded.includes('exams') &&
-              plan.tools.some(tool => tool.name.startsWith('exams.'))
-            const wantsSupport = !plan.excluded.includes('support') &&
-              plan.tools.some(tool => tool.name === 'support.status')
-            const wantsFinance = !plan.excluded.includes('finance') &&
-              plan.tools.some(tool => tool.name === 'finance.invoices')
-            const wantsAdmissions = !plan.excluded.includes('admissions') &&
-              plan.tools.some(tool => tool.name === 'admissions.status')
-            const wantsCohortLaunch = !plan.excluded.includes('admissions') &&
-              plan.tools.some(tool => tool.name === 'admissions.cohort_launch')
-            const wantsCatalog = !plan.excluded.includes('programs') &&
-              !plan.excluded.includes('programs.catalog') &&
-              plan.tools.some(tool => tool.name === 'programs.catalog')
-            const wantsAssignments = !plan.excluded.includes('assignments') &&
-              plan.tools.some(tool => tool.name === 'assignments.list')
-            const wantsCertificates = !plan.excluded.includes('certificates') &&
-              plan.tools.some(tool => tool.name === 'certificates.status')
-            const wantsTraining = plan.tools.some(tool=>tool.name==='training.plan') && !plan.excluded.includes('training')
-            const wantsTranscript = plan.tools.some(tool=>tool.name==='academic-record.transcript') && !plan.excluded.includes('academic-record')
-            const wantsStudy = !plan.excluded.includes('program') &&
-              plan.tools.some(tool => tool.name === 'program.progress' || tool.name === 'program.units')
-            const wantsInstallments = !plan.excluded.includes('finance') &&
-              plan.tools.some(tool => tool.name === 'finance.installments')
-            const wantsScholarships = !plan.excluded.includes('scholarships') &&
-              plan.tools.some(tool => tool.name === 'scholarships.status')
-            const wantsSupervision = !plan.excluded.includes('supervisor') &&
-              plan.tools.some(tool => tool.name === 'supervisor.notes')
-            const wantsLectures = !plan.excluded.includes('lectures') &&
-              plan.tools.some(tool => tool.name === 'lectures.schedule')
-            const wantsMeetings = !plan.excluded.includes('meetings') &&
-              plan.tools.some(tool => tool.name === 'meetings.schedule')
-            const wantsThesis = !plan.excluded.includes('thesis') &&
-              plan.tools.some(tool => tool.name === 'thesis.status')
-            const wantsSupervisorStudents = !plan.excluded.includes('supervisor') &&
-              !plan.excluded.includes('supervisor.students') &&
-              plan.tools.some(tool => tool.name === 'supervisor.students')
-            const wantsAdmin = !plan.excluded.includes('admin') &&
-              plan.tools.some(tool => tool.name === 'admin.transactions')
-            const wantsReviews = !plan.excluded.includes('reviews') &&
-              plan.tools.some(tool => tool.name === 'reviews.status')
-            const wantsDirectorCase = !plan.excluded.includes('director') &&
-              plan.tools.some(tool => tool.name === 'director.case')
-            const wantsLibrary = !plan.excluded.includes('library') &&
-              plan.tools.some(tool => tool.name === 'library.search' || tool.name === 'library.explain')
-            // Official typed sources replace their adapter lines; other
-            // domains keep the authorized-reply adapter until their
-            // tools land. Support and finance read the session only,
-            // after the plan, and their private values stay behind
-            // fact tokens.
-            const cohortOnly = wantsCohortLaunch && plan.tools.every(tool => tool.name === 'admissions.cohort_launch')
-            let base = cohortOnly ? [] : adapter.filter(fact =>
-              !(wantsExams && /^(exam_|appeal_)/.test(fact.type)) &&
-              !(wantsSupport && fact.type === 'support_status') &&
-              !(wantsFinance && fact.type === 'invoice') &&
-              !((wantsAdmissions || wantsCohortLaunch) && fact.type === 'admission_status') &&
-              !(wantsAssignments && fact.type === 'assignment_status') &&
-              !(wantsCertificates && fact.type === 'certificate_status') &&
-              !(wantsStudy && (fact.type === 'program_progress' || fact.type === 'program_units')) &&
-              !(wantsSupervision && fact.type === 'supervisor_notes') &&
-              !(wantsLectures && fact.type === 'lecture_schedule') &&
-              !(wantsMeetings && fact.type === 'meeting_schedule') &&
-              !(wantsInstallments && fact.type === 'installment_status') &&
-              !(wantsCatalog && fact.type === 'authorized_record') &&
-              !(wantsPublicGrants && fact.type === 'scholarship_offer'))
-            if(wantsSupport&&(supportTarget.kind==='specific'||supportTarget.kind==='clarify'))
-              base=base.filter(fact=>fact.type!=='authorized_record'&&fact.type!=='support_status')
-            const supportFacts = wantsSupport
-              ? await readCampusFactSection('support', async () => {
-                  if(supportTarget.kind==='specific'||supportTarget.kind==='clarify'){
-                    const {readCampusSupportTicketFacts,supportTicketFactsToTypedFacts}=await import('@/lib/campus-support-ticket-facts')
-                    return supportTicketFactsToTypedFacts(supportTarget.kind==='clarify'?{status:'clarify'}:await readCampusSupportTicketFacts(supportTarget))
-                  }
-                  return supportFactsToTypedFacts(await import('@/lib/campus-support-facts').then(m=>m.readCampusSupportFacts()),plan)
-                })
-              : []
-            const financeRead = wantsFinance
-              ? await safeCampusSourceResult(() => import('@/lib/campus-finance-facts')
-                  .then(m => m.readCampusFinanceFacts(query.programId)))
-              : null
-            financeAccessDenied ||= financeRead?.status === 'not_accessible'
-            const financeFacts = financeRead?.status === 'ok' && financeFocus === 'due-date'
-              ? [{ type: 'invoice_status', source: 'official-finance-record',
-                  value: 'موعد استحقاق مؤكد غير متاح في سجل الفواتير المعروض؛ لا أقدر أحدّد مبلغًا مستحقًا اليوم من هذا السجل' }]
-              : financeFocus === 'plan' && financeRead?.status === 'ok'
-                ? []
-                : financeRead ? financeFactsToTypedFacts(financeRead, plan) : []
-            // A failed official read must not erase the authorized
-            // context card already read for this same session/program:
-            // keep it beside the honest unreadable line. A denied read
-            // (not_accessible) restores nothing.
-            if (financeRead?.status === 'unavailable') {
-              base = [...base, ...adapter.filter(fact => fact.type === 'invoice')]
-            }
-            const admissionFacts = wantsAdmissions
-              ? await readCampusFactSection('admissions', async () => admissionFactsToTypedFacts(
-                  await import('@/lib/campus-admission-facts')
-                    .then(m => m.readCampusAdmissionFacts(query.programId)), plan))
-              : []
-            // Public catalogue only, after the plan: no session, no
-            // application record, and titles stay behind fact tokens.
-            // Published general admission requirements ride along so a
-            // conditions question answers from the same official read;
-            // they never decide the asker's eligibility. Titles the
-            // asker explicitly named are extracted locally and target
-            // the public offerings before the catalogue limit, and a
-            // degree named with no specialization passes its category
-            // for the same pre-limit filter; a generic question
-            // extracts neither and keeps the open list.
-            const cohortFacts = wantsCohortLaunch ? [campusCohortLaunchFact(context, query.programId)] : []
-            const catalogFocus = wantsCatalog ? catalogFocusTitles(query.question) : []
-            const catalogCategories = wantsCatalog ? catalogFocusCategories(query.question) : []
-            const catalogFacts = wantsCatalog
-              ? await readCampusFactSection('catalog', async () => catalogFactsToTypedFacts(
-                  await import('@/lib/campus-catalog-facts')
-                    .then(m => m.readCampusCatalogFacts(
-                      { includeAdmissionRequirements: true,
-                        ...(catalogFocus.length ? { focusTitles: catalogFocus } : {}),
-                        ...(catalogCategories.length ? { focusCategories: catalogCategories } : {}) })), plan))
-              : []
-            const assignmentFacts = wantsAssignments
-              ? await readCampusFactSection('assignments', async () => assignmentFactsToTypedFacts(
-                  await import('@/lib/campus-assignment-facts')
-                    .then(m => m.readCampusAssignmentFacts(query.programId)), plan))
-              : []
-            const certificateFacts = wantsCertificates
-              ? await readCampusFactSection('certificates', async () => certificateFactsToTypedFacts(
-                  await import('@/lib/campus-certificate-facts')
-                    .then(m => m.readCampusCertificateFacts(query.programId)), plan))
-              : []
-            // One study read serves both tools; unit titles are read
-            // only when the plan actually asked for units. Installments
-            // replace only the old installment adapter lines, so a
-            // compound invoice question keeps its invoice facts.
-            const studyFacts = wantsStudy
-              ? await readCampusFactSection('study', async () => studyFactsToTypedFacts(
-                  await import('@/lib/campus-study-facts')
-                    .then(m => m.readCampusStudyFacts(query.programId,
-                      plan.tools.some(tool => tool.name === 'program.units'))), plan))
-              : []
-            const installmentRead = wantsInstallments
-              ? await safeCampusSourceResult(() => import('@/lib/campus-installment-facts')
-                  .then(m => m.readCampusInstallmentFacts(query.programId)))
-              : null
-            financeAccessDenied ||= installmentRead?.status === 'not_accessible'
-            const installmentFacts = installmentRead?.status === 'unavailable'
-              ? [{ type: 'installment_status', source: 'official-installment-record',
-                  value: 'تعذّرت قراءة طلبات التقسيط حاليًا، فلا أستطيع تأكيد وجودها أو عدمه من السجل الآن' }]
-              : installmentRead ? installmentFactsToTypedFacts(installmentRead, plan) : []
-            if (installmentRead?.status === 'unavailable') {
-              base = [...base, ...adapter.filter(fact => fact.type === 'installment_status')]
-            }
-            // Tuition-plan summary from the same session context the
-            // portal reads (الملك's context card): a waiting student
-            // with no invoice issued yet still has a plan record
-            // (due/paid/remaining), and the finance answer must carry
-            // it instead of reading as an empty visitor session. The
-            // card is only read for a verified student session and
-            // only its balance segment becomes a fact, behind the
-            // same fact tokens as every private value.
-            // An explicit denial wins over older context and temporary
-            // failures in either financial source. Keep independently
-            // authorized typed facts, not legacy/unclassified card prose.
-            const noVerifiedInvoice = financeRead?.status === 'ok' &&
-              !financeRead.truncated && !financeRead.invoices.length
-            const planPaymentFallback = financeFocus === 'payment-status' && noVerifiedInvoice
-            const overviewPlanFallback = financeFocus === 'invoice-overview' && noVerifiedInvoice
-            const needsFocusedPlan = financeFocus === 'plan' || financeFocus === 'invoice-and-plan' ||
-              planPaymentFallback || overviewPlanFallback
-            const tuitionPlanFacts = !financeAccessDenied &&
-              (!financeFocus || needsFocusedPlan) &&
-              (!invoiceWithoutPlan || needsFocusedPlan) &&
-              (wantsFinance || wantsInstallments) && context.role === 'STUDENT'
-              ? await import('@/lib/campus-context')
-                  .then(m => m.readCampusContext(query.programId, false, false, 'تقسيط'))
-                  .then(planContext => planContext.role !== 'STUDENT' ? [] :
-                    planContext.cards
-                      .filter(card => card.label === 'خطة الرسوم والتقسيط' &&
-                        (!query.programId || card.programId === query.programId))
-                      .map(card => {
-                        const detail = card.detail.split(' · ').find(part =>
-                          planPaymentFallback ? /^المسدّد أو المعفى /.test(part) : /^المتبقي /.test(part))
-                        return { type: 'tuition_plan', source: 'official-tuition-plan',
-                          value: 'خطة رسوم «' + card.title + '»: ' + (detail ??
-                            (planPaymentFallback ? 'لا تتوفر حالة سداد مؤكدة من سجل الخطة الآن' :
-                              financeFocus ? 'لا يتوفر رصيد متبقٍ مؤكد من سجل الخطة الآن' : card.detail)) }
-                      }))
-                  .catch(() => [{ type: 'tuition_plan', source: 'official-tuition-plan',
-                    value: 'تعذّرت قراءة ملخص خطة الرسوم حاليًا، فلا أستطيع تأكيد المتبقي من السجل الآن' }])
-              : []
-            if (needsFocusedPlan && financeRead?.status === 'ok' && !tuitionPlanFacts.length) {
-              tuitionPlanFacts.push({ type: 'tuition_plan', source: 'official-tuition-plan',
-                value: planPaymentFallback ? 'لا تظهر حالة سداد مؤكدة لخطة الرسوم في النطاق المختار' :
-                  'لا يظهر رصيد مؤكد لخطة الرسوم في النطاق المختار' })
-            }
-            const supervisionFacts = wantsSupervision
-              ? await readCampusFactSection('supervision', async () => supervisionFactsToTypedFacts(
-                  await import('@/lib/campus-supervision-facts')
-                    .then(m => m.readCampusSupervisionFacts(query.programId)), plan))
-              : []
-            const lectureFacts = wantsLectures
-              ? await readCampusFactSection('lectures', async () => lectureFactsToTypedFacts(
-                  await import('@/lib/campus-lecture-facts')
-                    .then(m => m.readCampusLectureFacts(query.programId)), plan))
-              : []
-            // Personal invites are never filtered by the selected
-            // program (the source guarantees it); the kind follows what
-            // the question explicitly asked for.
-            const meetingFacts = wantsMeetings
-              ? await readCampusFactSection('meetings', async () => meetingFactsToTypedFacts(
-                  await import('@/lib/campus-meeting-facts')
-                    .then(m => m.readCampusMeetingFacts(query.programId,
-                      meetingKindForQuestion(query.question))), plan))
-              : []
-            // Personal scholarship record only: a public offer line is a
-            // separate fact (scholarship_offer) and stays untouched when
-            // the personal record is read, so a compound question keeps
-            // both parts; when the session cannot read the personal
-            // record (visitor), the public offer likewise stays.
-            let scholarshipFacts: ReturnType<typeof scholarshipFactsToTypedFacts> = []
-            if (wantsScholarships) {
-              const scholarshipRead = await safeCampusSourceResult(() => import('@/lib/campus-scholarship-facts')
-                .then(m => m.readCampusScholarshipFacts(query.programId, serverFirst)))
-              if (scholarshipRead.status === 'ok' || scholarshipRead.status === 'not_accessible') {
-                base = base.filter(fact => fact.type !== 'scholarship_status')
-                scholarshipFacts = scholarshipFactsToTypedFacts(scholarshipRead, plan)
-              } else {
-                scholarshipFacts = await readCampusFactSection('scholarships',async()=>scholarshipFactsToTypedFacts(scholarshipRead, plan))
-              }
-            }
-            // Graduation-research stage from the official bound record
-            // only. On an ok read it replaces the old adapter thesis
-            // line; when the session cannot read a personal stage
-            // (visitor/non-student) the general service guide stays
-            // separate and untouched, like the scholarship offer.
-            let thesisFacts: ReturnType<typeof thesisFactsToTypedFacts> = []
-            if (wantsThesis) {
-              const thesisRead = await safeCampusSourceResult(() => import('@/lib/campus-thesis-facts')
-                .then(m => m.readCampusThesisFacts(query.programId)))
-              if (thesisRead.status === 'ok') {
-                base = base.filter(fact => fact.type !== 'thesis_status')
-                thesisFacts = thesisFactsToTypedFacts(thesisRead, plan)
-              } else {
-                thesisFacts = thesisFactsToTypedFacts(thesisRead, plan)
-              }
-            }
-            // Antigravity's official readers, session-scoped after the
-            // plan. The library search text stays on this server; only
-            // typed facts behind tokens reach composition, and an
-            // active exam locks library help explicitly.
-            const supervisorRead = wantsSupervisorStudents
-              ? await safeCampusSourceResult(() => import('@/lib/campus-supervisor-facts')
-                  .then(m => m.readCampusSupervisorFacts(query.programId)))
-              : null
-            const supervisorStudentFacts = supervisorRead
-              ? [...(focusedStaffInvoices && supervisorRead.status === 'ok'
-                  ? context.staffFacts?.finance ? [] : [{ type: 'supervisor_students',
-                      source: 'official-supervision-record',
-                      value: 'تعذّرت قراءة عدد الفواتير غير المسدّدة في نطاق إشرافك الآن' }]
-                  : await readCampusFactSection('supervision', async () =>
-                      supervisorStudentsToTypedFacts(supervisorRead, plan))),
-                  ...(supervisorRead.status === 'ok' && staffInvoiceCompanion === 'assigned-students'
-                    ? [{ type: 'supervisor_students', source: 'official-supervision-record',
-                        value: 'عدد طلابك الحاليين المعيّنين: ' + supervisorRead.summary.currentStudents }] : []),
-                  // The supervisor's authorized unpaid-invoice count for
-                  // his assigned student/programme pairs, already read
-                  // into this session's context by assignedStaffFacts.
-                  // Aggregate only: no individual invoice is read here,
-                  // and an out-of-scope programme read adds nothing.
-                  ...(supervisorRead.status === 'ok' && context.role === 'SUPERVISOR' &&
-                      (/فاتور|فواتير/.test(query.question) ||
-                        // «طيب قديش؟» right after his invoice question
-                        // inherits the same aggregate (seq259); a topic
-                        // switch inherits nothing.
-                        bareAmountFollowUp(query.question,
-                          previous ?? history?.at(-1), /فاتور|فواتير/)) &&
-                      context.staffFacts?.finance
-                    ? [{ type: 'supervisor_students', source: 'official-supervision-record',
-                        value: (focusedStaffInvoices && query.programId
-                          ? 'هذا العدد لكل نطاق إشرافك وليس للبرنامج المختار وحده: ' : '') +
-                          context.staffFacts.finance }]
-                    : [])]
-              : []
-            const adminFacts = wantsAdmin
-              ? await readCampusFactSection('admin', async () => adminTransactionsToTypedFacts(
-                  await import('@/lib/campus-admin-facts')
-                    .then(m => m.readCampusAdminFacts()), plan, focusedStaffInvoices, staffInvoiceCompanion))
-              : []
-            const reviewFacts = wantsReviews
-              ? await readCampusFactSection('reviews', async () => reviewsToTypedFacts(
-                  await import('@/lib/campus-review-facts')
-                    .then(m => m.readCampusReviewFacts(query.programId)), plan))
-              : []
-            // Dr Mohammed's case comes from the official eligibility
-            // reader over this session's own rejected records only —
-            // never from the catalogue or the admission area.
-            const directorFacts = wantsDirectorCase
-              ? await readCampusFactSection('director', async () => {
-                  if (directorInquiry === 'booking' || directorInquiry === 'recommendation') {
-                    const { readCampusDirectorStatus } = await import('@/lib/campus-director-status')
-                    return directorStatusToTypedFacts(await readCampusDirectorStatus(directorInquiry, query.programId))
-                  }
-                  if (directorInquiry === 'procedure') return directorCaseToTypedFacts({ status: 'procedure' }, plan)
-                  const [{ getCurrentUser }, { directorMayOwnCase, readDirectorCases }] =
-                    await Promise.all([import('@/lib/auth'), import('@/lib/campus-director-read')])
-                  const user = await getCurrentUser()
-                  if (!user || !directorMayOwnCase(user))
-                    return directorCaseToTypedFacts({ status: 'not_accessible' }, plan)
-                  const cases = await readDirectorCases(user)
-                  return directorCaseToTypedFacts({ status: 'ok',
-                    cases: cases.filter(item => !query.programId || item.programId === query.programId)
-                      .map(item => ({ type: item.type,
-                        ...('semester' in item && item.semester ? { semester: item.semester } : {}),
-                        decidedAt: item.decidedAt })) }, plan)
-                })
-              : []
-            // The student's remaining-work agenda carries his semester
-            // deadline from his own stored semester state, beside the
-            // assignment/lecture/progress facts.
-            const semesterFacts = wantsStudy && context.role === 'STUDENT' &&
-              plan.tools.some(tool => tool.name === 'program.progress')
-              ? await (async () => {
-                  const [{ getCurrentUser }, { db }] =
-                    await Promise.all([import('@/lib/auth'), import('@/lib/db')])
-                  const user = await getCurrentUser()
-                  if (!user) return []
-                  const enrollments = await db.enrollment.findMany({
-                    where: { userId: user.id, ...(query.programId ? { programId: query.programId } : {}) },
-                    select: { id: true, programId: true },
-                  })
-                  if (!enrollments.length) return []
-                  const states = await db.enrollmentSemesterState.findMany({
-                    where: { enrollmentId: { in: enrollments.map(row => row.id) },
-                      status: 'OPEN', submissionDeadline: { not: null } },
-                    orderBy: [{ submissionDeadline: 'asc' }], take: 5,
-                    select: { enrollmentId: true, semester: true, submissionDeadline: true },
-                  })
-                  const date = new Intl.DateTimeFormat('ar',
-                    { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' })
-                  return states.map(state => {
-                    const programId = enrollments.find(row => row.id === state.enrollmentId)?.programId
-                    const title = askerPrograms.find(program => program.id === programId)?.title
-                    return { type: 'semester_deadline', source: 'official-semester-record',
-                      value: 'مهلة الفصل ' + state.semester +
-                        (title ? ' في «' + title + '»' : '') +
-                        ' تنتهي في ' + date.format(state.submissionDeadline!) + ' بتوقيت غزة' }
-                  })
-                })().catch(() => [{ type: 'semester_deadline', source: 'official-semester-record',
-                  value: 'تعذّرت قراءة مهلة الفصل حاليًا، فلا أستطيع تأكيد موعدها من السجل الآن' }])
-              : []
-            const libraryFacts = wantsLibrary
-              ? await readCampusFactSection('library', async () => libraryToTypedFacts(
-                  await import('@/lib/campus-library-facts')
-                    .then(m => m.readCampusLibraryFacts({ query: query.question,
-                      programId: query.programId,
-                      mode: plan.tools.some(tool => tool.name === 'library.explain')
-                        ? 'explain' : 'search' })), plan))
-              : []
-            const trainingFacts = wantsTraining ? await (async()=>{
-              const {trainingPlanToFacts}=await import('@/lib/campus-academic-activity-facts')
-              if(context.role!=='STUDENT')return trainingPlanToFacts(null,'denied')
-              const active=askerPrograms.filter(p=>p.state==='active'&&p.study)
-              const target=query.programId??(active.length===1?active[0].id:undefined)
-              if(!target&&active.length>1)return [{type:'training_plan',source:'official-campus-study-plan',tool:{name:'training.plan' as const},outcome:'clarify' as const,value:'حدّد برنامج التدريب من حسابك.'}]
-              if(!target)return trainingPlanToFacts(null,'empty')
-              const selected=askerPrograms.find(p=>p.id===target)
-              if(!selected)return trainingPlanToFacts(null,'denied')
-              if(selected.state!=='active'||!selected.study)return trainingPlanToFacts(null,'empty')
-              const {readCampusStudyPlanResult}=await import('@/lib/campus-study-plan')
-              const result=await readCampusStudyPlanResult(target)
-              return result.status==='ok'?trainingPlanToFacts(result.plan):trainingPlanToFacts(null,result.status)
-            })().catch(()=>[{type:'training_plan',source:'official-campus-study-plan',tool:{name:'training.plan' as const},outcome:'unavailable' as const,value:'تعذّرت قراءة خطة التدريب الآن.'}]):[]
-            const transcriptFacts = wantsTranscript ? await (async()=>{
-              const source='official-transcript',tool={name:'academic-record.transcript' as const}
-              if(context.role!=='STUDENT')return [{type:'academic_transcript',source,tool,outcome:'denied' as const,value:'السجل الأكاديمي الشخصي غير متاح من دور حسابك الحالي.'}]
-              const {GET}=await import('@/app/api/transcript/route')
-              const {academicTranscriptToFacts}=await import('@/lib/campus-academic-activity-facts')
-              const ids= query.programId ? [query.programId] : [...new Set(askerPrograms.filter(program=>!program.applicantOnly).map(program=>program.id))]
-              if(!ids.length)return academicTranscriptToFacts({programs:[]})
-              const groups=await Promise.all(ids.slice(0,8).map(async id=>{
-                const url=new URL('/api/transcript',request.url)
-                url.searchParams.set('programId',id)
-                const response=await GET(new NextRequest(url))
-                if(!response.ok)return [{type:'academic_transcript',source,tool,outcome:response.status===401||response.status===403?'denied' as const:'unavailable' as const,value:'تعذّرت قراءة السجل الأكاديمي لأحد البرامج المطلوبة.'}]
-                return academicTranscriptToFacts(await response.json(),id)
-              }))
-              const readable=groups.map((facts,index)=>facts.some(fact=>!fact.outcome||fact.outcome==='answer')?ids[index]:null).filter((id):id is string=>!!id)
-              if(query.programId&&readable.length || !query.programId&&readable.length===ids.length)
-                procedureActions.push({label:'فتح السجل الأكاديمي داخل المقر',href:'/dashboard?tab=transcript'+(query.programId?'&programId='+encodeURIComponent(query.programId):'')})
-              else if(!query.programId)for(const id of readable){
-                const title=askerPrograms.find(program=>program.id===id)?.title
-                if(title)procedureActions.push({label:'فتح السجل الأكاديمي · '+title,href:'/dashboard?tab=transcript&programId='+encodeURIComponent(id)})
-              }
-              return [...groups.flat(),...(ids.length>8?[{type:'academic_transcript',source,tool,value:'هذه بعض البرامج؛ افتح السجل الأكاديمي لعرض الباقي.'}]:[])]
-            })().catch(()=>[{type:'academic_transcript',source:'official-transcript',tool:{name:'academic-record.transcript' as const},outcome:'unavailable' as const,value:'تعذّرت قراءة السجل الأكاديمي الآن.'}]):[]
-            if(wantsTraining||wantsTranscript)base=base.filter(fact=>fact.type!=='authorized_record')
-            const officialFacts = [...procedureFacts, ...trainingFacts, ...transcriptFacts, ...cohortFacts, ...publicGrantFacts, ...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...directorFacts, ...semesterFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
-            // An unmatched-service base line («ما طابقت سؤالك») must not
-            // ride under real official facts that answer the question.
-            const agendaOnly = todayFacts.length > 0 && plan.tools.every(tool => tool.name === 'today.tasks')
-            const keptBase = financeAccessDenied || agendaOnly ||
-              (reply.intent === 'unknown' && officialFacts.length) ? [] : base
-            const nonExam = [...officialFacts, ...keptBase]
-            if (!wantsExams) return nonExam
-            const read = await import('@/lib/campus-context')
-              .then(m => m.readCampusExamFacts(query.programId!))
-              .catch(() => ({status:'unavailable' as const}))
-            if (read.status === 'unavailable') {
-              // A failure in the official exam reader must not erase facts
-              // already obtained from a different requested official source.
-              if (!officialFacts.length) throw new Error('CAMPUS_EXAM_FACTS_UNAVAILABLE')
-              return [...officialFacts, {type:'exam_unavailable',source:'student-exams',
-                value:'تعذّرت قراءة الامتحانات الآن، فلا أستطيع تأكيد حالتها.'}]
-            }
-            if (read.status !== 'ok') return nonExam
-            const examTools = plan.tools.filter(tool => tool.name.startsWith('exams.'))
-            const session = conversationId
-              ? await import('@/lib/auth').then(m => m.getVerifiedStudentCampusSession()).catch(() => null)
-              : null
-            // An ordinal means the displayed list, never today's order:
-            // with no handle, or no verified conversation to bind it to,
-            // ordinal tools ask for the exam name instead of resolving
-            // «الثاني» against the current record (حمود/الملك criterion).
-            if (!session || !conversationId || !examReference) {
-              if (!examTools.some(tool => tool.ordinal)) {
-                if (session && conversationId && read.facts.length) {
-                  displayedExams = { scope: { actorId: session.actorId, sessionId: session.sessionId,
-                    programId: query.programId!, conversationId, desk: query.desk }, facts: read.facts }
-                }
-                return [...examFactsToTypedFacts(read.facts, plan), ...nonExam]
-              }
-              const targets = examTools.map(tool => tool.ordinal
-                ? { tool, status: 'needs_target' as const, facts: [] }
-                : { tool, status: 'ok' as const, facts: read.facts })
-              return [...examFactsToTypedFacts(read.facts, plan, targets), ...nonExam]
-            }
-            const scope = { actorId: session.actorId, sessionId: session.sessionId,
-              programId: query.programId!, conversationId, desk: query.desk }
-            // A full ordered list with no ordinal is what will be displayed;
-            // remember it only if the composed reply actually succeeds.
-            if (read.facts.length && examTools.every(tool => !tool.ordinal)) {
-              displayedExams = { scope, facts: read.facts }
-            }
-            const [{ loadCampusExamReference }, { resolveCampusExamTargets }, { db }] = await Promise.all([
-              import('@/lib/campus-exam-reference-store'),
-              import('@/lib/campus-exam-conversation'),
-              import('@/lib/db'),
-            ])
-            const snapshot = await loadCampusExamReference(db, scope, examReference).catch(() => null)
-            // Handle sent but snapshot gone/expired/mismatched: ordinal
-            // tools get needs_target and ask — never reindex to today.
-            const targets = resolveCampusExamTargets(scope, snapshot, read.facts, examTools)
-            return [...examFactsToTypedFacts(read.facts, plan, targets), ...nonExam]
-          }})
+          toolExecutor: officialToolReader({query,reply,financeFocus,directorInquiry,focusedStaffInvoices,
+            staffInvoiceCompanion,supportTarget,previous,history,procedureActions,effects:readEffects})})
       : {...reply,source:'records',answer:'تعذّر رد ذكاء المقر لأن ذكاء هذا المكتب متوقف في إعدادات الإدارة، فما راح أعطيك ردًا جاهزًا بدل جوابك. فعّل ذكاء المكتب من إعدادات المقر ثم أعد السؤال.'}
+    agendaReadFailed=readEffects.agendaReadFailed
+    financeAccessDenied=readEffects.financeAccessDenied
+    displayedExams=readEffects.displayedExams
     await countCampus(office,result.source==='ai'?'ai':'records',{
       elapsedMs: Date.now()-startedAt, disabled: officeAiDisabled,
       failure: 'failureReason' in result ? result.failureReason : undefined, agendaReadFailed,
@@ -763,5 +910,5 @@ export async function POST(request: NextRequest) {
         : shownUnpinnable ? { examReference: null } : {}) }, { headers })
   } catch {
     return NextResponse.json({ error: 'تعذّر قراءة بيانات المقر حاليًا. أعد المحاولة أو افتح الخدمة مباشرة.' }, { status: 503, headers })
-  }
+  } finally {orderedRegistry?.dispose()}
 }

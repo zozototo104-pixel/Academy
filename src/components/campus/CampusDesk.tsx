@@ -10,7 +10,7 @@ import { visits } from "./campus-services";
 import { pathForView } from "../../lib/app-routes";
 import { directory, halls } from "./campus-data";
 import type { Shelf } from "./CampusLibrary";
-import { campusFollowUpFields, campusReplyParts, campusTurnDisposition, nextCampusFollowUp, type FollowUpState, type ReplyOutcome, type ReplyPart } from "./campus-reply-outcome";
+import { campusFollowUpFields, campusLegacyActionArea, campusPartPresentation, campusReplyParts, campusTurnDisposition, nextCampusFollowUp, type FollowUpState, type ReplyOutcome, type ReplyPart } from "./campus-reply-outcome";
 import { AcademicAnswer } from "./CampusAcademic";
 import { CampusPass } from "./CampusPass";
 import {Review} from "./CampusHub";
@@ -182,11 +182,18 @@ function ReplySource({ reply }: { reply: ReplyText }) {
   const failure = { provider_error: "المزوّد رفض أو لم يرد", provider_timeout: "مهلة المزوّد", token_rejected: "رفض رموز الحقائق", invention_rejected: "رفض صياغة غير موثقة", campus_deadline: "انتهت مهلة المقر" }[reply.failureReason || ""];
   return reply.source ? <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "تعذّر صياغة الذكاء الآن" + (failure ? " — " + failure : "")}</div> : null;
 }
-function ReplyBody({ reply }: { reply: ReplyText }) {
-  const parts = campusReplyParts(reply.parts);
+function ReplyBody({ reply, renderAction }: { reply: ReplyText; renderAction?: (href: string, label: string) => ReactNode }) {
+  const parts = campusPartPresentation(reply.parts, Boolean(renderAction));
   const labels = { answer: "الجواب", clarify: "بحاجة لتوضيح", denied: "غير متاح لحسابك", empty: "لا يظهر في السجل", unavailable: "تعذّر هذا الجزء", confirmation_required: "بانتظار تأكيدك في الخدمة الرسمية" };
-  if (parts.length) return <ol aria-label="نتائج أجزاء السؤال" className="space-y-2">{parts.map((part, i) =>
-    <li key={i}><strong>{labels[part.outcome]}: </strong>{part.answer}</li>)}</ol>;
+  if (parts.length) return <ol aria-label="نتائج أجزاء السؤال" className="list-decimal space-y-2 ps-5">{parts.map(part => {
+    const actions = renderAction ? part.actions.filter(({href}) => canOpenService(href) || href === "/campus" || href === "/campus#review") : [];
+    return <li key={part.index} value={part.index}>
+      <strong>{labels[part.outcome]}: </strong>{part.answer}
+      {renderAction && actions.length > 0 && <div className="mt-2 flex flex-wrap gap-2">
+        {actions.map(({href,label}) => renderAction(href,label))}
+      </div>}
+    </li>;
+  })}</ol>;
   if (reply.source !== "ai") return <p>{reply.answer}</p>;
   return reply.answer.split("\n\nشرح إضافي\n").map((part, i) => i === 0
     ? <p key={i} className="text-base leading-7 text-white">{part}</p>
@@ -306,7 +313,9 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     // Archive what the student saw, but keep only successful questions in model context.
     // Retrying the same failed turn replaces it instead of duplicating it in the log.
     if (reply && submitted && (completed.current || submitted !== asked)) {
-      const previousTurn = { question: submitted, answer: reply.answer, source: reply.source, intent: reply.intent, outcome: reply.outcome, parts: reply.parts, failureReason: reply.failureReason };
+      const previousTurn = { question: submitted, answer: reply.answer, source: reply.source, intent: reply.intent, outcome: reply.outcome,
+        parts: reply.parts === undefined ? undefined : campusPartPresentation(reply.parts, false).map(({index,outcome,answer})=>({index,outcome,answer})),
+        failureReason: reply.failureReason };
       setHistory(turns => [...turns.slice(-9), previousTurn]);
     }
     completed.current = false;
@@ -447,13 +456,14 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
       {retryQuestion && <button type="button" disabled={pending}
         className="mb-2 block min-h-11 rounded-lg border border-amber-300/60 px-3 py-2 text-amber-100"
         onClick={() => void ask(retryQuestion)}>أعد محاولة نفس السؤال</button>}
-      <ReplyBody reply={reply}/>
+      <ReplyBody reply={reply} renderAction={action}/>
+      <Review desk={desk} intent={reply.intent} rate key={submitted}/>
+      {campusLegacyActionArea(reply.parts) && <>
       {reply.schedule?.length ? <CampusSchedule rows={reply.schedule} office={openMeetings}/> : null}
       {hall && openHall && <div className="my-2 flex flex-wrap gap-2">
         <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={()=>openHall(hall,false)}>فتح {hall.role}</button>
         {canWalk && <button type="button" className="rounded-lg bg-white/10 p-2" onClick={()=>openHall(hall,true)}>دلّني مشيًا إلى {hall.role}</button>}
       </div>}
-      <Review desk={desk} intent={reply.intent} rate key={submitted}/>
       {openLibrary && (["research","lesson","progress","library"].includes(reply.intent ?? "") || /كتب|كتاب|مكتبة|أبحاث|بحوث/.test(submitted)) &&
         <div className="my-2 flex flex-wrap gap-2">
           <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => openLibrary("book")}>كتب المكتبة العامة</button>
@@ -492,6 +502,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
         <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => move(target.id,false,submitted)}>زيارة {target.role}</button>
         {canWalk && <button type="button" className="p-2 text-amber-200" onClick={() => move(target.id,true,submitted)}>أرشدني مشيًا</button>}
       </div>}
+      </>}
     </div>}
     </div>
     </div>

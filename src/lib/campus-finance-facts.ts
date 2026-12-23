@@ -1,3 +1,5 @@
+import type {CampusBoundScope} from '@/lib/campus-read-binding'
+import {campusStudentScopeAllows,campusAdmissionIdWhere,campusEnrollmentIdWhere,campusBoundPaymentOwnerWhere,campusPaymentLinksAllow} from '@/lib/campus-record-scope'
 import type { Prisma } from '@prisma/client'
 import { getCurrentUser } from '@/lib/auth'
 import { db } from '@/lib/db'
@@ -20,13 +22,15 @@ type FinanceRead =
 /** Official student ledger projection. The caller masks values locally before
  * any external model use. No proof contents, payout details or payable action.
  */
-export async function readCampusFinanceFacts(programId?: string): Promise<FinanceRead> {
+export async function readCampusFinanceFacts(programId?: string, boundScope?:CampusBoundScope): Promise<FinanceRead> {
   if (programId !== undefined && !/^[a-zA-Z0-9_-]{1,120}$/.test(programId)) return { status: 'not_accessible' }
   try {
     const user = await getCurrentUser()
     if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) return { status: 'not_accessible' }
-    const admission = studentAdmissionOwnershipWhere(user)
-    const ownEnrollment = { userId: user.id }
+    if(!campusStudentScopeAllows(boundScope,user,programId))return {status:'not_accessible'}
+    if(boundScope?.kind==='programme'&&!boundScope.admissionIds.length&&!boundScope.enrollmentIds.length)return {status:'not_accessible'}
+    const admission = {...studentAdmissionOwnershipWhere(user),...campusAdmissionIdWhere(boundScope)}
+    const ownEnrollment = { userId: user.id,...campusEnrollmentIdWhere(boundScope) }
     if (programId) {
       const [application, enrollment] = await Promise.all([
         db.admissionApplication.findFirst({ where: { ...admission, programId }, select: { id: true } }),
@@ -36,7 +40,7 @@ export async function readCampusFinanceFacts(programId?: string): Promise<Financ
     }
 
     const where: Prisma.PaymentWhereInput = {
-      AND: [
+      AND: boundScope ? campusBoundPaymentOwnerWhere(boundScope,user,programId).AND : [
         studentPaymentOwnershipWhere(user), excludeTrainerPayments,
         { OR: [{ userId: null }, { userId: user.id }] },
         { OR: [{ admissionId: null }, { admission: { is: { ...admission, ...(programId ? { programId } : {}) } } }] },
@@ -50,7 +54,7 @@ export async function readCampusFinanceFacts(programId?: string): Promise<Financ
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: limit + 1,
         select: {
-          invoiceNo: true, purpose: true, status: true, amount: true, amountCents: true, currency: true, admissionId: true,
+          invoiceNo: true, purpose: true, status: true, amount: true, amountCents: true, currency: true, admissionId: true, enrollmentId: true,
           admission: { select: { programId: true } }, enrollment: { select: { programId: true } },
           proofs: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1, select: { status: true } },
           waiverCodes: { where: { status: { in: ['ISSUED','VERIFIED'] } }, take: 1, select: { status: true } },
@@ -60,7 +64,7 @@ export async function readCampusFinanceFacts(programId?: string): Promise<Financ
       })
     }
     const [current, history] = await Promise.all([load(['UNPAID','PENDING'], MAX_CURRENT), load(['PAID','WAIVED'], MAX_HISTORY)])
-    const distinctBills = [...new Map([...current.slice(0, MAX_CURRENT), ...history.slice(0, MAX_HISTORY)]
+    const distinctBills = [...new Map([...current.slice(0, MAX_CURRENT), ...history.slice(0, MAX_HISTORY)].filter(invoice=>campusPaymentLinksAllow(boundScope,invoice))
       .map(row => [row.invoiceNo, row])).values()]
     const admissions = [...new Set(distinctBills.flatMap(invoice =>
       invoice.purpose === 'TUITION' && ['UNPAID','PENDING'].includes(invoice.status) && invoice.admissionId ? [invoice.admissionId] : []))]
