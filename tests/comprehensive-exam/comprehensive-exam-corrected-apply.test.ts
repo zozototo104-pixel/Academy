@@ -200,9 +200,14 @@ function reset() {
       specializationProgramId: 'spec-1', status: 'UNDER_REVIEW', approvedAt: null, notes: null,
     },
   ]
+  // Official equivalency flow requires all four documents
+  // (service-flows: CERTIFICATE_EQUIVALENCY -> FLOW_DOC_1..4):
+  // training certificate, CV, experience proof, ID/passport.
   documents = [
     { id: 'doc-1', admissionId: 'adm-1', docType: 'FLOW_DOC_1', fileName: 'cert.png', mimeType: 'image/png', size: 10, storageKey: 'admissions/cert.png' },
-    { id: 'doc-2', admissionId: 'adm-1', docType: 'FLOW_DOC_4', fileName: 'id.png', mimeType: 'image/png', size: 10, storageKey: 'admissions/id.png' },
+    { id: 'doc-2', admissionId: 'adm-1', docType: 'FLOW_DOC_2', fileName: 'cv.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'admissions/cv.pdf' },
+    { id: 'doc-3', admissionId: 'adm-1', docType: 'FLOW_DOC_3', fileName: 'exp.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'admissions/exp.pdf' },
+    { id: 'doc-4', admissionId: 'adm-1', docType: 'FLOW_DOC_4', fileName: 'id.png', mimeType: 'image/png', size: 10, storageKey: 'admissions/id.png' },
   ]
   seq = 0
 }
@@ -216,6 +221,8 @@ const applicationInput = (over: any = {}) => ({
   },
   files: [
     { docType: 'FLOW_DOC_1', fileName: 'cert.png', mimeType: 'image/png', size: 10, storageKey: 'admissions/cert.png' },
+    { docType: 'FLOW_DOC_2', fileName: 'cv.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'admissions/cv.pdf' },
+    { docType: 'FLOW_DOC_3', fileName: 'exp.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'admissions/exp.pdf' },
     { docType: 'FLOW_DOC_4', fileName: 'id.png', mimeType: 'image/png', size: 10, storageKey: 'admissions/id.png' },
   ],
   admin: ADMIN,
@@ -355,12 +362,32 @@ describe('approval creates the candidate (admin PATCH)', () => {
     expect(candidates.length).toBe(0)
     expect(payments.length).toBe(0)
   })
-  test('approval with no files on the application is 409 APPLICATION_FILES_REQUIRED', async () => {
+  test('approval with no files is 409 ADMISSION_DOCUMENTS_INCOMPLETE, creating nothing', async () => {
+    // The route-level document guard fires before candidate creation,
+    // so its richer contract (code + missingDocs) supersedes the
+    // lib-level APPLICATION_FILES_REQUIRED here; that lib code stays
+    // covered by the direct createComprehensiveCandidateFromApplication
+    // test above. No src consumer branches on either code.
     documents = []
     const res = await adminAdmissionsRoute.PATCH(patchReq({ id: 'adm-1', status: 'RESULT_APPROVED' }))
     expect(res.status).toBe(409)
-    expect((await res.json()).code).toBe('APPLICATION_FILES_REQUIRED')
+    const body = await res.json()
+    expect(body.code).toBe('ADMISSION_DOCUMENTS_INCOMPLETE')
+    expect(body.missingDocs.map((doc: any) => doc.type)).toEqual(['FLOW_DOC_1', 'FLOW_DOC_2', 'FLOW_DOC_3', 'FLOW_DOC_4'])
+    expect(candidates.length).toBe(0)
     expect(payments.length).toBe(0)
+    expect(applications[0].status).toBe('UNDER_REVIEW')
+  })
+  test('approval missing FLOW_DOC_2/_3 is blocked with no candidate, invoice or transition', async () => {
+    documents = documents.filter((doc) => doc.docType === 'FLOW_DOC_1' || doc.docType === 'FLOW_DOC_4')
+    const res = await adminAdmissionsRoute.PATCH(patchReq({ id: 'adm-1', status: 'RESULT_APPROVED' }))
+    expect(res.status).toBe(409)
+    const body = await res.json()
+    expect(body.code).toBe('ADMISSION_DOCUMENTS_INCOMPLETE')
+    expect(body.missingDocs.map((doc: any) => doc.type)).toEqual(['FLOW_DOC_2', 'FLOW_DOC_3'])
+    expect(candidates.length).toBe(0)
+    expect(payments.length).toBe(0)
+    expect(applications[0].status).toBe('UNDER_REVIEW')
   })
   test('approving a non-equivalency service creates the invoice but no candidate', async () => {
     applications[0].programId = 'service-2'
