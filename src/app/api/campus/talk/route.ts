@@ -86,6 +86,10 @@ export async function POST(request: NextRequest) {
         opts=>textAiComplete({...opts,preserveDbSettingsConnectionError:true}),deadlineMs,(configuredDesk as {instructions?:string}|undefined)?.instructions,
         {question:query.question,previous:antecedent})
     }
+    if((configuredDesk===undefined||configuredDesk.ai===true)&&!sharedUnderstanding?.clauseDecisions.length){
+      return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'unavailable',
+        answer:'تعذّر فهم سؤالك بالذكاء الآن، فلم أقرأ أي سجل. أعد المحاولة بعد قليل.',actions:[]},{headers})
+    }
     const voice=body.voice===true?await import('@/lib/campus-access').then(m=>m.voicePermission()):null
     if (body.voice === true && !voice) {
       return NextResponse.json({error:'الصوت الحي غير مفعّل لحسابك.'},{status:403,headers})

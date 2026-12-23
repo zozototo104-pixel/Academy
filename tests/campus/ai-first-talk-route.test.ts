@@ -57,6 +57,7 @@ test('talk route order is session, AI understanding of original text, authorized
         assert.ok(payload.includes(currentQuestion), 'original text must reach understanding unchanged')
         assert.ok(!payload.includes('owner@example.test'))
         assert.ok(!('actorId' in input) && !('programId' in input))
+        if (currentQuestion.includes('سقوط المزود')) throw Error('provider unavailable')
         return JSON.stringify({ decisions:[{
           index:1, text:currentQuestion, polarity:'positive', owner:'self',
           service:'today.tasks', confidence:0.95,
@@ -93,6 +94,16 @@ test('talk route order is session, AI understanding of original text, authorized
     await ask('reception', 'شو عليّ اليوم؟')
     // Follow-ups carry the previous wording to understanding, then re-read fresh.
     await ask('finance-scholarships', 'طيب وهلا؟', 'شو المطلوب مني هلا؟')
+    currentQuestion = 'شو المطلوب مني وقت سقوط المزود؟'
+    events.length = 0
+    const failed = await POST(new Request('http://localhost/api/campus/talk', {
+      method:'POST', headers:{'content-type':'application/json'},
+      body:JSON.stringify({ desk:'reception', programId:'p-a', question:currentQuestion }),
+    }))
+    assert.equal(failed.status, 200)
+    const failedBody = await failed.json()
+    assert.equal(failedBody.outcome, 'unavailable')
+    assert.deepEqual(events, ['session','understand'])
   `])
   if (child.exitCode !== 0) throw new Error(child.stderr.toString() + child.stdout.toString())
 })
