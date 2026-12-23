@@ -132,6 +132,12 @@ test('one recorded grade policy distinguishes historical score, pending componen
   expect(trainingPlanToFacts(null,'denied')[0].outcome).toBe('denied')
   expect(trainingPlanToFacts(null,'empty')[0].outcome).toBe('empty')
   expect(trainingPlanToFacts(null,'unavailable')[0].outcome).toBe('unavailable')
+  const missingTraining=trainingPlanToFacts({title:'QA',progress:undefined,reading:undefined,unitsHref:undefined,assignmentsHref:undefined,examsHref:undefined,assignments:null,exams:[],passed:0})
+  expect(missingTraining.filter(f=>f.outcome==='unavailable')).toHaveLength(3)
+  expect(missingTraining.some(f=>f.value.includes('لا تظهر أنشطة متبقية'))).toBe(false)
+  const empty=trainingPlanToFacts({title:'QA',progress:undefined,unitsHref:undefined,assignmentsHref:undefined,reading:[],assignments:[],exams:[],examsHref:'/dashboard/program/qa?section=exams',passed:0})
+  expect(empty.some(f=>f.value.includes('لا تظهر أنشطة متبقية'))).toBe(true)
+
 })
 
 test('official transcript endpoint never reintroduces a stale active final score on incomplete or failed grade calculation',()=>{

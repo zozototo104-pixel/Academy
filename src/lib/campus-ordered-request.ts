@@ -19,7 +19,7 @@ const allowed=new Set<string>(CAMPUS_TOOL_NAMES)
 // engine. Later reader groups join after implementing the same contract.
 const boundPilot=new Set<CampusToolName>(['admissions.status','finance.invoices','finance.installments','scholarships.status',
   'scholarships.offers','programs.catalog','admissions.application_help','support.access_help','program.progress','program.units',
-  'assignments.list','certificates.status','supervisor.notes','lectures.schedule','thesis.status','support.status','meetings.schedule','library.search','library.explain','today.tasks','admin.transactions','supervisor.students','reviews.status','academic-record.transcript','account.context','admissions.cohort_launch','director.case'])
+  'assignments.list','certificates.status','supervisor.notes','lectures.schedule','thesis.status','support.status','meetings.schedule','library.search','library.explain','today.tasks','admin.transactions','supervisor.students','reviews.status','academic-record.transcript','account.context','admissions.cohort_launch','director.case','training.plan'])
 const publicTools=new Set<CampusToolName>(['scholarships.offers','programs.catalog','admissions.application_help','support.access_help'])
 const localOperations:Record<string,CampusToolName>={
   'admissions:status':'admissions.status','admissions:cohort-launch':'admissions.cohort_launch',

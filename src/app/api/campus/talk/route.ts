@@ -238,6 +238,7 @@ export async function POST(request: NextRequest) {
       displayedExams:typeof displayedExams
       libraryEntitled?:boolean
       cohortStartsAt?:string
+      trainingSnapshot?:string
     }
     const readEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
     function officialToolReader(args:{
@@ -730,6 +731,19 @@ export async function POST(request: NextRequest) {
       const trainingFacts = wantsTraining ? await (async()=>{
         const {trainingPlanToFacts}=await import('@/lib/campus-academic-activity-facts')
         if(context.role!=='STUDENT')return trainingPlanToFacts(null,'denied')
+        if(plan.strictSource&&boundScope){
+          if(!boundScope.programId)return trainingPlanToFacts(null,'clarify')
+          const result=await import('@/lib/campus-study-plan').then(m=>m.readCampusStudyPlanResult(boundScope.programId!,boundScope))
+          if(result.status!=='ok')return trainingPlanToFacts(null,result.status)
+          effects.trainingSnapshot=JSON.stringify(result.plan)
+          // Exactly the same internal service links provided by StudyTasks;
+          // navigation never starts work or an exam.
+          const prefix='/dashboard/program/'+encodeURIComponent(boundScope.programId)+'?section='
+          for(const [href,section,label] of [[result.plan.unitsHref,'units','فتح وحدات التدريب داخل المقر'],[result.plan.assignmentsHref,'assignments','فتح واجبات التدريب داخل المقر'],[result.plan.examsHref,'exams','فتح امتحانات البرنامج داخل المقر']] as const){
+            if(href===prefix+section)procedureActions.push({href,label})
+          }
+          return trainingPlanToFacts(result.plan)
+        }
         const active=askerPrograms.filter(p=>p.state==='active'&&p.study)
         const target=query.programId??(active.length===1?active[0].id:undefined)
         if(!target&&active.length>1)return [{type:'training_plan',source:'official-campus-study-plan',tool:{name:'training.plan' as const},outcome:'clarify' as const,value:'حدّد برنامج التدريب من حسابك.'}]
@@ -896,6 +910,15 @@ export async function POST(request: NextRequest) {
             const fresh=await cohortSource.readBoundCohortLaunch(scope)
             if(fresh.status==='not_accessible')return {outcome:'denied',reason:'لم تعد صلاحية حجز الدفعة متاحة.'}
             if(fresh.status!=='approved'||!startsAt||fresh.startsAt!==startsAt)return {outcome:'unavailable',reason:'تغيّر موعد الدفعة أو تعذّر التحقق منه؛ أعد السؤال.'}
+          })
+        }
+        if(exactOutcome==='answer'&&invocation.tool.name==='training.plan'&&scope.programId){
+          const snapshot=localEffects.trainingSnapshot
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
+            const read=await import('@/lib/campus-study-plan').then(m=>m.readCampusStudyPlanResult(scope.programId!,scope))
+            if(read.status==='denied')return {outcome:'denied',reason:'لم تعد صلاحية خطة التدريب متاحة.'}
+            if(read.status!=='ok'||!snapshot||JSON.stringify(read.plan)!==snapshot)
+              return {outcome:'unavailable',reason:'تغيّرت خطة التدريب أو تعذّر التحقق منها؛ أعد السؤال.'}
           })
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='director.case'){
