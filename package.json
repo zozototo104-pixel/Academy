@@ -146,7 +146,7 @@
     "test:final-grade-cap": "bun test tests/academic/final-grade-coursework-cap.test.ts",
     "test:final-grade-approved-score": "bun test tests/academic/final-grade-approved-score.test.ts",
     "test:secret-unseal": "bun test tests/security/secret-unseal-reads.test.ts",
-    "test:replaced-files-cleanup": "bun test tests/files/replaced-files-cleanup.test.ts",
+    "test:replaced-files-cleanup": "bun test tests/files/replaced-files-cleanup.test.ts && bun test tests/admissions/admission-upload-recovery-route.test.ts",
     "test:db-indexes": "bun test tests/db/hot-path-indexes.test.ts",
     "test:payment-method-default": "bun test tests/payments/payment-method-default.test.ts",
     "test:attempt-grading-integrity": "bun test tests/exams/attempt-grading-integrity.test.ts",

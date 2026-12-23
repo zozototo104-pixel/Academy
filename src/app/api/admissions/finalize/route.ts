@@ -6,6 +6,7 @@ import { notify, audit } from '@/lib/notify'
 import { emailAdmissionSubmitted, emailServiceRequestSubmitted } from '@/lib/mailer'
 import { resolvePostReplacementAdmissionStatus, resolveProgramAdmissionDocumentRequirements } from '@/lib/admission-document-requirements'
 import { verifyAdmissionUploadToken } from '@/lib/admission-upload-token'
+import { admissionUploadAllowed, pendingAdmissionUploadDocuments } from '@/lib/admission-upload-recovery'
 import { extractAdmissionDocumentReplacement, stripAdmissionDocumentReplacement } from '@/lib/admission-document-replacement'
 
 export async function POST(req: NextRequest) {
@@ -29,16 +30,9 @@ export async function POST(req: NextRequest) {
     })
     if (!app) return NextResponse.json({ error: 'لم يتم العثور على طلب الالتحاق' }, { status: 404 })
 
-    const me = await getCurrentUser().catch(() => null)
-    const sessionAllowed = Boolean(
-      me && (
-        me.role === 'ADMIN' ||
-        me.role === 'STAFF' ||
-        (me.role === 'STUDENT' && app.userId && app.userId === me.id)
-      )
-    )
-    const tokenAllowed = verifyAdmissionUploadToken(uploadToken, app)
-    if (!sessionAllowed && !tokenAllowed) {
+    const me = await getCurrentUser()
+    const tokenAllowed = !me && verifyAdmissionUploadToken(uploadToken, app)
+    if (!admissionUploadAllowed(me, app, tokenAllowed)) {
       return NextResponse.json({ error: 'رابط إكمال التقديم غير صالح أو انتهت صلاحيته. أعد فتح نموذج التقديم وأرسل الطلب من جديد.' }, { status: 403 })
     }
 
@@ -58,6 +52,27 @@ export async function POST(req: NextRequest) {
     const isServiceRequest = docRequirements.isServiceRequest
     const requiredDocList = docRequirements.requiredDocs
     const missing = docRequirements.missingDocs
+
+    if (missing.length > 0) {
+      return NextResponse.json({
+        error: isServiceRequest ? 'لا يمكن إكمال طلب الخدمة: مرفقات الخدمة المطلوبة غير مكتملة' : 'لا يمكن إكمال الطلب: المستندات المطلوبة غير مكتملة. ارفع المستندات الناقصة أولاً',
+        missing: missing.map((m) => m.label),
+      }, { status: 400 })
+    }
+
+    // The recovering client may have lost the response after the official
+    // submission committed. Replaying that same submission must not send
+    // another receipt/notification or create a second invoice.
+    if (body.resume === true && app.status === 'AWAITING_FEE' && !isServiceRequest) {
+      const existing = app.payments.find(p => p.purpose === 'APPLICATION_FEE')
+      if (existing) return NextResponse.json({
+        message: `طلبك (${app.reference}) مكتمل ومسجل بالفعل. تابع فاتورة رسوم التقديم الحالية.`,
+        reference: app.reference,
+        applicationFee: existing.amount,
+        documentsCount: app.files.length,
+        invoice: { invoiceNo: existing.invoiceNo, amount: existing.amount, purpose: existing.purpose, description: existing.description },
+      })
+    }
 
     // طلب قيد الدراسة أصلاً (طلب خدمة مُستلم، أو طلب دراسة رسوم تقديمه مسددة): إعادة الإنهاء
     // نجاح عديم الأثر — لا إعادة كتابة للحالة إلى AWAITING_FEE ولا فواتير أو رسائل تقديم مكررة.
@@ -82,19 +97,11 @@ export async function POST(req: NextRequest) {
       // رسوم تقديم غير مسددة رغم حالة قيد الدراسة (نقل يدوي): يكمل المسار العادي أدناه
       // ليعيد الطلب إلى مرحلة انتظار الرسوم ويُصدر فاتورتها إن لم توجد.
     }
-    if (missing.length > 0) {
-      return NextResponse.json({
-        error: isServiceRequest ? 'لا يمكن إكمال طلب الخدمة: مرفقات الخدمة المطلوبة غير مكتملة' : 'لا يمكن إكمال الطلب: المستندات المطلوبة غير مكتملة. ارفع المستندات الناقصة أولاً',
-        missing: missing.map((m) => m.label),
-      }, { status: 400 })
-    }
+
 
     if (isDocumentReplacement && replacementRequest) {
-      const requestedAt = new Date(replacementRequest.requestedAt).getTime()
-      const staleOrMissing = replacementRequest.docTypes.filter((type) => {
-        const doc = (app.files || []).find((f) => f.docType === type)
-        return !doc || new Date(doc.createdAt).getTime() + 1000 < requestedAt
-      })
+      const staleOrMissing = pendingAdmissionUploadDocuments([], docRequirements.allKnownDocs, app.files || [], replacementRequest)
+        .map(doc => doc.type)
       if (staleOrMissing.length > 0) {
         return NextResponse.json({
           error: 'لم يتم رفع كل المرفقات التي طلبت الإدارة استبدالها بعد.',

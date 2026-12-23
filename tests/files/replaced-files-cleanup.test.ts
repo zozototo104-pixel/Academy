@@ -33,12 +33,12 @@ const admissionApp: any = {
 
 const thesisAdmission = { id: 'app-1', userId: 'student-1', programId: 'prog-1', status: 'THESIS', thesisDeadline: null }
 const txMock: any = {
-  admissionApplication: { findUnique: async () => thesisAdmission, count: async () => 1 },
+  admissionApplication: { findUnique: async ({ select }: any = {}) => select?.notes ? admissionApp : thesisAdmission, count: async () => 1, update: async () => ({}) },
   enrollment: { findUnique: async () => ({ id: 'enr-1', status: 'ACTIVE' }) },
   $queryRaw: async () => [{ id: 'locked' }],
   admissionDocument: {
     create: async ({ data }: any) => ({ id: 'doc-new', ...data }),
-    findMany: async () => state.supersededDocKeys.map((storageKey) => ({ storageKey })),
+    findMany: async ({ where }: any) => where.docType ? state.supersededDocKeys.map((storageKey) => ({ storageKey })) : [{ docType: 'ID_CARD' }],
     deleteMany: async () => ({ count: state.supersededDocKeys.length }),
   },
   thesisFileVersion: { create: async ({ data }: any) => { state.archived = data } },

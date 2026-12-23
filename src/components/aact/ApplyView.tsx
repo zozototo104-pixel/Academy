@@ -162,18 +162,6 @@ const EXTRA_DOCS = EXTRA_ADMISSION_DOCS
 
 const MAX_FILE_MB = 4
 const fmtSize = (b: number) => (b > 1024 * 1024 ? `${(b / 1048576).toFixed(1)} م.ب` : `${Math.ceil(b / 1024)} ك.ب`)
-const FALLBACK_DOC_LABEL: Record<string, string> = {
-  DEGREE: 'الشهادة وكشف العلامات',
-  ID: 'الهوية / الجواز',
-  PHOTO: 'صورة شخصية',
-  CV: 'السيرة الذاتية',
-  SERVICE_FILE: 'مرفق داعم للخدمة',
-  FLOW_DOC_1: 'مستند مسار الخدمة 1',
-  FLOW_DOC_2: 'مستند مسار الخدمة 2',
-  FLOW_DOC_3: 'مستند مسار الخدمة 3',
-  FLOW_DOC_4: 'مستند مسار الخدمة 4',
-  FLOW_DOC_5: 'مستند مسار الخدمة 5',
-}
 const invoiceTime = (p: TrackedInvoice) => new Date(p.paidAt || p.createdAt || 0).getTime() || 0
 const sortInvoicesNewest = (items: TrackedInvoice[]) => [...items].sort((a, b) => invoiceTime(b) - invoiceTime(a))
 
@@ -371,6 +359,10 @@ export function ApplyView() {
   const [missingDocs, setMissingDocs] = useState<string[]>([])
   const [replacementFiles, setReplacementFiles] = useState<Record<string, File>>({})
   const [replacementLoading, setReplacementLoading] = useState<string | null>(null)
+  const [uploadRecoveryError, setUploadRecoveryError] = useState<{ appId: string | null; text: string } | null>(null)
+  const [unverifiedUpload, setUnverifiedUpload] = useState<{ id?: string; reference?: string; programId?: string } | null>(null)
+  const uploadRecoveryBusy = useRef(false)
+  const initialSubmitBusy = useRef(false)
   const fileInputs = useRef<Record<string, HTMLInputElement | null>>({})
 
   const statusLabelFor = (app: {status: string; statusLabel?: string; cohortRegistration?: string | null; payments?: TrackedInvoice[]}) => {
@@ -559,16 +551,6 @@ export function ApplyView() {
     navigate('dashboard', { tab: 'payments', invoice: invoiceNo || undefined })
   }
 
-  const admissionDocLabel = (type: string, app?: any) => {
-    const serverDocs = [
-      ...(Array.isArray(app?.requiredDocs) ? app.requiredDocs : []),
-      ...(Array.isArray(app?.missingDocs) ? app.missingDocs : []),
-    ]
-    const fromServer = serverDocs.find((doc: any) => doc?.type === type)?.label
-    const uploaded = Array.isArray(app?.documents) ? app.documents.find((doc: any) => doc?.docType === type)?.fileName : null
-    return (fromServer || resolvedDocs.allKnownDocs.find((d) => d.type === type)?.label || uploaded || FALLBACK_DOC_LABEL[type] || type)
-  }
-
   const pickReplacementFile = (applicationId: string, type: string, f: File | null) => {
     const key = `${applicationId}:${type}`
     if (!f) {
@@ -577,6 +559,11 @@ export function ApplyView() {
         delete next[key]
         return next
       })
+      return
+    }
+    if (!f.size) {
+      setReplacementFiles((prev) => { const next = { ...prev }; delete next[key]; return next })
+      toast({ title: 'الملف فارغ', description: 'اختر ملفًا يحتوي على المستند المطلوب.', variant: 'destructive' })
       return
     }
     if (f.size > MAX_FILE_MB * 1024 * 1024) {
@@ -590,52 +577,117 @@ export function ApplyView() {
     setReplacementFiles((prev) => ({ ...prev, [key]: f }))
   }
 
-  const submitReplacementDocuments = async (app: any) => {
-    const request = app.documentReplacementRequest
-    const docTypes = Array.isArray(request?.docTypes) ? request.docTypes : []
-    if (!app.id || !app.reference || !app.replacementUploadToken || docTypes.length === 0) {
-      toast({ title: 'لا يمكن رفع المرفقات الآن', description: 'رابط استبدال المرفقات غير متاح أو انتهت صلاحيته. أعد فتح صفحة التتبع أو تواصل مع الإدارة.', variant: 'destructive' })
-      return
+  const refreshUploadApplication = async (target: { id?: string; reference?: string; programId?: string }) => {
+    if (user?.role === 'STUDENT') {
+      const d = await api<{ applications?: any[]; application?: any }>('/api/admissions?mine=1')
+      const apps = Array.isArray(d.applications) ? d.applications : (d.application ? [d.application] : [])
+      const current = target.id
+        ? apps.find(app => app.id === target.id && (!target.reference || app.reference === target.reference))
+        : apps.find(app => app.programId === target.programId && ['UPLOADING_DOCUMENTS', 'STAGED'].includes(app.status))
+      // Do not clear a known pending card on an expired session or
+      // a response that omits this request.
+      if (current || !target.id) {
+        setMyApplications(apps)
+        setMyAdmission(apps.find(app => blocksNewApplication(app)) || null)
+        if (!current) return null
+        setTracked((prev: any) => prev?.id === current.id ? current : prev)
+        return current
+      }
+      // Older requests may not be in the recent list; fall back only to
+      // the already known official reference, still subject to auth.
     }
-    const missing = docTypes.filter((type: string) => !replacementFiles[`${app.id}:${type}`])
-    if (missing.length > 0) {
-      toast({ title: 'المرفقات المعدّلة غير مكتملة', description: `ارفع: ${missing.map((type: string) => admissionDocLabel(type, app)).join('، ')}`, variant: 'destructive' })
-      return
-    }
-    setReplacementLoading(app.id)
+    if (!target.id || !target.reference) return null
+    const emailParam = trackEmail.trim() ? `&email=${encodeURIComponent(trackEmail.trim())}` : ''
+    const phoneParam = trackPhoneLast4.trim() ? `&phoneLast4=${encodeURIComponent(trackPhoneLast4.trim())}` : ''
+    const d = await api<{ application: any }>(`/api/admissions?ref=${encodeURIComponent(target.reference)}${emailParam}${phoneParam}`)
+    if (d.application?.id !== target.id || d.application?.reference !== target.reference) return null
+    setTracked(d.application)
+    setMyAdmission((prev: any) => prev?.id === d.application.id ? d.application : prev)
+    setMyApplications(prev => prev.map(item => item.id === d.application.id ? d.application : item))
+    return d.application
+  }
+
+  const checkInterruptedApplication = async () => {
+    if (!unverifiedUpload || uploadRecoveryBusy.current) return
+    uploadRecoveryBusy.current = true
+    setLoading(true)
     try {
-      for (let i = 0; i < docTypes.length; i++) {
-        const docType = docTypes[i]
-        const file = replacementFiles[`${app.id}:${docType}`]
-        if (!file) throw new Error(`المرفق المطلوب غير مختار: ${admissionDocLabel(docType, app)}`)
+      const current = await refreshUploadApplication(unverifiedUpload)
+      if (!current && unverifiedUpload.id) throw new Error('تعذر العثور على الطلب المحدد في حسابك.')
+      if (current?.canResumeDocumentUpload) {
+        setReplacementFiles(prev => ({
+          ...prev,
+          ...Object.fromEntries(Object.entries(files).map(([type, file]) => [current.id + ':' + type, file])),
+        }))
+        if (!current.isStudyProgram) { setTracked(current); setTrackRef(current.reference); setActiveTab('track') }
+      }
+      setUnverifiedUpload(null)
+      setUploadRecoveryError(null)
+    } catch (error: any) {
+      setUploadRecoveryError({ appId: null, text: error?.message || 'تعذر التحقق من حالة الطلب. أعد المحاولة بعد عودة الاتصال.' })
+    } finally {
+      uploadRecoveryBusy.current = false
+      setLoading(false)
+    }
+  }
+
+  const submitPendingDocuments = async (app: any) => {
+    if (initialSubmitBusy.current || uploadRecoveryBusy.current || !app.id || !app.reference || app.canResumeDocumentUpload !== true) return
+    uploadRecoveryBusy.current = true
+    setReplacementLoading(app.id)
+    setUploadRecoveryError(null)
+    let finalized = false
+    try {
+      // Re-read the official saved files before any retry. A lost response
+      // from the previous upload must not cause us to re-upload a saved file.
+      const current = await refreshUploadApplication(app)
+      if (!current) throw new Error('تعذر التحقق من الطلب نفسه. سجّل الدخول بالحساب صاحب الطلب.')
+      if (current.canResumeDocumentUpload !== true || !Array.isArray(current.pendingUploadDocs)) {
+        toast({ title: 'حدّثت حالة الطلب', description: 'لا يوجد رفع معلّق متاح لهذا الطلب الآن.' })
+        return
+      }
+      const pending: { type: string; label: string }[] = current.pendingUploadDocs
+      const missing = pending.filter(doc => !replacementFiles[`${current.id}:${doc.type}`]?.size)
+      if (missing.length > 0) {
+        setUploadRecoveryError({ appId: app.id, text: 'اختر المستندات الناقصة: ' + missing.map(doc => doc.label).join('، ') })
+        return
+      }
+      const optional: { type: string; label: string }[] = Array.isArray(current.optionalUploadDocs)
+        ? current.optionalUploadDocs.filter((doc: { type: string }) => replacementFiles[`${current.id}:${doc.type}`]?.size)
+        : []
+      for (const doc of [...pending, ...optional]) {
         const fd = new FormData()
-        fd.append('applicationId', app.id)
-        fd.append('reference', app.reference)
-        fd.append('uploadToken', app.replacementUploadToken)
-        fd.append('docType', docType)
-        fd.append('file', file)
-        toast({ title: 'جاري رفع المرفقات المعدّلة', description: `رفع ${i + 1} من ${docTypes.length}: ${admissionDocLabel(docType, app)}` })
+        fd.append('applicationId', current.id)
+        fd.append('reference', current.reference)
+        if (current.replacementUploadToken) fd.append('uploadToken', current.replacementUploadToken)
+        fd.append('docType', doc.type)
+        fd.append('file', replacementFiles[`${current.id}:${doc.type}`])
         await api('/api/admissions/files', { method: 'POST', body: fd })
       }
-      const finalized = await api<{ message: string }>('/api/admissions/finalize', {
+      const result = await api<{ message: string }>('/api/admissions/finalize', {
         method: 'POST',
-        body: JSON.stringify({ applicationId: app.id, reference: app.reference, uploadToken: app.replacementUploadToken }),
+        body: JSON.stringify({ applicationId: current.id, reference: current.reference, uploadToken: current.replacementUploadToken || '', resume: true }),
       })
-      const emailParam = trackEmail.trim() ? `&email=${encodeURIComponent(trackEmail.trim())}` : ''
-      const phoneParam = trackPhoneLast4.trim() ? `&phoneLast4=${encodeURIComponent(trackPhoneLast4.trim())}` : ''
-      const refreshed = await api<{ application: any }>(`/api/admissions?ref=${encodeURIComponent(app.reference)}${emailParam}${phoneParam}`)
-      setTracked(refreshed.application)
-      setMyAdmission((prev) => (prev?.id === app.id ? refreshed.application : prev))
-      setMyApplications((prev) => prev.map((item) => (item.id === app.id ? refreshed.application : item)))
-      setReplacementFiles((prev) => {
-        const next = { ...prev }
-        docTypes.forEach((type: string) => delete next[`${app.id}:${type}`])
-        return next
-      })
-      toast({ title: 'تم إرسال المرفقات المعدّلة', description: finalized.message || 'عادت المرفقات إلى الإدارة للمراجعة.' })
-    } catch (e: any) {
-      toast({ title: 'تعذر إرسال المرفقات المعدّلة', description: e.message || 'حاول مرة أخرى', variant: 'destructive' })
+      finalized = true
+      setReplacementFiles(prev => Object.fromEntries(Object.entries(prev).filter(([key]) => !key.startsWith(current.id + ':'))))
+      toast({ title: 'تم استكمال تقديم الطلب', description: result.message })
+      clearApplyDraft()
+      if (!await refreshUploadApplication(current)) throw new Error('تعذر تحديث حالة الطلب')
+    } catch (error: any) {
+      const detail = error?.message || 'تعذر الاتصال بالخدمة'
+      const refreshed = !finalized ? await refreshUploadApplication(app).catch(() => null) : null
+      if (error?.status === 401) {
+        setLoginPrompt(true)
+        setUploadRecoveryError({ appId: null, text: 'انتهت جلسة الدخول. سجّل الدخول بحساب صاحب الطلب ثم استكمل المستندات المحفوظة على نفس الطلب.' })
+      } else if (refreshed && !['UPLOADING_DOCUMENTS', 'STAGED', 'DOCUMENTS_NEED_REPLACEMENT'].includes(refreshed.status)) {
+        toast({ title: 'حدّثت حالة الطلب', description: 'تمت قراءة حالته الرسمية؛ لا حاجة لإعادة رفع المستندات.' })
+      } else {
+        setUploadRecoveryError({ appId: app.id, text: finalized
+          ? 'تم استلام الطلب؛ تعذر تحديث الشاشة. حدّث صفحة التتبع.'
+          : `لم يكتمل تقديم الطلب: ${detail}. الملفات التي وصلت تبقى محفوظة؛ أعد المحاولة على الطلب نفسه.` })
+      }
     } finally {
+      uploadRecoveryBusy.current = false
       setReplacementLoading(null)
     }
   }
@@ -648,6 +700,11 @@ export function ApplyView() {
         delete next[type]
         return next
       })
+      return
+    }
+    if (!f.size) {
+      setFiles((prev) => { const next = { ...prev }; delete next[type]; return next })
+      toast({ title: 'الملف فارغ', description: 'اختر ملفًا يحتوي على المستند المطلوب.', variant: 'destructive' })
       return
     }
     if (f.size > MAX_FILE_MB * 1024 * 1024) {
@@ -723,7 +780,11 @@ export function ApplyView() {
       return
     }
 
+    if (initialSubmitBusy.current || uploadRecoveryBusy.current || unverifiedUpload) return
+    initialSubmitBusy.current = true
     setLoading(true)
+    setUploadRecoveryError(null)
+    let startedApplication: { id: string; reference: string } | null = null
     try {
       const fd = new FormData()
       Object.entries(form).forEach(([key, value]) => {
@@ -748,9 +809,22 @@ export function ApplyView() {
       // ننشئ الطلب أولاً، ثم نرفع كل ملف في طلب مستقل، ثم نكمل التقديم ونصدر الفاتورة.
       const staged = await api<{ reference: string; applicationId: string; uploadToken: string | null; staged: boolean; existingOpen?: boolean; invoice?: any; message?: string }>('/api/admissions', { method: 'POST', body: fd })
       if (staged.existingOpen && !staged.staged) {
+        if (!staged.reference) throw new Error(staged.message || 'سجّل الدخول بحساب صاحب الطلب لإكماله.')
         clearApplyDraft()
         setDone({ reference: staged.reference, invoice: staged.invoice || null })
         toast({ title: 'لديك طلب مفتوح', description: staged.message || 'أعدنا الطلب الحالي بدون إنشاء فاتورة جديدة.' })
+        return
+      }
+      if (staged.applicationId && staged.reference) startedApplication = { id: staged.applicationId, reference: staged.reference }
+      if (staged.existingOpen && staged.staged && startedApplication) {
+        const current = await refreshUploadApplication(startedApplication)
+        if (!current?.canResumeDocumentUpload) throw new Error('تعذر استرجاع الطلب المفتوح؛ حدّث حالة طلبك قبل استكمال الرفع.')
+        setReplacementFiles(prev => ({
+          ...prev,
+          ...Object.fromEntries(Object.entries(files).map(([type, file]) => [current.id + ':' + type, file])),
+        }))
+        if (!current.isStudyProgram) { setTracked(current); setTrackRef(current.reference); setActiveTab('track') }
+        toast({ title: 'لديك طلب غير مكتمل', description: 'استكمل المستندات الناقصة على الطلب نفسه.' })
         return
       }
       if (!staged.uploadToken) throw new Error('رابط رفع الملفات غير متاح حالياً. حاول مرة أخرى أو تواصل مع الإدارة.')
@@ -768,7 +842,7 @@ export function ApplyView() {
       }
       const d = await api<{ reference: string; message: string; invoice: any }>('/api/admissions/finalize', {
         method: 'POST',
-        body: JSON.stringify({ applicationId: staged.applicationId, reference: staged.reference, uploadToken: staged.uploadToken }),
+        body: JSON.stringify({ applicationId: staged.applicationId, reference: staged.reference, uploadToken: staged.uploadToken, resume: true }),
       })
       setDone({ reference: d.reference, invoice: d.invoice || null })
       clearApplyDraft()
@@ -787,9 +861,28 @@ export function ApplyView() {
     } catch (err: any) {
       if (err?.data?.code === 'RESEARCHER_RESUBMISSION_STATEMENT_REQUIRED') setResubmissionRequiredByServer(true)
       if (err?.data?.missing?.length) setMissingDocs(err.data.missing)
-      if (String(err?.message || '').includes('تسجيل الدخول')) setLoginPrompt(true)
+      if (err?.status === 401 || String(err?.message || '').includes('تسجيل الدخول')) setLoginPrompt(true)
+      // The staging request or an upload response may have been lost after
+      // the server saved it. Discover the owned request; never create one
+      // as part of recovery. The selected File objects stay in memory only.
+      const current = await refreshUploadApplication(startedApplication || { programId: selectedProgramId }).catch(() => null)
+      if (current?.canResumeDocumentUpload) {
+        setReplacementFiles(prev => ({
+          ...prev,
+          ...Object.fromEntries(Object.entries(files).map(([type, file]) => [current.id + ':' + type, file])),
+        }))
+        setUploadRecoveryError({ appId: current.id, text: `لم يكتمل تقديم الطلب: ${err?.message || 'تعذر الاتصال'}. استكمل المرفقات على الطلب نفسه.` })
+        if (!current.isStudyProgram) { setTracked(current); setTrackRef(current.reference); setActiveTab('track') }
+      } else if (startedApplication && current && !['UPLOADING_DOCUMENTS', 'STAGED', 'DOCUMENTS_NEED_REPLACEMENT'].includes(current.status)) {
+        toast({ title: 'حدّثت حالة الطلب', description: 'تمت قراءة حالته الرسمية؛ لا حاجة لإعادة رفع المستندات.' })
+        return
+      } else if (!current && (startedApplication || !err?.status || err.status >= 500)) {
+        setUnverifiedUpload(startedApplication || { programId: selectedProgramId })
+        setUploadRecoveryError({ appId: null, text: 'تعذر التحقق من حالة الرفع. افتح الطلب بعد عودة الاتصال لاستكماله، ولا تنشئ طلبًا آخر.' })
+      }
       toast({ title: 'تعذر تقديم الطلب', description: err.message || 'حدث خطأ غير متوقع', variant: 'destructive' })
     } finally {
+      initialSubmitBusy.current = false
       setLoading(false)
     }
   }
@@ -858,6 +951,45 @@ export function ApplyView() {
     }
   }
 
+  const renderPendingDocuments = (app: any) => {
+    if (!app || app.publicTracking) return null
+    if (app.status === 'DOCUMENTS_NEED_REPLACEMENT' && !app.documentReplacementRequest) {
+      return <p role="status" className="mt-4 rounded-xl bg-amber-50 p-3 text-xs font-bold">طلب الاستبدال غير مكتمل من جهة الإدارة. تواصل معها لتحديد المستندات المطلوبة.</p>
+    }
+    if (app.canResumeDocumentUpload !== true || !Array.isArray(app.pendingUploadDocs)) return null
+    const pending: { type: string; label: string }[] = app.pendingUploadDocs
+    const optional: { type: string; label: string }[] = Array.isArray(app.optionalUploadDocs) ? app.optionalUploadDocs : []
+    const replacement = app.status === 'DOCUMENTS_NEED_REPLACEMENT'
+    return (
+      <section className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 p-4" aria-label="استكمال مستندات الطلب">
+        <h3 className="text-sm font-black text-[#0f2b46]">{replacement ? 'استكمال المرفقات المطلوبة للاستبدال' : 'طلب غير مكتمل — استكمال رفع المستندات'}</h3>
+        {replacement && app.documentReplacementRequest?.note && <p className="mt-1 text-xs font-bold">{app.documentReplacementRequest.note}</p>}
+        <p className="mt-1 text-xs font-bold">المستندات التي حُفظت لا تحتاج إلى إعادة رفع. بعد رفع الناقص اضغط إكمال تقديم الطلب نفسه.</p>
+        {uploadRecoveryError && uploadRecoveryError.appId === app.id && <p role="alert" className="mt-2 text-xs font-bold text-red-700">{uploadRecoveryError.text}</p>}
+        {pending.length === 0 && <p className="mt-3 text-sm font-bold text-emerald-700">جميع المستندات المطلوبة محفوظة. أكمل تقديم الطلب.</p>}
+        {(pending.length > 0 || optional.length > 0) && (
+          <div className="mt-3 space-y-2">
+            {[...pending, ...optional].map(doc => {
+              const selected = replacementFiles[`${app.id}:${doc.type}`]
+              return <div key={doc.type} className="rounded-xl bg-white p-3">
+                <Label className="text-xs font-black" htmlFor={`resume-${app.id}-${doc.type}`}>{doc.label}{optional.some(item => item.type === doc.type) ? ' (اختياري)' : ''}</Label>
+                <Input id={`resume-${app.id}-${doc.type}`} type="file" className="mt-2 text-xs"
+                  accept=".jpg,.jpeg,.png,.webp,.heic,.heif,.pdf,.doc,.docx,.xlsx,.xls,.txt,.csv"
+                  onChange={event => pickReplacementFile(app.id, doc.type, event.currentTarget.files?.[0] || null)} />
+                {selected && <p className="mt-1 text-xs font-bold text-emerald-700">تم الاختيار: {selected.name}</p>}
+              </div>
+            })}
+          </div>
+        )}
+        {!user && loginPrompt && <Button type="button" variant="outline" className="mt-3" onClick={() => { setPendingReturnView('apply'); navigate('auth') }}>تسجيل الدخول بحساب صاحب الطلب</Button>}
+        <Button type="button" onClick={() => void submitPendingDocuments(app)} disabled={replacementLoading === app.id}
+          className="mt-4 bg-[#0f2b46] text-[#f5f0e1]">
+          {replacementLoading === app.id ? 'جارٍ الاستكمال…' : 'إكمال تقديم الطلب'}
+        </Button>
+      </section>
+    )
+  }
+
   const renderAdmissionStatusCard = (app: any) => {
     const isStudyApp = app.isStudyProgram !== false
     const baseStatus = statusLabelFor(app)
@@ -908,8 +1040,6 @@ export function ApplyView() {
                 : app.status === 'REJECTED'
                   ? 'تمت مراجعة طلبك'
                   : (isStudyApp ? 'حالة طلب الالتحاق' : 'حالة طلب الخدمة')
-    const replacementRequest = app.status === 'DOCUMENTS_NEED_REPLACEMENT' ? app.documentReplacementRequest : null
-    const replacementDocTypes = Array.isArray(replacementRequest?.docTypes) ? replacementRequest.docTypes : []
 
     return (
       <Card className="mx-auto mt-6 max-w-3xl border-[#c9a227]/40 bg-white shadow-xl">
@@ -975,44 +1105,7 @@ export function ApplyView() {
             </div>
           )}
 
-          {replacementRequest && (
-            <div className="mt-5 rounded-2xl border border-red-200 bg-red-50 p-4">
-              <div className="flex items-start gap-2">
-                <FileWarning className="mt-1 h-5 w-5 shrink-0 text-red-600" />
-                <div>
-                  <h3 className="text-sm font-black text-red-700">الإدارة طلبت استبدال مرفقات محددة</h3>
-                  <p className="mt-1 text-xs font-bold leading-6 text-red-700">{replacementRequest.note || 'يرجى رفع المرفقات المطلوبة مرة أخرى بصيغة واضحة وصحيحة.'}</p>
-                  <p className="mt-1 text-[11px] font-bold text-red-500">لن يتابع الطلب للمراجعة إلا بعد رفع كل المرفقات المحددة أدناه وإرسالها.</p>
-                </div>
-              </div>
-              <div className="mt-4 space-y-2">
-                {replacementDocTypes.map((type: string) => {
-                  const key = `${app.id}:${type}`
-                  const selected = replacementFiles[key]
-                  return (
-                    <div key={key} className="rounded-xl border border-red-100 bg-white p-3">
-                      <Label className="text-xs font-black text-[#0f2b46]">{admissionDocLabel(type, app)}</Label>
-                      <Input
-                        type="file"
-                        className="mt-2 h-10 text-xs"
-                        accept=".jpg,.jpeg,.png,.webp,.heic,.heif,.pdf,.docx,.xlsx,.xls,.txt,.csv"
-                        onChange={(e) => pickReplacementFile(app.id, type, e.currentTarget.files?.[0] || null)}
-                      />
-                      {selected && <p className="mt-1 text-[11px] font-bold text-emerald-700">تم الاختيار: {selected.name} — {fmtSize(selected.size)}</p>}
-                    </div>
-                  )
-                })}
-              </div>
-              <Button
-                onClick={() => submitReplacementDocuments(app)}
-                disabled={replacementLoading === app.id || replacementDocTypes.length === 0}
-                className="mt-4 w-full bg-red-600 font-extrabold text-white hover:bg-red-700 sm:w-auto"
-              >
-                {replacementLoading === app.id ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <UploadCloud className="ml-2 h-4 w-4" />}
-                إرسال المرفقات المعدّلة للإدارة
-              </Button>
-            </div>
-          )}
+          {renderPendingDocuments(app)}
 
           {!isStudyApp && app.serviceWorkflow && (
             <div className="mt-5 rounded-2xl border border-purple-100 bg-purple-50/70 p-4">
@@ -1239,6 +1332,8 @@ export function ApplyView() {
                 )}
 
                 <form onSubmit={submit} className="space-y-5">
+                  {uploadRecoveryError && !uploadRecoveryError.appId && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm font-bold text-red-700">{uploadRecoveryError.text}</p>}
+                  {unverifiedUpload && <Button type="button" variant="outline" disabled={loading} onClick={() => void checkInterruptedApplication()}>تحقق من حالة الطلب قبل إعادة المحاولة</Button>}
                   {loginPrompt && (
                     <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-center">
                       <p className="text-sm font-black text-[#0f2b46]">نرجو تسجيل الدخول لاستكمال الطلب</p>
@@ -1591,7 +1686,7 @@ export function ApplyView() {
                     </label>
                   </section>
 
-                  <Button type="submit" disabled={loading || !canSubmitStudentApplication || !acknowledged || !allDocsUploaded} className="w-full bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a] disabled:opacity-60">
+                  <Button type="submit" disabled={loading || !!unverifiedUpload || !canSubmitStudentApplication || !acknowledged || !allDocsUploaded} className="w-full bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a] disabled:opacity-60">
                     {loading ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <Send className="ml-2 h-4 w-4 rotate-180" />}
                     {canSubmitStudentApplication ? (isServiceRequest ? 'تقديم طلب الخدمة للإدارة' : 'تقديم طلب الالتحاق وإصدار فاتورة رسوم التقديم') : 'يتطلب حساب طالب منفصل للتقديم'}
                   </Button>
@@ -1673,6 +1768,8 @@ export function ApplyView() {
                       </div>
                     )}
                   </div>
+
+                  {renderPendingDocuments(tracked)}
 
                   {!tracked.publicTracking && tracked.payments?.length > 0 && (
                     <div className="space-y-2">

@@ -80,7 +80,7 @@ mock.module('@/lib/db', () => ({
         return null
       },
       update: async () => ({}),
-      findMany: async () => [],
+      findMany: async ({ where }: any) => (where?.supervisorId === appFixture.supervisorId || (where?.userId === appFixture.userId && where?.email === appFixture.email)) ? [appFixture] : [],
       updateMany: async () => ({ count: 0 }),
     },
     payment: {
@@ -186,12 +186,30 @@ describe('بوابة التتبع: رمز رفع الوثائق البديلة �
     expect(body.application?.replacementUploadToken ?? null).toBeNull()
   })
 
-  test('المشرف المعيّن على الطلب: تحقق كامل ورمز الرفع موجود', async () => {
+  test('المشرف المعيّن: المشاهدة المصرح بها لا تمنح رمز رفع عبر التتبع أو قائمة الإشراف', async () => {
     state.currentUser = ASSIGNED_SUP
     const { body } = await track('ref=AACT-2026-9999')
     expect(body.verified).toBe(true)
-    expect(typeof body.application?.replacementUploadToken).toBe('string')
-    expect(body.application.replacementUploadToken.length).toBeGreaterThan(10)
+    expect(body.application?.replacementUploadToken).toBeNull()
+    expect(body.application?.canResumeDocumentUpload).toBe(false)
+    const mine = await track('mine=1')
+    expect(mine.body.supervisorMode).toBe(true)
+    expect(mine.body.applications).toHaveLength(1)
+    expect(mine.body.applications[0].replacementUploadToken).toBeNull()
+    expect(mine.body.applications[0].canResumeDocumentUpload).toBe(false)
+    state.currentUser = OTHER_SUP
+    const other = await track('ref=AACT-2026-9999&email=student@example.com&phoneLast4=0000')
+    expect(other.body.verified).toBe(false)
+    expect(other.body.application?.replacementUploadToken ?? null).toBeNull()
+  })
+
+  test('مالك الطلب الموثق يسترجع المستندات المطلوبة للاستكمال من mine', async () => {
+    state.currentUser = STUDENT
+    const mine = await track('mine=1')
+    expect(mine.body.applications).toHaveLength(1)
+    expect(mine.body.applications[0].canResumeDocumentUpload).toBe(true)
+    expect(mine.body.applications[0].pendingUploadDocs.length).toBeGreaterThan(0)
+    expect(typeof mine.body.applications[0].replacementUploadToken).toBe('string')
   })
 
   test('الأدمن: تحقق كامل كالعادة', async () => {

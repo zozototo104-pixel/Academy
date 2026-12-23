@@ -18,6 +18,7 @@ import { inferTotalTuition, roundMoney, tuitionPaidTotal } from '@/lib/tuition-i
 import { resolveProgramAdmissionDocumentRequirements } from '@/lib/admission-document-requirements'
 import { extractAdmissionDocumentReplacement } from '@/lib/admission-document-replacement'
 import { repairVerifiedStudentRecordOwnership, studentAdmissionOwnershipWhere, studentOwnsAdmission } from '@/lib/student-record-ownership'
+import { admissionUploadSessionAllowed, isInitialAdmissionUpload, pendingAdmissionUploadDocuments } from '@/lib/admission-upload-recovery'
 import { validateAdmissionFileSignature } from '@/lib/file-signature'
 import { dollarsToCents } from '@/lib/money'
 import { withTimedResponse, withTiming } from '@/lib/timing'
@@ -44,6 +45,7 @@ const ALLOWED_MIME = [
 
 const OPEN_APPLICATION_STATUSES = [
   'UPLOADING_DOCUMENTS',
+  'STAGED', // Legacy initial-upload records must converge on the existing request.
   'AWAITING_FEE',
   'UNDER_REVIEW',
   'DOCUMENTS_NEED_REPLACEMENT',
@@ -645,7 +647,7 @@ export async function POST(req: NextRequest) {
       if (!me || duplicateOpen.userId !== me.id) {
         return NextResponse.json({ existingOpen: true, message: 'لديك طلب مفتوح لهذا البرنامج — سجّل الدخول بنفس الإيميل لإكماله' })
       }
-      const canResumeUpload = duplicateOpen.status === 'UPLOADING_DOCUMENTS'
+      const canResumeUpload = isInitialAdmissionUpload(duplicateOpen.status)
       return NextResponse.json({
         message: canResumeUpload ? 'أكمل رفع ملفاتك' : 'لديك طلب مفتوح لهذا البرنامج. أعدنا الطلب الحالي بدون إنشاء فاتورة جديدة.',
         reference: duplicateOpen.reference,
@@ -776,7 +778,7 @@ export async function GET(req: NextRequest) {
       },
       learningWaitingRegistration: { select: { activatedAt: true, releasedAt: true, cohortId: true } },
       specializationProgram: { select: { id: true, titleAr: true, titleEn: true, category: true } },
-      files: { select: { id: true, docType: true, fileName: true, size: true, storageKey: true } },
+      files: { select: { id: true, docType: true, fileName: true, size: true, storageKey: true, createdAt: true } },
       payments: {
         select: {
           id: true,
@@ -842,6 +844,7 @@ export async function GET(req: NextRequest) {
       app: any,
       ctx: { refundedIds: Set<string>; enrollmentSet: Set<string>; refundBlockedSet: Set<string>; aiActivationReadyIds: Set<string> },
       viewerUser: any,
+      guestVerified = false,
     ) => {
       const flow = getServiceFlow(app.programRef?.slug)
       const isStudyProgram = flow ? flow.isStudyProgram : app.programRef?.category !== 'SERVICE'
@@ -918,11 +921,31 @@ export async function GET(req: NextRequest) {
       )
       const documentReplacementRequest = extractAdmissionDocumentReplacement(app.notes)
       const docRequirements = resolveProgramAdmissionDocumentRequirements(app.programRef, (app.files || []).map((f: any) => f.docType))
+      const initialUpload = isInitialAdmissionUpload(app.status)
+      const replacementUpload = app.status === 'DOCUMENTS_NEED_REPLACEMENT' && !!documentReplacementRequest
+      const sessionUpload = admissionUploadSessionAllowed(viewerUser, app)
+      // Viewing an assigned student's record does not authorize uploading.
+      // Guest verification retains the established replacement-only flow.
+      const canResumeDocumentUpload = (initialUpload && sessionUpload) ||
+        (replacementUpload && (sessionUpload || (!viewerUser && guestVerified)))
+      const pendingUploadDocs = canResumeDocumentUpload
+        ? pendingAdmissionUploadDocuments(docRequirements.missingDocs, docRequirements.allKnownDocs,
+            app.files || [], replacementUpload ? documentReplacementRequest : null)
+        : null
+      const optionalUploadDocs = canResumeDocumentUpload && initialUpload
+        ? resolveAdmissionRequiredDocuments({
+            slug: app.programRef?.slug, category: app.programRef?.category,
+            admissionRules: docRequirements.programRules, isServiceRequest: docRequirements.isServiceRequest,
+          }).activeDocs.filter(doc =>
+            !docRequirements.requiredDocs.some(required => required.type === doc.type) &&
+            !(app.files || []).some((file: any) => file.docType === doc.type))
+        : []
       return {
       id: app.id,
       reference: app.reference,
       fullName: app.fullName,
       program: app.program,
+      programId: app.programId || null,
       programSlug: app.programRef?.slug || null,
       specializationProgramId: app.specializationProgramId || null,
       specializationProgramTitle: app.specializationProgram?.titleAr || null,
@@ -957,7 +980,10 @@ export async function GET(req: NextRequest) {
       requiredDocs: docRequirements.requiredDocs,
       missingDocs: docRequirements.missingDocs,
       documentReplacementRequest,
-      replacementUploadToken: app.status === 'DOCUMENTS_NEED_REPLACEMENT' && documentReplacementRequest ? createAdmissionUploadToken(app) : null,
+      canResumeDocumentUpload,
+      pendingUploadDocs,
+      optionalUploadDocs,
+      replacementUploadToken: replacementUpload && canResumeDocumentUpload ? createAdmissionUploadToken(app) : null,
       payments: rawPayments,
       tuitionPlan,
       theses: app.theses || [],
@@ -1069,9 +1095,10 @@ export async function GET(req: NextRequest) {
       (user.role === 'SUPERVISOR' && !!app.supervisorId && app.supervisorId === user.id) ||
       studentOwnsAdmission(user as any, app)
     )
-    const verified = ownsApplication || trackingVerifierMatches(app, trackingEmail, trackingPhoneLast4)
+    const guestVerified = !user && trackingVerifierMatches(app, trackingEmail, trackingPhoneLast4)
+    const verified = ownsApplication || (user?.role !== 'SUPERVISOR' && trackingVerifierMatches(app, trackingEmail, trackingPhoneLast4))
     const ctx = verified ? await loadTrackingContext([app]) : { refundedIds: new Set<string>(), enrollmentSet: new Set<string>(), refundBlockedSet: new Set<string>(), aiActivationReadyIds: new Set<string>() }
-    return NextResponse.json({ application: verified ? serialize(app, ctx, user) : serializePublic(app), verified, verificationRequired: !verified })
+    return NextResponse.json({ application: verified ? serialize(app, ctx, user, guestVerified) : serializePublic(app), verified, verificationRequired: !verified })
   } catch (e: any) {
     console.error('admissions GET error:', e)
     return NextResponse.json({ error: 'حدث خطأ أثناء البحث عن الطلب' }, { status: 500 })
