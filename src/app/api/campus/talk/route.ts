@@ -107,12 +107,22 @@ export async function POST(request: NextRequest) {
     // Public access conditions are navigation, not a record read. Keep
     // them available to a guest when understanding is unavailable, but
     // never derive them for an authenticated/staff session.
-    const publicAccessReply=['GUEST','VISITOR','UNVERIFIED'].includes(sessionRole)
+    // A refused or other-person question must not receive the public
+    // access condition or service-desk navigation for that service.
+    const publicAccessSuppressed=campusIsRefusal(query.question)||
+      /(?:مشرف|محاضر)(?:ي|تي)?\s+(?:ولا|أو|او)\s+(?:مشرف|محاضر)\s+(?:غيري|غيره|أخوي|اخوي|زميلي|طالب)/.test(query.question)||
+      /(?:مشرف|محاضر)\s+(?:غيري|غيره|أخوي|اخوي|زميلي|طالب آخر|شخص آخر)/.test(query.question)
+    const publicAccessReply=!publicAccessSuppressed&&['GUEST','VISITOR','UNVERIFIED'].includes(sessionRole)
       ? answerCampusQuestion(query,{role:sessionRole,name:null,programs:[],cards:[]}) : null
     const publicAccessCondition=publicAccessReply&&'publicAccessCondition' in publicAccessReply&&
       typeof publicAccessReply.publicAccessCondition==='string' ? publicAccessReply.publicAccessCondition : undefined
     if(aiUnderstandingEnabled&&!sharedUnderstanding?.clauseDecisions.length){
-      return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'unavailable',
+      // Preserve official public navigation from the canonical reply:
+      // its service desk (advisor/lecturer) is what renders the visit
+      // button; returning the current reception desk hides it.
+      return NextResponse.json({desk:publicAccessCondition&&publicAccessReply?publicAccessReply.desk:query.desk,
+        intent:publicAccessCondition&&publicAccessReply?publicAccessReply.intent??'unknown':'unknown',
+        source:'records',outcome:'unavailable',
         answer:'تعذّر فهم سؤالك بالذكاء الآن، فلم أقرأ أي سجل. أعد المحاولة بعد قليل.',
         ...(publicAccessCondition?{publicAccessCondition,actions:[{label:'البرامج والتقديم',href:'/apply'}]}:{actions:[]})},{headers})
     }

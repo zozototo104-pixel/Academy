@@ -40,6 +40,21 @@ test('visitor service requirements survive an AI outage without becoming an empl
       assert.equal(result.publicAccessCondition,condition)
       assert.deepEqual(result.actions.map(a=>a.href),['/apply'])
     }
+    // Asked at reception during an outage, the reply must carry the
+    // service desk so the UI renders the visit button, plus /apply.
+    const atReception=await ask('reception','من مشرفي؟')
+    assert.equal(atReception.desk,'advisor')
+    assert.equal(atReception.publicAccessCondition,'يظهر اسم المشرف بعد القبول والتعيين.')
+    assert.deepEqual(atReception.actions.map(a=>a.href),['/apply'])
+    const lectureAtReception=await ask('reception','كيف أحضر محاضرتي؟')
+    assert.equal(lectureAtReception.desk,'lecturer')
+    // Negation and other-person questions get no condition/navigation.
+    for(const question of ['ما بدي أعرف مين مشرفي','مين مشرف أخوي؟','مشرفي ولا مشرف غيري؟']){
+      const refused=await ask('reception',question)
+      assert.equal(refused.publicAccessCondition,undefined,question)
+      assert.equal(refused.desk,'reception',question)
+      assert.deepEqual(refused.actions,[],question)
+    }
     role='ADMIN'
     assert.equal((await ask('advisor','كيف أسأل مشرفي؟')).publicAccessCondition,undefined)
   `])
