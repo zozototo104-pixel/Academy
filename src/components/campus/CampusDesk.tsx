@@ -208,9 +208,11 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
         }
         return String(result.answer);
       }
-      else setReply({ desk, answer: typeof result?.error === "string" ? result.error : "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
+      else setReply({ desk, intent: desk === "advisor" ? "contact" : desk === "lecturer" ? "lecture" : undefined,
+        answer: typeof result?.error === "string" ? result.error : "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
     } catch {
-      if (request.current === controller) setReply({ desk, answer: "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
+      if (request.current === controller) setReply({ desk, intent: desk === "advisor" ? "contact" : desk === "lecturer" ? "lecture" : undefined,
+        answer: "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
     } finally {
       window.clearTimeout(timer);
       if (request.current === controller) {
