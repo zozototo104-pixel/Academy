@@ -266,6 +266,9 @@ function studyNoticeEnrollmentId(row: any): string | null {
   const match = /^(?:deadline|student-reminder|enrollment-expired):([^:]+):/.exec(String(row.idempotencyKey || ''))
   return match && !row.recipientRole ? match[1] : null
 }
+function isEnrollmentExpiredNotice(row: any) {
+  return String(row.idempotencyKey || '').startsWith('enrollment-expired:')
+}
 function isStudyNotice(row: any) { return studyNoticeEnrollmentId(row) !== null }
 async function lockStudyNoticeScope(tx: AnyClient, row: any) {
   const enrollmentId = studyNoticeEnrollmentId(row)
@@ -281,7 +284,14 @@ async function currentStudyNoticeRecipient(client: AnyClient, row: any) {
     select: { userId: true, status: true, academicStartedAt: true },
   })
   if (!enrollment || enrollment.userId !== row.recipientUserId) return false
-  if (!['ACTIVE', 'SUPERVISOR_ASSIGNED', 'THESIS'].includes(enrollment.status)) return false
+  // closeExpiredEnrollment writes EXPIRED before enqueueing its notice, so
+  // a genuine expiry notice requires exactly that status; a stale expiry
+  // notice for a waiting (or otherwise non-expired) enrollment is suppressed.
+  // Deadline/reminder notices keep requiring a live study status.
+  const allowedStatuses = isEnrollmentExpiredNotice(row)
+    ? ['EXPIRED']
+    : ['ACTIVE', 'SUPERVISOR_ASSIGNED', 'THESIS']
+  if (!allowedStatuses.includes(enrollment.status)) return false
   if (enrollment.academicStartedAt && row.createdAt
     && new Date(enrollment.academicStartedAt).getTime() > new Date(row.createdAt).getTime()) return false
   return true

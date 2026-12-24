@@ -135,6 +135,59 @@ test('outbox: study notice queued before recovery is suppressed, delivered histo
   expect(delivered).toHaveLength(1)
 })
 
+test('outbox expiry: genuine EXPIRED passes, stale waiting suppressed, payment receipt unaffected', async () => {
+  const { dispatchOutboxBatch } = await import('../../src/lib/outbox')
+  const run = async (key: string, enrollment: any, recipientUserId = 'u1') => {
+    const row: any = {
+      id: 'o-' + key.split(':')[0] + '-' + enrollment.status, kind: 'GENERAL', idempotencyKey: key,
+      recipientUserId, recipientRole: null, title: 'إشعار', body: 'نص', link: '/dashboard',
+      status: 'PENDING', emailStatus: 'PENDING', createdAt: new Date('2026-12-20'),
+    }
+    let delivered = 0
+    const client: any = {
+      notificationOutbox: {
+        findMany: async ({ where }: any) => where.status === 'PENDING' ? [row] : [],
+        updateMany: async ({ data }: any) => { Object.assign(row, data); return { count: 1 } },
+      },
+      notification: { createMany: async ({ data }: any) => { delivered += data.length; return { count: data.length } } },
+      enrollment: { findUnique: async () => enrollment },
+      user: { findUnique: async () => ({ id: recipientUserId, email: 's@example.com', name: 'طالب' }) },
+      $queryRaw: async () => [{ id: 'enr1' }],
+      $transaction: async (fn: any) => fn(client),
+    }
+    const result = await dispatchOutboxBatch(client, 10, [row.id])
+    return { row, result, delivered }
+  }
+  // Legacy enrollment closed EXPIRED before enqueue: notice must pass.
+  const genuine = await run('enrollment-expired:enr1:0:0',
+    { userId: 'u1', status: 'EXPIRED', academicStartedAt: null })
+  expect(genuine.result.platformSent).toBe(1)
+  expect(genuine.delivered).toBe(1)
+  expect(genuine.row.status).toBe('SENT')
+  // Recovered waiting enrollment: stale expiry notice is suppressed.
+  const stale = await run('enrollment-expired:enr1:0:0',
+    { userId: 'u1', status: 'WAITING_HUMAN_COHORT', academicStartedAt: null })
+  expect(stale.result.platformSent).toBe(0)
+  expect(stale.delivered).toBe(0)
+  expect(stale.row.status).toBe('SKIPPED')
+  // Expiry notice predating the official launch is suppressed even if EXPIRED.
+  const preLaunch = await run('enrollment-expired:enr1:0:0',
+    { userId: 'u1', status: 'EXPIRED', academicStartedAt: new Date('2026-12-21') })
+  expect(preLaunch.result.platformSent).toBe(0)
+  expect(preLaunch.row.status).toBe('SKIPPED')
+  // Wrong owner never receives the expiry notice.
+  const wrongOwner = await run('enrollment-expired:enr1:0:0',
+    { userId: 'someone-else', status: 'EXPIRED', academicStartedAt: null })
+  expect(wrongOwner.result.platformSent).toBe(0)
+  expect(wrongOwner.row.status).toBe('SKIPPED')
+  // Payment receipt is not a study notice: guard never touches it.
+  const receipt = await run('payment-receipt:pay1:u1',
+    { userId: 'u1', status: 'WAITING_HUMAN_COHORT', academicStartedAt: null })
+  expect(receipt.result.platformSent).toBe(1)
+  expect(receipt.delivered).toBe(1)
+  expect(receipt.row.status).toBe('SENT')
+})
+
 test('assignment semester-2 anchor: decidedAt wins, createdAt before updatedAt', async () => {
   const { semesterOpenedAtFromApproval } = await import('../../src/lib/assignment-due-date')
   expect(semesterOpenedAtFromApproval({ decidedAt: '2027-01-10', createdAt: '2027-01-01', updatedAt: '2027-02-01' }))
