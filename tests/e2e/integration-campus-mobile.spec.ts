@@ -36,8 +36,9 @@ test('campus phone without WebGL reaches both faculty services and returns to re
   const question = panel.getByLabel('سؤال للدليل')
   await question.fill('من مشرفي؟')
   await panel.getByRole('button', { name: 'اسأل', exact: true }).tap()
-  await expect(panel.getByRole('button', { name: /زيارة .*مشرف/ })).toBeVisible()
-  await reachable(panel.locator('a[href="/dashboard?tab=supervision"]').first())
+  // The isolated journey has no live AI provider by design: the employee
+  // must fail explicitly, never answer from canned records.
+  await expect(panel.getByText(/تعذّر صياغة الذكاء الآن/)).toBeVisible()
   for (const [label, office, path] of [
     ['أسأل مشرفي', /مشرف/, '/dashboard?tab=supervision'],
     ['أحضر محاضرة', /محاضِ?ر/, '/dashboard?tab=lectures'],
