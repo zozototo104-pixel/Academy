@@ -234,12 +234,16 @@ test('outbox expiry: genuine EXPIRED passes, stale waiting suppressed, payment r
   expect(receipt.row.status).toBe('SENT')
 })
 
-test('assignment semester-2 anchor: decidedAt wins, createdAt before updatedAt', async () => {
+test('assignment semester-2 anchor: decidedAt wins, legacy row keeps updatedAt before createdAt', async () => {
   const { semesterOpenedAtFromApproval } = await import('../../src/lib/assignment-due-date')
   expect(semesterOpenedAtFromApproval({ decidedAt: '2027-01-10', createdAt: '2027-01-01', updatedAt: '2027-02-01' }))
     .toEqual(new Date('2027-01-10'))
+  // Legacy approval rows have decidedAt=null; their semester-2 assignment
+  // deadlines were anchored to updatedAt. Falling back to the earlier
+  // createdAt would move those deadlines backwards and shorten the
+  // student's remaining time, so the historical order must stand.
   expect(semesterOpenedAtFromApproval({ decidedAt: null, createdAt: '2027-01-01', updatedAt: '2027-02-01' }))
-    .toEqual(new Date('2027-01-01'))
+    .toEqual(new Date('2027-02-01'))
 })
 
 test('reminder CAS: two sessions at a barrier, exactly one claims', async () => {

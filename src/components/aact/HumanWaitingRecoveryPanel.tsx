@@ -162,6 +162,45 @@ export function humanWaitingUnknownOutcome(
   }
 }
 
+// seq2495/2496 (Hamoud): unknown-outcome locks are a MAP keyed by
+// admissionId -> the exact expectedEnrollmentId whose execute outcome
+// is uncertain. A single latch let a completed preview for admission B
+// (or for A under a different enrollment) lift A's block, and a second
+// uncertain execute overwrote the first. A lock lifts ONLY on decisive
+// proof for the SAME admission: actualCompleted + eligible + the same
+// enrollment + FK admissionEnrollmentLink === that admissionId.
+export type HumanWaitingUnknownLocks = Record<string, string>
+
+export function lockUnknownOutcome(
+  locks: HumanWaitingUnknownLocks,
+  admissionId: string,
+  expectedEnrollmentId: string,
+): HumanWaitingUnknownLocks {
+  if (!admissionId || !expectedEnrollmentId) return locks
+  // First uncertain outcome for an admission stands until its own proof;
+  // a later shape never replaces the locked expected enrollment.
+  if (isUnknownOutcomeLocked(locks, admissionId)) return locks
+  return { ...locks, [admissionId]: expectedEnrollmentId }
+}
+
+export function isUnknownOutcomeLocked(locks: HumanWaitingUnknownLocks, admissionId: string): boolean {
+  return Object.prototype.hasOwnProperty.call(locks, admissionId)
+}
+
+// Apply a dry-run preview as proof: removes at most the preview's own
+// admission lock, and only when enrollment and FK match it exactly.
+export function applyUnknownOutcomeProof(
+  locks: HumanWaitingUnknownLocks,
+  preview: HumanWaitingDryRun | null,
+): HumanWaitingUnknownLocks {
+  if (!preview || !preview.actualCompleted || !preview.eligible) return locks
+  if (preview.admissionEnrollmentLink !== preview.admissionId) return locks
+  if (locks[preview.admissionId] !== preview.enrollmentId) return locks
+  const next = { ...locks }
+  delete next[preview.admissionId]
+  return next
+}
+
 type PostResult = { ok: boolean; parsed: boolean; data: unknown }
 
 async function postRecovery(targetAdmissionId: string, reason: string, dry: boolean, expectedEnrollmentId?: string): Promise<PostResult> {
@@ -194,9 +233,11 @@ export function HumanWaitingRecoveryPanel() {
   const [dryRunFor, setDryRunFor] = useState('')
   const [dryRunReason, setDryRunReason] = useState('')
   const [busy, setBusy] = useState(false)
-  // Admission whose execute outcome is uncertain: execute stays blocked
-  // for it until a dry-run proves actualCompleted (seq2450/2458).
-  const [unknownBlockedFor, setUnknownBlockedFor] = useState('')
+  // Admissions whose execute outcome is uncertain, keyed by admissionId
+  // to the exact expectedEnrollmentId (seq2495/2496): execute stays
+  // blocked per admission until proof for that same admission +
+  // enrollment + FK; other admissions' previews never lift it.
+  const [unknownLocks, setUnknownLocks] = useState<HumanWaitingUnknownLocks>({})
   const [message, setMessage] = useState('')
   // Synchronous in-flight guard: state alone cannot stop a second click
   // landing before React re-renders the disabled button.
@@ -229,8 +270,11 @@ export function HumanWaitingRecoveryPanel() {
     const outcome = humanWaitingUnknownOutcome(preview, target, expectedEnrollmentId)
     // Never bindPreview here: an uncertain preview must not become an
     // executable retry, and a completed one needs no execution at all.
-    if (outcome.kind === 'completed') setUnknownBlockedFor('')
-    else setUnknownBlockedFor(target)
+    if (outcome.kind === 'completed') {
+      setUnknownLocks((locks) => applyUnknownOutcomeProof(locks, preview))
+    } else {
+      setUnknownLocks((locks) => lockUnknownOutcome(locks, target, expectedEnrollmentId))
+    }
     clearPreview()
     setMessage(outcome.message)
   }
@@ -241,7 +285,7 @@ export function HumanWaitingRecoveryPanel() {
     const reasonSnapshot = reason.trim()
     if (!target || reasonSnapshot.length < 8 || !confirmHumanChoice) return
     const previewSnapshot = dryRun
-    if (!dry && unknownBlockedFor === target) return
+    if (!dry && isUnknownOutcomeLocked(unknownLocks, target)) return
     if (!dry && (!previewSnapshot || previewSnapshot.eligible !== true || previewSnapshot.actualCompleted
       || dryRunFor !== target || dryRunReason !== reasonSnapshot
       || previewSnapshot.admissionId !== target || !previewSnapshot.enrollmentId
@@ -291,7 +335,9 @@ export function HumanWaitingRecoveryPanel() {
           return
         }
         bindPreview(preview, target, reasonSnapshot)
-        if (preview.actualCompleted) setUnknownBlockedFor('')
+        // Proof lifts at most this admission's own lock, and only for
+        // the same enrollment + FK (seq2495/2496).
+        setUnknownLocks((locks) => applyUnknownOutcomeProof(locks, preview))
         setMessage(preview.actualCompleted
           ? 'الطالب أصلًا بانتظار الدفعة مكتملًا؛ لا حاجة لأي تنفيذ.'
           : preview.eligible
@@ -325,7 +371,7 @@ export function HumanWaitingRecoveryPanel() {
 
   const target = admissionId.trim()
   const canPreview = target.length > 0 && reason.trim().length >= 8 && confirmHumanChoice && !busy
-  const canExecute = canPreview && unknownBlockedFor !== target
+  const canExecute = canPreview && !isUnknownOutcomeLocked(unknownLocks, target)
     && dryRun?.eligible === true && !dryRun.actualCompleted
     && dryRunFor === target && dryRunReason === reason.trim()
     && dryRun.admissionId === target && dryRun.enrollmentId.length > 0

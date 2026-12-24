@@ -3,11 +3,15 @@ import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   HumanWaitingRecoveryPanel,
+  applyUnknownOutcomeProof,
   humanWaitingIssueMessage,
   humanWaitingUnknownOutcome,
+  isUnknownOutcomeLocked,
+  lockUnknownOutcome,
   parseHumanWaitingDryRun,
   parseHumanWaitingError,
   parseHumanWaitingExecute,
+  type HumanWaitingUnknownLocks,
 } from '../../src/components/aact/HumanWaitingRecoveryPanel'
 
 // seq2188/2189 panel blockers: target+FK+eligible binding, confirmed
@@ -177,8 +181,46 @@ test('seq2450/2458 unknown outcome: four cases, no bindPreview, retry blocked un
     new URL('../../src/components/aact/HumanWaitingRecoveryPanel.tsx', import.meta.url), 'utf8')
   const verify = source.slice(source.indexOf('async function verifyUnknownOutcome'), source.indexOf('async function call(dry: boolean)'))
   expect(verify).not.toContain('bindPreview(')
-  expect(verify).toContain("setUnknownBlockedFor(target)")
-  expect(verify).toContain("setUnknownBlockedFor('')")
-  expect(source).toContain('if (!dry && unknownBlockedFor === target) return')
-  expect(source).toContain('unknownBlockedFor !== target')
+  expect(verify).toContain('lockUnknownOutcome(locks, target, expectedEnrollmentId)')
+  expect(verify).toContain('applyUnknownOutcomeProof(locks, preview)')
+  expect(source).toContain('if (!dry && isUnknownOutcomeLocked(unknownLocks, target)) return')
+  expect(source).toContain('!isUnknownOutcomeLocked(unknownLocks, target)')
+  expect(source).not.toContain('unknownBlockedFor')
+})
+
+test('seq2495/2496 same session: lock map per admission+enrollment, only same proof lifts', () => {
+  const completedFor = (admissionId: string, enrollmentId: string) => parseHumanWaitingDryRun({
+    ...dryOk, admissionId, enrollmentId, admissionEnrollmentLink: admissionId,
+    alreadyWaiting: true, actualCompleted: true, enrollmentStatus: 'WAITING_HUMAN_COHORT',
+  }, admissionId)!
+  // One panel session: A's execute outcome is uncertain -> A locked.
+  let locks: HumanWaitingUnknownLocks = {}
+  locks = lockUnknownOutcome(locks, 'adm-A', 'enr-A')
+  expect(isUnknownOutcomeLocked(locks, 'adm-A')).toBe(true)
+  // Case 1: a completed preview for B in the same session must NOT
+  // lift A's lock (the old single latch cleared it here).
+  locks = applyUnknownOutcomeProof(locks, completedFor('adm-B', 'enr-B'))
+  expect(isUnknownOutcomeLocked(locks, 'adm-A')).toBe(true)
+  expect(locks['adm-A']).toBe('enr-A')
+  // Case 2: A's own completed preview under a DIFFERENT enrollment
+  // must NOT lift it either — proof must name the locked enrollment.
+  locks = applyUnknownOutcomeProof(locks, completedFor('adm-A', 'enr-other'))
+  expect(isUnknownOutcomeLocked(locks, 'adm-A')).toBe(true)
+  // FK mismatch / not-completed shapes never lift it.
+  const base = completedFor('adm-A', 'enr-A')
+  expect(isUnknownOutcomeLocked(applyUnknownOutcomeProof(locks, { ...base, admissionEnrollmentLink: 'adm-B' }), 'adm-A')).toBe(true)
+  expect(isUnknownOutcomeLocked(applyUnknownOutcomeProof(locks, { ...base, actualCompleted: false }), 'adm-A')).toBe(true)
+  expect(isUnknownOutcomeLocked(applyUnknownOutcomeProof(locks, null), 'adm-A')).toBe(true)
+  // A second uncertain admission coexists; neither overwrites the other,
+  // and re-locking A keeps its first expected enrollment.
+  locks = lockUnknownOutcome(locks, 'adm-B', 'enr-B')
+  locks = lockUnknownOutcome(locks, 'adm-A', 'enr-replacement')
+  expect(locks).toEqual({ 'adm-A': 'enr-A', 'adm-B': 'enr-B' })
+  // Only decisive proof for the SAME admission + enrollment + FK lifts
+  // A's lock, and B's lock survives it untouched.
+  locks = applyUnknownOutcomeProof(locks, completedFor('adm-A', 'enr-A'))
+  expect(isUnknownOutcomeLocked(locks, 'adm-A')).toBe(false)
+  expect(locks).toEqual({ 'adm-B': 'enr-B' })
+  locks = applyUnknownOutcomeProof(locks, completedFor('adm-B', 'enr-B'))
+  expect(locks).toEqual({})
 })
