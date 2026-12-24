@@ -48,13 +48,29 @@ test('visitor service requirements survive an AI outage without becoming an empl
     assert.deepEqual(atReception.actions.map(a=>a.href),['/apply'])
     const lectureAtReception=await ask('reception','كيف أحضر محاضرتي؟')
     assert.equal(lectureAtReception.desk,'lecturer')
-    // Negation and other-person questions get no condition/navigation.
-    for(const question of ['ما بدي أعرف مين مشرفي','مين مشرف أخوي؟','مشرفي ولا مشرف غيري؟']){
-      const refused=await ask('reception',question)
-      assert.equal(refused.publicAccessCondition,undefined,question)
-      assert.equal(refused.desk,'reception',question)
-      assert.deepEqual(refused.actions,[],question)
+    // Plain negation keeps the existing unavailable reply unchanged.
+    const negated=await ask('reception','ما بدي أعرف مين مشرفي')
+    assert.equal(negated.outcome,'unavailable')
+    assert.equal(negated.publicAccessCondition,undefined)
+    assert.equal(negated.desk,'reception')
+    assert.deepEqual(negated.actions,[])
+    // الملك seq1802: ambiguous/compound advisor-or-lecture questions
+    // clarify with no target desk, no condition and no actions, instead
+    // of chasing other-person wordings (feminine forms included).
+    for(const question of ['مين مشرف أخوي؟','مشرفي ولا مشرف غيري؟',
+      'مين مشرف أختي؟','مين محاضر زميلتي؟','مين مشرف صديقي؟',
+      'مشرفي ومشرف أختي؟','أنا وأختي مين مشرفنا؟','أنا وأختي مين مشرفي؟',
+      'من مشرفي وكيف أحضر محاضرتي؟','من مشرفي وكم رسومي؟']){
+      const ambiguous=await ask('reception',question)
+      assert.equal(ambiguous.outcome,'clarify',question)
+      assert.equal(ambiguous.publicAccessCondition,undefined,question)
+      assert.equal(ambiguous.desk,'reception',question)
+      assert.deepEqual(ambiguous.actions,[],question)
     }
+    // Clear positive own-service forms still navigate during the outage.
+    const ownLecture=await ask('reception','متى محاضرتي؟')
+    assert.equal(ownLecture.desk,'lecturer')
+    assert.deepEqual(ownLecture.actions.map(a=>a.href),['/apply'])
     role='ADMIN'
     assert.equal((await ask('advisor','كيف أسأل مشرفي؟')).publicAccessCondition,undefined)
   `])

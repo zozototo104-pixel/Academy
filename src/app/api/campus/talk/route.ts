@@ -117,14 +117,40 @@ export async function POST(request: NextRequest) {
     const publicAccessCondition=publicAccessReply&&'publicAccessCondition' in publicAccessReply&&
       typeof publicAccessReply.publicAccessCondition==='string' ? publicAccessReply.publicAccessCondition : undefined
     if(aiUnderstandingEnabled&&!sharedUnderstanding?.clauseDecisions.length){
+      // الملك seq1802: with understanding unavailable, public navigation
+      // is accepted only for a clear, positive, own-service request.
+      // Do not chase other-person wordings: an ambiguous or compound
+      // advisor/lecture question clarifies with no target desk, no
+      // access condition and no record read. A plain refusal keeps the
+      // existing unavailable reply unchanged.
+      const navText=query.question.normalize('NFKC').replace(/[أإآٱ]/g,'ا')
+        .replace(/[ً-ْـٰ]/g,'').replace(/ة/g,'ه').replace(/[؟?!.،,؛;]/g,' ')
+        .replace(/\s+/g,' ').trim()
+      const clearOwnPublicNav=
+        /^(?:مرحبا |اهلا |لو سمحت |انا )?(?:من |مين |شو |ايش |ما )?(?:هو |هي )?مشرفي$/.test(navText)||
+        /^(?:كيف|وين|اين|فين) (?:اسال|اكلم|احكي مع|اتواصل مع|اوصل|ازور) مشرفي$/.test(navText)||
+        /^بدي (?:اسال|اكلم|احكي مع|اتواصل مع|ازور|اعرف) مشرفي$/.test(navText)||
+        /^(?:متى|امتى|كيف|وين|اين) (?:احضر |ادخل |اشوف )?محاضرتي$/.test(navText)||
+        /^بدي (?:احضر|ادخل) محاضرتي$/.test(navText)||
+        /^محاضرتي$/.test(navText)||
+        /^كيف تعمل المحاضرات(?: في البرنامج| عندكم)?$/.test(navText)
+      const guestPublicNav=['GUEST','VISITOR','UNVERIFIED'].includes(sessionRole)
+      if(guestPublicNav&&!clearOwnPublicNav&&!campusIsRefusal(query.question)&&
+        /(?:مشرف|محاضر)/.test(navText)){
+        return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'clarify',
+          answer:'حتى لا أوجّهك لمكتب غير مقصود: تقصد مشرفك أو محاضرتك أنت، ولا شخصًا آخر أو موضوعًا ثانيًا؟ حدّد بندًا واحدًا بصيغة واضحة، ولم أقرأ أي سجل.',
+          actions:[],contextAmbiguous:true},{headers})
+      }
       // Preserve official public navigation from the canonical reply:
       // its service desk (advisor/lecturer) is what renders the visit
-      // button; returning the current reception desk hides it.
-      return NextResponse.json({desk:publicAccessCondition&&publicAccessReply?publicAccessReply.desk:query.desk,
-        intent:publicAccessCondition&&publicAccessReply?publicAccessReply.intent??'unknown':'unknown',
+      // button; returning the current reception desk hides it. Only the
+      // clear own-service form above may carry that target.
+      const clearCondition=clearOwnPublicNav?publicAccessCondition:undefined
+      return NextResponse.json({desk:clearCondition&&publicAccessReply?publicAccessReply.desk:query.desk,
+        intent:clearCondition&&publicAccessReply?publicAccessReply.intent??'unknown':'unknown',
         source:'records',outcome:'unavailable',
         answer:'تعذّر فهم سؤالك بالذكاء الآن، فلم أقرأ أي سجل. أعد المحاولة بعد قليل.',
-        ...(publicAccessCondition?{publicAccessCondition,actions:[{label:'البرامج والتقديم',href:'/apply'}]}:{actions:[]})},{headers})
+        ...(clearCondition?{publicAccessCondition:clearCondition,actions:[{label:'البرامج والتقديم',href:'/apply'}]}:{actions:[]})},{headers})
     }
     const proposedServices=sharedUnderstanding?.clauseDecisions.flatMap(decision=>decision.service?[decision.service]:[])??[]
     // A blocked/clarify/schema-rejected decision is a hard stop for that
