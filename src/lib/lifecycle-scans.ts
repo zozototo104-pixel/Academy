@@ -26,15 +26,18 @@ async function enqueueIfStillCurrent(client: AnyClient, state: any, enrollment: 
       where: { id: enrollment.id },
       select: { status: true, academicStartedAt: true, renewedUntil: true, extensionDays: true },
     })
-    const currentState = await c.enrollmentSemesterState.findUnique?.({
+    // Missing or reset rows are no longer eligible for this captured
+    // warning. A database read error must propagate to the bounded scan's
+    // quarantine/retry rather than being interpreted as permission to send.
+    const currentState = await c.enrollmentSemesterState.findUnique({
       where: { id: state.id }, select: { status: true, submissionDeadline: true },
-    })?.catch(() => null) ?? null
+    })
     if (!current || current.status !== enrollment.status
       || String(current.academicStartedAt ?? '') !== String(enrollment.academicStartedAt ?? '')
       || String(current.renewedUntil ?? '') !== String(enrollment.renewedUntil ?? '')
       || (current.extensionDays ?? 0) !== (enrollment.extensionDays ?? 0)) return null
-    if (currentState && (currentState.status !== 'OPEN'
-      || String(currentState.submissionDeadline ?? '') !== String(state.submissionDeadline ?? ''))) return null
+    if (!currentState || currentState.status !== 'OPEN'
+      || String(currentState.submissionDeadline ?? '') !== String(state.submissionDeadline ?? '')) return null
     return enqueueOutbox(c, payload)
   }
   if (typeof client.$transaction === 'function') {

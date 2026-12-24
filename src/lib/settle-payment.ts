@@ -8,6 +8,7 @@ import { grantGeminiLiveCredit } from '@/lib/live-usage-guard'
 import { paymentAmountDollars } from '@/lib/money'
 import { tuitionCollectionRefusal } from '@/lib/tuition-collection'
 import { admissionPaymentSettled } from '@/lib/tuition-ledger'
+import { readOriginalWaitingRecovery, recoveredThesisDeadline, readWaitingActivationActivity, RecoveredWaitingActivationError } from '@/lib/recovered-waiting-activation'
 import { readExplicitAdmissionLedger, resolveCollectionAdmissionId, TuitionCollectionOriginConflict, TUITION_ORIGIN_CONFLICT, TUITION_ORIGIN_ERROR } from '@/lib/tuition-admission-ledger'
 import { captureEnrollmentSnapshot } from '@/lib/rules-snapshot'
 import { ensureSemesterStates } from '@/lib/semester-lifecycle'
@@ -256,40 +257,31 @@ async function activateSameWaitingEnrollmentForAiTx(tx: any, existing: any, app:
     || freshApp.studyModeChoice !== 'AI_SELF_STUDY') return null
   if (!fresh || fresh.status !== WAITING_HUMAN_ENROLLMENT_STATUS || fresh.admissionId !== app.id
     || fresh.userId !== app.userId || fresh.programId !== app.programId || fresh.academicStartedAt) return null
-  const [waiting, audits] = await Promise.all([
+  const [waiting, switches] = await Promise.all([
     tx.learningWaitingRegistration.findUnique({ where: { admissionId: app.id },
       select: { userId: true, programId: true, cohortId: true, activatedAt: true, releasedAt: true } }),
-    tx.auditLog.findMany({ where: { entity: 'AdmissionApplication', entityId: app.id,
-      action: { in: ['LEARNING_HUMAN_WAITING_RECOVERED', 'STUDY_MODE_SWITCHED_TO_AI'] } },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { action: true, details: true } }),
+    tx.auditLog.findMany({ where: { entity: 'AdmissionApplication', entityId: app.id, action: 'STUDY_MODE_SWITCHED_TO_AI', actorId: app.userId }, select: { details: true } }),
   ])
-  if (waiting && (waiting.userId !== app.userId || waiting.programId !== app.programId
-    || waiting.activatedAt || !waiting.releasedAt)) return null
-  let recovery: any = null
-  let switched = false
-  for (const audit of audits) {
-    let d: any
-    try { d = JSON.parse(audit.details ?? '') } catch { continue }
-    if (audit.action === 'LEARNING_HUMAN_WAITING_RECOVERED' && d?.previousEnrollmentStatus === 'ACTIVE' && !recovery) recovery = d
-    if (audit.action === 'STUDY_MODE_SWITCHED_TO_AI' && d?.programId === app.programId && d?.to === 'AI_SELF_STUDY') switched = true
-  }
-  if (!recovery || !switched) return null
-  if (recovery.admissionId !== app.id || recovery.enrollmentId !== fresh.id
-    || recovery.linkIdentity?.admissionId !== app.id || recovery.linkIdentity?.enrollmentId !== fresh.id
-    || recovery.linkIdentity?.userId !== app.userId || recovery.linkIdentity?.programId !== app.programId) return null
+  if (waiting && (waiting.userId !== app.userId || waiting.programId !== app.programId || waiting.cohortId || waiting.activatedAt || !waiting.releasedAt)) return null
+  if (switches.length !== 1) return null
+  let decision: any
+  try { decision=JSON.parse(switches[0].details??'') } catch { return null }
+  if(decision?.programId!==app.programId||decision.to!=='AI_SELF_STUDY'||!['HUMAN_LECTURER','DOCUMENTED_LEGACY_WAITING'].includes(decision.from)||decision.feeCents!==0)return null
   const now = new Date()
+  let deadline:Date|null
+  try {
+    const recovery=await readOriginalWaitingRecovery(tx,{userId:app.userId,programId:app.programId,admissionId:app.id,enrollmentId:fresh.id})
+    if(!waiting&&(recovery.waitingRegistrationCreated!==false||decision.previousCohortId!==null))return null
+    const activity=await readWaitingActivationActivity(tx,{userId:app.userId,programId:app.programId,admissionId:app.id},fresh)
+    if(activity.issues.length)return null
+    deadline=recoveredThesisDeadline(recovery,now)
+  } catch(error) { if(error instanceof RecoveredWaitingActivationError)return null; throw error }
   const claimed = await tx.enrollment.updateMany({
     where: { id: fresh.id, status: WAITING_HUMAN_ENROLLMENT_STATUS, admissionId: app.id, academicStartedAt: null },
     data: { status: 'ACTIVE', studyMode: 'AI_SELF_STUDY', academicStartedAt: now },
   })
   if (claimed.count !== 1) return null
-  if (!freshApp.thesisDeadline && recovery.previousThesisDeadline && recovery.originalApprovedAt
-    && typeof recovery.thesisDurationMs === 'number' && recovery.thesisDurationMs > 0) {
-    await tx.admissionApplication.updateMany({
-      where: { id: app.id, thesisDeadline: null },
-      data: { thesisDeadline: new Date(now.getTime() + recovery.thesisDurationMs) },
-    })
-  }
+  await tx.admissionApplication.updateMany({ where: { id: app.id, userId: app.userId, programId: app.programId }, data: { thesisDeadline: deadline } })
   const activated = await tx.enrollment.findUnique({ where: { id: fresh.id } })
   // Snapshot freeze + suspended-window rebase commit or roll back with
   // the CAS above; a failure never leaves a half-activated enrollment.

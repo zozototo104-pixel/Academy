@@ -24,7 +24,7 @@ async function fixture(label:string,foreign:boolean) {
   await db.admissionApplication.create({data:{id:aid,reference:aid,program:pid,programId:pid,userId:uid,fullName:actor.name,email:actor.email,phone:'000',country:'TEST',education:'HIGH_SCHOOL',status:'AWAITING_TUITION',approvedAt:createdAt,studyModeChoice:'HUMAN_LECTURER',initialStudyModeChoice:'HUMAN_LECTURER'}})
   await db.enrollment.create({data:{id:eid,userId:uid,programId:pid,admissionId:aid,status:'WAITING_HUMAN_COHORT',studyMode:'HUMAN_LECTURER',createdAt}})
   await db.learningWaitingRegistration.create({data:{admissionId:aid,userId:uid,programId:pid}})
-  await db.auditLog.create({data:{actorName:'QA',action:'LEARNING_HUMAN_WAITING_RECOVERED',entity:'AdmissionApplication',entityId:aid,details:JSON.stringify({admissionId:aid,enrollmentId:eid,userId:uid,programId:pid,enrollmentCreatedAt:createdAt.toISOString(),admissionEnrollmentLink:'Enrollment.admissionId',previousEnrollmentStatus:'ACTIVE',waitingRegistrationCreated:true,linkIdentity:{admissionId:aid,enrollmentId:eid,userId:uid,programId:pid}})}})
+  await db.auditLog.create({data:{actorName:'QA',action:'LEARNING_HUMAN_WAITING_RECOVERED',entity:'AdmissionApplication',entityId:aid,details:JSON.stringify({admissionId:aid,enrollmentId:eid,userId:uid,programId:pid,enrollmentCreatedAt:createdAt.toISOString(),admissionEnrollmentLink:'Enrollment.admissionId',previousEnrollmentStatus:'ACTIVE',previousThesisDeadline:null,originalApprovedAt:createdAt.toISOString(),thesisDurationMs:null,waitingRegistrationCreated:true,linkIdentity:{admissionId:aid,enrollmentId:eid,userId:uid,programId:pid}})}})
   const invoices=[{id:k+'-fee',admissionId:aid,enrollmentId:null,purpose:'APPLICATION_FEE',amount:30,status:'PAID'},{id:k+'-ref',admissionId:aid,enrollmentId:null,purpose:'TUITION',amount:320,status:'UNPAID'}]
   for(const i of invoices)await db.payment.create({data:{...i,userId:uid,invoiceNo:i.id,description:'QA',amountCents:i.amount*100,...(i.status==='PAID'?{receiptNo:i.id+'-receipt',paidAt:new Date()}: {})}})
   if(foreign)await db.admissionApplication.create({data:{id:k+'-other',reference:k+'-other',program:pid,programId:pid,userId:uid,fullName:actor.name,email:actor.email,phone:'000',country:'TEST',education:'HIGH_SCHOOL',status:'REJECTED'}})
@@ -58,4 +58,27 @@ run('recovered switch rejects a mismatched existing future OPEN window atomicall
   expect(await db.admissionApplication.findUniqueOrThrow({where:{id:f.aid}})).toMatchObject({studyModeChoice:'HUMAN_LECTURER',studyModeSwitchedAt:null})
   expect(await db.enrollmentRulesSnapshot.count({where:{enrollmentId:f.eid}})).toBe(0)
   expect(await db.learningWaitingRegistration.findUniqueOrThrow({where:{admissionId:f.aid}})).toMatchObject({releasedAt:null})
+},30000)
+
+run('recovered switch uses exactly the audited original thesis duration, not current defaults',async()=>{
+  const f=await fixture('duration',false),duration=180*86400000,previousDeadline=new Date(f.createdAt.getTime()+duration)
+  const audit=await db.auditLog.findFirstOrThrow({where:{entityId:f.aid,action:'LEARNING_HUMAN_WAITING_RECOVERED'}})
+  await db.auditLog.update({where:{id:audit.id},data:{details:JSON.stringify({...JSON.parse(audit.details!),previousThesisDeadline:previousDeadline.toISOString(),thesisDurationMs:duration})}})
+  const res=await f.request();expect(res.status).toBe(200)
+  const e=await db.enrollment.findUniqueOrThrow({where:{id:f.eid}}),a=await db.admissionApplication.findUniqueOrThrow({where:{id:f.aid}})
+  expect(a.thesisDeadline?.getTime()).toBe(e.academicStartedAt!.getTime()+duration)
+  expect(e.createdAt).toEqual(f.createdAt)
+},30000)
+run('missing/mismatched thesis proof and academic evidence block recovered switch before CAS',async()=>{
+  for(const variant of ['missing','mismatch','certificate']) {
+    const f=await fixture(variant,false),audit=await db.auditLog.findFirstOrThrow({where:{entityId:f.aid,action:'LEARNING_HUMAN_WAITING_RECOVERED'}})
+    if(variant==='missing') {const details=JSON.parse(audit.details!);delete details.previousThesisDeadline;await db.auditLog.update({where:{id:audit.id},data:{details:JSON.stringify(details)}})}
+    if(variant==='mismatch') await db.auditLog.update({where:{id:audit.id},data:{details:JSON.stringify({...JSON.parse(audit.details!),previousThesisDeadline:new Date(f.createdAt.getTime()+180*86400000).toISOString(),thesisDurationMs:1})}})
+    if(variant==='certificate') await db.certificate.create({data:{serial:f.aid+'-qa-cert',qrToken:f.aid+'-qa-qr',type:'PROGRAM_COMPLETION',holderName:'QA',program:f.pid,admissionId:f.aid}})
+    const res=await f.request();expect(res.status).toBe(409);expect(await res.json()).toMatchObject({code:'WAITING_EVIDENCE_INCOMPLETE'})
+    expect(await db.enrollment.findUniqueOrThrow({where:{id:f.eid}})).toMatchObject({status:'WAITING_HUMAN_COHORT',academicStartedAt:null})
+    expect(await db.admissionApplication.findUniqueOrThrow({where:{id:f.aid}})).toMatchObject({studyModeChoice:'HUMAN_LECTURER',studyModeSwitchedAt:null})
+    expect(await db.learningWaitingRegistration.findUniqueOrThrow({where:{admissionId:f.aid}})).toMatchObject({releasedAt:null})
+    expect(await db.enrollmentRulesSnapshot.count({where:{enrollmentId:f.eid}})).toBe(0)
+  }
 },30000)

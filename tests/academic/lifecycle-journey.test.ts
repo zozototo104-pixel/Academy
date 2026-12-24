@@ -347,6 +347,7 @@ describe('deadline warnings scan', () => {
   function fakeScanWorld(semesterEndInDays: number) {
     const world = fakeOutboxWorld()
     const createdAt = new Date()
+    const state = { id: 's1', enrollmentId: 'e1', semester: 1, status: 'OPEN', submissionDeadline: new Date(createdAt.getTime() + semesterEndInDays * 86400000) }
     const client: any = {
       ...world.client,
       setting: settingStore(),
@@ -356,7 +357,8 @@ describe('deadline warnings scan', () => {
       $transaction: async (fn: any) => fn(client),
       $queryRaw: async () => [{ id: 'locked' }],
       enrollmentSemesterState: {
-        findMany: async () => [{ id: 's1', enrollmentId: 'e1', semester: 1, submissionDeadline: new Date(Date.now() + semesterEndInDays * 86400000) }],
+        findMany: async () => [{ ...state }],
+        findUnique: async ({ where }: any) => where.id === state.id ? { ...state } : null,
       },
       enrollment: {
         findUnique: async () => ({ id: 'e1', userId: 'u1', programId: 'p1', status: 'ACTIVE', createdAt, academicStartedAt: createdAt, extensionDays: 0 }),
@@ -386,10 +388,11 @@ describe('deadline warnings scan', () => {
     const { client, world } = fakeScanWorld(1)
     const deadline = new Date(Date.now() + 86400000)
     const states = Array.from({ length: 201 }, (_, i) => ({
-      id: `state-${String(i).padStart(3, '0')}`, enrollmentId: `enr-${i}`, semester: 1, submissionDeadline: deadline,
+      id: `state-${String(i).padStart(3, '0')}`, enrollmentId: `enr-${i}`, semester: 1, status: 'OPEN', submissionDeadline: deadline,
     }))
     client.enrollmentSemesterState.findMany = async ({ where, take }: any) =>
       states.filter((r) => !where.id || r.id > where.id.gt).slice(0, take)
+    client.enrollmentSemesterState.findUnique = async ({ where }: any) => states.find(s => s.id === where.id) ?? null
     client.enrollment.findUnique = async ({ where }: any) => ({
       id: where.id, userId: where.id, programId: 'p1', status: 'ACTIVE',
       createdAt: new Date(), academicStartedAt: new Date(), extensionDays: 0,
@@ -403,6 +406,26 @@ describe('deadline warnings scan', () => {
     expect(world.outboxRows).toHaveLength(201)
     await scanDeadlineWarnings(client)
     expect(world.outboxRows).toHaveLength(201)
+  })
+
+  test('a missing or reset semester between snapshot and enrollment lock produces no warning', async () => {
+    for (const replacement of [null, { status: 'CLOSED', submissionDeadline: new Date() }, { status: 'OPEN', submissionDeadline: new Date(Date.now() + 5 * 86400000) }]) {
+      const { client, world } = fakeScanWorld(1)
+      client.enrollmentSemesterState.findUnique = async () => replacement
+      const result = await scanDeadlineWarnings(client)
+      expect(result.warned).toBe(0)
+      expect(world.outboxRows).toHaveLength(0)
+    }
+  })
+
+  test('failed locked semester verification is quarantined, not silently enqueued', async () => {
+    const { client, world } = fakeScanWorld(1)
+    const read = client.enrollmentSemesterState.findUnique
+    client.enrollmentSemesterState.findUnique = async () => { throw Error('read outage') }
+    await expect(scanDeadlineWarnings(client)).rejects.toThrow('CRON_SCAN_PARTIAL_FAILURE')
+    expect(world.outboxRows).toHaveLength(0)
+    client.enrollmentSemesterState.findUnique = read
+    expect((await scanDeadlineWarnings(client)).warned).toBe(1)
   })
 
   test('a failed warning write is quarantined and retried on the next full sweep', async () => {

@@ -66,11 +66,12 @@ function fakeClient() {
       ] as any[],
     },
     enrollment: {
-      id: 'enr1', status: 'ACTIVE', studyMode: null as string | null, completedUnits: '[]',
+      id: 'enr1', userId:'u1', programId:'p1', status: 'ACTIVE', studyMode: null as string | null, completedUnits: '[]',
       examReadiness: '[]', finalScore: null, certificateNo: null, createdAt: new Date('2026-12-24'), admissionId: null as string | null,
       academicStartedAt: null, renewedUntil: null, extensionDays: 0, followUpCount: 2,
       lastFollowUpAt: new Date('2026-12-23'), lastReminderAt: new Date('2026-12-23'), cohortCurriculumVersionId: null,
     },
+    enrollmentPayments: [] as any[],
     audits: [] as any[], notifications: [] as any[], waitingCreated: 0, userProgramWaitingRow: null as any, certificateWhere: null as any, certificatesByAdmission: 0,
     competingAdmission: null as null | {
       id: string; userId: string; programId: string; status: string
@@ -89,7 +90,7 @@ function fakeClient() {
   const tx: any = {
     $queryRaw: async () => [{ id: 'adm1' }],
     admissionApplication: {
-      findUnique: async () => state.admission,
+      findUnique: async () => ({...state.admission,enrollment:state.enrollment.admissionId===state.admission.id?{...state.enrollment,payments:state.enrollmentPayments}:null}),
       // Evaluate the actual where the source sends against the typed
       // competing row, so a narrowed query cannot pass by fixture fiat.
       findFirst: async ({ where }: any) => {
@@ -119,6 +120,7 @@ function fakeClient() {
       findUnique: async () => state.enrollment,
       update: async ({ data }: any) => Object.assign(state.enrollment, data),
     },
+    payment:{findMany:async()=>state.enrollmentPayments},
     programLearningPlan: { findUnique: async () => ({ teachingMode: 'HUMAN_LED' }) },
     learningCohort: { findFirst: async () => null },
     examAttempt: { count: async () => 0 },

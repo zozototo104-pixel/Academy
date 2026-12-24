@@ -1,7 +1,8 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { WAITING_HUMAN_ENROLLMENT_STATUS } from './enrollment-status'
 import { isAactTestEmail } from './prod-safety'
-import { inferTotalTuition, TUITION_PAYMENT_SELECT } from './tuition-installments'
+import { inferTotalTuition } from './tuition-installments'
+import { LINKED_PAYMENT_SELECT, readExplicitAdmissionLedger, TuitionCollectionOriginConflict } from './tuition-admission-ledger'
 import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims } from './learning-cohort-refund-claims'
 import { waitingFinanceReady } from './learning-waiting-registration'
 
@@ -179,7 +180,7 @@ export async function recoverHumanWaitingEnrollment(
         supervisorId: true, user: { select: { role: true, status: true } },
         programRef: { select: { titleAr: true, price: true } },
         learningWaitingRegistration: { select: { admissionId: true, userId: true, programId: true, activatedAt: true, releasedAt: true, cohortId: true } },
-        payments: { select: TUITION_PAYMENT_SELECT },
+        payments: { select: LINKED_PAYMENT_SELECT },
       },
     })
     if (!admission?.userId || !admission.programId) {
@@ -208,6 +209,27 @@ export async function recoverHumanWaitingEnrollment(
       select: { admissionId: true, userId: true, programId: true, activatedAt: true, releasedAt: true, cohortId: true },
     })
     const effectiveWaitingRow = admission.learningWaitingRegistration ?? userProgramWaitingRow
+    // Both locks are held. An explicit FK uses the same canonical ledger as
+    // settlement/refund. A historical null-FK row must not import an
+    // enrollment-only receipt to prove eligibility: inspect those receipts
+    // to refuse another admission/owner, but count only this admission's
+    // original payments until the link itself is justified.
+    let financePayments = admission.payments
+    let financialIdentityConflict = false
+    let enrollmentPayments: typeof admission.payments = []
+    if (enrollment.admissionId === admission.id) {
+      try {
+        const ledger=await readExplicitAdmissionLedger(tx,admission.id,{userId,programId,expectedEnrollmentId:enrollment.id})
+        if(!ledger)financialIdentityConflict=true
+        else financePayments=ledger.payments
+      } catch(error) { if(error instanceof TuitionCollectionOriginConflict)financialIdentityConflict=true;else throw error }
+    } else if (!enrollment.admissionId) {
+      enrollmentPayments=await tx.payment.findMany({where:{enrollmentId:enrollment.id},select:LINKED_PAYMENT_SELECT})
+      const relevant=(p:typeof admission.payments[number])=>['APPLICATION_FEE','TUITION','TUITION_INSTALLMENT'].includes(p.purpose)
+      financialIdentityConflict=[...financePayments,...enrollmentPayments].some(p=>relevant(p)&&(
+        (p.admissionId&&p.admissionId!==admission.id)||(p.enrollmentId&&p.enrollmentId!==enrollment.id)||(p.userId&&p.userId!==userId)))
+    } else financialIdentityConflict=true
+    const preservedPayments=[...new Map([...financePayments,...enrollmentPayments].map(p=>[p.id,p])).values()]
     // Official financial eligibility, identical to the waiting list/launch:
     // paid-refund claims projected out, refund-blocked users excluded,
     // latest pending/approved installment appeal honoured.
@@ -218,11 +240,11 @@ export async function recoverHumanWaitingEnrollment(
         select: { status: true, approvedInitialAmount: true },
       }),
       cohortRefundBlockedUsers(tx, programId, [userId]),
-      paidRefundClaimPaymentIds(tx, admission.payments),
+      paidRefundClaimPaymentIds(tx, financePayments),
     ])
-    const financiallyEligible = !refundBlocked.has(userId) && waitingFinanceReady(
-      projectWithoutPaidRefundClaims(admission.payments, refundedPaymentIds),
-      inferTotalTuition(admission.payments, admission.programRef?.price ?? 0),
+    const financiallyEligible = !financialIdentityConflict && !refundBlocked.has(userId) && waitingFinanceReady(
+      projectWithoutPaidRefundClaims(financePayments, refundedPaymentIds),
+      inferTotalTuition(financePayments, admission.programRef?.price ?? 0),
       appeal,
     )
     const [plan, launchedCohort, activity] = await Promise.all([
@@ -260,6 +282,8 @@ export async function recoverHumanWaitingEnrollment(
       cohortCurriculumVersionId: enrollment.cohortCurriculumVersionId,
       activity,
     })
+    if(financialIdentityConflict)issues.push('TUITION_ORIGIN_CONFLICT')
+    if(enrollment.status==='ACTIVE'&&admission.thesisDeadline&&(!admission.approvedAt||admission.thesisDeadline.getTime()<=admission.approvedAt.getTime()))issues.push('ORIGINAL_THESIS_DURATION_UNVERIFIED')
     // Official link proof: a previously linked enrollment must belong to
     // this exact admission; never bind by name/program/latest application.
     if (enrollment.admissionId && enrollment.admissionId !== admission.id) {
@@ -334,7 +358,7 @@ export async function recoverHumanWaitingEnrollment(
         actualCompleted, alreadyRecovered: actualCompleted,
         admissionId: admission.id, enrollmentId: enrollment.id,
         admissionEnrollmentLink: enrollment.admissionId,
-        paymentIdsPreserved: admission.payments.map((payment) => payment.id),
+        paymentIdsPreserved: preservedPayments.map((payment) => payment.id),
         semesterStatesPreserved: semesterStates,
         semesterDecisionsPreserved: semesterDecisions,
         enrollmentCreatedAt: enrollment.createdAt,
@@ -415,7 +439,7 @@ export async function recoverHumanWaitingEnrollment(
           enrollmentId: enrollment.id,
           userId,
           admissionEnrollmentLink: 'Enrollment.admissionId',
-          paymentIdsPreserved: admission.payments.map((payment) => payment.id),
+          paymentIdsPreserved: preservedPayments.map((payment) => payment.id),
           suspendedSemesterStates: suspendedStates,
           preservedSemesterStates: semesterStates,
           preservedSemesterDecisions: semesterDecisions,
@@ -427,7 +451,8 @@ export async function recoverHumanWaitingEnrollment(
           thesisDurationMs: admission.thesisDeadline && admission.approvedAt
             ? admission.thesisDeadline.getTime() - admission.approvedAt.getTime() : null,
           linkIdentity: { admissionId: admission.id, enrollmentId: enrollment.id, userId, programId },
-          paymentsPreserved: admission.payments.length,
+          paymentsPreserved: preservedPayments.length,
+          unboundEnrollmentPaymentIds: enrollmentPayments.filter(p=>!p.admissionId).map(p=>p.id),
           preservedEnrollmentFields: {
             academicStartedAt: enrollment.academicStartedAt,
             renewedUntil: enrollment.renewedUntil,
@@ -497,7 +522,7 @@ async function readActivity(
     tx.enrollmentSemesterState.count({ where: { enrollmentId, OR: [{ result: { not: null } }, { approvedScore: { not: null } }, { closedAt: { not: null } }] } }),
     tx.graduationRequest.count({ where: { enrollmentId, OR: [{ ready: true }, { status: 'ISSUED' }] } }),
     tx.reopenAppeal.count({ where: { enrollmentId } }),
-    tx.graduationRequest.count({ where: { enrollmentId } }),
+    tx.graduationRequest.count({ where: { OR: [{enrollmentId},{admissionId}] } }),
     tx.learningCohortMember.count({ where: { enrollmentId } }),
   ])
   return {
