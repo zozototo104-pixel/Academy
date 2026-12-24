@@ -78,7 +78,7 @@ export function InRoomAction({href,label,className,semesterPanel,onReturn}:{href
   return <>
     <a href={href} className={className} onClick={event=>{
       event.preventDefault();
-      if(href.startsWith("/exam/")&&!window.confirm("فتح «"+label+"»؟ قد يبدأ وقت المحاولة عند فتح الاختبار. لا تغلقه قبل التحقق من حفظ إجاباتك."))return;
+      if(href.startsWith("/exam/")&&!window.confirm("فتح «"+label+"»؟ فتح الشاشة لا يبدأ محاولة جديدة؛ اضغط «ابدأ الامتحان» داخلها. إذا كانت لديك محاولة جارية، يستمر وقتها ولا يتوقف بالإغلاق."))return;
       open(true);
     }}>{label}</a>
     {active&&<CampusService service={{href,label}} semesterPanel={semesterPanel} close={()=>{open(false);onReturn?.()}}/>}

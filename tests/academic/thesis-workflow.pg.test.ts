@@ -3405,7 +3405,7 @@ pgTest('continuous full student research journey through certificate issuance', 
   const { PATCH: tuitionDecision } = await import('@/app/api/admin/tuition-appeals/route')
   const { POST: installment } = await import('@/app/api/payments/installment/route')
   const { POST: progress } = await import('@/app/api/progress/route')
-  const { GET: unitExam } = await import('@/app/api/exam/detail/route')
+  const { GET: unitExam, POST: startUnitExam } = await import('@/app/api/exam/detail/route')
   const { POST: submitUnitExam } = await import('@/app/api/exam/submit/route')
   const { GET: readDraft, POST: saveDraft } = await import('@/app/api/exam-draft/route')
   const { POST: submitAssignment } = await import('@/app/api/assignments/route')
@@ -3606,7 +3606,11 @@ pgTest('continuous full student research journey through certificate issuance', 
       await check(await gradeAssignment(request({ submissionId: work.id, status: 'GRADED', score: 85, feedback: 'اكتملت الإجابة التطبيقية.' })), 'human grades submitted assignment')
       actor = learner
       const qid = quiz.questions[0].id
-      await check(await unitDetail(quiz.id), 'start unit exam')
+      const preview = await check(await unitDetail(quiz.id), 'preview unit exam')
+      expect(preview.questions).toEqual([])
+      expect(preview.exam.draftScope).toBeNull()
+      expect(await db.examAttempt.count({ where: { userId: learner.id, examId: quiz.id } })).toBe(0)
+      await check(await startUnitExam(request({ examId: quiz.id })), 'start unit exam')
       const firstAttempt = await db.examAttempt.findFirstOrThrow({ where: { userId: learner.id, examId: quiz.id, status: 'STARTED' } })
       const wrong = [{ questionId: qid, selectedOption: 1 }]
       const correct = [{ questionId: qid, selectedOption: 0 }]
@@ -3620,7 +3624,7 @@ pgTest('continuous full student research journey through certificate issuance', 
       expect(failed).toMatchObject({ attemptId: firstAttempt.id, passed: false, score: 0 })
       expect(JSON.stringify(failed.results)).not.toContain('correctAnswerText')
       await approve(failed.attemptId, 'UNIT_EXAM')
-      await check(await unitDetail(quiz.id), 'retry failed unit exam')
+      await check(await startUnitExam(request({ examId: quiz.id })), 'retry failed unit exam')
       const passed = await check(await submitUnitExam(request({ examId: quiz.id, answers: correct })), 'submit correct unit answers')
       expect(passed.passed).toBe(true)
       expect(passed.attemptId).not.toBe(failed.attemptId)

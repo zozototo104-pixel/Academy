@@ -1,6 +1,7 @@
 'use client'
 
 import { differentAnswers, readScopedAnswers, type ScopedAnswers, localDraftKey, sameDraftScope, type ExamDraftScope } from '@/lib/exam-draft-scope'
+import { isOwnedStartedUnit, startUnitAttemptOnce } from '@/lib/unit-exam-start-client'
 import { useAppStore, api, type ApiError } from '@/lib/store'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast, useToast } from '@/hooks/use-toast'
@@ -44,7 +45,8 @@ interface ExamData {
     programTitle: string
     totalPoints?: number
     durationMin?: number
-    startedAt?: string
+    startedAt?: string | null
+    hasActiveAttempt?: boolean
     maxAttempts?: number
     attemptsUsed?: number
     questionsCount?: number
@@ -133,7 +135,7 @@ function examErrorMessage(error: ApiError) {
 }
 
 export function ExamView() {
-  const { activeExamId, activeExamKind, navigate, openProgram } = useAppStore()
+  const { activeExamId, activeExamKind, user, navigate, openProgram } = useAppStore()
   const { toast } = useToast()
   const { confirmAction, dialog: actionDialog } = useAdminActionDialog()
   const [data, setData] = useState<ExamData | null>(null)
@@ -143,7 +145,7 @@ export function ExamView() {
   const [essayAnswers, setEssayAnswers] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
   const [result, setResult] = useState<SubmitResult | null>(null)
-  const [startedAt, setStartedAt] = useState<number>(Date.now())
+  const [startedAt, setStartedAt] = useState<number>(0)
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null)
   const [draftStatus, setDraftStatus] = useState<'idle' | 'loading' | 'saving' | 'saved' | 'error'>('idle')
   const [draftUpdatedAt, setDraftUpdatedAt] = useState<string | null>(null)
@@ -162,7 +164,9 @@ export function ExamView() {
   const [proctorEnabled, setProctorEnabled] = useState(false)
   const [proctorActive, setProctorActive] = useState(false)
   const [proctorPipCollapsed, setProctorPipCollapsed] = useState(false)
-  const [examStarted, setExamStarted] = useState(activeExamKind !== 'final') // امتحانات الوحدات تبدأ مباشرة
+  const [examStarted, setExamStarted] = useState(false)
+  const unitStartLock = useRef(false)
+  const [unitStartBusy, setUnitStartBusy] = useState(false)
   const [violationCount, setViolationCount] = useState(0)
   const violationsRef = useRef<{ t: number; type: string }[]>([])
   const proctorVideoRef = useRef<HTMLVideoElement>(null)
@@ -236,6 +240,35 @@ export function ExamView() {
     return true
   }, [toast])
 
+  const loadAttemptDraft = useCallback(async (d: ExamData, isCurrent: () => boolean) => {
+    const scope = d.exam.draftScope
+    if (!scope) {
+      if (isCurrent()) { setDraftStatus('idle'); draftLoadedRef.current = true }
+      return
+    }
+    const localKey = localDraftKey(scope)
+    // Only the immutable, owned attempt key may supply a draft.
+    function localBackup() {
+      try { return readScopedAnswers(scope!, JSON.parse(window.localStorage.getItem(localKey) || 'null')) }
+      catch { return null }
+    }
+    try {
+      const draftRes = await api<any>(`/api/exam-draft?examId=${encodeURIComponent(scope.examId)}&examType=${scope.examType}&attemptId=${encodeURIComponent(scope.attemptId)}`)
+      if (!isCurrent()) return
+      const cloud = readScopedAnswers(scope, draftRes?.draft)
+      const local = localBackup()
+      if (cloud && restoreDraft(d, cloud, 'cloud')) {
+        if (local && local.pending !== false && differentAnswers(local.answers, cloud.answers)) setDifference({ cloud, local })
+      } else if (!restoreDraft(d, local, 'local')) setDraftStatus('idle')
+    } catch (error) {
+      if (!isCurrent()) return
+      if (!(error as ApiError)?.status) restoreDraft(d, localBackup(), 'local')
+      setDraftStatus('error')
+    } finally {
+      if (isCurrent()) draftLoadedRef.current = true
+    }
+  }, [restoreDraft])
+
   useEffect(() => {
     if (!activeExamId) return
     let current = true
@@ -245,7 +278,7 @@ export function ExamView() {
     setCurrent(0)
     setMcqAnswers({})
     setEssayAnswers({})
-    setStartedAt(Date.now())
+    setStartedAt(0)
     setSecondsLeft(null)
     setDraftStatus('loading')
     setDraftUpdatedAt(null)
@@ -262,7 +295,7 @@ export function ExamView() {
     setProctorConsent(false)
     setProctorEnabled(false)
     setProctorActive(false)
-    setExamStarted(activeExamKind !== 'final')
+    setExamStarted(false)
     setViolationCount(0)
     violationsRef.current = []
     snapshotRef.current = null
@@ -278,37 +311,13 @@ export function ExamView() {
     api<ExamData>(url)
       .then(async (d) => {
         if (!current) return
+        if (activeExamKind !== 'final' && d.exam.draftScope && !isOwnedStartedUnit(d, { examId: activeExamId, ownerId: user?.id || '', programId: d.exam.programId })) throw new Error('لم تصل محاولة تخص هذا الطالب والامتحان.')
         setData(d)
-        if (activeExamKind !== 'final' && d.exam.startedAt && d.exam.durationMin) {
+        if (activeExamKind !== 'final' && d.exam.draftScope && d.exam.startedAt && d.exam.durationMin) {
           configureCountdown(d.exam.startedAt, d.exam.durationMin, d.serverNow)
+          setExamStarted(true)
         }
-        const examType = activeExamKind === 'final' ? 'PROGRAM' : 'UNIT'
-        const scope = d.exam.draftScope
-        const localKey = scope ? localDraftKey(scope) : null
-        // Do not read or remove unscoped backups: this browser might be shared.
-        // Only the exact attempt key below can supply an alternative.
-        function localBackup() {
-          if (!scope || !localKey) return null
-          try { return readScopedAnswers(scope, JSON.parse(window.localStorage.getItem(localKey) || 'null')) }
-          catch { return null }
-        }
-        try {
-          const draftRes = await api<any>(`/api/exam-draft?examId=${activeExamId}&examType=${examType}${scope ? '&attemptId=' + encodeURIComponent(scope.attemptId) : ''}`)
-          if (!current) return
-          const cloud = scope && readScopedAnswers(scope, draftRes?.draft)
-          const local = localBackup()
-          if (cloud && restoreDraft(d, cloud, 'cloud')) {
-            if (local && local.pending !== false && differentAnswers(local.answers, cloud.answers)) {
-              setDifference({ cloud, local })
-            }
-          } else if (!restoreDraft(d, local, 'local')) setDraftStatus('idle')
-        } catch (error) {
-          if (!current) return
-          if (!(error as ApiError)?.status) restoreDraft(d, localBackup(), 'local')
-          setDraftStatus('error')
-        } finally {
-          if (current) draftLoadedRef.current = true
-        }
+        await loadAttemptDraft(d, () => current)
       })
       .catch((e: ApiError) => {
         if (!current) return
@@ -348,7 +357,7 @@ export function ExamView() {
       })
       .finally(() => { if (current) setLoading(false) })
     return () => { current = false }
-  }, [activeExamId, activeExamKind, configureCountdown, navigate, toast, restoreDraft])
+  }, [activeExamId, activeExamKind, user?.id, configureCountdown, navigate, toast, loadAttemptDraft])
 
   const answeredCount = useMemo(() => {
     if (!data) return 0
@@ -370,7 +379,7 @@ export function ExamView() {
 
   useEffect(() => {
     if (!data || result || submitting || submittedRef.current || !draftLoadedRef.current) return
-    if (activeExamKind === 'final' && !examStarted) return
+    if (!examStarted) return
     if (difference || (!answeredCount && !lastDraftPayloadRef.current && !retrySave)) return
 
     const examType = activeExamKind === 'final' ? 'PROGRAM' : 'UNIT'
@@ -452,7 +461,7 @@ export function ExamView() {
 
   const submit = useCallback(
     async (auto: boolean = false) => {
-      if (!data || submittedRef.current) return
+      if (!data || !examStarted || !data.exam.draftScope || !draftLoadedRef.current || submittedRef.current) return
       const unanswered = data.questions.length - answeredCount
       if (unanswered > 0 && !auto) {
         const ok = await confirmAction({ title: 'تسليم الامتحان بأسئلة غير مجابة', description: `لديك ${unanswered} سؤال بدون إجابة. هل تريد التسليم على أي حال؟`, confirmLabel: 'تسليم الإجابات', tone: 'warning' })
@@ -557,13 +566,15 @@ export function ExamView() {
         setSubmitting(false)
       }
     },
-    [data, answeredCount, mcqAnswers, essayAnswers, startedAt, activeExamKind, proctorEnabled, navigate, confirmAction, toast]
+    [data, examStarted, answeredCount, mcqAnswers, essayAnswers, startedAt, activeExamKind, proctorEnabled, navigate, confirmAction, toast]
   )
 
   // المؤقت التنازلي للاختبارات الشاملة — تسليم تلقائي عند انتهاء الوقت
   useEffect(() => {
-    if (secondsLeft === null || result || submitting) return
+    if (!examStarted || secondsLeft === null || result || submitting) return
     if (secondsLeft <= 0) {
+      // Restore the exact attempt draft before auto-submitting at the official deadline.
+      if (draftStatus === 'loading' || !draftLoadedRef.current) return
       toast({ title: 'انتهى الوقت', description: 'جارٍ تسليم إجاباتك للتصحيح' })
       submit(true)
       return
@@ -575,7 +586,66 @@ export function ExamView() {
       window.clearInterval(t)
       document.removeEventListener('visibilitychange', tick)
     }
-  }, [secondsLeft, result, submitting, submit, syncCountdown, toast])
+  }, [examStarted, secondsLeft, result, submitting, submit, syncCountdown, toast, draftStatus])
+
+  const startUnitExam = async () => {
+    if (!data || activeExamKind === 'final' || examStarted || unitStartLock.current || !user?.id || data.exam.id !== activeExamId) return
+    const examId = data.exam.id
+    const ownerId = user.id
+    const generation = draftGeneration.current
+    const identity = { examId, ownerId, programId: data.exam.programId }
+    const isCurrent = () => {
+      const store = useAppStore.getState()
+      return draftGeneration.current === generation && store.view === 'exam' && store.user?.id === ownerId && store.activeExamId === examId && store.activeExamKind !== 'final'
+    }
+    const acceptStarted = async (fresh: ExamData) => {
+      if (!isCurrent()) return false
+      if (!isOwnedStartedUnit(fresh, identity)) return false
+      draftLoadedRef.current = false
+      setData(fresh)
+      configureCountdown(fresh.exam.startedAt, fresh.exam.durationMin, fresh.serverNow)
+      setDraftStatus('loading')
+      await loadAttemptDraft(fresh, isCurrent)
+      if (!isCurrent()) return false
+      syncCountdown()
+      setExamStarted(true)
+      return true
+    }
+    if (!isCurrent()) return
+    unitStartLock.current = true
+    setUnitStartBusy(true)
+    try {
+      const fresh = await startUnitAttemptOnce<ExamData>({
+        identity, isCurrent,
+        post: async () => {
+          const response = await fetch('/api/exam/detail', { method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ examId, expectedProgramId: identity.programId }) })
+          const body = await response.json()
+          if (!response.ok) {
+            if (response.status === 401) useAppStore.setState({ user: null })
+            throw Object.assign(new Error(body.error || `HTTP ${response.status}`), { status: response.status, code: body.code, data: body })
+          }
+          return body
+        },
+        read: () => api<ExamData>(`/api/exam/detail?examId=${encodeURIComponent(examId)}`),
+      })
+      if (fresh) await acceptStarted(fresh)
+    } catch (error) {
+      if (!isCurrent()) return
+      const err = error as ApiError
+      if (err.code === 'UNIT_WINDOW_ENDED' && err.data?.data?.unitId) {
+        setWindowEnded({ programId: String(err.data.data.programId || ''), semester: Number(err.data.data.semester), unitId: String(err.data.data.unitId) })
+        setData(null)
+      } else if (err.code === 'ENROLLMENT_NOT_ACTIVE' || err.code === 'WAITING_HUMAN_COHORT' || err.code === 'ENROLLMENT_ARCHIVED') {
+        setData(null)
+      } else if (['PASSED_ALREADY', 'MAX_ATTEMPTS_REACHED', 'SUBMITTED', 'NEEDS_REVIEW'].includes(String(err.code || ''))) {
+        navigate('dashboard', { programId: data.exam.programId, tab: 'results' })
+      }
+      if (isCurrent()) toast({ title: 'تنبيه الاختبار', description: examErrorMessage(err), variant: 'destructive' })
+    } finally {
+      unitStartLock.current = false
+      setUnitStartBusy(false)
+    }
+  }
 
   // ===== 12.2: بدء الامتحان (بعد شاشة الموافقة على المراقبة) =====
   const startExam = async () => {
@@ -754,6 +824,25 @@ export function ExamView() {
   const elapsedMin = Math.floor((Date.now() - startedAt) / 60000)
   const isObjective = q?.type === 'MCQ' || q?.type === 'TF'
   const lowTime = secondsLeft !== null && secondsLeft <= 600
+
+  if (!result && activeExamKind !== 'final' && !examStarted) {
+    return (
+      <div className="aact-fade-in mx-auto max-w-2xl px-4 py-10" dir="rtl">
+        <Button type="button" size="sm" variant="outline" onClick={() => openProgram(data.exam.programId, 'schedule')} className="mb-4">
+          <ArrowRight className="ml-1 h-4 w-4" /> العودة إلى جدول الدراسة
+        </Button>
+        <Card className="border-[#c9a227]/50 shadow-xl"><CardContent className="space-y-4 p-7">
+          <h1 className="text-xl font-black text-[#0f2b46]">{data.exam.title}</h1>
+          <p className="text-sm font-bold text-slate-600">{data.exam.unitTitle} — {data.exam.programTitle}</p>
+          <p className="text-sm leading-relaxed text-slate-700">مدة الامتحان: {data.exam.durationMin} دقيقة، عدد الأسئلة: {data.exam.questionsCount ?? 0}، حد النجاح: {data.exam.passScore}%. لا تبدأ المحاولة ولا المؤقت إلا بضغط «ابدأ الامتحان».</p>
+          <p className="text-sm text-slate-600">المحاولات المستخدمة: {data.exam.attemptsUsed ?? 0} من {data.exam.maxAttempts ?? '—'}. يُسلّم الامتحان تلقائياً عند انتهاء الوقت.</p>
+          <Button onClick={startUnitExam} disabled={unitStartBusy} className="w-full bg-emerald-600 py-5 font-extrabold text-white hover:bg-emerald-700">
+            {unitStartBusy ? <Loader2 className="ml-2 h-5 w-5 animate-spin" /> : <ClipboardCheck className="ml-2 h-5 w-5" />} ابدأ الامتحان
+          </Button>
+        </CardContent></Card>
+      </div>
+    )
+  }
 
   // ===== 12.2: شاشة الإشعار المسبق والموافقة على المراقبة الإلكترونية (للامتحانات الشاملة) =====
   if (!result && activeExamKind === 'final' && !examStarted) {

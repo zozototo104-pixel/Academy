@@ -294,10 +294,10 @@ test('direct API: exam-draft save rechecks enrollment under lock; recovery-first
 })
 
 test('direct API: unit-exam start rechecks enrollment under lock; recovery-first flip refuses, no attempt created', async () => {
-  const { GET } = await import('../../src/app/api/exam/detail/route')
-  const req = () => ({ nextUrl: new URL('http://x/api/exam/detail?examId=exam1') }) as any
+  const { POST } = await import('../../src/app/api/exam/detail/route')
+  const req = () => ({ json: async () => ({ examId: 'exam1' }) }) as any
   waitingEnrollment.status = 'ACTIVE'; examState.flipOnLock = true; examState.attemptCreates = 0; examState.startedReads = 0
-  const refused: any = await GET(req())
+  const refused: any = await POST(req())
   expect(refused.status).toBe(403)
   expect((await refused.json()).code).toBe('WAITING_HUMAN_COHORT')
   expect(examState.attemptCreates).toBe(0)

@@ -50,7 +50,7 @@ test('only explicit start or resume opens the attempt-creating exam route', asyn
     } }))
   expect(render()).toContain('التحقق من إتاحة الاختبار')
   expect(render()).not.toContain('href="/exam/unit-exam"')
-  expect(render({ detail: 'متاح', action: 'start' })).toContain('بدء اختبار الوحدة')
+  expect(render({ detail: 'متاح', action: 'start' })).toContain('معاينة اختبار الوحدة')
   expect(render({ detail: 'متاح', action: 'start' })).toContain('href="/exam/unit-exam"')
   expect(render({ detail: 'بدأت', action: 'resume' })).toContain('متابعة المحاولة')
   expect(render({ detail: 'بدأت', action: 'resume' })).toContain('href="/exam/unit-exam"')

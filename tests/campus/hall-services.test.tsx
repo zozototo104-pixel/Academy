@@ -44,10 +44,10 @@ test('units cannot start from unknown, passed, exhausted or pending rows',()=>{
   }}/>)
   for(const detail of ['','اجتزت الامتحان','استنفدت المحاولات','النتيجة بانتظار المراجعة']){
     const html=render(undefined,detail)
-    expect(html).not.toContain('بدء اختبار الوحدة')
+    expect(html).not.toContain('معاينة اختبار الوحدة')
     expect(html).not.toContain('متابعة المحاولة')
   }
-  expect(render('start','متاح')).toContain('بدء اختبار الوحدة')
+  expect(render('start','متاح')).toContain('معاينة اختبار الوحدة')
   expect(render('resume','بدأت')).toContain('متابعة المحاولة')
 })
 
