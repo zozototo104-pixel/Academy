@@ -8,6 +8,7 @@ import {executeCampusClauseReads} from '@/lib/campus-clause-executor'
 import {campusBoundActorMatches,type CampusReadBinding,type CampusBoundScope} from '@/lib/campus-read-binding'
 import {composeCampusVerifiedClauses,type CampusTypedFact,type CampusVerifiedClause} from '@/lib/campus-agent'
 import {answerCampusQuestion} from '@/lib/campus-talk'
+import {campusPublicServiceAccessReply} from '@/lib/campus-public-service-access'
 import { campusSupportTarget, campusSupportAggregateKind } from '@/lib/campus-support-target'
 import { privateCampusProgramConflict, publicGrantProgramTargets } from '@/lib/campus-program-targets'
 import { passwordRecoverySteps, registrationStepsFor } from '@/lib/campus-procedures'
@@ -104,19 +105,16 @@ export async function POST(request: NextRequest) {
         {question:query.question,previous:antecedent})
     }
     const aiUnderstandingEnabled=configuredDesk===undefined||configuredDesk.ai===true
-    // Public access conditions are navigation, not a record read. Keep
-    // them available to a guest when understanding is unavailable, but
-    // never derive them for an authenticated/staff session.
-    // Only a clear, positive, single own-service request receives the
-    // public access condition and service-desk navigation; refused,
-    // other-person, mixed, compound, or ambiguous wording gets none.
-    const publicAccessSuppressed=campusIsRefusal(query.question)||
-      !campusIsClearOwnServiceNavigationQuestion(query.question)
-    const publicAccessReply=!publicAccessSuppressed&&['GUEST','VISITOR','UNVERIFIED'].includes(sessionRole)
-      ? answerCampusQuestion(query,{role:sessionRole,name:null,programs:[],cards:[]}) : null
-    const publicAccessCondition=publicAccessReply&&'publicAccessCondition' in publicAccessReply&&
-      typeof publicAccessReply.publicAccessCondition==='string' ? publicAccessReply.publicAccessCondition : undefined
     if(aiUnderstandingEnabled&&!sharedUnderstanding?.clauseDecisions.length){
+      // In an outage, no AI decision authorizes navigation. Only a
+      // clear positive single own-service request can receive the
+      // existing canonical public access condition.
+      const publicAccessReply=!campusIsRefusal(query.question)&&
+        campusIsClearOwnServiceNavigationQuestion(query.question)&&
+        ['GUEST','VISITOR','UNVERIFIED'].includes(sessionRole)
+        ? answerCampusQuestion(query,{role:sessionRole,name:null,programs:[],cards:[]}) : null
+      const publicAccessCondition=publicAccessReply&&'publicAccessCondition' in publicAccessReply&&
+        typeof publicAccessReply.publicAccessCondition==='string' ? publicAccessReply.publicAccessCondition : undefined
       // Preserve official public navigation from the canonical reply:
       // its service desk (advisor/lecturer) is what renders the visit
       // button; returning the current reception desk hides it.
@@ -429,8 +427,24 @@ export async function POST(request: NextRequest) {
     // Keep only the canonical public application action; no provider call
     // or student dashboard action. Mixed/ambiguous requests keep their
     // independent ordered outcomes rather than collapsing into guidance.
-    const accessReply=('publicAccessCondition' in baseReply&&typeof baseReply.publicAccessCondition==='string')
-      ? baseReply : publicAccessReply
+    // In AI mode the verified single positive self-service decision,
+    // together with the rebuilt denied private-read plan, determines
+    // the official navigation. Do not require an outage phrase match.
+    // An unverified account retains its existing verification boundary.
+    const publicDecision=sharedUnderstanding?.clauseDecisions.length===1
+      ? sharedUnderstanding.clauseDecisions[0] : undefined
+    const publicService=publicDecision?.service
+    const publicServiceDesk=publicService==='supervisor.notes'?'advisor'
+      : publicService==='lectures.schedule'?'lecturer':undefined
+    const aiAccessReply=aiUnderstandingEnabled&&aiPlanValidated&&publicServiceDesk&&
+      publicDecision&&!publicDecision.blocked&&publicDecision.index===1&&
+      publicDecision.text.trim()===query.question.trim()&&!campusIsRefusal(query.question)&&
+      !query.programId&&['GUEST','VISITOR'].includes(sessionRole)&&context.role===sessionRole&&
+      orderedPlan&&!orderedPlan.overflow&&orderedPlan.work.length===1&&
+      orderedPlan.work[0].tools.length===1&&orderedPlan.work[0].tools[0].name===publicService
+      ? campusPublicServiceAccessReply(publicServiceDesk) : null
+    const accessReply=aiUnderstandingEnabled?aiAccessReply
+      : 'publicAccessCondition' in baseReply&&typeof baseReply.publicAccessCondition==='string'?baseReply:null
     if(orderedPlan&&!orderedPlan.overflow&&orderedPlan.work.length===1&&
       orderedPlan.work[0].segment.state==='resolved'&&
       ['GUEST','VISITOR','UNVERIFIED'].includes(context.role??'')&&

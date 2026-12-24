@@ -1,3 +1,4 @@
+import { campusPublicServiceAccessReply } from './campus-public-service-access'
 import { studyModeLabelAr } from './study-mode-choice'
 import { asksProgramProgress } from './supervisor-record-question'
 import { studentSchedule, type ScheduleEntry } from './campus-schedule'
@@ -543,16 +544,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       actions:offers.length ? offers.map(c=>({label:c.title,href:c.href})) : [{label:'التواصل مع الأكاديمية',href:'/contact'}]}
   }
   if (publicVisitor && /مشرفي|مشرفتي|محاضرتي|كيف تعمل المحاضرات/.test(text) && topics.length<=1) {
-    const advisor = /مشرفي|مشرفتي/.test(text)
-    const publicAccessCondition = advisor
-      ? 'يظهر اسم المشرف بعد القبول والتعيين.'
-      : 'تظهر محاضرات الدفعة بعد تفعيل الدراسة بمحاضر بشري.'
-    return {desk:advisor?'advisor':'lecturer',intent:advisor?'contact':'lecture',
-      publicAccessCondition,
-      answer:publicAccessCondition + (advisor
-        ? ' يمكنك زيارة مكتب مشرف البرنامج للتعرّف على الخدمة.'
-        : ' يحدّد جدول البرنامج مواعيدها.'),
-      actions:[{label:'البرامج والتقديم',href:'/apply'}]}
+    return campusPublicServiceAccessReply(/مشرفي|مشرفتي/.test(text)?'advisor':'lecturer')
   }
   if (publicVisitor && /التماس|اعتراض علي درج|محاولاتي/.test(text) && topics.length<=1)
     return {desk:'exams-appeals',intent:'appeal',answer:'الالتماس لطالب مسجل بعد ظهور نتيجة أو إغلاق نافذة وحدة، ويُقدَّم من برنامجه داخل المنصة ويراجعه المشرف أو الإدارة. كزائر لا يظهر لك سجل امتحان؛ بعد الالتحاق والتفعيل ستجد حالتك ومحاولاتك هنا.',

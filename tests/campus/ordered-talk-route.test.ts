@@ -407,21 +407,19 @@ test('a public visitor asking about their supervisor or lecture gets safe servic
  const child=Bun.spawnSync([process.execPath,'-e',String.raw`
   import {mock} from 'bun:test'
   import assert from 'node:assert/strict'
-  let reads=0,model=0,understanding=0
-  const context={name:null,role:'GUEST',programs:[],cards:[]}
-  const binding={actorId:null,role:'GUEST',publicProgramIds:[],enrolled:[],admissions:[]}
+  let reads=0,model=0,understanding=0,legacy=0
+  let role='GUEST',forcedDecisions
+  const actor=()=>role==='GUEST'?null:{id:'synthetic-'+role,role:role==='UNVERIFIED'?'STUDENT':role,status:role==='DISABLED'?'SUSPENDED':'ACTIVE',email:'fixture@example.test',emailVerifiedAt:role==='UNVERIFIED'?null:new Date()}
   mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request,after:()=>{}}))
   mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
   mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:false,faq:[],instructions:''}),countCampus:async()=>null}))
-  mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>null,getCurrentUser:async()=>null}))
-  mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q,_prior,bind)=>{
-    bind?.(binding)
-    const {answerCampusQuestion}=await import('./src/lib/campus-talk')
-    return {context,reply:answerCampusQuestion(q,context)}
-  }}))
+  mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>actor(),getCurrentUser:async()=>actor()}))
+  mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async()=>{legacy++;throw Error('no legacy record read')}}))
   mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
-    assert.equal(user,null)
-    assert.ok(services.length===1&&['supervisor.notes','lectures.schedule'].includes(services[0]),JSON.stringify(services))
+    assert.equal(user?.id??null,actor()?.id??null)
+    assert.ok(services.every(service=>['supervisor.notes','lectures.schedule'].includes(service)),JSON.stringify(services))
+    const context={name:null,role,programs:[],cards:[]}
+    const binding={actorId:user?.id??null,role,publicProgramIds:[],enrolled:[],admissions:[]}
     return {context,binding,minimalBinding:true}
   }}))
   mock.module('@/lib/campus-supervision-facts',()=>({readCampusSupervisionFacts:async()=>{reads++;throw Error('private read')}}))
@@ -430,26 +428,59 @@ test('a public visitor asking about their supervisor or lecture gets safe servic
     if(opts.system.includes('عقل فهم واحد')){
       understanding++
       const input=JSON.parse(opts.history[0].text)
-      assert.equal(input.askerRole,'GUEST')
-      const service=input.question.includes('مشرفي')?'supervisor.notes':'lectures.schedule'
-      return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',owner:'self',service,confidence:0.95}]})
+      assert.equal(input.askerRole,role)
+      const service=/مشرف|متابعتي/.test(input.question)?'supervisor.notes':'lectures.schedule'
+      return JSON.stringify({decisions:forcedDecisions??[{index:1,text:input.question,polarity:'positive',owner:'self',service,confidence:0.95}]})
     }
     model++;throw Error('composition not needed for access condition')
   }}))
   const {POST}=await import('./src/app/api/campus/talk/route')
-  for(const [question,desk,condition] of [
+  async function ask(question,extra={}){
+    const response=await POST(new Request('http://localhost/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'reception',question,...extra})}))
+    assert.equal(response.status,200)
+    return response.json()
+  }
+  const positiveCases=[
     ['من مشرفي؟','advisor',/يظهر اسم المشرف بعد القبول والتعيين/],
     ['متى محاضرتي؟','lecturer',/تظهر محاضرات الدفعة بعد تفعيل الدراسة/],
-  ]){
-    const response=await POST(new Request('http://localhost/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'reception',question})}))
-    assert.equal(response.status,200)
-    const body=await response.json()
+    ['يا ريت تعرفني مين مشرفي لو سمحت؟','advisor',/يظهر اسم المشرف بعد القبول والتعيين/],
+    ['بدي أعرف كيف أحضر محاضرتي، لو سمحت؟','lecturer',/تظهر محاضرات الدفعة بعد تفعيل الدراسة/],
+    ['مين الشخص المسؤول عن متابعتي الأكاديمية؟','advisor',/يظهر اسم المشرف بعد القبول والتعيين/],
+    ['وين اللقاء الدراسي اللي مفروض أحضره؟','lecturer',/تظهر محاضرات الدفعة بعد تفعيل الدراسة/],
+  ]
+  for(role of ['GUEST','VISITOR'])for(const [question,desk,condition] of positiveCases){
+    const body=await ask(question)
     assert.equal(body.desk,desk);assert.equal(body.outcome,'denied');assert.equal(body.contextAmbiguous,true)
     assert.match(body.publicAccessCondition,condition)
     assert.deepEqual(body.actions,[{label:'البرامج والتقديم',href:'/apply'}])
     assert.equal(body.parts,undefined)
   }
-  assert.equal(reads,0);assert.equal(model,0);assert.equal(understanding,2)
+  assert.equal(understanding,12)
+  const decision=(text,service,polarity='positive',owner='self')=>({index:1,text,service,polarity,owner,confidence:0.95})
+  role='GUEST'
+  for(const [question,decisions,extra] of [
+    ['ما بدي أعرف مين مشرفي',[decision('ما بدي أعرف مين مشرفي','supervisor.notes','negative')]],
+    ['مين مشرف أختي؟',[decision('مين مشرف أختي؟','supervisor.notes','positive','other')]],
+    ['من مشرفي؟ وكيف أحضر محاضرتي؟',[decision('من مشرفي؟','supervisor.notes'),decision('وكيف أحضر محاضرتي؟','lectures.schedule')]],
+    ['من مشرفي؟ بس لا تفتح المكتب',[decision('من مشرفي؟','supervisor.notes')]],
+    ['من مشرفي؟',[decision('من مشرفي؟','supervisor.notes','unknown')]],
+    ['من مشرفي؟',[decision('من مشرفي؟','supervisor.notes')],{programId:'foreign-program'}],
+  ]){
+    forcedDecisions=decisions
+    const body=await ask(question,extra)
+    assert.equal(body.publicAccessCondition,undefined,question)
+    assert.ok(!body.actions?.some(action=>action.href==='/apply'),question)
+  }
+  forcedDecisions=undefined
+  // Existing account-verification and disabled/staff policies are not
+  // relaxed by a positive navigation decision.
+  for(role of ['UNVERIFIED','DISABLED','ADMIN','SUPERVISOR']){
+    const body=await ask('من مشرفي؟')
+    assert.equal(body.publicAccessCondition,undefined,role)
+    assert.ok(!body.actions?.some(action=>action.href==='/apply'),role)
+  }
+  assert.equal(reads,0);assert.equal(model,0);assert.equal(legacy,0)
+  assert.equal(understanding,22)
  `],{cwd:process.cwd(),stderr:'pipe'})
  if(child.exitCode)throw Error(child.stderr.toString())
  expect(child.exitCode).toBe(0)
