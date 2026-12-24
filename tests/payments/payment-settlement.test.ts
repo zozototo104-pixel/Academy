@@ -656,6 +656,11 @@ const db: any = {
       return null
     },
   },
+  learningCohort: {
+    // لا دفعة مُطلقة في هذه المحاكاة: reserveDeferredAdmission يقرأها مع
+    // خطة البرنامج عند غياب اختيار النمط، وnull يعني لا إطلاق سابق.
+    findFirst: async () => null,
+  },
   unit: {
     findMany: async () => [
       { id: 'unit-1', semester: 1, order: 1 },
@@ -1454,8 +1459,10 @@ describe('new academic enrollment lifecycle', () => {
     seedAcademicAdmission('UNPAID')
     const paid = await markInvoicePaid('INV-TUITION', 'CARD', { actor: { id: 'admin-1', name: 'Admin' } })
     expect(paid.ok).toBe(true)
-    // قراءة الخطة تمّت فعلًا (لا خطة → null → لا تعبئة) لا عبر مساعد دفاعي.
-    expect(programLearningPlanFindUniqueCalls).toBe(1)
+    // قراءة الخطة تمّت فعلًا مرتين (لا خطة → null → لا تعبئة): مرة في
+    // reserveDeferredAdmission مع learningCohort.findFirst عند غياب اختيار
+    // النمط، ومرة في اشتقاق مشرف الخطة عند التفعيل.
+    expect(programLearningPlanFindUniqueCalls).toBe(2)
     const enrollment = enrollments.get('student-1:program-1')
     expect(enrollment?.status).toBe('ACTIVE')
     expect(rulesSnapshots.get(enrollment!.id)?.basis).toBe('ENROLLMENT')

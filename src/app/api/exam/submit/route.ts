@@ -198,6 +198,9 @@ export async function POST(req: NextRequest) {
     }
     if (Date.now() > unitAttemptDeadline(activeAttempt.createdAt)) {
       await db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Enrollment" WHERE "id" = ${enrollment.id} FOR UPDATE`
+        const locked = await tx.enrollment.findUnique({ where: { id: enrollment.id }, select: { status: true } })
+        if (!locked || !['ACTIVE', 'COMPLETED'].includes(locked.status)) return
         await tx.examAttempt.updateMany({
           where: { id: activeAttempt.id, userId: user.id, examId, status: 'STARTED' },
           data: { status: 'EXPIRED', submittedAt: new Date(), feedback: JSON.stringify({ summary: 'انتهت مدة اختبار الوحدة قبل التسليم.' }) },
@@ -210,6 +213,14 @@ export async function POST(req: NextRequest) {
     // Store a durable snapshot of ALL submitted answers in the same transaction
     // that claims the attempt. A server crash cannot leave a submitted but empty exam.
     const claim = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Enrollment" WHERE "id" = ${enrollment.id} FOR UPDATE`
+      const locked = await tx.enrollment.findUnique({
+        where: { id: enrollment.id },
+        include: { program: { select: studyPeriodFields } },
+      })
+      if (!locked || !['ACTIVE', 'COMPLETED'].includes(locked.status) || enrollmentArchiveMode(locked)) {
+        return { count: 0, enrollmentBlocked: true as const }
+      }
       const result = await tx.examAttempt.updateMany({
         where: { id: activeAttempt.id, userId: user.id, examId, status: 'STARTED' },
         data: { status: 'SUBMITTED', submittedAt: new Date() },
@@ -232,6 +243,9 @@ export async function POST(req: NextRequest) {
       }
       return result
     })
+    if ((claim as any).enrollmentBlocked) {
+      return NextResponse.json({ error: 'تسجيلك غير مفعل بعد — لم تبدأ الدراسة بعد', code: 'ENROLLMENT_NOT_ACTIVE' }, { status: 403 })
+    }
     if (claim.count !== 1) {
       return NextResponse.json({ error: 'تم تسليم المحاولة أو يجري تصحيحها بالفعل' }, { status: 409 })
     }

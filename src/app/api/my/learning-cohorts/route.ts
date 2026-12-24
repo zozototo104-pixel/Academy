@@ -123,7 +123,7 @@ export async function GET() {
             supervisor: { select: { role: true, status: true } },
           },
         },
-        cohort: { select: { programId: true, title: true, status: true, scheduledStartAt: true, planRevision: true } },
+        cohort: { select: { programId: true, title: true, status: true, scheduledStartAt: true, planRevision: true, activatedAt: true } },
       },
       orderBy: { reservedAt: 'desc' },
     })
@@ -230,8 +230,15 @@ export async function GET() {
       const status = !current ? 'UNDER_REVIEW' : !c || c.status === 'CANCELLED' ? 'WAITING' : c.status
       const financiallyEligible = eligibleIds.has(w.admissionId)
       const refundBlocked = refundBlockedProgramIds.has(w.programId)
+      // No false button: mirror the switch endpoint — explicit human OR a
+      // documented legacy waiting row (this row, matching user/program,
+      // unreleased/unactivated by query), no launched cohort, no blocking
+      // enrollment (a same-admission WAITING enrollment is allowed), and
+      // no refund block.
       const canSwitchToAiSelfStudy =
-        w.admission.studyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER &&
+        (w.admission.studyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER ||
+          w.admission.studyModeChoice === null) &&
+        !c?.activatedAt &&
         !enrolledProgramIds.has(w.programId) &&
         !refundBlocked
       return {

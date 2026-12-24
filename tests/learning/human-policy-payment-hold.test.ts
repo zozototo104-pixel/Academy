@@ -9,6 +9,8 @@ type Case = {
   studyModeChoice: string | null
   plan: { teachingMode: string; startPolicy: string; status: string; deferredEnrollmentEnabled: boolean } | null
   launched: boolean
+  waitingRow?: { userId: string; programId: string; releasedAt: Date | null; activatedAt: Date | null } | null
+  dbError?: boolean
 }
 
 // New approved installment ($80 of $320) on an AWAITING_TUITION admission.
@@ -30,6 +32,7 @@ function fakeClient(c: Case) {
       { id: 'inst', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 80 },
     ],
     programRef: { price: 320 },
+    learningWaitingRegistration: c.waitingRow ?? null,
   }
   const tx: any = {
     $queryRaw: async () => [{ deferredStudyProgramId: null, studyModeChoice: c.studyModeChoice }],
@@ -43,8 +46,8 @@ function fakeClient(c: Case) {
     learningCohortRefundRequest: { findMany: async () => [] },
     learningCohortRefundPaymentClaim: { findMany: async () => [] },
     learningWaitingRegistration: {
-      findUnique: async () => null,
-      create: async () => { state.waitingCreated++ },
+      findUnique: async () => c.waitingRow ?? null,
+      create: async () => { state.waitingCreated++; return { reservedAt: new Date() } },
     },
     enrollment: {
       findUnique: async () => null,
@@ -64,11 +67,12 @@ function fakeClient(c: Case) {
       findUnique: async () => ({
         deferredStudyProgramId: null,
         studyModeChoice: c.studyModeChoice,
-        learningWaitingRegistration: null,
+        learningWaitingRegistration: c.waitingRow ?? null,
       }),
     },
-    programLearningPlan: { findUnique: async () => plan },
+    programLearningPlan: { findUnique: async () => { if (c.dbError) throw Object.assign(new Error('db down'), { code: 'P1001' }); return plan } },
     learningCohort: { findFirst: async () => (c.launched ? { id: 'cohort1' } : null) },
+    enrollment: { findUnique: async () => null },
     $transaction: async (fn: any) => fn(tx),
   }
   return { state, client }
@@ -120,4 +124,38 @@ test('a later launched cohort does not reactivate an empty-choice student by pay
   expect(state.enrollmentCreates).toBe(0)
   expect(state.waitingCreated).toBe(0)
   expect(state.admissionUpdates).toBe(0)
+})
+
+test('explicit human on HUMAN_LED/IMMEDIATE plan: held pre-plan, no reservation row created', async () => {
+  const { state, client } = fakeClient({
+    studyModeChoice: 'HUMAN_LECTURER',
+    plan: { teachingMode: 'HUMAN_LED', startPolicy: 'IMMEDIATE', status: 'APPROVED', deferredEnrollmentEnabled: true },
+    launched: false,
+  })
+  expect(await reserveDeferredAdmission(client, 'adm1', 'u1', 'p1')).toBe(true)
+  expect(state.waitingCreated).toBe(0)
+  expect(state.enrollmentCreates).toBe(0)
+})
+
+test('documented legacy waiting row with null choice is preserved, not activated', async () => {
+  const { state, client } = fakeClient({
+    studyModeChoice: null, plan: humanMinimum, launched: false,
+    waitingRow: { userId: 'u1', programId: 'p1', releasedAt: null, activatedAt: null },
+  })
+  expect(await reserveDeferredAdmission(client, 'adm1', 'u1', 'p1')).toBe(true)
+  expect(state.enrollmentCreates).toBe(0)
+})
+
+test('mismatched documented row is an explicit error, never silently activated', async () => {
+  const { client } = fakeClient({
+    studyModeChoice: null, plan: humanMinimum, launched: false,
+    waitingRow: { userId: 'someone-else', programId: 'p1', releasedAt: null, activatedAt: null },
+  })
+  await expect(reserveDeferredAdmission(client, 'adm1', 'u1', 'p1'))
+    .rejects.toThrow('DEFERRED_ADMISSION_WAITING_IDENTITY_MISMATCH')
+})
+
+test('DB error during policy read propagates, never swallowed into activation', async () => {
+  const { client } = fakeClient({ studyModeChoice: null, plan: humanMinimum, launched: false, dbError: true })
+  await expect(reserveDeferredAdmission(client, 'adm1', 'u1', 'p1')).rejects.toThrow('db down')
 })

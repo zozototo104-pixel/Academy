@@ -781,7 +781,7 @@ export function ApplyView() {
     try {
       const res = await api<{ activated?: boolean; activationPending?: boolean; activationError?: string | null }>('/api/my/study-mode-switch', {
         method: 'POST',
-        body: JSON.stringify({ admissionId: targetApp.id, targetMode: STUDENT_STUDY_MODES.AI_SELF_STUDY }),
+        body: JSON.stringify({ admissionId: targetApp.id, targetMode: STUDENT_STUDY_MODES.AI_SELF_STUDY, confirmed: true }),
       })
       const switchedRef = targetApp.reference
       setSwitchDialogApp(null)

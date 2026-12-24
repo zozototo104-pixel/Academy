@@ -1,6 +1,9 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { WAITING_HUMAN_ENROLLMENT_STATUS } from './enrollment-status'
 import { isAactTestEmail } from './prod-safety'
+import { inferTotalTuition, TUITION_PAYMENT_SELECT } from './tuition-installments'
+import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims } from './learning-cohort-refund-claims'
+import { waitingFinanceReady } from './learning-waiting-registration'
 
 export { WAITING_HUMAN_ENROLLMENT_STATUS }
 
@@ -44,6 +47,10 @@ export type HumanWaitingRecoveryInput = {
   renewedUntil?: Date | string | null
   extensionDays?: number | null
   cohortCurriculumVersionId?: string | null
+  userRole: string | null
+  userStatus: string | null
+  approvedAt: Date | string | null
+  financiallyEligible: boolean
   activity: HumanWaitingRecoveryActivity
 }
 
@@ -61,6 +68,13 @@ export function assessHumanWaitingRecovery(input: HumanWaitingRecoveryInput): st
     issues.push('ENROLLMENT_NOT_ACTIVE')
   }
   if (input.enrollmentStudyMode === 'AI_SELF_STUDY') issues.push('ENROLLMENT_STUDY_MODE_IS_AI_SELF_STUDY')
+  // Official waiting eligibility (seq2188): only an ACTIVE student whose
+  // admission was approved and who is financially eligible under the same
+  // evaluator the waiting list/launch use may be returned to waiting.
+  if (input.userRole !== 'STUDENT') issues.push('STUDENT_ROLE_REQUIRED')
+  if (input.userStatus !== 'ACTIVE') issues.push('STUDENT_NOT_ACTIVE')
+  if (!input.approvedAt) issues.push('ADMISSION_NOT_APPROVED')
+  if (!input.financiallyEligible) issues.push('FINANCIAL_ELIGIBILITY_NOT_MET')
   let completed: unknown
   let readiness: unknown
   try { completed = JSON.parse(input.completedUnits || '[]') } catch { completed = null }
@@ -161,10 +175,11 @@ export async function recoverHumanWaitingEnrollment(
       where: { id: input.admissionId },
       select: {
         id: true, userId: true, programId: true, status: true, fullName: true, email: true,
-        studyModeChoice: true, initialStudyModeChoice: true, thesisDeadline: true,
-        supervisorId: true, programRef: { select: { titleAr: true } },
+        studyModeChoice: true, initialStudyModeChoice: true, thesisDeadline: true, approvedAt: true,
+        supervisorId: true, user: { select: { role: true, status: true } },
+        programRef: { select: { titleAr: true, price: true } },
         learningWaitingRegistration: { select: { admissionId: true, userId: true, programId: true, activatedAt: true, releasedAt: true, cohortId: true } },
-        payments: { select: { id: true, amount: true, status: true } },
+        payments: { select: TUITION_PAYMENT_SELECT },
       },
     })
     if (!admission?.userId || !admission.programId) {
@@ -184,6 +199,32 @@ export async function recoverHumanWaitingEnrollment(
       },
     })
     if (!enrollment) throw new HumanWaitingRecoveryError('لا يوجد تسجيل نشط لإرجاعه للانتظار', 409)
+    // The waiting row is keyed by (userId, programId) as well as admission:
+    // verify that row directly even when the admission relation is absent,
+    // so a row owned by another admission can never be silently bypassed
+    // (or collided with on create).
+    const userProgramWaitingRow = await tx.learningWaitingRegistration.findUnique({
+      where: { userId_programId: { userId, programId } },
+      select: { admissionId: true, userId: true, programId: true, activatedAt: true, releasedAt: true, cohortId: true },
+    })
+    const effectiveWaitingRow = admission.learningWaitingRegistration ?? userProgramWaitingRow
+    // Official financial eligibility, identical to the waiting list/launch:
+    // paid-refund claims projected out, refund-blocked users excluded,
+    // latest pending/approved installment appeal honoured.
+    const [appeal, refundBlocked, refundedPaymentIds] = await Promise.all([
+      tx.tuitionInstallmentAppeal.findFirst({
+        where: { admissionId: admission.id, status: { in: ['PENDING', 'APPROVED'] } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { status: true, approvedInitialAmount: true },
+      }),
+      cohortRefundBlockedUsers(tx, programId, [userId]),
+      paidRefundClaimPaymentIds(tx, admission.payments),
+    ])
+    const financiallyEligible = !refundBlocked.has(userId) && waitingFinanceReady(
+      projectWithoutPaidRefundClaims(admission.payments, refundedPaymentIds),
+      inferTotalTuition(admission.payments, admission.programRef?.price ?? 0),
+      appeal,
+    )
     const [plan, launchedCohort, activity] = await Promise.all([
       tx.programLearningPlan.findUnique({ where: { programId }, select: { teachingMode: true } }),
       tx.learningCohort.findFirst({ where: { programId, activatedAt: { not: null } }, select: { id: true } }),
@@ -208,7 +249,11 @@ export async function recoverHumanWaitingEnrollment(
       certificateNo: enrollment.certificateNo,
       plan,
       launchedCohort: Boolean(launchedCohort),
-      waitingRegistration: admission.learningWaitingRegistration,
+      waitingRegistration: effectiveWaitingRow,
+      userRole: admission.user?.role ?? null,
+      userStatus: admission.user?.status ?? null,
+      approvedAt: admission.approvedAt,
+      financiallyEligible,
       academicStartedAt: enrollment.academicStartedAt,
       renewedUntil: enrollment.renewedUntil,
       extensionDays: enrollment.extensionDays,
@@ -227,9 +272,13 @@ export async function recoverHumanWaitingEnrollment(
     if (enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS && enrollment.admissionId !== admission.id) {
       issues.push('ENROLLMENT_ADMISSION_LINK_MISSING_OR_DIFFERENT')
     }
-    const waitingRow = admission.learningWaitingRegistration
+    const waitingRow = effectiveWaitingRow
     if (waitingRow && (waitingRow.admissionId !== admission.id || waitingRow.userId !== userId
       || waitingRow.programId !== programId)) {
+      issues.push('WAITING_REGISTRATION_IDENTITY_MISMATCH')
+    }
+    if (admission.learningWaitingRegistration && userProgramWaitingRow
+      && admission.learningWaitingRegistration.admissionId !== userProgramWaitingRow.admissionId) {
       issues.push('WAITING_REGISTRATION_IDENTITY_MISMATCH')
     }
     if (waitingRow?.cohortId) {
@@ -256,10 +305,19 @@ export async function recoverHumanWaitingEnrollment(
     if (issues.length) {
       throw new HumanWaitingRecoveryError('لا يمكن إرجاع هذا التسجيل للانتظار بأمان', 409, issues)
     }
+    // alreadyRecovered only on ACTUAL completion (seq2188): waiting status
+    // alone is not enough — study mode, exact link, admission stage/choice,
+    // the waiting row (when a plan exists) and suspended (never OPEN)
+    // semester windows must all already be in their recovered state.
+    // Anything partial falls through and is completed below instead of
+    // being reported as done.
     const alreadyRecovered = enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS
+      && enrollment.studyMode === 'HUMAN_LECTURER'
+      && enrollment.admissionId === admission.id
       && admission.status === 'AWAITING_TUITION'
       && admission.studyModeChoice === 'HUMAN_LECTURER'
-      && (!plan || Boolean(admission.learningWaitingRegistration))
+      && (!plan || Boolean(effectiveWaitingRow))
+      && !semesterStates.some((state) => state.status === 'OPEN')
     if (alreadyRecovered) {
       return { alreadyRecovered: true, enrollmentId: enrollment.id, admissionId: admission.id }
     }
@@ -271,8 +329,10 @@ export async function recoverHumanWaitingEnrollment(
         studyModeChoice: 'HUMAN_LECTURER',
         initialStudyModeChoice: admission.initialStudyModeChoice ?? 'HUMAN_LECTURER',
         // The thesis deadline was derived from the wrongful activation; the
-        // launch recomputes it from the official cohort start.
-        thesisDeadline: null,
+        // launch recomputes it from the official cohort start. Completing a
+        // partial recovery of an already-waiting row preserves its original
+        // approved deadline instead of clearing it.
+        thesisDeadline: enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS ? admission.thesisDeadline : null,
       },
     })
     await tx.enrollment.update({
@@ -286,7 +346,7 @@ export async function recoverHumanWaitingEnrollment(
         // student's preserved record and is never zeroed.
       },
     })
-    if (plan && !admission.learningWaitingRegistration) {
+    if (plan && !effectiveWaitingRow) {
       await tx.learningWaitingRegistration.create({
         data: { admissionId: admission.id, userId, programId, reservedAt: now },
       })
@@ -339,7 +399,7 @@ export async function recoverHumanWaitingEnrollment(
             examReadiness: enrollment.examReadiness,
             cohortCurriculumVersionId: enrollment.cohortCurriculumVersionId,
           },
-          waitingRegistrationCreated: Boolean(plan && !admission.learningWaitingRegistration),
+          waitingRegistrationCreated: Boolean(plan && !effectiveWaitingRow),
         }),
       },
     })
@@ -384,7 +444,7 @@ async function readActivity(
     tx.assignmentSubmission.count({ where: { userId, assignment: { programId } } }),
     tx.lectureAttendance.count({ where: { userId, session: { series: { programId } } } }),
     tx.thesisSubmission.count({ where: { admissionId } }),
-    tx.certificate.count({ where: { enrollmentId } }),
+    tx.certificate.count({ where: { OR: [{ enrollmentId }, { admissionId }] } }),
     tx.learningCohortMember.count({ where: { enrollmentId, releasedAt: null } }),
     tx.learningCohortRefundRequest.count({ where: { OR: [{ enrollmentId }, { admissionId }] } }),
     tx.semesterResultApproval.count({ where: { enrollmentId } }),

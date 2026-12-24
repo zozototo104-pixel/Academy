@@ -9,12 +9,40 @@ const waitingEnrollment = {
   renewedUntil: null, certificateNo: null, completedUnits: '[]',
   program: { category: 'DIPLOMA', maxStudyDays: 90, semestersCount: 2, learningPlan: { progressiveMaterialsEnabled: false } },
 }
+const examState = { draftCreates: 0, attemptCreates: 0, flipOnLock: false, startedReads: 0 }
 const fakeDb: any = {
   unit: { findUnique: async () => ({ id: 'unit1', programId: 'p1', semester: 1, status: 'APPROVED', cohortCurriculumVersionId: null, program: { id: 'p1', titleAr: 'برنامج', slug: 'p', category: 'DIPLOMA' }, exam: null }) },
   enrollment: { findUnique: async () => waitingEnrollment },
+  exam: { findUnique: async () => ({
+    id: 'exam1', status: 'READY', passScore: 50, title: 'اختبار',
+    unitId: 'unit1',
+    unit: { programId: 'p1', semester: 1, sourceBookId: null, cohortCurriculumVersionId: null,
+      title: 'وحدة', program: { id: 'p1', titleAr: 'برنامج', learningPlan: { progressiveMaterialsEnabled: false } } },
+  }) },
+  question: { findMany: async () => [{ id: 'q1', order: 1, type: 'MCQ', text: 'س', options: '["أ","ب"]', points: 1 }] },
+  examAttempt: {
+    findFirst: async ({ where }: any) => (where?.status === 'STARTED' && examState.startedReads++ === 0 ? { id: 'att0' } : null),
+    count: async () => 0,
+    findMany: async () => [],
+    create: async () => { examState.attemptCreates++; return { id: 'att1', createdAt: new Date() } },
+  },
+  examDraft: {
+    findUnique: async () => null,
+    create: async () => { examState.draftCreates++; return { updatedAt: new Date() } },
+    deleteMany: async () => ({ count: 0 }),
+  },
+  setting: { findMany: async () => [] },
+  answer: { count: async () => 0 },
+  // Simulated row lock: recovery committing first flips the enrollment to
+  // WAITING before the locked recheck reads it.
+  $queryRaw: async () => { if (examState.flipOnLock) waitingEnrollment.status = 'WAITING_HUMAN_COHORT'; return [{ id: 'enr1' }] },
+  $transaction: async (fn: any) => fn(fakeDb),
 }
 mock.module('next/server', () => ({
-  NextResponse: { json: (body: any, init: any = {}) => ({ status: init.status ?? 200, json: async () => body }) },
+  NextResponse: class { status: number; body: any
+    constructor(body: any, init: any = {}) { this.body = body; this.status = init.status ?? 200 }
+    async json() { return this.body }
+    static json(body: any, init: any = {}) { const r: any = new (this as any)(body, init); return r } },
   NextRequest: class {},
 }))
 mock.module('@prisma/client', () => ({ Prisma: {}, PrismaClient: class {} }))
@@ -72,11 +100,16 @@ test('lifecycle scan skips waiting enrollment with OPEN state and old dates', as
 test('eligibility matrix: empty choice is clarification only, documented AI stays AI', async () => {
   const { eligibleAiSelfStudyAdmissions, eligibleClarificationAdmissions, eligibleWaitingAdmissions } =
     await import('../../src/lib/learning-waiting-registration')
-  const mk = (choice: string | null, deferred: string | null = null) => ({
+  const mk = (choice: string | null, deferred: string | null = null, waitingRow: any = null) => ({
     admissionApplication: { findMany: async ({ where }: any) => {
       const matches = (cond: any): boolean => {
         if (!cond) return true
         if (cond.OR) return cond.OR.some(matches)
+        if ('learningWaitingRegistration' in cond) {
+          const is = cond.learningWaitingRegistration?.is
+          if (!waitingRow) return false
+          if (is && (waitingRow.programId !== is.programId || waitingRow.releasedAt !== is.releasedAt || waitingRow.activatedAt !== is.activatedAt)) return false
+        }
         if ('studyModeChoice' in cond && cond.studyModeChoice !== choice) return false
         if ('deferredStudyProgramId' in cond) {
           const v = cond.deferredStudyProgramId
@@ -90,6 +123,7 @@ test('eligibility matrix: empty choice is clarification only, documented AI stay
         id: 'adm1', userId: 'u1', supervisorId: null, supervisorAt: null, supervisionMode: null,
         thesisDeadline: null, email: 's@example.com', fullName: 'طالب', studyModeChoice: choice,
         deferredStudyProgramId: deferred,
+        learningWaitingRegistration: waitingRow,
         payments: [
           { id: 'fee', purpose: 'APPLICATION_FEE', status: 'PAID', amount: 30 },
           { id: 'inst', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 80 },
@@ -108,6 +142,18 @@ test('eligibility matrix: empty choice is clarification only, documented AI stay
   expect((await eligibleAiSelfStudyAdmissions(mk('AI_SELF_STUDY'), 'p1', reservations)).size).toBe(1)
   expect((await eligibleWaitingAdmissions(mk('HUMAN_LECTURER'), 'p1', reservations)).size).toBe(1)
   expect((await eligibleWaitingAdmissions(mk(null, 'p1'), 'p1', reservations)).size).toBe(1)
+  // seq2192/2196: documented prior row (exact user/program, unreleased,
+  // unactivated) preserves legacy eligibility with null choice and no
+  // deferredStudyProgramId; a brand-new null-choice admission (above, size
+  // 0) and mismatched/released rows never open a reservation.
+  const row = { userId: 'u1', programId: 'p1', releasedAt: null, activatedAt: null }
+  expect((await eligibleWaitingAdmissions(mk(null, null, row), 'p1', reservations)).size).toBe(1)
+  expect((await eligibleWaitingAdmissions(mk(null, null, { ...row, userId: 'other' }), 'p1', reservations)).size).toBe(0)
+  expect((await eligibleWaitingAdmissions(mk(null, null, { ...row, programId: 'p2' }), 'p1', reservations)).size).toBe(0)
+  expect((await eligibleWaitingAdmissions(mk(null, null, { ...row, releasedAt: new Date() }), 'p1', reservations)).size).toBe(0)
+  expect((await eligibleWaitingAdmissions(mk(null, null, { ...row, activatedAt: new Date() }), 'p1', reservations)).size).toBe(0)
+  // Clarification track unchanged for the new null-choice admission.
+  expect((await eligibleClarificationAdmissions(mk(null), 'p1', reservations)).size).toBe(1)
 })
 
 test('outbox: study notice queued before recovery is suppressed, delivered history untouched', async () => {
@@ -221,17 +267,30 @@ test('reminder CAS: two sessions at a barrier, exactly one claims', async () => 
   expect(stale).toBe(false)
 })
 
-test('exam-draft, transcript and launch guards are wired for WAITING', async () => {
-  const { readFileSync } = await import('node:fs')
-  const draft = readFileSync('src/app/api/exam-draft/route.ts', 'utf8')
-  expect(draft).toContain('WAITING_HUMAN_ENROLLMENT_STATUS')
-  expect(draft).toContain('academicStartedAt: true')
-  expect(draft).toContain('assertExamAccess(user.id, examId, examType, true)')
-  const transcript = readFileSync('src/app/api/transcript/route.ts', 'utf8')
-  expect(transcript).toContain("en.status === 'WAITING_HUMAN_COHORT'")
-  expect(transcript).toContain('en.admissionId')
-  const launch = readFileSync('src/app/api/learning-cohorts/launch/route.ts', 'utf8')
-  expect(launch).toContain("d.status!=='NONE'")
-  expect(launch).toContain('THESIS_MAX_MONTHS')
-  expect(launch).not.toContain('getMonth()+6')
+test('direct API: exam-draft save rechecks enrollment under lock; recovery-first flip refuses, no draft saved', async () => {
+  const { POST } = await import('../../src/app/api/exam-draft/route')
+  const req = () => ({ json: async () => ({ examId: 'exam1', examType: 'UNIT', answers: [{ questionId: 'q1', selectedOption: 0 }] }) }) as any
+  // ACTIVE at first read, recovery commits before the lock recheck.
+  waitingEnrollment.status = 'ACTIVE'; examState.flipOnLock = true; examState.draftCreates = 0
+  const refused: any = await POST(req())
+  expect(refused.status).toBe(403)
+  expect((await refused.json()).code).toBe('WAITING_HUMAN_COHORT')
+  expect(examState.draftCreates).toBe(0)
+  // Genuinely ACTIVE: draft saves.
+  waitingEnrollment.status = 'ACTIVE'; examState.flipOnLock = false
+  const saved: any = await POST(req())
+  expect(saved.status).toBe(200)
+  expect(examState.draftCreates).toBe(1)
+  waitingEnrollment.status = 'WAITING_HUMAN_COHORT'
+})
+
+test('direct API: unit-exam start rechecks enrollment under lock; recovery-first flip refuses, no attempt created', async () => {
+  const { GET } = await import('../../src/app/api/exam/detail/route')
+  const req = () => ({ nextUrl: new URL('http://x/api/exam/detail?examId=exam1') }) as any
+  waitingEnrollment.status = 'ACTIVE'; examState.flipOnLock = true; examState.attemptCreates = 0; examState.startedReads = 0
+  const refused: any = await GET(req())
+  expect(refused.status).toBe(403)
+  expect((await refused.json()).code).toBe('WAITING_HUMAN_COHORT')
+  expect(examState.attemptCreates).toBe(0)
+  waitingEnrollment.status = 'WAITING_HUMAN_COHORT'; examState.flipOnLock = false
 })

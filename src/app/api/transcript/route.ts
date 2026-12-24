@@ -72,7 +72,7 @@ export async function GET() {
           exams: en.program.programExams.map((e) => ({ title: e.title, semester: e.semester, status: e.status, questionCount: e._count.questions })),
           academicProfile: academicProfileFromRules(en.program.admissionRules),
           status: en.status, finalScore: null, gradebook: null,
-          certificateNo: en.certificateNo, enrolledAt: null,
+          certificateNo: null, enrolledAt: null,
           completedUnits: 0, rows: [],
         })
         continue

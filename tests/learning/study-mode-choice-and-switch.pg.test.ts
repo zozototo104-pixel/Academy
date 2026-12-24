@@ -548,7 +548,7 @@ test('1) Unprepared program: AI activates traditionally, Human waits without fak
   const blockedSwitch = await switchApi.POST(
     new NextRequest('http://localhost/api/my/study-mode-switch', {
       method: 'POST',
-      body: JSON.stringify({ admissionId: humAppId, targetMode: 'AI_SELF_STUDY' }),
+      body: JSON.stringify({ admissionId: humAppId, targetMode: 'AI_SELF_STUDY', confirmed: true }),
     }),
   )
   expect(blockedSwitch.status).toBe(409)
@@ -619,7 +619,7 @@ test('1) Unprepared program: AI activates traditionally, Human waits without fak
   const switchAfterRefund = await switchApi.POST(
     new NextRequest('http://localhost/api/my/study-mode-switch', {
       method: 'POST',
-      body: JSON.stringify({ admissionId: humAppId, targetMode: 'AI_SELF_STUDY' }),
+      body: JSON.stringify({ admissionId: humAppId, targetMode: 'AI_SELF_STUDY', confirmed: true }),
     }),
   )
   expect(switchAfterRefund.status).toBe(200)
@@ -734,7 +734,7 @@ test('3) Free switch HUMAN->AI: zero fee, frees seat, activates AI enrollment, i
   const revSwitchRes = await switchApi.POST(
     new NextRequest('http://localhost/api/my/study-mode-switch', {
       method: 'POST',
-      body: JSON.stringify({ admissionId: swAppId, targetMode: 'HUMAN_LECTURER' }),
+      body: JSON.stringify({ admissionId: swAppId, targetMode: 'HUMAN_LECTURER', confirmed: true }),
     }),
   )
   expect(revSwitchRes.status).toBe(409)
@@ -743,7 +743,7 @@ test('3) Free switch HUMAN->AI: zero fee, frees seat, activates AI enrollment, i
   const swRes = await switchApi.POST(
     new NextRequest('http://localhost/api/my/study-mode-switch', {
       method: 'POST',
-      body: JSON.stringify({ admissionId: swAppId, targetMode: 'AI_SELF_STUDY', reason: 'أرغب بالبدء الفوري' }),
+      body: JSON.stringify({ admissionId: swAppId, targetMode: 'AI_SELF_STUDY', reason: 'أرغب بالبدء الفوري', confirmed: true }),
     }),
   )
   expect(swRes.status).toBe(200)
@@ -773,7 +773,7 @@ test('3) Free switch HUMAN->AI: zero fee, frees seat, activates AI enrollment, i
   const swRetry = await switchApi.POST(
     new NextRequest('http://localhost/api/my/study-mode-switch', {
       method: 'POST',
-      body: JSON.stringify({ admissionId: swAppId, targetMode: 'AI_SELF_STUDY' }),
+      body: JSON.stringify({ admissionId: swAppId, targetMode: 'AI_SELF_STUDY', confirmed: true }),
     }),
   )
   expect(swRetry.status).toBe(200)
@@ -868,7 +868,7 @@ test('4) True Concurrency Race: simultaneous student switch vs admin cohort laun
   const switchPromise = switchApi.POST(
     new NextRequest('http://localhost/api/my/study-mode-switch', {
       method: 'POST',
-      body: JSON.stringify({ admissionId: raceAppId, targetMode: 'AI_SELF_STUDY' }),
+      body: JSON.stringify({ admissionId: raceAppId, targetMode: 'AI_SELF_STUDY', confirmed: true }),
     }),
   )
   actor = admin
@@ -915,7 +915,7 @@ test('4) True Concurrency Race: simultaneous student switch vs admin cohort laun
     const postLaunchSwitch = await switchApi.POST(
       new NextRequest('http://localhost/api/my/study-mode-switch', {
         method: 'POST',
-        body: JSON.stringify({ admissionId: raceAppId, targetMode: 'AI_SELF_STUDY' }),
+        body: JSON.stringify({ admissionId: raceAppId, targetMode: 'AI_SELF_STUDY', confirmed: true }),
       }),
     )
     expect(postLaunchSwitch.status).toBe(409)
@@ -941,7 +941,7 @@ test('5) Post-switch activation fault recovery: preserves saved AI_SELF_STUDY + 
   const firstSwitchRes = await switchApi.POST(
     new NextRequest('http://localhost/api/my/study-mode-switch', {
       method: 'POST',
-      body: JSON.stringify({ admissionId: faultAppId, targetMode: 'AI_SELF_STUDY', reason: 'اختبار تعافي التفعيل' }),
+      body: JSON.stringify({ admissionId: faultAppId, targetMode: 'AI_SELF_STUDY', reason: 'اختبار تعافي التفعيل', confirmed: true }),
     }),
   )
   expect(firstSwitchRes.status).toBe(200)
@@ -1045,7 +1045,7 @@ test('5) Post-switch activation fault recovery: preserves saved AI_SELF_STUDY + 
   const unpaidSwitchRes = await switchApi.POST(
     new NextRequest('http://localhost/api/my/study-mode-switch', {
       method: 'POST',
-      body: JSON.stringify({ admissionId: unpaidAppId, targetMode: 'AI_SELF_STUDY' }),
+      body: JSON.stringify({ admissionId: unpaidAppId, targetMode: 'AI_SELF_STUDY', confirmed: true }),
     }),
   )
   expect(unpaidSwitchRes.status).toBe(200)
@@ -1071,7 +1071,7 @@ test('5) Post-switch activation fault recovery: preserves saved AI_SELF_STUDY + 
   const retryRes = await switchApi.POST(
     new NextRequest('http://localhost/api/my/study-mode-switch', {
       method: 'POST',
-      body: JSON.stringify({ admissionId: faultAppId, targetMode: 'AI_SELF_STUDY' }),
+      body: JSON.stringify({ admissionId: faultAppId, targetMode: 'AI_SELF_STUDY', confirmed: true }),
     }),
   )
   expect(retryRes.status).toBe(200)

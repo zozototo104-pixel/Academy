@@ -104,13 +104,35 @@ export async function readEnrollmentSnapshot(client: DbClient, enrollmentId: str
 // إنشاء اللقطة لالتحاق قائم. ثابتة بعد الإنشاء: إن وُجدت تُعاد كما هي
 // دون أي كتابة (لا تحديث صامت أبدًا). قيمة العتبة تُسجَّل من الثابت
 // البرمجي 50 كما قرّر المالك — الثابت يبقى هو القانون، واللقطة توثّقه.
+type SnapshotEnrollment = {
+  id: string; userId: string; programId: string
+  createdAt: Date | string; academicStartedAt: Date | string | null
+  status?: string | null
+}
+
+// Waiting for the human cohort: study has not started, so no grading rules
+// are frozen for this enrollment yet — the snapshot is captured at launch
+// (when the same row turns ACTIVE), never while WAITING_HUMAN_COHORT.
+// An existing snapshot is not handed back either, so a stale freeze from a
+// wrongful activation cannot govern a waiting student's grades.
+async function isWaitingEnrollment(client: DbClient, enrollment: SnapshotEnrollment): Promise<boolean> {
+  if (enrollment.status) return enrollment.status === 'WAITING_HUMAN_COHORT'
+  const findUnique = (client as any)?.enrollment?.findUnique
+  if (!findUnique) return false
+  const row = await findUnique.call((client as any).enrollment, {
+    where: { id: enrollment.id }, select: { status: true },
+  }).catch(() => null)
+  return row?.status === 'WAITING_HUMAN_COHORT'
+}
+
 export async function captureEnrollmentSnapshot(
   client: DbClient,
-  enrollment: { id: string; userId: string; programId: string; createdAt: Date | string; academicStartedAt: Date | string | null },
+  enrollment: SnapshotEnrollment,
   basis: 'ENROLLMENT' | 'BACKFILL',
 ): Promise<EnrollmentSnapshot | null> {
   const store = (client as any)?.enrollmentRulesSnapshot
   if (!store?.findUnique || !store?.create) return null
+  if (await isWaitingEnrollment(client, enrollment)) return null
   const existing = await readEnrollmentSnapshot(client, enrollment.id)
   if (existing) return existing
   const program = await client.program.findUnique({
@@ -144,8 +166,9 @@ export async function captureEnrollmentSnapshot(
 
 export async function ensureEnrollmentSnapshot(
   client: DbClient,
-  enrollment: { id: string; userId: string; programId: string; createdAt: Date | string; academicStartedAt: Date | string | null },
+  enrollment: SnapshotEnrollment,
 ): Promise<EnrollmentSnapshot | null> {
+  if (await isWaitingEnrollment(client, enrollment)) return null
   const existing = await readEnrollmentSnapshot(client, enrollment.id)
   if (existing) return existing
   return captureEnrollmentSnapshot(client, enrollment, 'BACKFILL')

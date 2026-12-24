@@ -358,6 +358,14 @@ export async function calculateFinalGrade(input: {
         select: { id: true, createdAt: true, academicStartedAt: true, status: true, finalScore: true },
       })
     : null
+  // Waiting for the human cohort: study has not started — no grade is
+  // computed from any stale attempts and no rules snapshot is frozen.
+  if (enrollment?.status === 'WAITING_HUMAN_COHORT') {
+    return {
+      score: null, earnedScore: 0, progressScore: 0, components: [], missing: [],
+      weightSource: 'category_default',
+    }
+  }
   // Frozen rules first (Phase-3 snapshot): the enrollment's captured
   // weights govern when a snapshot exists (captured on first use for
   // pre-snapshot enrollments); the live resolution is the shared
@@ -369,6 +377,7 @@ export async function calculateFinalGrade(input: {
       userId: input.userId,
       programId: input.programId,
       createdAt: enrollment.createdAt, academicStartedAt: enrollment.academicStartedAt,
+      status: enrollment.status,
     }).catch(() => null)
     if (snapshot) {
       configured = {

@@ -21,6 +21,7 @@ const clean: HumanWaitingRecoveryInput = {
   plan: { teachingMode: 'HUMAN_LED' },
   launchedCohort: false,
   waitingRegistration: null,
+  userRole: 'STUDENT', userStatus: 'ACTIVE', approvedAt: new Date('2026-11-26'), financiallyEligible: true,
   activity: {
     unitExamAttempts: 0, programExamAttempts: 0, assignmentSubmissions: 0,
     lectureAttendance: 0, thesisSubmissions: 0, certificates: 0, cohortMemberships: 0,
@@ -56,9 +57,13 @@ function fakeClient() {
       id: 'adm1', userId: 'u1', programId: 'p1', status: 'SUPERVISOR_ASSIGNED',
       fullName: 'طالب', email: 'student@example.com', studyModeChoice: null as string | null,
       initialStudyModeChoice: null as string | null, thesisDeadline: new Date('2027-05-28'),
-      supervisorId: null, programRef: { titleAr: 'دبلوم التحكيم' },
+      approvedAt: new Date('2026-11-26'), user: { role: 'STUDENT', status: 'ACTIVE' },
+      supervisorId: null, programRef: { titleAr: 'دبلوم التحكيم', price: 320 },
       learningWaitingRegistration: null as any,
-      payments: [{ id: 'pay1', amount: 80, status: 'PAID' }, { id: 'pay2', amount: 320, status: 'UNPAID' }],
+      payments: [
+        { id: 'pay1', purpose: 'APPLICATION_FEE', amount: 30, status: 'PAID' },
+        { id: 'pay2', purpose: 'TUITION', amount: 320, status: 'PAID' },
+      ] as any[],
     },
     enrollment: {
       id: 'enr1', status: 'ACTIVE', studyMode: null as string | null, completedUnits: '[]',
@@ -66,7 +71,7 @@ function fakeClient() {
       academicStartedAt: null, renewedUntil: null, extensionDays: 0, followUpCount: 2,
       lastFollowUpAt: new Date('2026-12-23'), lastReminderAt: new Date('2026-12-23'), cohortCurriculumVersionId: null,
     },
-    audits: [] as any[], notifications: [] as any[], waitingCreated: 0,
+    audits: [] as any[], notifications: [] as any[], waitingCreated: 0, userProgramWaitingRow: null as any, certificateWhere: null as any, certificatesByAdmission: 0,
     semesterStates: [
       { id: 'st1', enrollmentId: 'enr1', semester: 1, status: 'OPEN', openedAt: new Date('2026-12-24'), submissionDeadline: new Date('2027-02-01'), nextSemesterStartsAt: new Date('2027-02-02'), closedAt: null, result: null, approvedScore: null, createdAt: new Date('2026-12-24'), updatedAt: new Date('2026-12-24') },
       { id: 'st2', enrollmentId: 'enr1', semester: 2, status: 'OPEN', openedAt: new Date('2027-02-02'), submissionDeadline: new Date('2027-04-01'), nextSemesterStartsAt: null, closedAt: null, result: null, approvedScore: null, createdAt: new Date('2026-12-24'), updatedAt: new Date('2026-12-24') },
@@ -92,9 +97,11 @@ function fakeClient() {
     assignmentSubmission: { count: async () => 0 },
     lectureAttendance: { count: async () => 0 },
     thesisSubmission: { count: async () => 0 },
-    certificate: { count: async () => 0 },
+    certificate: { count: async ({ where }: any) => { state.certificateWhere = where; return state.certificatesByAdmission } },
     learningCohortMember: { count: async () => 0 },
-    learningCohortRefundRequest: { count: async () => 0 },
+    learningCohortRefundRequest: { count: async () => 0, findMany: async () => [] },
+    learningCohortRefundPaymentClaim: { findMany: async () => [] },
+    tuitionInstallmentAppeal: { findFirst: async () => null },
     semesterResultApproval: { count: async () => 0 },
     programExtensionRequest: { count: async () => 0 },
     semesterDecision: {
@@ -110,6 +117,7 @@ function fakeClient() {
       update: async ({ where, data }: any) => Object.assign(state.semesterStates.find((st) => st.id === where.id), data),
     },
     learningWaitingRegistration: {
+      findUnique: async () => state.userProgramWaitingRow ?? state.admission.learningWaitingRegistration,
       create: async ({ data }: any) => {
         state.waitingCreated++
         state.admission.learningWaitingRegistration = { activatedAt: null, releasedAt: null, cohortId: null, ...data }
@@ -334,4 +342,75 @@ test('follow-up and reminder history is preserved, never zeroed, and snapshotted
   const details = JSON.parse(state.audits[0].details)
   expect(details.preservedEnrollmentFields.followUpCount).toBe(2)
   expect(details.preservedEnrollmentFields.lastReminderAt).toContain('2026-12-23')
+})
+
+
+test('seq2188: waiting row by user/program blocks even when admission relation absent', async () => {
+  const { state, client } = fakeClient()
+  state.userProgramWaitingRow = { admissionId: 'adm-other', userId: 'u1', programId: 'p1', activatedAt: null, releasedAt: null, cohortId: null }
+  const dry = await recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' },
+    reason: 'فحص جاف قبل إرجاع التسجيل للانتظار', dryRun: true,
+  }) as any
+  expect(dry.eligible).toBe(false)
+  expect(dry.issues).toContain('WAITING_REGISTRATION_IDENTITY_MISMATCH')
+  await expect(recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'اختار الدراسة البشرية وفُعّل خطأ قبل تجهيز الدفعة',
+  })).rejects.toMatchObject({ status: 409 })
+  expect(state.enrollment.status).toBe('ACTIVE')
+  expect(state.waitingCreated).toBe(0)
+})
+
+test('seq2188: STUDENT ACTIVE, approvedAt and official financial eligibility are required', async () => {
+  expect(assessHumanWaitingRecovery({ ...clean, userRole: 'ADMIN' })).toContain('STUDENT_ROLE_REQUIRED')
+  expect(assessHumanWaitingRecovery({ ...clean, userStatus: 'DISABLED' })).toContain('STUDENT_NOT_ACTIVE')
+  expect(assessHumanWaitingRecovery({ ...clean, approvedAt: null })).toContain('ADMISSION_NOT_APPROVED')
+  expect(assessHumanWaitingRecovery({ ...clean, financiallyEligible: false })).toContain('FINANCIAL_ELIGIBILITY_NOT_MET')
+  // Financially ineligible in the live read: tuition unpaid blocks, zero writes.
+  const { state, client } = fakeClient()
+  state.admission.payments[1].status = 'UNPAID'
+  await expect(recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'اختار الدراسة البشرية وفُعّل خطأ قبل تجهيز الدفعة',
+  })).rejects.toMatchObject({ status: 409, issues: expect.arrayContaining(['FINANCIAL_ELIGIBILITY_NOT_MET']) })
+  expect(state.enrollment.status).toBe('ACTIVE')
+  expect(state.audits).toHaveLength(0)
+  // Inactive student blocks the same way.
+  const second = fakeClient()
+  second.state.admission.user.status = 'DISABLED'
+  await expect(recoverHumanWaitingEnrollment(second.client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'اختار الدراسة البشرية وفُعّل خطأ قبل تجهيز الدفعة',
+  })).rejects.toMatchObject({ issues: expect.arrayContaining(['STUDENT_NOT_ACTIVE']) })
+})
+
+test('seq2188: certificate is checked by admissionId and enrollmentId together', async () => {
+  const { state, client } = fakeClient()
+  state.certificatesByAdmission = 1
+  await expect(recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'اختار الدراسة البشرية وفُعّل خطأ قبل تجهيز الدفعة',
+  })).rejects.toMatchObject({ issues: expect.arrayContaining(['CERTIFICATES_EXIST']) })
+  expect(state.certificateWhere).toEqual({ OR: [{ enrollmentId: 'enr1' }, { admissionId: 'adm1' }] })
+  expect(state.enrollment.status).toBe('ACTIVE')
+})
+
+test('seq2188: alreadyRecovered only on actual completion; partial waiting is completed', async () => {
+  const { state, client } = fakeClient()
+  await recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'اختار الدراسة البشرية وفُعّل خطأ قبل تجهيز الدفعة',
+  })
+  // Partial: an OPEN window reappears while waiting -> not alreadyRecovered,
+  // completion suspends it instead of reporting done.
+  state.semesterStates[0].status = 'OPEN'
+  const completed = await recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'استكمال إرجاع التسجيل للانتظار بأمان',
+  })
+  expect(completed.alreadyRecovered).toBe(false)
+  expect(state.semesterStates[0].status).toBe('SUSPENDED_WAITING')
+  // Fully complete now: replay is alreadyRecovered and preserves an
+  // original approved thesis deadline instead of clearing it.
+  state.admission.thesisDeadline = new Date('2027-05-28')
+  const replay = await recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'استكمال إرجاع التسجيل للانتظار بأمان',
+  })
+  expect(replay.alreadyRecovered).toBe(true)
+  expect(state.admission.thesisDeadline).toEqual(new Date('2027-05-28'))
 })

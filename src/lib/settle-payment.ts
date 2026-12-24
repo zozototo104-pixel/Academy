@@ -207,6 +207,23 @@ async function writeActivationStatusOnly(tx: any, app: { id: string; status?: st
   return moved.count > 0
 }
 
+
+// Free pre-launch switch keeps the SAME enrollment row: a recovered
+// WAITING_HUMAN_COHORT enrollment linked to this exact admission activates
+// in place once the admission's saved choice is AI_SELF_STUDY. A waiting
+// row for any other admission/choice never activates here.
+async function activateSameWaitingEnrollmentForAi(tx: any, existing: any, app: any) {
+  if (!existing || existing.status !== WAITING_HUMAN_ENROLLMENT_STATUS) return null
+  if (app.studyModeChoice !== 'AI_SELF_STUDY' || existing.admissionId !== app.id) return null
+  return tx.enrollment.update({
+    where: { id: existing.id },
+    data: {
+      status: 'ACTIVE', studyMode: 'AI_SELF_STUDY',
+      ...(existing.academicStartedAt ? {} : { academicStartedAt: new Date() }),
+    },
+  })
+}
+
 export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: string, opts: FinalizeAdmissionAfterSettlementOptions = { source: 'PAYMENT' }) {
   const app = await tx.admissionApplication.findUnique({ where: { id: admissionId } })
   if (!app) return null
@@ -322,10 +339,13 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
           const existingEnrollment = await tx.enrollment.findUnique({
             where: { userId_programId: { userId: linkedUserId, programId: app.programId } },
           })
-          if (existingEnrollment?.status === WAITING_HUMAN_ENROLLMENT_STATUS) {
+          const switchedWaiting = await activateSameWaitingEnrollmentForAi(tx, existingEnrollment, app)
+          if (existingEnrollment?.status === WAITING_HUMAN_ENROLLMENT_STATUS && !switchedWaiting) {
             // Waiting row: payment is preserved, study never activates.
             newStatus = app.status
             finalRegistration = false
+          } else if (switchedWaiting) {
+            await initializeAcademicEnrollment(tx, switchedWaiting)
           } else {
             const activeEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId, enrollmentStudyMode, app.id)
             await initializeAcademicEnrollment(tx, activeEnrollment)
@@ -409,7 +429,11 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
         : false
       if (!waiting) {
         const existingEnrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: linkedUserId, programId: app.programId } } })
-        if (existingEnrollment && !['ACTIVE', 'COMPLETED', 'PENDING_PAYMENT'].includes(existingEnrollment.status)) {
+        const switchedWaiting = await activateSameWaitingEnrollmentForAi(tx, existingEnrollment, app)
+        if (switchedWaiting) {
+          await initializeAcademicEnrollment(tx, switchedWaiting)
+          activated = true
+        } else if (existingEnrollment && !['ACTIVE', 'COMPLETED', 'PENDING_PAYMENT'].includes(existingEnrollment.status)) {
           // Scholarship/waiver never activates a waiting or otherwise
           // inactive enrollment; receipt issuance below still runs.
           waiting = true

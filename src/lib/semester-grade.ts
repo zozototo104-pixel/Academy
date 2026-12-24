@@ -197,6 +197,23 @@ export async function calculateSemesterAverages(input: {
       })
     : null
 
+  // Waiting for the human cohort: study has not started — no semester
+  // average is computed from any stale attempts, no mercy/thesis score is
+  // read, and no rules snapshot is frozen (that happens at launch).
+  if (enrollment?.status === 'WAITING_HUMAN_COHORT') {
+    const rawWaitingCount = Number((program as any)?.semestersCount)
+    const waitingCount = Number.isInteger(rawWaitingCount) && rawWaitingCount >= 1 && rawWaitingCount <= 4 ? rawWaitingCount : 2
+    return {
+      semesters: Array.from({ length: waitingCount }, (_, i) => ({
+        semester: i + 1, average: null, passed: null, complete: false,
+        gradesComplete: false, components: [], missing: [],
+      })),
+      thesis: { research: null, defense: null },
+      composedFinal: null,
+      weightSource: 'category_default',
+    }
+  }
+
   // Frozen rules first (owner's Phase-3 condition): when the enrollment
   // has a rules snapshot, ITS weights and threshold govern — never the
   // programme's current settings. Without one, the snapshot is captured
@@ -211,6 +228,7 @@ export async function calculateSemesterAverages(input: {
       userId: input.userId,
       programId: input.programId,
       createdAt: enrollment.createdAt, academicStartedAt: enrollment.academicStartedAt,
+      status: enrollment.status,
     }).catch(() => null)
     if (snapshot) {
       configured = {

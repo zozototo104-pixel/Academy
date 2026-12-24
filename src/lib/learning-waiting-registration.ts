@@ -62,6 +62,7 @@ async function filterFinanciallyEligibleByMode(
   programId: string,
   reservations: Reservation[],
   studyModeWhere: Prisma.AdmissionApplicationWhereInput,
+  documentedRowForNull = false,
 ) {
   const owners = new Map(reservations.filter(row => row.programId === programId).map(row => [row.admissionId, row.userId]))
   const ids = [...owners.keys()]
@@ -75,8 +76,9 @@ async function filterFinanciallyEligibleByMode(
     },
     select: {
       id: true, userId: true, supervisorId: true, supervisorAt: true, supervisionMode: true,
-      thesisDeadline: true, email: true, fullName: true, studyModeChoice: true, deferredStudyProgramId: true,
+      thesisDeadline: true, approvedAt: true, email: true, fullName: true, studyModeChoice: true, deferredStudyProgramId: true,
       payments: { select: TUITION_PAYMENT_SELECT }, programRef: { select: { price: true } },
+      learningWaitingRegistration: { select: { userId: true, programId: true, releasedAt: true, activatedAt: true } },
     },
   }) : []
   const appeals = applications.length ? await tx.tuitionInstallmentAppeal.findMany({
@@ -88,6 +90,15 @@ async function filterFinanciallyEligibleByMode(
   const blocked = await cohortRefundBlockedUsers(tx, programId, [...owners.values()])
   const refundedIds = await paidRefundClaimPaymentIds(tx, applications.flatMap(app => app.payments))
   const eligible = applications.filter(app => app.userId === owners.get(app.id) && app.userId !== null && !blocked.has(app.userId) &&
+    // seq2192/2196: a null choice counts as legacy waiting ONLY with a
+    // documented prior waiting row for this exact admission/user/program,
+    // unreleased and unactivated. Absence of choice alone never opens a
+    // new reservation (clarification/AI tracks pass documentedRowForNull=false).
+    (!documentedRowForNull || app.studyModeChoice !== null || app.deferredStudyProgramId === programId ||
+      (app.learningWaitingRegistration?.userId === app.userId &&
+       app.learningWaitingRegistration?.programId === programId &&
+       app.learningWaitingRegistration?.releasedAt === null &&
+       app.learningWaitingRegistration?.activatedAt === null)) &&
     waitingFinanceReady(projectWithoutPaidRefundClaims(app.payments, refundedIds), inferTotalTuition(app.payments, app.programRef?.price ?? 0), byAdmission.get(app.id) ?? null))
   return new Map(eligible.map(app => [app.id, app]))
 }
@@ -97,8 +108,13 @@ export async function eligibleWaitingAdmissions(tx: Prisma.TransactionClient, pr
   // recorded against this exact program. An empty choice is clarification,
   // never a seat.
   return filterFinanciallyEligibleByMode(tx, programId, reservations, {
-    OR: [{ studyModeChoice: 'HUMAN_LECTURER' }, { studyModeChoice: null, deferredStudyProgramId: programId }],
-  })
+    OR: [
+      { studyModeChoice: 'HUMAN_LECTURER' },
+      { studyModeChoice: null, deferredStudyProgramId: programId },
+      // Documented legacy row: preserved even if choice/deferred were lost.
+      { studyModeChoice: null, learningWaitingRegistration: { is: { programId, releasedAt: null, activatedAt: null } } },
+    ],
+  }, true)
 }
 
 // Empty-choice clarification finance check, separate from both tracks: the
@@ -141,11 +157,18 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
     select: {
       deferredStudyProgramId: true,
       studyModeChoice: true,
-      learningWaitingRegistration: { select: { activatedAt: true, releasedAt: true } },
+      learningWaitingRegistration: { select: { userId: true, programId: true, activatedAt: true, releasedAt: true } },
     },
   })
   if (application?.studyModeChoice === 'AI_SELF_STUDY') return false
   if (application?.learningWaitingRegistration) {
+    // A documented prior row matching this user/program is legacy evidence
+    // even when choice/deferredStudyProgramId are absent; a mismatched row
+    // is an explicit inconsistency, never silently activated over.
+    if (application.learningWaitingRegistration.userId !== userId ||
+        application.learningWaitingRegistration.programId !== programId) {
+      throw new Error('DEFERRED_ADMISSION_WAITING_IDENTITY_MISMATCH')
+    }
     if (application.learningWaitingRegistration.releasedAt !== null) return false
     if (application.learningWaitingRegistration.activatedAt !== null) return false
     // An already-launched (non-waiting) enrollment is never stopped by an
@@ -177,7 +200,10 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
         `
         if (admission?.studyModeChoice === 'AI_SELF_STUDY') return false
         const existing=await tx.learningWaitingRegistration.findUnique({where:{admissionId}})
-        if(existing)return existing.releasedAt===null&&existing.activatedAt===null
+        if(existing){
+          if(existing.userId!==userId||existing.programId!==programId)throw new Error('DEFERRED_ADMISSION_WAITING_IDENTITY_MISMATCH')
+          return existing.releasedAt===null&&existing.activatedAt===null
+        }
         const explicitHuman = admission?.studyModeChoice === 'HUMAN_LECTURER'
         let holdForClarification = false
         if(!explicitHuman && admission?.deferredStudyProgramId !== programId){
@@ -225,7 +251,7 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
           }
           return true
         }
-        if (explicitHuman && (!plan || plan.teachingMode === 'SELF_STUDY' || !plan.deferredEnrollmentEnabled)) {
+        if (explicitHuman && (!plan || !['HUMAN_LED', 'HYBRID'].includes(plan.teachingMode) || plan.startPolicy !== 'MINIMUM' || !plan.deferredEnrollmentEnabled)) {
           // Program is not yet prepared for human cohorts: hold the student safely in
           // pre-plan waiting without creating a fake ProgramLearningPlan or activating study.
           const logged = await tx.auditLog.findFirst({
@@ -246,8 +272,10 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
           }
           return true
         }
-        // Legacy pre-choice deferred consent still refuses when the queue is closed.
-        if(!plan?.deferredEnrollmentEnabled)throw new Error('DEFERRED_ADMISSION_PLAN_DISABLED')
+        // Legacy pre-choice deferred consent still refuses when the queue is
+        // closed, and a new reservation is created only for a
+        // HUMAN_LED/HYBRID + MINIMUM plan.
+        if(!plan?.deferredEnrollmentEnabled || !['HUMAN_LED', 'HYBRID'].includes(plan.teachingMode) || plan.startPolicy !== 'MINIMUM')throw new Error('DEFERRED_ADMISSION_PLAN_DISABLED')
         const row=await tx.learningWaitingRegistration.create({data:{admissionId,userId,programId}})
         await tx.auditLog.create({data:{actorId:userId,actorName:app.fullName,action:'LEARNING_WAITING_REGISTERED',entity:'AdmissionApplication',entityId:admissionId,details:JSON.stringify({programId,reservedAt:row.reservedAt})}})
         await notifyLearningStaff(tx,plan.supervisorId,'طالب مؤهل بانتظار الدفعة','برنامج «'+plan.program.titleAr+'» — اكتملت متطلبات التسجيل المالية للطالب '+app.fullName+'.')

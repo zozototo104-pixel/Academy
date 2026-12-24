@@ -14,6 +14,7 @@ const switchSchema = z.object({
   targetMode: z.enum([STUDENT_STUDY_MODES.AI_SELF_STUDY, STUDENT_STUDY_MODES.HUMAN_LECTURER]).default(STUDENT_STUDY_MODES.AI_SELF_STUDY),
   reason: z.string().trim().max(500).optional(),
   legacyChoice: z.literal(true).optional(),
+  confirmed: z.literal(true).optional(),
 }).strict()
 
 const PRE_LAUNCH_STATUSES = new Set([
@@ -40,7 +41,7 @@ export async function POST(req: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json({ error: 'بيانات التحويل غير صالحة', code: 'INVALID_INPUT' }, { status: 400 })
     }
-    const { admissionId, targetMode, reason, legacyChoice } = parsed.data
+    const { admissionId, targetMode, reason, legacyChoice, confirmed } = parsed.data
 
     if (legacyChoice) {
       // First explicit choice of a pre-choice, not-yet-activated application.
@@ -106,6 +107,12 @@ export async function POST(req: NextRequest) {
       throw new SwitchError('تعارض أثناء حفظ الاختيار؛ حدّث الصفحة وحاول مجدداً.', 409, 'CONFLICT')
     }
 
+    if (!confirmed) {
+      return NextResponse.json(
+        { error: 'يلزم تأكيد صريح للتحويل المجاني قبل تنفيذه.', code: 'CONFIRMATION_REQUIRED' },
+        { status: 400 },
+      )
+    }
     if (targetMode !== STUDENT_STUDY_MODES.AI_SELF_STUDY) {
       return NextResponse.json(
         { error: 'لا يمكن التحويل العكسي من الدراسة بالذكاء الاصطناعي إلى المحاضر البشري.', code: 'REVERSE_SWITCH_NOT_ALLOWED' },
@@ -147,6 +154,8 @@ export async function POST(req: NextRequest) {
               learningWaitingRegistration: {
                 select: {
                   admissionId: true,
+                  userId: true,
+                  programId: true,
                   cohortId: true,
                   activatedAt: true,
                   releasedAt: true,
@@ -175,7 +184,13 @@ export async function POST(req: NextRequest) {
             }
           }
 
-          if (app.studyModeChoice !== STUDENT_STUDY_MODES.HUMAN_LECTURER) {
+          const documentedLegacyWaiting = app.studyModeChoice === null &&
+            app.learningWaitingRegistration?.admissionId === app.id &&
+            app.learningWaitingRegistration?.userId === actor.id &&
+            app.learningWaitingRegistration?.programId === app.programId &&
+            app.learningWaitingRegistration?.releasedAt === null &&
+            app.learningWaitingRegistration?.activatedAt === null
+          if (app.studyModeChoice !== STUDENT_STUDY_MODES.HUMAN_LECTURER && !documentedLegacyWaiting) {
             throw new SwitchError(
               'التحويل المجاني إلى الدراسة بالذكاء الاصطناعي متاح فقط لطلبات مسار المحاضر البشري قبل بدء الدراسة.',
               409,
@@ -221,9 +236,10 @@ export async function POST(req: NextRequest) {
 
           const existingEnrollment = await tx.enrollment.findUnique({
             where: { userId_programId: { userId: actor.id, programId: app.programId } },
-            select: { id: true, status: true },
+            select: { id: true, status: true, admissionId: true },
           })
-          if (existingEnrollment) {
+          const sameWaitingEnrollment = existingEnrollment?.status === 'WAITING_HUMAN_COHORT' && existingEnrollment.admissionId === app.id
+          if (existingEnrollment && !sameWaitingEnrollment) {
             throw new SwitchError(
               'تم تفعيل تسجيلك في البرنامج بالفعل؛ لا يمكن التحويل بعد بدء الدراسة.',
               409,
@@ -271,7 +287,7 @@ export async function POST(req: NextRequest) {
             where: {
               id: app.id,
               userId: actor.id,
-              studyModeChoice: STUDENT_STUDY_MODES.HUMAN_LECTURER,
+              studyModeChoice: app.studyModeChoice,
               status: app.status,
             },
             data: {
@@ -299,7 +315,7 @@ export async function POST(req: NextRequest) {
               entityId: app.id,
               details: JSON.stringify({
                 programId: app.programId,
-                from: STUDENT_STUDY_MODES.HUMAN_LECTURER,
+                from: app.studyModeChoice || 'DOCUMENTED_LEGACY_WAITING',
                 to: STUDENT_STUDY_MODES.AI_SELF_STUDY,
                 previousCohortId,
                 feeCents: 0,
