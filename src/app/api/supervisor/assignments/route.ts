@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from '@/lib/program-duration'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/auth'
 import type { Prisma } from '@prisma/client'
@@ -87,7 +88,7 @@ export async function GET(req: NextRequest) {
             ...(!direct ? (cursor ? { cursor: { id: cursor }, skip: 1 } : { skip: (page - 1) * pageSize }) : {}),
             take: pageSize + 1,
             select: {
-              id: true, userId: true, createdAt: true, extensionDays: true,
+              id: true, userId: true, createdAt: true, academicStartedAt: true, extensionDays: true,
               program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
               user: { select: { name: true, ownedAdmissions: {
                 where: { programId, ...(cohortScope && user.role === 'SUPERVISOR' ? { supervisorId: user.id } : {}) },
@@ -140,7 +141,7 @@ export async function GET(req: NextRequest) {
             const renewal = renewals.find(g => g.enrollmentId === enrollment.id
               && (g.semester === null || g.semester === semester) && g.validUntil && g.validUntil > now)
             const deadline = assignmentDueAtWithRenewal(assignmentWindow({
-              enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
+              enrolledAt: enrollmentAcademicStart(enrollment), extensionDays: enrollment.extensionDays,
               semester, unitId: a.unitId, dueDays: a.dueDays, dueAtFixed: a.dueAt,
               program: enrollment.program, units, semesterOpenedAt: openedAt.get(enrollment.id),
             }).dueAt, renewal?.validUntil)

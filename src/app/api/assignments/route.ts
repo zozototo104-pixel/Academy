@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from '@/lib/program-duration'
 import { NextRequest, NextResponse } from 'next/server'
 import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
@@ -67,7 +68,7 @@ function unavailableAssignmentSource() {
 
 function mapAssignment(a: any, enrollment: AssignmentEnrollment, units: AssignmentUnit[], semesterOpenedAt?: Date | null, showPrompt = true) {
   const window = assignmentWindow({
-    enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
+    enrolledAt: enrollmentAcademicStart(enrollment), extensionDays: enrollment.extensionDays,
     semester: a.semester, unitId: a.unitId, dueDays: a.dueDays,
     dueAtFixed: a.dueAt, program: a.program, units, semesterOpenedAt,
   })
@@ -118,7 +119,7 @@ export async function GET(req: NextRequest) {
     const programId = req.nextUrl.searchParams.get('programId') || undefined
     const enrollments = await db.enrollment.findMany({
       where: { userId: user.id, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] }, ...(programId ? { programId } : {}) },
-      select: { id: true, programId: true, createdAt: true, extensionDays: true, cohortCurriculumVersionId: true },
+      select: { id: true, programId: true, createdAt: true, academicStartedAt: true, extensionDays: true, cohortCurriculumVersionId: true },
     })
     const enrollmentMap = new Map(enrollments.map((e) => [e.programId, e]))
     const programIds = enrollments.map((e) => e.programId)
@@ -256,7 +257,7 @@ export async function POST(req: NextRequest) {
       : null
     const semesterOpenedAt = semesterOpenedAtFromApproval(prevApproval)
     const window = assignmentWindow({
-      enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
+      enrolledAt: enrollmentAcademicStart(enrollment), extensionDays: enrollment.extensionDays,
       semester: assignment.semester, unitId: assignment.unitId,
       dueDays: assignment.dueDays, dueAtFixed: assignment.dueAt,
       program: assignment.program, units, semesterOpenedAt,

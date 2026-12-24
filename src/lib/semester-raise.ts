@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from './program-duration'
 import { collectSemesterApprovalBlockers, type SemesterBlocker } from '@/lib/semester-approval'
 import { calculateSemesterAverages } from '@/lib/semester-grade'
 import { getSemesterStanding } from '@/lib/student-standing'
@@ -169,7 +170,7 @@ export async function getSemesterDecisionBrief(
     summarizeSemesterDecision(client, {
       enrollmentId: input.enrollmentId,
       programId: input.programId,
-      enrollmentCreatedAt: input.enrollment.createdAt,
+      enrollmentCreatedAt: enrollmentAcademicStart(input.enrollment),
       extensionDays: input.enrollment.extensionDays,
       program: input.program,
       semester: input.semester,

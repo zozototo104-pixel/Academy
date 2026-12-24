@@ -114,7 +114,10 @@ test('immediate program with empty choice keeps activating as before', async () 
   expect(state.audits).toHaveLength(0)
 })
 
-test('human/minimum program with a launched cohort no longer holds', async () => {
-  const { client } = fakeClient({ studyModeChoice: null, plan: humanMinimum, launched: true })
-  expect(await reserveDeferredAdmission(client, 'adm1', 'u1', 'p1')).toBe(false)
+test('a later launched cohort does not reactivate an empty-choice student by payment', async () => {
+  const { state, client } = fakeClient({ studyModeChoice: null, plan: humanMinimum, launched: true })
+  expect(await reserveDeferredAdmission(client, 'adm1', 'u1', 'p1')).toBe(true)
+  expect(state.enrollmentCreates).toBe(0)
+  expect(state.waitingCreated).toBe(0)
+  expect(state.admissionUpdates).toBe(0)
 })

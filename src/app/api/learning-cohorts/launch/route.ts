@@ -81,12 +81,13 @@ export async function POST(req:NextRequest){
       for(const {row,app} of admissions){
         // A recovered WAITING_HUMAN_COHORT enrollment is the same row returned
         // to waiting after a wrongful activation: reactivate it in place and
-        // restart createdAt now, so the full study duration runs from launch.
+        // set academicStartedAt now (createdAt, the original registration
+        // date, stays untouched for audit), so duration runs from launch.
         const prior=await tx.enrollment.findUnique({where:{userId_programId:{userId:row.userId,programId:row.programId}},select:{id:true,status:true}})
         if(prior&&prior.status!=='WAITING_HUMAN_COHORT')throw new LaunchError('يوجد تسجيل قائم لهذا الطالب في البرنامج',409)
         const enrollment=prior
-          ? await tx.enrollment.update({where:{id:prior.id},data:{status:'ACTIVE',studyMode:'HUMAN_LECTURER',cohortCurriculumVersionId:versionId,createdAt:now,renewedUntil:null,extensionDays:0}})
-          : await tx.enrollment.create({data:{userId:row.userId,programId:row.programId,status:'ACTIVE',studyMode:'HUMAN_LECTURER',cohortCurriculumVersionId:versionId,createdAt:now}})
+          ? await tx.enrollment.update({where:{id:prior.id},data:{status:'ACTIVE',studyMode:'HUMAN_LECTURER',cohortCurriculumVersionId:versionId,academicStartedAt:now,renewedUntil:null,extensionDays:0}})
+          : await tx.enrollment.create({data:{userId:row.userId,programId:row.programId,status:'ACTIVE',studyMode:'HUMAN_LECTURER',cohortCurriculumVersionId:versionId,createdAt:now,academicStartedAt:now}})
         if(!await captureEnrollmentSnapshot(tx,enrollment,'ENROLLMENT'))throw new Error('ENROLLMENT_RULES_SNAPSHOT_REQUIRED')
         const states=await ensureSemesterStates(tx,enrollment,program)
         if(states.length!==getSemesterWindows(now,program,units).length)throw new Error('ENROLLMENT_SEMESTER_STATES_REQUIRED')

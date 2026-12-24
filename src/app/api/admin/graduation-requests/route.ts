@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from '@/lib/program-duration'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
@@ -25,7 +26,7 @@ async function liveGraduationRaiseGate(
   const enrollment = await client.enrollment.findUnique({
     where: { id: enrollmentId },
     select: {
-      createdAt: true,
+      createdAt: true, academicStartedAt: true,
       extensionDays: true,
       programId: true,
       program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
@@ -37,7 +38,7 @@ async function liveGraduationRaiseGate(
     select: { id: true, semester: true, order: true },
   })
   const windows = getSemesterWindows(
-    new Date(enrollment.createdAt),
+    enrollmentAcademicStart(enrollment),
     enrollment.program,
     units,
     enrollment.extensionDays ?? 0,
@@ -97,7 +98,7 @@ export async function GET(req: NextRequest) {
       try {
         const enrollmentIds = [...new Set(requests.map((r) => r.enrollmentId))]
         const [enrollments, programRows, units, decisions]: [any[], any[], any[], any[]] = await Promise.all([
-          db.enrollment.findMany({ where: { id: { in: enrollmentIds } }, select: { id: true, programId: true, createdAt: true, extensionDays: true } }),
+          db.enrollment.findMany({ where: { id: { in: enrollmentIds } }, select: { id: true, programId: true, createdAt: true, academicStartedAt: true, extensionDays: true } }),
           db.program.findMany({ where: { id: { in: programIds } }, select: { id: true, category: true, maxStudyDays: true, semestersCount: true } }),
           db.unit.findMany({ where: { programId: { in: programIds } }, select: { id: true, programId: true, semester: true, order: true } }),
           (db as any).semesterDecision?.findMany

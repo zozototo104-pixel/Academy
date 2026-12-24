@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from '@/lib/program-duration'
 import { NextRequest, NextResponse } from 'next/server'
 import { getAcademicCohortScope, getCurrentCohortContentScope } from '@/lib/cohort-curriculum-scope'
 import { scopedStudySchedule } from '@/lib/cohort-study-resource-visibility'
@@ -72,7 +73,7 @@ export async function GET(req: NextRequest) {
     const semesterText = req.nextUrl.searchParams.get('semester')
     const semester = semesterText ? Number(semesterText) : undefined
     if (!programId) return NextResponse.json({ error: 'معرف البرنامج مطلوب' }, { status: 400 })
-    const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, createdAt: true, status: true, cohortCurriculumVersionId: true, program: { select: { learningPlan: { select: { progressiveMaterialsEnabled: true } } } } } })
+    const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, createdAt: true, academicStartedAt: true, status: true, cohortCurriculumVersionId: true, program: { select: { learningPlan: { select: { progressiveMaterialsEnabled: true } } } } } })
     if (!enrollment) return NextResponse.json({ error: 'التسجيل غير موجود' }, { status: 404 })
     if (!['ACTIVE', 'COMPLETED'].includes(enrollment.status)) return NextResponse.json({ enrollmentCreatedAt: enrollment.createdAt, items: [] })
     // Compute cumulative dates from the entire academic scope, even when
@@ -93,7 +94,7 @@ export async function GET(req: NextRequest) {
     })
     const bases = semesterBaseOffsets(academicItems)
     const selected = Number.isFinite(semester) ? visibleItems.filter(item => item.semester === semester) : visibleItems
-    return NextResponse.json({ enrollmentCreatedAt: enrollment.createdAt, items: selected.map((item) => mapItem(item, enrollment.createdAt, bases.get(item.semester) || 0)) })
+    return NextResponse.json({ enrollmentCreatedAt: enrollment.createdAt, items: selected.map((item) => mapItem(item, enrollmentAcademicStart(enrollment), bases.get(item.semester) || 0)) })
   } catch (error: any) {
     if (error?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'تسجيل الدخول مطلوب' }, { status: 401 })
     return NextResponse.json({ error: 'تعذر تحميل جدول الدراسة' }, { status: 500 })

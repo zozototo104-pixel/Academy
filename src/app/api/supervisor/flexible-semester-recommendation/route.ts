@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from '@/lib/program-duration'
 import { hasIssuedResultEvidence, issuedResultEvidence } from '@/lib/flexible-result-history'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
@@ -33,7 +34,7 @@ async function handle(req: NextRequest, write: boolean) {
       if (write) await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE "userId" = ${userId} AND "programId" = ${programId} FOR UPDATE`
       const enrollment = await tx.enrollment.findUnique({
         where: { userId_programId: { userId, programId } },
-        select: { id: true, userId: true, programId: true, createdAt: true, extensionDays: true, ...issuedResultEvidence,
+        select: { id: true, userId: true, programId: true, createdAt: true, academicStartedAt: true, extensionDays: true, ...issuedResultEvidence,
           program: { select: { semestersCount: true, category: true, maxStudyDays: true } } },
       })
       if (!enrollment || (enrollment.program.semestersCount != null && semester > enrollment.program.semestersCount)) return missing()
@@ -51,7 +52,7 @@ async function handle(req: NextRequest, write: boolean) {
       const blockers = await collectSemesterApprovalBlockers(tx, { userId, programId, semester })
       const prior = await storedSemesterApproval(tx, enrollment.id, semester)
       const decision = !prior ? await summarizeSemesterDecision(tx, { enrollmentId: enrollment.id,
-        programId, enrollmentCreatedAt: enrollment.createdAt, extensionDays: enrollment.extensionDays, program: enrollment.program, semester }) : null
+        programId, enrollmentCreatedAt: enrollmentAcademicStart(enrollment), extensionDays: enrollment.extensionDays, program: enrollment.program, semester }) : null
       const closureAllowed = Boolean(prior || decision?.closure.allowed)
       const final = entry.gradesComplete || (closureAllowed && (await evaluateContextualFinality(tx, { userId, programId, semester, entry })).final)
       const eligible = blockers.length === 0 && closureAllowed && final

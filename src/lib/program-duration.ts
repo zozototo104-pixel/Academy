@@ -22,6 +22,16 @@ export function addDays(date: Date, days: number): Date {
   return d
 }
 
+// The date every duration/countdown/window calculator must use. A recovered
+// human-waiting enrollment keeps its original createdAt (registration/audit)
+// and carries the official cohort-launch moment in academicStartedAt.
+export function enrollmentAcademicStart(enrollment: {
+  createdAt: Date | string
+  academicStartedAt?: Date | string | null
+}): Date {
+  return new Date(enrollment.academicStartedAt ?? enrollment.createdAt)
+}
+
 export function getEnrollmentDeadline(
   enrollmentCreatedAt: Date,
   program: { category?: string | null; maxStudyDays?: number | null },

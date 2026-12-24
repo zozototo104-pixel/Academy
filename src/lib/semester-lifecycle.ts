@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import { enrollmentArchiveMode } from './enrollment-status'
 import { getAcademicCohortScopeForEnrollment } from './cohort-curriculum-scope'
-import { addDays, getEnrollmentDeadline, getProgramMaxDays, getSemesterUnitWindows, type UnitWindow } from './program-duration'
+import { addDays, getEnrollmentDeadline, getProgramMaxDays, getSemesterUnitWindows, type UnitWindow, enrollmentAcademicStart } from './program-duration'
 
 // دورة حياة الفصل (المرحلة 4): حالة محفوظة لكل (التحاق × فصل). النوافذ
 // مشتقة من نفس تقسيم المدة القائم في program-duration (المدة الكلية
@@ -50,7 +50,7 @@ export function unitWindowFor(
   return getSemesterUnitWindows(enrollmentCreatedAt, program, units, extensionDays).find((w) => w.unitId === unitId) ?? null
 }
 
-type EnrollmentLike = { id: string; createdAt: Date | string; extensionDays?: number | null; cohortCurriculumVersionId?: string | null }
+type EnrollmentLike = { id: string; createdAt: Date | string; academicStartedAt?: Date | string | null; extensionDays?: number | null; cohortCurriculumVersionId?: string | null }
 type ProgramLike = { category?: string | null; maxStudyDays?: number | null; semestersCount?: number | null }
 
 async function loadUnits(client: AnyClient, enrollment: EnrollmentLike & { programId: string }) {
@@ -67,7 +67,7 @@ export async function ensureSemesterStates(client: AnyClient, enrollment: Enroll
   const store = (client as AnyClient)?.enrollmentSemesterState
   if (!store?.findUnique || !store?.create) return []
   const units = await loadUnits(client, enrollment)
-  const windows = getSemesterWindows(new Date(enrollment.createdAt), program, units, enrollment.extensionDays || 0)
+  const windows = getSemesterWindows(enrollmentAcademicStart(enrollment), program, units, enrollment.extensionDays || 0)
   const states: any[] = []
   for (const [i, w] of windows.entries()) {
     const existing = await store.findUnique({
@@ -168,7 +168,7 @@ export async function submissionWindowCheck(
       }
     }
   }
-  const programEnd = args.enrollment.renewedUntil ?? getEnrollmentDeadline(new Date(args.enrollment.createdAt), args.program, args.enrollment.extensionDays ?? 0)
+  const programEnd = args.enrollment.renewedUntil ?? getEnrollmentDeadline(enrollmentAcademicStart(args.enrollment), args.program, args.enrollment.extensionDays ?? 0)
   const archived = args.enrollment.status && enrollmentArchiveMode({ ...args.enrollment, status: args.enrollment.status, program: args.program }, now)
   if (archived || (args.enrollment.status && !['ACTIVE', 'SUPERVISOR_ASSIGNED', 'COMPLETED'].includes(args.enrollment.status)) || (programEnd && now >= programEnd)) {
     return { ok: false, code: 'SEMESTER_WINDOW_ENDED', message: 'انتهت الدراسة في هذا البرنامج.' }
@@ -184,14 +184,14 @@ export async function submissionWindowCheck(
   const units = await loadUnits(client, args.enrollment)
   const renewal = await renewalDeadlineFor(client, args.enrollment.id, args.semester)
   if (renewal && renewal > now) return { ok: true }
-  const semesterWindow = getSemesterWindows(new Date(args.enrollment.createdAt), args.program, units, args.enrollment.extensionDays || 0)
+  const semesterWindow = getSemesterWindows(enrollmentAcademicStart(args.enrollment), args.program, units, args.enrollment.extensionDays || 0)
     .find((w) => w.semester === args.semester)
   const deadline = state?.submissionDeadline ? new Date(state.submissionDeadline) : semesterWindow?.endAt
   if (deadline && now.getTime() >= deadline.getTime()) {
     return { ok: false, code: 'SEMESTER_WINDOW_ENDED', message: 'انتهت فترة هذا الفصل؛ لا تُقبل محاولات أو تسليمات جديدة.' }
   }
   if (args.unitId) {
-    const w = unitWindowFor(new Date(args.enrollment.createdAt), args.program, units, args.unitId, args.enrollment.extensionDays || 0)
+    const w = unitWindowFor(enrollmentAcademicStart(args.enrollment), args.program, units, args.unitId, args.enrollment.extensionDays || 0)
     if (w && now.getTime() >= w.endAt.getTime()) {
       // منحة إعادة فتح معتمدة لهذه الوحدة تستثني صاحبها من انتهاء النافذة
       // (داخل فترة الفصل القائمة فقط — يفحصها سطر نافذة الفصل أدناه).
@@ -215,7 +215,7 @@ export async function windowContextFor(client: AnyClient, userId: string, progra
   const enrollment = await client.enrollment.findUnique({
     where: { userId_programId: { userId, programId } },
     select: {
-      id: true, userId: true, status: true, certificateNo: true, renewedUntil: true, createdAt: true, extensionDays: true, programId: true, cohortCurriculumVersionId: true,
+      id: true, userId: true, status: true, certificateNo: true, renewedUntil: true, createdAt: true, academicStartedAt: true, extensionDays: true, programId: true, cohortCurriculumVersionId: true,
       program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
     },
   })
@@ -234,7 +234,7 @@ export async function lockStudyEnrollment(tx: Client, enrollmentId: string) {
 type Enrollment = NonNullable<Awaited<ReturnType<typeof lockStudyEnrollment>>>
 
 export function studyDeadline(enrollment: Enrollment) {
-  return enrollment.renewedUntil ?? getEnrollmentDeadline(enrollment.createdAt, enrollment.program, enrollment.extensionDays)
+  return enrollment.renewedUntil ?? getEnrollmentDeadline(enrollmentAcademicStart(enrollment), enrollment.program, enrollment.extensionDays)
 }
 
 // Academic approval seals the official result. A timed renewal acts on an
@@ -248,7 +248,7 @@ export async function renewableSemesters(tx: Client, enrollment: Enrollment, now
     tx.semesterResultApproval.findMany({ where: { enrollmentId: enrollment.id }, select: { semester: true } }),
     tx.programExtensionRequest.findMany({ where: { enrollmentId: enrollment.id, status: 'APPROVED', validUntil: { gt: now } }, select: { semester: true } }),
   ])
-  const windows = getSemesterWindows(enrollment.createdAt, enrollment.program, units, enrollment.extensionDays)
+  const windows = getSemesterWindows(enrollmentAcademicStart(enrollment), enrollment.program, units, enrollment.extensionDays)
   return windows.filter(w => {
     const state = states.find(s => s.semester === w.semester)
     return (state?.submissionDeadline ?? w.endAt) <= now && state?.status !== 'CLOSED'

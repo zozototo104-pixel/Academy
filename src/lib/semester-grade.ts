@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from './program-duration'
 import { db } from '@/lib/db'
 import {
   unitQuizAverage,
@@ -192,7 +193,7 @@ export async function calculateSemesterAverages(input: {
   const enrollment = (client as any).enrollment?.findUnique
     ? await client.enrollment.findUnique({
         where: { userId_programId: { userId: input.userId, programId: input.programId } },
-        select: { id: true, createdAt: true, status: true, finalScore: true },
+        select: { id: true, createdAt: true, academicStartedAt: true, status: true, finalScore: true },
       })
     : null
 
@@ -202,14 +203,14 @@ export async function calculateSemesterAverages(input: {
   // from the live resolution (backfill) and used from this call on; the
   // live resolution itself stays in lockstep with calculateFinalGrade via
   // the shared effectiveGradeWeights helper.
-  let configured = effectiveGradeWeights(category, program?.admissionRules, enrollment?.createdAt)
+  let configured = effectiveGradeWeights(category, program?.admissionRules, enrollment ? enrollmentAcademicStart(enrollment) : undefined)
   let snapshot: EnrollmentSnapshot | null = null
   if (enrollment?.id) {
     snapshot = await ensureEnrollmentSnapshot(client, {
       id: enrollment.id,
       userId: input.userId,
       programId: input.programId,
-      createdAt: enrollment.createdAt,
+      createdAt: enrollment.createdAt, academicStartedAt: enrollment.academicStartedAt,
     }).catch(() => null)
     if (snapshot) {
       configured = {

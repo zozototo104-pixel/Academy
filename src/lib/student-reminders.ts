@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from './program-duration'
 import { db } from '@/lib/db'
 import { audit } from '@/lib/notify'
 import { enqueueOutbox } from '@/lib/outbox'
@@ -60,7 +61,7 @@ export interface EnrollmentReminder {
 export async function buildEnrollmentReminder(enrollment: any, now = new Date()): Promise<EnrollmentReminder> {
   const program = enrollment.program
   const maxDays = getProgramMaxDays(program)
-  const deadlineAt = enrollment.renewedUntil ?? getEnrollmentDeadline(enrollment.createdAt, program, enrollment.extensionDays || 0)
+  const deadlineAt = enrollment.renewedUntil ?? getEnrollmentDeadline(enrollmentAcademicStart(enrollment), program, enrollment.extensionDays || 0)
   const daysLeft = deadlineAt ? daysLeftUntil(deadlineAt, now) : null
   const completedUnits = safeJsonArray(enrollment.completedUnits)
   const [allUnits, approvals, closedStates, grants] = await Promise.all([
@@ -90,7 +91,7 @@ export async function buildEnrollmentReminder(enrollment: any, now = new Date())
     if (!end) return null
     return deadlineAt && deadlineAt < end ? deadlineAt : end
   }
-  const windows = getSemesterUnitWindows(enrollment.createdAt, program, allUnits, enrollment.extensionDays || 0)
+  const windows = getSemesterUnitWindows(enrollmentAcademicStart(enrollment), program, allUnits, enrollment.extensionDays || 0)
     .map(w => ({ ...w, endAt: renewedEnd(w.semester) ?? w.endAt }))
   const windowByUnit = new Map(windows.map(w => [w.unitId, w]))
   const unitWindows = windows.filter(w => units.some(u => u.id === w.unitId)).map(w => ({
@@ -121,7 +122,7 @@ export async function buildEnrollmentReminder(enrollment: any, now = new Date())
     if (submittedIds.has(a.id) || closedSemesters.has(a.semester)) continue
     const openedAt = semesterOpenedAtFromApproval(approvals.find(ap => ap.semester === a.semester - 1))
     const dueAt = renewedEnd(a.semester) ?? assignmentWindow({
-      enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
+      enrolledAt: enrollmentAcademicStart(enrollment), extensionDays: enrollment.extensionDays,
       semester: a.semester, unitId: a.unitId, dueDays: a.dueDays, dueAtFixed: a.dueAt,
       program, units: allUnits, semesterOpenedAt: openedAt,
     }).dueAt

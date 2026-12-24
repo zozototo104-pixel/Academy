@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from './program-duration'
 import { renewalDeadlineFor } from './semester-lifecycle'
 import { audit } from '@/lib/notify'
 import { getSemesterWindows } from '@/lib/semester-lifecycle'
@@ -88,7 +89,7 @@ export async function enqueueReadyGraduationAdminNotice(
   const enrollment = await client.enrollment.findUnique({
     where: { id: input.enrollmentId },
     select: {
-      id: true, userId: true, programId: true, createdAt: true, extensionDays: true,
+      id: true, userId: true, programId: true, createdAt: true, academicStartedAt: true, extensionDays: true,
       program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
     },
   })
@@ -98,7 +99,7 @@ export async function enqueueReadyGraduationAdminNotice(
     select: { id: true, semester: true, order: true },
   })
   const windows = getSemesterWindows(
-    new Date(enrollment.createdAt), enrollment.program, units, enrollment.extensionDays ?? 0,
+    enrollmentAcademicStart(enrollment), enrollment.program, units, enrollment.extensionDays ?? 0,
   )
   const last = windows[windows.length - 1]
   if (!last || (input.expectedSemester != null && input.expectedSemester !== last.semester)) return false
@@ -107,7 +108,7 @@ export async function enqueueReadyGraduationAdminNotice(
     const fresh = await tx.enrollment.findUnique({
       where: { id: input.enrollmentId },
       select: {
-        createdAt: true, programId: true, extensionDays: true,
+        createdAt: true, academicStartedAt: true, programId: true, extensionDays: true,
         program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
       },
     })
@@ -115,7 +116,7 @@ export async function enqueueReadyGraduationAdminNotice(
     const period = await loadSemesterPeriod(tx, {
       enrollmentId: input.enrollmentId,
       programId: fresh.programId,
-      enrollmentCreatedAt: fresh.createdAt,
+      enrollmentCreatedAt: enrollmentAcademicStart(fresh),
       extensionDays: fresh.extensionDays,
       program: fresh.program,
       semester: last.semester,
@@ -193,7 +194,7 @@ export async function materializeDeadlineRaises(
         id: true,
         userId: true,
         programId: true,
-        createdAt: true,
+        createdAt: true, academicStartedAt: true,
         status: true,
         extensionDays: true,
         user: { select: { name: true } },
@@ -207,7 +208,7 @@ export async function materializeDeadlineRaises(
         select: { id: true, semester: true, order: true },
       })
       const windows = getSemesterWindows(
-        new Date(enrollment.createdAt), enrollment.program, units,
+        enrollmentAcademicStart(enrollment), enrollment.program, units,
         enrollment.extensionDays ?? 0,
       )
       for (const window of windows) {
@@ -218,7 +219,7 @@ export async function materializeDeadlineRaises(
             where: { id: enrollment.id },
             select: {
               status: true,
-              createdAt: true,
+              createdAt: true, academicStartedAt: true,
               programId: true,
               extensionDays: true,
               user: { select: { name: true } },
@@ -229,7 +230,7 @@ export async function materializeDeadlineRaises(
           const period = await loadSemesterPeriod(tx, {
             enrollmentId: enrollment.id,
             programId: fresh.programId,
-            enrollmentCreatedAt: fresh.createdAt,
+            enrollmentCreatedAt: enrollmentAcademicStart(fresh),
             extensionDays: fresh.extensionDays,
             program: fresh.program,
             semester: window.semester,
@@ -422,7 +423,7 @@ async function eligibleSemesterReviews(client: AnyClient, decisions: SemesterRev
   const enrollments: any[] = await client.enrollment.findMany({
     where: { id: { in: enrollmentIds } },
     select: {
-      id: true, userId: true, programId: true, createdAt: true, extensionDays: true,
+      id: true, userId: true, programId: true, createdAt: true, academicStartedAt: true, extensionDays: true,
       user: { select: { name: true, email: true } },
       program: { select: { category: true, maxStudyDays: true, semestersCount: true, titleAr: true, titleEn: true } },
     },
@@ -472,7 +473,7 @@ async function eligibleSemesterReviews(client: AnyClient, decisions: SemesterRev
       // A deadline raise whose period was reopened by an extension is
       // not actionable until the (extended) period actually ends.
       const windows = getSemesterWindows(
-        new Date(enrollment.createdAt), enrollment.program,
+        enrollmentAcademicStart(enrollment), enrollment.program,
         unitsByProgram.get(enrollment.programId) || [], enrollment.extensionDays ?? 0,
       )
       const window = windows.find((w) => w.semester === d.semester)
@@ -654,7 +655,7 @@ async function loadEnrollmentContext(client: AnyClient, enrollmentId: string): P
       id: true,
       userId: true,
       programId: true,
-      createdAt: true,
+      createdAt: true, academicStartedAt: true,
       extensionDays: true,
       program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
     },
@@ -813,7 +814,7 @@ async function recordSemesterIntentTx(
   const period = await loadSemesterPeriod(tx, {
     enrollmentId: input.enrollmentId,
     programId: enrollment.programId,
-    enrollmentCreatedAt: enrollment.createdAt,
+    enrollmentCreatedAt: enrollmentAcademicStart(enrollment),
     extensionDays: enrollment.extensionDays,
     program: enrollment.program || {},
     semester: input.semester,
@@ -1037,7 +1038,7 @@ export async function withdrawSemesterRaise(
     const period = await loadSemesterPeriod(tx, {
       enrollmentId: input.enrollmentId,
       programId: enrollment.programId,
-      enrollmentCreatedAt: enrollment.createdAt,
+      enrollmentCreatedAt: enrollmentAcademicStart(enrollment),
       extensionDays: enrollment.extensionDays,
       program: enrollment.program || {},
       semester: input.semester,

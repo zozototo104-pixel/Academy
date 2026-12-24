@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from './program-duration'
 import { hasIssuedResultEvidence, issuedResultEvidence } from '@/lib/flexible-result-history'
 import { db } from '@/lib/db'
 import type { Prisma } from '@prisma/client'
@@ -396,7 +397,7 @@ export async function approveSemesterResult(input: {
     const enrollment = await tx.enrollment.findUnique({
       where: { id: input.enrollmentId },
       select: {
-        id: true, userId: true, programId: true, createdAt: true, extensionDays: true, ...issuedResultEvidence,
+        id: true, userId: true, programId: true, createdAt: true, academicStartedAt: true, extensionDays: true, ...issuedResultEvidence,
         program: { select: { semestersCount: true, category: true, maxStudyDays: true } },
       },
     })
@@ -454,7 +455,7 @@ export async function approveSemesterResult(input: {
         const period = await loadSemesterPeriod(tx, {
           enrollmentId: input.enrollmentId,
           programId: enrollment.programId,
-          enrollmentCreatedAt: enrollment.createdAt,
+          enrollmentCreatedAt: enrollmentAcademicStart(enrollment),
           extensionDays: enrollment.extensionDays,
           program: enrollment.program || {},
           semester: input.semester,

@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from '@/lib/program-duration'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { visibleStudyBooks } from '@/lib/learning-material-policy'
@@ -158,7 +159,7 @@ export async function GET() {
         finalScore: finalGrade?.score ?? en.finalScore,
         gradebook: finalGrade,
         certificateNo: en.certificateNo,
-        enrolledAt: en.createdAt,
+        enrolledAt: enrollmentAcademicStart(en),
         completedUnits,
         rows: [...unitRows, ...semRows, ...assignmentRows],
       })

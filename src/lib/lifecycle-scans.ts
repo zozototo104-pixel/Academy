@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from './program-duration'
 import { getSemesterWindows, unitWindowFor } from './semester-lifecycle'
 import { enrollmentArchiveMode } from './enrollment-status'
 import { enqueueOutbox } from './outbox'
@@ -34,7 +35,7 @@ export async function scanDeadlineWarnings(
     process: async (state) => {
       const enrollment = await client.enrollment.findUnique({
         where: { id: state.enrollmentId },
-        select: { id: true, userId: true, programId: true, status: true, certificateNo: true, renewedUntil: true, createdAt: true, extensionDays: true },
+        select: { id: true, userId: true, programId: true, status: true, certificateNo: true, renewedUntil: true, createdAt: true, academicStartedAt: true, extensionDays: true },
       })
       if (!enrollment) return
       const program = await client.program.findUnique({
@@ -46,7 +47,7 @@ export async function scanDeadlineWarnings(
         where: { programId: enrollment.programId },
         select: { id: true, title: true, semester: true, order: true },
       })
-      const createdAt = new Date(enrollment.createdAt)
+      const createdAt = enrollmentAcademicStart(enrollment)
       const ext = enrollment.extensionDays || 0
       const inHorizon = (end: Date | null | undefined) =>
         !!end && end.getTime() > now.getTime() && end.getTime() - now.getTime() <= WARNING_HORIZON_MS

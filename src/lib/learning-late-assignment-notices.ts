@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from './program-duration'
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { runCursorScan, type ScanOptions, type ScanProgress } from './cron-scan'
 import { isAactTestEmail } from './prod-safety'
@@ -70,7 +71,7 @@ export async function recordLateAssignmentNotices(
   })
   const enrollments = await tx.enrollment.findMany({
     where: { programId: assignment.programId, status: 'ACTIVE', user: { role: 'STUDENT', status: 'ACTIVE' } },
-    select: { id: true, userId: true, createdAt: true, extensionDays: true, user: { select: { email: true } } },
+    select: { id: true, userId: true, createdAt: true, academicStartedAt: true, extensionDays: true, user: { select: { email: true } } },
   })
   if (!enrollments.length) return 0
   const enrollmentIds = enrollments.map((e) => e.id)
@@ -119,7 +120,7 @@ export async function recordLateAssignmentNotices(
       (g) => g.enrollmentId === enrollment.id && (g.semester === null || g.semester === assignment.semester),
     )
     const baseDue = assignmentWindow({
-      enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
+      enrolledAt: enrollmentAcademicStart(enrollment), extensionDays: enrollment.extensionDays,
       semester: assignment.semester, unitId: assignment.unitId, dueDays: assignment.dueDays,
       dueAtFixed: assignment.dueAt, semesterOpenedAt: openedAt.get(enrollment.id) ?? null,
       program: assignment.program, units,

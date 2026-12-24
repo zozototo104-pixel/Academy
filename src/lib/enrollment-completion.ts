@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from './program-duration'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { certificateGradeLabel, certificateGradeLabelEn, evaluateProgramCertificateEligibility, type ProgramCertificateEligibility } from '@/lib/certificate-eligibility'
@@ -463,7 +464,7 @@ export async function registerGraduationRequest(input: CompleteEnrollmentInput):
               const summary = await summarizeSemesterDecision(db as any, {
                 enrollmentId: gateOutcome.enrollmentId,
                 programId: enr.programId,
-                enrollmentCreatedAt: enr.createdAt,
+                enrollmentCreatedAt: enrollmentAcademicStart(enr),
                 extensionDays: enr.extensionDays,
                 program: enr.program || {},
                 semester: lastSemester,

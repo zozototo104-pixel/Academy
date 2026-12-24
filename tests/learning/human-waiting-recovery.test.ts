@@ -1,4 +1,7 @@
-import { expect, test } from 'bun:test'
+import { expect, mock, test } from 'bun:test'
+
+mock.module('@/lib/db', () => ({ db: {} }))
+mock.module('@/lib/mailer', () => ({ sendEmail: async () => {}, sendEmailDetailed: async () => 'SKIPPED', emailTemplate: () => '' }))
 import {
   assessHumanWaitingRecovery,
   recoverHumanWaitingEnrollment,
@@ -21,6 +24,7 @@ const clean: HumanWaitingRecoveryInput = {
   activity: {
     unitExamAttempts: 0, programExamAttempts: 0, assignmentSubmissions: 0,
     lectureAttendance: 0, thesisSubmissions: 0, certificates: 0, cohortMemberships: 0,
+    refundRequests: 0, semesterApprovals: 0, extensionRequests: 0,
   },
 }
 
@@ -81,6 +85,9 @@ function fakeClient() {
     thesisSubmission: { count: async () => 0 },
     certificate: { count: async () => 0 },
     learningCohortMember: { count: async () => 0 },
+    learningCohortRefundRequest: { count: async () => 0 },
+    semesterResultApproval: { count: async () => 0 },
+    programExtensionRequest: { count: async () => 0 },
     learningWaitingRegistration: {
       create: async ({ data }: any) => {
         state.waitingCreated++
@@ -102,6 +109,9 @@ test('recovery returns same enrollment to waiting, preserves payments, replays i
   expect(state.enrollment.id).toBe('enr1')
   expect(state.enrollment.status).toBe(WAITING_HUMAN_ENROLLMENT_STATUS)
   expect(state.enrollment.studyMode).toBe('HUMAN_LECTURER')
+  expect(state.enrollment.createdAt).toEqual(new Date('2026-12-24'))
+  expect((state.enrollment as any).academicStartedAt).toBeNull()
+  expect(JSON.parse(state.audits[0].details).enrollmentCreatedAt).toContain('2026-12-24')
   expect(state.admission.status).toBe('AWAITING_TUITION')
   expect(state.admission.studyModeChoice).toBe('HUMAN_LECTURER')
   expect(state.admission.thesisDeadline).toBeNull()
@@ -119,4 +129,46 @@ test('recovery returns same enrollment to waiting, preserves payments, replays i
   expect(state.waitingCreated).toBe(1)
   expect(state.audits).toHaveLength(1)
   expect(state.notifications).toHaveLength(1)
+})
+
+
+test('refund or an existing decision blocks recovery', () => {
+  expect(assessHumanWaitingRecovery({ ...clean, activity: { ...clean.activity, refundRequests: 1 } })).toContain('REFUND_REQUEST_EXISTS')
+  expect(assessHumanWaitingRecovery({ ...clean, activity: { ...clean.activity, semesterApprovals: 1 } })).toContain('SEMESTER_DECISION_EXISTS')
+  expect(assessHumanWaitingRecovery({ ...clean, activity: { ...clean.activity, extensionRequests: 1 } })).toContain('EXTENSION_DECISION_EXISTS')
+})
+
+test('academic start is independent: createdAt stays, duration runs from launch', async () => {
+  const { enrollmentAcademicStart, getEnrollmentDeadline } = await import('../../src/lib/program-duration')
+  const enrollment = { createdAt: new Date('2026-11-26'), academicStartedAt: new Date('2027-02-01') }
+  expect(enrollmentAcademicStart(enrollment)).toEqual(new Date('2027-02-01'))
+  expect(enrollment.createdAt).toEqual(new Date('2026-11-26'))
+  expect(getEnrollmentDeadline(enrollmentAcademicStart(enrollment), { category: 'DIPLOMA' }, 0))
+    .toEqual(new Date('2027-05-02'))
+  expect(enrollmentAcademicStart({ createdAt: new Date('2026-11-26'), academicStartedAt: null }))
+    .toEqual(new Date('2026-11-26'))
+})
+
+test('waiting enrollment has no study access, archive, reminders, follow-up or extension', async () => {
+  const { canReadEnrollmentStudy, canModifyEnrollmentStudy, enrollmentArchiveMode } =
+    await import('../../src/lib/enrollment-status')
+  const waiting = { status: WAITING_HUMAN_ENROLLMENT_STATUS, createdAt: new Date('2026-11-26'), program: { category: 'DIPLOMA' } }
+  expect(canReadEnrollmentStudy(waiting)).toBe(false)
+  expect(canModifyEnrollmentStudy(waiting)).toBe(false)
+  expect(enrollmentArchiveMode(waiting, new Date('2027-06-01'))).toBeNull()
+  // Reminder/follow-up scans only ever select ACTIVE/SUPERVISOR_ASSIGNED;
+  // assert the constants at source (their modules pull the full mail/AI
+  // chain, unavailable in this isolated run).
+  const fs = await import('node:fs')
+  for (const file of ['student-reminders', 'student-follow-up']) {
+    const source = fs.readFileSync(new URL(`../../src/lib/${file}.ts`, import.meta.url), 'utf8')
+    const line = source.split('\n').find((l) => l.includes('_ENROLLMENT_STATUSES =')) ?? ''
+    expect(line).toContain("'ACTIVE'")
+    expect(line).not.toContain(WAITING_HUMAN_ENROLLMENT_STATUS)
+  }
+  const { validateRenewalScope } = await import('../../src/lib/semester-lifecycle')
+  const error = await validateRenewalScope({} as any,
+    { ...waiting, certificateNo: null, renewedUntil: null, extensionDays: 0, program: { category: 'DIPLOMA' } } as any,
+    null, new Date())
+  expect(error).toContain('غير مؤهل للتجديد')
 })

@@ -12,6 +12,9 @@ export type HumanWaitingRecoveryActivity = {
   thesisSubmissions: number
   certificates: number
   cohortMemberships: number
+  refundRequests: number
+  semesterApprovals: number
+  extensionRequests: number
 }
 
 export type HumanWaitingRecoveryInput = {
@@ -65,6 +68,9 @@ export function assessHumanWaitingRecovery(input: HumanWaitingRecoveryInput): st
   if (activity.thesisSubmissions > 0) issues.push('THESIS_SUBMISSIONS_EXIST')
   if (activity.certificates > 0) issues.push('CERTIFICATES_EXIST')
   if (activity.cohortMemberships > 0) issues.push('COHORT_MEMBERSHIP_EXISTS')
+  if (activity.refundRequests > 0) issues.push('REFUND_REQUEST_EXISTS')
+  if (activity.semesterApprovals > 0) issues.push('SEMESTER_DECISION_EXISTS')
+  if (activity.extensionRequests > 0) issues.push('EXTENSION_DECISION_EXISTS')
   return issues
 }
 
@@ -77,8 +83,9 @@ type Actor = { id: string; name: string }
 // Returns the SAME enrollment and admission to human-cohort waiting: no row is
 // deleted, no second enrollment is created, payments are never touched. The
 // study countdown stops because the enrollment leaves ACTIVE; cohort launch
-// reactivates this same row and restarts its createdAt at the launch moment,
-// so the full study duration runs from the official launch.
+// reactivates this same row and sets academicStartedAt at the launch moment
+// (createdAt, the original registration date, is never rewritten), so the
+// full study duration runs from the official launch.
 export async function recoverHumanWaitingEnrollment(
   client: PrismaClient,
   input: { admissionId: string; actor: Actor; reason: string },
@@ -159,6 +166,7 @@ export async function recoverHumanWaitingEnrollment(
       data: {
         status: WAITING_HUMAN_ENROLLMENT_STATUS,
         studyMode: 'HUMAN_LECTURER',
+        academicStartedAt: null,
         renewedUntil: null,
         extensionDays: 0,
         examReadiness: '[]',
@@ -212,7 +220,8 @@ async function readActivity(
   admissionId: string,
 ): Promise<HumanWaitingRecoveryActivity> {
   const [unitExamAttempts, programExamAttempts, assignmentSubmissions, lectureAttendance,
-    thesisSubmissions, certificates, cohortMemberships] = await Promise.all([
+    thesisSubmissions, certificates, cohortMemberships,
+    refundRequests, semesterApprovals, extensionRequests] = await Promise.all([
     tx.examAttempt.count({ where: { userId, exam: { unit: { programId } } } }),
     tx.programExamAttempt.count({ where: { userId, exam: { programId } } }),
     tx.assignmentSubmission.count({ where: { userId, assignment: { programId } } }),
@@ -220,9 +229,13 @@ async function readActivity(
     tx.thesisSubmission.count({ where: { admissionId } }),
     tx.certificate.count({ where: { enrollmentId } }),
     tx.learningCohortMember.count({ where: { enrollmentId, releasedAt: null } }),
+    tx.learningCohortRefundRequest.count({ where: { OR: [{ enrollmentId }, { admissionId }] } }),
+    tx.semesterResultApproval.count({ where: { enrollmentId } }),
+    tx.programExtensionRequest.count({ where: { enrollmentId } }),
   ])
   return {
     unitExamAttempts, programExamAttempts, assignmentSubmissions, lectureAttendance,
     thesisSubmissions, certificates, cohortMemberships,
+    refundRequests, semesterApprovals, extensionRequests,
   }
 }

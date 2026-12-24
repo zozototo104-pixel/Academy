@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from './program-duration'
 import { db } from './db'
 import { resolveGradeWeights, type GradeWeights } from './final-grade'
 
@@ -105,7 +106,7 @@ export async function readEnrollmentSnapshot(client: DbClient, enrollmentId: str
 // البرمجي 50 كما قرّر المالك — الثابت يبقى هو القانون، واللقطة توثّقه.
 export async function captureEnrollmentSnapshot(
   client: DbClient,
-  enrollment: { id: string; userId: string; programId: string; createdAt: Date | string },
+  enrollment: { id: string; userId: string; programId: string; createdAt: Date | string; academicStartedAt?: Date | string | null },
   basis: 'ENROLLMENT' | 'BACKFILL',
 ): Promise<EnrollmentSnapshot | null> {
   const store = (client as any)?.enrollmentRulesSnapshot
@@ -117,7 +118,7 @@ export async function captureEnrollmentSnapshot(
     select: { category: true, admissionRules: true, semestersCount: true },
   })
   const category = program?.category || 'DIPLOMA'
-  const effective = effectiveGradeWeights(category, program?.admissionRules, enrollment.createdAt)
+  const effective = effectiveGradeWeights(category, program?.admissionRules, enrollmentAcademicStart(enrollment))
   const requirements = declaredRequirements(category, effective.weights, program?.semestersCount)
   try {
     const row = await store.create({
@@ -143,7 +144,7 @@ export async function captureEnrollmentSnapshot(
 
 export async function ensureEnrollmentSnapshot(
   client: DbClient,
-  enrollment: { id: string; userId: string; programId: string; createdAt: Date | string },
+  enrollment: { id: string; userId: string; programId: string; createdAt: Date | string; academicStartedAt?: Date | string | null },
 ): Promise<EnrollmentSnapshot | null> {
   const existing = await readEnrollmentSnapshot(client, enrollment.id)
   if (existing) return existing

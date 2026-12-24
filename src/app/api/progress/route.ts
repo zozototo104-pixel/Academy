@@ -233,7 +233,7 @@ export async function GET(req: NextRequest) {
                 programId,
                 semester: e.semester,
                 enrollment: {
-                  createdAt: enrollment.createdAt,
+                  createdAt: enrollment.createdAt, academicStartedAt: enrollment.academicStartedAt,
                   status: enrollment.status,
                   extensionDays: enrollment.extensionDays,
                   renewedUntil: enrollment.renewedUntil,
@@ -439,7 +439,7 @@ export async function POST(req: NextRequest) {
         semester: Number(semester),
         intent,
         enrollment: {
-          createdAt: enrollment.createdAt,
+          createdAt: enrollment.createdAt, academicStartedAt: enrollment.academicStartedAt,
           status: enrollment.status,
           extensionDays: enrollment.extensionDays,
           renewedUntil: enrollment.renewedUntil,

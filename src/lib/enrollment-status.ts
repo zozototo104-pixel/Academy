@@ -1,4 +1,4 @@
-import { getEnrollmentDeadline } from './program-duration'
+import { enrollmentAcademicStart, getEnrollmentDeadline } from './program-duration'
 
 export const studyPeriodFields = { maxStudyDays: true, category: true } as const
 type StudyEnrollment = {
@@ -6,6 +6,7 @@ type StudyEnrollment = {
   certificateNo?: string | null
   renewedUntil?: Date | string | null
   createdAt?: Date | string
+  academicStartedAt?: Date | string | null
   extensionDays?: number | null
   program?: { maxStudyDays?: number | null; category?: string | null }
 }
@@ -41,7 +42,7 @@ export function enrollmentArchiveMode(enrollment: StudyEnrollment, now = new Dat
   if (enrollment.status === 'EXPIRED') return 'EXPIRED'
   if (['ACTIVE', 'SUPERVISOR_ASSIGNED'].includes(enrollment.status)) {
     const end = enrollment.renewedUntil ? new Date(enrollment.renewedUntil)
-      : enrollment.createdAt && enrollment.program ? getEnrollmentDeadline(new Date(enrollment.createdAt), enrollment.program, enrollment.extensionDays ?? 0) : null
+      : enrollment.createdAt && enrollment.program ? getEnrollmentDeadline(enrollmentAcademicStart(enrollment as {createdAt:Date|string;academicStartedAt?:Date|string|null}), enrollment.program, enrollment.extensionDays ?? 0) : null
     if (end && end <= now) return 'EXPIRED'
   }
   return null

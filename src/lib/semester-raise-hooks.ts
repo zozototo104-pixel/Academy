@@ -59,7 +59,7 @@ export async function matureSemesterRaisesAfterGrading(
         programId: enrollment.programId,
         semester,
         enrollment: {
-          createdAt: enrollment.createdAt,
+          createdAt: enrollment.createdAt, academicStartedAt: enrollment.academicStartedAt,
           status: enrollment.status,
           extensionDays: enrollment.extensionDays,
           renewedUntil: enrollment.renewedUntil,

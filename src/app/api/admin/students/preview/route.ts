@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from '@/lib/program-duration'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
@@ -106,7 +107,7 @@ export async function GET(req: NextRequest) {
           certificateNo: true,
           extensionDays: true, renewedUntil: true,
           followUpCount: true,
-          createdAt: true,
+          createdAt: true, academicStartedAt: true,
           updatedAt: true,
           program: { select: { id: true, titleAr: true, category: true, hours: true, price: true, maxStudyDays: true, _count: { select: { units: true, books: true, programExams: true } } } },
         },
@@ -397,10 +398,10 @@ export async function GET(req: NextRequest) {
         // حالة الغياب والمتابعة بنفس دالة لوحة الواجبات حرفيًا — لا صيغة جديدة.
         const followUpStatus = computeFollowUpStatus({
           lastActivityAt: student.lastActivityAt ?? null,
-          baselineAt: new Date(e.createdAt),
+          baselineAt: enrollmentAcademicStart(e),
           followUpCount: Number((e as any).followUpCount || 0),
         })
-        const deadline = e.renewedUntil ?? getEnrollmentDeadline(new Date(e.createdAt), e.program, e.extensionDays || 0)
+        const deadline = e.renewedUntil ?? getEnrollmentDeadline(enrollmentAcademicStart(e), e.program, e.extensionDays || 0)
         const thesisPending = grade ? grade.components.some((c) => (c.key === 'thesis' || c.key === 'defense') && !c.ready && !c.exempt) : false
         return {
           enrollmentId: e.id,
