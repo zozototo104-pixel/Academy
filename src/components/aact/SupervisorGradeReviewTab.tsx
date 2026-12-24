@@ -5,7 +5,7 @@ import { api, useAppStore } from '@/lib/store'
 import { useAdminActionDialog } from '@/components/aact/AdminActionDialog'
 import { runAdminSensitiveAction } from '@/lib/admin-sensitive-actions'
 import { supervisorTargetQuery, type SupervisorServiceTarget } from '@/lib/supervisor-service-target'
-import { supervisorAppealKey, supervisorAppealFingerprint, supervisorAppealDecision, sendSupervisorAppealOnce, supervisorAdjustmentFingerprint, supervisorAdjustmentDecision, sendSupervisorAdjustmentOnce } from '@/lib/supervisor-appeal-confirmation'
+import { createSupervisorReviewRevision, supervisorAppealKey, supervisorAppealFingerprint, supervisorAppealDecision, sendSupervisorAppealOnce, supervisorAdjustmentFingerprint, supervisorAdjustmentDecision, sendSupervisorAdjustmentOnce } from '@/lib/supervisor-appeal-confirmation'
 import { useToast } from '@/hooks/use-toast'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -94,7 +94,7 @@ export function SupervisorGradeReviewTab({ focus, target }: { focus?: { type: 'P
   const { confirmAction, dialog: appealDialog } = useAdminActionDialog()
   const targetQuery=target?supervisorTargetQuery(target):''
   const appealLock=useRef(false)
-  const loadRevision=useRef(0)
+  const loadRevision=useRef(createSupervisorReviewRevision())
   const [appealActorId,setAppealActorId]=useState<string|null>(null)
   const [loadedRevision,setLoadedRevision]=useState(-1)
   const openDetailRef = useRef<(type: string, id: string) => void>(() => {})
@@ -115,7 +115,7 @@ export function SupervisorGradeReviewTab({ focus, target }: { focus?: { type: 'P
   const [bulkReport, setBulkReport] = useState<string | null>(null)
 
   const load = useCallback(async () => {
-    const revision=++loadRevision.current
+    const revision=loadRevision.current.advance()
     setAppealActorId(null)
     try {
       // Keep the successful list visible if the other endpoint fails.
@@ -125,7 +125,7 @@ export function SupervisorGradeReviewTab({ focus, target }: { focus?: { type: 'P
         api<{ attempts: any[] }>('/api/supervisor/grade-review'+(targetQuery?'?'+targetQuery:'')),
         api<{ appeals: any[] }>('/api/supervisor/appeals?view=reopen'+(targetQuery?'&'+targetQuery:'')),
       ])
-      if(revision!==loadRevision.current)return
+      if(revision!==loadRevision.current.snapshot())return
       if (a.status === 'fulfilled') { setAppeals(a.value.appeals || []); setAppealActorId(a.value.actorId||null); setLoadedRevision(revision) }
       if (t.status === 'fulfilled') setAttempts(t.value.attempts || [])
       if (r.status === 'fulfilled') setReopenAppeals(r.value.appeals || [])
@@ -135,16 +135,20 @@ export function SupervisorGradeReviewTab({ focus, target }: { focus?: { type: 'P
         r.status === 'rejected' ? `إعادة الفتح: ${r.reason instanceof Error ? r.reason.message : 'تعذر التحميل'}` : null,
       ].filter(Boolean)
       setLoadError(failures.length ? failures.join(' — ') : null)
-    } finally { if(revision===loadRevision.current)setLoading(false) }
+    } finally { if(revision===loadRevision.current.snapshot())setLoading(false) }
   }, [targetQuery])
 
-  useEffect(() => { setDetail(null);setAppeals([]);setAttempts([]);setReopenAppeals([]);setLoading(true);void load();return ()=>{loadRevision.current++} }, [load])
+  useEffect(() => {
+    const revisionScope=loadRevision.current
+    setDetail(null);setAppeals([]);setAttempts([]);setReopenAppeals([]);setLoading(true);void load()
+    return revisionScope.invalidate
+  }, [load])
 
   const openDetail = async (type: string, id: string) => {
-    const revision=loadRevision.current
+    const revision=loadRevision.current.snapshot()
     try {
       const d = await api<{ attempt: any;actorId?:string }>(`/api/supervisor/grade-review?type=${type}&id=${encodeURIComponent(id)}${targetQuery?'&'+targetQuery:''}`)
-      if(revision!==loadRevision.current || (target&&(d.attempt?.student?.id!==target.studentId||d.attempt?.exam?.programId!==target.programId)))return
+      if(revision!==loadRevision.current.snapshot() || (target&&(d.attempt?.student?.id!==target.studentId||d.attempt?.exam?.programId!==target.programId)))return
       setDetail(d.attempt)
       setDetailActorId(d.actorId??null)
       setDetailRevision(revision)
@@ -176,7 +180,7 @@ export function SupervisorGradeReviewTab({ focus, target }: { focus?: { type: 'P
     const initialStoreId=useAppStore.getState().user?.id??null
     const isCurrent=()=>{
       const scope=adjustmentScope.current,storeId=useAppStore.getState().user?.id??null
-      return !!scope&&scope===opening&&!!scope.actorId&&scope.revision===loadRevision.current&&scope.targetQuery===targetQuery&&storeId===initialStoreId&&(!storeId||storeId===scope.actorId)&&
+      return !!scope&&scope===opening&&!!scope.actorId&&scope.revision===loadRevision.current.snapshot()&&scope.targetQuery===targetQuery&&storeId===initialStoreId&&(!storeId||storeId===scope.actorId)&&
         !!scope.detail&&supervisorAdjustmentFingerprint(scope.detail)===fingerprint&&JSON.stringify(scope.edits)===JSON.stringify(edits)&&
         (!target||(scope.detail.student.id===target.studentId&&scope.detail.exam.programId===target.programId))
     }
@@ -292,7 +296,7 @@ export function SupervisorGradeReviewTab({ focus, target }: { focus?: { type: 'P
     const initialStoreId=useAppStore.getState().user?.id??null
     const isCurrent=()=>{
       const scope=appealScope.current,storeId=useAppStore.getState().user?.id??null
-      if(!scope||scope!==opening||!scope.actorId||scope.revision!==loadRevision.current||scope.targetQuery!==targetQuery||storeId!==initialStoreId||storeId&&storeId!==scope.actorId)return false
+      if(!scope||scope!==opening||!scope.actorId||scope.revision!==loadRevision.current.snapshot()||scope.targetQuery!==targetQuery||storeId!==initialStoreId||storeId&&storeId!==scope.actorId)return false
       const row=scope.appeals.find(a=>supervisorAppealKey(a)===key)
       const currentDraft=scope.drafts[key]||{response:'',finalScore:''}
       return !!row && supervisorAppealFingerprint(row)===fingerprint && JSON.stringify(currentDraft)===JSON.stringify(draft)

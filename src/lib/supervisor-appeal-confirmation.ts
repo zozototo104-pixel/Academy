@@ -1,3 +1,15 @@
+// One stable read epoch is owned by each mounted review tab. Cleanup
+// invalidates every outstanding request, even if a newer reload began after
+// the effect set up. A captured cleanup never dereferences a React ref.
+export function createSupervisorReviewRevision() {
+  let revision=0
+  return {
+    snapshot:()=>revision,
+    advance:()=>++revision,
+    invalidate:()=>{revision++},
+  }
+}
+
 export type SupervisorAppealDraft = { response:string; finalScore:string }
 export type SupervisorAppealRow = { type:'UNIT'|'PROGRAM'; id:string; student:{id:string;name:string}; exam:{id:string;title:string;programId?:string;programTitle:string}; score?:number|null;finalScore?:number|null;appealReason?:string|null;appealedAt?:string|null }
 export function supervisorAppealKey(row: {type:string;id:string}) { return `${row.type}:${row.id}` }

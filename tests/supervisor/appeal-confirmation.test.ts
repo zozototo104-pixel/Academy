@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { supervisorAppealDecision, supervisorAppealFingerprint, supervisorAppealKey, sendSupervisorAppealOnce, supervisorAdjustmentFingerprint, supervisorAdjustmentDecision, sendSupervisorAdjustmentOnce, type SupervisorAdjustmentRow, type SupervisorAppealRow } from '../../src/lib/supervisor-appeal-confirmation'
+import { createSupervisorReviewRevision, supervisorAppealDecision, supervisorAppealFingerprint, supervisorAppealKey, sendSupervisorAppealOnce, supervisorAdjustmentFingerprint, supervisorAdjustmentDecision, sendSupervisorAdjustmentOnce, type SupervisorAdjustmentRow, type SupervisorAppealRow } from '../../src/lib/supervisor-appeal-confirmation'
 import { runAdminSensitiveAction } from '../../src/lib/admin-sensitive-actions'
 const row:SupervisorAppealRow={type:'UNIT',id:'synthetic-attempt',student:{id:'qa-student',name:'طالب اختبار'},exam:{id:'qa-exam',title:'اختبار وحدة',programId:'qa-program',programTitle:'برنامج اختبار'},score:50,finalScore:null,appealReason:'synthetic',appealedAt:'2026-12-24T10:00:00Z'}
 const draft={finalScore:'88',response:'رد اصطناعي'}
@@ -70,5 +70,35 @@ describe('grade review also confirms indirect appeal resolution',()=>{
   expect(ui).toContain('supervisorAdjustmentFingerprint(fresh.attempt)!==fingerprint')
   expect(ui).toContain('sendSupervisorAdjustmentOnce(fetch,decision.payload)')
   expect(api).toContain('applyScoreAdjustments(actor, type, attemptId, scores)')
+ })
+})
+
+describe('supervisor review read epoch',()=>{
+ test('a captured cleanup invalidates the latest reload and every earlier read',()=>{
+  const scope=createSupervisorReviewRevision()
+  const first=scope.advance()
+  const cleanup=scope.invalidate
+  const later=scope.advance()
+  expect(scope.snapshot()).toBe(later)
+  cleanup()
+  expect(scope.snapshot()).toBeGreaterThan(later)
+  expect(scope.snapshot()).not.toBe(first)
+  const next=scope.advance()
+  expect(next).toBeGreaterThan(later)
+  expect(scope.snapshot()).toBe(next)
+ })
+ test('scope cleanup during confirmation sends nothing even after returning to the same target',async()=>{
+  const scope=createSupervisorReviewRevision(),lock={current:false},confirm=defer<boolean>()
+  const original=scope.advance()
+  let sends=0
+  const decision=runAdminSensitiveAction(lock,{isCurrent:()=>scope.snapshot()===original,confirm:()=>confirm.promise,execute:async()=>{sends++}})
+  scope.invalidate();scope.advance()
+  confirm.resolve(true)
+  expect(await decision).toBe('stale')
+  expect(sends).toBe(0)
+  const ui=readFileSync('src/components/aact/SupervisorGradeReviewTab.tsx','utf8')
+  expect(ui).toContain('return revisionScope.invalidate')
+  expect(ui).toContain('scope.revision!==loadRevision.current.snapshot()')
+  expect(ui).toContain('scope.revision===loadRevision.current.snapshot()')
  })
 })
