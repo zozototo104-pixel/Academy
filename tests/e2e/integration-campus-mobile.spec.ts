@@ -53,7 +53,9 @@ test('campus phone without WebGL reaches both faculty services and returns to re
     // No live provider in this journey: explicit failure, while the real
     // account-bound service card remains reachable from the desk.
     await expect(panel.getByText(/تعذّر صياغة الذكاء الآن/)).toBeVisible()
-    await reachable(panel.locator(service).first())
+    const serviceLink = panel.locator(service).first()
+    await reachable(serviceLink)
+    await expect(serviceLink).toBeVisible()
     expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
     const back = panel.getByRole('button', { name: 'خدمة أخرى من الاستقبال' })
     await reachable(back)
