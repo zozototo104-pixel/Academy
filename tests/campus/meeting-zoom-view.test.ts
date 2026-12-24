@@ -24,7 +24,7 @@ function fakeSdk(overrides: Record<string, any> = {}) {
     join: async (options: any) => { calls.join.push(options); return overrides.join?.(options) },
     leaveMeeting: async () => { calls.leave += 1; return overrides.leave?.() },
     on: (event: string, handler: any) => { calls.listeners.push([event, handler]) },
-    getCurrentUser: () => overrides.currentUser ?? { audio: '', muted: true },
+    getCurrentUser: () => { if (overrides.currentUser instanceof Error) throw overrides.currentUser; return overrides.currentUser ?? { audio: '', muted: true } },
   }
   const sdk = {
     createClient: () => client,
@@ -97,6 +97,21 @@ describe('desktop Component View runner lifecycle', () => {
     ])
     expect(order).toEqual(['joined'])
     expect(audio).toEqual([true])
+    // Participant payloads only trigger a local re-read. Another user's
+    // audio, or an unprovable local read, is never local audio proof.
+    const update = calls.listeners.find(([event]: any) => event === 'user-updated')[1]
+    update({ userId: 99, audio: 'computer', muted: false })
+    expect(audio).toEqual([true, true])
+    const mutable = fakeSdk({ currentUser: { audio: '', muted: true } })
+    const mutableAudio: boolean[] = []
+    const mutableRunner = createMeetingComponentZoomRunner(runnerDeps(mutable.sdk, {
+      onAudioConnected: (connected: boolean) => mutableAudio.push(connected),
+    }))
+    expect(await mutableRunner.start()).toBe('joined')
+    const mutableUpdate = mutable.calls.listeners.find(([event]: any) => event === 'user-updated')[1]
+    mutableUpdate({ userId: 99, audio: 'computer', muted: false })
+    expect(mutableAudio).toEqual([false, false])
+    expect(await mutableRunner.cancel()).toBe(true)
     expect(await runner.cancel()).toBe(true)
     expect(calls.leave).toBe(1)
     expect(calls.destroy).toBe(1)
@@ -183,6 +198,12 @@ test('invite view hides join after Zoom starts, keeps audio guidance, and never 
   expect(view).toContain('if (!joinLockRef.current.tryAcquire()) return')
   expect(view).toContain('/meetings/claimed/${encodeURIComponent(claimedId)}/room')
   expect(view).toContain('دخول الاجتماع لا يعني أن الصوت اتصل')
+  expect(view).toContain('يمكنك البقاء مستمعًا بلا كاميرا أو ميكروفون')
+  expect(view).toContain('الكاميرا اختيارية، ورفضها لا يمنع حضورك')
+  expect(view).toContain('setZoomAudioConnected(connected); setShowZoomAudioHint(true)')
+  const mobile = readFileSync(join(import.meta.dir, '../../public/meeting-room-client.js'), 'utf8')
+  expect(mobile).not.toContain('navigator.mediaDevices')
+  expect(mobile).toContain('getCurrentUser')
   expect(view).not.toContain('12_000')
   expect(view).not.toContain('فتح Zoom في نافذة مستقلة')
   expect(view).not.toContain('meetingInviteUsesExternalZoom')

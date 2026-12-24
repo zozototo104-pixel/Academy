@@ -148,7 +148,8 @@ export function createMeetingComponentZoomRunner(deps: MeetingComponentZoomDeps)
     try {
       deps.onAudioConnected?.(meetingZoomAudioConnected(client.getCurrentUser()))
     } catch {
-      // Audio state is advisory UI; never break the meeting for it.
+      // Unprovable local state is not connected state; never break meeting.
+      deps.onAudioConnected?.(false)
     }
   }
 

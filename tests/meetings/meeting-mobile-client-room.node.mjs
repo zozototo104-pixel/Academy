@@ -42,7 +42,6 @@ function harness({
   returnHref = `/meetings/claimed/${inviteId}`,
   serverStatus = 200,
   payload = { zoomSdk: fixture },
-  media = 'grant',
   autoLoad = true,
   pendingAuth = false,
   pendingLanguage = false,
@@ -65,13 +64,12 @@ function harness({
   const timers = new Map()
   const sdkEvents = new Map()
   const order = []
-  const zoom = { joinCalls: [], options: null, setup: [], leaveCalls: 0, currentUser: { audio: '', muted: true } }
+  const zoom = { joinCalls: [], options: null, setup: [], leaveCalls: 0, currentUserCalls: 0, currentUserError: false, currentUser: { audio: '', muted: true } }
   let timer = 0
   let authResolve
   let languageResolve
   let languageReject
   let mediaCalls = 0
-  let stoppedTracks = 0
   const storage = new Proxy({}, { get() { throw new Error('room must not touch browser storage') } })
   const global = {
     window: {
@@ -98,18 +96,18 @@ function harness({
         inMeetingServiceListener(type, cb) { order.push(`listen:${type}`); sdkEvents.set(type, cb) },
         join(options) { order.push('join'); zoom.joinCalls.push(options) },
         leaveMeeting(options) { zoom.leaveCalls += 1; zoom.leaveOptions = options },
-        getCurrentUser(options) { options?.success?.({ result: { currentUser: zoom.currentUser } }) },
+        getCurrentUser(options) { zoom.currentUserCalls += 1; if (zoom.currentUserError) options?.error?.(new Error(secretError)); else options?.success?.({ result: { currentUser: zoom.currentUser } }) },
       },
     },
     navigator: {
       mediaDevices: {
-        getUserMedia: async (constraints) => {
+        // The Academy must never preflight devices: attendance is not
+        // conditional on camera/mic, and Zoom's native controls own each
+        // permission choice. Any call here is a regression (and would be a
+        // second prompt / orphan-stream risk).
+        getUserMedia: async () => {
           mediaCalls += 1
-          assert.equal(constraints.audio, true)
-          assert.equal(constraints.video, true)
-          if (media === 'deny') throw Object.assign(new Error(secretError), { name: 'NotAllowedError' })
-          if (media === 'missing') throw Object.assign(new Error(secretError), { name: 'NotFoundError' })
-          return { getTracks: () => [{ stop: () => { stoppedTracks += 1 } }, { stop: () => { stoppedTracks += 1 } }] }
+          throw Object.assign(new Error(secretError), { name: 'NotAllowedError' })
         },
       },
     },
@@ -147,11 +145,23 @@ function harness({
     room, status, join, reload, back, assets, scripts, requests, departures,
     zoom, sdkEvents, windowEvents, order, expire,
     mediaCalls: () => mediaCalls,
-    stoppedTracks: () => stoppedTracks,
     finishAuth: () => authResolve?.(),
     finishLanguage: () => languageResolve?.(),
     rejectLanguage: () => languageReject?.(new Error(secretError)),
   }
+}
+
+
+async function enterMeeting(h) {
+  await Promise.all([h.join.click(), h.join.click()])
+  h.zoom.options.success()
+  assert.equal(h.zoom.joinCalls.length, 1)
+  h.zoom.joinCalls[0].success()
+  h.sdkEvents.get('onMeetingStatus')({ status: 2 })
+  assert.equal(h.mediaCalls(), 0, 'Academy must not preflight camera/mic')
+  assert.equal(h.requests.length, 1)
+  assert.equal(h.zoom.leaveCalls, 0)
+  assert.deepEqual(h.departures, [])
 }
 
 test('credential-free shell stays in Academy and returns to platform or campus claimed invite', async () => {
@@ -171,7 +181,9 @@ test('credential-free shell stays in Academy and returns to platform or campus c
     const html = await response.text()
     assert.match(html, /width=device-width,initial-scale=1,viewport-fit=cover/)
     assert.match(html, /لا تحتاج إلى حساب أو تطبيق Zoom/)
-    assert.match(html, /تشغيل الصوت والكاميرا والدخول/)
+    assert.match(html, /دخول الاجتماع الآن/)
+    assert.match(html, /الكاميرا والميكروفون اختياريان/)
+    assert.match(html, /رفض أيٍّ منهما لا يمنع حضورك/)
     assert.ok(html.includes(`href="${href}"`))
     assert.doesNotMatch(html, /signature|passcode|zoom\.us|iframe/)
   }
@@ -182,20 +194,60 @@ test('credential-free shell stays in Academy and returns to platform or campus c
   assert.equal(bad.status, 404)
 })
 
-test('permission refusal makes no join request and loads no SDK; retry can proceed', async () => {
-  const h = harness({ media: 'deny' })
-  await Promise.all([h.join.click(), h.join.click()])
-  assert.equal(h.mediaCalls(), 1)
-  assert.equal(h.requests.length, 0)
-  assert.deepEqual(h.assets, [])
-  assert.equal(h.zoom.joinCalls.length, 0)
-  assert.equal(h.join.disabled, false)
-  assert.match(h.status.textContent, /لم تسمح بالميكروفون والكاميرا/)
+test('camera denied but audio allowed still enters; camera stays optional', async () => {
+  const h = harness()
+  // Native Zoom outcome: computer-audio channel joined, video off/denied.
+  h.zoom.currentUser = { audio: 'computer', muted: true, bVideoOn: false }
+  await enterMeeting(h)
+  assert.equal(h.room.hidden, false)
+  assert.match(h.status.textContent, /قناة الصوت متصلة للسماع/)
+  assert.match(h.status.textContent, /الكاميرا اختيارية، ورفضها لا يمنع حضورك/)
+})
+
+test('mic denied can still hear; guidance never claims the mic works or auto-unmutes', async () => {
+  const h = harness()
+  // Receive-only computer audio: channel connected, local mic muted/denied.
+  h.zoom.currentUser = { audio: 'computer', muted: true }
+  await enterMeeting(h)
+  assert.match(h.status.textContent, /قناة الصوت متصلة للسماع/)
+  assert.match(h.status.textContent, /الميكروفون قد يبقى مكتومًا أو غير مسموح/)
+  assert.match(h.status.textContent, /فعّله لاحقًا من تحكم Zoom/)
+  const args = h.zoom.joinCalls[0]
+  assert.deepEqual(Object.keys(args).sort(), ['error', 'meetingNumber', 'passWord', 'signature', 'success', 'userName'])
+  assert.doesNotMatch(script, /navigator\.mediaDevices/)
+})
+
+test('no devices still attends as listener, then later native activation is recognised', async () => {
+  const h = harness()
+  h.zoom.currentUser = { audio: '', muted: true }
+  await enterMeeting(h)
+  assert.equal(h.room.hidden, false)
+  assert.match(h.status.textContent, /الكاميرا والميكروفون اختياريان/)
+  h.expire(25_000)
+  assert.equal(h.room.hidden, false)
+  assert.equal(h.join.hidden, true)
+  assert.equal(h.zoom.leaveCalls, 0)
+  assert.match(h.status.textContent, /يمكنك البقاء مستمعًا بلا كاميرا أو ميكروفون/)
+
+  // Another participant's payload is only a trigger to re-read local state;
+  // it must never be mistaken for this guest's audio.
+  const callsBefore = h.zoom.currentUserCalls
+  h.sdkEvents.get('onUserUpdate')({ userId: 99, audio: 'computer', muted: false })
+  assert.ok(h.zoom.currentUserCalls > callsBefore)
+  assert.match(h.status.textContent, /قناة الصوت لم تتصل بعد/)
+
+  // Guest later enables audio from Zoom's native control: only the SDK
+  // current-user channel changes the Arabic guidance, and it stays visible.
+  h.zoom.currentUser = { audio: 'computer', muted: true }
+  h.sdkEvents.get('onUserUpdate')({ userId: 99, audio: '', muted: true })
+  assert.equal(h.room.hidden, false)
+  assert.match(h.status.textContent, /قناة الصوت متصلة للسماع/)
+
+  // If local SDK state becomes unprovable, do not keep claiming connection.
+  h.zoom.currentUserError = true
+  h.sdkEvents.get('onUserUpdate')({ userId: 99, audio: 'computer', muted: false })
+  assert.match(h.status.textContent, /قناة الصوت لم تتصل بعد/)
   assert.doesNotMatch(h.status.textContent, /fixture|vendor/)
-  const retry = harness({ media: 'grant' })
-  await retry.join.click()
-  assert.equal(retry.requests.length, 1)
-  assert.equal(retry.stoppedTracks(), 2)
 })
 
 test('one tap makes exactly one claimed join request and pinned Client View join', async () => {
@@ -203,8 +255,7 @@ test('one tap makes exactly one claimed join request and pinned Client View join
   assert.equal(h.requests.length, 0)
   assert.deepEqual(h.assets, [])
   await Promise.all([h.join.click(), h.join.click()])
-  assert.equal(h.mediaCalls(), 1)
-  assert.equal(h.stoppedTracks(), 2)
+  assert.equal(h.mediaCalls(), 0)
   assert.equal(h.requests.length, 1)
   assert.equal(h.requests[0].url, '/api/meetings/claimed/invite-1')
   const options = h.requests[0].options
@@ -242,12 +293,13 @@ test('meeting entry does not clear Arabic audio guidance until SDK audio evidenc
   assert.equal(h.room.classList.contains('is-audio-pending'), true)
   assert.match(h.status.textContent, /دخلت الاجتماع/)
   h.expire(25_000)
-  assert.match(h.status.textContent, /الصوت لم يتصل بعد/)
+  assert.match(h.status.textContent, /قناة الصوت لم تتصل بعد/)
   assert.equal(h.room.hidden, false)
   h.zoom.currentUser = { audio: 'computer', muted: true }
   h.sdkEvents.get('onUserUpdate')({ userId: 42 })
-  assert.equal(h.room.hidden, true)
-  assert.equal(h.room.classList.contains('is-audio-pending'), false)
+  assert.equal(h.room.hidden, false)
+  assert.equal(h.room.classList.contains('is-audio-pending'), true)
+  assert.match(h.status.textContent, /قناة الصوت متصلة للسماع/)
   h.zoom.currentUser = { audio: '', muted: true }
   h.sdkEvents.get('onUserUpdate')({ userId: 42 })
   assert.equal(h.room.hidden, false)

@@ -8,7 +8,6 @@
   const zoomFiles = ['react', 'react-dom', 'react-redux', 'redux', 'redux-thunk']
     .map((name) => `${ZOOM_BASE}/lib/vendor/${name}.min.js`)
     .concat(`${ZOOM_BASE}/zoom-meeting-6.2.0.min.js`)
-  const PERMISSION_TIMEOUT_MS = 60_000
   const STARTUP_TIMEOUT_MS = 20_000
   const JOIN_NOTICE_MS = 25_000
   const LEAVE_TIMEOUT_MS = 2_000
@@ -39,22 +38,17 @@
     status.textContent = text
   }
 
-  function showAudioPending(attempt, text) {
-    if (current !== attempt || leaving || attempt.audioConnected) return
+  function showMeetingGuidance(attempt, text) {
+    if (current !== attempt || leaving) return
     room.hidden = false
     room.classList.add('is-audio-pending')
     join.hidden = true
     reload.hidden = true
-    message(text || (attempt.audioNoticeDue
-      ? 'دخلت الاجتماع، لكن الصوت لم يتصل بعد. اضغط «Join Audio» أو «الانضمام للصوت» داخل القاعة، واسمح بالميكروفون والكاميرا من إعدادات المتصفح.'
-      : 'دخلت الاجتماع. انتظر ظهور أيقونتي الميكروفون والكاميرا؛ إن لم تظهرا اضغط «Join Audio» أو «الانضمام للصوت» داخل القاعة.'))
-  }
-
-  function hideAudioPending(attempt) {
-    if (current !== attempt || leaving) return
-    clearTimeout(attempt.timer)
-    room.classList.remove('is-audio-pending')
-    room.hidden = true
+    message(text || (attempt.audioConnected
+      ? 'قناة الصوت متصلة للسماع. الميكروفون قد يبقى مكتومًا أو غير مسموح؛ فعّله لاحقًا من تحكم Zoom إن أردت الكلام. الكاميرا اختيارية، ورفضها لا يمنع حضورك.'
+      : attempt.audioNoticeDue
+        ? 'أنت داخل الاجتماع، وقناة الصوت لم تتصل بعد. اضغط «Join Audio» أو «الانضمام للصوت» من تحكم Zoom للسماع؛ يمكنك البقاء مستمعًا بلا كاميرا أو ميكروفون.'
+        : 'دخلت الاجتماع. اضغط «Join Audio» أو «الانضمام للصوت» من تحكم Zoom للسماع. الكاميرا والميكروفون اختياريان، ويمكنك الحضور مستمعًا.'))
   }
 
   function fail(attempt, text, resetDocument) {
@@ -122,30 +116,6 @@
     return 'قاعة الاجتماع داخل الأكاديمية غير متاحة الآن. حاول مجددًا أو تواصل مع الإدارة.'
   }
 
-  async function requestMedia(attempt) {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      fail(attempt, 'هذا المتصفح لا يسمح بتشغيل الميكروفون والكاميرا داخل الأكاديمية. افتح رابط الدعوة في متصفح حديث.', false)
-      return false
-    }
-    let stream = null
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true })
-    } catch (error) {
-      if (current !== attempt || leaving) return false
-      const name = error?.name || ''
-      fail(attempt, name === 'NotFoundError' || name === 'OverconstrainedError'
-        ? 'لم نجد ميكروفونًا وكاميرا متاحين على هذا الجهاز. وصّلهما أو جرّب جهازًا آخر، ثم اضغط الزر مجددًا.'
-        : name === 'NotReadableError' || name === 'AbortError'
-          ? 'الميكروفون أو الكاميرا مشغولان في تطبيق آخر. أغلق التطبيق الذي يستخدمهما، ثم اضغط الزر مجددًا.'
-          : 'لم تسمح بالميكروفون والكاميرا، لذلك لم ندخلك الاجتماع. اسمح بهما من إعدادات الموقع في المتصفح، ثم اضغط الزر مجددًا.', false)
-      return false
-    } finally {
-      // This is only a permission preflight. Zoom opens its own tracks.
-      stream?.getTracks?.().forEach((track) => track.stop())
-    }
-    return current === attempt && !leaving
-  }
-
   function audioConnected(user) {
     if (!user || typeof user !== 'object' || typeof user.audio !== 'string') return false
     const channel = user.audio.trim().toLowerCase()
@@ -157,19 +127,18 @@
     const apply = (user) => {
       if (current !== attempt || leaving) return
       attempt.audioConnected = audioConnected(user)
-      if (attempt.audioConnected) hideAudioPending(attempt)
-      else if (attempt.connected) showAudioPending(attempt)
+      if (attempt.connected) showMeetingGuidance(attempt)
     }
     try {
       const result = attempt.sdk.getCurrentUser({
         success: (res) => apply(res?.result?.currentUser ?? res?.currentUser ?? res),
-        error: () => {},
+        error: () => apply(null),
       })
       if (result && typeof result === 'object') {
         apply(result.result?.currentUser ?? result.currentUser ?? result)
       }
     } catch {
-      // Keep the Arabic guidance visible when SDK state cannot be proven.
+      // Unprovable local state is not connected state; keep guidance visible.
     }
   }
 
@@ -210,7 +179,7 @@
         attempt.joinInvoked = true
         armTimer(attempt, JOIN_NOTICE_MS, () => {
           attempt.audioNoticeDue = true
-          showAudioPending(attempt, attempt.connected
+          showMeetingGuidance(attempt, attempt.connected
             ? undefined
             : 'الانضمام لم يكتمل بعد. قد يكون الاجتماع بانتظار المضيف؛ تابع حالة القاعة أو ارجع إلى الدعوة.')
         })
@@ -220,14 +189,14 @@
           sdk.inMeetingServiceListener('onUserIsInWaitingRoom', () => {
             if (current !== attempt || leaving) return
             attempt.waiting = true
-            showAudioPending(attempt, 'أنت في غرفة الانتظار داخل الأكاديمية. عند قبولك، تأكد من ظهور أيقونتي الميكروفون والكاميرا.')
+            showMeetingGuidance(attempt, 'أنت في غرفة الانتظار داخل الأكاديمية. عند قبولك، استخدم تحكم Zoom للانضمام للصوت؛ الكاميرا والميكروفون اختياريان.')
           })
           sdk.inMeetingServiceListener('onMeetingStatus', (event) => {
             if (current !== attempt || leaving) return
             if (event?.status === 2) {
               attempt.connected = true
               attempt.waiting = false
-              showAudioPending(attempt)
+              showMeetingGuidance(attempt)
               checkAudio(attempt)
             }
             if (event?.status === 3 && (attempt.connected || attempt.waiting)) {
@@ -245,7 +214,7 @@
               }
               attempt.connected = true
               attempt.waiting = false
-              showAudioPending(attempt)
+              showMeetingGuidance(attempt)
               checkAudio(attempt)
             },
             error: () => fail(attempt, 'تعذّر الانضمام إلى الاجتماع داخل الأكاديمية. أعد تحميل القاعة للمحاولة من جديد.', true),
@@ -262,7 +231,7 @@
     if (current || needsReload || leaving) return
     const attempt = {
       cancel: new AbortController(),
-      stage: 'permission',
+      stage: 'request',
       timer: null,
       joinData: null,
       sdk: null,
@@ -273,18 +242,13 @@
       audioConnected: false,
       audioNoticeDue: false,
     }
-    // Synchronous lock: a second tap cannot request permission, credentials,
-    // scripts or an SDK join while this attempt exists.
+    // Synchronous lock: a second tap cannot request credentials, scripts or
+    // an SDK join while this attempt exists. We deliberately do not call
+    // getUserMedia here: attendance is not conditional on camera/mic, Zoom's
+    // native controls own those choices, and a preflight would add a second
+    // permission prompt plus a stream that must be stopped.
     current = attempt
     join.disabled = true
-    message('جارٍ طلب إذن الميكروفون والكاميرا…')
-    armTimer(attempt, PERMISSION_TIMEOUT_MS, () => {
-      fail(attempt, 'انتهت مهلة إذن الميكروفون والكاميرا قبل الدخول. اسمح بهما ثم اضغط الزر مجددًا.', false)
-    })
-    if (!(await requestMedia(attempt))) return
-    if (current !== attempt || leaving) return
-
-    attempt.stage = 'request'
     message('جارٍ التحقق من دعوتك وفتح الاجتماع…')
     armTimer(attempt, STARTUP_TIMEOUT_MS, () => {
       fail(attempt, 'استغرق تجهيز القاعة وقتًا طويلًا. جرّب مجددًا أو ارجع إلى الدعوة.', attempt.stage !== 'request')

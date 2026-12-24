@@ -50,10 +50,10 @@ function roomHtml(returnPath: string) {
 <body>
 <main id="academy-meeting-room" class="academy-meeting-room" dir="rtl">
   <h1>اجتماع داخل الأكاديمية</h1>
-  <p class="academy-meeting-intro">ستبقى داخل متصفح الأكاديمية، ولا تحتاج إلى حساب أو تطبيق Zoom.</p>
-  <p id="academy-meeting-status" role="status" aria-live="polite">اضغط الزر، واسمح بالميكروفون والكاميرا، ثم اتبع تعليمات الصوت داخل الاجتماع.</p>
+  <p class="academy-meeting-intro">ستبقى داخل متصفح الأكاديمية، ولا تحتاج إلى حساب أو تطبيق Zoom. الكاميرا والميكروفون اختياريان؛ يمكنك الدخول مستمعًا ثم تفعيل ما تريد من تحكم Zoom داخل الاجتماع.</p>
+  <p id="academy-meeting-status" role="status" aria-live="polite">اضغط الزر للدخول. لن نطلب إذن الكاميرا أو الميكروفون قبل الدخول، ورفض أيٍّ منهما لا يمنع حضورك.</p>
   <div class="academy-meeting-actions">
-    <button id="academy-meeting-join" type="button" disabled>تشغيل الصوت والكاميرا والدخول</button>
+    <button id="academy-meeting-join" type="button" disabled>دخول الاجتماع الآن</button>
     <button id="academy-meeting-reload" type="button" hidden>إعادة تحميل القاعة</button>
     <a id="academy-meeting-leave" href="${returnPath}">العودة إلى الدعوة</a>
   </div>

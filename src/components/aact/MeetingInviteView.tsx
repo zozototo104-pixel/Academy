@@ -390,6 +390,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
   },[aiDeviceMode,inRoom,joinedZoom,zoomSessionEligible])
   const [zoomError, setZoomError] = useState<string | null>(null)
   const [showZoomAudioHint, setShowZoomAudioHint] = useState(false)
+  const [zoomAudioConnected, setZoomAudioConnected] = useState(false)
   const zoomRootRef = useRef<HTMLDivElement>(null)
 
   const stopZoom = useCallback((): Promise<boolean> => {
@@ -398,6 +399,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
       stopTranscript()
       markZoom(false)
       setShowZoomAudioHint(false)
+      setZoomAudioConnected(false)
       const runner = zoomRunnerRef.current
       const cleanup = runner ? runner.cancel() : zoomCleanupRef.current
       if (!cleanup) {
@@ -438,7 +440,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
       loadScript: loadMeetingZoomScript,
       getSdk: () => (window as any).ZoomMtgEmbedded,
       onJoined: () => { if (active) markZoom(true) },
-      onAudioConnected: (connected) => { if (active) setShowZoomAudioHint(!connected) },
+      onAudioConnected: (connected) => { if (active) { setZoomAudioConnected(connected); setShowZoomAudioHint(true) } },
       onDisconnect: () => {
         if (!active) return
         markZoom(false)
@@ -482,6 +484,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
     stopTranscript()
     markZoom(false)
     setShowZoomAudioHint(false)
+    setZoomAudioConnected(false)
     setCampusExternalUrl(null)
     void stopZoom()
   }, [stopTranscript, stopZoom])
@@ -709,7 +712,9 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
   const goMeetingClientView = (claimedId?: string) => {
     if (!claimedId) throw new Error('تعذّر تجهيز قاعة الاجتماع داخل الأكاديمية. أعد تحميل صفحة الدعوة وحاول مجددًا.')
     // The player stays on the Academy domain and makes the one official
-    // claimed-invite join request after the guest grants media permission.
+    // claimed-invite join request after the guest's explicit tap. Camera/mic
+    // permission is never a condition of attendance; Zoom's native controls
+    // request each device only if the guest chooses to enable it.
     // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- قاعة داخلية بنفس نطاق الأكاديمية
     window.location.assign(
       `/meetings/claimed/${encodeURIComponent(claimedId)}/room${campus ? '?presentation=campus' : ''}`,
@@ -909,7 +914,9 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
       <div className="space-y-2">
         {showZoomAudioHint && (
           <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-950">
-            دخول الاجتماع لا يعني أن الصوت اتصل. اضغط «Join Audio» أو «الانضمام للصوت» داخل القاعة، واسمح بالميكروفون والكاميرا، وانتظر ظهور أيقونتيهما.
+            {zoomAudioConnected
+              ? 'قناة الصوت متصلة للسماع. الميكروفون قد يبقى مكتومًا أو غير مسموح؛ فعّله لاحقًا من تحكم Zoom إن أردت الكلام. الكاميرا اختيارية، ورفضها لا يمنع حضورك.'
+              : 'دخول الاجتماع لا يعني أن الصوت اتصل. اضغط «Join Audio» أو «الانضمام للصوت» من تحكم Zoom للسماع؛ يمكنك البقاء مستمعًا بلا كاميرا أو ميكروفون، وتفعيل أيٍّ منهما لاحقًا من تحكم Zoom.'}
           </div>
         )}
         {meeting.aiAssistantEnabled && meeting.minutesEnabled && (

@@ -176,8 +176,9 @@ test.describe('Campus meeting surface',()=>{
     await page.getByRole('button',{name:'دخول غرفة الاجتماع الآن'}).click()
     if(mobile){
       await expect(page).toHaveURL(/\/meetings\/claimed\/mock-invite\/room\?presentation=campus$/)
-      await expect(page.getByRole('button',{name:'تشغيل الصوت والكاميرا والدخول'})).toBeVisible()
+      await expect(page.getByRole('button',{name:'دخول الاجتماع الآن'})).toBeVisible()
       await expect(page.getByText(/لا تحتاج إلى حساب أو تطبيق Zoom/)).toBeVisible()
+      await expect(page.getByText(/الكاميرا والميكروفون اختياريان/)).toBeVisible()
       await expect(page.getByRole('link',{name:'فتح الاجتماع في نافذة خارجية'})).toHaveCount(0)
       await expect(page.getByText(/عرض تجريبي/)).toHaveCount(0)
       expect(joins()).toBe(0)
