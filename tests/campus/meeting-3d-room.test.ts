@@ -88,10 +88,12 @@ describe('Source reliability invariants for meeting room, characters, and Zoom l
     expect(scene).not.toMatch(/fetch\(|\/api\/|prisma|getSession|openai|gemini/i)
   })
 
-  test('MeetingInviteView enforces idempotent leaveOnce and cleans up when eligibility drops', () => {
-    expect(invite).toContain('const leaveOnce = () => {')
-    expect(invite).toContain('if (left || !joinedOrJoining) return')
+  test('MeetingInviteView serializes Zoom teardown and cleans up when eligibility drops', () => {
+    expect(invite).toContain('createMeetingComponentZoomRunner')
+    expect(invite).toContain('const cleanup = runner.cancel()')
+    expect(invite).toContain('zoomCleanupRef.current = cleanup')
     expect(invite).toContain('const zoomSessionEligible = isMeetingZoomEligible(data, nowMs)')
     expect(invite).toContain('if (zoomSessionEligible) return')
+    expect(invite).not.toContain('const leaveOnce = () => {')
   })
 })

@@ -301,6 +301,7 @@ describe('entry state & actions (fake db)', () => {
     expect(res.body.level).toBe('TEASER')
     expect((res.body.meeting as any).agenda).toBeUndefined()
     expect((res.body.meeting as any).title).toBe('اجتماع الإدارة')
+    expect((res.body as any).claimedInviteId).toBeUndefined()
   })
 
   test('claimable (logged-in, not yet claimed) sees the teaser only — no description, agenda or invitee names', async () => {
@@ -315,6 +316,7 @@ describe('entry state & actions (fake db)', () => {
     expect(m.inviteeNames).toBeUndefined()
     expect(JSON.stringify(res.body)).not.toContain('جدول سري')
     expect((res.body as any).myInvite?.inviteeName).toBe('ضيف')
+    expect((res.body as any).claimedInviteId).toBeUndefined()
   })
 
   test('claimed (FULL) still receives description, agenda and invitee names', async () => {
@@ -325,6 +327,7 @@ describe('entry state & actions (fake db)', () => {
     expect(m.description).toBe('وصف')
     expect(m.agenda).toBe('جدول سري')
     expect(m.inviteeNames).toEqual(['ضيف'])
+    expect((res.body as any).claimedInviteId).toBe('inv1')
   })
 
   test('revoked invite shows nothing', async () => {
@@ -340,6 +343,94 @@ describe('entry state & actions (fake db)', () => {
     expect(db.state.inv.claimedByUserId).toBe(visitor.id)
     const steal = await meetingAction(db as any, db.state.inv, other, 'claim')
     expect(steal.status).toBe(403)
+  })
+
+  test('three independent guests claim and join in parallel without identity or attendance collision', async () => {
+    const oldKey = process.env.ZOOM_MEETING_SDK_CLIENT_ID
+    const oldSecret = process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
+    process.env.ZOOM_MEETING_SDK_CLIENT_ID = 'test-sdk-key'
+    process.env.ZOOM_MEETING_SDK_CLIENT_SECRET = 'test-sdk-secret'
+    try {
+      const active = meeting({
+        meetingUrl: 'https://us05web.zoom.us/j/89713410341',
+        startsAt: new Date(Date.now() - 5 * 60_000),
+        endsAt: new Date(Date.now() + 55 * 60_000),
+      })
+      const guests = [1, 2, 3].map((n) => ({ id: `guest-${n}`, role: 'VISITOR', name: `ضيف ${n}` }))
+      const invites = guests.map((guest, index) => invite({
+        id: `invite-${index + 1}`,
+        inviteeName: guest.name,
+        meeting: active,
+      }))
+      const attendance = new Map<string, any>()
+      const db: any = {
+        adminMeetingNote: { findMany: async () => [] },
+        adminMeetingInvite: {
+          findMany: async () => invites.map((item) => ({ inviteeName: item.inviteeName })),
+          update: async ({ where, data }: any) => {
+            const item = invites.find((candidate) => candidate.id === where.id)
+            Object.assign(item, data)
+            return item
+          },
+          updateMany: async ({ where, data }: any) => {
+            const item = invites.find((candidate) => candidate.id === where.id)
+            if (!item || (where.claimedByUserId === null && item.claimedByUserId)) return { count: 0 }
+            Object.assign(item, data)
+            return { count: 1 }
+          },
+        },
+        adminMeetingAttendance: {
+          findUnique: async ({ where }: any) => attendance.get(
+            `${where.meetingId_userId.meetingId}:${where.meetingId_userId.userId}`,
+          ) ?? null,
+          upsert: async ({ where, create }: any) => {
+            const key = `${where.meetingId_userId.meetingId}:${where.meetingId_userId.userId}`
+            if (!attendance.has(key)) attendance.set(key, { ...create })
+            return attendance.get(key)
+          },
+        },
+      }
+      const claims = await Promise.all(guests.map((guest, index) => (
+        meetingAction(db, { ...invites[index] }, guest, 'claim')
+      )))
+      expect(claims.map((result) => result.status)).toEqual([200, 200, 200])
+      expect(invites.map((item) => item.claimedByUserId)).toEqual(guests.map((guest) => guest.id))
+
+      const joins = await Promise.all(guests.map((guest, index) => (
+        meetingAction(db, invites[index], guest, 'join')
+      )))
+      expect(joins.map((result) => result.status)).toEqual([200, 200, 200])
+      expect(joins.map((result) => (result.body as any).zoomSdk.userName)).toEqual(guests.map((guest) => guest.name))
+      expect([...attendance.values()].map((row) => [row.userId, row.inviteId])).toEqual(
+        guests.map((guest, index) => [guest.id, `invite-${index + 1}`]),
+      )
+
+      for (const [index, item] of invites.entries()) {
+        const thief = guests[(index + 1) % guests.length]
+        expect((await meetingAction(db, item, thief, 'claim')).status).toBe(403)
+        const stolenJoin = await meetingAction(db, item, thief, 'join')
+        expect(stolenJoin.status).toBe(403)
+        expect((stolenJoin.body as any).zoomSdk).toBeUndefined()
+        const state = await meetingState(db, item, guests[index])
+        expect((state.body as any).claimedInviteId).toBe(item.id)
+      }
+    } finally {
+      if (oldKey === undefined) delete process.env.ZOOM_MEETING_SDK_CLIENT_ID
+      else process.env.ZOOM_MEETING_SDK_CLIENT_ID = oldKey
+      if (oldSecret === undefined) delete process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
+      else process.env.ZOOM_MEETING_SDK_CLIENT_SECRET = oldSecret
+    }
+  })
+
+  test('parallel claim of the same invitation has exactly one winner', async () => {
+    const db = fakeDb(invite())
+    const snapshot = { ...db.state.inv }
+    const results = await Promise.all([
+      meetingAction(db as any, { ...snapshot }, visitor, 'claim'),
+      meetingAction(db as any, { ...snapshot }, other, 'claim'),
+    ])
+    expect(results.map((result) => result.status).sort()).toEqual([200, 403])
+    expect([visitor.id, other.id]).toContain(db.state.inv.claimedByUserId)
   })
 
   test('join before the window is refused by the server; at start −0 it reveals and records JOINED', async () => {
@@ -409,6 +500,9 @@ describe('entry state & actions (fake db)', () => {
       expect(claims.sdkKey).toBe('test-sdk-key')
       expect(claims.mn).toBe('89713410341')
       expect(claims.role).toBe(0)
+    expect(Object.keys(claims).sort()).toEqual(['appKey', 'exp', 'iat', 'mn', 'role', 'sdkKey', 'tokenExp'])
+    expect(claims.email).toBeUndefined()
+    expect(claims.nonce).toBeUndefined()
       expect(claims.exp).toBeGreaterThan(claims.iat)
       expect(parts[2]).toBe(createHmac('sha256', 'test-sdk-secret').update(parts[0] + '.' + parts[1]).digest('base64url'))
       expect(sdk.signature).not.toContain('test-sdk-secret')

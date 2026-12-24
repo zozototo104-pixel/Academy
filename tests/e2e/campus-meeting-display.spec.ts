@@ -45,7 +45,7 @@ async function invitation(page:Page,baseURL:string,light=false): Promise<Fixture
     const request=route.request(),url=new URL(request.url())
     if(url.hostname==='source.zoom.us')return route.fulfill({contentType:'application/javascript',body:
       url.pathname.includes('zoom-meeting-embedded')?`
-      window.ZoomMtgEmbedded={createClient(){
+      window.ZoomMtgEmbedded={destroyClient(){},createClient(){
         let root
         return {async init(options){root=options.zoomAppRoot},
           async join(){
@@ -54,7 +54,7 @@ async function invitation(page:Page,baseURL:string,light=false): Promise<Fixture
             b.textContent='عرض تجريبي · رفع اليد'
             b.onclick=()=>b.textContent='عرض تجريبي · تم رفع اليد'
             root.appendChild(b)
-          },async leaveMeeting(){window.mockLeaves++}}
+          },on(){},getCurrentUser(){return {audio:'computer',muted:true}},async leaveMeeting(){window.mockLeaves++}}
       }}`:'void 0'})
     if(url.origin!==origin)return route.abort()
     if(url.pathname==='/api/campus/office' && request.method()==='POST'){
@@ -69,7 +69,7 @@ async function invitation(page:Page,baseURL:string,light=false): Promise<Fixture
         joins++
         return route.fulfill({json:{meetingUrl:'https://example.invalid/zoom',zoomSdk:{meetingNumber:'test'}}})
       }
-      return route.fulfill({json:{level:'FULL',joinOpen:!ended,effectiveStatus:ended?'ENDED':'ACTIVE',
+      return route.fulfill({json:{level:'FULL',claimedInviteId:'mock-invite',joinOpen:!ended,effectiveStatus:ended?'ENDED':'ACTIVE',
         meeting:{title:'لقاء تجريبي',provider:'ZOOM',startsAt:new Date().toISOString(),
           endsAt:new Date(Date.now()+3600000).toISOString(),timezone:'Asia/Gaza'}}})
     }
@@ -175,10 +175,16 @@ test.describe('Campus meeting surface',()=>{
     await expect(page.getByText(/تعذّر عرض القاعة/)).toBeVisible({timeout:45000})
     await page.getByRole('button',{name:'دخول غرفة الاجتماع الآن'}).click()
     if(mobile){
-      await expect(page.getByRole('link',{name:'فتح الاجتماع في نافذة خارجية'})).toHaveAttribute('href','https://example.invalid/zoom')
+      await expect(page).toHaveURL(/\/meetings\/claimed\/mock-invite\/room\?presentation=campus$/)
+      await expect(page.getByRole('button',{name:'تشغيل الصوت والكاميرا والدخول'})).toBeVisible()
+      await expect(page.getByText(/لا تحتاج إلى حساب أو تطبيق Zoom/)).toBeVisible()
+      await expect(page.getByRole('link',{name:'فتح الاجتماع في نافذة خارجية'})).toHaveCount(0)
       await expect(page.getByText(/عرض تجريبي/)).toHaveCount(0)
-    }else await page.getByText('عرض تجريبي · رفع اليد').click()
-    expect(joins()).toBe(1)
+      expect(joins()).toBe(0)
+    }else{
+      await page.getByText('عرض تجريبي · رفع اليد').click()
+      expect(joins()).toBe(1)
+    }
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
     await capture(page,page,info.outputPath(mobile?mobile+'.png':'light.png'))
   })

@@ -80,6 +80,10 @@ export async function meetingState(db: any, invite: any, user: { id: string; rol
     body: {
       ok: true,
       level: access.level,
+      // The mobile in-Academy player is keyed by the claimed invitation ID.
+      // Expose that identifier only after FULL access is proven; the claimed
+      // endpoint still rechecks the session owner on every join.
+      ...(access.level === 'FULL' ? { claimedInviteId: invite.id } : {}),
       canOperateAi: access.level === 'FULL' && user.role === 'ADMIN' && meeting.aiAssistantEnabled === true && ['ZOOM', 'PLATFORM'].includes(meeting.provider),
       meeting: access.level === 'FULL'
         ? {
