@@ -200,7 +200,7 @@ test('camera denied but audio allowed still enters; camera stays optional', asyn
   h.zoom.currentUser = { audio: 'computer', muted: true, bVideoOn: false }
   await enterMeeting(h)
   assert.equal(h.room.hidden, false)
-  assert.match(h.status.textContent, /قناة الصوت متصلة للسماع/)
+  assert.match(h.status.textContent, /أكّد Zoom اتصال قناة صوت الكمبيوتر/)
   assert.match(h.status.textContent, /الكاميرا اختيارية، ورفضها لا يمنع حضورك/)
 })
 
@@ -209,7 +209,7 @@ test('mic denied can still hear; guidance never claims the mic works or auto-unm
   // Receive-only computer audio: channel connected, local mic muted/denied.
   h.zoom.currentUser = { audio: 'computer', muted: true }
   await enterMeeting(h)
-  assert.match(h.status.textContent, /قناة الصوت متصلة للسماع/)
+  assert.match(h.status.textContent, /أكّد Zoom اتصال قناة صوت الكمبيوتر/)
   assert.match(h.status.textContent, /الميكروفون قد يبقى مكتومًا أو غير مسموح/)
   assert.match(h.status.textContent, /فعّله لاحقًا من تحكم Zoom/)
   const args = h.zoom.joinCalls[0]
@@ -234,19 +234,29 @@ test('no devices still attends as listener, then later native activation is reco
   const callsBefore = h.zoom.currentUserCalls
   h.sdkEvents.get('onUserUpdate')({ userId: 99, audio: 'computer', muted: false })
   assert.ok(h.zoom.currentUserCalls > callsBefore)
-  assert.match(h.status.textContent, /قناة الصوت لم تتصل بعد/)
+  assert.match(h.status.textContent, /لم يؤكد Zoom اتصال قناة الصوت بعد/)
+
+  // Arbitrary local strings are unconfirmed too, even when another
+  // participant's event payload claims computer audio.
+  for (const audio of ['phone', 'unknown', 'undefined', 'unsupported', 'random-channel', 'COMPUTER', ' computer ']) {
+    h.zoom.currentUser = { audio, muted: false }
+    h.sdkEvents.get('onUserUpdate')({ userId: 99, audio: 'computer', muted: false })
+    assert.equal(h.room.classList.contains('is-audio-pending'), true)
+    assert.match(h.status.textContent, /لم يؤكد Zoom اتصال قناة الصوت بعد/)
+    assert.doesNotMatch(h.status.textContent, /أكّد Zoom اتصال قناة صوت الكمبيوتر/)
+  }
 
   // Guest later enables audio from Zoom's native control: only the SDK
   // current-user channel changes the Arabic guidance, and it stays visible.
   h.zoom.currentUser = { audio: 'computer', muted: true }
   h.sdkEvents.get('onUserUpdate')({ userId: 99, audio: '', muted: true })
   assert.equal(h.room.hidden, false)
-  assert.match(h.status.textContent, /قناة الصوت متصلة للسماع/)
+  assert.match(h.status.textContent, /أكّد Zoom اتصال قناة صوت الكمبيوتر/)
 
   // If local SDK state becomes unprovable, do not keep claiming connection.
   h.zoom.currentUserError = true
   h.sdkEvents.get('onUserUpdate')({ userId: 99, audio: 'computer', muted: false })
-  assert.match(h.status.textContent, /قناة الصوت لم تتصل بعد/)
+  assert.match(h.status.textContent, /لم يؤكد Zoom اتصال قناة الصوت بعد/)
   assert.doesNotMatch(h.status.textContent, /fixture|vendor/)
 })
 
@@ -293,13 +303,13 @@ test('meeting entry does not clear Arabic audio guidance until SDK audio evidenc
   assert.equal(h.room.classList.contains('is-audio-pending'), true)
   assert.match(h.status.textContent, /دخلت الاجتماع/)
   h.expire(25_000)
-  assert.match(h.status.textContent, /قناة الصوت لم تتصل بعد/)
+  assert.match(h.status.textContent, /لم يؤكد Zoom اتصال قناة الصوت بعد/)
   assert.equal(h.room.hidden, false)
   h.zoom.currentUser = { audio: 'computer', muted: true }
   h.sdkEvents.get('onUserUpdate')({ userId: 42 })
   assert.equal(h.room.hidden, false)
   assert.equal(h.room.classList.contains('is-audio-pending'), true)
-  assert.match(h.status.textContent, /قناة الصوت متصلة للسماع/)
+  assert.match(h.status.textContent, /أكّد Zoom اتصال قناة صوت الكمبيوتر/)
   h.zoom.currentUser = { audio: '', muted: true }
   h.sdkEvents.get('onUserUpdate')({ userId: 42 })
   assert.equal(h.room.hidden, false)

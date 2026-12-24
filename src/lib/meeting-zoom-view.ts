@@ -13,19 +13,15 @@ export function meetingInviteUsesClientView(
     || (touch && coarseTouch)
 }
 
-// Meeting entry is not audio entry. Zoom participant state carries an
-// `audio` channel: empty means no audio, while computer/phone means the
-// participant actually joined audio. A boolean `muted` alone is not proof:
-// Component View can report it before audio has connected.
+// Meeting entry is not audio entry. The pinned Meeting SDK Web 6.2
+// Component View Participant type declares `audio: string` without an enum,
+// and Client View getCurrentUser() is untyped. Accept only the explicit
+// computer-audio value; phone/unknown/undefined/unsupported and every other
+// string remain unconfirmed until Meeting SDK documentation or device
+// evidence proves that exact value. `muted` alone is never proof.
 export function meetingZoomAudioConnected(user: unknown): boolean {
   if (!user || typeof user !== 'object') return false
-  const audio = (user as { audio?: unknown }).audio
-  if (typeof audio !== 'string') return false
-  const channel = audio.trim().toLowerCase()
-  return channel !== ''
-    && channel !== 'none'
-    && channel !== 'off'
-    && channel !== 'disconnected'
+  return (user as { audio?: unknown }).audio === 'computer'
 }
 
 // A synchronous lock, acquired before the first await. React state alone

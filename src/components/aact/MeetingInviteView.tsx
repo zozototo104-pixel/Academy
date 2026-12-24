@@ -915,8 +915,8 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
         {showZoomAudioHint && (
           <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-950">
             {zoomAudioConnected
-              ? 'قناة الصوت متصلة للسماع. الميكروفون قد يبقى مكتومًا أو غير مسموح؛ فعّله لاحقًا من تحكم Zoom إن أردت الكلام. الكاميرا اختيارية، ورفضها لا يمنع حضورك.'
-              : 'دخول الاجتماع لا يعني أن الصوت اتصل. اضغط «Join Audio» أو «الانضمام للصوت» من تحكم Zoom للسماع؛ يمكنك البقاء مستمعًا بلا كاميرا أو ميكروفون، وتفعيل أيٍّ منهما لاحقًا من تحكم Zoom.'}
+              ? 'أكّد Zoom اتصال قناة صوت الكمبيوتر. إن لم تسمع، تحقق من مكبر الصوت ومن تحكم Zoom. الميكروفون قد يبقى مكتومًا أو غير مسموح؛ فعّله لاحقًا من تحكم Zoom إن أردت الكلام. الكاميرا اختيارية، ورفضها لا يمنع حضورك.'
+              : 'دخول الاجتماع لا يؤكد اتصال الصوت. اضغط «Join Audio» أو «الانضمام للصوت» من تحكم Zoom للسماع؛ يمكنك البقاء مستمعًا بلا كاميرا أو ميكروفون، وتفعيل أيٍّ منهما لاحقًا من تحكم Zoom.'}
           </div>
         )}
         {meeting.aiAssistantEnabled && meeting.minutesEnabled && (

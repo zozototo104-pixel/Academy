@@ -63,10 +63,15 @@ describe('meeting invite Zoom view selection', () => {
     expect(meetingInviteUsesClientView({ userAgent: 'Unknown', maxTouchPoints: 0 }, true)).toBe(false)
   })
 
-  test('audio proof requires an audio channel, not meeting entry or muted alone', () => {
+  test('audio proof accepts only exact computer, never an arbitrary string', () => {
     expect(meetingZoomAudioConnected({ audio: 'computer', muted: true })).toBe(true)
-    expect(meetingZoomAudioConnected({ audio: 'phone', muted: false })).toBe(true)
-    expect(meetingZoomAudioConnected({ audio: '', muted: true })).toBe(false)
+    for (const audio of [
+      'phone', 'unknown', 'undefined', 'unsupported', 'random-channel',
+      'COMPUTER', ' computer ', '', 'none', 'off', 'disconnected',
+      undefined, null, true, 1,
+    ]) {
+      expect(meetingZoomAudioConnected({ audio, muted: false })).toBe(false)
+    }
     expect(meetingZoomAudioConnected({ muted: false })).toBe(false)
     expect(meetingZoomAudioConnected(null)).toBe(false)
   })
@@ -197,7 +202,7 @@ test('invite view hides join after Zoom starts, keeps audio guidance, and never 
   expect(view).toContain('(!zoomConfig && !campusExternalUrl && (!campus || seated))')
   expect(view).toContain('if (!joinLockRef.current.tryAcquire()) return')
   expect(view).toContain('/meetings/claimed/${encodeURIComponent(claimedId)}/room')
-  expect(view).toContain('دخول الاجتماع لا يعني أن الصوت اتصل')
+  expect(view).toContain('دخول الاجتماع لا يؤكد اتصال الصوت')
   expect(view).toContain('يمكنك البقاء مستمعًا بلا كاميرا أو ميكروفون')
   expect(view).toContain('الكاميرا اختيارية، ورفضها لا يمنع حضورك')
   expect(view).toContain('setZoomAudioConnected(connected); setShowZoomAudioHint(true)')

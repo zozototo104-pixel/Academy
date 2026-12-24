@@ -45,9 +45,9 @@
     join.hidden = true
     reload.hidden = true
     message(text || (attempt.audioConnected
-      ? 'قناة الصوت متصلة للسماع. الميكروفون قد يبقى مكتومًا أو غير مسموح؛ فعّله لاحقًا من تحكم Zoom إن أردت الكلام. الكاميرا اختيارية، ورفضها لا يمنع حضورك.'
+      ? 'أكّد Zoom اتصال قناة صوت الكمبيوتر. إن لم تسمع، تحقق من مكبر الصوت ومن تحكم Zoom. الميكروفون قد يبقى مكتومًا أو غير مسموح؛ فعّله لاحقًا من تحكم Zoom إن أردت الكلام. الكاميرا اختيارية، ورفضها لا يمنع حضورك.'
       : attempt.audioNoticeDue
-        ? 'أنت داخل الاجتماع، وقناة الصوت لم تتصل بعد. اضغط «Join Audio» أو «الانضمام للصوت» من تحكم Zoom للسماع؛ يمكنك البقاء مستمعًا بلا كاميرا أو ميكروفون.'
+        ? 'أنت داخل الاجتماع، ولم يؤكد Zoom اتصال قناة الصوت بعد. اضغط «Join Audio» أو «الانضمام للصوت» من تحكم Zoom للسماع؛ يمكنك البقاء مستمعًا بلا كاميرا أو ميكروفون.'
         : 'دخلت الاجتماع. اضغط «Join Audio» أو «الانضمام للصوت» من تحكم Zoom للسماع. الكاميرا والميكروفون اختياريان، ويمكنك الحضور مستمعًا.'))
   }
 
@@ -117,9 +117,10 @@
   }
 
   function audioConnected(user) {
-    if (!user || typeof user !== 'object' || typeof user.audio !== 'string') return false
-    const channel = user.audio.trim().toLowerCase()
-    return channel !== '' && channel !== 'none' && channel !== 'off' && channel !== 'disconnected'
+    // Client View getCurrentUser() is untyped in Meeting SDK Web 6.2.
+    // Only the explicit computer-audio value confirms the local channel;
+    // phone/unknown/undefined/unsupported/random strings stay unconfirmed.
+    return !!user && typeof user === 'object' && user.audio === 'computer'
   }
 
   function checkAudio(attempt) {
