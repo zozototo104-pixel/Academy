@@ -766,23 +766,21 @@ export async function runQuestionBankGenerationJobStep(jobId: string, deadlineMs
     return current()
   } catch (error: unknown) {
     const providerRetryAt = questionBankProviderRetryAt(error)
-    if (providerRetryAt) {
-      // Waiting for the router is not a failed generation attempt. Restore
-      // the source window under the same lease and leave saved rows, trace
-      // and the genuine generation-failure counter untouched.
-      const message = cleanText(error instanceof Error ? error.message : String(error), 1000)
-      await withQuestionBankJobLease(db, jobId, leaseUntil, async (tx) => {
+    const rawMessage = error instanceof Error ? error.message : String(error)
+    const message = cleanText(providerRetryAt ? rawMessage : await normalizeProviderError(rawMessage), 1000)
+    if (!providerRetryAt && message === 'QUESTION_BANK_JOB_EMPTY_BATCH' && job.unitId && await completeUnitQuestionBankJobIfReady(job, leaseUntil)) return current()
+    await withQuestionBankJobLease(db, jobId, leaseUntil, async (tx) => {
+      if (providerRetryAt) {
+        // Waiting for the router is not a failed generation attempt. Restore
+        // the source window under the same lease and leave saved rows, trace
+        // and the genuine generation-failure counter untouched.
         if (previousCursor !== undefined) await saveJobCursor(tx, jobId, previousCursor)
         await tx.questionBankGenerationJob.update({
           where: { id: jobId },
           data: { status: 'PAUSED', retryAt: providerRetryAt, lockedUntil: null, lastError: message, finishedAt: null },
         })
-      })
-      return current()
-    }
-    const message = cleanText(await normalizeProviderError(error instanceof Error ? error.message : String(error)), 1000)
-    if (message === 'QUESTION_BANK_JOB_EMPTY_BATCH' && job.unitId && await completeUnitQuestionBankJobIfReady(job, leaseUntil)) return current()
-    await withQuestionBankJobLease(db, jobId, leaseUntil, async (tx) => {
+        return
+      }
       const failure = await recordJobFailure(tx, jobId, message)
       const previousTrace = attemptTrace ?? await readQuestionBankJobTrace(jobId, tx)
       await saveJobTrace(tx, jobId, {
