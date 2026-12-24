@@ -17,7 +17,8 @@ type CampusProgram = { studyMode?:string; id: string; title: string; supervisor:
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
 type CampusCard = { sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
-export type CampusContext = { admin?: boolean; supervisor?: boolean; paidTransactions?: number; operations?: Record<string, number>; supervisedStudents?: { program: string; status: string }[]; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
+export type CampusQueueItem = { queue: string; title: string; program?: string; waitingDays: number; amount?: string }
+export type CampusContext = { admin?: boolean; supervisor?: boolean; paidTransactions?: number; operations?: Record<string, number>; operationsDetail?: CampusQueueItem[]; supervisedStudents?: { name: string; program: string; status: string; waitingDays: number; thesisDeadline?: string }[]; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
 
 const applicationLabels: Record<string, string> = {
   UPLOADING_DOCUMENTS: 'رفع المستندات', AWAITING_FEE: 'بانتظار رسوم التقديم', UNDER_REVIEW: 'قيد الدراسة',
@@ -134,17 +135,42 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
       pendingPaymentProofs: pendingProofs, verifiedWaiversAwaitingApproval: verifiedWaivers,
       activeEnrollments, submittedTheses,
     }).filter(([, value]) => value !== undefined)) as Record<string, number>
-    return { ...publicView, admin: true, paidTransactions, operations, name: user.name, programs: [] }
+    // Oldest stuck items per office queue, so the administration employee
+    // can rank real problems instead of reciting counters. Bounded lists;
+    // a failed read omits that queue rather than inventing emptiness.
+    const waitingDays = (since: Date) => Number.isFinite(since?.getTime()) ? Math.max(0, Math.floor((Date.now() - since.getTime()) / 86400000)) : 0
+    const [reviewQueue, documentsQueue, tuitionQueue, invoiceQueue, proofQueue, thesisQueue] = await Promise.all([
+      db.admissionApplication.findMany({ where: { status: 'UNDER_REVIEW' }, select: { fullName: true, program: true, createdAt: true }, orderBy: { createdAt: 'asc' }, take: 5 }).catch(() => []),
+      db.admissionApplication.findMany({ where: { status: 'DOCUMENTS_NEED_REPLACEMENT' }, select: { fullName: true, program: true, createdAt: true }, orderBy: { createdAt: 'asc' }, take: 5 }).catch(() => []),
+      db.admissionApplication.findMany({ where: { status: 'AWAITING_TUITION' }, select: { fullName: true, program: true, createdAt: true }, orderBy: { createdAt: 'asc' }, take: 5 }).catch(() => []),
+      db.payment.findMany({ where: { status: 'UNPAID', refundClaim: null }, select: { invoiceNo: true, amount: true, amountCents: true, currency: true, createdAt: true, admission: { select: { program: true } } }, orderBy: { createdAt: 'asc' }, take: 5 }).catch(() => []),
+      db.paymentProof.findMany({ where: { status: 'PENDING' }, select: { createdAt: true, payment: { select: { invoiceNo: true } } }, orderBy: { createdAt: 'asc' }, take: 5 }).catch(() => []),
+      db.thesisSubmission.findMany({ where: { status: 'SUBMITTED' }, select: { title: true, createdAt: true, admission: { select: { program: true } } }, orderBy: { createdAt: 'asc' }, take: 5 }).catch(() => []),
+    ])
+    const operationsDetail: CampusQueueItem[] = [
+      ...reviewQueue.map(r => ({ queue: 'طلبات قيد دراسة القبول', title: r.fullName, program: r.program, waitingDays: waitingDays(r.createdAt) })),
+      ...documentsQueue.map(r => ({ queue: 'مستندات مطلوب استبدالها', title: r.fullName, program: r.program, waitingDays: waitingDays(r.createdAt) })),
+      ...tuitionQueue.map(r => ({ queue: 'مقبولون بانتظار الرسوم', title: r.fullName, program: r.program, waitingDays: waitingDays(r.createdAt) })),
+      ...invoiceQueue.map(r => ({ queue: 'فواتير غير مدفوعة', title: r.invoiceNo, program: r.admission?.program, waitingDays: waitingDays(r.createdAt), amount: ((r.amountCents == null ? r.amount : r.amountCents / 100).toFixed(2) + ' ' + r.currency) })),
+      ...proofQueue.map(r => ({ queue: 'إثباتات دفع بانتظار المراجعة', title: r.payment.invoiceNo, waitingDays: waitingDays(r.createdAt) })),
+      ...thesisQueue.map(r => ({ queue: 'أبحاث مسلمة بانتظار المعالجة', title: r.title, program: r.admission?.program, waitingDays: waitingDays(r.createdAt) })),
+    ]
+    return { ...publicView, admin: true, paidTransactions, operations, operationsDetail, name: user.name, programs: [] }
   }
   if (user?.role === 'SUPERVISOR' && user.status === 'ACTIVE') {
     const supervised = await db.admissionApplication.findMany({
       where: { supervisorId: user.id, status: { notIn: ['REJECTED', 'CERTIFIED'] } },
-      select: { program: true, status: true },
-      orderBy: { createdAt: 'desc' }, take: 100,
+      select: { fullName: true, program: true, status: true, createdAt: true, thesisDeadline: true },
+      orderBy: { createdAt: 'asc' }, take: 100,
     }).catch(() => [])
     return {
       ...publicView, supervisor: true, name: user.name, programs: [],
-      supervisedStudents: supervised.map((row) => ({ program: row.program, status: applicationLabels[row.status] ?? row.status })),
+      supervisedStudents: supervised.map((row) => ({
+        name: row.fullName, program: row.program,
+        status: applicationLabels[row.status] ?? row.status,
+        waitingDays: Number.isFinite(row.createdAt?.getTime()) ? Math.max(0, Math.floor((Date.now() - row.createdAt.getTime()) / 86400000)) : 0,
+        thesisDeadline: row.thesisDeadline?.toISOString().slice(0, 10),
+      })),
     }
   }
   if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) {

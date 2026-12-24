@@ -35,7 +35,7 @@ describe('campus context isolation', () => {
           return [{id:'g1',title:'Grant',scope:'PROGRAM',coverage:'TUITION',valueMode:'PERCENT',value:2500,
             reason:'private fixture',programs:[{programId:'p1', seats:2},{programId:'other',seats:2}]}]
         }},
-        admissionApplication:{findMany:async q=>{if(q.where.supervisorId){assert.equal(q.where.supervisorId,'s1'); return [{program:'Course',status:'SUPERVISOR_ASSIGNED'}]} assert.deepEqual(q.where,{userId:'s1',email:'s1@test'}); return applications}},
+        admissionApplication:{findMany:async q=>{if(q.where.supervisorId){assert.equal(q.where.supervisorId,'s1'); return [{fullName:'Supervised QA',program:'Course',status:'SUPERVISOR_ASSIGNED',createdAt:new Date(),thesisDeadline:null}]} assert.deepEqual(q.where,{userId:'s1',email:'s1@test'}); return applications}},
         enrollment:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{id:'en1',programId:'p1',studyMode,program:{titleAr:'Course'},status:'ACTIVE',cohortMemberships:[]}, ...(busyPrograms ? [{id:'en2',programId:'p2',program:{titleAr:'Course B'},status:'ACTIVE',cohortMemberships:[]}] : [])]}},
         enrollmentSemesterState:{findMany:async q=>{
           assert.deepEqual(q.where,{semester:2,enrollmentId:{in:busyPrograms?['en1','en2']:['en1']}})
@@ -144,7 +144,7 @@ describe('campus context isolation', () => {
       actor={...student,role:'SUPERVISOR'}
       const supervisorView=await readCampusContext()
       assert.equal(supervisorView.supervisor,true)
-      assert.deepEqual(supervisorView.supervisedStudents,[{program:'Course',status:'تم تعيين مشرف'}])
+      assert.deepEqual(supervisorView.supervisedStudents,[{name:'Supervised QA',program:'Course',status:'تم تعيين مشرف',waitingDays:0,thesisDeadline:undefined}])
       actor=student
       includeFinanceFixtures = true
       const scoped = await readCampusContext()
