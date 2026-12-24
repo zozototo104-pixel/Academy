@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { admissionResultsKey, canChooseAdmissionResult } from '../../src/lib/admin-admission-list-selection'
 
 const adminView = readFileSync('src/components/aact/AdminView.tsx', 'utf8')
 const count = (needle: string) => adminView.split(needle).length - 1
@@ -20,8 +21,10 @@ describe('admissions list table (presentation-only reorganization)', () => {
   })
 
   test('clicking the student name opens the detail; back returns to the table', () => {
-    expect(adminView).toContain('const [selectedAdmissionId, setSelectedAdmissionId] = useState<string | null>(null)')
-    expect(adminView).toContain('onClick={() => setSelectedAdmissionId(a.id)}')
+    expect(adminView).toContain('useState<{ id: string | null; revision: number; recoverySelected: boolean }>({ id: null, revision: 0, recoverySelected: false })')
+    expect(adminView).toContain('const selectedAdmissionId = admissionSelection.id')
+    expect(adminView).toContain('setAdmissionSelection(previous => ({ id, revision: previous.revision + 1, recoverySelected: true }))')
+    expect(adminView).toContain('onClick={() => selectAdmissionFromCurrentResults(a.id)}')
     expect(adminView).toContain('عودة إلى القائمة')
     expect(adminView).toContain('onClick={() => setSelectedAdmissionId(null)}')
     // التفصيل يُبنى فقط من طلب كامل موجود ضمن المحمّل حاليًا.
@@ -55,8 +58,10 @@ describe('admissions list table (presentation-only reorganization)', () => {
   })
 
   test('search, filter and pager surface is untouched', () => {
-    expect(count('admissionSearch')).toBe(6)
-    expect(count('admissionStatusFilter')).toBe(5)
+    expect(adminView).toContain('search={admissionSearch}')
+    expect(adminView).toContain('if (admissionSearch.trim()) params.set(')
+    expect(adminView).toContain('status={admissionStatusFilter}')
+    expect(adminView).toContain('status: admissionStatusFilter, kind')
     expect(count('AdminPager')).toBe(5)
     expect(adminView).toContain('ابحث في طلبات الالتحاق بالاسم أو الكود أو البرنامج...')
     expect(adminView).toContain('<AdminPager page={currentAdmissionPage} pageSize={admissionPageSize} total={admissionTotal}')
@@ -73,7 +78,7 @@ describe('admissions list table (presentation-only reorganization)', () => {
     expect(count('openStudentAdmission')).toBe(3)
     // والاختيار ينتهي فعليًا إذا خرج الطلب المفتوح من البيانات المحمّلة (بحث/فلتر/صفحة) —
     // لا انبعاث للتفاصيل عند عودته للنتائج (درس مراجعة المرحلة الثانية، مطبّق هنا أيضًا).
-    expect(adminView).toContain('if (selectedAdmissionId && !admissionsLoading && !selectedAdmission) setSelectedAdmissionId(null)')
+    expect(adminView).toContain('if (selectedAdmissionId && !admissionResultsPending && !selectedAdmission) setSelectedAdmissionId(null)')
   })
 
   test('table rows carry the admission anchor so auto-scroll works in table mode', () => {
@@ -87,5 +92,57 @@ describe('admissions list table (presentation-only reorganization)', () => {
   test('highlight stays visible in table mode', () => {
     expect(adminView).toContain("highlightAdmissionId === a.id ? 'bg-[#f7edd0]/70' : ''")
     expect(adminView).toContain('scrollIntoView')
+  })
+})
+
+
+describe('admission picker results are bound to the exact request intent', () => {
+  const base = { userId: 'qa-admin', kind: 'STUDY' as const, search: 'أ', status: 'ACTIVE', page: 1, pageSize: 10, refresh: 0, revision: 1 }
+
+  test('old row disabled immediately on text change, even before the 250ms debounce or re-render', () => {
+    const aKey = admissionResultsKey(base)
+    expect(canChooseAdmissionResult(aKey, aKey, false, 1, 1)).toBe(true)
+    // The input handler increments the ref synchronously, before React
+    // commits the new query/rows. Old event closures are now false.
+    expect(canChooseAdmissionResult(aKey, aKey, false, 1, 2)).toBe(false)
+    const bKey = admissionResultsKey({ ...base, search: 'ب', revision: 2 })
+    expect(canChooseAdmissionResult(aKey, bKey, false, 2, 2)).toBe(false)
+    expect(canChooseAdmissionResult(bKey, bKey, true, 2, 2)).toBe(false)
+    expect(canChooseAdmissionResult(bKey, bKey, false, 2, 2)).toBe(true)
+  })
+
+  test('late response A, A->B->A, account, status, page and kind mismatch never unlock stale choices', () => {
+    const aKey = admissionResultsKey(base)
+    const bKey = admissionResultsKey({ ...base, search: 'ب', revision: 2 })
+    const newA = admissionResultsKey({ ...base, revision: 3 })
+    expect(canChooseAdmissionResult(aKey, bKey, false, 2, 2)).toBe(false)
+    expect(canChooseAdmissionResult(aKey, newA, false, 3, 3)).toBe(false)
+    for (const changed of [
+      { ...base, userId: 'other-admin' },
+      { ...base, kind: 'SERVICE' as const },
+      { ...base, status: 'ALL' },
+      { ...base, page: 2 },
+      { ...base, pageSize: 25 },
+      { ...base, refresh: 1 },
+    ]) expect(canChooseAdmissionResult(aKey, admissionResultsKey(changed), false, 1, 1)).toBe(false)
+    expect(canChooseAdmissionResult(newA, newA, false, 3, 3)).toBe(true)
+  })
+
+  test('the real view invalidates before setters, discards late results, gates rows and recovery; no automatic selection', () => {
+    expect(adminView).toContain('const revision = ++admissionQueryRevisionRef.current')
+    expect(adminView).toContain('invalidateAdmissionResults(); setSelectedAdmissionId(null); setAdmissionSearch(v)')
+    expect(adminView).toContain('invalidateAdmissionResults(); setSelectedAdmissionId(null); setAdmissionStatusFilter(v)')
+    expect(adminView).toContain('invalidateAdmissionResults(); setSelectedAdmissionId(null); setAdmissionPageSize(v)')
+    expect(adminView).toContain('invalidateAdmissionResults(); setSelectedAdmissionId(null); setAdmissionPage(page)')
+    expect(adminView).toContain('const isCurrentRequest = () => !cancelled && admissionQueryRevisionRef.current === requestRevision')
+    expect(adminView).toContain('if (!isCurrentRequest()) return')
+    expect(adminView).toContain('setAdmissionsLoadedKey(requestKey)')
+    expect(adminView).toContain('const admissionResultsPending = admissionsLoading || admissionsLoadedKey !== admissionRequestedKey')
+    expect(adminView).toContain('{admissionResultsPending ? (')
+    expect(adminView).toContain('selection={!admissionResultsPending && admissionSelection.recoverySelected')
+    expect(adminView).toContain('recoverySelected: false')
+    expect(adminView).toContain('recoverySelected: true')
+    expect(adminView).toContain('admissionQueryRevision, admissionQueryRevisionRef.current')
+    expect(adminView).toContain('disabled={admissionResultsPending} onClick={() => selectAdmissionFromCurrentResults(a.id)}')
   })
 })

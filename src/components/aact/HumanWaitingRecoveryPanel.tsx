@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
 
 // Confined admin surface for the documented human-waiting recovery
 // (seq2142): dry-run preview with the blocker list first, then an explicit
@@ -225,23 +225,69 @@ async function postRecovery(targetAdmissionId: string, reason: string, dry: bool
   return { ok: res.ok, parsed, data }
 }
 
-export function HumanWaitingRecoveryPanel() {
-  const [admissionId, setAdmissionId] = useState('')
+// The admin picks one exact application in the existing admissions list.
+export type HumanWaitingRecoverySelection = {
+  id: string
+  fullName: string
+  program: string
+  reference: string
+}
+
+export type HumanWaitingRecoverySession = {
+  busy: boolean
+  setBusy: Dispatch<SetStateAction<boolean>>
+  busyRef: RefObject<boolean>
+  unknownLocks: HumanWaitingUnknownLocks
+  setUnknownLocks: Dispatch<SetStateAction<HumanWaitingUnknownLocks>>
+}
+
+// The selection revision changes on every explicit selection/clear. Only
+// the form is keyed; session locks and in-flight guard live in AdminView,
+// so changing selection (even A->B->A) or tabs never unlocks an uncertain
+// request. Late responses can only update their old, unmounted form and
+// reconcile the exact admission lock; they cannot bind the new form.
+export function HumanWaitingRecoveryPanel({
+  selection,
+  selectionRevision,
+  session,
+}: {
+  selection: HumanWaitingRecoverySelection | null
+  selectionRevision: number
+  session: HumanWaitingRecoverySession
+}) {
+  return (
+    <section dir="rtl" aria-busy={session.busy} className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-right">
+      <h3 className="text-sm font-black text-[#0f2b46]">إرجاع طالب بشري فُعّل خطأ إلى انتظار الدفعة</h3>
+      <p className="mt-1 text-xs leading-6 text-slate-600">
+        معاينة جافة أولًا بلا أي تغيير، تظهر الموانع والدفعات والصفوف المحفوظة. التنفيذ لا يحذف أي صف ولا يمس الدفعات،
+        ومدة الدراسة تبدأ فقط عند إطلاق الدفعة رسميًا.
+      </p>
+      {selection ? (
+        <HumanWaitingRecoveryForm
+          key={JSON.stringify([selection.id, selectionRevision])}
+          selection={selection}
+          session={session}
+        />
+      ) : (
+        <p className="mt-3 text-sm font-bold text-[#0f2b46]">
+          ابحث بالاسم أو البرنامج أو الرقم المرجعي من قائمة طلبات الالتحاق، ثم اضغط اسم الطالب واختر الطلب الصحيح.
+        </p>
+      )}
+    </section>
+  )
+}
+
+function HumanWaitingRecoveryForm({ selection, session }: {
+  selection: HumanWaitingRecoverySelection
+  session: HumanWaitingRecoverySession
+}) {
   const [reason, setReason] = useState('')
   const [confirmHumanChoice, setConfirmHumanChoice] = useState(false)
   const [dryRun, setDryRun] = useState<HumanWaitingDryRun | null>(null)
   const [dryRunFor, setDryRunFor] = useState('')
   const [dryRunReason, setDryRunReason] = useState('')
-  const [busy, setBusy] = useState(false)
-  // Admissions whose execute outcome is uncertain, keyed by admissionId
-  // to the exact expectedEnrollmentId (seq2495/2496): execute stays
-  // blocked per admission until proof for that same admission +
-  // enrollment + FK; other admissions' previews never lift it.
-  const [unknownLocks, setUnknownLocks] = useState<HumanWaitingUnknownLocks>({})
+  const { busy, setBusy, busyRef, unknownLocks, setUnknownLocks } = session
   const [message, setMessage] = useState('')
-  // Synchronous in-flight guard: state alone cannot stop a second click
-  // landing before React re-renders the disabled button.
-  const busyRef = useRef(false)
 
   function clearPreview() {
     setDryRun(null)
@@ -281,7 +327,7 @@ export function HumanWaitingRecoveryPanel() {
 
   async function call(dry: boolean) {
     if (busyRef.current) return
-    const target = admissionId.trim()
+    const target = selection.id
     const reasonSnapshot = reason.trim()
     if (!target || reasonSnapshot.length < 8 || !confirmHumanChoice) return
     const previewSnapshot = dryRun
@@ -334,10 +380,16 @@ export function HumanWaitingRecoveryPanel() {
           setMessage('وصل رد معاينة غير صالح أو غير مرتبط بهذا المعرف؛ لم يتغير أي سجل، أعد المعاينة.')
           return
         }
+        // A read for an unresolved admission cannot bind an executable
+        // preview or claim eligibility until its original enrollment is
+        // conclusively recovered. Other admission reads cannot lift it.
+        if (isUnknownOutcomeLocked(unknownLocks, target)) {
+          const outcome = humanWaitingUnknownOutcome(preview, target, unknownLocks[target])
+          setUnknownLocks((locks) => applyUnknownOutcomeProof(locks, preview))
+          setMessage(outcome.message)
+          return
+        }
         bindPreview(preview, target, reasonSnapshot)
-        // Proof lifts at most this admission's own lock, and only for
-        // the same enrollment + FK (seq2495/2496).
-        setUnknownLocks((locks) => applyUnknownOutcomeProof(locks, preview))
         setMessage(preview.actualCompleted
           ? 'الطالب أصلًا بانتظار الدفعة مكتملًا؛ لا حاجة لأي تنفيذ.'
           : preview.eligible
@@ -369,7 +421,7 @@ export function HumanWaitingRecoveryPanel() {
     }
   }
 
-  const target = admissionId.trim()
+  const target = selection.id
   const canPreview = target.length > 0 && reason.trim().length >= 8 && confirmHumanChoice && !busy
   const canExecute = canPreview && !isUnknownOutcomeLocked(unknownLocks, target)
     && dryRun?.eligible === true && !dryRun.actualCompleted
@@ -378,20 +430,14 @@ export function HumanWaitingRecoveryPanel() {
     && (dryRun.admissionEnrollmentLink === null || dryRun.admissionEnrollmentLink === target)
 
   return (
-    <section dir="rtl" aria-busy={busy} className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-right">
-      <h3 className="text-sm font-black text-[#0f2b46]">إرجاع طالب بشري فُعّل خطأ إلى انتظار الدفعة</h3>
-      <p className="mt-1 text-xs leading-6 text-slate-600">
-        معاينة جافة أولًا بلا أي تغيير، تظهر الموانع والدفعات والصفوف المحفوظة. التنفيذ لا يحذف أي صف ولا يمس الدفعات،
-        ومدة الدراسة تبدأ فقط عند إطلاق الدفعة رسميًا.
-      </p>
-      <div className="mt-3 grid gap-2 sm:grid-cols-2">
-        <input
-          value={admissionId}
-          disabled={busy}
-          onChange={(e) => { setAdmissionId(e.target.value); clearPreview(); setMessage('') }}
-          placeholder="معرف طلب الالتحاق"
-          className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm disabled:opacity-50"
-        />
+    <>
+      <div className="mt-3 rounded-xl border border-amber-200 bg-white p-3 text-xs leading-6 text-slate-700" aria-label="طلب الالتحاق المختار">
+        <p className="font-black text-[#0f2b46]">الطالب: {selection.fullName}</p>
+        <p>البرنامج: {selection.program}</p>
+        <p>الرقم المرجعي: <span dir="ltr" className="font-mono font-bold">{selection.reference}</span></p>
+        <p className="text-slate-500">لتغيير الطلب، عد إلى القائمة واختر الطلب الآخر.</p>
+      </div>
+      <div className="mt-3 grid gap-2">
         <input
           value={reason}
           disabled={busy}
@@ -437,6 +483,6 @@ export function HumanWaitingRecoveryPanel() {
           تنفيذ الإرجاع للانتظار
         </button>
       </div>
-    </section>
+    </>
   )
 }
