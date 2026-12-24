@@ -15,8 +15,11 @@ export type HumanWaitingRecoveryActivity = {
   refundRequests: number
   semesterApprovals: number
   extensionRequests: number
+  intentDecisions: number
+  withdrawnDecisions: number
   raisedDecisions: number
   decidedDecisions: number
+  nonNoneDecisions: number
   closedSemesterStates: number
   semesterResults: number
   readyGraduationRequests: number
@@ -76,8 +79,17 @@ export function assessHumanWaitingRecovery(input: HumanWaitingRecoveryInput): st
   if (activity.refundRequests > 0) issues.push('REFUND_REQUEST_EXISTS')
   if (activity.semesterApprovals > 0) issues.push('SEMESTER_DECISION_EXISTS')
   if (activity.extensionRequests > 0) issues.push('EXTENSION_DECISION_EXISTS')
+  // Automatic recovery is NONE-only (seq2150): INTENT/WITHDRAWN may already
+  // be a prior academic decision, so any non-NONE decision needs special
+  // manual review, never an automated rewind.
+  if (activity.intentDecisions > 0) issues.push('INTENT_SEMESTER_DECISION_EXISTS')
+  if (activity.withdrawnDecisions > 0) issues.push('WITHDRAWN_SEMESTER_DECISION_EXISTS')
   if (activity.raisedDecisions > 0) issues.push('RAISED_SEMESTER_DECISION_EXISTS')
   if (activity.decidedDecisions > 0) issues.push('DECIDED_SEMESTER_DECISION_EXISTS')
+  if (activity.nonNoneDecisions > activity.intentDecisions + activity.withdrawnDecisions
+    + activity.raisedDecisions + activity.decidedDecisions) {
+    issues.push('NON_NONE_SEMESTER_DECISION_EXISTS')
+  }
   if (activity.closedSemesterStates > 0) issues.push('CLOSED_SEMESTER_STATE_EXISTS')
   if (activity.semesterResults > 0) issues.push('SEMESTER_RESULT_EXISTS')
   if (activity.readyGraduationRequests > 0) issues.push('GRADUATION_REQUEST_READY')
@@ -162,6 +174,10 @@ export async function recoverHumanWaitingEnrollment(
       tx.enrollmentSemesterState.findMany({ where: { enrollmentId: enrollment.id }, orderBy: { semester: 'asc' } }),
       tx.semesterDecision.findMany({ where: { enrollmentId: enrollment.id }, orderBy: { semester: 'asc' } }),
     ])
+    // Both dry-run and confirmation reach here only after the Admission and
+    // Enrollment NOWAIT locks above, and every blocker is re-read and
+    // re-checked under those locks; a conflict throws before any write, so
+    // zero deletes, zero notifications, zero partial writes.
     const issues = assessHumanWaitingRecovery({
       admissionStatus: admission.status,
       studyModeChoice: admission.studyModeChoice,
@@ -245,9 +261,10 @@ export async function recoverHumanWaitingEnrollment(
     // minted by the wrongful activation are SUSPENDED in place with every
     // original date kept on the row and snapshotted in full in the audit;
     // launch recomputes only those empty windows from academicStartedAt.
-    // Non-RAISED decisions (NONE/INTENT/WITHDRAWN) stay untouched as the
-    // student's preserved record; RAISED/DECIDED, closed states, results,
-    // approvals and extensions already blocked recovery above.
+    // Only NONE decisions reach here (seq2150): INTENT/WITHDRAWN/RAISED/
+    // DECIDED, closed states, results, approvals and extensions already
+    // blocked recovery above for special manual review. NONE rows stay
+    // untouched as the student's preserved record.
     const suspendedStates = semesterStates.filter((state) => state.status === 'OPEN')
     for (const state of suspendedStates) {
       await tx.enrollmentSemesterState.update({
@@ -315,7 +332,8 @@ async function readActivity(
 ): Promise<HumanWaitingRecoveryActivity> {
   const [unitExamAttempts, programExamAttempts, assignmentSubmissions, lectureAttendance,
     thesisSubmissions, certificates, cohortMemberships,
-    refundRequests, semesterApprovals, extensionRequests, raisedDecisions, decidedDecisions,
+    refundRequests, semesterApprovals, extensionRequests, intentDecisions, withdrawnDecisions,
+    raisedDecisions, decidedDecisions, nonNoneDecisions,
     closedSemesterStates, semesterResults, readyGraduationRequests] = await Promise.all([
     tx.examAttempt.count({ where: { userId, exam: { unit: { programId } } } }),
     tx.programExamAttempt.count({ where: { userId, exam: { programId } } }),
@@ -327,8 +345,11 @@ async function readActivity(
     tx.learningCohortRefundRequest.count({ where: { OR: [{ enrollmentId }, { admissionId }] } }),
     tx.semesterResultApproval.count({ where: { enrollmentId } }),
     tx.programExtensionRequest.count({ where: { enrollmentId } }),
+    tx.semesterDecision.count({ where: { enrollmentId, status: 'INTENT' } }),
+    tx.semesterDecision.count({ where: { enrollmentId, status: 'WITHDRAWN' } }),
     tx.semesterDecision.count({ where: { enrollmentId, status: 'RAISED' } }),
     tx.semesterDecision.count({ where: { enrollmentId, status: 'DECIDED' } }),
+    tx.semesterDecision.count({ where: { enrollmentId, status: { not: 'NONE' } } }),
     tx.enrollmentSemesterState.count({ where: { enrollmentId, status: 'CLOSED' } }),
     tx.enrollmentSemesterState.count({ where: { enrollmentId, OR: [{ result: { not: null } }, { approvedScore: { not: null } }, { closedAt: { not: null } }] } }),
     tx.graduationRequest.count({ where: { enrollmentId, OR: [{ ready: true }, { status: 'ISSUED' }] } }),
@@ -336,7 +357,8 @@ async function readActivity(
   return {
     unitExamAttempts, programExamAttempts, assignmentSubmissions, lectureAttendance,
     thesisSubmissions, certificates, cohortMemberships,
-    refundRequests, semesterApprovals, extensionRequests, raisedDecisions, decidedDecisions,
+    refundRequests, semesterApprovals, extensionRequests, intentDecisions, withdrawnDecisions,
+    raisedDecisions, decidedDecisions, nonNoneDecisions,
     closedSemesterStates, semesterResults, readyGraduationRequests,
   }
 }

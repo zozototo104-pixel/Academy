@@ -24,7 +24,7 @@ const clean: HumanWaitingRecoveryInput = {
   activity: {
     unitExamAttempts: 0, programExamAttempts: 0, assignmentSubmissions: 0,
     lectureAttendance: 0, thesisSubmissions: 0, certificates: 0, cohortMemberships: 0,
-    refundRequests: 0, semesterApprovals: 0, extensionRequests: 0, raisedDecisions: 0, decidedDecisions: 0, closedSemesterStates: 0, semesterResults: 0, readyGraduationRequests: 0,
+    refundRequests: 0, semesterApprovals: 0, extensionRequests: 0, intentDecisions: 0, withdrawnDecisions: 0, raisedDecisions: 0, decidedDecisions: 0, nonNoneDecisions: 0, closedSemesterStates: 0, semesterResults: 0, readyGraduationRequests: 0,
   },
 }
 
@@ -70,7 +70,7 @@ function fakeClient() {
       { id: 'st2', enrollmentId: 'enr1', semester: 2, status: 'OPEN', openedAt: new Date('2027-02-02'), submissionDeadline: new Date('2027-04-01'), nextSemesterStartsAt: null, closedAt: null, result: null, approvedScore: null, createdAt: new Date('2026-12-24'), updatedAt: new Date('2026-12-24') },
     ] as any[],
     semesterDecisions: [
-      { id: 'dec1', enrollmentId: 'enr1', semester: 1, intent: 'CONTINUE', status: 'INTENT', raiseSource: null, intentAt: new Date('2026-12-24'), raisedAt: null, withdrawnAt: null, decidedAt: null, scoreAtIntent: null, scoreAtRaise: null, createdAt: new Date('2026-12-24'), updatedAt: new Date('2026-12-24') },
+      { id: 'dec1', enrollmentId: 'enr1', semester: 1, intent: null, status: 'NONE', raiseSource: null, intentAt: null, raisedAt: null, withdrawnAt: null, decidedAt: null, scoreAtIntent: null, scoreAtRaise: null, createdAt: new Date('2026-12-24'), updatedAt: new Date('2026-12-24') },
     ] as any[],
   }
   const tx: any = {
@@ -96,7 +96,7 @@ function fakeClient() {
     semesterResultApproval: { count: async () => 0 },
     programExtensionRequest: { count: async () => 0 },
     semesterDecision: {
-      count: async ({ where }: any) => state.semesterDecisions.filter((d) => d.status === where.status).length,
+      count: async ({ where }: any) => state.semesterDecisions.filter((d) => typeof where.status === 'string' ? d.status === where.status : d.status !== where.status.not).length,
       findMany: async () => state.semesterDecisions,
     },
     graduationRequest: { count: async () => 0 },
@@ -255,7 +255,7 @@ test('recovery preserves every original row: windows suspended, decisions untouc
   expect(details.suspendedSemesterStates.map((st: any) => st.id)).toEqual(['st1', 'st2'])
   expect(details.suspendedSemesterStates[0].submissionDeadline).toContain('2027-02-01')
   expect(details.preservedSemesterDecisions).toHaveLength(1)
-  expect(details.preservedSemesterDecisions[0].intent).toBe('CONTINUE')
+  expect(details.preservedSemesterDecisions[0].status).toBe('NONE')
   expect(details.staleSemesterStatesRemoved).toBeUndefined()
   expect(details.staleDecisionsRemoved).toBeUndefined()
 })
@@ -264,4 +264,48 @@ test('decided decision, closed state or semester result blocks recovery and laun
   expect(assessHumanWaitingRecovery({ ...clean, activity: { ...clean.activity, decidedDecisions: 1 } })).toContain('DECIDED_SEMESTER_DECISION_EXISTS')
   expect(assessHumanWaitingRecovery({ ...clean, activity: { ...clean.activity, closedSemesterStates: 1 } })).toContain('CLOSED_SEMESTER_STATE_EXISTS')
   expect(assessHumanWaitingRecovery({ ...clean, activity: { ...clean.activity, semesterResults: 1 } })).toContain('SEMESTER_RESULT_EXISTS')
+})
+
+
+test('automatic recovery is NONE-only: INTENT/WITHDRAWN/RAISED/DECIDED block dry-run and confirm with zero writes', async () => {
+  for (const status of ['INTENT', 'WITHDRAWN', 'RAISED', 'DECIDED']) {
+    const { state, client } = fakeClient()
+    state.semesterDecisions[0].status = status
+    const dry = await recoverHumanWaitingEnrollment(client, {
+      admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' },
+      reason: 'فحص جاف قبل إرجاع التسجيل للانتظار', dryRun: true,
+    }) as any
+    expect(dry.eligible).toBe(false)
+    expect(dry.issues).toContain(`${status}_SEMESTER_DECISION_EXISTS`)
+    await expect(recoverHumanWaitingEnrollment(client, {
+      admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' },
+      reason: 'اختار الدراسة البشرية وفُعّل خطأ قبل تجهيز الدفعة',
+    })).rejects.toMatchObject({ status: 409, issues: expect.arrayContaining([`${status}_SEMESTER_DECISION_EXISTS`]) })
+    // Zero deletes, zero notifications, zero partial writes.
+    expect(state.enrollment.status).toBe('ACTIVE')
+    expect(state.admission.status).toBe('SUPERVISOR_ASSIGNED')
+    expect(state.semesterStates.every((st) => st.status === 'OPEN')).toBe(true)
+    expect(state.semesterDecisions).toHaveLength(1)
+    expect(state.audits).toHaveLength(0)
+    expect(state.notifications).toHaveLength(0)
+    expect(state.waitingCreated).toBe(0)
+  }
+})
+
+test('confirmation re-checks blockers under lock: decision appearing after dry-run stops all writes', async () => {
+  const { state, client } = fakeClient()
+  const dry = await recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' },
+    reason: 'فحص جاف قبل إرجاع التسجيل للانتظار', dryRun: true,
+  }) as any
+  expect(dry.eligible).toBe(true)
+  state.semesterDecisions[0].status = 'INTENT'
+  await expect(recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' },
+    reason: 'اختار الدراسة البشرية وفُعّل خطأ قبل تجهيز الدفعة',
+  })).rejects.toMatchObject({ status: 409, issues: expect.arrayContaining(['INTENT_SEMESTER_DECISION_EXISTS']) })
+  expect(state.enrollment.status).toBe('ACTIVE')
+  expect(state.audits).toHaveLength(0)
+  expect(state.notifications).toHaveLength(0)
+  expect(state.waitingCreated).toBe(0)
 })

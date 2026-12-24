@@ -99,7 +99,13 @@ export function HumanWaitingRecoveryPanel() {
             <>
               <p className="font-bold text-red-700">الموانع:</p>
               <ul className="list-disc pr-5">
-                {dryRun.issues.map((issue) => <li key={issue}>{issue}</li>)}
+                {dryRun.issues.map((issue) => (
+                  <li key={issue}>
+                    {issue.includes('_SEMESTER_DECISION_EXISTS')
+                      ? 'يوجد قرار فصل سابق؛ الإرجاع الآلي لحالات NONE فقط ويحتاج مراجعة خاصة'
+                      : issue}
+                  </li>
+                ))}
               </ul>
             </>
           )}
