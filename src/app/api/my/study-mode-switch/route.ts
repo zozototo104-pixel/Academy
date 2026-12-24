@@ -6,7 +6,8 @@ import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaid
 import { activateSameWaitingEnrollmentForAi, finalizeAdmissionAfterSettlement, initializeAcademicEnrollment } from '@/lib/settle-payment'
 import { STUDENT_STUDY_MODES, studyModeLabelAr } from '@/lib/study-mode-choice'
 import { readLegacyStudyChoiceAdmissions, waitingFinanceReady } from '@/lib/learning-waiting-registration'
-import { inferTotalTuition, TUITION_PAYMENT_SELECT } from '@/lib/tuition-installments'
+import { inferTotalTuition } from '@/lib/tuition-installments'
+import { readExplicitAdmissionLedger, ExplicitLedgerIdentityError } from '@/lib/explicit-admission-ledger'
 
 export const dynamic = 'force-dynamic'
 
@@ -340,8 +341,23 @@ export async function POST(req: NextRequest) {
           let activated = false
           let finalStatus = app.status
           if (app.status === 'AWAITING_TUITION') {
-            const [payments, appeal, program] = await Promise.all([
-              tx.payment.findMany({ where: { admissionId: app.id }, select: TUITION_PAYMENT_SELECT }),
+            // seq2289/2292: explicit ledger read under the admission +
+            // enrollment locks above; a different-identity payment aborts
+            // the switch with the choice unchanged.
+            let payments
+            try {
+              payments = await readExplicitAdmissionLedger(tx, {
+                admissionId: app.id, enrollmentId: existingEnrollment?.id ?? null,
+              })
+            } catch (error) {
+              if (error instanceof ExplicitLedgerIdentityError) {
+                throw new SwitchError(
+                  'تعذر إثبات هوية الدفعات المرتبطة بهذا الطلب؛ لم يتغير اختيارك.',
+                  409, 'PAYMENT_IDENTITY_CONFLICT')
+              }
+              throw error
+            }
+            const [appeal, program] = await Promise.all([
               tx.tuitionInstallmentAppeal.findFirst({
                 where: { admissionId: app.id, status: { in: ['PENDING', 'APPROVED'] } },
                 orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],

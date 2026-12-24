@@ -26,6 +26,7 @@ import {
   verifiedPaidTuitionCents,
   type TransferBlockReason,
 } from '@/lib/learning-cohort-finance-rules'
+import { resolveEnrollmentTuitionOrigin } from '@/lib/tuition-installments'
 
 const transferBlockMessages: Record<TransferBlockReason, string> = {
   TARGET_ALREADY_STARTED: 'الدفعة المستهدفة بدأت دراستها؛ النقل قبل فتح الدفعة فقط',
@@ -769,7 +770,7 @@ export async function PATCH(req: NextRequest) {
               }))
           if (!linkedHistorically) throw new CohortError('حجز الانتظار غير مرتبط بهذه الدفعة', 404)
           const enrollments = await tx.enrollment.findMany({
-            where: { userId: waitingRecord.userId, programId: cohort.programId, status: { not: 'PENDING_PAYMENT' } },
+            where: { userId: waitingRecord.userId, programId: cohort.programId },
             select: { id: true, status: true, admissionId: true, academicStartedAt: true },
           })
           // seq2281: the waiting record was never activated (checked
@@ -778,7 +779,24 @@ export async function PATCH(req: NextRequest) {
           // released does not turn a correct refund into a 409.
           const exactHeld = enrollments.length === 1
             && exactHeldWaiting(enrollments[0], waitingRecord.admissionId)
-          if (enrollments.length && !exactHeld) throw new CohortError(refundAfterStudyError, 409)
+          // seq2289: a legacy PENDING_PAYMENT row with no FK is preserved
+          // ONLY on origin proof (resolveEnrollmentTuitionOrigin) matching
+          // this waiting record; expectedEnrollmentId is never passed for
+          // it, so the finance read cannot invent a new link. It is passed
+          // only for an exact-held WAITING row or an explicit FK match.
+          const legacyPending = enrollments.length === 1 && enrollments[0].status === 'PENDING_PAYMENT'
+            && !enrollments[0].admissionId && !enrollments[0].academicStartedAt
+          if (enrollments.length && !exactHeld && !legacyPending) throw new CohortError(refundAfterStudyError, 409)
+          if (legacyPending) {
+            let originAdmissionId: string | null = null
+            try {
+              const origin = await resolveEnrollmentTuitionOrigin(tx, {
+                userId: waitingRecord.userId, programId: cohort.programId, enrollmentId: enrollments[0].id,
+              })
+              originAdmissionId = origin.admission?.id ?? null
+            } catch { originAdmissionId = null }
+            if (originAdmissionId !== waitingRecord.admissionId) throw new CohortError(refundAfterStudyError, 409)
+          }
           if (exactHeld) resolvedEnrollmentId = enrollments[0].id
           // seq2255/2261: refund-path financial READ only, after historical
           // cohort link + owner/admission + no-activation verification
@@ -835,9 +853,27 @@ export async function PATCH(req: NextRequest) {
             if (waitingRecord.userId !== memberEnrollment.userId
               || waitingRecord.programId !== cohort.programId || waitingRecord.activatedAt)
               throw new CohortError(refundAfterStudyError, 409)
+            // seq2289: expectedEnrollmentId only for exact-held WAITING or
+            // an explicit FK match; a legacy PENDING row without FK needs
+            // origin proof against this waiting record and passes null.
+            const provenEnrollmentId = exactHeldWaiting(memberEnrollment, waitingRecord.admissionId)
+              || memberEnrollment.admissionId === waitingRecord.admissionId
+              ? resolvedEnrollmentId : null
+            if (!provenEnrollmentId) {
+              if (memberEnrollment.status !== 'PENDING_PAYMENT' || memberEnrollment.admissionId
+                || memberEnrollment.academicStartedAt) throw new CohortError(refundAfterStudyError, 409)
+              let originAdmissionId: string | null = null
+              try {
+                const origin = await resolveEnrollmentTuitionOrigin(tx, {
+                  userId: memberEnrollment.userId, programId: cohort.programId, enrollmentId: memberEnrollment.id,
+                })
+                originAdmissionId = origin.admission?.id ?? null
+              } catch { originAdmissionId = null }
+              if (originAdmissionId !== waitingRecord.admissionId) throw new CohortError(refundAfterStudyError, 409)
+            }
             const waitingFinance = await readAdmissionFinance(tx, {
               admissionId: waitingRecord.admissionId, userId: memberEnrollment.userId,
-              programId: cohort.programId, expectedEnrollmentId: resolvedEnrollmentId,
+              programId: cohort.programId, expectedEnrollmentId: provenEnrollmentId,
               allowReleasedWaiting: true,
             })
             if (!waitingFinance) throw new CohortError('طلب القبول غير موجود', 404)
