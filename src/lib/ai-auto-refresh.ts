@@ -18,6 +18,7 @@
 // so tests run them with an in-memory store and stubbed fetch.
 import { db } from '@/lib/db'
 import { dbConnectionErrorCode } from '@/lib/db-connection-errors'
+import { AI_PROVIDER_COST_POLICIES_KEY, parseProviderCostPolicies, providerCostDecision, reconcileProviderCostExclusion } from '@/lib/ai-provider-cost-policy'
 import { failureState, loadVerdicts, readinessKey, saveVerdict, verdict } from './ai-auto-readiness'
 import {
   AUTO_PURPOSES,
@@ -407,7 +408,7 @@ export function mergeProviderRanking(previous: AutoCandidate[], provider: string
   return combined
 }
 
-const AUTO_COST_KEYS = ['AI_PAID_USAGE_MODE', 'AI_PROVIDER_TIERS', 'AI_PROVIDER_TIER_OPENAI_COMPAT', 'AI_PAID_MODELS']
+const AUTO_COST_KEYS = ['AI_PAID_USAGE_MODE', 'AI_PROVIDER_TIERS', 'AI_PROVIDER_TIER_OPENAI_COMPAT', 'AI_PAID_MODELS', AI_PROVIDER_COST_POLICIES_KEY]
 
 function refreshCostPolicy(rows: Record<string, string>, provider: string) {
   const value = (key: string) => rows[key] || process.env[key] || ''
@@ -435,7 +436,9 @@ async function computeAndPersistRankings(args: {
   ])
   const rows = await store.read([...rankingKeys, ...statsKeys, ...AUTO_COST_KEYS])
   const policy = refreshCostPolicy(rows, provider)
-  const allowPaid = ['last_resort', 'critical_first'].includes(String(rows.AI_PAID_USAGE_MODE || process.env.AI_PAID_USAGE_MODE || '').toLowerCase())
+  const paidModeRaw = String(rows.AI_PAID_USAGE_MODE || process.env.AI_PAID_USAGE_MODE || '').toLowerCase()
+  const paidMode = paidModeRaw === 'last_resort' || paidModeRaw === 'critical_first' ? paidModeRaw : 'off'
+  const costPolicies = parseProviderCostPolicies(rows[AI_PROVIDER_COST_POLICIES_KEY] || process.env[AI_PROVIDER_COST_POLICIES_KEY])
   for (const purpose of AUTO_PURPOSES) {
     const ranked = rankModelsForTask(models.map((model) => {
       const global = parseRecord(rows[`AI_MODEL_STATS:${provider}:${model}`])
@@ -472,9 +475,13 @@ async function computeAndPersistRankings(args: {
         capability,
         quotaState: { noBalance, rate429Count: health.status === 429 ? 1 : 0 },
         contextNeededTokens: purpose === 'LONG_CONTEXT' ? 64_000 : undefined,
-        costState: { costTier, allowPaid },
+        costState: { costTier, allowPaid: providerCostDecision(costPolicies, provider, costTier, paidMode).allowed },
       }
-    }))
+    })).map(candidate => {
+      const decision = providerCostDecision(costPolicies, provider, candidate.costTier || 'unknown', paidMode)
+      const excludedReason = reconcileProviderCostExclusion(candidate.excludedReason, decision)
+      return { ...candidate, excludedReason, ...(excludedReason ? { score: 0 } : {}) }
+    })
     const key = autoRankingKey(purpose)
     const fresh = buildAutoRankingPayload({ purpose, ranked, computedAtMs: nowMs }).candidates as AutoCandidate[]
     const combined = mergeProviderRanking(parseAutoRanking(rows[key]), provider, fresh)

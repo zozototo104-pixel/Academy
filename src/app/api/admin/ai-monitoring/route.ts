@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { READINESS_PREFIX, readinessKey, readVerdict, type Readiness } from '@/lib/ai-auto-readiness'
 import { requireAdmin } from '@/lib/auth'
+import { AI_PROVIDER_COST_POLICIES_KEY, parseProviderCostPolicies, providerCostDecision, reconcileProviderCostExclusion } from '@/lib/ai-provider-cost-policy'
 import {
   AUTO_LAST_SUCCESS_PREFIX,
   autoCostTier,
@@ -190,7 +191,7 @@ export async function GET() {
       db.setting.findUnique({ where: { key: AI_AUTO_LAST_REFRESH_KEY } }),
       db.setting.findUnique({ where: { key: AI_AUTO_MODE_TRANSITIONS_KEY } }),
       db.setting.findUnique({ where: { key: 'AI_PROVIDER_TIERS' } }),
-      db.setting.findMany({ where: { key: { in: ['AI_PAID_MODELS', 'AI_PAID_USAGE_MODE', 'AI_PROVIDER_TIER_OPENAI_COMPAT'] } } }),
+      db.setting.findMany({ where: { key: { in: ['AI_PAID_MODELS', 'AI_PAID_USAGE_MODE', 'AI_PROVIDER_TIER_OPENAI_COMPAT', AI_PROVIDER_COST_POLICIES_KEY] } } }),
       db.setting.findMany({ where: { key: { startsWith: AUTO_LAST_SUCCESS_PREFIX } } }),
       db.setting.findMany({ where: { key: { startsWith: READINESS_PREFIX } } }),
       db.setting.findMany({ where: { key: { startsWith: 'AI_AUTO_RANKING:' } } }),
@@ -230,7 +231,9 @@ export async function GET() {
     const setting = (key: string) => policy.get(key) || process.env[key] || ''
     const paid = new Set(setting('AI_PAID_MODELS').toLowerCase().split(/[\n,]+/).map(item => item.trim()))
     const mode = setting('AI_PAID_USAGE_MODE').toLowerCase()
-    const order = autoTierOrder(mode === 'last_resort' || mode === 'critical_first' ? mode : 'off', false)
+    const paidMode = mode === 'last_resort' || mode === 'critical_first' ? mode : 'off'
+    const costPolicies = parseProviderCostPolicies(setting(AI_PROVIDER_COST_POLICIES_KEY))
+    const order = autoTierOrder(paidMode, false)
     const successes = new Map(successRows.map(row => [row.key, String(row.value || '')] as const))
     const readinessRawByKey = new Map(readinessRows.map(row => [row.key, row.value || ''] as const))
     const rankingByKey = new Map<string, string>(rankingRows.map((row) => [row.key, String(row.value || '')]))
@@ -250,7 +253,10 @@ export async function GET() {
       let nextRetry = Infinity
       const pool = payload.candidates.map(candidate => {
         const costTier = autoCostTier(candidate, tiers[candidate.provider], paid, setting('AI_PROVIDER_TIER_OPENAI_COMPAT'))
-        const excludedReason = candidate.excludedReason || (!order.includes(costTier) ? 'PAID_BLOCKED' : undefined)
+        const decision = providerCostDecision(costPolicies, candidate.provider, costTier, paidMode)
+        // A stored ranking is not authorization. Apply the current policy in
+        // the same way as the execution gate, without probing any provider.
+        const excludedReason = reconcileProviderCostExclusion(candidate.excludedReason, decision)
         const keyScope = keyScopeByProvider.get(candidate.provider)
         const readiness = readVerdict(readinessRawByKey.get(readinessKey(candidate)), Date.now(), keyScope)
         const blocked = readiness && readiness.state !== 'READY' ? readiness : undefined
@@ -290,6 +296,7 @@ export async function GET() {
     })
     return NextResponse.json({
       mode: { auto, value: auto ? '1' : '0' },
+      costPolicy: { mode: costPolicies.mode, paidMode },
       rankings,
       noQualifiedModel: noQualifiedModelFromPendingRows(pendingRows),
       health,

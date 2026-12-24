@@ -610,6 +610,24 @@ test('background rotation excludes priced models and retains the catalog beyond 
   expect(ranking.find(c => c.model === 'paid')?.costTier).toBe('paid')
 })
 
+test('refresh stores current explicit cost eligibility without calling denied or unknown models', async () => {
+  const backing = new Map<string, string>([['AI_PAID_USAGE_MODE', 'last_resort'], ['AI_PROVIDER_COST_POLICIES', '{}']])
+  const models = ['paid-model', 'free-model', 'unknown-model']
+  let called: string[] = []
+  await autoRefresh.runAutoRefresh({
+    store: makeStore(backing), providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 3,
+    discover: async () => ({ provider: 'ZAI', models, discoveryOk: true }),
+    capabilitiesForProvider: async () => ({ 'paid-model': { costTier: 'paid' as const }, 'free-model': { costTier: 'free' as const } }),
+    callModel: async (input) => { called = [...called, input.model]; return { ok: true, text: '{"probe":true,"value":42}' } },
+    probeKinds: ['json'], rankAfterRefresh: true,
+  })
+  expect(called).toEqual(['free-model'])
+  const ranking = autoMode.parseAutoRanking(backing.get('AI_AUTO_RANKING:CHAT'))
+  expect(ranking.find(c => c.model === 'free-model')?.excludedReason).toBeUndefined()
+  expect(ranking.find(c => c.model === 'paid-model')?.excludedReason).toBe('PROVIDER_PAID_NOT_ALLOWED')
+  expect(ranking.find(c => c.model === 'unknown-model')?.excludedReason).toBe('PROVIDER_PAID_NOT_ALLOWED')
+})
+
 test('automatic discovery can use unmarked text models on a configured free account without broadening manual discovery', async () => {
   values.set('AI_AUTO_MODE_ENABLED', '1')
   values.set('AI_PROVIDER_TIERS', 'ZAI:FREE')

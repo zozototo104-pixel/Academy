@@ -8,6 +8,8 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
 import { Loader2, RefreshCw } from 'lucide-react'
+import { providerCostReasonLabel } from '@/lib/ai-provider-cost-policy'
+import { AdminAiCostPolicy } from './AdminAiCostPolicy'
 
 // Step 8 — monitoring dashboard for auto AI provider/model management.
 // Arabic RTL. Reads ONLY from GET /api/admin/ai-monitoring (which makes
@@ -80,6 +82,7 @@ type NoModelPendingEvent = {
 }
 type MonitoringData = {
   mode: { auto: boolean; value: string }
+  costPolicy?: { mode: 'legacy' | 'explicit'; paidMode: string }
   rankings: MonitoringRanking[]
   // Decision 3 (Haris 2026-11-24): null when nothing is pending.
   noQualifiedModel: {
@@ -92,7 +95,7 @@ type MonitoringData = {
   } | null
   health: { provider: string; model: string; status: string; purposeScores?: Record<string, number> }[]
   routerState: { provider: string; type: string; model?: string | null; keyIndex?: number | null; until?: string | null; reason?: string | null }[]
-  diagnostics: { activeProvider?: string | null; selectedProvider?: string; policy?: string; message?: string } | null
+  diagnostics: { activeProvider?: string | null; selectedProvider?: string; policy?: string; message?: string; manualPath?: { enabled: boolean; savedOrder: string[]; generalProviderOrder: string[] } } | null
   lastRefresh: { lastProvider?: string; lastRunAt?: number; results?: Record<string, { discoveryOk: boolean; models: number; at: number; lastError?: string }> }
   lastCapabilityCheck: { at: string; providers: { provider: string; probedAt: string }[] } | null
   transitions: Transition[]
@@ -297,6 +300,13 @@ export function AdminAiMonitoring() {
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> تحديث
         </Button>
       </div>
+      <AdminAiCostPolicy onSaved={load} />
+      {data?.diagnostics?.manualPath && <Card><CardContent className="space-y-1 py-3 text-xs text-slate-700">
+        <p className="font-black">الترتيب المهيأ (لا يضمن ترتيب المحاولة الفعلية)</p>
+        <p>ترتيب الاحتياط اليدوي: {data.diagnostics.manualPath.enabled ? 'مفعّل' : 'محفوظ لكنه متوقف'} — <bdi dir="ltr">{data.diagnostics.manualPath.savedOrder.join(' → ') || '—'}</bdi></p>
+        <p>المسار العام الذي تحسبه السياسة اليدوية: <bdi dir="ltr">{data.diagnostics.manualPath.generalProviderOrder.join(' → ') || '—'}</bdi></p>
+        <p className="text-[11px] text-slate-500">قد يختلف ترتيب محاولة كل مهمة بحسب النموذج المختار والأذونات والمفاتيح والجاهزية والميزانية.</p>
+      </CardContent></Card>}
 
       {data?.noQualifiedModel && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-800">
@@ -364,7 +374,7 @@ export function AdminAiMonitoring() {
               </p>
               {ranking.top ? (
                 <p className="text-xs font-bold text-emerald-700">
-                  المرشح للطلب العادي: {ranking.top.provider}:{ranking.top.model}
+                  مرشح الترتيب المحفوظ: {ranking.top.provider}:{ranking.top.model}
                   {typeof ranking.top.score === 'number' ? ` — النتيجة ${ranking.top.score}` : ''}
                 </p>
               ) : (
@@ -380,7 +390,7 @@ export function AdminAiMonitoring() {
                   <p>{ranking.lastSuccess.reason === 'fallback' ? 'نجح البديل بعد تعثر محاولة سابقة' : ranking.lastSuccess.reason === 'sticky' ? 'استمر مع نموذج نجح سابقًا' : 'نجح من المحاولة الأولى'} · عدد المحاولات {ranking.lastSuccess.attempts}</p>
                 </div>
               )}
-              <p className="text-[11px] text-slate-500">الأولوية للنموذج الذي نجح مؤخرًا في المهمة، حتى لو كانت تكلفته غير معروفة. تبقى سياسة المدفوع سارية. المؤهلون حسب الترتيب المحفوظ {ranking.candidates.filter(c => !c.excludedReason).length} من {ranking.candidates.length}. قد يتغير الاختيار حسب التوفر والميزانية وسياسة المهام الحرجة.</p>
+              <p className="text-[11px] text-slate-500">هذه قائمة ترتيب مهيأة وليست وعدًا بترتيب المحاولة. المؤهلون حسب القائمة {ranking.candidates.filter(c => !c.excludedReason).length} من {ranking.candidates.length}؛ الاختيار الفعلي يعتمد على التوفر والميزانية والإذن وملاءمة المهمة.</p>
               {ranking.candidates.length === 0 ? (
                 <p className="text-[11px] text-slate-400">لا توجد قائمة ترتيب محفوظة لهذه المهمة بعد.</p>
               ) : (
@@ -394,7 +404,7 @@ export function AdminAiMonitoring() {
                           {costBadge(candidate)}
                           {typeof candidate.score === 'number' && <Badge className="bg-slate-100 text-slate-600">{candidate.score}</Badge>}
                           {candidate.excludedReason
-                            ? candidate.excludedReason === candidate.readiness?.state ? null : <Badge className="bg-rose-50 text-rose-700">مستبعد: {candidate.excludedReason}</Badge>
+                            ? candidate.excludedReason === candidate.readiness?.state ? null : <Badge className="bg-rose-50 text-rose-700">مستبعد: {providerCostReasonLabel(candidate.excludedReason)}</Badge>
                             : <Badge className="bg-emerald-50 text-emerald-700">مؤهل</Badge>}
                           {candidate.probe && <Badge className={candidate.probe.pass ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}>
                             {candidate.probe.pass ? `نجح فحص المهمة · ${candidate.probe.latencyMs}ms` : 'لم ينجح فحص المهمة'}
@@ -402,15 +412,15 @@ export function AdminAiMonitoring() {
                         </span>
                         {candidate.readiness && (
                           <span className="w-full text-[11px] text-slate-600">
-                            {candidate.readiness.source === 'task' ? 'نتيجة طلب فعلي' : 'فحص الجاهزية'} · {fmtDate(candidate.readiness.at)}
+                            آخر دليل: {candidate.readiness.source === 'task' ? 'نتيجة طلب فعلي' : 'فحص الجاهزية'} · {fmtDate(candidate.readiness.at)} · ينتهي {fmtDate(candidate.readiness.until)}
                             {candidate.readiness.reason ? ` · ${readinessReasonLabels[candidate.readiness.reason] || candidate.readiness.reason}` : ''}
                             {candidate.readiness.httpStatus ? ` · HTTP ${candidate.readiness.httpStatus}` : ''}
-                            {candidate.readiness.state !== 'READY' && ` · إعادة المحاولة ممكنة بعد ${fmtDate(candidate.readiness.until)}`}
+                            {candidate.readiness.state !== 'READY' && ' · بعد الانتهاء يُعاد التقييم تحت الصلاحيات والميزانية'}
                           </span>
                         )}
                         {candidate.components && (
                           <span className="w-full text-[10px] font-bold text-slate-500">
-                            جودة {candidate.components.quality} · نجاح مرجّح {candidate.components.recentSuccess} · التزام {candidate.components.adherence} · زمن {candidate.components.latency} · حصة {candidate.components.quota} · تكلفة {candidate.components.cost}
+                            ملاءمة لهذه المهمة {candidate.components.quality} · نجاح مرجّح {candidate.components.recentSuccess} · التزام {candidate.components.adherence} · زمن {candidate.components.latency} · حصة {candidate.components.quota} · تكلفة {candidate.components.cost}
                           </span>
                         )}
                       </li>
@@ -423,7 +433,7 @@ export function AdminAiMonitoring() {
                   )}
                 </>
               )}
-              <p className="text-[10px] leading-relaxed text-slate-400">الجاهزية حسب آخر نتيجة. الفحوص الدورية للمجاني المؤهل فقط. تُحدّث الطلبات الفعلية حالة بقية النماذج، ونجاح الطلب لا يثبت مجانيته. النماذج مجهولة التكلفة قد تترتب عليها رسوم لا يشملها سقف الإنفاق التقديري. تصنيف المزوّد كمدفوع يطبّق سياسة المدفوع على جميع نماذجه.</p>
+              <p className="text-[10px] leading-relaxed text-slate-400">الجاهزية حسب آخر نتيجة، ونجاح الطلب لا يثبت مجانيته. {data?.costPolicy?.mode === 'explicit' ? 'التكلفة المجهولة تحتاج إذنًا منفصلًا وسقفًا تقديريًا في السياسة الصريحة.' : 'الإعداد القديم: قد تترتب رسوم على النماذج مجهولة التكلفة لا يشملها السقف التقديري.'} لا يتوفر كشف رصيد موثوق من المزود.</p>
             </CardContent>
           </Card>
         ))}

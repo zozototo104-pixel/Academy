@@ -1,5 +1,6 @@
 import { createHash } from 'crypto'
 import { failureState, loadVerdicts, readinessKey, readinessKeyScope, readinessWaitError, saveVerdict, verdict, type Readiness } from '@/lib/ai-auto-readiness'
+import { AI_PROVIDER_COST_POLICIES_KEY, parseProviderCostPolicies, providerCostDecision, providerSpendCounters, reconcileProviderCostExclusion, type ProviderCostPolicy, type ProviderModelCost } from '@/lib/ai-provider-cost-policy'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { request as httpsRequest } from 'node:https'
@@ -133,6 +134,7 @@ export const CUSTOM_AI_PROVIDER_REFERENCE_KEYS = [
   'AI_VERIFIER_PREFERRED',
   'AI_KNOWLEDGE_REPAIR_PROVIDER',
   'AI_KNOWLEDGE_REPAIR_MODEL',
+  AI_PROVIDER_COST_POLICIES_KEY,
 ] as const
 
 export function settingsAfterCustomTextAiProviderDeletion(id: string, settings: Record<string, string>): Record<string, string> {
@@ -150,6 +152,17 @@ export function settingsAfterCustomTextAiProviderDeletion(id: string, settings: 
       .map((item) => item.trim())
       .filter((item) => item && item.split(':', 1)[0].toUpperCase() !== id)
       .join(',')
+  }
+  // A deleted custom provider must not leave a spend consent behind. Keep
+  // the explicit policy active (including an empty {}), never revert to legacy.
+  if (settings[AI_PROVIDER_COST_POLICIES_KEY]?.trim()) {
+    try {
+      const policies = JSON.parse(settings[AI_PROVIDER_COST_POLICIES_KEY]) as Record<string, unknown> | null
+      if (policies && typeof policies === 'object' && !Array.isArray(policies) && Object.hasOwn(policies, id)) {
+        delete policies[id]
+        next[AI_PROVIDER_COST_POLICIES_KEY] = JSON.stringify(policies)
+      }
+    } catch { /* Leave malformed explicit policy fail-closed. */ }
   }
   return next
 }
@@ -276,6 +289,7 @@ export interface TextAiDiagnostics {
   cooldowns: Array<{ provider: string; key: string; until: string; reason: string }>
   lastResult: { provider: string; model: string; ok: boolean; error?: string; at: string } | null
   recentAttempts: TextAiAttemptDiagnostics[]
+  manualPath?: { enabled: boolean; savedOrder: string[]; generalProviderOrder: string[] }
   message: string
 }
 
@@ -1288,7 +1302,7 @@ async function settings(preserveDbError = false) {
   const rows = await readSettings([
     'AI_TEXT_PROVIDER', 'AI_ROUTER_POLICY', 'AI_ROUTER_POLICY_SOURCE', 'AI_POLICY_RANK_BY', 'AI_FAMILY_QUALITY_ORDER', 'AI_FAMILY_COST_ORDER', 'AI_PROVIDER_TIERS', 'AI_PAID_FIRST', 'AI_ROUTER_ALLOW_PUBLIC_GATEWAYS', 'AI_ACADEMIC_ALLOWLIST', 'AI_ACADEMIC_ALLOWLIST_STRICT', 'AI_VERIFIER_PREFERRED', 'AI_VERIFIER_STRICT', 'AI_STICKY_ON_SUCCESS', 'AI_ROUTER_COOLDOWN_MINUTES', 'AI_PROVIDER_FALLBACK_ORDER', 'AI_PROVIDER_FALLBACK_ORDER_ENABLED',
     AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_MODE_CONFIG_KEY, ...AUTO_PURPOSES.map((purpose) => autoRankingKey(purpose)), AI_AUTO_RANKING_ASR_KEY,
-    'AI_PAID_USAGE_MODE', 'AI_PAID_MODELS', 'AI_PAID_DAILY_LIMIT_USD', 'AI_PAID_MONTHLY_LIMIT_USD', 'AI_PROVIDER_TIER_OPENAI_COMPAT', CUSTOM_AI_PROVIDERS_SETTING,
+    'AI_PAID_USAGE_MODE', 'AI_PAID_MODELS', 'AI_PAID_DAILY_LIMIT_USD', 'AI_PAID_MONTHLY_LIMIT_USD', 'AI_PROVIDER_TIER_OPENAI_COMPAT', AI_PROVIDER_COST_POLICIES_KEY, CUSTOM_AI_PROVIDERS_SETTING,
     'GEMINI_API_KEY', 'GEMINI_API_KEYS', 'GEMINI_TEXT_MODEL',
     'OPENAI_API_KEY', 'OPENAI_API_KEYS', 'OPENAI_TEXT_MODEL', 'OPENAI_BASE_URL',
     'ANTHROPIC_API_KEY', 'ANTHROPIC_API_KEYS', 'ANTHROPIC_TEXT_MODEL',
@@ -1343,6 +1357,7 @@ async function settings(preserveDbError = false) {
     verifierStrict: booleanSetting(rows.AI_VERIFIER_STRICT || env('AI_VERIFIER_STRICT')),
     stickyOnSuccess: booleanSetting(rows.AI_STICKY_ON_SUCCESS || env('AI_STICKY_ON_SUCCESS')),
     paidUsageMode: (['last_resort', 'critical_first'].includes(String(rows.AI_PAID_USAGE_MODE || env('AI_PAID_USAGE_MODE')).toLowerCase()) ? String(rows.AI_PAID_USAGE_MODE || env('AI_PAID_USAGE_MODE')).toLowerCase() : 'off') as TextAiPaidUsageMode,
+    providerCostPolicies: parseProviderCostPolicies(rows[AI_PROVIDER_COST_POLICIES_KEY] || env(AI_PROVIDER_COST_POLICIES_KEY)),
     paidModels: parseKeys(rows.AI_PAID_MODELS || env('AI_PAID_MODELS')).filter((model) => validModelName(model) && academicModelAllowed('OPENAI_COMPAT', model)),
     autoPaidModels: new Set(parseKeys(rows.AI_PAID_MODELS || env('AI_PAID_MODELS')).map(model => model.toLowerCase())),
     paidDailyLimitUsd: Math.max(0, Number(rows.AI_PAID_DAILY_LIMIT_USD || env('AI_PAID_DAILY_LIMIT_USD') || 0) || 0),
@@ -1422,6 +1437,14 @@ async function settings(preserveDbError = false) {
 }
 
 type Settings = Awaited<ReturnType<typeof settings>>
+
+function customPaidCatalogAllowed(s: Settings, provider: ConcreteProvider): boolean {
+  if (!isCustomTextAiProviderId(provider)) return false
+  // In explicit mode the same per-provider consent drives discovery and the
+  // runtime cost gate. The old registry flag remains a legacy-only setting.
+  if (s.providerCostPolicies.mode === 'explicit') return s.providerCostPolicies.policies.get(provider)?.allowPaid === true
+  return s.customProviders?.some(entry => entry.id === provider && entry.allowPaid === true) || false
+}
 type ConcreteProvider = Exclude<TextAiProvider, 'AUTO'>
 
 function limitProviderModels(provider: Exclude<TextAiProvider, 'AUTO'>, models: string[], maxProviderModels?: Partial<Record<Exclude<TextAiProvider, 'AUTO'>, number>>) {
@@ -2515,7 +2538,7 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
       models = staticTextModelsForProvider(provider, s)
       freeModelsCache.set(cacheKey, { at: now, models, capabilities: {}, discoveryOk: true, sourceCount: 0 })
     } else {
-      const allowPaid = isCustomTextAiProviderId(provider) && s.customProviders?.some((entry) => entry.id === provider && entry.allowPaid === true)
+      const allowPaid = customPaidCatalogAllowed(s, provider)
       const result = await fetchOpenAiCompatibleFreeModels(provider, baseUrl, key, allowPaid, opts?.observe)
       genericResult = result
       models = result.models
@@ -2676,6 +2699,16 @@ function modelCapabilityAllowed(model: string): boolean {
 function modelCapabilitiesFor(provider: ConcreteProvider, s: Settings, model: string): ModelCapability | null {
   const cacheKey = cacheKeyForFreeModels(provider, baseFor(s, provider), providerKeys(s, provider)[0])
   return freeModelsCache.get(cacheKey)?.capabilities?.[model] || null
+}
+
+// Recheck current paid evidence at execution even for a saved ranking.
+// A confirmed paid model must win over a free account or stale free ranking.
+function executionModelCost(s: Settings, provider: ConcreteProvider, model: string, rankedTier?: ProviderModelCost): ProviderModelCost {
+  if (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID') return 'paid'
+  const catalogTier = modelCapabilitiesFor(provider, s, model)?.costTier
+  const costTier = rankedTier === 'paid' || catalogTier === 'paid' ? 'paid'
+    : rankedTier === 'free' || catalogTier === 'free' ? 'free' : 'unknown'
+  return autoCostTier({ provider, model, costTier }, s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier)
 }
 
 // Called immediately after background discovery, on the same worker.
@@ -2892,7 +2925,7 @@ async function modelFallbacks(s: Settings, provider: ConcreteProvider, taskLevel
   const nvidiaCompat = provider === 'OPENAI_COMPAT' && isNvidiaOpenAiCompatibleBaseUrl(s.openaiCompatBaseUrl)
   const nvidiaDiscovered = nvidiaCompat && nvidiaDiscoverySucceeded(s)
   const alborihiDiscovered = provider === 'ALBORIHI' && freeModelDiscoveryEntry(provider, s)?.discoveryOk === true && discoveredFree.length > 0
-  const allowPaid = isCustomTextAiProviderId(provider) && s.customProviders?.some((entry) => entry.id === provider && entry.allowPaid === true)
+  const allowPaid = customPaidCatalogAllowed(s, provider)
   const strictDiscovered = nvidiaDiscovered || alborihiDiscovered || (isCustomTextAiProviderId(provider) && !allowPaid)
   const discoveredSet = new Set(discoveredFree.map((model) => model.toLowerCase()))
   const selectedIsAuto = /(^|\/|-)auto$/i.test(selected) || selected === 'auto'
@@ -3242,7 +3275,7 @@ export async function textAiFreeModelsForProvider(providerValue: unknown, opts?:
   const nvidiaCompat = concrete === 'OPENAI_COMPAT' && isNvidiaOpenAiCompatibleBaseUrl(s.openaiCompatBaseUrl)
   const nvidiaDiscovered = nvidiaCompat && nvidiaDiscoverySucceeded(s)
   const alborihiDiscovered = concrete === 'ALBORIHI' && freeModelDiscoveryEntry(concrete, s)?.discoveryOk === true && discoveredRaw.length > 0
-  const allowPaid = isCustomTextAiProviderId(concrete) && s.customProviders.some((entry) => entry.id === concrete && entry.allowPaid === true)
+  const allowPaid = customPaidCatalogAllowed(s, concrete)
   const strictDiscovered = nvidiaDiscovered || alborihiDiscovered || (isCustomTextAiProviderId(concrete) && !allowPaid)
   const discovered = discoveredRaw.filter((model) => !nvidiaCompat || NVIDIA_OPENAI_COMPAT_CALLABLE_MODEL_IDS.has(model.toLowerCase()))
   const discoveredSet = new Set(discovered.map((model) => model.toLowerCase()))
@@ -3319,10 +3352,10 @@ export function __testHealthCheckMaxOutputTokensForTests(provider: Exclude<TextA
   return healthCheckMaxOutputTokens(provider, model)
 }
 
-export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider?: string; model?: string; models?: string[] } = {}): Promise<{ checked: number; results: Array<{ provider: string; model: string; ok: boolean; latencyMs?: number; error?: string }> }> {
+export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider?: string; model?: string; models?: string[] } = {}): Promise<{ checked: number; results: Array<{ provider: string; model: string; ok: boolean; latencyMs?: number; error?: string; skipped?: true }> }> {
   const s = await settings()
   const deadlineMs = Date.now() + Math.max(5_000, Math.min(120_000, opts.maxMs || 120_000))
-  const results: Array<{ provider: string; model: string; ok: boolean; latencyMs?: number; error?: string }> = []
+  const results: Array<{ provider: string; model: string; ok: boolean; latencyMs?: number; error?: string; skipped?: true }> = []
   const selectedProvider = opts.provider?.trim().toUpperCase()
   const selectedModel = opts.model?.trim()
   if (selectedModel && !selectedProvider) throw new Error('المزود مطلوب')
@@ -3338,10 +3371,21 @@ export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider
     if (!key) continue
     for (const model of opts.models ? [...new Set(opts.models)] : selectedModel ? [selectedModel] : (await modelFallbacks(s, provider, 'GENERAL', false)).slice(0, 3)) {
       if (Date.now() >= deadlineMs - 1000) break
+      const costDecision = providerCostDecision(s.providerCostPolicies, provider, executionModelCost(s, provider, model), s.paidUsageMode,
+        s.providerCostPolicies.mode === 'explicit' && !selectedProvider)
+      if (!costDecision.allowed) {
+        // No provider request occurred. Do not persist a false health failure.
+        results.push({ provider, model, ok: false, skipped: true, error: costDecision.reason })
+        continue
+      }
       const started = Date.now()
       try {
         const healthTimeoutMs = (provider === 'GEMINI' && /(?:3\.8|pro)/i.test(model)) || (provider === 'CUSTOM_421999B38709' && healthCheckMaxOutputTokens(provider, model) === 1024) ? 30_000 : 15_000
-        await callProvider(provider, s, key, model, { system: 'أجب بكلمة واحدة.', history: [{ role: 'user', text: 'اكتب: ok' }], maxOutputTokens: healthCheckMaxOutputTokens(provider, model), timeoutMs: healthTimeoutMs, deadlineMs: Math.min(Date.now() + healthTimeoutMs, deadlineMs) })
+        const reply = await callWithBudget(provider, s, key, model, { system: 'أجب بكلمة واحدة.', history: [{ role: 'user', text: 'اكتب: ok' }], maxOutputTokens: healthCheckMaxOutputTokens(provider, model), timeoutMs: healthTimeoutMs, deadlineMs: Math.min(Date.now() + healthTimeoutMs, deadlineMs) }, costDecision.reserve, costDecision.policy)
+        if (reply === null) {
+          results.push({ provider, model, ok: false, skipped: true, error: 'PROVIDER_BUDGET_EXHAUSTED' })
+          continue
+        }
         const result = { provider, model, ok: true, latencyMs: Date.now() - started }
         results.push(result)
         await settingStore().write(modelHealthKey(provider, model), JSON.stringify({ ...result, checkedAt: new Date().toISOString() }))
@@ -3356,7 +3400,7 @@ export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider
       }
     }
   }
-  return { checked: results.length, results }
+  return { checked: results.filter(result => !result.skipped).length, results }
 }
 
 export async function textAiModelHealthSnapshot(): Promise<Array<{ provider: string; model: string; status: string; health?: ModelHealth | null; stats?: ModelStats | null; purposeScores?: Record<string, number> }>> {
@@ -3460,6 +3504,7 @@ export async function textAiDiagnostics(): Promise<TextAiDiagnostics> {
     cooldowns: cooldownList(),
     lastResult,
     recentAttempts,
+    manualPath: { enabled: s.manualProviderOrderEnabled, savedOrder: s.manualProviderOrder || [], generalProviderOrder: order },
     message: order.length ? `AI Router جاهز. المزود التالي: ${order[0]} — السياسة: ${s.policy}` : 'لا يوجد مزود نصوص مضبوط حالياً أو أن البوابات العامة غير مسموحة.',
   }
 }
@@ -4087,8 +4132,8 @@ export function __testNvidiaCompatSmartFilterSmokeForTests(): { models: string[]
   return { models, firstWindow, secondWindow, repairedJson: repaired.text }
 }
 
-async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean): Promise<{ text: string; jsonOk?: boolean; retriedJson?: boolean } | null> {
-  const first = await callWithBudget(provider, s, key, model, opts, paid)
+async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean, providerPolicy?: ProviderCostPolicy): Promise<{ text: string; jsonOk?: boolean; retriedJson?: boolean } | null> {
+  const first = await callWithBudget(provider, s, key, model, opts, paid, providerPolicy)
   if (first === null) return null
   if (!opts.json) return { text: first }
   if (opts.geminiResponseJsonSchema) {
@@ -4115,7 +4160,7 @@ async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Setting
       { role: 'model', text: first.slice(0, 2000) },
       { role: 'user', text: 'أعد نفس المطلوب بصيغة JSON صالحة فقط، بدون أي نص خارج JSON.' },
     ],
-  }, paid)
+  }, paid, providerPolicy)
   if (retry === null) return null
   const repairedRetry = tryRepairJsonText(retry)
   if (repairedRetry.ok) return { text: repairedRetry.text, jsonOk: true, retriedJson: true }
@@ -4437,20 +4482,39 @@ async function paidBudgetAvailable(s: Settings, estimatedCost: number, autoPaid 
   }
 }
 
+async function providerBudgetAvailable(provider: ConcreteProvider, estimatedCost: number, policy: ProviderCostPolicy, preserveDbError: boolean): Promise<boolean> {
+  const counters = providerSpendCounters(provider, utcDateKey(), policy)
+  try {
+    const values = await settingStore().read(counters.map(counter => counter.key))
+    return counters.every(({ key, limitUsd }) => {
+      const total = Number(values[key] || 0)
+      return Number.isFinite(total) && total >= 0 && (limitUsd === null || total + estimatedCost <= limitUsd)
+    })
+  } catch (error) {
+    rethrowDbConnectionIfPreserved(error, preserveDbError)
+    return false
+  }
+}
+
 class PaidReservationInterrupted extends Error {
   constructor(readonly dbError: unknown) {
     super('AI_PAID_RESERVATION_INTERRUPTED')
   }
 }
 
-// One transaction takes day then month in fixed order. PostgreSQL evaluates
+// One transaction takes global day/month then provider day/month in fixed order. PostgreSQL evaluates
 // the conflict predicate against the locked row, including concurrent commits.
 // Never hold a transaction open while waiting for the provider.
-async function adjustPaidSpend(s: Settings, date: string, amount: number, preserveDbError = false): Promise<boolean> {
-  const counters: [string, number][] = [
-    [`AI_PAID_SPEND:DAY:${date}`, s.paidDailyLimitUsd],
-    [`AI_PAID_SPEND:MONTH:${date.slice(0, 7)}`, s.paidMonthlyLimitUsd],
+async function adjustPaidSpend(s: Settings, date: string, amount: number, preserveDbError = false, provider?: ConcreteProvider, providerPolicy?: ProviderCostPolicy): Promise<boolean> {
+  const counters: [string, number | null][] = [
+    // Preserve the legacy global zero = unlimited convention; explicit
+    // provider policy uses null for unlimited and zero for no spend.
+    [`AI_PAID_SPEND:DAY:${date}`, s.paidDailyLimitUsd > 0 ? s.paidDailyLimitUsd : null],
+    [`AI_PAID_SPEND:MONTH:${date.slice(0, 7)}`, s.paidMonthlyLimitUsd > 0 ? s.paidMonthlyLimitUsd : null],
   ]
+  if (provider && providerPolicy) {
+    for (const counter of providerSpendCounters(provider, date, providerPolicy)) counters.push([counter.key, counter.limitUsd])
+  }
   try {
     const store = injectedStore
     if (store) {
@@ -4460,7 +4524,7 @@ async function adjustPaidSpend(s: Settings, date: string, amount: number, preser
       for (const [key, limit] of counters) {
         const total = await store.increment(key, amount)
         changed.push(key)
-        if (amount > 0 && limit > 0 && total > limit) {
+        if (amount > 0 && limit !== null && total > limit) {
           for (const item of changed) await store.increment(item, -amount)
           return false
         }
@@ -4470,7 +4534,7 @@ async function adjustPaidSpend(s: Settings, date: string, amount: number, preser
     if (!hasDatabaseUrl()) return false
     await db.$transaction(async tx => {
       for (const [key, limit] of counters) {
-        if (amount > 0 && limit > 0 && amount > limit) throw new Error('AI_PAID_LIMIT')
+        if (amount > 0 && limit !== null && amount > limit) throw new Error('AI_PAID_LIMIT')
         if (amount < 0) {
           // Never recreate a missing counter as a negative credit.
           const released = await tx.$executeRaw`
@@ -4486,8 +4550,8 @@ async function adjustPaidSpend(s: Settings, date: string, amount: number, preser
           ON CONFLICT ("key") DO UPDATE SET
             "value" = (COALESCE(NULLIF("Setting"."value", ''), '0')::numeric + EXCLUDED."value"::numeric)::text,
             "updatedAt" = NOW()
-          WHERE ${String(limit)}::numeric = 0 OR
-            COALESCE(NULLIF("Setting"."value", ''), '0')::numeric + EXCLUDED."value"::numeric <= ${String(limit)}::numeric
+          WHERE ${limit === null} OR
+            COALESCE(NULLIF("Setting"."value", ''), '0')::numeric + EXCLUDED."value"::numeric <= ${String(limit ?? 0)}::numeric
         `
         if (changed !== 1) throw new Error('AI_PAID_LIMIT')
       }
@@ -4504,17 +4568,17 @@ async function adjustPaidSpend(s: Settings, date: string, amount: number, preser
   }
 }
 
-async function callWithBudget(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean) {
+async function callWithBudget(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean, providerPolicy?: ProviderCostPolicy) {
   if (!paid) return callProvider(provider, s, key, model, opts)
   const date = utcDateKey()
   const amount = estimatedPaidCostUsd(opts)
-  if (s.paidUsageMode === 'off' || !Number.isFinite(amount) || !(await adjustPaidSpend(s, date, amount, opts.preserveDbSettingsConnectionError === true))) return null
+  if (s.paidUsageMode === 'off' || !Number.isFinite(amount) || !(await adjustPaidSpend(s, date, amount, opts.preserveDbSettingsConnectionError === true, provider, providerPolicy))) return null
   try {
     return await callProvider(provider, s, key, model, opts)
   } catch (error) {
     // Explicit rejections did not generate output. Keep the reservation on
     // ambiguous timeouts or lost responses, and on later validation errors.
-    if ([401, 402, 403, 429].includes(statusFromError(error) || 0)) await adjustPaidSpend(s, date, -amount)
+    if ([401, 402, 403, 429].includes(statusFromError(error) || 0)) await adjustPaidSpend(s, date, -amount, false, provider, providerPolicy)
     throw error
   }
 }
@@ -4752,9 +4816,9 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       .map(candidate => {
         if (!s.autoMode || effectiveOpts.skipAutoSelection) return candidate
         const provider = candidate.provider as ConcreteProvider
-        const costTier = autoCostTier(candidate, s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier)
-        return { ...candidate, costTier, excludedReason: candidate.excludedReason ||
-          (costTier === 'paid' && s.paidUsageMode === 'off' ? 'PAID_BLOCKED' : undefined) }
+        const costTier = executionModelCost(s, provider, candidate.model, candidate.costTier)
+        const costDecision = providerCostDecision(s.providerCostPolicies, provider, costTier, s.paidUsageMode, effectiveOpts.confirmedFreeOnly)
+        return { ...candidate, costTier, excludedReason: reconcileProviderCostExclusion(candidate.excludedReason, costDecision) }
       })
       .filter(candidate => !effectiveOpts.geminiResponseJsonSchema ||
         structuredReportCandidateAllowed(s, candidate.provider as ConcreteProvider, candidate.model))
@@ -4969,6 +5033,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     if (effectiveOpts.confirmedFreeOnly && (paidBatch ||
         (autoResolution.autoOverride && batch.tier !== 'free'))) continue
     if (paidBatch) {
+      const batchDecision = providerCostDecision(s.providerCostPolicies, provider, 'paid', s.paidUsageMode)
+      if (!batchDecision.allowed) {
+        noteNoCandidate(provider, modelFor(s, provider), batchDecision.reason)
+        noteSkip(provider, modelFor(s, provider), batchDecision.reason)
+        continue
+      }
       if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, true, preserveDbError)
       if (!paidAvailable) {
         noteNoCandidate(provider, modelFor(s, provider), 'NO_BALANCE')
@@ -5036,15 +5106,23 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       if (skipModelsThisRequest.has(`${provider}:${model}`)) continue
       // Use the same paid-evidence precedence in both selection modes.
       // A free account or provider label cannot override a paid model.
-      const paidCall = paidBatch || autoCostTier({
-        provider, model, costTier: modelCapabilitiesFor(provider, s, model)?.costTier,
-      }, s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier) === 'paid'
-      if (paidCall) {
-        if (effectiveOpts.confirmedFreeOnly) continue
+      const costTier = paidBatch ? 'paid' : executionModelCost(s, provider, model, batch.tier)
+      const costDecision = providerCostDecision(s.providerCostPolicies, provider, costTier, s.paidUsageMode, effectiveOpts.confirmedFreeOnly)
+      if (!costDecision.allowed) {
+        noteNoCandidate(provider, model, costDecision.reason)
+        noteSkip(provider, model, costDecision.reason)
+        continue
+      }
+      if (costDecision.reserve) {
         if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, true, preserveDbError)
         if (!paidAvailable) {
           noteNoCandidate(provider, model, 'NO_BALANCE')
           noteSkip(provider, model, 'NO_BALANCE')
+          continue
+        }
+        if (costDecision.policy && !(await providerBudgetAvailable(provider, estimatedPaidCost, costDecision.policy, preserveDbError))) {
+          noteNoCandidate(provider, model, 'PROVIDER_BUDGET_EXHAUSTED')
+          noteSkip(provider, model, 'PROVIDER_BUDGET_EXHAUSTED')
           continue
         }
       }
@@ -5119,9 +5197,11 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         }
         const started = Date.now()
         try {
-          const providerResult = await callProviderWithJsonRepair(provider, s, currentKey, model, effectiveOpts, paidCall)
+          const providerResult = await callProviderWithJsonRepair(provider, s, currentKey, model, effectiveOpts, costDecision.reserve, costDecision.policy)
           if (!providerResult) {
-            paidAvailable = false
+            // A provider-specific budget race does not exhaust the global
+            // budget or the quota of other providers. Read it again next time.
+            paidAvailable = null
             noteNoCandidate(provider, model, 'NO_BALANCE')
             // Reservation failure is not evidence against a free sibling.
             // The next model still goes through its own cost gate.
@@ -5425,11 +5505,20 @@ export async function textAiTestConnection(): Promise<{ ok: boolean; provider?: 
       nvidiaDiscovery = { count: nvidiaDiscoverySourceCount(s), selected: providerModels.slice(0, 4) }
     }
     modelLoop: for (const model of providerModels) {
+      const costDecision = providerCostDecision(s.providerCostPolicies, provider, executionModelCost(s, provider, model), s.paidUsageMode)
+      if (!costDecision.allowed) {
+        errors.push(`${provider}/${model}: ${costDecision.reason}`)
+        continue
+      }
       for (const key of candidateKeys(provider, s).slice(0, 2)) {
         const started = Date.now()
         const keyIndex = Math.max(1, providerKeys(s, provider).indexOf(key) + 1)
         try {
-          const reply = await callProvider(provider, s, key, model, { system: 'أجب بكلمة واحدة فقط.', history: [{ role: 'user', text: 'اكتب: جاهز' }], maxOutputTokens: 32 })
+          const reply = await callWithBudget(provider, s, key, model, { system: 'أجب بكلمة واحدة فقط.', history: [{ role: 'user', text: 'اكتب: جاهز' }], maxOutputTokens: 32 }, costDecision.reserve, costDecision.policy)
+          if (reply === null) {
+            errors.push(`${provider}/${model}: PROVIDER_BUDGET_EXHAUSTED`)
+            continue modelLoop
+          }
           const at = new Date().toISOString()
           const ms = Date.now() - started
           lastResult = { provider, model, ok: true, at }

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { api } from '@/lib/store'
+import { providerCostReasonLabel } from '@/lib/ai-provider-cost-policy'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -410,7 +411,7 @@ export function AdminSystemTab() {
   }
   const [textModelCatalog, setTextModelCatalog] = useState<Record<string, { models: string[]; message: string; discoveredCount: number; staticCount: number }>>({})
   const [textModelHealth, setTextModelHealth] = useState<TextAiModelHealth | null>(null)
-  type HealthCheckResultRow = { provider: string; model: string; ok: boolean; latencyMs?: number; error?: string }
+  type HealthCheckResultRow = { provider: string; model: string; ok: boolean; latencyMs?: number; error?: string; skipped?: true }
   const [lastHealthCheck, setLastHealthCheck] = useState<{ label: string; at: string; results: HealthCheckResultRow[] } | null>(null)
   const [healthSelectedModel, setHealthSelectedModel] = useState('')
   const [textModelHealthLoading, setTextModelHealthLoading] = useState(false)
@@ -552,7 +553,7 @@ export function AdminSystemTab() {
       })
       const checked = result.results?.[0]
       if (!checked) throw new Error('لم يُنفّذ الفحص؛ تأكد من وجود مفتاح صالح للمزود المختار')
-      toast({ title: checked?.ok ? 'النموذج يعمل' : 'فشل فحص النموذج', description: `${catalogProviderForModels}/${model}${checked?.error ? ` — ${checked.error}` : ''}`, variant: checked?.ok ? 'default' : 'destructive' })
+      toast({ title: checked.skipped ? 'لم يُستدعَ النموذج بسبب سياسة التكلفة' : checked.ok ? 'النموذج يعمل' : 'فشل فحص النموذج', description: `${catalogProviderForModels}/${model}${checked.error ? ` — ${checked.skipped ? providerCostReasonLabel(checked.error) : checked.error}` : ''}`, variant: checked.ok || checked.skipped ? 'default' : 'destructive' })
       setLastHealthCheck({ label: `فحص النموذج المحدد — ${catalogProviderForModels}/${model}`, at: new Date().toISOString(), results: result.results || [] })
       loadTextModelHealth()
     } catch (e: any) {
@@ -568,7 +569,8 @@ export function AdminSystemTab() {
         method: 'POST',
         body: JSON.stringify({ action: 'text-ai-check-provider', provider: catalogProviderForModels }),
       })
-      toast({ title: result.complete ? 'اكتمل فحص نماذج المزود' : 'فحص جزئي — انتهت المهلة', description: `فُحص ${result.checked} من ${result.total} نموذج لدى ${catalogProviderForModels}.` })
+      const skipped = result.results.filter(row => row.skipped).length
+      toast({ title: result.complete ? 'اكتملت مراجعة نماذج المزود' : 'فحص جزئي — انتهت المهلة', description: `فُحص ${result.checked} من ${result.total} نموذج لدى ${catalogProviderForModels}؛ لم يُستدعَ ${skipped} بسبب سياسة التكلفة.` })
       setLastHealthCheck({ label: `فحص كل نماذج المزود — ${catalogProviderForModels}`, at: new Date().toISOString(), results: result.results || [] })
       loadTextModelHealth()
     } catch (e: any) {
@@ -581,7 +583,7 @@ export function AdminSystemTab() {
     setTextModelHealthLoading(true)
     try {
       const result = await api<{ ok: boolean; checked: number; results: Array<HealthCheckResultRow> }>('/api/admin/system', { method: 'POST', body: JSON.stringify({ action: 'text-ai-check-all' }) })
-      toast({ title: 'تم فحص صحة المزودين', description: `تم فحص ${result.checked || 0} نموذج.` })
+      toast({ title: 'اكتملت مراجعة صحة المزودين', description: `تم فحص ${result.checked || 0} نموذج؛ لم يُستدعَ ${result.results.filter(row => row.skipped).length} بسبب سياسة التكلفة.` })
       setLastHealthCheck({ label: 'فحص الكل', at: new Date().toISOString(), results: result.results || [] })
       loadTextModelHealth()
     } catch (e: any) {
@@ -1731,7 +1733,7 @@ export function AdminSystemTab() {
               {lastHealthCheck && (
                 <div className="mt-3 rounded-lg border border-emerald-100 bg-emerald-50 p-2 text-emerald-800">
                   <p className="mb-1 font-black">نتائج آخر فحص — {lastHealthCheck.label}</p>
-                  <p className="mb-1 text-[10px]">{new Date(lastHealthCheck.at).toLocaleString('ar')} — {lastHealthCheck.results.filter((r) => r.ok).length} ناجح من {lastHealthCheck.results.length}</p>
+                  <p className="mb-1 text-[10px]">{new Date(lastHealthCheck.at).toLocaleString('ar')} — {lastHealthCheck.results.filter((r) => r.ok).length} ناجح من {lastHealthCheck.results.filter(r => !r.skipped).length} فحص منفذ؛ {lastHealthCheck.results.filter(r => r.skipped).length} لم يُستدعَ</p>
                   {!lastHealthCheck.results.length && (
                     <p className="text-[10px]">لم يُفحص أي نموذج في هذه المحاولة.</p>
                   )}
@@ -1739,7 +1741,7 @@ export function AdminSystemTab() {
                     const isDead = textModelHealth?.health?.some((h) => h.provider === item.provider && h.model === item.model && h.status === 'ميت')
                     return (
                       <div key={`${item.provider}:${item.model}`} className="flex min-w-0 flex-col gap-2 border-b border-emerald-200/70 py-2 text-[10px] last:border-b-0 sm:flex-row sm:items-start sm:justify-between">
-                        <span dir="ltr" className="block min-w-0 w-full whitespace-normal break-all leading-relaxed sm:flex-1">{item.provider}/{item.model} — {item.ok ? 'يعمل' : 'فشل'} — {item.latencyMs != null ? `${Math.round(item.latencyMs)}ms` : 'no-check'}{item.ok ? '' : ` — ${String(item.error || '').slice(0, 120)}`}</span>
+                        <span dir="ltr" className="block min-w-0 w-full whitespace-normal break-all leading-relaxed sm:flex-1">{item.provider}/{item.model} — {item.skipped ? 'لم يُستدعَ' : item.ok ? 'يعمل' : 'فشل'} — {item.latencyMs != null ? `${Math.round(item.latencyMs)}ms` : 'no-check'}{item.ok ? '' : ` — ${item.skipped ? providerCostReasonLabel(String(item.error || '')) : String(item.error || '').slice(0, 120)}`}</span>
                         <div className="flex min-w-0 flex-wrap gap-1 sm:shrink-0">
                           <Button type="button" size="sm" variant="outline" disabled={textModelHealthLoading} onClick={() => toggleAiModel(item.provider, item.model)} className="h-6 px-2 text-[10px]">{isDead ? 'تفعيل' : 'تعطيل'}</Button>
                         </div>

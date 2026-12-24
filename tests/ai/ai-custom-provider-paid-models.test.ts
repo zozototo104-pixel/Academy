@@ -184,4 +184,24 @@ describe('custom provider paid models (allowPaid)', () => {
     const models = await textAi.__testModelFallbacksForTests(COARENA_ID)
     expect(models).toEqual(['gemini-4-argon'])
   })
+
+  test('explicit provider cost policy is authoritative for custom catalog consent', async () => {
+    configureCoarena(true, 'gemini-4-argon')
+    values.set('AI_PROVIDER_COST_POLICIES', '{}')
+    expect((await textAi.textAiFreeModelsForProvider(COARENA_ID)).models).toEqual(['free/test-model'])
+    configureCoarena(false, 'gemini-4-argon')
+    values.set('AI_PROVIDER_COST_POLICIES', JSON.stringify({ [COARENA_ID]: { allowPaid: true, allowUnknown: false, dailyLimitUsd: 1, monthlyLimitUsd: 10 } }))
+    textAi.__resetTextAiStateForTests()
+    expect((await textAi.textAiFreeModelsForProvider(COARENA_ID)).models).toContain('gemini-4-argon')
+    expect((await textAi.__testModelFallbacksForTests(COARENA_ID))).toContain('gemini-4-argon')
+  })
+
+  test('deleting a custom provider removes only its explicit spending authorization', () => {
+    const grant = { allowPaid: true, allowUnknown: false, dailyLimitUsd: 1, monthlyLimitUsd: 10 }
+    const original = { AI_PROVIDER_COST_POLICIES: JSON.stringify({ [COARENA_ID]: grant, GROQ: grant }) }
+    const next = textAi.settingsAfterCustomTextAiProviderDeletion(COARENA_ID, original)
+    expect(JSON.parse(next.AI_PROVIDER_COST_POLICIES)).toEqual({ GROQ: grant })
+    const last = textAi.settingsAfterCustomTextAiProviderDeletion(COARENA_ID, { AI_PROVIDER_COST_POLICIES: JSON.stringify({ [COARENA_ID]: grant }) })
+    expect(last.AI_PROVIDER_COST_POLICIES).toBe('{}')
+  })
 })
