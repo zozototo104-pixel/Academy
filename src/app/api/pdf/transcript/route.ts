@@ -20,12 +20,6 @@ export async function GET(req: NextRequest) {
     const user = await requireUser()
     const enrollmentId = req.nextUrl.searchParams.get('enrollmentId') || undefined
 
-    const admission = await db.admissionApplication.findFirst({
-      where: { OR: [{ userId: user.id }, { email: user.email }], status: { not: 'REJECTED' } },
-      orderBy: { createdAt: 'desc' },
-      select: { reference: true, fullName: true, country: true, status: true, supervisor: { select: { name: true } } },
-    }).catch(() => null)
-
     const enrollments = await db.enrollment.findMany({
       where: { userId: user.id, ...(enrollmentId ? { id: enrollmentId } : {}) },
       orderBy: { createdAt: 'desc' },
@@ -33,6 +27,22 @@ export async function GET(req: NextRequest) {
     })
 
     if (enrollmentId && enrollments.length === 0) return NextResponse.json({ error: 'السجل غير موجود' }, { status: 404 })
+
+    // Official FK first: the header admission is the one linked to the
+    // (first) enrollment by admissionId, never merely the latest
+    // application of this user/email. Legacy rows without the FK keep
+    // the old lookup rule.
+    const linkedAdmissionId = enrollments.find((en) => en.admissionId)?.admissionId || null
+    const admission = linkedAdmissionId
+      ? await db.admissionApplication.findUnique({
+          where: { id: linkedAdmissionId },
+          select: { id: true, reference: true, fullName: true, country: true, status: true, supervisor: { select: { name: true } } },
+        }).catch(() => null)
+      : await db.admissionApplication.findFirst({
+          where: { OR: [{ userId: user.id }, { email: user.email }], status: { not: 'REJECTED' } },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, reference: true, fullName: true, country: true, status: true, supervisor: { select: { name: true } } },
+        }).catch(() => null)
 
     const sections: any[] = [
       {
@@ -53,6 +63,32 @@ export async function GET(req: NextRequest) {
     let total = 0
 
     for (const en of enrollments) {
+      // Waiting for the human cohort: study has not started — no grade is
+      // generated or frozen, and the record shows no dates or results.
+      if (en.status === 'WAITING_HUMAN_COHORT') {
+        sections.push({
+          title: `البرنامج / ${en.program.titleAr}`,
+          rows: [
+            { label: 'الاسم الإنجليزي', value: en.program.titleEn || '—', dir: 'ltr' as const },
+            { label: 'التصنيف', value: en.program.category },
+            { label: 'الساعات', value: en.program.hours, dir: 'ltr' as const },
+            { label: 'حالة التسجيل', value: 'بانتظار دفعة المحاضر البشري — لم تبدأ الدراسة بعد' },
+            { label: 'تاريخ التسجيل', value: '—', dir: 'ltr' as const },
+            { label: 'رقم الشهادة', value: '—', dir: 'ltr' as const },
+            { label: 'الدرجة النهائية', value: '—', dir: 'ltr' as const },
+          ],
+        })
+        tables.push({
+          title: `التقييمات المسجلة / ${en.program.titleAr}`,
+          columns: ['التقييم', 'الجزء', 'الدرجة', 'الحالة', 'التاريخ'],
+          rows: [['لا توجد تقييمات مسجلة', '—', '—', '—', '—']],
+          maxRows: 14,
+        })
+        continue
+      }
+      // Thesis/grade scope follows this enrollment's official admission FK.
+      const enrollmentAdmissionId = en.admissionId
+        || (admission && enrollments.length === 1 ? admission.id : null)
       const [unitAttempts, programAttempts, gradebook] = await Promise.all([
         db.examAttempt.findMany({
           where: { userId: user.id, exam: { unit: { programId: en.programId } } },
@@ -64,7 +100,7 @@ export async function GET(req: NextRequest) {
           orderBy: { createdAt: 'desc' },
           include: { exam: { select: { title: true, passScore: true, semester: true } } },
         }),
-        calculateFinalGrade({ userId: user.id, programId: en.programId, admissionId: null }).catch(() => null),
+        calculateFinalGrade({ userId: user.id, programId: en.programId, admissionId: enrollmentAdmissionId }).catch(() => null),
       ])
 
       const rows = [
@@ -131,8 +167,10 @@ export async function GET(req: NextRequest) {
       documentLabel: 'ACADEMIC TRANSCRIPT',
       reference: admission?.reference || user.id,
       issuedAt: new Date(),
-      status: enrollments.length ? 'سجل فعّال / ACTIVE RECORD' : 'لا توجد تسجيلات / NO ENROLLMENTS',
-      statusTone: enrollments.length ? 'success' : 'warning',
+      status: enrollments.some((en) => en.status !== 'WAITING_HUMAN_COHORT')
+        ? 'سجل فعّال / ACTIVE RECORD'
+        : enrollments.length ? 'بانتظار دفعة المحاضر البشري / WAITING FOR HUMAN COHORT' : 'لا توجد تسجيلات / NO ENROLLMENTS',
+      statusTone: enrollments.some((en) => en.status !== 'WAITING_HUMAN_COHORT') ? 'success' : 'warning',
       sections,
       tables,
       footer: 'هذا السجل الأكاديمي صادر إلكترونياً من منصة AACT ويعكس البيانات المسجلة وقت الإصدار.',

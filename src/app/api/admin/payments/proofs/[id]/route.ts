@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { tuitionCollectionRefusal } from '@/lib/tuition-collection'
 import { requireAdmin } from '@/lib/auth'
 import { audit, notify } from '@/lib/notify'
 import { markInvoicePaid } from '@/lib/settle-payment'
@@ -78,6 +79,9 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       return NextResponse.json({ ok: true, proof: updated })
     }
 
+    const tuitionRefusal = await tuitionCollectionRefusal(proof.payment)
+    if (tuitionRefusal) return NextResponse.json(tuitionRefusal, { status: 409 })
+
     const expectedAmount = paymentAmountDollars(proof.payment)
     const declaredAmount = Number(proof.declaredAmount || 0)
     if (!declaredAmount || declaredAmount <= 0) {
@@ -127,7 +131,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
         where: { id: proof.id, status: 'ACCEPTED' },
         data: { status: 'PENDING', reviewedById: null, reviewedAt: null },
       })
-      return NextResponse.json({ error: result.error || 'تم قبول الإثبات لكن تعذر تسوية الفاتورة' }, { status: 400 })
+      return NextResponse.json({ error: result.error || 'تم قبول الإثبات لكن تعذر تسوية الفاتورة', ...(result.code ? { code: result.code } : {}) }, { status: result.code?.startsWith('TUITION_') ? 409 : 400 })
     }
 
     await audit(admin, 'ACCEPT_PAYMENT_PROOF', 'PaymentProof', proof.id, `${proof.payment.invoiceNo} — ${result.receiptNo || ''}`)

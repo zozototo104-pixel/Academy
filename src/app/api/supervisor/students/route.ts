@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from '@/lib/program-duration'
 import { NextRequest, NextResponse } from 'next/server'
 import { thesisHistoryLinks, thesisHistorySelect } from '@/lib/thesis-file-history'
 import { db } from '@/lib/db'
@@ -28,7 +29,20 @@ function statusLabel(status: string) {
 async function buildStudentCard(app: any) {
   const userId = app.userId
   const programId = app.programId
-  const [program, attempts, unitAttempts, assignments, privateAssessments, messages] = await Promise.all([
+  const [enrollment, program, attempts, unitAttempts, assignments, privateAssessments, messages] = await Promise.all([
+    // Official FK first (admissionId), legacy user/program row only when
+    // it carries no different admission link.
+    (async () => {
+      const linked = app.id
+        ? await db.enrollment.findUnique({ where: { admissionId: app.id }, select: { id: true, status: true, admissionId: true } }).catch(() => null)
+        : null
+      if (linked || !userId || !programId) return linked
+      const legacy = await db.enrollment.findUnique({
+        where: { userId_programId: { userId, programId } },
+        select: { id: true, status: true, admissionId: true },
+      }).catch(() => null)
+      return legacy && (!legacy.admissionId || legacy.admissionId === app.id) ? legacy : null
+    })(),
     programId ? db.program.findUnique({
       where: { id: programId },
       include: {
@@ -75,6 +89,16 @@ async function buildStudentCard(app: any) {
       take: 3,
     }) : [],
   ])
+
+  // Waiting for the human cohort: study has not started — the card shows
+  // no results or study dates, whatever stale activity rows exist.
+  const waitingForHumanCohort = enrollment?.status === 'WAITING_HUMAN_COHORT'
+  if (waitingForHumanCohort) {
+    attempts.length = 0
+    unitAttempts.length = 0
+    assignments.length = 0
+    privateAssessments.length = 0
+  }
 
   const graded = attempts.filter((a: any) => a.score != null)
   const unitGraded = unitAttempts.filter((a: any) => a.score != null)
@@ -172,9 +196,17 @@ async function buildStudentCard(app: any) {
       feedback: submission?.feedback || null,
     }
   })
+  if (waitingForHumanCohort) {
+    availableProgramExams.length = 0
+    availableUnitExams.length = 0
+    availableAssignments.length = 0
+  }
 
   return {
     id: app.id,
+    enrollmentId: enrollment?.id || null,
+    enrollmentStatus: enrollment?.status || null,
+    waitingForHumanCohort,
     userId: app.userId || null,
     reference: app.reference,
     fullName: app.fullName,
@@ -188,8 +220,8 @@ async function buildStudentCard(app: any) {
     supervisorName: app.supervisor?.name || null,
     programId,
     programTitle: program?.titleAr || app.program,
-    thesisDeadline: app.thesisDeadline,
-    createdAt: app.createdAt,
+    thesisDeadline: waitingForHumanCohort ? null : app.thesisDeadline,
+    createdAt: waitingForHumanCohort ? null : app.createdAt,
     books: program?.books || [],
     knowledgeItems: program?.knowledgeItems || [],
     exams: program?.programExams || [],
@@ -259,7 +291,7 @@ async function buildStudentCard(app: any) {
       createdAt: x.createdAt,
       attempts: x.attempts,
     })),
-    theses: (app.theses || []).filter((t: { userId: string }) => t.userId === app.userId).map((t: any) => ({
+    theses: (waitingForHumanCohort ? [] : app.theses || []).filter((t: { userId: string }) => t.userId === app.userId).map((t: any) => ({
       ...t, downloadUrl: t.fileStorageKey ? getStorageDownloadPathForKey(t.fileStorageKey) : null,
       versions: thesisHistoryLinks(t.versions || []),
     })),
@@ -297,10 +329,28 @@ async function buildAcademicPreview(admission: { id: string; userId: string | nu
   const enrollment = await db.enrollment.findUnique({
     where: { userId_programId: { userId, programId } },
     select: {
-      id: true, status: true, createdAt: true, completedUnits: true, extensionDays: true, renewedUntil: true,
+      id: true, status: true, admissionId: true, createdAt: true, academicStartedAt: true, completedUnits: true, extensionDays: true, renewedUntil: true,
       program: { select: { titleAr: true, category: true, maxStudyDays: true } },
     },
   })
+  // Official FK: an enrollment linked to a different admission is not this
+  // student's record for this card — show nothing of it. Legacy rows
+  // without the FK keep the user/program lookup.
+  if (enrollment?.admissionId && enrollment.admissionId !== admission.id) {
+    return { previewMode: 'SUPERVISOR_ACADEMIC_READ_ONLY', studentName: admission.fullName,
+      programId, enrollment: null, cumulative: null, tracking: null, counts: null,
+      units: [], programExams: [], assignments: [], remaining: null }
+  }
+  // Waiting for the human cohort: study has not started — no grade or
+  // tracking is computed (nothing frozen) and no dates/results are shown.
+  if (enrollment?.status === 'WAITING_HUMAN_COHORT') {
+    return { previewMode: 'SUPERVISOR_ACADEMIC_READ_ONLY', studentName: admission.fullName,
+      programId,
+      enrollment: { id: enrollment.id, status: enrollment.status, programTitle: enrollment.program.titleAr,
+        category: enrollment.program.category, daysLeft: null },
+      cumulative: null, tracking: null, counts: null,
+      units: [], programExams: [], assignments: [], remaining: null }
+  }
   if (!enrollment) {
     return { previewMode: 'SUPERVISOR_ACADEMIC_READ_ONLY', studentName: admission.fullName,
       programId, enrollment: null, cumulative: null, tracking: null, counts: null,
@@ -381,7 +431,7 @@ async function buildAcademicPreview(admission: { id: string; userId: string | nu
       submitted: Boolean(submission), status: submission?.status ?? null, score: submission?.score ?? null,
     }
   })
-  const deadline = enrollment.renewedUntil ?? getEnrollmentDeadline(new Date(enrollment.createdAt), enrollment.program, enrollment.extensionDays || 0)
+  const deadline = enrollment.status === 'WAITING_HUMAN_COHORT' ? null : enrollment.renewedUntil ?? getEnrollmentDeadline(enrollmentAcademicStart(enrollment), enrollment.program, enrollment.extensionDays || 0)
   const thesisPending = grade.components.some((c) => (c.key === 'thesis' || c.key === 'defense') && !c.ready && !c.exempt)
   return {
     previewMode: 'SUPERVISOR_ACADEMIC_READ_ONLY', studentName: admission.fullName, programId,

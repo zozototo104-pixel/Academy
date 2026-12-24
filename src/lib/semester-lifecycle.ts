@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import { enrollmentArchiveMode } from './enrollment-status'
 import { getAcademicCohortScopeForEnrollment } from './cohort-curriculum-scope'
-import { addDays, getEnrollmentDeadline, getProgramMaxDays, getSemesterUnitWindows, type UnitWindow } from './program-duration'
+import { addDays, getEnrollmentDeadline, getProgramMaxDays, getSemesterUnitWindows, type UnitWindow, enrollmentAcademicStart } from './program-duration'
 
 // دورة حياة الفصل (المرحلة 4): حالة محفوظة لكل (التحاق × فصل). النوافذ
 // مشتقة من نفس تقسيم المدة القائم في program-duration (المدة الكلية
@@ -50,7 +50,7 @@ export function unitWindowFor(
   return getSemesterUnitWindows(enrollmentCreatedAt, program, units, extensionDays).find((w) => w.unitId === unitId) ?? null
 }
 
-type EnrollmentLike = { id: string; createdAt: Date | string; extensionDays?: number | null; cohortCurriculumVersionId?: string | null }
+type EnrollmentLike = { id: string; createdAt: Date | string; academicStartedAt: Date | string | null; extensionDays?: number | null; cohortCurriculumVersionId?: string | null }
 type ProgramLike = { category?: string | null; maxStudyDays?: number | null; semestersCount?: number | null }
 
 async function loadUnits(client: AnyClient, enrollment: EnrollmentLike & { programId: string }) {
@@ -63,31 +63,83 @@ async function loadUnits(client: AnyClient, enrollment: EnrollmentLike & { progr
 
 // إنشاء حالات الفصول المفتوحة بنوافذها إن غابت — لا يمسّ حالة قائمة
 // أبدًا (وبالأخص لا يعيد فتح فصل مغلق).
-export async function ensureSemesterStates(client: AnyClient, enrollment: EnrollmentLike & { programId: string }, program: ProgramLike) {
+export async function ensureSemesterStates(client: AnyClient, enrollment: EnrollmentLike & { programId: string }, program: ProgramLike, options?: { requireExactOpenWindows?: boolean }) {
   const store = (client as AnyClient)?.enrollmentSemesterState
-  if (!store?.findUnique || !store?.create) return []
+  if (!store?.findUnique || !store?.create) {
+    if (options?.requireExactOpenWindows) throw new Error('SEMESTER_STATE_STORE_REQUIRED')
+    return []
+  }
   const units = await loadUnits(client, enrollment)
-  const windows = getSemesterWindows(new Date(enrollment.createdAt), program, units, enrollment.extensionDays || 0)
+  const windows = getSemesterWindows(enrollmentAcademicStart(enrollment), program, units, enrollment.extensionDays || 0)
   const states: any[] = []
+  const sameTime = (a: any, b: Date) => a != null && new Date(a).getTime() === b.getTime()
   for (const [i, w] of windows.entries()) {
+    // seq2272/2281: no swallowed errors and no stale return — a failed
+    // read/create or a lost rebase CAS must abort the caller's
+    // transaction instead of committing a half-initialized enrollment.
     const existing = await store.findUnique({
       where: { enrollmentId_semester: { enrollmentId: enrollment.id, semester: w.semester } },
-    }).catch(() => null)
+    })
     if (existing) {
-      states.push(existing)
+      // seq2210: a SUSPENDED_WAITING empty window rebases to OPEN from the
+      // official academic start on activation (launch or free switch);
+      // any result/approved score/closed stamp is never touched.
+      if (store.updateMany && (existing.status === 'SUSPENDED_WAITING' || (existing.status === 'OPEN' && enrollment.academicStartedAt && existing.openedAt && new Date(existing.openedAt) < new Date(enrollment.academicStartedAt))) && !existing.result && !existing.approvedScore && !existing.closedAt) {
+        const rebased = await store.updateMany({
+          where: { id: existing.id, status: existing.status, result: null, approvedScore: null, closedAt: null },
+          data: { status: 'OPEN', openedAt: w.startAt, submissionDeadline: w.endAt, nextSemesterStartsAt: windows[i + 1]?.startAt ?? null },
+        })
+        if (rebased.count === 1) {
+          states.push({ ...existing, status: 'OPEN', openedAt: w.startAt, submissionDeadline: w.endAt, nextSemesterStartsAt: windows[i + 1]?.startAt ?? null })
+        } else {
+          const fresh = await store.findUnique({
+            where: { enrollmentId_semester: { enrollmentId: enrollment.id, semester: w.semester } },
+          })
+          if (!fresh || fresh.status !== 'OPEN' || !sameTime(fresh.openedAt, w.startAt) || !sameTime(fresh.submissionDeadline, w.endAt)) {
+            throw new Error('SEMESTER_STATE_REBASE_FAILED')
+          }
+          states.push(fresh)
+        }
+      } else {
+        states.push(existing)
+      }
       continue
     }
-    const created = await store.create({
-      data: {
-        enrollmentId: enrollment.id,
-        semester: w.semester,
-        status: 'OPEN',
-        openedAt: w.startAt,
-        submissionDeadline: w.endAt,
-        nextSemesterStartsAt: windows[i + 1]?.startAt ?? null,
-      },
-    }).catch(() => null)
-    if (created) states.push(created)
+    try {
+      const created = await store.create({
+        data: {
+          enrollmentId: enrollment.id,
+          semester: w.semester,
+          status: 'OPEN',
+          openedAt: w.startAt,
+          submissionDeadline: w.endAt,
+          nextSemesterStartsAt: windows[i + 1]?.startAt ?? null,
+        },
+      })
+      states.push(created)
+    } catch (error: any) {
+      if (error?.code !== 'P2002') throw error
+      const winner = await store.findUnique({
+        where: { enrollmentId_semester: { enrollmentId: enrollment.id, semester: w.semester } },
+      })
+      if (!winner || winner.status !== 'OPEN' || !sameTime(winner.openedAt, w.startAt) || !sameTime(winner.submissionDeadline, w.endAt)) {
+        throw new Error('SEMESTER_STATE_CREATE_CONFLICT')
+      }
+      states.push(winner)
+    }
+  }
+  if (states.length !== windows.length) throw new Error('SEMESTER_WINDOWS_INCOMPLETE')
+  if (options?.requireExactOpenWindows) {
+    // At initial/recovered activation NO stale or already graded academic
+    // window may escape the transaction, even if its dates are non-null.
+    for (const [i, w] of windows.entries()) {
+      const state = states[i], next = windows[i + 1]?.startAt ?? null
+      if (!state || state.status !== 'OPEN' || state.semester !== w.semester ||
+          !sameTime(state.openedAt, w.startAt) || !sameTime(state.submissionDeadline, w.endAt) ||
+          (next ? !sameTime(state.nextSemesterStartsAt, next) : state.nextSemesterStartsAt != null)) {
+        throw new Error('SEMESTER_STATE_WINDOW_INVALID')
+      }
+    }
   }
   return states
 }
@@ -168,7 +220,7 @@ export async function submissionWindowCheck(
       }
     }
   }
-  const programEnd = args.enrollment.renewedUntil ?? getEnrollmentDeadline(new Date(args.enrollment.createdAt), args.program, args.enrollment.extensionDays ?? 0)
+  const programEnd = args.enrollment.renewedUntil ?? getEnrollmentDeadline(enrollmentAcademicStart(args.enrollment), args.program, args.enrollment.extensionDays ?? 0)
   const archived = args.enrollment.status && enrollmentArchiveMode({ ...args.enrollment, status: args.enrollment.status, program: args.program }, now)
   if (archived || (args.enrollment.status && !['ACTIVE', 'SUPERVISOR_ASSIGNED', 'COMPLETED'].includes(args.enrollment.status)) || (programEnd && now >= programEnd)) {
     return { ok: false, code: 'SEMESTER_WINDOW_ENDED', message: 'انتهت الدراسة في هذا البرنامج.' }
@@ -184,14 +236,14 @@ export async function submissionWindowCheck(
   const units = await loadUnits(client, args.enrollment)
   const renewal = await renewalDeadlineFor(client, args.enrollment.id, args.semester)
   if (renewal && renewal > now) return { ok: true }
-  const semesterWindow = getSemesterWindows(new Date(args.enrollment.createdAt), args.program, units, args.enrollment.extensionDays || 0)
+  const semesterWindow = getSemesterWindows(enrollmentAcademicStart(args.enrollment), args.program, units, args.enrollment.extensionDays || 0)
     .find((w) => w.semester === args.semester)
   const deadline = state?.submissionDeadline ? new Date(state.submissionDeadline) : semesterWindow?.endAt
   if (deadline && now.getTime() >= deadline.getTime()) {
     return { ok: false, code: 'SEMESTER_WINDOW_ENDED', message: 'انتهت فترة هذا الفصل؛ لا تُقبل محاولات أو تسليمات جديدة.' }
   }
   if (args.unitId) {
-    const w = unitWindowFor(new Date(args.enrollment.createdAt), args.program, units, args.unitId, args.enrollment.extensionDays || 0)
+    const w = unitWindowFor(enrollmentAcademicStart(args.enrollment), args.program, units, args.unitId, args.enrollment.extensionDays || 0)
     if (w && now.getTime() >= w.endAt.getTime()) {
       // منحة إعادة فتح معتمدة لهذه الوحدة تستثني صاحبها من انتهاء النافذة
       // (داخل فترة الفصل القائمة فقط — يفحصها سطر نافذة الفصل أدناه).
@@ -215,7 +267,7 @@ export async function windowContextFor(client: AnyClient, userId: string, progra
   const enrollment = await client.enrollment.findUnique({
     where: { userId_programId: { userId, programId } },
     select: {
-      id: true, userId: true, status: true, certificateNo: true, renewedUntil: true, createdAt: true, extensionDays: true, programId: true, cohortCurriculumVersionId: true,
+      id: true, userId: true, status: true, certificateNo: true, renewedUntil: true, createdAt: true, academicStartedAt: true, extensionDays: true, programId: true, cohortCurriculumVersionId: true,
       program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
     },
   })
@@ -234,7 +286,7 @@ export async function lockStudyEnrollment(tx: Client, enrollmentId: string) {
 type Enrollment = NonNullable<Awaited<ReturnType<typeof lockStudyEnrollment>>>
 
 export function studyDeadline(enrollment: Enrollment) {
-  return enrollment.renewedUntil ?? getEnrollmentDeadline(enrollment.createdAt, enrollment.program, enrollment.extensionDays)
+  return enrollment.renewedUntil ?? getEnrollmentDeadline(enrollmentAcademicStart(enrollment), enrollment.program, enrollment.extensionDays)
 }
 
 // Academic approval seals the official result. A timed renewal acts on an
@@ -248,7 +300,7 @@ export async function renewableSemesters(tx: Client, enrollment: Enrollment, now
     tx.semesterResultApproval.findMany({ where: { enrollmentId: enrollment.id }, select: { semester: true } }),
     tx.programExtensionRequest.findMany({ where: { enrollmentId: enrollment.id, status: 'APPROVED', validUntil: { gt: now } }, select: { semester: true } }),
   ])
-  const windows = getSemesterWindows(enrollment.createdAt, enrollment.program, units, enrollment.extensionDays)
+  const windows = getSemesterWindows(enrollmentAcademicStart(enrollment), enrollment.program, units, enrollment.extensionDays)
   return windows.filter(w => {
     const state = states.find(s => s.semester === w.semester)
     return (state?.submissionDeadline ?? w.endAt) <= now && state?.status !== 'CLOSED'

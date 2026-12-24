@@ -40,6 +40,15 @@ export async function GET(req: NextRequest) {
     if (!enrollment) {
       return NextResponse.json({ error: 'يجب التسجيل في البرنامج أولاً' }, { status: 403 })
     }
+    if (!canReadEnrollmentStudy(enrollment)) {
+      if (enrollment.status === 'PENDING_PAYMENT') {
+        return NextResponse.json(
+          { error: 'تسجيلك بانتظار سداد الفاتورة — أكمل الدفع لفتح محتوى الوحدات', code: 'PENDING_PAYMENT' },
+          { status: 402 }
+        )
+      }
+      return NextResponse.json({ error: 'محتوى الوحدة غير متاح قبل بدء الدراسة رسميًا', code: 'ENROLLMENT_NOT_ACTIVE' }, { status: 403 })
+    }
     if (enrollment.status === 'PENDING_PAYMENT') {
       return NextResponse.json(
         { error: 'تسجيلك بانتظار سداد الفاتورة — أكمل الدفع لفتح محتوى الوحدات', code: 'PENDING_PAYMENT' },

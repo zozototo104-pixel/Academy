@@ -103,9 +103,18 @@ export async function getStudentSemesterTracking(
   const enrollment = (client as any)?.enrollment?.findUnique
     ? await client.enrollment.findUnique({
         where: { userId_programId: { userId: input.userId, programId: input.programId } },
-        select: { id: true, userId: true, programId: true },
+        select: { id: true, userId: true, programId: true, status: true, admissionId: true },
       }).catch(() => null)
     : null
+  // Waiting for the human cohort: no tracking figures at all — no stored
+  // approval, counter or average from stale activity is displayed, and
+  // neither grade engine runs (so nothing is frozen). A mismatched
+  // official admission FK likewise shows nothing rather than another
+  // admission's record; legacy rows without the FK keep the old lookup.
+  if (enrollment?.status === 'WAITING_HUMAN_COHORT'
+    || (input.admissionId && enrollment?.admissionId && enrollment.admissionId !== input.admissionId)) {
+    return { programme: null, semesters: [] }
+  }
   const program = await client.program.findUnique({
     where: { id: input.programId },
     select: { category: true },

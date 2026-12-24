@@ -340,8 +340,8 @@ pgTest('grade appeal claims and in-app notices roll back together and are unique
   } finally {
     actor = previousActor
     await db.notification.deleteMany({ where: whereNotices })
-    await db.admissionApplication.deleteMany({ where: { id } })
     await db.enrollment.deleteMany({ where: { id } })
+    await db.admissionApplication.deleteMany({ where: { id } })
     // Fixture teardown only: the real exam deletion guard remains restrictive.
     await db.examAttempt.deleteMany({ where: { id, userId: student.id, exam: { unit: { programId: id } } } })
     await db.program.deleteMany({ where: { id } })
@@ -1436,8 +1436,8 @@ pgTest('automatic eligibility checks the scoped academic gate and queues each re
     expect(await events()).toHaveLength(3)
   } finally {
     await db.thesisSubmission.deleteMany({ where: { admissionId: enrollmentId } })
-    await db.admissionApplication.deleteMany({ where: { id: enrollmentId } })
     await db.enrollment.deleteMany({ where: { id: enrollmentId } })
+    await db.admissionApplication.deleteMany({ where: { id: enrollmentId } })
     await db.program.delete({ where: { id: enrollmentId } })
   }
 })
@@ -3973,8 +3973,8 @@ pgTest('continuous full student research journey through certificate issuance', 
       await db.semesterResultApproval.deleteMany({ where: { enrollmentId: { in: enrollmentIds } } })
       await db.enrollmentSemesterState.deleteMany({ where: { enrollmentId: { in: enrollmentIds } } })
       await db.enrollmentRulesSnapshot.deleteMany({ where: { enrollmentId: { in: enrollmentIds } } })
-      await db.admissionApplication.deleteMany({ where: { id: { in: admissionIds }, userId: ownedStudent.id } })
       await db.enrollment.deleteMany({ where: { id: { in: enrollmentIds }, userId: ownedStudent.id } })
+      await db.admissionApplication.deleteMany({ where: { id: { in: admissionIds }, userId: ownedStudent.id } })
       await db.user.deleteMany({ where: { id: ownedStudent.id, email } })
     }
     await db.program.deleteMany({ where: { id, slug: id } })

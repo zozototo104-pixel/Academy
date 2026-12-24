@@ -9,6 +9,7 @@
 // ولا تحسب درجة: المعدلات تبقى من محرك درجات الفصل، وهذا الكشف وقائع
 // تقديم ومواعيد فقط.
 
+import { enrollmentAcademicStart } from './program-duration'
 import { daysLeftUntil, getEnrollmentDeadline, getSemesterUnitWindows } from './program-duration'
 import { getSemesterState, renewalDeadlineFor } from './semester-lifecycle'
 
@@ -85,14 +86,14 @@ export async function getSemesterStanding(
     enrollmentId?: string
     userId: string
     programId: string
-    enrollment: { createdAt: Date | string; status: string; renewedUntil?: Date | string | null; extensionDays?: number | null }
+    enrollment: { createdAt: Date | string; academicStartedAt: Date | string | null; status: string; renewedUntil?: Date | string | null; extensionDays?: number | null }
     program: { category?: string | null; maxStudyDays?: number | null; semestersCount?: number | null }
     semester: number
     now?: Date
   },
 ): Promise<SemesterStanding> {
   const now = args.now ?? new Date()
-  const createdAt = new Date(args.enrollment.createdAt)
+  const createdAt = enrollmentAcademicStart(args.enrollment)
   const extensionDays = Math.max(0, args.enrollment.extensionDays || 0)
 
   const allUnits: {
@@ -122,8 +123,9 @@ export async function getSemesterStanding(
     allUnits.map((u) => ({ id: u.id, semester: u.semester, order: u.order })),
     extensionDays,
   )
-  const deadline = args.enrollment.renewedUntil ? new Date(args.enrollment.renewedUntil) : getEnrollmentDeadline(createdAt, args.program, extensionDays)
-  const programEnded = args.enrollment.status === 'EXPIRED' || (deadline != null && now >= deadline)
+  const waiting = args.enrollment.status === 'WAITING_HUMAN_COHORT'
+  const deadline = waiting ? null : args.enrollment.renewedUntil ? new Date(args.enrollment.renewedUntil) : getEnrollmentDeadline(createdAt, args.program, extensionDays)
+  const programEnded = !waiting && (args.enrollment.status === 'EXPIRED' || (deadline != null && now >= deadline))
   let renewedEnd: Date | null = null
   if (args.enrollmentId && !programEnded) {
     const where = { enrollmentId_semester: { enrollmentId: args.enrollmentId, semester: args.semester } }

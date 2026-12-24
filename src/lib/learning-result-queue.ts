@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from './program-duration'
 import { Prisma } from '@prisma/client'
 import { overviewPlanScope } from './learning-overview-policy'
 import { activatedCohortResultScope, currentResultRecommendation, resultAuditPayload, resultKey, RESULT_ENTITY, RESULT_DECISION, RESULT_RECOMMENDATION } from './flexible-semester-recommendation'
@@ -34,7 +35,7 @@ export async function readResultQueue(tx: Prisma.TransactionClient, actor: { id:
     ORDER BY a."createdAt" DESC, a.id DESC LIMIT ${size + 1}`)
   for (const row of rows.slice(0, size)) {
     const semester = Number(row.key.slice(row.key.lastIndexOf(':') + 1))
-    const e = await tx.enrollment.findUnique({ where: { id: row.enrollmentId }, select: { id: true, userId: true, programId: true, createdAt: true, extensionDays: true,
+    const e = await tx.enrollment.findUnique({ where: { id: row.enrollmentId }, select: { id: true, userId: true, programId: true, createdAt: true, academicStartedAt: true, extensionDays: true,
       user: { select: { name: true } }, program: { select: { semestersCount: true, category: true, maxStudyDays: true } } } })
     if (!SEMESTER_APPROVAL_ACTIVE || !e || (e.program.semestersCount != null && semester > e.program.semestersCount)) continue
     const scope = await activatedCohortResultScope(tx, e)
@@ -55,7 +56,7 @@ export async function readResultQueue(tx: Prisma.TransactionClient, actor: { id:
       // Do not reopen an unversioned historical decision or re-list a decided version.
       if (!recorded || recorded.approvalId !== prior.id || recorded.decidedAt !== prior.decidedAt?.toISOString() || recorded.version === current.version) continue
     } else {
-      const decision = await summarizeSemesterDecision(tx, { ...input, enrollmentId: e.id, enrollmentCreatedAt: e.createdAt, extensionDays: e.extensionDays, program: e.program })
+      const decision = await summarizeSemesterDecision(tx, { ...input, enrollmentId: e.id, enrollmentCreatedAt: enrollmentAcademicStart(e), extensionDays: e.extensionDays, program: e.program })
       if (!decision.closure.allowed) continue
     }
     if (!entry.gradesComplete && !(await evaluateContextualFinality(tx, { ...input, entry })).final) continue

@@ -6,6 +6,7 @@ const calls: string[] = []
 let proofStatus: 'PENDING' | 'ACCEPTED' | 'REJECTED' = 'PENDING'
 let proofDeclaredAmount = 100
 let duplicateInstallmentInvoice: string | null = null
+let ledgerPaid = 100
 let markInvoicePaidOk = true
 
 const proofPayment = {
@@ -47,7 +48,9 @@ const db: any = {
     create: async ({ data }: any) => { calls.push(`payment.create:${data.purpose}`); return { id: 'payment-new', ...data } },
   },
   user: { findUnique: async () => ({ id: 'student-1', name: 'طالب', email: 'student@example.test', role: 'STUDENT' }) },
+  learningCohortRefundPaymentClaim: { findMany: async () => [] },
   admissionApplication: {
+    findUnique: async () => ({ programRef: { price: 400 }, payments: [{ id: 'base', purpose: 'TUITION', status: 'UNPAID', amount: 400 }, { id: 'paid', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: ledgerPaid }] }),
     findFirst: async () => ({
       id: 'adm-1',
       userId: 'student-1',
@@ -280,6 +283,25 @@ describe('payments C1 safety', () => {
     expect(res.status).toBe(409)
     expect(calls).toContain('lock')
     expect(payload.error).toContain('INV-PENDING')
+  })
+
+  test('a stale plan cannot create an installment exceeding the locked current ledger', async () => {
+    duplicateInstallmentInvoice = null
+    ledgerPaid = 350
+    const res = await installmentRoute.POST(new NextRequest('https://academy.test/api/payments/installment', {
+      method: 'POST', body: JSON.stringify({ admissionId: 'adm-1', amount: 100 }),
+      headers: { 'content-type': 'application/json' },
+    }))
+    expect(res.status).toBe(409)
+    expect(calls).toContain('lock')
+    expect(calls).not.toContain('payment.create:TUITION_INSTALLMENT')
+    ledgerPaid = 100
+    const ok = await installmentRoute.POST(new NextRequest('https://academy.test/api/payments/installment', {
+      method: 'POST', body: JSON.stringify({ admissionId: 'adm-1', amount: 100 }),
+      headers: { 'content-type': 'application/json' },
+    }))
+    expect(ok.status).toBe(200)
+    expect(calls).toContain('payment.create:TUITION_INSTALLMENT')
   })
 
   test('student payment selector hides Stripe and PayPal when keys are not configured', () => {

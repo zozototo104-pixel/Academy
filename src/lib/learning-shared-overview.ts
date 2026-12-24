@@ -53,7 +53,7 @@ async function enrolledMembers(tx:Tx,q:Query,now:Date){
     const page=await tx.learningCohortMember.findMany({
       where:{releasedAt:null,cohort:{programId:q.programId,status:{not:'CANCELLED'},...(q.cohortId?{id:q.cohortId}:{})},...(after?{id:{gt:after}}:{})},
       orderBy:{id:'asc'},take:250,
-      select:{id:true,enrollment:{select:{id:true,userId:true,programId:true,status:true,certificateNo:true,createdAt:true,extensionDays:true,renewedUntil:true,
+      select:{id:true,enrollment:{select:{id:true,userId:true,programId:true,status:true,certificateNo:true,createdAt:true,academicStartedAt:true,extensionDays:true,renewedUntil:true,
         user:{select:{role:true,status:true}},program:{select:{maxStudyDays:true,category:true}}}}},
     })
     count+=page.length

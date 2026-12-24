@@ -13,6 +13,7 @@ import { ADMISSION_SUPERVISOR_PLAN_DERIVED, derivePlanSupervisorId } from '@/lib
 import { isAactTestEmail } from '@/lib/prod-safety'
 import { assertCohortCurriculumSourcesReadyAtLaunch, CurriculumPublicationError, readCohortCurriculumForLaunch } from '@/lib/cohort-curriculum-publication'
 import { curriculumPublicationQaIdentity, isMatchingCurriculumQaDatabase } from '@/lib/cohort-curriculum-qa'
+import { readWaitingActivationActivity, readOriginalWaitingRecovery, recoveredThesisDeadline, RecoveredWaitingActivationError } from '@/lib/recovered-waiting-activation'
 
 const schema=z.object({cohortId:z.string().trim().min(1).max(100),revision:z.number().int().positive(),curriculumVersionId:z.string().uuid().optional()}).strict()
 class LaunchError extends Error {
@@ -79,16 +80,65 @@ export async function POST(req:NextRequest){
         ? {OR:[{cohortCurriculumVersionId:null},{cohortCurriculumVersionId:versionId}]}
         : {cohortCurriculumVersionId:null})},select:{id:true,semester:true,order:true}})
       for(const {row,app} of admissions){
-        const enrollment=await tx.enrollment.create({data:{userId:row.userId,programId:row.programId,status:'ACTIVE',studyMode:'HUMAN_LECTURER',cohortCurriculumVersionId:versionId,createdAt:now}})
+        // A recovered WAITING_HUMAN_COHORT enrollment is the same row returned
+        // to waiting after a wrongful activation: reactivate it in place and
+        // set academicStartedAt now (createdAt, the original registration
+        // date, stays untouched for audit), so duration runs from launch.
+        await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE "userId" = ${row.userId} AND "programId" = ${row.programId} FOR UPDATE`
+        const prior=await tx.enrollment.findUnique({where:{userId_programId:{userId:row.userId,programId:row.programId}},select:{id:true,status:true,admissionId:true,academicStartedAt:true,renewedUntil:true,extensionDays:true,cohortCurriculumVersionId:true,completedUnits:true,examReadiness:true,finalScore:true,certificateNo:true}})
+        if(prior&&prior.admissionId!==row.admissionId)throw new LaunchError('التسجيل غير مرتبط رسميًا بنفس طلب الالتحاق',409)
+        if(prior&&(prior.academicStartedAt||prior.renewedUntil||prior.extensionDays>0||prior.cohortCurriculumVersionId))throw new LaunchError('يوجد تاريخ أكاديمي أو تمديد أو منهج سابق يمنع إطلاق الانتظار المسترد',409)
+        if(prior&&prior.status!=='WAITING_HUMAN_COHORT')throw new LaunchError('يوجد تسجيل قائم لهذا الطالب في البرنامج',409)
+        // The same locked academic-activity and original audit guard is
+        // shared by first cohort launch and same-row free AI activation.
+        const {priorStates,currentMembership,issues:activityIssues}=await readWaitingActivationActivity(tx,row,prior,cohortId)
+        if(activityIssues.length)throw new LaunchError('يوجد أثر أكاديمي سابق يمنع إطلاق الانتظار',409,activityIssues)
+        let originalRecovery:Record<string,unknown>|null=null
+        if(prior){
+          try{originalRecovery=await readOriginalWaitingRecovery(tx,{userId:row.userId,programId:row.programId,admissionId:row.admissionId,enrollmentId:prior.id})}
+          catch(error){if(error instanceof RecoveredWaitingActivationError)throw new LaunchError('تسجيل انتظار جزئي بلا تدقيق استرداد أصلي مطابق لا يُطلق',409,error.issues);throw error}
+        }
+        // Validate audit-derived dates before claiming the individual row.
+        let recoveredDeadline:Date|null=null
+        if(originalRecovery){
+          try{recoveredDeadline=recoveredThesisDeadline(originalRecovery,now)}
+          catch(error){if(error instanceof RecoveredWaitingActivationError)throw new LaunchError('تعذر إثبات مدة البحث الأصلية المعتمدة',409,error.issues);throw error}
+        }
+        // CAS: the recovered row must still be exactly the verified waiting
+        // row at write time; count!==1 refuses instead of overwriting.
+        let enrollment
+        if(prior){
+          const claimedEnrollment=await tx.enrollment.updateMany({where:{id:prior.id,status:'WAITING_HUMAN_COHORT',admissionId:row.admissionId,academicStartedAt:null,renewedUntil:null,extensionDays:0,cohortCurriculumVersionId:null},data:{status:'ACTIVE',studyMode:'HUMAN_LECTURER',admissionId:row.admissionId,cohortCurriculumVersionId:versionId,academicStartedAt:now,renewedUntil:null,extensionDays:0}})
+          if(claimedEnrollment.count!==1)throw new LaunchError('تغير تسجيل الطالب أثناء الإطلاق',409)
+          enrollment=await tx.enrollment.findUniqueOrThrow({where:{id:prior.id}})
+          // Clock repair only: recompute EMPTY open/suspended windows from
+          // the official launch (evidence already refused above).
+          const windows=getSemesterWindows(now,program,units)
+          for(const st of priorStates){
+            const w=windows.find(win=>win.semester===st.semester)
+            if(!w)continue
+            const idx=windows.indexOf(w)
+            await tx.enrollmentSemesterState.update({where:{id:st.id},data:{status:'OPEN',openedAt:w.startAt,submissionDeadline:w.endAt,nextSemesterStartsAt:windows[idx+1]?.startAt??null}})
+          }
+        }else{
+          enrollment=await tx.enrollment.create({data:{userId:row.userId,programId:row.programId,admissionId:row.admissionId,status:'ACTIVE',studyMode:'HUMAN_LECTURER',cohortCurriculumVersionId:versionId,createdAt:now,academicStartedAt:now}})
+        }
         if(!await captureEnrollmentSnapshot(tx,enrollment,'ENROLLMENT'))throw new Error('ENROLLMENT_RULES_SNAPSHOT_REQUIRED')
-        const states=await ensureSemesterStates(tx,enrollment,program)
+        const states=await ensureSemesterStates(tx,enrollment,program,{requireExactOpenWindows:true})
         if(states.length!==getSemesterWindows(now,program,units).length)throw new Error('ENROLLMENT_SEMESTER_STATES_REQUIRED')
-        await tx.learningCohortMember.create({data:{cohortId,enrollmentId:enrollment.id}})
+        if(!currentMembership)await tx.learningCohortMember.create({data:{cohortId,enrollmentId:enrollment.id}})
         const reserved=await tx.learningWaitingRegistration.updateMany({where:{admissionId:row.admissionId,cohortId,activatedAt:null,releasedAt:null},data:{activatedAt:now}})
         if(reserved.count!==1)throw new LaunchError('تغير تسجيل الانتظار',409)
-        // Preserve the pre-reservation elapsed time; exclude only the actual
-        // waiting interval from an existing thesis deadline.
-        const deadline=app.thesisDeadline?new Date(app.thesisDeadline.getTime()+Math.max(0,now.getTime()-row.reservedAt.getTime())):null
+        // Thesis frame (seq2189): preserve the ORIGINAL approved policy.
+        // An existing deadline keeps its duration, shifted only by the
+        // actual waiting interval. A recovered row whose wrongful deadline
+        // was cleared gets its original approved duration (previous
+        // deadline minus approvedAt, from the recovery audit) running from
+        // launch — never today's THESIS_MAX_MONTHS setting. An original
+        // null stays null, and a read/parse failure is an explicit refusal,
+        // never silently converted to null.
+        const deadline=prior ? recoveredDeadline : app.thesisDeadline
+          ? new Date(app.thesisDeadline.getTime()+Math.max(0,now.getTime()-row.reservedAt.getTime())) : null
         // التعبئة التلقائية (إصلاح الجذر): عند التفعيل يُكتب مشرف الخطة
         // المعتمدة مشرفًا فرديًا للطالب، فقط إن لم يكن له مشرف مسمّى ولا
         // قرار إداري سابق؛ مشرف الدفعة لا يُكتب أبدًا.

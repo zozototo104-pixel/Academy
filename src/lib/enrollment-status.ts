@@ -1,4 +1,4 @@
-import { getEnrollmentDeadline } from './program-duration'
+import { enrollmentAcademicStart, getEnrollmentDeadline } from './program-duration'
 
 export const studyPeriodFields = { maxStudyDays: true, category: true } as const
 type StudyEnrollment = {
@@ -6,12 +6,17 @@ type StudyEnrollment = {
   certificateNo?: string | null
   renewedUntil?: Date | string | null
   createdAt?: Date | string
+  academicStartedAt: Date | string | null
   extensionDays?: number | null
   program?: { maxStudyDays?: number | null; category?: string | null }
 }
 
 export const OPEN_ENROLLMENT_STATUSES = ['ACTIVE', 'SUPERVISOR_ASSIGNED', 'THESIS', 'COMPLETED', 'CERTIFIED'] as const
 export const REGISTERED_ONLY_STATUS = 'REGISTERED_ONLY'
+// Same enrollment row, returned to human-cohort waiting after a wrongful
+// immediate activation. Not an open study status: no countdown, no study
+// access, and cohort launch reactivates this same row.
+export const WAITING_HUMAN_ENROLLMENT_STATUS = 'WAITING_HUMAN_COHORT'
 
 export function buildAdminStudentsEnrollmentRelationFilter(status?: string | null, programId?: string | null) {
   const normalizedStatus = String(status || '').trim()
@@ -37,7 +42,7 @@ export function enrollmentArchiveMode(enrollment: StudyEnrollment, now = new Dat
   if (enrollment.status === 'EXPIRED') return 'EXPIRED'
   if (['ACTIVE', 'SUPERVISOR_ASSIGNED'].includes(enrollment.status)) {
     const end = enrollment.renewedUntil ? new Date(enrollment.renewedUntil)
-      : enrollment.createdAt && enrollment.program ? getEnrollmentDeadline(new Date(enrollment.createdAt), enrollment.program, enrollment.extensionDays ?? 0) : null
+      : enrollment.createdAt && enrollment.program ? getEnrollmentDeadline(enrollmentAcademicStart({ createdAt: enrollment.createdAt, academicStartedAt: enrollment.academicStartedAt }), enrollment.program, enrollment.extensionDays ?? 0) : null
     if (end && end <= now) return 'EXPIRED'
   }
   return null
@@ -49,6 +54,6 @@ export function canReadEnrollmentStudy(enrollment: { status: string }): boolean 
   return (STUDY_READ_ENROLLMENT_STATUSES as readonly string[]).includes(enrollment.status)
 }
 
-export function canModifyEnrollmentStudy(enrollment: { status: string; certificateNo?: string | null }): boolean {
+export function canModifyEnrollmentStudy(enrollment: StudyEnrollment): boolean {
   return !enrollmentArchiveMode(enrollment) && ['ACTIVE', 'COMPLETED'].includes(enrollment.status)
 }

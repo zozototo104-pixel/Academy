@@ -47,6 +47,16 @@ describe('student approved study mode projection', () => {
         certificateNo: null,
         program: { id: 'prog-hybrid', titleAr: 'برنامج مدمج', slug: 'hybrid', learningPlan: { status: 'APPROVED', teachingMode: 'HYBRID' } },
       },
+      {
+        id: 'enr-waiting',
+        programId: 'prog-waiting',
+        status: 'WAITING_HUMAN_COHORT',
+        studyMode: 'HUMAN_LECTURER',
+        academicStartedAt: null,
+        finalScore: null,
+        certificateNo: null,
+        program: { id: 'prog-waiting', titleAr: 'برنامج بانتظار دفعة', slug: 'waiting', learningPlan: { status: 'APPROVED', teachingMode: 'HUMAN_LED' } },
+      },
     ]
     mock.module('@/lib/auth', () => ({
       requireUser: async () => ({ id: 'student-1', role: 'STUDENT' }),
@@ -89,6 +99,21 @@ describe('student approved study mode projection', () => {
         certificateNo: null,
         approvedTeachingMode: 'HYBRID',
         program: { id: 'prog-hybrid', titleAr: 'برنامج مدمج', slug: 'hybrid' },
+      },
+      // Waiting-only fields appear here alone; the ACTIVE rows above carry
+      // neither waitingForHumanCohort:false nor statusLabelAr:null (toEqual).
+      {
+        id: 'enr-waiting',
+        programId: 'prog-waiting',
+        status: 'WAITING_HUMAN_COHORT',
+        waitingForHumanCohort: true,
+        statusLabelAr: 'بانتظار دفعة المحاضر البشري — لم تبدأ الدراسة بعد',
+        studyMode: 'HUMAN_LECTURER',
+        academicStartedAt: null,
+        finalScore: null,
+        certificateNo: null,
+        approvedTeachingMode: 'HUMAN_LED',
+        program: { id: 'prog-waiting', titleAr: 'برنامج بانتظار دفعة', slug: 'waiting' },
       },
     ])
   })

@@ -225,36 +225,48 @@ export async function markSemesterReadyAfterApprovedResult(
   programId: string,
   semester: number,
 ) {
-  const enrollment = await client.enrollment.findUnique({
-    where: { userId_programId: { userId, programId } },
-    select: { id: true, userId: true, programId: true, examReadiness: true },
-  })
-  if (!enrollment) throw new Error('ENROLLMENT_NOT_FOUND')
-  const program = await client.program.findUnique({
-    where: { id: programId },
-    select: { category: true, semestersCount: true },
-  })
-  if (!program || !Number.isInteger(semester) || semester < 2
-    || (program.semestersCount != null && semester > program.semestersCount)) {
-    throw new Error('INVALID_SEMESTER')
-  }
-  const gate = await progressionGate(client, enrollment, semester, program.category)
-  if (!gate.open) throw new Error('PROGRESSION_LOCKED')
-  let marked: unknown[] = []
-  try {
-    const decoded = JSON.parse(enrollment.examReadiness || '[]')
-    if (Array.isArray(decoded)) marked = decoded
-  } catch {
-    marked = []
-  }
-  const existing = new Set(marked.map((value) => Number(value)).filter((value) => Number.isInteger(value) && value > 0))
-  if (!existing.has(semester)) {
-    existing.add(semester)
-    await client.enrollment.update({
-      where: { id: enrollment.id },
-      data: { examReadiness: JSON.stringify([...existing].sort((a, b) => a - b)) },
+  // seq2238: enrollment lock + status/gate re-check + marker CAS in one
+  // transaction (root client opens it, transaction client used as-is).
+  const run = async (tx: AnyClient) => {
+    if (typeof tx.$queryRaw === 'function') {
+      await tx.$queryRaw`SELECT "id" FROM "Enrollment"
+        WHERE "userId" = ${userId} AND "programId" = ${programId} FOR UPDATE`
+    }
+    const enrollment = await tx.enrollment.findUnique({
+      where: { userId_programId: { userId, programId } },
+      select: { id: true, userId: true, programId: true, status: true, examReadiness: true },
     })
+    if (!enrollment) throw new Error('ENROLLMENT_NOT_FOUND')
+    if (enrollment.status === 'WAITING_HUMAN_COHORT') throw new Error('WAITING_HUMAN_COHORT')
+    const program = await tx.program.findUnique({
+      where: { id: programId },
+      select: { category: true, semestersCount: true },
+    })
+    if (!program || !Number.isInteger(semester) || semester < 2
+      || (program.semestersCount != null && semester > program.semestersCount)) {
+      throw new Error('INVALID_SEMESTER')
+    }
+    const gate = await progressionGate(tx, enrollment, semester, program.category)
+    if (!gate.open) throw new Error('PROGRESSION_LOCKED')
+    let marked: unknown[] = []
+    try {
+      const decoded = JSON.parse(enrollment.examReadiness || '[]')
+      if (Array.isArray(decoded)) marked = decoded
+    } catch {
+      marked = []
+    }
+    const existing = new Set(marked.map((value) => Number(value)).filter((value) => Number.isInteger(value) && value > 0))
+    if (!existing.has(semester)) {
+      existing.add(semester)
+      const written = await tx.enrollment.updateMany({
+        where: { id: enrollment.id, status: enrollment.status },
+        data: { examReadiness: JSON.stringify([...existing].sort((a, b) => a - b)) },
+      })
+      if (written.count !== 1) throw new Error('WAITING_HUMAN_COHORT')
+    }
   }
+  if (typeof client?.$transaction === 'function') await client.$transaction(run)
+  else await run(client)
   return calculateSemesterReadiness(userId, programId, semester)
 }
 

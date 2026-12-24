@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { tuitionCollectionRefusal } from '@/lib/tuition-collection'
+import { resolveCollectionAdmissionId } from '@/lib/tuition-admission-ledger'
 import { getCurrentUser } from '@/lib/auth'
-import { getGatewayConfig, verifyStripeSessionPaid, capturePaypalOrder } from '@/lib/payments'
+import { getGatewayConfig, verifyStripeSessionPaid, capturePaypalOrder, verifyExistingPaypalOrder, type VerifiedProviderPayment } from '@/lib/payments'
 import { markInvoicePaid } from '@/lib/settle-payment'
 import { paymentAmountCents } from '@/lib/money'
+import { recordTuitionProviderReceipt } from '@/lib/tuition-reconciliation'
 
 // GET /api/payments/verify-session?invoiceNo=... — تحقق خادمي من السداد الفعلي لدى المزود
 // يُستدعى عند عودة الطالب من بوابة Stripe/PayPal — لا ثقة أبداً بتأكيد من المتصفح
@@ -40,23 +43,50 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ ok: true, status: 'PAID', receiptNo: payment.receiptNo })
     }
 
+    const tuitionRefusal = await tuitionCollectionRefusal(payment)
+    if (tuitionRefusal) {
+      // A visitor to the old success page may already have sent money.
+      // Read the provider record; do not capture an order for a reference.
+      if (payment.providerRef && (payment.provider === 'STRIPE' || payment.provider === 'PAYPAL') && tuitionRefusal.code !== 'TUITION_RECONCILIATION_REQUIRED') {
+        const cfg = await getGatewayConfig()
+        const verified = payment.provider === 'STRIPE'
+          ? await verifyStripeSessionPaid(payment.providerRef, cfg)
+          : await verifyExistingPaypalOrder(payment.providerRef, cfg)
+        if (verified.paid && verified.receipt) {
+          await recordTuitionProviderReceipt({ paymentId: payment.id, invoiceNo: payment.invoiceNo, provider: payment.provider, sessionId: payment.providerRef, ...verified.receipt, refusalCode: tuitionRefusal.code })
+          return NextResponse.json({ ...tuitionRefusal, reconciliationRequired: true }, { status: 409 })
+        }
+      }
+      return NextResponse.json({ ...tuitionRefusal, ...(tuitionRefusal.code === 'TUITION_RECONCILIATION_REQUIRED' ? { reconciliationRequired: true } : {}) }, { status: 409 })
+    }
+
     // فاتورة بلا جلسة مزود حقيقي (SANDBOX أو طريقة يدوية) — تُسدد من مسار التأكيد الداخلي
     if (!payment.providerRef || !payment.provider || payment.provider === 'SANDBOX') {
       return NextResponse.json({ ok: false, status: payment.status, note: 'NO_PROVIDER_SESSION' })
     }
 
     const cfg = await getGatewayConfig()
-    const v =
+    const tuition = ['TUITION', 'TUITION_INSTALLMENT'].includes(payment.purpose) && !!await resolveCollectionAdmissionId(db, payment)
+    const v: VerifiedProviderPayment =
       payment.provider === 'STRIPE'
-        ? await verifyStripeSessionPaid(payment.providerRef, cfg, { amountCents: paymentAmountCents(payment), currency: payment.currency || 'USD' })
+        ? await verifyStripeSessionPaid(payment.providerRef, cfg, tuition ? undefined : { amountCents: paymentAmountCents(payment), currency: payment.currency || 'USD' })
         : await capturePaypalOrder(payment.providerRef, cfg)
 
     if (v.paid) {
+      if (tuition && (payment.provider === 'STRIPE' || payment.provider === 'PAYPAL') &&
+          (!v.receipt || v.receipt.amountCents !== paymentAmountCents(payment) || v.receipt.currency !== String(payment.currency || 'USD').toUpperCase())) {
+        if (v.receipt) await recordTuitionProviderReceipt({ paymentId: payment.id, invoiceNo: payment.invoiceNo, provider: payment.provider, sessionId: payment.providerRef, ...v.receipt, refusalCode: 'TUITION_PROVIDER_AMOUNT_MISMATCH' })
+        return NextResponse.json({ error: 'قبض لدى المزود يحتاج مراجعة المبلغ والعملة قبل التسوية.', reconciliationRequired: true, evidenceRecorded: !!v.receipt }, { status: 409 })
+      }
       const r = await markInvoicePaid(payment.invoiceNo, payment.provider, {
         viaWebhook: false,
         actor: { id: user.id, name: user.name },
       })
-      if (!r.ok) return NextResponse.json({ error: r.error || 'تعذر تسوية الفاتورة' }, { status: 400 })
+      if (!r.ok && r.code?.startsWith('TUITION_') && (payment.provider === 'STRIPE' || payment.provider === 'PAYPAL')) {
+        if (v.receipt) await recordTuitionProviderReceipt({ paymentId: payment.id, invoiceNo: payment.invoiceNo, provider: payment.provider, sessionId: payment.providerRef, ...v.receipt, refusalCode: r.code })
+        return NextResponse.json({ error: r.error || 'تعذر تسوية الفاتورة', code: r.code, reconciliationRequired: true, evidenceRecorded: !!v.receipt }, { status: 409 })
+      }
+      if (!r.ok) return NextResponse.json({ error: r.error || 'تعذر تسوية الفاتورة', ...(r.code ? { code: r.code } : {}) }, { status: 400 })
       return NextResponse.json({ ok: true, status: 'PAID', receiptNo: r.receiptNo })
     }
 

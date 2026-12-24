@@ -1,66 +1,14 @@
 import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
-import { paymentAmountDollars } from '@/lib/money'
 import { withoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
-
-export const TUITION_PURPOSES = ['TUITION', 'TUITION_INSTALLMENT']
-
-type TuitionPayment = { id?: string; purpose: string; status: string; amount: number; amountCents?: number | null; waiverType?: string | null; waiverStatus?: string | null; waivedAmount?: number | null; waivedAmountCents?: number | null; originalAmount?: number | null; originalAmountCents?: number | null }
-
-export const TUITION_PAYMENT_SELECT = {
-  id: true,
-  purpose: true,
-  status: true,
-  amount: true,
-  amountCents: true,
-  waiverType: true,
-  waiverStatus: true,
-  waivedAmount: true,
-  waivedAmountCents: true,
-  originalAmount: true,
-  originalAmountCents: true,
-} as const
-
-function amountOf(payment: TuitionPayment): number {
-  return paymentAmountDollars(payment)
-}
-
-function originalAmountOf(payment: TuitionPayment): number {
-  const originalCents = Number(payment.originalAmountCents || 0)
-  if (originalCents > 0) return roundMoney(originalCents / 100)
-  const original = Number(payment.originalAmount || 0)
-  if (original > 0) return roundMoney(original)
-  return roundMoney(amountOf(payment) + waivedAmountOf(payment))
-}
-
-function waivedAmountOf(payment: TuitionPayment): number {
-  const waivedCents = Number(payment.waivedAmountCents || 0)
-  if (waivedCents > 0) return roundMoney(waivedCents / 100)
-  return roundMoney(Number(payment.waivedAmount || 0))
-}
-
-function isTuitionPayment(payment: TuitionPayment): boolean {
-  return TUITION_PURPOSES.includes(payment.purpose)
-}
-
-function actualPaidAmountOf(payment: TuitionPayment): number {
-  return payment.status === 'PAID' ? amountOf(payment) : 0
-}
-
-function approvedWaiverCreditOf(payment: TuitionPayment): number {
-  if (payment.waiverStatus !== 'APPROVED') return 0
-  if (!['PARTIAL_TUITION', 'FULL_SCHOLARSHIP'].includes(String(payment.waiverType || ''))) return 0
-  const waived = waivedAmountOf(payment)
-  if (waived > 0) return waived
-  return payment.status === 'WAIVED' ? originalAmountOf(payment) : 0
-}
-
-function settledAmountOf(payment: TuitionPayment): number {
-  return roundMoney(actualPaidAmountOf(payment) + approvedWaiverCreditOf(payment))
-}
+import { readExplicitAdmissionLedger, TuitionCollectionOriginConflict } from '@/lib/tuition-admission-ledger'
+import { isHumanLecturerAdmission } from '@/lib/study-mode-choice'
+import { admissionPaymentSettled, TUITION_PURPOSES, TUITION_PAYMENT_SELECT, tuitionPaidTotal, inferTotalTuition, roundMoney, isTuitionPayment, type TuitionPayment } from '@/lib/tuition-ledger'
+export { TUITION_PURPOSES, TUITION_PAYMENT_SELECT, tuitionPaidTotal, inferTotalTuition, roundMoney } from '@/lib/tuition-ledger'
 
 export interface TuitionPlanSummary {
   admissionId: string
+  tuitionReferenceOnly?: boolean
   reference: string
   program: string
   totalTuition: number
@@ -87,10 +35,6 @@ export interface TuitionCoverage {
   ratio: number
 }
 
-export function roundMoney(n: number): number {
-  return Math.max(0, Math.round((Number(n) || 0) * 100) / 100)
-}
-
 function clampMoney(value: number, min: number, max: number) {
   const normalizedMax = Math.max(min, max)
   return roundMoney(Math.min(normalizedMax, Math.max(min, Number(value) || 0)))
@@ -106,7 +50,7 @@ function installmentThresholds(totalTuition: number, appeal?: { firstSemesterReq
 const INSTALLMENT_APPEAL_ALLOWED_STATUSES = new Set(['AWAITING_TUITION', 'SUPERVISOR_ASSIGNED', 'THESIS'])
 
 function applicationFeePaid(payments: TuitionPayment[]): boolean {
-  return payments.some((p) => p.purpose === 'APPLICATION_FEE' && (p.status === 'PAID' || p.status === 'WAIVED'))
+  return payments.some((p) => p.purpose === 'APPLICATION_FEE' && admissionPaymentSettled(p))
 }
 
 function installmentAppealEligibility(args: {
@@ -121,29 +65,6 @@ function installmentAppealEligibility(args: {
   if (args.appealStatus === 'PENDING') return { ok: false, reason: 'يوجد طلب تقسيط قيد الدراسة بالفعل.' }
   if (args.appealStatus === 'APPROVED') return { ok: false, reason: 'يوجد طلب تقسيط معتمد بالفعل.' }
   return { ok: true, reason: null }
-}
-
-export function tuitionPaidTotal(payments: TuitionPayment[]): number {
-  return roundMoney(payments.filter(isTuitionPayment).reduce((sum, payment) => sum + settledAmountOf(payment), 0))
-}
-
-export function inferTotalTuition(payments: TuitionPayment[], fallback = 0): number {
-  const fallbackTuition = Number(fallback) || 0
-  const fullTuition = payments.filter((p) => p.purpose === 'TUITION').map(originalAmountOf)
-  const maxFull = Math.max(0, ...fullTuition)
-
-  // لا نجمع فاتورة الرسوم الكاملة مع فواتير التقسيط، لأن التقسيط يمثل
-  // دفعات على نفس الرسوم وليس رسوماً إضافية. إذا توفر سعر البرنامج أو
-  // فاتورة TUITION كاملة فهما مصدر إجمالي الرسوم. نستخدم مجموع التقسيط
-  // فقط كخطة احتياطية للبيانات القديمة التي لا تحتوي فاتورة TUITION/سعر برنامج.
-  if (fallbackTuition > 0 || maxFull > 0) {
-    return roundMoney(Math.max(fallbackTuition, maxFull))
-  }
-
-  const installmentsOnly = payments
-    .filter((p) => p.purpose === 'TUITION_INSTALLMENT')
-    .reduce((sum, p) => sum + originalAmountOf(p), 0)
-  return roundMoney(installmentsOnly)
 }
 
 function uniquePayments(payments: TuitionPayment[]): TuitionPayment[] {
@@ -189,6 +110,136 @@ export function findEnrollmentWaitingActivationOrigins(
   })
 }
 
+// Restored enrollment retains historical createdAt. The audited recovery
+// binds this exact enrollment to the original admission before launch;
+// after launch, the canonical academic start must match the same waiting row.
+const RECOVERY_ACTION = 'LEARNING_HUMAN_WAITING_RECOVERED'
+export async function findEnrollmentFinanceActivationOrigins(
+  tx: Prisma.TransactionClient,
+  input: { userId: string; programId: string; enrollmentId: string; admissionId: string | null; createdAt: Date; academicStartedAt: Date | null; status: string; studyMode: string | null; allowReleasedWaiting?: boolean },
+): Promise<{ admissionId: string }[]> {
+  const { userId, programId, enrollmentId, admissionId, createdAt, academicStartedAt, status, studyMode } = input
+  const needsRecoveryEvidence = status === 'WAITING_HUMAN_COHORT' || academicStartedAt !== null
+  // Existing rows without a direct admission link keep their historical origin.
+  if (!needsRecoveryEvidence && admissionId === null) {
+    return findEnrollmentWaitingActivationOrigins(tx, { userId, programId, enrollmentId, enrolledAt: createdAt })
+  }
+  if (!admissionId) throw new CohortFinanceOriginError()
+  const logs = await tx.auditLog.findMany({
+    where: { action: RECOVERY_ACTION, entity: 'AdmissionApplication', details: { contains: JSON.stringify(enrollmentId) } },
+    select: { entityId: true, details: true },
+  })
+  let originalRecovery: any = null
+  for (const log of logs) {
+    let record: any
+    try { record = JSON.parse(log.details || '{}') }
+    catch { throw new CohortFinanceOriginError() }
+    if (record.enrollmentId !== enrollmentId) continue
+    if (!log.entityId || record.programId !== programId || record.userId !== userId ||
+        record.admissionId !== log.entityId || log.entityId !== admissionId ||
+        record.admissionEnrollmentLink !== 'Enrollment.admissionId' ||
+        record.linkIdentity?.admissionId !== admissionId || record.linkIdentity?.enrollmentId !== enrollmentId ||
+        record.linkIdentity?.userId !== userId || record.linkIdentity?.programId !== programId ||
+        typeof record.enrollmentCreatedAt !== 'string' || new Date(record.enrollmentCreatedAt).getTime() !== createdAt.getTime()) throw new CohortFinanceOriginError()
+    // Incomplete/replayed WAITING recovery is not proof of the original
+    // ACTIVE→WAITING transition. Never take the newest partial audit.
+    if (record.previousEnrollmentStatus === 'ACTIVE') {
+      if (originalRecovery) throw new CohortFinanceOriginError()
+      originalRecovery = record
+    }
+  }
+  if (!needsRecoveryEvidence && logs.length === 0) {
+    // New non-recovered enrollments may have the direct FK without an audit.
+    // A historical waiting origin, if present, must agree with it.
+    const origins = await findEnrollmentWaitingActivationOrigins(tx, { userId, programId, enrollmentId, enrolledAt: createdAt })
+    if (origins.length > 1 || (origins.length && origins[0].admissionId !== admissionId)) throw new CohortFinanceOriginError()
+    return [{ admissionId }]
+  }
+  if (!originalRecovery) {
+    // A first-time cohort launch creates a new exact-FK enrollment with
+    // createdAt and academicStartedAt equal to the actual cohort activation.
+    // Unlike recovery of an older row, it has no recovery audit by design.
+    // Require the canonical activation row and membership, not merely a
+    // non-null timestamp or mode flag; existing recovered rows still need
+    // their original ACTIVE→WAITING audit.
+    if (logs.length === 0 && status !== 'WAITING_HUMAN_COHORT' &&
+        studyMode === 'HUMAN_LECTURER' && academicStartedAt &&
+        academicStartedAt.getTime() === createdAt.getTime()) {
+      const [origins, app] = await Promise.all([
+        findEnrollmentWaitingActivationOrigins(tx, { userId, programId, enrollmentId, enrolledAt: academicStartedAt }),
+        tx.admissionApplication.findFirst({ where: { id: admissionId, userId, programId }, select: { programId: true, studyModeChoice: true, deferredStudyProgramId: true } }),
+      ])
+      if (origins.length === 1 && origins[0].admissionId === admissionId && isHumanLecturerAdmission(app)) return origins
+    }
+    throw new CohortFinanceOriginError()
+  }
+  const recordedWithoutNewWaitingRow = originalRecovery.waitingRegistrationCreated === false
+  // A confirmed free human→AI switch starts the same recovered enrollment
+  // without a cohort launch. Require the actual student decision, not a
+  // mode guessed from the new academic start or the absence of a cohort.
+  const switches = await tx.auditLog.findMany({
+    where: { action: 'STUDY_MODE_SWITCHED_TO_AI', entity: 'AdmissionApplication', entityId: admissionId, actorId: userId },
+    select: { details: true },
+  })
+  if (switches.length) {
+    if (switches.length !== 1) throw new CohortFinanceOriginError()
+    let decision: any
+    try { decision = JSON.parse(switches[0].details || '{}') } catch { throw new CohortFinanceOriginError() }
+    if (decision?.programId !== programId || decision.to !== 'AI_SELF_STUDY' ||
+        !['HUMAN_LECTURER', 'DOCUMENTED_LEGACY_WAITING'].includes(decision.from) || decision.feeCents !== 0) throw new CohortFinanceOriginError()
+    const app = await tx.admissionApplication.findFirst({
+      where: { id: admissionId, userId, programId }, select: { studyModeChoice: true, studyModeSwitchedAt: true },
+    })
+    if (app?.studyModeChoice !== 'AI_SELF_STUDY' || !app.studyModeSwitchedAt) throw new CohortFinanceOriginError()
+    const released = await tx.learningWaitingRegistration.findUnique({
+      where: { admissionId }, select: { admissionId: true, userId: true, programId: true, activatedAt: true, releasedAt: true, cohortId: true },
+    })
+    if (released) {
+      if (released.userId !== userId || released.programId !== programId || released.activatedAt !== null ||
+          released.releasedAt === null || released.cohortId !== null) throw new CohortFinanceOriginError()
+    } else if (!recordedWithoutNewWaitingRow || decision.previousCohortId !== null) {
+      throw new CohortFinanceOriginError()
+    }
+    if (status === 'WAITING_HUMAN_COHORT') {
+      if (academicStartedAt !== null) throw new CohortFinanceOriginError()
+    } else if (!academicStartedAt || studyMode !== 'AI_SELF_STUDY' || app.studyModeSwitchedAt.getTime() > academicStartedAt.getTime()) {
+      throw new CohortFinanceOriginError()
+    }
+    return [{ admissionId }]
+  }
+  if (studyMode === 'AI_SELF_STUDY') throw new CohortFinanceOriginError()
+  if (status === 'WAITING_HUMAN_COHORT') {
+    if (academicStartedAt !== null) throw new CohortFinanceOriginError()
+    const waiting = await tx.learningWaitingRegistration.findFirst({
+      where: { admissionId, userId, programId, activatedAt: null, releasedAt: null }, select: { admissionId: true },
+    })
+    if (waiting) return [waiting]
+    // Refund callers may explicitly prove the same released, never-activated
+    // registration after historical cohort membership has been verified.
+    // Default eligibility/launch callers still reject a released seat.
+    if (input.allowReleasedWaiting) {
+      const released = await tx.learningWaitingRegistration.findUnique({
+        where: { admissionId }, select: { admissionId: true, userId: true, programId: true, activatedAt: true, releasedAt: true },
+      })
+      if (released && released.admissionId === admissionId && released.userId === userId && released.programId === programId &&
+          released.activatedAt === null && released.releasedAt !== null) return [{ admissionId }]
+    }
+    // Recovery explicitly supports the period before a learning plan exists;
+    // no synthetic waiting row is needed for a proved financial origin.
+    // A released/differently scoped row is not absence and must fail closed.
+    if (recordedWithoutNewWaitingRow) {
+      const existing = await tx.learningWaitingRegistration.findUnique({ where: { admissionId }, select: { admissionId: true } })
+      const plan = await tx.programLearningPlan.findUnique({ where: { programId }, select: { programId: true } })
+      if (!existing && !plan) return [{ admissionId }]
+    }
+    throw new CohortFinanceOriginError()
+  }
+  if (!academicStartedAt) throw new CohortFinanceOriginError()
+  const activated = await findEnrollmentWaitingActivationOrigins(tx, { userId, programId, enrollmentId, enrolledAt: academicStartedAt })
+  if (activated.length !== 1 || activated[0].admissionId !== admissionId) throw new CohortFinanceOriginError()
+  return activated
+}
+
 // Take the same origin evidence for financial operations and read-only summaries.
 export function linkedEnrollmentTuitionAdmissionIds(
   payments: readonly { purpose: string; admissionId: string | null }[],
@@ -203,11 +254,11 @@ export function linkedEnrollmentTuitionAdmissionIds(
 
 export async function resolveEnrollmentTuitionOrigin(
   tx: Prisma.TransactionClient,
-  input: { userId: string; programId: string; enrollmentId?: string },
+  input: { userId: string; programId: string; enrollmentId?: string; allowReleasedWaiting?: boolean },
 ) {
   const enrollments = await tx.enrollment.findMany({
     where: { userId: input.userId, programId: input.programId, ...(input.enrollmentId ? { id: input.enrollmentId } : {}) },
-    select: { id: true, createdAt: true },
+    select: { id: true, createdAt: true, academicStartedAt: true, admissionId: true, status: true, studyMode: true },
     take: 2,
   })
   if (enrollments.length > 1 || (input.enrollmentId && enrollments.length !== 1)) throw new CohortFinanceOriginError()
@@ -216,8 +267,8 @@ export async function resolveEnrollmentTuitionOrigin(
     where: { enrollmentId: enrollment.id },
     select: ENROLLMENT_FINANCE_PAYMENT_SELECT,
   }) : []
-  const origins = enrollment ? await findEnrollmentWaitingActivationOrigins(tx, {
-    userId: input.userId, programId: input.programId, enrollmentId: enrollment.id, enrolledAt: enrollment.createdAt,
+  const origins = enrollment ? await findEnrollmentFinanceActivationOrigins(tx, {
+    userId: input.userId, programId: input.programId, enrollmentId: enrollment.id, admissionId: enrollment.admissionId, createdAt: enrollment.createdAt, academicStartedAt: enrollment.academicStartedAt, status: enrollment.status, studyMode: enrollment.studyMode, allowReleasedWaiting: input.allowReleasedWaiting,
   }) : []
   const linkedIds = linkedEnrollmentTuitionAdmissionIds(enrollmentPayments, origins)
   if (linkedIds.size > 1) throw new CohortFinanceOriginError()
@@ -280,20 +331,18 @@ async function findActiveAppeal(admissionId: string) {
 }
 
 export async function getAdmissionTuitionPlan(admissionId: string): Promise<TuitionPlanSummary | null> {
-  const app = await db.admissionApplication.findUnique({
-    where: { id: admissionId },
-    include: {
-      payments: { select: TUITION_PAYMENT_SELECT },
-      programRef: { select: { price: true } },
-    },
+  const ledger = await readExplicitAdmissionLedger(db, admissionId).catch(error => {
+    if (error instanceof TuitionCollectionOriginConflict) throw new CohortFinanceOriginError()
+    throw error
   })
-  if (!app) return null
+  if (!ledger) return null
+  const { app, payments } = ledger
   const [appeal, availablePayments] = await Promise.all([
     findActiveAppeal(app.id),
-    withoutPaidRefundClaims(db, app.payments),
+    withoutPaidRefundClaims(db, payments),
   ])
-  const totalTuition = inferTotalTuition(app.payments, Number(app.programRef?.price || 0))
-  const paidTuition = tuitionPaidTotal(availablePayments)
+  const totalTuition = inferTotalTuition(payments, Number(app.programRef?.price || 0))
+  const paidTuition = app.enrollment && app.scholarshipFull ? totalTuition : tuitionPaidTotal(availablePayments)
   const remainingTuition = roundMoney(Math.max(0, totalTuition - paidTuition))
   const { halfRequired, finalRequired } = installmentThresholds(totalTuition, appeal)
   const feePaid = applicationFeePaid(availablePayments)
@@ -305,6 +354,7 @@ export async function getAdmissionTuitionPlan(admissionId: string): Promise<Tuit
   })
   return {
     admissionId: app.id,
+    tuitionReferenceOnly: appeal?.status === 'APPROVED' || payments.some(row => row.purpose === 'TUITION_INSTALLMENT' && ['UNPAID','PAID','WAIVED'].includes(row.status)),
     reference: app.reference,
     program: app.program,
     totalTuition,

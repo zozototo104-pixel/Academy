@@ -157,7 +157,7 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
     db.enrollment.findMany({
       where: { userId: user.id, status: { in: [...OPEN_ENROLLMENT_STATUSES, 'EXPIRED'] } },
       select: {
-        id: true, programId: true, studyMode:true, status: true, createdAt: true, renewedUntil: true, extensionDays: true, certificateNo: true,
+        id: true, programId: true, studyMode:true, status: true, createdAt: true, academicStartedAt: true, renewedUntil: true, extensionDays: true, certificateNo: true,
         program: { select: { titleAr: true, ...studyPeriodFields } },
         cohortMemberships: {
           where: { releasedAt: null, cohort: { status: 'SCHEDULE_APPROVED', activatedAt: { not: null } } },

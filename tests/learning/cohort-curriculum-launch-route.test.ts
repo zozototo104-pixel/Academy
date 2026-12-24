@@ -43,18 +43,35 @@ const tx = {
     }] }),
   },
   unit: { findMany: async ({ where }: { where: Record<string, unknown> }) => { unitsRead.push(where); return [] } },
-  enrollment: { create: async ({ data }: { data: Record<string, unknown> }) => {
+  enrollment: { findUnique: async () => null, create: async ({ data }: { data: Record<string, unknown> }) => {
     enrollments.push(data)
     return { ...data, id: 'fixture-enrollment' }
   } },
-  learningWaitingRegistration: { count: async () => enrollments.length, updateMany: async () => ({ count: 1 }) },
-  learningCohortMember: { create: async () => ({}) },
+  setting: { findUnique: async () => ({ value: '6' }) },
+  learningWaitingRegistration: { count: async () => enrollments.length, updateMany: async ({ where }: any) => {
+    expect(where).toMatchObject({ admissionId: 'fixture-application', cohortId, activatedAt: null, releasedAt: null })
+    return { count: 1 }
+  } },
+  enrollmentSemesterState: { findMany: async () => [] },
+  semesterDecision: { findMany: async () => [] },
+  semesterResultApproval: { count: async () => 0 },
+  programExtensionRequest: { count: async () => 0 },
+  examAttempt: { count: async ({ where }: any) => { expect(where.exam.unit.programId).toBe(programId); return 0 } },
+  programExamAttempt: { count: async ({ where }: any) => { expect(where.exam.programId).toBe(programId); return 0 } },
+  assignmentSubmission: { count: async ({ where }: any) => { expect(where.assignment.programId).toBe(programId); return 0 } },
+  lectureAttendance: { count: async ({ where }: any) => { expect(where.session.series.programId).toBe(programId); return 0 } },
+  thesisSubmission: { count: async ({ where }: any) => { expect(where.admissionId).toBe('fixture-application'); return 0 } },
+  certificate: { count: async ({ where }: any) => { expect(where.OR[0].admissionId).toBe('fixture-application'); return 0 } },
+  reopenAppeal: { count: async () => 0 },
+  graduationRequest: { count: async ({ where }: any) => { expect(where.OR[0].admissionId).toBe('fixture-application'); return 0 } },
+  learningCohortMember: { count: async () => 0, findFirst: async () => null, create: async () => ({}) },
   admissionApplication: { updateMany: async () => ({ count: 1 }) },
   auditLog: {
     create: async ({ data }: { data: { action: string; details: string } }) => {
       if (data.action === 'LEARNING_COHORT_ACTIVATED') launchDetails = data.details
     },
     findFirst: async () => ({ details: launchDetails }),
+    findMany: async () => [],
   },
 }
 mock.module('@/lib/db', () => ({ db: { $transaction: async (run: (db: typeof tx) => unknown) => run(tx) } }))

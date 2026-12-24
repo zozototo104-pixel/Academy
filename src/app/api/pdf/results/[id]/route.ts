@@ -49,7 +49,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
       where: { id },
       include: {
         user: { select: { id: true, name: true, email: true, country: true, role: true } },
-        exam: { select: { title: true, passScore: true, unit: { select: { title: true, program: { select: { titleAr: true, titleEn: true } } } } } },
+        exam: { select: { title: true, passScore: true, unit: { select: { title: true, programId: true, program: { select: { titleAr: true, titleEn: true } } } } } },
         answers: { include: { question: { select: { order: true, text: true, points: true } } } },
       },
     })
@@ -60,7 +60,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
           where: { id },
           include: {
             user: { select: { id: true, name: true, email: true, country: true, role: true } },
-            exam: { select: { title: true, passScore: true, semester: true, program: { select: { titleAr: true, titleEn: true } } } },
+            exam: { select: { title: true, passScore: true, semester: true, programId: true, program: { select: { titleAr: true, titleEn: true } } } },
             answers: { include: { question: { select: { order: true, text: true, points: true } } } },
           },
         })
@@ -68,6 +68,19 @@ export async function GET(_req: NextRequest, context: RouteContext) {
     const attempt = unitAttempt || programAttempt
     if (!attempt) return NextResponse.json({ error: 'النتيجة غير موجودة' }, { status: 404 })
     if (user.role !== 'ADMIN' && attempt.userId !== user.id) return NextResponse.json({ error: 'صلاحيات غير كافية لعرض النتيجة' }, { status: 403 })
+
+    // Waiting for the human cohort: study has not started, so no result
+    // document is issued for this programme, whatever stale attempt exists.
+    const attemptProgramId = unitAttempt ? (unitAttempt.exam as any).unit?.programId : (attempt.exam as any).programId
+    if (attemptProgramId) {
+      const enrollment = await db.enrollment.findUnique({
+        where: { userId_programId: { userId: attempt.userId, programId: attemptProgramId } },
+        select: { status: true },
+      }).catch(() => null)
+      if (enrollment?.status === 'WAITING_HUMAN_COHORT') {
+        return NextResponse.json({ error: 'أنت بانتظار إطلاق دفعة المحاضر البشري — لم تبدأ الدراسة بعد', code: 'WAITING_HUMAN_COHORT' }, { status: 403 })
+      }
+    }
 
     const isProgram = !unitAttempt
     const exam: any = attempt.exam

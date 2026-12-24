@@ -87,7 +87,7 @@ export async function GET(req: NextRequest) {
           status: true,
           studyModeChoice: true,
           createdAt: true,
-          learningWaitingRegistration: { select: { cohortId: true, activatedAt: true, releasedAt: true } },
+          learningWaitingRegistration: { select: { admissionId: true, userId: true, programId: true, cohortId: true, activatedAt: true, releasedAt: true } },
         },
         orderBy: { createdAt: 'desc' },
         take: 100,
@@ -127,7 +127,7 @@ export async function GET(req: NextRequest) {
       userIds.length
         ? db.enrollment.findMany({
             where: { programId, userId: { in: userIds }, status: { not: 'PENDING_PAYMENT' } },
-            select: { userId: true },
+            select: { userId: true, status: true, admissionId: true, academicStartedAt: true },
           })
         : [],
       userIds.length ? cohortRefundBlockedUsers(db, programId, userIds) : new Set<string>(),
@@ -153,7 +153,16 @@ export async function GET(req: NextRequest) {
         : [],
     ])
 
-    const startedUsers = new Set(enrollments.map((e) => e.userId))
+    // seq2210: exact held FK waiting row, not launched, is pre-launch —
+    // refundable per policy; any other non-pending enrollment is studying.
+    const heldAdmissionByUser = new Map(humanWaitingApps.filter(a => a.userId
+      && a.learningWaitingRegistration?.admissionId === a.id
+      && a.learningWaitingRegistration?.userId === a.userId
+      && a.learningWaitingRegistration?.programId === programId
+      && !a.learningWaitingRegistration?.activatedAt
+      && a.learningWaitingRegistration?.releasedAt === null).map(a => [a.userId as string, a.id]))
+    const startedUsers = new Set(enrollments.filter(e => !(e.status === 'WAITING_HUMAN_COHORT'
+      && !e.academicStartedAt && heldAdmissionByUser.get(e.userId) === e.admissionId)).map((e) => e.userId))
     const userNames = new Map<string, string>(refundUsers.map((u) => [u.id, u.name] as const))
     const admissionRefs = new Map<string, string>(refundAdmissions.map((a) => [a.id, a.reference] as const))
     const payoutRefs = new Map<string, string>()
@@ -179,7 +188,6 @@ export async function GET(req: NextRequest) {
     for (const app of humanWaitingApps) {
       if (!app.userId) continue
       if (app.learningWaitingRegistration?.activatedAt) continue
-      if (app.learningWaitingRegistration?.cohortId && app.learningWaitingRegistration.releasedAt === null) continue
       const studying = startedUsers.has(app.userId)
       const finance = await readAdmissionFinance(db, { admissionId: app.id, userId: app.userId, programId })
       const paid = finance ? verifiedPaidTuitionCents(finance.availablePayments) : null
@@ -309,7 +317,7 @@ export async function POST(req: NextRequest) {
           status: true,
           studyModeChoice: true,
           deferredStudyProgramId: true,
-          learningWaitingRegistration: { select: { activatedAt: true, cohortId: true, releasedAt: true } },
+          learningWaitingRegistration: { select: { admissionId: true, userId: true, programId: true, activatedAt: true, cohortId: true, releasedAt: true } },
         },
       })
       if (!app || !app.userId || !app.programId) {
@@ -318,11 +326,18 @@ export async function POST(req: NextRequest) {
       if (app.learningWaitingRegistration?.activatedAt) {
         throw new PreCohortRefundError(refundAfterStudyError, 409)
       }
-      const studying = await tx.enrollment.findFirst({
+      const enrollments = await tx.enrollment.findMany({
         where: { userId: app.userId, programId: app.programId, status: { not: 'PENDING_PAYMENT' } },
-        select: { id: true },
+        select: { id: true, status: true, admissionId: true, academicStartedAt: true },
       })
-      if (studying) {
+      const exactHeld = enrollments.length === 1 && enrollments[0].status === 'WAITING_HUMAN_COHORT'
+        && enrollments[0].admissionId === app.id && !enrollments[0].academicStartedAt
+        && app.learningWaitingRegistration?.admissionId === app.id
+        && app.learningWaitingRegistration?.userId === app.userId
+        && app.learningWaitingRegistration?.programId === app.programId
+        && !app.learningWaitingRegistration?.activatedAt
+        && app.learningWaitingRegistration?.releasedAt === null
+      if (enrollments.length && !exactHeld) {
         throw new PreCohortRefundError(refundAfterStudyError, 409)
       }
       const isEligibleHumanTrack =
@@ -337,7 +352,7 @@ export async function POST(req: NextRequest) {
       if (
         app.learningWaitingRegistration &&
         app.learningWaitingRegistration.releasedAt === null &&
-        app.learningWaitingRegistration.cohortId !== null
+        app.learningWaitingRegistration.cohortId !== null && !exactHeld
       ) {
         throw new PreCohortRefundError('هذا الطالب مرتبط بدفعة قائمة؛ يرجى تنفيذ الاسترداد من ملف الدفعة نفسها', 409)
       }

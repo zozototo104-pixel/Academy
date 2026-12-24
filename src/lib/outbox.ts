@@ -258,14 +258,54 @@ async function currentWaitlistOpeningRecipient(client: AnyClient, row: any): Pro
       program.programId === entry.programId && program.seats != null))
 }
 
+// Study notices queued while an enrollment was (wrongfully) ACTIVE must be
+// revalidated at dispatch: a waiting enrollment, or a notice predating the
+// official academicStartedAt launch, is stale and suppressed. Delivered
+// history (Notification rows, SENT ledger entries) is never rewritten.
+function studyNoticeEnrollmentId(row: any): string | null {
+  const match = /^(?:deadline|student-reminder|enrollment-expired):([^:]+):/.exec(String(row.idempotencyKey || ''))
+  return match && !row.recipientRole ? match[1] : null
+}
+function isEnrollmentExpiredNotice(row: any) {
+  return String(row.idempotencyKey || '').startsWith('enrollment-expired:')
+}
+function isStudyNotice(row: any) { return studyNoticeEnrollmentId(row) !== null }
+async function lockStudyNoticeScope(tx: AnyClient, row: any) {
+  const enrollmentId = studyNoticeEnrollmentId(row)
+  if (!enrollmentId) return false
+  const locked = await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${enrollmentId} FOR UPDATE`
+  return locked.length === 1
+}
+async function currentStudyNoticeRecipient(client: AnyClient, row: any) {
+  const enrollmentId = studyNoticeEnrollmentId(row)
+  if (!enrollmentId || !row.recipientUserId) return false
+  const enrollment = await client.enrollment.findUnique({
+    where: { id: enrollmentId },
+    select: { userId: true, status: true, academicStartedAt: true },
+  })
+  if (!enrollment || enrollment.userId !== row.recipientUserId) return false
+  // closeExpiredEnrollment writes EXPIRED before enqueueing its notice, so
+  // a genuine expiry notice requires exactly that status; a stale expiry
+  // notice for a waiting (or otherwise non-expired) enrollment is suppressed.
+  // Deadline/reminder notices keep requiring a live study status.
+  const allowedStatuses = isEnrollmentExpiredNotice(row)
+    ? ['EXPIRED']
+    : ['ACTIVE', 'SUPERVISOR_ASSIGNED', 'THESIS']
+  if (!allowedStatuses.includes(enrollment.status)) return false
+  if (enrollment.academicStartedAt && row.createdAt
+    && new Date(enrollment.academicStartedAt).getTime() > new Date(row.createdAt).getTime()) return false
+  return true
+}
+
 function requiresNoticeScopeLock(row: any) {
-  return isCommitteeReminder(row) || isCurrentTitleNotice(row) || isWaitlistOpening(row) || isLectureReminder(row)
+  return isCommitteeReminder(row) || isCurrentTitleNotice(row) || isWaitlistOpening(row) || isLectureReminder(row) || isStudyNotice(row)
 }
 async function lockNoticeScope(tx: AnyClient, row: any) {
   if (isLectureReminder(row)) return lockLectureReminderScope(tx, row)
   if (isCommitteeReminder(row)) return lockCommitteeReminderScope(tx, row)
   if (isCurrentTitleNotice(row)) return lockTitleNoticeScope(tx, row)
   if (isWaitlistOpening(row)) return lockWaitlistOpeningScope(tx, row)
+  if (isStudyNotice(row)) return lockStudyNoticeScope(tx, row)
   return true
 }
 
@@ -274,6 +314,7 @@ async function resolveRecipients(client: AnyClient, row: any): Promise<Array<{ i
   if (isCommitteeReminder(row) && !await currentCommitteeReminderRecipient(client, row)) return []
   if (isCurrentTitleNotice(row) && !await currentTitleNoticeRecipient(client, row)) return []
   if (isWaitlistOpening(row) && !await currentWaitlistOpeningRecipient(client, row)) return []
+  if (isStudyNotice(row) && !await currentStudyNoticeRecipient(client, row)) return []
   if (row.recipientRole === 'ADMINS') {
     const admins = await client.user.findMany({
       where: { role: 'ADMIN', status: 'ACTIVE' },
@@ -360,7 +401,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50, ev
         // row, but only one can transition it to SENT.
         const claim = await tx.notificationOutbox.updateMany({
           where: { id: row.id, status: 'PENDING' },
-          data: !recipients.length && isLectureReminder(row)
+          data: !recipients.length && (isLectureReminder(row) || isStudyNotice(row))
             ? { status: 'SKIPPED', emailStatus: 'SKIPPED' }
             : { status: 'SENT', sentAt: new Date(), ...(recipients.length ? {} : { emailStatus: 'SKIPPED' }) },
         })
@@ -370,7 +411,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50, ev
             data: recipients.map((r) => ({ userId: r.id, type: row.kind, title: row.title, body: row.body, link: row.link ?? undefined })),
           })
         }
-        return recipients.length > 0 || !isLectureReminder(row)
+        return recipients.length > 0 || !(isLectureReminder(row) || isStudyNotice(row))
       })
       if (delivered) platformSent++
     } catch (e) {

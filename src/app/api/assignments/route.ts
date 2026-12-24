@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from '@/lib/program-duration'
 import { NextRequest, NextResponse } from 'next/server'
 import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
@@ -29,7 +30,7 @@ const ALLOWED_MIME = new Set([
 ])
 const ALLOWED_EXT = /\.(pdf|doc|docx|xls|xlsx|txt|png|jpe?g)$/i
 
-type AssignmentEnrollment = { createdAt: Date; extensionDays: number }
+type AssignmentEnrollment = { createdAt: Date; academicStartedAt: Date | null; extensionDays: number }
 type AssignmentUnit = { id: string; semester: number; order: number }
 
 const submissionProgramSelect = {
@@ -67,7 +68,7 @@ function unavailableAssignmentSource() {
 
 function mapAssignment(a: any, enrollment: AssignmentEnrollment, units: AssignmentUnit[], semesterOpenedAt?: Date | null, showPrompt = true) {
   const window = assignmentWindow({
-    enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
+    enrolledAt: enrollmentAcademicStart(enrollment), extensionDays: enrollment.extensionDays,
     semester: a.semester, unitId: a.unitId, dueDays: a.dueDays,
     dueAtFixed: a.dueAt, program: a.program, units, semesterOpenedAt,
   })
@@ -118,7 +119,7 @@ export async function GET(req: NextRequest) {
     const programId = req.nextUrl.searchParams.get('programId') || undefined
     const enrollments = await db.enrollment.findMany({
       where: { userId: user.id, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] }, ...(programId ? { programId } : {}) },
-      select: { id: true, programId: true, createdAt: true, extensionDays: true, cohortCurriculumVersionId: true },
+      select: { id: true, programId: true, createdAt: true, academicStartedAt: true, extensionDays: true, cohortCurriculumVersionId: true },
     })
     const enrollmentMap = new Map(enrollments.map((e) => [e.programId, e]))
     const programIds = enrollments.map((e) => e.programId)
@@ -256,7 +257,7 @@ export async function POST(req: NextRequest) {
       : null
     const semesterOpenedAt = semesterOpenedAtFromApproval(prevApproval)
     const window = assignmentWindow({
-      enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
+      enrolledAt: enrollmentAcademicStart(enrollment), extensionDays: enrollment.extensionDays,
       semester: assignment.semester, unitId: assignment.unitId,
       dueDays: assignment.dueDays, dueAtFixed: assignment.dueAt,
       program: assignment.program, units, semesterOpenedAt,
@@ -317,41 +318,93 @@ export async function POST(req: NextRequest) {
 
     const attachment = { fileName, mimeType, size, data: null, fileStorageProvider, fileStorageKey, fileUrl }
     let submission
+    // seq2281: a serialization conflict (P2010/40001, deadlock 40P01,
+    // P2034) during the locked save is retried with a full re-check
+    // inside the enrollment lock — never surfaced as a bare 500. The
+    // academic start captured before the upload must still match: a
+    // recovery + fresh launch during a long upload restarts the clocks,
+    // so the old window verdict cannot authorize this save.
+    const academicStartedAtSnapshot = enrollment.academicStartedAt
+      ? new Date(enrollment.academicStartedAt).getTime() : null
+    const isSerializationConflict = (error: any) => {
+      const code = prismaWriteCode(error)
+      if (code === 'P2034') return true
+      const pgCode = error?.meta?.code || error?.cause?.code
+      if (pgCode === '40001' || pgCode === '40P01') return true
+      return /could not serialize|deadlock detected/i.test(String(error?.message || ''))
+    }
     try {
-      if (existingSubmission) {
-        // A grader or another upload can finish after the original read.
-        // Advance the submitted version even for two writes in one millisecond.
-        const submittedAt = new Date(Math.max(Date.now(), existingSubmission.submittedAt.getTime() + 1))
-        submission = await db.assignmentSubmission.update({
-          where: { id: existingSubmission.id, status: existingSubmission.status, updatedAt: existingSubmission.updatedAt, submittedAt: existingSubmission.submittedAt },
-          data: { answerText: answerText || null, ...(fileName ? attachment : {}),
-            status: 'SUBMITTED', score: null, feedback: null, gradedAt: null, gradedBy: null, submittedAt },
-        })
-      } else {
-        // Upload may take time. Read publication, the current curriculum and
-        // source audience together with the first write.
-        const first = await db.$transaction(async (tx) => {
-          const current = await tx.programAssignment.findUnique({
-            where: { id: assignmentId }, include: { program: { select: submissionProgramSelect } },
-          })
-          if (!current || current.status !== 'PUBLISHED' || current.programId !== assignment.programId) {
-            return { state: 'unpublished' } as const
-          }
-          if (!await visibleForFirstSubmission(tx, user.id, current)) return { state: 'source-withdrawn' } as const
-          return { state: 'saved', submission: await tx.assignmentSubmission.create({
-            data: { assignmentId, userId: user.id, answerText: answerText || null, ...attachment, status: 'SUBMITTED' },
-          }) } as const
-        }, { isolationLevel: 'Serializable' })
-        if (first.state !== 'saved') {
-          if (fileStorageKey) await deleteStoredFile(fileStorageKey).catch(() => false)
-          if (first.state === 'source-withdrawn') return unavailableAssignmentSource()
-          return NextResponse.json({ error: 'الواجب غير متاح للتسليم' }, { status: 404 })
+      let saved: any = null
+      for (let attempt = 1; ; attempt++) {
+        try {
+          saved = await db.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT "id" FROM "Enrollment" WHERE "id" = ${enrollment.id} FOR UPDATE`
+            const freshEnrollment = await tx.enrollment.findUnique({ where: { id: enrollment.id } })
+            if (!freshEnrollment || !['ACTIVE', 'COMPLETED'].includes(freshEnrollment.status)
+              || freshEnrollment.userId !== user.id || freshEnrollment.programId !== assignment.programId) {
+              return { state: 'enrollment-inactive' } as const
+            }
+            const freshStart = freshEnrollment.academicStartedAt
+              ? new Date(freshEnrollment.academicStartedAt).getTime() : null
+            if (freshStart !== academicStartedAtSnapshot) {
+              return { state: 'enrollment-restarted' } as const
+            }
+            const current = await tx.programAssignment.findUnique({
+              where: { id: assignmentId }, include: { program: { select: submissionProgramSelect } },
+            })
+            if (!current || current.status !== 'PUBLISHED' || current.programId !== assignment.programId
+              || current.unitId !== assignment.unitId || current.semester !== assignment.semester) {
+              return { state: 'unpublished' } as const
+            }
+            if (enrollmentArchiveMode({ ...freshEnrollment, program: current.program })) {
+              return { state: 'archived' } as const
+            }
+            const verdict = await submissionWindowCheck(tx, {
+              enrollment: freshEnrollment,
+              program: current.program,
+              semester: current.semester,
+              unitId: unitIsTeaching ? current.unitId : null,
+            })
+            if (!verdict.ok) return { state: 'window-closed', verdict } as const
+            if (existingSubmission) {
+              const submittedAt = new Date(Math.max(Date.now(), existingSubmission.submittedAt.getTime() + 1))
+              return { state: 'saved', submission: await tx.assignmentSubmission.update({
+                where: { id: existingSubmission.id, status: existingSubmission.status, updatedAt: existingSubmission.updatedAt, submittedAt: existingSubmission.submittedAt },
+                data: { answerText: answerText || null, ...(fileName ? attachment : {}),
+                  status: 'SUBMITTED', score: null, feedback: null, gradedAt: null, gradedBy: null, submittedAt },
+              }) } as const
+            }
+            if (!await visibleForFirstSubmission(tx, user.id, current)) return { state: 'source-withdrawn' } as const
+            return { state: 'saved', submission: await tx.assignmentSubmission.create({
+              data: { assignmentId, userId: user.id, answerText: answerText || null, ...attachment, status: 'SUBMITTED' },
+            }) } as const
+          }, { isolationLevel: 'Serializable' })
+          break
+        } catch (error) {
+          if (!isSerializationConflict(error) || attempt >= 3) throw error
         }
-        submission = first.submission
       }
+      if (saved.state !== 'saved') {
+        if (fileStorageKey) await deleteStoredFile(fileStorageKey).catch(() => false)
+        if (saved.state === 'source-withdrawn') return unavailableAssignmentSource()
+        if (saved.state === 'enrollment-inactive' || saved.state === 'enrollment-restarted') {
+          return NextResponse.json({ error: 'هذا التسجيل لا يقبل تسليم واجبات جديدة حاليًا', code: 'ENROLLMENT_NOT_ACTIVE' }, { status: 403 })
+        }
+        if (saved.state === 'archived') {
+          return NextResponse.json({ error: 'هذا التسجيل مؤرشف ولا يقبل تسليم واجبات جديدة.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
+        }
+        if (saved.state === 'window-closed') {
+          return NextResponse.json({ error: saved.verdict.message, code: saved.verdict.code }, { status: 403 })
+        }
+        return NextResponse.json({ error: 'الواجب غير متاح للتسليم' }, { status: 404 })
+      }
+      submission = saved.submission
     } catch (error) {
       const code = prismaWriteCode(error)
-      if (code !== 'P2002' && code !== 'P2025' && code !== 'P2034') throw error
+      if (code !== 'P2002' && code !== 'P2025' && !isSerializationConflict(error)) {
+        if (fileStorageKey) await deleteStoredFile(fileStorageKey).catch(() => false)
+        throw error
+      }
       if (fileStorageKey) await deleteStoredFile(fileStorageKey).catch(() => false)
       return NextResponse.json({ error: submissionChangedMessage, code: 'SUBMISSION_CHANGED' }, { status: 409 })
     }

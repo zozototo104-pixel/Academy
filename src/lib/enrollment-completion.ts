@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from './program-duration'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { certificateGradeLabel, certificateGradeLabelEn, evaluateProgramCertificateEligibility, type ProgramCertificateEligibility } from '@/lib/certificate-eligibility'
@@ -363,6 +364,7 @@ export async function registerGraduationRequest(input: CompleteEnrollmentInput):
       const context = await resolveCompletionContext(tx, input)
       const { enrollment, program, matchedAdmission } = context
       if (!enrollment || !program) return null
+      if (enrollment.status === 'WAITING_HUMAN_COHORT') return null
       if (enrollment.status === 'COMPLETED') {
         return { registered: false, status: 'ISSUED' as string | null, certificateNo: enrollment.certificateNo || null, created: false, studentName: null as string | null, programTitle: null as string | null, ready: true, missing: [] as string[] }
       }
@@ -452,7 +454,7 @@ export async function registerGraduationRequest(input: CompleteEnrollmentInput):
             const enr = await db.enrollment.findUnique({
               where: { id: gateOutcome.enrollmentId },
               select: {
-                createdAt: true,
+                createdAt: true, academicStartedAt: true, status: true,
                 extensionDays: true,
                 programId: true,
                 program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
@@ -463,7 +465,7 @@ export async function registerGraduationRequest(input: CompleteEnrollmentInput):
               const summary = await summarizeSemesterDecision(db as any, {
                 enrollmentId: gateOutcome.enrollmentId,
                 programId: enr.programId,
-                enrollmentCreatedAt: enr.createdAt,
+                enrollmentCreatedAt: enrollmentAcademicStart(enr),
                 extensionDays: enr.extensionDays,
                 program: enr.program || {},
                 semester: lastSemester,

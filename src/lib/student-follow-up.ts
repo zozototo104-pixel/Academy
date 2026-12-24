@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from './program-duration'
 import { enrollmentArchiveMode, studyPeriodFields } from './enrollment-status'
 import { db } from '@/lib/db'
 import { notify } from '@/lib/notify'
@@ -161,7 +162,7 @@ export async function processInactivityFollowUps(now = new Date()): Promise<{ ch
     if (deferredActivatedAt && deferredActivatedAt > now) continue
     const followUpCount = Number((enrollment as any).followUpCount || 0)
     const status = computeFollowUpStatus(
-      { lastActivityAt: user.lastActivityAt ?? null, baselineAt: enrollment.createdAt, followUpCount, deferredActivatedAt },
+      { lastActivityAt: user.lastActivityAt ?? null, baselineAt: enrollmentAcademicStart(enrollment), followUpCount, deferredActivatedAt },
       now,
     )
     if (status.daysAbsent < FOLLOW_UP_ABSENCE_DAYS) {
@@ -319,7 +320,7 @@ export async function listFollowUpBoard(options?: { userIds?: string[] }): Promi
   return enrollments.filter(e => { const activated=deferredActivationAt(e); return !activated||activated<=now }).map((enrollment: any) => {
     const user = enrollment.user
     const followUpCount = Number(enrollment.followUpCount || 0)
-    const status = computeFollowUpStatus({ lastActivityAt: lastActivityByUser.get(enrollment.userId) ?? null, baselineAt: enrollment.createdAt, followUpCount, deferredActivatedAt: deferredActivationAt(enrollment) }, now)
+    const status = computeFollowUpStatus({ lastActivityAt: lastActivityByUser.get(enrollment.userId) ?? null, baselineAt: enrollmentAcademicStart(enrollment), followUpCount, deferredActivatedAt: deferredActivationAt(enrollment) }, now)
     const admission = admissionByUser.get(enrollment.userId)
     const watch = watchByUserProgram.get(`${enrollment.userId}|${enrollment.programId}`) || { watched: 0, completed: 0 }
     return {

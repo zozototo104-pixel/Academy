@@ -329,6 +329,8 @@ interface MyEnrollment {
   id: string
   programId: string
   status: string
+  waitingForHumanCohort?: boolean
+  statusLabelAr?: string | null
   certificateNo?: string | null
   approvedTeachingMode?: TeachingMode | null
   program?: { titleAr?: string }
@@ -463,6 +465,7 @@ interface StudentDashboardSummary {
     latestStudy?: any | null
     latestService?: any | null
     activeEnrollment: any | null
+    waitingEnrollment: { id: string; programId: string; status: string; studyMode: string | null; academicStartedAt: string | null; completedUnits: string; finalScore: number | null; program: { id: string; titleAr: string } | null } | null
     studyRequests?: number
     serviceRequests?: number
     serviceDeliverables?: number
@@ -717,8 +720,8 @@ export function DashboardView() {
       if (cancelled) return
       // Prefer the requested enrolled program on return from a learning item.
       const requestedProgramId = useAppStore.getState().activeProgramId
-      const selected = enrolls.find((x) => x.programId === requestedProgramId && x.status !== 'PENDING_PAYMENT')
-        || enrolls.find((x) => x.status !== 'PENDING_PAYMENT')
+      const selected = enrolls.find((x) => x.programId === requestedProgramId && x.status !== 'PENDING_PAYMENT' && x.status !== 'WAITING_HUMAN_COHORT')
+        || enrolls.find((x) => x.status !== 'PENDING_PAYMENT' && x.status !== 'WAITING_HUMAN_COHORT')
       if (selected) await open(selected.programId)
     })()
     return () => { cancelled = true }
@@ -1370,7 +1373,7 @@ export function DashboardView() {
             <div className="mt-3 space-y-2 text-xs font-bold leading-6 text-slate-600">
               <p><b>آخر طلب:</b> {studentSummary.summary.latestAdmission ? `${studentSummary.summary.latestAdmission.requestType === 'SERVICE' ? 'خدمة' : 'دراسة'} · ${studentSummary.summary.latestAdmission.reference || '-'} · ${studentStatusLabel(studentSummary.summary.latestAdmission.status)}` : 'لا يوجد طلب حديث'}</p>
               <p><b>الدفع:</b> {studentSummary.summary.unpaidPayments ? `يوجد ${studentSummary.summary.unpaidPayments} دفعة تحتاج متابعة` : 'لا توجد دفعات معلقة'}</p>
-              <p><b>التسجيل الدراسي:</b> {studentSummary.summary.activeEnrollment ? `مسجل في ${studentSummary.summary.activeEnrollment.program?.titleAr || 'برنامج'}` : 'لا يوجد تسجيل دراسي نشط'}</p>
+              <p><b>التسجيل الدراسي:</b> {studentSummary.summary.activeEnrollment ? `مسجل في ${studentSummary.summary.activeEnrollment.program?.titleAr || 'برنامج'}` : studentSummary.summary.waitingEnrollment ? `بانتظار دفعة المحاضر البشري في ${studentSummary.summary.waitingEnrollment.program?.titleAr || 'برنامج'} — لم تبدأ الدراسة بعد` : 'لا يوجد تسجيل دراسي نشط'}</p>
             </div>
             {studentSummary.summary.latestAdmission?.documents?.length ? (
               <div className="mt-3 rounded-2xl border border-[#c9a227]/20 bg-[#fffaf0] p-3">
@@ -1687,12 +1690,13 @@ export function DashboardView() {
                     const prog = programs.find((p) => p.id === e.programId)
                     const title = e.program?.titleAr || prog?.titleAr || 'برنامج'
                     const pending = e.status === 'PENDING_PAYMENT'
+                    const waiting = e.status === 'WAITING_HUMAN_COHORT'
                     return (
                       <button
                         key={e.id}
                         type="button"
                         aria-pressed={active?.program.id === e.programId}
-                        onClick={() => (pending ? toast({ title: 'التسجيل غير مفعل بعد', description: `أكمل سداد فاتورة «${title}» من تبويب «الدفعات» بالأسفل لفتح المحتوى` }) : open(e.programId))}
+                        onClick={() => (waiting ? toast({ title: 'بانتظار دفعة المحاضر البشري', description: `تسجيلك في «${title}» محفوظ ودفعاتك مسجلة، ومدة دراستك لم تبدأ بعد؛ تبدأ عند إطلاق الدفعة رسميًا.` }) : pending ? toast({ title: 'التسجيل غير مفعل بعد', description: `أكمل سداد فاتورة «${title}» من تبويب «الدفعات» بالأسفل لفتح المحتوى` }) : open(e.programId))}
                         className={`rounded-full border px-4 py-2 text-xs font-extrabold transition-colors ${
                           pending
                             ? 'border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100'
@@ -1702,7 +1706,7 @@ export function DashboardView() {
                         }`}
                       >
                         {title}{' '}
-                        {(e.status === 'CERTIFIED' || (e.status === 'COMPLETED' && e.certificateNo)) ? '· خريج' : e.status === 'EXPIRED' ? '· منتهي المدة' : e.status === 'COMPLETED' ? '· مكتمل' : ''}
+                        {waiting ? '· بانتظار دفعة المحاضر' : (e.status === 'CERTIFIED' || (e.status === 'COMPLETED' && e.certificateNo)) ? '· خريج' : e.status === 'EXPIRED' ? '· منتهي المدة' : e.status === 'COMPLETED' ? '· مكتمل' : ''}
                         {pending && <Banknote className="mr-1 inline h-3.5 w-3.5" />}
                       </button>
                     )

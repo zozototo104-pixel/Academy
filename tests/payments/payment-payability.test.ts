@@ -16,6 +16,8 @@ const state: any = { user: STUDENT, payment: null, profile: null, updates: [], p
 function setup(payment: any = {}, profile: any = null, user: any = STUDENT) {
   state.user = user
   state.profile = profile
+  state.approved = false
+  state.installments = []
   state.updates = []
   state.providerCalls = 0
   state.stored = 0
@@ -36,7 +38,10 @@ const profile = (extra: any = {}) => ({ status: 'EXPIRED', admissionId: 'adm-1',
 
 mock.module('@/lib/db', () => ({
   db: {
+    auditLog: { findFirst: async () => null },
+    tuitionInstallmentAppeal: { findFirst: async ({ where }: any) => state.approved && where.admissionId === 'adm-1' ? { id: 'appeal-1' } : null },
     payment: {
+      findMany: async ({ where }: any) => state.installments.filter((p: any) => p.admissionId === where.admissionId && p.purpose === where.purpose && where.status.in.includes(p.status)),
       findUnique: async ({ where }: any) => (where?.invoiceNo === state.payment.invoiceNo ? state.payment : null),
       // proofs: الاستعلام نفسه مقصور الملكية في القاعدة الحقيقية؛ وفحص
       // المدرب يعيد تأكيد النطاق بـfindFirst على المعرّف.
@@ -50,7 +55,8 @@ mock.module('@/lib/db', () => ({
     academicResearcherProfile: {
       findUnique: async ({ where }: any) => (where?.userId === 'student-1' ? state.profile : null),
     },
-    admissionApplication: { findMany: async () => [], updateMany: async () => ({ count: 0 }), update: async () => ({}) },
+    learningCohortRefundPaymentClaim: { findMany: async () => [] },
+    admissionApplication: { findUnique: async () => ({ payments: [{ ...state.payment }, ...state.installments.filter((p: any) => p.admissionId === state.payment.admissionId)], programRef: { price: 100 } }), findMany: async () => [], updateMany: async () => ({ count: 0 }), update: async () => ({}) },
     setting: { create: async () => ({}), deleteMany: async () => ({ count: 1 }) },
     paymentProof: { findUnique: async () => null, create: async ({ data }: any) => ({ id: 'proof-1', ...data }) },
     user: { findMany: async () => [] },
@@ -217,5 +223,32 @@ describe('مدرب: فحصه الأخص باقٍ', () => {
     const closed = await checkout()
     expect(closed.status).toBe(409)
     expect(state.updates).toHaveLength(0)
+  })
+})
+
+describe('installment origin blocks collection and proofs', () => {
+  for (const kind of ['approval', 'paid installment', 'pending installment'] as const) {
+    test(kind, async () => {
+      setup({ admissionId: 'adm-1', admission: { userId: 'student-1', email: 'student@example.com' } })
+      state.approved = kind === 'approval'
+      if (!state.approved) state.installments = [{ id: 'inst-1', admissionId: 'adm-1', purpose: 'TUITION_INSTALLMENT', status: kind === 'paid installment' ? 'PAID' : 'UNPAID' }]
+      for (const method of ['CARD', 'DIRECT_PAYMENT', 'USDT']) expect((await checkout(method)).status).toBe(409)
+      expect((await proof()).status).toBe(409)
+      expect(state.providerCalls).toBe(0)
+      expect(state.stored).toBe(0)
+      expect(state.updates).toHaveLength(0)
+    })
+  }
+  test('other admission, cancelled installments and actual installment are not blocked', async () => {
+    setup({ admissionId: 'adm-1', admission: { userId: 'student-1', email: 'student@example.com' } })
+    state.installments = [
+      { id: 'inst-1', admissionId: 'adm-2', purpose: 'TUITION_INSTALLMENT', status: 'PAID' },
+      { id: 'inst-2', admissionId: 'adm-1', purpose: 'TUITION_INSTALLMENT', status: 'CANCELLED' },
+    ]
+    expect((await checkout()).status).toBe(200)
+    setup({ purpose: 'TUITION_INSTALLMENT', admissionId: 'adm-1', admission: { userId: 'student-1', email: 'student@example.com' } })
+    state.approved = true
+    expect((await checkout()).status).toBe(200)
+    expect((await proof()).status).toBe(200)
   })
 })

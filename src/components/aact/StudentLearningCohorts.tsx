@@ -92,7 +92,7 @@ export function StudentLearningCohorts() {
     try {
       const res = await api<{ activated?: boolean; activationPending?: boolean; activationError?: string | null }>('/api/my/study-mode-switch', {
         method: 'POST',
-        body: JSON.stringify({ admissionId: targetAdmissionId, targetMode: 'AI_SELF_STUDY' }),
+        body: JSON.stringify({ admissionId: targetAdmissionId, targetMode: 'AI_SELF_STUDY', confirmed: true }),
       })
       setSwitchTarget(null)
       if (res.activationError) {

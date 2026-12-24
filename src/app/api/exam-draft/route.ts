@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
-import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
+import { enrollmentArchiveMode, studyPeriodFields, WAITING_HUMAN_ENROLLMENT_STATUS } from '@/lib/enrollment-status'
 
 type ExamType = 'UNIT' | 'PROGRAM'
 
@@ -53,35 +53,39 @@ function parseExpectedUpdatedAt(value: unknown) {
   return Number.isNaN(parsed.getTime()) ? null : parsed
 }
 
-async function assertExamAccess(userId: string, examId: string, examType: ExamType, write = false) {
+async function assertExamAccess(userId: string, examId: string, examType: ExamType, write = false, client: any = db) {
   if (examType === 'UNIT') {
-    const exam = await db.exam.findUnique({
+    const exam = await client.exam.findUnique({
       where: { id: examId },
       include: { unit: { select: { programId: true } } },
     })
     if (!exam) return { ok: false as const, status: 404, error: 'الاختبار غير موجود' }
-    const enrollment = await db.enrollment.findUnique({
+    if (write) await client.$queryRaw`SELECT "id" FROM "Enrollment" WHERE "userId" = ${userId} AND "programId" = ${exam.unit.programId} FOR UPDATE`
+    const enrollment = await client.enrollment.findUnique({
       where: { userId_programId: { userId, programId: exam.unit.programId } },
-      select: { status: true, certificateNo: true, createdAt: true, extensionDays: true, renewedUntil: true, program: { select: studyPeriodFields } },
+      select: { status: true, certificateNo: true, createdAt: true, academicStartedAt: true, extensionDays: true, renewedUntil: true, program: { select: studyPeriodFields } },
     })
     if (!enrollment) return { ok: false as const, status: 403, error: 'يجب التسجيل في البرنامج أولاً' }
     if (enrollment.status === 'PENDING_PAYMENT') return { ok: false as const, status: 402, error: 'تسجيلك بانتظار سداد الفاتورة' }
+    if (enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS) return { ok: false as const, status: 403, error: 'أنت بانتظار إطلاق دفعة المحاضر البشري — لم تبدأ الدراسة بعد', code: 'WAITING_HUMAN_COHORT' }
     if (write && enrollmentArchiveMode(enrollment)) return { ok: false as const, status: 403, error: 'أُغلقت الأنشطة الأكاديمية لهذا التسجيل.' }
     return { ok: true as const }
   }
 
-  const exam = await db.programExam.findUnique({
+  const exam = await client.programExam.findUnique({
     where: { id: examId },
     select: { programId: true, status: true },
   })
   if (!exam) return { ok: false as const, status: 404, error: 'الاختبار غير موجود' }
   if (exam.status !== 'READY') return { ok: false as const, status: 400, error: 'الاختبار غير متاح حالياً' }
-  const enrollment = await db.enrollment.findUnique({
+  if (write) await client.$queryRaw`SELECT "id" FROM "Enrollment" WHERE "userId" = ${userId} AND "programId" = ${exam.programId} FOR UPDATE`
+  const enrollment = await client.enrollment.findUnique({
     where: { userId_programId: { userId, programId: exam.programId } },
-    select: { status: true, certificateNo: true, createdAt: true, extensionDays: true, renewedUntil: true, program: { select: studyPeriodFields } },
+    select: { status: true, certificateNo: true, createdAt: true, academicStartedAt: true, extensionDays: true, renewedUntil: true, program: { select: studyPeriodFields } },
   })
   if (!enrollment) return { ok: false as const, status: 403, error: 'يجب التسجيل في البرنامج أولاً' }
   if (enrollment.status === 'PENDING_PAYMENT') return { ok: false as const, status: 402, error: 'تسجيلك بانتظار سداد الفاتورة' }
+    if (enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS) return { ok: false as const, status: 403, error: 'أنت بانتظار إطلاق دفعة المحاضر البشري — لم تبدأ الدراسة بعد', code: 'WAITING_HUMAN_COHORT' }
   if (write && enrollmentArchiveMode(enrollment)) return { ok: false as const, status: 403, error: 'أُغلقت الأنشطة الأكاديمية لهذا التسجيل.' }
   return { ok: true as const }
 }
@@ -95,7 +99,7 @@ export async function GET(req: NextRequest) {
     if (!examId || !examType) return NextResponse.json({ error: 'معرف الاختبار ونوعه مطلوبان' }, { status: 400 })
 
     const access = await assertExamAccess(user.id, examId, examType)
-    if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status })
+    if (!access.ok) return NextResponse.json({ error: access.error, ...('code' in access ? { code: access.code } : {}) }, { status: access.status })
 
     const draft = await db.examDraft.findUnique({
       where: { userId_examId_examType: { userId: user.id, examId, examType } },
@@ -119,20 +123,21 @@ export async function POST(req: NextRequest) {
     const examType = normalizeExamType(body?.examType)
     if (!examId || !examType) return NextResponse.json({ error: 'معرف الاختبار ونوعه مطلوبان' }, { status: 400 })
 
-    const access = await assertExamAccess(user.id, examId, examType, true)
-    if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status })
+    return await db.$transaction(async (tx: any) => {
+    const access = await assertExamAccess(user.id, examId, examType, true, tx)
+    if (!access.ok) return NextResponse.json({ error: access.error, ...('code' in access ? { code: access.code } : {}) }, { status: access.status })
 
     const answersJson = safeAnswersJson(body?.answers)
     const current = Math.max(0, Math.min(500, Number(body?.current || 0)))
     const startedAtMs = body?.startedAtMs ? String(body.startedAtMs).slice(0, 32) : null
     const expectedUpdatedAt = parseExpectedUpdatedAt(body?.expectedUpdatedAt || body?.updatedAt)
 
-    const existing = await db.examDraft.findUnique({
+    const existing = await tx.examDraft.findUnique({
       where: { userId_examId_examType: { userId: user.id, examId, examType } },
     })
 
     if (!existing) {
-      const draft = await db.examDraft.create({
+      const draft = await tx.examDraft.create({
         data: { userId: user.id, examId, examType, answersJson, current, startedAtMs },
       })
       return NextResponse.json({ ok: true, updatedAt: draft.updatedAt })
@@ -142,22 +147,23 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'DRAFT_CONFLICT', code: 'DRAFT_CONFLICT', draft: serializeDraft(existing) }, { status: 409 })
     }
 
-    const updated = await db.examDraft.updateMany({
+    const updated = await tx.examDraft.updateMany({
       where: { id: existing.id, updatedAt: existing.updatedAt },
       data: { answersJson, current, startedAtMs },
     })
     if (updated.count !== 1) {
-      const latest = await db.examDraft.findUnique({
+      const latest = await tx.examDraft.findUnique({
         where: { userId_examId_examType: { userId: user.id, examId, examType } },
       })
       return NextResponse.json({ error: 'DRAFT_CONFLICT', code: 'DRAFT_CONFLICT', draft: latest ? serializeDraft(latest) : null }, { status: 409 })
     }
 
-    const draft = await db.examDraft.findUnique({
+    const draft = await tx.examDraft.findUnique({
       where: { id: existing.id },
     })
 
     return NextResponse.json({ ok: true, updatedAt: draft?.updatedAt || new Date() })
+    })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول أولاً' }, { status: 401 })
     if (e?.message === 'DRAFT_TOO_LARGE') return NextResponse.json({ error: 'حجم مسودة الإجابات كبير جداً' }, { status: 413 })
@@ -174,8 +180,12 @@ export async function DELETE(req: NextRequest) {
     const examType = normalizeExamType(req.nextUrl.searchParams.get('examType'))
     if (!examId || !examType) return NextResponse.json({ error: 'معرف الاختبار ونوعه مطلوبان' }, { status: 400 })
 
-    await db.examDraft.deleteMany({ where: { userId: user.id, examId, examType } })
+    return await db.$transaction(async (tx: any) => {
+    const access = await assertExamAccess(user.id, examId, examType, true, tx)
+    if (!access.ok) return NextResponse.json({ error: access.error, ...('code' in access ? { code: access.code } : {}) }, { status: access.status })
+    await tx.examDraft.deleteMany({ where: { userId: user.id, examId, examType } })
     return NextResponse.json({ ok: true })
+    })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول أولاً' }, { status: 401 })
     console.error('exam draft DELETE error:', e)

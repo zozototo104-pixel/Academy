@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from './program-duration'
 import { hasIssuedResultEvidence, issuedResultEvidence } from '@/lib/flexible-result-history'
 import { db } from '@/lib/db'
 import type { Prisma } from '@prisma/client'
@@ -9,6 +10,7 @@ import { audit } from '@/lib/notify'
 import { calculateSemesterAverages } from '@/lib/semester-grade'
 import { closeSemesterState, ensureSemesterStates } from '@/lib/semester-lifecycle'
 import { enqueueOutbox } from '@/lib/outbox'
+import { WAITING_HUMAN_ENROLLMENT_STATUS } from './enrollment-status'
 import {
   SEMESTER_DECISION_ACTIVE,
   evaluateClosureRight,
@@ -396,11 +398,12 @@ export async function approveSemesterResult(input: {
     const enrollment = await tx.enrollment.findUnique({
       where: { id: input.enrollmentId },
       select: {
-        id: true, userId: true, programId: true, createdAt: true, extensionDays: true, ...issuedResultEvidence,
+        id: true, userId: true, programId: true, createdAt: true, academicStartedAt: true, extensionDays: true, ...issuedResultEvidence,
         program: { select: { semestersCount: true, category: true, maxStudyDays: true } },
       },
     })
     if (!enrollment) return { ok: false, code: 'ENROLLMENT_NOT_FOUND' } as const
+    if (enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS) return { ok: false, code: 'WAITING_HUMAN_COHORT' } as const
     if (enrollment.program?.semestersCount != null && input.semester > enrollment.program.semestersCount) {
       return { ok: false, code: 'INVALID_SEMESTER_APPROVAL_INPUT' } as const
     }
@@ -454,7 +457,7 @@ export async function approveSemesterResult(input: {
         const period = await loadSemesterPeriod(tx, {
           enrollmentId: input.enrollmentId,
           programId: enrollment.programId,
-          enrollmentCreatedAt: enrollment.createdAt,
+          enrollmentCreatedAt: enrollmentAcademicStart(enrollment),
           extensionDays: enrollment.extensionDays,
           program: enrollment.program || {},
           semester: input.semester,
@@ -549,6 +552,9 @@ export async function approveSemesterResult(input: {
       }
     }
     const passed = entry.passed === true
+    // Semester-2 assignment windows anchor to the ORIGINAL approval date;
+    // a re-approval must never move decidedAt.
+    const priorApproval = await storedSemesterApproval(tx, input.enrollmentId, input.semester)
     const approval = await tx.semesterResultApproval.upsert({
       where: { enrollmentId_semester: { enrollmentId: input.enrollmentId, semester: input.semester } },
       create: {
@@ -564,7 +570,7 @@ export async function approveSemesterResult(input: {
         status: 'APPROVED',
         score: entry.average,
         decidedById: input.actor.id,
-        decidedAt: new Date(),
+        decidedAt: priorApproval?.decidedAt ?? new Date(),
         decisionNote: input.note ?? null,
       },
     })
