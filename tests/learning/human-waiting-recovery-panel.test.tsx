@@ -25,6 +25,7 @@ const dryOk = {
   semesterDecisionsPreserved: [],
   enrollmentStatus: 'ACTIVE',
   alreadyWaiting: false,
+  actualCompleted: false,
 }
 
 test('dry-run binds target, enrollment and FK link', () => {
@@ -54,13 +55,18 @@ test('eligible=false preview is displayable but bound and FK-checked', () => {
   expect(parsed?.issues).toEqual(['ENROLLMENT_LINKED_TO_OTHER_ADMISSION'])
 })
 
-test('already-waiting proof requires exact FK link and waiting status', () => {
-  const waiting = { ...dryOk, alreadyWaiting: true, enrollmentStatus: 'WAITING_HUMAN_COHORT', admissionEnrollmentLink: 'adm-1' }
-  expect(parseHumanWaitingDryRun(waiting, 'adm-1')?.alreadyWaiting).toBe(true)
-  expect(parseHumanWaitingDryRun({ ...waiting, admissionEnrollmentLink: null }, 'adm-1')).toBeNull()
-  expect(parseHumanWaitingDryRun({ ...waiting, admissionEnrollmentLink: 'adm-other' }, 'adm-1')).toBeNull()
-  expect(parseHumanWaitingDryRun({ ...waiting, enrollmentStatus: 'ACTIVE' }, 'adm-1')).toBeNull()
+test('raw waiting is partial until actualCompleted proves eligible+FK+target', () => {
+  const partial = { ...dryOk, alreadyWaiting: true, enrollmentStatus: 'WAITING_HUMAN_COHORT', admissionEnrollmentLink: null }
+  const parsedPartial = parseHumanWaitingDryRun(partial, 'adm-1')
+  expect(parsedPartial?.alreadyWaiting).toBe(true)
+  expect(parsedPartial?.actualCompleted).toBe(false)
+  const completed = { ...partial, actualCompleted: true, admissionEnrollmentLink: 'adm-1' }
+  expect(parseHumanWaitingDryRun(completed, 'adm-1')?.actualCompleted).toBe(true)
+  expect(parseHumanWaitingDryRun({ ...completed, admissionEnrollmentLink: null }, 'adm-1')).toBeNull()
+  expect(parseHumanWaitingDryRun({ ...completed, eligible: false, issues: ['X'] }, 'adm-1')).toBeNull()
+  expect(parseHumanWaitingDryRun({ ...partial, enrollmentStatus: 'ACTIVE' }, 'adm-1')).toBeNull()
   expect(parseHumanWaitingDryRun({ ...dryOk, enrollmentStatus: 'WAITING_HUMAN_COHORT' }, 'adm-1')).toBeNull()
+  expect(parseHumanWaitingDryRun({ ...dryOk, actualCompleted: undefined }, 'adm-1')).toBeNull()
 })
 
 test('execute success requires same admission, same enrollment, boolean result', () => {

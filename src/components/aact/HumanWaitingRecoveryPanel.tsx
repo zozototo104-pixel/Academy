@@ -26,6 +26,7 @@ export type HumanWaitingDryRun = {
   enrollmentId: string
   admissionEnrollmentLink: string | null
   alreadyWaiting: boolean
+  actualCompleted: boolean
   enrollmentStatus: string
 }
 
@@ -57,12 +58,16 @@ export function parseHumanWaitingDryRun(data: unknown, targetAdmissionId: string
   if (!Array.isArray(data.semesterDecisionsPreserved)) return null
   if (data.admissionEnrollmentLink !== null && !isNonEmptyString(data.admissionEnrollmentLink)) return null
   if (typeof data.alreadyWaiting !== 'boolean') return null
+  if (typeof data.actualCompleted !== 'boolean') return null
   if (!isNonEmptyString(data.enrollmentStatus)) return null
   const link = data.admissionEnrollmentLink as string | null
   if (data.eligible && data.issues.length > 0) return null
   if (data.eligible && link !== null && link !== targetAdmissionId) return null
-  if (data.alreadyWaiting && (link !== targetAdmissionId || data.enrollmentStatus !== WAITING_STATUS)) return null
-  if (!data.alreadyWaiting && data.enrollmentStatus === WAITING_STATUS) return null
+  // Raw waiting status alone is a partial state, not completion (seq2210):
+  // it must agree with the raw status, while actualCompleted additionally
+  // requires eligible + exact FK + target. A partial row stays executable.
+  if (data.alreadyWaiting !== (data.enrollmentStatus === WAITING_STATUS)) return null
+  if (data.actualCompleted && (!data.eligible || !data.alreadyWaiting || link !== targetAdmissionId)) return null
   return {
     eligible: data.eligible,
     issues: data.issues,
@@ -73,6 +78,7 @@ export function parseHumanWaitingDryRun(data: unknown, targetAdmissionId: string
     enrollmentId: data.enrollmentId,
     admissionEnrollmentLink: link,
     alreadyWaiting: data.alreadyWaiting,
+    actualCompleted: data.actualCompleted,
     enrollmentStatus: data.enrollmentStatus,
   }
 }
@@ -106,7 +112,7 @@ export function parseHumanWaitingError(data: unknown): { error: string; issues: 
 
 type PostResult = { ok: boolean; parsed: boolean; data: unknown }
 
-async function postRecovery(targetAdmissionId: string, reason: string, dry: boolean): Promise<PostResult> {
+async function postRecovery(targetAdmissionId: string, reason: string, dry: boolean, expectedEnrollmentId?: string): Promise<PostResult> {
   const res = await fetch('/api/admin/enrollments/human-waiting-recovery', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -115,6 +121,7 @@ async function postRecovery(targetAdmissionId: string, reason: string, dry: bool
       reason,
       confirmHumanChoice: true,
       dryRun: dry,
+      ...(dry ? {} : { expectedEnrollmentId }),
     }),
   })
   let data: unknown = null
@@ -160,11 +167,11 @@ export function HumanWaitingRecoveryPanel() {
     try {
       const res = await postRecovery(target, reasonSnapshot, true)
       const preview = res.ok && res.parsed ? parseHumanWaitingDryRun(res.data, target) : null
-      if (preview && preview.enrollmentId === expectedEnrollmentId && preview.alreadyWaiting) {
+      if (preview && preview.enrollmentId === expectedEnrollmentId && preview.actualCompleted && preview.eligible && preview.admissionEnrollmentLink === target) {
         setMessage('انقطع الرد، وبمعاينة نفس المعرف تبيّن أن الطالب أصبح بانتظار الدفعة؛ لم يتكرر أي أثر.')
         return
       }
-      if (preview && preview.enrollmentId === expectedEnrollmentId && !preview.alreadyWaiting) {
+      if (preview && preview.enrollmentId === expectedEnrollmentId && !preview.actualCompleted) {
         bindPreview(preview, target, reasonSnapshot)
         setMessage('انقطع الرد، وبمعاينة نفس المعرف تبيّن أن التنفيذ لم يقع؛ راجع المعاينة قبل أي محاولة جديدة.')
         return
@@ -182,7 +189,7 @@ export function HumanWaitingRecoveryPanel() {
     const reasonSnapshot = reason.trim()
     if (!target || reasonSnapshot.length < 8 || !confirmHumanChoice) return
     const previewSnapshot = dryRun
-    if (!dry && (!previewSnapshot || previewSnapshot.eligible !== true || previewSnapshot.alreadyWaiting
+    if (!dry && (!previewSnapshot || previewSnapshot.eligible !== true || previewSnapshot.actualCompleted
       || dryRunFor !== target || dryRunReason !== reasonSnapshot
       || previewSnapshot.admissionId !== target || !previewSnapshot.enrollmentId
       || (previewSnapshot.admissionEnrollmentLink !== null
@@ -197,7 +204,7 @@ export function HumanWaitingRecoveryPanel() {
     setMessage('')
     clearPreview()
     try {
-      const res = await postRecovery(target, reasonSnapshot, dry)
+      const res = await postRecovery(target, reasonSnapshot, dry, expectedEnrollmentId)
       if (!res.ok) {
         const refusal = res.parsed ? parseHumanWaitingError(res.data) : null
         if (!refusal && !dry) {
@@ -216,6 +223,7 @@ export function HumanWaitingRecoveryPanel() {
             enrollmentId: expectedEnrollmentId,
             admissionEnrollmentLink: null,
             alreadyWaiting: false,
+            actualCompleted: false,
             enrollmentStatus: 'UNKNOWN',
           }, target, reasonSnapshot)
         }
@@ -228,8 +236,8 @@ export function HumanWaitingRecoveryPanel() {
           return
         }
         bindPreview(preview, target, reasonSnapshot)
-        setMessage(preview.alreadyWaiting
-          ? 'الطالب أصلًا بانتظار الدفعة؛ لا حاجة لأي تنفيذ.'
+        setMessage(preview.actualCompleted
+          ? 'الطالب أصلًا بانتظار الدفعة مكتملًا؛ لا حاجة لأي تنفيذ.'
           : preview.eligible
             ? 'المعاينة سليمة: لا موانع، والدفعات والصفوف محفوظة كما هي.'
             : 'المعاينة أظهرت موانع؛ لا تنفيذ.')
@@ -261,7 +269,7 @@ export function HumanWaitingRecoveryPanel() {
 
   const target = admissionId.trim()
   const canPreview = target.length > 0 && reason.trim().length >= 8 && confirmHumanChoice && !busy
-  const canExecute = canPreview && dryRun?.eligible === true && !dryRun.alreadyWaiting
+  const canExecute = canPreview && dryRun?.eligible === true && !dryRun.actualCompleted
     && dryRunFor === target && dryRunReason === reason.trim()
     && dryRun.admissionId === target && dryRun.enrollmentId.length > 0
     && (dryRun.admissionEnrollmentLink === null || dryRun.admissionEnrollmentLink === target)

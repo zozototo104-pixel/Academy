@@ -14,6 +14,7 @@ const schema = z.object({
   // choice may be missing from legacy rows, so it is never guessed silently.
   confirmHumanChoice: z.literal(true),
   dryRun: z.boolean().optional(),
+  expectedEnrollmentId: z.string().trim().min(1).max(100).optional(),
 }).strict()
 
 // POST /api/admin/enrollments/human-waiting-recovery — return a wrongfully
@@ -25,11 +26,13 @@ export async function POST(req: NextRequest) {
     if (!user || user.role !== 'ADMIN') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 403 })
     const parsed = schema.safeParse(await req.json().catch(() => null))
     if (!parsed.success) return NextResponse.json({ error: 'بيانات غير صالحة؛ يلزم تأكيد اختيار الدراسة البشرية وسبب واضح' }, { status: 400 })
+    if (!parsed.data.dryRun && !parsed.data.expectedEnrollmentId) return NextResponse.json({ error: 'يلزم معاينة جافة أولًا وربط التنفيذ بمعرف التسجيل المعاين' }, { status: 400 })
     const result = await recoverHumanWaitingEnrollment(db, {
       admissionId: parsed.data.admissionId,
       actor: { id: user.id, name: user.name },
       reason: parsed.data.reason,
       dryRun: parsed.data.dryRun,
+      expectedEnrollmentId: parsed.data.expectedEnrollmentId,
     })
     return NextResponse.json({ ok: true, ...result })
   } catch (e) {

@@ -74,7 +74,18 @@ export async function ensureSemesterStates(client: AnyClient, enrollment: Enroll
       where: { enrollmentId_semester: { enrollmentId: enrollment.id, semester: w.semester } },
     }).catch(() => null)
     if (existing) {
-      states.push(existing)
+      // seq2210: a SUSPENDED_WAITING empty window rebases to OPEN from the
+      // official academic start on activation (launch or free switch);
+      // any result/approved score/closed stamp is never touched.
+      if (store.updateMany && (existing.status === 'SUSPENDED_WAITING' || (existing.status === 'OPEN' && enrollment.academicStartedAt && existing.openedAt && new Date(existing.openedAt) < new Date(enrollment.academicStartedAt))) && !existing.result && !existing.approvedScore && !existing.closedAt) {
+        const rebased = await store.updateMany({
+          where: { id: existing.id, status: existing.status, result: null, approvedScore: null, closedAt: null },
+          data: { status: 'OPEN', openedAt: w.startAt, submissionDeadline: w.endAt, nextSemesterStartsAt: windows[i + 1]?.startAt ?? null },
+        })
+        states.push(rebased.count === 1 ? { ...existing, status: 'OPEN', openedAt: w.startAt, submissionDeadline: w.endAt } : existing)
+      } else {
+        states.push(existing)
+      }
       continue
     }
     const created = await store.create({

@@ -1506,7 +1506,7 @@ describe('new academic enrollment lifecycle', () => {
     seedAcademicAdmission('UNPAID')
     snapshotWriteFails = true
     await expect(markInvoicePaid('INV-TUITION', 'CARD', { actor: { name: 'Admin' } }))
-      .rejects.toThrow('ENROLLMENT_RULES_SNAPSHOT_REQUIRED')
+      .rejects.toThrow('snapshot database unavailable')
     expect(admissions.get('admission-1')?.status).toBe('AWAITING_TUITION')
     expect(rulesSnapshots.size).toBe(0)
     expect(enrollments.size).toBe(1)

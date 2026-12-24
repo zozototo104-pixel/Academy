@@ -176,17 +176,36 @@ export async function POST(req:NextRequest){
         if(app.thesisDeadline){
           deadline=new Date(app.thesisDeadline.getTime()+Math.max(0,now.getTime()-row.reservedAt.getTime()))
         }else if(prior){
-          const recoveryAudit=await tx.auditLog.findFirst({where:{action:'LEARNING_HUMAN_WAITING_RECOVERED',entity:'AdmissionApplication',entityId:row.admissionId},orderBy:[{createdAt:'desc'},{id:'desc'}],select:{details:true}})
-          if(recoveryAudit){
-            let previous:unknown
-            try{previous=JSON.parse(recoveryAudit.details??'{}').previousThesisDeadline}catch{throw new LaunchError('تعذر إثبات مدة البحث الأصلية المعتمدة',409)}
-            if(previous!==null&&previous!==undefined){
-              const previousDate=new Date(previous as string)
-              const approvedAt=app.approvedAt?new Date(app.approvedAt):null
-              if(Number.isNaN(previousDate.getTime())||!approvedAt||previousDate.getTime()<=approvedAt.getTime())
-                throw new LaunchError('تعذر إثبات مدة البحث الأصلية المعتمدة',409)
-              deadline=new Date(now.getTime()+(previousDate.getTime()-approvedAt.getTime()))
-            }
+          // seq2210: read the ORIGINAL ACTIVE->WAITING recovery audit, never
+          // a later partial-completion audit; missing/defective evidence is
+          // an explicit refusal, and a missing audit never equals null.
+          const audits=await tx.auditLog.findMany({where:{action:'LEARNING_HUMAN_WAITING_RECOVERED',entity:'AdmissionApplication',entityId:row.admissionId},orderBy:[{createdAt:'asc'},{id:'asc'}],select:{details:true}})
+          let original:any=null
+          for(const audit of audits){
+            let d:any
+            try{d=JSON.parse(audit.details??'')}catch{continue}
+            if(d?.previousEnrollmentStatus==='ACTIVE'){original=d;break}
+          }
+          if(!original)throw new LaunchError('تعذر إثبات مدة البحث الأصلية المعتمدة: لا تدقيق استرداد أصلي',409)
+          const identity=original.linkIdentity
+          if(original.admissionId!==row.admissionId||original.enrollmentId!==prior.id
+            ||identity?.admissionId!==row.admissionId||identity?.enrollmentId!==prior.id
+            ||identity?.userId!==row.userId||identity?.programId!==row.programId)
+            throw new LaunchError('تعذر إثبات مدة البحث الأصلية المعتمدة: هوية الربط غير مطابقة',409)
+          if(!('previousThesisDeadline' in original)||!('originalApprovedAt' in original)||!('thesisDurationMs' in original))
+            throw new LaunchError('تعذر إثبات مدة البحث الأصلية المعتمدة: دليل ناقص',409)
+          const previous=original.previousThesisDeadline
+          const originalApprovedAt=original.originalApprovedAt?new Date(original.originalApprovedAt):null
+          if(previous===null){
+            if(original.thesisDurationMs!==null)throw new LaunchError('تعذر إثبات مدة البحث الأصلية المعتمدة',409)
+            deadline=null
+          }else{
+            const previousDate=new Date(previous)
+            if(Number.isNaN(previousDate.getTime())||!originalApprovedAt||Number.isNaN(originalApprovedAt.getTime())
+              ||previousDate.getTime()<=originalApprovedAt.getTime()
+              ||original.thesisDurationMs!==previousDate.getTime()-originalApprovedAt.getTime())
+              throw new LaunchError('تعذر إثبات مدة البحث الأصلية المعتمدة',409)
+            deadline=new Date(now.getTime()+(previousDate.getTime()-originalApprovedAt.getTime()))
           }
         }
         // التعبئة التلقائية (إصلاح الجذر): عند التفعيل يُكتب مشرف الخطة

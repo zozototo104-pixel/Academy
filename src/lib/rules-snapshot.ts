@@ -97,7 +97,7 @@ export function graduationResearchRequirement(snapshot: EnrollmentSnapshot | nul
 export async function readEnrollmentSnapshot(client: DbClient, enrollmentId: string): Promise<EnrollmentSnapshot | null> {
   const store = (client as any)?.enrollmentRulesSnapshot
   if (!store?.findUnique) return null
-  const row = await store.findUnique({ where: { enrollmentId } }).catch(() => null)
+  const row = await store.findUnique({ where: { enrollmentId } })
   return parseSnapshot(row)
 }
 
@@ -116,13 +116,21 @@ type SnapshotEnrollment = {
 // An existing snapshot is not handed back either, so a stale freeze from a
 // wrongful activation cannot govern a waiting student's grades.
 async function isWaitingEnrollment(client: DbClient, enrollment: SnapshotEnrollment): Promise<boolean> {
-  if (enrollment.status) return enrollment.status === 'WAITING_HUMAN_COHORT'
+  // seq2210: re-check under the enrollment row lock before any snapshot;
+  // a stale caller-supplied status never governs, and read/lock errors
+  // propagate instead of being swallowed into a silent freeze.
+  if (typeof client?.$queryRaw === 'function') {
+    await client.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${enrollment.id} FOR UPDATE`
+  }
   const findUnique = (client as any)?.enrollment?.findUnique
-  if (!findUnique) return false
+  if (!findUnique) return enrollment.status === 'WAITING_HUMAN_COHORT'
   const row = await findUnique.call((client as any).enrollment, {
-    where: { id: enrollment.id }, select: { status: true },
-  }).catch(() => null)
-  return row?.status === 'WAITING_HUMAN_COHORT'
+    where: { id: enrollment.id }, select: { status: true, academicStartedAt: true },
+  })
+  if (!row) throw new Error('ENROLLMENT_NOT_FOUND_FOR_RULES_SNAPSHOT')
+  enrollment.status = row.status
+  enrollment.academicStartedAt = row.academicStartedAt ?? enrollment.academicStartedAt
+  return row.status === 'WAITING_HUMAN_COHORT'
 }
 
 export async function captureEnrollmentSnapshot(
@@ -158,9 +166,13 @@ export async function captureEnrollmentSnapshot(
       },
     })
     return parseSnapshot(row)
-  } catch {
-    // سباق إنشاء متزامن: الفائز كتب لقطته — تُقرأ وتُعاد، لا تُستبدل.
-    return readEnrollmentSnapshot(client, enrollment.id)
+  } catch (error: any) {
+    // Only a concurrent-create unique race re-reads the winner; every
+    // other failure propagates (seq2210, no swallowed snapshot errors).
+    if (error?.code !== 'P2002') throw error
+    const winner = await readEnrollmentSnapshot(client, enrollment.id)
+    if (!winner) throw error
+    return winner
   }
 }
 

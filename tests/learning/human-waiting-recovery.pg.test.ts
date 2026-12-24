@@ -33,7 +33,7 @@ beforeAll(async () => {
   await db.user.create({ data: { id: userId, email: tag + '@example.com', password: 'x', name: 'طالب', role: 'STUDENT', status: 'ACTIVE' } })
   await db.user.create({ data: { id: tag + '-sup', email: tag + '-sup@example.com', password: 'x', name: 'مشرف', role: 'SUPERVISOR', status: 'ACTIVE' } })
   await db.program.create({ data: { id: programId, slug: tag, titleAr: 'دبلوم', description: 'x', category: 'DIPLOMA', price: 320, semestersCount: 2 } })
-  await db.programLearningPlan.create({ data: { programId, supervisorId: tag + '-sup', teachingMode: 'HUMAN_LED', contentPolicy: 'PRELOADED', startPolicy: 'MINIMUM', deferredEnrollmentEnabled: true, status: 'APPROVED', approvedAt: new Date() } as any })
+  await db.programLearningPlan.create({ data: { programId, supervisorId: tag + '-sup', teachingMode: 'HUMAN_LED', contentPolicy: 'PRELOADED', startPolicy: 'MINIMUM', minimumStudents: 1, deferredEnrollmentEnabled: true, status: 'APPROVED', approvedAt: new Date() } as any })
   const approvedAt = new Date(Date.now() - 30 * 86400000)
   await db.admissionApplication.create({ data: {
     id: admissionId, reference: tag, fullName: 'طالب', email: tag + '@example.com', phone: '1',
@@ -96,8 +96,8 @@ async function launchScenario(suffix: string, opts: { thesisDeadline: Date | nul
   await db.user.create({ data: { id: id('sup'), email: id('sup') + '@example.com', password: 'x', name: 'مشرف', role: 'SUPERVISOR', status: 'ACTIVE' } })
   await db.user.create({ data: { id: id('u'), email: id('u') + '@example.com', password: 'x', name: 'طالب', role: 'STUDENT', status: 'ACTIVE' } })
   await db.program.create({ data: { id: id('p'), slug: id('p'), titleAr: 'دبلوم', description: 'x', category: 'DIPLOMA', price: 320, semestersCount: 2, academicApproved: true, academicReadinessStatus: 'APPROVED' } as any })
-  await db.programLearningPlan.create({ data: { programId: id('p'), supervisorId: id('sup'), teachingMode: 'HUMAN_LED', contentPolicy: 'PRELOADED', startPolicy: 'MINIMUM', deferredEnrollmentEnabled: true, status: 'APPROVED', approvedAt: new Date() } as any })
-  await db.learningCohort.create({ data: { id: id('cohort'), programId: id('p'), title: 'دفعة ' + suffix, planRevision: 1, startPolicy: 'MINIMUM', scheduledStartAt: new Date(Date.now() - 86400000), status: 'SCHEDULE_APPROVED', revision: 1 } as any })
+  await db.programLearningPlan.create({ data: { programId: id('p'), supervisorId: id('sup'), teachingMode: 'HUMAN_LED', contentPolicy: 'PRELOADED', startPolicy: 'MINIMUM', minimumStudents: 1, deferredEnrollmentEnabled: true, status: 'APPROVED', approvedAt: new Date() } as any })
+  await db.learningCohort.create({ data: { id: id('cohort'), programId: id('p'), title: 'دفعة ' + suffix, planRevision: 1, startPolicy: 'MINIMUM', minimumStudents: 1, scheduledStartAt: new Date(Date.now() - 86400000), status: 'SCHEDULE_APPROVED', revision: 1 } as any })
   await db.admissionApplication.create({ data: {
     id: id('adm'), reference: id('ref'), fullName: 'طالب', email: id('u') + '@example.com', phone: '1',
     country: 'MA', education: 'BACHELOR', program: 'دبلوم', programId: id('p'), userId: id('u'),
@@ -109,7 +109,16 @@ async function launchScenario(suffix: string, opts: { thesisDeadline: Date | nul
     await db.payment.create({ data: { id: id(purpose), admissionId: id('adm'), invoiceNo: id(purpose + '-inv'), purpose, description: purpose, amount, status: 'PAID', paidAt: new Date(), receiptNo: id(purpose + '-rec') } as any })
   }
   if (opts.recoveryPrevious !== 'none') {
-    await db.auditLog.create({ data: { actorId: tag + '-admin', actorName: 'Admin', action: 'LEARNING_HUMAN_WAITING_RECOVERED', entity: 'AdmissionApplication', entityId: id('adm'), details: JSON.stringify({ previousThesisDeadline: opts.recoveryPrevious }) } })
+    const auditDetails = (previousEnrollmentStatus: string, previousThesisDeadline: unknown) => JSON.stringify({
+      admissionId: id('adm'), enrollmentId: id('enr'), userId: id('u'), programId: id('p'),
+      linkIdentity: { admissionId: id('adm'), enrollmentId: id('enr'), userId: id('u'), programId: id('p') },
+      previousEnrollmentStatus, previousThesisDeadline,
+      originalApprovedAt: approvedAt,
+      thesisDurationMs: previousThesisDeadline ? (previousThesisDeadline as Date).getTime() - approvedAt.getTime() : null,
+    })
+    await db.auditLog.create({ data: { actorId: tag + '-admin', actorName: 'Admin', action: 'LEARNING_HUMAN_WAITING_RECOVERED', entity: 'AdmissionApplication', entityId: id('adm'), details: auditDetails('ACTIVE', opts.recoveryPrevious) } })
+    // Later partial-completion audit must never replace the original.
+    await db.auditLog.create({ data: { actorId: tag + '-admin', actorName: 'Admin', action: 'LEARNING_HUMAN_WAITING_RECOVERED', entity: 'AdmissionApplication', entityId: id('adm'), details: auditDetails('WAITING_HUMAN_COHORT', null) } })
   }
   if (opts.certificateByAdmission) {
     await db.certificate.create({ data: { id: id('cert'), serial: id('serial'), qrToken: id('qr'), type: 'PROGRAM_COMPLETION', holderName: 'طالب', program: 'دبلوم', admissionId: id('adm') } as any })

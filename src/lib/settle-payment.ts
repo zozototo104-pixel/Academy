@@ -208,20 +208,92 @@ async function writeActivationStatusOnly(tx: any, app: { id: string; status?: st
 }
 
 
-// Free pre-launch switch keeps the SAME enrollment row: a recovered
-// WAITING_HUMAN_COHORT enrollment linked to this exact admission activates
-// in place once the admission's saved choice is AI_SELF_STUDY. A waiting
-// row for any other admission/choice never activates here.
+// Free pre-launch switch keeps the SAME enrollment row (seq2210/2213
+// contract): activation writes academicStartedAt with NO cohort only on
+// exact FK + original recovery audit + STUDY_MODE_SWITCHED_TO_AI audit +
+// identity + AI choice + released/absent waiting row, as a one-time CAS
+// under the enrollment lock. Thesis deadline rebases from the original
+// approved duration; suspended windows rebase in initializeAcademicEnrollment.
 async function activateSameWaitingEnrollmentForAi(tx: any, existing: any, app: any) {
   if (!existing || existing.status !== WAITING_HUMAN_ENROLLMENT_STATUS) return null
   if (app.studyModeChoice !== 'AI_SELF_STUDY' || existing.admissionId !== app.id) return null
-  return tx.enrollment.update({
-    where: { id: existing.id },
-    data: {
-      status: 'ACTIVE', studyMode: 'AI_SELF_STUDY',
-      ...(existing.academicStartedAt ? {} : { academicStartedAt: new Date() }),
-    },
+  if (typeof tx.$queryRaw === 'function') {
+    await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${existing.id} FOR UPDATE`
+  }
+  const fresh = await tx.enrollment.findUnique({ where: { id: existing.id } })
+  if (!fresh || fresh.status !== WAITING_HUMAN_ENROLLMENT_STATUS || fresh.admissionId !== app.id
+    || fresh.userId !== app.userId || fresh.programId !== app.programId || fresh.academicStartedAt) return null
+  const [waiting, audits] = await Promise.all([
+    tx.learningWaitingRegistration.findUnique({ where: { admissionId: app.id },
+      select: { userId: true, programId: true, cohortId: true, activatedAt: true, releasedAt: true } }),
+    tx.auditLog.findMany({ where: { entity: 'AdmissionApplication', entityId: app.id,
+      action: { in: ['LEARNING_HUMAN_WAITING_RECOVERED', 'STUDY_MODE_SWITCHED_TO_AI'] } },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { action: true, details: true } }),
+  ])
+  if (waiting && (waiting.userId !== app.userId || waiting.programId !== app.programId
+    || waiting.activatedAt || !waiting.releasedAt)) return null
+  let recovery: any = null
+  let switched = false
+  for (const audit of audits) {
+    let d: any
+    try { d = JSON.parse(audit.details ?? '') } catch { continue }
+    if (audit.action === 'LEARNING_HUMAN_WAITING_RECOVERED' && d?.previousEnrollmentStatus === 'ACTIVE' && !recovery) recovery = d
+    if (audit.action === 'STUDY_MODE_SWITCHED_TO_AI' && d?.programId === app.programId && d?.to === 'AI_SELF_STUDY') switched = true
+  }
+  if (!recovery || !switched) return null
+  if (recovery.admissionId !== app.id || recovery.enrollmentId !== fresh.id
+    || recovery.linkIdentity?.admissionId !== app.id || recovery.linkIdentity?.enrollmentId !== fresh.id
+    || recovery.linkIdentity?.userId !== app.userId || recovery.linkIdentity?.programId !== app.programId) return null
+  const now = new Date()
+  const claimed = await tx.enrollment.updateMany({
+    where: { id: fresh.id, status: WAITING_HUMAN_ENROLLMENT_STATUS, admissionId: app.id, academicStartedAt: null },
+    data: { status: 'ACTIVE', studyMode: 'AI_SELF_STUDY', academicStartedAt: now },
   })
+  if (claimed.count !== 1) return null
+  if (!app.thesisDeadline && recovery.previousThesisDeadline && recovery.originalApprovedAt
+    && typeof recovery.thesisDurationMs === 'number' && recovery.thesisDurationMs > 0) {
+    await tx.admissionApplication.updateMany({
+      where: { id: app.id, thesisDeadline: null },
+      data: { thesisDeadline: new Date(now.getTime() + recovery.thesisDurationMs) },
+    })
+  }
+  return tx.enrollment.findUnique({ where: { id: fresh.id } })
+}
+
+// seq2213 reserveDeferred coordination (learning-waiting-registration is
+// Hamoud's composing file, not edited here): explicit HUMAN is preserved
+// on plan absence or reserve error, and an approved deferred HUMAN/HYBRID
+// plan holds under MANUAL/DATE as well as MINIMUM, with a waiting row.
+async function reserveOrHoldExplicitHuman(tx: any, app: any, userId: string, programId: string): Promise<boolean> {
+  const explicitHuman = app.studyModeChoice === 'HUMAN_LECTURER'
+  let waiting = false
+  try {
+    waiting = await reserveDeferredAdmission(tx, app.id, userId, programId)
+  } catch (error) {
+    if (!explicitHuman) throw error
+    console.error('reserveDeferred failed; explicit human held pre-plan', error)
+    return true
+  }
+  if (!explicitHuman) return waiting
+  const [plan, row, prior] = await Promise.all([
+    tx.programLearningPlan.findUnique({ where: { programId },
+      select: { teachingMode: true, startPolicy: true, status: true, deferredEnrollmentEnabled: true } }),
+    tx.learningWaitingRegistration.findUnique({ where: { admissionId: app.id },
+      select: { userId: true, programId: true, activatedAt: true, releasedAt: true } }),
+    tx.enrollment.findUnique({ where: { userId_programId: { userId, programId } },
+      select: { status: true, admissionId: true } }),
+  ])
+  if (prior && prior.status === 'ACTIVE' && prior.admissionId === app.id) return waiting
+  if (!waiting) return true
+  if (plan?.status === 'APPROVED' && plan.deferredEnrollmentEnabled
+    && ['HUMAN_LED', 'HYBRID'].includes(plan.teachingMode) && !row) {
+    try {
+      await tx.learningWaitingRegistration.create({ data: { admissionId: app.id, userId, programId } })
+    } catch (error: any) {
+      if (error?.code !== 'P2002') throw error
+    }
+  }
+  return true
 }
 
 export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: string, opts: FinalizeAdmissionAfterSettlementOptions = { source: 'PAYMENT' }) {
@@ -328,7 +400,7 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
       installmentRegistration = !!installmentActivationReady && !allSettled
       if (app.programId && linkedUserId) {
         const waiting = shouldCheckDeferred
-          ? await reserveDeferredAdmission(tx, app.id, linkedUserId, app.programId)
+          ? await reserveOrHoldExplicitHuman(tx, app, linkedUserId, app.programId)
           : false
         if (waiting) {
           // Keep the admission open, retain the receipt path below, and do
@@ -425,7 +497,7 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     let transitioned = false
     if (app.programId && linkedUserId) {
       waiting = shouldCheckDeferred
-        ? await reserveDeferredAdmission(tx, app.id, linkedUserId, app.programId)
+        ? await reserveOrHoldExplicitHuman(tx, app, linkedUserId, app.programId)
         : false
       if (!waiting) {
         const existingEnrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: linkedUserId, programId: app.programId } } })

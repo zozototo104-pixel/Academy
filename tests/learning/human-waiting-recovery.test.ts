@@ -203,7 +203,7 @@ test('waiting enrollment has no study access, archive, reminders, follow-up or e
 })
 
 
-test('dry-run reports link/payments and writes nothing; strict replay rejects missing link', async () => {
+test('dry-run separates raw status from actualCompleted; partial waiting is repairable, foreign FK refused', async () => {
   const { state, client } = fakeClient()
   const dry = await recoverHumanWaitingEnrollment(client, {
     admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' },
@@ -215,13 +215,35 @@ test('dry-run reports link/payments and writes nothing; strict replay rejects mi
   expect(state.enrollment.status).toBe('ACTIVE')
   expect(state.audits).toHaveLength(0)
   expect(state.notifications).toHaveLength(0)
-  // Already waiting but official link missing: replay must refuse.
+  expect(dry.alreadyWaiting).toBe(false)
+  expect(dry.actualCompleted).toBe(false)
+  // Partial: raw WAITING status but FK missing — not completed, repairable
+  // only with the previewed expectedEnrollmentId verified under lock.
   state.enrollment.status = WAITING_HUMAN_ENROLLMENT_STATUS
   state.admission.status = 'AWAITING_TUITION'
   state.admission.studyModeChoice = 'HUMAN_LECTURER'
+  const partialDry = await recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' },
+    reason: 'فحص جاف لحالة انتظار جزئية', dryRun: true,
+  }) as any
+  expect(partialDry.alreadyWaiting).toBe(true)
+  expect(partialDry.actualCompleted).toBe(false)
+  expect(partialDry.eligible).toBe(true)
   await expect(recoverHumanWaitingEnrollment(client, {
-    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'إعادة تحقق من رابط التسجيل بالطلب',
-  })).rejects.toMatchObject({ issues: expect.arrayContaining(['ENROLLMENT_ADMISSION_LINK_MISSING_OR_DIFFERENT']) })
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' },
+    reason: 'إصلاح انتظار جزئي بمعرف خاطئ', expectedEnrollmentId: 'enr-other',
+  })).rejects.toMatchObject({ issues: expect.arrayContaining(['EXPECTED_ENROLLMENT_MISMATCH']) })
+  const repaired = await recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' },
+    reason: 'إصلاح انتظار جزئي بالمعرف المعاين', expectedEnrollmentId: partialDry.enrollmentId,
+  }) as any
+  expect(repaired.alreadyRecovered).toBe(false)
+  expect(state.enrollment.admissionId).toBe('adm1')
+  const completedDry = await recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' },
+    reason: 'فحص جاف بعد اكتمال الإصلاح', dryRun: true,
+  }) as any
+  expect(completedDry.actualCompleted).toBe(true)
   // Different link also refused, never latest-application matching.
   state.enrollment.admissionId = 'adm-other'
   await expect(recoverHumanWaitingEnrollment(client, {

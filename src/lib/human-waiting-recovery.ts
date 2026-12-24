@@ -161,7 +161,7 @@ function isKnownTxConflict(error: unknown): boolean {
 // full study duration runs from the official launch.
 export async function recoverHumanWaitingEnrollment(
   client: PrismaClient,
-  input: { admissionId: string; actor: Actor; reason: string; dryRun?: boolean },
+  input: { admissionId: string; actor: Actor; reason: string; dryRun?: boolean; expectedEnrollmentId?: string },
 ) {
   const reason = input.reason.trim()
   if (reason.length < 8) throw new HumanWaitingRecoveryError('سبب الإرجاع مطلوب', 400)
@@ -265,12 +265,13 @@ export async function recoverHumanWaitingEnrollment(
     if (enrollment.admissionId && enrollment.admissionId !== admission.id) {
       issues.push('ENROLLMENT_LINKED_TO_OTHER_ADMISSION')
     }
-    // Replay/verification is strict: an already-waiting enrollment must
-    // carry the exact official link; missing or different is refused,
-    // never repaired by name/program/latest-application matching. Only the
-    // first documented admin recovery of a legacy ACTIVE row creates it.
-    if (enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS && enrollment.admissionId !== admission.id) {
-      issues.push('ENROLLMENT_ADMISSION_LINK_MISSING_OR_DIFFERENT')
+    // seq2210: a PARTIAL waiting row (raw WAITING status, FK not yet
+    // written) is repairable by this same documented recovery: identity is
+    // proven by the locked admission + the (userId, programId) unique
+    // enrollment, never by name/latest application. A FOREIGN FK above
+    // still refuses. Completion is only claimed when actualCompleted.
+    if (input.expectedEnrollmentId && input.expectedEnrollmentId !== enrollment.id) {
+      issues.push('EXPECTED_ENROLLMENT_MISMATCH')
     }
     const waitingRow = effectiveWaitingRow
     if (waitingRow && (waitingRow.admissionId !== admission.id || waitingRow.userId !== userId
@@ -288,9 +289,22 @@ export async function recoverHumanWaitingEnrollment(
       if (!waitingCohort || waitingCohort.programId !== programId) issues.push('WAITING_COHORT_PROGRAM_MISMATCH')
       if (waitingCohort?.activatedAt) issues.push('COHORT_ALREADY_LAUNCHED')
     }
+    // Raw status is NOT completion (seq2210): alreadyWaiting only mirrors
+    // the stored status; actualCompleted/alreadyRecovered require every
+    // recovered-state element (mode, exact FK, admission stage/choice,
+    // waiting row when a plan exists, no OPEN windows) AND no blockers.
+    const actualCompleted = issues.length === 0
+      && enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS
+      && enrollment.studyMode === 'HUMAN_LECTURER'
+      && enrollment.admissionId === admission.id
+      && admission.status === 'AWAITING_TUITION'
+      && admission.studyModeChoice === 'HUMAN_LECTURER'
+      && (!plan || Boolean(effectiveWaitingRow))
+      && !semesterStates.some((state) => state.status === 'OPEN')
     if (input.dryRun) {
       return {
         dryRun: true, eligible: issues.length === 0, issues,
+        actualCompleted, alreadyRecovered: actualCompleted,
         admissionId: admission.id, enrollmentId: enrollment.id,
         admissionEnrollmentLink: enrollment.admissionId,
         paymentIdsPreserved: admission.payments.map((payment) => payment.id),
@@ -311,13 +325,7 @@ export async function recoverHumanWaitingEnrollment(
     // semester windows must all already be in their recovered state.
     // Anything partial falls through and is completed below instead of
     // being reported as done.
-    const alreadyRecovered = enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS
-      && enrollment.studyMode === 'HUMAN_LECTURER'
-      && enrollment.admissionId === admission.id
-      && admission.status === 'AWAITING_TUITION'
-      && admission.studyModeChoice === 'HUMAN_LECTURER'
-      && (!plan || Boolean(effectiveWaitingRow))
-      && !semesterStates.some((state) => state.status === 'OPEN')
+    const alreadyRecovered = actualCompleted
     if (alreadyRecovered) {
       return { alreadyRecovered: true, enrollmentId: enrollment.id, admissionId: admission.id }
     }
@@ -387,7 +395,11 @@ export async function recoverHumanWaitingEnrollment(
           enrollmentCreatedAt: enrollment.createdAt,
           previousAdmissionStatus: admission.status,
           previousEnrollmentStatus: enrollment.status,
-          previousThesisDeadline: admission.thesisDeadline,
+          previousThesisDeadline: admission.thesisDeadline ?? null,
+          originalApprovedAt: admission.approvedAt ?? null,
+          thesisDurationMs: admission.thesisDeadline && admission.approvedAt
+            ? admission.thesisDeadline.getTime() - admission.approvedAt.getTime() : null,
+          linkIdentity: { admissionId: admission.id, enrollmentId: enrollment.id, userId, programId },
           paymentsPreserved: admission.payments.length,
           preservedEnrollmentFields: {
             academicStartedAt: enrollment.academicStartedAt,

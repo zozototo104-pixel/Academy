@@ -234,11 +234,13 @@ export async function POST(req: NextRequest) {
             }
           }
 
+          await tx.$queryRaw`SELECT id FROM "Enrollment"
+            WHERE "userId" = ${actor.id} AND "programId" = ${app.programId} FOR UPDATE`
           const existingEnrollment = await tx.enrollment.findUnique({
             where: { userId_programId: { userId: actor.id, programId: app.programId } },
-            select: { id: true, status: true, admissionId: true },
+            select: { id: true, status: true, admissionId: true, academicStartedAt: true },
           })
-          const sameWaitingEnrollment = existingEnrollment?.status === 'WAITING_HUMAN_COHORT' && existingEnrollment.admissionId === app.id
+          const sameWaitingEnrollment = existingEnrollment?.status === 'WAITING_HUMAN_COHORT' && existingEnrollment.admissionId === app.id && !existingEnrollment.academicStartedAt
           if (existingEnrollment && !sameWaitingEnrollment) {
             throw new SwitchError(
               'تم تفعيل تسجيلك في البرنامج بالفعل؛ لا يمكن التحويل بعد بدء الدراسة.',
@@ -314,6 +316,9 @@ export async function POST(req: NextRequest) {
               entity: 'AdmissionApplication',
               entityId: app.id,
               details: JSON.stringify({
+                admissionId: app.id,
+                enrollmentId: existingEnrollment?.id ?? null,
+                userId: actor.id,
                 programId: app.programId,
                 from: app.studyModeChoice || 'DOCUMENTED_LEGACY_WAITING',
                 to: STUDENT_STUDY_MODES.AI_SELF_STUDY,
