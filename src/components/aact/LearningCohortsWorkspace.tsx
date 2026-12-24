@@ -150,7 +150,7 @@ function RefundSettlement({request,busy,act}:{request:RefundRequestRow;busy:bool
   </div>
 }
 
-function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,admin,planApproved,candidates,waitingCandidates,deferred,busy,save,launch}: {
+export function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,admin,planApproved,candidates,waitingCandidates,deferred,busy,save,launch}: {
   programId:string;cohort:Cohort;otherMemberCohorts:Array<{id:string;title:string}>;otherWaitingCohorts:Array<{id:string;title:string}>;admin:boolean;planApproved:boolean;candidates:Candidate[];waitingCandidates:WaitingCandidate[];deferred:boolean;busy:boolean
   launch:(curriculumVersionId?:string)=>Promise<boolean>
   save:(body:Record<string,unknown>)=>Promise<boolean>
@@ -281,7 +281,7 @@ function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,a
       </div>
     </div>)}
     {historyError&&<p role="alert" className="text-xs text-red-700">{historyError}</p>}
-    {preLaunchRefundable&&(releasedMembers.length>0||waitingHistory.total>0||waitingHistory.page>1)&&<details className="min-w-0 rounded-lg border border-slate-200 p-2 text-xs">
+    {admin&&(releasedMembers.length>0||waitingHistory.total>0||waitingHistory.page>1)&&<details className="min-w-0 rounded-lg border border-slate-200 p-2 text-xs">
       <summary className="cursor-pointer font-bold">أعضاء وحجوزات أُزيلت أو أُجّلت أو أُلغيت من الدفعة ({releasedMembers.length+waitingHistory.total})</summary>
       <div className="mt-2 space-y-1.5">
         {releasedMembers.map(r=><div key={r.enrollmentId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded bg-slate-50 p-2">

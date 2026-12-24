@@ -176,7 +176,7 @@ export async function POST(req:NextRequest){
           enrollment=await tx.enrollment.create({data:{userId:row.userId,programId:row.programId,admissionId:row.admissionId,status:'ACTIVE',studyMode:'HUMAN_LECTURER',cohortCurriculumVersionId:versionId,createdAt:now,academicStartedAt:now}})
         }
         if(!await captureEnrollmentSnapshot(tx,enrollment,'ENROLLMENT'))throw new Error('ENROLLMENT_RULES_SNAPSHOT_REQUIRED')
-        const states=await ensureSemesterStates(tx,enrollment,program)
+        const states=await ensureSemesterStates(tx,enrollment,program,{requireExactOpenWindows:true})
         if(states.length!==getSemesterWindows(now,program,units).length)throw new Error('ENROLLMENT_SEMESTER_STATES_REQUIRED')
         if(!currentMembership)await tx.learningCohortMember.create({data:{cohortId,enrollmentId:enrollment.id}})
         const reserved=await tx.learningWaitingRegistration.updateMany({where:{admissionId:row.admissionId,cohortId,activatedAt:null,releasedAt:null},data:{activatedAt:now}})

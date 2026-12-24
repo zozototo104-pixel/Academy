@@ -1296,18 +1296,21 @@ const documentFixturePayout = async (row: Awaited<ReturnType<typeof payoutRefere
   const cCohortB = cTag + '-mix-cb'
   const cCohortAct = cTag + '-act-ca'
   const cCohortDir = cTag + '-dir-ca'
-  const cCohorts = [cCohortA, cCohortB, cCohortAct, cCohortDir]
+  const cCohortAi = cTag + '-ai-ca'
+  const cCohorts = [cCohortA, cCohortB, cCohortAct, cCohortDir, cCohortAi]
   const cPids = [cPidMix, cPidAct]
 
   const mixStu = { id: cTag + '-mix', email: cTag + '-mix@example.test', name: 'طالب الإعفاء المختلط' }
   const actStu = { id: cTag + '-act', email: cTag + '-act@example.test', name: 'طالب الدفع الجزئي بعد الاسترداد' }
   const dirStu = { id: cTag + '-dir', email: cTag + '-dir@example.test', name: 'طالب التفعيل المباشر' }
-  const cUsers = [mixStu, actStu, dirStu]
+  const aiStu = { id: cTag + '-ai', email: cTag + '-ai@example.test', name: 'طالب اختيار الذكاء الصريح بعد الاسترداد' }
+  const cUsers = [mixStu, actStu, dirStu, aiStu]
   const cUserIds = cUsers.map(u => u.id)
 
   const mixAdmId = mixStu.id + '-app'
   const actAdmId = actStu.id + '-app'
   const dirAdmId = dirStu.id + '-app'
+  const aiAdmId = aiStu.id + '-app'
   const dirEnrId = dirStu.id + '-enr'
 
   await db.user.createMany({ data: cUsers.map(u => ({ id: u.id, email: u.email, password: 'x', name: u.name, role: 'STUDENT', status: 'ACTIVE' })) })
@@ -1324,15 +1327,18 @@ const documentFixturePayout = async (row: Awaited<ReturnType<typeof payoutRefere
     { id: cCohortB, programId: cPidMix, title: cCohortB, status: 'COLLECTING', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 10, planRevision: 1, revision: 1 },
     { id: cCohortAct, programId: cPidAct, title: cCohortAct, status: 'COLLECTING', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 10, planRevision: 1, revision: 1 },
     { id: cCohortDir, programId: cPidAct, title: cCohortDir, status: 'COLLECTING', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 10, planRevision: 1, revision: 1 },
+    { id: cCohortAi, programId: cPidAct, title: cCohortAi, status: 'COLLECTING', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 10, planRevision: 1, revision: 1 },
   ] })
   await db.admissionApplication.createMany({ data: [
     { id: mixAdmId, reference: 'MIX-' + cTag.slice(0, 10), fullName: mixStu.name, email: mixStu.email, phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: cPidMix, programId: cPidMix, userId: mixStu.id, status: 'AWAITING_TUITION', approvedAt: paidAt },
     { id: actAdmId, reference: 'ACT-' + cTag.slice(0, 10), fullName: actStu.name, email: actStu.email, phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: cPidAct, programId: cPidAct, userId: actStu.id, status: 'AWAITING_TUITION', approvedAt: paidAt },
+    { id: aiAdmId, reference: 'AI-' + cTag.slice(0, 10), fullName: aiStu.name, email: aiStu.email, phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: cPidAct, programId: cPidAct, userId: aiStu.id, status: 'AWAITING_TUITION', approvedAt: paidAt, studyModeChoice: 'HUMAN_LECTURER' },
     { id: dirAdmId, reference: 'DIR-' + cTag.slice(0, 10), fullName: dirStu.name, email: dirStu.email, phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: cPidAct, programId: cPidAct, userId: dirStu.id, status: 'APPROVED', approvedAt: paidAt },
   ] })
   await db.learningWaitingRegistration.createMany({ data: [
     { admissionId: mixAdmId, userId: mixStu.id, programId: cPidMix, cohortId: cCohortA },
     { admissionId: actAdmId, userId: actStu.id, programId: cPidAct, cohortId: cCohortAct },
+    { admissionId: aiAdmId, userId: aiStu.id, programId: cPidAct, cohortId: cCohortAi },
   ] })
   await db.enrollment.create({ data: { id: dirEnrId, userId: dirStu.id, programId: cPidAct, status: 'PENDING_PAYMENT' } })
   await db.learningCohortMember.create({ data: { cohortId: cCohortDir, enrollmentId: dirEnrId, releasedAt: paidAt } })
@@ -1351,6 +1357,8 @@ const documentFixturePayout = async (row: Awaited<ReturnType<typeof payoutRefere
     },
     { userId: actStu.id, admissionId: actAdmId, purpose: 'APPLICATION_FEE', amount: 30, amountCents: 3000, status: 'PAID', description: 'seat', invoiceNo: cTag + '-af', payerEmail: actStu.email },
     { id: pActId, userId: actStu.id, admissionId: actAdmId, purpose: 'TUITION', amount: 500, amountCents: 50000, status: 'PAID', description: 'tuition', invoiceNo: cTag + '-at1', receiptNo: cTag + '-ar1', paidAt, payerEmail: actStu.email },
+    { userId: aiStu.id, admissionId: aiAdmId, purpose: 'APPLICATION_FEE', amount: 30, amountCents: 3000, status: 'PAID', description: 'seat', invoiceNo: cTag + '-aif', payerEmail: aiStu.email },
+    { userId: aiStu.id, admissionId: aiAdmId, purpose: 'TUITION', amount: 500, amountCents: 50000, status: 'PAID', description: 'tuition', invoiceNo: cTag + '-ait1', receiptNo: cTag + '-air1', paidAt, payerEmail: aiStu.email },
     { userId: dirStu.id, admissionId: dirAdmId, enrollmentId: dirEnrId, purpose: 'APPLICATION_FEE', amount: 30, amountCents: 3000, status: 'PAID', description: 'seat', invoiceNo: cTag + '-df', payerEmail: dirStu.email },
     { id: pDirId, userId: dirStu.id, admissionId: dirAdmId, enrollmentId: dirEnrId, purpose: 'TUITION', amount: 500, amountCents: 50000, status: 'PAID', description: 'tuition', invoiceNo: cTag + '-dt1', receiptNo: cTag + '-dr1', paidAt, payerEmail: dirStu.email },
   ] })
@@ -1454,7 +1462,7 @@ const documentFixturePayout = async (row: Awaited<ReturnType<typeof payoutRefere
     expect((await db.admissionApplication.findUniqueOrThrow({ where: { id: actAdmId } })).status).toBe('AWAITING_TUITION')
     expect(await db.enrollment.count({ where: { userId: actStu.id, programId: cPidAct } })).toBe(0)
 
-    // With an APPROVED installment appeal requiring $100 initial, $20 still does NOT activate; reaching $100 DOES activate.
+    // Even with an APPROVED installment appeal requiring $100 initial, an unrecorded choice on HUMAN_LED/MINIMUM cannot activate. The AI control below tests the financial threshold independently.
     await db.tuitionInstallmentAppeal.create({
       data: { admissionId: actAdmId, userId: actStu.id, reason: 'تقسيط بعد الاسترداد', status: 'APPROVED', requestedInitialAmount: 100, approvedInitialAmount: 100, firstSemesterRequiredAmount: 250, finalRequiredAmount: 500 },
     })
@@ -1464,8 +1472,32 @@ const documentFixturePayout = async (row: Awaited<ReturnType<typeof payoutRefere
     await db.payment.create({ data: { userId: actStu.id, admissionId: actAdmId, purpose: 'TUITION_INSTALLMENT', amount: 80, amountCents: 8000, status: 'PAID', description: 'initial remainder 80', invoiceNo: cTag + '-at3', receiptNo: cTag + '-ar3', paidAt, payerEmail: actStu.email } })
     const actInstallmentRes = await settlePayment.finalizeAdmissionAfterSettlement(db, actAdmId, { source: 'PAYMENT', resume: true })
     expect(actInstallmentRes?.allSettled).toBe(false)
-    expect(actInstallmentRes?.finalRegistration).toBe(true)
-    expect(await db.enrollment.count({ where: { userId: actStu.id, programId: cPidAct } })).toBe(1)
+    expect(actInstallmentRes?.finalRegistration).toBe(false)
+    expect(await db.enrollment.count({ where: { userId: actStu.id, programId: cPidAct } })).toBe(0)
+    expect((await db.admissionApplication.findUniqueOrThrow({ where: { id: actAdmId } })).studyModeChoice).toBeNull()
+    expect((await db.admissionApplication.findUniqueOrThrow({ where: { id: actAdmId } })).status).toBe('AWAITING_TUITION')
+
+    // Independent control: the same refund and installment thresholds with a
+    // documented choice of AI study. The fixture records the choice alone,
+    // never updates enrollment or admission status to manufacture success.
+    const aiRef = await edit(cCohortAi, await rev(cCohortAi), 'refund', { admissionId: aiAdmId, reason: 'QA refund prior to explicit AI choice' })
+    mustBe(aiRef, 200)
+    const aiRefId = aiRef.body.refund.id as string
+    mustBe(await edit(cCohortAi, await rev(cCohortAi), 'settleRefund', { refundId: aiRefId, decision: 'APPROVED', reason: 'QA approval' }), 200)
+    mustBe(await edit(cCohortAi, await rev(cCohortAi), 'settleRefund', { refundId: aiRefId, decision: 'PAID', reason: 'QA payout', payoutReference: 'WIRE-AI-500', paidCents: 50000, currency: 'USD' }), 200)
+    await db.learningWaitingRegistration.deleteMany({ where: { admissionId: aiAdmId } })
+    await db.admissionApplication.update({ where: { id: aiAdmId }, data: { studyModeChoice: 'AI_SELF_STUDY', initialStudyModeChoice: 'HUMAN_LECTURER', studyModeSwitchedAt: new Date() } })
+    await db.tuitionInstallmentAppeal.create({ data: { admissionId: aiAdmId, userId: aiStu.id, reason: 'QA installment after payout', status: 'APPROVED', requestedInitialAmount: 100, approvedInitialAmount: 100, firstSemesterRequiredAmount: 250, finalRequiredAmount: 500 } })
+    await db.payment.create({ data: { userId: aiStu.id, admissionId: aiAdmId, purpose: 'TUITION_INSTALLMENT', amount: 20, amountCents: 2000, status: 'PAID', description: 'QA tiny 20', invoiceNo: cTag + '-ait2', receiptNo: cTag + '-air2', paidAt, payerEmail: aiStu.email } })
+    const aiTiny = await settlePayment.finalizeAdmissionAfterSettlement(db, aiAdmId, { source: 'PAYMENT', resume: true })
+    expect(aiTiny?.allSettled).toBe(false)
+    expect(aiTiny?.finalRegistration).toBe(false)
+    expect(await db.enrollment.count({ where: { userId: aiStu.id, programId: cPidAct } })).toBe(0)
+    await db.payment.create({ data: { userId: aiStu.id, admissionId: aiAdmId, purpose: 'TUITION_INSTALLMENT', amount: 80, amountCents: 8000, status: 'PAID', description: 'QA initial remainder 80', invoiceNo: cTag + '-ait3', receiptNo: cTag + '-air3', paidAt, payerEmail: aiStu.email } })
+    const aiInitial = await settlePayment.finalizeAdmissionAfterSettlement(db, aiAdmId, { source: 'PAYMENT', resume: true })
+    expect(aiInitial?.allSettled).toBe(false)
+    expect(aiInitial?.finalRegistration).toBe(true)
+    expect(await db.enrollment.count({ where: { userId: aiStu.id, programId: cPidAct, studyMode: 'AI_SELF_STUDY' } })).toBe(1)
 
     // --- Part B2: Direct PENDING_PAYMENT enrollment branch (markInvoicePaid) cannot be activated by cohort fee or tiny post-refund payment ---
     const dirRef = await edit(cCohortDir, await rev(cCohortDir), 'refund', { enrollmentId: dirEnrId, reason: 'استرداد تسجيل مباشر' })
@@ -1505,7 +1537,7 @@ const documentFixturePayout = async (row: Awaited<ReturnType<typeof payoutRefere
     await db.learningCohort.deleteMany({ where: { id: { in: cCohorts } } })
     await db.programLearningPlan.deleteMany({ where: { programId: { in: cPids } } })
     await db.program.deleteMany({ where: { id: { in: cPids } } })
-    await db.auditLog.deleteMany({ where: { entityId: { in: [...cCohorts, mixAdmId, actAdmId, dirAdmId, dirEnrId] } } })
+    await db.auditLog.deleteMany({ where: { entityId: { in: [...cCohorts, mixAdmId, actAdmId, aiAdmId, dirAdmId, dirEnrId] } } })
     await db.auditLog.deleteMany({ where: { entity: 'LearningCohortRefundRequest', actorId: admin.id, details: { contains: cTag } } })
     await db.notification.deleteMany({ where: { userId: { in: [...cUserIds, admin.id, supervisor.id] } } })
     await db.user.deleteMany({ where: { id: { in: cUserIds } } })

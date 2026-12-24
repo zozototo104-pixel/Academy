@@ -918,6 +918,11 @@ interface PaymentWaiverCodeRow {
 }
 
 interface PaymentRow {
+  tuitionReconciliation?: Array<{ provider: string; sessionId: string; amountCents: number; currency: string; recordedAt: string }>
+  tuitionManualReconciliation?: boolean
+  tuitionOriginConflict?: boolean
+  tuitionReferenceOnly?: boolean
+  tuitionBalance?: { total: number; paid: number; remaining: number } | null
   id: string
   invoiceNo: string
   purpose: string
@@ -1786,7 +1791,7 @@ export function AdminFinanceTab() {
         </CardContent></Card>
         <Card className="border-[#0f2b46]/10"><CardContent className="p-4 text-center">
           <p className="text-xl font-black text-amber-600">{totals.pending}$</p>
-          <p className="text-[10px] font-bold text-slate-500">مستحق غير مسدد</p>
+          <p className="text-[10px] font-bold text-slate-500">مستحق غير مسدد (الفواتير القابلة للتحصيل)</p>
         </CardContent></Card>
         <Card className="border-[#0f2b46]/10"><CardContent className="p-4 text-center">
           <p className="text-xl font-black text-[#0f2b46]">{totals.paidCount}/{totals.count}</p>
@@ -2227,6 +2232,7 @@ export function AdminFinanceTab() {
             { value: 'APPLICATION_FEE', label: 'رسوم تقديم' },
             { value: 'TUITION', label: 'رسوم دراسية' },
             { value: 'TUITION_INSTALLMENT', label: 'دفعات تقسيط' },
+            { value: 'TUITION_RECONCILIATION', label: 'قبض خارجي يحتاج مصالحة' },
             { value: 'SERVICE_FEE', label: 'رسوم خدمات' },
             { value: 'AI_LIVE_CREDIT', label: 'باقات دقائق صوت' },
           ]}
@@ -2259,7 +2265,7 @@ export function AdminFinanceTab() {
                 </thead>
                 <tbody>
                   {pagedPayments.map((p) => (
-                    <tr key={p.id} className={`border-t border-slate-100 ${p.status === 'UNPAID' && ['DIRECT_PAYMENT', 'USDT'].includes(String(p.method || p.provider || '')) ? 'bg-amber-50/60' : ''}`}>
+                    <tr key={p.id} className={`border-t border-slate-100 ${!p.tuitionReferenceOnly && p.status === 'UNPAID' && ['DIRECT_PAYMENT', 'USDT'].includes(String(p.method || p.provider || '')) ? 'bg-amber-50/60' : ''}`}>
                       <td className="p-3">
                         <div className="font-mono text-[10px] font-bold text-[#0f2b46]" dir="ltr">{p.invoiceNo}</div>
                         <div className="text-[10px] text-slate-400">{p.payerName || p.admission?.fullName || '—'}</div>
@@ -2268,7 +2274,7 @@ export function AdminFinanceTab() {
                         <div className="truncate font-bold text-slate-600">{p.description}</div>
                         <div className="text-[10px] text-slate-400">{PURPOSE_L[p.purpose] || p.purpose}{p.admission ? ` — ${p.admission.reference}` : ''}</div>
                         <div className="mt-1 flex flex-wrap gap-1">
-                          {p.status === 'UNPAID' && ['DIRECT_PAYMENT', 'USDT'].includes(String(p.method || p.provider || '')) && (
+                          {!p.tuitionReferenceOnly && p.status === 'UNPAID' && ['DIRECT_PAYMENT', 'USDT'].includes(String(p.method || p.provider || '')) && (
                             <Badge className="bg-amber-100 text-[9px] font-black text-amber-700 hover:bg-amber-100">بانتظار تأكيد وصول المبلغ</Badge>
                           )}
                           {p.purpose === 'AI_LIVE_CREDIT' && (
@@ -2278,6 +2284,15 @@ export function AdminFinanceTab() {
                             <Badge className="bg-blue-100 text-[9px] font-black text-blue-700 hover:bg-blue-100">{waiverLabel(p.waiverType)} — {p.waiverStatus}</Badge>
                           )}
                         </div>
+                        {p.tuitionManualReconciliation && <div className="mt-1 rounded-lg bg-amber-50 p-2 text-[10px] font-bold text-amber-900">إثبات يدوي مقبول أو تحويل USDT متحقق سابقًا؛ يحتاج مصالحة قبل إصدار إيصال جديد.</div>}
+                        {!!p.tuitionReconciliation?.length && (
+                          <div className="mt-1 space-y-1 rounded-lg border border-amber-300 bg-amber-50 p-2 text-[10px] font-bold text-amber-900">
+                            <div>قبض مؤكد لدى المزود — يحتاج مصالحة إدارية؛ لم يضف إلى السداد.</div>
+                            {p.tuitionReconciliation.map(evidence => (
+                              <div key={evidence.sessionId}>{evidence.amountCents / 100} {evidence.currency} · {evidence.provider} <span dir="ltr">{evidence.sessionId}</span></div>
+                            ))}
+                          </div>
+                        )}
                         {p.waiverCodes?.length ? (
                           <div className="mt-1 rounded-lg border border-blue-100 bg-blue-50 p-2 text-[10px] font-bold text-blue-900">
                             آخر كود: {p.waiverCodes[0].codePreview} — {waiverLabel(p.waiverCodes[0].waiverType)} — {p.waiverCodes[0].status}
@@ -2307,7 +2322,7 @@ export function AdminFinanceTab() {
                                 {proof.adminNote ? <div className="text-slate-500">ملاحظة الإدارة: {proof.adminNote}</div> : null}
                                 {proof.status === 'PENDING' && (
                                   <div className="flex flex-wrap gap-1 pt-1">
-                                    <Button type="button" size="sm" disabled={proofReviewBusy === proof.id} onClick={() => reviewPaymentProof(p, proof, 'ACCEPT')} className="h-7 bg-emerald-600 px-2 text-[10px] font-black text-white hover:bg-emerald-700">قبول الإثبات</Button>
+                                    <Button type="button" size="sm" disabled={p.tuitionOriginConflict || p.tuitionReferenceOnly || !!p.tuitionReconciliation?.length || proofReviewBusy === proof.id} onClick={() => reviewPaymentProof(p, proof, 'ACCEPT')} className="h-7 bg-emerald-600 px-2 text-[10px] font-black text-white hover:bg-emerald-700">قبول الإثبات</Button>
                                     <Button type="button" size="sm" variant="outline" disabled={proofReviewBusy === proof.id} onClick={() => reviewPaymentProof(p, proof, 'REJECT')} className="h-7 border-red-200 px-2 text-[10px] font-black text-red-600 hover:bg-red-50">رفض بسبب</Button>
                                   </div>
                                 )}
@@ -2318,10 +2333,19 @@ export function AdminFinanceTab() {
                       </td>
                       <td className="p-3 font-black text-[#0f2b46]">
                         <div>{p.amount}$</div>
+                        {p.tuitionReferenceOnly && p.tuitionBalance && (
+                          <div className="text-[10px] font-bold text-slate-600">المسوى: {p.tuitionBalance.paid}$ · المتبقي: {p.tuitionBalance.remaining}$</div>
+                        )}
                         {p.waivedAmount ? <div className="text-[10px] font-bold text-blue-600">معفى: {p.waivedAmount}$ من أصل {p.originalAmount || p.amount + p.waivedAmount}$</div> : null}
                       </td>
                       <td className="p-3">
-                        {p.status === 'PAID' ? (
+                        {p.tuitionOriginConflict ? (
+                          <Badge className="bg-red-100 text-red-800 hover:bg-red-100">مرجع مالي متعارض — لا تحصيل</Badge>
+                        ) : p.tuitionReconciliation?.length ? (
+                          <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100">قبض خارجي يحتاج مصالحة</Badge>
+                        ) : p.tuitionReferenceOnly ? (
+                          <Badge className="bg-slate-100 text-slate-700 hover:bg-slate-100">أصل مرجعي — غير قابل للتحصيل</Badge>
+                        ) : p.status === 'PAID' ? (
                           <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">مسددة {p.receiptNo ? `(${p.receiptNo})` : ''}</Badge>
                         ) : p.status === 'WAIVED' ? (
                           <Badge className="bg-blue-100 text-blue-700 hover:bg-blue-100">معفاة — ليست دفعاً</Badge>
@@ -2345,15 +2369,15 @@ export function AdminFinanceTab() {
                         </Button>
                       </td>
                       <td className="p-3">
-                        <RefreshPaymentAmountButton payment={p} onDone={load} />
+                        {!p.tuitionOriginConflict && !p.tuitionReferenceOnly && !p.tuitionReconciliation?.length && <RefreshPaymentAmountButton payment={p} onDone={load} />}
                       </td>
                       <td className="p-3">
                         {p.status === 'UNPAID' ? (
                           <div className="flex flex-col gap-1">
-                            <Button size="sm" variant="outline" onClick={() => confirm(p)}
+                            {!p.tuitionOriginConflict && !p.tuitionReferenceOnly && !p.tuitionReconciliation?.length && <Button size="sm" variant="outline" onClick={() => confirm(p)}
                               className="border-emerald-200 font-bold text-emerald-600">
                               <Banknote className="ml-1 h-3 w-3" /> {p.purpose === 'AI_LIVE_CREDIT' ? 'تأكيد وصول مبلغ باقة الصوت' : 'تأكيد وصول المبلغ'}
-                            </Button>
+                            </Button>}
                             {(() => {
                               const activeWaiver = activeWaiverForPayment(p)
                               const generatedCode = generatedWaiverCodes[p.id]

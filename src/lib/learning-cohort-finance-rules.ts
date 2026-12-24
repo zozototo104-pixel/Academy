@@ -17,7 +17,8 @@ import type { Prisma } from '@prisma/client'
 import { paymentAmountCents } from './money'
 import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, waitingFinanceReady } from './learning-waiting-registration'
 import { eligibleCohortRegistration } from './learning-cohort-policy'
-import { inferTotalTuition, TUITION_PAYMENT_SELECT, CohortFinanceOriginError, resolveEnrollmentTuitionOrigin } from './tuition-installments'
+import { inferTotalTuition, CohortFinanceOriginError, resolveEnrollmentTuitionOrigin, findEnrollmentFinanceActivationOrigins } from './tuition-installments'
+import { LINKED_ADMISSION_PAYMENT_SELECT, mergeExplicitAdmissionPayments, TuitionCollectionOriginConflict } from './tuition-admission-ledger'
 export { CohortFinanceOriginError } from './tuition-installments'
 import { nextInvoiceNo } from './settings'
 
@@ -171,13 +172,6 @@ export function canDefer(input: { hasArrangement: boolean }):
 // Payments are deduplicated by id because the same invoice can be linked
 // through both the admission and the enrollment. Returns the evidence even
 // when empty — the pure rules above then decide (no arrangement, no refund).
-const financePaymentSelect = {
-  ...TUITION_PAYMENT_SELECT,
-  currency: true,
-  receiptNo: true,
-  paidAt: true,
-} as const
-
 export type CohortMemberFinance = {
   admissionId: string | null
   payments: CohortFinancePaymentRow[]
@@ -190,7 +184,7 @@ export type CohortMemberFinance = {
 
 export async function readCohortMemberFinance(
   tx: Prisma.TransactionClient,
-  input: { userId: string; programId: string; enrollmentId: string },
+  input: { userId: string; programId: string; enrollmentId: string; allowReleasedWaiting?: boolean },
 ): Promise<CohortMemberFinance> {
   const { admission, enrollmentPayments } = await resolveEnrollmentTuitionOrigin(tx, input)
   const byId = new Map<string, CohortFinancePaymentRow>()
@@ -222,20 +216,28 @@ export async function readCohortMemberFinance(
 // AdmissionApplication without requiring an Enrollment row.
 export async function readAdmissionFinance(
   tx: Prisma.TransactionClient,
-  input: { admissionId: string; userId: string; programId: string },
+  input: { admissionId: string; userId: string; programId: string; allowReleasedWaiting?: boolean; expectedEnrollmentId?: string },
 ): Promise<CohortMemberFinance | null> {
   const admission = await tx.admissionApplication.findFirst({
     where: { id: input.admissionId, userId: input.userId, programId: input.programId },
-    select: {
-      id: true,
-      scholarshipFull: true,
-      payments: { select: financePaymentSelect },
-      programRef: { select: { price: true } },
-    },
+    select: LINKED_ADMISSION_PAYMENT_SELECT,
   })
   if (!admission) return null
+  if (input.expectedEnrollmentId && admission.enrollment?.id !== input.expectedEnrollmentId) throw new CohortFinanceOriginError()
+  if (admission.enrollment) {
+    const enrollment = admission.enrollment
+    const origins = await findEnrollmentFinanceActivationOrigins(tx, {
+      userId: input.userId, programId: input.programId, enrollmentId: enrollment.id, admissionId: enrollment.admissionId,
+      createdAt: enrollment.createdAt, academicStartedAt: enrollment.academicStartedAt, status: enrollment.status,
+      studyMode: enrollment.studyMode, allowReleasedWaiting: input.allowReleasedWaiting,
+    })
+    if (origins.length !== 1 || origins[0].admissionId !== admission.id) throw new CohortFinanceOriginError()
+  }
+  let merged
+  try { merged = mergeExplicitAdmissionPayments(admission) }
+  catch (error) { if (error instanceof TuitionCollectionOriginConflict) throw new CohortFinanceOriginError(); throw error }
   const byId = new Map<string, CohortFinancePaymentRow>()
-  for (const row of admission.payments) {
+  for (const row of merged) {
     const payment = row as unknown as CohortFinancePaymentRow
     if (payment.id && !byId.has(payment.id)) byId.set(payment.id, payment)
   }

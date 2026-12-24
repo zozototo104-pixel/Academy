@@ -50,7 +50,7 @@ const faultyMarker = (client: any): any => new Proxy(client, {
 const settleFaulty = (admissionId: string, receiptSuffix: string) => finalizeAdmissionAfterSettlement(faultyMarker(db), admissionId, { source: 'PAYMENT', actor: { id: admin.id, name: 'admin' }, payment: { description: 'QA TUITION', invoiceNo: 'INV-' + uid(receiptSuffix), purpose: 'TUITION' }, receiptNo: 'REC-' + uid(receiptSuffix), amountDollars: 60 })
 const waivedSettleFaulty = (admissionId: string) => finalizeAdmissionAfterSettlement(faultyMarker(db), admissionId, { source: 'WAIVER', actor: { id: admin.id, name: 'admin' } })
 const waivedSettle = (admissionId: string) => finalizeAdmissionAfterSettlement(db, admissionId, { source: 'WAIVER', actor: { id: admin.id, name: 'admin' } })
-const mkWaivedPayment = (suffix: string, admissionId: string, userId: string, purpose: string, amount: number) => db.payment.create({ data: { id: uid(suffix), invoiceNo: 'INV-' + uid(suffix), purpose, description: 'QA ' + purpose, amount: 0, amountCents: 0, status: 'WAIVED', method: 'WAIVER', admissionId, userId, receiptNo: 'REC-' + uid(suffix), paidAt: now, waivedAmount: amount, waivedAmountCents: amount * 100, originalAmount: amount, originalAmountCents: amount * 100 } })
+const mkWaivedPayment = (suffix: string, admissionId: string, userId: string, purpose: string, amount: number) => db.payment.create({ data: { id: uid(suffix), invoiceNo: 'INV-' + uid(suffix), purpose, description: 'QA ' + purpose, amount: 0, amountCents: 0, status: 'WAIVED', method: 'WAIVER', admissionId, userId, receiptNo: 'REC-' + uid(suffix), paidAt: now, waivedAmount: amount, waivedAmountCents: amount * 100, originalAmount: amount, originalAmountCents: amount * 100, waiverType: purpose==='APPLICATION_FEE'?'APPLICATION_FEE':'FULL_SCHOLARSHIP',waiverStatus:'APPROVED',waiverApprovedById:admin.id,waiverApprovedAt:now } })
 const marker = (admissionId: string, action: string) => db.auditLog.findMany({ where: { entity: 'AdmissionApplication', entityId: admissionId, action }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
 
 afterAll(async () => {
@@ -512,3 +512,21 @@ pg('AUD-238-004: an explicitly assigned supervisor is unchanged by settlement an
   expect(again.supervisionMode).toBe('HYBRID')
   expect(await marker(adm.id, 'ADMISSION_SUPERVISOR_PLAN_DERIVED')).toEqual([])
 }, 30000)
+
+
+pg('a WAIVED label without official approval cannot activate a fresh admission',async()=>{
+  await ensureAdmin()
+  const planSup=mkUser('unapproved-waiver-sup','SUPERVISOR'),student=mkUser('unapproved-waiver-student','STUDENT')
+  await db.user.createMany({data:[planSup,student]})
+  const program=await mkProgram('unapproved-waiver-program')
+  await mkPlan(program.id,planSup.id)
+  const adm=await mkAdmission('unapproved-waiver-adm',program.id,student.id)
+  await mkWaivedPayment('unapproved-waiver-fee',adm.id,student.id,'APPLICATION_FEE',30)
+  const tuition=await mkWaivedPayment('unapproved-waiver-tuition',adm.id,student.id,'TUITION',60)
+  // Synthetic legacy-looking row: no approval exists, despite status WAIVED.
+  await db.payment.update({where:{id:tuition.id},data:{waiverType:null,waiverStatus:null,waiverApprovedById:null,waiverApprovedAt:null}})
+  await waivedSettle(adm.id)
+  expect((await db.admissionApplication.findUniqueOrThrow({where:{id:adm.id}})).status).toBe('AWAITING_TUITION')
+  expect(await db.enrollment.count({where:{userId:student.id,programId:program.id}})).toBe(0)
+  expect(await db.auditLog.count({where:{entityId:adm.id,action:'FINAL_REGISTRATION_BY_WAIVER'}})).toBe(0)
+},30000)

@@ -3,11 +3,11 @@ import { z } from 'zod'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
-import { activateSameWaitingEnrollmentForAi, finalizeAdmissionAfterSettlement, initializeAcademicEnrollment } from '@/lib/settle-payment'
+import { activateSameWaitingEnrollmentForAi, finalizeAdmissionAfterSettlement } from '@/lib/settle-payment'
 import { STUDENT_STUDY_MODES, studyModeLabelAr } from '@/lib/study-mode-choice'
 import { readLegacyStudyChoiceAdmissions, waitingFinanceReady } from '@/lib/learning-waiting-registration'
 import { inferTotalTuition } from '@/lib/tuition-installments'
-import { readExplicitAdmissionLedger, ExplicitLedgerIdentityError } from '@/lib/explicit-admission-ledger'
+import { readExplicitAdmissionLedger, TuitionCollectionOriginConflict } from '@/lib/tuition-admission-ledger'
 
 export const dynamic = 'force-dynamic'
 
@@ -346,11 +346,13 @@ export async function POST(req: NextRequest) {
             // the switch with the choice unchanged.
             let payments
             try {
-              payments = await readExplicitAdmissionLedger(tx, {
-                admissionId: app.id, enrollmentId: existingEnrollment?.id ?? null,
+              const ledger = await readExplicitAdmissionLedger(tx, app.id, {
+                userId: actor.id, programId: app.programId, expectedEnrollmentId: existingEnrollment?.id ?? null,
               })
+              if (!ledger) throw new TuitionCollectionOriginConflict()
+              payments = ledger.payments
             } catch (error) {
-              if (error instanceof ExplicitLedgerIdentityError) {
+              if (error instanceof TuitionCollectionOriginConflict) {
                 throw new SwitchError(
                   'تعذر إثبات هوية الدفعات المرتبطة بهذا الطلب؛ لم يتغير اختيارك.',
                   409, 'PAYMENT_IDENTITY_CONFLICT')
@@ -369,21 +371,16 @@ export async function POST(req: NextRequest) {
             const financeReady = waitingFinanceReady(
               projectWithoutPaidRefundClaims(payments, refundedIds),
               inferTotalTuition(payments, program?.price ?? 0), appeal)
-            if (financeReady) {
-              if (sameWaitingEnrollment && existingEnrollment) {
-                const switchedEnrollment = await activateSameWaitingEnrollmentForAi(tx, existingEnrollment,
-                  { id: app.id, userId: actor.id, programId: app.programId })
-                if (!switchedEnrollment) {
-                  throw new SwitchError(
-                    'تعذر إثبات سجل الانتظار الأصلي لتفعيل الدراسة الذاتية؛ لم يتغير اختيارك.',
-                    409, 'WAITING_EVIDENCE_INCOMPLETE')
-                }
-              } else {
-                const created = await tx.enrollment.create({
-                  data: { userId: actor.id, programId: app.programId, admissionId: app.id,
-                    status: 'ACTIVE', studyMode: STUDENT_STUDY_MODES.AI_SELF_STUDY, legacyBookAccess: true },
-                })
-                await initializeAcademicEnrollment(tx, created)
+            // Only a recovered existing enrollment must switch and rebase
+            // atomically. A first-time student retains the established
+            // persisted-choice / post-commit activationPending retry contract.
+            if (financeReady && sameWaitingEnrollment && existingEnrollment) {
+              const switchedEnrollment = await activateSameWaitingEnrollmentForAi(tx, existingEnrollment,
+                { id: app.id, userId: actor.id, programId: app.programId })
+              if (!switchedEnrollment) {
+                throw new SwitchError(
+                  'تعذر إثبات سجل الانتظار الأصلي لتفعيل الدراسة الذاتية؛ لم يتغير اختيارك.',
+                  409, 'WAITING_EVIDENCE_INCOMPLETE')
               }
               finalStatus = app.supervisorId ? 'THESIS' : 'SUPERVISOR_ASSIGNED'
               const moved = await tx.admissionApplication.updateMany({

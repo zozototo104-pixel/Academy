@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { paymentAmountCents } from '@/lib/money'
+import { tuitionCollectionRefusal } from '@/lib/tuition-collection'
 
 // بوابة «هل تقبل هذه الفاتورة مالاً أصلاً؟» قبل إنشاء جلسة دفع أو قبول
 // إثبات. التسوية نفسها مشروطة بـUNPAID (markInvoicePaid)، فترك بوابة
@@ -10,10 +11,12 @@ import { paymentAmountCents } from '@/lib/money'
 // وفحص المدرب الأخص (trainer-checkout) يبقى كما هو في موضعه.
 
 export type PayablePayment = {
+  id: string
   status: string
   purpose: string
   userId: string | null
   admissionId?: string | null
+  enrollmentId?: string | null
   amount: number
   amountCents: number | null
 }
@@ -53,6 +56,9 @@ export async function paymentPayabilityRefusal(
   if (amountCents <= 0) {
     return { status: 400, error: 'لا يوجد مبلغ مستحق للسداد على هذه الفاتورة' }
   }
+
+  const tuitionRefusal = await tuitionCollectionRefusal(payment)
+  if (tuitionRefusal) return { status: 409, error: tuitionRefusal.error }
 
   if (payment.purpose === 'RESEARCHER_RENEWAL') {
     const profile = payment.userId

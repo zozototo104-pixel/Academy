@@ -63,9 +63,12 @@ async function loadUnits(client: AnyClient, enrollment: EnrollmentLike & { progr
 
 // إنشاء حالات الفصول المفتوحة بنوافذها إن غابت — لا يمسّ حالة قائمة
 // أبدًا (وبالأخص لا يعيد فتح فصل مغلق).
-export async function ensureSemesterStates(client: AnyClient, enrollment: EnrollmentLike & { programId: string }, program: ProgramLike) {
+export async function ensureSemesterStates(client: AnyClient, enrollment: EnrollmentLike & { programId: string }, program: ProgramLike, options?: { requireExactOpenWindows?: boolean }) {
   const store = (client as AnyClient)?.enrollmentSemesterState
-  if (!store?.findUnique || !store?.create) return []
+  if (!store?.findUnique || !store?.create) {
+    if (options?.requireExactOpenWindows) throw new Error('SEMESTER_STATE_STORE_REQUIRED')
+    return []
+  }
   const units = await loadUnits(client, enrollment)
   const windows = getSemesterWindows(enrollmentAcademicStart(enrollment), program, units, enrollment.extensionDays || 0)
   const states: any[] = []
@@ -87,7 +90,7 @@ export async function ensureSemesterStates(client: AnyClient, enrollment: Enroll
           data: { status: 'OPEN', openedAt: w.startAt, submissionDeadline: w.endAt, nextSemesterStartsAt: windows[i + 1]?.startAt ?? null },
         })
         if (rebased.count === 1) {
-          states.push({ ...existing, status: 'OPEN', openedAt: w.startAt, submissionDeadline: w.endAt })
+          states.push({ ...existing, status: 'OPEN', openedAt: w.startAt, submissionDeadline: w.endAt, nextSemesterStartsAt: windows[i + 1]?.startAt ?? null })
         } else {
           const fresh = await store.findUnique({
             where: { enrollmentId_semester: { enrollmentId: enrollment.id, semester: w.semester } },
@@ -126,6 +129,18 @@ export async function ensureSemesterStates(client: AnyClient, enrollment: Enroll
     }
   }
   if (states.length !== windows.length) throw new Error('SEMESTER_WINDOWS_INCOMPLETE')
+  if (options?.requireExactOpenWindows) {
+    // At initial/recovered activation NO stale or already graded academic
+    // window may escape the transaction, even if its dates are non-null.
+    for (const [i, w] of windows.entries()) {
+      const state = states[i], next = windows[i + 1]?.startAt ?? null
+      if (!state || state.status !== 'OPEN' || state.semester !== w.semester ||
+          !sameTime(state.openedAt, w.startAt) || !sameTime(state.submissionDeadline, w.endAt) ||
+          (next ? !sameTime(state.nextSemesterStartsAt, next) : state.nextSemesterStartsAt != null)) {
+        throw new Error('SEMESTER_STATE_WINDOW_INVALID')
+      }
+    }
+  }
   return states
 }
 

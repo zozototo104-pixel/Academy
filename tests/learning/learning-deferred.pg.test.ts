@@ -70,8 +70,8 @@ afterAll(async()=>{
     await raw.learningCohort.deleteMany({where:{programId:pid}})
     await raw.programLearningPlan.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
     await raw.payment.deleteMany({where:{admissionId:{in:ids}}})
-    await raw.admissionApplication.deleteMany({where:{id:{in:ids}}})
     await raw.enrollment.deleteMany({where:{userId:{in:uid}}})
+    await raw.admissionApplication.deleteMany({where:{id:{in:ids}}})
     await raw.auditLog.deleteMany({where:{actorId:{in:uid}}})
     await raw.notification.deleteMany({where:{userId:{in:uid}}})
     await raw.program.deleteMany({where:{id:{in:[pid,legacyPid]}}})
@@ -86,12 +86,20 @@ afterAll(async()=>{
 
 pgTest('deferred admissions remain unstarted until an eligible approved cohort is launched atomically',async()=>{
   const reserve=(i:number)=>reserveDeferredAdmission(raw,ids[i],students[i].id,i===3?legacyPid:pid)
-  expect(await reserve(4)).toBe(false)
+  // A paid, unchosen admission in a pre-launch HUMAN/MINIMUM program
+  // stays on financial hold without an invented choice or waiting membership.
+  const assertUnchosenHold=async()=>{
+    expect(await reserve(4)).toBe(true)
+    expect(await raw.learningWaitingRegistration.count({where:{admissionId:ids[4]}})).toBe(0)
+    expect(await raw.enrollment.count({where:{userId:students[4].id,programId:pid}})).toBe(0)
+    expect(await raw.admissionApplication.findUniqueOrThrow({where:{id:ids[4]},select:{studyModeChoice:true,deferredStudyProgramId:true,status:true}})).toMatchObject({studyModeChoice:null,deferredStudyProgramId:null,status:'AWAITING_TUITION'})
+    expect(await raw.auditLog.count({where:{entityId:ids[4],action:'LEARNING_STUDY_MODE_CLARIFICATION_REQUIRED'}})).toBe(1)
+  }
+  await assertUnchosenHold()
   expect(await reserve(3)).toBe(false)
   const toggle=(revision:number,enabled:boolean)=>plans.PATCH(request('learning-plans','PATCH',{programId:pid,revision,action:'deferred',enabled}))
   expect((await toggle(1,true)).status).toBe(200)
-  expect(await reserve(4)).toBe(false)
-  expect(await raw.learningWaitingRegistration.count({where:{admissionId:ids[4]}})).toBe(0)
+  await assertUnchosenHold()
   for(const i of [0,1,2]) await createApplicant(i,true)
   const first=await Promise.all([reserve(0),reserve(0)])
   expect(first).toEqual([true,true])
@@ -415,12 +423,20 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   expect((await financeView(c.id,'enrollmentId',enrolled.id)).status).toBe(404)
   actor=admin
   const {finalizeAdmissionAfterSettlement}=await import('../../src/lib/settle-payment')
+  // Launching OTHER students' cohort must not silently invent AI for a
+  // paid unchosen admission. The settlement resumes only when this fixture
+  // records a genuine, explicit AI choice; the service creates the enrollment.
+  await finalizeAdmissionAfterSettlement(raw,ids[4],{source:'PAYMENT',resume:true})
+  expect(await raw.learningWaitingRegistration.count({where:{admissionId:ids[4]}})).toBe(0)
+  expect(await raw.enrollment.count({where:{userId:students[4].id,programId:pid}})).toBe(0)
+  expect((await raw.admissionApplication.findUniqueOrThrow({where:{id:ids[4]}})).studyModeChoice).toBeNull()
+  await raw.admissionApplication.update({where:{id:ids[4]},data:{studyModeChoice:'AI_SELF_STUDY'}})
   await finalizeAdmissionAfterSettlement(raw,ids[4],{source:'PAYMENT',resume:true})
   expect(await raw.learningWaitingRegistration.count({where:{admissionId:ids[4]}})).toBe(0)
   expect(await raw.enrollment.findUniqueOrThrow({where:{userId_programId:{userId:students[4].id,programId:pid}}}))
     .toMatchObject({status:'ACTIVE',legacyBookAccess:true,cohortCurriculumVersionId:null})
 
-})
+},30000)
 
 pgTest('actual settlement finalization reserves scholarship and approved installment admissions without activating study',async()=>{
   const {finalizeAdmissionAfterSettlement}=await import('../../src/lib/settle-payment')

@@ -88,7 +88,7 @@ export async function POST(req: NextRequest) {
           { OR: [...studentPaymentOwnershipWhere(user).OR, trainerPaymentWhere(user)] },
         ] },
       select: { id: true, invoiceNo: true, status: true, method: true, provider: true, description: true, amount: true, userId: true,
-        amountCents: true, purpose: true, admissionId: true, agentId: true, agent: { select: checkoutAgentSelect } },
+        amountCents: true, purpose: true, admissionId: true, enrollmentId: true, agentId: true, agent: { select: checkoutAgentSelect } },
     })
     if (!payment) return NextResponse.json({ error: 'الفاتورة غير موجودة أو غير مرتبطة بحسابك' }, { status: 404 })
     // المشرف يرفع إثباتات لطلابه المعيّنين فقط — بنفس رسالة «غير موجودة»

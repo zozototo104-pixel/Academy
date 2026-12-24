@@ -82,13 +82,14 @@ pg('released-not-activated waiting refunds the enrollment-linked amount alone, p
   const p2 = prefix + '-rel'
   const student2 = { id: p2 + '-student', role: 'STUDENT', name: 'Student2', email: p2 + '@example.test' }
   const cohort2 = p2 + '-cohort', admission2 = p2 + '-admission', enrollment2 = p2 + '-enrollment'
+  const releasedAt = new Date(Date.now()-2*86400000), launchedAt = new Date(Date.now()-86400000), createdAt=new Date(Date.now()-3*86400000)
   await raw.user.create({ data: { ...student2, password: 'test-only' } })
   await raw.learningCohort.create({ data: {
-    id: cohort2, programId, title: 'QA cohort 2', planRevision: 1, status: 'COLLECTING',
+    id: cohort2, programId, title: 'QA cohort 2', planRevision: 1, status: 'SCHEDULE_APPROVED', scheduledStartAt: releasedAt,
     startPolicy: 'MINIMUM', minimumStudents: 1, revision: 1,
     // Launched for others after this seat was released: the released,
     // never-activated waiting refund must still succeed (seq2281).
-    activatedAt: new Date(),
+    activatedAt: launchedAt,
   } })
   await raw.admissionApplication.create({ data: {
     id: admission2, reference: admission2, userId: student2.id, program: programId, programId,
@@ -96,23 +97,23 @@ pg('released-not-activated waiting refunds the enrollment-linked amount alone, p
     approvedAt: new Date(), education: 'HIGH_SCHOOL', phone: '000', country: 'TEST',
     studyModeChoice: 'HUMAN_LECTURER',
   } })
-  const releasedAt = new Date()
   await raw.learningWaitingRegistration.create({ data: {
     admissionId: admission2, userId: student2.id, programId, cohortId: null, releasedAt,
   } })
   await raw.learningCohortWaitingHistory.create({ data: { cohortId: cohort2, admissionId: admission2, releasedAt } })
   await raw.enrollment.create({ data: {
     id: enrollment2, userId: student2.id, programId,
-    status: 'WAITING_HUMAN_COHORT', studyMode: 'HUMAN_LECTURER', admissionId: admission2,
+    status: 'WAITING_HUMAN_COHORT', studyMode: 'HUMAN_LECTURER', admissionId: admission2, createdAt,
   } })
-  await raw.learningCohortMember.create({ data: { cohortId: cohort2, enrollmentId: enrollment2 } })
+  await raw.learningCohortMember.create({ data: { cohortId: cohort2, enrollmentId: enrollment2, releasedAt } })
   // Documented recovery (seq2289): original ACTIVE -> WAITING audit with
   // full link identity, exactly as the recovery service writes it.
   await raw.auditLog.create({ data: {
     actorId: admin.id, actorName: 'Admin', action: 'LEARNING_HUMAN_WAITING_RECOVERED',
     entity: 'AdmissionApplication', entityId: admission2,
     details: JSON.stringify({
-      admissionId: admission2, enrollmentId: enrollment2, programId,
+      admissionId: admission2, enrollmentId: enrollment2, programId, userId: student2.id,
+      enrollmentCreatedAt: createdAt.toISOString(), admissionEnrollmentLink: 'Enrollment.admissionId', waitingRegistrationCreated: true,
       previousEnrollmentStatus: 'ACTIVE', previousAdmissionStatus: 'SUPERVISOR_ASSIGNED',
       linkIdentity: { admissionId: admission2, enrollmentId: enrollment2, userId: student2.id, programId },
       paymentsPreserved: [],
@@ -127,6 +128,14 @@ pg('released-not-activated waiting refunds the enrollment-linked amount alone, p
   const refund = (body: object) => cohorts.PATCH(new NextRequest('http://localhost/api/learning-cohorts', {
     method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   }))
+  const view=await cohorts.GET(new NextRequest('http://localhost/api/learning-cohorts?programId='+programId+'&historyCohortId='+cohort2))
+  expect(view.status).toBe(200)
+  expect((await view.json()).cohorts[0].releasedWaiting).toContainEqual(expect.objectContaining({admissionId:admission2,canRequestRefund:true}))
+  for(const action of ['cancel','reopen','defer','transfer']) {
+    const extra=action==='transfer'?{enrollmentId:enrollment2,targetCohortId:cohortId}:action==='defer'?{enrollmentId:enrollment2}:{}
+    const refused=await refund({cohortId:cohort2,revision:1,action,reason:'QA منع تغيير دفعة بدأت',...extra})
+    expect([400,409]).toContain(refused.status)
+  }
   const ok = await refund({ cohortId: cohort2, revision: 1, action: 'refund', enrollmentId: enrollment2, reason: 'استرداد انتظار محرر قبل الإطلاق' })
   expect(ok.status).toBe(200)
   const request = await raw.learningCohortRefundRequest.findFirstOrThrow({ where: { cohortId: cohort2 } })
@@ -142,7 +151,7 @@ pg('released-not-activated waiting refunds the enrollment-linked amount alone, p
     .toMatchObject({ cohortId: null, activatedAt: null })
 
   // Activated waiting: refund refuses, no second request is created.
-  await raw.learningWaitingRegistration.update({ where: { admissionId: admission2 }, data: { activatedAt: new Date() } })
+  await raw.learningWaitingRegistration.update({ where: { admissionId: admission2 }, data: { cohortId: cohort2, releasedAt: null, activatedAt: new Date() } })
   const refused = await refund({ cohortId: cohort2, revision: 1, action: 'refund', admissionId: admission2, reason: 'استرداد بعد التفعيل' })
   expect(refused.status).toBe(409)
   expect(await raw.learningCohortRefundRequest.count({ where: { cohortId: cohort2 } })).toBe(1)
@@ -164,10 +173,11 @@ pg('missing recovery audit: released WAITING with correct FK but no original aud
   const p3 = prefix + '-noaudit'
   const student3 = { id: p3 + '-student', role: 'STUDENT', name: 'Student3', email: p3 + '@example.test' }
   const cohort3 = p3 + '-cohort', admission3 = p3 + '-admission', enrollment3 = p3 + '-enrollment'
+  const releasedAt = new Date(Date.now()-2*86400000), launchedAt = new Date(Date.now()-86400000)
   await raw.user.create({ data: { ...student3, password: 'test-only' } })
   await raw.learningCohort.create({ data: {
-    id: cohort3, programId, title: 'QA cohort 3', planRevision: 1, status: 'COLLECTING',
-    startPolicy: 'MINIMUM', minimumStudents: 1, revision: 1, activatedAt: new Date(),
+    id: cohort3, programId, title: 'QA cohort 3', planRevision: 1, status: 'SCHEDULE_APPROVED', scheduledStartAt: releasedAt,
+    startPolicy: 'MINIMUM', minimumStudents: 1, revision: 1, activatedAt: launchedAt,
   } })
   await raw.admissionApplication.create({ data: {
     id: admission3, reference: admission3, userId: student3.id, program: programId, programId,
@@ -175,7 +185,6 @@ pg('missing recovery audit: released WAITING with correct FK but no original aud
     approvedAt: new Date(), education: 'HIGH_SCHOOL', phone: '000', country: 'TEST',
     studyModeChoice: 'HUMAN_LECTURER',
   } })
-  const releasedAt = new Date()
   await raw.learningWaitingRegistration.create({ data: {
     admissionId: admission3, userId: student3.id, programId, cohortId: null, releasedAt,
   } })
@@ -184,7 +193,7 @@ pg('missing recovery audit: released WAITING with correct FK but no original aud
     id: enrollment3, userId: student3.id, programId,
     status: 'WAITING_HUMAN_COHORT', studyMode: 'HUMAN_LECTURER', admissionId: admission3,
   } })
-  await raw.learningCohortMember.create({ data: { cohortId: cohort3, enrollmentId: enrollment3 } })
+  await raw.learningCohortMember.create({ data: { cohortId: cohort3, enrollmentId: enrollment3, releasedAt } })
   await raw.payment.create({ data: {
     userId: student3.id, enrollmentId: enrollment3, purpose: 'TUITION_INSTALLMENT',
     amount: 10, amountCents: 1000, currency: 'USD', status: 'PAID', description: 'linked alone',
@@ -195,6 +204,7 @@ pg('missing recovery audit: released WAITING with correct FK but no original aud
     body: JSON.stringify({ cohortId: cohort3, revision: 1, action: 'refund', enrollmentId: enrollment3, reason: 'استرداد بلا تدقيق استرداد أصلي' }),
   }))
   expect(response.status).toBe(409)
+  expect((await response.json()).error).toContain('تعذر التحقق من طلب القبول')
   expect(await raw.learningCohortRefundRequest.count({ where: { cohortId: cohort3 } })).toBe(0)
   await raw.payment.deleteMany({ where: { enrollmentId: enrollment3 } })
   await raw.learningCohortMember.deleteMany({ where: { cohortId: cohort3 } })
@@ -249,3 +259,33 @@ pg('legacy PENDING_PAYMENT without FK and without origin proof refuses refund', 
   await raw.learningCohort.deleteMany({ where: { id: cohort4 } })
   await raw.user.deleteMany({ where: { id: student4.id } })
 })
+
+pg('released legacy and explicit PENDING preserve proven enrollment-only receipts after another student launches', async()=>{
+  for(const explicit of [false,true]) {
+    const label=prefix+'-pending-'+(explicit?'explicit':'legacy'), userId=label+'-user', adm=label+'-adm', enr=label+'-enr', coh=label+'-coh'
+    const releasedAt=new Date(Date.now()-2*86400000), activatedAt=new Date(Date.now()-86400000)
+    await raw.user.create({data:{id:userId,name:'QA PENDING',email:userId+'@aact.test',password:'test-only',role:'STUDENT',status:'ACTIVE'}})
+    await raw.learningCohort.create({data:{id:coh,programId,title:label,planRevision:1,startPolicy:'MINIMUM',minimumStudents:1,status:'SCHEDULE_APPROVED',scheduledStartAt:releasedAt,activatedAt}})
+    await raw.admissionApplication.create({data:{id:adm,reference:adm,userId,fullName:'QA pending',email:userId+'@aact.test',phone:'000',country:'TEST',education:'HIGH_SCHOOL',program:programId,programId,status:'AWAITING_TUITION',approvedAt:new Date(Date.now()-4*86400000),createdAt:new Date(Date.now()-4*86400000),studyModeChoice:'HUMAN_LECTURER'}})
+    await raw.enrollment.create({data:{id:enr,userId,programId,status:'PENDING_PAYMENT',admissionId:explicit?adm:null,createdAt:new Date(Date.now()-3*86400000)}})
+    await raw.learningWaitingRegistration.create({data:{admissionId:adm,userId,programId,releasedAt}})
+    await raw.learningCohortWaitingHistory.create({data:{cohortId:coh,admissionId:adm,releasedAt}})
+    await raw.learningCohortMember.create({data:{cohortId:coh,enrollmentId:enr,releasedAt}})
+    const p=await raw.payment.create({data:{userId,enrollmentId:enr,purpose:'TUITION_INSTALLMENT',status:'PAID',amount:80,amountCents:8000,currency:'USD',description:'linked only',invoiceNo:label+'-invoice',receiptNo:label+'-receipt',paidAt:new Date()}})
+    const res=await cohorts.PATCH(new NextRequest('http://localhost/api/learning-cohorts',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({cohortId:coh,revision:1,action:'refund',...(explicit?{admissionId:adm}:{enrollmentId:enr}),reason:'QA حق انتظار محرر قبل إطلاق غيره'})}))
+    const body=await res.json();if(res.status!==200)throw Error(JSON.stringify(body));expect(body.refund).toMatchObject({dueCents:8000,currency:'USD',admissionId:adm,enrollmentId:enr,paymentIds:[p.id]})
+    expect(await raw.enrollment.findUniqueOrThrow({where:{id:enr}})).toMatchObject({admissionId:explicit?adm:null,status:'PENDING_PAYMENT',academicStartedAt:null})
+    expect(await raw.payment.findUniqueOrThrow({where:{id:p.id}})).toMatchObject({receiptNo:label+'-receipt',admissionId:null,status:'PAID'})
+    const req=await raw.learningCohortRefundRequest.findFirstOrThrow({where:{cohortId:coh}})
+    await raw.learningCohortRefundPaymentClaim.deleteMany({where:{refundRequestId:req.id}})
+    await raw.learningCohortRefundRequest.delete({where:{id:req.id}})
+    await raw.payment.delete({where:{id:p.id}})
+    await raw.learningCohortMember.deleteMany({where:{cohortId:coh}})
+    await raw.learningCohortWaitingHistory.deleteMany({where:{cohortId:coh}})
+    await raw.learningWaitingRegistration.delete({where:{admissionId:adm}})
+    await raw.enrollment.delete({where:{id:enr}})
+    await raw.admissionApplication.delete({where:{id:adm}})
+    await raw.learningCohort.delete({where:{id:coh}})
+    await raw.user.delete({where:{id:userId}})
+  }
+},30000)

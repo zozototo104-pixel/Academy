@@ -6,6 +6,9 @@ import { getAdmissionTuitionPlan, inferTotalTuition, tuitionPaidTotal } from '@/
 import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
 import { grantGeminiLiveCredit } from '@/lib/live-usage-guard'
 import { paymentAmountDollars } from '@/lib/money'
+import { tuitionCollectionRefusal } from '@/lib/tuition-collection'
+import { admissionPaymentSettled } from '@/lib/tuition-ledger'
+import { readExplicitAdmissionLedger, resolveCollectionAdmissionId, TuitionCollectionOriginConflict, TUITION_ORIGIN_CONFLICT, TUITION_ORIGIN_ERROR } from '@/lib/tuition-admission-ledger'
 import { captureEnrollmentSnapshot } from '@/lib/rules-snapshot'
 import { ensureSemesterStates } from '@/lib/semester-lifecycle'
 import { reserveDeferredAdmission } from '@/lib/learning-waiting-registration'
@@ -108,6 +111,7 @@ export async function issueAccreditationCertificateIfDue(
 export interface SettleResult {
   ok: boolean
   error?: string
+  code?: string
   payment?: any
   receiptNo?: string
 }
@@ -129,7 +133,7 @@ type FinalizeAdmissionAfterSettlementOptions = {
 // grandfathered legacy enrollment; payment settlement can retry its effects.
 export async function initializeAcademicEnrollment(tx: any, enrollment: {
   id: string; userId: string; programId: string; createdAt: Date | string; academicStartedAt: Date | string | null; extensionDays?: number | null
-}) {
+}, requireExactOpenWindows = false) {
   const snapshot = await captureEnrollmentSnapshot(tx, enrollment, 'ENROLLMENT')
   if (!snapshot) throw new Error('ENROLLMENT_RULES_SNAPSHOT_REQUIRED')
   const program = await tx.program.findUnique({
@@ -139,7 +143,7 @@ export async function initializeAcademicEnrollment(tx: any, enrollment: {
   if (!program) throw new Error('ENROLLMENT_PROGRAM_NOT_FOUND')
   // seq2272/2281: verify every window before the caller's commit — a
   // still-suspended or dateless OPEN window aborts the transaction.
-  const states = await ensureSemesterStates(tx, enrollment, program)
+  const states = await ensureSemesterStates(tx, enrollment, program, { requireExactOpenWindows })
   for (const state of states) {
     if (state.status === 'SUSPENDED_WAITING') throw new Error('SEMESTER_STATE_STILL_SUSPENDED')
     if (state.status === 'OPEN' && (!state.openedAt || !state.submissionDeadline
@@ -289,7 +293,7 @@ async function activateSameWaitingEnrollmentForAiTx(tx: any, existing: any, app:
   const activated = await tx.enrollment.findUnique({ where: { id: fresh.id } })
   // Snapshot freeze + suspended-window rebase commit or roll back with
   // the CAS above; a failure never leaves a half-activated enrollment.
-  await initializeAcademicEnrollment(tx, activated)
+  await initializeAcademicEnrollment(tx, activated, true)
   return activated
 }
 
@@ -321,7 +325,7 @@ async function reserveOrHoldExplicitHuman(tx: any, app: any, userId: string, pro
 }
 
 export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: string, opts: FinalizeAdmissionAfterSettlementOptions = { source: 'PAYMENT' }) {
-  const app = await tx.admissionApplication.findUnique({ where: { id: admissionId } })
+  const app = await tx.admissionApplication.findUnique({ where: { id: admissionId }, include: { enrollment: { select: { id: true } } } })
   if (!app) return null
 
   let linkedUserId = app.userId
@@ -336,25 +340,54 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     await tx.payment.updateMany({ where: { admissionId: app.id, OR: [{ userId: null }, { NOT: { userId: linkedUserId } }] }, data: { userId: linkedUserId } }).catch(() => {})
   }
 
-  const all: any[] = await tx.payment.findMany({ where: { admissionId: app.id } })
-  const refundedIds = await paidRefundClaimPaymentIds(tx, all)
+  // One normalized, locked financial snapshot for a new explicitly linked
+  // enrollment. The receipt is already committed; this read holds no
+  // Payment/Enrollment locks and performs no delivery or activation effects.
+  const linkedSnapshot = app.enrollment ? await tx.$transaction(async (readTx: any) => {
+    await readTx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${app.id} FOR UPDATE`
+    const ledger = await readExplicitAdmissionLedger(readTx, app.id)
+    if (!ledger?.app.enrollment) throw new TuitionCollectionOriginConflict()
+    const [refundedIds, blocked, appeal] = await Promise.all([
+      paidRefundClaimPaymentIds(readTx, ledger.payments),
+      app.programId && linkedUserId ? cohortRefundBlockedUsers(readTx, app.programId, [linkedUserId]) : new Set<string>(),
+      readTx.tuitionInstallmentAppeal.findFirst({
+        where: { admissionId: app.id, status: { in: ['PENDING', 'APPROVED'] } },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ])
+    return { ledger, refundedIds, refundBlocked: !!linkedUserId && blocked.has(linkedUserId), appeal }
+  }) : null
+  const linkedLedger = linkedSnapshot?.ledger ?? null
+  // Legacy admissions with no FK retain their prior reads and calculation.
+  const all: any[] = linkedLedger ? linkedLedger.payments : await tx.payment.findMany({ where: { admissionId: app.id } })
+  const refundedIds = linkedSnapshot ? linkedSnapshot.refundedIds : await paidRefundClaimPaymentIds(tx, all)
   const hasPaidRefund = refundedIds.size > 0
   const available: any[] = projectWithoutPaidRefundClaims(all, refundedIds)
-  const refundBlocked = Boolean(
+  const refundBlocked = linkedSnapshot ? linkedSnapshot.refundBlocked : Boolean(
     app.programId && linkedUserId && (await cohortRefundBlockedUsers(tx, app.programId, [linkedUserId])).has(linkedUserId)
   )
-  const isSettled = (status?: string | null) => status === 'PAID' || status === 'WAIVED'
+  const isSettled = admissionPaymentSettled
   const isTuition = (p: any) => ['TUITION', 'TUITION_INSTALLMENT'].includes(p.purpose)
   const rawTuition = all.filter(isTuition)
-  const feeSettled = available.some((p: any) => p.purpose === 'APPLICATION_FEE' && isSettled(p.status))
-  const tuitionSettled = available.some((p: any) => isTuition(p) && isSettled(p.status))
-  let allSettled = available.length > 0 && available.every((p: any) => isSettled(p.status)) && (!rawTuition.length || tuitionSettled)
+  const feeSettled = available.some((p: any) => p.purpose === 'APPLICATION_FEE' && isSettled(p))
+  const tuitionSettled = available.some((p: any) => isTuition(p) && isSettled(p))
+  let allSettled = available.length > 0 && available.every((p: any) => isSettled(p)) && (!rawTuition.length || tuitionSettled)
 
-  if (hasPaidRefund && rawTuition.length > 0) {
+  let linkedCovered: number | null = null
+  if (linkedLedger) {
+    const due = inferTotalTuition(rawTuition, Number(linkedLedger.app.programRef?.price || 0))
+    const covered = linkedLedger.app.scholarshipFull ? due : tuitionPaidTotal(available)
+    linkedCovered = covered
+    const nonTuitionSettled = available.filter((p: any) => !isTuition(p)).every((p: any) => isSettled(p))
+    // A missing direct tuition row or a mere partial receipt never implies
+    // full settlement; an explicit original may remain UNPAID as reference.
+    allSettled = rawTuition.length > 0 && feeSettled && nonTuitionSettled &&
+      (due > 0 ? covered >= due : tuitionSettled && rawTuition.every(p => isSettled(p)))
+  } else if (hasPaidRefund && rawTuition.length > 0) {
     // After a PAID cohort refund, paying a small replacement invoice (e.g. $20 out of $500)
     // must never satisfy full settlement unless net covered tuition actually covers total due tuition.
-    const fullGrant = available.some((p: any) => isTuition(p) && isSettled(p.status) && p.waiverType === 'FULL_SCHOLARSHIP' && p.waiverStatus === 'APPROVED')
-    const nonTuitionSettled = available.filter((p: any) => !isTuition(p)).every((p: any) => isSettled(p.status))
+    const fullGrant = available.some((p: any) => isTuition(p) && isSettled(p) && p.waiverType === 'FULL_SCHOLARSHIP' && p.waiverStatus === 'APPROVED')
+    const nonTuitionSettled = available.filter((p: any) => !isTuition(p)).every((p: any) => isSettled(p))
     if (fullGrant) {
       allSettled = available.length > 0 && nonTuitionSettled
     } else {
@@ -392,12 +425,17 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
         return { admissionId: app.id, userId: linkedUserId, allSettled, feeSettled, tuitionSettled, finalRegistration: false }
       }
     }
-    const tuitionPlan = await getAdmissionTuitionPlan(app.id)
+    const tuitionPlan = linkedSnapshot ? {
+      appealStatus: linkedSnapshot.appeal?.status ?? null,
+      approvedInitialAmount: linkedSnapshot.appeal?.approvedInitialAmount ?? null,
+      paidTuition: linkedCovered ?? 0,
+    } : await getAdmissionTuitionPlan(app.id)
     const installmentActivationReady =
       tuitionPlan?.appealStatus === 'APPROVED' &&
       app.status === 'AWAITING_TUITION' &&
       tuitionPlan.approvedInitialAmount !== null &&
-      tuitionPlan.paidTuition >= tuitionPlan.approvedInitialAmount
+      tuitionPlan.paidTuition >= tuitionPlan.approvedInitialAmount &&
+      (!linkedSnapshot || (feeSettled && rawTuition.length > 0))
     let newStatus = app.status
     let finalRegistration = false
     let installmentRegistration = false
@@ -720,8 +758,18 @@ export async function markInvoicePaid(
   if (payment.status === 'PAID') {
     // قُلبت PAID في محاولة سابقة وربما تعطّلت آثارها بعد القلب — إعادة
     // المحاولة تستأنف الآثار المحروسة بدل إعلان نجاح كاذب بلا تفعيل.
+    let effectPayment = payment
+    if (payment.enrollmentId && ['TUITION', 'TUITION_INSTALLMENT'].includes(payment.purpose)) {
+      try {
+        const scopeId = await resolveCollectionAdmissionId(db, payment)
+        if (scopeId) effectPayment = { ...payment, admissionId: scopeId }
+      } catch (error) {
+        if (error instanceof TuitionCollectionOriginConflict) return { ok: false, code: TUITION_ORIGIN_CONFLICT, error: TUITION_ORIGIN_ERROR }
+        throw error
+      }
+    }
     await applySettlementEffects({
-      payment,
+      payment: effectPayment,
       updated: payment,
       receiptNo: payment.receiptNo || '',
       method: payment.method || method,
@@ -733,20 +781,66 @@ export async function markInvoicePaid(
   }
   if (payment.status === 'WAIVED') return { ok: false, error: 'لا يمكن تحويل فاتورة معفاة إلى مدفوعة. ألغِ الإعفاء أولاً إذا أردت إعادة فتح الفاتورة.' }
 
-  const receiptNo = await nextReceiptNo()
+  let receiptNo = ''
   const paidAt = new Date()
-  const settled = await db.payment.updateMany({
-    where: { id: payment.id, status: 'UNPAID' },
-    data: {
-      status: 'PAID',
-      method: String(method),
-      receiptNo,
-      paidAt,
-      paidViaWebhook: !!opts?.viaWebhook,
-      // لا نربط الفاتورة بمستخدم الإدارة الذي أكد الدفع. سيتم ربطها بصاحب الطلب أدناه عند توفر حساب مطابق.
-      userId: payment.userId || null,
-    },
-  })
+  let settlementPayment = payment
+  const update = async (client: Pick<typeof db, 'payment' | '$queryRaw'>) => {
+    receiptNo = await nextReceiptNo(client)
+    return client.payment.updateMany({
+      where: { id: settlementPayment.id, status: 'UNPAID' },
+      data: {
+        status: 'PAID',
+        method: String(method),
+        receiptNo,
+        paidAt,
+        paidViaWebhook: !!opts?.viaWebhook,
+        // Keep the payment owner, never the administrator confirming it.
+        userId: settlementPayment.userId || null,
+      },
+    })
+  }
+  // Match the lock used when creating an installment; enforce again at the
+  // common settlement boundary, including verified webhooks and stale UI.
+  const settleTuitionOnce = () => db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${payment.id} FOR UPDATE`
+      const fresh = await tx.payment.findUnique({ where: { id: payment.id } })
+      if (!fresh || fresh.status !== 'UNPAID' || fresh.admissionId !== payment.admissionId || fresh.enrollmentId !== payment.enrollmentId || fresh.purpose !== payment.purpose) return { count: 0, refusal: null }
+      // Recovery can assign the exact Enrollment.admissionId while a payment
+      // is in flight. Lock the enrollment without waiting before resolving it.
+      if (fresh.enrollmentId) await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${fresh.enrollmentId} FOR UPDATE NOWAIT`
+      let scopeId: string | null
+      try { scopeId = await resolveCollectionAdmissionId(tx, fresh) }
+      catch (error) {
+        if (error instanceof TuitionCollectionOriginConflict) return { count: 0, refusal: { code: TUITION_ORIGIN_CONFLICT, error: TUITION_ORIGIN_ERROR } }
+        throw error
+      }
+      // Waiver settlement uses Payment → Admission and can update siblings.
+      // Never wait for Admission while holding a Payment row: a concurrent
+      // recovery/waiver can be holding Admission and need that same row.
+      if (scopeId) await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${scopeId} FOR UPDATE NOWAIT`
+      const refusal = await tuitionCollectionRefusal(fresh, tx)
+      if (refusal) return { count: 0, refusal }
+      // An exact FK can route the receipt/activation effects; never backfill
+      // the original Payment.admissionId to make that work.
+      settlementPayment = scopeId ? { ...fresh, admissionId: scopeId } : fresh
+      return { ...(await update(tx)), refusal: null }
+    })
+  const settleTuition = async () => {
+    for (let attempt = 0; ; attempt++) {
+      try { return await settleTuitionOnce() }
+      catch (error: any) {
+        const retryable = error?.code === 'P2034' || (error?.code === 'P2010' && ['55P03', '40P01', '40001'].includes(String(error?.meta?.code)))
+        if (!retryable) throw error
+        if (attempt >= 7) return { count: 0, refusal: { code: 'TUITION_COLLECTION_BUSY', error: 'تعذر حجز السجل المالي بعد عدة محاولات. لا تعِد الدفع؛ راجع الحالة أو أعد تأكيدها بعد زوال التعارض.' } }
+        // The failed transaction released its Payment lock before this delay.
+        await new Promise(resolve => setTimeout(resolve, 20 * (attempt + 1)))
+      }
+    }
+  }
+  const settled = (payment.admissionId || payment.enrollmentId) && ['TUITION', 'TUITION_INSTALLMENT'].includes(payment.purpose)
+    ? await settleTuition()
+    : { ...(await update(db)), refusal: null }
+  if (settled.refusal) return { ok: false, ...settled.refusal }
   if (settled.count === 0) {
     const alreadyPaid = await db.payment.findUnique({ where: { id: payment.id } })
     if (alreadyPaid?.status === 'PAID') return { ok: true, payment: alreadyPaid, receiptNo: alreadyPaid.receiptNo || '' }
@@ -755,7 +849,7 @@ export async function markInvoicePaid(
   const updated = await db.payment.findUnique({ where: { id: payment.id } })
   if (!updated) return { ok: false, error: 'تعذر قراءة الفاتورة بعد تأكيد السداد' }
   return applySettlementEffects({
-    payment,
+    payment: settlementPayment,
     updated,
     receiptNo,
     method,

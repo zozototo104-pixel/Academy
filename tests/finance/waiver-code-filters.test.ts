@@ -7,8 +7,11 @@ let paymentRows: any[] = []
 const findManyCalls: any[] = []
 
 const db: any = {
+  auditLog: { findMany: async () => [] },
+  tuitionInstallmentAppeal: { findMany: async () => [] },
   payment: {
     findMany: async (args: any) => {
+      if (args.distinct) return []
       findManyCalls.push(args)
       return paymentRows
     },
@@ -40,9 +43,8 @@ mock.module('@/lib/admin-query', () => ({
 mock.module('@/lib/settings', () => ({
   getSettings: async () => ({}),
 }))
-mock.module('@/lib/money', () => ({
-  dollarsToCents: (n: number) => Math.round((Number(n) || 0) * 100),
-}))
+const realMoney = await import('@/lib/money')
+mock.module('@/lib/money', () => ({ ...realMoney, dollarsToCents: (n: number) => Math.round((Number(n) || 0) * 100) }))
 
 const { GET } = await import('../../src/app/api/admin/payments/route')
 

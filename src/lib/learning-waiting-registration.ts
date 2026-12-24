@@ -1,11 +1,13 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { tuitionPaidTotal, inferTotalTuition, TUITION_PAYMENT_SELECT } from '@/lib/tuition-installments'
+import { admissionPaymentSettled } from '@/lib/tuition-ledger'
+import { LINKED_ADMISSION_PAYMENT_SELECT, mergeExplicitAdmissionPayments, TuitionCollectionOriginConflict } from '@/lib/tuition-admission-ledger'
 import { notifyLearningStaff } from '@/lib/learning-notices'
 import { isAactTestEmail } from '@/lib/prod-safety'
 
 type FinancialRow = Parameters<typeof tuitionPaidTotal>[0][number]
 export function waitingFinanceReady(payments: FinancialRow[], price: number, appeal: {status:string;approvedInitialAmount:number|null}|null) {
-  const settled = (p:FinancialRow)=>p.status==='PAID'||p.status==='WAIVED'
+  const settled = admissionPaymentSettled
   if (!payments.some(p=>p.purpose==='APPLICATION_FEE'&&settled(p))) return false
   const tuition=payments.filter(p=>p.purpose==='TUITION'||p.purpose==='TUITION_INSTALLMENT')
   if (!tuition.length) return false
@@ -75,9 +77,9 @@ async function filterFinanciallyEligibleByMode(
       user: { role: 'STUDENT', status: 'ACTIVE', enrollments: { none: { programId, status: { not: WAITING_HUMAN_ENROLLMENT_STATUS } } } },
     },
     select: {
-      id: true, userId: true, supervisorId: true, supervisorAt: true, supervisionMode: true,
+      ...LINKED_ADMISSION_PAYMENT_SELECT,
+      supervisorId: true, supervisorAt: true, supervisionMode: true,
       thesisDeadline: true, approvedAt: true, email: true, fullName: true, studyModeChoice: true, deferredStudyProgramId: true,
-      payments: { select: TUITION_PAYMENT_SELECT }, programRef: { select: { price: true } },
       learningWaitingRegistration: { select: { userId: true, programId: true, releasedAt: true, activatedAt: true } },
     },
   }) : []
@@ -88,8 +90,14 @@ async function filterFinanciallyEligibleByMode(
   }) : []
   const byAdmission = new Map(appeals.map(appeal => [appeal.admissionId, appeal]))
   const blocked = await cohortRefundBlockedUsers(tx, programId, [...owners.values()])
-  const refundedIds = await paidRefundClaimPaymentIds(tx, applications.flatMap(app => app.payments))
-  const eligible = applications.filter(app => app.userId === owners.get(app.id) && app.userId !== null && !blocked.has(app.userId) &&
+  // Normalize once, under the same scoped query/transaction. A contradictory
+  // FK never earns a seat, and payments appearing in both paths count once.
+  const normalized = applications.flatMap(app => {
+    try { return [{ ...app, payments: mergeExplicitAdmissionPayments(app) }] }
+    catch (error) { if (error instanceof TuitionCollectionOriginConflict) return []; throw error }
+  })
+  const refundedIds = await paidRefundClaimPaymentIds(tx, normalized.flatMap(app => app.payments))
+  const eligible = normalized.filter(app => app.userId === owners.get(app.id) && app.userId !== null && !blocked.has(app.userId) &&
     // seq2192/2196: a null choice counts as legacy waiting ONLY with a
     // documented prior waiting row for this exact admission/user/program,
     // unreleased and unactivated. Absence of choice alone never opens a
@@ -192,7 +200,7 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
       programId, plan: policyPlan, launchedCohort: Boolean(launched),
     })) return false
   }
-  for(let attempt=0;attempt<3;attempt++){
+  for(let attempt=0;attempt<6;attempt++){
     try{
       return await client.$transaction(async tx=>{
         const [admission] = await tx.$queryRaw<{ deferredStudyProgramId: string | null; studyModeChoice: string | null }[]>`
@@ -251,7 +259,9 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
           }
           return true
         }
-        if (explicitHuman && (!plan || !['HUMAN_LED', 'HYBRID'].includes(plan.teachingMode) || plan.startPolicy !== 'MINIMUM' || !plan.deferredEnrollmentEnabled)) {
+        const explicitCohortReady = plan?.status === 'APPROVED' && plan.deferredEnrollmentEnabled &&
+          ['HUMAN_LED', 'HYBRID'].includes(plan.teachingMode) && ['MINIMUM', 'MANUAL', 'DATE'].includes(plan.startPolicy)
+        if (explicitHuman && !explicitCohortReady) {
           // Program is not yet prepared for human cohorts: hold the student safely in
           // pre-plan waiting without creating a fake ProgramLearningPlan or activating study.
           const logged = await tx.auditLog.findFirst({
@@ -272,10 +282,11 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
           }
           return true
         }
-        // Legacy pre-choice deferred consent still refuses when the queue is
-        // closed, and a new reservation is created only for a
-        // HUMAN_LED/HYBRID + MINIMUM plan.
-        if(!plan?.deferredEnrollmentEnabled || !['HUMAN_LED', 'HYBRID'].includes(plan.teachingMode) || plan.startPolicy !== 'MINIMUM')throw new Error('DEFERRED_ADMISSION_PLAN_DISABLED')
+        // Explicit human intent creates a row only for an approved deferred
+        // cohort policy (MINIMUM, MANUAL, DATE). A legacy signed deferred
+        // consent already scoped to this programme retains the previous
+        // enabled-plan rule; an empty unrecorded choice never reaches here.
+        if(!plan?.deferredEnrollmentEnabled || (explicitHuman && !explicitCohortReady))throw new Error('DEFERRED_ADMISSION_PLAN_DISABLED')
         const row=await tx.learningWaitingRegistration.create({data:{admissionId,userId,programId}})
         await tx.auditLog.create({data:{actorId:userId,actorName:app.fullName,action:'LEARNING_WAITING_REGISTERED',entity:'AdmissionApplication',entityId:admissionId,details:JSON.stringify({programId,reservedAt:row.reservedAt})}})
         await notifyLearningStaff(tx,plan.supervisorId,'طالب مؤهل بانتظار الدفعة','برنامج «'+plan.program.titleAr+'» — اكتملت متطلبات التسجيل المالية للطالب '+app.fullName+'.')
@@ -285,7 +296,11 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
     }catch(e){
       const known=e&&typeof e==='object'&&'code' in e&&(e.code==='P2034'||(e.code==='P2010'&&['40001','40P01'].includes(String((e as any).meta?.code||''))))
       if(!(isLockNotAvailable(e)||known))throw e
-      if(attempt===2)throw new Error('DEFERRED_ADMISSION_LOCK_UNAVAILABLE')
+      if(attempt===5)throw new Error('DEFERRED_ADMISSION_LOCK_UNAVAILABLE')
+      // A failed NOWAIT/serialization transaction has released all locks.
+      // Yield before retrying so the legitimate competing reservation can
+      // finish; the next read can then return its existing row idempotently.
+      await new Promise(resolve=>setTimeout(resolve,20*(attempt+1)))
     }
   }
   throw new Error('DEFERRED_ADMISSION_RETRY_EXHAUSTED')

@@ -11,6 +11,7 @@ type Case = {
   launched: boolean
   waitingRow?: { userId: string; programId: string; releasedAt: Date | null; activatedAt: Date | null } | null
   dbError?: boolean
+  legacyDeferredProgramId?: string | null
 }
 
 // New approved installment ($80 of $320) on an AWAITING_TUITION admission.
@@ -25,7 +26,7 @@ function fakeClient(c: Case) {
   const app = {
     id: 'adm1', userId: 'u1', supervisorId: null, supervisorAt: null, supervisionMode: null,
     thesisDeadline: null, email: 'student@example.com', fullName: 'طالب',
-    studyModeChoice: c.studyModeChoice, deferredStudyProgramId: null,
+    studyModeChoice: c.studyModeChoice, deferredStudyProgramId: c.legacyDeferredProgramId ?? null,
     payments: [
       { id: 'fee', purpose: 'APPLICATION_FEE', status: 'PAID', amount: 30 },
       { id: 'tui', purpose: 'TUITION', status: 'UNPAID', amount: 320, originalAmount: 320 },
@@ -35,7 +36,7 @@ function fakeClient(c: Case) {
     learningWaitingRegistration: c.waitingRow ?? null,
   }
   const tx: any = {
-    $queryRaw: async () => [{ deferredStudyProgramId: null, studyModeChoice: c.studyModeChoice }],
+    $queryRaw: async () => [{ deferredStudyProgramId: c.legacyDeferredProgramId ?? null, studyModeChoice: c.studyModeChoice }],
     admissionApplication: {
       findMany: async () => [app],
       update: async () => { state.admissionUpdates++ },
@@ -65,7 +66,7 @@ function fakeClient(c: Case) {
   const client: any = {
     admissionApplication: {
       findUnique: async () => ({
-        deferredStudyProgramId: null,
+        deferredStudyProgramId: c.legacyDeferredProgramId ?? null,
         studyModeChoice: c.studyModeChoice,
         learningWaitingRegistration: c.waitingRow ?? null,
       }),
@@ -158,4 +159,30 @@ test('mismatched documented row is an explicit error, never silently activated',
 test('DB error during policy read propagates, never swallowed into activation', async () => {
   const { client } = fakeClient({ studyModeChoice: null, plan: humanMinimum, launched: false, dbError: true })
   await expect(reserveDeferredAdmission(client, 'adm1', 'u1', 'p1')).rejects.toThrow('db down')
+})
+
+test('approved explicit human deferred MANUAL and DATE use canonical waiting row and audit', async () => {
+  for (const startPolicy of ['MANUAL','DATE']) {
+    const { client, state } = fakeClient({ studyModeChoice:'HUMAN_LECTURER', launched:false, plan:{ teachingMode:'HUMAN_LED', startPolicy, status:'APPROVED', deferredEnrollmentEnabled:true } })
+    expect(await reserveDeferredAdmission(client,'adm1','u1','p1')).toBe(true)
+    expect(state.waitingCreated).toBe(1)
+    expect(state.audits.map(x=>x.action)).toContain('LEARNING_WAITING_REGISTERED')
+    expect(state.enrollmentCreates).toBe(0)
+  }
+})
+test('documented legacy deferred consent retains same MANUAL/DATE rights without inventing study mode', async () => {
+  for (const startPolicy of ['MANUAL','DATE']) {
+    const { client,state }=fakeClient({studyModeChoice:null,legacyDeferredProgramId:'p1',launched:false,plan:{teachingMode:'HYBRID',startPolicy,status:'APPROVED',deferredEnrollmentEnabled:true}})
+    expect(await reserveDeferredAdmission(client,'adm1','u1','p1')).toBe(true)
+    expect(state.waitingCreated).toBe(1)
+    expect(state.admissionUpdates).toBe(0)
+  }
+})
+test('explicit human deferred but draft or disabled plan holds without inventing a reservation', async () => {
+  for (const overrides of [{ status:'DRAFT' },{ deferredEnrollmentEnabled:false }]) {
+    const {client,state}=fakeClient({studyModeChoice:'HUMAN_LECTURER',launched:false,plan:{teachingMode:'HUMAN_LED',startPolicy:'MANUAL',status:'APPROVED',deferredEnrollmentEnabled:true,...overrides}})
+    expect(await reserveDeferredAdmission(client,'adm1','u1','p1')).toBe(true)
+    expect(state.waitingCreated).toBe(0)
+    expect(state.enrollmentCreates).toBe(0)
+  }
 })
