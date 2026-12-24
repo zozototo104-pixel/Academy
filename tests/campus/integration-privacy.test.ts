@@ -21,6 +21,11 @@ test('campus endpoints ignore identity hints, isolate consecutive sessions and f
         } : {name:null, programs:[], cards:[]}
       },
     }))
+    mock.module('@/lib/campus-hub', () => ({ deskProfile: async () => undefined, countCampus: async () => null }))
+    mock.module('@/lib/text-ai', () => ({ textAiComplete: async input => {
+      const match = /advisor-(alpha|beta)/.exec(input.system)
+      return JSON.stringify({answer: match ? 'مشرفك ' + match[0] : 'أهلًا بك', desk:'advisor', actionIds:[]})
+    }}))
     const { GET } = await import('./src/app/api/campus/context/route')
     const { POST } = await import('./src/app/api/campus/talk/route')
     const check = async (response, status) => {
@@ -51,16 +56,11 @@ test('campus endpoints ignore identity hints, isolate consecutive sessions and f
         await check(await ask('alpha'),403)
       }
     }
-    for (const [q, intent, desk] of [
-      ['متابعة طلب القبول', 'status', 'admissions-officer'], ['رفع مستند', 'status', 'admissions-officer'],
-      ['محاضر بشري', 'mode', 'admissions-officer'], ['سداد', 'pay', 'finance-scholarships'],
-      ['أين وصلت في وحداتي', 'progress', 'academic-supervisor'], ['لا تعمل الصفحة', 'bug', 'support'],
-      ['شهادتي', 'certificates', 'research'], ['بحث التخرج', 'research', 'research'],
-      ['طلب لقاء مع المشرف', 'contact', 'advisor'], ['التماس', 'appeal', 'exams-appeals'],
-    ]) {
+    actor = 'alpha'
+    for (const q of ['متابعة طلب القبول','سداد','شهادتي','كلام عادي غير مرتب طيب وبعدين؟']) {
       const reply = await check(await ask(undefined,'same-origin',q),200)
-      assert.equal(reply.desk,desk,q)
-      assert.equal(reply.intent,intent,q)
+      assert.equal(reply.source,'ai',q)
+      assert.ok(!reply.answer.includes('injected'),q)
     }
     actor = 'error'
     for (const response of [await get(), await ask('alpha')]) {

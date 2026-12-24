@@ -22,7 +22,7 @@ export function parseCampusQuestion(value: unknown): Question | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const { desk: office, question, programId } = value as Record<string, unknown>
   const desk = office === 'faculty-exams' ? 'exams-appeals' : office
-  if (!isDesk(desk) || typeof question !== 'string' || !question.trim() || question.length > 500) return null
+  if (!isDesk(desk) || typeof question !== 'string' || !question.trim() || question.length > 2000) return null
   if (programId != null && (typeof programId !== 'string' || programId.length > 128)) return null
   return { desk, question: question.trim(), programId: programId?.trim() || undefined }
 }

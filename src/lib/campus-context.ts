@@ -17,7 +17,7 @@ type CampusProgram = { studyMode?:string; id: string; title: string; supervisor:
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
 type CampusCard = { sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
-export type CampusContext = { admin?: boolean; paidTransactions?: number; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
+export type CampusContext = { admin?: boolean; supervisor?: boolean; paidTransactions?: number; operations?: Record<string, number>; supervisedStudents?: { program: string; status: string }[]; name: string | null; programs: CampusProgram[]; cards: CampusCard[]; grantStatus?: 'verified' | 'unverified' }
 
 const applicationLabels: Record<string, string> = {
   UPLOADING_DOCUMENTS: 'رفع المستندات', AWAITING_FEE: 'بانتظار رسوم التقديم', UNDER_REVIEW: 'قيد الدراسة',
@@ -116,8 +116,36 @@ export async function readCampusContext(selectedProgramId?: string): Promise<Cam
   const [user, publicView] = await Promise.all([getCurrentUser(), publicCards()])
   if (user?.role === 'ADMIN' && user.status === 'ACTIVE') {
     // Match the dashboard and never substitute zero when the read fails.
-    const paidTransactions = await db.payment.count({ where: { status: 'PAID', refundClaim: null } }).catch(() => undefined)
-    return { ...publicView, admin: true, paidTransactions, name: user.name, programs: [] }
+    // Operational counts come from the platform's own records so the
+    // administration employee can answer about the offices' real work.
+    const [paidTransactions, admissionsUnderReview, documentsToReplace, awaitingTuition, unpaidInvoices, pendingProofs, verifiedWaivers, activeEnrollments, submittedTheses] = await Promise.all([
+      db.payment.count({ where: { status: 'PAID', refundClaim: null } }).catch(() => undefined),
+      db.admissionApplication.count({ where: { status: 'UNDER_REVIEW' } }).catch(() => undefined),
+      db.admissionApplication.count({ where: { status: 'DOCUMENTS_NEED_REPLACEMENT' } }).catch(() => undefined),
+      db.admissionApplication.count({ where: { status: 'AWAITING_TUITION' } }).catch(() => undefined),
+      db.payment.count({ where: { status: 'UNPAID', refundClaim: null } }).catch(() => undefined),
+      db.paymentProof.count({ where: { status: 'PENDING' } }).catch(() => undefined),
+      db.payment.count({ where: { status: 'UNPAID', waiverStatus: 'VERIFIED', refundClaim: null } }).catch(() => undefined),
+      db.enrollment.count({ where: { status: 'ACTIVE' } }).catch(() => undefined),
+      db.thesisSubmission.count({ where: { status: 'SUBMITTED' } }).catch(() => undefined),
+    ])
+    const operations = Object.fromEntries(Object.entries({
+      admissionsUnderReview, documentsToReplace, awaitingTuition, unpaidInvoices,
+      pendingPaymentProofs: pendingProofs, verifiedWaiversAwaitingApproval: verifiedWaivers,
+      activeEnrollments, submittedTheses,
+    }).filter(([, value]) => value !== undefined)) as Record<string, number>
+    return { ...publicView, admin: true, paidTransactions, operations, name: user.name, programs: [] }
+  }
+  if (user?.role === 'SUPERVISOR' && user.status === 'ACTIVE') {
+    const supervised = await db.admissionApplication.findMany({
+      where: { supervisorId: user.id, status: { notIn: ['REJECTED', 'CERTIFIED'] } },
+      select: { program: true, status: true },
+      orderBy: { createdAt: 'desc' }, take: 100,
+    }).catch(() => [])
+    return {
+      ...publicView, supervisor: true, name: user.name, programs: [],
+      supervisedStudents: supervised.map((row) => ({ program: row.program, status: applicationLabels[row.status] ?? row.status })),
+    }
   }
   if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) {
     return { name: null, programs: [], ...publicView }
