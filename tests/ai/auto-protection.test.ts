@@ -304,6 +304,78 @@ describe('paid models are never ranked when paid is off — router end to end', 
   })
 })
 
+describe('manual mixed catalog — budget and fallback', () => {
+  for (const mode of ['off', 'last_resort'] as const) {
+    test(`paid ${mode === 'off' ? 'disabled' : 'cap exhausted'} skips only the paid model, not its free sibling`, async () => {
+      values.set('AI_AUTO_MODE_ENABLED', '0')
+      values.set('AI_TEXT_PROVIDER', 'GROQ')
+      values.set('AI_ROUTER_POLICY', 'fallback_only')
+      values.set('AI_PAID_USAGE_MODE', mode)
+      values.set('AI_PROVIDER_TIERS', 'GROQ:FREE')
+      values.set('AI_PAID_MODELS', 'llama-3.3-70b-versatile')
+      values.set('GROQ_TEXT_MODEL', 'llama-3.3-70b-versatile')
+      if (mode === 'last_resort') {
+        values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+        values.set(`AI_PAID_SPEND:DAY:${new Date().toISOString().slice(0, 10)}`, '1')
+      }
+      process.env.GROQ_API_KEY = 'gsk-test-key'
+      const seenModels: string[] = []
+      globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith('/models')) return jsonResponse({ data: [
+          { id: 'llama-3.3-70b-versatile' },
+          { id: 'llama-3.1-8b-instant' },
+        ] })
+        if (String(url).endsWith('/chat/completions')) {
+          const model = JSON.parse(String(init?.body || '{}')).model as string
+          seenModels.push(model)
+          return jsonResponse({ choices: [{ message: { content: 'free-sibling-ok' } }] })
+        }
+        throw new Error(`unexpected fetch: ${String(url)}`)
+      }) as any
+      const reply = await textAi.textAiComplete({ system: 'test', history: [{ role: 'user', text: 'hi' }] })
+      expect(reply).toBe('free-sibling-ok')
+      expect(seenModels).toEqual(['llama-3.1-8b-instant'])
+    })
+  }
+
+  test('a reservation lost to a concurrent request still tries the free sibling', async () => {
+    values.set('AI_AUTO_MODE_ENABLED', '0')
+    values.set('AI_TEXT_PROVIDER', 'GROQ')
+    values.set('AI_ROUTER_POLICY', 'fallback_only')
+    values.set('AI_PAID_USAGE_MODE', 'last_resort')
+    values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+    values.set('AI_PROVIDER_TIERS', 'GROQ:FREE')
+    values.set('AI_PAID_MODELS', 'llama-3.3-70b-versatile')
+    values.set('GROQ_TEXT_MODEL', 'llama-3.3-70b-versatile')
+    process.env.GROQ_API_KEY = 'gsk-test-key'
+    const dayKey = `AI_PAID_SPEND:DAY:${new Date().toISOString().slice(0, 10)}`
+    let concurrentReservation = false
+    textAi.__setTextAiSettingStoreForTests({ ...store, async increment(key, amount) {
+      if (key === dayKey && amount > 0 && !concurrentReservation) {
+        concurrentReservation = true
+        values.set(key, '1')
+      }
+      return store.increment(key, amount)
+    } })
+    const seenModels: string[] = []
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith('/models')) return jsonResponse({ data: [
+        { id: 'llama-3.3-70b-versatile' }, { id: 'llama-3.1-8b-instant' },
+      ] })
+      if (String(url).endsWith('/chat/completions')) {
+        seenModels.push(JSON.parse(String(init?.body || '{}')).model as string)
+        return jsonResponse({ choices: [{ message: { content: 'free-sibling-ok' } }] })
+      }
+      throw new Error(`unexpected fetch: ${String(url)}`)
+    }) as any
+    const reply = await textAi.textAiComplete({ system: 'test', history: [{ role: 'user', text: 'hi' }] })
+    expect(concurrentReservation).toBe(true)
+    expect(Number(values.get(dayKey))).toBeCloseTo(1)
+    expect(reply).toBe('free-sibling-ok')
+    expect(seenModels).toEqual(['llama-3.1-8b-instant'])
+  })
+})
+
 describe('quota-safe periodic catalog updates', () => {
   test('unconfigured providers are skipped while active providers remain discoverable', async () => {
     process.env.GROQ_API_KEY = 'test-configured-key'

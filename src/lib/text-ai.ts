@@ -4962,15 +4962,14 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   const spentSlots = new Map<ConcreteProvider, number>()
   for (const batch of batches) {
     const { provider } = batch
-    const autoPaid = batch.tier === 'paid'
-    // Known-paid calls are budget-gated in manual mode too: the admin's
-    // chosen order stands, but a full daily/monthly cap (or paid OFF)
-    // must mean zero provider calls, and spend is reserved before calling.
-    const paidCall = autoPaid || (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID')
-    if (effectiveOpts.confirmedFreeOnly && (paidCall || s.providerTiers[provider] === 'PAID' ||
+    // A fully paid batch can be rejected before discovery. Mixed manual
+    // catalogs must also enforce the same cost policy for each model below.
+    const paidBatch = batch.tier === 'paid' || s.providerTiers[provider] === 'PAID' ||
+      (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID')
+    if (effectiveOpts.confirmedFreeOnly && (paidBatch ||
         (autoResolution.autoOverride && batch.tier !== 'free'))) continue
-    if (paidCall) {
-      if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, autoPaid, preserveDbError)
+    if (paidBatch) {
+      if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, true, preserveDbError)
       if (!paidAvailable) {
         noteNoCandidate(provider, modelFor(s, provider), 'NO_BALANCE')
         continue
@@ -5035,6 +5034,20 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     if (!models.length) noteSkip(provider, '-', candidateModels.length ? 'ALL_MODELS_SKIPPED' : 'NO_MODELS')
     modelLoop: for (const model of models) {
       if (skipModelsThisRequest.has(`${provider}:${model}`)) continue
+      // Use the same paid-evidence precedence in both selection modes.
+      // A free account or provider label cannot override a paid model.
+      const paidCall = paidBatch || autoCostTier({
+        provider, model, costTier: modelCapabilitiesFor(provider, s, model)?.costTier,
+      }, s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier) === 'paid'
+      if (paidCall) {
+        if (effectiveOpts.confirmedFreeOnly) continue
+        if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, true, preserveDbError)
+        if (!paidAvailable) {
+          noteNoCandidate(provider, model, 'NO_BALANCE')
+          noteSkip(provider, model, 'NO_BALANCE')
+          continue
+        }
+      }
       if (isPersistentModelDead(persistentCooldowns, provider, model)) {
         noteNoCandidate(provider, model, 'MODEL_DEAD')
         noteSkip(provider, model, 'MODEL_DEAD')
@@ -5110,7 +5123,9 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           if (!providerResult) {
             paidAvailable = false
             noteNoCandidate(provider, model, 'NO_BALANCE')
-            break modelLoop
+            // Reservation failure is not evidence against a free sibling.
+            // The next model still goes through its own cost gate.
+            continue modelLoop
           }
           const text = providerResult.text
           effectiveOpts.validate?.(text, { provider, model, ...(provider === 'ALBORIHI' && allowAlborihiCrossFamilyVerifier ? { family: alborihiModelFamily(s, model) } : {}) })
