@@ -2,7 +2,10 @@ import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
+  HUMAN_WAITING_LAUNCHED_MESSAGE,
   HumanWaitingRecoveryPanel,
+  humanWaitingIssueMessage,
+  humanWaitingLaunched,
   parseHumanWaitingDryRun,
   parseHumanWaitingError,
   parseHumanWaitingExecute,
@@ -119,4 +122,23 @@ test('panel wiring: inputs lock while busy, double-submit guard, state cleared a
   // Unknown outcome verifies the same admission before any success claim.
   expect(source).toContain('verifyUnknownOutcome(target, reasonSnapshot, expectedEnrollmentId)')
   expect(source).not.toContain('res.json().catch(() => ({}))')
+})
+
+test('seq2428: launch racing recovery reads as launched, never raw code or nothing-changed', () => {
+  // Synthetic race: eligible preview, then the cohort launches before
+  // execute; the refusal/preview carries the launched issue.
+  for (const issue of ['COHORT_ALREADY_LAUNCHED', 'WAITING_ALREADY_ACTIVATED', 'WAITING_ALREADY_RELEASED']) {
+    expect(humanWaitingLaunched([issue])).toBe(true)
+    const shown = humanWaitingIssueMessage(issue)
+    expect(shown).toContain('أُطلقت دفعة المحاضر البشري')
+    expect(shown).not.toContain(issue)
+  }
+  expect(humanWaitingLaunched(['ENROLLMENT_NOT_ACTIVE'])).toBe(false)
+  expect(HUMAN_WAITING_LAUNCHED_MESSAGE).toContain('أصبح تفعيل الطالب شرعيًا')
+  expect(HUMAN_WAITING_LAUNCHED_MESSAGE).not.toContain('لم يتغير أي سجل')
+  // Wiring: refusal, dry-run and unknown-outcome paths all use it.
+  const source = readFileSync(
+    new URL('../../src/components/aact/HumanWaitingRecoveryPanel.tsx', import.meta.url), 'utf8')
+  expect(source.match(/HUMAN_WAITING_LAUNCHED_MESSAGE/g)?.length).toBeGreaterThanOrEqual(4)
+  expect(source).toContain('{humanWaitingIssueMessage(issue)}')
 })

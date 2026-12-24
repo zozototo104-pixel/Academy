@@ -350,11 +350,16 @@ describe('deadline warnings scan', () => {
     const client: any = {
       ...world.client,
       setting: settingStore(),
+      // The scan re-verifies under the enrollment/state locks inside a
+      // transaction; the fake tx must be this scan world itself, not the
+      // outbox-only client captured by fakeOutboxWorld's $transaction.
+      $transaction: async (fn: any) => fn(client),
+      $queryRaw: async () => [{ id: 'locked' }],
       enrollmentSemesterState: {
         findMany: async () => [{ id: 's1', enrollmentId: 'e1', semester: 1, submissionDeadline: new Date(Date.now() + semesterEndInDays * 86400000) }],
       },
       enrollment: {
-        findUnique: async () => ({ id: 'e1', userId: 'u1', programId: 'p1', createdAt, extensionDays: 0 }),
+        findUnique: async () => ({ id: 'e1', userId: 'u1', programId: 'p1', status: 'ACTIVE', createdAt, academicStartedAt: createdAt, extensionDays: 0 }),
       },
       program: { findUnique: async () => ({ category: 'DIPLOMA', maxStudyDays: 90, semestersCount: 2 }) },
       unit: { findMany: async () => [] },
@@ -386,7 +391,8 @@ describe('deadline warnings scan', () => {
     client.enrollmentSemesterState.findMany = async ({ where, take }: any) =>
       states.filter((r) => !where.id || r.id > where.id.gt).slice(0, take)
     client.enrollment.findUnique = async ({ where }: any) => ({
-      id: where.id, userId: where.id, programId: 'p1', createdAt: new Date(), extensionDays: 0,
+      id: where.id, userId: where.id, programId: 'p1', status: 'ACTIVE',
+      createdAt: new Date(), academicStartedAt: new Date(), extensionDays: 0,
     })
     const first = await scanDeadlineWarnings(client, new Date(), { limit: 200 })
     expect(first.complete).toBe(false)

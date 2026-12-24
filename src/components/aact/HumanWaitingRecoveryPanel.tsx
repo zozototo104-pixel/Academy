@@ -110,6 +110,25 @@ export function parseHumanWaitingError(data: unknown): { error: string; issues: 
   return { error: data.error, issues: (data.issues as string[] | undefined) ?? [] }
 }
 
+// seq2428: when cohort launch races recovery, the record DID change —
+// by the launch, legitimately. The screen must say the cohort launched
+// and recovery no longer applies, never a raw code or "nothing changed".
+const LAUNCHED_ISSUES = new Set(['COHORT_ALREADY_LAUNCHED', 'WAITING_ALREADY_ACTIVATED', 'WAITING_ALREADY_RELEASED'])
+export function humanWaitingLaunched(issues: string[]): boolean {
+  return issues.some((issue) => LAUNCHED_ISSUES.has(issue))
+}
+export function humanWaitingIssueMessage(issue: string): string {
+  if (LAUNCHED_ISSUES.has(issue)) {
+    return 'أُطلقت دفعة المحاضر البشري رسميًا، فأصبح تفعيل الطالب شرعيًا ولم يعد الإرجاع للانتظار ينطبق عليه.'
+  }
+  if (issue.includes('_SEMESTER_DECISION_EXISTS')) {
+    return 'يوجد قرار فصل سابق؛ الإرجاع الآلي لحالات NONE فقط ويحتاج مراجعة خاصة'
+  }
+  return issue
+}
+export const HUMAN_WAITING_LAUNCHED_MESSAGE =
+  'أُطلقت دفعة المحاضر البشري أثناء المعالجة، فأصبح تفعيل الطالب شرعيًا؛ لم يُرجع للانتظار ولا حاجة لأي تنفيذ.'
+
 type PostResult = { ok: boolean; parsed: boolean; data: unknown }
 
 async function postRecovery(targetAdmissionId: string, reason: string, dry: boolean, expectedEnrollmentId?: string): Promise<PostResult> {
@@ -173,7 +192,9 @@ export function HumanWaitingRecoveryPanel() {
       }
       if (preview && preview.enrollmentId === expectedEnrollmentId && !preview.actualCompleted) {
         bindPreview(preview, target, reasonSnapshot)
-        setMessage('انقطع الرد، وبمعاينة نفس المعرف تبيّن أن التنفيذ لم يقع؛ راجع المعاينة قبل أي محاولة جديدة.')
+        setMessage(humanWaitingLaunched(preview.issues)
+          ? HUMAN_WAITING_LAUNCHED_MESSAGE
+          : 'انقطع الرد، وبمعاينة نفس المعرف تبيّن أن التنفيذ لم يقع؛ راجع المعاينة قبل أي محاولة جديدة.')
         return
       }
     } catch {
@@ -211,7 +232,9 @@ export function HumanWaitingRecoveryPanel() {
           await verifyUnknownOutcome(target, reasonSnapshot, expectedEnrollmentId)
           return
         }
-        setMessage(refusal?.error || 'تعذر التنفيذ؛ لم يتغير أي سجل')
+        setMessage(refusal && humanWaitingLaunched(refusal.issues)
+          ? HUMAN_WAITING_LAUNCHED_MESSAGE
+          : refusal?.error || 'تعذر التنفيذ؛ لم يتغير أي سجل')
         if (refusal && refusal.issues.length > 0) {
           bindPreview({
             eligible: false,
@@ -238,9 +261,11 @@ export function HumanWaitingRecoveryPanel() {
         bindPreview(preview, target, reasonSnapshot)
         setMessage(preview.actualCompleted
           ? 'الطالب أصلًا بانتظار الدفعة مكتملًا؛ لا حاجة لأي تنفيذ.'
-          : preview.eligible
-            ? 'المعاينة سليمة: لا موانع، والدفعات والصفوف محفوظة كما هي.'
-            : 'المعاينة أظهرت موانع؛ لا تنفيذ.')
+          : humanWaitingLaunched(preview.issues)
+            ? HUMAN_WAITING_LAUNCHED_MESSAGE
+            : preview.eligible
+              ? 'المعاينة سليمة: لا موانع، والدفعات والصفوف محفوظة كما هي.'
+              : 'المعاينة أظهرت موانع؛ لا تنفيذ.')
         return
       }
       const confirmed = res.parsed
@@ -316,11 +341,7 @@ export function HumanWaitingRecoveryPanel() {
               <p className="font-bold text-red-700">الموانع:</p>
               <ul className="list-disc pr-5">
                 {dryRun.issues.map((issue) => (
-                  <li key={issue}>
-                    {issue.includes('_SEMESTER_DECISION_EXISTS')
-                      ? 'يوجد قرار فصل سابق؛ الإرجاع الآلي لحالات NONE فقط ويحتاج مراجعة خاصة'
-                      : issue}
-                  </li>
+                  <li key={issue}>{humanWaitingIssueMessage(issue)}</li>
                 ))}
               </ul>
             </>

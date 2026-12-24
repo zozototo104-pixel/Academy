@@ -28,7 +28,11 @@ const db: any = {
     findMany: async ({ where }: any) => enrollments.filter((enrollment) => (
       enrollment.userId === where.userId
       && (!where.programId || where.programId === enrollment.id)
-      && where.status.in.includes(enrollment.status)
+      // Production queries status both as { in: [...] } (academic rows)
+      // and as the bare WAITING_HUMAN_COHORT string (waiting rows).
+      && (typeof where.status === 'string'
+        ? where.status === enrollment.status
+        : where.status.in.includes(enrollment.status))
       && enrollment.program.category !== 'SERVICE'
     )).map((enrollment) => ({
       id: enrollment.id,
