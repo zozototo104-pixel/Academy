@@ -4,6 +4,11 @@ test('understanding precedes the scoped official read and composition receives i
   const p=Bun.spawnSync([process.execPath,'-e',String.raw`
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
+    // Force a protocol nonce containing the synthetic private amount.
+    // The check below must ignore only its structural markers, not 843
+    // occurring in question text, source facts or another payload field.
+    const crypto=await import('node:crypto')
+    mock.module('node:crypto',()=>({...crypto,randomUUID:()=> '843defab-cdef-4abc-8abc-abcdefabcdef'}))
     const programs=[
       {id:'p1',title:'QA private match',state:'waiting',studyMode:'HUMAN_LECTURER'},
       {id:'p2',title:'QA private match',state:'active',studyMode:'AI_SELF_STUDY'}
@@ -52,8 +57,24 @@ test('understanding precedes the scoped official read and composition receives i
       assert.ok(events.some(e=>e.startsWith('read:')),'official read must precede AI')
       assert.ok(!opts.system.includes('مخطط دلالي'),'no planner')
       assert.equal(opts.tools,undefined)
-      const payload=JSON.stringify({system:opts.system,history:opts.history})
-      assert.doesNotMatch(payload,/SYNTHETIC PRIVATE PERSON|QA private match|843/)
+      const nonce=opts.system.match(/"nonce":"([0-9a-f]{20})"/)?.[1]
+      assert.match(nonce??'',/^843[0-9a-f]{17}$/)
+      const withoutProtocolFrames=text=>text.split('\n').map(line=>{
+        const frame=line.match(/^\[\[\/?C([0-9a-f]{20}):\d+\]\]$/)
+        return frame&&frame[1]===nonce?line.replace(nonce,'[protocol nonce]'):line
+      }).join('\n')
+      const payloadForLeakCheck=(system,history)=>JSON.stringify({
+        system:system.replace('"nonce":"'+nonce+'"','"nonce":"[protocol nonce]"'),
+        history:history.map(item=>({...item,text:withoutProtocolFrames(item.text)})),
+      })
+      const privateValues=/SYNTHETIC PRIVATE PERSON|QA private match|843/
+      const payload=payloadForLeakCheck(opts.system,opts.history)
+      assert.doesNotMatch(payload,privateValues)
+      // An actual value outside the protocol frames must still fail.
+      for(const value of ['843','QA private match','SYNTHETIC PRIVATE PERSON',nonce]){
+        assert.match(payloadForLeakCheck(opts.system+'\n'+value,opts.history),privateValues)
+        assert.match(payloadForLeakCheck(opts.system,[{...opts.history[0],text:opts.history[0].text+'\n'+value}]),privateValues)
+      }
       assert.match(opts.history[0].text,/سؤال صاحب الحساب كاملًا:/)
       if(fail)throw Error('platform router exhausted')
       const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]

@@ -4,12 +4,23 @@ test('bounded alternative source groups are selected once, scope-owned, never di
  const child=Bun.spawnSync([process.execPath,'-e',String.raw`
   import assert from 'node:assert/strict'
   import {mock} from 'bun:test'
+  // Exercise all three synthetic amount strings inside the nonce itself.
+  const crypto=await import('node:crypto')
+  mock.module('node:crypto',()=>({...crypto,randomUUID:()=> '99977755-5abc-4def-8abc-abcdefabcdef'}))
   let mode='one',calls=0
   mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
    calls++
    const prompt=opts.history[0].text
-   assert.doesNotMatch(prompt,/PRIVATE-A|PRIVATE-B|PRIVATE-M|qa-secret|999|777|555/)
-   const nonce=prompt.match(/\[\[C([A-Za-z0-9]+):/)[1]
+   const nonce=opts.system.match(/"nonce":"([0-9a-f]{20})"/)?.[1]
+   assert.match(nonce??'',/^999777555[0-9a-f]{11}$/)
+   const withoutProtocolFrames=text=>text.split('\n').map(line=>{
+    const frame=line.match(/^\[\[\/?C([0-9a-f]{20}):\d+\]\]$/)
+    return frame&&frame[1]===nonce?line.replace(nonce,'[protocol nonce]'):line
+   }).join('\n')
+   const privateValues=/PRIVATE-A|PRIVATE-B|PRIVATE-M|qa-secret|999|777|555/
+   assert.doesNotMatch(withoutProtocolFrames(prompt),privateValues)
+   for(const value of ['999','777','555','PRIVATE-A','PRIVATE-B','PRIVATE-M','qa-secret',nonce])
+    assert.match(withoutProtocolFrames(prompt+'\n'+value),privateValues)
    const tokens=[...prompt.matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0])
    assert.equal(tokens.length,3)
    if(mode==='outage')throw Error('provider unavailable')
