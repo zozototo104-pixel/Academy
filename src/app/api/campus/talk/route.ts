@@ -1251,6 +1251,18 @@ export async function POST(request: NextRequest) {
         if(localFinance==='clarify')return {outcome:'clarify',facts:[]}
         const localEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
         const actions:{href:string;label:string}[]=[]
+        if(invocation.tool.name==='supervisor.students'&&(invocation.field==='openStudentRecord'||invocation.field==='openStudentAppeals')){
+          const field=invocation.field
+          const {readBoundSupervisorServiceTarget}=await import('@/lib/campus-supervisor-service-target')
+          const target=await readBoundSupervisorServiceTarget(scope,invocation.operationText,field)
+          if(target.status!=='ok')return {outcome:target.status,facts:[]}
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
+            const fresh=await readBoundSupervisorServiceTarget(scope,invocation.operationText,field)
+            if(fresh.status!=='ok'||fresh.href!==target.href)return {outcome:fresh.status==='denied'?'denied':'unavailable',reason:'تغيّر نطاق الطالب أو البرنامج أثناء التحقق؛ أعد السؤال.'}
+          })
+          operationActions.set(JSON.stringify(operation),[{href:target.href,label:target.label}])
+          return {outcome:'answer' as const,facts:[{type:'supervisor_students',source:'official-supervision-record',value:target.fact}]}
+        }
         const facts=await officialToolReader({
           query:localQuery,reply:localReply,financeFocus:localFinance,directorInquiry:campusDirectorInquiry(invocation.operationText,antecedent),focusedStaffInvoices:false,
           staffInvoiceCompanion:undefined,supportTarget:campusSupportTarget(invocation.operationText),previous:undefined,history:undefined,

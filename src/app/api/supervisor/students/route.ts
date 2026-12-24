@@ -1,3 +1,5 @@
+import { supervisorTargetFromParams } from '@/lib/supervisor-service-target'
+import { verifySupervisorServiceTarget } from '@/lib/campus-supervisor-service-target'
 import { enrollmentAcademicStart } from '@/lib/program-duration'
 import { NextRequest, NextResponse } from 'next/server'
 import { thesisHistoryLinks, thesisHistorySelect } from '@/lib/thesis-file-history'
@@ -464,7 +466,10 @@ export async function GET(req: NextRequest) {
     if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
       return NextResponse.json({ error: 'هذه الصفحة مخصصة للمشرفين والإدارة' }, { status: 403 })
     }
-    const admissionId = req?.nextUrl.searchParams.get('admissionId')?.trim()
+    const scope = supervisorTargetFromParams(req.nextUrl.searchParams)
+    const target = scope.target
+    if (scope.requested && (!target || !await verifySupervisorServiceTarget(user,target))) return NextResponse.json({ error: 'الطالب والبرنامج غير متاحين ضمن نطاق إشرافك الحالي' }, { status: 403 })
+    const admissionId = target ? (req.nextUrl.searchParams.get('view') === 'preview' ? target.admissionId : undefined) : req?.nextUrl.searchParams.get('admissionId')?.trim()
     if (admissionId) {
       const admission = await db.admissionApplication.findFirst({
         where: {
@@ -474,10 +479,12 @@ export async function GET(req: NextRequest) {
         select: { id: true, userId: true, programId: true, fullName: true },
       })
       if (!admission) return NextResponse.json({ error: 'بطاقة الطالب غير موجودة ضمن نطاق إشرافك' }, { status: 404 })
-      return NextResponse.json({ preview: await buildAcademicPreview(admission) })
+      const preview = await buildAcademicPreview(admission)
+      if(target && !await verifySupervisorServiceTarget(user,target)) return NextResponse.json({error:'تغيّر نطاق الإشراف'}, {status:403})
+      return NextResponse.json({ preview })
     }
     const apps = await db.admissionApplication.findMany({
-      where: user.role === 'ADMIN' ? { userId: { not: null } } : { supervisorId: user.id },
+      where: target ? { id: target.admissionId, userId: target.studentId, programId: target.programId, supervisorId: user.id } : user.role === 'ADMIN' ? { userId: { not: null } } : { supervisorId: user.id },
       orderBy: [{ supervisorAt: 'desc' }, { createdAt: 'desc' }],
       take: 80,
       include: {
@@ -486,6 +493,7 @@ export async function GET(req: NextRequest) {
       },
     })
     const students = await Promise.all(apps.map(buildStudentCard))
+    if(target && !await verifySupervisorServiceTarget(user,target)) return NextResponse.json({error:'تغيّر نطاق الإشراف'}, {status:403})
     return NextResponse.json({ students })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })

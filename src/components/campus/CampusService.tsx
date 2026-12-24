@@ -5,12 +5,13 @@ import {CampusCounter} from "./CampusCounter";
 import {track} from "./CampusHub";
 import { campusScopedDashboardHref } from "../../lib/campus-dashboard-scope";
 import { paymentInstructions } from "../../lib/campus-procedures";
+import { isSupervisorServiceHref } from "../../lib/supervisor-service-target";
 
 export type Service = { href: string; label: string };
 
 // Only the academy's approved routes may be mounted here.
 export function canOpenService(href: string) {
-  return ["/campus/director","/verify","/contact","/login","/forgot-password","/dashboard","/campus/graduation","/campus/counter/cohorts","/directory","/agent"].includes(href)
+  return isSupervisorServiceHref(href) || ["/campus/director","/verify","/contact","/login","/forgot-password","/dashboard","/campus/graduation","/campus/counter/cohorts","/directory","/agent"].includes(href)
     || /^\/campus\/work\/[a-zA-Z0-9_-]+\/assignments\?item=[a-zA-Z0-9_-]+$/.test(href)
     || /^\/campus\/counter\/cohorts\?programId=[a-zA-Z0-9_-]+$/.test(href)
     || /^\/campus\/meeting\/claimed\/[a-zA-Z0-9_-]+$/.test(href)
@@ -43,6 +44,7 @@ export function ServiceFallback({ open }: { open: (service: Service) => void }) 
 export function counterTarget(href:string) {
   if(!canOpenService(href))return null;
   const url=new URL(href,"https://campus.invalid");
+  if(url.pathname==="/campus/counter/supervisor")return {title:"مكتب الإشراف · الطالب المحدد",src:href};
   if(url.pathname==="/campus/counter/cohorts")return {title:"القبول والدفعات",src:href};
   if(url.pathname==="/supervisor")return {title:"مكتب الإشراف",src:"/campus/counter/supervisor"+url.search};
   if(url.pathname==="/admin" && url.searchParams.get("tab")==="campus"){

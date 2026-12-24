@@ -5,7 +5,7 @@ import { shouldRequireEmailVerification } from '@/lib/email-verification'
 
 export default async function Counter({params,searchParams}:{
   params:Promise<{desk:string}>
-  searchParams:Promise<{invoice?:string|string[];plan?:string|string[];section?:string|string[];programId?:string|string[]}>
+  searchParams:Promise<{invoice?:string|string[];plan?:string|string[];section?:string|string[];programId?:string|string[];studentId?:string|string[];admissionId?:string|string[]}>
 }) {
   const {desk}=await params
   if(!['payments','certs','supervisor','admin','cohorts','researcher','thesis'].includes(desk)) notFound()
@@ -14,7 +14,20 @@ export default async function Counter({params,searchParams}:{
   if(!user) return <p dir="rtl">لم نجد جلسة نشطة. تحقّق من حسابك في المقر.</p>
   if(desk==='supervisor'){
     if(user.role!=='SUPERVISOR') return <p dir="rtl">مكتب المتابعة للمشرفين فقط. ارجع إلى الاستقبال لخدمات حسابك.</p>
+    const {studentId,programId,admissionId,section}=await searchParams
     const {SupervisorView}=await import('@/components/aact/SupervisorView')
+    if(studentId!==undefined||programId!==undefined||admissionId!==undefined){
+      const {parseSupervisorTarget}=await import('@/lib/supervisor-service-target')
+      const target=parseSupervisorTarget({studentId,programId,admissionId})
+      const {verifySupervisorServiceTarget}=await import('@/lib/campus-supervisor-service-target')
+      if(!target||(section!=='students'&&section!=='review')||!await verifySupervisorServiceTarget(user,target))
+        return <p dir="rtl">الطالب والبرنامج غير متاحين ضمن نطاق إشرافك الحالي. أعد السؤال من المقر.</p>
+      if(section==='review'){
+        const {SupervisorGradeReviewTab}=await import('@/components/aact/SupervisorGradeReviewTab')
+        return <main dir="rtl" className="bg-slate-50 p-3 text-slate-900"><SupervisorGradeReviewTab key={target.admissionId} target={target}/></main>
+      }
+      return <main dir="rtl" className="bg-slate-50 p-3 text-slate-900"><SupervisorView key={target.admissionId} target={target}/></main>
+    }
     return <main dir="rtl" className="bg-slate-50 p-3 text-slate-900"><SupervisorView/></main>
   }
   if(desk==='admin'){
