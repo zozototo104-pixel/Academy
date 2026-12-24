@@ -7,7 +7,7 @@ if (url && (new URL(url).hostname !== '127.0.0.1' || new URL(url).pathname !== '
 const pg = url ? test : test.skip
 const raw = new PrismaClient({ datasources: { db: { url: url || 'postgresql://unused@127.0.0.1:1/flexible_ci' } } })
 const prefix = 'refund-fk-' + crypto.randomUUID()
-const admin = { id: prefix + '-admin', role: 'ADMIN', name: 'Admin', email: prefix + '-admin@example.test' }
+const admin = { id: prefix + '-admin', role: 'ADMIN', name: 'Admin', email: prefix + '-admin@aact.test' }
 const student = { id: prefix + '-student', role: 'STUDENT', name: 'Student', email: prefix + '@example.test' }
 const supervisor = { id: prefix + '-supervisor', role: 'SUPERVISOR', name: 'Supervisor', email: prefix + '-sup@example.test' }
 const programId = prefix + '-program', cohortId = prefix + '-cohort'

@@ -772,7 +772,11 @@ export async function PATCH(req: NextRequest) {
             where: { userId: waitingRecord.userId, programId: cohort.programId, status: { not: 'PENDING_PAYMENT' } },
             select: { id: true, status: true, admissionId: true, academicStartedAt: true },
           })
-          const exactHeld = cohort.activatedAt === null && enrollments.length === 1
+          // seq2281: the waiting record was never activated (checked
+          // above) and the enrollment is exact-held with no academic
+          // start — a cohort launched for others after this seat was
+          // released does not turn a correct refund into a 409.
+          const exactHeld = enrollments.length === 1
             && exactHeldWaiting(enrollments[0], waitingRecord.admissionId)
           if (enrollments.length && !exactHeld) throw new CohortError(refundAfterStudyError, 409)
           if (exactHeld) resolvedEnrollmentId = enrollments[0].id
@@ -787,7 +791,7 @@ export async function PATCH(req: NextRequest) {
             programId: cohort.programId,
             expectedEnrollmentId: resolvedEnrollmentId,
             allowReleasedWaiting: true,
-          } as Parameters<typeof readAdmissionFinance>[1])
+          })
           if (!admissionFinance) throw new CohortError('طلب القبول غير موجود', 404)
           if (admissionFinance.admissionId !== waitingRecord.admissionId)
             throw new CohortError(refundAfterStudyError, 409)
@@ -817,7 +821,7 @@ export async function PATCH(req: NextRequest) {
           })
           if (!memberRecord && !waitingRecord) throw new CohortError('التسجيل غير مرتبط بهذه الدفعة', 404)
           if (memberEnrollment.status === 'WAITING_HUMAN_COHORT'
-            && !(cohort.activatedAt === null && waitingRecord
+            && !(waitingRecord && !waitingRecord.activatedAt
               && exactHeldWaiting(memberEnrollment, waitingRecord.admissionId)))
             throw new CohortError(refundAfterStudyError, 409)
           if (!notYetStudying(memberEnrollment.status)
@@ -835,7 +839,7 @@ export async function PATCH(req: NextRequest) {
               admissionId: waitingRecord.admissionId, userId: memberEnrollment.userId,
               programId: cohort.programId, expectedEnrollmentId: resolvedEnrollmentId,
               allowReleasedWaiting: true,
-            } as Parameters<typeof readAdmissionFinance>[1])
+            })
             if (!waitingFinance) throw new CohortError('طلب القبول غير موجود', 404)
             if (waitingFinance.admissionId !== waitingRecord.admissionId)
               throw new CohortError(refundAfterStudyError, 409)
@@ -847,7 +851,7 @@ export async function PATCH(req: NextRequest) {
               enrollmentId: memberEnrollment.id,
               // Refund read only, member + pre-launch verified above.
               allowReleasedWaiting: cohort.activatedAt === null && Boolean(memberRecord),
-            } as Parameters<typeof readCohortMemberFinance>[1])
+            })
             resolvedAdmissionId = finance.admissionId
             if (memberEnrollment.admissionId
               && memberEnrollment.admissionId !== finance.admissionId)

@@ -318,59 +318,90 @@ export async function POST(req: NextRequest) {
 
     const attachment = { fileName, mimeType, size, data: null, fileStorageProvider, fileStorageKey, fileUrl }
     let submission
+    // seq2281: a serialization conflict (P2010/40001, deadlock 40P01,
+    // P2034) during the locked save is retried with a full re-check
+    // inside the enrollment lock — never surfaced as a bare 500. The
+    // academic start captured before the upload must still match: a
+    // recovery + fresh launch during a long upload restarts the clocks,
+    // so the old window verdict cannot authorize this save.
+    const academicStartedAtSnapshot = enrollment.academicStartedAt
+      ? new Date(enrollment.academicStartedAt).getTime() : null
+    const isSerializationConflict = (error: any) => {
+      const code = prismaWriteCode(error)
+      if (code === 'P2034') return true
+      const pgCode = error?.meta?.code || error?.cause?.code
+      if (pgCode === '40001' || pgCode === '40P01') return true
+      return /could not serialize|deadlock detected/i.test(String(error?.message || ''))
+    }
     try {
-      // seq2238: the save itself runs under the enrollment row lock with
-      // a fresh status/archive re-check, so a recovery to WAITING that
-      // commits during the upload rejects here instead of being written
-      // over; the staged file is cleaned up on every rejection below.
-      const saved = await db.$transaction(async (tx) => {
-        await tx.$queryRaw`SELECT "id" FROM "Enrollment" WHERE "id" = ${enrollment.id} FOR UPDATE`
-        const freshEnrollment = await tx.enrollment.findUnique({ where: { id: enrollment.id } })
-        if (!freshEnrollment || !['ACTIVE', 'COMPLETED'].includes(freshEnrollment.status)
-          || freshEnrollment.userId !== user.id || freshEnrollment.programId !== assignment.programId) {
-          return { state: 'enrollment-inactive' } as const
+      let saved: any = null
+      for (let attempt = 1; ; attempt++) {
+        try {
+          saved = await db.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT "id" FROM "Enrollment" WHERE "id" = ${enrollment.id} FOR UPDATE`
+            const freshEnrollment = await tx.enrollment.findUnique({ where: { id: enrollment.id } })
+            if (!freshEnrollment || !['ACTIVE', 'COMPLETED'].includes(freshEnrollment.status)
+              || freshEnrollment.userId !== user.id || freshEnrollment.programId !== assignment.programId) {
+              return { state: 'enrollment-inactive' } as const
+            }
+            const freshStart = freshEnrollment.academicStartedAt
+              ? new Date(freshEnrollment.academicStartedAt).getTime() : null
+            if (freshStart !== academicStartedAtSnapshot) {
+              return { state: 'enrollment-restarted' } as const
+            }
+            const current = await tx.programAssignment.findUnique({
+              where: { id: assignmentId }, include: { program: { select: submissionProgramSelect } },
+            })
+            if (!current || current.status !== 'PUBLISHED' || current.programId !== assignment.programId
+              || current.unitId !== assignment.unitId || current.semester !== assignment.semester) {
+              return { state: 'unpublished' } as const
+            }
+            if (enrollmentArchiveMode({ ...freshEnrollment, program: current.program })) {
+              return { state: 'archived' } as const
+            }
+            const verdict = await submissionWindowCheck(tx, {
+              enrollment: freshEnrollment,
+              program: current.program,
+              semester: current.semester,
+              unitId: unitIsTeaching ? current.unitId : null,
+            })
+            if (!verdict.ok) return { state: 'window-closed', verdict } as const
+            if (existingSubmission) {
+              const submittedAt = new Date(Math.max(Date.now(), existingSubmission.submittedAt.getTime() + 1))
+              return { state: 'saved', submission: await tx.assignmentSubmission.update({
+                where: { id: existingSubmission.id, status: existingSubmission.status, updatedAt: existingSubmission.updatedAt, submittedAt: existingSubmission.submittedAt },
+                data: { answerText: answerText || null, ...(fileName ? attachment : {}),
+                  status: 'SUBMITTED', score: null, feedback: null, gradedAt: null, gradedBy: null, submittedAt },
+              }) } as const
+            }
+            if (!await visibleForFirstSubmission(tx, user.id, current)) return { state: 'source-withdrawn' } as const
+            return { state: 'saved', submission: await tx.assignmentSubmission.create({
+              data: { assignmentId, userId: user.id, answerText: answerText || null, ...attachment, status: 'SUBMITTED' },
+            }) } as const
+          }, { isolationLevel: 'Serializable' })
+          break
+        } catch (error) {
+          if (!isSerializationConflict(error) || attempt >= 3) throw error
         }
-        const current = await tx.programAssignment.findUnique({
-          where: { id: assignmentId }, include: { program: { select: submissionProgramSelect } },
-        })
-        if (!current || current.status !== 'PUBLISHED' || current.programId !== assignment.programId) {
-          return { state: 'unpublished' } as const
-        }
-        if (enrollmentArchiveMode({ ...freshEnrollment, program: current.program })) {
-          return { state: 'archived' } as const
-        }
-        if (existingSubmission) {
-          // A grader or another upload can finish after the original read.
-          // Advance the submitted version even for two writes in one millisecond.
-          const submittedAt = new Date(Math.max(Date.now(), existingSubmission.submittedAt.getTime() + 1))
-          return { state: 'saved', submission: await tx.assignmentSubmission.update({
-            where: { id: existingSubmission.id, status: existingSubmission.status, updatedAt: existingSubmission.updatedAt, submittedAt: existingSubmission.submittedAt },
-            data: { answerText: answerText || null, ...(fileName ? attachment : {}),
-              status: 'SUBMITTED', score: null, feedback: null, gradedAt: null, gradedBy: null, submittedAt },
-          }) } as const
-        }
-        // Upload may take time. Read publication, the current curriculum and
-        // source audience together with the first write.
-        if (!await visibleForFirstSubmission(tx, user.id, current)) return { state: 'source-withdrawn' } as const
-        return { state: 'saved', submission: await tx.assignmentSubmission.create({
-          data: { assignmentId, userId: user.id, answerText: answerText || null, ...attachment, status: 'SUBMITTED' },
-        }) } as const
-      }, { isolationLevel: 'Serializable' })
+      }
       if (saved.state !== 'saved') {
         if (fileStorageKey) await deleteStoredFile(fileStorageKey).catch(() => false)
         if (saved.state === 'source-withdrawn') return unavailableAssignmentSource()
-        if (saved.state === 'enrollment-inactive') {
+        if (saved.state === 'enrollment-inactive' || saved.state === 'enrollment-restarted') {
           return NextResponse.json({ error: 'هذا التسجيل لا يقبل تسليم واجبات جديدة حاليًا', code: 'ENROLLMENT_NOT_ACTIVE' }, { status: 403 })
         }
         if (saved.state === 'archived') {
           return NextResponse.json({ error: 'هذا التسجيل مؤرشف ولا يقبل تسليم واجبات جديدة.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
+        }
+        if (saved.state === 'window-closed') {
+          return NextResponse.json({ error: saved.verdict.message, code: saved.verdict.code }, { status: 403 })
         }
         return NextResponse.json({ error: 'الواجب غير متاح للتسليم' }, { status: 404 })
       }
       submission = saved.submission
     } catch (error) {
       const code = prismaWriteCode(error)
-      if (code !== 'P2002' && code !== 'P2025' && code !== 'P2034') {
+      if (code !== 'P2002' && code !== 'P2025' && !isSerializationConflict(error)) {
         if (fileStorageKey) await deleteStoredFile(fileStorageKey).catch(() => false)
         throw error
       }

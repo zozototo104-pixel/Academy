@@ -72,6 +72,12 @@ function fakeClient() {
       lastFollowUpAt: new Date('2026-12-23'), lastReminderAt: new Date('2026-12-23'), cohortCurriculumVersionId: null,
     },
     audits: [] as any[], notifications: [] as any[], waitingCreated: 0, userProgramWaitingRow: null as any, certificateWhere: null as any, certificatesByAdmission: 0,
+    competingAdmission: null as null | {
+      id: string; userId: string; programId: string; status: string
+      approvedAt: Date | null; studyModeChoice: string | null
+      deferredStudyProgramId: string | null
+      learningWaitingRegistration: { programId: string; activatedAt: Date | null; releasedAt: Date | null } | null
+    },
     semesterStates: [
       { id: 'st1', enrollmentId: 'enr1', semester: 1, status: 'OPEN', openedAt: new Date('2026-12-24'), submissionDeadline: new Date('2027-02-01'), nextSemesterStartsAt: new Date('2027-02-02'), closedAt: null, result: null, approvedScore: null, createdAt: new Date('2026-12-24'), updatedAt: new Date('2026-12-24') },
       { id: 'st2', enrollmentId: 'enr1', semester: 2, status: 'OPEN', openedAt: new Date('2027-02-02'), submissionDeadline: new Date('2027-04-01'), nextSemesterStartsAt: null, closedAt: null, result: null, approvedScore: null, createdAt: new Date('2026-12-24'), updatedAt: new Date('2026-12-24') },
@@ -84,7 +90,29 @@ function fakeClient() {
     $queryRaw: async () => [{ id: 'adm1' }],
     admissionApplication: {
       findUnique: async () => state.admission,
-      findFirst: async () => state.competingAdmission ?? null,
+      // Evaluate the actual where the source sends against the typed
+      // competing row, so a narrowed query cannot pass by fixture fiat.
+      findFirst: async ({ where }: any) => {
+        const row = state.competingAdmission
+        if (!row) return null
+        if (row.userId !== where.userId || row.programId !== where.programId) return null
+        if (where.id?.not && row.id === where.id.not) return null
+        const matches = (cond: any): boolean => {
+          if (cond.approvedAt?.not === null && !row.approvedAt) return false
+          if (cond.status?.notIn && cond.status.notIn.includes(row.status)) return false
+          if (cond.status?.in && !cond.status.in.includes(row.status)) return false
+          if (cond.studyModeChoice && row.studyModeChoice !== cond.studyModeChoice) return false
+          if (cond.deferredStudyProgramId && row.deferredStudyProgramId !== cond.deferredStudyProgramId) return false
+          if (cond.learningWaitingRegistration?.is) {
+            const w = row.learningWaitingRegistration
+            if (!w || w.programId !== cond.learningWaitingRegistration.is.programId
+              || w.activatedAt || w.releasedAt) return false
+          }
+          if (cond.OR && !cond.OR.some(matches)) return false
+          return true
+        }
+        return matches(where) ? { id: row.id } : null
+      },
       update: async ({ data }: any) => Object.assign(state.admission, data),
     },
     enrollment: {
@@ -436,4 +464,33 @@ test('seq2188: alreadyRecovered only on actual completion; partial waiting is co
   })
   expect(replay.alreadyRecovered).toBe(true)
   expect(state.admission.thesisDeadline).toEqual(new Date('2027-05-28'))
+})
+
+test('seq2272: approved legacy competitor blocks; unapproved claimless row does not', async () => {
+  const legacy = fakeClient()
+  legacy.state.competingAdmission = {
+    id: 'adm2', userId: 'u1', programId: 'p1', status: 'SUPERVISOR_ASSIGNED',
+    approvedAt: new Date('2026-11-20'), studyModeChoice: null,
+    deferredStudyProgramId: null, learningWaitingRegistration: null,
+  }
+  const blocked = await recoverHumanWaitingEnrollment(legacy.client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' },
+    reason: 'فحص جاف مع قبول منافس معتمد قديم', dryRun: true,
+  }) as any
+  expect(blocked.eligible).toBe(false)
+  expect(blocked.issues).toContain('COMPETING_LEGACY_ADMISSION_EXISTS')
+  expect(legacy.state.enrollment.admissionId).toBeNull()
+
+  const claimless = fakeClient()
+  claimless.state.competingAdmission = {
+    id: 'adm3', userId: 'u1', programId: 'p1', status: 'UNDER_REVIEW',
+    approvedAt: null, studyModeChoice: null,
+    deferredStudyProgramId: null, learningWaitingRegistration: null,
+  }
+  const allowed = await recoverHumanWaitingEnrollment(claimless.client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' },
+    reason: 'فحص جاف مع طلب غير معتمد بلا مطالبة', dryRun: true,
+  }) as any
+  expect(allowed.issues).not.toContain('COMPETING_LEGACY_ADMISSION_EXISTS')
+  expect(allowed.eligible).toBe(true)
 })

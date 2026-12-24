@@ -48,8 +48,8 @@ function hasUsableScore(attempt: {
  * never block every student in the programme forever. With no first-semester
  * exam at all, the semester stays locked (nothing designated to pass yet).
  */
-export async function hasPassedFirstSemesterExam(userId: string, programId: string): Promise<boolean> {
-  const exams = await db.programExam.findMany({
+export async function hasPassedFirstSemesterExam(userId: string, programId: string, client: any = db): Promise<boolean> {
+  const exams = await client.programExam.findMany({
     where: { programId, semester: 1 },
     select: {
       id: true,
@@ -64,7 +64,7 @@ export async function hasPassedFirstSemesterExam(userId: string, programId: stri
   const designated = exams.filter((exam) => exam.status === 'READY' || exam.id === current.id)
   for (const exam of designated) {
     if (exam.status !== 'READY' || !exam.questions.some((q) => q.points > 0)) return false
-    const candidates = await db.programExamAttempt.findMany({
+    const candidates = await client.programExamAttempt.findMany({
       where: {
         userId,
         examId: exam.id,
@@ -182,20 +182,25 @@ export async function calculateSemesterReadiness(userId: string, programId: stri
 }
 
 export async function markSemesterReady(userId: string, programId: string, semester: number) {
-  if (semester === 2 && !(await hasPassedFirstSemesterExam(userId, programId))) {
-    throw new Error('SEM1_REQUIRED')
-  }
-  // seq2238: lock + re-check + marker write in one transaction, so a
-  // concurrent recovery to WAITING cannot be overwritten by readiness.
-  await db.$transaction(async (tx: any) => {
-    await tx.$queryRaw`SELECT "id" FROM "Enrollment"
-      WHERE "userId" = ${userId} AND "programId" = ${programId} FOR UPDATE`
+  // seq2238/2273/2281: lock + first-semester check + re-check + marker
+  // write in ONE transaction, so a concurrent recovery to WAITING cannot
+  // be overwritten by readiness. A root client opens the transaction; a
+  // transaction client (no $connect, even behind a Proxy fixture) is
+  // reused as-is — $transaction is never called on it.
+  const work = async (tx: any) => {
+    if (typeof tx.$queryRaw === 'function') {
+      await tx.$queryRaw`SELECT "id" FROM "Enrollment"
+        WHERE "userId" = ${userId} AND "programId" = ${programId} FOR UPDATE`
+    }
     const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId, programId } } })
     if (!enrollment) throw new Error('ENROLLMENT_NOT_FOUND')
     if (enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS) throw new Error('WAITING_HUMAN_COHORT')
     const program = await tx.program.findUnique({ where: { id: programId }, select: { semestersCount: true } })
     if (!Number.isInteger(semester) || semester < 1 || (program?.semestersCount != null && semester > program.semestersCount)) {
       throw new Error('INVALID_SEMESTER')
+    }
+    if (semester === 2 && !(await hasPassedFirstSemesterExam(userId, programId, tx))) {
+      throw new Error('SEM1_REQUIRED')
     }
     // Reject a corrupt or unactivated pin before writing a readiness marker.
     if (enrollment.cohortCurriculumVersionId) await getAcademicCohortScope(tx, userId, programId)
@@ -206,6 +211,11 @@ export async function markSemesterReady(userId: string, programId: string, semes
       data: { examReadiness: JSON.stringify(Array.from(ready).sort((a, b) => a - b)) },
     })
     if (marked.count !== 1) throw new Error('WAITING_HUMAN_COHORT')
-  })
+  }
+  if (typeof (db as any).$transaction === 'function' && typeof (db as any).$connect === 'function') {
+    await (db as any).$transaction(work)
+  } else {
+    await work(db)
+  }
   return calculateSemesterReadiness(userId, programId, semester)
 }

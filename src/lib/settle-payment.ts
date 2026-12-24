@@ -137,7 +137,16 @@ export async function initializeAcademicEnrollment(tx: any, enrollment: {
     select: { category: true, maxStudyDays: true, semestersCount: true },
   })
   if (!program) throw new Error('ENROLLMENT_PROGRAM_NOT_FOUND')
-  await ensureSemesterStates(tx, enrollment, program)
+  // seq2272/2281: verify every window before the caller's commit — a
+  // still-suspended or dateless OPEN window aborts the transaction.
+  const states = await ensureSemesterStates(tx, enrollment, program)
+  for (const state of states) {
+    if (state.status === 'SUSPENDED_WAITING') throw new Error('SEMESTER_STATE_STILL_SUSPENDED')
+    if (state.status === 'OPEN' && (!state.openedAt || !state.submissionDeadline
+      || new Date(state.openedAt).getTime() >= new Date(state.submissionDeadline).getTime())) {
+      throw new Error('SEMESTER_STATE_WINDOW_INVALID')
+    }
+  }
 }
 
 // إنشاء الالتحاق متسامح مع سباق الإنشاء: مسارا تسوية (تأكيد دفع نقدي
@@ -218,7 +227,9 @@ async function writeActivationStatusOnly(tx: any, app: { id: string; status?: st
 // FOR UPDATE is never issued on the global/autocommit client.
 export async function activateSameWaitingEnrollmentForAi(client: any, existing: any, app: any) {
   if (!existing || existing.status !== WAITING_HUMAN_ENROLLMENT_STATUS) return null
-  if (typeof client?.$transaction === 'function') {
+  // A transaction client has no $connect; a Proxy fixture may fabricate
+  // $transaction on it, so root detection requires both (seq2281).
+  if (typeof client?.$transaction === 'function' && typeof client?.$connect === 'function') {
     return client.$transaction((tx: any) => activateSameWaitingEnrollmentForAiTx(tx, existing, app))
   }
   return activateSameWaitingEnrollmentForAiTx(client, existing, app)

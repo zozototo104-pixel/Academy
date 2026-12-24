@@ -277,14 +277,23 @@ export async function recoverHumanWaitingEnrollment(
     // same student/program carries a competing legacy/human claim — the
     // link must never be guessed between two plausible owners.
     if (!enrollment.admissionId) {
+      // seq2272: ANY other approved, non-terminal admission for the same
+      // student/program is a potential owner — including a legacy row with
+      // null choice, no deferred consent and no waiting row. The claim-based
+      // branch still covers unapproved rows carrying a human/deferred claim.
       const competing = await tx.admissionApplication.findFirst({
         where: {
           userId, programId, id: { not: admission.id },
-          status: { in: ['AWAITING_TUITION', 'SUPERVISOR_ASSIGNED', 'THESIS', 'UNDER_REVIEW', 'AWAITING_FEE'] },
           OR: [
-            { studyModeChoice: 'HUMAN_LECTURER' },
-            { deferredStudyProgramId: programId },
-            { learningWaitingRegistration: { is: { programId, activatedAt: null, releasedAt: null } } },
+            { approvedAt: { not: null }, status: { notIn: ['REJECTED', 'ABANDONED', 'CERTIFIED'] } },
+            {
+              status: { in: ['AWAITING_TUITION', 'SUPERVISOR_ASSIGNED', 'THESIS', 'UNDER_REVIEW', 'AWAITING_FEE'] },
+              OR: [
+                { studyModeChoice: 'HUMAN_LECTURER' },
+                { deferredStudyProgramId: programId },
+                { learningWaitingRegistration: { is: { programId, activatedAt: null, releasedAt: null } } },
+              ],
+            },
           ],
         },
         select: { id: true },

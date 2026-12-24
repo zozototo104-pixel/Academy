@@ -69,10 +69,14 @@ export async function ensureSemesterStates(client: AnyClient, enrollment: Enroll
   const units = await loadUnits(client, enrollment)
   const windows = getSemesterWindows(enrollmentAcademicStart(enrollment), program, units, enrollment.extensionDays || 0)
   const states: any[] = []
+  const sameTime = (a: any, b: Date) => a != null && new Date(a).getTime() === b.getTime()
   for (const [i, w] of windows.entries()) {
+    // seq2272/2281: no swallowed errors and no stale return — a failed
+    // read/create or a lost rebase CAS must abort the caller's
+    // transaction instead of committing a half-initialized enrollment.
     const existing = await store.findUnique({
       where: { enrollmentId_semester: { enrollmentId: enrollment.id, semester: w.semester } },
-    }).catch(() => null)
+    })
     if (existing) {
       // seq2210: a SUSPENDED_WAITING empty window rebases to OPEN from the
       // official academic start on activation (launch or free switch);
@@ -82,24 +86,46 @@ export async function ensureSemesterStates(client: AnyClient, enrollment: Enroll
           where: { id: existing.id, status: existing.status, result: null, approvedScore: null, closedAt: null },
           data: { status: 'OPEN', openedAt: w.startAt, submissionDeadline: w.endAt, nextSemesterStartsAt: windows[i + 1]?.startAt ?? null },
         })
-        states.push(rebased.count === 1 ? { ...existing, status: 'OPEN', openedAt: w.startAt, submissionDeadline: w.endAt } : existing)
+        if (rebased.count === 1) {
+          states.push({ ...existing, status: 'OPEN', openedAt: w.startAt, submissionDeadline: w.endAt })
+        } else {
+          const fresh = await store.findUnique({
+            where: { enrollmentId_semester: { enrollmentId: enrollment.id, semester: w.semester } },
+          })
+          if (!fresh || fresh.status !== 'OPEN' || !sameTime(fresh.openedAt, w.startAt) || !sameTime(fresh.submissionDeadline, w.endAt)) {
+            throw new Error('SEMESTER_STATE_REBASE_FAILED')
+          }
+          states.push(fresh)
+        }
       } else {
         states.push(existing)
       }
       continue
     }
-    const created = await store.create({
-      data: {
-        enrollmentId: enrollment.id,
-        semester: w.semester,
-        status: 'OPEN',
-        openedAt: w.startAt,
-        submissionDeadline: w.endAt,
-        nextSemesterStartsAt: windows[i + 1]?.startAt ?? null,
-      },
-    }).catch(() => null)
-    if (created) states.push(created)
+    try {
+      const created = await store.create({
+        data: {
+          enrollmentId: enrollment.id,
+          semester: w.semester,
+          status: 'OPEN',
+          openedAt: w.startAt,
+          submissionDeadline: w.endAt,
+          nextSemesterStartsAt: windows[i + 1]?.startAt ?? null,
+        },
+      })
+      states.push(created)
+    } catch (error: any) {
+      if (error?.code !== 'P2002') throw error
+      const winner = await store.findUnique({
+        where: { enrollmentId_semester: { enrollmentId: enrollment.id, semester: w.semester } },
+      })
+      if (!winner || winner.status !== 'OPEN' || !sameTime(winner.openedAt, w.startAt) || !sameTime(winner.submissionDeadline, w.endAt)) {
+        throw new Error('SEMESTER_STATE_CREATE_CONFLICT')
+      }
+      states.push(winner)
+    }
   }
+  if (states.length !== windows.length) throw new Error('SEMESTER_WINDOWS_INCOMPLETE')
   return states
 }
 

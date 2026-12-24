@@ -82,7 +82,7 @@ function wrapFaultyDb<T extends object>(client: T): T {
           },
         })
       }
-      if (prop === '$transaction') {
+      if (prop === '$transaction' && typeof target.$transaction === 'function') {
         return (fn: any, opts?: any) =>
           typeof fn === 'function'
             ? target.$transaction((tx: any) => fn(wrapFaultyDb(tx)), opts)
