@@ -89,6 +89,31 @@ export async function POST(req:NextRequest){
         const enrollment=prior
           ? await tx.enrollment.update({where:{id:prior.id},data:{status:'ACTIVE',studyMode:'HUMAN_LECTURER',admissionId:row.admissionId,cohortCurriculumVersionId:versionId,academicStartedAt:now,renewedUntil:null,extensionDays:0}})
           : await tx.enrollment.create({data:{userId:row.userId,programId:row.programId,admissionId:row.admissionId,status:'ACTIVE',studyMode:'HUMAN_LECTURER',cohortCurriculumVersionId:versionId,createdAt:now,academicStartedAt:now}})
+        if(prior){
+          // Clock repair only (seq2142): recompute EMPTY open/suspended
+          // windows from the official launch. Any result, closed state,
+          // raised/decided decision, approval or extension is an academic
+          // effect launch must refuse, never overwrite; certificate and
+          // transcript dates and grading rules are never touched here.
+          const [priorStates,priorDecisions,priorApprovals,priorExtensions]=await Promise.all([
+            tx.enrollmentSemesterState.findMany({where:{enrollmentId:prior.id}}),
+            tx.semesterDecision.findMany({where:{enrollmentId:prior.id},select:{status:true}}),
+            tx.semesterResultApproval.count({where:{enrollmentId:prior.id}}),
+            tx.programExtensionRequest.count({where:{enrollmentId:prior.id}}),
+          ])
+          if(priorStates.some(st=>st.status==='CLOSED'||st.result!==null||st.approvedScore!==null||st.closedAt!==null)
+            ||priorDecisions.some(d=>d.status==='RAISED'||d.status==='DECIDED')
+            ||priorApprovals>0||priorExtensions>0)
+            throw new LaunchError('يوجد أثر أكاديمي سابق يمنع إعادة حساب نوافذ الإطلاق',409)
+          const windows=getSemesterWindows(now,program,units)
+          for(const st of priorStates){
+            if(st.status!=='OPEN'&&st.status!=='SUSPENDED_WAITING')continue
+            const w=windows.find(win=>win.semester===st.semester)
+            if(!w)continue
+            const idx=windows.indexOf(w)
+            await tx.enrollmentSemesterState.update({where:{id:st.id},data:{status:'OPEN',openedAt:w.startAt,submissionDeadline:w.endAt,nextSemesterStartsAt:windows[idx+1]?.startAt??null}})
+          }
+        }
         if(!await captureEnrollmentSnapshot(tx,enrollment,'ENROLLMENT'))throw new Error('ENROLLMENT_RULES_SNAPSHOT_REQUIRED')
         const states=await ensureSemesterStates(tx,enrollment,program)
         if(states.length!==getSemesterWindows(now,program,units).length)throw new Error('ENROLLMENT_SEMESTER_STATES_REQUIRED')

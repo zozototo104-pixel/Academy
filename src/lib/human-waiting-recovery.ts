@@ -16,6 +16,9 @@ export type HumanWaitingRecoveryActivity = {
   semesterApprovals: number
   extensionRequests: number
   raisedDecisions: number
+  decidedDecisions: number
+  closedSemesterStates: number
+  semesterResults: number
   readyGraduationRequests: number
 }
 
@@ -74,6 +77,9 @@ export function assessHumanWaitingRecovery(input: HumanWaitingRecoveryInput): st
   if (activity.semesterApprovals > 0) issues.push('SEMESTER_DECISION_EXISTS')
   if (activity.extensionRequests > 0) issues.push('EXTENSION_DECISION_EXISTS')
   if (activity.raisedDecisions > 0) issues.push('RAISED_SEMESTER_DECISION_EXISTS')
+  if (activity.decidedDecisions > 0) issues.push('DECIDED_SEMESTER_DECISION_EXISTS')
+  if (activity.closedSemesterStates > 0) issues.push('CLOSED_SEMESTER_STATE_EXISTS')
+  if (activity.semesterResults > 0) issues.push('SEMESTER_RESULT_EXISTS')
   if (activity.readyGraduationRequests > 0) issues.push('GRADUATION_REQUEST_READY')
   return issues
 }
@@ -152,6 +158,10 @@ export async function recoverHumanWaitingEnrollment(
       tx.learningCohort.findFirst({ where: { programId, activatedAt: { not: null } }, select: { id: true } }),
       readActivity(tx, userId, programId, enrollment.id, admission.id),
     ])
+    const [semesterStates, semesterDecisions] = await Promise.all([
+      tx.enrollmentSemesterState.findMany({ where: { enrollmentId: enrollment.id }, orderBy: { semester: 'asc' } }),
+      tx.semesterDecision.findMany({ where: { enrollmentId: enrollment.id }, orderBy: { semester: 'asc' } }),
+    ])
     const issues = assessHumanWaitingRecovery({
       admissionStatus: admission.status,
       studyModeChoice: admission.studyModeChoice,
@@ -184,6 +194,8 @@ export async function recoverHumanWaitingEnrollment(
         admissionId: admission.id, enrollmentId: enrollment.id,
         admissionEnrollmentLink: enrollment.admissionId,
         paymentIdsPreserved: admission.payments.map((payment) => payment.id),
+        semesterStatesPreserved: semesterStates,
+        semesterDecisionsPreserved: semesterDecisions,
         enrollmentCreatedAt: enrollment.createdAt,
       }
     }
@@ -229,16 +241,20 @@ export async function recoverHumanWaitingEnrollment(
         data: { admissionId: admission.id, userId, programId, reservedAt: now },
       })
     }
-    // Absolute dates minted by the wrongful activation must not survive:
-    // OPEN semester states and non-RAISED decisions are removed in the same
-    // transaction (RAISED/ready cases already blocked recovery above), so
-    // launch recomputes every window from academicStartedAt.
-    const staleStates = await tx.enrollmentSemesterState.deleteMany({
-      where: { enrollmentId: enrollment.id, status: 'OPEN' },
-    })
-    const staleDecisions = await tx.semesterDecision.deleteMany({
-      where: { enrollmentId: enrollment.id, status: { not: 'RAISED' } },
-    })
+    // No row is ever deleted (seq2135-2142): empty OPEN semester windows
+    // minted by the wrongful activation are SUSPENDED in place with every
+    // original date kept on the row and snapshotted in full in the audit;
+    // launch recomputes only those empty windows from academicStartedAt.
+    // Non-RAISED decisions (NONE/INTENT/WITHDRAWN) stay untouched as the
+    // student's preserved record; RAISED/DECIDED, closed states, results,
+    // approvals and extensions already blocked recovery above.
+    const suspendedStates = semesterStates.filter((state) => state.status === 'OPEN')
+    for (const state of suspendedStates) {
+      await tx.enrollmentSemesterState.update({
+        where: { id: state.id },
+        data: { status: 'SUSPENDED_WAITING' },
+      })
+    }
     await tx.auditLog.create({
       data: {
         actorId: input.actor.id,
@@ -254,8 +270,9 @@ export async function recoverHumanWaitingEnrollment(
           userId,
           admissionEnrollmentLink: 'Enrollment.admissionId',
           paymentIdsPreserved: admission.payments.map((payment) => payment.id),
-          staleSemesterStatesRemoved: staleStates.count,
-          staleDecisionsRemoved: staleDecisions.count,
+          suspendedSemesterStates: suspendedStates,
+          preservedSemesterStates: semesterStates,
+          preservedSemesterDecisions: semesterDecisions,
           enrollmentCreatedAt: enrollment.createdAt,
           previousAdmissionStatus: admission.status,
           previousEnrollmentStatus: enrollment.status,
@@ -298,7 +315,8 @@ async function readActivity(
 ): Promise<HumanWaitingRecoveryActivity> {
   const [unitExamAttempts, programExamAttempts, assignmentSubmissions, lectureAttendance,
     thesisSubmissions, certificates, cohortMemberships,
-    refundRequests, semesterApprovals, extensionRequests, raisedDecisions, readyGraduationRequests] = await Promise.all([
+    refundRequests, semesterApprovals, extensionRequests, raisedDecisions, decidedDecisions,
+    closedSemesterStates, semesterResults, readyGraduationRequests] = await Promise.all([
     tx.examAttempt.count({ where: { userId, exam: { unit: { programId } } } }),
     tx.programExamAttempt.count({ where: { userId, exam: { programId } } }),
     tx.assignmentSubmission.count({ where: { userId, assignment: { programId } } }),
@@ -310,11 +328,15 @@ async function readActivity(
     tx.semesterResultApproval.count({ where: { enrollmentId } }),
     tx.programExtensionRequest.count({ where: { enrollmentId } }),
     tx.semesterDecision.count({ where: { enrollmentId, status: 'RAISED' } }),
+    tx.semesterDecision.count({ where: { enrollmentId, status: 'DECIDED' } }),
+    tx.enrollmentSemesterState.count({ where: { enrollmentId, status: 'CLOSED' } }),
+    tx.enrollmentSemesterState.count({ where: { enrollmentId, OR: [{ result: { not: null } }, { approvedScore: { not: null } }, { closedAt: { not: null } }] } }),
     tx.graduationRequest.count({ where: { enrollmentId, OR: [{ ready: true }, { status: 'ISSUED' }] } }),
   ])
   return {
     unitExamAttempts, programExamAttempts, assignmentSubmissions, lectureAttendance,
     thesisSubmissions, certificates, cohortMemberships,
-    refundRequests, semesterApprovals, extensionRequests, raisedDecisions, readyGraduationRequests,
+    refundRequests, semesterApprovals, extensionRequests, raisedDecisions, decidedDecisions,
+    closedSemesterStates, semesterResults, readyGraduationRequests,
   }
 }

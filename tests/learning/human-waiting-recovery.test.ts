@@ -24,7 +24,7 @@ const clean: HumanWaitingRecoveryInput = {
   activity: {
     unitExamAttempts: 0, programExamAttempts: 0, assignmentSubmissions: 0,
     lectureAttendance: 0, thesisSubmissions: 0, certificates: 0, cohortMemberships: 0,
-    refundRequests: 0, semesterApprovals: 0, extensionRequests: 0, raisedDecisions: 0, readyGraduationRequests: 0,
+    refundRequests: 0, semesterApprovals: 0, extensionRequests: 0, raisedDecisions: 0, decidedDecisions: 0, closedSemesterStates: 0, semesterResults: 0, readyGraduationRequests: 0,
   },
 }
 
@@ -65,6 +65,13 @@ function fakeClient() {
       examReadiness: '[]', finalScore: null, certificateNo: null, createdAt: new Date('2026-12-24'), admissionId: null as string | null,
     },
     audits: [] as any[], notifications: [] as any[], waitingCreated: 0,
+    semesterStates: [
+      { id: 'st1', enrollmentId: 'enr1', semester: 1, status: 'OPEN', openedAt: new Date('2026-12-24'), submissionDeadline: new Date('2027-02-01'), nextSemesterStartsAt: new Date('2027-02-02'), closedAt: null, result: null, approvedScore: null, createdAt: new Date('2026-12-24'), updatedAt: new Date('2026-12-24') },
+      { id: 'st2', enrollmentId: 'enr1', semester: 2, status: 'OPEN', openedAt: new Date('2027-02-02'), submissionDeadline: new Date('2027-04-01'), nextSemesterStartsAt: null, closedAt: null, result: null, approvedScore: null, createdAt: new Date('2026-12-24'), updatedAt: new Date('2026-12-24') },
+    ] as any[],
+    semesterDecisions: [
+      { id: 'dec1', enrollmentId: 'enr1', semester: 1, intent: 'CONTINUE', status: 'INTENT', raiseSource: null, intentAt: new Date('2026-12-24'), raisedAt: null, withdrawnAt: null, decidedAt: null, scoreAtIntent: null, scoreAtRaise: null, createdAt: new Date('2026-12-24'), updatedAt: new Date('2026-12-24') },
+    ] as any[],
   }
   const tx: any = {
     $queryRaw: async () => [{ id: 'adm1' }],
@@ -88,9 +95,17 @@ function fakeClient() {
     learningCohortRefundRequest: { count: async () => 0 },
     semesterResultApproval: { count: async () => 0 },
     programExtensionRequest: { count: async () => 0 },
-    semesterDecision: { count: async () => 0, deleteMany: async () => ({ count: 0 }) },
+    semesterDecision: {
+      count: async ({ where }: any) => state.semesterDecisions.filter((d) => d.status === where.status).length,
+      findMany: async () => state.semesterDecisions,
+    },
     graduationRequest: { count: async () => 0 },
-    enrollmentSemesterState: { deleteMany: async () => ({ count: 0 }) },
+    enrollmentSemesterState: {
+      count: async ({ where }: any) => state.semesterStates.filter((st) =>
+        where.status ? st.status === where.status : (st.result !== null || st.approvedScore !== null || st.closedAt !== null)).length,
+      findMany: async () => state.semesterStates,
+      update: async ({ where, data }: any) => Object.assign(state.semesterStates.find((st) => st.id === where.id), data),
+    },
     learningWaitingRegistration: {
       create: async ({ data }: any) => {
         state.waitingCreated++
@@ -221,4 +236,32 @@ test('lock-not-available retries whole transaction bounded, exhaustion is explic
   await expect(recoverHumanWaitingEnrollment(locked, {
     admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'اختار الدراسة البشرية وفُعّل خطأ قبل الدفعة',
   })).rejects.toMatchObject({ status: 409, issues: ['RECOVERY_LOCK_UNAVAILABLE'] })
+})
+
+test('recovery preserves every original row: windows suspended, decisions untouched, full audit snapshot', async () => {
+  const { state, client } = fakeClient()
+  const statesBefore = JSON.parse(JSON.stringify(state.semesterStates))
+  const decisionsBefore = JSON.parse(JSON.stringify(state.semesterDecisions))
+  await recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'اختار الدراسة البشرية وفُعّل خطأ قبل تجهيز الدفعة',
+  })
+  // No row deleted: same ids, same original dates, only status suspended.
+  expect(state.semesterStates.map((st) => st.id)).toEqual(['st1', 'st2'])
+  expect(state.semesterStates.every((st) => st.status === 'SUSPENDED_WAITING')).toBe(true)
+  expect(JSON.parse(JSON.stringify(state.semesterStates.map(({ status, ...rest }) => rest))))
+    .toEqual(statesBefore.map(({ status, ...rest }: any) => rest))
+  expect(JSON.parse(JSON.stringify(state.semesterDecisions))).toEqual(decisionsBefore)
+  const details = JSON.parse(state.audits[0].details)
+  expect(details.suspendedSemesterStates.map((st: any) => st.id)).toEqual(['st1', 'st2'])
+  expect(details.suspendedSemesterStates[0].submissionDeadline).toContain('2027-02-01')
+  expect(details.preservedSemesterDecisions).toHaveLength(1)
+  expect(details.preservedSemesterDecisions[0].intent).toBe('CONTINUE')
+  expect(details.staleSemesterStatesRemoved).toBeUndefined()
+  expect(details.staleDecisionsRemoved).toBeUndefined()
+})
+
+test('decided decision, closed state or semester result blocks recovery and launch recompute', () => {
+  expect(assessHumanWaitingRecovery({ ...clean, activity: { ...clean.activity, decidedDecisions: 1 } })).toContain('DECIDED_SEMESTER_DECISION_EXISTS')
+  expect(assessHumanWaitingRecovery({ ...clean, activity: { ...clean.activity, closedSemesterStates: 1 } })).toContain('CLOSED_SEMESTER_STATE_EXISTS')
+  expect(assessHumanWaitingRecovery({ ...clean, activity: { ...clean.activity, semesterResults: 1 } })).toContain('SEMESTER_RESULT_EXISTS')
 })

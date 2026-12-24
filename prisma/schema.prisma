@@ -3477,7 +3477,7 @@ model EnrollmentSemesterState {
   id                   String    @id @default(cuid())
   enrollmentId         String
   semester             Int
-  status               String    @default("OPEN") // OPEN | CLOSED
+  status               String    @default("OPEN") // OPEN | CLOSED | SUSPENDED_WAITING (recovered waiting, row preserved)
   openedAt             DateTime
   submissionDeadline   DateTime?
   nextSemesterStartsAt DateTime?
