@@ -552,6 +552,12 @@ export async function lockSemesterDecision(
   if (!client?.$executeRaw) return
   const key = `semester-decision:${enrollmentId}:${semester}`
   await client.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`
+  // seq2238: the enrollment row lock too, so recovery to WAITING (which
+  // locks admission -> enrollment, never this advisory) cannot interleave
+  // between the status re-check and the decision write.
+  if (client.$queryRaw) {
+    await client.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${enrollmentId} FOR UPDATE`
+  }
 }
 
 /** Runs a decision transition under the pair lock when the client is

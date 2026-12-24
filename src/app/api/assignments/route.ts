@@ -319,40 +319,61 @@ export async function POST(req: NextRequest) {
     const attachment = { fileName, mimeType, size, data: null, fileStorageProvider, fileStorageKey, fileUrl }
     let submission
     try {
-      if (existingSubmission) {
-        // A grader or another upload can finish after the original read.
-        // Advance the submitted version even for two writes in one millisecond.
-        const submittedAt = new Date(Math.max(Date.now(), existingSubmission.submittedAt.getTime() + 1))
-        submission = await db.assignmentSubmission.update({
-          where: { id: existingSubmission.id, status: existingSubmission.status, updatedAt: existingSubmission.updatedAt, submittedAt: existingSubmission.submittedAt },
-          data: { answerText: answerText || null, ...(fileName ? attachment : {}),
-            status: 'SUBMITTED', score: null, feedback: null, gradedAt: null, gradedBy: null, submittedAt },
+      // seq2238: the save itself runs under the enrollment row lock with
+      // a fresh status/archive re-check, so a recovery to WAITING that
+      // commits during the upload rejects here instead of being written
+      // over; the staged file is cleaned up on every rejection below.
+      const saved = await db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Enrollment" WHERE "id" = ${enrollment.id} FOR UPDATE`
+        const freshEnrollment = await tx.enrollment.findUnique({ where: { id: enrollment.id } })
+        if (!freshEnrollment || !['ACTIVE', 'COMPLETED'].includes(freshEnrollment.status)
+          || freshEnrollment.userId !== user.id || freshEnrollment.programId !== assignment.programId) {
+          return { state: 'enrollment-inactive' } as const
+        }
+        const current = await tx.programAssignment.findUnique({
+          where: { id: assignmentId }, include: { program: { select: submissionProgramSelect } },
         })
-      } else {
+        if (!current || current.status !== 'PUBLISHED' || current.programId !== assignment.programId) {
+          return { state: 'unpublished' } as const
+        }
+        if (enrollmentArchiveMode({ ...freshEnrollment, program: current.program })) {
+          return { state: 'archived' } as const
+        }
+        if (existingSubmission) {
+          // A grader or another upload can finish after the original read.
+          // Advance the submitted version even for two writes in one millisecond.
+          const submittedAt = new Date(Math.max(Date.now(), existingSubmission.submittedAt.getTime() + 1))
+          return { state: 'saved', submission: await tx.assignmentSubmission.update({
+            where: { id: existingSubmission.id, status: existingSubmission.status, updatedAt: existingSubmission.updatedAt, submittedAt: existingSubmission.submittedAt },
+            data: { answerText: answerText || null, ...(fileName ? attachment : {}),
+              status: 'SUBMITTED', score: null, feedback: null, gradedAt: null, gradedBy: null, submittedAt },
+          }) } as const
+        }
         // Upload may take time. Read publication, the current curriculum and
         // source audience together with the first write.
-        const first = await db.$transaction(async (tx) => {
-          const current = await tx.programAssignment.findUnique({
-            where: { id: assignmentId }, include: { program: { select: submissionProgramSelect } },
-          })
-          if (!current || current.status !== 'PUBLISHED' || current.programId !== assignment.programId) {
-            return { state: 'unpublished' } as const
-          }
-          if (!await visibleForFirstSubmission(tx, user.id, current)) return { state: 'source-withdrawn' } as const
-          return { state: 'saved', submission: await tx.assignmentSubmission.create({
-            data: { assignmentId, userId: user.id, answerText: answerText || null, ...attachment, status: 'SUBMITTED' },
-          }) } as const
-        }, { isolationLevel: 'Serializable' })
-        if (first.state !== 'saved') {
-          if (fileStorageKey) await deleteStoredFile(fileStorageKey).catch(() => false)
-          if (first.state === 'source-withdrawn') return unavailableAssignmentSource()
-          return NextResponse.json({ error: 'الواجب غير متاح للتسليم' }, { status: 404 })
+        if (!await visibleForFirstSubmission(tx, user.id, current)) return { state: 'source-withdrawn' } as const
+        return { state: 'saved', submission: await tx.assignmentSubmission.create({
+          data: { assignmentId, userId: user.id, answerText: answerText || null, ...attachment, status: 'SUBMITTED' },
+        }) } as const
+      }, { isolationLevel: 'Serializable' })
+      if (saved.state !== 'saved') {
+        if (fileStorageKey) await deleteStoredFile(fileStorageKey).catch(() => false)
+        if (saved.state === 'source-withdrawn') return unavailableAssignmentSource()
+        if (saved.state === 'enrollment-inactive') {
+          return NextResponse.json({ error: 'هذا التسجيل لا يقبل تسليم واجبات جديدة حاليًا', code: 'ENROLLMENT_NOT_ACTIVE' }, { status: 403 })
         }
-        submission = first.submission
+        if (saved.state === 'archived') {
+          return NextResponse.json({ error: 'هذا التسجيل مؤرشف ولا يقبل تسليم واجبات جديدة.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
+        }
+        return NextResponse.json({ error: 'الواجب غير متاح للتسليم' }, { status: 404 })
       }
+      submission = saved.submission
     } catch (error) {
       const code = prismaWriteCode(error)
-      if (code !== 'P2002' && code !== 'P2025' && code !== 'P2034') throw error
+      if (code !== 'P2002' && code !== 'P2025' && code !== 'P2034') {
+        if (fileStorageKey) await deleteStoredFile(fileStorageKey).catch(() => false)
+        throw error
+      }
       if (fileStorageKey) await deleteStoredFile(fileStorageKey).catch(() => false)
       return NextResponse.json({ error: submissionChangedMessage, code: 'SUBMISSION_CHANGED' }, { status: 409 })
     }

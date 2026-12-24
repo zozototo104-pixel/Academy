@@ -115,35 +115,43 @@ type SnapshotEnrollment = {
 // (when the same row turns ACTIVE), never while WAITING_HUMAN_COHORT.
 // An existing snapshot is not handed back either, so a stale freeze from a
 // wrongful activation cannot govern a waiting student's grades.
-async function isWaitingEnrollment(client: DbClient, enrollment: SnapshotEnrollment): Promise<boolean> {
-  // seq2210: re-check under the enrollment row lock before any snapshot;
-  // a stale caller-supplied status never governs, and read/lock errors
-  // propagate instead of being swallowed into a silent freeze.
-  if (typeof client?.$queryRaw === 'function') {
-    await client.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${enrollment.id} FOR UPDATE`
-  }
+//
+// seq2238: lock + status re-check + snapshot read/create run in ONE real
+// transaction. A root client opens it; a transaction client is used as-is.
+// FOR UPDATE is never issued on the global/autocommit client (where the
+// lock would evaporate instantly), and the common read path (active
+// enrollment, snapshot already frozen) takes no lock and writes nothing,
+// so read-only queue transactions keep working.
+async function readEnrollmentState(client: DbClient, enrollment: SnapshotEnrollment) {
   const findUnique = (client as any)?.enrollment?.findUnique
-  if (!findUnique) return enrollment.status === 'WAITING_HUMAN_COHORT'
+  if (!findUnique) return { status: enrollment.status ?? null, academicStartedAt: enrollment.academicStartedAt }
   const row = await findUnique.call((client as any).enrollment, {
     where: { id: enrollment.id }, select: { status: true, academicStartedAt: true },
   })
   if (!row) throw new Error('ENROLLMENT_NOT_FOUND_FOR_RULES_SNAPSHOT')
   enrollment.status = row.status
   enrollment.academicStartedAt = row.academicStartedAt ?? enrollment.academicStartedAt
-  return row.status === 'WAITING_HUMAN_COHORT'
+  return row
 }
 
-export async function captureEnrollmentSnapshot(
-  client: DbClient,
+async function captureInTransaction(
+  tx: DbClient,
   enrollment: SnapshotEnrollment,
   basis: 'ENROLLMENT' | 'BACKFILL',
 ): Promise<EnrollmentSnapshot | null> {
-  const store = (client as any)?.enrollmentRulesSnapshot
+  const store = (tx as any)?.enrollmentRulesSnapshot
   if (!store?.findUnique || !store?.create) return null
-  if (await isWaitingEnrollment(client, enrollment)) return null
-  const existing = await readEnrollmentSnapshot(client, enrollment.id)
+  // Lock first, then re-read status/snapshot under it: a concurrent
+  // recovery to WAITING either commits before the lock (seen here) or
+  // waits for this transaction, never interleaves with the freeze.
+  if (typeof tx?.$queryRaw === 'function') {
+    await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${enrollment.id} FOR UPDATE`
+  }
+  const state = await readEnrollmentState(tx, enrollment)
+  if (state.status === 'WAITING_HUMAN_COHORT') return null
+  const existing = await readEnrollmentSnapshot(tx, enrollment.id)
   if (existing) return existing
-  const program = await client.program.findUnique({
+  const program = await tx.program.findUnique({
     where: { id: enrollment.programId },
     select: { category: true, admissionRules: true, semestersCount: true },
   })
@@ -170,18 +178,34 @@ export async function captureEnrollmentSnapshot(
     // Only a concurrent-create unique race re-reads the winner; every
     // other failure propagates (seq2210, no swallowed snapshot errors).
     if (error?.code !== 'P2002') throw error
-    const winner = await readEnrollmentSnapshot(client, enrollment.id)
+    const winner = await readEnrollmentSnapshot(tx, enrollment.id)
     if (!winner) throw error
     return winner
   }
+}
+
+export async function captureEnrollmentSnapshot(
+  client: DbClient,
+  enrollment: SnapshotEnrollment,
+  basis: 'ENROLLMENT' | 'BACKFILL',
+): Promise<EnrollmentSnapshot | null> {
+  const store = (client as any)?.enrollmentRulesSnapshot
+  if (!store?.findUnique || !store?.create) return null
+  // Lock-free fast path: waiting never freezes; an already-frozen active
+  // enrollment returns its snapshot with no lock and no write.
+  const state = await readEnrollmentState(client, enrollment)
+  if (state.status === 'WAITING_HUMAN_COHORT') return null
+  const existing = await readEnrollmentSnapshot(client, enrollment.id)
+  if (existing) return existing
+  if (typeof client?.$transaction === 'function') {
+    return client.$transaction((tx: DbClient) => captureInTransaction(tx, enrollment, basis))
+  }
+  return captureInTransaction(client, enrollment, basis)
 }
 
 export async function ensureEnrollmentSnapshot(
   client: DbClient,
   enrollment: SnapshotEnrollment,
 ): Promise<EnrollmentSnapshot | null> {
-  if (await isWaitingEnrollment(client, enrollment)) return null
-  const existing = await readEnrollmentSnapshot(client, enrollment.id)
-  if (existing) return existing
   return captureEnrollmentSnapshot(client, enrollment, 'BACKFILL')
 }

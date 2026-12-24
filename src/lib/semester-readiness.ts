@@ -185,20 +185,27 @@ export async function markSemesterReady(userId: string, programId: string, semes
   if (semester === 2 && !(await hasPassedFirstSemesterExam(userId, programId))) {
     throw new Error('SEM1_REQUIRED')
   }
-  const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId, programId } } })
-  if (!enrollment) throw new Error('ENROLLMENT_NOT_FOUND')
-  if (enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS) throw new Error('WAITING_HUMAN_COHORT')
-  const program = await db.program.findUnique({ where: { id: programId }, select: { semestersCount: true } })
-  if (!Number.isInteger(semester) || semester < 1 || (program?.semestersCount != null && semester > program.semestersCount)) {
-    throw new Error('INVALID_SEMESTER')
-  }
-  // Reject a corrupt or unactivated pin before writing a readiness marker.
-  if (enrollment.cohortCurriculumVersionId) await getAcademicCohortScope(db, userId, programId)
-  const ready = new Set(parseJsonArray(enrollment.examReadiness).map((x) => Number(x)).filter(Boolean))
-  ready.add(semester)
-  await db.enrollment.update({
-    where: { id: enrollment.id },
-    data: { examReadiness: JSON.stringify(Array.from(ready).sort((a, b) => a - b)) },
+  // seq2238: lock + re-check + marker write in one transaction, so a
+  // concurrent recovery to WAITING cannot be overwritten by readiness.
+  await db.$transaction(async (tx: any) => {
+    await tx.$queryRaw`SELECT "id" FROM "Enrollment"
+      WHERE "userId" = ${userId} AND "programId" = ${programId} FOR UPDATE`
+    const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId, programId } } })
+    if (!enrollment) throw new Error('ENROLLMENT_NOT_FOUND')
+    if (enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS) throw new Error('WAITING_HUMAN_COHORT')
+    const program = await tx.program.findUnique({ where: { id: programId }, select: { semestersCount: true } })
+    if (!Number.isInteger(semester) || semester < 1 || (program?.semestersCount != null && semester > program.semestersCount)) {
+      throw new Error('INVALID_SEMESTER')
+    }
+    // Reject a corrupt or unactivated pin before writing a readiness marker.
+    if (enrollment.cohortCurriculumVersionId) await getAcademicCohortScope(tx, userId, programId)
+    const ready = new Set(parseJsonArray(enrollment.examReadiness).map((x) => Number(x)).filter(Boolean))
+    ready.add(semester)
+    const marked = await tx.enrollment.updateMany({
+      where: { id: enrollment.id, status: enrollment.status },
+      data: { examReadiness: JSON.stringify(Array.from(ready).sort((a, b) => a - b)) },
+    })
+    if (marked.count !== 1) throw new Error('WAITING_HUMAN_COHORT')
   })
   return calculateSemesterReadiness(userId, programId, semester)
 }

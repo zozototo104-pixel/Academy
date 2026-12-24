@@ -2,10 +2,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
-import { cohortRefundBlockedUsers } from '@/lib/learning-cohort-refund-claims'
-import { finalizeAdmissionAfterSettlement } from '@/lib/settle-payment'
+import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
+import { activateSameWaitingEnrollmentForAi, finalizeAdmissionAfterSettlement, initializeAcademicEnrollment } from '@/lib/settle-payment'
 import { STUDENT_STUDY_MODES, studyModeLabelAr } from '@/lib/study-mode-choice'
-import { readLegacyStudyChoiceAdmissions } from '@/lib/learning-waiting-registration'
+import { readLegacyStudyChoiceAdmissions, waitingFinanceReady } from '@/lib/learning-waiting-registration'
+import { inferTotalTuition, TUITION_PAYMENT_SELECT } from '@/lib/tuition-installments'
 
 export const dynamic = 'force-dynamic'
 
@@ -151,6 +152,7 @@ export async function POST(req: NextRequest) {
               studyModeChoice: true,
               initialStudyModeChoice: true,
               studyModeSwitchedAt: true,
+              supervisorId: true,
               learningWaitingRegistration: {
                 select: {
                   admissionId: true,
@@ -181,6 +183,7 @@ export async function POST(req: NextRequest) {
               status: app.status,
               previousCohortId: null,
               shouldFinalize: app.status === 'AWAITING_TUITION',
+              activated: false,
             }
           }
 
@@ -329,13 +332,63 @@ export async function POST(req: NextRequest) {
             },
           })
 
+          // seq2238: switch CAS + audit + activation (enrollment CAS,
+          // thesis rebase, snapshot, window rebase) commit in this ONE
+          // transaction when finance is already ready; identity/choice
+          // were re-verified under the admission+enrollment locks above
+          // and again inside activateSameWaitingEnrollmentForAi.
+          let activated = false
+          let finalStatus = app.status
+          if (app.status === 'AWAITING_TUITION') {
+            const [payments, appeal, program] = await Promise.all([
+              tx.payment.findMany({ where: { admissionId: app.id }, select: TUITION_PAYMENT_SELECT }),
+              tx.tuitionInstallmentAppeal.findFirst({
+                where: { admissionId: app.id, status: { in: ['PENDING', 'APPROVED'] } },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                select: { status: true, approvedInitialAmount: true },
+              }),
+              tx.program.findUnique({ where: { id: app.programId }, select: { price: true } }),
+            ])
+            const refundedIds = await paidRefundClaimPaymentIds(tx, payments)
+            const financeReady = waitingFinanceReady(
+              projectWithoutPaidRefundClaims(payments, refundedIds),
+              inferTotalTuition(payments, program?.price ?? 0), appeal)
+            if (financeReady) {
+              if (sameWaitingEnrollment && existingEnrollment) {
+                const switchedEnrollment = await activateSameWaitingEnrollmentForAi(tx, existingEnrollment,
+                  { id: app.id, userId: actor.id, programId: app.programId })
+                if (!switchedEnrollment) {
+                  throw new SwitchError(
+                    'تعذر إثبات سجل الانتظار الأصلي لتفعيل الدراسة الذاتية؛ لم يتغير اختيارك.',
+                    409, 'WAITING_EVIDENCE_INCOMPLETE')
+                }
+              } else {
+                const created = await tx.enrollment.create({
+                  data: { userId: actor.id, programId: app.programId, admissionId: app.id,
+                    status: 'ACTIVE', studyMode: STUDENT_STUDY_MODES.AI_SELF_STUDY, legacyBookAccess: true },
+                })
+                await initializeAcademicEnrollment(tx, created)
+              }
+              finalStatus = app.supervisorId ? 'THESIS' : 'SUPERVISOR_ASSIGNED'
+              const moved = await tx.admissionApplication.updateMany({
+                where: { id: app.id, userId: actor.id, status: 'AWAITING_TUITION',
+                  studyModeChoice: STUDENT_STUDY_MODES.AI_SELF_STUDY },
+                data: { status: finalStatus },
+              })
+              if (moved.count !== 1) {
+                throw new SwitchError('تغيرت حالة الطلب بالتزامن؛ حدّث الصفحة.', 409, 'ADMISSION_STATE_CONFLICT')
+              }
+              activated = true
+            }
+          }
           return {
             alreadySwitched: false,
             admissionId: app.id,
             programId: app.programId,
-            status: app.status,
+            status: finalStatus,
             previousCohortId,
-            shouldFinalize: app.status === 'AWAITING_TUITION',
+            shouldFinalize: app.status === 'AWAITING_TUITION' && !activated,
+            activated,
           }
         }, { isolationLevel: 'Serializable' })
         break

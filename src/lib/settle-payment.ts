@@ -127,7 +127,7 @@ type FinalizeAdmissionAfterSettlementOptions = {
 // the progression gate uses its provenance even when a program has no
 // configured semester windows. Never silently treat a failed write as a
 // grandfathered legacy enrollment; payment settlement can retry its effects.
-async function initializeAcademicEnrollment(tx: any, enrollment: {
+export async function initializeAcademicEnrollment(tx: any, enrollment: {
   id: string; userId: string; programId: string; createdAt: Date | string; academicStartedAt: Date | string | null; extensionDays?: number | null
 }) {
   const snapshot = await captureEnrollmentSnapshot(tx, enrollment, 'ENROLLMENT')
@@ -211,16 +211,34 @@ async function writeActivationStatusOnly(tx: any, app: { id: string; status?: st
 // Free pre-launch switch keeps the SAME enrollment row (seq2210/2213
 // contract): activation writes academicStartedAt with NO cohort only on
 // exact FK + original recovery audit + STUDY_MODE_SWITCHED_TO_AI audit +
-// identity + AI choice + released/absent waiting row, as a one-time CAS
-// under the enrollment lock. Thesis deadline rebases from the original
-// approved duration; suspended windows rebase in initializeAcademicEnrollment.
-async function activateSameWaitingEnrollmentForAi(tx: any, existing: any, app: any) {
+// identity + AI choice + released/absent waiting row, as a one-time CAS.
+// seq2238: re-read, evidence, CAS, thesis-deadline rebase, rules snapshot
+// and semester-window rebase all run inside ONE transaction — a root
+// client opens it, a transaction client (free switch) is used as-is, and
+// FOR UPDATE is never issued on the global/autocommit client.
+export async function activateSameWaitingEnrollmentForAi(client: any, existing: any, app: any) {
   if (!existing || existing.status !== WAITING_HUMAN_ENROLLMENT_STATUS) return null
-  if (app.studyModeChoice !== 'AI_SELF_STUDY' || existing.admissionId !== app.id) return null
+  if (typeof client?.$transaction === 'function') {
+    return client.$transaction((tx: any) => activateSameWaitingEnrollmentForAiTx(tx, existing, app))
+  }
+  return activateSameWaitingEnrollmentForAiTx(client, existing, app)
+}
+
+async function activateSameWaitingEnrollmentForAiTx(tx: any, existing: any, app: any) {
+  // Lock order matches the free switch and recovery: admission, then
+  // enrollment. Identity and choice are re-read under those locks; the
+  // caller's stale copies never govern.
   if (typeof tx.$queryRaw === 'function') {
+    await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${app.id} FOR UPDATE`
     await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${existing.id} FOR UPDATE`
   }
-  const fresh = await tx.enrollment.findUnique({ where: { id: existing.id } })
+  const [freshApp, fresh] = await Promise.all([
+    tx.admissionApplication.findUnique({ where: { id: app.id },
+      select: { id: true, userId: true, programId: true, status: true, studyModeChoice: true, thesisDeadline: true } }),
+    tx.enrollment.findUnique({ where: { id: existing.id } }),
+  ])
+  if (!freshApp || freshApp.userId !== app.userId || freshApp.programId !== app.programId
+    || freshApp.studyModeChoice !== 'AI_SELF_STUDY') return null
   if (!fresh || fresh.status !== WAITING_HUMAN_ENROLLMENT_STATUS || fresh.admissionId !== app.id
     || fresh.userId !== app.userId || fresh.programId !== app.programId || fresh.academicStartedAt) return null
   const [waiting, audits] = await Promise.all([
@@ -250,20 +268,25 @@ async function activateSameWaitingEnrollmentForAi(tx: any, existing: any, app: a
     data: { status: 'ACTIVE', studyMode: 'AI_SELF_STUDY', academicStartedAt: now },
   })
   if (claimed.count !== 1) return null
-  if (!app.thesisDeadline && recovery.previousThesisDeadline && recovery.originalApprovedAt
+  if (!freshApp.thesisDeadline && recovery.previousThesisDeadline && recovery.originalApprovedAt
     && typeof recovery.thesisDurationMs === 'number' && recovery.thesisDurationMs > 0) {
     await tx.admissionApplication.updateMany({
       where: { id: app.id, thesisDeadline: null },
       data: { thesisDeadline: new Date(now.getTime() + recovery.thesisDurationMs) },
     })
   }
-  return tx.enrollment.findUnique({ where: { id: fresh.id } })
+  const activated = await tx.enrollment.findUnique({ where: { id: fresh.id } })
+  // Snapshot freeze + suspended-window rebase commit or roll back with
+  // the CAS above; a failure never leaves a half-activated enrollment.
+  await initializeAcademicEnrollment(tx, activated)
+  return activated
 }
 
-// seq2213 reserveDeferred coordination (learning-waiting-registration is
-// Hamoud's composing file, not edited here): explicit HUMAN is preserved
-// on plan absence or reserve error, and an approved deferred HUMAN/HYBRID
-// plan holds under MANUAL/DATE as well as MINIMUM, with a waiting row.
+// seq2241/2242 boundary: the canonical reserve (eligibility, audit,
+// notice, MANUAL/DATE gate) lives in Hamoud's learning-waiting-registration
+// layer. Here we only consume its result: NO direct waiting-row creation,
+// and an explicit HUMAN choice never activates study when reserve fails
+// or declines — the admission stays held pre-launch instead.
 async function reserveOrHoldExplicitHuman(tx: any, app: any, userId: string, programId: string): Promise<boolean> {
   const explicitHuman = app.studyModeChoice === 'HUMAN_LECTURER'
   let waiting = false
@@ -275,25 +298,15 @@ async function reserveOrHoldExplicitHuman(tx: any, app: any, userId: string, pro
     return true
   }
   if (!explicitHuman) return waiting
-  const [plan, row, prior] = await Promise.all([
-    tx.programLearningPlan.findUnique({ where: { programId },
-      select: { teachingMode: true, startPolicy: true, status: true, deferredEnrollmentEnabled: true } }),
-    tx.learningWaitingRegistration.findUnique({ where: { admissionId: app.id },
-      select: { userId: true, programId: true, activatedAt: true, releasedAt: true } }),
-    tx.enrollment.findUnique({ where: { userId_programId: { userId, programId } },
-      select: { status: true, admissionId: true } }),
-  ])
-  if (prior && prior.status === 'ACTIVE' && prior.admissionId === app.id) return waiting
-  if (!waiting) return true
-  if (plan?.status === 'APPROVED' && plan.deferredEnrollmentEnabled
-    && ['HUMAN_LED', 'HYBRID'].includes(plan.teachingMode) && !row) {
-    try {
-      await tx.learningWaitingRegistration.create({ data: { admissionId: app.id, userId, programId } })
-    } catch (error: any) {
-      if (error?.code !== 'P2002') throw error
-    }
-  }
-  return true
+  if (waiting) return true
+  // Reserve declined: only an already-ACTIVE enrollment officially linked
+  // to this exact admission may proceed (settlement re-entry); every
+  // other explicit-human case is held, never activated on payment alone.
+  const prior = await tx.enrollment.findUnique({
+    where: { userId_programId: { userId, programId } },
+    select: { status: true, admissionId: true },
+  })
+  return !(prior && prior.status === 'ACTIVE' && prior.admissionId === app.id)
 }
 
 export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: string, opts: FinalizeAdmissionAfterSettlementOptions = { source: 'PAYMENT' }) {

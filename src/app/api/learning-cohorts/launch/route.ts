@@ -139,6 +139,23 @@ export async function POST(req:NextRequest){
           if(prior.certificateNo)activityIssues.push('CERTIFICATE_EXISTS')
         }
         if(activityIssues.length)throw new LaunchError('يوجد أثر أكاديمي سابق يمنع إطلاق الانتظار',409,activityIssues)
+        // seq2238: a partial WAITING row without the ORIGINAL ACTIVE
+        // recovery audit (exact identity) is never launch-ready, whatever
+        // its thesis deadline says; verified here before any write.
+        let originalRecovery:any=null
+        if(prior){
+          const audits=await tx.auditLog.findMany({where:{action:'LEARNING_HUMAN_WAITING_RECOVERED',entity:'AdmissionApplication',entityId:row.admissionId},orderBy:[{createdAt:'asc'},{id:'asc'}],select:{details:true}})
+          for(const audit of audits){
+            let d:any
+            try{d=JSON.parse(audit.details??'')}catch{continue}
+            if(d?.previousEnrollmentStatus==='ACTIVE'){originalRecovery=d;break}
+          }
+          const identity=originalRecovery?.linkIdentity
+          if(!originalRecovery||originalRecovery.admissionId!==row.admissionId||originalRecovery.enrollmentId!==prior.id
+            ||identity?.admissionId!==row.admissionId||identity?.enrollmentId!==prior.id
+            ||identity?.userId!==row.userId||identity?.programId!==row.programId)
+            throw new LaunchError('تسجيل انتظار جزئي بلا تدقيق استرداد أصلي مطابق لا يُطلق',409,['PARTIAL_WAITING_WITHOUT_ORIGINAL_RECOVERY_AUDIT'])
+        }
         // CAS: the recovered row must still be exactly the verified waiting
         // row at write time; count!==1 refuses instead of overwriting.
         let enrollment
@@ -179,19 +196,8 @@ export async function POST(req:NextRequest){
           // seq2210: read the ORIGINAL ACTIVE->WAITING recovery audit, never
           // a later partial-completion audit; missing/defective evidence is
           // an explicit refusal, and a missing audit never equals null.
-          const audits=await tx.auditLog.findMany({where:{action:'LEARNING_HUMAN_WAITING_RECOVERED',entity:'AdmissionApplication',entityId:row.admissionId},orderBy:[{createdAt:'asc'},{id:'asc'}],select:{details:true}})
-          let original:any=null
-          for(const audit of audits){
-            let d:any
-            try{d=JSON.parse(audit.details??'')}catch{continue}
-            if(d?.previousEnrollmentStatus==='ACTIVE'){original=d;break}
-          }
+          const original=originalRecovery
           if(!original)throw new LaunchError('تعذر إثبات مدة البحث الأصلية المعتمدة: لا تدقيق استرداد أصلي',409)
-          const identity=original.linkIdentity
-          if(original.admissionId!==row.admissionId||original.enrollmentId!==prior.id
-            ||identity?.admissionId!==row.admissionId||identity?.enrollmentId!==prior.id
-            ||identity?.userId!==row.userId||identity?.programId!==row.programId)
-            throw new LaunchError('تعذر إثبات مدة البحث الأصلية المعتمدة: هوية الربط غير مطابقة',409)
           if(!('previousThesisDeadline' in original)||!('originalApprovedAt' in original)||!('thesisDurationMs' in original))
             throw new LaunchError('تعذر إثبات مدة البحث الأصلية المعتمدة: دليل ناقص',409)
           const previous=original.previousThesisDeadline

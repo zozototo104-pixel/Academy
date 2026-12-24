@@ -56,10 +56,12 @@ async function notifyPendingRecommendation(client: PrismaClient, id: string, now
     const responsible = cutoff && entry.actorId ? await tx.user.findFirst({
       where: { id: entry.actorId, role: 'SUPERVISOR', status: 'ACTIVE' }, select: { id: true, email: true },
     }) : null
-    const recipients = [
+    // One notice per person: a responsible supervisor who is also in the
+    // admin list (or a duplicated admin row) must never inflate the count.
+    const recipients = [...new Map([
       ...admins.map(admin => ({ id: admin.id, link: '/?view=admin&tab=certs' })),
       ...(responsible && !isAactTestEmail(responsible.email) ? [{ id: responsible.id, link: 'supervisor' }] : []),
-    ]
+    ].map(recipient => [recipient.id, recipient])).values()]
     const kind = cutoff ? followUpType : noticeType
     const title = cutoff ? 'تأخرت مراجعة توصية بنتيجة فصل' : 'توصية بنتيجة فصل تنتظر المراجعة'
     const body = `توصية بنتيجة الفصل ${recommendation.semester} ما زالت تنتظر المراجعة ضمن متابعة الفصول.`

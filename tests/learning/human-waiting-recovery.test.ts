@@ -84,6 +84,7 @@ function fakeClient() {
     $queryRaw: async () => [{ id: 'adm1' }],
     admissionApplication: {
       findUnique: async () => state.admission,
+      findFirst: async () => state.competingAdmission ?? null,
       update: async ({ data }: any) => Object.assign(state.admission, data),
     },
     enrollment: {

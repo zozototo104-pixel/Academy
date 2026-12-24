@@ -234,7 +234,7 @@ export async function GET(req: NextRequest) {
       delete (cohort as { waitingHistory?: unknown }).waitingHistory
       const activeMembers = allMembers.filter(m => m.releasedAt === null)
       const releasedMembers = isAdmin
-        ? allMembers.filter(m => m.releasedAt !== null).map(m => ({ enrollmentId: m.enrollmentId, name: m.enrollment.user.name, releasedAt: m.releasedAt, canRequestRefund: notYetStudying(m.enrollment.status) || (row.activatedAt === null && exactHeldWaiting(m.enrollment, m.enrollment.admissionId)) }))
+        ? allMembers.filter(m => m.releasedAt !== null).map(m => ({ enrollmentId: m.enrollmentId, name: m.enrollment.user.name, releasedAt: m.releasedAt, canRequestRefund: notYetStudying(m.enrollment.status) || (row.activatedAt === null && exactHeldWaiting(m.enrollment, row.waitingRegistrations.find(w => w.userId === m.enrollment.userId)?.admissionId)) }))
         : undefined
       const releasedWaiting = isAdmin
         ? (waitingHistoryRows ?? [])
@@ -244,7 +244,7 @@ export async function GET(req: NextRequest) {
       return {
         amendments: amendments.filter(a => !a.lecturerId), pendingLecturerProposal: amendments.some(a => a.lecturerId && a.status === 'PENDING'),
         ...cohort, stalePlan: cohort.planRevision !== plan.revision || plan.status !== 'APPROVED',
-        members: activeMembers.map(m => ({ enrollmentId: m.enrollmentId, name: m.enrollment.user.name, ...(isAdmin ? { canRequestRefund: notYetStudying(m.enrollment.status) || (row.activatedAt === null && exactHeldWaiting(m.enrollment, m.enrollment.admissionId)) } : {}), eligible: !blockedMembers.has(m.enrollment.userId) && !paidBlockedMembers.has(m.enrollmentId) && eligibleCohortRegistration(m.enrollment, programId, now) })),
+        members: activeMembers.map(m => ({ enrollmentId: m.enrollmentId, name: m.enrollment.user.name, ...(isAdmin ? { canRequestRefund: notYetStudying(m.enrollment.status) || (row.activatedAt === null && exactHeldWaiting(m.enrollment, row.waitingRegistrations.find(w => w.userId === m.enrollment.userId)?.admissionId)) } : {}), eligible: !blockedMembers.has(m.enrollment.userId) && !paidBlockedMembers.has(m.enrollmentId) && eligibleCohortRegistration(m.enrollment, programId, now) })),
         eligibleCount: activeMembers.filter(m => !blockedMembers.has(m.enrollment.userId) && !paidBlockedMembers.has(m.enrollmentId) && eligibleCohortRegistration(m.enrollment, programId, now)).length,
         waiting: waitingRegistrations.map(w => ({ admissionId: w.admissionId, name: w.user.name, ...(isAdmin ? { canRequestRefund: !startedWaitingUsers.has(w.userId) } : {}), eligible: eligibleWaiting.has(w.admissionId) })),
         ...(isAdmin ? { releasedMembers, releasedWaiting, refundRequests: refundRequests ?? [],
@@ -756,7 +756,7 @@ export async function PATCH(req: NextRequest) {
         if (input.admissionId) {
           const waitingRecord = await tx.learningWaitingRegistration.findFirst({
             where: { admissionId: input.admissionId, programId: cohort.programId },
-            select: { admissionId: true, userId: true, cohortId: true, activatedAt: true },
+            select: { admissionId: true, userId: true, cohortId: true, activatedAt: true, releasedAt: true },
           })
           if (!waitingRecord) throw new CohortError('حجز الانتظار غير مرتبط بهذه الدفعة', 404)
           if (waitingRecord.activatedAt) throw new CohortError('بدأت الدراسة لهذا التسجيل؛ لا يوجد استرداد بعد بدء الدراسة', 409)
@@ -776,12 +776,21 @@ export async function PATCH(req: NextRequest) {
             && exactHeldWaiting(enrollments[0], waitingRecord.admissionId)
           if (enrollments.length && !exactHeld) throw new CohortError(refundAfterStudyError, 409)
           if (exactHeld) resolvedEnrollmentId = enrollments[0].id
+          // seq2255/2261: refund-path financial READ only, after historical
+          // cohort link + owner/admission + no-activation verification
+          // above. allowReleasedWaiting grants no payout/launch/transfer
+          // authority; the FK is compared with the official waiting
+          // record and the finance result, never with itself.
           const admissionFinance = await readAdmissionFinance(tx, {
             admissionId: waitingRecord.admissionId,
             userId: waitingRecord.userId,
             programId: cohort.programId,
-          })
+            expectedEnrollmentId: resolvedEnrollmentId,
+            allowReleasedWaiting: true,
+          } as Parameters<typeof readAdmissionFinance>[1])
           if (!admissionFinance) throw new CohortError('طلب القبول غير موجود', 404)
+          if (admissionFinance.admissionId !== waitingRecord.admissionId)
+            throw new CohortError(refundAfterStudyError, 409)
           targetUserId = waitingRecord.userId
           resolvedAdmissionId = waitingRecord.admissionId
           finance = admissionFinance
@@ -790,35 +799,59 @@ export async function PATCH(req: NextRequest) {
           const memberEnrollment = await tx.enrollment.findUnique({ where: { id: enrollmentId }, select: { id: true, userId: true, programId: true, status: true, admissionId: true, academicStartedAt: true } })
           if (!memberEnrollment || memberEnrollment.programId !== cohort.programId) throw new CohortError('التسجيل غير موجود', 404)
           const memberRecord = await tx.learningCohortMember.findFirst({ where: { cohortId: cohort.id, enrollmentId: memberEnrollment.id }, select: { id: true } })
-          const waitingRecord = memberRecord
-            ? null
-            : await tx.learningWaitingRegistration.findFirst({
-                where: {
-                  userId: memberEnrollment.userId,
-                  programId: cohort.programId,
-                  activatedAt: null,
-                  OR: [
-                    { cohortId: cohort.id },
-                    { cohortHistory: { some: { cohortId: cohort.id } } },
-                  ],
-                },
-                select: { admissionId: true },
-              })
+          // seq2251: the official admission comes from the waiting record
+          // (or finance below), never from the enrollment's own FK —
+          // exactHeldWaiting(enrollment, enrollment.admissionId) would be
+          // circular and would bless a foreign-FK member.
+          const waitingRecord = await tx.learningWaitingRegistration.findFirst({
+            where: {
+              userId: memberEnrollment.userId,
+              programId: cohort.programId,
+              activatedAt: null,
+              OR: [
+                { cohortId: cohort.id },
+                { cohortHistory: { some: { cohortId: cohort.id } } },
+              ],
+            },
+            select: { admissionId: true, userId: true, programId: true, cohortId: true, activatedAt: true, releasedAt: true },
+          })
           if (!memberRecord && !waitingRecord) throw new CohortError('التسجيل غير مرتبط بهذه الدفعة', 404)
+          if (memberEnrollment.status === 'WAITING_HUMAN_COHORT'
+            && !(cohort.activatedAt === null && waitingRecord
+              && exactHeldWaiting(memberEnrollment, waitingRecord.admissionId)))
+            throw new CohortError(refundAfterStudyError, 409)
           if (!notYetStudying(memberEnrollment.status)
-            && !(cohort.activatedAt === null && exactHeldWaiting(memberEnrollment, memberEnrollment.admissionId)
-              && (waitingRecord ? waitingRecord.admissionId === memberEnrollment.admissionId : Boolean(memberRecord))))
+            && memberEnrollment.status !== 'WAITING_HUMAN_COHORT')
             throw new CohortError(refundAfterStudyError, 409)
           targetUserId = memberEnrollment.userId
           resolvedEnrollmentId = memberEnrollment.id
           if (waitingRecord) {
-            const waitingFinance = await readAdmissionFinance(tx, { admissionId: waitingRecord.admissionId, userId: memberEnrollment.userId, programId: cohort.programId })
+            // Verified above: historical/current cohort link, owner and
+            // program match, waiting never activated, exact FK held.
+            if (waitingRecord.userId !== memberEnrollment.userId
+              || waitingRecord.programId !== cohort.programId || waitingRecord.activatedAt)
+              throw new CohortError(refundAfterStudyError, 409)
+            const waitingFinance = await readAdmissionFinance(tx, {
+              admissionId: waitingRecord.admissionId, userId: memberEnrollment.userId,
+              programId: cohort.programId, expectedEnrollmentId: resolvedEnrollmentId,
+              allowReleasedWaiting: true,
+            } as Parameters<typeof readAdmissionFinance>[1])
             if (!waitingFinance) throw new CohortError('طلب القبول غير موجود', 404)
+            if (waitingFinance.admissionId !== waitingRecord.admissionId)
+              throw new CohortError(refundAfterStudyError, 409)
             finance = waitingFinance
             resolvedAdmissionId = waitingRecord.admissionId
           } else {
-            finance = await readCohortMemberFinance(tx, { userId: memberEnrollment.userId, programId: memberEnrollment.programId, enrollmentId: memberEnrollment.id })
+            finance = await readCohortMemberFinance(tx, {
+              userId: memberEnrollment.userId, programId: memberEnrollment.programId,
+              enrollmentId: memberEnrollment.id,
+              // Refund read only, member + pre-launch verified above.
+              allowReleasedWaiting: cohort.activatedAt === null && Boolean(memberRecord),
+            } as Parameters<typeof readCohortMemberFinance>[1])
             resolvedAdmissionId = finance.admissionId
+            if (memberEnrollment.admissionId
+              && memberEnrollment.admissionId !== finance.admissionId)
+              throw new CohortError(refundAfterStudyError, 409)
           }
         }
 

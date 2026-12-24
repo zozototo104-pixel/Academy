@@ -273,6 +273,24 @@ export async function recoverHumanWaitingEnrollment(
     if (input.expectedEnrollmentId && input.expectedEnrollmentId !== enrollment.id) {
       issues.push('EXPECTED_ENROLLMENT_MISMATCH')
     }
+    // seq2238: before linking the FK, refuse when another admission of the
+    // same student/program carries a competing legacy/human claim — the
+    // link must never be guessed between two plausible owners.
+    if (!enrollment.admissionId) {
+      const competing = await tx.admissionApplication.findFirst({
+        where: {
+          userId, programId, id: { not: admission.id },
+          status: { in: ['AWAITING_TUITION', 'SUPERVISOR_ASSIGNED', 'THESIS', 'UNDER_REVIEW', 'AWAITING_FEE'] },
+          OR: [
+            { studyModeChoice: 'HUMAN_LECTURER' },
+            { deferredStudyProgramId: programId },
+            { learningWaitingRegistration: { is: { programId, activatedAt: null, releasedAt: null } } },
+          ],
+        },
+        select: { id: true },
+      })
+      if (competing) issues.push('COMPETING_LEGACY_ADMISSION_EXISTS')
+    }
     const waitingRow = effectiveWaitingRow
     if (waitingRow && (waitingRow.admissionId !== admission.id || waitingRow.userId !== userId
       || waitingRow.programId !== programId)) {

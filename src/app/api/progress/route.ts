@@ -510,6 +510,11 @@ export async function POST(req: NextRequest) {
     // Serialize completion with unit deletion and other completions.
     const completion = await db.$transaction(async tx => {
       await tx.$queryRaw`SELECT "id" FROM "Program" WHERE "id" = ${programId} FOR UPDATE`
+      // seq2238: lock the enrollment row itself before re-reading it, so a
+      // concurrent recovery to WAITING either commits first (seen below)
+      // or waits — completion can never write onto a waiting enrollment.
+      await tx.$queryRaw`SELECT "id" FROM "Enrollment"
+        WHERE "userId" = ${user.id} AND "programId" = ${programId} FOR UPDATE`
       const enrollment = await tx.enrollment.findUnique({
         include: { program: { select: studyPeriodFields } },
         where: { userId_programId: { userId: user.id, programId } },
