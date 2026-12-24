@@ -48,8 +48,16 @@ test('visitor service requirements survive an AI outage without becoming an empl
     assert.deepEqual(atReception.actions.map(a=>a.href),['/apply'])
     const lectureAtReception=await ask('reception','كيف أحضر محاضرتي؟')
     assert.equal(lectureAtReception.desk,'lecturer')
-    // Negation and other-person questions get no condition/navigation.
-    for(const question of ['ما بدي أعرف مين مشرفي','مين مشرف أخوي؟','مشرفي ولا مشرف غيري؟']){
+    // Own feminine form still gets the service desk and navigation.
+    const ownFeminine=await ask('reception','من مشرفتي؟')
+    assert.equal(ownFeminine.desk,'advisor')
+    assert.equal(ownFeminine.publicAccessCondition,'يظهر اسم المشرف بعد القبول والتعيين.')
+    assert.deepEqual(ownFeminine.actions.map(a=>a.href),['/apply'])
+    // Negation and other-person questions get no condition/navigation,
+    // feminine possessors and diacritic spellings included.
+    for(const question of ['ما بدي أعرف مين مشرفي','مين مشرف أخوي؟','مشرفي ولا مشرف غيري؟',
+      'مين مشرف أختي؟','مين محاضر زميلتي؟','مين مشرف صديقي؟','مين مشرف ابني؟',
+      'مُشرف أُختي مين؟','مشرفة أختي مين؟','أختي مين مشرفها؟','مشرفتي ولا مشرفة أختي؟']){
       const refused=await ask('reception',question)
       assert.equal(refused.publicAccessCondition,undefined,question)
       assert.equal(refused.desk,'reception',question)

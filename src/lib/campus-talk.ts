@@ -542,8 +542,8 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       answer:[step,...(offers.length ? offers.map(c=>c.title+' · '+c.detail) : ['لا يظهر برنامج مفتوح للتقديم.'])].join('\n'),
       actions:offers.length ? offers.map(c=>({label:c.title,href:c.href})) : [{label:'التواصل مع الأكاديمية',href:'/contact'}]}
   }
-  if (publicVisitor && /مشرفي|محاضرتي|كيف تعمل المحاضرات/.test(text) && topics.length<=1) {
-    const advisor = /مشرفي/.test(text)
+  if (publicVisitor && /مشرفي|مشرفتي|محاضرتي|كيف تعمل المحاضرات/.test(text) && topics.length<=1) {
+    const advisor = /مشرفي|مشرفتي/.test(text)
     const publicAccessCondition = advisor
       ? 'يظهر اسم المشرف بعد القبول والتعيين.'
       : 'تظهر محاضرات الدفعة بعد تفعيل الدراسة بمحاضر بشري.'

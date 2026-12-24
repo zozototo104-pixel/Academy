@@ -37,6 +37,15 @@ const refusalLead = /^(?:(?:و?(?:انا|احنا|نحن|اني|انني|طيب|
 export function campusIsRefusal(part:string):boolean {
   return refusalLead.test(normalize(part)) && !/^(?:مش عارف|مش فاهم|مش متاكد|مش قادر)/.test(normalize(part))
 }
+// Other-person supervisor/lecturer reference, masculine and feminine
+// possessors alike (مشرف أختي، محاضر زميلتي، مشرف صديقي، مشرف ابني),
+// matched on normalized text so hamza/diacritic/ة spellings cannot slip
+// past. Own forms (مشرفي، مشرفتي، محاضرتي) never match: the possessor
+// list and the ها/هم/كم suffixes name someone other than the asker.
+const otherPersonService = /(?:مشرف|مشرفه|محاضر|محاضره)\s+(?:غيري|غيره|غيرها|اخوي|اخويا|اخي|اخوك|اختي|اختك|اخواتي|زميلي|زميلتي|زميله|زميلها|زملايي|زميلاتي|صديقي|صديقتي|صديقه|صديقتها|اصدقايي|صديقاتي|ابني|ابنتي|بنتي|ابنه|ابنها|ابويا|ابي|امي|امه|امها|زوجتي|زوجي|مرتي|جوزي|طالب اخر|طالبه اخري|شخص اخر|طالب|طالبه|حدا تاني|واحد تاني|وحده تانيه)(?![\p{L}])|(?:مشرف|محاضر)(?:تها|تهم|تهن|ها|هم|هن|كم|كن)(?![\p{L}])/u
+export function campusIsOtherPersonServiceQuestion(question:string):boolean {
+  return otherPersonService.test(normalize(question).replace(/ى/g,'ي').replace(/ئ/g,'ي').replace(/ؤ/g,'و'))
+}
 const personal = /تبعي|بتاعي|الخاص بي|فتحتها|فتحت هال|رفعتها|قدمتها|المرفوع/
 const anaphora = /^(?:و?طيب )?(?:(?:شو|ايش|ايه) صار (?:فيها|فيه|عليها|عليه)|(?:وين|اين|فين) وصل(?:ت)?)[ ؟?!.]*$/
 // A quantity without a subject is not authority to choose a record.
