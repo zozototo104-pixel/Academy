@@ -23,6 +23,13 @@ test('campus phone without WebGL reaches both faculty services and returns to re
       },
     })
   })
+  // Keep the provider outage at the talk boundary: calling the absent
+  // fixture provider here would record a cooldown that later blocks the
+  // thesis processor in the same disposable journey database.
+  await page.route('**/api/campus/talk', route => route.fulfill({
+    status: 503, contentType: 'application/json',
+    body: JSON.stringify({ error: 'تعذّر صياغة الذكاء الآن. جرّب مرة ثانية بعد لحظة.' }),
+  }))
   await page.goto('/campus', { waitUntil: 'domcontentloaded' })
   const reception = page.getByRole('button', { name: /^مسؤولة الاستقبال/ })
   // Weak-device fallback is a usable office directory, not a dead scene:
