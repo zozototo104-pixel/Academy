@@ -194,8 +194,9 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
           })
           if(!holdForClarification)return false
         }
-        const priorEnrollment=await tx.enrollment.findUnique({where:{userId_programId:{userId,programId}},select:{status:true}})
+        const priorEnrollment=await tx.enrollment.findUnique({where:{userId_programId:{userId,programId}},select:{status:true,admissionId:true}})
         if(priorEnrollment&&priorEnrollment.status!==WAITING_HUMAN_ENROLLMENT_STATUS)return false
+        if(priorEnrollment&&priorEnrollment.admissionId!==admissionId)return false
         const plan=await tx.programLearningPlan.findUnique({where:{programId},include:{program:{select:{titleAr:true}}}})
         const app=holdForClarification
           ? (await eligibleClarificationAdmissions(tx,programId,[{admissionId,userId,programId}])).get(admissionId) ?? null

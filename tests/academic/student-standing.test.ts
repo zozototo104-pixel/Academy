@@ -67,7 +67,7 @@ describe('student standing brief', () => {
     const standing = await getSemesterStanding(fakeClient({}), {
       userId: 'u-stalled',
       programId: 'p1',
-      enrollment: { createdAt: CREATED, status: 'EXPIRED', extensionDays: 0 },
+      enrollment: { createdAt: CREATED, academicStartedAt: null, status: 'EXPIRED', extensionDays: 0 },
       program: PROGRAM,
       semester: 1,
       now: new Date('2026-11-08T00:00:00Z'),
@@ -117,7 +117,7 @@ describe('student standing brief', () => {
     }), {
       userId: 'u-active',
       programId: 'p1',
-      enrollment: { createdAt: CREATED, status: 'ACTIVE', extensionDays: 0 },
+      enrollment: { createdAt: CREATED, academicStartedAt: null, status: 'ACTIVE', extensionDays: 0 },
       program: PROGRAM,
       semester: 1,
       now: new Date('2026-08-20T00:00:00Z'),
@@ -140,7 +140,7 @@ describe('student standing brief', () => {
     const standing = await getSemesterStanding(fakeClient({}), {
       userId: 'u-stalled',
       programId: 'p1',
-      enrollment: { createdAt: CREATED, status: 'EXPIRED', extensionDays: 0 },
+      enrollment: { createdAt: CREATED, academicStartedAt: null, status: 'EXPIRED', extensionDays: 0 },
       program: PROGRAM,
       semester: 2,
       now: new Date('2026-11-08T00:00:00Z'),
@@ -166,7 +166,7 @@ describe('effective renewal standing', () => {
       },
       semesterResultApproval: { findUnique: async () => sealed ? { id: 'official' } : null },
     }
-    const args = { enrollmentId: 'enr-1', userId: 'u-stalled', programId: 'p1', enrollment: { createdAt: CREATED, status: 'ACTIVE', extensionDays: 0 }, program: PROGRAM, semester: 1, now }
+    const args = { enrollmentId: 'enr-1', userId: 'u-stalled', programId: 'p1', enrollment: { createdAt: CREATED, academicStartedAt: null, status: 'ACTIVE', extensionDays: 0 }, program: PROGRAM, semester: 1, now }
     const opened = await getSemesterStanding(client, args)
     expect(opened.semesterPeriod).toEqual({ endAt: grantEnd.toISOString(), ended: false })
     expect(opened.units.rows.every(r => r.windowEndAt === grantEnd.toISOString() && r.windowEnded === false)).toBe(true)

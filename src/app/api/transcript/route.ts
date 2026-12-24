@@ -46,11 +46,37 @@ export async function GET() {
     const scores: number[] = []
 
     for (const en of enrollments) {
-      const programAdmission = await db.admissionApplication.findFirst({
-        where: { OR: [{ userId: user.id }, { email: user.email }], programId: en.programId, status: { not: 'REJECTED' } },
-        orderBy: { createdAt: 'desc' },
-        select: { id: true, reference: true, status: true },
-      }).catch(() => null)
+      // Official FK first; legacy rows without it keep the old lookup rule.
+      const programAdmission = en.admissionId
+        ? await db.admissionApplication.findUnique({
+            where: { id: en.admissionId },
+            select: { id: true, reference: true, status: true },
+          }).catch(() => null)
+        : await db.admissionApplication.findFirst({
+            where: { OR: [{ userId: user.id }, { email: user.email }], programId: en.programId, status: { not: 'REJECTED' } },
+            orderBy: { createdAt: 'desc' },
+            select: { id: true, reference: true, status: true },
+          }).catch(() => null)
+      // Waiting for the human cohort: study has not started, so no grade is
+      // generated or frozen and no exam rows are counted for this program.
+      if (en.status === 'WAITING_HUMAN_COHORT') {
+        programs.push({
+          enrollmentId: en.id, programId: en.programId,
+          admissionReference: programAdmission?.reference || null,
+          admissionStatus: programAdmission?.status || null,
+          title: en.program.titleAr, titleEn: en.program.titleEn,
+          description: en.program.description, category: en.program.category,
+          hours: en.program.hours, unitsCount: en.program._count.units,
+          units: en.program.units, books: en.program.books,
+          assignments: en.program.assignments,
+          exams: en.program.programExams.map((e) => ({ title: e.title, semester: e.semester, status: e.status, questionCount: e._count.questions })),
+          academicProfile: academicProfileFromRules(en.program.admissionRules),
+          status: en.status, finalScore: null, gradebook: null,
+          certificateNo: en.certificateNo, enrolledAt: null,
+          completedUnits: 0, rows: [],
+        })
+        continue
+      }
 
       // اختبارات الوحدات: أفضل نتيجة لكل امتحان
       const unitExams = await db.exam.findMany({

@@ -83,8 +83,9 @@ export async function POST(req:NextRequest){
         // to waiting after a wrongful activation: reactivate it in place and
         // set academicStartedAt now (createdAt, the original registration
         // date, stays untouched for audit), so duration runs from launch.
-        const prior=await tx.enrollment.findUnique({where:{userId_programId:{userId:row.userId,programId:row.programId}},select:{id:true,status:true,admissionId:true}})
-        if(prior?.admissionId&&prior.admissionId!==row.admissionId)throw new LaunchError('التسجيل مرتبط بطلب التحاق آخر',409)
+        const prior=await tx.enrollment.findUnique({where:{userId_programId:{userId:row.userId,programId:row.programId}},select:{id:true,status:true,admissionId:true,academicStartedAt:true,renewedUntil:true,extensionDays:true,cohortCurriculumVersionId:true}})
+        if(prior&&prior.admissionId!==row.admissionId)throw new LaunchError('التسجيل غير مرتبط رسميًا بنفس طلب الالتحاق',409)
+        if(prior&&(prior.academicStartedAt||prior.renewedUntil||prior.extensionDays>0||prior.cohortCurriculumVersionId))throw new LaunchError('يوجد تاريخ أكاديمي أو تمديد أو منهج سابق يمنع إطلاق الانتظار المسترد',409)
         if(prior&&prior.status!=='WAITING_HUMAN_COHORT')throw new LaunchError('يوجد تسجيل قائم لهذا الطالب في البرنامج',409)
         const enrollment=prior
           ? await tx.enrollment.update({where:{id:prior.id},data:{status:'ACTIVE',studyMode:'HUMAN_LECTURER',admissionId:row.admissionId,cohortCurriculumVersionId:versionId,academicStartedAt:now,renewedUntil:null,extensionDays:0}})
@@ -102,7 +103,8 @@ export async function POST(req:NextRequest){
             tx.programExtensionRequest.count({where:{enrollmentId:prior.id}}),
           ])
           if(priorStates.some(st=>st.status==='CLOSED'||st.result!==null||st.approvedScore!==null||st.closedAt!==null)
-            ||priorDecisions.some(d=>d.status==='RAISED'||d.status==='DECIDED')
+            ||priorDecisions.some(d=>d.status!=='NONE')
+            ||priorStates.some(st=>st.status!=='OPEN'&&st.status!=='SUSPENDED_WAITING')
             ||priorApprovals>0||priorExtensions>0)
             throw new LaunchError('يوجد أثر أكاديمي سابق يمنع إعادة حساب نوافذ الإطلاق',409)
           const windows=getSemesterWindows(now,program,units)
@@ -124,8 +126,16 @@ export async function POST(req:NextRequest){
         // waiting interval from an existing thesis deadline.
         // Recovered waiting rows had their wrongful-activation thesis deadline
         // cleared; recompute the full frame from the official launch.
-        const recoveredDeadline=new Date(now);recoveredDeadline.setMonth(recoveredDeadline.getMonth()+6)
-        const deadline=app.thesisDeadline?new Date(app.thesisDeadline.getTime()+Math.max(0,now.getTime()-row.reservedAt.getTime())):(prior?recoveredDeadline:null)
+        // No fixed six months: a recovered row whose wrongful deadline was
+        // cleared gets the admin THESIS_MAX_MONTHS frame from launch, or
+        // stays null when the setting is absent/invalid.
+        let recoveredDeadline:Date|null=null
+        if(prior&&!app.thesisDeadline){
+          const setting=await tx.setting?.findUnique({where:{key:'THESIS_MAX_MONTHS'},select:{value:true}}).catch(()=>null)
+          const months=Number.parseInt(setting?.value??'',10)
+          if(Number.isFinite(months)&&months>0){recoveredDeadline=new Date(now);recoveredDeadline.setMonth(recoveredDeadline.getMonth()+months)}
+        }
+        const deadline=app.thesisDeadline?new Date(app.thesisDeadline.getTime()+Math.max(0,now.getTime()-row.reservedAt.getTime())):recoveredDeadline
         // التعبئة التلقائية (إصلاح الجذر): عند التفعيل يُكتب مشرف الخطة
         // المعتمدة مشرفًا فرديًا للطالب، فقط إن لم يكن له مشرف مسمّى ولا
         // قرار إداري سابق؛ مشرف الدفعة لا يُكتب أبدًا.

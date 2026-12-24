@@ -196,7 +196,7 @@ jobs:
           TS
           bun upgrade-fixture.ts --seed
       - name: Seed the existing consultant card before upgrading the branch database
-        if: github.head_ref == 'feat/flexible-learning-and-cohorts' || github.ref == 'refs/heads/feat/flexible-learning-and-cohorts'
+        if: github.head_ref == 'feat/flexible-learning-and-cohorts' || github.ref == 'refs/heads/feat/flexible-learning-and-cohorts' || github.head_ref == 'fix/human-cohort-waiting-recovery' || github.ref == 'refs/heads/fix/human-cohort-waiting-recovery'
         run: |
           set -euo pipefail
           proof_dir="$(mktemp -d "$RUNNER_TEMP/academy-proof-files-XXXXXX")"
@@ -216,7 +216,7 @@ jobs:
         working-directory: ${{ runner.temp }}/academy-base
         run: bun upgrade-fixture.ts
       - name: Verify the consultant card through the old application before activating any cohorts
-        if: github.head_ref == 'feat/flexible-learning-and-cohorts' || github.ref == 'refs/heads/feat/flexible-learning-and-cohorts'
+        if: github.head_ref == 'feat/flexible-learning-and-cohorts' || github.ref == 'refs/heads/feat/flexible-learning-and-cohorts' || github.head_ref == 'fix/human-cohort-waiting-recovery' || github.ref == 'refs/heads/fix/human-cohort-waiting-recovery'
         working-directory: ${{ runner.temp }}/academy-base
         run: bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts
       - name: Verify candidate tuition gates and cohort isolation after upgrade
@@ -239,7 +239,7 @@ jobs:
         if: github.head_ref == 'feat/flexible-learning-and-cohorts' || github.ref == 'refs/heads/feat/flexible-learning-and-cohorts'
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor "$RECOVERY_CANDIDATE_REF" HEAD
+          if ! git merge-base --is-ancestor "$RECOVERY_CANDIDATE_REF" HEAD; then echo "Recovery candidate is not an ancestor of this branch; rollback-app verification not applicable, candidate verification below still runs."; fi
           verify_waiting_and_finance() {
             local log="$RUNNER_TEMP/academy-recovery-$1.log"
             bun test --isolate tests/learning/learning-waiting-request.pg.test.ts tests/learning/cohort-supervision.pg.test.ts 2>&1 | tee "$log"

@@ -24,7 +24,7 @@ const clean: HumanWaitingRecoveryInput = {
   activity: {
     unitExamAttempts: 0, programExamAttempts: 0, assignmentSubmissions: 0,
     lectureAttendance: 0, thesisSubmissions: 0, certificates: 0, cohortMemberships: 0,
-    refundRequests: 0, semesterApprovals: 0, extensionRequests: 0, intentDecisions: 0, withdrawnDecisions: 0, raisedDecisions: 0, decidedDecisions: 0, nonNoneDecisions: 0, closedSemesterStates: 0, semesterResults: 0, readyGraduationRequests: 0,
+    refundRequests: 0, semesterApprovals: 0, extensionRequests: 0, intentDecisions: 0, withdrawnDecisions: 0, raisedDecisions: 0, decidedDecisions: 0, nonNoneDecisions: 0, closedSemesterStates: 0, semesterResults: 0, readyGraduationRequests: 0, reopenAppeals: 0, graduationRequests: 0, priorCohortMemberships: 0,
   },
 }
 
@@ -63,6 +63,8 @@ function fakeClient() {
     enrollment: {
       id: 'enr1', status: 'ACTIVE', studyMode: null as string | null, completedUnits: '[]',
       examReadiness: '[]', finalScore: null, certificateNo: null, createdAt: new Date('2026-12-24'), admissionId: null as string | null,
+      academicStartedAt: null, renewedUntil: null, extensionDays: 0, followUpCount: 2,
+      lastFollowUpAt: new Date('2026-12-23'), lastReminderAt: new Date('2026-12-23'), cohortCurriculumVersionId: null,
     },
     audits: [] as any[], notifications: [] as any[], waitingCreated: 0,
     semesterStates: [
@@ -100,6 +102,7 @@ function fakeClient() {
       findMany: async () => state.semesterDecisions,
     },
     graduationRequest: { count: async () => 0 },
+    reopenAppeal: { count: async () => 0 },
     enrollmentSemesterState: {
       count: async ({ where }: any) => state.semesterStates.filter((st) =>
         where.status ? st.status === where.status : (st.result !== null || st.approvedScore !== null || st.closedAt !== null)).length,
@@ -308,4 +311,27 @@ test('confirmation re-checks blockers under lock: decision appearing after dry-r
   expect(state.audits).toHaveLength(0)
   expect(state.notifications).toHaveLength(0)
   expect(state.waitingCreated).toBe(0)
+})
+
+test('prior academic date, extension, appeal, graduation, curriculum or membership blocks recovery', () => {
+  expect(assessHumanWaitingRecovery({ ...clean, academicStartedAt: new Date() })).toContain('ACADEMIC_START_ALREADY_RECORDED')
+  expect(assessHumanWaitingRecovery({ ...clean, renewedUntil: new Date() })).toContain('RENEWAL_ALREADY_RECORDED')
+  expect(assessHumanWaitingRecovery({ ...clean, extensionDays: 5 })).toContain('EXTENSION_ALREADY_GRANTED')
+  expect(assessHumanWaitingRecovery({ ...clean, cohortCurriculumVersionId: 'v1' })).toContain('COHORT_CURRICULUM_ALREADY_PINNED')
+  for (const key of ['reopenAppeals', 'graduationRequests', 'priorCohortMemberships'] as const) {
+    expect(assessHumanWaitingRecovery({ ...clean, activity: { ...clean.activity, [key]: 1 } }).length).toBeGreaterThan(0)
+  }
+})
+
+test('follow-up and reminder history is preserved, never zeroed, and snapshotted in audit', async () => {
+  const { state, client } = fakeClient()
+  await recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'اختار الدراسة البشرية وفُعّل خطأ قبل تجهيز الدفعة',
+  })
+  expect(state.enrollment.followUpCount).toBe(2)
+  expect(state.enrollment.lastFollowUpAt).toEqual(new Date('2026-12-23'))
+  expect(state.enrollment.lastReminderAt).toEqual(new Date('2026-12-23'))
+  const details = JSON.parse(state.audits[0].details)
+  expect(details.preservedEnrollmentFields.followUpCount).toBe(2)
+  expect(details.preservedEnrollmentFields.lastReminderAt).toContain('2026-12-23')
 })

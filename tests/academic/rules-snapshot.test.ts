@@ -34,7 +34,7 @@ function makeWorld(formula: typeof W1) {
   const client: any = {
     program: { findUnique: async () => ({ category: 'MASTERS', admissionRules: state.admissionRules, semestersCount: 2 }) },
     enrollment: {
-      findUnique: async () => ({ id: 'enr1', createdAt: new Date('2026-06-01T00:00:00Z'), status: 'ACTIVE', finalScore: null }),
+      findUnique: async () => ({ id: 'enr1', academicStartedAt: null, createdAt: new Date('2026-06-01T00:00:00Z'), status: 'ACTIVE', finalScore: null }),
     },
     enrollmentRulesSnapshot: {
       findUnique: async ({ where }: any) => state.snapshots.get(where.enrollmentId) ?? null,
@@ -71,7 +71,7 @@ function makeWorld(formula: typeof W1) {
   return { state, client }
 }
 
-const ENROLLMENT = { id: 'enr1', userId: 'u1', programId: 'p1', createdAt: new Date('2026-06-01T00:00:00Z') }
+const ENROLLMENT = { id: 'enr1', userId: 'u1', programId: 'p1', academicStartedAt: null, createdAt: new Date('2026-06-01T00:00:00Z') }
 
 describe('لقطة قواعد الالتحاق المجمّدة', () => {
   test('T1: تغيير أوزان البرنامج بعد الالتحاق لا يغيّر نتيجة الطالب التاريخية', async () => {

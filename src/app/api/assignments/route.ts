@@ -30,7 +30,7 @@ const ALLOWED_MIME = new Set([
 ])
 const ALLOWED_EXT = /\.(pdf|doc|docx|xls|xlsx|txt|png|jpe?g)$/i
 
-type AssignmentEnrollment = { createdAt: Date; extensionDays: number }
+type AssignmentEnrollment = { createdAt: Date; academicStartedAt: Date | null; extensionDays: number }
 type AssignmentUnit = { id: string; semester: number; order: number }
 
 const submissionProgramSelect = {

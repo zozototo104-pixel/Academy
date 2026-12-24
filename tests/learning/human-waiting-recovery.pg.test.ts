@@ -25,7 +25,8 @@ const reason = 'اختار الدراسة البشرية وفُعّل خطأ ق�
 
 beforeAll(async () => {
   if (!url) return
-  await db.user.create({ data: { id: userId, email: tag + '@example.com', password: 'x', name: 'طالب', role: 'STUDENT' } })
+  await db.user.create({ data: { id: actor.id, email: tag + '-admin@example.com', password: 'x', name: 'Admin', role: 'ADMIN', status: 'ACTIVE' } })
+  await db.user.create({ data: { id: userId, email: tag + '@example.com', password: 'x', name: 'طالب', role: 'STUDENT', status: 'ACTIVE' } })
   await db.program.create({ data: { id: programId, slug: tag, titleAr: 'دبلوم', description: 'x', category: 'DIPLOMA', price: 320 } })
   await db.admissionApplication.create({ data: {
     id: admissionId, reference: tag, fullName: 'طالب', email: tag + '@example.com', phone: '1',

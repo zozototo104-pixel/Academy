@@ -42,7 +42,7 @@ export function enrollmentArchiveMode(enrollment: StudyEnrollment, now = new Dat
   if (enrollment.status === 'EXPIRED') return 'EXPIRED'
   if (['ACTIVE', 'SUPERVISOR_ASSIGNED'].includes(enrollment.status)) {
     const end = enrollment.renewedUntil ? new Date(enrollment.renewedUntil)
-      : enrollment.createdAt && enrollment.program ? getEnrollmentDeadline(enrollmentAcademicStart(enrollment as {createdAt:Date|string;academicStartedAt:Date|string|null}), enrollment.program, enrollment.extensionDays ?? 0) : null
+      : enrollment.createdAt && enrollment.program ? getEnrollmentDeadline(enrollmentAcademicStart({ createdAt: enrollment.createdAt, academicStartedAt: enrollment.academicStartedAt }), enrollment.program, enrollment.extensionDays ?? 0) : null
     if (end && end <= now) return 'EXPIRED'
   }
   return null
@@ -54,6 +54,6 @@ export function canReadEnrollmentStudy(enrollment: { status: string }): boolean 
   return (STUDY_READ_ENROLLMENT_STATUSES as readonly string[]).includes(enrollment.status)
 }
 
-export function canModifyEnrollmentStudy(enrollment: { status: string; certificateNo?: string | null }): boolean {
+export function canModifyEnrollmentStudy(enrollment: StudyEnrollment): boolean {
   return !enrollmentArchiveMode(enrollment) && ['ACTIVE', 'COMPLETED'].includes(enrollment.status)
 }

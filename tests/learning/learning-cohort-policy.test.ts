@@ -6,7 +6,7 @@ const settings = { startPolicy: 'MINIMUM' as const, planRevision: 3, minimumStud
 const plan = { revision: 3, status: 'APPROVED', supervisorActive: true, programActive: true }
 describe('optional cohort planning policy', () => {
   test('counts active eligible registrations, not applications, expired or cross-program registrations', () => {
-    const registration = { programId: 'p', status: 'ACTIVE', user: { role: 'STUDENT', status: 'ACTIVE' }, createdAt: new Date('2026-12-01'), program: { category: 'DIPLOMA' } }
+    const registration = { programId: 'p', status: 'ACTIVE', user: { role: 'STUDENT', status: 'ACTIVE' }, createdAt: new Date('2026-12-01'), academicStartedAt: null, program: { category: 'DIPLOMA' } }
     expect(eligibleCohortRegistration(registration,'p',now)).toBe(true)
     expect(eligibleCohortRegistration(registration,'other',now)).toBe(false)
     expect(eligibleCohortRegistration({...registration,status:'PENDING_PAYMENT'},'p',now)).toBe(false)

@@ -13,6 +13,8 @@ type DryRun = {
   paymentIdsPreserved: string[]
   semesterStatesPreserved: unknown[]
   semesterDecisionsPreserved: unknown[]
+  alreadyWaiting?: boolean
+  enrollmentStatus?: string
 }
 
 export function HumanWaitingRecoveryPanel() {
@@ -57,7 +59,31 @@ export function HumanWaitingRecoveryPanel() {
         setDryRunFor('')
       }
     } catch {
-      setMessage('تعذر الاتصال؛ لم يتغير أي سجل')
+      // Unknown outcome: the request may have committed before the reply was
+      // lost. Inspect the SAME admission id with a dry-run instead of
+      // claiming nothing changed or blindly retrying the execution.
+      if (!dry) {
+        try {
+          const res = await fetch('/api/admin/enrollments/human-waiting-recovery', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ admissionId: admissionId.trim(), reason: reason.trim(), confirmHumanChoice: true, dryRun: true }),
+          })
+          const data = await res.json().catch(() => ({}))
+          if (res.ok && data.alreadyWaiting) {
+            setMessage('انقطع الرد، وبمعاينة نفس المعرف تبيّن أن الطالب أصبح بانتظار الدفعة؛ لم يتكرر أي أثر.')
+            setDryRun(null); setDryRunFor('')
+          } else if (res.ok) {
+            setDryRun(data); setDryRunFor(admissionId.trim())
+            setMessage('انقطع الرد، وبمعاينة نفس المعرف تبيّن أن التنفيذ لم يقع؛ راجع المعاينة قبل أي محاولة جديدة.')
+          } else {
+            setMessage('انقطع الرد وتعذرت معاينة نفس المعرف؛ النتيجة مجهولة، لا تعيد التنفيذ قبل التحقق.')
+          }
+        } catch {
+          setMessage('انقطع الرد وتعذرت معاينة نفس المعرف؛ النتيجة مجهولة، لا تعيد التنفيذ قبل التحقق.')
+        }
+      } else {
+        setMessage('تعذر الاتصال بالمعاينة؛ لم يتغير أي سجل')
+      }
     } finally {
       setBusy(false)
     }

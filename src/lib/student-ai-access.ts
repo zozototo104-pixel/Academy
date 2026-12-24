@@ -61,11 +61,14 @@ export async function getStudentAiSupervisorAccess(userId: string, programId?: s
 
   // Waiting for a human cohort: no academic AI fallback through the
   // admission, however supervision was configured before recovery.
-  const waiting = await db.enrollment.findFirst({
+  const waitingEnrollments = await db.enrollment.findMany({
     where: { userId, ...(programId ? { programId } : {}), status: WAITING_HUMAN_ENROLLMENT_STATUS },
-    select: { id: true },
+    select: { id: true, programId: true },
   })
-  if (waiting) return { allowed: false, reason: 'أنت بانتظار إطلاق دفعة المحاضر البشري — لم تبدأ الدراسة بعد.', admissionId: null }
+  // Waiting blocks only its own program; another legitimate program's
+  // admission fallback stays reachable when no program was specified.
+  if (programId && waitingEnrollments.length) return { allowed: false, reason: 'أنت بانتظار إطلاق دفعة المحاضر البشري — لم تبدأ الدراسة بعد.', admissionId: null }
+  const waitingProgramIds = waitingEnrollments.map((e) => e.programId)
   const archivedIds = academicEnrollments.map(e => e.programId)
   if (programId && archivedIds.includes(programId)) {
     return { allowed: false, reason: 'أُغلق الإشراف لهذا التسجيل بعد التخرج أو انتهاء مدة البرنامج.', admissionId: null }
@@ -74,7 +77,7 @@ export async function getStudentAiSupervisorAccess(userId: string, programId?: s
     where: {
       userId,
       ...(programId ? { programId } : {}),
-      ...(archivedIds.length ? { AND: [{ programId: { notIn: archivedIds } }] } : {}),
+      ...((archivedIds.length || waitingProgramIds.length) ? { AND: [{ programId: { notIn: [...archivedIds, ...waitingProgramIds] } }] } : {}),
       status: { notIn: ['REJECTED', 'CERTIFIED'] },
       OR: [{ programRef: { is: null } }, { programRef: { is: { category: { not: 'SERVICE' } } } }],
     },

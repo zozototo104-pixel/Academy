@@ -211,7 +211,7 @@ describe('التماسات إعادة الفتح', () => {
       reopenAppeal: world.db.reopenAppeal,
     }
     const input = {
-      enrollment: { id: 'enr1', programId: 'p1', cohortCurriculumVersionId: null, createdAt: new Date('2026-01-01T00:00:00Z'), extensionDays: 0 },
+      enrollment: { id: 'enr1', programId: 'p1', cohortCurriculumVersionId: null, createdAt: new Date('2026-01-01T00:00:00Z'), academicStartedAt: null, extensionDays: 0 },
       program, semester: 1, unitId: 'u1a', now: new Date('2026-01-30T00:00:00Z'),
     }
     const withoutGrant = await submissionWindowCheck({ ...unitsClient, reopenAppeal: { findFirst: async () => null } }, input)

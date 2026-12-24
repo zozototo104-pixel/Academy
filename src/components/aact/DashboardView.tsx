@@ -465,6 +465,7 @@ interface StudentDashboardSummary {
     latestStudy?: any | null
     latestService?: any | null
     activeEnrollment: any | null
+    waitingEnrollment: { id: string; programId: string; status: string; studyMode: string | null; academicStartedAt: string | null; completedUnits: string; finalScore: number | null; program: { id: string; titleAr: string } | null } | null
     studyRequests?: number
     serviceRequests?: number
     serviceDeliverables?: number

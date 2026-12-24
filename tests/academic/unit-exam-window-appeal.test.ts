@@ -31,7 +31,7 @@ function makeDb() {
     // قبل 30 يومًا: نافذة الوحدة الأولى (22 يومًا) انتهت قبل 8 أيام،
     // وفترة الفصل الأول (45 يومًا) ما زالت قائمة 15 يومًا — فيكون
     // الرفض من الوحدة وحدها، والمنحة ترفعه دون فتح فصل منتهٍ.
-    createdAt: new Date(Date.now() - 30 * 24 * 3600 * 1000),
+    createdAt: new Date(Date.now() - 30 * 24 * 3600 * 1000), academicStartedAt: null,
     extensionDays: 0,
     program: PROGRAM,
   }
@@ -146,7 +146,7 @@ describe('grade review after submission deadline', () => {
     }
     const enrollment = {
       id: 'enr1', userId: 'u1', programId: 'p1', status: 'ACTIVE', certificateNo: null,
-      createdAt: new Date(Date.now() - 60 * 86400000), extensionDays: 0, renewedUntil: null, program: PROGRAM,
+      createdAt: new Date(Date.now() - 60 * 86400000), academicStartedAt: null, extensionDays: 0, renewedUntil: null, program: PROGRAM,
     }
     let sealed = false
     let closed = false

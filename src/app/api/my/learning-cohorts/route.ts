@@ -19,7 +19,7 @@ export async function GET() {
         where: { releasedAt: null, enrollment: { userId: actor.id }, cohort: { status: { not: 'CANCELLED' } } },
         select: {
           enrollmentId: true,
-          enrollment: { select: { programId: true, status: true } },
+          enrollment: { select: { programId: true, status: true, admissionId: true, academicStartedAt: true } },
           cohort: {
             select: {
               id: true,
@@ -45,7 +45,7 @@ export async function GET() {
       }),
       db.enrollment.findMany({
         where: { userId: actor.id },
-        select: { programId: true },
+        select: { programId: true, status: true, admissionId: true, academicStartedAt: true },
       }),
       // The active waiting rows already show their own receipts. Keep prior
       // receipts discoverable when the reservation ends, even after activation.
@@ -68,10 +68,12 @@ export async function GET() {
         LIMIT 30
       `,
     ])
-    const enrolledProgramIds = new Set(allEnrollments.map((e) => e.programId))
+    // A recovered WAITING enrollment is not an active enrollment: it must not
+    // hide its own pre-plan waiting row, nor appear in the active cohort list.
+    const enrolledProgramIds = new Set(allEnrollments.filter((e) => e.status !== 'WAITING_HUMAN_COHORT').map((e) => e.programId))
 
     const cohorts = members
-      .filter((m) => m.enrollment.programId === m.cohort.programId)
+      .filter((m) => m.enrollment.programId === m.cohort.programId && m.enrollment.status !== 'WAITING_HUMAN_COHORT')
       .map((m) => {
         const c = m.cohort
         const current =

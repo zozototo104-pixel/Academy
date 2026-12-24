@@ -62,7 +62,7 @@ const patchSchema = z.discriminatedUnion('action', [
 ])
 const notYetStudying = (status: string) => status === 'PENDING_PAYMENT'
 const refundAfterStudyError = 'لا يوجد استرداد بعد تفعيل التسجيل في البرنامج'
-const enrollmentSelect = { id: true, userId: true, programId: true, status: true, certificateNo: true, createdAt: true, extensionDays: true, renewedUntil: true,
+const enrollmentSelect = { id: true, userId: true, programId: true, status: true, certificateNo: true, createdAt: true, academicStartedAt: true, extensionDays: true, renewedUntil: true,
   user: { select: { name: true, role: true, status: true } }, program: { select: { maxStudyDays: true, category: true } } } as const
 const planInclude = { supervisor: { select: { role: true, status: true } }, program: { select: { active: true, titleAr: true } } } as const
 

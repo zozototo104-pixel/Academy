@@ -23,6 +23,9 @@ export type HumanWaitingRecoveryActivity = {
   closedSemesterStates: number
   semesterResults: number
   readyGraduationRequests: number
+  reopenAppeals: number
+  graduationRequests: number
+  priorCohortMemberships: number
 }
 
 export type HumanWaitingRecoveryInput = {
@@ -36,7 +39,11 @@ export type HumanWaitingRecoveryInput = {
   certificateNo: string | null
   plan: { teachingMode: string } | null
   launchedCohort: boolean
-  waitingRegistration: { activatedAt: Date | null; releasedAt: Date | null } | null
+  waitingRegistration: { admissionId?: string; userId?: string; programId?: string; cohortId?: string | null; activatedAt: Date | null; releasedAt: Date | null } | null
+  academicStartedAt?: Date | string | null
+  renewedUntil?: Date | string | null
+  extensionDays?: number | null
+  cohortCurriculumVersionId?: string | null
   activity: HumanWaitingRecoveryActivity
 }
 
@@ -93,6 +100,15 @@ export function assessHumanWaitingRecovery(input: HumanWaitingRecoveryInput): st
   if (activity.closedSemesterStates > 0) issues.push('CLOSED_SEMESTER_STATE_EXISTS')
   if (activity.semesterResults > 0) issues.push('SEMESTER_RESULT_EXISTS')
   if (activity.readyGraduationRequests > 0) issues.push('GRADUATION_REQUEST_READY')
+  if (activity.reopenAppeals > 0) issues.push('REOPEN_APPEAL_EXISTS')
+  if (activity.graduationRequests > 0) issues.push('GRADUATION_DECISION_EXISTS')
+  if (activity.priorCohortMemberships > 0) issues.push('PRIOR_COHORT_MEMBERSHIP_EXISTS')
+  // A prior academic start / renewal / extension is a real academic record:
+  // never zero it away; special manual review only.
+  if (input.academicStartedAt) issues.push('ACADEMIC_START_ALREADY_RECORDED')
+  if (input.renewedUntil) issues.push('RENEWAL_ALREADY_RECORDED')
+  if ((input.extensionDays ?? 0) > 0) issues.push('EXTENSION_ALREADY_GRANTED')
+  if (input.cohortCurriculumVersionId) issues.push('COHORT_CURRICULUM_ALREADY_PINNED')
   return issues
 }
 
@@ -147,7 +163,7 @@ export async function recoverHumanWaitingEnrollment(
         id: true, userId: true, programId: true, status: true, fullName: true, email: true,
         studyModeChoice: true, initialStudyModeChoice: true, thesisDeadline: true,
         supervisorId: true, programRef: { select: { titleAr: true } },
-        learningWaitingRegistration: { select: { activatedAt: true, releasedAt: true, cohortId: true } },
+        learningWaitingRegistration: { select: { admissionId: true, userId: true, programId: true, activatedAt: true, releasedAt: true, cohortId: true } },
         payments: { select: { id: true, amount: true, status: true } },
       },
     })
@@ -162,6 +178,9 @@ export async function recoverHumanWaitingEnrollment(
       select: {
         id: true, status: true, studyMode: true, completedUnits: true, examReadiness: true,
         finalScore: true, certificateNo: true, createdAt: true, admissionId: true,
+        academicStartedAt: true, renewedUntil: true, extensionDays: true,
+        followUpCount: true, lastFollowUpAt: true, lastReminderAt: true,
+        cohortCurriculumVersionId: true,
       },
     })
     if (!enrollment) throw new HumanWaitingRecoveryError('لا يوجد تسجيل نشط لإرجاعه للانتظار', 409)
@@ -190,6 +209,10 @@ export async function recoverHumanWaitingEnrollment(
       plan,
       launchedCohort: Boolean(launchedCohort),
       waitingRegistration: admission.learningWaitingRegistration,
+      academicStartedAt: enrollment.academicStartedAt,
+      renewedUntil: enrollment.renewedUntil,
+      extensionDays: enrollment.extensionDays,
+      cohortCurriculumVersionId: enrollment.cohortCurriculumVersionId,
       activity,
     })
     // Official link proof: a previously linked enrollment must belong to
@@ -204,6 +227,18 @@ export async function recoverHumanWaitingEnrollment(
     if (enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS && enrollment.admissionId !== admission.id) {
       issues.push('ENROLLMENT_ADMISSION_LINK_MISSING_OR_DIFFERENT')
     }
+    const waitingRow = admission.learningWaitingRegistration
+    if (waitingRow && (waitingRow.admissionId !== admission.id || waitingRow.userId !== userId
+      || waitingRow.programId !== programId)) {
+      issues.push('WAITING_REGISTRATION_IDENTITY_MISMATCH')
+    }
+    if (waitingRow?.cohortId) {
+      const waitingCohort = await tx.learningCohort.findUnique({
+        where: { id: waitingRow.cohortId }, select: { programId: true, activatedAt: true },
+      })
+      if (!waitingCohort || waitingCohort.programId !== programId) issues.push('WAITING_COHORT_PROGRAM_MISMATCH')
+      if (waitingCohort?.activatedAt) issues.push('COHORT_ALREADY_LAUNCHED')
+    }
     if (input.dryRun) {
       return {
         dryRun: true, eligible: issues.length === 0, issues,
@@ -213,6 +248,9 @@ export async function recoverHumanWaitingEnrollment(
         semesterStatesPreserved: semesterStates,
         semesterDecisionsPreserved: semesterDecisions,
         enrollmentCreatedAt: enrollment.createdAt,
+        enrollmentStatus: enrollment.status,
+        admissionStatus: admission.status,
+        alreadyWaiting: enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS,
       }
     }
     if (issues.length) {
@@ -243,13 +281,9 @@ export async function recoverHumanWaitingEnrollment(
         status: WAITING_HUMAN_ENROLLMENT_STATUS,
         studyMode: 'HUMAN_LECTURER',
         admissionId: admission.id,
-        academicStartedAt: null,
-        followUpCount: 0,
-        lastFollowUpAt: null,
-        lastReminderAt: null,
-        renewedUntil: null,
-        extensionDays: 0,
-        examReadiness: '[]',
+        // academicStartedAt/renewedUntil/extensionDays are null/0 here or
+        // recovery was refused above; follow-up/reminder history is the
+        // student's preserved record and is never zeroed.
       },
     })
     if (plan && !admission.learningWaitingRegistration) {
@@ -295,6 +329,16 @@ export async function recoverHumanWaitingEnrollment(
           previousEnrollmentStatus: enrollment.status,
           previousThesisDeadline: admission.thesisDeadline,
           paymentsPreserved: admission.payments.length,
+          preservedEnrollmentFields: {
+            academicStartedAt: enrollment.academicStartedAt,
+            renewedUntil: enrollment.renewedUntil,
+            extensionDays: enrollment.extensionDays,
+            followUpCount: enrollment.followUpCount,
+            lastFollowUpAt: enrollment.lastFollowUpAt,
+            lastReminderAt: enrollment.lastReminderAt,
+            examReadiness: enrollment.examReadiness,
+            cohortCurriculumVersionId: enrollment.cohortCurriculumVersionId,
+          },
           waitingRegistrationCreated: Boolean(plan && !admission.learningWaitingRegistration),
         }),
       },
@@ -334,7 +378,7 @@ async function readActivity(
     thesisSubmissions, certificates, cohortMemberships,
     refundRequests, semesterApprovals, extensionRequests, intentDecisions, withdrawnDecisions,
     raisedDecisions, decidedDecisions, nonNoneDecisions,
-    closedSemesterStates, semesterResults, readyGraduationRequests] = await Promise.all([
+    closedSemesterStates, semesterResults, readyGraduationRequests, reopenAppeals, graduationRequests, priorCohortMemberships] = await Promise.all([
     tx.examAttempt.count({ where: { userId, exam: { unit: { programId } } } }),
     tx.programExamAttempt.count({ where: { userId, exam: { programId } } }),
     tx.assignmentSubmission.count({ where: { userId, assignment: { programId } } }),
@@ -353,12 +397,15 @@ async function readActivity(
     tx.enrollmentSemesterState.count({ where: { enrollmentId, status: 'CLOSED' } }),
     tx.enrollmentSemesterState.count({ where: { enrollmentId, OR: [{ result: { not: null } }, { approvedScore: { not: null } }, { closedAt: { not: null } }] } }),
     tx.graduationRequest.count({ where: { enrollmentId, OR: [{ ready: true }, { status: 'ISSUED' }] } }),
+    tx.reopenAppeal.count({ where: { enrollmentId } }),
+    tx.graduationRequest.count({ where: { enrollmentId } }),
+    tx.learningCohortMember.count({ where: { enrollmentId } }),
   ])
   return {
     unitExamAttempts, programExamAttempts, assignmentSubmissions, lectureAttendance,
     thesisSubmissions, certificates, cohortMemberships,
     refundRequests, semesterApprovals, extensionRequests, intentDecisions, withdrawnDecisions,
     raisedDecisions, decidedDecisions, nonNoneDecisions,
-    closedSemesterStates, semesterResults, readyGraduationRequests,
+    closedSemesterStates, semesterResults, readyGraduationRequests, reopenAppeals, graduationRequests, priorCohortMemberships,
   }
 }

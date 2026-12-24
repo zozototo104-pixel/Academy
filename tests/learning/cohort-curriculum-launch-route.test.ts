@@ -43,10 +43,11 @@ const tx = {
     }] }),
   },
   unit: { findMany: async ({ where }: { where: Record<string, unknown> }) => { unitsRead.push(where); return [] } },
-  enrollment: { create: async ({ data }: { data: Record<string, unknown> }) => {
+  enrollment: { findUnique: async () => null, create: async ({ data }: { data: Record<string, unknown> }) => {
     enrollments.push(data)
     return { ...data, id: 'fixture-enrollment' }
   } },
+  setting: { findUnique: async () => ({ value: '6' }) },
   learningWaitingRegistration: { count: async () => enrollments.length, updateMany: async () => ({ count: 1 }) },
   learningCohortMember: { create: async () => ({}) },
   admissionApplication: { updateMany: async () => ({ count: 1 }) },

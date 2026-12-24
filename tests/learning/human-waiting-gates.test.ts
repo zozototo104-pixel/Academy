@@ -195,3 +195,43 @@ test('assignment semester-2 anchor: decidedAt wins, createdAt before updatedAt',
   expect(semesterOpenedAtFromApproval({ decidedAt: null, createdAt: '2027-01-01', updatedAt: '2027-02-01' }))
     .toEqual(new Date('2027-01-01'))
 })
+
+test('reminder CAS: two sessions at a barrier, exactly one claims', async () => {
+  const { claimDailyReminder } = await import('../../src/lib/student-reminders')
+  const row: any = { id: 'enr1', status: 'ACTIVE', academicStartedAt: null, renewedUntil: null, extensionDays: 0, lastReminderAt: null }
+  let release!: () => void
+  const barrier = new Promise<void>((r) => { release = r })
+  let arrived = 0
+  const tx: any = { enrollment: { updateMany: async ({ where, data }: any) => {
+    arrived++
+    if (arrived === 2) release()
+    await barrier
+    const match = row.status === where.status
+      && String(row.academicStartedAt ?? '') === String(where.academicStartedAt ?? '')
+      && String(row.lastReminderAt ?? '') === String(where.lastReminderAt ?? '')
+    if (!match) return { count: 0 }
+    Object.assign(row, data)
+    return { count: 1 }
+  } } }
+  const now = new Date('2026-12-24T08:00:00Z')
+  const results = await Promise.all([claimDailyReminder(tx, { ...row }, now), claimDailyReminder(tx, { ...row }, now)])
+  expect(results.filter(Boolean)).toHaveLength(1)
+  // A recovery racing in between (status change) also loses the CAS.
+  const stale = await claimDailyReminder(tx, { ...row, status: 'ACTIVE', lastReminderAt: null }, now)
+  expect(stale).toBe(false)
+})
+
+test('exam-draft, transcript and launch guards are wired for WAITING', async () => {
+  const { readFileSync } = await import('node:fs')
+  const draft = readFileSync('src/app/api/exam-draft/route.ts', 'utf8')
+  expect(draft).toContain('WAITING_HUMAN_ENROLLMENT_STATUS')
+  expect(draft).toContain('academicStartedAt: true')
+  expect(draft).toContain('assertExamAccess(user.id, examId, examType, true)')
+  const transcript = readFileSync('src/app/api/transcript/route.ts', 'utf8')
+  expect(transcript).toContain("en.status === 'WAITING_HUMAN_COHORT'")
+  expect(transcript).toContain('en.admissionId')
+  const launch = readFileSync('src/app/api/learning-cohorts/launch/route.ts', 'utf8')
+  expect(launch).toContain("d.status!=='NONE'")
+  expect(launch).toContain('THESIS_MAX_MONTHS')
+  expect(launch).not.toContain('getMonth()+6')
+})

@@ -159,6 +159,8 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
             userId: true,
             status: true,
             studyMode: true,
+            admissionId: true,
+            academicStartedAt: true,
             cohortMemberships: {
               where: { releasedAt: null, cohort: { status: { not: 'CANCELLED' } } },
               select: { id: true },
@@ -276,7 +278,8 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
     if (blockedUsers.has(c.userId) || !eligibleHumanMap.has(c.admissionId)) continue
     const key = `u:${c.userId}`
     humanFinanciallyReadyKeys.add(key)
-    const alreadyEnrolled = enrollmentByUser.has(c.userId)
+    const existingEnrollment = enrollmentByUser.get(c.userId)
+    const alreadyEnrolled = Boolean(existingEnrollment && existingEnrollment.status !== 'WAITING_HUMAN_COHORT')
     if (c.approvedAt && !alreadyEnrolled && c.user?.role === 'STUDENT' && c.user?.status === 'ACTIVE') {
       humanLaunchEligibleKeys.add(key)
     }
