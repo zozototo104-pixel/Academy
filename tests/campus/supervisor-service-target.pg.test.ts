@@ -12,10 +12,13 @@ mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>actor,requireUse
 mock.module('@/lib/db',()=>({db:raw}))
 mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
 mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:false,faq:[],instructions:''}),countCampus:async()=>null}))
-let asked='',navigationField:'openStudentRecord'|'openStudentAppeals'='openStudentAppeals'
+type ProbeField='openStudentRecord'|'openStudentAppeals'|'currentStudents'
+let asked='',navigationField:ProbeField='openStudentAppeals'
+const providerPrompts:string[]=[]
 let understandingCalls=0,compositionCalls=0
 let afterCompose:(()=>Promise<unknown>)|undefined
 mock.module('@/lib/text-ai',()=>({textAiComplete:async(opts:any)=>{
+  providerPrompts.push(JSON.stringify({system:opts.system,history:opts.history}))
   if(opts.system.includes('عقل فهم واحد')){
     understandingCalls++
     return JSON.stringify({decisions:[{index:1,text:asked,polarity:'positive',owner:'self',service:'supervisor.students',scope:'programme',field:navigationField,confidence:0.98}]})
@@ -61,7 +64,7 @@ pgTest('official target and appeal list restrict same student to exact programme
   const grade=await grades.GET(new NextRequest('http://localhost/api/supervisor/grade-review?'+query));expect(grade.status).toBe(200);expect((await grade.json()).attempts.map((a:any)=>a.id)).toEqual([attempts[0]])
   const detail=await grades.GET(new NextRequest('http://localhost/api/supervisor/grade-review?type=UNIT&id='+attempts[0]+'&'+query));expect(detail.status).toBe(200);const detailBody=await detail.json();expect(detailBody.actorId).toBe(sup);expect(detailBody.attempt.student.id).toBe(stu);expect(detailBody.attempt.exam.programId).toBe(p1)
   expect((await grades.GET(new NextRequest('http://localhost/api/supervisor/grade-review?type=UNIT&id='+attempts[1]+'&'+query))).status).toBe(403)
-  const ask=async(question:string,field:'openStudentRecord'|'openStudentAppeals')=>{
+  const ask=async(question:string,field:ProbeField)=>{
    asked=question;navigationField=field
    const res=await talk.POST(new NextRequest('http://localhost/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'academic-supervisor',programId:p1,question})}))
    expect(res.status).toBe(200);return await res.json()
@@ -72,6 +75,8 @@ pgTest('official target and appeal list restrict same student to exact programme
   expect(link.answer).toContain('برنامج اختبار 1')
   const record=await ask('افتح بطاقة طالب اختبار','openStudentRecord')
   expect(allActions(record).some((a:any)=>a.href==='/campus/counter/supervisor?section=students&'+query)).toBe(true)
+  const general=await ask('كم عدد الطلاب المعيّنين لي في هذا البرنامج؟','currentStudents')
+  expect(allActions(general)).toEqual([])
   const unknown=await ask('افتح بطاقة طالب غريب','openStudentRecord')
   expect(allActions(unknown)).toEqual([]);expect(understandingCalls).toBeGreaterThanOrEqual(3);expect(compositionCalls).toBeGreaterThanOrEqual(2)
   const card=await students.GET(new NextRequest('http://localhost/api/supervisor/students?'+query));expect(card.status).toBe(200);expect((await card.json()).students.map((s:any)=>[s.id,s.userId,s.programId])).toEqual([[a1,stu,p1]])
@@ -84,6 +89,11 @@ pgTest('official target and appeal list restrict same student to exact programme
   expect((await appeals.GET(new NextRequest('http://localhost/api/supervisor/appeals?'+query))).status).toBe(403)
   expect((await grades.GET(new NextRequest('http://localhost/api/supervisor/grade-review?'+query))).status).toBe(403)
   expect((await students.GET(new NextRequest('http://localhost/api/supervisor/students?'+query))).status).toBe(403)
+  // The three server-resolved identifiers and official URL must never reach
+  // either the understanding or composition model; only the UI receives them.
+  expect(providerPrompts.length).toBeGreaterThanOrEqual(5)
+  const providerPayload=providerPrompts.join('\n')
+  for(const privateValue of [stu,p1,p2,a1,a2,aNew,sup,other,...attempts,'/campus/counter/supervisor?'])expect(providerPayload).not.toContain(privateValue)
   expect(await raw.examAttempt.count({where:{id:{in:attempts},appealStatus:'PENDING'}})).toBe(2)
  } finally{
   await raw.examAttempt.deleteMany({where:{userId:stu}});await raw.unit.deleteMany({where:{programId:{in:programs}}});await raw.admissionApplication.deleteMany({where:{userId:stu}});await raw.program.deleteMany({where:{id:{in:programs}}});await raw.user.deleteMany({where:{id:{in:users}}})
