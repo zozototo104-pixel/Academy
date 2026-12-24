@@ -873,7 +873,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       select: { enrollmentId: true, unitId:true, semester: true, status: true, decisionDeadline: true },
       orderBy: { createdAt: 'desc' },
     }).catch(() => null) : []
-    const { getEnrollmentDeadline } = await import('@/lib/program-duration')
+    const { enrollmentStudyEnd } = await import('@/lib/program-duration')
     for (const enrollment of own) {
       const id = enrollment.programId
       if (today && canModifyEnrollmentStudy(enrollment)) {
@@ -980,8 +980,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
       })
       cards.push({ desk: 'academic-supervisor', programId: id, title: enrollment.program.titleAr,
         reading, detail: progressDetail, label: 'تقدّمي في الوحدات', href: programLink(id) + '?section=units' })
-      const end = enrollment.renewedUntil ? new Date(enrollment.renewedUntil)
-        : getEnrollmentDeadline(new Date(enrollment.createdAt), enrollment.program, enrollment.extensionDays ?? 0)
+      const end = enrollmentStudyEnd(enrollment, enrollment.program)
       const ownAppeals = appeals?.filter(a => a.enrollmentId === enrollment.id)
       cards.push({ desk: 'exams-appeals', programId: enrollment.programId, title: enrollment.program.titleAr,
         detail: [archive ? '' : end ? 'تنتهي مدة الدراسة في ' + date.format(end) : 'لا تاريخ انتهاء محسوب لهذا التسجيل',
