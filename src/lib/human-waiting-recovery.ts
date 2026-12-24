@@ -15,6 +15,8 @@ export type HumanWaitingRecoveryActivity = {
   refundRequests: number
   semesterApprovals: number
   extensionRequests: number
+  raisedDecisions: number
+  readyGraduationRequests: number
 }
 
 export type HumanWaitingRecoveryInput = {
@@ -71,6 +73,8 @@ export function assessHumanWaitingRecovery(input: HumanWaitingRecoveryInput): st
   if (activity.refundRequests > 0) issues.push('REFUND_REQUEST_EXISTS')
   if (activity.semesterApprovals > 0) issues.push('SEMESTER_DECISION_EXISTS')
   if (activity.extensionRequests > 0) issues.push('EXTENSION_DECISION_EXISTS')
+  if (activity.raisedDecisions > 0) issues.push('RAISED_SEMESTER_DECISION_EXISTS')
+  if (activity.readyGraduationRequests > 0) issues.push('GRADUATION_REQUEST_READY')
   return issues
 }
 
@@ -80,6 +84,27 @@ export class HumanWaitingRecoveryError extends Error {
 
 type Actor = { id: string; name: string }
 
+// Lock order (seq2115/2119): payment-waivers/settlement lock Payment then
+// AdmissionApplication (admission NOWAIT there, receipt only after the lock
+// succeeds). Recovery never locks Payment; it takes Admission then
+// Enrollment, both NOWAIT, and retries the WHOLE transaction a bounded
+// number of times only on lock-not-available / known serialization
+// conflicts, re-reading and re-validating after each lock. No notification
+// exists before commit (it is written inside the transaction), and
+// exhaustion is an explicit failure with zero writes, never fake success.
+export function isLockNotAvailable(error: unknown): boolean {
+  const e = error as { code?: string; meta?: { code?: string }; message?: string } | null
+  if (!e || typeof e !== 'object') return false
+  if (e.code === '55P03') return true
+  if (e.code === 'P2010' && String(e.meta?.code || '') === '55P03') return true
+  return /lock_not_available|could not obtain lock/i.test(String(e.message || ''))
+}
+function isKnownTxConflict(error: unknown): boolean {
+  const e = error as { code?: string; meta?: { code?: string } } | null
+  if (!e || typeof e !== 'object') return false
+  return e.code === 'P2034' || (e.code === 'P2010' && ['40001', '40P01'].includes(String(e.meta?.code || '')))
+}
+
 // Returns the SAME enrollment and admission to human-cohort waiting: no row is
 // deleted, no second enrollment is created, payments are never touched. The
 // study countdown stops because the enrollment leaves ACTIVE; cohort launch
@@ -88,13 +113,15 @@ type Actor = { id: string; name: string }
 // full study duration runs from the official launch.
 export async function recoverHumanWaitingEnrollment(
   client: PrismaClient,
-  input: { admissionId: string; actor: Actor; reason: string },
+  input: { admissionId: string; actor: Actor; reason: string; dryRun?: boolean },
 ) {
   const reason = input.reason.trim()
   if (reason.length < 8) throw new HumanWaitingRecoveryError('سبب الإرجاع مطلوب', 400)
-  return client.$transaction(async (tx) => {
+  for (let attempt = 0; attempt < 3; attempt++) {
+   try {
+    return await client.$transaction(async (tx) => {
     const [locked] = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM "AdmissionApplication" WHERE id = ${input.admissionId} FOR UPDATE`
+      SELECT id FROM "AdmissionApplication" WHERE id = ${input.admissionId} FOR UPDATE NOWAIT`
     if (!locked) throw new HumanWaitingRecoveryError('طلب الالتحاق غير موجود', 404)
     const admission = await tx.admissionApplication.findUnique({
       where: { id: input.admissionId },
@@ -111,12 +138,12 @@ export async function recoverHumanWaitingEnrollment(
     }
     const { userId, programId } = admission
     await tx.$queryRaw`SELECT id FROM "Enrollment"
-      WHERE "userId" = ${userId} AND "programId" = ${programId} FOR UPDATE`
+      WHERE "userId" = ${userId} AND "programId" = ${programId} FOR UPDATE NOWAIT`
     const enrollment = await tx.enrollment.findUnique({
       where: { userId_programId: { userId, programId } },
       select: {
         id: true, status: true, studyMode: true, completedUnits: true, examReadiness: true,
-        finalScore: true, certificateNo: true, createdAt: true,
+        finalScore: true, certificateNo: true, createdAt: true, admissionId: true,
       },
     })
     if (!enrollment) throw new HumanWaitingRecoveryError('لا يوجد تسجيل نشط لإرجاعه للانتظار', 409)
@@ -139,6 +166,27 @@ export async function recoverHumanWaitingEnrollment(
       waitingRegistration: admission.learningWaitingRegistration,
       activity,
     })
+    // Official link proof: a previously linked enrollment must belong to
+    // this exact admission; never bind by name/program/latest application.
+    if (enrollment.admissionId && enrollment.admissionId !== admission.id) {
+      issues.push('ENROLLMENT_LINKED_TO_OTHER_ADMISSION')
+    }
+    // Replay/verification is strict: an already-waiting enrollment must
+    // carry the exact official link; missing or different is refused,
+    // never repaired by name/program/latest-application matching. Only the
+    // first documented admin recovery of a legacy ACTIVE row creates it.
+    if (enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS && enrollment.admissionId !== admission.id) {
+      issues.push('ENROLLMENT_ADMISSION_LINK_MISSING_OR_DIFFERENT')
+    }
+    if (input.dryRun) {
+      return {
+        dryRun: true, eligible: issues.length === 0, issues,
+        admissionId: admission.id, enrollmentId: enrollment.id,
+        admissionEnrollmentLink: enrollment.admissionId,
+        paymentIdsPreserved: admission.payments.map((payment) => payment.id),
+        enrollmentCreatedAt: enrollment.createdAt,
+      }
+    }
     if (issues.length) {
       throw new HumanWaitingRecoveryError('لا يمكن إرجاع هذا التسجيل للانتظار بأمان', 409, issues)
     }
@@ -166,7 +214,11 @@ export async function recoverHumanWaitingEnrollment(
       data: {
         status: WAITING_HUMAN_ENROLLMENT_STATUS,
         studyMode: 'HUMAN_LECTURER',
+        admissionId: admission.id,
         academicStartedAt: null,
+        followUpCount: 0,
+        lastFollowUpAt: null,
+        lastReminderAt: null,
         renewedUntil: null,
         extensionDays: 0,
         examReadiness: '[]',
@@ -177,6 +229,16 @@ export async function recoverHumanWaitingEnrollment(
         data: { admissionId: admission.id, userId, programId, reservedAt: now },
       })
     }
+    // Absolute dates minted by the wrongful activation must not survive:
+    // OPEN semester states and non-RAISED decisions are removed in the same
+    // transaction (RAISED/ready cases already blocked recovery above), so
+    // launch recomputes every window from academicStartedAt.
+    const staleStates = await tx.enrollmentSemesterState.deleteMany({
+      where: { enrollmentId: enrollment.id, status: 'OPEN' },
+    })
+    const staleDecisions = await tx.semesterDecision.deleteMany({
+      where: { enrollmentId: enrollment.id, status: { not: 'RAISED' } },
+    })
     await tx.auditLog.create({
       data: {
         actorId: input.actor.id,
@@ -187,7 +249,13 @@ export async function recoverHumanWaitingEnrollment(
         details: JSON.stringify({
           reason,
           programId,
+          admissionId: admission.id,
           enrollmentId: enrollment.id,
+          userId,
+          admissionEnrollmentLink: 'Enrollment.admissionId',
+          paymentIdsPreserved: admission.payments.map((payment) => payment.id),
+          staleSemesterStatesRemoved: staleStates.count,
+          staleDecisionsRemoved: staleDecisions.count,
           enrollmentCreatedAt: enrollment.createdAt,
           previousAdmissionStatus: admission.status,
           previousEnrollmentStatus: enrollment.status,
@@ -209,7 +277,16 @@ export async function recoverHumanWaitingEnrollment(
       })
     }
     return { alreadyRecovered: false, enrollmentId: enrollment.id, admissionId: admission.id }
-  }, { isolationLevel: 'Serializable' })
+    }, { isolationLevel: 'Serializable' })
+   } catch (error) {
+     if (attempt < 2 && (isLockNotAvailable(error) || isKnownTxConflict(error))) { await new Promise(r => setTimeout(r, 25 * (attempt + 1))); continue }
+     if (isLockNotAvailable(error) || isKnownTxConflict(error)) {
+       throw new HumanWaitingRecoveryError('تعذر إرجاع التسجيل للانتظار بسبب تزامن آخر؛ لم يتغير أي سجل، أعد المحاولة', 409, ['RECOVERY_LOCK_UNAVAILABLE'])
+     }
+     throw error
+   }
+  }
+  throw new HumanWaitingRecoveryError('تعذر إرجاع التسجيل للانتظار؛ لم يتغير أي سجل', 409, ['RECOVERY_LOCK_UNAVAILABLE'])
 }
 
 async function readActivity(
@@ -221,7 +298,7 @@ async function readActivity(
 ): Promise<HumanWaitingRecoveryActivity> {
   const [unitExamAttempts, programExamAttempts, assignmentSubmissions, lectureAttendance,
     thesisSubmissions, certificates, cohortMemberships,
-    refundRequests, semesterApprovals, extensionRequests] = await Promise.all([
+    refundRequests, semesterApprovals, extensionRequests, raisedDecisions, readyGraduationRequests] = await Promise.all([
     tx.examAttempt.count({ where: { userId, exam: { unit: { programId } } } }),
     tx.programExamAttempt.count({ where: { userId, exam: { programId } } }),
     tx.assignmentSubmission.count({ where: { userId, assignment: { programId } } }),
@@ -232,10 +309,12 @@ async function readActivity(
     tx.learningCohortRefundRequest.count({ where: { OR: [{ enrollmentId }, { admissionId }] } }),
     tx.semesterResultApproval.count({ where: { enrollmentId } }),
     tx.programExtensionRequest.count({ where: { enrollmentId } }),
+    tx.semesterDecision.count({ where: { enrollmentId, status: 'RAISED' } }),
+    tx.graduationRequest.count({ where: { enrollmentId, OR: [{ ready: true }, { status: 'ISSUED' }] } }),
   ])
   return {
     unitExamAttempts, programExamAttempts, assignmentSubmissions, lectureAttendance,
     thesisSubmissions, certificates, cohortMemberships,
-    refundRequests, semesterApprovals, extensionRequests,
+    refundRequests, semesterApprovals, extensionRequests, raisedDecisions, readyGraduationRequests,
   }
 }

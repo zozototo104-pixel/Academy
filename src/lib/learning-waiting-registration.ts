@@ -18,6 +18,7 @@ export function waitingFinanceReady(payments: FinancialRow[], price: number, app
 import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims } from './learning-cohort-refund-claims'
 import { isHumanLecturerAdmission, legacyStudyChoiceWhere, shouldHoldUnchosenAdmissionForHumanPolicy } from './study-mode-choice'
 import { WAITING_HUMAN_ENROLLMENT_STATUS } from './enrollment-status'
+import { isLockNotAvailable } from './human-waiting-recovery'
 export { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims }
 
 type Reservation = { admissionId: string; userId: string; programId: string }
@@ -92,8 +93,21 @@ async function filterFinanciallyEligibleByMode(
 }
 
 export async function eligibleWaitingAdmissions(tx: Prisma.TransactionClient, programId: string, reservations: Reservation[]) {
+  // Human waitlist only: explicit human choice, or legacy deferred consent
+  // recorded against this exact program. An empty choice is clarification,
+  // never a seat.
   return filterFinanciallyEligibleByMode(tx, programId, reservations, {
-    OR: [{ studyModeChoice: null }, { studyModeChoice: 'HUMAN_LECTURER' }],
+    OR: [{ studyModeChoice: 'HUMAN_LECTURER' }, { studyModeChoice: null, deferredStudyProgramId: programId }],
+  })
+}
+
+// Empty-choice clarification finance check, separate from both tracks: the
+// installment is preserved and the admission waits for the student's own
+// choice — no seat, no waiting row, no AI eligibility.
+export async function eligibleClarificationAdmissions(tx: Prisma.TransactionClient, programId: string, reservations: Reservation[]) {
+  return filterFinanciallyEligibleByMode(tx, programId, reservations, {
+    studyModeChoice: null,
+    OR: [{ deferredStudyProgramId: null }, { deferredStudyProgramId: { not: programId } }],
   })
 }
 
@@ -101,8 +115,9 @@ export async function eligibleWaitingAdmissions(tx: Prisma.TransactionClient, pr
 // (activation recovery after switch, Quality Center AI financial readiness, and
 // student tracking parity). Never admits AI_SELF_STUDY into cohort waitlists or launch.
 export async function eligibleAiSelfStudyAdmissions(tx: Prisma.TransactionClient, programId: string, reservations: Reservation[]) {
+  // Documented AI choice only. Empty choice is clarification, not AI.
   return filterFinanciallyEligibleByMode(tx, programId, reservations, {
-    OR: [{ studyModeChoice: 'AI_SELF_STUDY' }, { studyModeChoice: null, deferredStudyProgramId: null }],
+    studyModeChoice: 'AI_SELF_STUDY',
   })
 }
 
@@ -132,7 +147,13 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
   if (application?.studyModeChoice === 'AI_SELF_STUDY') return false
   if (application?.learningWaitingRegistration) {
     if (application.learningWaitingRegistration.releasedAt !== null) return false
-    return application.learningWaitingRegistration.activatedAt === null
+    if (application.learningWaitingRegistration.activatedAt !== null) return false
+    // An already-launched (non-waiting) enrollment is never stopped by an
+    // old waiting/clarification record.
+    const prior = await client.enrollment.findUnique({
+      where: { userId_programId: { userId, programId } }, select: { status: true },
+    })
+    return !prior || prior.status === WAITING_HUMAN_ENROLLMENT_STATUS
   }
   if (!isHumanLecturerAdmission({ programId, deferredStudyProgramId: application?.deferredStudyProgramId, studyModeChoice: application?.studyModeChoice })) {
     // No recorded choice: only the program's actual human/minimum policy
@@ -152,7 +173,7 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
     try{
       return await client.$transaction(async tx=>{
         const [admission] = await tx.$queryRaw<{ deferredStudyProgramId: string | null; studyModeChoice: string | null }[]>`
-          SELECT "deferredStudyProgramId", "studyModeChoice" FROM "AdmissionApplication" WHERE id = ${admissionId} FOR UPDATE
+          SELECT "deferredStudyProgramId", "studyModeChoice" FROM "AdmissionApplication" WHERE id = ${admissionId} FOR UPDATE NOWAIT
         `
         if (admission?.studyModeChoice === 'AI_SELF_STUDY') return false
         const existing=await tx.learningWaitingRegistration.findUnique({where:{admissionId}})
@@ -176,7 +197,9 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
         const priorEnrollment=await tx.enrollment.findUnique({where:{userId_programId:{userId,programId}},select:{status:true}})
         if(priorEnrollment&&priorEnrollment.status!==WAITING_HUMAN_ENROLLMENT_STATUS)return false
         const plan=await tx.programLearningPlan.findUnique({where:{programId},include:{program:{select:{titleAr:true}}}})
-        const app=await readWaitingEligibility(tx,admissionId,userId,programId)
+        const app=holdForClarification
+          ? (await eligibleClarificationAdmissions(tx,programId,[{admissionId,userId,programId}])).get(admissionId) ?? null
+          : await readWaitingEligibility(tx,admissionId,userId,programId)
         if(!app)throw new Error('DEFERRED_ADMISSION_NOT_FINANCIALLY_ELIGIBLE')
         if (holdForClarification) {
           // Fail closed without inventing a choice: no ACTIVE enrollment, no
@@ -231,7 +254,9 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
         return true
       },{isolationLevel:'Serializable'})
     }catch(e){
-      if(!e||typeof e!=='object'||!('code' in e)||e.code!=='P2034'||attempt===2)throw e
+      const known=e&&typeof e==='object'&&'code' in e&&(e.code==='P2034'||(e.code==='P2010'&&['40001','40P01'].includes(String((e as any).meta?.code||''))))
+      if(!(isLockNotAvailable(e)||known))throw e
+      if(attempt===2)throw new Error('DEFERRED_ADMISSION_LOCK_UNAVAILABLE')
     }
   }
   throw new Error('DEFERRED_ADMISSION_RETRY_EXHAUSTED')

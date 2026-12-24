@@ -1,0 +1,144 @@
+import { expect, mock, test } from 'bun:test'
+
+// Synthetic gates (seq2091-2097, 2112-2119): waiting enrollment is refused
+// by unit/progress/lifecycle/outbox, empty choice is clarification (never
+// AI, never a seat), and documented AI / launched ACTIVE keep their paths.
+const waitingEnrollment = {
+  id: 'enr1', userId: 'u1', programId: 'p1', status: 'WAITING_HUMAN_COHORT',
+  createdAt: new Date('2026-11-26'), academicStartedAt: null, extensionDays: 0,
+  renewedUntil: null, certificateNo: null, completedUnits: '[]',
+  program: { category: 'DIPLOMA', maxStudyDays: 90, semestersCount: 2, learningPlan: { progressiveMaterialsEnabled: false } },
+}
+const fakeDb: any = {
+  unit: { findUnique: async () => ({ id: 'unit1', programId: 'p1', semester: 1, status: 'APPROVED', cohortCurriculumVersionId: null, program: { id: 'p1', titleAr: 'برنامج', slug: 'p', category: 'DIPLOMA' }, exam: null }) },
+  enrollment: { findUnique: async () => waitingEnrollment },
+}
+mock.module('next/server', () => ({
+  NextResponse: { json: (body: any, init: any = {}) => ({ status: init.status ?? 200, json: async () => body }) },
+  NextRequest: class {},
+}))
+mock.module('@prisma/client', () => ({ Prisma: {}, PrismaClient: class {} }))
+mock.module('@/lib/mailer', () => ({ sendEmail: async () => {}, sendEmailDetailed: async () => 'SKIPPED', emailTemplate: () => '' }))
+mock.module('@/lib/db', () => ({ db: fakeDb }))
+mock.module('@/lib/auth', () => ({ requireUser: async () => ({ id: 'u1', role: 'STUDENT' }) }))
+mock.module('@/lib/tuition-installments', () => ({
+  getStudentTuitionPlan: async () => null,
+  enforceSemesterTuitionGate: async () => ({ ok: true }),
+  tuitionPaidTotal: (rows: any[]) => rows.filter(r => r.status === 'PAID' || r.status === 'WAIVED')
+    .reduce((sum, r) => sum + Number(r.amount || 0), 0),
+  inferTotalTuition: (rows: any[], price: number) => price,
+  TUITION_PAYMENT_SELECT: { id: true },
+  getAdmissionTuitionPlan: async () => null,
+  TUITION_PURPOSES: ['TUITION', 'TUITION_INSTALLMENT'],
+  roundMoney: (n: number) => Math.round(n * 100) / 100,
+}))
+
+test('direct API: waiting enrollment cannot read a shared unit', async () => {
+  const { GET } = await import('../../src/app/api/unit/route')
+  const res: any = await GET({ nextUrl: new URL('http://x/api/unit?id=unit1') } as any)
+  expect(res.status).toBe(403)
+  expect((await res.json()).code).toBe('ENROLLMENT_NOT_ACTIVE')
+})
+
+test('direct API: waiting enrollment cannot decide or mark ready in progress', async () => {
+  const { POST } = await import('../../src/app/api/progress/route')
+  for (const action of ['SEMESTER_DECISION', 'READY_FOR_EXAM']) {
+    const res: any = await POST({ json: async () => ({ programId: 'p1', semester: 1, action, intent: 'EARLY_FINISH', consentToZeros: true }) } as any)
+    expect(res.status).toBe(403)
+    expect((await res.json()).code).toBe('WAITING_HUMAN_COHORT')
+  }
+})
+
+test('lifecycle scan skips waiting enrollment with OPEN state and old dates', async () => {
+  const { scanDeadlineWarnings } = await import('../../src/lib/lifecycle-scans')
+  let outbox = 0
+  const client: any = {
+    enrollmentSemesterState: { findMany: async ({ where }: any) => where.id ? [] : [{ id: 's1', enrollmentId: 'enr1', semester: 1, submissionDeadline: new Date(Date.now() + 86400000) }] },
+    enrollment: { findUnique: async () => waitingEnrollment },
+    program: { findUnique: async () => ({ category: 'DIPLOMA', maxStudyDays: 90, semestersCount: 2 }) },
+    unit: { findMany: async () => [] },
+    notificationOutbox: { createMany: async () => { outbox++ }, findUnique: async () => ({ id: 'o1' }) },
+    setting: (() => { let row: any = null; return {
+      createMany: async ({ data }: any) => { if (!row) row = { ...data[0] }; return { count: 1 } },
+      findUnique: async () => row,
+      updateMany: async ({ where, data }: any) => { if (row && row.value === where.value) { row = { ...row, ...data }; return { count: 1 } } return { count: 0 } },
+    } })(),
+  }
+  const result = await scanDeadlineWarnings(client, new Date()).catch((e: any) => ({ warned: -1, error: String(e?.message || e) }))
+  expect((result as any).warned).toBe(0)
+  expect(outbox).toBe(0)
+})
+
+test('eligibility matrix: empty choice is clarification only, documented AI stays AI', async () => {
+  const { eligibleAiSelfStudyAdmissions, eligibleClarificationAdmissions, eligibleWaitingAdmissions } =
+    await import('../../src/lib/learning-waiting-registration')
+  const mk = (choice: string | null, deferred: string | null = null) => ({
+    admissionApplication: { findMany: async ({ where }: any) => {
+      const matches = (cond: any): boolean => {
+        if (!cond) return true
+        if (cond.OR) return cond.OR.some(matches)
+        if ('studyModeChoice' in cond && cond.studyModeChoice !== choice) return false
+        if ('deferredStudyProgramId' in cond) {
+          const v = cond.deferredStudyProgramId
+          if (v && typeof v === 'object' && 'not' in v) return deferred !== v.not
+          return deferred === v
+        }
+        return true
+      }
+      if (!matches(where)) return []
+      return [{
+        id: 'adm1', userId: 'u1', supervisorId: null, supervisorAt: null, supervisionMode: null,
+        thesisDeadline: null, email: 's@example.com', fullName: 'طالب', studyModeChoice: choice,
+        deferredStudyProgramId: deferred,
+        payments: [
+          { id: 'fee', purpose: 'APPLICATION_FEE', status: 'PAID', amount: 30 },
+          { id: 'inst', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 80 },
+        ],
+        programRef: { price: 320 },
+      }]
+    } },
+    tuitionInstallmentAppeal: { findMany: async () => [{ admissionId: 'adm1', status: 'APPROVED', approvedInitialAmount: 80 }] },
+    learningCohortRefundRequest: { findMany: async () => [] },
+    learningCohortRefundPaymentClaim: { findMany: async () => [] },
+  }) as any
+  const reservations = [{ admissionId: 'adm1', userId: 'u1', programId: 'p1' }]
+  expect((await eligibleAiSelfStudyAdmissions(mk(null), 'p1', reservations)).size).toBe(0)
+  expect((await eligibleWaitingAdmissions(mk(null), 'p1', reservations)).size).toBe(0)
+  expect((await eligibleClarificationAdmissions(mk(null), 'p1', reservations)).size).toBe(1)
+  expect((await eligibleAiSelfStudyAdmissions(mk('AI_SELF_STUDY'), 'p1', reservations)).size).toBe(1)
+  expect((await eligibleWaitingAdmissions(mk('HUMAN_LECTURER'), 'p1', reservations)).size).toBe(1)
+  expect((await eligibleWaitingAdmissions(mk(null, 'p1'), 'p1', reservations)).size).toBe(1)
+})
+
+test('outbox: study notice queued before recovery is suppressed, delivered history untouched', async () => {
+  const { dispatchOutboxBatch } = await import('../../src/lib/outbox')
+  const row: any = {
+    id: 'o1', kind: 'DEADLINE_WARNING', idempotencyKey: 'deadline:enr1:semester:1:2026-12-25',
+    recipientUserId: 'u1', recipientRole: null, title: 'تنبيه', body: 'موعد', link: '/dashboard',
+    status: 'PENDING', emailStatus: 'PENDING', createdAt: new Date('2026-12-20'),
+  }
+  const delivered = [{ id: 'n-old', userId: 'u1', title: 'مسلم سابقًا' }]
+  const client: any = {
+    notificationOutbox: {
+      findMany: async ({ where }: any) => where.status === 'PENDING' ? [row] : [],
+      updateMany: async ({ data }: any) => { Object.assign(row, data); return { count: 1 } },
+    },
+    notification: { createMany: async () => { throw new Error('must not deliver') } },
+    enrollment: { findUnique: async () => ({ userId: 'u1', status: 'WAITING_HUMAN_COHORT', academicStartedAt: null }) },
+    user: { findUnique: async () => ({ id: 'u1', email: 's@example.com', name: 'طالب' }) },
+    $queryRaw: async () => [{ id: 'enr1' }],
+    $transaction: async (fn: any) => fn(client),
+  }
+  const result = await dispatchOutboxBatch(client, 10, ['o1'])
+  expect(result.platformSent).toBe(0)
+  expect(row.status).toBe('SKIPPED')
+  expect(delivered).toHaveLength(1)
+})
+
+test('assignment semester-2 anchor: decidedAt wins, createdAt before updatedAt', async () => {
+  const { semesterOpenedAtFromApproval } = await import('../../src/lib/assignment-due-date')
+  expect(semesterOpenedAtFromApproval({ decidedAt: '2027-01-10', createdAt: '2027-01-01', updatedAt: '2027-02-01' }))
+    .toEqual(new Date('2027-01-10'))
+  expect(semesterOpenedAtFromApproval({ decidedAt: null, createdAt: '2027-01-01', updatedAt: '2027-02-01' }))
+    .toEqual(new Date('2027-01-01'))
+})

@@ -227,9 +227,10 @@ export async function markSemesterReadyAfterApprovedResult(
 ) {
   const enrollment = await client.enrollment.findUnique({
     where: { userId_programId: { userId, programId } },
-    select: { id: true, userId: true, programId: true, examReadiness: true },
+    select: { id: true, userId: true, programId: true, status: true, examReadiness: true },
   })
   if (!enrollment) throw new Error('ENROLLMENT_NOT_FOUND')
+  if (enrollment.status === 'WAITING_HUMAN_COHORT') throw new Error('WAITING_HUMAN_COHORT')
   const program = await client.program.findUnique({
     where: { id: programId },
     select: { category: true, semestersCount: true },

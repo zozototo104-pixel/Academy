@@ -10,6 +10,7 @@ import { captureEnrollmentSnapshot } from '@/lib/rules-snapshot'
 import { ensureSemesterStates } from '@/lib/semester-lifecycle'
 import { reserveDeferredAdmission } from '@/lib/learning-waiting-registration'
 import { isHumanLecturerAdmission } from '@/lib/study-mode-choice'
+import { WAITING_HUMAN_ENROLLMENT_STATUS } from './enrollment-status'
 import { ADMISSION_SUPERVISOR_PLAN_DERIVED, derivePlanSupervisorId } from '@/lib/admission-supervisor-linking'
 import { randomBytes } from 'crypto'
 import { accreditationHolderName, accreditationCategoryInvoiceSettled } from '@/lib/accreditation-certificate'
@@ -127,7 +128,7 @@ type FinalizeAdmissionAfterSettlementOptions = {
 // configured semester windows. Never silently treat a failed write as a
 // grandfathered legacy enrollment; payment settlement can retry its effects.
 async function initializeAcademicEnrollment(tx: any, enrollment: {
-  id: string; userId: string; programId: string; createdAt: Date | string; extensionDays?: number | null
+  id: string; userId: string; programId: string; createdAt: Date | string; academicStartedAt: Date | string | null; extensionDays?: number | null
 }) {
   const snapshot = await captureEnrollmentSnapshot(tx, enrollment, 'ENROLLMENT')
   if (!snapshot) throw new Error('ENROLLMENT_RULES_SNAPSHOT_REQUIRED')
@@ -149,10 +150,10 @@ async function initializeAcademicEnrollment(tx: any, enrollment: {
 // المستدعين الحاليين يمررون عميل الجذر (db) في وضع الالتزام التلقائي،
 // فإعادة القراءة بعد الاصطدام آمنة؛ داخل معاملة تفاعلية حقيقية تُبطل
 // PostgreSQL المعاملة عند P2002 ولا يصلح معها إلا إعادة تنفيذها كلها.
-async function createEnrollmentAfterRace(tx: any, userId: string, programId: string, studyMode?: string | null) {
+async function createEnrollmentAfterRace(tx: any, userId: string, programId: string, studyMode?: string | null, admissionId?: string | null) {
   try {
     return await tx.enrollment.create({
-      data: { userId, programId, status: 'ACTIVE', legacyBookAccess: true, ...(studyMode ? { studyMode } : {}) },
+      data: { userId, programId, status: 'ACTIVE', legacyBookAccess: true, ...(studyMode ? { studyMode } : {}), ...(admissionId ? { admissionId } : {}) },
     })
   } catch (error: any) {
     if (error?.code !== 'P2002') throw error
@@ -321,8 +322,14 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
           const existingEnrollment = await tx.enrollment.findUnique({
             where: { userId_programId: { userId: linkedUserId, programId: app.programId } },
           })
-          const activeEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId, enrollmentStudyMode)
-          await initializeAcademicEnrollment(tx, activeEnrollment)
+          if (existingEnrollment?.status === WAITING_HUMAN_ENROLLMENT_STATUS) {
+            // Waiting row: payment is preserved, study never activates.
+            newStatus = app.status
+            finalRegistration = false
+          } else {
+            const activeEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId, enrollmentStudyMode, app.id)
+            await initializeAcademicEnrollment(tx, activeEnrollment)
+          }
         }
       }
     }
@@ -402,12 +409,18 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
         : false
       if (!waiting) {
         const existingEnrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: linkedUserId, programId: app.programId } } })
-        const foundEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId, enrollmentStudyMode)
-        const activeEnrollment = !['ACTIVE', 'COMPLETED'].includes(foundEnrollment.status)
-          ? await tx.enrollment.update({ where: { id: foundEnrollment.id }, data: { status: 'ACTIVE' } })
-          : foundEnrollment
-        await initializeAcademicEnrollment(tx, activeEnrollment)
-        activated = true
+        if (existingEnrollment && !['ACTIVE', 'COMPLETED', 'PENDING_PAYMENT'].includes(existingEnrollment.status)) {
+          // Scholarship/waiver never activates a waiting or otherwise
+          // inactive enrollment; receipt issuance below still runs.
+          waiting = true
+        } else {
+          const foundEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId, enrollmentStudyMode, app.id)
+          const activeEnrollment = foundEnrollment.status === 'PENDING_PAYMENT'
+            ? await tx.enrollment.update({ where: { id: foundEnrollment.id }, data: { status: 'ACTIVE' } })
+            : foundEnrollment
+          await initializeAcademicEnrollment(tx, activeEnrollment)
+          activated = true
+        }
       }
     }
     if (!waiting) {

@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { getAcademicCohortScope } from '@/lib/cohort-curriculum-scope'
+import { WAITING_HUMAN_ENROLLMENT_STATUS } from './enrollment-status'
 
 /**
  * FREEZE EXCEPTION — APPROVED BY THE OWNER 2026-11-05 (documented in
@@ -186,6 +187,7 @@ export async function markSemesterReady(userId: string, programId: string, semes
   }
   const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId, programId } } })
   if (!enrollment) throw new Error('ENROLLMENT_NOT_FOUND')
+  if (enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS) throw new Error('WAITING_HUMAN_COHORT')
   const program = await db.program.findUnique({ where: { id: programId }, select: { semestersCount: true } })
   if (!Number.isInteger(semester) || semester < 1 || (program?.semestersCount != null && semester > program.semestersCount)) {
     throw new Error('INVALID_SEMESTER')

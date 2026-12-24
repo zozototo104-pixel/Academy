@@ -1193,6 +1193,11 @@ model Enrollment {
   certificateNo  String?
   createdAt      DateTime  @default(now()) // original registration date; never rewritten
   academicStartedAt DateTime? // official academic start when it differs (recovered waiting -> cohort launch); null = createdAt
+  // Official admission<->enrollment link, written by recovery/launch so the
+  // same admission is provably bound to the same enrollment row (never by
+  // name/program/latest-application matching). Null on legacy rows.
+  admissionId    String?   @unique
+  admission      AdmissionApplication? @relation("EnrollmentAdmission", fields: [admissionId], references: [id], onDelete: Restrict)
   updatedAt      DateTime  @updatedAt
   user           User      @relation(fields: [userId], references: [id], onDelete: Restrict)
   program        Program   @relation(fields: [programId], references: [id], onDelete: Restrict)
@@ -2567,6 +2572,7 @@ model AdmissionApplication {
   comprehensiveExamCandidates ComprehensiveExamCandidate[] @relation("ComprehensiveExamAdmission")
   deliverables ServiceDeliverable[]
   learningWaitingRegistration LearningWaitingRegistration?
+  enrollment     Enrollment? @relation("EnrollmentAdmission")
   academicResearcherProfile AcademicResearcherProfile?
   scholarshipFull Boolean @default(false) // منحة كاملة معتمدة: أي فواتير دراسية لاحقة لهذا الطلب تُنشأ معفاة تلقائياً
   // نوع الإشراف الأكاديمي: AI = مشرف ذكي فقط، HUMAN = مشرف بشري معيّن من الإدارة، HYBRID = الاثنين معاً

@@ -50,7 +50,7 @@ export function unitWindowFor(
   return getSemesterUnitWindows(enrollmentCreatedAt, program, units, extensionDays).find((w) => w.unitId === unitId) ?? null
 }
 
-type EnrollmentLike = { id: string; createdAt: Date | string; academicStartedAt?: Date | string | null; extensionDays?: number | null; cohortCurriculumVersionId?: string | null }
+type EnrollmentLike = { id: string; createdAt: Date | string; academicStartedAt: Date | string | null; extensionDays?: number | null; cohortCurriculumVersionId?: string | null }
 type ProgramLike = { category?: string | null; maxStudyDays?: number | null; semestersCount?: number | null }
 
 async function loadUnits(client: AnyClient, enrollment: EnrollmentLike & { programId: string }) {

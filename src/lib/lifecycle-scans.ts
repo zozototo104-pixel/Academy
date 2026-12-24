@@ -1,6 +1,6 @@
 import { enrollmentAcademicStart } from './program-duration'
 import { getSemesterWindows, unitWindowFor } from './semester-lifecycle'
-import { enrollmentArchiveMode } from './enrollment-status'
+import { enrollmentArchiveMode, WAITING_HUMAN_ENROLLMENT_STATUS } from './enrollment-status'
 import { enqueueOutbox } from './outbox'
 import { runCursorScan, type ScanOptions, type ScanProgress } from './cron-scan'
 
@@ -42,7 +42,7 @@ export async function scanDeadlineWarnings(
         where: { id: enrollment.programId },
         select: { category: true, maxStudyDays: true, semestersCount: true },
       })
-      if (!program || enrollmentArchiveMode({ ...enrollment, program }, now)) return
+      if (!program || enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS || enrollmentArchiveMode({ ...enrollment, program }, now)) return
       const units = await client.unit.findMany({
         where: { programId: enrollment.programId },
         select: { id: true, title: true, semester: true, order: true },

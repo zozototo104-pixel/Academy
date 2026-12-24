@@ -15,7 +15,7 @@ import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { SEMESTER_DECISION_ACTIVE, withdrawSemesterRaise } from '@/lib/semester-decision'
 import { getSemesterDecisionBrief, requestSemesterDecision } from '@/lib/semester-raise'
-import { canReadEnrollmentStudy, enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
+import { canReadEnrollmentStudy, enrollmentArchiveMode, studyPeriodFields, WAITING_HUMAN_ENROLLMENT_STATUS } from '@/lib/enrollment-status'
 import { submissionWindowCheck } from '@/lib/semester-lifecycle'
 import { graduationResearchRequirement, readEnrollmentSnapshot } from '@/lib/rules-snapshot'
 
@@ -395,6 +395,7 @@ export async function POST(req: NextRequest) {
         where: { userId_programId: { userId: user.id, programId } },
       })
       if (!enrollment) return NextResponse.json({ error: 'غير مسجل في البرنامج' }, { status: 403 })
+      if (enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS) return NextResponse.json({ error: 'أنت بانتظار إطلاق الدفعة — لم تبدأ الدراسة بعد.', code: 'WAITING_HUMAN_COHORT' }, { status: 403 })
       if (enrollmentArchiveMode(enrollment)) return NextResponse.json({ error: 'هذا التسجيل مؤرشف.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
       const program = await db.program.findUnique({
         where: { id: programId },
@@ -468,7 +469,7 @@ export async function POST(req: NextRequest) {
       const requestedSemester = Number(semester)
       if (!Number.isInteger(requestedSemester) || requestedSemester < 1) return NextResponse.json({ error: 'رقم الفصل غير صالح' }, { status: 400 })
       const enrollment = await db.enrollment.findUnique({ include: { program: { select: { ...studyPeriodFields, semestersCount: true, learningPlan: { select: { progressiveMaterialsEnabled: true } } } } }, where: { userId_programId: { userId: user.id, programId } } })
-      if (!enrollment || enrollmentArchiveMode(enrollment)) return NextResponse.json({ error: 'هذا التسجيل لا يقبل أنشطة دراسية جديدة.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
+      if (!enrollment || enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS || enrollmentArchiveMode(enrollment)) return NextResponse.json({ error: 'هذا التسجيل لا يقبل أنشطة دراسية جديدة.', code: enrollment?.status === WAITING_HUMAN_ENROLLMENT_STATUS ? 'WAITING_HUMAN_COHORT' : 'ENROLLMENT_ARCHIVED' }, { status: 403 })
       if (enrollment.program.semestersCount != null && requestedSemester > enrollment.program.semestersCount) return NextResponse.json({ error: 'رقم الفصل غير صالح' }, { status: 400 })
       const window = await submissionWindowCheck(db, { enrollment, program: enrollment.program, semester: requestedSemester })
       if (!window.ok) return NextResponse.json({ error: window.message, code: window.code }, { status: 403 })

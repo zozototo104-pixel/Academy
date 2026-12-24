@@ -46,7 +46,7 @@ export type SemesterRaiseMaturity = RaiseMaturity & {
 
 type StandingContext = {
   enrollmentId?: string
-  enrollment: { createdAt: Date | string; status: string; renewedUntil?: Date | string | null; extensionDays?: number | null }
+  enrollment: { createdAt: Date | string; academicStartedAt: Date | string | null; status: string; renewedUntil?: Date | string | null; extensionDays?: number | null }
   program: { category?: string | null; maxStudyDays?: number | null; semestersCount?: number | null }
 }
 

@@ -86,7 +86,7 @@ export async function getSemesterStanding(
     enrollmentId?: string
     userId: string
     programId: string
-    enrollment: { createdAt: Date | string; academicStartedAt?: Date | string | null; status: string; renewedUntil?: Date | string | null; extensionDays?: number | null }
+    enrollment: { createdAt: Date | string; academicStartedAt: Date | string | null; status: string; renewedUntil?: Date | string | null; extensionDays?: number | null }
     program: { category?: string | null; maxStudyDays?: number | null; semestersCount?: number | null }
     semester: number
     now?: Date
@@ -123,8 +123,9 @@ export async function getSemesterStanding(
     allUnits.map((u) => ({ id: u.id, semester: u.semester, order: u.order })),
     extensionDays,
   )
-  const deadline = args.enrollment.renewedUntil ? new Date(args.enrollment.renewedUntil) : getEnrollmentDeadline(createdAt, args.program, extensionDays)
-  const programEnded = args.enrollment.status === 'EXPIRED' || (deadline != null && now >= deadline)
+  const waiting = args.enrollment.status === 'WAITING_HUMAN_COHORT'
+  const deadline = waiting ? null : args.enrollment.renewedUntil ? new Date(args.enrollment.renewedUntil) : getEnrollmentDeadline(createdAt, args.program, extensionDays)
+  const programEnded = !waiting && (args.enrollment.status === 'EXPIRED' || (deadline != null && now >= deadline))
   let renewedEnd: Date | null = null
   if (args.enrollmentId && !programEnded) {
     const where = { enrollmentId_semester: { enrollmentId: args.enrollmentId, semester: args.semester } }

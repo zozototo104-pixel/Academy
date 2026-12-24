@@ -1,6 +1,6 @@
 import { db } from '@/lib/db'
 
-import { enrollmentArchiveMode, studyPeriodFields } from './enrollment-status'
+import { enrollmentArchiveMode, studyPeriodFields, WAITING_HUMAN_ENROLLMENT_STATUS } from './enrollment-status'
 
 type AdmissionForAiAccess = {
   id: string
@@ -34,7 +34,7 @@ export async function getStudentAiSupervisorAccess(userId: string, programId?: s
       status: { in: ['ACTIVE', 'COMPLETED', 'CERTIFIED', 'EXPIRED'] },
       program: { is: { category: { not: 'SERVICE' } } },
     },
-    select: { id: true, programId: true, status: true, certificateNo: true, createdAt: true, extensionDays: true, renewedUntil: true, program: { select: { titleAr: true, ...studyPeriodFields } } },
+    select: { id: true, programId: true, status: true, certificateNo: true, createdAt: true, academicStartedAt: true, extensionDays: true, renewedUntil: true, program: { select: { titleAr: true, ...studyPeriodFields } } },
   })
   if (academicEnrollments.some((enrollment) => enrollment.status === 'ACTIVE' && !enrollmentArchiveMode(enrollment))) return { allowed: true, reason: null, admissionId: null }
 
@@ -59,6 +59,13 @@ export async function getStudentAiSupervisorAccess(userId: string, programId?: s
     if (completedWithoutCertificate) return { allowed: true, reason: null, admissionId: null }
   }
 
+  // Waiting for a human cohort: no academic AI fallback through the
+  // admission, however supervision was configured before recovery.
+  const waiting = await db.enrollment.findFirst({
+    where: { userId, ...(programId ? { programId } : {}), status: WAITING_HUMAN_ENROLLMENT_STATUS },
+    select: { id: true },
+  })
+  if (waiting) return { allowed: false, reason: 'أنت بانتظار إطلاق دفعة المحاضر البشري — لم تبدأ الدراسة بعد.', admissionId: null }
   const archivedIds = academicEnrollments.map(e => e.programId)
   if (programId && archivedIds.includes(programId)) {
     return { allowed: false, reason: 'أُغلق الإشراف لهذا التسجيل بعد التخرج أو انتهاء مدة البرنامج.', admissionId: null }

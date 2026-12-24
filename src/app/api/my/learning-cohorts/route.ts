@@ -303,9 +303,30 @@ export async function GET() {
       }
     })
 
+    // Empty-choice clarification on a human/minimum program: visible as its
+    // own waiting state, with no seat/waiting row and no invented choice.
+    const clarificationApps = await db.admissionApplication.findMany({
+      where: {
+        userId: actor.id, studyModeChoice: null, status: 'AWAITING_TUITION',
+        programId: { not: null }, learningWaitingRegistration: null,
+        programRef: { is: { learningPlan: { is: { teachingMode: { in: ['HUMAN_LED', 'HYBRID'] }, startPolicy: 'MINIMUM' } } } },
+      },
+      select: { id: true, programId: true, program: true, programRef: { select: { titleAr: true } } },
+      orderBy: { createdAt: 'desc' },
+    })
+    const clarificationReservations = clarificationApps
+      .filter((a): a is typeof a & { programId: string } => Boolean(a.programId && !enrolledProgramIds.has(a.programId)))
+      .map((a) => ({
+        financiallyEligible: false, activatedAt: null, teachingMode: null,
+        enrollmentId: 'clarification:' + a.id, admissionId: a.id, studyModeChoice: null,
+        canSwitchToAiSelfStudy: false, canResumeAiActivation: false, refundBlocked: false,
+        programId: a.programId, programTitle: a.programRef?.titleAr || a.program,
+        title: 'بانتظار تحديد نمط الدراسة', status: 'WAITING_CLARIFICATION',
+        scheduledStartAt: null, waiting: true,
+      }))
     const legacyStudyChoices = await readLegacyStudyChoiceAdmissions(db, actor.id)
     return NextResponse.json(
-      { cohorts: [...cohorts, ...reservations, ...prePlanReservations, ...switchedPendingReservations], legacyStudyChoices, waitingRequestHistory },
+      { cohorts: [...cohorts, ...reservations, ...prePlanReservations, ...switchedPendingReservations, ...clarificationReservations], legacyStudyChoices, waitingRequestHistory },
       { headers: { 'Cache-Control': 'private, no-store' } },
     )
   } catch (error) {

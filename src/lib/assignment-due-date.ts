@@ -15,7 +15,7 @@ export function semesterOpenedAtFromApproval(approval: {
   updatedAt?: Date | string | null
   createdAt?: Date | string | null
 } | null | undefined): Date | null {
-  const raw = approval?.decidedAt ?? approval?.updatedAt ?? approval?.createdAt ?? null
+  const raw = approval?.decidedAt ?? approval?.createdAt ?? approval?.updatedAt ?? null
   if (!raw) return null
   const date = raw instanceof Date ? raw : new Date(raw)
   return Number.isNaN(date.getTime()) ? null : date

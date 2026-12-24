@@ -227,7 +227,10 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
   const activeAdmissions = programAdmissions.filter((a) => ACTIVE_ADMISSION_STATUSES.has(a.status))
   const enrollmentByUser = new Map(programEnrollments.map((e) => [e.userId, e]))
   const humanAdmissions = activeAdmissions.filter((a) => isHumanLecturerAdmission(a))
-  const aiAdmissions = activeAdmissions.filter((a) => !isHumanLecturerAdmission(a))
+  // Documented AI only: an empty choice awaiting clarification belongs to
+  // neither track and must not inflate AI financial readiness.
+  const aiAdmissions = activeAdmissions.filter((a) => a.studyModeChoice === STUDENT_STUDY_MODES.AI_SELF_STUDY)
+  const clarificationAdmissions = activeAdmissions.filter((a) => !a.studyModeChoice && !isHumanLecturerAdmission(a))
 
   const humanUserIdsFromAdmissions = new Set(humanAdmissions.map((a) => a.userId).filter((v): v is string => Boolean(v)))
   const humanApplicantKeys = new Set<string>()
@@ -302,7 +305,8 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
     ? cappedCohorts.reduce((sum, c) => sum + Math.max(0, Number(c.maximumStudents) - c.members.length - c.waitingRegistrations.length), 0)
     : null
 
-  const distinctTotalApplicants = new Set([...aiApplicantKeys, ...humanApplicantKeys]).size
+  const clarificationKeys = new Set(clarificationAdmissions.map((a) => a.userId ? `u:${a.userId}` : `a:${a.id}`))
+  const distinctTotalApplicants = new Set([...aiApplicantKeys, ...humanApplicantKeys, ...clarificationKeys]).size
   const demandCount = distinctTotalApplicants
 
   const checks = {
@@ -342,6 +346,9 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
       enrolledCount: aiEnrolledKeys.size,
       financiallyReadyCount: aiFinanciallyReadyKeys.size,
       hasDemand: aiApplicantKeys.size > 0,
+    },
+    clarificationTrack: {
+      applicantsCount: clarificationKeys.size,
     },
     humanTrack: {
       applicantsCount: humanApplicantKeys.size,

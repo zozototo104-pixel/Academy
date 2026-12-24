@@ -24,7 +24,7 @@ const clean: HumanWaitingRecoveryInput = {
   activity: {
     unitExamAttempts: 0, programExamAttempts: 0, assignmentSubmissions: 0,
     lectureAttendance: 0, thesisSubmissions: 0, certificates: 0, cohortMemberships: 0,
-    refundRequests: 0, semesterApprovals: 0, extensionRequests: 0,
+    refundRequests: 0, semesterApprovals: 0, extensionRequests: 0, raisedDecisions: 0, readyGraduationRequests: 0,
   },
 }
 
@@ -62,7 +62,7 @@ function fakeClient() {
     },
     enrollment: {
       id: 'enr1', status: 'ACTIVE', studyMode: null as string | null, completedUnits: '[]',
-      examReadiness: '[]', finalScore: null, certificateNo: null, createdAt: new Date('2026-12-24'),
+      examReadiness: '[]', finalScore: null, certificateNo: null, createdAt: new Date('2026-12-24'), admissionId: null as string | null,
     },
     audits: [] as any[], notifications: [] as any[], waitingCreated: 0,
   }
@@ -88,6 +88,9 @@ function fakeClient() {
     learningCohortRefundRequest: { count: async () => 0 },
     semesterResultApproval: { count: async () => 0 },
     programExtensionRequest: { count: async () => 0 },
+    semesterDecision: { count: async () => 0, deleteMany: async () => ({ count: 0 }) },
+    graduationRequest: { count: async () => 0 },
+    enrollmentSemesterState: { deleteMany: async () => ({ count: 0 }) },
     learningWaitingRegistration: {
       create: async ({ data }: any) => {
         state.waitingCreated++
@@ -152,7 +155,7 @@ test('academic start is independent: createdAt stays, duration runs from launch'
 test('waiting enrollment has no study access, archive, reminders, follow-up or extension', async () => {
   const { canReadEnrollmentStudy, canModifyEnrollmentStudy, enrollmentArchiveMode } =
     await import('../../src/lib/enrollment-status')
-  const waiting = { status: WAITING_HUMAN_ENROLLMENT_STATUS, createdAt: new Date('2026-11-26'), program: { category: 'DIPLOMA' } }
+  const waiting = { status: WAITING_HUMAN_ENROLLMENT_STATUS, createdAt: new Date('2026-11-26'), academicStartedAt: null, program: { category: 'DIPLOMA' } }
   expect(canReadEnrollmentStudy(waiting)).toBe(false)
   expect(canModifyEnrollmentStudy(waiting)).toBe(false)
   expect(enrollmentArchiveMode(waiting, new Date('2027-06-01'))).toBeNull()
@@ -171,4 +174,51 @@ test('waiting enrollment has no study access, archive, reminders, follow-up or e
     { ...waiting, certificateNo: null, renewedUntil: null, extensionDays: 0, program: { category: 'DIPLOMA' } } as any,
     null, new Date())
   expect(error).toContain('غير مؤهل للتجديد')
+})
+
+
+test('dry-run reports link/payments and writes nothing; strict replay rejects missing link', async () => {
+  const { state, client } = fakeClient()
+  const dry = await recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' },
+    reason: 'فحص جاف قبل إرجاع التسجيل للانتظار', dryRun: true,
+  }) as any
+  expect(dry.dryRun).toBe(true)
+  expect(dry.eligible).toBe(true)
+  expect(dry.paymentIdsPreserved).toEqual(['pay1', 'pay2'])
+  expect(state.enrollment.status).toBe('ACTIVE')
+  expect(state.audits).toHaveLength(0)
+  expect(state.notifications).toHaveLength(0)
+  // Already waiting but official link missing: replay must refuse.
+  state.enrollment.status = WAITING_HUMAN_ENROLLMENT_STATUS
+  state.admission.status = 'AWAITING_TUITION'
+  state.admission.studyModeChoice = 'HUMAN_LECTURER'
+  await expect(recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'إعادة تحقق من رابط التسجيل بالطلب',
+  })).rejects.toMatchObject({ issues: expect.arrayContaining(['ENROLLMENT_ADMISSION_LINK_MISSING_OR_DIFFERENT']) })
+  // Different link also refused, never latest-application matching.
+  state.enrollment.admissionId = 'adm-other'
+  await expect(recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'إعادة تحقق من رابط التسجيل بالطلب',
+  })).rejects.toMatchObject({ issues: expect.arrayContaining(['ENROLLMENT_LINKED_TO_OTHER_ADMISSION']) })
+})
+
+test('lock-not-available retries whole transaction bounded, exhaustion is explicit', async () => {
+  const { state, client } = fakeClient()
+  let attempts = 0
+  const flaky = { $transaction: async (fn: any) => {
+    attempts++
+    if (attempts < 3) throw Object.assign(new Error('could not obtain lock'), { code: 'P2010', meta: { code: '55P03' } })
+    return client.$transaction(fn)
+  } } as any
+  const result = await recoverHumanWaitingEnrollment(flaky, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'اختار الدراسة البشرية وفُعّل خطأ قبل الدفعة',
+  })
+  expect(attempts).toBe(3)
+  expect(result.alreadyRecovered).toBe(false)
+  expect(state.notifications).toHaveLength(1)
+  const locked = { $transaction: async () => { throw Object.assign(new Error('lock_not_available'), { code: '55P03' }) } } as any
+  await expect(recoverHumanWaitingEnrollment(locked, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'اختار الدراسة البشرية وفُعّل خطأ قبل الدفعة',
+  })).rejects.toMatchObject({ status: 409, issues: ['RECOVERY_LOCK_UNAVAILABLE'] })
 })

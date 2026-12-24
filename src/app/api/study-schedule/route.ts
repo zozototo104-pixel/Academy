@@ -75,7 +75,7 @@ export async function GET(req: NextRequest) {
     if (!programId) return NextResponse.json({ error: 'معرف البرنامج مطلوب' }, { status: 400 })
     const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, createdAt: true, academicStartedAt: true, status: true, cohortCurriculumVersionId: true, program: { select: { learningPlan: { select: { progressiveMaterialsEnabled: true } } } } } })
     if (!enrollment) return NextResponse.json({ error: 'التسجيل غير موجود' }, { status: 404 })
-    if (!['ACTIVE', 'COMPLETED'].includes(enrollment.status)) return NextResponse.json({ enrollmentCreatedAt: enrollment.createdAt, items: [] })
+    if (!['ACTIVE', 'COMPLETED'].includes(enrollment.status)) return NextResponse.json({ enrollmentCreatedAt: null, items: [] })
     // Compute cumulative dates from the entire academic scope, even when
     // the caller requests only one semester. Filtering before this calculation
     // would reset later semesters to the enrollment date.
@@ -94,7 +94,7 @@ export async function GET(req: NextRequest) {
     })
     const bases = semesterBaseOffsets(academicItems)
     const selected = Number.isFinite(semester) ? visibleItems.filter(item => item.semester === semester) : visibleItems
-    return NextResponse.json({ enrollmentCreatedAt: enrollment.createdAt, items: selected.map((item) => mapItem(item, enrollmentAcademicStart(enrollment), bases.get(item.semester) || 0)) })
+    return NextResponse.json({ enrollmentCreatedAt: enrollmentAcademicStart(enrollment), items: selected.map((item) => mapItem(item, enrollmentAcademicStart(enrollment), bases.get(item.semester) || 0)) })
   } catch (error: any) {
     if (error?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'تسجيل الدخول مطلوب' }, { status: 401 })
     return NextResponse.json({ error: 'تعذر تحميل جدول الدراسة' }, { status: 500 })

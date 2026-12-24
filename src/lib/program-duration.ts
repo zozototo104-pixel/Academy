@@ -27,7 +27,7 @@ export function addDays(date: Date, days: number): Date {
 // and carries the official cohort-launch moment in academicStartedAt.
 export function enrollmentAcademicStart(enrollment: {
   createdAt: Date | string
-  academicStartedAt?: Date | string | null
+  academicStartedAt: Date | string | null
 }): Date {
   return new Date(enrollment.academicStartedAt ?? enrollment.createdAt)
 }

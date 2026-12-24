@@ -382,7 +382,7 @@ async function buildAcademicPreview(admission: { id: string; userId: string | nu
       submitted: Boolean(submission), status: submission?.status ?? null, score: submission?.score ?? null,
     }
   })
-  const deadline = enrollment.renewedUntil ?? getEnrollmentDeadline(enrollmentAcademicStart(enrollment), enrollment.program, enrollment.extensionDays || 0)
+  const deadline = enrollment.status === 'WAITING_HUMAN_COHORT' ? null : enrollment.renewedUntil ?? getEnrollmentDeadline(enrollmentAcademicStart(enrollment), enrollment.program, enrollment.extensionDays || 0)
   const thesisPending = grade.components.some((c) => (c.key === 'thesis' || c.key === 'defense') && !c.ready && !c.exempt)
   return {
     previewMode: 'SUPERVISOR_ACADEMIC_READ_ONLY', studentName: admission.fullName, programId,

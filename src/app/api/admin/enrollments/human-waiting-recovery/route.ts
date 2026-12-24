@@ -13,6 +13,7 @@ const schema = z.object({
   // Explicit admin confirmation that the student chose the human path; the
   // choice may be missing from legacy rows, so it is never guessed silently.
   confirmHumanChoice: z.literal(true),
+  dryRun: z.boolean().optional(),
 }).strict()
 
 // POST /api/admin/enrollments/human-waiting-recovery — return a wrongfully
@@ -28,6 +29,7 @@ export async function POST(req: NextRequest) {
       admissionId: parsed.data.admissionId,
       actor: { id: user.id, name: user.name },
       reason: parsed.data.reason,
+      dryRun: parsed.data.dryRun,
     })
     return NextResponse.json({ ok: true, ...result })
   } catch (e) {
