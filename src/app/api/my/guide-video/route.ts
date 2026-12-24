@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
     }
     const enrollment = await db.enrollment.findFirst({
       where: { userId: user.id, programId: STUDENT_GUIDE_VIDEO_PROGRAM_ID, status: 'ACTIVE' },
-      select: { id: true, status: true, createdAt: true, extensionDays: true, renewedUntil: true, certificateNo: true, program: { select: studyPeriodFields } },
+      select: { id: true, status: true, createdAt: true, academicStartedAt: true, extensionDays: true, renewedUntil: true, certificateNo: true, program: { select: studyPeriodFields } },
     })
     if (!enrollment || enrollmentArchiveMode(enrollment)) {
       return NextResponse.json({ error: 'دليل الدراسة غير متاح لبرامجك حاليًا' }, { status: 404 })

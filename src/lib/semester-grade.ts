@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from './program-duration'
 import { db } from '@/lib/db'
 import {
   unitQuizAverage,
@@ -192,9 +193,26 @@ export async function calculateSemesterAverages(input: {
   const enrollment = (client as any).enrollment?.findUnique
     ? await client.enrollment.findUnique({
         where: { userId_programId: { userId: input.userId, programId: input.programId } },
-        select: { id: true, createdAt: true, status: true, finalScore: true },
+        select: { id: true, createdAt: true, academicStartedAt: true, status: true, finalScore: true },
       })
     : null
+
+  // Waiting for the human cohort: study has not started — no semester
+  // average is computed from any stale attempts, no mercy/thesis score is
+  // read, and no rules snapshot is frozen (that happens at launch).
+  if (enrollment?.status === 'WAITING_HUMAN_COHORT') {
+    const rawWaitingCount = Number((program as any)?.semestersCount)
+    const waitingCount = Number.isInteger(rawWaitingCount) && rawWaitingCount >= 1 && rawWaitingCount <= 4 ? rawWaitingCount : 2
+    return {
+      semesters: Array.from({ length: waitingCount }, (_, i) => ({
+        semester: i + 1, average: null, passed: null, complete: false,
+        gradesComplete: false, components: [], missing: [],
+      })),
+      thesis: { research: null, defense: null },
+      composedFinal: null,
+      weightSource: 'category_default',
+    }
+  }
 
   // Frozen rules first (owner's Phase-3 condition): when the enrollment
   // has a rules snapshot, ITS weights and threshold govern — never the
@@ -202,14 +220,15 @@ export async function calculateSemesterAverages(input: {
   // from the live resolution (backfill) and used from this call on; the
   // live resolution itself stays in lockstep with calculateFinalGrade via
   // the shared effectiveGradeWeights helper.
-  let configured = effectiveGradeWeights(category, program?.admissionRules, enrollment?.createdAt)
+  let configured = effectiveGradeWeights(category, program?.admissionRules, enrollment ? enrollmentAcademicStart(enrollment) : undefined)
   let snapshot: EnrollmentSnapshot | null = null
   if (enrollment?.id) {
     snapshot = await ensureEnrollmentSnapshot(client, {
       id: enrollment.id,
       userId: input.userId,
       programId: input.programId,
-      createdAt: enrollment.createdAt,
+      createdAt: enrollment.createdAt, academicStartedAt: enrollment.academicStartedAt,
+      status: enrollment.status,
     }).catch(() => null)
     if (snapshot) {
       configured = {

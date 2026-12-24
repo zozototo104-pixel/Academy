@@ -4,8 +4,9 @@ import { readableProgressiveAssignments } from './cohort-study-resource-visibili
 import { cleanAcademicOutput, looksLikeBrokenGeneratedArabic } from './academic-output-quality'
 import { assignmentDueAtWithRenewal, assignmentWindow, semesterOpenedAtFromApproval } from './assignment-due-date'
 import { STUDY_READ_ENROLLMENT_STATUSES } from './enrollment-status'
+import { enrollmentAcademicStart } from './program-duration'
 
-type AssignmentEnrollment = { createdAt: Date; extensionDays: number }
+type AssignmentEnrollment = { createdAt: Date; academicStartedAt: Date | null; extensionDays: number }
 type AssignmentUnit = { id: string; semester: number; order: number }
 
 type AssignmentCurriculum = { programId: string; cohortCurriculumVersionId: string | null }
@@ -23,7 +24,7 @@ export const linkedUnitSelect = { id: true, programId: true, cohortCurriculumVer
 
 function mapAssignment(a: any, enrollment: AssignmentEnrollment, units: AssignmentUnit[], semesterOpenedAt?: Date | null, showPrompt = true) {
   const window = assignmentWindow({
-    enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
+    enrolledAt: enrollmentAcademicStart(enrollment), extensionDays: enrollment.extensionDays,
     semester: a.semester, unitId: a.unitId, dueDays: a.dueDays,
     dueAtFixed: a.dueAt, program: a.program, units, semesterOpenedAt,
   })
@@ -70,7 +71,7 @@ function mapAssignment(a: any, enrollment: AssignmentEnrollment, units: Assignme
 export async function studentAssignments(user: {id:string}, programId?:string, options?: { submissionStatusOnly: true; enrollmentIds?:readonly string[] }) {
     const enrollments = await db.enrollment.findMany({
       where: { userId: user.id, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] }, ...(programId ? { programId } : {}),...(options?.enrollmentIds?{id:{in:[...options.enrollmentIds]}}:{}) },
-      select: { id: true, programId: true, createdAt: true, extensionDays: true, cohortCurriculumVersionId: true },
+      select: { id: true, programId: true, createdAt: true, academicStartedAt: true, extensionDays: true, cohortCurriculumVersionId: true },
     })
     const enrollmentMap = new Map(enrollments.map((e) => [e.programId, e]))
     const programIds = enrollments.map((e) => e.programId)

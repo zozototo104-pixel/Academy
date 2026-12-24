@@ -102,6 +102,17 @@ export async function POST(req: NextRequest) {
     const allowedMs = (exam.durationMin + 2) * 60 * 1000
     const startState = await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`
+      // seq2210: close the switch/recovery race — lock and re-check the
+      // enrollment inside the start transaction, never only preflight.
+      await tx.$queryRaw`SELECT "id" FROM "Enrollment" WHERE "id" = ${enrollment.id} FOR UPDATE`
+      const freshEnrollment = await tx.enrollment.findUnique({
+        where: { id: enrollment.id },
+        select: { status: true, userId: true, programId: true },
+      })
+      if (!freshEnrollment || freshEnrollment.userId !== user.id || freshEnrollment.programId !== exam.programId
+        || !['ACTIVE', 'COMPLETED'].includes(freshEnrollment.status)) {
+        return { blocked: 'ENROLLMENT_NOT_ACTIVE' as const, attempt: null, maxAttempts: 0, completedAttempts: 0 }
+      }
       const maxAttempts = await getExamMaxAttempts('PROGRAM', tx)
       const completedAttempts = await tx.programExamAttempt.count({
         where: { ...countedExamAttempts(user.id, EXAM_ATTEMPT_POLICY_SINCE), examId },
@@ -183,6 +194,7 @@ export async function POST(req: NextRequest) {
       return { blocked: null, attempt: startedAttempt, maxAttempts, completedAttempts }
     }, { isolationLevel: 'ReadCommitted' })
 
+    if (startState.blocked === 'ENROLLMENT_NOT_ACTIVE') return NextResponse.json({ error: 'تسجيلك غير مفعّل بعد — لم تبدأ الدراسة بعد', code: 'ENROLLMENT_NOT_ACTIVE' }, { status: 403 })
     if (startState.blocked === 'NOT_FOUND') return NextResponse.json({ error: 'الاختبار غير موجود' }, { status: 404 })
     if (startState.blocked === 'NOT_READY') return NextResponse.json({ error: 'الاختبار غير متاح حالياً' }, { status: 400 })
     if (startState.blocked === 'NO_QUESTIONS') return NextResponse.json({ error: 'الاختبار لا يحتوي أسئلة منشورة صالحة بعد', code: 'EXAM_HAS_NO_QUESTIONS' }, { status: 409 })

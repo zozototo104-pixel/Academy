@@ -51,13 +51,14 @@ function isNonServiceEnrollment(row: EnrollmentRow, where: any) {
 
 const db: any = {
   enrollment: {
+    findFirst: async ({ where }: any) => enrollments.find(row => row.userId === where?.userId && (!where?.programId || row.programId === where.programId) && matchesStatus(row.status, where)) || null,
     findMany: async ({ where }: any) => enrollments.filter((row) =>
       row.userId === where?.userId
       && (!where?.programId || row.programId === where.programId)
       && (!where?.id || row.id === where.id)
       && matchesStatus(row.status, where)
       && isNonServiceEnrollment(row, where)
-    ),
+    ).map(row => ({ ...row, academicStartedAt: null, admissionId: null })),
   },
   program: {
     findUnique: async ({ where, select }: any) => selectedProgram(programs.find((row) => row.id === where?.id) || null, select),

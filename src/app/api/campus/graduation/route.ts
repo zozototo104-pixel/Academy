@@ -4,7 +4,7 @@ import { getCurrentUser } from '@/lib/auth'
 import { isVerifiedStudent } from '@/lib/student-record-ownership'
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
 import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
-import { enrollmentArchiveMode } from '@/lib/enrollment-status'
+import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { graduationInvitation } from '@/lib/campus-graduation'
 
 export const dynamic = 'force-dynamic'
@@ -43,7 +43,7 @@ async function read(request: NextRequest, write: boolean) {
         ceremony: { select: { completedAt: true, userId: true } },
         serial: true, enrollmentId: true, admissionId: true, grade: true, legacy: true,
         admission: { select: { userId: true, programId: true } },
-        enrollment: { select: { certificateNo: true, programId: true, userId: true, status: true } } },
+        enrollment: { select: { certificateNo: true, programId: true, userId: true, status: true, createdAt: true, academicStartedAt: true, extensionDays: true, renewedUntil: true, program: { select: studyPeriodFields } } } },
       orderBy: { issuedAt: 'desc' },
     })
     let pendingReview=false
@@ -57,7 +57,7 @@ async function read(request: NextRequest, write: boolean) {
       if (cert.enrollmentId && !cert.enrollment) continue
       const enrollment = cert.enrollment ?? (cert.legacy ? null : await db.enrollment.findFirst({
         where: { userId: user.id, status: { in: ['COMPLETED','CERTIFIED'] }, certificateNo: cert.serial },
-        select: { certificateNo: true, programId: true, userId: true, status: true },
+        select: { certificateNo: true, programId: true, userId: true, status: true, createdAt: true, academicStartedAt: true, extensionDays: true, renewedUntil: true, program: { select: studyPeriodFields } },
       }))
       if (!enrollment && !cert.legacy) continue
       // Keep historical imports with no recorded number limited to the original

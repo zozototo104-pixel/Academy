@@ -5,7 +5,7 @@ import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
 import { sendCampusGraduationInviteEmail } from '@/lib/mailer'
 import { graduationInviteEmail, inviteAddress, inviteDeliveryKey, inviteDeliveryPrefix, inviteMarkerPrefix, inviteStatus, pendingInvitation, sendGraduationInvites, type InviteCandidate } from '@/lib/campus-graduation-invites'
 
-import { enrollmentArchiveMode } from '@/lib/enrollment-status'
+import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { isVerifiedStudent } from '@/lib/student-record-ownership'
 
 export const dynamic = 'force-dynamic'
@@ -20,7 +20,7 @@ async function candidates(): Promise<InviteCandidate[]> {
     select: {
       id: true, holderName: true, program: true, serial: true, enrollmentId: true, admissionId: true,
       user: { select: { id: true, name: true, email: true, emailVerifiedAt: true, role: true, status: true } },
-      enrollment: { select: { userId: true, programId: true, status: true, certificateNo: true } },
+      enrollment: { select: { userId: true, programId: true, status: true, certificateNo: true, createdAt: true, academicStartedAt: true, extensionDays: true, renewedUntil: true, program: { select: studyPeriodFields } } },
       admission: { select: { userId: true, programId: true } },
       ceremony: { select: { userId: true, completedAt: true } },
     },

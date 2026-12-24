@@ -82,7 +82,7 @@ test('scoped renewal HTTP journey: submit, list, approve, reject, reopen and exp
   let actor = student
   const enroll = (id: string, age: number, status = 'ACTIVE') => ({
     id, programId: 'program-' + id, userId: student.id, status, certificateNo: null,
-    createdAt: new Date(Date.now() - age * day), extensionDays: 0, renewedUntil: null as Date | null, finalScore: 73, program,
+    createdAt: new Date(Date.now() - age * day), academicStartedAt: null, extensionDays: 0, renewedUntil: null as Date | null, finalScore: 73, program,
   })
   const a = enroll('a', 60), b = enroll('b', 60), c = enroll('c', 60), e = enroll('e', 60)
   const d = { ...enroll('d', 100, 'COMPLETED'), certificateNo: 'ISSUED-1' }

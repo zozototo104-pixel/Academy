@@ -76,6 +76,28 @@ export function isHumanLecturerAdmission(app: AdmissionModeLike | null | undefin
   return Boolean(app.programId && app.deferredStudyProgramId === app.programId)
 }
 
+// Fail-closed payment gate for a legacy admission with NO recorded choice:
+// only the program's actual policy may hold activation — a human-led/hybrid
+// plan that starts at a minimum cohort. A documented AI choice, an explicit
+// human choice, legacy deferred consent, and an immediate program keep their
+// existing paths. A later cohort launch does NOT reactivate an empty-choice
+// student by payment alone: he waits for clarification / the next cohort.
+// Holding never invents a choice for the student.
+export function shouldHoldUnchosenAdmissionForHumanPolicy(input: {
+  studyModeChoice?: string | null
+  deferredStudyProgramId?: string | null
+  programId: string
+  plan: { teachingMode: string; startPolicy: string } | null | undefined
+  launchedCohort: boolean
+}): boolean {
+  if (input.studyModeChoice) return false
+  if (input.deferredStudyProgramId === input.programId) return false
+  void input.launchedCohort // a launched cohort never overrides the hold
+  return Boolean(input.plan
+    && ['HUMAN_LED', 'HYBRID'].includes(input.plan.teachingMode)
+    && input.plan.startPolicy === 'MINIMUM')
+}
+
 export function isAiSelfStudyAdmission(app: AdmissionModeLike | null | undefined): boolean {
   if (!app) return false
   if (app.studyModeChoice === 'AI_SELF_STUDY') return true

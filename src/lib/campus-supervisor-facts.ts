@@ -79,7 +79,7 @@ async function assignedPairs(user:{id:string;role:string},programId?:string):Pro
 const enrollmentStates=async(pairs:AssignedPair[],now:Date)=>{
   const rows=pairs.length?await db.enrollment.findMany({
     where:{OR:pairs,status:{in:[...OPEN_ENROLLMENT_STATUSES,'EXPIRED']}},
-    select:{userId:true,status:true,createdAt:true,renewedUntil:true,extensionDays:true,certificateNo:true,program:{select:studyPeriodFields}},
+    select:{userId:true,status:true,createdAt:true,academicStartedAt:true,renewedUntil:true,extensionDays:true,certificateNo:true,program:{select:studyPeriodFields}},
   }):[]
   const current=new Set<string>()
   let currentEnrollments=0,graduatedEnrollments=0,expiredEnrollments=0
@@ -244,6 +244,7 @@ export async function readCampusSupervisorFacts(programId?: string): Promise<Cam
           programId: true,
           status: true,
           createdAt: true,
+          academicStartedAt: true,
           renewedUntil: true,
           extensionDays: true,
           certificateNo: true,

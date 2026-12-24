@@ -10,6 +10,7 @@ test('official invoice visibility preserves active waivers but hides unpaid full
   expect(visibleOnStudentInvoiceList({...invoice,waiverCodes:[{status:'VERIFIED'}]},approved)).toBe(true)
   expect(visibleOnStudentInvoiceList({...invoice,waiverStatus:'REJECTED'},approved)).toBe(false)
   expect(visibleOnStudentInvoiceList({...invoice,admissionId:null},approved)).toBe(true)
+  expect(visibleOnStudentInvoiceList({...invoice,admissionId:null,enrollment:{admissionId:'a1'}},approved)).toBe(false)
   // A dashboard-visible open invoice whose settlement is still pending is
   // not the superseded UNPAID full-tuition bill: its proof workflow remains
   // part of the student's official record even beside an approved plan.

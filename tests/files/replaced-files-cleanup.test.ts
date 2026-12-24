@@ -32,9 +32,39 @@ const admissionApp: any = {
 }
 
 const thesisAdmission = { id: 'app-1', userId: 'student-1', programId: 'prog-1', status: 'THESIS', thesisDeadline: null }
+const activeEnrollment = {
+  id: 'enr-1', userId: 'student-1', programId: 'prog-1', status: 'ACTIVE',
+  createdAt: new Date(), academicStartedAt: null, extensionDays: 0,
+  certificateNo: null, renewedUntil: null,
+}
+const publishedAssignment = {
+  id: 'asg-1',
+  status: 'PUBLISHED',
+  programId: 'prog-1',
+  unitId: null,
+  semester: 1,
+  title: 'واجب',
+  dueDays: null,
+  dueAt: null,
+  cohortCurriculumVersionId: null,
+  program: {
+    id: 'prog-1', titleAr: 'برنامج', category: 'DIPLOMA',
+    maxStudyDays: 365, semestersCount: 2, learningPlan: null,
+  },
+}
 const txMock: any = {
   admissionApplication: { findUnique: async ({ select }: any = {}) => select?.notes ? admissionApp : thesisAdmission, count: async () => 1, update: async () => ({}) },
-  enrollment: { findUnique: async () => ({ id: 'enr-1', status: 'ACTIVE' }) },
+  // Assignment save re-reads the enrollment under its lock and requires
+  // the same student/program still ACTIVE (waiting-recovery race guard).
+  enrollment: { findUnique: async () => activeEnrollment },
+  programAssignment: { findUnique: async () => publishedAssignment },
+  assignmentSubmission: {
+    update: async ({ where, data }: any) => {
+      expect(where).toEqual({ id: 'sub-1', status: 'SUBMITTED', submittedAt: originalSubmissionAt, updatedAt: originalSubmissionAt })
+      return { id: 'sub-1', fileStorageKey: state.existingSubmissionKey, ...data }
+    },
+    create: async ({ data }: any) => ({ id: 'sub-new', ...data }),
+  },
   $queryRaw: async () => [{ id: 'locked' }],
   admissionDocument: {
     create: async ({ data }: any) => ({ id: 'doc-new', ...data }),
@@ -51,7 +81,7 @@ const txMock: any = {
   bookChunk: { deleteMany: async () => ({ count: 0 }) },
   bookKnowledgeItem: { deleteMany: async () => ({ count: 0 }) },
   bookReadJob: { deleteMany: async () => ({ count: 0 }) },
-  unit: { count: async () => 0 },
+  unit: { count: async () => 0, findMany: async () => [] },
   learningMaterialMilestone: { findMany: async () => [] },
   book: { findUnique: async () => ({ storageKey: state.bookFileKey }), update: async ({ data }: any) => ({ id: 'book-1', title: 'كتاب', program: { titleAr: 'برنامج' }, ...data }) },
 }
@@ -91,20 +121,12 @@ mock.module('@/lib/db', () => ({
       ],
       deleteMany: async () => ({ count: 1 }),
     },
-    unit: { count: async () => 0 },
+    unit: { count: async () => 0, findMany: async () => [] },
     programAssignment: {
-      findUnique: async () => ({
-        id: 'asg-1',
-        status: 'PUBLISHED',
-        programId: 'prog-1',
-        title: 'واجب',
-        dueDays: null,
-        dueAt: null,
-        program: { id: 'prog-1', titleAr: 'برنامج' },
-      }),
+      findUnique: async () => publishedAssignment,
     },
     enrollment: {
-      findFirst: async () => ({ id: 'enr-1', createdAt: new Date() }),
+      findFirst: async () => activeEnrollment,
       // فحص نافذة الفصل في تسليم الواجب (خطة دورة التخرج، المرحلة 4) يقرأ
       // الالتحاق بـ findUnique؛ بلا برنامج معروف في عالم الاختبار تبقى
       // النافذة مفتوحة كما كانت قبل تلك المرحلة.

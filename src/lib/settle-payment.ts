@@ -6,10 +6,15 @@ import { getAdmissionTuitionPlan, inferTotalTuition, tuitionPaidTotal } from '@/
 import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
 import { grantGeminiLiveCredit } from '@/lib/live-usage-guard'
 import { paymentAmountDollars } from '@/lib/money'
+import { tuitionCollectionRefusal } from '@/lib/tuition-collection'
+import { admissionPaymentSettled } from '@/lib/tuition-ledger'
+import { readOriginalWaitingRecovery, recoveredThesisDeadline, readWaitingActivationActivity, RecoveredWaitingActivationError } from '@/lib/recovered-waiting-activation'
+import { readExplicitAdmissionLedger, resolveCollectionAdmissionId, TuitionCollectionOriginConflict, TUITION_ORIGIN_CONFLICT, TUITION_ORIGIN_ERROR } from '@/lib/tuition-admission-ledger'
 import { captureEnrollmentSnapshot } from '@/lib/rules-snapshot'
 import { ensureSemesterStates } from '@/lib/semester-lifecycle'
 import { reserveDeferredAdmission } from '@/lib/learning-waiting-registration'
 import { isHumanLecturerAdmission } from '@/lib/study-mode-choice'
+import { WAITING_HUMAN_ENROLLMENT_STATUS } from './enrollment-status'
 import { ADMISSION_SUPERVISOR_PLAN_DERIVED, derivePlanSupervisorId } from '@/lib/admission-supervisor-linking'
 import { randomBytes } from 'crypto'
 import { accreditationHolderName, accreditationCategoryInvoiceSettled } from '@/lib/accreditation-certificate'
@@ -107,6 +112,7 @@ export async function issueAccreditationCertificateIfDue(
 export interface SettleResult {
   ok: boolean
   error?: string
+  code?: string
   payment?: any
   receiptNo?: string
 }
@@ -126,9 +132,9 @@ type FinalizeAdmissionAfterSettlementOptions = {
 // the progression gate uses its provenance even when a program has no
 // configured semester windows. Never silently treat a failed write as a
 // grandfathered legacy enrollment; payment settlement can retry its effects.
-async function initializeAcademicEnrollment(tx: any, enrollment: {
-  id: string; userId: string; programId: string; createdAt: Date | string; extensionDays?: number | null
-}) {
+export async function initializeAcademicEnrollment(tx: any, enrollment: {
+  id: string; userId: string; programId: string; createdAt: Date | string; academicStartedAt: Date | string | null; extensionDays?: number | null
+}, requireExactOpenWindows = false) {
   const snapshot = await captureEnrollmentSnapshot(tx, enrollment, 'ENROLLMENT')
   if (!snapshot) throw new Error('ENROLLMENT_RULES_SNAPSHOT_REQUIRED')
   const program = await tx.program.findUnique({
@@ -136,7 +142,16 @@ async function initializeAcademicEnrollment(tx: any, enrollment: {
     select: { category: true, maxStudyDays: true, semestersCount: true },
   })
   if (!program) throw new Error('ENROLLMENT_PROGRAM_NOT_FOUND')
-  await ensureSemesterStates(tx, enrollment, program)
+  // seq2272/2281: verify every window before the caller's commit — a
+  // still-suspended or dateless OPEN window aborts the transaction.
+  const states = await ensureSemesterStates(tx, enrollment, program, { requireExactOpenWindows })
+  for (const state of states) {
+    if (state.status === 'SUSPENDED_WAITING') throw new Error('SEMESTER_STATE_STILL_SUSPENDED')
+    if (state.status === 'OPEN' && (!state.openedAt || !state.submissionDeadline
+      || new Date(state.openedAt).getTime() >= new Date(state.submissionDeadline).getTime())) {
+      throw new Error('SEMESTER_STATE_WINDOW_INVALID')
+    }
+  }
 }
 
 // إنشاء الالتحاق متسامح مع سباق الإنشاء: مسارا تسوية (تأكيد دفع نقدي
@@ -149,10 +164,10 @@ async function initializeAcademicEnrollment(tx: any, enrollment: {
 // المستدعين الحاليين يمررون عميل الجذر (db) في وضع الالتزام التلقائي،
 // فإعادة القراءة بعد الاصطدام آمنة؛ داخل معاملة تفاعلية حقيقية تُبطل
 // PostgreSQL المعاملة عند P2002 ولا يصلح معها إلا إعادة تنفيذها كلها.
-async function createEnrollmentAfterRace(tx: any, userId: string, programId: string, studyMode?: string | null) {
+async function createEnrollmentAfterRace(tx: any, userId: string, programId: string, studyMode?: string | null, admissionId?: string | null) {
   try {
     return await tx.enrollment.create({
-      data: { userId, programId, status: 'ACTIVE', legacyBookAccess: true, ...(studyMode ? { studyMode } : {}) },
+      data: { userId, programId, status: 'ACTIVE', legacyBookAccess: true, ...(studyMode ? { studyMode } : {}), ...(admissionId ? { admissionId } : {}) },
     })
   } catch (error: any) {
     if (error?.code !== 'P2002') throw error
@@ -206,8 +221,103 @@ async function writeActivationStatusOnly(tx: any, app: { id: string; status?: st
   return moved.count > 0
 }
 
+
+// Free pre-launch switch keeps the SAME enrollment row (seq2210/2213
+// contract): activation writes academicStartedAt with NO cohort only on
+// exact FK + original recovery audit + STUDY_MODE_SWITCHED_TO_AI audit +
+// identity + AI choice + released/absent waiting row, as a one-time CAS.
+// seq2238: re-read, evidence, CAS, thesis-deadline rebase, rules snapshot
+// and semester-window rebase all run inside ONE transaction — a root
+// client opens it, a transaction client (free switch) is used as-is, and
+// FOR UPDATE is never issued on the global/autocommit client.
+export async function activateSameWaitingEnrollmentForAi(client: any, existing: any, app: any) {
+  if (!existing || existing.status !== WAITING_HUMAN_ENROLLMENT_STATUS) return null
+  // A transaction client has no $connect; a Proxy fixture may fabricate
+  // $transaction on it, so root detection requires both (seq2281).
+  if (typeof client?.$transaction === 'function' && typeof client?.$connect === 'function') {
+    return client.$transaction((tx: any) => activateSameWaitingEnrollmentForAiTx(tx, existing, app))
+  }
+  return activateSameWaitingEnrollmentForAiTx(client, existing, app)
+}
+
+async function activateSameWaitingEnrollmentForAiTx(tx: any, existing: any, app: any) {
+  // Lock order matches the free switch and recovery: admission, then
+  // enrollment. Identity and choice are re-read under those locks; the
+  // caller's stale copies never govern.
+  if (typeof tx.$queryRaw === 'function') {
+    await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${app.id} FOR UPDATE`
+    await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${existing.id} FOR UPDATE`
+  }
+  const [freshApp, fresh] = await Promise.all([
+    tx.admissionApplication.findUnique({ where: { id: app.id },
+      select: { id: true, userId: true, programId: true, status: true, studyModeChoice: true, thesisDeadline: true } }),
+    tx.enrollment.findUnique({ where: { id: existing.id } }),
+  ])
+  if (!freshApp || freshApp.userId !== app.userId || freshApp.programId !== app.programId
+    || freshApp.studyModeChoice !== 'AI_SELF_STUDY') return null
+  if (!fresh || fresh.status !== WAITING_HUMAN_ENROLLMENT_STATUS || fresh.admissionId !== app.id
+    || fresh.userId !== app.userId || fresh.programId !== app.programId || fresh.academicStartedAt) return null
+  const [waiting, switches] = await Promise.all([
+    tx.learningWaitingRegistration.findUnique({ where: { admissionId: app.id },
+      select: { userId: true, programId: true, cohortId: true, activatedAt: true, releasedAt: true } }),
+    tx.auditLog.findMany({ where: { entity: 'AdmissionApplication', entityId: app.id, action: 'STUDY_MODE_SWITCHED_TO_AI', actorId: app.userId }, select: { details: true } }),
+  ])
+  if (waiting && (waiting.userId !== app.userId || waiting.programId !== app.programId || waiting.cohortId || waiting.activatedAt || !waiting.releasedAt)) return null
+  if (switches.length !== 1) return null
+  let decision: any
+  try { decision=JSON.parse(switches[0].details??'') } catch { return null }
+  if(decision?.programId!==app.programId||decision.to!=='AI_SELF_STUDY'||!['HUMAN_LECTURER','DOCUMENTED_LEGACY_WAITING'].includes(decision.from)||decision.feeCents!==0)return null
+  const now = new Date()
+  let deadline:Date|null
+  try {
+    const recovery=await readOriginalWaitingRecovery(tx,{userId:app.userId,programId:app.programId,admissionId:app.id,enrollmentId:fresh.id})
+    if(!waiting&&(recovery.waitingRegistrationCreated!==false||decision.previousCohortId!==null))return null
+    const activity=await readWaitingActivationActivity(tx,{userId:app.userId,programId:app.programId,admissionId:app.id},fresh)
+    if(activity.issues.length)return null
+    deadline=recoveredThesisDeadline(recovery,now)
+  } catch(error) { if(error instanceof RecoveredWaitingActivationError)return null; throw error }
+  const claimed = await tx.enrollment.updateMany({
+    where: { id: fresh.id, status: WAITING_HUMAN_ENROLLMENT_STATUS, admissionId: app.id, academicStartedAt: null },
+    data: { status: 'ACTIVE', studyMode: 'AI_SELF_STUDY', academicStartedAt: now },
+  })
+  if (claimed.count !== 1) return null
+  await tx.admissionApplication.updateMany({ where: { id: app.id, userId: app.userId, programId: app.programId }, data: { thesisDeadline: deadline } })
+  const activated = await tx.enrollment.findUnique({ where: { id: fresh.id } })
+  // Snapshot freeze + suspended-window rebase commit or roll back with
+  // the CAS above; a failure never leaves a half-activated enrollment.
+  await initializeAcademicEnrollment(tx, activated, true)
+  return activated
+}
+
+// seq2241/2242 boundary: the canonical reserve (eligibility, audit,
+// notice, MANUAL/DATE gate) lives in Hamoud's learning-waiting-registration
+// layer. Here we only consume its result: NO direct waiting-row creation,
+// and an explicit HUMAN choice never activates study when reserve fails
+// or declines — the admission stays held pre-launch instead.
+async function reserveOrHoldExplicitHuman(tx: any, app: any, userId: string, programId: string): Promise<boolean> {
+  const explicitHuman = app.studyModeChoice === 'HUMAN_LECTURER'
+  let waiting = false
+  try {
+    waiting = await reserveDeferredAdmission(tx, app.id, userId, programId)
+  } catch (error) {
+    if (!explicitHuman) throw error
+    console.error('reserveDeferred failed; explicit human held pre-plan', error)
+    return true
+  }
+  if (!explicitHuman) return waiting
+  if (waiting) return true
+  // Reserve declined: only an already-ACTIVE enrollment officially linked
+  // to this exact admission may proceed (settlement re-entry); every
+  // other explicit-human case is held, never activated on payment alone.
+  const prior = await tx.enrollment.findUnique({
+    where: { userId_programId: { userId, programId } },
+    select: { status: true, admissionId: true },
+  })
+  return !(prior && prior.status === 'ACTIVE' && prior.admissionId === app.id)
+}
+
 export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: string, opts: FinalizeAdmissionAfterSettlementOptions = { source: 'PAYMENT' }) {
-  const app = await tx.admissionApplication.findUnique({ where: { id: admissionId } })
+  const app = await tx.admissionApplication.findUnique({ where: { id: admissionId }, include: { enrollment: { select: { id: true } } } })
   if (!app) return null
 
   let linkedUserId = app.userId
@@ -222,25 +332,54 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     await tx.payment.updateMany({ where: { admissionId: app.id, OR: [{ userId: null }, { NOT: { userId: linkedUserId } }] }, data: { userId: linkedUserId } }).catch(() => {})
   }
 
-  const all: any[] = await tx.payment.findMany({ where: { admissionId: app.id } })
-  const refundedIds = await paidRefundClaimPaymentIds(tx, all)
+  // One normalized, locked financial snapshot for a new explicitly linked
+  // enrollment. The receipt is already committed; this read holds no
+  // Payment/Enrollment locks and performs no delivery or activation effects.
+  const linkedSnapshot = app.enrollment ? await tx.$transaction(async (readTx: any) => {
+    await readTx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${app.id} FOR UPDATE`
+    const ledger = await readExplicitAdmissionLedger(readTx, app.id)
+    if (!ledger?.app.enrollment) throw new TuitionCollectionOriginConflict()
+    const [refundedIds, blocked, appeal] = await Promise.all([
+      paidRefundClaimPaymentIds(readTx, ledger.payments),
+      app.programId && linkedUserId ? cohortRefundBlockedUsers(readTx, app.programId, [linkedUserId]) : new Set<string>(),
+      readTx.tuitionInstallmentAppeal.findFirst({
+        where: { admissionId: app.id, status: { in: ['PENDING', 'APPROVED'] } },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ])
+    return { ledger, refundedIds, refundBlocked: !!linkedUserId && blocked.has(linkedUserId), appeal }
+  }) : null
+  const linkedLedger = linkedSnapshot?.ledger ?? null
+  // Legacy admissions with no FK retain their prior reads and calculation.
+  const all: any[] = linkedLedger ? linkedLedger.payments : await tx.payment.findMany({ where: { admissionId: app.id } })
+  const refundedIds = linkedSnapshot ? linkedSnapshot.refundedIds : await paidRefundClaimPaymentIds(tx, all)
   const hasPaidRefund = refundedIds.size > 0
   const available: any[] = projectWithoutPaidRefundClaims(all, refundedIds)
-  const refundBlocked = Boolean(
+  const refundBlocked = linkedSnapshot ? linkedSnapshot.refundBlocked : Boolean(
     app.programId && linkedUserId && (await cohortRefundBlockedUsers(tx, app.programId, [linkedUserId])).has(linkedUserId)
   )
-  const isSettled = (status?: string | null) => status === 'PAID' || status === 'WAIVED'
+  const isSettled = admissionPaymentSettled
   const isTuition = (p: any) => ['TUITION', 'TUITION_INSTALLMENT'].includes(p.purpose)
   const rawTuition = all.filter(isTuition)
-  const feeSettled = available.some((p: any) => p.purpose === 'APPLICATION_FEE' && isSettled(p.status))
-  const tuitionSettled = available.some((p: any) => isTuition(p) && isSettled(p.status))
-  let allSettled = available.length > 0 && available.every((p: any) => isSettled(p.status)) && (!rawTuition.length || tuitionSettled)
+  const feeSettled = available.some((p: any) => p.purpose === 'APPLICATION_FEE' && isSettled(p))
+  const tuitionSettled = available.some((p: any) => isTuition(p) && isSettled(p))
+  let allSettled = available.length > 0 && available.every((p: any) => isSettled(p)) && (!rawTuition.length || tuitionSettled)
 
-  if (hasPaidRefund && rawTuition.length > 0) {
+  let linkedCovered: number | null = null
+  if (linkedLedger) {
+    const due = inferTotalTuition(rawTuition, Number(linkedLedger.app.programRef?.price || 0))
+    const covered = linkedLedger.app.scholarshipFull ? due : tuitionPaidTotal(available)
+    linkedCovered = covered
+    const nonTuitionSettled = available.filter((p: any) => !isTuition(p)).every((p: any) => isSettled(p))
+    // A missing direct tuition row or a mere partial receipt never implies
+    // full settlement; an explicit original may remain UNPAID as reference.
+    allSettled = rawTuition.length > 0 && feeSettled && nonTuitionSettled &&
+      (due > 0 ? covered >= due : tuitionSettled && rawTuition.every(p => isSettled(p)))
+  } else if (hasPaidRefund && rawTuition.length > 0) {
     // After a PAID cohort refund, paying a small replacement invoice (e.g. $20 out of $500)
     // must never satisfy full settlement unless net covered tuition actually covers total due tuition.
-    const fullGrant = available.some((p: any) => isTuition(p) && isSettled(p.status) && p.waiverType === 'FULL_SCHOLARSHIP' && p.waiverStatus === 'APPROVED')
-    const nonTuitionSettled = available.filter((p: any) => !isTuition(p)).every((p: any) => isSettled(p.status))
+    const fullGrant = available.some((p: any) => isTuition(p) && isSettled(p) && p.waiverType === 'FULL_SCHOLARSHIP' && p.waiverStatus === 'APPROVED')
+    const nonTuitionSettled = available.filter((p: any) => !isTuition(p)).every((p: any) => isSettled(p))
     if (fullGrant) {
       allSettled = available.length > 0 && nonTuitionSettled
     } else {
@@ -278,12 +417,17 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
         return { admissionId: app.id, userId: linkedUserId, allSettled, feeSettled, tuitionSettled, finalRegistration: false }
       }
     }
-    const tuitionPlan = await getAdmissionTuitionPlan(app.id)
+    const tuitionPlan = linkedSnapshot ? {
+      appealStatus: linkedSnapshot.appeal?.status ?? null,
+      approvedInitialAmount: linkedSnapshot.appeal?.approvedInitialAmount ?? null,
+      paidTuition: linkedCovered ?? 0,
+    } : await getAdmissionTuitionPlan(app.id)
     const installmentActivationReady =
       tuitionPlan?.appealStatus === 'APPROVED' &&
       app.status === 'AWAITING_TUITION' &&
       tuitionPlan.approvedInitialAmount !== null &&
-      tuitionPlan.paidTuition >= tuitionPlan.approvedInitialAmount
+      tuitionPlan.paidTuition >= tuitionPlan.approvedInitialAmount &&
+      (!linkedSnapshot || (feeSettled && rawTuition.length > 0))
     let newStatus = app.status
     let finalRegistration = false
     let installmentRegistration = false
@@ -310,7 +454,7 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
       installmentRegistration = !!installmentActivationReady && !allSettled
       if (app.programId && linkedUserId) {
         const waiting = shouldCheckDeferred
-          ? await reserveDeferredAdmission(tx, app.id, linkedUserId, app.programId)
+          ? await reserveOrHoldExplicitHuman(tx, app, linkedUserId, app.programId)
           : false
         if (waiting) {
           // Keep the admission open, retain the receipt path below, and do
@@ -321,8 +465,17 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
           const existingEnrollment = await tx.enrollment.findUnique({
             where: { userId_programId: { userId: linkedUserId, programId: app.programId } },
           })
-          const activeEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId, enrollmentStudyMode)
-          await initializeAcademicEnrollment(tx, activeEnrollment)
+          const switchedWaiting = await activateSameWaitingEnrollmentForAi(tx, existingEnrollment, app)
+          if (existingEnrollment?.status === WAITING_HUMAN_ENROLLMENT_STATUS && !switchedWaiting) {
+            // Waiting row: payment is preserved, study never activates.
+            newStatus = app.status
+            finalRegistration = false
+          } else if (switchedWaiting) {
+            await initializeAcademicEnrollment(tx, switchedWaiting)
+          } else {
+            const activeEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId, enrollmentStudyMode, app.id)
+            await initializeAcademicEnrollment(tx, activeEnrollment)
+          }
         }
       }
     }
@@ -398,16 +551,26 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     let transitioned = false
     if (app.programId && linkedUserId) {
       waiting = shouldCheckDeferred
-        ? await reserveDeferredAdmission(tx, app.id, linkedUserId, app.programId)
+        ? await reserveOrHoldExplicitHuman(tx, app, linkedUserId, app.programId)
         : false
       if (!waiting) {
         const existingEnrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: linkedUserId, programId: app.programId } } })
-        const foundEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId, enrollmentStudyMode)
-        const activeEnrollment = !['ACTIVE', 'COMPLETED'].includes(foundEnrollment.status)
-          ? await tx.enrollment.update({ where: { id: foundEnrollment.id }, data: { status: 'ACTIVE' } })
-          : foundEnrollment
-        await initializeAcademicEnrollment(tx, activeEnrollment)
-        activated = true
+        const switchedWaiting = await activateSameWaitingEnrollmentForAi(tx, existingEnrollment, app)
+        if (switchedWaiting) {
+          await initializeAcademicEnrollment(tx, switchedWaiting)
+          activated = true
+        } else if (existingEnrollment && !['ACTIVE', 'COMPLETED', 'PENDING_PAYMENT'].includes(existingEnrollment.status)) {
+          // Scholarship/waiver never activates a waiting or otherwise
+          // inactive enrollment; receipt issuance below still runs.
+          waiting = true
+        } else {
+          const foundEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId, enrollmentStudyMode, app.id)
+          const activeEnrollment = foundEnrollment.status === 'PENDING_PAYMENT'
+            ? await tx.enrollment.update({ where: { id: foundEnrollment.id }, data: { status: 'ACTIVE' } })
+            : foundEnrollment
+          await initializeAcademicEnrollment(tx, activeEnrollment)
+          activated = true
+        }
       }
     }
     if (!waiting) {
@@ -587,8 +750,18 @@ export async function markInvoicePaid(
   if (payment.status === 'PAID') {
     // قُلبت PAID في محاولة سابقة وربما تعطّلت آثارها بعد القلب — إعادة
     // المحاولة تستأنف الآثار المحروسة بدل إعلان نجاح كاذب بلا تفعيل.
+    let effectPayment = payment
+    if (payment.enrollmentId && ['TUITION', 'TUITION_INSTALLMENT'].includes(payment.purpose)) {
+      try {
+        const scopeId = await resolveCollectionAdmissionId(db, payment)
+        if (scopeId) effectPayment = { ...payment, admissionId: scopeId }
+      } catch (error) {
+        if (error instanceof TuitionCollectionOriginConflict) return { ok: false, code: TUITION_ORIGIN_CONFLICT, error: TUITION_ORIGIN_ERROR }
+        throw error
+      }
+    }
     await applySettlementEffects({
-      payment,
+      payment: effectPayment,
       updated: payment,
       receiptNo: payment.receiptNo || '',
       method: payment.method || method,
@@ -600,20 +773,66 @@ export async function markInvoicePaid(
   }
   if (payment.status === 'WAIVED') return { ok: false, error: 'لا يمكن تحويل فاتورة معفاة إلى مدفوعة. ألغِ الإعفاء أولاً إذا أردت إعادة فتح الفاتورة.' }
 
-  const receiptNo = await nextReceiptNo()
+  let receiptNo = ''
   const paidAt = new Date()
-  const settled = await db.payment.updateMany({
-    where: { id: payment.id, status: 'UNPAID' },
-    data: {
-      status: 'PAID',
-      method: String(method),
-      receiptNo,
-      paidAt,
-      paidViaWebhook: !!opts?.viaWebhook,
-      // لا نربط الفاتورة بمستخدم الإدارة الذي أكد الدفع. سيتم ربطها بصاحب الطلب أدناه عند توفر حساب مطابق.
-      userId: payment.userId || null,
-    },
-  })
+  let settlementPayment = payment
+  const update = async (client: Pick<typeof db, 'payment' | '$queryRaw'>) => {
+    receiptNo = await nextReceiptNo(client)
+    return client.payment.updateMany({
+      where: { id: settlementPayment.id, status: 'UNPAID' },
+      data: {
+        status: 'PAID',
+        method: String(method),
+        receiptNo,
+        paidAt,
+        paidViaWebhook: !!opts?.viaWebhook,
+        // Keep the payment owner, never the administrator confirming it.
+        userId: settlementPayment.userId || null,
+      },
+    })
+  }
+  // Match the lock used when creating an installment; enforce again at the
+  // common settlement boundary, including verified webhooks and stale UI.
+  const settleTuitionOnce = () => db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${payment.id} FOR UPDATE`
+      const fresh = await tx.payment.findUnique({ where: { id: payment.id } })
+      if (!fresh || fresh.status !== 'UNPAID' || fresh.admissionId !== payment.admissionId || fresh.enrollmentId !== payment.enrollmentId || fresh.purpose !== payment.purpose) return { count: 0, refusal: null }
+      // Recovery can assign the exact Enrollment.admissionId while a payment
+      // is in flight. Lock the enrollment without waiting before resolving it.
+      if (fresh.enrollmentId) await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${fresh.enrollmentId} FOR UPDATE NOWAIT`
+      let scopeId: string | null
+      try { scopeId = await resolveCollectionAdmissionId(tx, fresh) }
+      catch (error) {
+        if (error instanceof TuitionCollectionOriginConflict) return { count: 0, refusal: { code: TUITION_ORIGIN_CONFLICT, error: TUITION_ORIGIN_ERROR } }
+        throw error
+      }
+      // Waiver settlement uses Payment → Admission and can update siblings.
+      // Never wait for Admission while holding a Payment row: a concurrent
+      // recovery/waiver can be holding Admission and need that same row.
+      if (scopeId) await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${scopeId} FOR UPDATE NOWAIT`
+      const refusal = await tuitionCollectionRefusal(fresh, tx)
+      if (refusal) return { count: 0, refusal }
+      // An exact FK can route the receipt/activation effects; never backfill
+      // the original Payment.admissionId to make that work.
+      settlementPayment = scopeId ? { ...fresh, admissionId: scopeId } : fresh
+      return { ...(await update(tx)), refusal: null }
+    })
+  const settleTuition = async () => {
+    for (let attempt = 0; ; attempt++) {
+      try { return await settleTuitionOnce() }
+      catch (error: any) {
+        const retryable = error?.code === 'P2034' || (error?.code === 'P2010' && ['55P03', '40P01', '40001'].includes(String(error?.meta?.code)))
+        if (!retryable) throw error
+        if (attempt >= 7) return { count: 0, refusal: { code: 'TUITION_COLLECTION_BUSY', error: 'تعذر حجز السجل المالي بعد عدة محاولات. لا تعِد الدفع؛ راجع الحالة أو أعد تأكيدها بعد زوال التعارض.' } }
+        // The failed transaction released its Payment lock before this delay.
+        await new Promise(resolve => setTimeout(resolve, 20 * (attempt + 1)))
+      }
+    }
+  }
+  const settled = (payment.admissionId || payment.enrollmentId) && ['TUITION', 'TUITION_INSTALLMENT'].includes(payment.purpose)
+    ? await settleTuition()
+    : { ...(await update(db)), refusal: null }
+  if (settled.refusal) return { ok: false, ...settled.refusal }
   if (settled.count === 0) {
     const alreadyPaid = await db.payment.findUnique({ where: { id: payment.id } })
     if (alreadyPaid?.status === 'PAID') return { ok: true, payment: alreadyPaid, receiptNo: alreadyPaid.receiptNo || '' }
@@ -622,7 +841,7 @@ export async function markInvoicePaid(
   const updated = await db.payment.findUnique({ where: { id: payment.id } })
   if (!updated) return { ok: false, error: 'تعذر قراءة الفاتورة بعد تأكيد السداد' }
   return applySettlementEffects({
-    payment,
+    payment: settlementPayment,
     updated,
     receiptNo,
     method,

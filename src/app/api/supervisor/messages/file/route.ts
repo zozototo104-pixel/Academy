@@ -33,7 +33,7 @@ async function parties(client:Prisma.TransactionClient,actor:Actor,admissionId:s
   if(!student&&!(actor.role==='SUPERVISOR'&&actor.id===app.supervisorId))return null
   const enrollment=await client.enrollment.findUnique({
     where:{userId_programId:{userId:app.userId,programId:app.programId}},
-    select:{status:true,certificateNo:true,createdAt:true,extensionDays:true,renewedUntil:true,program:{select:studyPeriodFields}},
+    select:{status:true,certificateNo:true,createdAt:true,academicStartedAt:true,extensionDays:true,renewedUntil:true,program:{select:studyPeriodFields}},
   })
   if(!enrollment||!OPEN_ENROLLMENT_STATUSES.some(s=>s===enrollment.status)||enrollmentArchiveMode(enrollment))return null
   return {studentId:app.userId,supervisorId:app.supervisorId,programId:app.programId,peer:student?app.supervisorId:app.userId}

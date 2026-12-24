@@ -773,10 +773,10 @@ export async function GET(req: NextRequest) {
           category: true,
           titleAr: true,
           admissionRules: true,
-          learningPlan: { select: { status: true, teachingMode: true, deferredEnrollmentEnabled: true, supervisorId: true } },
+          learningPlan: { select: { status: true, teachingMode: true, startPolicy: true, deferredEnrollmentEnabled: true, supervisorId: true } },
         },
       },
-      learningWaitingRegistration: { select: { activatedAt: true, releasedAt: true, cohortId: true } },
+      learningWaitingRegistration: { select: { userId: true, programId: true, activatedAt: true, releasedAt: true, cohortId: true, cohort: { select: { activatedAt: true } } } },
       specializationProgram: { select: { id: true, titleAr: true, titleEn: true, category: true } },
       files: { select: { id: true, docType: true, fileName: true, size: true, storageKey: true, createdAt: true } },
       payments: {
@@ -812,9 +812,18 @@ export async function GET(req: NextRequest) {
         const programIds = Array.from(new Set(pairs.map((p) => p.programId)))
         const enrolls = await db.enrollment.findMany({
           where: { userId: { in: userIds }, programId: { in: programIds } },
-          select: { userId: true, programId: true },
+          select: { userId: true, programId: true, status: true, admissionId: true },
         })
-        for (const e of enrolls) enrollmentSet.add(`${e.userId}:${e.programId}`)
+        for (const e of enrolls) {
+          enrollmentSet.add(`${e.userId}:${e.programId}`)
+          // A same-admission WAITING enrollment does not block the free
+          // switch; it is the row that activates in place.
+          if (!(e.status === 'WAITING_HUMAN_COHORT' && e.admissionId)) {
+            enrollmentSet.add(`blocking:${e.userId}:${e.programId}`)
+          } else {
+            enrollmentSet.add(`waiting:${e.admissionId}`)
+          }
+        }
         for (const pid of programIds) {
           const usersForProgram = pairs.filter((p) => p.programId === pid).map((p) => p.userId)
           const blocked = await cohortRefundBlockedUsers(db, pid, usersForProgram)
@@ -828,7 +837,7 @@ export async function GET(req: NextRequest) {
                 a.initialStudyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER &&
                 a.studyModeSwitchedAt != null &&
                 a.status === 'AWAITING_TUITION' &&
-                !enrollmentSet.has(`${a.userId}:${pid}`),
+                (!enrollmentSet.has(`${a.userId}:${pid}`) || enrollmentSet.has(`waiting:${a.id}`)),
             )
             .map((a) => ({ admissionId: String(a.id), userId: String(a.userId), programId: pid }))
           if (aiResumeCandidates.length) {
@@ -875,7 +884,7 @@ export async function GET(req: NextRequest) {
       const waitingReg = app.learningWaitingRegistration
       const activeWaitingSeat = Boolean(waitingReg && waitingReg.activatedAt == null && waitingReg.releasedAt == null)
       const preLaunchStatuses = ['AWAITING_FEE', 'UNDER_REVIEW', 'DOCUMENTS_NEED_REPLACEMENT', 'AWAITING_TUITION']
-      let cohortRegistration: 'RESERVED' | 'WAITING_PREPARATION' | 'DEFERRED' | 'PLAN_DISABLED' | null = null
+      let cohortRegistration: 'RESERVED' | 'WAITING_PREPARATION' | 'DEFERRED' | 'PLAN_DISABLED' | 'CLARIFICATION_REQUIRED' | null = null
       if (isStudyProgram && (app.status === 'AWAITING_TUITION' || app.status === 'SUPERVISOR_ASSIGNED') && activeWaitingSeat) {
         cohortRegistration = 'RESERVED'
       } else if (
@@ -896,15 +905,34 @@ export async function GET(req: NextRequest) {
         app.deferredStudyProgramId === app.programId
       ) {
         cohortRegistration = plan?.deferredEnrollmentEnabled ? 'DEFERRED' : 'PLAN_DISABLED'
+      } else if (
+        isStudyProgram &&
+        app.status === 'AWAITING_TUITION' &&
+        !activeWaitingSeat &&
+        !waitingReg?.activatedAt &&
+        !hasEnrollment &&
+        app.studyModeChoice == null &&
+        plan && ['HUMAN_LED', 'HYBRID'].includes(plan.teachingMode) && plan.startPolicy === 'MINIMUM'
+      ) {
+        // Empty choice on a human/minimum program: clarification waiting,
+        // no seat and no invented choice.
+        cohortRegistration = 'CLARIFICATION_REQUIRED'
       }
+      const documentedLegacyWaiting = Boolean(
+        app.studyModeChoice == null && waitingReg &&
+        waitingReg.userId === app.userId && waitingReg.programId === app.programId &&
+        waitingReg.releasedAt == null && waitingReg.activatedAt == null,
+      )
+      const blockingEnrollment = Boolean(hasEnrollment && !ctx.enrollmentSet.has(`waiting:${app.id}`))
       const canSwitchToAiSelfStudy = Boolean(
         viewerUser?.role === 'STUDENT' &&
         studentOwnsAdmission(viewerUser as any, app) &&
         isStudyProgram &&
-        app.studyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER &&
+        (app.studyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER || documentedLegacyWaiting) &&
         preLaunchStatuses.includes(app.status) &&
-        !hasEnrollment &&
+        !blockingEnrollment &&
         !waitingReg?.activatedAt &&
+        !waitingReg?.cohort?.activatedAt &&
         !refundBlocked
       )
       const canResumeAiActivation = Boolean(
@@ -915,7 +943,7 @@ export async function GET(req: NextRequest) {
         app.initialStudyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER &&
         app.studyModeSwitchedAt != null &&
         app.status === 'AWAITING_TUITION' &&
-        !hasEnrollment &&
+        (!hasEnrollment || ctx.enrollmentSet.has(`waiting:${app.id}`)) &&
         !refundBlocked &&
         ctx.aiActivationReadyIds.has(String(app.id))
       )
@@ -967,7 +995,8 @@ export async function GET(req: NextRequest) {
       rejectionReason: app.status === 'REJECTED' && app.programRef?.slug === ACADEMIC_RESEARCHER_SLUG
         ? extractResearcherRejectionReason(app.notes)
         : null,
-      statusLabel: cohortRegistration === 'PLAN_DISABLED' ? 'بانتظار مراجعة التسجيل المؤجل'
+      statusLabel: cohortRegistration === 'CLARIFICATION_REQUIRED' ? 'بانتظار تحديد نمط الدراسة'
+        : cohortRegistration === 'PLAN_DISABLED' ? 'بانتظار مراجعة التسجيل المؤجل'
         : cohortRegistration === 'RESERVED' ? 'مقعد انتظار — بانتظار إطلاق الدفعة'
         : cohortRegistration === 'WAITING_PREPARATION' && app.status === 'AWAITING_TUITION' ? 'بانتظار تجهيز المسار البشري وإطلاق الدفعة'
         : STATUS_LABEL[app.status] || app.status,
@@ -987,7 +1016,9 @@ export async function GET(req: NextRequest) {
       payments: rawPayments,
       tuitionPlan,
       theses: app.theses || [],
-      nextAction: cohortRegistration === 'PLAN_DISABLED'
+      nextAction: cohortRegistration === 'CLARIFICATION_REQUIRED'
+        ? 'اكتملت متطلباتك المالية وقسطك محفوظ، ولم تبدأ مدة دراستك. هذا البرنامج يبدأ بدفعة بمحاضر بشري عند اكتمال العدد، ولم نجد اختيار نمط دراسة محفوظًا لك؛ تواصل مع الإدارة لتحديد اختيارك قبل بدء الدراسة.'
+        : cohortRegistration === 'PLAN_DISABLED'
         ? 'طلبك مسجل وفق شروط التسجيل المؤجل، ولم تبدأ الدراسة. تواصل مع الإدارة لمراجعة موعد البدء قبل دفع أي مبلغ إضافي.'
         : app.status === 'DOCUMENTS_NEED_REPLACEMENT'
         ? 'راجعت الإدارة مرفقاتك وتحتاج إلى استبدال بعض المستندات. ارفع المرفقات المطلوبة من نفس صفحة التتبع ثم أعد إرسالها للمراجعة.'

@@ -426,7 +426,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     db.enrollment.findMany({
       where: { userId: user.id, status: { in: [...OPEN_ENROLLMENT_STATUSES, 'EXPIRED', 'PENDING_PAYMENT'] } },
       select: {
-        id: true, programId: true, studyMode:true, status: true, createdAt: true, renewedUntil: true, extensionDays: true, certificateNo: true, completedUnits: true, finalScore: true,
+        id: true, programId: true, studyMode:true, status: true, createdAt: true, academicStartedAt: true, renewedUntil: true, extensionDays: true, certificateNo: true, completedUnits: true, finalScore: true,
         program: { select: { titleAr: true, ...studyPeriodFields } },
         cohortMemberships: {
           where: { releasedAt: null, cohort: { status: 'SCHEDULE_APPROVED', activatedAt: { not: null } } },

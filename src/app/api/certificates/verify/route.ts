@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from '@/lib/program-duration'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { visibleStudyBooks } from '@/lib/learning-material-policy'
@@ -57,7 +58,7 @@ async function buildCertificateAcademicRecord(cert: { userId?: string | null; ad
   const [enrollment, unitAttempts, programAttempts, assignments, thesis] = await Promise.all([
     db.enrollment.findFirst({
       where: cert.enrollmentId ? { id: cert.enrollmentId } : { userId, programId: program.id },
-      select: { id: true, status: true, finalScore: true, certificateNo: true, createdAt: true, updatedAt: true },
+      select: { id: true, status: true, finalScore: true, certificateNo: true, createdAt: true, academicStartedAt: true, updatedAt: true },
     }).catch(() => null),
     db.examAttempt.findMany({
       where: { userId, exam: { unit: { programId: program.id } } },
@@ -140,7 +141,7 @@ async function buildCertificateAcademicRecord(cert: { userId?: string | null; ad
       status: enrollment.status,
       finalScore: enrollment.finalScore,
       certificateNo: enrollment.certificateNo,
-      startedAt: toIso(enrollment.createdAt),
+      startedAt: toIso(enrollmentAcademicStart(enrollment)),
       updatedAt: toIso(enrollment.updatedAt),
     } : null,
     summary: {

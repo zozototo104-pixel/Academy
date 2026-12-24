@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { tuitionCollectionRefusal } from '@/lib/tuition-collection'
 import { getCurrentUser } from '@/lib/auth'
 import { notify } from '@/lib/notify'
 import { verifyUsdtTransaction } from '@/lib/usdt-verification'
@@ -34,6 +35,9 @@ export async function POST(req: NextRequest) {
     if (!isPrivileged && !ownerMatches) {
       return NextResponse.json({ error: 'هذه الفاتورة غير مرتبطة بحسابك' }, { status: 403 })
     }
+
+    const tuitionRefusal = await tuitionCollectionRefusal(payment)
+    if (tuitionRefusal) return NextResponse.json(tuitionRefusal, { status: 409 })
 
     const normalizedHash = cleanHash.replace(/^0x/i, '').toLowerCase()
     const duplicate = await db.payment.findFirst({

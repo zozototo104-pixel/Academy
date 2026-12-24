@@ -19,7 +19,7 @@ export async function GET() {
         where: { releasedAt: null, enrollment: { userId: actor.id }, cohort: { status: { not: 'CANCELLED' } } },
         select: {
           enrollmentId: true,
-          enrollment: { select: { programId: true, status: true } },
+          enrollment: { select: { programId: true, status: true, admissionId: true, academicStartedAt: true } },
           cohort: {
             select: {
               id: true,
@@ -45,7 +45,7 @@ export async function GET() {
       }),
       db.enrollment.findMany({
         where: { userId: actor.id },
-        select: { programId: true },
+        select: { programId: true, status: true, admissionId: true, academicStartedAt: true },
       }),
       // The active waiting rows already show their own receipts. Keep prior
       // receipts discoverable when the reservation ends, even after activation.
@@ -68,10 +68,12 @@ export async function GET() {
         LIMIT 30
       `,
     ])
-    const enrolledProgramIds = new Set(allEnrollments.map((e) => e.programId))
+    // A recovered WAITING enrollment is not an active enrollment: it must not
+    // hide its own pre-plan waiting row, nor appear in the active cohort list.
+    const enrolledProgramIds = new Set(allEnrollments.filter((e) => e.status !== 'WAITING_HUMAN_COHORT').map((e) => e.programId))
 
     const cohorts = members
-      .filter((m) => m.enrollment.programId === m.cohort.programId)
+      .filter((m) => m.enrollment.programId === m.cohort.programId && m.enrollment.status !== 'WAITING_HUMAN_COHORT')
       .map((m) => {
         const c = m.cohort
         const current =
@@ -121,7 +123,7 @@ export async function GET() {
             supervisor: { select: { role: true, status: true } },
           },
         },
-        cohort: { select: { programId: true, title: true, status: true, scheduledStartAt: true, planRevision: true } },
+        cohort: { select: { programId: true, title: true, status: true, scheduledStartAt: true, planRevision: true, activatedAt: true } },
       },
       orderBy: { reservedAt: 'desc' },
     })
@@ -198,8 +200,15 @@ export async function GET() {
       const status = !current ? 'UNDER_REVIEW' : !c || c.status === 'CANCELLED' ? 'WAITING' : c.status
       const financiallyEligible = eligibleIds.has(w.admissionId)
       const refundBlocked = refundBlockedProgramIds.has(w.programId)
+      // No false button: mirror the switch endpoint — explicit human OR a
+      // documented legacy waiting row (this row, matching user/program,
+      // unreleased/unactivated by query), no launched cohort, no blocking
+      // enrollment (a same-admission WAITING enrollment is allowed), and
+      // no refund block.
       const canSwitchToAiSelfStudy =
-        w.admission.studyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER &&
+        (w.admission.studyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER ||
+          w.admission.studyModeChoice === null) &&
+        !c?.activatedAt &&
         !enrolledProgramIds.has(w.programId) &&
         !refundBlocked
       return {
@@ -273,9 +282,30 @@ export async function GET() {
       }
     })
 
+    // Empty-choice clarification on a human/minimum program: visible as its
+    // own waiting state, with no seat/waiting row and no invented choice.
+    const clarificationApps = await db.admissionApplication.findMany({
+      where: {
+        userId: actor.id, studyModeChoice: null, status: 'AWAITING_TUITION',
+        programId: { not: null }, learningWaitingRegistration: null,
+        programRef: { is: { learningPlan: { is: { teachingMode: { in: ['HUMAN_LED', 'HYBRID'] }, startPolicy: 'MINIMUM' } } } },
+      },
+      select: { id: true, programId: true, program: true, programRef: { select: { titleAr: true } } },
+      orderBy: { createdAt: 'desc' },
+    })
+    const clarificationReservations = clarificationApps
+      .filter((a): a is typeof a & { programId: string } => Boolean(a.programId && !enrolledProgramIds.has(a.programId)))
+      .map((a) => ({
+        financiallyEligible: false, activatedAt: null, teachingMode: null,
+        enrollmentId: 'clarification:' + a.id, admissionId: a.id, studyModeChoice: null,
+        canSwitchToAiSelfStudy: false, canResumeAiActivation: false, refundBlocked: false,
+        programId: a.programId, programTitle: a.programRef?.titleAr || a.program,
+        title: 'بانتظار تحديد نمط الدراسة', status: 'WAITING_CLARIFICATION',
+        scheduledStartAt: null, waiting: true,
+      }))
     const legacyStudyChoices = await readLegacyStudyChoiceAdmissions(db, actor.id)
     return NextResponse.json(
-      { cohorts: [...cohorts, ...reservations, ...prePlanReservations, ...switchedPendingReservations], legacyStudyChoices, waitingRequestHistory },
+      { cohorts: [...cohorts, ...reservations, ...prePlanReservations, ...switchedPendingReservations, ...clarificationReservations], legacyStudyChoices, waitingRequestHistory },
       { headers: { 'Cache-Control': 'private, no-store' } },
     )
   } catch (error) {

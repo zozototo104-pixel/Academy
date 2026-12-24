@@ -24,6 +24,7 @@ const receiptEmails: Record<string, any>[] = []
 const finalRegistrationEmails: Record<string, any>[] = []
 let admissionFindUniqueCalls = 0
 let programLearningPlanFindUniqueCalls = 0
+const programLearningPlanSelections: any[] = []
 let receiptSequence = 0
 let tuitionPlan: Record<string, any> | null = null
 const agentApplications: RecordMap = new Map()
@@ -46,6 +47,7 @@ let transactionCalls = 0
 //   إلى PAID بإيصال نقدي (تحصيل متزامن هبط بين القراءة والكتابة).
 let beforeTransactionHook: (() => void) | null = null
 const rawQueries: string[] = []
+let admissionNowaitBusy = 0
 let enrollmentRacePhantom = false
 let enrollmentCreateFails = false
 let siblingPaidRaceId: string | null = null
@@ -102,6 +104,7 @@ const cohortPaidRefundPaymentIds = new Set<string>()
 const cohortBlockedRefundKeys = new Set<string>()
 
 const db: any = {
+  tuitionInstallmentAppeal: { findFirst: async () => tuitionPlan?.appealStatus === 'APPROVED' ? { id: 'appeal-1', status: 'APPROVED', approvedInitialAmount: tuitionPlan.approvedInitialAmount ?? null } : null },
   learningCohortRefundPaymentClaim: {
     findMany: async ({ where }: any) => {
       const ids: string[] = Array.isArray(where?.paymentId?.in) ? where.paymentId.in : []
@@ -338,6 +341,10 @@ const db: any = {
   $queryRaw: async (strings: any, ...values: any[]) => {
     const statement = Array.isArray(strings) ? strings.join('?') : String(strings)
     rawQueries.push(statement)
+    if (statement.includes('FROM "AdmissionApplication"') && statement.includes('NOWAIT') && admissionNowaitBusy > 0) {
+      admissionNowaitBusy--
+      throw Object.assign(new Error('lock not available'), { code: 'P2010', meta: { code: '55P03' } })
+    }
     // nextval is atomic and does not roll back with the failed insert.
     if (statement.includes('nextval') && statement.includes('Certificate_serial_seq')) {
       return [{ value: BigInt(++certificateSequence) }]
@@ -580,10 +587,10 @@ const db: any = {
     },
   },
   admissionApplication: {
-    findUnique: async ({ where }: { where: { id: string } }) => {
+    findUnique: async ({ where, select, include }: { where: { id: string }; select?: any; include?: any }) => {
       admissionFindUniqueCalls++
       const app = admissions.get(where.id)
-      return app ? { ...app } : null
+      return app ? { ...app, ...(select?.payments ? { programRef: { price: 350 }, payments: [...payments.values()].filter(p => p.admissionId === where.id) } : {}), ...((select?.enrollment || include?.enrollment) ? { enrollment: [...enrollments.values()].find(e=>e.admissionId===where.id) ? { ...[...enrollments.values()].find(e=>e.admissionId===where.id), payments: [...payments.values()].filter(p => p.enrollmentId === [...enrollments.values()].find(e=>e.admissionId===where.id)?.id) } : null } : {}) } : null
     },
     update: async ({ where, data }: { where: { id: string }; data: Record<string, any> }) => {
       const app = admissions.get(where.id)
@@ -618,7 +625,7 @@ const db: any = {
       const enrollment = where.id
         ? [...enrollments.values()].find(row => row.id === where.id && (!where.programId || row.programId === where.programId))
         : enrollments.get(`${where.userId_programId.userId}:${where.userId_programId.programId}`)
-      return enrollment ? { cohortCurriculumVersionId: null, ...enrollment } : null
+      return enrollment ? { academicStartedAt: null, admissionId: null, cohortCurriculumVersionId: null, ...enrollment, admission: enrollment.admissionId ? admissions.get(enrollment.admissionId) || null : null } : null
     },
     create: async ({ data }: { data: Record<string, any> }) => {
       if (enrollmentCreateFails) throw new Error('INJECTED_ENROLLMENT_CREATE_OUTAGE')
@@ -626,13 +633,13 @@ const db: any = {
         enrollmentRacePhantom = false
         const key = `${data.userId}:${data.programId}`
         if (!enrollments.has(key)) {
-          enrollments.set(key, { cohortCurriculumVersionId: null, ...data, id: 'enrollment-winner', createdAt: new Date(), extensionDays: 0 })
+          enrollments.set(key, { academicStartedAt: null, admissionId: null, cohortCurriculumVersionId: null, ...data, id: 'enrollment-winner', createdAt: new Date(), extensionDays: 0 })
         }
         const error: any = new Error('Unique constraint failed on the fields: (`userId`, `programId`)')
         error.code = 'P2002'
         throw error
       }
-      const enrollment = { cohortCurriculumVersionId: null, ...data, id: `enrollment-${enrollments.size + 1}`, createdAt: new Date(), extensionDays: 0 }
+      const enrollment = { academicStartedAt: null, admissionId: null, cohortCurriculumVersionId: null, ...data, id: `enrollment-${enrollments.size + 1}`, createdAt: new Date(), extensionDays: 0 }
       enrollments.set(`${data.userId}:${data.programId}`, enrollment)
       return { ...enrollment }
     },
@@ -640,7 +647,7 @@ const db: any = {
       const entry = [...enrollments.entries()].find(([, value]) => value.id === where.id)
       if (!entry) throw new Error('ENROLLMENT_NOT_FOUND')
       Object.assign(entry[1], data)
-      return { cohortCurriculumVersionId: null, ...entry[1] }
+      return { academicStartedAt: null, admissionId: null, cohortCurriculumVersionId: null, ...entry[1] }
     },
   },
   program: {
@@ -651,10 +658,16 @@ const db: any = {
   },
   programLearningPlan: {
     // لا خطة في هذه المحاكاة: الاشتقاق يُقرأ فعلًا فيُعيد null فلا تعبئة.
-    findUnique: async () => {
+    findUnique: async (args: any) => {
+      programLearningPlanSelections.push(args?.select)
       programLearningPlanFindUniqueCalls++
       return null
     },
+  },
+  learningCohort: {
+    // لا دفعة مُطلقة في هذه المحاكاة: reserveDeferredAdmission يقرأها مع
+    // خطة البرنامج عند غياب اختيار النمط، وnull يعني لا إطلاق سابق.
+    findFirst: async () => null,
   },
   unit: {
     findMany: async () => [
@@ -747,7 +760,7 @@ const db: any = {
   },
   programExamAttempt: { count: async () => 0 },
   graduationRequest: { findUnique: async () => null },
-  auditLog: { create: async ({ data }: { data: Record<string, any> }) => {
+  auditLog: { findFirst: async () => null, create: async ({ data }: { data: Record<string, any> }) => {
     const row = { id: `audit-${audits.length + 1}`, ...data, actor: { id: data.actorId, name: data.actorName } }
     audits.push(row)
     return row
@@ -834,6 +847,7 @@ beforeEach(() => {
   finalRegistrationEmails.splice(0, finalRegistrationEmails.length)
   admissionFindUniqueCalls = 0
   programLearningPlanFindUniqueCalls = 0
+  programLearningPlanSelections.length = 0
   receiptSequence = 0
   tuitionPlan = null
   agentApplications.clear()
@@ -846,6 +860,7 @@ beforeEach(() => {
   transactionCalls = 0
   beforeTransactionHook = null
   rawQueries.splice(0, rawQueries.length)
+  admissionNowaitBusy = 0
   enrollmentRacePhantom = false
   enrollmentCreateFails = false
   siblingPaidRaceId = null
@@ -1446,6 +1461,9 @@ function seedAcademicAdmission(tuitionStatus: 'UNPAID' | 'WAIVED') {
     userId: 'student-1', status: tuitionStatus, purpose: 'TUITION',
     description: 'رسوم الدراسة', amount: 350, amountCents: 35_000,
     payerName: 'Student', payerEmail: 'student@example.test',
+    ...(tuitionStatus === 'WAIVED' ? { amount: 0, amountCents: 0, originalAmount: 350, originalAmountCents: 35000,
+      waivedAmount: 350, waivedAmountCents: 35000, waiverType: 'FULL_SCHOLARSHIP', waiverStatus: 'APPROVED',
+      waiverApprovedById: 'admin-1', waiverApprovedAt: new Date(), receiptNo: 'QA-APPROVED-WAIVER', method: 'WAIVER' } : {}),
   })
 }
 
@@ -1454,8 +1472,10 @@ describe('new academic enrollment lifecycle', () => {
     seedAcademicAdmission('UNPAID')
     const paid = await markInvoicePaid('INV-TUITION', 'CARD', { actor: { id: 'admin-1', name: 'Admin' } })
     expect(paid.ok).toBe(true)
-    // قراءة الخطة تمّت فعلًا (لا خطة → null → لا تعبئة) لا عبر مساعد دفاعي.
-    expect(programLearningPlanFindUniqueCalls).toBe(1)
+    // Both the new human-policy check and the original supervisor derivation must run.
+    expect(programLearningPlanFindUniqueCalls).toBe(2)
+    expect(programLearningPlanSelections).toContainEqual({ teachingMode: true, startPolicy: true })
+    expect(programLearningPlanSelections.some(select => select?.supervisorId === true && select?.status === true)).toBe(true)
     const enrollment = enrollments.get('student-1:program-1')
     expect(enrollment?.status).toBe('ACTIVE')
     expect(rulesSnapshots.get(enrollment!.id)?.basis).toBe('ENROLLMENT')
@@ -1467,6 +1487,78 @@ describe('new academic enrollment lifecycle', () => {
     }, 2, 'DIPLOMA')
     expect(gate.open).toBe(false)
     expect(gate.reasons.join(' ')).toContain('غير معتمدة')
+  })
+
+  test('original tuition cannot settle after a recorded installment, including old webhook attempts', async () => {
+    seedAcademicAdmission('UNPAID')
+    payments.set('installment', {
+      id: 'installment', invoiceNo: 'INV-INSTALLMENT', admissionId: 'admission-1',
+      userId: 'student-1', status: 'PAID', purpose: 'TUITION_INSTALLMENT',
+      description: 'الدفعة الأولى', amount: 80, amountCents: 8000, receiptNo: 'EXISTING',
+    })
+    for (const opts of [{ actor: { name: 'Admin' } }, { viaWebhook: true }]) {
+      const result = await markInvoicePaid('INV-TUITION', 'CARD', opts)
+      expect(result).toMatchObject({ ok: false, code: 'TUITION_REFERENCE_ONLY' })
+      expect(payments.get('tuition')?.status).toBe('UNPAID')
+      expect(payments.get('tuition')?.receiptNo).toBeUndefined()
+      expect(payments.get('installment')?.receiptNo).toBe('EXISTING')
+      expect(receiptSequence).toBe(0)
+      expect(enrollments.size).toBe(0)
+    }
+  })
+
+  test('approval only and pending installment also block full settlement; other admission unaffected', async () => {
+    seedAcademicAdmission('UNPAID')
+    tuitionPlan = { appealStatus: 'APPROVED' }
+    expect(await markInvoicePaid('INV-TUITION', 'CARD')).toMatchObject({ ok: false, code: 'TUITION_REFERENCE_ONLY' })
+    tuitionPlan = null
+    payments.set('installment', { id: 'installment', invoiceNo: 'INV-INSTALLMENT', admissionId: 'admission-1', status: 'UNPAID', purpose: 'TUITION_INSTALLMENT', amount: 80 })
+    expect(await markInvoicePaid('INV-TUITION', 'CARD')).toMatchObject({ ok: false, code: 'TUITION_REFERENCE_ONLY' })
+    payments.get('installment')!.admissionId = 'different-admission'
+    expect((await markInvoicePaid('INV-TUITION', 'CARD')).ok).toBe(true)
+  })
+
+  test('locked re-read sees a competing installment before the receipt allocation', async () => {
+    seedAcademicAdmission('UNPAID')
+    beforeTransactionHook = () => payments.set('competing', {
+      id: 'competing', invoiceNo: 'INV-COMPETING', admissionId: 'admission-1', purpose: 'TUITION_INSTALLMENT',
+      status: 'PAID', amount: 80, amountCents: 8000, receiptNo: 'KEEP',
+    })
+    expect(await markInvoicePaid('INV-TUITION', 'CARD')).toMatchObject({ ok: false, code: 'TUITION_REFERENCE_ONLY' })
+    expect(rawQueries.some(sql => sql.includes('FROM "AdmissionApplication"') && sql.includes('FOR UPDATE'))).toBe(true)
+    expect(payments.get('tuition')?.status).toBe('UNPAID')
+    expect(receiptSequence).toBe(0)
+  })
+
+  test('busy admission NOWAIT retries whole transaction before allocation, then settles once', async () => {
+    seedAcademicAdmission('UNPAID')
+    admissionNowaitBusy = 1
+    const result = await markInvoicePaid('INV-TUITION', 'CARD')
+    expect(result.ok).toBe(true)
+    expect(rawQueries.filter(sql => sql.includes('FROM "AdmissionApplication"') && sql.includes('NOWAIT'))).toHaveLength(2)
+    expect(receiptSequence).toBe(1)
+    expect(payments.get('tuition')?.status).toBe('PAID')
+  })
+
+  test('busy admission exhaustion is explicit, cannot mint a receipt or trigger effects', async () => {
+    seedAcademicAdmission('UNPAID')
+    admissionNowaitBusy = 8
+    expect(await markInvoicePaid('INV-TUITION', 'CARD')).toMatchObject({ ok: false, code: 'TUITION_COLLECTION_BUSY' })
+    expect(rawQueries.filter(sql => sql.includes('FROM "AdmissionApplication"') && sql.includes('NOWAIT'))).toHaveLength(8)
+    expect(receiptSequence).toBe(0)
+    expect(payments.get('tuition')?.status).toBe('UNPAID')
+    expect(enrollments.size).toBe(0)
+  })
+
+  test('stale installment exceeding actual remaining balance is refused without receipt', async () => {
+    seedAcademicAdmission('UNPAID')
+    payments.set('settled', { id: 'settled', invoiceNo: 'INV-FIRST', admissionId: 'admission-1', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 100, amountCents: 10000, receiptNo: 'KEEP' })
+    payments.set('stale', { id: 'stale', invoiceNo: 'INV-STALE', admissionId: 'admission-1', purpose: 'TUITION_INSTALLMENT', status: 'UNPAID', amount: 300, amountCents: 30000 })
+    const result = await markInvoicePaid('INV-STALE', 'CARD')
+    expect(result).toMatchObject({ ok: false, code: 'TUITION_INSTALLMENT_BALANCE_CHANGED' })
+    expect(payments.get('stale')?.status).toBe('UNPAID')
+    expect(payments.get('settled')?.receiptNo).toBe('KEEP')
+    expect(receiptSequence).toBe(0)
   })
 
   test('approved installment activation stores the same frozen lifecycle', async () => {
@@ -1485,6 +1577,71 @@ describe('new academic enrollment lifecycle', () => {
     expect(semesterStates.has(`${enrollment!.id}:2`)).toBe(true)
   })
 
+  test('actual installment settlement on recovered waiting keeps receipt but never activates or restarts study', async () => {
+    seedAcademicAdmission('UNPAID')
+    const existing = { id: 'recovered-enrollment', userId: 'student-1', programId: 'program-1', admissionId: 'admission-1',
+      status: 'WAITING_HUMAN_COHORT', studyMode: 'HUMAN_LECTURER', academicStartedAt: null, createdAt: new Date('2026-11-01'), extensionDays: 0 }
+    enrollments.set('student-1:program-1', { ...existing })
+    Object.assign(admissions.get('admission-1')!, { studyModeChoice: 'HUMAN_LECTURER', learningWaitingRegistration: { admissionId: 'admission-1', userId: 'student-1', programId: 'program-1', activatedAt: null, releasedAt: null } })
+    payments.set('installment', {
+      id: 'installment', invoiceNo: 'INV-INSTALLMENT', admissionId: 'admission-1', userId: 'student-1',
+      purpose: 'TUITION_INSTALLMENT', status: 'UNPAID', amount: 80, amountCents: 8000, description: 'Synthetic installment',
+    })
+    tuitionPlan = { appealStatus: 'APPROVED', approvedInitialAmount: 80, paidTuition: 80 }
+    const result = await markInvoicePaid('INV-INSTALLMENT', 'DIRECT_PAYMENT')
+    expect(result.ok).toBe(true)
+    expect(payments.get('installment')).toMatchObject({ status: 'PAID', receiptNo: result.receiptNo })
+    expect(receiptEmails).toHaveLength(1)
+    expect(finalRegistrationEmails).toHaveLength(0)
+    expect(enrollments.get('student-1:program-1')).toEqual(existing)
+    expect(admissions.get('admission-1')?.status).toBe('AWAITING_TUITION')
+    expect(rulesSnapshots.size).toBe(0)
+    expect(semesterStates.size).toBe(0)
+    expect(payments.get('tuition')?.status).toBe('UNPAID')
+  })
+
+  test('installment linked only to exact recovered enrollment settles on the admission ledger without backfilling receipt', async () => {
+    seedAcademicAdmission('UNPAID')
+    enrollments.set('student-1:program-1', { id: 'enr-only', userId: 'student-1', programId: 'program-1', admissionId: 'admission-1',
+      status: 'WAITING_HUMAN_COHORT', studyMode: 'HUMAN_LECTURER', academicStartedAt: null, createdAt: new Date('2026-11-01'), extensionDays: 0 })
+    Object.assign(admissions.get('admission-1')!, { studyModeChoice: 'HUMAN_LECTURER', learningWaitingRegistration: { admissionId: 'admission-1', userId: 'student-1', programId: 'program-1', activatedAt: null, releasedAt: null } })
+    payments.set('inst-only', { id: 'inst-only', invoiceNo: 'INV-ONLY', admissionId: null, enrollmentId: 'enr-only',
+      userId: 'student-1', purpose: 'TUITION_INSTALLMENT', status: 'UNPAID', amount: 80, amountCents: 8000, description: 'Synthetic' })
+    tuitionPlan = { appealStatus: 'APPROVED', approvedInitialAmount: 80, paidTuition: 80 }
+    const result = await markInvoicePaid('INV-ONLY', 'DIRECT_PAYMENT')
+    expect(result.ok).toBe(true)
+    expect(payments.get('inst-only')).toMatchObject({ admissionId: null, status: 'PAID', receiptNo: result.receiptNo })
+    expect(rawQueries.some(sql => sql.includes('FROM "Enrollment"') && sql.includes('NOWAIT'))).toBe(true)
+    expect(rawQueries.some(sql => sql.includes('FROM "AdmissionApplication"') && sql.includes('NOWAIT'))).toBe(true)
+    expect(receiptEmails).toHaveLength(1)
+    expect(finalRegistrationEmails).toHaveLength(0)
+    expect(enrollments.get('student-1:program-1')?.status).toBe('WAITING_HUMAN_COHORT')
+    expect((await markInvoicePaid('INV-ONLY', 'DIRECT_PAYMENT')).ok).toBe(true)
+    expect(receiptEmails).toHaveLength(1)
+    expect(payments.get('inst-only')?.receiptNo).toBe(result.receiptNo)
+  })
+
+  test('linked-only tuition without an original invoice cannot mistake seat fee or a partial receipt for full coverage', async () => {
+    seedAcademicAdmission('UNPAID')
+    payments.delete('tuition')
+    enrollments.set('student-1:program-1', { id: 'enr-only', userId: 'student-1', programId: 'program-1', admissionId: 'admission-1',
+      status: 'WAITING_HUMAN_COHORT', studyMode: 'HUMAN_LECTURER', academicStartedAt: null, createdAt: new Date('2026-11-01'), extensionDays: 0 })
+    Object.assign(admissions.get('admission-1')!, { studyModeChoice: 'HUMAN_LECTURER', learningWaitingRegistration: { admissionId: 'admission-1', userId: 'student-1', programId: 'program-1', activatedAt: null, releasedAt: null } })
+    const seatOnly = await finalizeAdmissionAfterSettlement(db, 'admission-1', { source: 'PAYMENT' })
+    expect(seatOnly).toMatchObject({ allSettled: false, tuitionSettled: false, finalRegistration: false })
+    for (const [id, amount] of [['part-a', 80], ['part-b', 270]] as const) {
+      payments.set(id, { id, invoiceNo: id, admissionId: null, enrollmentId: 'enr-only', userId: 'student-1',
+        purpose: 'TUITION_INSTALLMENT', status: 'UNPAID', amount, amountCents: amount*100, description: 'Synthetic' })
+      expect((await markInvoicePaid(id, 'DIRECT_PAYMENT')).ok).toBe(true)
+      const result = await finalizeAdmissionAfterSettlement(db, 'admission-1', { source: 'PAYMENT' })
+      expect(result?.allSettled).toBe(id === 'part-b')
+    }
+    expect(enrollments.get('student-1:program-1')?.status).toBe('WAITING_HUMAN_COHORT')
+    expect(finalRegistrationEmails).toHaveLength(0)
+    expect(receiptEmails).toHaveLength(2)
+    expect(semesterStates.size).toBe(0)
+  })
+
   test('tuition waiver activates the student with enrollment provenance and semester states', async () => {
     seedAcademicAdmission('WAIVED')
     await finalizeAdmissionAfterSettlement(db, 'admission-1', { source: 'WAIVER' })
@@ -1499,7 +1656,7 @@ describe('new academic enrollment lifecycle', () => {
     seedAcademicAdmission('UNPAID')
     snapshotWriteFails = true
     await expect(markInvoicePaid('INV-TUITION', 'CARD', { actor: { name: 'Admin' } }))
-      .rejects.toThrow('ENROLLMENT_RULES_SNAPSHOT_REQUIRED')
+      .rejects.toThrow('snapshot database unavailable')
     expect(admissions.get('admission-1')?.status).toBe('AWAITING_TUITION')
     expect(rulesSnapshots.size).toBe(0)
     expect(enrollments.size).toBe(1)

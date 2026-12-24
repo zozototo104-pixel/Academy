@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from '@/lib/program-duration'
 import { hasIssuedResultEvidence, issuedResultEvidence } from '@/lib/flexible-result-history'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
@@ -38,7 +39,7 @@ export async function GET(req: NextRequest) {
         id: true,
         userId: true,
         programId: true,
-        createdAt: true,
+        createdAt: true, academicStartedAt: true,
         ...issuedResultEvidence,
         extensionDays: true, renewedUntil: true,
         program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
@@ -96,7 +97,7 @@ export async function GET(req: NextRequest) {
         userId: enrollment.userId,
         programId: enrollment.programId,
         enrollment: {
-          createdAt: enrollment.createdAt,
+          createdAt: enrollment.createdAt, academicStartedAt: enrollment.academicStartedAt,
           status: enrollment.status,
           extensionDays: enrollment.extensionDays,
           renewedUntil: enrollment.renewedUntil,
@@ -115,7 +116,7 @@ export async function GET(req: NextRequest) {
       decisionSummary = await summarizeSemesterDecision(db, {
         enrollmentId,
         programId: enrollment.programId,
-        enrollmentCreatedAt: enrollment.createdAt,
+        enrollmentCreatedAt: enrollmentAcademicStart(enrollment),
         extensionDays: enrollment.extensionDays,
         program: enrollment.program,
         semester,

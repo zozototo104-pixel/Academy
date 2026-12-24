@@ -126,7 +126,7 @@ export async function GET(req:NextRequest){
       // (completed/certified, no active enrollment) is told so from their
       // own record and offered the graduation hall instead of entering.
       const enrollments=await db.enrollment.findMany({where:{userId:user.id},
-        select:{status:true,certificateNo:true,renewedUntil:true,createdAt:true,extensionDays:true,
+        select:{status:true,certificateNo:true,renewedUntil:true,createdAt:true,academicStartedAt:true,extensionDays:true,
           program:{select:{titleAr:true,...studyPeriodFields}}}})
       const active=enrollments.some(e=>canModifyEnrollmentStudy(e))
       if(!active){

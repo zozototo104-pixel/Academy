@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from './program-duration'
 import { renewalDeadlineFor } from './semester-lifecycle'
 import { audit } from '@/lib/notify'
 import { getSemesterWindows } from '@/lib/semester-lifecycle'
@@ -5,6 +6,7 @@ import { enqueueOutbox } from '@/lib/outbox'
 import { isAactTestEmail } from '@/lib/prod-safety'
 import { activatedCohortResultScope } from '@/lib/flexible-semester-recommendation'
 import { runCursorScan, type ScanOptions } from '@/lib/cron-scan'
+import { WAITING_HUMAN_ENROLLMENT_STATUS } from './enrollment-status'
 
 // ===== قرار الطالب بشأن إنهاء الفصل — سجل القرار الوحيد وحق الإغلاق =====
 // The student's semester-finalization decision lives HERE and nowhere
@@ -88,17 +90,17 @@ export async function enqueueReadyGraduationAdminNotice(
   const enrollment = await client.enrollment.findUnique({
     where: { id: input.enrollmentId },
     select: {
-      id: true, userId: true, programId: true, createdAt: true, extensionDays: true,
+      id: true, userId: true, programId: true, status: true, createdAt: true, academicStartedAt: true, extensionDays: true,
       program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
     },
   })
-  if (!enrollment?.program) return false
+  if (!enrollment?.program || enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS) return false
   const units = await client.unit.findMany({
     where: { programId: enrollment.programId },
     select: { id: true, semester: true, order: true },
   })
   const windows = getSemesterWindows(
-    new Date(enrollment.createdAt), enrollment.program, units, enrollment.extensionDays ?? 0,
+    enrollmentAcademicStart(enrollment), enrollment.program, units, enrollment.extensionDays ?? 0,
   )
   const last = windows[windows.length - 1]
   if (!last || (input.expectedSemester != null && input.expectedSemester !== last.semester)) return false
@@ -107,15 +109,15 @@ export async function enqueueReadyGraduationAdminNotice(
     const fresh = await tx.enrollment.findUnique({
       where: { id: input.enrollmentId },
       select: {
-        createdAt: true, programId: true, extensionDays: true,
+        createdAt: true, academicStartedAt: true, programId: true, status: true, extensionDays: true,
         program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
       },
     })
-    if (!fresh?.program) return false
+    if (!fresh?.program || fresh.status === WAITING_HUMAN_ENROLLMENT_STATUS) return false
     const period = await loadSemesterPeriod(tx, {
       enrollmentId: input.enrollmentId,
       programId: fresh.programId,
-      enrollmentCreatedAt: fresh.createdAt,
+      enrollmentCreatedAt: enrollmentAcademicStart(fresh),
       extensionDays: fresh.extensionDays,
       program: fresh.program,
       semester: last.semester,
@@ -193,7 +195,7 @@ export async function materializeDeadlineRaises(
         id: true,
         userId: true,
         programId: true,
-        createdAt: true,
+        createdAt: true, academicStartedAt: true,
         status: true,
         extensionDays: true,
         user: { select: { name: true } },
@@ -207,7 +209,7 @@ export async function materializeDeadlineRaises(
         select: { id: true, semester: true, order: true },
       })
       const windows = getSemesterWindows(
-        new Date(enrollment.createdAt), enrollment.program, units,
+        enrollmentAcademicStart(enrollment), enrollment.program, units,
         enrollment.extensionDays ?? 0,
       )
       for (const window of windows) {
@@ -218,7 +220,7 @@ export async function materializeDeadlineRaises(
             where: { id: enrollment.id },
             select: {
               status: true,
-              createdAt: true,
+              createdAt: true, academicStartedAt: true,
               programId: true,
               extensionDays: true,
               user: { select: { name: true } },
@@ -229,7 +231,7 @@ export async function materializeDeadlineRaises(
           const period = await loadSemesterPeriod(tx, {
             enrollmentId: enrollment.id,
             programId: fresh.programId,
-            enrollmentCreatedAt: fresh.createdAt,
+            enrollmentCreatedAt: enrollmentAcademicStart(fresh),
             extensionDays: fresh.extensionDays,
             program: fresh.program,
             semester: window.semester,
@@ -422,7 +424,7 @@ async function eligibleSemesterReviews(client: AnyClient, decisions: SemesterRev
   const enrollments: any[] = await client.enrollment.findMany({
     where: { id: { in: enrollmentIds } },
     select: {
-      id: true, userId: true, programId: true, createdAt: true, extensionDays: true,
+      id: true, userId: true, programId: true, status: true, createdAt: true, academicStartedAt: true, extensionDays: true,
       user: { select: { name: true, email: true } },
       program: { select: { category: true, maxStudyDays: true, semestersCount: true, titleAr: true, titleEn: true } },
     },
@@ -467,12 +469,12 @@ async function eligibleSemesterReviews(client: AnyClient, decisions: SemesterRev
     const key = `${d.enrollmentId}:${d.semester}`
     if (approvedKeys.has(key) || closedKeys.has(key)) continue
     const enrollment = enrollmentById.get(d.enrollmentId)
-    if (!enrollment?.program) continue
+    if (!enrollment?.program || enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS) continue
     if (d.raiseSource === 'DEADLINE') {
       // A deadline raise whose period was reopened by an extension is
       // not actionable until the (extended) period actually ends.
       const windows = getSemesterWindows(
-        new Date(enrollment.createdAt), enrollment.program,
+        enrollmentAcademicStart(enrollment), enrollment.program,
         unitsByProgram.get(enrollment.programId) || [], enrollment.extensionDays ?? 0,
       )
       const window = windows.find((w) => w.semester === d.semester)
@@ -550,6 +552,12 @@ export async function lockSemesterDecision(
   if (!client?.$executeRaw) return
   const key = `semester-decision:${enrollmentId}:${semester}`
   await client.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`
+  // seq2238: the enrollment row lock too, so recovery to WAITING (which
+  // locks admission -> enrollment, never this advisory) cannot interleave
+  // between the status re-check and the decision write.
+  if (client.$queryRaw) {
+    await client.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${enrollmentId} FOR UPDATE`
+  }
 }
 
 /** Runs a decision transition under the pair lock when the client is
@@ -642,7 +650,9 @@ type EnrollmentContext = {
   id: string
   userId: string
   programId: string
+  status: string
   createdAt: Date | string
+  academicStartedAt: Date | string | null
   extensionDays?: number | null
   program: { category?: string | null; maxStudyDays?: number | null; semestersCount?: number | null } | null
 }
@@ -654,7 +664,7 @@ async function loadEnrollmentContext(client: AnyClient, enrollmentId: string): P
       id: true,
       userId: true,
       programId: true,
-      createdAt: true,
+      status: true, createdAt: true, academicStartedAt: true,
       extensionDays: true,
       program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
     },
@@ -713,7 +723,7 @@ function isUniqueViolation(error: unknown): boolean {
 
 export type RecordIntentResult =
   | { ok: true; decision: SemesterDecisionRecord }
-  | { ok: false; code: 'ENROLLMENT_NOT_FOUND' | 'SEMESTER_ALREADY_DECIDED' | 'SEMESTER_PERIOD_ENDED' | 'SEMESTER_ALREADY_RAISED' | 'INVALID_SEMESTER' }
+  | { ok: false; code: 'ENROLLMENT_NOT_FOUND' | 'SEMESTER_ALREADY_DECIDED' | 'SEMESTER_PERIOD_ENDED' | 'SEMESTER_ALREADY_RAISED' | 'INVALID_SEMESTER' | 'WAITING_HUMAN_COHORT' }
 
 /** The maturity seam is INTERNAL: `maturity` is derived on the server by
  * src/lib/semester-raise.ts from the actual exam/grading state. No HTTP
@@ -806,6 +816,7 @@ async function recordSemesterIntentTx(
   const maturity: RaiseMaturity = input.maturity ?? { mature: false, score: null }
   const enrollment = await loadEnrollmentContext(tx, input.enrollmentId)
   if (!enrollment || enrollment.userId !== input.userId) return { ok: false, code: 'ENROLLMENT_NOT_FOUND' }
+  if (enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS) return { ok: false, code: 'WAITING_HUMAN_COHORT' }
   if (!semesterInRange(enrollment, input.semester)) return { ok: false, code: 'INVALID_SEMESTER' }
   if (await semesterAlreadyDecided(tx, input.enrollmentId, input.semester)) {
     return { ok: false, code: 'SEMESTER_ALREADY_DECIDED' }
@@ -813,7 +824,7 @@ async function recordSemesterIntentTx(
   const period = await loadSemesterPeriod(tx, {
     enrollmentId: input.enrollmentId,
     programId: enrollment.programId,
-    enrollmentCreatedAt: enrollment.createdAt,
+    enrollmentCreatedAt: enrollmentAcademicStart(enrollment),
     extensionDays: enrollment.extensionDays,
     program: enrollment.program || {},
     semester: input.semester,
@@ -988,6 +999,8 @@ export async function tryMatureSemesterRaise(
     if (!existing || existing.status !== 'INTENT' || existing.intent !== 'EARLY_FINISH' || !input.maturity.mature) {
       return existing
     }
+    const enrollment = await loadEnrollmentContext(tx, input.enrollmentId)
+    if (!enrollment || enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS) return existing
     const now = input.now ?? new Date()
     const count = await transition(tx, input.enrollmentId, input.semester, ['INTENT'], {
       status: 'RAISED',
@@ -1012,7 +1025,7 @@ export async function tryMatureSemesterRaise(
 
 export type WithdrawResult =
   | { ok: true; decision: SemesterDecisionRecord }
-  | { ok: false; code: 'ENROLLMENT_NOT_FOUND' | 'SEMESTER_ALREADY_DECIDED' | 'SEMESTER_PERIOD_ENDED' | 'NO_ACTIVE_RAISE' | 'INVALID_SEMESTER' }
+  | { ok: false; code: 'ENROLLMENT_NOT_FOUND' | 'SEMESTER_ALREADY_DECIDED' | 'SEMESTER_PERIOD_ENDED' | 'NO_ACTIVE_RAISE' | 'INVALID_SEMESTER' | 'WAITING_HUMAN_COHORT' }
 
 /**
  * Withdraws an intent or a matured raise, under the pair lock. Allowed
@@ -1030,6 +1043,7 @@ export async function withdrawSemesterRaise(
   return withDecisionLock(client, input.enrollmentId, input.semester, async (tx) => {
     const enrollment = await loadEnrollmentContext(tx, input.enrollmentId)
     if (!enrollment || enrollment.userId !== input.userId) return { ok: false, code: 'ENROLLMENT_NOT_FOUND' }
+    if (enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS) return { ok: false, code: 'WAITING_HUMAN_COHORT' }
     if (!semesterInRange(enrollment, input.semester)) return { ok: false, code: 'INVALID_SEMESTER' }
     if (await semesterAlreadyDecided(tx, input.enrollmentId, input.semester)) {
       return { ok: false, code: 'SEMESTER_ALREADY_DECIDED' }
@@ -1037,7 +1051,7 @@ export async function withdrawSemesterRaise(
     const period = await loadSemesterPeriod(tx, {
       enrollmentId: input.enrollmentId,
       programId: enrollment.programId,
-      enrollmentCreatedAt: enrollment.createdAt,
+      enrollmentCreatedAt: enrollmentAcademicStart(enrollment),
       extensionDays: enrollment.extensionDays,
       program: enrollment.program || {},
       semester: input.semester,

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { enrollmentAcademicStart } from '@/lib/program-duration'
 import { db } from '@/lib/db'
 import { visibleStudyBooks } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
@@ -49,6 +50,28 @@ export async function GET(request?:NextRequest) {
 
     for (const en of enrollments) {
       const programAdmission=byEnrollment.get(en.id)??null
+      // Waiting for the human cohort: study has not started, so no grade is
+      // generated or frozen and no exam rows are counted for this program.
+      if (en.status === 'WAITING_HUMAN_COHORT') {
+        programs.push({
+          enrollmentId: en.id, programId: en.programId,
+          admissionReference: programAdmission?.reference || null,
+          admissionStatus: programAdmission?.status || null,
+          admissionAmbiguous: ambiguousByEnrollment.get(en.id) ?? false,
+          supervisor: programAdmission?.supervisor?.name || null,
+          title: en.program.titleAr, titleEn: en.program.titleEn,
+          description: en.program.description, category: en.program.category,
+          hours: en.program.hours, unitsCount: en.program._count.units,
+          units: en.program.units, books: en.program.books,
+          assignments: en.program.assignments,
+          exams: en.program.programExams.map((e) => ({ title: e.title, semester: e.semester, status: e.status, questionCount: e._count.questions })),
+          academicProfile: academicProfileFromRules(en.program.admissionRules),
+          status: en.status, finalScore: null, gradeStatus: 'pending', gradeUnavailableReason: null, gradebook: null,
+          certificateNo: null, enrolledAt: null,
+          completedUnits: 0, rows: [],
+        })
+        continue
+      }
 
       // اختبارات الوحدات: أفضل نتيجة لكل امتحان
       const unitExams = await db.exam.findMany({
@@ -124,7 +147,7 @@ export async function GET(request?:NextRequest) {
           ? gradebookPlan.reason : null,
         gradebook: publicGradebook(displayedGrade.status, finalGrade),
         certificateNo: en.certificateNo,
-        enrolledAt: en.createdAt,
+        enrolledAt: enrollmentAcademicStart(en),
         completedUnits,
         rows,
       })

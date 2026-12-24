@@ -33,7 +33,7 @@ export async function verifyBoundTrainingScope(scope:CampusBoundScope,programId:
     if(!actor||scope.role!=='STUDENT'||scope.kind!=='programme'||!campusStudentScopeAllows(scope,actor,programId))return 'denied'
     if(!scope.enrollmentPairs)return 'unavailable'
     const rows=await db.enrollment.findMany({where:{userId:actor.id,programId},select:{id:true,programId:true,status:true,certificateNo:true,
-      createdAt:true,renewedUntil:true,extensionDays:true,program:{select:studyPeriodFields}}})
+      createdAt:true,academicStartedAt:true,renewedUntil:true,extensionDays:true,program:{select:studyPeriodFields}}})
     const pairs=(values:readonly {id:string;programId:string}[])=>JSON.stringify(values.map(r=>JSON.stringify([r.id,r.programId])).sort())
     if(pairs(rows)!==pairs(scope.enrollmentPairs.map(r=>({id:r.enrollmentId,programId:r.programId}))))return 'unavailable'
     if(!rows.length)return 'empty'

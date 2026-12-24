@@ -90,6 +90,7 @@ const AdminMeetings = dynamic(() => import('@/components/aact/AdminMeetings').th
 const AdminAiStageProfiles = dynamic(() => import('@/components/aact/AdminAiStageProfiles').then((m) => m.AdminAiStageProfiles), { ssr: false, loading: AdminTabLoader })
 const AdminAiMonitoring = dynamic(() => import('@/components/aact/AdminAiMonitoring').then((m) => m.AdminAiMonitoring), { ssr: false, loading: AdminTabLoader })
 const AdminAcademicResearchTab = dynamic(() => import('@/components/aact/AdminAcademicResearchTab').then((m) => m.AdminAcademicResearchTab), { ssr: false, loading: AdminTabLoader })
+const HumanWaitingRecoveryPanel = dynamic(() => import('@/components/aact/HumanWaitingRecoveryPanel').then((m) => m.HumanWaitingRecoveryPanel), { ssr: false, loading: AdminTabLoader })
 
 interface Stats {
   stats: {
@@ -2199,6 +2200,7 @@ export function AdminView() {
         {/* Study admissions + transient service requests. نفس قالب البطاقة، لكن كل مسار في تبويب منفصل. */}
         <TabsContent value={activeTab === 'service-requests' ? 'service-requests' : 'admissions'}>
           <div className="mt-4 space-y-4">
+                {activeTab === 'admissions' && <HumanWaitingRecoveryPanel />}
 
                 <AdminListToolbar
                   search={admissionSearch}

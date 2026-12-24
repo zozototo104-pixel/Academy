@@ -2,22 +2,28 @@ import {db} from './db'
 import {studentAdmissionOwnershipWhere} from './student-record-ownership'
 import {selectTranscriptAdmission} from './transcript-record'
 
+const transcriptAdmissionSelect={id:true,reference:true,fullName:true,country:true,status:true,approvedAt:true,thesisDeadline:true,
+  supervisor:{select:{name:true}}} as const
+
 /** The admission used by a scoped transcript belongs to the authenticated
- * student AND the actual enrolment's programme. A failed lookup is not a
- * nonexistent admission, and another programme must never substitute it.
- * AdmissionApplication has no enrollment foreign key, so when owner +
- * programme matches several admissions and exactly one approved admission
- * cannot be identified, the binding is declared ambiguous (admission null)
- * instead of silently taking the newest application. */
+ * student AND the actual enrolment's programme. The official
+ * Enrollment.admissionId link is decisive when present: a mismatch is
+ * ambiguous/blocked, never a fallback to another application. Legacy rows
+ * without the FK keep the owner + programme rule; when several admissions
+ * match and exactly one approved admission cannot be identified, the binding
+ * is declared ambiguous instead of silently taking the newest application. */
 export async function readTranscriptProgramAdmission(
-  user:Parameters<typeof studentAdmissionOwnershipWhere>[0],programId:string,
+  user:Parameters<typeof studentAdmissionOwnershipWhere>[0],programId:string,admissionId?:string|null,
 ) {
   const admissions=await db.admissionApplication.findMany({
-    where:{...studentAdmissionOwnershipWhere(user),programId,status:{not:'REJECTED'}},
+    where:{...studentAdmissionOwnershipWhere(user),programId,status:{not:'REJECTED'},
+      ...(admissionId?{id:admissionId}:{})},
     orderBy:{createdAt:'desc'},
-    select:{id:true,reference:true,fullName:true,country:true,status:true,approvedAt:true,thesisDeadline:true,
-      supervisor:{select:{name:true}}},
+    select:transcriptAdmissionSelect,
   })
+  if(admissionId)return admissions.length===1
+    ? {admission:admissions[0],ambiguous:false}
+    : {admission:null,ambiguous:true}
   return selectTranscriptAdmission(admissions)
 }
 
@@ -25,10 +31,10 @@ export async function readTranscriptProgramAdmission(
  * or supervisor for the document header. Each row has its own admission. */
 export async function readTranscriptAdmissionsForEnrollments(
   user:Parameters<typeof studentAdmissionOwnershipWhere>[0],
-  enrollments:readonly {id:string;programId:string}[],
+  enrollments:readonly {id:string;programId:string;admissionId?:string|null}[],
 ){
   const pairs=await Promise.all(enrollments.map(async en=>
-    [en.id,await readTranscriptProgramAdmission(user,en.programId)] as const))
+    [en.id,await readTranscriptProgramAdmission(user,en.programId,en.admissionId)] as const))
   const byEnrollment=new Map(pairs.map(([id,result])=>[id,result.admission] as const))
   const ambiguousByEnrollment=new Map(pairs.map(([id,result])=>[id,result.ambiguous] as const))
   return {

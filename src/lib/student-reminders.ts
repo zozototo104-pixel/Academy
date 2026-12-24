@@ -1,3 +1,4 @@
+import { enrollmentAcademicStart } from './program-duration'
 import { db } from '@/lib/db'
 import { audit } from '@/lib/notify'
 import { enqueueOutbox } from '@/lib/outbox'
@@ -60,7 +61,7 @@ export interface EnrollmentReminder {
 export async function buildEnrollmentReminder(enrollment: any, now = new Date()): Promise<EnrollmentReminder> {
   const program = enrollment.program
   const maxDays = getProgramMaxDays(program)
-  const deadlineAt = enrollment.renewedUntil ?? getEnrollmentDeadline(enrollment.createdAt, program, enrollment.extensionDays || 0)
+  const deadlineAt = enrollment.renewedUntil ?? getEnrollmentDeadline(enrollmentAcademicStart(enrollment), program, enrollment.extensionDays || 0)
   const daysLeft = deadlineAt ? daysLeftUntil(deadlineAt, now) : null
   const completedUnits = safeJsonArray(enrollment.completedUnits)
   const [allUnits, approvals, closedStates, grants] = await Promise.all([
@@ -90,7 +91,7 @@ export async function buildEnrollmentReminder(enrollment: any, now = new Date())
     if (!end) return null
     return deadlineAt && deadlineAt < end ? deadlineAt : end
   }
-  const windows = getSemesterUnitWindows(enrollment.createdAt, program, allUnits, enrollment.extensionDays || 0)
+  const windows = getSemesterUnitWindows(enrollmentAcademicStart(enrollment), program, allUnits, enrollment.extensionDays || 0)
     .map(w => ({ ...w, endAt: renewedEnd(w.semester) ?? w.endAt }))
   const windowByUnit = new Map(windows.map(w => [w.unitId, w]))
   const unitWindows = windows.filter(w => units.some(u => u.id === w.unitId)).map(w => ({
@@ -121,7 +122,7 @@ export async function buildEnrollmentReminder(enrollment: any, now = new Date())
     if (submittedIds.has(a.id) || closedSemesters.has(a.semester)) continue
     const openedAt = semesterOpenedAtFromApproval(approvals.find(ap => ap.semester === a.semester - 1))
     const dueAt = renewedEnd(a.semester) ?? assignmentWindow({
-      enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
+      enrolledAt: enrollmentAcademicStart(enrollment), extensionDays: enrollment.extensionDays,
       semester: a.semester, unitId: a.unitId, dueDays: a.dueDays, dueAtFixed: a.dueAt,
       program, units: allUnits, semesterOpenedAt: openedAt,
     }).dueAt
@@ -169,12 +170,31 @@ export function reminderText(reminder: EnrollmentReminder, userName: string): { 
   return { title, body: lines.join('\n') }
 }
 
+// CAS claim for the daily reminder: status + academic start + deadline
+// fields + previous lastReminderAt must still match, so two concurrent
+// sessions cannot both notify, and a recovery/launch in between wins.
+export async function claimDailyReminder(tx: any, enrollment: any, now: Date): Promise<boolean> {
+  const claimed = await tx.enrollment.updateMany({
+    where: {
+      id: enrollment.id,
+      status: enrollment.status,
+      academicStartedAt: enrollment.academicStartedAt ?? null,
+      renewedUntil: enrollment.renewedUntil ?? null,
+      extensionDays: enrollment.extensionDays ?? 0,
+      lastReminderAt: enrollment.lastReminderAt ?? null,
+    },
+    data: { lastReminderAt: now },
+  })
+  return claimed.count === 1
+}
+
 export async function closeExpiredEnrollment(enrollment: any): Promise<{ closed: boolean; finalScore: number | null }> {
   // A transient calculation error leaves the enrollment eligible for the next run.
   const { score: finalScore } = await calculateFinalGrade({ userId: enrollment.userId, programId: enrollment.programId })
   const closed = await db.$transaction(async (tx) => {
     const change = await tx.enrollment.updateMany({
-      where: { id: enrollment.id, status: { in: [...REMINDER_ENROLLMENT_STATUSES] },
+      where: { id: enrollment.id, status: enrollment.status,
+        academicStartedAt: enrollment.academicStartedAt ?? null,
         extensionDays: enrollment.extensionDays, renewedUntil: enrollment.renewedUntil ?? null },
       // An incomplete recalculation must not erase a previously stored grade.
       data: { status: 'EXPIRED', ...(finalScore != null ? { finalScore } : {}) },
@@ -233,16 +253,17 @@ export async function processDailyReminders(now = new Date(), options: ScanOptio
         const { title, body } = reminderText(reminder, enrollment.user?.name || 'الطالب')
         // Queue and mark the day atomically. A restart cannot lose the email or
         // generate a second platform reminder; delivery uses the recipient ledger.
-        await db.$transaction(async (tx) => {
+        const claimedReminder = await db.$transaction(async (tx) => {
+          if (!await claimDailyReminder(tx, enrollment, now)) return false
           const notice = await enqueueOutbox(tx, {
             key: `student-reminder:${enrollment.id}:${now.toISOString().slice(0, 10)}`,
             kind: 'STUDENT_REMINDER', recipientUserId: enrollment.userId,
             title, body, link: '/?view=dashboard',
           })
           if (!notice) throw new Error('STUDENT_REMINDER_NOT_SAVED')
-          await tx.enrollment.update({ where: { id: enrollment.id }, data: { lastReminderAt: now } })
+          return true
         })
-        reminded++
+        if (claimedReminder) reminded++
       },
     })
   } catch (error) {

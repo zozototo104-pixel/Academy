@@ -50,7 +50,7 @@ export async function planRestriction(user: {id:string; role:string; status:stri
   if (user.role !== 'STUDENT' || !user.emailVerifiedAt) return 'أكّد بريد الحساب أولًا.'
   const rows = await db.enrollment.findMany({
     where:{userId:user.id,status:{in:[...OPEN_ENROLLMENT_STATUSES,'EXPIRED']}},
-    select:{status:true,certificateNo:true,createdAt:true,renewedUntil:true,extensionDays:true,program:{select:studyPeriodFields}},
+    select:{status:true,certificateNo:true,createdAt:true,academicStartedAt:true,renewedUntil:true,extensionDays:true,program:{select:studyPeriodFields}},
   })
   if (rows.some(row=>enrollmentArchiveMode(row)!=='EXPIRED')) return null
   if (rows.length) return 'انتهت مدة الدراسة. راجع التجديد من لوحة البرنامج.'

@@ -17,7 +17,7 @@ export function paymentProofView(invoice: Invoice) {
 }
 
 type ListedInvoice = {
-  purpose: string; status: string; admissionId?: string | null; waiverStatus?: string | null; waiverCodes?: { status: string }[]
+  purpose: string; status: string; admissionId?: string | null; enrollment?: { admissionId?: string | null } | null; waiverStatus?: string | null; waiverCodes?: { status: string }[]
 }
 
 // An approved installment replaces the original UNPAID full tuition invoice,
@@ -27,8 +27,9 @@ type ListedInvoice = {
 export function visibleOnStudentInvoiceList(invoice: ListedInvoice, approvedInstallments: ReadonlySet<string>) {
   const activeWaiver = invoice.waiverStatus === 'REQUESTED' || invoice.waiverStatus === 'VERIFIED' ||
     invoice.waiverCodes?.some(code => code.status === 'ISSUED' || code.status === 'VERIFIED')
+  const linkedAdmissionId = invoice.admissionId || invoice.enrollment?.admissionId
   return Boolean(activeWaiver || !(invoice.purpose === 'TUITION' && invoice.status === 'UNPAID' &&
-    invoice.admissionId && approvedInstallments.has(invoice.admissionId)))
+    linkedAdmissionId && approvedInstallments.has(linkedAdmissionId)))
 }
 
 export function invoiceDestination(invoice: Invoice, waiver: boolean, counter: boolean) {

@@ -30,7 +30,7 @@ async function readAccountSnapshot(scope?:CampusBoundScope):Promise<AccountRead>
    const pr=scope?.programId?{programId:scope.programId}:{}
    const [enrollments,admissions]=await Promise.all([
      db.enrollment.findMany({where:{userId:user.id,...pr},select:{
-       id:true,programId:true,status:true,studyMode:true,createdAt:true,renewedUntil:true,extensionDays:true,certificateNo:true,
+       id:true,programId:true,status:true,studyMode:true,createdAt:true,academicStartedAt:true,renewedUntil:true,extensionDays:true,certificateNo:true,
        program:{select:{titleAr:true,...studyPeriodFields}}
      },orderBy:{createdAt:'desc'}}),
      db.admissionApplication.findMany({where:{...studentAdmissionOwnershipWhere(user),...pr},select:{

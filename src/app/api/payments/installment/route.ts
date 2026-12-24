@@ -4,6 +4,7 @@ import { requireUser } from '@/lib/auth'
 import { nextInvoiceNo } from '@/lib/settings'
 import { applyScholarshipToNewInvoiceData } from '@/lib/payment-waivers'
 import { getAdmissionTuitionPlan, roundMoney } from '@/lib/tuition-installments'
+import { readTuitionCollectionBalance } from '@/lib/tuition-collection'
 
 export async function POST(req: NextRequest) {
   try {
@@ -80,6 +81,8 @@ export async function POST(req: NextRequest) {
           if (existingPending) {
             throw new Error(`DUPLICATE_INSTALLMENT:${existingPending.invoiceNo}`)
           }
+          const balance = await readTuitionCollectionBalance(app.id, tx)
+          if (!balance || amount > balance.remaining) throw new Error('TUITION_BALANCE_CHANGED')
           const installmentInvoiceData = await applyScholarshipToNewInvoiceData(tx, {
             invoiceNo: await nextInvoiceNo(),
             purpose: 'TUITION_INSTALLMENT',
@@ -108,6 +111,7 @@ export async function POST(req: NextRequest) {
       const invoiceNo = String(e.message).split(':')[1] || ''
       return NextResponse.json({ error: `توجد فاتورة دفعة غير مسددة بالفعل (${invoiceNo}). ادفعها أو راجع الإدارة قبل إنشاء دفعة جديدة.` }, { status: 409 })
     }
+    if (e?.message === 'TUITION_BALANCE_CHANGED') return NextResponse.json({ error: 'تغيّر الرصيد المتبقي أثناء المعالجة. حدّث الصفحة قبل إنشاء القسط.' }, { status: 409 })
     console.error('installment payment POST error:', e)
     return NextResponse.json({ error: 'تعذر إنشاء دفعة جزئية' }, { status: 500 })
   }

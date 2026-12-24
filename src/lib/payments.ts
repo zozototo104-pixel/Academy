@@ -419,44 +419,86 @@ export async function createProviderCheckout(params: {
 // ===== التحقق الخادمي من السداد الفعلي لدى المزود =====
 // يُستخدم عند العودة من بوابة الدفع (success_url) قبل اعتماد الفاتورة — لا ثقة بالمتصفح
 
-export async function verifyStripeSessionPaid(sessionId: string, cfg: PaymentGatewayConfig, expected?: { amountCents?: number; currency?: string }): Promise<{ paid: boolean; error?: string }> {
+export type VerifiedProviderPayment = { paid: boolean; error?: string; receipt?: { amountCents: number; currency: string } }
+
+export async function verifyStripeSessionPaid(sessionId: string, cfg: PaymentGatewayConfig, expected?: { amountCents?: number; currency?: string }): Promise<VerifiedProviderPayment> {
   try {
     const res = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`, {
       headers: { Authorization: `Bearer ${cfg.stripeSecret}` },
     })
     const data: any = await res.json()
     if (!res.ok) return { paid: false, error: data?.error?.message || 'تعذر التحقق من الجلسة لدى Stripe' }
-    const paid = data?.payment_status === 'paid' || data?.status === 'complete'
+    const paid = data?.payment_status === 'paid'
     if (paid && expected?.amountCents != null && Number(data?.amount_total) !== Number(expected.amountCents)) {
       return { paid: false, error: 'مبلغ جلسة Stripe لا يطابق مبلغ الفاتورة' }
     }
     if (paid && expected?.currency && String(data?.currency || '').toUpperCase() !== String(expected.currency).toUpperCase()) {
       return { paid: false, error: 'عملة جلسة Stripe لا تطابق عملة الفاتورة' }
     }
-    return { paid }
+    const amountCents = Number(data?.amount_total)
+    const currency = String(data?.currency || '').toUpperCase()
+    return { paid, ...(paid && Number.isSafeInteger(amountCents) && amountCents > 0 && currency ? { receipt: { amountCents, currency } } : {}) }
   } catch (e: any) {
     return { paid: false, error: String(e?.message || e) }
   }
 }
 
-export async function capturePaypalOrder(orderId: string, cfg: PaymentGatewayConfig): Promise<{ paid: boolean; error?: string }> {
+// Evidence is derived from COMPLETED captures returned by PayPal itself,
+// not the original invoice amount and not merely an approved order.
+export function paypalCompletedReceipt(data: any): VerifiedProviderPayment {
+  if (data?.status !== 'COMPLETED') return { paid: false }
+  const captures = (Array.isArray(data.purchase_units) ? data.purchase_units : [])
+    .flatMap((unit: any) => Array.isArray(unit?.payments?.captures) ? unit.payments.captures : [])
+    .filter((capture: any) => capture?.status === 'COMPLETED')
+  const seen = new Set<string>()
+  let amountCents = 0
+  let currency = ''
+  for (const capture of captures) {
+    const id = String(capture.id || '')
+    const code = String(capture.amount?.currency_code || '').toUpperCase()
+    const value = String(capture.amount?.value || '')
+    if (!id || !code || !/^\d+(?:\.\d{1,2})?$/.test(value) || (currency && currency !== code)) return { paid: true }
+    if (seen.has(id)) continue
+    seen.add(id)
+    currency = code
+    amountCents += dollarsToCents(value)
+  }
+  return { paid: true, ...(Number.isSafeInteger(amountCents) && amountCents > 0 && currency ? { receipt: { amountCents, currency } } : {}) }
+}
+
+async function readPaypalOrder(orderId: string, cfg: PaymentGatewayConfig, token: string): Promise<VerifiedProviderPayment> {
+  const res = await fetch(`${cfg.paypalApiBase}/v2/checkout/orders/${encodeURIComponent(orderId)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  })
+  const data: any = await res.json().catch(() => ({}))
+  return res.ok ? paypalCompletedReceipt(data) : { paid: false, error: 'تعذر قراءة حالة طلب PayPal' }
+}
+
+export async function verifyExistingPaypalOrder(orderId: string, cfg: PaymentGatewayConfig): Promise<VerifiedProviderPayment> {
   try {
     const token = await paypalAccessToken(cfg)
     if (!token) return { paid: false, error: 'تعذر الاتصال بـ PayPal' }
-    // محاولة الالتقاط (إن سبق الالتقاط نتعامل معها كنجاح) ثم قراءة حالة الطلب
-    let res = await fetch(`${cfg.paypalApiBase}/v2/checkout/orders/${encodeURIComponent(orderId)}/capture`, {
+    return await readPaypalOrder(orderId, cfg, token) // read only; NEVER capture a reference
+  } catch (e: any) {
+    return { paid: false, error: String(e?.message || e) }
+  }
+}
+
+export async function capturePaypalOrder(orderId: string, cfg: PaymentGatewayConfig): Promise<VerifiedProviderPayment> {
+  try {
+    const token = await paypalAccessToken(cfg)
+    if (!token) return { paid: false, error: 'تعذر الاتصال بـ PayPal' }
+    const res = await fetch(`${cfg.paypalApiBase}/v2/checkout/orders/${encodeURIComponent(orderId)}/capture`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     })
-    let data: any = await res.json().catch(() => ({}))
+    const data: any = await res.json().catch(() => ({}))
     if (!res.ok && data?.details?.[0]?.issue !== 'ORDER_ALREADY_CAPTURED') {
       return { paid: false, error: data?.message || 'تعذر التقاط الدفعة من PayPal' }
     }
-    res = await fetch(`${cfg.paypalApiBase}/v2/checkout/orders/${encodeURIComponent(orderId)}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-    data = await res.json().catch(() => ({}))
-    return { paid: data?.status === 'COMPLETED' }
+    const captured = paypalCompletedReceipt(data)
+    if (captured.paid && captured.receipt) return captured
+    return await readPaypalOrder(orderId, cfg, token)
   } catch (e: any) {
     return { paid: false, error: String(e?.message || e) }
   }

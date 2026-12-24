@@ -111,6 +111,20 @@ export async function GET(req: NextRequest) {
     // لا نحتسب الوقت القادم من المتصفح؛ createdAt محفوظ من قاعدة البيانات.
     const attemptState = await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`
+      // Enrollment lock + recheck before ANY activity write (attempt create
+      // or stale-submission recovery): a concurrent human-waiting recovery
+      // either commits first (we see WAITING and refuse) or waits for us.
+      await tx.$queryRaw`SELECT "id" FROM "Enrollment" WHERE "id" = ${enrollment.id} FOR UPDATE`
+      const lockedEnrollment = await tx.enrollment.findUnique({
+        where: { id: enrollment.id },
+        include: { program: { select: studyPeriodFields } },
+      })
+      if (!lockedEnrollment || !['ACTIVE', 'COMPLETED'].includes(lockedEnrollment.status) || enrollmentArchiveMode(lockedEnrollment)) {
+        return NextResponse.json(
+          { error: 'تسجيلك غير مفعل بعد — لم تبدأ الدراسة بعد', code: lockedEnrollment?.status === 'WAITING_HUMAN_COHORT' ? 'WAITING_HUMAN_COHORT' : 'ENROLLMENT_NOT_ACTIVE' },
+          { status: 403 },
+        )
+      }
       // Serialize new attempts with manual curriculum edits and deletion.
       // The initial questions were read outside the transaction: reject a
       // stale snapshot after acquiring the same exam lock as the editor.
@@ -190,7 +204,6 @@ export async function GET(req: NextRequest) {
         // Protect a new scoped attempt, including a common unit in a
         // progressive programme. Resuming an existing start needs no new
         // material or membership entitlement.
-        await tx.$queryRaw`SELECT "id" FROM "Enrollment" WHERE "id" = ${enrollment.id} FOR UPDATE`
         await tx.$queryRaw`SELECT "id" FROM "LearningCohortMember" WHERE "enrollmentId" = ${enrollment.id} AND "releasedAt" IS NULL ORDER BY "id" FOR SHARE`
         const currentEnrollment = await tx.enrollment.findUnique({
           where: { id: enrollment.id },

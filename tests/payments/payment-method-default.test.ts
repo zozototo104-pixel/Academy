@@ -70,3 +70,15 @@ describe('ترتيب طرق الدفع والاختيار الافتراضي', (
     expect(route).toContain('contact')
   })
 })
+
+describe('PayPal reconciliation evidence parses only completed unique captures', () => {
+  test('distinct captures count once and an approved order is not a receipt', async () => {
+    const { paypalCompletedReceipt } = await import('../../src/lib/payments')
+    const a = { id: 'capture-a', status: 'COMPLETED', amount: { currency_code: 'USD', value: '80.00' } }
+    const b = { id: 'capture-b', status: 'COMPLETED', amount: { currency_code: 'USD', value: '240.00' } }
+    expect(paypalCompletedReceipt({ status: 'APPROVED', purchase_units: [{ payments: { captures: [a] } }] })).toEqual({ paid: false })
+    expect(paypalCompletedReceipt({ status: 'COMPLETED', purchase_units: [{ payments: { captures: [a, a, b] } }] })).toEqual({ paid: true, receipt: { amountCents: 32000, currency: 'USD' } })
+    expect(paypalCompletedReceipt({ status: 'COMPLETED', purchase_units: [{ payments: { captures: [{ ...a, status: 'PENDING' }] } }] })).toEqual({ paid: true })
+    expect(paypalCompletedReceipt({ status: 'COMPLETED', purchase_units: [{ payments: { captures: [a, { ...b, amount: { currency_code: 'EUR', value: '240' } }] } }] })).toEqual({ paid: true })
+  })
+})

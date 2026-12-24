@@ -264,8 +264,8 @@ export async function createPaymentWithInvoiceNo(data: Record<string, any>, clie
   throw lastError || new Error('INVOICE_SEQUENCE_RETRY_EXHAUSTED')
 }
 
-export async function nextReceiptNo(): Promise<string> {
-  const rows = await db.$queryRaw<Array<{ n: bigint | number }>>`SELECT nextval('payment_receipt_no_seq') AS n`
+export async function nextReceiptNo(client: Pick<typeof db, '$queryRaw'> = db): Promise<string> {
+  const rows = await client.$queryRaw<Array<{ n: bigint | number }>>`SELECT nextval('payment_receipt_no_seq') AS n`
   const n = Number(rows[0]?.n || 1)
   return `AACT-REC-${new Date().getFullYear()}-${pad(n)}`
 }

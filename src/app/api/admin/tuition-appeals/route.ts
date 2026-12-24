@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { notify, audit } from '@/lib/notify'
 import { getAdmissionTuitionPlan, roundMoney } from '@/lib/tuition-installments'
+import { readTuitionCollectionBalance } from '@/lib/tuition-collection'
 
 export async function PATCH(req: NextRequest) {
   try {
@@ -53,18 +54,24 @@ export async function PATCH(req: NextRequest) {
     if (finalRequiredAmount < firstSemesterRequiredAmount) return NextResponse.json({ error: 'مبلغ فتح الفصل الثاني يجب ألا يقل عن متطلب الفصل الأول' }, { status: 400 })
     if (finalRequiredAmount > plan.totalTuition) return NextResponse.json({ error: 'مبلغ فتح الفصل الثاني لا يجوز أن يتجاوز إجمالي الرسوم' }, { status: 400 })
 
-    const approvedRows = await db.tuitionInstallmentAppeal.updateMany({
-      where: { id, status: 'PENDING' },
-      data: {
-        status: 'APPROVED',
-        approvedInitialAmount,
-        firstSemesterRequiredAmount,
-        finalRequiredAmount,
-        adminNote: typeof body?.adminNote === 'string' ? body.adminNote.trim().slice(0, 1500) : null,
-        decidedById: admin.id,
-        decidedAt: new Date(),
-      },
+    const approvedRows = await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${app.id} FOR UPDATE`
+      const balance = await readTuitionCollectionBalance(app.id, tx)
+      if (!balance || balance.remaining <= 0) return null
+      return tx.tuitionInstallmentAppeal.updateMany({
+        where: { id, status: 'PENDING' },
+        data: {
+          status: 'APPROVED',
+          approvedInitialAmount,
+          firstSemesterRequiredAmount,
+          finalRequiredAmount,
+          adminNote: typeof body?.adminNote === 'string' ? body.adminNote.trim().slice(0, 1500) : null,
+          decidedById: admin.id,
+          decidedAt: new Date(),
+        },
+      })
     })
+    if (!approvedRows) return NextResponse.json({ error: 'تغيّر الرصيد أو تم سداد كامل الرسوم. حدّث الصفحة.' }, { status: 409 })
     if (approvedRows.count !== 1) return NextResponse.json({ error: 'تم اتخاذ قرار على هذا الالتماس من جلسة أخرى' }, { status: 409 })
     const approved = await db.tuitionInstallmentAppeal.findUnique({ where: { id } })
     if (!approved) return NextResponse.json({ error: 'الالتماس غير موجود' }, { status: 404 })

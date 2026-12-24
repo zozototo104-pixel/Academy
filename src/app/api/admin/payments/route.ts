@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { tuitionCollectionRefusal, tuitionReferenceAdmissionIds, readTuitionCollectionBalance } from '@/lib/tuition-collection'
 import { requireAdmin } from '@/lib/auth'
 import { markInvoicePaid } from '@/lib/settle-payment'
 import { notify, audit } from '@/lib/notify'
 import { adminPaginationMeta, cleanAdminQuery, parseAdminPagination } from '@/lib/admin-query'
 import { getSettings } from '@/lib/settings'
+import { TuitionCollectionOriginConflict } from '@/lib/tuition-admission-ledger'
+import { TUITION_RECONCILIATION_ACTION, parseTuitionProviderReceipt } from '@/lib/tuition-reconciliation'
 import { dollarsToCents } from '@/lib/money'
 
 function cleanText(value: unknown, max = 500) {
@@ -125,9 +128,18 @@ export async function GET(req: NextRequest) {
       ],
     }
 
+    const reconciliationIndex = await db.auditLog.findMany({ where: { action: TUITION_RECONCILIATION_ACTION, entity: 'Payment' }, select: { entityId: true }, distinct: ['entityId'] })
+    const referenceIds = await tuitionReferenceAdmissionIds()
+    const referenceSet = new Set(referenceIds)
+    // Historic verified crypto or reviewed evidence is already persisted on the
+    // invoice/proof. Present it for review; never turn a declaration into cash.
+    const manualEvidenceWhere = { purpose: 'TUITION', status: 'UNPAID', AND: [{ OR: [{ admissionId: { in: referenceIds } }, { enrollment: { is: { admissionId: { in: referenceIds } } } }] }],
+      OR: [{ cryptoVerificationStatus: 'VERIFIED', cryptoTxHash: { not: null } }, { proofs: { some: { status: 'ACCEPTED' } } }] }
+    const reconciliationIds = reconciliationIndex.flatMap(row => row.entityId ? [row.entityId] : [])
     const andFilters: any[] = []
     if (status && status !== 'ALL') {
       if (status === 'MANUAL_PENDING') andFilters.push(manualPendingWhere)
+      else if (status === 'TUITION_RECONCILIATION') andFilters.push({ OR: [{ id: { in: reconciliationIds } }, manualEvidenceWhere] })
       else if (status === 'WAIVER_AWAITING_ENTRY') andFilters.push({ waiverCodes: { some: { status: 'ISSUED' } } })
       else if (status === 'WAIVER_AWAITING_APPROVAL') andFilters.push({ waiverCodes: { some: { status: 'VERIFIED' } } })
       else if (knownStatuses.has(status)) andFilters.push({ status })
@@ -152,8 +164,12 @@ export async function GET(req: NextRequest) {
         ],
       })
     }
+    const collectibleFilter = { id: { notIn: reconciliationIds }, OR: [{ purpose: { not: 'TUITION' } }, { AND: [
+      { OR: [{ admissionId: null }, { admissionId: { notIn: referenceIds } }] },
+      { OR: [{ enrollmentId: null }, { enrollment: { is: { OR: [{ admissionId: null }, { admissionId: { notIn: referenceIds } }] } } }] },
+    ] }] }
+    if (status === 'MANUAL_PENDING') andFilters.push(collectibleFilter)
     const where: any = andFilters.length ? { AND: andFilters } : {}
-
     const [payments, total, paidCount, paidSum, unpaidSum, manualPendingCount, manualPendingSum, manualAiPendingCount, manualAiPendingSum] = await Promise.all([
       db.payment.findMany({
         where,
@@ -162,6 +178,7 @@ export async function GET(req: NextRequest) {
         take,
         include: {
           admission: { select: { reference: true, fullName: true, country: true, program: true } },
+          enrollment: { select: { admissionId: true } },
           agent: { select: { id: true, orgName: true, repName: true, email: true, accreditationType: true, kind: true, status: true } },
           proofs: {
             orderBy: { createdAt: 'desc' },
@@ -181,9 +198,9 @@ export async function GET(req: NextRequest) {
       db.payment.count({ where }),
       db.payment.count({ where: { ...where, status: 'PAID' } }),
       db.payment.aggregate({ where: { ...where, status: 'PAID' }, _sum: { amount: true } }),
-      db.payment.aggregate({ where: { ...where, status: 'UNPAID' }, _sum: { amount: true } }),
-      db.payment.count({ where: manualPendingWhere }),
-      db.payment.aggregate({ where: manualPendingWhere, _sum: { amount: true } }),
+      db.payment.aggregate({ where: { AND: [{ ...where, status: 'UNPAID' }, collectibleFilter] }, _sum: { amount: true } }),
+      db.payment.count({ where: { AND: [manualPendingWhere, collectibleFilter] } }),
+      db.payment.aggregate({ where: { AND: [manualPendingWhere, collectibleFilter] }, _sum: { amount: true } }),
       db.payment.count({ where: { AND: [manualPendingWhere, { purpose: 'AI_LIVE_CREDIT' }] } }),
       db.payment.aggregate({ where: { AND: [manualPendingWhere, { purpose: 'AI_LIVE_CREDIT' }] }, _sum: { amount: true } }),
     ])
@@ -197,8 +214,30 @@ export async function GET(req: NextRequest) {
       manualAiLiveCreditCount: manualAiPendingCount,
       manualAiLiveCreditAmount: manualAiPendingSum._sum.amount || 0,
     }
+    const effectiveId = (p: any) => p.admissionId || p.enrollment?.admissionId || null
+    const hasReference = (p: any) => p.status === 'UNPAID' && p.purpose === 'TUITION' && (referenceSet.has(p.admissionId) || referenceSet.has(p.enrollment?.admissionId))
+    const conflictingLink = (p: any) => !!(p.admissionId && p.enrollment?.admissionId && p.admissionId !== p.enrollment.admissionId)
+    const visibleReferences = [...new Set(payments.filter(p => hasReference(p) && !conflictingLink(p)).map(p => effectiveId(p) as string))]
+    const balances = new Map(await Promise.all(visibleReferences.map(async id => [id, await readTuitionCollectionBalance(id).catch(error => {
+      if (error instanceof TuitionCollectionOriginConflict) return null
+      throw error
+    })] as const)))
+    const reconciliationRows = payments.length ? await db.auditLog.findMany({
+      where: { action: TUITION_RECONCILIATION_ACTION, entity: 'Payment', entityId: { in: payments.map(p => p.id) } },
+      select: { entityId: true, details: true, createdAt: true }, orderBy: { createdAt: 'desc' },
+    }) : []
     const safePayments = payments.map((payment: any) => ({
+      tuitionReconciliation: reconciliationRows.filter(row => row.entityId === payment.id).flatMap(row => {
+        const evidence = parseTuitionProviderReceipt(row.details)
+        return evidence ? [{ ...evidence, recordedAt: row.createdAt }] : []
+      }),
       ...payment,
+      tuitionManualReconciliation: hasReference(payment) &&
+        (payment.cryptoVerificationStatus === 'VERIFIED' && !!payment.cryptoTxHash || (payment.proofs || []).some((proof: any) => proof.status === 'ACCEPTED')),
+      tuitionReferenceOnly: hasReference(payment),
+      tuitionOriginConflict: conflictingLink(payment) || (hasReference(payment) && !balances.get(effectiveId(payment))),
+      tuitionBalance: hasReference(payment) && !conflictingLink(payment) ? balances.get(effectiveId(payment)) ?? null : null,
+      enrollment: undefined,
       proofs: (payment.proofs || []).map(secureProofPayload),
     }))
     return NextResponse.json({ payments: safePayments, totals, total, pagination: adminPaginationMeta(page, pageSize, total) })
@@ -236,6 +275,10 @@ export async function PATCH(req: NextRequest) {
     if (!payment) return NextResponse.json({ error: 'الفاتورة غير موجودة' }, { status: 404 })
 
     if (action === 'REFRESH_AMOUNT') {
+      if (payment.purpose === 'TUITION') {
+        const refusal = await tuitionCollectionRefusal(payment)
+        if (refusal) return NextResponse.json(refusal, { status: 409 })
+      }
       if (payment.status !== 'UNPAID') {
         return NextResponse.json({ error: 'لا يمكن تحديث مبلغ فاتورة مدفوعة. الفواتير المسددة تبقى كما صدرت.' }, { status: 400 })
       }
@@ -331,6 +374,9 @@ export async function PATCH(req: NextRequest) {
 
     if (payment.status === 'PAID') return NextResponse.json({ ok: true, payment })
     if (payment.status === 'WAIVED') return NextResponse.json({ error: 'الفاتورة معفاة ولا يمكن تحويلها إلى مدفوعة. ألغِ الإعفاء أولاً إذا أردت إعادة فتح الفاتورة.' }, { status: 400 })
+    const tuitionRefusal = await tuitionCollectionRefusal(payment)
+    if (tuitionRefusal) return NextResponse.json(tuitionRefusal, { status: 409 })
+
     if (!payment.method) {
       return NextResponse.json({ error: 'لا يمكن تأكيد الفاتورة قبل أن يختار الطالب طريقة الدفع من بوابة الطالب.' }, { status: 400 })
     }
@@ -381,7 +427,7 @@ export async function PATCH(req: NextRequest) {
     const r = await markInvoicePaid(payment.invoiceNo, confirmMethod, {
       actor: { id: admin.id, name: admin.name },
     })
-    if (!r.ok) return NextResponse.json({ error: r.error || 'تعذر تأكيد السداد' }, { status: 400 })
+    if (!r.ok) return NextResponse.json({ error: r.error || 'تعذر تأكيد السداد', ...(r.code ? { code: r.code } : {}) }, { status: r.code?.startsWith('TUITION_') ? 409 : 400 })
 
     await audit(
       admin,

@@ -56,6 +56,34 @@ export async function GET(req: NextRequest) {
 
     for (const en of enrollments) {
       const programAdmission=byEnrollment.get(en.id)??null
+      // Waiting for the human cohort: study has not started — no grade is
+      // generated or frozen, and the record shows no dates or results.
+      if (en.status === 'WAITING_HUMAN_COHORT') {
+        sections.push({
+          title: `البرنامج / ${en.program.titleAr}`,
+          rows: [
+            { label: 'الاسم الإنجليزي', value: en.program.titleEn || '—', dir: 'ltr' as const },
+            { label: 'التصنيف', value: en.program.category },
+            { label: 'الساعات', value: en.program.hours, dir: 'ltr' as const },
+            { label: 'حالة التسجيل', value: 'بانتظار دفعة المحاضر البشري — لم تبدأ الدراسة بعد' },
+            { label: 'مرجع قبول البرنامج', value: programAdmission?.reference || '—', dir:'ltr' as const },
+            ...(ambiguousByEnrollment.get(en.id)
+              ? [{ label: 'ربط القبول', value: 'غير محسوم: أكثر من طلب قبول لهذا البرنامج' }]
+              : []),
+            { label: 'مشرف البرنامج', value: programAdmission?.supervisor?.name || '—' },
+            { label: 'تاريخ التسجيل', value: '—', dir: 'ltr' as const },
+            { label: 'رقم الشهادة', value: '—', dir: 'ltr' as const },
+            { label: 'الدرجة النهائية', value: '—', dir: 'ltr' as const },
+          ],
+        })
+        tables.push({
+          title: `التقييمات المسجلة / ${en.program.titleAr}`,
+          columns: ['التقييم', 'الجزء', 'الدرجة', 'الحالة', 'التاريخ'],
+          rows: [['لا توجد تقييمات مسجلة', '—', '—', '—', '—']],
+          maxRows: 14,
+        })
+        continue
+      }
       // Exactly the JSON transcript's row set: unit + semester +
       // assignment rows, one best-final row each, assignment counted
       // once, semester score from the engine's rawProgramAttemptScore.
@@ -152,8 +180,10 @@ export async function GET(req: NextRequest) {
       documentLabel: 'ACADEMIC TRANSCRIPT',
       reference: admission?.reference || user.id,
       issuedAt: new Date(),
-      status: enrollments.length ? 'سجل فعّال / ACTIVE RECORD' : 'لا توجد تسجيلات / NO ENROLLMENTS',
-      statusTone: enrollments.length ? 'success' : 'warning',
+      status: enrollments.some((en) => en.status !== 'WAITING_HUMAN_COHORT')
+        ? 'سجل فعّال / ACTIVE RECORD'
+        : enrollments.length ? 'بانتظار دفعة المحاضر البشري / WAITING FOR HUMAN COHORT' : 'لا توجد تسجيلات / NO ENROLLMENTS',
+      statusTone: enrollments.some((en) => en.status !== 'WAITING_HUMAN_COHORT') ? 'success' : 'warning',
       sections,
       tables,
       footer: 'هذا السجل الأكاديمي صادر إلكترونياً من منصة AACT ويعكس البيانات المسجلة وقت الإصدار.',

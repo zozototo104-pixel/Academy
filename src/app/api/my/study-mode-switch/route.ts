@@ -2,10 +2,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
-import { cohortRefundBlockedUsers } from '@/lib/learning-cohort-refund-claims'
-import { finalizeAdmissionAfterSettlement } from '@/lib/settle-payment'
+import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
+import { activateSameWaitingEnrollmentForAi, finalizeAdmissionAfterSettlement } from '@/lib/settle-payment'
 import { STUDENT_STUDY_MODES, studyModeLabelAr } from '@/lib/study-mode-choice'
-import { readLegacyStudyChoiceAdmissions } from '@/lib/learning-waiting-registration'
+import { readLegacyStudyChoiceAdmissions, waitingFinanceReady } from '@/lib/learning-waiting-registration'
+import { inferTotalTuition } from '@/lib/tuition-installments'
+import { readExplicitAdmissionLedger, TuitionCollectionOriginConflict } from '@/lib/tuition-admission-ledger'
 
 export const dynamic = 'force-dynamic'
 
@@ -14,6 +16,7 @@ const switchSchema = z.object({
   targetMode: z.enum([STUDENT_STUDY_MODES.AI_SELF_STUDY, STUDENT_STUDY_MODES.HUMAN_LECTURER]).default(STUDENT_STUDY_MODES.AI_SELF_STUDY),
   reason: z.string().trim().max(500).optional(),
   legacyChoice: z.literal(true).optional(),
+  confirmed: z.literal(true).optional(),
 }).strict()
 
 const PRE_LAUNCH_STATUSES = new Set([
@@ -40,7 +43,7 @@ export async function POST(req: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json({ error: 'بيانات التحويل غير صالحة', code: 'INVALID_INPUT' }, { status: 400 })
     }
-    const { admissionId, targetMode, reason, legacyChoice } = parsed.data
+    const { admissionId, targetMode, reason, legacyChoice, confirmed } = parsed.data
 
     if (legacyChoice) {
       // First explicit choice of a pre-choice, not-yet-activated application.
@@ -106,6 +109,12 @@ export async function POST(req: NextRequest) {
       throw new SwitchError('تعارض أثناء حفظ الاختيار؛ حدّث الصفحة وحاول مجدداً.', 409, 'CONFLICT')
     }
 
+    if (!confirmed) {
+      return NextResponse.json(
+        { error: 'يلزم تأكيد صريح للتحويل المجاني قبل تنفيذه.', code: 'CONFIRMATION_REQUIRED' },
+        { status: 400 },
+      )
+    }
     if (targetMode !== STUDENT_STUDY_MODES.AI_SELF_STUDY) {
       return NextResponse.json(
         { error: 'لا يمكن التحويل العكسي من الدراسة بالذكاء الاصطناعي إلى المحاضر البشري.', code: 'REVERSE_SWITCH_NOT_ALLOWED' },
@@ -144,9 +153,12 @@ export async function POST(req: NextRequest) {
               studyModeChoice: true,
               initialStudyModeChoice: true,
               studyModeSwitchedAt: true,
+              supervisorId: true,
               learningWaitingRegistration: {
                 select: {
                   admissionId: true,
+                  userId: true,
+                  programId: true,
                   cohortId: true,
                   activatedAt: true,
                   releasedAt: true,
@@ -172,10 +184,17 @@ export async function POST(req: NextRequest) {
               status: app.status,
               previousCohortId: null,
               shouldFinalize: app.status === 'AWAITING_TUITION',
+              activated: false,
             }
           }
 
-          if (app.studyModeChoice !== STUDENT_STUDY_MODES.HUMAN_LECTURER) {
+          const documentedLegacyWaiting = app.studyModeChoice === null &&
+            app.learningWaitingRegistration?.admissionId === app.id &&
+            app.learningWaitingRegistration?.userId === actor.id &&
+            app.learningWaitingRegistration?.programId === app.programId &&
+            app.learningWaitingRegistration?.releasedAt === null &&
+            app.learningWaitingRegistration?.activatedAt === null
+          if (app.studyModeChoice !== STUDENT_STUDY_MODES.HUMAN_LECTURER && !documentedLegacyWaiting) {
             throw new SwitchError(
               'التحويل المجاني إلى الدراسة بالذكاء الاصطناعي متاح فقط لطلبات مسار المحاضر البشري قبل بدء الدراسة.',
               409,
@@ -219,11 +238,14 @@ export async function POST(req: NextRequest) {
             }
           }
 
+          await tx.$queryRaw`SELECT id FROM "Enrollment"
+            WHERE "userId" = ${actor.id} AND "programId" = ${app.programId} FOR UPDATE`
           const existingEnrollment = await tx.enrollment.findUnique({
             where: { userId_programId: { userId: actor.id, programId: app.programId } },
-            select: { id: true, status: true },
+            select: { id: true, status: true, admissionId: true, academicStartedAt: true },
           })
-          if (existingEnrollment) {
+          const sameWaitingEnrollment = existingEnrollment?.status === 'WAITING_HUMAN_COHORT' && existingEnrollment.admissionId === app.id && !existingEnrollment.academicStartedAt
+          if (existingEnrollment && !sameWaitingEnrollment) {
             throw new SwitchError(
               'تم تفعيل تسجيلك في البرنامج بالفعل؛ لا يمكن التحويل بعد بدء الدراسة.',
               409,
@@ -271,7 +293,7 @@ export async function POST(req: NextRequest) {
             where: {
               id: app.id,
               userId: actor.id,
-              studyModeChoice: STUDENT_STUDY_MODES.HUMAN_LECTURER,
+              studyModeChoice: app.studyModeChoice,
               status: app.status,
             },
             data: {
@@ -298,8 +320,11 @@ export async function POST(req: NextRequest) {
               entity: 'AdmissionApplication',
               entityId: app.id,
               details: JSON.stringify({
+                admissionId: app.id,
+                enrollmentId: existingEnrollment?.id ?? null,
+                userId: actor.id,
                 programId: app.programId,
-                from: STUDENT_STUDY_MODES.HUMAN_LECTURER,
+                from: app.studyModeChoice || 'DOCUMENTED_LEGACY_WAITING',
                 to: STUDENT_STUDY_MODES.AI_SELF_STUDY,
                 previousCohortId,
                 feeCents: 0,
@@ -308,13 +333,75 @@ export async function POST(req: NextRequest) {
             },
           })
 
+          // seq2238: switch CAS + audit + activation (enrollment CAS,
+          // thesis rebase, snapshot, window rebase) commit in this ONE
+          // transaction when finance is already ready; identity/choice
+          // were re-verified under the admission+enrollment locks above
+          // and again inside activateSameWaitingEnrollmentForAi.
+          let activated = false
+          let finalStatus = app.status
+          if (app.status === 'AWAITING_TUITION') {
+            // seq2289/2292: explicit ledger read under the admission +
+            // enrollment locks above; a different-identity payment aborts
+            // the switch with the choice unchanged.
+            let payments
+            try {
+              const ledger = await readExplicitAdmissionLedger(tx, app.id, {
+                userId: actor.id, programId: app.programId, expectedEnrollmentId: existingEnrollment?.id ?? null,
+              })
+              if (!ledger) throw new TuitionCollectionOriginConflict()
+              payments = ledger.payments
+            } catch (error) {
+              if (error instanceof TuitionCollectionOriginConflict) {
+                throw new SwitchError(
+                  'تعذر إثبات هوية الدفعات المرتبطة بهذا الطلب؛ لم يتغير اختيارك.',
+                  409, 'PAYMENT_IDENTITY_CONFLICT')
+              }
+              throw error
+            }
+            const [appeal, program] = await Promise.all([
+              tx.tuitionInstallmentAppeal.findFirst({
+                where: { admissionId: app.id, status: { in: ['PENDING', 'APPROVED'] } },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                select: { status: true, approvedInitialAmount: true },
+              }),
+              tx.program.findUnique({ where: { id: app.programId }, select: { price: true } }),
+            ])
+            const refundedIds = await paidRefundClaimPaymentIds(tx, payments)
+            const financeReady = waitingFinanceReady(
+              projectWithoutPaidRefundClaims(payments, refundedIds),
+              inferTotalTuition(payments, program?.price ?? 0), appeal)
+            // Only a recovered existing enrollment must switch and rebase
+            // atomically. A first-time student retains the established
+            // persisted-choice / post-commit activationPending retry contract.
+            if (financeReady && sameWaitingEnrollment && existingEnrollment) {
+              const switchedEnrollment = await activateSameWaitingEnrollmentForAi(tx, existingEnrollment,
+                { id: app.id, userId: actor.id, programId: app.programId })
+              if (!switchedEnrollment) {
+                throw new SwitchError(
+                  'تعذر إثبات سجل الانتظار الأصلي لتفعيل الدراسة الذاتية؛ لم يتغير اختيارك.',
+                  409, 'WAITING_EVIDENCE_INCOMPLETE')
+              }
+              finalStatus = app.supervisorId ? 'THESIS' : 'SUPERVISOR_ASSIGNED'
+              const moved = await tx.admissionApplication.updateMany({
+                where: { id: app.id, userId: actor.id, status: 'AWAITING_TUITION',
+                  studyModeChoice: STUDENT_STUDY_MODES.AI_SELF_STUDY },
+                data: { status: finalStatus },
+              })
+              if (moved.count !== 1) {
+                throw new SwitchError('تغيرت حالة الطلب بالتزامن؛ حدّث الصفحة.', 409, 'ADMISSION_STATE_CONFLICT')
+              }
+              activated = true
+            }
+          }
           return {
             alreadySwitched: false,
             admissionId: app.id,
             programId: app.programId,
-            status: app.status,
+            status: finalStatus,
             previousCohortId,
-            shouldFinalize: app.status === 'AWAITING_TUITION',
+            shouldFinalize: app.status === 'AWAITING_TUITION' && !activated,
+            activated,
           }
         }, { isolationLevel: 'Serializable' })
         break

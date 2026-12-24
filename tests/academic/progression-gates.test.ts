@@ -43,7 +43,7 @@ function fakeClient(cfg: Cfg) {
   return {
     program: { findUnique: async () => ({ category: 'DIPLOMA', admissionRules: null, semestersCount: 2 }) },
     enrollment: {
-      findUnique: async () => ({ id: 'e1', userId: 'u1', programId: 'p1', createdAt: new Date('2026-01-01'), status: 'ACTIVE', finalScore: null, extensionDays: 0 }),
+      findUnique: async () => ({ id: 'e1', userId: 'u1', programId: 'p1', createdAt: new Date('2026-01-01'), academicStartedAt: null, status: 'ACTIVE', finalScore: null, extensionDays: 0 }),
     },
     enrollmentRulesSnapshot: {
       findUnique: async () => cfg.snapshotBasis === null ? null : snapshotRow,
@@ -150,7 +150,7 @@ describe('progression gate', () => {
     expect(gate.reasons.join(' ')).toContain('غير معتمدة')
 
     const window = await submissionWindowCheck(client, {
-      enrollment: { id: 'e1', userId: 'u1', programId: 'p1', createdAt: new Date(), extensionDays: 0 },
+      enrollment: { id: 'e1', userId: 'u1', programId: 'p1', createdAt: new Date(), academicStartedAt: null, extensionDays: 0 },
       program: { category: 'DIPLOMA', maxStudyDays: null, semestersCount: 2 },
       semester: 2,
     })
@@ -196,7 +196,7 @@ describe('progression gate', () => {
     expect(gate.reasons.join(' ')).toContain('تعذر التحقق')
 
     const window = await submissionWindowCheck(client, {
-      enrollment: { id: 'e1', userId: 'u1', programId: 'p1', createdAt: new Date(), extensionDays: 0 },
+      enrollment: { id: 'e1', userId: 'u1', programId: 'p1', createdAt: new Date(), academicStartedAt: null, extensionDays: 0 },
       program: { category: 'DIPLOMA', maxStudyDays: null, semestersCount: 2 },
       semester: 2,
     })
@@ -336,7 +336,7 @@ describe('progression gate', () => {
   test('window check opens S2 for an approved failed S1 but blocks unapproved results', async () => {
     const approvedFailed = fakeClient({ states: { 1: 'CLOSED' }, approvals: { 1: 40 }, unitScore: { 1: 40 }, examScore: { 1: 40 } })
     const args = {
-      enrollment: { id: 'e1', userId: 'u1', programId: 'p1', createdAt: new Date(), extensionDays: 0 },
+      enrollment: { id: 'e1', userId: 'u1', programId: 'p1', createdAt: new Date(), academicStartedAt: null, extensionDays: 0 },
       program: { category: 'DIPLOMA', maxStudyDays: null, semestersCount: 2 },
       semester: 2,
     }

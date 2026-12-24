@@ -75,6 +75,7 @@ function makeWorld() {
     id: 'enr1', userId: 'u1', programId: 'p1',
     extensionDays: 0, status: 'ACTIVE', finalScore: null,
     program: { semestersCount: 2, category: 'DIPLOMA', maxStudyDays: 90 },
+    academicStartedAt: null,
     get createdAt() { return state.createdAt },
   }
   const db: any = {
@@ -253,7 +254,7 @@ const { withdrawSemesterRaise, materializeDeadlineRaises } = await import('../..
 const { matureSemesterRaisesAfterGrading } = await import('../../src/lib/semester-raise-hooks')
 
 const ctxFor = () => ({
-  enrollment: { createdAt: state.createdAt, status: 'ACTIVE', extensionDays: 0 },
+  enrollment: { createdAt: state.createdAt, academicStartedAt: null, status: 'ACTIVE', extensionDays: 0 },
   program: { category: 'DIPLOMA', maxStudyDays: 90, semestersCount: 2 },
 })
 const gradedProgramAttempt = (id: string, examId: string, score: number) => ({

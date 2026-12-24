@@ -6,7 +6,7 @@ test('bound tuition origin does not silently discard a competing or newly unveri
   const scope={kind:'programme',actorId:'owner',role:'STUDENT',programId:'p',admissionIds:['a','b'],enrollmentIds:['e']}
   const invalid={id:'a',email:'changed@example.test',payments:[],createdAt:new Date(1),_count:{payments:0}}
   let admissions=[invalid],extra=0,where
-  const enrollment={id:'e',createdAt:new Date(2)}
+  const enrollment={id:'e',createdAt:new Date(2),academicStartedAt:null,admissionId:null,status:'ACTIVE',studyMode:'AI_SELF_STUDY'}
   const db={enrollment:{findMany:async()=>[enrollment]},payment:{count:async()=>extra,findMany:async()=>[]},
     learningWaitingRegistration:{findMany:async()=>[]},admissionApplication:{findMany:async spec=>{where=spec.where;return admissions}}}
   mock.module('@/lib/db',()=>({db}))

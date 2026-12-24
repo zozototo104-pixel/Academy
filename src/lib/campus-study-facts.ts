@@ -44,7 +44,7 @@ export async function readCampusStudyFacts(
       where: { userId: user.id,...campusEnrollmentIdWhere(boundScope), status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] }, ...(programId ? { programId } : {}) },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: PROGRAM_LIMIT + 1,
       select: {
-        id: true, programId: true, status: true, createdAt: true, extensionDays: true, renewedUntil: true,
+        id: true, programId: true, status: true, createdAt: true, academicStartedAt: true, extensionDays: true, renewedUntil: true,
         certificateNo: true, completedUnits: true, cohortCurriculumVersionId: true,
       },
     })

@@ -55,7 +55,7 @@ export async function readCampusFinanceFacts(programId?: string, boundScope?:Cam
         take: limit + 1,
         select: {
           invoiceNo: true, purpose: true, status: true, amount: true, amountCents: true, currency: true, admissionId: true, enrollmentId: true,
-          admission: { select: { programId: true } }, enrollment: { select: { programId: true } },
+          admission: { select: { programId: true } }, enrollment: { select: { programId: true, admissionId: true } },
           proofs: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1, select: { status: true } },
           waiverCodes: { where: { status: { in: ['ISSUED','VERIFIED'] } }, take: 1, select: { status: true } },
           waiverStatus: true,

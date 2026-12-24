@@ -40,7 +40,7 @@ export async function GET() {
         where: { userId: user.id },
         orderBy: { createdAt: 'desc' },
         take: 8,
-        select: { id: true, status: true, completedUnits: true, finalScore: true, program: { select: { id: true, titleAr: true } } },
+        select: { id: true, programId: true, status: true, studyMode: true, academicStartedAt: true, completedUnits: true, finalScore: true, program: { select: { id: true, titleAr: true } } },
       }),
       db.notification.findMany({
         where: { userId: user.id },
@@ -98,7 +98,9 @@ export async function GET() {
     const unpaidPayments = visiblePayments.filter((p) => p.status === 'UNPAID')
     const paidPayments = visiblePayments.filter((p) => p.status === 'PAID')
     const tuitionPlanPaymentNeededCount = tuitionPlans.filter((p) => p?.appealStatus === 'APPROVED' && Number(p?.remainingTuition || 0) > 0).length
-    const activeEnrollment = enrollments.find((e) => e.status === 'ACTIVE') || enrollments[0] || null
+    const waitingEnrollment = enrollments.find((e) => e.status === 'WAITING_HUMAN_COHORT') || null
+    const activeEnrollment = enrollments.find((e) => e.status === 'ACTIVE')
+      || enrollments.find((e) => e.status !== 'WAITING_HUMAN_COHORT') || null
 
     const latestService = serviceAdmissions[0] || null
     const latestStudy = studyAdmissions[0] || null
@@ -109,7 +111,11 @@ export async function GET() {
     })
 
     let requiredAction: { title: string; body: string; target: string } | null = null
-    if (unpaidPayments.length || tuitionPlanPaymentNeededCount) {
+    if (waitingEnrollment && !activeEnrollment) {
+      // Waiting is not unpaid and not active: payments stay recorded, the
+      // remaining installment headline is suppressed until launch.
+      requiredAction = { title: 'بانتظار دفعة المحاضر البشري', body: `تسجيلك في «${waitingEnrollment.program?.titleAr || 'البرنامج'}» محفوظ ودفعاتك مسجلة، ومدة دراستك لم تبدأ بعد؛ تبدأ عند إطلاق الدفعة رسميًا.`, target: 'notifications' }
+    } else if (unpaidPayments.length || tuitionPlanPaymentNeededCount) {
       const count = unpaidPayments.length || tuitionPlanPaymentNeededCount
       requiredAction = { title: 'دفعة مطلوبة', body: `يوجد ${count} دفعة/خطة رسوم تحتاج متابعة.`, target: 'payments' }
     } else if (paidServiceWithoutOutput) {
@@ -143,6 +149,7 @@ export async function GET() {
         latestStudy,
         latestService,
         activeEnrollment,
+        waitingEnrollment,
         studyRequests: studyAdmissions.length,
         serviceRequests: serviceAdmissions.length,
         serviceDeliverables: deliverables.length,

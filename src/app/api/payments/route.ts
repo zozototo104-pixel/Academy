@@ -51,6 +51,7 @@ export async function GET(req: NextRequest) {
       where: trainerScope ? trainerPaymentWhere(user, requestId) : { AND: [studentPaymentOwnershipWhere(user), excludeTrainerPayments], ...(plan ? { admissionId: plan } : {}) },
       orderBy: { createdAt: 'desc' },
       include: {
+        enrollment: { select: { admissionId: true } },
         proofs: {
           orderBy: { createdAt: 'desc' },
           take: 5,
@@ -82,12 +83,13 @@ export async function GET(req: NextRequest) {
     const refById: Record<string, string> = {}
     for (const a of ownAdmissions) refById[a.id] = a.reference
     const tuitionPlans = (await Promise.all(admissionIds.map((id) => getAdmissionTuitionPlan(id)))).filter(Boolean)
-    const approvedInstallmentAdmissions = new Set(tuitionPlans.filter((p: any) => p?.appealStatus === 'APPROVED').map((p: any) => p.admissionId))
+    const approvedInstallmentAdmissions = new Set(tuitionPlans.filter((p: any) => p?.appealStatus === 'APPROVED' || p?.tuitionReferenceOnly === true).map((p: any) => p.admissionId))
     const visiblePayments = payments.filter(payment => visibleOnStudentInvoiceList(payment, approvedInstallmentAdmissions))
     return NextResponse.json({
       payments: visiblePayments.map((p) => ({
         ...p,
-        reference: p.admissionId ? refById[p.admissionId] : null,
+        enrollment: undefined,
+        reference: refById[p.admissionId || p.enrollment?.admissionId || ''] || null,
         proofs: (p.proofs || []).map((proof) => {
           const { storageKey, storageUrl, ...safeProof } = proof as any
           return {
@@ -190,7 +192,7 @@ export async function POST(req: NextRequest) {
     const r = await markInvoicePaid(String(invoiceNo), String(method), {
       actor: { id: user.id, name: user.name },
     })
-    if (!r.ok) return NextResponse.json({ error: r.error || 'تعذر إتمام الدفع' }, { status: 400 })
+    if (!r.ok) return NextResponse.json({ error: r.error || 'تعذر إتمام الدفع', ...(r.code ? { code: r.code } : {}) }, { status: r.code?.startsWith('TUITION_') ? 409 : 400 })
 
     return NextResponse.json({ ok: true, payment: r.payment, receiptNo: r.receiptNo })
   } catch (e) {

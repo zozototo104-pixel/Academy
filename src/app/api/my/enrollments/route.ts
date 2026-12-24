@@ -26,6 +26,16 @@ export async function GET() {
         id: e.id,
         programId: e.programId,
         status: e.status,
+        // Waiting-only fields: present solely for WAITING_HUMAN_COHORT, never
+        // as false/null noise on every other account's enrollments.
+        ...(e.status === 'WAITING_HUMAN_COHORT'
+          ? {
+              waitingForHumanCohort: true,
+              statusLabelAr: 'بانتظار دفعة المحاضر البشري — لم تبدأ الدراسة بعد',
+            }
+          : {}),
+        studyMode: e.studyMode,
+        academicStartedAt: e.academicStartedAt,
         finalScore: e.finalScore,
         certificateNo: e.certificateNo,
         approvedTeachingMode: approvedTeachingMode(e.program?.learningPlan),

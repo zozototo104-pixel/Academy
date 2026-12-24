@@ -102,7 +102,7 @@ export async function readCampusMeetingFacts(programId?: string, kind: CampusMee
               db.enrollment.findFirst({
                 where:{userId:user.id,programId:app.programId,id:{in:[...boundScope.enrollmentIds]},
                   status:{in:[...OPEN_ENROLLMENT_STATUSES]}},
-                select:{status:true,certificateNo:true,createdAt:true,renewedUntil:true,extensionDays:true,program:{select:studyPeriodFields}},
+                select:{status:true,certificateNo:true,createdAt:true,academicStartedAt:true,renewedUntil:true,extensionDays:true,program:{select:studyPeriodFields}},
               }),
             ])
             if(!currentApp||currentApp.id!==app.id||!humanRecipientAvailable(currentApp,app.host)||
