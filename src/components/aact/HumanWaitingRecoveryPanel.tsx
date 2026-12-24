@@ -110,24 +110,57 @@ export function parseHumanWaitingError(data: unknown): { error: string; issues: 
   return { error: data.error, issues: (data.issues as string[] | undefined) ?? [] }
 }
 
-// seq2428: when cohort launch races recovery, the record DID change —
-// by the launch, legitimately. The screen must say the cohort launched
-// and recovery no longer applies, never a raw code or "nothing changed".
-const LAUNCHED_ISSUES = new Set(['COHORT_ALREADY_LAUNCHED', 'WAITING_ALREADY_ACTIVATED', 'WAITING_ALREADY_RELEASED'])
-export function humanWaitingLaunched(issues: string[]): boolean {
-  return issues.some((issue) => LAUNCHED_ISSUES.has(issue))
-}
+// seq2450/2458: these blockers prove no launch story by themselves.
+// COHORT_ALREADY_LAUNCHED may name another cohort of the programme and
+// WAITING_ALREADY_RELEASED is not a launch at all, so the screen states
+// only the recorded blocker and demands a decisive record check — never
+// "the cohort launched", "activation is legitimate", or "not returned".
 export function humanWaitingIssueMessage(issue: string): string {
-  if (LAUNCHED_ISSUES.has(issue)) {
-    return 'أُطلقت دفعة المحاضر البشري رسميًا، فأصبح تفعيل الطالب شرعيًا ولم يعد الإرجاع للانتظار ينطبق عليه.'
+  if (issue === 'COHORT_ALREADY_LAUNCHED') {
+    return 'توجد دفعة مفعّلة لهذا البرنامج؛ هذا وحده لا يثبت أن هذا الطالب ضمنها، ولا تنفيذ قبل تحقق حاسم من سجله.'
+  }
+  if (issue === 'WAITING_ALREADY_ACTIVATED') {
+    return 'سجل الانتظار مفعّل أصلًا؛ لا تنفيذ إرجاع قبل تحقق حاسم من سجل الطالب.'
+  }
+  if (issue === 'WAITING_ALREADY_RELEASED') {
+    return 'سجل الانتظار محرّر أصلًا؛ التحرير وحده لا يعني إطلاق دفعة، ولا تنفيذ قبل تحقق حاسم من سجل الطالب.'
   }
   if (issue.includes('_SEMESTER_DECISION_EXISTS')) {
     return 'يوجد قرار فصل سابق؛ الإرجاع الآلي لحالات NONE فقط ويحتاج مراجعة خاصة'
   }
   return issue
 }
-export const HUMAN_WAITING_LAUNCHED_MESSAGE =
-  'أُطلقت دفعة المحاضر البشري أثناء المعالجة، فأصبح تفعيل الطالب شرعيًا؛ لم يُرجع للانتظار ولا حاجة لأي تنفيذ.'
+
+// Unknown execute outcome (seq2450/2458): absence of actualCompleted
+// does NOT prove recovery did not happen — it may have committed and a
+// later launch/release changed the row again. The only decisive proof
+// is the same enrollment waiting under the exact official FK link.
+// Every other shape is uncertain: no preview is bound as executable
+// and retry stays blocked until that decisive proof appears.
+export type HumanWaitingUnknownOutcome = {
+  kind: 'completed' | 'uncertain'
+  message: string
+  bindPreview: false
+  canRetry: false
+}
+export function humanWaitingUnknownOutcome(
+  preview: HumanWaitingDryRun | null,
+  targetAdmissionId: string,
+  expectedEnrollmentId: string,
+): HumanWaitingUnknownOutcome {
+  if (preview && preview.enrollmentId === expectedEnrollmentId
+    && preview.actualCompleted && preview.eligible
+    && preview.admissionEnrollmentLink === targetAdmissionId) {
+    return {
+      kind: 'completed', bindPreview: false, canRetry: false,
+      message: 'انقطع الرد، وبمعاينة نفس المعرف تبيّن أن الطالب أصبح بانتظار الدفعة؛ لم يتكرر أي أثر.',
+    }
+  }
+  return {
+    kind: 'uncertain', bindPreview: false, canRetry: false,
+    message: 'انقطع الرد والنتيجة غير مؤكدة؛ لا يُستنتج أن التنفيذ وقع أو لم يقع، والإعادة ممنوعة حتى تحقق حاسم من سجل الطالب.',
+  }
+}
 
 type PostResult = { ok: boolean; parsed: boolean; data: unknown }
 
@@ -161,6 +194,9 @@ export function HumanWaitingRecoveryPanel() {
   const [dryRunFor, setDryRunFor] = useState('')
   const [dryRunReason, setDryRunReason] = useState('')
   const [busy, setBusy] = useState(false)
+  // Admission whose execute outcome is uncertain: execute stays blocked
+  // for it until a dry-run proves actualCompleted (seq2450/2458).
+  const [unknownBlockedFor, setUnknownBlockedFor] = useState('')
   const [message, setMessage] = useState('')
   // Synchronous in-flight guard: state alone cannot stop a second click
   // landing before React re-renders the disabled button.
@@ -183,25 +219,20 @@ export function HumanWaitingRecoveryPanel() {
   // enrollment is already waiting under the exact official FK link.
   async function verifyUnknownOutcome(target: string, reasonSnapshot: string, expectedEnrollmentId: string) {
     clearPreview()
+    let preview: HumanWaitingDryRun | null = null
     try {
       const res = await postRecovery(target, reasonSnapshot, true)
-      const preview = res.ok && res.parsed ? parseHumanWaitingDryRun(res.data, target) : null
-      if (preview && preview.enrollmentId === expectedEnrollmentId && preview.actualCompleted && preview.eligible && preview.admissionEnrollmentLink === target) {
-        setMessage('انقطع الرد، وبمعاينة نفس المعرف تبيّن أن الطالب أصبح بانتظار الدفعة؛ لم يتكرر أي أثر.')
-        return
-      }
-      if (preview && preview.enrollmentId === expectedEnrollmentId && !preview.actualCompleted) {
-        bindPreview(preview, target, reasonSnapshot)
-        setMessage(humanWaitingLaunched(preview.issues)
-          ? HUMAN_WAITING_LAUNCHED_MESSAGE
-          : 'انقطع الرد، وبمعاينة نفس المعرف تبيّن أن التنفيذ لم يقع؛ راجع المعاينة قبل أي محاولة جديدة.')
-        return
-      }
+      preview = res.ok && res.parsed ? parseHumanWaitingDryRun(res.data, target) : null
     } catch {
-      // Fall through to the explicit unknown message below.
+      preview = null
     }
+    const outcome = humanWaitingUnknownOutcome(preview, target, expectedEnrollmentId)
+    // Never bindPreview here: an uncertain preview must not become an
+    // executable retry, and a completed one needs no execution at all.
+    if (outcome.kind === 'completed') setUnknownBlockedFor('')
+    else setUnknownBlockedFor(target)
     clearPreview()
-    setMessage('انقطع الرد وتعذرت معاينة نفس المعرف؛ النتيجة مجهولة، لا تعيد التنفيذ قبل التحقق.')
+    setMessage(outcome.message)
   }
 
   async function call(dry: boolean) {
@@ -210,6 +241,7 @@ export function HumanWaitingRecoveryPanel() {
     const reasonSnapshot = reason.trim()
     if (!target || reasonSnapshot.length < 8 || !confirmHumanChoice) return
     const previewSnapshot = dryRun
+    if (!dry && unknownBlockedFor === target) return
     if (!dry && (!previewSnapshot || previewSnapshot.eligible !== true || previewSnapshot.actualCompleted
       || dryRunFor !== target || dryRunReason !== reasonSnapshot
       || previewSnapshot.admissionId !== target || !previewSnapshot.enrollmentId
@@ -232,8 +264,8 @@ export function HumanWaitingRecoveryPanel() {
           await verifyUnknownOutcome(target, reasonSnapshot, expectedEnrollmentId)
           return
         }
-        setMessage(refusal && humanWaitingLaunched(refusal.issues)
-          ? HUMAN_WAITING_LAUNCHED_MESSAGE
+        setMessage(refusal && refusal.issues.length > 0
+          ? refusal.issues.map(humanWaitingIssueMessage).join(' ')
           : refusal?.error || 'تعذر التنفيذ؛ لم يتغير أي سجل')
         if (refusal && refusal.issues.length > 0) {
           bindPreview({
@@ -259,13 +291,12 @@ export function HumanWaitingRecoveryPanel() {
           return
         }
         bindPreview(preview, target, reasonSnapshot)
+        if (preview.actualCompleted) setUnknownBlockedFor('')
         setMessage(preview.actualCompleted
           ? 'الطالب أصلًا بانتظار الدفعة مكتملًا؛ لا حاجة لأي تنفيذ.'
-          : humanWaitingLaunched(preview.issues)
-            ? HUMAN_WAITING_LAUNCHED_MESSAGE
-            : preview.eligible
-              ? 'المعاينة سليمة: لا موانع، والدفعات والصفوف محفوظة كما هي.'
-              : 'المعاينة أظهرت موانع؛ لا تنفيذ.')
+          : preview.eligible
+            ? 'المعاينة سليمة: لا موانع، والدفعات والصفوف محفوظة كما هي.'
+            : 'المعاينة أظهرت موانع؛ لا تنفيذ.')
         return
       }
       const confirmed = res.parsed
@@ -294,7 +325,8 @@ export function HumanWaitingRecoveryPanel() {
 
   const target = admissionId.trim()
   const canPreview = target.length > 0 && reason.trim().length >= 8 && confirmHumanChoice && !busy
-  const canExecute = canPreview && dryRun?.eligible === true && !dryRun.actualCompleted
+  const canExecute = canPreview && unknownBlockedFor !== target
+    && dryRun?.eligible === true && !dryRun.actualCompleted
     && dryRunFor === target && dryRunReason === reason.trim()
     && dryRun.admissionId === target && dryRun.enrollmentId.length > 0
     && (dryRun.admissionEnrollmentLink === null || dryRun.admissionEnrollmentLink === target)

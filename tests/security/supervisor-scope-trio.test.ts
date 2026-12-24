@@ -69,7 +69,22 @@ const paymentFixture: any = {
 mock.module('@/lib/db', () => ({
   db: {
     admissionApplication: {
-      findUnique: async ({ where }: any) => (where?.reference === appFixture.reference ? appFixture : null),
+      findUnique: async ({ where }: any) => {
+        if (where?.reference === appFixture.reference) return appFixture
+        // دفتر الرسوم الصريح (tuitionCollectionRefusal): نفس الطلب
+        // بفاتورته الوحيدة غير المرتبطة بتسجيل، بلا خطة تقسيط.
+        if (where?.id === appFixture.id) {
+          return {
+            ...appFixture,
+            programId: 'prog-1',
+            scholarshipFull: false,
+            programRef: { price: 100 },
+            payments: [{ ...paymentFixture, enrollmentId: null }],
+            enrollment: null,
+          }
+        }
+        return null
+      },
       findFirst: async ({ where }: any) => {
         // استعلام isAssignedStudent الحقيقي: طلب معيّن عليه هذا المشرف لهذا الطالب
         if (where?.supervisorId && where?.userId) {
@@ -116,6 +131,11 @@ mock.module('@/lib/db', () => ({
       updateMany: async () => ({ count: 0 }),
     },
     setting: { create: async () => ({}), deleteMany: async () => ({ count: 1 }) },
+    // بوابة تحصيل الرسوم (seq2452): لا مصالحة موثقة ولا خطة تقسيط
+    // معتمدة لهذه الفاتورة، فلا رفض تحصيل يسبق بوابات الملكية.
+    auditLog: { findFirst: async () => null },
+    tuitionInstallmentAppeal: { findFirst: async () => null },
+    enrollment: { findUnique: async () => null },
     paymentProof: {
       findUnique: async () => null,
       create: async ({ data }: any) => ({ id: 'proof-1', ...data }),

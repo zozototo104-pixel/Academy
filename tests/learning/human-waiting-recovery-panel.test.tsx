@@ -2,10 +2,9 @@ import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
-  HUMAN_WAITING_LAUNCHED_MESSAGE,
   HumanWaitingRecoveryPanel,
   humanWaitingIssueMessage,
-  humanWaitingLaunched,
+  humanWaitingUnknownOutcome,
   parseHumanWaitingDryRun,
   parseHumanWaitingError,
   parseHumanWaitingExecute,
@@ -124,21 +123,62 @@ test('panel wiring: inputs lock while busy, double-submit guard, state cleared a
   expect(source).not.toContain('res.json().catch(() => ({}))')
 })
 
-test('seq2428: launch racing recovery reads as launched, never raw code or nothing-changed', () => {
-  // Synthetic race: eligible preview, then the cohort launches before
-  // execute; the refusal/preview carries the launched issue.
+test('seq2450: blockers state only the record, never a launched/legitimate/not-returned story', () => {
   for (const issue of ['COHORT_ALREADY_LAUNCHED', 'WAITING_ALREADY_ACTIVATED', 'WAITING_ALREADY_RELEASED']) {
-    expect(humanWaitingLaunched([issue])).toBe(true)
     const shown = humanWaitingIssueMessage(issue)
-    expect(shown).toContain('أُطلقت دفعة المحاضر البشري')
     expect(shown).not.toContain(issue)
+    expect(shown).not.toContain('أُطلقت دفعة')
+    expect(shown).not.toContain('شرعيًا')
+    expect(shown).not.toContain('لم يُرجع')
+    expect(shown).toContain('تحقق حاسم')
   }
-  expect(humanWaitingLaunched(['ENROLLMENT_NOT_ACTIVE'])).toBe(false)
-  expect(HUMAN_WAITING_LAUNCHED_MESSAGE).toContain('أصبح تفعيل الطالب شرعيًا')
-  expect(HUMAN_WAITING_LAUNCHED_MESSAGE).not.toContain('لم يتغير أي سجل')
-  // Wiring: refusal, dry-run and unknown-outcome paths all use it.
+  // RELEASED is not a launch; another cohort's launch is not this student.
+  expect(humanWaitingIssueMessage('WAITING_ALREADY_RELEASED')).toContain('لا يعني إطلاق دفعة')
+  expect(humanWaitingIssueMessage('COHORT_ALREADY_LAUNCHED')).toContain('لا يثبت أن هذا الطالب ضمنها')
   const source = readFileSync(
     new URL('../../src/components/aact/HumanWaitingRecoveryPanel.tsx', import.meta.url), 'utf8')
-  expect(source.match(/HUMAN_WAITING_LAUNCHED_MESSAGE/g)?.length).toBeGreaterThanOrEqual(4)
+  expect(source).not.toContain('humanWaitingLaunched')
+  expect(source).not.toContain('لم يُرجع للانتظار')
   expect(source).toContain('{humanWaitingIssueMessage(issue)}')
+})
+
+test('seq2450/2458 unknown outcome: four cases, no bindPreview, retry blocked unless decisively completed', () => {
+  const base = parseHumanWaitingDryRun(dryOk, 'adm-1')!
+  // 1) ACTIVE after recovery then launch: recovery may have committed.
+  const activeAfterLaunch = { ...base, enrollmentStatus: 'ACTIVE', eligible: false, issues: ['COHORT_ALREADY_LAUNCHED', 'WAITING_ALREADY_ACTIVATED'] }
+  // 2) RELEASED without launch: release alone proves nothing either way.
+  const releasedNoLaunch = { ...base, enrollmentStatus: 'ACTIVE', eligible: false, issues: ['WAITING_ALREADY_RELEASED'] }
+  // 3) WAITING completed under the exact FK: the only decisive proof.
+  const waitingCompleted = { ...base, enrollmentStatus: 'WAITING_HUMAN_COHORT', alreadyWaiting: true, actualCompleted: true, admissionEnrollmentLink: 'adm-1' }
+  // 4) Eligible again: still uncertain, never "execution did not happen".
+  const eligibleUncertain = { ...base }
+  for (const preview of [activeAfterLaunch, releasedNoLaunch, eligibleUncertain]) {
+    const outcome = humanWaitingUnknownOutcome(preview, 'adm-1', 'enr-1')
+    expect(outcome.kind).toBe('uncertain')
+    expect(outcome.bindPreview).toBe(false)
+    expect(outcome.canRetry).toBe(false)
+    expect(outcome.message).toContain('غير مؤكدة')
+    expect(outcome.message).toContain('الإعادة ممنوعة')
+    expect(outcome.message).not.toContain('التنفيذ لم يقع؛')
+    expect(outcome.message).not.toContain('لم يُرجع')
+  }
+  const completed = humanWaitingUnknownOutcome(waitingCompleted, 'adm-1', 'enr-1')
+  expect(completed.kind).toBe('completed')
+  expect(completed.bindPreview).toBe(false)
+  expect(completed.canRetry).toBe(false)
+  expect(completed.message).toContain('أصبح بانتظار الدفعة')
+  // Wrong enrollment / broken preview / partial waiting: uncertain too.
+  expect(humanWaitingUnknownOutcome(waitingCompleted, 'adm-1', 'enr-2').kind).toBe('uncertain')
+  expect(humanWaitingUnknownOutcome(null, 'adm-1', 'enr-1').kind).toBe('uncertain')
+  expect(humanWaitingUnknownOutcome({ ...waitingCompleted, actualCompleted: false, admissionEnrollmentLink: null }, 'adm-1', 'enr-1').kind).toBe('uncertain')
+  // Wiring: verifyUnknownOutcome never binds a preview, latches the
+  // blocked admission, and both call() and canExecute honour the latch.
+  const source = readFileSync(
+    new URL('../../src/components/aact/HumanWaitingRecoveryPanel.tsx', import.meta.url), 'utf8')
+  const verify = source.slice(source.indexOf('async function verifyUnknownOutcome'), source.indexOf('async function call(dry: boolean)'))
+  expect(verify).not.toContain('bindPreview(')
+  expect(verify).toContain("setUnknownBlockedFor(target)")
+  expect(verify).toContain("setUnknownBlockedFor('')")
+  expect(source).toContain('if (!dry && unknownBlockedFor === target) return')
+  expect(source).toContain('unknownBlockedFor !== target')
 })
