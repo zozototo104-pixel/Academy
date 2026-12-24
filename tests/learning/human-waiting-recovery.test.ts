@@ -1,0 +1,122 @@
+import { expect, test } from 'bun:test'
+import {
+  assessHumanWaitingRecovery,
+  recoverHumanWaitingEnrollment,
+  WAITING_HUMAN_ENROLLMENT_STATUS,
+  type HumanWaitingRecoveryInput,
+} from '../../src/lib/human-waiting-recovery'
+
+const clean: HumanWaitingRecoveryInput = {
+  admissionStatus: 'SUPERVISOR_ASSIGNED',
+  studyModeChoice: null,
+  enrollmentStatus: 'ACTIVE',
+  enrollmentStudyMode: null,
+  completedUnits: '[]',
+  examReadiness: '[]',
+  finalScore: null,
+  certificateNo: null,
+  plan: { teachingMode: 'HUMAN_LED' },
+  launchedCohort: false,
+  waitingRegistration: null,
+  activity: {
+    unitExamAttempts: 0, programExamAttempts: 0, assignmentSubmissions: 0,
+    lectureAttendance: 0, thesisSubmissions: 0, certificates: 0, cohortMemberships: 0,
+  },
+}
+
+test('legacy human student wrongfully activated with zero activity is recoverable', () => {
+  expect(assessHumanWaitingRecovery(clean)).toEqual([])
+})
+
+test('any academic activity blocks recovery', () => {
+  for (const key of Object.keys(clean.activity) as (keyof typeof clean.activity)[]) {
+    const input = { ...clean, activity: { ...clean.activity, [key]: 1 } }
+    expect(assessHumanWaitingRecovery(input).length).toBeGreaterThan(0)
+  }
+  expect(assessHumanWaitingRecovery({ ...clean, completedUnits: '["u1"]' })).toContain('COMPLETED_UNITS_EXIST')
+  expect(assessHumanWaitingRecovery({ ...clean, finalScore: 80 })).toContain('FINAL_SCORE_EXISTS')
+})
+
+test('AI choice, launched cohort and self-study plan block recovery', () => {
+  expect(assessHumanWaitingRecovery({ ...clean, studyModeChoice: 'AI_SELF_STUDY' })).toContain('STUDENT_CHOICE_IS_AI_SELF_STUDY')
+  expect(assessHumanWaitingRecovery({ ...clean, launchedCohort: true })).toContain('COHORT_ALREADY_LAUNCHED')
+  expect(assessHumanWaitingRecovery({ ...clean, plan: { teachingMode: 'SELF_STUDY' } })).toContain('PLAN_IS_NOT_HUMAN_LED')
+  expect(assessHumanWaitingRecovery({ ...clean, admissionStatus: 'CERTIFIED' })).toContain('ADMISSION_NOT_IN_RECOVERABLE_STAGE')
+})
+
+// Synthetic in-memory transaction: proves same-row waiting, preserved
+// payments, audit + notification, and idempotent replay without a database.
+function fakeClient() {
+  const state = {
+    admission: {
+      id: 'adm1', userId: 'u1', programId: 'p1', status: 'SUPERVISOR_ASSIGNED',
+      fullName: 'طالب', email: 'student@example.com', studyModeChoice: null as string | null,
+      initialStudyModeChoice: null as string | null, thesisDeadline: new Date('2027-05-28'),
+      supervisorId: null, programRef: { titleAr: 'دبلوم التحكيم' },
+      learningWaitingRegistration: null as any,
+      payments: [{ id: 'pay1', amount: 80, status: 'PAID' }, { id: 'pay2', amount: 320, status: 'UNPAID' }],
+    },
+    enrollment: {
+      id: 'enr1', status: 'ACTIVE', studyMode: null as string | null, completedUnits: '[]',
+      examReadiness: '[]', finalScore: null, certificateNo: null, createdAt: new Date('2026-12-24'),
+    },
+    audits: [] as any[], notifications: [] as any[], waitingCreated: 0,
+  }
+  const tx: any = {
+    $queryRaw: async () => [{ id: 'adm1' }],
+    admissionApplication: {
+      findUnique: async () => state.admission,
+      update: async ({ data }: any) => Object.assign(state.admission, data),
+    },
+    enrollment: {
+      findUnique: async () => state.enrollment,
+      update: async ({ data }: any) => Object.assign(state.enrollment, data),
+    },
+    programLearningPlan: { findUnique: async () => ({ teachingMode: 'HUMAN_LED' }) },
+    learningCohort: { findFirst: async () => null },
+    examAttempt: { count: async () => 0 },
+    programExamAttempt: { count: async () => 0 },
+    assignmentSubmission: { count: async () => 0 },
+    lectureAttendance: { count: async () => 0 },
+    thesisSubmission: { count: async () => 0 },
+    certificate: { count: async () => 0 },
+    learningCohortMember: { count: async () => 0 },
+    learningWaitingRegistration: {
+      create: async ({ data }: any) => {
+        state.waitingCreated++
+        state.admission.learningWaitingRegistration = { activatedAt: null, releasedAt: null, cohortId: null, ...data }
+      },
+    },
+    auditLog: { create: async ({ data }: any) => state.audits.push(data) },
+    notification: { create: async ({ data }: any) => state.notifications.push(data) },
+  }
+  return { state, client: { $transaction: async (fn: any) => fn(tx) } as any }
+}
+
+test('recovery returns same enrollment to waiting, preserves payments, replays idempotently', async () => {
+  const { state, client } = fakeClient()
+  const first = await recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'اختار الدراسة البشرية وفُعّل خطأ قبل تجهيز الدفعة',
+  })
+  expect(first).toEqual({ alreadyRecovered: false, enrollmentId: 'enr1', admissionId: 'adm1' })
+  expect(state.enrollment.id).toBe('enr1')
+  expect(state.enrollment.status).toBe(WAITING_HUMAN_ENROLLMENT_STATUS)
+  expect(state.enrollment.studyMode).toBe('HUMAN_LECTURER')
+  expect(state.admission.status).toBe('AWAITING_TUITION')
+  expect(state.admission.studyModeChoice).toBe('HUMAN_LECTURER')
+  expect(state.admission.thesisDeadline).toBeNull()
+  expect(state.admission.payments).toHaveLength(2)
+  expect(state.waitingCreated).toBe(1)
+  expect(state.audits).toHaveLength(1)
+  expect(state.audits[0].action).toBe('LEARNING_HUMAN_WAITING_RECOVERED')
+  expect(state.notifications).toHaveLength(1)
+  expect(state.notifications[0].body).toContain('لم تبدأ')
+
+  const replay = await recoverHumanWaitingEnrollment(client, {
+    admissionId: 'adm1', actor: { id: 'admin1', name: 'الإدارة' }, reason: 'اختار الدراسة البشرية وفُعّل خطأ قبل تجهيز الدفعة',
+  })
+  expect(replay.alreadyRecovered).toBe(true)
+  expect(state.waitingCreated).toBe(1)
+  expect(state.audits).toHaveLength(1)
+  expect(state.notifications).toHaveLength(1)
+})

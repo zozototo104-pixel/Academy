@@ -79,7 +79,14 @@ export async function POST(req:NextRequest){
         ? {OR:[{cohortCurriculumVersionId:null},{cohortCurriculumVersionId:versionId}]}
         : {cohortCurriculumVersionId:null})},select:{id:true,semester:true,order:true}})
       for(const {row,app} of admissions){
-        const enrollment=await tx.enrollment.create({data:{userId:row.userId,programId:row.programId,status:'ACTIVE',studyMode:'HUMAN_LECTURER',cohortCurriculumVersionId:versionId,createdAt:now}})
+        // A recovered WAITING_HUMAN_COHORT enrollment is the same row returned
+        // to waiting after a wrongful activation: reactivate it in place and
+        // restart createdAt now, so the full study duration runs from launch.
+        const prior=await tx.enrollment.findUnique({where:{userId_programId:{userId:row.userId,programId:row.programId}},select:{id:true,status:true}})
+        if(prior&&prior.status!=='WAITING_HUMAN_COHORT')throw new LaunchError('يوجد تسجيل قائم لهذا الطالب في البرنامج',409)
+        const enrollment=prior
+          ? await tx.enrollment.update({where:{id:prior.id},data:{status:'ACTIVE',studyMode:'HUMAN_LECTURER',cohortCurriculumVersionId:versionId,createdAt:now,renewedUntil:null,extensionDays:0}})
+          : await tx.enrollment.create({data:{userId:row.userId,programId:row.programId,status:'ACTIVE',studyMode:'HUMAN_LECTURER',cohortCurriculumVersionId:versionId,createdAt:now}})
         if(!await captureEnrollmentSnapshot(tx,enrollment,'ENROLLMENT'))throw new Error('ENROLLMENT_RULES_SNAPSHOT_REQUIRED')
         const states=await ensureSemesterStates(tx,enrollment,program)
         if(states.length!==getSemesterWindows(now,program,units).length)throw new Error('ENROLLMENT_SEMESTER_STATES_REQUIRED')
@@ -88,7 +95,10 @@ export async function POST(req:NextRequest){
         if(reserved.count!==1)throw new LaunchError('تغير تسجيل الانتظار',409)
         // Preserve the pre-reservation elapsed time; exclude only the actual
         // waiting interval from an existing thesis deadline.
-        const deadline=app.thesisDeadline?new Date(app.thesisDeadline.getTime()+Math.max(0,now.getTime()-row.reservedAt.getTime())):null
+        // Recovered waiting rows had their wrongful-activation thesis deadline
+        // cleared; recompute the full frame from the official launch.
+        const recoveredDeadline=new Date(now);recoveredDeadline.setMonth(recoveredDeadline.getMonth()+6)
+        const deadline=app.thesisDeadline?new Date(app.thesisDeadline.getTime()+Math.max(0,now.getTime()-row.reservedAt.getTime())):(prior?recoveredDeadline:null)
         // التعبئة التلقائية (إصلاح الجذر): عند التفعيل يُكتب مشرف الخطة
         // المعتمدة مشرفًا فرديًا للطالب، فقط إن لم يكن له مشرف مسمّى ولا
         // قرار إداري سابق؛ مشرف الدفعة لا يُكتب أبدًا.

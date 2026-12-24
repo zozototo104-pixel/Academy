@@ -12,6 +12,10 @@ type StudyEnrollment = {
 
 export const OPEN_ENROLLMENT_STATUSES = ['ACTIVE', 'SUPERVISOR_ASSIGNED', 'THESIS', 'COMPLETED', 'CERTIFIED'] as const
 export const REGISTERED_ONLY_STATUS = 'REGISTERED_ONLY'
+// Same enrollment row, returned to human-cohort waiting after a wrongful
+// immediate activation. Not an open study status: no countdown, no study
+// access, and cohort launch reactivates this same row.
+export const WAITING_HUMAN_ENROLLMENT_STATUS = 'WAITING_HUMAN_COHORT'
 
 export function buildAdminStudentsEnrollmentRelationFilter(status?: string | null, programId?: string | null) {
   const normalizedStatus = String(status || '').trim()

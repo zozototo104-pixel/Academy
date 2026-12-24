@@ -16,7 +16,8 @@ export function waitingFinanceReady(payments: FinancialRow[], price: number, app
 }
 
 import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims } from './learning-cohort-refund-claims'
-import { isHumanLecturerAdmission, legacyStudyChoiceWhere } from './study-mode-choice'
+import { isHumanLecturerAdmission, legacyStudyChoiceWhere, shouldHoldUnchosenAdmissionForHumanPolicy } from './study-mode-choice'
+import { WAITING_HUMAN_ENROLLMENT_STATUS } from './enrollment-status'
 export { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims }
 
 type Reservation = { admissionId: string; userId: string; programId: string }
@@ -67,7 +68,9 @@ async function filterFinanciallyEligibleByMode(
     where: {
       id: { in: ids }, programId, approvedAt: { not: null }, status: 'AWAITING_TUITION',
       ...studyModeWhere,
-      user: { role: 'STUDENT', status: 'ACTIVE', enrollments: { none: { programId } } },
+      // A WAITING_HUMAN_COHORT enrollment is the same row returned to waiting
+      // after a wrongful activation; it must not disqualify the student.
+      user: { role: 'STUDENT', status: 'ACTIVE', enrollments: { none: { programId, status: { not: WAITING_HUMAN_ENROLLMENT_STATUS } } } },
     },
     select: {
       id: true, userId: true, supervisorId: true, supervisorAt: true, supervisionMode: true,
@@ -113,7 +116,10 @@ export async function readWaitingEligibility(tx: Prisma.TransactionClient, admis
 // payment alone: if a qualifying ProgramLearningPlan exists, a durable
 // LearningWaitingRegistration row is created; if the program has no plan yet (or plan is
 // not ready), the admission stays safely in AWAITING_TUITION pre-plan waiting without
-// creating a fake plan or losing payments.
+// creating a fake plan or losing payments. An admission with NO recorded
+// choice is held the same way only when the program's actual policy is
+// HUMAN_LED/HYBRID + MINIMUM with no launched cohort; the hold records a
+// clarification requirement and never invents the student's choice.
 export async function reserveDeferredAdmission(client: PrismaClient, admissionId:string, userId:string, programId:string):Promise<boolean>{
   const application = await client.admissionApplication.findUnique({
     where: { id: admissionId },
@@ -128,7 +134,20 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
     if (application.learningWaitingRegistration.releasedAt !== null) return false
     return application.learningWaitingRegistration.activatedAt === null
   }
-  if (!isHumanLecturerAdmission({ programId, deferredStudyProgramId: application?.deferredStudyProgramId, studyModeChoice: application?.studyModeChoice })) return false
+  if (!isHumanLecturerAdmission({ programId, deferredStudyProgramId: application?.deferredStudyProgramId, studyModeChoice: application?.studyModeChoice })) {
+    // No recorded choice: only the program's actual human/minimum policy
+    // (before any cohort launch) may hold payment activation, for waiting /
+    // clarification. Immediate programs keep activating as before.
+    const [policyPlan, launched] = await Promise.all([
+      client.programLearningPlan.findUnique({ where: { programId }, select: { teachingMode: true, startPolicy: true } }),
+      client.learningCohort.findFirst({ where: { programId, activatedAt: { not: null } }, select: { id: true } }),
+    ])
+    if (!shouldHoldUnchosenAdmissionForHumanPolicy({
+      studyModeChoice: application?.studyModeChoice,
+      deferredStudyProgramId: application?.deferredStudyProgramId,
+      programId, plan: policyPlan, launchedCohort: Boolean(launched),
+    })) return false
+  }
   for(let attempt=0;attempt<3;attempt++){
     try{
       return await client.$transaction(async tx=>{
@@ -139,11 +158,49 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
         const existing=await tx.learningWaitingRegistration.findUnique({where:{admissionId}})
         if(existing)return existing.releasedAt===null&&existing.activatedAt===null
         const explicitHuman = admission?.studyModeChoice === 'HUMAN_LECTURER'
-        if(!explicitHuman && admission?.deferredStudyProgramId !== programId)return false
-        if(await tx.enrollment.findUnique({where:{userId_programId:{userId,programId}},select:{id:true}}))return false
+        let holdForClarification = false
+        if(!explicitHuman && admission?.deferredStudyProgramId !== programId){
+          // Re-check the actual policy under the admission lock: a plan or
+          // launch change since the pre-check must not be overridden.
+          const [policyPlan, launched] = await Promise.all([
+            tx.programLearningPlan.findUnique({ where: { programId }, select: { teachingMode: true, startPolicy: true } }),
+            tx.learningCohort.findFirst({ where: { programId, activatedAt: { not: null } }, select: { id: true } }),
+          ])
+          holdForClarification = shouldHoldUnchosenAdmissionForHumanPolicy({
+            studyModeChoice: admission?.studyModeChoice,
+            deferredStudyProgramId: admission?.deferredStudyProgramId,
+            programId, plan: policyPlan, launchedCohort: Boolean(launched),
+          })
+          if(!holdForClarification)return false
+        }
+        const priorEnrollment=await tx.enrollment.findUnique({where:{userId_programId:{userId,programId}},select:{status:true}})
+        if(priorEnrollment&&priorEnrollment.status!==WAITING_HUMAN_ENROLLMENT_STATUS)return false
         const plan=await tx.programLearningPlan.findUnique({where:{programId},include:{program:{select:{titleAr:true}}}})
         const app=await readWaitingEligibility(tx,admissionId,userId,programId)
         if(!app)throw new Error('DEFERRED_ADMISSION_NOT_FINANCIALLY_ELIGIBLE')
+        if (holdForClarification) {
+          // Fail closed without inventing a choice: no ACTIVE enrollment, no
+          // waiting-registration row, no studyModeChoice write. The admission
+          // stays AWAITING_TUITION until the student clarifies the mode.
+          const logged = await tx.auditLog.findFirst({
+            where: { entity: 'AdmissionApplication', entityId: admissionId, action: 'LEARNING_STUDY_MODE_CLARIFICATION_REQUIRED' },
+            select: { id: true },
+          })
+          if (!logged) {
+            await tx.auditLog.create({
+              data: {
+                actorId: userId,
+                actorName: app.fullName,
+                action: 'LEARNING_STUDY_MODE_CLARIFICATION_REQUIRED',
+                entity: 'AdmissionApplication',
+                entityId: admissionId,
+                details: JSON.stringify({ programId, studyModeChoice: null, teachingMode: plan?.teachingMode ?? null, startPolicy: plan?.startPolicy ?? null, planStatus: plan?.status ?? null }),
+              },
+            })
+            if(!isAactTestEmail(app.email))await tx.notification.create({data:{userId,type:'ADMISSION',title:'يلزم استيضاح نمط دراستك',body:'برنامج «'+(plan?.program.titleAr ?? '')+'» — اكتملت متطلباتك المالية، ولم تبدأ مدة دراستك بعد. هذا البرنامج يبدأ بدفعة بمحاضر بشري عند اكتمال العدد، ولم نجد اختيار نمط دراسة محفوظًا لك؛ يرجى التواصل مع الإدارة لاستيضاح اختيارك قبل بدء الدراسة.',link:'dashboard'}})
+          }
+          return true
+        }
         if (explicitHuman && (!plan || plan.teachingMode === 'SELF_STUDY' || !plan.deferredEnrollmentEnabled)) {
           // Program is not yet prepared for human cohorts: hold the student safely in
           // pre-plan waiting without creating a fake ProgramLearningPlan or activating study.
