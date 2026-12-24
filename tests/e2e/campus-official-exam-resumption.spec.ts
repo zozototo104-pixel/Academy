@@ -156,19 +156,47 @@ async function openCard(
 
   const frame = room.frameLocator('iframe[name="academy-campus-service"]')
   const api = semester ? '/api/program-exam' : '/api/exam'
-  const started = page.waitForResponse((r) =>
-    semester
-      ? r.url() === origin + api + '/start' && r.request().method() === 'POST'
-      : r.url().startsWith(origin + api + '/detail?examId=' + examId),
-  )
-  await link.click()
   if (semester) {
+    const started = page.waitForResponse(r => r.url() === origin + api + '/start' && r.request().method() === 'POST')
+    await link.click()
     const button = frame.getByRole('button', { name: /بدء الامتحان بدون/ })
     await expect(button).toBeVisible()
     expect(await attempts()).toHaveLength(count)
     await button.click()
+    return { room, frame, api, started }
   }
-  return { room, frame, api, started }
+  const preview = page.waitForResponse(r => r.url().startsWith(origin + api + '/detail?examId=' + examId) && r.request().method() === 'GET')
+  let postCount=0
+  const countPost=(r: import('@playwright/test').Request)=>{if(r.url()===origin+api+'/detail'&&r.method()==='POST')postCount++}
+  page.on('request', countPost)
+  try {
+    await link.click()
+    const before=await preview
+    expect(before.status()).toBe(200)
+    if (count===1) {
+      await expect(frame.getByRole('radio').first()).toBeVisible()
+      expect(await attempts()).toHaveLength(1)
+      expect(postCount).toBe(0)
+      return { room, frame, api, started: Promise.resolve(before) }
+    }
+    const body=await before.json()
+    expect(body.exam.startedAt).toBeNull()
+    expect(body.exam.draftScope).toBeNull()
+    expect(body.questions).toEqual([])
+    const button=frame.getByRole('button',{name:'ابدأ الامتحان',exact:true})
+    await expect(button).toBeVisible()
+    await expect(frame.getByRole('radio')).toHaveCount(0)
+    await expect(frame.locator('span.font-mono.tabular-nums')).toHaveCount(0)
+    expect(await attempts()).toHaveLength(0)
+    expect(postCount).toBe(0)
+    const started=page.waitForResponse(r=>r.url()===origin+api+'/detail'&&r.request().method()==='POST')
+    await button.click()
+    const response=await started
+    await expect(frame.getByRole('radio').first()).toBeVisible()
+    expect(postCount).toBe(1)
+    expect(await attempts()).toHaveLength(1)
+    return {room,frame,api,started:Promise.resolve(response)}
+  } finally { page.off('request',countPost) }
 }
 
 async function launch(page: Page, semester: boolean) {
@@ -270,17 +298,65 @@ for (const semester of [false, true]) {
   })
 }
 
+// Independent real-browser proof of the official unit screen, even when
+// navigation through the campus's nested iframe has an unrelated failure.
+test('unit official direct page preview requires exactly one confirmed start',async({page})=>{
+  test.setTimeout(180000)
+  const {exam,attempts}=await fixture(page,false)
+  const detailURL=origin+'/api/exam/detail'
+  let starts=0
+  page.on('request',r=>{if(r.url()===detailURL&&r.method()==='POST')starts++})
+  const read=()=>page.waitForResponse(r=>r.url().startsWith(detailURL+'?examId='+exam.id)&&r.request().method()==='GET')
+  const firstRead=read()
+  await page.goto(origin+'/exam/'+exam.id,{waitUntil:'domcontentloaded'})
+  const preview=await firstRead
+  expect(preview.status()).toBe(200)
+  expect(await preview.json()).toMatchObject({exam:{startedAt:null,draftScope:null},questions:[]})
+  const button=page.getByRole('button',{name:'ابدأ الامتحان',exact:true})
+  await expect(button).toBeVisible()
+  await expect(page.getByRole('radio')).toHaveCount(0)
+  await expect(page.locator('span.font-mono.tabular-nums')).toHaveCount(0)
+  expect(await attempts()).toHaveLength(0)
+  expect(starts).toBe(0)
+  const started=page.waitForResponse(r=>r.url()===detailURL&&r.request().method()==='POST')
+  await button.click()
+  const posted=await started
+  expect(posted.status()).toBe(200)
+  const first=await posted.json()
+  await expect(page.getByRole('radio').first()).toBeVisible()
+  const records=await attempts()
+  expect(records).toHaveLength(1)
+  expect(first.exam.draftScope.attemptId).toBe(records[0].id)
+  expect(starts).toBe(1)
+  const resume=read()
+  await page.reload({waitUntil:'domcontentloaded'})
+  const resumed=await resume
+  expect(resumed.status()).toBe(200)
+  const body=await resumed.json()
+  await expect(page.getByRole('radio').first()).toBeVisible()
+  expect(body.exam.draftScope.attemptId).toBe(first.exam.draftScope.attemptId)
+  expect(body.exam.startedAt).toBe(first.exam.startedAt)
+  expect(await attempts()).toEqual(records)
+  expect(starts).toBe(1)
+})
+
 // Independent from the campus UI so a rendering regression cannot mask a
 // server-side timeout or cause a false positive for an unsubmitted attempt.
 for (const semester of [false, true]) {
   const kind = semester ? 'semester' : 'unit'
   const api = origin + (semester ? '/api/program-exam' : '/api/exam')
   async function expireAttempt(page: Page, withDraft: boolean) {
-    const { exam, attempts } = await fixture(page, semester)
+    const { exam, attempts, programId } = await fixture(page, semester)
     const examId = exam.id
+    if(!semester){
+      const preview=await page.request.get(api+'/detail?examId='+examId)
+      expect(preview.status()).toBe(200)
+      expect(await preview.json()).toMatchObject({exam:{startedAt:null,draftScope:null},questions:[]})
+      expect(await attempts()).toHaveLength(0)
+    }
     const started = semester
       ? await page.request.post(api + '/start', { data: { examId } })
-      : await page.request.get(api + '/detail?examId=' + examId)
+      : await page.request.post(api + '/detail', { data: { examId,expectedProgramId:programId } })
     expect(started.status()).toBe(200)
     const detail = await (await page.request.get(api + '/detail?examId=' + examId)).json()
     const [first] = await attempts()
@@ -317,7 +393,7 @@ for (const semester of [false, true]) {
     expect(result.status()).toBe(409)
     expect((await result.json()).code).toBe(semester ? 'ATTEMPT_EXPIRED' : 'UNIT_EXAM_EXPIRED')
     expect(await attempts()).toMatchObject([{ id: first.id, status: 'EXPIRED' }])
-    return { examId, draftUrl, first, attempts }
+    return { examId, draftUrl, first, attempts, programId }
   }
 
   test(kind + ' server expiry is distinct from a network failure', async ({ page }) => {
@@ -325,10 +401,16 @@ for (const semester of [false, true]) {
   })
 
   test(kind + ' fresh attempt must not inherit expired draft', async ({ page }) => {
-    const { examId, draftUrl, first, attempts } = await expireAttempt(page, true)
+    const { examId, draftUrl, first, attempts,programId } = await expireAttempt(page, true)
+    if(!semester){
+      const preview=await page.request.get(api+'/detail?examId='+examId)
+      expect(preview.status()).toBe(200)
+      expect(await preview.json()).toMatchObject({exam:{startedAt:null,draftScope:null},questions:[]})
+      expect(await attempts()).toHaveLength(1)
+    }
     const fresh = semester
       ? await page.request.post(api + '/start', { data: { examId } })
-      : await page.request.get(api + '/detail?examId=' + examId)
+      : await page.request.post(api + '/detail', { data:{examId,expectedProgramId:programId} })
     expect(fresh.status()).toBe(200)
     const all = await attempts()
     expect(all).toHaveLength(2)
@@ -341,8 +423,8 @@ for (const semester of [false, true]) {
   })
 
   test(kind + ' stale tab cannot save, erase or submit the next attempt', async ({ page }) => {
-    const { examId, draftUrl, first, attempts } = await expireAttempt(page, true)
-    if (semester) expect((await page.request.post(api + '/start', { data: { examId } })).ok()).toBeTruthy()
+    const { examId, draftUrl, first, attempts,programId } = await expireAttempt(page, true)
+    expect((await page.request.post(api+(semester?'/start':'/detail'),{data:semester?{examId}:{examId,expectedProgramId:programId}})).ok()).toBeTruthy()
     const detail = await (await page.request.get(api + '/detail?examId=' + examId)).json()
     const scope = detail.exam.draftScope
     expect(scope.attemptId).not.toBe(first.id)
@@ -382,6 +464,12 @@ for (const semester of [false, true]) {
       await page.goto(origin + '/exam/' + id + (semester ? '?kind=final' : ''), {
         waitUntil: 'domcontentloaded',
       })
+      if(!semester){
+        const button=page.getByRole('button',{name:'ابدأ الامتحان',exact:true})
+        await expect(button).toBeVisible()
+        await expect(page.getByRole('radio')).toHaveCount(0)
+        await button.click()
+      }
       expect((await (await cloud).json()).draft).toBeNull()
       if (semester) await page.getByRole('button', { name: /بدء الامتحان بدون/ }).click()
       const choice = page.getByRole('radio').first()
@@ -457,6 +545,12 @@ for (const semester of [false, true]) {
     const open = async () => {
       const read = page.waitForResponse(r => r.url().startsWith(draftURL + '?examId=' + exam.id))
       await page.goto(origin + '/exam/' + exam.id + (semester ? '?kind=final' : ''), { waitUntil: 'domcontentloaded' })
+      if(!semester){
+        const button=page.getByRole('button',{name:'ابدأ الامتحان',exact:true})
+        const radio=page.getByRole('radio').first()
+        await button.or(radio).first().waitFor({state:'visible'})
+        if(await button.isVisible())await button.click()
+      }
       expect((await read).ok()).toBeTruthy()
       if (semester) await page.getByRole('button', { name: /بدء الامتحان بدون/ }).click()
       await expect(page.getByRole('radio').first()).toBeVisible()
