@@ -7,6 +7,7 @@ import type { SiteAnnouncement } from '@/lib/site-announcements'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HumanWaitingUnknownLocks } from '@/components/aact/HumanWaitingRecoveryPanel'
 import { admissionResultsKey, canChooseAdmissionResult } from '@/lib/admin-admission-list-selection'
+import { admissionDecisionDialog, agentDecisionDialog, runAdminSensitiveAction } from '@/lib/admin-sensitive-actions'
 import dynamic from 'next/dynamic'
 import { useSearchParams } from 'next/navigation'
 import { toast, useToast } from '@/hooks/use-toast'
@@ -433,7 +434,7 @@ function normalizeStudentRow(raw: any): StudentRow {
 }
 
 export function AdminView() {
-  const { user, navigate, openStudentPreview, openAgentPreview } = useAppStore()
+  const { user, view, navigate, openStudentPreview, openAgentPreview } = useAppStore()
   const { toast } = useToast()
   const { confirmAction, promptAction, dialog: actionDialog } = useAdminActionDialog()
   const [data, setData] = useState<Stats | null>(null)
@@ -1002,6 +1003,35 @@ export function AdminView() {
   if (selectedAppId && !appsLoading && !selectedApp) setSelectedAppId(null)
   const currentAgentPage = agentPage
 
+  const sensitiveActionLock = useRef(false)
+  const sensitiveScope = useRef<{
+    adminId: string | null; tab: string; admissions: AdmissionApp[]; apps: AgentApp[];
+    admissionPending: boolean; agentPending: boolean; admissionRevision: number;
+    selectedAdmissionId: string | null; selectedAppId: string | null
+  } | null>(null)
+  useEffect(() => {
+    sensitiveScope.current = { adminId: currentAdminId, tab: activeTab, admissions, apps,
+      admissionPending: admissionResultsPending, agentPending: appsLoading, admissionRevision: admissionQueryRevision,
+      selectedAdmissionId, selectedAppId }
+    return () => { sensitiveScope.current = null }
+  }, [currentAdminId, view, activeTab, admissions, apps, admissionResultsPending, appsLoading, admissionQueryRevision, selectedAdmissionId, selectedAppId])
+  const sensitiveTargetIsCurrent = (kind: 'admission' | 'agent', id: string, status: string, needsCertificate = false) => {
+    const session = useAppStore.getState().user
+    const scope = sensitiveScope.current
+    if (!scope || session?.role !== 'ADMIN' || session.id !== currentAdminId || scope.adminId !== currentAdminId || scope.tab !== activeTab) return false
+    const requestedBrowserTab = new URL(window.location.href).searchParams.get('tab')
+    const browserTab = requestedBrowserTab && allowedAdminTabs.has(requestedBrowserTab) ? requestedBrowserTab : 'admissions'
+    if (browserTab !== activeTab || useAppStore.getState().view !== view) return false
+    if (kind === 'admission') return !scope.admissionPending && scope.admissionRevision === admissionQueryRevisionRef.current
+      && (scope.tab === 'service-requests' || (scope.tab === 'admissions' && scope.selectedAdmissionId === id))
+      && scope.admissions.some(row => row.id === id && row.status === status)
+    return scope.tab === 'agents' && !scope.agentPending && scope.selectedAppId === id
+      && scope.apps.some(row => row.id === id && row.status === status && (!needsCertificate || !(row.certificates || []).some(cert => cert.valid)))
+  }
+  const reportStaleDecision = (result: string) => {
+    if (result === 'stale') toast({ title: 'تغيّر الطلب أو جلسة الإدارة', description: 'افتح الطلب الحالي من القائمة وأعد تأكيد القرار.', variant: 'destructive' })
+  }
+
   if (!user) {
     navigate('auth')
     return null
@@ -1015,7 +1045,8 @@ export function AdminView() {
       </div>
     )
   }
-  const setAppStatus = async (id: string, status: string, extra?: Record<string, any>) => {
+  const applyAppStatus = async (id: string, status: string, isCurrent: () => boolean, extra?: Record<string, any>) => {
+    if (!isCurrent()) return
     try {
       const d = await api<{ application?: AgentApp; revokedCertificates?: number; contractNo?: string | null; certSerial?: string | null; categoryInvoice?: { invoiceNo: string; amount: number } | null }>('/api/admin/applications', {
         method: 'PATCH',
@@ -1040,6 +1071,7 @@ export function AdminView() {
       // المبلغ، فنأخذه من الإدارة ونعيد القبول به — بلا مبلغ لا فاتورة
       // ولا شهادة.
       if (status === 'APPROVED' && e?.code === 'MANUAL_AMOUNT_REQUIRED' && extra?.manualAmount === undefined) {
+        if (!isCurrent()) { reportStaleDecision('stale'); return }
         const entered = await promptAction({
           title: 'تسعير يدوي لرسوم الاعتماد',
           description: 'رسوم هذه الفئة تُحدد يدوياً عند القبول. أدخل المبلغ بالدولار لتصدر الفاتورة به، وتُصدر الشهادة بعد السداد أو الإعفاء.',
@@ -1053,11 +1085,27 @@ export function AdminView() {
           toast({ title: 'مبلغ غير صالح', description: 'أدخل مبلغاً صحيحاً أكبر من صفر.', variant: 'destructive' })
           return
         }
-        await setAppStatus(id, status, { ...(extra || {}), manualAmount })
+        if (!isCurrent()) { reportStaleDecision('stale'); return }
+        await applyAppStatus(id, status, isCurrent, { ...(extra || {}), manualAmount })
         return
       }
       toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
     }
+  }
+
+  const setAppStatus = async (id: string, status: string, extra?: Record<string, any>) => {
+    const app = apps.find(row => row.id === id)
+    if (!app || !['APPROVED', 'REJECTED', 'REVOKED'].includes(status)) return
+    // Revocation already has its own explicit confirmation with a mandatory reason.
+    if (status === 'REVOKED' && (extra?.revocationAcknowledged !== true || revokeDialog?.app.id !== id || app.status !== 'APPROVED' || revokeDialog.app.status !== app.status)) return
+    const scopeAtOpen = sensitiveScope.current
+    const isCurrent = () => scopeAtOpen === sensitiveScope.current && sensitiveTargetIsCurrent('agent', id, app.status)
+    const result = await runAdminSensitiveAction(sensitiveActionLock, {
+      isCurrent,
+      confirm: () => status === 'REVOKED' ? Promise.resolve(true) : confirmAction(agentDecisionDialog(app, status as 'APPROVED' | 'REJECTED')),
+      execute: () => applyAppStatus(id, status, isCurrent, extra),
+    })
+    reportStaleDecision(result)
   }
 
   const revokeApp = async (a: AgentApp) => {
@@ -1067,20 +1115,28 @@ export function AdminView() {
   // إصدار يدوي لشهادة اعتماد لطلب معتمد بلا شهادة صالحة (الخادم يتحقق
   // من تسوية رسوم الفئة ويرفض التكرار).
   const issueAccreditationCert = async (a: AgentApp) => {
-    try {
-      const d = await api<{ certificate?: { id: string; serial: string; valid: boolean; issuedAt: string } }>('/api/admin/certificates', {
-        method: 'POST',
-        body: JSON.stringify({ action: 'issue-accreditation', agentId: a.id }),
-      })
-      if (d.certificate) {
-        setApps((prev) => prev.map((x) => (x.id === a.id
-          ? { ...x, certificates: [d.certificate!, ...(x.certificates || [])] }
-          : x)))
-      }
-      toast({ title: 'تم إصدار شهادة الاعتماد', description: d.certificate ? `رقم الشهادة ${d.certificate.serial} — ظاهرة في تبويب الشهادات.` : 'أُصدرت الشهادة.' })
-    } catch (e: any) {
-      toast({ title: 'تعذر إصدار شهادة الاعتماد', description: e.message, variant: 'destructive' })
-    }
+    const scopeAtOpen = sensitiveScope.current
+    const result = await runAdminSensitiveAction(sensitiveActionLock, {
+      isCurrent: () => scopeAtOpen === sensitiveScope.current && a.kind === 'ACCREDITATION' && a.status === 'APPROVED' && sensitiveTargetIsCurrent('agent', a.id, a.status, true),
+      confirm: () => confirmAction(agentDecisionDialog(a, 'ISSUE_CERTIFICATE')),
+      execute: async () => {
+        try {
+          const d = await api<{ certificate?: { id: string; serial: string; valid: boolean; issuedAt: string } }>('/api/admin/certificates', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'issue-accreditation', agentId: a.id }),
+          })
+          if (d.certificate) {
+            setApps((prev) => prev.map((x) => (x.id === a.id
+              ? { ...x, certificates: [d.certificate!, ...(x.certificates || [])] }
+              : x)))
+          }
+          toast({ title: 'تم إصدار شهادة الاعتماد', description: d.certificate ? `رقم الشهادة ${d.certificate.serial} — ظاهرة في تبويب الشهادات.` : 'أُصدرت الشهادة.' })
+        } catch (e: any) {
+          toast({ title: 'تعذر إصدار شهادة الاعتماد', description: e.message, variant: 'destructive' })
+        }
+      },
+    })
+    reportStaleDecision(result)
   }
 
   const submitRevokeApp = async () => {
@@ -1112,14 +1168,24 @@ export function AdminView() {
   }
 
   const setAdmissionStatus = async (id: string, status: string) => {
-    try {
-      await api('/api/admin/admissions', { method: 'PATCH', body: JSON.stringify({ id, status }) })
-      setAdmissions((prev) => prev.map((a) => (a.id === id ? { ...a, status } : a)))
-      toast({ title: 'تم التحديث', description: `حالة الطلب أصبحت: ${STATUS_LABEL[status] || status}` })
-      await load()
-    } catch (e: any) {
-      toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
-    }
+    const app = admissions.find(row => row.id === id)
+    if (!app || !['AWAITING_TUITION', 'RESULT_APPROVED', 'CERTIFIED', 'REJECTED', 'UNDER_REVIEW'].includes(status)) return
+    const scopeAtOpen = sensitiveScope.current
+    const result = await runAdminSensitiveAction(sensitiveActionLock, {
+      isCurrent: () => scopeAtOpen === sensitiveScope.current && sensitiveTargetIsCurrent('admission', id, app.status),
+      confirm: () => confirmAction(admissionDecisionDialog(app, status)),
+      execute: async () => {
+        try {
+          await api('/api/admin/admissions', { method: 'PATCH', body: JSON.stringify({ id, status }) })
+          setAdmissions((prev) => prev.map((a) => (a.id === id ? { ...a, status } : a)))
+          toast({ title: 'تم التحديث', description: `حالة الطلب أصبحت: ${STATUS_LABEL[status] || status}` })
+          await load()
+        } catch (e: any) {
+          toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
+        }
+      },
+    })
+    reportStaleDecision(result)
   }
 
   const setReplacementFormOpen = (app: AdmissionApp, open: boolean) => {
