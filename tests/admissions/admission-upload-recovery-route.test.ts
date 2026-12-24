@@ -153,6 +153,7 @@ describe('official admission upload recovery', () => {
     expect(replies.map(response => response.status)).toEqual([200, 200])
     const bodies = await Promise.all(replies.map(response => response.json()))
     expect(bodies[0].invoice.invoiceNo).toBe(bodies[1].invoice.invoiceNo)
+    expect(bodies.map(body => body.newStudySubmission).sort()).toEqual([false, true])
     expect(app.status).toBe('AWAITING_FEE')
     expect(payments).toHaveLength(1)
     expect(auditRows.map(row => row.action)).toEqual(['SUBMIT_ADMISSION'])
@@ -165,6 +166,7 @@ describe('official admission upload recovery', () => {
     payments = [{ id: 'qa-invoice', invoiceNo: 'QA-ONE', purpose: 'APPLICATION_FEE', status: 'UNPAID', amount: 30 }]
     const replies = await Promise.all([complete(), complete()])
     expect(replies.map(response => response.status)).toEqual([200, 200])
+    expect((await Promise.all(replies.map(response => response.json()))).map(body => body.newStudySubmission).sort()).toEqual([false, true])
     expect(payments).toHaveLength(1)
     expect(auditRows).toHaveLength(1)
     expect(notifications).toBe(1)
@@ -176,6 +178,7 @@ describe('official admission upload recovery', () => {
     files = [docData('ID'), docData('CV')]
     const replies = await Promise.all([complete(), complete()])
     expect(replies.map(response => response.status)).toEqual([200, 200])
+    expect((await Promise.all(replies.map(response => response.json()))).map(body => body.newStudySubmission)).toEqual([false, false])
     expect(app.status).toBe('UNDER_REVIEW')
     expect(payments).toHaveLength(0)
     expect(auditRows.map(row => row.action)).toEqual(['SUBMIT_SERVICE_REQUEST'])
@@ -190,6 +193,7 @@ describe('official admission upload recovery', () => {
     files = [docData('ID'), docData('CV')]
     const replies = await Promise.all([complete(), complete()])
     expect(replies.map(response => response.status)).toEqual([200, 200])
+    expect((await Promise.all(replies.map(response => response.json()))).map(body => body.newStudySubmission)).toEqual([false, false])
     expect(app.status).toBe('PENDING')
     expect(payments).toHaveLength(1)
     expect(auditRows.map(row => row.action)).toEqual(['RESUBMIT_ADMISSION_DOCUMENTS'])
@@ -200,14 +204,18 @@ describe('official admission upload recovery', () => {
   test('lost commit reply preserves the in-platform notification; email attempt is not claimed', async () => {
     files = [docData('ID'), docData('CV')]
     loseCommitReply = true
-    expect((await complete()).status).toBe(500)
+    const lost = await complete()
+    expect(lost.status).toBe(500)
+    expect((await lost.json()).newStudySubmission).toBeUndefined()
     expect(app.status).toBe('AWAITING_FEE')
     expect(payments).toHaveLength(1)
     expect(auditRows).toHaveLength(1)
     expect(notifications).toBe(1)
     expect(submittedEmails).toBe(0)
     loseCommitReply = false
-    expect((await complete()).status).toBe(200)
+    const retry = await complete()
+    expect(retry.status).toBe(200)
+    expect((await retry.json()).newStudySubmission).toBe(false)
     expect(payments).toHaveLength(1)
     expect(auditRows).toHaveLength(1)
     expect(notifications).toBe(1)
@@ -253,7 +261,9 @@ describe('official admission upload recovery', () => {
     expect(payments).toHaveLength(0)
     storageFailure = false
     expect((await postFile('ID')).status).toBe(200)
-    expect((await complete()).status).toBe(400)
+    const incomplete = await complete()
+    expect(incomplete.status).toBe(400)
+    expect((await incomplete.json()).newStudySubmission).toBeUndefined()
     expect(files.map(doc => doc.docType)).toEqual(['ID'])
     expect(JSON.parse(app.documents)).toEqual(['ID'])
     expect((await postFile('CV')).status).toBe(200)
@@ -315,8 +325,15 @@ describe('official admission upload recovery', () => {
     app.notes = appendAdmissionDocumentReplacement(null, { note: 'QA', docTypes: ['ID'], previousStatus: 'UPLOADING_DOCUMENTS' })
     const token = createAdmissionUploadToken(app)
     actor = supervisor
-    expect((await postFile('ID', pdf(), token)).status).toBe(403)
-    expect((await complete(token)).status).toBe(403)
+    const deniedUpload = await postFile('ID', pdf(), token)
+    const deniedFinalize = await complete(token)
+    for (const denied of [deniedUpload, deniedFinalize]) {
+      expect(denied.status).toBe(403)
+      const body = await denied.json()
+      expect(body.error).toContain('الطلب نفسه لاستكماله')
+      expect(body.error).not.toContain('أرسل الطلب من جديد')
+      expect(body.newStudySubmission).toBeUndefined()
+    }
     actor = { ...owner, id: 'qa-other', email: 'other@example.test' }
     expect((await postFile('ID', pdf(), token)).status).toBe(403)
     expect(files).toHaveLength(0)

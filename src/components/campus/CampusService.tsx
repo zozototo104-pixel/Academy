@@ -6,6 +6,7 @@ import {track} from "./CampusHub";
 import { campusScopedDashboardHref } from "../../lib/campus-dashboard-scope";
 import { paymentInstructions } from "../../lib/campus-procedures";
 import { isSupervisorServiceHref } from "../../lib/supervisor-service-target";
+import { claimCampusStudySubmissionReceipt, isCampusServiceFrameMessage } from "../../lib/campus-application-receipt";
 
 export type Service = { href: string; label: string };
 
@@ -97,11 +98,12 @@ export function CampusService({ service, close, semesterPanel }: { service: Serv
   }
   const frame=useRef<HTMLIFrameElement>(null);
   const [submitted,confirmReceipt]=useState(false);
+  const receivedSubmissions=useRef(new Set<string>());
   useEffect(()=>{
     const completed=(e:MessageEvent)=>{
-      if(e.origin!==window.location.origin||e.source!==frame.current?.contentWindow||!frame.current)return;
+      if(!isCampusServiceFrameMessage(e,window.location.origin,frame.current?.contentWindow))return;
       if(service.href==="/campus/director"&&e.data==="campus:close-director"){close();return}
-      if(e.data!=="campus:application-finalized"||!service.href.startsWith("/apply"))return;
+      if(!service.href.startsWith("/apply")||!claimCampusStudySubmissionReceipt(e.data,receivedSubmissions.current))return;
       confirmReceipt(true);
       track("admissions-officer","submitted");
     };

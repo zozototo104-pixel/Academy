@@ -6,7 +6,7 @@ import { isAactTestEmail } from '@/lib/prod-safety'
 import { emailAdmissionSubmitted, emailServiceRequestSubmitted } from '@/lib/mailer'
 import { resolvePostReplacementAdmissionStatus, resolveProgramAdmissionDocumentRequirements } from '@/lib/admission-document-requirements'
 import { verifyAdmissionUploadToken } from '@/lib/admission-upload-token'
-import { admissionUploadAllowed, pendingAdmissionUploadDocuments } from '@/lib/admission-upload-recovery'
+import { admissionUploadAllowed, isInitialAdmissionUpload, pendingAdmissionUploadDocuments } from '@/lib/admission-upload-recovery'
 import { extractAdmissionDocumentReplacement, stripAdmissionDocumentReplacement } from '@/lib/admission-document-replacement'
 
 // Invoice numbers are globally unique. A conflict aborts the whole locked
@@ -52,7 +52,7 @@ export async function POST(req: NextRequest) {
 
       const tokenAllowed = !me && verifyAdmissionUploadToken(uploadToken, app)
       if (!admissionUploadAllowed(me, app, tokenAllowed)) {
-        return NextResponse.json({ error: 'رابط إكمال التقديم غير صالح أو انتهت صلاحيته. أعد فتح نموذج التقديم وأرسل الطلب من جديد.' }, { status: 403 })
+        return NextResponse.json({ error: 'رابط إكمال التقديم غير صالح أو انتهت صلاحيته. سجّل الدخول بحساب صاحب الطلب وافتح الطلب نفسه لاستكماله، ولا تنشئ طلبًا جديدًا.' }, { status: 403 })
       }
 
       const isDocumentReplacement = app.status === 'DOCUMENTS_NEED_REPLACEMENT'
@@ -69,6 +69,7 @@ export async function POST(req: NextRequest) {
 
       const docRequirements = resolveProgramAdmissionDocumentRequirements(app.programRef, (app.files || []).map((f) => f.docType))
       const isServiceRequest = docRequirements.isServiceRequest
+      const newStudySubmission = !isServiceRequest && !isDocumentReplacement && isInitialAdmissionUpload(app.status)
       const requiredDocList = docRequirements.requiredDocs
       const missing = docRequirements.missingDocs
 
@@ -94,6 +95,7 @@ export async function POST(req: NextRequest) {
             })
           : null
         if (existing && (body.resume === true || priorSubmission)) return NextResponse.json({
+          newStudySubmission: false,
           message: `طلبك (${app.reference}) مكتمل ومسجل بالفعل. تابع فاتورة رسوم التقديم الحالية.`,
           reference: app.reference,
           applicationFee: existing.amount,
@@ -115,6 +117,7 @@ export async function POST(req: NextRequest) {
         if (completedReplacement) {
           const fee = app.payments.find(p => p.purpose === 'APPLICATION_FEE')
           return NextResponse.json({
+            newStudySubmission: false,
             message: `تم استلام المرفقات المعدّلة لطلبك ${app.reference} وإعادتها للإدارة للمراجعة.`,
             reference: app.reference, documentsCount: app.files.length, applicationFee: fee?.amount ?? 0,
             invoice: fee ? { invoiceNo: fee.invoiceNo, amount: fee.amount, purpose: fee.purpose, description: fee.description } : null,
@@ -130,6 +133,7 @@ export async function POST(req: NextRequest) {
         const feesSettled = isServiceRequest || Boolean(settledFee && ['PAID', 'WAIVED'].includes(settledFee.status))
         if (feesSettled) {
           return NextResponse.json({
+            newStudySubmission: false,
             message: `طلبك (${app.reference}) مُستلم أصلاً وهو قيد دراسة الإدارة الآن — لا حاجة لإعادة إكمال التقديم.`,
             reference: app.reference,
             applicationFee: isServiceRequest ? 0 : (settledFee?.amount ?? 0),
@@ -230,10 +234,10 @@ export async function POST(req: NextRequest) {
           link: 'apply',
         } })
       }
-      return { app, selectedTitle, isDocumentReplacement, isServiceRequest, appFee, requiredDocList, feeInvoice }
+      return { app, selectedTitle, isDocumentReplacement, isServiceRequest, appFee, requiredDocList, feeInvoice, newStudySubmission }
     }))
     if (outcome instanceof Response) return outcome
-    const { app, selectedTitle, isDocumentReplacement, isServiceRequest, appFee, requiredDocList, feeInvoice } = outcome
+    const { app, selectedTitle, isDocumentReplacement, isServiceRequest, appFee, requiredDocList, feeInvoice, newStudySubmission } = outcome
 
     // External mail is best effort and deliberately outside the transaction.
     // Only the winner can attempt it; an ambiguous commit before this point
@@ -251,6 +255,9 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json({
+      // A receipt signal measures a newly committed initial study submission,
+      // never a replay, replacement, service request, or historical record.
+      newStudySubmission,
       message: isDocumentReplacement
         ? `تم استلام المرفقات المعدّلة لطلبك ${app.reference} وإعادتها للإدارة للمراجعة.`
         : isServiceRequest

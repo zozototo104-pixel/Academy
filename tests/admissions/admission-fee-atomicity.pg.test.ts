@@ -209,6 +209,7 @@ for (const resume of [true, false]) {
     const [first, second] = await Promise.all([finish(id, resume), finish(id, resume)])
     expect([first.status, second.status]).toEqual([200, 200])
     expect(first.body.invoice.invoiceNo).toBe(second.body.invoice.invoiceNo)
+    expect([first.body.newStudySubmission, second.body.newStudySubmission].sort()).toEqual([false, true])
     expect(await raw.admissionApplication.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: 'AWAITING_FEE' })
     expect(await raw.payment.count({ where: { admissionId: id, purpose: 'APPLICATION_FEE' } })).toBe(1)
     expect(await raw.auditLog.count({ where: { entityId: id, action: 'SUBMIT_ADMISSION' } })).toBe(1)

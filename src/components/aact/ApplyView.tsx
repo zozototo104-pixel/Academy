@@ -8,6 +8,8 @@ import { api, useAppStore } from '@/lib/store'
 import { peekPendingReturnView, setPendingReturnView } from '@/lib/pending-return-view'
 import { ADMISSION_GUIDE, ACADEMY_INFO } from '@/lib/academyData'
 import { getServiceFlow } from '@/lib/service-flows'
+import { sendCampusStudySubmissionReceipt, type CampusSubmissionResult } from '@/lib/campus-application-receipt'
+import { isInitialAdmissionUpload } from '@/lib/admission-upload-recovery'
 import { DEFERRED_STUDY_NOTICE } from '@/lib/learning-publication-policy'
 import { EXTRA_ADMISSION_DOCS, REQUIRED_ADMISSION_DOCS, SERVICE_REQUEST_DOCS, resolveAdmissionRequiredDocuments } from '@/lib/admission-required-documents'
 import { SUPPORTED_COUNTRIES, normalizePhone, validateApplicantFullName, validateBirthDateForMinAge, validateNationalIdOrPassport, validatePhone } from '@/lib/admission-validation'
@@ -664,11 +666,16 @@ export function ApplyView() {
         fd.append('file', replacementFiles[`${current.id}:${doc.type}`])
         await api('/api/admissions/files', { method: 'POST', body: fd })
       }
-      const result = await api<{ message: string }>('/api/admissions/finalize', {
+      const result = await api<{ message: string } & CampusSubmissionResult>('/api/admissions/finalize', {
         method: 'POST',
         body: JSON.stringify({ applicationId: current.id, reference: current.reference, uploadToken: current.replacementUploadToken || '', resume: true }),
       })
       finalized = true
+      // Only this confirmed finalize response may emit an initial submission.
+      // A later refresh or document replacement must never count as one.
+      if (current.isStudyProgram === true && isInitialAdmissionUpload(current.status) && !current.documentReplacementRequest) {
+        sendCampusStudySubmissionReceipt(window, result, current.id, current.reference)
+      }
       setReplacementFiles(prev => Object.fromEntries(Object.entries(prev).filter(([key]) => !key.startsWith(current.id + ':'))))
       toast({ title: 'تم استكمال تقديم الطلب', description: result.message })
       clearApplyDraft()
@@ -840,16 +847,14 @@ export function ApplyView() {
         toast({ title: 'جاري رفع المستندات', description: `رفع ${i + 1} من ${docsToUpload.length}: ${d.label}` })
         await api('/api/admissions/files', { method: 'POST', body: uploadFd })
       }
-      const d = await api<{ reference: string; message: string; invoice: any }>('/api/admissions/finalize', {
+      const d = await api<{ reference: string; message: string; invoice: any } & CampusSubmissionResult>('/api/admissions/finalize', {
         method: 'POST',
         body: JSON.stringify({ applicationId: staged.applicationId, reference: staged.reference, uploadToken: staged.uploadToken, resume: true }),
       })
       setDone({ reference: d.reference, invoice: d.invoice || null })
       clearApplyDraft()
       try {
-        if (!isServiceRequest && window.parent !== window && window.name === 'academy-campus-service') {
-          window.parent.postMessage('campus:application-finalized', window.location.origin)
-        }
+        if (!isServiceRequest) sendCampusStudySubmissionReceipt(window, d, staged.applicationId, staged.reference)
         window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
         document.documentElement.scrollTop = 0
         document.body.scrollTop = 0

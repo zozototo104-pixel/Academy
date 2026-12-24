@@ -54,7 +54,7 @@ export async function POST(req: NextRequest) {
     const me = await getCurrentUser()
     const tokenAllowed = !me && verifyAdmissionUploadToken(uploadToken, app)
     if (!admissionUploadAllowed(me, app, tokenAllowed)) {
-      return NextResponse.json({ error: 'رابط رفع المستندات غير صالح أو انتهت صلاحيته. أعد فتح نموذج التقديم وأرسل الطلب من جديد.' }, { status: 403 })
+      return NextResponse.json({ error: 'رابط رفع المستندات غير صالح أو انتهت صلاحيته. سجّل الدخول بحساب صاحب الطلب وافتح الطلب نفسه لاستكماله، ولا تنشئ طلبًا جديدًا.' }, { status: 403 })
     }
 
     const adminUploader = Boolean(me && ['ADMIN', 'STAFF'].includes(me.role))
