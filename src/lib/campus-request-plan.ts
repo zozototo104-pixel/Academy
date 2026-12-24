@@ -37,6 +37,17 @@ const refusalLead = /^(?:(?:و?(?:انا|احنا|نحن|اني|انني|طيب|
 export function campusIsRefusal(part:string):boolean {
   return refusalLead.test(normalize(part)) && !/^(?:مش عارف|مش فاهم|مش متاكد|مش قادر)/.test(normalize(part))
 }
+// Public navigation during an AI outage is accepted only for a clear,
+// positive, single own-service request (من مشرفي؟، كيف أحضر محاضرتي؟).
+// Anything else — other-person (مشرف أختي، محاضر زميلتي، مشرف صديقي،
+// مشرف ابني), mixed own/other, compound, or ambiguous wording — fails
+// this positive gate and gets no access condition or target, instead of
+// chasing an endless list of relative names. Matched on normalized
+// text so hamza/diacritic/ة spellings cannot slip past.
+const clearOwnServiceNavigation = /^(?:(?:مرحبا|اهلا|سلام|لو سمحت|من فضلك|عفوا|شكرا|تمام)[،,\s]+)?(?:(?:مين|من|شو اسم|ايش اسم|ما اسم|كيف (?:اسال|اتواصل مع|احكي مع|اراسل|اكلم|احضر|اوصل الي|اوصل ل|اجد|الاقي|اعرف)|وين|اين|متي|امتي|ايمتي|بدي اعرف|اريد اعرف|حابب اعرف|حاب اعرف|عايز اعرف|بدي اسال|اريد اسال)\s+(?:هو\s+|هي\s+)?(?:مشرفي|مشرفتي|محاضرتي)|(?:مشرفي|مشرفتي|محاضرتي)(?:\s+(?:مين|من|متي|امتي|وين|اين))?|كيف تعمل المحاضرات)(?:\s+(?:في البرنامج|بالبرنامج|في الدفعه|بالدفعه|في الدوره|بالدوره))?\s*[؟?!.]*$/
+export function campusIsClearOwnServiceNavigationQuestion(question:string):boolean {
+  return clearOwnServiceNavigation.test(normalize(question).replace(/ى/g,'ي').replace(/ئ/g,'ي'))
+}
 const personal = /تبعي|بتاعي|الخاص بي|فتحتها|فتحت هال|رفعتها|قدمتها|المرفوع/
 const anaphora = /^(?:و?طيب )?(?:(?:شو|ايش|ايه) صار (?:فيها|فيه|عليها|عليه)|(?:وين|اين|فين) وصل(?:ت)?)[ ؟?!.]*$/
 // A quantity without a subject is not authority to choose a record.

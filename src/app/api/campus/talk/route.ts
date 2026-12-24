@@ -11,7 +11,7 @@ import {answerCampusQuestion} from '@/lib/campus-talk'
 import { campusSupportTarget, campusSupportAggregateKind } from '@/lib/campus-support-target'
 import { privateCampusProgramConflict, publicGrantProgramTargets } from '@/lib/campus-program-targets'
 import { passwordRecoverySteps, registrationStepsFor } from '@/lib/campus-procedures'
-import { campusIsRefusal, campusRequestParts, campusRequestPlan, isCampusReferenceOnly, isUnscopedCampusRemainder } from '@/lib/campus-request-plan'
+import { campusIsClearOwnServiceNavigationQuestion, campusIsRefusal, campusRequestParts, campusRequestPlan, isCampusReferenceOnly, isUnscopedCampusRemainder } from '@/lib/campus-request-plan'
 import { projectCampusLanguage } from '@/lib/campus-semantic-language'
 import { isCampusReplyOutcome, type CampusReplyOutcome } from '@/lib/campus-dialogue-contract'
 import { campusCohortLaunchFact } from '@/lib/campus-cohort-launch'
@@ -107,11 +107,11 @@ export async function POST(request: NextRequest) {
     // Public access conditions are navigation, not a record read. Keep
     // them available to a guest when understanding is unavailable, but
     // never derive them for an authenticated/staff session.
-    // A refused or other-person question must not receive the public
-    // access condition or service-desk navigation for that service.
+    // Only a clear, positive, single own-service request receives the
+    // public access condition and service-desk navigation; refused,
+    // other-person, mixed, compound, or ambiguous wording gets none.
     const publicAccessSuppressed=campusIsRefusal(query.question)||
-      /(?:مشرف|محاضر)(?:ي|تي)?\s+(?:ولا|أو|او)\s+(?:مشرف|محاضر)\s+(?:غيري|غيره|أخوي|اخوي|زميلي|طالب)/.test(query.question)||
-      /(?:مشرف|محاضر)\s+(?:غيري|غيره|أخوي|اخوي|زميلي|طالب آخر|شخص آخر)/.test(query.question)
+      !campusIsClearOwnServiceNavigationQuestion(query.question)
     const publicAccessReply=!publicAccessSuppressed&&['GUEST','VISITOR','UNVERIFIED'].includes(sessionRole)
       ? answerCampusQuestion(query,{role:sessionRole,name:null,programs:[],cards:[]}) : null
     const publicAccessCondition=publicAccessReply&&'publicAccessCondition' in publicAccessReply&&
