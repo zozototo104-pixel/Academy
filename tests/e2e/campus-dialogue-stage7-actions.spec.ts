@@ -388,3 +388,79 @@ test('strict scope lock: waiting programme A never falls back to active B; forei
   })
   expect([403, 404]).toContain(apiReopenRes.status())
 })
+
+test('Stage 8 browser proof: lost network response after ReopenAppeal save reconciles official PG state with zero duplicates', async ({ page, baseURL }) => {
+  await prisma.reopenAppeal.deleteMany({ where: { userId: student1.id, unitId: unit1 } })
+  await setSessionCookie(page, baseURL, rawToken1)
+
+  let droppedOnce = false
+  await page.route('**/api/reopen-appeals', async route => {
+    if (route.request().method() === 'POST' && !droppedOnce) {
+      droppedOnce = true
+      const serverResponse = await route.fetch()
+      expect(serverResponse.ok()).toBe(true)
+      await route.abort('connectionreset')
+      return
+    }
+    await route.continue()
+  })
+
+  await page.goto(`/campus/work/${progB}/exams`, { waitUntil: 'domcontentloaded' })
+  await page.getByText('اختبارات الوحدات والتماس إعادة الفتح').click()
+  await page.getByRole('button', { name: 'التماس إعادة فتح الامتحان' }).click()
+  await page.locator('textarea').fill('انقطع الاتصال بعد الحفظ الرسمي وأريد التأكد من عدم التكرار.')
+  await page.getByRole('button', { name: 'تقديم الالتماس' }).click()
+
+  await expect(page.getByText(/التماس إعادة فتحك قيد البتّ/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'تقديم الالتماس' })).toHaveCount(0)
+  expect(await prisma.reopenAppeal.count({ where: { userId: student1.id, unitId: unit1, status: 'PENDING' } })).toBe(1)
+})
+
+test('Stage 8 browser proof: suggested question shortcut and manual typing both enter the exact same /api/campus/talk path', async ({ page, baseURL }) => {
+  await setSessionCookie(page, baseURL, rawToken1)
+  const seenTalkBodies: Array<{ desk?: string; question?: string; conversationId?: string }> = []
+  await page.route('**/api/campus/talk', async route => {
+    const body = route.request().postDataJSON() as { desk?: string; question?: string; conversationId?: string }
+    seenTalkBodies.push(body)
+    await route.fulfill({
+      json: {
+        desk: body.desk ?? 'reception',
+        intent: 'unknown',
+        source: 'ai',
+        outcome: 'answer',
+        answer: 'رد تجريبي موحد لمسار الذكاء: ' + (body.question ?? ''),
+        actions: [],
+      },
+    })
+  })
+
+  await page.goto('/campus#desk=reception', { waitUntil: 'domcontentloaded' })
+  const manualInput = page.getByLabel('سؤال للدليل')
+  await expect(manualInput).toBeVisible()
+
+  // 1. Click a suggested ready-question shortcut button (in options/shortcuts or visible suggestions)
+  const optionsTab = page.getByRole('tab', { name: /خيارات|أسئلة|الخدمات/ }).first()
+  if (await optionsTab.isVisible().catch(() => false)) {
+    await optionsTab.click()
+  }
+  const shortcutBtn = page.locator('button').filter({ hasText: /؟$/ }).first()
+  await expect(shortcutBtn).toBeVisible()
+  const shortcutText = (await shortcutBtn.textContent())?.trim() ?? ''
+  await shortcutBtn.click()
+  await expect(page.getByText('رد تجريبي موحد لمسار الذكاء: ' + shortcutText)).toBeVisible()
+
+  // 2. Type a brand-new manual question in the same desk
+  const customQuestion = 'شو وضع خطتي هالفصل بدون ما أفتح قوائم قديمة؟'
+  await manualInput.fill(customQuestion)
+  await manualInput.press('Enter')
+  await expect(page.getByText('رد تجريبي موحد لمسار الذكاء: ' + customQuestion)).toBeVisible()
+
+  expect(seenTalkBodies.length).toBe(2)
+  expect(seenTalkBodies[0]?.desk).toBe('reception')
+  expect(seenTalkBodies[1]?.desk).toBe('reception')
+  expect(seenTalkBodies[0]?.question).toBe(shortcutText)
+  expect(seenTalkBodies[1]?.question).toBe(customQuestion)
+  expect(typeof seenTalkBodies[0]?.conversationId).toBe('string')
+  expect(seenTalkBodies[1]?.conversationId).toBe(seenTalkBodies[0]?.conversationId)
+})
+

@@ -145,6 +145,24 @@ export function ReopenAppeal({
       setReason('')
       toast({ title: 'وصل التماسك إلى الإدارة', description: 'سيصلك القرار هنا وفي إشعاراتك.' })
     } catch (error: any) {
+      // If the response was lost after the server persisted the appeal,
+      // reconcile against the official GET record instead of inviting a duplicate submit.
+      if (userId) {
+        pendingReads.delete(userId)
+        try {
+          const refreshed = await loadMyAppeals(userId)
+          setSnapshot({ userId, appeals: refreshed })
+          window.dispatchEvent(new Event('aact-reopen-appeals-updated'))
+          if (refreshed.some((a) => matches(a) && (a.status === 'PENDING' || a.status === 'APPROVED'))) {
+            setFormOpen(false)
+            setReason('')
+            toast({ title: 'التماسك محفوظ في السجل الرسمي', description: 'تبيّن بعد التحقق من السجل أن الالتماس مسجل بالفعل؛ لم يُكرَّر الإرسال.' })
+            return
+          }
+        } catch {
+          // Keep original error toast if official verification is also unreachable.
+        }
+      }
       toast({ title: 'تعذر تقديم الالتماس', description: String(error?.message || error), variant: 'destructive' })
     } finally {
       setBusy(false)

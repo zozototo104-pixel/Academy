@@ -100,3 +100,14 @@ export async function readCampusSupervisionFacts(programId?: string,boundScope?:
     return { status: 'unavailable' }
   }
 }
+
+export async function verifyCampusSupervisionFacts(
+  snapshot: string,
+  programId?: string,
+  boundScope?: CampusBoundScope,
+): Promise<'ok' | 'denied' | 'changed' | 'unavailable'> {
+  const fresh = await readCampusSupervisionFacts(programId, boundScope)
+  if (fresh.status === 'not_accessible') return 'denied'
+  if (fresh.status !== 'ok') return 'unavailable'
+  return JSON.stringify(fresh.supervision) === snapshot ? 'ok' : 'changed'
+}

@@ -61,15 +61,20 @@ export function StudentGradeAppeals({ programId }: { programId: string }) {
   const [busy, setBusy] = useState(false)
   const generation = useRef({ sequence: 0 })
   const { toast } = useToast()
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<GradeAppealAttempt[] | null> => {
     const seq = ++generation.current.sequence
     setLoading(true)
     setError(null)
     try {
       const data = await api<{ attempts: GradeAppealAttempt[] }>(`/api/program-exam/appeal?programId=${encodeURIComponent(programId)}`)
-      if (seq === generation.current.sequence) setRows(data.attempts)
+      if (seq === generation.current.sequence) {
+        setRows(data.attempts)
+        return data.attempts
+      }
+      return null
     } catch (e: any) {
       if (seq === generation.current.sequence) setError(e.message || 'تعذر تحميل نتائج الامتحانات')
+      return null
     } finally {
       if (seq === generation.current.sequence) setLoading(false)
     }
@@ -98,8 +103,15 @@ export function StudentGradeAppeals({ programId }: { programId: string }) {
       await load()
     } catch (e: any) {
       if (seq === generation.current.sequence) {
-        toast({ title: 'تعذر إرسال الاعتراض', description: e.message, variant: 'destructive' })
-        await load()
+        const refreshed = await load()
+        const saved = refreshed?.some(item => item.id === row.id && item.kind === row.kind && (item.status === 'PENDING' || item.status === 'REVIEWED'))
+        if (saved) {
+          setSelected(null)
+          setReason('')
+          toast({ title: 'طلب مراجعة الدرجة محفوظ في السجل الرسمي', description: 'تبيّن بعد التحقق من السجل أن الاعتراض مسجل بالفعل؛ لم يُكرَّر الإرسال.' })
+        } else {
+          toast({ title: 'تعذر إرسال الاعتراض', description: e.message, variant: 'destructive' })
+        }
       }
     } finally {
       setBusy(false)

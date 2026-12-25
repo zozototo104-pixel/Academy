@@ -630,6 +630,10 @@ export async function POST(request: NextRequest) {
       scholarshipSnapshot?:string
       scholarshipIncludeCoverage?:boolean
       thesisSnapshot?:string
+      supervisionSnapshot?:string
+      studySnapshot?:string
+      studyIncludeUnits?:boolean
+      assignmentSnapshot?:string
     }
     const readEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
     function officialToolReader(args:{
@@ -864,9 +868,12 @@ export async function POST(request: NextRequest) {
                   ...(catalogCategories.length ? { focusCategories: catalogCategories } : {}) })), plan))
         : []
       const assignmentFacts = wantsAssignments
-        ? await readCampusFactSection('assignments', async () => assignmentFactsToTypedFacts(
-            await import('@/lib/campus-assignment-facts')
-              .then(m => m.readCampusAssignmentFacts(query.programId,boundScope)), plan))
+        ? await readCampusFactSection('assignments', async () => {
+            const read = await import('@/lib/campus-assignment-facts')
+              .then(m => m.readCampusAssignmentFacts(query.programId,boundScope))
+            if (read.status === 'ok') effects.assignmentSnapshot = JSON.stringify(read.assignments)
+            return assignmentFactsToTypedFacts(read, plan)
+          })
         : []
       const certificateFacts = wantsCertificates
         ? await readCampusFactSection('certificates', async () => {
@@ -886,15 +893,22 @@ export async function POST(request: NextRequest) {
       // replace only the old installment adapter lines, so a
       // compound invoice question keeps its invoice facts.
       const studyFacts = wantsStudy
-        ? await readCampusFactSection('study', async () => studyFactsToTypedFacts(
-            await import('@/lib/campus-study-facts')
-              .then(m => m.readCampusStudyFacts(query.programId,
-                plan.tools.some(tool => tool.name === 'program.units'),boundScope)),
-            plan,
-            academicParameters?.service === 'program.units'
-              ? { semester: academicParameters.semester, status: academicParameters.status }
-              : undefined,
-          ))
+        ? await readCampusFactSection('study', async () => {
+            const includeUnits = plan.tools.some(tool => tool.name === 'program.units')
+            const read = await import('@/lib/campus-study-facts')
+              .then(m => m.readCampusStudyFacts(query.programId, includeUnits, boundScope))
+            if (read.status === 'ok') {
+              effects.studySnapshot = JSON.stringify(read.programs)
+              effects.studyIncludeUnits = includeUnits
+            }
+            return studyFactsToTypedFacts(
+              read,
+              plan,
+              academicParameters?.service === 'program.units'
+                ? { semester: academicParameters.semester, status: academicParameters.status }
+                : undefined,
+            )
+          })
         : []
       const installmentRead = wantsInstallments&&financeFocus!=='plan'
         ? await safeCampusSourceResult(() => import('@/lib/campus-installment-facts')
@@ -989,9 +1003,12 @@ export async function POST(request: NextRequest) {
           ? []
           : financeFacts
       const supervisionFacts = wantsSupervision
-        ? await readCampusFactSection('supervision', async () => supervisionFactsToTypedFacts(
-            await import('@/lib/campus-supervision-facts')
-              .then(m => m.readCampusSupervisionFacts(query.programId,boundScope)), plan))
+        ? await readCampusFactSection('supervision', async () => {
+            const read = await import('@/lib/campus-supervision-facts')
+              .then(m => m.readCampusSupervisionFacts(query.programId,boundScope))
+            if (read.status === 'ok') effects.supervisionSnapshot = JSON.stringify(read.supervision)
+            return supervisionFactsToTypedFacts(read, plan)
+          })
         : []
       const lectureFacts = wantsLectures
         ? await readCampusFactSection('lectures', async () => {
@@ -1574,6 +1591,27 @@ export async function POST(request: NextRequest) {
             const mod=await import('@/lib/campus-library-facts')
             return typeof mod.verifyCampusLibraryRead==='function'?mod.verifyCampusLibraryRead(snapshot,libraryQuery,scope):'ok'
           },{denied:'لم تعد صلاحية قراءة المكتبة متاحة في الجلسة الحالية.',changed:'تغيّرت صلاحية نشر المادة أو محتواها بعد قراءتها؛ أعد السؤال لأتحقق من المنشور الحالي.',unavailable:'تعذّر التحقق من صلاحية نشر المادة الآن؛ أعد السؤال.'}))
+        }
+        if(exactOutcome==='answer'&&invocation.tool.name==='supervisor.notes'&&localEffects.supervisionSnapshot){
+          const snapshot=localEffects.supervisionSnapshot
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
+            const mod=await import('@/lib/campus-supervision-facts')
+            return typeof mod.verifyCampusSupervisionFacts==='function'?mod.verifyCampusSupervisionFacts(snapshot,localQuery.programId,scope):'ok'
+          },{denied:'لم تعد صلاحية بيانات الإشراف متاحة.',changed:'تغيّر المشرف أو حالة الإشراف بعد القراءة؛ أعد السؤال لأقرأ السجل المحدث.',unavailable:'تعذّر التحقق من بيانات الإشراف الآن؛ أعد السؤال.'}))
+        }
+        if(exactOutcome==='answer'&&(invocation.tool.name==='program.progress'||invocation.tool.name==='program.units')&&localEffects.studySnapshot){
+          const snapshot=localEffects.studySnapshot,includeUnits=localEffects.studyIncludeUnits===true
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
+            const mod=await import('@/lib/campus-study-facts')
+            return typeof mod.verifyCampusStudyFacts==='function'?mod.verifyCampusStudyFacts(snapshot,localQuery.programId,includeUnits,scope):'ok'
+          },{denied:'لم تعد صلاحية سجل الدراسة متاحة في هذه الجلسة.',changed:'تغيّرت حالة الانتساب أو التقدم الدراسي بعد القراءة؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من سجل الدراسة الآن؛ أعد السؤال.'}))
+        }
+        if(exactOutcome==='answer'&&invocation.tool.name==='assignments.list'&&localEffects.assignmentSnapshot){
+          const snapshot=localEffects.assignmentSnapshot
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
+            const mod=await import('@/lib/campus-assignment-facts')
+            return typeof mod.verifyCampusAssignmentFacts==='function'?mod.verifyCampusAssignmentFacts(snapshot,localQuery.programId,scope):'ok'
+          },{denied:'لم تعد صلاحية قائمة الواجبات متاحة.',changed:'تغيّرت حالة الانتساب أو الواجبات بعد القراءة؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من قائمة الواجبات الآن؛ أعد السؤال.'}))
         }
         // Service navigation belongs to this successful source only.
         // Account-level finance/tracking doors do not execute anything.

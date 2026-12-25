@@ -116,3 +116,15 @@ export async function readCampusStudyFacts(
     return { status: 'unavailable' }
   }
 }
+
+export async function verifyCampusStudyFacts(
+  snapshot: string,
+  programId?: string,
+  includeUnits = false,
+  boundScope?: CampusBoundScope,
+): Promise<'ok' | 'denied' | 'changed' | 'unavailable'> {
+  const fresh = await readCampusStudyFacts(programId, includeUnits, boundScope)
+  if (fresh.status === 'not_accessible') return 'denied'
+  if (fresh.status !== 'ok') return 'unavailable'
+  return JSON.stringify(fresh.programs) === snapshot ? 'ok' : 'changed'
+}

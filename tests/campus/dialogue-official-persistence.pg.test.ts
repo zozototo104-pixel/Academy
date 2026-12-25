@@ -795,6 +795,23 @@ needed('Stage 8 PostgreSQL: mid-flight admission change and library withdrawal b
     } finally {
       await db.admissionApplication.update({ where: { id: admissionSingleId }, data: { status: beforeAdm.status } })
     }
+
+    // 4. Suspending an active enrollment mid-flight (during phrasing) blocks stale study progress before delivery.
+    try {
+      const staleStudy = await askCampus(
+        singleStudent,
+        'قديش وصلت بالتقدم في برنامجي؟',
+        { scope: 'programme', service: 'program.progress', parameters: { programmeRef: 'only' } },
+        'academic-supervisor',
+        async () => {
+          await db.enrollment.update({ where: { id: enrollment1Id }, data: { status: 'SUSPENDED' } })
+        },
+      )
+      expect(staleStudy.body.outcome, JSON.stringify(staleStudy.body)).toBe('denied')
+      expect(staleStudy.body.answer).not.toContain('برنامج التدريب الإداري')
+    } finally {
+      await db.enrollment.update({ where: { id: enrollment1Id }, data: { status: 'ACTIVE' } })
+    }
   } finally {
     await db.setting.deleteMany({ where: { key: unitKey } })
     await db.unit.update({
