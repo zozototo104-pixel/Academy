@@ -243,6 +243,8 @@ describe('Stage 8 — Source integrity, explicit references, keyword-gate remova
         const makeUnitEdition = () => textEdition({ title: 'الوحدة الثالثة', summary: unitSummary, content: '[]', objectives: null })
         const emptyBodyEdition = textEdition({ title: 'وحدة بدون محتوى', summary: '', content: '[]', objectives: null })
         const staleUnitEdition = textEdition({ title: 'وحدة قديمة', summary: 'نسخة أصلية', content: '[]', objectives: null })
+        const shared = { title: 'مقدمة عامة', summary: 'تساعد الحوكمة في تنظيم أعمال المنشأة ومراجعة قراراتها.', content: '[]', objectives: null }
+        const members = { title: 'حوكمة الموارد', summary: 'حوكمة الموارد تتضمن إدارة الموارد وتخصيصها.', content: '[]', objectives: null }
 
         mock.module('@/lib/campus-access', () => ({
           accessUser: async () => ({ id: 'u1', email: 'u1@test.local', role: 'STUDENT', status: 'ACTIVE', emailVerifiedAt: new Date() }),
@@ -264,6 +266,8 @@ describe('Stage 8 — Source integrity, explicit references, keyword-gate remova
                 ...(unitFlagMode !== 'private' ? [{ key: materialKey('unit', 'u-swot'), value: unitFlagMode + ':' + makeUnitEdition() }] : []),
                 { key: materialKey('unit', 'u-empty'), value: 'read:' + emptyBodyEdition },
                 { key: materialKey('unit', 'u-stale'), value: 'read:' + staleUnitEdition },
+                { key: materialKey('unit', 'u-shared'), value: 'read:' + textEdition(shared) },
+                { key: materialKey('unit', 'u-members'), value: 'members:' + textEdition(members) },
               ],
             },
             book: { findMany: async () => [] },
@@ -274,13 +278,17 @@ describe('Stage 8 — Source integrity, explicit references, keyword-gate remova
                   { id: 'u-swot', programId: 'p1', title: 'الوحدة الثالثة', semester: 1, summary: unitSummary, content: '[]', objectives: null, program: { titleAr: 'إدارة المشاريع' } },
                   { id: 'u-empty', programId: 'p1', title: 'وحدة بدون محتوى', semester: 1, summary: '', content: '[]', objectives: null, program: { titleAr: 'إدارة المشاريع' } },
                   { id: 'u-stale', programId: 'p1', title: 'وحدة قديمة', semester: 1, summary: 'تحتوي مصفوفة SWOT بعد التعديل غير المرخص', content: '[]', objectives: null, program: { titleAr: 'إدارة المشاريع' } },
+                  { id: 'u-shared', programId: 'p1', semester: 1, ...shared, program: { titleAr: 'إدارة المشاريع' } },
+                  { id: 'u-members', programId: 'p1', semester: 1, ...members, program: { titleAr: 'إدارة المشاريع' } },
                 ]
                 if (!args.select?.title) return all.map(u => ({ id: u.id, programId: u.programId }))
                 const ids = args.where?.id?.in ?? all.map(u => u.id)
                 let rows = all.filter(u => ids.includes(u.id))
                 if (args.where?.OR) {
-                  const s = JSON.stringify(args.where.OR)
-                  rows = rows.filter(u => s.includes(u.title) || (u.title.includes('بدون') && s.includes('بدون')))
+                  rows = rows.filter(u => args.where.OR.some(filter => {
+                    const term = filter.title?.contains ?? filter.program?.titleAr?.contains
+                    return term && (filter.title ? u.title : u.program.titleAr).toLowerCase().includes(term.toLowerCase())
+                  }))
                 }
                 if (args.select?.content) {
                   textReads++
@@ -312,6 +320,23 @@ describe('Stage 8 — Source integrity, explicit references, keyword-gate remova
         textReads = 0
         assert.deepEqual(await readCampusLibraryFacts({ query: 'مصفوفة SWOT', kind: 'unit', mode: 'search' }), { status: 'not_accessible' })
         changeBodyAfterSearch = false
+
+        // Shared words do not establish support for a distinct multiword
+        // concept. And an explicit inaccessible title must not start a
+        // fallback scan of other bodies, even if those bodies are public.
+        paid = false
+        const weakMatch = await readCampusLibraryFacts({ query: 'مصفوفة الحوكمة', kind: 'unit', mode: 'explain' })
+        assert.equal(weakMatch.status, 'ok')
+        assert.equal(weakMatch.items.length, 0)
+        textReads = 0
+        const blockedTitle = await readCampusLibraryFacts({ query: 'حوكمة الموارد', kind: 'unit', mode: 'explain' })
+        assert.equal(blockedTitle.status, 'ok')
+        assert.equal(blockedTitle.items.length, 1)
+        assert.equal(blockedTitle.items[0].title, members.title)
+        assert.equal(blockedTitle.items[0].readable, false)
+        assert.equal(blockedTitle.items[0].excerpts, undefined)
+        assert.equal(textReads, 0, 'exact restricted title does not authorize reading unrelated bodies')
+        paid = true
 
         // 2. Empty-body unit matching by title must NOT fabricate an excerpt from its bare title.
         const emptyRead = await readCampusLibraryFacts({ query: 'بدون محتوى', kind: 'unit', mode: 'explain' })

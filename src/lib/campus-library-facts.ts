@@ -2,7 +2,6 @@ import { campusBoundActorMatches, type CampusBoundScope } from '@/lib/campus-rea
 import { accessUser, allowed, libraryAllowedForUser } from '@/lib/campus-access'
 import { materialKey, modeOf, rights, textEdition } from '@/lib/campus-materials'
 import { books, guides, sections, units } from '@/lib/campus-publications'
-import { excerpts } from '@/lib/campus-reader'
 import { db } from '@/lib/db'
 import { isVerifiedStudent } from '@/lib/student-record-ownership'
 import { COMPREHENSIVE_SUBMISSION_GRACE_MS } from './comprehensive-exam-clock'
@@ -118,13 +117,58 @@ async function loadPermittedIds(kind: CampusLibraryKind): Promise<Map<string, st
   return permissions
 }
 
+// Compare concepts by normalized complete words, not substrings or a
+// single shared word. The model supplies the topic; the official text
+// must contain all its meaningful terms in one bounded excerpt. Arabic
+// definite articles/attached prepositions are spelling variants, not
+// evidence of an unrelated concept.
+function conceptWord(word: string): string {
+  return normalizeStopword(word).replace(/ى/g, 'ي').replace(/^(?:[وبفل])?ال(?=.{3})/u, '')
+}
+function conceptTerms(query: string): string[] {
+  return [...new Set(extractLibrarySearchTerms(query).map(conceptWord).filter(Boolean))]
+}
+function exactLibraryTitle(query: string, title: string): boolean {
+  const asked = conceptTerms(query), named = conceptTerms(title)
+  return asked.length > 0 && asked.length === named.length && asked.every((term, index) => term === named[index])
+}
 function buildSafeExcerpts(rawSections: string[], query: string): string[] {
-  if (!query || !rawSections.length) return []
-  const pages = rawSections.map((text, index) => ({ page: index + 1, text }))
-  return excerpts(pages, query)
-    .slice(0, MAX_EXCERPTS_PER_ITEM)
-    .map((hit) => hit.text.trim().slice(0, MAX_EXCERPT_CHARS))
-    .filter(Boolean)
+  const terms = conceptTerms(query)
+  if (!terms.length || !rawSections.length) return []
+  const wanted = new Set(terms)
+  const results: string[] = []
+  for (const text of rawSections) {
+    if (results.length >= MAX_EXCERPTS_PER_ITEM) break
+    const words = [...text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)]
+    // A bare topic/heading is not evidence for explaining the topic.
+    if (!words.some(word => !wanted.has(conceptWord(word[0])) && conceptWord(word[0]).length >= 2)) continue
+    const matching = words.flatMap(word => {
+      const term = conceptWord(word[0])
+      return wanted.has(term) ? [{ term, start: word.index, end: word.index + word[0].length }] : []
+    })
+    const counts = new Map<string, number>()
+    let left = 0, best: { start: number; end: number } | undefined
+    for (let right = 0; right < matching.length; right++) {
+      const match = matching[right]
+      counts.set(match.term, (counts.get(match.term) ?? 0) + 1)
+      while (left <= right && counts.size === wanted.size) {
+        const first = matching[left]
+        const length = match.end - first.start
+        if (length <= MAX_EXCERPT_CHARS && (!best || length < best.end - best.start))
+          best = { start: first.start, end: match.end }
+        const count = counts.get(first.term)!
+        if (count === 1) counts.delete(first.term)
+        else counts.set(first.term, count - 1)
+        left++
+      }
+    }
+    if (!best) continue
+    const padding = Math.floor((MAX_EXCERPT_CHARS - (best.end - best.start)) / 2)
+    const start = Math.max(0, best.start - padding)
+    const excerpt = text.slice(start, start + MAX_EXCERPT_CHARS).trim()
+    if (excerpt && !results.includes(excerpt)) results.push(excerpt)
+  }
+  return results
 }
 
 // Official comprehensive window: terms frozen in the attempt snapshot at
@@ -476,7 +520,9 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
         // already permitted to read AND whose current text matches the signed
         // publication edition. Never put body columns in a pre-edition WHERE
         // clause (that would act as an oracle on stale or restricted units).
-        if (searchTerms.length && rows.length < remaining && query && (mode === 'explain' || !rows.length)) {
+        const blockedExactTitle = visibleRows.some(row => exactLibraryTitle(query, row.title) &&
+          !rights(permissions.get(materialKey('unit', row.id)), paid).readable)
+        if (!blockedExactTitle && searchTerms.length && rows.length < remaining && query && (mode === 'explain' || !rows.length)) {
           const seenUnitIds = new Set(rows.map((r) => r.id))
           const readableIds = permittedIds.filter((id) => {
             if (seenUnitIds.has(id)) return false
@@ -617,7 +663,9 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
           }
           addItem(kind, row.id, flag, item, Boolean(editionAuthorized))
         }
-        if (searchTerms.length && rows.length < remaining && query && (mode === 'explain' || !rows.length)) {
+        const blockedExactTitle = visibleRows.some(row => exactLibraryTitle(query, row.title) &&
+          !rights(permissions.get(materialKey('guide', row.id)), paid).readable)
+        if (!blockedExactTitle && searchTerms.length && rows.length < remaining && query && (mode === 'explain' || !rows.length)) {
           const seenGuideIds = new Set(rows.map((r) => r.id))
           const readableIds = permittedIds.filter((id) => {
             if (seenGuideIds.has(id)) return false
