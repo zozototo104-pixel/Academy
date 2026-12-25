@@ -182,7 +182,7 @@ function ReplySource({ reply }: { reply: ReplyText }) {
   if (outcome === "unavailable" && reply.outcome === "unavailable") return <p role="status" className="mb-1 text-xs text-amber-200">تعذّر إكمال الطلب الآن</p>;
   if (outcome !== "answer" && !retry) return null;
   if (outcome === "answer" && reply.source === "records") return <p className="mb-1 text-xs text-teal-200">من سجل الأكاديمية</p>;
-  const failure = { provider_error: "المزوّد رفض أو لم يرد", provider_timeout: "مهلة المزوّد", token_rejected: "رفض رموز الحقائق", invention_rejected: "رفض صياغة غير موثقة", campus_deadline: "انتهت مهلة المقر" }[reply.failureReason || ""];
+  const failure = { provider_error: "المزوّد رفض أو لم يرد", provider_timeout: "مهلة المزوّد", provider_rate_limited: "حد معدل المزوّد", provider_quota: "نفاد حصة المزوّد", provider_unavailable: "تعطل المزوّد", token_rejected: "رفض رموز الحقائق", invention_rejected: "رفض صياغة غير موثقة", campus_deadline: "انتهت مهلة المقر" }[reply.failureReason || ""];
   return reply.source ? <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "تعذّر صياغة الذكاء الآن" + (failure ? " — " + failure : "")}</div> : null;
 }
 function ReplyBody({ reply, renderAction }: { reply: ReplyText; renderAction?: (href: string, label: string) => ReactNode }) {
@@ -295,6 +295,23 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
   const activeTurn = useRef<HTMLDivElement>(null);
   const completed = useRef(false);
   const request = useRef<AbortController | null>(null);
+  const scopeKey = JSON.stringify([desk, program?.id ?? "", data.role ?? "", data.name ?? ""]);
+  const previousScopeKey = useRef(scopeKey);
+  useEffect(() => {
+    if (previousScopeKey.current === scopeKey) return;
+    previousScopeKey.current = scopeKey;
+    const current = request.current;
+    request.current = null;
+    current?.abort();
+    reference.current = null;
+    followUp.current = { topics: [], ambiguous: false };
+    completed.current = false;
+    setPending(false);
+    setReply(undefined);
+    setSubmitted("");
+    setRetryQuestion("");
+    setHistory([]);
+  }, [scopeKey]);
   useEffect(() => () => {
     const current = request.current;
     request.current = null;

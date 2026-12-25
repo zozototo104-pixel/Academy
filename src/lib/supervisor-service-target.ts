@@ -27,9 +27,12 @@ const normalize = (text: string) => text.normalize('NFKC').replace(/[أإآٱ]/g
  * A partial name, duplicate name/programme, or conflicting references fail closed. */
 export function exactSupervisorTarget(question: string, candidates: readonly SupervisorTargetCandidate[], programId?: string): SupervisorTargetCandidate | null {
   const text = ' ' + normalize(question) + ' '
+  const explicitCodes = [...question.normalize('NFKC').matchAll(/\b(?:AACT|ADM|APP)-[A-Z0-9][A-Z0-9_-]{2,36}\b/gi)]
+    .map(m => normalize(m[0]))
   const hits = candidates.filter(row => !programId || row.programId === programId).filter(row => {
     const name = normalize(row.fullName), ref = normalize(row.reference)
     const mentions=(value:string)=>text.includes(' '+value+' ')||text.includes(' و'+value+' ')
+    if (explicitCodes.length && !explicitCodes.includes(ref)) return false
     return (name.split(' ').length >= 2 && mentions(name)) || (ref.length >= 3 && mentions(ref))
   })
   const unique = [...new Map(hits.map(row => [JSON.stringify([row.studentId,row.programId,row.admissionId]),row])).values()]

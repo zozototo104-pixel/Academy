@@ -120,3 +120,19 @@ export async function readCampusMeetingFacts(programId?: string, kind: CampusMee
     return { status: 'unavailable' }
   }
 }
+
+export async function verifyCampusMeetingFacts(
+  snapshot: string,
+  programId?: string,
+  kind: CampusMeetingKind = 'all',
+  boundScope?: CampusBoundScope,
+): Promise<'ok' | 'denied' | 'changed' | 'unavailable'> {
+  const fresh = await readCampusMeetingFacts(programId, kind, boundScope)
+  if (fresh.status === 'not_accessible') return 'denied'
+  if (fresh.status !== 'ok') return 'unavailable'
+  const current = JSON.stringify({
+    personal: fresh.personal?.meetings ?? null,
+    advisor: fresh.advisor?.appointments ?? null,
+  })
+  return current === snapshot ? 'ok' : 'changed'
+}

@@ -18,6 +18,7 @@ type ApplicationDocuments =
   | { state: 'NOT_APPLICABLE' } | { state: 'UNAVAILABLE' }
   | { state: 'VERIFIED'; missing: AdmissionDocumentOption[]; replacements: AdmissionDocumentOption[] }
 type AdmissionFact = Readonly<{
+  reference?: string | null
   programId: string | null; programTitle: string; status: string
   studyMode: StudentStudyMode | null; documents: ApplicationDocuments
 }>
@@ -70,7 +71,7 @@ export async function readCampusAdmissionFacts(programId?: string, boundScope?:C
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: LIMIT + 1,
       select: {
-        id: true, programId: true, program: true, status: true, studyModeChoice: true,
+        id: true, reference: true, programId: true, program: true, status: true, studyModeChoice: true,
         programRef: { select: { slug: true, category: true, admissionRules: true } },
         files: { select: { docType: true } },
       },
@@ -86,6 +87,7 @@ export async function readCampusAdmissionFacts(programId?: string, boundScope?:C
     return {
       status: 'ok', scope: programId ? 'program' : 'account', truncated: records.length > LIMIT,
       applications: visible.map(record => ({
+        ...(record.reference ? { reference: record.reference } : {}),
         programId: record.programId, programTitle: record.program,
         status: knownApplicationStatuses.has(record.status) ? record.status : 'OTHER',
         studyMode: record.programRef && isStudyAdmission(record) ? parseStudentStudyMode(record.studyModeChoice) : null,
@@ -95,4 +97,15 @@ export async function readCampusAdmissionFacts(programId?: string, boundScope?:C
   } catch {
     return { status: 'unavailable' }
   }
+}
+
+export async function verifyCampusAdmissionFacts(
+  snapshot: string,
+  programId?: string,
+  boundScope?: CampusBoundScope,
+): Promise<'ok' | 'denied' | 'changed' | 'unavailable'> {
+  const fresh = await readCampusAdmissionFacts(programId, boundScope)
+  if (fresh.status === 'not_accessible') return 'denied'
+  if (fresh.status !== 'ok') return 'unavailable'
+  return JSON.stringify(fresh.applications) === snapshot ? 'ok' : 'changed'
 }

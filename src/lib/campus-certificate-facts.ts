@@ -46,7 +46,11 @@ function ownCertificateWhere(userId: string, programId?: string): Prisma.Certifi
  * from a certificate number, similar title, name, or typed email. Ceremony
  * access/receipt and document download are separate official actions.
  */
-export async function readCampusCertificateFacts(programId?: string,boundScope?:CampusBoundScope): Promise<CampusCertificateRead> {
+export async function readCampusCertificateFacts(
+  programId?: string,
+  boundScope?: CampusBoundScope,
+  explicitSerials?: readonly string[],
+): Promise<CampusCertificateRead> {
   if (programId !== undefined && !/^[a-zA-Z0-9_-]{1,120}$/.test(programId)) return { status: 'not_accessible' }
   try {
     const user = await getCurrentUser()
@@ -55,6 +59,9 @@ export async function readCampusCertificateFacts(programId?: string,boundScope?:
     // Certificates have their own official ownership projection; an
     // admission email change must not erase a directly owned certificate.
     if(boundScope&&boundScope.certificateIds===undefined)return {status:'unavailable'}
+    const serialSet = explicitSerials?.length
+      ? new Set(explicitSerials.map(s => s.normalize('NFKC').trim().toUpperCase()))
+      : null
     const where = {...ownCertificateWhere(user.id, programId),...(boundScope?{id:{in:[...boundScope.certificateIds!]}}:{})}
     const records = await db.certificate.findMany({
       where, orderBy: [{ issuedAt: 'desc' }, { id: 'desc' }], take: LIMIT + 1,
@@ -72,6 +79,7 @@ export async function readCampusCertificateFacts(programId?: string,boundScope?:
     const certificates: CertificateFact[] = []
     for (const record of records.slice(0, LIMIT)) {
       if(boundScope&&!boundScope.certificateIds!.includes(record.id))continue
+      if(serialSet && (!record.serial || !serialSet.has(record.serial.normalize('NFKC').trim().toUpperCase()))) continue
       const a = record.admission?.programId, e = record.enrollment?.programId
       if (a && e && a !== e || programId && a!==programId && e!==programId) continue
       const researcher = record.academicResearcherProfile
@@ -94,4 +102,16 @@ export async function readCampusCertificateFacts(programId?: string,boundScope?:
   } catch {
     return { status: 'unavailable' }
   }
+}
+
+export async function verifyCampusCertificateFacts(
+  snapshot: string,
+  programId?: string,
+  boundScope?: CampusBoundScope,
+  explicitSerials?: readonly string[],
+): Promise<'ok' | 'denied' | 'changed' | 'unavailable'> {
+  const fresh = await readCampusCertificateFacts(programId, boundScope, explicitSerials)
+  if (fresh.status === 'not_accessible') return 'denied'
+  if (fresh.status !== 'ok') return 'unavailable'
+  return JSON.stringify(fresh.certificates) === snapshot ? 'ok' : 'changed'
 }

@@ -226,6 +226,36 @@ const normalized = (text: string) =>
     .replace(/\s+/g, ' ')
     .trim()
 
+// Same-turn anchoring that tolerates only orthographic drift (punctuation,
+// spacing, alef-maqsura/yaa, hamza-on-carrier and digit shapes). The text must
+// still occur in order inside the student's own sentence, so a model can never
+// introduce words or reorder clauses; a paraphrase still fails closed.
+const foldGlyph = (ch: string) => {
+  const map: Record<string, string> = { 'ى': 'ي', 'ئ': 'ي', 'ؤ': 'و', 'ء': '' }
+  const digit = '٠١٢٣٤٥٦٧٨٩'.indexOf(ch)
+  if (digit >= 0) return String(digit)
+  const folded = map[ch] ?? ch
+  return /[\p{L}\p{N}]/u.test(folded) ? folded.toLowerCase() : ''
+}
+export function locateDecisionSpan(question: string, needle: string, cursor: number): { start: number; end: number } | undefined {
+  if (needle.length < 2 && needle !== question) return undefined
+  const exact = question.indexOf(needle, cursor)
+  if (exact >= 0) return { start: exact, end: exact + needle.length }
+  const positions: number[] = []
+  let compact = ''
+  for (let i = cursor; i < question.length; i++) {
+    const glyph = foldGlyph(question[i])
+    if (!glyph) continue
+    for (const unit of glyph) { compact += unit; positions.push(i) }
+  }
+  let target = ''
+  for (const ch of needle) target += foldGlyph(ch)
+  if (target.length < 2) return undefined
+  const at = compact.indexOf(target)
+  if (at < 0) return undefined
+  return { start: positions[at], end: positions[at + target.length - 1] + 1 }
+}
+
 // Model-authored segmentation, not an intent regex. Exact substrings are
 // checked solely to keep every source operation tied to the current turn.
 // The existing planner continues to own scope resolution and registry tokens.
@@ -257,9 +287,9 @@ export function planCampusDialogueTools(
   let cursor = 0
   for (const [i, decision] of decisions.entries()) {
     const needle = decisions.length === 1 ? question : normalized(decision.text)
-    const start = needle ? question.indexOf(needle, cursor) : -1
-    if (start < 0) return undefined
-    const end = start + needle.length
+    const span = needle ? locateDecisionSpan(question, needle, cursor) : undefined
+    if (!span) return undefined
+    const { start, end } = span
     cursor = end
     const key = i + 1
     if (decision.action) {

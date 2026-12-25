@@ -403,23 +403,30 @@ export function planCampusOrderedRequest(
       return { index, state: 'clarify', operations: [] }
     }
     const scopeSymbols = projectCampusLanguage(text.operation).parts.flatMap(p => p.symbols)
+    const modelAdminField = semantic?.indexToolFields?.get(sourceIndex + ':admin.transactions') ?? semantic?.indexFields?.get(sourceIndex)
     const aggregateProgramSubject =
       context.role === 'ADMIN' &&
       tools.length === 1 &&
       tools[0].name === 'admin.transactions' &&
-      campusAdminCountFields(text.operation).length === 1 &&
-      campusAdminCountFields(text.operation)[0] === 'openPrograms' &&
-      scopeSymbols.includes('PROGRAM') &&
-      scopeSymbols.includes('OPEN') &&
-      scopeSymbols.every(s => ['QUANTITY', 'WHAT', 'PROGRAM', 'OPEN', 'GATE', 'APPLICATION', 'NOW', 'GENERAL', 'PLURAL', 'DISCOURSE'].includes(s))
+      (modelAdminField === 'openPrograms' ||
+        (campusAdminCountFields(text.operation).length === 1 &&
+          campusAdminCountFields(text.operation)[0] === 'openPrograms' &&
+          scopeSymbols.includes('PROGRAM') &&
+          scopeSymbols.includes('OPEN') &&
+          scopeSymbols.every(s => ['QUANTITY', 'WHAT', 'PROGRAM', 'OPEN', 'GATE', 'APPLICATION', 'NOW', 'GENERAL', 'PLURAL', 'DISCOURSE'].includes(s))))
     const references = campusProgramReferences(text.original, allPrograms).filter(ref => !aggregateProgramSubject || ref.kind === 'resolved')
     const named = references.flatMap(r => (r.kind === 'resolved' && r.targets.length === 1 ? r.targets : []))
     const hasCatalogSearchTitles =
       tools.length === 1 &&
       tools[0].name === 'programs.catalog' &&
       !!semantic?.indexToolCatalogParameters?.get(sourceIndex + ':programs.catalog')?.searchTitles?.length
+    const isUnfilteredLibraryTopic =
+      tools.length === 1 &&
+      (tools[0].name === 'library.search' || tools[0].name === 'library.explain') &&
+      semantic?.indexToolLibraryParameters?.get(sourceIndex + ':' + tools[0].name)?.programmeFilter === 'none'
     if (
       !hasCatalogSearchTitles &&
+      !isUnfilteredLibraryTopic &&
       (references.some(r => r.kind === 'unresolved' || r.targets.length !== 1) || new Set(named.map(p => p.id)).size > 1)
     ) {
       immediate.set(index, 'clarify')

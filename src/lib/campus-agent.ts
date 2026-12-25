@@ -15,6 +15,12 @@ import type { PlatformAgentKind } from './platform-agent'
 import type { answerCampusQuestion, Question } from './campus-talk'
 import type { StudentExamFact } from './student-exam-summary'
 import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from './campus-reply-timeout'
+import { classifyCampusProviderFailure, type CampusProviderFailureClass } from './campus-provider-failure'
+import {
+  extractExplicitAdmissionReferences,
+  extractExplicitCertificateReferences,
+  extractExplicitInvoiceReferences,
+} from './campus-explicit-references'
 import { CAMPUS_REPLY_PARTS_LIMIT, type CampusReplyOutcome, type CampusReplyPart } from './campus-dialogue-contract'
 import { projectCampusLanguage } from './campus-semantic-language'
 import { CAMPUS_STAFF_DATA_MAP, staffCardAllowsCandidate, staffReferralFact } from './campus-staff-data-map'
@@ -987,7 +993,7 @@ export type CampusFinanceRead =
 export function financeFactsToTypedFacts(
   read: CampusFinanceRead,
   plan: CampusSemanticPlan,
-  options?: { field?: 'current_invoice' | 'invoice_overview' | 'payment_status' | 'due_date'; purpose?: 'application_fee' | 'tuition' | 'accreditation' },
+  options?: { field?: 'current_invoice' | 'invoice_overview' | 'payment_status' | 'due_date'; purpose?: 'application_fee' | 'tuition' | 'accreditation'; question?: string },
 ): CampusTypedFact[] {
   if (plan.excluded.includes('finance') ||
       !plan.tools.some(tool => tool.name === 'finance.invoices')) return []
@@ -1052,6 +1058,21 @@ export function financeFactsToTypedFacts(
       purpose === 'ACCREDITATION' ||
       purpose === 'RESEARCHER_RENEWAL'
     )
+  }
+  const explicitRefs = extractExplicitInvoiceReferences(options?.question)
+  if (explicitRefs.length) {
+    const refSet = new Set(explicitRefs)
+    const matched = read.invoices.filter(inv => refSet.has(inv.invoiceNo.normalize('NFKC').trim().toUpperCase()))
+    if (!matched.length) {
+      if (read.truncated) {
+        return [{ type: 'invoice_status', outcome: 'clarify', source: 'official-finance-record',
+          value: 'لم أجد الفاتورة بالمرجع المحدد ضمن أحدث الفواتير الظاهرة؛ افتح صفحة المدفوعات للتحقق من كامل السجل.' }]
+      }
+      return [{ type: 'invoice_status', ...(plan.strictSource ? { outcome: 'empty' as const } : {}),
+        source: 'official-finance-record',
+        value: 'لا تظهر فاتورة بالمرجع «' + explicitRefs.join('، ') + '» في سجلك المصرح به.' }]
+    }
+    return matched.map(invoice => ({ type: 'invoice_status', source: 'official-finance-record', value: describe(invoice) }))
   }
   const filtered = options?.purpose ? read.invoices.filter(inv => matchesPurpose(inv.purpose)) : read.invoices
   const purposeNote = options?.purpose === 'application_fee'
@@ -1127,6 +1148,7 @@ export function financeFactsToTypedFacts(
 // creates an application or moves/uploads a document.
 export type CampusAdmissionRead =
   | { status: 'ok'; scope: 'account' | 'program'; truncated: boolean; applications: readonly {
+      reference?: string | null
       programId: string | null; programTitle: string; status: string
       studyMode: 'AI_SELF_STUDY' | 'HUMAN_LECTURER' | null
       documents: { state: 'NOT_APPLICABLE' } | { state: 'UNAVAILABLE' }
@@ -1138,7 +1160,7 @@ export type CampusAdmissionRead =
 export function admissionFactsToTypedFacts(
   read: CampusAdmissionRead,
   plan: CampusSemanticPlan,
-  options?: { field?: 'status' | 'documents' | 'study_mode' | 'overview' },
+  options?: { field?: 'status' | 'documents' | 'study_mode' | 'overview'; question?: string },
 ): CampusTypedFact[] {
   if (plan.excluded.includes('admissions') ||
       !plan.tools.some(tool => tool.name === 'admissions.status')) return []
@@ -1149,6 +1171,19 @@ export function admissionFactsToTypedFacts(
     source: 'official-admission-record',
     value: 'بيانات طلب الالتحاق الخاصة بك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
   if (read.status !== 'ok') throw new Error('CAMPUS_ADMISSION_FACTS_UNAVAILABLE')
+  const explicitRefs = extractExplicitAdmissionReferences(options?.question)
+  const scopedApplications = explicitRefs.length
+    ? read.applications.filter(app => app.reference && explicitRefs.includes(app.reference.normalize('NFKC').trim().toUpperCase()))
+    : read.applications
+  if (explicitRefs.length && !scopedApplications.length) {
+    if (read.truncated) {
+      return [{ type: 'admission_status', outcome: 'clarify', source: 'official-admission-record',
+        value: 'لم أجد طلب الالتحاق بالمرجع المحدد ضمن أحدث الطلبات الظاهرة؛ افتح متابعة طلباتك للتحقق من كامل السجل.' }]
+    }
+    return [{ type: 'admission_status', ...(plan.strictSource ? { outcome: 'empty' as const } : {}),
+      source: 'official-admission-record',
+      value: 'لا يظهر طلب التحاق بالمرجع «' + explicitRefs.join('، ') + '» في سجلك المصرح به.' }]
+  }
   const statusAr: Record<string, string> = {
     UPLOADING_DOCUMENTS: 'رفع المستندات', STAGED: 'جاري رفع المستندات',
     PENDING: 'تم التقديم', DOCUMENTS_NEED_REPLACEMENT: 'مطلوب استبدال مستندات',
@@ -1189,16 +1224,16 @@ export function admissionFactsToTypedFacts(
     return head + (mode ? '؛ ' + mode : '') + (documents ? '؛ ' + documents : '')
   }
   if (options?.field && options.field !== 'overview') {
-    if (read.truncated || read.applications.length > 1) {
+    if ((!explicitRefs.length && read.truncated) || scopedApplications.length > 1) {
       return [{ type: 'admission_status', outcome: 'clarify', source: 'official-admission-record',
         value: 'يظهر أكثر من طلب التحاق في النطاق المحدد أو أن القائمة غير مكتملة؛ حدّد البرنامج أو اطلب عرض جميع طلباتك حتى لا أفترض طلبًا واحدًا.' }]
     }
-    if (!read.applications.length) {
+    if (!scopedApplications.length) {
       return [{ type: 'admission_status', ...(plan.strictSource ? { outcome: 'empty' as const } : {}),
         source: 'official-admission-record',
         value: 'لا يظهر لك طلب التحاق مسجل في النطاق المختار' }]
     }
-    const app = read.applications[0]
+    const app = scopedApplications[0]
     if (options.field === 'status') {
       return [{ type: 'admission_status', source: 'official-admission-record', value: describeStatus(app) }]
     }
@@ -1215,7 +1250,7 @@ export function admissionFactsToTypedFacts(
         ? 'طلب الالتحاق في «' + app.programTitle + '»: ' + mode + '؛ هذا هو الاختيار المسجل في الطلب ولا يثبت بدء الدراسة.'
         : 'لم يُسجّل نمط دراسة في طلب الالتحاق في «' + app.programTitle + '» ضمن القراءة الحالية.' }]
   }
-  const out: CampusTypedFact[] = read.applications.map(application => ({
+  const out: CampusTypedFact[] = scopedApplications.map(application => ({
     type: 'admission_status', source: 'official-admission-record', value: describe(application),
   }))
   if (!out.length && !read.truncated) out.push({ type: 'admission_status', ...(plan.strictSource?{outcome:'empty' as const}:{}),
@@ -1537,6 +1572,7 @@ export type CampusCertificateRead =
 
 export function certificateFactsToTypedFacts(
   read: CampusCertificateRead, plan: CampusSemanticPlan,
+  options?: { question?: string },
 ): CampusTypedFact[] {
   if (plan.excluded.includes('certificates') ||
       !plan.tools.some(tool => tool.name === 'certificates.status')) return []
@@ -1547,6 +1583,17 @@ export function certificateFactsToTypedFacts(
     source: 'official-certificate-record',
     value: 'بيانات شهاداتك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
   if (read.status !== 'ok') throw new Error('CAMPUS_CERTIFICATE_FACTS_UNAVAILABLE')
+  const explicitSerials = extractExplicitCertificateReferences(options?.question)
+  if (explicitSerials.length && !read.certificates.length) {
+    if (read.truncated) {
+      return [{ type: 'certificate_status', outcome: 'clarify', source: 'official-certificate-record',
+        value: 'لم أجد الشهادة بالرقم التسلسلي المحدد ضمن أحدث الشهادات الظاهرة؛ افتح صفحة الشهادات للتحقق من كامل السجل.' }]
+    }
+    return [{ type: 'certificate_status', ...(plan.strictSource ? { outcome: 'empty' as const } : {}),
+      source: 'official-certificate-record',
+      value: 'لا تظهر شهادة بالمرجع «' + explicitSerials.join('، ') + '» في سجلك المصرح به.' }]
+  }
+  const scopedCertificates = read.certificates
   const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeZone: 'Asia/Gaza' })
   const typeAr: Record<string, string> = {
     PROGRAM_COMPLETION: 'شهادة إتمام برنامج',
@@ -1567,7 +1614,7 @@ export function certificateFactsToTypedFacts(
     return head + state + issued +
       '؛ الإتاحة هنا لا تعني تنزيلًا أو حفلًا أو تأكيد استلام'
   }
-  const out: CampusTypedFact[] = read.certificates.map(certificate => ({
+  const out: CampusTypedFact[] = scopedCertificates.map(certificate => ({
     type: 'certificate_status', source: 'official-certificate-record', value: describe(certificate),
   }))
   if (!out.length && !read.truncated) out.push({ type: 'certificate_status', ...(plan.strictSource?{outcome:'empty' as const}:{}),
@@ -2385,7 +2432,7 @@ export function orderDisplayedExamFacts(
     new Set(displayedRefs).size === displayedRefs.length ? ordered : null
 }
 
-type CampusReplyFailure = 'provider_error' | 'provider_timeout' | 'token_rejected' | 'invention_rejected' | 'campus_deadline' | 'retrieval_failed' | 'not_found'
+type CampusReplyFailure = CampusProviderFailureClass | 'token_rejected' | 'invention_rejected' | 'campus_deadline' | 'retrieval_failed' | 'not_found'
 
 // Safe diagnosis only: never log the question, facts, provider, model,
 // settings or keys. This distinguishes a slow panel-configured router from
@@ -2396,9 +2443,7 @@ function logCampusReplyFailure(reason: CampusReplyFailure, attempt?: number) {
 
 function providerFailure(error: unknown, deadlineMs: number): CampusReplyFailure {
   if (Date.now() >= deadlineMs) return 'campus_deadline'
-  const value = error as { code?: unknown; status?: unknown; message?: unknown } | null
-  const text = [value?.code, value?.status, value?.message].filter(Boolean).join(' ')
-  return /504|timeout|timed out|deadline|abort|etimedout/i.test(text) ? 'provider_timeout' : 'provider_error'
+  return classifyCampusProviderFailure(error)
 }
 
 function dedupeLines(answer: string, bareTitles: string[]) {
@@ -3234,7 +3279,7 @@ export async function composeCampusVerifiedClauses(
           composed=(await Promise.race([
             textAiComplete({
               system:[
-                'أنت موظف أكاديمية في مكتب '+office.role+'. لا تشرح دور المكتب العام.',
+                'أنت موظف أكاديمية في مكتب '+office.role+'. صُغ الرد باللهجة الفلسطينية الطبيعية والواضحة وبقدر السؤال فقط، دون إجابات محفوظة أو تحويل بلا داعٍ إلى موقع خارجي. لا تشرح دور المكتب العام.',
                 'أجب فقط عن المطلوب في هذا الجزء اعتمادًا على حقائقه الرسمية؛ جملة ربط قصيرة، لا تعريفات دراسية أو إرشادات لا يطلبها السؤال.',
                 'أعد كائن JSON فقط: {"nonce":"'+nonce+'","parts":[{"index":1,"text":"بحسب سجلك {{F1}}"}]}. استخدم رقم الموضع الحقيقي لا رقم المثال، وأعد nonce حرفيًا.',
                 'نص الإجراء العام المنشور مكتوب كما هو مع رمزه: مقدمة ربط طبيعية واحدة قصيرة فقط، واذكر رمزه مرة واحدة ليعرض خطواته الرسمية؛ لا تعدّد الخطوات ولا تلخّصها ولا تعيد صياغتها في مقدمتك. الوحدة المصدرية المرتبطة والحقيقة الشخصية خلف رمز: اربطهما بجملة طبيعية قصيرة ولا تفكك الوحدة ولا تنقل رقمًا أو عملة أو مدة أو عددًا منها لبرنامج أو نوع أو نطاق آخر ولا تخمّن محتوى الرمز.',

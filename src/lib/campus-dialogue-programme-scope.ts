@@ -129,8 +129,8 @@ export function resolveCampusPublicOrOwnedProgrammeFilter(
   const prior = previousText ? campusProgramReferences(previousText, programmes) : []
   const currentIds = exactResolvedIds(current)
   const priorIds = exactResolvedIds(prior)
+  if (filter === 'none') return current.some(r => r.kind === 'resolved') ? { kind: 'clarify' } : { kind: 'none' }
   if (current.length && currentIds.length !== 1) return { kind: 'clarify' }
-  if (filter === 'none') return current.length ? { kind: 'clarify' } : { kind: 'none' }
   let programId: string | undefined
   switch (filter) {
     case 'named':

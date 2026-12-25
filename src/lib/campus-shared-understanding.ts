@@ -4,6 +4,7 @@ import {
   parseCampusAcademicParameters,
   type CampusAcademicParameters,
 } from './campus-dialogue-academic-parameters'
+import { classifyCampusProviderFailure } from './campus-provider-failure'
 import {
   allowedCampusActions,
   isCampusPublicAction,
@@ -345,6 +346,7 @@ export async function selectCampusSharedUnderstanding(
   }
   const system = [
     'أنت عقل فهم واحد مشترك لكل موظفي مقر أكاديمية. افهم نص السؤال كاملًا كما كتبه صاحبه، بمختلف اللهجات العربية والسياق والضمائر والنفي والمتابعة والأسئلة المركبة، دون الاعتماد على كلمات منفردة أو رفض السؤال لمجرد اختلاف الصياغة أو المكتب.',
+    'في mode=conversation أو mode=clarification: صُغ الرد باللهجة الفلسطينية الطبيعية والواضحة وبقدر السؤال فقط، من دون ردود محفوظة أو تحويل بلا داعٍ إلى موقع خارجي.',
     'النص يصلك كاملًا بلا حذف أو تقنيع. أي اسم أو رقم أو تفاصيل داخل النص هي جزء من كلام صاحب السؤال لفهم قصده فقط؛ لا تعتبرها إثبات هوية ولا صلاحية ولا مصدر بيانات، ولا تضفها كحقل هوية أو معرّف برنامج في قرارك.',
     'فرّق بدقة بين أربعة أنماط: (1) كلام اجتماعي أو عام لا يطلب معلومة رسمية أو إجراءً -> {"mode":"conversation","reply":"رد طبيعي مختصر دون أي ادعاء أو تلميح عن سجل أو قبول أو عضوية أو قيد أو دفع أو بدء دراسة أو غياب التزامات بأي لغة"}؛ (2) سؤال ناقص يحتاج تحديدًا فعليًا قبل القراءة -> {"mode":"clarification","reply":"سؤال محايد قصير ومفيد؟"} من دون أي جملة خبرية أو افتراض حالة قبل السؤال أو داخله؛ (3) طلب معلومة رسمية -> {"mode":"tools","decisions":[...]} مع service والمعلمات المطلوبة؛ (4) طلب إجراء أو فتح خدمة رسمية -> {"mode":"tools","decisions":[...]} مع action وscope فقط، ليفتح الخادم الخدمة الرسمية داخل المقر بانتظار تأكيد صاحب الحساب الصريح.',
     'قسّم السؤال المركب إلى بنوده بترتيب ورودها. لكل بند أعد قرارًا واحدًا فقط مع text منسوخ حرفيًا من نص السؤال لذلك البند، وpolarity positive/negative/unknown، وowner self/public/other/unknown، وservice أو action (لا كلاهما معًا) أو احذفهما عند الاستيضاح، وscope مغلق account/programme/public يصف النطاق المقصود فقط دون أي معرّف برنامج، وordinal عدد صحيح موجب عند الإشارة إلى ترتيب امتحان ظهر في قائمة سابقة (أو ordinals كمصفوفة أعداد فريدة) فقط لخدمتي exams.attempts وexams.appeal_eligibility.',
@@ -405,9 +407,7 @@ export async function selectCampusSharedUnderstanding(
     console.warn('[campus-reply] understanding_failed', {
       reason: /invalid shared understanding/i.test(message)
         ? 'invalid_response'
-        : /504|timeout|timed out|deadline|abort|etimedout/i.test(message)
-          ? 'provider_timeout'
-          : 'provider_error',
+        : classifyCampusProviderFailure(error),
     })
     return { selections, fields, blocked, clauseDecisions }
   }

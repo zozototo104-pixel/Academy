@@ -17,6 +17,7 @@ import {planCampusOrderedRequest} from '@/lib/campus-ordered-request'
 import {executeCampusClauseReads} from '@/lib/campus-clause-executor'
 import {campusBoundActorMatches,type CampusReadBinding,type CampusBoundScope} from '@/lib/campus-read-binding'
 import {composeCampusVerifiedClauses,type CampusTypedFact,type CampusVerifiedClause} from '@/lib/campus-agent'
+import {campusVerifierGuard} from '@/lib/campus-source-integrity'
 import {answerCampusQuestion} from '@/lib/campus-talk'
 import {campusPublicServiceAccessReply} from '@/lib/campus-public-service-access'
 import { campusSupportTarget, campusSupportAggregateKind, type CampusSupportTarget } from '@/lib/campus-support-target'
@@ -614,10 +615,21 @@ export async function POST(request: NextRequest) {
       financeAccessDenied:boolean
       displayedExams:typeof displayedExams
       libraryEntitled?:boolean
+      librarySnapshot?:string
+      libraryQuery?:import('@/lib/campus-library-facts').CampusLibraryQuery
       cohortStartsAt?:string
       trainingSnapshot?:string
       examSnapshot?:string
       examScope?:CampusBoundScope
+      admissionSnapshot?:string
+      certificateSnapshot?:string
+      certificateSerials?:string[]
+      lectureSnapshot?:string
+      meetingSnapshot?:string
+      meetingKind?:'all'|'personal'|'advisor'
+      scholarshipSnapshot?:string
+      scholarshipIncludeCoverage?:boolean
+      thesisSnapshot?:string
     }
     const readEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
     function officialToolReader(args:{
@@ -789,8 +801,8 @@ export async function POST(request: NextRequest) {
                 financeRead,
                 plan,
                 serviceParameters?.service === 'finance.invoices'
-                  ? { field: serviceParameters.field, ...(serviceParameters.purpose ? { purpose: serviceParameters.purpose } : {}) }
-                  : undefined,
+                  ? { field: serviceParameters.field, ...(serviceParameters.purpose ? { purpose: serviceParameters.purpose } : {}), question: query.question }
+                  : { question: query.question },
               )
             : []
       // A failed official read must not erase the authorized
@@ -801,12 +813,18 @@ export async function POST(request: NextRequest) {
         base = [...base, ...adapter.filter(fact => fact.type === 'invoice')]
       }
       const admissionFacts = wantsAdmissions
-        ? await readCampusFactSection('admissions', async () => admissionFactsToTypedFacts(
-            await import('@/lib/campus-admission-facts')
-              .then(m => m.readCampusAdmissionFacts(query.programId,boundScope)),
-            plan,
-            serviceParameters?.service === 'admissions.status' ? { field: serviceParameters.field } : undefined,
-          ))
+        ? await readCampusFactSection('admissions', async () => {
+            const read = await import('@/lib/campus-admission-facts')
+              .then(m => m.readCampusAdmissionFacts(query.programId,boundScope))
+            if (read.status === 'ok') effects.admissionSnapshot = JSON.stringify(read.applications)
+            return admissionFactsToTypedFacts(
+              read,
+              plan,
+              serviceParameters?.service === 'admissions.status'
+                ? { field: serviceParameters.field, question: query.question }
+                : { question: query.question },
+            )
+          })
         : []
       // Public catalogue only, after the plan: no session, no
       // application record, and titles stay behind fact tokens.
@@ -851,9 +869,17 @@ export async function POST(request: NextRequest) {
               .then(m => m.readCampusAssignmentFacts(query.programId,boundScope)), plan))
         : []
       const certificateFacts = wantsCertificates
-        ? await readCampusFactSection('certificates', async () => certificateFactsToTypedFacts(
-            await import('@/lib/campus-certificate-facts')
-              .then(m => m.readCampusCertificateFacts(query.programId,boundScope)), plan))
+        ? await readCampusFactSection('certificates', async () => {
+            const { extractExplicitCertificateReferences } = await import('@/lib/campus-explicit-references')
+            const serials = extractExplicitCertificateReferences(query.question)
+            const read = await import('@/lib/campus-certificate-facts')
+              .then(m => serials.length ? m.readCampusCertificateFacts(query.programId, boundScope, serials) : m.readCampusCertificateFacts(query.programId, boundScope))
+            if (read.status === 'ok') {
+              effects.certificateSnapshot = JSON.stringify(read.certificates)
+              if (serials.length) effects.certificateSerials = serials
+            }
+            return certificateFactsToTypedFacts(read, plan, { question: query.question })
+          })
         : []
       // One study read serves both tools; unit titles are read
       // only when the plan actually asked for units. Installments
@@ -968,18 +994,30 @@ export async function POST(request: NextRequest) {
               .then(m => m.readCampusSupervisionFacts(query.programId,boundScope)), plan))
         : []
       const lectureFacts = wantsLectures
-        ? await readCampusFactSection('lectures', async () => lectureFactsToTypedFacts(
-            await import('@/lib/campus-lecture-facts')
-              .then(m => m.readCampusLectureFacts(query.programId,boundScope)), plan))
+        ? await readCampusFactSection('lectures', async () => {
+            const read = await import('@/lib/campus-lecture-facts')
+              .then(m => m.readCampusLectureFacts(query.programId,boundScope))
+            if (read.status === 'ok') effects.lectureSnapshot = JSON.stringify(read.sessions)
+            return lectureFactsToTypedFacts(read, plan)
+          })
         : []
       // Personal invites are never filtered by the selected
       // program (the source guarantees it); the kind follows what
       // the question explicitly asked for.
       const meetingFacts = wantsMeetings
-        ? await readCampusFactSection('meetings', async () => meetingFactsToTypedFacts(
-            await import('@/lib/campus-meeting-facts')
-              .then(m => m.readCampusMeetingFacts(query.programId,
-                serviceQualifier?.service==='meetings.schedule'?serviceQualifier.kind:meetingKindForQuestion(query.question),boundScope)), plan))
+        ? await readCampusFactSection('meetings', async () => {
+            const kind = serviceQualifier?.service==='meetings.schedule'?serviceQualifier.kind:meetingKindForQuestion(query.question)
+            const read = await import('@/lib/campus-meeting-facts')
+              .then(m => m.readCampusMeetingFacts(query.programId, kind, boundScope))
+            if (read.status === 'ok') {
+              effects.meetingKind = kind
+              effects.meetingSnapshot = JSON.stringify({
+                personal: read.personal?.meetings ?? null,
+                advisor: read.advisor?.appointments ?? null,
+              })
+            }
+            return meetingFactsToTypedFacts(read, plan)
+          })
         : []
       // Personal scholarship record only: a public offer line is a
       // separate fact (scholarship_offer) and stays untouched when
@@ -990,6 +1028,14 @@ export async function POST(request: NextRequest) {
       if (wantsScholarships) {
         const scholarshipRead = await safeCampusSourceResult(() => import('@/lib/campus-scholarship-facts')
           .then(m => m.readCampusScholarshipFacts(query.programId, serverFirst,boundScope)))
+        if (scholarshipRead.status === 'ok') {
+          effects.scholarshipIncludeCoverage = serverFirst
+          effects.scholarshipSnapshot = JSON.stringify({
+            waivers: scholarshipRead.waivers,
+            coverage: scholarshipRead.coverage ?? null,
+            waitlist: scholarshipRead.waitlist,
+          })
+        }
         if (scholarshipRead.status === 'ok' || scholarshipRead.status === 'not_accessible') {
           base = base.filter(fact => fact.type !== 'scholarship_status')
           scholarshipFacts = scholarshipFactsToTypedFacts(scholarshipRead, plan)
@@ -1007,6 +1053,7 @@ export async function POST(request: NextRequest) {
         const thesisRead = await safeCampusSourceResult(() => import('@/lib/campus-thesis-facts')
           .then(m => m.readCampusThesisFacts(query.programId,boundScope)))
         if (thesisRead.status === 'ok') {
+          effects.thesisSnapshot = JSON.stringify(thesisRead.research)
           base = base.filter(fact => fact.type !== 'thesis_status')
           thesisFacts = thesisFactsToTypedFacts(thesisRead, plan)
         } else {
@@ -1155,13 +1202,18 @@ export async function POST(request: NextRequest) {
         : []
       const libraryFacts = wantsLibrary
         ? await readCampusFactSection('library', async () => {
-            const read=await import('@/lib/campus-library-facts').then(m => m.readCampusLibraryFacts({
+            const libraryQuery: import('@/lib/campus-library-facts').CampusLibraryQuery = {
               query:libraryParameters?(libraryParameters.topic??''):query.question,
               ...(libraryParameters?{kind:libraryParameters.kind}:{}),
               programId:query.programId,
               mode:libraryParameters?(libraryParameters.service==='library.explain'?'explain':'search'):plan.tools.some(tool=>tool.name==='library.explain')?'explain':'search'
-            },boundScope))
-            if(read.status==='ok')effects.libraryEntitled=read.libraryEntitled
+            }
+            const read=await import('@/lib/campus-library-facts').then(m => m.readCampusLibraryFacts(libraryQuery,boundScope))
+            if(read.status==='ok'){
+              effects.libraryEntitled=read.libraryEntitled
+              effects.librarySnapshot=JSON.stringify(read.items)
+              effects.libraryQuery=libraryQuery
+            }
             return libraryToTypedFacts(read,plan)
           })
         : []
@@ -1373,12 +1425,13 @@ export async function POST(request: NextRequest) {
         if(modelDirected&&(invocation.tool.name==='library.search'||invocation.tool.name==='library.explain')&&!invocation.libraryParameters)return {outcome:'clarify',facts:[]}
         if(modelDirected&&invocation.tool.name==='programs.catalog'&&!invocation.catalogParameters)return {outcome:'clarify',facts:[]}
         if(modelDirected&&isCampusAcademicParameterService(invocation.tool.name)&&!invocation.academicParameters)return {outcome:'clarify',facts:[]}
-        const facts=await officialToolReader({
+        const readOfficialOnce=(effects:OfficialReadEffects,procedureActions:{href:string;label:string}[])=>officialToolReader({
           query:localQuery,reply:localReply,financeFocus:localFinance,directorInquiry:qualifier?.service==='director.case'?qualifier.kind:modelDirected?undefined:campusDirectorInquiry(invocation.operationText,antecedent),focusedStaffInvoices:false,
           staffInvoiceCompanion:undefined,supportTarget:qualifier?.service==='support.status'?(qualifier.kind==='specific'?qualifier.target:{kind:'aggregate'}):modelDirected?{kind:'none'}:campusSupportTarget(invocation.operationText),previous:undefined,history:undefined,
-          procedureActions:actions,effects:localEffects,boundScope:scope,selectedField:invocation.field,serviceQualifier:qualifier,serviceParameters:parameters,
+          procedureActions,effects,boundScope:scope,selectedField:invocation.field,serviceQualifier:qualifier,serviceParameters:parameters,
           reviewTarget:invocation.reviewTarget,libraryParameters:invocation.libraryParameters,catalogParameters:invocation.catalogParameters,academicParameters:invocation.academicParameters,
         })({tools:[invocation.tool],excluded:[],...(modelDirected?{}:{request:campusRequestPlan(invocation.operationText)}),strictSource:true})
+        const facts=await readOfficialOnce(localEffects,actions)
         if(invocation.tool.name==='library.search'||invocation.tool.name==='library.explain'){
           registerCampusLibraryGuard(libraryPositions,orderedPlan.clauses,operation,{scope,entitled:localEffects.libraryEntitled===true})
         }
@@ -1472,6 +1525,55 @@ export async function POST(request: NextRequest) {
               if(fresh.status!=='ok'||JSON.stringify(fresh.facts)!==snapshot)return {outcome:'unavailable',reason:'تغيّر سجل المراجعة أو تعذّر التحقق منه؛ أعد السؤال.'}
             })
           }
+        }
+        if(exactOutcome==='answer'&&invocation.tool.name==='lectures.schedule'&&localEffects.lectureSnapshot){
+          const snapshot=localEffects.lectureSnapshot
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
+            const mod=await import('@/lib/campus-lecture-facts')
+            return typeof mod.verifyCampusLectureFacts==='function'?mod.verifyCampusLectureFacts(snapshot,localQuery.programId,scope):'ok'
+          },{denied:'لم تعد صلاحية جدول المحاضرات متاحة.',changed:'تغيّر موعد المحاضرات بعد قراءته؛ أعد السؤال لأقرأ الجدول المحدث.',unavailable:'تعذّر التحقق من جدول المحاضرات الآن؛ أعد السؤال.'}))
+        }
+        if(exactOutcome==='answer'&&invocation.tool.name==='meetings.schedule'&&localEffects.meetingSnapshot){
+          const snapshot=localEffects.meetingSnapshot,kind=localEffects.meetingKind??'all'
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
+            const mod=await import('@/lib/campus-meeting-facts')
+            return typeof mod.verifyCampusMeetingFacts==='function'?mod.verifyCampusMeetingFacts(snapshot,localQuery.programId,kind,scope):'ok'
+          },{denied:'لم تعد صلاحية جدول المواعيد متاحة.',changed:'تغيّر الموعد بعد قراءته؛ أعد السؤال لأقرأ الموعد المحدث.',unavailable:'تعذّر التحقق من جدول المواعيد الآن؛ أعد السؤال.'}))
+        }
+        if(exactOutcome==='answer'&&invocation.tool.name==='admissions.status'&&localEffects.admissionSnapshot){
+          const snapshot=localEffects.admissionSnapshot
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
+            const mod=await import('@/lib/campus-admission-facts')
+            return typeof mod.verifyCampusAdmissionFacts==='function'?mod.verifyCampusAdmissionFacts(snapshot,localQuery.programId,scope):'ok'
+          },{denied:'لم تعد صلاحية سجل طلب الالتحاق متاحة.',changed:'تغيّر قرار أو حالة طلب الالتحاق بعد قراءته؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من سجل طلب الالتحاق الآن؛ أعد السؤال.'}))
+        }
+        if(exactOutcome==='answer'&&invocation.tool.name==='scholarships.status'&&localEffects.scholarshipSnapshot){
+          const snapshot=localEffects.scholarshipSnapshot,includeCoverage=localEffects.scholarshipIncludeCoverage===true
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
+            const mod=await import('@/lib/campus-scholarship-facts')
+            return typeof mod.verifyCampusScholarshipFacts==='function'?mod.verifyCampusScholarshipFacts(snapshot,localQuery.programId,includeCoverage,scope):'ok'
+          },{denied:'لم تعد صلاحية سجل المنح والإعفاءات متاحة.',changed:'تغيّر قرار المنحة أو الإعفاء بعد قراءته؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من سجل المنح الآن؛ أعد السؤال.'}))
+        }
+        if(exactOutcome==='answer'&&invocation.tool.name==='thesis.status'&&localEffects.thesisSnapshot){
+          const snapshot=localEffects.thesisSnapshot
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
+            const mod=await import('@/lib/campus-thesis-facts')
+            return typeof mod.verifyCampusThesisFacts==='function'?mod.verifyCampusThesisFacts(snapshot,localQuery.programId,scope):'ok'
+          },{denied:'لم تعد صلاحية سجل بحث التخرج متاحة.',changed:'تغيّرت حالة بحث التخرج بعد قراءتها؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من حالة بحث التخرج الآن؛ أعد السؤال.'}))
+        }
+        if(exactOutcome==='answer'&&invocation.tool.name==='certificates.status'&&localEffects.certificateSnapshot){
+          const snapshot=localEffects.certificateSnapshot,serials=localEffects.certificateSerials
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
+            const mod=await import('@/lib/campus-certificate-facts')
+            return typeof mod.verifyCampusCertificateFacts==='function'?mod.verifyCampusCertificateFacts(snapshot,localQuery.programId,scope,serials):'ok'
+          },{denied:'لم تعد صلاحية سجل الشهادات متاحة.',changed:'تغيّرت حالة الشهادة بعد قراءتها؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من حالة الشهادة الآن؛ أعد السؤال.'}))
+        }
+        if(exactOutcome==='answer'&&(invocation.tool.name==='library.search'||invocation.tool.name==='library.explain')&&localEffects.librarySnapshot&&localEffects.libraryQuery){
+          const snapshot=localEffects.librarySnapshot,libraryQuery=localEffects.libraryQuery
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
+            const mod=await import('@/lib/campus-library-facts')
+            return typeof mod.verifyCampusLibraryRead==='function'?mod.verifyCampusLibraryRead(snapshot,libraryQuery,scope):'ok'
+          },{denied:'لم تعد صلاحية قراءة المكتبة متاحة في الجلسة الحالية.',changed:'تغيّرت صلاحية نشر المادة أو محتواها بعد قراءتها؛ أعد السؤال لأتحقق من المنشور الحالي.',unavailable:'تعذّر التحقق من صلاحية نشر المادة الآن؛ أعد السؤال.'}))
         }
         // Service navigation belongs to this successful source only.
         // Account-level finance/tracking doors do not execute anything.

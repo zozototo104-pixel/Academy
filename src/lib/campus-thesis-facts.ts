@@ -71,3 +71,14 @@ export async function readCampusThesisFacts(programId?: string,boundScope?:Campu
     return { status: 'unavailable' }
   }
 }
+
+export async function verifyCampusThesisFacts(
+  snapshot: string,
+  programId?: string,
+  boundScope?: CampusBoundScope,
+): Promise<'ok' | 'denied' | 'changed' | 'unavailable'> {
+  const fresh = await readCampusThesisFacts(programId, boundScope)
+  if (fresh.status === 'not_accessible') return 'denied'
+  if (fresh.status !== 'ok') return 'unavailable'
+  return JSON.stringify(fresh.research) === snapshot ? 'ok' : 'changed'
+}

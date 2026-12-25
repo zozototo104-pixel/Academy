@@ -60,3 +60,14 @@ export async function readCampusLectureFacts(programId?: string,boundScope?:Camp
     return { status: 'unavailable' }
   }
 }
+
+export async function verifyCampusLectureFacts(
+  snapshot: string,
+  programId?: string,
+  boundScope?: CampusBoundScope,
+): Promise<'ok' | 'denied' | 'changed' | 'unavailable'> {
+  const fresh = await readCampusLectureFacts(programId, boundScope)
+  if (fresh.status === 'not_accessible') return 'denied'
+  if (fresh.status !== 'ok') return 'unavailable'
+  return JSON.stringify(fresh.sessions) === snapshot ? 'ok' : 'changed'
+}

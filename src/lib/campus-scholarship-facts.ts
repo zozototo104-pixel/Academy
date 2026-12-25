@@ -132,3 +132,20 @@ export async function readCampusScholarshipFacts(programId?: string, includeCove
     return { status: 'unavailable' }
   }
 }
+
+export async function verifyCampusScholarshipFacts(
+  snapshot: string,
+  programId?: string,
+  includeCoverage = false,
+  boundScope?: CampusBoundScope,
+): Promise<'ok' | 'denied' | 'changed' | 'unavailable'> {
+  const fresh = await readCampusScholarshipFacts(programId, includeCoverage, boundScope)
+  if (fresh.status === 'not_accessible') return 'denied'
+  if (fresh.status !== 'ok') return 'unavailable'
+  const current = JSON.stringify({
+    waivers: fresh.waivers,
+    coverage: fresh.coverage ?? null,
+    waitlist: fresh.waitlist,
+  })
+  return current === snapshot ? 'ok' : 'changed'
+}

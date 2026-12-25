@@ -36,7 +36,7 @@ export function replyCounters(timing:ReplyTiming):Partial<Record<DiagnosticEvent
     case 'retrieval_failed': counters.retrieval=1; break
     case 'invention_rejected': counters.invention=1; break
     case 'not_found': counters.missing=1; break
-    case 'provider_error': case 'provider_timeout': case 'token_rejected': case 'campus_deadline':
+    case 'provider_error': case 'provider_timeout': case 'provider_rate_limited': case 'provider_quota': case 'provider_unavailable': case 'token_rejected': case 'campus_deadline':
       counters.phrasing=1
   }
   return counters

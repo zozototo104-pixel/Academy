@@ -55,7 +55,7 @@ const stage7Student: TestActor = {
 }
 const actors = [singleStudent.id, multiStudent.id, stage7Student.id]
 const session = new AsyncLocalStorage<TestActor>()
-const modelPlan = new AsyncLocalStorage<(opts: { system: string; history: { role: string; text: string }[] }) => string>()
+const modelPlan = new AsyncLocalStorage<(opts: { system: string; history: { role: string; text: string }[] }) => string | Promise<string>>()
 
 mock.module('@/lib/db', () => ({ db }))
 mock.module('@/lib/auth', () => ({
@@ -388,16 +388,25 @@ const composeFromTokens = (opts: { history: { role: string; text: string }[] }) 
   })
 }
 
-async function askCampus(actor: TestActor, question: string, decision: Record<string, unknown>, desk = 'reception') {
+async function askCampus(
+  actor: TestActor,
+  question: string,
+  decision: Record<string, unknown>,
+  desk = 'reception',
+  onDuringCompose?: () => Promise<void>,
+) {
   return session.run(actor, () =>
     modelPlan.run(
-      opts =>
-        opts.system.includes('عقل فهم واحد مشترك')
-          ? JSON.stringify({
-              mode: 'tools',
-              decisions: [{ index: 1, text: question, polarity: 'positive', owner: 'self', ...decision }],
-            })
-          : composeFromTokens(opts),
+      async opts => {
+        if (opts.system.includes('عقل فهم واحد مشترك')) {
+          return JSON.stringify({
+            mode: 'tools',
+            decisions: [{ index: 1, text: question, polarity: 'positive', owner: 'self', ...decision }],
+          })
+        }
+        if (onDuringCompose) await onDuringCompose()
+        return composeFromTokens(opts)
+      },
       async () => {
         const res = await talkRoute.POST(
           new NextRequest('http://localhost/api/campus/talk', {
@@ -726,3 +735,98 @@ needed('active exam attempt in PostgreSQL locks both library.search and library.
     await db.examAttempt.delete({ where: { id: attempt.id } })
   }
 })
+
+needed('Stage 8 PostgreSQL: mid-flight admission change and library withdrawal block stale answers; authorized body search works', async () => {
+  const { materialKey, textEdition } = await import('../../src/lib/campus-materials')
+  const unitKey = materialKey('unit', u1)
+  const originalUnit = await db.unit.findUniqueOrThrow({
+    where: { id: u1 },
+    select: { title: true, summary: true, content: true, objectives: true, status: true },
+  })
+  const publishedSummary = 'تشرح هذه الوحدة مصفوفة المخاطر المؤسسية وأسلوب تحليل الفجوات بوضوح.'
+  await db.unit.update({
+    where: { id: u1 },
+    data: { status: 'APPROVED', summary: publishedSummary, content: '[]', objectives: null },
+  })
+  const edition = textEdition({ title: originalUnit.title, summary: publishedSummary, content: '[]', objectives: null })
+  await db.setting.upsert({
+    where: { key: unitKey },
+    create: { key: unitKey, value: 'read:' + edition },
+    update: { value: 'read:' + edition },
+  })
+  try {
+    // 1. Authorized body-content search finds the unit by its published summary even though title does not mention it.
+    const bodyExplain = await askCampus(
+      singleStudent,
+      'اشرحلي مصفوفة المخاطر المؤسسية',
+      { scope: 'account', service: 'library.explain', parameters: { kind: 'unit', topic: 'مصفوفة المخاطر المؤسسية', programmeFilter: 'none' } },
+      'reception',
+    )
+    expect(bodyExplain.body.outcome, JSON.stringify(bodyExplain.body)).toBe('answer')
+    expect(bodyExplain.body.answer).toContain('مصفوفة المخاطر المؤسسية')
+
+    // 2. Withdrawing the library publication permission mid-flight (during phrasing) blocks the withdrawn excerpt before delivery.
+    const withdrawnRes = await askCampus(
+      singleStudent,
+      'اشرحلي مصفوفة المخاطر المؤسسية',
+      { scope: 'account', service: 'library.explain', parameters: { kind: 'unit', topic: 'مصفوفة المخاطر المؤسسية', programmeFilter: 'none' } },
+      'reception',
+      async () => {
+        await db.setting.deleteMany({ where: { key: unitKey } })
+      },
+    )
+    expect(withdrawnRes.body.outcome, JSON.stringify(withdrawnRes.body)).toBe('unavailable')
+    expect(withdrawnRes.body.answer).not.toContain('مصفوفة المخاطر المؤسسية')
+
+    // 3. Changing an admission decision mid-flight (during phrasing) blocks the stale decision before delivery.
+    const beforeAdm = await db.admissionApplication.findUniqueOrThrow({ where: { id: admissionSingleId }, select: { status: true } })
+    try {
+      const staleAdm = await askCampus(
+        singleStudent,
+        'شو حالة طلبي؟',
+        { scope: 'account', service: 'admissions.status', parameters: { field: 'status' } },
+        'admissions-officer',
+        async () => {
+          await db.admissionApplication.update({ where: { id: admissionSingleId }, data: { status: 'REJECTED' } })
+        },
+      )
+      expect(staleAdm.body.outcome, JSON.stringify(staleAdm.body)).toBe('unavailable')
+      expect(staleAdm.body.answer).not.toContain('قيد الدراسة')
+    } finally {
+      await db.admissionApplication.update({ where: { id: admissionSingleId }, data: { status: beforeAdm.status } })
+    }
+  } finally {
+    await db.setting.deleteMany({ where: { key: unitKey } })
+    await db.unit.update({
+      where: { id: u1 },
+      data: {
+        status: originalUnit.status,
+        summary: originalUnit.summary,
+        content: originalUnit.content,
+        objectives: originalUnit.objectives,
+      },
+    })
+  }
+})
+
+needed('Stage 8 PostgreSQL: explicit wrong invoice or admission reference returns empty and never substitutes another owned record', async () => {
+  const wrongInv = await askCampus(
+    singleStudent,
+    'شو حالة الفاتورة AACT-INV-2026-999999؟',
+    { scope: 'account', service: 'finance.invoices', parameters: { field: 'invoice_overview' } },
+    'finance-scholarships',
+  )
+  expect(wrongInv.body.outcome, JSON.stringify(wrongInv.body)).toBe('empty')
+  expect(wrongInv.body.answer).not.toContain('450.00')
+  expect(wrongInv.body.answer).not.toContain('50.00')
+
+  const wrongAdm = await askCampus(
+    singleStudent,
+    'شو وضع الطلب AACT-2026-999999؟',
+    { scope: 'account', service: 'admissions.status', parameters: { field: 'overview' } },
+    'admissions-officer',
+  )
+  expect(wrongAdm.body.outcome, JSON.stringify(wrongAdm.body)).toBe('empty')
+  expect(wrongAdm.body.answer).not.toContain('برنامج التدريب الإداري')
+})
+

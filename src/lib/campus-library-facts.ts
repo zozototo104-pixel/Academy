@@ -5,6 +5,7 @@ import { books, guides, sections, units } from '@/lib/campus-publications'
 import { excerpts } from '@/lib/campus-reader'
 import { db } from '@/lib/db'
 import { isVerifiedStudent } from '@/lib/student-record-ownership'
+import { COMPREHENSIVE_SUBMISSION_GRACE_MS } from './comprehensive-exam-clock'
 
 const RESULT_LIMIT = 8
 const MAX_EXCERPTS_PER_ITEM = 2
@@ -66,7 +67,8 @@ function buildSafeExcerpts(rawSections: string[], query: string): string[] {
 
 // Official comprehensive window: terms frozen in the attempt snapshot at
 // start (same bounds as parseComprehensiveAttemptTerms), else the exam's
-// current duration. An attempt past its window never locks the library.
+// current duration. An attempt past its window plus the official submission
+// grace never locks the library.
 function comprehensiveWindowOpen(
   attempt: { startedAt: Date; questionSnapshot: string | null; exam: { durationMin: number } },
   now: number,
@@ -87,7 +89,9 @@ function comprehensiveWindowOpen(
   } catch {
     // Unreadable snapshot keeps the exam duration, as the official route does.
   }
-  return now < new Date(attempt.startedAt).getTime() + durationMin * 60_000
+  // Same official acceptance bound as the comprehensive submit route: an
+  // answer may still be submitted for the submission grace after the clock.
+  return now <= new Date(attempt.startedAt).getTime() + durationMin * 60_000 + COMPREHENSIVE_SUBMISSION_GRACE_MS
 }
 
 const LIBRARY_STOPWORDS = new Set([
@@ -368,6 +372,11 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
                 content: 'content' in row ? row.content : null,
                 objectives: 'objectives' in row ? row.objectives : null,
               })
+          const bodySections = [
+            'summary' in row && typeof row.summary === 'string' ? row.summary : '',
+            ...sections('objectives' in row && typeof row.objectives === 'string' ? row.objectives : null),
+            ...sections('content' in row && typeof row.content === 'string' ? row.content : null),
+          ].filter(Boolean)
           const item: CampusLibraryItemFact = {
             kind: 'unit',
             title: row.title,
@@ -377,19 +386,79 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
             downloadable: access.downloadable,
             ...(mode === 'explain' && query && access.readable && editionAuthorized
               ? {
-                  excerpts: buildSafeExcerpts(
-                    [
-                      row.title,
-                      'summary' in row && typeof row.summary === 'string' ? row.summary : '',
-                      ...sections('objectives' in row && typeof row.objectives === 'string' ? row.objectives : null),
-                      ...sections('content' in row && typeof row.content === 'string' ? row.content : null),
-                    ].filter(Boolean),
-                    query,
-                  ),
+                  excerpts: buildSafeExcerpts(bodySections, query),
                 }
               : {}),
           }
           items.push(item)
+        }
+        // Authorized content search: when title matches did not fill the
+        // budget, search published body content ONLY for items the caller is
+        // already permitted to read AND whose current text matches the signed
+        // publication edition. Never put body columns in a pre-edition WHERE
+        // clause (that would act as an oracle on stale or restricted units).
+        if (searchTerms.length && rows.length < remaining && query) {
+          const seenUnitIds = new Set(rows.map((r) => r.id))
+          const readableIds = permittedIds.filter((id) => {
+            if (seenUnitIds.has(id)) return false
+            const flag = permissions.get(materialKey('unit', id))
+            return !!flag && rights(flag, paid).readable
+          })
+          if (readableIds.length) {
+            const contentCandidates = await db.unit.findMany({
+              where: {
+                ...units,
+                id: { in: readableIds.slice(0, 40) },
+                ...(programId ? { programId } : {}),
+              },
+              select: {
+                id: true,
+                title: true,
+                semester: true,
+                summary: true,
+                objectives: true,
+                content: true,
+                program: { select: { titleAr: true } },
+              },
+              orderBy: [{ programId: 'asc' }, { semester: 'asc' }, { order: 'asc' }, { id: 'asc' }],
+              take: 40,
+            })
+            for (const row of contentCandidates) {
+              if (items.length >= RESULT_LIMIT) {
+                truncated = true
+                break
+              }
+              const flag = permissions.get(materialKey('unit', row.id))
+              if (!flag) continue
+              const access = rights(flag, paid)
+              if (!access.readable) continue
+              const editionAuthorized =
+                flag.split(':').pop() ===
+                textEdition({
+                  title: row.title,
+                  summary: row.summary,
+                  content: row.content,
+                  objectives: row.objectives,
+                })
+              if (!editionAuthorized) continue
+              const bodySections = [
+                typeof row.summary === 'string' ? row.summary : '',
+                ...sections(typeof row.objectives === 'string' ? row.objectives : null),
+                ...sections(typeof row.content === 'string' ? row.content : null),
+              ].filter(Boolean)
+              const hits = buildSafeExcerpts(bodySections, query)
+              if (!hits.length) continue
+              items.push({
+                kind: 'unit',
+                title: row.title,
+                programTitle: row.program.titleAr,
+                semester: row.semester ?? null,
+                readable: access.readable,
+                downloadable: access.downloadable,
+                ...(mode === 'explain' ? { excerpts: hits } : {}),
+              })
+            }
+          }
         }
       } else {
         const candidates = await db.programStudyGuide.findMany({
@@ -453,6 +522,18 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
                 discussionQuestions: 'discussionQuestions' in row ? row.discussionQuestions : null,
                 keyTerms: 'keyTerms' in row ? row.keyTerms : null,
               })
+          const bodySections = [
+            'overview' in row && typeof row.overview === 'string' ? row.overview : '',
+            ...sections('objectives' in row && typeof row.objectives === 'string' ? row.objectives : null),
+            ...sections('keyTerms' in row && typeof row.keyTerms === 'string' ? row.keyTerms : null),
+            ...sections('sections' in row && typeof row.sections === 'string' ? row.sections : null),
+            ...sections('activities' in row && typeof row.activities === 'string' ? row.activities : null),
+            ...sections(
+              'discussionQuestions' in row && typeof row.discussionQuestions === 'string'
+                ? row.discussionQuestions
+                : null,
+            ),
+          ].filter(Boolean)
           const item: CampusLibraryItemFact = {
             kind: 'guide',
             title: row.title,
@@ -462,26 +543,83 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
             downloadable: access.downloadable,
             ...(mode === 'explain' && query && access.readable && editionAuthorized
               ? {
-                  excerpts: buildSafeExcerpts(
-                    [
-                      row.title,
-                      'overview' in row && typeof row.overview === 'string' ? row.overview : '',
-                      ...sections('objectives' in row && typeof row.objectives === 'string' ? row.objectives : null),
-                      ...sections('keyTerms' in row && typeof row.keyTerms === 'string' ? row.keyTerms : null),
-                      ...sections('sections' in row && typeof row.sections === 'string' ? row.sections : null),
-                      ...sections('activities' in row && typeof row.activities === 'string' ? row.activities : null),
-                      ...sections(
-                        'discussionQuestions' in row && typeof row.discussionQuestions === 'string'
-                          ? row.discussionQuestions
-                          : null,
-                      ),
-                    ].filter(Boolean),
-                    query,
-                  ),
+                  excerpts: buildSafeExcerpts(bodySections, query),
                 }
               : {}),
           }
           items.push(item)
+        }
+        if (searchTerms.length && rows.length < remaining && query) {
+          const seenGuideIds = new Set(rows.map((r) => r.id))
+          const readableIds = permittedIds.filter((id) => {
+            if (seenGuideIds.has(id)) return false
+            const flag = permissions.get(materialKey('guide', id))
+            return !!flag && rights(flag, paid).readable
+          })
+          if (readableIds.length) {
+            const contentCandidates = await db.programStudyGuide.findMany({
+              where: {
+                id: { in: readableIds.slice(0, 40) },
+                ...(programId ? { programId } : {}),
+                AND: [guides],
+              },
+              select: {
+                id: true,
+                title: true,
+                semester: true,
+                overview: true,
+                objectives: true,
+                sections: true,
+                activities: true,
+                discussionQuestions: true,
+                keyTerms: true,
+                program: { select: { titleAr: true } },
+              },
+              orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+              take: 40,
+            })
+            for (const row of contentCandidates) {
+              if (items.length >= RESULT_LIMIT) {
+                truncated = true
+                break
+              }
+              const flag = permissions.get(materialKey('guide', row.id))
+              if (!flag) continue
+              const access = rights(flag, paid)
+              if (!access.readable) continue
+              const editionAuthorized =
+                flag.split(':').pop() ===
+                textEdition({
+                  title: row.title,
+                  overview: row.overview,
+                  objectives: row.objectives,
+                  sections: row.sections,
+                  activities: row.activities,
+                  discussionQuestions: row.discussionQuestions,
+                  keyTerms: row.keyTerms,
+                })
+              if (!editionAuthorized) continue
+              const bodySections = [
+                typeof row.overview === 'string' ? row.overview : '',
+                ...sections(typeof row.objectives === 'string' ? row.objectives : null),
+                ...sections(typeof row.keyTerms === 'string' ? row.keyTerms : null),
+                ...sections(typeof row.sections === 'string' ? row.sections : null),
+                ...sections(typeof row.activities === 'string' ? row.activities : null),
+                ...sections(typeof row.discussionQuestions === 'string' ? row.discussionQuestions : null),
+              ].filter(Boolean)
+              const hits = buildSafeExcerpts(bodySections, query)
+              if (!hits.length) continue
+              items.push({
+                kind: 'guide',
+                title: row.title,
+                programTitle: row.program.titleAr,
+                semester: row.semester ?? null,
+                readable: access.readable,
+                downloadable: access.downloadable,
+                ...(mode === 'explain' ? { excerpts: hits } : {}),
+              })
+            }
+          }
         }
       }
     }
@@ -504,4 +642,16 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
   } catch {
     return { status: 'unavailable' }
   }
+}
+
+export async function verifyCampusLibraryRead(
+  snapshot: string,
+  options: CampusLibraryQuery = {},
+  boundScope?: CampusBoundScope,
+): Promise<'ok' | 'exam_locked' | 'denied' | 'changed' | 'unavailable'> {
+  const fresh = await readCampusLibraryFacts(options, boundScope)
+  if (fresh.status === 'exam_locked') return 'exam_locked'
+  if (fresh.status === 'not_accessible') return 'denied'
+  if (fresh.status !== 'ok') return 'unavailable'
+  return JSON.stringify(fresh.items) === snapshot ? 'ok' : 'changed'
 }
