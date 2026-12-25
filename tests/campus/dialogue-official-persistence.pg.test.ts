@@ -76,7 +76,25 @@ mock.module('@/lib/platform-agent', () => ({
   buildCampusPublicKnowledge: async () => '',
   buildPlatformAgentSystem: () => 'نظام',
 }))
+// The readers import official domain modules with AI helpers. Those helpers
+// must never reach a real provider in a disposable database proof.
+const unexpectedProvider = () => { throw Error('UNEXPECTED_PROVIDER_ACCESS_IN_PG_PROOF') }
 mock.module('@/lib/text-ai', () => ({
+  textAiCompleteJson: unexpectedProvider,
+  textAiCompleteJsonWithMetadata: unexpectedProvider,
+  textAiCompleteWithMetadata: unexpectedProvider,
+  textAiStreamText: unexpectedProvider,
+  hasExternalTextAi: unexpectedProvider,
+  isTextAiAutoModeEnabled: unexpectedProvider,
+  pipelineConfigSnapshot: unexpectedProvider,
+  modelFamily: unexpectedProvider,
+  resolvedTextAiModelFamily: unexpectedProvider,
+  textAiDiagnostics: unexpectedProvider,
+  textAiModelHealthSnapshot: unexpectedProvider,
+  autoRankingForPurpose: unexpectedProvider,
+  autoAsrRanking: unexpectedProvider,
+  parseCustomTextAiProviders: unexpectedProvider,
+  CUSTOM_AI_PROVIDERS_SETTING: 'CUSTOM_TEXT_AI_PROVIDERS',
   textAiComplete: async (opts: { system: string; history: { role: string; text: string }[] }) => {
     const handler = modelPlan.getStore()
     if (!handler) throw Error('NO_MODEL_PLAN')
@@ -94,6 +112,9 @@ const { readBoundCampusAccount, verifyCampusAccountScope } = await import('../..
 const { readBoundAcademicRecord, verifyBoundAcademicRecordRead } = await import('../../src/lib/campus-academic-record-reader')
 const { readCampusLibraryFacts } = await import('../../src/lib/campus-library-facts')
 const { getAdmissionTuitionPlan } = await import('../../src/lib/tuition-installments')
+const { readCampusCatalogFacts } = await import('../../src/lib/campus-catalog-facts')
+const { readCampusAdminFields } = await import('../../src/lib/campus-admin-facts')
+const { readCampusThesisFacts } = await import('../../src/lib/campus-thesis-facts')
 
 let verified = false
 let enrollment1Id = ''
@@ -876,7 +897,6 @@ needed('Stage 8 PostgreSQL: explicit wrong invoice or admission reference return
 })
 
 needed('public catalog structured fields and combined filters work against actual PostgreSQL', async () => {
-  const { readCampusCatalogFacts } = await import('../../src/lib/campus-catalog-facts')
   const result = await readCampusCatalogFacts({
     aspect: 'fees', focusProgramId: p1, focusCategories: ['DIPLOMA'], focusTitles: ['التدريب الإداري'],
   })
@@ -892,8 +912,6 @@ needed('public catalog structured fields and combined filters work against actua
   expect(wrongCategory.search).toEqual({ matched: 0, unmatched: 1 })
 })
 needed('official graduated enrollment and replacement application counts and certified research history use actual PostgreSQL', async () => {
-  const { readCampusAdminFields } = await import('../../src/lib/campus-admin-facts')
-  const { readCampusThesisFacts } = await import('../../src/lib/campus-thesis-facts')
   const admin = { ...singleStudent, role: 'ADMIN' }
   const originalEnrollment = await db.enrollment.findUniqueOrThrow({
     where: { id: enrollment1Id }, select: { status: true, certificateNo: true },

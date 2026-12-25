@@ -4,6 +4,9 @@ test('public eligibility understanding selects one closed source before any read
  const child=Bun.spawnSync([process.execPath,'-e',String.raw`
   import assert from 'node:assert/strict'
   import {mock} from 'bun:test'
+  // Clock metadata can contain the same digits as a protected fee.
+  // It is not part of the prompt delivered to the model.
+  Date.now=()=>1798225907913
   let compose=0,understanding=0,catalogReads=0,mode='catalog',catalogUnavailable=false,supervisorReads=0
   const context={role:'GUEST',name:null,programs:[],cards:[]}
   const binding={role:'GUEST',actorId:null,enrolled:[],admissions:[],publicProgramIds:[]}
@@ -25,7 +28,7 @@ test('public eligibility understanding selects one closed source before any read
     understanding++
     const input=JSON.parse(opts.history[0].text),question=input.question
     assert.equal(input.askerRole,'GUEST')
-    assert.doesNotMatch(JSON.stringify(opts),/STALE PRIVATE|QA public programme|913/)
+    assert.doesNotMatch(JSON.stringify({system:opts.system,history:opts.history}),/STALE PRIVATE|QA public programme|\b913\b/)
     if(question!=='شو شروط التسجيل للبرامج؟'){
       const negative=question.startsWith('ما بدي')
       return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:question,
@@ -39,7 +42,7 @@ test('public eligibility understanding selects one closed source before any read
       service:mode==='procedure'?'admissions.application_help':'programs.catalog',confidence:0.95}]})
    }
    compose++;const prompt=opts.history[0].text
-   assert.doesNotMatch(prompt,/STALE PRIVATE|QA public programme|913/)
+   assert.doesNotMatch(prompt,/STALE PRIVATE|QA public programme|\b913\b/)
    assert.doesNotMatch(prompt,/مرشح اختياري/,'AI mode reads the one selected source, never candidate groups')
    const nonce=prompt.match(/\[\[C([A-Za-z0-9]+):/)[1]
    const tokens=[...prompt.matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]);assert.equal(tokens.length,1)
@@ -49,7 +52,7 @@ test('public eligibility understanding selects one closed source before any read
   const ask=async(question='شو شروط التسجيل للبرامج؟')=>{const r=await POST(new Request('https://qa.invalid/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'reception',question})}));assert.equal(r.status,200);return r.json()}
   const catalogue=await ask();assert.equal(catalogue.source,'ai',JSON.stringify(catalogue));assert.match(catalogue.answer,/QA public programme/);assert.doesNotMatch(catalogue.answer,/اختر البرنامج لفتح طلبه هنا/);assert.deepEqual(catalogue.parts[0].actions,[])
   assert.deepEqual([understanding,catalogReads,compose,supervisorReads],[1,1,1,0])
-  mode='procedure';const procedure=await ask();assert.equal(procedure.source,'ai');assert.match(procedure.answer,/اختر البرنامج لفتح طلبه هنا/);assert.doesNotMatch(procedure.answer,/QA public programme/)
+  mode='procedure';const procedure=await ask();assert.equal(procedure.source,'ai',JSON.stringify(procedure));assert.match(procedure.answer,/اختر البرنامج لفتح طلبه هنا/);assert.doesNotMatch(procedure.answer,/QA public programme/)
   assert.deepEqual([understanding,catalogReads,compose],[2,1,2],'unchosen catalogue source is never read')
   for(const next of ['both','clarify']){
     mode=next;const response=await ask()
