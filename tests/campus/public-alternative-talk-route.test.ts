@@ -61,16 +61,16 @@ test('public eligibility understanding selects one closed source before any read
     assert.doesNotMatch(response.answer,/QA public programme|اختر البرنامج لفتح طلبه هنا/)
     assert.deepEqual(response.actions,[])
   }
-  assert.deepEqual([understanding,catalogReads,compose],[4,1,2],'conflict reads and composes nothing')
+  assert.deepEqual([understanding,catalogReads,compose],[6,1,2],'each unresolved turn gets one reconsideration; no read or composition')
   mode='failure';const failed=await ask();assert.equal(failed.outcome,'unavailable');assert.match(failed.answer,/لم أقرأ أي سجل/)
-  assert.deepEqual([understanding,catalogReads,compose],[5,1,2],'understanding failure reads and composes nothing')
+  assert.deepEqual([understanding,catalogReads,compose],[7,1,2],'understanding failure reads and composes nothing')
   mode='catalog';catalogUnavailable=true;const fail=await ask();assert.equal(fail.outcome,'unavailable',JSON.stringify(fail))
-  assert.deepEqual([understanding,catalogReads,compose],[6,2,2],'source outage composes nothing')
+  assert.deepEqual([understanding,catalogReads,compose],[8,2,2],'source outage composes nothing')
   assert.deepEqual(fail.parts[0].actions??[],[])
   catalogUnavailable=false
   for(const q of ['وين بسجل لبطولة كرة قدم؟','مسابقة الشطرنج وين بسجل؟','وين بسجل عن مسابقة؟','بدي وثائق برنامج المؤتمر','ما بدي اعرض شروط التسجيل للبرامج؟']){
     const before=[catalogReads,compose,understanding],x=await ask(q)
-    assert.equal(catalogReads,before[0],q);assert.equal(compose,before[1],q);assert.equal(understanding,before[2]+1,q)
+    assert.equal(catalogReads,before[0],q);assert.equal(compose,before[1],q);assert.equal(understanding,before[2]+(q.startsWith('ما بدي')?1:2),q)
     assert.ok(!x.parts?.flatMap(p=>p.actions||[]).length);assert.deepEqual(x.actions??[],[])
   }
   assert.equal(supervisorReads,0)

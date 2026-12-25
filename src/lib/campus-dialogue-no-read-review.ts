@@ -15,6 +15,7 @@ export async function completeCampusDialogueTurn(
   complete: CampusSharedComplete,
   opts: Parameters<CampusSharedComplete>[0],
   finalValidate?: (text: string) => void,
+  onReviewed?: (outcome: 'unsafe' | 'tools' | 'safe_no_record') => void,
 ): Promise<string> {
   const draft = await complete(opts)
   // First completion's normal router validator is authoritative for shape.
@@ -89,5 +90,12 @@ export async function completeCampusDialogueTurn(
     // One review at most, using the same router timeout and service schema.
   })
   // Validate again even if a provider adapter did not invoke validate.
-  return canonical(reviewed)
+  const final = canonical(reviewed)
+  const verdict = JSON.parse(reviewed)
+  const outcome = verdict.review === 'unsafe' ? 'unsafe' : verdict.review === 'safe_no_record' ? 'safe_no_record' : 'tools'
+  // Emit once, only for the accepted result; adapter validation attempts
+  // must not create misleading duplicate diagnostics.
+  if (outcome === 'unsafe') console.warn('[campus-reply] understanding_repair', { stage: 'no_read_review', reason: 'reviewer_unsafe_unknown' })
+  onReviewed?.(outcome)
+  return final
 }

@@ -55,7 +55,7 @@ test('admin counts select the requested official fields and never imply another 
   assert.deepEqual(negative.parts.map(p=>p.outcome),['clarify','answer'])
   assert.match(negative.parts[1].answer,/17/);assert.doesNotMatch(negative.parts[0].answer,/24/)
   assert.deepEqual(read.at(-1),['unpaidInvoices']);assert.equal(calls,2)
-  const countBefore=read.length;assert.equal((await ask('كم طلب تمديد غير معلق؟')).outcome,'clarify');assert.equal(read.length,countBefore);assert.equal(understanding,5);assert.equal(supervisorReads,0)
+  const countBefore=read.length;assert.equal((await ask('كم طلب تمديد غير معلق؟')).outcome,'clarify');assert.equal(read.length,countBefore);assert.equal(understanding,9);assert.equal(supervisorReads,0)
  `],{cwd:process.cwd(),stderr:'pipe'})
  if(p.exitCode)throw Error(p.stderr.toString())
  expect(p.exitCode).toBe(0)

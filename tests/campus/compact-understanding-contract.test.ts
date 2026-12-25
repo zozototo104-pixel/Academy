@@ -30,6 +30,18 @@ describe('compact understanding contract and exact safe normalization',()=>{
     const multipleScopes=await choose('STUDENT',{decisions:[{text:question,polarity:'positive',owner:'self',service:'today.tasks'}]})
     expect(multipleScopes.selections.size).toBe(0)
   })
+  test('shared contract describes requested speech act separately from record lifecycle and role authority', async()=>{
+    for (const role of ['ADMIN','SUPERVISOR','STUDENT']) {
+      const result=await selectCampusSharedUnderstanding([{index:1,operationText:question,desk:'reception'}],role,
+        async opts=>{
+          expect(opts.system).toContain('polarity تصف قصد طلب القراءة أو الفعل، لا حالة السجل')
+          expect(opts.system).toContain('owner=self يعني نطاق الخدمة المأذون لحساب السائل')
+          expect(opts.system).toContain('للمشرف نطاق طلابه المعيّنين فقط')
+          return JSON.stringify({mode:'tools',decisions:[{index:1,text:question,polarity:'unknown',owner:'unknown'}]})
+        },Date.now()+5000,undefined,{question})
+      expect(result.selections.size).toBe(0)
+    }
+  })
   test('compact role-specific catalogue keeps every admin field and group, and logs only closed reason codes',async()=>{
     const before:Record<string,number>={GUEST:11269,STUDENT:21648,ADMIN:18945,SUPERVISOR:15043}
     for(const role of Object.keys(before)) {
@@ -44,6 +56,13 @@ describe('compact understanding contract and exact safe normalization',()=>{
             expect(catalog.some((row:{service:string})=>row.service==='supervisor.students')).toBe(false)
             const bad=JSON.stringify({decisions:[{index:1,text:question,polarity:'positive',owner:'self',scope:'account',service:'admin.transactions',field:'PRIVATE_UNKNOWN_FIELD'}]})
             expect(()=>opts.validate?.(bad)).toThrow('invalid shared understanding: field')
+            for(const [decisions,reason] of [
+              [[], 'empty_decisions'],
+              [[null], 'non_object_decision'],
+              [[{index:1,text:question,polarity:'unknown',owner:'unknown',forged:'opaque'}], 'unexpected_decision_keys'],
+            ] as const) {
+              expect(()=>opts.validate?.(JSON.stringify({mode:'tools',decisions}))).toThrow('invalid shared understanding: '+reason)
+            }
           }
           return JSON.stringify({mode:'tools',decisions:[{index:1,text:question,polarity:'unknown',owner:'unknown'}]})
         },Date.now()+5000,undefined,{question})

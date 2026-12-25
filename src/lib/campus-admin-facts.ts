@@ -116,6 +116,14 @@ export async function readCampusAdminFields(requested:readonly CampusAdminField[
       collectingCohorts:()=>db.learningCohort.count({where:{status:'COLLECTING'}}),
       activeThesisSubmissions:()=>db.thesisSubmission.count({where:{status:{in:['SUBMITTED','NEEDS_REVISION','SCHEDULED']}}}),
       pendingResearchSubmissions:()=>db.academicResearchSubmission.count({where:{status:{in:['SUBMITTED','IN_REVIEW']}}}),
+      // Official ACTIVE thesis definition: every status except
+      // RESULT_APPROVED, including plan/writing and legacy states.
+      thesisFinalStageQueue:()=>db.thesisSubmission.count({where:{status:{in:['SUBMITTED','FINAL_NEEDS_REVISION','SCHEDULED']}}}),
+      thesisSubmissionsNotResultApproved:()=>db.thesisSubmission.count({where:{status:{not:'RESULT_APPROVED'}}}),
+      // Official research queues are track-specific; never merge them
+      // into the narrower submitted/in-review overview counter.
+      pendingPublicationResearchSubmissions:()=>db.academicResearchSubmission.count({where:{track:'PUBLICATION',status:'SUBMITTED'}}),
+      pendingPeerReviewResearchSubmissions:()=>db.academicResearchSubmission.count({where:{track:'PEER_REVIEW',status:{in:['AWAITING_REVIEW_FEE','IN_REVIEW','REVISIONS_REQUIRED']}}}),
       openCampusTickets:()=>db.humanHandoffRequest.count({where:{source:'CAMPUS',status:{not:'CLOSED'}}}),
       activeCampusVisitors:()=>db.campusPresence.count({where:{room:'visit',updatedAt:{gte:cutoff()}}}),
       activeDirectorBookings:()=>db.campusDirectorBooking.count({where:{state:{in:['BOOKED','IN_SESSION']}}}),

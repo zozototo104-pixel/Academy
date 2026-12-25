@@ -550,7 +550,7 @@ test('a public visitor asking about their supervisor or lecture gets safe servic
     assert.ok(!body.actions?.some(action=>action.href==='/apply'),role)
   }
   assert.equal(reads,0);assert.equal(model,0);assert.equal(legacy,0)
-  assert.equal(understanding,22)
+  assert.equal(understanding,23)
  `],{cwd:process.cwd(),stderr:'pipe'})
  if(child.exitCode)throw Error(child.stderr.toString())
  expect(child.exitCode).toBe(0)

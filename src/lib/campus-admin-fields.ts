@@ -6,7 +6,7 @@ const overviewAdminCountLabels={
   unpaidInvoices:'فاتورة غير مسددة',pendingPaymentProofs:'إثبات دفع بانتظار المراجعة',verifiedWaiversPendingApproval:'فاتورة بإعفاء متحقق بانتظار الاعتماد',
   pendingRefundRequests:'طلب استرداد بانتظار القرار',pendingInstallmentAppeals:'التماس تقسيط معلق',pendingExtensionRequests:'طلب تمديد معلق',
   pendingReopenAppeals:'التماس إعادة فتح معلق',pendingUnitGradeReviews:'اعتراض درجة وحدة بانتظار المراجعة',pendingFinalGradeReviews:'اعتراض نتيجة فصل بانتظار المراجعة',
-  submittedLearningPlans:'خطة تعلم مسلّمة',collectingCohorts:'دفعة قيد التجميع',activeThesisSubmissions:'تسليم بحث تخرج مسلّم أو يحتاج تعديلًا أو مجدول',
+  submittedLearningPlans:'خطة تعلم مسلّمة',collectingCohorts:'دفعة قيد التجميع',activeThesisSubmissions:'تسليم بحث تخرج مسلّم نهائيًا أو في حالة تعديل الخطة القديمة أو مجدول',
   pendingResearchSubmissions:'تسليم بحث علمي مسلّم أو قيد المراجعة',openCampusTickets:'تذكرة مقر غير مغلقة',activeCampusVisitors:'حاضر في غرفة الزيارة بالمقر الآن',
   activeDirectorBookings:'حجز مدير نشط',pendingDirectorRecommendations:'توصية مدير بانتظار القرار',
 } as const
@@ -38,7 +38,17 @@ export const dailyAdminCountLabels={
   directorRecommendationsReceivedToday:'توصية مدير أُنشئت اليوم بتوقيت غزة',
   directorRecommendationsDecidedToday:'توصية مدير حُسمت اليوم بتوقيت غزة',
 } as const
-export const adminCountLabels={...overviewAdminCountLabels,...dailyAdminCountLabels} as const
+/** Exact official lifecycle counters whose meaning differs from the
+ * narrower overview fields above. They are selectable individually and
+ * deliberately excluded from the overview, so neither old field is
+ * silently broadened nor different states are summed under one label. */
+export const exactAdminCountLabels={
+  thesisFinalStageQueue:'ملف بحث تخرج في مرحلة التسليم النهائي أو تعديل البحث النهائي أو جدولة المناقشة',
+  thesisSubmissionsNotResultApproved:'تسليم بحث تخرج لم تُعتمد نتيجته بعد (كل الحالات عدا اعتماد النتيجة)',
+  pendingPublicationResearchSubmissions:'تسليم بحث علمي لمسار النشر بانتظار المعالجة (مسلّم)',
+  pendingPeerReviewResearchSubmissions:'تسليم بحث علمي لمسار التحكيم بانتظار رسم المراجعة أو قيد التحكيم أو مطلوب تعديله',
+} as const
+export const adminCountLabels={...overviewAdminCountLabels,...exactAdminCountLabels,...dailyAdminCountLabels} as const
 export type CampusAdminDailyField=keyof typeof dailyAdminCountLabels
 export const campusAdminOverviewFields=Object.keys(overviewAdminCountLabels) as (keyof typeof overviewAdminCountLabels)[]
 export type CampusAdminField=keyof typeof adminCountLabels

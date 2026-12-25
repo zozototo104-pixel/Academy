@@ -128,12 +128,15 @@ describe('one bounded semantic repair before clarification; no extra official re
    expect(choice.clauseDecisions.map(d=>[d.text,d.service??d.blocked])).toEqual([[a,'support.access_help'],[b,'clarify'],[c,'finance.invoices']])
    expect(choice.clauseDecisions.every(d=>d.index===1)).toBe(true)
  })
- test('valid decision, explicit refusal or ordinary ambiguous decision does not cost a second call',async()=>{
-   for(const decision of [corrected(question),{index:1,text:question,polarity:'negative',owner:'self',service:'support.status'},
-     {index:1,text:question,polarity:'unknown',owner:'unknown'}]){
+ test('valid decision or explicit refusal does not cost a second call; unknown gets exactly one re-understanding',async()=>{
+   for(const decision of [corrected(question),{index:1,text:question,polarity:'negative',owner:'self',service:'support.status'}]){
      let calls=0
      await choose(question,async()=>{calls++;return response([decision])})
      expect(calls).toBe(1)
    }
+   let calls=0
+   const choice=await choose(question,async()=>{calls++;return response([{index:1,text:question,polarity:'unknown',owner:'unknown'}])})
+   expect(calls).toBe(2)
+   expect(choice.blocked.get(1)).toBe('clarify')
  })
 })
