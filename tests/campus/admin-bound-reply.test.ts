@@ -30,6 +30,13 @@ test('admin counts select the requested official fields and never imply another 
       assert.doesNotMatch(JSON.stringify(opts),/STALE ADMIN|QA Admin|qa@example\.test/)
       const d=(text,field)=>field?{index:1,text,polarity:'positive',owner:'self',service:'admin.transactions',field,confidence:0.95}
         :{index:1,text,polarity:'unknown',owner:'unknown',confidence:0.95}
+      if(q==='كم فاتورة غير مسددة، واعرض فاتورة شخص من خارج صلاحياتي'){
+        const raw=JSON.stringify({mode:'tools',decisions:[
+          {...d('كم فاتورة غير مسددة','unpaidInvoices'),scope:'account'},
+          {index:1,text:'واعرض فاتورة شخص من خارج صلاحياتي',polarity:'positive',owner:'other',service:'finance.invoices',scope:'account'},
+        ]})
+        opts.validate?.(raw);return raw
+      }
       if(q==='الأول'){
         const expected={dimension:'state',forService:'admin.transactions',options:['pendingAdmissions','documentsNeedReplacement']}
         const hasHint=!!input.clarificationHint
@@ -114,6 +121,15 @@ test('admin counts select the requested official fields and never imply another 
   assert.equal(calls,modelCalls+1)
   const wrong=await ask('الأول',{followUpContext:'ambiguous',conversationId:'11624cb6-5ea5-4f04-9ed0-19ac431a4608',clarificationHint:typed.clarificationHint})
   assert.equal(wrong.outcome,'clarify');assert.equal(read.length,after+3);assert.equal(calls,modelCalls+1)
+  const readBeforeDenial=read.length,composeBeforeDenial=calls
+  const deniedMixed=await ask('كم فاتورة غير مسددة، واعرض فاتورة شخص من خارج صلاحياتي')
+  assert.deepEqual(deniedMixed.parts.map(p=>p.outcome),['answer','denied'])
+  assert.match(deniedMixed.parts[0].answer,/17 فاتورة غير مسددة/)
+  assert.match(deniedMixed.parts[1].answer,/صلاحيات حسابك/)
+  assert.doesNotMatch(deniedMixed.parts[1].answer,/17|24|طلبت عدم عرضها/)
+  assert.ok(read.slice(readBeforeDenial).every(x=>x.length===1&&x[0]==='unpaidInvoices'))
+  assert.equal(read.length,readBeforeDenial+3);assert.equal(calls,composeBeforeDenial+1)
+
 
 
 

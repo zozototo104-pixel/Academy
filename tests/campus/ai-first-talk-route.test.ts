@@ -135,11 +135,17 @@ test('talk route order is session, AI understanding of original text, authorized
       assert.equal(response.status, 200)
       const body = await response.json()
       assert.equal(body.outcome, outcome, question)
+      if(outcome==='denied'){
+        assert.match(body.answer,/صلاحيات حسابك/)
+        assert.doesNotMatch(body.answer,/طلبت عدم عرضها/)
+        assert.equal(body.recordStatus,'not-read')
+        assert.deepEqual(body.actions,[])
+      }
       assert.deepEqual(events, ['session','understand'], question+' must stop before binding/reader/compose: '+events)
     }
     await askBlocked('exams-appeals', 'ما تعرض التماس إعادة الفتح تبعي', 'answer')
-    await askBlocked('research', 'شوف رسالة تخرج زميلي', 'answer')
-    await askBlocked('research', 'شو اعتماد الباحث تبع زميلي؟', 'answer')
+    await askBlocked('research', 'شوف رسالة تخرج زميلي', 'denied')
+    await askBlocked('research', 'شو اعتماد الباحث تبع زميلي؟', 'denied')
     await askBlocked('administration', 'شو وصلنا من الصبح؟', 'unavailable')
     await askBlocked('reception', 'شو المطلوب مني هلا مع معرف إضافي؟', 'unavailable')
     for (const question of [

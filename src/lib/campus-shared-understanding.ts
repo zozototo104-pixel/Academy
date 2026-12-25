@@ -104,6 +104,7 @@ export type CampusSharedUnderstanding = {
     catalogParameters?: CampusCatalogParameters
     academicParameters?: CampusAcademicParameters
     blocked?: 'excluded' | 'clarify'
+    excludedReason?: 'foreign_owner' | 'refusal'
     clarification?: CampusQualitativeClarification
   }[]
 }
@@ -847,11 +848,12 @@ export async function selectCampusSharedUnderstanding(
           ? decision.text.trim()
           : request.operationText
     const decisionKey = request.index + '\u0000' + text
-    const block = (state: 'excluded' | 'clarify') => {
+    const block = (state: 'excluded' | 'clarify',excludedReason?: 'foreign_owner' | 'refusal') => {
       if (!selections.has(request.index)) blocked.set(request.index, state)
       const clarification = state === 'clarify' && decision && typeof decision === 'object'
         ? parseQualitativeClarification(decision, role) : undefined
       clauseDecisions.push({ index: request.index, text, blocked: state,
+        ...(state==='excluded'&&excludedReason?{excludedReason}:{}),
         ...(clarification && clarification !== 'invalid' ? { clarification } : {}) })
     }
     const occurrences = normalizeDecisionText(text) ? sourceText.split(normalizeDecisionText(text)).length - 1 : 0
@@ -872,11 +874,11 @@ export async function selectCampusSharedUnderstanding(
       continue
     }
     if (decision.polarity !== 'positive') {
-      block(decision.polarity === 'negative' ? 'excluded' : 'clarify')
+      block(decision.polarity === 'negative' ? 'excluded' : 'clarify',decision.polarity==='negative'?'refusal':undefined)
       continue
     }
     if (!['self', 'public'].includes(decision.owner)) {
-      block(decision.owner === 'other' ? 'excluded' : 'clarify')
+      block(decision.owner === 'other' ? 'excluded' : 'clarify',decision.owner==='other'?'foreign_owner':undefined)
       continue
     }
     if (decision.confidence !== undefined && (typeof decision.confidence !== 'number' || !Number.isFinite(decision.confidence) || decision.confidence < 0.55 || decision.confidence > 1)) {

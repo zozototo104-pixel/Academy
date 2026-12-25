@@ -156,21 +156,29 @@ export async function POST(request: NextRequest) {
     // enter supervisorRecords/readCampusContext at all.
     if(aiUnderstandingEnabled&&sharedUnderstanding?.clauseDecisions.length&&!proposedServices.length&&!proposedActions.length){
       const clarify=sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='clarify')
+      const denied=sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='excluded'&&decision.excludedReason==='foreign_owner')
       const generic='حدّد الموضوع أو الخدمة التي تقصدها حتى أتحقق من المصدر الرسمي دون قراءة سجل غير مطلوب.'
+      const deniedAnswer='لا أستطيع عرض بيانات شخص آخر أو تنفيذ إجراء خارج صلاحيات حسابك.'
       const typed=sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='clarify'&&decision.clarification)
-      // Preserve every independent unresolved clause; a later typed
-      // clarification must not disappear just because an earlier one
-      // was also ambiguous. Excluded clauses never become read requests.
-      const parts=typed?sharedUnderstanding.clauseDecisions.flatMap((decision,i)=>decision.blocked==='clarify'?[{
-        index:i+1,outcome:'clarify' as const,answer:decision.clarification&&renderQualitativeClarification
-          ?renderQualitativeClarification(decision.clarification):generic,actions:[],
-      }]:[]):[]
-      const singleDescriptor=parts.length===1&&sharedUnderstanding.clauseDecisions.length===1
+      // Excluding a refused operation and denying a foreign-owner request
+      // have the same no-read authority boundary but different meanings.
+      // Keep independent denials visible without treating them as refusals.
+      type NoReadPart={index:number;outcome:'clarify'|'denied';answer:string;actions:never[]}
+      const parts=typed||denied
+        ?sharedUnderstanding.clauseDecisions.flatMap<NoReadPart>((decision,i)=>{
+          if(decision.blocked==='excluded'&&decision.excludedReason==='foreign_owner')
+            return [{index:i+1,outcome:'denied' as const,answer:deniedAnswer,actions:[]}]
+          if(decision.blocked==='clarify')return [{index:i+1,outcome:'clarify' as const,
+            answer:decision.clarification&&renderQualitativeClarification
+              ?renderQualitativeClarification(decision.clarification):generic,actions:[]}]
+          return []
+        }):[]
+      const singleDescriptor=parts.length===1&&parts[0].outcome==='clarify'&&sharedUnderstanding.clauseDecisions.length===1
         ?sharedUnderstanding.clauseDecisions[0].clarification:undefined
       const hint=singleDescriptor?issueCampusClarificationHint(clarificationScope,singleDescriptor):undefined
       return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',
-        outcome:clarify?'clarify':'answer',
-        answer:clarify?(parts.length?parts.map(part=>part.answer).join('\n'):generic)
+        outcome:clarify?'clarify':denied?'denied':'answer',
+        answer:parts.length?parts.map(part=>part.answer).join('\n'):clarify?generic
           :'تمام، لن أعرض المعلومات التي طلبت عدم عرضها.',
         ...(parts.length>1?{parts}:{}),...(hint?{clarificationHint:hint}:{}),actions:[],recordStatus:'not-read',contextAmbiguous:true},{headers})
     }
@@ -1717,8 +1725,14 @@ export async function POST(request: NextRequest) {
       const retrievalFailed=results.some(result=>result.missing.length>0||result.results.some(r=>r.outcome==='unavailable'))
       const agendaReadFailed=results.some(result=>result.results.some(r=>r.operation.tool==='today.tasks'&&r.outcome==='unavailable'))
       const verified:CampusVerifiedClause[]=results.flatMap(result=>{
-        if(result.state==='excluded')return []
         const work=orderedPlan.work.find(w=>w.segment.index+1===result.index)!
+        if(result.state==='excluded'){
+          const blockedDecision=sharedUnderstanding?.clauseDecisions[result.index-1]
+          if(blockedDecision?.blocked==='excluded'&&blockedDecision.excludedReason==='foreign_owner')
+            return [{index:result.index,question:work.text.original,outcome:'denied' as const,
+              facts:[],actions:[],identityPrograms:[]}]
+          return []
+        }
         const immediate=orderedPlan.immediate.get(result.index)
         const facts=result.results.flatMap(r=>r.facts)
         // The planner binds each model decision to its exact original

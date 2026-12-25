@@ -33,6 +33,7 @@ describe('shared campus understanding brain', () => {
     expect(result.blocked.get(1)).toBe('excluded')
     expect(result.blocked.get(2)).toBe('excluded')
     expect(result.blocked.get(3)).toBe('clarify')
+    expect(result.clauseDecisions.map(d=>d.excludedReason)).toEqual(['refusal','foreign_owner',undefined])
   })
   test('role allowlist rejects admin service for a student', async () => {
     const result = await selectCampusSharedUnderstanding(

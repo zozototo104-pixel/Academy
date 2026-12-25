@@ -540,6 +540,15 @@ test('a public visitor asking about their supervisor or lecture gets safe servic
     const body=await ask(question,extra)
     assert.equal(body.publicAccessCondition,undefined,question)
     assert.ok(!body.actions?.some(action=>action.href==='/apply'),question)
+    if(question==='مين مشرف أختي؟'){
+      assert.equal(body.outcome,'denied')
+      assert.equal(body.recordStatus,'not-read')
+      assert.match(body.answer,/صلاحيات حسابك/)
+      assert.doesNotMatch(body.answer,/طلبت عدم عرضها/)
+    }
+    if(question==='ما بدي أعرف مين مشرفي'){
+      assert.equal(body.outcome,'answer');assert.match(body.answer,/لن أعرض/)
+    }
   }
   forcedDecisions=undefined
   // Existing account-verification and disabled/staff policies are not
