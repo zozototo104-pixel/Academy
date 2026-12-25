@@ -220,7 +220,7 @@ type LockWait = {
   query: string
   blockers: number[]
   waiting_locktypes: string[] | null
-  granted_relation_locks: string[] | null
+  has_granted_admission_relation: boolean
 }
 
 // The specific transaction holding the admission-row lock, identified
@@ -280,9 +280,10 @@ async function waitForLockWait(
              (SELECT array_agg(DISTINCT l.locktype)
                 FROM pg_locks l
                WHERE l.pid = a.pid AND NOT l.granted) AS waiting_locktypes,
-             (SELECT array_agg(DISTINCT l.relation::regclass::text)
-                FROM pg_locks l
-               WHERE l.pid = a.pid AND l.granted AND l.locktype = 'relation') AS granted_relation_locks
+             EXISTS (SELECT 1
+                       FROM pg_locks l
+                      WHERE l.pid = a.pid AND l.granted AND l.locktype = 'relation'
+                        AND l.relation = '"AdmissionApplication"'::regclass) AS has_granted_admission_relation
         FROM pg_stat_activity a
        WHERE a.datname = current_database()
          AND a.application_name = ${APP_NAME}
@@ -312,7 +313,9 @@ async function waitForLockWait(
 function expectHeldRowLockShape(wait: LockWait) {
   expect(wait.waiting_locktypes?.length).toBeGreaterThan(0)
   expect(wait.waiting_locktypes?.every((t) => t === 'tuple' || t === 'transactionid')).toBe(true)
-  expect(wait.granted_relation_locks).toContain('AdmissionApplication')
+  // Compare the table's OID in PostgreSQL, not regclass::text, which
+  // quotes this mixed-case Prisma table name.
+  expect(wait.has_granted_admission_relation).toBe(true)
 }
 
 type Fixture = {
