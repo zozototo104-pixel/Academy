@@ -15,7 +15,9 @@ import {
 } from './campus-dialogue-finance-parameters'
 import type { CampusLibraryParameters } from './campus-dialogue-library-parameters'
 import {
+  campusAccountScopeWouldBroaden,
   resolveCampusPublicOrOwnedProgrammeFilter,
+  resolveCampusPublicDiscoveryTarget,
   resolveCampusStudentProgrammeScope,
 } from './campus-dialogue-programme-scope'
 import { bindCampusReviewTarget, type CampusReviewParameters } from './campus-dialogue-review-parameters'
@@ -537,7 +539,7 @@ export function planCampusOrderedRequest(
         return { index, state: 'clarify', operations: [] }
       }
       const typedLibraryFilter = libraryParameters
-        ? resolveCampusPublicOrOwnedProgrammeFilter(libraryParameters.programmeFilter, binding, allPrograms, text.original, previous, query.programId)
+        ? resolveCampusPublicOrOwnedProgrammeFilter(libraryParameters.programmeFilter, binding, allPrograms, text.original, previous, query.programId,libraryParameters.service==='library.explain'?libraryParameters.topic:undefined)
         : undefined
       if (typedLibraryFilter && typedLibraryFilter.kind === 'clarify') {
         immediate.set(index, 'clarify')
@@ -553,6 +555,16 @@ export function planCampusOrderedRequest(
         meetingKind === 'personal' ||
         (meetingKind === 'all' && !meetingsProgramme) ||
         (agenda && !programmeAgenda)
+      // Untyped programme-capable readers must not expand a prior
+      // programme into an account read merely because the model says so.
+      const potentiallyProgrammeScoped = agenda || meetingsProgramme ||
+        ['scholarships.status', 'assignments.list', 'supervisor.notes', 'lectures.schedule', 'thesis.status',
+          'certificates.status', 'exams.list', 'exams.attempts', 'exams.appeal_eligibility'].includes(tool.name)
+      if (context.role === 'STUDENT' && semanticScope === 'account' && potentiallyProgrammeScoped &&
+        campusAccountScopeWouldBroaden(text.original, previous, allPrograms)) {
+        immediate.set(index, 'clarify')
+        return { index, state: 'clarify', operations: [] }
+      }
       if (accountOnly && !isLibrary && named.length) {
         immediate.set(index, 'clarify')
         return { index, state: 'clarify', operations: [] }
@@ -581,7 +593,17 @@ export function planCampusOrderedRequest(
         immediate.set(index, 'clarify')
         return { index, state: 'clarify', operations: [] }
       }
-      const target = isLibrary
+      const publicDiscovery = tool.name === 'programs.catalog' || tool.name === 'scholarships.offers'
+        ? resolveCampusPublicDiscoveryTarget(binding.publicProgramIds, allPrograms, text.original, previous,
+            query.programId, catalogParameters?.searchTitles)
+        : undefined
+      if (publicDiscovery?.kind === 'clarify') {
+        immediate.set(index, 'clarify')
+        return { index, state: 'clarify', operations: [] }
+      }
+      const target = publicDiscovery
+        ? publicDiscovery.kind === 'programme' ? publicDiscovery.programId : undefined
+        : isLibrary
         ? typedLibraryFilter
           ? typedLibraryFilter.kind === 'programme'
             ? typedLibraryFilter.programId

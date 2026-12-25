@@ -44,6 +44,9 @@ export function campusProgramReferences(question:string,targets:readonly Program
   // A syntactic boundary separates a record request/qualifier from its
   // programme label. A word which extends a title is not that boundary.
   const boundary=/(?:^| )(?:اليوم|حاليا|الان|امس|غدا|لو|اذا|بعد|قبل|حسب|من دون|بدون|فقط|لحاله|كم|قديش|شو|ايش|هل|متي|امتي|كيف|وين|بدي)(?: |$)/u
+  // Only after a complete known title: a relational predicate is not part
+  // of the name. Do not treat arbitrary remaining words as delimiters.
+  const knownTailBoundary=/^ (?:من (?:مده الدراسه|مده البرنامج|المده|الرسوم|الخطة|الخطه)|(?:هل )?(?:مده الدراسه|مده البرنامج|رسوم الدراسه|موعد البدء)(?= |$)|(?:بتنحسب|بتحسب|تحسب|تحتسب|محسوبه|يشمل|تشمل|ينتهي|يبدا|يبدأ)(?= |$))/u
   const coordinated=/(?:^| )و(?=(?:برنامج|البرنامج|في |لبرنامج |ببرنامج |كم |شو |ايش |قديش |هل |بدي |عروض |منح |فاتور|قسط|تقدم|وحدات))/gu
   function endOfSpan(start:number):number{
     // Do not split an exact known multiword label on a word which
@@ -51,7 +54,7 @@ export function campusProgramReferences(question:string,targets:readonly Program
     const known=matches.find(match=>match.start===start)
     const scan=known?.end??start
     const tail=wording.slice(scan)
-    const qualifier=tail.search(boundary)
+    const qualifier=known&&knownTailBoundary.test(tail)?0:tail.search(boundary)
     const conjunction=tail.search(coordinated)
     const nextKnown=matches.find(match=>match.start>scan&&wording.slice(scan,match.start).trim()==='و')
     const nextBoundary=nextKnown?nextKnown.start-1-scan:tail.length

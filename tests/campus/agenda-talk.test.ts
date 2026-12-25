@@ -62,6 +62,7 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
         if(q==='شو وضع المقر اليوم؟') decisions=[{index:1,text:q,polarity:'unknown',owner:'unknown',confidence:0.95}]
         else if(q==='شو علي اليوم بدون الفواتير؟') decisions=[d('شو علي اليوم','today.tasks','negative'),d('بدون الفواتير','finance.invoices','negative')]
         else if(q==='طيب شو بقي؟'&&input.previous==='كم دفعت؟') decisions=[d(q,'finance.invoices')]
+        else if(q==='شو كل مهامي بحسابي بالكامل؟') decisions=[{...d(q,'today.tasks'),scope:'account'}]
         else if(q==='طيب وين وصلت؟') decisions=[{index:1,text:q,polarity:'positive',owner:'self',service:'today.tasks',
           scope:input.previous==='شو علي اليوم؟'?'programme':'account',confidence:0.95}]
         else if(q.includes('امتحاناتي')) decisions=[d('شو علي اليوم','today.tasks'),d('شو امتحاناتي','exams.list')]
@@ -143,8 +144,11 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
     const accountToProgramme=await ask('طيب وين وصلت؟',['شو علي اليوم؟'],'p')
     assert.equal(todayScopes.at(-1),'programme:p','account antecedent rebuilds to proposed programme scope')
     assert.doesNotMatch(accountToProgramme.answer,/دعوة شخصية|برنامج ثانٍ/)
-    const programmeToAccount=await ask('طيب وين وصلت؟',['شو علي اليوم في هالبرنامج؟'],'p')
-    assert.equal(todayScopes.at(-1),'account:','programme antecedent rebuilds to proposed account scope')
+    const beforeWidening=reads
+    const rejectedWidening=await ask('طيب وين وصلت؟',['شو علي اليوم في هالبرنامج؟'],'p')
+    assert.equal(rejectedWidening.outcome,'clarify');assert.equal(reads,beforeWidening);assert.doesNotMatch(rejectedWidening.answer,/دعوة شخصية|برنامج ثانٍ/)
+    const programmeToAccount=await ask('شو كل مهامي بحسابي بالكامل؟',['شو علي اليوم في هالبرنامج؟'],'p')
+    assert.equal(todayScopes.at(-1),'account:','explicit account-wide wording permits broadening')
     assert.match(programmeToAccount.answer,/دعوة شخصية/)
     const noScope=await ask('شو علي اليوم في هالبرنامج؟')
     // Single enrolled programme is the only bound scope, so the

@@ -2501,7 +2501,7 @@ test('every account identity reaches every desk with its own program states', ()
   const result = Bun.spawnSync([process.execPath, '-e', `
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
-    const sent=[]; let current=null, attempt=0
+    const sent=[]; let current=null, attempt=0, forceAccount=false, accountReads=0
     mock.module('next/server',()=>({NextRequest:Request,NextResponse:Response}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:true,faq:[]}),
@@ -2550,7 +2550,8 @@ test('every account identity reaches every desk with its own program states', ()
     mock.module('@/lib/campus-account-status',()=>({
       campusAccountInquiry:()=>true,
       readBoundCampusAccount:async(scope,context)=>{
-        assert.equal(context.role,current.role)
+        assert.equal(context.role,current.role);accountReads++
+        if(scope.kind==='programme'){assert.equal(scope.programId,'p3');assert.deepEqual(scope.enrollmentIds,['e-p3']);return [{type:'account_context',source:'official-account-status',value:'البرنامج المختار برنامج الانتظار المتعدد منتظر إطلاق دفعة.'}]}
         const title=current.programs[0]?.title
         const values={
           guest:'أنت زائر بلا حساب مسجل.',
@@ -2577,7 +2578,7 @@ test('every account identity reaches every desk with its own program states', ()
       if(opts.system.includes('عقل فهم واحد')){
         const input=JSON.parse(opts.history[0].text)
         return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({role:input.askerRole,selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:[{index:1,text:input.question,polarity:'positive',
-          owner:'self',service:'account.context',confidence:0.95}]})
+          owner:'self',service:'account.context',confidence:0.95,...(!forceAccount&&input.question.includes('بهالبرنامج')?{scope:'programme',parameters:{focus:'study_state',programmeRef:'selected'}}:{})}]})
       }
       if(opts.system.includes('مخطط دلالي'))
         return JSON.stringify({tools:[{name:'account.context'}],excluded:[]})
@@ -2666,10 +2667,12 @@ test('every account identity reaches every desk with its own program states', ()
     }
     // Multi-program: selected program is the focus, others keep states.
     current=cases.find(item=>item.key==='multi')
-    const selected=await ask('exams-appeals','شو وضعي بهالبرنامج؟','p3')
+    forceAccount=true;const priorReads=accountReads
+    const widened=await ask('exams-appeals','شو وضعي بهالبرنامج؟','p3')
+    assert.equal(widened.outcome,'clarify');assert.equal(accountReads,priorReads);assert.doesNotMatch(widened.answer,/برنامج النشاط المتعدد|برنامج التخرج المتعدد/)
+    forceAccount=false;const selected=await ask('exams-appeals','شو وضعي بهالبرنامج؟','p3')
     assert.match(selected.answer,/البرنامج المختار.*برنامج الانتظار المتعدد.*منتظر إطلاق دفعة/)
-    assert.match(selected.answer,/برنامج النشاط المتعدد.*نشط/)
-    assert.match(selected.answer,/برنامج التخرج المتعدد.*خريج|برنامج التخرج المتعدد.*مكتمل/)
+    assert.doesNotMatch(selected.answer,/برنامج النشاط المتعدد|برنامج التخرج المتعدد/)
     // Record swap: answer follows the new record, old title disappears.
     current={...cases.find(item=>item.key==='graduate'),
       programs:[prog('p9','برنامج بعد التبديل المميز','active','AI_SELF_STUDY')]}

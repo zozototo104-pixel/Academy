@@ -689,6 +689,16 @@ export async function POST(request: NextRequest) {
         if(targets.length>8)return [{...grantFact('حدّد عددًا أقل من البرامج حتى أعرض منح كل برنامج دون إسقاط أي منها.'),outcome:'clarify' as const}]
         const perTarget=Math.max(1,Math.floor(8/Math.max(1,targets.length)))
         const visible=targets.length?targets.flatMap(target=>open.filter(card=>card.programId===target.id).slice(0,perTarget)):open.slice(0,8)
+        // An account-wide public discovery must not inherit the private UI
+        // programme, but its verified individual grant cards still offer
+        // the matching official programme action, never an arbitrary href.
+        if(boundScope?.kind==='public'&&context.grantStatus==='verified')for(const card of visible){
+          const id=card.programId
+          if(id&&readBinding?.publicProgramIds.includes(id)&&(!boundScope.programId||id===boundScope.programId)){
+            const href='/apply?program='+encodeURIComponent(id)
+            if(card.href===href&&!procedureActions.some(action=>action.href===href))procedureActions.push({href,label:'مراجعة المنحة داخل المقر'})
+          }
+        }
         const facts:CampusTypedFact[] = visible.map(card => grantFact(card.title + ' — ' + card.detail))
         if(context.grantStatus==='verified')for(const target of targets)
           if(!open.some(card=>card.programId===target.id)) facts.push({...grantFact('لا تظهر منح عامة متاحة لبرنامج «'+target.title+'» حاليًا.'),...(plan.strictSource?{outcome:'empty'}:{})})
@@ -1667,7 +1677,7 @@ export async function POST(request: NextRequest) {
             const destination=exactDestinations[invocation.tool.name]
             if(destination)actions.push({label:destination.label,href:'/dashboard/program/'+encodeURIComponent(scope.programId)+'?'+destination.query})
           }
-          if((invocation.tool.name==='programs.catalog'||invocation.tool.name==='scholarships.offers')&&scope.programId)
+          if((invocation.tool.name==='programs.catalog'||invocation.tool.name==='scholarships.offers')&&scope.programId&&!actions.some(a=>a.href==='/apply?program='+encodeURIComponent(scope.programId!)))
             actions.push({label:'فتح البرنامج المنشور داخل المقر',href:'/apply?program='+encodeURIComponent(scope.programId)})
         }
         operationActions.set(JSON.stringify(operation),exactOutcome==='answer'?actions:[])

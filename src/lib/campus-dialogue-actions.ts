@@ -2,6 +2,7 @@ import type { CampusContext } from './campus-context'
 import type { CampusBoundScope, CampusReadBinding } from './campus-read-binding'
 import { isSupervisorServiceHref } from './supervisor-service-target'
 import {
+  campusAccountScopeWouldBroaden,
   isCampusProgrammeFilterRef,
   isCampusProgrammeRef,
   resolveCampusPublicProgramRef,
@@ -271,10 +272,12 @@ export function resolveCampusActionScope(
     if (action.kind === 'apply_program' && ['ADMIN', 'SUPERVISOR', 'DISABLED'].includes(binding.role)) {
       return { kind: 'denied' }
     }
-    if (action.kind === 'apply_program' && action.programmeRef && action.programmeRef !== 'none') {
-      const publicPrograms = programmes.filter(p => binding.publicProgramIds.includes(p.id))
+    if (action.kind === 'apply_program') {
+      // Match against all known records before checking publication, so a
+      // private/same-name reference cannot be mistaken for a public one.
+      const publicPrograms = programmes
       const resolved = resolveCampusPublicProgramRef(
-        action.programmeRef as CampusProgrammeFilterRef,
+        (action.programmeRef ?? 'none') as CampusProgrammeFilterRef,
         binding.publicProgramIds,
         publicPrograms,
         currentText,
@@ -299,6 +302,8 @@ export function resolveCampusActionScope(
       selectedId,
     )
   }
+  if (binding.role === 'STUDENT' && studentAccountOrProgrammeActions.has(action.kind) &&
+    campusAccountScopeWouldBroaden(currentText, previousText, programmes)) return { kind: 'clarify' }
   return { kind: 'account' }
 }
 

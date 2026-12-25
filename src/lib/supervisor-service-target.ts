@@ -23,23 +23,23 @@ export function isSupervisorServiceHref(href: string): boolean {
   return /^\/campus\/counter\/supervisor\?section=(?:students|review)&studentId=[a-zA-Z0-9_-]{1,128}&programId=[a-zA-Z0-9_-]{1,128}&admissionId=[a-zA-Z0-9_-]{1,128}$/.test(href)
 }
 export type SupervisorTargetCandidate = SupervisorServiceTarget & { fullName: string; reference: string; programTitle: string }
-const normalize = (text: string) => text.normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/[ً-ْـٰ]/g,'').replace(/ة/g,'ه').replace(/ى/g,'ي').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()
+export const normalizeSupervisorTargetText = (text: string) => text.normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/[ً-ْـٰ]/g,'').replace(/ة/g,'ه').replace(/ى/g,'ي').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()
 /** Only exact full-name/reference evidence from the user's own words.
  * A partial name, duplicate name/programme, or conflicting references fail closed. */
 export function exactSupervisorTarget(question: string, candidates: readonly SupervisorTargetCandidate[], programId?: string): SupervisorTargetCandidate | null {
-  const text = ' ' + normalize(question) + ' '
+  const text = ' ' + normalizeSupervisorTargetText(question) + ' '
   const scoped = candidates.filter(row => !programId || row.programId === programId)
   const mentions = (value: string) => Boolean(value) && (text.includes(' '+value+' ') || text.includes(' و'+value+' '))
   const names = scoped.filter(row => {
-    const name = normalize(row.fullName)
+    const name = normalizeSupervisorTargetText(row.fullName)
     return name.split(' ').length >= 2 && mentions(name)
   })
-  const supplied = extractExplicitAdmissionReferences(question).map(normalize)
-  const known = candidates.map(row => normalize(row.reference)).filter(ref => ref.length >= 3 && mentions(ref))
+  const supplied = extractExplicitAdmissionReferences(question).map(normalizeSupervisorTargetText)
+  const known = candidates.map(row => normalizeSupervisorTargetText(row.reference)).filter(ref => ref.length >= 3 && mentions(ref))
   const references = [...new Set([...supplied, ...known])]
   if (references.length > 1) return null
   const hits = references.length === 1
-    ? scoped.filter(row => normalize(row.reference) === references[0])
+    ? scoped.filter(row => normalizeSupervisorTargetText(row.reference) === references[0])
     : names
   const unique = [...new Map(hits.map(row => [JSON.stringify([row.studentId,row.programId,row.admissionId]),row])).values()]
   if (unique.length !== 1) return null

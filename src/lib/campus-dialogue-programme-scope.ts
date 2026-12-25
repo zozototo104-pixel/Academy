@@ -23,21 +23,41 @@ export const isCampusProgrammeRef = (value: unknown): value is CampusProgrammeRe
 export const isCampusProgrammeFilterRef = (value: unknown): value is CampusProgrammeFilterRef =>
   typeof value === 'string' && (filterRefs as readonly string[]).includes(value)
 
-function isShortAmountOrContextFollowUp(text: string): boolean {
-  if (isCampusReferenceOnly(text)) return true
-  const normAr = text
-    .normalize('NFKC')
-    .replace(/[أإآٱ]/g, 'ا')
-    .replace(/[ً-ْـٰ]/g, '')
-    .replace(/ة/g, 'ه')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (/^(?:و?طيب\s+)?(?:و?كم|و?قديش|و?كام|و?بكم)(?:\s+(?:المبلغ|الفاتوره|الرسوم|الباقي|المتبقي|علي|عليا|المدفوع))?[ ؟?!.]*$/u.test(normAr)) {
-    return true
-  }
-  return /^(?:ok|okay|so|and|well)?\s*,?\s*(?:how\s+much|what\s+about\s+(?:the\s+)?(?:amount|fee|fees|invoice|balance))\s*\??$/i.test(
-    text.normalize('NFKC').trim(),
-  )
+const normalizeScopeText = (value: string) => value.normalize('NFKC').toLowerCase()
+  .replace(/[أإآٱ]/g, 'ا').replace(/[ً-ْـٰ]/g, '').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
+  .replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+
+// Positive evidence of an account-wide request, not an inference from
+// the model choosing account. A named/unknown current reference still wins.
+export function hasExplicitCampusAccountScope(text: string): boolean {
+  const value = normalizeScopeText(text)
+  if (/(?:^| )(?:لا|مش|مو|ليس|بدون|الا|غير)(?: |$)/u.test(value)) return false
+  return /(?:^| )[وبل]?(?:كل|جميع|كافه) (?:برامجي|البرامج|برامج حسابي|ملفاتي|طلباتي|فواتيري|اقساطي)(?: |$)/u.test(value) ||
+    /(?:^| )[وبل]?(?:حسابي بالكامل|كامل حسابي|حسابي ككل|نوع حسابي|نوع الحساب|صفه حسابي|دور حسابي|كل حسابي|كل ما علي)(?: |$)/u.test(value) ||
+    /\b(?:all (?:my )?(?:programmes|programs|invoices|applications|records)|my entire account|my account type)\b/u.test(value)
+}
+
+export function hasExplicitCampusSelectedReference(text: string): boolean {
+  const value = normalizeScopeText(text)
+  return /(?:^| )[وبل]?(?:هالبرنامج|برنامجي|هذا البرنامج|هادا البرنامج|البرنامج الحالي|البرنامج المحدد|البرنامج المختار|البرنامج تبعي|(?:في|ضمن|عن|على) البرنامج)(?: |$)/u.test(value) ||
+    /\b(?:this|my|the current|the selected) (?:program|programme)\b/u.test(value)
+}
+
+function isContextualReference(text: string): boolean {
+  return isCampusReferenceOnly(text) || hasExplicitCampusSelectedReference(text) ||
+    /^(?:و?طيب )?(?:و?كم|و?قديش|و?كام|و?بكم) (?:الرسوم|رسومه|المبلغ|المده|مدته|التكلفه|السعر)$/u.test(normalizeScopeText(text)) ||
+    /(?:^| )(?:منها|منه|عليه|عليها|فيه|فيها|له|لها|نفسه|نفسها|هدا|هذا|هاي|هذه)(?: |$)/u.test(normalizeScopeText(text))
+}
+
+// A prior named target is not authority to expand to the account.
+// If the model omitted the programme reference, ask for clarification
+// unless the current user wording expressly broadens the scope.
+export function campusAccountScopeWouldBroaden(
+  currentText: string, previousText: string | undefined, programmes: readonly CampusProgrammeTarget[],
+): boolean {
+  if (campusProgramReferences(currentText, programmes).length || hasExplicitCampusSelectedReference(currentText)) return true
+  if (!previousText || hasExplicitCampusAccountScope(currentText)) return false
+  return campusProgramReferences(previousText, programmes).length > 0 || hasExplicitCampusSelectedReference(previousText)
 }
 
 function exactResolvedIds(references: ReturnType<typeof campusProgramReferences>): string[] {
@@ -77,7 +97,7 @@ export function resolveCampusStudentProgrammeScope(
   if (current.length && currentIds.length !== 1) return { kind: 'clarify' }
   if (scope === 'account') {
     if (programmeRef || current.length) return { kind: 'clarify' }
-    if (prior.length && isShortAmountOrContextFollowUp(currentText)) return { kind: 'clarify' }
+    if (campusAccountScopeWouldBroaden(currentText, previousText, programmes)) return { kind: 'clarify' }
     return { kind: 'account' }
   }
   let programId: string | undefined
@@ -124,12 +144,23 @@ export function resolveCampusPublicOrOwnedProgrammeFilter(
   currentText: string,
   previousText: string | undefined,
   selectedId: string | undefined,
+  topicalExplanation?: string,
 ): CampusProgrammeFilterResolution {
   const current = campusProgramReferences(currentText, programmes)
   const prior = previousText ? campusProgramReferences(previousText, programmes) : []
   const currentIds = exactResolvedIds(current)
   const priorIds = exactResolvedIds(prior)
-  if (filter === 'none') return current.some(r => r.kind === 'resolved') ? { kind: 'clarify' } : { kind: 'none' }
+  // An unfiltered explanation may contain the word «برنامج» as part of
+  // a literal TOPIC (e.g. an explanation of a software program), not a
+  // named academic record. Accept only grounded explanatory syntax with
+  // no recognized programme, and never discard an unknown target in a
+  // request for that programme's books/records or a prior selected target.
+  const literalTopic=topicalExplanation&&normalizeScopeText(topicalExplanation)
+  const topicalOnly=current.length===1&&current[0].kind==='unresolved'&&!!literalTopic&&
+    new RegExp('(?:^| )(?:شرح|مفهوم|معني|فكره) برنامج '+literalTopic+'$','u').test(normalizeScopeText(currentText))
+  if (filter === 'none') return (current.length&&!topicalOnly) || hasExplicitCampusSelectedReference(currentText) ||
+    (prior.length && isContextualReference(currentText))
+    ? { kind: 'clarify' } : { kind: 'none' }
   if (current.length && currentIds.length !== 1) return { kind: 'clarify' }
   let programId: string | undefined
   switch (filter) {
@@ -175,7 +206,9 @@ export function resolveCampusPublicProgramRef(
   const currentIds = exactResolvedIds(current)
   const priorIds = exactResolvedIds(prior)
   if (current.length && currentIds.length !== 1) return { kind: 'clarify' }
-  if (ref === 'none') return current.length ? { kind: 'clarify' } : { kind: 'none' }
+  if (ref === 'none') return current.length || hasExplicitCampusSelectedReference(currentText) ||
+    (prior.length && isContextualReference(currentText))
+    ? { kind: 'clarify' } : { kind: 'none' }
   let programId: string | undefined
   switch (ref) {
     case 'named':
@@ -196,4 +229,45 @@ export function resolveCampusPublicProgramRef(
   }
   if (!programId || !publicProgramIds.includes(programId)) return { kind: 'clarify' }
   return { kind: 'programme', programId }
+}
+
+/** Public discovery is independent of the private selected programme.
+ * Literal catalogue search titles are evidence, not model-issued IDs.
+ * Multiple exact names are permitted for a catalogue comparison only
+ * when the literal search titles match the complete referenced set. */
+export function resolveCampusPublicDiscoveryTarget(
+  publicProgramIds: readonly string[],
+  programmes: readonly CampusProgrammeTarget[],
+  currentText: string,
+  previousText: string | undefined,
+  selectedId: string | undefined,
+  searchTitles?: readonly string[],
+): CampusProgrammeFilterResolution {
+  const current = campusProgramReferences(currentText, programmes)
+  const prior = previousText ? campusProgramReferences(previousText, programmes) : []
+  const currentIds = exactResolvedIds(current)
+  const priorIds = exactResolvedIds(prior)
+  const inherited = !current.length && !!prior.length && isContextualReference(currentText)
+  const ids = inherited ? priorIds : currentIds
+  if ((current.length || inherited) && !ids.length) return { kind: 'clarify' }
+  if (ids.some(id => !publicProgramIds.includes(id))) return { kind: 'clarify' }
+  if (inherited && hasExplicitCampusSelectedReference(currentText) &&
+    (ids.length !== 1 || ids[0] !== selectedId)) return { kind: 'clarify' }
+  if (searchTitles?.length) {
+    const words = normalizeScopeText(inherited ? previousText! : currentText)
+    const normalized = searchTitles.map(normalizeScopeText)
+    if (normalized.some(title => !title ||
+      !new RegExp('(?:^| )[وبل]?' + title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?= |$)', 'u').test(words))) return { kind: 'clarify' }
+    if (ids.length) {
+      const exactTitles = new Set(programmes.filter(p => ids.includes(p.id)).map(p => normalizeScopeText(p.title)))
+      if (normalized.length !== exactTitles.size || normalized.some(title => !exactTitles.has(title))) return { kind: 'clarify' }
+    }
+  }
+  if (ids.length > 1) return searchTitles?.length ? { kind: 'none' } : { kind: 'clarify' }
+  if (ids.length === 1) return { kind: 'programme', programId: ids[0] }
+  if (hasExplicitCampusSelectedReference(currentText)) {
+    return selectedId && publicProgramIds.includes(selectedId) && !searchTitles?.length
+      ? { kind: 'programme', programId: selectedId } : { kind: 'clarify' }
+  }
+  return { kind: 'none' }
 }

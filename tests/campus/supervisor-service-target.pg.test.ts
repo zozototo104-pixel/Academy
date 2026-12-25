@@ -35,13 +35,14 @@ const students=await import('@/app/api/supervisor/students/route')
 const talk=await import('@/app/api/campus/talk/route')
 afterAll(()=>raw.$disconnect())
 pgTest('official target and appeal list restrict same student to exact programme; transferred assignment denies stale link',async()=>{
- const tag='supervisor-target-'+crypto.randomUUID(),stu=tag+'-stu',sup=tag+'-sup',other=tag+'-other',p1=tag+'-p1',p2=tag+'-p2';const users=[stu,sup,other],programs=[p1,p2]
- const a1=tag+'-a1',a2=tag+'-a2',aNew=tag+'-aNew'
+ const tag='supervisor-target-'+crypto.randomUUID(),stu=tag+'-stu',otherStu=tag+'-different-stu',sup=tag+'-sup',other=tag+'-other',p1=tag+'-p1',p2=tag+'-p2';const users=[stu,otherStu,sup,other],programs=[p1,p2]
+ const a1=tag+'-a1',a2=tag+'-a2',aOther=tag+'-aOther',aNew=tag+'-aNew'
+ const r1='AACT-QA-'+crypto.randomUUID().replace(/-/g,'').slice(0,16).toUpperCase(),r2='AACT-QA-'+crypto.randomUUID().replace(/-/g,'').slice(0,16).toUpperCase()
  try{
-  await raw.user.createMany({data:users.map(id=>({id,email:id+'@example.test',name:id===stu?'طالب اختبار':'مشرف اختبار',password:'synthetic',role:id===stu?'STUDENT':'SUPERVISOR'}))})
+  await raw.user.createMany({data:users.map(id=>({id,email:id+'@example.test',name:id===stu?'طالب اختبار':id===otherStu?'طالبة ثانية':'مشرف اختبار',password:'synthetic',role:id===stu||id===otherStu?'STUDENT':'SUPERVISOR'}))})
   await raw.program.createMany({data:programs.map((id,i)=>({id,slug:id,titleAr:'برنامج اختبار '+(i+1),description:'synthetic',category:'DIPLOMA',semestersCount:1}))})
   const app=(id:string,programId:string,supervisorId:string,supervisorAt:Date)=>({id,reference:id,fullName:'طالب اختبار',email:stu+'@example.test',phone:'000',country:'PS',education:'BACHELOR',program:programId,programId,userId:stu,supervisorId,supervisorAt,status:'SUPERVISOR_ASSIGNED'})
-  await raw.admissionApplication.createMany({data:[app(a1,p1,sup,new Date('2026-12-20')),app(a2,p2,sup,new Date('2026-12-20'))]})
+  await raw.admissionApplication.createMany({data:[{...app(a1,p1,sup,new Date('2026-12-20')),reference:r1},{...app(a2,p2,sup,new Date('2026-12-20')),reference:r2},{...app(aOther,p1,sup,new Date('2026-12-20')),userId:otherStu,email:otherStu+'@example.test',fullName:'طالبة ثانية'}]})
   const attempts=[] as string[]
   for(const programId of programs){
    const unit=await raw.unit.create({data:{programId,title:'وحدة اصطناعية',content:'[]',order:1,status:'APPROVED'}})
@@ -50,9 +51,14 @@ pgTest('official target and appeal list restrict same student to exact programme
    attempts.push(attempt.id)
   }
   actor={...actor,id:sup,email:sup+'@example.test'}
-  const pairs=[{userId:stu,programId:p1},{userId:stu,programId:p2}]
+  const pairs=[{userId:stu,programId:p1},{userId:stu,programId:p2},{userId:otherStu,programId:p1}]
   const base={kind:'account' as const,role:'SUPERVISOR',actorId:sup,enrollmentIds:[],admissionIds:[],supervisorRosterDigest:campusSupervisorRosterDigest(pairs)}
   expect((await readBoundSupervisorServiceTarget(base,'افتح التماس طالب اختبار','openStudentAppeals')).status).toBe('clarify')
+  const exactRef=await readBoundSupervisorServiceTarget(base,'افتح التماس طالب اختبار '+r1,'openStudentAppeals')
+  expect(exactRef.status).toBe('ok')
+  if(exactRef.status==='ok')expect(exactRef.href).toContain('admissionId='+a1)
+  expect((await readBoundSupervisorServiceTarget(base,'افتح التماس طالبة ثانية '+r1,'openStudentAppeals')).status).toBe('clarify')
+  expect((await readBoundSupervisorServiceTarget(base,'افتح '+r1+' و'+r2,'openStudentAppeals')).status).toBe('clarify')
   const scope={...base,kind:'programme' as const,programId:p1}
   const found=await readBoundSupervisorServiceTarget(scope,'افتح التماس طالب اختبار','openStudentAppeals')
   expect(found.status).toBe('ok')
@@ -96,6 +102,6 @@ pgTest('official target and appeal list restrict same student to exact programme
   for(const privateValue of [stu,p1,p2,a1,a2,aNew,sup,other,...attempts,'/campus/counter/supervisor?'])expect(providerPayload).not.toContain(privateValue)
   expect(await raw.examAttempt.count({where:{id:{in:attempts},appealStatus:'PENDING'}})).toBe(2)
  } finally{
-  await raw.examAttempt.deleteMany({where:{userId:stu}});await raw.unit.deleteMany({where:{programId:{in:programs}}});await raw.admissionApplication.deleteMany({where:{userId:stu}});await raw.program.deleteMany({where:{id:{in:programs}}});await raw.user.deleteMany({where:{id:{in:users}}})
+  await raw.examAttempt.deleteMany({where:{userId:stu}});await raw.unit.deleteMany({where:{programId:{in:programs}}});await raw.admissionApplication.deleteMany({where:{userId:{in:[stu,otherStu]}}});await raw.program.deleteMany({where:{id:{in:programs}}});await raw.user.deleteMany({where:{id:{in:users}}})
  }
 },20000)
