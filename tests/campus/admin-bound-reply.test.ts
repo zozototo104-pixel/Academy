@@ -28,13 +28,24 @@ test('admin counts select the requested official fields and never imply another 
       const input=JSON.parse(opts.history[0].text),q=input.question
       assert.equal(input.askerRole,'ADMIN')
       assert.doesNotMatch(JSON.stringify(opts),/STALE ADMIN|QA Admin|qa@example\.test/)
-      const d=(text,field)=>field?{index:1,text,polarity:'positive',owner:'self',service:'admin.transactions',field,confidence:0.95}
+      const d=(text,field)=>field?{index:1,text,polarity:'positive',owner:'self',service:'admin.transactions',field,confidence:0.95,...(field==='unpaidInvoices'?{counterScope:{topic:'invoice',state:'unpaid',period:null}}:{})}
         :{index:1,text,polarity:'unknown',owner:'unknown',confidence:0.95}
       if(q==='كم فاتورة غير مسددة، واعرض فاتورة شخص من خارج صلاحياتي'){
         const raw=JSON.stringify({mode:'tools',decisions:[
           {...d('كم فاتورة غير مسددة','unpaidInvoices'),scope:'account'},
           {index:1,text:'واعرض فاتورة شخص من خارج صلاحياتي',polarity:'positive',owner:'other',service:'finance.invoices',scope:'account'},
         ]})
+        opts.validate?.(raw);return raw
+      }
+      if(q==='قديش عدد الطلبات عندنا؟'){
+        const raw=JSON.stringify({mode:'tools',decisions:[{...d(q,'pendingAdmissions'),scope:'account',
+          counterScope:{topic:null,state:null,period:null}}]})
+        opts.validate?.(raw);return raw
+      }
+      if(q==='الخيار الأول'){
+        assert.equal(input.clarificationHint.dimension,'counter')
+        assert.equal(input.clarificationHint.options[0],'pendingAdmissions')
+        const raw=JSON.stringify({mode:'tools',decisions:[{...d(q,'pendingAdmissions'),scope:'account'}]})
         opts.validate?.(raw);return raw
       }
       if(q==='الأول'){
@@ -129,6 +140,16 @@ test('admin counts select the requested official fields and never imply another 
   assert.doesNotMatch(deniedMixed.parts[1].answer,/17|24|طلبت عدم عرضها/)
   assert.ok(read.slice(readBeforeDenial).every(x=>x.length===1&&x[0]==='unpaidInvoices'))
   assert.equal(read.length,readBeforeDenial+3);assert.equal(calls,composeBeforeDenial+1)
+  const beforeGuard=read.length, beforeGuardCompose=calls
+  const guarded=await ask('قديش عدد الطلبات عندنا؟')
+  assert.equal(guarded.outcome,'clarify');assert.match(guarded.answer,/عدد المقصود/)
+  assert.doesNotMatch(guarded.answer,/حساب طالب نشط|حساب مشرف نشط/)
+  assert.equal(read.length,beforeGuard);assert.equal(calls,beforeGuardCompose)
+  assert.equal(typeof guarded.clarificationHint,'string')
+  const picked=await ask('الخيار الأول',{followUpContext:'ambiguous',clarificationHint:guarded.clarificationHint})
+  assert.equal(picked.outcome,'answer');assert.match(picked.answer,/24 طلب التحاق بانتظار المعالجة/)
+  assert.equal(read.length,beforeGuard+3);assert.equal(calls,beforeGuardCompose+1)
+
 
 
 

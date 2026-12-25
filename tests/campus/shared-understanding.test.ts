@@ -44,13 +44,13 @@ describe('shared campus understanding brain', () => {
   })
   test('admin and supervisor decisions must carry a closed official field', async () => {
     const admin = await selectCampusSharedUnderstanding(
-      [{ index: 1, operationText: 'شو طلبات اليوم؟', desk: 'administration' }], 'ADMIN',
-      completeWith([{ index: 1, polarity: 'positive', owner: 'self', service: 'admin.transactions', field: 'resubmittedDocumentsToday' }]),
+      [{ index: 1, operationText: 'كم طلب أُعيد تقديم مرفقاته اليوم؟', desk: 'administration' }], 'ADMIN',
+      completeWith([{ index: 1, polarity: 'positive', owner: 'self', service: 'admin.transactions', field: 'resubmittedDocumentsToday',counterScope:{topic:'admission_application',state:'documents_resubmitted',period:'today'} }]),
     )
     expect(admin.fields.get(1)).toBe('resubmittedDocumentsToday')
     const supervisor = await selectCampusSharedUnderstanding(
-      [{ index: 1, operationText: 'شو واجباتي اليوم؟', desk: 'advisor' }], 'SUPERVISOR',
-      completeWith([{ index: 1, polarity: 'positive', owner: 'self', service: 'supervisor.students', field: 'pendingAssignments' }]),
+      [{ index: 1, operationText: 'كم واجب طلابي بانتظار التصحيح؟', desk: 'advisor' }], 'SUPERVISOR',
+      completeWith([{ index: 1, polarity: 'positive', owner: 'self', service: 'supervisor.students', field: 'pendingAssignments',counterScope:{topic:'assignment',state:'pending',period:null} }]),
     )
     expect(supervisor.fields.get(1)).toBe('pendingAssignments')
   })

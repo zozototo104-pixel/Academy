@@ -75,10 +75,10 @@ describe('closed role and semantic projection contract', () => {
       expect(r.selections.size, question).toBe(0)
       expect(r.blocked.get(1), question).toBe('clarify')
     }
-    expect((await select('ADMIN','كم طلب التحق اليوم؟',{ service:'admin.transactions',field:'submittedAdmissionsToday' })).selections.get(1)).toBe('admin.transactions')
+    expect((await select('ADMIN','كم طلب التحق اليوم؟',{ service:'admin.transactions',field:'submittedAdmissionsToday',counterScope:{topic:'admission_application',state:null,period:'today'} })).selections.get(1)).toBe('admin.transactions')
     expect((await select('ADMIN','شو طابور مراجعة طلبات القبول حالياً؟',{ service:'admin.transactions',field:'admissionQueue' })).selections.get(1)).toBe('admin.transactions')
-    expect((await select('SUPERVISOR','كم واجب بانتظار التصحيح؟',{ service:'supervisor.students',field:'pendingAssignments' })).selections.get(1)).toBe('supervisor.students')
-    const finished=await select('SUPERVISOR','كم بحث تخرج اعتمدت نتيجته؟',{service:'supervisor.students',field:'approvedTheses'})
+    expect((await select('SUPERVISOR','كم واجب بانتظار التصحيح؟',{ service:'supervisor.students',field:'pendingAssignments',counterScope:{topic:'assignment',state:'pending',period:null} })).selections.get(1)).toBe('supervisor.students')
+    const finished=await select('SUPERVISOR','كم بحث تخرج اعتمدت نتيجته؟',{service:'supervisor.students',field:'approvedTheses',counterScope:{topic:'thesis_submission',state:'result_approved',period:null}})
     expect(finished.selections.get(1)).toBe('supervisor.students');expect(finished.fields.get(1)).toBe('approvedTheses')
   })
 

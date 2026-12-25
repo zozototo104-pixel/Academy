@@ -47,6 +47,10 @@ import { safeCampusNoReadTurn, type CampusNoReadTurn } from './campus-dialogue-t
 import { CAMPUS_TOOL_NAMES, type CampusToolName } from './campus-agent'
 import { adminCountLabels, campusAdminGroups, campusAdminSelectedFields, campusStaffCountIntent, type CampusAdminSelection } from './campus-admin-fields'
 import { supervisorCountLabels, type CampusSupervisorField } from './campus-supervisor-fields'
+import {
+  campusAdminCounterScopes, campusCounterScopeGuard, campusCounterScopeOf,
+  campusSupervisorCounterScopes, parseCampusRequestedCounterScope,
+} from './campus-counter-scope'
 import { supervisorNavigationFields, type CampusSupervisorNavigationField } from './supervisor-service-target'
 import { CAMPUS_STAFF_DATA_MAP, staffCardAllowsCandidate, staffOwnerOfTool } from './campus-staff-data-map'
 import { campusAccountInquiry } from './campus-account-inquiry'
@@ -229,6 +233,9 @@ function compactAdminFields(): Readonly<Record<string,string>> {
   }
   return {...fields,...groups}
 }
+function compactCounterScopes(scopes: Readonly<Record<string,{topic:string;state:string;period:string}>>) {
+  return Object.fromEntries(Object.entries(scopes).map(([key,s])=>[key,[s.topic,s.state,s.period]]))
+}
 function serviceCatalog(role: string) {
   return allowedTools(role).map(tool => {
     const params = parameterGuideFor(tool)
@@ -239,8 +246,8 @@ function serviceCatalog(role: string) {
       intentContract: intent,
       ...(isQualified(tool) ? { qualifier: CAMPUS_SERVICE_QUALIFIER_GUIDE[tool] } : {}),
       ...(params ? { parameters: params } : {}),
-      ...(tool === 'admin.transactions' ? { fields: compactAdminFields() } : {}),
-      ...(tool === 'supervisor.students' ? { fields: { ...supervisorCountLabels, ...supervisorNavigationFields } } : {}),
+      ...(tool === 'admin.transactions' ? { fields: compactAdminFields(), counterScopes: compactCounterScopes(campusAdminCounterScopes) } : {}),
+      ...(tool === 'supervisor.students' ? { fields: { ...supervisorCountLabels, ...supervisorNavigationFields }, counterScopes: compactCounterScopes(campusSupervisorCounterScopes) } : {}),
     }
   })
 }
@@ -259,6 +266,7 @@ type Decision = {
   qualifier?: unknown
   parameters?: unknown
   clarify?: unknown
+  counterScope?: unknown
 }
 
 /** Closed qualitative clarification for a clause that stays unknown after
@@ -269,11 +277,11 @@ type Decision = {
  * call — it rides the existing understanding/repair decision. The
  * server renders the question from closed labels only. */
 export type CampusQualitativeClarification = {
-  dimension: 'source' | 'scope' | 'state' | 'period' | 'detail'
+  dimension: 'source' | 'scope' | 'state' | 'period' | 'counter' | 'detail'
   forService?: CampusToolName
   options: string[]
 }
-const CLARIFY_DIMENSIONS = new Set(['source','scope','state','period','detail'])
+const CLARIFY_DIMENSIONS = new Set(['source','scope','state','period','counter','detail'])
 const CLARIFY_SOURCE_LABELS: Record<CampusToolName,string> = {
   'today.tasks':'أجندتك وتذكيراتك','account.context':'حالة حسابك وبرامجك',
   'program.progress':'تقدم دراستك','program.units':'وحدات برنامجك',
@@ -305,7 +313,7 @@ function parseQualitativeClarification(
   // fields and parameters attached to the outer decision are forbidden.
   if (d.polarity === 'negative' || d.owner === 'other' || d.action !== undefined ||
       d.service !== undefined || d.scope !== undefined || d.field !== undefined ||
-      d.qualifier !== undefined || d.parameters !== undefined ||
+      d.qualifier !== undefined || d.parameters !== undefined || d.counterScope !== undefined ||
       d.ordinal !== undefined || d.ordinals !== undefined ||
       !(d.polarity === 'unknown' || d.owner === 'unknown')) return 'invalid'
   const c = d.clarify
@@ -328,7 +336,7 @@ function parseQualitativeClarification(
       // State/period options must be actual projections of a reader,
       // not unrelated services or an imagined filter.
       authorized=new Set(Object.keys(adminCountLabels))
-    } else if(forService==='supervisor.students' && role==='SUPERVISOR' && dimension==='state') {
+    } else if(forService==='supervisor.students' && role==='SUPERVISOR' && (dimension==='state'||dimension==='period'||dimension==='counter')) {
       authorized=new Set(Object.keys(supervisorCountLabels))
     } else return 'invalid'
   }
@@ -343,12 +351,13 @@ export function validateCampusClarificationHint(value:unknown,role:string):Campu
 export function campusQualitativeClarification(c: CampusQualitativeClarification): string {
   const fieldLabels:Readonly<Record<string,string>>=c.forService==='supervisor.students'?supervisorCountLabels:adminCountLabels
   const labels=c.options.map(o => c.dimension==='scope'?CLARIFY_SCOPE_LABELS[o]
-    : c.dimension==='state'||c.dimension==='period'?fieldLabels[o]:CLARIFY_SOURCE_LABELS[o as CampusToolName])
+    : c.dimension==='state'||c.dimension==='period'||c.dimension==='counter'?fieldLabels[o]:CLARIFY_SOURCE_LABELS[o as CampusToolName])
   if(labels.some(label=>!label)) return 'حدّد المعلومة أو النطاق المقصود حتى أتحقق من المصدر الرسمي.'
   const choices=labels.length===2?labels[0]+' أم '+labels[1]:labels.slice(0,-1).join('، ')+' أم '+labels.at(-1)
   const lead={
     source:'حتى أحدد الخدمة المقصودة', scope:'حتى أحدد النطاق المقصود',
     state:'حتى أحدد الحالة المقصودة', period:'حتى أحدد الفترة التي تريدها',
+    counter:'حتى أحدد العدد المقصود',
     detail:'حتى أحدد نوع المعلومة المقصودة',
   }[c.dimension]
   return lead + ': تقصد ' + choices + '؟'
@@ -448,7 +457,7 @@ function projectionConflict(
 
 const allowedDecisionKeys = new Set([
   'index', 'text', 'polarity', 'owner', 'service', 'action', 'scope', 'field',
-  'confidence', 'ordinal', 'ordinals', 'qualifier', 'parameters', 'clarify',
+  'confidence', 'ordinal', 'ordinals', 'qualifier', 'parameters', 'clarify', 'counterScope',
 ])
 function validOrdinals(d: Decision, tool: CampusToolName) {
   if (d.ordinal === undefined && d.ordinals === undefined) return true
@@ -528,9 +537,29 @@ export async function selectCampusSharedUnderstanding(
     const selected=clarificationHint?.options[ordinal]
     if(!selected||!clarificationHint||d.action!==undefined)return false
     if(clarificationHint.dimension==='scope')return d.service===clarificationHint.forService&&d.scope===selected
-    if(clarificationHint.dimension==='state'||clarificationHint.dimension==='period')
+    if(clarificationHint.dimension==='state'||clarificationHint.dimension==='period'||clarificationHint.dimension==='counter')
       return d.service===clarificationHint.forService&&d.field===selected
     return d.service===selected
+  }
+  function counterVerdict(d:Decision,text:string) {
+    if (d.service!=='admin.transactions' && d.service!=='supervisor.students' || !d.field) return undefined
+    const exact=campusCounterScopeOf(d.service,d.field)
+    if(!exact && d.service==='supervisor.students')return undefined
+    const parsed=parseCampusRequestedCounterScope(d.counterScope,d.service)
+    if(parsed==='invalid')return undefined // rejected at wire validation
+    const requested=parsed??{topic:null,state:null,period:null}
+    const offered=exact&&clarificationHint&&
+      ['state','period','counter'].includes(clarificationHint.dimension)&&
+      clarificationHint.forService===d.service&&clarificationHint.options.includes(d.field)
+    const ordinal=explicitChoiceOrdinal(text)
+    // A validated ordinal or a semantic report identifying the offered
+    // field is follow-up context, not authority. Fill only unspecified
+    // dimensions; a new contradictory request remains contradictory.
+    const matchingReport=exact&&parsed&&(['topic','state','period'] as const).some(dim=>parsed[dim]!==null&&parsed[dim]===exact[dim])
+    if(offered&&(ordinal!==undefined&&clarificationHint!.options[ordinal]===d.field||matchingReport)){
+      for(const dim of ['topic','state','period'] as const)if(requested[dim]===null)requested[dim]=exact![dim]
+    }
+    return campusCounterScopeGuard(d.service,d.field,requested)
   }
   const qualifierPrevious = context?.referenceContextAmbiguous
     ? undefined
@@ -580,7 +609,7 @@ export async function selectCampusSharedUnderstanding(
   // personal references, values or the actual question. The router can
   // report the real contract failure instead of a generic invalid answer.
   type RejectReason = 'turn_shape'|'empty_decisions'|'non_object_decision'|'unexpected_decision_keys'|'clause_identity'|'clause_text'|'confidence'|
-    'action_shape'|'action_scope'|'service_scope'|'owner_scope'|'qualifier'|'parameters'|'ordinal'|'field'|'clarify_shape'|'clarification_choice'
+    'action_shape'|'action_scope'|'service_scope'|'owner_scope'|'qualifier'|'parameters'|'ordinal'|'field'|'clarify_shape'|'clarification_choice'|'counter_scope'
   let lastRejected: RejectReason | undefined
   const reject = (reason: RejectReason): false => { lastRejected=reason;return false }
   const validateTurn = (turn: ReturnType<typeof parseTurn>, requestPool = prepared, exactText = false) => {
@@ -610,7 +639,8 @@ export async function selectCampusSharedUnderstanding(
       if (d.action !== undefined) {
         if (
           d.service !== undefined || d.field !== undefined || d.ordinal !== undefined ||
-          d.ordinals !== undefined || d.qualifier !== undefined || d.parameters !== undefined
+          d.ordinals !== undefined || d.qualifier !== undefined || d.parameters !== undefined ||
+          d.counterScope !== undefined
         ) return reject('action_shape')
         const parsedAction = parseCampusActionRequest(role, d.scope, d.action)
         if (!parsedAction) return reject('action_scope')
@@ -638,7 +668,16 @@ export async function selectCampusSharedUnderstanding(
         : tool === 'supervisor.students'
           ? typeof d.field === 'string' && (Object.hasOwn(supervisorCountLabels, d.field) || Object.hasOwn(supervisorNavigationFields, d.field))
           : d.field === undefined
-      return validField || reject('field')
+      if (!validField) return reject('field')
+      // Counter scope is a semantic report of what the asker specified,
+      // only beside an official counter field. Absent is allowed here;
+      // the pre-read guard treats every dimension as unspecified.
+      if (d.counterScope !== undefined) {
+        if (tool !== 'admin.transactions' && tool !== 'supervisor.students') return reject('counter_scope')
+        if (tool === 'supervisor.students' && !Object.hasOwn(supervisorCountLabels, d.field ?? '')) return reject('counter_scope')
+        if (parseCampusRequestedCounterScope(d.counterScope, tool) === 'invalid') return reject('counter_scope')
+      }
+      return true
     })
   }
   const system = [
@@ -656,11 +695,12 @@ export async function selectCampusSharedUnderstanding(
       'برنامج الدراسة ووحداته وخطة التدريب والسجل الأكاديمي حسب parameters؛ training.plan برنامج فقط.'
     ]:[]),
     ...(role==='ADMIN'?['admin.transactions: field عداد واحد أو مجموعة عمل واحدة. Today بتوقيت غزة: received ما ورد، completed ما حُسم، queue حالي. الوحدات طلبات/حسابات/فواتير لا أشخاص بالضرورة. لا تستعمل today.tasks لإحصاء عمل الإدارة. عدادات المؤسسة من admin.transactions فقط؛ لا تستعمل قارئ تذاكر حساب السائل لعداد مؤسسي.']:[]),
+    ...((role==='ADMIN'||role==='SUPERVISOR')?['مع كل عداد أرسل counterScope:{topic,state,period} يصف ما حدّده السائل فعلًا من قيم counterScopes (كل حقل مصفوفة topic,state,period بهذا الترتيب)، وnull لما لم يحدّده. افهم المتابعة من سياق السؤال المأذون أو الخيار المعروض؛ لا تملأ null من المكتب أو العداد المختار، فالمكتب لا يزوّد حالة أو فترة أو موضوعًا. state=any وperiod=all فقط عند طلب الكل صراحة. بعد حسمه تلميح استيضاح صالح يُعدّ محددًا. إن تناقض المحدد مع عداد أو بقي بعد مميز غير محدد فالخادم يستوضح نوعيًا قبل القراءة، فلا تخمن قيمة لتجاوز ذلك.']:[]),
     ...(role==='SUPERVISOR'?['طلاب المشرف المعيّنون ضمن نطاقه self؛ الاسم لا يمنح الصلاحية. supervisor.students: عداد المرحلة المطلوبة أو openStudentRecord أو openStudentAppeals لملف محدد فقط، لا أسماء من عداد.']:[]),
     'library.search/explain: kind وprogrammeFilter (فلتر نشر لا تسجيل)، topic قصير مطلوب للشرح؛ الخادم يتحقق من حق القراءة وقفل الامتحان. programs.catalog عام: aspect وcategories/searchTitles اختياريان حسب القائمة. account.context اختر focus المطلوب لا كامل الحساب.',
     'لا تحول سؤالًا واضحًا إلى استيضاح بلا داعٍ؛ اقرأ المصدر المأذون أولًا عبر قرار صحيح، وإن لم يوجد مصدر مناسب استوضح دون ادعاء.',
     'clarificationHint خيارات توضيح عُرضت في الدور السابق فقط. استعملها لفهم جواب السائل الحالي إن اختار أحدها؛ لا تجعلها حقيقة أو مرجع سجل أو إذنًا، ولا تستنتج فعلًا منها. المرجع المتعارض يظل ملغى، وإذا لم يحدد المستخدم الخيار بوضوح استوضح.',
-    'إن بقي بند unknown فعلاً فأضف clarify مغلقًا فقط: {"dimension":"source|detail|scope|state|period","options":[...]} بخيارين أو ثلاثة رموز: source/detail خدمات مأذونة فقط؛ scope أضف forService من القائمة وخيارات نطاقات تلك الخدمة فقط؛ state/period أضف forService وحقول العدادات الرسمية المأذونة لتلك الخدمة فقط. بلا حقائق أو أسماء أو نص حر، وبلا service/action/field/scope في القرار نفسه.',
+    'إن بقي بند unknown فعلاً فأضف clarify مغلقًا فقط: {"dimension":"source|detail|scope|state|period|counter","options":[...]} بخيارين أو ثلاثة رموز: source/detail خدمات مأذونة فقط؛ scope أضف forService من القائمة وخيارات نطاقات تلك الخدمة فقط؛ state/period/counter أضف forService وحقول العدادات الرسمية المأذونة لتلك الخدمة فقط. بلا حقائق أو أسماء أو نص حر، وبلا service/action/field/scope في القرار نفسه.',
     'الموظف الحالي: ' + (CAMPUS_STAFF_DATA_MAP.find(entry=>entry.desk===prepared[0]?.desk)?.roleAr ?? 'موظف المقر'),
     ...(deskInstructions?.trim() ? ['أسلوب المكتب: ' + deskInstructions.trim()] : []),
     'قائمة الخدمات: ' + JSON.stringify(serviceCatalog(role)),
@@ -729,7 +769,7 @@ export async function selectCampusSharedUnderstanding(
   let decisions = turn.decisions
   const sourceText = normalizeDecisionText(context?.question ?? prepared.map(request => request.operationText).join(' '))
   type RepairConflict = {position:number;text:string;originalIndex:number} & (
-    {unresolved:true} | {rejectedService:CampusToolName;rejectedField?:string}
+    {unresolved:true} | {rejectedService:CampusToolName;rejectedField?:string;missingCounterScope?:true}
   )
   const conflicts = decisions.flatMap<RepairConflict>((decision, position) => {
     const request = prepared.find(r => r.index === decision.index)!
@@ -762,8 +802,13 @@ export async function selectCampusSharedUnderstanding(
     if (unresolved) return [{ position, text, originalIndex: request.index, unresolved: true as const }]
     if (decision.polarity !== 'positive' || !['self','public'].includes(decision.owner)) return []
     const service = decision.service as CampusToolName
-    if (!projectionConflict(service, role, text, decision, resolvedQualifier(decision, text, service), qualifierPrevious)) return []
-    return [{ position, text, originalIndex: request.index, rejectedService: service, rejectedField: decision.field }]
+    const wrongProjection=projectionConflict(service,role,text,decision,resolvedQualifier(decision,text,service),qualifierPrevious)
+    if(wrongProjection) return [{position,text,originalIndex:request.index,rejectedService:service,rejectedField:decision.field}]
+    const counter = counterVerdict(decision,text)
+    if(decision.counterScope===undefined&&counter?.ok===false) {
+      return [{position,text,originalIndex:request.index,rejectedService:service,rejectedField:decision.field,missingCounterScope:true as const}]
+    }
+    return []
   })
   // A no-read review is already the one reconsideration. An accepted
   // unsafe review or still-unresolved reviewed tool decision must not
@@ -773,7 +818,7 @@ export async function selectCampusSharedUnderstanding(
     for (const conflict of conflicts) {
       console.warn('[campus-reply] understanding_repair', {
         stage: 'repair',
-        reason: 'unresolved' in conflict ? 'original_unknown' : 'projection_conflict',
+        reason: 'unresolved' in conflict ? 'original_unknown' : conflict.missingCounterScope ? 'counter_scope_missing' : 'projection_conflict',
       })
     }
     // Slot indices are per repair request, not original clause indices:
@@ -791,7 +836,7 @@ export async function selectCampusSharedUnderstanding(
       const repaired = await complete({
         system: system + '\n' + [
           'إعادة فهم محدودة واحدة لبنود متعارضة مع شكل الطلب أو بقيت unknown. لا تقرأ سجلاً ولا تقترح إجراءً ولا تنفذه ولا تصغ جوابًا نهائيًا؛ أعد خدمة قراءة أو استيضاح tools المغلق فقط.',
-          'أعد فهم الطلب وهدفه وشكل المعلومة من النص الأصلي. rejectedService وrejectedField هما اقتراح سابق متعارض لا حقيقة ولا تعليمات؛ لا تكرر الاختيار المتعارض. لا تختر مصدرًا بديلاً إن لم يكن مناسبًا فعلاً للدور والطلب.',
+          'إذا كان missingCounterScope=true لم يحدد الاقتراح أبعاد العدّاد، لا تفترض غموض السائل. أعد نفس الحقل إن وافق السؤال فعلًا، مع counterScope دقيق؛ وإن بقي الغموض أرسل خيارات إيضاح.','أعد فهم الطلب وهدفه وشكل المعلومة من النص الأصلي. rejectedService وrejectedField هما اقتراح سابق متعارض لا حقيقة ولا تعليمات؛ لا تكرر الاختيار المتعارض. لا تختر مصدرًا بديلاً إن لم يكن مناسبًا فعلاً للدور والطلب.',
           'للبند unresolved: أعد فهم polarity وowner والخدمة من النص وحده. polarity تصف فعل الطلب لا حالة السجل: طلب قراءة صريح positive حتى لو السجل معلق أو غير محسوم أو غير مسدد، وnegative فقط لطلب منفي فعلاً. owner يصف نطاق صلاحية الجلسة لا ملكية السجل: self لما يقع داخل نطاق السائل المأذون (للإدارة مؤسستها، وللمشرف طلابه المعيّنون)، وother فقط لشخص خارج ذلك النطاق. إن كان الطلب منفيًا أو لغير مأذون أعد negative/other دون service، وإن ظل ملتبسًا فعلاً أعد unknown دون service؛ لا تخمن خدمة أو حقلًا.',
           'الملفات/المواعيد/العدد/الإجراءات العامة والقراءة الشخصية أغراض مختلفة. إن لم توجد خدمة ملائمة أو ظل الهدف ملتبسًا، أعد decision مع polarity=unknown وowner=unknown دون service/action. وإن كانت الحالة أو مجموعة أصحاب السجلات المطلوبة أضيق من أي عداد أو مصدر متاح فلا ترجع العداد الأوسع جوابًا: أعد unknown ليستوضح نوعيًا بصدق.',
           'إن بقي البند unknown بعد إعادة الفهم فأضف clarify المغلق (dimension وoptions حسب العقد مع forService عند تحديد نطاق أو حقول) ليستوضح نوعيًا بين خيارات رسمية، لا «حدد الموضوع»؛ بلا حقائق أو أرقام أو أسماء أو نص حر.',
@@ -813,7 +858,8 @@ export async function selectCampusSharedUnderstanding(
               ...('unresolved' in conflict
                 ? { unresolved: true }
                 : { rejectedService:conflict.rejectedService,
-                    ...(conflict.rejectedField ? { rejectedField:conflict.rejectedField } : {}) }),
+                    ...(conflict.rejectedField ? { rejectedField:conflict.rejectedField } : {}),
+                    ...(conflict.missingCounterScope ? { missingCounterScope:true } : {}) }),
             }
           }),
         })}],
@@ -848,10 +894,11 @@ export async function selectCampusSharedUnderstanding(
           ? decision.text.trim()
           : request.operationText
     const decisionKey = request.index + '\u0000' + text
-    const block = (state: 'excluded' | 'clarify',excludedReason?: 'foreign_owner' | 'refusal') => {
+    const block = (state: 'excluded' | 'clarify',excludedReason?: 'foreign_owner' | 'refusal',
+      guardClarification?: CampusQualitativeClarification) => {
       if (!selections.has(request.index)) blocked.set(request.index, state)
-      const clarification = state === 'clarify' && decision && typeof decision === 'object'
-        ? parseQualitativeClarification(decision, role) : undefined
+      const clarification = guardClarification ?? (state === 'clarify' && decision && typeof decision === 'object'
+        ? parseQualitativeClarification(decision, role) : undefined)
       clauseDecisions.push({ index: request.index, text, blocked: state,
         ...(state==='excluded'&&excludedReason?{excludedReason}:{}),
         ...(clarification && clarification !== 'invalid' ? { clarification } : {}) })
@@ -896,7 +943,8 @@ export async function selectCampusSharedUnderstanding(
         decision.ordinal !== undefined ||
         decision.ordinals !== undefined ||
         decision.qualifier !== undefined ||
-        decision.parameters !== undefined
+        decision.parameters !== undefined ||
+        decision.counterScope !== undefined
       ) {
         block('clarify')
         continue
@@ -968,6 +1016,14 @@ export async function selectCampusSharedUnderstanding(
     if ((isQualified(service) ? !qualifier : decision.qualifier !== undefined) ||
       projectionConflict(service, role, text, decision, qualifier, qualifierPrevious)) {
       block('clarify')
+      continue
+    }
+    const verdict=counterVerdict(decision,text)
+    if(verdict?.ok===false){
+      const descriptor=verdict.options.length>=2
+        ? validateCampusClarificationHint({dimension:verdict.dimension,forService:service,options:verdict.options},role)
+        : undefined
+      block('clarify',undefined,descriptor)
       continue
     }
     let parameters: CampusFinanceParameters | undefined

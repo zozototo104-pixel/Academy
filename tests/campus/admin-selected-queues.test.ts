@@ -59,7 +59,7 @@ test('new admin model group reaches only exact official fields, zero access from
       assert.equal(scope.actorId,actor.id);assert.equal(scope.kind,'account');calls.push(fields);return {status:'ok',counts:Object.fromEntries(fields.map((f,i)=>[f,baseCount+i]))}
     },readCampusAdminFacts:async()=>{throw Error('all admin fields not permitted')}}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-      if(opts.system.includes('عقل فهم واحد'))return JSON.stringify({mode:'tools',decisions:[{index:1,polarity:'positive',owner:'self',service:'admin.transactions',scope:'account',field}]})
+      if(opts.system.includes('عقل فهم واحد'))return JSON.stringify({mode:'tools',decisions:[{index:1,polarity:'positive',owner:'self',service:'admin.transactions',scope:'account',field,...(field==='unpaidInvoices'?{counterScope:{topic:'invoice',state:'unpaid',period:null}}:{})}]})
       if(changeDuringPhrasing)baseCount=88;const payload=opts.history[0].text;assert.doesNotMatch(payload.replace(/\[\[\/?C[A-Za-z0-9]+:\d+\]\]/g,''),/Private fixture|fixture@example.invalid|71|72|73/)
       const frames=[...payload.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
       return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),text:'بحسب السجل '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join(' و')}))})

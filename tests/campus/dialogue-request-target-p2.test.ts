@@ -69,8 +69,8 @@ describe('request target and output shape, independent synthetic examples',()=>{
     for(const [role,q,service,extra] of [
       ['STUDENT','أي مهام لازم أتممها هسا؟','today.tasks',{}],
       ['ADMIN','ورجيني جدول مهامي اليوم','today.tasks',{}],
-      ['ADMIN','قديش ملفات التقديم المعلقة؟','admin.transactions',{field:'pendingAdmissions'}],
-      ['SUPERVISOR','كم التماس إعادة فتح معلق؟','supervisor.students',{field:'pendingReopenAppeals'}],
+      ['ADMIN','قديش ملفات التقديم المعلقة؟','admin.transactions',{field:'pendingAdmissions',counterScope:{topic:'admission_application',state:'pending',period:null}}],
+      ['SUPERVISOR','كم التماس إعادة فتح معلق؟','supervisor.students',{field:'pendingReopenAppeals',counterScope:{topic:'reopen_appeal',state:'pending',period:null}}],
       ['STUDENT','كم طلبات الدعم عندي؟','support.status',{qualifier:{kind:'aggregate',category:'requests'}}],
     ] as const){
       const r=await planned(role,q,service,extra)
@@ -85,7 +85,7 @@ describe('request target and output shape, independent synthetic examples',()=>{
     const choice=await selectCampusSharedUnderstanding([{index:1,operationText:q,desk:'administration'}],'ADMIN',async opts=>{
       const raw=JSON.stringify({mode:'tools',decisions:[
         {index:1,text:first,polarity:'positive',owner:'self',scope:'account',service:'admin.transactions',field:'pendingExtensionRequests'},
-        {index:1,text:second,polarity:'positive',owner:'self',scope:'account',service:'admin.transactions',field:'unpaidInvoices'},
+        {index:1,text:second,polarity:'positive',owner:'self',scope:'account',service:'admin.transactions',field:'unpaidInvoices',counterScope:{topic:'invoice',state:'unpaid',period:null}},
       ]})
       opts.validate?.(raw);return raw
     },undefined,undefined,{question:q})

@@ -25,7 +25,7 @@ describe('one bounded re-understanding for an explicitly unknown clause',()=>{
       const raw=response([calls===1
         ? {index:1,text:admissions,polarity:'unknown',owner:'unknown'}
         : {index:1,text:admissions,polarity:'positive',owner:'self',
-           service:'admin.transactions',scope:'account',field:'pendingAdmissions'}])
+           service:'admin.transactions',scope:'account',field:'pendingAdmissions',counterScope:{topic:'admission_application',state:'pending',period:null}}])
       opts.validate?.(raw);return raw
     },deadline)
     expect(calls).toBe(2)

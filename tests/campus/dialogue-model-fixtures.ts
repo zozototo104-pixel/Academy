@@ -1,3 +1,4 @@
+import {campusCounterScopeOf} from '@/lib/campus-counter-scope'
 // Test-only wire encoder for the established, synthetic scenario fixtures.
 // It deliberately is not imported by application code; it does not prove
 // model quality. Individual scenario mocks can pass parameters explicitly.
@@ -165,6 +166,14 @@ export const fixtureDialogue = ({
           parameters = { focus, ...(scope === 'programme' ? { programmeRef } : {}) }
         }
       }
-      return { scope, ...(parameters ? { parameters } : {}), ...d }
+      // Most of these fixtures test readers/composition, not semantic
+      // inference: the scripted model already names its exact official
+      // field. Encode that expectation in the new wire envelope. Guard
+      // and ambiguity tests use raw model decisions, including nulls;
+      // none of this is evidence of real model understanding.
+      const counterScope = positive && d.counterScope === undefined &&
+        (d.service === 'admin.transactions' || d.service === 'supervisor.students') &&
+        typeof d.field === 'string' ? campusCounterScopeOf(d.service,d.field) : undefined
+      return { scope, ...(parameters ? { parameters } : {}), ...(counterScope ? { counterScope } : {}), ...d }
     }),
   })
