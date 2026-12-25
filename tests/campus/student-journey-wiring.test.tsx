@@ -168,24 +168,60 @@ describe('Journey 2 — Self-Study Student inside Campus', () => {
 })
 
 describe('Journey 3 — Requests, Appeals, Extensions & Supervisor Messaging inside Campus', () => {
-  test('supervisor meeting request API deduplicates identical retries within 60s without re-notifying', () => {
+  test('meetingRequestAttempt and meetingRequestMessageId bind retry keys to student, admission, supervisor, and action', async () => {
+    const { meetingRequestAttempt, MEETING_REQUEST_ACTION } = await import('@/lib/campus-meeting')
+    const { meetingRequestMessageId, normalizeMeetingRequestKey } = await import('@/lib/meeting-request-id')
+
+    let seq = 0
+    const nextKey = () => `retry-key-0000000${++seq}`
+    const first = meetingRequestAttempt(null, { admissionId: 'adm-1', supervisorId: 'sup-1', content: 'طلب لقاء' }, nextKey)
+    const retrySame = meetingRequestAttempt(first, { admissionId: 'adm-1', supervisorId: 'sup-1', content: '  طلب لقاء  ' }, nextKey)
+    expect(retrySame.key).toBe(first.key)
+
+    const reassigned = meetingRequestAttempt(first, { admissionId: 'adm-1', supervisorId: 'sup-2', content: 'طلب لقاء' }, nextKey)
+    expect(reassigned.key).not.toBe(first.key)
+
+    const intentionalRepeatAfterClear = meetingRequestAttempt(null, { admissionId: 'adm-1', supervisorId: 'sup-1', content: 'طلب لقاء' }, nextKey)
+    expect(intentionalRepeatAfterClear.key).not.toBe(first.key)
+
+    const baseId = meetingRequestMessageId({ action: MEETING_REQUEST_ACTION, studentId: 'stu-1', admissionId: 'adm-1', supervisorId: 'sup-1', requestKey: first.key })
+    expect(baseId).toMatch(/^mtg_[a-f0-9]{40}$/)
+    expect(meetingRequestMessageId({ studentId: 'stu-1', admissionId: 'adm-1', supervisorId: 'sup-1', requestKey: first.key })).toBe(baseId)
+    expect(meetingRequestMessageId({ studentId: 'stu-2', admissionId: 'adm-1', supervisorId: 'sup-1', requestKey: first.key })).not.toBe(baseId)
+    expect(meetingRequestMessageId({ studentId: 'stu-1', admissionId: 'adm-2', supervisorId: 'sup-1', requestKey: first.key })).not.toBe(baseId)
+    expect(meetingRequestMessageId({ studentId: 'stu-1', admissionId: 'adm-1', supervisorId: 'sup-2', requestKey: first.key })).not.toBe(baseId)
+    expect(meetingRequestMessageId({ studentId: 'stu-1', admissionId: 'adm-1', supervisorId: 'sup-1', requestKey: intentionalRepeatAfterClear.key })).not.toBe(baseId)
+
+    expect(normalizeMeetingRequestKey('short')).toBeNull()
+    expect(normalizeMeetingRequestKey('bad key with spaces')).toBeNull()
+    expect(normalizeMeetingRequestKey('  ' + first.key + '  ')).toBe(first.key)
+  })
+
+  test('supervisor meeting request API enforces atomic PK retry key, allows intentional duplicate with new key, and re-verifies assignment', () => {
     const result = Bun.spawnSync([process.execPath, '-e', `
       import { mock } from 'bun:test'
       import assert from 'node:assert/strict'
       import { NextRequest } from 'next/server'
-      const saved = []
+      const saved = new Map()
       let alerts = 0
+      let activeSupervisorId = 'sup-1'
+      let forceConcurrentP2002Once = false
+      let dropAssignmentAfterConflict = false
       const supervisorChannelMessage = {
-        findFirst: async ({ where }) => saved.find(m =>
-          m.admissionId === where.admissionId &&
-          m.senderId === where.senderId &&
-          m.scope === where.scope &&
-          m.audience === where.audience &&
-          m.content === where.content
-        ) ?? null,
+        findUnique: async ({ where }) => {
+          if (forceConcurrentP2002Once) return null
+          return saved.get(where.id) ?? null
+        },
         create: async ({ data }) => {
-          const row = { id: 'msg-' + (saved.length + 1), createdAt: new Date(), ...data }
-          saved.push(row)
+          const id = data.id || ('msg-' + (saved.size + 1))
+          if (saved.has(id)) {
+            forceConcurrentP2002Once = false
+            const err = new Error('Unique constraint failed on the fields: (id)')
+            err.code = 'P2002'
+            throw err
+          }
+          const row = { id, createdAt: new Date(), ...data }
+          saved.set(id, row)
           return row
         },
       }
@@ -194,36 +230,93 @@ describe('Journey 3 — Requests, Appeals, Extensions & Supervisor Messaging ins
       mock.module('@/lib/supervisor-thread-ai', () => ({ generateSupervisorThreadReply: async () => null }))
       mock.module('@/lib/db', () => ({ db: {
         admissionApplication: { findUnique: async () => ({
-          id: 'adm-1', userId: 'stu-1', fullName: 'طالب', supervisorId: 'sup-1',
+          id: 'adm-1', userId: 'stu-1', fullName: 'طالب', supervisorId: activeSupervisorId,
           status: 'SUPERVISOR_ASSIGNED', supervisionMode: 'HUMAN',
-          supervisor: { id: 'sup-1', name: 'د. أحمد', role: 'SUPERVISOR', status: 'ACTIVE' },
+          supervisor: { id: activeSupervisorId, name: 'د. أحمد', role: 'SUPERVISOR', status: 'ACTIVE' },
         }) },
         supervisorChannelMessage,
-        $transaction: async (fn) => fn({ supervisorChannelMessage, $queryRaw: async () => [{ id: 'adm-1' }] }),
+        $transaction: async (fn) => fn({
+          supervisorChannelMessage,
+          $queryRaw: async (_parts, _adm, _stu, supId) => {
+            if (dropAssignmentAfterConflict) return []
+            return supId === activeSupervisorId ? [{ id: 'adm-1' }] : []
+          },
+        }),
       } }))
       const { POST } = await import('./src/app/api/supervisor/messages/route')
-      const makeReq = () => new NextRequest('https://academy.test/api/supervisor/messages', {
+      const send = (body) => POST(new NextRequest('https://academy.test/api/supervisor/messages', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          admissionId: 'adm-1',
-          meetingSupervisorId: 'sup-1',
-          audience: 'HUMAN',
-          mode: 'TEXT',
-          content: 'طلب لقاء إشرافي · أرغب بمراجعة خطة الفصل',
-        }),
-      })
-      const first = await POST(makeReq())
+        body: JSON.stringify(body),
+      }))
+
+      // Invalid key rejected with 400
+      const badKey = await send({ admissionId: 'adm-1', meetingSupervisorId: 'sup-1', requestKey: 'bad', audience: 'HUMAN', mode: 'TEXT', content: 'مرحبا' })
+      assert.equal(badKey.status, 400)
+
+      // First send succeeds and notifies once
+      const content = 'طلب لقاء إشرافي · أرغب بمراجعة خطة الفصل'
+      const first = await send({ admissionId: 'adm-1', meetingSupervisorId: 'sup-1', requestKey: 'req-key-0001', audience: 'HUMAN', mode: 'TEXT', content })
       const firstBody = await first.json()
-      const second = await POST(makeReq())
-      const secondBody = await second.json()
       assert.equal(first.status, 200)
-      assert.equal(second.status, 200)
       assert.equal(firstBody.ok, true)
-      assert.equal(secondBody.duplicate, true)
-      assert.equal(secondBody.message.id, firstBody.message.id)
-      assert.equal(saved.length, 1)
+      assert.equal(firstBody.duplicate, undefined)
+      assert.equal(saved.size, 1)
       assert.equal(alerts, 1)
+
+      // Lost-response replay with SAME key returns duplicate:true, same ID, 0 extra writes/alerts
+      const replay = await send({ admissionId: 'adm-1', meetingSupervisorId: 'sup-1', requestKey: 'req-key-0001', audience: 'HUMAN', mode: 'TEXT', content })
+      const replayBody = await replay.json()
+      assert.equal(replay.status, 200)
+      assert.equal(replayBody.duplicate, true)
+      assert.equal(replayBody.message.id, firstBody.message.id)
+      assert.equal(saved.size, 1)
+      assert.equal(alerts, 1)
+
+      // Concurrent PK race (P2002 on create) recovers committed row without duplicating or re-notifying
+      forceConcurrentP2002Once = true
+      const raced = await send({ admissionId: 'adm-1', meetingSupervisorId: 'sup-1', requestKey: 'req-key-0001', audience: 'HUMAN', mode: 'TEXT', content })
+      const racedBody = await raced.json()
+      assert.equal(raced.status, 200)
+      assert.equal(racedBody.duplicate, true)
+      assert.equal(racedBody.message.id, firstBody.message.id)
+      assert.equal(saved.size, 1)
+      assert.equal(alerts, 1)
+
+      // Reusing SAME key with DIFFERENT content rejected with 409
+      const mismatch = await send({ admissionId: 'adm-1', meetingSupervisorId: 'sup-1', requestKey: 'req-key-0001', audience: 'HUMAN', mode: 'TEXT', content: 'طلب لقاء مختلف' })
+      assert.equal(mismatch.status, 409)
+      assert.equal(saved.size, 1)
+      assert.equal(alerts, 1)
+
+      // Intentional identical content with a NEW key is NEVER blocked
+      const intentional = await send({ admissionId: 'adm-1', meetingSupervisorId: 'sup-1', requestKey: 'req-key-0002', audience: 'HUMAN', mode: 'TEXT', content })
+      const intentionalBody = await intentional.json()
+      assert.equal(intentional.status, 200)
+      assert.equal(intentionalBody.duplicate, undefined)
+      assert.notEqual(intentionalBody.message.id, firstBody.message.id)
+      assert.equal(saved.size, 2)
+      assert.equal(alerts, 2)
+
+      // Supervisor reassignment during P2002 recovery fails with 409 (re-verified inside recovery tx)
+      forceConcurrentP2002Once = true
+      dropAssignmentAfterConflict = true
+      const reassignedRace = await send({ admissionId: 'adm-1', meetingSupervisorId: 'sup-1', requestKey: 'req-key-0001', audience: 'HUMAN', mode: 'TEXT', content })
+      assert.equal(reassignedRace.status, 409)
+      dropAssignmentAfterConflict = false
+      assert.equal(saved.size, 2)
+      assert.equal(alerts, 2)
+
+      // Supervisor changed to sup-2: old supervisorId rejected with 409; new supervisorId gets distinct bound PK
+      activeSupervisorId = 'sup-2'
+      const staleSup = await send({ admissionId: 'adm-1', meetingSupervisorId: 'sup-1', requestKey: 'req-key-0001', audience: 'HUMAN', mode: 'TEXT', content })
+      assert.equal(staleSup.status, 409)
+      const newSup = await send({ admissionId: 'adm-1', meetingSupervisorId: 'sup-2', requestKey: 'req-key-0001', audience: 'HUMAN', mode: 'TEXT', content })
+      const newSupBody = await newSup.json()
+      assert.equal(newSup.status, 200)
+      assert.notEqual(newSupBody.message.id, firstBody.message.id)
+      assert.equal(saved.size, 3)
+      assert.equal(alerts, 3)
     `], { cwd: process.cwd(), stderr: 'pipe' })
     if (result.exitCode !== 0) throw new Error(result.stderr.toString())
     expect(result.exitCode).toBe(0)

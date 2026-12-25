@@ -155,6 +155,7 @@ function Appointment({programId,title}:{programId:string;title:string}){
   const [preview,setPreview]=useState<SupervisionPreview|null>();
   const [loadingState,setLoadingState]=useState(false);
   const inFlight=useRef(false);
+  const attempt=useRef<{payload:string;key:string}|null>(null);
 
   async function refreshState(){
     if(loadingState)return;
@@ -181,36 +182,38 @@ function Appointment({programId,title}:{programId:string;title:string}){
     let postedAdmissionId="";
     let beforeIds=new Set<string>();
     const fullContent="طلب لقاء إشرافي · "+trimmed;
-    const startedAt=Date.now();
     try{
       const res=await fetch("/api/my/supervision",{cache:"no-store"});
       if(!res.ok)throw Error();
-      const {meetingSelection}=await import("../../lib/campus-meeting");
+      const {meetingSelection,meetingRequestAttempt}=await import("../../lib/campus-meeting");
       const {supervision}=await res.json() as {supervision:{admission:{programId:string;id:string;status:string;supervisionMode:string;supervisor?:{id:string;name:string}};messages?:{id:string;senderRole:string;content:string;createdAt:string}[]}[]};
       const selected=meetingSelection(supervision,{pathname:"/dashboard/program/"+encodeURIComponent(programId),search:"?tab=supervision&campusMeeting=1"});
       const row=selected?.[0];
       const target=row?.admission;
-      if(!row||!target?.supervisor){notify("لم أتحقق من مشرف بشري وحيد لهذا البرنامج. راجع الإشراف.");return;}
+      if(!row||!target?.supervisor){attempt.current=null;notify("لم أتحقق من مشرف بشري وحيد لهذا البرنامج. راجع الإشراف.");return;}
       beforeIds=new Set((row.messages??[]).map(m=>m.id));
       if(!window.confirm("إرسال طلب لقاء إلى "+target.supervisor.name+" بخصوص "+title+"؟"))return;
+      attempt.current=meetingRequestAttempt(attempt.current,{admissionId:target.id,supervisorId:target.supervisor.id,content:fullContent,mode:"TEXT"});
       postedAdmissionId=target.id;
-      const answer=await fetch("/api/supervisor/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({admissionId:target.id,meetingSupervisorId:target.supervisor.id,content:fullContent,mode:"TEXT",audience:"HUMAN"})});
-      if(answer.status===409){notify("لم يُرسل الطلب: تغيّر المشرف أو لم يعد متاحًا. أعد مراجعة المستلم قبل الإرسال.");return;}
+      const answer=await fetch("/api/supervisor/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({admissionId:target.id,meetingSupervisorId:target.supervisor.id,requestKey:attempt.current.key,content:fullContent,mode:"TEXT",audience:"HUMAN"})});
+      if(answer.status===409){attempt.current=null;notify("لم يُرسل الطلب: تغيّر المشرف أو لم يعد متاحًا. أعد مراجعة المستلم قبل الإرسال.");return;}
       const body=await answer.json();
       if(!answer.ok || body?.ok!==true)throw Error();
+      attempt.current=null;
       finish(true);
       if(body.message?.id){
         setPreview({supervisorName:target.supervisor.name,lastRequest:{id:body.message.id,content:body.message.content??fullContent,createdAt:body.message.createdAt??new Date().toISOString()}});
       }
-      notify("أُرسل الطلب وحُفظ في السجل الرسمي. تابع رد المشرف في الإشراف لتأكيد الموعد.");
+      notify(body.duplicate?"تم تأكيد حفظ طلبك في السجل الرسمي دون تكرار. تابع رد المشرف في الإشراف لتأكيد الموعد.":"أُرسل الطلب وحُفظ في السجل الرسمي. تابع رد المشرف في الإشراف لتأكيد الموعد.");
     }catch{
       if(postedAdmissionId){
         try{
           const check=await fetch("/api/supervisor/messages?admissionId="+encodeURIComponent(postedAdmissionId)+"&scope=SUPERVISION",{cache:"no-store"});
           if(check.ok){
             const page=await check.json() as {messages?:{id:string;senderRole:string;content:string;createdAt:string}[]};
-            const saved=(page.messages??[]).find(m=>m.senderRole==="STUDENT"&&m.content===fullContent&&(!beforeIds.has(m.id)||Date.parse(m.createdAt)>=startedAt-5000));
+            const saved=(page.messages??[]).find(m=>m.senderRole==="STUDENT"&&m.content===fullContent&&!beforeIds.has(m.id));
             if(saved){
+              attempt.current=null;
               finish(true);
               setPreview(prev=>prev?{...prev,lastRequest:saved}:prev);
               notify("وصل طلبك وحُفظ في السجل الرسمي بعد التحقق؛ لم يُكرَّر الإرسال.");
@@ -219,7 +222,7 @@ function Appointment({programId,title}:{programId:string;title:string}){
           }
         }catch{/* keep honest verification error below */}
       }
-      notify("تعذّر تأكيد الإرسال. راجع رسائل الإشراف قبل تكرار الطلب.");
+      notify("تعذّر تأكيد الإرسال. يمكنك إعادة المحاولة بأمان بنفس الطلب أو مراجعة رسائل الإشراف.");
     }
     finally{inFlight.current=false;lock(false);}
   }

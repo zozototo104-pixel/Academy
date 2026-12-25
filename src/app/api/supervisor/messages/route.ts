@@ -4,11 +4,53 @@ import { requireUser } from '@/lib/auth'
 import { notify, notifyAdmins } from '@/lib/notify'
 import { generateSupervisorThreadReply } from '@/lib/supervisor-thread-ai'
 
-import { humanRecipientAvailable } from '@/lib/campus-meeting'
+import { humanRecipientAvailable, MEETING_REQUEST_ACTION } from '@/lib/campus-meeting'
+import { meetingRequestMessageId, normalizeMeetingRequestKey } from '@/lib/meeting-request-id'
 import { supervisionMessagePage } from '@/lib/supervision-message-page'
 
 const SCOPES = ['SUPERVISION', 'ADMIN'] as const
 const AUDIENCES = ['AI', 'HUMAN', 'ALL'] as const
+
+function isUniqueConstraintError(err: any): boolean {
+  return err?.code === 'P2002' || err?.code === '23505'
+}
+
+function matchesMeetingReplay(
+  existing: {
+    admissionId?: string | null
+    studentId?: string
+    supervisorId?: string | null
+    senderId?: string | null
+    scope?: string
+    audience?: string
+    mode?: string
+    content?: string
+    audioData?: string | null
+  },
+  expected: {
+    admissionId: string
+    studentId: string
+    supervisorId: string | null
+    senderId: string
+    scope: string
+    audience: string
+    mode: string
+    content: string
+    audioData: string | null
+  },
+): boolean {
+  return (
+    existing.admissionId === expected.admissionId &&
+    existing.studentId === expected.studentId &&
+    (existing.supervisorId ?? null) === (expected.supervisorId ?? null) &&
+    (existing.senderId ?? null) === expected.senderId &&
+    existing.scope === expected.scope &&
+    existing.audience === expected.audience &&
+    existing.mode === expected.mode &&
+    existing.content === expected.content &&
+    (existing.audioData ?? null) === (expected.audioData ?? null)
+  )
+}
 
 async function getAccessibleAdmission(admissionId: string, user: any) {
   const app = await db.admissionApplication.findUnique({
@@ -76,6 +118,12 @@ export async function POST(req: NextRequest) {
     if (!(SCOPES as readonly string[]).includes(scope)) return NextResponse.json({ error: 'نطاق المحادثة غير صالح' }, { status: 400 })
     if (!content && !audioData) return NextResponse.json({ error: 'اكتب رسالة أو أرسل ملاحظة صوتية' }, { status: 400 })
     if (audioData && audioData.length > 2_000_000) return NextResponse.json({ error: 'الملاحظة الصوتية كبيرة جداً. أرسل تسجيلاً أقصر.' }, { status: 400 })
+    let requestKey: string | undefined
+    if (body.requestKey !== undefined) {
+      const normalized = normalizeMeetingRequestKey(body.requestKey)
+      if (!normalized) return NextResponse.json({ error: 'مفتاح إعادة المحاولة غير صالح' }, { status: 400 })
+      requestKey = normalized
+    }
     const app = await getAccessibleAdmission(admissionId, user)
     if (!app) return NextResponse.json({ error: 'لا تملك صلاحية إرسال رسالة لهذا الطالب' }, { status: 403 })
     // Role rules: admin stays out of supervision entirely; supervisor never sends admin-scope.
@@ -105,38 +153,71 @@ export async function POST(req: NextRequest) {
         audioMime: audioMime || null,
       },
     }
-    let duplicate = false
-    const msg = body.meetingSupervisorId !== undefined && user.role === 'STUDENT' && scope === 'SUPERVISION'
-      ? await db.$transaction(async tx => {
-        // Serialize the final assignment check with changes to either party.
-        const rows = await tx.$queryRaw<{ id: string }[]>`SELECT a.id FROM "AdmissionApplication" a
-          JOIN "User" s ON s.id = a."supervisorId"
-          WHERE a.id = ${admissionId} AND a."userId" = ${user.id} AND s.id = ${app.supervisorId}
-          AND a."supervisionMode" IN ('HUMAN','HYBRID')
-          AND a.status IN ('SUPERVISOR_ASSIGNED','THESIS','SCHEDULED','RESULT_APPROVED')
-          AND s.role = 'SUPERVISOR' AND s.status = 'ACTIVE' FOR SHARE OF a,s`
-        if (!rows.length) return null
-        if (typeof tx.supervisorChannelMessage?.findFirst === 'function' && mode === 'TEXT' && content) {
-          const recent = await tx.supervisorChannelMessage.findFirst({
-            where: {
-              admissionId,
-              senderId: user.id,
-              scope,
-              audience,
-              mode,
-              content,
-              createdAt: { gte: new Date(Date.now() - 60_000) },
-            },
-            orderBy: { createdAt: 'desc' },
-          })
-          if (recent) {
-            duplicate = true
-            return recent
-          }
-        }
-        return tx.supervisorChannelMessage.create(payload)
+    const isMeetingRequest = body.meetingSupervisorId !== undefined && user.role === 'STUDENT' && scope === 'SUPERVISION'
+    const deterministicId = isMeetingRequest && requestKey && app.supervisorId
+      ? meetingRequestMessageId({
+        action: MEETING_REQUEST_ACTION,
+        studentId: user.id,
+        admissionId,
+        supervisorId: app.supervisorId,
+        requestKey,
       })
-      : await db.supervisorChannelMessage.create(payload)
+      : undefined
+    const checkAssignment = async (tx: any) => {
+      // Serialize the final assignment check with changes to either party.
+      const rows = await tx.$queryRaw<{ id: string }[]>`SELECT a.id FROM "AdmissionApplication" a
+        JOIN "User" s ON s.id = a."supervisorId"
+        WHERE a.id = ${admissionId} AND a."userId" = ${user.id} AND s.id = ${app.supervisorId}
+        AND a."supervisionMode" IN ('HUMAN','HYBRID')
+        AND a.status IN ('SUPERVISOR_ASSIGNED','THESIS','SCHEDULED','RESULT_APPROVED')
+        AND s.role = 'SUPERVISOR' AND s.status = 'ACTIVE' FOR SHARE OF a,s`
+      return rows.length > 0
+    }
+    let msg: any = null
+    let duplicate = false
+    let keyConflict = false
+    if (isMeetingRequest) {
+      try {
+        msg = await db.$transaction(async tx => {
+          if (!(await checkAssignment(tx))) return null
+          if (deterministicId && typeof tx.supervisorChannelMessage?.findUnique === 'function') {
+            const existing = await tx.supervisorChannelMessage.findUnique({ where: { id: deterministicId } })
+            if (existing) {
+              if (!matchesMeetingReplay(existing, payload.data)) {
+                keyConflict = true
+                return null
+              }
+              duplicate = true
+              return existing
+            }
+          }
+          return tx.supervisorChannelMessage.create({
+            data: deterministicId ? { ...payload.data, id: deterministicId } : { ...payload.data },
+          })
+        })
+      } catch (err: any) {
+        if (deterministicId && isUniqueConstraintError(err)) {
+          // Concurrent retry hit the atomic PRIMARY KEY constraint: re-verify
+          // supervisor assignment and return the committed record without duplicating.
+          msg = await db.$transaction(async tx => {
+            if (!(await checkAssignment(tx))) return null
+            const existing = await tx.supervisorChannelMessage.findUnique({ where: { id: deterministicId } })
+            if (!existing) throw err
+            if (!matchesMeetingReplay(existing, payload.data)) {
+              keyConflict = true
+              return null
+            }
+            duplicate = true
+            return existing
+          })
+        } else {
+          throw err
+        }
+      }
+    } else {
+      msg = await db.supervisorChannelMessage.create(payload)
+    }
+    if (keyConflict) return NextResponse.json({ error: 'مفتاح إعادة المحاولة مستخدم لطلب مختلف. أعد المحاولة بطلب جديد.' }, { status: 409 })
     if (!msg) return NextResponse.json({ error: 'تغيّر تكليف الإشراف. حدّث الصفحة قبل إرسال طلب اللقاء.' }, { status: 409 })
     if (duplicate) return NextResponse.json({ ok: true, message: msg, duplicate: true })
     if (user.role === 'STUDENT' && scope === 'SUPERVISION') {

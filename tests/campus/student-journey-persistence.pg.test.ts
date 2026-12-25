@@ -222,7 +222,7 @@ describePg('Campus Student Journeys — isolated PostgreSQL persistence, permiss
     expect(result.exitCode).toBe(0)
   })
 
-  test('Journey 3: supervisor meeting request persists once and deduplicates rapid retries in real PostgreSQL', async () => {
+  test('Journey 3: atomic PK retry key handles concurrent requests, lost-response replay, supervisor change, and intentional duplicate with new key in real PostgreSQL', async () => {
     const result = Bun.spawnSync([process.execPath, '-e', `
       import { mock } from 'bun:test'
       import assert from 'node:assert/strict'
@@ -231,44 +231,196 @@ describePg('Campus Student Journeys — isolated PostgreSQL persistence, permiss
 
       const db = new PrismaClient({ datasources: { db: { url: ${JSON.stringify(dbUrl)} } } })
       let actor = { id: ${JSON.stringify(studentHumanId)}, role: 'STUDENT', name: 'طالب بشري نشط', email: 'h@example.test', status: 'ACTIVE', emailVerifiedAt: new Date() }
+      const notified = []
       mock.module('@/lib/db', () => ({ db }))
       mock.module('@/lib/auth', () => ({
         requireUser: async () => actor,
         getCurrentUser: async () => actor,
       }))
+      mock.module('@/lib/notify', () => ({
+        notify: async (userId, type, title) => { notified.push({ userId, type, title }) },
+        notifyAdmins: async () => { notified.push({ userId: 'ADMIN' }) },
+      }))
       mock.module('@/lib/supervisor-thread-ai', () => ({ generateSupervisorThreadReply: async () => null }))
 
       const msgRoute = await import('./src/app/api/supervisor/messages/route')
       const content = 'طلب لقاء إشرافي · مراجعة جدول المحاضرات ' + ${JSON.stringify(tag)}
-
-      // Wrong supervisor ID rejected with 409
-      const wrongSup = await msgRoute.POST(new NextRequest('http://127.0.0.1/api/supervisor/messages', {
+      const key1 = 'pg-retry-key-1-' + ${JSON.stringify(tag)}
+      const key2 = 'pg-retry-key-2-' + ${JSON.stringify(tag)}
+      const post = (body) => msgRoute.POST(new NextRequest('http://127.0.0.1/api/supervisor/messages', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ admissionId: ${JSON.stringify(admissionHumanId)}, meetingSupervisorId: ${JSON.stringify(otherSupervisorId)}, audience: 'HUMAN', mode: 'TEXT', content }),
+        body: JSON.stringify(body),
       }))
+
+      // Wrong supervisor ID rejected with 409 (zero writes, zero notifications)
+      const wrongSup = await post({
+        admissionId: ${JSON.stringify(admissionHumanId)},
+        meetingSupervisorId: ${JSON.stringify(otherSupervisorId)},
+        requestKey: key1,
+        audience: 'HUMAN',
+        mode: 'TEXT',
+        content,
+      })
       assert.equal(wrongSup.status, 409)
+      assert.equal(notified.length, 0)
 
-      // Valid request persisted once; immediate retry returns duplicate:true with zero duplicate DB rows
-      const first = await msgRoute.POST(new NextRequest('http://127.0.0.1/api/supervisor/messages', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ admissionId: ${JSON.stringify(admissionHumanId)}, meetingSupervisorId: ${JSON.stringify(supervisorId)}, audience: 'HUMAN', mode: 'TEXT', content }),
-      }))
-      assert.equal(first.status, 200)
-      const firstBody = await first.json()
-      const retry = await msgRoute.POST(new NextRequest('http://127.0.0.1/api/supervisor/messages', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ admissionId: ${JSON.stringify(admissionHumanId)}, meetingSupervisorId: ${JSON.stringify(supervisorId)}, audience: 'HUMAN', mode: 'TEXT', content }),
-      }))
-      assert.equal(retry.status, 200)
-      const retryBody = await retry.json()
-      assert.equal(retryBody.duplicate, true)
-      assert.equal(retryBody.message.id, firstBody.message.id)
+      // 1) Two CONCURRENT requests with the SAME requestKey hit real PostgreSQL PK atomicity:
+      //    a two-party barrier holds both real PG transactions right after findUnique so BOTH
+      //    execute INSERT with the identical deterministic PK simultaneously, proving real PG P2002 recovery.
+      let barrierArrived = 0
+      let releaseBarrier
+      const barrier = new Promise(resolve => { releaseBarrier = resolve })
+      let pgUniqueViolations = 0
+      const origTx = db.$transaction.bind(db)
+      let armedBarrier = true
+      db.$transaction = (fn, opts) => origTx(async tx => {
+        if (!armedBarrier) return fn(tx)
+        const wrappedTx = new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop === 'supervisorChannelMessage') {
+              return new Proxy(target.supervisorChannelMessage, {
+                get(mTarget, mProp, mRec) {
+                  if (mProp === 'findUnique') {
+                    return async (...args) => {
+                      const res = await mTarget.findUnique(...args)
+                      if (armedBarrier && res === null) {
+                        barrierArrived++
+                        if (barrierArrived === 2) {
+                          armedBarrier = false
+                          releaseBarrier()
+                        } else {
+                          await barrier
+                        }
+                      }
+                      return res
+                    }
+                  }
+                  if (mProp === 'create') {
+                    return async (...args) => {
+                      try {
+                        return await mTarget.create(...args)
+                      } catch (e) {
+                        if (e?.code === 'P2002' || e?.code === '23505') pgUniqueViolations++
+                        throw e
+                      }
+                    }
+                  }
+                  return Reflect.get(mTarget, mProp, mRec)
+                },
+              })
+            }
+            return Reflect.get(target, prop, receiver)
+          },
+        })
+        return fn(wrappedTx)
+      }, opts)
 
-      const count = await db.supervisorChannelMessage.count({ where: { admissionId: ${JSON.stringify(admissionHumanId)}, content } })
-      assert.equal(count, 1)
+      const [c1, c2] = await Promise.all([
+        post({ admissionId: ${JSON.stringify(admissionHumanId)}, meetingSupervisorId: ${JSON.stringify(supervisorId)}, requestKey: key1, audience: 'HUMAN', mode: 'TEXT', content }),
+        post({ admissionId: ${JSON.stringify(admissionHumanId)}, meetingSupervisorId: ${JSON.stringify(supervisorId)}, requestKey: key1, audience: 'HUMAN', mode: 'TEXT', content }),
+      ])
+      db.$transaction = origTx
+      assert.equal(pgUniqueViolations, 1, 'Expected real PostgreSQL PRIMARY KEY conflict (P2002) under simultaneous insert')
+      assert.equal(c1.status, 200)
+      assert.equal(c2.status, 200)
+      const b1 = await c1.json()
+      const b2 = await c2.json()
+      assert.equal(b1.ok, true)
+      assert.equal(b2.ok, true)
+      assert.equal(b1.message.id, b2.message.id)
+      assert.equal([Boolean(b1.duplicate), Boolean(b2.duplicate)].filter(Boolean).length, 1)
+      assert.equal(await db.supervisorChannelMessage.count({ where: { admissionId: ${JSON.stringify(admissionHumanId)}, content } }), 1)
+      assert.equal(notified.length, 1)
+      assert.equal(notified[0].userId, ${JSON.stringify(supervisorId)})
+
+      // 2) Lost-response sequential retry with the SAME requestKey returns duplicate:true without writing/notifying
+      const replay = await post({
+        admissionId: ${JSON.stringify(admissionHumanId)},
+        meetingSupervisorId: ${JSON.stringify(supervisorId)},
+        requestKey: key1,
+        audience: 'HUMAN',
+        mode: 'TEXT',
+        content,
+      })
+      assert.equal(replay.status, 200)
+      const replayBody = await replay.json()
+      assert.equal(replayBody.duplicate, true)
+      assert.equal(replayBody.message.id, b1.message.id)
+      assert.equal(await db.supervisorChannelMessage.count({ where: { admissionId: ${JSON.stringify(admissionHumanId)}, content } }), 1)
+      assert.equal(notified.length, 1)
+
+      // Reusing SAME requestKey with DIFFERENT content is rejected with 409
+      const mismatch = await post({
+        admissionId: ${JSON.stringify(admissionHumanId)},
+        meetingSupervisorId: ${JSON.stringify(supervisorId)},
+        requestKey: key1,
+        audience: 'HUMAN',
+        mode: 'TEXT',
+        content: content + ' (محتوى مختلف)',
+      })
+      assert.equal(mismatch.status, 409)
+      assert.equal(await db.supervisorChannelMessage.count({ where: { admissionId: ${JSON.stringify(admissionHumanId)} } }), 1)
+      assert.equal(notified.length, 1)
+
+      // 3) Intentional identical content with a DIFFERENT requestKey (immediately) is ALLOWED and creates a new row
+      const intentional = await post({
+        admissionId: ${JSON.stringify(admissionHumanId)},
+        meetingSupervisorId: ${JSON.stringify(supervisorId)},
+        requestKey: key2,
+        audience: 'HUMAN',
+        mode: 'TEXT',
+        content,
+      })
+      assert.equal(intentional.status, 200)
+      const intentionalBody = await intentional.json()
+      assert.equal(intentionalBody.ok, true)
+      assert.equal(intentionalBody.duplicate, undefined)
+      assert.notEqual(intentionalBody.message.id, b1.message.id)
+      assert.equal(await db.supervisorChannelMessage.count({ where: { admissionId: ${JSON.stringify(admissionHumanId)}, content } }), 2)
+      assert.equal(notified.length, 2)
+
+      // 4) Supervisor changed in PostgreSQL: retry for old supervisor fails with 409;
+      //    confirmed send to new supervisor binds to new supervisorId with distinct PK
+      await db.admissionApplication.update({
+        where: { id: ${JSON.stringify(admissionHumanId)} },
+        data: { supervisorId: ${JSON.stringify(otherSupervisorId)} },
+      })
+      try {
+        const staleRetry = await post({
+          admissionId: ${JSON.stringify(admissionHumanId)},
+          meetingSupervisorId: ${JSON.stringify(supervisorId)},
+          requestKey: key1,
+          audience: 'HUMAN',
+          mode: 'TEXT',
+          content,
+        })
+        assert.equal(staleRetry.status, 409)
+        assert.equal(await db.supervisorChannelMessage.count({ where: { admissionId: ${JSON.stringify(admissionHumanId)}, content } }), 2)
+        assert.equal(notified.length, 2)
+
+        const newSupSend = await post({
+          admissionId: ${JSON.stringify(admissionHumanId)},
+          meetingSupervisorId: ${JSON.stringify(otherSupervisorId)},
+          requestKey: key1,
+          audience: 'HUMAN',
+          mode: 'TEXT',
+          content,
+        })
+        assert.equal(newSupSend.status, 200)
+        const newSupBody = await newSupSend.json()
+        assert.equal(newSupBody.duplicate, undefined)
+        assert.notEqual(newSupBody.message.id, b1.message.id)
+        assert.equal(newSupBody.message.supervisorId, ${JSON.stringify(otherSupervisorId)})
+        assert.equal(await db.supervisorChannelMessage.count({ where: { admissionId: ${JSON.stringify(admissionHumanId)}, content } }), 3)
+        assert.equal(notified.length, 3)
+        assert.equal(notified[2].userId, ${JSON.stringify(otherSupervisorId)})
+      } finally {
+        await db.admissionApplication.update({
+          where: { id: ${JSON.stringify(admissionHumanId)} },
+          data: { supervisorId: ${JSON.stringify(supervisorId)} },
+        })
+      }
 
       // Cross-account read denied
       actor = { id: ${JSON.stringify(studentSelfId)}, role: 'STUDENT', name: 'طالب آخر', email: 'o@example.test', status: 'ACTIVE', emailVerifiedAt: new Date() }

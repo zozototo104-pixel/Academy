@@ -62,3 +62,33 @@ export function studentSupervisionView<T extends MeetingRow & { assessments: unk
   if (requested === null) return { meeting: false, rows: supervisionRows(rows, location) }
   return { meeting: true, rows: requested.map(row => ({ ...row, assessments: [] })) }
 }
+
+export const MEETING_REQUEST_ACTION = 'MEETING_REQUEST' as const
+export const MEETING_REQUEST_KEY_RE = /^[A-Za-z0-9._:-]{8,128}$/
+
+export type MeetingRequestAttempt = { payload: string; key: string }
+
+export function createMeetingRequestKey(): string {
+  const randomUUID = globalThis.crypto?.randomUUID?.bind(globalThis.crypto)
+  if (randomUUID) return randomUUID()
+  return 'mtg_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 14)
+}
+
+// Reuse the same retry key only when retrying the exact same normalized meeting
+// request (admission, supervisor, mode, and content). Any intentional new send
+// clears the attempt on success so identical content gets a fresh key.
+export function meetingRequestAttempt(
+  previous: MeetingRequestAttempt | null,
+  input: { admissionId: string; supervisorId: string; content: string; mode?: string },
+  createKey: () => string = createMeetingRequestKey,
+): MeetingRequestAttempt {
+  const payload = JSON.stringify([
+    MEETING_REQUEST_ACTION,
+    input.admissionId,
+    input.supervisorId,
+    String(input.mode || 'TEXT').toUpperCase(),
+    input.content.trim(),
+  ])
+  return previous?.payload === payload ? previous : { payload, key: createKey() }
+}
+

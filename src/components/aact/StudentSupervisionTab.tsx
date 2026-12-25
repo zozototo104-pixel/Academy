@@ -4,7 +4,7 @@ import { SupervisionUpload, SupervisionAttachment } from './SupervisionFile'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { mergeSupervisionMessages, reconcileLatestSupervisionPage } from '@/lib/supervision-message-order'
-import { fileConversationAvailable, isCampusMeeting, studentSupervisionView } from '@/lib/campus-meeting'
+import { fileConversationAvailable, isCampusMeeting, meetingRequestAttempt, studentSupervisionView, type MeetingRequestAttempt } from '@/lib/campus-meeting'
 import { api } from '@/lib/store'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -154,26 +154,54 @@ export function StudentSupervisionTab() {
   }
 
   const sendingRef = useRef(false)
+  const meetingAttemptRef = useRef<MeetingRequestAttempt | null>(null)
   const send = async (payload?: { mode?: 'TEXT' | 'VOICE'; audioData?: string; audioMime?: string; content?: string }) => {
     if (!active || sendingRef.current) return
     const content = (payload?.content ?? messageText).trim()
     if (!content && !payload?.audioData) return
     const targetAdmissionId = active.admission.id
+    const targetSupervisorId = active.admission.supervisor?.id ?? null
+    const mode = payload?.mode || 'TEXT'
     const beforeIds = new Set(active.messages.map((m) => m.id))
-    const startedAt = Date.now()
+    let requestKey: string | undefined
+    if (meeting && targetSupervisorId) {
+      meetingAttemptRef.current = meetingRequestAttempt(meetingAttemptRef.current, {
+        admissionId: targetAdmissionId,
+        supervisorId: targetSupervisorId,
+        mode,
+        content: content || 'ملاحظة صوتية',
+      })
+      requestKey = meetingAttemptRef.current.key
+    }
     sendingRef.current = true
     setSending(true)
     try {
-      await api('/api/supervisor/messages', { method: 'POST', body: JSON.stringify({ admissionId: targetAdmissionId, content, mode: payload?.mode || 'TEXT', audioData: payload?.audioData, audioMime: payload?.audioMime, audience, meetingSupervisorId: meeting ? active.admission.supervisor?.id ?? null : undefined }) })
+      await api('/api/supervisor/messages', {
+        method: 'POST',
+        body: JSON.stringify({
+          admissionId: targetAdmissionId,
+          content,
+          mode,
+          audioData: payload?.audioData,
+          audioMime: payload?.audioMime,
+          audience,
+          meetingSupervisorId: meeting ? targetSupervisorId : undefined,
+          requestKey,
+        }),
+      })
+      meetingAttemptRef.current = null
       setMessageText('')
       await load()
     } catch (e: any) {
-      if (!e?.status || e.status >= 500) {
+      if (e?.status === 409) {
+        meetingAttemptRef.current = null
+      } else if (!e?.status || e.status >= 500) {
         try {
           const check = await api<{ messages?: Message[] }>(`/api/supervisor/messages?admissionId=${encodeURIComponent(targetAdmissionId)}&scope=SUPERVISION`)
           const expectedContent = content || 'ملاحظة صوتية'
-          const saved = (check.messages || []).find((m) => m.senderRole === 'STUDENT' && m.content === expectedContent && (!beforeIds.has(m.id) || Date.parse(m.createdAt) >= startedAt - 5000))
+          const saved = (check.messages || []).find((m) => m.senderRole === 'STUDENT' && m.content === expectedContent && !beforeIds.has(m.id))
           if (saved) {
+            meetingAttemptRef.current = null
             if (!payload?.audioData) setMessageText('')
             await load()
             toast({ title: 'رسالتك محفوظة في السجل الرسمي', description: 'تبيّن بعد التحقق من المحادثة أن الرسالة وصلت بالفعل؛ لم يُكرَّر الإرسال.' })

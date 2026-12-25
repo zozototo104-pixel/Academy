@@ -408,7 +408,9 @@ for (const vp of VIEWPORTS) {
         if (url.pathname === '/api/supervisor/messages') {
           if (req.method() === 'POST') {
             msgPosts++
-            const body = req.postDataJSON() as { content: string }
+            const body = req.postDataJSON() as { content: string; requestKey?: string }
+            expect(typeof body.requestKey).toBe('string')
+            expect(body.requestKey!).toMatch(/^[A-Za-z0-9._:-]{8,128}$/)
             // Persist server-side, then drop the network response
             savedMessage = { id: 'saved-msg-1', senderRole: 'STUDENT', content: body.content, createdAt: new Date().toISOString() }
             return route.abort('failed')
