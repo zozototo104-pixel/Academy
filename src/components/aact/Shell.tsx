@@ -1258,7 +1258,7 @@ export function Footer() {
             <li><button className="hover:text-[#c9a227]" onClick={() => window.location.assign('/representatives')}>ممثلو الأكاديمية في الدول</button></li>
             <li><button className="hover:text-[#c9a227]" onClick={() => navigate('verify')}>التحقق من صحة الشهادات</button></li>
             <li><button className="hover:text-[#c9a227]" onClick={() => navigate('contact')}>تواصل معنا</button></li>
-            <li><button type="button" className="hover:text-[#c9a227]" onClick={() => window.location.assign('/zoom')}>دليل استخدام Zoom</button></li>
+            <li><a href="/zoom" className="hover:text-[#c9a227]">دليل استخدام Zoom</a></li>
             <li><button className="hover:text-[#c9a227]" onClick={() => navigate('auth')}>التسجيل في الأكاديمية</button></li>
           </ul>
         </div>
