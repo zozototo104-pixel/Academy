@@ -17,6 +17,7 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
     let programAttempts: any[] = []
     let libraryPaid = false, lockDuringRead=false, revokeMembership=false
     let failDb = false
+    const textQueries: { kind: string; ids: string[] }[] = []
     let editionAuthorized = true
     let comprehensive: any[] = []
     const dummyHash = 'a'.repeat(64)
@@ -119,6 +120,10 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
         unit: {
           findMany: async (args: any) => {
             if (!args.select?.title) return [{ id: 'unit-members', programId: 'prog-1' }]
+            if (args.select?.content) {
+              assert.ok(Array.isArray(args.where?.id?.in))
+              textQueries.push({kind: "unit", ids: args.where.id.in})
+            }
             return [
               {
                 id: 'unit-members',
@@ -129,12 +134,16 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
                 objectives: unitText.objectives,
                 content: unitText.content,
               },
-            ]
+            ].map(row => Object.fromEntries(Object.entries(row).filter(([key]) => args.select[key])))
           },
         },
         programStudyGuide: {
           findMany: async (args: any) => {
             if (!args.select?.title) return [{ id: 'guide-members', programId: 'prog-1' }]
+            if (args.select?.overview) {
+              assert.ok(Array.isArray(args.where?.id?.in))
+              textQueries.push({kind: "guide", ids: args.where.id.in})
+            }
             return [
               {
                 id: 'guide-members',
@@ -148,7 +157,7 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
                 discussionQuestions: guideText.discussionQuestions,
                 keyTerms: guideText.keyTerms,
               },
-            ]
+            ].map(row => Object.fromEntries(Object.entries(row).filter(([key]) => args.select[key])))
           },
         },
       },
@@ -174,9 +183,11 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
     // 2. Without library entitlement: public book is readable, members unit is unreadable with NO excerpts.
     hasActiveExam = false
     libraryPaid = false
+    textQueries.length = 0
     const freeRes = await readCampusLibraryFacts({ query: 'التخطيط', kind: 'all', mode: 'explain' })
     assert.equal(freeRes.status, 'ok')
     assert.equal(freeRes.libraryEntitled, false)
+    assert.deepEqual(textQueries, [], 'restricted text must not be selected by SQL')
     const book = freeRes.items.find(i => i.kind === 'book')
     const unit = freeRes.items.find(i => i.kind === 'unit')
     assert.equal(book?.readable, true)
@@ -189,6 +200,14 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
     // 3. With entitlement and a permission for the current edition: explain
     // returns bounded safe excerpts for the unit and the guide.
     libraryPaid = true
+    for (const query of ['', 'التخطيط']) {
+      textQueries.length = 0
+      const metadata = await readCampusLibraryFacts({ query, kind: 'all', mode: 'search' })
+      assert.equal(metadata.status, 'ok')
+      assert.deepEqual(textQueries, [], 'browse and title search select metadata only, even for members')
+      assert.ok(metadata.items.every(item => item.excerpts === undefined))
+    }
+    textQueries.length = 0
     const paidRes = await readCampusLibraryFacts({ query: 'التخطيط', kind: 'unit', mode: 'explain' })
     assert.equal(paidRes.status, 'ok')
     assert.equal(paidRes.libraryEntitled, true)
@@ -198,18 +217,24 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
     const guideRes = await readCampusLibraryFacts({ query: 'التخطيط', kind: 'guide', mode: 'explain' })
     assert.equal(guideRes.status, 'ok')
     assert.ok(guideRes.items[0].excerpts && guideRes.items[0].excerpts.length >= 1)
+    assert.ok(textQueries.length >= 4)
+    assert.ok(textQueries.every(q => q.ids.length === 1 && q.ids[0] === q.kind + '-members'))
 
     const account={kind:'account',actorId:'stu-1',role:'STUDENT',enrollmentIds:[],admissionIds:[]}
     const boundPaid=await readCampusLibraryFacts({query:'التخطيط',kind:'unit',mode:'explain'},account)
     assert.equal(boundPaid.status,'ok');assert.ok(boundPaid.items[0].excerpts?.length)
+    textQueries.length = 0
     const publicOnly=await readCampusLibraryFacts({query:'التخطيط',kind:'unit',mode:'explain'},{...account,kind:'public'})
     assert.equal(publicOnly.items[0].excerpts,undefined);assert.equal(publicOnly.libraryEntitled,false)
+    assert.deepEqual(textQueries, [], 'public scope must not inherit member text access')
     assert.deepEqual(await readCampusLibraryFacts({query:'التخطيط'}, {...account,actorId:'other'}),{status:'not_accessible'})
     lockDuringRead=true
     assert.deepEqual(await readCampusLibraryFacts({query:'التخطيط',kind:'unit',mode:'explain'},account),{status:'exam_locked'})
+    assert.deepEqual(textQueries, [], 'exam starts before body query')
     lockDuringRead=false;hasActiveExam=false
     revokeMembership=true
     assert.deepEqual(await readCampusLibraryFacts({query:'التخطيط',kind:'unit',mode:'explain'},account),{status:'not_accessible'})
+    assert.deepEqual(textQueries, [], 'membership revoked before body query')
     revokeMembership=false;libraryPaid=true
     // 4. A permission issued for an older edition releases no text at all,
     // even with entitlement: title listing only, never excerpts.

@@ -237,6 +237,8 @@ describe('Stage 8 — Source integrity, explicit references, keyword-gate remova
         let unitFlagMode = 'read'
         let unitSummary = 'تشرح هذه الوحدة مصفوفة SWOT لتحليل نقاط القوة والضعف في المشاريع.'
         let paid = true
+        let changeBodyAfterSearch = false
+        let textReads = 0
 
         const makeUnitEdition = () => textEdition({ title: 'الوحدة الثالثة', summary: unitSummary, content: '[]', objectives: null })
         const emptyBodyEdition = textEdition({ title: 'وحدة بدون محتوى', summary: '', content: '[]', objectives: null })
@@ -280,7 +282,12 @@ describe('Stage 8 — Source integrity, explicit references, keyword-gate remova
                   const s = JSON.stringify(args.where.OR)
                   rows = rows.filter(u => s.includes(u.title) || (u.title.includes('بدون') && s.includes('بدون')))
                 }
-                return rows
+                if (args.select?.content) {
+                  textReads++
+                  if (changeBodyAfterSearch && textReads > 1) rows = rows.map(u =>
+                    u.id === 'u-swot' ? { ...u, summary: 'نص تغير دون إذن النشر' } : u)
+                }
+                return rows.map(row => Object.fromEntries(Object.entries(row).filter(([key]) => args.select[key])))
               },
             },
           },
@@ -294,6 +301,17 @@ describe('Stage 8 — Source integrity, explicit references, keyword-gate remova
         assert.equal(swotRead.status, 'ok')
         assert.deepEqual(swotRead.items.map(i => i.title), ['الوحدة الثالثة'])
         assert.ok(swotRead.items[0].excerpts && swotRead.items[0].excerpts[0].includes('SWOT'))
+
+        // A metadata miss can still find a readable current edition by body,
+        // without returning excerpts; the body-derived hit must be verified.
+        const searchRead = await readCampusLibraryFacts({ query: 'مصفوفة SWOT', kind: 'unit', mode: 'search' })
+        assert.equal(searchRead.status, 'ok')
+        assert.deepEqual(searchRead.items.map(i => i.title), ['الوحدة الثالثة'])
+        assert.equal(searchRead.items[0].excerpts, undefined)
+        changeBodyAfterSearch = true
+        textReads = 0
+        assert.deepEqual(await readCampusLibraryFacts({ query: 'مصفوفة SWOT', kind: 'unit', mode: 'search' }), { status: 'not_accessible' })
+        changeBodyAfterSearch = false
 
         // 2. Empty-body unit matching by title must NOT fabricate an excerpt from its bare title.
         const emptyRead = await readCampusLibraryFacts({ query: 'بدون محتوى', kind: 'unit', mode: 'explain' })

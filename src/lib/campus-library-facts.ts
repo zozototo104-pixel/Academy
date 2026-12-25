@@ -43,7 +43,7 @@ export type CampusLibraryRead =
   | { status: 'exam_locked' }
   | { status: 'unavailable' }
 
-type LibraryAuthority = { kind: CampusLibraryKind; id: string; flag: string; fact: CampusLibraryItemFact }
+type LibraryAuthority = { kind: CampusLibraryKind; id: string; flag: string; fact: CampusLibraryItemFact; textDependent: boolean }
 
 // Re-check only the material rows actually returned, not the full catalogue.
 // The caller uses this to discard the entire read if a contributing source is
@@ -77,7 +77,7 @@ async function libraryAuthorityStillCurrent(
         (kind === 'book' && ('author' in row ? row.author ?? null : null) !== proof.fact.author) ||
         (kind === 'book' && ('year' in row ? row.year ?? null : null) !== proof.fact.year)
     })) return false
-    const textProofs = proofs.filter(proof => (proof.fact.excerpts?.length ?? 0) > 0)
+    const textProofs = proofs.filter(proof => proof.textDependent)
     if (!textProofs.length) continue
     const textScope = { id: { in: textProofs.map(row => row.id) }, ...(programId ? { programId } : {}) }
     if (kind === 'unit') {
@@ -318,11 +318,25 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
     const searchTerms = extractLibrarySearchTerms(query)
     const items: CampusLibraryItemFact[] = []
     const authorities: LibraryAuthority[] = []
-    const addItem = (kind: CampusLibraryKind, id: string, flag: string, fact: CampusLibraryItemFact) => {
+    const addItem = (kind: CampusLibraryKind, id: string, flag: string, fact: CampusLibraryItemFact, textDependent = false) => {
       items.push(fact)
-      authorities.push({ kind, id, flag, fact })
+      authorities.push({ kind, id, flag, fact, textDependent })
     }
     let truncated = false
+    // Metadata can be listed even when reading is restricted. Recheck current
+    // actor, timed exam, entitlement and exact publication flag before any
+    // separate text query; a revoked permission never authorizes a body read.
+    const beforeText = async (kind: CampusLibraryKind, ids: string[], permissions: Map<string, string>): Promise<'ok' | 'exam_locked' | 'not_accessible'> => {
+      const current = await accessUser()
+      if (!boundActorMatches(current) || (current?.id ?? null) !== (user?.id ?? null)) return 'not_accessible'
+      if (await hasActiveCampusExamLock(current)) return 'exam_locked'
+      if (paid && !(boundScope ? await libraryAllowedForUser(current) : await allowed('library'))) return 'not_accessible'
+      const keys = ids.map(id => materialKey(kind, id))
+      const fresh = await db.setting.findMany({ where: { key: { in: keys } }, select: { key: true, value: true } })
+      const flags = new Map(fresh.map(row => [row.key, row.value]))
+      return keys.every(key => flags.get(key) === permissions.get(key) && rights(flags.get(key), paid).readable)
+        ? 'ok' : 'not_accessible'
+    }
 
     for (const kind of kinds) {
       if (items.length >= RESULT_LIMIT) {
@@ -337,8 +351,8 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
 
       if (kind === 'book') {
         const candidates = await db.book.findMany({
-          where: books,
-          select: { id: true, programId: true },
+          where: { AND: [books], ...(programId ? { programId } : {}) },
+          select: { id: true },
         })
         const permittedIds = candidates
           .filter((row) => permissions.has(materialKey('book', row.id)))
@@ -390,8 +404,8 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
         }
       } else if (kind === 'unit') {
         const candidates = await db.unit.findMany({
-          where: units,
-          select: { id: true, programId: true },
+          where: { ...units, ...(programId ? { programId } : {}) },
+          select: { id: true },
         })
         const permittedIds = candidates
           .filter((row) => permissions.has(materialKey('unit', row.id)))
@@ -417,34 +431,33 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
             title: true,
             semester: true,
             program: { select: { titleAr: true } },
-            ...(mode === 'explain' && query
-              ? { summary: true, objectives: true, content: true }
-              : {}),
           },
           orderBy: [{ programId: 'asc' }, { semester: 'asc' }, { order: 'asc' }, { id: 'asc' }],
           take,
         })
         if (rows.length > remaining) truncated = true
-        for (const row of rows.slice(0, remaining)) {
+        const visibleRows = rows.slice(0, remaining)
+        const explainIds = mode === 'explain' && query
+          ? visibleRows.filter(row => rights(permissions.get(materialKey('unit', row.id)), paid).readable).map(row => row.id)
+          : []
+        if (explainIds.length) {
+          const gate = await beforeText('unit', explainIds, permissions)
+          if (gate !== 'ok') return { status: gate }
+        }
+        const explainRows = explainIds.length ? await db.unit.findMany({
+          where: { ...units, id: { in: explainIds }, ...(programId ? { programId } : {}) },
+          select: { id: true, title: true, summary: true, content: true, objectives: true },
+        }) : []
+        const texts = new Map(explainRows.map(row => [row.id, row]))
+        for (const row of visibleRows) {
           const flag = permissions.get(materialKey('unit', row.id))
           if (!flag) continue
           const access = rights(flag, paid)
-          // Same current-edition guard as the official library read route:
-          // a permission issued for older text never releases excerpts.
-          const editionAuthorized =
-            'summary' in row &&
-            flag.split(':').pop() ===
-              textEdition({
-                title: row.title,
-                summary: row.summary,
-                content: 'content' in row ? row.content : null,
-                objectives: 'objectives' in row ? row.objectives : null,
-              })
-          const bodySections = [
-            'summary' in row && typeof row.summary === 'string' ? row.summary : '',
-            ...sections('objectives' in row && typeof row.objectives === 'string' ? row.objectives : null),
-            ...sections('content' in row && typeof row.content === 'string' ? row.content : null),
-          ].filter(Boolean)
+          const body = texts.get(row.id)
+          const editionAuthorized = access.readable && body && body.title === row.title &&
+            flag.split(':').pop() === textEdition({
+              title: body.title, summary: body.summary, content: body.content, objectives: body.objectives,
+            })
           const item: CampusLibraryItemFact = {
             kind: 'unit',
             title: row.title,
@@ -452,20 +465,18 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
             semester: row.semester ?? null,
             readable: access.readable,
             downloadable: access.downloadable,
-            ...(mode === 'explain' && query && access.readable && editionAuthorized
-              ? {
-                  excerpts: buildSafeExcerpts(bodySections, query),
-                }
-              : {}),
+            ...(editionAuthorized && body ? {
+              excerpts: buildSafeExcerpts([body.summary ?? '', ...sections(body.objectives), ...sections(body.content)].filter(Boolean), query),
+            } : {}),
           }
-          addItem(kind, row.id, flag, item)
+          addItem(kind, row.id, flag, item, Boolean(editionAuthorized))
         }
         // Authorized content search: when title matches did not fill the
         // budget, search published body content ONLY for items the caller is
         // already permitted to read AND whose current text matches the signed
         // publication edition. Never put body columns in a pre-edition WHERE
         // clause (that would act as an oracle on stale or restricted units).
-        if (searchTerms.length && rows.length < remaining && query) {
+        if (searchTerms.length && rows.length < remaining && query && (mode === 'explain' || !rows.length)) {
           const seenUnitIds = new Set(rows.map((r) => r.id))
           const readableIds = permittedIds.filter((id) => {
             if (seenUnitIds.has(id)) return false
@@ -473,10 +484,13 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
             return !!flag && rights(flag, paid).readable
           })
           if (readableIds.length) {
+            const scanIds = readableIds.slice(0, 40)
+            const gate = await beforeText('unit', scanIds, permissions)
+            if (gate !== 'ok') return { status: gate }
             const contentCandidates = await db.unit.findMany({
               where: {
                 ...units,
-                id: { in: readableIds.slice(0, 40) },
+                id: { in: scanIds },
                 ...(programId ? { programId } : {}),
               },
               select: {
@@ -524,14 +538,14 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
                 readable: access.readable,
                 downloadable: access.downloadable,
                 ...(mode === 'explain' ? { excerpts: hits } : {}),
-              })
+              }, true)
             }
           }
         }
       } else {
         const candidates = await db.programStudyGuide.findMany({
-          where: guides,
-          select: { id: true, programId: true },
+          where: { AND: [guides], ...(programId ? { programId } : {}) },
+          select: { id: true },
         })
         const permittedIds = candidates
           .filter((row) => permissions.has(materialKey('guide', row.id)))
@@ -559,49 +573,34 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
             title: true,
             semester: true,
             program: { select: { titleAr: true } },
-            ...(mode === 'explain' && query
-              ? {
-                  overview: true,
-                  objectives: true,
-                  sections: true,
-                  activities: true,
-                  discussionQuestions: true,
-                  keyTerms: true,
-                }
-              : {}),
           },
           orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
           take,
         })
         if (rows.length > remaining) truncated = true
-        for (const row of rows.slice(0, remaining)) {
+        const visibleRows = rows.slice(0, remaining)
+        const explainIds = mode === 'explain' && query
+          ? visibleRows.filter(row => rights(permissions.get(materialKey('guide', row.id)), paid).readable).map(row => row.id)
+          : []
+        if (explainIds.length) {
+          const gate = await beforeText('guide', explainIds, permissions)
+          if (gate !== 'ok') return { status: gate }
+        }
+        const explainRows = explainIds.length ? await db.programStudyGuide.findMany({
+          where: { id: { in: explainIds }, ...(programId ? { programId } : {}), AND: [guides] },
+          select: { id: true, title: true, overview: true, objectives: true, sections: true, activities: true, discussionQuestions: true, keyTerms: true },
+        }) : []
+        const texts = new Map(explainRows.map(row => [row.id, row]))
+        for (const row of visibleRows) {
           const flag = permissions.get(materialKey('guide', row.id))
           if (!flag) continue
           const access = rights(flag, paid)
-          const editionAuthorized =
-            'overview' in row &&
-            flag.split(':').pop() ===
-              textEdition({
-                title: row.title,
-                overview: row.overview,
-                objectives: 'objectives' in row ? row.objectives : null,
-                sections: 'sections' in row ? row.sections : null,
-                activities: 'activities' in row ? row.activities : null,
-                discussionQuestions: 'discussionQuestions' in row ? row.discussionQuestions : null,
-                keyTerms: 'keyTerms' in row ? row.keyTerms : null,
-              })
-          const bodySections = [
-            'overview' in row && typeof row.overview === 'string' ? row.overview : '',
-            ...sections('objectives' in row && typeof row.objectives === 'string' ? row.objectives : null),
-            ...sections('keyTerms' in row && typeof row.keyTerms === 'string' ? row.keyTerms : null),
-            ...sections('sections' in row && typeof row.sections === 'string' ? row.sections : null),
-            ...sections('activities' in row && typeof row.activities === 'string' ? row.activities : null),
-            ...sections(
-              'discussionQuestions' in row && typeof row.discussionQuestions === 'string'
-                ? row.discussionQuestions
-                : null,
-            ),
-          ].filter(Boolean)
+          const body = texts.get(row.id)
+          const editionAuthorized = access.readable && body && body.title === row.title &&
+            flag.split(':').pop() === textEdition({
+              title: body.title, overview: body.overview, objectives: body.objectives, sections: body.sections,
+              activities: body.activities, discussionQuestions: body.discussionQuestions, keyTerms: body.keyTerms,
+            })
           const item: CampusLibraryItemFact = {
             kind: 'guide',
             title: row.title,
@@ -609,15 +608,16 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
             semester: row.semester ?? null,
             readable: access.readable,
             downloadable: access.downloadable,
-            ...(mode === 'explain' && query && access.readable && editionAuthorized
-              ? {
-                  excerpts: buildSafeExcerpts(bodySections, query),
-                }
-              : {}),
+            ...(editionAuthorized && body ? {
+              excerpts: buildSafeExcerpts([
+                body.overview ?? '', ...sections(body.objectives), ...sections(body.keyTerms), ...sections(body.sections),
+                ...sections(body.activities), ...sections(body.discussionQuestions),
+              ].filter(Boolean), query),
+            } : {}),
           }
-          addItem(kind, row.id, flag, item)
+          addItem(kind, row.id, flag, item, Boolean(editionAuthorized))
         }
-        if (searchTerms.length && rows.length < remaining && query) {
+        if (searchTerms.length && rows.length < remaining && query && (mode === 'explain' || !rows.length)) {
           const seenGuideIds = new Set(rows.map((r) => r.id))
           const readableIds = permittedIds.filter((id) => {
             if (seenGuideIds.has(id)) return false
@@ -625,9 +625,12 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
             return !!flag && rights(flag, paid).readable
           })
           if (readableIds.length) {
+            const scanIds = readableIds.slice(0, 40)
+            const gate = await beforeText('guide', scanIds, permissions)
+            if (gate !== 'ok') return { status: gate }
             const contentCandidates = await db.programStudyGuide.findMany({
               where: {
-                id: { in: readableIds.slice(0, 40) },
+                id: { in: scanIds },
                 ...(programId ? { programId } : {}),
                 AND: [guides],
               },
@@ -685,7 +688,7 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
                 readable: access.readable,
                 downloadable: access.downloadable,
                 ...(mode === 'explain' ? { excerpts: hits } : {}),
-              })
+              }, true)
             }
           }
         }
