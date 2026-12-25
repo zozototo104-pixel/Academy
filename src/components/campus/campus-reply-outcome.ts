@@ -1,4 +1,4 @@
-import { CAMPUS_REPLY_PARTS_LIMIT, campusReplyParts, isCampusReplyOutcome, type CampusReplyOutcome, type CampusReplyPart } from '../../lib/campus-dialogue-contract'
+import { CAMPUS_REPLY_PARTS_LIMIT, campusReplyParts, isCampusReplyActionShape, isCampusInternalReplyAction, isCampusReplyOutcome, type CampusReplyOutcome, type CampusReplyPart } from '../../lib/campus-dialogue-contract'
 import { isCampusReferenceOnly } from '../../lib/campus-request-plan'
 export { campusReplyParts }
 export type ReplyOutcome = CampusReplyOutcome
@@ -6,11 +6,33 @@ export type ReplyPart = CampusReplyPart
 type PresentedPart = ReplyPart & { index?: unknown; actions?: unknown }
 type PartAction = { href: string; label: string }
 
+/** The wire validator stays strict. For presentation only, a correctly shaped
+ * but unsafe URL may be discarded without hiding the other readable clauses.
+ * Unknown fields (including execution metadata), malformed action shapes and
+ * invalid part structure still fail closed; no action is granted by this copy. */
+export function campusPresentationParts(wire: unknown): CampusReplyPart[] {
+  const strict = campusReplyParts(wire)
+  if (strict.length) return strict
+  if (!Array.isArray(wire) || !wire.length || wire.length > CAMPUS_REPLY_PARTS_LIMIT) return []
+  const projected: unknown[] = []
+  for (const part of wire) {
+    if (!part || typeof part !== 'object' || Array.isArray(part)) return []
+    if (part.actions === undefined) {
+      projected.push(part)
+      continue
+    }
+    if (!Array.isArray(part.actions) || part.actions.length > 8 || !part.actions.every(isCampusReplyActionShape)) return []
+    projected.push({...part, actions: part.actions.filter(isCampusInternalReplyAction)})
+  }
+  // Revalidate the part structure and remaining actions with the same wire contract.
+  return campusReplyParts(projected)
+}
+
 /** Indexed wire actions belong to the current server result only. Preserve
  * the text when positional metadata is unusable, but never guess ownership
  * or promote historical/legacy action metadata to a clickable service. */
 export function campusPartPresentation(wire: unknown, current: boolean) {
-  const parts: PresentedPart[] = campusReplyParts(wire)
+  const parts: PresentedPart[] = campusPresentationParts(wire)
   let lastIndex = 0
   const indexed = parts.every(part => {
     const index = part.index
@@ -56,13 +78,14 @@ export function campusTurnDisposition(status: number, turn: WireTurn | undefined
   })
   if (status === 401 || status === 403) return disposition('denied')
   if (status < 200 || status >= 300 || !turn) return disposition('unavailable', true)
-  const parts = campusReplyParts(turn.parts)
+  const strictParts = campusReplyParts(turn.parts)
+  const parts = strictParts.length ? strictParts : campusPresentationParts(turn.parts)
   if (parts.length) {
     if (parts.every(p => p.outcome === 'unavailable')) return disposition('unavailable', true)
     const [single] = parts
     // Only an explicit, successful single indexed server reply may be
     // carried forward. It is a wording hint, never record authority.
-    if (parts.length === 1 && turn.contextAmbiguous === false && turn.outcome === 'answer' &&
+    if (strictParts.length === 1 && turn.contextAmbiguous === false && turn.outcome === 'answer' &&
         !turn.failureReason && single.outcome === 'answer' && typeof single.index === 'number' &&
         single.index >= 1 && single.index <= CAMPUS_REPLY_PARTS_LIMIT) return disposition('answer')
     // A mixed or multi-part turn must not cause a global retry or replace

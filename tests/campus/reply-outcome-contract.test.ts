@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {expect, test} from 'bun:test'
-import {campusReplyParts, campusLegacyActionArea, campusPartPresentation, campusTurnDisposition as classify} from '../../src/components/campus/campus-reply-outcome'
+import {campusReplyParts, campusLegacyActionArea, campusPartPresentation, campusPresentationParts, campusTurnDisposition as classify} from '../../src/components/campus/campus-reply-outcome'
 const shows = (status: number, turn: Parameters<typeof classify>[1], outcome: string, retry: boolean, antecedent: boolean) =>
   assert.deepEqual(classify(status, turn), {outcome,retry,keepDraft:retry,useAsAntecedent:antecedent})
 test('the six outcomes render exactly rather than interpreting the answer text', () => {
@@ -127,4 +127,52 @@ test('wire reply rejects hidden execution and nonlocal action URLs before presen
   expect(campusReplyParts([{...part,execute:{tool:'admin.execute'}}])).toEqual([])
   expect(campusReplyParts([{...part,actions:[{href:'/dashboard?tab=payments',label:'فتح',execute:true}]}])).toEqual([])
   expect(campusReplyParts([{...part,actions:[{href:'/dashboard?tab=payments',label:'فتح'}]}])).toHaveLength(1)
+})
+
+test('an unsafe URL removes only that action from current compound presentation', async () => {
+  const {nextCampusFollowUp} = await import('../../src/components/campus/campus-reply-outcome')
+  const official = {href:'/dashboard?tab=transcript&programId=qa-a',label:'السجل الرسمي'}
+  const parts = [
+    {index:1,outcome:'clarify',answer:'أي موعد؟',actions:[{href:'/contact',label:'غير مسموح للاستفسار'}]},
+    {index:2,outcome:'unavailable',answer:'تعذّر القارئ'},
+    {index:4,outcome:'unavailable',answer:'تعذّرت الصياغة؛ السجل متاح',actions:[official,{href:'https://external.invalid',label:'خارجي'}]},
+  ]
+  const before = JSON.stringify(parts)
+  expect(campusReplyParts(parts)).toEqual([])
+  const visible = campusPartPresentation(parts,true)
+  expect(visible.map(p=>p.index)).toEqual([1,2,4])
+  expect(visible.map(p=>p.answer)).toEqual(parts.map(p=>p.answer))
+  expect(visible.map(p=>p.actions)).toEqual([[],[],[official]])
+  expect(campusPartPresentation(parts,false).every(p=>!p.actions.length)).toBe(true)
+  expect(campusLegacyActionArea(parts)).toBe(false)
+  expect(JSON.stringify(parts)).toBe(before)
+  const turn = {source:'records' as const,outcome:'answer',contextAmbiguous:false,parts}
+  shows(200,turn,'clarify',false,false)
+  expect(nextCampusFollowUp({topics:['برنامج سابق'],ambiguous:false},200,turn,'سؤال مركب')).toEqual({topics:[],ambiguous:true})
+  const single = {...turn,parts:[{...parts[2],outcome:'answer'}]}
+  shows(200,single,'answer',false,false) // Sanitized presentation is never a stable antecedent.
+})
+
+test('presentation recovery never excuses malformed actions, execution metadata or malformed parts',()=>{
+  const safe={href:'/dashboard?tab=payments',label:'المالية'}
+  const external={href:'https://external.invalid',label:'خارجي'}
+  const p={index:1,outcome:'answer',answer:'سجل رسمي',actions:[safe,external]}
+  const other={index:2,outcome:'answer',answer:'شق آخر'}
+  for(const malformed of [
+    {...p,execute:true}, {...p,outcome:'unknown'}, {...p,answer:''},
+    {...p,actions:[safe,{...external,execute:true}]},
+    {...p,actions:[safe,{href:17,label:'خارجي'}]},
+    {...p,actions:[safe,{...external,label:''}]},
+    {...p,actions:[...Array(9).fill(external)]},
+    {...p,actions:{href:external.href,label:external.label}},
+  ]) {
+    expect(campusPresentationParts([malformed,other])).toEqual([])
+    expect(campusPartPresentation([malformed,other],true)).toEqual([])
+    expect(campusLegacyActionArea([malformed,other])).toBe(false)
+  }
+  for(const index of [0,13,undefined,'1']) {
+    const projected=campusPartPresentation([{...p,index},other],true)
+    expect(projected.map(part=>part.answer)).toEqual([p.answer,other.answer])
+    expect(projected.every(part=>!part.actions.length)).toBe(true)
+  }
 })

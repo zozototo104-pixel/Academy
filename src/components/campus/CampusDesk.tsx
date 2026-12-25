@@ -12,7 +12,7 @@ import { visits } from "./campus-services";
 import { pathForView } from "../../lib/app-routes";
 import { directory, halls } from "./campus-data";
 import type { Shelf } from "./CampusLibrary";
-import { campusFollowUpFields, campusLegacyActionArea, campusPartPresentation, campusReplyParts, campusTurnDisposition, nextCampusFollowUp, type FollowUpState, type ReplyOutcome, type ReplyPart } from "./campus-reply-outcome";
+import { campusFollowUpFields, campusLegacyActionArea, campusPartPresentation, campusPresentationParts, campusTurnDisposition, nextCampusFollowUp, type FollowUpState, type ReplyOutcome, type ReplyPart } from "./campus-reply-outcome";
 import { AcademicAnswer } from "./CampusAcademic";
 import { CampusPass } from "./CampusPass";
 import {Review} from "./CampusHub";
@@ -176,7 +176,7 @@ type Reply = { publicAccessCondition?: string; schedule?:ReturnType<typeof stude
 type ReplyText = Pick<Reply, "answer" | "source" | "intent" | "outcome" | "parts" | "failureReason" | "recordStatus">;
 function ReplySource({ reply }: { reply: ReplyText }) {
   if (reply.recordStatus === "not-read") return <p className="mb-1 text-xs text-teal-200">حوار عام · لم تُقرأ سجلات الحساب</p>;
-  if (campusReplyParts(reply.parts).length) return null;
+  if (campusPresentationParts(reply.parts).length) return null;
   const { outcome, retry } = campusTurnDisposition(200, reply);
   if (outcome === "confirmation_required") return <p role="status" className="mb-1 text-xs text-teal-200">الإجراء بانتظار تأكيدك داخل الخدمة الرسمية.</p>;
   if (outcome === "unavailable" && reply.outcome === "unavailable") return <p role="status" className="mb-1 text-xs text-amber-200">تعذّر إكمال الطلب الآن</p>;
