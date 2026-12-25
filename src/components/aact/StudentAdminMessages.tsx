@@ -1,5 +1,6 @@
 'use client'
 
+import { ADMIN_MESSAGE_ACTION, channelMessageAttempt, type MeetingRequestAttempt } from '@/lib/campus-meeting'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '@/lib/store'
 import { useToast } from '@/hooks/use-toast'
@@ -86,42 +87,73 @@ export function StudentAdminMessages({ initialAdmissionId }: { initialAdmissionI
     }
   }, [activeId, loadThread])
 
+  const sendingRef = useRef(false)
+  const attemptRef = useRef<MeetingRequestAttempt | null>(null)
   const openConversation = (admissionId: string) => {
+    attemptRef.current = null
     setActiveId(admissionId)
     setMessagesLoading(true)
     loadThread(admissionId)
     loadList()
   }
 
-  const sendingRef = useRef(false)
   const send = async () => {
     const content = draft.trim()
     if (!activeId || !content || sending || sendingRef.current) return
     const targetAdmissionId = activeId
-    const beforeIds = new Set(messages.map((m) => m.id))
-    const startedAt = Date.now()
+    attemptRef.current = channelMessageAttempt(attemptRef.current, {
+      action: ADMIN_MESSAGE_ACTION,
+      admissionId: targetAdmissionId,
+      scope: 'ADMIN',
+      mode: 'TEXT',
+      content,
+    })
+    const requestKey = attemptRef.current.key
     sendingRef.current = true
     setSending(true)
     try {
-      await api('/api/supervisor/messages', { method: 'POST', body: JSON.stringify({ admissionId: targetAdmissionId, content, scope: 'ADMIN' }) })
+      const res = await fetch('/api/supervisor/messages', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ admissionId: targetAdmissionId, content, scope: 'ADMIN', requestKey }),
+      })
+      const body = await res.json().catch(() => null) as { ok?: boolean; error?: string; duplicate?: boolean } | null
+      if (!res.ok || body?.ok !== true) {
+        const err: any = new Error(body?.error || 'تعذر إرسال الرد')
+        err.status = res.status
+        throw err
+      }
+      attemptRef.current = null
       setDraft('')
       await loadThread(targetAdmissionId)
       loadList()
     } catch (e: any) {
-      if (!e?.status || e.status >= 500) {
+      if (e?.status === 409) {
+        attemptRef.current = null
+      } else if (!e?.status || e.status >= 500) {
         try {
-          const check = await api<{ messages?: ThreadMessage[] }>(`/api/supervisor/messages?admissionId=${encodeURIComponent(targetAdmissionId)}&scope=ADMIN`)
-          const saved = (check.messages || []).find((m) => m.senderRole === 'STUDENT' && m.content === content && (!beforeIds.has(m.id) || Date.parse(m.createdAt) >= startedAt - 5000))
-          if (saved) {
-            setDraft('')
-            setMessages(Array.isArray(check.messages) ? check.messages : [])
-            loadList()
-            toast({ title: 'ردّك محفوظ في السجل الرسمي', description: 'تبيّن بعد التحقق من المحادثة أن الرسالة وصلت بالفعل؛ لم يُكرَّر الإرسال.' })
-            return
+          const checkRes = await fetch(
+            `/api/supervisor/messages?admissionId=${encodeURIComponent(targetAdmissionId)}&scope=ADMIN&requestKey=${encodeURIComponent(requestKey)}`,
+            { cache: 'no-store' },
+          )
+          if (checkRes.ok) {
+            const check = await checkRes.json() as { messages?: ThreadMessage[]; verifiedMessageId?: string; matchedMessage?: ThreadMessage | null }
+            const saved = check.matchedMessage && check.verifiedMessageId && check.matchedMessage.id === check.verifiedMessageId
+              ? check.matchedMessage
+              : null
+            if (saved) {
+              attemptRef.current = null
+              setDraft('')
+              setMessages(Array.isArray(check.messages) ? check.messages : [])
+              loadList()
+              toast({ title: 'ردّك محفوظ في السجل الرسمي', description: 'تبيّن بعد التحقق من المعرّف الرسمي أن الرسالة وصلت بالفعل؛ لم يُكرَّر الإرسال.' })
+              return
+            }
           }
-        } catch { /* keep original error toast below */ }
+        } catch { /* keep draft intact and show honest error below */ }
       }
-      toast({ title: 'تعذر إرسال الرد', description: String(e?.message || ''), variant: 'destructive' })
+      toast({ title: 'تعذر تأكيد إرسال الرد', description: String(e?.message || 'بقيت مسودتك محفوظة؛ يمكنك إعادة المحاولة بأمان.'), variant: 'destructive' })
     } finally {
       sendingRef.current = false
       setSending(false)

@@ -32,9 +32,11 @@ async function openSecondFloorHall(page: Page, hallPattern: RegExp) {
   await map.getByRole('button', { name: 'انتقل الآن' }).click()
 }
 
+const localJourney = process.env.BROWSER_JOURNEY_LOCAL === '1' && process.env.E2E_BASE_URL === 'https://127.0.0.1:3443'
+
 for (const vp of VIEWPORTS) {
   test.describe(`Campus Student Journeys (${vp.name} ${vp.width}x${vp.height})`, () => {
-    test.use({ viewport: { width: vp.width, height: vp.height } })
+    test.use({ viewport: { width: vp.width, height: vp.height }, ignoreHTTPSErrors: localJourney })
 
     test('Journey 1: human lecture schedule enters board directly, separates join failure/reconnect from attendance, and blocks waiting cohort student', async ({ page, baseURL }) => {
       assertLoopback(baseURL)
@@ -314,6 +316,7 @@ for (const vp of VIEWPORTS) {
 
       const advisorLineId = 'b'.repeat(64)
       let msgPosts = 0
+      const seenKeys: string[] = []
       let savedMessage: { id: string; senderRole: string; content: string; createdAt: string } | null = null
       let hubPosts = 0
       let savedTicket: { id: string; subject: string; status: string; createdAt: string } | null = null
@@ -411,16 +414,27 @@ for (const vp of VIEWPORTS) {
             const body = req.postDataJSON() as { content: string; requestKey?: string }
             expect(typeof body.requestKey).toBe('string')
             expect(body.requestKey!).toMatch(/^[A-Za-z0-9._:-]{8,128}$/)
-            // Persist server-side, then drop the network response
-            savedMessage = { id: 'saved-msg-1', senderRole: 'STUDENT', content: body.content, createdAt: new Date().toISOString() }
+            seenKeys.push(body.requestKey!)
+            if (msgPosts === 1) {
+              // Attempt 1 fails BEFORE save while another window has an identical message under a different key
+              return route.abort('failed')
+            }
+            // Attempt 2 persists server-side under verifiedMessageId, then drops the network response
+            savedMessage = { id: 'mtg_' + body.requestKey!, senderRole: 'STUDENT', content: body.content, createdAt: new Date().toISOString() }
             return route.abort('failed')
           }
+          const rk = url.searchParams.get('requestKey')
+          const verifiedMessageId = rk ? 'mtg_' + rk : undefined
+          const matchedMessage = rk && savedMessage && savedMessage.id === verifiedMessageId ? savedMessage : null
           return route.fulfill({
             json: {
               messages: [
                 { id: 'prev-1', senderRole: 'STUDENT', content: 'طلب لقاء إشرافي · موعد سابق', createdAt: new Date(Date.now() - 86_400_000).toISOString() },
+                // Identical text saved from a SECOND window with a different key must NEVER trigger false recovery
+                { id: 'mtg_other_window_key', senderRole: 'STUDENT', content: 'طلب لقاء إشرافي · أرغب بمراجعة التقدم يوم الأحد', createdAt: new Date().toISOString() },
                 ...(savedMessage ? [savedMessage] : []),
               ],
+              ...(rk ? { verifiedMessageId, matchedMessage } : {}),
             },
           })
         }
@@ -463,10 +477,18 @@ for (const vp of VIEWPORTS) {
       await dialog.locator('textarea[name="content"]').fill('أرغب بمراجعة التقدم يوم الأحد')
       await dialog.getByRole('button', { name: 'مراجعة المستلم وإرسال الطلب' }).click()
 
-      // Recovered from official GET without duplicate POST
-      await expect(dialog.getByText('وصل طلبك وحُفظ في السجل الرسمي بعد التحقق؛ لم يُكرَّر الإرسال.')).toBeVisible()
+      // Attempt 1 failed before save: even though another window has identical text, NO fake success and draft stays intact
+      await expect(dialog.getByText(/بقيت مسودتك محفوظة/)).toBeVisible()
+      await expect(dialog.locator('textarea[name="content"]')).toHaveValue('أرغب بمراجعة التقدم يوم الأحد')
+      await expect(dialog.getByRole('button', { name: 'مراجعة المستلم وإرسال الطلب' })).toBeEnabled()
+
+      // Attempt 2 retries with the EXACT SAME requestKey -> server saves, drops response -> recovered strictly by verifiedMessageId
+      await dialog.getByRole('button', { name: 'مراجعة المستلم وإرسال الطلب' }).click()
+      await expect(dialog.getByText('وصل طلبك وحُفظ في السجل الرسمي بعد التحقق من المعرّف الرسمي؛ لم يُكرَّر الإرسال.')).toBeVisible()
       await expect(dialog.getByRole('button', { name: 'مراجعة المستلم وإرسال الطلب' })).toBeDisabled()
-      expect(msgPosts).toBe(1)
+      expect(msgPosts).toBe(2)
+      expect(seenKeys.length).toBe(2)
+      expect(seenKeys[1]).toBe(seenKeys[0])
 
       // Open campus review ticket -> submit -> recover lost response from official GET
       await dialog.locator('details[data-campus-review] summary').click()

@@ -180,7 +180,8 @@ function Appointment({programId,title}:{programId:string;title:string}){
     inFlight.current=true;
     lock(true);notify("");
     let postedAdmissionId="";
-    let beforeIds=new Set<string>();
+    let postedSupervisorId="";
+    let postedRequestKey="";
     const fullContent="طلب لقاء إشرافي · "+trimmed;
     try{
       const res=await fetch("/api/my/supervision",{cache:"no-store"});
@@ -191,11 +192,12 @@ function Appointment({programId,title}:{programId:string;title:string}){
       const row=selected?.[0];
       const target=row?.admission;
       if(!row||!target?.supervisor){attempt.current=null;notify("لم أتحقق من مشرف بشري وحيد لهذا البرنامج. راجع الإشراف.");return;}
-      beforeIds=new Set((row.messages??[]).map(m=>m.id));
       if(!window.confirm("إرسال طلب لقاء إلى "+target.supervisor.name+" بخصوص "+title+"؟"))return;
       attempt.current=meetingRequestAttempt(attempt.current,{admissionId:target.id,supervisorId:target.supervisor.id,content:fullContent,mode:"TEXT"});
       postedAdmissionId=target.id;
-      const answer=await fetch("/api/supervisor/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({admissionId:target.id,meetingSupervisorId:target.supervisor.id,requestKey:attempt.current.key,content:fullContent,mode:"TEXT",audience:"HUMAN"})});
+      postedSupervisorId=target.supervisor.id;
+      postedRequestKey=attempt.current.key;
+      const answer=await fetch("/api/supervisor/messages",{method:"POST",cache:"no-store",headers:{"content-type":"application/json"},body:JSON.stringify({admissionId:target.id,meetingSupervisorId:target.supervisor.id,requestKey:attempt.current.key,content:fullContent,mode:"TEXT",audience:"HUMAN"})});
       if(answer.status===409){attempt.current=null;notify("لم يُرسل الطلب: تغيّر المشرف أو لم يعد متاحًا. أعد مراجعة المستلم قبل الإرسال.");return;}
       const body=await answer.json();
       if(!answer.ok || body?.ok!==true)throw Error();
@@ -206,23 +208,23 @@ function Appointment({programId,title}:{programId:string;title:string}){
       }
       notify(body.duplicate?"تم تأكيد حفظ طلبك في السجل الرسمي دون تكرار. تابع رد المشرف في الإشراف لتأكيد الموعد.":"أُرسل الطلب وحُفظ في السجل الرسمي. تابع رد المشرف في الإشراف لتأكيد الموعد.");
     }catch{
-      if(postedAdmissionId){
+      if(postedAdmissionId&&postedSupervisorId&&postedRequestKey){
         try{
-          const check=await fetch("/api/supervisor/messages?admissionId="+encodeURIComponent(postedAdmissionId)+"&scope=SUPERVISION",{cache:"no-store"});
+          const check=await fetch("/api/supervisor/messages?admissionId="+encodeURIComponent(postedAdmissionId)+"&scope=SUPERVISION&requestKey="+encodeURIComponent(postedRequestKey)+"&meetingSupervisorId="+encodeURIComponent(postedSupervisorId),{cache:"no-store"});
           if(check.ok){
-            const page=await check.json() as {messages?:{id:string;senderRole:string;content:string;createdAt:string}[]};
-            const saved=(page.messages??[]).find(m=>m.senderRole==="STUDENT"&&m.content===fullContent&&!beforeIds.has(m.id));
+            const page=await check.json() as {verifiedMessageId?:string;matchedMessage?:{id:string;content:string;createdAt:string}|null};
+            const saved=page.matchedMessage&&page.verifiedMessageId&&page.matchedMessage.id===page.verifiedMessageId?page.matchedMessage:null;
             if(saved){
               attempt.current=null;
               finish(true);
               setPreview(prev=>prev?{...prev,lastRequest:saved}:prev);
-              notify("وصل طلبك وحُفظ في السجل الرسمي بعد التحقق؛ لم يُكرَّر الإرسال.");
+              notify("وصل طلبك وحُفظ في السجل الرسمي بعد التحقق من المعرّف الرسمي؛ لم يُكرَّر الإرسال.");
               return;
             }
           }
         }catch{/* keep honest verification error below */}
       }
-      notify("تعذّر تأكيد الإرسال. يمكنك إعادة المحاولة بأمان بنفس الطلب أو مراجعة رسائل الإشراف.");
+      notify("تعذّر تأكيد الحفظ في السجل الرسمي؛ بقيت مسودتك محفوظة ويمكنك إعادة المحاولة بأمان بنفس الطلب.");
     }
     finally{inFlight.current=false;lock(false);}
   }

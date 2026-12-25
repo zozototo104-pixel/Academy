@@ -4,8 +4,13 @@ import { requireUser } from '@/lib/auth'
 import { notify, notifyAdmins } from '@/lib/notify'
 import { generateSupervisorThreadReply } from '@/lib/supervisor-thread-ai'
 
-import { humanRecipientAvailable, MEETING_REQUEST_ACTION } from '@/lib/campus-meeting'
-import { meetingRequestMessageId, normalizeMeetingRequestKey } from '@/lib/meeting-request-id'
+import {
+  ADMIN_MESSAGE_ACTION,
+  humanRecipientAvailable,
+  MEETING_REQUEST_ACTION,
+  SUPERVISION_MESSAGE_ACTION,
+} from '@/lib/campus-meeting'
+import { channelMessageRequestId, normalizeMeetingRequestKey } from '@/lib/meeting-request-id'
 import { supervisionMessagePage } from '@/lib/supervision-message-page'
 
 const SCOPES = ['SUPERVISION', 'ADMIN'] as const
@@ -26,6 +31,7 @@ function matchesMeetingReplay(
     mode?: string
     content?: string
     audioData?: string | null
+    audioMime?: string | null
   },
   expected: {
     admissionId: string
@@ -37,6 +43,7 @@ function matchesMeetingReplay(
     mode: string
     content: string
     audioData: string | null
+    audioMime: string | null
   },
 ): boolean {
   return (
@@ -48,7 +55,8 @@ function matchesMeetingReplay(
     existing.audience === expected.audience &&
     existing.mode === expected.mode &&
     existing.content === expected.content &&
-    (existing.audioData ?? null) === (expected.audioData ?? null)
+    (existing.audioData ?? null) === (expected.audioData ?? null) &&
+    (existing.audioMime ?? null) === (expected.audioMime ?? null)
   )
 }
 
@@ -85,18 +93,55 @@ export async function GET(req: NextRequest) {
     // Role rules: admin never reads supervision threads, supervisor never reads admin threads.
     if (user.role === 'ADMIN' && scope === 'SUPERVISION') return NextResponse.json({ error: 'الإدارة لا تدخل محادثات الإشراف' }, { status: 403 })
     if (user.role === 'SUPERVISOR' && scope === 'ADMIN') return NextResponse.json({ error: 'المشرف لا يدخل رسائل الإدارة' }, { status: 403 })
+
+    const rawRequestKey = req.nextUrl.searchParams.get('requestKey')
+    const meetingSupervisorId = req.nextUrl.searchParams.get('meetingSupervisorId')
+    let verification: { verifiedMessageId: string; matchedMessage: any } | null = null
+    if (rawRequestKey !== null) {
+      const requestKey = normalizeMeetingRequestKey(rawRequestKey)
+      if (!requestKey) return NextResponse.json({ error: 'مفتاح إعادة المحاولة غير صالح' }, { status: 400 })
+      if (meetingSupervisorId && scope !== 'SUPERVISION') {
+        return NextResponse.json({ error: 'معرّف مشرف اللقاء غير صالح لهذا النطاق' }, { status: 400 })
+      }
+      const action = meetingSupervisorId
+        ? MEETING_REQUEST_ACTION
+        : scope === 'ADMIN'
+          ? ADMIN_MESSAGE_ACTION
+          : SUPERVISION_MESSAGE_ACTION
+      const verifiedMessageId = channelMessageRequestId({
+        action,
+        senderId: user.id,
+        admissionId,
+        scope: scope as 'SUPERVISION' | 'ADMIN',
+        supervisorId: meetingSupervisorId || undefined,
+        requestKey,
+      })
+      const found = typeof db.supervisorChannelMessage?.findUnique === 'function'
+        ? await db.supervisorChannelMessage.findUnique({ where: { id: verifiedMessageId } })
+        : null
+      const matchedMessage = found &&
+        found.id === verifiedMessageId &&
+        found.admissionId === admissionId &&
+        found.scope === scope &&
+        found.senderId === user.id &&
+        (!meetingSupervisorId || found.supervisorId === meetingSupervisorId)
+        ? found
+        : null
+      verification = { verifiedMessageId, matchedMessage }
+    }
+
     const before = req.nextUrl.searchParams.get('before')
     if (scope === 'SUPERVISION') {
       const page = await supervisionMessagePage(admissionId, before ?? undefined)
       if (!page) return NextResponse.json({ error: 'تعذر العثور على هذه الصفحة من المحادثة' }, { status: 404 })
-      return NextResponse.json(page, { headers: { 'Cache-Control': 'private, no-store' } })
+      return NextResponse.json(verification ? { ...page, ...verification } : page, { headers: { 'Cache-Control': 'private, no-store' } })
     }
     const messages = await db.supervisorChannelMessage.findMany({
       where: { admissionId, scope },
       orderBy: { createdAt: 'asc' },
       take: 250,
     })
-    return NextResponse.json({ messages }, { headers: { 'Cache-Control': 'private, no-store' } })
+    return NextResponse.json(verification ? { messages, ...verification } : { messages }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
     console.error('supervisor messages GET error:', e)
@@ -154,14 +199,25 @@ export async function POST(req: NextRequest) {
       },
     }
     const isMeetingRequest = body.meetingSupervisorId !== undefined && user.role === 'STUDENT' && scope === 'SUPERVISION'
-    const deterministicId = isMeetingRequest && requestKey && app.supervisorId
-      ? meetingRequestMessageId({
-        action: MEETING_REQUEST_ACTION,
-        studentId: user.id,
-        admissionId,
-        supervisorId: app.supervisorId,
-        requestKey,
-      })
+    const deterministicId = requestKey
+      ? isMeetingRequest && app.supervisorId
+        ? channelMessageRequestId({
+          action: MEETING_REQUEST_ACTION,
+          senderId: user.id,
+          admissionId,
+          scope: 'SUPERVISION',
+          supervisorId: app.supervisorId,
+          requestKey,
+        })
+        : !isMeetingRequest
+          ? channelMessageRequestId({
+            action: scope === 'ADMIN' ? ADMIN_MESSAGE_ACTION : SUPERVISION_MESSAGE_ACTION,
+            senderId: user.id,
+            admissionId,
+            scope: scope as 'SUPERVISION' | 'ADMIN',
+            requestKey,
+          })
+          : undefined
       : undefined
     const checkAssignment = async (tx: any) => {
       // Serialize the final assignment check with changes to either party.
@@ -210,6 +266,38 @@ export async function POST(req: NextRequest) {
             duplicate = true
             return existing
           })
+        } else {
+          throw err
+        }
+      }
+    } else if (deterministicId) {
+      try {
+        if (typeof db.supervisorChannelMessage?.findUnique === 'function') {
+          const existing = await db.supervisorChannelMessage.findUnique({ where: { id: deterministicId } })
+          if (existing) {
+            if (!matchesMeetingReplay(existing, payload.data)) {
+              keyConflict = true
+            } else {
+              duplicate = true
+              msg = existing
+            }
+          }
+        }
+        if (!msg && !keyConflict) {
+          msg = await db.supervisorChannelMessage.create({
+            data: { ...payload.data, id: deterministicId },
+          })
+        }
+      } catch (err: any) {
+        if (isUniqueConstraintError(err)) {
+          const existing = await db.supervisorChannelMessage.findUnique({ where: { id: deterministicId } })
+          if (!existing) throw err
+          if (!matchesMeetingReplay(existing, payload.data)) {
+            keyConflict = true
+          } else {
+            duplicate = true
+            msg = existing
+          }
         } else {
           throw err
         }

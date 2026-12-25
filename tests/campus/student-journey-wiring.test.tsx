@@ -322,19 +322,153 @@ describe('Journey 3 — Requests, Appeals, Extensions & Supervisor Messaging ins
     expect(result.exitCode).toBe(0)
   })
 
-  test('Review, StudentSupervisionTab, StudentAdminMessages, Office, and Raise all recover lost responses', () => {
-    const hub = read('src/components/campus/CampusHub.tsx')
-    expect(hub).toContain('window.confirm("تأكيد إرسال الطلب إلى الإدارة؟")')
-    expect(hub).toContain('تبيّن بعد التحقق من السجل الرسمي أن طلبك محفوظ برقم')
+  test('two windows with identical text, pre-save failure, post-save lost response, voice notes, and supervisor change recover strictly by requestKey-derived ID', () => {
+    const result = Bun.spawnSync([process.execPath, '-e', `
+      import { mock } from 'bun:test'
+      import assert from 'node:assert/strict'
+      import { NextRequest } from 'next/server'
+      const saved = new Map()
+      let alerts = 0
+      let activeSupervisorId = 'sup-1'
+      const supervisorChannelMessage = {
+        findUnique: async ({ where }) => saved.get(where.id) ?? null,
+        findMany: async ({ where }) => [...saved.values()].filter(m => m.admissionId === where.admissionId && m.scope === where.scope),
+        create: async ({ data }) => {
+          const id = data.id || ('msg-' + (saved.size + 1))
+          if (saved.has(id)) {
+            const err = new Error('Unique constraint failed on the fields: (id)')
+            err.code = 'P2002'
+            throw err
+          }
+          const row = { id, createdAt: new Date(), ...data }
+          saved.set(id, row)
+          return row
+        },
+      }
+      mock.module('@/lib/auth', () => ({ requireUser: async () => ({ id: 'stu-1', role: 'STUDENT' }) }))
+      mock.module('@/lib/notify', () => ({ notify: async () => { alerts++ }, notifyAdmins: async () => { alerts++ } }))
+      mock.module('@/lib/supervisor-thread-ai', () => ({ generateSupervisorThreadReply: async () => null }))
+      mock.module('@/lib/db', () => ({ db: {
+        admissionApplication: { findUnique: async () => ({
+          id: 'adm-1', userId: 'stu-1', fullName: 'طالب', supervisorId: activeSupervisorId,
+          status: 'SUPERVISOR_ASSIGNED', supervisionMode: 'HUMAN',
+          supervisor: { id: activeSupervisorId, name: 'د. أحمد', role: 'SUPERVISOR', status: 'ACTIVE' },
+        }) },
+        supervisorChannelMessage,
+        $transaction: async (fn) => fn({
+          supervisorChannelMessage,
+          $queryRaw: async (_parts, _adm, _stu, supId) => (supId === activeSupervisorId ? [{ id: 'adm-1' }] : []),
+        }),
+      } }))
+      const { GET, POST } = await import('./src/app/api/supervisor/messages/route')
+      const post = (body) => POST(new NextRequest('https://academy.test/api/supervisor/messages', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      }))
+      const get = (qs) => GET(new NextRequest('https://academy.test/api/supervisor/messages?' + qs))
+
+      // 1) Two windows with identical ADMIN text: Window B succeeds (key-win-b); Window A failed before save (key-win-a)
+      const adminText = 'أرجو مراجعة ملفي اليوم'
+      const winB = await post({ admissionId: 'adm-1', scope: 'ADMIN', content: adminText, requestKey: 'adm-key-win-b' })
+      const winBBody = await winB.json()
+      assert.equal(winB.status, 200)
+
+      // Window A recovery MUST return matchedMessage: null even though identical text exists from Window B
+      const winACheck = await (await get('admissionId=adm-1&scope=ADMIN&requestKey=adm-key-win-a')).json()
+      assert.ok(winACheck.verifiedMessageId.startsWith('adm_'))
+      assert.equal(winACheck.matchedMessage, null)
+      assert.equal(winACheck.messages.length, 1)
+
+      // Window B lost-response recovery matches exact verifiedMessageId
+      const winBCheck = await (await get('admissionId=adm-1&scope=ADMIN&requestKey=adm-key-win-b')).json()
+      assert.equal(winBCheck.matchedMessage?.id, winBCheck.verifiedMessageId)
+      assert.equal(winBCheck.matchedMessage?.id, winBBody.message.id)
+
+      // Intentional identical ADMIN text with new key creates a second independent message
+      const winAIntentional = await post({ admissionId: 'adm-1', scope: 'ADMIN', content: adminText, requestKey: 'adm-key-win-a' })
+      const winAIntentionalBody = await winAIntentional.json()
+      assert.equal(winAIntentional.status, 200)
+      assert.notEqual(winAIntentionalBody.message.id, winBBody.message.id)
+      assert.equal(winAIntentionalBody.message.id, winACheck.verifiedMessageId)
+
+      // 2) VOICE message in SUPERVISION: atomic replay, audio mismatch 409, distinct key allowed, exact ID recovery
+      const voice1 = await post({
+        admissionId: 'adm-1', scope: 'SUPERVISION', audience: 'HUMAN', mode: 'VOICE',
+        content: 'ملاحظة صوتية من الطالب', audioData: 'AAAA_AUDIO_1', audioMime: 'audio/webm',
+        requestKey: 'voice-key-0001',
+      })
+      const voice1Body = await voice1.json()
+      assert.equal(voice1.status, 200)
+      const alertsBeforeVoiceReplay = alerts
+
+      const voiceReplay = await post({
+        admissionId: 'adm-1', scope: 'SUPERVISION', audience: 'HUMAN', mode: 'VOICE',
+        content: 'ملاحظة صوتية من الطالب', audioData: 'AAAA_AUDIO_1', audioMime: 'audio/webm',
+        requestKey: 'voice-key-0001',
+      })
+      const voiceReplayBody = await voiceReplay.json()
+      assert.equal(voiceReplay.status, 200)
+      assert.equal(voiceReplayBody.duplicate, true)
+      assert.equal(voiceReplayBody.message.id, voice1Body.message.id)
+      assert.equal(alerts, alertsBeforeVoiceReplay)
+
+      const voiceMismatch = await post({
+        admissionId: 'adm-1', scope: 'SUPERVISION', audience: 'HUMAN', mode: 'VOICE',
+        content: 'ملاحظة صوتية من الطالب', audioData: 'BBBB_DIFFERENT_AUDIO', audioMime: 'audio/webm',
+        requestKey: 'voice-key-0001',
+      })
+      assert.equal(voiceMismatch.status, 409)
+
+      const voiceUnsavedCheck = await (await get('admissionId=adm-1&scope=SUPERVISION&requestKey=voice-key-unsaved')).json()
+      assert.equal(voiceUnsavedCheck.matchedMessage, null)
+      const voiceSavedCheck = await (await get('admissionId=adm-1&scope=SUPERVISION&requestKey=voice-key-0001')).json()
+      assert.equal(voiceSavedCheck.matchedMessage?.id, voice1Body.message.id)
+      assert.equal(voiceSavedCheck.matchedMessage?.mode, 'VOICE')
+
+      // 3) Meeting recovery after supervisor change: old supervisor's saved message never matches new supervisor lookup
+      const mtg = await post({
+        admissionId: 'adm-1', scope: 'SUPERVISION', audience: 'HUMAN', mode: 'TEXT',
+        meetingSupervisorId: 'sup-1', content: 'طلب لقاء', requestKey: 'mtg-key-0001',
+      })
+      const mtgBody = await mtg.json()
+      assert.equal(mtg.status, 200)
+      activeSupervisorId = 'sup-2'
+      const wrongSupRecovery = await (await get('admissionId=adm-1&scope=SUPERVISION&requestKey=mtg-key-0001&meetingSupervisorId=sup-2')).json()
+      assert.equal(wrongSupRecovery.matchedMessage, null)
+      const exactSupRecovery = await (await get('admissionId=adm-1&scope=SUPERVISION&requestKey=mtg-key-0001&meetingSupervisorId=sup-1')).json()
+      assert.equal(exactSupRecovery.matchedMessage?.id, mtgBody.message.id)
+    `], { cwd: process.cwd(), stderr: 'pipe' })
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString())
+    expect(result.exitCode).toBe(0)
+  })
+
+  test('CampusHall, StudentSupervisionTab, and StudentAdminMessages recover strictly by requestKey official ID (never text/beforeIds/timestamp)', () => {
+    const hall = read('src/components/campus/CampusHall.tsx')
+    const appointmentBlock = hall.slice(hall.indexOf('function Appointment('), hall.indexOf('const destinations:'))
+    expect(appointmentBlock).toContain('&requestKey=')
+    expect(appointmentBlock).toContain('&meetingSupervisorId=')
+    expect(appointmentBlock).toContain('page.matchedMessage.id===page.verifiedMessageId')
+    expect(appointmentBlock).not.toContain('beforeIds')
+    expect(appointmentBlock).not.toContain('startedAt')
 
     const supTab = read('src/components/aact/StudentSupervisionTab.tsx')
     expect(supTab).toContain('const sendingRef = useRef(false)')
-    expect(supTab).toContain('رسالتك محفوظة في السجل الرسمي')
+    expect(supTab).toContain('check.matchedMessage.id === check.verifiedMessageId')
+    expect(supTab).toContain('pendingVoice')
+    expect(supTab).toContain('إعادة إرسال الصوت')
     expect(supTab).toContain('window.confirm(`بدء التقييم')
+    expect(supTab).not.toContain('beforeIds')
+    expect(supTab).not.toContain('startedAt')
 
     const adminMsg = read('src/components/aact/StudentAdminMessages.tsx')
     expect(adminMsg).toContain('const sendingRef = useRef(false)')
-    expect(adminMsg).toContain('ردّك محفوظ في السجل الرسمي')
+    expect(adminMsg).toContain('&requestKey=')
+    expect(adminMsg).toContain('check.matchedMessage.id === check.verifiedMessageId')
+    expect(adminMsg).not.toContain('beforeIds')
+    expect(adminMsg).not.toContain('startedAt')
+
+    const hub = read('src/components/campus/CampusHub.tsx')
+    expect(hub).toContain('window.confirm("تأكيد إرسال الطلب إلى الإدارة؟")')
+    expect(hub).toContain('تبيّن بعد التحقق من السجل الرسمي أن طلبك محفوظ برقم')
 
     const office = read('src/components/campus/Office.tsx')
     expect(office).toContain('pendingVerify')

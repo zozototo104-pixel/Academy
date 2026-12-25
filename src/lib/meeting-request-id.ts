@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto'
-import { MEETING_REQUEST_ACTION, MEETING_REQUEST_KEY_RE } from './campus-meeting'
+import {
+  ADMIN_MESSAGE_ACTION,
+  MEETING_REQUEST_ACTION,
+  MEETING_REQUEST_KEY_RE,
+  SUPERVISION_MESSAGE_ACTION,
+  type ChannelMessageAction,
+} from './campus-meeting'
 
 export function normalizeMeetingRequestKey(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
@@ -27,4 +33,35 @@ export function meetingRequestMessageId(params: {
     .digest('hex')
     .slice(0, 40)
   return `mtg_${digest}`
+}
+
+/**
+ * Derives a deterministic primary-key ID for any supervisor/admin/meeting channel
+ * message from its official action, sender, admission, scope, (optional meeting
+ * supervisor), and client-generated requestKey.
+ */
+export function channelMessageRequestId(params: {
+  action: ChannelMessageAction
+  senderId: string
+  admissionId: string
+  scope: 'SUPERVISION' | 'ADMIN'
+  supervisorId?: string | null
+  requestKey: string
+}): string {
+  if (params.action === MEETING_REQUEST_ACTION) {
+    return meetingRequestMessageId({
+      action: MEETING_REQUEST_ACTION,
+      studentId: params.senderId,
+      admissionId: params.admissionId,
+      supervisorId: params.supervisorId || '',
+      requestKey: params.requestKey,
+    })
+  }
+  const prefix = params.action === ADMIN_MESSAGE_ACTION ? 'adm' : 'sup'
+  const action = params.action === ADMIN_MESSAGE_ACTION ? ADMIN_MESSAGE_ACTION : SUPERVISION_MESSAGE_ACTION
+  const digest = createHash('sha256')
+    .update(JSON.stringify([action, params.senderId, params.admissionId, params.scope, params.requestKey]))
+    .digest('hex')
+    .slice(0, 40)
+  return `${prefix}_${digest}`
 }

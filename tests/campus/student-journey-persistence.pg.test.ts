@@ -422,6 +422,63 @@ describePg('Campus Student Journeys — isolated PostgreSQL persistence, permiss
         })
       }
 
+      // 5) Two-window identical message isolation + official verifiedMessageId GET recovery in real PostgreSQL
+      const get = (qs) => msgRoute.GET(new NextRequest('http://127.0.0.1/api/supervisor/messages?' + qs))
+      const savedLookup = await (await get('admissionId=' + encodeURIComponent(${JSON.stringify(admissionHumanId)}) + '&scope=SUPERVISION&requestKey=' + encodeURIComponent(key1) + '&meetingSupervisorId=' + encodeURIComponent(${JSON.stringify(supervisorId)}))).json()
+      assert.equal(savedLookup.matchedMessage?.id, b1.message.id)
+      assert.equal(savedLookup.matchedMessage?.id, savedLookup.verifiedMessageId)
+      const unsavedWindowLookup = await (await get('admissionId=' + encodeURIComponent(${JSON.stringify(admissionHumanId)}) + '&scope=SUPERVISION&requestKey=' + encodeURIComponent('pg-unsaved-win-' + ${JSON.stringify(tag)}) + '&meetingSupervisorId=' + encodeURIComponent(${JSON.stringify(supervisorId)}))).json()
+      assert.equal(unsavedWindowLookup.matchedMessage, null)
+
+      // 6) ADMIN scope: concurrent identical requestKey -> 1 row + 1 admin alert; different key with same text -> 2nd row; unsaved window -> matchedMessage: null
+      const adminText = 'استفسار إداري متطابق ' + ${JSON.stringify(tag)}
+      const adminKeyA = 'pg-adm-a-' + ${JSON.stringify(tag)}
+      const adminKeyB = 'pg-adm-b-' + ${JSON.stringify(tag)}
+      const adminAlertsBefore = notified.filter(n => n.userId === 'ADMIN').length
+      const [a1, a2] = await Promise.all([
+        post({ admissionId: ${JSON.stringify(admissionHumanId)}, scope: 'ADMIN', content: adminText, requestKey: adminKeyA }),
+        post({ admissionId: ${JSON.stringify(admissionHumanId)}, scope: 'ADMIN', content: adminText, requestKey: adminKeyA }),
+      ])
+      assert.equal(a1.status, 200)
+      assert.equal(a2.status, 200)
+      const ab1 = await a1.json()
+      const ab2 = await a2.json()
+      assert.equal(ab1.message.id, ab2.message.id)
+      assert.equal([Boolean(ab1.duplicate), Boolean(ab2.duplicate)].filter(Boolean).length, 1)
+      assert.equal(notified.filter(n => n.userId === 'ADMIN').length, adminAlertsBefore + 1)
+      const adminUnsaved = await (await get('admissionId=' + encodeURIComponent(${JSON.stringify(admissionHumanId)}) + '&scope=ADMIN&requestKey=' + encodeURIComponent(adminKeyB))).json()
+      assert.equal(adminUnsaved.matchedMessage, null)
+      const adminSaved = await (await get('admissionId=' + encodeURIComponent(${JSON.stringify(admissionHumanId)}) + '&scope=ADMIN&requestKey=' + encodeURIComponent(adminKeyA))).json()
+      assert.equal(adminSaved.matchedMessage?.id, ab1.message.id)
+      const adminIntentional = await post({ admissionId: ${JSON.stringify(admissionHumanId)}, scope: 'ADMIN', content: adminText, requestKey: adminKeyB })
+      assert.equal(adminIntentional.status, 200)
+      const abIntentional = await adminIntentional.json()
+      assert.notEqual(abIntentional.message.id, ab1.message.id)
+      assert.equal(await db.supervisorChannelMessage.count({ where: { admissionId: ${JSON.stringify(admissionHumanId)}, scope: 'ADMIN', content: adminText } }), 2)
+
+      // 7) VOICE message in real PostgreSQL: exact replay deduplicates, audio mismatch 409, official ID recovery works
+      const voiceKey = 'pg-voice-1-' + ${JSON.stringify(tag)}
+      const v1 = await post({
+        admissionId: ${JSON.stringify(admissionHumanId)}, scope: 'SUPERVISION', audience: 'HUMAN', mode: 'VOICE',
+        content: 'ملاحظة صوتية من الطالب', audioData: 'UklGR_VOICE_1', audioMime: 'audio/webm', requestKey: voiceKey,
+      })
+      assert.equal(v1.status, 200)
+      const vb1 = await v1.json()
+      const vReplay = await post({
+        admissionId: ${JSON.stringify(admissionHumanId)}, scope: 'SUPERVISION', audience: 'HUMAN', mode: 'VOICE',
+        content: 'ملاحظة صوتية من الطالب', audioData: 'UklGR_VOICE_1', audioMime: 'audio/webm', requestKey: voiceKey,
+      })
+      assert.equal(vReplay.status, 200)
+      assert.equal((await vReplay.json()).duplicate, true)
+      const vMismatch = await post({
+        admissionId: ${JSON.stringify(admissionHumanId)}, scope: 'SUPERVISION', audience: 'HUMAN', mode: 'VOICE',
+        content: 'ملاحظة صوتية من الطالب', audioData: 'UklGR_VOICE_OTHER', audioMime: 'audio/webm', requestKey: voiceKey,
+      })
+      assert.equal(vMismatch.status, 409)
+      const voiceLookup = await (await get('admissionId=' + encodeURIComponent(${JSON.stringify(admissionHumanId)}) + '&scope=SUPERVISION&requestKey=' + encodeURIComponent(voiceKey))).json()
+      assert.equal(voiceLookup.matchedMessage?.id, vb1.message.id)
+      assert.equal(voiceLookup.matchedMessage?.mode, 'VOICE')
+
       // Cross-account read denied
       actor = { id: ${JSON.stringify(studentSelfId)}, role: 'STUDENT', name: 'طالب آخر', email: 'o@example.test', status: 'ACTIVE', emailVerifiedAt: new Date() }
       const crossRead = await msgRoute.GET(new NextRequest('http://127.0.0.1/api/supervisor/messages?admissionId=' + encodeURIComponent(${JSON.stringify(admissionHumanId)}) + '&scope=SUPERVISION'))

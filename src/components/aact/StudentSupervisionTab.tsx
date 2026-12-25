@@ -4,7 +4,15 @@ import { SupervisionUpload, SupervisionAttachment } from './SupervisionFile'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { mergeSupervisionMessages, reconcileLatestSupervisionPage } from '@/lib/supervision-message-order'
-import { fileConversationAvailable, isCampusMeeting, meetingRequestAttempt, studentSupervisionView, type MeetingRequestAttempt } from '@/lib/campus-meeting'
+import {
+  channelMessageAttempt,
+  fileConversationAvailable,
+  isCampusMeeting,
+  MEETING_REQUEST_ACTION,
+  studentSupervisionView,
+  SUPERVISION_MESSAGE_ACTION,
+  type MeetingRequestAttempt,
+} from '@/lib/campus-meeting'
 import { api } from '@/lib/store'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -154,7 +162,8 @@ export function StudentSupervisionTab() {
   }
 
   const sendingRef = useRef(false)
-  const meetingAttemptRef = useRef<MeetingRequestAttempt | null>(null)
+  const attemptRef = useRef<MeetingRequestAttempt | null>(null)
+  const [pendingVoice, setPendingVoice] = useState<{ audioData: string; audioMime: string; content: string } | null>(null)
   const send = async (payload?: { mode?: 'TEXT' | 'VOICE'; audioData?: string; audioMime?: string; content?: string }) => {
     if (!active || sendingRef.current) return
     const content = (payload?.content ?? messageText).trim()
@@ -162,22 +171,26 @@ export function StudentSupervisionTab() {
     const targetAdmissionId = active.admission.id
     const targetSupervisorId = active.admission.supervisor?.id ?? null
     const mode = payload?.mode || 'TEXT'
-    const beforeIds = new Set(active.messages.map((m) => m.id))
-    let requestKey: string | undefined
-    if (meeting && targetSupervisorId) {
-      meetingAttemptRef.current = meetingRequestAttempt(meetingAttemptRef.current, {
-        admissionId: targetAdmissionId,
-        supervisorId: targetSupervisorId,
-        mode,
-        content: content || 'ملاحظة صوتية',
-      })
-      requestKey = meetingAttemptRef.current.key
-    }
+    const isVoice = mode === 'VOICE' || !!payload?.audioData
+    const isMeeting = meeting && !!targetSupervisorId
+    attemptRef.current = channelMessageAttempt(attemptRef.current, {
+      action: isMeeting ? MEETING_REQUEST_ACTION : SUPERVISION_MESSAGE_ACTION,
+      admissionId: targetAdmissionId,
+      scope: 'SUPERVISION',
+      supervisorId: isMeeting ? targetSupervisorId : '',
+      audience,
+      mode,
+      content: content || 'ملاحظة صوتية',
+      audioData: payload?.audioData || null,
+    })
+    const requestKey = attemptRef.current.key
     sendingRef.current = true
     setSending(true)
     try {
-      await api('/api/supervisor/messages', {
+      const res = await fetch('/api/supervisor/messages', {
         method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           admissionId: targetAdmissionId,
           content,
@@ -189,27 +202,44 @@ export function StudentSupervisionTab() {
           requestKey,
         }),
       })
-      meetingAttemptRef.current = null
-      setMessageText('')
+      const body = await res.json().catch(() => null) as { ok?: boolean; error?: string; duplicate?: boolean } | null
+      if (!res.ok || body?.ok !== true) {
+        const err: any = new Error(body?.error || 'تعذر إرسال الرسالة')
+        err.status = res.status
+        throw err
+      }
+      attemptRef.current = null
+      if (isVoice) setPendingVoice(null)
+      else setMessageText('')
       await load()
     } catch (e: any) {
       if (e?.status === 409) {
-        meetingAttemptRef.current = null
+        attemptRef.current = null
       } else if (!e?.status || e.status >= 500) {
         try {
-          const check = await api<{ messages?: Message[] }>(`/api/supervisor/messages?admissionId=${encodeURIComponent(targetAdmissionId)}&scope=SUPERVISION`)
-          const expectedContent = content || 'ملاحظة صوتية'
-          const saved = (check.messages || []).find((m) => m.senderRole === 'STUDENT' && m.content === expectedContent && !beforeIds.has(m.id))
-          if (saved) {
-            meetingAttemptRef.current = null
-            if (!payload?.audioData) setMessageText('')
-            await load()
-            toast({ title: 'رسالتك محفوظة في السجل الرسمي', description: 'تبيّن بعد التحقق من المحادثة أن الرسالة وصلت بالفعل؛ لم يُكرَّر الإرسال.' })
-            return
+          const qs = new URLSearchParams({ admissionId: targetAdmissionId, scope: 'SUPERVISION', requestKey })
+          if (isMeeting && targetSupervisorId) qs.set('meetingSupervisorId', targetSupervisorId)
+          const checkRes = await fetch('/api/supervisor/messages?' + qs.toString(), { cache: 'no-store' })
+          if (checkRes.ok) {
+            const check = await checkRes.json() as { verifiedMessageId?: string; matchedMessage?: Message | null }
+            const saved = check.matchedMessage && check.verifiedMessageId && check.matchedMessage.id === check.verifiedMessageId
+              ? check.matchedMessage
+              : null
+            if (saved) {
+              attemptRef.current = null
+              if (isVoice) setPendingVoice(null)
+              else setMessageText('')
+              await load()
+              toast({ title: 'رسالتك محفوظة في السجل الرسمي', description: 'تبيّن بعد التحقق من المعرّف الرسمي أن الرسالة وصلت بالفعل؛ لم يُكرَّر الإرسال.' })
+              return
+            }
           }
-        } catch { /* keep original error toast below */ }
+        } catch { /* keep draft intact and show honest error below */ }
       }
-      toast({ title: 'تعذر إرسال الرسالة', description: e.message, variant: 'destructive' })
+      if (isVoice && payload?.audioData) {
+        setPendingVoice({ audioData: payload.audioData, audioMime: payload.audioMime || 'audio/webm', content: content || 'ملاحظة صوتية من الطالب' })
+      }
+      toast({ title: 'تعذر تأكيد إرسال الرسالة', description: e?.message || 'بقيت مسودتك محفوظة؛ يمكنك إعادة المحاولة بأمان.', variant: 'destructive' })
     } finally {
       sendingRef.current = false
       setSending(false)
@@ -377,6 +407,15 @@ export function StudentSupervisionTab() {
               <Button onClick={recording ? stopRecording : startRecording} disabled={sending} variant="outline" className={recording ? 'border-red-300 font-black text-red-600' : 'font-black'}>{recording ? <Square className="ml-1 h-4 w-4" /> : <Mic className="ml-1 h-4 w-4" />} {recording ? 'إيقاف' : 'صوت'}</Button>
             </div>
           </div>
+          {pendingVoice && (
+            <div role="alert" className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-bold text-amber-950">
+              <span>لم يتأكد حفظ الملاحظة الصوتية بعد؛ بقيت مسودتها محفوظة لديك.</span>
+              <div className="flex gap-2">
+                <Button size="sm" disabled={sending} onClick={() => void send({ mode: 'VOICE', ...pendingVoice })} className="bg-[#0f2b46] text-[#e0b83a]">إعادة إرسال الصوت</Button>
+                <Button size="sm" variant="outline" disabled={sending} onClick={() => { attemptRef.current = null; setPendingVoice(null) }}>إلغاء المسودة</Button>
+              </div>
+            </div>
+          )}
         </CardContent></Card>
         ) : (
           <Card className="border-[#c9a227]/30 bg-[#fffaf0]"><CardContent className="p-5">

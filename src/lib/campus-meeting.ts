@@ -64,6 +64,13 @@ export function studentSupervisionView<T extends MeetingRow & { assessments: unk
 }
 
 export const MEETING_REQUEST_ACTION = 'MEETING_REQUEST' as const
+export const SUPERVISION_MESSAGE_ACTION = 'SUPERVISION_MESSAGE' as const
+export const ADMIN_MESSAGE_ACTION = 'ADMIN_MESSAGE' as const
+export type ChannelMessageAction =
+  | typeof MEETING_REQUEST_ACTION
+  | typeof SUPERVISION_MESSAGE_ACTION
+  | typeof ADMIN_MESSAGE_ACTION
+
 export const MEETING_REQUEST_KEY_RE = /^[A-Za-z0-9._:-]{8,128}$/
 
 export type MeetingRequestAttempt = { payload: string; key: string }
@@ -74,21 +81,55 @@ export function createMeetingRequestKey(): string {
   return 'mtg_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 14)
 }
 
-// Reuse the same retry key only when retrying the exact same normalized meeting
-// request (admission, supervisor, mode, and content). Any intentional new send
-// clears the attempt on success so identical content gets a fresh key.
-export function meetingRequestAttempt(
+// Reuse the same retry key only when retrying the exact same normalized message
+// request (action, admission, scope, supervisor, audience, mode, content, audio).
+// Clearing the attempt on confirmed save ensures an intentional repeat gets a new key.
+export function channelMessageAttempt(
   previous: MeetingRequestAttempt | null,
-  input: { admissionId: string; supervisorId: string; content: string; mode?: string },
+  input: {
+    action: ChannelMessageAction
+    admissionId: string
+    scope: 'SUPERVISION' | 'ADMIN'
+    supervisorId?: string | null
+    audience?: string
+    mode?: string
+    content: string
+    audioData?: string | null
+  },
   createKey: () => string = createMeetingRequestKey,
 ): MeetingRequestAttempt {
   const payload = JSON.stringify([
-    MEETING_REQUEST_ACTION,
+    input.action,
     input.admissionId,
-    input.supervisorId,
+    input.scope,
+    input.supervisorId ?? '',
+    String(input.audience || '').toUpperCase(),
     String(input.mode || 'TEXT').toUpperCase(),
     input.content.trim(),
+    input.audioData ?? '',
   ])
   return previous?.payload === payload ? previous : { payload, key: createKey() }
 }
+
+export function meetingRequestAttempt(
+  previous: MeetingRequestAttempt | null,
+  input: { admissionId: string; supervisorId: string; content: string; mode?: string; audioData?: string | null },
+  createKey: () => string = createMeetingRequestKey,
+): MeetingRequestAttempt {
+  return channelMessageAttempt(
+    previous,
+    {
+      action: MEETING_REQUEST_ACTION,
+      admissionId: input.admissionId,
+      scope: 'SUPERVISION',
+      supervisorId: input.supervisorId,
+      audience: 'HUMAN',
+      mode: input.mode || 'TEXT',
+      content: input.content,
+      audioData: input.audioData,
+    },
+    createKey,
+  )
+}
+
 
