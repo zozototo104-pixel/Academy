@@ -181,6 +181,21 @@ jobs:
               bun test --isolate tests/campus/admin-admission-daily.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/admin-daily-$zone.txt"
             grep -Eq '^[[:space:]]*2 pass[[:space:]]*$' "$RUNNER_TEMP/admin-daily-$zone.txt"
           done
+      - name: Verify in-campus student journey persistence and retry-key atomicity in isolated PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE academy_campus_student_journey'
+          export DATABASE_URL="${DATABASE_URL%/*}/academy_campus_student_journey"
+          export DIRECT_URL="$DATABASE_URL"
+          bunx prisma migrate deploy
+          CAMPUS_STUDENT_JOURNEY_PG_REQUIRED=1 bun test --timeout 30000 tests/campus/student-journey-persistence.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/student-journey-pg.txt"
+          grep -Eq '^[[:space:]]*3 pass[[:space:]]*$' "$RUNNER_TEMP/student-journey-pg.txt"
+          grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/student-journey-pg.txt"
+          if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/student-journey-pg.txt"; then
+            echo "campus student journey PostgreSQL cases must not skip in CI" >&2
+            exit 1
+          fi
       - name: Test outbox transactions, scan and stage leases, and upload recovery
         run: bun test tests/notifications/outbox-transaction.pg.test.ts
       - name: Verify supervisor appeal decisions against real PostgreSQL locks

@@ -6,7 +6,13 @@ const dbUrl = process.env.FLEXIBLE_LEARNING_TEST_DB || process.env.DATABASE_URL 
 const parsed = (() => { try { return new URL(dbUrl) } catch { return null } })()
 const dbName = parsed?.pathname.slice(1) || ''
 const isLoopbackDb = parsed?.protocol === 'postgresql:' && parsed.hostname === '127.0.0.1' &&
-  parsed.port === '5432' && !parsed.search && !parsed.hash && ['flexible_ci', 'academy_audit_browser'].includes(dbName)
+  parsed.port === '5432' && !parsed.search && !parsed.hash &&
+  ['flexible_ci', 'academy_audit_browser', 'academy_campus_student_journey'].includes(dbName)
+
+const pgRequired = process.env.CI === 'true' || process.env.CAMPUS_STUDENT_JOURNEY_PG_REQUIRED === '1'
+if (pgRequired && !isLoopbackDb) {
+  throw new Error('Campus student journey PostgreSQL tests require a disposable loopback PostgreSQL database and must not skip in CI')
+}
 
 const prisma = new PrismaClient({
   datasources: { db: { url: isLoopbackDb ? dbUrl : 'postgresql://unused@127.0.0.1:1/flexible_ci' } },
