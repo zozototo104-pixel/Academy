@@ -41,6 +41,21 @@ jobs:
         run: bun test tests/comprehensive-exam/comprehensive-exam-phase2-send.test.ts
       - name: Verify comprehensive exam invitation reconciliation and route safeguards
         run: bun test tests/comprehensive-exam/comprehensive-exam-phase2-admin-routes.test.ts
+      - name: Verify comprehensive exam attempt deadline receipt time and reopen race
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --isolate tests/comprehensive-exam/comprehensive-exam-phase2-attempt-routes.test.ts 2>&1 | tee "$RUNNER_TEMP/comprehensive-attempt-routes.txt"
+          bun test --isolate tests/comprehensive-exam/comprehensive-exam-attempt-deadline-race.test.ts 2>&1 | tee "$RUNNER_TEMP/comprehensive-deadline-race.txt"
+          grep -Eq '^[[:space:]]*23 pass[[:space:]]*$' "$RUNNER_TEMP/comprehensive-attempt-routes.txt"
+          grep -Eq '^[[:space:]]*6 pass[[:space:]]*$' "$RUNNER_TEMP/comprehensive-deadline-race.txt"
+          for log in "$RUNNER_TEMP/comprehensive-attempt-routes.txt" "$RUNNER_TEMP/comprehensive-deadline-race.txt"; do
+            grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$log"
+            if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$log"; then
+              echo "comprehensive exam cases must not skip in CI" >&2
+              exit 1
+            fi
+          done
       - name: Verify accreditation settlement, partial waivers and issuance recovery
         run: |
           bun test tests/payments/payment-settlement.test.ts
@@ -166,6 +181,17 @@ jobs:
           grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/supervisor-appeal-pg.txt"
           if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/supervisor-appeal-pg.txt"; then
             echo "supervisor appeal PostgreSQL cases must not skip in CI" >&2
+            exit 1
+          fi
+      - name: Verify comprehensive exam submission races against real PostgreSQL locks
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --timeout 30000 tests/comprehensive-exam/comprehensive-exam-submit-postgres.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/comprehensive-submit-pg.txt"
+          grep -Eq '^[[:space:]]*3 pass[[:space:]]*$' "$RUNNER_TEMP/comprehensive-submit-pg.txt"
+          grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/comprehensive-submit-pg.txt"
+          if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/comprehensive-submit-pg.txt"; then
+            echo "comprehensive exam submission PostgreSQL cases must not skip in CI" >&2
             exit 1
           fi
       - name: Verify actual research mail transport against isolated loopback SMTP sink
