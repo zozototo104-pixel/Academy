@@ -29,7 +29,7 @@
   // Only an explicit action in the same-origin campus can start this frame.
   const campus = window.parent && window.parent !== window
   let seatTimer, seatTab
-  function campusStatus(connected) {
+  function campusStatus(connected, state) {
     if (!campus && window.crypto?.randomUUID) {
       clearInterval(seatTimer)
       if (connected && !seatTab) seatTab = window.crypto.randomUUID()
@@ -50,7 +50,7 @@
         void seat('leave')
       }
     }
-    if (campus) window.parent.postMessage({type:'campus-zoom',id:match[1],connected},window.location.origin)
+    if (campus) window.parent.postMessage({type:'campus-zoom',id:match[1],connected,state:state||(connected?'connected':'disconnected')},window.location.origin)
   }
   if (campus) window.addEventListener('message', event => {
     if (event.origin === window.location.origin && event.source === window.parent &&
@@ -72,6 +72,7 @@
     clearTimeout(attempt.timer)
     attempt.cancel.abort()
     attempt.joinData = null
+    campusStatus(false, 'failed')
     room.hidden = false
     needsReload = resetDocument
     join.disabled = resetDocument
@@ -167,8 +168,9 @@
           sdk.inMeetingServiceListener('onUserIsInWaitingRoom', () => sdkVisible(attempt))
           sdk.inMeetingServiceListener('onMeetingStatus', (event) => {
             if (current !== attempt || leaving) return
-            if (event?.status === 2) { sdkVisible(attempt); campusStatus(true) }
-            if (event?.status === 3) campusStatus(false)
+            if (event?.status === 2) { sdkVisible(attempt); campusStatus(true, 'connected') }
+            if (event?.status === 3) campusStatus(false, 'disconnected')
+            if (event?.status === 4) campusStatus(false, 'reconnecting')
           })
           sdk.join({
             ...params,

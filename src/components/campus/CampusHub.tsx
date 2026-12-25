@@ -1,5 +1,5 @@
 "use client";
-import {useEffect,useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import type {Profile} from "../../lib/campus-hub";
 import {visits} from "../../lib/campus-intents";
 import {directory,halls} from "./campus-data";
@@ -31,11 +31,43 @@ export function Review({desk,intent,rate=false,tickets,service}:{service?:string
   const [why,reason]=useState("");
   const [busy,wait]=useState(false);
   const [done,finish]=useState(false);
-  async function send(body:object){
+  const inFlight=useRef(false);
+  async function send(body:{action:string;[key:string]:unknown}){
+    if(inFlight.current)return;
+    const isTicket=body.action==="ticket";
+    if(isTicket && !window.confirm("تأكيد إرسال الطلب إلى الإدارة؟"))return;
+    const beforeIds=new Set((recent||tickets||[]).map(t=>t.id));
+    const startedAt=Date.now();
+    inFlight.current=true;
     wait(true);
-    try{const r=await request({...body,desk});finish(true);set(rate?"شكرًا لتقييمك":"رقم طلب المتابعة · "+r.id);}
-    catch(e){set(e instanceof Error?e.message:"تعذّر الإرسال");}
-    finally{wait(false);}
+    try{
+      const r=await request({...body,desk});
+      finish(true);
+      set(rate?"شكرًا لتقييمك":"رقم طلب المتابعة · "+r.id+(r.duplicate?" (أُضيف إلى طلبك المفتوح)":""));
+      if(isTicket){
+        await request().then(data=>{if(Array.isArray(data?.tickets))view(data.tickets);}).catch(()=>{});
+      }
+    }
+    catch(e){
+      if(isTicket){
+        try{
+          const fresh=await request();
+          if(Array.isArray(fresh?.tickets)){
+            view(fresh.tickets);
+            const role=[...directory,...halls].find(d=>d.id===desk)?.role;
+            const matched=(fresh.tickets as HubState["tickets"]).find(t=>
+              !beforeIds.has(t.id) || (role && t.subject.includes(role) && t.createdAt && Date.parse(t.createdAt)>=startedAt-15000));
+            if(matched){
+              finish(true);
+              set("تبيّن بعد التحقق من السجل الرسمي أن طلبك محفوظ برقم · "+matched.id+" ("+(statuses[matched.status]||matched.status)+")؛ لم يُكرَّر الإرسال.");
+              return;
+            }
+          }
+        }catch{/* keep honest failure message below */}
+      }
+      set(e instanceof Error?e.message:"تعذّر الإرسال. حدّث الردود وتحقق من السجل قبل إعادة الإرسال.");
+    }
+    finally{inFlight.current=false;wait(false);}
   }
   if(rate)return <div className="my-2 flex flex-wrap items-center gap-2 text-xs">{!done&&<>هل أفادك الرد؟
     <button disabled={busy} className="underline" onClick={()=>void send({action:"event",event:"positive"})}>نعم</button>

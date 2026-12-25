@@ -73,18 +73,49 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
   const [grant, consent] = useState<string | null>(null)
   const [recorder, reset] = useState(0)
   const [sending, send] = useState(false)
+  const [deliveryNotice, setDeliveryNotice] = useState('')
+  const sendingRef = useRef(false)
+  const pendingVerify = useRef<{ content: string; beforeIds: Set<string>; startedAt: number } | null>(null)
   const { state, incoming, mode } = card
   const inside = ['inside', 'call'].includes(state)
   const token = detail.token
   const voice = consentMatches(grant, token)
-  async function message(clip = '') {
-    if (sending) return
-    send(true)
-    if (await act('message', { text: clip ? '' : text, clip })) {
-      if (!clip) write('')
-      else reset((n) => n + 1)
+  useEffect(() => {
+    const pending = pendingVerify.current
+    if (!pending) return
+    const saved = detail.posts.find(
+      (p) =>
+        p.mine &&
+        p.content === pending.content &&
+        (!pending.beforeIds.has(p.id) || Date.parse(p.time) >= pending.startedAt - 5000),
+    )
+    if (saved) {
+      pendingVerify.current = null
+      write('')
+      setDeliveryNotice('وصلت رسالتك وحُفظت في السجل الرسمي بعد التحقق؛ لم يُكرَّر الإرسال.')
     }
-    send(false)
+  }, [detail.posts])
+  async function message(clip = '') {
+    if (sending || sendingRef.current) return
+    const trimmed = clip ? '' : text.trim()
+    if (!trimmed && !clip) return
+    const beforeIds = new Set(detail.posts.map((p) => p.id))
+    const startedAt = Date.now()
+    sendingRef.current = true
+    send(true)
+    setDeliveryNotice('')
+    try {
+      if (await act('message', { text: trimmed, clip })) {
+        pendingVerify.current = null
+        if (!clip) write('')
+        else reset((n) => n + 1)
+      } else if (!clip) {
+        pendingVerify.current = { content: trimmed, beforeIds, startedAt }
+      }
+    } finally {
+      sendingRef.current = false
+      send(false)
+    }
   }
   return (
     <div className="space-y-3">
@@ -209,6 +240,7 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
           إرسال
         </button>
       </form>
+      {deliveryNotice && <p role="status" className="text-xs font-bold text-teal-800">{deliveryNotice}</p>}
       {!token && <VoiceNote persistent key={recorder} send={(clip) => void message(clip)} />}
       {card.scope !== 'lecturer' && (
         <div className="space-y-2 rounded-xl border p-3">

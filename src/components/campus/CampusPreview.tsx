@@ -1010,7 +1010,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
               <><p>اختر البرنامج لدخول القاعة</p>{data.programs.filter(p=>campusDoor(activity,data,p).access!=="hidden").map(p=>
                 <button key={p.id} className="block w-full rounded-xl bg-teal-800 p-3 text-white" onClick={()=>{pickDoorProgram(p.id);selectProgram(p.id)}}>{p.title}</button>)}</>}
           </div>
-        </section> : activity==="study-hall" ? <StudyRoom today={localTasks(activity,chosen?.id)} close={()=>{leaveHall();retry()}} programId={chosen?.study ? chosen.id : undefined}/> : activity && <Hall today={localTasks(activity,chosen?.id)} office={live} initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={hallData} openService={setService} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
+        </section> : activity==="study-hall" ? <StudyRoom today={localTasks(activity,chosen?.id)} close={()=>{leaveHall();retry()}} programId={chosen?.study ? chosen.id : undefined} onActivitySaved={()=>{refreshToday();retryAfterService();}}/> : activity && <Hall today={localTasks(activity,chosen?.id)} office={live} initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={hallData} openService={setService} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} onActivitySaved={()=>{refreshToday();retryAfterService();}} />}
       {library && <CampusLibrary start={library} close={() => {
         setLibrary(null);
         if (!talkingTo) apiRef.current?.setPaused(false);
@@ -1275,7 +1275,15 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
       )}
       {status==="ready" && !talkingTo && !showMap && <>
         {destination && <Navigator api={apiRef} stop={destination} open={openMap} arrived={arrived} goFloor={()=>goFloor(floorOf(destination.id))} cancel={stopTodayGuide}/>}
-        {wing && !activity && !destination && hall==="lecture-hall" && data?.name && data.programs.length===1 && campusDoor(hall,data,data.programs[0]).access==="enter" && <LectureDoor enter={id=>{enterSession(id);openStop(halls[0]);}}/>}
+        {wing && !activity && !destination && hall==="lecture-hall" && data?.name && data.programs.some(p=>campusDoor(hall,data,p).access==="enter") && <LectureDoor enter={(id,matchedProgramId)=>{
+          const target=data.programs.find(p=>(!matchedProgramId || p.id===matchedProgramId) && campusDoor("lecture-hall",data,p).access==="enter");
+          if(!target)return;
+          openStop(halls[0]);
+          pickDoorProgram(target.id);
+          selectProgram(target.id);
+          enterSession(id);
+          apiRef.current?.wing("lecture-hall");
+        }}/>}
         {wing && <button type="button" className="absolute bottom-[22%] left-1/2 z-20 -translate-x-1/2 rounded-xl bg-teal-800 px-4 py-3 text-xs font-bold" onClick={()=>nearbyHall?openStop(nearbyHall):openMap()}>{nearbyHall?"دخول · "+nearbyHall.role:"دليل القاعات"}</button>}
       </>}
       {status === "loading" && (

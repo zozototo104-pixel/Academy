@@ -138,17 +138,19 @@ export function useMeetings(programId:string,id:string,enabled=true){
   },[id,programId,revision,enabled]);
   return {sessions:enabled?sessions?.filter(s=>!programId||s.programId===programId):undefined,report,status,refresh,list};
 }
-export function LectureDoor({enter}:{enter:(id:string)=>void}){
+export function LectureDoor({enter}:{enter:(id:string,programId?:string)=>void}){
   const {sessions}=useMeetings("","");
   const meeting=sessions?.find(s=>s.open&&s.live)||sessions?.find(s=>s.open);
   if(!meeting)return null;
-  return <button className="absolute inset-x-0 bottom-[32%] z-20 mx-auto w-fit max-w-[76%] rounded-xl border border-amber-200 bg-slate-950/90 px-3 py-2 text-xs text-white" onClick={()=>enter(meeting.id)}>
+  return <button className="absolute inset-x-0 bottom-[32%] z-20 mx-auto w-fit max-w-[76%] rounded-xl border border-amber-200 bg-slate-950/90 px-3 py-2 text-xs text-white" onClick={()=>enter(meeting.id,meeting.programId)}>
     <b className="block truncate text-amber-200">{meeting.title} · {meeting.lecturer}</b>
     {!meeting.live?"تبدأ قريبًا":"ضمن الموعد"} · {meeting.count} في القاعة · دخول
   </button>;
 }
-export function CampusBoard({programId="",initial=""}:{programId?:string;initial?:string}){
-  const [id,select]=useState(initial);
+export function CampusBoard({programId="",initial="",selectedSession,onSessionChange}:{programId?:string;initial?:string;selectedSession?:string;onSessionChange?:(id:string)=>void}){
+  const [internalId,setInternalId]=useState(initial);
+  const id=selectedSession!==undefined?selectedSession:internalId;
+  const select=(next:string)=>{if(onSessionChange)onSessionChange(next);else setInternalId(next);};
   const {sessions,status,refresh,list}=useMeetings(programId,id);
   return <div className="space-y-2 rounded-xl border border-teal-300 p-3">
     <h3 className="font-bold">المحاضرات المباشرة · المقاعد والسبورة</h3>

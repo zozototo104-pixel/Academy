@@ -143,35 +143,99 @@ function MeetingOffice({office,programId}:{office?:Snapshot;programId?:string}){
   </section>;
 }
 
+type SupervisionPreview={
+  supervisorName:string;
+  lastRequest?:{id:string;content:string;createdAt:string};
+};
+
 function Appointment({programId,title}:{programId:string;title:string}){
   const [status,notify]=useState("");
   const [pending,lock]=useState(false);
   const [sent,finish]=useState(false);
+  const [preview,setPreview]=useState<SupervisionPreview|null>();
+  const [loadingState,setLoadingState]=useState(false);
   const inFlight=useRef(false);
+
+  async function refreshState(){
+    if(loadingState)return;
+    setLoadingState(true);
+    try{
+      const res=await fetch("/api/my/supervision",{cache:"no-store"});
+      if(!res.ok){setPreview(null);return;}
+      const {meetingSelection}=await import("../../lib/campus-meeting");
+      const {supervision}=await res.json() as {supervision:{admission:{programId:string;id:string;status:string;supervisionMode:string;supervisor?:{id:string;name:string}};messages?:{id:string;senderRole:string;content:string;createdAt:string}[]}[]};
+      const selected=meetingSelection(supervision,{pathname:"/dashboard/program/"+encodeURIComponent(programId),search:"?tab=supervision&campusMeeting=1"});
+      const row=selected?.[0];
+      if(!row?.admission?.supervisor){setPreview(null);return;}
+      const lastRequest=[...(row.messages??[])].reverse().find(m=>m.senderRole==="STUDENT"&&m.content.startsWith("طلب لقاء إشرافي · "));
+      setPreview({supervisorName:row.admission.supervisor.name,lastRequest});
+    }catch{setPreview(null);}
+    finally{setLoadingState(false);}
+  }
+
   async function submit(content:string){
-    if(!content.trim()||inFlight.current||sent)return;
+    const trimmed=content.trim();
+    if(!trimmed||inFlight.current||sent)return;
     inFlight.current=true;
     lock(true);notify("");
+    let postedAdmissionId="";
+    let beforeIds=new Set<string>();
+    const fullContent="طلب لقاء إشرافي · "+trimmed;
+    const startedAt=Date.now();
     try{
       const res=await fetch("/api/my/supervision",{cache:"no-store"});
       if(!res.ok)throw Error();
       const {meetingSelection}=await import("../../lib/campus-meeting");
-      const {supervision}=await res.json() as {supervision:{admission:{programId:string;id:string;status:string;supervisionMode:string;supervisor?:{id:string;name:string}}}[]};
+      const {supervision}=await res.json() as {supervision:{admission:{programId:string;id:string;status:string;supervisionMode:string;supervisor?:{id:string;name:string}};messages?:{id:string;senderRole:string;content:string;createdAt:string}[]}[]};
       const selected=meetingSelection(supervision,{pathname:"/dashboard/program/"+encodeURIComponent(programId),search:"?tab=supervision&campusMeeting=1"});
-      const target=selected?.[0]?.admission;
-      if(!target?.supervisor){notify("لم أتحقق من مشرف بشري وحيد لهذا البرنامج. راجع الإشراف.");return;}
+      const row=selected?.[0];
+      const target=row?.admission;
+      if(!row||!target?.supervisor){notify("لم أتحقق من مشرف بشري وحيد لهذا البرنامج. راجع الإشراف.");return;}
+      beforeIds=new Set((row.messages??[]).map(m=>m.id));
       if(!window.confirm("إرسال طلب لقاء إلى "+target.supervisor.name+" بخصوص "+title+"؟"))return;
-      const answer=await fetch("/api/supervisor/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({admissionId:target.id,meetingSupervisorId:target.supervisor.id,content:"طلب لقاء إشرافي · "+content.trim(),mode:"TEXT",audience:"HUMAN"})});
+      postedAdmissionId=target.id;
+      const answer=await fetch("/api/supervisor/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({admissionId:target.id,meetingSupervisorId:target.supervisor.id,content:fullContent,mode:"TEXT",audience:"HUMAN"})});
       if(answer.status===409){notify("لم يُرسل الطلب: تغيّر المشرف أو لم يعد متاحًا. أعد مراجعة المستلم قبل الإرسال.");return;}
-      if(!answer.ok || (await answer.json()).ok!==true)throw Error();
-      finish(true);notify("أُرسل الطلب. تابع رد المشرف في الإشراف لتأكيد الموعد.");
-    }catch{notify("تعذّر تأكيد الإرسال. راجع رسائل الإشراف قبل تكرار الطلب.");}
+      const body=await answer.json();
+      if(!answer.ok || body?.ok!==true)throw Error();
+      finish(true);
+      if(body.message?.id){
+        setPreview({supervisorName:target.supervisor.name,lastRequest:{id:body.message.id,content:body.message.content??fullContent,createdAt:body.message.createdAt??new Date().toISOString()}});
+      }
+      notify("أُرسل الطلب وحُفظ في السجل الرسمي. تابع رد المشرف في الإشراف لتأكيد الموعد.");
+    }catch{
+      if(postedAdmissionId){
+        try{
+          const check=await fetch("/api/supervisor/messages?admissionId="+encodeURIComponent(postedAdmissionId)+"&scope=SUPERVISION",{cache:"no-store"});
+          if(check.ok){
+            const page=await check.json() as {messages?:{id:string;senderRole:string;content:string;createdAt:string}[]};
+            const saved=(page.messages??[]).find(m=>m.senderRole==="STUDENT"&&m.content===fullContent&&(!beforeIds.has(m.id)||Date.parse(m.createdAt)>=startedAt-5000));
+            if(saved){
+              finish(true);
+              setPreview(prev=>prev?{...prev,lastRequest:saved}:prev);
+              notify("وصل طلبك وحُفظ في السجل الرسمي بعد التحقق؛ لم يُكرَّر الإرسال.");
+              return;
+            }
+          }
+        }catch{/* keep honest verification error below */}
+      }
+      notify("تعذّر تأكيد الإرسال. راجع رسائل الإشراف قبل تكرار الطلب.");
+    }
     finally{inFlight.current=false;lock(false);}
   }
-  return <details><summary>طلب لقاء مع المشرف بالمراسلة · {title}</summary><form onSubmit={e=>{e.preventDefault();void submit(String(new FormData(e.currentTarget).get("content")));}}>
-    <textarea required name="content" className={input+" w-full border"} maxLength={850} disabled={pending||sent} placeholder="رسالة للمشرف بخصوص اللقاء. لتثبيت وقت استخدم تحديد موعد."/>
-    <button disabled={pending||sent} className={btn}>مراجعة المستلم وإرسال الطلب</button><p role="status">{status}</p>
-  </form></details>;
+  return <details onToggle={e=>{if((e.currentTarget as HTMLDetailsElement).open&&preview===undefined)void refreshState();}}>
+    <summary>طلب لقاء مع المشرف بالمراسلة · {title}</summary>
+    <div className="my-2 space-y-2 rounded-xl border border-slate-200 bg-white p-3 text-sm">
+      {loadingState&&<p role="status">جارٍ التحقق من حالة الإشراف الحالية…</p>}
+      {preview&&<p>المستلم الرسمي: <b>{preview.supervisorName}</b></p>}
+      {preview?.lastRequest&&<p>آخر طلب محفوظ · {new Date(preview.lastRequest.createdAt).toLocaleString("ar",{timeZone:"Asia/Gaza",dateStyle:"short",timeStyle:"short"})} · {preview.lastRequest.content}</p>}
+      {preview===null&&!loadingState&&<p>تعذّر عرض حالة الإشراف المسبقة. سيُعاد التحقق الرسمي قبل الإرسال.</p>}
+      <form className="space-y-2" onSubmit={e=>{e.preventDefault();void submit(String(new FormData(e.currentTarget).get("content")));}}>
+        <textarea required name="content" className={input+" w-full border"} maxLength={850} disabled={pending||sent} placeholder="رسالة للمشرف بخصوص اللقاء. لتثبيت وقت استخدم تحديد موعد."/>
+        <button disabled={pending||sent} className={btn}>مراجعة المستلم وإرسال الطلب</button><p role="status">{status}</p>
+      </form>
+    </div>
+  </details>;
 }
 
 const destinations:Record<string,[string,string,string,string]>={
@@ -192,12 +256,30 @@ const requests:Record<string,string>={
   meetings:"طلب موعد مع الإدارة",
   "lecture-hall":"استفسار عن لقاء أو مشكلة في دخول المحاضرة"
 };
-export function Hall(props:Actions&{today?:React.ReactNode;office?:Snapshot;initialSession?:string;tickets?:HubState["tickets"];news?:string;id:string;close:()=>void;library:(s:Shelf)=>void}){
-  const {id,close,library,choose,data,openService}=props;
+export function Hall(props:Actions&{today?:React.ReactNode;office?:Snapshot;initialSession?:string;tickets?:HubState["tickets"];news?:string;id:string;close:()=>void;library:(s:Shelf)=>void;onActivitySaved?:()=>void}){
+  const {id,close,library,choose,data,openService,onActivitySaved}=props;
   const modal=useRef<HTMLDialogElement>(null);
   const [program,pick]=useState("");
+  const [activeSession,setActiveSession]=useState(props.initialSession??"");
   const programs=data?.programs.filter(p=>!p.applicantOnly)||[];
   const selected=programs.find(p=>p.id===program)??(programs.length===1?programs[0]:undefined);
+  const {sessions}=useMeetings(
+    selected?.id??"",
+    activeSession,
+    id==="lecture-hall" && Boolean(data?.role==="STUDENT" && selected?.state==="active" && selected.lectures),
+  );
+  const advisorMatches=selected?.humanSupervisor && props.office
+    ? props.office.cards.filter(c=>!c.incoming && c.scope==="advisor" && c.program===selected.id)
+    : [];
+  const advisorLine=advisorMatches.length===1 ? advisorMatches[0].id : undefined;
+  const openAdvisorOffice=advisorLine
+    ? ()=>window.dispatchEvent(new CustomEvent("campus-office",{detail:{line:advisorLine}}))
+    : undefined;
+  const joinFromSchedule=id==="lecture-hall"
+    ? (sessionId:string)=>sessions?.some(s=>s.open && s.id===sessionId && (!selected || s.programId===selected.id))
+      ? ()=>setActiveSession(sessionId)
+      : undefined
+    : undefined;
   const target=destinations[id];
   useEffect(()=>{const d=modal.current;d?.showModal();return ()=>d?.close();},[]);
   const labels:Record<string,string>={graduation:"فتح الشهادات",alumni:"فتح الشهادات",meetings:"فتح الإشراف","research-centre":"بحث التخرج","lecture-hall":"فتح المحاضرات",practice:"فتح التقييمات"};
@@ -213,9 +295,9 @@ export function Hall(props:Actions&{today?:React.ReactNode;office?:Snapshot;init
       </section>)}
     {(id==="graduation"||id==="alumni")&&(data?.admin?<button className={btn} onClick={()=>openService({href:"/admin?tab=campus&section=graduation",label:"دعوات الخريجين"})}>دعوات الخريجين</button>:<Invitations programId={selected?.id}/>)}
     {data && (id==="lecture-hall" || id==="meetings") &&
-      <CampusSchedule rows={studentSchedule(data,selected)}/>}
+      <CampusSchedule rows={studentSchedule(data,selected)} join={joinFromSchedule} office={openAdvisorOffice}/>}
     {id==="lecture-hall"?<>
-      {programs.length>1&&<select className={input+" w-full border"} value={program} onChange={e=>pick(e.target.value)} aria-label="برنامج المحاضرات">
+      {programs.length>1&&<select className={input+" w-full border"} value={program} onChange={e=>{pick(e.target.value);setActiveSession("");}} aria-label="برنامج المحاضرات">
         <option value="">اختر برنامج المحاضرات</option>{programs.map(p=><option value={p.id} key={p.id}>{p.title} · {modeName(p.studyMode)}</option>)}
       </select>}
       {selected&&<p>{selected.title} · {modeName(selected.studyMode)}</p>}
@@ -235,12 +317,12 @@ export function Hall(props:Actions&{today?:React.ReactNode;office?:Snapshot;init
             })}>{label}</button>)}
         </nav>}
       {(data?.admin||data?.role==="SUPERVISOR"||selected?.lectures)&&
-        <CampusBoard key={selected?.id ?? program} programId={selected?.id ?? program} initial={program?"":props.initialSession}/>}
+        <CampusBoard key={selected?.id ?? program} programId={selected?.id ?? program} initial={program?"":props.initialSession} selectedSession={activeSession} onSessionChange={setActiveSession}/>}
     </>:<SharedSpace key={"space-"+id} place={id} programs={programs}/>}
     {data&&!data.admin&&<Review key={"review-"+id} desk={id} tickets={props.tickets} service={requests[id]}/>}
     {props.news&&<p className="whitespace-pre-line rounded-xl bg-amber-100 p-3">{props.news}</p>}
     {id==="practice" && selected?.study && selected.state==="active" && data?.role==="STUDENT" &&
-      <StudyTasks key={selected.id} programId={selected.id} training/>}
+      <StudyTasks key={selected.id} programId={selected.id} training onActivitySaved={onActivitySaved}/>}
     {id==="research-centre" && <section className="space-y-3 rounded-xl bg-white p-3">
       {data?.role==="STUDENT" && <>
         <InRoomAction className={btn} href="/dashboard?tab=researcher" label="بوابة الباحث · النشر والتحكيم"/>

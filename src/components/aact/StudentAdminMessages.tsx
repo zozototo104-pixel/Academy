@@ -93,17 +93,37 @@ export function StudentAdminMessages({ initialAdmissionId }: { initialAdmissionI
     loadList()
   }
 
+  const sendingRef = useRef(false)
   const send = async () => {
-    if (!activeId || !draft.trim() || sending) return
+    const content = draft.trim()
+    if (!activeId || !content || sending || sendingRef.current) return
+    const targetAdmissionId = activeId
+    const beforeIds = new Set(messages.map((m) => m.id))
+    const startedAt = Date.now()
+    sendingRef.current = true
     setSending(true)
     try {
-      await api('/api/supervisor/messages', { method: 'POST', body: JSON.stringify({ admissionId: activeId, content: draft.trim(), scope: 'ADMIN' }) })
+      await api('/api/supervisor/messages', { method: 'POST', body: JSON.stringify({ admissionId: targetAdmissionId, content, scope: 'ADMIN' }) })
       setDraft('')
-      await loadThread(activeId)
+      await loadThread(targetAdmissionId)
       loadList()
     } catch (e: any) {
+      if (!e?.status || e.status >= 500) {
+        try {
+          const check = await api<{ messages?: ThreadMessage[] }>(`/api/supervisor/messages?admissionId=${encodeURIComponent(targetAdmissionId)}&scope=ADMIN`)
+          const saved = (check.messages || []).find((m) => m.senderRole === 'STUDENT' && m.content === content && (!beforeIds.has(m.id) || Date.parse(m.createdAt) >= startedAt - 5000))
+          if (saved) {
+            setDraft('')
+            setMessages(Array.isArray(check.messages) ? check.messages : [])
+            loadList()
+            toast({ title: 'ردّك محفوظ في السجل الرسمي', description: 'تبيّن بعد التحقق من المحادثة أن الرسالة وصلت بالفعل؛ لم يُكرَّر الإرسال.' })
+            return
+          }
+        } catch { /* keep original error toast below */ }
+      }
       toast({ title: 'تعذر إرسال الرد', description: String(e?.message || ''), variant: 'destructive' })
     } finally {
+      sendingRef.current = false
       setSending(false)
     }
   }

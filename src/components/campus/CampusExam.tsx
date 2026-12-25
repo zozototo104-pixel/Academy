@@ -1,6 +1,7 @@
 "use client";
 
 import {ReopenAppeal} from "../aact/ReopenAppeal";
+import StudentReminderBanner from "../aact/StudentReminderBanner";
 import {InRoomAction} from "./CampusService";
 import { ComprehensiveAttempt } from "../aact/ComprehensiveAttempt";
 import { useEffect, useRef, useState } from "react";
@@ -55,6 +56,7 @@ function Raise({ data, exam, refresh }: { data: ExamRecord; exam: Exam; refresh:
     setBusy(true);
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 18000);
+    let posted = false;
     try {
       const programId = data.program.id;
       const check = await fetch("/api/progress?programId=" + encodeURIComponent(programId), { cache: "no-store", signal: controller.signal });
@@ -66,6 +68,7 @@ function Raise({ data, exam, refresh }: { data: ExamRecord; exam: Exam; refresh:
         report("تغيّر السجل. لم يُرسل الطلب. حدّث الحالة وراجع النواقص مجددًا.");
         return;
       }
+      posted = true;
       const res = await fetch("/api/progress", {
         method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "SEMESTER_DECISION", programId, semester: exam.semester, intent: "EARLY_FINISH", consentToZeros: consent }),
@@ -78,7 +81,26 @@ function Raise({ data, exam, refresh }: { data: ExamRecord; exam: Exam; refresh:
       report(result.decision?.status === "RAISED" ? "رُفعت نتيجة الفصل للإدارة بانتظار الاعتماد. راجع حالة الطلب في البرنامج."
         : result.decision?.status === "INTENT" ? "حُفظ طلبك وينتظر اكتمال التصحيح. لم تُرفع النتيجة بعد."
         : "راجع حالة طلبك في البرنامج قبل تكراره.");
-    } catch { report("تعذّر تأكيد النتيجة. حدّث الحالة وتحقق من سجل البرنامج قبل إعادة الطلب."); }
+    } catch {
+      if (posted) {
+        try {
+          const verify = await fetch("/api/progress?programId=" + encodeURIComponent(data.program.id), { cache: "no-store" });
+          if (verify.ok) {
+            const official: ExamRecord = await verify.json();
+            const officialStatus = official.semesterExams.find(e => e.id === exam.id && e.semester === exam.semester)?.decisionBrief?.decision?.status;
+            if (officialStatus === "RAISED") {
+              report("تبيّن بعد التحقق من السجل الرسمي أن نتيجة الفصل مرفوعة للإدارة بالفعل؛ لم يُكرَّر الإرسال.");
+              return;
+            }
+            if (officialStatus === "INTENT") {
+              report("تبيّن بعد التحقق من السجل الرسمي أن طلب الرفع محفوظ بالفعل وينتظر اكتمال التصحيح؛ لم يُكرَّر الإرسال.");
+              return;
+            }
+          }
+        } catch { /* fall through to honest verification notice */ }
+      }
+      report("تعذّر تأكيد النتيجة. حدّث الحالة وتحقق من سجل البرنامج قبل إعادة الطلب.");
+    }
     finally { window.clearTimeout(timeout); setBusy(false); }
   }
   if (message) return <div role="status">{message}<button type="button" className={button} onClick={refresh}>تحديث الحالة</button></div>;
@@ -167,8 +189,22 @@ function Invitations({ data }: { data: ExamRecord }) {
 }
 
 export function CampusExam({ data, refresh }: { data: ExamRecord; refresh: () => void }) {
-  if (data.archiveMode) return <p>البرنامج مؤرشف، راجع حالة التسجيل والتجديد في البرنامج.</p>;
+  if (data.archiveMode) {
+    return <>
+      <p>البرنامج مؤرشف، راجع حالة التسجيل والتجديد في البرنامج.</p>
+      {data.archiveMode === "EXPIRED" && data.enrollmentId && (
+        <div className="mt-3 rounded-xl bg-white p-2 text-slate-900">
+          <StudentReminderBanner key={data.enrollmentId} enrollmentId={data.enrollmentId} archiveMode="EXPIRED" onRefreshStudy={refresh} />
+        </div>
+      )}
+    </>;
+  }
   return <>
+    {data.enrollmentId && (
+      <div className="my-2 rounded-xl bg-white p-2 text-slate-900">
+        <StudentReminderBanner key={data.enrollmentId} enrollmentId={data.enrollmentId} archiveMode={null} onRefreshStudy={refresh} />
+      </div>
+    )}
     {data.enrollmentId && <Invitations key={data.enrollmentId} data={data}/>}
     {data.semesterExams.length>0 && <InRoomAction semesterPanel onReturn={refresh}
       href={"/dashboard/program/"+encodeURIComponent(data.program.id)+"?section=exams"}

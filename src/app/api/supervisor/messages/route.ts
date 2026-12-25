@@ -105,6 +105,7 @@ export async function POST(req: NextRequest) {
         audioMime: audioMime || null,
       },
     }
+    let duplicate = false
     const msg = body.meetingSupervisorId !== undefined && user.role === 'STUDENT' && scope === 'SUPERVISION'
       ? await db.$transaction(async tx => {
         // Serialize the final assignment check with changes to either party.
@@ -114,10 +115,30 @@ export async function POST(req: NextRequest) {
           AND a."supervisionMode" IN ('HUMAN','HYBRID')
           AND a.status IN ('SUPERVISOR_ASSIGNED','THESIS','SCHEDULED','RESULT_APPROVED')
           AND s.role = 'SUPERVISOR' AND s.status = 'ACTIVE' FOR SHARE OF a,s`
-        return rows.length ? tx.supervisorChannelMessage.create(payload) : null
+        if (!rows.length) return null
+        if (typeof tx.supervisorChannelMessage?.findFirst === 'function' && mode === 'TEXT' && content) {
+          const recent = await tx.supervisorChannelMessage.findFirst({
+            where: {
+              admissionId,
+              senderId: user.id,
+              scope,
+              audience,
+              mode,
+              content,
+              createdAt: { gte: new Date(Date.now() - 60_000) },
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+          if (recent) {
+            duplicate = true
+            return recent
+          }
+        }
+        return tx.supervisorChannelMessage.create(payload)
       })
       : await db.supervisorChannelMessage.create(payload)
     if (!msg) return NextResponse.json({ error: 'تغيّر تكليف الإشراف. حدّث الصفحة قبل إرسال طلب اللقاء.' }, { status: 409 })
+    if (duplicate) return NextResponse.json({ ok: true, message: msg, duplicate: true })
     if (user.role === 'STUDENT' && scope === 'SUPERVISION') {
       // Audience routing: HUMAN/ALL notify the human supervisor; AI does not.
       if (audience !== 'AI') {

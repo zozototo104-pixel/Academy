@@ -153,18 +153,37 @@ export function StudentSupervisionTab() {
     }
   }
 
+  const sendingRef = useRef(false)
   const send = async (payload?: { mode?: 'TEXT' | 'VOICE'; audioData?: string; audioMime?: string; content?: string }) => {
-    if (!active) return
+    if (!active || sendingRef.current) return
     const content = (payload?.content ?? messageText).trim()
     if (!content && !payload?.audioData) return
+    const targetAdmissionId = active.admission.id
+    const beforeIds = new Set(active.messages.map((m) => m.id))
+    const startedAt = Date.now()
+    sendingRef.current = true
     setSending(true)
     try {
-      await api('/api/supervisor/messages', { method: 'POST', body: JSON.stringify({ admissionId: active.admission.id, content, mode: payload?.mode || 'TEXT', audioData: payload?.audioData, audioMime: payload?.audioMime, audience, meetingSupervisorId: meeting ? active.admission.supervisor?.id ?? null : undefined }) })
+      await api('/api/supervisor/messages', { method: 'POST', body: JSON.stringify({ admissionId: targetAdmissionId, content, mode: payload?.mode || 'TEXT', audioData: payload?.audioData, audioMime: payload?.audioMime, audience, meetingSupervisorId: meeting ? active.admission.supervisor?.id ?? null : undefined }) })
       setMessageText('')
       await load()
     } catch (e: any) {
+      if (!e?.status || e.status >= 500) {
+        try {
+          const check = await api<{ messages?: Message[] }>(`/api/supervisor/messages?admissionId=${encodeURIComponent(targetAdmissionId)}&scope=SUPERVISION`)
+          const expectedContent = content || 'ملاحظة صوتية'
+          const saved = (check.messages || []).find((m) => m.senderRole === 'STUDENT' && m.content === expectedContent && (!beforeIds.has(m.id) || Date.parse(m.createdAt) >= startedAt - 5000))
+          if (saved) {
+            if (!payload?.audioData) setMessageText('')
+            await load()
+            toast({ title: 'رسالتك محفوظة في السجل الرسمي', description: 'تبيّن بعد التحقق من المحادثة أن الرسالة وصلت بالفعل؛ لم يُكرَّر الإرسال.' })
+            return
+          }
+        } catch { /* keep original error toast below */ }
+      }
       toast({ title: 'تعذر إرسال الرسالة', description: e.message, variant: 'destructive' })
     } finally {
+      sendingRef.current = false
       setSending(false)
     }
   }
@@ -208,12 +227,15 @@ export function StudentSupervisionTab() {
   }
 
   const startAssessment = async (assessment: any) => {
+    if (starting) return
+    if (!window.confirm(`بدء التقييم «${assessment.title}» الآن؟ ستبدأ مدته (${assessment.durationMin} دقيقة) فور التأكيد ولا يتوقف المؤقت.`)) return
     setStarting(assessment.id)
     try {
       await api('/api/supervisor/assessments', { method: 'POST', body: JSON.stringify({ action: 'start', assessmentId: assessment.id }) })
       autoSubmittedRef.current.delete(assessment.id)
       await load()
     } catch (e: any) {
+      await load().catch(() => {})
       toast({ title: 'تعذر بدء التقييم', description: e.message, variant: 'destructive' })
     } finally {
       setStarting(null)
@@ -233,6 +255,7 @@ export function StudentSupervisionTab() {
       toast({ title: 'تم تسليم الاختبار', description: assessment.aiGradingEnabled ? 'تم التصحيح آلياً أو سيظهر فوراً بعد المعالجة.' : 'بانتظار مراجعة المشرف.' })
       await load()
     } catch (e: any) {
+      await load().catch(() => {})
       toast({ title: 'تعذر التسليم', description: e.message, variant: 'destructive' })
     } finally {
       setSubmitting(null)

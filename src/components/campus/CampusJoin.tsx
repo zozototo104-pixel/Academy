@@ -23,6 +23,13 @@ export function lectureJoinMode(join:string):LectureJoinMode{
   return join==="embedded"?"embedded":"external";
 }
 
+export function zoomConnectionNotice(connected:boolean,state?:string){
+  if(connected)return "أبلغ Zoom عن الاتصال. اعتماد الحضور بيد المحاضر.";
+  if(state==="reconnecting")return "جارٍ إعادة الاتصال بـ Zoom. إعادة الاتصال لا تسجّل حضورًا؛ اعتماد الحضور بيد المحاضر.";
+  if(state==="failed")return "تعذّر الاتصال بـ Zoom. فشل الدخول لا يسجّل حضورًا رسميًا.";
+  return "انتهى اتصال Zoom. اعتماد الحضور بيد المحاضر.";
+}
+
 export function EmbeddedZoomScreen({
   id,
   connected,
@@ -44,8 +51,10 @@ export function EmbeddedZoomScreen({
     function receive(e:MessageEvent){
       if(!frame.current||e.origin!==location.origin||e.source!==frame.current.contentWindow||e.data?.id!==id)return;
       if(e.data.type==="campus-zoom"){
-        connected(e.data.connected===true);
-        onStatusRef.current?.(e.data.connected===true?"أبلغ Zoom عن الاتصال. اعتماد الحضور بيد المحاضر.":"انتهى اتصال Zoom.");
+        const ok=e.data.connected===true;
+        const state=typeof e.data.state==="string"?e.data.state:undefined;
+        connected(ok);
+        onStatusRef.current?.(zoomConnectionNotice(ok,state));
       }
     }
     window.addEventListener("message",receive);
@@ -119,24 +128,46 @@ export function Attendance({id}:{id:string}){
   const [data,show]=useState<Roster>();
   const [message,tell]=useState("");
   const [busy,lock]=useState(false);
+  const inFlight=useRef(false);
   const url="/api/admin/lectures/sessions/"+encodeURIComponent(id)+"/attendance";
+  async function fetchRoster():Promise<Roster>{
+    const r=await fetch(url,{cache:"no-store"});
+    if(!r.ok)throw Error("roster");
+    const roster=await r.json() as Roster;
+    if(!Array.isArray(roster?.enrolledStudents)||!Array.isArray(roster?.attendances))throw Error("roster");
+    return roster;
+  }
   async function load(userId?:string,status?:string){
+    if(inFlight.current)return;
+    inFlight.current=true;
     lock(true);tell("");
     try{
-      if(userId){
-        const saved=await fetch(url,{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({userId,status})});
-        if(!saved.ok)throw Error();
+      if(userId&&status){
+        let patchFailed=false;
+        try{
+          const saved=await fetch(url,{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({userId,status})});
+          if(!saved.ok)patchFailed=true;
+        }catch{patchFailed=true;}
+        const fresh=await fetchRoster();
+        show(fresh);
+        const persisted=fresh.attendances.find(a=>a.userId===userId)?.status===status;
+        if(!patchFailed){
+          tell("حُدّث سجل الحضور الرسمي.");
+        }else if(persisted){
+          tell("تبيّن بعد التحقق من السجل الرسمي أن الحالة محفوظة بالفعل؛ لم يُكرَّر الإرسال.");
+        }else{
+          tell("تعذّر حفظ التحديث في السجل الرسمي. راجع الحالة الظاهرة قبل إعادة المحاولة.");
+        }
+        return;
       }
-      const r=await fetch(url,{cache:"no-store"});
-      if(!r.ok)throw Error();
-      show(await r.json());if(userId)tell("حُدّث سجل الحضور الرسمي.");
-    }catch{show(undefined);tell("تعذّر التحقق. حدّث السجل قبل تكرار العملية.");}
-    finally{lock(false);}
+      show(await fetchRoster());
+    }catch{show(undefined);tell("تعذّر التحقق من السجل الرسمي. حدّث السجل قبل تكرار العملية.");}
+    finally{inFlight.current=false;lock(false);}
   }
   return <details className="rounded-xl border p-2">
     <summary>سجل الحضور الرسمي · للمحاضر والإدارة</summary>
     <button className={btn} disabled={busy} onClick={()=>void load()}>عرض وتحديث السجل</button>
-    <p>{message}</p>
+    <p role="status">{message}</p>
     {data?.enrolledStudents.map(s=>{
       const state=data.attendances.find(a=>a.userId===s.id)?.status;
       return <div key={s.id} className="my-2 flex flex-wrap items-center gap-2">

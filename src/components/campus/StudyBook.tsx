@@ -52,7 +52,7 @@ export function StudyBook(props:Parameters<typeof UnitReader>[0]){
   return <UnitReader key={JSON.stringify([props.programId,props.id])} {...props}/>
 }
 
-function UnitReader({programId,id,close,full,onTurn,closeLabel="العودة للخطة"}:{onTurn:(delta:number)=>void;programId:string;id:string;close:()=>void;full?:()=>void;closeLabel?:string}) {
+function UnitReader({programId,id,close,full,onTurn,onProgressSaved,closeLabel="العودة للخطة"}:{onTurn:(delta:number)=>void;onProgressSaved?:()=>void;programId:string;id:string;close:()=>void;full?:()=>void;closeLabel?:string}) {
   const [source,select]=useState<Source>();
   const [data,set]=useState<UnitData>();
   const [error,report]=useState("");
@@ -62,6 +62,7 @@ function UnitReader({programId,id,close,full,onTurn,closeLabel="العودة ل�
   const [page,turn]=useState(0);
   const [saving,busy]=useState(false);
   const [saved,done]=useState(false);
+  const [notice,setNotice]=useState("");
   const leaf=useRef<HTMLElement>(null);
   const direction=useRef(0);
   const start=useRef<{x:number;y:number} | null>(null);
@@ -98,11 +99,28 @@ function UnitReader({programId,id,close,full,onTurn,closeLabel="العودة ل�
   async function complete(){
     if(!data||submitting.current||saved)return;
     submitting.current=true;
-    busy(true);report("");
+    busy(true);report("");setNotice("");
     try{
-      await api("/api/progress",{method:"POST",body:JSON.stringify({programId,unitId:id})});
+      const res=await fetch("/api/progress",{method:"POST",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({programId,unitId:id})});
+      if(!res.ok){
+        const payload=await res.json().catch(()=>null) as {error?:string}|null;
+        throw new Error(payload?.error||"تعذّر حفظ الإكمال.");
+      }
       done(true);
-    }catch(e){report(e instanceof Error?e.message:"تعذّر حفظ الإكمال.")}
+      setNotice("تم حفظ إكمال الوحدة في سجلك الرسمي.");
+      onProgressSaved?.();
+    }catch(e){
+      try{
+        const official=await api<{completedUnits?:string[];units?:{id:string;completed?:boolean}[]}>("/api/progress?programId="+encodeURIComponent(programId));
+        if(official.completedUnits?.includes(id) || official.units?.some(u=>u.id===id && u.completed===true)){
+          done(true);
+          setNotice("تبيّن بعد التحقق من السجل الرسمي أن إكمال الوحدة محفوظ بالفعل.");
+          onProgressSaved?.();
+          return;
+        }
+      }catch{/* keep original save error below */}
+      report(e instanceof Error?e.message:"تعذّر حفظ الإكمال.");
+    }
     finally{submitting.current=false;busy(false)}
   }
   return <>
@@ -122,6 +140,7 @@ function UnitReader({programId,id,close,full,onTurn,closeLabel="العودة ل�
       {others.map(item=><button type="button" className="block min-h-11 w-full border-t text-right text-teal-900" key={item.id} onClick={()=>select(item)}>{item.title}</button>)}
     </details>}
     {error && <p role="alert" className="bg-white p-2">{error}</p>}
+    {notice && <p role="status" className="rounded-lg bg-teal-900 p-2 text-white">{notice}</p>}
     {!data&&!error&&<p role="status" className="text-white">جارٍ فتح الكتاب…</p>}
     {data && !section && <p className="text-white">لم نجد أقسام قراءة في هذه الوحدة. {full ? " افتح الوحدة كاملة لمراجعة موادها." : ""}</p>}
     {section && <>

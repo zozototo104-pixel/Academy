@@ -167,6 +167,8 @@ export function ExamView() {
   const [examStarted, setExamStarted] = useState(false)
   const unitStartLock = useRef(false)
   const [unitStartBusy, setUnitStartBusy] = useState(false)
+  const finalStartLock = useRef(false)
+  const [finalStartBusy, setFinalStartBusy] = useState(false)
   const [violationCount, setViolationCount] = useState(0)
   const violationsRef = useRef<{ t: number; type: string }[]>([])
   const proctorVideoRef = useRef<HTMLVideoElement>(null)
@@ -649,13 +651,17 @@ export function ExamView() {
 
   // ===== 12.2: بدء الامتحان (بعد شاشة الموافقة على المراقبة) =====
   const startExam = async () => {
-    if (!data) return
+    if (!data || examStarted || finalStartLock.current) return
+    finalStartLock.current = true
+    setFinalStartBusy(true)
     const enable = activeExamKind === 'final' && proctorConsent
     let stream: MediaStream | null = null
     if (enable) {
       try {
         stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
       } catch {
+        finalStartLock.current = false
+        setFinalStartBusy(false)
         toast({ title: 'تعذر تشغيل الكاميرا', description: 'ألغِ خيار المراقبة أو اسمح للكاميرا ثم ابدأ الامتحان.', variant: 'destructive' })
         return
       }
@@ -714,6 +720,9 @@ export function ExamView() {
       if ((err.status === 403 || err.status === 409) && ['ALREADY_PASSED', 'PASSED_ALREADY', 'SUBMITTED', 'ATTEMPT_SUBMITTED', 'ATTEMPT_EXPIRED', 'MAX_ATTEMPTS_REACHED'].includes(String(err.code || ''))) {
         navigate('dashboard', { programId: data.exam.programId, tab: 'results' })
       }
+    } finally {
+      finalStartLock.current = false
+      setFinalStartBusy(false)
     }
   }
 
@@ -875,8 +884,8 @@ export function ExamView() {
               </label>
             </div>
 
-            <Button onClick={startExam} className="mt-6 w-full bg-emerald-600 py-5 font-extrabold text-white hover:bg-emerald-700">
-              <ClipboardCheck className="ml-2 h-5 w-5" />
+            <Button onClick={startExam} disabled={finalStartBusy} className="mt-6 w-full bg-emerald-600 py-5 font-extrabold text-white hover:bg-emerald-700">
+              {finalStartBusy ? <Loader2 className="ml-2 h-5 w-5 animate-spin" /> : <ClipboardCheck className="ml-2 h-5 w-5" />}
               بدء الامتحان {proctorConsent ? 'مع المراقبة الإلكترونية' : 'بدون مراقبة'} ({data.exam.durationMin} دقيقة)
             </Button>
           </CardContent>

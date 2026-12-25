@@ -17,7 +17,7 @@ function Work({title,rows,href,empty,open}:{open:(service:Service)=>void;title:s
   </section>
 }
 
-export function StudyTasks({programId,training=false,lectureReadingOnly=false}:{programId:string;training?:boolean;lectureReadingOnly?:boolean}) {
+export function StudyTasks({programId,training=false,lectureReadingOnly=false,onActivitySaved}:{programId:string;training?:boolean;lectureReadingOnly?:boolean;onActivitySaved?:()=>void}) {
   const [turn,flip]=useState(0)
   const [book,read]=useState<Service|null>(null)
   const [service,show]=useState<Service|null>(null)
@@ -60,10 +60,10 @@ export function StudyTasks({programId,training=false,lectureReadingOnly=false}:{
   const others=plan?.reading?.filter(unit=>unit!==next) ?? []
   return <section aria-label={lectureReadingOnly?"المحاضرات الورقية":training?"أنشطة التدريب":"خطة المذاكرة"} className="space-y-3 rounded-xl bg-slate-100 p-3 text-sm leading-6 text-slate-800 [overflow-wrap:anywhere]">
     {training && <p className="rounded-lg bg-amber-100 p-2 font-bold">فتح الخطة لا يبدأ محاولة. الامتحان والتسليم الرسميان يُحفظان في سجل البرنامج.</p>}
-    {service && <CampusService service={service} close={()=>{show(null);refresh(n=>n+1)}}/>}
+    {service && <CampusService service={service} close={()=>{show(null);refresh(n=>n+1);onActivitySaved?.()}}/>}
     <ReadingDesk reading={!!book} turn={turn}/>
-    {book ? <StudyBook onTurn={delta=>flip(n=>delta*(Math.abs(n)+1))} programId={programId} id={book.href.slice(6)}
-      close={()=>{read(null);refresh(n=>n+1)}} full={()=>{show(book);read(null)}}/> : <>
+    {book ? <StudyBook onTurn={delta=>flip(n=>delta*(Math.abs(n)+1))} onProgressSaved={()=>{onActivitySaved?.()}} programId={programId} id={book.href.slice(6)}
+      close={()=>{read(null);refresh(n=>n+1);onActivitySaved?.()}} full={()=>{show(book);read(null)}}/> : <>
     <header className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="font-bold text-slate-900">{lectureReadingOnly?"المحاضرات الورقية في برنامجك":training?"أنشطة البرنامج":"شو أقرأ وشو أحل؟"} {plan && '· '+plan.title}</h2>
       <button type="button" className={link} onClick={()=>refresh(n=>n+1)}>تحديث الخطة</button>
@@ -78,7 +78,10 @@ export function StudyTasks({programId,training=false,lectureReadingOnly=false}:{
           {others.length>0 && <details><summary className="cursor-pointer py-2 font-bold text-teal-800">وحدات متبقية ({others.length})</summary>
             {others.map((u,i)=><p key={i} className="py-1">{u.href ? <button type="button" className="underline" onClick={()=>open({href:u.href!,label:u.title})}>{u.title}</button> : u.title+' · '+u.reason}</p>)}
           </details>}
-          {plan.unitsHref && <button className={link} onClick={()=>open({href:plan.unitsHref!,label:"كل الوحدات"})}>كل الوحدات</button>}
+          <div className="flex flex-wrap gap-2">
+            {plan.unitsHref && <button type="button" className={link} onClick={()=>open({href:plan.unitsHref!,label:"كل الوحدات"})}>كل الوحدات</button>}
+            {!lectureReadingOnly && <button type="button" className={link} onClick={()=>open({href:"/dashboard/program/"+encodeURIComponent(programId)+"?section=books",label:"كتب البرنامج"})}>كتب البرنامج</button>}
+          </div>
         </section>
         {!lectureReadingOnly && <><Work open={open} title="الواجبات" rows={plan.assignments} href={plan.assignmentsHref} empty="لا يظهر واجب ينتظر تسليمك أو تعديلك."/>
         <Work open={open} title="الامتحانات" rows={plan.examsHref ? plan.exams : null} href={plan.examsHref}

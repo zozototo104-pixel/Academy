@@ -582,6 +582,7 @@ export function StudentLectures({ programId, campus }: { programId?: string; cam
           if (externalTab.closed) throw new Error('تم إغلاق تبويب Zoom. اضغط للانضمام مجددًا.')
           externalTab.location.replace(res.meetingUrl)
           setExternalSeat({id:s.id,win:externalTab})
+          refreshSilently()
           toast({ title: 'فُتح Zoom في تبويب جديد', description: res.meetingPasscode ? `رمز الدخول: ${res.meetingPasscode}` : 'المشرف يؤكد الحضور الفعلي.' })
         } else if (res.provider === 'ZOOM_EXTERNAL') {
           throw new Error('تغيّر إعداد اللقاء. حدّث الصفحة وحاول مجددًا.')
@@ -592,23 +593,25 @@ export function StudentLectures({ programId, campus }: { programId?: string; cam
           setSeatSession(s.id)
           setExternalSeat(undefined)
           setEmbeddedZoom({ title: s.title, meetingUrl: res.meetingUrl, ...res.zoomSdk })
+          refreshSilently()
         } else if (zoomInAcademy) {
           toast({ title: 'تعذر الانضمام', description: 'قاعة Zoom داخل الأكاديمية غير متاحة حاليًا. تواصل مع إدارة الأكاديمية.', variant: 'destructive' })
         } else {
           window.open(res.meetingUrl, '_blank', 'noopener')
+          refreshSilently()
           toast({
-            title: 'تم تسجيل دخولك إلى المحاضرة',
-            description: res.meetingPasscode ? `رمز الدخول: ${res.meetingPasscode}` : 'انضممت بنجاح. المشرف يؤكد الحضور الفعلي.',
+            title: 'تم تسجيل محاولة دخولك إلى المحاضرة',
+            description: res.meetingPasscode ? `رمز الدخول: ${res.meetingPasscode}` : 'محاولة الدخول وحدها لا تثبت الحضور؛ المشرف يؤكد الحضور الفعلي.',
           })
         }
       } catch (e: any) {
         externalTab?.close()
-        toast({ title: 'تعذر الانضمام', description: e?.message || 'حاول مجددًا بعد قليل', variant: 'destructive' })
+        toast({ title: 'تعذر الانضمام', description: e?.message || 'فشل الدخول لا يسجّل حضورًا رسميًا. حاول مجددًا بعد قليل.', variant: 'destructive' })
       } finally {
         setJoiningId(null)
       }
     },
-    [toast],
+    [toast, refreshSilently],
   )
 
   const saveProgress = useCallback(async (videoId: string, positionSec: number, watchedPercent: number) => {

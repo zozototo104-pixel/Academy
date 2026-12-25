@@ -13,7 +13,7 @@ type Blocked={message:string;label?:string;href?:string};
 const button="rounded-lg bg-teal-800 px-3 py-2 font-bold text-white disabled:opacity-50";
 const directions:Record<string,string>={ArrowUp:"forward",ArrowDown:"back",ArrowLeft:"left",ArrowRight:"right"};
 
-export function StudyRoom({close,programId,today}:{today?:React.ReactNode;close:()=>void;programId?:string}){
+export function StudyRoom({close,programId,today,onActivitySaved}:{today?:React.ReactNode;close:()=>void;programId?:string;onActivitySaved?:()=>void}){
   const ref=useRef<HTMLDialogElement>(null);
   useEffect(()=>{
     const modal=ref.current;
@@ -27,7 +27,7 @@ export function StudyRoom({close,programId,today}:{today?:React.ReactNode;close:
       <button className={button} onClick={close}>العودة للمقر ×</button>
     </header>
     {today}
-    {programId && <StudyTasks key={programId} programId={programId}/>}
+    {programId && <StudyTasks key={programId} programId={programId} onActivitySaved={onActivitySaved}/>}
     <CampusStudyHall/>
   </dialog>;
 }
