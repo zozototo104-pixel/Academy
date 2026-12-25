@@ -84,21 +84,20 @@ export function createMeetingRequestKey(): string {
 // Reuse the same retry key only when retrying the exact same normalized message
 // request (action, admission, scope, supervisor, audience, mode, content, audio).
 // Clearing the attempt on confirmed save ensures an intentional repeat gets a new key.
-export function channelMessageAttempt(
-  previous: MeetingRequestAttempt | null,
-  input: {
-    action: ChannelMessageAction
-    admissionId: string
-    scope: 'SUPERVISION' | 'ADMIN'
-    supervisorId?: string | null
-    audience?: string
-    mode?: string
-    content: string
-    audioData?: string | null
-  },
-  createKey: () => string = createMeetingRequestKey,
-): MeetingRequestAttempt {
-  const payload = JSON.stringify([
+export type ChannelMessageAttemptInput = {
+  action: ChannelMessageAction
+  admissionId: string
+  scope: 'SUPERVISION' | 'ADMIN'
+  supervisorId?: string | null
+  audience?: string
+  mode?: string
+  content: string
+  audioData?: string | null
+  audioMime?: string | null
+}
+
+function channelMessageFingerprint(input: ChannelMessageAttemptInput): string {
+  return JSON.stringify([
     input.action,
     input.admissionId,
     input.scope,
@@ -106,9 +105,27 @@ export function channelMessageAttempt(
     String(input.audience || '').toUpperCase(),
     String(input.mode || 'TEXT').toUpperCase(),
     input.content.trim(),
-    input.audioData ?? '',
+    input.audioData?.trim() ?? '',
+    input.audioMime?.trim() ?? '',
   ])
+}
+
+export function channelMessageAttempt(
+  previous: MeetingRequestAttempt | null,
+  input: ChannelMessageAttemptInput,
+  createKey: () => string = createMeetingRequestKey,
+): MeetingRequestAttempt {
+  const payload = channelMessageFingerprint(input)
   return previous?.payload === payload ? previous : { payload, key: createKey() }
+}
+
+// A retry of a retained draft must never silently become a different
+// operation when the user switches recipients, programmes or payload.
+export function retryChannelMessageAttempt(
+  pending: MeetingRequestAttempt,
+  input: ChannelMessageAttemptInput,
+): MeetingRequestAttempt | null {
+  return pending.payload === channelMessageFingerprint(input) ? pending : null
 }
 
 export function meetingRequestAttempt(

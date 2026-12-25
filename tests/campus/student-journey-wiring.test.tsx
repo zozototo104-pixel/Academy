@@ -197,6 +197,30 @@ describe('Journey 3 — Requests, Appeals, Extensions & Supervisor Messaging ins
     expect(normalizeMeetingRequestKey('  ' + first.key + '  ')).toBe(first.key)
   })
 
+  test('retained voice retry keeps the original key across unrelated text and rejects changed destination or MIME', async () => {
+    const { channelMessageAttempt, retryChannelMessageAttempt, SUPERVISION_MESSAGE_ACTION, MEETING_REQUEST_ACTION } = await import('@/lib/campus-meeting')
+    const voice = { action: SUPERVISION_MESSAGE_ACTION, admissionId: 'adm-1', scope: 'SUPERVISION' as const,
+      supervisorId: 'sup-1', audience: 'HUMAN', mode: 'VOICE', content: 'ملاحظة صوتية', audioData: 'VOICE_BYTES', audioMime: 'audio/webm' }
+    let seq=0
+    const newKey=()=>`retry-key-${++seq}`
+    const retained=channelMessageAttempt(null,voice,newKey)
+    // Other text is intentionally independent, and can be sent while the
+    // recording's first HTTP response and verification are both missing.
+    let textAttempt=channelMessageAttempt(null,{...voice,mode:'TEXT',content:'رسالة ثانية',audioData:null,audioMime:null},newKey)
+    expect(textAttempt.key).not.toBe(retained.key)
+    const otherKey=textAttempt.key
+    textAttempt=channelMessageAttempt(textAttempt,{...voice,mode:'TEXT',content:'رسالة ثانية',audioData:null,audioMime:null},newKey)
+    expect(textAttempt.key).toBe(otherKey)
+    expect(retryChannelMessageAttempt(retained,{...voice})).toBe(retained)
+    for(const changed of [
+      {...voice,admissionId:'adm-2'}, {...voice,supervisorId:'sup-2'},
+      {...voice,audience:'AI'}, {...voice,audioMime:'audio/ogg'},
+      {...voice,audioData:'DIFFERENT'}, {...voice,action:MEETING_REQUEST_ACTION},
+    ]) expect(retryChannelMessageAttempt(retained,changed)).toBeNull()
+    expect(channelMessageAttempt(null,voice,newKey).key).not.toBe(retained.key)
+    expect(seq).toBe(3)
+  })
+
   test('supervisor meeting request API enforces atomic PK retry key, allows intentional duplicate with new key, and re-verifies assignment', () => {
     const result = Bun.spawnSync([process.execPath, '-e', `
       import { mock } from 'bun:test'
@@ -432,6 +456,16 @@ describe('Journey 3 — Requests, Appeals, Extensions & Supervisor Messaging ins
       const mtgBody = await mtg.json()
       assert.equal(mtg.status, 200)
       activeSupervisorId = 'sup-2'
+      // An administration message does not change recipients when a
+      // supervisor is reassigned. The exact prior save remains replayable.
+      const alertsBeforeAdminReplay = alerts
+      const adminReplay = await post({ admissionId: 'adm-1', scope: 'ADMIN', content: adminText, requestKey: 'adm-key-win-b' })
+      assert.equal(adminReplay.status, 200)
+      const adminReplayBody = await adminReplay.json()
+      assert.equal(adminReplayBody.duplicate, true)
+      assert.equal(adminReplayBody.message.id, winBBody.message.id)
+      assert.equal(alerts, alertsBeforeAdminReplay)
+      assert.equal((await post({ admissionId: 'adm-1', scope: 'ADMIN', content: adminText + ' آخر', requestKey: 'adm-key-win-b' })).status, 409)
       const wrongSupRecovery = await (await get('admissionId=adm-1&scope=SUPERVISION&requestKey=mtg-key-0001&meetingSupervisorId=sup-2')).json()
       assert.equal(wrongSupRecovery.matchedMessage, null)
       const exactSupRecovery = await (await get('admissionId=adm-1&scope=SUPERVISION&requestKey=mtg-key-0001&meetingSupervisorId=sup-1')).json()
@@ -454,6 +488,11 @@ describe('Journey 3 — Requests, Appeals, Extensions & Supervisor Messaging ins
     expect(supTab).toContain('const sendingRef = useRef(false)')
     expect(supTab).toContain('check.matchedMessage.id === check.verifiedMessageId')
     expect(supTab).toContain('pendingVoice')
+    expect(supTab).toContain('retryChannelMessageAttempt(payload.retryAttempt, attemptInput)')
+    expect(supTab).toContain('retryAttempt: attempt')
+    expect(supTab).toContain('if (!isVoice) attemptRef.current = attempt')
+    expect(supTab).toContain('if (!isVoice) attemptRef.current = null')
+    expect(supTab).toContain('onClick={() => setPendingVoice(null)}')
     expect(supTab).toContain('إعادة إرسال الصوت')
     expect(supTab).toContain('window.confirm(`بدء التقييم')
     expect(supTab).not.toContain('beforeIds')

@@ -9,6 +9,8 @@ import {
   fileConversationAvailable,
   isCampusMeeting,
   MEETING_REQUEST_ACTION,
+  retryChannelMessageAttempt,
+  type ChannelMessageAttemptInput,
   studentSupervisionView,
   SUPERVISION_MESSAGE_ACTION,
   type MeetingRequestAttempt,
@@ -163,8 +165,8 @@ export function StudentSupervisionTab() {
 
   const sendingRef = useRef(false)
   const attemptRef = useRef<MeetingRequestAttempt | null>(null)
-  const [pendingVoice, setPendingVoice] = useState<{ audioData: string; audioMime: string; content: string } | null>(null)
-  const send = async (payload?: { mode?: 'TEXT' | 'VOICE'; audioData?: string; audioMime?: string; content?: string }) => {
+  const [pendingVoice, setPendingVoice] = useState<{ audioData: string; audioMime?: string; content: string; retryAttempt: MeetingRequestAttempt } | null>(null)
+  const send = async (payload?: { mode?: 'TEXT' | 'VOICE'; audioData?: string; audioMime?: string; content?: string; retryAttempt?: MeetingRequestAttempt }) => {
     if (!active || sendingRef.current) return
     const content = (payload?.content ?? messageText).trim()
     if (!content && !payload?.audioData) return
@@ -173,17 +175,28 @@ export function StudentSupervisionTab() {
     const mode = payload?.mode || 'TEXT'
     const isVoice = mode === 'VOICE' || !!payload?.audioData
     const isMeeting = meeting && !!targetSupervisorId
-    attemptRef.current = channelMessageAttempt(attemptRef.current, {
+    const attemptInput: ChannelMessageAttemptInput = {
       action: isMeeting ? MEETING_REQUEST_ACTION : SUPERVISION_MESSAGE_ACTION,
       admissionId: targetAdmissionId,
       scope: 'SUPERVISION',
-      supervisorId: isMeeting ? targetSupervisorId : '',
+      supervisorId: isMeeting || (isVoice && audience !== 'AI') ? targetSupervisorId : '',
       audience,
       mode,
       content: content || 'ملاحظة صوتية',
       audioData: payload?.audioData || null,
-    })
-    const requestKey = attemptRef.current.key
+      audioMime: payload?.audioMime || null,
+    }
+    // A retained recording owns its own key, even after another text send.
+    // Changed target/payload is not a retry; do not generate a new key.
+    const attempt = payload?.retryAttempt
+      ? retryChannelMessageAttempt(payload.retryAttempt, attemptInput)
+      : channelMessageAttempt(isVoice ? null : attemptRef.current, attemptInput)
+    if (!attempt) {
+      toast({ title: 'تغيّر نطاق المسودة الصوتية', description: 'ارجع إلى المحادثة والجهة الأصلية قبل إعادة الإرسال؛ لم يُرسل الصوت مجددًا.', variant: 'destructive' })
+      return
+    }
+    if (!isVoice) attemptRef.current = attempt
+    const requestKey = attempt.key
     sendingRef.current = true
     setSending(true)
     try {
@@ -208,13 +221,13 @@ export function StudentSupervisionTab() {
         err.status = res.status
         throw err
       }
-      attemptRef.current = null
+      if (!isVoice) attemptRef.current = null
       if (isVoice) setPendingVoice(null)
       else setMessageText('')
       await load()
     } catch (e: any) {
       if (e?.status === 409) {
-        attemptRef.current = null
+        if (!isVoice) attemptRef.current = null
       } else if (!e?.status || e.status >= 500) {
         try {
           const qs = new URLSearchParams({ admissionId: targetAdmissionId, scope: 'SUPERVISION', requestKey })
@@ -226,7 +239,7 @@ export function StudentSupervisionTab() {
               ? check.matchedMessage
               : null
             if (saved) {
-              attemptRef.current = null
+              if (!isVoice) attemptRef.current = null
               if (isVoice) setPendingVoice(null)
               else setMessageText('')
               await load()
@@ -237,7 +250,7 @@ export function StudentSupervisionTab() {
         } catch { /* keep draft intact and show honest error below */ }
       }
       if (isVoice && payload?.audioData) {
-        setPendingVoice({ audioData: payload.audioData, audioMime: payload.audioMime || 'audio/webm', content: content || 'ملاحظة صوتية من الطالب' })
+        setPendingVoice({ audioData: payload.audioData, audioMime: payload.audioMime, content, retryAttempt: attempt })
       }
       toast({ title: 'تعذر تأكيد إرسال الرسالة', description: e?.message || 'بقيت مسودتك محفوظة؛ يمكنك إعادة المحاولة بأمان.', variant: 'destructive' })
     } finally {
@@ -247,6 +260,7 @@ export function StudentSupervisionTab() {
   }
 
   const startRecording = async () => {
+    if (pendingVoice || sendingRef.current || recording) return
     try {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
         toast({ title: 'التسجيل غير مدعوم', description: 'استخدم الكتابة حالياً أو افتح الصفحة بمتصفح أحدث.', variant: 'destructive' })
@@ -263,7 +277,10 @@ export function StudentSupervisionTab() {
           const blob = new Blob(chunksRef.current, { type: rec.mimeType || 'audio/webm' })
           const { data, mime } = await blobToBase64(blob)
           await send({ mode: 'VOICE', audioData: data, audioMime: mime, content: 'ملاحظة صوتية من الطالب' })
+        } catch {
+          toast({ title: 'تعذر تجهيز أو تأكيد الملاحظة الصوتية', description: 'راجع سجل المحادثة قبل إعادة التسجيل.', variant: 'destructive' })
         } finally {
+          setRecording(false)
           streamRef.current?.getTracks().forEach((t) => t.stop())
           streamRef.current = null
         }
@@ -271,13 +288,22 @@ export function StudentSupervisionTab() {
       rec.start()
       setRecording(true)
     } catch (e: any) {
+      setRecording(false)
+      streamRef.current?.getTracks().forEach((t) => t.stop())
+      streamRef.current = null
       toast({ title: 'تعذر فتح الميكروفون', description: e.message, variant: 'destructive' })
     }
   }
 
   const stopRecording = () => {
-    setRecording(false)
-    try { recorderRef.current?.stop() } catch (error) { console.warn('Failed to stop student supervision recorder.', error) }
+    // Keep text send disabled until the stopped recording is converted and
+    // its request has started, so another send cannot discard the recording.
+    try {
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') recorderRef.current.stop()
+    } catch (error) {
+      setRecording(false)
+      console.warn('Failed to stop student supervision recorder.', error)
+    }
   }
 
   const setAnswer = (assessmentId: string, questionId: string, value: any) => {
@@ -403,8 +429,8 @@ export function StudentSupervisionTab() {
           <div className="mt-3 grid gap-2 md:grid-cols-[1fr_auto]">
             <Textarea rows={2} value={messageText} onChange={(e) => setMessageText(e.target.value)} placeholder="اكتب سؤالك أو أرسل توضيحاً للمشرف..." />
             <div className="flex gap-2 md:flex-col">
-              <Button onClick={() => send()} disabled={sending || !messageText.trim()} className="bg-[#0f2b46] font-black text-[#e0b83a] hover:bg-[#12365c]"><Send className="ml-1 h-4 w-4" /> إرسال</Button>
-              <Button onClick={recording ? stopRecording : startRecording} disabled={sending} variant="outline" className={recording ? 'border-red-300 font-black text-red-600' : 'font-black'}>{recording ? <Square className="ml-1 h-4 w-4" /> : <Mic className="ml-1 h-4 w-4" />} {recording ? 'إيقاف' : 'صوت'}</Button>
+              <Button onClick={() => send()} disabled={sending || recording || !messageText.trim()} className="bg-[#0f2b46] font-black text-[#e0b83a] hover:bg-[#12365c]"><Send className="ml-1 h-4 w-4" /> إرسال</Button>
+              <Button onClick={recording ? stopRecording : startRecording} disabled={sending || (!!pendingVoice && !recording)} variant="outline" className={recording ? 'border-red-300 font-black text-red-600' : 'font-black'}>{recording ? <Square className="ml-1 h-4 w-4" /> : <Mic className="ml-1 h-4 w-4" />} {recording ? 'إيقاف' : 'صوت'}</Button>
             </div>
           </div>
           {pendingVoice && (
@@ -412,7 +438,7 @@ export function StudentSupervisionTab() {
               <span>لم يتأكد حفظ الملاحظة الصوتية بعد؛ بقيت مسودتها محفوظة لديك.</span>
               <div className="flex gap-2">
                 <Button size="sm" disabled={sending} onClick={() => void send({ mode: 'VOICE', ...pendingVoice })} className="bg-[#0f2b46] text-[#e0b83a]">إعادة إرسال الصوت</Button>
-                <Button size="sm" variant="outline" disabled={sending} onClick={() => { attemptRef.current = null; setPendingVoice(null) }}>إلغاء المسودة</Button>
+                <Button size="sm" variant="outline" disabled={sending} onClick={() => setPendingVoice(null)}>إلغاء المسودة</Button>
               </div>
             </div>
           )}

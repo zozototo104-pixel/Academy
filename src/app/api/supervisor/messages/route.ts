@@ -49,7 +49,9 @@ function matchesMeetingReplay(
   return (
     existing.admissionId === expected.admissionId &&
     existing.studentId === expected.studentId &&
-    (existing.supervisorId ?? null) === (expected.supervisorId ?? null) &&
+    // ADMIN is a separate conversation; changing the academic supervisor
+    // does not change the sender, recipient scope or identity of this message.
+    (expected.scope === 'ADMIN' || (existing.supervisorId ?? null) === (expected.supervisorId ?? null)) &&
     (existing.senderId ?? null) === expected.senderId &&
     existing.scope === expected.scope &&
     existing.audience === expected.audience &&

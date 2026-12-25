@@ -458,6 +458,29 @@ describePg('Campus Student Journeys — isolated PostgreSQL persistence, permiss
       assert.equal(adminUnsaved.matchedMessage, null)
       const adminSaved = await (await get('admissionId=' + encodeURIComponent(${JSON.stringify(admissionHumanId)}) + '&scope=ADMIN&requestKey=' + encodeURIComponent(adminKeyA))).json()
       assert.equal(adminSaved.matchedMessage?.id, ab1.message.id)
+      // Admin messages are not addressed to an academic supervisor.
+      // Reassignment after commit must not turn a lost-response retry
+      // into a conflict or a duplicate notification.
+      await db.admissionApplication.update({
+        where: { id: ${JSON.stringify(admissionHumanId)} },
+        data: { supervisorId: ${JSON.stringify(otherSupervisorId)} },
+      })
+      try {
+        const adminReplay = await post({ admissionId: ${JSON.stringify(admissionHumanId)}, scope: 'ADMIN', content: adminText, requestKey: adminKeyA })
+        assert.equal(adminReplay.status, 200)
+        const replayed = await adminReplay.json()
+        assert.equal(replayed.duplicate, true)
+        assert.equal(replayed.message.id, ab1.message.id)
+        assert.equal(notified.filter(n => n.userId === 'ADMIN').length, adminAlertsBefore + 1)
+        assert.equal(await db.supervisorChannelMessage.count({ where: { admissionId: ${JSON.stringify(admissionHumanId)}, scope: 'ADMIN', content: adminText } }), 1)
+        const changedAdminContent = await post({ admissionId: ${JSON.stringify(admissionHumanId)}, scope: 'ADMIN', content: adminText + ' مختلف', requestKey: adminKeyA })
+        assert.equal(changedAdminContent.status, 409)
+      } finally {
+        await db.admissionApplication.update({
+          where: { id: ${JSON.stringify(admissionHumanId)} },
+          data: { supervisorId: ${JSON.stringify(supervisorId)} },
+        })
+      }
       const adminIntentional = await post({ admissionId: ${JSON.stringify(admissionHumanId)}, scope: 'ADMIN', content: adminText, requestKey: adminKeyB })
       assert.equal(adminIntentional.status, 200)
       const abIntentional = await adminIntentional.json()
