@@ -555,9 +555,19 @@ export async function selectCampusSharedUnderstanding(
     // A validated ordinal or a semantic report identifying the offered
     // field is follow-up context, not authority. Fill only unspecified
     // dimensions; a new contradictory request remains contradictory.
-    const matchingReport=exact&&parsed&&(['topic','state','period'] as const).some(dim=>parsed[dim]!==null&&parsed[dim]===exact[dim])
+    const dims=['topic','state','period'] as const
+    // A natural-language follow-up must distinguish one offered field:
+    // matching a topic shared by three options does not pick their state
+    // or period. An explicit ordinal is already independently validated.
+    const matchingOptions=offered&&parsed&&dims.some(dim=>parsed[dim]!==null)
+      ? clarificationHint!.options.filter(field=>{
+          const candidate=campusCounterScopeOf(d.service as 'admin.transactions'|'supervisor.students',field)
+          return !!candidate&&dims.every(dim=>parsed[dim]===null||parsed[dim]===candidate[dim])
+        })
+      : []
+    const matchingReport=matchingOptions.length===1&&matchingOptions[0]===d.field
     if(offered&&(ordinal!==undefined&&clarificationHint!.options[ordinal]===d.field||matchingReport)){
-      for(const dim of ['topic','state','period'] as const)if(requested[dim]===null)requested[dim]=exact![dim]
+      for(const dim of dims)if(requested[dim]===null)requested[dim]=exact![dim]
     }
     return campusCounterScopeGuard(d.service,d.field,requested)
   }

@@ -105,7 +105,8 @@ describe('guard enforced before reading in shared understanding',()=>{
   })
   test('topic ambiguity never generates unrelated options and the field labels bind the choice',async()=>{
     const r=await choose('قديش عدد الطلبات عندنا؟',{field:'pendingAdmissions',counterScope:req(null,null,null)})
-    const descriptor=r.clauseDecisions[0]?.clarification!
+    const descriptor=r.clauseDecisions[0]?.clarification
+    if(!descriptor)throw Error('expected a typed counter clarification')
     expect(descriptor.dimension).toBe('counter')
     expect(descriptor.options.length).toBeGreaterThan(1)
     expect(descriptor.options.every(field=>campusAdminCounterScopes[field as keyof typeof campusAdminCounterScopes].topic==='admission_application')).toBe(true)
@@ -148,11 +149,22 @@ describe('guard enforced before reading in shared understanding',()=>{
     expect(result.selections.size).toBe(0)
     expect(result.blocked.get(1)).toBe('clarify')
   })
+  test('same topic does not resolve a choice between several official projections',async()=>{
+    const hint={dimension:'counter',forService:'admin.transactions',
+      options:['pendingAdmissions','submittedAdmissionsToday','resubmittedDocumentsToday']}
+    const ambiguous=await choose('طلبات الالتحاق',{field:'resubmittedDocumentsToday',
+      counterScope:req('admission_application',null,null)},hint)
+    expect(ambiguous.selections.size).toBe(0)
+    expect(ambiguous.blocked.get(1)).toBe('clarify')
+    const resolved=await choose('اللي أعادوا المرفقات',{field:'resubmittedDocumentsToday',
+      counterScope:req(null,'documents_resubmitted',null)},hint)
+    expect(resolved.fields.get(1)).toBe('resubmittedDocumentsToday')
+  })
   test('valid clarification hint resolves its dimension',async()=>{
     const hint={dimension:'state',forService:'admin.transactions',
       options:['pendingAdmissions','submittedAdmissionsToday']}
     const r=await choose('المعلقة',{field:'pendingAdmissions',
-      counterScope:{topic:'admission_application',state:null,period:null}},hint)
+      counterScope:{topic:null,state:'pending',period:null}},hint)
     expect(r.selections.get(1)).toBe('admin.transactions')
   })
 })
