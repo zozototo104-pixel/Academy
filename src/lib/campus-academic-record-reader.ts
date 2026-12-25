@@ -1,11 +1,11 @@
 import type {CampusBoundScope} from './campus-read-binding'
 import type {CampusTypedFact} from './campus-agent'
 import {campusStudentScopeAllows} from './campus-record-scope'
-import {academicTranscriptToFacts,type TranscriptSummary} from './campus-academic-activity-facts'
+import {academicTranscriptToFacts} from './campus-academic-activity-facts'
 import type { CampusTranscriptFocus } from './campus-dialogue-academic-parameters'
 import {getCurrentUser} from './auth'
 import {db} from './db'
-import {NextRequest} from 'next/server'
+import {readTranscriptFocusedRecord} from './transcript-focused-source'
 const tool={name:'academic-record.transcript' as const}
 const fact=(value:string,outcome:CampusTypedFact['outcome']):CampusTypedFact=>({type:'academic_transcript',source:'official-transcript',tool,value,outcome})
 export type BoundAcademicRecordRead={facts:CampusTypedFact[];actions:{label:string;href:string}[]}
@@ -22,9 +22,9 @@ export async function verifyBoundAcademicRecordScope(scope:CampusBoundScope):Pro
     return matchesCaptured(scope,rows)?'allowed':'unavailable'
   }catch{return 'unavailable'}
 }
-/** The same official JSON route as the dashboard; pass BOTH frozen
- * enrollment ID and its current programme, never read a replacement. */
-export async function readBoundAcademicRecord(scope:CampusBoundScope,requestUrl:string,focus?:CampusTranscriptFocus):Promise<BoundAcademicRecordRead>{
+/** Shared official grade policy with a narrow source projection; pass BOTH
+ * frozen enrollment ID and programme, never read a replacement. */
+export async function readBoundAcademicRecord(scope:CampusBoundScope,_requestUrl:string,focus?:CampusTranscriptFocus):Promise<BoundAcademicRecordRead>{
   const fail=(outcome:'denied'|'empty'|'unavailable',value:string):BoundAcademicRecordRead=>({facts:[fact(value,outcome)],actions:[]})
   try{
     const actor=await getCurrentUser()
@@ -36,16 +36,12 @@ export async function readBoundAcademicRecord(scope:CampusBoundScope,requestUrl:
     const rows=await readRows()
     if(!matchesCaptured(scope,rows))return fail('unavailable','تغيّر ارتباط التسجيل بالبرنامج؛ حدّد السجل مجددًا.')
     if(!rows.length)return fail('empty','لا يظهر تسجيل مملوك في السجل الأكاديمي للنطاق المحدد.')
-    const {GET}=await import('@/app/api/transcript/route')
     const groups=await Promise.all(rows.slice(0,8).map(async row=>{
-      const url=new URL('/api/transcript',requestUrl);url.searchParams.set('programId',row.programId);url.searchParams.set('enrollmentId',row.id)
-      const res=await GET(new NextRequest(url))
-      if(!res.ok)return fail(res.status===401||res.status===403?'denied':res.status===404?'empty':'unavailable','تعذّر فتح سجل التسجيل المحدد.')
-      const data=await res.json() as TranscriptSummary
-      if(!Array.isArray(data?.programs)||data.programs.length!==1||data.programs[0].programId!==row.programId||data.programs[0].enrollmentId!==row.id)
-        return fail('unavailable','لم يتطابق السجل مع التسجيل المحدد.')
-      const facts=academicTranscriptToFacts(data,row.programId,focus)
-      const actions=facts.some(f=>!f.outcome||f.outcome==='answer')?[{label:'فتح السجل الأكاديمي · '+data.programs[0].title,
+      const read=await readTranscriptFocusedRecord(actor,row.programId,row.id,focus)
+      if(read.status!=='ok')return fail(read.status,'تعذّر فتح سجل التسجيل المحدد.')
+      if(read.record.programId!==row.programId||read.record.enrollmentId!==row.id)return fail('unavailable','لم يتطابق السجل مع التسجيل المحدد.')
+      const facts=academicTranscriptToFacts({programs:[read.record]},row.programId,focus)
+      const actions=facts.some(f=>!f.outcome||f.outcome==='answer')?[{label:'فتح السجل الأكاديمي · '+read.record.title,
         href:'/dashboard?tab=transcript&programId='+encodeURIComponent(row.programId)+'&enrollmentId='+encodeURIComponent(row.id)}]:[]
       return {facts,actions}
     }))

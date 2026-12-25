@@ -4,7 +4,7 @@ test('account state and cohort date derive from verified roles and frozen author
  import {mock} from 'bun:test'
  import assert from 'node:assert/strict'
  let actor={id:'owner',role:'STUDENT',status:'ACTIVE',email:'qa@example.invalid',emailVerifiedAt:new Date()}
- let active=false,approved=true,ambiguous=false,changed=false,graduated=true,multiApplications=false,overrideStatus=null,noRecords=false,dbDown=false,reads=[]
+ let active=false,approved=true,ambiguous=false,changed=false,graduated=true,multiApplications=false,overrideStatus=null,noRecords=false,dbDown=false,reads=[],overrideAppStatus=null
  const res={userId:'owner',programId:'b',activatedAt:null,releasedAt:null,
    plan:{revision:2,status:'APPROVED',teachingMode:'HUMAN',program:{active:true},supervisor:{role:'SUPERVISOR',status:'ACTIVE'}},
    cohort:{programId:'b',planRevision:2,status:'SCHEDULE_APPROVED',scheduledStartAt:new Date('2027-01-15T11:00:00Z'),activatedAt:null}}
@@ -15,7 +15,7 @@ test('account state and cohort date derive from verified roles and frozen author
      reads.push(['admission',q.select]);if(noRecords)return [];assert.equal(q.where.userId,'owner');if(q.where.email)assert.equal(q.where.email,'qa@example.invalid')
      if(q.where.programId==='b'){
        assert.equal(q.where.programId,'b')
-       const app={id:'ab',programId:'b',program:'QA B',status:'AWAITING_TUITION',studyModeChoice:'HUMAN_LECTURER',learningWaitingRegistration:{...res,cohort:{...res.cohort,planRevision:approved?2:3}}}
+       const app={id:'ab',programId:'b',program:'QA B',status:overrideAppStatus??'AWAITING_TUITION',studyModeChoice:'HUMAN_LECTURER',learningWaitingRegistration:{...res,cohort:{...res.cohort,planRevision:approved?2:3}}}
        return multiApplications?[app,{...app,id:'ab2',status:'REJECTED',learningWaitingRegistration:null}]:ambiguous?[app,{...app,id:'ab2'}]:[app]
      }
      return q.where.learningWaitingRegistration===null?[]:[{id:'ab',programId:'b',program:'QA B',status:'AWAITING_TUITION',studyModeChoice:'HUMAN_LECTURER',learningWaitingRegistration:res}]
@@ -71,6 +71,8 @@ test('account state and cohort date derive from verified roles and frozen author
  assert.match(mixedApps[1].value,/طلب التحاق: بانتظار إطلاق الدفعة/)
  assert.match(mixedApps[1].value,/طلب التحاق: طلب مرفوض/)
  multiApplications=false
+ overrideAppStatus='DOCUMENTS_NEED_REPLACEMENT';const replacement=await readBoundCampusAccount(b,context,'study_state');assert.match(replacement[1].value,/مطلوب استبدال مستندات/);assert.doesNotMatch(replacement[1].value,/قيد المعالجة/)
+ overrideAppStatus='CERTIFIED';const certified=await readBoundCampusAccount(b,context,'study_state');assert.match(certified[1].value,/تم إصدار الشهادة/);assert.match(certified[1].value,/حالة الطلب لا حالة التسجيل الدراسي/);overrideAppStatus=null
  dbDown=true;assert.equal((await readBoundCampusAccount(account,context))[0].outcome,'unavailable');dbDown=false
  noRecords=true
  const emptyAccount={...account,enrollmentIds:[],enrollmentPairs:[],admissionIds:[]}

@@ -12,19 +12,26 @@ const transcriptAdmissionSelect={id:true,reference:true,fullName:true,country:tr
  * without the FK keep the owner + programme rule; when several admissions
  * match and exactly one approved admission cannot be identified, the binding
  * is declared ambiguous instead of silently taking the newest application. */
+function transcriptAdmissionQuery(user:Parameters<typeof studentAdmissionOwnershipWhere>[0],programId:string,admissionId?:string|null){
+  return {where:{...studentAdmissionOwnershipWhere(user),programId,status:{not:'REJECTED'},...(admissionId?{id:admissionId}:{})},orderBy:{createdAt:'desc' as const}}
+}
+function bindTranscriptAdmission<T extends {approvedAt?:Date|string|null}>(admissions:readonly T[],admissionId?:string|null){
+  if(admissionId)return admissions.length===1?{admission:admissions[0],ambiguous:false}:{admission:null,ambiguous:true}
+  return selectTranscriptAdmission(admissions)
+}
 export async function readTranscriptProgramAdmission(
   user:Parameters<typeof studentAdmissionOwnershipWhere>[0],programId:string,admissionId?:string|null,
 ) {
-  const admissions=await db.admissionApplication.findMany({
-    where:{...studentAdmissionOwnershipWhere(user),programId,status:{not:'REJECTED'},
-      ...(admissionId?{id:admissionId}:{})},
-    orderBy:{createdAt:'desc'},
-    select:transcriptAdmissionSelect,
-  })
-  if(admissionId)return admissions.length===1
-    ? {admission:admissions[0],ambiguous:false}
-    : {admission:null,ambiguous:true}
-  return selectTranscriptAdmission(admissions)
+  const admissions=await db.admissionApplication.findMany({...transcriptAdmissionQuery(user,programId,admissionId),select:transcriptAdmissionSelect})
+  return bindTranscriptAdmission(admissions,admissionId)
+}
+/** Grade-only projection shares the identical owned admission resolver;
+ * header names, references, country, supervisor and deadlines never load. */
+export async function readTranscriptGradeAdmission(
+  user:Parameters<typeof studentAdmissionOwnershipWhere>[0],programId:string,admissionId?:string|null,
+){
+  const admissions=await db.admissionApplication.findMany({...transcriptAdmissionQuery(user,programId,admissionId),select:{id:true,approvedAt:true}})
+  return bindTranscriptAdmission(admissions,admissionId)
 }
 
 /** In a multi-programme transcript there is no single programme reference

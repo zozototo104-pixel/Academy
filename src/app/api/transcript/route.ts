@@ -4,11 +4,11 @@ import { db } from '@/lib/db'
 import { visibleStudyBooks } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
 import { academicProfileFromRules } from '@/lib/program-tracks'
-import { calculateFinalGrade, rawProgramAttemptScore } from '@/lib/final-grade'
+import { rawProgramAttemptScore } from '@/lib/final-grade'
 import { isVerifiedStudent } from '@/lib/student-record-ownership'
 import { parseTranscriptScope } from '@/lib/program-scope'
-import { buildTranscriptRows, publicGradebook, summarizeTranscriptRows, transcriptGradebookPlan, transcriptScopeOutcome, type TranscriptRow } from '@/lib/transcript-record'
-import { transcriptGrade } from '@/lib/transcript-grade'
+import { buildTranscriptRows, publicGradebook, summarizeTranscriptRows, transcriptScopeOutcome, type TranscriptRow } from '@/lib/transcript-record'
+import { readOfficialTranscriptGrade } from '@/lib/transcript-grade-source'
 import { readTranscriptAdmissionsForEnrollments } from '@/lib/transcript-source'
 
 /**
@@ -112,16 +112,7 @@ export async function GET(request?:NextRequest) {
 
       let completedUnits = 0
       try { completedUnits = JSON.parse(en.completedUnits || '[]').length } catch (error) { console.warn('Failed to parse transcript completed units JSON.', error) }
-      const gradebookPlan = transcriptGradebookPlan({
-        ambiguous: ambiguousByEnrollment.get(en.id) ?? false,
-        admissionId: programAdmission?.id,
-      })
-      // Ambiguous admission: never run the calculator with a widened
-      // admissionId=null; the grade presents as unavailable instead.
-      const finalGrade = gradebookPlan.kind === 'blocked' ? null
-        : await calculateFinalGrade({ userId: user.id, programId: en.programId, admissionId: gradebookPlan.admissionId }).catch((error) => { console.warn('Failed to calculate transcript final grade.', error); return null })
-
-      const displayedGrade=transcriptGrade(en.status,en.finalScore,finalGrade)
+      const {displayedGrade,finalGrade,gradeUnavailableReason}=await readOfficialTranscriptGrade(user.id,en,{id:programAdmission?.id,ambiguous:ambiguousByEnrollment.get(en.id)??false})
       programs.push({
         enrollmentId: en.id,
         programId: en.programId,
@@ -143,8 +134,7 @@ export async function GET(request?:NextRequest) {
         status: en.status,
         finalScore: displayedGrade.score,
         gradeStatus: displayedGrade.status,
-        gradeUnavailableReason: gradebookPlan.kind === 'blocked' && displayedGrade.status === 'unavailable'
-          ? gradebookPlan.reason : null,
+        gradeUnavailableReason,
         gradebook: publicGradebook(displayedGrade.status, finalGrade),
         certificateNo: en.certificateNo,
         enrolledAt: enrollmentAcademicStart(en),

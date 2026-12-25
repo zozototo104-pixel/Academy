@@ -115,7 +115,7 @@ async function readAccountSnapshot(scope?:CampusBoundScope,focus?:CampusAccountC
        if(applicant&&state==='waiting')applicant.state='waiting'
        continue
      }
-     programs.push({id:app.programId,title:app.program,state,recordKind:'application',
+     programs.push({id:app.programId,title:app.program,state,phase:app.status,recordKind:'application',
        studyMode:parseStudentStudyMode(app.studyModeChoice),applicantOnly:true})
    }
    const currentBinding={...binding,enrolled:enrollments.map(e=>({enrollmentId:e.id,programId:e.programId})),admissions:admissions.map(a=>({admissionId:a.id,programId:a.programId}))}
@@ -127,7 +127,8 @@ async function readAccountSnapshot(scope?:CampusBoundScope,focus?:CampusAccountC
    })
    if(!programs.length)return {status:'allowed',context,binding:currentBinding,facts:[...out,fact('لا يظهر برنامج مرتبط بحسابك في النطاق المطلوب.')]}
    const phases:Record<string,string>={THESIS:'في مرحلة إعداد بحث التخرج',SUPERVISOR_ASSIGNED:'تم تعيين المشرف وبانتظار تفعيل الدراسة',COMPLETED:'التسجيل مكتمل دون شهادة صادرة مرتبطة به'}
-   const describe=(p:typeof programs[number],includeWaitingNote:boolean)=>(p.state==='active'&&p.phase&&phases[p.phase]?phases[p.phase]:p.state?states[p.state]:'حالة التسجيل غير معروفة من السجل')+
+   const applicationPhases:Record<string,string>={DOCUMENTS_NEED_REPLACEMENT:'مطلوب استبدال مستندات في طلب الالتحاق؛ راجع مكتب القبول لمعرفة المستندات المطلوبة',CERTIFIED:'حالة طلب الالتحاق: تم إصدار الشهادة؛ هذه حالة الطلب لا حالة التسجيل الدراسي'}
+   const describe=(p:typeof programs[number],includeWaitingNote:boolean)=>(p.recordKind==='application'&&p.phase&&applicationPhases[p.phase]&&p.state!=='waiting'?applicationPhases[p.phase]:p.state==='active'&&p.phase&&phases[p.phase]?phases[p.phase]:p.state?states[p.state]:'حالة التسجيل غير معروفة من السجل')+
      (p.studyMode==='HUMAN_LECTURER'?'؛ دراسة بمحاضر بشري':p.studyMode==='AI_SELF_STUDY'?'؛ دراسة ذاتية بالذكاء الاصطناعي':'')+
      (includeWaitingNote&&p.state==='waiting'&&p.applicantOnly?'؛ لم يبدأ التسجيل الدراسي؛ لا تُحتسب فترة الانتظار قبل التفعيل من مدة الدراسة.':'')
    const includeWaitingNote=focus!=='study_state'

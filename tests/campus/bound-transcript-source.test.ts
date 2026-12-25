@@ -11,10 +11,10 @@ test('bound transcript uses exact programme and enrollment, rejects replaced rec
    return rows.filter(row=>!where.programId||row.programId===where.programId)
  }}}}))
  mock.module('next/server',()=>({NextRequest:class extends Request{get nextUrl(){return new URL(this.url)}},NextResponse:Response}))
- mock.module('@/app/api/transcript/route',()=>({GET:async request=>{
-   reads++;assert.equal(request.nextUrl.searchParams.get('programId'),'b');assert.equal(request.nextUrl.searchParams.get('enrollmentId'),'en-b')
+ mock.module('@/lib/transcript-focused-source',()=>({readTranscriptFocusedRecord:async(user,programId,enrollmentId)=>{
+   reads++;assert.equal(user.id,'owner');assert.equal(programId,'b');assert.equal(enrollmentId,'en-b')
    if(replace)rows=[{id:'new-b',programId:'b'}]
-   return Response.json({programs:[{programId:'b',enrollmentId:wrong?'new-b':'en-b',title:'QA B',status:'COMPLETED',gradeStatus:'historical',finalScore:grade}]})
+   return {status:'ok',record:{programId:'b',enrollmentId:wrong?'new-b':'en-b',title:'QA B',status:'COMPLETED',gradeStatus:'historical',finalScore:grade}}
  }}))
  const {readBoundAcademicRecord,verifyBoundAcademicRecordScope,verifyBoundAcademicRecordRead}=await import('./src/lib/campus-academic-record-reader')
  const scope={kind:'programme',actorId:'owner',role:'STUDENT',programId:'b',enrollmentIds:['en-b'],enrollmentPairs:[{enrollmentId:'en-b',programId:'b'}],admissionIds:[]}

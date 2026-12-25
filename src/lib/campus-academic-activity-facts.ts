@@ -38,11 +38,12 @@ export function academicTranscriptToFacts(
   if(!Array.isArray(data?.programs))return [fact('تعذّرت قراءة السجل الأكاديمي الآن.','unavailable')]
   const programs=data.programs.filter(p=>!programId||p.programId===programId)
   if(!programs.length)return [fact('لا يظهر تسجيل في السجل الأكاديمي لهذا النطاق.','empty')]
-  const label:Record<string,string>={ACTIVE:'نشط',COMPLETED:'مكتمل',EXPIRED:'منتهٍ',SUSPENDED:'موقوف'}
+  const label:Record<string,string>={ACTIVE:'نشط',COMPLETED:'مكتمل',EXPIRED:'منتهٍ',SUSPENDED:'موقوف',WAITING_HUMAN_COHORT:'بانتظار إطلاق الدفعة البشرية',CERTIFIED:'تسجيل مكتمل (خريج)'}
   return [...programs.slice(0,8).flatMap(p=>{
     if(focus==='status'){
       return [fact('السجل الأكاديمي لبرنامج «'+p.title+'»؛ الحالة '+(label[p.status]??'حالة مسجلة')+'؛ هذا عرض للسجل، وليس إصدار شهادة أو قرار اعتماد جديد.')]
     }
+    if(p.status==='WAITING_HUMAN_COHORT')return [fact('السجل الأكاديمي لبرنامج «'+p.title+'»؛ بانتظار إطلاق الدفعة البشرية، لم تبدأ الدراسة ولا توجد درجة نهائية بعد.')]
     const grade=transcriptGradeFromRecord(p)
     if(focus==='grade'){
       if(grade.status==='unavailable')return [fact('تعذّر التحقق من الدرجة النهائية لبرنامج «'+p.title+'» من المصدر الرسمي.','unavailable')]
