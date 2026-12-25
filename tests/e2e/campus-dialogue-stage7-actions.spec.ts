@@ -3,7 +3,11 @@ import { PrismaClient } from '@prisma/client'
 import { createHash, randomBytes } from 'node:crypto'
 
 const dbUrl = process.env.FLEXIBLE_LEARNING_TEST_DB || process.env.DATABASE_URL || ''
-const isLoopbackDb = /^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/flexible_ci(?:\?.*)?$/.test(dbUrl)
+const allowedFixtureDatabase = process.env.BROWSER_JOURNEY_LOCAL === '1' ? ['academy_audit_browser', 'flexible_ci'] : ['flexible_ci']
+const parsedDbUrl = (() => { try { return new URL(dbUrl) } catch { return null } })()
+const dbName = parsedDbUrl?.pathname.slice(1) || ''
+const isLoopbackDb = parsedDbUrl?.protocol === 'postgresql:' && parsedDbUrl.hostname === '127.0.0.1' &&
+  parsedDbUrl.port === '5432' && !parsedDbUrl.search && !parsedDbUrl.hash && allowedFixtureDatabase.includes(dbName)
 const prisma = new PrismaClient({
   datasources: { db: { url: isLoopbackDb ? dbUrl : 'postgresql://unused@127.0.0.1:1/flexible_ci' } },
 })
@@ -47,11 +51,7 @@ let s1EnrollmentBId = ''
 let s1EnrollmentAId = ''
 let verified = false
 
-test.use({
-  launchOptions: {
-    executablePath: '/usr/bin/google-chrome',
-  },
-})
+test.use({ ignoreHTTPSErrors: true }) // Only loopback fixtures pass beforeAll below.
 
 function assertLoopback(baseURL: string | undefined) {
   if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL)) {
@@ -62,10 +62,10 @@ function assertLoopback(baseURL: string | undefined) {
 test.beforeAll(async ({ baseURL }) => {
   assertLoopback(baseURL)
   if (!isLoopbackDb) {
-    throw new Error('Stage 7 browser E2E requires loopback postgresql://...@127.0.0.1:5432/flexible_ci')
+    throw new Error('Stage 7 browser E2E requires an allowlisted loopback fixture database')
   }
   const [row] = await prisma.$queryRaw<{ name: string }[]>`SELECT current_database() AS name`
-  if (row?.name !== 'flexible_ci') throw new Error('Expected flexible_ci database')
+  if (row?.name !== dbName) throw new Error('Expected the selected disposable fixture database')
   verified = true
 
   await prisma.user.createMany({ data: [student1, student2] })

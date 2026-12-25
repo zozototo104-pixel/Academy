@@ -9,7 +9,8 @@ test('composer sends masked facts only and returns one AI answer', () => {
     let sent=''
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
-      sent=JSON.stringify(opts)
+      const { deadlineMs: _deadlineMs, ...request } = opts
+      sent=JSON.stringify(request)
       const facts=opts.history[0].text
       const tokens=[...facts.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
       return 'ما في منح مفتوحة حاليًا. فاتورتك '+tokens.join(' و')+'، وأول خطوة تراجع مكتب المالية.'
