@@ -11,6 +11,7 @@ import {
 import { UrgentMessageAlert } from '@/components/aact/UrgentMessageAlert'
 import AccountEmailDialog from '@/components/aact/AccountEmailDialog'
 import { useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
 import { Bell, Bot, ChevronDown, ChevronUp, ShieldCheck, Users2, Send, Loader2, X, ExternalLink, MessageCircle, UserRound, Mail, Globe2 } from 'lucide-react'
 
 type ShellOfficialContact = {
@@ -1258,6 +1259,7 @@ export function Footer() {
             <li><button className="hover:text-[#c9a227]" onClick={() => window.location.assign('/representatives')}>ممثلو الأكاديمية في الدول</button></li>
             <li><button className="hover:text-[#c9a227]" onClick={() => navigate('verify')}>التحقق من صحة الشهادات</button></li>
             <li><button className="hover:text-[#c9a227]" onClick={() => navigate('contact')}>تواصل معنا</button></li>
+            <li><Link href="/zoom" className="hover:text-[#c9a227]">دليل استخدام Zoom</Link></li>
             <li><button className="hover:text-[#c9a227]" onClick={() => navigate('auth')}>التسجيل في الأكاديمية</button></li>
           </ul>
         </div>
