@@ -21,6 +21,9 @@ export const CAMPUS_OFFICIAL_ACTION_KINDS = [
   'open_payments',
   'open_exams',
   'open_appeals',
+  'open_reopen_exam_appeal',
+  'open_reopen_assignment_appeal',
+  'open_extension_request',
   'open_assignments',
   'open_units',
   'open_lectures',
@@ -73,6 +76,9 @@ const studentAccountOrProgrammeActions = new Set<CampusOfficialActionKind>([
 const studentProgrammeOnlyActions = new Set<CampusOfficialActionKind>([
   'open_exams',
   'open_appeals',
+  'open_reopen_exam_appeal',
+  'open_reopen_assignment_appeal',
+  'open_extension_request',
   'open_assignments',
   'open_units',
   'open_lectures',
@@ -163,7 +169,10 @@ const actionLabels: Readonly<Record<CampusOfficialActionKind, string>> = {
   open_certificate_verify: 'فتح التحقق من الشهادات داخل المقر',
   open_payments: 'فتح المالية والمدفوعات داخل المقر',
   open_exams: 'فتح امتحانات البرنامج داخل المقر',
-  open_appeals: 'فتح الالتماسات والمراجعات داخل المقر',
+  open_appeals: 'فتح اعتراضات الدرجات داخل المقر',
+  open_reopen_exam_appeal: 'فتح التماس إعادة فتح الامتحان داخل المقر',
+  open_reopen_assignment_appeal: 'فتح التماس إعادة فتح الواجب داخل المقر',
+  open_extension_request: 'فتح طلب تمديد المهلة داخل المقر',
   open_assignments: 'فتح واجبات البرنامج داخل المقر',
   open_units: 'فتح وحدات البرنامج داخل المقر',
   open_lectures: 'فتح محاضرات البرنامج داخل المقر',
@@ -350,8 +359,10 @@ export function resolveCampusOfficialAction(
         }
         if (scope.admissionIds.length === 1) {
           href = '/dashboard?tab=payments&plan=' + encodeURIComponent(scope.admissionIds[0])
-        } else if (scope.enrollmentIds.length >= 1) {
+        } else if (scope.enrollmentIds.length === 1 && context.programs.length <= 1) {
           href = '/dashboard?tab=payments'
+        } else if (scope.enrollmentIds.length >= 1) {
+          return { status: 'clarify', message: 'لا تظهر خطة رسوم مستقلة مربوطة بطلب قبول لهذا البرنامج؛ حدّد الطلب أو افتح المالية العامة لحسابك.' }
         } else {
           return { status: 'denied', message: 'لا يظهر سجل مالي مرتبط بهذا البرنامج في حسابك.' }
         }
@@ -359,18 +370,11 @@ export function resolveCampusOfficialAction(
         href = '/dashboard?tab=payments'
       }
       break
-    case 'open_exams': {
-      if (!scope.programId || scope.enrollmentIds.length !== 1) {
-        return { status: scope.enrollmentIds.length > 1 ? 'clarify' : 'denied', message: scope.enrollmentIds.length > 1 ? 'يظهر أكثر من تسجيل لهذا البرنامج؛ حدّد التسجيل المقصود قبل فتح الامتحانات.' : 'لا يظهر تسجيل نشط متاح للامتحانات في هذا البرنامج.' }
-      }
-      const prog = context.programs.find(p => p.id === scope.programId)
-      if (!prog || prog.state !== 'active') {
-        return { status: 'denied', message: 'فتح امتحانات البرنامج متاح فقط للتسجيل النشط حاليًا.' }
-      }
-      href = '/dashboard/program/' + encodeURIComponent(scope.programId) + '?section=exams'
-      break
-    }
+    case 'open_exams':
     case 'open_appeals':
+    case 'open_reopen_exam_appeal':
+    case 'open_reopen_assignment_appeal':
+    case 'open_extension_request':
     case 'open_assignments':
     case 'open_units':
     case 'open_lectures':
@@ -379,8 +383,36 @@ export function resolveCampusOfficialAction(
       if (!scope.programId || !scope.enrollmentIds.length) {
         return { status: 'denied', message: 'لا يظهر تسجيل مملوك لهذا البرنامج في جلستك الحالية.' }
       }
+      if (scope.enrollmentIds.length > 1) {
+        return { status: 'clarify', message: 'يظهر أكثر من تسجيل لهذا البرنامج؛ حدّد التسجيل المقصود قبل فتح الخدمة.' }
+      }
+      const prog = context.programs.find(p => p.id === scope.programId)
+      if (!prog || prog.applicantOnly || ['waiting', 'unpaid', 'pending', 'rejected'].includes(prog.state ?? '')) {
+        return { status: 'denied', message: 'هذه الخدمة متاحة فقط للتسجيل المفعّل، وليست متاحة لبرنامج في حالة انتظار أو قبل السداد.' }
+      }
+      if (
+        ['open_exams', 'open_reopen_exam_appeal', 'open_assignments', 'open_reopen_assignment_appeal', 'open_lectures', 'open_supervision', 'open_thesis'].includes(action.kind) &&
+        prog.state !== 'active'
+      ) {
+        return { status: 'denied', message: 'فتح هذه الخدمة متاح فقط للتسجيل النشط حاليًا.' }
+      }
+      if (action.kind === 'open_extension_request' && prog.state !== 'active' && prog.state !== 'EXPIRED') {
+        return { status: 'denied', message: 'طلب تمديد المهلة غير متاح لحالة التسجيل الحالية.' }
+      }
+      if (
+        (action.kind === 'open_appeals' || action.kind === 'open_units') &&
+        prog.state !== 'active' &&
+        prog.state !== 'EXPIRED' &&
+        prog.state !== 'GRADUATED'
+      ) {
+        return { status: 'denied', message: 'هذه الخدمة غير متاحة لحالة التسجيل الحالية.' }
+      }
       const queryMap = {
+        open_exams: 'section=exams',
         open_appeals: 'section=appeals',
+        open_reopen_exam_appeal: 'section=exams',
+        open_reopen_assignment_appeal: 'section=assignments',
+        open_extension_request: 'section=schedule',
         open_assignments: 'section=assignments',
         open_units: 'section=units',
         open_lectures: 'tab=lectures',
@@ -402,9 +434,21 @@ export function resolveCampusOfficialAction(
       href = '/dashboard?tab=researcher'
       break
     case 'open_transcript':
-      href = scope.programId
-        ? '/dashboard?tab=transcript&programId=' + encodeURIComponent(scope.programId)
-        : '/dashboard?tab=transcript'
+      if (scope.kind === 'programme') {
+        if (scope.enrollmentIds.length > 1) {
+          return { status: 'clarify', message: 'يظهر أكثر من تسجيل لهذا البرنامج؛ حدّد التسجيل المقصود قبل فتح السجل الأكاديمي.' }
+        }
+        if (scope.enrollmentIds.length !== 1 || !scope.programId) {
+          return { status: 'denied', message: 'لا يظهر تسجيل مملوك لهذا البرنامج في جلستك الحالية.' }
+        }
+        href =
+          '/dashboard?tab=transcript&programId=' +
+          encodeURIComponent(scope.programId) +
+          '&enrollmentId=' +
+          encodeURIComponent(scope.enrollmentIds[0])
+      } else {
+        href = '/dashboard?tab=transcript'
+      }
       break
     case 'open_director':
       if (scope.role === 'SUPERVISOR' && context.supervisorDirectorAccess !== true) {

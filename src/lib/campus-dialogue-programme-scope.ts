@@ -1,5 +1,6 @@
 import { campusProgramReferences } from './campus-program-targets'
 import type { CampusReadBinding } from './campus-read-binding'
+import { isCampusReferenceOnly } from './campus-request-plan'
 
 export type CampusProgrammeRef = 'selected' | 'named' | 'prior' | 'only'
 export type CampusProgrammeFilterRef = 'none' | 'selected' | 'named' | 'prior'
@@ -21,6 +22,23 @@ export const isCampusProgrammeRef = (value: unknown): value is CampusProgrammeRe
 
 export const isCampusProgrammeFilterRef = (value: unknown): value is CampusProgrammeFilterRef =>
   typeof value === 'string' && (filterRefs as readonly string[]).includes(value)
+
+function isShortAmountOrContextFollowUp(text: string): boolean {
+  if (isCampusReferenceOnly(text)) return true
+  const normAr = text
+    .normalize('NFKC')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/[ً-ْـٰ]/g, '')
+    .replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (/^(?:و?طيب\s+)?(?:و?كم|و?قديش|و?كام|و?بكم)(?:\s+(?:المبلغ|الفاتوره|الرسوم|الباقي|المتبقي|علي|عليا|المدفوع))?[ ؟?!.]*$/u.test(normAr)) {
+    return true
+  }
+  return /^(?:ok|okay|so|and|well)?\s*,?\s*(?:how\s+much|what\s+about\s+(?:the\s+)?(?:amount|fee|fees|invoice|balance))\s*\??$/i.test(
+    text.normalize('NFKC').trim(),
+  )
+}
 
 function exactResolvedIds(references: ReturnType<typeof campusProgramReferences>): string[] {
   return references.length && references.every(r => r.kind === 'resolved' && r.targets.length === 1)
@@ -57,7 +75,11 @@ export function resolveCampusStudentProgrammeScope(
   const currentIds = exactResolvedIds(current)
   const priorIds = exactResolvedIds(prior)
   if (current.length && currentIds.length !== 1) return { kind: 'clarify' }
-  if (scope === 'account') return programmeRef || current.length ? { kind: 'clarify' } : { kind: 'account' }
+  if (scope === 'account') {
+    if (programmeRef || current.length) return { kind: 'clarify' }
+    if (prior.length && isShortAmountOrContextFollowUp(currentText)) return { kind: 'clarify' }
+    return { kind: 'account' }
+  }
   let programId: string | undefined
   switch (programmeRef) {
     case 'named':

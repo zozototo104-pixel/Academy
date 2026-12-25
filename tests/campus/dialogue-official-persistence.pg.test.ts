@@ -45,7 +45,15 @@ const multiStudent: TestActor = {
   email: tag + '-multi@example.test',
   emailVerifiedAt: new Date(),
 }
-const actors = [singleStudent.id, multiStudent.id]
+const stage7Student: TestActor = {
+  id: tag + '-student-stage7',
+  name: 'Stage7 Student QA',
+  role: 'STUDENT',
+  status: 'ACTIVE',
+  email: tag + '-stage7@example.test',
+  emailVerifiedAt: new Date(),
+}
+const actors = [singleStudent.id, multiStudent.id, stage7Student.id]
 const session = new AsyncLocalStorage<TestActor>()
 const modelPlan = new AsyncLocalStorage<(opts: { system: string; history: { role: string; text: string }[] }) => string>()
 
@@ -78,10 +86,22 @@ mock.module('@/lib/text-ai', () => ({
 
 const talkRoute = await import('../../src/app/api/campus/talk/route')
 const reopenRoute = await import('../../src/app/api/reopen-appeals/route')
+const unitExamAppealRoute = await import('../../src/app/api/unit-exam/appeal/route')
+const extensionRoute = await import('../../src/app/api/student/extension-requests/route')
+const { readCampusFinanceFacts } = await import('../../src/lib/campus-finance-facts')
+const { financeFactsToTypedFacts, libraryToTypedFacts } = await import('../../src/lib/campus-agent')
+const { readBoundCampusAccount, verifyCampusAccountScope } = await import('../../src/lib/campus-account-status')
+const { readBoundAcademicRecord } = await import('../../src/lib/campus-academic-record-reader')
+const { readCampusLibraryFacts } = await import('../../src/lib/campus-library-facts')
+const { getAdmissionTuitionPlan } = await import('../../src/lib/tuition-installments')
 
 let verified = false
 let enrollment1Id = ''
 let admissionSingleId = ''
+let stage7EnrollmentId = ''
+let stage7AdmAppOnlyId = ''
+let stage7AdmTuitionId = ''
+let stage7GradedAttemptId = ''
 
 beforeAll(async () => {
   if (!opt) return
@@ -90,12 +110,12 @@ beforeAll(async () => {
   verified = true
 
   await db.user.createMany({
-    data: [singleStudent, multiStudent].map(u => ({ ...u, password: 'fixture-never-login' })),
+    data: [singleStudent, multiStudent, stage7Student].map(u => ({ ...u, password: 'fixture-never-login' })),
   })
   await db.program.createMany({
     data: [
-      { id: p1, slug: p1, titleAr: 'برنامج التدريب الإداري', category: 'DIPLOMA', description: 'Synthetic PG proof P1', active: true, registrationStatus: 'OPEN' },
-      { id: p2, slug: p2, titleAr: 'برنامج القيادة الحديثة', category: 'MASTERS', description: 'Synthetic PG proof P2', active: true, registrationStatus: 'OPEN' },
+      { id: p1, slug: p1, titleAr: 'برنامج التدريب الإداري', category: 'DIPLOMA', description: 'Synthetic PG proof P1', active: true, registrationStatus: 'OPEN', price: 600 },
+      { id: p2, slug: p2, titleAr: 'برنامج القيادة الحديثة', category: 'MASTERS', description: 'Synthetic PG proof P2', active: true, registrationStatus: 'OPEN', price: 800 },
     ],
   })
   const enr = await db.enrollment.create({
@@ -230,17 +250,122 @@ beforeAll(async () => {
       },
     ],
   })
+
+  // Seed Stage 7 student: active enrollment on P1 (with graded attempt), waiting human cohort on P2,
+  // APPLICATION_FEE-only admission on P2, TUITION_INSTALLMENT + ACCREDITATION_FEE on P1
+  const s7Enr = await db.enrollment.create({
+    data: {
+      userId: stage7Student.id,
+      programId: p1,
+      status: 'ACTIVE',
+      studyMode: 'AI_SELF_STUDY',
+      academicStartedAt: new Date(Date.now() - 86_400_000),
+      finalScore: 87,
+    },
+  })
+  stage7EnrollmentId = s7Enr.id
+  await db.enrollmentSemesterState.create({
+    data: {
+      enrollmentId: s7Enr.id,
+      semester: 1,
+      status: 'OPEN',
+      openedAt: new Date(Date.now() - 86_400_000),
+      submissionDeadline: new Date(Date.now() + 7 * 86_400_000),
+    },
+  })
+  const s7Graded = await db.examAttempt.create({
+    data: {
+      userId: stage7Student.id,
+      examId: e1,
+      status: 'GRADED',
+      score: 74,
+      submittedAt: new Date(),
+    },
+  })
+  stage7GradedAttemptId = s7Graded.id
+  const s7AdmP1 = await db.admissionApplication.create({
+    data: {
+      userId: stage7Student.id,
+      reference: tag + '-S7-P1',
+      fullName: stage7Student.name,
+      email: stage7Student.email,
+      phone: '0590000003',
+      country: 'PS',
+      education: 'BACHELOR',
+      program: 'برنامج التدريب الإداري',
+      programId: p1,
+      studyModeChoice: 'AI_SELF_STUDY',
+      status: 'APPROVED',
+    },
+  })
+  stage7AdmTuitionId = s7AdmP1.id
+  const s7AdmP2 = await db.admissionApplication.create({
+    data: {
+      userId: stage7Student.id,
+      reference: tag + '-S7-P2',
+      fullName: stage7Student.name,
+      email: stage7Student.email,
+      phone: '0590000003',
+      country: 'PS',
+      education: 'BACHELOR',
+      program: 'برنامج القيادة الحديثة',
+      programId: p2,
+      studyModeChoice: 'HUMAN_LECTURER',
+      status: 'AWAITING_TUITION',
+    },
+  })
+  stage7AdmAppOnlyId = s7AdmP2.id
+  await db.payment.createMany({
+    data: [
+      {
+        userId: stage7Student.id,
+        admissionId: s7AdmP1.id,
+        enrollmentId: s7Enr.id,
+        invoiceNo: tag + '-S7-INST',
+        purpose: 'TUITION_INSTALLMENT',
+        description: 'Installment 1',
+        amount: 200,
+        amountCents: 20000,
+        currency: 'USD',
+        status: 'UNPAID',
+      },
+      {
+        userId: stage7Student.id,
+        admissionId: s7AdmP1.id,
+        invoiceNo: tag + '-S7-ACCFEE',
+        purpose: 'ACCREDITATION_FEE',
+        description: 'Accreditation application fee',
+        amount: 100,
+        amountCents: 10000,
+        currency: 'USD',
+        status: 'PAID',
+      },
+      {
+        userId: stage7Student.id,
+        admissionId: s7AdmP2.id,
+        invoiceNo: tag + '-S7-APPONLY',
+        purpose: 'APPLICATION_FEE',
+        description: 'Application fee P2',
+        amount: 50,
+        amountCents: 5000,
+        currency: 'USD',
+        status: 'PAID',
+      },
+    ],
+  })
 })
 
 afterAll(async () => {
   if (verified) {
+    await db.programExtensionRequest.deleteMany({ where: { userId: { in: actors } } })
     await db.examAttempt.deleteMany({ where: { userId: { in: actors } } })
     await db.reopenAppeal.deleteMany({ where: { userId: { in: actors } } })
+    await db.auditLog.deleteMany({ where: { actorId: { in: actors } } }).catch(() => null)
     await db.notificationOutbox.deleteMany({ where: { idempotencyKey: { contains: tag } } }).catch(() => null)
     await db.notification.deleteMany({ where: { userId: { in: actors } } })
     await db.payment.deleteMany({ where: { userId: { in: actors } } })
     await db.admissionApplication.deleteMany({ where: { userId: { in: actors } } })
-    await db.enrollmentSemesterState.deleteMany({ where: { enrollmentId: enrollment1Id } })
+    await db.enrollmentSemesterState.deleteMany({ where: { enrollmentId: { in: [enrollment1Id, stage7EnrollmentId].filter(Boolean) } } })
     await db.enrollment.deleteMany({ where: { userId: { in: actors } } })
     await db.setting.deleteMany({ where: { key: 'CAMPUS_READ_' + b1 } })
     await db.book.deleteMany({ where: { id: b1 } })
@@ -289,22 +414,70 @@ async function askCampus(actor: TestActor, question: string, decision: Record<st
 
 const needed = opt ? test : test.skip
 
-needed('action request never writes DB; explicit POST /api/reopen-appeals persists and reviews.status reads it back from PostgreSQL', async () => {
-  // 1. Talk action returns confirmation_required with official appeals route and 0 DB writes
-  const actionRes = await askCampus(
-    singleStudent,
-    'افتحلي صفحة الالتماسات',
-    { scope: 'programme', action: { kind: 'open_appeals', programmeRef: 'only' } },
+needed('separated action requests never write DB; official grade appeal, reopen appeal, and extension routes persist and read back cleanly; wrong account is rejected', async () => {
+  // 1. open_appeals targets grade appeals route and never writes DB
+  const gradeAction = await askCampus(
+    stage7Student,
+    'افتحلي اعتراضات الدرجات',
+    { scope: 'programme', action: { kind: 'open_appeals', programmeRef: 'named' } },
     'exams-appeals',
   )
-  expect(actionRes.status).toBe(200)
-  expect(actionRes.body.outcome).toBe('confirmation_required')
-  expect(actionRes.body.parts[0].actions).toEqual([
-    { href: `/dashboard/program/${p1}?section=appeals`, label: 'فتح الالتماسات والمراجعات داخل المقر' },
+  // Using named programme via exact title inside question
+  const gradeActionNamed = await askCampus(
+    stage7Student,
+    'افتحلي اعتراضات الدرجات في برنامج التدريب الإداري',
+    { scope: 'programme', action: { kind: 'open_appeals', programmeRef: 'named' } },
+    'exams-appeals',
+  )
+  expect(gradeAction.status).toBe(200)
+  expect(gradeActionNamed.status).toBe(200)
+  expect(gradeActionNamed.body.outcome, JSON.stringify(gradeActionNamed.body)).toBe('confirmation_required')
+  expect(gradeActionNamed.body.parts[0].actions).toEqual([
+    { href: `/dashboard/program/${p1}?section=appeals`, label: 'فتح اعتراضات الدرجات داخل المقر' },
+  ])
+  expect((await db.examAttempt.findUnique({ where: { id: stage7GradedAttemptId } }))?.appealStatus).toBe('NONE')
+
+  // Wrong account cannot submit grade appeal on stage7Student's graded attempt
+  const wrongGrade = await session.run(singleStudent, () =>
+    unitExamAppealRoute.POST(
+      new NextRequest('http://localhost/api/unit-exam/appeal', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ attemptId: stage7GradedAttemptId, reason: 'Cross-account attempt should fail' }),
+      }),
+    ),
+  )
+  expect(wrongGrade.status).toBe(404)
+  expect((await db.examAttempt.findUnique({ where: { id: stage7GradedAttemptId } }))?.appealStatus).toBe('NONE')
+
+  // Owner submits grade appeal via official route -> persists PENDING
+  const okGrade = await session.run(stage7Student, () =>
+    unitExamAppealRoute.POST(
+      new NextRequest('http://localhost/api/unit-exam/appeal', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ attemptId: stage7GradedAttemptId, reason: 'أرجو مراجعة درجة الامتحان بناءً على الإجابة المسجلة.' }),
+      }),
+    ),
+  )
+  expect(okGrade.status).toBe(200)
+  expect((await db.examAttempt.findUnique({ where: { id: stage7GradedAttemptId } }))?.appealStatus).toBe('PENDING')
+
+  // 2. open_reopen_exam_appeal targets exams route (ReopenAppeal) and never writes DB
+  const reopenAction = await askCampus(
+    singleStudent,
+    'افتحلي التماس إعادة فتح الامتحان',
+    { scope: 'programme', action: { kind: 'open_reopen_exam_appeal', programmeRef: 'only' } },
+    'exams-appeals',
+  )
+  expect(reopenAction.status).toBe(200)
+  expect(reopenAction.body.outcome).toBe('confirmation_required')
+  expect(reopenAction.body.parts[0].actions).toEqual([
+    { href: `/dashboard/program/${p1}?section=exams`, label: 'فتح التماس إعادة فتح الامتحان داخل المقر' },
   ])
   expect(await db.reopenAppeal.count({ where: { userId: singleStudent.id } })).toBe(0)
 
-  // 2. Explicit user POST to the official service route persists the row in PostgreSQL
+  // Explicit user POST to the official reopen route persists the row in PostgreSQL
   const postRes = await session.run(singleStudent, () =>
     reopenRoute.POST(
       new NextRequest('http://localhost/api/reopen-appeals', {
@@ -338,6 +511,134 @@ needed('action request never writes DB; explicit POST /api/reopen-appeals persis
   expect(readRes.status).toBe(200)
   expect(readRes.body.outcome, JSON.stringify(readRes.body)).toBe('answer')
   expect(readRes.body.answer).toMatch(/قيد|معلق|بانتظار/)
+
+  // 4. open_extension_request targets schedule route; wrong account cannot create extension request
+  const extAction = await askCampus(
+    singleStudent,
+    'افتحلي طلب تمديد المهلة',
+    { scope: 'programme', action: { kind: 'open_extension_request', programmeRef: 'only' } },
+    'exams-appeals',
+  )
+  expect(extAction.body.parts[0].actions).toEqual([
+    { href: `/dashboard/program/${p1}?section=schedule`, label: 'فتح طلب تمديد المهلة داخل المقر' },
+  ])
+  const wrongExt = await session.run(stage7Student, () =>
+    extensionRoute.POST(
+      new NextRequest('http://localhost/api/student/extension-requests', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ enrollmentId: enrollment1Id, semester: 1, requestedDays: 7, reason: 'Cross-account extension request should fail' }),
+      }),
+    ),
+  )
+  expect(wrongExt.status).toBe(403)
+  expect(await db.programExtensionRequest.count({ where: { enrollmentId: enrollment1Id } })).toBe(0)
+})
+
+needed('Stage 7 finance PG proof: TUITION_INSTALLMENT, ACCREDITATION_FEE, official programTitle, and APPLICATION_FEE does not block tuition plan', async () => {
+  expect(stage7AdmTuitionId.length).toBeGreaterThan(0)
+  expect(stage7AdmAppOnlyId.length).toBeGreaterThan(0)
+  const fin = await session.run(stage7Student, () => readCampusFinanceFacts())
+  expect(fin.status).toBe('ok')
+  if (fin.status !== 'ok') return
+  const inst = fin.invoices.find(i => i.purpose === 'TUITION_INSTALLMENT')
+  const acc = fin.invoices.find(i => i.purpose === 'ACCREDITATION_FEE')
+  const appOnly = fin.invoices.find(i => i.purpose === 'APPLICATION_FEE')
+  expect(inst?.programTitle).toBe('برنامج التدريب الإداري')
+  expect(acc?.programTitle).toBe('برنامج التدريب الإداري')
+  expect(appOnly?.programTitle).toBe('برنامج القيادة الحديثة')
+
+  const plan = { tools: [{ name: 'finance.invoices' as const }], excluded: [], strictSource: true }
+  const tuitionFacts = financeFactsToTypedFacts(fin, plan, { field: 'current_invoice', purpose: 'tuition' })
+  expect(tuitionFacts).toHaveLength(1)
+  expect(tuitionFacts[0].value).toContain('قسط رسوم دراسية')
+  expect(tuitionFacts[0].value).toContain('برنامج التدريب الإداري')
+  expect(tuitionFacts[0].value).not.toContain(p1)
+
+  const accFacts = financeFactsToTypedFacts(fin, plan, { field: 'invoice_overview', purpose: 'accreditation' })
+  expect(accFacts).toHaveLength(1)
+  expect(accFacts[0].value).toContain('رسوم تقديم الاعتماد')
+  expect(accFacts[0].value).not.toContain(p1)
+
+  // APPLICATION_FEE on P2 must NOT prevent reading P2's tuition plan
+  const p2Plan = await getAdmissionTuitionPlan(stage7AdmAppOnlyId, {
+    email: stage7Student.email,
+    scope: {
+      kind: 'programme',
+      role: 'STUDENT',
+      actorId: stage7Student.id,
+      programId: p2,
+      enrollmentIds: [],
+      enrollmentPairs: [],
+      admissionIds: [stage7AdmAppOnlyId],
+    },
+  })
+  expect(p2Plan?.admissionId).toBe(stage7AdmAppOnlyId)
+
+  const planViaTalk = await askCampus(
+    stage7Student,
+    'دفعت الرسوم في برنامج القيادة الحديثة؟',
+    {
+      scope: 'programme',
+      service: 'finance.invoices',
+      parameters: { field: 'payment_status', purpose: 'tuition', programmeRef: 'named' },
+    },
+    'finance-scholarships',
+  )
+  expect(planViaTalk.status).toBe(200)
+  expect(planViaTalk.body.outcome, JSON.stringify(planViaTalk.body)).toBe('answer')
+  expect(planViaTalk.body.answer).toMatch(/المسدّد أو المعفى|800/)
+})
+
+needed('Stage 7 account.context & transcript focus slicing + stale scope rejection + library explain honesty in PostgreSQL', async () => {
+  const scope = {
+    kind: 'account' as const,
+    role: 'STUDENT',
+    actorId: stage7Student.id,
+    enrollmentIds: [stage7EnrollmentId],
+    enrollmentPairs: [{ enrollmentId: stage7EnrollmentId, programId: p1 }],
+    admissionIds: [stage7AdmTuitionId, stage7AdmAppOnlyId],
+  }
+  const ctx = { role: 'STUDENT' as const, name: stage7Student.name, programs: [], cards: [] }
+  const identity = await session.run(stage7Student, () => readBoundCampusAccount(scope, ctx, 'identity'))
+  const programs = await session.run(stage7Student, () => readBoundCampusAccount(scope, ctx, 'programs'))
+  const studyState = await session.run(stage7Student, () => readBoundCampusAccount(scope, ctx, 'study_state'))
+  const waiting = await session.run(stage7Student, () => readBoundCampusAccount(scope, ctx, 'waiting_duration'))
+  expect(identity).toHaveLength(1)
+  expect(identity[0].value).toContain('نوع الحساب')
+  expect(programs.some(f => f.value.includes('برنامج التدريب الإداري'))).toBe(true)
+  expect(programs.every(f => !f.value.includes('لا تُحتسب'))).toBe(true)
+  expect(studyState.some(f => f.value.includes('دراسة ذاتية'))).toBe(true)
+  expect(waiting.every(f => f.value.includes('انتظار'))).toBe(true)
+  expect(await session.run(stage7Student, () => verifyCampusAccountScope(scope, identity.map(f => f.value), 'identity'))).toBe('allowed')
+  expect(await session.run(singleStudent, () => verifyCampusAccountScope(scope, identity.map(f => f.value), 'identity'))).toBe('denied')
+
+  const p1Scope = {
+    kind: 'programme' as const,
+    role: 'STUDENT',
+    actorId: stage7Student.id,
+    programId: p1,
+    enrollmentIds: [stage7EnrollmentId],
+    enrollmentPairs: [{ enrollmentId: stage7EnrollmentId, programId: p1 }],
+    admissionIds: [stage7AdmTuitionId],
+  }
+  const trStatus = await session.run(stage7Student, () => readBoundAcademicRecord(p1Scope, 'http://localhost', 'status'))
+  const trGrade = await session.run(stage7Student, () => readBoundAcademicRecord(p1Scope, 'http://localhost', 'grade'))
+  expect(trStatus.facts[0].value).toContain('الحالة نشط')
+  expect(trStatus.facts[0].value).not.toContain('الدرجة')
+  expect(trStatus.facts[0].value).not.toContain('قيد الاكتمال')
+  expect(trGrade.facts[0].value).toContain('الدرجة')
+  expect(trGrade.facts[0].value).toContain('قيد الاكتمال')
+  expect(trGrade.facts[0].value).not.toContain('الحالة نشط')
+
+  // Zero-excerpt explain mode never invents an explanation from title alone
+  const libRead = await session.run(stage7Student, () =>
+    readCampusLibraryFacts({ query: 'موضوع غير موجود إطلاقًا في المرجع', kind: 'all', mode: 'explain' }),
+  )
+  const libFacts = libraryToTypedFacts(libRead, { tools: [{ name: 'library.explain' }], excluded: [], strictSource: true })
+  if (libRead.status === 'ok' && !libRead.items.some(i => i.readable && i.excerpts?.length)) {
+    expect(['denied', 'empty']).toContain(libFacts[0].outcome ?? '')
+  }
 })
 
 needed('multi-invoice finance.invoices clarifies on current_invoice, disambiguates by purpose, and overview lists both from PostgreSQL', async () => {

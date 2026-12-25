@@ -1,6 +1,7 @@
 import type {CampusTypedFact} from './campus-agent'
 import type {StudyPlan} from './campus-study-plan'
 import {transcriptGradeFromRecord} from './transcript-grade'
+import type { CampusTranscriptFocus } from './campus-dialogue-academic-parameters'
 
 export function trainingPlanToFacts(
   plan:StudyPlan|null,
@@ -28,14 +29,25 @@ export function trainingPlanToFacts(
     ...missing,...(!rows.length&&!missing.length?[fact('لا تظهر أنشطة متبقية في '+(section==='all'?'القراءة الحالية للخطة':'هذا القسم من الخطة الحالية')+'؛ راجعها داخل قاعة التدريب.')]:[])]
 }
 export type TranscriptSummary={programs?:{programId:string;enrollmentId?:string;title:string;status:string;finalScore?:number|null;gradebook?:{score?:number|null}|null;gradeStatus?:unknown;completedUnits?:number;unitsCount?:number}[]}
-export function academicTranscriptToFacts(data:TranscriptSummary,programId?:string):CampusTypedFact[]{
+export function academicTranscriptToFacts(
+  data:TranscriptSummary,
+  programId?:string,
+  focus:CampusTranscriptFocus='summary',
+):CampusTypedFact[]{
   const fact=(value:string,outcome?:CampusTypedFact['outcome']):CampusTypedFact=>({type:'academic_transcript',source:'official-transcript',tool:{name:'academic-record.transcript'},value,...(outcome?{outcome}:{})})
   if(!Array.isArray(data?.programs))return [fact('تعذّرت قراءة السجل الأكاديمي الآن.','unavailable')]
   const programs=data.programs.filter(p=>!programId||p.programId===programId)
   if(!programs.length)return [fact('لا يظهر تسجيل في السجل الأكاديمي لهذا النطاق.','empty')]
   const label:Record<string,string>={ACTIVE:'نشط',COMPLETED:'مكتمل',EXPIRED:'منتهٍ',SUSPENDED:'موقوف'}
   return [...programs.slice(0,8).flatMap(p=>{
+    if(focus==='status'){
+      return [fact('السجل الأكاديمي لبرنامج «'+p.title+'»؛ الحالة '+(label[p.status]??'حالة مسجلة')+'؛ هذا عرض للسجل، وليس إصدار شهادة أو قرار اعتماد جديد.')]
+    }
     const grade=transcriptGradeFromRecord(p)
+    if(focus==='grade'){
+      if(grade.status==='unavailable')return [fact('تعذّر التحقق من الدرجة النهائية لبرنامج «'+p.title+'» من المصدر الرسمي.','unavailable')]
+      return [fact('الدرجة في السجل الأكاديمي لبرنامج «'+p.title+'»: '+(grade.score!==null?(grade.status==='historical'?'الدرجة التاريخية المسجلة ':'')+grade.score+'٪':'قيد الاكتمال')+'؛ هذا عرض للدرجة في السجل، وليس إصدار شهادة أو قرار اعتماد جديد.')]
+    }
     const header='السجل الأكاديمي لبرنامج «'+p.title+'»؛ الحالة '+(label[p.status]??'حالة مسجلة')+'؛ هذا عرض للسجل، وليس إصدار شهادة أو قرار اعتماد جديد.'
     if(grade.status==='unavailable')return [fact(header),fact('تعذّر التحقق من الدرجة النهائية لهذا البرنامج من المصدر الرسمي.','unavailable')]
     return [fact(header+'؛ '+(grade.score!==null?'الدرجة '+(grade.status==='historical'?'التاريخية المسجلة ':'كما تظهر في السجل ')+grade.score+'٪':'الدرجة قيد الاكتمال'))]

@@ -2,6 +2,7 @@ import type {CampusBoundScope} from './campus-read-binding'
 import type {CampusTypedFact} from './campus-agent'
 import {campusStudentScopeAllows} from './campus-record-scope'
 import {academicTranscriptToFacts,type TranscriptSummary} from './campus-academic-activity-facts'
+import type { CampusTranscriptFocus } from './campus-dialogue-academic-parameters'
 import {getCurrentUser} from './auth'
 import {db} from './db'
 import {NextRequest} from 'next/server'
@@ -23,7 +24,7 @@ export async function verifyBoundAcademicRecordScope(scope:CampusBoundScope):Pro
 }
 /** The same official JSON route as the dashboard; pass BOTH frozen
  * enrollment ID and its current programme, never read a replacement. */
-export async function readBoundAcademicRecord(scope:CampusBoundScope,requestUrl:string):Promise<BoundAcademicRecordRead>{
+export async function readBoundAcademicRecord(scope:CampusBoundScope,requestUrl:string,focus?:CampusTranscriptFocus):Promise<BoundAcademicRecordRead>{
   const fail=(outcome:'denied'|'empty'|'unavailable',value:string):BoundAcademicRecordRead=>({facts:[fact(value,outcome)],actions:[]})
   try{
     const actor=await getCurrentUser()
@@ -41,7 +42,7 @@ export async function readBoundAcademicRecord(scope:CampusBoundScope,requestUrl:
       const data=await res.json() as TranscriptSummary
       if(!Array.isArray(data?.programs)||data.programs.length!==1||data.programs[0].programId!==row.programId||data.programs[0].enrollmentId!==row.id)
         return fail('unavailable','لم يتطابق السجل مع التسجيل المحدد.')
-      const facts=academicTranscriptToFacts(data,row.programId)
+      const facts=academicTranscriptToFacts(data,row.programId,focus)
       const actions=facts.some(f=>!f.outcome||f.outcome==='answer')?[{label:'فتح السجل الأكاديمي · '+data.programs[0].title,
         href:'/dashboard?tab=transcript&programId='+encodeURIComponent(row.programId)+'&enrollmentId='+encodeURIComponent(row.id)}]:[]
       return {facts,actions}

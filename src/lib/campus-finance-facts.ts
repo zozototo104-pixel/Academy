@@ -11,7 +11,7 @@ import { readActiveTuitionInstallmentAppeal } from '@/lib/tuition-installments'
 const MAX_CURRENT = 20
 const MAX_HISTORY = 20
 type FinanceFact = Readonly<{
-  invoiceNo: string; programId: string | null; purpose: string
+  invoiceNo: string; programId: string | null; programTitle: string | null; purpose: string
   paymentStatus: string; proofStatus: 'PENDING' | 'ACCEPTED' | 'REJECTED' | null
   amountCents: number | null; currency: string | null; refundStatus: string | null
 }>
@@ -55,7 +55,8 @@ export async function readCampusFinanceFacts(programId?: string, boundScope?:Cam
         take: limit + 1,
         select: {
           invoiceNo: true, purpose: true, status: true, amount: true, amountCents: true, currency: true, admissionId: true, enrollmentId: true,
-          admission: { select: { programId: true } }, enrollment: { select: { programId: true, admissionId: true } },
+          admission: { select: { programId: true, program: true, programRef: { select: { titleAr: true } } } },
+          enrollment: { select: { programId: true, admissionId: true, program: { select: { titleAr: true } } } },
           proofs: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1, select: { status: true } },
           waiverCodes: { where: { status: { in: ['ISSUED','VERIFIED'] } }, take: 1, select: { status: true } },
           waiverStatus: true,
@@ -66,8 +67,10 @@ export async function readCampusFinanceFacts(programId?: string, boundScope?:Cam
     const [current, history] = await Promise.all([load(['UNPAID','PENDING'], MAX_CURRENT), load(['PAID','WAIVED'], MAX_HISTORY)])
     const distinctBills = [...new Map([...current.slice(0, MAX_CURRENT), ...history.slice(0, MAX_HISTORY)].filter(invoice=>campusPaymentLinksAllow(boundScope,invoice))
       .map(row => [row.invoiceNo, row])).values()]
-    const admissions = [...new Set(distinctBills.flatMap(invoice =>
-      invoice.purpose === 'TUITION' && ['UNPAID','PENDING'].includes(invoice.status) && invoice.admissionId ? [invoice.admissionId] : []))]
+    const admissions = [...new Set(distinctBills.flatMap(invoice => {
+      const admId = invoice.admissionId || invoice.enrollment?.admissionId
+      return invoice.purpose === 'TUITION' && ['UNPAID','PENDING'].includes(invoice.status) && admId ? [admId] : []
+    }))]
     const approved = new Set<string>()
     for (const id of admissions) {
       if ((await readActiveTuitionInstallmentAppeal(id,{ requireVerifiedRead: true }))?.status === 'APPROVED') approved.add(id)
@@ -79,8 +82,14 @@ export async function readCampusFinanceFacts(programId?: string, boundScope?:Cam
       if (!visibleOnStudentInvoiceList(invoice, approved)) return []
       const amount = invoice.amountCents ?? Math.round(invoice.amount * 100)
       const proof = paymentProofView(invoice)?.status
+      const programTitle =
+        invoice.enrollment?.program?.titleAr?.trim() ||
+        invoice.admission?.programRef?.titleAr?.trim() ||
+        invoice.admission?.program?.trim() ||
+        null
       return [{
         invoiceNo: invoice.invoiceNo, purpose: invoice.purpose, programId: admissionProgram ?? enrollmentProgram ?? null,
+        programTitle,
         paymentStatus: invoice.status,
         proofStatus: proof === 'PENDING' || proof === 'ACCEPTED' || proof === 'REJECTED' ? proof : null,
         amountCents: Number.isSafeInteger(amount) && amount >= 0 ? amount : null,

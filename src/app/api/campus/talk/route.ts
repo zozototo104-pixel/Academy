@@ -35,6 +35,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
 import { parseCampusQuestion } from '@/lib/campus-talk'
 import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
+import { TUITION_PURPOSES } from '@/lib/tuition-ledger'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -821,7 +822,11 @@ export async function POST(request: NextRequest) {
         ? await import('@/lib/campus-bound-cohort').then(async m=>{const current=await m.readBoundCohortLaunch(boundScope);if(current.status==='approved')effects.cohortStartsAt=current.startsAt;return m.boundCohortLaunchToFacts(current)})
         : [campusCohortLaunchFact(context, query.programId)] : []
       const accountFacts = plan.strictSource&&boundScope&&plan.tools.some(tool=>tool.name==='account.context')
-        ? await import('@/lib/campus-account-status').then(m=>m.readBoundCampusAccount(boundScope,context))
+        ? await import('@/lib/campus-account-status').then(m=>m.readBoundCampusAccount(
+            boundScope,
+            context,
+            academicParameters?.service==='account.context'?academicParameters.focus:undefined,
+          ))
         : []
       const catalogFocus = catalogParameters
         ? (catalogParameters.searchTitles ?? [])
@@ -888,20 +893,24 @@ export async function POST(request: NextRequest) {
       // An explicit denial wins over older context and temporary
       // failures in either financial source. Keep independently
       // authorized typed facts, not legacy/unclassified card prose.
-      const noVerifiedInvoice = financeRead?.status === 'ok' &&
-        !financeRead.truncated && !financeRead.invoices.length
-      const planPaymentFallback = financeFocus === 'payment-status' && noVerifiedInvoice &&
-        !(serviceParameters?.service === 'finance.invoices' && serviceParameters.purpose && serviceParameters.purpose !== 'tuition')
-      const planPaid=serviceParameters?.service==='finance.installments'&&serviceParameters.field==='plan_paid' || planPaymentFallback
-      const overviewPlanFallback = financeFocus === 'invoice-overview' && noVerifiedInvoice
+      const noVerifiedTuitionInvoice = financeRead?.status === 'ok' &&
+        !financeRead.truncated &&
+        !financeRead.invoices.some(inv => TUITION_PURPOSES.includes(inv.purpose))
+      const nonTuitionPurposeRequested =
+        serviceParameters?.service === 'finance.invoices' &&
+        Boolean(serviceParameters.purpose) &&
+        serviceParameters.purpose !== 'tuition'
+      const planPaymentFallback = financeFocus === 'payment-status' && noVerifiedTuitionInvoice && !nonTuitionPurposeRequested
+      const planPaid = (serviceParameters?.service === 'finance.installments' && serviceParameters.field === 'plan_paid') || planPaymentFallback
+      const overviewPlanFallback = financeFocus === 'invoice-overview' && noVerifiedTuitionInvoice && !nonTuitionPurposeRequested
       const needsFocusedPlan = financeFocus === 'plan' || financeFocus === 'invoice-and-plan' ||
         planPaymentFallback || overviewPlanFallback
       // A bound invoice operation cannot silently acquire a second
       // ledger merely because the wording did not match a legacy focus.
       // A separate plan operation or an explicitly requested payment
-      // status with a verified absence of invoices is the authority.
+      // status / overview with no tuition invoice yet is the authority.
       const planLedgerRequested = !plan.strictSource ||
-        wantsInstallments && (financeFocus==='plan'||financeFocus==='invoice-and-plan') ||
+        (wantsInstallments && (financeFocus === 'plan' || financeFocus === 'invoice-and-plan')) ||
         planPaymentFallback
       const tuitionPlanFacts = planLedgerRequested && !effects.financeAccessDenied &&
         (!financeFocus || needsFocusedPlan) &&
@@ -943,6 +952,16 @@ export async function POST(request: NextRequest) {
           value: planPaymentFallback ? 'لا تظهر حالة سداد مؤكدة لخطة الرسوم في النطاق المختار' :
             'لا يظهر رصيد مؤكد لخطة الرسوم في النطاق المختار' })
       }
+      const effectiveFinanceFacts =
+        planPaymentFallback &&
+        tuitionPlanFacts.some(f => {
+          const outcome = 'outcome' in f ? f.outcome : undefined
+          return !outcome || outcome === 'answer'
+        }) &&
+        financeFacts.length > 0 &&
+        financeFacts.every(f => f.outcome === 'empty')
+          ? []
+          : financeFacts
       const supervisionFacts = wantsSupervision
         ? await readCampusFactSection('supervision', async () => supervisionFactsToTypedFacts(
             await import('@/lib/campus-supervision-facts')
@@ -1182,20 +1201,25 @@ export async function POST(request: NextRequest) {
         const source='official-transcript',tool={name:'academic-record.transcript' as const}
         if(context.role!=='STUDENT')return [{type:'academic_transcript',source,tool,outcome:'denied' as const,value:'السجل الأكاديمي الشخصي غير متاح من دور حسابك الحالي.'}]
         if(boundScope&&plan.strictSource){
-          const read=await import('@/lib/campus-academic-record-reader').then(m=>m.readBoundAcademicRecord(boundScope,request.url))
+          const read=await import('@/lib/campus-academic-record-reader').then(m=>m.readBoundAcademicRecord(
+            boundScope,
+            request.url,
+            academicParameters?.service==='academic-record.transcript'?academicParameters.focus:undefined,
+          ))
           procedureActions.push(...read.actions)
           return read.facts
         }
         const {GET}=await import('@/app/api/transcript/route')
         const {academicTranscriptToFacts}=await import('@/lib/campus-academic-activity-facts')
+        const transcriptFocus=academicParameters?.service==='academic-record.transcript'?academicParameters.focus:undefined
         const ids= query.programId ? [query.programId] : [...new Set(askerPrograms.filter(program=>!program.applicantOnly).map(program=>program.id))]
-        if(!ids.length)return academicTranscriptToFacts({programs:[]})
+        if(!ids.length)return academicTranscriptToFacts({programs:[]},undefined,transcriptFocus)
         const groups=await Promise.all(ids.slice(0,8).map(async id=>{
           const url=new URL('/api/transcript',request.url)
           url.searchParams.set('programId',id)
           const response=await GET(new NextRequest(url))
           if(!response.ok)return [{type:'academic_transcript',source,tool,outcome:response.status===401||response.status===403?'denied' as const:'unavailable' as const,value:'تعذّرت قراءة السجل الأكاديمي لأحد البرامج المطلوبة.'}]
-          return academicTranscriptToFacts(await response.json(),id)
+          return academicTranscriptToFacts(await response.json(),id,transcriptFocus)
         }))
         const readable=groups.map((facts,index)=>facts.some(fact=>!fact.outcome||fact.outcome==='answer')?ids[index]:null).filter((id):id is string=>!!id)
         if(query.programId&&readable.length || !query.programId&&readable.length===ids.length)
@@ -1207,7 +1231,7 @@ export async function POST(request: NextRequest) {
         return [...groups.flat(),...(ids.length>8?[{type:'academic_transcript',source,tool,value:'هذه بعض البرامج؛ افتح السجل الأكاديمي لعرض الباقي.'}]:[])]
       })().catch(()=>[{type:'academic_transcript',source:'official-transcript',tool:{name:'academic-record.transcript' as const},outcome:'unavailable' as const,value:'تعذّرت قراءة السجل الأكاديمي الآن.'}]):[]
       if(wantsTraining||wantsTranscript)base=base.filter(fact=>fact.type!=='authorized_record')
-      const officialFacts = [...accountFacts,...procedureFacts, ...trainingFacts, ...transcriptFacts, ...cohortFacts, ...publicGrantFacts, ...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...directorFacts, ...semesterFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...financeFacts, ...supportFacts]
+      const officialFacts = [...accountFacts,...procedureFacts, ...trainingFacts, ...transcriptFacts, ...cohortFacts, ...publicGrantFacts, ...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...directorFacts, ...semesterFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...effectiveFinanceFacts, ...supportFacts]
       // An unmatched-service base line («ما طابقت سؤالك») must not
       // ride under real official facts that answer the question.
       const agendaOnly = todayFacts.length > 0 && plan.tools.every(tool => tool.name === 'today.tasks')
@@ -1380,8 +1404,9 @@ export async function POST(request: NextRequest) {
           })
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='account.context'){
+          const accountFocus=invocation.academicParameters?.service==='account.context'?invocation.academicParameters.focus:undefined
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
-            const state=await import('@/lib/campus-account-status').then(m=>m.verifyCampusAccountScope(scope,available.map(f=>f.value)))
+            const state=await import('@/lib/campus-account-status').then(m=>m.verifyCampusAccountScope(scope,available.map(f=>f.value),accountFocus))
             if(state!=='allowed')return {outcome:state,reason:'لم تعد حالة الحساب أو ارتباط سجله مؤكدة؛ أعد السؤال.'}
           })
         }

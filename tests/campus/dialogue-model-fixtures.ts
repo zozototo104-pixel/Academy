@@ -154,7 +154,15 @@ export const fixtureDialogue = ({
         } else if (d.service === 'academic-record.transcript' && d.owner === 'self') {
           parameters = { focus: 'summary', ...(scope === 'programme' ? { programmeRef } : {}) }
         } else if (d.service === 'account.context') {
-          parameters = { focus: 'identity', ...(scope === 'programme' ? { programmeRef } : {}) }
+          const focus =
+            /انتظار|بتنحسب|تُحتسب|تحتسب|مدة الدراس/.test(t)
+              ? 'waiting_duration'
+              : /شو برامجي|برامجي|قائمة برامج/.test(t)
+                ? 'programs'
+                : /وضعي|حالتي|شو صار بحسابي|وضع حسابي/.test(t)
+                  ? 'study_state'
+                  : 'identity'
+          parameters = { focus, ...(scope === 'programme' ? { programmeRef } : {}) }
         }
       }
       return { scope, ...(parameters ? { parameters } : {}), ...d }

@@ -242,6 +242,10 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
   const [uploadingProof, setUploadingProof] = useState<string | null>(null)
   const [pdfBusy, setPdfBusy] = useState<string | null>(null)
   const [initialInvoiceNo, setInitialInvoiceNo] = useState<string | null>(requestedInvoice || null)
+  const [urlPlan] = useState<string | undefined>(() =>
+    typeof window === 'undefined' ? undefined : new URLSearchParams(window.location.search).get('plan') || undefined,
+  )
+  const effectivePlan = requestedPlan || urlPlan
   const [autoOpenedInvoiceNo, setAutoOpenedInvoiceNo] = useState<string | null>(null)
   const initialWaiverModeRef = useRef(false)
 
@@ -254,8 +258,8 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
     if (trainerRequestId) {
       params.set('scope', 'trainer')
       params.set('request', trainerRequestId)
-    } else if (requestedPlan) {
-      params.set('plan', requestedPlan)
+    } else if (effectivePlan) {
+      params.set('plan', effectivePlan)
     } else if (paid || canceled || invoice) {
       params.set('target', (paid || canceled || invoice)!)
     }
@@ -274,7 +278,7 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
         setTuitionPlans(Array.isArray(d.tuitionPlans) ? d.tuitionPlans : [])
       })
       .catch(() => {
-        if (requestedPlan) { setPayments([]); setTuitionPlans([]) }
+        if (effectivePlan) { setPayments([]); setTuitionPlans([]) }
       })
       .finally(() => { if (!redirected) setLoading(false) })
     return { redirected, containsPaidInvoice }
@@ -309,7 +313,7 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
         .catch(() => {})
       window.history.replaceState({}, '', trainerRequestId ? trainerPortalHref({ requestId: trainerRequestId }) : '/dashboard?tab=payments')
     })
-  }, [campusCounter, requestedPlan])
+  }, [campusCounter, effectivePlan])
 
   const openPaymentDialog = (payment: Payment) => {
     const preferred = preferredPaymentMethodId(payConfig?.methods)
@@ -551,9 +555,16 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
 
   if (loading) return <div className='flex h-40 items-center justify-center'><Loader2 className='h-8 w-8 animate-spin text-[#c9a227]' /></div>
 
-  if (requestedPlan && !tuitionPlans.some(plan => plan.admissionId === requestedPlan)) {
+  if (effectivePlan && !tuitionPlans.some(plan => plan.admissionId === effectivePlan)) {
     return <div role="status" className="space-y-3 rounded-xl bg-white p-4">
       <p>تعذّر فتح خطة هذا الطلب من حسابك. أعد المحاولة أو راجع مكتب المالية.</p>
+      <Button onClick={() => { setLoading(true); void load() }}>إعادة المحاولة</Button>
+    </div>
+  }
+
+  if (initialInvoiceNo && !payments.some(p => p.invoiceNo === initialInvoiceNo)) {
+    return <div role="alert" className="space-y-3 rounded-xl bg-white p-4">
+      <p>الفاتورة المحددة غير متاحة ضمن حسابك الحالي؛ تحقّق من رقم الفاتورة أو راجع مكتب المالية.</p>
       <Button onClick={() => { setLoading(true); void load() }}>إعادة المحاولة</Button>
     </div>
   }
@@ -574,8 +585,8 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
 
   return (
     <div className='space-y-4'>
-      {requestedPlan && <h2 className="font-bold">خطة الرسوم · {tuitionPlans[0].program} · {tuitionPlans[0].reference}</h2>}
-      {!trainerRequestId && !requestedPlan && <ScholarshipCampaignsCard />}
+      {effectivePlan && <h2 className="font-bold">خطة الرسوم · {tuitionPlans[0].program} · {tuitionPlans[0].reference}</h2>}
+      {!trainerRequestId && !effectivePlan && <ScholarshipCampaignsCard />}
       <div className='grid grid-cols-2 gap-3 sm:grid-cols-3'>
         <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-amber-100 p-2.5 text-amber-600'><Clock3 className='h-5 w-5' /></span><div><p className='text-lg font-black text-[#0f2b46]'><Money value={totalDue} /></p><p className='text-[10px] font-bold text-slate-500'>مستحق السداد</p></div></CardContent></Card>
         <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-emerald-100 p-2.5 text-emerald-600'><Wallet className='h-5 w-5' /></span><div><p className='text-lg font-black text-[#0f2b46]'><Money value={totalPaid} /></p><p className='text-[10px] font-bold text-slate-500'>إجمالي المسدد</p></div></CardContent></Card>

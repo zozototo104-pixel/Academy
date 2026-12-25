@@ -68,7 +68,7 @@ export function serviceSource(href:string, semesterPanel=false) {
   if(thesis)return "/campus/counter/thesis?programId="+thesis[1];
   const work=/^\/dashboard\/program\/([a-zA-Z0-9_-]+)\?section=(assignments|exams)$/.exec(href);
   // The official programme tab owns readiness and early-finish consent.
-  if(semesterPanel && work?.[2]==="exams")return href;
+  if(semesterPanel && work?.[2]==="exams")return campusScopedDashboardHref(href);
   if(work)return "/campus/work/"+work[1]+"/"+work[2];
   const lecture=/^\/dashboard\/program\/([a-zA-Z0-9_-]+)\?tab=lectures$/.exec(href);
   if(lecture)return "/campus/lectures/"+lecture[1];

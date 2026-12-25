@@ -29,59 +29,156 @@ const normalizeArabicClaim = (text: string) =>
 
 /**
  * Checks a zero-record model prose reply (never user input) for ungrounded
- * account, payment, acceptance, academic-start, dues, or absence assertions
- * even when no digits are present. Used on the final post-review response so
- * pass 2 semantic review still gets the chance to redirect a draft to tools.
+ * account, payment, acceptance, membership, academic-start, dues, or absence
+ * assertions in Arabic or English even when no digits are present. Used on the
+ * final post-review response so pass 2 semantic review still gets the chance
+ * to redirect a draft to tools.
  */
 export function hasUnsupportedNoReadClaim(reply: string): boolean {
   const n = normalizeArabicClaim(reply)
+  const en = reply.normalize('NFKC').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase()
+
+  // 1. Membership / status copula & transition (AR + EN)
+  if (
+    /(?:^|[\s،,.!?؛;—–:])(?:اصبحت|صرت|بقيت|تعتبر|تعد|انت|حضرتك|حسابك)(?:\s+(?:الان|حاليا|رسميا))?\s+(?:(?:من\s+(?:طلاب|المقبولين|المسجلين|المقيدين|الخريجين))|(?:طالب[هة]?|متقدم[هة]?|مسجل[هة]?|مقيد[هة]?|خريج[هة]?|مشرف|موظف)(?:\s+(?:مقبول|مرفوض|معتمد|نشط|فعال|موقوف|مقيد|خريج|منتهي|منتظر|مؤكد|غير\s+مؤكد|معف[يى]|رسمي[ا]?))?|(?:مقبول|مرفوض|معتمد|نشط|فعال|موقوف|منتظر|مؤكد|غير\s+مؤكد|معف[يى]|رسمي[ا]?))/u.test(
+      n,
+    )
+  ) {
+    return true
+  }
+  if (
+    /\b(?:you(?:'re| are| have become|'ve become| have been|'ve been| became))\s+(?:now\s+)?(?:officially\s+)?(?:a\s+|an\s+)?(?:student|enrolled|admitted|accepted|approved|rejected|active|suspended|graduated|registered|cleared|waived|eligible|verified|exempt)\b/.test(
+      en,
+    ) ||
+    /\byour\s+(?:account|application|admission|request|file|invoice|bill|payment|tuition|balance|installment|appeal|extension|grade|score|result|certificate|enrollment|exam|assignment|cohort|record|status|waiver|scholarship|refund)\s+(?:is|was|has been|'s|are|were|have been|shows|appears)\b/.test(
+      en,
+    )
+  ) {
+    return true
+  }
+
+  // 2. Performed official action / state transition (AR + EN)
+  if (
+    /(?:^|[\s،,.!?؛;—–:])(?:تم|قد\s+تم|خلصنا|انجزنا|انهينا|سجلنا|اعتمدنا|وافقنا|رفضنا|قبلنا|اصدرنا|فعلنا|اغلقنا|فتحنا|سددنا|دفعنا)\s+(?:لك\s+|عليك\s+|عنك\s+)?(?:ال)?(?:سداد|دفع|طلب|قبول|رفض|اعتماد|تسجيل|تفعيل|تقديم|تمديد|تقسيط|اعفاء|تحويل|فتح|اغلاق|حذف|مراجعه|استرداد|اصدار|حجز|توصيه|امتحان)/u.test(
+      n,
+    ) ||
+    /(?:تم|قد\s+تم|سبق)\s+(?:بدء|تفعيل|انطلاق)\s+(?:ال)?(?:دراسه|دفعه|فصل|برنامج|حساب)/u.test(n) ||
+    /\b(?:we(?:'ve| have)|it\s+has|this\s+has|has|have|was|were)\s+(?:already\s+)?(?:approved|accepted|rejected|paid|settled|waived|enrolled|activated|issued|submitted|processed|verified|confirmed|closed|completed|recorded)\b/.test(
+      en,
+    )
+  ) {
+    return true
+  }
+
+  // 3. Personal record predication & obligation/absence claims (AR + EN)
   const statusAdj =
     '(?:مقبول[هة]?|مرفوض[هة]?|معتمد[هة]?|موافق(?:\\s+عليه[ا]?)?|جاهز[هة]?|مصدر[هة]?|صادر[هة]?|مدفوع[هة]?|مسدد[هة]?|معف[يى](?:[هة])?|معلق[هة]?|مغلق[هة]?|مفتوح[هة]?|مؤرشف[هة]?|ملغ[يى](?:[هة])?|قيد\\s+(?:المراجعه|الدراسه|التصحيح|التنفيذ)|بانتظار\\s+\\S+|خالص[هة]?|مكتمل[هة]?|صفر|خال(?:يه)?|مدين|غير\\s+(?:مدفوع|مسدد|مقبول|معتمد|مكتمل|متاح|موجود)[هة]?)'
   const recordNoun =
     '(?:طلبك|ملفك|تقديمك|التماسك|اعتراضك|تمديدك|تقسيطك|اعفاؤ?ك|اعفائك|اثباتك|ايصالك|بحثك|رسالتك|شهادتك|حجزك|توصيتك|تذكرتك|استردادك|فاتورتك|رسومك|دفعتك|رصيدك|قسطك|اقساطك|مستحقاتك|حسابك(?:\\s+المالي)?|درجتك|علامتك|نتيجتك)'
-  if (new RegExp(`${recordNoun}(?:\\s+(?:ال\\S+))?\\s+(?:صار|صارت|اصبح|اصبحت|هو|هي|تم|الان|حاليا|بالسجل|في\\s+السجل)?\\s*${statusAdj}`, 'u').test(n)) {
-    return true
-  }
   if (
-    /(?:^|[\s،,.])(?:تم|قد\s+تم|خلصنا|انجزنا|انهينا|سجلنا|اعتمدنا|وافقنا|رفضنا|قبلنا|اصدرنا|فعلنا|اغلقنا|فتحنا|سددنا|دفعنا)\s+(?:لك\s+|عليك\s+|عنك\s+)?(?:ال)?(?:سداد|دفع|طلب|قبول|رفض|اعتماد|تسجيل|تفعيل|تقديم|تمديد|تقسيط|اعفاء|تحويل|فتح|اغلاق|حذف|مراجعه|استرداد|اصدار|حجز|توصيه|امتحان)/u.test(
+    new RegExp(
+      `${recordNoun}(?:\\s+(?:ال\\S+))?\\s+(?:صار|صارت|اصبح|اصبحت|هو|هي|تم|الان|حاليا|بالسجل|في\\s+السجل)?\\s*${statusAdj}`,
+      'u',
+    ).test(n) ||
+    /(?:دراستك|دفعتك|فصلك|دورتك|برنامجك|محاضراتك|اختبارك|امتحانك)\s+(?:بدا|بدات|يبدا|تبدا|انطلق|انطلقت|تفعل|تفعلت|مفعل|مفعله|نشط|نشطه|انتهي|انتهت|منتهي|منتهيه|مغلق|مغلقه|مفتوح|مفتوحه|جاهز|جاهزه|متاح|متاحه)/u.test(
       n,
-    )
-  ) {
-    return true
-  }
-  if (/(?:^|[\s،,.])(?:انت|حضرتك|حسابك)\s+(?:طالب|متقدم|مشرف|مسؤول|موظف)?\s*(?:مقبول|مرفوض|نشط|فعال|موقوف|مقيد|خريج|منتهي|منتظر|مؤكد|غير\s+مؤكد|معفي)/u.test(n)) {
-    return true
-  }
-  if (
+    ) ||
     /(?:ما\s*(?:في|عندك|عليك|لك)|لا\s*(?:يوجد|توجد|تظهر|تظهر\s+لك)|ليس\s*(?:عليك|عندك|لك)|بدون)\s+(?:اي\s+|ايه\s+)?(?:عليك\s+|عندك\s+|لك\s+)?(?:مستحقات|رسوم|فواتير|مبالغ|ديون|اقساط|دفعات|طلبات|التماسات|اعتراضات|امتحانات|واجبات|شهادات|محاضرات|مواعيد|تذاكر|شكاو[يى]|قضايا|حجوزات|توصيات|مخالفات)/u.test(
       n,
-    )
+    ) ||
+    /(?:عليك|باقي\s+عليك|متبقي\s+عليك|مطلوب\s+منك)\s+(?:رسوم|مبلغ|فاتوره|قسط|دفعه|دفع|سداد|مستحقات|واجبات|امتحانات|مستندات|وثائق)/u.test(n) ||
+    /(?:مقبول|مرفوض|معتمد|مسدد|مدفوع|معفي|منفذ)\s+(?:رسميا|بالسجل|في\s+السجل|في\s+النظام)/u.test(n) ||
+    /لا\s+حاج[هة]\s+(?:للدفع|لاعاده\s+الدفع|لاي\s+اجراء|لتقديم|لرفع)/u.test(n) ||
+    /\b(?:no|zero|don't have any|do not have any|haven't got any|have no)\s+(?:unpaid|pending|open|outstanding|remaining|due)?\s*(?:balance|dues|fees?|invoices?|bills?|payments?|installments?|applications?|appeals?|exams?|assignments?|records?|obligations?)\b/.test(
+      en,
+    ) ||
+    /\b(?:nothing|no amount|no fee)\s+(?:is\s+)?(?:due|owed|remaining|payable)\b/.test(en) ||
+    /\bno need to (?:pay|resubmit|reapply)\b/.test(en)
   ) {
     return true
   }
-  if (/(?:عليك|باقي\s+عليك|متبقي\s+عليك|مطلوب\s+منك)\s+(?:رسوم|مبلغ|فاتوره|قسط|دفعه|دفع|سداد|مستحقات|واجبات|امتحانات|مستندات|وثائق)/u.test(n)) {
-    return true
-  }
+
+  // 4. Presupposition subordinator (AR + EN)
   if (
-    /(?:دراستك|دفعتك|فصلك|دورتك|برنامجك|محاضراتك|اختبارك|امتحانك)\s+(?:بدا|بدات|يبدا|تبدا|انطلق|انطلقت|تفعل|تفعلت|مفعل|مفعله|نشط|نشطه|انتهى|انتهت|منتهي|منتهيه|مغلق|مغلقه|مفتوح|مفتوحه|جاهز|جاهزه|متاح|متاحه)/u.test(
-      n,
+    /(?:بما\s+ان|بعد|طالما|كون|نظرا\s+ل)\s*(?:ان\s+)?(?:قبول|اعتماد|سداد|دفع|تفعيل|تخرج|رفض|اعفاء|طلبك|فاتورتك|اصبحت)/u.test(n) ||
+    /\b(?:since|now that|because|after)\s+(?:your\s+)?(?:application|request|invoice|payment|enrollment|account|you)\b.{0,45}\b(?:approved|accepted|paid|settled|enrolled|active|waived|rejected|graduated|verified)\b/.test(
+      en,
     )
   ) {
     return true
   }
-  if (/(?:تم|قد\s+تم|سبق)\s+(?:بدء|تفعيل|انطلاق)\s+(?:ال)?(?:دراسه|دفعه|فصل|برنامج|حساب)/u.test(n)) {
+
+  // 5. Congratulatory status implication (AR + EN)
+  if (
+    /(?:مبروك|نهنئك|تهانينا).{0,25}(?:قبول|تخرج|شهاد|اعتماد|نجاح|اجتياز)/u.test(n) ||
+    /\bcongratulations?\b.{0,30}\b(?:accept|admit|approv|enroll|graduat|pass|certif)\w*/.test(en)
+  ) {
     return true
   }
-  if (/(?:مقبول|مرفوض|معتمد|مسدد|مدفوع|معفي|منفذ)\s+(?:رسميا|بالسجل|في\s+السجل|في\s+النظام)/u.test(n)) {
-    return true
-  }
-  if (/لا\s+حاج[هة]\s+(?:للدفع|لاعاده\s+الدفع|لاي\s+اجراء|لتقديم|لرفع)/u.test(n)) {
-    return true
-  }
-  if (/(?:مبروك|نهنئك|تهانينا).{0,25}(?:قبول|تخرج|شهاد|اعتماد|نجاح|اجتياز)/u.test(n)) {
-    return true
-  }
+
   return false
+}
+
+const NEUTRAL_AR_CLARIFICATION_OPENERS = new Set([
+  'اهلا',
+  'مرحبا',
+  'عفوا',
+  'عذرا',
+  'لو سمحت',
+  'تفضل',
+  'تمام',
+  'حاضر',
+  'طيب',
+  'بالتاكيد',
+  'بكل سرور',
+  'اكيد',
+  'ممكن توضح',
+  'ممكن تحدد',
+  'للتاكد',
+  'للدقه',
+  'لتوضيح سؤالك',
+  'لتحديد قصدك',
+  'قبل ما اتحقق',
+  'حتي اتحقق بدقه',
+  'حتي اقدر اساعدك',
+  'حتي اساعدك',
+])
+
+const NEUTRAL_EN_CLARIFICATION_OPENERS = new Set([
+  'hi',
+  'hello',
+  'sorry',
+  'excuse me',
+  'sure',
+  'certainly',
+  'of course',
+  'please',
+  'okay',
+  'ok',
+  'to clarify',
+  'just to clarify',
+  'to be sure',
+  'before i check',
+])
+
+/**
+ * Checks whether a zero-record `mode: 'clarification'` draft smuggles a
+ * declarative claim or status premise before or inside its question.
+ */
+export function hasDisguisedClarificationAssertion(reply: string): boolean {
+  if (hasUnsupportedNoReadClaim(reply)) return true
+  const trimmed = reply.normalize('NFKC').trim()
+  const body = trimmed.replace(/[؟?]+$/u, '').trim()
+  if (!body) return true
+  // A declarative sentence terminated before the final question is not a pure clarification.
+  if (/[.!؛;\n]/u.test(body)) return true
+  const separatorMatch = body.match(/^(.*?)[،,—–:]/u)
+  if (!separatorMatch) return false
+  const leading = separatorMatch[1].trim()
+  if (!leading) return false
+  const normAr = normalizeArabicClaim(leading).replace(/[.!،,:;—–]+$/u, '').trim()
+  const normEn = leading.replace(/[’‘]/g, "'").replace(/[.!,:;—–]+$/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
+  return !NEUTRAL_AR_CLARIFICATION_OPENERS.has(normAr) && !NEUTRAL_EN_CLARIFICATION_OPENERS.has(normEn)
 }
 
 export function safeCampusNoReadTurn(
@@ -112,6 +209,9 @@ export function safeCampusNoReadTurn(
   }
   if (v.mode === 'clarification' && !/[؟?]$/.test(reply)) return undefined
   if (options?.final && v.mode === 'conversation' && hasUnsupportedNoReadClaim(reply)) {
+    return undefined
+  }
+  if (options?.final && v.mode === 'clarification' && hasDisguisedClarificationAssertion(reply)) {
     return undefined
   }
   return { mode: v.mode, reply }

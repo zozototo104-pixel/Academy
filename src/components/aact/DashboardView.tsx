@@ -763,8 +763,8 @@ export function DashboardView() {
     try {
       const d = await api<ProgressData>(`/api/progress?programId=${programId}`)
       if (sequence !== openSequence.current) return
-      const outsideCampusScope = campusProgramme && (d.program?.id !== campusProgramme || d.status === 'PENDING_PAYMENT' ||
-        (d.archiveMode && new URLSearchParams(window.location.search).get('tab') === 'supervision'))
+      const outsideCampusScope = campusProgramme && (d.program?.id !== campusProgramme || d.status === 'PENDING_PAYMENT' || d.status === 'WAITING_HUMAN_COHORT' ||
+        (d.archiveMode && ['supervision', 'thesis'].includes(new URLSearchParams(window.location.search).get('tab') || '')))
       if (outsideCampusScope) {
         setCampusProgrammeUnavailable(true)
         return

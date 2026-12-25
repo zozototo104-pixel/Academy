@@ -19,6 +19,7 @@ import { CAMPUS_REPLY_PARTS_LIMIT, type CampusReplyOutcome, type CampusReplyPart
 import { projectCampusLanguage } from './campus-semantic-language'
 import { CAMPUS_STAFF_DATA_MAP, staffCardAllowsCandidate, staffReferralFact } from './campus-staff-data-map'
 import {campusAdminFields} from './campus-admin-fields'
+import { TUITION_PURPOSES } from './tuition-ledger'
 
 type Reply = NonNullable<ReturnType<typeof answerCampusQuestion>>
 const specialists: Record<Question['desk'], PlatformAgentKind> = {
@@ -977,7 +978,7 @@ export function supportFactsToTypedFacts(
 // invoices. No payable action is decided or opened here.
 export type CampusFinanceRead =
   | { status: 'ok'; scope: 'program' | 'account'; truncated: boolean; invoices: readonly {
-      invoiceNo: string; programId: string | null; purpose: string
+      invoiceNo: string; programId: string | null; programTitle?: string | null; purpose: string
       paymentStatus: string; proofStatus: 'PENDING' | 'ACCEPTED' | 'REJECTED' | null
       amountCents: number | null; currency: string | null; refundStatus: string | null }[] }
   | { status: 'not_accessible' }
@@ -1001,8 +1002,18 @@ export function financeFactsToTypedFacts(
     value: 'بيانات فواتيرك غير متاحة من جلستك الحالية أو البرنامج المختار' }]
   if (read.status !== 'ok') throw new Error('CAMPUS_FINANCE_FACTS_UNAVAILABLE')
   const purposeAr: Record<string, string> = {
-    APPLICATION_FEE: 'رسوم التقديم وحجز المقعد', TUITION: 'رسوم دراسية',
-    ACCREDITATION_APP: 'رسوم طلب الاعتماد', ACCREDITATION: 'رسوم الاعتماد',
+    APPLICATION_FEE: 'رسوم التقديم وحجز المقعد',
+    TUITION: 'رسوم دراسية',
+    TUITION_INSTALLMENT: 'قسط رسوم دراسية',
+    ACCREDITATION_APP: 'رسوم طلب الاعتماد',
+    ACCREDITATION_FEE: 'رسوم تقديم الاعتماد',
+    ACCREDITATION: 'رسوم الاعتماد',
+    SERVICE_FEE: 'رسوم خدمة أكاديمية',
+    COHORT_TRANSFER_FEE: 'رسوم تحويل دفعة',
+    COHORT_DEFERRAL_FEE: 'رسوم تأجيل دفعة',
+    RESEARCH_PEER_REVIEW: 'رسوم تحكيم بحث',
+    RESEARCHER_RENEWAL: 'رسوم تجديد اعتماد باحث',
+    AI_LIVE_CREDIT: 'رصيد المحادثة الصوتية الذكية',
   }
   const refundAr: Record<string, string> = {
     REQUESTED: 'طلب الاسترداد قيد مراجعة الإدارة ولم يُصرف بعد',
@@ -1012,8 +1023,9 @@ export function financeFactsToTypedFacts(
   const describe = (invoice: (typeof read.invoices)[number]) => {
     const amount = invoice.amountCents !== null && invoice.currency
       ? '؛ المبلغ ' + (invoice.amountCents / 100).toFixed(2) + ' ' + invoice.currency : ''
+    const programmeLabel = invoice.programTitle ? ' لبرنامج «' + invoice.programTitle + '»' : ''
     const head = 'فاتورة ' + invoice.invoiceNo +
-      ' (' + (purposeAr[invoice.purpose] ?? 'رسوم مسجلة') + '): '
+      ' (' + (purposeAr[invoice.purpose] ?? 'رسوم مسجلة') + ')' + programmeLabel + ': '
     if (invoice.paymentStatus === 'PAID') return head + 'مدفوعة' + amount +
       (invoice.refundStatus ? '؛ ' + (refundAr[invoice.refundStatus] ?? 'حالة طلب الاسترداد مسجلة في السجل') : '')
     if (invoice.paymentStatus === 'WAIVED') return head + 'مُعفاة' + amount
@@ -1033,8 +1045,13 @@ export function financeFactsToTypedFacts(
   const matchesPurpose = (purpose: string) => {
     if (!options?.purpose) return true
     if (options.purpose === 'application_fee') return purpose === 'APPLICATION_FEE'
-    if (options.purpose === 'tuition') return purpose === 'TUITION'
-    return purpose === 'ACCREDITATION_APP' || purpose === 'ACCREDITATION'
+    if (options.purpose === 'tuition') return TUITION_PURPOSES.includes(purpose)
+    return (
+      purpose === 'ACCREDITATION_APP' ||
+      purpose === 'ACCREDITATION_FEE' ||
+      purpose === 'ACCREDITATION' ||
+      purpose === 'RESEARCHER_RENEWAL'
+    )
   }
   const filtered = options?.purpose ? read.invoices.filter(inv => matchesPurpose(inv.purpose)) : read.invoices
   const purposeNote = options?.purpose === 'application_fee'
@@ -1047,22 +1064,27 @@ export function financeFactsToTypedFacts(
   if (options?.field === 'current_invoice') {
     if (read.truncated) {
       return [{ type: 'invoice_status', outcome: 'clarify', source: 'official-finance-record',
-        value: 'قائمة الفواتير غير مكتملة في هذه القراءة؛ حدّد غرض الفاتورة (تقديم، رسوم دراسية، أو اعتماد) أو اطلب عرض الفواتير حتى لا أختار فاتورة أو أجمع مبالغ غير مطلوبة.' }]
+        value: 'قائمة الفواتير غير مكتملة في هذه القراءة؛ حدّد البرنامج أو غرض الفاتورة (تقديم، رسوم دراسية، أو اعتماد) أو اطلب عرض الفواتير حتى لا أختار فاتورة أو أجمع مبالغ غير مطلوبة.' }]
     }
     const open = filtered.filter(i => i.paymentStatus === 'UNPAID' || i.paymentStatus === 'PENDING')
     if (open.length > 1) {
       return [{ type: 'invoice_status', outcome: 'clarify', source: 'official-finance-record',
-        value: 'توجد أكثر من فاتورة مفتوحة مرشحة' + (purposeNote ? ' ' + purposeNote : '') + ' في النطاق المحدد؛ حدّد غرض الفاتورة أو اطلب عرض الفواتير حتى لا أختار مبلغًا عشوائيًا أو أجمعها.' }]
+        value: 'توجد أكثر من فاتورة مفتوحة مرشحة' + (purposeNote ? ' ' + purposeNote : '') + ' في النطاق المحدد؛ حدّد البرنامج أو غرض الفاتورة أو اطلب عرض الفواتير حتى لا أختار فاتورة عشوائية أو أجمع مبالغ غير مطلوبة.' }]
     }
     if (open.length === 1) {
       return [{ type: 'invoice_status', source: 'official-finance-record', value: describe(open[0]) }]
     }
     if (filtered.length === 1) {
-      return [{ type: 'invoice_status', source: 'official-finance-record', value: describe(filtered[0]) }]
+      return [{
+        type: 'invoice_status',
+        source: 'official-finance-record',
+        value: 'لا توجد فاتورة مفتوحة حاليًا' + (purposeNote ? ' ' + purposeNote : '') +
+          ' في النطاق المحدد؛ الفاتورة المسجلة سابقة ومُحسَمة (ليست فاتورة مفتوحة للسداد): ' + describe(filtered[0]),
+      }]
     }
     if (filtered.length > 1) {
       return [{ type: 'invoice_status', outcome: 'clarify', source: 'official-finance-record',
-        value: 'لا توجد فاتورة مفتوحة واحدة وتوجد عدة فواتير سابقة' + (purposeNote ? ' ' + purposeNote : '') + '؛ حدّد غرض الفاتورة أو اطلب عرض الفواتير.' }]
+        value: 'لا توجد فاتورة مفتوحة حاليًا' + (purposeNote ? ' ' + purposeNote : '') + '، وتوجد عدة فواتير سابقة مسددة أو معفاة؛ حدّد البرنامج أو الغرض أو اطلب عرض الفواتير.' }]
     }
     return [{ type: 'invoice_status', ...(plan.strictSource ? { outcome: 'empty' as const } : {}),
       source: 'official-finance-record',
@@ -1071,11 +1093,11 @@ export function financeFactsToTypedFacts(
   if (options?.field === 'payment_status') {
     if (read.truncated) {
       return [{ type: 'invoice_status', outcome: 'clarify', source: 'official-finance-record',
-        value: 'قائمة الفواتير غير مكتملة في هذه القراءة، فلا أستطيع تأكيد حالة الدفع الكاملة؛ حدّد غرض الفاتورة أو اطلب عرض الفواتير.' }]
+        value: 'قائمة الفواتير غير مكتملة في هذه القراءة، فلا أستطيع تأكيد حالة الدفع الكاملة؛ حدّد البرنامج أو غرض الفاتورة أو اطلب عرض الفواتير.' }]
     }
     if (filtered.length > 1) {
       return [{ type: 'invoice_status', outcome: 'clarify', source: 'official-finance-record',
-        value: 'توجد أكثر من فاتورة مرشحة' + (purposeNote ? ' ' + purposeNote : '') + ' في النطاق المحدد؛ حدّد غرض الفاتورة (تقديم، رسوم دراسية، أو اعتماد) أو اطلب عرض الفواتير لمعرفة حالة دفع كل فاتورة.' }]
+        value: 'توجد أكثر من فاتورة مرشحة' + (purposeNote ? ' ' + purposeNote : '') + ' في النطاق المحدد؛ حدّد البرنامج أو غرض الفاتورة (تقديم، رسوم دراسية، أو اعتماد) أو اطلب عرض الفواتير لمعرفة حالة دفع كل فاتورة.' }]
     }
     if (filtered.length === 1) {
       return [{ type: 'invoice_status', source: 'official-finance-record', value: describe(filtered[0]) }]
@@ -2298,6 +2320,38 @@ export function libraryToTypedFacts(
   if (read.status === 'exam_locked') return [{ type: 'library_locked', ...(plan.strictSource?{outcome:'denied' as const}:{}), source: 'official-library-record',
     value: 'مساعدة المكتبة مقفلة أثناء امتحانك الجاري، فلا أبحث ولا أشرح حتى ينتهي الامتحان' }]
   const kindAr = { book: 'كتاب', unit: 'وحدة', guide: 'دليل' }
+  if (read.mode === 'explain') {
+    const explainable = read.items.filter(item => item.readable && item.excerpts && item.excerpts.length > 0)
+    if (!explainable.length) {
+      if (read.items.some(item => !item.readable)) {
+        return [{
+          type: 'library_denied',
+          outcome: 'denied',
+          source: 'official-library-record',
+          value: 'المادة المطابقة في المكتبة غير متاحة للقراءة أو الشرح ضمن صلاحية حسابك الحالي؛ لا أستطيع شرح محتوى محجوب عن حسابك.',
+        }]
+      }
+      return [{
+        type: 'library_empty',
+        ...(plan.strictSource ? { outcome: 'empty' as const } : {}),
+        source: 'official-library-record',
+        value: 'لا يتوفر مقتطف نصي مصرح به يطابق هذا الموضوع ضمن المواد المتاحة لقراءتك في المكتبة؛ لا أستطيع الشرح من خارج المقتطفات المصرح بها.',
+      }]
+    }
+    const explained: CampusTypedFact[] = explainable.map(item => ({
+      type: 'library_excerpt',
+      source: 'official-library-record',
+      value: kindAr[item.kind] + ' «' + item.title + '» في «' + item.programTitle + '»' +
+        (item.semester ? ' الفصل ' + item.semester : '') +
+        (item.author ? ' للمؤلف ' + item.author : '') + (item.year ? ' (' + item.year + ')' : '') +
+        '؛ متاح لقراءتك' +
+        (item.downloadable ? ' وقابل للتنزيل' : '') +
+        '؛ مقتطف مصرح: ' + item.excerpts!.join(' … '),
+    }))
+    if (read.truncated) explained.push({ type: 'library_item', source: 'official-library-record',
+      value: 'هذه النتائج الظاهرة فقط، وقد توجد مواد أخرى غير ظاهرة هنا' })
+    return explained
+  }
   const out: CampusTypedFact[] = read.items.map(item => ({
     type: item.readable && item.excerpts?.length ? 'library_excerpt' : 'library_item',
     source: 'official-library-record',

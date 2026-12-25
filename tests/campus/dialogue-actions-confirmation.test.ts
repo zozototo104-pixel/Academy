@@ -36,9 +36,9 @@ const scopeFor = (role: string, kind: 'public' | 'account' | 'programme', overri
   ...overrides,
 })
 
-describe('official campus actions — all 21 kinds, allowlist, confirmation_required, zero direct mutation', () => {
-  test('every one of the 21 official action kinds resolves to an allowlisted official route with confirmation_required', () => {
-    expect(CAMPUS_OFFICIAL_ACTION_KINDS).toHaveLength(21)
+describe('official campus actions — all 24 kinds, allowlist, confirmation_required, zero direct mutation', () => {
+  test('every one of the 24 official action kinds resolves to an allowlisted official route with confirmation_required', () => {
+    expect(CAMPUS_OFFICIAL_ACTION_KINDS).toHaveLength(24)
     const sampleRole: Record<CampusOfficialActionKind, { role: string; scope: 'public' | 'account' | 'programme'; ctx: CampusContext; overrides?: Partial<CampusBoundScope> }> = {
       apply_program: { role: 'GUEST', scope: 'public', ctx: activeStudentCtx, overrides: { programId: 'p-act' } },
       track_application: { role: 'STUDENT', scope: 'public', ctx: activeStudentCtx },
@@ -49,6 +49,9 @@ describe('official campus actions — all 21 kinds, allowlist, confirmation_requ
       open_payments: { role: 'STUDENT', scope: 'programme', ctx: activeStudentCtx },
       open_exams: { role: 'STUDENT', scope: 'programme', ctx: activeStudentCtx },
       open_appeals: { role: 'STUDENT', scope: 'programme', ctx: activeStudentCtx },
+      open_reopen_exam_appeal: { role: 'STUDENT', scope: 'programme', ctx: activeStudentCtx },
+      open_reopen_assignment_appeal: { role: 'STUDENT', scope: 'programme', ctx: activeStudentCtx },
+      open_extension_request: { role: 'STUDENT', scope: 'programme', ctx: activeStudentCtx },
       open_assignments: { role: 'STUDENT', scope: 'programme', ctx: activeStudentCtx },
       open_units: { role: 'STUDENT', scope: 'programme', ctx: activeStudentCtx },
       open_lectures: { role: 'STUDENT', scope: 'programme', ctx: activeStudentCtx },
@@ -80,13 +83,44 @@ describe('official campus actions — all 21 kinds, allowlist, confirmation_requ
   })
 
   test('enforces strict role, ownership, state and ambiguity checks', () => {
-    // Non-active waiting student cannot open exams
-    const openExams = parseCampusActionRequest('STUDENT', 'programme', { kind: 'open_exams', programmeRef: 'only' })!
-    expect(resolveCampusOfficialAction(openExams, scopeFor('STUDENT', 'programme', { programId: 'p-wait' }), waitingStudentCtx).status).toBe('denied')
+    // Non-active waiting student cannot open exams or appeals/reopen/extension
+    for (const kind of ['open_exams', 'open_appeals', 'open_reopen_exam_appeal', 'open_reopen_assignment_appeal', 'open_extension_request'] as const) {
+      const action = parseCampusActionRequest('STUDENT', 'programme', { kind, programmeRef: 'only' })!
+      expect(resolveCampusOfficialAction(action, scopeFor('STUDENT', 'programme', { programId: 'p-wait' }), waitingStudentCtx).status, kind).toBe('denied')
+    }
+
+    // EXPIRED allows grade appeals and extension requests, denies active-only reopen actions
+    const expiredCtx: CampusContext = { role: 'STUDENT', name: 'EXP', programs: [{ id: 'p-exp', title: 'منتهٍ', state: 'EXPIRED', study: false, supervisor: null }], cards: [] }
+    expect(resolveCampusOfficialAction(parseCampusActionRequest('STUDENT', 'programme', { kind: 'open_appeals', programmeRef: 'only' })!, scopeFor('STUDENT', 'programme', { programId: 'p-exp' }), expiredCtx).status).toBe('confirmation_required')
+    expect(resolveCampusOfficialAction(parseCampusActionRequest('STUDENT', 'programme', { kind: 'open_extension_request', programmeRef: 'only' })!, scopeFor('STUDENT', 'programme', { programId: 'p-exp' }), expiredCtx).status).toBe('confirmation_required')
+    expect(resolveCampusOfficialAction(parseCampusActionRequest('STUDENT', 'programme', { kind: 'open_reopen_exam_appeal', programmeRef: 'only' })!, scopeFor('STUDENT', 'programme', { programId: 'p-exp' }), expiredCtx).status).toBe('denied')
+
+    // GRADUATED allows grade appeals, denies extension requests
+    const gradCtx: CampusContext = { role: 'STUDENT', name: 'GRAD', programs: [{ id: 'p-grad', title: 'خريج', state: 'GRADUATED', study: false, supervisor: null }], cards: [] }
+    expect(resolveCampusOfficialAction(parseCampusActionRequest('STUDENT', 'programme', { kind: 'open_appeals', programmeRef: 'only' })!, scopeFor('STUDENT', 'programme', { programId: 'p-grad' }), gradCtx).status).toBe('confirmation_required')
+    expect(resolveCampusOfficialAction(parseCampusActionRequest('STUDENT', 'programme', { kind: 'open_extension_request', programmeRef: 'only' })!, scopeFor('STUDENT', 'programme', { programId: 'p-grad' }), gradCtx).status).toBe('denied')
 
     // Multiple admissions on same programme -> open_payments clarifies instead of guessing plan=
     const openPayments = parseCampusActionRequest('STUDENT', 'programme', { kind: 'open_payments', programmeRef: 'only' })!
     expect(resolveCampusOfficialAction(openPayments, scopeFor('STUDENT', 'programme', { admissionIds: ['adm-1', 'adm-2'] }), activeStudentCtx).status).toBe('clarify')
+
+    // Multi-programme student without linked admission does not fall back to generic payments
+    const multiCtx: CampusContext = {
+      role: 'STUDENT', name: 'MULTI', cards: [],
+      programs: [
+        { id: 'p-act', title: 'إدارة المشاريع', state: 'active', study: true, supervisor: null },
+        { id: 'p-two', title: 'القيادة', state: 'active', study: true, supervisor: null },
+      ],
+    }
+    expect(resolveCampusOfficialAction(openPayments, scopeFor('STUDENT', 'programme', { admissionIds: [] }), multiCtx).status).toBe('clarify')
+
+    // Programme-scoped open_transcript pins both programId and enrollmentId
+    const openTranscript = parseCampusActionRequest('STUDENT', 'programme', { kind: 'open_transcript', programmeRef: 'only' })!
+    const tr = resolveCampusOfficialAction(openTranscript, scopeFor('STUDENT', 'programme'), activeStudentCtx)
+    expect(tr.status).toBe('confirmation_required')
+    if (tr.status === 'confirmation_required') {
+      expect(tr.action.href).toBe('/dashboard?tab=transcript&programId=p-act&enrollmentId=enr-1')
+    }
 
     // Role boundaries
     expect(campusActionSupportedScopes('open_admin_campus', 'STUDENT')).toEqual([])
@@ -186,14 +220,14 @@ const { POST } = await import('@/app/api/campus/talk/route')
 
 const single = await (await POST(new Request('http://localhost/api/campus/talk', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ desk: 'exams-appeals', question: 'افتحلي صفحة الاعتراضات' }) }))).json()
 assert.equal(single.outcome, 'confirmation_required', JSON.stringify(single))
-assert.deepEqual(single.parts[0].actions, [{ href: '/dashboard/program/p-a?section=appeals', label: 'فتح الالتماسات والمراجعات داخل المقر' }])
+assert.deepEqual(single.parts[0].actions, [{ href: '/dashboard/program/p-a?section=appeals', label: 'فتح اعتراضات الدرجات داخل المقر' }])
 assert.ok(single.answer.includes('لن يُنفَّذ'))
 assert.equal(dbWrites, 0)
 
 const mixed = await (await POST(new Request('http://localhost/api/campus/talk', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ desk: 'finance-scholarships', question: 'كم فاتورتي، وافتحلي الاعتراضات' }) }))).json()
 assert.deepEqual(mixed.parts.map(p => p.outcome), ['answer', 'confirmation_required'], JSON.stringify(mixed))
 assert.ok(mixed.parts[0].answer.includes('200.00 USD'))
-assert.deepEqual(mixed.parts[1].actions, [{ href: '/dashboard/program/p-a?section=appeals', label: 'فتح الالتماسات والمراجعات داخل المقر' }])
+assert.deepEqual(mixed.parts[1].actions, [{ href: '/dashboard/program/p-a?section=appeals', label: 'فتح اعتراضات الدرجات داخل المقر' }])
 assert.equal(dbWrites, 0)
 console.log('ACTIONS_OK')
 `,

@@ -87,7 +87,7 @@ test('research and thesis mount distinct services and accept only a single progr
 test('semester review stays in the official programme tab without recursing or starting an exam',()=>{
   const href='/dashboard/program/p1?section=exams'
   expect(serviceSource(href)).toBe('/campus/work/p1/exams')
-  expect(serviceSource(href,true)).toBe(href)
+  expect(serviceSource(href,true)).toBe(href+'&campusProgramScope=1')
   expect(serviceSource('https://example.org'+href,true)).toBeNull()
   expect(serviceSource('/dashboard/program/p1?section=assignments',true)).toBe('/campus/work/p1/assignments')
 })
