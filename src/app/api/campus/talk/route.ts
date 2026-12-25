@@ -31,7 +31,7 @@ import { readCampusFactSection, safeCampusSourceResult } from '@/lib/campus-sour
 import { campusDirectorInquiry, campusFinanceFocus } from '@/lib/campus-intents'
 import { countCampus, deskProfile } from '@/lib/campus-hub'
 import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, bareAmountFollowUp, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, directorCaseToTypedFacts, directorStatusToTypedFacts, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, staffInvoiceCountPair, staffInvoiceOnly, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
-import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS } from '@/lib/campus-reply-timeout'
+import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS, campusUnderstandingDeadlineMs } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
 import { parseCampusQuestion } from '@/lib/campus-talk'
@@ -116,7 +116,8 @@ export async function POST(request: NextRequest) {
         import('@/lib/campus-shared-understanding'),import('@/lib/text-ai')])
       sharedUnderstanding=await selectCampusSharedUnderstanding(
         [{index:1,operationText:query.question,desk:query.desk}],sessionRole,
-        opts=>textAiComplete({...opts,preserveDbSettingsConnectionError:true}),deadlineMs,(configuredDesk as {instructions?:string}|undefined)?.instructions,
+        opts=>textAiComplete({...opts,preserveDbSettingsConnectionError:true,skipModelOnEmptyOrOversized:true}),
+        campusUnderstandingDeadlineMs(deadlineMs),(configuredDesk as {instructions?:string}|undefined)?.instructions,
         {question:query.question,previous:antecedent,...(!ambiguousFollowUp&&history?.length?{recentQuestions:history.slice(-4)}:{}),neutralDialogue,referenceContextAmbiguous:ambiguousFollowUp,selectedProgrammePresent:!!query.programId})
     }
     if(sharedUnderstanding?.reply && (sharedUnderstanding.mode==='conversation'||sharedUnderstanding.mode==='clarification')){

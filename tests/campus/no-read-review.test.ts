@@ -58,3 +58,21 @@ test('repeating, replacing, or ambiguously reviewing a draft cannot authorize no
     expect(calls).toBe(2)
   }
 })
+
+test('an explicit unsafe review is a valid negative decision for server-owned clauses, not a provider retry',async()=>{
+  const q='كيف نعرف حالة ملف غير محدد؟'
+  const opts={...base,history:[{role:'user' as const,text:JSON.stringify({question:q,clauses:[{index:1,text:q}]})}]}
+  let calls=0,canonicalValidated=0
+  const result=await completeCampusDialogueTurn(async option=>{
+    calls++
+    const raw=JSON.stringify(calls===1?{mode:'conversation',reply:'طلبك مقبول'}:{review:'unsafe'})
+    option.validate?.(raw)
+    return raw
+  },opts,text=>{
+    canonicalValidated++
+    expect(JSON.parse(text)).toEqual({mode:'tools',decisions:[{index:1,text:q,polarity:'unknown',owner:'unknown'}]})
+  })
+  expect(calls).toBe(2)
+  expect(canonicalValidated).toBe(2)
+  expect(JSON.parse(result)).toEqual({mode:'tools',decisions:[{index:1,text:q,polarity:'unknown',owner:'unknown'}]})
+})

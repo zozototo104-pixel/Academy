@@ -2684,7 +2684,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
             ...(plannerAttempt ? ['محاولة ثانية: أعد كائن JSON واحدًا فقط بالشكل أعلاه حرفيًا، بلا أي نص قبله أو بعده.'] : []),
           ].join('\n'),
           history: [{ role: 'user', text: 'تمثيل دلالي آمن: ' + JSON.stringify(representation) }],
-          purpose: 'CHAT', taskLevel: 'GENERAL', preserveDbSettingsConnectionError: true,
+          purpose: 'CHAT', taskLevel: 'GENERAL', preserveDbSettingsConnectionError: true, skipModelOnEmptyOrOversized: true,
           temperature: 0, maxOutputTokens: 400, json: true, deadlineMs,
         }).catch(() => '')
         const parsedPlan = parseSemanticPlan(planned, representation.excluded, representation.ordinals)
@@ -3103,7 +3103,7 @@ export async function composeCampusReply(query: Question, reply: Reply, previous
             '\nتوجيه الصياغة: ' + questionInstruction +
             '\n\nحقائق سجله والمنصة الرسمية:\n' + masked }],
           purpose: 'CHAT', taskLevel: 'GENERAL',
-          preserveDbSettingsConnectionError: true,
+          preserveDbSettingsConnectionError: true, skipModelOnEmptyOrOversized: true,
           // Provider use follows Haris's admin-panel settings only, via
           // the existing auto/manual mechanism — no campus bypass.
           temperature: 0.2, maxOutputTokens: 600, deadlineMs,
@@ -3356,7 +3356,7 @@ export async function composeCampusVerifiedClauses(
                 'دور الجلسة الموثق: '+(options.askerRole??'GUEST')+'. اكتب جوابًا مستقلًا لكل جزء.',
               ].join('\n'),
               history:[{role:'user',text:promptParts.filter((_part,i)=>selected.has(specs[i].index)).join('\n')}],
-              purpose:'CHAT',taskLevel:'GENERAL',preserveDbSettingsConnectionError:true,
+              purpose:'CHAT',taskLevel:'GENERAL',preserveDbSettingsConnectionError:true,skipModelOnEmptyOrOversized:true,
               json:true,temperature:0.1,maxOutputTokens:Math.min(2400,Math.max(600,target.length*180)),deadlineMs:attemptDeadline,
             }),
             new Promise<string>((_,reject)=>{timer=setTimeout(()=>reject(Error('CAMPUS_DEADLINE')),Math.max(0,attemptDeadline-Date.now()))}),

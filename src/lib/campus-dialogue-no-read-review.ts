@@ -38,9 +38,26 @@ export async function completeCampusDialogueTurn(
     let raw: Record<string, unknown>
     try { raw = JSON.parse(text) } catch { throw new Error('invalid shared understanding review') }
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('invalid shared understanding review')
-    if (raw.mode === 'tools') {
+    if (raw.mode === 'tools' || (raw.mode === undefined && Array.isArray(raw.decisions))) {
       validateCanonical?.(text)
       return text
+    }
+    // The review prompt explicitly permits this negative verdict. It is a
+    // valid decision to make no record claim, not a provider error. Turning
+    // it into a canonical unresolved turn avoids trying more providers for
+    // a result that already denied the unsafe draft. No service/action is
+    // inferred; only the server-owned original clause is carried forward.
+    if (raw.review === 'unsafe' && Object.keys(raw).length === 1) {
+      let context: { clauses?: unknown }
+      try { context = JSON.parse(opts.history[0]?.text ?? '') } catch { throw Error('invalid shared understanding review') }
+      if (!Array.isArray(context?.clauses) || !context.clauses.length || context.clauses.length > 12 ||
+        context.clauses.some(clause=>!clause || !Number.isInteger(clause.index) || typeof clause.text !== 'string' ||
+          !clause.text.trim() || clause.text.length > 500)) throw Error('invalid shared understanding review')
+      const unresolved = JSON.stringify({ mode: 'tools', decisions: context.clauses.map(clause=>({
+        index:clause.index,text:clause.text,polarity:'unknown',owner:'unknown',
+      })) })
+      validateCanonical?.(unresolved)
+      return unresolved
     }
     const speechAct = reviewedCandidate.mode === 'conversation' ? 'social' : 'neutral_clarification'
     if (
@@ -65,7 +82,7 @@ export async function completeCampusDialogueTurn(
         'مهمتك الآن ليست كتابة رد جديد. قرّر هل المسودة الأصلية نفسها تخلو من أي ادعاء أو افتراض عن حقيقة الأكاديمية أو سجل أو حالة أو التزام أو إجراء رسمي؛ لا تعتمد على كلمات أو أرقام معينة، افهم المعنى بما فيه التلميح واللهجة وأي لغة.',
         'إن كان السؤال أو المسودة يحتاجان تحققًا رسميًا، أعد قرار mode=tools بنفس العقد والقائمة أعلاه ليقرأ الخادم المصدر المأذون أو يفتح الخدمة الرسمية للتأكيد الصريح. لا تصادق على ادعاء بلا مصدر.',
         'في mode=clarification اسمح فقط بسؤال محايد لا يفترض حالة، وفي mode=conversation فقط بحوار اجتماعي أو توجيه عام لا يؤكد واقعة رسمية أو حالة حساب. إن كانت المسودة آمنة بذاتها، أعد حكمًا مغلقًا بالضبط: {"review":"safe_no_record","institutionalClaim":false,"speechAct":"social"} للحوار أو {"review":"safe_no_record","institutionalClaim":false,"speechAct":"neutral_clarification"} للاستيضاح. الخادم سيعرض نفس المسودة المراجَعة، وليس نصًا جديدًا منك.',
-        'إذا تعذر الجزم بالأمان أو تعذر تحديد أداة صحيحة، فلا تصادق على المسودة: أعد {"review":"unsafe"} فقط. لن يعرض الخادم المسودة غير المراجعة.',
+        'إذا تعذر الجزم بالأمان أو تعذر تحديد أداة صحيحة، فلا تصادق على المسودة: أعد {"review":"unsafe"} فقط. لن يعرض الخادم المسودة غير المراجعة، بل يستوضح البند دون قراءة سجل أو إعادة طلب المزود.',
         'لا تعد {mode,reply} ولا نصًا إضافيًا أو شرحًا، ولا تغيّر صلاحيات الجلسة. أعد الحكم المغلق أو قرار tools فقط.',
       ].join('\n'),
     history: [...opts.history, { role: 'user', text: JSON.stringify({ unverifiedDraft: candidate }) }],

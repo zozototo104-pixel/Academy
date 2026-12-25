@@ -54,7 +54,7 @@ test('public account context is model-selectable without a private scope', async
 test('router validation rejects malformed nested model structures before successful completion',async()=>{
   const question='شو اللي علي اليوم؟'
   const valid={index:1,polarity:'positive',owner:'self',service:'today.tasks',scope:'account'}
-  for (const envelope of [{decisions:[valid]},{mode:'tools',decisions:[]},{mode:'tools',decisions:[null]},
+  for (const envelope of [{mode:'unrecognized',decisions:[valid]},{mode:'tools',decisions:[]},{mode:'tools',decisions:[null]},
     {mode:'tools',decisions:[{...valid,index:2}]},{mode:'tools',decisions:[{...valid,service:'admin.transactions'}]},
     {mode:'tools',decisions:[{...valid,scope:'public'}]},{mode:'tools',decisions:[{...valid,actorId:'forged'}]}]){
     let rejected=false

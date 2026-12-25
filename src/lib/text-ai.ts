@@ -205,6 +205,12 @@ export interface TextAiCallOpts {
   allowAlborihiCrossFamilyVerifier?: boolean
   deadlineMs?: number
   timeoutMs?: number
+  // Campus requests only: an empty reply or an oversized-payload
+  // rejection is a property of the model + this exact payload, not of
+  // the key, so skip straight to the next model instead of retrying
+  // the same model on every key and burning the campus deadline.
+  // Unset (the rest of the platform) = unchanged key-by-key behavior.
+  skipModelOnEmptyOrOversized?: boolean
   // Checkpointed jobs can let the scheduler resume after a database interruption.
   preserveDbSettingsConnectionError?: boolean
   // Checkpointed summary jobs need a typed wait if no request was sent.
@@ -1069,6 +1075,18 @@ function isTimeoutLike(e: any): boolean {
   const status = Number(e?.status || e?.code || 0)
   return status === 504 || /timeout|timed out|abort|deadline|etimedout|ai_provider_timeout/i.test(msg)
 }
+
+function isEmptyOrOversizedLike(e: any): boolean {
+  const msg = String(e?.message || e || '').toLowerCase()
+  const status = Number(e?.status || e?.code || 0)
+  return status === 413
+    || /empty_response|empty response|payload too large|request too large|message too long|context[_ ]length|maximum context|too many tokens|input.*too long/.test(msg)
+    // Groq's actual oversized rejection: "Please reduce the length of
+    // the messages or completion." (also seen as messages/completion).
+    || /reduce (?:the )?length of (?:the )?(?:messages(?:\s*\/\s*completion)?|completion)/.test(msg)
+}
+
+export const __testEmptyOrOversizedLikeForTests = isEmptyOrOversizedLike
 
 function isDeadModelLike(e: any): boolean {
   const msg = String(e?.message || e || '').toLowerCase()
@@ -5201,6 +5219,10 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             } catch { /* optional telemetry must never block failover */ }
           }
           if (autoFailure.failureKind === 'OUTPUT_QUALITY') {
+            skipModelsThisRequest.add(`${provider}:${model}`)
+            break
+          }
+          if (effectiveOpts.skipModelOnEmptyOrOversized && isEmptyOrOversizedLike(e)) {
             skipModelsThisRequest.add(`${provider}:${model}`)
             break
           }

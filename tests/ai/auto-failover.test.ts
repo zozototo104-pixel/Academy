@@ -251,6 +251,35 @@ describe('router level — quota, provider-down, quality, timeout', () => {
     expect(calls2.map((c) => c.model)).toEqual(['groq-model-a'])
   })
 
+  test('campus opt-in skips remaining keys for oversized requests; other callers still rotate keys', async () => {
+    groqOnly()
+    process.env.GROQ_API_KEY = 'test-groq-key,test-groq-key-2'
+    const attempts: string[] = []
+    const request = {
+      system: 't', history: [{ role: 'user' as const, text: 'hi' }],
+      preferredModels: [
+        { provider: 'GROQ' as const, model: 'groq-model-a' },
+        { provider: 'GROQ' as const, model: 'groq-model-b' },
+      ],
+    }
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url)
+      if (path.endsWith('/models')) return jsonResponse({ data: GROQ_MODELS.map(id => ({ id, context_length: 131072 })) })
+      if (!path.endsWith('/chat/completions')) throw new Error('unexpected fetch')
+      const body = JSON.parse(String(init?.body || '{}'))
+      attempts.push(body.model)
+      if (body.model === 'groq-model-a') return jsonResponse({ error: { message: 'Please reduce the length of the messages or completion.' } }, 400)
+      return jsonResponse({ choices: [{ message: { content: '{"ok":true}' } }] })
+    }) as any
+    await textAi.textAiCompleteJson({ ...request, skipModelOnEmptyOrOversized: true })
+    expect(attempts).toEqual(['groq-model-a', 'groq-model-b'])
+    textAi.__resetTextAiStateForTests()
+    textAi.__setTextAiSettingStoreForTests(store)
+    attempts.length = 0
+    await textAi.textAiCompleteJson(request)
+    expect(attempts).toEqual(['groq-model-a', 'groq-model-a', 'groq-model-b'])
+  })
+
   test('timeout: a past run deadline throws TEXT_AI_RUN_TIMEOUT, distinct from router failure', async () => {
     groqOnly()
     installFetch()
