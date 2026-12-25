@@ -17,9 +17,11 @@ test('both campus routes share durable limits and stop before private reads on o
         return {count}
       }}}}))
       mock.module('@/lib/campus-context', () => ({readCampusContext: async () => (++reads,{})}))
-      mock.module('@/lib/campus-talk', () => ({
-        parseCampusQuestion: (input) => input,
-        answerCampusQuestion: () => (++replies,{answer:'fixture'}),
+      mock.module('@/lib/campus-talk', () => ({ parseCampusQuestion: (input) => ({desk:'reception',question:'اختبار'}) }))
+      mock.module('@/lib/campus-hub', () => ({ deskProfile: async () => undefined, countCampus: async () => null }))
+      mock.module('@/lib/campus-employee', () => ({
+        parseCampusHistory: () => [],
+        answerCampusEmployee: async () => (++replies,{answer:'fixture',desk:'reception',source:'ai',actions:[]}),
       }))
       const {GET} = await import('./src/app/api/campus/context/route')
       const {POST} = await import('./src/app/api/campus/talk/route')

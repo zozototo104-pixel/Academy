@@ -39,7 +39,7 @@ describe('campus service dialogue', () => {
 
   test('rejects malformed input and ignores forged identity, context and actions', () => {
     for (const value of [null, [], {}, { desk: 'admin', question: 'طلب' }, { desk: 'advisor', question: ' ' },
-      { desk: 'advisor', question: 'x'.repeat(501) }, { desk: 'advisor', question: 'طلب', programId: 1 }]) {
+      { desk: 'advisor', question: 'x'.repeat(2001) }, { desk: 'advisor', question: 'طلب', programId: 1 }]) {
       expect(parseCampusQuestion(value)).toBeNull()
     }
     const query = parseCampusQuestion({ desk: 'advisor', question: ' من مشرفي؟ ', userId: 'p1', cards: student.cards, action: 'send' })

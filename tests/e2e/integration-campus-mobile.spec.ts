@@ -23,6 +23,13 @@ test('campus phone without WebGL reaches both faculty services and returns to re
       },
     })
   })
+  // Keep the provider outage at the talk boundary: calling the absent
+  // fixture provider here would record a cooldown that later blocks the
+  // thesis processor in the same disposable journey database.
+  await page.route('**/api/campus/talk', route => route.fulfill({
+    status: 503, contentType: 'application/json',
+    body: JSON.stringify({ error: 'تعذّر صياغة الذكاء الآن. جرّب مرة ثانية بعد لحظة.' }),
+  }))
   await page.goto('/campus', { waitUntil: 'domcontentloaded' })
   const reception = page.getByRole('button', { name: /^مسؤولة الاستقبال/ })
   // Weak-device fallback is a usable office directory, not a dead scene:
@@ -36,11 +43,12 @@ test('campus phone without WebGL reaches both faculty services and returns to re
   const question = panel.getByLabel('سؤال للدليل')
   await question.fill('من مشرفي؟')
   await panel.getByRole('button', { name: 'اسأل', exact: true }).tap()
-  await expect(panel.getByRole('button', { name: /زيارة .*مشرف/ })).toBeVisible()
-  await reachable(panel.locator('a[href="/dashboard?tab=supervision"]').first())
-  for (const [label, office, path] of [
-    ['أسأل مشرفي', /مشرف/, '/dashboard?tab=supervision'],
-    ['أحضر محاضرة', /محاضِ?ر/, '/dashboard?tab=lectures'],
+  // The isolated journey has no live AI provider by design: the employee
+  // must fail explicitly, never answer from canned records.
+  await expect(panel.getByText(/تعذّر صياغة الذكاء الآن/)).toBeVisible()
+  for (const [label, office, service] of [
+    ['أسأل مشرفي', /مشرف/, 'a[href*="tab=supervision"]'],
+    ['أحضر محاضرة', /محاضِ?ر/, 'a[href*="tab=lectures"], a[href*="section=schedule"]'],
   ] as const) {
     const visit = panel.getByRole('button', { name: label, exact: true })
     await reachable(visit)
@@ -49,7 +57,12 @@ test('campus phone without WebGL reaches both faculty services and returns to re
     const ask = panel.getByRole('button', { name: 'اسأل', exact: true })
     await reachable(ask)
     await ask.tap()
-    await reachable(panel.locator('a[href="' + path + '"]').first())
+    // No live provider in this journey: explicit failure, while the real
+    // account-bound service card remains reachable from the desk.
+    await expect(panel.getByText(/تعذّر صياغة الذكاء الآن/)).toBeVisible()
+    const serviceLink = panel.locator(service).first()
+    await reachable(serviceLink)
+    await expect(serviceLink).toBeVisible()
     expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
     const back = panel.getByRole('button', { name: 'خدمة أخرى من الاستقبال' })
     await reachable(back)

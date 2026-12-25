@@ -29,13 +29,13 @@ test('tuition never reuses invoice amounts, and conflicting selections require c
   expect(ask('نسيت الباسورد').desk).toBe('support')
 })
 
-test('guest and student use platform AI with public context, isolated actions and fail-closed fallback', () => {
+test('employee is the platform AI: whole conversation and account records, explicit failure', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
     mock.module('next/server', () => ({ NextResponse:Response, NextRequest:Request }))
     let permission=null
-    mock.module("@/lib/campus-hub",()=>({deskProfile:async()=>permission?{voice:false,ai:false,faq:[]}:undefined,countCampus:async()=>null}))
+    mock.module("@/lib/campus-hub",()=>({deskProfile:async()=>permission?{voice:false,ai:true,faq:[]}:undefined,countCampus:async()=>null}))
     mock.module('@/lib/campus-rate-limit', () => ({ campusRateLimitResponse: async () => null }))
     mock.module('@/lib/campus-access',()=>({voicePermission:async()=>permission}))
     let student = false
@@ -43,63 +43,49 @@ test('guest and student use platform AI with public context, isolated actions an
       {name:'PRIVATE_NAME',programs:[{id:'account',title:'Course',supervisor:'PRIVATE_SUPERVISOR'}],
        cards:[{desk:'finance-scholarships',programId:'account',title:'PRIVATE_INVOICE',detail:'987 USD',label:'مراجعة الفاتورة',href:'/dashboard?tab=payments'}]}
       : {name:null,programs:[],cards:[]}}))
-    let calls = 0, response = 'يمكنك متابعة الخطوات عبر مكتب القبول.'
-    mock.module('@/lib/open-source-llm', () => ({localChatComplete: async opts => {
-      assert.equal(opts.loopbackOnly,true)
-      return ''
-    }}))
-    mock.module('@/lib/platform-agent', () => ({
-      buildCampusPublicKnowledge: async topic => {
-        assert.ok(!/PRIVATE|المناسب إلي|معنى فاتورتي|شو الخطوة/.test(topic))
-        return 'OFFICIAL'
-      },
-      buildPlatformAgentSystem: (role, data) => role + ' ' + data,
-    }))
+    let calls = 0, fail = false
     mock.module('@/lib/text-ai', () => ({textAiComplete: async input => {
       calls++
-      assert.equal(input.confirmedFreeOnly,undefined)
       assert.equal(input.purpose,"CHAT")
-      assert.equal(input.taskLevel,"GENERAL")
       assert.equal(input.preserveDbSettingsConnectionError,true)
-      for (const key of ["skipAutoSelection","preferredModels","preferredProviders","restrictToModels"]) assert.equal(input[key],undefined)
-      assert.match(input.history[0].text,/المناسب إلي|معنى فاتورتي/)
-      assert.ok(input.system.includes('ADMISSIONS OFFICIAL'))
-      assert.ok(!/PRIVATE|شو الخطوة|987 USD/.test(JSON.stringify(input)))
-      if (!response) throw Object.assign(Error('database unavailable'),{code:'P1001'})
-      return response
+      assert.equal(input.json,true)
+      // The employee sees the connected conversation and this account's
+      // official platform records; it decides what it needs.
+      assert.ok(input.history.length >= 1)
+      if (student) assert.ok(JSON.stringify(input).includes('987 USD'))
+      if (fail) throw Error('provider down')
+      return JSON.stringify({answer:'رد طبيعي من بيانات حسابك',desk:'admissions-officer',actionIds:[0]})
     }}))
     const {POST} = await import('./src/app/api/campus/talk/route')
-    const ask = async question => (await POST(new Request('https://campus.invalid/api/campus/talk',{
+    const ask = async (question, history) => POST(new Request('https://campus.invalid/api/campus/talk',{
       method:'POST', headers:{'content-type':'application/json'},
-      body:JSON.stringify({desk:'admissions-officer',question,userId:'PRIVATE_OVERRIDE',previous:'شو الخطوة التالية؟'})
-    }))).json()
-    assert.equal((await ask('كيف أختار التخصص المناسب إلي؟')).source,'ai')
+      body:JSON.stringify({desk:'admissions-officer',question,history,userId:'PRIVATE_OVERRIDE'})
+    }))
+    let res = await ask('كيف أختار التخصص المناسب إلي؟',[{role:'user',text:'أنا محتار'},{role:'model',text:'احكيلي أكثر'}])
+    assert.equal(res.status,200)
+    assert.equal((await res.json()).source,'ai')
     const blocked = await POST(new Request('https://campus.invalid/api/campus/talk',{
       method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({desk:'reception',question:'كيف أسجل؟',voice:true,active:true})
+      body:JSON.stringify({desk:'reception',question:'كيف أسجل؟',voice:true})
     }))
     assert.equal(blocked.status,403)
-    const call=desk=>POST(new Request('https://campus.invalid/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk,question:'كيف أسجل؟',voice:true})}))
     permission='member'
+    const call=desk=>POST(new Request('https://campus.invalid/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk,question:'كيف أسجل؟',voice:true})}))
     assert.equal((await call('reception')).status,403)
     permission='admin'
     const {directory}=await import('./src/components/campus/campus-data')
     for(const office of directory)assert.equal((await call(office.id)).status,200)
     permission=null
     student = true
-    const q = 'شو معنى فاتورتي وكيف أسددها؟'
-    const good = await ask(q)
+    res = await ask('طيب والثانية؟ لا قصدي فاتورتي',[{role:'user',text:'شو المطلوب مني؟'},{role:'model',text:'عندك فاتورة'}])
+    const good = await res.json()
     assert.equal(good.source,'ai')
-    assert.ok(good.answer.includes('987 USD'))
     assert.equal(good.actions[0].href,'/dashboard?tab=payments')
-    for (response of ['ادفع 555 دولار','https://example.invalid','تم اعتماد منحتك','']) {
-      const safe = await ask(q)
-      assert.equal(safe.source,'records')
-      assert.ok(safe.answer.includes('987 USD'))
-      assert.deepEqual(safe.actions, good.actions)
-    }
-    assert.equal((await ask('رقم هويتي 12345678')).source,'records')
-    assert.equal(calls,6)
+    fail = true
+    res = await ask('شو صار فيها؟',[])
+    assert.equal(res.status,503)
+    assert.ok((await res.json()).error.includes('تعذّر صياغة الذكاء'))
+    assert.ok(calls > 3)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

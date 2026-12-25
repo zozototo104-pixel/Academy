@@ -163,6 +163,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
   const [question, setQuestion] = useState(initialQuestion);
   const [submitted, setSubmitted] = useState("");
   const [reply, setReply] = useState<Reply>();
+  const [turns, setTurns] = useState<{ role: "user" | "model"; text: string }[]>([]);
   const [pending, setPending] = useState(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => {
@@ -184,12 +185,13 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
     try {
       const res = await fetch("/api/campus/talk", {
         method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ desk, voice, question: asked, programId: program?.id, previous: [reply?submitted:prior,interest].filter(Boolean).join(" ").slice(0,500) || undefined }), signal: controller.signal,
+        body: JSON.stringify({ desk, voice, question: asked, programId: program?.id, history: turns.slice(-20) }), signal: controller.signal,
       });
       const result = await res.json();
       if (request.current !== controller) return;
       if (res.ok && typeof result?.answer === "string") {
         setReply(result);
+        setTurns(current => [...current, { role: "user" as const, text: asked }, { role: "model" as const, text: String(result.answer) }].slice(-20));
         setQuestion("");
         const matches = offers.filter(card => normalize(asked).includes(normalize(card.title)));
         if(!matches.length && result.intent==="register" && interest && /عليه|فيه|لهذا البرنامج|بهذا البرنامج/.test(asked)){
@@ -206,9 +208,11 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
         }
         return String(result.answer);
       }
-      else setReply({ desk, answer: typeof result?.error === "string" ? result.error : "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
+      else setReply({ desk, intent: desk === "advisor" ? "contact" : desk === "lecturer" ? "lecture" : undefined,
+        answer: typeof result?.error === "string" ? result.error : "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
     } catch {
-      if (request.current === controller) setReply({ desk, answer: "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
+      if (request.current === controller) setReply({ desk, intent: desk === "advisor" ? "contact" : desk === "lecturer" ? "lecture" : undefined,
+        answer: "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
     } finally {
       window.clearTimeout(timer);
       if (request.current === controller) {
@@ -236,14 +240,14 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
       : data.grantStatus === "unverified" ? "تعذّر التحقق من كل المنح الآن. القائمة الظاهرة قد لا تكون كاملة." : null
     : null;
   return <>
-    <p className="mb-2 text-xs text-sky-100">قد يعالج مزوّد ذكاء المنصة نص السؤال الحالي. لا تكتب كلمات مرور أو أكواد إعفاء أو بيانات شخصية.</p>
+    <p className="mb-2 text-xs text-sky-100">الموظف يقرأ بيانات حسابك في المنصة ليرد عليك منها. لا تكتب كلمات مرور أو أكواد إعفاء.</p>
     {data.admin&&openHall&&<div className="mb-3 flex flex-wrap gap-2">
       <strong>متابعة الإدارة · {data.name}</strong>
       {halls.filter(h=>h.id==="study-hall"||h.id==="lecture-hall").map(h=>
         <button type="button" key={h.id} className="rounded-lg bg-teal-700 p-2" onClick={()=>openHall(h,false)}>متابعة {h.role}</button>)}
     </div>}
     <form className="mb-2 flex gap-2" onSubmit={e => { e.preventDefault(); void ask(question); }}>
-      <input value={question} onChange={e => setQuestion(e.target.value)} disabled={pending} maxLength={500}
+      <input value={question} onChange={e => setQuestion(e.target.value)} disabled={pending} maxLength={2000}
         className="min-w-0 flex-1 rounded-xl border border-white/30 bg-white/10 px-3 py-2 text-base" autoComplete="off"
         aria-label="سؤال للدليل" placeholder={reply ? "تابع بسؤال آخر…" : "اكتب سؤالك للموظف…"} />
       <button disabled={!question.trim() || pending} className="rounded-xl bg-teal-700 px-4 disabled:opacity-50">{pending ? "لحظة…" : "اسأل"}</button>

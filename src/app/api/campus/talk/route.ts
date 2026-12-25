@@ -1,8 +1,8 @@
 import { countCampus, deskProfile } from '@/lib/campus-hub'
-import { explainCampusReply } from '@/lib/campus-agent'
+import { answerCampusEmployee, parseCampusHistory } from '@/lib/campus-employee'
 import { NextRequest, NextResponse } from 'next/server'
 import { readCampusContext } from '@/lib/campus-context'
-import { answerCampusQuestion, parseCampusQuestion } from '@/lib/campus-talk'
+import { parseCampusQuestion } from '@/lib/campus-talk'
 import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
 
 export const dynamic = 'force-dynamic'
@@ -17,39 +17,46 @@ export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => null)
   const query = parseCampusQuestion(body)
   if (!query) {
-    return NextResponse.json({ error: 'اختر مكتبًا واكتب سؤالًا لا يتجاوز ٥٠٠ حرف.' }, { status: 400, headers })
+    return NextResponse.json({ error: 'اختر مكتبًا واكتب سؤالك.' }, { status: 400, headers })
   }
 
   const limited = await campusRateLimitResponse(request, 'talk', headers)
   if (limited) return limited
 
   try {
-    const voice=body.voice===true?await import('@/lib/campus-access').then(m=>m.voicePermission()):null
-    if (body.voice === true) {
-      if (!voice) return NextResponse.json({error:'الصوت الحي غير مفعّل لحسابك.'},{status:403,headers})
+    const voice = body.voice === true ? await import('@/lib/campus-access').then(m => m.voicePermission()) : null
+    if (body.voice === true && !voice) {
+      return NextResponse.json({ error: 'الصوت الحي غير مفعّل لحسابك.' }, { status: 403, headers })
     }
-    // Re-read only what the current cookie can see. Never accept client-supplied
-    // context, transcripts, identity, supervisor, balances or links as evidence.
-    const previous = typeof body.previous === 'string' && body.previous.length <= 500 ? body.previous : undefined
-    const reply = answerCampusQuestion(query, await readCampusContext(query.programId), previous)
-    if (!reply) {
+    // Identity, account, services and records come from the platform session
+    // itself. The employee is the platform AI model: it receives the whole
+    // conversation and this account's official platform data, decides what
+    // it needs, and replies. No keyword routing thinks on its behalf.
+    const context = await readCampusContext(query.programId)
+    if (query.programId && !context.admin && !context.supervisor &&
+        !context.programs.some(p => p.id === query.programId) &&
+        !context.cards.some(c => c.programId === query.programId)) {
       return NextResponse.json({ error: 'هذا البرنامج غير متاح في جلستك. حدّث المقر واختر برنامجًا من القائمة.' }, { status: 403, headers })
     }
-    // Provider selection follows the platform settings. Account records stay here.
-    const office=body.desk==='faculty-exams'?'faculty-exams':query.desk
-    const restricted=()=>({voice:false,ai:false,faq:[],instructions:''})
-    const profile=await deskProfile(office).catch(restricted)
-    const target=query.desk===reply.desk?profile:await deskProfile(reply.desk).catch(restricted)
-    if(voice==="member" && (profile?.voice===false||target?.voice===false)) return NextResponse.json({error:'الصوت متوقف لهذا المكتب.'},{status:403,headers})
-    if(reply.intent==='voice' && (voice==='admin'||(!voice&&await import('@/lib/campus-access').then(async m=>m.automaticVoice(await m.accessUser()))))){
-      return NextResponse.json({...reply,source:'records',answer:'الصوت مجاني ومفعّل تلقائيًا لحساب الإدارة مع جميع الموظفين. وافق على استخدام الصوت، اضغط «بدء المحادثة الصوتية» واسمح للمتصفح باستخدام الميكروفون.'},{headers})
+    const office = body.desk === 'faculty-exams' ? 'faculty-exams' : query.desk
+    const restricted = () => ({ voice: false, ai: false, faq: [], instructions: '' })
+    const profile = await deskProfile(office).catch(restricted)
+    if (voice === 'member' && profile?.voice === false) {
+      return NextResponse.json({ error: 'الصوت متوقف لهذا المكتب.' }, { status: 403, headers })
     }
-    const approved=profile?.faq.find(pair=>pair.q===query.question)
-    const result=approved?{...reply,answer:approved.a+'\n\n'+reply.answer,source:'records'}:
-      profile?.ai===false||target?.ai===false?{...reply,source:'records'}:await explainCampusReply(query, reply, previous,target?.instructions)
-    await countCampus(office,result.source==='ai'?'ai':'records').catch(()=>null)
-    return NextResponse.json(result, { headers })
+    if (profile?.ai === false) {
+      return NextResponse.json({ error: 'ذكاء هذا المكتب متوقف من إعدادات الإدارة.' }, { status: 503, headers })
+    }
+    const history = parseCampusHistory(body.history)
+    const reply = await answerCampusEmployee({
+      query, history, context,
+      instructions: profile?.instructions || undefined,
+      faq: profile?.faq,
+    })
+    await countCampus(office, 'ai').catch(() => null)
+    return NextResponse.json(reply, { headers })
   } catch {
-    return NextResponse.json({ error: 'تعذّر قراءة بيانات المقر حاليًا. أعد المحاولة أو افتح الخدمة مباشرة.' }, { status: 503, headers })
+    // Explicit failure: never a canned or invented reply.
+    return NextResponse.json({ error: 'تعذّر صياغة الذكاء الآن. جرّب مرة ثانية بعد لحظة.' }, { status: 503, headers })
   }
 }
