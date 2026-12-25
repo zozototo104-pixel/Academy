@@ -49,9 +49,9 @@ test('a private record uses only its explicitly named bound programme, and publi
         else if(q.includes('تقدمي'))decisions=[d(q,'program.progress')]
         else{
           const parts=q.split(' وكم فاتورتي ')
-          decisions=parts.map((part,i)=>d(i===0?part:'كم فاتورتي '+part,'finance.invoices'))
+          decisions=parts.map((part,i)=>({...d(i===0?part:'كم فاتورتي '+part,'finance.invoices'),parameters:{field:'current_invoice',programmeRef:part.includes('البرنامج الحالي')?'selected':'named'}}))
         }
-        return JSON.stringify({decisions})
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions})
       }
       calls++
       const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]

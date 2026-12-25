@@ -4,7 +4,7 @@ test('director reasoning survives understanding-stage service choice and never e
   const result = Bun.spawnSync([process.execPath, '-e', `
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
-    let owner=true, reads=0
+    let owner=true, reads=0, procedureBindings=0
     const context={role:'STUDENT',programs:[{id:'p1',title:'خطة اصطناعية'},{id:'p2',title:'خطة اصطناعية'}],cards:[]}
     mock.module('next/server',()=>({NextRequest:Request,NextResponse:Response}))
     mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true}),countCampus:async()=>{}}))
@@ -20,7 +20,8 @@ test('director reasoning survives understanding-stage service choice and never e
       accessUser:async()=>({id:owner?'owned':'other',role:'STUDENT',status:'ACTIVE'}),
       libraryAllowedForUser:async()=>true}))
     mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
-      assert.ok(services.length>0)
+      if(!services.length){procedureBindings++;return {context:{role:'STUDENT',name:'QA',programs:[],cards:[]},binding:{actorId:user.id,role:'STUDENT',publicProgramIds:[],enrolled:[],admissions:[]},minimalBinding:true}}
+      assert.deepEqual(services,['director.case'])
       return {context:{role:'STUDENT',name:'QA',grantStatus:'verified',staffFacts:{},
           programs:context.programs.map(pr=>({...pr,state:'active',study:true,supervisor:null})),cards:[]},
         binding:{actorId:user.id,role:'STUDENT',publicProgramIds:[],
@@ -46,7 +47,7 @@ test('director reasoning survives understanding-stage service choice and never e
       readBoundDirectorFacts:async(scope,kind,plan)=>{
         assert.equal(scope.actorId,owner?'owned':'other')
         const {directorCaseToTypedFacts,directorStatusToTypedFacts}=await import('./src/lib/campus-agent')
-        if(kind==='procedure')return directorCaseToTypedFacts({status:'procedure'},plan)
+        if(kind==='procedure'){assert.equal(scope.kind,'public');assert.deepEqual(scope.enrollmentIds,[]);assert.deepEqual(scope.admissionIds,[]);return directorCaseToTypedFacts({status:'procedure'},plan)}
         if(kind==='booking'||kind==='recommendation'){
           const record=scope.programId==='p1'&&owner
             ? kind==='booking' ? {state:'BOOKED',startsAt:new Date('2030-05-03T12:00:00Z')}
@@ -64,8 +65,8 @@ test('director reasoning survives understanding-stage service choice and never e
     mock.module('@/lib/text-ai',()=>({textAiComplete:async({system,history})=>{
       if(system.includes('عقل فهم واحد')){
         const input=JSON.parse(history[0].text)
-        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
-          owner:'self',service:'director.case',confidence:0.95}]})
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:input.question,polarity:'positive',
+          owner:/يعني|معناه|لوحده|لحاله|يعتبر/.test(input.question)?'public':'self',service:'director.case',...(/يعني|معناه|لوحده|لحاله|يعتبر/.test(input.question)?{scope:'public',qualifier:{kind:'procedure'}}:{qualifier:{kind:/موعدي|حجزي/.test(input.question)?'booking':/توصي/.test(input.question)?'recommendation':'case'}}),confidence:0.95}]})
       }
       if(system.includes('مخطط دلالي')) return 'unavailable structured planner'
       const frames=[...history[0].text.matchAll(/(\\[\\[C([A-Za-z0-9]+):(\\d+)\\]\\])([\\s\\S]*?)(\\[\\[\\/C\\2:\\3\\]\\])/g)]
@@ -98,7 +99,7 @@ test('director reasoning survives understanding-stage service choice and never e
       assert.match(answer,/دليل.*رسمي|إثبات.*رسمي/)
       assert.doesNotMatch(answer,/في سجلك قضية موثقة|ما طابقت/)
     }
-    assert.equal(reads,before)
+    assert.equal(reads,before);assert.equal(procedureBindings,2)
     owner=true
     assert.match(await ask('شو صار بتوصية الدكتور محمد؟'),/معتمدة.*لم تُنفّذ/)
     assert.match(await ask('موعدي عند الدكتور محمد إمتى؟'),/موعدك.*بتوقيت غزة/)

@@ -57,7 +57,7 @@ export function campusProgramReferences(question:string,targets:readonly Program
     const nextBoundary=nextKnown?nextKnown.start-1-scan:tail.length
     return scan+Math.min(qualifier<0?tail.length:qualifier,conjunction<0?tail.length:conjunction,nextBoundary)
   }
-  const markers=/(?:^| )[ولب]?(?:برنامج|البرنامج)(?: |$)/gu
+  const markers=/(?:^| )[ولب]?(?:برنامجي|برنامج|البرنامج)(?: |$)/gu
   for(const marker of wording.matchAll(markers)){
     const afterMarker=marker.index+marker[0].length
     const withMarker=matches.find(match=>match.start>=marker.index&&match.start<afterMarker&&match.end>afterMarker)
@@ -68,7 +68,7 @@ export function campusProgramReferences(question:string,targets:readonly Program
     // not an explicit programme title. Exact names still win; an unknown
     // longer title remains unresolved and a multi-programme session still
     // requires selection at the ownership boundary.
-    if((!label&&marker[0].includes('البرنامج'))||/^(?:الحالي|المختار|المحدد|تبعي|الخاص بي)$/.test(label)||
+    if((!label&&(marker[0].includes('البرنامج')||marker[0].includes('برنامجي')))||/^(?:الحالي|المختار|المحدد|تبعي|الخاص بي)$/.test(label)||
       marker[0].includes('البرنامج')&&!labels.has(label)&&/^(?:كله|بالكامل|كاملا|كامل)$/.test(label))continue
     const group=labels.get(label)
     resolved.push({start:marker.index,end,reference:group?{kind:'resolved',targets:group}:{kind:'unresolved'}})

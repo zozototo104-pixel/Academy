@@ -29,7 +29,7 @@ test('both campus routes share durable limits and stop before private reads on o
       mock.module('@/lib/text-ai', () => ({textAiComplete: async opts => {
         if (opts.system.includes('عقل فهم واحد')) {
           const input = JSON.parse(opts.history[0].text)
-          return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
+          return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:input.question,polarity:'positive',
             owner:'public',service:'support.access_help',confidence:0.95}]})
         }
         replies++

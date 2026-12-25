@@ -1,0 +1,39 @@
+import {expect,test} from 'bun:test'
+import type {CampusSharedComplete} from '@/lib/campus-shared-understanding'
+import {completeCampusDialogueTurn} from '@/lib/campus-dialogue-no-read-review'
+const base={system:'contract: verified role STUDENT, tool finance.invoices',history:[{role:'user' as const,text:'شو وضعي؟'}],temperature:0,maxOutputTokens:500,json:true,purpose:'CHAT' as const,taskLevel:'GENERAL' as const,deadlineMs:Date.now()+10000}
+
+test('review can redirect a no-record assertion to the existing typed tool contract, with original role context and deadline',async()=>{
+  const calls:Parameters<CampusSharedComplete>[0][]=[]
+  const result=await completeCampusDialogueTurn(async opts=>{
+    calls.push(opts)
+    return JSON.stringify(calls.length===1?{mode:'conversation',reply:'طلبك مقبول'}:{mode:'tools',decisions:[{index:1,service:'finance.invoices',scope:'programme',owner:'self',polarity:'positive'}]})
+  },base)
+  expect(calls).toHaveLength(2)
+  expect(JSON.parse(result).mode).toBe('tools')
+  expect(calls[1].system).toContain(base.system)
+  expect(calls[1].history[0].text).toBe(base.history[0].text)
+  expect(calls[1].history[1].text).toContain('طلبك مقبول')
+  expect(calls[1].deadlineMs).toBe(base.deadlineMs)
+})
+
+test('no-read review stays conversational, does not recurse and does not replace ordinary tool decisions',async()=>{
+  for(const output of [{mode:'conversation',reply:'أهلًا، كيف بقدر أساعدك؟'},{mode:'conversation',reply:'أنا مسؤولة القبول والتسجيل في الأكاديمية.'},{mode:'clarification',reply:'بتقصد طلبك الحالي ولا طلب سابق؟'}]){
+    let calls=0
+    const result=await completeCampusDialogueTurn(async()=>{calls++;return JSON.stringify(output)},base)
+    expect(calls).toBe(2);expect(JSON.parse(result)).toEqual(output)
+  }
+  let calls=0
+  const planned={mode:'tools',decisions:[{index:1,service:'finance.invoices',scope:'programme'}]}
+  expect(JSON.parse(await completeCampusDialogueTurn(async()=>{calls++;return JSON.stringify(planned)},base))).toEqual(planned)
+  expect(calls).toBe(1)
+})
+
+test('review failure never returns an unverified draft; the absolute deadline is preserved',async()=>{
+  let calls=0
+  await expect(completeCampusDialogueTurn(async()=>{calls++;if(calls===2)throw Error('offline');return '{"mode":"conversation","reply":"خلصنا سدادك"}'},base)).rejects.toThrow('offline')
+  expect(calls).toBe(2)
+  calls=0
+  await expect(completeCampusDialogueTurn(async()=>{calls++;return '{"mode":"conversation","reply":"أهلًا!"}'},{...base,deadlineMs:Date.now()-1})).rejects.toThrow('CAMPUS_DEADLINE')
+  expect(calls).toBe(1)
+})

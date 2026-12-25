@@ -28,14 +28,14 @@ test('public eligibility understanding selects one closed source before any read
     assert.doesNotMatch(JSON.stringify(opts),/STALE PRIVATE|QA public programme|913/)
     if(question!=='شو شروط التسجيل للبرامج؟'){
       const negative=question.startsWith('ما بدي')
-      return JSON.stringify({decisions:[{index:1,text:question,
+      return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:question,
         polarity:negative?'negative':'unknown',owner:negative?'public':'unknown',
         ...(negative?{service:'programs.catalog'}:{}),confidence:0.95}]})
     }
     if(mode==='failure')throw Error('provider failure')
     if(mode==='both'||mode==='clarify')
-      return JSON.stringify({decisions:[{index:1,text:question,polarity:'unknown',owner:'unknown',confidence:0.95}]})
-    return JSON.stringify({decisions:[{index:1,text:question,polarity:'positive',owner:'public',
+      return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:question,polarity:'unknown',owner:'unknown',confidence:0.95}]})
+    return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:question,polarity:'positive',owner:'public',
       service:mode==='procedure'?'admissions.application_help':'programs.catalog',confidence:0.95}]})
    }
    compose++;const prompt=opts.history[0].text

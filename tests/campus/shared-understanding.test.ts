@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test'
 import { selectCampusSharedUnderstanding } from '@/lib/campus-shared-understanding'
 const completeWith = (decisions: unknown, seen?: string[]) => async (opts: any) => {
   seen?.push(opts.system + '\n' + opts.history[0].text)
-  return JSON.stringify({ decisions })
+  // Synthetic model decisions must use the same versioned turn contract as production.
+  return JSON.stringify({ mode:'tools', decisions:Array.isArray(decisions)?decisions.map(d=>({scope:d.owner==='public'?'public':d.service==='admin.transactions'||d.service==='supervisor.students'?'account':'programme',...d})):decisions })
 }
 describe('shared campus understanding brain', () => {
   test('fresh student wording selects one bound service from the full original text', async () => {
@@ -103,7 +104,7 @@ describe('shared campus understanding brain', () => {
     const question = 'شوف طلبي abcdefghijklmnop123456'
     const result = await selectCampusSharedUnderstanding(
       [{ index: 1, operationText: question }], 'STUDENT',
-      completeWith([{ index: 1, text: question, polarity: 'positive', owner: 'self', service: 'admissions.status', confidence: 0.9 }], seen),
+      completeWith([{ index: 1, text: question, polarity: 'positive', owner: 'self', service: 'admissions.status', parameters:{field:'status',programmeRef:'only'}, confidence: 0.9 }], seen),
       undefined, undefined, { question },
     )
     expect(seen[0]).toContain(question)
@@ -121,7 +122,7 @@ describe('shared campus understanding brain', () => {
     }
     // 1e999 parses to Infinity; NaN cannot appear in JSON at all.
     const infinite = await selectCampusSharedUnderstanding(request, 'STUDENT',
-      async () => '{"decisions":[{"index":1,"polarity":"positive","owner":"self","service":"assignments.list","confidence":1e999}]}')
+      async () => '{"mode":"tools","decisions":[{"index":1,"polarity":"positive","owner":"self","service":"assignments.list","scope":"programme","confidence":1e999}]}')
     expect(infinite.selections.size).toBe(0)
     for (const confidence of [0.55, 1, undefined]) {
       const result = await selectCampusSharedUnderstanding(request, 'STUDENT',
@@ -139,7 +140,7 @@ describe('shared campus understanding brain', () => {
       [{ index: 1, operationText: question }], 'STUDENT',
       completeWith([
         { index: 1, text: 'شو المطلوب مني هلا', polarity: 'positive', owner: 'self', service: 'today.tasks', scope:'account', confidence: 0.9 },
-        { index: 1, text: 'كم فاتورتي؟', polarity: 'positive', owner: 'self', service: 'finance.invoices', confidence: 0.9 },
+        { index: 1, text: 'كم فاتورتي؟', polarity: 'positive', owner: 'self', service: 'finance.invoices', parameters:{field:'current_invoice',programmeRef:'only'}, confidence: 0.9 },
       ]),
       undefined, undefined, { question },
     )
@@ -149,11 +150,16 @@ describe('shared campus understanding brain', () => {
     ])
   })
   test('explicit student services are in the AI catalog and selectable', async () => {
-    for (const service of ['exams.attempts', 'exams.appeal_eligibility', 'training.plan', 'academic-record.transcript']) {
+    for (const [service, parameters] of [
+      ['exams.attempts', undefined],
+      ['exams.appeal_eligibility', undefined],
+      ['training.plan', { section: 'all', programmeRef: 'only' }],
+      ['academic-record.transcript', { focus: 'summary', programmeRef: 'only' }],
+    ] as const) {
       const seen: string[] = []
       const result = await selectCampusSharedUnderstanding(
         [{ index: 1, operationText: 'شو وضعي؟' }], 'STUDENT',
-        completeWith([{ index: 1, text: 'شو وضعي؟', polarity: 'positive', owner: 'self', service, confidence: 0.9 }], seen),
+        completeWith([{ index: 1, text: 'شو وضعي؟', polarity: 'positive', owner: 'self', service, ...(parameters ? { parameters } : {}), confidence: 0.9 }], seen),
       )
       expect(seen[0]).toContain(service)
       expect(result.selections.get(1)).toBe(service as never)

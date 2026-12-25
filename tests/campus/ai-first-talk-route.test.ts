@@ -68,24 +68,24 @@ test('talk route order is session, AI understanding of original text, authorized
         assert.ok(!('actorId' in input) && !('programId' in input))
         if (currentQuestion.includes('سقوط المزود')) throw Error('provider unavailable')
         if (currentQuestion === 'شو المطلوب مني هلا؟ شو المطلوب مني هلا؟')
-          return JSON.stringify({ decisions:[
+          return JSON.stringify({ mode:'tools', decisions:[
             { index:1, text:'شو المطلوب مني هلا؟', polarity:'positive', owner:'self', service:'today.tasks', scope:'account', confidence:0.95 },
             { index:1, text:'شو المطلوب مني هلا؟', polarity:'negative', owner:'self', service:'today.tasks', scope:'account', confidence:0.95 },
           ]})
         if (currentQuestion === 'ما تعرض المطلوب مني هلا؟ شو المطلوب مني هلا؟')
-          return JSON.stringify({ decisions:[
+          return JSON.stringify({ mode:'tools', decisions:[
             { index:1, text:'ما تعرض المطلوب مني هلا؟', polarity:'negative', owner:'self', service:'today.tasks', scope:'account', confidence:0.95 },
             { index:1, text:'شو المطلوب مني هلا؟', polarity:'positive', owner:'self', service:'today.tasks', scope:'account', confidence:0.95 },
           ]})
         if (currentQuestion.includes('ما تعرض التماس'))
-          return JSON.stringify({ decisions:[{ index:1, text:currentQuestion, polarity:'negative', owner:'self', service:'reviews.status', confidence:0.95 }]})
+          return JSON.stringify({ mode:'tools', decisions:[{ index:1, text:currentQuestion, polarity:'negative', owner:'self', service:'reviews.status', confidence:0.95 }]})
         if (currentQuestion.includes('زميلي'))
-          return JSON.stringify({ decisions:[{ index:1, text:currentQuestion, polarity:'positive', owner:'other', service:'thesis.status', confidence:0.95 }]})
+          return JSON.stringify({ mode:'tools', decisions:[{ index:1, text:currentQuestion, polarity:'positive', owner:'other', service:'thesis.status', confidence:0.95 }]})
         if (currentQuestion.includes('وصلنا من الصبح'))
-          return JSON.stringify({ decisions:[{ index:1, text:currentQuestion, polarity:'positive', owner:'self', service:'admin.transactions', field:'submittedApplicationsToday', confidence:0.95 }]})
+          return JSON.stringify({ mode:'tools', decisions:[{ index:1, text:currentQuestion, polarity:'positive', owner:'self', service:'admin.transactions', scope:'account', field:'submittedApplicationsToday', confidence:0.95 }]})
         if (currentQuestion.includes('مع معرف إضافي'))
-          return JSON.stringify({ decisions:[{ index:1, text:currentQuestion, polarity:'positive', owner:'self', service:'today.tasks', actorId:'owner', confidence:0.95 }]})
-        return JSON.stringify({ decisions:[{
+          return JSON.stringify({ mode:'tools', decisions:[{ index:1, text:currentQuestion, polarity:'positive', owner:'self', service:'today.tasks', actorId:'owner', confidence:0.95 }]})
+        return JSON.stringify({ mode:'tools', decisions:[{
           index:1, text:currentQuestion, polarity:'positive', owner:'self',
           service:'today.tasks', scope:'account', confidence:0.95,
         }]})
@@ -140,8 +140,8 @@ test('talk route order is session, AI understanding of original text, authorized
     await askBlocked('exams-appeals', 'ما تعرض التماس إعادة الفتح تبعي', 'answer')
     await askBlocked('research', 'شوف رسالة تخرج زميلي', 'answer')
     await askBlocked('research', 'شو اعتماد الباحث تبع زميلي؟', 'answer')
-    await askBlocked('administration', 'شو وصلنا من الصبح؟', 'clarify')
-    await askBlocked('reception', 'شو المطلوب مني هلا مع معرف إضافي؟', 'clarify')
+    await askBlocked('administration', 'شو وصلنا من الصبح؟', 'unavailable')
+    await askBlocked('reception', 'شو المطلوب مني هلا مع معرف إضافي؟', 'unavailable')
     for (const question of [
       'شو المطلوب مني هلا؟ شو المطلوب مني هلا؟',
       'ما تعرض المطلوب مني هلا؟ شو المطلوب مني هلا؟',
@@ -221,14 +221,14 @@ test('rebuild failure or segmentation change never executes the raw plan, and sa
         understanding++
         const input = JSON.parse(opts.history[0].text)
         if (input.question === 'شو علي اليوم، بلا فاتورة')
-          return JSON.stringify({ decisions:[
+          return JSON.stringify({ mode:'tools', decisions:[
             { index:1, text:'شو علي اليوم', polarity:'positive', owner:'self', service:'today.tasks', scope:'account', confidence:0.95 },
             { index:1, text:'بلا فاتورة', polarity:'negative', owner:'self', service:'finance.invoices', confidence:0.95 },
           ]})
         assert.equal(input.question,'شو علي اليوم؟')
         const positive = { index:1, text:'شو علي اليوم؟', polarity:'positive', owner:'self', service:'today.tasks', scope:'account', confidence:0.95 }
         const blocked = { index:1, text:'علي اليوم', polarity:'unknown', owner:'unknown', confidence:0.95 }
-        return JSON.stringify({ decisions: mode === 'conflict-blocked-first' ? [blocked,positive] : [positive,blocked] })
+        return JSON.stringify({ mode:'tools', decisions: mode === 'conflict-blocked-first' ? [blocked,positive] : [positive,blocked] })
       }
       compose++
       const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
@@ -341,7 +341,7 @@ test('malformed desk profile fails closed before any read and final operations m
       if (opts.system.includes('عقل فهم واحد')) {
         understanding++
         const input = JSON.parse(opts.history[0].text)
-        return JSON.stringify({ decisions:[
+        return JSON.stringify({ mode:'tools', decisions:[
           { index:1, text:input.question, polarity:'positive', owner:'self', service:'today.tasks',
             scope:mutant === 'scope-programme-to-account' ? 'programme' : 'account', confidence:0.95 },
         ]})

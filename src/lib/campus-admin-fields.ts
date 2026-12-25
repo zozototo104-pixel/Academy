@@ -17,12 +17,57 @@ export const dailyAdminCountLabels={
   submittedServicesToday:'طلب خدمة سُجّل تقديمه اليوم بتوقيت غزة',
   resubmittedDocumentsToday:'طلب أُعيد تقديم مرفقاته اليوم بتوقيت غزة',
   admissionsReviewReadyAfterFeeToday:'طلب التحاق مكتمل وجاهز الآن للمراجعة بعد تسوية رسمه اليوم بتوقيت غزة',
+  invoicesCreatedToday:'فاتورة أُنشئت اليوم بتوقيت غزة (لا يعني أنها سُددت)',
+  paymentProofsReceivedToday:'إثبات دفع قُدّم اليوم بتوقيت غزة',
+  refundRequestsReceivedToday:'طلب استرداد قُدّم اليوم بتوقيت غزة',
+  installmentAppealsReceivedToday:'التماس تقسيط قُدّم اليوم بتوقيت غزة',
+  paymentsSettledToday:'دفعة مؤكدة السداد بتاريخ اليوم بتوقيت غزة',
+  paymentProofsReviewedToday:'إثبات دفع روجع اليوم بتوقيت غزة (مقبول أو مرفوض)',
+  installmentAppealsDecidedToday:'التماس تقسيط حُسم اليوم بتوقيت غزة',
+  extensionRequestsReceivedToday:'طلب تمديد قُدّم اليوم بتوقيت غزة',
+  reopenAppealsReceivedToday:'التماس إعادة فتح قُدّم اليوم بتوقيت غزة',
+  unitGradeReviewAppealsReceivedToday:'اعتراض درجة وحدة قُدّم اليوم بتوقيت غزة',
+  finalGradeReviewAppealsReceivedToday:'اعتراض نتيجة فصل قُدّم اليوم بتوقيت غزة',
+  extensionRequestsDecidedToday:'طلب تمديد حُسم اليوم بتوقيت غزة',
+  reopenAppealsDecidedToday:'التماس إعادة فتح حُسم اليوم بتوقيت غزة',
+  unitGradeReviewsCompletedToday:'اعتراض درجة وحدة روجع اليوم بتوقيت غزة',
+  finalGradeReviewsCompletedToday:'اعتراض نتيجة فصل روجع اليوم بتوقيت غزة',
+  campusTicketsReceivedToday:'تذكرة مقر أُنشئت اليوم بتوقيت غزة',
+  campusTicketsClosedToday:'تذكرة مقر أُغلقت اليوم بتوقيت غزة',
+  directorBookingsCreatedToday:'حجز مدير أُنشئ اليوم بتوقيت غزة',
+  directorRecommendationsReceivedToday:'توصية مدير أُنشئت اليوم بتوقيت غزة',
+  directorRecommendationsDecidedToday:'توصية مدير حُسمت اليوم بتوقيت غزة',
 } as const
 export const adminCountLabels={...overviewAdminCountLabels,...dailyAdminCountLabels} as const
 export type CampusAdminDailyField=keyof typeof dailyAdminCountLabels
 export const campusAdminOverviewFields=Object.keys(overviewAdminCountLabels) as (keyof typeof overviewAdminCountLabels)[]
 export type CampusAdminField=keyof typeof adminCountLabels
 export const campusAdminFields=Object.keys(adminCountLabels) as CampusAdminField[]
+// Model-selected groups are closed projections of the canonical count
+// fields. Not another reader, not an inferred sum: overlapping counters
+// describe work items separately and never imply unique people.
+export const campusAdminGroups = {
+  admissionQueue:['pendingAdmissions','documentsNeedReplacement','unassignedHumanAdmissions'],
+  financeQueue:['unpaidInvoices','pendingPaymentProofs','verifiedWaiversPendingApproval','pendingRefundRequests','pendingInstallmentAppeals'],
+  appealQueue:['pendingExtensionRequests','pendingReopenAppeals','pendingUnitGradeReviews','pendingFinalGradeReviews','pendingInstallmentAppeals'],
+  academicQueue:['submittedLearningPlans','collectingCohorts','activeThesisSubmissions','pendingResearchSubmissions'],
+  managementQueue:['openCampusTickets','activeDirectorBookings','pendingDirectorRecommendations'],
+  admissionReceivedToday:['submittedAdmissionsToday','resubmittedDocumentsToday'],
+  financeReceivedToday:['invoicesCreatedToday','paymentProofsReceivedToday','refundRequestsReceivedToday','installmentAppealsReceivedToday'],
+  financeCompletedToday:['paymentsSettledToday','paymentProofsReviewedToday','installmentAppealsDecidedToday'],
+  appealReceivedToday:['extensionRequestsReceivedToday','reopenAppealsReceivedToday','unitGradeReviewAppealsReceivedToday','finalGradeReviewAppealsReceivedToday','installmentAppealsReceivedToday'],
+  appealCompletedToday:['extensionRequestsDecidedToday','reopenAppealsDecidedToday','unitGradeReviewsCompletedToday','finalGradeReviewsCompletedToday','installmentAppealsDecidedToday'],
+  managementReceivedToday:['campusTicketsReceivedToday','directorBookingsCreatedToday','directorRecommendationsReceivedToday'],
+  managementCompletedToday:['campusTicketsClosedToday','directorRecommendationsDecidedToday'],
+} as const satisfies Readonly<Record<string,readonly CampusAdminField[]>>
+export type CampusAdminSelection=CampusAdminField|keyof typeof campusAdminGroups
+export const campusAdminSelectionLabels={...adminCountLabels,...Object.fromEntries(Object.entries(campusAdminGroups).map(([name,fields])=>[name,fields.map(field=>adminCountLabels[field]).join('؛ ')]))} as Readonly<Record<CampusAdminSelection,string>>
+export function campusAdminSelectedFields(selection:unknown):readonly CampusAdminField[]|undefined{
+  if(typeof selection!=='string')return undefined
+  if(Object.hasOwn(adminCountLabels,selection))return [selection as CampusAdminField]
+  if(Object.hasOwn(campusAdminGroups,selection))return campusAdminGroups[selection as keyof typeof campusAdminGroups]
+  return undefined
+}
 const normalize=(q:string)=>q.normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/[ً-ْـ]/g,'').replace(/ة/g,'ه').replace(/ى/g,'ي')
 /** A quantitative request concerning a staff record remains a typed
  * count request even if the exact lifecycle qualifier is unsupported.

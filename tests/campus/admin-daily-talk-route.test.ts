@@ -24,11 +24,11 @@ test('administration dialogue preserves requested official daily vs current queu
     assert.equal(input.askerRole,actor.role)
     assert.doesNotMatch(JSON.stringify(opts),/STALE ADMIN|QA Admin|qa@example.invalid/)
     const field=fields.get(question)
-    if(field)return JSON.stringify({decisions:[{index:1,text:question,polarity:'positive',owner:'self',service:'admin.transactions',field,confidence:0.95}]})
+    if(field)return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:question,polarity:'positive',owner:'self',service:'admin.transactions',field,confidence:0.95}]})
     if(question==='كم طلب وصل اليوم؟'&&actor.role==='STUDENT')
-      return JSON.stringify({decisions:[{index:1,text:question,polarity:'positive',owner:'self',service:'admin.transactions',field:'submittedApplicationsToday',confidence:0.95}]})
+      return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:question,polarity:'positive',owner:'self',service:'admin.transactions',field:'submittedApplicationsToday',confidence:0.95}]})
     const negative=/^(انا ما حابب|ما تعرض|لا تفتح)/.test(question)
-    return JSON.stringify({decisions:[{index:1,text:question,
+    return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:question,
       polarity:negative?'negative':'unknown',owner:negative?'self':'unknown',
       ...(negative?{service:'admin.transactions',field:'submittedApplicationsToday'}:{}),confidence:0.95}]})
    }
@@ -57,7 +57,7 @@ test('administration dialogue preserves requested official daily vs current queu
   actor={...actor,role:'STUDENT',emailVerifiedAt:new Date()}
   const student=await ask('كم طلب وصل اليوم؟')
   assert.equal(reads.length,before);assert.equal(compose,beforeCompose)
-  assert.equal(student.outcome,'clarify',JSON.stringify(student))
+  assert.equal(student.outcome,'unavailable',JSON.stringify(student)) // unauthorized positive model output is rejected, zero reads above
   assert.equal(supervisorReads,0)
  `],{cwd:process.cwd(),stderr:'pipe'})
  if(child.exitCode!==0)console.error(child.stderr.toString())

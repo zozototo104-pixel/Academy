@@ -78,7 +78,7 @@ test('staff reply emergency names AI failure instead of delivering a ready fact'
         const decision = role === 'ADMIN'
           ? { service: 'admin.transactions', field: 'pendingAdmissions' }
           : { service: 'supervisor.students', field: 'pendingOfficeRequests' }
-        return JSON.stringify({ decisions: [{ index: 1, text: input.question, polarity: 'positive',
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions: [{ index: 1, text: input.question, polarity: 'positive',
           owner: 'self', ...decision, confidence: 0.95 }] })
       }
       reads.compose++

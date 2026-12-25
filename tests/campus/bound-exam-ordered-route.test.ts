@@ -34,12 +34,12 @@ test('bound exam order follows the displayed list, never current order or a repl
      const input=JSON.parse(opts.history[0].text),q=input.question
      assert.equal(input.askerRole,'STUDENT')
      assert.doesNotMatch(JSON.stringify(opts),/private-e1|private-e2|QA امتحان واحد|QA امتحان اثنين|111\.00|qa@example\.invalid/)
-     const d=(text,service)=>({index:1,text,polarity:'positive',owner:'self',service,confidence:0.95})
+     const d=(text,service)=>({index:1,text,polarity:'positive',owner:'self',service,confidence:0.95,...(service==='exams.attempts'&&text.includes('الأول والثاني')?{ordinals:[1,2]}:service==='exams.attempts'&&text.includes('الثاني')?{ordinal:2}:service==='exams.attempts'&&text.includes('الأول')?{ordinal:1}:{})})
      const exams='شو امتحاناتي في برنامج التدريب والقيادة',invoice='كم فاتورتي في برنامج إدارة المشاريع؟'
      const decisions=q===exams+'، و'+invoice?[d(exams,'exams.list'),d(invoice,'finance.invoices')]
        :q.includes('فاتورتي')?[d(q,'finance.invoices')]
         :[d(q,q.includes('محاولة')?'exams.attempts':'exams.list')]
-     return JSON.stringify({decisions})
+     return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions})
    }
    if(changeDuring)version++
    assert.doesNotMatch(JSON.stringify(opts),/private-e1|private-e2|QA امتحان واحد|QA امتحان اثنين|111.00/)

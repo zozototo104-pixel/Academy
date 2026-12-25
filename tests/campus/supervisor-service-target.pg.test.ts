@@ -21,7 +21,7 @@ mock.module('@/lib/text-ai',()=>({textAiComplete:async(opts:any)=>{
   providerPrompts.push(JSON.stringify({system:opts.system,history:opts.history}))
   if(opts.system.includes('عقل فهم واحد')){
     understandingCalls++
-    return JSON.stringify({decisions:[{index:1,text:asked,polarity:'positive',owner:'self',service:'supervisor.students',scope:'programme',field:navigationField,confidence:0.98}]})
+    return (await import('./dialogue-model-fixtures')).fixtureDialogue({decisions:[{index:1,text:asked,polarity:'positive',owner:'self',service:'supervisor.students',scope:'programme',field:navigationField,confidence:0.98}]})
   }
   compositionCalls++
   if(afterCompose){const fn=afterCompose;afterCompose=undefined;await fn()}

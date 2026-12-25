@@ -5,7 +5,7 @@ import { db } from '@/lib/db'
 import { isStudyAdmission, pendingAdmissionStatuses } from '@/lib/admission-stats'
 import { cutoff } from '@/lib/campus-presence'
 import { active as activeProgramsFilter } from '@/lib/campus-publications'
-import { campusGazaDayBounds,readSubmittedApplicationDay,readResubmittedApplicationDay,readReviewReadyAfterFeeDay,type CampusDailyAdmissionCounts } from './campus-admin-admission-daily'
+import { campusGazaDayBounds,readSubmittedApplicationDay,readResubmittedApplicationDay,readReviewReadyAfterFeeDay } from './campus-admin-admission-daily'
 
 export type CampusAdminCounts = Readonly<{
   activeStudents: number
@@ -43,7 +43,7 @@ export type CampusAdminRead =
  * Official read-only operational queue counts for an active ADMIN session.
  * Zero PII, zero raw text/subjects, zero keys or credentials.
  */
-export type CampusAdminFieldRead={status:'ok';counts:Partial<CampusAdminCounts & CampusDailyAdmissionCounts>}|{status:'not_accessible'|'unavailable'}
+export type CampusAdminFieldRead={status:'ok';counts:Partial<Record<CampusAdminField,number>>}|{status:'not_accessible'|'unavailable'}
 export async function readCampusAdminFields(requested:readonly CampusAdminField[],bound?:CampusBoundScope,now=new Date()):Promise<CampusAdminFieldRead>{
   try {
     const user=await getCurrentUser()
@@ -60,12 +60,36 @@ export async function readCampusAdminFields(requested:readonly CampusAdminField[
     const day=campusGazaDayBounds(now)
     let dailySubmissions:ReturnType<typeof readSubmittedApplicationDay>|undefined
     const submissions=()=>dailySubmissions??=readSubmittedApplicationDay(day)
+    const today={gte:day.start,lt:day.end}
     const reads:Record<CampusAdminField,()=>Promise<number>>={
       submittedApplicationsToday:async()=> (await submissions()).submittedApplicationsToday,
       submittedAdmissionsToday:async()=> (await submissions()).submittedAdmissionsToday,
       submittedServicesToday:async()=> (await submissions()).submittedServicesToday,
       resubmittedDocumentsToday:()=>readResubmittedApplicationDay(day),
       admissionsReviewReadyAfterFeeToday:()=>readReviewReadyAfterFeeDay(day),
+      // Actual intake vs completion timestamps are distinct, not inferred
+      // from the current status or generic updatedAt. A future source gap
+      // must stay unavailable, never map to an unrelated counter.
+      invoicesCreatedToday:()=>db.payment.count({where:{createdAt:today}}),
+      paymentProofsReceivedToday:()=>db.paymentProof.count({where:{createdAt:today}}),
+      refundRequestsReceivedToday:()=>db.learningCohortRefundRequest.count({where:{createdAt:today}}),
+      installmentAppealsReceivedToday:()=>db.tuitionInstallmentAppeal.count({where:{createdAt:today}}),
+      paymentsSettledToday:()=>db.payment.count({where:{status:'PAID',paidAt:today}}),
+      paymentProofsReviewedToday:()=>db.paymentProof.count({where:{status:{in:['ACCEPTED','REJECTED']},reviewedAt:today}}),
+      installmentAppealsDecidedToday:()=>db.tuitionInstallmentAppeal.count({where:{status:{in:['APPROVED','REJECTED']},decidedAt:today}}),
+      extensionRequestsReceivedToday:()=>db.programExtensionRequest.count({where:{createdAt:today}}),
+      reopenAppealsReceivedToday:()=>db.reopenAppeal.count({where:{createdAt:today}}),
+      unitGradeReviewAppealsReceivedToday:()=>db.examAttempt.count({where:{appealedAt:today}}),
+      finalGradeReviewAppealsReceivedToday:()=>db.programExamAttempt.count({where:{appealedAt:today}}),
+      extensionRequestsDecidedToday:()=>db.programExtensionRequest.count({where:{status:{in:['APPROVED','REJECTED']},decidedAt:today}}),
+      reopenAppealsDecidedToday:()=>db.reopenAppeal.count({where:{status:{in:['APPROVED','REJECTED']},decidedAt:today}}),
+      unitGradeReviewsCompletedToday:()=>db.examAttempt.count({where:{appealStatus:'REVIEWED',reviewedAt:today}}),
+      finalGradeReviewsCompletedToday:()=>db.programExamAttempt.count({where:{appealStatus:'REVIEWED',reviewedAt:today}}),
+      campusTicketsReceivedToday:()=>db.humanHandoffRequest.count({where:{source:'CAMPUS',createdAt:today}}),
+      campusTicketsClosedToday:()=>db.humanHandoffRequest.count({where:{source:'CAMPUS',status:'CLOSED',closedAt:today}}),
+      directorBookingsCreatedToday:()=>db.campusDirectorBooking.count({where:{createdAt:today}}),
+      directorRecommendationsReceivedToday:()=>db.campusDirectorRecommendation.count({where:{createdAt:today}}),
+      directorRecommendationsDecidedToday:()=>db.campusDirectorRecommendation.count({where:{status:{not:'PENDING'},decidedAt:today}}),
       activeStudents:()=>db.user.count({where:{role:'STUDENT',status:'ACTIVE'}}),
       activeSupervisors:()=>db.user.count({where:{role:'SUPERVISOR',status:'ACTIVE'}}),
       graduatedEnrollments:()=>db.enrollment.count({where:{status:'COMPLETED',certificateNo:{not:null}}}),

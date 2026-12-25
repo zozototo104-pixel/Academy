@@ -13,6 +13,7 @@ test('minimal binding reads only scope for the proposed authorized service', () 
     import assert from 'node:assert/strict'
     import { mock } from 'bun:test'
     const calls = []
+    let directorAllowed = true
     const student = { id:'owner', name:'Owner', role:'STUDENT', status:'ACTIVE',
       email:'owner@example.test', emailVerifiedAt:new Date() }
     const supervisor = { id:'supervisor', name:'Supervisor', role:'SUPERVISOR', status:'ACTIVE',
@@ -59,6 +60,7 @@ test('minimal binding reads only scope for the proposed authorized service', () 
         return { OR:[{ userId:'owner', programId:'p-a' }] }
       },
     }))
+    mock.module('@/lib/campus-director-read', () => ({ directorMayOwnCase:()=>directorAllowed }))
     const { readCampusMinimalBinding } = await import('./src/lib/campus-minimal-binding')
 
     calls.length = 0
@@ -87,6 +89,18 @@ test('minimal binding reads only scope for the proposed authorized service', () 
     assert.deepEqual(calls, ['supervisorScope','db.program'])
     assert.deepEqual(result.binding.supervisorPrograms, [{ id:'p-a', title:'برنامج الاختبار' }])
     assert.ok(result.binding.supervisorRosterDigest)
+
+    calls.length=0
+    result=await readCampusMinimalBinding(supervisor,['director.case'])
+    assert.deepEqual(calls,['supervisorScope','db.program'])
+    assert.equal(result.context.supervisorDirectorAccess,true)
+    assert.ok(result.binding.supervisorRosterDigest)
+    assert.deepEqual(result.binding.supervisorPrograms,[{id:'p-a',title:'برنامج الاختبار'}])
+    calls.length=0;directorAllowed=false
+    result=await readCampusMinimalBinding(supervisor,['director.case'])
+    assert.deepEqual(calls,[])
+    assert.equal(result.context.supervisorDirectorAccess,false)
+    assert.equal(result.binding.supervisorRosterDigest,undefined)
   `])
   if (child.exitCode !== 0) throw new Error(child.stderr.toString() + child.stdout.toString())
 })

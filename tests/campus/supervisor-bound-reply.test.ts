@@ -37,11 +37,11 @@ test('supervisor compound counts bind the current roster and invalidate on reass
     if(opts.system.includes('عقل فهم واحد')){
       const input=JSON.parse(opts.history[0].text),q=input.question
       const sup=(text,field)=>({index:1,text,polarity:'positive',owner:'self',service:'supervisor.students',field,confidence:0.95})
-      const support=text=>({index:1,text,polarity:'positive',owner:'self',service:'support.status',confidence:0.95})
+      const support=text=>({index:1,text,polarity:'positive',owner:'self',service:'support.status',qualifier:{kind:'aggregate',category:'requests'},confidence:0.95})
       const clarify=text=>({index:1,text,polarity:'unknown',owner:'unknown',confidence:0.95})
       const table={
         'كم فاتورة غير مسددة، وكم طالب حالي؟':[sup('كم فاتورة غير مسددة','unpaidInvoices'),sup('كم طالب حالي','currentStudents')],
-        'كم طالب حالي في برنامج القيادة؟':[sup(q,'currentStudents')],
+        'كم طالب حالي في برنامج القيادة؟':[{...sup(q,'currentStudents'),scope:'programme'}],
         'كم طالب حالي في برنامجي؟':[clarify(q)],
         'كم طالب حالي، وشو حالة طلبات الدعم تبعتي؟':[sup('كم طالب حالي','currentStudents'),support('شو حالة طلبات الدعم تبعتي')],
         'كم محاضرة قادمة، وشو حالة طلبات الدعم تبعتي؟':[sup('كم محاضرة قادمة','upcomingLectures'),support('شو حالة طلبات الدعم تبعتي')],
@@ -49,7 +49,7 @@ test('supervisor compound counts bind the current roster and invalidate on reass
         'كم واجب غير معلق؟':[clarify(q)],
       }
       if(!table[q])throw Error('no understanding decision for: '+q)
-      return JSON.stringify({decisions:table[q]})
+      return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:table[q]})
     }
     calls++;if(change)rosterValid=false;if(lectureChange)lectureCount=3;const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
     return frames.map(f=>f[1]+'\nبحسب السجل '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join(' و')+'\n'+f[5]).join('\n')
@@ -58,7 +58,7 @@ test('supervisor compound counts bind the current roster and invalidate on reass
   assert.deepEqual(campusSupervisorCountFields('كم فاتورة مستحقة اليوم؟'),[])
   assert.deepEqual(campusSupervisorCountFields('كم طلب تمديد تم اعتماده؟'),[])
   const {POST}=await import('./src/app/api/campus/talk/route')
-  const ask=async question=>{const response=await POST(new Request('http://localhost/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'advisor',question})}));assert.equal(response.status,200);return response.json()}
+  const ask=async(question,programId)=>{const response=await POST(new Request('http://localhost/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'advisor',question,programId})}));assert.equal(response.status,200);return response.json()}
   const both=await ask('كم فاتورة غير مسددة، وكم طالب حالي؟')
   assert.deepEqual(both.parts.map(p=>p.outcome),['answer','answer'])
   assert.match(both.parts[0].answer,/17 فاتورة غير مسددة/)
@@ -86,6 +86,7 @@ test('supervisor compound counts bind the current roster and invalidate on reass
   assert.match(negated.parts[1].answer,/17/);assert.doesNotMatch(negated.parts[0].answer,/24/)
   assert.equal(calls,6);const beforeNegated=read.length
   assert.equal((await ask('كم واجب غير معلق؟')).outcome,'clarify');assert.equal(read.length,beforeNegated)
+  const accountWithSelected=await ask('كم فاتورة غير مسددة، وكم طالب حالي؟','a');assert.deepEqual(accountWithSelected.parts.map(p=>p.outcome),['answer','answer']);assert.match(accountWithSelected.answer,/17 فاتورة/);assert.equal(calls,7)
  `],{cwd:process.cwd(),stderr:'pipe'})
  if(p.exitCode)throw Error(p.stderr.toString())
  expect(p.exitCode).toBe(0)

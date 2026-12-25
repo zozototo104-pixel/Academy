@@ -1,4 +1,5 @@
 "use client";
+import {parseCampusNeutralTurns} from '@/lib/campus-dialogue-context';
 import { createDialogueReference } from "./campus-dialogue-reference";
 import { CampusSchedule } from "./CampusSchedule";
 import { studentSchedule } from "../../lib/campus-schedule";
@@ -171,9 +172,10 @@ function MessageDraft({ program, office, question, meeting }: {
   </details>;
 }
 
-type Reply = { publicAccessCondition?: string; schedule?:ReturnType<typeof studentSchedule>; hallId?:string; source?: "ai" | "records"; outcome?: ReplyOutcome; parts?: ReplyPart[]; contextAmbiguous?: boolean; failureReason?: string; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
-type ReplyText = Pick<Reply, "answer" | "source" | "intent" | "outcome" | "parts" | "failureReason">;
+type Reply = { publicAccessCondition?: string; schedule?:ReturnType<typeof studentSchedule>; hallId?:string; source?: "ai" | "records"; outcome?: ReplyOutcome; parts?: ReplyPart[]; contextAmbiguous?: boolean; recordStatus?: "not-read"; failureReason?: string; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
+type ReplyText = Pick<Reply, "answer" | "source" | "intent" | "outcome" | "parts" | "failureReason" | "recordStatus">;
 function ReplySource({ reply }: { reply: ReplyText }) {
+  if (reply.recordStatus === "not-read") return <p className="mb-1 text-xs text-teal-200">حوار عام · لم تُقرأ سجلات الحساب</p>;
   if (campusReplyParts(reply.parts).length) return null;
   const { outcome, retry } = campusTurnDisposition(200, reply);
   if (outcome === "confirmation_required") return <p role="status" className="mb-1 text-xs text-teal-200">الإجراء بانتظار تأكيدك داخل الخدمة الرسمية.</p>;
@@ -316,7 +318,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     if (reply && submitted && (completed.current || submitted !== asked)) {
       const previousTurn = { question: submitted, answer: reply.answer, source: reply.source, intent: reply.intent, outcome: reply.outcome,
         parts: reply.parts === undefined ? undefined : campusPartPresentation(reply.parts, false).map(({index,outcome,answer})=>({index,outcome,answer})),
-        failureReason: reply.failureReason };
+        failureReason: reply.failureReason, recordStatus: reply.recordStatus };
       setHistory(turns => [...turns.slice(-9), previousTurn]);
     }
     completed.current = false;
@@ -329,9 +331,16 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     const timer = window.setTimeout(() => controller.abort(), CAMPUS_REPLY_CLIENT_TIMEOUT_MS);
     try {
       const dialogue = reference.current ??= createDialogueReference();
+      // This component is keyed by dialogue generation, role context,
+      // desk and programme. Reuse only neutral no-record exchanges, never
+      // a rendered invoice, grade, record reference or action as authority.
+      const neutralTurns = parseCampusNeutralTurns([
+        ...history.filter(turn=>turn.recordStatus==="not-read").map(turn=>({question:turn.question,answer:turn.answer})),
+        ...(reply?.recordStatus==="not-read"&&submitted?[{question:submitted,answer:reply.answer}]:[]),
+      ]);
       const res = await fetch("/api/campus/talk", {
         method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...dialogue.fields(), desk, voice, question: asked, programId: program?.id ?? (data.programs.length === 1 ? data.programs[0].id : undefined), ...campusFollowUpFields(followUp.current) }), signal: controller.signal,
+        body: JSON.stringify({ ...dialogue.fields(), desk, voice, question: asked, programId: program?.id ?? (data.programs.length === 1 ? data.programs[0].id : undefined), ...campusFollowUpFields(followUp.current), ...(neutralTurns.length?{neutralDialogue:neutralTurns}:{}) }), signal: controller.signal,
       });
       const result = await res.json();
       if (request.current !== controller) return;

@@ -141,7 +141,7 @@ test('admin at reception and administration gets AI phrasing, not the numbers st
           :q==='بدي أفتح قاعة المذاكرة بلا تقرير'?[d('بدي أفتح قاعة المذاكرة','account.context'),
               {index:1,text:'بلا تقرير',polarity:'negative',owner:'self',service:'admin.transactions',field:'activeStudents',confidence:0.95}]
           :[d(q,'account.context')]
-        return JSON.stringify({decisions})
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions})
       }
       calls++
       const frames=[...opts.history[0].text.matchAll(/(\\[\\[C([A-Za-z0-9]+):(\\d+)\\]\\])([\\s\\S]*?)(\\[\\[\\/C\\2:\\3\\]\\])/g)]

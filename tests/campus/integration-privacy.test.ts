@@ -107,7 +107,8 @@ test('campus endpoints ignore identity hints, isolate consecutive sessions and f
         const input = JSON.parse(opts.history[0].text)
         assert.ok(!('actorId' in input) && !('programId' in input) && !('userId' in input))
         const service = input.question.includes('اليوم') ? 'today.tasks' : 'supervisor.notes'
-        return JSON.stringify({ decisions: [{ index: 1, text: input.question,
+        if(input.askerRole==='GUEST'&&service==='today.tasks')return JSON.stringify({mode:'clarification',reply:'بتقصد كيف تتابع مهام حسابك؟'})
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions: [{ index: 1, text: input.question,
           polarity: 'positive', owner: 'self', service, ...(service==='today.tasks'?{scope:/بهذا البرنامج|هالبرنامج|برنامجي/.test(input.question)?'programme':'account'}:{}), confidence: 0.95 }] })
       }
       const frames = [...opts.history[0].text.matchAll(/(\\[\\[C([A-Za-z0-9]+):(\\d+)\\]\\])([\\s\\S]*?)(\\[\\[\\/C\\2:\\3\\]\\])/g)]

@@ -32,8 +32,8 @@ test('specific campus support requests read only the signed-in owner and send a 
       if(opts.system.includes('عقل فهم واحد')){
         const input=JSON.parse(opts.history[0].text)
         const service=input.question.includes('تسجيل دخول')?'support.access_help':'support.status'
-        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
-          owner:service==='support.access_help'?'public':'self',service,confidence:0.95}]})
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:input.question,polarity:'positive',
+          owner:service==='support.access_help'?'public':'self',service,...(service==='support.status'?{qualifier:{kind:'specific',reference:input.question.includes(own)||input.question.includes(other)?{source:'current',slots:[1]}:input.previous?{source:'previous'}:{source:'unspecified'}}}:{}),confidence:0.95}]})
       }
       calls++;const payload=JSON.stringify(opts)
       assert.doesNotMatch(payload,/account-a/)

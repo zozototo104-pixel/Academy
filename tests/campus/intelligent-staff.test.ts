@@ -343,8 +343,8 @@ test('exam reference absent/failure cases hold through the talk API, visitor mee
         // is ambiguous to understanding: clarify, never read a list
         // and resolve «الثاني» from today's order.
         if(input.question.startsWith('الثاني')&&!input.previous)
-          return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'unknown',owner:'unknown',confidence:0.95}]})
-        return JSON.stringify({decisions:plan.tools.map(tool=>({index:1,text:input.question,
+          return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({role:input.askerRole,selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:[{index:1,text:input.question,polarity:'unknown',owner:'unknown',confidence:0.95}]})
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({role:input.askerRole,selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:plan.tools.map(tool=>({index:1,text:input.question,
           polarity:'positive',owner:'self',service:tool.name,confidence:0.95}))})
       }
       if(opts.system.includes('مخطط دلالي')) return JSON.stringify(plan)
@@ -606,12 +606,12 @@ test('waiting human finance keeps identity, tuition plan and amount follow-up', 
       if(opts.system.includes('عقل فهم واحد')){
         const input=JSON.parse(opts.history[0].text)
         if(input.question.includes('فواتيري')&&input.question.includes('خطة الرسوم'))
-          return JSON.stringify({decisions:[
+          return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({role:input.askerRole,selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:[
             {index:1,text:'شو فواتيري؟',polarity:'positive',owner:'self',service:'finance.invoices',confidence:0.95},
             {index:1,text:'شو المتبقي من خطة الرسوم؟',polarity:'positive',owner:'self',service:'finance.installments',confidence:0.95}]})
         const service=input.question.includes('علي اليوم')?'today.tasks'
           :input.question.includes('قديش')?'finance.installments':'finance.invoices'
-        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({role:input.askerRole,selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:[{index:1,text:input.question,polarity:'positive',
           owner:'self',service,...(service==='today.tasks'?{scope:'account'}:{}),confidence:0.95}]})
       }
       if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:[
@@ -1176,7 +1176,7 @@ test('study denial boundaries, scholarship offer separation, supervision and lec
           :q.includes('مشرفي')?[d(q,'supervisor.notes')]
           :q.includes('محاضرتي')?[d(q,'lectures.schedule')]
           :[d(q,'account.context')]
-        return JSON.stringify({decisions})
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({role:input.askerRole,selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions})
       }
       if(opts.system.includes('مخطط دلالي')) return JSON.stringify(plan)
       const frames=[...opts.history[0].text.matchAll(/(\\[\\[C[A-Za-z0-9]+:\\d+\\]\\])([\\s\\S]*?)(\\[\\[\\/C[A-Za-z0-9]+:\\d+\\]\\])/g)]
@@ -1325,8 +1325,8 @@ test('meeting schedule keeps personal invites and advisor appointments separate 
       sent.push(JSON.stringify(opts))
       if(opts.system.includes('عقل فهم واحد')){
         const input=JSON.parse(opts.history[0].text),q=input.question
-        const d=text=>({index:1,text,polarity:'positive',owner:'self',service:'meetings.schedule',confidence:0.95})
-        return JSON.stringify({decisions:q.includes('دعواتي الشخصية')&&q.includes('موعدي مع المشرف')
+        const d=text=>({index:1,text,polarity:'positive',owner:'self',service:'meetings.schedule',qualifier:{kind:/دعواتي الشخصية/.test(text)?'personal':/موعدي مع المشرف/.test(text)?'advisor':'all'},confidence:0.95})
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({role:input.askerRole,selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:q.includes('دعواتي الشخصية')&&q.includes('موعدي مع المشرف')
           ?[d('شو دعواتي الشخصية'),d('متى موعدي مع المشرف؟')]:[d(q)]})
       }
       if(opts.system.includes('مخطط دلالي')) return JSON.stringify(plan)
@@ -1419,7 +1419,7 @@ test('thesis status wires the official stage after the plan and account context 
       sent.push(JSON.stringify(opts))
       if(opts.system.includes('عقل فهم واحد')){
         const input=JSON.parse(opts.history[0].text)
-        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({role:input.askerRole,selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:[{index:1,text:input.question,polarity:'positive',
           owner:'self',service:'thesis.status',confidence:0.95}]})
       }
       if(opts.system.includes('مخطط دلالي')) return JSON.stringify(plan)
@@ -1898,11 +1898,11 @@ test('same question differentiates admin student supervisor visitor guest gradua
           :input.askerRole==='SUPERVISOR'
           ?[d(input.question,'supervisor.students',{field:'currentStudents'})]
           :input.askerRole==='STUDENT'
-          ?[d('شو علي','today.tasks'),d('علي اليوم','certificates.status'),d('اليوم؟','admissions.status')]
-          :input.askerRole==='VISITOR'?[d(input.question,'meetings.schedule')]
+          ?[d(input.question,'today.tasks')]
+          :input.askerRole==='VISITOR'?[d(input.question,'meetings.schedule',{qualifier:{kind:'all'}})]
           :input.askerRole==='GUEST'?[d(input.question,'programs.catalog')]
-          :[d(input.question,'today.tasks')]
-        return JSON.stringify({decisions})
+          :[{index:1,text:input.question,polarity:'unknown',owner:'unknown'}]
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({role:input.askerRole,selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions})
       }
       if(opts.system.includes('مخطط دلالي')) return JSON.stringify({tools:[
         {name:'account.context'},{name:'admin.transactions'},{name:'supervisor.students'},
@@ -2109,7 +2109,7 @@ test('planner nested metadata never executes, invoices plural excluded, unknown 
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       if(opts.system.includes('عقل فهم واحد')){
         const input=JSON.parse(opts.history[0].text)
-        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({role:input.askerRole,selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:[{index:1,text:input.question,polarity:'positive',
           owner:'self',service:'admin.transactions',field:'pendingAdmissions',confidence:0.95}]})
       }
       if(opts.system.includes('مخطط دلالي')) return plannerReplies.shift()
@@ -2419,7 +2419,7 @@ test('waiting student is a waiting student at every desk, never visitor or activ
       sent.push(JSON.stringify(opts))
       if(opts.system.includes('عقل فهم واحد')){
         const input=JSON.parse(opts.history[0].text)
-        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({role:input.askerRole,selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:[{index:1,text:input.question,polarity:'positive',
           owner:'self',service:'account.context',confidence:0.95}]})
       }
       if(opts.system.includes('مخطط دلالي'))
@@ -2560,7 +2560,7 @@ test('every account identity reaches every desk with its own program states', ()
       sent.push(JSON.stringify(opts))
       if(opts.system.includes('عقل فهم واحد')){
         const input=JSON.parse(opts.history[0].text)
-        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({role:input.askerRole,selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:[{index:1,text:input.question,polarity:'positive',
           owner:'self',service:'account.context',confidence:0.95}]})
       }
       if(opts.system.includes('مخطط دلالي'))
@@ -2956,7 +2956,7 @@ test('seq251 finance follow-up re-reads through understanding and staff invoice 
           :input.askerRole==='SUPERVISOR'
           ?{service:'supervisor.students',field:'unpaidInvoices'}
           :{service:'finance.invoices'}
-        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({role:input.askerRole,selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:[{index:1,text:input.question,polarity:'positive',
           owner:'self',confidence:0.95,...decision}]})
       }
       if(opts.system.includes('مخطط دلالي')) return 'نص غير قابل للتحليل'
@@ -3066,7 +3066,7 @@ test('seq259 staff amount follow-up inherits the role invoice statistic through 
         // A bare amount after a non-invoice topic is ambiguous to
         // understanding: clarify and inherit nothing.
         if(q==='طيب قديش؟'&&input.previous?.includes('المحاضرات'))
-          return JSON.stringify({decisions:[{index:1,text:q,polarity:'unknown',owner:'unknown',confidence:0.95}]})
+          return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({role:input.askerRole,selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:[{index:1,text:q,polarity:'unknown',owner:'unknown',confidence:0.95}]})
         const decisions=input.askerRole==='ADMIN'
           ?q.includes('طلب التحاق بانتظار')
             ?[d('كم فاتورة غير مسددة','admin.transactions','unpaidInvoices'),
@@ -3076,7 +3076,7 @@ test('seq259 staff amount follow-up inherits the role invoice statistic through 
             ?[d(q.split('؟')[0]+'؟','supervisor.students','unpaidInvoices'),
               d(q.split('؟')[1].trim().replace(/^و/,'')+'؟','supervisor.students','currentStudents')]
             :[d(q,'supervisor.students','unpaidInvoices')]
-        return JSON.stringify({decisions})
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({role:input.askerRole,selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions})
       }
       if(opts.system.includes('مخطط دلالي')) return plannerNoise
         ? JSON.stringify({tools:[{name:'programs.catalog'},{name:'supervisor.students'}],excluded:[]})
@@ -3203,7 +3203,7 @@ test('final audit: personal tuition balance is finance, never catalogue register
           ?[d('كم فاتورتي','finance.invoices'),d('بدون التقسيط','finance.installments','negative')]
           :q.includes('دفعت الرسوم')?[d(q,'finance.invoices')]
           :[d(q,'finance.installments')]
-        return JSON.stringify({decisions})
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({role:input.askerRole,selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions})
       }
       if(opts.system.includes('مخطط دلالي')) return 'نص غير قابل للتحليل'
       const frames=[...opts.history[0].text.matchAll(/(\\[\\[C[A-Za-z0-9]+:\\d+\\]\\])([\\s\\S]*?)(\\[\\[\\/C[A-Za-z0-9]+:\\d+\\]\\])/g)]

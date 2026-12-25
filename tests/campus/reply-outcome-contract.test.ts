@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {expect, test} from 'bun:test'
-import {campusLegacyActionArea, campusPartPresentation, campusTurnDisposition as classify} from '../../src/components/campus/campus-reply-outcome'
+import {campusReplyParts, campusLegacyActionArea, campusPartPresentation, campusTurnDisposition as classify} from '../../src/components/campus/campus-reply-outcome'
 const shows = (status: number, turn: Parameters<typeof classify>[1], outcome: string, retry: boolean, antecedent: boolean) =>
   assert.deepEqual(classify(status, turn), {outcome,retry,keepDraft:retry,useAsAntecedent:antecedent})
 test('the six outcomes render exactly rather than interpreting the answer text', () => {
@@ -117,4 +117,14 @@ test('a legacy clarification clears an older topic, but a transport error does n
   assert.deepEqual(fields(clarification),{followUpContext:'ambiguous'})
   assert.deepEqual(fields(next(clarification,503,undefined,'طيب قديش؟')),{followUpContext:'ambiguous'})
   assert.deepEqual(fields(next(clarification,200,answer,'قديش فاتورتي؟')),{previous:'قديش فاتورتي؟',history:['قديش فاتورتي؟']})
+})
+
+test('wire reply rejects hidden execution and nonlocal action URLs before presentation',()=>{
+  const part={index:1,outcome:'answer',answer:'راجع الخدمة'}
+  for(const href of ['javascript:alert(1)','https://evil.invalid','//evil.invalid','/\\evil.invalid','/\n/evil.invalid']){
+    expect(campusReplyParts([{...part,actions:[{href,label:'فتح'}]}])).toEqual([])
+  }
+  expect(campusReplyParts([{...part,execute:{tool:'admin.execute'}}])).toEqual([])
+  expect(campusReplyParts([{...part,actions:[{href:'/dashboard?tab=payments',label:'فتح',execute:true}]}])).toEqual([])
+  expect(campusReplyParts([{...part,actions:[{href:'/dashboard?tab=payments',label:'فتح'}]}])).toHaveLength(1)
 })

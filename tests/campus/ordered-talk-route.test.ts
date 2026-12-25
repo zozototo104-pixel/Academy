@@ -114,8 +114,8 @@ test('actual talk route executes bound independent clauses in order, calls platf
       ['شو سجلي الأكاديمي في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟']:[d('شو سجلي الأكاديمي في برنامج التدريب والقيادة','academic-record.transcript'),d(invA,'finance.invoices')],
       ['متى تبدأ دفعتي في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟']:[d('متى تبدأ دفعتي في برنامج التدريب والقيادة','admissions.cohort_launch'),d(invA,'finance.invoices')],
       ['شو أنشطة التدريب في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟']:[d('شو أنشطة التدريب في برنامج التدريب والقيادة','training.plan'),d(invA,'finance.invoices')],
-      ['شو صار بتوصية الدكتور محمد في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟']:[d('شو صار بتوصية الدكتور محمد في برنامج التدريب والقيادة','director.case'),d(invA,'finance.invoices')],
-      ['طيب شو صار بالتوصية؟']:[d(question,'director.case')],
+      ['شو صار بتوصية الدكتور محمد في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟']:[{...d('شو صار بتوصية الدكتور محمد في برنامج التدريب والقيادة','director.case'),qualifier:{kind:'recommendation'}},d(invA,'finance.invoices')],
+      ['طيب شو صار بالتوصية؟']:[{...d(question,'director.case'),qualifier:{kind:'recommendation'}}],
       ['شو وضعي، وكم فاتورتي؟']:[d('شو وضعي','account.context'),d('كم فاتورتي','finance.invoices')],
       ['كم المتبقي من خطة الرسوم، وشو صار بقبولي في برنامج التدريب والقيادة']:[d('كم المتبقي من خطة الرسوم','finance.installments'),d(admB,'admissions.status')],
       ['كم فاتورتي، وشو صار بقبولي']:[d('كم فاتورتي','finance.invoices'),d('شو صار بقبولي','admissions.status')],
@@ -125,13 +125,13 @@ test('actual talk route executes bound independent clauses in order, calls platf
       ['ممكن مبلغ فاتورتي الحالية، بشكل مختصر لو تكرمت؟']:[d(question,'finance.invoices')],
       ['بلا فاتورة أو قسط، بس بدي حالة قبولي']:[d('بلا فاتورة','finance.invoices','negative'),d('قسط','finance.installments','negative'),d('بس بدي حالة قبولي','admissions.status')],
       ['ممكن مبلغ فاتورتي الحالية؟']:[d(question,'finance.invoices')],
-      ['شو صار بتذكرة الدعم '+ticketId+'، وكم فاتورتي؟']:[d('شو صار بتذكرة الدعم '+ticketId,'support.status'),d('كم فاتورتي','finance.invoices')],
-      ['ابحث عن كتاب بالمكتبة، وكم فاتورتي؟']:[d('ابحث عن كتاب بالمكتبة','library.search'),d('كم فاتورتي','finance.invoices')],
-      ['ابحث عن كتاب بالمكتبة، ابحث عن كتاب بالمكتبة، وكم فاتورتي؟']:[d('ابحث عن كتاب بالمكتبة','library.search'),d('ابحث عن كتاب بالمكتبة','library.search'),d('كم فاتورتي','finance.invoices')],
-      ['شو دعواتي الشخصية، وكم فاتورتي؟']:[d('شو دعواتي الشخصية','meetings.schedule'),d('كم فاتورتي','finance.invoices')],
+      ['شو صار بتذكرة الدعم '+ticketId+'، وكم فاتورتي؟']:[{...d('شو صار بتذكرة الدعم '+ticketId,'support.status'),qualifier:{kind:'specific',reference:{source:'current',slots:[1]}}},d('كم فاتورتي','finance.invoices')],
+      ['ابحث عن كتاب بالمكتبة، وكم فاتورتي؟']:[{...d('ابحث عن كتاب بالمكتبة','library.search'),parameters:{kind:'book',programmeFilter:'selected'}},d('كم فاتورتي','finance.invoices')],
+      ['ابحث عن كتاب بالمكتبة، ابحث عن كتاب بالمكتبة، وكم فاتورتي؟']:[{...d('ابحث عن كتاب بالمكتبة','library.search'),parameters:{kind:'book',programmeFilter:'selected'}},{...d('ابحث عن كتاب بالمكتبة','library.search'),parameters:{kind:'book',programmeFilter:'selected'}},d('كم فاتورتي','finance.invoices')],
+      ['شو دعواتي الشخصية، وكم فاتورتي؟']:[{...d('شو دعواتي الشخصية','meetings.schedule'),qualifier:{kind:'personal'}},d('كم فاتورتي','finance.invoices')],
       ['شو علي اليوم، وكم فاتورتي؟']:[d('شو علي اليوم','today.tasks'),d('كم فاتورتي','finance.invoices')],
       ['شو علي اليوم في برنامج التدريب والقيادة، وكم فاتورتي؟']:[d('شو علي اليوم في برنامج التدريب والقيادة','today.tasks'),d('كم فاتورتي','finance.invoices')],
-      ['متى موعدي مع مشرفي في برنامج التدريب والقيادة، وكم فاتورتي؟']:[d('متى موعدي مع مشرفي في برنامج التدريب والقيادة','meetings.schedule'),d('كم فاتورتي','finance.invoices')],
+      ['متى موعدي مع مشرفي في برنامج التدريب والقيادة، وكم فاتورتي؟']:[{...d('متى موعدي مع مشرفي في برنامج التدريب والقيادة','meetings.schedule'),scope:'programme',qualifier:{kind:'advisor'}},d('كم فاتورتي','finance.invoices')],
       ['قديش قيمة الفاتورة اللي لسه ما اعتمدوها وقديش باقي علي من رسوم البرنامج كله؟']:[d('قديش قيمة الفاتورة اللي لسه ما اعتمدوها','finance.invoices'),d('قديش باقي علي من رسوم البرنامج كله','finance.installments')],
       ['إثبات التحويل اللي رفعته، هل لازم أدفع مرة ثانية ولا أستنى؟']:[d(question,'finance.invoices')],
       ['كم المتبقي من خطة الرسوم؟']:[d(question,'finance.installments')],
@@ -150,7 +150,7 @@ test('actual talk route executes bound independent clauses in order, calls platf
       understanding++
       const input=JSON.parse(opts.history[0].text)
       assert.equal(input.askerRole,'STUDENT')
-      return JSON.stringify({decisions:decide(input.question,input.previous)})
+      return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:decide(input.question,input.previous)})
     }
     calls++;if(trainingLinkChange)trainingLink='/dashboard/program/p-a?section=units';if(trainingChange)trainingState='QA new training unit';if(directorChange)directorState='QA director recommendation B approved';if(accountChangeDuringPhrasing)accountChanged=true;if(cohortChangeDuringPhrasing)cohortStart='2027-01-15T13:00:00.000Z';if(transcriptChangeDuringPhrasing)transcriptScopeValid=false;if(reviewChangeDuringPhrasing)reviewVersion=9;if(lockDuringPhrasing)libraryLocked=true;if(revokeDuringPhrasing)user={...user,id:'another'}; const payload=JSON.stringify(opts)
     for(const privateText of ['PRIVATE NAME','QA-p-a','111.00','QA admission p-b','STALE RAW','a-a'])assert.ok(!payload.includes(privateText),privateText)
@@ -430,7 +430,7 @@ test('a public visitor asking about their supervisor or lecture gets safe servic
       const input=JSON.parse(opts.history[0].text)
       assert.equal(input.askerRole,role)
       const service=/مشرف|متابعتي/.test(input.question)?'supervisor.notes':'lectures.schedule'
-      return JSON.stringify({decisions:forcedDecisions??[{index:1,text:input.question,polarity:'positive',owner:'self',service,confidence:0.95}]})
+      return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:forcedDecisions??[{index:1,text:input.question,polarity:'positive',owner:'self',service,confidence:0.95}]})
     }
     model++;throw Error('composition not needed for access condition')
   }}))

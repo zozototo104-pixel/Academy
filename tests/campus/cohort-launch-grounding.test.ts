@@ -96,8 +96,8 @@ test('route: ambiguous amount is a successful clarification without composition 
       if(opts.system.includes('عقل فهم واحد')){
         const input=JSON.parse(opts.history[0].text),q=input.question
         if(['قديش ضايل؟','كم متبقي؟','شو صار فيها؟'].includes(q))
-          return JSON.stringify({decisions:[{index:1,text:q,polarity:'unknown',owner:'unknown',confidence:0.95}]})
-        return JSON.stringify({decisions:[{index:1,text:q,polarity:'positive',owner:'self',
+          return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:[{index:1,text:q,polarity:'unknown',owner:'unknown',confidence:0.95}]})
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:[{index:1,text:q,polarity:'positive',owner:'self',
           service:'admissions.cohort_launch',confidence:0.95}]})
       }
       calls++

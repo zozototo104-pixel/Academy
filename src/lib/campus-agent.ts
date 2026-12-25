@@ -984,7 +984,9 @@ export type CampusFinanceRead =
   | { status: 'unavailable' }
 
 export function financeFactsToTypedFacts(
-  read: CampusFinanceRead, plan: CampusSemanticPlan,
+  read: CampusFinanceRead,
+  plan: CampusSemanticPlan,
+  options?: { field?: 'current_invoice' | 'invoice_overview' | 'payment_status' | 'due_date'; purpose?: 'application_fee' | 'tuition' | 'accreditation' },
 ): CampusTypedFact[] {
   if (plan.excluded.includes('finance') ||
       !plan.tools.some(tool => tool.name === 'finance.invoices')) return []
@@ -1028,12 +1030,66 @@ export function financeFactsToTypedFacts(
       '؛ ولا تُجمع كمبلغ إضافي فوق خطة الرسوم أو التقسيط المعتمد ما لم تؤكد الإدارة ذلك'
     return head + 'غير مدفوعة' + amount + proof
   }
-  const out: CampusTypedFact[] = read.invoices.map(invoice => ({
+  const matchesPurpose = (purpose: string) => {
+    if (!options?.purpose) return true
+    if (options.purpose === 'application_fee') return purpose === 'APPLICATION_FEE'
+    if (options.purpose === 'tuition') return purpose === 'TUITION'
+    return purpose === 'ACCREDITATION_APP' || purpose === 'ACCREDITATION'
+  }
+  const filtered = options?.purpose ? read.invoices.filter(inv => matchesPurpose(inv.purpose)) : read.invoices
+  const purposeNote = options?.purpose === 'application_fee'
+    ? 'لرسوم التقديم'
+    : options?.purpose === 'tuition'
+      ? 'للرسوم الدراسية'
+      : options?.purpose === 'accreditation'
+        ? 'للاعتماد'
+        : ''
+  if (options?.field === 'current_invoice') {
+    if (read.truncated) {
+      return [{ type: 'invoice_status', outcome: 'clarify', source: 'official-finance-record',
+        value: 'قائمة الفواتير غير مكتملة في هذه القراءة؛ حدّد غرض الفاتورة (تقديم، رسوم دراسية، أو اعتماد) أو اطلب عرض الفواتير حتى لا أختار فاتورة أو أجمع مبالغ غير مطلوبة.' }]
+    }
+    const open = filtered.filter(i => i.paymentStatus === 'UNPAID' || i.paymentStatus === 'PENDING')
+    if (open.length > 1) {
+      return [{ type: 'invoice_status', outcome: 'clarify', source: 'official-finance-record',
+        value: 'توجد أكثر من فاتورة مفتوحة مرشحة' + (purposeNote ? ' ' + purposeNote : '') + ' في النطاق المحدد؛ حدّد غرض الفاتورة أو اطلب عرض الفواتير حتى لا أختار مبلغًا عشوائيًا أو أجمعها.' }]
+    }
+    if (open.length === 1) {
+      return [{ type: 'invoice_status', source: 'official-finance-record', value: describe(open[0]) }]
+    }
+    if (filtered.length === 1) {
+      return [{ type: 'invoice_status', source: 'official-finance-record', value: describe(filtered[0]) }]
+    }
+    if (filtered.length > 1) {
+      return [{ type: 'invoice_status', outcome: 'clarify', source: 'official-finance-record',
+        value: 'لا توجد فاتورة مفتوحة واحدة وتوجد عدة فواتير سابقة' + (purposeNote ? ' ' + purposeNote : '') + '؛ حدّد غرض الفاتورة أو اطلب عرض الفواتير.' }]
+    }
+    return [{ type: 'invoice_status', ...(plan.strictSource ? { outcome: 'empty' as const } : {}),
+      source: 'official-finance-record',
+      value: 'لا تظهر لك فواتير مسجلة' + (purposeNote ? ' ' + purposeNote : '') + ' في النطاق المختار' }]
+  }
+  if (options?.field === 'payment_status') {
+    if (read.truncated) {
+      return [{ type: 'invoice_status', outcome: 'clarify', source: 'official-finance-record',
+        value: 'قائمة الفواتير غير مكتملة في هذه القراءة، فلا أستطيع تأكيد حالة الدفع الكاملة؛ حدّد غرض الفاتورة أو اطلب عرض الفواتير.' }]
+    }
+    if (filtered.length > 1) {
+      return [{ type: 'invoice_status', outcome: 'clarify', source: 'official-finance-record',
+        value: 'توجد أكثر من فاتورة مرشحة' + (purposeNote ? ' ' + purposeNote : '') + ' في النطاق المحدد؛ حدّد غرض الفاتورة (تقديم، رسوم دراسية، أو اعتماد) أو اطلب عرض الفواتير لمعرفة حالة دفع كل فاتورة.' }]
+    }
+    if (filtered.length === 1) {
+      return [{ type: 'invoice_status', source: 'official-finance-record', value: describe(filtered[0]) }]
+    }
+    return [{ type: 'invoice_status', ...(plan.strictSource ? { outcome: 'empty' as const } : {}),
+      source: 'official-finance-record',
+      value: 'لا تظهر لك فواتير مسجلة' + (purposeNote ? ' ' + purposeNote : '') + ' في النطاق المختار' }]
+  }
+  const out: CampusTypedFact[] = filtered.map(invoice => ({
     type: 'invoice_status', source: 'official-finance-record', value: describe(invoice),
   }))
   if (!out.length && !read.truncated) out.push({ type: 'invoice_status', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-finance-record',
-    value: 'لا تظهر لك فواتير مسجلة في النطاق المختار' })
+    value: 'لا تظهر لك فواتير مسجلة' + (purposeNote ? ' ' + purposeNote : '') + ' في النطاق المختار' })
   if (read.truncated) out.push({ type: 'invoice_status',
     source: 'official-finance-record',
     value: 'هذه أحدث الفواتير الظاهرة فقط، وقد توجد فواتير أقدم غير ظاهرة هنا؛ لا يُجمع ولا يُنفى ما لم يظهر في هذه القائمة' })
@@ -1058,7 +1114,9 @@ export type CampusAdmissionRead =
   | { status: 'unavailable' }
 
 export function admissionFactsToTypedFacts(
-  read: CampusAdmissionRead, plan: CampusSemanticPlan,
+  read: CampusAdmissionRead,
+  plan: CampusSemanticPlan,
+  options?: { field?: 'status' | 'documents' | 'study_mode' | 'overview' },
 ): CampusTypedFact[] {
   if (plan.excluded.includes('admissions') ||
       !plan.tools.some(tool => tool.name === 'admissions.status')) return []
@@ -1078,26 +1136,62 @@ export function admissionFactsToTypedFacts(
     RESULT_APPROVED: 'تم اعتماد النتيجة', CERTIFIED: 'تم إصدار الشهادة',
     REJECTED: 'غير مقبول',
   }
+  const describeStatus = (application: (typeof read.applications)[number]) =>
+    'طلب الالتحاق في «' + application.programTitle + '»: الحالة ' +
+    (statusAr[application.status] ?? 'مسجلة في السجل')
+  const describeMode = (application: (typeof read.applications)[number]) =>
+    application.studyMode === 'AI_SELF_STUDY'
+      ? 'نمط الدراسة المختار في الطلب: الدراسة بالذكاء الاصطناعي'
+      : application.studyMode === 'HUMAN_LECTURER'
+      ? 'نمط الدراسة المختار في الطلب: الدراسة بمحاضر بشري'
+      : ''
+  const describeDocuments = (application: (typeof read.applications)[number]) =>
+    application.documents.state === 'UNAVAILABLE'
+      ? 'تفاصيل المستندات غير متاحة حاليًا، فلا أستطيع تأكيد اكتمالها'
+      : application.documents.state === 'VERIFIED'
+      ? [
+          ...(application.documents.missing.length
+            ? ['المستندات الناقصة: ' + application.documents.missing.map(doc => doc.label).join('، ')] : []),
+          ...(application.documents.replacements.length
+            ? ['المستندات المطلوب استبدالها: ' + application.documents.replacements.map(doc => doc.label).join('، ')] : []),
+          ...(!application.documents.missing.length && !application.documents.replacements.length
+            ? ['لا تظهر مستندات ناقصة أو مطلوب استبدالها في قائمة هذا الطلب'] : []),
+        ].join('؛ ')
+      : ''
   const describe = (application: (typeof read.applications)[number]) => {
-    const head = 'طلب الالتحاق في «' + application.programTitle + '»: الحالة ' +
-      (statusAr[application.status] ?? 'مسجلة في السجل')
+    const head = describeStatus(application)
     // The chosen study mode is the application's choice, never a claim
     // that studying has started.
-    const mode = application.studyMode === 'AI_SELF_STUDY'
-      ? '؛ نمط الدراسة المختار في الطلب: الدراسة بالذكاء الاصطناعي'
-      : application.studyMode === 'HUMAN_LECTURER'
-      ? '؛ نمط الدراسة المختار في الطلب: الدراسة بمحاضر بشري' : ''
-    const documents = application.documents.state === 'UNAVAILABLE'
-      ? '؛ تفاصيل المستندات غير متاحة حاليًا، فلا أستطيع تأكيد اكتمالها'
-      : application.documents.state === 'VERIFIED'
-      ? (application.documents.missing.length
-          ? '؛ المستندات الناقصة: ' + application.documents.missing.map(doc => doc.label).join('، ') : '') +
-        (application.documents.replacements.length
-          ? '؛ المستندات المطلوب استبدالها: ' + application.documents.replacements.map(doc => doc.label).join('، ') : '') +
-        (!application.documents.missing.length && !application.documents.replacements.length
-          ? '؛ لا تظهر مستندات ناقصة أو مطلوب استبدالها في قائمة هذا الطلب' : '')
-      : ''
-    return head + mode + documents
+    const mode = describeMode(application)
+    const documents = describeDocuments(application)
+    return head + (mode ? '؛ ' + mode : '') + (documents ? '؛ ' + documents : '')
+  }
+  if (options?.field && options.field !== 'overview') {
+    if (read.truncated || read.applications.length > 1) {
+      return [{ type: 'admission_status', outcome: 'clarify', source: 'official-admission-record',
+        value: 'يظهر أكثر من طلب التحاق في النطاق المحدد أو أن القائمة غير مكتملة؛ حدّد البرنامج أو اطلب عرض جميع طلباتك حتى لا أفترض طلبًا واحدًا.' }]
+    }
+    if (!read.applications.length) {
+      return [{ type: 'admission_status', ...(plan.strictSource ? { outcome: 'empty' as const } : {}),
+        source: 'official-admission-record',
+        value: 'لا يظهر لك طلب التحاق مسجل في النطاق المختار' }]
+    }
+    const app = read.applications[0]
+    if (options.field === 'status') {
+      return [{ type: 'admission_status', source: 'official-admission-record', value: describeStatus(app) }]
+    }
+    if (options.field === 'documents') {
+      const docs = describeDocuments(app)
+      return [{ type: 'admission_status', source: 'official-admission-record',
+        value: docs
+          ? 'مستندات طلب الالتحاق في «' + app.programTitle + '»: ' + docs
+          : 'قائمة المستندات لا تنطبق على المرحلة الحالية لطلب «' + app.programTitle + '» (' + (statusAr[app.status] ?? 'مسجلة في السجل') + ').' }]
+    }
+    const mode = describeMode(app)
+    return [{ type: 'admission_status', source: 'official-admission-record',
+      value: mode
+        ? 'طلب الالتحاق في «' + app.programTitle + '»: ' + mode + '؛ هذا هو الاختيار المسجل في الطلب ولا يثبت بدء الدراسة.'
+        : 'لم يُسجّل نمط دراسة في طلب الالتحاق في «' + app.programTitle + '» ضمن القراءة الحالية.' }]
   }
   const out: CampusTypedFact[] = read.applications.map(application => ({
     type: 'admission_status', source: 'official-admission-record', value: describe(application),
@@ -1481,7 +1575,9 @@ export type CampusStudyRead =
   | { status: 'unavailable' }
 
 export function studyFactsToTypedFacts(
-  read: CampusStudyRead, plan: CampusSemanticPlan,
+  read: CampusStudyRead,
+  plan: CampusSemanticPlan,
+  options?: { semester?: 'any' | 1 | 2; status?: 'all' | 'completed' | 'remaining' },
 ): CampusTypedFact[] {
   const wantsProgress = plan.tools.some(tool => tool.name === 'program.progress') &&
     !plan.excluded.includes('program.progress')
@@ -1498,6 +1594,10 @@ export function studyFactsToTypedFacts(
   const stateAr: Record<string, string> = {
     CURRENT: 'تسجيل حالي', GRADUATED: 'سجل خريج', EXPIRED: 'سجل منتهٍ',
   }
+  const hasUnitFilter = !!options && (
+    (options.semester !== undefined && options.semester !== 'any') ||
+    (options.status !== undefined && options.status !== 'all')
+  )
   const out: CampusTypedFact[] = []
   for (const program of read.programs) {
     if (wantsProgress) out.push({ type: 'program_progress', source: 'official-study-record',
@@ -1512,11 +1612,20 @@ export function studyFactsToTypedFacts(
           '» غير متاحة في هذه القراءة؛ عدم ظهور وحدة لا يعني عدم وجود منهج' })
       continue
     }
-    if (!program.visibleUnits.rows.length) out.push({ type: 'program_units',
+    const visibleRows = program.visibleUnits.rows.filter(unit => {
+      if (options?.semester !== undefined && options.semester !== 'any' && unit.semester !== options.semester) return false
+      if (options?.status === 'completed' && !unit.complete) return false
+      if (options?.status === 'remaining' && unit.complete) return false
+      return true
+    })
+    if (!visibleRows.length) out.push({ type: 'program_units',
       source: 'official-study-record',
-      value: 'لا تظهر لك وحدات متاحة العناوين في «' + program.programTitle +
-        '» حاليًا؛ عدم ظهور وحدة لا يعني عدم وجود منهج' })
-    for (const unit of program.visibleUnits.rows) out.push({ type: 'program_units',
+      value: hasUnitFilter
+        ? 'لا تظهر لك وحدات مطابقة لهذا التحديد في الوحدات الظاهرة حاليًا في «' + program.programTitle +
+          '»؛ عدم ظهور وحدة لا يعني عدم وجود منهج'
+        : 'لا تظهر لك وحدات متاحة العناوين في «' + program.programTitle +
+          '» حاليًا؛ عدم ظهور وحدة لا يعني عدم وجود منهج' })
+    for (const unit of visibleRows) out.push({ type: 'program_units',
       source: 'official-study-record',
       value: 'وحدة ظاهرة لك في «' + program.programTitle + '» (الفصل ' + unit.semester +
         '): «' + unit.title + '» — ' + (unit.complete ? 'مكتملة' : 'غير مكتملة') + ' في سجلك' })

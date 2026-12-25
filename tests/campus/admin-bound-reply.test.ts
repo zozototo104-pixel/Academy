@@ -33,7 +33,7 @@ test('admin counts select the requested official fields and never imply another 
         'كم فاتورة غير مسددة، وكم طالب نشط؟':[d('كم فاتورة غير مسددة','unpaidInvoices'),d('كم طالب نشط','activeStudents')],
         'كم طالب غير نشط، وكم فاتورة غير مسددة؟':[d('كم طالب غير نشط'),d('كم فاتورة غير مسددة','unpaidInvoices')],
       }
-      return JSON.stringify({decisions:table[q]??[d(q)]})
+      return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:table[q]??[d(q)]})
     }
     calls++;const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
     return frames.map(f=>f[1]+'\nبحسب السجل '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join(' و')+'\n'+f[5]).join('\n')

@@ -51,7 +51,7 @@ test('understanding precedes the scoped official read and composition receives i
         const decisions=q.startsWith('أي منح متوفرة')
           ? [d('أي منح متوفرة عندكم','scholarships.offers','public'),d('منحتي بتغطي الفصل القادم','scholarships.status')]
           : [d(q,'scholarships.status')]
-        return JSON.stringify({decisions})
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions})
       }
       calls++;events.push('platform')
       assert.ok(events.some(e=>e.startsWith('read:')),'official read must precede AI')

@@ -66,15 +66,27 @@ async function publicProgramCards() {
  * scope needed to authorize the proposed closed services is read here;
  * the ordered executor then invokes that service's own bound reader.
  */
+export type CampusMinimalBindingOptions = {
+  needsPublicPrograms?: boolean
+  needsPrivateAccount?: boolean
+  needsDirectorAccess?: boolean
+}
+
 export async function readCampusMinimalBinding(
   user: CampusMinimalSessionUser,
   services: readonly CampusToolName[],
+  options?: CampusMinimalBindingOptions,
 ): Promise<{ context: CampusContext; binding: CampusReadBinding; minimalBinding: true }> {
   const role = sessionRole(user)
   const proposed = new Set(services)
-  const wantsPublic = services.some(service =>
-    service === 'programs.catalog' || service === 'scholarships.offers' || service === 'admissions.application_help')
-  const wantsPrivate = services.some(service => !publicTools.has(service))
+  const wantsPublic =
+    options?.needsPublicPrograms === true ||
+    services.some(service =>
+      service === 'programs.catalog' || service === 'scholarships.offers' || service === 'admissions.application_help',
+    )
+  const wantsPrivate =
+    options?.needsPrivateAccount === true ||
+    services.some(service => !publicTools.has(service))
 
   let context: CampusContext = { role, name: user?.name ?? null, programs: [], cards: [] }
   let binding: CampusReadBinding = {
@@ -138,11 +150,14 @@ export async function readCampusMinimalBinding(
   }
 
   if (role === 'SUPERVISOR' && user) {
-    if (proposed.has('director.case')) {
+    if (proposed.has('director.case') || options?.needsDirectorAccess === true) {
       const { directorMayOwnCase } = await import('./campus-director-read')
       context = { ...context, supervisorDirectorAccess: directorMayOwnCase(user) }
     }
-    if (proposed.has('supervisor.students')) {
+    // The existing bound director reader revalidates the official current
+    // supervisor roster. Capture that same frozen scope for an eligible
+    // supervisor director case; public procedure is excluded by the caller.
+    if (proposed.has('supervisor.students') || proposed.has('director.case') && context.supervisorDirectorAccess === true) {
       const scope = await supervisorAppealScope(user)
       const pairs = scope && 'OR' in scope && scope.OR ? scope.OR : []
       const assignedProgramIds = [...new Set(pairs.map(pair => pair.programId))]

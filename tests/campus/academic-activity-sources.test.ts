@@ -37,7 +37,7 @@ test('training and transcript reuse the official selected programme sources with
         const decisions=q==='شو سجلي الأكاديمي في برنامج قيادي، وشو سجلي الأكاديمي في برنامج منتظر؟'
           ?[d('شو سجلي الأكاديمي في برنامج قيادي'),d('شو سجلي الأكاديمي في برنامج منتظر')]
           :[d(q)]
-        return JSON.stringify({decisions})
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions})
       }
       calls++
       const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
@@ -96,7 +96,7 @@ test('training and transcript reuse the official selected programme sources with
     // AI-first allowlist: a guest cannot select the personal
     // transcript service, so it clarifies before binding/reader/
     // composition with zero record or catalogue reads.
-    assert.equal(visitor.outcome,'clarify');assert.equal(calls,0);assert.equal(understanding,understandingBefore+1)
+    assert.equal(visitor.outcome,'unavailable');assert.equal(calls,0);assert.equal(understanding,understandingBefore+1) // positive private tool from guest is invalid model output
     assert.equal(transcriptReads.length,6);assert.equal(catalogReads,0,'personal sources must not import the public catalogue')
     assert.equal(supervisorReads,0)
   `],{cwd:process.cwd(),stderr:'pipe'})

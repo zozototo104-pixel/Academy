@@ -46,7 +46,7 @@ test('all campus offices compose suggestions and free questions from the current
         understanding++
         const input=JSON.parse(options.history[0].text)
         assert.equal(input.askerRole,role)
-        return JSON.stringify({decisions:[{index:1,text:input.question,polarity:'positive',owner:'self',service:'account.context',confidence:0.95}]})
+        return JSON.stringify({mode:'tools',decisions:[{index:1,text:input.question,polarity:'positive',owner:role==='GUEST'?'public':'self',service:'account.context',scope:role==='GUEST'?'public':'account',parameters:{focus:'identity'},confidence:0.95}]})
       }
       calls++
       const frames=[...options.history[0].text.matchAll(/(\\[\\[C([A-Za-z0-9]+):(\\d+)\\]\\])([\\s\\S]*?)(\\[\\[\\/C\\2:\\3\\]\\])/g)]

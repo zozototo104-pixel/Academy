@@ -2,18 +2,30 @@ import type {CampusTypedFact} from './campus-agent'
 import type {StudyPlan} from './campus-study-plan'
 import {transcriptGradeFromRecord} from './transcript-grade'
 
-export function trainingPlanToFacts(plan:StudyPlan|null,absence:'denied'|'empty'|'unavailable'|'clarify'='empty'):CampusTypedFact[]{
+export function trainingPlanToFacts(
+  plan:StudyPlan|null,
+  absence:'denied'|'empty'|'unavailable'|'clarify'='empty',
+  section:'all'|'reading'|'assignments'|'exams'='all',
+):CampusTypedFact[]{
   const fact=(value:string,outcome?:CampusTypedFact['outcome']):CampusTypedFact=>({type:'training_plan',source:'official-campus-study-plan',tool:{name:'training.plan'},value,...(outcome?{outcome}:{})})
   if(!plan)return [fact(absence==='denied'?'خطة التدريب غير متاحة من صلاحية حسابك الحالية.':
     absence==='unavailable'?'تعذّر التحقق من خطة التدريب من المصدر الرسمي الآن.':absence==='clarify'?'يظهر أكثر من تسجيل لهذا البرنامج؛ حدّد التسجيل قبل قراءة خطة التدريب.':'لا تظهر خطة تدريب نشطة متاحة لهذا النطاق حاليًا.',absence)]
-  const rows=[...(plan.reading??[]).map(r=>'قراءة: '+r.title+(r.href?' (متاحة)':' — '+(r.reason??'الإتاحة غير مثبتة'))),
-    ...(plan.assignments??[]).map(r=>'واجب: '+r),...(plan.exams??[]).map(r=>'امتحان: '+r)]
-  const missing=[...(plan.reading==null?[fact('تعذّر التحقق من قائمة القراءة في الخطة الحالية.','unavailable')]:[]),
-    ...(plan.assignments==null?[fact('تعذّر التحقق من قائمة الواجبات في الخطة الحالية.','unavailable')]:[]),
-    ...(!plan.examsHref&&!plan.exams?.length?[fact('تعذّر التحقق من قائمة الامتحانات في الخطة الحالية.','unavailable')]:[])]
+  const includeReading=section==='all'||section==='reading'
+  const includeAssignments=section==='all'||section==='assignments'
+  const includeExams=section==='all'||section==='exams'
+  const rows=[
+    ...(includeReading?(plan.reading??[]).map(r=>'قراءة: '+r.title+(r.href?' (متاحة)':' — '+(r.reason??'الإتاحة غير مثبتة'))):[]),
+    ...(includeAssignments?(plan.assignments??[]).map(r=>'واجب: '+r):[]),
+    ...(includeExams?(plan.exams??[]).map(r=>'امتحان: '+r):[]),
+  ]
+  const missing=[
+    ...(includeReading&&plan.reading==null?[fact('تعذّر التحقق من قائمة القراءة في الخطة الحالية.','unavailable')]:[]),
+    ...(includeAssignments&&plan.assignments==null?[fact('تعذّر التحقق من قائمة الواجبات في الخطة الحالية.','unavailable')]:[]),
+    ...(includeExams&&!plan.examsHref&&!plan.exams?.length?[fact('تعذّر التحقق من قائمة الامتحانات في الخطة الحالية.','unavailable')]:[]),
+  ]
   return [fact('خطة أنشطة البرنامج «'+plan.title+'»؛ فتح الخطة لا يبدأ محاولة ولا يسجل حضورًا أو درجة تدريب.'),
     ...rows.slice(0,8).map(row=>fact(row)),...(rows.length>8?[fact('هذه بعض الأنشطة في الخطة؛ افتح القاعة لعرض الباقي.')]:[]),
-    ...missing,...(!rows.length&&!missing.length?[fact('لا تظهر أنشطة متبقية في القراءة الحالية للخطة؛ راجعها داخل قاعة التدريب.')]:[])]
+    ...missing,...(!rows.length&&!missing.length?[fact('لا تظهر أنشطة متبقية في '+(section==='all'?'القراءة الحالية للخطة':'هذا القسم من الخطة الحالية')+'؛ راجعها داخل قاعة التدريب.')]:[])]
 }
 export type TranscriptSummary={programs?:{programId:string;enrollmentId?:string;title:string;status:string;finalScore?:number|null;gradebook?:{score?:number|null}|null;gradeStatus?:unknown;completedUnits?:number;unitsCount?:number}[]}
 export function academicTranscriptToFacts(data:TranscriptSummary,programId?:string):CampusTypedFact[]{

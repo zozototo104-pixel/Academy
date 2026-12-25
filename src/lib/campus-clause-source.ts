@@ -7,7 +7,7 @@ export type CampusClauseRead = Readonly<{
   state:'resolved'|'clarify'|'excluded'
   operations:readonly CampusSourceOperation[]
 }>
-export type CampusSourceOutcome='answer'|'empty'|'denied'|'unavailable'|'clarify'
+export type CampusSourceOutcome='answer'|'empty'|'denied'|'unavailable'|'clarify'|'confirmation_required'
 /** One result for an exact operation; multiple legitimate facts (e.g.
  * a list of invoices) belong to that single reader result. Two results
  * for the same operation are an ambiguous duplicate, not a merged read. */
@@ -59,7 +59,7 @@ export function bindCampusResultsToClauses<T>(
     const k=key(result.operation)
     if(!requested.has(k))continue
     if(byOperation.has(k))throw Error('DUPLICATE_CAMPUS_SOURCE_RESULT')
-    if(!(['answer','empty','denied','unavailable','clarify'] as const).includes(result.outcome)||
+    if(!(['answer','empty','denied','unavailable','clarify','confirmation_required'] as const).includes(result.outcome)||
       !Array.isArray(result.facts)||(result.outcome==='answer'&&!result.facts.length))
       throw Error('INVALID_CAMPUS_SOURCE_RESULT')
     byOperation.set(k,result)

@@ -65,7 +65,7 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
         else if(q.includes('امتحاناتي')) decisions=[d('شو علي اليوم','today.tasks'),d('شو امتحاناتي','exams.list')]
         else if(q.includes('كم دفعت')) decisions=[d(q.split('،')[0].replace(/ وكم دفعت.*$/,''),'today.tasks'),d(q.includes('في هالبرنامج')?'كم دفعت في هالبرنامج':'كم دفعت','finance.invoices')]
         else decisions=[d(q,'today.tasks')]
-        return JSON.stringify({decisions})
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions})
       }
       const frames=[...opts.history[0].text.matchAll(/(\\[\\[C([A-Za-z0-9]+):(\\d+)\\]\\])([\\s\\S]*?)(\\[\\[\\/C\\2:\\3\\]\\])/g)]
       if(frames.length)return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),text:'حسب سجلك الحالي '+[...f[4].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join(' و')+'.'}))})

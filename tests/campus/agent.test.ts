@@ -88,12 +88,12 @@ test('guest and student use platform AI with public context, isolated actions an
       if(input.system.includes('عقل فهم واحد')){
         understanding++
         const parsed=JSON.parse(input.history[0].text),q=parsed.question
-        if(q.includes('رقم هويتي'))return JSON.stringify({decisions:[{index:1,text:q,polarity:'unknown',owner:'unknown',confidence:0.95}]})
+        if(q.includes('رقم هويتي'))return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:q,polarity:'unknown',owner:'unknown',confidence:0.95}]})
         const d=(text,service)=>({index:1,text,polarity:'positive',owner:service==='finance.invoices'?'self':'public',service,confidence:0.95})
         if(q==='شو معنى فاتورتي وكيف أسددها؟')
-          return JSON.stringify({decisions:[d('شو معنى فاتورتي','finance.invoices'),d('كيف أسددها','finance.invoices')]})
+          return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({selectedProgrammePresent:parsed.selectedProgrammePresent,previous:parsed.previous,decisions:[d('شو معنى فاتورتي','finance.invoices'),d('كيف أسددها','finance.invoices')]})
         const service=q.includes('فاتورتي')?'finance.invoices':'admissions.application_help'
-        return JSON.stringify({decisions:[d(q,service)]})
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({selectedProgrammePresent:parsed.selectedProgrammePresent,previous:parsed.previous,decisions:[d(q,service)]})
       }
       calls++
       assert.doesNotMatch(payload,/PRIVATE_DESK_STYLE/)

@@ -227,7 +227,7 @@ test('/api/campus/talk composes one masked AI answer for every role; PII is cut,
             :q.includes('محاولاتي')?'exams.attempts'
             :'admissions.application_help'
           const owner=['programs.catalog','scholarships.offers','admissions.application_help'].includes(service)?'public':'self'
-          return JSON.stringify({decisions:[{index:1,text:q,polarity:'positive',owner,service,confidence:0.95}]})
+          return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:q,polarity:'positive',owner,service,confidence:0.95}]})
         }
         calls++
         const frames=[...input.history[0].text.matchAll(/(\\[\\[C([A-Za-z0-9]+):(\\d+)\\]\\])([\\s\\S]*?)(\\[\\[\\/C\\2:\\3\\]\\])/g)]
@@ -265,7 +265,7 @@ test('/api/campus/talk composes one masked AI answer for every role; PII is cut,
     const unverifiedFinance = await ask('finance-scholarships', 'كم فاتورتي؟')
     // AI-first allowlist: unverified cannot select the personal
     // finance service, so it clarifies before any finance reader.
-    assert.equal(unverifiedFinance.outcome, 'clarify'); assert.equal(financeCalls, 0)
+    assert.equal(unverifiedFinance.outcome, 'unavailable'); assert.equal(financeCalls, 0) // forbidden positive tool is invalid model output
 
     // 4. STUDENT with applicantOnly waiting program can still ask conceptual public questions & lesson
     currentContext = {

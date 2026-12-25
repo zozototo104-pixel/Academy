@@ -49,12 +49,12 @@ test('each requested official source keeps its own outcome in a compound reply',
         const input=JSON.parse(opts.history[0].text),q=input.question
         const d=(text,service,owner='self')=>({index:1,text,polarity:'positive',owner,service,confidence:0.95})
         const table={
-          'شو حالة طلبات الدعم؟ وشو وضع فاتورتي؟':[d('شو حالة طلبات الدعم','support.status'),d('شو وضع فاتورتي','finance.invoices')],
+          'شو حالة طلبات الدعم؟ وشو وضع فاتورتي؟':[{...d('شو حالة طلبات الدعم','support.status'),qualifier:{kind:'aggregate',category:'requests'}},d('شو وضع فاتورتي','finance.invoices')],
           'نسيت كلمة المرور وكم قيمة فاتورتي؟':[d('نسيت كلمة المرور','support.access_help','public'),d('كم قيمة فاتورتي','finance.invoices')],
           'شو المنح المتاحة وكيف أسجل؟':[d('شو المنح المتاحة','scholarships.offers','public'),d('كيف أسجل','admissions.application_help','public')],
         }
         if(!table[q])throw Error('no understanding decision for: '+q)
-        return JSON.stringify({decisions:table[q]})
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:table[q]})
       }
       if(opts.system.includes('مخطط دلالي'))
         return JSON.stringify({tools:[{name:'support.status'},{name:'finance.invoices'}],excluded:[]})

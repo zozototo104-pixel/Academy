@@ -45,8 +45,8 @@ test('actual talk route reads exactly the authorized source before a single mask
      understanding++;assert.equal(reads,0,'understanding before reader')
      const input=JSON.parse(opts.history[0].text),question=input.question
      assert.equal(input.askerRole,'STUDENT')
-     if(question==='شو وضع حساباتي الخاصة؟')return JSON.stringify({decisions:[{index:1,text:question,polarity:'positive',owner:'self',service:'account.context',confidence:0.95}]})
-     return JSON.stringify({decisions:[{index:1,text:question,polarity:'unknown',owner:'unknown',confidence:0.95}]})
+     if(question==='شو وضع حساباتي الخاصة؟')return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:question,polarity:'positive',owner:'self',service:'account.context',confidence:0.95}]})
+     return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:question,polarity:'unknown',owner:'unknown',confidence:0.95}]})
    }
    const raw=JSON.stringify(opts);assert.doesNotMatch(raw,/PRIVATE NAME|QA authorized status B|qa@example.invalid/)
    assert.ok(!opts.system.includes('مخطط طلب جامعي'));assert.equal(reads,1)
@@ -238,8 +238,8 @@ test('actual visitor talk route carries the bound procedure through official rea
       understanding++
       const input=JSON.parse(opts.history[0].text),question=input.question
       assert.equal(input.askerRole,'GUEST')
-      if(positives.includes(question))return JSON.stringify({decisions:[{index:1,text:question,polarity:'positive',owner:'public',service:'admissions.application_help',confidence:0.95}]})
-      return JSON.stringify({decisions:[{index:1,text:question,polarity:'unknown',owner:'unknown',confidence:0.95}]})
+      if(positives.includes(question))return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:question,polarity:'positive',owner:'public',service:'admissions.application_help',confidence:0.95}]})
+      return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:question,polarity:'unknown',owner:'unknown',confidence:0.95}]})
     }
     calls++;if(fail)return 'wrong output'
     const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]

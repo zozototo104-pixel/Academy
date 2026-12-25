@@ -17,7 +17,7 @@ export async function executeCampusClauseReads<T>(
     try{
       const result=await read(operation,scope)
       if(!result||!Array.isArray(result.facts)||
-        !(['answer','empty','denied','unavailable','clarify'] as const).includes(result.outcome)||
+        !(['answer','empty','denied','unavailable','clarify','confirmation_required'] as const).includes(result.outcome)||
         (result.outcome==='answer'&&!result.facts.length))return {operation,outcome:'unavailable',facts:[]}
       // The result key is assigned here, not by reader/model output.
       return {operation,outcome:result.outcome,facts:result.facts}

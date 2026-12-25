@@ -18,11 +18,11 @@ test('local semantic selection for novel public phrasing binds the same official
     understanding++
     const input=JSON.parse(opts.history[0].text),question=input.question
     assert.equal(input.askerRole,'GUEST')
-    if(question==='بدي اسجل والتماس امتحان')return JSON.stringify({decisions:[
+    if(question==='بدي اسجل والتماس امتحان')return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[
       {index:1,text:'بدي اسجل',polarity:'positive',owner:'public',service:'admissions.application_help',confidence:0.95},
       {index:1,text:'التماس امتحان',polarity:'unknown',owner:'unknown',confidence:0.95}]})
-    if(positives.includes(question))return JSON.stringify({decisions:[{index:1,text:question,polarity:'positive',owner:'public',service:'admissions.application_help',confidence:0.95}]})
-    return JSON.stringify({decisions:[{index:1,text:question,polarity:'unknown',owner:'unknown',confidence:0.95}]})
+    if(positives.includes(question))return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:question,polarity:'positive',owner:'public',service:'admissions.application_help',confidence:0.95}]})
+    return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:question,polarity:'unknown',owner:'unknown',confidence:0.95}]})
    }
    const payload=JSON.stringify(opts.history);assert.doesNotMatch(payload,/اسم خاص|هشاشة|٣٤٥٦٧٨|qa@example.invalid|STALE RAW|لو سمحت/)
    assert.ok(!opts.system.includes('اختر الخدمة العامة الرسمية'),'no model before official source')

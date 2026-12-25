@@ -85,13 +85,14 @@ test('personal finance focuses the selected ledger without confusing plan balanc
         if (namedRole === 'SUPERVISOR') decisions = [d(q, 'supervisor.students', 'unpaidInvoices')]
         else if (q === 'طيب قديش؟' && !input.previous)
           decisions = [{ index: 1, text: q, polarity: 'unknown', owner: 'unknown', confidence: 0.95 }]
+        else if(q==='من كامل خطتي المالية، كم سجلوا لي مسدداً؟') decisions=[{...d(q,'finance.installments'),parameters:{field:'plan_paid',programmeRef:'selected'}}]
         else if (q.includes('وكم باقي من خطة الرسوم')) {
           const parts = q.split(' وكم باقي من خطة الرسوم')
           decisions = [d(parts[0], 'finance.invoices'), d('كم باقي من خطة الرسوم', 'finance.installments')]
         } else if (/باقي من خطة الرسوم|باقي علي من الرسوم|في رسوم علي|باقي من الأقساط/.test(q))
           decisions = [d(q, 'finance.installments')]
         else decisions = [d(q, 'finance.invoices')]
-        return JSON.stringify({ decisions })
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions })
       }
       if (options.system.includes('مخطط دلالي')) return noisyPlanner ? JSON.stringify({tools:[{name:'programs.catalog'}],excluded:[]}) : 'unexpected planner text'
       const frames = [...options.history[0].text.matchAll(/(\\[\\[C([A-Za-z0-9]+):(\\d+)\\]\\])([\\s\\S]*?)(\\[\\[\\/C\\2:\\3\\]\\])/g)]
@@ -113,6 +114,7 @@ test('personal finance focuses the selected ledger without confusing plan balanc
     }
     const all = [
       ['plan1', await ask('كم باقي من خطة الرسوم؟'), /590/, /123|اسم البرنامج|قيود التقسيط/],
+      ['plan-paid', await ask('من كامل خطتي المالية، كم سجلوا لي مسدداً؟'), /المسدّد أو المعفى 610/, /590|123|طلب تقسيط/],
       ['plan2', await ask('كم باقي علي من الرسوم؟', 'p2'), /465/, /590|123|اسم البرنامج/],
       ['invoice-only', await ask('كم مبلغ الفاتورة فقط؟'), /123\\.00/, /590|التقسيط/],
       ['invoice-without-details', await ask('كم قيمة الفاتورة بدون تفاصيل ثانية؟'), /123\\.00/, /590|التقسيط/],
@@ -176,8 +178,8 @@ test('personal finance focuses the selected ledger without confusing plan balanc
     const before = paymentReads
     namedRole = 'SUPERVISOR'
     const staff = await ask('ما حالة فاتورتي الشخصية؟')
-    assert.equal(staff.outcome, 'clarify')
-    assert.match(staff.answer, /حدّد حالة الحساب أو البرنامج أو الدفعة/)
+    assert.equal(staff.outcome, 'denied')
+    assert.match(staff.answer, /لا أقدر أقرأ فاتورتك الشخصية من دور الموظف/)
     assert.doesNotMatch(staff.answer, /123|590/)
     assert.equal(paymentReads, before)
   `], { cwd: process.cwd(), stderr: 'pipe' })
