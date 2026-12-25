@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse as UnsafeNextResponse } from 'next/server'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
@@ -11,6 +11,7 @@ import { getGatewayConfig, paymentDiagnostics } from '@/lib/payments'
 import { assertPublicCustomTextAiUrl, forgetCustomTextAiProviderRuntimeState, CUSTOM_AI_PROVIDERS_SETTING, CUSTOM_AI_PROVIDER_REFERENCE_KEYS, customTextAiKeySetting, isCustomTextAiProviderId, parseCustomTextAiProviders, settingsAfterCustomTextAiProviderDeletion, refreshCustomTextAiFreeModels, refreshDiscoveryForProvider, clearTextAiRouterState, textAiCheckAllModelHealth, textAiDiagnostics, textAiDiscoveredModelsForProvider, textAiFreeModelsForProvider, textAiModelHealthSnapshot, textAiRouterStateSnapshot, textAiTestConnection } from '@/lib/text-ai'
 import { clearSecretCache, decryptSecret, encryptSecret, hasSecretEncryptionKey, isEncryptedSecret, isMaskedSecret, isSecretKeyName, redactDeep, redactSecrets, secretLast4 } from '@/lib/secret-crypto'
 import { AI_AUTO_MODE_TRANSITIONS_KEY, isAutoModeEnabled, parseAutoModeTransitions, recordAutoModeTransition } from '@/lib/ai-auto-mode'
+import { AI_PROVIDER_COST_POLICIES_KEY, AI_PROVIDER_COST_SETTING_KEYS, parseProviderCostPolicies, validateProviderCostPolicyUpdate } from '@/lib/ai-provider-cost-policy'
 
 const NextResponse = {
   json: (body: unknown, init?: ResponseInit) => UnsafeNextResponse.json(redactDeep(body), init),
@@ -128,8 +129,10 @@ function sanitizeFamilyOrder(value: string): string {
 
 // «ترتيب المزودات الاحتياطية» (2026-10-30): قائمة يدوية بترتيب المزودين كما
 // رتّبها الأدمن؛ تُحفظ كما هي بعد إسقاط الأسماء غير المعروفة والمكررات.
+const ROUTER_ADMIN_PROVIDER_IDS = ['GEMINI', 'OPENAI', 'ANTHROPIC', 'ZAI', 'GROQ', 'OPENROUTER', 'DEEPINFRA', 'TOGETHER', 'UNOROUTER', 'RELAYROUTER', 'TOPTOOLS', 'OPENAI_COMPAT', 'ALBORIHI', 'MISTRAL', 'CLOUDFLARE', 'APINEX', 'OXION']
+
 function sanitizeProviderOrder(value: string, addedIds: string[] = []): string {
-  const allowed = new Set(['GEMINI', 'OPENAI', 'ANTHROPIC', 'ZAI', 'GROQ', 'OPENROUTER', 'DEEPINFRA', 'TOGETHER', 'UNOROUTER', 'RELAYROUTER', 'TOPTOOLS', 'OPENAI_COMPAT', 'ALBORIHI', 'MISTRAL', 'CLOUDFLARE', 'APINEX', 'OXION', ...addedIds])
+  const allowed = new Set([...ROUTER_ADMIN_PROVIDER_IDS, ...addedIds])
   const seen = new Set<string>()
   const items: string[] = []
   for (const raw of value.split(',')) {
@@ -163,6 +166,28 @@ async function adminCustomTextAiProviders() {
     : []
   const secretKeys = new Set(secrets.map((item) => item.key))
   return providers.map((item) => ({ ...item, hasKey: secretKeys.has(customTextAiKeySetting(item.id)) }))
+}
+
+async function readAiCostPolicySnapshot(store: Pick<Prisma.TransactionClient, 'setting'>) {
+  const [rows, registry] = await Promise.all([
+    store.setting.findMany({ where: { key: { in: [...AI_PROVIDER_COST_SETTING_KEYS] } }, select: { key: true, value: true } }),
+    store.setting.findUnique({ where: { key: CUSTOM_AI_PROVIDERS_SETTING }, select: { value: true } }),
+  ])
+  const providers = [...ROUTER_ADMIN_PROVIDER_IDS, ...parseCustomTextAiProviders(registry?.value || '').map(p => p.id)]
+  const stored = new Map(rows.map(row => [row.key, row.value]))
+  const value = (key: string) => stored.get(key) || process.env[key] || ''
+  const policy = parseProviderCostPolicies(value(AI_PROVIDER_COST_POLICIES_KEY))
+  const paidModeRaw = value('AI_PAID_USAGE_MODE').toLowerCase()
+  const paidMode = paidModeRaw === 'last_resort' || paidModeRaw === 'critical_first' ? paidModeRaw : 'off'
+  const positiveLimit = (key: string) => {
+    const n = Number(value(key))
+    return Number.isFinite(n) && n > 0 ? n : null
+  }
+  // The revision covers all effective cost settings and the registry IDs.
+  // It contains no credentials: a stale screen must reload before saving.
+  const revision = createHash('sha256').update(JSON.stringify([providers, ...AI_PROVIDER_COST_SETTING_KEYS.map(key => [key, value(key)])])).digest('hex')
+  return { revision, mode: policy.mode, providers, policies: Object.fromEntries(policy.policies), paidMode,
+    globalDailyLimitUsd: positiveLimit('AI_PAID_DAILY_LIMIT_USD'), globalMonthlyLimitUsd: positiveLimit('AI_PAID_MONTHLY_LIMIT_USD') }
 }
 
 // GET /api/admin/system — إعدادات النظام: البريد + الدفع + TURN (الأسرار مقنعة) + سجل البريد
@@ -422,6 +447,39 @@ export async function POST(req: NextRequest) {
     const admin = await requireAdmin()
     const body = await req.json()
     const { action, model: selectedLiveModel, purpose: livePurpose, provider: modelProvider, allowlistItem } = body || {}
+    if (action === 'text-ai-cost-policy-read') {
+      return NextResponse.json({ ok: true, ...(await readAiCostPolicySnapshot(db)) })
+    }
+    if (action === 'text-ai-cost-policy-save') {
+      // This explicit action is intentionally separate from generic PATCH:
+      // the per-provider authorizations and global mode commit together.
+      if (body.confirmed !== true || typeof body.revision !== 'string') {
+        return NextResponse.json({ error: 'يلزم مراجعة سياسة التكلفة وتأكيدها قبل الحفظ' }, { status: 400 })
+      }
+      try {
+        const outcome = await db.$transaction(async tx => {
+          const current = await readAiCostPolicySnapshot(tx)
+          if (current.revision !== body.revision) return { kind: 'stale' } as const
+          const next = validateProviderCostPolicyUpdate(body.policy, new Set(current.providers))
+          if (!next) return { kind: 'invalid' } as const
+          const updates = [
+            [AI_PROVIDER_COST_POLICIES_KEY, JSON.stringify(next.policies)],
+            ['AI_PAID_USAGE_MODE', next.paidMode],
+            ['AI_PAID_DAILY_LIMIT_USD', String(next.globalDailyLimitUsd ?? 0)],
+            ['AI_PAID_MONTHLY_LIMIT_USD', String(next.globalMonthlyLimitUsd ?? 0)],
+          ]
+          for (const [key, value] of updates) await tx.setting.upsert({ where: { key }, create: { key, value }, update: { value } })
+          return { kind: 'saved', snapshot: await readAiCostPolicySnapshot(tx) } as const
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
+        if (outcome.kind === 'stale') return NextResponse.json({ error: 'تغيرت السياسة؛ أعد تحميلها وقارن الإعدادات قبل الحفظ' }, { status: 409 })
+        if (outcome.kind === 'invalid') return NextResponse.json({ error: 'سياسة تكلفة غير صالحة؛ تحقق من المزودين والأذونات والسقوف' }, { status: 400 })
+        await audit(admin, 'UPDATE_SETTINGS', 'Setting', AI_PROVIDER_COST_POLICIES_KEY, 'تحديث صريح لسياسة تكلفة الذكاء')
+        return NextResponse.json({ ok: true, ...outcome.snapshot })
+      } catch (error: any) {
+        if (['P2034', 'P2002'].includes(String(error?.code || ''))) return NextResponse.json({ error: 'تغيرت السياسة بالتزامن؛ أعد تحميلها' }, { status: 409 })
+        throw error
+      }
+    }
     if (action === 'check-comprehensive-whatsapp-template') {
       const { checkOfficialWhatsAppTemplate } = await import('@/lib/whatsapp-cloud')
       const result = await checkOfficialWhatsAppTemplate(
@@ -810,7 +868,7 @@ export async function POST(req: NextRequest) {
         }
         if (!models.length) return NextResponse.json({ error: 'تعذّر الوصول إلى قائمة نماذج المزود — تحقق من المفتاح أو من أن المزود يستجيب حالياً' }, { status: 400 })
         const result = await textAiCheckAllModelHealth({ maxMs: 110_000, provider, models })
-        return NextResponse.json({ ok: true, total: models.length, source, complete: result.checked === new Set(models).size, ...result })
+        return NextResponse.json({ ok: true, total: new Set(models).size, source, complete: result.results.length === new Set(models).size, ...result })
       } catch (error: any) {
         return NextResponse.json({ error: String(error?.message || 'تعذر فحص المزود') }, { status: 400 })
       }

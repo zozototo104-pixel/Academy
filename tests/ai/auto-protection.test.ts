@@ -304,6 +304,179 @@ describe('paid models are never ranked when paid is off — router end to end', 
   })
 })
 
+describe('manual mixed catalog — budget and fallback', () => {
+  for (const mode of ['off', 'last_resort'] as const) {
+    test(`paid ${mode === 'off' ? 'disabled' : 'cap exhausted'} skips only the paid model, not its free sibling`, async () => {
+      values.set('AI_AUTO_MODE_ENABLED', '0')
+      values.set('AI_TEXT_PROVIDER', 'GROQ')
+      values.set('AI_ROUTER_POLICY', 'fallback_only')
+      values.set('AI_PAID_USAGE_MODE', mode)
+      values.set('AI_PROVIDER_TIERS', 'GROQ:FREE')
+      values.set('AI_PAID_MODELS', 'llama-3.3-70b-versatile')
+      values.set('GROQ_TEXT_MODEL', 'llama-3.3-70b-versatile')
+      if (mode === 'last_resort') {
+        values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+        values.set(`AI_PAID_SPEND:DAY:${new Date().toISOString().slice(0, 10)}`, '1')
+      }
+      process.env.GROQ_API_KEY = 'gsk-test-key'
+      const seenModels: string[] = []
+      globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith('/models')) return jsonResponse({ data: [
+          { id: 'llama-3.3-70b-versatile' },
+          { id: 'llama-3.1-8b-instant' },
+        ] })
+        if (String(url).endsWith('/chat/completions')) {
+          const model = JSON.parse(String(init?.body || '{}')).model as string
+          seenModels.push(model)
+          return jsonResponse({ choices: [{ message: { content: 'free-sibling-ok' } }] })
+        }
+        throw new Error(`unexpected fetch: ${String(url)}`)
+      }) as any
+      const reply = await textAi.textAiComplete({ system: 'test', history: [{ role: 'user', text: 'hi' }] })
+      expect(reply).toBe('free-sibling-ok')
+      expect(seenModels).toEqual(['llama-3.1-8b-instant'])
+    })
+  }
+
+  test('a reservation lost to a concurrent request still tries the free sibling', async () => {
+    values.set('AI_AUTO_MODE_ENABLED', '0')
+    values.set('AI_TEXT_PROVIDER', 'GROQ')
+    values.set('AI_ROUTER_POLICY', 'fallback_only')
+    values.set('AI_PAID_USAGE_MODE', 'last_resort')
+    values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+    values.set('AI_PROVIDER_TIERS', 'GROQ:FREE')
+    values.set('AI_PAID_MODELS', 'llama-3.3-70b-versatile')
+    values.set('GROQ_TEXT_MODEL', 'llama-3.3-70b-versatile')
+    process.env.GROQ_API_KEY = 'gsk-test-key'
+    const dayKey = `AI_PAID_SPEND:DAY:${new Date().toISOString().slice(0, 10)}`
+    let concurrentReservation = false
+    textAi.__setTextAiSettingStoreForTests({ ...store, async increment(key, amount) {
+      if (key === dayKey && amount > 0 && !concurrentReservation) {
+        concurrentReservation = true
+        values.set(key, '1')
+      }
+      return store.increment(key, amount)
+    } })
+    const seenModels: string[] = []
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith('/models')) return jsonResponse({ data: [
+        { id: 'llama-3.3-70b-versatile' }, { id: 'llama-3.1-8b-instant' },
+      ] })
+      if (String(url).endsWith('/chat/completions')) {
+        seenModels.push(JSON.parse(String(init?.body || '{}')).model as string)
+        return jsonResponse({ choices: [{ message: { content: 'free-sibling-ok' } }] })
+      }
+      throw new Error(`unexpected fetch: ${String(url)}`)
+    }) as any
+    const reply = await textAi.textAiComplete({ system: 'test', history: [{ role: 'user', text: 'hi' }] })
+    expect(concurrentReservation).toBe(true)
+    expect(Number(values.get(dayKey))).toBeCloseTo(1)
+    expect(reply).toBe('free-sibling-ok')
+    expect(seenModels).toEqual(['llama-3.1-8b-instant'])
+  })
+})
+
+describe('provider-specific permission and estimated reservation — real router seam', () => {
+  const groq = 'llama-3.3-70b-versatile'
+  const openai = 'gpt-5.1'
+  const policy = { allowPaid: true, allowUnknown: false, dailyLimitUsd: 1, monthlyLimitUsd: 10 }
+  const choices = [{ provider: 'OPENAI' as const, model: openai }, { provider: 'GROQ' as const, model: groq }]
+  const providerDay = (provider: string) => `AI_PAID_SPEND:PROVIDER:${provider}:DAY:${new Date().toISOString().slice(0, 10)}`
+
+  function configureMode(auto: boolean, policies: Record<string, unknown>) {
+    values.set('AI_AUTO_MODE_ENABLED', auto ? '1' : '0')
+    values.set('AI_TEXT_PROVIDER', 'OPENAI')
+    values.set('AI_PROVIDER_FALLBACK_ORDER', 'OPENAI,GROQ')
+    values.set('AI_ROUTER_POLICY', 'primary_first')
+    values.set('AI_PAID_USAGE_MODE', 'last_resort')
+    values.set('AI_PAID_MODELS', `${openai},${groq}`)
+    values.set('AI_PROVIDER_COST_POLICIES', JSON.stringify(policies))
+    values.set('OPENAI_TEXT_MODEL', openai)
+    values.set('GROQ_TEXT_MODEL', groq)
+    process.env.OPENAI_API_KEY = 'sk-test-key'
+    process.env.GROQ_API_KEY = 'gsk-test-key'
+    if (auto) values.set('AI_AUTO_RANKING:CHAT', JSON.stringify({ candidates: choices.map(c => ({ ...c, costTier: 'paid' })) }))
+    const seen: string[] = []
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith('/models')) return jsonResponse({ data: [{ id: groq }, { id: openai }] })
+      if (String(url).endsWith('/chat/completions')) {
+        seen.push(JSON.parse(String(init?.body || '{}')).model as string)
+        return jsonResponse({ choices: [{ message: { content: 'allowed' } }] })
+      }
+      throw new Error(`unexpected fetch: ${String(url)}`)
+    }) as any
+    return seen
+  }
+
+  for (const auto of [false, true]) {
+    test(`${auto ? 'automatic' : 'manual'}: global paid enabled does not open another provider`, async () => {
+      const seen = configureMode(auto, { GROQ: policy })
+      const reply = await textAi.textAiComplete({ system: 'test', history: [{ role: 'user', text: 'hi' }], restrictToModels: choices, preferredModels: choices })
+      expect(reply).toBe('allowed')
+      expect(seen).toEqual([groq])
+      expect(Number(values.get(providerDay('GROQ')))).toBeGreaterThan(0)
+      expect(values.has(providerDay('OPENAI'))).toBe(false)
+    })
+  }
+
+  test('one provider cap does not disable a different authorized provider', async () => {
+    const seen = configureMode(false, { GROQ: policy, OPENAI: policy })
+    values.set(providerDay('OPENAI'), '1')
+    const reply = await textAi.textAiComplete({ system: 'test', history: [{ role: 'user', text: 'hi' }], restrictToModels: choices, preferredModels: choices })
+    expect(reply).toBe('allowed')
+    expect(seen).toEqual([groq])
+    expect(Number(values.get(providerDay('OPENAI')))).toBe(1)
+    expect(Number(values.get(providerDay('GROQ')))).toBeGreaterThan(0)
+  })
+
+  test('current explicit cost permission re-admits an old cost-blocked ranking without widening other providers', async () => {
+    const seen = configureMode(true, { GROQ: policy })
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify({ candidates: [
+      { ...choices[0], costTier: 'paid' },
+      { ...choices[1], costTier: 'paid', excludedReason: 'PAID_BLOCKED' },
+    ] }))
+    const reply = await textAi.textAiComplete({ system: 'test', history: [{ role: 'user', text: 'hi' }] })
+    expect(reply).toBe('allowed')
+    expect(seen).toEqual([groq])
+  })
+
+  test('unclassified mode needs its own provider permission and reserves estimated spend', async () => {
+    const seen = configureMode(false, { GROQ: { ...policy, allowUnknown: true } })
+    values.set('AI_PAID_MODELS', '')
+    values.set('AI_TEXT_PROVIDER', 'GROQ')
+    const reply = await textAi.textAiComplete({ system: 'test', history: [{ role: 'user', text: 'hi' }], restrictToModels: [choices[1]], preferredModels: [choices[1]] })
+    expect(reply).toBe('allowed')
+    expect(seen).toEqual([groq])
+    expect(Number(values.get(providerDay('GROQ')))).toBeGreaterThan(0)
+  })
+
+  test('a denied administrator health test does not call or mark a model unhealthy', async () => {
+    const seen = configureMode(false, { GROQ: policy })
+    const result = await textAi.textAiCheckAllModelHealth({ provider: 'OPENAI', model: openai })
+    expect(result.checked).toBe(0)
+    expect(result.results).toEqual([{ provider: 'OPENAI', model: openai, ok: false, skipped: true, error: 'PROVIDER_PAID_NOT_ALLOWED' }])
+    expect(seen).toEqual([])
+    expect(values.has(`AI_MODEL_HEALTH:OPENAI:${openai}`)).toBe(false)
+  })
+
+  test('connection test obeys the same provider cost permission and reserves allowed work', async () => {
+    const seen = configureMode(false, { GROQ: policy })
+    const result = await textAi.textAiTestConnection()
+    expect(result).toMatchObject({ ok: true, provider: 'GROQ', model: groq })
+    expect(seen).toEqual([groq])
+    expect(Number(values.get(providerDay('GROQ')))).toBeGreaterThan(0)
+  })
+
+  test('periodic health checks skip even authorized paid models in explicit mode', async () => {
+    const seen = configureMode(false, { GROQ: policy, OPENAI: policy })
+    const result = await textAi.textAiCheckAllModelHealth()
+    expect(result.results.some(row => row.model === groq && row.skipped === true)).toBe(true)
+    expect(result.results.some(row => row.model === openai && row.skipped === true)).toBe(true)
+    expect(seen).toEqual([])
+    expect(values.has(providerDay('GROQ'))).toBe(false)
+  })
+})
+
 describe('quota-safe periodic catalog updates', () => {
   test('unconfigured providers are skipped while active providers remain discoverable', async () => {
     process.env.GROQ_API_KEY = 'test-configured-key'

@@ -122,6 +122,8 @@ jobs:
           grep -Eq '^[[:space:]]*3 pass[[:space:]]*$' "$RUNNER_TEMP/book-resume.txt"
           bun test --timeout 30000 tests/ai/auto-spend.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/spend-tests.txt"
           grep -Eq '^[[:space:]]*1 pass[[:space:]]*$' "$RUNNER_TEMP/spend-tests.txt"
+          bun test --timeout 30000 tests/ai/question-bank-provider-wait.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/bank-provider-wait.txt"
+          grep -Eq '^[[:space:]]*1 pass[[:space:]]*$' "$RUNNER_TEMP/bank-provider-wait.txt"
       - name: Verify database interruption guards
         run: bun test --isolate tests/announcements/site-announcements-db-recovery.test.ts tests/system/bootstrap-db-recovery.test.ts tests/system/db-connection-diagnostics.test.ts
       - name: Verify full student journey and research lifecycle regressions

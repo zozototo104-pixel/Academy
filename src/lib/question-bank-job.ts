@@ -3,7 +3,7 @@ import { assertCurrentBookKnowledgeSources, currentBookChunkSource, currentBookK
 import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { withQuestionBankJobLease } from '@/lib/question-bank-job-lease'
-import { BOOK_READ_RETRY_MS } from '@/lib/book-read-job-control'
+import { BOOK_READ_RETRY_MS, bookModelRetryAt } from '@/lib/book-read-job-control'
 import { textAiCompleteJsonWithMetadata, textAiDiagnostics, type TextAiPreferredModel, type TextAiProvider, type TextAiRouterPolicy } from '@/lib/text-ai'
 import { parseGeneratedQuestionCandidates } from '@/lib/question-bank-generation'
 import { buildQuestionBankRecord, validateQuestionBatchAgainstKnowledge } from '@/lib/question-bank-evidence'
@@ -403,6 +403,20 @@ export function nextQuestionBankRetryAt(now = Date.now(), retryMs = BOOK_READ_RE
   return new Date(now + Math.min(retryMs, 60 * 60_000))
 }
 
+// Only explicit, typed router waits bypass the repeated-content failure
+// counter. A missing model/configuration or a validation failure is not
+// a provider wait. Use the router's actual retry time, never vary the
+// error text just to evade the three-failure guard.
+export function questionBankProviderRetryAt(error: unknown, now = Date.now()): Date | null {
+  const routerWait = bookModelRetryAt(error, now)
+  if (routerWait) return routerWait
+  const code = (error as { code?: unknown } | null)?.code
+  if (code === 'AI_AUTO_DISCOVERY_FAILED' || code === 'AI_AUTO_BOOTSTRAP_IN_PROGRESS') {
+    return nextQuestionBankRetryAt(now)
+  }
+  return null
+}
+
 export function questionBankJobHasActiveLock(job: { status: string; lockedUntil?: Date | string | null }, now = Date.now()) {
   return job.status === 'RUNNING' && Boolean(job.lockedUntil) && new Date(job.lockedUntil as Date | string).getTime() > now
 }
@@ -452,7 +466,7 @@ async function completeUnitQuestionBankJobIfReady(job: { id: string; programId: 
   }))
 }
 
-async function generateBatch(job: { id: string; programId: string; unitId: string | null; requested: number; saved: number; batchSize: number }, leaseUntil: Date, deadlineMs?: number): Promise<{ rows: Prisma.QuestionBankItemCreateManyInput[]; trace?: QuestionBankJobTrace } | null> {
+async function generateBatch(job: { id: string; programId: string; unitId: string | null; requested: number; saved: number; batchSize: number }, leaseUntil: Date, deadlineMs?: number, onCursorSelected?: (cursor: number) => void): Promise<{ rows: Prisma.QuestionBankItemCreateManyInput[]; trace?: QuestionBankJobTrace } | null> {
   const program = await db.program.findUnique({ where: { id: job.programId }, select: { id: true, titleAr: true, category: true, description: true } })
   if (!program) throw new Error('PROGRAM_NOT_FOUND')
   const scope = await scopedKnowledge(job)
@@ -468,9 +482,10 @@ async function generateBatch(job: { id: string; programId: string; unitId: strin
     const cursor = await readJobCursor(tx, job.id)
     const selectedWindow = planQuestionBankSourceWindow(knowledge.length, cursor, Math.min(8, knowledge.length))
     await saveJobCursor(tx, job.id, selectedWindow.nextCursor)
-    return selectedWindow
+    return { ...selectedWindow, previousCursor: cursor }
   })
   if (!window) return null
+  onCursorSelected?.(window.previousCursor)
   let selected = window.indexes.map((index) => knowledge[index]).filter(Boolean)
   if (!selected.length) throw new Error('QUESTION_BANK_JOB_NO_SOURCE_WINDOW')
   const chunkRows = await db.bookChunk.findMany({
@@ -712,9 +727,10 @@ export async function runQuestionBankGenerationJobStep(jobId: string, deadlineMs
   const job = await current()
   if (!job || job.status !== 'RUNNING' || job.lockedUntil?.getTime() !== leaseUntil.getTime()) return job
   let attemptTrace: QuestionBankJobTrace | undefined
+  let previousCursor: number | undefined
   try {
     if (await completeUnitQuestionBankJobIfReady(job, leaseUntil)) return current()
-    const batch = await generateBatch(job, leaseUntil, stepDeadlineAt - 2_000)
+    const batch = await generateBatch(job, leaseUntil, stepDeadlineAt - 2_000, cursor => { previousCursor = cursor })
     if (!batch) return current()
     attemptTrace = batch.trace
     if (batch.trace && !batch.rows.length) throw new Error('QUESTION_BANK_JOB_EMPTY_BATCH')
@@ -749,9 +765,22 @@ export async function runQuestionBankGenerationJobStep(jobId: string, deadlineMs
     })
     return current()
   } catch (error: unknown) {
-    const message = cleanText(await normalizeProviderError(error instanceof Error ? error.message : String(error)), 1000)
-    if (message === 'QUESTION_BANK_JOB_EMPTY_BATCH' && job.unitId && await completeUnitQuestionBankJobIfReady(job, leaseUntil)) return current()
+    const providerRetryAt = questionBankProviderRetryAt(error)
+    const rawMessage = error instanceof Error ? error.message : String(error)
+    const message = cleanText(providerRetryAt ? rawMessage : await normalizeProviderError(rawMessage), 1000)
+    if (!providerRetryAt && message === 'QUESTION_BANK_JOB_EMPTY_BATCH' && job.unitId && await completeUnitQuestionBankJobIfReady(job, leaseUntil)) return current()
     await withQuestionBankJobLease(db, jobId, leaseUntil, async (tx) => {
+      if (providerRetryAt) {
+        // Waiting for the router is not a failed generation attempt. Restore
+        // the source window under the same lease and leave saved rows, trace
+        // and the genuine generation-failure counter untouched.
+        if (previousCursor !== undefined) await saveJobCursor(tx, jobId, previousCursor)
+        await tx.questionBankGenerationJob.update({
+          where: { id: jobId },
+          data: { status: 'PAUSED', retryAt: providerRetryAt, lockedUntil: null, lastError: message, finishedAt: null },
+        })
+        return
+      }
       const failure = await recordJobFailure(tx, jobId, message)
       const previousTrace = attemptTrace ?? await readQuestionBankJobTrace(jobId, tx)
       await saveJobTrace(tx, jobId, {
