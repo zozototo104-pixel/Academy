@@ -39,6 +39,17 @@ describe('counter scope guard decisions',()=>{
     expect(admin('pendingAdmissions',req('admission_application','any',null)).ok).toBe(false)
     expect(admin('submittedAdmissionsToday',req('admission_application',null,'all')).ok).toBe(false)
   })
+  test('explicit unsupported aggregate or intersection is not an ambiguous request',()=>{
+    const total=admin('activeStudents',req('student_account','any',null))
+    expect(total).toMatchObject({ok:false,scopeUnavailable:true})
+    const intersection=admin('pendingAdmissions',req('admission_application','pending','today'))
+    expect(intersection).toMatchObject({ok:false,scopeUnavailable:true})
+    const supportedElsewhere=admin('pendingAdmissions',req('admission_application',null,'today'))
+    expect(supportedElsewhere.ok).toBe(false)
+    expect('scopeUnavailable' in supportedElsewhere).toBe(false)
+    const generic=admin('pendingAdmissions',req(null,null,null))
+    expect('scopeUnavailable' in generic).toBe(false)
+  })
   test('mixed: one dimension specified, sibling dimension assumed',()=>{
     // state semantic specified, topic not: still assumed.
     expect(admin('pendingAdmissions',req(null,'pending',null)).ok).toBe(false)

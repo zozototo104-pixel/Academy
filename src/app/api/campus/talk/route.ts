@@ -149,6 +149,14 @@ export async function POST(request: NextRequest) {
         answer:'تعذّر فهم سؤالك بالذكاء الآن، فلم أقرأ أي سجل. أعد المحاولة بعد قليل.',
         ...(publicAccessCondition?{publicAccessCondition,actions:[{label:'البرامج والتقديم',href:'/apply'}]}:{actions:[]})},{headers})
     }
+    const counterScopeUnavailableAnswer='ما في عندي عداد رسمي يطابق النطاق المطلوب. ما بقدر أعطيك رقمًا من نطاق مختلف وأعتبره جواب سؤالك.'
+    const renderNoReadClarification=(decision:NonNullable<typeof sharedUnderstanding>['clauseDecisions'][number], fallback:string)=>{
+      const question=decision.clarification&&renderQualitativeClarification
+        ?renderQualitativeClarification(decision.clarification):''
+      return decision.counterScopeUnavailable
+        ?counterScopeUnavailableAnswer+(question?' '+question:'')
+        :question||fallback
+    }
     const proposedServices=sharedUnderstanding?.clauseDecisions.flatMap(decision=>decision.service?[decision.service]:[])??[]
     const proposedActions=sharedUnderstanding?.clauseDecisions.flatMap(decision=>decision.action?[decision.action]:[])??[]
     // A blocked/clarify/schema-rejected decision is a hard stop for that
@@ -159,7 +167,7 @@ export async function POST(request: NextRequest) {
       const denied=sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='excluded'&&decision.excludedReason==='foreign_owner')
       const generic='حدّد الموضوع أو الخدمة التي تقصدها حتى أتحقق من المصدر الرسمي دون قراءة سجل غير مطلوب.'
       const deniedAnswer='لا أستطيع عرض بيانات شخص آخر أو تنفيذ إجراء خارج صلاحيات حسابك.'
-      const typed=sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='clarify'&&decision.clarification)
+      const typed=sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='clarify'&&(decision.clarification||decision.counterScopeUnavailable))
       // Excluding a refused operation and denying a foreign-owner request
       // have the same no-read authority boundary but different meanings.
       // Keep independent denials visible without treating them as refusals.
@@ -169,8 +177,7 @@ export async function POST(request: NextRequest) {
           if(decision.blocked==='excluded'&&decision.excludedReason==='foreign_owner')
             return [{index:i+1,outcome:'denied' as const,answer:deniedAnswer,actions:[]}]
           if(decision.blocked==='clarify')return [{index:i+1,outcome:'clarify' as const,
-            answer:decision.clarification&&renderQualitativeClarification
-              ?renderQualitativeClarification(decision.clarification):generic,actions:[]}]
+            answer:renderNoReadClarification(decision,generic),actions:[]}]
           return []
         }):[]
       const singleDescriptor=parts.length===1&&parts[0].outcome==='clarify'&&sharedUnderstanding.clauseDecisions.length===1
@@ -1741,9 +1748,9 @@ export async function POST(request: NextRequest) {
         // context or substituted for a successful independent read.
         const clarificationDecision=sharedUnderstanding?.clauseDecisions[result.index-1]
         if(immediate==='clarify'&&!result.results.length&&clarificationDecision?.blocked==='clarify'&&
-          clarificationDecision.clarification&&renderQualitativeClarification){
+          (clarificationDecision.clarification||clarificationDecision.counterScopeUnavailable)){
           facts.push({type:'clarification_question',source:'campus-clarification-contract',outcome:'clarify',
-            value:renderQualitativeClarification(clarificationDecision.clarification)})
+            value:renderNoReadClarification(clarificationDecision,'حدّد المعلومة أو النطاق المقصود.')})
         }
         const outcomes=result.results.map(r=>r.outcome)
         const outcome=immediate==='denied'?'denied':immediate==='clarify'?'clarify':immediate==='unavailable'?'unavailable':

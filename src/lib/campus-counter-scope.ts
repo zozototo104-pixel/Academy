@@ -137,7 +137,7 @@ export function parseCampusRequestedCounterScope(
 
 export type CampusCounterScopeVerdict =
   | { ok: true }
-  | { ok: false; dimension: 'counter' | 'state' | 'period'; options: string[]; reason: string }
+  | { ok: false; dimension: 'counter' | 'state' | 'period'; options: string[]; reason: string; scopeUnavailable?: true }
 
 function optionsFor(
   scopes: Readonly<Record<string, CampusCounterScope>>,
@@ -162,6 +162,19 @@ function optionsFor(
   return [...new Set(ordered)].slice(0, 3)
 }
 
+// Only assert an unsupported projection when the topic is explicit and
+// no official counter matches every specified dimension. This says
+// nothing about whether records exist, and never authorizes a read.
+function unsupportedCounterScope(
+  scopes: Readonly<Record<string, CampusCounterScope>>,
+  requested: CampusRequestedCounterScope,
+): {scopeUnavailable?:true} {
+  if (requested.topic === null) return {}
+  return Object.values(scopes).some(candidate =>
+    DIMS.every(dim => requested[dim] === null || candidate[dim] === requested[dim]))
+    ? {} : {scopeUnavailable:true}
+}
+
 function guardOne(
   scopes: Readonly<Record<string, CampusCounterScope>>,
   requested: CampusRequestedCounterScope, chosen: string,
@@ -175,7 +188,7 @@ function guardOne(
     if (want === null || want === counter[dim]) continue
     const dimension = dim === 'topic' ? 'counter' : dim
     return { ok: false, dimension, options: optionsFor(scopes, chosen, dim, requested),
-      reason: `specified_${dim}` }
+      reason: `specified_${dim}`, ...unsupportedCounterScope(scopes,requested) }
   }
   // 2. Underspecification: a restrictive value the asker never
   // specified, where a sibling counter for the same topic differs
@@ -225,7 +238,7 @@ export function campusCounterScopeGuard(
     const first = fields[0]
     return { ok: false, dimension: dim === 'topic' ? 'counter' : dim,
       options: optionsFor(campusAdminCounterScopes, first, dim, requested),
-      reason: `group_specified_${dim}` }
+      reason: `group_specified_${dim}`, ...unsupportedCounterScope(campusAdminCounterScopes,requested) }
   }
   return { ok: true }
 }

@@ -37,6 +37,19 @@ test('admin counts select the requested official fields and never imply another 
         ]})
         opts.validate?.(raw);return raw
       }
+      if(q==='كم إجمالي حسابات الطلاب بكل الحالات، وقديش الفواتير غير المسددة؟'){
+        const raw=JSON.stringify({mode:'tools',decisions:[
+          {...d('كم إجمالي حسابات الطلاب بكل الحالات','activeStudents'),scope:'account',
+            counterScope:{topic:'student_account',state:'any',period:null}},
+          {...d('وقديش الفواتير غير المسددة','unpaidInvoices'),scope:'account'},
+        ]})
+        opts.validate?.(raw);return raw
+      }
+      if(q==='كم إجمالي حسابات الطلاب بكل الحالات؟'){
+        const raw=JSON.stringify({mode:'tools',decisions:[{...d(q,'activeStudents'),scope:'account',
+          counterScope:{topic:'student_account',state:'any',period:null}}]})
+        opts.validate?.(raw);return raw
+      }
       if(q==='قديش عدد الطلبات عندنا؟'){
         const raw=JSON.stringify({mode:'tools',decisions:[{...d(q,'pendingAdmissions'),scope:'account',
           counterScope:{topic:null,state:null,period:null}}]})
@@ -149,6 +162,21 @@ test('admin counts select the requested official fields and never imply another 
   const picked=await ask('الخيار الأول',{followUpContext:'ambiguous',clarificationHint:guarded.clarificationHint})
   assert.equal(picked.outcome,'answer');assert.match(picked.answer,/24 طلب التحاق بانتظار المعالجة/)
   assert.equal(read.length,beforeGuard+3);assert.equal(calls,beforeGuardCompose+1)
+  const beforeUnavailable=read.length, beforeUnavailableCompose=calls
+  const unsupportedTotal=await ask('كم إجمالي حسابات الطلاب بكل الحالات؟')
+  assert.equal(unsupportedTotal.outcome,'clarify')
+  assert.match(unsupportedTotal.answer,/ما في عندي عداد رسمي يطابق النطاق المطلوب/)
+  assert.doesNotMatch(unsupportedTotal.answer,/24 حساب طالب نشط/)
+  assert.equal(read.length,beforeUnavailable);assert.equal(calls,beforeUnavailableCompose)
+  assert.equal(unsupportedTotal.clarificationHint,undefined)
+  const partialUnsupported=await ask('كم إجمالي حسابات الطلاب بكل الحالات، وقديش الفواتير غير المسددة؟')
+  assert.deepEqual(partialUnsupported.parts.map(p=>p.outcome),['clarify','answer'])
+  assert.match(partialUnsupported.parts[0].answer,/ما في عندي عداد رسمي يطابق النطاق المطلوب/)
+  assert.match(partialUnsupported.parts[1].answer,/17 فاتورة غير مسددة/)
+  assert.ok(read.slice(beforeUnavailable).every(x=>x.length===1&&x[0]==='unpaidInvoices'))
+  assert.equal(read.length,beforeUnavailable+3)
+
+
 
 
 

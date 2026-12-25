@@ -110,6 +110,7 @@ export type CampusSharedUnderstanding = {
     blocked?: 'excluded' | 'clarify'
     excludedReason?: 'foreign_owner' | 'refusal'
     clarification?: CampusQualitativeClarification
+    counterScopeUnavailable?: true
   }[]
 }
 const publicTools = new Set<CampusToolName>([
@@ -905,13 +906,14 @@ export async function selectCampusSharedUnderstanding(
           : request.operationText
     const decisionKey = request.index + '\u0000' + text
     const block = (state: 'excluded' | 'clarify',excludedReason?: 'foreign_owner' | 'refusal',
-      guardClarification?: CampusQualitativeClarification) => {
+      guardClarification?: CampusQualitativeClarification,counterScopeUnavailable?:true) => {
       if (!selections.has(request.index)) blocked.set(request.index, state)
       const clarification = guardClarification ?? (state === 'clarify' && decision && typeof decision === 'object'
         ? parseQualitativeClarification(decision, role) : undefined)
       clauseDecisions.push({ index: request.index, text, blocked: state,
         ...(state==='excluded'&&excludedReason?{excludedReason}:{}),
-        ...(clarification && clarification !== 'invalid' ? { clarification } : {}) })
+        ...(clarification && clarification !== 'invalid' ? { clarification } : {}),
+        ...(state==='clarify'&&counterScopeUnavailable?{counterScopeUnavailable:true}:{}) })
     }
     const occurrences = normalizeDecisionText(text) ? sourceText.split(normalizeDecisionText(text)).length - 1 : 0
     const seenCount = seenDecisionKeys.get(decisionKey) ?? 0
@@ -1033,7 +1035,7 @@ export async function selectCampusSharedUnderstanding(
       const descriptor=verdict.options.length>=2
         ? validateCampusClarificationHint({dimension:verdict.dimension,forService:service,options:verdict.options},role)
         : undefined
-      block('clarify',undefined,descriptor)
+      block('clarify',undefined,descriptor,verdict.scopeUnavailable)
       continue
     }
     let parameters: CampusFinanceParameters | undefined
