@@ -243,7 +243,7 @@ test('actual visitor talk route carries the bound procedure through official rea
     }
     calls++;if(fail)return 'wrong output'
     const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
-    assert.equal(frames.length,1);assert.match(frames[0][4],/admission_help/);assert.doesNotMatch(JSON.stringify(opts),/STALE RAW/);assert.match(JSON.stringify(opts),/اختر البرنامج لفتح طلبه هنا/)
+    assert.equal(frames.length,1);assert.match(frames[0][4],/خطوات الالتحاق الرسمية/);assert.doesNotMatch(frames[0][4],/admission_help/);assert.doesNotMatch(JSON.stringify(opts),/STALE RAW/);assert.match(JSON.stringify(opts),/اختر البرنامج لفتح طلبه هنا/)
     return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),text:'تقدر تبدأ من هنا '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join(' و')}))})
   }}))
   const {POST}=await import('./src/app/api/campus/talk/route')

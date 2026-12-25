@@ -3259,8 +3259,10 @@ export async function composeCampusVerifiedClauses(
     const requiredTokens:string[]=[]
     const boundTokens:string[]=[]
     for(const {fact,candidate} of grouped){
-      const label=/^[a-z_]{1,80}$/.test(fact.type)?fact.type:'official_fact'
       const composition=campusFactComposition(fact)
+      const label=composition==='public-procedure'
+        ? fact.type==='admission_help'?'خطوات الالتحاق الرسمية':'خطوات استعادة الوصول الرسمية'
+        : /^[a-z_]{1,80}$/.test(fact.type)?fact.type:'official_fact'
       // Published procedure reaches the model verbatim so it can answer
       // naturally, with its own token restoring the official steps so
       // they can never be dropped; a bound numeric unit
@@ -3298,8 +3300,19 @@ export async function composeCampusVerifiedClauses(
   let failureReason:CampusReplyFailure|undefined
   if(specs.length){
     const office=directory.find(p=>p.id===query.desk)
+    // Harmless echoed machine labels are not an answer or an authority.
+    // Remove only exact known compound labels from the generated prose,
+    // before restoring official facts. Never rewrite source values.
+    const stripMachineLabels=(text:string,facts:readonly CampusTypedFact[])=>{
+      const names=[...new Set([...facts.map(f=>f.type), 'admission_help', 'support_access_help', 'official_fact']
+        .filter(type=>/^[a-z]+(?:_[a-z0-9]+)+$/.test(type)))].sort((a,b)=>b.length-a.length)
+      if(!names.length)return text
+      return text.replace(new RegExp('(?<![\\p{L}\\p{N}_])(?:'+names.join('|')+')(?![\\p{L}\\p{N}_])','gu'),'')
+        .replace(/[ \t]{2,}/g,' ').trim()
+    }
     const validate=(text:string,spec:CampusClauseSlots)=>{
       const clause=byIndex.get(spec.index)!
+      text=stripMachineLabels(text,clause.facts)
       const prose=text.replace(/\{\{F\d+\}\}/g,'')
       // Only published procedure text licenses prose numbers/currency;
       // bound units never license a free number from aggregated text.
@@ -3334,7 +3347,7 @@ export async function composeCampusVerifiedClauses(
             textAiComplete({
               system:[
                 'أنت موظف أكاديمية في مكتب '+office.role+'. صُغ الرد باللهجة الفلسطينية الطبيعية والواضحة وبقدر السؤال فقط، دون إجابات محفوظة أو تحويل بلا داعٍ إلى موقع خارجي. لا تشرح دور المكتب العام.',
-                'أجب فقط عن المطلوب في هذا الجزء اعتمادًا على حقائقه الرسمية؛ جملة ربط قصيرة، لا تعريفات دراسية أو إرشادات لا يطلبها السؤال.',
+                'أجب فقط عن المطلوب في هذا الجزء اعتمادًا على حقائقه الرسمية؛ جملة ربط قصيرة، لا تعريفات دراسية أو إرشادات لا يطلبها السؤال. لا تذكر أسماء الحقول أو رموز الخدمات التقنية في النص.',
                 'أعد كائن JSON فقط: {"nonce":"'+nonce+'","parts":[{"index":1,"text":"بحسب سجلك {{F1}}"}]}. استخدم رقم الموضع الحقيقي لا رقم المثال، وأعد nonce حرفيًا.',
                 'نص الإجراء العام المنشور مكتوب كما هو مع رمزه: مقدمة ربط طبيعية واحدة قصيرة فقط، واذكر رمزه مرة واحدة ليعرض خطواته الرسمية؛ لا تعدّد الخطوات ولا تلخّصها ولا تعيد صياغتها في مقدمتك. الوحدة المصدرية المرتبطة والحقيقة الشخصية خلف رمز: اربطهما بجملة طبيعية قصيرة ولا تفكك الوحدة ولا تنقل رقمًا أو عملة أو مدة أو عددًا منها لبرنامج أو نوع أو نطاق آخر ولا تخمّن محتوى الرمز.',
                 'استخدم كل رمز في موضعه مرة واحدة فقط. لا تنقل رمزًا بين الأجزاء، ولا تشير لإجابة جزء آخر.',
@@ -3365,11 +3378,11 @@ export async function composeCampusVerifiedClauses(
       const groups=alternativesByClause.get(part.index)
       const selected=part.outcome==='answer'&&groups?[...groups.values()].find(group=>group.tokens.some(token=>part.maskedText.includes(token))):undefined
       if(part.outcome==='answer'&&groups?.size&&!selected&&!clause.facts.length){
-        parts.set(part.index,{index:part.index,outcome:'clarify',answer:part.maskedText,actions:[]})
+        parts.set(part.index,{index:part.index,outcome:'clarify',answer:stripMachineLabels(part.maskedText,clause.facts),actions:[]})
       }else if(part.outcome==='unavailable'&&groups?.size&&!clause.facts.length){
         parts.set(part.index,{index:part.index,outcome:'clarify',answer:absent.clarify,actions:[]})
       }else parts.set(part.index,part.outcome==='answer'
-        ? {index:part.index,outcome:'answer',answer:[part.maskedText.replace(/\{\{F\d+\}\}/g,token=>values.get(token)!),...clause.facts.filter(f=>f.outcome&&f.outcome!=='answer').map(f=>f.value)].join('؛ '),actions:[...clause.actions,...(selected?.actions??[])]}
+        ? {index:part.index,outcome:'answer',answer:[stripMachineLabels(part.maskedText,clause.facts).replace(/\{\{F\d+\}\}/g,token=>values.get(token)!),...clause.facts.filter(f=>f.outcome&&f.outcome!=='answer').map(f=>f.value)].join('؛ '),actions:[...clause.actions,...(selected?.actions??[])]}
         : {index:part.index,outcome:'unavailable',recordFallback:true,reason:failureReason==='provider_timeout'||failureReason==='campus_deadline'?'composition_timeout':'composition_rejected',answer:[formulationFailure,'المعلومات التالية من السجل الرسمي، وليست جوابًا مصاغًا بالذكاء:',...clause.facts.filter(f=>!!f.value.trim()).map(f=>f.value),...(groups?.size?[absent.clarify]:[])].join('\n'),actions:[...clause.actions]})
       if(part.outcome!=='answer')failureReason??='token_rejected'
     }

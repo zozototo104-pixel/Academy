@@ -670,7 +670,10 @@ export async function POST(request: NextRequest) {
         ...(accessGuide ? [{ type: 'support_access_help', source: 'official-account-procedure',
           value: passwordRecoverySteps }] : []),
         ...(applicationGuide ? [{ type: 'admission_help', source: 'official-admission-procedure',
-          value: registrationStepsFor(Boolean(context.role && !['GUEST', 'UNVERIFIED', 'DISABLED'].includes(context.role))) }] : []),
+          // Public procedure describes the applicant, not the role of
+          // the person currently asking (an admin may ask for a new visitor).
+          // The conditional public instructions cover either account state.
+          value: registrationStepsFor(plan.strictSource ? false : Boolean(context.role && !['GUEST', 'UNVERIFIED', 'DISABLED'].includes(context.role))) }] : []),
       ]
       // These are the existing public grant cards from the platform
       // context, never an estimate from the program catalogue or a
