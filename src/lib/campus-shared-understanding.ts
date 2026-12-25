@@ -63,6 +63,8 @@ export type CampusSharedContext = {
   neutralDialogue?: readonly CampusNeutralTurn[]
   referenceContextAmbiguous?: boolean
   selectedProgrammePresent?: boolean
+  // A signed, role-revalidated clarification context is a wording hint only.
+  clarificationHint?: unknown
 }
 export type CampusSharedComplete = (opts: {
   system: string
@@ -333,6 +335,10 @@ function parseQualitativeClarification(
   return { dimension: dimension as CampusQualitativeClarification['dimension'],
     ...(typeof forService==='string'?{forService:forService as CampusToolName}:{}), options:options as string[] }
 }
+export function validateCampusClarificationHint(value:unknown,role:string):CampusQualitativeClarification|undefined{
+  const parsed=parseQualitativeClarification({index:1,polarity:'unknown',owner:'unknown',clarify:value},role)
+  return parsed==='invalid'?undefined:parsed
+}
 export function campusQualitativeClarification(c: CampusQualitativeClarification): string {
   const fieldLabels:Readonly<Record<string,string>>=c.forService==='supervisor.students'?supervisorCountLabels:adminCountLabels
   const labels=c.options.map(o => c.dimension==='scope'?CLARIFY_SCOPE_LABELS[o]
@@ -504,6 +510,27 @@ export async function selectCampusSharedUnderstanding(
   const prepared = requests.filter(request => request.operationText.trim().length > 0)
   if (!prepared.length) return { selections, fields, blocked, clauseDecisions }
   const allowed = new Set(allowedTools(role))
+  const clarificationHint=validateCampusClarificationHint(context?.clarificationHint,role)
+  // A bare ordinal points to a displayed option, not an arbitrary source.
+  // This guard only vetoes model contradictions; it never chooses a service.
+  function explicitChoiceOrdinal(value:string):number|undefined{
+    const normalized=value.normalize('NFKC').replace(/[أإآ]/g,'ا').replace(/[ً-ْـٰ]/g,'').trim()
+      .replace(/[؟?!.,،]+$/,'').trim().toLowerCase().replace(/^(?:الخيار|option)\s+/,'')
+    if(/^(?:الاول|اول|1|١|first)$/.test(normalized))return 0
+    if(/^(?:الثاني|ثاني|2|٢|second)$/.test(normalized))return 1
+    if(/^(?:الثالث|ثالث|3|٣|third)$/.test(normalized))return 2
+    return undefined
+  }
+  function matchesExplicitClarificationChoice(d:Decision,text:string){
+    const ordinal=explicitChoiceOrdinal(text)
+    if(ordinal===undefined||!clarificationHint&&!context?.referenceContextAmbiguous)return true
+    const selected=clarificationHint?.options[ordinal]
+    if(!selected||!clarificationHint||d.action!==undefined)return false
+    if(clarificationHint.dimension==='scope')return d.service===clarificationHint.forService&&d.scope===selected
+    if(clarificationHint.dimension==='state'||clarificationHint.dimension==='period')
+      return d.service===clarificationHint.forService&&d.field===selected
+    return d.service===selected
+  }
   const qualifierPrevious = context?.referenceContextAmbiguous
     ? undefined
     : context?.previous ?? context?.neutralDialogue?.at(-1)?.question
@@ -552,7 +579,7 @@ export async function selectCampusSharedUnderstanding(
   // personal references, values or the actual question. The router can
   // report the real contract failure instead of a generic invalid answer.
   type RejectReason = 'turn_shape'|'empty_decisions'|'non_object_decision'|'unexpected_decision_keys'|'clause_identity'|'clause_text'|'confidence'|
-    'action_shape'|'action_scope'|'service_scope'|'owner_scope'|'qualifier'|'parameters'|'ordinal'|'field'|'clarify_shape'
+    'action_shape'|'action_scope'|'service_scope'|'owner_scope'|'qualifier'|'parameters'|'ordinal'|'field'|'clarify_shape'|'clarification_choice'
   let lastRejected: RejectReason | undefined
   const reject = (reason: RejectReason): false => { lastRejected=reason;return false }
   const validateTurn = (turn: ReturnType<typeof parseTurn>, requestPool = prepared, exactText = false) => {
@@ -578,6 +605,7 @@ export async function selectCampusSharedUnderstanding(
       if (exactText && (typeof d.text !== 'string' || normalizeDecisionText(d.text) !== normalizeDecisionText(request.operationText))) return reject('clause_text')
       if (parseQualitativeClarification(d, role) === 'invalid') return reject('clarify_shape')
       if (d.polarity !== 'positive' || d.owner === 'other' || d.owner === 'unknown') return true
+      if (!matchesExplicitClarificationChoice(d,request.operationText)) return reject('clarification_choice')
       if (d.action !== undefined) {
         if (
           d.service !== undefined || d.field !== undefined || d.ordinal !== undefined ||
@@ -630,6 +658,7 @@ export async function selectCampusSharedUnderstanding(
     ...(role==='SUPERVISOR'?['طلاب المشرف المعيّنون ضمن نطاقه self؛ الاسم لا يمنح الصلاحية. supervisor.students: عداد المرحلة المطلوبة أو openStudentRecord أو openStudentAppeals لملف محدد فقط، لا أسماء من عداد.']:[]),
     'library.search/explain: kind وprogrammeFilter (فلتر نشر لا تسجيل)، topic قصير مطلوب للشرح؛ الخادم يتحقق من حق القراءة وقفل الامتحان. programs.catalog عام: aspect وcategories/searchTitles اختياريان حسب القائمة. account.context اختر focus المطلوب لا كامل الحساب.',
     'لا تحول سؤالًا واضحًا إلى استيضاح بلا داعٍ؛ اقرأ المصدر المأذون أولًا عبر قرار صحيح، وإن لم يوجد مصدر مناسب استوضح دون ادعاء.',
+    'clarificationHint خيارات توضيح عُرضت في الدور السابق فقط. استعملها لفهم جواب السائل الحالي إن اختار أحدها؛ لا تجعلها حقيقة أو مرجع سجل أو إذنًا، ولا تستنتج فعلًا منها. المرجع المتعارض يظل ملغى، وإذا لم يحدد المستخدم الخيار بوضوح استوضح.',
     'إن بقي بند unknown فعلاً فأضف clarify مغلقًا فقط: {"dimension":"source|detail|scope|state|period","options":[...]} بخيارين أو ثلاثة رموز: source/detail خدمات مأذونة فقط؛ scope أضف forService من القائمة وخيارات نطاقات تلك الخدمة فقط؛ state/period أضف forService وحقول العدادات الرسمية المأذونة لتلك الخدمة فقط. بلا حقائق أو أسماء أو نص حر، وبلا service/action/field/scope في القرار نفسه.',
     'الموظف الحالي: ' + (CAMPUS_STAFF_DATA_MAP.find(entry=>entry.desk===prepared[0]?.desk)?.roleAr ?? 'موظف المقر'),
     ...(deskInstructions?.trim() ? ['أسلوب المكتب: ' + deskInstructions.trim()] : []),
@@ -651,6 +680,7 @@ export async function selectCampusSharedUnderstanding(
             selectedProgrammePresent: context?.selectedProgrammePresent ?? false,
             question: context?.question,
             ...(context?.referenceContextAmbiguous ? { referenceContextAmbiguous: true } : {}),
+            ...(clarificationHint?{clarificationHint}:{}),
             previous: context?.referenceContextAmbiguous ? undefined : context?.previous,
             ...(recentQuestions?.length ? { recentQuestions } : {}),
             neutralDialogue: context?.referenceContextAmbiguous ? undefined : context?.neutralDialogue,
@@ -771,6 +801,7 @@ export async function selectCampusSharedUnderstanding(
           selectedProgrammePresent: context?.selectedProgrammePresent ?? false,
           question: context?.question ?? prepared.map(request => request.operationText).join(' '),
           ...(context?.referenceContextAmbiguous ? { referenceContextAmbiguous: true } : {}),
+          ...(clarificationHint?{clarificationHint}:{}),
           previous: context?.referenceContextAmbiguous ? undefined : context?.previous,
           ...(recentQuestions?.length ? { recentQuestions } : {}),
           neutralDialogue: context?.referenceContextAmbiguous ? undefined : context?.neutralDialogue,

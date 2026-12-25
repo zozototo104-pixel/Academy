@@ -3,6 +3,7 @@ test('admin counts select the requested official fields and never imply another 
  const p=Bun.spawnSync([process.execPath,'-e',String.raw`
   import {mock} from 'bun:test'
   import assert from 'node:assert/strict'
+  process.env.AUTH_SECRET='test-only-route-clarification-signing'
   let actor={id:'admin-a',role:'ADMIN',status:'ACTIVE',email:'qa@example.test'},calls=0,understanding=0,supervisorReads=0
   let read=[]
   mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request,after:()=>{}}))
@@ -29,6 +30,15 @@ test('admin counts select the requested official fields and never imply another 
       assert.doesNotMatch(JSON.stringify(opts),/STALE ADMIN|QA Admin|qa@example\.test/)
       const d=(text,field)=>field?{index:1,text,polarity:'positive',owner:'self',service:'admin.transactions',field,confidence:0.95}
         :{index:1,text,polarity:'unknown',owner:'unknown',confidence:0.95}
+      if(q==='الأول'){
+        const expected={dimension:'state',forService:'admin.transactions',options:['pendingAdmissions','documentsNeedReplacement']}
+        const hasHint=!!input.clarificationHint
+        if(hasHint)assert.deepEqual(input.clarificationHint,expected)
+        assert.equal(input.referenceContextAmbiguous,true);assert.equal(input.previous,undefined)
+        const raw=JSON.stringify({mode:'tools',decisions:[hasHint
+          ?{...d(q,'pendingAdmissions'),scope:'account'}:d(q)]})
+        opts.validate?.(raw);return raw
+      }
       if(q==='كم الطلبات، وكم التذاكر؟'){
         const descriptors=[
           {dimension:'state',forService:'admin.transactions',options:['pendingAdmissions','documentsNeedReplacement']},
@@ -61,7 +71,8 @@ test('admin counts select the requested official fields and never imply another 
   assert.deepEqual(campusAdminCountFields('كم فاتورة مستحقة اليوم؟'),[])
   assert.deepEqual(campusAdminCountFields('كم طلب تمديد تم اعتماده؟'),[])
   const {POST}=await import('./src/app/api/campus/talk/route')
-  const ask=async question=>{const response=await POST(new Request('http://localhost/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'administration',question})}));assert.equal(response.status,200);return response.json()}
+  const conversationId='96124cb6-5ea5-4f04-9ed0-19ac431a4608'
+  const ask=async (question,extra={})=>{const response=await POST(new Request('http://localhost/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'administration',question,conversationId,...extra})}));assert.equal(response.status,200);return response.json()}
   const both=await ask('كم فاتورة غير مسددة، وكم طالب نشط؟')
   assert.deepEqual(both.parts.map(p=>p.outcome),['answer','answer'])
   assert.match(both.parts[0].answer,/17 فاتورة غير مسددة/)
@@ -93,6 +104,17 @@ test('admin counts select the requested official fields and never imply another 
   assert.match(noReads.parts[0].answer,/بانتظار المعالجة أو الرسم أو المراجعة/)
   assert.match(noReads.parts[1].answer,/تذاكر الدعم الخاصة بحسابك/)
   assert.equal(read.length,priorRead+3);assert.equal(calls,priorCompose+1);assert.equal(understanding,priorUnderstanding+6)
+  assert.equal(typeof typed.clarificationHint,'string')
+  assert.equal(noReads.clarificationHint,undefined);assert.equal(mixed.clarificationHint,undefined)
+  const after=read.length,modelCalls=calls
+  const continued=await ask('الأول',{followUpContext:'ambiguous',previous:'stale',clarificationHint:typed.clarificationHint})
+  assert.equal(continued.outcome,'answer')
+  assert.match(continued.answer,/24 طلب التحاق بانتظار المعالجة أو الرسم أو المراجعة/)
+  assert.ok(read.slice(after).every(x=>x.length===1&&x[0]==='pendingAdmissions'));assert.equal(read.length,after+3)
+  assert.equal(calls,modelCalls+1)
+  const wrong=await ask('الأول',{followUpContext:'ambiguous',conversationId:'11624cb6-5ea5-4f04-9ed0-19ac431a4608',clarificationHint:typed.clarificationHint})
+  assert.equal(wrong.outcome,'clarify');assert.equal(read.length,after+3);assert.equal(calls,modelCalls+1)
+
 
 
  `],{cwd:process.cwd(),stderr:'pipe'})

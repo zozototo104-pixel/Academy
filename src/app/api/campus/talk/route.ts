@@ -6,6 +6,7 @@ import type {CampusLibraryParameters} from '@/lib/campus-dialogue-library-parame
 import type {CampusStudentReviewTarget} from '@/lib/campus-review-target'
 import type {CampusResolvedServiceQualifier} from '@/lib/campus-dialogue-service-qualifiers'
 import {parseCampusNeutralTurns} from '@/lib/campus-dialogue-context'
+import {issueCampusClarificationHint,verifyCampusClarificationHint} from '@/lib/campus-clarification-hint'
 import {staffOwnerOfTool} from '@/lib/campus-staff-data-map'
 import {planCampusDialogueTools} from '@/lib/campus-dialogue-turn'
 import {registerCampusSourceGuard,blockedCampusSourcePositions,type CampusSourceGuard} from '@/lib/campus-source-guards'
@@ -92,6 +93,8 @@ export async function POST(request: NextRequest) {
       : sessionUser.role === 'STUDENT' && sessionUser.emailVerifiedAt && sessionUser.email?.trim() ? 'STUDENT'
       : sessionUser.role === 'VISITOR' && sessionUser.emailVerifiedAt ? 'VISITOR'
       : 'UNVERIFIED'
+    const clarificationScope={conversationId:body.conversationId,actorId:sessionUser?.id??null,role:sessionRole,desk:query.desk,programId:query.programId}
+    const clarificationHint=verifyCampusClarificationHint(clarificationScope,body.clarificationHint)
     const voice=body.voice===true?await import('@/lib/campus-access').then(m=>m.voicePermission()):null
     if (body.voice === true && !voice) {
       return NextResponse.json({error:'الصوت الحي غير مفعّل لحسابك.'},{status:403,headers})
@@ -120,7 +123,7 @@ export async function POST(request: NextRequest) {
         [{index:1,operationText:query.question,desk:query.desk}],sessionRole,
         opts=>textAiComplete({...opts,preserveDbSettingsConnectionError:true,skipModelOnEmptyOrOversized:true}),
         campusUnderstandingDeadlineMs(deadlineMs),(configuredDesk as {instructions?:string}|undefined)?.instructions,
-        {question:query.question,previous:antecedent,...(!ambiguousFollowUp&&history?.length?{recentQuestions:history.slice(-4)}:{}),neutralDialogue,referenceContextAmbiguous:ambiguousFollowUp,selectedProgrammePresent:!!query.programId})
+        {question:query.question,previous:antecedent,...(!ambiguousFollowUp&&history?.length?{recentQuestions:history.slice(-4)}:{}),neutralDialogue,referenceContextAmbiguous:ambiguousFollowUp,selectedProgrammePresent:!!query.programId,clarificationHint})
     }
     if(sharedUnderstanding?.reply && (sharedUnderstanding.mode==='conversation'||sharedUnderstanding.mode==='clarification')){
       return NextResponse.json({desk:query.desk,intent:'unknown',source:'ai',outcome:sharedUnderstanding.mode==='clarification'?'clarify':'answer',
@@ -162,11 +165,14 @@ export async function POST(request: NextRequest) {
         index:i+1,outcome:'clarify' as const,answer:decision.clarification&&renderQualitativeClarification
           ?renderQualitativeClarification(decision.clarification):generic,actions:[],
       }]:[]):[]
+      const singleDescriptor=parts.length===1&&sharedUnderstanding.clauseDecisions.length===1
+        ?sharedUnderstanding.clauseDecisions[0].clarification:undefined
+      const hint=singleDescriptor?issueCampusClarificationHint(clarificationScope,singleDescriptor):undefined
       return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',
         outcome:clarify?'clarify':'answer',
         answer:clarify?(parts.length?parts.map(part=>part.answer).join('\n'):generic)
           :'تمام، لن أعرض المعلومات التي طلبت عدم عرضها.',
-        ...(parts.length>1?{parts}:{}),actions:[],recordStatus:'not-read',contextAmbiguous:true},{headers})
+        ...(parts.length>1?{parts}:{}),...(hint?{clarificationHint:hint}:{}),actions:[],recordStatus:'not-read',contextAmbiguous:true},{headers})
     }
     let readBinding:CampusReadBinding|undefined
     let context: Awaited<ReturnType<typeof supervisorRecords>>['context']
