@@ -9,13 +9,16 @@ import {orderTodayTasks} from '@/lib/campus-today'
 import {isVerifiedStudent,studentAdmissionOwnershipWhere} from '@/lib/student-record-ownership'
 import {campusBoundActorMatches,type CampusBoundScope} from '@/lib/campus-read-binding'
 import {db} from '@/lib/db'
+import {campusTodayLimit,type CampusTodayInternalReadAllowance} from '@/lib/campus-today-read-allowance'
+export {createCampusTodayInternalReadAllowance} from '@/lib/campus-today-read-allowance'
 
 const headers={'Cache-Control':'private, no-store',Vary:'Cookie, Authorization'}
 const result=(data:unknown,status=200)=>NextResponse.json(data,{status,headers})
 
 /** The badge and dialogue call one official service; the latter may supply
  * an internal server-bound scope which can only narrow current ownership. */
-export async function campusTodayResponse(request:NextRequest,bound?:CampusBoundScope) {
+export async function campusTodayResponse(request:NextRequest,bound?:CampusBoundScope,
+  internalAllowance?:CampusTodayInternalReadAllowance) {
   try {
     const actor=await getCurrentUser()
     if(!actor)return result({code:'SIGN_IN_REQUIRED'},401)
@@ -24,7 +27,7 @@ export async function campusTodayResponse(request:NextRequest,bound?:CampusBound
     const programId=bound?.kind==='programme'?bound.programId:undefined
     const staffRole=actor.role==='ADMIN'||actor.role==='SUPERVISOR' ? actor.role : null
     if(actor.status!=='ACTIVE'||(!staffRole&&!isVerifiedStudent(actor)))return result({code:'CAMPUS_TODAY_SCOPE_REQUIRED'},403)
-    const limited=await campusRateLimitResponse(request,'context',headers,'today:'+actor.id)
+    const limited=await campusTodayLimit(request,actor.id,bound,internalAllowance,()=>campusRateLimitResponse(request,'context',headers,'today:'+actor.id))
     if(limited)return limited
     let initialRecordState:string|undefined
     async function stillBound(){

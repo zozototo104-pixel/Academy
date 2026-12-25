@@ -5,8 +5,8 @@ import {campusActorEmailDigest,campusBoundActorMatches,type CampusBoundScope,typ
 import type {CampusContext,CampusProgram} from './campus-context'
 import type {CampusTypedFact} from './campus-agent'
 import {db} from './db'
-import {OPEN_ENROLLMENT_STATUSES,studyPeriodFields} from './enrollment-status'
-import {isPrePlanHumanWaitingStatus,readPrePlanHumanAdmissions} from './learning-waiting-registration'
+import {OPEN_ENROLLMENT_STATUSES,WAITING_HUMAN_ENROLLMENT_STATUS,studyPeriodFields} from './enrollment-status'
+import {isPrePlanHumanWaitingAdmission} from './learning-waiting-registration'
 import {campusEnrollmentProgramState,campusApplicationProgramState,campusOwnWaitingReservation,parseStudentStudyMode} from './campus-account-program-state'
 import type { CampusAccountContextFocus } from './campus-dialogue-academic-parameters'
 const roles:Record<string,string>={GUEST:'زائر بلا تسجيل دخول',VISITOR:'حساب زائر مسجّل وموثق',UNVERIFIED:'حساب يحتاج توثيق البريد',DISABLED:'الحساب غير نشط أو مقيّد',ADMIN:'حساب إدارة',SUPERVISOR:'حساب مشرف',STUDENT:'حساب طالب أو متقدم موثّق'}
@@ -16,11 +16,12 @@ type AccountRead={status:'allowed';facts:CampusTypedFact[];context:CampusContext
 /** Read current identity and the minimal programme state from the same
  * ownership and state rules used by the portal doors. The snapshot cannot
  * grow/shrink or change identity while an answer is being composed. */
-async function readAccountSnapshot(scope?:CampusBoundScope,focus?:CampusAccountContextFocus):Promise<AccountRead>{
+async function readAccountSnapshot(scope?:CampusBoundScope,focus?:CampusAccountContextFocus,expectedActor?:Pick<CampusReadBinding,'actorId'|'role'|'actorEmailDigest'>):Promise<AccountRead>{
  try{
    const user=await getSessionUserForStatus({propagateLookupFailure:true})
    const role=!user?'GUEST':user.status!=='ACTIVE'?'DISABLED':user.role==='VISITOR'&&!shouldRequireEmailVerification(user)?'VISITOR':
      user.role==='ADMIN'||user.role==='SUPERVISOR'||isVerifiedStudent(user)?user.role:'UNVERIFIED'
+   if(expectedActor&&(role!==expectedActor.role||(user?.id??null)!==expectedActor.actorId||expectedActor.actorEmailDigest!==undefined&&(!user?.email||campusActorEmailDigest(user.email)!==expectedActor.actorEmailDigest)))return {status:'denied'}
    if(scope&&(role!==scope.role||(user?.id??null)!==scope.actorId))return {status:'denied'}
    if(scope&&scope.kind!=='public'&&!campusBoundActorMatches(scope,user))return {status:'denied'}
    const out=[fact('نوع الحساب في السجل: '+(roles[role]??'حالة غير معروفة'))]
@@ -32,7 +33,56 @@ async function readAccountSnapshot(scope?:CampusBoundScope,focus?:CampusAccountC
      return {status:'allowed',facts:out,context,binding}
    }
    if(!user||scope&&(scope.kind==='public'||!scope.enrollmentPairs))return {status:'denied'}
+   // Identity of the account does not depend on any academic records.
+   // For a programme-qualified identity, capture only the owned pairs so
+   // that the selected programme is still independently validated.
+   if(focus==='identity'&&scope?.kind!=='programme')return {status:'allowed',facts:out,context,binding}
    const pr=scope?.programId?{programId:scope.programId}:{}
+   const key=(items:readonly {id:string;programId:string}[])=>JSON.stringify(items.map(row=>JSON.stringify([row.id,row.programId])).sort())
+   const matchesScope=(enrollments:readonly {id:string;programId:string}[],admissions:readonly {id:string}[])=>!scope||(
+     key(enrollments)===key(scope.enrollmentPairs!.map(row=>({id:row.enrollmentId,programId:row.programId})))&&
+     JSON.stringify(admissions.map(row=>row.id).sort())===JSON.stringify([...scope.admissionIds].sort()))
+   if(focus==='identity'||focus==='programs'){
+     const [enrollments,admissions]=await Promise.all([
+       db.enrollment.findMany({where:{userId:user.id,...pr},select:{id:true,programId:true,program:{select:{titleAr:true}}},orderBy:{createdAt:'desc'}}),
+       db.admissionApplication.findMany({where:{...studentAdmissionOwnershipWhere(user),...pr},select:{id:true,programId:true,program:true},orderBy:{createdAt:'desc'}}),
+     ])
+     if(!matchesScope(enrollments,admissions))return {status:'unavailable'}
+     const currentBinding={...binding,enrolled:enrollments.map(e=>({enrollmentId:e.id,programId:e.programId})),admissions:admissions.map(a=>({admissionId:a.id,programId:a.programId}))}
+     const entries:{id:string;title:string;recordKind:'registration'|'application'}[]=enrollments.map(e=>({id:e.programId,title:e.program.titleAr,recordKind:'registration'}))
+     for(const app of admissions){
+       if(!app.programId)continue
+       if(enrollments.some(e=>e.programId===app.programId)&&admissions.filter(a=>a.programId===app.programId).length===1)continue
+       entries.push({id:app.programId,title:app.program,recordKind:'application'})
+     }
+     context.programs=[...new Set(entries.map(e=>e.id))].map(id=>({id,title:entries.find(e=>e.id===id)!.title,supervisor:null}))
+     if(focus==='identity')return {status:'allowed',facts:out,context,binding:currentBinding}
+     const facts=context.programs.map(p=>{
+       const records=entries.filter(e=>e.id===p.id)
+       return fact('برنامج «'+p.title+'»: '+(records.length===1?(records[0].recordKind==='application'?'طلب التحاق مرتبط':'تسجيل مرتبط'):
+         'أكثر من سجل مرتبط ('+records.map(e=>e.recordKind==='application'?'طلب التحاق':'تسجيل').join('، ')+')'))
+     })
+     return {status:'allowed',facts:facts.length?facts:[fact('لا يظهر برنامج مرتبط بحسابك في النطاق المطلوب.')],context,binding:currentBinding}
+   }
+   if(focus==='waiting_duration'){
+     const [enrollments,admissions]=await Promise.all([
+       db.enrollment.findMany({where:{userId:user.id,...pr},select:{id:true,programId:true,status:true,program:{select:{titleAr:true}}},orderBy:{createdAt:'desc'}}),
+       db.admissionApplication.findMany({where:{...studentAdmissionOwnershipWhere(user),...pr},select:{id:true,programId:true,program:true,status:true,studyModeChoice:true,learningWaitingRegistration:{select:{userId:true,programId:true,activatedAt:true,releasedAt:true}}},orderBy:{createdAt:'desc'}}),
+     ])
+     if(!matchesScope(enrollments,admissions))return {status:'unavailable'}
+     const currentBinding={...binding,enrolled:enrollments.map(e=>({enrollmentId:e.id,programId:e.programId})),admissions:admissions.map(a=>({admissionId:a.id,programId:a.programId}))}
+     const waiting=new Map(enrollments.filter(e=>e.status===WAITING_HUMAN_ENROLLMENT_STATUS).map(e=>[e.programId,e.program.titleAr]))
+     for(const app of admissions){
+       if(!app.programId)continue
+       const registered=enrollments.filter(e=>e.programId===app.programId)
+       const multiple=admissions.filter(a=>a.programId===app.programId).length>1
+       const reserved=campusOwnWaitingReservation(app,user.id)||(!registered.length&&isPrePlanHumanWaitingAdmission(app))
+       if(!reserved)continue
+       if(!registered.length||multiple||registered.some(e=>e.status==='PENDING_PAYMENT'))waiting.set(app.programId,registered[0]?.program.titleAr??app.program)
+     }
+     const facts=[...waiting].map(([,title])=>fact('برنامج «'+title+'»: بانتظار إطلاق الدفعة البشرية؛ لم يبدأ التسجيل الدراسي؛ لا تُحتسب فترة الانتظار قبل التفعيل من مدة الدراسة.'))
+     return {status:'allowed',context,binding:currentBinding,facts:facts.length?facts:[fact('لا يظهر برنامج في حالة انتظار دفعة بشرية ضمن النطاق المحدد؛ لا توجد فترة انتظار قبل التفعيل في سجلك الحالي.')]}
+   }
    const [enrollments,admissions]=await Promise.all([
      db.enrollment.findMany({where:{userId:user.id,...pr},select:{
        id:true,programId:true,status:true,studyMode:true,createdAt:true,academicStartedAt:true,renewedUntil:true,extensionDays:true,certificateNo:true,
@@ -43,17 +93,14 @@ async function readAccountSnapshot(scope?:CampusBoundScope,focus?:CampusAccountC
        learningWaitingRegistration:{select:{userId:true,programId:true,activatedAt:true,releasedAt:true}}
      },orderBy:{createdAt:'desc'}}),
    ])
-   const key=(items:readonly {id:string;programId:string}[])=>JSON.stringify(items.map(row=>JSON.stringify([row.id,row.programId])).sort())
-   if(scope&&(key(enrollments)!==key(scope.enrollmentPairs!.map(row=>({id:row.enrollmentId,programId:row.programId})))||
-      JSON.stringify(admissions.map(row=>row.id).sort())!==JSON.stringify([...scope.admissionIds].sort())))return {status:'unavailable'}
+   if(!matchesScope(enrollments,admissions))return {status:'unavailable'}
    const now=new Date()
    const programs:{id:string;title:string;state:CampusProgram['state'];phase?:string;recordKind:'registration'|'application';studyMode:ReturnType<typeof parseStudentStudyMode>;applicantOnly:boolean}[]=enrollments.map(e=>({
-      id:e.programId,title:e.program.titleAr,state:[...OPEN_ENROLLMENT_STATUSES,'EXPIRED','PENDING_PAYMENT'].includes(e.status)?campusEnrollmentProgramState(e,now):undefined,phase:e.status,recordKind:'registration',
-      studyMode:parseStudentStudyMode(e.studyMode),applicantOnly:e.status==='PENDING_PAYMENT',
+      id:e.programId,title:e.program.titleAr,state:[...OPEN_ENROLLMENT_STATUSES,'EXPIRED','PENDING_PAYMENT',WAITING_HUMAN_ENROLLMENT_STATUS].includes(e.status)?campusEnrollmentProgramState(e,now):undefined,phase:e.status,recordKind:'registration',
+      studyMode:parseStudentStudyMode(e.studyMode),applicantOnly:e.status==='PENDING_PAYMENT'||e.status===WAITING_HUMAN_ENROLLMENT_STATUS,
    }))
    const enrolled=new Set(enrollments.map(e=>e.programId))
-   const human=admissions.some(app=>app.programId&&app.studyModeChoice==='HUMAN_LECTURER'&&isPrePlanHumanWaitingStatus(app.status))
-   const proposed=new Set(human?(await readPrePlanHumanAdmissions(db,user.id)).filter(row=>row.programId&&!enrolled.has(row.programId)).map(row=>row.id):[])
+   const proposed=new Set(admissions.filter(app=>app.programId&&!enrolled.has(app.programId)&&isPrePlanHumanWaitingAdmission(app)).map(app=>app.id))
    for(const app of admissions){
      if(!app.programId)continue
      const registered=programs.filter(p=>p.id===app.programId&&p.recordKind==='registration')
@@ -78,26 +125,6 @@ async function readAccountSnapshot(scope?:CampusBoundScope,focus?:CampusAccountC
        studyMode:entries.every(e=>e.studyMode===p.studyMode)?p.studyMode??undefined:undefined,
        applicantOnly:entries.every(e=>e.applicantOnly),supervisor:null}
    })
-   if(focus==='identity')return {status:'allowed',facts:out,context,binding:currentBinding}
-   if(focus==='programs'){
-     if(!programs.length)return {status:'allowed',context,binding:currentBinding,facts:[fact('لا يظهر برنامج مرتبط بحسابك في النطاق المطلوب.')]}
-     const focused:CampusTypedFact[]=[]
-     for(const id of new Set(programs.map(p=>p.id))){
-       const entries=programs.filter(p=>p.id===id)
-       focused.push(fact('برنامج «'+entries[0].title+'»: '+(entries.length===1?
-         (entries[0].recordKind==='application'?'طلب التحاق مرتبط':'تسجيل مرتبط'):
-         'أكثر من سجل مرتبط ('+entries.map(e=>e.recordKind==='application'?'طلب التحاق':'تسجيل').join('، ')+')')))
-     }
-     return {status:'allowed',facts:focused,context,binding:currentBinding}
-   }
-   if(focus==='waiting_duration'){
-     const waitingIds=[...new Set(programs.filter(p=>p.state==='waiting').map(p=>p.id))]
-     if(!waitingIds.length)return {status:'allowed',context,binding:currentBinding,facts:[fact('لا يظهر برنامج في حالة انتظار دفعة بشرية ضمن النطاق المحدد؛ لا توجد فترة انتظار قبل التفعيل في سجلك الحالي.')]}
-     return {status:'allowed',context,binding:currentBinding,facts:waitingIds.map(id=>{
-       const title=programs.find(p=>p.id===id)!.title
-       return fact('برنامج «'+title+'»: بانتظار إطلاق الدفعة البشرية؛ لم يبدأ التسجيل الدراسي؛ لا تُحتسب فترة الانتظار قبل التفعيل من مدة الدراسة.')
-     })}
-   }
    if(!programs.length)return {status:'allowed',context,binding:currentBinding,facts:[...out,fact('لا يظهر برنامج مرتبط بحسابك في النطاق المطلوب.')]}
    const phases:Record<string,string>={THESIS:'في مرحلة إعداد بحث التخرج',SUPERVISOR_ASSIGNED:'تم تعيين المشرف وبانتظار تفعيل الدراسة',COMPLETED:'التسجيل مكتمل دون شهادة صادرة مرتبطة به'}
    const describe=(p:typeof programs[number],includeWaitingNote:boolean)=>(p.state==='active'&&p.phase&&phases[p.phase]?phases[p.phase]:p.state?states[p.state]:'حالة التسجيل غير معروفة من السجل')+
@@ -126,8 +153,8 @@ export async function readBoundCampusAccount(scope:CampusBoundScope,context:Camp
 
 /** Initial account/cohort dialogue needs only this scope metadata. Do not
  * let unrelated invoices, certificates, or timetable failures block it. */
-export async function readCampusAccountContext(){
- const result=await readAccountSnapshot()
+export async function readCampusAccountContext(focus?:'identity'|'programs',expectedActor?:Pick<CampusReadBinding,'actorId'|'role'|'actorEmailDigest'>){
+ const result=await readAccountSnapshot(undefined,focus,expectedActor)
  if(result.status!=='allowed')throw Error('CAMPUS_ACCOUNT_CONTEXT_UNAVAILABLE')
  return {context:result.context,binding:result.binding}
 }

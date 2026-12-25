@@ -51,7 +51,9 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
       // by chance and must not masquerade as a leaked private value.
       // Understanding receives the asker's own full question/previous
       // only; record values stay masked in composition.
-      assert.doesNotMatch(JSON.stringify({system:opts.system,history:opts.history}).replace(/nonce[^,}]+/g,'nonce'),/سري|فاتورة خاصة|internal-|private-bill|813|مزور|دعوة شخصية|برنامج ثانٍ/)
+      const frameNonce=opts.history[0].text.match(/\\[\\[C([a-f0-9]{20}):/i)?.[1]
+      const prose=JSON.stringify({system:opts.system,history:opts.history})
+      assert.doesNotMatch(frameNonce?prose.replaceAll(frameNonce,'TEST_FRAME_NONCE'):prose,/سري|فاتورة خاصة|internal-|private-bill|813|مزور|دعوة شخصية|برنامج ثانٍ/)
       if(opts.system.includes('عقل فهم واحد')){
         understanding++
         const input=JSON.parse(opts.history[0].text),q=input.question
@@ -95,20 +97,20 @@ test('agenda at the talk endpoint follows each session read, masks values and fa
     assert.equal(metrics.at(-1).retrievalFailed,true)
     assert.doesNotMatch(failed.answer,/لا تظهر تذكيرات|فاتورة خاصة/)
     await ask('شو وضع المقر اليوم؟')
-    assert.equal(reads,6)
+    assert.equal(reads,16) // 5 answers x (initial+2 guard re-reads) + 1 failed initial
     index=6
     const history=['سؤال قديم','امتحاناتي','كم ضايل','ملفي','التسجيل','حسابي','الرسوم','التقسيط','كتبي','شو علي اليوم؟']
     const fresh=await ask('طيب شو بقي؟',history)
     assert.equal(fresh.source,'ai')
     assert.ok(fresh.answer.includes('فاتورة خاصة 6'))
-    assert.equal(reads,7)
+    assert.equal(reads,19)
     await ask('طيب شو بقي؟',[...history,'كم دفعت؟'])
     await ask('شو علي اليوم بدون الفواتير؟',history)
-    assert.equal(reads,7)
+    assert.equal(reads,19)
     index=7
     const compound=await ask('شو علي اليوم وكم دفعت؟')
     assert.ok(compound.answer.includes('فاتورة خاصة 7'))
-    assert.equal(reads,8)
+    assert.equal(reads,22)
     assert.match(compound.answer,/813.00 USD/)
     index=8
     const partial=await ask('شو علي اليوم وكم دفعت؟')

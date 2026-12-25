@@ -48,7 +48,7 @@ test('specific campus support requests read only the signed-in owner and send a 
     const {POST}=await import('./src/app/api/campus/talk/route')
     const ask=async(question,previous)=>{const res=await POST(new Request('https://campus.invalid/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'support',question,programId:'p',previous})}));assert.equal(res.status,200);return res.json()}
     const exact=await ask('شو صار بتذكرة الدعم '+own+'؟')
-    assert.equal(exact.source,'ai');assert.match(exact.answer,/قيد المعالجة/);assert.match(exact.answer,/رد مكتوب/);assert.equal(reads,1);assert.equal(aggregate,0)
+    assert.equal(exact.source,'ai');assert.match(exact.answer,/قيد المعالجة/);assert.match(exact.answer,/رد مكتوب/);assert.equal(reads,3);assert.equal(aggregate,0) // initial + guard re-reads
     assert.match(exact.answer,new RegExp(own))
     const follow=await ask('شو صار فيها؟','شو صار بتذكرة الدعم '+own+'؟')
     assert.equal(follow.source,'ai');assert.match(follow.answer,/قيد المعالجة/);assert.equal(aggregate,0)

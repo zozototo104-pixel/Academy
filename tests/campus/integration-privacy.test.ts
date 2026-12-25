@@ -85,8 +85,7 @@ test('campus endpoints ignore identity hints, isolate consecutive sessions and f
         ] })
       },
     }))
-    mock.module('@/lib/campus-supervision-facts', () => ({
-      readCampusSupervisionFacts: async (programId, scope) => {
+    const readSupervision = async (programId, scope) => {
         supervisionReads++
         assert.equal(scope.kind, 'programme')
         assert.equal(scope.programId, actor)
@@ -96,6 +95,14 @@ test('campus endpoints ignore identity hints, isolate consecutive sessions and f
           supervisor: { state: 'verified', name: 'advisor-' + actor, messages: 1 },
           visibleResearchMessages: 0,
         }] }
+    }
+    mock.module('@/lib/campus-supervision-facts', () => ({
+      readCampusSupervisionFacts: readSupervision,
+      verifyCampusSupervisionFacts: async (snapshot, programId, scope) => {
+        const fresh = await readSupervision(programId, scope)
+        if (fresh.status === 'not_accessible') return 'denied'
+        if (fresh.status !== 'ok') return 'unavailable'
+        return JSON.stringify(fresh.supervision) === snapshot ? 'ok' : 'changed'
       },
     }))
     mock.module('@/lib/platform-agent', () => ({
@@ -169,7 +176,7 @@ test('campus endpoints ignore identity hints, isolate consecutive sessions and f
       if (actor) {
         assert.equal(reply.outcome, 'answer')
         assert.ok(reply.answer.includes('advisor-' + actor), reply.answer)
-        assert.equal(supervisionReads, beforeSupervision + 1)
+        assert.equal(supervisionReads, beforeSupervision + 3) // initial + guard re-reads
       } else {
         assert.ok(['denied', 'clarify'].includes(reply.outcome), JSON.stringify(reply))
         assert.equal(supervisionReads, beforeSupervision)
@@ -197,7 +204,7 @@ test('campus endpoints ignore identity hints, isolate consecutive sessions and f
         assert.ok(today.answer.includes('مهمة ' + actor), today.answer)
         assert.ok(!today.answer.includes('دعوة شخصية'), today.answer)
         assert.ok(!today.answer.includes('مهمة أخرى'), today.answer)
-        assert.equal(todayReads, beforeToday + 1)
+        assert.equal(todayReads, beforeToday + 3) // initial + guard re-reads
       }
     }
     assert.equal(legacyReads, 0, 'AI mode never enters the legacy record path')

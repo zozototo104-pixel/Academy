@@ -22,7 +22,7 @@ describe('campus context isolation', () => {
       let manyInstallments = false
       let manyExtensions = false
       let nullProgramInstallment = false
-      let busyPrograms = false, studyMode=null
+      let busyPrograms = false, studyMode=null, waitingEnrollment=false
       const lecturesRead = [], assessmentsRead = []
       const app = { id:'a1',programRef:{slug:'course',category:'DIPLOMA'}, program:'Course', programId:'p1', status:'SUPERVISOR_ASSIGNED', supervisionMode:'HUMAN',
         supervisor:{name:'Advisor',status:'ACTIVE',role:'SUPERVISOR'} }
@@ -40,7 +40,7 @@ describe('campus context isolation', () => {
             reason:'private fixture',programs:[{programId:'p1', seats:2},{programId:'other',seats:2}]}]
         }},
         admissionApplication:{findMany:async q=>{assert.deepEqual(q.where,{userId:'s1',email:'s1@test'}); return applications}},
-        enrollment:{findUnique:async()=>null,findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{id:'en1',programId:'p1',studyMode,program:{titleAr:'Course'},status:archive==='GRADUATED'?'CERTIFIED':'ACTIVE',cohortMemberships:[]}, ...(busyPrograms ? [{id:'en2',programId:'p2',program:{titleAr:'Course B'},status:'ACTIVE',cohortMemberships:[]}] : [])]}},
+        enrollment:{findUnique:async()=>null,findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{id:'en1',programId:'p1',studyMode,program:{titleAr:'Course'},status:waitingEnrollment?'WAITING_HUMAN_COHORT':archive==='GRADUATED'?'CERTIFIED':'ACTIVE',cohortMemberships:[]}, ...(busyPrograms ? [{id:'en2',programId:'p2',program:{titleAr:'Course B'},status:'ACTIVE',cohortMemberships:[]}] : [])]}},
         enrollmentSemesterState:{findMany:async q=>{
           assert.deepEqual(q.where,{semester:2,enrollmentId:{in:busyPrograms?['en1','en2']:['en1']}})
           return [{enrollmentId:'en1',status:'OPEN'},{enrollmentId:'other',status:'OPEN'}]
@@ -320,6 +320,13 @@ describe('campus context isolation', () => {
       // Graduate keeps thesis status: archiving must not hide it (2026-12-19).
       assert.ok((await readCampusContext()).cards.some(c=>c.href.includes('tab=thesis')))
       archive = null
+      waitingEnrollment=true;studyMode='HUMAN_LECTURER';applications=[{...app,status:'AWAITING_TUITION',supervisor:null,supervisionMode:null}]
+      const waitingView=await readCampusContext(undefined,false,false,'',false,undefined,undefined,b=>binding=b)
+      assert.deepEqual(binding.enrolled,[{programId:'p1',enrollmentId:'en1'}])
+      assert.equal(waitingView.programs.length,1)
+      assert.deepEqual(waitingView.programs[0],{id:'p1',title:'Course',supervisor:null,state:'waiting',study:false,lectures:false,applicantOnly:true,studyMode:'HUMAN_LECTURER',note:'بانتظار إطلاق الدفعة البشرية. لم تبدأ مدة الدراسة.'})
+      assert.ok(!waitingView.cards.some(c=>c.desk==='advisor'||c.desk==='lecturer'))
+      waitingEnrollment=false;studyMode=null;applications=[app]
       assert.ok(personal.cards.some(c=>c.desk==='advisor' && c.href.endsWith('?tab=supervision')))
       applications=[{...app,supervisor:{...app.supervisor,name:'New Advisor'}}]
       const changed=await readCampusContext()

@@ -48,7 +48,7 @@ test('admin counts select the requested official fields and never imply another 
   assert.match(both.parts[0].answer,/17 فاتورة غير مسددة/)
   assert.match(both.parts[1].answer,/24 طالب نشط/)
   assert.doesNotMatch(both.parts[0].answer,/طالب نشط|24/)
-  assert.deepEqual(read.sort(),[['activeStudents'],['unpaidInvoices']]);assert.equal(calls,1)
+  assert.deepEqual(read.sort(),[['activeStudents'],['activeStudents'],['activeStudents'],['unpaidInvoices'],['unpaidInvoices'],['unpaidInvoices']]);assert.equal(calls,1) // initial + source-guard re-reads before/after composition
   const before=read.length;const unknown=await ask('كم فاتورة مستحقة اليوم؟');assert.equal(unknown.outcome,'clarify');assert.equal(read.length,before);assert.equal(calls,1)
   const overview=await ask('ملخص عام عن المنصة');assert.equal(overview.outcome,'clarify');assert.equal(read.length,before);assert.equal(calls,1)
   const negative=await ask('كم طالب غير نشط، وكم فاتورة غير مسددة؟')

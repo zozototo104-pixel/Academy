@@ -201,12 +201,13 @@ test('/api/campus/talk composes one masked AI answer for every role; PII is cut,
     mock.module('@/lib/campus-lesson', () => ({
       findCampusLesson: async () => { lessonCalls++; return { title: 'التعلم النشط', answer: 'وحدة منشورة: التعلم النشط' } },
     }))
-    mock.module('@/lib/campus-library-facts', () => ({
-      hasActiveCampusExamLock: async () => false,
-      readCampusLibraryFacts: async () => ({ status: 'ok', mode: 'explain', libraryEntitled: true,
+    mock.module('@/lib/campus-library-facts', () => {
+      const readCampusLibraryFacts = async () => ({ status: 'ok', mode: 'explain', libraryEntitled: true,
         truncated: false, items: [{ kind: 'unit', title: 'التعلم النشط', programTitle: 'برنامج نشط',
-          semester: 1, readable: true, downloadable: false, excerpts: ['مقتطف مصرح'] }] }),
-    }))
+          semester: 1, readable: true, downloadable: false, excerpts: ['مقتطف مصرح'] }] })
+      return { hasActiveCampusExamLock: async () => false, readCampusLibraryFacts,
+        verifyCampusLibraryRead: async snapshot => JSON.stringify((await readCampusLibraryFacts()).items)===snapshot ? 'ok' : 'unavailable' }
+    })
     let calls = 0, understanding = 0
     let llmReply = 'يمكنك مقارنة النمطين من حيث التوقيت والتوجيه المباشر قبل اختيار البرنامج.'
     mock.module('@/lib/text-ai', () => ({

@@ -42,7 +42,7 @@ test('administration dialogue preserves requested official daily vs current queu
   for(const [question,field] of fields){
    const before=reads.length,beforeCompose=compose,reply=await ask(question)
    assert.equal(reply.outcome,'answer',question+' '+JSON.stringify(reply))
-   assert.deepEqual(reads.slice(before),[[field]],question)
+   assert.deepEqual(reads.slice(before),[[field],[field],[field]],question) // initial + guard re-reads
    assert.equal(compose,beforeCompose+1,question)
    assert.ok(reply.answer.includes(String(counts[field])),question)
   }

@@ -17,7 +17,7 @@ import {planCampusOrderedRequest} from '@/lib/campus-ordered-request'
 import {executeCampusClauseReads} from '@/lib/campus-clause-executor'
 import {campusBoundActorMatches,type CampusReadBinding,type CampusBoundScope} from '@/lib/campus-read-binding'
 import {composeCampusVerifiedClauses,type CampusTypedFact,type CampusVerifiedClause} from '@/lib/campus-agent'
-import {campusVerifierGuard} from '@/lib/campus-source-integrity'
+import {campusExactRereadGuard,campusVerifierGuard} from '@/lib/campus-source-integrity'
 import {answerCampusQuestion} from '@/lib/campus-talk'
 import {campusPublicServiceAccessReply} from '@/lib/campus-public-service-access'
 import { campusSupportTarget, campusSupportAggregateKind, type CampusSupportTarget } from '@/lib/campus-support-target'
@@ -36,6 +36,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
 import { parseCampusQuestion } from '@/lib/campus-talk'
 import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
+import {createCampusTodayInternalReadAllowance} from '@/lib/campus-today-read-allowance'
 import { TUITION_PURPOSES } from '@/lib/tuition-ledger'
 
 export const dynamic = 'force-dynamic'
@@ -66,6 +67,7 @@ export async function POST(request: NextRequest) {
 
   const limited = await campusRateLimitResponse(request, 'talk', headers)
   if (limited) return limited
+  const todayInternalAllowance=createCampusTodayInternalReadAllowance(request)
 
   let orderedRegistry:{dispose():void}|undefined
   try {
@@ -173,8 +175,11 @@ export async function POST(request: NextRequest) {
         const needsDirectorAccess=Boolean(
           sharedUnderstanding?.clauseDecisions.some(d=>d.action?.kind==='open_director'&&sessionRole==='SUPERVISOR'),
         )
-        const minimalOptions=(needsPublicPrograms||needsPrivateAccount||needsDirectorAccess)
-          ?{needsPublicPrograms,needsPrivateAccount,needsDirectorAccess}:undefined
+        const recordDecisions=sharedUnderstanding?.clauseDecisions.filter(d=>d.service||d.action)??[]
+        const onlyAccountMetadata=recordDecisions.length>0&&recordDecisions.every(d=>!d.action&&d.service==='account.context'&&d.academicParameters?.service==='account.context')
+        const accountFocus=onlyAccountMetadata?(recordDecisions.every(d=>d.scope==='account'&&d.academicParameters?.service==='account.context'&&d.academicParameters.focus==='identity')?'identity' as const:'programs' as const):undefined
+        const minimalOptions=(needsPublicPrograms||needsPrivateAccount||needsDirectorAccess||accountFocus)
+          ?{needsPublicPrograms,needsPrivateAccount,needsDirectorAccess,...(accountFocus?{accountFocus}:{})}:undefined
         const minimal=await import('@/lib/campus-minimal-binding')
           .then(m=>minimalOptions?m.readCampusMinimalBinding(sessionUser,bindingServices,minimalOptions):m.readCampusMinimalBinding(sessionUser,bindingServices))
         context=minimal.context
@@ -701,7 +706,7 @@ export async function POST(request: NextRequest) {
             if (scoped && !query.programId) return [{type:'today_program_required',source:'campus-today',
               value:'حدّد البرنامج في المقر حتى أقدر أعرض تذكيراته لحاله.'}]
             return agendaFacts(async () => boundScope
-              ?(await import('@/lib/campus-today-reader')).campusTodayResponse(request,boundScope)
+              ?(await import('@/lib/campus-today-reader')).campusTodayResponse(request,boundScope,todayInternalAllowance)
               :(await import('@/app/api/campus/today/route')).GET(request),
               boundScope?.kind==='programme'?boundScope.programId:scoped?query.programId:undefined,boundScope?.actorId)
           })
@@ -1458,6 +1463,32 @@ export async function POST(request: NextRequest) {
         const outcome=available.length?'answer':facts.some(f=>f.outcome==='unavailable')?'unavailable':
           facts.some(f=>f.outcome==='denied')?'denied':facts.some(f=>f.outcome==='clarify')?'clarify':'empty'
         const exactOutcome=facts.length?outcome:'unavailable'
+        // Finance/today/admin/support: guard answer and empty alike by
+        // re-reading this exact invocation. readOfficialOnce closes over
+        // the original localQuery, finance focus, qualifier/target,
+        // selected field, service parameters and bound scope, and its plan
+        // contains only this tool, so verification cannot widen the read.
+        // Fresh effects/actions are throwaway; a missing snapshot or
+        // re-read is unavailable inside campusExactRereadGuard, never ok.
+        if((exactOutcome==='answer'||exactOutcome==='empty')&&
+          ['finance.invoices','finance.installments','today.tasks','admin.transactions','support.status'].includes(invocation.tool.name)){
+          const snapshot=facts.map(fact=>({...fact}))
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusExactRereadGuard(
+            snapshot,
+            async()=>{
+              if(scope.kind!=='public'){
+                const actor=await import('@/lib/auth').then(m=>m.getSessionUserForStatus({propagateLookupFailure:true}))
+                if(!campusBoundActorMatches(scope,actor))return [{type:'scope',source:'official-account-status',value:'',outcome:'denied' as const}]
+              }
+              const freshEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
+              const freshActions:{href:string;label:string}[]=[]
+              return readOfficialOnce(freshEffects,freshActions)
+            },
+            {denied:'لم تعد صلاحية قراءة هذا السجل متاحة في الجلسة الحالية.',
+             changed:'تغيّر هذا السجل بعد قراءته؛ أعد السؤال لأقرأ الحالة المحدثة.',
+             unavailable:'تعذّر التحقق من هذا السجل الآن؛ أعد السؤال.'},
+          ))
+        }
         if(exactOutcome==='answer'&&invocation.tool.name==='supervisor.students'){
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
             const [{getSessionUserForStatus},{campusSupervisorRosterMatches,readCampusSupervisorFields}]=await Promise.all([import('@/lib/auth'),import('@/lib/campus-supervisor-facts')])
@@ -1551,70 +1582,70 @@ export async function POST(request: NextRequest) {
           const snapshot=localEffects.lectureSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-lecture-facts')
-            return typeof mod.verifyCampusLectureFacts==='function'?mod.verifyCampusLectureFacts(snapshot,localQuery.programId,scope):'ok'
+            return typeof mod.verifyCampusLectureFacts==='function'?mod.verifyCampusLectureFacts(snapshot,localQuery.programId,scope):'unavailable'
           },{denied:'لم تعد صلاحية جدول المحاضرات متاحة.',changed:'تغيّر موعد المحاضرات بعد قراءته؛ أعد السؤال لأقرأ الجدول المحدث.',unavailable:'تعذّر التحقق من جدول المحاضرات الآن؛ أعد السؤال.'}))
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='meetings.schedule'&&localEffects.meetingSnapshot){
           const snapshot=localEffects.meetingSnapshot,kind=localEffects.meetingKind??'all'
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-meeting-facts')
-            return typeof mod.verifyCampusMeetingFacts==='function'?mod.verifyCampusMeetingFacts(snapshot,localQuery.programId,kind,scope):'ok'
+            return typeof mod.verifyCampusMeetingFacts==='function'?mod.verifyCampusMeetingFacts(snapshot,localQuery.programId,kind,scope):'unavailable'
           },{denied:'لم تعد صلاحية جدول المواعيد متاحة.',changed:'تغيّر الموعد بعد قراءته؛ أعد السؤال لأقرأ الموعد المحدث.',unavailable:'تعذّر التحقق من جدول المواعيد الآن؛ أعد السؤال.'}))
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='admissions.status'&&localEffects.admissionSnapshot){
           const snapshot=localEffects.admissionSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-admission-facts')
-            return typeof mod.verifyCampusAdmissionFacts==='function'?mod.verifyCampusAdmissionFacts(snapshot,localQuery.programId,scope):'ok'
+            return typeof mod.verifyCampusAdmissionFacts==='function'?mod.verifyCampusAdmissionFacts(snapshot,localQuery.programId,scope):'unavailable'
           },{denied:'لم تعد صلاحية سجل طلب الالتحاق متاحة.',changed:'تغيّر قرار أو حالة طلب الالتحاق بعد قراءته؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من سجل طلب الالتحاق الآن؛ أعد السؤال.'}))
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='scholarships.status'&&localEffects.scholarshipSnapshot){
           const snapshot=localEffects.scholarshipSnapshot,includeCoverage=localEffects.scholarshipIncludeCoverage===true
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-scholarship-facts')
-            return typeof mod.verifyCampusScholarshipFacts==='function'?mod.verifyCampusScholarshipFacts(snapshot,localQuery.programId,includeCoverage,scope):'ok'
+            return typeof mod.verifyCampusScholarshipFacts==='function'?mod.verifyCampusScholarshipFacts(snapshot,localQuery.programId,includeCoverage,scope):'unavailable'
           },{denied:'لم تعد صلاحية سجل المنح والإعفاءات متاحة.',changed:'تغيّر قرار المنحة أو الإعفاء بعد قراءته؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من سجل المنح الآن؛ أعد السؤال.'}))
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='thesis.status'&&localEffects.thesisSnapshot){
           const snapshot=localEffects.thesisSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-thesis-facts')
-            return typeof mod.verifyCampusThesisFacts==='function'?mod.verifyCampusThesisFacts(snapshot,localQuery.programId,scope):'ok'
+            return typeof mod.verifyCampusThesisFacts==='function'?mod.verifyCampusThesisFacts(snapshot,localQuery.programId,scope):'unavailable'
           },{denied:'لم تعد صلاحية سجل بحث التخرج متاحة.',changed:'تغيّرت حالة بحث التخرج بعد قراءتها؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من حالة بحث التخرج الآن؛ أعد السؤال.'}))
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='certificates.status'&&localEffects.certificateSnapshot){
           const snapshot=localEffects.certificateSnapshot,serials=localEffects.certificateSerials
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-certificate-facts')
-            return typeof mod.verifyCampusCertificateFacts==='function'?mod.verifyCampusCertificateFacts(snapshot,localQuery.programId,scope,serials):'ok'
+            return typeof mod.verifyCampusCertificateFacts==='function'?mod.verifyCampusCertificateFacts(snapshot,localQuery.programId,scope,serials):'unavailable'
           },{denied:'لم تعد صلاحية سجل الشهادات متاحة.',changed:'تغيّرت حالة الشهادة بعد قراءتها؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من حالة الشهادة الآن؛ أعد السؤال.'}))
         }
         if(exactOutcome==='answer'&&(invocation.tool.name==='library.search'||invocation.tool.name==='library.explain')&&localEffects.librarySnapshot&&localEffects.libraryQuery){
           const snapshot=localEffects.librarySnapshot,libraryQuery=localEffects.libraryQuery
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-library-facts')
-            return typeof mod.verifyCampusLibraryRead==='function'?mod.verifyCampusLibraryRead(snapshot,libraryQuery,scope):'ok'
+            return typeof mod.verifyCampusLibraryRead==='function'?mod.verifyCampusLibraryRead(snapshot,libraryQuery,scope):'unavailable'
           },{denied:'لم تعد صلاحية قراءة المكتبة متاحة في الجلسة الحالية.',changed:'تغيّرت صلاحية نشر المادة أو محتواها بعد قراءتها؛ أعد السؤال لأتحقق من المنشور الحالي.',unavailable:'تعذّر التحقق من صلاحية نشر المادة الآن؛ أعد السؤال.'}))
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='supervisor.notes'&&localEffects.supervisionSnapshot){
           const snapshot=localEffects.supervisionSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-supervision-facts')
-            return typeof mod.verifyCampusSupervisionFacts==='function'?mod.verifyCampusSupervisionFacts(snapshot,localQuery.programId,scope):'ok'
+            return typeof mod.verifyCampusSupervisionFacts==='function'?mod.verifyCampusSupervisionFacts(snapshot,localQuery.programId,scope):'unavailable'
           },{denied:'لم تعد صلاحية بيانات الإشراف متاحة.',changed:'تغيّر المشرف أو حالة الإشراف بعد القراءة؛ أعد السؤال لأقرأ السجل المحدث.',unavailable:'تعذّر التحقق من بيانات الإشراف الآن؛ أعد السؤال.'}))
         }
         if(exactOutcome==='answer'&&(invocation.tool.name==='program.progress'||invocation.tool.name==='program.units')&&localEffects.studySnapshot){
           const snapshot=localEffects.studySnapshot,includeUnits=localEffects.studyIncludeUnits===true
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-study-facts')
-            return typeof mod.verifyCampusStudyFacts==='function'?mod.verifyCampusStudyFacts(snapshot,localQuery.programId,includeUnits,scope):'ok'
+            return typeof mod.verifyCampusStudyFacts==='function'?mod.verifyCampusStudyFacts(snapshot,localQuery.programId,includeUnits,scope):'unavailable'
           },{denied:'لم تعد صلاحية سجل الدراسة متاحة في هذه الجلسة.',changed:'تغيّرت حالة الانتساب أو التقدم الدراسي بعد القراءة؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من سجل الدراسة الآن؛ أعد السؤال.'}))
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='assignments.list'&&localEffects.assignmentSnapshot){
           const snapshot=localEffects.assignmentSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-assignment-facts')
-            return typeof mod.verifyCampusAssignmentFacts==='function'?mod.verifyCampusAssignmentFacts(snapshot,localQuery.programId,scope):'ok'
+            return typeof mod.verifyCampusAssignmentFacts==='function'?mod.verifyCampusAssignmentFacts(snapshot,localQuery.programId,scope):'unavailable'
           },{denied:'لم تعد صلاحية قائمة الواجبات متاحة.',changed:'تغيّرت حالة الانتساب أو الواجبات بعد القراءة؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من قائمة الواجبات الآن؛ أعد السؤال.'}))
         }
         // Service navigation belongs to this successful source only.

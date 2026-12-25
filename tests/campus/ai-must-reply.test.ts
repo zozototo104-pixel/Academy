@@ -178,7 +178,7 @@ test('admin at reception and administration gets AI phrasing, not the numbers st
 
     adminAvailable=true
     const stats=await ask('reception','كم عدد الطلاب؟')
-    assert.equal(adminReads,beforeMonitor+1,'a requested count still reads the official source')
+    assert.equal(adminReads,beforeMonitor+3,'a requested count reads once and guard re-reads twice')
     assert.equal(stats.source,'ai')
     assert.match(stats.answer,/12 طالب نشط/)
     assert.ok(calls>=4);assert.equal(supervisorReads,0);assert.equal(understanding,5)

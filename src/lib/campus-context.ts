@@ -32,7 +32,7 @@ import { isVerifiedStudent, studentAdmissionOwnershipWhere, studentPaymentOwners
 import { excludeTrainerPayments } from '@/lib/trainer-portal-scope'
 import { isGenericAllSpecializationsProgram } from '@/lib/program-tracks'
 import { ACADEMIC_RESEARCHER_SLUG, isAcademicResearchIntakeOpen } from '@/lib/academic-research'
-import { canModifyEnrollmentStudy, canReadEnrollmentStudy, enrollmentArchiveMode, studyPeriodFields, OPEN_ENROLLMENT_STATUSES } from '@/lib/enrollment-status'
+import { canModifyEnrollmentStudy, canReadEnrollmentStudy, enrollmentArchiveMode, studyPeriodFields, OPEN_ENROLLMENT_STATUSES, WAITING_HUMAN_ENROLLMENT_STATUS } from '@/lib/enrollment-status'
 import { getActiveLectureProgramIds } from '@/lib/lectures/access'
 import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { countOccupiedSeats, scholarshipOrganizationEnabled } from '@/lib/scholarship-waitlist'
@@ -424,7 +424,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     invoicesFor(['UNPAID', 'PENDING']),
     invoicesFor(['PAID', 'WAIVED']),
     db.enrollment.findMany({
-      where: { userId: user.id, status: { in: [...OPEN_ENROLLMENT_STATUSES, 'EXPIRED', 'PENDING_PAYMENT'] } },
+      where: { userId: user.id, status: { in: [...OPEN_ENROLLMENT_STATUSES, 'EXPIRED', 'PENDING_PAYMENT', WAITING_HUMAN_ENROLLMENT_STATUS] } },
       select: {
         id: true, programId: true, studyMode:true, status: true, createdAt: true, academicStartedAt: true, renewedUntil: true, extensionDays: true, certificateNo: true, completedUnits: true, finalScore: true,
         program: { select: { titleAr: true, ...studyPeriodFields } },
@@ -540,11 +540,15 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   const lectureIds: string[] = []
   const assessmentAdmissions: string[] = []
   const { graduationResearchRequirement, readEnrollmentSnapshot } = await import('@/lib/rules-snapshot')
-  const requirements = new Map(await Promise.all(enrollments.map(async e =>
+  const requirements = new Map(await Promise.all(enrollments.filter(e=>e.status!==WAITING_HUMAN_ENROLLMENT_STATUS).map(async e =>
     [e.id, graduationResearchRequirement(await readEnrollmentSnapshot(db, e.id))] as const)))
   for (const enrollment of enrollments) {
     const id = enrollment.programId
     const title = enrollment.program.titleAr
+    if (enrollment.status === WAITING_HUMAN_ENROLLMENT_STATUS) {
+      programs.push({id,title,supervisor:null,state:'waiting',study:false,lectures:false,applicantOnly:true,studyMode:'HUMAN_LECTURER',note:'بانتظار إطلاق الدفعة البشرية. لم تبدأ مدة الدراسة.'})
+      continue
+    }
     const archive = enrollmentArchiveMode(enrollment, now)
     if (enrollment.status === 'PENDING_PAYMENT') {
       programs.push({ id, title, supervisor: null, applicantOnly: true, state: 'unpaid' })

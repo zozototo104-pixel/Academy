@@ -70,6 +70,7 @@ export type CampusMinimalBindingOptions = {
   needsPublicPrograms?: boolean
   needsPrivateAccount?: boolean
   needsDirectorAccess?: boolean
+  accountFocus?: 'identity' | 'programs'
 }
 
 export async function readCampusMinimalBinding(
@@ -99,7 +100,8 @@ export async function readCampusMinimalBinding(
   }
 
   if (wantsPrivate && role === 'STUDENT') {
-    const account = await readCampusAccountContext()
+    const accountFocus = services.length>0&&services.every(service=>service==='account.context')&&!options?.needsPrivateAccount&&!options?.needsPublicPrograms ? options?.accountFocus : undefined
+    const account = await readCampusAccountContext(accountFocus,binding)
     context = account.context
     binding = account.binding
   }

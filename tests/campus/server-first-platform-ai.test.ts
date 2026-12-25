@@ -33,14 +33,16 @@ test('understanding precedes the scoped official read and composition receives i
         enrolled:[{programId:'p2',enrollmentId:'e2'}],
         admissions:[{programId:'p1',admissionId:'a1'},{programId:'p2',admissionId:'a2'}],certificates:[]},
         minimalBinding:true}}}))
-    mock.module('@/lib/campus-scholarship-facts',()=>({readCampusScholarshipFacts:async(program,coverage)=>{
+    mock.module('@/lib/campus-scholarship-facts',()=>{const readCampusScholarshipFacts=async(program,coverage)=>{
       assert.equal(coverage,true);events.push('read:'+program)
       if(readFail)return {status:'unavailable'}
       const full=program==='p1'
       return {status:'ok',scope:'program',truncated:false,waivers:[],waitlist:{state:'disabled'},
         coverage:{state:'verified',programTitle:'QA private match',fullProgramGrant:full,
-          remainingTuition:full?0:843,invoiceCredits:[]}}
-    }}))
+          remainingTuition:full?0:843,invoiceCredits:[]}}}
+      return {readCampusScholarshipFacts,verifyCampusScholarshipFacts:async(snapshot,program,coverage)=>{
+        const r=await readCampusScholarshipFacts(program,coverage)
+        return r.status==='ok'&&JSON.stringify({waivers:r.waivers,coverage:r.coverage??null,waitlist:r.waitlist})===snapshot?'ok':'unavailable'}}})
     mock.module('@/lib/campus-finance-facts',()=>({readCampusFinanceFacts:async()=>{throw Error('wrong reader')}}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
@@ -92,15 +94,15 @@ test('understanding precedes the scoped official read and composition receives i
     }
     const first='منحتي بتغطي الفصل الجاي؟'
     const a=await ask(first,'p1')
-    assert.deepEqual(events,['understand','read:p1','platform']);assert.equal(calls,1);assert.equal(understanding,1)
+    assert.deepEqual(events,['understand','read:p1','read:p1','platform','read:p1']);assert.equal(calls,1);assert.equal(understanding,1)
     assert.equal(a.source,'ai');assert.match(a.answer,/منحة دراسية كاملة معتمدة/);assert.match(a.answer,/لاحقة.*نفس الطلب/);assert.doesNotMatch(a.answer,/843/)
     const b=await ask('هل تستمر منحتي للفصل القادم؟','p2')
-    assert.deepEqual(events,['understand','read:p2','platform']);assert.equal(b.source,'ai')
+    assert.deepEqual(events,['understand','read:p2','read:p2','platform','read:p2']);assert.equal(b.source,'ai')
     assert.match(b.answer,/لا توجد.*منحة دراسية كاملة/);assert.match(b.answer,/843.00/);assert.match(b.answer,/ليس مبلغ فصل/)
     const next=await ask('وكم ضايل عليّ منها؟','p2',first)
-    assert.deepEqual(events,['understand','read:p2','platform']);assert.equal(next.source,'ai');assert.match(next.answer,/843.00/)
+    assert.deepEqual(events,['understand','read:p2','read:p2','platform','read:p2']);assert.equal(next.source,'ai');assert.match(next.answer,/843.00/)
     const publicAndPersonal=await ask('أي منح متوفرة عندكم ومنحتي بتغطي الفصل القادم؟','p1')
-    assert.deepEqual(events,['understand','read:p1','platform']);assert.equal(publicAndPersonal.source,'ai')
+    assert.deepEqual(events,['understand','read:p1','read:p1','platform','read:p1']);assert.equal(publicAndPersonal.source,'ai')
     assert.match(publicAndPersonal.answer,/عرض منح عام منشور/)
     assert.match(publicAndPersonal.answer,/منحة دراسية كاملة معتمدة/)
     assert.doesNotMatch(publicAndPersonal.answer,/843/)

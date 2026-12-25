@@ -31,6 +31,12 @@ export function isPrePlanHumanWaitingStatus(status: string) {
   return PRE_PLAN_HUMAN_STATUSES.includes(status)
 }
 
+/** Projection equivalent to the pre-plan listing predicate, for a row
+ * already read through the current verified owner's official admission scope. */
+export function isPrePlanHumanWaitingAdmission(app:{programId:string|null;studyModeChoice:string|null;status:string;learningWaitingRegistration:unknown}) {
+  return !!app.programId&&app.studyModeChoice===STUDENT_STUDY_MODES.HUMAN_LECTURER&&isPrePlanHumanWaitingStatus(app.status)&&app.learningWaitingRegistration===null
+}
+
 // The official student list and the Campus desk read the same owner-scoped
 // applications; no waiting row is required while the human route is prepared.
 export function readPrePlanHumanAdmissions(tx: Prisma.TransactionClient, userId: string) {

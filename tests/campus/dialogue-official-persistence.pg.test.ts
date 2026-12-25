@@ -646,7 +646,7 @@ needed('Stage 7 account.context & transcript focus slicing + stale scope rejecti
   expect(await session.run(stage7Student, () => verifyBoundAcademicRecordRead(p1Scope, 'http://localhost', JSON.stringify(trStatus.facts), 'status'))).toBe('ok')
   expect(await session.run(singleStudent, () => verifyBoundAcademicRecordRead(p1Scope, 'http://localhost', JSON.stringify(trStatus.facts), 'status'))).toBe('denied')
   const originalEnrollment = await db.enrollment.findUniqueOrThrow({
-    where: { id: stage7EnrollmentId }, select: { status: true, finalScore: true },
+    where: { id: stage7EnrollmentId }, select: { status: true, finalScore: true, studyMode: true },
   })
   try {
     await db.enrollment.update({ where: { id: stage7EnrollmentId }, data: { status: 'COMPLETED', finalScore: 87 } })
@@ -656,6 +656,14 @@ needed('Stage 7 account.context & transcript focus slicing + stale scope rejecti
     expect(await session.run(stage7Student, () => verifyBoundAcademicRecordRead(p1Scope, 'http://localhost', JSON.stringify(historical.facts), 'grade'))).toBe('ok')
     await db.enrollment.update({ where: { id: stage7EnrollmentId }, data: { finalScore: 91 } })
     expect(await session.run(stage7Student, () => verifyBoundAcademicRecordRead(p1Scope, 'http://localhost', JSON.stringify(historical.facts), 'grade'))).toBe('changed')
+    await db.enrollment.update({ where: { id: stage7EnrollmentId }, data: { status: 'WAITING_HUMAN_COHORT', studyMode: 'HUMAN_LECTURER' } })
+    const waitingNow = await session.run(stage7Student, () => readBoundCampusAccount(p1Scope, ctx, 'waiting_duration'))
+    expect(waitingNow[0].value).toContain('لم يبدأ التسجيل الدراسي')
+    expect(waitingNow[0].value).toContain('لا تُحتسب فترة الانتظار')
+    expect(await session.run(stage7Student, () => verifyCampusAccountScope(p1Scope, waitingNow.map(f=>f.value), 'waiting_duration'))).toBe('allowed')
+    expect(await session.run(stage7Student, () => verifyCampusAccountScope(scope, programs.map(f=>f.value), 'programs'))).toBe('allowed')
+    await db.enrollment.update({ where: { id: stage7EnrollmentId }, data: { status: originalEnrollment.status, studyMode: originalEnrollment.studyMode } })
+    expect(await session.run(stage7Student, () => verifyCampusAccountScope(p1Scope, waitingNow.map(f=>f.value), 'waiting_duration'))).toBe('unavailable')
   } finally {
     await db.enrollment.update({ where: { id: stage7EnrollmentId }, data: originalEnrollment })
   }

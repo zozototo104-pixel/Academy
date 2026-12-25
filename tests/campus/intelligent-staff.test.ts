@@ -1146,22 +1146,28 @@ test('study denial boundaries, scholarship offer separation, supervision and lec
         binding:{actorId:'student-qa',role:'STUDENT',publicProgramIds:['p'],
           enrolled:[{programId:'p',enrollmentId:'e-p'}],admissions:[{programId:'p',admissionId:'a-p'}],certificates:[]},
         minimalBinding:true}}}))
-    mock.module('@/lib/campus-scholarship-facts',()=>({readCampusScholarshipFacts:async()=>{
+    mock.module('@/lib/campus-scholarship-facts',()=>{const readCampusScholarshipFacts=async()=>{
       scholarshipReads++
       return {status:'ok',scope:'account',truncated:false,waivers:[],
-        waitlist:{state:'verified',entries:[]}}}}))
-    mock.module('@/lib/campus-supervision-facts',()=>({readCampusSupervisionFacts:async()=>{
+        waitlist:{state:'verified',entries:[]}}}
+      return {readCampusScholarshipFacts,verifyCampusScholarshipFacts:async snapshot=>
+        (async()=>{const r=await readCampusScholarshipFacts();return JSON.stringify({waivers:r.waivers,coverage:r.coverage??null,waitlist:r.waitlist})===snapshot?'ok':'unavailable'})()?'ok':'unavailable'}})
+    mock.module('@/lib/campus-supervision-facts',()=>{const readCampusSupervisionFacts=async()=>{
       supervisionReads++
       return {status:'ok',scope:'program',truncated:false,supervision:[{
         programTitle:'برنامج SECRET-PROG',scopeState:'verified',mode:'HUMAN',
         supervisor:{state:'verified',name:'مشرف SECRET-NAME',messages:3},
-        visibleResearchMessages:2}]}}}))
-    mock.module('@/lib/campus-lecture-facts',()=>({readCampusLectureFacts:async()=>{
+        visibleResearchMessages:2}]}}
+      return {readCampusSupervisionFacts,verifyCampusSupervisionFacts:async snapshot=>
+        JSON.stringify((await readCampusSupervisionFacts()).supervision)===snapshot?'ok':'unavailable'}})
+    mock.module('@/lib/campus-lecture-facts',()=>{const readCampusLectureFacts=async()=>{
       lectureReads++
       return {status:'ok',scope:'program',truncated:false,sessions:[{
         programTitle:'برنامج SECRET-PROG',title:'محاضرة SECRET-TITLE',
         lecturerName:'محاضر SECRET-LEC',startsAt:'2026-12-22T10:00:00.000Z',
-        endsAt:'2026-12-22T11:00:00.000Z',status:'LIVE'}]}}}))
+        endsAt:'2026-12-22T11:00:00.000Z',status:'LIVE'}]}}
+      return {readCampusLectureFacts,verifyCampusLectureFacts:async snapshot=>
+        JSON.stringify((await readCampusLectureFacts()).sessions)===snapshot?'ok':'unavailable'}})
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',
       buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
@@ -1206,12 +1212,12 @@ test('study denial boundaries, scholarship offer separation, supervision and lec
     out=await ask({desk:'finance-scholarships',programId:'p',question:'شو صار بإعفائي؟'})
     assert.match(out.json.answer,/لا يظهر لك طلب إعفاء/)
     assert.doesNotMatch(out.json.answer,/منحة دراسة تجريبية/)
-    assert.equal(scholarshipReads,1)
+    assert.equal(scholarshipReads,3)
     out=await ask({desk:'finance-scholarships',programId:'p',
       question:'شو المنح المفتوحة وشو صار بإعفائي؟'})
     assert.match(out.json.answer,/منحة دراسة تجريبية/)
     assert.match(out.json.answer,/لا يظهر لك طلب إعفاء/)
-    assert.equal(scholarshipReads,2)
+    assert.equal(scholarshipReads,6)
     // Supervisor notes read after the plan from the session source; the
     // old adapter line is replaced and names/counts stay behind tokens.
     replyDesk='advisor'; replyIntent='contact'
@@ -1221,7 +1227,7 @@ test('study denial boundaries, scholarship offer separation, supervision and lec
     assert.match(out.json.answer,/SECRET-NAME/)
     assert.match(out.json.answer,/3/)
     assert.doesNotMatch(out.json.answer,/اسم قديم/)
-    assert.equal(supervisionReads,1)
+    assert.equal(supervisionReads,3)
     assert.doesNotMatch(sent.join('\\n'),/SECRET-NAME|SECRET-PROG/)
     // Lecture schedule likewise; LIVE is a record state only.
     replyDesk='lecturer'; replyIntent='lecture'
@@ -1232,7 +1238,7 @@ test('study denial boundaries, scholarship offer separation, supervision and lec
     assert.match(out.json.answer,/جارية/)
     assert.match(out.json.answer,/ليس إذن دخول/)
     assert.doesNotMatch(out.json.answer,/محاضرة قديمة/)
-    assert.equal(lectureReads,1)
+    assert.equal(lectureReads,3)
     assert.doesNotMatch(sent.join('\\n'),/SECRET-TITLE|SECRET-LEC/)
     // Converter states stay separate; unavailable is never empty/zero.
     const supPlan={tools:[{name:'supervisor.notes'}],excluded:[]}
@@ -1311,14 +1317,16 @@ test('meeting schedule keeps personal invites and advisor appointments separate 
         binding:{actorId:'student-qa',role:'STUDENT',publicProgramIds:[],
           enrolled:[{programId:'p',enrollmentId:'e-p'},{programId:'other-program',enrollmentId:'e-other'}],
           admissions:[{programId:'p',admissionId:'a-p'}],certificates:[]},minimalBinding:true}}}))
-    mock.module('@/lib/campus-meeting-facts',()=>({readCampusMeetingFacts:async(programId,kind)=>{
+    mock.module('@/lib/campus-meeting-facts',()=>{const readCampusMeetingFacts=async(programId,kind)=>{
       kinds.push(kind)
       const personal={meetings:[{title:'لقاء SECRET-INVITE',startsAt:'2026-12-22T10:00:00.000Z',
         endsAt:'2026-12-22T11:00:00.000Z',state:'SCHEDULED'}],truncated:false}
       const advisor={appointments:[{programTitle:'برنامج SECRET-PROG',
         startsAt:'2026-12-23T10:00:00.000Z',state:'requested'}],truncated:false}
       return {status:'ok',
-        ...(kind!=='advisor'?{personal}:{}),...(kind!=='personal'?{advisor}:{})}}}))
+        ...(kind!=='advisor'?{personal}:{}),...(kind!=='personal'?{advisor}:{})}}
+      return {readCampusMeetingFacts,verifyCampusMeetingFacts:async(snapshot,programId,kind)=>
+        (async()=>{const r=await readCampusMeetingFacts(programId,kind);return JSON.stringify({personal:r.personal?.meetings??null,advisor:r.advisor?.appointments??null})===snapshot?'ok':'unavailable'})()?'ok':'unavailable'}})
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>'',
       buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
@@ -1349,20 +1357,20 @@ test('meeting schedule keeps personal invites and advisor appointments separate 
     let out=await ask('شو دعواتي الشخصية؟')
     assert.match(out.json.answer,/SECRET-INVITE/)
     assert.doesNotMatch(out.json.answer,/SECRET-PROG|لقاء قديم/)
-    assert.deepEqual(kinds,['personal'])
+    assert.deepEqual(kinds,['personal','personal','personal'])
     // Explicit advisor appointment: kind=advisor only; a requested slot
     // is never presented as approved.
     out=await ask('متى موعدي مع المشرف؟')
     assert.match(out.json.answer,/SECRET-PROG/)
     assert.match(out.json.answer,/ليس موعدًا معتمدًا/)
     assert.doesNotMatch(out.json.answer,/SECRET-INVITE/)
-    assert.deepEqual(kinds,['personal','advisor'])
+    assert.deepEqual(kinds,['personal','personal','personal','advisor','advisor','advisor'])
     // Compound: each clause reads only its own section, kept separate
     // (no single 'all' read mixing personal invites and advisor slots).
     out=await ask('شو دعواتي الشخصية ومتى موعدي مع المشرف؟')
     assert.match(out.json.answer,/SECRET-INVITE/)
     assert.match(out.json.answer,/SECRET-PROG/)
-    assert.deepEqual(kinds,['personal','advisor','personal','advisor'])
+    assert.deepEqual(kinds,['personal','personal','personal','advisor','advisor','advisor','personal','advisor','personal','advisor','personal','advisor'])
     assert.doesNotMatch(sent.join('\\n'),/SECRET-INVITE|SECRET-PROG/)
     // Converter states: unavailable is never empty, empty sections are
     // explicit, truncation never denies what is not shown.
@@ -1402,7 +1410,9 @@ test('thesis status wires the official stage after the plan and account context 
       reply:{desk:'research',intent:'research',actions:[],answer:
         'بحث التخرج في برنامج قديم · لم يظهر تسليم مرتبط بهذا التسجيل.\\n'+
         'دليل خدمة البحث العام: راجع شروط التسليم في مكتب البحث.'}})}))
-    mock.module('@/lib/campus-thesis-facts',()=>({readCampusThesisFacts:async()=>read}))
+    mock.module('@/lib/campus-thesis-facts',()=>{const readCampusThesisFacts=async()=>read
+      return {readCampusThesisFacts,verifyCampusThesisFacts:async snapshot=>
+        JSON.stringify((await readCampusThesisFacts()).research)===snapshot?'ok':'unavailable'}})
     const sessionUser={id:'student-qa',role:'STUDENT',status:'ACTIVE',email:'student@example.test',emailVerifiedAt:new Date()}
     mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>sessionUser,getCurrentUser:async()=>sessionUser}))
     mock.module('@/lib/campus-access',()=>({accessUser:async()=>sessionUser,libraryAllowedForUser:async()=>true}))
@@ -1834,20 +1844,26 @@ test('same question differentiates admin student supervisor visitor guest gradua
         ? {status:'ok',role:'STUDENT',scope:'account',reviews:studentReviews,
             truncated:{reopenAppeals:false,extensionRequests:false}}
         : {status:'not_accessible'}}))
-    mock.module('@/lib/campus-meeting-facts',()=>({readCampusMeetingFacts:async()=>current.key==='visitor'
+    mock.module('@/lib/campus-meeting-facts',()=>{const readCampusMeetingFacts=async()=>current.key==='visitor'
       ? {status:'ok',personal:{meetings:[{title:'علامة الزائر المسجل وحده',
           startsAt:'2027-01-02T10:00:00.000Z',endsAt:'2027-01-02T11:00:00.000Z',state:'SCHEDULED'}],
           truncated:false},advisor:null}
-      : {status:'not_accessible'}}))
-    mock.module('@/lib/campus-certificate-facts',()=>({readCampusCertificateFacts:async()=>current.key==='graduate'
+      : {status:'not_accessible'}
+      return {readCampusMeetingFacts,verifyCampusMeetingFacts:async snapshot=>
+        (async()=>{const r=await readCampusMeetingFacts();return JSON.stringify({personal:r.personal?.meetings??null,advisor:r.advisor?.appointments??null})===snapshot?'ok':'unavailable'})()?'ok':'unavailable'}})
+    mock.module('@/lib/campus-certificate-facts',()=>{const readCampusCertificateFacts=async()=>current.key==='graduate'
       ? {status:'ok',truncated:false,certificates:[{type:'PROGRAM_COMPLETION',
           programTitle:'برنامج الخريج المميز',status:'AVAILABLE',issuedAt:'2026-12-01T00:00:00.000Z'}]}
-      : {status:'not_accessible'}}))
-    mock.module('@/lib/campus-admission-facts',()=>({readCampusAdmissionFacts:async()=>current.key==='waiting'
+      : {status:'not_accessible'}
+      return {readCampusCertificateFacts,verifyCampusCertificateFacts:async snapshot=>
+        JSON.stringify((await readCampusCertificateFacts()).certificates)===snapshot?'ok':'unavailable'}})
+    mock.module('@/lib/campus-admission-facts',()=>{const readCampusAdmissionFacts=async()=>current.key==='waiting'
       ? {status:'ok',truncated:false,applications:[{programTitle:'برنامج المنتظر المميز',
           status:'AWAITING_TUITION',studyMode:'HUMAN_LECTURER',
           documents:{state:'VERIFIED',missing:[],replacements:[]}}]}
-      : {status:'not_accessible'}}))
+      : {status:'not_accessible'}
+      return {readCampusAdmissionFacts,verifyCampusAdmissionFacts:async snapshot=>
+        JSON.stringify((await readCampusAdmissionFacts()).applications)===snapshot?'ok':'unavailable'}})
     // In the server-first pilot today's question reads the official
     // agenda, rather than relying on the planner's unrelated account tool.
     mock.module('@/app/api/campus/today/route',()=>({GET:async()=>current.key==='suspended'?new Response(null,{status:403}):Response.json({

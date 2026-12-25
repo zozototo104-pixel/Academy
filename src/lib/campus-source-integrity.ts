@@ -32,3 +32,55 @@ export function campusVerifierGuard(
     return { outcome: 'unavailable', reason: messages.unavailable }
   }
 }
+
+export type CampusExactSnapshotFact = CampusSnapshotFact & {
+  ref?: string
+  sensitivity?: string
+  tool?: { name?: string }
+}
+
+/** Exact signature for one already-authorized read. Unlike
+ * campusFactsSignature, this keeps `empty` (and every other outcome) so a
+ * "no record" result is guarded exactly like an answer. */
+export function campusExactFactsSignature(facts: readonly CampusExactSnapshotFact[]): string {
+  return JSON.stringify(facts.map(f => [
+    f.type,
+    f.source,
+    f.value,
+    f.outcome ?? 'answer',
+    f.tool?.name ?? null,
+    f.ref ?? null,
+    f.sensitivity ?? null,
+  ]))
+}
+
+/**
+ * Re-read the same authorized operation and compare its exact fact snapshot.
+ * A missing snapshot/verifier is fail-closed (`unavailable`), never `ok`.
+ * The caller owns binding the re-read to the original parameters and scope;
+ * this helper deliberately accepts no new parameters of its own.
+ */
+export function campusExactRereadGuard(
+  snapshot: readonly CampusExactSnapshotFact[] | undefined,
+  reread: (() => Promise<readonly CampusExactSnapshotFact[]>) | undefined,
+  messages: { denied: string; changed: string; unavailable: string },
+): CampusSourceGuard {
+  return async (): Promise<CampusSourceBlock | undefined> => {
+    if (!snapshot?.length || !reread) {
+      return { outcome: 'unavailable', reason: messages.unavailable }
+    }
+    let fresh: readonly CampusExactSnapshotFact[]
+    try {
+      fresh = await reread()
+    } catch {
+      return { outcome: 'unavailable', reason: messages.unavailable }
+    }
+    if (!Array.isArray(fresh) || !fresh.length) return { outcome: 'unavailable', reason: messages.unavailable }
+    if (campusExactFactsSignature(fresh) === campusExactFactsSignature(snapshot)) return undefined
+    if (fresh.some(f => f.outcome === 'denied')) {
+      return { outcome: 'denied', reason: messages.denied }
+    }
+    if (fresh.some(f => f.outcome === 'unavailable')) return { outcome: 'unavailable', reason: messages.unavailable }
+    return { outcome: 'unavailable', reason: messages.changed }
+  }
+}

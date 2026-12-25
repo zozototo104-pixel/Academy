@@ -147,7 +147,7 @@ test('talk route order is session, AI understanding of original text, authorized
       'ما تعرض المطلوب مني هلا؟ شو المطلوب مني هلا؟',
     ]) {
       const body = await ask('finance-scholarships', question)
-      assert.equal(events.filter(event=>event==='reader').length, 1, question+' reader once: '+events)
+      assert.equal(events.filter(event=>event==='reader').length, 3, question+' initial read plus two guard rereads: '+events)
       assert.deepEqual(body.parts.map(part=>part.outcome), ['answer'], question+' positional duplicate: '+JSON.stringify(body.parts))
     }
     currentQuestion = 'شو المطلوب مني وقت سقوط المزود؟'
@@ -251,7 +251,7 @@ test('rebuild failure or segmentation change never executes the raw plan, and sa
     mode = 'normal'
     const normal = await ask('شو علي اليوم، بلا فاتورة')
     assert.equal(normal.outcome,'answer',JSON.stringify(normal))
-    assert.deepEqual([todayReads,financeReads,compose,understanding],[1,0,1,1])
+    assert.deepEqual([todayReads,financeReads,compose,understanding],[3,0,1,1])
     // Mutants: rebuild undefined or next.work mutated must clarify
     // inseparably with zero extra reader/compose calls.
     for (const mutant of ['fail','change']) {
@@ -391,7 +391,7 @@ test('malformed desk profile fails closed before any read and final operations m
     mutant = 'none'
     const normal = await ask('شو علي اليوم؟')
     assert.equal(normal.outcome,'answer',JSON.stringify(normal))
-    assert.deepEqual([understanding,supervisorReads,bindingReads,todayReads,financeReads,compose],[1,0,1,1,0,1])
+    assert.deepEqual([understanding,supervisorReads,bindingReads,todayReads,financeReads,compose],[1,0,1,3,0,1])
   `])
   if (child.exitCode !== 0) throw new Error(child.stderr.toString() + child.stdout.toString())
 })

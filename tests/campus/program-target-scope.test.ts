@@ -68,7 +68,7 @@ test('a private record uses only its explicitly named bound programme, and publi
     reads=0;calls=0
     const named=await ask('كم قيمة فاتورتي في إدارة المشاريع؟')
     assert.equal(named.source,'ai');assert.match(named.answer,/456\.00/);assert.doesNotMatch(named.answer,/123/)
-    assert.equal(reads,1);assert.equal(calls,1)
+    assert.equal(reads,3);assert.equal(calls,1)
     const bothNamed=await ask('كم فاتورتي في القيادة الإدارية وكم فاتورتي في إدارة المشاريع؟')
     assert.deepEqual(bothNamed.parts.map(part=>part.outcome),['answer','answer'])
     assert.match(bothNamed.parts[0].answer,/123\.00/);assert.doesNotMatch(bothNamed.parts[0].answer,/456/)
@@ -85,7 +85,7 @@ test('a private record uses only its explicitly named bound programme, and publi
     reads=0;calls=0
     const notSelected=await ask('كم فاتورتي في إدارة المشاريع؟',null)
     assert.equal(notSelected.source,'ai');assert.match(notSelected.answer,/456\.00/)
-    assert.doesNotMatch(notSelected.answer,/123/);assert.equal(reads,1);assert.equal(calls,1)
+    assert.doesNotMatch(notSelected.answer,/123/);assert.equal(reads,3);assert.equal(calls,1)
     const matched=await ask('كم قيمة فاتورتي في إدارة المشاريع؟','p2')
     assert.equal(matched.source,'ai');assert.match(matched.answer,/456\.00/);assert.doesNotMatch(matched.answer,/123/)
     const selected=await ask('كم فاتورتي في البرنامج الحالي؟','p2')

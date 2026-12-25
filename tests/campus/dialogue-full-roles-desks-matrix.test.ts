@@ -343,12 +343,14 @@ mock.module('@/lib/campus-minimal-binding', () => ({ readCampusMinimalBinding: a
 mock.module('@/lib/campus-finance-facts', () => ({
   readCampusFinanceFacts: async () => ({ status: 'ok', scope: 'program', truncated: false, invoices: [] }),
 }))
-mock.module('@/lib/campus-admission-facts', () => ({
-  readCampusAdmissionFacts: async () => ({
+mock.module('@/lib/campus-admission-facts', () => {
+  const readCampusAdmissionFacts = async () => ({
     status: 'ok', scope: 'program', truncated: false,
     applications: [{ programId: 'p-b', programTitle: 'التدريب والقيادة', status: 'WAITLIST', studyMode: 'HUMAN_LECTURER', documents: { state: 'NOT_APPLICABLE' } }],
-  }),
-}))
+  })
+  return { readCampusAdmissionFacts,
+    verifyCampusAdmissionFacts: async snapshot => JSON.stringify((await readCampusAdmissionFacts()).applications)===snapshot ? 'ok' : 'unavailable' }
+})
 mock.module('@/lib/platform-agent', () => ({ buildCampusPublicKnowledge: async () => '', buildPlatformAgentSystem: () => 'نظام' }))
 mock.module('@/lib/text-ai', () => ({
   textAiComplete: async opts => {

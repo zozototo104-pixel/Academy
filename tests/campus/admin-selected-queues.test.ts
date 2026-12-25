@@ -45,7 +45,7 @@ test('new admin model group reaches only exact official fields, zero access from
   const child=Bun.spawnSync([process.execPath,'-e',String.raw`
     import assert from 'node:assert/strict'
     import {mock} from 'bun:test'
-    let actor={id:'admin-fixture',role:'ADMIN',status:'ACTIVE',email:'fixture@example.invalid'},field='managementQueue',calls=[]
+    let actor={id:'admin-fixture',role:'ADMIN',status:'ACTIVE',email:'fixture@example.invalid'},field='managementQueue',calls=[],baseCount=71,changeDuringPhrasing=false
     mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request,after:()=>{}}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:false,faq:[],instructions:''}),countCampus:async()=>null}))
@@ -56,19 +56,20 @@ test('new admin model group reaches only exact official fields, zero access from
       return {context:{role:actor.role,name:'Private fixture',admin:true,programs:[],cards:[]},binding:{role:actor.role,actorId:actor.id,publicProgramIds:[],enrolled:[],admissions:[]},minimalBinding:true}
     }}))
     mock.module('@/lib/campus-admin-facts',()=>({readCampusAdminFields:async(fields,scope)=>{
-      assert.equal(scope.actorId,actor.id);assert.equal(scope.kind,'account');calls.push(fields);return {status:'ok',counts:Object.fromEntries(fields.map((f,i)=>[f,71+i]))}
+      assert.equal(scope.actorId,actor.id);assert.equal(scope.kind,'account');calls.push(fields);return {status:'ok',counts:Object.fromEntries(fields.map((f,i)=>[f,baseCount+i]))}
     },readCampusAdminFacts:async()=>{throw Error('all admin fields not permitted')}}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
       if(opts.system.includes('عقل فهم واحد'))return JSON.stringify({mode:'tools',decisions:[{index:1,polarity:'positive',owner:'self',service:'admin.transactions',scope:'account',field}]})
-      const payload=opts.history[0].text;assert.doesNotMatch(payload.replace(/\[\[\/?C[A-Za-z0-9]+:\d+\]\]/g,''),/Private fixture|fixture@example.invalid|71|72|73/)
+      if(changeDuringPhrasing)baseCount=88;const payload=opts.history[0].text;assert.doesNotMatch(payload.replace(/\[\[\/?C[A-Za-z0-9]+:\d+\]\]/g,''),/Private fixture|fixture@example.invalid|71|72|73/)
       const frames=[...payload.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
       return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),text:'بحسب السجل '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join(' و')}))})
     }}))
     const {POST}=await import('./src/app/api/campus/talk/route')
     const ask=async question=>await (await POST(new Request('https://qa.invalid/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'reception',question})}))).json()
-    const first=await ask('شو الوضع اللي مفروض نتابعه؟');assert.equal(first.outcome,'answer');assert.deepEqual(calls,[['openCampusTickets','activeDirectorBookings','pendingDirectorRecommendations']]);assert.match(first.answer,/71/);assert.match(first.answer,/72/);assert.match(first.answer,/73/)
-    field='appealCompletedToday';await ask('شو أنجزنا من المراجعات؟');assert.deepEqual(calls[1],['extensionRequestsDecidedToday','reopenAppealsDecidedToday','unitGradeReviewsCompletedToday','finalGradeReviewsCompletedToday','installmentAppealsDecidedToday'])
-    actor={...actor,role:'STUDENT',emailVerifiedAt:new Date()};const blocked=await ask('أعطني طوابير الإدارة');assert.equal(blocked.outcome,'unavailable');assert.equal(calls.length,2);assert.doesNotMatch(blocked.answer,/71|72|73/)
+    const first=await ask('شو الوضع اللي مفروض نتابعه؟');assert.equal(first.outcome,'answer');assert.deepEqual(calls,Array(3).fill(['openCampusTickets','activeDirectorBookings','pendingDirectorRecommendations']));assert.match(first.answer,/71/);assert.match(first.answer,/72/);assert.match(first.answer,/73/)
+    field='appealCompletedToday';await ask('شو أنجزنا من المراجعات؟');assert.deepEqual(calls[3],['extensionRequestsDecidedToday','reopenAppealsDecidedToday','unitGradeReviewsCompletedToday','finalGradeReviewsCompletedToday','installmentAppealsDecidedToday'])
+    field='unpaidInvoices';changeDuringPhrasing=true;const changed=await ask('كم فاتورة لم تُدفع؟');assert.equal(changed.outcome,'unavailable');assert.doesNotMatch(changed.answer,/71|88/);assert.deepEqual(calls.slice(6),Array(3).fill(['unpaidInvoices']));changeDuringPhrasing=false
+    actor={...actor,role:'STUDENT',emailVerifiedAt:new Date()};const blocked=await ask('أعطني طوابير الإدارة');assert.equal(blocked.outcome,'unavailable');assert.equal(calls.length,9);assert.doesNotMatch(blocked.answer,/71|72|73/)
   `],{cwd:process.cwd(),stderr:'pipe'})
   if(child.exitCode)throw Error(child.stderr.toString())
   expect(child.exitCode).toBe(0)
