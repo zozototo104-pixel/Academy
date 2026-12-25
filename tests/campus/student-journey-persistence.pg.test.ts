@@ -9,7 +9,9 @@ const isLoopbackDb = parsed?.protocol === 'postgresql:' && parsed.hostname === '
   parsed.port === '5432' && !parsed.search && !parsed.hash &&
   ['flexible_ci', 'academy_audit_browser', 'academy_campus_student_journey'].includes(dbName)
 
-const pgRequired = process.env.CI === 'true' || process.env.CAMPUS_STUDENT_JOURNEY_PG_REQUIRED === '1'
+// The generic CI/unit suite does not provision PostgreSQL. The dedicated
+// disposable-database job explicitly requires this suite and checks 3/3 passes.
+const pgRequired = process.env.CAMPUS_STUDENT_JOURNEY_PG_REQUIRED === '1'
 if (pgRequired && !isLoopbackDb) {
   throw new Error('Campus student journey PostgreSQL tests require a disposable loopback PostgreSQL database and must not skip in CI')
 }
