@@ -6,7 +6,13 @@ export const CAMPUS_REPLY_OUTCOMES = [
   'answer', 'clarify', 'denied', 'empty', 'unavailable', 'confirmation_required',
 ] as const
 export type CampusReplyOutcome = typeof CAMPUS_REPLY_OUTCOMES[number]
-export type CampusReplyPart = { outcome: CampusReplyOutcome; answer: string; index?:number; recordFallback?:true; actions?:{href:string;label:string}[] }
+export const CAMPUS_SAFE_FAILURE_REASONS = [
+  'understanding_timeout', 'understanding_invalid', 'understanding_unavailable',
+  'source_unavailable', 'composition_timeout', 'composition_rejected',
+  'scope_changed', 'temporarily_unavailable',
+] as const
+export type CampusSafeFailureReason = typeof CAMPUS_SAFE_FAILURE_REASONS[number]
+export type CampusReplyPart = { outcome: CampusReplyOutcome; answer: string; index?:number; recordFallback?:true; reason?:CampusSafeFailureReason; actions?:{href:string;label:string}[] }
 // The maximum number of authorized reads in one plan is also the upper
 // bound of independently reported parts, not a separate browser limit.
 export const CAMPUS_REPLY_PARTS_LIMIT = 12
@@ -27,7 +33,8 @@ export function isCampusInternalReplyAction(action: unknown): action is {href:st
 
 export function campusReplyParts(parts: unknown): CampusReplyPart[] {
   if (!Array.isArray(parts) || parts.length < 1 || (parts.length===1&&!Number.isInteger(parts[0]?.index)) || parts.length > CAMPUS_REPLY_PARTS_LIMIT) return []
-  return parts.every(p => p && typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).every(k=>['outcome','answer','index','recordFallback','actions'].includes(k))&&
+  return parts.every(p => p && typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).every(k=>['outcome','answer','index','recordFallback','reason','actions'].includes(k))&&
+    (p.reason===undefined||(CAMPUS_SAFE_FAILURE_REASONS as readonly unknown[]).includes(p.reason))&&
     typeof p.answer === 'string' && !!p.answer.trim() && isCampusReplyOutcome(p.outcome)&&
     (p.recordFallback===undefined||p.recordFallback===true)&&
     (p.actions===undefined||Array.isArray(p.actions)&&p.actions.length<=8&&p.actions.every(isCampusInternalReplyAction))) ? parts as CampusReplyPart[] : []

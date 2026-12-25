@@ -21,7 +21,7 @@ import {
   extractExplicitCertificateReferences,
   extractExplicitInvoiceReferences,
 } from './campus-explicit-references'
-import { CAMPUS_REPLY_PARTS_LIMIT, type CampusReplyOutcome, type CampusReplyPart } from './campus-dialogue-contract'
+import { CAMPUS_REPLY_PARTS_LIMIT, type CampusReplyOutcome, type CampusReplyPart, type CampusSafeFailureReason } from './campus-dialogue-contract'
 import { projectCampusLanguage } from './campus-semantic-language'
 import { CAMPUS_STAFF_DATA_MAP, staffCardAllowsCandidate, staffReferralFact } from './campus-staff-data-map'
 import {campusAdminFields} from './campus-admin-fields'
@@ -3145,7 +3145,7 @@ export async function composeCampusVerifiedClauses(
   query:Question,clauses:readonly CampusVerifiedClause[],options:{
     askerRole:string|null;privateValues:readonly string[];deadlineMs:number
   }
-):Promise<{source:'ai'|'records';parts:CampusReplyPart[];answer:string;outcome:CampusReplyOutcome;failureReason?:CampusReplyFailure;displayedExamRefsByClause?:Record<number,string[]>}>{
+):Promise<{source:'ai'|'records';parts:CampusReplyPart[];answer:string;outcome:CampusReplyOutcome;reason?:CampusSafeFailureReason;failureReason?:CampusReplyFailure;displayedExamRefsByClause?:Record<number,string[]>}>{
   const ordered=[...clauses].sort((a,b)=>a.index-b.index)
   if(ordered.length<1||ordered.length>CAMPUS_REPLY_PARTS_LIMIT||
     new Set(ordered.map(c=>c.index)).size!==ordered.length||
@@ -3179,7 +3179,7 @@ export async function composeCampusVerifiedClauses(
     if(clause.outcome!=='answer'||!clause.facts.length&&!alternatives.length){
       const outcome=clause.outcome==='answer'?'unavailable':clause.outcome
       const messages=clause.facts.filter(f=>f.outcome===outcome && !!f.value.trim()).map(f=>f.value.trim())
-      parts.set(clause.index,{index:clause.index,outcome,answer:messages.join('؛ ')||absent[outcome],
+      parts.set(clause.index,{index:clause.index,outcome,...(outcome==='unavailable'?{reason:'source_unavailable' as const}:{}),answer:messages.join('؛ ')||absent[outcome],
         ...(outcome==='confirmation_required'?{actions:[...clause.actions]}:{})})
       continue
     }
@@ -3231,7 +3231,7 @@ export async function composeCampusVerifiedClauses(
     if(boundTokens.length)boundTokensByClause.set(clause.index,boundTokens)
     if(groups.size)alternativesByClause.set(clause.index,groups)
     if(!masked.length){
-      parts.set(clause.index,{index:clause.index,outcome:'unavailable',answer:absent.unavailable})
+      parts.set(clause.index,{index:clause.index,outcome:'unavailable',reason:'source_unavailable',answer:absent.unavailable})
       continue
     }
     // Haris's decision: composition receives the asker's clause exactly
@@ -3316,7 +3316,7 @@ export async function composeCampusVerifiedClauses(
         parts.set(part.index,{index:part.index,outcome:'clarify',answer:absent.clarify,actions:[]})
       }else parts.set(part.index,part.outcome==='answer'
         ? {index:part.index,outcome:'answer',answer:[part.maskedText.replace(/\{\{F\d+\}\}/g,token=>values.get(token)!),...clause.facts.filter(f=>f.outcome&&f.outcome!=='answer').map(f=>f.value)].join('؛ '),actions:[...clause.actions,...(selected?.actions??[])]}
-        : {index:part.index,outcome:'unavailable',recordFallback:true,answer:[formulationFailure,'المعلومات التالية من السجل الرسمي، وليست جوابًا مصاغًا بالذكاء:',...clause.facts.filter(f=>!!f.value.trim()).map(f=>f.value),...(groups?.size?[absent.clarify]:[])].join('\n'),actions:[...clause.actions]})
+        : {index:part.index,outcome:'unavailable',recordFallback:true,reason:failureReason==='provider_timeout'||failureReason==='campus_deadline'?'composition_timeout':'composition_rejected',answer:[formulationFailure,'المعلومات التالية من السجل الرسمي، وليست جوابًا مصاغًا بالذكاء:',...clause.facts.filter(f=>!!f.value.trim()).map(f=>f.value),...(groups?.size?[absent.clarify]:[])].join('\n'),actions:[...clause.actions]})
       if(part.outcome!=='answer')failureReason??='token_rejected'
     }
     if(failureReason)logCampusReplyFailure(failureReason)
@@ -3327,7 +3327,8 @@ export async function composeCampusVerifiedClauses(
   const outcome:CampusReplyOutcome=source==='ai'?'answer':result.some(p=>p.outcome==='unavailable')?'unavailable':
     result.some(p=>p.outcome==='clarify')?'clarify':result.some(p=>p.outcome==='denied')?'denied':
     result.some(p=>p.outcome==='confirmation_required')?'confirmation_required':'empty'
-  return {source,parts:result,answer:result.map(p=>p.answer).join('\n'),outcome,...(failureReason?{failureReason}:{}),...(Object.keys(displayedExamRefsByClause).length?{displayedExamRefsByClause}:{})}
+  const reason=result.find(p=>p.outcome==='unavailable'&&p.reason)?.reason
+  return {source,parts:result,answer:result.map(p=>p.answer).join('\n'),outcome,...(reason?{reason}:{}),...(failureReason?{failureReason}:{}),...(Object.keys(displayedExamRefsByClause).length?{displayedExamRefsByClause}:{})}
 }
 
 // Back-compat name: same single-owner composer, no appended explanation.

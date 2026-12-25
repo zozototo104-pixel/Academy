@@ -137,7 +137,7 @@ export async function POST(request: NextRequest) {
       // button; returning the current reception desk hides it.
       return NextResponse.json({desk:publicAccessCondition&&publicAccessReply?publicAccessReply.desk:query.desk,
         intent:publicAccessCondition&&publicAccessReply?publicAccessReply.intent??'unknown':'unknown',
-        source:'records',outcome:'unavailable',
+        source:'records',outcome:'unavailable',reason:sharedUnderstanding?.failureReason??'understanding_unavailable',
         answer:'تعذّر فهم سؤالك بالذكاء الآن، فلم أقرأ أي سجل. أعد المحاولة بعد قليل.',
         ...(publicAccessCondition?{publicAccessCondition,actions:[{label:'البرامج والتقديم',href:'/apply'}]}:{actions:[]})},{headers})
     }
@@ -1718,12 +1718,16 @@ export async function POST(request: NextRequest) {
       if(beforeDelivery!=='allowed'&&beforeComposition==='allowed'||libraryAfter.size||sourceAfter.size){
         const parts=composed.parts.map(part=>{
           const failure=libraryAfter.get(part.index!)??sourceAfter.get(part.index!)
-          const outcome=privatePositions.has(part.index!)&&beforeDelivery!=='allowed'?beforeDelivery:failure?.outcome
-          return outcome?{index:part.index,outcome,answer:failure&&outcome===failure.outcome?failure.reason:outcome==='denied'?'لم تعد صلاحية قراءة هذا السجل متاحة في الجلسة الحالية.':'تعذّر التحقق من صلاحية الجلسة الآن.',actions:[]}:part
+          const scopeChanged=privatePositions.has(part.index!)&&beforeDelivery!=='allowed'
+          const outcome=scopeChanged?beforeDelivery:failure?.outcome
+          const reason=scopeChanged?'scope_changed' as const:outcome==='unavailable'?'source_unavailable' as const:undefined
+          return outcome?{index:part.index,outcome,answer:failure&&outcome===failure.outcome?failure.reason:outcome==='denied'?'لم تعد صلاحية قراءة هذا السجل متاحة في الجلسة الحالية.':'تعذّر التحقق من صلاحية الجلسة الآن.',actions:[],...(reason?{reason}:{})}:part
         })
         const any=parts.some(part=>part.outcome==='answer')
         const outcome=any?'answer':parts.some(part=>part.outcome==='confirmation_required')?'confirmation_required':parts.some(part=>part.outcome==='unavailable')?'unavailable':parts.some(part=>part.outcome==='clarify')?'clarify':'denied'
-        composed={...composed,parts,answer:parts.map(part=>part.answer).join('\n'),source:any?composed.source:'records',outcome}
+        const reason=parts.find(part=>part.outcome==='unavailable'&&part.reason)?.reason??
+          (outcome==='denied'?parts.find(part=>part.outcome==='denied'&&part.reason)?.reason:undefined)
+        composed={...composed,parts,answer:parts.map(part=>part.answer).join('\n'),source:any?composed.source:'records',outcome,reason}
       }
       await countCampus(office,composed.source==='ai'?'ai':'records',{elapsedMs:Date.now()-startedAt,disabled:officeAiDisabled,
         failure:composed.failureReason,agendaReadFailed,retrievalFailed}).catch(()=>null)

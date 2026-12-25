@@ -102,6 +102,11 @@ test('campus endpoints ignore identity hints, isolate consecutive sessions and f
       buildCampusPublicKnowledge: async () => '', buildPlatformAgentSystem: () => '',
     }))
     mock.module('@/lib/text-ai', () => ({ textAiComplete: async opts => {
+      if (opts.system.includes('مراجعة دلالية أخيرة')) {
+        const review = JSON.parse(opts.history.at(-1).text).unverifiedDraft
+        assert.equal(review.mode, 'clarification')
+        return JSON.stringify({review:'safe_no_record',institutionalClaim:false,speechAct:'neutral_clarification'})
+      }
       if (opts.system.includes('عقل فهم واحد')) {
         understandReads++
         const input = JSON.parse(opts.history[0].text)

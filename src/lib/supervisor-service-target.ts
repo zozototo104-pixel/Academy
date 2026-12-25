@@ -1,3 +1,4 @@
+import { extractExplicitAdmissionReferences } from './campus-explicit-references'
 // Shared strict navigation contract. IDs in URLs are requests, never grants.
 export type SupervisorServiceTarget = { studentId: string; programId: string; admissionId: string }
 export const supervisorNavigationFields = { openStudentRecord: 'فتح بطاقة طالب معيّن', openStudentAppeals: 'فتح مراجعة/التماس طالب معيّن' } as const
@@ -27,14 +28,21 @@ const normalize = (text: string) => text.normalize('NFKC').replace(/[أإآٱ]/g
  * A partial name, duplicate name/programme, or conflicting references fail closed. */
 export function exactSupervisorTarget(question: string, candidates: readonly SupervisorTargetCandidate[], programId?: string): SupervisorTargetCandidate | null {
   const text = ' ' + normalize(question) + ' '
-  const explicitCodes = [...question.normalize('NFKC').matchAll(/\b(?:AACT|ADM|APP)-[A-Z0-9][A-Z0-9_-]{2,36}\b/gi)]
-    .map(m => normalize(m[0]))
-  const hits = candidates.filter(row => !programId || row.programId === programId).filter(row => {
-    const name = normalize(row.fullName), ref = normalize(row.reference)
-    const mentions=(value:string)=>text.includes(' '+value+' ')||text.includes(' و'+value+' ')
-    if (explicitCodes.length && !explicitCodes.includes(ref)) return false
-    return (name.split(' ').length >= 2 && mentions(name)) || (ref.length >= 3 && mentions(ref))
+  const scoped = candidates.filter(row => !programId || row.programId === programId)
+  const mentions = (value: string) => Boolean(value) && (text.includes(' '+value+' ') || text.includes(' و'+value+' '))
+  const names = scoped.filter(row => {
+    const name = normalize(row.fullName)
+    return name.split(' ').length >= 2 && mentions(name)
   })
+  const supplied = extractExplicitAdmissionReferences(question).map(normalize)
+  const known = candidates.map(row => normalize(row.reference)).filter(ref => ref.length >= 3 && mentions(ref))
+  const references = [...new Set([...supplied, ...known])]
+  if (references.length > 1) return null
+  const hits = references.length === 1
+    ? scoped.filter(row => normalize(row.reference) === references[0])
+    : names
   const unique = [...new Map(hits.map(row => [JSON.stringify([row.studentId,row.programId,row.admissionId]),row])).values()]
-  return unique.length === 1 ? unique[0] : null
+  if (unique.length !== 1) return null
+  if (references.length && names.length && !names.some(row => row.admissionId === unique[0].admissionId)) return null
+  return unique[0]
 }

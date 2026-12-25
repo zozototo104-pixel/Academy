@@ -20,7 +20,12 @@ test('review can redirect a no-record assertion to the existing typed tool contr
 test('no-read review stays conversational, does not recurse and does not replace ordinary tool decisions',async()=>{
   for(const output of [{mode:'conversation',reply:'أهلًا، كيف بقدر أساعدك؟'},{mode:'conversation',reply:'أنا مسؤولة القبول والتسجيل في الأكاديمية.'},{mode:'clarification',reply:'بتقصد طلبك الحالي ولا طلب سابق؟'}]){
     let calls=0
-    const result=await completeCampusDialogueTurn(async()=>{calls++;return JSON.stringify(output)},base)
+    const result=await completeCampusDialogueTurn(async opts=>{
+      calls++
+      const raw=JSON.stringify(calls===1?output:{review:'safe_no_record',institutionalClaim:false,speechAct:output.mode==='conversation'?'social':'neutral_clarification'})
+      opts.validate?.(raw)
+      return raw
+    },base)
     expect(calls).toBe(2);expect(JSON.parse(result)).toEqual(output)
   }
   let calls=0
@@ -36,4 +41,20 @@ test('review failure never returns an unverified draft; the absolute deadline is
   calls=0
   await expect(completeCampusDialogueTurn(async()=>{calls++;return '{"mode":"conversation","reply":"أهلًا!"}'},{...base,deadlineMs:Date.now()-1})).rejects.toThrow('CAMPUS_DEADLINE')
   expect(calls).toBe(1)
+})
+
+test('repeating, replacing, or ambiguously reviewing a draft cannot authorize no-record prose',async()=>{
+  const draft={mode:'conversation',reply:'كيف بقدر أساعدك؟'}
+  for (const response of [
+    draft,
+    {mode:'conversation',reply:'بدلت المسودة'},
+    {review:'safe_no_record',institutionalClaim:true,speechAct:'social'},
+    {review:'safe_no_record',institutionalClaim:false,speechAct:'neutral_clarification'},
+    {review:'safe_no_record',institutionalClaim:false,speechAct:'social',reply:'بدلت المسودة'},
+    {review:'unsafe'},
+  ]){
+    let calls=0
+    await expect(completeCampusDialogueTurn(async()=>JSON.stringify(++calls===1?draft:response),base)).rejects.toThrow('invalid shared understanding review')
+    expect(calls).toBe(2)
+  }
 })

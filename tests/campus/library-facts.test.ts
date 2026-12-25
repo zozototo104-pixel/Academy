@@ -62,6 +62,15 @@ test('campus library facts enforce active exam lock, publication flags, entitlem
             if(lockDuringRead){hasActiveExam=true;unitStartedAt=new Date()}
             if(revokeMembership)libraryPaid=false
             const prefix = args.where.key.startsWith
+            if (Array.isArray(args.where.key.in)) {
+              const rows = [
+                { key: 'CAMPUS_READ_' + hash('book-public'), value: 'read:' + dummyHash },
+                { key: 'CAMPUS_READ_' + hash('book-private'), value: 'private:' + dummyHash },
+                { key: 'CAMPUS_UNIT_' + hash('unit-members'), value: 'members:' + (editionAuthorized ? textEdition(unitText) : dummyHash) },
+                { key: 'CAMPUS_GUIDE_' + hash('guide-members'), value: 'members:' + (editionAuthorized ? textEdition(guideText) : dummyHash) },
+              ]
+              return rows.filter(row => args.where.key.in.includes(row.key))
+            }
             if (prefix === 'CAMPUS_READ_') {
               return [
                 { key: 'CAMPUS_READ_' + hash('book-public'), value: 'read:' + dummyHash },
@@ -347,7 +356,10 @@ test('extractLibrarySearchTerms and findCampusLesson handle natural Arabic queri
             if (!args.select?.title) return [{ id: 'unit-active', programId: 'prog-1' }]
             capturedUnitWheres.push(args.where)
             const serialized = JSON.stringify(args.where)
-            if (serialized.includes('التعلم') || serialized.includes('النشط')) {
+            const actualSearch = Array.isArray(args.where.OR)
+            const exactIds = args.where.id?.in
+            if (serialized.includes('التعلم') || serialized.includes('النشط') ||
+              (!actualSearch && Array.isArray(exactIds) && exactIds.includes(activeLearningUnit.id))) {
               return [activeLearningUnit]
             }
             return []
@@ -373,10 +385,9 @@ test('extractLibrarySearchTerms and findCampusLesson handle natural Arabic queri
     assert.equal(explainRes.items.length, 1)
     assert.equal(explainRes.items[0].title, 'التعلم النشط')
     assert.ok(explainRes.items[0].excerpts && explainRes.items[0].excerpts.length >= 1)
-    const lastUnitWhere = JSON.stringify(capturedUnitWheres.at(-1))
-    assert.ok(!lastUnitWhere.includes('اشرحلي درس التعلم النشط'))
-    assert.ok(!lastUnitWhere.includes('summary'))
-    assert.ok(!lastUnitWhere.includes('content'))
+    const unitWhereQueries = capturedUnitWheres.map(where => JSON.stringify(where))
+    assert.ok(unitWhereQueries.some(where => where.includes('التعلم') && where.includes('النشط')))
+    assert.ok(unitWhereQueries.every(where => !where.includes('اشرحلي درس التعلم النشط') && !where.includes('summary') && !where.includes('content')))
 
     // 2. Generic browse query produces empty terms and omits keyword OR filter.
     assert.deepEqual(extractLibrarySearchTerms('شو في كتب بالمكتبة؟'), [])
@@ -422,5 +433,75 @@ test('extractLibrarySearchTerms and findCampusLesson handle natural Arabic queri
     const found = await findCampusLesson('اشرحلي درس التعلم النشط')
     assert.equal(found?.title, 'التعلم النشط')
   `], { cwd: process.cwd(), stderr: 'pipe' } as any)
+  expect({ exit: result.exitCode, error: result.stderr.toString() }).toEqual({ exit: 0, error: '' })
+})
+
+test('library reads discard stale sources if publication, text edition, or permission changes in flight', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', String.raw`
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+    import { createHash } from 'node:crypto'
+    const hash = (x: string) => createHash('sha256').update(x).digest('hex')
+    const unit = {
+      id: 'unit-fixture',
+      title: 'تخطيط الأعمال',
+      summary: 'التخطيط يتضمن تخصيص الموارد.',
+      content: '[]',
+      objectives: '[]',
+      semester: 1,
+      program: { titleAr: 'برنامج تجريبي' },
+    }
+    const actor = { id: 'reader', role: 'STUDENT', status: 'ACTIVE', email: 'reader@example.test', emailVerifiedAt: new Date() }
+    const edition = hash(JSON.stringify(Object.entries({
+      title: unit.title, summary: unit.summary, content: unit.content, objectives: unit.objectives,
+    }).sort(([a], [b]) => a.localeCompare(b))))
+    const key = 'CAMPUS_UNIT_' + hash(unit.id)
+    let scenario = 'unchanged', flag: string | null, published: boolean, bodyReads: number
+    let currentSummary: string
+    const reset = (value: string) => {
+      scenario = value; flag = 'read:' + edition; published = true; bodyReads = 0; currentSummary = unit.summary
+    }
+    mock.module('@/lib/campus-access', () => ({
+      accessUser: async () => actor, allowed: async () => false, libraryAllowedForUser: async () => false,
+      bookKey: (id: string) => 'CAMPUS_READ_' + hash(id), edition: () => edition, hash, sourceSelect: {},
+    }))
+    mock.module('@/lib/db', () => ({ db: {
+      examAttempt: { findFirst: async () => null },
+      programExamAttempt: { findMany: async () => [] },
+      comprehensiveExamAttempt: { findMany: async () => [] },
+      setting: { findMany: async (args: any) => {
+        const matches = Array.isArray(args.where.key.in) ? args.where.key.in.includes(key) : key.startsWith(args.where.key.startsWith)
+        return matches && flag ? [{ key, value: flag }] : []
+      } },
+      unit: { findMany: async (args: any) => {
+        if (!published) return []
+        if (!args.select?.title) return [{ id: unit.id, programId: 'program-fixture' }]
+        const row = { ...unit, summary: currentSummary }
+        if (args.select?.content) {
+          bodyReads++
+          if (bodyReads === 1) {
+            if (scenario === 'revoke') flag = null
+            if (scenario === 'restrict') flag = 'members:' + edition
+            if (scenario === 'unpublish') published = false
+            if (scenario === 'new-edition') currentSummary = 'نص جديد غير مصرح بنشره'
+          } else if (scenario === 'late-revoke') flag = null
+        }
+        return [row]
+      } },
+    } }))
+    const { readCampusLibraryFacts } = await import('./src/lib/campus-library-facts.ts')
+    const scope = { kind: 'account', actorId: actor.id, role: 'STUDENT', enrollmentIds: [], admissionIds: [] } as const
+    const read = () => readCampusLibraryFacts({ query: 'التخطيط', kind: 'unit', programId: 'program-fixture', mode: 'explain' }, scope)
+    reset('unchanged')
+    const control = await read()
+    assert.equal(control.status, 'ok')
+    assert.ok(control.items[0].excerpts.some((part: string) => part.includes('تخصيص الموارد')))
+    for (const variant of ['revoke', 'restrict', 'unpublish', 'new-edition', 'late-revoke']) {
+      reset(variant)
+      const refused = await read()
+      assert.deepEqual(refused, { status: 'not_accessible' }, variant)
+      assert.ok(!JSON.stringify(refused).includes('تخصيص الموارد'), variant)
+    }
+  `], { stdout: 'pipe', stderr: 'pipe' })
   expect({ exit: result.exitCode, error: result.stderr.toString() }).toEqual({ exit: 0, error: '' })
 })

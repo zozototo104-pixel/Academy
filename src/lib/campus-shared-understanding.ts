@@ -74,6 +74,7 @@ export type CampusSharedComplete = (opts: {
 export type CampusSharedUnderstanding = {
   mode?: 'tools' | CampusNoReadTurn['mode']
   reply?: string
+  failureReason?: 'understanding_timeout' | 'understanding_invalid' | 'understanding_unavailable'
   selections: Map<number, CampusToolName>
   fields: Map<number, CampusAdminSelection | CampusSupervisorField | CampusSupervisorNavigationField>
   // Explicit AI decisions that must suppress any deterministic fallback
@@ -404,17 +405,19 @@ export async function selectCampusSharedUnderstanding(
     // Safe diagnostic only: a closed failure class, never the question,
     // provider message, model, key or any record value.
     const message = error instanceof Error ? error.message : ''
-    console.warn('[campus-reply] understanding_failed', {
-      reason: /invalid shared understanding/i.test(message)
-        ? 'invalid_response'
-        : classifyCampusProviderFailure(error),
-    })
-    return { selections, fields, blocked, clauseDecisions }
+    const internalReason = /invalid shared understanding/i.test(message)
+      ? 'invalid_response'
+      : classifyCampusProviderFailure(error)
+    console.warn('[campus-reply] understanding_failed', { reason: internalReason })
+    return { selections, fields, blocked, clauseDecisions,
+      failureReason: internalReason === 'invalid_response' ? 'understanding_invalid'
+        : internalReason === 'provider_timeout' ? 'understanding_timeout'
+        : 'understanding_unavailable' }
   }
   const turn = parseTurn(raw, { final: true })
   if (!turn || !validateTurn(turn)) {
     console.warn('[campus-reply] understanding_failed', { reason: 'invalid_response' })
-    return { selections, fields, blocked, clauseDecisions }
+    return { selections, fields, blocked, clauseDecisions, failureReason: 'understanding_invalid' }
   }
   if ('reply' in turn) return { selections, fields, blocked, clauseDecisions, ...turn }
   const decisions = turn.decisions

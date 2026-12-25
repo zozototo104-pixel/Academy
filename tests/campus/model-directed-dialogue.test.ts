@@ -8,7 +8,14 @@ const binding:CampusReadBinding={actorId:'u',role:'STUDENT',enrolled:[{programId
 const choose=(question:string,result:unknown)=>selectCampusSharedUnderstanding([{index:1,operationText:question,desk:'reception'}],'STUDENT',async()=>JSON.stringify(result),undefined,undefined,{question})
 test('natural greeting and model-authored clarification carry no authorized tool',async()=>{
   for(const output of [{mode:'conversation',reply:'يا هلا، كيف بقدر أساعدك؟'},{mode:'clarification',reply:'بتقصد برنامج معيّن ولا حسابك كله؟'}] as const){
-    const turn=await choose('حياك، بدي احكي معك شوي',output)
+    let calls=0
+    const question='حياك، بدي احكي معك شوي'
+    const turn=await selectCampusSharedUnderstanding([{index:1,operationText:question,desk:'reception'}],'STUDENT',async opts=>{
+      const raw=JSON.stringify(++calls===1?output:{review:'safe_no_record',institutionalClaim:false,speechAct:output.mode==='conversation'?'social':'neutral_clarification'})
+      opts.validate?.(raw)
+      return raw
+    },undefined,undefined,{question})
+    expect(calls).toBe(2)
     expect(turn.mode).toBe(output.mode);expect(turn.reply).toBe(output.reply);expect(turn.selections.size).toBe(0)
   }
   for(const output of [{mode:'conversation',reply:'تم اعتماد طلبك'},{mode:'conversation',reply:'رصيدك ١٢٣'},{mode:'conversation',reply:'https://example.test'},{mode:'conversation',reply:'مرحبا',decisions:[]},{mode:'clarification',reply:'تم اعتماد طلبك'}]){

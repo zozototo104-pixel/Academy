@@ -176,3 +176,14 @@ test('presentation recovery never excuses malformed actions, execution metadata 
     expect(projected.every(part=>!part.actions.length)).toBe(true)
   }
 })
+
+test('only closed public failure reasons are accepted by the strict parts contract',()=>{
+  const blocked = { index: 1, outcome: 'unavailable', answer: 'تعذر التحقق من السجل', reason: 'source_unavailable' } as const
+  const sibling = { index: 2, outcome: 'answer', answer: 'جواب موثّق' } as const
+  expect(campusReplyParts([blocked,sibling])).toEqual([blocked,sibling])
+  expect(campusPartPresentation([blocked,sibling],true).map(p=>p.answer)).toEqual([blocked.answer,sibling.answer])
+  for (const reason of ['provider-key-or-private-message','unrecognized',42,{secret:'value'}]) {
+    expect(campusReplyParts([{...blocked,reason},sibling])).toEqual([])
+    expect(campusPresentationParts([{...blocked,reason},sibling])).toEqual([])
+  }
+})

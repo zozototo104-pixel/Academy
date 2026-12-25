@@ -43,6 +43,68 @@ export type CampusLibraryRead =
   | { status: 'exam_locked' }
   | { status: 'unavailable' }
 
+type LibraryAuthority = { kind: CampusLibraryKind; id: string; flag: string; fact: CampusLibraryItemFact }
+
+// Re-check only the material rows actually returned, not the full catalogue.
+// The caller uses this to discard the entire read if a contributing source is
+// revoked/changed while a read is in flight; raw IDs never leave this module.
+async function libraryAuthorityStillCurrent(
+  authorities: readonly LibraryAuthority[], programId?: string,
+): Promise<boolean> {
+  if (!authorities.length) return true
+  const keys = authorities.map(row => materialKey(row.kind, row.id))
+  const flagsMatch = async () => {
+    const rows = await db.setting.findMany({ where: { key: { in: keys } }, select: { key: true, value: true } })
+    const current = new Map(rows.map(row => [row.key, row.value]))
+    return authorities.every(row => current.get(materialKey(row.kind, row.id)) === row.flag)
+  }
+  if (!await flagsMatch()) return false
+  for (const kind of ['book', 'unit', 'guide'] as const) {
+    const proofs = authorities.filter(row => row.kind === kind)
+    if (!proofs.length) continue
+    const ids = proofs.map(row => row.id)
+    const scope = { id: { in: ids }, ...(programId ? { programId } : {}) }
+    const select = { id: true, title: true, semester: true, program: { select: { titleAr: true } } } as const
+    const rows = kind === 'book'
+      ? await db.book.findMany({ where: { ...scope, AND: [books] }, select: { ...select, author: true, year: true } })
+      : kind === 'unit'
+        ? await db.unit.findMany({ where: { ...units, ...scope }, select })
+        : await db.programStudyGuide.findMany({ where: { ...scope, AND: [guides] }, select })
+    if (proofs.some(proof => {
+      const row = rows.find(item => item.id === proof.id)
+      return !row || row.title !== proof.fact.title || row.semester !== proof.fact.semester ||
+        row.program.titleAr !== proof.fact.programTitle ||
+        (kind === 'book' && ('author' in row ? row.author ?? null : null) !== proof.fact.author) ||
+        (kind === 'book' && ('year' in row ? row.year ?? null : null) !== proof.fact.year)
+    })) return false
+    const textProofs = proofs.filter(proof => (proof.fact.excerpts?.length ?? 0) > 0)
+    if (!textProofs.length) continue
+    const textScope = { id: { in: textProofs.map(row => row.id) }, ...(programId ? { programId } : {}) }
+    if (kind === 'unit') {
+      const current = await db.unit.findMany({
+        where: { ...units, ...textScope },
+        select: { id: true, title: true, summary: true, content: true, objectives: true },
+      })
+      if (textProofs.some(proof => {
+        const row = current.find(item => item.id === proof.id)
+        return !row || textEdition({ title: row.title, summary: row.summary, content: row.content, objectives: row.objectives }) !== proof.flag.split(':').pop()
+      })) return false
+    } else if (kind === 'guide') {
+      const current = await db.programStudyGuide.findMany({
+        where: { ...textScope, AND: [guides] },
+        select: { id: true, title: true, overview: true, objectives: true, sections: true, activities: true, discussionQuestions: true, keyTerms: true },
+      })
+      if (textProofs.some(proof => {
+        const row = current.find(item => item.id === proof.id)
+        return !row || textEdition({ title: row.title, overview: row.overview, objectives: row.objectives, sections: row.sections, activities: row.activities, discussionQuestions: row.discussionQuestions, keyTerms: row.keyTerms }) !== proof.flag.split(':').pop()
+      })) return false
+    }
+  }
+  // Re-check permissions after the material reads: never return excerpts
+  // using a flag that changed during the edition verification.
+  return flagsMatch()
+}
+
 async function loadPermittedIds(kind: CampusLibraryKind): Promise<Map<string, string>> {
   const keyPrefix = kind === 'book' ? 'CAMPUS_READ_' : 'CAMPUS_' + kind.toUpperCase() + '_'
   const flags = await db.setting.findMany({
@@ -91,7 +153,8 @@ function comprehensiveWindowOpen(
   }
   // Same official acceptance bound as the comprehensive submit route: an
   // answer may still be submitted for the submission grace after the clock.
-  return now <= new Date(attempt.startedAt).getTime() + durationMin * 60_000 + COMPREHENSIVE_SUBMISSION_GRACE_MS
+  const deadline = new Date(attempt.startedAt).getTime() + durationMin * 60_000 + COMPREHENSIVE_SUBMISSION_GRACE_MS
+  return !Number.isFinite(deadline) || now <= deadline
 }
 
 const LIBRARY_STOPWORDS = new Set([
@@ -254,6 +317,11 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
       requestedKind === 'all' ? ['book', 'unit', 'guide'] : [requestedKind]
     const searchTerms = extractLibrarySearchTerms(query)
     const items: CampusLibraryItemFact[] = []
+    const authorities: LibraryAuthority[] = []
+    const addItem = (kind: CampusLibraryKind, id: string, flag: string, fact: CampusLibraryItemFact) => {
+      items.push(fact)
+      authorities.push({ kind, id, flag, fact })
+    }
     let truncated = false
 
     for (const kind of kinds) {
@@ -309,7 +377,7 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
           const flag = permissions.get(materialKey('book', row.id))
           if (!flag) continue
           const access = rights(flag, paid)
-          items.push({
+          addItem(kind, row.id, flag, {
             kind: 'book',
             title: row.title,
             programTitle: row.program.titleAr,
@@ -390,7 +458,7 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
                 }
               : {}),
           }
-          items.push(item)
+          addItem(kind, row.id, flag, item)
         }
         // Authorized content search: when title matches did not fill the
         // budget, search published body content ONLY for items the caller is
@@ -448,7 +516,7 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
               ].filter(Boolean)
               const hits = buildSafeExcerpts(bodySections, query)
               if (!hits.length) continue
-              items.push({
+              addItem(kind, row.id, flag, {
                 kind: 'unit',
                 title: row.title,
                 programTitle: row.program.titleAr,
@@ -547,7 +615,7 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
                 }
               : {}),
           }
-          items.push(item)
+          addItem(kind, row.id, flag, item)
         }
         if (searchTerms.length && rows.length < remaining && query) {
           const seenGuideIds = new Set(rows.map((r) => r.id))
@@ -609,7 +677,7 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
               ].filter(Boolean)
               const hits = buildSafeExcerpts(bodySections, query)
               if (!hits.length) continue
-              items.push({
+              addItem(kind, row.id, flag, {
                 kind: 'guide',
                 title: row.title,
                 programTitle: row.program.titleAr,
@@ -624,6 +692,7 @@ export async function readCampusLibraryFacts(input: CampusLibraryQuery = {}, bou
       }
     }
 
+    if (!await libraryAuthorityStillCurrent(authorities, programId)) return {status:'not_accessible'}
     if(boundScope){
       const current=await accessUser()
       if(!boundActorMatches(current))return {status:'not_accessible'}
