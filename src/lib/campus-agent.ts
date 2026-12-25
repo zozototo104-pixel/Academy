@@ -2295,7 +2295,11 @@ export function reviewsToTypedFacts(
 // original request comes first; a case never promises an outcome —
 // the director recommends and Haris approves.
 export type CampusDirectorCaseRead =
-  | { status: 'ok'; cases: readonly { type: string; semester?: number; decidedAt: string }[] }
+  | { status: 'ok'; cases: readonly { type: string; semester?: number; decidedAt: string;
+        programId?: string | null; programTitle?: string | null }[];
+      /** True when the shown list hit the 25-case display cap, so more
+       * documented cases may exist beyond the ones phrased here. */
+      truncated?: boolean }
   | { status: 'procedure' } | { status: 'not_accessible' } | { status: 'unavailable' }
 
 export function directorCaseToTypedFacts(
@@ -2317,12 +2321,26 @@ export function directorCaseToTypedFacts(
     INSTALLMENT_REJECTED: 'طلب تقسيط مرفوض',
   }
   const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeZone: 'Asia/Gaza' })
-  return read.cases.map(item => ({ type: 'director_case',
+  const distinctPrograms = new Set(read.cases.map(item => item.programId).filter(Boolean)).size
+  const facts: CampusTypedFact[] = []
+  // Multiplicity and the display cap are facts of their own: several files
+  // must never be phrased as one, and no file is picked automatically when
+  // the owner has cases in more than one programme.
+  if (read.cases.length > 1 || read.truncated) facts.push({ type: 'director_case',
+    source: 'official-director-record',
+    value: 'في سجلك ' + read.cases.length + ' قضية موثقة ظاهرة' +
+      (distinctPrograms > 1 ? ' في ' + distinctPrograms + ' برامج مختلفة' : '') +
+      (read.truncated ? '، وهذا حد العرض (25 قضية) فقد توجد قضايا أخرى غير ظاهرة هنا' : '') +
+      (distinctPrograms > 1
+        ? '؛ لم أختر ملفًا بعينه تلقائيًا، فحدّد البرنامج أو القضية التي تقصدها قبل أي حجز أو متابعة'
+        : '') })
+  return [...facts, ...read.cases.map(item => ({ type: 'director_case',
     source: 'official-director-record',
     value: 'في سجلك قضية موثقة: ' + (kindAr[item.type] ?? 'قرار مرفوض موثق') +
+      (item.programTitle ? ' في برنامج «' + item.programTitle + '»' : '') +
       (item.semester ? ' للفصل ' + item.semester : '') +
       '، صدر قرارها في ' + date.format(new Date(item.decidedAt)) +
-      '؛ هذه القضية تؤهلك لطلب مقابلة الدكتور محمد من مكتبه في المقر أو حجز موعدها إن ظهر الحجز متاحًا، وملف القضية يصل قبل المقابلة. الدكتور محمد يرفع توصية ولا يعدك بنتيجة، والتنفيذ بعد اعتماد الإدارة' }))
+      '؛ هذه القضية تؤهلك لطلب مقابلة الدكتور محمد من مكتبه في المقر أو حجز موعدها إن ظهر الحجز متاحًا، وملف القضية يصل قبل المقابلة. الدكتور محمد يرفع توصية ولا يعدك بنتيجة، والتنفيذ بعد اعتماد الإدارة' }))]
 }
 
 export function directorStatusToTypedFacts(read: CampusDirectorStatusRead): CampusTypedFact[] {
@@ -2331,12 +2349,24 @@ export function directorStatusToTypedFacts(read: CampusDirectorStatusRead): Camp
     ({ type: 'director_case', source: 'official-director-record', value })
   if (read.status === 'not_accessible') return [fact('بيانات ' + label + ' غير متاحة من جلستك الحالية')]
   if (read.status !== 'ok') return [fact('تعذّرت قراءة ' + label + ' الآن، فلا أستطيع تأكيد حالته')]
-  if (!read.record) return [fact('لا يظهر ' + label + ' في النطاق المختار' +
-    (read.kind === 'booking' ? ' بموعد حالي مؤكد' : ' في السجل الحالي'))]
+  if (!read.record) {
+    // A booking on another case file is an existing booking, never a denial.
+    if (read.kind === 'booking' && read.activeBookingUnlinked) return [fact(
+      'لديك حجز نشط مسجّل لحسابك عند الدكتور محمد، لكن لم أتحقق هنا من ربطه بملف قضية ' +
+      'هذا النطاق، فلا أعرض برنامجه أو موعده في هذا النطاق؛ وجود الحجز نفسه مؤكد من سجله، ' +
+      'فهذا لا يعني عدم وجود حجز')]
+    if (read.kind === 'booking' && read.otherFileBooking) return [fact(
+      'لديك حجز نشط عند الدكتور محمد، لكنه لملف قضية في برنامج آخر غير النطاق المختار؛ ' +
+      'هذا لا يعني عدم وجود حجز، ولم أعرض موعده هنا لأنه ليس ملف هذا النطاق')]
+    return [fact('لا يظهر ' + label + ' في النطاق المختار' +
+      (read.kind === 'booking' ? ' بموعد حالي مؤكد' : ' في السجل الحالي'))]
+  }
   if (read.kind === 'booking') {
     const format = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' })
     return [fact('موعدك عند الدكتور محمد مسجّل في ' + format.format(read.record.startsAt) +
-      ' بتوقيت غزة؛ حالة الحجز ' + (read.record.state === 'IN_SESSION' ? 'المقابلة جارية' : 'محجوز'))]
+      ' بتوقيت غزة' +
+      (read.record.programTitle ? ' لملف قضية في برنامج «' + read.record.programTitle + '»' : '') +
+      '؛ حالة الحجز ' + (read.record.state === 'IN_SESSION' ? 'المقابلة جارية' : 'محجوز'))]
   }
   const states: Record<string, string> = {
     PENDING: 'بانتظار قرار الإدارة',
@@ -2345,8 +2375,16 @@ export function directorStatusToTypedFacts(read: CampusDirectorStatusRead): Camp
     EXECUTION_UNVERIFIED: 'لا أستطيع تأكيد التنفيذ لغياب الإثبات من السجل المعروض',
     REJECTED: 'مرفوضة بقرار الإدارة',
   }
-  return [fact('أحدث توصية لك في النطاق المختار: ' + (states[read.record.state] ??
-    'الحالة المسجلة غير معروفة، فلا أستطيع تأكيد القرار أو التنفيذ'))]
+  const multiplicity = read.record.totalInScope > 1
+    ? '؛ وهي الأحدث من ' + read.record.totalInScope + ' ملف توصية في هذا النطاق' +
+      (read.record.distinctPrograms > 1 ? ' موزعة على ' + read.record.distinctPrograms + ' برامج' : '') +
+      (read.record.truncated ? '، والعدد حد أدنى لأن القراءة مقصوصة عند 50 ملفًا فقد توجد ملفات أخرى' : '') +
+      '، فلا تُمثَّل هذه التوصية وحدها كل ملفاتك ولم يُختر ملف آخر تلقائيًا'
+    : (read.record.truncated ? '؛ والقراءة مقصوصة عند 50 ملفًا فقد توجد ملفات أخرى غير ظاهرة' : '')
+  return [fact('أحدث توصية لك في النطاق المختار' +
+    (read.record.programTitle ? ' في برنامج «' + read.record.programTitle + '»' : '') + ': ' +
+    (states[read.record.state] ??
+    'الحالة المسجلة غير معروفة، فلا أستطيع تأكيد القرار أو التنفيذ') + multiplicity)]
 }
 
 export type CampusLibraryRead =

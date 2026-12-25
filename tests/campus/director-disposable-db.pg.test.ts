@@ -93,6 +93,28 @@ needed('director concurrent bookings serialize the slot and the owner in disposa
   const sameOwner=await Promise.all([call(c,booking.POST,bPath,proposed(c,second)),call(c,booking.POST,bPath,proposed(c,third))])
   expect(sameOwner.map(x=>x.status).sort()).toEqual([201,409])
   const owned=await db.campusDirectorBooking.findUniqueOrThrow({where:{activeOwnerId:c.id}})
+  // Same real booking, explicitly scoped to another owned programme. Only
+  // its owner-held active status may cross that boundary, not its time.
+  const p2=tag+'-p2'
+  await db.program.create({data:{id:p2,slug:p2,titleAr:'برنامج اصطناعي ثانٍ',category:'DIPLOMA',description:'Synthetic scoped booking'}})
+  const secondEnrollment=await db.enrollment.create({data:{userId:c.id,programId:p2,status:'ACTIVE'}})
+  const {readBoundDirectorFacts}=await import('../../src/lib/campus-bound-director')
+  const scope2={kind:'programme' as const,role:'STUDENT',actorId:c.id,programId:p2,enrollmentPairs:[{enrollmentId:secondEnrollment.id,programId:p2}],enrollmentIds:[secondEnrollment.id],admissionIds:[]}
+  const capPlan={tools:[{name:'director.case' as const}],excluded:[],strictSource:true}
+  const newerId=tag+'-replacement'
+  try{
+    const different=await session.run(c,()=>readBoundDirectorFacts(scope2,'booking',capPlan))
+    expect(different[0].outcome).toBe('answer');expect(different[0].value).toContain('برنامج آخر');expect(different[0].value).not.toContain('بتوقيت غزة')
+    const original=await db.reopenAppeal.findUniqueOrThrow({where:{id:rid(c)}})
+    await db.reopenAppeal.create({data:{id:newerId,userId:c.id,programId:pid,enrollmentId:original.enrollmentId,semester:original.semester,reason:'Synthetic newer decision',status:'PENDING',decisionDeadline:new Date(Date.now()+60000)}})
+    const unlinked=await session.run(c,()=>readBoundDirectorFacts(scope2,'booking',capPlan))
+    expect(unlinked[0].outcome).toBe('answer');expect(unlinked[0].value).toContain('لم أتحقق');expect(unlinked[0].value).not.toContain('بتوقيت غزة')
+    expect(await db.campusDirectorBooking.count({where:{id:owned.id,activeOwnerId:c.id}})).toBe(1)
+  }finally{
+    await db.reopenAppeal.deleteMany({where:{id:newerId}})
+    await db.enrollment.delete({where:{id:secondEnrollment.id}})
+    await db.program.delete({where:{id:p2}})
+  }
   const again=await call(c,booking.POST,bPath,proposed(c,owned.startsAt.toISOString()))
   expect(again.status).toBe(200)
   expect(again.body.booking.id).toBe(owned.id)

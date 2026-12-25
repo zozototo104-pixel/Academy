@@ -34,18 +34,42 @@ export async function readBoundDirectorFacts(scope:CampusBoundScope,kind:CampusD
  try{
    const checked=await owner(scope)
    if(checked.status!=='allowed')return [checked.status==='denied'?denied:unavailable]
+   // Programme titles only for ids already proven to belong to this owner.
+   const titles=async(ids:(string|null|undefined)[])=>{
+     const wanted=[...new Set(ids.filter((id):id is string=>!!id))]
+     if(!wanted.length)return new Map<string,string>()
+     const rows=await db.program.findMany({where:{id:{in:wanted}},select:{id:true,titleAr:true}})
+     return new Map(rows.map(r=>[r.id,r.titleAr]))
+   }
    let facts:CampusTypedFact[]
    if(kind==='booking'||kind==='recommendation'){
      const read=await readCampusDirectorStatus(kind,scope.programId,scope)
      if(read.status==='not_accessible')return [denied]
      if(read.status!=='ok')return [unavailable]
-     facts=directorStatusToTypedFacts(read).map(f=>({...f,outcome:read.record?'answer':'empty'}))
+     // Same programme before and after: a record outside the selected
+     // programme is an integrity failure, except an other-file booking,
+     // which is phrased as an existing booking on another file.
+     if(read.record&&scope.programId&&read.record.programId!==scope.programId)return [unavailable]
+     if(read.record?.programId){
+       const title=(await titles([read.record.programId])).get(read.record.programId)
+       if(title)read.record.programTitle=title
+     }
+     const answered=!!read.record||(read.kind==='booking'&&(!!read.otherFileBooking||!!read.activeBookingUnlinked))
+     facts=directorStatusToTypedFacts(read).map(f=>({...f,outcome:answered?'answer':'empty'}))
    }else{
      const cases=await readDirectorCases(checked.actor,db,scope)
-     facts=directorCaseToTypedFacts({status:'ok',cases:cases.filter(c=>!scope.programId||c.programId===scope.programId).map(c=>({type:c.type,decidedAt:c.decidedAt,...('semester' in c&&c.semester?{semester:c.semester}:{})}))},plan)
+     if(scope.programId&&cases.some(c=>c.programId!==scope.programId))return [unavailable]
+     const titleById=await titles(cases.map(c=>c.programId))
+     facts=directorCaseToTypedFacts({status:'ok',
+       // Both official readers cap at 25; hitting the cap may hide more.
+       truncated:cases.length>=25,
+       cases:cases.map(c=>({type:c.type,decidedAt:c.decidedAt,programId:c.programId??null,
+         programTitle:('programTitle' in c&&c.programTitle)||(c.programId?titleById.get(c.programId)??null:null),
+         ...('semester' in c&&c.semester?{semester:c.semester}:{})}))},plan)
    }
    const fresh=await owner(scope)
-   if(fresh.status!=='allowed')return [fresh.status==='denied'?denied:unavailable]
+   if(fresh.status!=='allowed'||fresh.actor.id!==checked.actor.id)
+     return [fresh.status==='denied'?denied:unavailable]
    return facts
  }catch{return [unavailable]}
 }

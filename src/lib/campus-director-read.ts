@@ -83,3 +83,69 @@ export async function readDirectorCases(actor:DirectorApplicant,dbRead:DirectorC
 
   return directorCases(installments, appeals, admissions, enrollments)
 }
+
+/**
+ * Targeted official-version check for one booking case (caseId + type +
+ * decidedAt), owner-scoped. This never reads the account's other files and
+ * never widens a bound scope: it only proves which programme this exact
+ * case version belongs to, or returns null when that cannot be proven
+ * (missing, foreign, or superseded by a newer decision in the same scope).
+ */
+export async function readDirectorCaseVersion(
+  actor:DirectorApplicant,
+  booking:{caseId:string;caseType:string;caseDecidedAt:Date},
+  dbRead:DirectorCaseReader=db,
+):Promise<{programId:string|null}|null> {
+  const {caseId,caseType,caseDecidedAt}=booking
+  if(actor.role==='SUPERVISOR'){
+    if(caseType!=='UNIT_PROPOSAL_REJECTED'||!directorAcademicPreviewEnabled()||!actor.emailVerifiedAt||!actor.email.trim())return null
+    const proposal=await dbRead.supervisorUnitProposal.findFirst({
+      where:{id:caseId,supervisorId:actor.id,status:'REJECTED',resolvedAt:caseDecidedAt},
+      select:{programId:true},
+    })
+    if(!proposal)return null
+    const {readDirectorAcademicEvidence}=await import('./campus-director-academic-evidence')
+    const evidence=await readDirectorAcademicEvidence({source:'UNIT_PROPOSAL',ownerId:actor.id,programId:proposal.programId,caseId,caseDecidedAt},dbRead)
+    return evidence?.rejection?.caseId===caseId&&evidence.rejection.caseType===caseType?{programId:proposal.programId}:null
+  }
+  if(!isVerifiedStudent(actor))return null
+  if(caseType==='INSTALLMENT_REJECTED'){
+    const appeal=await dbRead.tuitionInstallmentAppeal.findFirst({
+      where:{id:caseId,userId:actor.id,status:'REJECTED',decidedAt:caseDecidedAt},
+      select:{programId:true,admissionId:true},
+    })
+    if(!appeal)return null
+    const [admission,latest]=await Promise.all([
+      dbRead.admissionApplication.findFirst({
+        where:{...studentAdmissionOwnershipWhere(actor),id:appeal.admissionId},
+        select:{programId:true},
+      }),
+      dbRead.tuitionInstallmentAppeal.findFirst({
+        where:{userId:actor.id,admissionId:appeal.admissionId},
+        orderBy:[{createdAt:'desc'},{id:'desc'}],select:{id:true,status:true,decidedAt:true,programId:true},
+      }),
+    ])
+    if(!admission||admission.programId!==appeal.programId||(latest?.id!==caseId||latest.status!=='REJECTED'||latest.decidedAt?.getTime()!==caseDecidedAt.getTime()||latest.programId!==appeal.programId))return null
+    return {programId:appeal.programId}
+  }
+  if(caseType==='REOPEN_REJECTED'){
+    const appeal=await dbRead.reopenAppeal.findFirst({
+      where:{id:caseId,userId:actor.id,status:'REJECTED',decidedAt:caseDecidedAt},
+      select:{programId:true,enrollmentId:true,semester:true,unitId:true},
+    })
+    if(!appeal)return null
+    const [enrollment,latest]=await Promise.all([
+      dbRead.enrollment.findFirst({
+        where:{id:appeal.enrollmentId,userId:actor.id},select:{programId:true},
+      }),
+      dbRead.reopenAppeal.findFirst({
+        where:{userId:actor.id,enrollmentId:appeal.enrollmentId,
+          semester:appeal.semester,unitId:appeal.unitId},
+        orderBy:[{createdAt:'desc'},{id:'desc'}],select:{id:true,status:true,decidedAt:true,programId:true},
+      }),
+    ])
+    if(!enrollment||enrollment.programId!==appeal.programId||(latest?.id!==caseId||latest.status!=='REJECTED'||latest.decidedAt?.getTime()!==caseDecidedAt.getTime()||latest.programId!==appeal.programId))return null
+    return {programId:appeal.programId}
+  }
+  return null
+}

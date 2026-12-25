@@ -111,6 +111,13 @@ export async function readCampusSupervisorFields(requested:readonly CampusSuperv
     if(!bound.supervisorRosterDigest||bound.supervisorRosterDigest!==before)return {status:'unavailable'}
     let state:ReturnType<typeof enrollmentStates>|undefined
     const stats=()=>state??=enrollmentStates(pairs,now)
+    // Count only the requested official thesis status, with the
+    // submission owner and admission programme both within the same pair.
+    // A completed result is not interchangeable with a pending submission.
+    const thesisCount=(statuses?:string[])=>pairs.length?db.thesisSubmission.count({where:{
+      OR:pairs.map(({userId,programId})=>({userId,admission:{is:{userId,programId}}})),
+      ...(statuses?{status:{in:statuses}}:{}),
+    }}):Promise.resolve(0)
     const reads:Record<CampusSupervisorField,()=>Promise<number>>={
       currentStudents:async()=> (await stats()).currentStudents,
       currentEnrollments:async()=> (await stats()).currentEnrollments,
@@ -121,7 +128,9 @@ export async function readCampusSupervisorFields(requested:readonly CampusSuperv
       pendingFinalGradeReviews:()=>pairs.length?db.programExamAttempt.count({where:{appealStatus:'PENDING',OR:pairs.map(({userId,programId})=>({userId,exam:{programId}}))}}):Promise.resolve(0),
       pendingReopenAppeals:()=>pairs.length?db.reopenAppeal.count({where:{status:'PENDING',OR:pairs}}):Promise.resolve(0),
       pendingOfficeRequests:()=>db.campusOfficeLine.count({where:{host:user.id,OR:[{state:'waiting',expires:{gt:now}},{booking:'requested',appointment:{gt:now}}]}}),
-      assignedTheses:()=>pairs.length?db.thesisSubmission.count({where:{admission:{is:{OR:pairs}}}}):Promise.resolve(0),
+      assignedTheses:()=>thesisCount(),
+      submittedTheses:()=>thesisCount(['SUBMITTED']),scheduledTheses:()=>thesisCount(['SCHEDULED']),
+      approvedTheses:()=>thesisCount(['RESULT_APPROVED']),revisionTheses:()=>thesisCount(['NEEDS_REVISION','PLAN_NEEDS_REVISION','FINAL_NEEDS_REVISION']),
       upcomingLectures:async()=> (await db.lectureSession.findMany({where:{...staffLectureScope(user),status:{in:['SCHEDULED','LIVE']},endsAt:{gt:now},...(bound.kind==='programme'?{series:{programId:bound.programId}}:{})},select:{series:{select:{programId:true}}}})).filter(row=>isLecturesEnabledForProgram(row.series.programId)).length,
       unpaidInvoices:()=>countAssignedUnpaidInvoices(pairs),
     }
