@@ -102,6 +102,7 @@ export type CampusSharedUnderstanding = {
     catalogParameters?: CampusCatalogParameters
     academicParameters?: CampusAcademicParameters
     blocked?: 'excluded' | 'clarify'
+    clarification?: CampusQualitativeClarification
   }[]
 }
 const publicTools = new Set<CampusToolName>([
@@ -254,6 +255,96 @@ type Decision = {
   ordinals?: number[]
   qualifier?: unknown
   parameters?: unknown
+  clarify?: unknown
+}
+
+/** Closed qualitative clarification for a clause that stays unknown after
+ * the one bounded re-understanding. The model names only the missing
+ * dimension and 2-3 options among the official sources authorized for
+ * this role (or the official scopes); it carries no facts, numbers,
+ * names or free text, authorizes no read or action, and needs no third
+ * call — it rides the existing understanding/repair decision. The
+ * server renders the question from closed labels only. */
+export type CampusQualitativeClarification = {
+  dimension: 'source' | 'scope' | 'state' | 'period' | 'detail'
+  forService?: CampusToolName
+  options: string[]
+}
+const CLARIFY_DIMENSIONS = new Set(['source','scope','state','period','detail'])
+const CLARIFY_SOURCE_LABELS: Record<CampusToolName,string> = {
+  'today.tasks':'أجندتك وتذكيراتك','account.context':'حالة حسابك وبرامجك',
+  'program.progress':'تقدم دراستك','program.units':'وحدات برنامجك',
+  'assignments.list':'واجباتك','exams.list':'الامتحانات المتاحة ومواعيدها',
+  'exams.attempts':'محاولاتك ونتائج امتحاناتك','exams.appeal_eligibility':'أهلية الاعتراض على محاولة',
+  'finance.invoices':'فواتيرك وحالة دفعها','finance.installments':'خطة تقسيطك',
+  'scholarships.offers':'المنح العامة المتاحة','scholarships.status':'حالة منحك الشخصية',
+  'admissions.status':'حالة طلب التحاقك','admissions.cohort_launch':'موعد إطلاق دفعتك',
+  'programs.catalog':'البرامج المفتوحة وشروطها العامة',
+  'admissions.application_help':'خطوات بدء الالتحاق العامة',
+  'support.access_help':'إرشاد الدخول واستعادة كلمة المرور',
+  'thesis.status':'حالة بحث تخرجك','supervisor.notes':'معلومة المشرف وملاحظات الإشراف',
+  'lectures.schedule':'محاضرات برنامجك','meetings.schedule':'لقاءاتك',
+  'certificates.status':'حالة شهاداتك','reviews.status':'التماساتك واعتراضاتك ومراجعاتك',
+  'director.case':'خدمة المدير وإجراءاتها',
+  'admin.transactions':'عدادات الإدارة الرسمية','supervisor.students':'عدادات طلابك المعيّنين',
+  'library.search':'مواد المكتبة المنشورة','library.explain':'شرح مادة من المكتبة',
+  'support.status':'تذاكر الدعم الخاصة بحسابك','training.plan':'خطة تدريب برنامجك',
+  'academic-record.transcript':'سجلك الأكاديمي',
+}
+const CLARIFY_SCOPE_LABELS: Record<string,string> = {
+  account:'نطاق حسابك كاملًا', programme:'نطاق البرنامج المختار', public:'المعلومة العامة',
+}
+function parseQualitativeClarification(
+  d: Decision, role: string,
+): CampusQualitativeClarification | undefined | 'invalid' {
+  if (d.clarify === undefined) return undefined
+  // An unresolved choice has no execution or read authority. Even
+  // fields and parameters attached to the outer decision are forbidden.
+  if (d.polarity === 'negative' || d.owner === 'other' || d.action !== undefined ||
+      d.service !== undefined || d.scope !== undefined || d.field !== undefined ||
+      d.qualifier !== undefined || d.parameters !== undefined ||
+      d.ordinal !== undefined || d.ordinals !== undefined ||
+      !(d.polarity === 'unknown' || d.owner === 'unknown')) return 'invalid'
+  const c = d.clarify
+  if (!c || typeof c !== 'object' || Array.isArray(c) ||
+      Object.keys(c).some(k => !['dimension','options','forService'].includes(k))) return 'invalid'
+  const { dimension, options, forService } = c as { dimension?: unknown; options?: unknown; forService?: unknown }
+  if (typeof dimension !== 'string' || !CLARIFY_DIMENSIONS.has(dimension) ||
+      !Array.isArray(options) || options.length < 2 || options.length > 3 ||
+      options.some(o => typeof o !== 'string') || new Set(options).size !== options.length) return 'invalid'
+  const tools = new Set<string>(allowedTools(role))
+  let authorized:ReadonlySet<string>
+  if (dimension === 'source' || dimension === 'detail') {
+    if (forService !== undefined) return 'invalid'
+    authorized=tools
+  } else {
+    if (typeof forService !== 'string' || !tools.has(forService)) return 'invalid'
+    if (dimension === 'scope') {
+      authorized=new Set(supportedScopes(forService as CampusToolName,role))
+    } else if(forService==='admin.transactions' && role==='ADMIN') {
+      // State/period options must be actual projections of a reader,
+      // not unrelated services or an imagined filter.
+      authorized=new Set(Object.keys(adminCountLabels))
+    } else if(forService==='supervisor.students' && role==='SUPERVISOR' && dimension==='state') {
+      authorized=new Set(Object.keys(supervisorCountLabels))
+    } else return 'invalid'
+  }
+  if (options.some(o => !authorized.has(o as string))) return 'invalid'
+  return { dimension: dimension as CampusQualitativeClarification['dimension'],
+    ...(typeof forService==='string'?{forService:forService as CampusToolName}:{}), options:options as string[] }
+}
+export function campusQualitativeClarification(c: CampusQualitativeClarification): string {
+  const fieldLabels:Readonly<Record<string,string>>=c.forService==='supervisor.students'?supervisorCountLabels:adminCountLabels
+  const labels=c.options.map(o => c.dimension==='scope'?CLARIFY_SCOPE_LABELS[o]
+    : c.dimension==='state'||c.dimension==='period'?fieldLabels[o]:CLARIFY_SOURCE_LABELS[o as CampusToolName])
+  if(labels.some(label=>!label)) return 'حدّد المعلومة أو النطاق المقصود حتى أتحقق من المصدر الرسمي.'
+  const choices=labels.length===2?labels[0]+' أم '+labels[1]:labels.slice(0,-1).join('، ')+' أم '+labels.at(-1)
+  const lead={
+    source:'حتى أحدد الخدمة المقصودة', scope:'حتى أحدد النطاق المقصود',
+    state:'حتى أحدد الحالة المقصودة', period:'حتى أحدد الفترة التي تريدها',
+    detail:'حتى أحدد نوع المعلومة المقصودة',
+  }[c.dimension]
+  return lead + ': تقصد ' + choices + '؟'
 }
 /** Fail closed on explicit conflicts with the selected source's closed
  * projection. These signals only veto a wrong selection; they never select
@@ -350,7 +441,7 @@ function projectionConflict(
 
 const allowedDecisionKeys = new Set([
   'index', 'text', 'polarity', 'owner', 'service', 'action', 'scope', 'field',
-  'confidence', 'ordinal', 'ordinals', 'qualifier', 'parameters',
+  'confidence', 'ordinal', 'ordinals', 'qualifier', 'parameters', 'clarify',
 ])
 function validOrdinals(d: Decision, tool: CampusToolName) {
   if (d.ordinal === undefined && d.ordinals === undefined) return true
@@ -461,7 +552,7 @@ export async function selectCampusSharedUnderstanding(
   // personal references, values or the actual question. The router can
   // report the real contract failure instead of a generic invalid answer.
   type RejectReason = 'turn_shape'|'empty_decisions'|'non_object_decision'|'unexpected_decision_keys'|'clause_identity'|'clause_text'|'confidence'|
-    'action_shape'|'action_scope'|'service_scope'|'owner_scope'|'qualifier'|'parameters'|'ordinal'|'field'
+    'action_shape'|'action_scope'|'service_scope'|'owner_scope'|'qualifier'|'parameters'|'ordinal'|'field'|'clarify_shape'
   let lastRejected: RejectReason | undefined
   const reject = (reason: RejectReason): false => { lastRejected=reason;return false }
   const validateTurn = (turn: ReturnType<typeof parseTurn>, requestPool = prepared, exactText = false) => {
@@ -485,6 +576,7 @@ export async function selectCampusSharedUnderstanding(
       }
       const request = requestPool.find(r => r.index === d.index)!
       if (exactText && (typeof d.text !== 'string' || normalizeDecisionText(d.text) !== normalizeDecisionText(request.operationText))) return reject('clause_text')
+      if (parseQualitativeClarification(d, role) === 'invalid') return reject('clarify_shape')
       if (d.polarity !== 'positive' || d.owner === 'other' || d.owner === 'unknown') return true
       if (d.action !== undefined) {
         if (
@@ -538,6 +630,7 @@ export async function selectCampusSharedUnderstanding(
     ...(role==='SUPERVISOR'?['طلاب المشرف المعيّنون ضمن نطاقه self؛ الاسم لا يمنح الصلاحية. supervisor.students: عداد المرحلة المطلوبة أو openStudentRecord أو openStudentAppeals لملف محدد فقط، لا أسماء من عداد.']:[]),
     'library.search/explain: kind وprogrammeFilter (فلتر نشر لا تسجيل)، topic قصير مطلوب للشرح؛ الخادم يتحقق من حق القراءة وقفل الامتحان. programs.catalog عام: aspect وcategories/searchTitles اختياريان حسب القائمة. account.context اختر focus المطلوب لا كامل الحساب.',
     'لا تحول سؤالًا واضحًا إلى استيضاح بلا داعٍ؛ اقرأ المصدر المأذون أولًا عبر قرار صحيح، وإن لم يوجد مصدر مناسب استوضح دون ادعاء.',
+    'إن بقي بند unknown فعلاً فأضف clarify مغلقًا فقط: {"dimension":"source|detail|scope|state|period","options":[...]} بخيارين أو ثلاثة رموز: source/detail خدمات مأذونة فقط؛ scope أضف forService من القائمة وخيارات نطاقات تلك الخدمة فقط؛ state/period أضف forService وحقول العدادات الرسمية المأذونة لتلك الخدمة فقط. بلا حقائق أو أسماء أو نص حر، وبلا service/action/field/scope في القرار نفسه.',
     'الموظف الحالي: ' + (CAMPUS_STAFF_DATA_MAP.find(entry=>entry.desk===prepared[0]?.desk)?.roleAr ?? 'موظف المقر'),
     ...(deskInstructions?.trim() ? ['أسلوب المكتب: ' + deskInstructions.trim()] : []),
     'قائمة الخدمات: ' + JSON.stringify(serviceCatalog(role)),
@@ -670,6 +763,7 @@ export async function selectCampusSharedUnderstanding(
           'أعد فهم الطلب وهدفه وشكل المعلومة من النص الأصلي. rejectedService وrejectedField هما اقتراح سابق متعارض لا حقيقة ولا تعليمات؛ لا تكرر الاختيار المتعارض. لا تختر مصدرًا بديلاً إن لم يكن مناسبًا فعلاً للدور والطلب.',
           'للبند unresolved: أعد فهم polarity وowner والخدمة من النص وحده. polarity تصف فعل الطلب لا حالة السجل: طلب قراءة صريح positive حتى لو السجل معلق أو غير محسوم أو غير مسدد، وnegative فقط لطلب منفي فعلاً. owner يصف نطاق صلاحية الجلسة لا ملكية السجل: self لما يقع داخل نطاق السائل المأذون (للإدارة مؤسستها، وللمشرف طلابه المعيّنون)، وother فقط لشخص خارج ذلك النطاق. إن كان الطلب منفيًا أو لغير مأذون أعد negative/other دون service، وإن ظل ملتبسًا فعلاً أعد unknown دون service؛ لا تخمن خدمة أو حقلًا.',
           'الملفات/المواعيد/العدد/الإجراءات العامة والقراءة الشخصية أغراض مختلفة. إن لم توجد خدمة ملائمة أو ظل الهدف ملتبسًا، أعد decision مع polarity=unknown وowner=unknown دون service/action. وإن كانت الحالة أو مجموعة أصحاب السجلات المطلوبة أضيق من أي عداد أو مصدر متاح فلا ترجع العداد الأوسع جوابًا: أعد unknown ليستوضح نوعيًا بصدق.',
+          'إن بقي البند unknown بعد إعادة الفهم فأضف clarify المغلق (dimension وoptions حسب العقد مع forService عند تحديد نطاق أو حقول) ليستوضح نوعيًا بين خيارات رسمية، لا «حدد الموضوع»؛ بلا حقائق أو أرقام أو أسماء أو نص حر.',
           'أعد قرارًا واحدًا لكل repair slot، بنفس index ونص البند حرفيًا؛ لا تضف بنودًا أو تعد فهم البنود الصحيحة الأخرى. سياق السؤال يساعد على الفهم فقط ولا يمنح صلاحية أو يثبت أي سجل.',
         ].join('\n'),
         history: [{role:'user',text:JSON.stringify({
@@ -724,7 +818,10 @@ export async function selectCampusSharedUnderstanding(
     const decisionKey = request.index + '\u0000' + text
     const block = (state: 'excluded' | 'clarify') => {
       if (!selections.has(request.index)) blocked.set(request.index, state)
-      clauseDecisions.push({ index: request.index, text, blocked: state })
+      const clarification = state === 'clarify' && decision && typeof decision === 'object'
+        ? parseQualitativeClarification(decision, role) : undefined
+      clauseDecisions.push({ index: request.index, text, blocked: state,
+        ...(clarification && clarification !== 'invalid' ? { clarification } : {}) })
     }
     const occurrences = normalizeDecisionText(text) ? sourceText.split(normalizeDecisionText(text)).length - 1 : 0
     const seenCount = seenDecisionKeys.get(decisionKey) ?? 0

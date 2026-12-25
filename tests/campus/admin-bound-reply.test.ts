@@ -29,6 +29,25 @@ test('admin counts select the requested official fields and never imply another 
       assert.doesNotMatch(JSON.stringify(opts),/STALE ADMIN|QA Admin|qa@example\.test/)
       const d=(text,field)=>field?{index:1,text,polarity:'positive',owner:'self',service:'admin.transactions',field,confidence:0.95}
         :{index:1,text,polarity:'unknown',owner:'unknown',confidence:0.95}
+      if(q==='كم الطلبات، وكم التذاكر؟'){
+        const descriptors=[
+          {dimension:'state',forService:'admin.transactions',options:['pendingAdmissions','documentsNeedReplacement']},
+          {dimension:'source',options:['admin.transactions','support.status']},
+        ]
+        const texts=['كم الطلبات','وكم التذاكر؟']
+        const decisions=opts.system.includes('إعادة فهم محدودة واحدة')
+          ?input.clauses.map((clause,i)=>({index:clause.index,text:clause.text,polarity:'unknown',owner:'unknown',clarify:descriptors[i]}))
+          :texts.map((text,i)=>({index:1,text,polarity:'unknown',owner:'unknown',clarify:descriptors[i]}))
+        const raw=JSON.stringify({mode:'tools',decisions});opts.validate?.(raw);return raw
+      }
+      if(q==='كم طلب تسجيل؟'||q==='كم طلب تسجيل، وكم فاتورة غير مسددة؟'){
+        const choice={index:1,text:input.clauses[0].text,polarity:'unknown',owner:'unknown',
+          clarify:{dimension:'state',forService:'admin.transactions',options:['pendingAdmissions','documentsNeedReplacement']}}
+        // Repair only the unresolved slot; no extra operation or facts.
+        const decisions=opts.system.includes('إعادة فهم محدودة واحدة')||q==='كم طلب تسجيل؟'
+          ?[choice]:[({...choice,text:'كم طلب تسجيل'}),{...d('كم فاتورة غير مسددة','unpaidInvoices'),scope:'account'}]
+        const raw=JSON.stringify({mode:'tools',decisions});opts.validate?.(raw);return raw
+      }
       const table={
         'كم فاتورة غير مسددة، وكم طالب نشط؟':[d('كم فاتورة غير مسددة','unpaidInvoices'),d('كم طالب نشط','activeStudents')],
         'كم طالب غير نشط، وكم فاتورة غير مسددة؟':[d('كم طالب غير نشط'),d('كم فاتورة غير مسددة','unpaidInvoices')],
@@ -56,6 +75,26 @@ test('admin counts select the requested official fields and never imply another 
   assert.match(negative.parts[1].answer,/17/);assert.doesNotMatch(negative.parts[0].answer,/24/)
   assert.deepEqual(read.at(-1),['unpaidInvoices']);assert.equal(calls,2)
   const countBefore=read.length;assert.equal((await ask('كم طلب تمديد غير معلق؟')).outcome,'clarify');assert.equal(read.length,countBefore);assert.equal(understanding,9);assert.equal(supervisorReads,0)
+  const priorRead=read.length,priorCompose=calls,priorUnderstanding=understanding
+  const typed=await ask('كم طلب تسجيل؟')
+  assert.equal(typed.outcome,'clarify');assert.match(typed.answer,/بانتظار المعالجة أو الرسم أو المراجعة/)
+  assert.match(typed.answer,/استبدال مستنداته/);assert.deepEqual(typed.actions,[])
+  assert.equal(read.length,priorRead);assert.equal(calls,priorCompose);assert.equal(understanding,priorUnderstanding+2)
+  const mixed=await ask('كم طلب تسجيل، وكم فاتورة غير مسددة؟')
+  assert.deepEqual(mixed.parts.map(p=>p.outcome),['clarify','answer'])
+  assert.match(mixed.parts[0].answer,/بانتظار المعالجة أو الرسم أو المراجعة/)
+  assert.match(mixed.parts[0].answer,/استبدال مستنداته/)
+  assert.doesNotMatch(mixed.parts[0].answer,/17|24/)
+  assert.match(mixed.parts[1].answer,/17 فاتورة غير مسددة/)
+  assert.equal(read.length,priorRead+3);assert.ok(read.slice(priorRead).every(x=>x.length===1&&x[0]==='unpaidInvoices'))
+  assert.equal(calls,priorCompose+1);assert.equal(understanding,priorUnderstanding+4);assert.equal(supervisorReads,0)
+  const noReads=await ask('كم الطلبات، وكم التذاكر؟')
+  assert.deepEqual(noReads.parts.map(p=>p.outcome),['clarify','clarify'])
+  assert.match(noReads.parts[0].answer,/بانتظار المعالجة أو الرسم أو المراجعة/)
+  assert.match(noReads.parts[1].answer,/تذاكر الدعم الخاصة بحسابك/)
+  assert.equal(read.length,priorRead+3);assert.equal(calls,priorCompose+1);assert.equal(understanding,priorUnderstanding+6)
+
+
  `],{cwd:process.cwd(),stderr:'pipe'})
  if(p.exitCode)throw Error(p.stderr.toString())
  expect(p.exitCode).toBe(0)

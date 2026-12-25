@@ -111,9 +111,11 @@ export async function POST(request: NextRequest) {
         answer:'تعذّر التحقق من إعدادات ذكاء هذا المكتب الآن، فلم أقرأ أي سجل. أعد المحاولة بعد قليل.',actions:[]},{headers})
     }
     let sharedUnderstanding: Awaited<ReturnType<typeof import('@/lib/campus-shared-understanding').selectCampusSharedUnderstanding>>|undefined
+    let renderQualitativeClarification: typeof import('@/lib/campus-shared-understanding').campusQualitativeClarification|undefined
     if(configuredDesk===undefined||configuredDesk.ai===true){
-      const [{selectCampusSharedUnderstanding},{textAiComplete}]=await Promise.all([
+      const [{selectCampusSharedUnderstanding,campusQualitativeClarification},{textAiComplete}]=await Promise.all([
         import('@/lib/campus-shared-understanding'),import('@/lib/text-ai')])
+      renderQualitativeClarification=campusQualitativeClarification
       sharedUnderstanding=await selectCampusSharedUnderstanding(
         [{index:1,operationText:query.question,desk:query.desk}],sessionRole,
         opts=>textAiComplete({...opts,preserveDbSettingsConnectionError:true,skipModelOnEmptyOrOversized:true}),
@@ -151,11 +153,20 @@ export async function POST(request: NextRequest) {
     // enter supervisorRecords/readCampusContext at all.
     if(aiUnderstandingEnabled&&sharedUnderstanding?.clauseDecisions.length&&!proposedServices.length&&!proposedActions.length){
       const clarify=sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='clarify')
+      const generic='حدّد الموضوع أو الخدمة التي تقصدها حتى أتحقق من المصدر الرسمي دون قراءة سجل غير مطلوب.'
+      const typed=sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='clarify'&&decision.clarification)
+      // Preserve every independent unresolved clause; a later typed
+      // clarification must not disappear just because an earlier one
+      // was also ambiguous. Excluded clauses never become read requests.
+      const parts=typed?sharedUnderstanding.clauseDecisions.flatMap((decision,i)=>decision.blocked==='clarify'?[{
+        index:i+1,outcome:'clarify' as const,answer:decision.clarification&&renderQualitativeClarification
+          ?renderQualitativeClarification(decision.clarification):generic,actions:[],
+      }]:[]):[]
       return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',
         outcome:clarify?'clarify':'answer',
-        answer:clarify?'حدّد الموضوع أو الخدمة التي تقصدها حتى أتحقق من المصدر الرسمي دون قراءة سجل غير مطلوب.'
+        answer:clarify?(parts.length?parts.map(part=>part.answer).join('\n'):generic)
           :'تمام، لن أعرض المعلومات التي طلبت عدم عرضها.',
-        actions:[],contextAmbiguous:true},{headers})
+        ...(parts.length>1?{parts}:{}),actions:[],recordStatus:'not-read',contextAmbiguous:true},{headers})
     }
     let readBinding:CampusReadBinding|undefined
     let context: Awaited<ReturnType<typeof supervisorRecords>>['context']
@@ -1704,6 +1715,16 @@ export async function POST(request: NextRequest) {
         const work=orderedPlan.work.find(w=>w.segment.index+1===result.index)!
         const immediate=orderedPlan.immediate.get(result.index)
         const facts=result.results.flatMap(r=>r.facts)
+        // The planner binds each model decision to its exact original
+        // ordered span. A typed clarification carries no authority and
+        // is rendered locally for that clause, never passed as model
+        // context or substituted for a successful independent read.
+        const clarificationDecision=sharedUnderstanding?.clauseDecisions[result.index-1]
+        if(immediate==='clarify'&&!result.results.length&&clarificationDecision?.blocked==='clarify'&&
+          clarificationDecision.clarification&&renderQualitativeClarification){
+          facts.push({type:'clarification_question',source:'campus-clarification-contract',outcome:'clarify',
+            value:renderQualitativeClarification(clarificationDecision.clarification)})
+        }
         const outcomes=result.results.map(r=>r.outcome)
         const outcome=immediate==='denied'?'denied':immediate==='clarify'?'clarify':immediate==='unavailable'?'unavailable':
           result.missing.length||!outcomes.length?'unavailable':outcomes.includes('confirmation_required')?'confirmation_required':outcomes.includes('answer')?'answer':
