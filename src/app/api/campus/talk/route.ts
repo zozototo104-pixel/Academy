@@ -619,6 +619,7 @@ export async function POST(request: NextRequest) {
       libraryQuery?:import('@/lib/campus-library-facts').CampusLibraryQuery
       cohortStartsAt?:string
       trainingSnapshot?:string
+      transcriptSnapshot?:string
       examSnapshot?:string
       examScope?:CampusBoundScope
       admissionSnapshot?:string
@@ -1275,6 +1276,7 @@ export async function POST(request: NextRequest) {
             request.url,
             academicParameters?.service==='academic-record.transcript'?academicParameters.focus:undefined,
           ))
+          if(!read.facts.some(f=>f.outcome==='denied'||f.outcome==='unavailable'))effects.transcriptSnapshot=JSON.stringify(read.facts)
           procedureActions.push(...read.actions)
           return read.facts
         }
@@ -1526,11 +1528,13 @@ export async function POST(request: NextRequest) {
             })
           }
         }
-        if(exactOutcome==='answer'&&invocation.tool.name==='academic-record.transcript'){
-          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
-            const state=await import('@/lib/campus-academic-record-reader').then(m=>m.verifyBoundAcademicRecordScope(scope))
-            if(state!=='allowed')return {outcome:state,reason:state==='denied'?'لم تعد صلاحية السجل الأكاديمي متاحة.':'تغيّر التسجيل أثناء تجهيز السجل، حدّد التسجيل مجددًا.'}
-          })
+        if((exactOutcome==='answer'||exactOutcome==='empty')&&invocation.tool.name==='academic-record.transcript'){
+          const snapshot=localEffects.transcriptSnapshot
+          const focus=invocation.academicParameters?.service==='academic-record.transcript'?invocation.academicParameters.focus:undefined
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
+            if(!snapshot)return 'unavailable'
+            return import('@/lib/campus-academic-record-reader').then(m=>m.verifyBoundAcademicRecordRead(scope,request.url,snapshot,focus))
+          },{denied:'لم تعد صلاحية السجل الأكاديمي متاحة.',changed:'تغيّر السجل الأكاديمي بعد قراءته؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من السجل الأكاديمي الحالي؛ أعد السؤال.'}))
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='reviews.status'){
           const target=invocation.reviewTarget??(modelDirected?undefined:campusStudentReviewTarget(invocation.operationText))

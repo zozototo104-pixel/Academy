@@ -33,6 +33,7 @@ const db: any = {
   $transaction: async (fn: any) => fn(db),
   $queryRaw: async () => [{ id: 'locked-admission' }],
   auditLog: { create: async ({ data }: any) => { calls.push('scope-audit:' + data.entityId); return data } },
+  examAttempt: { findUnique: async () => null },
   programExamAttempt: {
     findUnique: async () => ({
       id: 'attempt-1',
@@ -181,7 +182,7 @@ const realNotify = await import('../../src/lib/notify')
 mock.module('@/lib/notify', () => ({
   ...realNotify,
   notifyAdmins: async () => {},
-  notify: async (...args: any[]) => { calls.push(`notify:${args[0]}:${args[2]}`) },
+  notify: async (...args: any[]) => { calls.push(`notify:${args[0]}:${args[2]}`); return true },
   audit: async (...args: any[]) => { calls.push(`audit:${args[1]}:${args[3]}`) },
 }))
 

@@ -91,7 +91,7 @@ const extensionRoute = await import('../../src/app/api/student/extension-request
 const { readCampusFinanceFacts } = await import('../../src/lib/campus-finance-facts')
 const { financeFactsToTypedFacts, libraryToTypedFacts } = await import('../../src/lib/campus-agent')
 const { readBoundCampusAccount, verifyCampusAccountScope } = await import('../../src/lib/campus-account-status')
-const { readBoundAcademicRecord } = await import('../../src/lib/campus-academic-record-reader')
+const { readBoundAcademicRecord, verifyBoundAcademicRecordRead } = await import('../../src/lib/campus-academic-record-reader')
 const { readCampusLibraryFacts } = await import('../../src/lib/campus-library-facts')
 const { getAdmissionTuitionPlan } = await import('../../src/lib/tuition-installments')
 
@@ -639,6 +639,26 @@ needed('Stage 7 account.context & transcript focus slicing + stale scope rejecti
   expect(trGrade.facts[0].value).toContain('الدرجة')
   expect(trGrade.facts[0].value).toContain('قيد الاكتمال')
   expect(trGrade.facts[0].value).not.toContain('الحالة نشط')
+
+  // The same owned enrollment can change grade/status while phrasing.
+  // Real official transcript re-read must reject the older selected facts,
+  // not merely re-confirm that the enrollment ID still belongs to the actor.
+  expect(await session.run(stage7Student, () => verifyBoundAcademicRecordRead(p1Scope, 'http://localhost', JSON.stringify(trStatus.facts), 'status'))).toBe('ok')
+  expect(await session.run(singleStudent, () => verifyBoundAcademicRecordRead(p1Scope, 'http://localhost', JSON.stringify(trStatus.facts), 'status'))).toBe('denied')
+  const originalEnrollment = await db.enrollment.findUniqueOrThrow({
+    where: { id: stage7EnrollmentId }, select: { status: true, finalScore: true },
+  })
+  try {
+    await db.enrollment.update({ where: { id: stage7EnrollmentId }, data: { status: 'COMPLETED', finalScore: 87 } })
+    expect(await session.run(stage7Student, () => verifyBoundAcademicRecordRead(p1Scope, 'http://localhost', JSON.stringify(trStatus.facts), 'status'))).toBe('changed')
+    const historical = await session.run(stage7Student, () => readBoundAcademicRecord(p1Scope, 'http://localhost', 'grade'))
+    expect(historical.facts.some(f => f.value.includes('87'))).toBe(true)
+    expect(await session.run(stage7Student, () => verifyBoundAcademicRecordRead(p1Scope, 'http://localhost', JSON.stringify(historical.facts), 'grade'))).toBe('ok')
+    await db.enrollment.update({ where: { id: stage7EnrollmentId }, data: { finalScore: 91 } })
+    expect(await session.run(stage7Student, () => verifyBoundAcademicRecordRead(p1Scope, 'http://localhost', JSON.stringify(historical.facts), 'grade'))).toBe('changed')
+  } finally {
+    await db.enrollment.update({ where: { id: stage7EnrollmentId }, data: originalEnrollment })
+  }
 
   // Zero-excerpt explain mode never invents an explanation from title alone
   const libRead = await session.run(stage7Student, () =>

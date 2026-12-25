@@ -73,14 +73,14 @@ test('training and transcript reuse the official selected programme sources with
     }
     studyResult='ok'
     const record=await ask('شو سجلي الأكاديمي؟')
-    assert.equal(record.source,'ai');assert.deepEqual(transcriptReads,['p1']);assert.match(record.answer,/74٪/);assert.doesNotMatch(record.answer,/99|private@example|SECRET PERSON/)
+    assert.equal(record.source,'ai');assert.deepEqual(transcriptReads,['p1','p1','p1']);assert.match(record.answer,/74٪/);assert.doesNotMatch(record.answer,/99|private@example|SECRET PERSON/)
     assert.ok(record.parts[0].actions.some(a=>a.href==='/dashboard?tab=transcript&programId=p1&enrollmentId=e-p1'))
     // Unscoped multi-programme transcript clarifies before any read;
     // naming both programmes reads each bound scope independently.
     const unscoped=await ask('شو سجلي الأكاديمي؟',null)
-    assert.equal(unscoped.outcome,'clarify');assert.deepEqual(transcriptReads,['p1'])
+    assert.equal(unscoped.outcome,'clarify');assert.deepEqual(transcriptReads,['p1','p1','p1'])
     const all=await ask('شو سجلي الأكاديمي في برنامج قيادي، وشو سجلي الأكاديمي في برنامج منتظر؟',null)
-    assert.equal(all.source,'ai');assert.deepEqual(transcriptReads,['p1','p1','p2']);assert.match(all.answer,/74٪/);assert.match(all.answer,/99٪/)
+    assert.equal(all.source,'ai');assert.deepEqual([...transcriptReads.slice(3)].sort(),['p1','p1','p1','p2','p2','p2']);assert.match(all.answer,/74٪/);assert.match(all.answer,/99٪/)
     assert.ok(all.parts[0].actions.some(a=>a.href==='/dashboard?tab=transcript&programId=p1&enrollmentId=e-p1'))
     assert.ok(all.parts[1].actions.some(a=>a.href==='/dashboard?tab=transcript&programId=p2&enrollmentId=e-p2'))
     unavailableProgram='p2'
@@ -97,7 +97,7 @@ test('training and transcript reuse the official selected programme sources with
     // transcript service, so it clarifies before binding/reader/
     // composition with zero record or catalogue reads.
     assert.equal(visitor.outcome,'unavailable');assert.equal(calls,0);assert.equal(understanding,understandingBefore+1) // positive private tool from guest is invalid model output
-    assert.equal(transcriptReads.length,6);assert.equal(catalogReads,0,'personal sources must not import the public catalogue')
+    assert.deepEqual([...transcriptReads].sort(),[...Array(9).fill('p1'),...Array(5).fill('p2')]);assert.equal(catalogReads,0,'personal sources must not import the public catalogue')
     assert.equal(supervisorReads,0)
   `],{cwd:process.cwd(),stderr:'pipe'})
   if(p.exitCode)throw new Error(p.stderr.toString())

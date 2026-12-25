@@ -4,7 +4,7 @@ test('actual talk route executes bound independent clauses in order, calls platf
   import assert from 'node:assert/strict'
   import {mock} from 'bun:test'
   let user={id:'owner',role:'STUDENT',status:'ACTIVE',email:'owner@example.test',emailVerifiedAt:new Date()}
-  let planReads=0,proofPending=false,profileMode='enabled',calls=0,understanding=0,reads=[],revokeAfterRead=false,revokeDuringPhrasing=false,amountA=11100,libraryLocked=false,lockDuringPhrasing=false,lockAfterRead=false,frameCount=0,reviewVersion=7,reviewChangeDuringPhrasing=false,transcriptScopeValid=true,transcriptChangeDuringPhrasing=false,cohortStart='2027-01-15T11:00:00.000Z',cohortChangeDuringPhrasing=false,accountChanged=false,accountChangeDuringPhrasing=false,trainingChange=false,trainingLinkChange=false,trainingLink='/dashboard/program/p-b?section=units',trainingState='QA training B unit',directorChange=false,directorState='QA director recommendation B pending'
+  let planReads=0,proofPending=false,profileMode='enabled',calls=0,understanding=0,reads=[],revokeAfterRead=false,revokeDuringPhrasing=false,amountA=11100,libraryLocked=false,lockDuringPhrasing=false,lockAfterRead=false,frameCount=0,reviewVersion=7,reviewChangeDuringPhrasing=false,transcriptScopeValid=true,transcriptChangeDuringPhrasing=false,transcriptGrade=0,transcriptGradeChangeDuringPhrasing=false,cohortStart='2027-01-15T11:00:00.000Z',cohortChangeDuringPhrasing=false,accountChanged=false,accountChangeDuringPhrasing=false,trainingChange=false,trainingLinkChange=false,trainingLink='/dashboard/program/p-b?section=units',trainingState='QA training B unit',directorChange=false,directorState='QA director recommendation B pending'
   const context={name:'PRIVATE NAME',role:'STUDENT',cards:[],programs:[
     {id:'p-a',title:'إدارة المشاريع والقيادة',state:'active',study:true,supervisor:null},
     {id:'p-b',title:'التدريب والقيادة',state:'active',study:true,supervisor:null}],grantStatus:'verified'}
@@ -77,13 +77,19 @@ test('actual talk route executes bound independent clauses in order, calls platf
     assert.deepEqual(target,{family:'extension',semester:2});assert.equal(scope.programId,'p-b');assert.deepEqual(scope.enrollmentIds,['e-b'])
     reads.push('review:p-b');return {status:'ok',facts:['QA extension B: '+reviewVersion+' days']}
   }}))
+  const readTranscript=async(scope)=>{
+    assert.equal(scope.programId,'p-b');assert.deepEqual(scope.enrollmentIds,['e-b']);reads.push('transcript:p-b')
+    return {facts:[{type:'academic_transcript',source:'official-transcript',value:'QA transcript B grade '+transcriptGrade}],
+      actions:[{label:'السجل الأكاديمي B',href:'/dashboard?tab=transcript&programId=p-b&enrollmentId=e-b'}]}
+  }
   mock.module('@/lib/campus-academic-record-reader',()=>({
-    readBoundAcademicRecord:async(scope)=>{
-      assert.equal(scope.programId,'p-b');assert.deepEqual(scope.enrollmentIds,['e-b']);reads.push('transcript:p-b')
-      return {facts:[{type:'academic_transcript',source:'official-transcript',value:'QA transcript B grade 0'}],
-        actions:[{label:'السجل الأكاديمي B',href:'/dashboard?tab=transcript&programId=p-b&enrollmentId=e-b'}]}
-    },
+    readBoundAcademicRecord:readTranscript,
     verifyBoundAcademicRecordScope:async()=>transcriptScopeValid?'allowed':'unavailable',
+    verifyBoundAcademicRecordRead:async(scope,_url,snapshot)=>{
+      if(!transcriptScopeValid)return 'unavailable'
+      const current=await readTranscript(scope)
+      return JSON.stringify(current.facts)===snapshot?'ok':'changed'
+    },
   }))
   mock.module('@/lib/campus-bound-cohort',()=>({
     readBoundCohortLaunch:async(scope)=>{assert.equal(scope.programId,'p-b');assert.deepEqual(scope.admissionIds,['a-b']);reads.push('cohort:p-b');return {status:'approved',startsAt:cohortStart}},
@@ -152,7 +158,7 @@ test('actual talk route executes bound independent clauses in order, calls platf
       assert.equal(input.askerRole,'STUDENT')
       return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({selectedProgrammePresent:input.selectedProgrammePresent,previous:input.previous,decisions:decide(input.question,input.previous)})
     }
-    calls++;if(trainingLinkChange)trainingLink='/dashboard/program/p-a?section=units';if(trainingChange)trainingState='QA new training unit';if(directorChange)directorState='QA director recommendation B approved';if(accountChangeDuringPhrasing)accountChanged=true;if(cohortChangeDuringPhrasing)cohortStart='2027-01-15T13:00:00.000Z';if(transcriptChangeDuringPhrasing)transcriptScopeValid=false;if(reviewChangeDuringPhrasing)reviewVersion=9;if(lockDuringPhrasing)libraryLocked=true;if(revokeDuringPhrasing)user={...user,id:'another'}; const payload=JSON.stringify(opts)
+    calls++;if(trainingLinkChange)trainingLink='/dashboard/program/p-a?section=units';if(trainingChange)trainingState='QA new training unit';if(directorChange)directorState='QA director recommendation B approved';if(accountChangeDuringPhrasing)accountChanged=true;if(cohortChangeDuringPhrasing)cohortStart='2027-01-15T13:00:00.000Z';if(transcriptChangeDuringPhrasing)transcriptScopeValid=false;if(transcriptGradeChangeDuringPhrasing)transcriptGrade=82;if(reviewChangeDuringPhrasing)reviewVersion=9;if(lockDuringPhrasing)libraryLocked=true;if(revokeDuringPhrasing)user={...user,id:'another'}; const payload=JSON.stringify(opts)
     for(const privateText of ['PRIVATE NAME','QA-p-a','111.00','QA admission p-b','STALE RAW','a-a'])assert.ok(!payload.includes(privateText),privateText)
     const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
     frameCount=frames.length
@@ -182,12 +188,20 @@ test('actual talk route executes bound independent clauses in order, calls platf
   assert.deepEqual(transcript.parts.map(p=>p.outcome),['answer','answer'])
   assert.match(transcript.parts[0].answer,/QA transcript B grade 0/);assert.match(transcript.parts[1].answer,/111.00/)
   assert.ok(transcript.parts[0].actions.some(a=>a.href==='/dashboard?tab=transcript&programId=p-b&enrollmentId=e-b'))
-  assert.deepEqual(reads.sort(),['invoice:p-a','transcript:p-b']);assert.equal(calls,priorCalls+1);calls=priorCalls;reads=[]
+  assert.deepEqual(reads.sort(),['invoice:p-a','transcript:p-b','transcript:p-b','transcript:p-b']);assert.equal(calls,priorCalls+1);calls=priorCalls;reads=[]
   transcriptChangeDuringPhrasing=true
   const oldRecord=await ask('شو سجلي الأكاديمي في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟')
   assert.deepEqual(oldRecord.parts.map(p=>p.outcome),['unavailable','answer']);assert.deepEqual(oldRecord.parts[0].actions,[])
   assert.doesNotMatch(oldRecord.parts[0].answer,/QA transcript/);assert.match(oldRecord.parts[1].answer,/111.00/)
   assert.equal(calls,priorCalls+1);calls=priorCalls;reads=[];transcriptChangeDuringPhrasing=false;transcriptScopeValid=true
+  transcriptGradeChangeDuringPhrasing=true
+  const staleGrade=await ask('شو سجلي الأكاديمي في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟')
+  assert.deepEqual(staleGrade.parts.map(p=>p.outcome),['unavailable','answer'])
+  assert.deepEqual(staleGrade.parts[0].actions,[])
+  assert.doesNotMatch(staleGrade.parts[0].answer,/QA transcript|grade 0|grade 82/)
+  assert.match(staleGrade.parts[1].answer,/111.00/)
+  assert.deepEqual(reads.sort(),['invoice:p-a','transcript:p-b','transcript:p-b','transcript:p-b'])
+  assert.equal(calls,priorCalls+1);calls=priorCalls;reads=[];transcriptGradeChangeDuringPhrasing=false;transcriptGrade=0
   const cohort=await ask('متى تبدأ دفعتي في برنامج التدريب والقيادة، وكم فاتورتي في برنامج إدارة المشاريع والقيادة؟')
   assert.deepEqual(cohort.parts.map(p=>p.outcome),['answer','answer'])
   assert.match(cohort.parts[0].answer,/QA cohort B/);assert.match(cohort.parts[1].answer,/111.00/)

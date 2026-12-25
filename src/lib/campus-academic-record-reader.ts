@@ -18,7 +18,7 @@ export async function verifyBoundAcademicRecordScope(scope:CampusBoundScope):Pro
   try{
     const actor=await getCurrentUser()
     if(!actor||scope.role!=='STUDENT'||!campusStudentScopeAllows(scope,actor,scope.programId))return 'denied'
-    const rows=await db.enrollment.findMany({where:{id:{in:[...scope.enrollmentIds]},userId:actor.id,...(scope.programId?{programId:scope.programId}:{})},select:{id:true,programId:true}})
+    const rows=await db.enrollment.findMany({where:{userId:actor.id,...(scope.programId?{programId:scope.programId}:{})},select:{id:true,programId:true}})
     return matchesCaptured(scope,rows)?'allowed':'unavailable'
   }catch{return 'unavailable'}
 }
@@ -29,11 +29,13 @@ export async function readBoundAcademicRecord(scope:CampusBoundScope,requestUrl:
   try{
     const actor=await getCurrentUser()
     if(!actor||scope.role!=='STUDENT'||!campusStudentScopeAllows(scope,actor,scope.programId))return fail('denied','السجل الأكاديمي غير متاح ضمن هذه الجلسة.')
-    const readRows=()=>db.enrollment.findMany({where:{id:{in:[...scope.enrollmentIds]},userId:actor.id,...(scope.programId?{programId:scope.programId}:{})},
+    // Re-read only the actor's current pair identities for this scope;
+    // never read any transcript whose pair wasn't in the captured registry.
+    const readRows=()=>db.enrollment.findMany({where:{userId:actor.id,...(scope.programId?{programId:scope.programId}:{})},
       select:{id:true,programId:true},orderBy:{id:'asc'}})
     const rows=await readRows()
-    if(!rows.length)return fail('empty','لا يظهر تسجيل مملوك في السجل الأكاديمي للنطاق المحدد.')
     if(!matchesCaptured(scope,rows))return fail('unavailable','تغيّر ارتباط التسجيل بالبرنامج؛ حدّد السجل مجددًا.')
+    if(!rows.length)return fail('empty','لا يظهر تسجيل مملوك في السجل الأكاديمي للنطاق المحدد.')
     const {GET}=await import('@/app/api/transcript/route')
     const groups=await Promise.all(rows.slice(0,8).map(async row=>{
       const url=new URL('/api/transcript',requestUrl);url.searchParams.set('programId',row.programId);url.searchParams.set('enrollmentId',row.id)
@@ -53,4 +55,17 @@ export async function readBoundAcademicRecord(scope:CampusBoundScope,requestUrl:
     return {facts:[...groups.flatMap(g=>g.facts),...(rows.length>8?[fact('هذه بعض التسجيلات؛ حدّد برنامجًا لعرض سجله مستقلاً.','answer')]:[])],
       actions:groups.flatMap(g=>g.actions)}
   }catch{return fail('unavailable','تعذّرت قراءة السجل الأكاديمي المحدد الآن.')}
+}
+
+
+// Verify the actual official transcript facts selected by the original focus,
+// not just the owner/programme pair. A grade may change while the student's
+// identity and enrollment are unchanged.
+export async function verifyBoundAcademicRecordRead(
+  scope:CampusBoundScope,requestUrl:string,snapshot:string,focus?:CampusTranscriptFocus,
+):Promise<'ok'|'denied'|'changed'|'unavailable'>{
+  const fresh=await readBoundAcademicRecord(scope,requestUrl,focus)
+  if(fresh.facts.some(f=>f.outcome==='denied'))return 'denied'
+  if(fresh.facts.some(f=>f.outcome==='unavailable'))return 'unavailable'
+  return JSON.stringify(fresh.facts)===snapshot?'ok':'changed'
 }

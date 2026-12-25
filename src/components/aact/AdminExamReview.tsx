@@ -738,6 +738,7 @@ export function QuestionReviewDialog({
 
 interface Appeal {
   id: string
+  kind: 'PROGRAM' | 'UNIT'
   student: { id: string; name: string; email: string }
   examTitle: string
   program: string
@@ -786,6 +787,12 @@ export function AdminAppealsSection() {
 
   const resolve = async () => {
     if (!active) return
+    // الحقل الفارغ ليس صفراً: Number('')=0 صامتاً، فيُرفض قبل التحويل؛
+    // الصفر الصريح المكتوب قرار أكاديمي مقبول.
+    if (finalScore.trim() === '') {
+      toast({ title: 'تنبيه', description: 'أدخل درجة نهائية من 0 إلى 100', variant: 'destructive' })
+      return
+    }
     const score = Number(finalScore)
     if (isNaN(score) || score < 0 || score > 100) {
       toast({ title: 'تنبيه', description: 'أدخل درجة نهائية من 0 إلى 100', variant: 'destructive' })
@@ -797,15 +804,70 @@ export function AdminAppealsSection() {
     }
     setBusy(true)
     try {
-      await api('/api/admin/appeals', {
+      // محاولة حسم حقيقية واحدة: لا إعادة mutation تلقائية عند فقد
+      // الرد؛ النتيجة تُصالح بقراءة السجل فقط. kind من القائمة
+      // الرسمية يحسم الجدول ضد التباس المعرّف.
+      const result = await api<{ ok?: boolean; finalScore?: number; notified?: boolean }>('/api/admin/appeals', {
         method: 'PATCH',
-        body: JSON.stringify({ attemptId: active.id, finalScore: score, response }),
+        retry: false,
+        body: JSON.stringify({ attemptId: active.id, kind: active.kind, finalScore: score, response }),
       })
-      toast({ title: 'تم حسم الاعتراض', description: `الدرجة النهائية ${score}% — أُبلغ الطالب برده` })
+      if (result.ok !== true || typeof result.finalScore !== 'number' || !Number.isFinite(result.finalScore)) throw new Error('unconfirmed decision')
+      // notified=true تعني أُنشئ صف إشعار للطالب فقط، لا أنه قرأه؛
+      // وغيابها/فشلها لا يُدّعى معه إبلاغ.
+      toast({
+        title: 'تم حسم الاعتراض',
+        description: result.notified === true
+          ? `الدرجة النهائية ${result.finalScore}% — أُنشئ إشعار للطالب بالرد`
+          : `الدرجة النهائية ${result.finalScore}% — لم يُثبت إشعار الطالب`,
+      })
       setActive(null)
       load()
     } catch (e: any) {
-      toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
+      // فقد الرد أو 409 أو 5xx: نتيجة غير مؤكدة لا خطأ نهائي،
+      // والمحاولة كانت واحدة. لا إعادة إرسال من هذا المسار؛ نقرأ
+      // السجل الرسمي بالمعرّف والنوع ونعرض ما فيه كما هو.
+      const unconfirmed = !e?.status || e.status >= 500 || e.status === 409
+      if (!unconfirmed) {
+        toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
+        return
+      }
+      try {
+        const { appeal } = await api<{ appeal: { kind: string; id: string; appealStatus: string; finalScore: number | null; appealResponse: string | null } }>(
+          `/api/admin/appeals?attemptId=${encodeURIComponent(active.id)}&kind=${encodeURIComponent(active.kind)}`
+        )
+        if (appeal.id !== active.id || appeal.kind !== active.kind) throw new Error('mismatch')
+        if (appeal.appealStatus === 'REVIEWED') {
+          setActive({ ...active, appealStatus: 'REVIEWED', finalScore: appeal.finalScore, appealResponse: appeal.appealResponse })
+          // حسم مختلف عمّا أُرسل لا يُنسب إلى هذه الضغطة.
+          const grade = typeof appeal.finalScore === 'number' && Number.isFinite(appeal.finalScore) ? `${appeal.finalScore}%` : 'غير مثبتة في هذه القراءة'
+          const sameDecision = appeal.finalScore === score && (appeal.appealResponse ?? '') === response.slice(0, 3000)
+          toast(sameDecision
+            ? {
+                title: 'محفوظ في السجل الرسمي',
+                description: `الاعتراض محسوم في السجل — الدرجة النهائية ${grade}، ولم يُكرَّر الإرسال. إشعار الطالب غير مثبت من هذه القراءة.`,
+              }
+            : {
+                title: 'محسوم في السجل',
+                description: `الاعتراض محسوم في السجل؛ الدرجة ${grade}، والقرار المرصود لا يطابق طلبك؛ لا يُنسب هذا الحسم إلى ضغطتك، ولم يُكرَّر الإرسال. إشعار الطالب غير مثبت من هذه القراءة.`,
+              })
+          load()
+        } else if (appeal.appealStatus === 'PENDING') {
+          toast({
+            title: 'ما زال قيد المراجعة الآن',
+            description: 'السجل الرسمي ما زال قيد المراجعة الآن؛ لا نؤكد أن قرارك لم يُحفظ، فتحقق من الحالة قبل إعادة المحاولة.',
+            variant: 'destructive',
+          })
+        } else {
+          throw new Error('mismatch')
+        }
+      } catch {
+        toast({
+          title: 'النتيجة غير مؤكدة',
+          description: 'تعذّرت قراءة السجل الرسمي للتحقق؛ لا تعيد الإرسال قبل تحديث القائمة والتحقق من الحالة.',
+          variant: 'destructive',
+        })
+      }
     } finally {
       setBusy(false)
     }
@@ -833,7 +895,7 @@ export function AdminAppealsSection() {
         ) : (
           <div className="space-y-3">
             {appeals.map((a) => (
-              <div key={a.id} className="rounded-xl border border-slate-100 bg-white p-4">
+              <div key={`${a.kind}:${a.id}`} className="rounded-xl border border-slate-100 bg-white p-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
