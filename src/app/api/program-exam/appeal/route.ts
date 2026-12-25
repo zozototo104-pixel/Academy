@@ -1,3 +1,4 @@
+import { parseAppealFinalScore } from '@/lib/appeal-final-score'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
@@ -183,7 +184,7 @@ async function resolveAppealWithNotification(
     // concurrent transfer. The route pre-check alone could go stale.
     if (!(await lockLatestSupervisorAssignment(tx as any, resolver, studentId, programId))) return 'FORBIDDEN' as const
     const resolved = await tx.programExamAttempt.updateMany({
-      where: { id: attemptId, appealStatus: 'PENDING' },
+      where: { id: attemptId, status: 'GRADED', appealStatus: 'PENDING' },
       data: data as any,
     })
     if (resolved.count !== 1) return false
@@ -234,12 +235,8 @@ export async function PATCH(req: NextRequest) {
       // درجة صريحة فقط: null/الغياب/النص الفارغ/الأنواع غير الرقمية
       // تُرفض قبل أي كتابة أو إشعار (Number(null) صفرٌ صامت)، والصفر
       // الرقمي الصريح يبقى مقبولًا.
-      const finalScore = typeof finalScoreInput === 'number'
-        ? finalScoreInput
-        : typeof finalScoreInput === 'string' && finalScoreInput.trim()
-          ? Number(finalScoreInput)
-          : NaN
-      if (!Number.isFinite(finalScore)) return NextResponse.json({ error: 'اعتماد الاعتراض يحتاج درجة نهائية رقمية صريحة' }, { status: 400 })
+      const finalScore = parseAppealFinalScore(finalScoreInput)
+      if (finalScore === null) return NextResponse.json({ error: 'اعتماد الاعتراض يحتاج درجة نهائية رقمية صريحة' }, { status: 400 })
       const clamped = Math.max(0, Math.min(100, Math.round(finalScore * 10) / 10))
       const passed = clamped >= attempt.exam.passScore
       const appealResponse = response || 'تم قبول الاعتراض واعتماد الدرجة النهائية بعد المراجعة.'

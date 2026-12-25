@@ -352,6 +352,8 @@ async function storedOutcome(fixture: Fixture) {
 
 afterAll(async () => {
   claimGate = null
+  // Without the explicit disposable DB opt-in, do not initialize Prisma on disconnect.
+  if (!url) return
   if (url) {
     const certs = await raw.certificate.findMany({ where: { comprehensiveExamId: { startsWith: key } }, select: { id: true } })
     await raw.auditLog.deleteMany({ where: { entity: 'Certificate', entityId: { in: certs.map((c) => c.id) } } })

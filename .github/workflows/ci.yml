@@ -56,6 +56,17 @@ jobs:
               exit 1
             fi
           done
+      - name: Verify explicit appeal score and graded-state decision guards
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --isolate tests/supervisor/appeal-final-score.test.ts tests/academic/root-appeal-graded-cas.test.ts 2>&1 | tee "$RUNNER_TEMP/appeal-score-state.txt"
+          grep -Eq '^[[:space:]]*8 pass[[:space:]]*$' "$RUNNER_TEMP/appeal-score-state.txt"
+          grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/appeal-score-state.txt"
+          if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/appeal-score-state.txt"; then
+            echo "appeal decision cases must not skip in CI" >&2
+            exit 1
+          fi
       - name: Verify accreditation settlement, partial waivers and issuance recovery
         run: |
           bun test tests/payments/payment-settlement.test.ts

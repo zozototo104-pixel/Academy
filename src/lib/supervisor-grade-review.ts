@@ -5,6 +5,7 @@ import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { findDuplicateAnswerQuestionIds, findMissingAnswerQuestionIds, sumRequiredAnswerPoints } from '@/lib/answer-completeness'
 import type { SupervisorActor } from '@/lib/supervisor-scope'
 import { lockLatestSupervisorAssignment } from '@/lib/supervisor-appeal-scope'
+import { parseAppealFinalScore } from '@/lib/appeal-final-score'
 
 // مراجعة المشرف البشري لنتائج طلابه بعد تصحيح الذكاء + البتّ في
 // التماسات المراجعة. النتيجة الأصلية تصل الطالب فور تصحيح الذكاء كما
@@ -275,8 +276,8 @@ export async function resolveExamAppeal(
   const responseText = String(response || '').trim().slice(0, 2000)
   let clamped: number | null = null
   if (action === 'APPROVE') {
-    const finalScore = Number(finalScoreInput)
-    if (!Number.isFinite(finalScore)) throw Object.assign(new Error('FINAL_SCORE_REQUIRED'), { userMessage: 'قبول الالتماس يحتاج درجة نهائية رقمية', status: 400 })
+    const finalScore = parseAppealFinalScore(finalScoreInput)
+    if (finalScore === null) throw Object.assign(new Error('FINAL_SCORE_REQUIRED'), { userMessage: 'قبول الالتماس يحتاج درجة نهائية رقمية', status: 400 })
     clamped = Math.max(0, Math.min(100, Math.round(finalScore * 10) / 10))
   }
 

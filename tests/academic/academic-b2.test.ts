@@ -37,12 +37,16 @@ const db: any = {
     findUnique: async () => ({
       id: 'attempt-1',
       userId: 'student-1',
+      status: 'GRADED',
       score: 62,
       finalScore: null,
       appealStatus: 'PENDING',
       exam: { title: 'الاختبار النهائي', passScore: 70, programId: 'program-1' },
     }),
     updateMany: async ({ where, data }: any) => {
+      expect(where.status).toBe('GRADED')
+      expect(data.reviewedById).toBeTruthy()
+      expect(data.reviewedAt).toBeInstanceOf(Date)
       calls.push(`appeal.updateMany:${where.appealStatus}:${data.finalScore}:${data.passed}`)
       return { count: appealUpdateCount }
     },

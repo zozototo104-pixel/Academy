@@ -5,6 +5,7 @@ import { audit } from '@/lib/notify'
 import { notify } from '@/lib/notify'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
+import { parseAppealFinalScore } from '@/lib/appeal-final-score'
 
 // ===== 12.2 لوحة الاعتراضات — مراجعة يدوية من المشرف البشري/الإدارة =====
 
@@ -141,6 +142,8 @@ export async function PATCH(req: NextRequest) {
     if (!attemptId || finalScore == null) {
       return NextResponse.json({ error: 'الدرجة النهائية والرد مطلوبان' }, { status: 400 })
     }
+    const numericFinalScore = parseAppealFinalScore(finalScore)
+    if (numericFinalScore === null) return NextResponse.json({ error: 'الدرجة النهائية غير صالحة' }, { status: 400 })
 
     const attempt = await db.programExamAttempt.findUnique({
       where: { id: attemptId },
@@ -155,15 +158,14 @@ export async function PATCH(req: NextRequest) {
         include: { exam: { select: { title: true, passScore: true, unit: { select: { programId: true } } } } },
       })
       if (!unitAttempt) return NextResponse.json({ error: 'المحاولة غير موجودة' }, { status: 404 })
+      if (unitAttempt.status !== 'GRADED') return NextResponse.json({ error: 'لا يمكن البت في اعتراض إلا على محاولة مصححة', code: 'APPEAL_REQUIRES_GRADED_ATTEMPT' }, { status: 409 })
       if (unitAttempt.appealStatus !== 'PENDING') {
         return NextResponse.json({ error: 'هذا الاعتراض محسوم مسبقاً' }, { status: 409 })
       }
-      const unitFinalScore = Number(finalScore)
-      if (!Number.isFinite(unitFinalScore)) return NextResponse.json({ error: 'الدرجة النهائية غير صالحة' }, { status: 400 })
-      const unitScore = Math.max(0, Math.min(100, unitFinalScore))
+      const unitScore = Math.max(0, Math.min(100, numericFinalScore))
       const unitPassed = unitScore >= unitAttempt.exam.passScore
       const resolvedUnit = await db.examAttempt.updateMany({
-        where: { id: attemptId, appealStatus: 'PENDING' },
+        where: { id: attemptId, status: 'GRADED', appealStatus: 'PENDING' },
         data: {
           appealStatus: 'REVIEWED',
           score: unitScore,
@@ -197,22 +199,23 @@ export async function PATCH(req: NextRequest) {
       )
       return NextResponse.json({ ok: true })
     }
+    if (attempt.status !== 'GRADED') return NextResponse.json({ error: 'لا يمكن البت في اعتراض إلا على محاولة مصححة', code: 'APPEAL_REQUIRES_GRADED_ATTEMPT' }, { status: 409 })
     if (attempt.appealStatus !== 'PENDING') {
       return NextResponse.json({ error: 'هذا الاعتراض محسوم مسبقاً' }, { status: 409 })
     }
 
-    const numericFinalScore = Number(finalScore)
-    if (!Number.isFinite(numericFinalScore)) return NextResponse.json({ error: 'الدرجة النهائية غير صالحة' }, { status: 400 })
     const score = Math.max(0, Math.min(100, numericFinalScore))
     const passed = score >= attempt.exam.passScore
 
     const resolved = await db.programExamAttempt.updateMany({
-      where: { id: attemptId, appealStatus: 'PENDING' },
+      where: { id: attemptId, status: 'GRADED', appealStatus: 'PENDING' },
       data: {
         appealStatus: 'REVIEWED',
         finalScore: score,
         passed,
         appealResponse: String(response || '').slice(0, 3000),
+        reviewedById: admin.id,
+        reviewedAt: new Date(),
       },
     })
     if (resolved.count !== 1) {
