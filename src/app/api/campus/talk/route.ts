@@ -681,11 +681,21 @@ export async function POST(request: NextRequest) {
         const grantFact = (value: string) => ({
           type: 'scholarship_offer', source: 'official-public-scholarships', value,
         })
-        const {targets,unresolved}=publicGrantProgramTargets(query.question,context,query.programId)
+        const grantProgramId=boundScope?.kind==='public'?boundScope.programId:undefined
+        const resolved=publicGrantProgramTargets(query.question,context,grantProgramId)
+        const {unresolved}=resolved
+        // A bound public programme ID is already resolved from the user's
+        // wording/history by the registry, unlike the private UI selector.
+        // Recover its published title for an honest empty grant result.
+        const boundCard=grantProgramId&&readBinding?.publicProgramIds.includes(grantProgramId)
+          ? context.cards.find(card=>card.programId===grantProgramId&&card.label==='فتح طلب الالتحاق'&&card.href==='/apply?program='+encodeURIComponent(grantProgramId))
+          : undefined
+        const targets=resolved.targets.length||unresolved||!boundCard||!grantProgramId
+          ? resolved.targets : [{id:grantProgramId,title:boundCard.title}]
         const targetIds=new Set(targets.map(p=>p.id))
         if(unresolved&&!targets.length)return [{...grantFact('حدّد اسم البرنامج في الدليل الرسمي حتى أتحقق من منح البرنامج المقصود.'),outcome:'clarify' as const}]
         const open = context.cards.filter(card => card.label === 'مراجعة المنحة' &&
-          card.href.startsWith('/apply?program=') && (targetIds.size ? Boolean(card.programId&&targetIds.has(card.programId)) : !query.programId || card.programId === query.programId))
+          card.href.startsWith('/apply?program=') && (targetIds.size ? Boolean(card.programId&&targetIds.has(card.programId)) : !grantProgramId || card.programId === grantProgramId))
         if(targets.length>8)return [{...grantFact('حدّد عددًا أقل من البرامج حتى أعرض منح كل برنامج دون إسقاط أي منها.'),outcome:'clarify' as const}]
         const perTarget=Math.max(1,Math.floor(8/Math.max(1,targets.length)))
         const visible=targets.length?targets.flatMap(target=>open.filter(card=>card.programId===target.id).slice(0,perTarget)):open.slice(0,8)
@@ -879,9 +889,9 @@ export async function POST(request: NextRequest) {
         ? await readCampusFactSection('catalog', async () => catalogFactsToTypedFacts(
             await import('@/lib/campus-catalog-facts')
               .then(m => m.readCampusCatalogFacts(
-                { includeAdmissionRequirements,...(boundScope?.kind==='public'&&boundScope.programId?{focusProgramId:boundScope.programId}:{}),
+                { includeAdmissionRequirements,...(catalogParameters?{aspect:catalogParameters.aspect}:{}),...(boundScope?.kind==='public'&&boundScope.programId?{focusProgramId:boundScope.programId}:{}),
                   ...(catalogFocus.length ? { focusTitles: catalogFocus } : {}),
-                  ...(catalogCategories.length ? { focusCategories: catalogCategories } : {}) })), plan))
+                  ...(catalogCategories.length ? { focusCategories: catalogCategories } : {}) })), plan, catalogParameters?.aspect))
         : []
       const assignmentFacts = wantsAssignments
         ? await readCampusFactSection('assignments', async () => {

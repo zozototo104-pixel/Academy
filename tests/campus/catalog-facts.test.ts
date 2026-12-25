@@ -182,3 +182,40 @@ test('a named category is filtered before the cap so its thirteenth row still ar
   `], {cwd:process.cwd(),stderr:'pipe'})
   expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
 })
+
+test('structured public catalog intersects categories and specializations and projects only the requested aspect', () => {
+  const result = Bun.spawnSync([process.execPath, '-e', String.raw`
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+    mock.module('@prisma/client',()=>({Prisma:{JsonNull:null,DbNull:null},PrismaClient:class{}}))
+    const base={titleEn:null,credentialType:null,active:true,registrationStatus:'OPEN',price:0,hours:60,admissionRules:{academicProfile:{durationLabel:'ستة أشهر'}}}
+    const rows=[
+      {...base,slug:'lead-dip',titleAr:'القيادة',category:'DIPLOMA'},
+      {...base,slug:'lead-mas',titleAr:'القيادة',category:'MASTERS'},
+      {...base,slug:'finance-mas',titleAr:'الإدارة المالية',category:'MASTERS'},
+    ]
+    let select,where
+    mock.module('@/lib/db',()=>({db:{program:{findMany:async args=>{
+      select=args.select;where=args.where
+      return rows.map(row=>Object.fromEntries(Object.entries(row).filter(([key])=>select[key])))
+    }}}}))
+    const {readCampusCatalogFacts}=await import('./src/lib/campus-catalog-facts.ts')
+    const {catalogFactsToTypedFacts}=await import('./src/lib/campus-agent.ts')
+    const plan={tools:[{name:'programs.catalog'}],excluded:[],strictSource:true}
+    const fee=await readCampusCatalogFacts({aspect:'fees',focusCategories:['MASTERS'],focusTitles:['القيادة']})
+    assert.equal(fee.status,'ok');assert.equal(fee.programs.length,1)
+    assert.deepEqual(fee.programs[0],{title:'القيادة',category:'MASTERS',publishedPriceUsd:0})
+    assert.equal(select.price,true);assert.equal(select.hours,undefined);assert.equal(select.admissionRules,undefined)
+    assert.ok(where.AND.some(clause=>clause.category?.in?.includes('MASTERS')))
+    const feeFact=catalogFactsToTypedFacts(fee,plan,'fees')[0].value
+    assert.match(feeFact,/0 دولار/);assert.doesNotMatch(feeFact,/الساعات التدريبية|مدة الدراسة المعلنة|الشروط العامة/)
+    const duration=await readCampusCatalogFacts({aspect:'duration',focusCategories:['MASTERS'],focusTitles:['القيادة']})
+    assert.equal(select.price,undefined);assert.equal(select.hours,true);assert.equal(select.admissionRules,true)
+    assert.equal(duration.programs[0].publishedDurationLabel,'ستة أشهر')
+    const durationFact=catalogFactsToTypedFacts(duration,plan,'duration')[0].value
+    assert.match(durationFact,/ستة أشهر/);assert.doesNotMatch(durationFact,/الرسوم المنشورة|الشروط العامة/)
+    const absent=await readCampusCatalogFacts({aspect:'fees',focusCategories:['DOCTORATE'],focusTitles:['القيادة']})
+    assert.deepEqual(absent.programs,[]);assert.equal(absent.search.unmatched,1)
+  `], {cwd:process.cwd(),stderr:'pipe'})
+  expect({exit:result.exitCode,error:result.stderr.toString()}).toEqual({exit:0,error:''})
+})

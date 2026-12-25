@@ -12,9 +12,9 @@ test('exact supervisor admission code queries just that authorized row; conflict
     mock.module('@/lib/supervisor-appeal-scope',()=>({supervisorAppealScope:async()=>({OR:pairs})}))
     mock.module('@/lib/db',()=>({db:{
       admissionApplication:{findMany:async({where,take,select})=>{
-        queries++;assert.deepEqual(where.OR,pairs);assert.deepEqual(where.reference,{equals:'AACT-2026-TEST',mode:'insensitive'});assert.equal(take,2)
+        queries++;assert.deepEqual(where.OR,pairs);assert.equal(where.reference.mode,'insensitive');assert.ok(where.reference.equals);assert.equal(take,2)
         assert.deepEqual(Object.keys(select).sort(),['fullName','id','program','programId','programRef','reference','supervisorId','userId'])
-        return missing?[]:[candidate]
+        return missing||where.reference.equals!==candidate.reference?[]:[candidate]
       },findFirst:async({where,select})=>{assert.deepEqual(where,{userId:'s1',programId:'p1'});assert.deepEqual(select,{id:true,supervisorId:true});return {id:'ad1',supervisorId:assigned?'sup':'other'}}},
       $queryRaw:async(sql,...values)=>{conflicts++;assert.match(sql.join(' '),/SELECT EXISTS/);assert.deepEqual(JSON.parse(values[0]),pairs);assert.ok(values.includes('ad1'));assert.ok(values.includes('sup'));if(broken)throw Error('lookup unavailable');return [{conflict:check}]},
     }}))
@@ -27,6 +27,9 @@ test('exact supervisor admission code queries just that authorized row; conflict
     broken=true;assert.equal((await ask('افتح AACT-2026-TEST')).status,'unavailable');broken=false
     assigned=false;assert.equal((await ask('افتح AACT-2026-TEST')).status,'unavailable');assigned=true
     const before=queries;assert.equal((await ask('افتح AACT-2026-TEST وAACT-2026-OTHER')).status,'clarify');assert.equal(queries,before)
+    for(const input of ['افتح بطاقة طالب اختبار رقم الطلب 9374','افتح بطاقة طالب اختبار REF-9374','افتح بطاقة طالب اختبار AACT-2026-TEST وREF-9374','افتح بطاقة طالب اختبار مرجع الطلب UNKNOWN-REF']){
+      assert.equal((await ask(input)).status,'clarify',input)
+    }
     missing=true;const count=conflicts;assert.equal((await ask('افتح AACT-2026-TEST')).status,'clarify');assert.equal(conflicts,count)
   `],{cwd:process.cwd(),stderr:'pipe'})
   if(child.exitCode)throw Error(child.stderr.toString())

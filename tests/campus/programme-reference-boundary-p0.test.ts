@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { campusProgramReferences } from '@/lib/campus-program-targets'
+import { campusProgramReferences, publicGrantProgramTargets } from '@/lib/campus-program-targets'
 import {
   resolveCampusStudentProgrammeScope,
   resolveCampusPublicDiscoveryTarget,
@@ -98,6 +98,18 @@ describe('only public references can narrow public discovery', () => {
     expect(discover('ما رسوم علوم البحار؟', ['علوم البحار'])).toEqual({ kind: 'programme', programId: 'c' })
     expect(discover('كم الرسوم؟', undefined, prior)).toEqual({ kind: 'programme', programId: 'a' })
     expect(discover('كم رسوم هذا البرنامج؟', undefined, prior, 'c')).toEqual({ kind: 'clarify' })
+  })
+
+  test('public grant helper does not turn a private selector into a public filter', () => {
+    const context: CampusContext = {
+      role:'STUDENT',name:null,programs:[],
+      cards:programmes.slice(0,3).map(p=>({desk:'admissions-officer',title:p.title,programId:p.id,
+        href:'/apply?program='+p.id,label:'فتح طلب الالتحاق',detail:''})),
+    }
+    expect(publicGrantProgramTargets('شو المنح المتاحة؟',context,'a')).toEqual({targets:[],unresolved:false})
+    expect(publicGrantProgramTargets('هل عندكم تخفيض لبرنامج تصميم المتاحف الرقمية؟',context,'a')).toEqual({targets:[],unresolved:true})
+    expect(publicGrantProgramTargets('شو منحة برنامج علوم البحار؟',context,'a')).toEqual({targets:[programmes[2]],unresolved:false})
+    expect(publicGrantProgramTargets('منح هذا البرنامج',context,'a')).toEqual({targets:[programmes[0]],unresolved:false})
   })
 
   test('actual ordered registry binds public catalogue and grants independently of private selector', () => {

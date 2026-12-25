@@ -134,10 +134,15 @@ export function publicGrantProgramTargets(question:string,context:CampusContext,
   // A public question may compare independent named programmes even if
   // the person has one programme selected privately.
   const published=publishedProgramTargets(context)
-  const parts=positive(question).filter(part=>campusScholarshipScopes(part).public)
+  const allParts=positive(question)
+  const publicParts=allParts.filter(part=>campusScholarshipScopes(part).public)
+  // The model may have identified a public offering in wording the old
+  // classifier does not recognize; still check explicit references.
+  const parts=publicParts.length?publicParts:allParts
   const references=parts.flatMap(part=>campusProgramReferences(part,[...published,...(context.programs??[])]))
   const named=references.flatMap(reference=>reference.kind==='resolved'&&reference.targets.length===1?reference.targets:[])
   const unresolved=references.some(reference=>reference.kind==='unresolved'||reference.targets.length!==1)
-  const result=references.length?named:published.filter(p=>p.id===selectedId)
+  const asksCurrent=parts.some(part=>/(?:^| )[وبل]?(?:هالبرنامج|برنامجي|هذا البرنامج|هادا البرنامج|البرنامج الحالي|البرنامج المحدد|البرنامج المختار|البرنامج تبعي)(?: |$)/u.test(normalize(part)))
+  const result=references.length?named:asksCurrent?published.filter(p=>p.id===selectedId):[]
   return {targets:result.filter((p,index)=>result.findIndex(other=>other.id===p.id)===index),unresolved}
 }

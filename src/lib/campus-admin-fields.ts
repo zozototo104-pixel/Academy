@@ -1,13 +1,13 @@
 /** Closed administrative source fields. The noun identifies the record;
  * a lifecycle qualifier identifies the official count, not an FAQ answer. */
 const overviewAdminCountLabels={
-  activeStudents:'طالب نشط',activeSupervisors:'مشرف نشط',graduatedEnrollments:'تسجيل مكتمل',openPrograms:'برنامج مفتوح',
-  pendingAdmissions:'طلب التحاق بانتظار المعالجة',documentsNeedReplacement:'وثيقة تحتاج استبدالًا',unassignedHumanAdmissions:'طلب بشري بلا مشرف معيّن',
-  unpaidInvoices:'فاتورة غير مسددة',pendingPaymentProofs:'إثبات دفع بانتظار المراجعة',verifiedWaiversPendingApproval:'إعفاء متحقق بانتظار الاعتماد',
+  activeStudents:'حساب طالب نشط',activeSupervisors:'حساب مشرف نشط',graduatedEnrollments:'تسجيل مصنّف خريجًا',openPrograms:'برنامج مفتوح التسجيل (نشط)',
+  pendingAdmissions:'طلب التحاق بانتظار المعالجة أو الرسم أو المراجعة',documentsNeedReplacement:'طلب التحاق مطلوب استبدال مستنداته (العدد للطلبات، لا للوثائق)',unassignedHumanAdmissions:'طلب التحاق بإشراف بشري أو مختلط بلا مشرف معيّن',
+  unpaidInvoices:'فاتورة غير مسددة',pendingPaymentProofs:'إثبات دفع بانتظار المراجعة',verifiedWaiversPendingApproval:'فاتورة بإعفاء متحقق بانتظار الاعتماد',
   pendingRefundRequests:'طلب استرداد بانتظار القرار',pendingInstallmentAppeals:'التماس تقسيط معلق',pendingExtensionRequests:'طلب تمديد معلق',
-  pendingReopenAppeals:'التماس إعادة فتح معلق',pendingUnitGradeReviews:'مراجعة درجة وحدة معلقة',pendingFinalGradeReviews:'مراجعة نتيجة فصل معلقة',
-  submittedLearningPlans:'خطة تعلم مسلّمة',collectingCohorts:'دفعة قيد التجميع',activeThesisSubmissions:'بحث تخرج نشط',
-  pendingResearchSubmissions:'بحث بانتظار المراجعة',openCampusTickets:'تذكرة مقر مفتوحة',activeCampusVisitors:'حاضر في المقر الآن',
+  pendingReopenAppeals:'التماس إعادة فتح معلق',pendingUnitGradeReviews:'اعتراض درجة وحدة بانتظار المراجعة',pendingFinalGradeReviews:'اعتراض نتيجة فصل بانتظار المراجعة',
+  submittedLearningPlans:'خطة تعلم مسلّمة',collectingCohorts:'دفعة قيد التجميع',activeThesisSubmissions:'تسليم بحث تخرج مسلّم أو يحتاج تعديلًا أو مجدول',
+  pendingResearchSubmissions:'تسليم بحث علمي مسلّم أو قيد المراجعة',openCampusTickets:'تذكرة مقر غير مغلقة',activeCampusVisitors:'حاضر في غرفة الزيارة بالمقر الآن',
   activeDirectorBookings:'حجز مدير نشط',pendingDirectorRecommendations:'توصية مدير بانتظار القرار',
 } as const
 /** Calendar-day counters are separate from the old all-time queue overview. */

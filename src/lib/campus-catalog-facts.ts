@@ -2,6 +2,7 @@ import { ACADEMIC_RESEARCHER_SLUG, isAcademicResearchIntakeOpen } from '@/lib/ac
 import { parseAdmissionRules } from '@/lib/admission-required-documents'
 import { publicCampusStudyRequirements } from '@/lib/campus-catalog-requirements'
 import { db } from '@/lib/db'
+import type { CampusCatalogAspect } from '@/lib/campus-dialogue-catalog-parameters'
 import { academicProfileFromRules, isGenericAllSpecializationsProgram } from '@/lib/program-tracks'
 
 const LIMIT = 12
@@ -23,11 +24,22 @@ export type CampusCatalogRead =
  */
 export async function readCampusCatalogFacts(options?: {
   includeAdmissionRequirements?: boolean
+  aspect?: CampusCatalogAspect
   focusProgramId?:string
   focusTitles?: readonly string[]
   focusCategories?: readonly string[]
 }): Promise<CampusCatalogRead> {
   try {
+    const aspect = options?.aspect
+    const broad = !aspect || aspect === 'overview' || aspect === 'comparison'
+    const readPrice = broad || aspect === 'fees'
+    const readHours = broad || aspect === 'duration'
+    const readRules = broad || aspect === 'duration' || aspect === 'requirements'
+    const categories = [...new Set((options?.focusCategories ?? [])
+      .filter(category => ['DIPLOMA', 'MASTERS', 'DOCTORATE', 'INTL_CERT'].includes(category)))]
+    // Structured filters combine category AND specialization. Legacy callers
+    // retain their independent category/title list semantics.
+    const intersect = Boolean(aspect && categories.length && options?.focusTitles?.length)
     const rows = await db.program.findMany({
       where: {
         active: true, registrationStatus: 'OPEN', category: { notIn: ['SERVICE', 'ACCREDITATION'] },
@@ -38,11 +50,16 @@ export async function readCampusCatalogFacts(options?: {
           { NOT: { slug: 'launch-quality-diagnostic-program' } },
           { NOT: { titleAr: { startsWith: 'برنامج جودة رحلة كاملة QA' } } },
           { OR: [{ titleEn: null }, { NOT: { titleEn: { startsWith: 'QA Full Journey Program' } } }] },
+          { OR: [{ slug: { not: ACADEMIC_RESEARCHER_SLUG } }, { admissionRules: { path: ['researchIntakeApproved'], equals: true } }] },
+          ...(aspect && categories.length ? [{ category: { in: categories } }] : []),
         ],
       },
       select: {
         slug: true, titleAr: true, titleEn: true, category: true, credentialType: true,
-        active: true, registrationStatus: true, admissionRules: true, price: true, hours: true,
+        active: true, registrationStatus: true,
+        ...(readRules ? { admissionRules: true } : {}),
+        ...(readPrice ? { price: true } : {}),
+        ...(readHours ? { hours: true } : {}),
       },
       orderBy: [{ order: 'asc' }, { titleAr: 'asc' }, { id: 'asc' }],
     })
@@ -52,7 +69,8 @@ export async function readCampusCatalogFacts(options?: {
       !isGenericAllSpecializationsProgram(row) && !row.slug.startsWith('qa-full-journey-') &&
       row.slug !== 'launch-quality-diagnostic-program' && !row.titleAr.startsWith('برنامج جودة رحلة كاملة QA') &&
       !row.titleEn?.startsWith('QA Full Journey Program') &&
-      (row.slug !== ACADEMIC_RESEARCHER_SLUG || isAcademicResearchIntakeOpen(row)))
+      (row.slug !== ACADEMIC_RESEARCHER_SLUG || !readRules || isAcademicResearchIntakeOpen(row)) &&
+      (!aspect || !categories.length || categories.includes(row.category)))
     const target = options?.focusTitles === undefined ? null : targetCatalogue(visible, options.focusTitles)
     // A degree named with no specialization is a category request:
     // filter the visible offerings to the named categories before
@@ -62,15 +80,13 @@ export async function readCampusCatalogFacts(options?: {
     // unlisted value is dropped, never a filter of its own. Named
     // titles and named categories interleave, so neither side of a
     // compound question is crowded out by the other.
-    const categories = [...new Set((options?.focusCategories ?? [])
-      .filter(category => ['DIPLOMA', 'MASTERS', 'DOCTORATE', 'INTL_CERT'].includes(category)))]
     const categoryLists = categories.map(category =>
-      visible.filter(row => row.category === category))
+      (intersect && target ? target.rows : visible).filter(row => row.category === category))
     const categorySearch = categories.length ? {
       matched: categoryLists.filter(list => list.length > 0).length,
       unmatched: categoryLists.filter(list => list.length === 0).length,
     } : null
-    const lists = [...(target ? [target.rows] : []), ...categoryLists]
+    const lists = intersect && target ? [target.rows] : [...(target ? [target.rows] : []), ...categoryLists]
     const matching = lists.length ? interleave(lists) : visible
     return {
       status: 'ok', truncated: matching.length > LIMIT,
@@ -79,17 +95,17 @@ export async function readCampusCatalogFacts(options?: {
       programs: matching.slice(0, LIMIT).map(row => {
         // Use the same normalized override as the public programme page;
         // its category fallback is a study track, not a calendar duration.
-        const profile = academicProfileFromRules(parseAdmissionRules(row.admissionRules))
+        const profile = readRules && (broad || aspect === 'duration') ? academicProfileFromRules(parseAdmissionRules(row.admissionRules)) : undefined
         const duration = profile?.hiddenSections?.includes('duration') ? undefined : profile?.durationLabel
-        const requirements = options?.includeAdmissionRequirements ? publicCampusStudyRequirements(row) : null
+        const requirements = readRules && (aspect === 'requirements' || options?.includeAdmissionRequirements) ? publicCampusStudyRequirements(row) : null
         return {
           title: row.titleAr,
           category: row.category,
           // These match the public programme page. Hours are not calendar duration;
           // listed fees are not a quote, private balance, waiver, or payment decision.
-          ...(typeof row.price === 'number' && Number.isSafeInteger(row.price) && row.price >= 0
+          ...(readPrice && typeof row.price === 'number' && Number.isSafeInteger(row.price) && row.price >= 0
             ? { publishedPriceUsd: row.price } : {}),
-          ...(typeof row.hours === 'number' && Number.isSafeInteger(row.hours) && row.hours > 0
+          ...(readHours && typeof row.hours === 'number' && Number.isSafeInteger(row.hours) && row.hours > 0
             ? { trainingHours: row.hours } : {}),
           ...(duration ? { publishedDurationLabel: duration } : {}),
           ...(requirements ? { publishedAdmissionRequirements: requirements } : {}),

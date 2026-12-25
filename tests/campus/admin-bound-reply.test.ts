@@ -46,7 +46,7 @@ test('admin counts select the requested official fields and never imply another 
   const both=await ask('كم فاتورة غير مسددة، وكم طالب نشط؟')
   assert.deepEqual(both.parts.map(p=>p.outcome),['answer','answer'])
   assert.match(both.parts[0].answer,/17 فاتورة غير مسددة/)
-  assert.match(both.parts[1].answer,/24 طالب نشط/)
+  assert.match(both.parts[1].answer,/24 حساب طالب نشط/)
   assert.doesNotMatch(both.parts[0].answer,/طالب نشط|24/)
   assert.deepEqual(read.sort(),[['activeStudents'],['activeStudents'],['activeStudents'],['unpaidInvoices'],['unpaidInvoices'],['unpaidInvoices']]);assert.equal(calls,1) // initial + source-guard re-reads before/after composition
   const before=read.length;const unknown=await ask('كم فاتورة مستحقة اليوم؟');assert.equal(unknown.outcome,'clarify');assert.equal(read.length,before);assert.equal(calls,1)

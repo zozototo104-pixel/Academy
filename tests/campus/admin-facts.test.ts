@@ -11,8 +11,10 @@ test('campus admin facts return official operational counts for active ADMIN onl
     let dbCalls = 0
 
     mock.module('@/lib/auth', () => ({ getCurrentUser: async () => actor }))
+    // The real pending set: DOCUMENTS_NEED_REPLACEMENT is not in it, so
+    // the reader must request it explicitly or count zero forever.
     mock.module('@/lib/admission-stats', () => ({
-      pendingAdmissionStatuses: ['UNDER_REVIEW', 'DOCUMENTS_NEED_REPLACEMENT'],
+      pendingAdmissionStatuses: ['PENDING', 'AWAITING_FEE', 'UNDER_REVIEW'],
       isStudyAdmission: (row: any) => row.programRef?.category !== 'SERVICE',
     }))
     mock.module('@/lib/db', () => ({
@@ -27,13 +29,14 @@ test('campus admin facts return official operational counts for active ADMIN onl
         enrollment: { count: async () => { dbCalls++; return 15 } },
         program: { count: async () => { dbCalls++; return 6 } },
         admissionApplication: {
-          findMany: async () => {
+          findMany: async (args: any) => {
             dbCalls++
-            return [
+            const rows = [
               { status: 'UNDER_REVIEW', programRef: { slug: 'p1', category: 'DIPLOMA' } },
               { status: 'DOCUMENTS_NEED_REPLACEMENT', programRef: { slug: 'p2', category: 'MASTER' } },
               { status: 'UNDER_REVIEW', programRef: { slug: 'svc', category: 'SERVICE' } },
             ]
+            return rows.filter(row => args.where.status.in.includes(row.status))
           },
           count: async () => { dbCalls++; return 3 },
         },
@@ -70,7 +73,7 @@ test('campus admin facts return official operational counts for active ADMIN onl
       activeSupervisors: 7,
       graduatedEnrollments: 15,
       openPrograms: 6,
-      pendingAdmissions: 2,
+      pendingAdmissions: 1,
       documentsNeedReplacement: 1,
       unassignedHumanAdmissions: 3,
       unpaidInvoices: 11,

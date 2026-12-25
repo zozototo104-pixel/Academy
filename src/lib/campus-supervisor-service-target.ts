@@ -1,8 +1,7 @@
 import { db } from '@/lib/db'
-import {extractExplicitAdmissionReferences} from './campus-explicit-references'
 import { supervisorAppealScope } from '@/lib/supervisor-appeal-scope'
 import { campusBoundActorMatches, campusSupervisorRosterDigest, type CampusBoundScope } from './campus-read-binding'
-import { exactSupervisorTarget, normalizeSupervisorTargetText, supervisorServiceHref, type SupervisorServiceTarget, type CampusSupervisorNavigationField } from './supervisor-service-target'
+import { exactSupervisorTarget, explicitSupervisorReferences, normalizeSupervisorTargetText, supervisorServiceHref, type SupervisorServiceTarget, type CampusSupervisorNavigationField } from './supervisor-service-target'
 
 async function roster(actor: {id:string;role:string}) {
   const scope = await supervisorAppealScope(actor)
@@ -56,7 +55,7 @@ export async function readBoundSupervisorServiceTarget(scope: CampusBoundScope, 
     if (!scope.supervisorRosterDigest || digest !== scope.supervisorRosterDigest) return {status:'unavailable' as const}
     const allowed = scope.kind==='programme' ? pairs.filter(p=>p.programId===scope.programId) : pairs
     if (!allowed.length) return {status:'clarify' as const}
-    const references=extractExplicitAdmissionReferences(question)
+    const references=explicitSupervisorReferences(question)
     if(references.length>1)return {status:'clarify' as const}
     const rows = await db.admissionApplication.findMany({
       where:{OR:allowed,...(references.length===1?{reference:{equals:references[0],mode:'insensitive' as const}}:{})},

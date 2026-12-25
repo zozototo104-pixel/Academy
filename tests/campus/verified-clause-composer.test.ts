@@ -20,7 +20,7 @@ test('verified clauses use the existing composer once, keep source outcomes, sen
       if(mode==='missing')return JSON.stringify({nonce:frames[0][2],parts:[{index:1,text:'بحسب السجل '+slot(frames[0])}]})
       return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),text:'بحسب السجل '+slot(f)}))})
     }}))
-    const {composeCampusVerifiedClauses}=await import('./src/lib/campus-agent')
+    const {composeCampusVerifiedClauses,libraryToTypedFacts}=await import('./src/lib/campus-agent')
     const action={href:'/dashboard?tab=payments&programId=hidden-id',label:'السجل'}
     const plan=[
       {index:1,question:'كم فاتورتي في SECRETNAME؟',outcome:'answer',facts:[{type:'invoice',source:'official',value:'PRIVATE-RECORD-88: 6123'}],actions:[action],identityPrograms:[{state:'active'}]},
@@ -61,6 +61,20 @@ test('verified clauses use the existing composer once, keep source outcomes, sen
     const noRead=await composeCampusVerifiedClauses(query,[plan[1],plan[3]],options)
     assert.equal(noRead.source,'records')
     assert.equal(calls,4)
+    const libraryPlan={tools:[{name:'library.explain'}],excluded:[],strictSource:true}
+    for(const readable of [true,false]){
+      const facts=libraryToTypedFacts({status:'ok',mode:'explain',libraryEntitled:readable,truncated:false,
+        items:[{kind:'unit',title:'TITLE-ONLY-DO-NOT-COMPOSE',programTitle:'test',semester:1,readable,downloadable:false,excerpts:[]}]},libraryPlan)
+      const outcome=readable?'empty':'denied'
+      assert.equal(facts[0].outcome,outcome)
+      const libraryReply=await composeCampusVerifiedClauses({desk:'library',question:'اشرح موضوعاً'},[
+        {index:1,question:'اشرح موضوعاً',outcome,facts,actions:[],identityPrograms:[]},
+      ],options)
+      assert.equal(libraryReply.source,'records')
+      assert.equal(libraryReply.parts[0].outcome,outcome)
+      assert.ok(!libraryReply.answer.includes('TITLE-ONLY-DO-NOT-COMPOSE'))
+      assert.equal(calls,4,'title-only or denied source never invokes the composer')
+    }
   `],{cwd:process.cwd(),stderr:'pipe'})
   if(result.exitCode)throw Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

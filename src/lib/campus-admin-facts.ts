@@ -51,8 +51,12 @@ export async function readCampusAdminFields(requested:readonly CampusAdminField[
       bound&&(bound.kind!=='account'||!campusBoundActorMatches(bound,user)))return {status:'not_accessible'}
     if(!requested.length||requested.some(field=>!campusAdminFields.includes(field)))return {status:'unavailable'}
     let studyAdmissions:Promise<{status:string}[]>|undefined
+    // DOCUMENTS_NEED_REPLACEMENT is not a pendingAdmissionStatus, so it
+    // must be read explicitly: filtering the pending set for it could
+    // only ever count zero. The unit is admission applications whose
+    // documents must be replaced, never individual documents.
     const admissions=()=>studyAdmissions??=db.admissionApplication.findMany({
-      where:{status:{in:pendingAdmissionStatuses}},
+      where:{status:{in:[...(requested.includes('pendingAdmissions')?pendingAdmissionStatuses:[]),...(requested.includes('documentsNeedReplacement')?['DOCUMENTS_NEED_REPLACEMENT']:[])]}},
       select:{status:true,programRef:{select:{slug:true,category:true}}},
     }).then(rows=>rows.filter(isStudyAdmission))
     // One canonical source per field. Only the requested promises are
@@ -92,9 +96,11 @@ export async function readCampusAdminFields(requested:readonly CampusAdminField[
       directorRecommendationsDecidedToday:()=>db.campusDirectorRecommendation.count({where:{status:{not:'PENDING'},decidedAt:today}}),
       activeStudents:()=>db.user.count({where:{role:'STUDENT',status:'ACTIVE'}}),
       activeSupervisors:()=>db.user.count({where:{role:'SUPERVISOR',status:'ACTIVE'}}),
-      graduatedEnrollments:()=>db.enrollment.count({where:{status:'COMPLETED',certificateNo:{not:null}}}),
+      // Same graduation archive rule as enrollmentArchiveMode: CERTIFIED,
+      // or COMPLETED with a nonempty issued certificate number.
+      graduatedEnrollments:()=>db.enrollment.count({where:{OR:[{status:'CERTIFIED'},{status:'COMPLETED',certificateNo:{not:null},NOT:{certificateNo:''}}]}}),
       openPrograms:()=>db.program.count({where:{...activeProgramsFilter,registrationStatus:'OPEN'}}),
-      pendingAdmissions:async()=> (await admissions()).length,
+      pendingAdmissions:async()=> (await admissions()).filter(row=>(pendingAdmissionStatuses as readonly string[]).includes(row.status)).length,
       documentsNeedReplacement:async()=> (await admissions()).filter(row=>row.status==='DOCUMENTS_NEED_REPLACEMENT').length,
       unassignedHumanAdmissions:()=>db.admissionApplication.count({where:{supervisorId:null,supervisionMode:{in:['HUMAN','HYBRID']},status:{in:['AWAITING_TUITION','SUPERVISOR_ASSIGNED','THESIS']}}}),
       unpaidInvoices:()=>db.payment.count({where:{status:'UNPAID'}}),

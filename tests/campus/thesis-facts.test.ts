@@ -19,6 +19,10 @@ test('thesis facts honor the exact registration, pinned research requirement and
       }},
       admissionApplication:{
         findMany:async({where})=>{
+          if(where.status==='CERTIFIED'){
+            assert.ok(['student-a','student-b'].includes(where.userId));assert.equal(where.email,'a@example.test')
+            return []
+          }
           assert.deepEqual(where,{userId:'student-a',programId:'p1',status:{not:'REJECTED'}})
           return many?[{id:'private-admission'},{id:'private-ambiguous'}]:[{id:candidateId}]
         },
@@ -34,6 +38,7 @@ test('thesis facts honor the exact registration, pinned research requirement and
     const result=await readCampusThesisFacts('p1')
     assert.equal(result.status,'ok')
     assert.deepEqual(result.research,[{programTitle:'Official programme',state:'RECORDED',stage:'SCHEDULED'}])
+    assert.deepEqual(enrollmentQuery.status,{in:['ACTIVE','COMPLETED','CERTIFIED']})
     assert.deepEqual(admissionQuery.where,{userId:'student-a',email:'a@example.test',id:'private-admission',programId:'p1',status:{not:'REJECTED'}})
     assert.deepEqual(thesisQuery,{where:{userId:'student-a',admissionId:'private-admission'},select:{status:true},take:2})
     assert.doesNotMatch(JSON.stringify(result),/PRIVATE|private-admission|private-enrollment|committee|defenseDate|grade/)

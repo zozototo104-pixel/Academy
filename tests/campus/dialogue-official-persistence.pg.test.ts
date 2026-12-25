@@ -875,3 +875,54 @@ needed('Stage 8 PostgreSQL: explicit wrong invoice or admission reference return
   expect(wrongAdm.body.answer).not.toContain('برنامج التدريب الإداري')
 })
 
+needed('public catalog structured fields and combined filters work against actual PostgreSQL', async () => {
+  const { readCampusCatalogFacts } = await import('../../src/lib/campus-catalog-facts')
+  const result = await readCampusCatalogFacts({
+    aspect: 'fees', focusProgramId: p1, focusCategories: ['DIPLOMA'], focusTitles: ['التدريب الإداري'],
+  })
+  expect(result.status).toBe('ok')
+  if (result.status !== 'ok') throw Error('public catalogue query failed')
+  expect(result.programs).toEqual([{ title: 'برنامج التدريب الإداري', category: 'DIPLOMA', publishedPriceUsd: 600 }])
+  const wrongCategory = await readCampusCatalogFacts({
+    aspect: 'fees', focusProgramId: p1, focusCategories: ['MASTERS'], focusTitles: ['التدريب الإداري'],
+  })
+  expect(wrongCategory.status).toBe('ok')
+  if (wrongCategory.status !== 'ok') throw Error('public catalogue filter failed')
+  expect(wrongCategory.programs).toEqual([])
+  expect(wrongCategory.search).toEqual({ matched: 0, unmatched: 1 })
+})
+needed('official graduated enrollment and replacement application counts and certified research history use actual PostgreSQL', async () => {
+  const { readCampusAdminFields } = await import('../../src/lib/campus-admin-facts')
+  const { readCampusThesisFacts } = await import('../../src/lib/campus-thesis-facts')
+  const admin = { ...singleStudent, role: 'ADMIN' }
+  const originalEnrollment = await db.enrollment.findUniqueOrThrow({
+    where: { id: enrollment1Id }, select: { status: true, certificateNo: true },
+  })
+  const originalAdmission = await db.admissionApplication.findUniqueOrThrow({
+    where: { id: admissionSingleId }, select: { status: true },
+  })
+  const counts = () => session.run(admin, () => readCampusAdminFields(['graduatedEnrollments', 'documentsNeedReplacement']))
+  try {
+    await db.enrollment.update({ where: { id: enrollment1Id }, data: { status: 'ACTIVE', certificateNo: null } })
+    await db.admissionApplication.update({ where: { id: admissionSingleId }, data: { status: 'UNDER_REVIEW' } })
+    const before = await counts()
+    expect(before.status).toBe('ok')
+    if (before.status !== 'ok') throw Error('admin count unavailable')
+    await db.enrollment.update({ where: { id: enrollment1Id }, data: { status: 'CERTIFIED' } })
+    await db.admissionApplication.update({ where: { id: admissionSingleId }, data: { status: 'DOCUMENTS_NEED_REPLACEMENT' } })
+    const after = await counts()
+    expect(after.status).toBe('ok')
+    if (after.status !== 'ok') throw Error('updated admin count unavailable')
+    expect(after.counts.graduatedEnrollments).toBe((before.counts.graduatedEnrollments ?? 0) + 1)
+    expect(after.counts.documentsNeedReplacement).toBe((before.counts.documentsNeedReplacement ?? 0) + 1)
+    const scope = { kind: 'programme' as const, role: 'STUDENT', actorId: singleStudent.id, programId: p1,
+      enrollmentIds: [enrollment1Id], admissionIds: [admissionSingleId] }
+    const history = await session.run(singleStudent, () => readCampusThesisFacts(p1, scope))
+    expect(history.status).toBe('ok')
+    if (history.status !== 'ok') throw Error('certified history unavailable')
+    expect(history.research).toContainEqual({ programTitle: 'برنامج التدريب الإداري', state: 'CERTIFIED', certifiedSource: 'enrollment' })
+  } finally {
+    await db.enrollment.update({ where: { id: enrollment1Id }, data: originalEnrollment })
+    await db.admissionApplication.update({ where: { id: admissionSingleId }, data: originalAdmission })
+  }
+})

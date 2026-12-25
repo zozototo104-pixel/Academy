@@ -24,6 +24,20 @@ export function isSupervisorServiceHref(href: string): boolean {
 }
 export type SupervisorTargetCandidate = SupervisorServiceTarget & { fullName: string; reference: string; programTitle: string }
 export const normalizeSupervisorTargetText = (text: string) => text.normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/[ً-ْـٰ]/g,'').replace(/ة/g,'ه').replace(/ى/g,'ي').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()
+/** A supplied code must not silently become a name-only search. The
+ * official reference parser accepts AACT/ADM/APP; also recognize a code
+ * supplied after an explicit marker, or a structured number-bearing code.
+ * Even a legacy format is checked only against the exact authorized row.
+ */
+export function explicitSupervisorReferences(question: string): string[] {
+  const text = question.normalize('NFKC').replace(/[٠-٩]/g, ch => String('٠١٢٣٤٥٦٧٨٩'.indexOf(ch)))
+  const known = new Set(extractExplicitAdmissionReferences(text))
+  const tokens = [
+    ...Array.from(text.matchAll(/\b[A-Z][A-Z0-9]{0,15}[-_][A-Z0-9_-]*\d[A-Z0-9_-]*\b/gi), m => m[0]),
+    ...Array.from(text.matchAll(/(?:رقم\s*(?:الطلب|المرجع|القبول)|مرجع\s*(?:الطلب|القبول)?|(?:الطلب|المرجع)\s*(?:رقم|#)|reference|application\s*(?:no\.?|#))\s*[:#]?\s*([A-Z0-9][A-Z0-9_-]{1,40})(?![A-Z0-9_-])/gi), m => m[1]),
+  ]
+  return [...new Set([...known, ...tokens.map(token => token.toUpperCase())])]
+}
 /** Only exact full-name/reference evidence from the user's own words.
  * A partial name, duplicate name/programme, or conflicting references fail closed. */
 export function exactSupervisorTarget(question: string, candidates: readonly SupervisorTargetCandidate[], programId?: string): SupervisorTargetCandidate | null {
@@ -34,7 +48,7 @@ export function exactSupervisorTarget(question: string, candidates: readonly Sup
     const name = normalizeSupervisorTargetText(row.fullName)
     return name.split(' ').length >= 2 && mentions(name)
   })
-  const supplied = extractExplicitAdmissionReferences(question).map(normalizeSupervisorTargetText)
+  const supplied = explicitSupervisorReferences(question).map(normalizeSupervisorTargetText)
   const known = candidates.map(row => normalizeSupervisorTargetText(row.reference)).filter(ref => ref.length >= 3 && mentions(ref))
   const references = [...new Set([...supplied, ...known])]
   if (references.length > 1) return null

@@ -1396,6 +1396,7 @@ export function catalogFocusCategories(question: string): string[] {
 
 export function catalogFactsToTypedFacts(
   read: CampusCatalogRead, plan: CampusSemanticPlan,
+  aspect?: import('@/lib/campus-dialogue-catalog-parameters').CampusCatalogAspect,
 ): CampusTypedFact[] {
   if (plan.excluded.includes('programs') || plan.excluded.includes('programs.catalog') ||
       !plan.tools.some(tool => tool.name === 'programs.catalog')) return []
@@ -1455,8 +1456,11 @@ export function catalogFactsToTypedFacts(
       type: 'program_catalog', source: 'official-public-catalog',
       value: 'برنامج مفتوح للتسجيل حاليًا: «' + program.title + '»' +
         (categoryAr[program.category] ? '؛ تصنيفه ' + categoryAr[program.category] : '') +
-        '؛ ' + fee + '؛ ' + hours + '؛ ' + duration + '؛ ' + requirements +
-        '؛ ظهوره في القائمة ليس حجز مقعد ولا قبولًا، والرسوم المنشورة ليست رصيدك الشخصي ولا إعفاءً ولا قرار دفع',
+        (aspect === 'fees' ? '؛ ' + fee : aspect === 'duration' ? '؛ ' + hours + '؛ ' + duration :
+          aspect === 'requirements' ? '؛ ' + requirements : '؛ ' + fee + '؛ ' + hours + '؛ ' + duration + '؛ ' + requirements) +
+        '؛ ظهوره في القائمة ليس حجز مقعد ولا قبولًا' +
+        (!aspect || aspect === 'fees' || aspect === 'overview' || aspect === 'comparison'
+          ? '، والرسوم المنشورة ليست رصيدك الشخصي ولا إعفاءً ولا قرار دفع' : ''),
     }
   })
   // A target the source filtered out as unsearchable (search 0/0, e.g.
@@ -2057,7 +2061,9 @@ export type CampusThesisRead =
         | { programTitle: string; state: 'NOT_REQUIRED' | 'UNVERIFIED_RULES' |
             'AMBIGUOUS_REGISTRATION' | 'AMBIGUOUS_SUBMISSION' |
             'NO_BOUND_SUBMISSION' | 'UNKNOWN_STAGE' }
-        | { programTitle: string; state: 'RECORDED'; stage: string })[] }
+        | { programTitle: string; state: 'RECORDED'; stage: string }
+        | { programTitle: string; state: 'CERTIFIED';
+            certifiedSource: 'admission' | 'enrollment' | 'both'; stage?: string })[] }
   | { status: 'not_accessible' }
   | { status: 'unavailable' }
 
@@ -2101,6 +2107,16 @@ export function thesisFactsToTypedFacts(
       case 'RECORDED':
         return head + (stageAr[item.stage] ??
           'مرحلته المسجلة غير متحقق منها هنا، فلا أسمّيها ولا أخمّنها')
+      case 'CERTIFIED': {
+        const sourceAr = item.certifiedSource === 'both'
+          ? 'حالة طلب الالتحاق والتسجيل الرسمية في السجل: مُصدَّق (CERTIFIED)'
+          : item.certifiedSource === 'admission'
+            ? 'حالة طلب الالتحاق الرسمية في السجل: مُصدَّق (CERTIFIED) بعد إصدار الشهادة، وهذه حالة الطلب لا تسجيل دراسي بذاتها'
+            : 'حالة التسجيل الرسمية في السجل: مُصدَّق (CERTIFIED)'
+        const stage = item.stage ? stageAr[item.stage] : undefined
+        return head + sourceAr + '؛ هذه حالة السجل الرسمية لا استنتاج من مرحلة البحث' +
+          (stage ? '، و' + stage : '')
+      }
     }
   }
   const out: CampusTypedFact[] = read.research.map(item => ({
@@ -2197,25 +2213,25 @@ export function adminTransactionsToTypedFacts(
     ({ type: 'admin_transactions', source: 'official-admin-record', value })
   if (invoiceOnly) return [
     fact('على مستوى المنصة: ' + c.unpaidInvoices + ' فاتورة غير مسددة'),
-    ...(companion === 'admissions' ? [fact(c.pendingAdmissions + ' طلب التحاق بانتظار المعالجة')] : []),
+    ...(companion === 'admissions' ? [fact(c.pendingAdmissions + ' طلب التحاق بانتظار المعالجة أو الرسم أو المراجعة')] : []),
   ]
   return [
-    fact('المقر والمنصة الآن: ' + c.activeCampusVisitors + ' حاضر في المقر، و' + c.activeStudents +
-      ' طالب نشط، و' + c.activeSupervisors + ' مشرف نشط، و' + c.openPrograms + ' برنامج مفتوح، و' +
-      c.graduatedEnrollments + ' تسجيل مكتمل'),
-    fact('القبول والدفعات: ' + c.pendingAdmissions + ' طلب التحاق بانتظار المعالجة، و' +
-      c.documentsNeedReplacement + ' وثيقة تحتاج استبدالًا، و' + c.unassignedHumanAdmissions +
-      ' طلب بشري بلا مشرف معيّن، و' + c.collectingCohorts + ' دفعة قيد التجميع، و' +
+    fact('المقر والمنصة الآن: ' + c.activeCampusVisitors + ' حاضر في غرفة الزيارة بالمقر الآن، و' + c.activeStudents +
+      ' حساب طالب نشط، و' + c.activeSupervisors + ' حساب مشرف نشط، و' + c.openPrograms + ' برنامج مفتوح التسجيل (نشط)، و' +
+      c.graduatedEnrollments + ' تسجيل مصنّف خريجًا'),
+    fact('القبول والدفعات: ' + c.pendingAdmissions + ' طلب التحاق بانتظار المعالجة أو الرسم أو المراجعة، و' +
+      c.documentsNeedReplacement + ' طلب التحاق مطلوب استبدال مستنداته (العدد للطلبات، لا للوثائق)، و' + c.unassignedHumanAdmissions +
+      ' طلب التحاق بإشراف بشري أو مختلط بلا مشرف معيّن، و' + c.collectingCohorts + ' دفعة قيد التجميع، و' +
       c.submittedLearningPlans + ' خطة تعلم مسلّمة'),
     fact('المالية: ' + c.unpaidInvoices + ' فاتورة غير مسددة، و' + c.pendingPaymentProofs +
       ' إثبات دفع بانتظار المراجعة، و' + c.verifiedWaiversPendingApproval +
-      ' إعفاء متحقق بانتظار الاعتماد، و' + c.pendingRefundRequests + ' طلب استرداد، و' +
-      c.pendingInstallmentAppeals + ' التماس تقسيط، و' + c.pendingExtensionRequests + ' طلب تمديد'),
-    fact('المراجعات والبحث: ' + c.pendingReopenAppeals + ' التماس إعادة فتح، و' +
-      c.pendingUnitGradeReviews + ' مراجعة درجة وحدة، و' + c.pendingFinalGradeReviews +
-      ' مراجعة نتيجة فصل، و' + c.activeThesisSubmissions + ' بحث تخرج نشط، و' +
-      c.pendingResearchSubmissions + ' بحث بانتظار المراجعة، و' + c.openCampusTickets +
-      ' تذكرة مقر مفتوحة، و' + c.activeDirectorBookings + ' حجز مدير نشط، و' +
+      ' فاتورة بإعفاء متحقق بانتظار الاعتماد، و' + c.pendingRefundRequests + ' طلب استرداد بانتظار القرار، و' +
+      c.pendingInstallmentAppeals + ' التماس تقسيط معلق، و' + c.pendingExtensionRequests + ' طلب تمديد معلق'),
+    fact('المراجعات والبحث: ' + c.pendingReopenAppeals + ' التماس إعادة فتح معلق، و' +
+      c.pendingUnitGradeReviews + ' اعتراض درجة وحدة بانتظار المراجعة، و' + c.pendingFinalGradeReviews +
+      ' اعتراض نتيجة فصل بانتظار المراجعة، و' + c.activeThesisSubmissions + ' تسليم بحث تخرج مسلّم أو يحتاج تعديلًا أو مجدول، و' +
+      c.pendingResearchSubmissions + ' تسليم بحث علمي مسلّم أو قيد المراجعة، و' + c.openCampusTickets +
+      ' تذكرة مقر غير مغلقة، و' + c.activeDirectorBookings + ' حجز مدير نشط، و' +
       c.pendingDirectorRecommendations + ' توصية مدير بانتظار القرار'),
   ]
 }
