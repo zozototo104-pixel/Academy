@@ -51,12 +51,18 @@
         : 'دخلت الاجتماع. اضغط «Join Audio» أو «الانضمام للصوت» من تحكم Zoom للسماع. الكاميرا والميكروفون اختياريان، ويمكنك الحضور مستمعًا.'))
   }
 
-  function fail(attempt, text, resetDocument) {
+  function fail(attempt, text, resetDocument, cleanupSdk = false) {
     if (current !== attempt || leaving) return
+    // Invalidate this attempt before touching the SDK: leaveMeeting may
+    // synchronously emit a disconnect callback, and that callback must not
+    // re-enter fail() or overwrite this failure. A partial SDK session can
+    // still hold a seat, so close it exactly once afterwards; the
+    // leaveInvoked guard also covers a late success callback.
     current = null
     clearTimeout(attempt.timer)
     attempt.cancel.abort()
     attempt.joinData = null
+    if (cleanupSdk) closeMeeting(attempt)
     room.hidden = false
     room.classList.remove('is-audio-pending')
     needsReload = resetDocument
@@ -201,7 +207,7 @@
               checkAudio(attempt)
             }
             if (event?.status === 3 && (attempt.connected || attempt.waiting)) {
-              fail(attempt, 'انتهى اتصال الاجتماع. أعد تحميل القاعة إن أردت الدخول مجددًا، أو ارجع إلى الدعوة.', true)
+              fail(attempt, 'انتهى اتصال الاجتماع. أعد تحميل القاعة إن أردت الدخول مجددًا، أو ارجع إلى الدعوة.', true, true)
             }
           })
           sdk.inMeetingServiceListener('onUserJoin', () => checkAudio(attempt))
@@ -218,13 +224,13 @@
               showMeetingGuidance(attempt)
               checkAudio(attempt)
             },
-            error: () => fail(attempt, 'تعذّر الانضمام إلى الاجتماع داخل الأكاديمية. أعد تحميل القاعة للمحاولة من جديد.', true),
+            error: () => fail(attempt, 'تعذّر الانضمام إلى الاجتماع داخل الأكاديمية. أعد تحميل القاعة للمحاولة من جديد.', true, true),
           })
         } catch {
-          fail(attempt, 'تعذّر الانضمام إلى الاجتماع داخل الأكاديمية. أعد تحميل القاعة للمحاولة من جديد.', true)
+          fail(attempt, 'تعذّر الانضمام إلى الاجتماع داخل الأكاديمية. أعد تحميل القاعة للمحاولة من جديد.', true, true)
         }
       },
-      error: () => fail(attempt, 'تعذّر تجهيز قاعة الاجتماع. أعد تحميل القاعة للمحاولة من جديد.', true),
+      error: () => fail(attempt, 'تعذّر تجهيز قاعة الاجتماع. أعد تحميل القاعة للمحاولة من جديد.', true, true),
     })
   }
 
@@ -252,7 +258,7 @@
     join.disabled = true
     message('جارٍ التحقق من دعوتك وفتح الاجتماع…')
     armTimer(attempt, STARTUP_TIMEOUT_MS, () => {
-      fail(attempt, 'استغرق تجهيز القاعة وقتًا طويلًا. جرّب مجددًا أو ارجع إلى الدعوة.', attempt.stage !== 'request')
+      fail(attempt, 'استغرق تجهيز القاعة وقتًا طويلًا. جرّب مجددًا أو ارجع إلى الدعوة.', attempt.stage !== 'request', attempt.joinInvoked)
     })
     try {
       const response = await fetch(apiPath, {
@@ -273,7 +279,7 @@
       }
       attempt.joinData = joinConfig(data)
       if (!attempt.joinData) {
-        fail(attempt, 'قاعة Zoom داخل الأكاديمية غير مضبوطة لهذا الاجتماع. تواصل مع الإدارة؛ لن نحوّلك إلى تطبيق Zoom.', false)
+        fail(attempt, data?.zoomSdkError === 'ZOOM_PASSCODE_REQUIRED' ? 'ينقص رمز دخول اجتماع Zoom الأصلي. تواصل مع الإدارة؛ لن نحوّلك إلى تطبيق Zoom.' : 'قاعة Zoom داخل الأكاديمية غير مضبوطة لهذا الاجتماع. تواصل مع الإدارة؛ لن نحوّلك إلى تطبيق Zoom.', false)
         return
       }
       attempt.stage = 'script'
@@ -291,7 +297,7 @@
       }
       await startSdk(attempt, sdk)
     } catch {
-      fail(attempt, 'تعذّر تجهيز القاعة داخل الأكاديمية. تحقق من الاتصال وحاول مجددًا.', attempt.stage === 'sdk')
+      fail(attempt, 'تعذّر تجهيز القاعة داخل الأكاديمية. تحقق من الاتصال وحاول مجددًا.', attempt.stage === 'sdk', attempt.joinInvoked)
     }
   }
 

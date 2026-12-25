@@ -131,12 +131,34 @@ export async function findMeetingInviteByToken(db: AnyDb, token: string) {
 // من يحق له رؤية تفاصيل الاجتماع الكاملة ودخوله: الإدارة، أو حامل
 // دعوة صالحة استلمها بحسابه. حامل دعوة لم يستلمها بعد لا يرى إلا
 // التمهيد العام (العنوان والموعد) — بقية البيانات بعد الاستلام.
-export async function meetingAccessFor(db: AnyDb, invite: any, user: { id: string; role?: string } | null) {
+export function meetingInviteEmailMatches(
+  invite: { inviteeEmail?: string | null },
+  user: { email?: string | null; role?: string } | null,
+) {
+  const intended = invite.inviteeEmail?.trim().toLowerCase()
+  if (!intended) return true
+  return intended === user?.email?.trim().toLowerCase()
+}
+
+export async function meetingAccessFor(
+  db: AnyDb,
+  invite: any,
+  user: { id: string; role?: string; email?: string | null } | null,
+) {
   if (!invite?.meeting) return { level: 'NONE' as const }
   if (user?.role === 'ADMIN') return { level: 'FULL' as const }
   if (!user) return { level: 'TEASER' as const }
-  if (invite.claimedByUserId && invite.claimedByUserId !== user.id) return { level: 'NONE' as const }
+  if (invite.claimedByUserId && invite.claimedByUserId !== user.id) {
+    return { level: 'NONE' as const, reason: 'CLAIMED_BY_OTHER' as const }
+  }
   if (invite.claimedByUserId === user.id) return { level: 'FULL' as const }
+  // A personal invitation addressed to a specific email is not a bearer
+  // claim for every signed-in account that receives a forwarded link.
+  // Invitations deliberately created without an email remain claimable by
+  // the guest who opens the link and registers/logs in.
+  if (!meetingInviteEmailMatches(invite, user)) {
+    return { level: 'NONE' as const, reason: 'INVITE_EMAIL_MISMATCH' as const }
+  }
   return { level: 'CLAIMABLE' as const }
 }
 
@@ -175,14 +197,23 @@ export function adminInviteShape(invite: any, claimedByName: string | null, now:
 
 // استلام الدعوة: يربطها بحساب المستخدم. دعوة مستلَمة من غيره لا
 // تُسرق؛ الاستلام الذرّي المشروط يمنع سباق حسابين على نفس الدعوة.
-export async function claimMeetingInvite(db: AnyDb, invite: any, userId: string) {
-  if (invite.claimedByUserId === userId) return { ok: true as const }
-  if (invite.claimedByUserId) return { ok: false as const, code: 'CLAIMED_BY_OTHER' }
+export async function claimMeetingInvite(
+  db: AnyDb,
+  invite: any,
+  user: { id: string; role?: string; email?: string | null },
+) {
+  if (invite.claimedByUserId === user.id) return { ok: true as const }
+  if (invite.claimedByUserId) return { ok: false as const, code: 'CLAIMED_BY_OTHER' as const }
+  if (!meetingInviteEmailMatches(invite, user)) {
+    return { ok: false as const, code: 'INVITE_EMAIL_MISMATCH' as const }
+  }
   const updated = await db.adminMeetingInvite.updateMany({
-    where: { id: invite.id, claimedByUserId: null },
-    data: { claimedByUserId: userId, claimedAt: new Date(), lastOpenedAt: new Date() },
+    // Re-check the addressed email in the atomic claim itself, so a stale
+    // invite snapshot cannot bind the personal link to another account.
+    where: { id: invite.id, claimedByUserId: null, inviteeEmail: invite.inviteeEmail ?? null },
+    data: { claimedByUserId: user.id, claimedAt: new Date(), lastOpenedAt: new Date() },
   }).catch(() => null)
-  if (!updated || updated.count !== 1) return { ok: false as const, code: 'CLAIMED_BY_OTHER' }
+  if (!updated || updated.count !== 1) return { ok: false as const, code: 'CLAIMED_BY_OTHER' as const }
   return { ok: true as const }
 }
 

@@ -119,6 +119,7 @@ const {
   meetingInviteProblem,
   validateMeetingVideo,
   meetingAccessFor,
+  claimMeetingInvite,
   sealMeetingToken,
   meetingInviteUrl,
   meetingInviteUrlForInvite,
@@ -207,6 +208,7 @@ function fakeDb(inv: any) {
       },
       updateMany: async ({ where, data }: any) => {
         if (where.claimedByUserId === null && state.inv.claimedByUserId) return { count: 0 }
+        if ('inviteeEmail' in where && (state.inv.inviteeEmail ?? null) !== where.inviteeEmail) return { count: 0 }
         Object.assign(state.inv, data)
         state.updates += 1
         return { count: 1 }
@@ -345,6 +347,51 @@ describe('entry state & actions (fake db)', () => {
     expect(steal.status).toBe(403)
   })
 
+  test('addressed personal invite binds only to the intended email; no-email invite stays claimable', async () => {
+    const intended = { id: 'u-intended', role: 'VISITOR', name: 'المقصود', email: ' Guest@Example.test ' }
+    const wrong = { id: 'u-wrong', role: 'VISITOR', name: 'غير المقصود', email: 'wrong@example.test' }
+    const db = fakeDb(invite({ inviteeEmail: 'guest@example.test' }))
+
+    const wrongState = await meetingState(db as any, db.state.inv, wrong)
+    expect(wrongState.body.level).toBe('NONE')
+    expect((wrongState.body as any).problem).toBe('INVITE_EMAIL_MISMATCH')
+    expect(JSON.stringify(wrongState.body)).not.toContain('guest@example.test')
+    const wrongClaim = await meetingAction(db as any, db.state.inv, wrong, 'claim')
+    expect(wrongClaim.status).toBe(403)
+    expect((wrongClaim.body as any).code).toBe('INVITE_EMAIL_MISMATCH')
+    expect((await meetingAction(db as any, db.state.inv, wrong, 'join')).status).toBe(403)
+    expect(db.state.inv.claimedByUserId).toBeNull()
+    expect(db.state.attendance).toBeNull()
+
+    // The intended account is not asked for a new verified-email proof here;
+    // the existing guest registration/email-exception flow owns that choice.
+    const intendedClaim = await meetingAction(db as any, db.state.inv, intended, 'claim')
+    expect(intendedClaim.status).toBe(200)
+    expect(db.state.inv.claimedByUserId).toBe(intended.id)
+
+    const openDb = fakeDb(invite({ inviteeEmail: null }))
+    expect((await meetingAction(openDb as any, openDb.state.inv, wrong, 'claim')).status).toBe(200)
+    expect(openDb.state.inv.claimedByUserId).toBe(wrong.id)
+  })
+
+  test('existing admin oversight does not bind an addressed invite to the admin', async () => {
+    const admin = { id: 'admin-1', role: 'ADMIN', name: 'الإدارة', email: 'admin@example.test' }
+    const db = fakeDb(invite({ inviteeEmail: 'guest@example.test' }))
+    expect((await meetingAccessFor(db as any, db.state.inv, admin)).level).toBe('FULL')
+    const directClaim = await claimMeetingInvite(db as any, db.state.inv, admin)
+    expect(directClaim).toEqual({ ok: false, code: 'INVITE_EMAIL_MISMATCH' })
+    expect(db.state.inv.claimedByUserId).toBeNull()
+  })
+
+  test('stale addressed-email snapshot cannot bind the invite', async () => {
+    const intended = { id: 'u-intended', role: 'VISITOR', name: 'المقصود', email: 'guest@example.test' }
+    const db = fakeDb(invite({ inviteeEmail: 'changed@example.test' }))
+    const staleSnapshot = { ...db.state.inv, inviteeEmail: 'guest@example.test' }
+    const result = await meetingAction(db as any, staleSnapshot, intended, 'claim')
+    expect(result.status).toBe(403)
+    expect(db.state.inv.claimedByUserId).toBeNull()
+  })
+
   test('three independent guests claim and join in parallel without identity or attendance collision', async () => {
     const oldKey = process.env.ZOOM_MEETING_SDK_CLIENT_ID
     const oldSecret = process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
@@ -375,6 +422,7 @@ describe('entry state & actions (fake db)', () => {
           updateMany: async ({ where, data }: any) => {
             const item = invites.find((candidate) => candidate.id === where.id)
             if (!item || (where.claimedByUserId === null && item.claimedByUserId)) return { count: 0 }
+            if ('inviteeEmail' in where && (item.inviteeEmail ?? null) !== where.inviteeEmail) return { count: 0 }
             Object.assign(item, data)
             return { count: 1 }
           },
@@ -521,7 +569,41 @@ describe('entry state & actions (fake db)', () => {
       const fallback = await meetingAction(db as any, db.state.inv, visitor, 'join')
       expect(fallback.status).toBe(200)
       expect((fallback.body as any).zoomSdk).toBeUndefined()
+      expect((fallback.body as any).zoomSdkError).toBe('ZOOM_SDK_NOT_CONFIGURED')
       expect((fallback.body as any).meetingUrl).toBe(active.meetingUrl)
+      // JOINED is the recorded entry attempt only: incomplete setup neither
+      // erases it nor promotes it to PRESENT/official attendance.
+      expect(db.state.attendance?.status).toBe('JOINED')
+    } finally {
+      if (oldKey === undefined) delete process.env.ZOOM_MEETING_SDK_CLIENT_ID
+      else process.env.ZOOM_MEETING_SDK_CLIENT_ID = oldKey
+      if (oldSecret === undefined) delete process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
+      else process.env.ZOOM_MEETING_SDK_CLIENT_SECRET = oldSecret
+    }
+  })
+
+  test('missing original Zoom passcode or meeting number is explicit and preserves JOINED attempt', async () => {
+    const oldKey = process.env.ZOOM_MEETING_SDK_CLIENT_ID
+    const oldSecret = process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
+    process.env.ZOOM_MEETING_SDK_CLIENT_ID = 'test-sdk-key'
+    process.env.ZOOM_MEETING_SDK_CLIENT_SECRET = 'test-sdk-secret'
+    try {
+      for (const [meetingOver, code] of [
+        [{ meetingUrl: 'https://us05web.zoom.us/j/89713410341?pwd=encrypted-token', meetingPasscode: null }, 'ZOOM_PASSCODE_REQUIRED'],
+        [{ meetingUrl: 'https://us05web.zoom.us/j/not-a-number', meetingPasscode: 'actual-passcode' }, 'ZOOM_MEETING_NUMBER_INVALID'],
+      ] as const) {
+        const active = meeting({
+          ...meetingOver,
+          startsAt: new Date(Date.now() - 5 * 60_000),
+          endsAt: new Date(Date.now() + 55 * 60_000),
+        })
+        const db = fakeDb(invite({ claimedByUserId: visitor.id, meeting: active }))
+        const result = await meetingAction(db as any, db.state.inv, visitor, 'join')
+        expect(result.status).toBe(200)
+        expect((result.body as any).zoomSdk).toBeUndefined()
+        expect((result.body as any).zoomSdkError).toBe(code)
+        expect(db.state.attendance?.status).toBe('JOINED')
+      }
     } finally {
       if (oldKey === undefined) delete process.env.ZOOM_MEETING_SDK_CLIENT_ID
       else process.env.ZOOM_MEETING_SDK_CLIENT_ID = oldKey

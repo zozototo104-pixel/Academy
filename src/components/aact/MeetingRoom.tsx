@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { acquireMeetingMedia } from '@/lib/meeting-media'
+import { configureMeetingPeerTracks } from '@/lib/meeting-peer'
 import {
   Loader2, Mic, MicOff, PhoneOff, ShieldAlert, Video, VideoOff, Wifi, WifiOff,
 } from 'lucide-react'
@@ -45,10 +47,10 @@ export function MeetingRoom({
   const [connected, setConnected] = useState(false)
   const [joining, setJoining] = useState(true)
   const [fatalError, setFatalError] = useState<string | null>(null)
-  const [mediaError, setMediaError] = useState(false)
+  const [mediaNotice, setMediaNotice] = useState<string | null>(null)
   const [windowClosed, setWindowClosed] = useState(false)
-  const [micOn, setMicOn] = useState(true)
-  const [camOn, setCamOn] = useState(true)
+  const [micOn, setMicOn] = useState(false)
+  const [camOn, setCamOn] = useState(false)
   const [hasStream, setHasStream] = useState(false)
 
   const myName = String(displayName || 'مشارك في الاجتماع').slice(0, 80)
@@ -121,9 +123,7 @@ export function MeetingRoom({
       pc = new RTCPeerConnection({ iceServers: iceServersRef.current })
       peersRef.current.set(remotePeerId, pc)
 
-      streamRef.current?.getTracks().forEach((t) => {
-        try { pc!.addTrack(t, streamRef.current!) } catch { /* best-effort */ }
-      })
+      configureMeetingPeerTracks(pc, streamRef.current, initiator)
 
       pc.onicecandidate = (e) => {
         if (e.candidate) sendSignal('ICE', e.candidate.toJSON(), remotePeerId)
@@ -244,24 +244,34 @@ export function MeetingRoom({
     let cancelled = false
     const join = async () => {
       myPeerId.current = 'p_' + Math.random().toString(36).slice(2, 10)
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true })
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop())
-          return
+      const media = await acquireMeetingMedia(
+        (constraints) => navigator.mediaDevices.getUserMedia(constraints),
+        () => !cancelled && !leftRef.current,
+      ).catch(() => ({ stream: null, audio: false, video: false }))
+      if (cancelled || leftRef.current) {
+        media.stream?.getTracks().forEach((t) => t.stop())
+        return
+      }
+      if (media.stream) {
+        streamRef.current = media.stream as MediaStream
+        setHasStream(media.video)
+        setMicOn(media.audio && media.stream.getAudioTracks().some((t) => t.enabled))
+        setCamOn(media.video && media.stream.getVideoTracks().some((t) => t.enabled))
+        if (media.video) {
+          setTimeout(() => {
+            if (localVideoRef.current) {
+              localVideoRef.current.srcObject = media.stream as MediaStream
+              localVideoRef.current.play().catch(() => {})
+            }
+          }, 200)
         }
-        streamRef.current = stream
-        setHasStream(true)
-        setMicOn(stream.getAudioTracks().some((t) => t.enabled))
-        setCamOn(stream.getVideoTracks().some((t) => t.enabled))
-        setTimeout(() => {
-          if (localVideoRef.current) {
-            localVideoRef.current.srcObject = stream
-            localVideoRef.current.play().catch(() => {})
-          }
-        }, 200)
-      } catch {
-        if (!cancelled) setMediaError(true)
+      }
+      if (!media.audio || !media.video) {
+        setMediaNotice(media.audio
+          ? 'الكاميرا غير متاحة، لكن الميكروفون يعمل. يمكنك السماع والكلام، وأعد تحميل الصفحة بعد منح صلاحية الكاميرا إن أردت ظهور صورتك.'
+          : media.video
+            ? 'الميكروفون غير متاح، لكن الكاميرا تعمل. يمكنك السماع والظهور، وأعد تحميل الصفحة بعد منح صلاحية الميكروفون إن أردت الكلام.'
+            : 'تعذّر تشغيل الكاميرا والميكروفون (تحقق من صلاحيات المتصفح). أنت داخل الغرفة الآن بلا صوت وصورة من جهتك — يمكنك مشاهدة وسماع بقية المشاركين، وأعد تحميل الصفحة بعد منح الصلاحية لتظهر صورتك.')
       }
       try {
         const joinRes = await roomPost({ action: 'join', peerId: myPeerId.current, name: myName })
@@ -418,10 +428,9 @@ export function MeetingRoom({
         )}
       </div>
 
-      {mediaError && (
+      {mediaNotice && (
         <div className="mb-3 rounded-2xl bg-amber-500/15 px-4 py-3 text-xs font-bold leading-relaxed text-amber-200 ring-1 ring-amber-400/30">
-          تعذّر تشغيل الكاميرا أو المايك (تحقق من صلاحيات المتصفح). أنت داخل الغرفة الآن بلا صوت وصورة من جهتك —
-          يمكنك مشاهدة وسماع بقية المشاركين، وأعد تحميل الصفحة بعد منح الصلاحية لتظهر صورتك.
+          {mediaNotice}
         </div>
       )}
 

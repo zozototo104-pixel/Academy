@@ -51,6 +51,7 @@ type InviteState = {
   ok?: boolean
   level: 'TEASER' | 'CLAIMABLE' | 'FULL' | 'NONE'
   loginRequired?: boolean
+  problem?: string
   canOperateAi?: boolean
   claimedInviteId?: string
   myInvite?: { inviteeName: string }
@@ -754,7 +755,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
         setZoomConfig(d.zoomSdk)
         setRevealedPasscode(null)
       } else if (meeting?.provider === 'ZOOM' && !aiDeviceMode) {
-        throw new Error('قاعة Zoom داخل الأكاديمية غير مضبوطة لهذا الاجتماع. تواصل مع الإدارة؛ لن نحوّلك إلى تطبيق Zoom.')
+        throw new Error(d.zoomSdkError === 'ZOOM_PASSCODE_REQUIRED' ? 'ينقص رمز دخول اجتماع Zoom الأصلي. تواصل مع الإدارة؛ لن نحوّلك إلى تطبيق Zoom.' : 'قاعة Zoom داخل الأكاديمية غير مضبوطة لهذا الاجتماع. تواصل مع الإدارة؛ لن نحوّلك إلى تطبيق Zoom.')
       } else if (campus) {
         const url = new URL(d.meetingUrl)
         if (url.protocol !== 'https:') throw new Error('رابط الاجتماع غير صالح')
@@ -973,9 +974,17 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
         ) : data?.level === 'NONE' || !meeting ? (
           <div className="flex flex-col items-center gap-3 py-6 text-center">
             <ShieldAlert className="h-9 w-9 text-red-500" />
-            <p className="text-sm font-bold leading-relaxed text-[#0f2b46]">رابط الدعوة غير صالح أو ملغى أو منتهٍ</p>
+            <p className="text-sm font-bold leading-relaxed text-[#0f2b46]">
+              {data?.problem === 'INVITE_EMAIL_MISMATCH'
+                ? 'هذه الدعوة مخصصة لبريد آخر'
+                : data?.problem === 'CLAIMED_BY_OTHER'
+                  ? 'هذه الدعوة مستلَمة من حساب آخر'
+                  : 'رابط الدعوة غير صالح أو ملغى أو منتهٍ'}
+            </p>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              تأكد من نسخ الرابط كاملاً كما وصلك، أو تواصل مع إدارة الأكاديمية لتجديد الدعوة.
+              {data?.problem === 'INVITE_EMAIL_MISMATCH'
+                ? 'سجّل الخروج ثم ادخل أو أنشئ حسابك بالبريد نفسه الذي وصلته الدعوة. لا نعرض ذلك البريد هنا حمايةً لصاحبه.'
+                : 'تأكد من نسخ الرابط كاملاً كما وصلك، أو تواصل مع إدارة الأكاديمية لتجديد الدعوة.'}
             </p>
           </div>
         ) : (

@@ -182,7 +182,7 @@
     "test:exceptional-review": "bun test tests/academic/exceptional-review.test.ts",
     "test:progression-gates": "bun test tests/academic/progression-gates.test.ts",
     "test:lifecycle-journey": "bun test tests/academic/lifecycle-journey.test.ts",
-    "test:meetings": "bun test tests/meetings/admin-meetings.test.ts && node --test tests/meetings/meeting-mobile-client-room.node.mjs",
+    "test:meetings": "bun test tests/meetings/admin-meetings.test.ts && bun test tests/meetings/meeting-media.test.ts && bun test tests/meetings/meeting-peer.test.ts && node --test tests/meetings/meeting-mobile-client-room.node.mjs",
     "test:follow-up": "bun test tests/follow-up/follow-up-board-and-ai-block.test.ts && bun test tests/follow-up/student-inactivity-follow-up.test.ts && bun test tests/follow-up/supervisor-schedule-and-progress.test.ts",
     "test:student-preview": "bun test tests/admin/student-preview-detail.test.ts",
     "test:certificate-disclosure": "bun test tests/certificates/cert-serial-next.test.ts && bun test tests/certificates/certificate-disclosure.test.ts && bun test tests/certificates/certificate-credential-redaction.test.ts && bun run test:accreditation-credentials",

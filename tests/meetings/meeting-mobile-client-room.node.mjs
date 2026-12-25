@@ -95,7 +95,7 @@ function harness({
         init(options) { zoom.options = options },
         inMeetingServiceListener(type, cb) { order.push(`listen:${type}`); sdkEvents.set(type, cb) },
         join(options) { order.push('join'); zoom.joinCalls.push(options) },
-        leaveMeeting(options) { zoom.leaveCalls += 1; zoom.leaveOptions = options },
+        leaveMeeting(options) { zoom.leaveCalls += 1; zoom.leaveOptions = options; zoom.onLeave?.() },
         getCurrentUser(options) { zoom.currentUserCalls += 1; if (zoom.currentUserError) options?.error?.(new Error(secretError)); else options?.success?.({ result: { currentUser: zoom.currentUser } }) },
       },
     },
@@ -383,8 +383,14 @@ test('waiting room keeps Arabic guidance and does not disconnect the guest', asy
   assert.match(h.status.textContent, /غرفة الانتظار/)
   h.expire(25_000)
   assert.match(h.status.textContent, /بانتظار المضيف/)
+  // JOIN_NOTICE is a waiting notice, not a join timeout: the guest waiting
+  // for the host is never evicted, disconnected, or forced to reload.
   assert.equal(h.zoom.leaveCalls, 0)
+  assert.equal(h.join.hidden, true)
+  assert.equal(h.reload.hidden, true)
   assert.deepEqual(h.departures, [])
+  h.sdkEvents.get('onMeetingStatus')({ status: 2 })
+  assert.equal(h.zoom.leaveCalls, 0)
 })
 
 test('leave during join leaves once, returns to claimed invite, and fresh re-entry joins once', async () => {
@@ -413,6 +419,7 @@ test('failed join and BFCache restore do not leave a parallel client running', a
   await failed.join.click()
   failed.zoom.options.success()
   failed.zoom.joinCalls[0].error(secretError)
+  assert.equal(failed.zoom.leaveCalls, 1, 'partial SDK session is closed immediately, once')
   assert.equal(failed.reload.hidden, false)
   assert.doesNotMatch(failed.status.textContent, /fixture|vendor/)
   failed.zoom.joinCalls[0].success()
@@ -425,6 +432,23 @@ test('failed join and BFCache restore do not leave a parallel client running', a
   restored.windowEvents.get('pageshow')({ persisted: true })
   assert.deepEqual(restored.departures, ['reload'])
   assert.equal(restored.requests.length, 1)
+})
+
+test('init error and disconnect each close the SDK session exactly once', async () => {
+  const initFailed = harness()
+  await initFailed.join.click()
+  initFailed.zoom.options.error(secretError)
+  assert.equal(initFailed.zoom.leaveCalls, 1)
+  assert.equal(initFailed.reload.hidden, false)
+  assert.doesNotMatch(initFailed.status.textContent, /fixture|vendor/)
+
+  const disconnected = harness()
+  await enterMeeting(disconnected)
+  disconnected.sdkEvents.get('onMeetingStatus')({ status: 3 })
+  assert.equal(disconnected.zoom.leaveCalls, 1)
+  assert.equal(disconnected.reload.hidden, false)
+  disconnected.sdkEvents.get('onMeetingStatus')({ status: 3 })
+  assert.equal(disconnected.zoom.leaveCalls, 1)
 })
 
 test('Client View does not initialize until language resources finish', async () => {
@@ -448,4 +472,53 @@ test('Client View does not initialize until language resources finish', async ()
   assert.equal(failed.zoom.joinCalls.length, 0)
   assert.equal(failed.reload.hidden, false)
   assert.doesNotMatch(failed.status.textContent, /fixture-passcode/)
+})
+
+
+test('synchronous disconnect during leaveMeeting cannot re-enter fail or double-close', async () => {
+  const disconnected = harness()
+  await enterMeeting(disconnected)
+  disconnected.zoom.onLeave = () => disconnected.sdkEvents.get('onMeetingStatus')({ status: 3 })
+  disconnected.sdkEvents.get('onMeetingStatus')({ status: 3 })
+  assert.equal(disconnected.zoom.leaveCalls, 1)
+  assert.match(disconnected.status.textContent, /انتهى اتصال الاجتماع/)
+  assert.equal(disconnected.reload.hidden, false)
+  assert.deepEqual(disconnected.departures, [])
+
+  const joinFailed = harness()
+  await joinFailed.join.click()
+  joinFailed.zoom.options.success()
+  joinFailed.zoom.onLeave = () => joinFailed.sdkEvents.get('onMeetingStatus')({ status: 3 })
+  joinFailed.zoom.joinCalls[0].error(secretError)
+  assert.equal(joinFailed.zoom.leaveCalls, 1)
+  assert.match(joinFailed.status.textContent, /تعذّر الانضمام/)
+  joinFailed.zoom.joinCalls[0].success() // late success after failure
+  assert.equal(joinFailed.zoom.leaveCalls, 1)
+  assert.deepEqual(joinFailed.departures, [])
+})
+
+test('personal link on a new device, denied-then-granted audio, exit and return keep guest identity', async () => {
+  const payload = { zoomSdk: { ...fixture, userName: 'same-guest' } }
+  const firstDevice = harness({ inviteId: 'invite-personal', payload })
+  firstDevice.zoom.currentUser = { audio: '', muted: true } // permission denied/absent
+  await enterMeeting(firstDevice)
+  assert.equal(firstDevice.zoom.joinCalls[0].userName, 'same-guest')
+  assert.match(firstDevice.status.textContent, /الكاميرا والميكروفون اختياريان/)
+  firstDevice.zoom.currentUser = { audio: 'computer', muted: true } // granted later in Zoom
+  firstDevice.sdkEvents.get('onUserUpdate')({ userId: 7 })
+  assert.match(firstDevice.status.textContent, /أكّد Zoom اتصال قناة صوت الكمبيوتر/)
+  firstDevice.back.click()
+  assert.equal(firstDevice.zoom.leaveCalls, 1)
+  firstDevice.zoom.leaveOptions.success()
+  assert.deepEqual(firstDevice.departures, ['/meetings/claimed/invite-personal'])
+
+  // A fresh profile/device opening the same personal claimed link asks the
+  // server again and joins under the same server-issued guest identity.
+  const newDevice = harness({ inviteId: 'invite-personal', payload })
+  await enterMeeting(newDevice)
+  assert.equal(newDevice.requests.length, 1)
+  assert.equal(newDevice.requests[0].url, '/api/meetings/claimed/invite-personal')
+  assert.equal(newDevice.zoom.joinCalls.length, 1)
+  assert.equal(newDevice.zoom.joinCalls[0].userName, 'same-guest')
+  assert.equal(newDevice.mediaCalls(), 0)
 })
