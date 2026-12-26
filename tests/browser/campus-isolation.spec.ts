@@ -179,7 +179,7 @@ test('a reply action rechecks the actual viewer and program at click time, befor
   await ask()
   const same=page.waitForResponse('**/api/campus/context')
   await action.click({modifiers:['Control']})
-  expect((await same).headers()['x-campus-viewer']).toBe(JSON.stringify([a.user.id,'STUDENT']))
+  expect(JSON.parse((await same).headers()['x-campus-viewer'])).toEqual([a.user.id,'STUDENT'])
   await expect(frame).toHaveAttribute('src','/campus/counter/payments')
   expect(context.pages()).toHaveLength(1)
   await page.getByRole('button',{name:'إغلاق والعودة للمقر'}).click()
@@ -191,7 +191,7 @@ test('a reply action rechecks the actual viewer and program at click time, befor
   await b.login()
   const changed=page.waitForResponse('**/api/campus/context')
   await action.click()
-  expect((await changed).headers()['x-campus-viewer']).toBe(JSON.stringify([b.user.id,'STUDENT']))
+  expect(JSON.parse((await changed).headers()['x-campus-viewer'])).toEqual([b.user.id,'STUDENT'])
   await expect(action).toHaveCount(0)
   await expect(frame).toHaveCount(0)
 
