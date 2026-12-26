@@ -436,16 +436,6 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     // 1) بعد سداد رسوم التقديم (30$): الملف يُحوَّل تلقائياً للإدارة للدراسة والإقرار
     if (feeSettled && app.status === 'AWAITING_FEE') {
       newStatus = 'UNDER_REVIEW'
-      const admins = await tx.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } })
-      for (const a of admins) {
-        await notify(
-          a.id,
-          'ADMISSION',
-          'طلب التحاق بانتظار دراستكم وإقراركم',
-          `المتقدم ${app.fullName} (${app.country}) سدد رسوم التقديم لطلب (${app.reference}) — برنامج: ${app.program}. الملف مكتمل بالمستندات — راجعه ووافق لإصدار فاتورة الرسوم الدراسية الكاملة.`,
-          'admin'
-        )
-      }
     }
 
     // 2) بعد موافقة الإدارة وسداد الرسوم الدراسية كاملة، أو قبول التقسيط وسداد الدفعة الأولى المعتمدة: تفعيل الالتحاق
@@ -487,6 +477,20 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
       transitioned = planSupervisorId
         ? await tx.$transaction((ttx: any) => writeActivationLink(ttx, app, newStatus, planSupervisorId, opts.actor || null))
         : await writeActivationStatusOnly(tx, app, newStatus)
+    }
+    // A newer admission decision (or another settlement) may have won the CAS.
+    // Only the successful fee transition can announce that the file awaits review.
+    if (transitioned && app.status === 'AWAITING_FEE' && newStatus === 'UNDER_REVIEW') {
+      const admins = await tx.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } })
+      for (const a of admins) {
+        await notify(
+          a.id,
+          'ADMISSION',
+          'طلب التحاق بانتظار دراستكم وإقراركم',
+          `المتقدم ${app.fullName} (${app.country}) سدد رسوم التقديم لطلب (${app.reference}) — برنامج: ${app.program}. الملف مكتمل بالمستندات — راجعه ووافق لإصدار فاتورة الرسوم الدراسية الكاملة.`,
+          'admin'
+        )
+      }
     }
     if (payment && receiptNo && !opts.resume) {
       await notify(
@@ -537,7 +541,7 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
   }
 
   if (feeSettled && app.status === 'AWAITING_FEE' && !tuitionSettled) {
-    await tx.admissionApplication.update({ where: { id: app.id }, data: { status: 'AWAITING_TUITION' } })
+    await writeActivationStatusOnly(tx, app, 'AWAITING_TUITION')
   }
 
   if (!refundBlocked && allSettled && tuitionSettled && ['AWAITING_FEE', 'UNDER_REVIEW', 'AWAITING_TUITION'].includes(String(app.status || ''))) {

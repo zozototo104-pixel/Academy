@@ -1467,6 +1467,49 @@ function seedAcademicAdmission(tuitionStatus: 'UNPAID' | 'WAIVED') {
   })
 }
 
+describe('application fee settlement preserves a newer admissions decision', () => {
+  for (const source of ['PAYMENT', 'WAIVER'] as const) {
+    for (const newer of ['DOCUMENTS_NEED_REPLACEMENT', 'REJECTED', null] as const) {
+      test(`${source}: ${newer ?? 'normal transition'}`, async () => {
+        seedAcademicAdmission('UNPAID')
+        users.set('admin-1', { id: 'admin-1', role: 'ADMIN', name: 'Admin' })
+        const app = admissions.get('admission-1')!
+        app.status = 'AWAITING_FEE'
+        const fee = payments.get('fee')!
+        fee.receiptNo = 'QA-FEE-RECEIPT'
+        if (source === 'WAIVER') Object.assign(fee, { status: 'WAIVED', waiverType: 'APPLICATION_FEE', waiverStatus: 'APPROVED' })
+        const before = { ...fee }
+        let interrupted = false
+        const client = {
+          ...db,
+          admissionApplication: {
+            ...db.admissionApplication,
+            findUnique: async (args: any) => {
+              const snapshot = await db.admissionApplication.findUnique(args)
+              if (!interrupted && newer) {
+                interrupted = true
+                app.status = newer
+              }
+              return snapshot
+            },
+          },
+        }
+        await finalizeAdmissionAfterSettlement(client, app.id, { source })
+        const expected = newer ?? (source === 'PAYMENT' ? 'UNDER_REVIEW' : 'AWAITING_TUITION')
+        expect(app.status).toBe(expected)
+        const adminNotices = () => notifications.filter(n => n.userId === 'admin-1' && n.type === 'ADMISSION')
+        expect(adminNotices()).toHaveLength(!newer && source === 'PAYMENT' ? 1 : 0)
+        await finalizeAdmissionAfterSettlement(client, app.id, { source })
+        expect(app.status).toBe(expected)
+        expect(adminNotices()).toHaveLength(!newer && source === 'PAYMENT' ? 1 : 0)
+        expect(payments.get('fee')).toEqual(before)
+        expect(enrollments.size).toBe(0)
+        expect(certificates).toHaveLength(0)
+      })
+    }
+  }
+})
+
 describe('new academic enrollment lifecycle', () => {
   test('full tuition settlement stores ENROLLMENT snapshot and both semester states', async () => {
     seedAcademicAdmission('UNPAID')
