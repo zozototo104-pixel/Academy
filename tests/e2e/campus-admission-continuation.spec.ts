@@ -183,9 +183,26 @@ test('incomplete admission from campus resumes saved files and commits once afte
   await expect(view.getByPlaceholder('AACT-2026-...')).toBeVisible({ timeout: 60000 })
   expect(new URL(page.url()).pathname).toBe('/campus')
   await expect(page.locator(frame)).toHaveCount(1)
-  await view.getByPlaceholder('AACT-2026-...').fill(reference)
+  const referenceInput = view.getByPlaceholder('AACT-2026-...')
+  await referenceInput.fill(reference)
+  await expect(referenceInput, 'complete synthetic reference before submitting').toHaveValue(reference)
+  const tracked = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.origin === origin && url.pathname === '/api/admissions' &&
+      url.searchParams.has('ref') && response.request().method() === 'GET'
+  })
   await view.getByRole('button', { name: 'بحث', exact: true }).tap()
+  const trackingResponse = await tracked
+  const submittedRef = new URL(trackingResponse.url()).searchParams.get('ref')
+  console.log('ADMISSION_TRACKING_DISPOSABLE', JSON.stringify({
+    expectedLength: reference.length, submittedLength: submittedRef?.length ?? null,
+    same: submittedRef === reference, status: trackingResponse.status(),
+  }))
+  expect(submittedRef, 'browser must submit the exact synthetic reference').toBe(reference)
+  expect(trackingResponse.status(), 'official tracking must locate the staged record').toBe(200)
+  expect((await trackingResponse.json()).application).toMatchObject({ id: applicationId, canResumeDocumentUpload: true })
   const recovery = view.getByRole('region', { name: 'استكمال مستندات الطلب' })
+  await expect(recovery).toBeVisible()
   await expect(recovery.locator('[id$="-PHOTO"]')).toHaveCount(0)
   await recovery.getByLabel(first.pendingUploadDocs[0].label).setInputFiles(file)
   const complete = recovery.getByRole('button', { name: 'إكمال تقديم الطلب' })
