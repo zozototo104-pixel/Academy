@@ -16,10 +16,16 @@ export function staffTodayLectureScope(actor:StaffTodayActor,env:Record<string,s
   return {...staffLectureScope(actor),...(pilotIds.length ? {series:{programId:{in:pilotIds}}} : {})}
 }
 
+function appealScopeKey(scope:Awaited<ReturnType<typeof supervisorAppealScope>>) {
+  if(scope===null)return 'none'
+  if(!('OR' in scope)||!scope.OR)return 'all'
+  return JSON.stringify([...new Set(scope.OR.map(row=>JSON.stringify([row.userId,row.programId])))].sort())
+}
+
 export async function readStaffToday(actor:StaffTodayActor,at:Date) {
   const scope=await supervisorAppealScope(actor)
   const lectureScope=staffTodayLectureScope(actor)
-  const [appeals,lectures,meetings]=await Promise.all([
+  const [initialAppeals,lectures,meetings]=await Promise.all([
     // The canonical supervisor scope binds the current supervisor to each user/program pair.
     scope===null ? [] : db.reopenAppeal.findMany({
       where:{...scope,status:'PENDING',decisionDeadline:{gte:past(at,30*24*HOUR),lte:future(at,72*HOUR)}},
@@ -37,6 +43,24 @@ export async function readStaffToday(actor:StaffTodayActor,at:Date) {
     }),
     readSupervisorTodayMeetings(actor,at),
   ])
+  // A supervisor transfer or decision may commit while the first queue
+  // read is in flight. Reapply the current authoritative scope and state
+  // to only those candidate rows; never return the stale prior assignment.
+  let appeals=initialAppeals
+  if(initialAppeals.length){
+    const freshScope=await supervisorAppealScope(actor)
+    if(appealScopeKey(freshScope)!==appealScopeKey(scope)) throw Error('TODAY_STAFF_SCOPE_CHANGED')
+    appeals=freshScope===null ? [] : await db.reopenAppeal.findMany({
+      where:{...freshScope,id:{in:initialAppeals.map(row=>row.id)},status:'PENDING',
+        decisionDeadline:{gte:past(at,30*24*HOUR),lte:future(at,72*HOUR)}},
+      select:{id:true,programId:true,decisionDeadline:true},
+      orderBy:[{decisionDeadline:'asc'},{id:'asc'}],
+    })
+  }
+  // Check after retrieving both the queue and current meetings. A changed
+  // assignment is a stale snapshot, not an authoritative empty queue.
+  if(actor.role==='SUPERVISOR'&&appealScopeKey(await supervisorAppealScope(actor))!==appealScopeKey(scope))
+    throw Error('TODAY_STAFF_SCOPE_CHANGED')
   const tasks = [
     ...appeals.map(row=>({kind:'appeal' as const,programId:row.programId,resourceId:row.id,
       title:'التماس إعادة فتح بانتظار المراجعة',dueAt:row.decisionDeadline.toISOString()})),

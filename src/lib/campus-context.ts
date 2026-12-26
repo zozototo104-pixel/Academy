@@ -9,7 +9,7 @@ import type { StudentExamFact } from './student-exam-summary'
 import { directorMayOwnCase } from './campus-director-read'
 import { accountMeetings } from './account-meetings'
 import { bookingLabel, bookingStatus } from './campus-office'
-import { paymentProofView } from './payment-proof-view'
+import { paymentProofView, visibleOnStudentInvoiceList } from './payment-proof-view'
 import { assignmentReminders, canRemindPayment, isExamDueToday, isLectureDueToday, type CampusTodayTask } from './campus-today'
 import { asksTuitionInstallment } from './campus-intents'
 import { isPrePlanHumanWaitingStatus } from './learning-waiting-registration'
@@ -403,7 +403,8 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     },
     select: { refundClaim: { select: { amountCents: true, currency: true, refundRequest: { select: { status: true, dueCents: true, currency: true, dueBy: true } } } }, proofs: { orderBy: { createdAt: 'desc' }, take: 1, select: { status: true } },
       status:true, receiptNo:true, invoiceNo: true, purpose:true, description:true, waiverStatus: true, amount: true, amountCents: true, originalAmount:true, originalAmountCents:true, waivedAmount:true, waivedAmountCents:true, paidAt:true, createdAt:true, currency: true, admissionId: true,
-      enrollmentId: true, enrollment: { select: { userId: true, programId: true, program: { select: { titleAr: true } } } } },
+      enrollmentId: true, enrollment: { select: { userId: true, programId: true, admissionId: true, program: { select: { titleAr: true } } } },
+      waiverCodes: { where: { status: { in: ['ISSUED', 'VERIFIED'] } }, select: { status: true }, take: 1 } },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 21,
   })
   const [applications, outstanding, history, enrollments, certificates] = await Promise.all([
@@ -481,6 +482,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     title: 'فواتير مدفوعة أو معفاة أقدم غير معروضة هنا',
     detail: 'يوجد أكثر من 20 فاتورة مدفوعة أو معفاة في سجلك؛ المعروض هنا أحدث 20 فقط.',
     label: 'سجل المدفوعات الكامل', href: '/dashboard?tab=payments' })
+  const todayApprovedInstallments = new Map<string, boolean>()
   for (const invoice of [...outstanding.slice(0, 20), ...history.slice(0, 20)]) {
     const application = invoice.admissionId ? byAdmission.get(invoice.admissionId) : null
     if (invoice.admissionId && !application) continue
@@ -491,10 +493,25 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const proof = paymentProofView(invoice)
     const proofPending = proof?.status === 'PENDING'
     const paymentProgramId = application?.programId ?? registered?.programId
-    if (today && paymentProgramId && invoice.invoiceNo && canRemindPayment(invoice)) todayTasks.push({
-      kind:'payment',programId:paymentProgramId,resourceId:invoice.invoiceNo,title:'مراجعة فاتورة '+invoice.invoiceNo,
-      programTitle:application?.program || registered?.program.titleAr || undefined,
-    })
+    if (today && paymentProgramId && invoice.invoiceNo && canRemindPayment(invoice)) {
+      const linkedAdmissionId = invoice.admissionId || registered?.admissionId
+      const ownedLink = linkedAdmissionId ? byAdmission.get(linkedAdmissionId) : undefined
+      // A full tuition invoice superseded by the official installment plan
+      // cannot be a payable reminder. Use the same visibility rule as the
+      // student invoice list, including legally active waiver workflows.
+      if (invoice.purpose === 'TUITION' && linkedAdmissionId && ownedLink?.programId === paymentProgramId &&
+          !todayApprovedInstallments.has(linkedAdmissionId)) {
+        const { getAdmissionTuitionPlan } = await import('./tuition-installments')
+        const plan = await getAdmissionTuitionPlan(linkedAdmissionId)
+        todayApprovedInstallments.set(linkedAdmissionId, plan?.appealStatus === 'APPROVED' || plan?.tuitionReferenceOnly === true)
+      }
+      const approved = linkedAdmissionId && todayApprovedInstallments.get(linkedAdmissionId) ? new Set([linkedAdmissionId]) : new Set<string>()
+      if ((!linkedAdmissionId || ownedLink?.programId === paymentProgramId) &&
+          visibleOnStudentInvoiceList(invoice, approved)) todayTasks.push({
+        kind:'payment',programId:paymentProgramId,resourceId:invoice.invoiceNo,title:'مراجعة فاتورة '+invoice.invoiceNo,
+        programTitle:application?.program || registered?.program.titleAr || undefined,
+      })
+    }
     const cents = (value: number | null | undefined, fallback: number | null | undefined) =>
       value != null ? value : Math.round((fallback ?? 0) * 100)
     const currentCents = cents(invoice.amountCents, invoice.amount)
@@ -849,8 +866,9 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   // Progress, semester-end/appeal state and installment state as live cards.
   try {
     const own = enrollments.filter(e => canReadEnrollmentStudy(e) && (!selectedProgramId || e.programId === selectedProgramId))
-    const deadlines = today && own.some(e=>canModifyEnrollmentStudy(e))
-      ? await (await import('./student-assignments')).studentAssignments(user) : []
+    const todayOwn=today?own.filter(e=>canModifyEnrollmentStudy(e)):[]
+    const deadlines = todayOwn.length
+      ? await (await import('./student-assignments')).studentAssignments(user,selectedProgramId,{submissionStatusOnly:true,enrollmentIds:todayOwn.map(e=>e.id)}) : []
     const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeZone: 'Asia/Gaza' })
     const extensions = own.length ? await db.programExtensionRequest.findMany({
       where: { userId: user.id, enrollmentId: { in: own.map(e => e.id) } },
@@ -881,8 +899,40 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     const { enrollmentStudyEnd } = await import('@/lib/program-duration')
     for (const enrollment of own) {
       const id = enrollment.programId
-      if (today && canModifyEnrollmentStudy(enrollment)) {
-        todayTasks.push(...assignmentReminders(deadlines,id,today.at))
+      const todayWindow = today && canModifyEnrollmentStudy(enrollment)
+        ? await (async () => {
+          const { windowContextFor, submissionWindowCheck } = await import('./semester-lifecycle')
+          const context = await windowContextFor(db,user.id,id)
+          if (!context || context.enrollment.id !== enrollment.id || context.enrollment.status !== enrollment.status)
+            throw Error('CAMPUS_TODAY_ENROLLMENT_CHANGED')
+          const windows = new Map<string,Promise<Awaited<ReturnType<typeof submissionWindowCheck>>>>()
+          return {
+            context,
+            check(semester:number,unitId:string|null=null) {
+              const key=JSON.stringify([semester,unitId])
+              if(!windows.has(key)) windows.set(key,submissionWindowCheck(db,{
+                ...context,semester,unitId,now:today.at,includeClosesAt:true,requireVerifiedRead:true,
+              }))
+              return windows.get(key)!
+            },
+          }
+        })() : null
+      if (today && todayWindow && ['ACTIVE','COMPLETED'].includes(todayWindow.context.enrollment.status)) {
+        const candidates=assignmentReminders(deadlines,id,today.at)
+        const academic= candidates.length ? await getAcademicCohortScope(db,user.id,id) : null
+        const teachingUnits=academic ? await db.unit.findMany({
+          where:{programId:id,...academic.unit},
+          select:{id:true,semester:true},
+        }) : []
+        for(const task of candidates) {
+          const row=deadlines.find(a=>a.id===task.resourceId)!
+          const unitId=teachingUnits.some(u=>u.id===row.unitId&&u.semester===row.semester)?row.unitId:null
+          const window=await todayWindow.check(row.semester,unitId)
+          if(!window.ok)continue
+          if(window.closesAt && task.dueAt && +window.closesAt<Date.parse(task.dueAt))
+            task.dueAt=window.closesAt.toISOString()
+          todayTasks.push(task)
+        }
       }
       if (includeAssignments && canModifyEnrollmentStudy(enrollment) &&
           (selectedProgramId === id || (!selectedProgramId && programs.length === 1))) {
@@ -962,15 +1012,30 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
             if (!gate?.open) return {title,reason:gate?.reasons[0] || 'الفصل غير متاح حاليًا'}
             return {title,href:'/unit/'+encodeURIComponent(u.id)}
           })
-          const pending = reading.findIndex(row=>!!row.href)
-          if (today && pending>=0) {
-            const unit=remaining[pending]
+          if (today) {
             const {getSemesterStanding}=await import('./student-standing')
-            const standing=await getSemesterStanding(db,{userId:user.id,programId:id,enrollmentId:enrollment.id,
-              enrollment,program:enrollment.program,semester:unit.semester,now:today.at})
-            const row=standing.units.rows.find(item=>item.unitId===unit.id)
-            if(row?.windowEndAt && !row.windowEnded && !standing.enrollment.periodEnded)
-              todayTasks.push({kind:'reading',programId:id,resourceId:unit.id,title:reading[pending].title,dueAt:row.windowEndAt})
+            const standings=new Map<number,Awaited<ReturnType<typeof getSemesterStanding>>>()
+            // A missed reading window must not mask the next eligible unit.
+            // Only the official window supplies its deadline.
+            for (const [index,item] of reading.entries()) {
+              if(!item.href)continue
+              const unit=remaining[index]
+              let standing=standings.get(unit.semester)
+              if(!standing){
+                standing=await getSemesterStanding(db,{userId:user.id,programId:id,enrollmentId:enrollment.id,
+                  enrollment,program:enrollment.program,semester:unit.semester,now:today.at})
+                standings.set(unit.semester,standing)
+              }
+              const row=standing.units.rows.find(item=>item.unitId===unit.id)
+              if(row?.windowEndAt && !row.windowEnded && !standing.enrollment.periodEnded){
+                const window=await todayWindow!.check(unit.semester)
+                if(!window.ok)continue
+                const dueAt=window.closesAt&&+window.closesAt<Date.parse(row.windowEndAt)
+                  ?window.closesAt.toISOString():row.windowEndAt
+                todayTasks.push({kind:'reading',programId:id,resourceId:unit.id,title:item.title,dueAt})
+                break
+              }
+            }
           }
         }
         if (archive === 'GRADUATED') return 'البرنامج مكتمل. لا وحدات مطلوبة منك حاليًا. سجل قراءة الوحدات المؤرشف يعرض ' +

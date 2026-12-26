@@ -31,10 +31,14 @@ export async function campusTodayResponse(request:NextRequest,bound?:CampusBound
     if(limited)return limited
     let initialRecordState:string|undefined
     async function stillBound(){
-      if(!bound)return true
+      // The public badge endpoint is just as private as the bound dialogue
+      // reader. Recheck the session even when no internal scope was supplied.
       const fresh=await getCurrentUser()
-      if(!fresh||!campusBoundActorMatches(bound,fresh)||fresh.email.trim().toLowerCase()!==actor!.email.trim().toLowerCase())return false
-      if(staffRole)return bound.kind==='account'
+      if(!fresh||fresh.id!==actor!.id||fresh.status!=='ACTIVE'||fresh.role!==actor!.role||
+          fresh.email.trim().toLowerCase()!==actor!.email.trim().toLowerCase()||
+          (!staffRole&&!isVerifiedStudent(fresh))||
+          (bound&&!campusBoundActorMatches(bound,fresh)))return false
+      if(staffRole)return !bound||bound.kind==='account'
       const where=programId?{programId}:{}
       const [enrollments,admissions]=await Promise.all([
         db.enrollment.findMany({where:{userId:actor!.id,...where},select:{id:true,programId:true,status:true,studyMode:true,
@@ -43,7 +47,7 @@ export async function campusTodayResponse(request:NextRequest,bound?:CampusBound
           supervisionMode:true,supervisorId:true,supervisor:{select:{status:true,role:true}}}}),
       ])
       const same=(rows:{id:string}[],captured:readonly string[])=>rows.length===captured.length&&rows.every(row=>captured.includes(row.id))
-      if(!same(enrollments,bound.enrollmentIds)||!same(admissions,bound.admissionIds))return false
+      if(bound&&(!same(enrollments,bound.enrollmentIds)||!same(admissions,bound.admissionIds)))return false
       const sorted=<T extends {id:string}>(rows:T[])=>[...rows].sort((a,b)=>a.id.localeCompare(b.id))
       const state=JSON.stringify([sorted(enrollments),sorted(admissions)])
       if(initialRecordState===undefined)initialRecordState=state

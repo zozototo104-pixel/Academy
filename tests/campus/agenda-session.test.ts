@@ -10,7 +10,16 @@ test('personal agenda reauthorizes each turn including a revoked session',()=>{
     let actor=null, studentReads=0, staffReads=0, busy=false
     mock.module('next/server',()=>({NextRequest:Request, NextResponse:Response}))
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>actor}))
-    mock.module('@/lib/db',()=>({db:{}}))
+    mock.module('@/lib/db',()=>({db:{
+      enrollment:{findMany:async({where})=>{
+        assert.equal(where.userId,actor.id)
+        return [{id:'enrollment-'+actor.id,programId:'p',status:'ACTIVE'}]
+      }},
+      admissionApplication:{findMany:async({where})=>{
+        assert.equal(where.userId,actor.id)
+        return [{id:'admission-'+actor.id,programId:'p',status:'APPROVED'}]
+      }},
+    }}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>busy?new Response(null,{status:429}):null}))
     mock.module('@/lib/campus-context',()=>({readCampusContext:async(...args)=>{
       studentReads++
