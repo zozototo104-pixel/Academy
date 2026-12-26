@@ -383,7 +383,7 @@ createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace pr
         writes.push(route.request().postDataJSON())
         if(mode==='conflict'){revision=5;return route.fulfill({status:409,json:{error:'تم تحديث المراجعة'}})}
         if(mode==='lost'){eligible=false;return route.abort('failed')}
-        due=60000;currency='EUR';return route.fulfill({status:409,json:{error:'تغير المبلغ والعملة'}})
+        due=60000;currency='EUR';return route.fulfill({status:400,json:{error:'تغير المبلغ والعملة'}})
       }
       const rp=Number(u.searchParams.get('refundPage')??1),wp=Number(u.searchParams.get('waitingPage')??1)
       if(rp!==1||wp!==1)expect(u.searchParams.get('historyCohortId')).toBe('c')

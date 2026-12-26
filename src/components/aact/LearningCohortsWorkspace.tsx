@@ -477,9 +477,12 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
     }catch(e){
       const status=(e as {status?:number}|null)?.status
       if(status===401||status===403){clearAccess();setError(message(e))}
-      else if(financial&&(status===409||!status||status>=500)){
+      else if(financial&&(status===400||status===404||status===409||!status||status>=500)){
+        // A changed payout amount/currency is a 400 in the official writer;
+        // a request removed or changed since the last read may be a 404/409.
         const scoped=pages&&(pages.refundPage>1||pages.waitingPage>1)?pages:undefined
-        await load(search,status===409?message(e):'تعذر تأكيد نتيجة العملية؛ راجع السجل قبل إعادة المحاولة. '+message(e),true,scoped,!!scoped)
+        const knownRejection=status===400||status===404||status===409
+        await load(search,knownRejection?message(e):'تعذر تأكيد نتيجة العملية؛ راجع السجل قبل إعادة المحاولة. '+message(e),true,scoped,!!scoped)
       }
       else setError(message(e))
       return false

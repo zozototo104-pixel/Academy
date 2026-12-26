@@ -18,6 +18,7 @@ test('in-cohort refund mutation reads back conflict and unknown outcomes without
         if(mode==='unknown'){throw new Error('Failed to fetch')}
         if(mode==='saved'){return {cohort:{id:'synthetic'},refund:{id:'qa',dueCents:0,currency:'USD',status:'REQUESTED'}}}
         if(mode==='malformed'){return {}}
+        if(mode==='validation')throw Object.assign(new Error('تغير المبلغ والعملة'),{status:400})
       }
       if(mode==='saved')throw new Error('تعذرت القراءة')
       if(mode==='deny')throw Object.assign(new Error('انتهت الصلاحية'),{status:403})
@@ -46,15 +47,20 @@ test('in-cohort refund mutation reads back conflict and unknown outcomes without
     tree=render()
     assert.equal(requests.length,5);assert.equal(requests[3].retry,false)
     assert.match(text(find(tree,p=>p.role==='alert')),/تعذر تأكيد/)
-    mode='malformed'
+    mode='validation'
     assert.equal(await send(tree),false)
     tree=render()
     assert.equal(requests.length,7)
+    assert.equal(text(find(tree,p=>p.role==='alert')),'تغير المبلغ والعملة')
+    mode='malformed'
+    assert.equal(await send(tree),false)
+    tree=render()
+    assert.equal(requests.length,9)
     assert.match(text(find(tree,p=>p.role==='alert')),/تعذر تأكيد/)
     mode='saved'
     assert.equal(await send(tree),true)
     tree=render()
-    assert.equal(requests.length,9)
+    assert.equal(requests.length,11)
     assert.match(text(find(tree,p=>p.role==='status')),/تم تسجيل طلب الاسترداد/)
     assert.match(text(find(tree,p=>p.role==='alert')),/تعذر تحديث السجل/)
     assert.equal(editor(tree).props.busy,true)
