@@ -8,12 +8,17 @@ const app = { id: admissionId, programId, userId, status: 'AWAITING_TUITION', st
 const receipt = { id: 'qa-receipt', purpose: 'TUITION', status: 'PAID', amount: 500, amountCents: 50000, currency: 'USD', paidAt: new Date('2026-12-01T10:00:00Z'), receiptNo: 'qa-receipt-number', admissionId, enrollmentId: null, userId }
 let pending: { programId: string; userId: string; status: string }[] = []
 let writes: { refund: number; claims: number; audit: number } = { refund: 0, claims: 0, audit: 0 }
-let adminValid = true
+let adminValid = true, acquired = true, changedIdentity = false, mutateIdentity = false
+const queries: {sql:string; values:unknown[]}[]=[]
 const db: any = {
   $transaction: async (work: (tx: any) => Promise<unknown>) => work(db),
-  $queryRaw: async () => [{ id: actor.id }],
+  $queryRaw: async (strings:TemplateStringsArray,...values:unknown[]) => {
+    const sql=strings.join('?');queries.push({sql,values})
+    if(sql.includes('pg_try_advisory_xact_lock')) { if(mutateIdentity)changedIdentity=true;return [{acquired}] }
+    return [{ id: actor.id }]
+  },
   user: { findUnique: async () => ({ role: adminValid ? 'ADMIN' : 'STUDENT', status: 'ACTIVE' }) },
-  admissionApplication: { findFirst: async () => ({ ...app, payments: [receipt] }) },
+  admissionApplication: { findFirst: async () => ({ ...app, userId:changedIdentity?'qa-different':userId, payments: [receipt] }) },
   enrollment: { findMany: async () => [] },
   tuitionInstallmentAppeal: { findFirst: async () => null },
   learningCohortRefundPaymentClaim: { findMany: async () => [], findFirst: async () => null, createMany: async () => { writes.claims++; return {count: 1} } },
@@ -28,7 +33,7 @@ mock.module('@/lib/db', () => ({ db }))
 mock.module('@/lib/auth', () => ({ requireUser: async () => actor }))
 const { POST } = await import('@/app/api/learning-cohorts/pre-cohort-refunds/route')
 const request = () => POST(new NextRequest('https://example.invalid/api/learning-cohorts/pre-cohort-refunds', {method: 'POST', body: JSON.stringify({ action: 'refund', programId, admissionId, reason: 'Synthetic request' })}))
-beforeEach(() => { pending = []; writes = {refund:0, claims:0, audit:0}; adminValid = true })
+beforeEach(() => { pending = []; writes = {refund:0, claims:0, audit:0}; adminValid = true;acquired=true;mutateIdentity=false;changedIdentity=false;queries.splice(0) })
 for (const status of ['REQUESTED', 'APPROVED']) {
   test(`a ${status} zero-claim refund cannot be bypassed by a later paid receipt`, async () => {
     pending = [{programId,userId,status}]
@@ -49,4 +54,25 @@ test('a revoked administrator cannot create a refund with an old session', async
   const res = await request()
   expect(res.status).toBe(403)
   expect(writes).toEqual({refund:0,claims:0,audit:0})
+})
+
+test('pre-cohort creation fails closed without waiting for a competing activation scope',async()=>{
+ acquired=false
+ expect((await request()).status).toBe(409)
+ expect(writes).toEqual({refund:0,claims:0,audit:0})
+ expect(queries).toHaveLength(1)
+ expect(queries[0].values).toEqual(['refund-activation:v1:'+JSON.stringify([programId,userId])])
+})
+test('pre-cohort creation locks the exact scope including PENDING before financial reads',async()=>{
+ expect((await request()).status).toBe(201)
+ expect(queries[0].sql).toContain('pg_try_advisory_xact_lock')
+ const enrollment=queries.find(q=>q.sql.includes('FROM "Enrollment"'))!
+ expect(enrollment.sql).toContain('FOR UPDATE')
+ expect(enrollment.sql).not.toContain('status')
+ expect(enrollment.values).toEqual([userId,programId])
+})
+test('identity changed after choosing the scope is refused, never moved to another scope',async()=>{
+ mutateIdentity=true
+ expect((await request()).status).toBe(409)
+ expect(writes).toEqual({refund:0,claims:0,audit:0})
 })

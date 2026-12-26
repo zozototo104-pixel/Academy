@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
-import { cohortRefundBlockedUsers, readLegacyPayoutEvidence, refundPayoutReferenceConflict, lockRefundActivationScope, lockRefundPayoutReference, refundSettlementAdminStillAuthorized } from '@/lib/learning-cohort-refund-claims'
+import { cohortRefundBlockedUsers, readLegacyPayoutEvidence, refundPayoutReferenceConflict, lockRefundActivationScope, tryRefundActivationScope, lockRefundPayoutReference, refundSettlementAdminStillAuthorized } from '@/lib/learning-cohort-refund-claims'
 import {
   readAdmissionFinance,
   refundDueBy,
@@ -319,7 +319,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, refund: settled })
     }
 
+    // Identity hint only; all decisions remain in the original Serializable
+    // transaction. Nonblocking acquisition preserves its existing SSI checks.
+    const identity = await db.admissionApplication.findFirst({
+      where: { id: input.admissionId, programId: input.programId }, select: { id: true, userId: true, programId: true },
+    })
+    if (!identity?.userId || !identity.programId) throw new PreCohortRefundError('طلب القبول غير موجود في هذا البرنامج', 404)
+    const scopeUser = identity.userId, scopeProgram = identity.programId
     const created = await db.$transaction(async (tx) => {
+      if (!await tryRefundActivationScope(tx, scopeProgram, scopeUser)) throw new PreCohortRefundError('تعارض مع تعديل آخر؛ حدّث الصفحة', 409)
+      // Do not filter by current status: a PENDING row that B activated
+      // after this transaction's snapshot must cause serialization failure.
+      await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE "userId" = ${scopeUser} AND "programId" = ${scopeProgram} FOR UPDATE NOWAIT`
       if (!await refundSettlementAdminStillAuthorized(tx, actor.id)) throw new PreCohortRefundError('استرداد ما قبل الدفعة من صلاحيات الإدارة فقط', 403)
       const app = await tx.admissionApplication.findFirst({
         where: { id: input.admissionId, programId: input.programId },
@@ -336,6 +347,7 @@ export async function POST(req: NextRequest) {
       if (!app || !app.userId || !app.programId) {
         throw new PreCohortRefundError('طلب القبول غير موجود في هذا البرنامج', 404)
       }
+      if (app.userId !== scopeUser || app.programId !== scopeProgram) throw new PreCohortRefundError('تغير ربط طلب القبول؛ حدّث الصفحة', 409)
       if (app.learningWaitingRegistration?.activatedAt) {
         throw new PreCohortRefundError(refundAfterStudyError, 409)
       }

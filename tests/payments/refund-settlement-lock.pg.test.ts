@@ -22,13 +22,23 @@ const pre = tag + '-pre', inside = tag + '-inside', p1 = tag + '-payment1', p2 =
 const directEnrollment = tag + '-direct-enrollment', directPayment = tag + '-direct-payment'
 let ready = false, failAudit = false
 let activationGate: (() => Promise<void>) | undefined
+let beforeCreateTry: (() => Promise<void>) | undefined
+let afterCreateTry: (() => Promise<void>) | undefined
 const db = new Proxy(raw, {
   get(target, key, receiver) {
     if (key === '$transaction') return async (work: (tx: Prisma.TransactionClient) => Promise<unknown>, opts?: { isolationLevel?: 'ReadCommitted' | 'Serializable' }) => {
       return target.$transaction(async tx => work(new Proxy(tx, {
         get(t, k, r) {
           if (k === '$queryRaw') return async (strings: TemplateStringsArray, ...values: unknown[]) => {
+            const creating = strings.join('?').includes('pg_try_advisory_xact_lock') && String(values[0]) === 'refund-activation:v1:' + JSON.stringify([q, a])
+            if (creating && beforeCreateTry) {
+              // Force the same real Serializable snapshot before the try-lock
+              // to deterministically exercise the tiny snapshot→lock window.
+              await t.$queryRaw`SELECT id FROM "Enrollment" WHERE "userId"=${a} AND "programId"=${q}`
+              const gate=beforeCreateTry;beforeCreateTry=undefined;await gate()
+            }
             const result = await t.$queryRaw(strings, ...values)
+            if (creating && afterCreateTry) {const gate=afterCreateTry;afterCreateTry=undefined;await gate()}
             if (activationGate && strings.join('?').includes('pg_advisory_xact_lock') &&
                 String(values[0]) === 'refund-activation:v1:' + JSON.stringify([p, a])) {
               const gate = activationGate
@@ -103,6 +113,7 @@ beforeEach(async () => {
   if (!ready) return
   failAudit = false
   activationGate = undefined
+  beforeCreateTry = afterCreateTry = undefined
   await raw.user.update({ where: { id: admin }, data: { role: 'ADMIN', status: 'ACTIVE' } })
   await raw.auditLog.deleteMany({ where: { entityId: { in: [pre, inside, directEnrollment, directPayment] } } })
   await raw.payment.update({ where: { id: p1 }, data: { enrollmentId: null } })
@@ -330,4 +341,64 @@ pg('pre-cohort create rejects an administrator whose current authority was revok
     await raw.user.update({ where: { id: admin }, data: { role: 'ADMIN' } })
     await cleanupCreateFixture()
   }
+})
+
+const scopeEnrollment = tag + '-creation-scope-enrollment'
+const scopePayment = tag + '-creation-scope-payment'
+async function prepareScopeActivation() {
+  await createDraftAdmission()
+  await raw.enrollment.create({ data: { id: scopeEnrollment, userId: a, programId: q, status: 'PENDING_PAYMENT' } })
+  await raw.payment.create({ data: { id: scopePayment, userId: a, enrollmentId: scopeEnrollment, invoiceNo: scopePayment,
+    receiptNo: scopePayment+'-receipt', purpose: 'TUITION', description: 'Synthetic direct receipt', amount:100, amountCents:10000,
+    status:'PAID', method:'CASH', paidAt:new Date() } })
+}
+async function cleanupScopeActivation(){
+  await cleanupCreateFixture()
+  await raw.auditLog.deleteMany({where:{entityId:{in:[scopeEnrollment,scopePayment]}}})
+  await raw.notification.deleteMany({where:{userId:a}})
+  await raw.payment.deleteMany({where:{id:scopePayment}})
+  await raw.enrollment.deleteMany({where:{id:scopeEnrollment}})
+}
+const activateCreationScope = () => markInvoicePaid(scopePayment, 'CASH', {actor:{name:'Synthetic'}})
+pg('pre-cohort creation does not wait on a competing shared scope lock', async()=>{
+ await createDraftAdmission()
+ try {
+   await rival.$transaction(async tx=>{
+     await lockRefundActivationScope(tx,q,a)
+     expect((await requestRefund()).status).toBe(409)
+     expect(await raw.learningCohortRefundRequest.count({where:{programId:q,userId:a,admissionId:createAdmission}})).toBe(0)
+   },{isolationLevel:'ReadCommitted',timeout:10000})
+   expect((await requestRefund()).status).toBe(201)
+ } finally {await cleanupCreateFixture()}
+})
+pg('existing PENDING enrollment activated after the creation snapshot cannot be refunded by an old snapshot',async()=>{
+ await prepareScopeActivation()
+ try {
+   beforeCreateTry=async()=>{
+     expect((await activateCreationScope()).ok).toBe(true)
+     expect((await raw.enrollment.findUniqueOrThrow({where:{id:scopeEnrollment}})).status).toBe('ACTIVE')
+   }
+   expect((await requestRefund()).status).toBe(409)
+   expect(beforeCreateTry).toBeUndefined()
+   expect(await raw.learningCohortRefundRequest.count({where:{programId:q,userId:a,admissionId:createAdmission}})).toBe(0)
+   expect((await requestRefund()).status).toBe(409)
+ } finally {await cleanupScopeActivation()}
+})
+pg('real direct activation waits for pre-cohort creation and respects its new pending blocker',async()=>{
+ await prepareScopeActivation()
+ let activation:ReturnType<typeof activateCreationScope>|undefined
+ try {
+   afterCreateTry=async()=>{
+     activation=activateCreationScope()
+     await rival.$transaction(tx=>waitForAdvisory(tx,1),{timeout:7500})
+   }
+   const response=await requestRefund();expect(response.status).toBe(201)
+   expect(activation).toBeDefined();expect((await activation!).ok).toBe(true)
+   expect((await raw.enrollment.findUniqueOrThrow({where:{id:scopeEnrollment}})).status).toBe('PENDING_PAYMENT')
+   const {refund}=await response.json();expect(refund.dueCents).toBe(0)
+   const reject=await POST(new NextRequest('https://example.invalid/api/learning-cohorts/pre-cohort-refunds',{method:'POST',body:JSON.stringify({action:'settleRefund',programId:q,refundId:refund.id,decision:'REJECTED',reason:'Synthetic'})}))
+   expect(reject.status).toBe(200)
+   expect((await activateCreationScope()).ok).toBe(true)
+   expect((await raw.enrollment.findUniqueOrThrow({where:{id:scopeEnrollment}})).status).toBe('ACTIVE')
+ } finally {if(activation)await activation.catch(()=>{});await cleanupScopeActivation()}
 })

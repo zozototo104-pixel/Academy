@@ -97,16 +97,31 @@ export async function readRefundActivationSnapshot(
   }
 }
 
-// Participating refund/activation writers must acquire this scope first,
-// on a Read Committed transaction, before acquiring any row locks. A
-// Serializable transaction would retain a snapshot taken before waiting.
+const refundActivationKey = (programId: string, userId: string) => 'refund-activation:v1:' + JSON.stringify([programId, userId])
+
+// Blocking scope acquisition is only safe with Read Committed. A Serializable
+// transaction would retain a snapshot taken before waiting.
 export async function lockRefundActivationScope(
   tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
   programId: string,
   userId: string,
 ): Promise<void> {
-  const key = 'refund-activation:v1:' + JSON.stringify([programId, userId])
+  const key = refundActivationKey(programId, userId)
   await tx.$queryRaw`SELECT 1 AS acquired FROM pg_advisory_xact_lock(hashtextextended(${key}::text, 0))`
+}
+
+// A Serializable creator cannot wait on the scope lock. Fail immediately on
+// contention; the caller must also lock existing enrollment rows, including
+// PENDING_PAYMENT, to detect a direct activation committed after its snapshot.
+// This does not serialize unparticipating writers or newly inserted rows.
+export async function tryRefundActivationScope(
+  tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  programId: string,
+  userId: string,
+): Promise<boolean> {
+  const key = refundActivationKey(programId, userId)
+  const rows = await tx.$queryRaw<{ acquired: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtextextended(${key}::text, 0)) AS acquired`
+  return rows.length === 1 && rows[0].acquired === true
 }
 
 // PAID writers take the program/user lock first, then this independent
