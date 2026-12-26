@@ -44,7 +44,7 @@ test.afterAll(async()=>{
 async function login(p:Page,i:number){
   await p.context().addCookies([{name:'aact_session',url:origin,value:tokens[i],httpOnly:true}])
 }
-async function start(p:Page,campus=false,history=false){
+async function start(p:Page,campus=false,history=false,freezeBeforeBell=false){
   // Turbopack's development reload channel can interrupt the campus launch.
   await p.routeWebSocket('**/_next/webpack-hmr**',()=>{})
   await login(p,0)
@@ -65,8 +65,14 @@ async function start(p:Page,campus=false,history=false){
   await p.locator('header button[aria-label="الإشعارات"]').first().waitFor({state:'attached',timeout:45000})
   await expect(bell(p)).toHaveText('1',{timeout:8000})
   if(campus)await expect(p.locator('[aria-label="تذكير دراسي"],[aria-label="تمديد أو تجديد البرنامج"]')).toContainText('برنامج ألف')
+  // Freeze the page's timer only for the explicit cross-tab race below,
+  // before the bell schedules its separate 1200ms auto-seen action.
+  if(freezeBeforeBell)await p.clock.pauseAt(await p.evaluate(()=>Date.now()+5000))
   const loaded=p.waitForResponse(r=>r.url()===origin+api && r.request().method()==='GET')
-  await bell(p).click()
+  if(freezeBeforeBell){
+    await expect(bell(p)).toBeVisible()
+    await bell(p).dispatchEvent('click')
+  }else await bell(p).click()
   expect((await loaded).status()).toBe(200)
   await expect(p.getByText(titles[0],{exact:true}).first()).toBeVisible()
 }
@@ -89,16 +95,28 @@ test('campus exit, owned reminder and exact programme and request',async({page})
 })
 test('a second tab changes account before mark all',async({page,context})=>{
   const second=await context.newPage()
-  await start(page)
-  await login(second,1)
-  const reply=page.waitForResponse(r=>r.url()===origin+api&&r.request().method()==='PATCH',{timeout:5000})
-  await page.getByRole('button',{name:mark}).click({timeout:4000})
-  expect((await reply).status()).toBe(409)
-  expect(await unread(1)).toBe(1)
-  const current=await (await second.request.get(origin+api)).json()
-  expect(current.notifications.map((n:{id:string})=>n.id)).toEqual([notices[1]])
+  await page.clock.install()
+  const patches:unknown[]=[]
+  page.on('request',req=>{if(req.url()===origin+api&&req.method()==='PATCH')patches.push(req.postDataJSON())})
+  await start(page,false,false,true)
+  try {
+    await login(second,1)
+    const button=page.getByRole('button',{name:mark})
+    await expect(button).toBeVisible()
+    await expect(button).toBeEnabled()
+    const reply=page.waitForResponse(r=>r.url()===origin+api&&r.request().method()==='PATCH'&&r.request().postData()==='{}',{timeout:5000})
+    // Dispatch the real visible control's click while its clock is frozen;
+    // waiting for animation-frame stability here would race the other action.
+    await button.dispatchEvent('click')
+    expect((await reply).status()).toBe(409)
+    expect(await unread(0)).toBe(1)
+    expect(await unread(1)).toBe(1)
+    const current=await (await second.request.get(origin+api)).json()
+    expect(current.notifications.map((n:{id:string})=>n.id)).toEqual([notices[1]])
+  } finally { await page.clock.resume() }
   await expect(page.getByText(titles[0],{exact:true})).toHaveCount(0)
   await expect(page.getByText(titles[1],{exact:true})).toHaveCount(0)
+  expect(patches).toEqual([{}])
 })
 for(const saved of [false,true])test('lost mark-all response, committed='+saved,async({page})=>{
   let calls=0,seenCalls=0,markAllFailed=false
