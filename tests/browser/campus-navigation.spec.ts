@@ -39,7 +39,9 @@ test('directory | floor keys, touch targets and explicit navigation',async({page
   for(const label of ['الأرضي','الأول','الثاني · الأنشطة']){
     await floor(label).click()
     await expect(pins.first()).toBeVisible()
-    expect.soft((await floor(label).boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    await expect(floor(label)).toHaveAttribute('aria-pressed','true')
+    await expect(floor(label)).toBeVisible()
+    expect(await floor(label).evaluate(button=>button.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44)
     await checkTargets(pins)
     expect(await map.evaluate(d=>d.scrollWidth<=d.clientWidth+1)).toBeTruthy()
     await page.screenshot({path:info.outputPath(label+'.png')})
@@ -86,10 +88,21 @@ test('WebGL | first view and lift preserve the canvas buffer at fixed size',asyn
     if(models.includes(path)||path==='/campus/tex/marble.webp')firstAssets.push(path)
   })
   await page.addInitScript(()=>{
-    const counters={links:0,buffer:0,start:0,linkedAtReady:0}
+    const counters={links:0,buffer:0,start:0,linkedAtReady:0,maxBatch:0}
+    // Count consecutive program links before Three synchronously asks for
+    // diagnostics. This tests batching without a device-specific time limit.
+    let pending=0
+    const check=WebGL2RenderingContext.prototype.getProgramInfoLog
+    WebGL2RenderingContext.prototype.getProgramInfoLog=function(program){
+      pending=0
+      return check.call(this,program)
+    }
     const link=WebGL2RenderingContext.prototype.linkProgram
     WebGL2RenderingContext.prototype.linkProgram=function(program){
-      if(this.canvas instanceof HTMLCanvasElement && this.canvas.matches('main > canvas')) counters.links++
+      if(this.canvas instanceof HTMLCanvasElement && this.canvas.matches('main > canvas')){
+        counters.links++
+        if(!counters.start)counters.maxBatch=Math.max(counters.maxBatch,++pending)
+      }
       return link.call(this,program)
     }
     const observer=new MutationObserver(changes=>{
@@ -110,6 +123,7 @@ test('WebGL | first view and lift preserve the canvas buffer at fixed size',asyn
   const metrics=async()=>JSON.parse((await canvas.getAttribute('data-perf-test'))!)
   const before=await metrics()
   console.log(info.project.name,'entrance',before,'requests',firstAssets)
+  expect(before.maxBatch).toBeGreaterThan(1)
   for(const path of models)expect.soft(firstAssets.filter(asset=>asset===path)).toHaveLength(1)
   const lift=page.getByRole('button',{name:'المصعد ↕'})
   const mapButton=page.getByRole('button',{name:'الخريطة',exact:true})

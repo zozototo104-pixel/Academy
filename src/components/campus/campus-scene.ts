@@ -3086,6 +3086,23 @@ export function createCampusScene(
     sun.target.position.set(pos.x, 0, pos.z);
     floorDrawn=false;
     wallsDrawn=false;
+    if (!drawReady) {
+      // Queue the entrance shaders together before the first draw asks WebGL
+      // for link results. compile(scene, ...) would also traverse hidden floors.
+      scene.updateMatrixWorld();
+      camera.updateMatrixWorld();
+      const view = new THREE.Frustum().setFromProjectionMatrix(
+        new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse),
+      );
+      const entrance = new THREE.Group();
+      scene.traverseVisible(object => {
+        if (!(object instanceof THREE.Mesh) || !object.layers.test(camera.layers)) return;
+        if (object.frustumCulled && !view.intersectsObject(object)) return;
+        // A read-only traversal list for compile. add() would reparent the mesh.
+        entrance.children.push(object);
+      });
+      renderer.compile(entrance, camera, scene);
+    }
     renderer.render(scene, camera);
     if (paused && !speaker && !guidedLift && meetingSeat === null) pausedRendered = true;
     const structure=wing && floorDrawn && wallsDrawn ? "rendered" : "hidden";
