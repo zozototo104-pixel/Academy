@@ -148,14 +148,18 @@ test('incomplete admission from campus resumes saved files and commits once afte
   // replay a file via route.fetch(). Lose only the committed response.
   await page.addInitScript(url => {
     const send = window.fetch.bind(window)
-    window.fetch = async (...args: Parameters<typeof fetch>) => {
-      const response = await send(...args)
-      if (response.url === url && response.ok && args[1]?.method === 'POST') {
-        await response.arrayBuffer()
-        throw new TypeError('Failed to fetch')
-      }
-      return response
-    }
+    // A Proxy preserves the original fetch's callable type and properties
+    // (including Bun's ambient fetch extensions at compile time).
+    window.fetch = new Proxy(window.fetch, {
+      async apply(_target, _receiver, args: Parameters<typeof fetch>) {
+        const response = await send(...args)
+        if (response.url === url && response.ok && args[1]?.method === 'POST') {
+          await response.arrayBuffer()
+          throw new TypeError('Failed to fetch')
+        }
+        return response
+      },
+    })
   }, api + '/files')
   page.on('request', req => {
     if (req.url() === api + '/files' && req.method() === 'POST') uploads++
