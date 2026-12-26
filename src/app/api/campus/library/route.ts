@@ -91,12 +91,25 @@ export async function POST(request: NextRequest) {
     const reader=data.get('reader')==='1'
     const user=reader?await accessUser():null
     const scope=user?readerKey(user.id,id,flag):''
+    const stillPermitted=async()=>{
+      if(await value(materialKey(kind,id))!==flag)return false
+      const currentRights=rights(flag,await allowed('library'))
+      if(!(download?currentRights.downloadable:currentRights.readable))return false
+      if(reader&&(await accessUser())?.id!==user?.id)return false
+      if(await fingerprint(kind,id)!==flag.split(':').pop())return false
+      // A withdrawal during a potentially slow fingerprint read also counts.
+      return await value(materialKey(kind,id))===flag
+    }
     const writingBook=kind==='book' && user && reader && !download && data.get('bookmark') && data.get('bookmark')!=='get'
     if(!writingBook && user && reader && !download && data.get('bookmark')){
       if(await fingerprint(kind,id)!==flag.split(':').pop())return locked()
       const key=workScope(user.id,'library',kind+':'+id,scope)
-      if(data.get('bookmark')==='get')return NextResponse.json(await readWork(user.id,key),{headers})
+      if(data.get('bookmark')==='get'){
+        const mark=await readWork(user.id,key)
+        return await stillPermitted()?NextResponse.json(mark,{headers}):failure()
+      }
       const body=JSON.parse(String(data.get('bookmark')))
+      if(!await stillPermitted())return failure()
       return await saveWork(user.id,key,body,value=>readingMark(value)!==null)
     }
     if(data.get('bookmark')&&!writingBook)return locked()
@@ -123,10 +136,16 @@ export async function POST(request: NextRequest) {
         return file
       }
       if(writingBook && user){
+        if(!await stillPermitted())return failure()
         return await savePdfPosition(user.id,workScope(user.id,'library','book:'+id,scope),
-          JSON.parse(String(data.get('bookmark'))),edition(book),openFile)
+          JSON.parse(String(data.get('bookmark'))),edition(book),async()=>{
+            const file=await openFile()
+            if(!await stillPermitted().catch(()=>false)){await file?.stream.cancel();return null}
+            return file
+          })
       }
       const file=await openFile()
+      if(!await stillPermitted().catch(()=>false)){await file?.stream.cancel();return failure()}
       if (!file) {
         if (book.link && /^https:\/\//i.test(book.link)) return NextResponse.redirect(book.link, { status: 303, headers })
         return unavailable()
@@ -152,6 +171,7 @@ export async function POST(request: NextRequest) {
         const parser=new PDFParse(options)
         try{
           const report=await parser.getText({partial:Array.from({length:10},(_,i)=>page+i)})
+          if(!await stillPermitted())return failure()
           return NextResponse.json({hits:excerpts(report.pages.map(p=>({text:p.text,page:p.num})),q)},{headers})
         }finally{await parser.destroy()}
       }
@@ -163,6 +183,7 @@ export async function POST(request: NextRequest) {
       if (expected!==textEdition(unit)) return locked()
       const lines = [unit.title, unit.summary, ...sections(unit.objectives), ...sections(unit.content)].filter(Boolean)
       if (lines.length < 2) return unavailable()
+      if(!await stillPermitted())return failure()
       return new NextResponse(lines.join('\n\n'), { headers: fileHeaders(unit.title + '.txt', 'text/plain; charset=utf-8', true) })
     }
     if (kind === 'guide') {
@@ -171,6 +192,7 @@ export async function POST(request: NextRequest) {
       if (expected!==textEdition(guide)) return locked()
       const lines = [guide.title, guide.overview, ...sections(guide.objectives), ...sections(guide.keyTerms),
         ...sections(guide.sections), ...sections(guide.activities), ...sections(guide.discussionQuestions)]
+      if(!await stillPermitted())return failure()
       return new NextResponse(lines.join('\n\n'), { headers: fileHeaders(guide.title + '.txt', 'text/plain; charset=utf-8', true) })
     }
     return unavailable()

@@ -80,12 +80,36 @@ async function unitRequest(req: NextRequest, bookmark:boolean) {
       }
     }
 
+    // The response may have waited on other official readers. Re-bind to the
+    // same actor, enrollment, content version and source before exposing it.
+    const changed=()=>NextResponse.json({error:'تغيرت صلاحية الوحدة أو محتواها. أعد المحاولة.',code:'UNIT_ACCESS_CHANGED'},{status:503,headers:privateResponse})
+    const stillPermitted=async()=>{
+      const currentUser=await requireUser().catch(()=>null)
+      if(!currentUser||currentUser.id!==user.id||currentUser.role!==user.role)return false
+      const current=await db.unit.findUnique({where:{id:unitId},select:{programId:true,cohortCurriculumVersionId:true,status:true,semester:true,sourceBookId:true,title:true,summary:true,content:true,objectives:true,order:true}})
+      if(!current||current.programId!==unit.programId||current.cohortCurriculumVersionId!==unit.cohortCurriculumVersionId||current.status!==unit.status||current.semester!==unit.semester||current.sourceBookId!==unit.sourceBookId||current.content!==unit.content||current.title!==unit.title||current.summary!==unit.summary||current.objectives!==unit.objectives||current.order!==unit.order)return false
+      const fresh=await db.enrollment.findUnique({where:{userId_programId:{userId:user.id,programId:unit.programId}},include:{program:{select:{...studyPeriodFields,learningPlan:{select:{progressiveMaterialsEnabled:true}}}}}})
+      if(!fresh||fresh.id!==enrollment.id||!canReadEnrollmentStudy(fresh)||enrollmentArchiveMode(fresh)!==enrollmentArchiveMode(enrollment))return false
+      if(current.cohortCurriculumVersionId!==null){
+        const pinned=await getCurrentCohortContentScope(db,user.id,unit.programId,new Date(),enrollment.id)
+        if(current.status!=='APPROVED'||pinned.versionId!==current.cohortCurriculumVersionId)return false
+      }
+      if(!await canReadStudyUnitSource(db,user.id,current,fresh.program.learningPlan))return false
+      if(unitSemester>1){
+        const {progressionGate}=await import('@/lib/progression')
+        if(!(await progressionGate(db as any,{id:fresh.id,userId:user.id,programId:unit.programId},unitSemester,unit.program?.category).catch(()=>({open:false}))).open)return false
+      }
+      return true
+    }
+
     const scope=workScope(user.id,'unit',unit.id,unit.content || '')
     if(bookmark){
       if(req.headers.get('sec-fetch-site')!=='same-origin'||enrollmentArchiveMode(enrollment)||!canReadEnrollmentStudy(enrollment))
         return NextResponse.json({error:'تعذّر حفظ موضع القراءة لهذا التسجيل.'},{status:403})
       const pages=JSON.parse(unit.content || '[]').length
-      return await saveWork(user.id,scope,await req.json(),v=>/^\d{1,6}$/.test(v)&&Number(v)<pages)
+      const body=await req.json()
+      if(!await stillPermitted())return changed()
+      return await saveWork(user.id,scope,body,v=>/^\d{1,6}$/.test(v)&&Number(v)<pages)
     }
     // الكتب المقررة للبرنامج + امتحانات الفصول المبنية عليها (منشورة فقط)
     const [books, readyExams, tuitionPlan] = await Promise.all([
@@ -130,9 +154,13 @@ async function unitRequest(req: NextRequest, bookmark:boolean) {
     )
     const finalExam = semesterExams.filter((e) => e.questionCount > 0)[0] || null
 
+    const bookmarkValue=req.nextUrl.searchParams.get('bookmark')==='1' ? await readWork(user.id,scope) : undefined
+    // Re-read the current source list as well; old links must not be returned.
+    const currentBooks=await db.book.findMany({where:{programId:unit.programId,...visibleStudyBooks(user.id)},orderBy:{createdAt:'asc'},select:{id:true,title:true,author:true,year:true,fileName:true,link:true,source:true}})
+    if(JSON.stringify(currentBooks)!==JSON.stringify(books)||!await stillPermitted())return changed()
     return NextResponse.json({
       archiveMode: enrollmentArchiveMode(enrollment),
-      bookmark: req.nextUrl.searchParams.get('bookmark')==='1' ? await readWork(user.id,scope) : undefined,
+      bookmark: bookmarkValue,
       unit: {
         id: unit.id,
         order: unit.order,
