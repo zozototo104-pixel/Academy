@@ -6,6 +6,7 @@ import { findDuplicateAnswerQuestionIds, findMissingAnswerQuestionIds, sumRequir
 import type { SupervisorActor } from '@/lib/supervisor-scope'
 import { lockLatestSupervisorAssignment } from '@/lib/supervisor-appeal-scope'
 import { parseAppealFinalScore } from '@/lib/appeal-final-score'
+import { isAactTestEmail } from '@/lib/prod-safety'
 
 // مراجعة المشرف البشري لنتائج طلابه بعد تصحيح الذكاء + البتّ في
 // التماسات المراجعة. النتيجة الأصلية تصل الطالب فور تصحيح الذكاء كما
@@ -307,6 +308,19 @@ export async function resolveExamAppeal(
       ? await txAny.examAttempt.updateMany({ where: { id: attempt.id, status: 'GRADED', appealStatus: 'PENDING' }, data })
       : await txAny.programExamAttempt.updateMany({ where: { id: attempt.id, status: 'GRADED', appealStatus: 'PENDING' }, data })
     if (saved.count !== 1) throw Object.assign(new Error('CONCURRENT_REVIEW'), { userMessage: 'حُسم هذا الالتماس من جلسة أخرى؛ حدّث الصفحة قبل المحاولة مجددًا', status: 409 })
+    // Preserve the existing QA notification suppression, but for an
+    // ordinary recipient the decision and its platform notification are
+    // one transaction. A failed notice write rolls back the decision.
+    const student = await tx.user.findUnique({where:{id:attempt.userId},select:{email:true}})
+    if (!isAactTestEmail(student?.email)) {
+      await tx.notification.create({data:{
+        userId:attempt.userId,type:'GENERAL',title:'تم البت في التماس مراجعة نتيجتك',
+        body:clamped != null
+          ? `راجع مشرفك التماسك على «${attempt.exam.title}» واعتمد درجتك النهائية: ${clamped}%.`
+          : `راجع مشرفك التماسك على «${attempt.exam.title}»: ${appealResponse}`,
+        link:'/?view=dashboard',
+      }})
+    }
     const current = type === 'UNIT' ? attempt.score : (attempt.finalScore ?? attempt.score)
     return {
       userId: attempt.userId as string,
@@ -319,14 +333,5 @@ export async function resolveExamAppeal(
   })
 
   if (clamped != null) await completeIfEligible(decided.userId, decided.programId).catch(() => null)
-  await notify(
-    decided.userId,
-    'GENERAL',
-    'تم البت في التماس مراجعة نتيجتك',
-    clamped != null
-      ? `راجع مشرفك التماسك على «${decided.examTitle}» واعتمد درجتك النهائية: ${clamped}%.`
-      : `راجع مشرفك التماسك على «${decided.examTitle}»: ${decided.appealResponse}`,
-    '/?view=dashboard',
-  )
   return { finalScore: decided.finalScore, passed: decided.passed }
 }

@@ -13,11 +13,28 @@ function clean(value: unknown, max = 100) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max)
 }
 
+type AppealActor={id:string;role:string}
+type AppealScope=Awaited<ReturnType<typeof supervisorAppealScope>>
+function scopeKey(scope:AppealScope) {
+  if(!scope)return 'none'
+  if(!('OR'in scope)||!scope.OR)return 'admin'
+  return JSON.stringify([...new Set(scope.OR.map(row=>JSON.stringify([row.userId,row.programId])))].sort())
+}
+async function ensureCurrentScope(actor:AppealActor,target:SupervisorServiceTarget|null,scope:AppealScope) {
+  const current=await requireSupervisor().catch(()=>null)
+  if(!current||current.id!==actor.id||current.role!==actor.role)return false
+  if(target)return verifySupervisorServiceTarget(current,target)
+  return scopeKey(await supervisorAppealScope(current))===scopeKey(scope)
+}
+const changedScope=(target:SupervisorServiceTarget|null)=>NextResponse.json({
+  error:'تغيّر نطاق الإشراف؛ أعد تحميل الالتماسات',code:'SUPERVISOR_SCOPE_CHANGED',
+},{status:target?403:503})
+
 // Read-only reopening appeals, scoped to the student's CURRENT supervisor in
 // the same programme. All decisions remain in /api/admin/reopen-appeals.
 async function readReopenAppeals(actor: { id: string; role: string }, target: SupervisorServiceTarget | null = null) {
-  const scope = target ? {userId:target.studentId,programId:target.programId} : await supervisorAppealScope(actor)
-  if (!scope) return NextResponse.json({ appeals: [] })
+  const scope = target ? {OR:[{userId:target.studentId,programId:target.programId}]} : await supervisorAppealScope(actor)
+  if(!scope)return await ensureCurrentScope(actor,target,scope)?NextResponse.json({appeals:[]}):changedScope(target)
   const appeals = await db.reopenAppeal.findMany({
     where: scope,
     orderBy: { createdAt: 'desc' },
@@ -39,7 +56,7 @@ async function readReopenAppeals(actor: { id: string; role: string }, target: Su
   const names = new Map<string, string>(students.map((row) => [row.id, row.name] as [string, string]))
   const titles = new Map<string, string>(programs.map((row) => [row.id, row.titleAr || row.titleEn || ''] as [string, string]))
   const unitTitles = new Map<string, string>(units.map((row) => [row.id, row.title] as [string, string]))
-  if(target && !await verifySupervisorServiceTarget(actor,target)) return NextResponse.json({error:'تغيّر نطاق الإشراف'}, {status:403})
+  if(!await ensureCurrentScope(actor,target,scope))return changedScope(target)
   return NextResponse.json({ actorId:actor.id, appeals: appeals.map((a) => ({
     ...a,
     studentName: names.get(a.userId) || 'طالب',
@@ -62,7 +79,7 @@ export async function GET(req: NextRequest) {
     // supervisor sees only pairs whose LATEST assignment is still theirs;
     // an older admission row must not resurrect a transferred student.
     const scope = target ? {OR:[{userId:target.studentId,programId:target.programId}]} : await supervisorAppealScope(actor)
-    if (!scope) return NextResponse.json({ actorId:actor.id, appeals: [] })
+    if(!scope)return await ensureCurrentScope(actor,target,scope)?NextResponse.json({actorId:actor.id,appeals:[]}):changedScope(target)
     const assignedPairs = actor.role === 'ADMIN' ? [] : (scope as { OR: Array<{ userId: string; programId: string }> }).OR
     const unitScope = actor.role === 'ADMIN'
       ? {}
@@ -97,7 +114,7 @@ export async function GET(req: NextRequest) {
       ...unitAppeals.map((a: any) => ({ type: 'UNIT', id: a.id, score: a.score, finalScore: null, passed: a.passed, appealReason: a.appealReason, appealedAt: a.appealedAt, student: a.user, exam: { id: a.exam.id, title: a.exam.title, passScore: a.exam.passScore, programId: a.exam.unit.programId, programTitle: a.exam.unit.program.titleAr, unitTitle: a.exam.unit.title } })),
       ...programAppeals.map((a: any) => ({ type: 'PROGRAM', id: a.id, score: a.score, finalScore: a.finalScore, passed: a.passed, appealReason: a.appealReason, appealedAt: a.appealedAt, student: a.user, exam: { id: a.exam.id, title: a.exam.title, passScore: a.exam.passScore, programId: a.exam.programId, programTitle: a.exam.program.titleAr, unitTitle: null } })),
     ].sort((a, b) => new Date(a.appealedAt || 0).getTime() - new Date(b.appealedAt || 0).getTime())
-    if(target && !await verifySupervisorServiceTarget(actor,target)) return NextResponse.json({error:'تغيّر نطاق الإشراف'}, {status:403})
+    if(!await ensureCurrentScope(actor,target,scope))return changedScope(target)
     return NextResponse.json({ actorId:actor.id, appeals })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'هذه الصفحة مخصصة للمشرفين والإدارة' }, { status: 403 })

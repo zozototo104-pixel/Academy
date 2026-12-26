@@ -25,9 +25,11 @@ import { NextRequest } from 'next/server'
 //     then sees the committed state — never a decision by a supervisor
 //     whose transfer already committed, never a transfer overwriting a
 //     decision mid-flight.
-//  3. A notification write failure, and notification suppression for a
-//     test recipient, after the decision transaction commits leave the
-//     saved decision untouched (notify() is post-commit and fail-soft).
+//  3. Failure to persist a decision notification rolls back the decision;
+//     intentional QA suppression remains unchanged. An already committed
+//     durable reopening event survives distribution failure and is retried.
+//  4. Transfer during list retrieval and reordering of preexisting rows
+//     under the admission lock must never return or authorize stale scope.
 //
 // The gates below are Prisma query-extension hooks on the app client:
 // they only pause/signal at a named write so the race order is
@@ -125,10 +127,20 @@ function makeGate(): Gate {
 let decisionGate: (Gate & { attemptId: string }) | null = null
 let transferGate: (Gate & { admissionId: string }) | null = null
 const failNotificationFor = new Set<string>()
+let afterAppealRead: {kind:'unit'|'reopen'; run:()=>Promise<unknown>} | null = null
+let failReopenNotice = false
+const failPlatformDeliveryFor=new Set<string>()
+let emailDeliveryAttempts=0
+let failEmailDelivery=false
 
 const db = new PrismaClient({ datasources: { db: { url: appUrl.toString() } } }).$extends({
   query: {
     examAttempt: {
+      async findMany({args,query}:any) {
+        const rows=await query(args)
+        if(afterAppealRead?.kind==='unit') {const hook=afterAppealRead;afterAppealRead=null;await hook.run()}
+        return rows
+      },
       async updateMany({ args, query }: any) {
         // The decision transaction already holds the admission-row lock
         // when it reaches this CAS write; pausing here holds that lock.
@@ -145,7 +157,24 @@ const db = new PrismaClient({ datasources: { db: { url: appUrl.toString() } } })
         return query(args)
       },
     },
+    reopenAppeal: {
+      async findMany({args,query}:any) {
+        const rows=await query(args)
+        if(afterAppealRead?.kind==='reopen') {const hook=afterAppealRead;afterAppealRead=null;await hook.run()}
+        return rows
+      },
+    },
+    notificationOutbox: {
+      async createMany({args,query}:any) {
+        if(failReopenNotice&&args.data.some((row:any)=>row.kind==='REOPEN_APPEAL_DECIDED'))throw Error('injected reopening notice failure')
+        return query(args)
+      },
+    },
     notification: {
+      async createMany({args,query}:any) {
+        if(args.data.some((row:any)=>failPlatformDeliveryFor.has(row.userId)))throw Error('injected post-commit platform failure')
+        return query(args)
+      },
       async create({ args, query }: any) {
         if (failNotificationFor.has(args?.data?.userId)) {
           throw new Error('injected notification write failure')
@@ -161,12 +190,18 @@ const uid = (suffix: string) => `${key}-${suffix}`
 let actor: { id: string; name: string; role: string } | null = null
 
 mock.module('@/lib/db', () => ({ db }))
+const originalMailer=await import('@/lib/mailer')
+mock.module('@/lib/mailer',()=>({...originalMailer,
+  sendEmail:async()=>false,
+  sendEmailDetailed:async()=>{emailDeliveryAttempts++;return failEmailDelivery?'FAILED':'SKIPPED'},
+}))
 mock.module('@/lib/auth', () => ({
   requireUser: async () => {
     if (!actor) throw new Error('UNAUTHORIZED')
     return actor
   },
   getCurrentUser: async () => actor,
+  requireAdmin: async()=>{if(actor?.role!=='ADMIN')throw Error('UNAUTHORIZED');return actor},
 }))
 // Graduation eligibility after an approved appeal is a different
 // service with its own suites; the fixture has no enrollment, and this
@@ -176,7 +211,10 @@ mock.module('@/lib/enrollment-completion', () => ({
   completeEnrollmentIfEligible: async () => ({ ok: false }),
 }))
 
-const { PATCH: decideAppeal } = await import('../../src/app/api/supervisor/appeals/route')
+const { PATCH: decideAppeal, GET:listAppeals } = await import('../../src/app/api/supervisor/appeals/route')
+const { POST:decideReopen }=await import('../../src/app/api/admin/reopen-appeals/route')
+const { PATCH:decideProgramAppeal }=await import('../../src/app/api/program-exam/appeal/route')
+const {dispatchOutboxBatch}=await import('../../src/lib/outbox')
 const { PATCH: patchAdmission } = await import('../../src/app/api/admin/admissions/route')
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -391,7 +429,15 @@ afterAll(async () => {
   decisionGate = null
   transferGate = null
   failNotificationFor.clear()
+  // Nothing connected when the isolated PostgreSQL suite was intentionally skipped.
+  // An extended Prisma client can initialize its connection during disconnect.
+  if (!url) return
   if (url) {
+    await raw.notificationOutbox.deleteMany({where:{recipientUserId:{startsWith:key}}})
+    await raw.reopenAppeal.deleteMany({where:{userId:{startsWith:key}}})
+    await raw.enrollment.deleteMany({where:{userId:{startsWith:key}}})
+    await raw.programExamAttempt.deleteMany({where:{userId:{startsWith:key}}})
+    await raw.programExam.deleteMany({where:{programId:{startsWith:key}}})
     await raw.notification.deleteMany({ where: { userId: { startsWith: key } } })
     await raw.auditLog.deleteMany({ where: { entityId: { startsWith: key } } })
     await raw.examAttempt.deleteMany({ where: { id: { startsWith: key } } })
@@ -560,27 +606,23 @@ pgTest('transfer first: the previous supervisor waits, then is refused and nothi
   expect(await appealNotifications(fixture.studentId)).toBe(1)
 })
 
-pgTest('a notification write failure after commit leaves the saved decision untouched', async () => {
+pgTest('a notification write failure rolls the decision back; retry commits the decision and exactly one notice', async () => {
   const fixture = await seed('notify-failure')
   actor = fixture.oldSupervisor
   failNotificationFor.add(fixture.studentId)
   try {
-    // notify() runs after the decision transaction commits and is
-    // fail-soft: the route still answers 200 with the saved decision.
-    expect((await decide(fixture, 'APPROVE', 72)).status).toBe(200)
+    expect((await decide(fixture, 'APPROVE', 72)).status).toBe(500)
   } finally {
     failNotificationFor.delete(fixture.studentId)
   }
-  const saved = await raw.examAttempt.findUniqueOrThrow({ where: { id: fixture.attemptId } })
-  expect(saved).toMatchObject({ appealStatus: 'REVIEWED', score: 72, reviewedById: fixture.oldSupervisor.id })
+  const pending = await raw.examAttempt.findUniqueOrThrow({ where: { id: fixture.attemptId } })
+  expect(pending).toMatchObject({ appealStatus: 'PENDING', score: 55, reviewedById: null })
   expect(await appealNotifications(fixture.studentId)).toBe(0)
-
-  // A retry cannot re-decide or backfill a second decision/notification.
+  expect((await decide(fixture, 'APPROVE',72)).status).toBe(200)
+  expect((await raw.examAttempt.findUniqueOrThrow({where:{id:fixture.attemptId}}))).toMatchObject({appealStatus:'REVIEWED',score:72,reviewedById:fixture.oldSupervisor.id})
+  expect(await appealNotifications(fixture.studentId)).toBe(1)
   expect((await decide(fixture, 'REJECT')).status).toBe(409)
-  const afterRetry = await raw.examAttempt.findUniqueOrThrow({ where: { id: fixture.attemptId } })
-  expect(afterRetry).toMatchObject({ appealStatus: 'REVIEWED', score: 72, reviewedById: fixture.oldSupervisor.id })
-  expect(afterRetry.reviewedAt?.getTime()).toBe(saved.reviewedAt?.getTime())
-  expect(await appealNotifications(fixture.studentId)).toBe(0)
+  expect(await appealNotifications(fixture.studentId)).toBe(1)
 })
 
 pgTest('a suppressed test-recipient notification leaves the saved decision untouched', async () => {
@@ -590,4 +632,134 @@ pgTest('a suppressed test-recipient notification leaves the saved decision untou
   const attempt = await raw.examAttempt.findUniqueOrThrow({ where: { id: fixture.attemptId } })
   expect(attempt).toMatchObject({ appealStatus: 'REVIEWED', score: 55, reviewedById: fixture.oldSupervisor.id })
   expect(await appealNotifications(fixture.studentId)).toBe(0)
+})
+
+
+async function seedReopen(fixture:Fixture){
+  const enrollment=await raw.enrollment.create({data:{userId:fixture.studentId,programId:fixture.programId,admissionId:fixture.admissionId,status:'ACTIVE'}})
+  return raw.reopenAppeal.create({data:{userId:fixture.studentId,programId:fixture.programId,enrollmentId:enrollment.id,semester:1,reason:'Synthetic reopening',status:'PENDING',decisionDeadline:new Date(Date.now()+3600000)}})
+}
+const list=(reopen=false)=>listAppeals(new NextRequest('http://localhost/api/supervisor/appeals'+(reopen?'?view=reopen':'')))
+pgTest('ordinary grade appeal list fails closed if the current supervisor transfers after the pending rows are queried',async()=>{
+  const f=await seed('list-grade')
+  actor=f.oldSupervisor
+  const first=await list();expect(first.status).toBe(200);expect((await first.json()).appeals.some((a:any)=>a.id===f.attemptId)).toBe(true)
+  afterAppealRead={kind:'unit',run:()=>raw.admissionApplication.update({where:{id:f.admissionId},data:{supervisorId:f.newSupervisor.id,supervisorAt:new Date()}})}
+  const stale=await list();expect(stale.status).toBe(503);expect((await stale.json()).appeals).toBeUndefined()
+  const former=await list();expect(former.status).toBe(200);expect((await former.json()).appeals.some((a:any)=>a.id===f.attemptId)).toBe(false)
+  actor=f.newSupervisor
+  const current=await list();expect(current.status).toBe(200);expect((await current.json()).appeals.some((a:any)=>a.id===f.attemptId)).toBe(true)
+})
+pgTest('ordinary reopen list follows current supervisor, and neither old nor new supervisor may decide an admin-only reopening',async()=>{
+  const f=await seed('list-reopen');const appeal=await seedReopen(f)
+  actor=f.oldSupervisor
+  const first=await list(true);expect(first.status).toBe(200);expect((await first.json()).appeals.some((a:any)=>a.id===appeal.id)).toBe(true)
+  afterAppealRead={kind:'reopen',run:()=>raw.admissionApplication.update({where:{id:f.admissionId},data:{supervisorId:f.newSupervisor.id,supervisorAt:new Date()}})}
+  const stale=await list(true);expect(stale.status).toBe(503);expect((await stale.json()).appeals).toBeUndefined()
+  const former=await list(true);expect((await former.json()).appeals).toEqual([])
+  const decide=(approve:boolean)=>decideReopen(new NextRequest('http://localhost/api/admin/reopen-appeals',{method:'POST',body:JSON.stringify({appealId:appeal.id,approve})}))
+  expect((await decide(true)).status).toBe(403)
+  actor=f.newSupervisor;expect((await (await list(true)).json()).appeals.some((a:any)=>a.id===appeal.id)).toBe(true)
+  expect((await decide(true)).status).toBe(403)
+  expect((await raw.reopenAppeal.findUniqueOrThrow({where:{id:appeal.id}})).status).toBe('PENDING')
+  expect((await raw.examAttempt.findUniqueOrThrow({where:{id:f.attemptId}})).score).toBe(55)
+})
+pgTest('admin-only reopening decision and durable outbox notice roll back together on notification failure',async()=>{
+  const f=await seed('reopen-notice');const appeal=await seedReopen(f)
+  actor=f.admin
+  const decide=()=>decideReopen(new NextRequest('http://localhost/api/admin/reopen-appeals',{method:'POST',body:JSON.stringify({appealId:appeal.id,approve:false,note:'Synthetic decision'})}))
+  const count=()=>raw.notificationOutbox.count({where:{recipientUserId:f.studentId,kind:'REOPEN_APPEAL_DECIDED'}})
+  failReopenNotice=true
+  try{expect((await decide()).status).toBe(500)}finally{failReopenNotice=false}
+  expect((await raw.reopenAppeal.findUniqueOrThrow({where:{id:appeal.id}})).status).toBe('PENDING')
+  expect(await count()).toBe(0)
+  expect((await decide()).status).toBe(200)
+  expect((await raw.reopenAppeal.findUniqueOrThrow({where:{id:appeal.id}})).status).toBe('REJECTED')
+  expect(await count()).toBe(1)
+  expect((await decide()).status).toBe(409)
+  expect(await count()).toBe(1)
+  expect((await raw.examAttempt.findUniqueOrThrow({where:{id:f.attemptId}})).score).toBe(55)
+})
+pgTest('official program appeal route already rolls back when notification fails and never changes the original score',async()=>{
+ const f=await seed('program-atomic')
+ const exam=await raw.programExam.create({data:{programId:f.programId,title:'Synthetic semester',semester:1,status:'READY',passScore:60}})
+ const attempt=await raw.programExamAttempt.create({data:{userId:f.studentId,examId:exam.id,status:'GRADED',score:55,passed:false,appealStatus:'PENDING',appealReason:'Synthetic',appealedAt:new Date()}})
+ await raw.admissionApplication.update({where:{id:f.admissionId},data:{supervisorId:f.newSupervisor.id,supervisorAt:new Date()}})
+ const decide=()=>decideProgramAppeal(new NextRequest('http://localhost/api/program-exam/appeal',{method:'PATCH',body:JSON.stringify({attemptId:attempt.id,action:'APPROVE',finalScore:77})}))
+ actor=f.oldSupervisor;expect((await decide()).status).toBe(403)
+ actor=f.newSupervisor;failNotificationFor.add(f.studentId)
+ try{expect((await decide()).status).toBe(500)}finally{failNotificationFor.delete(f.studentId)}
+ expect(await raw.programExamAttempt.findUniqueOrThrow({where:{id:attempt.id}})).toMatchObject({score:55,finalScore:null,appealStatus:'PENDING'})
+ expect((await decide()).status).toBe(200)
+ expect(await raw.programExamAttempt.findUniqueOrThrow({where:{id:attempt.id}})).toMatchObject({score:55,finalScore:77,appealStatus:'REVIEWED',reviewedById:f.newSupervisor.id})
+ expect(await raw.notification.count({where:{userId:f.studentId,title:'تمت مراجعة اعتراضك'}})).toBe(1)
+ expect((await decide()).status).toBe(409)
+})
+
+pgTest('transfer on an older admission that becomes the latest while SELECT FOR UPDATE waits cannot authorize the old supervisor',async()=>{
+ const f=await seed('older-row-transfer')
+ const older=uid('older-row-transfer-historical')
+ await raw.admissionApplication.create({data:{id:older,reference:older,userId:f.studentId,programId:f.programId,supervisorId:f.newSupervisor.id,supervisorAt:new Date(Date.now()-3600000),supervisionMode:'HYBRID',status:'SUPERVISOR_ASSIGNED',fullName:'Synthetic student',email:f.studentId+'@example.test',phone:'000',country:'TEST',education:'BACHELOR',program:'Synthetic'}})
+ actor=f.oldSupervisor
+ const locked=makeGate(),release=makeGate()
+ let holderPid=0
+ const transfer=raw.$transaction(async tx=>{
+  holderPid=(await tx.$queryRaw<{pid:number}[]>`SELECT pg_backend_pid() AS pid`)[0].pid
+  await tx.admissionApplication.update({where:{id:older},data:{supervisorAt:new Date()}})
+  locked.entered();await release.releasePromise
+ },{timeout:15000,maxWait:5000})
+ let decision:Promise<Response>|null=null
+ try{
+  await awaitGateOrSettled(locked.enteredPromise,transfer,'older row transfer')
+  decision=decide(f,'APPROVE',99);void decision.catch(()=>undefined)
+  const wait=await waitForLockWait({queryPattern:/FROM\s+("public"\.)?"AdmissionApplication"[\s\S]*FOR UPDATE/i,blockerPid:holderPid},LOCK_PROOF_BUDGET_MS)
+  expect(wait.blockers).toEqual([holderPid]);expectHeldRowLockShape(wait)
+  release.release();await transfer
+  expect((await decision).status).toBe(403)
+ }finally{release.release();await Promise.allSettled([transfer,...(decision?[decision]:[])])}
+ expect(await raw.examAttempt.findUniqueOrThrow({where:{id:f.attemptId}})).toMatchObject({appealStatus:'PENDING',score:55,reviewedById:null})
+ expect(await appealNotifications(f.studentId)).toBe(0)
+ actor=f.newSupervisor
+ expect((await decide(f,'REJECT')).status).toBe(200);expect(await appealNotifications(f.studentId)).toBe(1)
+})
+
+
+pgTest('a committed reopening survives platform/email distribution failure; same durable event recovers without duplicating notice',async()=>{
+ const f=await seed('reopen-delivery');const appeal=await seedReopen(f)
+ actor=f.admin
+ const request=new NextRequest('http://localhost/api/admin/reopen-appeals',{method:'POST',body:JSON.stringify({appealId:appeal.id,approve:false})})
+ expect((await decideReopen(request)).status).toBe(200)
+ const event=await raw.notificationOutbox.findUniqueOrThrow({where:{idempotencyKey:'reopen-appeal-decided:'+appeal.id+':REJECTED'}})
+ const count=()=>raw.notification.count({where:{userId:f.studentId,type:'REOPEN_APPEAL_DECIDED'}})
+ expect(event.status).toBe('PENDING');expect(await count()).toBe(0)
+ failPlatformDeliveryFor.add(f.studentId)
+ try{
+  const failed=await dispatchOutboxBatch(db,1,[event.id])
+  expect(failed.errors).toBe(1)
+ }finally{failPlatformDeliveryFor.delete(f.studentId)}
+ expect((await raw.reopenAppeal.findUniqueOrThrow({where:{id:appeal.id}})).status).toBe('REJECTED')
+ expect((await raw.notificationOutbox.findUniqueOrThrow({where:{id:event.id}})).status).toBe('PENDING');expect(await count()).toBe(0)
+ failEmailDelivery=true
+ const attempts=emailDeliveryAttempts
+ try{await dispatchOutboxBatch(db,1,[event.id])}finally{failEmailDelivery=false}
+ expect(await count()).toBe(1)
+ expect((await raw.notificationOutbox.findUniqueOrThrow({where:{id:event.id}}))).toMatchObject({status:'SENT',emailStatus:'FAILED'})
+ expect(emailDeliveryAttempts).toBe(attempts+1)
+ expect((await raw.reopenAppeal.findUniqueOrThrow({where:{id:appeal.id}})).status).toBe('REJECTED')
+ await dispatchOutboxBatch(db,1,[event.id])
+ expect(await count()).toBe(1)
+ expect(await raw.notificationOutbox.count({where:{idempotencyKey:event.idempotencyKey}})).toBe(1)
+})
+
+pgTest('approved unit reopening commits a single admin grant and event, without changing any exam grade or granting a second decision',async()=>{
+ const f=await seed('reopen-approved'),appeal=await seedReopen(f)
+ const unit=await raw.unit.findFirstOrThrow({where:{programId:f.programId}})
+ await raw.reopenAppeal.update({where:{id:appeal.id},data:{unitId:unit.id}})
+ actor=f.admin
+ const approve=()=>decideReopen(new NextRequest('http://localhost/api/admin/reopen-appeals',{method:'POST',body:JSON.stringify({appealId:appeal.id,approve:true})}))
+ const results=await Promise.all([approve(),approve()])
+ expect(results.map(r=>r.status).sort()).toEqual([200,409])
+ expect(await raw.reopenAppeal.findUniqueOrThrow({where:{id:appeal.id}})).toMatchObject({status:'APPROVED',unitId:unit.id,decidedById:f.admin.id})
+ expect(await raw.notificationOutbox.count({where:{idempotencyKey:'reopen-appeal-decided:'+appeal.id+':APPROVED'}})).toBe(1)
+ expect(await raw.examAttempt.findUniqueOrThrow({where:{id:f.attemptId}})).toMatchObject({score:55,passed:false,appealStatus:'PENDING'})
 })

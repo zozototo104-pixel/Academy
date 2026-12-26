@@ -44,10 +44,18 @@ export async function lockLatestSupervisorAssignment(
 ): Promise<boolean> {
   if (actor.role === 'ADMIN') return true
   if (actor.role !== 'SUPERVISOR' || !studentUserId || !programId) return false
+  // PostgreSQL can return rows in their pre-wait ORDER BY sequence
+  // after a concurrent UPDATE changes supervisorAt. Lock in stable ID
+  // order first, then rank the post-lock row versions in an outer query.
   const rows = await tx.$queryRaw<Array<{ supervisorId: string | null }>>`
-    SELECT "supervisorId" FROM "AdmissionApplication"
-    WHERE "userId" = ${studentUserId} AND "programId" = ${programId}
+    WITH locked AS MATERIALIZED (
+      SELECT "supervisorId", "supervisorAt", "createdAt", "id" FROM "AdmissionApplication"
+      WHERE "userId" = ${studentUserId} AND "programId" = ${programId}
+      ORDER BY "id"
+      FOR UPDATE
+    )
+    SELECT "supervisorId" FROM locked
     ORDER BY "supervisorAt" DESC NULLS LAST, "createdAt" DESC, "id" DESC
-    FOR UPDATE`
+    LIMIT 1`
   return rows[0]?.supervisorId === actor.id
 }
