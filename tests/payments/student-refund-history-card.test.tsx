@@ -10,7 +10,7 @@ test('refund display keeps official statuses and currency separate from paid inv
   const html=renderToStaticMarkup(<StudentRefundHistoryCard history={{ownerId:'qa',rows:[
     row('REQUESTED',0,null),row('APPROVED',2500,'2027-01-01'),row('PAID',10000,null),row('REJECTED',50000,null),row('UNKNOWN',0,null),
   ],truncated:true,unavailable:false}}/>)
-  for(const text of ['قيد معالجة طلب الاسترداد','اعتُمد وبانتظار الصرف','تم صرف الاسترداد','رُفض طلب الاسترداد','حالة غير معروفة','0.00 EUR','25.00 EUR','100.00 EUR','500.00 EUR','أحدث 50 طلبًا','حالة الطلب منفصلة عن إجمالي الفواتير المسددة'])expect(html).toContain(text)
+  for(const text of ['قيد معالجة طلب الاسترداد','اعتُمد وبانتظار الصرف','تم صرف الاسترداد','رُفض طلب الاسترداد','حالة غير معروفة','0.00 EUR','25.00 EUR','100.00 EUR','500.00 EUR','أحدث 50 طلبًا','حالة الطلب منفصلة عن إجمالي الفواتير المسددة','المبلغ المسجّل في الطلب'])expect(html).toContain(text)
   expect(html.match(/موعد الاستحقاق المسجّل/g)).toHaveLength(1)
 })
 test('partial failure is explicit rather than a false empty history',()=>{

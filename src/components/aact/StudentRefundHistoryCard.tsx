@@ -23,7 +23,7 @@ export function StudentRefundHistoryCard({ history }: { history: StudentRefundHi
             <strong className="break-words">{row.programName??'اسم البرنامج غير متاح'}</strong>
             <Badge variant="outline">{statusText[row.status]??'حالة غير معروفة'}</Badge>
           </div>
-          <p className="text-sm">مبلغ الاسترداد: <span dir="ltr">{(row.dueCents/100).toFixed(2)} {row.currency}</span></p>
+          <p className="text-sm">المبلغ المسجّل في الطلب: <span dir="ltr">{(row.dueCents/100).toFixed(2)} {row.currency}</span></p>
           {row.admissionReference&&<p className="break-words text-xs text-slate-600">مرجع الالتحاق: {row.admissionReference}</p>}
           {row.dueBy&&<p className="text-xs text-slate-600">موعد الاستحقاق المسجّل: {new Date(row.dueBy).toLocaleDateString('ar-EG')}</p>}
           <p className="text-xs text-slate-600">آخر تحديث: {new Date(row.updatedAt).toLocaleDateString('ar-EG')}</p>

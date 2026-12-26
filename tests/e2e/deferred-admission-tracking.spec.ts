@@ -996,3 +996,40 @@ createRoot(document.getElementById('root')).render(<StudentLearningCohorts/>)`)
     expect(writes).toBe(0)
   }finally{rmSync(dir,{recursive:true,force:true})}
 })
+
+test('isolated flexible learning workspaces explain a blocked legacy choice without restoring its controls',async({page})=>{
+  const dir=mkdtempSync(join(process.cwd(),'.legacy-refund-notice-'))
+  const origin='http://legacy-refund-notice.test'
+  const candidate={id:'a',programId:'p',programTitle:'برنامج الاختيار القديم'}
+  let blocked=true,writes=0
+  try {
+    const entry=join(dir,'fixture.tsx'),output=join(dir,'fixture.js')
+    writeFileSync(entry,`import {createRoot} from 'react-dom/client'
+import {StudentLearningCohorts} from '@/components/aact/StudentLearningCohorts'
+createRoot(document.getElementById('root')).render(<StudentLearningCohorts programId="p"/>)`)
+    execFileSync('bun',['build',entry,'--target=browser','--format=esm','--define','process.env.NODE_ENV="production"','--outfile='+output])
+    const script=readFileSync(output,'utf8')
+    await page.route('**/*',async route=>{
+      const u=new URL(route.request().url())
+      if(u.origin!==origin)return route.abort()
+      if(u.pathname==='/')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>'})
+      if(u.pathname==='/app.js')return route.fulfill({contentType:'application/javascript',body:script})
+      if(u.pathname==='/api/my/learning-cohorts')return route.fulfill({json:{cohorts:[],legacyStudyChoices:blocked?[]:[candidate],blockedLegacyStudyChoices:blocked?[candidate,{id:'other',programId:'q',programTitle:'برنامج آخر'}]:[]}})
+      if(route.request().method()!=='GET')writes++
+      return route.abort()
+    })
+    await page.setViewportSize({width:390,height:800})
+    await page.goto(origin)
+    await expect(page.getByText('يوجد طلب استرداد سارٍ لهذا البرنامج',{exact:false})).toBeVisible()
+    await expect(page.getByText('برنامج الاختيار القديم',{exact:false})).toBeVisible()
+    await expect(page.getByText('برنامج آخر',{exact:false})).toHaveCount(0)
+    await expect(page.getByRole('button',{name:'متابعة الدراسة بالذكاء الاصطناعي'})).toHaveCount(0)
+    await expect(page.getByRole('button',{name:'الدراسة بمحاضر بشري'})).toHaveCount(0)
+    blocked=false
+    await page.getByRole('button',{name:'تحديث',exact:true}).click()
+    await expect(page.getByText('يوجد طلب استرداد سارٍ لهذا البرنامج',{exact:false})).toHaveCount(0)
+    await expect(page.getByRole('button',{name:'متابعة الدراسة بالذكاء الاصطناعي'})).toBeEnabled()
+    await expect(page.getByRole('button',{name:'الدراسة بمحاضر بشري'})).toBeEnabled()
+    expect(writes).toBe(0)
+  }finally{rmSync(dir,{recursive:true,force:true})}
+})

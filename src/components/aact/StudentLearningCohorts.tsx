@@ -15,7 +15,7 @@ type StudentCohort = {
   programId: string
   programTitle: string
   title: string
-  status: 'COLLECTING' | 'RECOMMENDED' | 'SCHEDULE_APPROVED' | 'UNDER_REVIEW' | 'WAITING' | 'WAITING_PREPARATION' | 'SWITCHED_ACTIVATION_PENDING' | 'STARTED'
+  status: 'COLLECTING' | 'RECOMMENDED' | 'SCHEDULE_APPROVED' | 'UNDER_REVIEW' | 'WAITING' | 'WAITING_PREPARATION' | 'WAITING_CLARIFICATION' | 'SWITCHED_ACTIVATION_PENDING' | 'STARTED'
   teachingMode?: TeachingMode | null
   studyModeChoice?: string | null
   canSwitchToAiSelfStudy?: boolean
@@ -34,6 +34,7 @@ const labels: Record<StudentCohort['status'], string> = {
   UNDER_REVIEW: 'قيد مراجعة الخطة',
   WAITING: 'بانتظار الدفعة',
   WAITING_PREPARATION: 'بانتظار تجهيز المسار البشري',
+  WAITING_CLARIFICATION: 'بانتظار تحديد آلية الدراسة',
   SWITCHED_ACTIVATION_PENDING: 'تم التحويل للذكاء الاصطناعي — بانتظار التفعيل',
   STARTED: 'بدأت الدراسة',
 }
@@ -45,6 +46,7 @@ type WaitingHistoryEntry = { admissionId: string; reference: string; programTitl
 export function StudentLearningCohorts({ programId }: { programId?: string } = {}) {
   const [rows, setRows] = useState<StudentCohort[]>([])
   const [legacyChoices, setLegacyChoices] = useState<LegacyStudyChoice[]>([])
+  const [blockedLegacyChoices, setBlockedLegacyChoices] = useState<LegacyStudyChoice[]>([])
   const [waitingHistory, setWaitingHistory] = useState<WaitingHistoryEntry[]>([])
   const [legacyTarget, setLegacyTarget] = useState<{ app: LegacyStudyChoice; mode: LegacyStudyMode } | null>(null)
   const [failed, setFailed] = useState(false)
@@ -57,15 +59,18 @@ export function StudentLearningCohorts({ programId }: { programId?: string } = {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const result = await api<{ cohorts: StudentCohort[]; legacyStudyChoices?: LegacyStudyChoice[]; waitingRequestHistory?: WaitingHistoryEntry[] }>('/api/my/learning-cohorts')
+      const result = await api<{ cohorts: StudentCohort[]; legacyStudyChoices?: LegacyStudyChoice[]; blockedLegacyStudyChoices?: LegacyStudyChoice[]; waitingRequestHistory?: WaitingHistoryEntry[] }>('/api/my/learning-cohorts')
       setRows(programId ? result.cohorts.filter(row => row.programId === programId) : result.cohorts)
       const legacy = result.legacyStudyChoices || []
       setLegacyChoices(programId ? legacy.filter(row => row.programId === programId) : legacy)
+      const blockedLegacy=result.blockedLegacyStudyChoices||[]
+      setBlockedLegacyChoices(programId?blockedLegacy.filter(row=>row.programId===programId):blockedLegacy)
       setWaitingHistory(programId ? [] : result.waitingRequestHistory || [])
       setFailed(false)
     } catch {
       setRows([])
       setLegacyChoices([])
+      setBlockedLegacyChoices([])
       setWaitingHistory([])
       setFailed(true)
     } finally {
@@ -127,8 +132,10 @@ export function StudentLearningCohorts({ programId }: { programId?: string } = {
     await executeSwitchOrResume(switchTarget)
   }
 
+  const legacyTargetAvailable=!!legacyTarget&&legacyChoices.some(app=>app.id===legacyTarget.app.id&&app.programId===legacyTarget.app.programId)
   const confirmLegacyChoice = async () => {
-    if (!legacyTarget || switchBusy) return
+    if (!legacyTarget || switchBusy || loading) return
+    if(!legacyTargetAvailable){setSwitchError('تغيرت حالة الطلب؛ حدّث بيانات الدفعة قبل إعادة المحاولة.');return}
     const { app, mode } = legacyTarget
     setSwitchBusy(true)
     setSwitchError('')
@@ -150,9 +157,9 @@ export function StudentLearningCohorts({ programId }: { programId?: string } = {
     }
   }
 
-  if (loading && rows.length === 0 && legacyChoices.length === 0 && waitingHistory.length === 0)
+  if (loading && rows.length === 0 && legacyChoices.length === 0 && blockedLegacyChoices.length === 0 && waitingHistory.length === 0)
     return programId ? <p role="status">جارٍ تحميل حالة الدفعة لهذا البرنامج…</p> : null
-  if (!failed && rows.length === 0 && legacyChoices.length === 0 && waitingHistory.length === 0 && !switchNotice && !switchError)
+  if (!failed && rows.length === 0 && legacyChoices.length === 0 && blockedLegacyChoices.length === 0 && waitingHistory.length === 0 && !switchNotice && !switchError)
     return programId ? <p role="status">لا يظهر حجز أو طلب انتظار متاح لهذا البرنامج.</p> : null
 
   return (
@@ -165,6 +172,12 @@ export function StudentLearningCohorts({ programId }: { programId?: string } = {
         {failed && <p role="alert" className="text-xs text-red-700">تعذر تحميل بيانات الدفعات، أعد المحاولة.</p>}
         {switchNotice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs font-bold text-emerald-800">{switchNotice}</p>}
         {switchError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-bold text-red-700">{switchError}</p>}
+        {blockedLegacyChoices.map(app => (
+          <section key={app.id} className="min-w-0 space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-4">
+            <h3 className="break-words text-sm font-black">اختيار آلية الدراسة — {app.programTitle}</h3>
+            <p role="status" className="text-xs font-bold text-amber-900">يوجد طلب استرداد سارٍ لهذا البرنامج. اختيار آلية الدراسة غير متاح حاليًا؛ راجع مكتب المالية لمتابعة الطلب.</p>
+          </section>
+        ))}
         {legacyChoices.map(app => (
           <section key={app.id} data-testid="legacy-study-choice" className="min-w-0 space-y-3 rounded-xl border border-sky-200 bg-sky-50 p-4">
             <h3 className="break-words text-sm font-black text-[#0f2b46]">اختيار آلية الدراسة — {app.programTitle}</h3>
@@ -213,7 +226,7 @@ export function StudentLearningCohorts({ programId }: { programId?: string } = {
           {switchError && <p role="alert" className="text-xs text-red-700">{switchError}</p>}
           <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="outline" disabled={switchBusy} onClick={() => setLegacyTarget(null)}>تراجع</Button>
-            <Button type="button" disabled={switchBusy} onClick={confirmLegacyChoice}>{switchBusy ? 'جارٍ الحفظ…' : 'تأكيد الاختيار المجاني'}</Button>
+            <Button type="button" disabled={switchBusy||loading||!legacyTargetAvailable} onClick={confirmLegacyChoice}>{switchBusy ? 'جارٍ الحفظ…' : 'تأكيد الاختيار المجاني'}</Button>
           </div>
         </DialogContent>
       </Dialog>
@@ -261,7 +274,7 @@ export function StudentLearningCohortRow({
         {modeLabel && <Badge variant="secondary">نمط الدراسة المعتمد: {modeLabel}</Badge>}
       </div>
       {blocked&&<p className="rounded-lg bg-amber-50 p-2 text-xs font-bold text-amber-900">يوجد طلب استرداد سارٍ لهذا البرنامج. التحويل أو استكمال التفعيل غير متاح حاليًا؛ راجع مكتب المالية لمتابعة الطلب.</p>}
-      {c.waiting && !blocked && typeof c.financiallyEligible === 'boolean' && (
+      {c.waiting && c.status!=='WAITING_CLARIFICATION' && !blocked && typeof c.financiallyEligible === 'boolean' && (
         <p className="text-sm">{c.financiallyEligible ? 'المتطلبات المالية مستوفاة' : 'المتطلبات المالية غير مستوفاة حاليًا'}</p>
       )}
       {c.waiting && <p className="text-xs leading-6 text-slate-700">لم يبدأ تسجيل الدراسة بعد؛ لا تُحتسب مدة الانتظار من مدة البرنامج.</p>}

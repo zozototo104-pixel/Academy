@@ -48,6 +48,8 @@ export async function withoutPaidRefundClaims<T extends RefundablePaymentLike>(
 // A pending settlement must not reuse the same program's reserved seat or trigger activation.
 // Keep payment receipts unchanged: a refund request is not a payment reversal.
 // Fail closed: any database read error propagates instead of clearing the guard.
+const blockingRefundStatuses = ['REQUESTED', 'APPROVED']
+
 export async function cohortRefundBlockedUsers(
   tx: RefundRequestClient,
   programId: string,
@@ -55,10 +57,21 @@ export async function cohortRefundBlockedUsers(
 ): Promise<Set<string>> {
   if (!userIds.length) return new Set()
   const rows = await tx.learningCohortRefundRequest.findMany({
-    where: { programId, userId: { in: [...new Set(userIds)] }, status: { in: ['REQUESTED', 'APPROVED'] } },
+    where: { programId, userId: { in: [...new Set(userIds)] }, status: { in: blockingRefundStatuses } },
     select: { userId: true },
   })
   return new Set(rows.map(row => row.userId))
+}
+
+// Read-only presentation of the same blocking states, once per viewer.
+export async function cohortRefundBlockedPrograms(
+  tx: RefundRequestClient, userId: string,
+): Promise<Set<string>> {
+  const rows = await tx.learningCohortRefundRequest.findMany({
+    where: { userId, status: { in: blockingRefundStatuses } },
+    select: { programId: true }, distinct: ['programId'],
+  })
+  return new Set(rows.map(row => row.programId))
 }
 
 // A settlement needs BOTH facts from the same PostgreSQL statement. A

@@ -1271,6 +1271,33 @@ test('6) Legacy unpaid applications can choose either study mode once, preservin
     expect(await listChoices(student)).toEqual([])
     expect((await choose(student,'HUMAN_LECTURER')).status).toBe(409)
   }
+  // The existing locked rejection must remain unchanged; only the student's
+  // read surface now explains the reason even when there is no waiting row.
+  actor=refund
+  const blockedBody=await (await myCohortsApi.GET()).json()
+  expect(blockedBody.legacyStudyChoices).toEqual([])
+  expect(blockedBody.blockedLegacyStudyChoices).toEqual([expect.objectContaining({id:appId(refund,'legacy'),programId:legacyProgramId})])
+  expect((await choose(refund,'AI_SELF_STUDY')).status).toBe(409)
+  expect(await db.admissionApplication.findUniqueOrThrow({where:{id:appId(refund,'legacy')}})).toMatchObject({studyModeChoice:null})
+  // Temporarily model the MINIMUM variant in this disposable programme only,
+  // then restore the manual scheduling fixture before the later tests.
+  await db.programLearningPlan.update({where:{programId:legacyProgramId},data:{startPolicy:'MINIMUM',minimumStudents:2}})
+  try {
+    actor=refund
+    const clarification=await (await myCohortsApi.GET()).json()
+    expect(clarification.legacyStudyChoices).toEqual([])
+    expect(clarification.blockedLegacyStudyChoices).toEqual([])
+    const row=clarification.cohorts.find((c:{admissionId:string})=>c.admissionId===appId(refund,'legacy'))
+    expect(row).toMatchObject({status:'WAITING_CLARIFICATION',refundBlocked:true,canSwitchToAiSelfStudy:false,canResumeAiActivation:false})
+    expect(row.financiallyEligible).toBeUndefined()
+    actor=race
+    const current=await (await myCohortsApi.GET()).json()
+    expect(current.legacyStudyChoices).toContainEqual(expect.objectContaining({id:appId(race,'legacy')}))
+    expect(current.blockedLegacyStudyChoices).toEqual([])
+    expect(current.cohorts.find((c:{admissionId:string})=>c.admissionId===appId(race,'legacy'))).toMatchObject({status:'WAITING_CLARIFICATION',refundBlocked:false})
+  }finally{
+    await db.programLearningPlan.update({where:{programId:legacyProgramId},data:{startPolicy:'MANUAL',minimumStudents:null}})
+  }
   expect((await choose(ai,'HUMAN_LECTURER',appId(race,'legacy'))).status).toBe(404)
 
   // Later normal settlement, not selection, activates AI and queues human.

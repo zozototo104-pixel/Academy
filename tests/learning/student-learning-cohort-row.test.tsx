@@ -58,3 +58,14 @@ test('an active refund explains the existing switch block without pretending tui
   expect(started).toContain('بداية الدراسة الفعلية')
   expect(started).not.toContain('يوجد طلب استرداد سارٍ لهذا البرنامج')
 })
+
+test('clarification does not advertise invented financial eligibility or expose a raw status label',()=>{
+  const clarification={...row,status:'WAITING_CLARIFICATION' as const,waiting:true,refundBlocked:false,financiallyEligible:false}
+  const html=renderToStaticMarkup(<StudentLearningCohortRow cohort={clarification}/>)
+  expect(html).toContain('بانتظار تحديد آلية الدراسة')
+  expect(html).not.toContain('WAITING_CLARIFICATION')
+  expect(html).not.toContain('المتطلبات المالية غير مستوفاة')
+  const blocked=renderToStaticMarkup(<StudentLearningCohortRow cohort={{...clarification,refundBlocked:true}}/>)
+  expect(blocked).toContain('يوجد طلب استرداد سارٍ لهذا البرنامج')
+  expect(blocked).not.toContain('المتطلبات المالية غير مستوفاة')
+})
