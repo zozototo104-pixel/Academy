@@ -192,6 +192,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'تغيّرت المحاولة. أعد فتح الامتحان.', code: 'ATTEMPT_CHANGED' }, { status: 409 })
     }
     if (!activeAttempt) {
+      if (typeof parsedPayload.attemptId === 'string' && parsedPayload.attemptId && typeof db.examAttempt.findFirst === 'function') {
+        const prior = await db.examAttempt.findFirst({
+          where: { id: parsedPayload.attemptId, userId: user.id, examId },
+          select: { id: true, status: true },
+        })
+        if (prior && ['SUBMITTED', 'GRADED', 'NEEDS_REVIEW'].includes(prior.status)) {
+          return NextResponse.json({ error: 'تم تسليم هذه المحاولة وحفظ نتيجتها بالفعل.', code: 'ATTEMPT_SUBMITTED' }, { status: 409 })
+        }
+        if (prior && prior.status === 'EXPIRED') {
+          return NextResponse.json({ error: 'انتهت مدة هذه المحاولة.', code: 'UNIT_EXAM_EXPIRED' }, { status: 409 })
+        }
+      }
       if (completedAttemptsBeforeSubmit >= maxAttempts) {
         return NextResponse.json({ error: 'استنفدت عدد محاولات هذا الاختبار', code: 'MAX_ATTEMPTS_REACHED', maxAttempts, attemptsUsed: completedAttemptsBeforeSubmit }, { status: 403 })
       }
@@ -251,7 +263,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'تسجيلك غير مفعل بعد — لم تبدأ الدراسة بعد', code: 'ENROLLMENT_NOT_ACTIVE' }, { status: 403 })
     }
     if (claim.count !== 1) {
-      return NextResponse.json({ error: 'تم تسليم المحاولة أو يجري تصحيحها بالفعل' }, { status: 409 })
+      return NextResponse.json({ error: 'تم تسليم المحاولة أو يجري تصحيحها بالفعل', code: 'ATTEMPT_ALREADY_CLAIMED' }, { status: 409 })
     }
     claimedUnitAttemptId = activeAttempt.id
     // Each subsequently graded answer updates its existing preserved snapshot.

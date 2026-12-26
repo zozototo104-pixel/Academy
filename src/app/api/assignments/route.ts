@@ -130,6 +130,9 @@ export async function POST(req: NextRequest) {
       assignmentId = String(fd.get('assignmentId') || '')
       answerText = String(fd.get('answerText') || '').trim().slice(0, 12000)
       const file = fd.get('file')
+      if (file instanceof File && file.name && file.size === 0) {
+        return NextResponse.json({ error: 'الملف المرفق فارغ؛ اختر ملفًا صالحًا قبل التسليم.' }, { status: 400 })
+      }
       if (file instanceof File && file.size > 0) {
         if (file.size > MAX_FILE_SIZE) return NextResponse.json({ error: 'حجم ملف الواجب كبير جداً؛ الحد الأقصى 6 ميجابايت' }, { status: 400 })
         pendingFileBuffer = Buffer.from(await file.arrayBuffer())

@@ -97,11 +97,12 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
       if(file)body.append("file",file);
       posted=true;
       const res=await fetch("/api/assignments",{method:"POST",body,signal:controller.signal});
-      const payload=await res.json();
+      const payload=await res.json().catch(()=>({})) as {submission?:Submission;error?:string};
+      if(res.status>=400&&res.status<500&&res.status!==409)posted=false;
       if(!res.ok||!payload.submission?.id)throw Error(payload.error||"تعذّر تأكيد الحفظ.");
       accepted({...row,draft:undefined,submission:payload.submission});
       const fresh=await list(row.programId,controller.signal).catch(()=>[])
-      const saved=fresh.find(a=>a.id===row.id && a.submission?.id===payload.submission.id)
+      const saved=fresh.find(a=>a.id===row.id && a.submission?.id===payload.submission!.id)
       if(saved){base.current=saved.draft?.revision??0;edit(saved.draft?.value??"");replace(saved)}
     }catch(e){
       check(posted||uncertain);
@@ -138,7 +139,7 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
         <textarea className="w-full rounded-xl border bg-white p-3 text-base leading-8" rows={8} aria-label="إجابة الواجب" placeholder="اكتب إجابتك هنا" maxLength={12000} value={text} disabled={saving||uncertain} onChange={e=>draft(e.target.value)}/>
         <DraftSave row={row} text={text} onSaved={acknowledged}/>
         {attachment.field(saving||uncertain)}
-        <button className={button} disabled={saving||(!uncertain&&(attachment.missing||(!text.trim()&&!file)))} onClick={send}>{saving?"جارٍ التحقق…":uncertain?"تحقّق من السجل":submission?"إعادة تسليم الواجب":"تسليم الواجب"}</button>
+        <button className={button} disabled={saving||(!uncertain&&(attachment.missing||(!text.trim()&&!file)))} onClick={send}>{saving?(file?"جارٍ رفع الملف والتسليم…":"جارٍ التحقق…"):uncertain?"تحقّق من السجل":submission?"إعادة تسليم الواجب":"تسليم الواجب"}</button>
       </>}
       {row.dueAt && new Date(row.dueAt).getTime()<Date.now()&&<AssignmentReopenAppeal programId={row.programId} semester={row.semester} unitId={row.unitId}/>}
     </>}
