@@ -39,6 +39,21 @@ async function campusViewer(signal: AbortSignal) {
   }
 }
 
+// HTTP clients may normalize list-like header whitespace (including WebKit).
+// Decode one complete two-string tuple; never accept concatenated headers,
+// unexpected fields, a different role, or an account with a different ID.
+function canonicalCampusViewerHeader(value: string | null) {
+  if (!value) return undefined;
+  try {
+    const decoded: unknown = JSON.parse(value);
+    if (!Array.isArray(decoded) || decoded.length !== 2 ||
+        !decoded.every(part => typeof part === "string" && part.length > 0)) return undefined;
+    return JSON.stringify(decoded);
+  } catch {
+    return undefined;
+  }
+}
+
 export function useVisitData(surface: React.RefObject<HTMLDivElement | null>, onRevoke: () => void) {
   const [data, setData] = useState<VisitData | null>();
   const [version, update] = useState(0);
@@ -97,7 +112,7 @@ export function useVisitData(surface: React.RefObject<HTMLDivElement | null>, on
           const after = await campusViewer(signal);
           if (signal.aborted) return true;
           const restricted = next?.role === "DISABLED" || next?.role === "GUEST";
-          const owner = response.headers.get("X-Campus-Viewer");
+          const owner = canonicalCampusViewerHeader(response.headers.get("X-Campus-Viewer"));
           if (before !== after || !Array.isArray(next?.cards) || !Array.isArray(next?.programs)
               || (!before && !restricted) || (before && restricted)
               || (!restricted && owner !== before)) {

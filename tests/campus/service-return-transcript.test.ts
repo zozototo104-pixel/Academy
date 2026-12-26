@@ -11,7 +11,7 @@ const hookSource = new Bun.Transpiler({ loader: 'ts' }).transformSync(
 )
 const sampleContext = { role:'STUDENT', name:'طالب تجريبي', cards:[], programs:[] }
 
-function fixture(nextAccounts: Array<string|null>, options: { delay?:boolean; unavailable?:boolean; suspended?:boolean; middleOwner?:string; failedProbe?:number } = {}) {
+function fixture(nextAccounts: Array<string|null>, options: { delay?:boolean; unavailable?:boolean; suspended?:boolean; middleOwner?:string; middleHeader?:string; failedProbe?:number } = {}) {
   const states: any[] = []
   const refs: Array<{current: unknown}> = []
   const listeners = new Map<string,() => void>()
@@ -39,7 +39,7 @@ function fixture(nextAccounts: Array<string|null>, options: { delay?:boolean; un
     if (returnRead && options.unavailable) return new Response(null,{status:503})
     const owner = returnRead && options.middleOwner ? options.middleOwner : 'a'
     return Response.json(returnRead && options.suspended ? {...sampleContext,role:'DISABLED'} : sampleContext,
-      {headers:{'X-Campus-Viewer':JSON.stringify([owner,'STUDENT'])}})
+      {headers:{'X-Campus-Viewer':returnRead && options.middleHeader!==undefined ? options.middleHeader : JSON.stringify([owner,'STUDENT'])}})
   }
   const useState = (initial:unknown) => {
     const index=cursor++
@@ -127,5 +127,25 @@ test('walk only completes once for the original verified viewer',async()=>{
     assert.equal(opened,changed?0:1)
     qa.render().retry(); qa.render(); qa.run(); await qa.reads[2]
     assert.equal(opened,changed?0:1)
+  }
+})
+
+// WebKit may normalize the whitespace after the comma in a JSON header.
+test('WebKit-normalized viewer header preserves only the identical account and role',async()=>{
+  for(const [header,accepted] of [
+    ['["a", "STUDENT"]',true],
+    ['["b", "STUDENT"]',false],
+    ['["a", "SUPERVISOR"]',false],
+    ['["a", "STUDENT"], ["a", "STUDENT"]',false],
+    ['["a", "STUDENT", "extra"]',false],
+    ['{"id":"a","role":"STUDENT"}',false],
+  ] as const){
+    const qa=fixture(['a','a','a','a'],{middleHeader:header})
+    qa.render();qa.run();await qa.reads[0]
+    const before=qa.render();before.retryAfterService();qa.render();qa.run();await qa.reads[1]
+    const after=qa.render()
+    assert.equal(after.checkingService,false,header)
+    assert.equal(after.dialogueGeneration===before.dialogueGeneration,accepted,header)
+    assert.deepEqual(after.data,accepted?sampleContext:null,header)
   }
 })
