@@ -1,3 +1,4 @@
+import { researchEnrollmentLinkConflict } from './thesis-enrollment-link'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { audit } from '@/lib/notify'
@@ -41,11 +42,12 @@ export async function reviewThesisTitleRequest(admin: SupervisorActor, body: any
     const currentAdmission = await tx.admissionApplication.findUnique({ where: { id: admissionId }, select: { userId: true, programId: true, status: true, supervisorId: true, supervisorAt: true, titleApprovalSupervisorId: true, titleApprovalGrantedAt: true } })
     if (!currentAdmission || currentAdmission.userId !== candidate.userId || currentAdmission.programId !== candidate.programId || !['SUPERVISOR_ASSIGNED', 'THESIS'].includes(currentAdmission.status)) return { error: 'تغيّر نطاق التسجيل؛ أعد تحميل الطلب' } as const
     if (admin.role !== 'ADMIN' && !hasDelegatedTitleAuthority(currentAdmission, admin.id)) return { error: 'لا يوجد تفويض نافذ لاعتماد عنوان هذا التسجيل' } as const
+    await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE "userId" = ${candidate.userId} AND "programId" = ${candidate.programId} FOR UPDATE`
     const enrollment = await tx.enrollment.findUnique({
       where: { userId_programId: { userId: candidate.userId, programId: candidate.programId } },
-      select: { id: true, status: true },
+      select: { id: true, status: true, admissionId: true },
     })
-    if (enrollment?.status !== 'ACTIVE') return { error: 'التسجيل غير نشط' } as const
+    if (enrollment?.status !== 'ACTIVE' || researchEnrollmentLinkConflict(enrollment, admissionId)) return { error: 'التسجيل غير نشط' } as const
     const researchRequired = graduationResearchRequirement(await readEnrollmentSnapshot(tx, enrollment.id))
     if (researchRequired !== true) return { error: researchRequired === false ? 'هذا التسجيل لا يتطلب بحث تخرج' : 'تعذر التحقق من قواعد الالتحاق المثبتة؛ راجع الإدارة قبل اعتماد عنوان بحث' } as const
     let thesis = await tx.thesisSubmission.findFirst({

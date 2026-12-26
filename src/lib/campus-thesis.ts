@@ -22,9 +22,9 @@ export async function campusThesis(userId:string, programId:string, context:Camp
   const response=await readThesis(new NextRequest(url))
   const history=context.cards.find(c=>c.label==='بحث التخرج' && c.programId===programId)
   const unavailable='تعذّر تحميل البحث. أعد فتح المكتب للمحاولة مجددًا.'
-  if(!response.ok) return {detail:[history?.detail,response.status===404
-    ? 'لا توجد مساحة تسليم متاحة لهذا التسجيل في بوابة الرسائل. راجع مكتب الأبحاث لمتابعة أرشيفك.'
-    : unavailable].filter(Boolean).join('\n')}
+  if(!response.ok) return {detail: response.status===404
+    ? 'لا توجد مساحة تسليم متاحة لهذا التسجيل في بوابة الرسائل. راجع مكتب الأبحاث للتحقق من الربط الرسمي أو متابعة أرشيفك.'
+    : unavailable}
   const data=await response.json()
   if(data.admission?.id!==admissionId || data.admission.programId!==programId) return {detail:unavailable}
   const registration=data.admissions.find((item:{id:string})=>item.id===admissionId)

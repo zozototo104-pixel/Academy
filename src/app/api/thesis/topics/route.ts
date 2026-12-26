@@ -1,3 +1,4 @@
+import { researchEnrollmentLinkConflict } from '@/lib/thesis-enrollment-link'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
@@ -41,8 +42,8 @@ export async function GET(req: NextRequest) {
     }
     const admission = choices[0]
     const programId = admission.programId!
-    const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { status: true } })
-    if (!enrollment || !['ACTIVE', 'COMPLETED'].includes(enrollment.status)) return NextResponse.json({ error: 'لا تملك وصولًا لهذا التسجيل' }, { status: 403 })
+    const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { status: true, admissionId: true } })
+    if (!enrollment || researchEnrollmentLinkConflict(enrollment, admission.id) || !['ACTIVE', 'COMPLETED'].includes(enrollment.status)) return NextResponse.json({ error: 'لا تملك وصولًا لهذا التسجيل' }, { status: 403 })
     const [topics, requests, unresolved] = await Promise.all([
       db.thesisTopic.findMany({
         where: { programId, status: 'APPROVED' },
@@ -94,9 +95,9 @@ export async function POST(req: NextRequest) {
     }
     const enrollment = await db.enrollment.findUnique({
       where: { userId_programId: { userId: user.id, programId } },
-      select: { id: true, status: true },
+      select: { id: true, status: true, admissionId: true },
     })
-    if (!enrollment || enrollment.status !== 'ACTIVE') return NextResponse.json({ error: 'التسجيل غير نشط' }, { status: 403 })
+    if (!enrollment || researchEnrollmentLinkConflict(enrollment, admission.id) || enrollment.status !== 'ACTIVE') return NextResponse.json({ error: 'التسجيل غير نشط' }, { status: 403 })
     const gate = await thesisGate(db, { id: enrollment.id, userId: user.id, programId }, admission.programRef, { forSubmission: true })
     if (!gate.open) return NextResponse.json({ error: gate.reasons[0] || 'مسار البحث مغلق', code: 'THESIS_GATE_CLOSED' }, { status: 403 })
 
@@ -110,9 +111,10 @@ export async function POST(req: NextRequest) {
       const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdmissionApplication" WHERE "id" = ${admissionId} AND "userId" = ${user.id} FOR UPDATE`
       if (locked.length !== 1) return { error: 'تعذر التحقق من التسجيل' } as const
       const current = await tx.admissionApplication.findUnique({ where: { id: admissionId }, select: { userId: true, programId: true, status: true, supervisorId: true } })
-      const active = await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, status: true } })
+      await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${enrollment.id} FOR UPDATE`
+      const active = await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, status: true, admissionId: true } })
       if (!current || current.userId !== user.id || current.programId !== programId || !['SUPERVISOR_ASSIGNED', 'THESIS'].includes(current.status) ||
-          !active || active.id !== enrollment.id || active.status !== 'ACTIVE') return { error: 'تغيّرت حالة التسجيل؛ أعد تحميل الصفحة' } as const
+          !active || active.id !== enrollment.id || researchEnrollmentLinkConflict(active, admissionId) || active.status !== 'ACTIVE') return { error: 'تغيّرت حالة التسجيل؛ أعد تحميل الصفحة' } as const
       const registrations = await tx.admissionApplication.count({ where: { userId: user.id, programId, status: { not: 'REJECTED' } } })
       if (registrations !== 1) return { error: 'يوجد أكثر من طلب التحاق لنفس البرنامج؛ راجع الإدارة لتحديد التسجيل الأصلي' } as const
       const thesis = await tx.thesisSubmission.findFirst({ where: { userId: user.id, admissionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })

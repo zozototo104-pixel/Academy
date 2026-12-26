@@ -1,3 +1,4 @@
+import { researchEnrollmentLinkConflict } from './thesis-enrollment-link'
 import type { Prisma } from '@prisma/client'
 import { getServiceFlow } from '@/lib/service-flows'
 import { enqueueOutbox } from '@/lib/outbox'
@@ -46,11 +47,12 @@ export async function lockThesisExtensionScope(tx: Client, admissionId: string, 
   if (!admission?.userId || !admission.programId || !admission.programRef || !eligibleStatuses.includes(admission.status)) return null
   const flow = getServiceFlow(admission.programRef.slug)
   if (flow ? !flow.isStudyProgram : admission.programRef.category === 'SERVICE') return null
+  await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE "userId" = ${admission.userId} AND "programId" = ${admission.programId} FOR UPDATE`
   const enrollment = await tx.enrollment.findUnique({
     where: { userId_programId: { userId: admission.userId, programId: admission.programId } },
-    select: { id: true, status: true, certificateNo: true },
+    select: { id: true, status: true, certificateNo: true, admissionId: true },
   })
-  if (enrollment?.status !== 'ACTIVE' || enrollment.certificateNo) return null
+  if (enrollment?.status !== 'ACTIVE' || researchEnrollmentLinkConflict(enrollment, admission.id) || enrollment.certificateNo) return null
   const final = await tx.thesisSubmission.findFirst({
     where: { admissionId, userId: admission.userId, status: { in: ['SCHEDULED', 'RESULT_APPROVED'] } },
     select: { id: true },

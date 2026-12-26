@@ -1,3 +1,4 @@
+import { researchEnrollmentLinkConflict } from './thesis-enrollment-link'
 import type { Prisma } from '@prisma/client'
 import { canReviewResearch, canDecideResearchPlan } from '@/lib/thesis-review-access'
 import { captureLegacyPlan, matchesPlanVersion } from '@/lib/thesis-plan-history'
@@ -29,18 +30,19 @@ export async function lockedResearch(tx: Prisma.TransactionClient, id: string) {
   if (!current || current.admissionId !== anchor.admissionId || current.userId !== anchor.userId) throw new ResearchError('تغيّر نطاق البحث', 409)
   return current
 }
-type ResearchRegistration = { userId: string; admission: { programId: string | null; userId: string | null; status: string } | null }
+type ResearchRegistration = { userId: string; admission: { id: string; programId: string | null; userId: string | null; status: string } | null }
 export async function activeResearchProblem(tx: Prisma.TransactionClient, current: ResearchRegistration): Promise<string | null> {
   const admission = current.admission
   if (!admission?.programId || admission.userId !== current.userId || !['SUPERVISOR_ASSIGNED','THESIS'].includes(admission.status)) return 'يلزم تسجيل دراسي نشط ومحدد'
   const program = await tx.program.findUnique({ where: { id: admission.programId }, select: { slug: true, category: true } })
   if (!program || program.category === 'SERVICE' || getServiceFlow(program.slug)?.isStudyProgram === false) return 'هذا التسجيل ليس برنامجاً دراسياً'
   const count = await tx.admissionApplication.count({ where: { userId: current.userId, programId: admission.programId, status: { not: 'REJECTED' } } })
-  const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: current.userId, programId: admission.programId } }, select: { status: true, certificateNo: true } })
-  if (count !== 1 || enrollment?.status !== 'ACTIVE' || enrollment.certificateNo) return 'التسجيل غير نشط أو ملتبس'
+  const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: current.userId, programId: admission.programId } }, select: { status: true, certificateNo: true, admissionId: true } })
+  if (count !== 1 || enrollment?.status !== 'ACTIVE' || researchEnrollmentLinkConflict(enrollment, admission.id) || enrollment.certificateNo) return 'التسجيل غير نشط أو ملتبس'
   return null
 }
 export async function requireActiveResearch(tx: Prisma.TransactionClient, current: ResearchRegistration) {
+  if (current.admission?.programId) await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE "userId" = ${current.userId} AND "programId" = ${current.admission.programId} FOR UPDATE`
   const problem = await activeResearchProblem(tx, current)
   if (problem) throw new ResearchError(problem, 409)
 }
@@ -55,6 +57,13 @@ export async function decideResearchPlan(tx: Prisma.TransactionClient, actor: Re
   current: Awaited<ReturnType<typeof lockedResearch>>, action: string, version: unknown, suppliedNote: string) {
   if (!canDecideResearchPlan(current, actor)) throw new ResearchError('لا يوجد تفويض نافذ لمراجعة خطة هذا البحث', 403)
   if (actor.role !== 'ADMIN') await requireActiveResearch(tx, current)
+  // Preserve administration's historical workflow, but never write a decision
+  // against an explicitly contradictory official enrollment link.
+  if (actor.role === 'ADMIN' && current.admission?.programId && current.admissionId) {
+    await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE "userId" = ${current.userId} AND "programId" = ${current.admission.programId} FOR UPDATE`
+    const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: current.userId, programId: current.admission.programId } }, select: { admissionId: true } })
+    if (researchEnrollmentLinkConflict(enrollment, current.admissionId)) throw new ResearchError('رابط التسجيل الرسمي لا يطابق البحث', 409)
+  }
   const approving = action === 'APPROVE_PLAN'
   const allowed = approving ? ['PLAN_SUBMITTED'] : ['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION']
   if (!allowed.includes(current.status)) throw new ResearchError('حالة البحث لا تسمح بمراجعة الخطة', 400)

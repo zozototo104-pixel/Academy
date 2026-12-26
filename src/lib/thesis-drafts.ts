@@ -1,3 +1,4 @@
+import { researchEnrollmentLinkConflict } from './thesis-enrollment-link'
 import type { Prisma, ThesisDraft } from '@prisma/client'
 import { db } from '@/lib/db'
 import { canReviewResearch, reviewerSelect, reviewAdmissionSelect } from '@/lib/thesis-review-access'
@@ -48,15 +49,18 @@ export async function draftScope(tx: Client, actor: DraftActor, thesisId: string
   return { thesis, admission, programId: admission.programId, program: admission.programRef }
 }
 
-export async function draftStageOpen(tx: Client, scope: Awaited<ReturnType<typeof draftScope>>) {
+export async function draftStageOpen(tx: Client, scope: Awaited<ReturnType<typeof draftScope>>, lockEnrollment = false) {
   const { thesis, admission, programId, program } = scope
   if (!draftStatuses.includes(thesis.status) || !['SUPERVISOR_ASSIGNED', 'THESIS'].includes(admission.status) ||
       program.category === 'SERVICE' || getServiceFlow(program.slug)?.isStudyProgram === false) return false
+  // Read-only draft lists remain lock-free; mutations must re-read the live
+  // enrollment after the official identity lock and hold it until commit.
+  if (lockEnrollment) await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE "userId" = ${thesis.userId} AND "programId" = ${programId} FOR UPDATE`
   const [count, enrollment] = await Promise.all([
     tx.admissionApplication.count({ where: { userId: thesis.userId, programId, status: { not: 'REJECTED' } } }),
-    tx.enrollment.findUnique({ where: { userId_programId: { userId: thesis.userId, programId } }, select: { id: true, status: true, certificateNo: true } }),
+    tx.enrollment.findUnique({ where: { userId_programId: { userId: thesis.userId, programId } }, select: { id: true, status: true, certificateNo: true, admissionId: true } }),
   ])
-  if (count !== 1 || enrollment?.status !== 'ACTIVE' || enrollment.certificateNo) return false
+  if (count !== 1 || enrollment?.status !== 'ACTIVE' || researchEnrollmentLinkConflict(enrollment, admission.id) || enrollment.certificateNo) return false
   return (await thesisGate(tx, { id: enrollment.id, userId: thesis.userId, programId }, program, { forSubmission: true })).open
 }
 
