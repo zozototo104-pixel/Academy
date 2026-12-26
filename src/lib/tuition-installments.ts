@@ -307,14 +307,14 @@ export async function resolveEnrollmentTuitionOrigin(
   return { admission, enrollmentPayments }
 }
 
-async function readStudentTuitionEvidence(userId: string, programId: string,bound?:{scope:CampusBoundScope;email:string}) {
+async function readStudentTuitionEvidence(userId: string, programId: string,bound?:{scope:CampusBoundScope;email:string}, client: Prisma.TransactionClient = db, enrollmentId?: string) {
   const [program, origin] = await Promise.all([
-    db.program.findUnique({ where: { id: programId }, select: { price: true } }),
-    resolveEnrollmentTuitionOrigin(db, { userId, programId,bound }),
+    client.program.findUnique({ where: { id: programId }, select: { price: true } }),
+    resolveEnrollmentTuitionOrigin(client, { userId, programId,bound,enrollmentId }),
   ])
   const payments = uniquePayments([...(origin.admission?.payments ?? []), ...origin.enrollmentPayments])
   const due = inferTotalTuition(payments, Number(program?.price || 0))
-  const availablePayments = await withoutPaidRefundClaims(db, payments)
+  const availablePayments = await withoutPaidRefundClaims(client, payments)
   const rawCovered = tuitionPaidTotal(availablePayments)
   const covered = origin.admission?.scholarshipFull === true ? due : due > 0 ? roundMoney(Math.min(due, rawCovered)) : rawCovered
   const ratio = due <= 0 ? 1 : Math.max(0, Math.min(1, covered / due))
@@ -421,10 +421,10 @@ export async function getStudentTuitionPlan(userId: string, programId: string,bo
   return studentTuitionPlanFromEvidence(await readStudentTuitionEvidence(userId, programId,bound))
 }
 
-async function studentTuitionPlanFromEvidence(evidence: Awaited<ReturnType<typeof readStudentTuitionEvidence>>): Promise<TuitionPlanSummary | null> {
+async function studentTuitionPlanFromEvidence(evidence: Awaited<ReturnType<typeof readStudentTuitionEvidence>>, client: Prisma.TransactionClient = db): Promise<TuitionPlanSummary | null> {
   const { admission: app, coverage, availablePayments } = evidence
   if (!app) return null
-  const appeal = await readActiveTuitionInstallmentAppeal(app.id)
+  const appeal = await readActiveTuitionInstallmentAppeal(app.id, { client, requireVerifiedRead: client !== db })
   const totalTuition = coverage.due
   const paidTuition = coverage.covered
   const remainingTuition = roundMoney(Math.max(0, totalTuition - paidTuition))
@@ -457,6 +457,13 @@ async function studentTuitionPlanFromEvidence(evidence: Awaited<ReturnType<typeo
     canRequestInstallmentAppeal: eligibility.ok,
     installmentAppealBlockedReason: eligibility.reason,
   }
+}
+
+// Internal activation caller already holds its exact enrollment lock.
+// Reuse the same financial evidence and unchanged coverage/plan formulas.
+export async function readDirectEnrollmentActivationFinance(client: Prisma.TransactionClient, userId: string, programId: string, enrollmentId: string) {
+  const evidence = await readStudentTuitionEvidence(userId, programId, undefined, client, enrollmentId)
+  return { coverage: evidence.coverage, plan: await studentTuitionPlanFromEvidence(evidence, client) }
 }
 
 export async function enforceSemesterTuitionGate(userId: string, programId: string, semester: number) {

@@ -16,6 +16,7 @@ const enrollments: RecordMap = new Map()
 const rulesSnapshots: RecordMap = new Map()
 const semesterStates: RecordMap = new Map()
 let snapshotWriteFails = false
+let directActivationWriteFails = false
 const waiverCodes: Record<string, any>[] = []
 const waiverAttempts: Record<string, any>[] = []
 const notifications: Record<string, any>[] = []
@@ -385,6 +386,8 @@ const db: any = {
       admissions: cloneMap(admissions),
       users: cloneMap(users),
       enrollments: cloneMap(enrollments),
+      rulesSnapshots: cloneMap(rulesSnapshots),
+      semesterStates: cloneMap(semesterStates),
       scholarshipOperations: cloneMap(scholarshipOperations),
       scholarshipDefinitions: cloneMap(scholarshipDefinitions),
       waitlistEntries: cloneMap(waitlistEntries),
@@ -402,6 +405,8 @@ const db: any = {
       replaceMap(admissions, snapshot.admissions)
       replaceMap(users, snapshot.users)
       replaceMap(enrollments, snapshot.enrollments)
+      replaceMap(rulesSnapshots, snapshot.rulesSnapshots)
+      replaceMap(semesterStates, snapshot.semesterStates)
       replaceMap(scholarshipOperations, snapshot.scholarshipOperations)
       replaceMap(scholarshipDefinitions, snapshot.scholarshipDefinitions)
       replaceMap(waitlistEntries, snapshot.waitlistEntries)
@@ -653,7 +658,15 @@ const db: any = {
       enrollments.set(`${data.userId}:${data.programId}`, enrollment)
       return { ...enrollment }
     },
+    updateMany: async ({ where, data }: { where: Record<string, any>; data: Record<string, any> }) => {
+      if (directActivationWriteFails && data.status === 'ACTIVE') throw Error('SYNTHETIC_DIRECT_ACTIVATION_FAILURE')
+      const entry = [...enrollments.values()].find(e => Object.entries(where).every(([key, value]) => e[key] === value))
+      if (!entry) return { count: 0 }
+      Object.assign(entry, data)
+      return { count: 1 }
+    },
     update: async ({ where, data }: { where: { id: string }; data: Record<string, any> }) => {
+      if (directActivationWriteFails && data.status === 'ACTIVE') throw Error('SYNTHETIC_DIRECT_ACTIVATION_FAILURE')
       const entry = [...enrollments.entries()].find(([, value]) => value.id === where.id)
       if (!entry) throw new Error('ENROLLMENT_NOT_FOUND')
       Object.assign(entry[1], data)
@@ -849,6 +862,7 @@ beforeEach(() => {
   rulesSnapshots.clear()
   semesterStates.clear()
   snapshotWriteFails = false
+  directActivationWriteFails = false
   waiverCodes.splice(0, waiverCodes.length)
   waiverAttempts.splice(0, waiverAttempts.length)
   notifications.splice(0, notifications.length)
@@ -1561,6 +1575,57 @@ describe('refund financial snapshot at settlement', () => {
     expect((await finalizeAdmissionAfterSettlement(db, app.id, { source: 'PAYMENT', resume: true }))?.finalRegistration).toBe(false)
     expect(enrollments.size).toBe(0)
 
+  })
+})
+
+describe('atomic direct enrollment activation after a committed receipt', () => {
+  test('invoice admission provenance changed before activation must not open the old scope', async () => {
+    users.set('student-1', { id: 'student-1', email: 'synthetic@example.test', name: 'QA', role: 'STUDENT' })
+    enrollments.set('student-1:program-1', {
+      id: 'direct-enrollment', userId: 'student-1', programId: 'program-1', status: 'PENDING_PAYMENT',
+      academicStartedAt: null, createdAt: new Date('2026-11-01'), extensionDays: 0, program: { titleAr: 'QA programme' },
+    })
+    payments.set('direct-payment', {
+      id: 'direct-payment', enrollmentId: 'direct-enrollment', userId: 'student-1', invoiceNo: 'DIRECT-PAID',
+      receiptNo: 'DIRECT-RECEIPT', status: 'PAID', purpose: 'TUITION', amount: 350, amountCents: 35000,
+      method: 'CASH', description: 'Synthetic tuition', paidAt: new Date(),
+    })
+    beforeTransactionHook = () => { payments.get('direct-payment')!.admissionId = 'new-origin' }
+    const result = await markInvoicePaid('DIRECT-PAID', 'CASH')
+    expect(result).toMatchObject({ ok: true, receiptNo: 'DIRECT-RECEIPT' })
+    expect(enrollments.get('student-1:program-1')?.status).toBe('PENDING_PAYMENT')
+    expect(rulesSnapshots.size).toBe(0)
+    expect(semesterStates.size).toBe(0)
+    expect(finalRegistrationEmails).toHaveLength(0)
+  })
+
+  test('failure saving ACTIVE leaves no partial academic state and the same receipt can resume', async () => {
+    users.set('student-1', { id: 'student-1', email: 'synthetic@example.test', name: 'QA', role: 'STUDENT' })
+    enrollments.set('student-1:program-1', {
+      id: 'direct-enrollment', userId: 'student-1', programId: 'program-1', status: 'PENDING_PAYMENT',
+      academicStartedAt: null, createdAt: new Date('2026-11-01'), extensionDays: 0, program: { titleAr: 'QA programme' },
+    })
+    payments.set('direct-payment', {
+      id: 'direct-payment', enrollmentId: 'direct-enrollment', userId: 'student-1', invoiceNo: 'DIRECT-PAID',
+      receiptNo: 'DIRECT-RECEIPT', status: 'PAID', purpose: 'TUITION', amount: 350, amountCents: 35000,
+      method: 'CASH', description: 'Synthetic tuition', paidAt: new Date(),
+    })
+    directActivationWriteFails = true
+    await expect(markInvoicePaid('DIRECT-PAID', 'CASH')).rejects.toThrow('SYNTHETIC_DIRECT_ACTIVATION_FAILURE')
+    expect(payments.get('direct-payment')?.receiptNo).toBe('DIRECT-RECEIPT')
+    expect(enrollments.get('student-1:program-1')?.status).toBe('PENDING_PAYMENT')
+    expect(rulesSnapshots.size).toBe(0)
+    expect(semesterStates.size).toBe(0)
+    directActivationWriteFails = false
+    const retry = await markInvoicePaid('DIRECT-PAID', 'CASH')
+    expect(retry).toMatchObject({ ok: true, receiptNo: 'DIRECT-RECEIPT' })
+    expect(enrollments.get('student-1:program-1')?.status).toBe('ACTIVE')
+    expect(rulesSnapshots.size).toBe(1)
+    expect(semesterStates.size).toBe(2)
+    await markInvoicePaid('DIRECT-PAID', 'CASH')
+    expect(rulesSnapshots.size).toBe(1)
+    expect(semesterStates.size).toBe(2)
+    expect(finalRegistrationEmails).toHaveLength(1)
   })
 })
 

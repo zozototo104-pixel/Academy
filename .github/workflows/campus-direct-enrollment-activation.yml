@@ -1,0 +1,52 @@
+name: Campus atomic direct enrollment activation PostgreSQL
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  direct-activation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: activation_test
+          POSTGRES_PASSWORD: activation_fixture_only
+          POSTGRES_DB: academy_direct_activation
+        ports:
+          - 55491:5432
+        options: >-
+          --health-cmd "pg_isready -U activation_test -d academy_direct_activation"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DIRECT_ACTIVATION_TEST_REQUIRED: "1"
+      DIRECT_ACTIVATION_TEST_DB: postgresql://activation_test:activation_fixture_only@127.0.0.1:55491/academy_direct_activation
+      DATABASE_URL: postgresql://activation_test:activation_fixture_only@127.0.0.1:55491/academy_direct_activation
+      DIRECT_URL: postgresql://activation_test:activation_fixture_only@127.0.0.1:55491/academy_direct_activation
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate
+      - run: bunx prisma migrate deploy
+      - name: Atomic direct activation on PostgreSQL (all cases required)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --timeout 60000 tests/payments/direct-enrollment-activation.pg.test.ts 2>&1 | tee direct-activation.log
+          grep -Eq '^[[:space:]]*4 pass([[:space:]]|$)' direct-activation.log
+          grep -Eq '^[[:space:]]*0 fail([[:space:]]|$)' direct-activation.log
+          if grep -Eq '^[[:space:]]*[1-9][0-9]* skip' direct-activation.log; then exit 1; fi

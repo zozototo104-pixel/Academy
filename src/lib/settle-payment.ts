@@ -2,9 +2,10 @@ import { db } from '@/lib/db'
 import type { Prisma } from '@prisma/client'
 import { nextCertSerial, nextReceiptNo } from '@/lib/settings'
 import { notify, audit } from '@/lib/notify'
+import { isAactTestEmail } from '@/lib/prod-safety'
 import { emailCertificateIssued, emailPaymentReceipt, emailFinalRegistration } from '@/lib/mailer'
 import { getAdmissionTuitionPlan, inferTotalTuition, tuitionPaidTotal } from '@/lib/tuition-installments'
-import { readRefundActivationSnapshot, projectWithoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
+import { readRefundActivationSnapshot, projectWithoutPaidRefundClaims, lockRefundActivationScope } from '@/lib/learning-cohort-refund-claims'
 import { grantGeminiLiveCredit } from '@/lib/live-usage-guard'
 import { paymentAmountDollars } from '@/lib/money'
 import { tuitionCollectionRefusal } from '@/lib/tuition-collection'
@@ -633,47 +634,75 @@ async function applySettlementEffects(args: {
     })
   }
 
-  // تفعيل التسجيل المباشر في البرنامج بعد سداد فاتورته
+  // Direct registration: the committed receipt survives any failure in
+  // the academic activation transaction. No external delivery while locked.
   if (payment.enrollmentId && payment.purpose !== 'COHORT_TRANSFER_FEE' && payment.purpose !== 'COHORT_DEFERRAL_FEE') {
-    const enrollment = await db.enrollment.findUnique({
+    const initial = await db.enrollment.findUnique({
       where: { id: payment.enrollmentId },
-      include: { program: { select: { titleAr: true } } },
+      select: { id: true, userId: true, programId: true, status: true },
     })
-    if (enrollment && enrollment.status === 'PENDING_PAYMENT') {
-      const cohortRefunds = await db.learningCohortRefundRequest.findMany({
-        where: { programId: enrollment.programId, userId: enrollment.userId, status: { in: ['REQUESTED', 'APPROVED', 'PAID'] } },
-        select: { status: true },
-      })
-      const hasPendingRefund = cohortRefunds.some((r) => r.status === 'REQUESTED' || r.status === 'APPROVED')
-      const hasPaidRefund = cohortRefunds.some((r) => r.status === 'PAID')
-      let canActivate = !hasPendingRefund
-      if (canActivate && hasPaidRefund) {
-        const { computeTuitionCoverage, getStudentTuitionPlan } = await import('@/lib/tuition-installments')
-        const [coverage, plan] = await Promise.all([
-          computeTuitionCoverage(enrollment.userId, enrollment.programId),
-          getStudentTuitionPlan(enrollment.userId, enrollment.programId),
-        ])
-        const installmentReady = Boolean(
-          plan?.appealStatus === 'APPROVED' &&
-          plan.approvedInitialAmount !== null &&
-          plan.paidTuition >= plan.approvedInitialAmount
-        )
-        canActivate = coverage.due <= 0 || coverage.covered >= coverage.due || installmentReady
-      }
-      if (canActivate) {
-        await initializeAcademicEnrollment(db, enrollment)
-        await db.enrollment.update({ where: { id: enrollment.id }, data: { status: 'ACTIVE' } })
-        await notify(
-          enrollment.userId,
-          'PAYMENT',
-          'تم تفعيل تسجيلك في البرنامج',
-          `مبروك! بعد سداد الفاتورة أصبح تسجيلك في «${enrollment.program.titleAr}» فعالاً — يمكنك الآن الوصول لجميع الوحدات والاختبارات والمشرف الذكي.`,
-          'dashboard'
-        )
-        const student = await db.user.findUnique({ where: { id: enrollment.userId }, select: { email: true, name: true } })
-        if (student) await emailFinalRegistration(student.email, student.name, enrollment.program.titleAr)
-        await audit(actor, 'ACTIVATE_ENROLLMENT', 'Enrollment', enrollment.id, `${enrollment.program.titleAr} — ${receiptNo}`)
-      }
+    if (initial?.status === 'PENDING_PAYMENT') {
+      const activated = await db.$transaction(async tx => {
+        // This scope lock is shared by participating refund writers; the
+        // first adoption alone does not prevent non-participating writers.
+        await lockRefundActivationScope(tx, initial.programId, initial.userId)
+        await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${initial.id} FOR UPDATE`
+        const enrollment = await tx.enrollment.findUnique({
+          where: { id: initial.id },
+          include: { program: { select: { titleAr: true } } },
+        })
+        if (!enrollment || enrollment.status !== 'PENDING_PAYMENT' ||
+            enrollment.userId !== initial.userId || enrollment.programId !== initial.programId) return null
+        // The receipt's canonical origin is part of the authorization
+        // boundary. Do not wait holding Enrollment for a competing Payment lock.
+        await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${payment.id} FOR SHARE NOWAIT`
+        const freshPayment = await tx.payment.findUnique({
+          where: { id: payment.id },
+          select: { id: true, userId: true, enrollmentId: true, admissionId: true, status: true, purpose: true, receiptNo: true },
+        })
+        if (!freshPayment || freshPayment.status !== 'PAID' ||
+            freshPayment.enrollmentId !== enrollment.id || (freshPayment.receiptNo || '') !== receiptNo ||
+            freshPayment.purpose !== payment.purpose) return null
+        const freshOrigin = await resolveCollectionAdmissionId(tx, freshPayment)
+        if ((payment.admissionId ?? null) !== freshOrigin) return null
+        const cohortRefunds = await tx.learningCohortRefundRequest.findMany({
+          where: { programId: enrollment.programId, userId: enrollment.userId, status: { in: ['REQUESTED', 'APPROVED', 'PAID'] } },
+          select: { status: true },
+        })
+        const hasPendingRefund = cohortRefunds.some(r => r.status === 'REQUESTED' || r.status === 'APPROVED')
+        const hasPaidRefund = cohortRefunds.some(r => r.status === 'PAID')
+        if (hasPendingRefund) return null
+        if (hasPaidRefund) {
+          const { readDirectEnrollmentActivationFinance } = await import('@/lib/tuition-installments')
+          const { coverage, plan } = await readDirectEnrollmentActivationFinance(tx, enrollment.userId, enrollment.programId, enrollment.id)
+          const installmentReady = Boolean(
+            plan?.appealStatus === 'APPROVED' &&
+            plan.approvedInitialAmount !== null &&
+            plan.paidTuition >= plan.approvedInitialAmount
+          )
+          if (!(coverage.due <= 0 || coverage.covered >= coverage.due || installmentReady)) return null
+        }
+        await initializeAcademicEnrollment(tx, enrollment)
+        const moved = await tx.enrollment.updateMany({
+          where: { id: enrollment.id, userId: enrollment.userId, programId: enrollment.programId, status: 'PENDING_PAYMENT' },
+          data: { status: 'ACTIVE' },
+        })
+        if (moved.count !== 1) throw new Error('DIRECT_ENROLLMENT_ACTIVATION_CONFLICT')
+        const student = await tx.user.findUnique({ where: { id: enrollment.userId }, select: { email: true, name: true } })
+        if (!isAactTestEmail(student?.email)) await tx.notification.create({ data: {
+          userId: enrollment.userId,
+          type: 'PAYMENT',
+          title: 'تم تفعيل تسجيلك في البرنامج',
+          body: `مبروك! بعد سداد الفاتورة أصبح تسجيلك في «${enrollment.program.titleAr}» فعالاً — يمكنك الآن الوصول لجميع الوحدات والاختبارات والمشرف الذكي.`,
+          link: 'dashboard',
+        } })
+        await tx.auditLog.create({ data: {
+          actorId: actor.id || null, actorName: actor.name || 'النظام', action: 'ACTIVATE_ENROLLMENT',
+          entity: 'Enrollment', entityId: enrollment.id, details: `${enrollment.program.titleAr} — ${receiptNo}`,
+        } })
+        return { student, title: enrollment.program.titleAr }
+      }, { isolationLevel: 'ReadCommitted' })
+      if (activated?.student) await emailFinalRegistration(activated.student.email, activated.student.name, activated.title)
     }
   }
 

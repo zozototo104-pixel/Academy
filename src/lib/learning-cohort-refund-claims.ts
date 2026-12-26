@@ -97,6 +97,18 @@ export async function readRefundActivationSnapshot(
   }
 }
 
+// Participating refund/activation writers must acquire this scope first,
+// on a Read Committed transaction, before acquiring any row locks. A
+// Serializable transaction would retain a snapshot taken before waiting.
+export async function lockRefundActivationScope(
+  tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  programId: string,
+  userId: string,
+): Promise<void> {
+  const key = 'refund-activation:v1:' + JSON.stringify([programId, userId])
+  await tx.$queryRaw`SELECT 1 AS acquired FROM pg_advisory_xact_lock(hashtextextended(${key}::text, 0))`
+}
+
 type RefundPayoutEvidence = { id: string; cohortId: string | null; programId: string; status: string; dueCents: number; currency: string }
 
 export function readScopedLegacyPayout(details: string | null, refund: RefundPayoutEvidence): { reference: string; amountsMatch: boolean } | null {
