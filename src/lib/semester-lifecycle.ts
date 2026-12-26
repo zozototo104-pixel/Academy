@@ -310,7 +310,7 @@ export async function renewableSemesters(tx: Client, enrollment: Enrollment, now
     loadUnits(tx, enrollment),
     tx.enrollmentSemesterState.findMany({ where: { enrollmentId: enrollment.id } }),
     tx.semesterResultApproval.findMany({ where: { enrollmentId: enrollment.id }, select: { semester: true } }),
-    tx.programExtensionRequest.findMany({ where: { enrollmentId: enrollment.id, status: 'APPROVED', validUntil: { gt: now } }, select: { semester: true } }),
+    tx.programExtensionRequest.findMany({ where: { enrollmentId: enrollment.id,userId:enrollment.userId,programId:enrollment.programId,status:'APPROVED',validUntil:{gt:now} }, select:{semester:true} }),
   ])
   const windows = getSemesterWindows(enrollmentAcademicStart(enrollment), enrollment.program, units, enrollment.extensionDays)
   return windows.filter(w => {
@@ -372,8 +372,10 @@ export async function withdrawSupersededSemesterRaises(tx: Client, enrollmentId:
 // Supersede only outstanding narrower requests in the same transaction;
 // retain their original reason and requested days, never mark them rejected.
 export async function supersedePendingSemesterRenewals(tx: Client, enrollmentId: string, actorId: string, now: Date) {
+  const enrollment=await tx.enrollment.findUnique({where:{id:enrollmentId},select:{userId:true,programId:true}})
+  if(!enrollment)throw Error('RENEWAL_ENROLLMENT_NOT_FOUND')
   const result = await tx.programExtensionRequest.updateMany({
-    where: { enrollmentId, status: 'PENDING', semester: { not: null } },
+    where: { enrollmentId,userId:enrollment.userId,programId:enrollment.programId,status:'PENDING',semester:{not:null} },
     data: {
       status: 'SUPERSEDED', decidedById: actorId, decidedAt: now,
       adminNote: 'استُبدل الالتماس بتجديد البرنامج كاملًا المعتمد من الإدارة.',
