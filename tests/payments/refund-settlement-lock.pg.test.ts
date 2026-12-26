@@ -1,0 +1,272 @@
+/// <reference types="bun-types" />
+import { afterAll, beforeAll, beforeEach, expect, mock, test } from 'bun:test'
+import { PrismaClient, type Prisma } from '@prisma/client'
+import { NextRequest } from 'next/server'
+import { lockRefundActivationScope, lockRefundPayoutReference } from '@/lib/learning-cohort-refund-claims'
+
+const url = process.env.REFUND_SETTLEMENT_TEST_DB
+const parsed = url ? new URL(url) : null
+if (url && (url !== process.env.DATABASE_URL || url !== process.env.DIRECT_URL ||
+    parsed?.protocol !== 'postgresql:' || parsed.hostname !== '127.0.0.1' ||
+    parsed.port !== '55492' || parsed.pathname !== '/academy_refund_settlement' || parsed.search || parsed.hash)) {
+  throw Error('Dedicated local refund settlement fixture required')
+}
+if (process.env.REFUND_SETTLEMENT_TEST_REQUIRED === '1' && !url) throw Error('Required refund settlement fixture missing')
+const pg = url ? test : test.skip
+const options = { datasources: { db: { url: url || 'postgresql://unused@127.0.0.1:1/academy_refund_settlement' } } }
+const raw = new PrismaClient(options), rival = new PrismaClient(options)
+const tag = 'refund-settlement-' + crypto.randomUUID()
+const admin = tag + '-admin', supervisor = tag + '-supervisor'
+const a = tag + '-a', b = tag + '-b', p = tag + '-p', q = tag + '-q', cohort = tag + '-cohort'
+const pre = tag + '-pre', inside = tag + '-inside', p1 = tag + '-payment1', p2 = tag + '-payment2'
+const directEnrollment = tag + '-direct-enrollment', directPayment = tag + '-direct-payment'
+let ready = false, failAudit = false
+let activationGate: (() => Promise<void>) | undefined
+const db = new Proxy(raw, {
+  get(target, key, receiver) {
+    if (key === '$transaction') return async (work: (tx: Prisma.TransactionClient) => Promise<unknown>, opts?: { isolationLevel?: 'ReadCommitted' | 'Serializable' }) => {
+      return target.$transaction(async tx => work(new Proxy(tx, {
+        get(t, k, r) {
+          if (k === '$queryRaw') return async (strings: TemplateStringsArray, ...values: unknown[]) => {
+            const result = await t.$queryRaw(strings, ...values)
+            if (activationGate && strings.join('?').includes('pg_advisory_xact_lock') &&
+                String(values[0]) === 'refund-activation:v1:' + JSON.stringify([p, a])) {
+              const gate = activationGate
+              activationGate = undefined
+              await gate()
+            }
+            return result
+          }
+          if (k === 'auditLog') return new Proxy(t.auditLog, {
+            get(delegate, method, d) {
+              if (method === 'create') return async (args: Prisma.AuditLogCreateArgs) => {
+                const result = await delegate.create(args)
+                if (failAudit && args.data.entity === 'LearningCohortRefundRequest') {
+                  failAudit = false
+                  throw Error('SYNTHETIC_PAYOUT_AUDIT_FAILURE')
+                }
+                return result
+              }
+              const value = Reflect.get(delegate, method, d)
+              return typeof value === 'function' ? value.bind(delegate) : value
+            },
+          })
+          const value = Reflect.get(t, k, r)
+          return typeof value === 'function' ? value.bind(t) : value
+        },
+      })), opts)
+    }
+    const value = Reflect.get(target, key, receiver)
+    return typeof value === 'function' ? value.bind(target) : value
+  },
+})
+mock.module('@/lib/db', () => ({ db }))
+mock.module('@/lib/auth', () => ({ requireUser: async () => ({ id: admin, name: 'QA', role: 'ADMIN' }) }))
+const { POST } = await import('@/app/api/learning-cohorts/pre-cohort-refunds/route')
+const { PATCH } = await import('@/app/api/learning-cohorts/route')
+const mailer = await import('@/lib/mailer')
+mock.module('@/lib/mailer', () => ({ ...mailer, emailFinalRegistration: async () => true, emailPaymentReceipt: async () => true, emailCertificateIssued: async () => true }))
+const { markInvoicePaid } = await import('@/lib/settle-payment')
+
+const decide = (kind: 'pre' | 'inside', decision: 'APPROVED' | 'REJECTED' | 'PAID', reference = tag + '-reference') => {
+  const payload = { refundId: kind === 'pre' ? pre : inside, action: 'settleRefund', decision,
+    reason: 'Synthetic verified decision', ...(decision === 'PAID' ? { payoutReference: reference, paidCents: 100, currency: 'USD' } : {}) }
+  const req = new NextRequest('https://example.invalid/api/learning-cohorts', {
+    method: kind === 'pre' ? 'POST' : 'PATCH', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(kind === 'pre' ? { ...payload, programId: p } : { ...payload, cohortId: cohort, revision: 1 }),
+  })
+  return kind === 'pre' ? POST(req) : PATCH(req)
+}
+
+beforeAll(async () => {
+  if (!url) return
+  const [target] = await raw.$queryRaw<{ name: string }[]>`SELECT current_database() AS name`
+  if (target?.name !== 'academy_refund_settlement' || await raw.user.count()) throw Error('Empty disposable database required')
+  await raw.user.createMany({ data: [admin, supervisor, a, b].map(id => ({
+    id, email: id + '@example.invalid', password: 'synthetic-only', name: 'QA', status: 'ACTIVE',
+    role: id === admin ? 'ADMIN' : id === supervisor ? 'SUPERVISOR' : 'STUDENT',
+  })) })
+  await raw.program.createMany({ data: [p, q].map(id => ({ id, slug: id, titleAr: 'Synthetic', description: 'Synthetic', category: 'DIPLOMA', price: 100, maxStudyDays: 365, active: true })) })
+  await raw.programLearningPlan.create({ data: { programId: q, supervisorId: supervisor, status: 'APPROVED', approvedAt: new Date(), teachingMode: 'HUMAN_LED', contentPolicy: 'PRELOADED', startPolicy: 'MANUAL' } })
+  await raw.learningCohort.create({ data: { id: cohort, programId: q, title: 'Synthetic', status: 'CANCELLED', planRevision: 1, startPolicy: 'MANUAL' } })
+  await raw.payment.createMany({ data: [{ id: p1, userId: a }, { id: p2, userId: b }].map(row => ({
+    ...row, invoiceNo: row.id, receiptNo: row.id + '-receipt', status: 'PAID', purpose: 'TUITION',
+    description: 'Synthetic receipt', amount: 1, amountCents: 100, paidAt: new Date(), currency: 'USD',
+  })) })
+  await raw.learningCohortRefundRequest.createMany({ data: [
+    { id: pre, programId: p, userId: a, status: 'APPROVED', dueCents: 100, reason: 'Synthetic', requestedById: admin },
+    { id: inside, programId: q, userId: b, cohortId: cohort, status: 'APPROVED', dueCents: 100, reason: 'Synthetic', requestedById: admin },
+  ] })
+  ready = true
+})
+beforeEach(async () => {
+  if (!ready) return
+  failAudit = false
+  activationGate = undefined
+  await raw.user.update({ where: { id: admin }, data: { role: 'ADMIN', status: 'ACTIVE' } })
+  await raw.auditLog.deleteMany({ where: { entityId: { in: [pre, inside, directEnrollment, directPayment] } } })
+  await raw.payment.update({ where: { id: p1 }, data: { enrollmentId: null } })
+  await raw.payment.deleteMany({ where: { id: directPayment } })
+  await raw.notification.deleteMany({ where: { userId: a } })
+  await raw.enrollment.deleteMany({ where: { id: directEnrollment } })
+  await raw.learningCohortRefundRequest.updateMany({ where: { id: { in: [pre, inside] } }, data: { status: 'APPROVED', payoutReference: null, zeroClaimKey: null, dueCents: 100 } })
+  await raw.learningCohortRefundPaymentClaim.deleteMany({ where: { refundRequestId: { in: [pre, inside] } } })
+  await raw.learningCohortRefundPaymentClaim.createMany({ data: [
+    { refundRequestId: pre, paymentId: p1, amountCents: 100 },
+    { refundRequestId: inside, paymentId: p2, amountCents: 100 },
+  ] })
+})
+afterAll(async () => {
+  if (!url) return
+  try {
+    if (ready) {
+      await raw.auditLog.deleteMany({ where: { entityId: { in: [pre, inside] } } })
+      await raw.learningCohortRefundRequest.deleteMany({ where: { id: { in: [pre, inside] } } })
+      await raw.payment.deleteMany({ where: { id: { in: [p1, p2, directPayment] } } })
+      await raw.notification.deleteMany({ where: { userId: a } })
+      await raw.auditLog.deleteMany({ where: { entityId: { in: [directEnrollment, directPayment] } } })
+      await raw.enrollment.deleteMany({ where: { id: directEnrollment } })
+      await raw.learningCohort.deleteMany({ where: { id: cohort } })
+      await raw.programLearningPlan.deleteMany({ where: { programId: q } })
+      await raw.program.deleteMany({ where: { id: { in: [p, q] } } })
+      await raw.user.deleteMany({ where: { id: { in: [admin, supervisor, a, b] } } })
+    }
+  } finally { await Promise.all([raw.$disconnect(), rival.$disconnect()]) }
+})
+
+async function waitForAdvisory(tx: Prisma.TransactionClient, count: number) {
+  const until = Date.now() + 4000
+  while (Date.now() < until) {
+    await tx.$executeRaw`SELECT pg_stat_clear_snapshot()`
+    const [row] = await tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity
+      WHERE datname=current_database() AND wait_event_type='Lock' AND wait_event='advisory'`
+    if (row.n >= count) return
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  throw Error('Expected participating route to wait for advisory lock')
+}
+const read = (id: string) => raw.learningCohortRefundRequest.findUniqueOrThrow({ where: { id }, include: { claims: true } })
+const auditCount = () => raw.auditLog.count({ where: { entityId: { in: [pre, inside] } } })
+
+pg('both real payout routes wait on the global reference across separate program/user scopes', async () => {
+  const reference = tag + '-shared'
+  let pending!: ReturnType<typeof decide>[]
+  await rival.$transaction(async tx => {
+    await lockRefundActivationScope(tx, tag + '-other-program', tag + '-other-user')
+    await lockRefundPayoutReference(tx, reference)
+    pending = [decide('pre', 'PAID', '  ' + reference + '  '), decide('inside', 'PAID', reference)]
+    await waitForAdvisory(tx, 2)
+  }, { isolationLevel: 'ReadCommitted', timeout: 10000 })
+  const responses = await Promise.all(pending)
+  expect(responses.map(response => response.status).sort()).toEqual([200, 409])
+  const entries = [await read(pre), await read(inside)]
+  expect(entries.filter(row => row.status === 'PAID' && row.payoutReference === reference)).toHaveLength(1)
+  expect(entries.filter(row => row.status === 'APPROVED' && !row.payoutReference && row.claims.length === 1)).toHaveLength(1)
+  expect(await auditCount()).toBe(1)
+})
+
+pg('actual pre-cohort settlement reads a newer rejection after the same scope lock', async () => {
+  let pending!: ReturnType<typeof decide>
+  await rival.$transaction(async tx => {
+    await lockRefundActivationScope(tx, p, a)
+    pending = decide('pre', 'PAID')
+    await waitForAdvisory(tx, 1)
+    await tx.learningCohortRefundRequest.update({ where: { id: pre }, data: { status: 'REJECTED', zeroClaimKey: null } })
+    await tx.learningCohortRefundPaymentClaim.deleteMany({ where: { refundRequestId: pre } })
+  }, { isolationLevel: 'ReadCommitted', timeout: 10000 })
+  expect((await pending).status).toBe(409)
+  const current = await read(pre)
+  expect(current.status).toBe('REJECTED')
+  expect(current.claims).toHaveLength(0)
+  expect(current.payoutReference).toBeNull()
+  expect(await auditCount()).toBe(0)
+})
+
+pg('legacy audit-only reference and the existing idempotency distinction are preserved', async () => {
+  const reference = tag + '-legacy'
+  await raw.learningCohortRefundRequest.update({ where: { id: inside }, data: { status: 'PAID', payoutReference: null } })
+  await raw.auditLog.create({ data: { actorId: admin, actorName: 'QA', entity: 'LearningCohortRefundRequest', entityId: inside,
+    action: 'LEARNING_COHORT_REFUND_PAID', details: JSON.stringify({ cohortId: cohort, programId: q, previousStatus: 'APPROVED',
+      nextStatus: 'PAID', dueCents: 100, paidCents: 100, currency: 'USD', payoutReference: ' ' + reference + ' ' }) } })
+  expect((await decide('pre', 'PAID', reference)).status).toBe(409)
+  expect((await decide('inside', 'PAID', reference)).status).toBe(200)
+  expect((await decide('inside', 'PAID', reference + '-other')).status).toBe(409)
+  expect(await auditCount()).toBe(1)
+  expect((await read(pre)).status).toBe('APPROVED')
+  expect((await decide('pre', 'PAID', reference + '-new')).status).toBe(200)
+  expect((await decide('pre', 'PAID', reference + '-new')).status).toBe(409)
+  expect(await auditCount()).toBe(2)
+})
+
+pg('failure in audit after rejecting a claim rolls back decision and releases it once on retry', async () => {
+  failAudit = true
+  expect((await decide('pre', 'REJECTED')).status).toBe(500)
+  const unchanged = await read(pre)
+  expect(unchanged.status).toBe('APPROVED')
+  expect(unchanged.zeroClaimKey).toBeNull()
+  expect(unchanged.claims).toHaveLength(1)
+  expect(await auditCount()).toBe(0)
+  expect((await decide('pre', 'REJECTED')).status).toBe(200)
+  const rejected = await read(pre)
+  expect(rejected.status).toBe('REJECTED')
+  expect(rejected.zeroClaimKey).toBeNull()
+  expect(rejected.claims).toHaveLength(0)
+  expect(await auditCount()).toBe(1)
+})
+
+
+pg('zero-dollar request retains its unique marker on failure and releases it only on rejection commit', async () => {
+  await raw.learningCohortRefundPaymentClaim.deleteMany({ where: { refundRequestId: pre } })
+  await raw.learningCohortRefundRequest.update({ where: { id: pre }, data: { status: 'REQUESTED', dueCents: 0, zeroClaimKey: tag + '-zero' } })
+  failAudit = true
+  expect((await decide('pre', 'REJECTED')).status).toBe(500)
+  expect(await read(pre)).toMatchObject({ status: 'REQUESTED', dueCents: 0, zeroClaimKey: tag + '-zero', claims: [] })
+  expect(await auditCount()).toBe(0)
+  expect((await decide('pre', 'REJECTED')).status).toBe(200)
+  expect(await read(pre)).toMatchObject({ status: 'REJECTED', dueCents: 0, zeroClaimKey: null, claims: [] })
+  expect(await auditCount()).toBe(1)
+})
+
+
+pg('administrator role revoked during scope wait cannot settle the refund', async () => {
+  let pending!: ReturnType<typeof decide>
+  await rival.$transaction(async tx => {
+    await lockRefundActivationScope(tx, p, a)
+    pending = decide('pre', 'PAID')
+    await waitForAdvisory(tx, 1)
+    await tx.user.update({ where: { id: admin }, data: { role: 'STUDENT' } })
+  }, { isolationLevel: 'ReadCommitted', timeout: 10000 })
+  expect((await pending).status).toBe(403)
+  expect(await read(pre)).toMatchObject({ status: 'APPROVED', payoutReference: null, claims: [{ paymentId: p1 }] })
+  expect(await auditCount()).toBe(0)
+  await raw.user.update({ where: { id: admin }, data: { role: 'ADMIN' } })
+  expect((await decide('pre', 'PAID')).status).toBe(200)
+  expect(await auditCount()).toBe(1)
+})
+
+
+pg('real payout route and direct enrollment activation share the same scope lock', async () => {
+  await raw.enrollment.create({ data: { id: directEnrollment, userId: a, programId: p, status: 'PENDING_PAYMENT' } })
+  await raw.payment.update({ where: { id: p1 }, data: { enrollmentId: directEnrollment } })
+  await raw.payment.create({ data: { id: directPayment, userId: a, enrollmentId: directEnrollment,
+    invoiceNo: directPayment, receiptNo: directPayment + '-receipt', purpose: 'TUITION', description: 'Synthetic fresh net tuition',
+    amount: 100, amountCents: 10000, status: 'PAID', method: 'CASH', paidAt: new Date() } })
+  let readyToCompete!: () => void, release!: () => void
+  const acquired = new Promise<void>(resolve => { readyToCompete = resolve })
+  const gate = new Promise<void>(resolve => { release = resolve })
+  activationGate = async () => { readyToCompete(); await gate }
+  const activate = markInvoicePaid(directPayment, 'CASH', { actor: { name: 'Synthetic' } })
+  let payout: ReturnType<typeof decide> | null = null
+  try {
+    await Promise.race([acquired, new Promise<never>((_, reject) => setTimeout(() => reject(Error('Activation did not acquire scope lock')), 3000))])
+    payout = decide('pre', 'PAID')
+    await rival.$transaction(tx => waitForAdvisory(tx, 1), { timeout: 7500 })
+  } finally { release() }
+  expect((await activate).ok).toBe(true)
+  expect((await payout!).status).toBe(200)
+  expect((await raw.enrollment.findUniqueOrThrow({ where: { id: directEnrollment } })).status).toBe('PENDING_PAYMENT')
+  expect(await raw.enrollmentRulesSnapshot.count({ where: { enrollmentId: directEnrollment } })).toBe(0)
+  expect((await markInvoicePaid(directPayment, 'CASH', { actor: { name: 'Synthetic' } })).ok).toBe(true)
+  expect((await raw.enrollment.findUniqueOrThrow({ where: { id: directEnrollment } })).status).toBe('ACTIVE')
+  expect(await raw.enrollmentRulesSnapshot.count({ where: { enrollmentId: directEnrollment } })).toBe(1)
+})

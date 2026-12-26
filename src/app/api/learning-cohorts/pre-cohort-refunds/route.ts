@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
-import { cohortRefundBlockedUsers, readLegacyPayoutEvidence, refundPayoutReferenceConflict } from '@/lib/learning-cohort-refund-claims'
+import { cohortRefundBlockedUsers, readLegacyPayoutEvidence, refundPayoutReferenceConflict, lockRefundActivationScope, lockRefundPayoutReference, refundSettlementAdminStillAuthorized } from '@/lib/learning-cohort-refund-claims'
 import {
   readAdmissionFinance,
   refundDueBy,
@@ -237,12 +237,24 @@ export async function POST(req: NextRequest) {
     const input = parsed.data
 
     if (input.action === 'settleRefund') {
+      // The preliminary read chooses a lock, never a settlement decision.
+      const identity = await db.learningCohortRefundRequest.findFirst({
+        where: { id: input.refundId, programId: input.programId, cohortId: null },
+        select: { id: true, programId: true, userId: true, cohortId: true },
+      })
+      if (!identity) throw new PreCohortRefundError('طلب الاسترداد غير موجود', 404)
       const settled = await db.$transaction(async (tx) => {
+        await lockRefundActivationScope(tx, identity.programId, identity.userId)
+        if (input.decision === 'PAID' && input.payoutReference) await lockRefundPayoutReference(tx, input.payoutReference)
+        if (!await refundSettlementAdminStillAuthorized(tx, actor.id)) throw new PreCohortRefundError('استرداد ما قبل الدفعة من صلاحيات الإدارة فقط', 403)
         const row = await tx.learningCohortRefundRequest.findFirst({
           where: { id: input.refundId, programId: input.programId, cohortId: null },
           include: { claims: true },
         })
         if (!row) throw new PreCohortRefundError('طلب الاسترداد غير موجود', 404)
+        if (row.userId !== identity.userId || row.programId !== identity.programId || row.cohortId !== identity.cohortId) {
+          throw new PreCohortRefundError('تغيرت حالة الطلب؛ حدّث الصفحة', 409)
+        }
         const allowed = row.status === 'REQUESTED' ? ['APPROVED', 'REJECTED'] : row.status === 'APPROVED' ? ['PAID', 'REJECTED'] : []
         if (!allowed.includes(input.decision)) throw new PreCohortRefundError('انتقال حالة الاسترداد غير مسموح أو سبق البت فيه', 409)
         let payoutReference: string | undefined
@@ -264,7 +276,7 @@ export async function POST(req: NextRequest) {
           throw new PreCohortRefundError('بيانات الصرف تخص توثيق الصرف فقط', 400)
         }
         const changed = await tx.learningCohortRefundRequest.updateMany({
-          where: { id: row.id, status: row.status },
+          where: { id: row.id, status: row.status, programId: identity.programId, userId: identity.userId, cohortId: null },
           data: { status: input.decision, ...(payoutReference ? { payoutReference } : {}), ...(input.decision === 'REJECTED' ? { zeroClaimKey: null } : {}) },
         })
         if (changed.count !== 1) throw new PreCohortRefundError('تغيرت حالة الطلب؛ حدّث الصفحة', 409)
@@ -302,7 +314,7 @@ export async function POST(req: NextRequest) {
           dueCents: row.dueCents,
           currency: row.currency,
         }
-      }, { isolationLevel: 'Serializable' })
+      }, { isolationLevel: 'ReadCommitted' })
 
       return NextResponse.json({ ok: true, refund: settled })
     }
@@ -468,6 +480,7 @@ export async function POST(req: NextRequest) {
   } catch (error: any) {
     if (error instanceof PreCohortRefundError) return fail(error.message, error.status)
     if (error instanceof Error && error.message === 'UNAUTHORIZED') return fail('غير مصرح', 401)
+    if (error?.code === 'P2010' && ['55P03', '40P01', '40001'].includes(String(error?.meta?.code))) return fail('تعارض مع تعديل آخر؛ حدّث الصفحة', 409)
     if (error && typeof error === 'object' && ['P2002', 'P2034'].includes(String(error.code))) {
       return fail('تعارض مع تعديل آخر أو طلب استرداد مسجّل مسبقًا؛ حدّث الصفحة', 409)
     }

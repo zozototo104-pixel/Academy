@@ -109,6 +109,27 @@ export async function lockRefundActivationScope(
   await tx.$queryRaw`SELECT 1 AS acquired FROM pg_advisory_xact_lock(hashtextextended(${key}::text, 0))`
 }
 
+// PAID writers take the program/user lock first, then this independent
+// global reference lock. Trim only (the existing reference is case-sensitive).
+export async function lockRefundPayoutReference(
+  tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  reference: string,
+): Promise<void> {
+  const key = 'refund-payout-reference:v1:' + reference.trim()
+  await tx.$queryRaw`SELECT 1 AS acquired FROM pg_advisory_xact_lock(hashtextextended(${key}::text, 0))`
+}
+
+// The administrator's session may have been authorized before a long wait.
+// Recheck and hold the actual authority row until the documentary write commits.
+export async function refundSettlementAdminStillAuthorized(
+  tx: Pick<Prisma.TransactionClient, '$queryRaw' | 'user'>,
+  userId: string,
+): Promise<boolean> {
+  await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR SHARE NOWAIT`
+  const actor = await tx.user.findUnique({ where: { id: userId }, select: { role: true, status: true } })
+  return actor?.role === 'ADMIN' && actor.status === 'ACTIVE'
+}
+
 type RefundPayoutEvidence = { id: string; cohortId: string | null; programId: string; status: string; dueCents: number; currency: string }
 
 export function readScopedLegacyPayout(details: string | null, refund: RefundPayoutEvidence): { reference: string; amountsMatch: boolean } | null {

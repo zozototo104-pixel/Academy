@@ -4,7 +4,7 @@ import { Prisma, type LearningCohortStatus } from '@prisma/client'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { notifyLearningStaff } from '@/lib/learning-notices'
-import { readLegacyPayoutEvidence, readScopedLegacyPayout, refundPayoutReferenceConflict } from '@/lib/learning-cohort-refund-claims'
+import { readLegacyPayoutEvidence, readScopedLegacyPayout, refundPayoutReferenceConflict, lockRefundActivationScope, lockRefundPayoutReference, refundSettlementAdminStillAuthorized } from '@/lib/learning-cohort-refund-claims'
 import { cohortRefundBlockedUsers, eligibleWaitingAdmissions, readWaitingEligibility } from '@/lib/learning-waiting-registration'
 import { canActOnCohort, cohortScheduleErrors, eligibleCohortRegistration } from '@/lib/learning-cohort-policy'
 import {
@@ -79,6 +79,7 @@ function handle(error: unknown) {
   if (error instanceof CohortChangeHistoryError) return fail('تعذر مطابقة سجل التأجيل مع السجل المالي؛ لم يُنفّذ التأجيل أو تُصدر فاتورة', 409)
   if (error instanceof CohortFinanceOriginError) return fail('تعذر التحقق من طلب القبول الذي موّل التسجيل؛ يلزم مراجعة السجل المالي قبل المتابعة', 409)
   if (error instanceof Error && error.message === 'UNAUTHORIZED') return fail('غير مصرح', 401)
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2010' && ['55P03', '40P01', '40001'].includes(String(error.meta?.code))) return fail('تعارض مع تعديل آخر؛ حدّث الصفحة', 409)
   if (error && typeof error === 'object' && 'code' in error && ['P2002', 'P2034'].includes(String(error.code))) return fail('تعارض مع تعديل آخر أو طلب مسجّل مسبقًا؛ حدّث الصفحة', 409)
   console.error('learning-cohort request failed', error)
   return fail('تعذر تنفيذ العملية', 500)
@@ -343,7 +344,20 @@ export async function PATCH(req: NextRequest) {
     let refund: { id: string; dueCents: number; dueBy?: string; currency: string; status: string; enrollmentId?: string; admissionId?: string; paymentIds: string[] } | null = null
     let transfer: { targetCohortId: string; feeCents: number; feeCurrency: string; feePaymentId: string; feeInvoiceNo: string; enrollmentId?: string; admissionId?: string } | null = null
     let deferral: { feeCents: number; feeCurrency: string; feePaymentId: string | null; feeInvoiceNo: string | null; enrollmentId?: string; admissionId?: string } | null = null
+    // Only external payout documentation participates in the new lock
+    // contract; preserve Serializable for every other cohort operation.
+    const settleIdentity = input.action === 'settleRefund' && actor.role === 'ADMIN'
+      ? await db.learningCohortRefundRequest.findFirst({
+        where: { id: input.refundId, cohortId: input.cohortId },
+        select: { id: true, programId: true, userId: true, cohortId: true },
+      })
+      : null
     const updated = await db.$transaction(async tx => {
+      if (input.action === 'settleRefund' && settleIdentity) {
+        await lockRefundActivationScope(tx, settleIdentity.programId, settleIdentity.userId)
+        if (input.decision === 'PAID' && input.payoutReference) await lockRefundPayoutReference(tx, input.payoutReference)
+        if (!await refundSettlementAdminStillAuthorized(tx, actor.id)) throw new CohortError('تسوية الاسترداد من صلاحيات الإدارة', 403)
+      }
       const cohort = await tx.learningCohort.findFirst({
         where: { id: input.cohortId, ...(actor.role === 'SUPERVISOR' ? { plan: { supervisorId: actor.id } } : {}) },
         include: { plan: { include: planInclude }, members: { where: { releasedAt: null }, include: { enrollment: { select: enrollmentSelect } } }, waitingRegistrations:{where:{activatedAt:null,releasedAt:null}} },
@@ -357,7 +371,10 @@ export async function PATCH(req: NextRequest) {
           where: { id: input.refundId, cohortId: cohort.id, programId: cohort.programId },
           include: { claims: true },
         })
-        if (!row) throw new CohortError('طلب الاسترداد غير موجود', 404)
+        if (!row || !settleIdentity) throw new CohortError('طلب الاسترداد غير موجود', 404)
+        if (row.userId !== settleIdentity.userId || row.programId !== settleIdentity.programId || row.cohortId !== settleIdentity.cohortId) {
+          throw new CohortError('تغيرت حالة الطلب؛ حدّث الصفحة', 409)
+        }
         const allowed = row.status === 'REQUESTED' ? ['APPROVED','REJECTED'] : row.status === 'APPROVED' ? ['PAID','REJECTED'] : []
         let payoutReference: string | undefined
         if (input.decision === 'PAID' && (row.status === 'APPROVED' || row.status === 'PAID')) {
@@ -384,7 +401,7 @@ export async function PATCH(req: NextRequest) {
         }
         if (!allowed.includes(input.decision)) throw new CohortError('انتقال حالة الاسترداد غير مسموح أو سبق البت فيه', 409)
         const changed = await tx.learningCohortRefundRequest.updateMany({
-          where: { id: row.id, status: row.status },
+          where: { id: row.id, status: row.status, userId: settleIdentity.userId, programId: settleIdentity.programId, cohortId: settleIdentity.cohortId },
           data: { status: input.decision, ...(payoutReference ? { payoutReference } : {}), ...(input.decision === 'REJECTED' ? { zeroClaimKey: null } : {}) },
         })
         if (changed.count !== 1) throw new CohortError('تغيرت حالة الطلب؛ حدّث الصفحة', 409)
@@ -986,7 +1003,7 @@ export async function PATCH(req: NextRequest) {
       } })
       if (notice) await notifyLearningStaff(tx, cohort.plan.supervisorId, notice, 'برنامج «' + cohort.plan.program.titleAr + '» — دفعة «' + cohort.title + '». راجع الوضع الحالي في لوحة الخطط والدفعات.')
       return tx.learningCohort.findUniqueOrThrow({ where: { id: cohort.id } })
-    }, { isolationLevel: 'Serializable' })
+    }, { isolationLevel: input.action === 'settleRefund' ? 'ReadCommitted' : 'Serializable' })
     return NextResponse.json({ cohort: updated, ...(refund ? { refund } : {}), ...(transfer ? { transfer } : {}), ...(deferral ? { deferral } : {}) })
   } catch (error) { return handle(error) }
 }
