@@ -4,7 +4,7 @@ import { Prisma, type LearningCohortStatus } from '@prisma/client'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { notifyLearningStaff } from '@/lib/learning-notices'
-import { readLegacyPayoutEvidence, readScopedLegacyPayout, refundPayoutReferenceConflict, lockRefundActivationScope, lockRefundPayoutReference, refundSettlementAdminStillAuthorized } from '@/lib/learning-cohort-refund-claims'
+import { readLegacyPayoutEvidence, readScopedLegacyPayout, refundPayoutReferenceConflict, lockRefundActivationScope, lockRefundPayoutReference, refundSettlementAdminStillAuthorized, tryRefundActivationScope } from '@/lib/learning-cohort-refund-claims'
 import { cohortRefundBlockedUsers, eligibleWaitingAdmissions, readWaitingEligibility } from '@/lib/learning-waiting-registration'
 import { canActOnCohort, cohortScheduleErrors, eligibleCohortRegistration } from '@/lib/learning-cohort-policy'
 import {
@@ -344,15 +344,41 @@ export async function PATCH(req: NextRequest) {
     let refund: { id: string; dueCents: number; dueBy?: string; currency: string; status: string; enrollmentId?: string; admissionId?: string; paymentIds: string[] } | null = null
     let transfer: { targetCohortId: string; feeCents: number; feeCurrency: string; feePaymentId: string; feeInvoiceNo: string; enrollmentId?: string; admissionId?: string } | null = null
     let deferral: { feeCents: number; feeCurrency: string; feePaymentId: string | null; feeInvoiceNo: string | null; enrollmentId?: string; admissionId?: string } | null = null
-    // Only external payout documentation participates in the new lock
-    // contract; preserve Serializable for every other cohort operation.
+    // External payout documentation keeps its ReadCommitted lock contract.
+    // Creation and every other cohort operation retain Serializable.
     const settleIdentity = input.action === 'settleRefund' && actor.role === 'ADMIN'
       ? await db.learningCohortRefundRequest.findFirst({
         where: { id: input.refundId, cohortId: input.cohortId },
         select: { id: true, programId: true, userId: true, cohortId: true },
       })
       : null
+    // The identity is only a hint for choosing the canonical scope. Validate
+    // the actual target and its eligibility again inside Serializable.
+    let refundIdentity: { programId: string; userId: string } | null = null
+    if (input.action === 'refund') {
+      if (actor.role !== 'ADMIN') throw new CohortError('الاسترداد من صلاحيات الإدارة', 403)
+      const hint = await db.learningCohort.findFirst({ where: { id: input.cohortId }, select: { programId: true } })
+      if (!hint) throw new CohortError('الدفعة غير موجودة', 404)
+      const target = input.admissionId
+        ? await db.learningWaitingRegistration.findFirst({
+            where: { admissionId: input.admissionId, programId: hint.programId }, select: { userId: true, programId: true },
+          })
+        : await db.enrollment.findFirst({
+            where: { id: input.enrollmentId!, programId: hint.programId }, select: { userId: true, programId: true },
+          })
+      if (!target) throw new CohortError(input.admissionId ? 'حجز الانتظار غير مرتبط بهذه الدفعة' : 'التسجيل غير موجود', 404)
+      refundIdentity = { userId: target.userId, programId: target.programId }
+    }
     const updated = await db.$transaction(async tx => {
+      if (input.action === 'refund' && refundIdentity) {
+        // Do not wait on an old Serializable snapshot. Match the D2 scope,
+        // with cohort before enrollment as in launch/switch; lock every
+        // existing enrollment status, including PENDING_PAYMENT.
+        if (!await tryRefundActivationScope(tx, refundIdentity.programId, refundIdentity.userId)) throw new CohortError('تعارض مع تعديل آخر؛ حدّث الصفحة', 409)
+        await tx.$queryRaw`SELECT id FROM "LearningCohort" WHERE id = ${input.cohortId} FOR UPDATE NOWAIT`
+        await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE "userId" = ${refundIdentity.userId} AND "programId" = ${refundIdentity.programId} FOR UPDATE NOWAIT`
+        if (!await refundSettlementAdminStillAuthorized(tx, actor.id)) throw new CohortError('الاسترداد من صلاحيات الإدارة', 403)
+      }
       if (input.action === 'settleRefund' && settleIdentity) {
         await lockRefundActivationScope(tx, settleIdentity.programId, settleIdentity.userId)
         if (input.decision === 'PAID' && input.payoutReference) await lockRefundPayoutReference(tx, input.payoutReference)
@@ -363,6 +389,7 @@ export async function PATCH(req: NextRequest) {
         include: { plan: { include: planInclude }, members: { where: { releasedAt: null }, include: { enrollment: { select: enrollmentSelect } } }, waitingRegistrations:{where:{activatedAt:null,releasedAt:null}} },
       })
       if (!cohort) throw new CohortError('الدفعة غير موجودة', 404)
+      if (input.action === 'refund' && (!refundIdentity || cohort.programId !== refundIdentity.programId)) throw new CohortError('تغير ربط التسجيل؛ حدّث الصفحة', 409)
       // Settlement is independent of operational cohort cancellation or revision changes.
       // Record an externally completed payout; this does not initiate a bank transfer.
       if (input.action === 'settleRefund') {
@@ -820,6 +847,7 @@ export async function PATCH(req: NextRequest) {
             select: { admissionId: true, userId: true, cohortId: true, activatedAt: true, releasedAt: true },
           })
           if (!waitingRecord) throw new CohortError('حجز الانتظار غير مرتبط بهذه الدفعة', 404)
+          if (!refundIdentity || waitingRecord.userId !== refundIdentity.userId) throw new CohortError('تغير ربط التسجيل؛ حدّث الصفحة', 409)
           if (waitingRecord.activatedAt) throw new CohortError(refundAfterStudyError, 409)
           const history = await refundWaitingHistory(waitingRecord.admissionId)
           if (waitingRecord.cohortId !== cohort.id && !history) throw new CohortError('حجز الانتظار غير مرتبط بهذه الدفعة', 404)
@@ -839,6 +867,7 @@ export async function PATCH(req: NextRequest) {
           const enrollmentId = input.enrollmentId!
           const memberEnrollment = await tx.enrollment.findUnique({ where: { id: enrollmentId }, select: { id: true, userId: true, programId: true, status: true, admissionId: true, academicStartedAt: true } })
           if (!memberEnrollment || memberEnrollment.programId !== cohort.programId) throw new CohortError('التسجيل غير موجود', 404)
+          if (!refundIdentity || memberEnrollment.userId !== refundIdentity.userId) throw new CohortError('تغير ربط التسجيل؛ حدّث الصفحة', 409)
           const memberRecord = await tx.learningCohortMember.findFirst({ where: { cohortId: cohort.id, enrollmentId: memberEnrollment.id }, select: { id: true, releasedAt: true } })
           const waitingRecords = await tx.learningWaitingRegistration.findMany({
             where: {
@@ -873,6 +902,11 @@ export async function PATCH(req: NextRequest) {
           }
         }
 
+        // Claim uniqueness alone does not cover a zero request in the
+        // other route/cohort or a new receipt arriving after a pending request.
+        if ((await cohortRefundBlockedUsers(tx, cohort.programId, [targetUserId])).has(targetUserId)) {
+          throw new CohortError('يوجد طلب استرداد سارٍ لهذا الطالب في البرنامج؛ سوِّه أولًا', 409)
+        }
         const paid = verifiedPaidTuitionCents(finance.availablePayments)
         if (paid.ok && paid.paidRows.length === 0 && finance.hasPaidRefundClaims) throw new CohortError('لا توجد مدفوعات جديدة قابلة للاسترداد', 409)
         if (!paid.ok) throw new CohortError(`تعذر تأكيد مبلغ الاسترداد: المدفوعات غير موثّقة (${paid.reason})`, 409)

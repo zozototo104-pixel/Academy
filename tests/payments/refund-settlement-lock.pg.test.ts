@@ -402,3 +402,115 @@ pg('real direct activation waits for pre-cohort creation and respects its new pe
    expect((await raw.enrollment.findUniqueOrThrow({where:{id:scopeEnrollment}})).status).toBe('ACTIVE')
  } finally {if(activation)await activation.catch(()=>{});await cleanupScopeActivation()}
 })
+
+const requestCohortRefund = (kind: 'admission' | 'enrollment' = 'admission') => PATCH(new NextRequest('https://example.invalid/api/learning-cohorts', {
+  method: 'PATCH', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ action: 'refund', cohortId: cohort, revision: 1,
+    ...(kind === 'admission' ? { admissionId: createAdmission } : { enrollmentId: scopeEnrollment }), reason: 'Synthetic cohort refund' }),
+}))
+const rejectCohortRequest = (refundId: string) => PATCH(new NextRequest('https://example.invalid/api/learning-cohorts', {
+  method: 'PATCH', body: JSON.stringify({ action: 'settleRefund', cohortId: cohort, revision: 1, refundId, decision: 'REJECTED', reason: 'Synthetic rejection' }),
+}))
+const rejectPreRequest = (refundId: string) => POST(new NextRequest('https://example.invalid/api/learning-cohorts/pre-cohort-refunds', {
+  method:'POST', body:JSON.stringify({action:'settleRefund',programId:q,refundId,decision:'REJECTED',reason:'Synthetic rejection'}),
+}))
+const createdRequests = () => raw.learningCohortRefundRequest.findMany({where:{programId:q,userId:a,admissionId:createAdmission}})
+async function prepareReleasedWaiting() {
+  await createDraftAdmission()
+  const releasedAt = new Date(Date.now()-1000)
+  await raw.learningWaitingRegistration.create({data:{admissionId:createAdmission,programId:q,userId:a,releasedAt}})
+  await raw.learningCohortWaitingHistory.create({data:{cohortId:cohort,admissionId:createAdmission,releasedAt}})
+}
+async function cleanupCohortCreate(hasEnrollment=false) {
+  await raw.auditLog.deleteMany({where:{entityId:cohort,action:'LEARNING_COHORT_REFUND_REQUESTED',OR:[{details:{contains:createAdmission}},{details:{contains:scopeEnrollment}}]}})
+  await raw.learningWaitingRegistration.deleteMany({where:{admissionId:createAdmission}})
+  if(hasEnrollment)await cleanupScopeActivation()
+  else await cleanupCreateFixture()
+}
+pg('released waiting zero and later paid receipt cannot bypass the pending request across both real creation routes',async()=>{
+  await prepareReleasedWaiting()
+  try {
+    const first=await requestRefund();expect(first.status).toBe(201)
+    const {refund:zero}=await first.json()
+    expect(zero.dueCents).toBe(0)
+    expect((await requestCohortRefund()).status).toBe(409)
+    await raw.payment.create({data:{id:createPayment,userId:a,admissionId:createAdmission,purpose:'TUITION',status:'PAID',amount:100,amountCents:10000,currency:'USD',
+      invoiceNo:createPayment,receiptNo:createPayment+'-receipt',paidAt:new Date(),description:'Synthetic receipt'}})
+    expect((await requestCohortRefund()).status).toBe(409)
+    expect((await createdRequests()).map(row=>row.id)).toEqual([zero.id])
+    expect((await rejectPreRequest(zero.id)).status).toBe(200)
+    const second=await requestCohortRefund();expect(second.status).toBe(200)
+    const {refund}=await second.json();expect(refund.dueCents).toBe(10000)
+    expect((await read(refund.id)).claims.map(row=>row.paymentId)).toEqual([createPayment])
+    expect((await requestRefund()).status).toBe(409)
+    expect((await rejectCohortRequest(refund.id)).status).toBe(200)
+    expect(await raw.learningCohortRefundPaymentClaim.count({where:{paymentId:createPayment}})).toBe(0)
+    expect((await raw.payment.findUniqueOrThrow({where:{id:createPayment}})).status).toBe('PAID')
+    expect((await raw.learningCohort.findUniqueOrThrow({where:{id:cohort}})).revision).toBe(1)
+    expect(await raw.enrollment.count({where:{programId:q,userId:a}})).toBe(0)
+  } finally {await cleanupCohortCreate()}
+})
+pg('both cohort target kinds refuse a competing scope and preserve no new refund',async()=>{
+  await prepareScopeActivation()
+  await raw.learningCohortMember.create({data:{cohortId:cohort,enrollmentId:scopeEnrollment}})
+  await raw.learningWaitingRegistration.create({data:{admissionId:createAdmission,userId:a,programId:q,cohortId:cohort}})
+  try {
+    await rival.$transaction(async tx=>{
+      await lockRefundActivationScope(tx,q,a)
+      expect((await requestCohortRefund('admission')).status).toBe(409)
+      expect((await requestCohortRefund('enrollment')).status).toBe(409)
+      expect(await createdRequests()).toHaveLength(0)
+    },{isolationLevel:'ReadCommitted',timeout:10000})
+    const response=await requestCohortRefund('enrollment');expect(response.status).toBe(200)
+    const {refund}=await response.json()
+    expect(refund.enrollmentId).toBe(scopeEnrollment)
+    expect(refund.paymentIds).toEqual([scopePayment])
+  } finally {await cleanupCohortCreate(true)}
+})
+pg('cohort refund rejects an existing enrollment activated after its old snapshot',async()=>{
+  await prepareScopeActivation()
+  await raw.learningCohortMember.create({data:{cohortId:cohort,enrollmentId:scopeEnrollment}})
+  try {
+    beforeCreateTry=async()=>{
+      expect((await activateCreationScope()).ok).toBe(true)
+      expect((await raw.enrollment.findUniqueOrThrow({where:{id:scopeEnrollment}})).status).toBe('ACTIVE')
+    }
+    expect((await requestCohortRefund('enrollment')).status).toBe(409)
+    expect(beforeCreateTry).toBeUndefined()
+    expect(await createdRequests()).toHaveLength(0)
+    expect((await requestCohortRefund('enrollment')).status).toBe(409)
+  } finally {await cleanupCohortCreate(true)}
+})
+pg('cohort creation blocks real direct activation until a new refund is rejected',async()=>{
+  await prepareScopeActivation()
+  await raw.learningCohortMember.create({data:{cohortId:cohort,enrollmentId:scopeEnrollment}})
+  let activation:ReturnType<typeof activateCreationScope>|undefined
+  try {
+    afterCreateTry=async()=>{
+      activation=activateCreationScope()
+      await rival.$transaction(tx=>waitForAdvisory(tx,1),{timeout:7500})
+    }
+    const response=await requestCohortRefund('enrollment');expect(response.status).toBe(200)
+    expect(activation).toBeDefined();expect((await activation!).ok).toBe(true)
+    expect((await raw.enrollment.findUniqueOrThrow({where:{id:scopeEnrollment}})).status).toBe('PENDING_PAYMENT')
+    const {refund}=await response.json();expect(refund.paymentIds).toEqual([scopePayment])
+    expect((await rejectCohortRequest(refund.id)).status).toBe(200)
+    expect((await activateCreationScope()).ok).toBe(true)
+    expect((await raw.enrollment.findUniqueOrThrow({where:{id:scopeEnrollment}})).status).toBe('ACTIVE')
+  } finally {if(activation)await activation.catch(()=>{});await cleanupCohortCreate(true)}
+})
+
+pg('old cohort snapshot cannot create a second zero refund after real pre-cohort commit',async()=>{
+  await prepareReleasedWaiting()
+  try {
+    beforeCreateTry=async()=>{
+      expect((await requestRefund()).status).toBe(201)
+    }
+    expect((await requestCohortRefund()).status).toBe(409)
+    expect(beforeCreateTry).toBeUndefined()
+    const rows=await createdRequests()
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({cohortId:null,dueCents:0,status:'REQUESTED'})
+    expect((await requestCohortRefund()).status).toBe(409)
+  } finally {await cleanupCohortCreate()}
+})
