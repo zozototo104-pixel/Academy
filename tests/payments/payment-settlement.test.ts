@@ -339,8 +339,18 @@ const db: any = {
     deleteMany: async ({ where }: any) => { grantSettings.delete(where.key); return { count: 1 } },
   },
   $queryRaw: async (strings: any, ...values: any[]) => {
-    const statement = Array.isArray(strings) ? strings.join('?') : String(strings)
+    const statement = Array.isArray(strings) ? strings.join('?') : String(strings?.sql ?? strings)
     rawQueries.push(statement)
+    if (statement.includes('refund-activation-snapshot')) {
+      const params: string[] = strings.values
+      const scoped = statement.includes('r."programId" =')
+      const paymentIds = scoped ? params.slice(0, -2) : params
+      const [program, user] = scoped ? params.slice(-2) : ['', '']
+      return [
+        ...paymentIds.filter(id => cohortPaidRefundPaymentIds.has(id)).map(id => ({ kind: 'PAID', id })),
+        ...(scoped && cohortBlockedRefundKeys.has(`${program}:${user}`) ? [{ kind: 'BLOCKED', id: user }] : []),
+      ]
+    }
     if (statement.includes('FROM "AdmissionApplication"') && statement.includes('NOWAIT') && admissionNowaitBusy > 0) {
       admissionNowaitBusy--
       throw Object.assign(new Error('lock not available'), { code: 'P2010', meta: { code: '55P03' } })
@@ -1508,6 +1518,50 @@ describe('application fee settlement preserves a newer admissions decision', () 
       })
     }
   }
+})
+
+describe('refund financial snapshot at settlement', () => {
+  test('payout between legacy claims and pending reads must not resurrect refunded tuition', async () => {
+    seedAcademicAdmission('UNPAID')
+    const tuition = payments.get('tuition')!
+    tuition.status = 'PAID'
+    tuition.receiptNo = 'SYNTHETIC-PAID-TUITION'
+    const app = admissions.get('admission-1')!
+    app.studyModeChoice = 'AI_SELF_STUDY'
+    const key = 'program-1:student-1'
+    cohortBlockedRefundKeys.add(key)
+    // Simulate the payout committing right after the old paid-claim query.
+    const commitPayout = () => {
+      cohortBlockedRefundKeys.delete(key)
+      cohortPaidRefundPaymentIds.add('tuition')
+    }
+    const client = {
+      ...db,
+      $queryRaw: async (...args: any[]) => {
+        const snapshot = await db.$queryRaw(...args)
+        if (String(args[0]?.sql).includes('refund-activation-snapshot')) commitPayout()
+        return snapshot
+      },
+      learningCohortRefundPaymentClaim: {
+        findMany: async (args: any) => {
+          const prior = await db.learningCohortRefundPaymentClaim.findMany(args)
+          commitPayout()
+          return prior
+        },
+      },
+    }
+    const result = await finalizeAdmissionAfterSettlement(client, app.id, { source: 'PAYMENT', resume: true })
+    expect(result?.finalRegistration).toBe(false)
+    expect(app.status).toBe('AWAITING_TUITION')
+    expect(enrollments.size).toBe(0)
+    expect(tuition.status).toBe('PAID')
+    expect(tuition.receiptNo).toBe('SYNTHETIC-PAID-TUITION')
+    // The replay sees the disbursed claim instead of the pending block;
+    // neither read can reactivate the refunded receipt.
+    expect((await finalizeAdmissionAfterSettlement(db, app.id, { source: 'PAYMENT', resume: true }))?.finalRegistration).toBe(false)
+    expect(enrollments.size).toBe(0)
+
+  })
 })
 
 describe('new academic enrollment lifecycle', () => {

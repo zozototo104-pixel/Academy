@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client'
+import { Prisma } from '@prisma/client'
 
 type RefundClaimClient = Pick<Prisma.TransactionClient, 'learningCohortRefundPaymentClaim'>
 type RefundRequestClient = Pick<Prisma.TransactionClient, 'learningCohortRefundRequest'>
@@ -59,6 +59,42 @@ export async function cohortRefundBlockedUsers(
     select: { userId: true },
   })
   return new Set(rows.map(row => row.userId))
+}
+
+// A settlement needs BOTH facts from the same PostgreSQL statement. A
+// payout committed between separate reads could otherwise hide the pending
+// block without excluding its now-refunded receipt. Paid claims follow the
+// payment ID regardless of request owner; the pending block remains exactly
+// the applicant/program scope. This is a snapshot, not a write-time lock.
+export async function readRefundActivationSnapshot(
+  tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  payments: readonly RefundablePaymentLike[],
+  programId: string | null | undefined,
+  userId: string | null | undefined,
+): Promise<{ refundedIds: Set<string>; refundBlocked: boolean }> {
+  const paymentIds = [...new Set(payments.flatMap(p => p.id ? [p.id] : []))]
+  const paidScope = paymentIds.length
+    ? Prisma.sql`c."paymentId" IN (${Prisma.join(paymentIds)})`
+    : Prisma.sql`FALSE`
+  const pendingScope = programId && userId
+    ? Prisma.sql`r."programId" = ${programId} AND r."userId" = ${userId}`
+    : Prisma.sql`FALSE`
+  if (!paymentIds.length && (!programId || !userId)) return { refundedIds: new Set(), refundBlocked: false }
+  const rows = await tx.$queryRaw<{ kind: 'PAID' | 'BLOCKED'; id: string }[]>(Prisma.sql`
+    /* refund-activation-snapshot */
+    SELECT 'PAID' AS kind, c."paymentId" AS id
+    FROM "LearningCohortRefundPaymentClaim" c
+    JOIN "LearningCohortRefundRequest" r ON r.id = c."refundRequestId"
+    WHERE r.status = 'PAID' AND (${paidScope})
+    UNION ALL
+    SELECT 'BLOCKED' AS kind, r."userId" AS id
+    FROM "LearningCohortRefundRequest" r
+    WHERE r.status IN ('REQUESTED', 'APPROVED') AND (${pendingScope})
+  `)
+  return {
+    refundedIds: new Set(rows.filter(row => row.kind === 'PAID').map(row => row.id)),
+    refundBlocked: rows.some(row => row.kind === 'BLOCKED'),
+  }
 }
 
 type RefundPayoutEvidence = { id: string; cohortId: string | null; programId: string; status: string; dueCents: number; currency: string }

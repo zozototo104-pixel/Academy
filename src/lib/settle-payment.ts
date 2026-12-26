@@ -4,7 +4,7 @@ import { nextCertSerial, nextReceiptNo } from '@/lib/settings'
 import { notify, audit } from '@/lib/notify'
 import { emailCertificateIssued, emailPaymentReceipt, emailFinalRegistration } from '@/lib/mailer'
 import { getAdmissionTuitionPlan, inferTotalTuition, tuitionPaidTotal } from '@/lib/tuition-installments'
-import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
+import { readRefundActivationSnapshot, projectWithoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
 import { grantGeminiLiveCredit } from '@/lib/live-usage-guard'
 import { paymentAmountDollars } from '@/lib/money'
 import { tuitionCollectionRefusal } from '@/lib/tuition-collection'
@@ -340,25 +340,21 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     await readTx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${app.id} FOR UPDATE`
     const ledger = await readExplicitAdmissionLedger(readTx, app.id)
     if (!ledger?.app.enrollment) throw new TuitionCollectionOriginConflict()
-    const [refundedIds, blocked, appeal] = await Promise.all([
-      paidRefundClaimPaymentIds(readTx, ledger.payments),
-      app.programId && linkedUserId ? cohortRefundBlockedUsers(readTx, app.programId, [linkedUserId]) : new Set<string>(),
+    const [refundSnapshot, appeal] = await Promise.all([
+      readRefundActivationSnapshot(readTx, ledger.payments, app.programId, linkedUserId),
       readTx.tuitionInstallmentAppeal.findFirst({
         where: { admissionId: app.id, status: { in: ['PENDING', 'APPROVED'] } },
         orderBy: { createdAt: 'desc' },
       }),
     ])
-    return { ledger, refundedIds, refundBlocked: !!linkedUserId && blocked.has(linkedUserId), appeal }
+    return { ledger, ...refundSnapshot, appeal }
   }) : null
   const linkedLedger = linkedSnapshot?.ledger ?? null
   // Legacy admissions with no FK retain their prior reads and calculation.
   const all: any[] = linkedLedger ? linkedLedger.payments : await tx.payment.findMany({ where: { admissionId: app.id } })
-  const refundedIds = linkedSnapshot ? linkedSnapshot.refundedIds : await paidRefundClaimPaymentIds(tx, all)
+  const { refundedIds, refundBlocked } = linkedSnapshot ?? await readRefundActivationSnapshot(tx, all, app.programId, linkedUserId)
   const hasPaidRefund = refundedIds.size > 0
   const available: any[] = projectWithoutPaidRefundClaims(all, refundedIds)
-  const refundBlocked = linkedSnapshot ? linkedSnapshot.refundBlocked : Boolean(
-    app.programId && linkedUserId && (await cohortRefundBlockedUsers(tx, app.programId, [linkedUserId])).has(linkedUserId)
-  )
   const isSettled = admissionPaymentSettled
   const isTuition = (p: any) => ['TUITION', 'TUITION_INSTALLMENT'].includes(p.purpose)
   const rawTuition = all.filter(isTuition)
