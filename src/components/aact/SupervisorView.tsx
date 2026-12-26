@@ -206,6 +206,8 @@ export function SupervisorView({target}: {target?:SupervisorServiceTarget} = {})
     setMainSection('review')
   }
   const [students, setStudents] = useState<SupervisedStudent[]>([])
+  const [rosterLoadError, setRosterLoadError] = useState(false)
+  const rosterRequestRef = useRef(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [academicState, setAcademicState] = useState<{ admissionId: string; loading: boolean; error: string | null; preview: SupervisorAcademicPreview | null } | null>(null)
   const [academicReload, setAcademicReload] = useState(0)
@@ -257,17 +259,26 @@ export function SupervisorView({target}: {target?:SupervisorServiceTarget} = {})
   const pctLabel = (n: number | null | undefined) => n == null ? '—' : `${Number(n.toFixed(2))}%`
 
   const load = async () => {
+    const requestId = ++rosterRequestRef.current
     setLoading(true)
+    setRosterLoadError(false)
     try {
       const d = await api<{ students: SupervisedStudent[] }>('/api/supervisor/students'+(target?'?'+supervisorTargetQuery(target):''))
+      if (rosterRequestRef.current !== requestId) return
       const list = (d.students || []).filter(s=>!target||(s.id===target.admissionId&&s.userId===target.studentId&&s.programId===target.programId))
       setStudents(list)
       setSelectedId((prev) => prev && list.some((s) => s.id === prev) ? prev : list[0]?.id || null)
     } catch (e: any) {
-      if(target){setStudents([]);setSelectedId(null)}
+      if (rosterRequestRef.current !== requestId) return
+      // A rejected read cannot establish the current assignment. Clear the
+      // private card and distinguish an unavailable roster from a verified empty one.
+      setStudents([])
+      setSelectedId(null)
+      setAcademicState(null)
+      setRosterLoadError(true)
       toast({ title: 'تعذر تحميل طلابك', description: e.message || 'حاول مرة أخرى', variant: 'destructive' })
     } finally {
-      setLoading(false)
+      if (rosterRequestRef.current === requestId) setLoading(false)
     }
   }
 
@@ -559,6 +570,11 @@ export function SupervisorView({target}: {target?:SupervisorServiceTarget} = {})
 
       {loading ? (
         <div className="flex h-60 items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-[#c9a227]" /></div>
+      ) : rosterLoadError ? (
+        <Card className="border-red-200"><CardContent className="space-y-3 p-6 text-center text-sm font-bold text-red-800" role="alert">
+          <p>تعذر التحقق من قائمة طلابك الحالية. أعد المحاولة لتحميل القائمة من السجل الرسمي.</p>
+          <Button variant="outline" onClick={load}>إعادة المحاولة</Button>
+        </CardContent></Card>
       ) : students.length === 0 ? (
         <Card className="border-dashed"><CardContent className="p-8 text-center text-sm font-bold leading-7 text-slate-500">لا يوجد طلاب معيّنون لك بشكل مباشر في طلبات الالتحاق. لمتابعة تكليف دفعة، افتح «عرض دفعاتي بصفة مشرف» أعلاه.</CardContent></Card>
       ) : (
