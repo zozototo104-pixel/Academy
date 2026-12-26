@@ -5,14 +5,16 @@ import {NextRequest} from 'next/server'
 const url=process.env.CAMPUS_INSTALLMENT_LOCK_DB,u=url?new URL(url):null
 if(url&&(u?.protocol!=='postgresql:'||u.hostname!=='127.0.0.1'||u.port!=='55488'||u.pathname!=='/academy_installment_lock'||u.search||u.hash||url!==process.env.DATABASE_URL||url!==process.env.DIRECT_URL))throw Error('Dedicated local fixture database only')
 if(process.env.CAMPUS_INSTALLMENT_LOCK_REQUIRED==='1'&&!url)throw Error('Required local fixture database missing')
-const raw=new PrismaClient({datasources:{db:{url:url||'postgresql://unused@127.0.0.1:1/academy_installment_lock'}}})
+const poolUrl=new URL(url||'postgresql://unused@127.0.0.1:1/academy_installment_lock')
+poolUrl.searchParams.set('connection_limit','2')
+const raw=new PrismaClient({datasources:{db:{url:poolUrl.toString()}}})
 const pgTest=url?test:test.skip
 const tag='install-lock-'+crypto.randomUUID(),a=tag+'-a',b=tag+'-b',p=tag+'-program',q=tag+'-otherprogram',admin=tag+'-admin',installId=tag+'-install',appealId=tag+'-appeal'
 const email=(id:string)=>id+'@example.invalid'
-let actor=a, beforeLock:(()=>Promise<unknown>)|undefined, notifications=0
+let actor=a, beforeLock:(()=>Promise<unknown>)|undefined, transactionBarrier:(()=>Promise<void>)|undefined, notifications=0
 // Execute an actual independent database mutation immediately before the
 // production route starts its transaction and locks the admission row.
-const db=new Proxy(raw,{get(target,key,receiver){if(key==='$transaction')return async(...args:any[])=>{if(beforeLock){const hook=beforeLock;beforeLock=undefined;await hook()}return (target.$transaction as any)(...args)};const v=Reflect.get(target,key,receiver);return typeof v==='function'?v.bind(target):v}})
+const db=new Proxy(raw,{get(target,key,receiver){if(key==='$transaction')return async(...args:any[])=>{if(beforeLock){const hook=beforeLock;beforeLock=undefined;await hook()}if(transactionBarrier)await transactionBarrier();return (target.$transaction as any)(...args)};const v=Reflect.get(target,key,receiver);return typeof v==='function'?v.bind(target):v}})
 mock.module('@/lib/db',()=>({db}))
 mock.module('@/lib/auth',()=>({requireUser:async()=>{const user=await raw.user.findUnique({where:{id:actor}});if(user?.status!=='ACTIVE')throw Error('UNAUTHORIZED');return user}}))
 mock.module('@/lib/notify',()=>({notify:async()=>{notifications++},audit:async()=>{}}))
@@ -40,13 +42,15 @@ beforeAll(async()=>{
 })
 beforeEach(async()=>{
  if(!url)return
- actor=a;beforeLock=undefined;notifications=0
+ actor=a;beforeLock=undefined;transactionBarrier=undefined;notifications=0
  await raw.payment.deleteMany({where:{admissionId:installId,purpose:'TUITION_INSTALLMENT'}})
  await raw.tuitionInstallmentAppeal.deleteMany({where:{admissionId:appealId}})
  for(const id of [installId,appealId]){
-  await raw.admissionApplication.update({where:{id},data:{userId:a,email:email(a),fullName:'QA account A',programId:p,program:'QA program A'}})
+  await raw.admissionApplication.update({where:{id},data:{userId:a,email:email(a),fullName:'QA account A',programId:p,program:'QA program A',status:'SUPERVISOR_ASSIGNED'}})
   await raw.payment.updateMany({where:{admissionId:id},data:{userId:a,payerEmail:email(a),payerName:'QA account A'}})
+  await raw.payment.update({where:{id:id+'-fee'},data:{status:'PAID',receiptNo:id+'-fee-receipt',paidAt:new Date()}})
   await raw.tuitionInstallmentAppeal.updateMany({where:{admissionId:id},data:{userId:a,programId:p}})
+  if(id===installId)await raw.tuitionInstallmentAppeal.update({where:{id:tag+'-approved'},data:{status:'APPROVED',approvedInitialAmount:80}})
  }
 })
 afterAll(async()=>{
@@ -71,3 +75,47 @@ pgTest('rightful new owner can submit its own appeal after stale attempt without
  beforeLock=()=>mutateOwner(appealId);expect((await createAppeal()).status).toBe(409);expect(notifications).toBe(0)
  actor=b;const r=await createAppeal();expect(r.status).toBe(200);expect((await r.json()).appeal).toMatchObject({userId:b,programId:p,requestedInitialAmount:80,status:'PENDING'});expect(await countAppeal()).toBe(1);expect(notifications).toBe(1)
 })
+
+const lockPlanChange=async(data:{status?:string;approvedInitialAmount?:number|null})=>raw.$transaction(async tx=>{
+ await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${installId} FOR UPDATE`
+ await tx.tuitionInstallmentAppeal.update({where:{id:tag+'-approved'},data})
+})
+const awaitingTuition=()=>raw.admissionApplication.update({where:{id:installId},data:{status:'AWAITING_TUITION'}})
+pgTest('approved installment removed after initial read: cannot create invoice',async()=>{
+ beforeLock=()=>lockPlanChange({status:'REJECTED'});expect((await createInstallment()).status).toBe(409);expect(await countInvoice()).toBe(0)
+})
+pgTest('approved first payment changes while admission lock is awaited: stale 80 not invoiced',async()=>{
+ await awaitingTuition();beforeLock=()=>lockPlanChange({approvedInitialAmount:120});expect((await createInstallment(80)).status).toBe(409);expect(await countInvoice()).toBe(0)
+})
+pgTest('approval unchanged but application fee no longer settled: no stale invoice',async()=>{
+ beforeLock=()=>raw.$transaction(async tx=>{await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${installId} FOR UPDATE`;await tx.payment.update({where:{id:installId+'-fee'},data:{status:'UNPAID',receiptNo:null,paidAt:null}})})
+ expect((await createInstallment()).status).toBe(409);expect(await countInvoice()).toBe(0)
+})
+pgTest('current first payment 120 succeeds, smaller old amount is refused',async()=>{
+ await awaitingTuition();await lockPlanChange({approvedInitialAmount:120})
+ expect((await createInstallment(80)).status).toBe(400);expect(await countInvoice()).toBe(0)
+ const r=await createInstallment(120);expect(r.status).toBe(200);expect((await r.json()).payment.amount).toBe(120);expect(await countInvoice()).toBe(1)
+})
+pgTest('a newly settled amount changes the required initial remainder; refreshed exact amount works',async()=>{
+ await awaitingTuition()
+ beforeLock=()=>raw.$transaction(async tx=>{
+  await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${installId} FOR UPDATE`
+  await tx.payment.create({data:payment(installId+'-paid-extra',installId,'TUITION_INSTALLMENT',20,'PAID')})
+ })
+ const stale=await createInstallment(80);expect(stale.status).toBe(409)
+ expect(await raw.payment.count({where:{admissionId:installId,purpose:'TUITION_INSTALLMENT',status:'UNPAID'}})).toBe(0)
+ const fresh=await createInstallment(60);expect(fresh.status).toBe(200);expect((await fresh.json()).payment.amount).toBe(60)
+ expect(await raw.payment.count({where:{admissionId:installId,purpose:'TUITION_INSTALLMENT',status:'UNPAID'}})).toBe(1)
+})
+
+
+pgTest('two concurrent installment submissions use only the two locked transaction connections',async()=>{
+ let entrants=0,release!:()=>void
+ const barrier=new Promise<void>(resolve=>{release=resolve})
+ transactionBarrier=async()=>{if(++entrants===2)release();await barrier}
+ try{
+  const responses=await Promise.all([createInstallment(),createInstallment()])
+  expect(responses.map(r=>r.status).sort()).toEqual([200,409])
+  expect(await countInvoice()).toBe(1)
+ }finally{transactionBarrier=undefined}
+},20000)

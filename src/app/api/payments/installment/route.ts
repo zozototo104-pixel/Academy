@@ -91,10 +91,26 @@ export async function POST(req: NextRequest) {
           if (existingPending) {
             throw new Error(`DUPLICATE_INSTALLMENT:${existingPending.invoiceNo}`)
           }
+          // The original approval is part of the eligibility evidence. Lock
+          // it after the admission, then read the canonical plan using this
+          // transaction, not the global client's earlier snapshot.
+          if (plan.appealId) await tx.$queryRaw`SELECT id FROM "TuitionInstallmentAppeal" WHERE id = ${plan.appealId} FOR UPDATE`
+          const currentPlan = await getAdmissionTuitionPlan(app.id, undefined, tx)
+          if (!currentPlan || !currentPlan.applicationFeePaid ||
+              currentPlan.appealStatus !== 'APPROVED' || currentPlan.appealId !== plan.appealId) {
+            throw new Error('INSTALLMENT_PLAN_CHANGED')
+          }
+          const lockedInitialRemaining =
+            currentPlan.approvedInitialAmount !== null && locked.status === 'AWAITING_TUITION'
+              ? roundMoney(Math.max(0, currentPlan.approvedInitialAmount - currentPlan.paidTuition))
+              : 0
+          if (lockedInitialRemaining > 0 && Math.abs(amount - lockedInitialRemaining) > 0.009) {
+            throw new Error('INSTALLMENT_PLAN_CHANGED')
+          }
           const balance = await readTuitionCollectionBalance(app.id, tx)
-          if (!balance || amount > balance.remaining) throw new Error('TUITION_BALANCE_CHANGED')
+          if (!balance || amount > currentPlan.remainingTuition || amount > balance.remaining) throw new Error('TUITION_BALANCE_CHANGED')
           const installmentInvoiceData = await applyScholarshipToNewInvoiceData(tx, {
-            invoiceNo: await nextInvoiceNo(),
+            invoiceNo: await nextInvoiceNo(tx),
             purpose: 'TUITION_INSTALLMENT',
             description: `دفعة جزئية من الرسوم الدراسية — ${locked.program}`,
             amount,
@@ -122,6 +138,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: `توجد فاتورة دفعة غير مسددة بالفعل (${invoiceNo}). ادفعها أو راجع الإدارة قبل إنشاء دفعة جديدة.` }, { status: 409 })
     }
     if (e?.message === 'INSTALLMENT_ADMISSION_CHANGED') return NextResponse.json({ error: 'تغيّر ارتباط الطلب أو البرنامج أثناء المعالجة. حدّث الصفحة قبل إنشاء القسط.', code: 'INSTALLMENT_ADMISSION_CHANGED' }, { status: 409 })
+    if (e?.message === 'INSTALLMENT_PLAN_CHANGED') return NextResponse.json({ error: 'تغيّرت خطة التقسيط أو الدفعة الأولى أو حالة رسوم التقديم. حدّث الصفحة قبل إنشاء القسط.', code: 'INSTALLMENT_PLAN_CHANGED' }, { status: 409 })
     if (e?.message === 'TUITION_BALANCE_CHANGED') return NextResponse.json({ error: 'تغيّر الرصيد المتبقي أثناء المعالجة. حدّث الصفحة قبل إنشاء القسط.' }, { status: 409 })
     console.error('installment payment POST error:', e)
     return NextResponse.json({ error: 'تعذر إنشاء دفعة جزئية' }, { status: 500 })

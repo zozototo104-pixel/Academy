@@ -332,9 +332,9 @@ function requiredCoverageRatioForSemester(semester: number, semestersCount?: num
   return normalizedSemester <= 1 ? 0.5 : 1
 }
 
-export async function readActiveTuitionInstallmentAppeal(admissionId: string, options: { requireVerifiedRead?: boolean } = {}) {
+export async function readActiveTuitionInstallmentAppeal(admissionId: string, options: { requireVerifiedRead?: boolean; client?: Pick<Prisma.TransactionClient, 'tuitionInstallmentAppeal'> } = {}) {
   try {
-    return await db.tuitionInstallmentAppeal.findFirst({
+    return await (options.client ?? db).tuitionInstallmentAppeal.findFirst({
       where: { admissionId, status: { in: ['PENDING', 'APPROVED'] } },
       orderBy: { createdAt: 'desc' },
     })
@@ -346,9 +346,9 @@ export async function readActiveTuitionInstallmentAppeal(admissionId: string, op
   }
 }
 
-export async function getAdmissionTuitionPlan(admissionId: string, bound?:{scope:CampusBoundScope;email:string}): Promise<TuitionPlanSummary | null> {
+export async function getAdmissionTuitionPlan(admissionId: string, bound?:{scope:CampusBoundScope;email:string}, client: Prisma.TransactionClient = db): Promise<TuitionPlanSummary | null> {
   if(bound&&(!bound.scope.actorId||bound.scope.kind==='public'||!bound.scope.admissionIds.includes(admissionId)))return null
-  const ledger = await readExplicitAdmissionLedger(db, admissionId).catch(error => {
+  const ledger = await readExplicitAdmissionLedger(client, admissionId).catch(error => {
     if (error instanceof TuitionCollectionOriginConflict) throw new CohortFinanceOriginError()
     throw error
   })
@@ -360,7 +360,7 @@ export async function getAdmissionTuitionPlan(admissionId: string, bound?:{scope
     if (app.userId !== bound.scope.actorId ||
         (bound.scope.programId && app.programId !== bound.scope.programId) ||
         (app.enrollment && !bound.scope.enrollmentIds.includes(app.enrollment.id))) return null
-    const owned = await db.admissionApplication.findFirst({
+    const owned = await client.admissionApplication.findFirst({
       where: { id: admissionId, userId: bound.scope.actorId, email: bound.email,
         ...(bound.scope.programId ? { programId: bound.scope.programId } : {}) },
       select: { id: true },
@@ -368,14 +368,14 @@ export async function getAdmissionTuitionPlan(admissionId: string, bound?:{scope
     if (!owned) return null
     const boundPayments = campusBoundPaymentOwnerWhere(bound.scope,
       { id: bound.scope.actorId!, email: bound.email, role: bound.scope.role }, bound.scope.programId)
-    const outside = payments.length ? await db.payment.count({
+    const outside = payments.length ? await client.payment.count({
       where: { id: { in: payments.map(payment => payment.id) }, NOT: boundPayments },
     }) : 0
     if (outside) return null
   }
   const [appeal, availablePayments] = await Promise.all([
-    readActiveTuitionInstallmentAppeal(app.id),
-    withoutPaidRefundClaims(db, payments),
+    readActiveTuitionInstallmentAppeal(app.id, { client, requireVerifiedRead: client !== db }),
+    withoutPaidRefundClaims(client, payments),
   ])
   const totalTuition = inferTotalTuition(payments, Number(app.programRef?.price || 0))
   const paidTuition = app.enrollment && app.scholarshipFull ? totalTuition : tuitionPaidTotal(availablePayments)

@@ -109,7 +109,7 @@ mock.module('@/lib/settings', () => ({
   ...realSettings,
   getSettings: async () => ({}),
   getSettingNum: async () => 50,
-  nextInvoiceNo: async () => 'INV-NEW',
+  nextInvoiceNo: async (client?:unknown) => {calls.push(client===db?'invoice.allocator:transaction':'invoice.allocator:global');return 'INV-NEW'},
 }))
 
 const realPaymentWaivers = await import('../../src/lib/payment-waivers')
@@ -320,6 +320,8 @@ describe('payments C1 safety', () => {
       headers: { 'content-type': 'application/json' },
     }))
     expect(ok.status).toBe(200)
+    expect(calls).toContain('invoice.allocator:transaction')
+    expect(calls).not.toContain('invoice.allocator:global')
     expect(calls).toContain('payment.create:TUITION_INSTALLMENT')
   })
 

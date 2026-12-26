@@ -43,11 +43,11 @@ jobs:
         run: |
           bunx prisma generate
           bunx prisma migrate deploy
-      - name: Require eight real PostgreSQL ownership and programme lock cases
+      - name: Require fourteen real PostgreSQL ownership, programme and plan lock cases
         shell: bash
         run: |
           set -euo pipefail
           bun test --isolate --timeout 60000 tests/learning/installment-owner-lock.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/installment-owner-lock.txt"
-          grep -Eq '^[[:space:]]*8 pass[[:space:]]*$' "$RUNNER_TEMP/installment-owner-lock.txt"
+          grep -Eq '^[[:space:]]*14 pass[[:space:]]*$' "$RUNNER_TEMP/installment-owner-lock.txt"
           grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/installment-owner-lock.txt"
           if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/installment-owner-lock.txt"; then exit 1; fi
