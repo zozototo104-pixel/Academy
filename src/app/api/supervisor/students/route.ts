@@ -460,6 +460,26 @@ async function buildAcademicPreview(admission: { id: string; userId: string | nu
   }
 }
 
+// Select only admission identities before fetching sensitive student cards.
+// The latest official assignment for each exact account/program wins;
+// filtering by supervisor first must never resurrect an older assignment.
+async function currentSupervisorAdmissionIds(supervisorId:string) {
+  const assigned=await db.admissionApplication.findMany({
+    where:{supervisorId},select:{id:true,userId:true,programId:true},
+  })
+  const pairs=assigned.flatMap(row=>row.userId&&row.programId
+    ?[{userId:row.userId,programId:row.programId}]:[])
+  const latest=pairs.length?await db.admissionApplication.findMany({
+    where:{OR:pairs},distinct:['userId','programId'],
+    orderBy:[{supervisorAt:{sort:'desc',nulls:'last'}},{createdAt:'desc'},{id:'desc'}],
+    select:{id:true,supervisorId:true},
+  }):[]
+  // Direct, unlinked application assignments have no other student/program
+  // record to inherit. Preserve those cards' existing direct ownership.
+  return [...assigned.filter(row=>!row.userId||!row.programId).map(row=>row.id),
+    ...latest.filter(row=>row.supervisorId===supervisorId).map(row=>row.id)].sort()
+}
+
 export async function GET(req: NextRequest) {
   try {
     const user = await requireUser()
@@ -469,8 +489,18 @@ export async function GET(req: NextRequest) {
     const scope = supervisorTargetFromParams(req.nextUrl.searchParams)
     const target = scope.target
     if (scope.requested && (!target || !await verifySupervisorServiceTarget(user,target))) return NextResponse.json({ error: 'الطالب والبرنامج غير متاحين ضمن نطاق إشرافك الحالي' }, { status: 403 })
+    const currentIds=user.role==='SUPERVISOR'&&!target?await currentSupervisorAdmissionIds(user.id):null
+    const currentActor=async()=>{
+      const fresh=await requireUser().catch(()=>null)
+      return !!fresh&&fresh.id===user.id&&fresh.role===user.role
+    }
+    const stillCurrent=async()=>await currentActor()&&
+      (target?await verifySupervisorServiceTarget(user,target):!currentIds||
+        JSON.stringify(await currentSupervisorAdmissionIds(user.id))===JSON.stringify(currentIds))
+    const changed=()=>NextResponse.json({error:'تغيّر نطاق الإشراف؛ أعد المحاولة',code:'SUPERVISOR_SCOPE_CHANGED'},{status:target?403:503})
     const admissionId = target ? (req.nextUrl.searchParams.get('view') === 'preview' ? target.admissionId : undefined) : req?.nextUrl.searchParams.get('admissionId')?.trim()
     if (admissionId) {
+      if(currentIds&&!currentIds.includes(admissionId))return NextResponse.json({error:'بطاقة الطالب غير موجودة ضمن نطاق إشرافك'},{status:404})
       const admission = await db.admissionApplication.findFirst({
         where: {
           id: admissionId, userId: { not: null }, programId: { not: null },
@@ -480,11 +510,11 @@ export async function GET(req: NextRequest) {
       })
       if (!admission) return NextResponse.json({ error: 'بطاقة الطالب غير موجودة ضمن نطاق إشرافك' }, { status: 404 })
       const preview = await buildAcademicPreview(admission)
-      if(target && !await verifySupervisorServiceTarget(user,target)) return NextResponse.json({error:'تغيّر نطاق الإشراف'}, {status:403})
+      if(!await stillCurrent())return changed()
       return NextResponse.json({ preview })
     }
     const apps = await db.admissionApplication.findMany({
-      where: target ? { id: target.admissionId, userId: target.studentId, programId: target.programId, supervisorId: user.id } : user.role === 'ADMIN' ? { userId: { not: null } } : { supervisorId: user.id },
+      where: target ? { id: target.admissionId, userId: target.studentId, programId: target.programId, supervisorId: user.id } : user.role === 'ADMIN' ? { userId: { not: null } } : { supervisorId: user.id, id:{in:currentIds??[]} },
       orderBy: [{ supervisorAt: 'desc' }, { createdAt: 'desc' }],
       take: 80,
       include: {
@@ -493,7 +523,7 @@ export async function GET(req: NextRequest) {
       },
     })
     const students = await Promise.all(apps.map(buildStudentCard))
-    if(target && !await verifySupervisorServiceTarget(user,target)) return NextResponse.json({error:'تغيّر نطاق الإشراف'}, {status:403})
+    if(!await stillCurrent())return changed()
     return NextResponse.json({ students })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })

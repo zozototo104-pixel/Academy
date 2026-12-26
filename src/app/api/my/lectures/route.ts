@@ -27,11 +27,18 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'المحاضرات غير متاحة لبرامجك حاليًا' }, { headers: privateHeaders, status: 404 })
     }
 
-    const sessions = await db.lectureSession.findMany({
-      where: { series: studentLectureAudience(user.id, programIds) },
+    const readSessions = (eligible:string[]) => db.lectureSession.findMany({
+      where: { series: studentLectureAudience(user.id, eligible) },
       include: studentSessionInclude(user.id),
-      orderBy: { startsAt: 'asc' },
+      orderBy: [{ startsAt: 'asc' },{id:'asc'}],
     })
+    const sessions=await readSessions(programIds)
+    const currentIds=(await getActiveLectureProgramIds(user.id)).filter(id=>!programId||id===programId)
+    const stale=()=>NextResponse.json({error:'تغيّر تسجيلك أو موعد المحاضرة؛ أعد المحاولة',code:'LECTURE_SCOPE_CHANGED'},{status:503,headers:privateHeaders})
+    if(JSON.stringify([...programIds].sort())!==JSON.stringify([...currentIds].sort()))return stale()
+    const fresh=await readSessions(currentIds)
+    const current=await requireUser().catch(()=>null)
+    if(!current||current.id!==user.id||current.role!==user.role||JSON.stringify(fresh)!==JSON.stringify(sessions))return stale()
     const now = new Date()
     return NextResponse.json({ sessions: sessions.map((s) => ({ ...toPublicSession(s, now), myAttendance: studentAttendanceStatus(s.attendances[0]) })) }, { headers: privateHeaders })
   } catch (e: any) {

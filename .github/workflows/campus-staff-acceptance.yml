@@ -1,0 +1,61 @@
+name: Campus staff and lecturer isolated PostgreSQL acceptance
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  campus-staff-acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: staff_test
+          POSTGRES_PASSWORD: staff_fixture_only
+          POSTGRES_DB: academy_campus_staff
+        ports:
+          - 55493:5432
+        options: >-
+          --health-cmd "pg_isready -U staff_test -d academy_campus_staff"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CAMPUS_STAFF_ACCEPTANCE_REQUIRED: "1"
+      LECTURES_ENABLED: "true"
+      CAMPUS_STAFF_ACCEPTANCE_DB: postgresql://staff_test:staff_fixture_only@127.0.0.1:55493/academy_campus_staff
+      DATABASE_URL: postgresql://staff_test:staff_fixture_only@127.0.0.1:55493/academy_campus_staff
+      DIRECT_URL: postgresql://staff_test:staff_fixture_only@127.0.0.1:55493/academy_campus_staff
+      AACT_ALLOW_LOCAL_UPLOADS: "true"
+      AACT_FILE_SIGNING_SECRET: staff-fixture-only
+      AACT_UPLOAD_TOKEN_SECRET: staff-fixture-only
+      CRON_SECRET: staff-fixture-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - name: Prepare the disposable staff fixture database only
+        run: |
+          bunx prisma generate
+          bunx prisma migrate deploy
+      - name: Require eight isolated PostgreSQL staff assignment and official schedule cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --isolate --timeout 60000 tests/campus/staff-official-schedule.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/staff-acceptance.txt"
+          grep -Eq '^[[:space:]]*8 pass[[:space:]]*$' "$RUNNER_TEMP/staff-acceptance.txt"
+          grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/staff-acceptance.txt"
+          if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/staff-acceptance.txt"; then exit 1; fi

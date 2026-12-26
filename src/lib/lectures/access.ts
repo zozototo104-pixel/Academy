@@ -31,6 +31,7 @@ export async function canStudentAccessProgram(userId: string, programId: string,
 // projection needs. Meeting credentials stay on the session row itself and
 // are selected explicitly by the join endpoint only.
 export const LECTURE_SESSION_INCLUDE = {
+  lecturer: { select: { name: true } },
   series: {
     select: {
       programId: true,
