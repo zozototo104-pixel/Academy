@@ -436,12 +436,12 @@ createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace pr
   }finally{rmSync(dir,{recursive:true,force:true})}
 })
 
-test('isolated flexible learning workspaces: pre-cohort financial changes invalidate open and pending summaries without discarding cohort drafts',async({page})=>{
+test('isolated flexible learning workspaces: pre-cohort financial changes reconcile roster and invalidate summaries without discarding unrelated drafts',async({page})=>{
   const dir=mkdtempSync(join(process.cwd(),'.cohort-summary-invalidation-'))
   const origin='http://cohort-summary-invalidation.test'
   let mode:'invalid'|'lost'|'saved'='invalid',blocked=false,delaySummary=false
   let cohortReads=0,panelReads=0,summaryReads=0,writes=0,patches=0
-  let releaseSummary:()=>void=()=>{}
+  let releaseSummary:()=>void=()=>{},releaseWrite:()=>void=()=>{}
   try {
     const entry=join(dir,'fixture.tsx'),output=join(dir,'fixture.js')
     writeFileSync(entry,`import {createRoot} from 'react-dom/client'
@@ -467,7 +467,7 @@ createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace pr
           writes++
           if(mode==='invalid')return route.fulfill({status:400,json:{error:'رفض مؤكد'}})
           blocked=true
-          if(mode==='lost')return route.abort('failed')
+          if(mode==='lost'){await new Promise<void>(r=>{releaseWrite=r});return route.abort('failed')}
           return route.fulfill({status:201,json:{refund:{dueCents:0,currency:'USD'}}})
         }
         panelReads++
@@ -476,16 +476,18 @@ createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace pr
       if(u.pathname==='/api/learning-cohorts'){
         if(route.request().method()==='PATCH'){patches++;return route.fulfill({status:500,json:{error:'unexpected write'}})}
         cohortReads++
-        return route.fulfill({json:{cohorts:[{id:'c',title:'دفعة QA',revision:4,planRevision:1,status:'COLLECTING',startPolicy:'MANUAL',minimumStudents:null,maximumStudents:null,plannedStartAt:null,scheduledStartAt:null,activatedAt:null,stalePlan:false,eligibleCount:0,members:[],waiting:[{admissionId:'a',name:'طالب الدفعة',eligible:true,canRequestRefund:true}]}]}})
+        return route.fulfill({json:{cohorts:[{id:'c',title:'دفعة QA',revision:4,planRevision:1,status:'COLLECTING',startPolicy:'MANUAL',minimumStudents:null,maximumStudents:null,plannedStartAt:null,scheduledStartAt:null,activatedAt:null,stalePlan:false,eligibleCount:0,members:[],waiting:[{admissionId:'a',name:'طالب الدفعة',eligible:!blocked,canRequestRefund:!blocked}]},{id:'other',title:'دفعة أخرى',revision:4,planRevision:1,status:'COLLECTING',startPolicy:'MANUAL',minimumStudents:null,maximumStudents:null,plannedStartAt:null,scheduledStartAt:null,activatedAt:null,stalePlan:false,eligibleCount:0,members:[],waiting:[{admissionId:'b',name:'طالب آخر',eligible:true,canRequestRefund:true}]}]}})
       }
       return route.abort()
     })
     await page.goto(origin)
-    const show=page.getByRole('button',{name:'عرض الحالة المالية',exact:true})
-    const hide=page.getByRole('button',{name:'إخفاء الحالة المالية',exact:true})
+    const cohort=page.locator('article').filter({has:page.getByRole('heading',{name:'دفعة QA',exact:true})})
+    const other=page.locator('article').filter({has:page.getByRole('heading',{name:'دفعة أخرى',exact:true})})
+    const show=cohort.getByRole('button',{name:'عرض الحالة المالية',exact:true})
+    const hide=cohort.getByRole('button',{name:'إخفاء الحالة المالية',exact:true})
     await show.click();await expect(page.getByText('مؤهل ماليًا',{exact:true})).toBeVisible()
-    await page.getByRole('button',{name:'طلب استرداد',exact:true}).click()
-    const draft=page.getByLabel('السبب (إلزامي)')
+    await other.getByRole('button',{name:'طلب استرداد',exact:true}).click()
+    const draft=other.getByLabel('السبب (إلزامي)')
     await draft.fill('مسودة الدفعة لا تُمس')
     const candidate=page.getByLabel('طالب انتظار قبل الدفعة')
     const reason=page.getByPlaceholder('سبب طلب الاسترداد قبل الدفعة')
@@ -493,12 +495,18 @@ createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace pr
     await candidate.selectOption('outside');await reason.fill('سبب اللوحة')
     await submit.click();await expect(page.getByRole('alert')).toHaveText('رفض مؤكد')
     await expect(hide).toBeVisible();await expect(draft).toHaveValue('مسودة الدفعة لا تُمس')
-    expect(summaryReads).toBe(1);expect(panelReads).toBe(1)
+    expect(summaryReads).toBe(1);expect(panelReads).toBe(1);expect(cohortReads).toBe(1)
     await hide.click();delaySummary=true;await show.click()
     await expect.poll(()=>summaryReads).toBe(2)
     mode='lost';await submit.click()
+    await expect.poll(()=>writes).toBe(2)
+    await expect(other.getByRole('button',{name:'تأكيد تسجيل طلب الاسترداد',exact:true})).toBeDisabled()
+    await expect(draft).toHaveValue('مسودة الدفعة لا تُمس')
+    expect(patches).toBe(0);releaseWrite()
     await expect(page.getByRole('alert')).toContainText('تعذر تأكيد نتيجة العملية')
     await expect(show).toBeVisible();await expect(draft).toHaveValue('مسودة الدفعة لا تُمس')
+    await expect(cohort.getByText(/منتظرون مؤهلون حاليًا: 0 من 1/)).toBeVisible()
+    await expect(cohort.getByRole('button',{name:'طلب استرداد',exact:true})).toHaveCount(0)
     const oldRead=page.waitForResponse(response=>response.url().includes('/api/learning-cohorts/finance?'))
     releaseSummary();await oldRead
     await expect.poll(()=>panelReads).toBe(2)
@@ -508,6 +516,6 @@ createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace pr
     mode='saved';await submit.click()
     await expect(page.getByText(/تم تسجيل طلب استرداد ما قبل الدفعة/)).toBeVisible()
     await expect(show).toBeVisible();await expect(draft).toHaveValue('مسودة الدفعة لا تُمس')
-    expect(patches).toBe(0);expect(cohortReads).toBe(1);expect(summaryReads).toBe(3);expect(writes).toBe(3)
-  }finally{releaseSummary();rmSync(dir,{recursive:true,force:true})}
+    expect(patches).toBe(0);expect(cohortReads).toBe(3);expect(summaryReads).toBe(3);expect(writes).toBe(3)
+  }finally{releaseWrite();releaseSummary();rmSync(dir,{recursive:true,force:true})}
 })

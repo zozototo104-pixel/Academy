@@ -155,12 +155,13 @@ function RefundSettlement({request,busy,act}:{request:RefundRequestRow;busy:bool
   </div>
 }
 
-export function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,admin,planApproved,candidates,waitingCandidates,deferred,busy,save,launch,onHistoryPage,financeSummaryEpoch=0}: {
+export function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,admin,planApproved,candidates,waitingCandidates,deferred,busy,save,launch,onHistoryPage,financeSummaryEpoch=0,preserveFinanceSummary=false}: {
   programId:string;cohort:Cohort;otherMemberCohorts:Array<{id:string;title:string}>;otherWaitingCohorts:Array<{id:string;title:string}>;admin:boolean;planApproved:boolean;candidates:Candidate[];waitingCandidates:WaitingCandidate[];deferred:boolean;busy:boolean
   launch:(curriculumVersionId?:string)=>Promise<boolean>
   save:(body:Record<string,unknown>,pages?:HistorySelection)=>Promise<boolean>
   onHistoryPage?:(pages:HistorySelection)=>Promise<void>
   financeSummaryEpoch?:number
+  preserveFinanceSummary?:boolean
 }) {
   const [student,setStudent]=useState('')
   const [waiting,setWaiting]=useState('')
@@ -278,7 +279,7 @@ export function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCo
       {cohort.members.map(m=><div key={m.enrollmentId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-2">
         <span className="min-w-0 break-words text-xs">{m.name} · {m.eligible?'مؤهل':'غير مؤهل حاليًا'}</span>
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          {!busy&&<CohortFinanceStatus key={financeSummaryEpoch} cohortId={cohort.id} enrollmentId={m.enrollmentId}/>}
+          {(!busy||preserveFinanceSummary)&&<CohortFinanceStatus disabled={busy} key={financeSummaryEpoch} cohortId={cohort.id} enrollmentId={m.enrollmentId}/>}
           {admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('remove',{enrollmentId:m.enrollmentId})}>إزالة من الدفعة</Button>}
           {preLaunch&&collecting&&otherMemberCohorts.length>0&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'transfer',enrollmentId:m.enrollmentId,label:m.name});setTransferTargetId(otherMemberCohorts[0]?.id??'');setFinanceReason('')}}>نقل دفعة (30$)</Button>}
           {preLaunch&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'defer',enrollmentId:m.enrollmentId,label:m.name});setFinanceReason('')}}>تأجيل</Button>}
@@ -289,7 +290,7 @@ export function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCo
     {cohort.waiting.map(w=><div key={w.admissionId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 p-2 text-xs">
       <span className="min-w-0 break-words">{w.name} — {w.eligible?'انتظار بدء الدراسة':'غير مؤهل حاليًا'}</span>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        {!busy&&<CohortFinanceStatus key={financeSummaryEpoch} cohortId={cohort.id} admissionId={w.admissionId}/>}
+        {(!busy||preserveFinanceSummary)&&<CohortFinanceStatus disabled={busy} key={financeSummaryEpoch} cohortId={cohort.id} admissionId={w.admissionId}/>}
         {admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('removeWaiting',{admissionId:w.admissionId})}>إزالة من الدفعة</Button>}
         {preLaunch&&collecting&&otherWaitingCohorts.length>0&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'transfer',admissionId:w.admissionId,label:w.name});setTransferTargetId(otherWaitingCohorts[0]?.id??'');setFinanceReason('')}}>نقل دفعة (30$)</Button>}
         {preLaunch&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'defer',admissionId:w.admissionId,label:w.name});setFinanceReason('')}}>تأجيل</Button>}
@@ -401,11 +402,24 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
   const [financeSummaryEpoch,setFinanceSummaryEpoch]=useState(0)
   const invalidateFinanceSummaries=useCallback(()=>setFinanceSummaryEpoch(n=>n+1),[])
   const readSequence=useRef(0)
+  // One local lease spans a write and its official readbacks. The server
+  // remains the authority for concurrent users and tabs.
+  const operation=useRef<'parent'|'panel'|null>(null)
+  const [operationOwner,setOperationOwner]=useState<'parent'|'panel'|null>(null)
+  const beginOperation=useCallback((owner:'parent'|'panel')=>{
+    if(operation.current!==null)return false
+    operation.current=owner;setOperationOwner(owner);return true
+  },[])
+  const finishOperation=useCallback((owner:'parent'|'panel')=>{
+    if(operation.current===owner){operation.current=null;setOperationOwner(null)}
+  },[])
+  const panelControls=useRef<{refresh:()=>Promise<void>;revoke:()=>void;invalidate:()=>void}|null>(null)
+  const registerPanelControls=useCallback((controls:{refresh:()=>Promise<void>;revoke:()=>void;invalidate:()=>void}|null)=>{panelControls.current=controls},[])
   const invalidateRead=useCallback(()=>{readSequence.current++},[])
   const clearAccess=useCallback(()=>{
-    setReadValid(false);setFreshCohortId(null);setData({cohorts:[]});setNotice('');setSearch('');setTitle('')
+    setReadValid(false);setFreshCohortId(null);setData({cohorts:[]});setNotice('');setSearch('');setTitle('');panelControls.current?.revoke()
   },[])
-  const load=useCallback(async(q='',preserveError='',keepMounted=false,pages?:HistorySelection,afterMutation=false)=>{
+  const load=useCallback(async(q='',preserveError='',keepMounted=false,pages?:HistorySelection,afterMutation=false,restorePages:HistorySelection[]=[])=>{
     const seq=++readSequence.current
     if(!keepMounted)setLoading(true)
     setReadValid(false)
@@ -422,23 +436,36 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
         }
         return result
       }
-      let result=await read(pages)
+      const clamp=(page:HistoryPage)=>Math.min(page.page,Math.max(1,Math.ceil(page.total/page.pageSize)))
+      const readHistory=async(selection:HistorySelection)=>{
+        let snapshot=await read(selection)
+        const row=snapshot.cohorts[0]
+        const next={cohortId:selection.cohortId,refundPage:clamp(row.refundHistory!),waitingPage:clamp(row.waitingHistoryPage!)}
+        if(seq===readSequence.current&&(next.refundPage!==selection.refundPage||next.waitingPage!==selection.waitingPage))snapshot=await read(next)
+        return snapshot
+      }
+      let result=pages?await readHistory(pages):await read()
       if(seq!==readSequence.current)return
       if(pages){
-        const row=result.cohorts[0]
-        const clamp=(page:HistoryPage)=>Math.min(page.page,Math.max(1,Math.ceil(page.total/page.pageSize)))
-        const next={cohortId:pages.cohortId,refundPage:clamp(row.refundHistory!),waitingPage:clamp(row.waitingHistoryPage!)}
-        if(next.refundPage!==pages.refundPage||next.waitingPage!==pages.waitingPage)result=await read(next)
-        if(seq!==readSequence.current)return
         const fresh=result.cohorts[0]
         setData(previous=>({...previous,...result,cohorts:previous.cohorts.map(c=>c.id===fresh.id?fresh:c)}))
         // A scoped read after a financial write cannot refresh all other cohorts.
         if(afterMutation)setFreshCohortId(fresh.id)
       }else{
+        // Do not commit page-one rows before restoring every currently open
+        // history page. A failed read leaves the old cards disabled.
+        for(const selection of restorePages){
+          if(!result.cohorts.some(c=>c.id===selection.cohortId))continue
+          const snapshot=await readHistory(selection)
+          if(seq!==readSequence.current)return
+          const fresh=snapshot.cohorts[0]
+          result={...result,cohorts:result.cohorts.map(c=>c.id===fresh.id?fresh:c)}
+        }
         setData(result);setFreshCohortId(null)
       }
       setReadValid(true)
       setError(preserveError)
+      return true
     }catch(e){
       if(seq!==readSequence.current)return
       const status=(e as {status?:number}|null)?.status
@@ -451,8 +478,20 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
     const timer=window.setTimeout(()=>{void load()},0)
     return ()=>{window.clearTimeout(timer);invalidateRead()}
   },[load,invalidateRead])
+  const currentHistoryPages=()=>data.cohorts.map(c=>({cohortId:c.id,refundPage:c.refundHistory?.page??1,waitingPage:c.waitingHistoryPage?.page??1})).filter(p=>p.refundPage>1||p.waitingPage>1)
+  const reconcilePreCohortFinance=async()=>{await load(search,'',true,undefined,false,currentHistoryPages())}
+  const invalidatePreCohortFinance=()=>{invalidateRead();invalidateFinanceSummaries();setReadValid(false)}
+  const revokePreCohortFinance=()=>{invalidateRead();clearAccess();setError('تعذر التحقق من صلاحية قراءة الدفعات.');setLoading(false)}
+  const panelOperating=operationOwner==='panel'
+  const workspaceOperating=operationOwner!==null
+  const beginPanelOperation=()=>!busy&&!loading&&beginOperation('panel')
+  const endPanelOperation=()=>finishOperation('panel')
+  async function refreshWorkspace(q=search){
+    if(busy||loading||!beginOperation('parent'))return
+    try{await (readValid?load(q):load(q,'',true,undefined,false,currentHistoryPages()))}finally{finishOperation('parent')}
+  }
   async function mutate(method:'POST'|'PATCH',body:Record<string,unknown>,pages?:HistorySelection){
-    if(busy||loading||!readValid||(freshCohortId!==null&&freshCohortId!==body.cohortId))return false
+    if(busy||loading||!readValid||(freshCohortId!==null&&freshCohortId!==body.cohortId)||!beginOperation('parent'))return false
     const financial=method==='PATCH'&&['refund','settleRefund','transfer','defer'].includes(String(body.action))
     setBusy(true);setError('');setNotice('')
     try{
@@ -477,7 +516,9 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
       }
       const selected=pages&&body.action==='refund'?{...pages,refundPage:1}:pages
       const scoped=selected&&(selected.refundPage>1||selected.waitingPage>1)?selected:undefined
-      await load(search,'',financial,scoped,!!scoped)
+      if(financial)panelControls.current?.invalidate()
+      const refreshed=await load(search,'',financial,scoped,!!scoped)
+      if(financial&&refreshed)await panelControls.current?.refresh()
       return true
     }catch(e){
       const status=(e as {status?:number}|null)?.status
@@ -487,33 +528,36 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
         // a request removed or changed since the last read may be a 404/409.
         const scoped=pages&&(pages.refundPage>1||pages.waitingPage>1)?pages:undefined
         const knownRejection=status===400||status===404||status===409
-        await load(search,knownRejection?message(e):'تعذر تأكيد نتيجة العملية؛ راجع السجل قبل إعادة المحاولة. '+message(e),true,scoped,!!scoped)
+        if(status!==400)panelControls.current?.invalidate()
+        const refreshed=await load(search,knownRejection?message(e):'تعذر تأكيد نتيجة العملية؛ راجع السجل قبل إعادة المحاولة. '+message(e),true,scoped,!!scoped)
+        if(status!==400&&refreshed)await panelControls.current?.refresh()
       }
       else setError(message(e))
       return false
     }
-    finally{setBusy(false)}
+    finally{setBusy(false);finishOperation('parent')}
   }
   async function launch(cohort:Cohort,curriculumVersionId?:string){
-    if(busy||loading||!readValid||(freshCohortId!==null&&freshCohortId!==cohort.id))return false
+    if(busy||loading||!readValid||(freshCohortId!==null&&freshCohortId!==cohort.id)||!beginOperation('parent'))return false
     setBusy(true);setError('');setNotice('')
     try{
       const result=await api<{count:number}>('/api/learning-cohorts/launch',{method:'POST',body:JSON.stringify({cohortId:cohort.id,revision:cohort.revision,curriculumVersionId})})
-      setNotice('تم بدء الدراسة في الدفعة: '+result.count+' تسجيل.');await load(search);return true
+      setNotice('تم بدء الدراسة في الدفعة: '+result.count+' تسجيل.');panelControls.current?.invalidate();if(await load(search))await panelControls.current?.refresh();return true
     }catch(e){setError(message(e));return false}
-    finally{setBusy(false)}
+    finally{setBusy(false);finishOperation('parent')}
   }
   return <Card><CardContent className="min-w-0 space-y-4 p-4">
-    <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="font-black">الدفعات الدراسية للبرنامج</h3><p className="text-xs leading-6 text-slate-600">تجميع الطلاب واعتماد المواعيد. الدفعة التنظيمية لا تفعّل أو توقف دراسة أي طالب؛ أما التسجيلات المؤجلة فتبدأ بإطلاق منفصل من الإدارة.</p></div><Button type="button" variant="outline" disabled={busy||loading} onClick={()=>load(search)}>تحديث الدفعات</Button></div>
+    <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="font-black">الدفعات الدراسية للبرنامج</h3><p className="text-xs leading-6 text-slate-600">تجميع الطلاب واعتماد المواعيد. الدفعة التنظيمية لا تفعّل أو توقف دراسة أي طالب؛ أما التسجيلات المؤجلة فتبدأ بإطلاق منفصل من الإدارة.</p></div><Button type="button" variant="outline" disabled={busy||loading||workspaceOperating} onClick={()=>refreshWorkspace()}>تحديث الدفعات</Button></div>
     {error&&<p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
+    {!readValid&&!loading&&data.cohorts.length>0&&<p className="text-xs text-amber-800">حالة الأهلية المعروضة تحتاج إلى تحديث؛ الإجراءات متوقفة حتى تأكيد السجل.</p>}
     {freshCohortId!==null&&<p className="text-xs text-slate-600">حدّث الدفعات قبل إجراء عملية على دفعة أخرى أو إنشاء دفعة.</p>}
     {notice&&<p role="status" className="text-xs text-emerald-800">{notice}</p>}
     {!planApproved&&<p className="text-xs text-amber-800">اعتماد الخطة التنظيمية مطلوب لإنشاء دفعات جديدة.</p>}
-    {admin&&planApproved&&<form className="flex flex-wrap items-end gap-2" onSubmit={async e=>{e.preventDefault();if(title.trim()&&await mutate('POST',{programId,title:title.trim()}))setTitle('')}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">اسم الدفعة<Input required maxLength={160} placeholder="مثال: دفعة يناير" value={title} onChange={e=>setTitle(e.target.value)} disabled={busy||loading}/></label><Button type="submit" disabled={busy||loading||!readValid||freshCohortId!==null||!title.trim()}>إنشاء دفعة</Button></form>}
-    {admin&&<form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();void load(search)}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">بحث عن تسجيل مؤهل<Input value={search} onChange={e=>setSearch(e.target.value)} maxLength={100} placeholder="اسم الطالب" disabled={busy||loading}/></label><Button type="submit" variant="outline" disabled={busy||loading}>بحث</Button></form>}
+    {admin&&planApproved&&<form className="flex flex-wrap items-end gap-2" onSubmit={async e=>{e.preventDefault();if(title.trim()&&await mutate('POST',{programId,title:title.trim()}))setTitle('')}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">اسم الدفعة<Input required maxLength={160} placeholder="مثال: دفعة يناير" value={title} onChange={e=>setTitle(e.target.value)} disabled={busy||loading||workspaceOperating}/></label><Button type="submit" disabled={busy||loading||workspaceOperating||!readValid||freshCohortId!==null||!title.trim()}>إنشاء دفعة</Button></form>}
+    {admin&&<form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();void refreshWorkspace(search)}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">بحث عن تسجيل مؤهل<Input value={search} onChange={e=>setSearch(e.target.value)} maxLength={100} placeholder="اسم الطالب" disabled={busy||loading||workspaceOperating}/></label><Button type="submit" variant="outline" disabled={busy||loading||workspaceOperating}>بحث</Button></form>}
     {admin&&data.candidatesLimited&&<p className="text-xs text-slate-600">نتائج البحث محدودة إلى 100 تسجيل. استخدم اسم الطالب لتضييق البحث.</p>}
-    {loading?<p role="status" className="text-sm">جارٍ تحميل الدفعات…</p>:data.cohorts.length===0?<p className="text-xs text-slate-600">لا توجد دفعات لهذا البرنامج.</p>:data.cohorts.map(c=><CohortEditor key={c.id} programId={programId} cohort={c} otherMemberCohorts={freshCohortId!==null?[]:data.cohorts.filter(o=>o.id!==c.id&&!o.activatedAt&&o.status!=='CANCELLED'&&!o.waiting.length).map(o=>({id:o.id,title:o.title}))} otherWaitingCohorts={freshCohortId!==null?[]:data.cohorts.filter(o=>o.id!==c.id&&!o.activatedAt&&o.status!=='CANCELLED'&&!o.members.length).map(o=>({id:o.id,title:o.title}))} admin={admin} planApproved={planApproved} candidates={data.candidates??[]} waitingCandidates={data.waitingCandidates??[]} deferred={!!data.deferredEnrollmentEnabled} financeSummaryEpoch={financeSummaryEpoch} busy={busy||loading||!readValid||(freshCohortId!==null&&freshCohortId!==c.id)} save={(body,pages)=>mutate('PATCH',body,pages)} launch={versionId=>launch(c,versionId)} onHistoryPage={async pages=>{if(busy||loading||!readValid||(freshCohortId!==null&&freshCohortId!==pages.cohortId))return;setBusy(true);try{await load(search,'',true,pages)}finally{setBusy(false)}}}/>)}
-    {admin && <PreCohortRefundsPanel programId={programId} onFinancialChange={invalidateFinanceSummaries} />}
+    {loading?<p role="status" className="text-sm">جارٍ تحميل الدفعات…</p>:data.cohorts.length===0?<p className="text-xs text-slate-600">لا توجد دفعات لهذا البرنامج.</p>:data.cohorts.map(c=><CohortEditor key={c.id} programId={programId} cohort={c} otherMemberCohorts={freshCohortId!==null?[]:data.cohorts.filter(o=>o.id!==c.id&&!o.activatedAt&&o.status!=='CANCELLED'&&!o.waiting.length).map(o=>({id:o.id,title:o.title}))} otherWaitingCohorts={freshCohortId!==null?[]:data.cohorts.filter(o=>o.id!==c.id&&!o.activatedAt&&o.status!=='CANCELLED'&&!o.members.length).map(o=>({id:o.id,title:o.title}))} admin={admin} planApproved={planApproved} candidates={data.candidates??[]} waitingCandidates={data.waitingCandidates??[]} deferred={!!data.deferredEnrollmentEnabled} financeSummaryEpoch={financeSummaryEpoch} preserveFinanceSummary={panelOperating&&!busy&&!loading} busy={busy||panelOperating||loading||!readValid||(freshCohortId!==null&&freshCohortId!==c.id)} save={(body,pages)=>mutate('PATCH',body,pages)} launch={versionId=>launch(c,versionId)} onHistoryPage={async pages=>{if(busy||loading||!readValid||(freshCohortId!==null&&freshCohortId!==pages.cohortId)||!beginOperation('parent'))return;setBusy(true);try{await load(search,'',true,pages)}finally{setBusy(false);finishOperation('parent')}}}/>)}
+    {admin && <PreCohortRefundsPanel programId={programId} onFinancialChange={invalidatePreCohortFinance} onFinancialReconciled={reconcilePreCohortFinance} onAccessLost={revokePreCohortFinance} externalBusy={busy||loading||operationOwner==='parent'} beginOperation={beginPanelOperation} endOperation={endPanelOperation} registerControls={registerPanelControls} />}
   </CardContent></Card>
 }
 
@@ -543,7 +587,7 @@ type PreCohortRefundRow = {
   createdAt: string
 }
 
-export function PreCohortRefundsPanel({ programId, onFinancialChange }: { programId: string; onFinancialChange?: () => void }) {
+export function PreCohortRefundsPanel({ programId, onFinancialChange, onFinancialReconciled, onAccessLost, externalBusy=false, beginOperation, endOperation, registerControls }: { programId: string; onFinancialChange?: () => void; onFinancialReconciled?: () => Promise<void>; onAccessLost?: () => void; externalBusy?:boolean; beginOperation?:()=>boolean; endOperation?:()=>void; registerControls?:(controls:{refresh:()=>Promise<void>;revoke:()=>void;invalidate:()=>void}|null)=>void }) {
   const [candidates, setCandidates] = useState<PreCohortCandidate[]>([])
   const [refunds, setRefunds] = useState<PreCohortRefundRow[]>([])
   const [loading, setLoading] = useState(true)
@@ -558,7 +602,13 @@ export function PreCohortRefundsPanel({ programId, onFinancialChange }: { progra
   const [settleReason, setSettleReason] = useState('')
   const [payoutRef, setPayoutRef] = useState('')
 
+  const readSequence=useRef(0)
+  const localOperation=useRef(false)
+  const invalidatePanelRead=useCallback(()=>{readSequence.current++},[])
+  const acquire=()=>{if(externalBusy||localOperation.current||(beginOperation&&!beginOperation()))return false;localOperation.current=true;return true}
+  const release=()=>{localOperation.current=false;endOperation?.()}
   const clearAccess = useCallback(() => {
+    readSequence.current++
     setReadValid(false)
     setCandidates([]); setRefunds([])
     setSelectedAdmissionId(''); setReason('')
@@ -566,38 +616,45 @@ export function PreCohortRefundsPanel({ programId, onFinancialChange }: { progra
     setNotice('')
   }, [])
   const load = useCallback(async (preserveError = '') => {
+    const seq=++readSequence.current
     setLoading(true)
     try {
       const res = await api<{ waitingCandidates: PreCohortCandidate[]; refundRequests: PreCohortRefundRow[] }>(
         `/api/learning-cohorts/pre-cohort-refunds?programId=${encodeURIComponent(programId)}`,
       )
+      if(seq!==readSequence.current)return
       setCandidates(res.waitingCandidates || [])
       setRefunds(res.refundRequests || [])
       setReadValid(true)
       setError(preserveError)
     } catch (e) {
+      if(seq!==readSequence.current)return
       setReadValid(false)
       const status = (e as { status?: number } | null)?.status
       if (status === 401 || status === 403) {
-        clearAccess()
+        clearAccess();setLoading(false)
         setError(message(e))
       } else {
         setError([preserveError, 'تعذر تحديث السجل: ' + message(e)].filter(Boolean).join(' — '))
       }
     } finally {
-      setLoading(false)
+      if(seq===readSequence.current)setLoading(false)
     }
   }, [programId, clearAccess])
 
   useEffect(() => {
     const t = window.setTimeout(() => { void load() }, 0)
-    return () => window.clearTimeout(t)
-  }, [load])
+    return () => {window.clearTimeout(t);invalidatePanelRead()}
+  }, [load,invalidatePanelRead])
+
+  useEffect(()=>{registerControls?.({refresh:()=>load(),revoke:()=>{clearAccess();setLoading(false);setError('تعذر التحقق من صلاحية قراءة الاستردادات.')},invalidate:()=>{readSequence.current++;setLoading(false);setReadValid(false);setError('سجل الاستردادات يحتاج إلى تحديث قبل أي إجراء.')}});return()=>registerControls?.(null)},[registerControls,load,clearAccess])
+  const manualRefresh=async()=>{if(busy||loading||!acquire())return;try{await load()}finally{release()}}
 
   const handleMutationError = async (err: unknown) => {
     const status = (err as { status?: number } | null)?.status
     if (status === 401 || status === 403) {
       onFinancialChange?.()
+      onAccessLost?.()
       clearAccess()
       setError(message(err))
       return
@@ -605,6 +662,7 @@ export function PreCohortRefundsPanel({ programId, onFinancialChange }: { progra
     if (status === 409) {
       onFinancialChange?.()
       await load(message(err))
+      await onFinancialReconciled?.()
       return
     }
     if (!status || status >= 500) {
@@ -612,20 +670,21 @@ export function PreCohortRefundsPanel({ programId, onFinancialChange }: { progra
       // Read the official record and never retry the financial mutation silently.
       onFinancialChange?.()
       await load('تعذر تأكيد نتيجة العملية؛ راجع السجل قبل إعادة المحاولة. ' + message(err))
+      await onFinancialReconciled?.()
       return
     }
     setError(message(err))
   }
   const requestable = candidates.filter((c) => c.canRequestRefund)
   const selectedRequestable = requestable.some(c => c.admissionId === selectedAdmissionId)
-  const actionsDisabled = busy || loading || !readValid
+  const actionsDisabled = busy || loading || externalBusy || !readValid
   const canSettle = (req: PreCohortRefundRow) =>
     (req.status === 'REQUESTED' && settleDecision === 'APPROVED') ||
     (req.status === 'APPROVED' && settleDecision === 'PAID') ||
     (['REQUESTED', 'APPROVED'].includes(req.status) && settleDecision === 'REJECTED')
   const submitRefund = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (actionsDisabled || !selectedRequestable || !reason.trim()) return
+    if (actionsDisabled || !selectedRequestable || !reason.trim() || !acquire()) return
     setBusy(true); setError(''); setNotice('')
     try {
       const res = await api<{ refund: { dueCents: number; currency: string } }>('/api/learning-cohorts/pre-cohort-refunds', {
@@ -638,15 +697,16 @@ export function PreCohortRefundsPanel({ programId, onFinancialChange }: { progra
       setSelectedAdmissionId('')
       setReason('')
       await load()
+      await onFinancialReconciled?.()
     } catch (err) {
       await handleMutationError(err)
     } finally {
-      setBusy(false)
+      setBusy(false);release()
     }
   }
 
   const submitSettle = async (req: PreCohortRefundRow) => {
-    if (actionsDisabled || !canSettle(req) || !settleReason.trim() || (settleDecision === 'PAID' && !payoutRef.trim())) return
+    if (actionsDisabled || !canSettle(req) || !settleReason.trim() || (settleDecision === 'PAID' && !payoutRef.trim()) || !acquire()) return
     setBusy(true); setError(''); setNotice('')
     try {
       await api('/api/learning-cohorts/pre-cohort-refunds', {
@@ -665,10 +725,11 @@ export function PreCohortRefundsPanel({ programId, onFinancialChange }: { progra
       setNotice('تم تحديث قرار تسوية استرداد ما قبل الدفعة.')
       setSettlingId(null); setSettleReason(''); setPayoutRef('')
       await load()
+      await onFinancialReconciled?.()
     } catch (err) {
       await handleMutationError(err)
     } finally {
-      setBusy(false)
+      setBusy(false);release()
     }
   }
 
@@ -681,7 +742,7 @@ export function PreCohortRefundsPanel({ programId, onFinancialChange }: { progra
           <h4 className="font-black text-[#0f2b46]">استرداد طلاب الانتظار قبل تشكيل الدفعة (للإدارة فقط)</h4>
           <p className="text-[11px] text-slate-600">لطلاب المسار البشري المنتظرين قبل إنشاء/إطلاق دفعة، بنفس سجل المطالبات الفريد ومنع الاسترداد بعد تفعيل الدراسة.</p>
         </div>
-        <Button type="button" size="sm" variant="outline" disabled={loading || busy} onClick={() => void load()}>تحديث</Button>
+        <Button type="button" size="sm" variant="outline" disabled={loading || busy || externalBusy} onClick={() => void manualRefresh()}>تحديث</Button>
       </div>
       {error && <p role="alert" className="rounded bg-red-50 p-2 text-red-700">{error}</p>}
       {notice && <p role="status" className="rounded bg-emerald-50 p-2 text-emerald-800">{notice}</p>}

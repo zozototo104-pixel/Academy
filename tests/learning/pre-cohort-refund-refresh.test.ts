@@ -8,7 +8,7 @@ test('pre-cohort refund UI exposes initial access failure and clears existing ro
     import assert from 'node:assert/strict'
     const react={...await import('react')}
     let slots=[],at=0,effects=[],mounted=false
-    mock.module('react',()=>({...react,useState:v=>{const i=at++;if(!(i in slots))slots[i]=typeof v==='function'?v():v;return [slots[i],x=>{slots[i]=typeof x==='function'?x(slots[i]):x}]},useCallback:f=>f,useEffect:f=>{if(!mounted)effects.push(f)}}))
+    mock.module('react',()=>({...react,useState:v=>{const i=at++;if(!(i in slots))slots[i]=typeof v==='function'?v():v;return [slots[i],x=>{slots[i]=typeof x==='function'?x(slots[i]):x}]},useCallback:f=>f,useRef:v=>{const i=at++;if(!(i in slots))slots[i]={current:v};return slots[i]},useEffect:f=>{if(!mounted)effects.push(f)}}))
     let mode='deny',methods=[]
     const example={admissionId:'synthetic',reference:'QA',studentName:'Synthetic student',status:'AWAITING_TUITION',refundableCents:0,currency:'USD',hasPaidRefund:false,refundBlocked:false,canRequestRefund:true}
     mock.module('@/lib/store',()=>({api:async(_,options)=>{methods.push(options?.method??'GET');if(mode==='deny')throw Object.assign(new Error('انتهت الصلاحية'),{status:403});return {waitingCandidates:[example],refundRequests:[]}}}))
@@ -41,13 +41,13 @@ test('pre-cohort refund request reconciles a conflict or unknown outcome with on
     import assert from 'node:assert/strict'
     const react={...await import('react')}
     let slots=[],at=0,effects=[],mounted=false
-    mock.module('react',()=>({...react,useState:v=>{const i=at++;if(!(i in slots))slots[i]=typeof v==='function'?v():v;return [slots[i],x=>{slots[i]=typeof x==='function'?x(slots[i]):x}]},useCallback:f=>f,useEffect:f=>{if(!mounted)effects.push(f)}}))
-    let mode='conflict',requests=[],invalidations=0
+    mock.module('react',()=>({...react,useState:v=>{const i=at++;if(!(i in slots))slots[i]=typeof v==='function'?v():v;return [slots[i],x=>{slots[i]=typeof x==='function'?x(slots[i]):x}]},useCallback:f=>f,useRef:v=>{const i=at++;if(!(i in slots))slots[i]={current:v};return slots[i]},useEffect:f=>{if(!mounted)effects.push(f)}}))
+    let mode='conflict',requests=[],invalidations=0,reconciliations=[]
     const example={admissionId:'synthetic',reference:'QA',studentName:'Synthetic student',status:'AWAITING_TUITION',refundableCents:0,currency:'USD',hasPaidRefund:false,refundBlocked:false,canRequestRefund:true}
     mock.module('@/lib/store',()=>({api:async(_,o)=>{requests.push(o??{});if(o?.method==='POST'){if(mode==='invalid')throw Object.assign(new Error('رفض مؤكد'),{status:400});if(mode==='conflict')throw Object.assign(new Error('تعارض مؤقت'),{status:409});if(mode==='unknown')throw new Error('Failed to fetch');if(mode==='saved')return {refund:{dueCents:0,currency:'USD'}}}if(mode==='saved')throw new Error('تعذر القراءة');return {waitingCandidates:[example],refundRequests:[]}}}))
     globalThis.window={setTimeout(fn){effects.push(fn);return 0},clearTimeout(){}}
     const {PreCohortRefundsPanel}=await import('./src/components/aact/LearningCohortsWorkspace')
-    const render=()=>{at=0;const result=PreCohortRefundsPanel({programId:'qa',onFinancialChange:()=>invalidations++});mounted=true;return result}
+    const render=()=>{at=0;const result=PreCohortRefundsPanel({programId:'qa',onFinancialChange:()=>invalidations++,onFinancialReconciled:async()=>reconciliations.push(requests.length)});mounted=true;return result}
     const flush=async()=>{while(effects.length){effects.shift()();await new Promise(r=>setImmediate(r))}}
     const nodes=(node)=>Array.isArray(node)?node.flatMap(nodes):node&&typeof node==='object'?[node,...nodes(node.props?.children)]:[]
     const find=(tree,f)=>nodes(tree).find(n=>f(n.props??{}))
@@ -59,24 +59,24 @@ test('pre-cohort refund request reconciles a conflict or unknown outcome with on
     tree=render()
     await find(tree,p=>p.onSubmit).props.onSubmit({preventDefault(){}})
     tree=render()
-    assert.equal(requests.length,3);assert.equal(invalidations,1)
+    assert.equal(requests.length,3);assert.equal(invalidations,1);assert.deepEqual(reconciliations,[3])
     assert.equal(requests[1].retry,false)
     assert.equal(text(find(tree,p=>p.role==='alert')),'تعارض مؤقت')
     assert.equal(find(tree,p=>p.placeholder==='سبب طلب الاسترداد قبل الدفعة').props.value,'سبب تجريبي')
     mode='invalid'
     await find(tree,p=>p.onSubmit).props.onSubmit({preventDefault(){}})
-    tree=render();assert.equal(requests.length,4);assert.equal(invalidations,1)
+    tree=render();assert.equal(requests.length,4);assert.equal(invalidations,1);assert.deepEqual(reconciliations,[3])
     assert.equal(text(find(tree,p=>p.role==='alert')),'رفض مؤكد')
     mode='unknown'
     await find(tree,p=>p.onSubmit).props.onSubmit({preventDefault(){}})
     tree=render()
-    assert.equal(requests.length,6);assert.equal(requests[4].retry,false);assert.equal(invalidations,2)
+    assert.equal(requests.length,6);assert.equal(requests[4].retry,false);assert.equal(invalidations,2);assert.deepEqual(reconciliations,[3,6])
     assert.match(text(find(tree,p=>p.role==='alert')),/تعذر تأكيد/)
     assert.equal(find(tree,p=>p.role==='status'),undefined)
     mode='saved'
     await find(tree,p=>p.onSubmit).props.onSubmit({preventDefault(){}})
     tree=render()
-    assert.equal(requests.length,8);assert.equal(invalidations,3)
+    assert.equal(requests.length,8);assert.equal(invalidations,3);assert.deepEqual(reconciliations,[3,6,8])
     assert.match(text(find(tree,p=>p.role==='status')),/تم تسجيل طلب/)
     assert.match(text(find(tree,p=>p.role==='alert')),/تعذر تحديث السجل/)
     assert.equal(find(tree,p=>p.children==='تسجيل طلب استرداد').props.disabled,true)
