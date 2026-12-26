@@ -163,7 +163,8 @@ const db: any = {
   },
   payment: { findMany: async () => [] },
   certificate: {
-    findFirst: async () => ({ id: 'cert-1', serial: 'AACT-C-1', qrToken: 'qr-1', type: 'PROGRAM_COMPLETION', holderName: 'طالب', program: 'برنامج عربي للاختبار', country: 'فلسطين', issuedAt: new Date(), valid: true, userId: 'user-1', admissionId: 'admission-1', enrollmentId: 'enrollment-1' }),
+    findFirst: async () => ({ id: 'cert-1', serial: 'AACT-C-1', qrToken: 'qr-1', type: 'PROGRAM_COMPLETION', holderName: 'طالب', program: 'برنامج عربي للاختبار', country: 'فلسطين', issuedAt: new Date('2026-01-10'), valid: true, userId: 'user-1', admissionId: 'admission-1', enrollmentId: 'enrollment-1' }),
+    findUnique: async ({where}:any) => where.id==='cert-1' ? ({ id: 'cert-1', serial: 'AACT-C-1', qrToken: 'qr-1', type: 'PROGRAM_COMPLETION', holderName: 'طالب', program: 'برنامج عربي للاختبار', country: 'فلسطين', issuedAt: new Date('2026-01-10'), valid: true, userId: 'user-1', admissionId: 'admission-1', enrollmentId: 'enrollment-1' }) : null,
   },
   admissionApplication: {
     findUnique: async () => ({ userId: 'user-1', programId: 'program-1', email: 'student@example.test', phone: '+970 59 123 4567', scholarshipFull: false, user: { email: 'student@example.test', phone: '+970 59 123 4567' } }),

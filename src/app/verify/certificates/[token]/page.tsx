@@ -5,6 +5,7 @@ import { db } from '@/lib/db'
 import { displayedCertificateSerial } from '@/lib/legacy-certificate-files'
 import { checkRateLimit, clientIpFromHeaders } from '@/lib/rate-limit'
 import { buildCertificateCredential, certificateVerificationUrl, resolveCertificateAccessMode, verifyCertificateCredential } from '@/lib/w3c/certificate-credential'
+import { captureCertificateBinding, certificateSnapshotCurrent } from '@/lib/certificate-read-snapshot'
 import { researcherCertificateState } from '@/lib/academic-research'
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
 
@@ -99,6 +100,7 @@ export default async function CertificateVerifyPage({ params }: PageProps) {
   // القديم = الحد الأدنى العام فقط (الاسم، البرنامج، الرقم المعروض، حالة
   // الصلاحية) — بلا تقدير وبلا qrToken وبلا رابط PDF، وبلا QR لأنه يشفر
   // رابطًا مبنيًا على الرمز.
+  const binding=await captureCertificateBinding(cert)
   const accessMode = resolveCertificateAccessMode(cert, clean)
   const viaToken = accessMode === 'TOKEN'
   // شهادة الباحث سنوية: ساعة ملف الباحث هي الحقيقة (منتهية قبل مسح الكرون
@@ -116,6 +118,7 @@ export default async function CertificateVerifyPage({ params }: PageProps) {
   const verificationUrl = viaToken ? certificateVerificationUrl(cert) : ''
   const qr = viaToken ? await QRCode.toDataURL(verificationUrl, { width: 180, margin: 1 }).catch(() => '') : ''
   const proofOk = verifyCertificateCredential(credential)
+  if(!await certificateSnapshotCurrent(cert,binding))return <main dir="rtl"><p>تغيرت حالة الشهادة. أعد التحقق من سجل الأكاديمية.</p><a href="/?view=verify">العودة إلى صفحة التحقق</a></main>
 
   return (
     <main dir="rtl" className="min-h-screen bg-gradient-to-b from-[#f8fafc] to-[#f7edd0]/40 px-4 py-10">

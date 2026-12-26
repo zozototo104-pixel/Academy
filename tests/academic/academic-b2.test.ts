@@ -128,7 +128,12 @@ const db: any = {
     update: async ({ where, data }: any) => { calls.push(`admission.update:${where.id}:${data.status}`); return { id: where.id, ...data } },
   },
   enrollment: {
-    findUnique: async ({ where }: any) => ({ id: `enroll-${where.userId_programId.programId}`, status: completedEnrollment ? 'COMPLETED' : 'ACTIVE', certificateNo: enrollmentCertificateNo }),
+    findUnique: async ({ where }: any) => {
+      if(where.userId_programId)return {id:`enroll-${where.userId_programId.programId}`,status:completedEnrollment?'COMPLETED':'ACTIVE',certificateNo:enrollmentCertificateNo}
+      const programId=where.id==='enroll-program-new'?'program-new':where.id==='enroll-program-old'?'program-old':null
+      if(!programId)return null
+      return {id:`enroll-${programId}`,userId:'student-1',programId,admissionId:programId==='program-new'?'adm-new':'adm-old',status:completedEnrollment?'COMPLETED':'ACTIVE',certificateNo:enrollmentCertificateNo}
+    },
   },
   enrollmentRulesSnapshot: {
     findUnique: async ({ where }: any) => frozenResearch === null ? null : ({

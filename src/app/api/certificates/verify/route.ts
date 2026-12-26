@@ -7,6 +7,7 @@ import { enforceDatabaseApiRateLimit } from '@/lib/rate-limit'
 import { certificateCredentialUrl, certificateVerificationUrl } from '@/lib/w3c/certificate-credential'
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
 import { resolveCertificateProgramBinding, type CertificateProgramBinding } from '@/lib/certificate-program-binding'
+import { captureCertificateBinding, certificateSnapshotCurrent } from '@/lib/certificate-read-snapshot'
 import { researcherCertificateState } from '@/lib/academic-research'
 
 function toIso(value?: Date | string | null): string | null {
@@ -291,7 +292,8 @@ async function certificateOwnerMatches(cert: { type?:string|null;legacy?:boolean
   const normalizedLast4 = normalizeDigits(last4).slice(-4)
   if (!normalizedEmail || normalizedLast4.length !== 4) return false
   if(cert.type==='PROGRAM_COMPLETION'&&!(await resolveCertificateProgramBinding(cert,{allowSerialFallback:false})).ok)return false
-  const contacts = await resolveCertificateOwnerContact(cert)
+  // Agency contact details do not authenticate a programme certificate.
+  const contacts = await resolveCertificateOwnerContact(cert.type==='PROGRAM_COMPLETION'?{...cert,agentId:null}:cert)
   const linkedEmails = new Set(contacts.map((contact) => normalizeEmail(contact.email)).filter(Boolean))
   const linkedPhoneLast4 = new Set(contacts.map((contact) => phoneLast4(contact.phone)).filter((value) => value.length === 4))
   return linkedEmails.has(normalizedEmail) && linkedPhoneLast4.has(normalizedLast4)
@@ -392,7 +394,10 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ valid: false, message: byToken ? 'رابط QR غير صحيح أو لم تعد الشهادة متاحة للتحقق' : 'لا توجد شهادة بهذا الرقم — تأكد من الرقم أو تواصل مع الإدارة' })
     }
 
-    return NextResponse.json(await buildVerifyPayload(cert, byToken ? 'QR_TOKEN' : 'SERIAL', false))
+    const binding=await captureCertificateBinding(cert)
+    const payload=await buildVerifyPayload(cert, byToken ? 'QR_TOKEN' : 'SERIAL', false)
+    if(!await certificateSnapshotCurrent(cert,binding))return NextResponse.json({error:'تغيرت حالة الشهادة. أعد التحقق.'},{status:503,headers:{'Cache-Control':'no-store'}})
+    return NextResponse.json(payload)
   } catch (e) {
     console.error('certificates verify error:', e)
     return NextResponse.json({ error: 'تعذر التحقق من الشهادة' }, { status: 500 })
@@ -425,12 +430,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ valid: false, message: byToken ? 'رابط QR غير صحيح أو لم تعد الشهادة متاحة للتحقق' : 'لا توجد شهادة بهذا الرقم — تأكد من الرقم أو تواصل مع الإدارة' })
     }
 
+    const binding=await captureCertificateBinding(cert)
     const matched = await certificateOwnerMatches(cert, email, phone4)
     if (!matched) {
       return NextResponse.json({ error: 'تعذر التحقق من بيانات صاحب الشهادة' }, { status: 403 })
     }
 
-    return NextResponse.json(await buildVerifyPayload(cert, byToken ? 'QR_TOKEN' : 'SERIAL', true))
+    const payload=await buildVerifyPayload(cert, byToken ? 'QR_TOKEN' : 'SERIAL', true)
+    if(!await certificateSnapshotCurrent(cert,binding)||!await certificateOwnerMatches(cert,email,phone4)||!await certificateSnapshotCurrent(cert,binding))return NextResponse.json({error:'تغيرت حالة الشهادة. أعد التحقق.'},{status:503,headers:{'Cache-Control':'no-store'}})
+    return NextResponse.json(payload)
   } catch (e) {
     console.error('certificates verify details error:', e)
     return NextResponse.json({ error: 'تعذر فتح تفاصيل الشهادة' }, { status: 500 })

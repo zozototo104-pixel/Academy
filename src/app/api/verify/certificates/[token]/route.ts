@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { displayedCertificateSerial } from '@/lib/legacy-certificate-files'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { buildCertificateCredential, certificateSerialVerificationUrl, certificateVerificationUrl, resolveCertificateAccessMode, verifyCertificateCredential } from '@/lib/w3c/certificate-credential'
+import { captureCertificateBinding, certificateSnapshotCurrent } from '@/lib/certificate-read-snapshot'
 import { researcherCertificateState } from '@/lib/academic-research'
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
 
@@ -71,6 +72,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
       return NextResponse.json({ valid: false, error: 'الشهادة غير موجودة أو رمز التحقق غير صحيح' }, { status: 404 })
     }
 
+    const binding=await captureCertificateBinding(cert)
     const revokedAt = cert.revokedAt ? new Date(cert.revokedAt).toISOString() : null
     // شهادة الباحث سنوية: الساعة في ملف الباحث هي الحقيقة، فلا تظهر سارية
     // قبل مسح الكرون ولا ملغاة بعده، وتعود سارية فور التجديد. بقية الأنواع
@@ -91,6 +93,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
     const accessMode = resolveCertificateAccessMode(cert, clean)
     const displayedSerial = displayedCertificateSerial(cert)
     const credential = buildCertificateCredential({ ...cert, serial: displayedSerial, valid: effectiveValid }, { accessMode })
+    if(!await certificateSnapshotCurrent(cert,binding))return NextResponse.json({error:'تغيرت حالة الشهادة. أعد التحقق.'},{status:503,headers:{'Cache-Control':'no-store'}})
     return new NextResponse(
       JSON.stringify({
         valid: effectiveValid,

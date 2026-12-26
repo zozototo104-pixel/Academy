@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
+import { certificateSnapshotCurrent } from '@/lib/certificate-read-snapshot'
 import { resolveCertificateProgramBinding } from '@/lib/certificate-program-binding'
 import { pdfDate, pdfResponse, pdfSafeText, renderOfficialPdf } from '@/lib/pdf/official'
 import { certificateVerificationUrl, certificateCredentialUrl } from '@/lib/w3c/certificate-credential'
@@ -51,6 +52,13 @@ export async function GET(_req: NextRequest, context: RouteContext) {
         certificate.agent?.userId===user.id)))
 
     if (!canView) return NextResponse.json({ error: 'صلاحيات غير كافية لعرض الشهادة' }, { status: 403 })
+    const changed=()=>NextResponse.json({error:'تغيرت حالة الشهادة. أعد التحقق.'},{status:503,headers:{'Cache-Control':'no-store'}})
+    const stillPermitted=async()=>{
+      const currentUser=await getCurrentUser()
+      return (publicByQrToken||currentUser?.id===user?.id&&currentUser?.role===user?.role)&&await certificateSnapshotCurrent(certificate,binding)
+    }
+    // A programme award never inherits another agency's contact or territory.
+    const agent=certificate.type==='PROGRAM_COMPLETION'?null:certificate.agent
 
     if (certificate.stampedFileKey) {
       const stamped = await readLegacyCertificateStoredFile(certificate.stampedFileKey, 'application/pdf', 30 * 1024 * 1024)
@@ -58,6 +66,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
         // A 10MB source can produce a PDF larger than Vercel's default
         // function response limit. The certificate access gate above must
         // run first; only then issue a short-lived signed object URL.
+        if(!await stillPermitted())return changed()
         if (stamped.buffer.byteLength > 4 * 1024 * 1024) {
           const { createSignedStorageUrlForKey } = await import('@/lib/storage')
           const signedUrl = createSignedStorageUrlForKey(certificate.stampedFileKey, 300)
@@ -107,6 +116,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
               serial: certificate.serial,
             },
           })
+          if(!await stillPermitted())return changed()
           return pdfResponse(templatedPdf, `${certificate.serial}.pdf`)
         }
       }
@@ -114,8 +124,8 @@ export async function GET(_req: NextRequest, context: RouteContext) {
       console.error('certificate template PDF stamping failed; falling back to official PDF:', templateError)
     }
 
-    const holder = pdfSafeText(certificate.holderNameEn || certificate.holderName || certificate.admission?.fullName || certificate.agent?.repName || certificate.agent?.orgName, 'Certificate Holder')
-    const program = pdfSafeText(certificate.programEn || certificate.enrollment?.program?.titleEn || certificate.admission?.programRef?.titleEn || certificate.program || certificate.admission?.programRef?.titleAr || certificate.admission?.program || certificate.agent?.orgName, 'AACT Program')
+    const holder = pdfSafeText(certificate.holderNameEn || certificate.holderName || certificate.admission?.fullName || agent?.repName || agent?.orgName, 'Certificate Holder')
+    const program = pdfSafeText(certificate.programEn || certificate.enrollment?.program?.titleEn || certificate.admission?.programRef?.titleEn || certificate.program || certificate.admission?.programRef?.titleAr || certificate.admission?.program || agent?.orgName, 'AACT Program')
     const grade = pdfSafeText(certificate.gradeEn || certificate.grade, '—')
     const englishFallback = certificate.type === 'PROGRAM_COMPLETION'
     const verificationUrl = certificateVerificationUrl(certificate)
@@ -143,7 +153,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
           title: englishFallback ? 'Holder Details' : 'بيانات المستفيد / Holder Details',
           rows: [
             { label: englishFallback ? 'Name' : 'الاسم', value: holder, dir: englishFallback ? 'ltr' : undefined },
-            { label: englishFallback ? 'Country' : 'الدولة', value: certificate.country || certificate.admission?.country || certificate.agent?.country || '—', dir: englishFallback ? 'ltr' : undefined },
+            { label: englishFallback ? 'Country' : 'الدولة', value: certificate.country || certificate.admission?.country || agent?.country || '—', dir: englishFallback ? 'ltr' : undefined },
             { label: englishFallback ? 'Program' : 'البرنامج / الاعتماد', value: program, dir: englishFallback ? 'ltr' : undefined },
             { label: englishFallback ? 'Grade' : 'التقدير / النتيجة', value: grade, dir: englishFallback ? 'ltr' : undefined },
           ],
@@ -153,7 +163,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
           rows: [
             { label: 'رابط التحقق', value: verificationUrl, dir: 'ltr' },
             { label: 'JSON-LD / W3C VC', value: credentialUrl, dir: 'ltr' },
-            { label: 'مرجع الطلب', value: certificate.admission?.reference || certificate.agent?.territory || '—', dir: 'ltr' },
+            { label: 'مرجع الطلب', value: certificate.admission?.reference || agent?.territory || '—', dir: 'ltr' },
           ],
           lines: ['تؤكد الأكاديمية أن هذه الوثيقة صادرة إلكترونياً من منصة AACT ويمكن التحقق منها عبر رمز التحقق أعلاه.'],
         },
@@ -161,6 +171,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
       footer: 'هذه الشهادة صادرة إلكترونياً من منصة AACT ولا تتطلب توقيعاً يدوياً عند التحقق الإلكتروني.',
     })
 
+    if(!await stillPermitted())return changed()
     return pdfResponse(pdf, `${certificate.serial}.pdf`)
   } catch (e) {
     console.error('certificate PDF error:', e)

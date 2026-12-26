@@ -33,6 +33,7 @@ let researcherProfile: any = null
 const db: any = {
   academicResearcherProfile: { findUnique: async () => researcherProfile },
   certificate: {
+    findUnique: async ({where}:any) => where.id===CERT.id ? {...CERT} : null,
     findFirst: async ({ where }: any) => {
       const ors = where?.OR || []
       const hit = ors.some(
