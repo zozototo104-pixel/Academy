@@ -158,11 +158,19 @@ pgTest('trainer verification withdrawn after storage cannot bind proof',async()=
  afterStore=()=>raw.user.update({where:{id:a},data:{emailVerifiedAt:null}})
  await expectRefusalAfterStore()
 })
+// Prisma raw queries return lazy PrismaPromise thenables. Await the actual
+// rival query before asserting its PostgreSQL lock error, so the test proves
+// the DB conflict rather than Bun's Promise matcher accepting the wrapper.
+async function expectLocked(probe:()=>PromiseLike<unknown>) {
+ let failure: unknown
+ try { await probe() } catch(error) { failure=error }
+ expect(failure).toMatchObject({code:'P2010',meta:{code:'55P03'}})
+}
 pgTest('independent assigned admission and actor are locked through the actual proof insert',async()=>{
  actor=supervisor // Invoice has no admission FK; the separate assignment authorizes it.
  atCreate=async()=>{
-  await expect(rival.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id=${app} FOR UPDATE NOWAIT`).rejects.toMatchObject({code:'P2010',meta:{code:'55P03'}})
-  await expect(rival.$queryRaw`SELECT id FROM "User" WHERE id=${supervisor} FOR UPDATE NOWAIT`).rejects.toMatchObject({code:'P2010',meta:{code:'55P03'}})
+  await expectLocked(()=>rival.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id=${app} FOR UPDATE NOWAIT`)
+  await expectLocked(()=>rival.$queryRaw`SELECT id FROM "User" WHERE id=${supervisor} FOR UPDATE NOWAIT`)
  }
  expect((await request()).status).toBe(200);expect(await count()).toBe(1)
  await raw.admissionApplication.update({where:{id:app},data:{supervisorId:null}})
@@ -174,7 +182,7 @@ async function renewalFixture(){
 }
 pgTest('renewal profile remains locked until proof binding commits',async()=>{
  await renewalFixture();atCreate=async()=>{
-  await expect(rival.$queryRaw`SELECT id FROM "AcademicResearcherProfile" WHERE "userId"=${a} FOR UPDATE NOWAIT`).rejects.toMatchObject({code:'P2010',meta:{code:'55P03'}})
+  await expectLocked(()=>rival.$queryRaw`SELECT id FROM "AcademicResearcherProfile" WHERE "userId"=${a} FOR UPDATE NOWAIT`)
  }
  expect((await request()).status).toBe(200);expect(await count()).toBe(1)
 })
