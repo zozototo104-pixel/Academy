@@ -1,5 +1,6 @@
 'use client'
 
+import { forNotificationViewer, notificationRequest, notificationRefresh, notificationReset } from '@/lib/notification-client'
 import { useAppStore, api, clearToken } from '@/lib/store'
 import { cleanAssistantReplyText } from '@/lib/utils'
 import {
@@ -413,25 +414,57 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
     }
   }
 
-  const load = () => {
+  const revision = useRef(0)
+  const saving = useRef(false)
+  const load = async () => {
     if (!user) return
-    api<{ notifications: Notif[]; unread: number }>('/api/notifications')
-      .then((d) => {
-        if (loadedOnceRef.current && d.unread > unreadRef.current) playNotificationSound()
-        loadedOnceRef.current = true
-        unreadRef.current = d.unread
-        itemsRef.current = d.notifications
-        setItems(d.notifications)
-        setUnread(d.unread)
-      })
-      .catch(() => {})
+    const request = ++revision.current
+    try {
+      const d = await notificationRequest<{ notifications: Notif[]; unread: number }>(user, '/api/notifications')
+      if (revision.current !== request) return
+      if (loadedOnceRef.current && d.unread > unreadRef.current) playNotificationSound()
+      loadedOnceRef.current = true
+      unreadRef.current = d.unread
+      itemsRef.current = d.notifications
+      setItems(d.notifications)
+      setUnread(d.unread)
+    } catch {
+      if (revision.current === request) setNotificationDetail(null)
+    }
   }
 
   useEffect(() => {
-    load()
-    const t = setInterval(load, 30000)
-    return () => clearInterval(t)
-  }, [user?.id])
+    const invalidate = () => { revision.current++ }
+    const clear = () => {
+      invalidate()
+      if (markTimerRef.current) window.clearTimeout(markTimerRef.current)
+      loadedOnceRef.current = false
+      unreadRef.current = 0
+      itemsRef.current = []
+      setUnread(0)
+      setItems([])
+      setNotificationDetail(null)
+      setOpen(false)
+    }
+    const refresh = () => { void load() }
+    const visible = () => { if (!document.hidden) refresh() }
+    clear()
+    refresh()
+    const t = setInterval(refresh, 30000)
+    window.addEventListener(notificationReset, clear)
+    window.addEventListener(notificationRefresh, refresh)
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', visible)
+    return () => {
+      invalidate()
+      clearInterval(t)
+      if (markTimerRef.current) window.clearTimeout(markTimerRef.current)
+      window.removeEventListener(notificationReset, clear)
+      window.removeEventListener(notificationRefresh, refresh)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', visible)
+    }
+  }, [user?.id, user?.role])
 
   // Outside dismissal must not depend on an overlay trapped in the header's stacking context.
   useEffect(() => {
@@ -461,13 +494,22 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
 
   if (!user) return null
 
-  const markAll = async () => {
-    await api('/api/notifications', { method: 'PATCH', body: JSON.stringify({}) }).catch(() => {})
-    unreadRef.current = 0
-    setUnread(0)
-    itemsRef.current = itemsRef.current.map((n) => ({ ...n, read: true }))
-    setItems(itemsRef.current)
+  const mark = async (body: string) => {
+    if (saving.current) return false
+    if (markTimerRef.current) window.clearTimeout(markTimerRef.current)
+    saving.current = true
+    try {
+      await forNotificationViewer(user, headers => api('/api/notifications', { method: 'PATCH', headers, body, retry: false, clearUserOnUnauthorized: false }))
+      return true
+    } catch {
+      return false
+    } finally {
+      saving.current = false
+      // A lost response may follow a commit. Re-read without repeating the write.
+      window.dispatchEvent(new Event(notificationRefresh))
+    }
   }
+  const markAll = () => mark('{}')
 
   const closeBell = () => {
     if (markTimerRef.current) window.clearTimeout(markTimerRef.current)
@@ -484,11 +526,7 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
     markTimerRef.current = window.setTimeout(() => {
       const ids = itemsRef.current.filter((n) => !n.read).map((n) => n.id)
       if (!ids.length) return
-      api('/api/notifications', { method: 'PATCH', body: JSON.stringify({ ids }) }).catch(() => {})
-      itemsRef.current = itemsRef.current.map((n) => ({ ...n, read: true }))
-      setItems(itemsRef.current)
-      unreadRef.current = Math.max(0, unreadRef.current - ids.length)
-      setUnread(unreadRef.current)
+      void mark(JSON.stringify({ ids }))
     }, 1200)
   }
 
@@ -581,8 +619,11 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
       }
       if (first === 'dashboard' && second === 'program' && third) {
         const dashTab = resolveDashboardTabForNotification(n, params)
-        navigate('dashboard' as any, { ...routeParams, programId: third, ...(dashTab ? { tab: dashTab } : {}) })
-        if (dashTab) dispatchDashboardTab(dashTab, routeParams.admissionId || null)
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(third) || parts.length !== 3) return false
+        // Remount the dashboard with the exact enrollment, even from another open program.
+        if (dashTab) params.set('tab', dashTab)
+        params.set('campusProgramScope', '1')
+        window.location.assign(new URL('/dashboard/program/' + third + '?' + params.toString(), window.location.origin).href)
         return true
       }
       if (first === 'programs' && second) {
@@ -649,13 +690,9 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
   }
 
   const openNotification = async (n: Notif) => {
-    if (!n.read) {
-      unreadRef.current = Math.max(0, unreadRef.current - 1)
-      setUnread((v) => Math.max(0, v - 1))
-      itemsRef.current = itemsRef.current.map((item) => item.id === n.id ? { ...item, read: true } : item)
-      setItems(itemsRef.current)
-      api('/api/notifications', { method: 'PATCH', body: JSON.stringify({ id: n.id }) }).then(load).catch((error) => { console.warn('Failed to mark notification as read.', error) })
-    }
+    if (n.read) {
+      try { await notificationRequest(user, '/api/notifications?take=1') } catch { return }
+    } else if (!await mark(JSON.stringify({ id: n.id }))) return
     let routed = false
     try { routed = routeNotificationLink(n) } catch (error) {
       console.warn('Failed to route notification link.', error)
@@ -806,15 +843,32 @@ export function Header() {
 
   // علامة الإشعارات على الموبايل (إصلاح 2026-10-30): عدّاد خفيف لقائمة الهاتف
   // حتى يرى المستخدم غير المقروء قبل فتح أي شيء — الجرس وحده لم يكن يصله هناك.
-  const [mobileUnread, setMobileUnread] = useState(0)
+  const mobileViewerKey = user ? JSON.stringify([user.id, user.role]) : null
+  const [mobileNoticeCount, setMobileNoticeCount] = useState<{ viewer: string | null; unread: number }>({ viewer: null, unread: 0 })
+  const mobileUnread = mobileNoticeCount.viewer === mobileViewerKey ? mobileNoticeCount.unread : 0
   useEffect(() => {
     if (!user) return
     let cancelled = false
-    const tick = () => { api<{ unread: number }>('/api/notifications').then((d) => { if (!cancelled) setMobileUnread(d.unread || 0) }).catch(() => {}) }
+    let revision = 0
+    const reset = () => { revision++; setMobileNoticeCount({ viewer: mobileViewerKey, unread: 0 }) }
+    const tick = () => {
+      const request = ++revision
+      notificationRequest<{ unread: number }>(user, '/api/notifications').then((d) => {
+        if (!cancelled && revision === request) setMobileNoticeCount({ viewer: mobileViewerKey, unread: d.unread || 0 })
+      }).catch(() => {})
+    }
+    reset()
     tick()
     const t = setInterval(tick, 30000)
-    return () => { cancelled = true; clearInterval(t) }
-  }, [user])
+    window.addEventListener(notificationReset, reset)
+    window.addEventListener(notificationRefresh, tick)
+    return () => {
+      cancelled = true
+      clearInterval(t)
+      window.removeEventListener(notificationReset, reset)
+      window.removeEventListener(notificationRefresh, tick)
+    }
+  }, [user, mobileViewerKey])
 
   const openMobileNotifications = () => {
     setMobileMenuOpen(false)
@@ -979,7 +1033,7 @@ export function Header() {
           )}
           {user ? (
             <div className="mr-2 flex items-center gap-2 border-r border-white/15 pr-3">
-              <NotificationBell />
+              <NotificationBell key={JSON.stringify([user.id, user.role])} />
               <UrgentMessageAlert />
               <div ref={profileRef} className="relative">
                 <button
@@ -1066,7 +1120,7 @@ export function Header() {
         <div className="max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain border-t border-white/10 bg-[#1d2947] px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-2xl sm:max-h-[calc(100dvh-5rem)] min-[1536px]:hidden">
           <div className="flex flex-col gap-1">
             {user && (user.role === 'ADMIN' || user.role === 'SUPERVISOR') ? (
-              <NotificationBell mobile />
+              <NotificationBell key={JSON.stringify([user.id, user.role])} mobile />
             ) : user && (
               <button
                 onClick={openMobileNotifications}

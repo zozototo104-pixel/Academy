@@ -5,11 +5,12 @@ import { dashboardDestination, revealDashboardDestination } from '@/lib/dashboar
 import { campusDashboardProgramme } from '@/lib/campus-dashboard-scope'
 import Link from 'next/link'
 
+import { notificationRequest, notificationRefresh, notificationReset } from '@/lib/notification-client'
 import { useAppStore, api, getToken } from '@/lib/store'
 import { buildAcademicProgramProfile } from '@/lib/program-tracks'
 import { cleanAcademicOutput, looksLikeBrokenGeneratedArabic, sanitizeAcademicList } from '@/lib/academic-output-quality'
 import { resolveDashboardTabForNotification } from '@/lib/notification-routing'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast, useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -556,6 +557,12 @@ export function DashboardView() {
   const [notifItems, setNotifItems] = useState<any[]>([])
   const [notifTotal, setNotifTotal] = useState(0)
   const [notifLoaded, setNotifLoaded] = useState(false)
+  const notificationViewerKey = user ? JSON.stringify([user.id, user.role]) : null
+  const [notifOwner, setNotifOwner] = useState<string | null>(null)
+  const viewerRef = useRef(notificationViewerKey)
+  const visibleNotifItems = notifOwner === notificationViewerKey ? notifItems : []
+  const visibleNotifTotal = notifOwner === notificationViewerKey ? notifTotal : 0
+  const visibleNotifLoaded = notifOwner === notificationViewerKey && notifLoaded
   const notifItemsRef = useRef<any[]>([])
   const notifMarkTimerRef = useRef<number | null>(null)
   const [serviceDeliverables, setServiceDeliverables] = useState<ServiceDeliverableRow[]>([])
@@ -580,29 +587,62 @@ export function DashboardView() {
 
   // «لما يشوفها تتعلم مقروءه»: ما عُرض في التبويب يُعلَّم بعد مهلة قصيرة حتى
   // يلحق الطالب رؤية وسم «جديد» قبل أن يزول.
+  const notificationVersion = useRef(0)
+  const clearNotificationState = () => {
+    notificationVersion.current++
+    if (notifMarkTimerRef.current) window.clearTimeout(notifMarkTimerRef.current)
+    notifMarkTimerRef.current = null
+    notifItemsRef.current = []
+    setNotifItems([])
+    setNotifTotal(0)
+    setNotifLoaded(false)
+    setNotifOwner(null)
+    setStudentSummary(prev => prev ? { ...prev, unread: 0 } : prev)
+  }
+  // DashboardView can stay mounted through a local A→B transition.
+  // Clear the ref and cancel pending pagination/timers before the next paint.
+  useLayoutEffect(() => {
+    if (viewerRef.current === notificationViewerKey) return
+    viewerRef.current = notificationViewerKey
+    clearNotificationState()
+  }, [notificationViewerKey])
   const markNotificationsSeen = (items: any[]) => {
     const ids = items.filter((n) => !n.read).map((n) => n.id)
     if (!ids.length) return
     if (notifMarkTimerRef.current) window.clearTimeout(notifMarkTimerRef.current)
     notifMarkTimerRef.current = window.setTimeout(() => {
-      api('/api/notifications', { method: 'PATCH', body: JSON.stringify({ ids }) }).catch(() => {})
-      notifItemsRef.current = notifItemsRef.current.map((n) => ids.includes(n.id) ? { ...n, read: true } : n)
-      setNotifItems(notifItemsRef.current)
-      setStudentSummary((prev) => prev ? { ...prev, unread: Math.max(0, (prev.unread || 0) - ids.length) } : prev)
+      void notificationRequest(user, '/api/notifications', JSON.stringify({ ids }))
+        .catch(() => {}).finally(() => window.dispatchEvent(new Event(notificationRefresh)))
     }, 900)
   }
 
-  const loadNotifications = async (skip: number) => {
-    const d = await api<{ notifications: any[]; unread: number; total: number }>(`/api/notifications?take=20&skip=${skip}`).catch(() => null)
-    if (!d) return
-    const merged = skip === 0 ? d.notifications : [...notifItemsRef.current, ...d.notifications.filter((n) => !notifItemsRef.current.some((p) => p.id === n.id))]
-    notifItemsRef.current = merged
-    setNotifItems(merged)
-    setNotifTotal(d.total || 0)
+  const loadNotifications = async (skip: number, markSeen = true) => {
+    if (!notificationViewerKey || viewerRef.current !== notificationViewerKey) return
+    const version = ++notificationVersion.current
+    const result: any[] = []
+    let total = 0, unread = 0
+    // Reconcile previously displayed pages without scheduling another PATCH.
+    const limit = markSeen ? 20 : Math.max(20, notifItemsRef.current.length)
+    for (let offset = 0; offset < limit; offset += 20) {
+      const d = await notificationRequest<{ notifications: any[]; unread: number; total: number }>(
+        user, `/api/notifications?take=20&skip=${skip + offset}`,
+      ).catch(() => null)
+      if (!d || version !== notificationVersion.current) return
+      total = d.total
+      unread = d.unread
+      result.push(...d.notifications)
+      if (skip + offset + 20 >= total) break
+    }
+    const merged = new Map<string, any>((skip ? notifItemsRef.current : []).map(n => [n.id, n] as const))
+    for (const n of result) merged.set(n.id, n)
+    notifItemsRef.current = Array.from(merged.values())
+    setNotifItems(notifItemsRef.current)
+    setNotifOwner(notificationViewerKey)
+    setNotifTotal(total)
     setNotifLoaded(true)
-    markNotificationsSeen(merged)
+    setStudentSummary(prev => prev ? { ...prev, unread } : prev)
+    if (markSeen) markNotificationsSeen(notifItemsRef.current)
   }
-
 
   useEffect(() => {
     const onScrollRequest = () => {
@@ -649,11 +689,27 @@ export function DashboardView() {
     return () => window.removeEventListener('aact:dashboard-tab', onOpenTab as EventListener)
   }, [])
 
-  // تحميل قائمة الإشعارات الكاملة عند فتح تبويبها أول مرة (إصلاح 2026-10-30).
   useEffect(() => {
-    if (dashboardTab === 'notifications' && !notifLoaded) loadNotifications(0)
+    const cancel = () => {
+      notificationVersion.current++
+      if (notifMarkTimerRef.current) window.clearTimeout(notifMarkTimerRef.current)
+    }
+    const reset = clearNotificationState
+    const refresh = () => {
+      if (dashboardTab === 'notifications') void loadNotifications(0, false)
+    }
+    window.addEventListener(notificationReset, reset)
+    window.addEventListener(notificationRefresh, refresh)
+    window.addEventListener('focus', refresh)
+    if (dashboardTab === 'notifications') void loadNotifications(0)
+    return () => {
+      cancel()
+      window.removeEventListener(notificationReset, reset)
+      window.removeEventListener(notificationRefresh, refresh)
+      window.removeEventListener('focus', refresh)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dashboardTab])
+  }, [dashboardTab, user?.id, user?.role])
 
   // Keep availability scoped to the selected program; ignore stale responses.
   useEffect(() => {
@@ -1184,23 +1240,25 @@ export function DashboardView() {
     if (n.type !== 'ADMIN_MESSAGE' && !/^\/?admin-messages:/i.test(String(n.link || '').trim())) return
     const admissionId = String(n.link || '').trim().replace(/^\/?admin-messages:/i, '')
     if (!admissionId) return
-    api('/api/notifications', { method: 'PATCH', body: JSON.stringify({ id: n.id }) }).catch(() => {})
     setAdminMessagesAdmissionId(admissionId)
     selectDashboardTab('messages')
   }
 
   // كبس أي إشعار في التبويب: رسائل الإدارة تفتح محادثتها (السلوك القائم)، وغيرها
   // يُعلَّم مقروءاً وينقل مباشرة لتبويبه أو صفحته الفعلية.
-  const openNotificationItem = (n: any) => {
+  const openNotificationItem = async (n: any) => {
+    if (notifMarkTimerRef.current) window.clearTimeout(notifMarkTimerRef.current)
+    try {
+      if (n.read) await notificationRequest(user, '/api/notifications?take=1')
+      else await notificationRequest(user, '/api/notifications', JSON.stringify({ id: n.id }))
+    } catch {
+      return
+    } finally {
+      window.dispatchEvent(new Event(notificationRefresh))
+    }
     if (n.type === 'ADMIN_MESSAGE' || /^\/?admin-messages:/i.test(String(n.link || '').trim())) {
       openAdminMessageNotification(n)
       return
-    }
-    if (!n.read) {
-      api('/api/notifications', { method: 'PATCH', body: JSON.stringify({ id: n.id }) }).catch(() => {})
-      notifItemsRef.current = notifItemsRef.current.map((item) => item.id === n.id ? { ...item, read: true } : item)
-      setNotifItems(notifItemsRef.current)
-      setStudentSummary((prev) => prev ? { ...prev, unread: Math.max(0, (prev.unread || 0) - 1) } : prev)
     }
     const rawLink = String(n.link || '').trim()
     if (/^\/campus\/graduation\/[a-zA-Z0-9_-]{1,128}$/.test(rawLink)) {
@@ -2675,7 +2733,7 @@ export function DashboardView() {
                     <Badge className="bg-[#f7edd0] text-[#0f2b46] hover:bg-[#f7edd0]">{studentSummary?.unread || 0} غير مقروء</Badge>
                   </div>
                   <div className="space-y-3">
-                    {notifItems.length ? notifItems.map((n) => (
+                    {visibleNotifItems.length ? visibleNotifItems.map((n) => (
                       <div key={n.id} onClick={() => openNotificationItem(n)} className={`cursor-pointer rounded-2xl border p-4 ${n.read ? 'border-slate-100 bg-slate-50' : 'border-[#c9a227]/40 bg-[#fffaf0]'} hover:bg-[#fff3d6]`}>
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0 flex-1">
@@ -2686,11 +2744,11 @@ export function DashboardView() {
                           {!n.read ? <Badge className="bg-[#c9a227] text-[#0f2b46] hover:bg-[#c9a227]">جديد</Badge> : null}
                         </div>
                       </div>
-                    )) : <div className="rounded-2xl bg-slate-50 p-8 text-center text-sm font-bold text-slate-500">{notifLoaded ? 'لا توجد إشعارات بعد.' : 'جارٍ تحميل الإشعارات…'}</div>}
+                    )) : <div className="rounded-2xl bg-slate-50 p-8 text-center text-sm font-bold text-slate-500">{visibleNotifLoaded ? 'لا توجد إشعارات بعد.' : 'جارٍ تحميل الإشعارات…'}</div>}
                   </div>
-                  {notifItems.length < notifTotal && (
-                    <Button type="button" variant="outline" onClick={() => loadNotifications(notifItems.length)} className="mt-4 w-full rounded-2xl border-[#c9a227]/50 font-black text-[#a8841a] hover:bg-[#f7edd0]">
-                      عرض المزيد ({notifTotal - notifItems.length} إشعار متبقٍ)
+                  {visibleNotifItems.length < visibleNotifTotal && (
+                    <Button type="button" variant="outline" onClick={() => loadNotifications(visibleNotifItems.length)} className="mt-4 w-full rounded-2xl border-[#c9a227]/50 font-black text-[#a8841a] hover:bg-[#f7edd0]">
+                      عرض المزيد ({visibleNotifTotal - visibleNotifItems.length} إشعار متبقٍ)
                     </Button>
                   )}
                 </CardContent>

@@ -255,7 +255,7 @@ describe('notifications PATCH — id marks only that notification', () => {
       headers: { 'content-type': 'application/json' },
     }))
     expect(res.status).toBe(200)
-    expect(updateManyCalls[0].where).toEqual({ id: 'n-1', userId: 'admin-1' })
+    expect(updateManyCalls[0].where).toEqual({ id: 'n-1', userId: 'admin-1', read: false })
   })
 
   test('PATCH with link scopes updateMany to that thread', async () => {
