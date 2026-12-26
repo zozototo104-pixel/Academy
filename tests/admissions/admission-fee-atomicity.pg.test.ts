@@ -66,16 +66,26 @@ const planSupervisorId = 'audit-route-plansup'
 const otherProgramId = 'audit-route-other-program'
 mock.module('@/lib/db', () => ({ db }))
 let viewer = student
+// Campus context imports several official read services. Preserve their real
+// helper exports while replacing only the existing admission fixture boundaries.
+const originalAuth = await import('@/lib/auth')
+const originalStorage = await import('@/lib/storage')
+const originalRateLimit = await import('@/lib/rate-limit')
+const originalNotify = await import('@/lib/notify')
+const originalMailer = await import('@/lib/mailer')
 mock.module('@/lib/auth', () => ({
+  ...originalAuth,
   getCurrentUser: async () => viewer,
   getSessionUserForStatus: async () => ({ ...viewer, status: 'ACTIVE' }),
 }))
-mock.module('@/lib/rate-limit', () => ({ enforceApiRateLimit: () => null, clientIpFromHeaders: () => '127.0.0.1' }))
-mock.module('@/lib/notify', () => ({ notify: async () => {}, audit: async () => {} }))
+mock.module('@/lib/rate-limit', () => ({ ...originalRateLimit, enforceApiRateLimit: () => null, clientIpFromHeaders: () => '127.0.0.1' }))
+mock.module('@/lib/notify', () => ({ ...originalNotify, notify: async () => {}, audit: async () => {} }))
 mock.module('@/lib/mailer', () => ({
+  ...originalMailer,
   emailAdminNewAdmissionRequest: async () => {}, emailAdmissionSubmitted: async () => { finalizeEmails++ }, emailServiceRequestSubmitted: async () => {},
 }))
 mock.module('@/lib/storage', () => ({
+  ...originalStorage,
   getStorageDownloadPathForKey: () => '', storageErrorMessage: () => 'test storage error',
   storeFileBuffer: async ({ buffer, mimeType }: any) => ({ provider: 'local', key: `admissions/test-${++uploadSequence}.png`, url: '', size: buffer.length, mimeType }),
   deleteStoredFile: async (key: string) => { removedUploads.push(key); return true },
