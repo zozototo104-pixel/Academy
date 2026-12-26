@@ -13,6 +13,7 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     const sent=new Set()
     const setting={createMany:async({data:[{key}]})=>{if(sent.has(key))return {count:0};sent.add(key);return {count:1}},findMany:async()=>[...blocks].map(key=>({key})),upsert:async({create})=>blocks.add(create.key)}
     const alerts=[],audits=[],mails=[]
+    let failAlert=false
     mock.module('@/lib/mail',()=>({makeBasicEmailHtml:(t,b)=>t+b,sendMail:async m=>{mails.push(m);return {ok:true}}}))
     const humanHandoffRequest={create:async({data})=>{reports.push(data);return {id:'report-1',message:data.message}}}
     const stored=new Map()
@@ -30,11 +31,19 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     mock.module('@/lib/lectures/cohort-audience',()=>({studentLectureAudience:(id,ids)=>({id,ids})}))
     mock.module('@/lib/progression',()=>({progressionGate:async()=>({open:!locked})}))
     mock.module('@/lib/db',()=>({db:{
-      user:{findMany:async()=>[{id:'admin-1',email:'admin@x.test'}]},
-      notification:{createMany:async({data})=>alerts.push(...data)},
+      user:{findMany:async({where})=>{assert.deepEqual(where,{role:'ADMIN',status:'ACTIVE'});return [{id:'admin-1'},{id:'second'}]}},
+      notification:{createMany:async({data})=>{if(failAlert)throw Error('alert unavailable');alerts.push(...data)}},
       emailLog:{create:async()=>({})},auditLog:{create:async({data})=>audits.push(data)},
-      setting,campusPresence,$transaction:async f=>await f({setting,humanHandoffRequest,campusPresence,
-        lectureSession:{updateMany:async()=>{scheduleWrites++;throw Error('unexpected schedule edit')}}}),
+      setting,campusPresence,$transaction:async f=>{
+        const before={blocks:new Set(blocks),sent:new Set(sent),reports:reports.length,alerts:alerts.length,audits:audits.length}
+        try{return await f({setting,humanHandoffRequest,campusPresence,
+          user:{findMany:async({where})=>{assert.deepEqual(where,{role:'ADMIN',status:'ACTIVE'});return [{id:'admin-1'},{id:'second'}]}},
+          notification:{createMany:async({data})=>{if(failAlert)throw Error('alert unavailable');alerts.push(...data)}},
+          auditLog:{create:async({data})=>audits.push(data)},
+          lectureSession:{updateMany:async()=>{scheduleWrites++;throw Error('unexpected schedule edit')}}})}
+        catch(error){blocks.clear();before.blocks.forEach(key=>blocks.add(key));sent.clear();before.sent.forEach(key=>sent.add(key));
+          reports.length=before.reports;alerts.length=before.alerts;audits.length=before.audits;throw error}
+      },
       lectureAttendance:{
         findUnique:async()=>attendance.has(user.id)?{status:'PRESENT',confirmedAt:new Date()}:{status:'JOINED'},
         findMany:async({where})=>{
@@ -169,14 +178,21 @@ test('live classroom checks lecturer, audience, session time and privacy on ever
     assert.equal((await send('block',{target:proof})).status,200)
     assert.equal(reports.length,0)
     for(const [key,row] of seats)if(row.seat===1)seats.delete(key)
+    failAlert=true
+    assert.equal((await send('report',{target:proof})).status,503)
+    assert.equal(reports.length,0)
+    assert.equal(alerts.length,0)
+    assert.equal(audits.some(a=>a.action==='CAMPUS_LECTURE_REPORT_SUBMITTED'),false)
+    failAlert=false
     assert.equal((await send('report',{target:proof})).status,200)
     assert.equal((await send('report',{target:proof})).status,200)
     assert.equal(reports.length,1)
     assert.equal(alerts.length,1)
-    assert.equal(alerts[0].userId,'admin-1')
-    assert.match(alerts[0].title,/بلاغ تواصل/)
+    assert.deepEqual(alerts[0],{userId:'admin-1',type:'AGENT',title:'بلاغ تواصل في المحاضرة',
+      body:'يوجد بلاغ يحتاج مراجعة داخل لوحة الإدارة.',link:'/admin?tab=campus'})
     assert.equal(mails.length,0)
-    assert(!JSON.stringify(alerts[0]).includes(reports[0].message))
+    for(const secret of [reports[0].message,'Real learner','second','one','مقعد'])assert(!JSON.stringify(alerts[0]).includes(secret))
+    assert.equal(reports[0].requesterId,'second')
     assert.match(reports[0].message,/المبلّغ عنه/)
     assert.equal(audits.some(a=>a.action==='CAMPUS_LECTURE_REPORT_SUBMITTED'),true)
     assert(!JSON.stringify(reports).includes('only for pair'))
