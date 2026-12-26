@@ -946,24 +946,21 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, data?.level])
 
-  // Close PLATFORM media, Zoom, transcript capture, and entry state when
-  // the invite expires/ends/cancels or the local join window reaches endsAt.
+  // The render gate unmounts PLATFORM media immediately on confirmed
+  // ineligibility. The following effect clears the obsolete entry state
+  // without synchronously scheduling a second render.
+  const roomEligible = data?.level === 'FULL' && joinWindowOpenNow && !cancelled && !ended
   useEffect(() => {
-    const roomEligible = data?.level === 'FULL' && joinWindowOpenNow && !cancelled && !ended
-    if (inRoom && !roomEligible) {
-      clearMeetingEntryState('ineligible', { resetArrival: cancelled || ended || data?.level !== 'FULL' })
-      return
-    }
     if (zoomSessionEligible && joinWindowOpenNow) return
-    if (!zoomConfig && !joinedZoom && !campusExternalUrl && !showZoomAudioHint && !revealedPasscode) return
+    if (!inRoom && !zoomConfig && !joinedZoom && !campusExternalUrl && !showZoomAudioHint && !revealedPasscode) return
     let active = true
     queueMicrotask(() => {
-      if (active) clearMeetingEntryState('ineligible', { resetArrival: cancelled || ended })
+      if (active) clearMeetingEntryState('ineligible', { resetArrival: cancelled || ended || data?.level !== 'FULL' })
     })
     return () => { active = false }
   }, [data?.level, inRoom, joinWindowOpenNow, cancelled, ended, zoomSessionEligible, zoomConfig, joinedZoom, campusExternalUrl, showZoomAudioHint, revealedPasscode, clearMeetingEntryState])
 
-  if (inRoom) {
+  if (inRoom && roomEligible) {
     return (
       <div className="mx-auto min-h-screen max-w-5xl p-3 sm:p-5" dir="rtl">
         <div className="mb-3 flex items-center gap-2.5 px-1">

@@ -132,6 +132,8 @@ test('room and invite wiring hide stale details and close the parent before leav
   expect(invite).toContain('setDetailsAuthorized(false)')
   expect(invite).toContain('detailsAuthorized && !failed')
   expect(invite).toContain('detailsHidden={!detailsAuthorized || failed}')
+  expect(invite).toContain('if (inRoom && roomEligible) {')
+  expect(invite).not.toContain('if (inRoom && !roomEligible) {')
   expect(invite).not.toContain('failed && !data')
   expect(invite).not.toContain('تبقى تفاصيل الاجتماع والملاحظات المصرّح بها مقروءة')
   expect(invite).toContain('setRevealedPasscode(null)')
