@@ -75,15 +75,18 @@ export function serviceSource(href:string, semesterPanel=false) {
   return counterTarget(href)?.src ?? campusScopedDashboardHref(href);
 }
 
-export function InRoomAction({href,label,className,semesterPanel,onReturn}:{href:string;label:string;className?:string;semesterPanel?:boolean;onReturn?:()=>void}){
+export function InRoomAction({href,label,className,semesterPanel,onReturn,verifyOpen}:{href:string;label:string;className?:string;semesterPanel?:boolean;onReturn?:()=>void;verifyOpen?:(proceed:()=>void)=>void}){
   const [active,open]=useState(false);
   if(!canOpenService(href))return <p role="status">هذه الخدمة غير متاحة هنا حاليًا. اطلب مساعدة المكتب.</p>;
   return <>
     <a href={href} className={className} onClick={event=>{
       event.preventDefault();
-      if(href.startsWith("/exam/")&&!window.confirm("فتح «"+label+"»؟ فتح الشاشة لا يبدأ محاولة جديدة؛ اضغط «ابدأ الامتحان» داخلها. إذا كانت لديك محاولة جارية، يستمر وقتها ولا يتوقف بالإغلاق."))return;
-      open(true);
-    }}>{label}</a>
+      const proceed=()=>{
+        if(href.startsWith("/exam/")&&!window.confirm("فتح «"+label+"»؟ فتح الشاشة لا يبدأ محاولة جديدة؛ اضغط «ابدأ الامتحان» داخلها. إذا كانت لديك محاولة جارية، يستمر وقتها ولا يتوقف بالإغلاق."))return;
+        open(true);
+      };
+      if(verifyOpen)verifyOpen(proceed);else proceed();
+    }} onAuxClick={verifyOpen?event=>event.preventDefault():undefined}>{label}</a>
     {active&&<CampusService service={{href,label}} semesterPanel={semesterPanel} close={()=>{open(false);onReturn?.()}}/>}
   </>;
 }

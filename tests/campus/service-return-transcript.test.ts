@@ -149,3 +149,17 @@ test('WebKit-normalized viewer header preserves only the identical account and r
     assert.deepEqual(after.data,accepted?sampleContext:null,header)
   }
 })
+
+test('two clicks before verification keep the first intended official action only',async()=>{
+  const qa=fixture(['a','a','a','a'],{delay:true})
+  qa.render();qa.run();await qa.reads[0]
+  const open:string[]=[]
+  const before=qa.render()
+  before.verifyArrival(()=>open.push('first'))
+  before.verifyArrival(()=>open.push('second'))
+  qa.render();qa.run()
+  for(let i=0;i<30 && !qa.readyToRelease();i++)await Promise.resolve()
+  assert.deepEqual(open,[])
+  qa.release();await qa.reads[1]
+  assert.deepEqual(open,['first'])
+})

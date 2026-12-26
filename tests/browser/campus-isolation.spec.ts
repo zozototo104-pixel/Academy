@@ -136,3 +136,74 @@ test('campus keeps a verified draft and discards private services on identity or
   expect(await db.privateStudyWork.count({where:{userId:b.user.id}})).toBe(0)
   expect(await db.assignmentSubmission.count({where:{assignmentId:assignment.id}})).toBe(0)
 })
+
+test('a reply action rechecks the actual viewer and program at click time, before opening the official service',async({page,context})=>{
+  const url = new URL(process.env.DATABASE_URL!)
+  expect(url.host).toBe('127.0.0.1:55481')
+  expect(url.pathname).toBe('/campus_isolation')
+  expect(process.env.DIRECT_URL).toBe(url.href)
+  expect(await db.user.count({where:{NOT:{email:{endsWith:'@example.invalid'}}}})).toBe(0)
+  async function actor() {
+    const token = randomUUID()
+    const user = await db.user.create({data:{name:'نفس اسم الطالب', role:'STUDENT', password:randomUUID(), email:randomUUID()+'@example.invalid',
+      emailVerifiedAt:new Date(),sessions:{create:{token:createHash('sha256').update(token).digest('hex'),expiresAt:new Date(Date.now()+3600000)}}}})
+    return {user,login:()=>context.addCookies([{url:origin,name:'aact_session',value:token,httpOnly:true}])}
+  }
+  const a=await actor(), b=await actor()
+  const program=await db.program.create({data:{slug:randomUUID(),titleAr:'برنامج إجراء معزول',category:'DIPLOMA',description:'QA',semestersCount:1,academicApproved:true,academicReadinessStatus:'APPROVED'}})
+  const primary=await db.enrollment.create({data:{userId:a.user.id,programId:program.id,studyMode:'AI_SELF_STUDY',academicStartedAt:new Date(Date.now()-60000)}})
+  await db.enrollment.create({data:{userId:b.user.id,programId:program.id,studyMode:'AI_SELF_STUDY',academicStartedAt:new Date(Date.now()-60000)}})
+  await context.routeWebSocket(/\/_next\/hmr/,socket=>{const dev=socket.connectToServer();dev.onMessage(message=>{if(typeof message!=='string')socket.send(message)})})
+  await context.route('**/*',r=>r.request().url().startsWith(origin+'/') && !r.request().url().includes('/api/monitoring/csp') ? r.continue() : r.abort())
+  let href='/dashboard?tab=payments'
+  const label='افتح الخدمة الرسمية للتجربة'
+  let replyCalls=0
+  await page.route('**/api/campus/talk',route=>{
+    replyCalls++
+    return route.fulfill({json:{desk:'reception',source:'records',outcome:'confirmation_required',answer:'راجع الخدمة الرسمية قبل التأكيد.',actions:[{href,label}]}})
+  })
+  const log=page.getByRole('log',{name:'رسائل المحادثة مع الموظف'})
+  const frame=page.locator('iframe[name="academy-campus-service"]')
+  const action=log.getByRole('link',{name:label,exact:true})
+  async function ask(){
+    await a.login()
+    await page.goto(origin+'/campus?qa='+randomUUID()+'#desk=reception',{waitUntil:'domcontentloaded'})
+    const textbox=page.getByRole('textbox',{name:'سؤال للدليل'})
+    await textbox.fill('افتح الخدمة الرسمية')
+    await textbox.press('Enter')
+    await expect(action).toBeVisible({timeout:35000})
+  }
+  await a.login()
+  // Warm the real official page compilation before mounting the dialogue frame.
+  expect((await page.request.get(origin+'/campus/counter/payments',{timeout:90000})).status()).toBe(200)
+  await ask()
+  const same=page.waitForResponse('**/api/campus/context')
+  await action.click({modifiers:['Control']})
+  expect((await same).headers()['x-campus-viewer']).toBe(JSON.stringify([a.user.id,'STUDENT']))
+  await expect(frame).toHaveAttribute('src','/campus/counter/payments')
+  expect(context.pages()).toHaveLength(1)
+  await page.getByRole('button',{name:'إغلاق والعودة للمقر'}).click()
+  await expect(frame).toHaveCount(0)
+  await expect(action).toBeVisible()
+
+  // The tab never hides: a same-name, same-role, same-programme new account
+  // cannot repurpose A's old finance offer as B's finance navigation.
+  await b.login()
+  const changed=page.waitForResponse('**/api/campus/context')
+  await action.click()
+  expect((await changed).headers()['x-campus-viewer']).toBe(JSON.stringify([b.user.id,'STUDENT']))
+  await expect(action).toHaveCount(0)
+  await expect(frame).toHaveCount(0)
+
+  href='/dashboard/program/'+program.id+'?section=exams'
+  await ask()
+  await db.enrollment.update({where:{id:primary.id},data:{status:'EXPIRED'}})
+  const changedProgram=page.waitForResponse('**/api/campus/context')
+  await action.click()
+  const fresh=await (await changedProgram).json()
+  expect(fresh.programs.find((p:{id:string})=>p.id===program.id)?.state).toBe('EXPIRED')
+  await expect(log.getByText('تغيّرت إتاحة الخدمة في حسابك. اسأل الموظف مرة أخرى.')).toBeVisible()
+  await expect(frame).toHaveCount(0)
+  expect(replyCalls).toBe(2)
+  expect(context.pages()).toHaveLength(1)
+})

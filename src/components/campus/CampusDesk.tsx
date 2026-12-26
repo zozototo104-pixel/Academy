@@ -19,6 +19,7 @@ import {Review} from "./CampusHub";
 import type {Profile} from "../../lib/campus-hub";
 import CampusCall from "./CampusCall";
 import { retryReadOnReconnect } from "./lecture-return-retry";
+import { campusPublicReplyAction } from "./campus-reply-action-scope";
 import { CAMPUS_REPLY_CLIENT_TIMEOUT_MS } from "../../lib/campus-reply-timeout";
 
 export type Program = import('../../lib/campus-context').CampusProgram;
@@ -156,6 +157,7 @@ export function useVisitData(surface: React.RefObject<HTMLDivElement | null>, on
     update(n => n + 1);
   };
   const verifyArrival = (enter: (fresh: VisitData) => void) => {
+    if (onVerified.current) return;
     onVerified.current = enter;
     retry();
   };
@@ -270,32 +272,53 @@ type Props = {
   openHall?: (hall:typeof halls[number],walk:boolean) => void;
   openLibrary?: (shelf: Shelf) => void;
   openService?: (service: Service) => void;
+  verifyReplyAction?: (href: string, proceed: () => void, denied: () => void) => void;
   move: (id: string, walk: boolean, question?: string) => void; canWalk: boolean;
 };
-export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,remember,onInterest,desk, data, program, initialQuestion = "", checkingService = false, shortcutQuestion, onShortcutConsumed, questions = [], openHall, openService, openLibrary, move, canWalk }: Props) {
+export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,remember,onInterest,desk, data, program, initialQuestion = "", checkingService = false, shortcutQuestion, onShortcutConsumed, questions = [], openHall, openService, openLibrary, verifyReplyAction, move, canWalk }: Props) {
   const [filter, setFilter] = useState("");
   const offers = data.cards.filter(card => card.label === "فتح طلب الالتحاق" && card.href.startsWith("/apply?program="));
   const normalize = (value: string) => value.replace(/[أإآ]/g, "ا").replace(/[ً-ْـ]/g, "").toLowerCase().trim();
   const choices = offers.filter(card => normalize(card.title).includes(normalize(filter)));
 
-  const action = (href: string, label: string) => {
+  const [actionNotice, setActionNotice] = useState("");
+  const action = (href: string, label: string, fromReply = false) => {
+    // Public visitor actions keep their existing route contract. Authenticated
+    // reply actions, unlike the separate options menu, recheck the same viewer.
+    const withoutViewer = data.role === "GUEST" || data.role === "UNVERIFIED";
+    const publicWithoutViewer = withoutViewer && campusPublicReplyAction(href);
+    const checked = fromReply && !publicWithoutViewer && !!verifyReplyAction;
+    const proceed = (open: () => void) => {
+      setActionNotice("");
+      if (fromReply && withoutViewer && !publicWithoutViewer) {
+        setActionNotice("هذه الخدمة تحتاج تسجيل الدخول بحساب موثّق.");
+        return;
+      }
+      if (checked) verifyReplyAction!(href, open, () => setActionNotice("تغيّرت إتاحة الخدمة في حسابك. اسأل الموظف مرة أخرى."));
+      else open();
+    };
     if (href === "/campus#review") return <button key={href} type="button" className="min-h-11 rounded-lg bg-teal-700 px-3 py-2"
       onClick={event=>{
         const review=event.currentTarget.closest("#campus-dialogue-content")?.querySelector<HTMLDetailsElement>("[data-campus-review]");
         if (!review) return;
-        if (tab === "options") focusReview(review);
-        else {
-          reviewTarget.current = review;
-          switchTab("options");
-        }
+        proceed(() => {
+          if (tab === "options") focusReview(review);
+          else { reviewTarget.current = review; switchTab("options"); }
+        });
       }}>{label}</button>;
     const study = data.programs.find(p=>p.study && p.id===academicProgram?.id &&
       href==="/dashboard/program/"+encodeURIComponent(p.id)+"?section=units");
     if (study && openHall) return <button key={href} type="button" className="min-h-11 rounded-lg bg-teal-700 px-3 py-2"
-      onClick={()=>openHall(halls.find(h=>h.id==="study-hall")!,false)}>افتح خطة المذاكرة · {study.title}</button>;
+      onClick={()=>proceed(()=>openHall(halls.find(h=>h.id==="study-hall")!,false))}>افتح خطة المذاكرة · {study.title}</button>;
     if (href==="/campus") return <button key={href} type="button" className="min-h-11 rounded-lg bg-teal-700 px-3 py-2"
-      onClick={()=>move("reception",false)}>{label}</button>;
-    if (href.startsWith("/exam/")) return <InRoomAction key={href} className="min-h-11 rounded-lg bg-teal-700 px-3 py-2" href={href} label={label}/>;
+      onClick={()=>proceed(()=>move("reception",false))}>{label}</button>;
+    if (href.startsWith("/exam/")) return <InRoomAction key={href} className="min-h-11 rounded-lg bg-teal-700 px-3 py-2" href={href} label={label} verifyOpen={checked ? proceed : undefined}/>;
+    if (checked && openService && canOpenService(href)) return <a key={href} href={campusScopedDashboardHref(href)}
+      onClick={event => {
+        event.preventDefault();
+        proceed(() => openService({href,label}));
+      }} onAuxClick={event => event.preventDefault()} className="inline-block rounded-lg bg-teal-700 px-3 py-2">{label}</a>;
+    if (checked) return <p key={href} role="status">هذه الخدمة غير متاحة هنا حاليًا.</p>;
     const inline = openService && canOpenService(href);
     return <a key={href} href={campusScopedDashboardHref(href)} target="_blank" rel="noopener noreferrer"
       onClick={event => {
@@ -305,6 +328,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
         }
       }} className="inline-block rounded-lg bg-teal-700 px-3 py-2">{label}{inline ? "" : " ↗"}</a>;
   };
+  const replyAction = (href: string, label: string) => action(href, label, true);
   const [question, setQuestion] = useState(initialQuestion);
   const [submitted, setSubmitted] = useState("");
   const [reply, setReply] = useState<Reply>();
@@ -354,6 +378,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     setSubmitted("");
     setRetryQuestion("");
     setHistory([]);
+    setActionNotice("");
   }, [scopeKey]);
   useEffect(() => () => {
     const current = request.current;
@@ -388,6 +413,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     setSubmitted(asked);
     setFilter("");
     setReply(undefined);
+    setActionNotice("");
     const timer = window.setTimeout(() => controller.abort(), CAMPUS_REPLY_CLIENT_TIMEOUT_MS);
     try {
       const dialogue = reference.current ??= createDialogueReference();
@@ -526,7 +552,8 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
       {retryQuestion && <button type="button" disabled={pending}
         className="mb-2 block min-h-11 rounded-lg border border-amber-300/60 px-3 py-2 text-amber-100"
         onClick={() => void ask(retryQuestion)}>أعد محاولة نفس السؤال</button>}
-      <ReplyBody reply={reply} renderAction={action}/>
+      <ReplyBody reply={reply} renderAction={replyAction}/>
+      {actionNotice && <p role="status" className="text-amber-200">{actionNotice}</p>}
       <Review desk={desk} intent={reply.intent} rate key={submitted}/>
       {campusLegacyActionArea(reply.parts) && <>
       {reply.schedule?.length ? <CampusSchedule rows={reply.schedule} office={openMeetings}/> : null}
@@ -556,7 +583,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
         </aside>
       )}
       <div className="mt-2 flex flex-wrap gap-2">
-        {!reply.schedule?.length && answerActions(reply).map(([href, label]) => action(href, label))}
+        {!reply.schedule?.length && answerActions(reply).map(([href, label]) => replyAction(href, label))}
       </div>
       {reply.intent === "register" && offers.length > 0 && <div className="my-3 rounded-xl bg-black/20 p-3">
         <label className="block font-bold">تقديم الطلب من المكتب
@@ -564,7 +591,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
             className="my-2 block w-full rounded-lg border border-white/30 bg-white/10 p-2 text-base" />
         </label>
         <div className="max-h-48 space-y-2 overflow-y-auto">
-          {choices.map(card => <div key={card.href}>{action(card.href, "تقديم · " + card.title)}</div>)}
+          {choices.map(card => <div key={card.href}>{replyAction(card.href, "تقديم · " + card.title)}</div>)}
           {!choices.length && <p>لم أجد برنامجًا بهذا الاسم ضمن البرامج المفتوحة. جرّب جزءًا من الاسم.</p>}
         </div>
       </div>}

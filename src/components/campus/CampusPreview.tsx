@@ -29,6 +29,7 @@ import { CampusAmbience } from "./CampusAmbience";
 import { CampusLibrary, type Shelf } from "./CampusLibrary";
 import { InRoomAction, CampusService, ServiceFallback, type Service } from "./CampusService";
 import { alternateHall, campusDoor, campusProgramLabel, guidedHallProgram, paymentReview } from '../../lib/campus-door';
+import { campusReplyActionScopeUnchanged } from "./campus-reply-action-scope";
 import { CampusDesk, useVisitData } from "./CampusDesk";
 import { deskFor, visits } from "./campus-services";
 import { CAMPUS_VISITOR_MODEL } from "./campus-avatars";
@@ -1506,7 +1507,11 @@ function CampusVisit({ exitHref = "/", directorEnabled=false, visit: account }: 
           </div>} shortcuts={dialogueShortcuts} openHall={(room,walk)=>{
             openStop(room,walk,false,program?.id);
             if (!walk && program && !hidden.includes(room.id)) pickDoorProgram(program.id);
-          }} profile={profile} key={JSON.stringify([dialogueGeneration, talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary}
+          }} profile={profile} key={JSON.stringify([dialogueGeneration, talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary} verifyReplyAction={(href, proceed, denied) => {
+              account.verifyArrival(fresh => {
+                if (campusReplyActionScopeUnchanged(href, data, fresh)) proceed(); else denied();
+              });
+            }}
             interest={interestCard?.title} remember={remember} prior={prior} onInterest={chooseInterest} initialQuestion={topic?.question ?? forwarded} shortcutQuestion={shortcutQuestion} onShortcutConsumed={consumeShortcut} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
           </div>
         </section>
