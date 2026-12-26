@@ -679,6 +679,7 @@ export async function POST(request: NextRequest) {
       studySnapshot?:string
       studyIncludeUnits?:boolean
       assignmentSnapshot?:string
+      catalogHasPublishedProgram?:boolean
     }
     const readEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
     function officialToolReader(args:{
@@ -687,11 +688,13 @@ export async function POST(request: NextRequest) {
       staffInvoiceCompanion:typeof staffInvoiceCompanion;supportTarget:typeof supportTarget
       previous:typeof previous;history:typeof history;procedureActions:typeof procedureActions
       effects:OfficialReadEffects;boundScope?:CampusBoundScope;selectedField?:string;serviceQualifier?:CampusResolvedServiceQualifier;serviceParameters?:CampusFinanceParameters
+      publicGrantContext?:typeof context
       reviewTarget?:CampusStudentReviewTarget;libraryParameters?:CampusLibraryParameters;catalogParameters?:CampusCatalogParameters;academicParameters?:CampusAcademicParameters
     }):import('@/lib/campus-agent').CampusToolExecutor {
       const {query,reply,financeFocus,directorInquiry,focusedStaffInvoices,staffInvoiceCompanion,supportTarget,
         previous,history,procedureActions,effects,boundScope,selectedField,serviceQualifier,serviceParameters,
         reviewTarget,libraryParameters,catalogParameters,academicParameters}=args
+      const grantContext=args.publicGrantContext??context
       return async plan => {
       const requested = plan.request?.clauses ?? []
       const positiveQuestion = campusRequestParts(query.question).filter(part=>!campusIsRefusal(part)).join(' ')
@@ -724,19 +727,19 @@ export async function POST(request: NextRequest) {
           type: 'scholarship_offer', source: 'official-public-scholarships', value,
         })
         const grantProgramId=boundScope?.kind==='public'?boundScope.programId:undefined
-        const resolved=publicGrantProgramTargets(query.question,context,grantProgramId)
+        const resolved=publicGrantProgramTargets(query.question,grantContext,grantProgramId)
         const {unresolved}=resolved
         // A bound public programme ID is already resolved from the user's
         // wording/history by the registry, unlike the private UI selector.
         // Recover its published title for an honest empty grant result.
         const boundCard=grantProgramId&&readBinding?.publicProgramIds.includes(grantProgramId)
-          ? context.cards.find(card=>card.programId===grantProgramId&&card.label==='فتح طلب الالتحاق'&&card.href==='/apply?program='+encodeURIComponent(grantProgramId))
+          ? grantContext.cards.find(card=>card.programId===grantProgramId&&card.label==='فتح طلب الالتحاق'&&card.href==='/apply?program='+encodeURIComponent(grantProgramId))
           : undefined
         const targets=resolved.targets.length||unresolved||!boundCard||!grantProgramId
           ? resolved.targets : [{id:grantProgramId,title:boundCard.title}]
         const targetIds=new Set(targets.map(p=>p.id))
         if(unresolved&&!targets.length)return [{...grantFact('حدّد اسم البرنامج في الدليل الرسمي حتى أتحقق من منح البرنامج المقصود.'),outcome:'clarify' as const}]
-        const open = context.cards.filter(card => card.label === 'مراجعة المنحة' &&
+        const open = grantContext.cards.filter(card => card.label === 'مراجعة المنحة' &&
           card.href.startsWith('/apply?program=') && (targetIds.size ? Boolean(card.programId&&targetIds.has(card.programId)) : !grantProgramId || card.programId === grantProgramId))
         if(targets.length>8)return [{...grantFact('حدّد عددًا أقل من البرامج حتى أعرض منح كل برنامج دون إسقاط أي منها.'),outcome:'clarify' as const}]
         const perTarget=Math.max(1,Math.floor(8/Math.max(1,targets.length)))
@@ -744,7 +747,7 @@ export async function POST(request: NextRequest) {
         // An account-wide public discovery must not inherit the private UI
         // programme, but its verified individual grant cards still offer
         // the matching official programme action, never an arbitrary href.
-        if(boundScope?.kind==='public'&&context.grantStatus==='verified')for(const card of visible){
+        if(boundScope?.kind==='public'&&grantContext.grantStatus==='verified')for(const card of visible){
           const id=card.programId
           if(id&&readBinding?.publicProgramIds.includes(id)&&(!boundScope.programId||id===boundScope.programId)){
             const href='/apply?program='+encodeURIComponent(id)
@@ -752,11 +755,11 @@ export async function POST(request: NextRequest) {
           }
         }
         const facts:CampusTypedFact[] = visible.map(card => grantFact(card.title + ' — ' + card.detail))
-        if(context.grantStatus==='verified')for(const target of targets)
+        if(grantContext.grantStatus==='verified')for(const target of targets)
           if(!open.some(card=>card.programId===target.id)) facts.push({...grantFact('لا تظهر منح عامة متاحة لبرنامج «'+target.title+'» حاليًا.'),...(plan.strictSource?{outcome:'empty'}:{})})
-        if (context.grantStatus === 'unverified' || !context.grantStatus)
+        if (grantContext.grantStatus === 'unverified' || !grantContext.grantStatus)
           facts.push({...grantFact('تعذّر التحقق من كل المنح المتاحة حاليًا.'),...(plan.strictSource?{outcome:'unavailable'}:{})})
-        else if (context.grantStatus === 'disabled')
+        else if (grantContext.grantStatus === 'disabled')
           facts.push({...grantFact('قائمة المنح العامة غير مفعّلة حاليًا.'),...(plan.strictSource?{outcome:'unavailable'}:{})})
         else if (!open.length&&!targets.length) facts.push({...grantFact('لا تظهر منح عامة متاحة في النطاق المختار حاليًا.'),...(plan.strictSource?{outcome:'empty'}:{})})
         if (open.length > visible.length) facts.push(grantFact('هذه بعض المنح المتاحة، وليس القائمة كاملة.'))
@@ -928,12 +931,15 @@ export async function POST(request: NextRequest) {
         ? catalogParameters.aspect === 'requirements' || catalogParameters.aspect === 'overview' || catalogParameters.aspect === 'comparison'
         : true
       const catalogFacts = wantsCatalog
-        ? await readCampusFactSection('catalog', async () => catalogFactsToTypedFacts(
-            await import('@/lib/campus-catalog-facts')
+        ? await readCampusFactSection('catalog', async () => {
+          const read=await import('@/lib/campus-catalog-facts')
               .then(m => m.readCampusCatalogFacts(
                 { includeAdmissionRequirements,...(catalogParameters?{aspect:catalogParameters.aspect}:{}),...(boundScope?.kind==='public'&&boundScope.programId?{focusProgramId:boundScope.programId}:{}),
                   ...(catalogFocus.length ? { focusTitles: catalogFocus } : {}),
-                  ...(catalogCategories.length ? { focusCategories: catalogCategories } : {}) })), plan, catalogParameters?.aspect))
+                  ...(catalogCategories.length ? { focusCategories: catalogCategories } : {}) }))
+          effects.catalogHasPublishedProgram=read.status==='ok'&&read.programs.length>0
+          return catalogFactsToTypedFacts(read,plan,catalogParameters?.aspect)
+        })
         : []
       const assignmentFacts = wantsAssignments
         ? await readCampusFactSection('assignments', async () => {
@@ -1453,6 +1459,7 @@ export async function POST(request: NextRequest) {
       const operationActions=new Map<string,{href:string;label:string}[]>()
       const libraryPositions=new Map<number,CampusLibraryGuard[]>()
       const sourcePositions=new Map<number,CampusSourceGuard[]>()
+      let freshPublicGrantContext:Promise<typeof context>|undefined
       const examDisplays=new Map<number,NonNullable<typeof displayedExams>[]>()
       const privatePositions=new Map(orderedPlan.clauses.flatMap(clause=>{
         const scopes=clause.operations.map(operation=>orderedPlan.registry.verified(operation.scope))
@@ -1511,10 +1518,10 @@ export async function POST(request: NextRequest) {
         if(modelDirected&&(invocation.tool.name==='library.search'||invocation.tool.name==='library.explain')&&!invocation.libraryParameters)return {outcome:'clarify',facts:[]}
         if(modelDirected&&invocation.tool.name==='programs.catalog'&&!invocation.catalogParameters)return {outcome:'clarify',facts:[]}
         if(modelDirected&&isCampusAcademicParameterService(invocation.tool.name)&&!invocation.academicParameters)return {outcome:'clarify',facts:[]}
-        const readOfficialOnce=(effects:OfficialReadEffects,procedureActions:{href:string;label:string}[])=>officialToolReader({
+        const readOfficialOnce=(effects:OfficialReadEffects,procedureActions:{href:string;label:string}[],publicGrantContext?:typeof context)=>officialToolReader({
           query:localQuery,reply:localReply,financeFocus:localFinance,directorInquiry:qualifier?.service==='director.case'?qualifier.kind:modelDirected?undefined:campusDirectorInquiry(invocation.operationText,antecedent),focusedStaffInvoices:false,
           staffInvoiceCompanion:undefined,supportTarget:qualifier?.service==='support.status'?(qualifier.kind==='specific'?qualifier.target:{kind:'aggregate'}):modelDirected?{kind:'none'}:campusSupportTarget(invocation.operationText),previous:undefined,history:undefined,
-          procedureActions,effects,boundScope:scope,selectedField:invocation.field,serviceQualifier:qualifier,serviceParameters:parameters,
+          procedureActions,effects,publicGrantContext,boundScope:scope,selectedField:invocation.field,serviceQualifier:qualifier,serviceParameters:parameters,
           reviewTarget:invocation.reviewTarget,libraryParameters:invocation.libraryParameters,catalogParameters:invocation.catalogParameters,academicParameters:invocation.academicParameters,
         })({tools:[invocation.tool],excluded:[],...(modelDirected?{}:{request:campusRequestPlan(invocation.operationText)}),strictSource:true})
         const facts=await readOfficialOnce(localEffects,actions)
@@ -1729,8 +1736,32 @@ export async function POST(request: NextRequest) {
             const destination=exactDestinations[invocation.tool.name]
             if(destination)actions.push({label:destination.label,href:'/dashboard/program/'+encodeURIComponent(scope.programId)+'?'+destination.query})
           }
-          if((invocation.tool.name==='programs.catalog'||invocation.tool.name==='scholarships.offers')&&scope.programId&&!actions.some(a=>a.href==='/apply?program='+encodeURIComponent(scope.programId!)))
+          if(invocation.tool.name==='programs.catalog'&&localEffects.catalogHasPublishedProgram&&scope.programId&&!actions.some(a=>a.href==='/apply?program='+encodeURIComponent(scope.programId!)))
             actions.push({label:'فتح البرنامج المنشور داخل المقر',href:'/apply?program='+encodeURIComponent(scope.programId)})
+        }
+        // Guard only public published offers that actually emitted a
+        // programme action. The scholarship reader alone authorizes grant
+        // actions; a programme binding is not evidence of an active grant.
+        if(scope.kind==='public'&&exactOutcome==='answer'&&actions.some(a=>a.href.startsWith('/apply?program='))&&
+          (invocation.tool.name==='programs.catalog'||invocation.tool.name==='scholarships.offers')){
+          const withActions=(sourceFacts:typeof facts,sourceActions:typeof actions)=>[
+            ...sourceFacts,...sourceActions.map(a=>({type:'public_action',source:'official-public-offer',value:a.href})),
+          ]
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusExactRereadGuard(
+            withActions(facts,actions),async()=>{
+              const freshEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
+              const freshActions:typeof actions=[]
+              const isGrant=invocation.tool.name==='scholarships.offers'
+              const current=isGrant?await (freshPublicGrantContext??=import('@/lib/campus-minimal-binding')
+                .then(m=>m.readCampusMinimalBinding(sessionUser,['scholarships.offers'])).then(m=>m.context)):undefined
+              if(isGrant&&current?.grantStatus!=='verified')
+                return [{type:'scholarship_offer',source:'official-public-scholarships',value:'',outcome:'unavailable'}]
+              const freshFacts=await readOfficialOnce(freshEffects,freshActions,current)
+              if(!isGrant&&freshEffects.catalogHasPublishedProgram&&scope.programId)
+                freshActions.push({label:'فتح البرنامج المنشور داخل المقر',href:'/apply?program='+encodeURIComponent(scope.programId)})
+              return withActions(freshFacts,freshActions)
+            },{denied:'لم تعد صلاحية العرض المنشور متاحة.',changed:'تغيّرت بيانات العرض المنشور أثناء إعداد الرد؛ أعد السؤال لأتحقق من الحالة الحالية.',unavailable:'تعذّر التحقق من العرض المنشور الآن؛ أعد السؤال.'},
+          ))
         }
         operationActions.set(JSON.stringify(operation),exactOutcome==='answer'?actions:[])
         return {outcome:exactOutcome,facts}
@@ -1814,6 +1845,7 @@ export async function POST(request: NextRequest) {
       }
       const beforeComposition=await revalidatePrivate()
       const libraryBefore=await revalidateLibrary()
+      freshPublicGrantContext=undefined
       const sourceBefore=await blockedCampusSourcePositions(sourcePositions)
       const authorized=verified.map(part=>{
         const library=libraryBefore.get(part.index),source=sourceBefore.get(part.index)
@@ -1827,6 +1859,7 @@ export async function POST(request: NextRequest) {
       // phrasing: a newly started exam cannot restore old excerpts.
       const beforeDelivery=await revalidatePrivate()
       const libraryAfter=await revalidateLibrary()
+      freshPublicGrantContext=undefined
       const sourceAfter=await blockedCampusSourcePositions(sourcePositions)
       if(beforeDelivery!=='allowed'&&beforeComposition==='allowed'||libraryAfter.size||sourceAfter.size){
         const parts=composed.parts.map(part=>{

@@ -13,7 +13,7 @@ test('a private record uses only its explicitly named bound programme, and publi
     ])
     cards.push({desk:'admissions-officer',programId:'p4',title:'علوم الحاسوب',label:'فتح طلب الالتحاق',href:'/apply?program=p4',detail:'برنامج منشور'})
     const context={role:'STUDENT',name:'QA',programs,cards,grantStatus:'verified'}
-    let reads=0,calls=0
+    let reads=0,calls=0,grantReads=0,revokeGrantDuringComposition=false,failGrantDuringComposition=false,catalogOpen=true,closeCatalogDuringComposition=false,catalogReads=0
     mock.module('next/server',()=>({NextRequest:Request,NextResponse:Response}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
     mock.module('@/lib/campus-hub',()=>({deskProfile:async()=>({ai:true,voice:false,faq:[]}),countCampus:async()=>{}}))
@@ -28,11 +28,17 @@ test('a private record uses only its explicitly named bound programme, and publi
       libraryAllowedForUser:async()=>true}))
     mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
       assert.equal(user.id,'student-qa');assert.ok(services.length>0)
+      if(services.includes('scholarships.offers'))grantReads++
       return {context:{...context,programs:programs.map(pr=>({...pr,study:true,supervisor:null})),staffFacts:{}},
         binding:{actorId:'student-qa',role:'STUDENT',publicProgramIds:['p1','p2','p3','p4'],
           enrolled:programs.map(pr=>({programId:pr.id,enrollmentId:'e-'+pr.id})),
           admissions:programs.map(pr=>({programId:pr.id,admissionId:'a-'+pr.id})),certificates:[]},
         minimalBinding:true}}}))
+    mock.module('@/lib/campus-catalog-facts',()=>({readCampusCatalogFacts:async options=>{
+      catalogReads++
+      assert.equal(options.focusProgramId,'p1')
+      return {status:'ok',truncated:false,programs:catalogOpen?[{title:'القيادة الإدارية',category:'DIPLOMA',publishedPriceUsd:100}]:[]}
+    }}))
     mock.module('@/lib/campus-finance-facts',()=>({readCampusFinanceFacts:async programId=>{
       reads++;return {status:'ok',scope:'program',truncated:false,invoices:[{invoiceNo:'QA',programId,purpose:'TUITION',paymentStatus:'UNPAID',proofStatus:null,amountCents:programId==='p1'?12300:45600,currency:'USD',refundStatus:null}]}
     }}))
@@ -45,7 +51,8 @@ test('a private record uses only its explicitly named bound programme, and publi
         if(q.includes('عروض المنح')){
           const parts=q.split(' وعروض المنح ')
           decisions=parts.map((part,i)=>d(i===0?part:'عروض المنح '+part,'scholarships.offers','public'))
-        }else if(q.includes('كشف علاماتي'))decisions=[d(q,'academic-record.transcript')]
+        }else if(q.includes('الرسوم المنشورة'))decisions=[{...d(q,'programs.catalog','public'),parameters:{aspect:'fees',searchTitles:['القيادة الإدارية']}}]
+        else if(q.includes('كشف علاماتي'))decisions=[d(q,'academic-record.transcript')]
         else if(q.includes('تقدمي'))decisions=[d(q,'program.progress')]
         else{
           const parts=q.split(' وكم فاتورتي ')
@@ -54,6 +61,13 @@ test('a private record uses only its explicitly named bound programme, and publi
         return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions})
       }
       calls++
+      if(revokeGrantDuringComposition){
+        revokeGrantDuringComposition=false
+        const index=cards.findIndex(card=>card.programId==='p1'&&card.label==='مراجعة المنحة')
+        if(index>=0)cards.splice(index,1)
+      }
+      if(failGrantDuringComposition){failGrantDuringComposition=false;context.grantStatus='unverified'}
+      if(closeCatalogDuringComposition){closeCatalogDuringComposition=false;catalogOpen=false}
       const frames=[...opts.history[0].text.matchAll(/(\[\[C([A-Za-z0-9]+):(\d+)\]\])([\s\S]*?)(\[\[\/C\2:\3\]\])/g)]
       if(frames.length)return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),
         text:'من المصدر '+[...f[4].matchAll(/\{\{F\d+\}\}/g)].map(m=>m[0]).join('؛ ')}))})
@@ -103,6 +117,35 @@ test('a private record uses only its explicitly named bound programme, and publi
     const missing=await ask('شو عروض المنح في القيادة الإدارية وعروض المنح في إدارة الجودة؟')
     assert.equal(missing.source,'ai');assert.match(missing.answer,/عرض قيادة منشور/);assert.match(missing.answer,/لا تظهر منح.*إدارة الجودة/)
     assert.doesNotMatch(missing.answer,/عرض مشاريع منشور/)
+    const beforeRecheck=grantReads
+    revokeGrantDuringComposition=true
+    const stale=await ask('شو عروض المنح في القيادة الإدارية وعروض المنح في إدارة المشاريع؟')
+    assert.equal(stale.parts[0].outcome,'unavailable',JSON.stringify(stale))
+    assert.doesNotMatch(stale.parts[0].answer,/عرض قيادة منشور/)
+    assert.deepEqual(stale.parts[0].actions,[])
+    assert.equal(stale.parts[1].outcome,'answer')
+    assert.match(stale.parts[1].answer,/عرض مشاريع منشور/)
+    assert.ok(grantReads>beforeRecheck+1,'final recheck must reread the official binding after composition')
+    cards.push({desk:'finance-scholarships',programId:'p1',title:'عرض قيادة منشور',label:'مراجعة المنحة',href:'/apply?program=p1',detail:'القيادة الإدارية · عرض متاح'})
+    failGrantDuringComposition=true
+    const unknown=await ask('شو عروض المنح في القيادة الإدارية؟')
+    assert.equal(unknown.parts[0].outcome,'unavailable',JSON.stringify(unknown))
+    assert.match(unknown.answer,/تعذّر التحقق/)
+    assert.doesNotMatch(unknown.answer,/ممتلئة|لا تظهر منح|عرض قيادة منشور/)
+    assert.deepEqual(unknown.parts[0].actions,[])
+    context.grantStatus='verified'
+    const stableCatalog=await ask('كم الرسوم المنشورة لبرنامج القيادة الإدارية؟')
+    assert.equal(stableCatalog.outcome,'answer',JSON.stringify(stableCatalog))
+    assert.ok(stableCatalog.parts[0].actions.some(a=>a.href==='/apply?program=p1'),JSON.stringify(stableCatalog))
+    assert.equal(catalogReads,3)
+    closeCatalogDuringComposition=true
+    const closedCatalog=await ask('كم الرسوم المنشورة لبرنامج القيادة الإدارية؟')
+    assert.equal(closedCatalog.outcome,'unavailable',JSON.stringify(closedCatalog))
+    assert.deepEqual(closedCatalog.parts[0].actions,[])
+    assert.doesNotMatch(closedCatalog.answer,/100|برنامج مفتوح/)
+    const emptyCatalog=await ask('كم الرسوم المنشورة لبرنامج القيادة الإدارية؟')
+    assert.deepEqual(emptyCatalog.parts[0].actions??[],[])
+    catalogOpen=true
     for(let i=0;i<9;i++)cards.push({desk:'finance-scholarships',programId:'p1',title:'عرض قيادة إضافي '+i,label:'مراجعة المنحة',href:'/apply?program=p1',detail:'القيادة الإدارية · متاح'})
     const capped=await ask('شو عروض المنح في القيادة الإدارية وعروض المنح في إدارة المشاريع؟')
     assert.match(capped.answer,/عرض مشاريع منشور/)
