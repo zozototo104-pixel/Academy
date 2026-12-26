@@ -179,6 +179,13 @@ async function createEnrollmentAfterRace(tx: any, userId: string, programId: str
   }
 }
 
+// A recorded FK is authoritative: neither a matching user/program nor a
+// concurrent unique-constraint winner proves another admission's enrollment.
+// Do not change legacy null-FK behavior here; it needs separate evidence.
+function hasDifferentAdmission(enrollment: { admissionId?: string | null }, admissionId: string): boolean {
+  return !!enrollment.admissionId && enrollment.admissionId !== admissionId
+}
+
 // ربط مشرف الخطة عند التفعيل (إصلاح الجذر — التعبئة التلقائية):
 // يُشتق مشرف الخطة المعتمدة فقط إن لم يكن للطلب مشرف مسمّى ولا قرار
 // إداري سابق (supervisorAt فارغ)؛ ويُكتب مع تحديث الحالة نفسه عند
@@ -462,7 +469,12 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
             await initializeAcademicEnrollment(tx, switchedWaiting)
           } else {
             const activeEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId, enrollmentStudyMode, app.id)
-            await initializeAcademicEnrollment(tx, activeEnrollment)
+            if (hasDifferentAdmission(activeEnrollment, app.id)) {
+              // Keep the settled receipt and both admissions' identities;
+              // do not initialize or announce final registration on a foreign FK.
+              newStatus = app.status
+              finalRegistration = false
+            } else await initializeAcademicEnrollment(tx, activeEnrollment)
           }
         }
       }
@@ -567,11 +579,15 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
           waiting = true
         } else {
           const foundEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId, enrollmentStudyMode, app.id)
-          const activeEnrollment = foundEnrollment.status === 'PENDING_PAYMENT'
-            ? await tx.enrollment.update({ where: { id: foundEnrollment.id }, data: { status: 'ACTIVE' } })
-            : foundEnrollment
-          await initializeAcademicEnrollment(tx, activeEnrollment)
-          activated = true
+          if (hasDifferentAdmission(foundEnrollment, app.id)) {
+            waiting = true
+          } else {
+            const activeEnrollment = foundEnrollment.status === 'PENDING_PAYMENT'
+              ? await tx.enrollment.update({ where: { id: foundEnrollment.id }, data: { status: 'ACTIVE' } })
+              : foundEnrollment
+            await initializeAcademicEnrollment(tx, activeEnrollment)
+            activated = true
+          }
         }
       }
     }

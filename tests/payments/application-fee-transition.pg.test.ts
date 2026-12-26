@@ -120,3 +120,46 @@ for (const source of ['PAYMENT', 'WAIVER'] as const) {
     })
   }
 }
+
+// The competing enrollment belongs to another explicit admission for the
+// same user and program. This is distinct from the legacy null-FK policy.
+const foreignAdmission = tag + '-foreign-admission'
+const foreignEnrollment = tag + '-foreign-enrollment'
+for(const source of ['PAYMENT','WAIVER'] as const) for(const scenario of ['ACTIVE','PENDING_PAYMENT','P2002_WINNER'] as const) {
+  pg(`${source}: preserves a ${scenario} enrollment with a different explicit admission FK`,async()=>{
+    await db.admissionApplication.update({where:{id:admission},data:{status:'AWAITING_TUITION',studyModeChoice:'AI_SELF_STUDY'}})
+    await db.payment.update({where:{id:tuition},data:{
+      status:source==='WAIVER'?'WAIVED':'PAID', receiptNo:tag+'-settled-tuition', paidAt:new Date(),
+      ...(source==='WAIVER'?{amount:0,amountCents:0,originalAmount:350,originalAmountCents:35000,waivedAmount:350,waivedAmountCents:35000,waiverType:'FULL_SCHOLARSHIP',waiverStatus:'APPROVED'}:{amount:350,amountCents:35000,originalAmount:null,originalAmountCents:null,waivedAmount:0,waivedAmountCents:0,waiverType:null,waiverStatus:null}),
+    }})
+    await db.admissionApplication.create({data:{id:foreignAdmission,reference:foreignAdmission,fullName:'QA',email:email(student),phone:'0000',country:'TEST',education:'HIGH_SCHOOL',program:'QA programme',programId:program,userId:student,status:'SUPERVISOR_ASSIGNED',studyModeChoice:'AI_SELF_STUDY'}})
+    const foreignStatus=scenario==='ACTIVE'?'ACTIVE':'PENDING_PAYMENT'
+    const insertWinner=()=>competing.enrollment.create({data:{id:foreignEnrollment,userId:student,programId:program,admissionId:foreignAdmission,status:foreignStatus,studyMode:'AI_SELF_STUDY'}})
+    try {
+      if(scenario!=='P2002_WINNER') await insertWinner()
+      const before=await db.payment.findUniqueOrThrow({where:{id:tuition}})
+      let intercepted=false
+      const delegate=new Proxy(db.enrollment,{get(target,key,receiver){
+        if(key==='create')return async(args:Parameters<typeof target.create>[0])=>{
+          if(scenario==='P2002_WINNER'&&!intercepted){intercepted=true;await insertWinner()}
+          return target.create(args)
+        }
+        const value=Reflect.get(target,key,receiver);return typeof value==='function'?value.bind(target):value
+      }})
+      const client=new Proxy(db,{get(target,key,receiver){if(key==='enrollment')return delegate;const value=Reflect.get(target,key,receiver);return typeof value==='function'?value.bind(target):value}})
+      for(let attempt=0;attempt<2;attempt++){
+        await finalizeAdmissionAfterSettlement(client,admission,{source,resume:true})
+        expect((await db.admissionApplication.findUniqueOrThrow({where:{id:admission}})).status).toBe('AWAITING_TUITION')
+        expect(await db.enrollment.findUniqueOrThrow({where:{id:foreignEnrollment}})).toMatchObject({admissionId:foreignAdmission,status:foreignStatus,academicStartedAt:null})
+        expect(await db.enrollmentRulesSnapshot.count({where:{enrollmentId:foreignEnrollment}})).toBe(0)
+        expect(await db.enrollmentSemesterState.count({where:{enrollmentId:foreignEnrollment}})).toBe(0)
+        expect(await db.notification.count({where:{userId:student,type:'ADMISSION'}})).toBe(0)
+        expect(await db.payment.findUniqueOrThrow({where:{id:tuition}})).toEqual(before)
+      }
+      expect(intercepted).toBe(scenario==='P2002_WINNER')
+    } finally {
+      await db.enrollment.deleteMany({where:{id:foreignEnrollment}})
+      await db.admissionApplication.deleteMany({where:{id:foreignAdmission}})
+    }
+  })
+}

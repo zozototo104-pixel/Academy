@@ -50,6 +50,7 @@ let beforeTransactionHook: (() => void) | null = null
 const rawQueries: string[] = []
 let admissionNowaitBusy = 0
 let enrollmentRacePhantom = false
+let enrollmentRaceOverride: Record<string,any> = {}
 let enrollmentCreateFails = false
 let siblingPaidRaceId: string | null = null
 
@@ -648,7 +649,7 @@ const db: any = {
         enrollmentRacePhantom = false
         const key = `${data.userId}:${data.programId}`
         if (!enrollments.has(key)) {
-          enrollments.set(key, { academicStartedAt: null, admissionId: null, cohortCurriculumVersionId: null, ...data, id: 'enrollment-winner', createdAt: new Date(), extensionDays: 0 })
+          enrollments.set(key, { academicStartedAt: null, admissionId: null, cohortCurriculumVersionId: null, ...data, ...enrollmentRaceOverride, id: 'enrollment-winner', createdAt: new Date(), extensionDays: 0 })
         }
         const error: any = new Error('Unique constraint failed on the fields: (`userId`, `programId`)')
         error.code = 'P2002'
@@ -886,6 +887,7 @@ beforeEach(() => {
   rawQueries.splice(0, rawQueries.length)
   admissionNowaitBusy = 0
   enrollmentRacePhantom = false
+  enrollmentRaceOverride = {}
   enrollmentCreateFails = false
   siblingPaidRaceId = null
 })
@@ -3670,3 +3672,40 @@ describe('researcher grant reservation, reader compatibility and frozen invoices
     expect(payments.get('tuition')?.waivedAmountCents).toBe(5_000)
   })
 })
+
+describe('final registration cannot adopt a different explicit admission FK', () => {
+  for(const source of ['PAYMENT','WAIVER'] as const) for(const status of ['ACTIVE','PENDING_PAYMENT'] as const) {
+    test(`${source} keeps ${status} enrollment of another admission untouched`, async()=>{
+      seedAcademicAdmission(source==='WAIVER'?'WAIVED':'UNPAID')
+      const app=admissions.get('admission-1')!
+      app.studyModeChoice='AI_SELF_STUDY'
+      if(source==='PAYMENT')Object.assign(payments.get('tuition')!,{status:'PAID',receiptNo:'QA-PAID'})
+      admissions.set('foreign-admission',{...app,id:'foreign-admission',reference:'QA-FOREIGN',status:'SUPERVISOR_ASSIGNED'})
+      const enrollment={id:'foreign-enrollment',userId:'student-1',programId:'program-1',admissionId:'foreign-admission',status,studyMode:'AI_SELF_STUDY',academicStartedAt:null,createdAt:new Date('2026-11-01'),extensionDays:0}
+      enrollments.set('student-1:program-1',enrollment)
+      const before={...enrollment}
+      await finalizeAdmissionAfterSettlement(db,app.id,{source})
+      expect(admissions.get(app.id)?.status).toBe('AWAITING_TUITION')
+      expect(enrollments.get('student-1:program-1')).toEqual(before)
+      expect(rulesSnapshots.size).toBe(0)
+      expect(semesterStates.size).toBe(0)
+      expect(finalRegistrationEmails).toHaveLength(0)
+      expect(payments.get('tuition')?.status).toBe(source==='WAIVER'?'WAIVED':'PAID')
+    })
+  }
+})
+
+for(const source of ['PAYMENT','WAIVER'] as const) {
+  test(`${source} refuses a P2002 winner with another explicit admission FK`,async()=>{
+    seedAcademicAdmission(source==='WAIVER'?'WAIVED':'UNPAID')
+    const app=admissions.get('admission-1')!
+    app.studyModeChoice='AI_SELF_STUDY'
+    if(source==='PAYMENT')Object.assign(payments.get('tuition')!,{status:'PAID',receiptNo:'QA-PAID'})
+    admissions.set('foreign-admission',{...app,id:'foreign-admission',reference:'QA-FOREIGN',status:'SUPERVISOR_ASSIGNED'})
+    enrollmentRacePhantom=true;enrollmentRaceOverride={admissionId:'foreign-admission',status:'PENDING_PAYMENT'}
+    await finalizeAdmissionAfterSettlement(db,app.id,{source})
+    expect(admissions.get(app.id)?.status).toBe('AWAITING_TUITION')
+    expect(enrollments.get('student-1:program-1')).toMatchObject({id:'enrollment-winner',admissionId:'foreign-admission',status:'PENDING_PAYMENT'})
+    expect(rulesSnapshots.size).toBe(0);expect(finalRegistrationEmails).toHaveLength(0)
+  })
+}

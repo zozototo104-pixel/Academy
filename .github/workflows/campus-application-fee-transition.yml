@@ -47,6 +47,6 @@ jobs:
         run: |
           set -euo pipefail
           bun test --timeout 60000 tests/payments/application-fee-transition.pg.test.ts 2>&1 | tee fee-transition.log
-          grep -Eq '^[[:space:]]*6 pass([[:space:]]|$)' fee-transition.log
+          grep -Eq '^[[:space:]]*12 pass([[:space:]]|$)' fee-transition.log
           grep -Eq '^[[:space:]]*0 fail([[:space:]]|$)' fee-transition.log
           if grep -Eq '^[[:space:]]*[1-9][0-9]* skip' fee-transition.log; then exit 1; fi
