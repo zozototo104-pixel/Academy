@@ -7,6 +7,19 @@ type Share=Dispatch<SetStateAction<Social|undefined>>
 const button='rounded-xl bg-teal-800 px-3 py-2 text-white disabled:opacity-60'
 const fresh=():Social=>({key:crypto.randomUUID()})
 type VoiceLink={ice?:Contact['ice'];channel:string;initiator:boolean;description?:Description;share:Share;stopWhenHidden?:boolean}
+type VoiceFailure='mic'|'signal'|'ice'|'timeout'
+export function directVoiceFailureMessage(kind:VoiceFailure,error?:unknown){
+  if(kind==='mic'){
+    const name=error&&typeof error==='object'&&'name' in error?String((error as {name?:unknown}).name||''):''
+    if(['NotAllowedError','SecurityError'].includes(name))return 'لم يُمنح إذن الميكروفون. اسمح به من المتصفح، ثم أنهِ الصوت واطلب الاتصال مجددًا.'
+    if(['NotFoundError','OverconstrainedError'].includes(name))return 'لا يوجد ميكروفون متاح على هذا الجهاز. وصّل ميكروفونًا ثم أعد طلب الاتصال أو تابع بالكتابة.'
+    if(['NotReadableError','AbortError'].includes(name))return 'الميكروفون مشغول أو تعذّر تشغيله. أغلق التطبيق الذي يستخدمه ثم أعد طلب الاتصال.'
+    return 'تعذّر تشغيل الميكروفون. تحقّق من إذنه ثم أنهِ الصوت واطلب الاتصال مجددًا.'
+  }
+  if(kind==='signal')return 'تعذّر تبادل إشارة الاتصال مع الطرف الآخر. أنهِ الصوت واطلب الاتصال مجددًا أو تابع بالكتابة.'
+  if(kind==='timeout')return 'انتهت مهلة إنشاء الاتصال الصوتي. أنهِ الصوت واطلب الاتصال مجددًا أو تابع بالكتابة.'
+  return 'تعذّر إنشاء مسار صوتي مباشر بين الجهازين. تحقّق من الشبكة، ثم أنهِ الصوت واطلب الاتصال مجددًا أو تابع بالكتابة.'
+}
 
 export function DirectVoice({channel,initiator,description,share,ice,stopWhenHidden=false}:VoiceLink){
   const [configuration]=useState(ice)
@@ -15,21 +28,30 @@ export function DirectVoice({channel,initiator,description,share,ice,stopWhenHid
   const [status,say]=useState('بانتظار إذن الميكروفون والاتصال…')
   useEffect(()=>{
     let closed=false,stream:MediaStream|undefined,pc:RTCPeerConnection|undefined
+    let deadline=0,disconnectTimer=0,gatheringTimer=0,shared=false
     const audio=output.current
+    function clearTimers(){
+      window.clearTimeout(deadline);window.clearTimeout(disconnectTimer);window.clearTimeout(gatheringTimer)
+      deadline=0;disconnectTimer=0;gatheringTimer=0
+    }
     function stop(){
       closed=true
+      clearTimers()
       stream?.getTracks().forEach(track=>track.stop())
       pc?.close()
       if(audio)audio.srcObject=null
     }
-    function fail(){
+    function fail(kind:VoiceFailure='ice',error?:unknown){
       if(closed)return
       stop()
-      say('تعذّر الاتصال الصوتي. تحقّق من الميكروفون والشبكة أو تابع بالكتابة.')
+      say(directVoiceFailureMessage(kind,error))
     }
-    const deadline=window.setTimeout(fail,30000)
+    deadline=window.setTimeout(()=>fail('timeout'),30000)
     async function start(){
-      const mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false})
+      let mic:MediaStream
+      try{
+        mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false})
+      }catch(error){fail('mic',error);return}
       if(closed){mic.getTracks().forEach(t=>t.stop());return}
       stream=mic
       const connection=new RTCPeerConnection(configuration)
@@ -38,37 +60,76 @@ export function DirectVoice({channel,initiator,description,share,ice,stopWhenHid
       connection.ontrack=e=>{
         if(!closed&&audio){
           audio.srcObject=new MediaStream([e.track])
-          void audio.play().catch(()=>say('اضغط تشغيل لسماع الطرف الآخر.'))
+          void audio.play().catch(()=>{if(!closed)say('اضغط تشغيل لسماع الطرف الآخر.')})
         }
+      }
+      function connected(){
+        window.clearTimeout(deadline);deadline=0
+        window.clearTimeout(disconnectTimer);disconnectTimer=0
+        say('متصل · الميكروفون مفتوح')
+      }
+      function disconnected(){
+        if(disconnectTimer)return
+        say('انقطع المسار الصوتي مؤقتًا… نحاول استعادته.')
+        disconnectTimer=window.setTimeout(()=>fail('ice'),8000)
       }
       connection.onconnectionstatechange=()=>{
         if(closed)return
-        if(connection.connectionState==='connected'){clearTimeout(deadline);say('متصل · الميكروفون مفتوح')}
-        if(['closed','disconnected','failed'].includes(connection.connectionState))fail()
+        if(connection.connectionState==='connected'&&!['disconnected','failed','closed'].includes(connection.iceConnectionState))connected()
+        else if(connection.connectionState==='disconnected')disconnected()
+        else if(['closed','failed'].includes(connection.connectionState))fail('ice')
+      }
+      connection.oniceconnectionstatechange=()=>{
+        if(closed)return
+        if(['connected','completed'].includes(connection.iceConnectionState)){
+          // ICE alone is not a usable peer connection; DTLS can still fail.
+          if(connection.connectionState===undefined||connection.connectionState==='connected')connected()
+        }
+        else if(connection.iceConnectionState==='disconnected')disconnected()
+        else if(['closed','failed'].includes(connection.iceConnectionState))fail('ice')
+      }
+      function shareDescription(){
+        if(closed||shared)return
+        const d=connection.localDescription
+        if(!d||(d.type!=='offer'&&d.type!=='answer'))return
+        shared=true
+        window.clearTimeout(gatheringTimer);gatheringTimer=0
+        const signal:Description={type:d.type,sdp:d.sdp}
+        share(prev=>prev?.exchange?.voice?{...prev,exchange:{...prev.exchange,channel,description:signal}}:prev)
+      }
+      function armGatheringFallback(){
+        if(closed||gatheringTimer||shared)return
+        if(connection.iceGatheringState==='complete'){shareDescription();return}
+        // STUN can leave gathering incomplete on restrictive networks. After a
+        // bounded wait, publish the candidates gathered so far instead of
+        // withholding the only offer/answer until the overall deadline.
+        gatheringTimer=window.setTimeout(()=>{gatheringTimer=0;shareDescription()},8000)
       }
       connection.onicegatheringstatechange=()=>{
-        const d=connection.localDescription
-        if(!closed&&connection.iceGatheringState==='complete'&&d&&(d.type==='offer'||d.type==='answer')){
-          const signal:Description={type:d.type,sdp:d.sdp}
-          share(prev=>prev?.exchange?.voice?{...prev,exchange:{...prev.exchange,channel,description:signal}}:prev)
-        }
+        if(connection.iceGatheringState==='complete')shareDescription()
       }
       let applied=false
       async function apply(d:Description){
         if(applied||closed)return
         applied=true
         await connection.setRemoteDescription(d)
-        if(!initiator&&!closed)await connection.setLocalDescription(await connection.createAnswer())
+        if(!initiator&&!closed){
+          await connection.setLocalDescription(await connection.createAnswer())
+          armGatheringFallback()
+        }
       }
-      if(initiator)await connection.setLocalDescription(await connection.createOffer())
-      incoming.current=d=>{void apply(d).catch(fail)}
+      if(initiator){
+        await connection.setLocalDescription(await connection.createOffer())
+        armGatheringFallback()
+      }
+      incoming.current=d=>{void apply(d).catch(error=>fail('signal',error))}
       if(pending)incoming.current(pending)
     }
     let pending:Description|undefined
     incoming.current=d=>{pending=d}
     function leaveVisibleRoom(){
       if(closed)return
-      clearTimeout(deadline)
+      window.clearTimeout(deadline)
       stop()
       say('توقّف الصوت عند مغادرة الصفحة. ابدأ اتصالًا جديدًا عند العودة.')
     }
@@ -78,13 +139,13 @@ export function DirectVoice({channel,initiator,description,share,ice,stopWhenHid
       window.addEventListener('pagehide',leaveVisibleRoom)
     }
     if(stopWhenHidden&&document.hidden)leaveVisibleRoom()
-    else void start().catch(fail)
+    else void start().catch(error=>fail('signal',error))
     return ()=>{
       if(stopWhenHidden){
         document.removeEventListener('visibilitychange',checkVisibility)
         window.removeEventListener('pagehide',leaveVisibleRoom)
       }
-      clearTimeout(deadline)
+      window.clearTimeout(deadline)
       if(!closed)stop()
     }
   },[channel,initiator,share,configuration,stopWhenHidden])
