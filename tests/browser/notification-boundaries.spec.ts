@@ -173,21 +173,34 @@ test('single notification replay leaves PostgreSQL row version unchanged',async(
 test('revoked role blocks stale click and leaves the target unread',async({page})=>{
   // Change role between the real click and the server's authorization check.
   // Doing it before the click can let the automatic seen timer close the bell first.
-  let changed=false
+  let changed=false,seenCalls=0,clickCalls=0
   await page.route('**'+api,async route=>{
     const req=route.request()
-    if(req.method()==='PATCH'&&req.postDataJSON().id===notices[0]){
-      await db.user.update({where:{id:ids[0]},data:{role:'VISITOR'}})
-      changed=true
+    if(req.method()!=='PATCH')return route.fallback()
+    const body=req.postDataJSON()
+    // The separate bell auto-seen request can win the response race before
+    // the explicit click. Verify its scope but do not mark this fixture read.
+    if('ids' in body){
+      expect(body).toEqual({ids:[notices[0]]})
+      seenCalls++
+      expect(seenCalls).toBeLessThanOrEqual(1)
+      return route.abort()
     }
+    expect(body).toEqual({id:notices[0]})
+    clickCalls++
+    expect(clickCalls).toBe(1)
+    await db.user.update({where:{id:ids[0]},data:{role:'VISITOR'}})
+    changed=true
     await route.fallback()
   })
   await start(page)
   try{
-    const response=page.waitForResponse(r=>r.url()===origin+api&&r.request().method()==='PATCH',{timeout:6000})
+    const response=page.waitForResponse(r=>r.url()===origin+api&&r.request().method()==='PATCH'&&r.request().postDataJSON().id===notices[0],{timeout:6000})
     await page.getByRole('button',{name:new RegExp(titles[0])}).click({timeout:6000})
     expect((await response).status()).toBe(409)
     expect(changed).toBe(true)
+    expect(clickCalls).toBe(1)
+    expect(seenCalls).toBeLessThanOrEqual(1)
     expect(await unread(0)).toBe(1)
     await expect(page).not.toHaveURL(/dashboard\/program/)
     await expect(page.getByText(titles[0],{exact:true})).toHaveCount(0)
