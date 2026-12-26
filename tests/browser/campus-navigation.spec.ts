@@ -80,7 +80,7 @@ test('directory | floor keys, touch targets and explicit navigation',async({page
   await expect(trigger).toBeFocused()
 })
 
-test('WebGL | first view and lift preserve the canvas buffer at fixed size',async({page},info)=>{
+test('WebGL | first view, lift, context recovery and movement preserve the scene',async({page},info)=>{
   const models=['/campus/models/man-suit.glb','/campus/models/campus-receptionist.glb']
   const firstAssets:string[]=[]
   page.on('request',r=>{
@@ -161,4 +161,75 @@ test('WebGL | first view and lift preserve the canvas buffer at fixed size',asyn
   await expect(canvas).toHaveJSProperty('clientWidth',w+32,{timeout:90000})
   await expect(canvas).toHaveJSProperty('width',w+32,{timeout:90000})
   console.log(info.project.name,'resized',w+32,'buffer writes',(await metrics()).buffer-before.buffer)
+
+  // Exercise an actual WebGL loss and restoration on the already-mounted
+  // Chromium software-rendered scene. This is not a physical phone test.
+  const previousFloor=await canvas.getAttribute('data-floor')
+  const previousRoom=await canvas.getAttribute('data-room')
+  const previousPosition=await canvas.getAttribute('data-position')
+  await canvas.evaluate(node=>{
+    const element=node as HTMLCanvasElement
+    const gl=element.getContext('webgl2')
+    const loss=gl?.getExtension('WEBGL_lose_context')
+    if(!gl||!loss)throw new Error('WEBGL_lose_context unavailable in the required scene test')
+    element.dataset.recoveryTest='mounted'
+    element.dataset.recoveryEvents=''
+    element.addEventListener('webglcontextlost',()=>{
+      element.dataset.recoveryEvents='lost'
+      // Restore from within the page, not a delayed remote browser command:
+      // the application intentionally switches to fallback after four seconds.
+      setTimeout(()=>loss.restoreContext(),250)
+    },{once:true})
+    element.addEventListener('webglcontextrestored',()=>{
+      element.dataset.recoveryEvents+=' restored'
+    },{once:true})
+    loss.loseContext()
+  })
+  await expect(canvas).toHaveAttribute('data-recovery-events','lost restored',{timeout:15000})
+  await expect(canvas).toHaveAttribute('data-webgl-context','restored')
+  await expect(canvas).toHaveAttribute('data-recovery-test','mounted')
+  await expect(canvas).toHaveAttribute('data-floor',previousFloor!)
+  await expect(canvas).toHaveAttribute('data-room',previousRoom!)
+  await expect(page.getByText(/توقّف العرض ثلاثي الأبعاد لحظيًا/)).toHaveCount(0)
+  await expect(page.getByRole('heading',{name:/تعذّر تشغيل العرض/})).toHaveCount(0)
+  const restoredPosition=(await canvas.getAttribute('data-position'))!.split(',').map(Number)
+  const oldPosition=previousPosition!.split(',').map(Number)
+  expect(Math.hypot(restoredPosition[0]-oldPosition[0],restoredPosition[1]-oldPosition[1])).toBeLessThan(.25)
+
+  // A changed canvas position requires a resumed render frame. Mobile uses
+  // CDP touch input on the real joystick, not ArrowUp in a small viewport.
+  const restored=await canvas.getAttribute('data-position')
+  if(info.project.use.hasTouch){
+    const joystick=page.getByRole('application',{name:'عصا تحكم المشي'})
+    const box=await joystick.boundingBox()
+    expect(box).not.toBeNull()
+    const x=box!.x+box!.width/2,y=box!.y+box!.height/2
+    const cdp=await page.context().newCDPSession(page)
+    try{
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]})
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:y+box!.height*.35}]})
+      await expect(canvas).not.toHaveAttribute('data-position',restored!,{timeout:60000})
+    }finally{
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+      await cdp.detach()
+    }
+  }else{
+    await canvas.focus()
+    await page.keyboard.down('ArrowDown')
+    try{await expect(canvas).not.toHaveAttribute('data-position',restored!,{timeout:60000})}
+    finally{await page.keyboard.up('ArrowDown')}
+  }
+  const newSize=page.viewportSize()!
+  await page.setViewportSize({width:newSize.height,height:newSize.width})
+  await expect(canvas).toHaveJSProperty('clientWidth',newSize.height,{timeout:60000})
+  await expect(canvas).toHaveAttribute('data-floor',previousFloor!)
+  await page.setViewportSize(newSize)
+  await expect(canvas).toHaveJSProperty('clientWidth',newSize.width,{timeout:60000})
+  await expect(canvas).toHaveAttribute('data-recovery-test','mounted')
+  await expect.poll(()=>canvas.evaluate(node=>{
+    const el=node as HTMLCanvasElement,ratio=Number(el.dataset.pixelRatio)
+    return Math.abs(el.width-el.clientWidth*ratio)<=2 && Math.abs(el.height-el.clientHeight*ratio)<=2 && Number(el.dataset.drawCalls)>0
+  })).toBe(true)
+  await page.screenshot({path:info.outputPath('restored-context.png')})
+  console.log(info.project.name,'software WebGL context lost/restored, position retained, movement and resize verified')
 })
