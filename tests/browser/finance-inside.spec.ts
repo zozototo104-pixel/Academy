@@ -180,7 +180,32 @@ for (const mode of ['acknowledged', 'lost-response', 'close-before-ack'] as cons
       await expect(modal).toHaveCount(1)
       await expect(modal.locator('iframe')).toHaveAttribute('src', frameURL.slice(origin.length))
       const record = await readLedger(await read)
-      await expect(panel).toBeInViewport()
+      const ledgerReadyAt = Date.now()
+      try {
+        await expect(panel).toBeInViewport()
+      } catch (failure) {
+        // A successful official ledger response is not proof that WebKit has
+        // rendered the selected invoice. Capture present DOM/geometry and
+        // navigation state on failure without extending the assertion budget.
+        const child = page.frames().find(candidate => candidate.url() === frameURL)
+        const presentation = await child?.evaluate(invoice => {
+          const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-waiver-invoice]'))
+          const selected = cards.find(candidate => candidate.dataset.waiverInvoice === invoice)
+          const proofPanel = selected?.querySelector<HTMLElement>('[data-proof-panel]')
+          const rect = proofPanel?.getBoundingClientRect()
+          return {
+            readyState: document.readyState, invoiceCount: cards.length,
+            selected: Boolean(selected), proofPanel: Boolean(proofPanel),
+            rect: rect ? [rect.x, rect.y, rect.width, rect.height] : null,
+            viewport: [window.innerWidth, window.innerHeight],
+          }
+        }, number).catch(() => null)
+        console.log('finance-presentation-failure', JSON.stringify({
+          elapsedMs: Date.now() - ledgerReadyAt,
+          childFound: Boolean(child), frameCount: page.frames().length, presentation,
+        }))
+        throw failure
+      }
       await expect(row).toContainText(target.row.description)
       await expect(frame.locator('[data-waiver-invoice="' + other.row.invoiceNo + '"]')).toHaveCount(0)
       expect(new URL(page.url()).pathname).toBe('/campus')

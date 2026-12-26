@@ -1,5 +1,6 @@
 "use client";
 
+import AdminExtensionRequests from "../aact/AdminExtensionRequests";
 import {LiveAdmin} from "./CampusPresence";
 import CampusStudyHall from "./CampusStudyHall";
 import CampusMetrics from "./CampusMetrics";
@@ -17,7 +18,7 @@ const sections:{id:Section;label:string;hint:string}[]=[
   {id:"metrics",label:"المحادثات والأداء",hint:"عدادات شهرية مجمّعة للمكاتب وتشخيص الحد المتاح"},
   {id:"privacy",label:"الخصوصية والصلاحيات",hint:"ما تظهره القياسات وما لا تحفظه"},
   {id:"now",label:"المقر الآن",hint:"الحاضرون والقاعات ببطاقات"},
-  {id:"requests",label:"طلبات المراجعة",hint:"الشكاوى والردود"},
+  {id:"requests",label:"طلبات المراجعة",hint:"تمديد الدراسة والشكاوى والردود"},
   {id:"staff",label:"الموظفون والمكاتب",hint:"الأسماء والزي والصوت والأسئلة"},
   {id:"study",label:"قاعة المذاكرة",hint:"مراقبة الطلاب الآن"},
   {id:"announcements",label:"الإعلانات والأسئلة",hint:"إعلانات الأماكن والأسئلة المعتمدة والنشاط"},
@@ -135,7 +136,7 @@ export default function CampusAdmin({initialSection}:{initialSection?:string}={}
       <p>الطلبات الخاصة لها تبويب مستقل؛ تبقى صلاحية فتح الطلب أو الخدمة من الخادم. قياسات الذكاء لا تثبت أن المعاملة نُفّذت.</p>
     </section>}
     {section==="now"&&<LiveAdmin/>}
-    {section==="requests"&&<ManageHub section="requests"/>}
+    {section==="requests"&&<><AdminExtensionRequests/><ManageHub section="requests"/></>}
     {section==="staff"&&<ManageHub section="staff"/>}
     {section==="announcements"&&<ManageHub section="announcements"/>}
     {section==="study"&&<div className={card}><h3 className="mb-2 font-black">قاعة المذاكرة · مراقبة الطلاب</h3><CampusStudyHall/></div>}

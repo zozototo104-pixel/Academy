@@ -1,0 +1,108 @@
+name: Campus administrator study extension official browser acceptance
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  campus-admin-extension-acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: campus_extension_local
+          POSTGRES_DB: campus_extension_fixture
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['55550:5432']
+        options: >-
+          --health-cmd "pg_isready -U campus_extension_local -d campus_extension_fixture"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CI: "true"
+      BROWSER: ${{ matrix.browser }}
+      BROWSER_JOURNEY_ENGINE: ${{ matrix.browser }}
+      BROWSER_JOURNEY_LOCAL: "1"
+      CAMPUS_ADMIN_EXTENSION_LOCAL: "1"
+      AI_AUTO_MODE_ENABLED: "false"
+      AACT_ALLOW_LOCAL_UPLOADS: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+      DATABASE_URL: postgresql://campus_extension_local@127.0.0.1:55550/campus_extension_fixture
+      DIRECT_URL: postgresql://campus_extension_local@127.0.0.1:55550/campus_extension_fixture
+      NEXT_PUBLIC_APP_URL: https://127.0.0.1:3198
+      E2E_BASE_URL: https://127.0.0.1:3198
+      NO_COLOR: "1"
+      NODE_OPTIONS: "--max-old-space-size=4096"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate && bunx prisma migrate deploy
+      - run: bunx playwright install --with-deps "$BROWSER"
+      - name: Require real campus decision, cancellation, reconciliation and owner isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p campus-admin-extension-acceptance-evidence
+          export AUTH_SECRET="$(openssl rand -hex 32)"
+          export AACT_FILE_SIGNING_SECRET="$(openssl rand -hex 32)"
+          export AACT_UPLOAD_TOKEN_SECRET="$(openssl rand -hex 32)"
+          bunx next build 2>&1 | tee campus-admin-extension-acceptance-evidence/build.log
+          cp -r .next/static .next/standalone/.next/
+          cp -r public .next/standalone/
+          env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 HOSTNAME=127.0.0.1 PORT=3197 \
+            DATABASE_URL="$DATABASE_URL" DIRECT_URL="$DIRECT_URL" NEXT_PUBLIC_APP_URL="$NEXT_PUBLIC_APP_URL" \
+            AUTH_SECRET="$AUTH_SECRET" AACT_FILE_SIGNING_SECRET="$AACT_FILE_SIGNING_SECRET" \
+            AACT_UPLOAD_TOKEN_SECRET="$AACT_UPLOAD_TOKEN_SECRET" AACT_ALLOW_LOCAL_UPLOADS=true \
+            NEXT_TELEMETRY_DISABLED=1 AI_AUTO_MODE_ENABLED=false \
+            node .next/standalone/server.js >campus-admin-extension-acceptance-evidence/server.log 2>&1 &
+          server_pid=$!
+          tls_dir=$(mktemp -d)
+          trap 'kill "$server_pid" ${proxy_pid:-} 2>/dev/null || true; rm -rf "$tls_dir"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+            -addext subjectAltName=IP:127.0.0.1 -keyout "$tls_dir/key.pem" -out "$tls_dir/cert.pem" 2>/dev/null
+          TLS_DIR="$tls_dir" node <<'NODE' &
+          const https = require('node:https')
+          const http = require('node:http')
+          const fs = require('node:fs')
+          const dir = process.env.TLS_DIR
+          https.createServer({ key: fs.readFileSync(dir + '/key.pem'), cert: fs.readFileSync(dir + '/cert.pem') }, (req, res) => {
+            const upstream = http.request({
+              hostname: '127.0.0.1', port: 3197, path: req.url, method: req.method,
+              headers: { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': '127.0.0.1:3198', 'x-forwarded-port': '3198' },
+            }, reply => { res.writeHead(reply.statusCode, reply.headers); reply.pipe(res) })
+            upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end() })
+            req.on('aborted', () => upstream.destroy())
+            req.pipe(upstream)
+          }).listen(3198, '127.0.0.1')
+          NODE
+          proxy_pid=$!
+          for attempt in {1..60}; do
+            if curl -kfsS "$E2E_BASE_URL/api/deploy-info" >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -kfsS "$E2E_BASE_URL/api/deploy-info" >/dev/null
+          bunx playwright test --config=playwright.config.ts tests/e2e/campus-admin-extension-acceptance.spec.ts --project="$BROWSER" --workers=1 --retries=0 --reporter=list --output=test-results/admin-extension 2>&1 | tee campus-admin-extension-acceptance-evidence/browser.log
+          grep -Eq '^[[:space:]]*1 passed([[:space:]]|$)' campus-admin-extension-acceptance-evidence/browser.log
+          grep -F 'ADMIN_EXTENSION_DISPOSABLE: cancel, one approved write, lost acknowledgement, conflicting decision, identity isolation and grades preserved' campus-admin-extension-acceptance-evidence/browser.log
+          if grep -Eq '[1-9][0-9]* (skipped|failed|flaky|did not run|interrupted)' campus-admin-extension-acceptance-evidence/browser.log; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: campus-admin-extension-acceptance-${{ matrix.browser }}
+          path: |
+            campus-admin-extension-acceptance-evidence
+            test-results/admin-extension
