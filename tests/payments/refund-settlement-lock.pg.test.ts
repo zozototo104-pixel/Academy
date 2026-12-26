@@ -532,15 +532,17 @@ pg('official cohort eligibility follows actual pending requests and rejection ac
     expect(historical.releasedMembers.find((row:{enrollmentId:string})=>row.enrollmentId===scopeEnrollment).canRequestRefund).toBe(memberEligible)
     expect(historical.releasedWaiting.find((row:{admissionId:string})=>row.admissionId===waitingAdmission).canRequestRefund).toBe(waitingEligible)
   }
-  await prepareScopeActivation()
-  await raw.learningCohort.createMany({data:[memberCurrent,waitingCurrent].map(id=>({id,programId:q,title:'Synthetic',status:'COLLECTING',planRevision:1,revision:1,startPolicy:'MANUAL'}))})
-  await raw.learningCohortMember.createMany({data:[{cohortId:memberCurrent,enrollmentId:scopeEnrollment},{cohortId:cohort,enrollmentId:scopeEnrollment,releasedAt}]})
-  await raw.admissionApplication.create({data:{id:waitingAdmission,reference:waitingAdmission,program:q,programId:q,userId:b,fullName:'Synthetic',email:b+'@example.invalid',phone:'000',country:'TEST',education:'HIGH_SCHOOL',status:'AWAITING_TUITION',studyModeChoice:'HUMAN_LECTURER'}})
-  await raw.learningWaitingRegistration.create({data:{admissionId:waitingAdmission,userId:b,programId:q,cohortId:waitingCurrent}})
-  await raw.learningCohortWaitingHistory.create({data:{cohortId:cohort,admissionId:waitingAdmission,releasedAt}})
-  await raw.learningCohortRefundRequest.update({where:{id:inside},data:{status:'REJECTED'}})
-  await raw.learningCohortRefundPaymentClaim.deleteMany({where:{refundRequestId:inside}})
+  let insideChanged=false
   try{
+    await prepareScopeActivation()
+    await raw.learningCohort.createMany({data:[memberCurrent,waitingCurrent].map(id=>({id,programId:q,title:id,status:'COLLECTING',planRevision:1,revision:1,startPolicy:'MANUAL'}))})
+    await raw.learningCohortMember.createMany({data:[{cohortId:memberCurrent,enrollmentId:scopeEnrollment},{cohortId:cohort,enrollmentId:scopeEnrollment,releasedAt}]})
+    await raw.admissionApplication.create({data:{id:waitingAdmission,reference:waitingAdmission,program:q,programId:q,userId:b,fullName:'Synthetic',email:b+'@example.invalid',phone:'000',country:'TEST',education:'HIGH_SCHOOL',status:'AWAITING_TUITION',studyModeChoice:'HUMAN_LECTURER'}})
+    await raw.learningWaitingRegistration.create({data:{admissionId:waitingAdmission,userId:b,programId:q,cohortId:waitingCurrent}})
+    await raw.learningCohortWaitingHistory.create({data:{cohortId:cohort,admissionId:waitingAdmission,releasedAt}})
+    await raw.learningCohortRefundRequest.update({where:{id:inside},data:{status:'REJECTED'}})
+    insideChanged=true
+    await raw.learningCohortRefundPaymentClaim.deleteMany({where:{refundRequestId:inside}})
     // The existing pending request for a different program must not hide a.
     await check(true,true)
     const first=await patch(memberCurrent,{action:'refund',enrollmentId:scopeEnrollment})
@@ -566,7 +568,10 @@ pg('official cohort eligibility follows actual pending requests and rejection ac
     await raw.admissionApplication.deleteMany({where:{id:waitingAdmission}})
     await raw.learningCohort.deleteMany({where:{id:{in:[memberCurrent,waitingCurrent]}}})
     await cleanupScopeActivation()
-    await raw.learningCohortRefundRequest.update({where:{id:inside},data:{status:'APPROVED'}})
-    await raw.learningCohortRefundPaymentClaim.create({data:{refundRequestId:inside,paymentId:p2,amountCents:100}})
+    if(insideChanged){
+      await raw.learningCohortRefundPaymentClaim.deleteMany({where:{refundRequestId:inside}})
+      await raw.learningCohortRefundRequest.update({where:{id:inside},data:{status:'APPROVED'}})
+      await raw.learningCohortRefundPaymentClaim.create({data:{refundRequestId:inside,paymentId:p2,amountCents:100}})
+    }
   }
 })

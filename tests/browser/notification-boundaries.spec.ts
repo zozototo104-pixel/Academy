@@ -101,7 +101,12 @@ test('a second tab changes account before mark all',async({page,context})=>{
   await expect(page.getByText(titles[1],{exact:true})).toHaveCount(0)
 })
 for(const saved of [false,true])test('lost mark-all response, committed='+saved,async({page})=>{
-  let calls=0,seenCalls=0
+  let calls=0,seenCalls=0,markAllFailed=false
+  // Register before the click to observe the explicit request failure and
+  // never accept a poll or the seen-action read that started before it.
+  page.on('requestfailed',request=>{
+    if(request.url()===origin+api&&request.method()==='PATCH'&&request.postData()==='{}')markAllFailed=true
+  })
   await page.route('**'+api,async route=>{
     if(route.request().method()!=='PATCH')return route.fallback()
     const body=route.request().postDataJSON()
@@ -125,13 +130,14 @@ for(const saved of [false,true])test('lost mark-all response, committed='+saved,
   await start(page)
   // Observe the GET request beginning after the explicit PATCH, rather
   // than the response to the earlier automatic seen-action refresh.
-  const read=page.waitForRequest(r=>r.url()===origin+api&&r.method()==='GET'&&calls>0,{timeout:8000})
+  const read=page.waitForRequest(r=>r.url()===origin+api&&r.method()==='GET'&&markAllFailed,{timeout:8000})
     .then(r=>r.response()).catch(()=>null)
   await page.getByRole('button',{name:mark}).click({timeout:5000})
   const refreshed=await read
   expect(calls).toBe(1)
   expect(seenCalls).toBeLessThanOrEqual(1)
   expect(refreshed?.status()).toBe(200)
+  expect((await refreshed!.json()).unread).toBe(saved?0:1)
   expect(await unread(0)).toBe(saved?0:1)
   await expect(bell(page)).toHaveText(saved?'':'1')
   expect(calls).toBe(1)
