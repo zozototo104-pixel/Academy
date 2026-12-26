@@ -232,8 +232,15 @@ for (const mode of ['acknowledged', 'lost-response', 'close-before-ack'] as cons
       await snap(page, '02-keyboard')
       expect(reached, 'First proof field after opening the selected invoice').toBe(number)
     }
-    const totals = async () => Promise.all(['مستحق السداد', 'إجمالي المسدد', 'عدد الفواتير'].map(key =>
-      frame.getByText(key, { exact: true }).locator('..').innerText()))
+    const totals = async () => {
+      const labels = ['مستحق السداد', 'إجمالي المسدد', 'عدد الفواتير']
+      const snapshot = await frame.locator('body').evaluate((body, labels) => labels.map(label => {
+        const matches = Array.from(body.querySelectorAll('p')).filter(p => p.textContent?.trim() === label)
+        return matches.length === 1 ? matches[0].parentElement?.innerText ?? null : null
+      }), labels)
+      expect(snapshot.every(value => typeof value === 'string'), 'all three official ledger totals rendered').toBe(true)
+      return snapshot as string[]
+    }
     const initialTotals = await totals()
     expect(initialTotals.map(t => t.split('\n')[0])).toEqual(['251.5$', '0$', '2'])
     const input = panel.locator('input[type=file]')
@@ -290,8 +297,10 @@ for (const mode of ['acknowledged', 'lost-response', 'close-before-ack'] as cons
       expect(record.proofs).toHaveLength(1)
       expect(record.proofs[0]).toMatchObject({ id: proof.id, status: 'PENDING', checksum: proof.checksum, declaredAmountCents: 12575 })
       await expect(panel.getByText(pending, { exact: true })).toBeVisible()
-      await expect(panel).toContainText(file.name)
-      await expect(confirm).toHaveCount(0)
+      await Promise.all([
+        expect(panel).toContainText(file.name),
+        expect(confirm).toHaveCount(0),
+      ])
       expect(await totals()).toEqual(initialTotals)
     }
     if (refreshed) {
@@ -337,8 +346,10 @@ for (const mode of ['acknowledged', 'lost-response', 'close-before-ack'] as cons
     await press(page.getByRole('button', { name: /^مسؤولة الدفع والمنح/ }))
     await press(options)
     await expect(card(other.row.invoiceNo)).toBeVisible()
-    await expect(page.locator('body')).not.toContainText(number)
-    await expect(page.locator('body')).not.toContainText(file.name)
+    await Promise.all([
+      expect(page.locator('body')).not.toContainText(number),
+      expect(page.locator('body')).not.toContainText(file.name),
+    ])
     await card(other.row.invoiceNo).scrollIntoViewIfNeeded()
     await snap(page, '07-owner')
     const secondLedger = page.waitForResponse(api('/api/payments'))
@@ -354,18 +365,23 @@ for (const mode of ['acknowledged', 'lost-response', 'close-before-ack'] as cons
     expect(JSON.stringify(second)).not.toContain(file.name)
     await expect(frame.locator('[data-waiver-invoice]')).toHaveCount(1)
     await expect(frame.locator('[data-waiver-invoice]')).toHaveAttribute('data-waiver-invoice', other.row.invoiceNo)
-    await expect(frame.locator('body')).not.toContainText(number)
-    await expect(frame.locator('body')).not.toContainText(sibling.row.invoiceNo)
-    await expect(frame.locator('body')).not.toContainText(file.name)
+    await Promise.all([
+      expect(frame.locator('body')).not.toContainText(number),
+      expect(frame.locator('body')).not.toContainText(sibling.row.invoiceNo),
+      expect(frame.locator('body')).not.toContainText(file.name),
+    ])
     await snap(page, '08-owner-record')
     expect(new URL(page.url()).pathname).toBe('/campus')
     expect(pages).toBe(0)
     expect(attempts).toEqual([frameURL])
     expect(posts).toEqual([200])
-    expect(await proofs()).toEqual(saved)
-    expect(await audit()).toEqual([{ actorId: first.user.id, entity: 'Payment', entityId: target.row.id }])
-    expect(await ledger()).toEqual(before)
-    expect(await db.revenueShareTransaction.count()).toBe(0)
+    const [finalProofs, finalAudit, finalLedger, revenueShares] = await Promise.all([
+      proofs(), audit(), ledger(), db.revenueShareTransaction.count(),
+    ])
+    expect(finalProofs).toEqual(saved)
+    expect(finalAudit).toEqual([{ actorId: first.user.id, entity: 'Payment', entityId: target.row.id }])
+    expect(finalLedger).toEqual(before)
+    expect(revenueShares).toBe(0)
     console.log('inside-proof', JSON.stringify({
       project: info.project.name, mode, number, selected: target.program.titleAr,
       before: initialTotals, proof: proof.id, checksum: proof.checksum, status: proof.status, bytes: bytes.length,
