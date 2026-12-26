@@ -3,11 +3,20 @@
 import { useEffect, useRef, useState } from 'react'
 import { campusLocalDictation } from './campus-speech'
 
-import { campusLocalArabicVoice, speakCampusReply } from './campus-tts'
+import {
+  campusEmployeeReplyErrorMessage,
+  campusMicErrorMessage,
+  campusVoiceAccessErrorMessage,
+  speakCampusReply,
+  waitForCampusLocalArabicVoice,
+  type CampusReplySpeechResult,
+} from './campus-tts'
 import { GeminiLiveAgent } from '../../lib/voice/geminiLiveAgent'
 import { campusGeminiLiveEnabled } from '../../lib/campus-gemini-live-policy'
 
 const localVoiceRequired = 'ما في صوت عربي محلي متاح على جهازك. المحادثة الصوتية توقفت، وبتقدر تكمل كتابةً.'
+
+class VoiceCallError extends Error {}
 
 interface Dictation {
   lang: string
@@ -158,10 +167,6 @@ export default function CampusCall({
       info('المحادثة الصوتية غير مدعومة في هذا المتصفح. يمكنك الكتابة.')
       return
     }
-    if (!campusLocalArabicVoice(synth)) {
-      info(localVoiceRequired)
-      return
-    }
     let mic: Dictation | undefined
     let stopped = false,
       timer = 0,
@@ -188,13 +193,33 @@ export default function CampusCall({
     stopRef.current = stop
     setLive(true)
     async function check() {
-      const r = await fetch('/api/campus/access?plan=voice', { cache: 'no-store', signal: controller.signal })
-      if (!r.ok || !(await r.json()).active) throw Error()
+      let response: Response
+      try {
+        response = await fetch('/api/campus/access?plan=voice', { cache: 'no-store', signal: controller.signal })
+      } catch {
+        if (stopped) throw new VoiceCallError('')
+        throw new VoiceCallError(campusVoiceAccessErrorMessage({ network: true }))
+      }
+      if (!response.ok) {
+        throw new VoiceCallError(campusVoiceAccessErrorMessage({ status: response.status }))
+      }
+      let data: { active?: unknown }
+      try {
+        data = await response.json()
+      } catch {
+        throw new VoiceCallError(campusVoiceAccessErrorMessage({ network: true }))
+      }
+      if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.active !== 'boolean') {
+        throw new VoiceCallError(campusVoiceAccessErrorMessage({ network: true }))
+      }
+      if (data.active === false) {
+        throw new VoiceCallError(campusVoiceAccessErrorMessage({ active: false }))
+      }
     }
-    async function listen() {
+    async function listen(notice = '') {
       if (stopped || !Speech) return
       try {
-        info('جارٍ التحقق من التفعيل…')
+        info(notice || 'جارٍ التحقق من صلاحية الصوت…')
         await check()
         const local = await campusLocalDictation(Speech)
         if (stopped) return
@@ -226,44 +251,74 @@ export default function CampusCall({
           try {
             await check()
             if (stopped) return
-            const answer = await currentAsk.current(text)
+            let answer: string | undefined
+            try {
+              answer = await currentAsk.current(text)
+            } catch {
+              if (!stopped) stop(campusEmployeeReplyErrorMessage())
+              return
+            }
             if (stopped) return
-            if (!answer) return stop('تعذّر استلام الرد. راجع الرسالة المكتوبة.')
+            if (!answer) return stop(campusEmployeeReplyErrorMessage())
             await check()
             if (stopped) return
             let resumed = false
-            const resume = () => {
+            const resume = (result: CampusReplySpeechResult = { ok: true }) => {
               if (stopped || resumed) return
               resumed = true
               skip.current = null
               setReading(false)
-              timer = window.setTimeout(() => void listen(), 400)
+              const notice = result.ok
+                ? ''
+                : 'تعذّرت قراءة رد الموظف صوتيًا، لكن الرد مكتوب في المحادثة. يمكنك المتابعة صوتيًا أو كتابةً.'
+              timer = window.setTimeout(() => void listen(notice), 400)
             }
             setReading(true)
             info('الموظف يجيب… سيعود الميكروفون للعمل بعد الرد.')
+            const readController = new AbortController()
+            cancelRead = () => readController.abort()
             skip.current = () => {
               cancelRead?.()
               resume()
             }
+            const voice = await waitForCampusLocalArabicVoice(synth, { signal: readController.signal })
+            if (stopped || resumed) return
+            if (!voice) return stop(localVoiceRequired)
             const cancel = speakCampusReply(synth, answer, pitch, resume)
             if (!cancel) return stop(localVoiceRequired)
             cancelRead = cancel
-          } catch {
-            stop('تعذّر التحقق من صلاحية الصوت. حدّث الاشتراك.')
+          } catch (error) {
+            if (!stopped) {
+              stop(error instanceof VoiceCallError && error.message ? error.message : campusEmployeeReplyErrorMessage())
+            }
           }
         }
         rec.onend = retry
         rec.onerror = (event) => {
           if (event.error === 'no-speech') return retry()
-          if (!answered)
-            stop(event.error === 'not-allowed' ? 'اسمح بالميكروفون أولًا.' : 'تعذّر التقاط الصوت. جرّب مجددًا.')
+          if (!answered && !stopped) stop(campusMicErrorMessage(event.error))
         }
-        rec.start()
-        info('الميكروفون مفتوح · تكلّم الآن')
-      } catch {
-        stop('تعذّر بدء المحادثة. راجع تفعيل الحساب ودعم المتصفح.')
+        try {
+          rec.start()
+        } catch {
+          stop(campusMicErrorMessage('audio-capture'))
+          return
+        }
+        info(notice ? `${notice} الميكروفون مفتوح · تكلّم الآن` : 'الميكروفون مفتوح · تكلّم الآن')
+      } catch (error) {
+        if (!stopped) {
+          stop(
+            error instanceof VoiceCallError && error.message
+              ? error.message
+              : 'تعذّر بدء المحادثة الصوتية في هذا المتصفح. يمكنك الكتابة.',
+          )
+        }
       }
     }
+    info('جارٍ تجهيز الصوت العربي المحلي…')
+    const voice = await waitForCampusLocalArabicVoice(synth, { signal: controller.signal })
+    if (stopped) return
+    if (!voice) return stop(localVoiceRequired)
     await listen()
   }
   return (
