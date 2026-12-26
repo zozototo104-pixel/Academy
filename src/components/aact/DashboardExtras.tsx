@@ -378,6 +378,7 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
       if (target.status === 'WAIVED') toast({ title: 'الفاتورة معفاة', description: target.invoiceNo })
       if (target.status === 'PAID') toast({ title: 'الفاتورة مسددة', description: target.invoiceNo })
       field?.focus({ preventScroll: true })
+      if (campusCounter) proof?.focus({ preventScroll: true })
       return
     }
     const firstEnabled = preferredPaymentMethodId(payConfig?.methods)
@@ -816,6 +817,7 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
         <div className='space-y-3'>
           {displayPayments.map((p) => {
             const review = paymentProofView(p)
+            const selectedProof = campusCounter && p.invoiceNo === initialInvoiceNo
             return (
             <Card key={p.id} data-waiver-invoice={p.invoiceNo} className={`border ${p.status === 'PAID' ? 'border-emerald-100 bg-emerald-50/30' : 'border-amber-200 bg-amber-50/30'}`}>
               <CardContent className='grid gap-3 p-4 sm:flex sm:flex-wrap sm:items-center sm:justify-between'>
@@ -845,7 +847,13 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
                     </div>
                   )}
                   {!trainerPaymentClosed && p.status === 'UNPAID' && ['DIRECT_PAYMENT', 'BANK_TRANSFER', 'USDT', 'CASH'].includes(String(p.method || '').toUpperCase()) && (
-                    <div data-proof-panel className='mt-3 rounded-xl border border-emerald-100 bg-emerald-50 p-3 text-[11px] font-bold text-emerald-900'>
+                    <div
+                      data-proof-panel
+                      tabIndex={selectedProof ? -1 : undefined}
+                      role={selectedProof ? 'group' : undefined}
+                      aria-label={selectedProof ? `إثبات الدفع للفاتورة ${p.invoiceNo} · ${p.description}` : undefined}
+                      className='mt-3 rounded-xl border border-emerald-100 bg-emerald-50 p-3 text-[11px] font-bold text-emerald-900 focus:outline-2 focus:outline-emerald-700'
+                    >
                       <div className='flex flex-wrap items-center justify-between gap-2'>
                         <span>إثباتات الدفع المرفوعة: {p.proofs?.length || 0}</span>
                         {p.proofs?.[0] ? <Badge className='bg-white text-emerald-700 hover:bg-white'>{review?.label || p.proofs[0].status}</Badge> : null}
