@@ -65,7 +65,11 @@ const programId = 'audit-route-program'
 const planSupervisorId = 'audit-route-plansup'
 const otherProgramId = 'audit-route-other-program'
 mock.module('@/lib/db', () => ({ db }))
-mock.module('@/lib/auth', () => ({ getCurrentUser: async () => student }))
+let viewer = student
+mock.module('@/lib/auth', () => ({
+  getCurrentUser: async () => viewer,
+  getSessionUserForStatus: async () => ({ ...viewer, status: 'ACTIVE' }),
+}))
 mock.module('@/lib/rate-limit', () => ({ enforceApiRateLimit: () => null, clientIpFromHeaders: () => '127.0.0.1' }))
 mock.module('@/lib/notify', () => ({ notify: async () => {}, audit: async () => {} }))
 mock.module('@/lib/mailer', () => ({
@@ -76,7 +80,9 @@ mock.module('@/lib/storage', () => ({
   storeFileBuffer: async ({ buffer, mimeType }: any) => ({ provider: 'local', key: `admissions/test-${++uploadSequence}.png`, url: '', size: buffer.length, mimeType }),
   deleteStoredFile: async (key: string) => { removedUploads.push(key); return true },
 }))
-mock.module('@/lib/admission-ai', () => ({ resolveRules: () => ({ requiredDocuments: ['PHOTO'], minAge: 16 }) }))
+const { POST: upload } = await import('../../src/app/api/admissions/files/route')
+const { readCampusContext } = await import('../../src/lib/campus-context')
+const { campusDoor, campusProgramLabel } = await import('../../src/lib/campus-door')
 
 const { POST } = await import('../../src/app/api/admissions/route')
 const { POST: finalize } = await import('../../src/app/api/admissions/finalize/route')
@@ -447,3 +453,64 @@ pgTest('a switch after reading deferred terms cannot leave a signed application 
   expect(app.deferredStudyProgramId).toBe(programId)
   expect(await raw.auditLog.count({ where: { entityId: app.id, action: 'DEFERRED_STUDY_ACKNOWLEDGED' } })).toBe(1)
 })
+
+pgTest('partial application stays private and outside review until one final submission despite lost responses', async () => {
+  const other = { ...student, id: 'audit-other-applicant', email: 'audit-other@example.test' }
+  const where = { id: programId }
+  const { admissionRules } = await raw.program.findUniqueOrThrow({ where })
+  const uploadId = async (id: string) => {
+    const body = new FormData()
+    body.set('applicationId', id)
+    body.set('docType', 'ID')
+    body.set('file', new File(['synthetic fixture'], 'identity.txt', { type: 'text/plain' }))
+    return upload(new NextRequest('http://localhost/api/admissions/files', { method: 'POST', body }))
+  }
+  await raw.user.create({ data: { ...other, status: 'ACTIVE', password: 'disabled' } })
+  try {
+    await raw.program.update({ where, data: { admissionRules: { requiredDocuments: ['PHOTO', 'ID'], minAge: 16 } } })
+    const staged = await submit(true)
+    expect(staged.status).toBe(200)
+    const id = staged.body.applicationId
+    const context = await readCampusContext()
+    const program = context.programs.find(p => p.id === programId)!
+    const card = context.cards.find(c => c.programId === programId && c.desk === 'admissions-officer' && c.label === 'تتبّع الطلب')
+    expect(card?.detail).toContain('الوثائق الناقصة: الهوية')
+    expect(card?.detail).not.toContain('صورة شخصية')
+    expect(program).toMatchObject({ applicantOnly: true, supervisor: null })
+    expect(campusProgramLabel(program)).toContain('رفع المستندات')
+    expect(campusDoor('study-hall', context, program)).toMatchObject({
+      access: 'door', message: expect.stringContaining('لم يكتمل'), href: '/apply?tab=track',
+    })
+    expect(campusDoor('meetings', context, program).access).toBe('hidden')
+    expect((await finish(id)).status).toBe(400)
+    viewer = other
+    const unrelated = await readCampusContext()
+    expect(unrelated.programs.some(p => p.id === programId)).toBe(false)
+    expect(unrelated.cards.some(c => c.programId === programId && c.label === 'تتبّع الطلب')).toBe(false)
+    expect((await uploadId(id)).status).toBe(403)
+    expect((await finish(id)).status).toBe(403)
+    viewer = student
+    const application = () => raw.admissionApplication.findUniqueOrThrow({ where: { id }, include: { files: true, payments: true } })
+    const submissions = () => raw.auditLog.count({ where: { entityId: id, action: 'SUBMIT_ADMISSION' } })
+    expect(await application()).toMatchObject({ status: 'UPLOADING_DOCUMENTS', supervisorId: null, files: [{ docType: 'PHOTO' }], payments: [] })
+    expect(await submissions()).toBe(0)
+    expect((await uploadId(id)).status).toBe(200)
+    expect((await uploadId(id)).status).toBe(200)
+    expect((await application()).files.map(f => f.docType).sort()).toEqual(['ID', 'PHOTO'])
+    expect((await finish(id)).status).toBe(200) // discard the receipt, then retry
+    const retry = await finish(id)
+    expect(retry.status).toBe(200)
+    expect(retry.body.reference).toBe(staged.body.reference)
+    expect(await application()).toMatchObject({
+      status: 'AWAITING_FEE', supervisorId: null,
+      payments: [{ purpose: 'APPLICATION_FEE', invoiceNo: retry.body.invoice.invoiceNo, status: 'UNPAID' }],
+    })
+    expect(await submissions()).toBe(1)
+    expect(finalizeEmails).toBe(1)
+    expect(await raw.enrollment.count({ where: { userId: student.id, programId } })).toBe(0)
+  } finally {
+    viewer = student
+    await raw.program.update({ where, data: { admissionRules: admissionRules as object } })
+    await raw.user.delete({ where: { id: other.id } })
+  }
+}, 20000)

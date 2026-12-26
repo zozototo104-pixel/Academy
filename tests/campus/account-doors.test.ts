@@ -494,3 +494,18 @@ test('walking keeps the exact registration only at its own still-authorized hall
   for(const guidedProgram of ['1','2'])
     expect(guidedHallProgram(account,{...walk,guidedProgram},'study-hall')).toBeUndefined()
 })
+
+test('a staged admission labels document upload accurately without opening any study door',async()=>{
+  const {campusProgramLabel}=await import('../../src/lib/campus-door')
+  const account=student('pending')
+  account.cards.push({desk:'admissions-officer',programId:'p',title:'برنامج تجريبي',label:'تتبّع الطلب',href:'/apply?tab=track',detail:'رفع المستندات · الوثائق الناقصة: الهوية'})
+  const reviewing=account.programs[0]
+  const uploading={...reviewing,uploadingDocuments:true,note:'لم يكتمل تقديم طلب القبول. راجع المستندات وأكمل تقديم الطلب نفسه.'}
+  expect(campusProgramLabel(reviewing)).toContain('قيد المراجعة')
+  expect(campusProgramLabel(uploading)).toContain('رفع المستندات')
+  expect(campusProgramLabel(uploading)).not.toContain('قيد المراجعة')
+  for(const id of ['study-hall','lecture-hall','practice','research-centre']){
+    expect(campusDoor(id,{...account,programs:[uploading]},uploading).access).not.toBe('enter')
+  }
+  expect(campusDoor('study-hall',{...account,programs:[uploading]},uploading)).toMatchObject({access:'door',message:expect.stringContaining('لم يكتمل'),href:'/apply?tab=track'})
+})

@@ -1033,3 +1033,127 @@ createRoot(document.getElementById('root')).render(<StudentLearningCohorts progr
     expect(writes).toBe(0)
   }finally{rmSync(dir,{recursive:true,force:true})}
 })
+
+// Run only beside a disposable Next server with local uploads and no mail provider.
+test('local Next admission recovers a committed response from the official tracking record', async ({ page, baseURL, browser }) => {
+  test.skip(process.env.ADMISSION_LOCAL_JOURNEY !== '1')
+  test.setTimeout(180000)
+  const origin = 'http://127.0.0.1:3497'
+  const url = process.env.ACADEMY_AUDIT_TEST_DB
+  if (!url || !/^postgresql:\/\/\w+@127\.0\.0\.1:\d+\/academy_audit\w*$/.test(url) ||
+      process.env.DATABASE_URL !== url || process.env.DIRECT_URL !== url ||
+      process.env.NEXT_PUBLIC_APP_URL !== origin || baseURL !== origin || process.env.AACT_ALLOW_LOCAL_UPLOADS !== 'true')
+    throw Error('Use an isolated local academy_audit fixture')
+  const { PrismaClient } = await import('@prisma/client')
+  const { createHash, randomUUID } = await import('node:crypto')
+  const db = new PrismaClient({ datasources: { db: { url } } })
+  const owner = randomUUID(), other = randomUUID(), programId = randomUUID()
+  const email = owner + '@example.test'
+  const peer = await browser.newContext()
+  const api = origin + '/api/admissions'
+  const file = { name: 'sample.txt', mimeType: 'text/plain', buffer: Buffer.from('synthetic document') }
+  try {
+    if (await db.user.count() || await db.setting.count() || process.env.SMTP_HOST || process.env.AACT_S3_ENDPOINT)
+      throw Error('Expected empty fixture database without external providers')
+    for (const [id, context] of [[owner, page.context()], [other, peer]] as const) {
+      const token = randomUUID()
+      await db.user.create({ data: {
+        id, name: 'طالب اختبار محلي', email: id + '@example.test', role: 'STUDENT', status: 'ACTIVE',
+        password: 'disabled', emailVerifiedAt: new Date(),
+      } })
+      await db.session.create({ data: { userId: id, token: createHash('sha256').update(token).digest('hex'), expiresAt: new Date(Date.now() + 3600000) } })
+      await context.addCookies([{ name: 'aact_session', url: origin, value: token, httpOnly: true }])
+    }
+    await db.program.create({ data: {
+      id: programId, slug: programId, titleAr: 'برنامج اختبار محلي', category: 'DIPLOMA', description: 'Synthetic',
+      registrationStatus: 'OPEN', admissionRules: { requiredDocuments: ['PHOTO', 'ID'] },
+    } })
+    const stage = await page.request.post(api, { multipart: {
+      fullName: 'طالب اختبار محلي', email, programId, program: 'برنامج اختبار محلي', country: 'الأردن',
+      phone: '+15550101010', birthDate: '1995-01-01', nationalId: 'AUDIT-123456', education: 'HIGH_SCHOOL',
+      acknowledged: 'true', stagedUpload: 'true', doc_PHOTO: file,
+    } })
+    expect(stage.status()).toBe(200)
+    const { applicationId, reference } = await stage.json()
+    const record = async () => (await (await page.request.get(api + '?mine=1')).json()).applications
+    const expectNoStudyOrSupervisor = async () => {
+      expect((await page.request.get(origin + '/api/progress', { params: { programId } })).status()).toBe(403)
+      const call = await page.request.post(origin + '/api/supervisor/voice-call', {
+        data: { action: 'create', admissionId: applicationId },
+      })
+      expect(call.status()).toBe(400)
+      expect((await call.json()).error).toContain('لا يوجد مشرف بشري')
+      expect(await db.supervisorVoiceCall.count({ where: { admissionId: applicationId } })).toBe(0)
+    }
+    await expectNoStudyOrSupervisor()
+    expect(await record()).toMatchObject([{ id: applicationId, status: 'UPLOADING_DOCUMENTS', missingDocs: [{ type: 'ID' }] }])
+    const campus = await (await page.request.get(origin + '/api/campus/context')).json()
+    expect(campus.cards).toContainEqual(expect.objectContaining({
+      programId, desk: 'admissions-officer', detail: expect.stringMatching(/رفع المستندات.*الوثائق الناقصة: .*الهوية/),
+    }))
+    expect(campus.programs).toEqual([expect.objectContaining({ id: programId, applicantOnly: true, supervisor: null })])
+    expect((await (await peer.request.get(api + '?mine=1')).json()).applications).toEqual([])
+    const publicView = await (await peer.request.get(api, { params: { ref: reference, email, phoneLast4: '1010' } })).json()
+    expect(publicView).toMatchObject({ verified: false, application: { publicTracking: true, payments: [], documents: [] } })
+    expect(JSON.stringify(publicView)).not.toContain(email)
+    expect(JSON.stringify(publicView)).not.toContain(applicationId)
+    expect((await peer.request.post(api + '/files', { multipart: { applicationId, docType: 'ID', file } })).status()).toBe(403)
+    const data = { applicationId, reference, resume: true }
+    expect((await peer.request.post(api + '/finalize', { data })).status()).toBe(403)
+    expect((await page.request.post(api + '/finalize', { data })).status()).toBe(400)
+    expect(await db.payment.count({ where: { admissionId: applicationId } })).toBe(0)
+
+    let lost = false, uploads = 0
+    await page.routeWebSocket('**/_next/webpack-hmr**', () => {})
+    await page.route('**/*', async route => {
+      const req = route.request()
+      if (new URL(req.url()).origin !== origin) return route.abort()
+      if (req.url() === api + '/files') uploads++
+      if (req.url() === api + '/finalize' && !lost) {
+        const response = await route.fetch()
+        expect(response.status()).toBe(200)
+        lost = true
+        return route.abort()
+      }
+      return route.continue()
+    })
+    await page.goto(origin + '/apply?tab=track', { waitUntil: 'domcontentloaded' })
+    await expect(page.getByPlaceholder('AACT-2026-...')).toHaveValue(reference, { timeout: 60000 })
+    await page.getByRole('button', { name: 'بحث', exact: true }).click()
+    const recovery = page.getByRole('region', { name: 'استكمال مستندات الطلب' })
+    await expect(recovery.getByLabel(/الهوية/)).toBeVisible({ timeout: 60000 })
+    await expect(recovery.getByLabel(/صورة شخصية/)).toHaveCount(0)
+    await recovery.getByLabel(/الهوية/).setInputFiles(file)
+    await recovery.getByRole('button', { name: 'إكمال تقديم الطلب' }).click()
+    await expect.poll(() => lost, { timeout: 30000 }).toBe(true)
+    await expect(recovery).toHaveCount(0)
+    const retry = await page.request.post(api + '/finalize', { data })
+    expect(retry.status()).toBe(200)
+    const { invoice } = await retry.json()
+    await expect(page.getByText(invoice.invoiceNo, { exact: true }).first()).toBeVisible()
+    expect(uploads).toBe(1)
+    expect(await record()).toMatchObject([{ id: applicationId, status: 'AWAITING_FEE', missingDocs: [] }])
+    expect(await db.payment.findMany({ where: { admissionId: applicationId } })).toMatchObject([
+      { purpose: 'APPLICATION_FEE', invoiceNo: invoice.invoiceNo, status: 'UNPAID' },
+    ])
+    expect(await db.auditLog.count({ where: { entityId: applicationId, action: 'SUBMIT_ADMISSION' } })).toBe(1)
+    expect(await db.enrollment.count({ where: { userId: owner } })).toBe(0)
+    expect(await db.emailLog.count({ where: { to: email, status: { not: 'SKIPPED' } } })).toBe(0)
+    await expectNoStudyOrSupervisor()
+  } finally {
+    await peer.close()
+    const files = await db.admissionDocument.findMany({ where: { admission: { userId: owner }, storageProvider: 'local' } })
+    for (const { storageKey } of files) {
+      if (storageKey && /^admissions\/[a-z0-9/-]+-sample\.txt$/i.test(storageKey))
+        rmSync(join(process.cwd(), '.data', 'private-uploads', storageKey), { force: true })
+    }
+    await db.emailLog.deleteMany({ where: { to: email } })
+    await db.payment.deleteMany({ where: { userId: owner } })
+    await db.notification.deleteMany({ where: { userId: owner } })
+    await db.auditLog.deleteMany({ where: { actorId: owner } })
+    await db.admissionApplication.deleteMany({ where: { userId: owner } })
+    await db.user.deleteMany({ where: { id: { in: [owner, other] } } })
+    await db.program.deleteMany({ where: { id: programId } })
+    await db.$disconnect()
+  }
+})

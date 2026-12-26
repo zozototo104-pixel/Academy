@@ -38,7 +38,7 @@ import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { countOccupiedSeats, scholarshipOrganizationEnabled } from '@/lib/scholarship-waitlist'
 import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessment-attempt-policy'
 
-export type CampusProgram = { cohortLaunch?: { status: 'approved'; startsAt: string } | { status: 'none' | 'ambiguous' }; officeAppointment?:ScheduleEntry; researchRequired?: boolean | null; state?: "pending"|"waiting"|"unpaid"|"rejected"|"active"|"GRADUATED"|"EXPIRED"; note?:string; study?:boolean; lectures?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
+export type CampusProgram = { cohortLaunch?: { status: 'approved'; startsAt: string } | { status: 'none' | 'ambiguous' }; officeAppointment?:ScheduleEntry; researchRequired?: boolean | null; state?: "pending"|"waiting"|"unpaid"|"rejected"|"active"|"GRADUATED"|"EXPIRED"; note?:string; uploadingDocuments?:boolean; study?:boolean; lectures?:boolean; humanSupervisor?:boolean; studyMode?:string; id: string; title: string; supervisor: string | null; applicantOnly?: boolean }
 import { campusGrantPublicDetails } from '@/lib/campus-grants'
 
 type CampusCard = { recordType?: 'semester-appeals'; ceremonyReceived?:boolean; completionId?:string; proofPending?:boolean; reading?:import('./campus-study-plan').Reading[]; work?:string[]; passed?:boolean; sessionId?:string; waiver?: 'REQUESTED' | 'VERIFIED'; desk: string; title: string; detail: string; label: string; href: string; programId?: string; startsAt?: string; endsAt?: string }
@@ -734,7 +734,10 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
     // Requests can predate enrolment. Expose their program for filtering,
     // without granting study or supervision tools.
     if (app.programId && !programs.some(p => p.id === app.programId)) {
-      programs.push({ id: app.programId, title: app.program, supervisor: null, applicantOnly: true, note: app.status === 'DOCUMENTS_NEED_REPLACEMENT' ? 'مطلوب استبدال مستندات في طلب القبول. راجع مكتب القبول لاستبدالها.' : ['CERTIFIED','RESULT_APPROVED','SCHEDULED','THESIS','SUPERVISOR_ASSIGNED'].includes(app.status)
+      programs.push({ id: app.programId, title: app.program, supervisor: null, applicantOnly: true,
+        ...(app.status === 'UPLOADING_DOCUMENTS' ? { uploadingDocuments: true } : {}),
+        note: app.status === 'UPLOADING_DOCUMENTS' ? 'لم يكتمل تقديم طلب القبول. راجع المستندات وأكمل تقديم الطلب نفسه.'
+          : app.status === 'DOCUMENTS_NEED_REPLACEMENT' ? 'مطلوب استبدال مستندات في طلب القبول. راجع مكتب القبول لاستبدالها.' : ['CERTIFIED','RESULT_APPROVED','SCHEDULED','THESIS','SUPERVISOR_ASSIGNED'].includes(app.status)
         ? applicationLabels[app.status] + ' · لا يظهر تسجيل دراسي مرتبط بهذا الطلب. راجع حالة الطلب مع الإدارة.' : undefined,
         state: campusApplicationProgramState(app.status), studyMode: parseStudentStudyMode(app.studyModeChoice) ?? undefined })
     }

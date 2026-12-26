@@ -217,7 +217,13 @@ jobs:
       - name: Verify research analysis leases in a non-UTC PostgreSQL session
         run: ACADEMY_AUDIT_TEST_DB="${ACADEMY_AUDIT_TEST_DB}?options=-c%20TimeZone%3DAsia%2FGaza" bun test tests/academic/thesis-workflow.pg.test.ts -t "partial OCR never counts"
       - name: Test admission and invoice atomicity
-        run: bun test tests/admissions/admission-fee-atomicity.pg.test.ts
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test tests/admissions/admission-fee-atomicity.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/admission-atomicity-pg.txt"
+          grep -Eq '^[[:space:]]*22 pass[[:space:]]*$' "$RUNNER_TEMP/admission-atomicity-pg.txt"
+          grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/admission-atomicity-pg.txt"
+          if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/admission-atomicity-pg.txt"; then exit 1; fi
       - name: Verify calendar-day admission counts in isolated PostgreSQL
         shell: bash
         run: |

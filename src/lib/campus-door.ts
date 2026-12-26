@@ -95,7 +95,7 @@ export function campusProgramLabel(p: CampusProgram) {
   const status = p.state === 'active'
     ? p.studyMode === 'AI_SELF_STUDY' ? 'نشط · دراسة ذاتية' : p.studyMode === 'HUMAN_LECTURER' ? 'نشط · محاضر بشري' : 'نشط'
     : p.state && { waiting: 'بانتظار الدفعة البشرية', GRADUATED: 'خريج', EXPIRED: 'منتهي',
-        unpaid: 'بانتظار السداد', pending: 'قيد المراجعة', rejected: 'غير مقبول' }[p.state]
+        unpaid: 'بانتظار السداد', pending: p.uploadingDocuments ? 'جاري رفع المستندات' : 'قيد المراجعة', rejected: 'غير مقبول' }[p.state]
   return status ? p.title + ' · ' + status : p.title
 }
 
