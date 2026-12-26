@@ -3,10 +3,10 @@ import { InRoomAction } from "./CampusService";
 
 import { useEffect, useState, type ReactNode } from "react";
 
-type Pass = { restriction?:string|null; automatic?:boolean; annual?:{days:number;cents:number}; signedIn:boolean; canBuy:boolean; active:boolean; waiting:boolean; until:number|null; price:{cents:number;days:number}|null };
+type Pass = { geminiLive?:boolean; geminiLiveConfigured?:boolean; restriction?:string|null; automatic?:boolean; annual?:{days:number;cents:number}; signedIn:boolean; canBuy:boolean; active:boolean; waiting:boolean; until:number|null; price:{cents:number;days:number}|null };
 const path = "/api/campus/access";
 const button = "rounded-lg bg-teal-800 px-3 py-2 text-white disabled:opacity-60";
-export function CampusPass({ plan, children, update, disabledOffice }: {disabledOffice?:boolean;plan:"voice"|"library";children?:ReactNode;update?:()=>void}) {
+export function CampusPass({ plan, children, update, disabledOffice }: {disabledOffice?:boolean;plan:"voice"|"library";children?:ReactNode|((geminiLive:boolean)=>ReactNode);update?:()=>void}) {
   const [state,show] = useState<Pass|null>();
   const [refresh,reload] = useState(0);
   const [error,warn] = useState("");
@@ -47,9 +47,10 @@ export function CampusPass({ plan, children, update, disabledOffice }: {disabled
     <b>{voice?"المحادثة الصوتية الحيّة":"اشتراك قراءة وتحميل جميع الكتب المنشورة"}</b>
     {state===undefined ? <p>جارٍ التحقق…</p> : !state ? <p>تعذّر التحقق من الاشتراك.</p> :
       state.restriction ? <p>{state.restriction} {state.price && <>· {state.price.cents/100} دولار لمدة {state.price.days} يوم </>}<InRoomAction href="/dashboard" className="underline" label="متابعة حالة الحساب"/></p> :
-      state.active ? <><p>{state.automatic?"مفعّل تلقائيًا ومجانًا للإدارة مع كل الموظفين":"مفعّل"} {state.until && "حتى "+new Date(state.until).toLocaleString("ar")}</p>{children}</> :
+      state.active ? <><p>{state.automatic?"مفعّل تلقائيًا ومجانًا للإدارة مع كل الموظفين":"مفعّل"} {state.until && "حتى "+new Date(state.until).toLocaleString("ar")}</p>{typeof children === "function" ? children(state.geminiLive === true) : children}</> :
       state.waiting ? <p>تم السداد. يبدأ اشتراك الصوت عند تفعيل الإدارة لحسابك.</p> : <>
         <p>{voice?"الصوت يحتاج تفعيل الإدارة لحسابك حتى بعد السداد. الكتابة متاحة دائمًا.":"يمكنك قراءة الكتب التي اختارتها الإدارة مجانًا. الاشتراك يفتح بقية كتب المكتبة والتحميل ضمن حسابك."}</p>
+        {voice && !state.geminiLiveConfigured && <p>Gemini Live الخارجي غير مهيأ الآن. لا تشترك خصيصًا لهذه الخدمة قبل تفعيلها من الإدارة؛ الصوت المحلي منفصل عنها.</p>}
         {bill ? <InRoomAction className={button+" inline-block"} href={"/dashboard?tab=payments&invoice="+encodeURIComponent(bill.invoice)} label={"مراجعة الفاتورة وسدادها · "+bill.cents/100+" دولار لمدة "+bill.days+" يوم"}/>
           : state.price ? <><p>{state.price.cents/100} دولار لمدة {state.price.days} يوم · بدون تجديد تلقائي</p>
           {state.canBuy ? <button className={button} disabled={busy} type="button" onClick={()=>buy()}>إنشاء أو عرض فاتورة الاشتراك</button>

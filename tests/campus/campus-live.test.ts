@@ -26,8 +26,9 @@ test('campus live requires permission and uses the office voice and role', () =>
    assert.equal(live.voice,d.female?'Kore':'Charon')
    assert.ok(live.instruction.includes(d.role))
  }
- profile={voiceGender:'male'}
+ profile={voiceGender:'male',instructions:'PRIVATE-DESK-INSTRUCTION'}
  assert.equal((await desk('advisor')).voice,'Charon')
+ assert.ok(!(await desk('advisor')).instruction.includes('PRIVATE-DESK-INSTRUCTION'))
  profile={voiceGender:'female'}
  assert.equal((await desk('advisor')).voice,'Kore')
  profile={voice:false}
@@ -66,9 +67,9 @@ test('Campus holds unverified external voice without disabling browser speech', 
   const { campusGeminiLiveEnabled } = await import('../../src/lib/campus-gemini-live-policy')
   expect(campusGeminiLiveEnabled()).toBe(false)
   const call = readFileSync('src/components/campus/CampusCall.tsx', 'utf8')
-  expect(call).toContain('deskLiveEnabled && campusGeminiLiveEnabled()')
+  expect(call).toContain('campusGeminiLiveEnabled(deskLiveEnabled)')
   expect(call).toContain('void begin()')
   const route = readFileSync('src/app/api/ai/gemini-live/session/route.ts', 'utf8')
-  expect(route.indexOf('body.campusDesk !== undefined && !campusGeminiLiveEnabled()')).toBeGreaterThan(0)
-  expect(route.indexOf('CAMPUS_GEMINI_LIVE_UNAVAILABLE')).toBeLessThan(route.indexOf('await getGeminiLiveAllowance'))
+  expect(route.indexOf('body.campusDesk !== undefined) return openCampusLive')).toBeGreaterThan(0)
+  expect(route.indexOf('return openCampusLive')).toBeLessThan(route.indexOf('await getGeminiLiveAllowance'))
 })

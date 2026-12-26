@@ -23,6 +23,7 @@ const SYSTEM_KEYS = [
   'PAYPAL_CLIENT_ID', 'PAYPAL_SECRET', 'PAYPAL_API_BASE',
   'USDT_WALLET_ADDRESS', 'USDT_BINANCE_PAY_USER_ID', 'USDT_BINANCE_PAY_QR_IMAGE_URL', 'USDT_NETWORK', 'USDT_PAYMENT_INSTRUCTIONS',
   'TURN_URL', 'TURN_TCP_URL', 'TURN_USERNAME', 'TURN_CREDENTIAL', 'STUN_URLS',
+  'CAMPUS_GEMINI_LIVE_PAID_API_KEY', 'CAMPUS_GEMINI_LIVE_ENABLED', 'CAMPUS_GEMINI_LIVE_SESSION_MINUTES', 'CAMPUS_GEMINI_LIVE_ADMIN_SESSION_MINUTES',
   'GEMINI_API_KEY', 'GEMINI_API_KEYS', 'GEMINI_TEXT_MODEL', 'GEMINI_TTS_MODEL', 'GEMINI_LIVE_MODEL', 'GEMINI_SUPERVISOR_LIVE_MODEL', 'GEMINI_DISCUSSION_LIVE_MODEL', 'GEMINI_DISCUSSION_THINKING_LEVEL', 'GEMINI_TTS_VOICE',
   'TAVILY_API_KEY',
   'COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE', 'COMPREHENSIVE_EXAM_WHATSAPP_LANGUAGE', 'COMPREHENSIVE_EXAM_WHATSAPP_WABA_ID',
@@ -300,6 +301,17 @@ export async function PATCH(req: NextRequest) {
     if (!Number.isInteger(callsPerRun) || callsPerRun < 1 || callsPerRun > 10) {
       return NextResponse.json({ error: 'عدد محاولات التصحيح في تشغيل واحد يجب أن يكون من 1 إلى 10' }, { status: 400 })
     }
+    // An enabled campus provider is an explicit attestation about the exact
+    // encrypted key being saved. A changed key cannot inherit an older approval.
+    for (const key of ['CAMPUS_GEMINI_LIVE_SESSION_MINUTES','CAMPUS_GEMINI_LIVE_ADMIN_SESSION_MINUTES']) {
+      if (!(key in body) || String(body[key] ?? '').trim()==='') continue
+      const minutes=Number(body[key])
+      if (!Number.isInteger(minutes)||minutes<1||minutes>30) return NextResponse.json({error:'مدة جلسة صوت المقر بين دقيقة واحدة و30 دقيقة.'},{status:400})
+    }
+    if (body.CAMPUS_GEMINI_LIVE_ENABLED === 'true' && isMaskedSecret(String(body.CAMPUS_GEMINI_LIVE_PAID_API_KEY ?? ''))) {
+      const existing=await db.setting.findUnique({where:{key:'CAMPUS_GEMINI_LIVE_PAID_API_KEY'}})
+      if (!existing?.value||!isEncryptedSecret(existing.value))return NextResponse.json({error:'اضبط مفتاح مشروع Gemini المدفوع للمقر أولًا.'},{status:400})
+    }
     const updates: string[] = []
     // Step 8 — transitions log: the toggle value BEFORE this save, so a
     // real auto<->manual switch can be recorded afterwards. A missing
@@ -319,6 +331,7 @@ export async function PATCH(req: NextRequest) {
         value = encryptSecret(value)
         await audit(admin, 'AI_KEY_UPDATED', 'Setting', key, `${key}:${last4}`)
       }
+      if (key === 'CAMPUS_GEMINI_LIVE_ENABLED') value = value === 'true' ? 'true' : 'false'
       if (key === 'AI_ROUTER_POLICY_SOURCE') {
         value = value === 'admin' ? 'admin' : 'legacy'
       }
@@ -397,6 +410,13 @@ export async function PATCH(req: NextRequest) {
         create: { key: AI_AUTO_MODE_TRANSITIONS_KEY, value: JSON.stringify(nextTransitions) },
         update: { value: JSON.stringify(nextTransitions) },
       })
+    }
+    if ('CAMPUS_GEMINI_LIVE_ENABLED' in body || updates.includes('CAMPUS_GEMINI_LIVE_PAID_API_KEY')) {
+      const { CAMPUS_LIVE_PAID_ATTESTATION, campusPaidKeyFingerprint } = await import('@/lib/campus-gemini-live-access')
+      const key=await db.setting.findUnique({where:{key:'CAMPUS_GEMINI_LIVE_PAID_API_KEY'}})
+      const attested=body.CAMPUS_GEMINI_LIVE_ENABLED==='true' && !!key?.value && isEncryptedSecret(key.value)
+      const value=attested ? campusPaidKeyFingerprint(key!.value) : ''
+      await db.setting.upsert({where:{key:CAMPUS_LIVE_PAID_ATTESTATION},create:{key:CAMPUS_LIVE_PAID_ATTESTATION,value},update:{value}})
     }
     clearSecretCache()
     if (updates.some((k) => k.startsWith('GEMINI_'))) invalidateGeminiKeyCache()

@@ -122,7 +122,7 @@ test('speech synthesis throw is reported as a reading failure', () => {
   expect(result).toEqual({ ok: false, reason: 'synthesis' })
 })
 
-test('CampusCall wires distinct failures and voiceschanged without opening Gemini Live', async () => {
+test('CampusCall wires local failures and voiceschanged independently of verified Gemini eligibility', async () => {
   const source = await Bun.file('src/components/campus/CampusCall.tsx').text()
   expect(source).toContain('campusVoiceAccessErrorMessage({ network: true })')
   expect(source).toContain('campusVoiceAccessErrorMessage({ status: response.status })')
@@ -131,7 +131,8 @@ test('CampusCall wires distinct failures and voiceschanged without opening Gemin
   expect(source).toContain('campusEmployeeReplyErrorMessage()')
   expect(source).toContain('تعذّرت قراءة رد الموظف صوتيًا')
   expect(source).toContain('waitForCampusLocalArabicVoice(synth')
-  expect(source).toContain('deskLiveEnabled && campusGeminiLiveEnabled()')
+  expect(source).toContain('campusGeminiLiveEnabled(deskLiveEnabled)')
+  expect(source).toContain("if (!allowLive || disabled || stopRef.current || !consent) return")
   expect(source).not.toContain('تعذّر التحقق من صلاحية الصوت. حدّث الاشتراك.')
 })
 

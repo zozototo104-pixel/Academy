@@ -50,7 +50,7 @@ export default function CampusCall({
   ask: (text: string) => Promise<string | undefined>
   disabled: boolean
 }) {
-  const allowLive = deskLiveEnabled && campusGeminiLiveEnabled()
+  const allowLive = campusGeminiLiveEnabled(deskLiveEnabled)
   const stopRef = useRef<null | (() => void)>(null)
   const [mode, choose] = useState<'tts' | 'gemini'>('tts')
   const [captions, caption] = useState({ user: '', reply: '' })
@@ -63,6 +63,9 @@ export default function CampusCall({
   useEffect(() => {
     currentAsk.current = ask
   }, [ask])
+  useEffect(() => {
+    if (mode === 'gemini' && !allowLive) stopRef.current?.()
+  }, [mode, allowLive])
   useEffect(() => {
     const stop = () => stopRef.current?.()
     const hidden = () => {
@@ -104,6 +107,12 @@ export default function CampusCall({
       setLive(false)
       info(reason)
     }
+    const offerLocal = (reason: string) => {
+      stop(reason + ' يمكنك الآن اختيار صوت المتصفح المحلي؛ يلزم تأكيد استخدام الميكروفون من جديد.')
+      choose('tts')
+      agree(false)
+      caption({ user: '', reply: '' })
+    }
     const agent = new GeminiLiveAgent({
       purpose: 'SUPERVISOR',
       programId,
@@ -137,7 +146,7 @@ export default function CampusCall({
       onTurnComplete: (turn) => {
         if (!stopped) caption({ user: turn.userText, reply: turn.aiText })
       },
-      onError: () => stop('انقطع اتصال Gemini Live. أعد المحاولة أو اختر صوت المتصفح.'),
+      onError: () => offerLocal('انقطع اتصال Gemini Live.'),
     })
     stopRef.current = stop
     setLive(true)
@@ -146,17 +155,18 @@ export default function CampusCall({
     deadline = window.setTimeout(() => stop('تأخر الاتصال. تحقّق من إذن الميكروفون ثم أعد المحاولة.'), 45000)
     void agent
       .start()
-      .catch((e) =>
-        stop(
-          e.status === 402
-            ? 'انتهت دقائق Gemini Live المتاحة.'
-            : e.status === 403
-              ? 'تحقق من صلاحية الصوت والإشراف للبرنامج المختار.'
-              : e.status
-                ? 'تعذر بدء Gemini Live. تحقق من إعدادات المنصة والحصة المتاحة.'
-                : 'تعذر الاتصال. تحقق من إذن الميكروفون والشبكة أو اختر صوت المتصفح.',
-        ),
-      )
+      .catch((e) => {
+        if (stopped) return
+        if ([402, 429, 503].includes(e.status)) {
+          offerLocal('الصوت الحي الخارجي غير متاح مؤقتًا.')
+          return
+        }
+        stop(e.status === 403
+          ? 'تحقق من اشتراك الصوت وصلاحية الحساب والبرنامج المختار.'
+          : e.status
+            ? 'تعذر بدء Gemini Live. تحقق من إعدادات المنصة والحصة المتاحة.'
+            : 'تعذر الاتصال. تحقق من إذن الميكروفون والشبكة أو اختر صوت المتصفح.')
+      })
   }
   async function begin() {
     if (disabled || !consent || stopRef.current) return
@@ -351,7 +361,7 @@ export default function CampusCall({
       <label className="block">
         <input type="checkbox" checked={consent} disabled={live} onChange={(e) => agree(e.target.checked)} />{' '}
         {mode === 'gemini'
-          ? 'أوافق على إرسال صوت الميكروفون إلى Google Gemini Live طوال الاتصال. تسري حدود جلسات المنصة. لن أذكر أسرارًا أو رموز تحقق.'
+          ? 'أؤكد أن عمري 18 سنة أو أكثر وأوافق على إرسال صوت الميكروفون إلى Google Gemini Live طوال الاتصال. تسري حدود جلسات المنصة. لن أذكر بيانات شخصية أو درجات أو أسرارًا أو رموز تحقق. للسجل الخاص أستخدم المحادثة المكتوبة.'
           : 'أوافق على استخدام الميكروفون لتحويل كلامي إلى نص على جهازي. يُرسل النص لنفس محادثة الموظف، ويُقرأ الرد بصوت محلي إذا توفر. لن أذكر أسرارًا أو رموز تحقق.'}
       </label>
       <button

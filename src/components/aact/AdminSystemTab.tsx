@@ -1488,6 +1488,16 @@ export function AdminSystemTab() {
             {SelectF('GEMINI_SUPERVISOR_LIVE_MODEL', 'Live للمشرف الذكي', GEMINI_SUPERVISOR_LIVE_MODEL_CHOICES, 'الموصى به: gemini-3.8-live للمشرف اليومي منخفض التأخير.')}
             {SelectF('GEMINI_DISCUSSION_LIVE_MODEL', 'Live للمناقشة / الدفاع', GEMINI_DISCUSSION_LIVE_MODEL_CHOICES, 'الموصى به: gemini-3.8-live-extended-thinking للمناقشات والدفاع الأكاديمي.')}
             {SelectF('GEMINI_DISCUSSION_THINKING_LEVEL', 'مستوى التفكير للمناقشة', GEMINI_THINKING_CHOICES, 'يطبق على Live الحديث عند دعم النموذج.')}
+            <div className="sm:col-span-2 rounded-xl border border-teal-200 bg-white p-3">
+              <h4 className="text-xs font-black text-teal-900">Gemini Live للمقر (مستقل عن المشرف الأكاديمي)</h4>
+              <p className="mt-1 text-[11px] leading-5">الإدارة تلقائيًا دون اشتراك، والآخرون باشتراك المقر الساري. لا تفعّله إلا بعد التأكد من مشروع Gemini مدفوع وسياسة الخصوصية؛ لا يستخدم مفاتيح Gemini المجانية أو العامة احتياطياً.</p>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                {F('CAMPUS_GEMINI_LIVE_PAID_API_KEY', 'مفتاح مشروع Gemini Live المدفوع للمقر', 'محفوظ مشفرًا عند الإعداد', 'password', 'مفتاح مشروع مرتبط فعليًا بحساب فوترة Google نشط. لا يظهر للمستخدمين.')}
+                {SelectF('CAMPUS_GEMINI_LIVE_ENABLED', 'تفعيل الصوت الخارجي للمقر', [{ value: 'false', label: 'مغلق (الافتراضي)' }, { value: 'true', label: 'مفعّل — أؤكد أن المشروع مدفوع ومأذون' }], 'عند غياب المفتاح المخصص أو تعذر التحقق تبقى الخدمة مغلقة.')}
+                {F('CAMPUS_GEMINI_LIVE_SESSION_MINUTES', 'حد المكالمة للمشترك (دقائق)', '10', 'number', 'من 1 إلى 30 دقيقة للجلسة؛ لا تتجاوز صلاحية الاشتراك.')}
+                {F('CAMPUS_GEMINI_LIVE_ADMIN_SESSION_MINUTES', 'حد المكالمة للإدارة (دقائق)', '30', 'number', 'حد الجلسة الواحدة، لا اشتراك إضافي للإدارة.')}
+              </div>
+            </div>
           </div>
           </div>
 

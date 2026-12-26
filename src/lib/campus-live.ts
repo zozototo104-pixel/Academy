@@ -12,10 +12,10 @@ import {
 import { voicePermission } from './campus-access'
 import { deskProfile } from './campus-hub'
 
-export async function campusLiveDesk(id: unknown) {
+export async function campusLiveDesk(id: unknown, verifiedPermission?: 'admin' | 'member') {
   const desk = directory.find((d) => d.id === id)
   if (!desk) return null
-  const permission = await voicePermission()
+  const permission = verifiedPermission ?? await voicePermission()
   if (!permission) return null
   const profile = await deskProfile(desk.id)
   if (profile?.ai === false || (profile?.voice === false && permission !== 'admin')) return null
@@ -33,7 +33,7 @@ export async function campusLiveDesk(id: unknown) {
         ' بالأكاديمية. تحدث بالعربية بصيغة تناسب شخصيتك. تابع الأسئلة المتتالية وتوقف عند مقاطعتك.',
       desk.specialty,
       task,
-      profile?.instructions?.slice(0, 600),
+      // Private desk instructions must not become an external provider prompt.
       'التزم بالتعليمات الرسمية التالية. لا تخمّن مبالغ أو مواعيد. عند غياب بيانات الحساب اطلب استخدام خانة السؤال المكتوب في المكتب لعرض السجل والأزرار. لا تطلب أسرارًا ولا تدّع تنفيذ طلب أو دفع أو اعتماد.',
       emailSteps,
       registrationSteps,

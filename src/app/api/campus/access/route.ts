@@ -6,6 +6,8 @@ import { catalogModes, catalogPage, type CatalogMode } from '@/lib/campus-catalo
 import { books, units, guides } from '@/lib/campus-publications'
 import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
 import { getGatewayConfig } from '@/lib/payments'
+import { campusLiveConfiguration } from '@/lib/campus-gemini-live-access'
+import { campusLiveEntitlement } from '@/lib/campus-gemini-live-policy'
 
 export const dynamic = 'force-dynamic'
 const headers = { 'Cache-Control':'private, no-store', Vary:'Cookie, Authorization' }
@@ -22,11 +24,15 @@ export async function GET(req:NextRequest) {
     const p = req.nextUrl.searchParams
     const plan = p.get('plan')
     if (isPlan(plan)) {
-      if(plan==='voice' && automaticVoice(user))return reply({signedIn:true,canBuy:false,price:null,active:true,automatic:true,until:null,waiting:false})
+      const liveConfigured=plan==='voice' && !!await campusLiveConfiguration().catch(()=>null)
+      if(plan==='voice' && automaticVoice(user))return reply({signedIn:true,canBuy:false,price:null,active:true,automatic:true,until:null,waiting:false,geminiLive:liveConfigured,geminiLiveConfigured:liveConfigured})
       const restriction = user ? await planRestriction(user,plan) : null
       const state = user && !restriction ? await entitlement(user.id,plan) : null
+      // A separate failure in provider configuration must never disable the
+      // already-authorized local speech or the library subscription.
+      const geminiLive = liveConfigured && !!campusLiveEntitlement(user,restriction,state,Date.now())
       return reply({ signedIn:!!user, restriction, canBuy:!restriction && user?.role === 'STUDENT' && !!user.emailVerifiedAt,
-        price:await price(plan), annual:plan==="library"?await price(plan,true):null, active:!!state?.enabled, until:state?.until, waiting:!!state?.waiting })
+        price:await price(plan), annual:plan==="library"?await price(plan,true):null, active:!!state?.enabled, until:state?.until, waiting:!!state?.waiting, ...(plan==='voice'?{geminiLive,geminiLiveConfigured:liveConfigured}:{}) })
     }
     if (user?.role !== 'ADMIN') return deny()
     const q = (p.get('q') || '').trim().slice(0,100)

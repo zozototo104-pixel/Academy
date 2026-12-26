@@ -407,7 +407,12 @@ export class GeminiLiveAgent {
     if (this.cb.voice) body.voice = this.cb.voice
     if (this.cb.dialect) body.dialect = this.cb.dialect
     if (this.cb.purpose) body.purpose = this.cb.purpose
-    if (this.cb.campusDesk) body.campusDesk = this.cb.campusDesk
+    if (this.cb.campusDesk) {
+      body.campusDesk = this.cb.campusDesk
+      // CampusCall requires explicit microphone and adult consent before start.
+      body.microphoneConfirmed = true
+      body.adultConfirmed = true
+    }
     if (this.cb.programId) body.programId = this.cb.programId
     if (this.cb.thesisId) body.thesisId = this.cb.thesisId
     if (this.cb.context && this.cb.purpose !== 'DISCUSSION') body.context = this.cb.context
