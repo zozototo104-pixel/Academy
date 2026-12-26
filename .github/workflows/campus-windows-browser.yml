@@ -1,0 +1,81 @@
+name: Campus official windows browser acceptance
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  campus-windows-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: rooms
+          POSTGRES_DB: rooms_fixture
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['55493:5432']
+        options: >-
+          --health-cmd "pg_isready -U rooms -d rooms_fixture"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CI: "true"
+      VERCEL_ENV: preview
+      BROWSER: ${{ matrix.browser }}
+      CAMPUS_WINDOWS_LOCAL_QA: "1"
+      AI_AUTO_MODE_ENABLED: "false"
+      NEXT_TELEMETRY_DISABLED: "1"
+      DATABASE_URL: postgresql://rooms@127.0.0.1:55493/rooms_fixture
+      DIRECT_URL: postgresql://rooms@127.0.0.1:55493/rooms_fixture
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3213
+      NO_COLOR: "1"
+      NODE_OPTIONS: "--max-old-space-size=4096"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate && bunx prisma migrate deploy
+      - run: bunx playwright install --with-deps "$BROWSER"
+      - name: Require six real window recovery journeys at both screen sizes, three times
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p campus-windows-evidence
+          export AUTH_SECRET="$(openssl rand -hex 32)"
+          bunx next build 2>&1 | tee campus-windows-evidence/build.log
+          cp -r .next/static .next/standalone/.next/
+          cp -r public .next/standalone/
+          HOSTNAME=127.0.0.1 PORT=3213 node .next/standalone/server.js >campus-windows-evidence/server.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            if curl -fsS "$NEXT_PUBLIC_APP_URL/api/deploy-info" >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS "$NEXT_PUBLIC_APP_URL/api/deploy-info" >/dev/null
+          bunx playwright test --config=playwright.campus-windows.config.ts --project="$BROWSER-phone" --project="$BROWSER-laptop" --repeat-each=3 --retries=0 --reporter=list 2>&1 | tee campus-windows-evidence/browser.log
+          grep -Eq '^[[:space:]]*36 passed([[:space:]]|$)' campus-windows-evidence/browser.log
+          if grep -Eq '[1-9][0-9]* (skipped|failed|flaky|did not run|interrupted)' campus-windows-evidence/browser.log; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: campus-windows-local-evidence-${{ matrix.browser }}
+          path: |
+            campus-windows-evidence
+            test-results/campus-windows

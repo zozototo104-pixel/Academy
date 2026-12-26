@@ -70,6 +70,14 @@ export default function CampusPreview(props: VisitProps = {}) {
   </>;
 }
 
+// A door can itself open a service. Keep the browser's modal stack and
+// Escape handling intact when either level unmounts.
+function mountDoor(dialog: HTMLDialogElement | null) {
+  if (!dialog) return;
+  dialog.showModal();
+  return () => dialog.close();
+}
+
 function CampusVisit({ exitHref = "/", directorEnabled=false, visit: account }: VisitProps & {visit: ReturnType<typeof useVisitData>}) {
   const [library, setLibrary] = useState<Shelf | null>(null);
   const studyStop = halls.find(h=>h.id==="study-hall")!;
@@ -789,12 +797,31 @@ function CampusVisit({ exitHref = "/", directorEnabled=false, visit: account }: 
     },controller.signal);
     return ()=>{controller.abort();stopRetry();};
   },[data,status,service,library,showMap,talkingTo,destination,activity,initialSession]);
-  const restoreVisitFocus = () => {
-    requestAnimationFrame(()=>{
-      if(document.querySelector("dialog[open]"))return;
-      (simpleView ? fallbackTitleRef.current : canvasRef.current)?.focus({preventScroll:true});
-    });
+  // A refresh can hide the visit for longer than one animation frame.
+  // Remember only a DOM target owned by this keyed visit, never an action.
+  const directoryLibrary = useRef<HTMLButtonElement>(null);
+  const doorAction = useRef<HTMLDivElement>(null);
+  const pendingFocus = useRef<HTMLElement | null>(null);
+  const restoreVisitFocus = (target?: HTMLElement | null) => {
+    pendingFocus.current = target ?? (simpleView ? fallbackTitleRef.current : canvasRef.current);
   };
+  useEffect(() => {
+    const rememberRoom = () => {
+      const target = document.activeElement;
+      if (document.hidden && target instanceof HTMLElement && target.closest('dialog[data-campus-window="room"][open]')) {
+        pendingFocus.current = target;
+      }
+    };
+    document.addEventListener("visibilitychange", rememberRoom, true);
+    return () => document.removeEventListener("visibilitychange", rememberRoom, true);
+  }, []);
+  useEffect(() => {
+    const target = pendingFocus.current;
+    if (!target || checkingService || document.hidden) return;
+    pendingFocus.current = null;
+    if (!target.isConnected || (document.querySelector("dialog[open]") && !target.closest("dialog[open]"))) return;
+    target.focus({preventScroll:true});
+  }, [checkingService, activity, library, service, destination, talkingTo, todayBusy, todayManual, todayNotice]);
   const stopTodayGuide = () => {
     cancelTodayWalk();
     apiRef.current?.guide(null);
@@ -1025,8 +1052,9 @@ function CampusVisit({ exitHref = "/", directorEnabled=false, visit: account }: 
         {!hidden.includes("study-hall") && status === "ready" && <button type="button" className="rounded-full bg-teal-800 px-3 py-2 text-xs font-black text-white" onClick={() => openStop(studyStop)}>قاعة المذاكرة</button>}
       </div>
        {activity && door?.access!=="enter" ?
-        <section role="dialog" aria-modal="true" aria-label="دخول القاعة" className="absolute inset-0 z-[100] grid place-items-center bg-black/70 p-5">
-          <div className="max-h-[85dvh] w-full max-w-md space-y-4 overflow-auto rounded-2xl bg-white p-6 text-slate-900">
+        <dialog ref={mountDoor} aria-label="دخول القاعة" dir="rtl" onCancel={event => { event.preventDefault(); leaveHall(); }}
+          className="m-auto w-[min(calc(100vw-2.5rem),28rem)] max-h-[85dvh] rounded-2xl bg-transparent backdrop:bg-black/70">
+          <div className="space-y-4 rounded-2xl bg-white p-6 text-slate-900">
             <button className="p-3" onClick={leaveHall}>عودة للمقر ×</button>
             {door?.access==="door" ? <><p>{door.message}</p>
               {(activity==="lecture-hall" || activity==="meetings") && data &&
@@ -1040,15 +1068,24 @@ function CampusVisit({ exitHref = "/", directorEnabled=false, visit: account }: 
                 apiRef.current?.wing(alternate.id);
                 setActivity(alternate.id);
               }}>{alternate.label}</button> : activity==="research-centre" ? <button className="p-3" onClick={()=>{leaveHall();openLibrary("research")}}>تصفّح الأبحاث المنشورة</button> :
-              <InRoomAction className="block rounded-xl bg-teal-800 p-3 text-center text-white" href={door.href} label={door.label}/>}</> :
+              <div ref={doorAction}>
+                <InRoomAction className="block rounded-xl bg-teal-800 p-3 text-center text-white" href={door.href} label={door.label}
+                  onReturn={() => {
+                    const link = doorAction.current?.querySelector("a");
+                    requestAnimationFrame(() => link?.focus({preventScroll:true}));
+                  }}/>
+              </div>}</> :
               !data ? <button onClick={retry}>تحديث بيانات الحساب</button> :
               <><p>اختر البرنامج لدخول القاعة</p>{data.programs.filter(p=>campusDoor(activity,data,p).access!=="hidden").map(p=>
                 <button key={p.id} className="block w-full rounded-xl bg-teal-800 p-3 text-white" onClick={()=>{pickDoorProgram(p.id);selectProgram(p.id)}}>{campusProgramLabel(p)}</button>)}</>}
           </div>
-        </section> : activity==="study-hall" ? <StudyRoom today={localTasks(activity,chosen?.id)} close={()=>{leaveHall();retry()}} programId={chosen?.study ? chosen.id : undefined} onActivitySaved={()=>{refreshToday();retryAfterService();}}/> : activity && <Hall today={localTasks(activity,chosen?.id)} office={live} initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={hallData} openService={setService} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} onActivitySaved={()=>{refreshToday();retryAfterService();}} />}
+        </dialog> : activity==="study-hall" ? <StudyRoom today={localTasks(activity,chosen?.id)} close={()=>{leaveHall();retry()}} programId={chosen?.study ? chosen.id : undefined} onActivitySaved={()=>{refreshToday();retryAfterService();}}/> : activity && <Hall today={localTasks(activity,chosen?.id)} office={live} initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={hallData} openService={setService} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} onActivitySaved={()=>{refreshToday();retryAfterService();}} />}
       {library && <CampusLibrary start={library} close={() => {
         setLibrary(null);
-        if (!talkingTo) apiRef.current?.setPaused(false);
+        if (!talkingTo) {
+          apiRef.current?.setPaused(false);
+          restoreVisitFocus(directoryLibrary.current);
+        }
       }} />}
       {service && <CampusService service={service} close={() => { setService(null); if(talkingTo) retryAfterService(); else retry(); if(!talkingTo && !activity && !library){apiRef.current?.setPaused(false);restoreVisitFocus();} }} />}
       {/* Site announcements belong to the platform shell, not to a
@@ -1350,28 +1387,36 @@ function CampusVisit({ exitHref = "/", directorEnabled=false, visit: account }: 
       {simpleView && !talkingTo && (
         <section className="absolute inset-0 z-40 overflow-y-auto bg-[#0c1424] p-4 pt-5">
           <div className="mx-auto max-w-xl">
-            {todayBadge && <div className="mb-3 flex justify-center">{todayBadge}</div>}
-            <a href={exitHref} className="mb-3 inline-block rounded-full bg-white/10 px-4 py-2">خروج</a>
-            <span aria-hidden="true" className="mb-2 block h-12 w-12 bg-contain bg-center bg-no-repeat" style={{ backgroundImage: "url(/aact-logo.png)" }} />
+            {/* Async reads must not insert rows between pointer down and click.
+                Keep the badge alongside the existing exit/logo column. */}
+            <div className="mb-2 flex min-h-32 items-start gap-2">
+              <div className="shrink-0">
+                <a href={exitHref} className="mb-3 inline-block rounded-full bg-white/10 px-4 py-2">خروج</a>
+                <span aria-hidden="true" className="block h-12 w-12 bg-contain bg-center bg-no-repeat" style={{ backgroundImage: "url(/aact-logo.png)" }} />
+              </div>
+              <div className="flex min-w-0 flex-1 justify-center">{todayBadge}</div>
+            </div>
             <h2 ref={fallbackTitleRef} tabIndex={-1} className="mb-1 text-lg font-black">{status === "simple" ? "دليل مكاتب الأكاديمية" : "تعذّر تشغيل العرض ثلاثي الأبعاد على هذا الجهاز"}</h2>
             <p className="mb-4 text-sm text-white/70">
               يمكنك استخدام الخدمات والحوار من دليل المكاتب.
               {status === "simple" ? "هذا العرض لا يحمّل الرسوميات الثلاثية. يمكنك تشغيل التجوّل إذا أردت." : "إذا عاد دعم الرسوميات، يمكنك إعادة تشغيل التجوّل الثلاثي الأبعاد."}
             </p>
-            {data?.name && (
-              <button type="button" className="mb-3 block w-full rounded-xl bg-teal-800 px-4 py-3 font-bold text-white"
-                onClick={() => window.dispatchEvent(new Event("campus-office"))}>
-                المكتب المباشر
-              </button>
-            )}
-            <button type="button" className="mb-3 rounded-xl bg-teal-800 px-5 py-3 font-bold" onClick={openMap}>خريطة المقر والقاعات</button>
+            <div className="mb-3 grid grid-cols-2 gap-2">
+              <button type="button" className="rounded-xl bg-teal-800 px-3 py-3 font-bold" onClick={openMap}>خريطة المقر والقاعات</button>
+              {data?.name && (
+                <button type="button" className="rounded-xl bg-teal-800 px-3 py-3 font-bold text-white"
+                  onClick={() => window.dispatchEvent(new Event("campus-office"))}>
+                  المكتب المباشر
+                </button>
+              )}
+            </div>
             <button type="button" onClick={retryScene} className="mb-4 rounded-full bg-teal-800 px-4 py-2 font-bold">{status === "simple" ? "تشغيل التجوّل الثلاثي الأبعاد" : "إعادة تشغيل التجوّل"}</button>
             <button type="button" className="mb-4 block w-full rounded-xl border border-[#e8cd96]/60 bg-[#1a2c47] px-4 py-3 text-right font-bold text-amber-100"
               onClick={() => setDirectorPanelOpen(true)}>
               <b>مكتب الدكتور محمد — مدير الأكاديمية (الطابق الأول)</b>
               <span className="block text-xs font-normal text-sky-100">وصول عبر الدليل الخفيف (بلا عرض ثلاثي الأبعاد) — التحقق من الأهلية والموعد عبر الخدمة الرسمية</span>
             </button>
-            <button type="button" className="mb-4 block w-full rounded-xl bg-[#eed29a] px-4 py-3 font-bold text-slate-900" onClick={() => openLibrary("research")}>المكتبة العامة · الأبحاث والكتب وشروح الوحدات</button>
+            <button ref={directoryLibrary} type="button" className="mb-4 block w-full rounded-xl bg-[#eed29a] px-4 py-3 font-bold text-slate-900" onClick={() => openLibrary("research")}>المكتبة العامة · الأبحاث والكتب وشروح الوحدات</button>
             {!hidden.includes("study-hall") && <button type="button" className="mb-4 block w-full rounded-xl bg-teal-800 px-4 py-3 font-bold text-white" onClick={() => openStop(studyStop)}>قاعة المذاكرة · من يذاكر الآن</button>}
             {[...CAMPUS_ROOMS, {id:"faculty", name:"الطابق الأول", tagline:"المشرفون والمحاضرون والامتحانات والبحوث"}].map((r) => (
               <div key={r.id} className="mb-3 rounded-2xl border border-white/12 bg-white/5 p-3">
