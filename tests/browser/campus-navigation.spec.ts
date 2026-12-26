@@ -261,6 +261,15 @@ test('WebGL | first view, lift, context recovery and movement preserve the scene
     const el=node as HTMLCanvasElement,ratio=Number(el.dataset.pixelRatio)
     return Math.abs(el.width-el.clientWidth*ratio)<=2 && Math.abs(el.height-el.clientHeight*ratio)<=2 && Number(el.dataset.drawCalls)>0
   })).toBe(true)
-  await page.screenshot({path:info.outputPath('restored-context.png')})
   console.log(info.project.name,'software WebGL context lost/restored, position retained, movement and resize verified')
+  // A software-rendered Chromium compositor can starve screenshot capture
+  // even after every functional assertion above has succeeded. Keep the
+  // optional image if available and report a capture timeout explicitly;
+  // never suppress a navigation, context, movement, or buffer assertion.
+  try {
+    await canvas.screenshot({path:info.outputPath('restored-context.png'),timeout:30000,animations:'disabled'})
+  } catch(error) {
+    if(!(error instanceof Error) || error.name!=='TimeoutError') throw error
+    console.log(info.project.name,'optional restored-context image not captured: compositor timeout')
+  }
 })
