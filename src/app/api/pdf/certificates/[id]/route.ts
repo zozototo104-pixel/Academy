@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
+import { hasAgencyApplication, readAgencyCertificateOwner } from '@/lib/agency-certificate-owner'
 import { certificateSnapshotCurrent } from '@/lib/certificate-read-snapshot'
 import { resolveCertificateProgramBinding } from '@/lib/certificate-program-binding'
 import { pdfDate, pdfResponse, pdfSafeText, renderOfficialPdf } from '@/lib/pdf/official'
@@ -44,7 +45,14 @@ export async function GET(_req: NextRequest, context: RouteContext) {
     // missing id/email: undefined === undefined would expose private PDFs.
     const binding=certificate.type==='PROGRAM_COMPLETION'
       ?await resolveCertificateProgramBinding(certificate,{allowSerialFallback:false}):null
-    const canView=Boolean(user?.role==='ADMIN')||(binding
+    const isAgency=certificate.type==='AGENCY'
+    const linkedAgency=hasAgencyApplication(certificate)
+    const agency=linkedAgency?await readAgencyCertificateOwner(certificate):null
+    const canView=Boolean(user?.role==='ADMIN')||(linkedAgency
+      ? Boolean(agency&&(publicByQrToken||user&&agency.userId===user.id))
+      : isAgency
+      ? publicByQrToken||Boolean(user&&certificate.userId===user.id)
+      : binding
       ? binding.ok&&(publicByQrToken||Boolean(user&&binding.userId===user.id))
       : publicByQrToken||Boolean(user&&(certificate.userId===user.id||
         certificate.admission?.userId===user.id||
@@ -55,10 +63,15 @@ export async function GET(_req: NextRequest, context: RouteContext) {
     const changed=()=>NextResponse.json({error:'تغيرت حالة الشهادة. أعد التحقق.'},{status:503,headers:{'Cache-Control':'no-store'}})
     const stillPermitted=async()=>{
       const currentUser=await getCurrentUser()
-      return (publicByQrToken||currentUser?.id===user?.id&&currentUser?.role===user?.role)&&await certificateSnapshotCurrent(certificate,binding)
+      if(!(publicByQrToken||currentUser?.id===user?.id&&currentUser?.role===user?.role)||!await certificateSnapshotCurrent(certificate,binding))return false
+      if(!linkedAgency)return true
+      // Recheck the authoritative agency relationship, not unrelated cert links.
+      return JSON.stringify(agency)===JSON.stringify(await readAgencyCertificateOwner(certificate))
     }
     // A programme award never inherits another agency's contact or territory.
-    const agent=certificate.type==='PROGRAM_COMPLETION'?null:certificate.agent
+    const agent=certificate.type==='PROGRAM_COMPLETION'?null:linkedAgency?agency:certificate.agent
+    const admission=isAgency?null:certificate.admission
+    const enrollment=isAgency?null:certificate.enrollment
 
     if (certificate.stampedFileKey) {
       const stamped = await readLegacyCertificateStoredFile(certificate.stampedFileKey, 'application/pdf', 30 * 1024 * 1024)
@@ -106,10 +119,10 @@ export async function GET(_req: NextRequest, context: RouteContext) {
             qrToken: certificate.qrToken,
             stampLayout: activeTemplate.layoutJson as any,
             values: {
-              holderName: certificate.holderName || certificate.admission?.fullName,
+              holderName: certificate.holderName || admission?.fullName,
               holderNameEn: certificate.holderNameEn,
-              program: certificate.program || certificate.enrollment?.program?.titleAr || certificate.admission?.program,
-              programEn: certificate.programEn || certificate.enrollment?.program?.titleEn || certificate.admission?.programRef?.titleEn,
+              program: certificate.program || enrollment?.program?.titleAr || admission?.program,
+              programEn: certificate.programEn || enrollment?.program?.titleEn || admission?.programRef?.titleEn,
               grade: certificate.grade,
               gradeEn: certificate.gradeEn,
               issuedAt: certificate.issuedAt,
@@ -124,8 +137,8 @@ export async function GET(_req: NextRequest, context: RouteContext) {
       console.error('certificate template PDF stamping failed; falling back to official PDF:', templateError)
     }
 
-    const holder = pdfSafeText(certificate.holderNameEn || certificate.holderName || certificate.admission?.fullName || agent?.repName || agent?.orgName, 'Certificate Holder')
-    const program = pdfSafeText(certificate.programEn || certificate.enrollment?.program?.titleEn || certificate.admission?.programRef?.titleEn || certificate.program || certificate.admission?.programRef?.titleAr || certificate.admission?.program || agent?.orgName, 'AACT Program')
+    const holder = pdfSafeText(certificate.holderNameEn || certificate.holderName || admission?.fullName || agent?.repName || agent?.orgName, 'Certificate Holder')
+    const program = pdfSafeText(certificate.programEn || enrollment?.program?.titleEn || admission?.programRef?.titleEn || certificate.program || admission?.programRef?.titleAr || admission?.program || agent?.orgName, 'AACT Program')
     const grade = pdfSafeText(certificate.gradeEn || certificate.grade, '—')
     const englishFallback = certificate.type === 'PROGRAM_COMPLETION'
     const verificationUrl = certificateVerificationUrl(certificate)
@@ -153,7 +166,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
           title: englishFallback ? 'Holder Details' : 'بيانات المستفيد / Holder Details',
           rows: [
             { label: englishFallback ? 'Name' : 'الاسم', value: holder, dir: englishFallback ? 'ltr' : undefined },
-            { label: englishFallback ? 'Country' : 'الدولة', value: certificate.country || certificate.admission?.country || agent?.country || '—', dir: englishFallback ? 'ltr' : undefined },
+            { label: englishFallback ? 'Country' : 'الدولة', value: certificate.country || admission?.country || agent?.country || '—', dir: englishFallback ? 'ltr' : undefined },
             { label: englishFallback ? 'Program' : 'البرنامج / الاعتماد', value: program, dir: englishFallback ? 'ltr' : undefined },
             { label: englishFallback ? 'Grade' : 'التقدير / النتيجة', value: grade, dir: englishFallback ? 'ltr' : undefined },
           ],
@@ -163,7 +176,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
           rows: [
             { label: 'رابط التحقق', value: verificationUrl, dir: 'ltr' },
             { label: 'JSON-LD / W3C VC', value: credentialUrl, dir: 'ltr' },
-            { label: 'مرجع الطلب', value: certificate.admission?.reference || agent?.territory || '—', dir: 'ltr' },
+            { label: 'مرجع الطلب', value: admission?.reference || agent?.territory || '—', dir: 'ltr' },
           ],
           lines: ['تؤكد الأكاديمية أن هذه الوثيقة صادرة إلكترونياً من منصة AACT ويمكن التحقق منها عبر رمز التحقق أعلاه.'],
         },

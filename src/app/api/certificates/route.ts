@@ -16,15 +16,22 @@ export async function GET() {
     const readCertificates=(admissions:typeof ownAdmissions)=>db.certificate.findMany({
       where: {
         valid: true, revokedAt: null,
-        AND: [
-          {OR:[{userId:null},{userId:user.id}]},
-          {OR:[{admissionId:null},{admissionId:{in:admissions.map(a=>a.id)}}]},
-          {OR:[{enrollmentId:null},{enrollment:{is:{userId:user.id}}}]},
-        ],
         OR: [
-          { userId: user.id },
-          { userId:null,enrollment:{is:{userId:user.id,status:'COMPLETED'}} },
-          { admissionId: { in: admissions.map((a) => a.id) } },
+          {type:'AGENCY',agentId:{not:null},agent:{is:{kind:'AGENCY',userId:user.id}}},
+          {type:'AGENCY',agentId:null,userId:user.id},
+          {
+            AND:[
+              {type:{not:'AGENCY'}},
+              {OR:[{userId:null},{userId:user.id}]},
+              {OR:[{admissionId:null},{admissionId:{in:admissions.map(a=>a.id)}}]},
+              {OR:[{enrollmentId:null},{enrollment:{is:{userId:user.id}}}]},
+            ],
+            OR:[
+              {userId:user.id},
+              {userId:null,enrollment:{is:{userId:user.id,status:'COMPLETED'}}},
+              {admissionId:{in:admissions.map(a=>a.id)}},
+            ],
+          },
         ],
       },
       orderBy:[{issuedAt:'desc'},{id:'desc'}],
@@ -34,7 +41,9 @@ export async function GET() {
     const visibleCertificates: any[] = []
     for (const cert of certificates) {
       const eligibility = await evaluateCertificateRecordEligibility(cert)
-      if (eligibility.ok) visibleCertificates.push({ ...cert, eligibility })
+      if (eligibility.ok) visibleCertificates.push(cert.type==='AGENCY'
+        ? {...cert,userId:user.id,admissionId:null,enrollmentId:null,eligibility}
+        : {...cert,eligibility})
       else if(cert.type==='PROGRAM_COMPLETION')pendingReview.push(cert.program+' · '+(eligibility.error||'يرجى مراجعة مكتب الشهادات للتحقق من الاستحقاق.'))
     }
     const freshAdmissions=await readAdmissions()

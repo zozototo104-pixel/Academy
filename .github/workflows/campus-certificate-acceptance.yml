@@ -67,3 +67,12 @@ jobs:
           grep -Eq '^[[:space:]]*9 pass[[:space:]]*$' "$RUNNER_TEMP/certificate-access-race.txt"
           grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/certificate-access-race.txt"
           if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/certificate-access-race.txt"; then exit 1; fi
+
+      - name: Require eleven isolated agency certificate ownership cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --isolate --timeout 60000 tests/certificates/agency-certificate-owner.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/agency-certificate-owner.txt"
+          grep -Eq '^[[:space:]]*11 pass[[:space:]]*$' "$RUNNER_TEMP/agency-certificate-owner.txt"
+          grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/agency-certificate-owner.txt"
+          if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/agency-certificate-owner.txt"; then exit 1; fi

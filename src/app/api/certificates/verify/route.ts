@@ -7,6 +7,7 @@ import { enforceDatabaseApiRateLimit } from '@/lib/rate-limit'
 import { certificateCredentialUrl, certificateVerificationUrl } from '@/lib/w3c/certificate-credential'
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
 import { resolveCertificateProgramBinding, type CertificateProgramBinding } from '@/lib/certificate-program-binding'
+import { hasAgencyApplication, readAgencyCertificateOwner } from '@/lib/agency-certificate-owner'
 import { captureCertificateBinding, certificateSnapshotCurrent } from '@/lib/certificate-read-snapshot'
 import { researcherCertificateState } from '@/lib/academic-research'
 
@@ -293,7 +294,13 @@ async function certificateOwnerMatches(cert: { type?:string|null;legacy?:boolean
   if (!normalizedEmail || normalizedLast4.length !== 4) return false
   if(cert.type==='PROGRAM_COMPLETION'&&!(await resolveCertificateProgramBinding(cert,{allowSerialFallback:false})).ok)return false
   // Agency contact details do not authenticate a programme certificate.
-  const contacts = await resolveCertificateOwnerContact(cert.type==='PROGRAM_COMPLETION'?{...cert,agentId:null}:cert)
+  const contacts = hasAgencyApplication(cert)
+    ? await readAgencyCertificateOwner(cert).then(agent=>agent?[agent, ...(agent.user?[agent.user]:[])]:[])
+    : cert.type==='AGENCY'
+      // Historical agency award without an application: only an explicit
+      // direct owner is evidence, not an unrelated academic admission.
+      ? cert.userId?await db.user.findUnique({where:{id:cert.userId},select:{email:true,phone:true}}).then(user=>user?[user]:[]):[]
+      : await resolveCertificateOwnerContact(cert.type==='PROGRAM_COMPLETION'?{...cert,agentId:null}:cert)
   const linkedEmails = new Set(contacts.map((contact) => normalizeEmail(contact.email)).filter(Boolean))
   const linkedPhoneLast4 = new Set(contacts.map((contact) => phoneLast4(contact.phone)).filter((value) => value.length === 4))
   return linkedEmails.has(normalizedEmail) && linkedPhoneLast4.has(normalizedLast4)
@@ -315,7 +322,7 @@ async function buildVerifyPayload(cert: any, verificationMode: 'QR_TOKEN' | 'SER
   const isRevoked = researcherState ? researcherState === 'REVOKED' : !cert.valid || !!revokedAt
   const isExpired = researcherState === 'EXPIRED'
   const effectiveValid = !isRevoked && !isExpired && eligibility.ok
-  const binding=includeDetails&&effectiveValid?await resolveCertificateProgramBinding(cert):null
+  const binding=includeDetails&&effectiveValid&&cert.type!=='AGENCY'?await resolveCertificateProgramBinding(cert):null
   const academicProfile=binding?await buildCertificateAcademicProfile(binding):null
   const academicRecord=binding?await buildCertificateAcademicRecord(binding):null
   return {
