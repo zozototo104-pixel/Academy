@@ -69,9 +69,16 @@ jobs:
             sleep 2
           done
           curl -fsS "$NEXT_PUBLIC_APP_URL/api/deploy-info" >/dev/null
-          bunx playwright test --config=playwright.campus-windows.config.ts --project="$BROWSER-phone" --project="$BROWSER-laptop" --repeat-each=3 --retries=0 --reporter=list 2>&1 | tee campus-windows-evidence/browser.log
-          grep -Eq '^[[:space:]]*36 passed([[:space:]]|$)' campus-windows-evidence/browser.log
-          if grep -Eq '[1-9][0-9]* (skipped|failed|flaky|did not run|interrupted)' campus-windows-evidence/browser.log; then exit 1; fi
+          # The browser journeys are independent users, not a load test. Each
+          # repetition has its own evidence; wait out the real 60s IP window
+          # between batches without clearing its database or altering limits.
+          for batch in 1 2 3; do
+            if [[ "$batch" != 1 ]]; then sleep 65; fi
+            bunx playwright test --config=playwright.campus-windows.config.ts --project="$BROWSER-phone" --project="$BROWSER-laptop" --repeat-each=1 --retries=0 --reporter=list --output="test-results/campus-windows/batch-$batch" 2>&1 | tee "campus-windows-evidence/browser-$batch.log"
+            grep -Eq '^[[:space:]]*12 passed([[:space:]]|$)' "campus-windows-evidence/browser-$batch.log"
+            if grep -Eq '[1-9][0-9]* (skipped|failed|flaky|did not run|interrupted)' "campus-windows-evidence/browser-$batch.log"; then exit 1; fi
+          done
+          echo '36 passed across three independently paced batches'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

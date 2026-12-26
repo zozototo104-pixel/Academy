@@ -12,7 +12,16 @@ const pending = 'إثبات الدفع قيد مراجعة الإدارة'
 const service = 'dialog[data-campus-window="service"]'
 const press = (el: Locator) => test.info().project.use.hasTouch ? el.tap() : el.click()
 const api = (path: string) => (res: Response) => new URL(res.url()).pathname === path
-const snap = (page: Page, name: string) => page.screenshot({ path: test.info().outputPath(name + '.png') })
+// Keep business acceptance inside the original 30s budget. Diagnostic step
+// screenshots are optional: Chromium hit the test deadline in late checks
+// and in a screenshot after real API transitions. Failure screenshots remain enabled.
+const snap = async (page: Page, name: string) => {
+  console.log('finance-stage', JSON.stringify({ name, project: test.info().project.name, at: Date.now() }))
+  if (process.env.FINANCE_INSIDE_CAPTURE_STEPS === '1') await page.screenshot({ path: test.info().outputPath(name + '.png') })
+}
+// Valid, synthetic PNG receipt. It exercises the same native multipart upload,
+// signature, byte-for-byte storage and checksum assertions without a GPU capture.
+const syntheticReceipt = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAaklEQVR4nGP8//8/Ay0BE01NZ2BgYIFQ4v4pVDf65cY5DPTzAbKdlAPk8KC5D0YtGLWAcsCCVZS8jI01Gw2QD6iVpRmGQyQP+lREMLZGU9EIsIDkVERq9IymIoIAxQe0aN/R3AeMQ751DQDHvRy3Xzv88wAAAABJRU5ErkJggg==', 'base64')
 
 test.beforeAll(async ({ baseURL }) => {
   expect([baseURL, process.env.NEXT_PUBLIC_APP_URL, process.env.DATABASE_URL, process.env.DIRECT_URL])
@@ -110,8 +119,11 @@ for (const mode of ['acknowledged', 'lost-response', 'close-before-ack'] as cons
     page.on('response', res => {
       const url = new URL(res.url())
       if (api('/api/payments/proofs')(res)) posts.push(res.status())
-      if (['/api/campus/context', '/api/payments', '/api/payments/proofs', '/campus/counter/payments'].includes(url.pathname))
-        trace.push([res.request().method(), url.pathname + url.search, res.status()].join(' '))
+      if (['/api/campus/context', '/api/payments', '/api/payments/proofs', '/campus/counter/payments'].includes(url.pathname)) {
+        const entry = [res.request().method(), url.pathname + url.search, res.status()].join(' ')
+        trace.push(entry)
+        console.log('finance-http', JSON.stringify({ at: Date.now(), entry }))
+      }
     })
     await first.login(page)
     const initial = page.waitForResponse(api('/api/campus/context'))
@@ -143,7 +155,7 @@ for (const mode of ['acknowledged', 'lost-response', 'close-before-ack'] as cons
     await expect(card(other.row.invoiceNo)).toHaveCount(0)
     await bill.scrollIntoViewIfNeeded()
     await snap(page, '01-office')
-    const file = { name: tag + '-receipt.png', mimeType: 'image/png', buffer: await bill.screenshot() }
+    const file = { name: tag + '-receipt.png', mimeType: 'image/png', buffer: syntheticReceipt }
     const link = bill.getByRole('link', { name: 'مراجعة الفاتورة' })
     const modal = page.locator(service)
     const frame = modal.frameLocator('iframe')

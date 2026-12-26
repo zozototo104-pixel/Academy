@@ -44,4 +44,4 @@ for i in {1..30}; do
 done
 kill -0 "$server"
 curl --noproxy '*' -fsS "$origin/campus" >/dev/null
-"${clean[@]}" CAMPUS_CHROMIUM_PATH="${CAMPUS_CHROMIUM_PATH:-}" playwright test --config=playwright.finance-inside.config.ts "$@"
+"${clean[@]}" CAMPUS_CHROMIUM_PATH="${CAMPUS_CHROMIUM_PATH:-}" FINANCE_INSIDE_CAPTURE_STEPS="${FINANCE_INSIDE_CAPTURE_STEPS:-0}" playwright test --config=playwright.finance-inside.config.ts "$@"
