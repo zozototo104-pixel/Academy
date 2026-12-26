@@ -203,16 +203,47 @@ test('WebGL | first view, lift, context recovery and movement preserve the scene
     const joystick=page.getByRole('application',{name:'عصا تحكم المشي'})
     const box=await joystick.boundingBox()
     expect(box).not.toBeNull()
-    const x=box!.x+box!.width/2,y=box!.y+box!.height/2
+    // The previous run detected no movement. Distinguish hit testing,
+    // pointer dispatch, joystick UI and avatar motion rather than masking it
+    // with keyboard input. Start off-centre in the direction that retraces
+    // the earlier ArrowUp walk, with the same explicit touch contact ID.
+    const x=box!.x+box!.width/2,y=box!.y+box!.height*.72
+    const geometry=await joystick.evaluate((el,{x,y})=>{
+      const target=document.elementFromPoint(x,y)
+      const knob=el.lastElementChild as HTMLElement
+      const events:string[]=[]
+      el.setAttribute('data-touch-test','')
+      for(const type of ['pointerdown','pointermove','pointerup','pointercancel','gotpointercapture']){
+        el.addEventListener(type,event=>{
+          const p=event as PointerEvent
+          events.push(`${type}:${p.pointerType}:${p.pointerId}`)
+          el.setAttribute('data-touch-test',events.slice(-12).join(','))
+        },{capture:true})
+      }
+      return {hit:!!target&&el.contains(target),target:target?.tagName,scale:window.visualViewport?.scale??1,
+        touchAction:getComputedStyle(el).touchAction,neutral:knob.style.transform}
+    },{x,y})
+    console.log(info.project.name,'touch geometry',geometry,box)
+    expect(geometry.hit,'the touch point must hit the joystick, not an overlay').toBe(true)
+    expect(geometry.touchAction).toBe('none')
     const cdp=await page.context().newCDPSession(page)
+    const point={x,y,id:1,radiusX:1,radiusY:1,force:1}
+    const knob=joystick.locator(':scope > div').last()
     try{
-      await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]})
-      await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:y+box!.height*.35}]})
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]})
+      await expect(joystick).toHaveAttribute('data-touch-test',/pointerdown:touch:/,{timeout:15000})
+      await expect.poll(()=>knob.evaluate(el=>(el as HTMLElement).style.transform)).not.toBe(geometry.neutral)
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{...point,y:y+box!.height*.08}]})
+      await expect(joystick).toHaveAttribute('data-touch-test',/pointermove:touch:/,{timeout:15000})
+      await expect(joystick).not.toHaveAttribute('data-touch-test',/pointercancel/)
       await expect(canvas).not.toHaveAttribute('data-position',restored!,{timeout:60000})
     }finally{
       await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
       await cdp.detach()
+      console.log(info.project.name,'touch evidence',await joystick.getAttribute('data-touch-test'),await knob.evaluate(el=>(el as HTMLElement).style.transform))
     }
+    await expect(joystick).toHaveAttribute('data-touch-test',/pointerup:touch:/)
+    await expect.poll(()=>knob.evaluate(el=>(el as HTMLElement).style.transform)).toBe(geometry.neutral)
   }else{
     await canvas.focus()
     await page.keyboard.down('ArrowDown')
