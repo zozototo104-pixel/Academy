@@ -952,3 +952,47 @@ createRoot(document.getElementById('root')!).render(<ApplyView />)`)
     }
   })
 }
+
+test('isolated flexible learning workspaces explain an active refund blocker without preventing human review',async({page})=>{
+  const dir=mkdtempSync(join(process.cwd(),'.student-refund-block-'))
+  const origin='http://student-refund-block.test'
+  let blocked=true
+  let writes=0
+  try {
+    const entry=join(dir,'fixture.tsx'),output=join(dir,'fixture.js')
+    writeFileSync(entry,`import {createRoot} from 'react-dom/client'
+import {StudentLearningCohorts} from '@/components/aact/StudentLearningCohorts'
+createRoot(document.getElementById('root')).render(<StudentLearningCohorts/>)`)
+    execFileSync('bun',['build',entry,'--target=browser','--format=esm','--define','process.env.NODE_ENV="production"','--outfile='+output])
+    const script=readFileSync(output,'utf8')
+    await page.route('**/*',async route=>{
+      const u=new URL(route.request().url())
+      if(u.origin!==origin)return route.abort()
+      if(u.pathname==='/')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>'})
+      if(u.pathname==='/app.js')return route.fulfill({contentType:'application/javascript',body:script})
+      if(u.pathname==='/api/my/learning-cohorts')return route.fulfill({json:{cohorts:[
+        {enrollmentId:'waiting:a',admissionId:'a',programId:'p',programTitle:'برنامج الانتظار',title:'قائمة الانتظار',status:'WAITING',waiting:true,scheduledStartAt:null,financiallyEligible:!blocked,refundBlocked:blocked,canSwitchToAiSelfStudy:!blocked},
+        {enrollmentId:'started',programId:'q',programTitle:'برنامج بدأ',title:'دفعة نشطة',status:'STARTED',scheduledStartAt:null,activatedAt:'2026-12-26T10:00:00Z',refundBlocked:false},
+      ]}})
+      if(u.pathname==='/api/my/learning-waiting-requests'&&route.request().method()==='GET')return route.fulfill({json:{requests:[]}})
+      if(route.request().method()!=='GET')writes++
+      return route.abort()
+    })
+    await page.setViewportSize({width:390,height:800})
+    await page.goto(origin)
+    await expect(page.getByText('يوجد طلب استرداد سارٍ لهذا البرنامج',{exact:false})).toBeVisible()
+    await expect(page.getByText('المتطلبات المالية غير مستوفاة حاليًا',{exact:true})).toHaveCount(0)
+    await expect(page.getByRole('button',{name:'التحويل مجاناً إلى الدراسة بالذكاء الاصطناعي'})).toHaveCount(0)
+    await expect(page.getByText('بداية الدراسة الفعلية:',{exact:false})).toBeVisible()
+    await page.getByRole('button',{name:'طلب تأجيل أو انتقال أو إلغاء'}).click()
+    await expect(page.getByText('ترسل الطلب للإدارة للمراجعة فقط.',{exact:false})).toBeVisible()
+    await expect(page.getByLabel('نوع الطلب')).toBeVisible()
+    blocked=false
+    await page.getByRole('button',{name:'تحديث',exact:true}).click()
+    await expect(page.getByText('يوجد طلب استرداد سارٍ لهذا البرنامج',{exact:false})).toHaveCount(0)
+    await expect(page.getByText('المتطلبات المالية مستوفاة',{exact:true})).toBeVisible()
+    await expect(page.getByRole('button',{name:'التحويل مجاناً إلى الدراسة بالذكاء الاصطناعي'})).toBeEnabled()
+    await expect(page.getByText('بداية الدراسة الفعلية:',{exact:false})).toBeVisible()
+    expect(writes).toBe(0)
+  }finally{rmSync(dir,{recursive:true,force:true})}
+})

@@ -39,3 +39,22 @@ test('renders approved study mode on the student card only when present', () => 
   const unapproved = renderToStaticMarkup(<StudentLearningCohortRow cohort={{ ...row, status: 'UNDER_REVIEW', teachingMode: null }} />)
   expect(unapproved).not.toContain('نمط الدراسة المعتمد')
 })
+
+test('an active refund explains the existing switch block without pretending tuition is missing or blocking human review',()=>{
+  const waiting={...row,admissionId:'qa',enrollmentId:'waiting:qa',waiting:true,status:'WAITING' as const,financiallyEligible:false,refundBlocked:true,canSwitchToAiSelfStudy:true}
+  const html=renderToStaticMarkup(<StudentLearningCohortRow cohort={waiting} onRequestSwitch={()=>{}}/>)
+  expect(html).toContain('يوجد طلب استرداد سارٍ لهذا البرنامج')
+  expect(html).not.toContain('المتطلبات المالية غير مستوفاة حاليًا')
+  expect(html).not.toContain('التحويل مجاناً إلى الدراسة بالذكاء الاصطناعي')
+  expect(html).toContain('طلب تأجيل أو انتقال أو إلغاء')
+  const resumed=renderToStaticMarkup(<StudentLearningCohortRow cohort={{...waiting,refundBlocked:false,financiallyEligible:true}} onRequestSwitch={()=>{}}/>)
+  expect(resumed).toContain('المتطلبات المالية مستوفاة')
+  expect(resumed).toContain('التحويل مجاناً إلى الدراسة بالذكاء الاصطناعي')
+  const switched=renderToStaticMarkup(<StudentLearningCohortRow cohort={{...waiting,waiting:false,status:'SWITCHED_ACTIVATION_PENDING',canResumeAiActivation:true,canSwitchToAiSelfStudy:false}} onResumeActivation={()=>{}}/>)
+  expect(switched).toContain('يوجد طلب استرداد سارٍ لهذا البرنامج')
+  expect(switched).not.toContain('يمكنك استكمال التفعيل مباشرة')
+  expect(switched).not.toContain('استكمال تفعيل الدراسة بالذكاء الاصطناعي')
+  const started=renderToStaticMarkup(<StudentLearningCohortRow cohort={{...row,status:'STARTED',activatedAt:'2026-03-09T15:30:00.000Z',refundBlocked:true}}/>)
+  expect(started).toContain('بداية الدراسة الفعلية')
+  expect(started).not.toContain('يوجد طلب استرداد سارٍ لهذا البرنامج')
+})
