@@ -69,7 +69,7 @@ async function invitation(page:Page,baseURL:string,light=false): Promise<Fixture
         joins++
         return route.fulfill({json:{meetingUrl:'https://example.invalid/zoom',zoomSdk:{meetingNumber:'test'}}})
       }
-      return route.fulfill({json:{level:'FULL',claimedInviteId:'mock-invite',joinOpen:!ended,effectiveStatus:ended?'ENDED':'ACTIVE',
+      return route.fulfill({json:{level:'FULL',viewerUserId:'mock-viewer',claimedInviteId:'mock-invite',joinOpen:!ended,effectiveStatus:ended?'ENDED':'ACTIVE',
         meeting:{title:'لقاء تجريبي',provider:'ZOOM',startsAt:new Date().toISOString(),
           endsAt:new Date(Date.now()+3600000).toISOString(),timezone:'Asia/Gaza'}}})
     }

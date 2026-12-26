@@ -325,6 +325,7 @@ describe('entry state & actions (fake db)', () => {
     const db = fakeDb(invite({ claimedByUserId: visitor.id }))
     const res = await meetingState(db as any, db.state.inv, visitor)
     expect(res.body.level).toBe('FULL')
+    expect((res.body as any).viewerUserId).toBe(visitor.id)
     const m = res.body.meeting as any
     expect(m.description).toBe('وصف')
     expect(m.agenda).toBe('جدول سري')

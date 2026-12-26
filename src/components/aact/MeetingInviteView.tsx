@@ -11,6 +11,13 @@ import {
   type MeetingZoomConfig,
 } from '@/lib/meeting-zoom-view'
 import { clearPendingMeetingInvite, peekPendingMeetingInvite, setPendingMeetingInvite } from '@/lib/pending-meeting-invite'
+import {
+  createMeetingRequestSequence,
+  decideMeetingViewerIdentity,
+  meetingIdentityChanged,
+  shouldClearMeetingEntryState,
+  type MeetingEntryRevalidation,
+} from '@/lib/meeting-session-guard'
 import { AcademyLogo } from '@/components/aact/Shell'
 import { Button } from '@/components/ui/button'
 import {
@@ -54,6 +61,7 @@ type InviteState = {
   problem?: string
   canOperateAi?: boolean
   claimedInviteId?: string
+  viewerUserId?: string | null
   myInvite?: { inviteeName: string }
   meeting?: MeetingInfo
   joinOpen: boolean
@@ -330,9 +338,16 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
     : `/api/meetings/claimed/${encodeURIComponent(inviteId || '')}`
   const roomUrl = `/api/meetings/${encodeURIComponent(segment)}/room`
   const storeUserName = useAppStore((s) => s.user?.name)
+  const storeUserId = useAppStore((s) => s.user?.id)
+  const previousUserIdRef = useRef<string | null | undefined>(undefined)
+  const loadSequenceRef = useRef(createMeetingRequestSequence())
+  const joinSequenceRef = useRef(createMeetingRequestSequence())
+  const identitySequenceRef = useRef(createMeetingRequestSequence())
+  const verifiedViewerIdRef = useRef<string | null | undefined>(undefined)
 
   const [data, setData] = useState<InviteState | null>(null)
   const [failed, setFailed] = useState(false)
+  const [detailsAuthorized, setDetailsAuthorized] = useState(false)
   const [busy, setBusy] = useState<'claim' | 'join' | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [revealedPasscode, setRevealedPasscode] = useState<string | null>(null)
@@ -375,6 +390,8 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
   const ended = data?.effectiveStatus === 'ENDED'
   const opensAtMs = data?.joinOpensAt ? new Date(data.joinOpensAt).getTime() : 0
   const joinOpenNow = !!data?.joinOpen || (opensAtMs > 0 && nowMs >= opensAtMs && !cancelled && !ended)
+  const endsAtMs = meeting?.endsAt ? new Date(meeting.endsAt).getTime() : 0
+  const joinWindowOpenNow = joinOpenNow && (!endsAtMs || nowMs < endsAtMs)
   const zoomSessionEligible = isMeetingZoomEligible(data, nowMs)
 
   useEffect(()=>{
@@ -481,34 +498,100 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
   const [regError, setRegError] = useState<string | null>(null)
   const autoClaimTried = useRef(false)
 
-  const clearIneligibleZoom = useCallback(() => {
+  const clearMeetingEntryState = useCallback((
+    outcome: MeetingEntryRevalidation,
+    options: { resetArrival?: boolean; preserveRoom?: boolean } = {},
+  ) => {
+    if (!shouldClearMeetingEntryState(outcome)) return
+    // Invalidate any join response still in flight so it cannot restore a
+    // link/passcode/Zoom config after this cleanup.
+    joinSequenceRef.current.invalidate()
     stopTranscript()
     markZoom(false)
     setShowZoomAudioHint(false)
     setZoomAudioConnected(false)
     setCampusExternalUrl(null)
+    setRevealedPasscode(null)
+    setJoinedExternal(false)
+    if (!options.preserveRoom) setInRoom(false)
+    if (options.resetArrival) {
+      setHeadingToCampus(false)
+      setSeated(false)
+    }
     void stopZoom()
+    // Remove entry secrets from React state even if SDK teardown is still
+    // unproven; zoomCleanupBlocked continues to bar a replacement client.
+    setZoomConfig(null)
   }, [stopTranscript, stopZoom])
 
+  const clearIdentityBoundState = useCallback(() => {
+    identitySequenceRef.current.invalidate()
+    clearMeetingEntryState('unverified', { resetArrival: true })
+    setDetailsAuthorized(false)
+    setAssistantAnswer(null)
+    setAssistantGreeting(null)
+    setAssistantError(null)
+    setQuestion('')
+    setNoteText('')
+    setActionError(null)
+    setAiDeviceMode(false)
+  }, [clearMeetingEntryState])
+
   const load = useCallback((signal?: AbortSignal): Promise<InviteState | undefined> => {
+    const request = loadSequenceRef.current.next()
+    const isCurrent = () => !signal?.aborted && loadSequenceRef.current.isCurrent(request)
     return fetch(basePath, { cache: 'no-store', signal }).then(async (res) => {
       const d = await res.json().catch(() => null)
-      if (signal?.aborted) return undefined
+      if (!isCurrent()) return undefined
       if (res.ok && d && typeof d.level === 'string') {
         const state = d as InviteState
+        const identity = decideMeetingViewerIdentity(
+          verifiedViewerIdRef.current,
+          state.level,
+          state.viewerUserId,
+        )
+        if (state.level === 'FULL' && !identity.detailsAuthorized) {
+          // A FULL payload without the server viewer identity is not
+          // authorized to render private details.
+          setDetailsAuthorized(false)
+          setFailed(true)
+          clearMeetingEntryState('unverified', { preserveRoom: true })
+          return undefined
+        }
+        if (identity.identityChanged) clearIdentityBoundState()
+        verifiedViewerIdRef.current = identity.verifiedViewerId
         setData(state)
         setFailed(false)
-        if (!isMeetingZoomEligible(state, Date.now())) clearIneligibleZoom()
+        setDetailsAuthorized(identity.detailsAuthorized)
+        if (!isMeetingZoomEligible(state, Date.now())) {
+          clearMeetingEntryState('ineligible', {
+            resetArrival: state.level !== 'FULL'
+              || state.effectiveStatus === 'CANCELLED'
+              || state.effectiveStatus === 'ENDED',
+          })
+        }
         return state
       }
-      setData({ level: 'NONE', joinOpen: false, joinOpensAt: '', effectiveStatus: '' })
-      clearIneligibleZoom()
+      // An invalid/error response is a failed verification, not proof that
+      // the old FULL details may keep rendering.
+      setDetailsAuthorized(false)
+      setFailed(true)
+      clearMeetingEntryState('unverified', { preserveRoom: true })
       return undefined
     }).catch(() => {
-      if (!signal?.aborted) setFailed(true)
+      if (!isCurrent()) return undefined
+      // Revalidation failed: hide every private FULL detail until a fresh
+      // server-authorized FULL response. PLATFORM media is governed by its
+      // own heartbeat, so a transient invite-load failure clears
+      // entry/Zoom state but does not cut the room before an explicit
+      // heartbeat rejection/window/account change; the room UI is hidden
+      // while details are unverified.
+      setDetailsAuthorized(false)
+      setFailed(true)
+      clearMeetingEntryState('unverified', { preserveRoom: true })
       return undefined
     })
-  }, [basePath, clearIneligibleZoom])
+  }, [basePath, clearMeetingEntryState, clearIdentityBoundState])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -527,9 +610,26 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
     }
   }, [data, load])
 
+  // Account switch/sign-out in another tab: local store identity is only an
+  // immediate signal. load() then binds any FULL details to the server
+  // viewer identity in its own response, even if this tab's store is stale.
+  // Old room/entry/detail state never carries across the switch.
+  useEffect(() => {
+    const previousUserId = previousUserIdRef.current
+    previousUserIdRef.current = storeUserId ?? null
+    if (previousUserId === undefined) return
+    if (!meetingIdentityChanged(previousUserId, storeUserId)) return
+    loadSequenceRef.current.invalidate()
+    clearIdentityBoundState()
+    setData(null)
+    setFailed(false)
+    void load()
+  }, [storeUserId, clearIdentityBoundState, load])
+
   const doNote = async () => {
     const text = noteText.trim()
     if (!text) return
+    const sessionRequest = identitySequenceRef.current.current()
     setNoteBusy(true)
     setActionError(null)
     try {
@@ -539,11 +639,12 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
         body: JSON.stringify({ action: 'note', text }),
       })
       const d = await res.json().catch(() => ({}))
+      if (!identitySequenceRef.current.isCurrent(sessionRequest)) return
       if (!res.ok) throw new Error(d?.error || 'تعذّر حفظ الملاحظة')
       setNoteText('')
       await load()
     } catch (e: any) {
-      setActionError(e?.message || 'تعذّر حفظ الملاحظة')
+      if (identitySequenceRef.current.isCurrent(sessionRequest)) setActionError(e?.message || 'تعذّر حفظ الملاحظة')
     } finally {
       setNoteBusy(false)
     }
@@ -552,6 +653,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
   const doAsk = async () => {
     const q = question.trim()
     if (!q) return
+    const sessionRequest = identitySequenceRef.current.current()
     setAskBusy(true)
     setAssistantError(null)
     try {
@@ -561,12 +663,13 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
         body: JSON.stringify({ action: 'ask', question: q }),
       })
       const d = await res.json().catch(() => ({}))
+      if (!identitySequenceRef.current.isCurrent(sessionRequest)) return
       if (!res.ok) throw new Error(d?.error || 'المساعد غير متاح الآن')
       if (d?.greeting) setAssistantGreeting(d.greeting)
       setAssistantAnswer(d?.answer || '')
       setQuestion('')
     } catch (e: any) {
-      setAssistantError(e?.message || 'المساعد غير متاح الآن')
+      if (identitySequenceRef.current.isCurrent(sessionRequest)) setAssistantError(e?.message || 'المساعد غير متاح الآن')
     } finally {
       setAskBusy(false)
     }
@@ -724,6 +827,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
 
   const doJoinExternal = async (sameTab = false) => {
     if (!joinLockRef.current.tryAcquire()) return
+    const joinRequest = joinSequenceRef.current.next()
     let navigating = false
     setBusy('join')
     setActionError(null)
@@ -744,6 +848,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
         body: JSON.stringify({ action: 'join' }),
       })
       const d = await res.json().catch(() => ({}))
+      if (!joinSequenceRef.current.isCurrent(joinRequest)) return
       if (!res.ok || !d?.meetingUrl) throw new Error(d?.error || 'تعذّر فتح رابط الاجتماع')
       // Zoom Meeting SDK is for human attendees. The dedicated AI station
       // instead joins via the installed Zoom client as a separate participant.
@@ -776,7 +881,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
       await load()
     } catch (e: any) {
       navigating = false
-      setActionError(e?.message || 'تعذّر فتح رابط الاجتماع')
+      if (joinSequenceRef.current.isCurrent(joinRequest)) setActionError(e?.message || 'تعذّر فتح رابط الاجتماع')
     } finally {
       setBusy(null)
       if (!navigating) joinLockRef.current.release()
@@ -785,6 +890,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
 
   const doJoinRoom = async () => {
     if (inRoom || !joinLockRef.current.tryAcquire()) return
+    const joinRequest = joinSequenceRef.current.next()
     setBusy('join')
     setActionError(null)
     try {
@@ -794,10 +900,11 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
         body: JSON.stringify({ action: 'join' }),
       })
       const d = await res.json().catch(() => ({}))
+      if (!joinSequenceRef.current.isCurrent(joinRequest)) return
       if (!res.ok || !d?.room) throw new Error(d?.error || 'تعذّر دخول الغرفة')
       setInRoom(true)
     } catch (e: any) {
-      setActionError(e?.message || 'تعذّر دخول الغرفة')
+      if (joinSequenceRef.current.isCurrent(joinRequest)) setActionError(e?.message || 'تعذّر دخول الغرفة')
     } finally {
       setBusy(null)
       joinLockRef.current.release()
@@ -839,16 +946,22 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, data?.level])
 
-  // Close active Zoom sessions, transcript capture, and presence heartbeat if the invite expires/ends/cancels.
+  // Close PLATFORM media, Zoom, transcript capture, and entry state when
+  // the invite expires/ends/cancels or the local join window reaches endsAt.
   useEffect(() => {
-    if (zoomSessionEligible) return
-    if (!zoomConfig && !joinedZoom && !campusExternalUrl && !showZoomAudioHint) return
+    const roomEligible = data?.level === 'FULL' && joinWindowOpenNow && !cancelled && !ended
+    if (inRoom && !roomEligible) {
+      clearMeetingEntryState('ineligible', { resetArrival: cancelled || ended || data?.level !== 'FULL' })
+      return
+    }
+    if (zoomSessionEligible && joinWindowOpenNow) return
+    if (!zoomConfig && !joinedZoom && !campusExternalUrl && !showZoomAudioHint && !revealedPasscode) return
     let active = true
     queueMicrotask(() => {
-      if (active) clearIneligibleZoom()
+      if (active) clearMeetingEntryState('ineligible', { resetArrival: cancelled || ended })
     })
     return () => { active = false }
-  }, [zoomSessionEligible, zoomConfig, joinedZoom, campusExternalUrl, showZoomAudioHint, clearIneligibleZoom])
+  }, [data?.level, inRoom, joinWindowOpenNow, cancelled, ended, zoomSessionEligible, zoomConfig, joinedZoom, campusExternalUrl, showZoomAudioHint, revealedPasscode, clearMeetingEntryState])
 
   if (inRoom) {
     return (
@@ -856,11 +969,11 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
         <div className="mb-3 flex items-center gap-2.5 px-1">
           <AcademyLogo className="h-9 w-9" />
           <div>
-            <div className="text-sm font-black text-[#0f2b46]">{data?.meeting?.title || 'اجتماع إداري'}</div>
+            <div className="text-sm font-black text-[#0f2b46]">{detailsAuthorized && !failed ? data?.meeting?.title || 'اجتماع إداري' : 'اجتماع إداري'}</div>
             <div className="text-[11px] font-semibold text-muted-foreground">أكاديمية AACT — قاعة الاجتماعات</div>
           </div>
         </div>
-        {data?.meeting?.aiAssistantEnabled && data?.meeting?.minutesEnabled && (
+        {detailsAuthorized && !failed && data?.meeting?.aiAssistantEnabled && data?.meeting?.minutesEnabled && (
           <div className="mb-3 rounded-xl bg-white p-3 text-xs font-semibold text-slate-700">
             <Button onClick={toggleTranscript} variant="outline" size="sm">
               {transcriptOn ? 'إيقاف تفريغ صوتي للمحضر' : 'تفعيل تفريغ صوتي للمحضر'}
@@ -869,24 +982,27 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
             {transcriptError && <p role="alert" className="mt-2 text-red-600">{transcriptError}</p>}
           </div>
         )}
-        {campus && <div className="mb-3">
+        {campus && detailsAuthorized && !failed && <div className="mb-3">
           <CampusMeetingArrival roomUrl={roomUrl} alreadySeated inVideo onSeated={() => {}} />
         </div>}
         <MeetingRoom
           token={segment}
-          displayName={data?.canOperateAi && aiDeviceMode ? 'المشرف الذكي — AACT' : storeUserName || undefined}
+          detailsHidden={!detailsAuthorized || failed}
+          displayName={detailsAuthorized && !failed
+            ? data?.canOperateAi && aiDeviceMode ? 'المشرف الذكي — AACT' : storeUserName || undefined
+            : undefined}
           onLeave={() => {
             stopTranscript()
             setInRoom(false)
             load()
           }}
         />
-        {data?.canOperateAi && aiDeviceMode && <MeetingAiVoiceControl basePath={basePath} provider="PLATFORM" />}
+        {detailsAuthorized && !failed && data?.canOperateAi && aiDeviceMode && <MeetingAiVoiceControl basePath={basePath} provider="PLATFORM" />}
       </div>
     )
   }
 
-  const activeCampusArrival = campus && headingToCampus && data?.level === 'FULL' && joinOpenNow && !cancelled && !ended
+  const activeCampusArrival = campus && headingToCampus && data?.level === 'FULL' && detailsAuthorized && joinWindowOpenNow && !cancelled && !ended && !failed
   const meetingEntryControls = meeting && <>
     {activeCampusArrival &&
       <CampusMeetingArrival roomUrl={isPlatform ? roomUrl : undefined} alreadySeated={seated}
@@ -968,8 +1084,11 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
           <div className="flex flex-col items-center gap-3 py-6 text-center">
             <ShieldAlert className="h-9 w-9 text-red-500" />
             <p className="text-sm font-bold leading-relaxed text-[#0f2b46]">
-              حدث خطأ أثناء التحقق من الدعوة — أعد تحميل الصفحة أو تواصل مع إدارة الأكاديمية.
+              تعذّرت إعادة التحقق من الدعوة؛ أُخفيت تفاصيل الاجتماع وأُغلق الدخول مؤقتًا حتى يصل تأكيد جديد من الخادم.
             </p>
+            <Button onClick={() => void load()} variant="outline" className="font-black">
+              إعادة التحقق
+            </Button>
           </div>
         ) : data?.level === 'NONE' || !meeting ? (
           <div className="flex flex-col items-center gap-3 py-6 text-center">
@@ -1018,7 +1137,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
               </div>
             </div>
 
-            {data?.level === 'FULL' && (
+            {data?.level === 'FULL' && detailsAuthorized && !failed && (
               <>
                 {meeting.description && (
                   <p className="whitespace-pre-wrap text-xs leading-relaxed text-slate-600">{meeting.description}</p>
@@ -1071,7 +1190,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
                         placeholder="اسأل المساعد عن جدول الأعمال…"
                         className="min-w-0 flex-1 rounded-xl border border-violet-200 bg-white px-3 py-2 text-xs font-semibold outline-none focus:border-violet-400"
                       />
-                      <Button onClick={doAsk} disabled={askBusy || !question.trim()} className="shrink-0 bg-violet-600 px-4 text-xs font-black text-white hover:bg-violet-700">
+                      <Button onClick={doAsk} disabled={failed || askBusy || !question.trim()} className="shrink-0 bg-violet-600 px-4 text-xs font-black text-white hover:bg-violet-700">
                         {askBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'اسأل المساعد'}
                       </Button>
                     </div>
@@ -1102,7 +1221,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
                       placeholder="اكتب ملاحظة أو قرارًا اتُّفق عليه…"
                       className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold outline-none focus:border-[#c9a227]"
                     />
-                    <Button onClick={doNote} disabled={noteBusy || !noteText.trim()} className="shrink-0 bg-[#0f2b46] px-4 text-xs font-black text-[#f5f0e1] hover:bg-[#12365c]">
+                    <Button onClick={doNote} disabled={failed || noteBusy || !noteText.trim()} className="shrink-0 bg-[#0f2b46] px-4 text-xs font-black text-[#f5f0e1] hover:bg-[#12365c]">
                       {noteBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'إضافة'}
                     </Button>
                   </div>
@@ -1110,7 +1229,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
               </>
             )}
 
-            {data?.canOperateAi && (
+            {data?.canOperateAi && detailsAuthorized && !failed && (
               <div className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-3">
                 <label className="flex cursor-pointer items-center gap-2 text-xs font-black text-violet-950">
                   <input type="checkbox" checked={aiDeviceMode} onChange={(e) => setAiDeviceMode(e.target.checked)} />
@@ -1122,7 +1241,7 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
                 </p>
               </div>
             )}
-            {data?.canOperateAi && aiDeviceMode && meeting.provider === 'ZOOM' && joinOpenNow && (
+            {data?.canOperateAi && detailsAuthorized && aiDeviceMode && meeting.provider === 'ZOOM' && joinWindowOpenNow && !failed && (
               <MeetingAiVoiceControl basePath={basePath} provider="ZOOM" />
             )}
 
@@ -1212,8 +1331,8 @@ export function MeetingInviteView({ token, inviteId, presentation = 'platform' }
                   {campus ? 'تأكيد الدعوة والذهاب إلى قاعة المقر' : 'تأكيد حضوري بهذا الحساب'}
                 </Button>
               </div>
-            ) : data?.level === 'FULL' ? (
-              joinOpenNow ? (
+            ) : data?.level === 'FULL' && detailsAuthorized ? (
+              joinWindowOpenNow && !failed ? (
                 <div className="space-y-3">
                   {!activeCampusArrival && meetingEntryControls}
                   {revealedPasscode && (

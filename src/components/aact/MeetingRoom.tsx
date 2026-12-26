@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { acquireMeetingMedia } from '@/lib/meeting-media'
 import { configureMeetingPeerTracks } from '@/lib/meeting-peer'
+import { isConfirmedMeetingRoomRejection } from '@/lib/meeting-session-guard'
 import {
   Loader2, Mic, MicOff, PhoneOff, ShieldAlert, Video, VideoOff, Wifi, WifiOff,
 } from 'lucide-react'
@@ -24,9 +25,12 @@ type RoomSignal = { id: string; from: string; to?: string | null; type: string; 
 function RemoteVideo({ stream }: { stream: MediaStream }) {
   const ref = useRef<HTMLVideoElement>(null)
   useEffect(() => {
-    if (ref.current && stream) {
-      ref.current.srcObject = stream
-      ref.current.play().catch(() => {})
+    const video = ref.current
+    if (!video || !stream) return
+    video.srcObject = stream
+    video.play().catch(() => {})
+    return () => {
+      if (video.srcObject === stream) video.srcObject = null
     }
   }, [stream])
   return <video ref={ref} autoPlay playsInline className="h-full w-full object-cover" />
@@ -35,10 +39,12 @@ function RemoteVideo({ stream }: { stream: MediaStream }) {
 export function MeetingRoom({
   token,
   displayName,
+  detailsHidden = false,
   onLeave,
 }: {
   token: string
   displayName?: string
+  detailsHidden?: boolean
   onLeave?: () => void
 }) {
   const [participants, setParticipants] = useState<PeerMeta[]>([])
@@ -88,6 +94,7 @@ export function MeetingRoom({
 
   const sendSignal = useCallback(
     async (type: string, payload: any, to?: string | null) => {
+      if (leftRef.current) return
       try {
         await roomPost({ action: 'signal', peerId: myPeerId.current, type, payload, toPeer: to || null })
       } catch { /* best-effort */ }
@@ -96,6 +103,7 @@ export function MeetingRoom({
   )
 
   const closePeer = useCallback((remotePeerId: string) => {
+    if (leftRef.current) return
     const pc = peersRef.current.get(remotePeerId)
     if (pc) {
       try { pc.close() } catch { /* best-effort */ }
@@ -118,6 +126,7 @@ export function MeetingRoom({
 
   const getOrCreatePeer = useCallback(
     async (remotePeerId: string, initiator: boolean): Promise<RTCPeerConnection> => {
+      if (leftRef.current) throw new Error('ROOM_CLOSED')
       let pc = peersRef.current.get(remotePeerId)
       if (pc) return pc
       pc = new RTCPeerConnection({ iceServers: iceServersRef.current })
@@ -126,14 +135,16 @@ export function MeetingRoom({
       configureMeetingPeerTracks(pc, streamRef.current, initiator)
 
       pc.onicecandidate = (e) => {
+        if (leftRef.current || peersRef.current.get(remotePeerId) !== pc) return
         if (e.candidate) sendSignal('ICE', e.candidate.toJSON(), remotePeerId)
       }
       pc.ontrack = (e) => {
+        if (leftRef.current || peersRef.current.get(remotePeerId) !== pc) return
         const stream = e.streams[0]
         if (stream) setRemoteStreams((prev) => ({ ...prev, [remotePeerId]: stream }))
       }
       pc.onconnectionstatechange = () => {
-        if (!pc) return
+        if (leftRef.current || peersRef.current.get(remotePeerId) !== pc) return
         setPeerStates((prev) => ({ ...prev, [remotePeerId]: pc!.connectionState }))
         if (['failed', 'closed'].includes(pc.connectionState)) closePeer(remotePeerId)
       }
@@ -141,9 +152,27 @@ export function MeetingRoom({
       if (initiator) {
         try {
           const offer = await pc.createOffer()
+          if (leftRef.current || peersRef.current.get(remotePeerId) !== pc) {
+            try { pc.close() } catch { /* best-effort */ }
+            if (peersRef.current.get(remotePeerId) === pc) peersRef.current.delete(remotePeerId)
+            throw new Error('ROOM_CLOSED')
+          }
           await pc.setLocalDescription(offer)
+          if (leftRef.current || peersRef.current.get(remotePeerId) !== pc) {
+            try { pc.close() } catch { /* best-effort */ }
+            if (peersRef.current.get(remotePeerId) === pc) peersRef.current.delete(remotePeerId)
+            throw new Error('ROOM_CLOSED')
+          }
           sendSignal('OFFER', { sdp: pc.localDescription }, remotePeerId)
-        } catch { /* best-effort */ }
+        } catch (e: any) {
+          if (e?.message === 'ROOM_CLOSED') throw e
+          /* best-effort */
+        }
+      }
+      if (leftRef.current || peersRef.current.get(remotePeerId) !== pc) {
+        try { pc.close() } catch { /* best-effort */ }
+        if (peersRef.current.get(remotePeerId) === pc) peersRef.current.delete(remotePeerId)
+        throw new Error('ROOM_CLOSED')
       }
       return pc
     },
@@ -153,34 +182,46 @@ export function MeetingRoom({
   const flushIce = useCallback(async (remotePeerId: string, pc: RTCPeerConnection) => {
     const queue = pendingIceRef.current.get(remotePeerId) || []
     for (const c of queue) {
+      if (leftRef.current || peersRef.current.get(remotePeerId) !== pc) return
       try { await pc.addIceCandidate(c) } catch { /* best-effort */ }
     }
-    pendingIceRef.current.delete(remotePeerId)
+    if (!leftRef.current && peersRef.current.get(remotePeerId) === pc) {
+      pendingIceRef.current.delete(remotePeerId)
+    }
   }, [])
 
   const processSignals = useCallback(
     async (signals: RoomSignal[]) => {
       for (const sig of signals) {
+        if (leftRef.current) return
         if (processedSignalIdsRef.current.has(sig.id)) continue
         try {
           if (sig.type === 'OFFER') {
             const pc = await getOrCreatePeer(sig.from, false)
+            if (leftRef.current || peersRef.current.get(sig.from) !== pc) return
             await pc.setRemoteDescription(new RTCSessionDescription(sig.payload.sdp))
+            if (leftRef.current || peersRef.current.get(sig.from) !== pc) return
             await flushIce(sig.from, pc)
+            if (leftRef.current || peersRef.current.get(sig.from) !== pc) return
             const answer = await pc.createAnswer()
+            if (leftRef.current || peersRef.current.get(sig.from) !== pc) return
             await pc.setLocalDescription(answer)
+            if (leftRef.current || peersRef.current.get(sig.from) !== pc) return
             sendSignal('ANSWER', { sdp: pc.localDescription }, sig.from)
           } else if (sig.type === 'ANSWER') {
             const pc = peersRef.current.get(sig.from)
             if (pc && pc.signalingState !== 'stable' && sig.payload?.sdp) {
               await pc.setRemoteDescription(new RTCSessionDescription(sig.payload.sdp))
+              if (leftRef.current || peersRef.current.get(sig.from) !== pc) return
               await flushIce(sig.from, pc)
+              if (leftRef.current || peersRef.current.get(sig.from) !== pc) return
             }
           } else if (sig.type === 'ICE') {
             const pc = peersRef.current.get(sig.from)
             if (pc && pc.remoteDescription) {
               try { await pc.addIceCandidate(sig.payload) } catch { /* best-effort */ }
-            } else {
+              if (leftRef.current) return
+            } else if (!leftRef.current) {
               const q = pendingIceRef.current.get(sig.from) || []
               q.push(sig.payload)
               pendingIceRef.current.set(sig.from, q)
@@ -188,6 +229,7 @@ export function MeetingRoom({
           } else if (sig.type === 'BYE') {
             closePeer(sig.from)
           }
+          if (leftRef.current) return
           processedSignalIdsRef.current.add(sig.id)
         } catch { /* best-effort */ }
       }
@@ -202,17 +244,71 @@ export function MeetingRoom({
     }
   }, [])
 
+  const teardownRoom = useCallback(
+    (notifyParent = true) => {
+      if (leftRef.current) return
+      leftRef.current = true
+      stopPolling()
+      peersRef.current.forEach((pc) => {
+        try { pc.close() } catch { /* best-effort */ }
+      })
+      peersRef.current.clear()
+      pendingIceRef.current.clear()
+      setRemoteStreams({})
+      setPeerStates({})
+      setParticipants([])
+      setConnected(false)
+      setJoining(false)
+      setMicOn(false)
+      setCamOn(false)
+      setHasStream(false)
+      if (localVideoRef.current) localVideoRef.current.srcObject = null
+      const pid = myPeerId.current
+      myPeerId.current = ''
+      streamRef.current?.getTracks().forEach((t) => t.stop())
+      streamRef.current = null
+      if (pid) {
+        // Fire-and-forget: a hanging leave request must never keep the
+        // parent view (or its private details) on screen after local
+        // media has stopped.
+        try {
+          void fetch(roomUrl, {
+            method: 'POST',
+            keepalive: true,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'leave', peerId: pid }),
+          }).catch(() => { /* best-effort; local media is already stopped */ })
+        } catch { /* best-effort; local media is already stopped */ }
+      }
+      if (notifyParent) onLeave?.()
+    },
+    [roomUrl, stopPolling, onLeave],
+  )
+
   const startPolling = useCallback(() => {
-    if (pollRef.current) return
+    if (leftRef.current || pollRef.current) return
     const tick = async () => {
+      if (leftRef.current) return
       try {
         await roomPost({ action: 'heartbeat', peerId: myPeerId.current })
+      } catch (e: any) {
+        // Only an explicit server rejection dismantles media. A transient
+        // network/service failure keeps the room and retries next tick.
+        if (isConfirmedMeetingRoomRejection(e)) {
+          if (e?.code === 'JOIN_WINDOW_CLOSED') setWindowClosed(true)
+          teardownRoom(true)
+        }
+        return
+      }
+      if (leftRef.current) return
+      try {
         const res = await fetch(`${roomUrl}?peerId=${encodeURIComponent(myPeerId.current)}`, { cache: 'no-store' })
         const d = await res.json().catch(() => ({}))
+        if (leftRef.current) return
         if (!res.ok) {
-          if (d?.code === 'JOIN_WINDOW_CLOSED') {
-            setWindowClosed(true)
-            stopPolling()
+          if (isConfirmedMeetingRoomRejection({ status: res.status, code: d?.code })) {
+            if (d?.code === 'JOIN_WINDOW_CLOSED') setWindowClosed(true)
+            teardownRoom(true)
           }
           return
         }
@@ -221,13 +317,15 @@ export function MeetingRoom({
           : (d.peers || []).map((peerId: string) => ({ peerId, name: 'مشارك' }))
         setParticipants(metas)
         await processSignals(d.signals || [])
+        if (leftRef.current) return
         // فتح اتصالات مع كل مشارك جديد (أصغر معرف يبادر بالعرض لتفادي التضارب)
         for (const p of metas) {
           if (p.peerId === myPeerId.current) continue
           if (!peersRef.current.has(p.peerId) && myPeerId.current < p.peerId) {
-            getOrCreatePeer(p.peerId, true)
+            void getOrCreatePeer(p.peerId, true).catch(() => { /* room closed or peer failed */ })
           }
         }
+        if (leftRef.current) return
         // إغلاق اتصالات من غادروا
         const onlineIds = new Set(metas.map((p) => p.peerId))
         for (const pid of [...peersRef.current.keys()]) {
@@ -237,13 +335,14 @@ export function MeetingRoom({
     }
     pollRef.current = setInterval(tick, 2000)
     tick()
-  }, [roomPost, roomUrl, processSignals, getOrCreatePeer, closePeer, stopPolling])
+  }, [roomPost, roomUrl, processSignals, getOrCreatePeer, closePeer, teardownRoom])
 
   // دخول الغرفة عند التركيب: وسائط محلية ثم انضمام ثم استطلاع
   useEffect(() => {
     let cancelled = false
     const join = async () => {
-      myPeerId.current = 'p_' + Math.random().toString(36).slice(2, 10)
+      const peerId = 'p_' + Math.random().toString(36).slice(2, 10)
+      myPeerId.current = peerId
       const media = await acquireMeetingMedia(
         (constraints) => navigator.mediaDevices.getUserMedia(constraints),
         () => !cancelled && !leftRef.current,
@@ -259,6 +358,7 @@ export function MeetingRoom({
         setCamOn(media.video && media.stream.getVideoTracks().some((t) => t.enabled))
         if (media.video) {
           setTimeout(() => {
+            if (cancelled || leftRef.current || streamRef.current !== media.stream) return
             if (localVideoRef.current) {
               localVideoRef.current.srcObject = media.stream as MediaStream
               localVideoRef.current.play().catch(() => {})
@@ -274,8 +374,21 @@ export function MeetingRoom({
             : 'تعذّر تشغيل الكاميرا والميكروفون (تحقق من صلاحيات المتصفح). أنت داخل الغرفة الآن بلا صوت وصورة من جهتك — يمكنك مشاهدة وسماع بقية المشاركين، وأعد تحميل الصفحة بعد منح الصلاحية لتظهر صورتك.')
       }
       try {
-        const joinRes = await roomPost({ action: 'join', peerId: myPeerId.current, name: myName })
-        if (cancelled) return
+        const joinRes = await roomPost({ action: 'join', peerId, name: myName })
+        if (cancelled || leftRef.current) {
+          // Join landed after teardown/unmount: do not revive connected,
+          // joining, polling, or any view state. Best-effort leave removes
+          // the late peer presence without touching attendance policy.
+          try {
+            void fetch(roomUrl, {
+              method: 'POST',
+              keepalive: true,
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'leave', peerId }),
+            }).catch(() => { /* best-effort */ })
+          } catch { /* best-effort */ }
+          return
+        }
         if (Array.isArray(joinRes?.iceServers) && joinRes.iceServers.length) {
           iceServersRef.current = joinRes.iceServers
         }
@@ -283,10 +396,11 @@ export function MeetingRoom({
         setJoining(false)
         startPolling()
       } catch (e: any) {
-        if (cancelled) return
+        if (cancelled || leftRef.current) return
         setJoining(false)
         if (e?.code === 'JOIN_WINDOW_CLOSED') setWindowClosed(true)
         else setFatalError(e?.message || 'تعذر الانضمام إلى غرفة الاجتماع')
+        teardownRoom(false)
       }
     }
     join()
@@ -296,38 +410,7 @@ export function MeetingRoom({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const leaveRoom = useCallback(
-    async (notifyParent = true) => {
-      if (leftRef.current) return
-      leftRef.current = true
-      stopPolling()
-      peersRef.current.forEach((pc) => {
-        try { pc.close() } catch { /* best-effort */ }
-      })
-      peersRef.current.clear()
-      setRemoteStreams({})
-      setPeerStates({})
-      setParticipants([])
-      setConnected(false)
-      setHasStream(false)
-      const pid = myPeerId.current
-      streamRef.current?.getTracks().forEach((t) => t.stop())
-      streamRef.current = null
-      if (pid) {
-        try {
-          await fetch(roomUrl, {
-            method: 'POST',
-            keepalive: true,
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'leave', peerId: pid }),
-          })
-        } catch { /* best-effort */ }
-        myPeerId.current = ''
-      }
-      if (notifyParent) onLeave?.()
-    },
-    [roomUrl, stopPolling, onLeave],
-  )
+  const leaveRoom = teardownRoom
 
   // تنظيف عند إزالة المكوّن (إغلاق التبويب/التنقل) — مغادرة صامتة
   useEffect(() => {
@@ -355,7 +438,18 @@ export function MeetingRoom({
     }
   }, [roomUrl])
 
+  // Reattach local video after private details are hidden for
+  // revalidation and then authorized again; never after teardown.
+  useEffect(() => {
+    if (detailsHidden || leftRef.current || !streamRef.current || !localVideoRef.current) return
+    if (localVideoRef.current.srcObject !== streamRef.current) {
+      localVideoRef.current.srcObject = streamRef.current
+      localVideoRef.current.play().catch(() => {})
+    }
+  }, [detailsHidden, hasStream])
+
   const toggleMic = useCallback(() => {
+    if (leftRef.current) return
     const tracks = streamRef.current?.getAudioTracks() || []
     if (!tracks.length) return
     const next = !tracks[0].enabled
@@ -364,6 +458,7 @@ export function MeetingRoom({
   }, [])
 
   const toggleCam = useCallback(() => {
+    if (leftRef.current) return
     const tracks = streamRef.current?.getVideoTracks() || []
     if (!tracks.length) return
     const next = !tracks[0].enabled
@@ -397,6 +492,20 @@ export function MeetingRoom({
             عودة إلى صفحة الاجتماع
           </Button>
         )}
+      </div>
+    )
+  }
+
+  if (detailsHidden) {
+    return (
+      <div className="flex flex-col items-center gap-4 rounded-3xl bg-[#0b1c30] p-8 text-center" dir="rtl">
+        <Loader2 className="h-10 w-10 animate-spin text-[#c9a227]" />
+        <p className="text-sm font-bold leading-relaxed text-white">
+          جارٍ إعادة التحقق من الدعوة؛ تفاصيل الغرفة مخفية حتى يصل تأكيد جديد من الخادم.
+        </p>
+        <Button onClick={() => leaveRoom(true)} variant="secondary" className="font-black">
+          مغادرة الغرفة
+        </Button>
       </div>
     )
   }

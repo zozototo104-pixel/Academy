@@ -30,7 +30,7 @@ function teaserOf(meeting: any) {
 
 export async function meetingState(db: any, invite: any, user: { id: string; role?: string; name?: string; email?: string | null } | null): Promise<Json> {
   const problem = meetingInviteProblem(invite)
-  if (problem) return { status: 200, body: { ok: true, level: 'NONE', problem } }
+  if (problem) return { status: 200, body: { ok: true, level: 'NONE', problem, viewerUserId: user?.id ?? null } }
   const meeting = invite.meeting
   const access = await meetingAccessFor(db, invite, user)
   const base = {
@@ -43,10 +43,10 @@ export async function meetingState(db: any, invite: any, user: { id: string; rol
     // يُملأ نموذج إنشاء حساب الزائر في صفحة الدعوة باسمه مسبقًا.
     return {
       status: 200,
-      body: { ok: true, level: 'TEASER', loginRequired: true, meeting: teaserOf(meeting), myInvite: { inviteeName: invite.inviteeName }, ...base },
+      body: { ok: true, level: 'TEASER', loginRequired: true, viewerUserId: null, meeting: teaserOf(meeting), myInvite: { inviteeName: invite.inviteeName }, ...base },
     }
   }
-  if (access.level === 'NONE') return { status: 200, body: { ok: true, level: 'NONE', problem: access.reason || 'CLAIMED_BY_OTHER' } }
+  if (access.level === 'NONE') return { status: 200, body: { ok: true, level: 'NONE', problem: access.reason || 'CLAIMED_BY_OTHER', viewerUserId: user.id } }
   // فتح الدعوة من صاحبها المحتمل/المستلم يُسجَّل (مقيّدًا زمنيًا)
   if (!invite.lastOpenedAt || Date.now() - new Date(invite.lastOpenedAt).getTime() > 5 * 60_000) {
     await db.adminMeetingInvite.update({ where: { id: invite.id }, data: { lastOpenedAt: new Date() } }).catch(() => {})
@@ -80,6 +80,10 @@ export async function meetingState(db: any, invite: any, user: { id: string; rol
     body: {
       ok: true,
       level: access.level,
+      // Bind this state (especially FULL details) to the server session
+      // viewer in the same response; the client must not trust a stale
+      // local store identity after an account switch in another tab.
+      viewerUserId: user.id,
       // The mobile in-Academy player is keyed by the claimed invitation ID.
       // Expose that identifier only after FULL access is proven; the claimed
       // endpoint still rechecks the session owner on every join.
