@@ -1,4 +1,5 @@
 import { db } from '@/lib/db'
+import type { Prisma } from '@prisma/client'
 import { nextCertSerial, nextReceiptNo } from '@/lib/settings'
 import { notify, audit } from '@/lib/notify'
 import { emailCertificateIssued, emailPaymentReceipt, emailFinalRegistration } from '@/lib/mailer'
@@ -743,10 +744,12 @@ async function applySettlementEffects(args: {
 export async function markInvoicePaid(
   invoiceNo: string,
   method: string,
-  opts?: { viaWebhook?: boolean; actor?: { id?: string | null; name: string } | null }
+  opts?: { viaWebhook?: boolean; actor?: { id?: string | null; name: string } | null; approvePaymentProof?: (tx: Prisma.TransactionClient, lockedPaymentId: string) => Promise<{ code: string; error: string } | null> }
 ): Promise<SettleResult> {
   const payment = await db.payment.findUnique({ where: { invoiceNo } })
   if (!payment) return { ok: false, error: 'الفاتورة غير موجودة' }
+  const proofConflict = { code: 'PAYMENT_PROOF_REVIEW_CONFLICT', error: 'تغيرت حالة الفاتورة أثناء مراجعة الإثبات.' }
+  if (opts?.approvePaymentProof && payment.status !== 'UNPAID') return { ok: false, ...proofConflict }
   if (payment.status === 'PAID') {
     // قُلبت PAID في محاولة سابقة وربما تعطّلت آثارها بعد القلب — إعادة
     // المحاولة تستأنف الآثار المحروسة بدل إعلان نجاح كاذب بلا تفعيل.
@@ -793,15 +796,16 @@ export async function markInvoicePaid(
   }
   // Match the lock used when creating an installment; enforce again at the
   // common settlement boundary, including verified webhooks and stale UI.
+  const linkedTuition = Boolean((payment.admissionId || payment.enrollmentId) && ['TUITION', 'TUITION_INSTALLMENT'].includes(payment.purpose))
   const settleTuitionOnce = () => db.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${payment.id} FOR UPDATE`
       const fresh = await tx.payment.findUnique({ where: { id: payment.id } })
-      if (!fresh || fresh.status !== 'UNPAID' || fresh.admissionId !== payment.admissionId || fresh.enrollmentId !== payment.enrollmentId || fresh.purpose !== payment.purpose) return { count: 0, refusal: null }
+      if (!fresh || fresh.status !== 'UNPAID' || fresh.admissionId !== payment.admissionId || fresh.enrollmentId !== payment.enrollmentId || fresh.purpose !== payment.purpose) return { count: 0, refusal: opts?.approvePaymentProof ? proofConflict : null }
       // Recovery can assign the exact Enrollment.admissionId while a payment
       // is in flight. Lock the enrollment without waiting before resolving it.
-      if (fresh.enrollmentId) await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${fresh.enrollmentId} FOR UPDATE NOWAIT`
+      if (linkedTuition && fresh.enrollmentId) await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${fresh.enrollmentId} FOR UPDATE NOWAIT`
       let scopeId: string | null
-      try { scopeId = await resolveCollectionAdmissionId(tx, fresh) }
+      try { scopeId = linkedTuition ? await resolveCollectionAdmissionId(tx, fresh) : null }
       catch (error) {
         if (error instanceof TuitionCollectionOriginConflict) return { count: 0, refusal: { code: TUITION_ORIGIN_CONFLICT, error: TUITION_ORIGIN_ERROR } }
         throw error
@@ -810,12 +814,20 @@ export async function markInvoicePaid(
       // Never wait for Admission while holding a Payment row: a concurrent
       // recovery/waiver can be holding Admission and need that same row.
       if (scopeId) await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${scopeId} FOR UPDATE NOWAIT`
-      const refusal = await tuitionCollectionRefusal(fresh, tx)
+      const refusal = linkedTuition ? await tuitionCollectionRefusal(fresh, tx) : null
       if (refusal) return { count: 0, refusal }
       // An exact FK can route the receipt/activation effects; never backfill
       // the original Payment.admissionId to make that work.
       settlementPayment = scopeId ? { ...fresh, admissionId: scopeId } : fresh
-      return { ...(await update(tx)), refusal: null }
+      // Accept the proof only inside the same transaction that changes the
+      // invoice to PAID. Any settlement failure rolls the proof back too.
+      if (opts?.approvePaymentProof) {
+        const proofRefusal = await opts.approvePaymentProof(tx,fresh.id)
+        if (proofRefusal) return { count: 0, refusal: proofRefusal }
+      }
+      const written = await update(tx)
+      if (opts?.approvePaymentProof && written.count !== 1) throw Error('Payment proof settlement lost locked invoice')
+      return { ...written, refusal: null }
     })
   const settleTuition = async () => {
     for (let attempt = 0; ; attempt++) {
@@ -829,7 +841,7 @@ export async function markInvoicePaid(
       }
     }
   }
-  const settled = (payment.admissionId || payment.enrollmentId) && ['TUITION', 'TUITION_INSTALLMENT'].includes(payment.purpose)
+  const settled = linkedTuition || opts?.approvePaymentProof
     ? await settleTuition()
     : { ...(await update(db)), refusal: null }
   if (settled.refusal) return { ok: false, ...settled.refusal }

@@ -8,6 +8,7 @@ let proofDeclaredAmount = 100
 let duplicateInstallmentInvoice: string | null = null
 let ledgerPaid = 100
 let markInvoicePaidOk = true
+let lockedPaymentId = 'payment-1'
 
 const proofPayment = {
   id: 'payment-1',
@@ -15,6 +16,7 @@ const proofPayment = {
   method: 'BANK_TRANSFER',
   provider: 'BANK_TRANSFER',
   userId: 'student-1',
+  status: 'UNPAID',
   amount: 100,
   description: 'رسوم دراسية',
   admission: null,
@@ -91,9 +93,13 @@ mock.module('@/lib/notify', () => ({
 const realSettlePayment = await import('../../src/lib/settle-payment')
 mock.module('@/lib/settle-payment', () => ({
   ...realSettlePayment,
-  markInvoicePaid: async (invoiceNo: string, method: string) => {
+  markInvoicePaid: async (invoiceNo: string, method: string, opts?: { approvePaymentProof?: (tx: any, paymentId: string) => Promise<any> }) => {
     calls.push(`markInvoicePaid:${invoiceNo}:${method}`)
-    if (!markInvoicePaidOk) return { ok: false, error: 'SETTLEMENT_FAILED' }
+    const before = proofStatus
+    const refusal = await opts?.approvePaymentProof?.(db,lockedPaymentId)
+    if (refusal) return { ok: false, ...refusal }
+    // Mimic an aborted settlement transaction, not a separate compensating write.
+    if (!markInvoicePaidOk) { proofStatus = before; return { ok: false, error: 'SETTLEMENT_FAILED' } }
     return { ok: true, payment: { ...proofPayment, status: 'PAID', method }, receiptNo: 'RCT-1' }
   },
 }))
@@ -168,6 +174,7 @@ beforeEach(() => {
   proofDeclaredAmount = 100
   duplicateInstallmentInvoice = null
   markInvoicePaidOk = true
+  lockedPaymentId = 'payment-1'
 })
 
 describe('payments C1 safety', () => {
@@ -236,6 +243,16 @@ describe('payments C1 safety', () => {
     expect(calls).toContain('markInvoicePaid:INV-1:BANK_TRANSFER')
   })
 
+  test('proof review cannot accept when the settlement locks a different payment id',async()=>{
+    lockedPaymentId='different-payment'
+    const response=await proofReviewRoute.PATCH(new NextRequest('https://academy.test/api/admin/payments/proofs/proof-1',{
+      method:'PATCH',body:JSON.stringify({action:'ACCEPT'}),headers:{'content-type':'application/json'},
+    }),{params:{id:'proof-1'}} as any)
+    expect(response.status).toBe(409)
+    expect(proofStatus).toBe('PENDING')
+    expect(calls).not.toContain('proof.updateMany:PENDING:ACCEPTED')
+  })
+
   test('failed settlement after accepting proof reverts it to pending so admin can retry', async () => {
     markInvoicePaidOk = false
     const failed = await proofReviewRoute.PATCH(new NextRequest('https://academy.test/api/admin/payments/proofs/proof-1', {
@@ -247,7 +264,7 @@ describe('payments C1 safety', () => {
     expect(failed.status).toBe(400)
     expect(failedPayload.error).toContain('SETTLEMENT_FAILED')
     expect(calls).toContain('proof.updateMany:PENDING:ACCEPTED')
-    expect(calls).toContain('proof.updateMany:ACCEPTED:PENDING')
+    expect(calls).not.toContain('proof.updateMany:ACCEPTED:PENDING')
     expect(proofStatus).toBe('PENDING')
 
     markInvoicePaidOk = true
