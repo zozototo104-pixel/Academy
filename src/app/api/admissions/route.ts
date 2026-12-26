@@ -1067,7 +1067,7 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const serializePublic = (app: any) => {
+    const serializePublic = (app: any, signedIn = false) => {
       const flow = getServiceFlow(app.programRef?.slug)
       const isStudyProgram = flow ? flow.isStudyProgram : app.programRef?.category !== 'SERVICE'
       const requestKind = flow?.kind || (isStudyProgram ? 'DEGREE_STUDY' : 'SERVICE_REQUEST')
@@ -1090,7 +1090,9 @@ export async function GET(req: NextRequest) {
         documents: [],
         tuitionPlan: null,
         theses: [],
-        nextAction: 'لأمان بياناتك، يعرض التتبع العام حالة مختصرة فقط. أدخل البريد الإلكتروني المسجل وآخر 4 أرقام من الهاتف معاً، أو سجّل دخولك بحساب الطالب، لعرض الفواتير والمرفقات والتفاصيل.',
+        nextAction: signedIn
+          ? 'لأمان بيانات صاحب الطلب، يعرض هذا الحساب حالة مختصرة فقط. سجّل الدخول بحساب صاحب الطلب لعرض الفواتير والمرفقات والتفاصيل.'
+          : 'لأمان بياناتك، يعرض التتبع العام حالة مختصرة فقط. أدخل البريد الإلكتروني المسجل وآخر 4 أرقام من الهاتف معاً، أو سجّل دخولك بحساب الطالب، لعرض الفواتير والمرفقات والتفاصيل.',
       }
     }
 
@@ -1137,7 +1139,7 @@ export async function GET(req: NextRequest) {
     if (!app) {
       return NextResponse.json({ error: 'لا يوجد طلب بهذا الكود المرجعي' }, { status: 404 })
     }
-    const user = await withTiming('db_admissions_current_user_tracking', () => getCurrentUser().catch(() => null))
+    const user = await withTiming('db_admissions_current_user_tracking', () => getCurrentUser({propagateLookupFailure:true}))
     const ownsApplication = !!user && (
       user.role === 'ADMIN' ||
       // المشرف مالكٌ لهذا التتبع فقط إن كان معيّناً على الطلب نفسه — أي مشرف
@@ -1145,10 +1147,14 @@ export async function GET(req: NextRequest) {
       (user.role === 'SUPERVISOR' && !!app.supervisorId && app.supervisorId === user.id) ||
       studentOwnsAdmission(user as any, app)
     )
-    const guestVerified = !user && trackingVerifierMatches(app, trackingEmail, trackingPhoneLast4)
-    const verified = ownsApplication || (user?.role !== 'SUPERVISOR' && trackingVerifierMatches(app, trackingEmail, trackingPhoneLast4))
+    const verifierMatches = trackingVerifierMatches(app, trackingEmail, trackingPhoneLast4)
+    const guestVerified = !user && verifierMatches
+    // Guest proof is not authority to read another applicant's full record
+    // inside a signed-in session. Preserve actual owner/staff verification,
+    // assigned supervisor reads, and the existing guest replacement flow.
+    const verified = ownsApplication || guestVerified || (admissionUploadSessionAllowed(user,app) && verifierMatches)
     const ctx = verified ? await loadTrackingContext([app]) : { refundedIds: new Set<string>(), enrollmentSet: new Set<string>(), refundBlockedSet: new Set<string>(), aiActivationReadyIds: new Set<string>() }
-    return NextResponse.json({ application: verified ? serialize(app, ctx, user, guestVerified) : serializePublic(app), verified, verificationRequired: !verified })
+    return NextResponse.json({ application: verified ? serialize(app, ctx, user, guestVerified) : serializePublic(app,!!user&&!admissionUploadSessionAllowed(user,app)), verified, verificationRequired: !verified })
   } catch (e: any) {
     console.error('admissions GET error:', e)
     return NextResponse.json({ error: 'حدث خطأ أثناء البحث عن الطلب' }, { status: 500 })

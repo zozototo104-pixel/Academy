@@ -18,6 +18,7 @@ const STRANGER_STUDENT = { id: 'student-2', role: 'STUDENT', name: 'غريب', e
 
 const state: any = {
   currentUser: null,
+  authUnavailable: false,
   paymentUpdates: [] as any[],
 }
 
@@ -146,7 +147,10 @@ mock.module('@/lib/db', () => ({
 }))
 
 mock.module('@/lib/auth', () => ({
-  getCurrentUser: async () => state.currentUser,
+  getCurrentUser: async (options?:{propagateLookupFailure?:boolean}) => {
+    if(state.authUnavailable){if(options?.propagateLookupFailure)throw Error('synthetic session database failure');return null}
+    return state.currentUser
+  },
   requireUser: async () => {
     if (!state.currentUser) throw new Error('UNAUTHORIZED')
     return state.currentUser
@@ -221,6 +225,40 @@ describe('بوابة التتبع: رمز رفع الوثائق البديلة �
     const other = await track('ref=AACT-2026-9999&email=student@example.com&phoneLast4=0000')
     expect(other.body.verified).toBe(false)
     expect(other.body.application?.replacementUploadToken ?? null).toBeNull()
+  })
+
+  test('a signed-in foreign student cannot convert another application to full tracking with guest proof',async()=>{
+    state.currentUser=STRANGER_STUDENT
+    for(const params of ['ref=AACT-2026-9999','ref=AACT-2026-9999&email=student@example.com&phoneLast4=0000']){
+      const {body}=await track(params)
+      expect(body.verified).toBe(false)
+      expect(body.application.publicTracking).toBe(true)
+      expect(body.application.fullName).not.toBe(appFixture.fullName)
+      expect(body.application.email).toBeUndefined()
+      expect(body.application.phone).toBeUndefined()
+      expect(body.application.payments).toEqual([])
+      expect(body.application.documents).toEqual([])
+      expect(body.application.pendingUploadDocs).toBeUndefined()
+      expect(body.application.replacementUploadToken).toBeUndefined()
+    }
+  })
+
+  test('the actual signed-in owner without email verification retains the existing proof-based tracking',async()=>{
+    state.currentUser={...STUDENT,emailVerifiedAt:null}
+    const {body}=await track('ref=AACT-2026-9999&email=student@example.com&phoneLast4=0000')
+    expect(body.verified).toBe(true)
+    expect(body.application.canResumeDocumentUpload).toBe(true)
+    expect(typeof body.application.replacementUploadToken).toBe('string')
+  })
+
+  test('an unavailable session lookup cannot silently authorize guest full tracking',async()=>{
+    state.currentUser=STRANGER_STUDENT
+    state.authUnavailable=true
+    try{
+      const response=await track('ref=AACT-2026-9999&email=student@example.com&phoneLast4=0000')
+      expect(response.status).toBe(500)
+      expect(response.body.application).toBeUndefined()
+    }finally{state.authUnavailable=false}
   })
 
   test('مالك الطلب الموثق يسترجع المستندات المطلوبة للاستكمال من mine', async () => {
