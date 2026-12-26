@@ -95,6 +95,9 @@ export async function POST(request: NextRequest) {
       : 'UNVERIFIED'
     const clarificationScope={conversationId:body.conversationId,actorId:sessionUser?.id??null,role:sessionRole,desk:query.desk,programId:query.programId}
     const clarificationHint=verifyCampusClarificationHint(clarificationScope,body.clarificationHint)
+    const latest=ambiguousFollowUp&&!clarificationHint?neutralDialogue.at(-1):undefined
+    const reviewedClarification=latest&&verifyCampusClarificationHint(
+      {...clarificationScope,reviewedTurn:latest},body.clarificationHint)==='reviewed'?latest:undefined
     const voice=body.voice===true?await import('@/lib/campus-access').then(m=>m.voicePermission()):null
     if (body.voice === true && !voice) {
       return NextResponse.json({error:'الصوت الحي غير مفعّل لحسابك.'},{status:403,headers})
@@ -123,11 +126,14 @@ export async function POST(request: NextRequest) {
         [{index:1,operationText:query.question,desk:query.desk}],sessionRole,
         opts=>textAiComplete({...opts,preserveDbSettingsConnectionError:true,skipModelOnEmptyOrOversized:true}),
         campusUnderstandingDeadlineMs(deadlineMs),(configuredDesk as {instructions?:string}|undefined)?.instructions,
-        {question:query.question,previous:antecedent,...(!ambiguousFollowUp&&history?.length?{recentQuestions:history.slice(-4)}:{}),neutralDialogue,referenceContextAmbiguous:ambiguousFollowUp,selectedProgrammePresent:!!query.programId,clarificationHint})
+        {question:query.question,previous:antecedent,...(!ambiguousFollowUp&&history?.length?{recentQuestions:history.slice(-4)}:{}),neutralDialogue,reviewedClarification,referenceContextAmbiguous:ambiguousFollowUp,selectedProgrammePresent:!!query.programId,clarificationHint})
     }
     if(sharedUnderstanding?.reply && (sharedUnderstanding.mode==='conversation'||sharedUnderstanding.mode==='clarification')){
+      const hint=sharedUnderstanding.mode==='clarification'
+        ?issueCampusClarificationHint({...clarificationScope,reviewedTurn:{question:query.question,answer:sharedUnderstanding.reply}},'reviewed')
+        :undefined
       return NextResponse.json({desk:query.desk,intent:'unknown',source:'ai',outcome:sharedUnderstanding.mode==='clarification'?'clarify':'answer',
-        answer:sharedUnderstanding.reply,actions:[],recordStatus:'not-read',contextAmbiguous:true},{headers})
+        answer:sharedUnderstanding.reply,...(hint?{clarificationHint:hint}:{}),actions:[],recordStatus:'not-read',contextAmbiguous:true},{headers})
     }
     const aiUnderstandingEnabled=configuredDesk===undefined||configuredDesk.ai===true
     if(aiUnderstandingEnabled&&!sharedUnderstanding?.clauseDecisions.length){

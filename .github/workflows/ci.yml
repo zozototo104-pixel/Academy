@@ -123,6 +123,13 @@ jobs:
           bun-version: "1.4.5"
       - run: bun install --frozen-lockfile
       - run: bunx prisma generate && bunx prisma db push --skip-generate
+      - name: Check dialogue context, source binding and provider failures on isolated PostgreSQL
+        run: |
+          set -euo pipefail
+          CAMPUS_DIALOGUE_LOCAL_PG=1 bun test --isolate tests/campus/dialogue-multi-turn-boundary.test.ts 2>&1 | tee "$RUNNER_TEMP/campus-dialogue-pg.txt"
+          grep -Eq '^[[:space:]]*16 pass[[:space:]]*$' "$RUNNER_TEMP/campus-dialogue-pg.txt"
+          grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/campus-dialogue-pg.txt"
+          if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/campus-dialogue-pg.txt"; then exit 1; fi
       - run: bun test --isolate tests/campus/account-doors.test.ts tests/campus/service-return-transcript.test.ts tests/campus/context.test.ts
       - run: bunx playwright install --with-deps chromium webkit
       - name: Verify campus account isolation with real sessions and assignments
