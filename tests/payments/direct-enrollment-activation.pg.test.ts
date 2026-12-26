@@ -192,3 +192,42 @@ pg('invoice origin changes while waiting for scope lock; old activation remains 
   expect((await settle()).ok).toBe(true)
   await expectActive()
 })
+
+pg('actual semester insert failure rolls back a new snapshot and preserves a closed graded window, then resumes once', async()=>{
+  const prior=await raw.enrollmentSemesterState.create({data:{
+    enrollmentId:enrollment,semester:1,status:'CLOSED',openedAt:new Date('2026-01-01T00:00:00Z'),
+    submissionDeadline:new Date('2026-02-01T00:00:00Z'),nextSemesterStartsAt:new Date('2026-02-02T00:00:00Z'),
+    closedAt:new Date('2026-02-01T00:00:00Z'),result:'PASSED',approvedScore:92,
+  }})
+  const receipt=await raw.payment.findUniqueOrThrow({where:{id:payment}})
+  // This workflow requires an empty disposable PostgreSQL database. A real
+  // server-side failure, not a mocked delegate, occurs after snapshot write.
+  await raw.$executeRawUnsafe(`CREATE FUNCTION qa_fail_second_semester() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+    IF NEW.semester = 2 THEN RAISE EXCEPTION 'QA_SEMESTER_INSERT_FAILURE'; END IF; RETURN NEW; END; $$`)
+  try {
+    await raw.$executeRawUnsafe(`CREATE TRIGGER qa_fail_second_semester BEFORE INSERT ON "EnrollmentSemesterState" FOR EACH ROW EXECUTE FUNCTION qa_fail_second_semester()`)
+    await expect(settle()).rejects.toThrow('QA_SEMESTER_INSERT_FAILURE')
+    expect((await raw.enrollment.findUniqueOrThrow({where:{id:enrollment}})).status).toBe('PENDING_PAYMENT')
+    expect(await raw.enrollmentRulesSnapshot.count({where:{enrollmentId:enrollment}})).toBe(0)
+    expect(await raw.enrollmentSemesterState.findMany({where:{enrollmentId:enrollment}})).toEqual([prior])
+    expect(await raw.notification.count({where:{userId:student,title:'تم تفعيل تسجيلك في البرنامج'}})).toBe(0)
+    expect(await raw.auditLog.count({where:{entityId:enrollment,action:'ACTIVATE_ENROLLMENT'}})).toBe(0)
+    expect(await raw.payment.findUniqueOrThrow({where:{id:payment}})).toEqual(receipt)
+  } finally {
+    await raw.$executeRawUnsafe(`DROP TRIGGER IF EXISTS qa_fail_second_semester ON "EnrollmentSemesterState"`)
+    await raw.$executeRawUnsafe(`DROP FUNCTION IF EXISTS qa_fail_second_semester()`)
+  }
+  expect((await settle()).ok).toBe(true)
+  await expectActive()
+  const snapshot=await raw.enrollmentRulesSnapshot.findUniqueOrThrow({where:{enrollmentId:enrollment}})
+  const states=await raw.enrollmentSemesterState.findMany({where:{enrollmentId:enrollment},orderBy:{semester:'asc'}})
+  expect(states[0]).toEqual(prior)
+  expect(states[1]).toMatchObject({semester:2,status:'OPEN',result:null,approvedScore:null,closedAt:null})
+  expect(states[1].submissionDeadline!.getTime()).toBeGreaterThan(states[1].openedAt.getTime())
+  expect(states[1].nextSemesterStartsAt).toBeNull()
+  expect((await settle()).ok).toBe(true)
+  await expectActive()
+  expect(await raw.enrollmentRulesSnapshot.findUniqueOrThrow({where:{enrollmentId:enrollment}})).toEqual(snapshot)
+  expect(await raw.enrollmentSemesterState.findMany({where:{enrollmentId:enrollment},orderBy:{semester:'asc'}})).toEqual(states)
+  expect(await raw.payment.findUniqueOrThrow({where:{id:payment}})).toEqual(receipt)
+})
