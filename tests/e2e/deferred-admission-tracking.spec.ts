@@ -1144,8 +1144,11 @@ test('local Next admission recovers a committed response from the official track
     await peer.close()
     const files = await db.admissionDocument.findMany({ where: { admission: { userId: owner }, storageProvider: 'local' } })
     for (const { storageKey } of files) {
-      if (storageKey && /^admissions\/[a-z0-9/-]+-sample\.txt$/i.test(storageKey))
-        rmSync(join(process.cwd(), '.data', 'private-uploads', storageKey), { force: true })
+      if (storageKey && /^admissions\/[a-z0-9/-]+-sample\.txt$/i.test(storageKey)) {
+        // Standalone runs under its own cwd while local development uses the repository root.
+        for (const root of [process.cwd(), join(process.cwd(), '.next', 'standalone')])
+          rmSync(join(root, '.data', 'private-uploads', storageKey), { force: true })
+      }
     }
     await db.emailLog.deleteMany({ where: { to: email } })
     await db.payment.deleteMany({ where: { userId: owner } })

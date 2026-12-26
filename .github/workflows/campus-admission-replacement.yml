@@ -128,7 +128,12 @@ jobs:
           set -euo pipefail
           mkdir -p staged-admission-evidence
           export AUTH_SECRET="$(openssl rand -hex 32)"
-          bunx next dev --webpack --hostname 127.0.0.1 --port 3497 >staged-admission-evidence/server.log 2>&1 &
+          # The dev compiler can reload the page and expose a partially written
+          # manifest during multipart upload. Exercise the completed build instead.
+          bunx next build 2>&1 | tee staged-admission-evidence/build.log
+          cp -r .next/static .next/standalone/.next/
+          cp -r public .next/standalone/
+          HOSTNAME=127.0.0.1 PORT=3497 node .next/standalone/server.js >staged-admission-evidence/server.log 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           for attempt in {1..60}; do
