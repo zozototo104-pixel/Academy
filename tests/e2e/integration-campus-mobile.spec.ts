@@ -206,6 +206,7 @@ test('stalled staff model times out, recovers, and lightweight view releases the
   // The recovered shared model includes the independently titled research
   // office; reaching it must not fall back to a degraded-staff alert.
   await tapScene(page.getByRole('button', { name: 'الخريطة', exact: true }))
+  await tapScene(page.getByText('وصول مباشر إلى الخدمات', { exact: true }))
   await tapScene(page.getByRole('button', { name: 'البحوث والشهادات', exact: true }))
   const dialogue = page.getByRole('region', { name: 'حوار مسؤولة البحوث والشهادات' })
   await expect(dialogue.getByRole('heading', { name: 'مسؤولة البحوث والشهادات' })).toBeVisible()
@@ -402,6 +403,7 @@ test('iPhone gate: characters attach and map research frames desk and person', a
   await expect(page.locator('main').getByRole('alert')).toHaveCount(0)
 
   await tapScene(page.getByRole('button', { name: 'الخريطة', exact: true }))
+  await tapScene(page.getByText('وصول مباشر إلى الخدمات', { exact: true }))
   await tapScene(page.getByRole('button', { name: 'البحوث والشهادات', exact: true }))
   const dialogue = page.getByRole('region', { name: 'حوار مسؤولة البحوث والشهادات' })
   await expect(dialogue.getByRole('heading', { name: 'مسؤولة البحوث والشهادات' })).toBeVisible()
