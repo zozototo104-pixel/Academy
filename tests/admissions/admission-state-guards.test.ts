@@ -58,6 +58,8 @@ const dbMock: Row = {
   $transaction: async (fn: any) => fn({
     $queryRaw: async () => [],
     admissionApplication: dbMock.admissionApplication,
+    admissionDocument: dbMock.admissionDocument,
+    program: dbMock.program,
     user: dbMock.user,
     notification: { create: async ({ data }: any) => { notifyCalls++; return data } },
     auditLog: {
@@ -83,6 +85,7 @@ mock.module('@/lib/notify', () => ({
   notify: async () => { notifyCalls++ },
   AUDIT_ACTIONS: {},
 }))
+let recordedInvoiceAllocator: any = null
 mock.module('@/lib/settings', () => ({
   getSetting: async () => null,
   getSettings: async () => ({}),
@@ -90,7 +93,7 @@ mock.module('@/lib/settings', () => ({
   getSettingJson: async (_key: string, fallback: any) => fallback,
   getHomeStats: async () => ({}),
   getOfficialContact: async () => ({}),
-  nextInvoiceNo: async () => 'AACT-INV-2026-9999',
+  nextInvoiceNo: async (client?: any) => { recordedInvoiceAllocator = client; return 'AACT-INV-2026-9999' },
 }))
 mock.module('@/lib/mailer', () => ({
   // The comprehensive-exam helper is imported transitively by admission routes.
@@ -182,7 +185,9 @@ async function finalize(body: Row) {
 
 beforeEach(() => {
   apps = []
+  recordedInvoiceAllocator = null
   users = [
+    { ...ADMIN, status: 'ACTIVE' },
     { id: 'student-1', role: 'STUDENT', name: 'طالب اختبار', email: 'student@example.test' },
     { id: 'sup-1', role: 'SUPERVISOR', name: 'مشرف اختبار', email: 'sup@example.test' },
     { id: 'admin-2', role: 'ADMIN', name: 'أدمن ثانٍ', email: 'admin2@example.test' },
@@ -311,6 +316,15 @@ describe('admin admissions PATCH — fallback transition guard', () => {
     const res = await patch({ id: 'app-1', status: 'UNDER_REVIEW' })
     expect(res.status).toBe(200)
     expect(apps[0].status).toBe('UNDER_REVIEW')
+  })
+
+  test('approval allocates its invoice using the already locked transaction', async () => {
+    apps = [studyApp('UNDER_REVIEW')]
+    payments = [feeInvoice('PAID')]
+    expect((await patch({ id: 'app-1', status: 'AWAITING_TUITION' })).status).toBe(200)
+    expect(recordedInvoiceAllocator?.payment?.create).toBeFunction()
+    expect(recordedInvoiceAllocator).not.toBe(dbMock)
+    expect(payments.filter(p => p.purpose === 'TUITION')).toHaveLength(1)
   })
 
   test('U06: legitimate approval from UNDER_REVIEW works once; a repeat PATCH is a silent no-op', async () => {

@@ -19,6 +19,7 @@ import {
   stripAdmissionDocumentReplacement,
 } from '@/lib/admission-document-replacement'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
+import { isAactTestEmail } from '@/lib/prod-safety'
 import { resolveProgramAdmissionDocumentRequirements } from '@/lib/admission-document-requirements'
 import {
   ComprehensiveExamPhase2Error,
@@ -280,46 +281,86 @@ export async function PATCH(req: NextRequest) {
       )
     }
 
+    const expected = { id: app.id, userId: app.userId, programId: app.programId, program: app.program, reference: app.reference, email: app.email, specializationProgramId: app.specializationProgramId, status: app.status, notes: app.notes }
+    const conflict = () => NextResponse.json({ error: 'تغيّر الطلب، حدّث الصفحة وأعد المحاولة.', code: 'CONCURRENT_REVIEW' }, { status: 409 })
+
     if (status === 'DOCUMENTS_NEED_REPLACEMENT') {
-      if (['CERTIFIED', 'REJECTED'].includes(app.status)) {
-        return NextResponse.json({ error: 'لا يمكن طلب استبدال مرفقات لطلب مغلق أو شهادة صادرة.' }, { status: 400 })
-      }
       const replacement = body.documentReplacement || {}
-      const note = String(replacement.note || '').replace(/\s+/g, ' ').trim()
-      const docTypes = Array.isArray(replacement.docTypes) ? replacement.docTypes : []
+      const cleanNote = (value: string) => value.replace(/\s+/g, ' ').trim()
+      const note = cleanNote(String(replacement.note || ''))
+      const normalize = (type: unknown) => typeof type === 'string' ? type.trim().replace(/^doc_/, '').toUpperCase() : ''
+      const types: unknown[] = Array.isArray(replacement.docTypes) ? replacement.docTypes : []
+      const docTypes = [...new Set(types.map(normalize))].sort()
       if (note.length < 10) {
         return NextResponse.json({ error: 'اكتب سبباً واضحاً لاستبدال المرفقات حتى يعرف الطالب المطلوب.' }, { status: 400 })
       }
-      if (docTypes.length === 0) {
-        return NextResponse.json({ error: 'حدد مرفقاً واحداً على الأقل مطلوب استبداله.' }, { status: 400 })
+      if (!docTypes.length || docTypes.some(type => !type || type.length > 40)) {
+        return NextResponse.json({ error: 'حدد مرفقاً صحيحاً واحداً على الأقل مطلوب استبداله.' }, { status: 400 })
       }
-      const existingReplacement = extractAdmissionDocumentReplacement(app.notes)
-      const updated = await db.admissionApplication.update({
-        where: { id },
-        data: {
-          status: 'DOCUMENTS_NEED_REPLACEMENT',
-          notes: appendAdmissionDocumentReplacement(app.notes, {
-            note,
-            docTypes,
-            previousStatus: existingReplacement?.previousStatus || app.status || 'UNDER_REVIEW',
-            requestedById: user.id,
-            requestedByName: user.name,
-          }),
-        },
+
+      const result = await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${app.id} FOR UPDATE`
+        await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${user.id} FOR SHARE NOWAIT`
+        const current = await tx.admissionApplication.findUnique({ where: { id: app.id } })
+        const actor = await tx.user.findUnique({ where: { id: user.id }, select: { id: true, name: true, role: true, status: true } })
+        if (actor?.role !== 'ADMIN' || actor.status !== 'ACTIVE') {
+          return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 403 })
+        }
+        if (!current || current.userId !== app.userId || current.programId !== app.programId ||
+            current.program !== app.program || current.reference !== app.reference || current.email !== app.email) return conflict()
+        if (['CERTIFIED', 'REJECTED'].includes(current.status)) {
+          return NextResponse.json({ error: 'لا يمكن طلب استبدال مرفقات لطلب مغلق أو شهادة صادرة.' }, { status: 400 })
+        }
+
+        const select = { slug: true, category: true, admissionRules: true }
+        const program = current.programId
+          ? await tx.program.findUnique({ where: { id: current.programId }, select })
+          : await tx.program.findFirst({ where: { titleAr: { contains: current.program.split(' — ')[0] } }, select })
+        const files = await tx.admissionDocument.findMany({ where: { admissionId: current.id }, select: { docType: true } })
+        const uploaded = files.map(file => file.docType)
+        const { requiredDocs, allKnownDocs } = resolveProgramAdmissionDocumentRequirements(program, uploaded)
+        const allowed = new Set([...uploaded, ...requiredDocs.map(doc => doc.type)].map(normalize))
+        if (docTypes.some(type => !allowed.has(type))) {
+          return NextResponse.json({ error: 'اختر من المرفقات المطلوبة أو المرفوعة لهذا الطلب.' }, { status: 400 })
+        }
+
+        const saved = extractAdmissionDocumentReplacement(current.notes)
+        // Keep the original cutoff for files uploaded after a lost response.
+        if (current.status === status && saved && cleanNote(saved.note) === note &&
+            saved.docTypes.length === docTypes.length && saved.docTypes.every(type => docTypes.includes(type))) {
+          return { updated: current, labels: null }
+        }
+        if (current.status !== app.status || current.notes !== app.notes) return conflict()
+        const updated = await tx.admissionApplication.update({
+          where: { id: current.id },
+          data: {
+            status,
+            notes: appendAdmissionDocumentReplacement(current.notes, {
+              note, docTypes, previousStatus: saved?.previousStatus || current.status || 'UNDER_REVIEW',
+              requestedById: actor.id, requestedByName: actor.name,
+            }),
+          },
+        })
+        if (current.userId) {
+          const recipient = await tx.user.findUnique({ where: { id: current.userId }, select: { email: true } })
+          if (!isAactTestEmail(recipient?.email)) {
+            await tx.notification.create({ data: {
+              userId: current.userId, type: 'ADMISSION', title: 'مطلوب استبدال مرفقات الطلب', link: 'apply',
+              body: `راجعت الإدارة طلبك (${current.reference}) وتحتاج إلى استبدال بعض المرفقات قبل متابعة الدراسة: ${note}`,
+            } })
+          }
+        }
+        await tx.auditLog.create({ data: {
+          actorId: actor.id, actorName: actor.name, action: 'REQUEST_ADMISSION_DOCUMENT_REPLACEMENT',
+          entity: 'AdmissionApplication', entityId: current.id,
+          details: `طلب استبدال مرفقات ${current.fullName} (${current.reference}): ${docTypes.join(', ')} — تمت جدولة بريد إلى ${current.email}`,
+        } })
+        const labels = new Map([...allKnownDocs, ...requiredDocs].map(doc => [normalize(doc.type), doc.label] as const))
+        return { updated, labels: docTypes.map(type => labels.get(type) || type) }
       })
-      await notify(
-        app.userId || null,
-        'ADMISSION',
-        'مطلوب استبدال مرفقات الطلب',
-        `راجعت الإدارة طلبك (${app.reference}) وتحتاج إلى استبدال بعض المرفقات قبل متابعة الدراسة: ${note}`,
-        'apply'
-      )
-      const { requiredDocs, allKnownDocs } = resolveProgramAdmissionDocumentRequirements(programForFlow, [])
-      const docLabelByType = new Map(allKnownDocs.map((doc) => [doc.type, doc.label] as const))
-      for (const doc of requiredDocs) docLabelByType.set(doc.type, doc.label)
-      const docLabels = docTypes.map((type: string) => docLabelByType.get(type) || type)
-      emailAdmissionDocumentsRequested(app.email, app.fullName, app.reference, app.program, note, docLabels).catch(() => {})
-      await audit(user, 'REQUEST_ADMISSION_DOCUMENT_REPLACEMENT', 'AdmissionApplication', id, `طلب استبدال مرفقات ${app.fullName} (${app.reference}): ${docTypes.join(', ')} — تمت جدولة بريد إلى ${app.email}`)
+      if (result instanceof NextResponse) return result
+      const { updated, labels } = result
+      if (labels) emailAdmissionDocumentsRequested(updated.email, updated.fullName, updated.reference, updated.program, note, labels).catch(() => {})
       return NextResponse.json({ ok: true, application: { ...updated, documentReplacementRequest: extractAdmissionDocumentReplacement(updated.notes), notes: stripAdmissionDocumentReplacement(updated.notes) } })
     }
 
@@ -328,7 +369,7 @@ export async function PATCH(req: NextRequest) {
       if (!supervisorId || supervisorId === 'AI_ONLY') {
         const updated = await db.admissionApplication.update({
           where: { id },
-          data: { supervisorId: null, supervisorAt: new Date(), supervisionMode: 'AI', status: app.status, titleApprovalSupervisorId: null, titleApprovalGrantedAt: null },
+          data: { supervisorId: null, supervisorAt: new Date(), supervisionMode: 'AI', titleApprovalSupervisorId: null, titleApprovalGrantedAt: null },
         })
         await notify(app.userId || null, 'ADMISSION', 'تم ضبط إشرافك الأكاديمي', `تم ضبط طلبك (${app.reference}) على إشراف المشرف الذكي الأكاديمي.`, 'dashboard')
         await audit(user, 'ASSIGN_SUPERVISOR', 'AdmissionApplication', id, `ضبط ${app.fullName} (${app.reference}) على مشرف ذكي فقط`)
@@ -349,8 +390,6 @@ export async function PATCH(req: NextRequest) {
           titleApprovalSupervisorId: null,
           titleApprovalGrantedAt: null,
           supervisionMode: sup.role === 'SUPERVISOR' ? 'HYBRID' : 'HUMAN',
-          // إذا كان الطلب قيد الدراسة فالتعيين لا يغيّر حالته — يبقى بانتظار الإقرار بالقبول
-          status: app.status,
         },
       })
       await notify(
@@ -427,6 +466,7 @@ export async function PATCH(req: NextRequest) {
       const tuitionExists = await db.payment.findFirst({
         where: { admissionId: id, purpose: 'TUITION' },
       })
+      let updated: typeof app
       if (!tuitionExists) {
         const settings = await getSettings()
         const program = app.programId
@@ -437,14 +477,14 @@ export async function PATCH(req: NextRequest) {
         else if (app.program.includes('دكتوراة') || app.program.includes('دكتوراه')) tuition = parseFloat(settings.FEE_DOCTORATE || '1300')
         else if (app.education === 'MASTER') tuition = parseFloat(settings.FEE_MASTERS || '700')
         else tuition = parseFloat(settings.FEE_DIPLOMAS_MAX || '350')
-        await db.$transaction(async (tx) => {
+        updated = await db.$transaction(async (tx) => {
           await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${id} FOR UPDATE`
           const duplicate = await tx.payment.findFirst({ where: { admissionId: id, purpose: 'TUITION' }, select: { id: true } })
-          if (duplicate) return duplicate
+          if (duplicate) return tx.admissionApplication.update({ where: expected, data })
           const tuitionInvoiceData = await applyScholarshipToNewInvoiceData(tx, {
             admissionId: id,
             userId: app.userId,
-            invoiceNo: await nextInvoiceNo(),
+            invoiceNo: await nextInvoiceNo(tx),
             purpose: 'TUITION',
             description: `الرسوم الدراسية الكاملة للدخول للبرنامج — ${app.program}`,
             amount: tuition,
@@ -453,10 +493,12 @@ export async function PATCH(req: NextRequest) {
             payerEmail: app.email,
             payerCountry: app.country,
           })
-          return tx.payment.create({ data: tuitionInvoiceData })
+          await tx.payment.create({ data: tuitionInvoiceData })
+          return tx.admissionApplication.update({ where: expected, data })
         })
+      } else {
+        updated = await db.admissionApplication.update({ where: expected, data })
       }
-      const updated = await db.admissionApplication.update({ where: { id }, data })
 
       await notify(
         app.userId || null,
@@ -478,60 +520,55 @@ export async function PATCH(req: NextRequest) {
       if (incompleteService) return incompleteService
       data.status = 'RESULT_APPROVED'
       if (!app.approvedAt) data.approvedAt = new Date()
-      // خدمة المعادلة: اعتماد الطلب ينشئ مرشح الامتحان الشامل من الطلب
-      // نفسه (المستخدم المسجل + التخصص + المرفقات) — بلا مراجعة ثانية
-      // لنفس الملف. يُنفَّذ قبل الفاتورة حتى لا يبقى اعتماد ناقص عند
-      // فشله: بلا امتحان حي للتخصص يُرفض الاعتماد برسالة واضحة.
-      let comprehensiveExamCandidateId: string | null = null
-      if (isCertificateEquivalencyFlow(serviceFlow)) {
-        const appFiles = await db.admissionDocument.findMany({
-          where: { admissionId: id },
-          orderBy: { createdAt: 'asc' },
-          select: { docType: true, fileName: true, mimeType: true, size: true, storageKey: true },
-        })
-        const createdCandidate = await db.$transaction((tx) => createComprehensiveCandidateFromApplication(tx, {
-          application: {
-            id: app.id,
-            fullName: app.fullName,
-            nationalId: app.nationalId,
-            email: app.email,
-            phone: app.phone,
-            userId: app.userId,
-            programId: app.programId,
-            specializationProgramId: app.specializationProgramId || null,
-          },
-          files: appFiles,
-          admin: { id: user.id, name: user.name },
-        }), { isolationLevel: 'Serializable' })
-        comprehensiveExamCandidateId = createdCandidate.candidateId
-      }
-      const existingServiceInvoice = await db.payment.findFirst({
-        where: { admissionId: id, purpose: 'SERVICE_FEE' },
-      })
-      if (!existingServiceInvoice) {
-        const settings = await getSettings()
-        const amount = Number(programForFlow?.price || parseFloat(settings.FEE_SERVICE_DEFAULT || '50') || 50)
-        await db.$transaction(async (tx) => {
-          await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${id} FOR UPDATE`
-          const duplicate = await tx.payment.findFirst({ where: { admissionId: id, purpose: 'SERVICE_FEE' }, select: { id: true } })
-          if (duplicate) return duplicate
-          return tx.payment.create({
-            data: {
-              admissionId: id,
-              userId: app.userId,
-              invoiceNo: await nextInvoiceNo(),
-              purpose: 'SERVICE_FEE',
-              description: `رسوم تنفيذ الخدمة — ${app.program}`,
-              amount,
-              amountCents: dollarsToCents(amount),
-              payerName: app.fullName,
-              payerEmail: app.email,
-              payerCountry: app.country,
-            },
+      // Candidate, invoice and the reviewed admission must commit together.
+      // If a newer decision won before the lock, the CAS fails before any
+      // candidate or invoice can survive. Keep the equivalency dedupe serializable.
+      const equivalency = isCertificateEquivalencyFlow(serviceFlow)
+      const settings = await getSettings()
+      const amount = Number(programForFlow?.price || parseFloat(settings.FEE_SERVICE_DEFAULT || '50') || 50)
+      const { updated, comprehensiveExamCandidateId } = await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${id} FOR UPDATE`
+        const updated = await tx.admissionApplication.update({ where: expected, data })
+        let comprehensiveExamCandidateId: string | null = null
+        if (equivalency) {
+          const appFiles = await tx.admissionDocument.findMany({
+            where: { admissionId: id },
+            orderBy: { createdAt: 'asc' },
+            select: { docType: true, fileName: true, mimeType: true, size: true, storageKey: true },
           })
+          const createdCandidate = await createComprehensiveCandidateFromApplication(tx, {
+            application: {
+              id: updated.id,
+              fullName: updated.fullName,
+              nationalId: updated.nationalId,
+              email: updated.email,
+              phone: updated.phone,
+              userId: updated.userId,
+              programId: updated.programId,
+              specializationProgramId: updated.specializationProgramId || null,
+            },
+            files: appFiles,
+            admin: { id: user.id, name: user.name },
+          })
+          comprehensiveExamCandidateId = createdCandidate.candidateId
+        }
+        const duplicate = await tx.payment.findFirst({ where: { admissionId: id, purpose: 'SERVICE_FEE' }, select: { id: true } })
+        if (!duplicate) await tx.payment.create({
+          data: {
+            admissionId: id,
+            userId: updated.userId,
+            invoiceNo: await nextInvoiceNo(tx),
+            purpose: 'SERVICE_FEE',
+            description: `رسوم تنفيذ الخدمة — ${updated.program}`,
+            amount,
+            amountCents: dollarsToCents(amount),
+            payerName: updated.fullName,
+            payerEmail: updated.email,
+            payerCountry: updated.country,
+          },
         })
-      }
-      const updated = await db.admissionApplication.update({ where: { id }, data })
+        return { updated, comprehensiveExamCandidateId }
+      }, equivalency ? { isolationLevel: 'Serializable' } : undefined)
       await notify(
         app.userId || null,
         'PAYMENT',
@@ -744,7 +781,7 @@ export async function PATCH(req: NextRequest) {
         updated = await db.admissionApplication.findUnique({ where: { id } })
       }
     } else {
-      updated = await db.admissionApplication.update({ where: { id }, data })
+      updated = await db.admissionApplication.update({ where: expected, data })
     }
 
     if (status === 'REJECTED') {
@@ -765,6 +802,12 @@ export async function PATCH(req: NextRequest) {
 
     return NextResponse.json({ ok: true, application: updated })
   } catch (e: any) {
+    if (e?.code === 'P2010' && ['55P03', '40P01', '40001'].includes(String(e?.meta?.code))) {
+      return NextResponse.json({ error: 'تغيّر الطلب، حدّث الصفحة وأعد المحاولة.', code: 'CONCURRENT_REVIEW' }, { status: 409 })
+    }
+    if (e?.code === 'P2025' && e.meta?.modelName === 'AdmissionApplication') {
+      return NextResponse.json({ error: 'تغيّر الطلب، حدّث الصفحة وأعد المحاولة.', code: 'CONCURRENT_REVIEW' }, { status: 409 })
+    }
     if (e?.message === 'INVALID_ENGLISH_NAME') {
       return NextResponse.json({ error: "الاسم بالإنجليزي يجب أن يحتوي على حروف لاتينية ومسافات و . - ' فقط" }, { status: 400 })
     }

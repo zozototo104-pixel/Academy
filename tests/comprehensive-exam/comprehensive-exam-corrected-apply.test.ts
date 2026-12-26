@@ -15,6 +15,7 @@ let documents: any[] = []
 let auditRows: any[] = []
 let users: any[] = []
 let seq = 0
+let beforeApprovalTransaction: (() => void) | null = null
 
 const programs = [
   { id: 'prog-1', titleAr: 'برنامج الشهادات المهنية ونظام معادلة الخبرات المهنية', titleEn: 'Professional Certificates and Professional Experience Equivalency Program', slug: 'training-certificates-equivalency', category: 'SERVICE', price: 50, active: true, registrationStatus: 'OPEN', admissionRules: null },
@@ -24,7 +25,17 @@ const programs = [
 ]
 
 const fakeDb: any = {
-  $transaction: async (work: (tx: any) => Promise<any>) => work(fakeDb),
+  $transaction: async (work: (tx: any) => Promise<any>) => {
+    const hook = beforeApprovalTransaction
+    beforeApprovalTransaction = null
+    hook?.()
+    const snapshot = [applications, candidates, payments, auditRows].map(rows => rows.map(row => ({ ...row })))
+    try { return await work(fakeDb) }
+    catch (error) {
+      ;[applications, candidates, payments, auditRows] = snapshot
+      throw error
+    }
+  },
   $queryRaw: async () => [{ value: 1 }],
   program: {
     findUnique: async ({ where }: any) => programs.find((p) => p.id === where?.id) || null,
@@ -94,10 +105,10 @@ const fakeDb: any = {
     },
   },
   admissionApplication: {
-    findUnique: async ({ where }: any) => applications.find((a) => a.id === where?.id) || null,
+    findUnique: async ({ where }: any) => { const row = applications.find(a => a.id === where?.id); return row ? { ...row } : null },
     update: async ({ where, data }: any) => {
-      const row = applications.find((a) => a.id === where?.id)
-      if (!row) throw new Error('NOT_FOUND')
+      const row = applications.find((a) => Object.entries(where).every(([key, value]) => a[key] === value))
+      if (!row) throw Object.assign(new Error('NOT_FOUND'), { code: 'P2025', meta: { modelName: 'AdmissionApplication' } })
       Object.assign(row, data, { updatedAt: new Date() })
       return row
     },
@@ -187,6 +198,7 @@ const admissionsRoute = await import('../../src/app/api/admissions/route')
 const ADMIN = { id: 'admin-1', name: 'مدير الاختبار' }
 
 function reset() {
+  beforeApprovalTransaction = null
   exams = [{ id: 'exam-1', programId: 'prog-1', specializationProgramId: 'spec-1', title: 'الامتحان الشامل — دكتوراه في إدارة الأعمال', status: 'READY', durationMin: 120, passScore: 60 }]
   candidates = []
   certificates = []
@@ -345,6 +357,16 @@ describe('approval creates the candidate (admin PATCH)', () => {
     expect(payments[0].purpose).toBe('SERVICE_FEE')
     expect(applications[0].status).toBe('RESULT_APPROVED')
   })
+  test('newer replacement leaves no candidate or invoice from stale equivalency approval', async () => {
+    beforeApprovalTransaction = () => { applications[0].status = 'DOCUMENTS_NEED_REPLACEMENT' }
+    const response = await adminAdmissionsRoute.PATCH(patchReq({ id: 'adm-1', status: 'RESULT_APPROVED' }))
+    expect(response.status).toBe(409)
+    expect(applications[0].status).toBe('DOCUMENTS_NEED_REPLACEMENT')
+    expect(candidates).toHaveLength(0)
+    expect(payments).toHaveLength(0)
+    expect(auditRows).toHaveLength(0)
+  })
+
   test('re-approving creates neither a second candidate nor a second invoice', async () => {
     const first = await (await adminAdmissionsRoute.PATCH(patchReq({ id: 'adm-1', status: 'RESULT_APPROVED' }))).json()
     const second = await adminAdmissionsRoute.PATCH(patchReq({ id: 'adm-1', status: 'RESULT_APPROVED' }))
