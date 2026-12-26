@@ -336,3 +336,90 @@ test('two windows: an older pending different-amount invoice is not evidence of 
     await expect(page.getByRole('button', { name: 'إنشاء فاتورة دفعة', exact: true })).toHaveCount(0)
   } finally { await second.close() }
 })
+
+test('student refund history reads the official requests including zero and rejected without changing invoice totals', async ({page,baseURL})=>{
+  await login(page,baseURL!,token)
+  await page.goto('/campus/counter/payments')
+  const paidTotal=page.getByText('إجمالي المسدد',{exact:true}).locator('..')
+  const dueTotal=page.getByText('مستحق السداد',{exact:true}).locator('..')
+  const invoiceCount=page.getByText('عدد الفواتير',{exact:true}).locator('..')
+  await expect(paidTotal).toBeVisible()
+  const before=[await paidTotal.innerText(),await dueTotal.innerText(),await invoiceCount.innerText()]
+  const paymentSnapshot=(data:{payments:Array<{id:string;status:string;amount:number;currency:string}>})=>data.payments.map(p=>[p.id,p.status,p.amount,p.currency]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])))
+  const invoicesBefore=paymentSnapshot(await (await page.request.get('/api/payments')).json())
+  const legacyProgram=tag+'-refund-legacy-program',legacyEnrollment=tag+'-refund-legacy-enrollment'
+  const legacySupervisor=tag+'-refund-supervisor',legacyCohort=tag+'-refund-cohort'
+  const ids=['requested','approved','paid','rejected','zero','legacy','conflict','foreign','wrong-cohort'].map(s=>tag+'-refund-'+s)
+  const [r,a,p,rejected,zero,legacy,conflict,foreignRefund,wrongCohort]=ids
+  const seed=(id:string,studentId:string,programId:string,admissionId:string|null,enrollmentId:string|null,status:string,dueCents:number,index:number)=>({
+    id,userId:studentId,programId,admissionId,enrollmentId,status,dueCents,currency:'EUR',dueBy:dueCents?new Date('2027-01-20T00:00:00Z'):null,
+    reason:'synthetic internal creation reason',requestedById:tag+'-synthetic-reviewer',createdAt:new Date(Date.UTC(2026,11,20,0,0,index)),
+  })
+  try {
+    await db.program.create({data:{id:legacyProgram,slug:legacyProgram,titleAr:'برنامج تسجيل قديم اصطناعي',description:'QA',category:'DIPLOMA'}})
+    await db.enrollment.create({data:{id:legacyEnrollment,userId:student.id,programId:legacyProgram,status:'PENDING_PAYMENT'}})
+    await db.user.create({data:{...student,id:legacySupervisor,email:legacySupervisor+'@example.test',role:'SUPERVISOR'}})
+    await db.programLearningPlan.create({data:{programId:legacyProgram,supervisorId:legacySupervisor,status:'APPROVED',approvedAt:new Date()}})
+    await db.learningCohort.create({data:{id:legacyCohort,programId:legacyProgram,title:'دفعة اختبار اصطناعية',planRevision:1,startPolicy:'IMMEDIATE'}})
+    await db.learningCohortRefundRequest.createMany({data:[
+      seed(r,student.id,program,request,null,'REQUESTED',50000,1),
+      seed(a,student.id,program,request,null,'APPROVED',25000,2),
+      {...seed(p,student.id,secondProgram,approved,null,'PAID',10000,3),payoutReference:tag+'-PRIVATE-REF'},
+      seed(rejected,student.id,secondProgram,approved,null,'REJECTED',40000,4),
+      {...seed(zero,student.id,program,request,null,'REQUESTED',0,5),zeroClaimKey:tag+'-zero'},
+      {...seed(legacy,student.id,legacyProgram,null,legacyEnrollment,'REJECTED',0,6),cohortId:legacyCohort},
+      seed(conflict,student.id,program,request,legacyEnrollment,'PAID',91000,7),
+      seed(foreignRefund,foreign.id,program,other,null,'APPROVED',72000,8),
+      {...seed(wrongCohort,student.id,program,request,null,'PAID',99000,9),cohortId:legacyCohort},
+    ]})
+    const data=await (await page.request.get('/api/payments')).json()
+    expect(data.refundHistory.rows.map((x:{id:string})=>x.id)).toEqual([legacy,zero,rejected,p,a,r])
+    expect(JSON.stringify(data.refundHistory)).not.toContain(tag+'-PRIVATE-REF')
+    expect(JSON.stringify(data.refundHistory)).not.toContain('synthetic internal creation reason')
+    expect(paymentSnapshot(data)).toEqual(invoicesBefore)
+    await page.reload()
+    const history=page.getByRole('heading',{name:'طلبات استرداد الرسوم',exact:true})
+    await expect(history).toBeVisible()
+    await expect(page.locator('[data-refund-request="'+r+'"]')).toContainText('قيد معالجة طلب الاسترداد')
+    await expect(page.locator('[data-refund-request="'+a+'"]')).toContainText('اعتُمد وبانتظار الصرف')
+    await expect(page.locator('[data-refund-request="'+p+'"]')).toContainText('تم صرف الاسترداد')
+    await expect(page.locator('[data-refund-request="'+rejected+'"]')).toContainText('رُفض طلب الاسترداد')
+    const zeroRow=page.locator('[data-refund-request="'+zero+'"]')
+    await expect(zeroRow).toContainText('0.00 EUR')
+    await expect(zeroRow.getByText('موعد الاستحقاق المسجّل',{exact:false})).toHaveCount(0)
+    await expect(page.locator('[data-refund-request="'+legacy+'"]')).toContainText('برنامج تسجيل قديم اصطناعي')
+    await expect(page.locator('[data-refund-request="'+conflict+'"]')).toHaveCount(0)
+    await expect(page.locator('[data-refund-request="'+wrongCohort+'"]')).toHaveCount(0)
+    await expect(page.locator('[data-refund-request="'+foreignRefund+'"]')).toHaveCount(0)
+    expect([await paidTotal.innerText(),await dueTotal.innerText(),await invoiceCount.innerText()]).toEqual(before)
+    await page.goto('/campus/counter/payments?plan='+request)
+    await expect(page.locator('[data-refund-request="'+r+'"]')).toBeVisible()
+    await expect(page.locator('[data-refund-request="'+zero+'"]')).toBeVisible()
+    await expect(page.locator('[data-refund-request="'+rejected+'"]')).toHaveCount(0)
+    await expect(page.locator('[data-refund-request="'+legacy+'"]')).toHaveCount(0)
+    const scoped=await (await page.request.get('/api/payments?plan='+request)).json()
+    expect(scoped.refundHistory.rows.map((x:{id:string})=>x.id)).toEqual([zero,a,r])
+    expect((await page.request.get('/api/payments?plan='+other)).status()).toBe(404)
+    await login(page,baseURL!,otherToken)
+    await page.goto('/campus/counter/payments')
+    await expect(page.locator('[data-refund-request="'+foreignRefund+'"]')).toBeVisible()
+    await expect(page.locator('[data-refund-request="'+r+'"]')).toHaveCount(0)
+    expect((await (await page.request.get('/api/payments')).json()).refundHistory.rows.map((x:{id:string})=>x.id)).toEqual([foreignRefund])
+    // A synthetic delayed/stale history with a previous owner must not be
+    // rendered in the new account, even if the invoice response is current.
+    await page.route('**/api/payments**',async route=>{
+      if(new URL(route.request().url()).pathname!=='/api/payments'||route.request().method()!=='GET')return route.fallback()
+      const response=await route.fetch()
+      const current=await response.json()
+      await route.fulfill({response,json:{...current,refundHistory:data.refundHistory}})
+    })
+    await page.reload()
+    await expect(page.getByText('تعذر تحميل سجل الاسترداد',{exact:false})).toBeVisible()
+    await expect(page.locator('[data-refund-request]')).toHaveCount(0)
+  } finally {
+    await db.learningCohortRefundRequest.deleteMany({where:{id:{in:ids}}})
+    await db.enrollment.deleteMany({where:{id:legacyEnrollment}})
+    await db.program.deleteMany({where:{id:legacyProgram}})
+    await db.user.deleteMany({where:{id:legacySupervisor}})
+  }
+})

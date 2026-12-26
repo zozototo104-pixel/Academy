@@ -19,6 +19,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { CertificateDialog, CertificateData } from '@/components/aact/CertificateDialog'
 import { StudentThesisTab } from '@/components/aact/StudentThesisTab'
 import { ScholarshipCampaignsCard } from '@/components/aact/ScholarshipCampaigns'
+import { StudentRefundHistoryCard } from '@/components/aact/StudentRefundHistoryCard'
+import type { StudentRefundHistory } from '@/lib/student-refund-history'
 import {
   Award,
   Banknote,
@@ -229,7 +231,7 @@ async function openAuthenticatedPdf(path: string, filename: string, onError: (me
   }
 }
 
-export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId, trainerPaymentClosed, campusCounter = false }: { campusCounter?: boolean; requestedPlan?: string; requestedInvoice?: string; trainerRequestId?: string; trainerPaymentClosed?: boolean } = {}) {
+export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId, trainerPaymentClosed, campusCounter = false, refundViewerId }: { campusCounter?: boolean; requestedPlan?: string; requestedInvoice?: string; trainerRequestId?: string; trainerPaymentClosed?: boolean; refundViewerId?:string } = {}) {
   const { toast } = useToast()
   const router = useRouter()
   const [payments, setPayments] = useState<Payment[]>([])
@@ -264,10 +266,19 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
     typeof window === 'undefined' ? undefined : new URLSearchParams(window.location.search).get('plan') || undefined,
   )
   const effectivePlan = requestedPlan || urlPlan
+  const refundScope = JSON.stringify([refundViewerId??null, effectivePlan??null, trainerRequestId??null])
+  const [studentRefund, setStudentRefund] = useState<{scope:string;history:StudentRefundHistory}|null>(null)
+  const refundLoadGeneration = useRef(0)
   const [autoOpenedInvoiceNo, setAutoOpenedInvoiceNo] = useState<string | null>(null)
   const initialWaiverModeRef = useRef(false)
 
   const load = async () => {
+    const refundGeneration = ++refundLoadGeneration.current
+    setStudentRefund(null)
+    const refundUnavailable = () => {
+      if (!trainerRequestId && refundViewerId && refundGeneration === refundLoadGeneration.current)
+        setStudentRefund({scope:refundScope,history:{ownerId:refundViewerId,rows:[],truncated:false,unavailable:true}})
+    }
     const url = new URLSearchParams(window.location.search)
     const paid = url.get('paid') || undefined
     const canceled = url.get('canceled') || undefined
@@ -284,8 +295,10 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
     let redirected = false
     let containsPaidInvoice = false
     let snapshot: { payments: Payment[]; tuitionPlans: TuitionPlan[] } | null = null
-    await api<{ payments: Payment[]; tuitionPlans?: TuitionPlan[]; trainerRequestId?: string }>(`/api/payments?${params}`)
+    await api<{ payments: Payment[]; tuitionPlans?: TuitionPlan[]; trainerRequestId?: string; refundHistory?:StudentRefundHistory }>(`/api/payments?${params}`)
       .then((d) => {
+        // A slower load cannot overwrite a newer official financial snapshot.
+        if (refundGeneration !== refundLoadGeneration.current) return
         if (!trainerRequestId && d.trainerRequestId) {
           redirected = true
           window.location.replace(trainerPortalHref({ requestId: d.trainerRequestId, invoice, paid, waived: url.get('waiver') === '1' }))
@@ -297,16 +310,24 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
         snapshot = { payments: rows, tuitionPlans: plans }
         setPayments(rows)
         setTuitionPlans(plans)
+        if (!trainerRequestId && refundViewerId && refundGeneration === refundLoadGeneration.current) {
+          if (d.refundHistory?.ownerId===refundViewerId && Array.isArray(d.refundHistory.rows))
+            setStudentRefund({scope:refundScope,history:d.refundHistory})
+          else refundUnavailable()
+        }
       })
       .catch(() => {
+        if (refundGeneration !== refundLoadGeneration.current) return
+        refundUnavailable()
         if (effectivePlan) { setPayments([]); setTuitionPlans([]) }
       })
-      .finally(() => { if (!redirected) setLoading(false) })
-    return { redirected, containsPaidInvoice, snapshot: snapshot as { payments: Payment[]; tuitionPlans: TuitionPlan[] } | null }
+      .finally(() => { if (!redirected && refundGeneration === refundLoadGeneration.current) setLoading(false) })
+    const stale=refundGeneration!==refundLoadGeneration.current
+    return { redirected, stale, containsPaidInvoice, snapshot: (stale?null:snapshot) as { payments: Payment[]; tuitionPlans: TuitionPlan[] } | null }
   }
 
   useEffect(() => {
-    const loaded = load()
+    const loaded = Promise.resolve().then(load)
     api<PaymentConfig>('/api/payments/config')
       .then((d) => {
         if (campusCounter) d = { ...d, methods: campusPaymentMethods(d.methods) }
@@ -322,8 +343,8 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
     const invoice = q.get('invoice')
     if (invoice) setInitialInvoiceNo(current => current || invoice)
     const paid = q.get('paid')
-    if (paid) void loaded.then(({ redirected, containsPaidInvoice }) => {
-      if (redirected || (trainerRequestId && !containsPaidInvoice)) return
+    if (paid) void loaded.then(({ redirected, stale, containsPaidInvoice }) => {
+      if (stale || redirected || (trainerRequestId && !containsPaidInvoice)) return
       api<{ ok: boolean; status: string; receiptNo?: string; note?: string }>(`/api/payments/verify-session?invoiceNo=${encodeURIComponent(paid)}`)
         .then((d) => {
           if (d.status === 'PAID') toast({ title: 'تم تأكيد الدفع', description: `سُددت الفاتورة ${paid} — الإيصال ${d.receiptNo || ''}` })
@@ -334,7 +355,7 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
         .catch(() => {})
       window.history.replaceState({}, '', trainerRequestId ? trainerPortalHref({ requestId: trainerRequestId }) : '/dashboard?tab=payments')
     })
-  }, [campusCounter, effectivePlan])
+  }, [campusCounter, effectivePlan, refundViewerId, trainerRequestId])
 
   const openPaymentDialog = (payment: Payment) => {
     const preferred = preferredPaymentMethodId(payConfig?.methods)
@@ -665,6 +686,7 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
         <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-[#f7edd0] p-2.5 text-[#a8841a]'><ReceiptText className='h-5 w-5' /></span><div><p className='text-lg font-black text-[#0f2b46]'>{displayPayments.length}</p><p className='text-[10px] font-bold text-slate-500'>عدد الفواتير</p></div></CardContent></Card>
       </div>
 
+      {!trainerRequestId&&studentRefund?.scope===refundScope&&<StudentRefundHistoryCard history={studentRefund.history}/>}
       {tuitionPlans.some((p) => p.totalTuition > 0) && (
         <div className='rounded-2xl border border-[#c9a227]/30 bg-[#fffaf0] p-4 text-xs font-bold leading-6 text-[#0f2b46]'>
           <p className='font-black text-[#a8841a]'>قواعد فتح الاختبارات حسب السداد</p>

@@ -66,6 +66,6 @@ export default async function Counter({params,searchParams}:{
   const {invoice,plan}=await searchParams
   if(plan!==undefined && (desk!=='payments'||invoice!==undefined||typeof plan!=='string'||!/^[a-zA-Z0-9_-]+$/.test(plan))) notFound()
   return <main dir="rtl" className="min-h-dvh bg-[#fffdf7] p-3 text-slate-900">
-    {desk==='payments' ? <PaymentsTab key={plan} campusCounter requestedPlan={plan} requestedInvoice={typeof invoice==='string'?invoice:undefined}/> : <CertificatesTab/>}
+    {desk==='payments' ? <PaymentsTab key={user.id+':'+(plan??'')} campusCounter refundViewerId={user.id} requestedPlan={plan} requestedInvoice={typeof invoice==='string'?invoice:undefined}/> : <CertificatesTab/>}
   </main>
 }

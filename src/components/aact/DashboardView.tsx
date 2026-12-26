@@ -2665,7 +2665,7 @@ export function DashboardView() {
             </TabsContent>
 
             <TabsContent value="payments" className="mt-6">
-              {dashboardTab === 'payments' ? <PaymentsTab requestedInvoice={researchInvoice} /> : null}
+              {dashboardTab === 'payments' ? <PaymentsTab key={user?.id} requestedInvoice={researchInvoice} refundViewerId={user?.id} /> : null}
             </TabsContent>
 
             <TabsContent value="deliverables" className="mt-6">

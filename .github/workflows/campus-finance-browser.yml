@@ -31,6 +31,7 @@ jobs:
       - run: bun run test:payments
       - run: bun test --isolate tests/finance tests/academic/finance-workspace-organization.test.ts tests/payments/payment-method-default.test.ts
       - run: bun test tests/payments/payment-proof-write.test.ts tests/campus/payment-proof-view.test.ts
+      - run: bun test --isolate tests/payments/student-refund-history.test.ts tests/payments/student-refund-history-card.test.tsx
 
   campus-finance-browser:
     strategy:
@@ -80,7 +81,7 @@ jobs:
           bunx prisma generate
           bunx prisma migrate deploy
       - run: bunx playwright install --with-deps "$BROWSER"
-      - name: Run four finance journeys per browser (no skips)
+      - name: Run five finance journeys per browser (no skips)
         shell: bash
         run: |
           set -euo pipefail
@@ -94,7 +95,7 @@ jobs:
           done
           curl -fsS "$E2E_BASE_URL/api/deploy-info" >/dev/null
           bunx playwright test --config=playwright.finance.config.ts --project="$BROWSER" --retries=0 --reporter=list 2>&1 | tee finance-evidence/browser.log
-          grep -Eq '^[[:space:]]*4 passed([[:space:]]|$)' finance-evidence/browser.log
+          grep -Eq '^[[:space:]]*5 passed([[:space:]]|$)' finance-evidence/browser.log
           if grep -Eq '[1-9][0-9]* (skipped|failed|flaky|did not run|interrupted)' finance-evidence/browser.log; then
             echo "Finance acceptance cannot skip or fail any case" >&2
             exit 1
