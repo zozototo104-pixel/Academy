@@ -47,6 +47,6 @@ jobs:
         run: |
           set -euo pipefail
           bun test --timeout 60000 tests/payments/refund-settlement-lock.pg.test.ts 2>&1 | tee refund-settlement.log
-          grep -Eq '^[[:space:]]*7 pass([[:space:]]|$)' refund-settlement.log
+          grep -Eq '^[[:space:]]*9 pass([[:space:]]|$)' refund-settlement.log
           grep -Eq '^[[:space:]]*0 fail([[:space:]]|$)' refund-settlement.log
           if grep -Eq '^[[:space:]]*[1-9][0-9]* skip' refund-settlement.log; then exit 1; fi

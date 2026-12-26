@@ -320,6 +320,7 @@ export async function POST(req: NextRequest) {
     }
 
     const created = await db.$transaction(async (tx) => {
+      if (!await refundSettlementAdminStillAuthorized(tx, actor.id)) throw new PreCohortRefundError('استرداد ما قبل الدفعة من صلاحيات الإدارة فقط', 403)
       const app = await tx.admissionApplication.findFirst({
         where: { id: input.admissionId, programId: input.programId },
         select: {
@@ -367,6 +368,13 @@ export async function POST(req: NextRequest) {
         app.learningWaitingRegistration.cohortId !== null && !exactHeld
       ) {
         throw new PreCohortRefundError('هذا الطالب مرتبط بدفعة قائمة؛ يرجى تنفيذ الاسترداد من ملف الدفعة نفسها', 409)
+      }
+
+      // Match the official candidate list: a pending request blocks another
+      // request for this program and student, even if a new receipt appeared
+      // after a zero-claim request. Keep the existing serializable snapshot.
+      if ((await cohortRefundBlockedUsers(tx, app.programId, [app.userId])).has(app.userId)) {
+        throw new PreCohortRefundError('يوجد طلب استرداد سارٍ لهذا الطالب في البرنامج؛ سوِّه أولًا', 409)
       }
 
       const finance = await readAdmissionFinance(tx, {

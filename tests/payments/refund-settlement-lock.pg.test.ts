@@ -270,3 +270,64 @@ pg('real payout route and direct enrollment activation share the same scope lock
   expect((await raw.enrollment.findUniqueOrThrow({ where: { id: directEnrollment } })).status).toBe('ACTIVE')
   expect(await raw.enrollmentRulesSnapshot.count({ where: { enrollmentId: directEnrollment } })).toBe(1)
 })
+
+// Create-route acceptance uses a distinct program/user pair from both payout
+// fixtures, not a simulated payment or a bypass of the actual POST.
+const createAdmission = tag + '-create-admission'
+const createPayment = tag + '-create-receipt'
+async function createDraftAdmission() {
+  await raw.admissionApplication.create({ data: {
+    id: createAdmission, reference: createAdmission, fullName: 'Synthetic', email: a + '@example.invalid',
+    phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: q, programId: q, userId: a,
+    status: 'AWAITING_TUITION', studyModeChoice: 'HUMAN_LECTURER',
+  } })
+}
+const requestRefund = () => POST(new NextRequest('https://example.invalid/api/learning-cohorts/pre-cohort-refunds', {
+  method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ action: 'refund', programId: q, admissionId: createAdmission, reason: 'Synthetic refund' }),
+}))
+async function cleanupCreateFixture() {
+  const rows = await raw.learningCohortRefundRequest.findMany({ where: { programId: q, userId: a, admissionId: createAdmission }, select: { id: true } })
+  const ids = rows.map(row => row.id)
+  await raw.auditLog.deleteMany({ where: { entity: 'LearningCohortRefundRequest', entityId: { in: ids } } })
+  await raw.learningCohortRefundRequest.deleteMany({ where: { id: { in: ids } } })
+  await raw.payment.deleteMany({ where: { id: createPayment } })
+  await raw.admissionApplication.deleteMany({ where: { id: createAdmission } })
+}
+pg('a zero-claim request blocks a later paid receipt until rejection, then one full refund is allowed', async () => {
+  await createDraftAdmission()
+  try {
+    const first = await requestRefund()
+    expect(first.status).toBe(201)
+    const { refund: zero } = await first.json()
+    expect(zero.dueCents).toBe(0)
+    await raw.payment.create({ data: { id: createPayment, userId: a, admissionId: createAdmission, purpose: 'TUITION',
+      status: 'PAID', amount: 100, amountCents: 10000, currency: 'USD', invoiceNo: createPayment, receiptNo: createPayment + '-receipt', paidAt: new Date(), description: 'Synthetic receipt' } })
+    expect((await requestRefund()).status).toBe(409)
+    const decision = (value: 'APPROVED' | 'REJECTED') => POST(new NextRequest('https://example.invalid/api/learning-cohorts/pre-cohort-refunds', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'settleRefund', programId: q, refundId: zero.id, decision: value, reason: 'Synthetic decision' }),
+    }))
+    expect((await decision('APPROVED')).status).toBe(200)
+    expect((await requestRefund()).status).toBe(409)
+    expect(await raw.learningCohortRefundRequest.count({ where: { programId: q, userId: a, admissionId: createAdmission } })).toBe(1)
+    expect((await decision('REJECTED')).status).toBe(200)
+    const second = await requestRefund()
+    expect(second.status).toBe(201)
+    const { refund: positive } = await second.json()
+    expect(positive.dueCents).toBe(10000)
+    expect((await read(positive.id)).claims.map(row => row.paymentId)).toEqual([createPayment])
+    expect((await raw.payment.findUniqueOrThrow({where:{id:createPayment}})).status).toBe('PAID')
+    expect((await requestRefund()).status).toBe(409)
+  } finally { await cleanupCreateFixture() }
+})
+pg('pre-cohort create rejects an administrator whose current authority was revoked', async () => {
+  await createDraftAdmission()
+  try {
+    await raw.user.update({ where: { id: admin }, data: { role: 'STUDENT' } })
+    expect((await requestRefund()).status).toBe(403)
+    expect(await raw.learningCohortRefundRequest.count({ where: { programId: q, userId: a, admissionId: createAdmission } })).toBe(0)
+  } finally {
+    await raw.user.update({ where: { id: admin }, data: { role: 'ADMIN' } })
+    await cleanupCreateFixture()
+  }
+})
