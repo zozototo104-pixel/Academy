@@ -77,6 +77,15 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
   const sendingRef = useRef(false)
   const pendingVerify = useRef<{ content: string; beforeIds: Set<string>; startedAt: number } | null>(null)
   const { state, incoming, mode } = card
+  function decideAppointment(action: 'approve' | 'cancelBooking') {
+    const start = card.appointment
+    if (!start) return
+    if (card.scope === 'advisor') {
+      const verb = action === 'approve' ? 'تأكيد موعد الإشراف' : 'إلغاء موعد الإشراف'
+      if (!window.confirm(verb + ' مع ' + card.name + ' · ' + card.title + ' يوم ' + time(start) + ' بتوقيت جهازك؟')) return
+    }
+    void act(action, { time: start })
+  }
   const inside = ['inside', 'call'].includes(state)
   const token = detail.token
   const voice = consentMatches(grant, token)
@@ -250,7 +259,7 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
                 {bookingLabel(card.booking)} · {time(card.appointment)} · ١٥ دقيقة بتوقيت جهازك
               </p>
               {incoming && card.booking === 'requested' && (
-                <button className={button} onClick={() => act('approve',{time:card.appointment!})}>
+                <button className={button} onClick={() => decideAppointment('approve')}>
                   تأكيد الموعد
                 </button>
               )}
@@ -260,7 +269,7 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
                 </p>
               )}
               {card.booking !== 'expired' && (
-                <button className="mx-2 underline" onClick={() => act('cancelBooking',{time:card.appointment!})}>
+                <button className="mx-2 underline" onClick={() => decideAppointment('cancelBooking')}>
                   إلغاء الموعد
                 </button>
               )}
