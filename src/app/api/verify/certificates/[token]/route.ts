@@ -4,6 +4,7 @@ import { displayedCertificateSerial } from '@/lib/legacy-certificate-files'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { buildCertificateCredential, certificateSerialVerificationUrl, certificateVerificationUrl, resolveCertificateAccessMode, verifyCertificateCredential } from '@/lib/w3c/certificate-credential'
 import { researcherCertificateState } from '@/lib/academic-research'
+import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -50,6 +51,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
         qrPosition: true,
         qrToken: true,
         type: true,
+        legacy: true,
         holderName: true,
         program: true,
         grade: true,
@@ -80,7 +82,8 @@ export async function GET(req: NextRequest, context: RouteContext) {
         }).catch(() => null)
       : null
     const researcherState = researcherCertificateState(cert, researcherProfile)
-    const effectiveValid = researcherState ? researcherState === 'VALID' : cert.valid && !revokedAt
+    const eligibilityOk=cert.type!=='PROGRAM_COMPLETION'||(await evaluateCertificateRecordEligibility(cert)).ok
+    const effectiveValid = researcherState ? researcherState === 'VALID' : cert.valid && !revokedAt&&eligibilityOk
     const expiresAt = researcherProfile ? new Date(researcherProfile.expiresAt).toISOString() : null
     // البحث بالرقم التسلسلي/القديم (قابل للتخمين) لا يكشف qrToken ولا التقدير
     // داخل الاعتماد ولا في روابطه — نفس سياسة الإفصاح في صفحة التحقق وواجهة
@@ -95,7 +98,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
           ? 'سارية'
           : researcherState === 'EXPIRED'
             ? `منتهية الصلاحية (${expiresAt?.slice(0, 10) || ''})`
-            : `ملغاة${revokedAt ? ` بتاريخ ${revokedAt.slice(0, 10)}` : ''}`,
+            : !eligibilityOk&&cert.valid&&!revokedAt?'موقوفة':`ملغاة${revokedAt ? ` بتاريخ ${revokedAt.slice(0, 10)}` : ''}`,
         expiresAt,
         revokedAt,
         revokedReason: cert.revokedReason || null,

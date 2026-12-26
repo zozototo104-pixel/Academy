@@ -6,6 +6,7 @@ import { displayedCertificateSerial } from '@/lib/legacy-certificate-files'
 import { checkRateLimit, clientIpFromHeaders } from '@/lib/rate-limit'
 import { buildCertificateCredential, certificateVerificationUrl, resolveCertificateAccessMode, verifyCertificateCredential } from '@/lib/w3c/certificate-credential'
 import { researcherCertificateState } from '@/lib/academic-research'
+import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -65,6 +66,7 @@ export default async function CertificateVerifyPage({ params }: PageProps) {
           qrPosition: true,
           qrToken: true,
           type: true,
+        legacy: true,
           holderName: true,
           program: true,
           grade: true,
@@ -108,7 +110,8 @@ export default async function CertificateVerifyPage({ params }: PageProps) {
       }).catch(() => null)
     : null
   const researcherState = researcherCertificateState(cert, researcherProfile)
-  const effectiveValid = researcherState ? researcherState === 'VALID' : cert.valid
+  const eligibilityOk=cert.type!=='PROGRAM_COMPLETION'||(await evaluateCertificateRecordEligibility(cert)).ok
+  const effectiveValid = researcherState ? researcherState === 'VALID' : cert.valid&&!cert.revokedAt&&eligibilityOk
   const credential = buildCertificateCredential({ ...cert, serial: displayedCertificateSerial(cert), valid: effectiveValid }, { accessMode })
   const verificationUrl = viaToken ? certificateVerificationUrl(cert) : ''
   const qr = viaToken ? await QRCode.toDataURL(verificationUrl, { width: 180, margin: 1 }).catch(() => '') : ''
@@ -146,7 +149,7 @@ export default async function CertificateVerifyPage({ params }: PageProps) {
             {cert.type === 'COMPREHENSIVE_EXAM' ? (
               <div className="rounded-2xl border border-teal-200 bg-teal-50 p-4">
                 <p className="text-sm font-black text-teal-900">صدرت بناءً على اجتياز امتحان شامل لمعادلة مؤهل سابق</p>
-                <p className="mt-1 text-xs font-bold leading-6 text-teal-800">التخصص: {cert.program} — النتيجة: {cert.grade || '—'} — تاريخ الإصدار: {fmt(cert.issuedAt)}</p>
+                <p className="mt-1 text-xs font-bold leading-6 text-teal-800">التخصص: {cert.program}{viaToken ? <> — النتيجة: {cert.grade || '—'} — تاريخ الإصدار: {fmt(cert.issuedAt)}</> : null}</p>
               </div>
             ) : null}
 

@@ -8,26 +8,28 @@ export async function GET() {
   try {
     const user = await getCurrentUser()
     if (!user) return NextResponse.json({ certificates: [] })
-    const ownAdmissions = await db.admissionApplication.findMany({
+    const readAdmissions=()=>db.admissionApplication.findMany({
       where: { userId: user.id },
       select: { id: true },
     })
-    const certificates = await db.certificate.findMany({
+    const ownAdmissions=await readAdmissions()
+    const readCertificates=(admissions:typeof ownAdmissions)=>db.certificate.findMany({
       where: {
         valid: true, revokedAt: null,
         AND: [
           {OR:[{userId:null},{userId:user.id}]},
-          {OR:[{admissionId:null},{admissionId:{in:ownAdmissions.map(a=>a.id)}}]},
+          {OR:[{admissionId:null},{admissionId:{in:admissions.map(a=>a.id)}}]},
           {OR:[{enrollmentId:null},{enrollment:{is:{userId:user.id}}}]},
         ],
         OR: [
           { userId: user.id },
           { userId:null,enrollment:{is:{userId:user.id,status:'COMPLETED'}} },
-          { admissionId: { in: ownAdmissions.map((a) => a.id) } },
+          { admissionId: { in: admissions.map((a) => a.id) } },
         ],
       },
-      orderBy: { issuedAt: 'desc' },
+      orderBy:[{issuedAt:'desc'},{id:'desc'}],
     })
+    const certificates=await readCertificates(ownAdmissions)
     const pendingReview:string[]=[]
     const visibleCertificates: any[] = []
     for (const cert of certificates) {
@@ -35,6 +37,13 @@ export async function GET() {
       if (eligibility.ok) visibleCertificates.push({ ...cert, eligibility })
       else if(cert.type==='PROGRAM_COMPLETION')pendingReview.push(cert.program+' · '+(eligibility.error||'يرجى مراجعة مكتب الشهادات للتحقق من الاستحقاق.'))
     }
+    const freshAdmissions=await readAdmissions()
+    const freshCertificates=await readCertificates(freshAdmissions)
+    const fresh=await getCurrentUser()
+    if(!fresh||fresh.id!==user.id||fresh.role!==user.role||
+      JSON.stringify(ownAdmissions.map(a=>a.id).sort())!==JSON.stringify(freshAdmissions.map(a=>a.id).sort())||
+      JSON.stringify(certificates)!==JSON.stringify(freshCertificates))
+      return NextResponse.json({error:'تغيّرت حالة الشهادات أو الحساب؛ أعد المحاولة'},{status:503,headers:{'Cache-Control':'private, no-store'}})
     return NextResponse.json({ certificates: visibleCertificates, pendingReview },{headers:{'Cache-Control':'private, no-store'}})
   } catch (e) {
     console.error('certificates GET error:', e)

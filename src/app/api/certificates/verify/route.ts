@@ -6,6 +6,7 @@ import { academicProfileFromRules, buildAcademicProgramProfile } from '@/lib/pro
 import { enforceDatabaseApiRateLimit } from '@/lib/rate-limit'
 import { certificateCredentialUrl, certificateVerificationUrl } from '@/lib/w3c/certificate-credential'
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
+import { resolveCertificateProgramBinding, type CertificateProgramBinding } from '@/lib/certificate-program-binding'
 import { researcherCertificateState } from '@/lib/academic-research'
 
 function toIso(value?: Date | string | null): string | null {
@@ -38,28 +39,21 @@ function phoneLast4(value?: string | null): string {
   return normalizeDigits(value).slice(-4)
 }
 
-async function resolveCertificateOwnerUserId(cert: { userId?: string | null; admissionId?: string | null }): Promise<string | null> {
-  if (cert.userId) return cert.userId
-  if (!cert.admissionId) return null
-  const admission = await db.admissionApplication.findUnique({ where: { id: cert.admissionId }, select: { userId: true } }).catch(() => null)
-  return admission?.userId || null
-}
+async function buildCertificateAcademicRecord(binding:CertificateProgramBinding) {
+  const {userId,programId,admissionId,enrollmentId}=binding
+  if(!binding.ok||!userId||!programId)return null
+  const program=await db.program.findUnique({
+    where:{id:programId},
+    select:{id:true,titleAr:true,titleEn:true,category:true,hours:true},
+  }).catch(()=>null)
+  if(!program)return null
 
-async function buildCertificateAcademicRecord(cert: { userId?: string | null; admissionId?: string | null; enrollmentId?: string | null; program: string }) {
-  const userId = await resolveCertificateOwnerUserId(cert)
-  if (!userId) return null
-
-  const program = await db.program.findFirst({
-    where: { titleAr: cert.program },
-    select: { id: true, titleAr: true, titleEn: true, category: true, hours: true },
-  }).catch(() => null)
-  if (!program) return null
-
-  const [enrollment, unitAttempts, programAttempts, assignments, thesis] = await Promise.all([
-    db.enrollment.findFirst({
-      where: cert.enrollmentId ? { id: cert.enrollmentId } : { userId, programId: program.id },
-      select: { id: true, status: true, finalScore: true, certificateNo: true, createdAt: true, academicStartedAt: true, updatedAt: true },
-    }).catch(() => null),
+  const enrollment=await db.enrollment.findFirst({
+    where:{userId,programId:program.id,...(enrollmentId?{id:enrollmentId}:{}),...(admissionId?{OR:[{admissionId:null},{admissionId}]}:{})},
+    select:{id:true,status:true,finalScore:true,certificateNo:true,createdAt:true,academicStartedAt:true,updatedAt:true},
+  }).catch(()=>null)
+  if(!enrollment)return null
+  const [unitAttempts, programAttempts, assignments, thesis] = await Promise.all([
     db.examAttempt.findMany({
       where: { userId, exam: { unit: { programId: program.id } } },
       orderBy: { submittedAt: 'desc' },
@@ -121,7 +115,7 @@ async function buildCertificateAcademicRecord(cert: { userId?: string | null; ad
         committee: true,
         admission: { select: { programId: true } },
       },
-    }).then((rows) => rows.find((t) => t.admission?.programId === program.id || (!!cert.admissionId && t.admissionId === cert.admissionId)) || null).catch(() => null),
+    }).then((rows) => rows.find((t) => t.admission?.programId === program.id && (!admissionId || t.admissionId === admissionId)) || null).catch(() => null),
   ])
 
   const examScores = [...unitAttempts.map((a) => a.score), ...programAttempts.map((a) => a.finalScore ?? a.score)].filter((x): x is number => typeof x === 'number')
@@ -200,10 +194,10 @@ async function buildCertificateAcademicRecord(cert: { userId?: string | null; ad
   }
 }
 
-async function buildCertificateAcademicProfile(cert: { program: string }) {
-  const program = cert.program
-    ? await db.program.findFirst({
-        where: { titleAr: cert.program },
+async function buildCertificateAcademicProfile(binding:CertificateProgramBinding) {
+  const program = binding.ok&&binding.programId
+    ? await db.program.findUnique({
+        where: { id: binding.programId },
         select: {
           titleAr: true, titleEn: true, description: true, category: true, hours: true, admissionRules: true,
           units: { orderBy: { order: 'asc' }, select: { order: true, title: true } },
@@ -292,10 +286,11 @@ async function resolveCertificateOwnerContact(cert: { userId?: string | null; ad
   return contacts.filter((c) => normalizeEmail(c.email) || phoneLast4(c.phone).length === 4)
 }
 
-async function certificateOwnerMatches(cert: { userId?: string | null; admissionId?: string | null; enrollmentId?: string | null; agentId?: string | null; program?: string | null }, email: string, last4: string) {
+async function certificateOwnerMatches(cert: { type?:string|null;legacy?:boolean|null;serial?:string|null;userId?: string | null; admissionId?: string | null; enrollmentId?: string | null; agentId?: string | null; program?: string | null }, email: string, last4: string) {
   const normalizedEmail = normalizeEmail(email)
   const normalizedLast4 = normalizeDigits(last4).slice(-4)
   if (!normalizedEmail || normalizedLast4.length !== 4) return false
+  if(cert.type==='PROGRAM_COMPLETION'&&!(await resolveCertificateProgramBinding(cert,{allowSerialFallback:false})).ok)return false
   const contacts = await resolveCertificateOwnerContact(cert)
   const linkedEmails = new Set(contacts.map((contact) => normalizeEmail(contact.email)).filter(Boolean))
   const linkedPhoneLast4 = new Set(contacts.map((contact) => phoneLast4(contact.phone)).filter((value) => value.length === 4))
@@ -318,8 +313,9 @@ async function buildVerifyPayload(cert: any, verificationMode: 'QR_TOKEN' | 'SER
   const isRevoked = researcherState ? researcherState === 'REVOKED' : !cert.valid || !!revokedAt
   const isExpired = researcherState === 'EXPIRED'
   const effectiveValid = !isRevoked && !isExpired && eligibility.ok
-  const academicProfile = includeDetails && effectiveValid ? await buildCertificateAcademicProfile(cert) : null
-  const academicRecord = includeDetails && effectiveValid ? await buildCertificateAcademicRecord(cert) : null
+  const binding=includeDetails&&effectiveValid?await resolveCertificateProgramBinding(cert):null
+  const academicProfile=binding?await buildCertificateAcademicProfile(binding):null
+  const academicRecord=binding?await buildCertificateAcademicRecord(binding):null
   return {
     valid: effectiveValid,
     verificationMode,

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
+import { resolveCertificateProgramBinding } from '@/lib/certificate-program-binding'
 import { pdfDate, pdfResponse, pdfSafeText, renderOfficialPdf } from '@/lib/pdf/official'
 import { certificateVerificationUrl, certificateCredentialUrl } from '@/lib/w3c/certificate-credential'
 import { readStoredFile } from '@/lib/storage'
@@ -40,13 +41,14 @@ export async function GET(_req: NextRequest, context: RouteContext) {
     const publicByQrToken = Boolean(certificate.qrToken) && id === certificate.qrToken
     // Do not compare missing owner fields with an anonymous visitor's
     // missing id/email: undefined === undefined would expose private PDFs.
-    const canView = publicByQrToken || (!!user && (
-      user.role === 'ADMIN' ||
-      certificate.userId === user.id ||
-      certificate.admission?.userId === user.id ||
-      (Boolean(user.email) && certificate.admission?.email === user.email) ||
-      certificate.agent?.userId === user.id
-    ))
+    const binding=certificate.type==='PROGRAM_COMPLETION'
+      ?await resolveCertificateProgramBinding(certificate,{allowSerialFallback:false}):null
+    const canView=Boolean(user?.role==='ADMIN')||(binding
+      ? binding.ok&&(publicByQrToken||Boolean(user&&binding.userId===user.id))
+      : publicByQrToken||Boolean(user&&(certificate.userId===user.id||
+        certificate.admission?.userId===user.id||
+        (Boolean(user.email)&&certificate.admission?.email===user.email)||
+        certificate.agent?.userId===user.id)))
 
     if (!canView) return NextResponse.json({ error: 'صلاحيات غير كافية لعرض الشهادة' }, { status: 403 })
 

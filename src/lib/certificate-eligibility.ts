@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
+import { resolveCertificateProgramBinding } from '@/lib/certificate-program-binding'
 import { calculateFinalGrade, type FinalGradeResult } from '@/lib/final-grade'
 import { declaredRequirements, graduationResearchRequirement, readEnrollmentSnapshot } from '@/lib/rules-snapshot'
 import { TUITION_PURPOSES, inferTotalTuition, roundMoney, tuitionPaidTotal } from '@/lib/tuition-installments'
@@ -272,55 +273,13 @@ export async function evaluateCertificateRecordEligibility(cert: {
   if (cert.type && cert.type !== 'PROGRAM_COMPLETION') {
     return { ok: true, score: null, gradeLabel: null, missing: [], components: [] }
   }
+  const binding=await resolveCertificateProgramBinding(cert)
+  if(!binding.ok)return {ok:false,score:null,gradeLabel:null,missing:['ارتباط صاحب الشهادة والتسجيل والبرنامج'],components:[],error:'روابط الشهادة غير متطابقة؛ يلزم تدقيق إداري.'}
   if (cert.legacy) {
     return { ok: true, score: null, gradeLabel: cert.grade || null, missing: [], components: [] }
   }
 
-  let userId = cert.userId || null
-  let programId: string | null = null
-  let admissionId = cert.admissionId || null
-
-  if (admissionId) {
-    const admission = await db.admissionApplication.findUnique({
-      where: { id: admissionId },
-      select: { userId: true, programId: true },
-    })
-    userId = userId || admission?.userId || null
-    programId = admission?.programId || null
-  }
-
-  if ((!userId || !programId) && cert.enrollmentId) {
-    const enrollment = await db.enrollment.findUnique({
-      where: { id: cert.enrollmentId },
-      select: { userId: true, programId: true },
-    })
-    userId = userId || enrollment?.userId || null
-    programId = programId || enrollment?.programId || null
-  }
-
-  if ((!userId || !programId) && cert.serial) {
-    const enrollment = await db.enrollment.findFirst({
-      where: { certificateNo: cert.serial, ...(userId ? { userId } : {}) },
-      select: { userId: true, programId: true },
-    })
-    userId = userId || enrollment?.userId || null
-    programId = programId || enrollment?.programId || null
-  }
-
-  if (!programId && cert.program) {
-    const title = cert.program.trim()
-    const program = await db.program.findFirst({
-      where: {
-        OR: [
-          { titleAr: title },
-          { titleAr: { contains: title, mode: 'insensitive' } },
-          { titleEn: { contains: title, mode: 'insensitive' } },
-        ],
-      },
-      select: { id: true },
-    })
-    programId = program?.id || null
-  }
+  const {userId,programId,admissionId}=binding
 
   // Use the same financial scope as historical restoration. A payment
   // explicitly tied to another application must not suspend this award.
