@@ -63,6 +63,12 @@ export async function POST(req: NextRequest) {
 
     const appeal = await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${app.id} FOR UPDATE`
+      const locked = await tx.admissionApplication.findFirst({
+        where: { id: app.id, ...studentAdmissionOwnershipWhere(user) },
+        select: { id: true, userId: true, programId: true, program: true, status: true },
+      })
+      if (!locked || locked.userId !== app.userId || locked.programId !== app.programId ||
+          locked.program !== app.program || locked.status !== app.status) throw new Error('INSTALLMENT_ADMISSION_CHANGED')
       const existing = await tx.tuitionInstallmentAppeal.findFirst({
         where: { admissionId: app.id, status: { in: ['PENDING', 'APPROVED'] } },
         orderBy: { createdAt: 'desc' },
@@ -72,7 +78,7 @@ export async function POST(req: NextRequest) {
         data: {
           admissionId: app.id,
           userId: user.id,
-          programId: app.programId || null,
+          programId: locked.programId || null,
           enrollmentId: null,
           requestedInitialAmount,
           proposedSchedule: proposedSchedule || null,
@@ -98,6 +104,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, appeal })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول أولاً' }, { status: 401 })
+    if (e?.message === 'INSTALLMENT_ADMISSION_CHANGED') return NextResponse.json({ error: 'تغيّر ارتباط الطلب أو البرنامج أثناء المعالجة. حدّث الصفحة قبل تقديم الالتماس.', code: 'INSTALLMENT_ADMISSION_CHANGED' }, { status: 409 })
     if (e?.message === 'INSTALLMENT_APPEAL_APPROVED_EXISTS') return NextResponse.json({ error: 'يوجد طلب تقسيط معتمد بالفعل' }, { status: 409 })
     if (e?.message === 'INSTALLMENT_APPEAL_PENDING_EXISTS') return NextResponse.json({ error: 'يوجد التماس تقسيط قيد الدراسة بالفعل' }, { status: 409 })
     console.error('tuition appeals POST error:', e)

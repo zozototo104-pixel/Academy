@@ -26,6 +26,7 @@ export async function POST(req: NextRequest) {
         fullName: true,
         reference: true,
         program: true,
+        programId: true,
         status: true,
       },
     })
@@ -75,6 +76,14 @@ export async function POST(req: NextRequest) {
       try {
         payment = await db.$transaction(async (tx) => {
           await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${app.id} FOR UPDATE`
+          // The actor and exact programme must still match after the lock.
+          // Earlier eligibility/amount checks cannot authorize a reassigned row.
+          const locked = await tx.admissionApplication.findFirst({
+            where: { id: app.id, ...studentAdmissionOwnershipWhere(user) },
+            select: { id: true, userId: true, programId: true, program: true, status: true, fullName: true, email: true },
+          })
+          if (!locked || locked.userId !== app.userId || locked.programId !== app.programId ||
+              locked.program !== app.program || locked.status !== app.status) throw new Error('INSTALLMENT_ADMISSION_CHANGED')
           const existingPending = await tx.payment.findFirst({
             where: { admissionId: app.id, purpose: 'TUITION_INSTALLMENT', status: 'UNPAID' },
             select: { invoiceNo: true },
@@ -87,14 +96,14 @@ export async function POST(req: NextRequest) {
           const installmentInvoiceData = await applyScholarshipToNewInvoiceData(tx, {
             invoiceNo: await nextInvoiceNo(),
             purpose: 'TUITION_INSTALLMENT',
-            description: `دفعة جزئية من الرسوم الدراسية — ${app.program}`,
+            description: `دفعة جزئية من الرسوم الدراسية — ${locked.program}`,
             amount,
             currency: 'USD',
             status: 'UNPAID',
             admissionId: app.id,
-            userId: app.userId || user.id,
-            payerName: app.fullName,
-            payerEmail: app.email,
+            userId: locked.userId || user.id,
+            payerName: locked.fullName,
+            payerEmail: locked.email,
           })
           return tx.payment.create({ data: installmentInvoiceData })
         })
@@ -112,6 +121,7 @@ export async function POST(req: NextRequest) {
       const invoiceNo = String(e.message).split(':')[1] || ''
       return NextResponse.json({ error: `توجد فاتورة دفعة غير مسددة بالفعل (${invoiceNo}). ادفعها أو راجع الإدارة قبل إنشاء دفعة جديدة.` }, { status: 409 })
     }
+    if (e?.message === 'INSTALLMENT_ADMISSION_CHANGED') return NextResponse.json({ error: 'تغيّر ارتباط الطلب أو البرنامج أثناء المعالجة. حدّث الصفحة قبل إنشاء القسط.', code: 'INSTALLMENT_ADMISSION_CHANGED' }, { status: 409 })
     if (e?.message === 'TUITION_BALANCE_CHANGED') return NextResponse.json({ error: 'تغيّر الرصيد المتبقي أثناء المعالجة. حدّث الصفحة قبل إنشاء القسط.' }, { status: 409 })
     console.error('installment payment POST error:', e)
     return NextResponse.json({ error: 'تعذر إنشاء دفعة جزئية' }, { status: 500 })

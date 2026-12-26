@@ -1,0 +1,53 @@
+name: Campus installment owner lock PostgreSQL acceptance
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  campus-installment-lock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: installment_test
+          POSTGRES_PASSWORD: installment_fixture_only
+          POSTGRES_DB: academy_installment_lock
+        ports:
+          - 55488:5432
+        options: >-
+          --health-cmd "pg_isready -U installment_test -d academy_installment_lock"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CAMPUS_INSTALLMENT_LOCK_REQUIRED: "1"
+      CAMPUS_INSTALLMENT_LOCK_DB: postgresql://installment_test:installment_fixture_only@127.0.0.1:55488/academy_installment_lock
+      DATABASE_URL: postgresql://installment_test:installment_fixture_only@127.0.0.1:55488/academy_installment_lock
+      DIRECT_URL: postgresql://installment_test:installment_fixture_only@127.0.0.1:55488/academy_installment_lock
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - name: Prepare disposable PostgreSQL fixture only
+        run: |
+          bunx prisma generate
+          bunx prisma migrate deploy
+      - name: Require eight real PostgreSQL ownership and programme lock cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --isolate --timeout 60000 tests/learning/installment-owner-lock.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/installment-owner-lock.txt"
+          grep -Eq '^[[:space:]]*8 pass[[:space:]]*$' "$RUNNER_TEMP/installment-owner-lock.txt"
+          grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/installment-owner-lock.txt"
+          if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/installment-owner-lock.txt"; then exit 1; fi
