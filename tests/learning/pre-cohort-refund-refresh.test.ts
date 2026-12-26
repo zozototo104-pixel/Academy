@@ -84,3 +84,31 @@ test('pre-cohort refund request reconciles a conflict or unknown outcome with on
   if(result.exitCode)throw Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
 })
+
+test('counterpart invalidation is an informational stale state, not a second operation failure',()=>{
+  const result=Bun.spawnSync([process.execPath,'-e',`
+    import {mock} from 'bun:test'
+    import assert from 'node:assert/strict'
+    const react={...await import('react')};let slots=[],at=0,effects=[],mounted=false,controls
+    mock.module('react',()=>({...react,useState:v=>{const i=at++;if(!(i in slots))slots[i]=typeof v==='function'?v():v;return [slots[i],x=>{slots[i]=typeof x==='function'?x(slots[i]):x}]},useRef:v=>{const i=at++;if(!(i in slots))slots[i]={current:v};return slots[i]},useCallback:f=>f,useEffect:f=>{if(!mounted)effects.push(f)}}))
+    let requests=0;const row={admissionId:'synthetic',reference:'QA',studentName:'طالب QA',status:'AWAITING_TUITION',refundableCents:0,currency:'USD',hasPaidRefund:false,refundBlocked:false,canRequestRefund:true}
+    mock.module('@/lib/store',()=>({api:async()=>{requests++;return {waitingCandidates:[row],refundRequests:[]}}}))
+    globalThis.window={setTimeout(fn){effects.push(fn);return 0},clearTimeout(){}}
+    const {PreCohortRefundsPanel}=await import('./src/components/aact/LearningCohortsWorkspace')
+    const render=()=>{at=0;const result=PreCohortRefundsPanel({programId:'qa',registerControls:c=>controls=c});mounted=true;return result}
+    const flush=async()=>{while(effects.length){effects.shift()();await new Promise(r=>setImmediate(r))}}
+    const nodes=n=>Array.isArray(n)?n.flatMap(nodes):n&&typeof n==='object'?[n,...nodes(n.props?.children)]:[]
+    const text=n=>Array.isArray(n)?n.map(text).join(''):n&&typeof n==='object'?text(n.props?.children):String(n??'')
+    render();await flush();let tree=render();assert.equal(requests,1)
+    controls.invalidate();tree=render()
+    assert.equal(nodes(tree).filter(n=>n.props?.role==='alert').length,0)
+    assert.match(text(tree),/سجل الاستردادات يحتاج إلى تحديث قبل أي إجراء/)
+    assert.equal(nodes(tree).find(n=>n.props?.children==='تسجيل طلب استرداد').props.disabled,true)
+    assert.equal(requests,1)
+    await controls.refresh();tree=render();assert.doesNotMatch(text(tree),/سجل الاستردادات يحتاج إلى تحديث/)
+    assert.equal(requests,2)
+    controls.revoke();tree=render();assert.equal(tree,null)
+  `],{cwd:process.cwd(),stderr:'pipe'})
+  if(result.exitCode)throw Error(result.stderr.toString())
+  expect(result.exitCode).toBe(0)
+})

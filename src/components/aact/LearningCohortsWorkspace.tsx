@@ -481,7 +481,7 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
   const currentHistoryPages=()=>data.cohorts.map(c=>({cohortId:c.id,refundPage:c.refundHistory?.page??1,waitingPage:c.waitingHistoryPage?.page??1})).filter(p=>p.refundPage>1||p.waitingPage>1)
   const reconcilePreCohortFinance=async()=>{await load(search,'',true,undefined,false,currentHistoryPages())}
   const invalidatePreCohortFinance=()=>{invalidateRead();invalidateFinanceSummaries();setReadValid(false)}
-  const revokePreCohortFinance=()=>{invalidateRead();clearAccess();setError('تعذر التحقق من صلاحية قراءة الدفعات.');setLoading(false)}
+  const revokePreCohortFinance=(errorMessage:string)=>{invalidateRead();clearAccess();setError(errorMessage);setLoading(false)}
   const panelOperating=operationOwner==='panel'
   const workspaceOperating=operationOwner!==null
   const beginPanelOperation=()=>!busy&&!loading&&beginOperation('panel')
@@ -587,11 +587,12 @@ type PreCohortRefundRow = {
   createdAt: string
 }
 
-export function PreCohortRefundsPanel({ programId, onFinancialChange, onFinancialReconciled, onAccessLost, externalBusy=false, beginOperation, endOperation, registerControls }: { programId: string; onFinancialChange?: () => void; onFinancialReconciled?: () => Promise<void>; onAccessLost?: () => void; externalBusy?:boolean; beginOperation?:()=>boolean; endOperation?:()=>void; registerControls?:(controls:{refresh:()=>Promise<void>;revoke:()=>void;invalidate:()=>void}|null)=>void }) {
+export function PreCohortRefundsPanel({ programId, onFinancialChange, onFinancialReconciled, onAccessLost, externalBusy=false, beginOperation, endOperation, registerControls }: { programId: string; onFinancialChange?: () => void; onFinancialReconciled?: () => Promise<void>; onAccessLost?: (errorMessage:string) => void; externalBusy?:boolean; beginOperation?:()=>boolean; endOperation?:()=>void; registerControls?:(controls:{refresh:()=>Promise<void>;revoke:()=>void;invalidate:()=>void}|null)=>void }) {
   const [candidates, setCandidates] = useState<PreCohortCandidate[]>([])
   const [refunds, setRefunds] = useState<PreCohortRefundRow[]>([])
   const [loading, setLoading] = useState(true)
   const [readValid, setReadValid] = useState(false)
+  const [invalidated, setInvalidated] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -609,7 +610,7 @@ export function PreCohortRefundsPanel({ programId, onFinancialChange, onFinancia
   const release=()=>{localOperation.current=false;endOperation?.()}
   const clearAccess = useCallback(() => {
     readSequence.current++
-    setReadValid(false)
+    setReadValid(false);setInvalidated(false)
     setCandidates([]); setRefunds([])
     setSelectedAdmissionId(''); setReason('')
     setSettlingId(null); setSettleReason(''); setPayoutRef('')
@@ -625,7 +626,7 @@ export function PreCohortRefundsPanel({ programId, onFinancialChange, onFinancia
       if(seq!==readSequence.current)return
       setCandidates(res.waitingCandidates || [])
       setRefunds(res.refundRequests || [])
-      setReadValid(true)
+      setReadValid(true);setInvalidated(false)
       setError(preserveError)
     } catch (e) {
       if(seq!==readSequence.current)return
@@ -647,16 +648,16 @@ export function PreCohortRefundsPanel({ programId, onFinancialChange, onFinancia
     return () => {window.clearTimeout(t);invalidatePanelRead()}
   }, [load,invalidatePanelRead])
 
-  useEffect(()=>{registerControls?.({refresh:()=>load(),revoke:()=>{clearAccess();setLoading(false);setError('تعذر التحقق من صلاحية قراءة الاستردادات.')},invalidate:()=>{readSequence.current++;setLoading(false);setReadValid(false);setError('سجل الاستردادات يحتاج إلى تحديث قبل أي إجراء.')}});return()=>registerControls?.(null)},[registerControls,load,clearAccess])
+  useEffect(()=>{registerControls?.({refresh:()=>load(),revoke:()=>{clearAccess();setLoading(false);setError('')},invalidate:()=>{readSequence.current++;setLoading(false);setReadValid(false);setInvalidated(true)}});return()=>registerControls?.(null)},[registerControls,load,clearAccess])
   const manualRefresh=async()=>{if(busy||loading||!acquire())return;try{await load()}finally{release()}}
 
   const handleMutationError = async (err: unknown) => {
     const status = (err as { status?: number } | null)?.status
     if (status === 401 || status === 403) {
       onFinancialChange?.()
-      onAccessLost?.()
+      onAccessLost?.(message(err))
       clearAccess()
-      setError(message(err))
+      setError(onAccessLost?'':message(err))
       return
     }
     if (status === 409) {
@@ -733,7 +734,7 @@ export function PreCohortRefundsPanel({ programId, onFinancialChange, onFinancia
     }
   }
 
-  if (!loading && !error && !notice && candidates.length === 0 && refunds.length === 0) return null
+  if (!loading && !error && !notice && !invalidated && candidates.length === 0 && refunds.length === 0) return null
 
   return (
     <section className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/40 p-3 text-xs">
@@ -745,6 +746,7 @@ export function PreCohortRefundsPanel({ programId, onFinancialChange, onFinancia
         <Button type="button" size="sm" variant="outline" disabled={loading || busy || externalBusy} onClick={() => void manualRefresh()}>تحديث</Button>
       </div>
       {error && <p role="alert" className="rounded bg-red-50 p-2 text-red-700">{error}</p>}
+      {invalidated&&!error&&<p aria-live="polite" className="rounded bg-amber-50 p-2 text-amber-800">سجل الاستردادات يحتاج إلى تحديث قبل أي إجراء.</p>}
       {notice && <p role="status" className="rounded bg-emerald-50 p-2 text-emerald-800">{notice}</p>}
       {requestable.length > 0 && (
         <form onSubmit={submitRefund} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">

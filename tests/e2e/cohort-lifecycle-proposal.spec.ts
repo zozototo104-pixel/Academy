@@ -303,7 +303,7 @@ test('isolated flexible learning workspaces: cohort refund reconciles lost respo
   const origin='http://cohort-refund-readback.test'
   let mode:'conflict'|'lostCommitted'|'deny'='conflict'
   const requests:unknown[]=[]
-  let reads=0,committed=false
+  let reads=0,committed=false,panelPending=false,releasePanel:()=>void=()=>{}
   try {
     const entry=join(dir,'fixture.tsx'),output=join(dir,'fixture.js')
     writeFileSync(entry,`import {createRoot} from 'react-dom/client'
@@ -317,7 +317,10 @@ createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace pr
       if(u.pathname==='/')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="/fixture.js"></script></html>'})
       if(u.pathname==='/fixture.js')return route.fulfill({contentType:'application/javascript',body:script})
       if(u.pathname==='/favicon.ico')return route.fulfill({status:204})
-      if(u.pathname==='/api/learning-cohorts/pre-cohort-refunds')return route.fulfill({json:{waitingCandidates:[],refundRequests:[]}})
+      if(u.pathname==='/api/learning-cohorts/pre-cohort-refunds'){
+        if(mode==='lostCommitted')await new Promise<void>(resolve=>{panelPending=true;releasePanel=resolve})
+        return route.fulfill({json:{waitingCandidates:[],refundRequests:[]}})
+      }
       if(u.pathname!=='/api/learning-cohorts')return route.abort()
       if(route.request().method()==='PATCH'){
         requests.push(route.request().postDataJSON())
@@ -342,6 +345,10 @@ createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace pr
     mode='lostCommitted'
     await confirm.click()
     await expect(page.getByRole('alert')).toContainText('تعذر تأكيد نتيجة العملية')
+    await expect(page.getByText('سجل الاستردادات يحتاج إلى تحديث قبل أي إجراء.',{exact:true})).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(1)
+    await expect.poll(()=>panelPending).toBe(true)
+    releasePanel()
     await expect(page.getByRole('button',{name:'طلب استرداد',exact:true})).toHaveCount(0)
     await expect(confirm).toHaveCount(0)
     await page.getByText('طلبات الاسترداد المسجّلة لهذه الدفعة (1)',{exact:true}).click()
@@ -355,7 +362,7 @@ createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace pr
     await expect(page.getByRole('alert')).toHaveText('انتهت الصلاحية')
     await expect(page.getByText('طالب اصطناعي',{exact:false})).toHaveCount(0)
     expect(reads).toBe(3);expect(requests).toHaveLength(3)
-  }finally{rmSync(dir,{recursive:true,force:true})}
+  }finally{releasePanel();rmSync(dir,{recursive:true,force:true})}
 })
 
 test('isolated flexible learning workspaces: both cohort history pages and drafts follow fresh revision and payout amount',async({page})=>{
