@@ -173,10 +173,36 @@ export async function closeSemesterState(
 
 // Only approvals with a stored end are timed renewals. Older program
 // extensions continue to use their existing extensionDays.
-export async function renewalDeadlineFor(client: AnyClient, enrollmentId: string, semester: number): Promise<Date | null> {
-  const grant = await client.programExtensionRequest?.findFirst?.({
-    where: { enrollmentId, status: 'APPROVED', validUntil: { not: null }, OR: [{ semester }, { semester: null }] },
-    orderBy: { validUntil: 'desc' }, select: { validUntil: true },
+export async function renewalDeadlineFor(
+  client: AnyClient,
+  enrollmentId: string,
+  semester: number,
+  scope?: { userId?: string; programId?: string },
+): Promise<Date | null> {
+  if (!client.programExtensionRequest?.findFirst) return null
+  const hasEnrollmentLookup = typeof client.enrollment?.findUnique === 'function'
+  const enrollment = hasEnrollmentLookup
+    ? await client.enrollment.findUnique({ where: { id: enrollmentId }, select: { userId: true, programId: true } })
+    : null
+  if (hasEnrollmentLookup) {
+    if (!enrollment) return null
+    if (scope?.userId && enrollment.userId !== scope.userId) return null
+    if (scope?.programId && enrollment.programId !== scope.programId) return null
+  }
+  const userId = enrollment?.userId ?? scope?.userId
+  const programId = enrollment?.programId ?? scope?.programId
+  const where: Record<string, unknown> = {
+    enrollmentId,
+    status: 'APPROVED',
+    validUntil: { not: null },
+    OR: [{ semester }, { semester: null }],
+  }
+  if (userId) where.userId = userId
+  if (programId) where.programId = programId
+  const grant = await client.programExtensionRequest.findFirst({
+    where,
+    orderBy: { validUntil: 'desc' },
+    select: { validUntil: true },
   })
   return grant?.validUntil ? new Date(grant.validUntil) : null
 }
@@ -244,7 +270,10 @@ export async function submissionWindowCheck(
   }
   if (getProgramMaxDays(args.program) == null) return openUntil(programEnd)
   const units = await loadUnits(client, args.enrollment)
-  const renewal = await renewalDeadlineFor(client, args.enrollment.id, args.semester)
+  const renewal = await renewalDeadlineFor(client, args.enrollment.id, args.semester, {
+    userId: args.enrollment.userId,
+    programId: args.enrollment.programId,
+  })
   if (renewal && renewal > now) return openUntil(programEnd, renewal)
   const semesterWindow = getSemesterWindows(enrollmentAcademicStart(args.enrollment), args.program, units, args.enrollment.extensionDays || 0)
     .find((w) => w.semester === args.semester)

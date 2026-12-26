@@ -14,6 +14,7 @@ const STALE_SUBMITTED_REVIEW_MS = 2 * 60 * 60 * 1000 // Above the worst expected
 
 // POST /api/program-exam/start — يبدأ أو يستعيد محاولة STARTED بعد ضغط الطالب زر البدء
 export async function POST(req: NextRequest) {
+  const serverReceivedAtMs = Date.now()
   try {
     const user = await requireUser()
     const body = await req.json().catch(() => null)
@@ -99,6 +100,7 @@ export async function POST(req: NextRequest) {
     }
 
     const now = new Date()
+    const examDurationMs = exam.durationMin * 60 * 1000
     const allowedMs = (exam.durationMin + 2) * 60 * 1000
     const startState = await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`
@@ -131,13 +133,19 @@ export async function POST(req: NextRequest) {
         if (!startedAttempt.startedAt) {
           startedAttempt = await tx.programExamAttempt.update({ where: { id: startedAttempt.id }, data: { startedAt: effectiveStartedAt }, select: { id: true, startedAt: true, createdAt: true } })
         }
-        if (effectiveStartedAt.getTime() + allowedMs < now.getTime()) {
+        if (effectiveStartedAt.getTime() + allowedMs < serverReceivedAtMs) {
           const expired = await tx.programExamAttempt.updateMany({
             where: { id: startedAttempt.id, status: 'STARTED' },
             data: { status: 'EXPIRED', score: 0, finalScore: 0, passed: false, durationUsedMin: exam.durationMin + 2, submittedAt: now },
           })
           if (expired.count !== 1) return { blocked: 'GRADING' as const, attempt: null, maxAttempts, completedAttempts }
           return { blocked: 'EXPIRED' as const, attempt: null, maxAttempts, completedAttempts: completedAttempts + 1 }
+        }
+        // Past exact 00:00 deadline but still inside official submission grace:
+        // do NOT resume questions and do NOT mutate STARTED -> EXPIRED while an
+        // in-flight auto-submit from the open tab may still commit.
+        if (serverReceivedAtMs >= effectiveStartedAt.getTime() + examDurationMs) {
+          return { blocked: 'EXPIRED_IN_GRACE' as const, attempt: null, maxAttempts, completedAttempts }
         }
       }
       if (!startedAttempt) {
@@ -218,17 +226,21 @@ export async function POST(req: NextRequest) {
       error: 'نتيجة محاولتك السابقة بانتظار تأكيد المشرف — لا يمكنك بدء محاولة جديدة حتى تُعتمد النتيجة',
       code: 'NEEDS_REVIEW',
     }, { status: 409 })
-    if (startState.blocked === 'EXPIRED') return NextResponse.json({ error: 'انتهت المحاولة وحُسبت صفر', code: 'ATTEMPT_EXPIRED', maxAttempts: startState.maxAttempts, attemptsUsed: startState.completedAttempts }, { status: 409 })
+    if (startState.blocked === 'EXPIRED' || startState.blocked === 'EXPIRED_IN_GRACE') {
+      return NextResponse.json({ error: 'انتهت المحاولة وحُسبت صفر', code: 'ATTEMPT_EXPIRED', maxAttempts: startState.maxAttempts, attemptsUsed: startState.completedAttempts }, { status: 409 })
+    }
     if (startState.blocked === 'PASSED') return NextResponse.json({ error: 'لقد اجتزت هذا الاختبار سابقاً، لا يمكن بدء محاولة جديدة', code: 'ALREADY_PASSED' }, { status: 403 })
     if (!startState.attempt) return NextResponse.json({ error: 'تعذر بدء الاختبار' }, { status: 409 })
 
+    const attemptStartedAt = startState.attempt.startedAt || startState.attempt.createdAt
     return NextResponse.json({
       ok: true,
       attempt: {
         id: startState.attempt.id,
-        startedAt: startState.attempt.startedAt || startState.attempt.createdAt,
+        startedAt: attemptStartedAt,
       },
       durationMin: exam.durationMin,
+      deadlineAt: new Date(new Date(attemptStartedAt).getTime() + exam.durationMin * 60 * 1000).toISOString(),
       serverNow: new Date().toISOString(),
       maxAttempts: startState.maxAttempts,
       attemptsUsed: startState.completedAttempts,

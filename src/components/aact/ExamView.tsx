@@ -157,7 +157,7 @@ export function ExamView() {
   const lastDraftPayloadRef = useRef('')
   const submittedRef = useRef(false)
   const serverOffsetMsRef = useRef(0)
-  const countdownRef = useRef<{ startedAtMs: number; durationMin: number } | null>(null)
+  const countdownRef = useRef<{ startedAtMs: number; durationMin: number; monotonicDeadline: number } | null>(null)
 
   // ===== 12.2: المراقبة الإلكترونية الاختيارية (AI Proctoring) =====
   const [proctorConsent, setProctorConsent] = useState(false)
@@ -189,9 +189,8 @@ export function ExamView() {
   const syncCountdown = useCallback(() => {
     const countdown = countdownRef.current
     if (!countdown) return
-    const serverNowMs = Date.now() + serverOffsetMsRef.current
-    const elapsedSec = Math.max(0, Math.floor((serverNowMs - countdown.startedAtMs) / 1000))
-    setSecondsLeft(Math.max(0, countdown.durationMin * 60 - elapsedSec))
+    const remainingMs = countdown.monotonicDeadline - performance.now()
+    setSecondsLeft(Math.max(0, Math.ceil(remainingMs / 1000)))
   }, [])
 
   const configureCountdown = useCallback((startedAtValue: string | number | Date | null | undefined, durationMin?: number | null, serverNow?: string | null) => {
@@ -203,8 +202,14 @@ export function ExamView() {
     const parsedStartedAt = new Date(startedAtValue).getTime()
     if (!Number.isFinite(parsedStartedAt)) return
     const parsedServerNow = serverNow ? new Date(serverNow).getTime() : NaN
+    const anchorNowMs = Number.isFinite(parsedServerNow) ? parsedServerNow : Date.now()
     if (Number.isFinite(parsedServerNow)) serverOffsetMsRef.current = parsedServerNow - Date.now()
-    countdownRef.current = { startedAtMs: parsedStartedAt, durationMin }
+    const deadlineMs = parsedStartedAt + durationMin * 60_000
+    countdownRef.current = {
+      startedAtMs: parsedStartedAt,
+      durationMin,
+      monotonicDeadline: performance.now() + (deadlineMs - anchorNowMs),
+    }
     setStartedAt(parsedStartedAt)
     syncCountdown()
   }, [syncCountdown])
@@ -654,6 +659,7 @@ export function ExamView() {
     if (!data || examStarted || finalStartLock.current) return
     finalStartLock.current = true
     setFinalStartBusy(true)
+    const generation = draftGeneration.current
     const enable = activeExamKind === 'final' && proctorConsent
     let stream: MediaStream | null = null
     if (enable) {
@@ -685,8 +691,20 @@ export function ExamView() {
       if (!Array.isArray(fresh.questions) || !fresh.questions.length) {
         throw new Error('تعذر تحميل أسئلة المحاولة النشطة. أعد المحاولة لاستكمال نفس الامتحان.')
       }
-      configureCountdown(started?.attempt?.startedAt, started?.durationMin || data.exam.durationMin, started?.serverNow)
+      if (draftGeneration.current !== generation) {
+        stream?.getTracks().forEach((track) => track.stop())
+        return
+      }
+      draftLoadedRef.current = false
+      setDraftStatus('loading')
       setData(fresh)
+      configureCountdown(started?.attempt?.startedAt, started?.durationMin || data.exam.durationMin, started?.serverNow)
+      await loadAttemptDraft(fresh, () => draftGeneration.current === generation)
+      if (draftGeneration.current !== generation) {
+        stream?.getTracks().forEach((track) => track.stop())
+        return
+      }
+      syncCountdown()
       setProctorEnabled(enable)
       setExamStarted(true)
       if (stream) {
@@ -1268,13 +1286,33 @@ export function ExamView() {
           </div>
         )}
 
-        {/* شريط المراقبة الإلكترونية النشطة */}
+        {/* شريط المراقبة الإلكترونية النشطة (مع معاينة الكاميرا المدمجة كي لا تغطي أزرار التنقل أو التسليم) */}
         {proctorEnabled && examStarted && !result && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 p-3">
-            <p className="flex items-center gap-1.5 text-[11px] font-black text-red-700">
-              <ShieldAlert className="h-3.5 w-3.5" /> المراقبة الإلكترونية مفعلة — {violationCount} مخالفة (خروج/تبديل نوافذ)
-            </p>
-            <span className="text-[10px] font-bold text-red-400">تبديل النوافذ يُسجل تلقائياً ويرفق بتقرير امتحانك</span>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="flex items-center gap-1.5 text-[11px] font-black text-red-700">
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" /> المراقبة الإلكترونية مفعلة — {violationCount} مخالفة (خروج/تبديل نوافذ)
+              </p>
+              <span className="block text-[10px] font-bold text-red-400">تبديل النوافذ يُسجل تلقائياً ويرفق بتقرير امتحانك</span>
+            </div>
+            {proctorActive && (
+              <div className={`relative flex shrink-0 items-center overflow-hidden border-2 border-[#b22234]/60 shadow-sm ${proctorPipCollapsed ? 'rounded-full bg-white pr-0.5' : 'rounded-xl bg-black'}`}>
+                <video
+                  ref={proctorVideoRef}
+                  muted
+                  playsInline
+                  className={proctorPipCollapsed ? 'h-8 w-10 shrink-0 rounded-full object-cover [transform:scaleX(-1)]' : 'h-20 w-24 rounded-lg object-cover [transform:scaleX(-1)]'}
+                />
+                {proctorPipCollapsed ? (
+                  <button type="button" onClick={() => setProctorPipCollapsed(false)} aria-label="إظهار نافذة المراقبة" className="px-2 text-[10px] font-black text-[#b22234]">مراقبة</button>
+                ) : (
+                  <>
+                    <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-black/60 py-0.5 text-center text-[8px] font-black text-white">مراقبة إلكترونية</span>
+                    <button type="button" onClick={() => setProctorPipCollapsed(true)} aria-label="طي نافذة المراقبة" className="absolute left-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-[11px] font-black leading-none text-white">×</button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -1405,21 +1443,6 @@ export function ExamView() {
           )}
         </CardContent>
       </Card>
-
-      {/* نافذة كاميرا المراقبة (PIP) — قابلة للطي حتى لا تغطي أزرار التنقل؛ عنصر الفيديو نفسه يبقى متصلاً في الحالتين فالالتقاط يستمر */}
-      {proctorEnabled && proctorActive && !result && (
-        <div className={`fixed bottom-24 left-4 z-40 flex items-center overflow-hidden border-2 border-[#b22234]/60 shadow-2xl lg:bottom-8 ${proctorPipCollapsed ? 'rounded-full bg-white' : 'rounded-xl'}`}>
-          <video ref={proctorVideoRef} muted playsInline className={proctorPipCollapsed ? 'h-9 w-12 shrink-0 object-cover [transform:scaleX(-1)]' : 'h-28 w-20 object-cover sm:h-36 sm:w-28 [transform:scaleX(-1)]'} />
-          {proctorPipCollapsed ? (
-            <button type="button" onClick={() => setProctorPipCollapsed(false)} aria-label="إظهار نافذة المراقبة" className="px-2 text-[10px] font-black text-[#b22234]">مراقبة</button>
-          ) : (
-            <>
-              <span className="absolute inset-x-0 bottom-0 bg-black/60 py-0.5 text-center text-[8px] font-black text-white">مراقبة إلكترونية</span>
-              <button type="button" onClick={() => setProctorPipCollapsed(true)} aria-label="طي نافذة المراقبة" className="absolute left-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-[11px] font-black leading-none text-white">×</button>
-            </>
-          )}
-        </div>
-      )}
 
       {/* Nav */}
       <div className="mt-5 flex items-center justify-between gap-3">

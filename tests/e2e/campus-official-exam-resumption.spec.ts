@@ -273,10 +273,10 @@ for (const semester of [false, true]) {
     expect(official).toMatchObject({ attemptId: first.id, score: 100 })
     const graded = await attempts()
     expect(graded).toMatchObject([{ id: first.id, status: 'GRADED', score: 100 }])
-    // The existing endpoints reject replay differently. Neither may create another result.
+    // Both submit endpoints now reject replayed owned attempts with 409 without creating another result.
     const retry = page.waitForResponse((r) => r.url() === submitURL)
     await submit.click()
-    expect((await retry).status()).toBe(semester ? 400 : 409)
+    expect((await retry).status()).toBe(409)
     const answers = semester
       ? await db.programAnswer.findMany({ where: { attemptId: first.id } })
       : await db.answer.findMany({ where: { attemptId: first.id } })
