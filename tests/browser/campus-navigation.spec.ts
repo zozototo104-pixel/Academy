@@ -1,0 +1,150 @@
+import {expect,test,type Locator} from '@playwright/test'
+
+test.beforeEach(async({page,baseURL})=>{
+  await page.route('**/*',route=>{
+    const url=new URL(route.request().url())
+    return url.origin===baseURL && url.pathname!=='/api/monitoring/csp' ? route.continue() : route.abort()
+  })
+})
+
+const checkTargets=async(pins:Locator)=>{
+  const problems=await pins.evaluateAll(buttons=>{
+    const rects=buttons.map(b=>b.getBoundingClientRect())
+    const box=buttons[0].parentElement!.getBoundingClientRect()
+    return rects.flatMap((r,i)=>{
+      const errors:string[]=[]
+      if(r.width<44 || r.height<44) errors.push('small '+i)
+      if(r.left<box.left-1||r.top<box.top-1||r.right>box.right+1||r.bottom>box.bottom+1) errors.push('clipped '+i)
+      for(const [j,s] of rects.entries())
+        if(j>i && Math.min(r.right,s.right)>Math.max(r.left,s.left)+.1 && Math.min(r.bottom,s.bottom)>Math.max(r.top,s.top)+.1)
+          errors.push('overlap '+i+'-'+j)
+      return errors
+    })
+  })
+  expect.soft(problems).toEqual([])
+}
+
+test('directory | floor keys, touch targets and explicit navigation',async({page},info)=>{
+  const fallback=info.project.name==='phone'
+  await page.goto(fallback?'/campus':'/campus#directory',{waitUntil:'domcontentloaded'})
+  if(fallback) await expect(page.getByRole('heading',{name:/تعذّر تشغيل العرض/})).toBeVisible({timeout:90000})
+  const trigger=page.getByRole('button',{name:'خريطة المقر والقاعات',exact:true})
+  await trigger.focus({timeout:90000})
+  await trigger.press('Enter')
+  const map=page.getByRole('dialog',{name:'خريطة المقر',exact:true})
+  await expect(map).toBeVisible()
+  await expect(map).toHaveCSS('direction','rtl')
+  const floor=(name:string)=>map.getByRole('button',{name,exact:true})
+  const pins=map.locator('button[aria-label^="حدّد"]')
+  for(const label of ['الأرضي','الأول','الثاني · الأنشطة']){
+    await floor(label).click()
+    await expect(pins.first()).toBeVisible()
+    expect.soft((await floor(label).boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    await checkTargets(pins)
+    expect(await map.evaluate(d=>d.scrollWidth<=d.clientWidth+1)).toBeTruthy()
+    await page.screenshot({path:info.outputPath(label+'.png')})
+  }
+  await expect(map.getByRole('button',{name:/قاعة المذاكرة/})).toHaveCount(0)
+  await floor('الأرضي').click()
+  await floor('الأرضي').press('ArrowLeft')
+  await expect(floor('الأول')).toBeFocused({timeout:3000})
+  await expect(floor('الأول')).toHaveAttribute('aria-pressed','true')
+  await page.keyboard.press('End')
+  await expect(floor('الثاني · الأنشطة')).toBeFocused()
+  await page.keyboard.press('Home')
+  await expect(floor('الأرضي')).toBeFocused()
+  const pin=pins.nth(4)
+  if(info.project.use.hasTouch) await pin.tap()
+  else await pin.press('Enter')
+  await expect(map.getByRole('region',{name:/مسؤولة الامتحانات والالتماسات/})).toBeFocused()
+  const last=map.getByRole('button',{name:/مسؤولة الدعم الفني/}).last()
+  if(info.project.use.hasTouch) await last.tap()
+  else await last.press('Enter')
+  const selected=map.getByRole('region',{name:/مسؤولة الدعم الفني/})
+  await expect(selected).toBeFocused()
+  await expect(floor('انتقل الآن')).toBeInViewport({ratio:.98})
+  await expect(map).toBeVisible()
+  await page.screenshot({path:info.outputPath('selected.png')})
+  await page.keyboard.press('Tab')
+  await expect(floor('انتقل الآن')).toBeFocused()
+  const search=map.getByRole('searchbox')
+  await search.fill('مكتب الدكتور محمد')
+  await expect(map.getByText('مكتب الدكتور محمد — مدير الأكاديمية · الأول')).toBeVisible()
+  await search.press('Enter')
+  await expect(map.getByRole('region',{name:/مكتب الدكتور محمد/})).toBeFocused()
+  await expect(map).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(map).toHaveCount(0)
+  await expect(trigger).toBeFocused()
+})
+
+test('WebGL | first view and lift preserve the canvas buffer at fixed size',async({page},info)=>{
+  const models=['/campus/models/man-suit.glb','/campus/models/campus-receptionist.glb']
+  const firstAssets:string[]=[]
+  page.on('request',r=>{
+    const path=new URL(r.url()).pathname
+    if(models.includes(path)||path==='/campus/tex/marble.webp')firstAssets.push(path)
+  })
+  await page.addInitScript(()=>{
+    const counters={links:0,buffer:0,start:0,linkedAtReady:0}
+    const link=WebGL2RenderingContext.prototype.linkProgram
+    WebGL2RenderingContext.prototype.linkProgram=function(program){
+      if(this.canvas instanceof HTMLCanvasElement && this.canvas.matches('main > canvas')) counters.links++
+      return link.call(this,program)
+    }
+    const observer=new MutationObserver(changes=>{
+      const live=document.querySelector('main[data-campus-live] > canvas')
+      if(!live)return
+      if(!counters.start){
+        counters.start=Math.round(performance.now())
+        counters.linkedAtReady=counters.links
+      }
+      for(const change of changes) if(change.target===live) counters.buffer++
+      live.setAttribute('data-perf-test',JSON.stringify(counters))
+    })
+    observer.observe(document,{subtree:true,attributes:true,attributeFilter:['width','height','data-campus-live']})
+  })
+  await page.goto('/campus',{waitUntil:'domcontentloaded'})
+  const canvas=page.locator('main[data-campus-live] > canvas')
+  await expect(canvas).toHaveAttribute('data-floor','0',{timeout:140000})
+  const metrics=async()=>JSON.parse((await canvas.getAttribute('data-perf-test'))!)
+  const before=await metrics()
+  console.log(info.project.name,'entrance',before,'requests',firstAssets)
+  for(const path of models)expect.soft(firstAssets.filter(asset=>asset===path)).toHaveLength(1)
+  const lift=page.getByRole('button',{name:'المصعد ↕'})
+  const mapButton=page.getByRole('button',{name:'الخريطة',exact:true})
+  const targets=await Promise.all([mapButton,lift].map(b=>b.evaluate(el=>{
+    const r=el.getBoundingClientRect()
+    return {height:r.height,visible:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}
+  })))
+  console.log(info.project.name,'map/lift',targets)
+  for(const target of targets){
+    expect.soft(target.height).toBeGreaterThanOrEqual(44)
+    expect.soft(target.visible).toBe(true)
+  }
+  for(const floor of [1,2,0]){
+    await lift.click()
+    const dialog=page.getByRole('dialog',{name:/المصعد/})
+    const button=dialog.getByRole('button').nth(3-floor)
+    await button.evaluate(b=>b.addEventListener('click',()=>document.documentElement.dataset.liftTest=String(performance.now()),{once:true}))
+    await button.click()
+    await expect(canvas).toHaveAttribute('data-floor',String(floor),{timeout:60000})
+    const time=await page.evaluate(()=>Math.round(performance.now()-Number(document.documentElement.dataset.liftTest)))
+    console.log(info.project.name,'floor',floor,'ms to observed frame',time,'buffer writes',(await metrics()).buffer-before.buffer)
+    await expect(canvas).toBeFocused()
+  }
+  expect.soft((await metrics()).buffer).toBe(before.buffer)
+  const start=await canvas.getAttribute('data-position')
+  await page.keyboard.down('ArrowUp')
+  try {await expect(canvas).not.toHaveAttribute('data-position',start!,{timeout:60000})}
+  finally {await page.keyboard.up('ArrowUp')}
+  await mapButton.click()
+  await expect(page.getByRole('dialog',{name:'خريطة المقر'})).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(mapButton).toBeFocused()
+  const w=page.viewportSize()!.width
+  await page.setViewportSize({width:w+32,height:page.viewportSize()!.height})
+  await expect(canvas).toHaveJSProperty('clientWidth',w+32,{timeout:90000})
+  await expect(canvas).toHaveJSProperty('width',w+32,{timeout:90000})
+  console.log(info.project.name,'resized',w+32,'buffer writes',(await metrics()).buffer-before.buffer)
+})

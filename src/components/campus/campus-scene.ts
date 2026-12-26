@@ -2550,6 +2550,8 @@ export function createCampusScene(
     }
     return recovering;
   };
+  let raf = 0;
+  let contextLost = false;
   const whenReady = (async () => {
     // Paint the active entrance hall as soon as the two entrance rigs are in;
     // defer remaining staff, furniture and night textures until after first frame.
@@ -2558,9 +2560,11 @@ export function createCampusScene(
     publishCharacters();
     callbacks.onProgress?.(1);
     publishDegraded();
-    renderer.compile(scene, camera);
-    renderer.render(scene, camera);
+    // Use the actual camera and visible zones on the very first draw. A
+    // whole-scene compile also prepares hidden floors and off-screen assets.
+    if (!contextLost) renderFrame(0);
     drawReady = true;
+    if (!contextLost && !raf) raf = requestAnimationFrame(animate);
     void loadDeferredStaff()
       .catch(() => {
         if (!disposed) {
@@ -2599,6 +2603,7 @@ export function createCampusScene(
   let paused = false;
   let pausedRendered = false;
   let upstairs = false, wing = false;
+  let cameraCut = true;
   let currentHall:string|null = null;
   let libraryNear = false;
   let directorZone: "outside" | "door" | "inside" = "outside";
@@ -2648,7 +2653,8 @@ export function createCampusScene(
     meetingSeat = null;
     delete canvas.dataset.meetingSeat;
     wing = activity;
-    resize();
+    cameraCut = true;
+    frameDesk();
     annex.visible = wing;
     callbacks.onWing?.(wing);
     upstairs = up;
@@ -2755,11 +2761,18 @@ export function createCampusScene(
     camera.lookAt(cameraTarget);
     camera.updateMatrixWorld(true);
   };
+  let bufferWidth=0, bufferHeight=0;
   const resize = () => {
     pausedRendered = false;
     const w = canvas.clientWidth || window.innerWidth;
     const h = canvas.clientHeight || window.innerHeight;
-    renderer.setSize(w, h, false);
+    // setSize rewrites both canvas attributes, even at the same size.
+    // setPixelRatio already resizes the backing buffer on DPR changes.
+    if (w !== bufferWidth || h !== bufferHeight) {
+      renderer.setSize(w, h, false);
+      bufferWidth=w;
+      bufferHeight=h;
+    }
     camera.aspect = w / h;
     frameDesk();
     if (wing && meetingSeat !== null) markMeetingDirty(4);
@@ -2780,8 +2793,6 @@ export function createCampusScene(
     pos.x - Math.sin(yaw) * distance, 1.7 + Math.sin(pitch) * distance,
     pos.z + Math.cos(yaw) * distance,
   );
-  let raf = 0;
-  let contextLost = false;
   let idleAfter = 0;
   let guidedLift: {
     elapsed: number;
@@ -2815,16 +2826,18 @@ export function createCampusScene(
       }
     });
     if (wing && meetingSeat !== null) markMeetingDirty(4);
-    if (!raf) raf = requestAnimationFrame(animate);
+    if (drawReady && !raf) raf = requestAnimationFrame(animate);
   };
   canvas.addEventListener("webglcontextlost", onContextLost);
   canvas.addEventListener("webglcontextrestored", onContextRestored);
 
-  const animate = () => {
+  function animate() {
     if (disposed || contextLost) return;
     raf = requestAnimationFrame(animate);
     const rawDt = clock.getDelta();
-    if (!drawReady || document.hidden) return; // render only after critical assets and when visible
+    if (!document.hidden) renderFrame(rawDt);
+  }
+  function renderFrame(rawDt: number) {
     if (paused && !speaker && !guidedLift && meetingSeat === null) {
       if (pausedRendered) return;
     }
@@ -3016,7 +3029,7 @@ export function createCampusScene(
     const desired = overview
       ? scratchDesired.set(0, (upstairs ? 28 : 36) * overviewScale, (upstairs ? 9 : 28) * overviewScale)
       : scratchEye;
-    camera.position.lerp(desired, 1 - Math.exp(-dt * (overview ? 2.6 : 9)));
+    camera.position.lerp(desired, cameraCut ? 1 : 1 - Math.exp(-dt * (overview ? 2.6 : 9)));
     if (!overview) {
       // The smoothing path itself may not clip a corner either.
       const settled = resolveCamera(pos, { x: camera.position.x, z: camera.position.z }, .18, walls());
@@ -3029,7 +3042,7 @@ export function createCampusScene(
       : scratchLook.set(
           pos.x + Math.sin(yaw) * 2.8 + Math.cos(yaw) * 0.35, 1.12, pos.z - Math.cos(yaw) * 2.8 + Math.sin(yaw) * 0.35,
         );
-    cameraTarget.lerp(look, 1 - Math.exp(-dt * 9));
+    cameraTarget.lerp(look, cameraCut ? 1 : 1 - Math.exp(-dt * 9));
     camera.lookAt(cameraTarget);
     player.group.visible = !!player.mixer && (overview || !isCloseCamera(pos, { x: camera.position.x, z: camera.position.z }));
     if (player.mixer && (player.group.visible || t < idleAfter || moving)) {
@@ -3079,7 +3092,8 @@ export function createCampusScene(
     if(canvas.dataset.activityBuilding!==structure)canvas.dataset.activityBuilding=structure;
     // Measured budget, readable by tests and by anyone inspecting the page:
     // draw calls and triangles include the shadow pass.
-    if (++frameCount % 2 === 0) {
+    if (++frameCount % 2 === 0 || cameraCut) {
+      cameraCut = false;
       canvas.dataset.drawCalls = String(renderer.info.render.calls);
       canvas.dataset.triangles = String(renderer.info.render.triangles);
       canvas.dataset.pixelRatio = String(renderer.getPixelRatio());
@@ -3095,8 +3109,7 @@ export function createCampusScene(
       canvas.dataset.camera = camera.position.toArray().map(coordinate => coordinate.toFixed(2)).join(",");
       canvas.dataset.cameraTarget = frameTarget.toArray().map(coordinate => coordinate.toFixed(2)).join(",");
     }
-  };
-  animate();
+  }
 
   return {
     setJoystick(x, y) { joystick = { x, y }; },

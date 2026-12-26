@@ -219,6 +219,7 @@ test("Dr. Mohammad office 3D integration, permissions, fallback, and 4 Anam scen
     // Now test the full unobstructed journey from Lobby (Floor 0) -> Lift -> Floor 1 -> Interior!
     await campusPage.getByRole("button", { name: "الخريطة" }).click();
     await expect(mapDialog).toBeVisible({ timeout: 30_000 });
+    await mapDialog.getByText("وصول مباشر إلى الخدمات", { exact: true }).click();
     await mapDialog.getByRole("button", { name: "مكتب الدكتور محمد", exact: true }).click();
     await expect(canvas).toHaveAttribute("data-floor", "1", { timeout: 240_000 });
     await expect(canvas).toHaveAttribute("data-director-office", "ready", { timeout: 90_000 });

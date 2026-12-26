@@ -104,3 +104,32 @@ main:not([data-campus-live]) .campus-size { display: none; }
     padding: 4px;
   }
 }
+
+/* Keep the scene toolbar clear of the lift row, including narrow phones. */
+[data-campus-live] > header :is(button,a),
+[data-campus-live] nav[aria-label="دليل الزيارة"] > button {
+  min-height: 44px;
+  min-width: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+@media (max-width: 639px) {
+  [data-campus-live] > header > div:last-child {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 4px;
+    flex: 1;
+    max-width: 238px;
+  }
+  [data-campus-live] > header :is(button,a) {
+    grid-column: span 2;
+    padding: 2px;
+    font-size: 11px;
+    line-height: 1.3;
+  }
+  [data-campus-live] > header button:nth-child(-n+2) {
+    grid-column: span 3;
+  }
+}
