@@ -297,3 +297,141 @@ createRoot(document.getElementById('root')!).render(<PreCohortRefundsPanel progr
     expect(writes[4]).toEqual({action:'settleRefund',programId:'qa',refundId:'qa-refund',decision:'PAID',reason:'سبب التوثيق',payoutReference:'QA-REF',paidCents:0,currency:'USD'})
   }finally{rmSync(dir,{recursive:true,force:true})}
 })
+
+test('isolated flexible learning workspaces: cohort refund reconciles lost responses against the official state',async({page})=>{
+  const dir=mkdtempSync(join(process.cwd(),'.cohort-refund-readback-'))
+  const origin='http://cohort-refund-readback.test'
+  let mode:'conflict'|'lostCommitted'|'deny'='conflict'
+  const requests:unknown[]=[]
+  let reads=0,committed=false
+  try {
+    const entry=join(dir,'fixture.tsx'),output=join(dir,'fixture.js')
+    writeFileSync(entry,`import {createRoot} from 'react-dom/client'
+import {LearningCohortsWorkspace} from '@/components/aact/LearningCohortsWorkspace'
+createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace programId="qa" admin planApproved/>)`)
+    execFileSync('bun',['build',entry,'--target=browser','--format=esm','--define','process.env.NODE_ENV="production"','--outfile='+output])
+    const script=readFileSync(output,'utf8')
+    await page.route('**/*',async route=>{
+      const u=new URL(route.request().url())
+      if(u.origin!==origin)return route.abort()
+      if(u.pathname==='/')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="/fixture.js"></script></html>'})
+      if(u.pathname==='/fixture.js')return route.fulfill({contentType:'application/javascript',body:script})
+      if(u.pathname==='/favicon.ico')return route.fulfill({status:204})
+      if(u.pathname==='/api/learning-cohorts/pre-cohort-refunds')return route.fulfill({json:{waitingCandidates:[],refundRequests:[]}})
+      if(u.pathname!=='/api/learning-cohorts')return route.abort()
+      if(route.request().method()==='PATCH'){
+        requests.push(route.request().postDataJSON())
+        if(mode==='conflict')return route.fulfill({status:409,json:{error:'تعارض مؤقت'}})
+        if(mode==='lostCommitted'){committed=true;return route.abort('failed')}
+        return route.fulfill({status:403,json:{error:'انتهت الصلاحية'}})
+      }
+      reads++
+      return route.fulfill({json:{cohorts:[{id:'c',title:'دفعة اختبار الاسترداد',revision:4,planRevision:1,status:'COLLECTING',startPolicy:'MANUAL',minimumStudents:null,maximumStudents:null,plannedStartAt:null,scheduledStartAt:null,activatedAt:null,stalePlan:false,eligibleCount:0,members:[],waiting:[{admissionId:'a',name:'طالب اصطناعي',eligible:true,canRequestRefund:!committed}],refundRequests:committed?[{id:'r',cohortId:'c',admissionId:'a',enrollmentId:null,studentName:'طالب اصطناعي',dueCents:50000,currency:'USD',dueBy:null,status:'REQUESTED',reason:'سبب اصطناعي',createdAt:'2026-12-26T12:00:00Z'}]:[]}]}})
+    })
+    await page.setViewportSize({width:390,height:800})
+    await page.goto(origin)
+    await page.getByRole('button',{name:'طلب استرداد',exact:true}).click()
+    const reason=page.getByLabel('السبب (إلزامي)')
+    await reason.fill('سبب اصطناعي')
+    const confirm=page.getByRole('button',{name:'تأكيد تسجيل طلب الاسترداد',exact:true})
+    await confirm.click()
+    await expect(page.getByRole('alert')).toHaveText('تعارض مؤقت')
+    await expect(confirm).toBeEnabled()
+    await expect(reason).toHaveValue('سبب اصطناعي')
+    expect(reads).toBe(2);expect(requests).toHaveLength(1)
+    mode='lostCommitted'
+    await confirm.click()
+    await expect(page.getByRole('alert')).toContainText('تعذر تأكيد نتيجة العملية')
+    await expect(page.getByRole('button',{name:'طلب استرداد',exact:true})).toHaveCount(0)
+    await expect(confirm).toHaveCount(0)
+    await page.getByText('طلبات الاسترداد المسجّلة لهذه الدفعة (1)',{exact:true}).click()
+    await expect(page.getByText('مسجّل بانتظار التسوية',{exact:true})).toBeVisible()
+    expect(reads).toBe(3)
+    expect(requests).toEqual(Array(2).fill({cohortId:'c',revision:4,action:'refund',admissionId:'a',reason:'سبب اصطناعي'}))
+    mode='deny'
+    await page.getByRole('button',{name:'اعتماد طلب الاسترداد',exact:true}).click()
+    await page.getByLabel('سبب القرار').fill('سبب اعتماد اصطناعي')
+    await page.getByRole('button',{name:'تأكيد القرار',exact:true}).click()
+    await expect(page.getByRole('alert')).toHaveText('انتهت الصلاحية')
+    await expect(page.getByText('طالب اصطناعي',{exact:false})).toHaveCount(0)
+    expect(reads).toBe(3);expect(requests).toHaveLength(3)
+  }finally{rmSync(dir,{recursive:true,force:true})}
+})
+
+test('isolated flexible learning workspaces: both cohort history pages and drafts follow fresh revision and payout amount',async({page})=>{
+  const dir=mkdtempSync(join(process.cwd(),'.cohort-history-readback-'))
+  const origin='http://cohort-page-two.test'
+  let revision=4,mode:'conflict'|'lost'|'amount'='conflict',eligible=true,due=50000,currency='USD'
+  const reads:Array<[number,number]>=[]
+  const writes:unknown[]=[]
+  try {
+    const entry=join(dir,'fixture.tsx'),output=join(dir,'fixture.js')
+    writeFileSync(entry,`import {createRoot} from 'react-dom/client'
+import {LearningCohortsWorkspace} from '@/components/aact/LearningCohortsWorkspace'
+createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace programId="qa" admin planApproved/>)`)
+    execFileSync('bun',['build',entry,'--target=browser','--format=esm','--define','process.env.NODE_ENV="production"','--outfile='+output])
+    const script=readFileSync(output,'utf8')
+    await page.route('**/*',async route=>{
+      const u=new URL(route.request().url())
+      if(u.origin!==origin)return route.abort()
+      if(u.pathname==='/')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="/fixture.js"></script></html>'})
+      if(u.pathname==='/fixture.js')return route.fulfill({contentType:'application/javascript',body:script})
+      if(u.pathname==='/favicon.ico')return route.fulfill({status:204})
+      if(u.pathname==='/api/learning-cohorts/pre-cohort-refunds')return route.fulfill({json:{waitingCandidates:[],refundRequests:[]}})
+      if(u.pathname!=='/api/learning-cohorts')return route.abort()
+      if(route.request().method()==='PATCH'){
+        writes.push(route.request().postDataJSON())
+        if(mode==='conflict'){revision=5;return route.fulfill({status:409,json:{error:'تم تحديث المراجعة'}})}
+        if(mode==='lost'){eligible=false;return route.abort('failed')}
+        due=60000;currency='EUR';return route.fulfill({status:409,json:{error:'تغير المبلغ والعملة'}})
+      }
+      const rp=Number(u.searchParams.get('refundPage')??1),wp=Number(u.searchParams.get('waitingPage')??1)
+      if(rp!==1||wp!==1)expect(u.searchParams.get('historyCohortId')).toBe('c')
+      reads.push([rp,wp])
+      return route.fulfill({json:{cohorts:[{id:'c',title:'دفعة الصفحتين',revision,planRevision:1,status:'COLLECTING',startPolicy:'MANUAL',minimumStudents:null,maximumStudents:null,plannedStartAt:null,scheduledStartAt:null,activatedAt:null,stalePlan:false,eligibleCount:0,members:[],waiting:[],releasedWaiting:[{admissionId:wp===2?'target':'first',name:wp===2?'طالب الصفحة الثانية':'طالب الصفحة الأولى',releasedAt:'2026-12-25T00:00:00Z',canRequestRefund:wp===2&&eligible}],waitingHistoryPage:{page:wp,pageSize:50,total:52},refundHistory:{page:rp,pageSize:50,total:52},refundRequests:[{id:rp===2?'past':'first-refund',cohortId:'c',admissionId:'historical',enrollmentId:null,studentName:rp===2?'صاحب تسوية الصفحة الثانية':'طلب الصفحة الأولى',dueCents:due,currency,dueBy:null,status:'APPROVED',reason:'سبب اصطناعي',createdAt:'2026-12-26T12:00:00Z'}]}]}})
+    })
+    await page.setViewportSize({width:390,height:800})
+    await page.goto(origin)
+    const released=page.locator('details').filter({has:page.getByText('أعضاء وحجوزات أُزيلت أو أُجّلت أو أُلغيت من الدفعة (52)',{exact:true})})
+    const refunds=page.locator('details').filter({has:page.getByText('طلبات الاسترداد المسجّلة لهذه الدفعة (52)',{exact:true})})
+    await released.locator('summary').click()
+    await released.getByRole('button',{name:'التالي',exact:true}).click()
+    await expect(released.getByText('طالب الصفحة الثانية',{exact:false})).toBeVisible()
+    await refunds.locator('summary').click()
+    await refunds.getByRole('button',{name:'التالي',exact:true}).click()
+    await expect(refunds.getByText('صاحب تسوية الصفحة الثانية',{exact:false})).toBeVisible()
+    await expect(released.getByText('صفحة 2 من 2 · الإجمالي 52',{exact:true})).toBeVisible()
+    expect(reads).toEqual([[1,1],[1,2],[2,2]])
+    await released.getByRole('button',{name:'طلب استرداد',exact:true}).click()
+    const reason=page.getByLabel('السبب (إلزامي)')
+    await reason.fill('سبب الصفحة الثانية')
+    const approve=page.getByRole('button',{name:'تأكيد تسجيل طلب الاسترداد',exact:true})
+    await approve.click()
+    await expect(page.getByRole('alert')).toHaveText('تم تحديث المراجعة')
+    await expect(reason).toHaveValue('سبب الصفحة الثانية')
+    await expect(approve).toBeEnabled()
+    expect(reads).toEqual([[1,1],[1,2],[2,2],[2,2]])
+    mode='lost'
+    await approve.click()
+    await expect(page.getByRole('alert')).toContainText('تعذر تأكيد نتيجة العملية')
+    await expect(approve).toHaveCount(0)
+    await expect(released.getByRole('button',{name:'طلب استرداد',exact:true})).toHaveCount(0)
+    await expect(refunds.getByText('صفحة 2 من 2 · الإجمالي 52',{exact:true})).toBeVisible()
+    expect(writes).toEqual([
+      {cohortId:'c',revision:4,action:'refund',admissionId:'target',reason:'سبب الصفحة الثانية'},
+      {cohortId:'c',revision:5,action:'refund',admissionId:'target',reason:'سبب الصفحة الثانية'},
+    ])
+    mode='amount'
+    await refunds.getByRole('button',{name:'توثيق الصرف الفعلي',exact:true}).click()
+    await refunds.getByLabel('سبب القرار').fill('سبب اصطناعي')
+    await refunds.getByLabel('مرجع إثبات الصرف').fill('QA-REF')
+    await refunds.getByRole('checkbox').check()
+    await refunds.getByRole('button',{name:'تأكيد القرار',exact:true}).click()
+    await expect(page.getByRole('alert')).toHaveText('تغير المبلغ والعملة')
+    await expect(refunds.getByText('600.00 EUR',{exact:true})).toBeVisible()
+    await expect(refunds.getByRole('button',{name:'تأكيد القرار',exact:true})).toHaveCount(0)
+    expect(writes[2]).toEqual({cohortId:'c',revision:5,action:'settleRefund',refundId:'past',decision:'PAID',reason:'سبب اصطناعي',payoutReference:'QA-REF',paidCents:50000,currency:'USD'})
+    expect(writes).toHaveLength(3)
+    expect(reads).toEqual([[1,1],[1,2],[2,2],[2,2],[2,2],[2,2]])
+  }finally{rmSync(dir,{recursive:true,force:true})}
+})
