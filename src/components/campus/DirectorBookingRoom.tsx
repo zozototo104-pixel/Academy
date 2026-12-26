@@ -28,7 +28,7 @@ const message:Record<string,string>={
   DIRECTOR_SLOT_TAKEN:'أخذ شخص آخر الموعد. حدّث القائمة واختر وقتًا آخر.',
   DIRECTOR_SLOT_CHANGED_RETRY:'تغيّر الموعد أثناء الحجز. حدّث القائمة وحاول مجددًا.',
   DIRECTOR_CASE_OR_SLOT_CHANGED:'تغيّرت القضية أو الموعد. حدّث القائمة واخترهما من جديد.',
-  DIRECTOR_ALREADY_BOOKED:'لديك موعد قائم. حدّث الصفحة لترى موعدك.',
+  DIRECTOR_ALREADY_BOOKED:'لديك حجز مختلف. لم نحفظ التغييرات الجديدة.',
   DIRECTOR_CASE_CHANGED:'تغيّرت القضية المسجّلة ولا يمكن فتح هذه المقابلة.',
   DIRECTOR_WAITING:'لسه ما حان موعدك. يمكنك الانتظار هنا.',
   DIRECTOR_BOOKING_CLOSED:'الموعد مغلق. يمكنك مراجعة القائمة.',
@@ -105,7 +105,14 @@ export function DirectorBookingRoom({recommendationsEnabled=false,viewerId}:{rec
         'تعذّر إكمال الطلب. حاول مرة ثانية.')
       if(!r.ok)setProblem(phrase)
       else setNotice(phrase)
-    }catch{if(!controller.signal.aborted)setProblem('انقطع الاتصال. حدّث الصفحة للتحقق قبل إعادة الطلب.')}
+    }catch{
+      if(controller.signal.aborted)return
+      // Re-read, never replay a write or attribute a concurrent change to this tab.
+      if(body.action==='book'||body.action==='cancel'){
+        const refreshed=await load(controller.signal)
+        if(refreshed&&!controller.signal.aborted)setProblem('انقطع الاتصال. هذه حالة الحجز الحالية، ولم نتمكن من تأكيد نتيجة طلبك.')
+      }else setProblem('انقطع الاتصال. حدّث الصفحة للتحقق قبل إعادة الطلب.')
+    }
     finally{if(active.current===controller){active.current=null;setBusy(false)}}
   }
 
@@ -115,9 +122,15 @@ export function DirectorBookingRoom({recommendationsEnabled=false,viewerId}:{rec
   const seconds=booking?Math.max(0,Math.ceil((Date.parse(booking.startsAt)-time)/1000)):0
   const clockEnded=booking?time>=Date.parse(booking.endsAt):false
   const inside=booking?.state==='IN_SESSION'&&booking.stage==='ready'&&!clockEnded
+  const cancelBooking=()=>{
+    if(booking&&window.confirm('تأكيد إلغاء موعد '+showDate(booking.startsAt)+' بتوقيت غزة؟')){
+      void act({action:'cancel',bookingId:booking.id})
+    }
+  }
   const submit=(event:FormEvent)=>{
     event.preventDefault()
     if(!selected||!slot)return
+    if(!window.confirm('تأكيد حجز موعد '+showDate(slot.startsAt)+' بتوقيت غزة؟\n'+label(selected)+'\n'+summary.trim()))return
     void act({action:'book',caseId:selected.caseId,caseType:selected.type,decidedAt:selected.decidedAt,startsAt:slot.startsAt,summary})
   }
 
@@ -145,12 +158,12 @@ export function DirectorBookingRoom({recommendationsEnabled=false,viewerId}:{rec
           <button type="button" className={secondary} disabled={busy} onClick={()=>{setDisplayCleanup(n=>n+1);void act({action:'end',bookingId:booking.id})}}>إنهاء الزيارة</button>
         </>:booking.caseChanged?<>
           <p>قرار القضية لم يعد مطابقًا للحجز. راجع القرار المحدّث.</p>
-          <button type="button" className={secondary} disabled={busy} onClick={()=>void act({action:booking.state==='IN_SESSION'?'end':'cancel',bookingId:booking.id})}>إغلاق الحجز</button>
+          <button type="button" className={secondary} disabled={busy} onClick={booking.state==='IN_SESSION'?()=>void act({action:'end',bookingId:booking.id}):cancelBooking}>إغلاق الحجز</button>
         </>:clockEnded?<p>اضغط تحديث للتحقق من توفر موعد آخر.</p>:<>
           <p>{seconds>0?'باقي '+Math.ceil(seconds/60)+' دقيقة حتى موعدك.':'حان موعدك. اضغط الدخول حتى نتحقق من قضيتك من جديد.'}</p>
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy||seconds>0} className={primary} onClick={()=>void act({action:'enter',bookingId:booking.id})}>ادخل إلى المكتب</button>
-            <button type="button" disabled={busy} className={secondary} onClick={()=>void act({action:'cancel',bookingId:booking.id})}>إلغاء الموعد</button>
+            <button type="button" disabled={busy} className={secondary} onClick={cancelBooking}>إلغاء الموعد</button>
           </div>
         </>}
       </section>:snapshot?.cases.length? <form onSubmit={submit} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">

@@ -38,7 +38,15 @@ export async function GET(request:NextRequest) {
       select:{startsAt:true,endsAt:true},
     }):[]
     const caseChanged=own&&!cases.some(item=>item.caseId===own.caseId&&item.type===own.caseType&&item.decidedAt===own.caseDecidedAt.toISOString())
-    return result({cases,booking:own?{...own,caseChanged:Boolean(caseChanged),stage:caseChanged?'closed':directorInterviewStage(clock(own),now)}:null,
+    // Two eligible decisions may have the same semester and timestamp.
+    // Only resolve titles for cases already verified for this account.
+    const programIds=[...new Set(cases.flatMap(item=>item.programId?[item.programId]:[]))]
+    const programs=programIds.length?await db.program.findMany({
+      where:{id:{in:programIds}},select:{id:true,titleAr:true},
+    }):[]
+    const titles=new Map(programs.map(program=>[program.id,program.titleAr]))
+    const labelled=cases.map(item=>item.programId?{...item,programTitle:titles.get(item.programId)}:item)
+    return result({cases:labelled,booking:own?{...own,caseChanged:Boolean(caseChanged),stage:caseChanged?'closed':directorInterviewStage(clock(own),now)}:null,
       slots:offered.filter(slot=>!busy.some(b=>b.startsAt.getTime()<Date.parse(slot.endsAt)&&b.endsAt.getTime()>Date.parse(slot.startsAt)))})
   }catch{return result({code:'DIRECTOR_CHECK_UNAVAILABLE'},503)}
 }
@@ -64,12 +72,14 @@ export async function POST(request:NextRequest) {
       const now=new Date()
       if(action==='book'){
         const cases=await readDirectorCases(actor,tx)
-        const own=await tx.campusDirectorBooking.findUnique({where:{activeOwnerId:actor.id},select:details})
+        const own=await tx.campusDirectorBooking.findUnique({where:{activeOwnerId:actor.id},select:{...details,summary:true}})
         if(own && own.endsAt>now){
           // A lost response may be retried even after the existing slot stops being offered.
           const retry=directorBookingProposal(row,cases,[clock(own)])
-          if(retry&&own.caseId===retry.caseId&&own.caseType===retry.caseType&&own.caseDecidedAt.toISOString()===retry.decidedAt)
-            return {status:200,code:'DIRECTOR_BOOKED',booking:own}
+          // Never acknowledge another tab's different draft as an exact replay.
+          const {summary,...booking}=own
+          if(retry&&summary===retry.summary&&own.caseId===retry.caseId&&own.caseType===retry.caseType&&own.caseDecidedAt.toISOString()===retry.decidedAt)
+            return {status:200,code:'DIRECTOR_BOOKED',booking}
           return {status:409,code:'DIRECTOR_ALREADY_BOOKED'}
         }
         const offered=slots(now)

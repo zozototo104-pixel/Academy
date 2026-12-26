@@ -63,6 +63,11 @@ test('Director real browser on disposable database only',async({browser})=>{
     await student.getByLabel('القضية الموثّقة').selectOption({index:1})
     await student.getByLabel('الموعد بتوقيت غزة').selectOption(slot)
     await student.getByLabel('شو حابب تراجع في القرار؟').fill('هذه قضية اصطناعية لفحص رحلة المدير')
+    student.once('dialog',async dialog=>{
+      expect(dialog.type()).toBe('confirm')
+      expect(dialog.message()).toContain('تأكيد حجز موعد')
+      await dialog.accept()
+    })
     await student.getByRole('button',{name:'احجز الموعد'}).click()
     await expect(student.getByRole('heading',{name:'غرفة الانتظار الخاصة'})).toBeVisible()
     await expect(student.getByRole('button',{name:'ادخل إلى المكتب'})).toBeDisabled()
