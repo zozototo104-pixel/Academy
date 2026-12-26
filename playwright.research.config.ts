@@ -11,5 +11,6 @@ export default defineConfig({
   retries: 0,
   workers: 1,
   reporter: 'list',
+  use: { trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], baseURL: process.env.E2E_BASE_URL } }],
 })

@@ -60,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ci-evidence/research
-          bunx next dev --webpack --hostname 127.0.0.1 --port 3481 >ci-evidence/research/server.log 2>&1 &
+          bunx next dev --turbopack --disable-source-maps --hostname 127.0.0.1 --port 3481 >ci-evidence/research/server.log 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           for attempt in {1..60}; do
@@ -77,4 +77,6 @@ jobs:
         if: always()
         with:
           name: campus-research-local-evidence
-          path: ci-evidence/research
+          path: |
+            ci-evidence/research
+            test-results/
