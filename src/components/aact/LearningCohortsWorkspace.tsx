@@ -463,6 +463,7 @@ export function PreCohortRefundsPanel({ programId }: { programId: string }) {
   const [candidates, setCandidates] = useState<PreCohortCandidate[]>([])
   const [refunds, setRefunds] = useState<PreCohortRefundRow[]>([])
   const [loading, setLoading] = useState(true)
+  const [readValid, setReadValid] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -473,7 +474,14 @@ export function PreCohortRefundsPanel({ programId }: { programId: string }) {
   const [settleReason, setSettleReason] = useState('')
   const [payoutRef, setPayoutRef] = useState('')
 
-  const load = useCallback(async () => {
+  const clearAccess = useCallback(() => {
+    setReadValid(false)
+    setCandidates([]); setRefunds([])
+    setSelectedAdmissionId(''); setReason('')
+    setSettlingId(null); setSettleReason(''); setPayoutRef('')
+    setNotice('')
+  }, [])
+  const load = useCallback(async (preserveError = '') => {
     setLoading(true)
     try {
       const res = await api<{ waitingCandidates: PreCohortCandidate[]; refundRequests: PreCohortRefundRow[] }>(
@@ -481,26 +489,61 @@ export function PreCohortRefundsPanel({ programId }: { programId: string }) {
       )
       setCandidates(res.waitingCandidates || [])
       setRefunds(res.refundRequests || [])
-      setError('')
+      setReadValid(true)
+      setError(preserveError)
     } catch (e) {
-      setError(message(e))
+      setReadValid(false)
+      const status = (e as { status?: number } | null)?.status
+      if (status === 401 || status === 403) {
+        clearAccess()
+        setError(message(e))
+      } else {
+        setError([preserveError, 'تعذر تحديث السجل: ' + message(e)].filter(Boolean).join(' — '))
+      }
     } finally {
       setLoading(false)
     }
-  }, [programId])
+  }, [programId, clearAccess])
 
   useEffect(() => {
     const t = window.setTimeout(() => { void load() }, 0)
     return () => window.clearTimeout(t)
   }, [load])
 
+  const handleMutationError = async (err: unknown) => {
+    const status = (err as { status?: number } | null)?.status
+    if (status === 401 || status === 403) {
+      clearAccess()
+      setError(message(err))
+      return
+    }
+    if (status === 409) {
+      await load(message(err))
+      return
+    }
+    if (!status || status >= 500) {
+      // A lost response does not establish a successful or failed write.
+      // Read the official record and never retry the financial mutation silently.
+      await load('تعذر تأكيد نتيجة العملية؛ راجع السجل قبل إعادة المحاولة. ' + message(err))
+      return
+    }
+    setError(message(err))
+  }
+  const requestable = candidates.filter((c) => c.canRequestRefund)
+  const selectedRequestable = requestable.some(c => c.admissionId === selectedAdmissionId)
+  const actionsDisabled = busy || loading || !readValid
+  const canSettle = (req: PreCohortRefundRow) =>
+    (req.status === 'REQUESTED' && settleDecision === 'APPROVED') ||
+    (req.status === 'APPROVED' && settleDecision === 'PAID') ||
+    (['REQUESTED', 'APPROVED'].includes(req.status) && settleDecision === 'REJECTED')
   const submitRefund = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!selectedAdmissionId || !reason.trim()) return
+    if (actionsDisabled || !selectedRequestable || !reason.trim()) return
     setBusy(true); setError(''); setNotice('')
     try {
       const res = await api<{ refund: { dueCents: number; currency: string } }>('/api/learning-cohorts/pre-cohort-refunds', {
         method: 'POST',
+        retry: false,
         body: JSON.stringify({ action: 'refund', programId, admissionId: selectedAdmissionId, reason: reason.trim() }),
       })
       setNotice(`تم تسجيل طلب استرداد ما قبل الدفعة بقيمة ${(res.refund.dueCents / 100).toFixed(2)} ${res.refund.currency}.`)
@@ -508,18 +551,19 @@ export function PreCohortRefundsPanel({ programId }: { programId: string }) {
       setReason('')
       await load()
     } catch (err) {
-      setError(message(err))
+      await handleMutationError(err)
     } finally {
       setBusy(false)
     }
   }
 
   const submitSettle = async (req: PreCohortRefundRow) => {
-    if (!settleReason.trim()) return
+    if (actionsDisabled || !canSettle(req) || !settleReason.trim() || (settleDecision === 'PAID' && !payoutRef.trim())) return
     setBusy(true); setError(''); setNotice('')
     try {
       await api('/api/learning-cohorts/pre-cohort-refunds', {
         method: 'POST',
+        retry: false,
         body: JSON.stringify({
           action: 'settleRefund',
           programId,
@@ -533,14 +577,13 @@ export function PreCohortRefundsPanel({ programId }: { programId: string }) {
       setSettlingId(null); setSettleReason(''); setPayoutRef('')
       await load()
     } catch (err) {
-      setError(message(err))
+      await handleMutationError(err)
     } finally {
       setBusy(false)
     }
   }
 
-  const requestable = candidates.filter((c) => c.canRequestRefund)
-  if (!loading && candidates.length === 0 && refunds.length === 0) return null
+  if (!loading && !error && !notice && candidates.length === 0 && refunds.length === 0) return null
 
   return (
     <section className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/40 p-3 text-xs">
@@ -560,7 +603,7 @@ export function PreCohortRefundsPanel({ programId }: { programId: string }) {
             <select
               className="h-9 w-full min-w-0 rounded-md border bg-white px-2 text-xs"
               value={selectedAdmissionId}
-              disabled={busy}
+              disabled={actionsDisabled}
               onChange={(e) => setSelectedAdmissionId(e.target.value)}
               required
             >
@@ -574,9 +617,9 @@ export function PreCohortRefundsPanel({ programId }: { programId: string }) {
           </label>
           <label className="min-w-0 space-y-1 font-bold">
             سبب الاسترداد
-            <Input required maxLength={500} value={reason} disabled={busy} onChange={(e) => setReason(e.target.value)} placeholder="سبب طلب الاسترداد قبل الدفعة" />
+            <Input required maxLength={500} value={reason} disabled={actionsDisabled} onChange={(e) => setReason(e.target.value)} placeholder="سبب طلب الاسترداد قبل الدفعة" />
           </label>
-          <Button type="submit" size="sm" disabled={busy || !selectedAdmissionId || !reason.trim()}>تسجيل طلب استرداد</Button>
+          <Button type="submit" size="sm" disabled={actionsDisabled || !selectedRequestable || !reason.trim()}>تسجيل طلب استرداد</Button>
         </form>
       )}
       {refunds.length > 0 && (
@@ -587,30 +630,30 @@ export function PreCohortRefundsPanel({ programId }: { programId: string }) {
                 <span className="font-black text-[#0f2b46]">
                   {req.studentName || 'طالب'} {req.admissionReference ? `(${req.admissionReference})` : ''} — {(req.dueCents / 100).toFixed(2)} {req.currency}
                 </span>
-                <Badge variant="outline">{req.status}</Badge>
+                <Badge variant="outline">{refundStatusLabels[req.status] ?? req.status}</Badge>
               </div>
               <p className="text-[11px] text-slate-600">{req.reason}</p>
-              {req.payoutReference && <p className="text-[11px] font-bold text-emerald-700">مرجع الصرف: {req.payoutReference}</p>}
-              {(req.status === 'REQUESTED' || req.status === 'APPROVED') && settlingId !== req.id && (
+              {req.status === 'PAID' && req.payoutReference && <p className="text-[11px] font-bold text-emerald-700">مرجع الصرف: {req.payoutReference}</p>}
+              {(req.status === 'REQUESTED' || req.status === 'APPROVED') && (settlingId !== req.id || !canSettle(req)) && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {req.status === 'REQUESTED' && (
-                    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setSettlingId(req.id); setSettleDecision('APPROVED'); setSettleReason(''); setPayoutRef('') }}>اعتماد</Button>
+                    <Button type="button" size="sm" variant="outline" disabled={actionsDisabled} onClick={() => { setSettlingId(req.id); setSettleDecision('APPROVED'); setSettleReason(''); setPayoutRef('') }}>اعتماد</Button>
                   )}
                   {req.status === 'APPROVED' && (
-                    <Button type="button" size="sm" disabled={busy} onClick={() => { setSettlingId(req.id); setSettleDecision('PAID'); setSettleReason(''); setPayoutRef('') }}>توثيق الصرف (PAID)</Button>
+                    <Button type="button" size="sm" disabled={actionsDisabled} onClick={() => { setSettlingId(req.id); setSettleDecision('PAID'); setSettleReason(''); setPayoutRef('') }}>توثيق الصرف (PAID)</Button>
                   )}
-                  <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => { setSettlingId(req.id); setSettleDecision('REJECTED'); setSettleReason(''); setPayoutRef('') }}>رفض</Button>
+                  <Button type="button" size="sm" variant="destructive" disabled={actionsDisabled} onClick={() => { setSettlingId(req.id); setSettleDecision('REJECTED'); setSettleReason(''); setPayoutRef('') }}>رفض</Button>
                 </div>
               )}
-              {settlingId === req.id && (
+              {settlingId === req.id && canSettle(req) && (
                 <div className="space-y-2 rounded bg-slate-50 p-2">
-                  <Input required maxLength={500} value={settleReason} disabled={busy} onChange={(e) => setSettleReason(e.target.value)} placeholder="سبب القرار" />
+                  <Input required maxLength={500} value={settleReason} disabled={actionsDisabled} onChange={(e) => setSettleReason(e.target.value)} placeholder="سبب القرار" />
                   {settleDecision === 'PAID' && (
-                    <Input required maxLength={160} value={payoutRef} disabled={busy} onChange={(e) => setPayoutRef(e.target.value)} placeholder="مرجع الصرف الفعلي (مطلوب)" />
+                    <Input required maxLength={160} value={payoutRef} disabled={actionsDisabled} onChange={(e) => setPayoutRef(e.target.value)} placeholder="مرجع الصرف الفعلي (مطلوب)" />
                   )}
                   <div className="flex flex-wrap gap-2">
-                    <Button type="button" size="sm" disabled={busy || !settleReason.trim() || (settleDecision === 'PAID' && !payoutRef.trim())} onClick={() => void submitSettle(req)}>حفظ القرار</Button>
-                    <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setSettlingId(null)}>تراجع</Button>
+                    <Button type="button" size="sm" disabled={actionsDisabled || !settleReason.trim() || (settleDecision === 'PAID' && !payoutRef.trim())} onClick={() => void submitSettle(req)}>حفظ القرار</Button>
+                    <Button type="button" size="sm" variant="ghost" disabled={actionsDisabled} onClick={() => setSettlingId(null)}>تراجع</Button>
                   </div>
                 </div>
               )}

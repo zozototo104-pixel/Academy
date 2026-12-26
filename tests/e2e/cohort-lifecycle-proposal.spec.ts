@@ -202,3 +202,98 @@ createRoot(document.getElementById('root')!).render(<QuestionBankEvidenceDetails
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
+
+test('isolated flexible learning workspaces: pre-cohort refund reads back uncertain writes and hides rows on access loss',async({page})=>{
+  const dir=mkdtempSync(join(process.cwd(),'.cohort-refund-refresh-'))
+  const origin='http://cohort-refund-ui.test'
+  let readMode:'deny'|'allow'|'unavailable'='deny'
+  let writeMode:'conflict'|'unknown'|'saved'|'settleConflict'|'deny'='conflict'
+  let refundState:'REQUESTED'|'APPROVED'|null=null
+  let reads=0
+  const writes:unknown[]=[]
+  try {
+    const entry=join(dir,'fixture.tsx'),output=join(dir,'fixture.js')
+    writeFileSync(entry,`import {createRoot} from 'react-dom/client'
+import {PreCohortRefundsPanel} from '@/components/aact/LearningCohortsWorkspace'
+createRoot(document.getElementById('root')!).render(<PreCohortRefundsPanel programId="qa"/>)`)
+    execFileSync('bun',['build',entry,'--target=browser','--format=esm','--define','process.env.NODE_ENV="production"','--outfile='+output])
+    const script=readFileSync(output,'utf8')
+    await page.route('**/*',async route=>{
+      const url=new URL(route.request().url())
+      if(url.origin!==origin)return route.abort()
+      if(url.pathname==='/')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="/fixture.js"></script></html>'})
+      if(url.pathname==='/fixture.js')return route.fulfill({contentType:'application/javascript',body:script})
+      if(url.pathname==='/favicon.ico')return route.fulfill({status:204})
+      if(url.pathname!=='/api/learning-cohorts/pre-cohort-refunds')return route.abort()
+      if(route.request().method()==='POST'){
+        writes.push(route.request().postDataJSON())
+        if(writeMode==='conflict')return route.fulfill({status:409,json:{error:'تعارض مؤقت'}})
+        if(writeMode==='unknown')return route.abort('failed')
+        if(writeMode==='settleConflict'){refundState='APPROVED';return route.fulfill({status:409,json:{error:'سبق اعتماد الطلب'}})}
+        if(writeMode==='deny')return route.fulfill({status:403,json:{error:'انتهت الصلاحية'}})
+        readMode='unavailable'
+        return route.fulfill({status:201,json:{refund:{dueCents:0,currency:'USD'}}})
+      }
+      reads++
+      if(readMode==='deny')return route.fulfill({status:403,json:{error:'انتهت الصلاحية'}})
+      if(readMode==='unavailable')return route.fulfill({status:500,json:{error:'تعذرت القراءة'}})
+      expect(url.searchParams.get('programId')).toBe('qa')
+      return route.fulfill({json:{waitingCandidates:[{admissionId:'qa-registrant',studentName:'طالب اختبار',reference:'QA',status:'AWAITING_TUITION',refundableCents:0,currency:'USD',canRequestRefund:true,hasPaidRefund:false,refundBlocked:false}],refundRequests:refundState?[{id:'qa-refund',admissionId:'qa-registrant',studentName:'طالب طلب تسوية',admissionReference:'QA',dueCents:0,currency:'USD',dueBy:null,status:refundState,reason:'سبب طلب',createdAt:'2026-12-24T00:00:00Z'}]:[]}})
+    })
+    await page.setViewportSize({width:390,height:800})
+    await page.goto(origin)
+    const alert=page.getByRole('alert')
+    await expect(alert).toHaveText('انتهت الصلاحية')
+    expect(reads).toBe(1)
+    const refresh=page.getByRole('button',{name:'تحديث',exact:true})
+    readMode='allow';await refresh.click()
+    const candidate=page.getByLabel('طالب انتظار قبل الدفعة')
+    await candidate.selectOption('qa-registrant')
+    const reason=page.getByPlaceholder('سبب طلب الاسترداد قبل الدفعة')
+    await reason.fill('سبب اختبار')
+    const submit=page.getByRole('button',{name:'تسجيل طلب استرداد',exact:true})
+    await submit.click()
+    await expect(alert).toHaveText('تعارض مؤقت')
+    expect(reads).toBe(3)
+    expect(writes).toHaveLength(1)
+    await expect(reason).toHaveValue('سبب اختبار')
+    await expect(submit).toBeEnabled()
+    writeMode='unknown';await submit.click()
+    await expect(alert).toContainText('تعذر تأكيد نتيجة العملية')
+    expect(reads).toBe(4);expect(writes).toHaveLength(2)
+    await expect(page.getByRole('status')).toHaveCount(0)
+    writeMode='saved';await submit.click()
+    await expect(page.getByRole('status')).toContainText('تم تسجيل طلب استرداد')
+    await expect(alert).toContainText('تعذر تحديث السجل')
+    await expect(submit).toBeDisabled()
+    expect(writes).toHaveLength(3)
+    expect(writes).toEqual(Array(3).fill({action:'refund',programId:'qa',admissionId:'qa-registrant',reason:'سبب اختبار'}))
+    readMode='deny';await refresh.click()
+    await expect(alert).toHaveText('انتهت الصلاحية')
+    await expect(page.getByRole('option',{name:/طالب اختبار/})).toHaveCount(0)
+    await expect(page.getByRole('status')).toHaveCount(0)
+    // A settlement conflict refreshes the official status, not another write.
+    refundState='REQUESTED';readMode='allow'
+    await refresh.click()
+    await expect(page.getByText('مسجّل بانتظار التسوية',{exact:true})).toBeVisible()
+    await page.getByRole('button',{name:'اعتماد',exact:true}).click()
+    await page.getByPlaceholder('سبب القرار').fill('سبب الاعتماد')
+    writeMode='settleConflict'
+    await page.getByRole('button',{name:'حفظ القرار',exact:true}).click()
+    await expect(alert).toHaveText('سبق اعتماد الطلب')
+    await expect(page.getByText('معتمد للتسوية',{exact:true})).toBeVisible()
+    await expect(page.getByRole('button',{name:'حفظ القرار',exact:true})).toHaveCount(0)
+    expect(writes).toHaveLength(4)
+    expect(writes[3]).toEqual({action:'settleRefund',programId:'qa',refundId:'qa-refund',decision:'APPROVED',reason:'سبب الاعتماد'})
+    await page.getByRole('button',{name:'توثيق الصرف (PAID)',exact:true}).click()
+    await page.getByPlaceholder('سبب القرار').fill('سبب التوثيق')
+    await page.getByPlaceholder('مرجع الصرف الفعلي (مطلوب)').fill('QA-REF')
+    writeMode='deny'
+    const beforeDenied=reads
+    await page.getByRole('button',{name:'حفظ القرار',exact:true}).click()
+    await expect(alert).toHaveText('انتهت الصلاحية')
+    await expect(page.getByText('طالب طلب تسوية',{exact:false})).toHaveCount(0)
+    expect(reads).toBe(beforeDenied);expect(writes).toHaveLength(5)
+    expect(writes[4]).toEqual({action:'settleRefund',programId:'qa',refundId:'qa-refund',decision:'PAID',reason:'سبب التوثيق',payoutReference:'QA-REF',paidCents:0,currency:'USD'})
+  }finally{rmSync(dir,{recursive:true,force:true})}
+})
