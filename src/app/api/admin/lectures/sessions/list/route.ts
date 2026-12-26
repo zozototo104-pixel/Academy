@@ -31,7 +31,7 @@ export async function GET(req: NextRequest) {
       status === 'ENDED' ? { status: { in: activeStatuses }, endsAt: { lt: now } } :
       status === 'CANCELLED' || status === 'RESCHEDULED' ? { status: status as LectureSessionStatus } : null
 
-    const sessions = await db.lectureSession.findMany({
+    const readSessions = () => db.lectureSession.findMany({
       where: {
         ...(statusWhere ? { AND: [statusWhere] } : {}),
         ...(from || to
@@ -54,7 +54,7 @@ export async function GET(req: NextRequest) {
               ],
             }),
       },
-      orderBy: { startsAt: 'asc' },
+      orderBy: [{ startsAt: 'asc' }, {id:'asc'}],
       take: 200,
       include: {
         lecturer: { select: { name: true } },
@@ -73,10 +73,17 @@ export async function GET(req: NextRequest) {
         _count: { select: { attendances: true } },
       },
     })
+    const sessions=await readSessions()
+    // A per-session lecturer change or reschedule during the original read
+    // invalidates that response, including its private management fields.
+    const fresh=await readSessions()
+    const current=await requireLectureManager().catch(()=>null)
+    if(!current||current.id!==actor.id||current.role!==actor.role||JSON.stringify(fresh)!==JSON.stringify(sessions))
+      return NextResponse.json({error:'تغيّر نطاق المحاضرات أو موعدها؛ أعد المحاولة',code:'LECTURE_SCOPE_CHANGED'},{status:503,headers:{'Cache-Control':'private, no-store'}})
     return NextResponse.json({ externalZoomEnabled: isExternalLectureZoomEnabled(), sessions: sessions.map((session) => ({
       ...session,
       status: deriveEffectiveStatus(session, now),
-    })) })
+    })) },{headers:{'Cache-Control':'private, no-store'}})
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') {
       return NextResponse.json({ error: 'غير مصرّح' }, { status: 401 })

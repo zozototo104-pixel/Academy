@@ -15,12 +15,19 @@ export function findStops(query:string) {
   const words=normalize(query).split(/\s+/).filter(Boolean);
   const service=suggest(query)[0];
   const phrase=normalize(query.trim());
-  const named=stops.find(s=>phrase.includes(normalize(s.role)));
+  const directorMatch=/(?:دكتور\s*محمد|الدكتور\s*محمد|مدير\s*الاكاديمي[هة]|مكتب\s*(?:ال)?مدير)/.test(phrase);
+  const named=directorMatch?stops.find(s=>s.id==="director-office"):stops.find(s=>phrase.includes(normalize(s.role)));
   const first=campusDestination(query) || named?.id || (service && deskFor(service.id)?.id);
   return stops.filter(s=>{
     const text=normalize([s.role,s.specialty,...("topics" in s?s.topics.map(t=>t.question):[])].join(" "));
     return s.id===first || words.some(w=>w.length>1&&text.includes(w.replace(/^ال(?=.)/,"")));
   }).sort((a,b)=>Number(b.id===first)-Number(a.id===first));
+}
+// Re-evaluate the intended destination when account permissions arrive.
+// A hidden first match must never silently redirect to a different desk.
+export function mapSelection(results:Stop[], chosen:Stop|undefined, hidden:string[]) {
+  const target=chosen ?? results[0];
+  return target && !hidden.includes(target.id) ? target : undefined;
 }
 function pathFor(point:Point,stop?:Stop){
   return stop ? campusRoute(point,point.floor>0,stop.id,point.floor===2):[];
@@ -40,16 +47,20 @@ export function nextDirection(point:Point,path:Vec2[]) {
 }
 const x=(p:Vec2)=>420+p.x*20;
 const y=(p:Vec2)=>280+p.z*20;
-const scheme=["0 0 840 560","80 114 680 325","0 72 840 416"];
-function Plan({floor,point,selected,select,small=false}:{floor:number;point?:Point;selected?:Stop;select?:(s:Stop)=>void;small?:boolean}) {
+const scheme=["0 0 840 560","80 114 680 405","0 72 840 416"];
+function Plan({hidden=[],floor,point,selected,select,small=false}:{hidden?:string[];floor:number;point?:Point;selected?:Stop;select?:(s:Stop)=>void;small?:boolean}) {
   const walls=[WALL_COLLIDERS,upperWalls,hallWalls][floor];
-  const pins=stops.filter(s=>floorOf(s.id)===floor);
+  const pins=stops.filter(s=>!hidden.includes(s.id)&&floorOf(s.id)===floor);
   const path=point ? pathFor(point,selected):[];
   const lift=liftStop(floor);
   const stair=stairLanding(floor===1);
   return <div className="relative overflow-hidden rounded-xl bg-[#112b43]" dir="ltr">
     <svg className="block w-full" viewBox={scheme[floor]} role="img" aria-label={"مخطط الطابق "+levels[floor]}>
       <rect x={floor?100:20} y={[20,140,100][floor]} width={floor?640:800} height={[520,260,360][floor]} rx="9" fill="#203f58" stroke="#7792a3" strokeWidth="3"/>
+      {floor===1 && <g>
+        <rect x="498" y="400" width="116" height="92" rx="5" fill="#2a394b" stroke="#e8cd96" strokeWidth="2.5"/>
+        <text x="556" y="476" textAnchor="middle" fill="#f7e7bf" fontSize="13" fontWeight="700">مكتب الدكتور محمد</text>
+      </g>}
       {floor===2 && <rect x="32" y="240" width="68" height="80" fill="#226d78"/>}
       {floor===2 && <rect x="740" y="240" width="60" height="80" fill="#246752"/>}
       {walls.map(w=><rect key={w.id} x={x(w)-w.w*10} y={y(w)-w.d*10} width={Math.max(6,w.w*20)} height={Math.max(6,w.d*20)} fill="#9fb5bf"/>)}
@@ -71,12 +82,12 @@ function Plan({floor,point,selected,select,small=false}:{floor:number;point?:Poi
 }
 const chip="rounded-xl px-3 py-2 text-xs font-bold";
 type SceneRef={current:CampusSceneApi|null};
-export function CampusMap({counts,api,close,choose,current,canWalk}:{counts?:Snapshot['counts'];api:SceneRef;close:()=>void;choose:(s:Stop,walk:boolean,explore?:boolean)=>void;current?:Stop|null;canWalk:boolean}) {
+export function CampusMap({hidden=[],counts,api,close,choose,onAutoWalk,current,canWalk}:{hidden?:string[];counts?:Snapshot['counts'];api:SceneRef;close:()=>void;choose:(s:Stop,walk:boolean,explore?:boolean)=>void;onAutoWalk?:(s:Stop)=>void;current?:Stop|null;canWalk:boolean}) {
   const dialog=useRef<HTMLDialogElement>(null);
   const [point,setPoint]=useState<Point>();
-  const [floor,show]=useState(0);
+  const [manualFloor,show]=useState(0);
   const [query,search]=useState("");
-  const [selected,select]=useState<Stop|undefined>(current??undefined);
+  const [chosen,select]=useState<Stop|undefined>(current??undefined);
   useEffect(()=>{
     const el=dialog.current;
     const locate=()=>{const p=api.current?.location(); if(p){setPoint(p);show(p.floor);}};
@@ -84,7 +95,10 @@ export function CampusMap({counts,api,close,choose,current,canWalk}:{counts?:Sna
     el?.showModal();
     return ()=>el?.close();
   },[api]);
-  const matches=query.trim()?findStops(query):stops.filter(s=>floorOf(s.id)===floor);
+  const results=query.trim()?findStops(query):[];
+  const selected=mapSelection(results,chosen,hidden);
+  const floor=selected && query.trim()?floorOf(selected.id):manualFloor;
+  const matches=(query.trim()?results:stops.filter(s=>floorOf(s.id)===floor)).filter(s=>!hidden.includes(s.id));
   const pick=(s:Stop)=>{select(s);show(floorOf(s.id));};
   const changing=point && selected && floorOf(selected.id)!==point.floor;
   return <dialog id="campus-map" ref={dialog} aria-label="خريطة المقر" onCancel={e=>{e.preventDefault();close();}}
@@ -97,23 +111,42 @@ export function CampusMap({counts,api,close,choose,current,canWalk}:{counts?:Sna
       {counts&&<><p className="text-xs">المتصلون الآن · أعداد تقريبية دون أسماء</p><LiveCounts counts={counts}/></>}
       <nav className="mb-3 flex flex-wrap gap-1" aria-label="وصول مباشر إلى الخدمات">
         {[
+          ["director-office","مكتب الدكتور محمد"],
           ["research","البحوث والشهادات"],["finance-scholarships","الدفع والمنح"],["faculty-exams","الامتحانات والالتماسات"],
           ["advisor","مكتب مشرف البرنامج"],["lecturer","مكتب المحاضِرة"],["library","المكتبة العامة"]
-        ].map(([id,title])=><button key={id} type="button" className={chip+" bg-teal-800 hover:bg-teal-700"} onClick={()=>choose(stops.find(s=>s.id===id)!,false)}>{title}</button>)}
+        ].map(([id,title])=>{
+          const target=stops.find(s=>s.id===id);
+          if(!target) return null;
+          const isDirector=id==="director-office";
+          return <button key={id} type="button"
+            className={chip+(isDirector?" bg-amber-300 text-slate-950 hover:bg-amber-200":" bg-teal-800 hover:bg-teal-700")}
+            onClick={()=>isDirector && canWalk && onAutoWalk ? onAutoWalk(target) : choose(target,false)}>{title}</button>;
+        })}
       </nav>
-      <input type="search" aria-label="بحث عن خدمة أو مكتب" placeholder="وين أروح؟ اكتب منحة، امتحان، مكتبة…" className="mb-3 w-full rounded-xl bg-white p-3 text-slate-950" value={query} onChange={e=>{search(e.target.value);const best=findStops(e.target.value)[0];if(best)pick(best);else select(undefined);}}/>
+      <input type="search" aria-label="بحث عن خدمة أو مكتب" placeholder="وين أروح؟ اكتب منحة، امتحان، مكتبة، الدكتور محمد…" className="mb-3 w-full rounded-xl bg-white p-3 text-slate-950" value={query} onChange={e=>{search(e.target.value);select(undefined);}}/>
       <div className="mb-3 flex flex-wrap gap-1">{levels.map((label,i)=><button type="button" key={i} className={chip+(floor===i?" bg-amber-200 text-slate-950":" bg-white/10")} aria-pressed={floor===i} onClick={()=>{search("");show(i);select(undefined);}}>{label}</button>)}</div>
       <div className="grid gap-3 md:grid-cols-[1.45fr_1fr]">
         <div>
-          <Plan floor={floor} point={point?.floor===floor?point:undefined} selected={selected} select={pick}/>
+          <Plan hidden={hidden} floor={floor} point={point?.floor===floor?point:undefined} selected={selected} select={pick}/>
           <div className="py-2 text-xs text-sky-100">● موقعك بالأزرق · اختر رقمًا أو اسمًا لعرض الخدمة</div>
+          {query.trim() && !selected && matches.length>0 && <p role="status">اختر وجهة من النتائج المتاحة لحسابك.</p>}
           {selected && <div className="rounded-2xl border border-amber-200/50 bg-white/5 p-3 text-sm">
             <b>{selected.role} · {levels[floorOf(selected.id)]}</b>
             <p className="my-1 text-sky-100">{selected.specialty}</p>
-            {changing && <p className="mb-2 text-amber-200">المكتب في طابق آخر. اتبع المسار إلى {floorOf(selected.id)===2 || point.floor===2?"المصعد":"الدرج"} أو انتقل مباشرة.</p>}
-            <div className="flex flex-wrap gap-2"><button className={chip+" bg-teal-700"} onClick={()=>choose(selected,false)}>انتقل الآن</button>
-              {canWalk && floorOf(selected.id)===2 && <button type="button" className={chip+" bg-amber-200 text-slate-950"} onClick={()=>choose(selected,false,true)}>تجوّل داخل القاعة</button>}
-              {canWalk && <button className={chip+" bg-white/10"} onClick={()=>choose(selected,true)}>دلّني مشيًا</button>}</div>
+            {selected.id==="director-office" && <p className="mb-2 text-xs text-amber-100">اللافتة والخريطة لا تمنحان صلاحية مقابلة؛ التحقق من الأهلية والموعد يتم من الخادم عبر الخدمة الرسمية.</p>}
+            {changing && <p className="mb-2 text-amber-200">المكتب في طابق آخر. اتبع المسار إلى {selected.id==="director-office" || floorOf(selected.id)===2 || point.floor===2?"المصعد":"الدرج"}{selected.id==="director-office"?"":" أو انتقل مباشرة"}.</p>}
+            <div className="flex flex-wrap gap-2">
+              {selected.id==="director-office" ? (
+                canWalk ? <>
+                  {onAutoWalk && <button type="button" className={chip+" bg-amber-300 text-slate-950"} onClick={()=>onAutoWalk(selected)}>وصول تلقائي عبر الممر والمصعد</button>}
+                  <button type="button" className={chip+" bg-white/10"} onClick={()=>choose(selected,true)}>دلّني مشيًا</button>
+                </> : <button type="button" className={chip+" bg-teal-700"} onClick={()=>choose(selected,false)}>افتح خدمة مكتب الدكتور محمد</button>
+              ) : <>
+                <button className={chip+" bg-teal-700"} onClick={()=>choose(selected,false)}>انتقل الآن</button>
+                {canWalk && floorOf(selected.id)===2 && <button type="button" className={chip+" bg-amber-200 text-slate-950"} onClick={()=>choose(selected,false,true)}>تجوّل داخل القاعة</button>}
+                {canWalk && <button className={chip+" bg-white/10"} onClick={()=>choose(selected,true)}>دلّني مشيًا</button>}
+              </>}
+            </div>
           </div>}
         </div>
         <div className="space-y-1 md:max-h-[51dvh] md:overflow-auto">
@@ -138,7 +171,7 @@ export function Navigator({api,stop,open,arrived,goFloor,cancel}:{api:SceneRef;s
   if(!point) return null;
   const path=pathFor(point,stop);
   const left=distance(path), change=floorOf(stop.id)!==point.floor;
-  const transfer=point.floor===2 || floorOf(stop.id)===2 ? "المصعد" : "الدرج";
+  const transfer=point.floor===2 || floorOf(stop.id)===2 || stop.id==="director-office" ? "المصعد" : "الدرج";
   const direction=nextDirection(point,path);
   const instruction=arrived ? "وصلت" : !path.length ? "افتح الخريطة للانتقال" :
     change && left===0 ? "وصلت إلى "+transfer : direction || "أنت عند الوجهة";

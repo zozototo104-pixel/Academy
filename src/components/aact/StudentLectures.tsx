@@ -1,7 +1,7 @@
 'use client'
 
 import {useLectureSeat} from '../campus/useLectureSeat'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, useAppStore } from '@/lib/store'
 import type { StudentAttendanceStatus } from '@/lib/lectures/student'
 import { canExportLectureCalendar } from '@/lib/lectures/ics'
@@ -53,6 +53,8 @@ type VideoItem = {
   embedId: string | null
   thumbnailUrl: string | null
   durationSec: number | null
+  programId?: string | null
+  unitId?: string | null
   progress: { positionSec: number; watchedPercent: number; completedAt: string | null } | null
 }
 
@@ -375,7 +377,14 @@ export function createZoomEmbedRunner(deps: ZoomEmbedRunnerDeps): { start: () =>
   return { start, cancel }
 }
 
-export function StudentLectures({ programId }: { programId?: string } = {}) {
+type CampusLectureView = {
+  view: 'meetings' | 'recordings'
+  renderExternalMeeting?: (join: ReactNode) => ReactNode
+  help?: ReactNode
+  renderRecording?: (player: ReactNode, videoId: string, unitId?: string) => ReactNode
+}
+
+export function StudentLectures({ programId, campus }: { programId?: string; campus?: CampusLectureView } = {}) {
   const { toast } = useToast()
   const user = useAppStore((s) => s.user)
   const [loading, setLoading] = useState(true)
@@ -472,17 +481,29 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
   }, [])
   const [now, setNow] = useState(() => Date.now())
   const [activeWatch, setActiveWatch] = useState<{ video: VideoItem; watch: WatchDescriptor } | null>(null)
+  const board = useRef<HTMLElement>(null)
+  const videoIndex = videos.findIndex(v => v.id === activeWatch?.video.id)
+  useEffect(() => {
+    if (activeWatch && board.current) board.current.focus()
+  }, [activeWatch])
   const [openingVideoId, setOpeningVideoId] = useState<string | null>(null)
+  const [externalRecording, setExternalRecording] = useState(false)
+  const [recordingError, setRecordingError] = useState('')
   const watchRequestRef = useRef(0)
 
   const fetchAll = useCallback(async () => {
     const query = programId ? '?programId=' + encodeURIComponent(programId) : ''
+    const recordings = () => api<{ videos: VideoItem[] }>('/api/my/lecture-videos' + query)
+    if (campus?.view === 'recordings') return { sessions: [], videos: (await recordings()).videos || [] }
+    if (campus?.view === 'meetings') {
+      return { sessions: (await api<{ sessions: PublicSession[] }>('/api/my/lectures' + query)).sessions || [], videos: [] }
+    }
     const [lec, vid] = await Promise.all([
       api<{ sessions: PublicSession[] }>('/api/my/lectures' + query),
-      api<{ videos: VideoItem[] }>('/api/my/lecture-videos' + query).catch(() => ({ videos: [] as VideoItem[] })),
+      recordings().catch(() => ({ videos: [] as VideoItem[] })),
     ])
     return { sessions: lec.sessions || [], videos: vid.videos || [] }
-  }, [programId])
+  }, [campus?.view, programId])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -561,6 +582,7 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
           if (externalTab.closed) throw new Error('تم إغلاق تبويب Zoom. اضغط للانضمام مجددًا.')
           externalTab.location.replace(res.meetingUrl)
           setExternalSeat({id:s.id,win:externalTab})
+          refreshSilently()
           toast({ title: 'فُتح Zoom في تبويب جديد', description: res.meetingPasscode ? `رمز الدخول: ${res.meetingPasscode}` : 'المشرف يؤكد الحضور الفعلي.' })
         } else if (res.provider === 'ZOOM_EXTERNAL') {
           throw new Error('تغيّر إعداد اللقاء. حدّث الصفحة وحاول مجددًا.')
@@ -571,23 +593,25 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
           setSeatSession(s.id)
           setExternalSeat(undefined)
           setEmbeddedZoom({ title: s.title, meetingUrl: res.meetingUrl, ...res.zoomSdk })
+          refreshSilently()
         } else if (zoomInAcademy) {
           toast({ title: 'تعذر الانضمام', description: 'قاعة Zoom داخل الأكاديمية غير متاحة حاليًا. تواصل مع إدارة الأكاديمية.', variant: 'destructive' })
         } else {
           window.open(res.meetingUrl, '_blank', 'noopener')
+          refreshSilently()
           toast({
-            title: 'تم تسجيل دخولك إلى المحاضرة',
-            description: res.meetingPasscode ? `رمز الدخول: ${res.meetingPasscode}` : 'انضممت بنجاح. المشرف يؤكد الحضور الفعلي.',
+            title: 'تم تسجيل محاولة دخولك إلى المحاضرة',
+            description: res.meetingPasscode ? `رمز الدخول: ${res.meetingPasscode}` : 'محاولة الدخول وحدها لا تثبت الحضور؛ المشرف يؤكد الحضور الفعلي.',
           })
         }
       } catch (e: any) {
         externalTab?.close()
-        toast({ title: 'تعذر الانضمام', description: e?.message || 'حاول مجددًا بعد قليل', variant: 'destructive' })
+        toast({ title: 'تعذر الانضمام', description: e?.message || 'فشل الدخول لا يسجّل حضورًا رسميًا. حاول مجددًا بعد قليل.', variant: 'destructive' })
       } finally {
         setJoiningId(null)
       }
     },
-    [toast],
+    [toast, refreshSilently],
   )
 
   const saveProgress = useCallback(async (videoId: string, positionSec: number, watchedPercent: number) => {
@@ -605,21 +629,30 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
     async (video: VideoItem) => {
       const requestId = ++watchRequestRef.current
       setOpeningVideoId(video.id)
+      if (campus) {
+        setExternalRecording(false)
+        setRecordingError('')
+        setActiveWatch(null)
+      }
       try {
         const watch = await api<WatchDescriptor>(`/api/my/lecture-videos/${video.id}/watch`, { method: 'POST' })
         if (requestId !== watchRequestRef.current) return
         if (watch.kind === 'external') {
-          if (watch.url) window.open(watch.url, '_blank', 'noopener')
+          if (campus) setExternalRecording(true)
+          else if (watch.url) window.open(watch.url, '_blank', 'noopener')
           return
         }
         setActiveWatch({ video, watch })
       } catch (e: any) {
-        if (requestId === watchRequestRef.current) toast({ title: 'تعذر فتح الفيديو', description: e?.message || 'حاول مجددًا', variant: 'destructive' })
+        if (requestId === watchRequestRef.current) {
+          if (campus) setRecordingError(e?.message || 'تعذّر فتح التسجيل. اختره مجددًا لإعادة المحاولة.')
+          else toast({ title: 'تعذر فتح الفيديو', description: e?.message || 'حاول مجددًا', variant: 'destructive' })
+        }
       } finally {
         if (requestId === watchRequestRef.current) setOpeningVideoId(null)
       }
     },
-    [toast],
+    [campus, toast],
   )
 
   const markWatched = useCallback(
@@ -685,6 +718,11 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
     const can = localCanJoin(s, now)
     const disabled = !can || joiningId === s.id
     const size = big ? 'default' : 'sm'
+    if (can && campus?.renderExternalMeeting && !isAcademyZoom(s)) {
+      return campus.renderExternalMeeting(
+        <Button size={size} disabled={disabled} onClick={() => void join(s)}>فتح اللقاء في تبويب جديد ↗</Button>
+      )
+    }
     const label = <>
       {joiningId === s.id ? <Loader2 className="ml-1 h-4 w-4 animate-spin" /> : <Video className="ml-1 h-4 w-4" />}
       {s.provider === 'ZOOM_EXTERNAL' ? 'انضم عبر Zoom (تبويب جديد)' : 'انضم إلى المحاضرة'}
@@ -693,7 +731,7 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
       <div className="flex flex-col items-start gap-1">
         {isAcademyZoom(s) && !disabled ? (
           <Button asChild size={size}>
-            <a href={`/lecture-room/${encodeURIComponent(s.id)}`} onClick={event => {
+            <a href={`/lecture-room/${encodeURIComponent(s.id)}${campus && programId ? "?campusProgram=" + encodeURIComponent(programId) : ""}`} onClick={event => {
               // Client View loads a standalone HTML document. Desktop keeps the embedded meeting.
               if (preferZoomClientView(navigator, window.matchMedia('(hover: none) and (pointer: coarse)').matches)) return
               event.preventDefault()
@@ -753,6 +791,39 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
     )
   }
 
+  const recordingPlayer = activeWatch && (
+    <>
+      <LecturePlayer
+        key={activeWatch.video.id}
+        descriptor={activeWatch.watch}
+        title={activeWatch.video.title}
+        watermark={
+          user?.name || user?.email
+            ? `${user?.name ?? ''}${user?.email ? ` • ${user.email}` : ''}`
+            : null
+        }
+        onProgress={(positionSec, watchedPercent) => {
+          void saveProgress(activeWatch.video.id, positionSec, watchedPercent)
+        }}
+        onEnded={() => void markWatched(activeWatch.video)}
+        onRenew={async () => {
+          try {
+            return await api<WatchDescriptor>(`/api/my/lecture-videos/${activeWatch.video.id}/watch`, {
+              method: 'POST',
+            })
+          } catch {
+            return null
+          }
+        }}
+      />
+      <div className="flex items-center justify-end">
+        <Button variant="outline" size="sm" onClick={() => void markWatched(activeWatch.video)}>
+          <CheckCircle2 className="ml-1 h-4 w-4" /> تمت المشاهدة
+        </Button>
+      </div>
+    </>
+  )
+
   return (
     <div className="space-y-6">
       <Dialog open={!!embeddedZoom} onOpenChange={(open) => { if (!open) void closeZoomRoom() }}>
@@ -780,6 +851,7 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
           <div ref={zoomRootRef} className="min-h-0 flex-1 overflow-auto" dir="ltr" />
         </DialogContent>
       </Dialog>
+      {campus?.view !== 'recordings' && <>
       {next ? (
         <Card className="border-blue-200 bg-blue-50/50">
           <CardContent className="space-y-3 py-5">
@@ -847,10 +919,34 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
         </CardContent>
       </Card>
 
-      <Card>
+      </>}
+      {campus?.view !== 'meetings' && <Card>
         <CardContent className="py-4">
-          <h3 className="mb-3 text-base font-black text-slate-800">التسجيلات</h3>
-          <Dialog open={Boolean(activeWatch)} onOpenChange={(open) => { if (!open) setActiveWatch(null) }}>
+          <h3 className="mb-3 text-base font-black text-slate-800">{campus ? 'المحاضرات المنشورة' : 'التسجيلات'}</h3>
+          {campus && externalRecording && <div role="status" className="mb-3 rounded-lg bg-amber-50 p-3">
+            مزوّد هذا التسجيل لا يتيح عرضه على السبورة. اختر تسجيلًا آخر أو اطلب مساعدة المحاضر. {campus.help}
+          </div>}
+          {campus && recordingError && <p role="alert" className="mb-3 rounded-lg bg-amber-50 p-3">{recordingError}</p>}
+          {campus && activeWatch && <section ref={board} tabIndex={-1} aria-label="سبورة المحاضرات" className="mb-4 space-y-3 rounded-xl border border-slate-300 p-3">
+            <header className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="font-bold">{activeWatch.video.title}</h4>
+              <Button variant="outline" size="sm" onClick={() => setActiveWatch(null)}>إغلاق التسجيل</Button>
+            </header>
+            {videoIndex >= 0 && videos.length > 1 && (
+              <nav aria-label="التنقل بين التسجيلات" className="flex items-center justify-between gap-1" dir="rtl">
+                <Button variant="outline" className="min-h-11 px-2" disabled={videoIndex === 0}
+                  onClick={() => void openVideo(videos[videoIndex - 1])}>→ السابق</Button>
+                <span dir="ltr">{videoIndex + 1} / {videos.length}</span>
+                <Button variant="outline" className="min-h-11 px-2" disabled={videoIndex === videos.length - 1}
+                  onClick={() => void openVideo(videos[videoIndex + 1])}>التالي ←</Button>
+              </nav>
+            )}
+            {campus.renderRecording?.(
+              recordingPlayer, activeWatch.video.id,
+              activeWatch.video.programId === programId ? activeWatch.video.unitId || undefined : undefined,
+            ) ?? recordingPlayer}
+          </section>}
+          {!campus && <Dialog open={Boolean(activeWatch)} onOpenChange={(open) => { if (!open) setActiveWatch(null) }}>
             <DialogContent className="max-h-[90dvh] w-[calc(100vw-1rem)] max-w-4xl overflow-y-auto p-3 sm:p-6" dir="rtl">
               {activeWatch && (
                 <>
@@ -858,38 +954,11 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
                     <DialogTitle>{activeWatch.video.title}</DialogTitle>
                     <DialogDescription>شاهد التسجيل هنا، ثم أغلق النافذة للعودة إلى نفس موضعك في القائمة.</DialogDescription>
                   </DialogHeader>
-                  <LecturePlayer
-                    key={activeWatch.video.id}
-                    descriptor={activeWatch.watch}
-                    title={activeWatch.video.title}
-                    watermark={
-                      user?.name || user?.email
-                        ? `${user?.name ?? ''}${user?.email ? ` • ${user.email}` : ''}`
-                        : null
-                    }
-                    onProgress={(positionSec, watchedPercent) => {
-                      void saveProgress(activeWatch.video.id, positionSec, watchedPercent)
-                    }}
-                    onEnded={() => void markWatched(activeWatch.video)}
-                    onRenew={async () => {
-                      try {
-                        return await api<WatchDescriptor>(`/api/my/lecture-videos/${activeWatch.video.id}/watch`, {
-                          method: 'POST',
-                        })
-                      } catch {
-                        return null
-                      }
-                    }}
-                  />
-                  <div className="flex items-center justify-end">
-                    <Button variant="outline" size="sm" onClick={() => void markWatched(activeWatch.video)}>
-                      <CheckCircle2 className="ml-1 h-4 w-4" /> تمت المشاهدة
-                    </Button>
-                  </div>
+                  {recordingPlayer}
                 </>
               )}
             </DialogContent>
-          </Dialog>
+          </Dialog>}
           {videos.length === 0 ? (
             <p className="py-4 text-center text-sm text-slate-500">لا توجد تسجيلات منشورة بعد.</p>
           ) : (
@@ -934,11 +1003,11 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
               ))}
             </div>
           )}
-          <p className="mt-3 flex items-center gap-1 text-[11px] text-slate-400">
+          {!campus && <p className="mt-3 flex items-center gap-1 text-[11px] text-slate-400">
             <ExternalLink className="h-3 w-3" /> بعض الفيديوهات الخارجية تفتح عند مزودها الأصلي.
-          </p>
+          </p>}
         </CardContent>
-      </Card>
+      </Card>}
     </div>
   )
 }

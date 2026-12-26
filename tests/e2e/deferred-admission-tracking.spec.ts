@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -373,3 +373,582 @@ createRoot(document.getElementById('root')).render(<StudentLearningCohorts />)`)
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+
+const origin = 'http://127.0.0.1:8138'
+const programs = [
+  { id: 'p-a', slug: 'qa-a', titleAr: 'ماجستير تجريبي', category: 'MASTERS', specialty: 'علم النفس التجريبي', price: 800, registrationStatus: 'OPEN' },
+  { id: 'p-b', slug: 'qa-b', titleAr: 'ماجستير تجريبي', category: 'MASTERS', specialty: 'إدارة تجريبية', price: 400, registrationStatus: 'OPEN' },
+  { id: 'p-c', slug: 'qa-c', titleAr: 'شهادة دولية تجريبية', category: 'INTL_CERT', price: 200, registrationStatus: 'OPEN' },
+]
+
+async function setup(page: Page, prefilled: boolean, sameGrant = false) {
+  const catalogue = sameGrant ? programs.map(p => p.id === 'p-b' ? { ...p, titleAr: 'ماجستير الإدارة التجريبي' } : p) : programs
+  await page.setViewportSize({ width: 390, height: 844 })
+  const dir = mkdtempSync(join(process.cwd(), '.apply-selection-'))
+  const entry = join(dir, 'fixture.tsx')
+  const output = join(dir, 'fixture.js')
+  let script: string
+  try {
+    writeFileSync(entry, `import {createRoot} from 'react-dom/client'
+import {ApplyView} from '@/components/aact/ApplyView'
+import {useAppStore} from '@/lib/store'
+useAppStore.setState({user:{id:'qa',role:'STUDENT',name:'طالب اختبار تجريبي',email:'qa@example.test'},view:'apply',applyTab:'apply',applyProgramId:${prefilled ? "'p-a'" : 'null'},applyProgramTitle:${prefilled ? "'ماجستير تجريبي'" : 'null'}})
+createRoot(document.getElementById('root')!).render(<ApplyView />)`)
+    execFileSync('bun', ['build', entry, '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile=' + output])
+    script = readFileSync(output, 'utf8')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+  const availability: string[] = []
+  const posts: string[] = []
+  let heldProgram = ''
+  let releaseOffer: (() => void) | undefined
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url())
+    if (url.origin !== origin) return route.abort()
+    if (route.request().method() !== 'GET') {
+      if (url.pathname === '/api/admissions' && route.request().method() === 'POST') {
+        posts.push(route.request().postData() || '')
+        // No admission is ever created; only capture the real multipart payload.
+        return route.fulfill({ status: 400, json: { error: 'توقف اختبار معزول قبل الإنشاء' } })
+      }
+      return route.abort()
+    }
+    if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>' })
+    if (url.pathname === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: script })
+    if (url.pathname === '/api/programs') return route.fulfill({ json: { programs: catalogue } })
+    if (url.pathname === '/api/settings') return route.fulfill({ json: { values: { FEE_APPLICATION: '30' } } })
+    if (url.pathname === '/api/admissions') return route.fulfill({ json: { applications: [] } })
+    if (url.pathname === '/api/payments/scholarship-availability') {
+      const id = url.searchParams.get('programId') || ''
+      availability.push(id)
+      const program = catalogue.find(p => p.id === id)
+      if (id === heldProgram) await new Promise<void>(resolve => { releaseOffer = resolve })
+      const generalOffer = program && id !== 'p-c' ? {
+        definitionId: 'qa-grant', title: sameGrant ? 'منحة نهاية العام التجريبية' : 'منحة ' + id, valueMode: 'PERCENT', percentBps: 5000,
+        coverage: 'TUITION', originalCents: program.price * 100, discountCents: program.price * 50, discountedCents: program.price * 50,
+      } : null
+      return route.fulfill({ json: { enabled: true, campaigns: [], generalOffer } })
+    }
+    return route.abort()
+  })
+  return { availability, posts, hold: (id = 'p-b') => { heldProgram = id }, release: () => releaseOffer?.() }
+}
+
+const grant = (page: Page) => page.getByText(/منحة عامة متاحة:/)
+const type = (page: Page) => page.getByRole('combobox').nth(2)
+const programme = (page: Page) => page.getByRole('combobox').nth(3)
+
+test('isolated flexible learning workspaces: the application prefill never overrides the current scholarship or admission programme', async ({ page }) => {
+  const { availability, posts } = await setup(page, true)
+  await page.goto(origin)
+  await expect(programme(page)).toHaveText(/علم النفس التجريبي/)
+  await expect(grant(page)).toHaveText('منحة عامة متاحة: منحة p-a')
+  await programme(page).click()
+  await page.getByRole('option', { name: /إدارة تجريبية/ }).click()
+  await expect(grant(page)).toHaveText('منحة عامة متاحة: منحة p-b')
+  await expect(page.getByText(/اخترت:.*إدارة تجريبية/)).toBeVisible()
+  await expect(page.getByText(/اخترت:.*علم النفس التجريبي/)).toHaveCount(0)
+  await type(page).click()
+  await page.getByRole('option', { name: 'الشهادات الدولية', exact: true }).click()
+  await expect(grant(page)).toHaveCount(0)
+  await expect(page.getByText(/اخترت:/)).toHaveCount(0)
+  await programme(page).click()
+  await page.getByRole('option', { name: /شهادة دولية تجريبية/ }).click()
+  await expect.poll(() => availability).toEqual(['p-a', 'p-b', 'p-c'])
+  await expect(grant(page)).toHaveCount(0)
+  expect(posts).toEqual([])
+  await page.locator('#ad-name').fill('طالب اختبار تجريبي')
+  await page.locator('#ad-email').fill('qa@example.test')
+  await page.locator('#ad-nid').fill('QA123456')
+  await page.locator('#ad-phone').fill('+15550101010')
+  await page.locator('#ad-country').click()
+  await page.getByRole('option', { name: 'الأردن', exact: true }).click()
+  for (const input of await page.locator('input[type=file]').all()) {
+    await input.setInputFiles({ name: 'synthetic.txt', mimeType: 'text/plain', buffer: Buffer.from('Only synthetic fixture') })
+  }
+  await page.getByRole('checkbox').check()
+  await page.getByRole('button', { name: 'تقديم طلب الالتحاق وإصدار فاتورة رسوم التقديم' }).click()
+  await expect.poll(() => posts.length).toEqual(1)
+  expect(posts[0]).toMatch(/name="programId"\r\n\r\np-c\r\n/)
+  expect(posts[0]).toMatch(/name="program"\r\n\r\nشهادة دولية تجريبية\r\n/)
+  expect(posts[0]).not.toMatch(/name="programId"\r\n\r\np-a\r\n/)
+})
+
+test('isolated flexible learning workspaces: a restored canonical draft wins over an old link and late offers stay hidden', async ({ page }) => {
+  const { availability, hold, release } = await setup(page, true)
+  await page.addInitScript(() => sessionStorage.setItem('aact-apply-draft', JSON.stringify({
+    programId: 'p-b', selectedCategory: 'MASTERS', form: { program: 'ماجستير تجريبي' },
+  })))
+  hold()
+  await page.goto(origin)
+  await expect(programme(page)).toHaveText(/إدارة تجريبية/)
+  await expect.poll(() => availability).toEqual(['p-b'])
+  await type(page).click()
+  await page.getByRole('option', { name: 'الشهادات الدولية', exact: true }).click()
+  await expect(grant(page)).toHaveCount(0)
+  await programme(page).click()
+  await page.getByRole('option', { name: /شهادة دولية تجريبية/ }).click()
+  await expect.poll(() => availability).toEqual(['p-b', 'p-c'])
+  const late = page.waitForResponse(response => response.url().includes('scholarship-availability?programId=p-b'))
+  release()
+  await (await late).finished()
+  await expect(grant(page)).toHaveCount(0)
+  await expect(programme(page)).toHaveText(/شهادة دولية تجريبية/)
+})
+
+test('isolated flexible learning workspaces: a URL programme is consumed once, not restored when the applicant clears it', async ({ page }) => {
+  const { availability } = await setup(page, false)
+  await page.goto(origin + '/?program=qa-b')
+  await expect(programme(page)).toHaveText(/إدارة تجريبية/)
+  await expect(grant(page)).toHaveText('منحة عامة متاحة: منحة p-b')
+  await type(page).click()
+  await page.getByRole('option', { name: 'الشهادات الدولية', exact: true }).click()
+  await expect(grant(page)).toHaveCount(0)
+  await programme(page).click()
+  await page.getByRole('option', { name: /شهادة دولية تجريبية/ }).click()
+  await expect.poll(() => availability).toEqual(['p-b', 'p-c'])
+  await expect(grant(page)).toHaveCount(0)
+})
+
+
+test('isolated flexible learning workspaces: a general grant keeps the same identity while the selected programme changes its price', async ({ page }) => {
+  const { availability, posts, hold, release } = await setup(page, true, true)
+  hold('p-a')
+  await page.goto(origin)
+  await expect(programme(page)).toHaveText(/علم النفس التجريبي/)
+  await expect.poll(() => availability).toEqual(['p-a'])
+  await expect(grant(page)).toHaveCount(0)
+  await programme(page).click()
+  await page.getByRole('option', { name: /إدارة تجريبية/ }).click()
+  await expect.poll(() => availability).toEqual(['p-a', 'p-b'])
+  await expect(grant(page)).toHaveText('منحة عامة متاحة: منحة نهاية العام التجريبية')
+  const price = page.getByText(/سعر البرنامج:/)
+  await expect(price).toContainText('$400')
+  await expect(price).toContainText('$200')
+  const late = page.waitForResponse(response => response.url().includes('scholarship-availability?programId=p-a'))
+  release()
+  await (await late).finished()
+  await expect(grant(page)).toHaveText('منحة عامة متاحة: منحة نهاية العام التجريبية')
+  await expect(price).toContainText('$400')
+  await expect(price).toContainText('$200')
+  await expect(price).not.toContainText('$800')
+  await expect(page.getByText(/اخترت:.*إدارة تجريبية/)).toBeVisible()
+  expect(posts).toEqual([])
+  await page.locator('#ad-name').fill('طالب اختبار تجريبي')
+  await page.locator('#ad-email').fill('qa@example.test')
+  await page.locator('#ad-nid').fill('QA123456')
+  await page.locator('#ad-phone').fill('+15550101010')
+  await page.locator('#ad-country').click()
+  await page.getByRole('option', { name: 'الأردن', exact: true }).click()
+  for (const input of await page.locator('input[type=file]').all()) {
+    await input.setInputFiles({ name: 'synthetic.txt', mimeType: 'text/plain', buffer: Buffer.from('Only synthetic fixture') })
+  }
+  await page.getByRole('checkbox').check()
+  await expect(price).toContainText('$400')
+  await expect(price).toContainText('$200')
+  await expect(price).not.toContainText('$800')
+  await page.getByRole('button', { name: 'تقديم طلب الالتحاق وإصدار فاتورة رسوم التقديم' }).click()
+  await expect.poll(() => posts.length).toEqual(1)
+  expect(posts[0]).toMatch(/name="programId"\r\n\r\np-b\r\n/)
+  expect(posts[0]).toMatch(/name="program"\r\n\r\nماجستير الإدارة التجريبي\r\n/)
+  expect(posts[0]).not.toMatch(/name="programId"\r\n\r\np-a\r\n/)
+})
+
+test('isolated flexible learning workspaces resume interrupted admission uploads and finalization without creating another request', async ({ page }) => {
+  const dir = mkdtempSync(join(process.cwd(), '.admission-upload-recovery-'))
+  const origin = 'http://127.0.0.1:8139'
+  const requiredDocs = [{ type: 'ID', label: 'الهوية المطلوبة' }, { type: 'CV', label: 'السيرة المطلوبة' }]
+  const program = { id: 'qa-p', slug: 'qa-p', titleAr: 'برنامج اصطناعي', category: 'MASTERS', specialty: 'اختبار الاستكمال', price: 400, registrationStatus: 'OPEN', admissionRules: { requiredDocuments: ['ID', 'CV'] } }
+  const saved = new Set<string>()
+  const attempts: string[] = []
+  let exists = false
+  let completed = false
+  let stagePosts = 0
+  let finalizePosts = 0
+  let failFirstId = true
+  let failNextRead = false
+  let failFirstCv = true
+  const app = () => ({
+    id: 'qa-admission', reference: 'QA-UPLOAD', programId: 'qa-p', program: program.titleAr, fullName: 'طالب اختبار تجريبي',
+    isStudyProgram: true, status: completed ? 'AWAITING_FEE' : 'UPLOADING_DOCUMENTS',
+    requiredDocs, missingDocs: requiredDocs.filter(doc => !saved.has(doc.type)),
+    canResumeDocumentUpload: !completed, pendingUploadDocs: completed ? null : requiredDocs.filter(doc => !saved.has(doc.type)),
+    payments: completed ? [{ invoiceNo: 'QA-INVOICE', purpose: 'APPLICATION_FEE', status: 'UNPAID', amount: 30, description: 'رسوم الاختبار' }] : [],
+  })
+  const fixtureFile = { name: 'synthetic.txt', mimeType: 'text/plain', buffer: Buffer.from('Only synthetic data') }
+  try {
+    const entry = join(dir, 'fixture.tsx')
+    const output = join(dir, 'fixture.js')
+    writeFileSync(entry, `import {createRoot} from 'react-dom/client'
+import {ApplyView} from '@/components/aact/ApplyView'
+import {useAppStore} from '@/lib/store'
+useAppStore.setState({user:{id:'qa',role:'STUDENT',name:'طالب اختبار تجريبي',email:'qa@example.test',country:'الأردن'},view:'apply',applyTab:'apply',applyProgramId:'qa-p',applyProgramTitle:'برنامج اصطناعي'})
+createRoot(document.getElementById('root')!).render(<ApplyView />)`)
+    execFileSync('bun', ['build', entry, '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile=' + output])
+    const script = readFileSync(output,'utf8')
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url())
+      if (url.origin !== origin) return route.abort()
+      if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>' })
+      if (url.pathname === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: script })
+      if (url.pathname === '/api/programs') return route.fulfill({ json: { programs: [program] } })
+      if (url.pathname === '/api/settings') return route.fulfill({ json: { values: { FEE_APPLICATION: '30' } } })
+      if (url.pathname === '/api/payments/scholarship-availability') return route.fulfill({ json: { enabled: false, campaigns: [] } })
+      if (url.pathname === '/api/admissions' && route.request().method() === 'GET') {
+        if (failNextRead) {
+          failNextRead = false
+          return route.fulfill({ status: 503, json: { error: 'تعذر الاتصال الاصطناعي أثناء قراءة الطلب' } })
+        }
+        return route.fulfill({ json: { applications: exists ? [app()] : [] } })
+      }
+      if (url.pathname === '/api/admissions' && route.request().method() === 'POST') {
+        stagePosts++; exists = true
+        return route.fulfill({ json: { reference: 'QA-UPLOAD', applicationId: 'qa-admission', uploadToken: 'qa-synthetic-token', staged: true } })
+      }
+      if (url.pathname === '/api/admissions/files' && route.request().method() === 'POST') {
+        const body = route.request().postData() || ''
+        expect(body).toMatch(/name="applicationId"\r\n\r\nqa-admission\r\n/)
+        const type = body.match(/name="docType"\r\n\r\n([^\r\n]+)/)?.[1] || ''
+        attempts.push(type)
+        if ((type === 'ID' && failFirstId) || (type === 'CV' && failFirstCv)) {
+          if (type === 'ID') { failFirstId = false; failNextRead = true }
+          else failFirstCv = false
+          return route.fulfill({ status: 503, json: { error: 'فشل رفع اصطناعي' } })
+        }
+        saved.add(type)
+        return route.fulfill({ json: { ok: true, documentsCount: saved.size } })
+      }
+      if (url.pathname === '/api/admissions/finalize' && route.request().method() === 'POST') {
+        finalizePosts++
+        expect(route.request().postDataJSON()).toMatchObject({ applicationId: 'qa-admission', reference: 'QA-UPLOAD', resume: true })
+        expect([...saved].sort()).toEqual(['CV', 'ID'])
+        if (finalizePosts === 1) return route.fulfill({ status: 503, json: { error: 'فشل إكمال اصطناعي' } })
+        completed = true
+        return route.fulfill({ json: { message: 'تم الاستلام في الاختبار', reference: 'QA-UPLOAD' } })
+      }
+      return route.abort()
+    })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(origin)
+    await expect(page.getByRole('combobox').nth(3)).toHaveText(/اختبار الاستكمال/)
+    await page.locator('#ad-name').fill('طالب اختبار تجريبي')
+    await page.locator('#ad-email').fill('qa@example.test')
+    await page.locator('#ad-nid').fill('QA123456')
+    await page.locator('#ad-phone').fill('+15550101010')
+    await expect(page.locator('#ad-country')).toHaveText('الأردن')
+    const initialInputs = page.locator('input[type=file]')
+    await expect(initialInputs).toHaveCount(2)
+    await initialInputs.nth(0).setInputFiles({ ...fixtureFile, buffer: Buffer.alloc(0) })
+    await initialInputs.nth(1).setInputFiles(fixtureFile)
+    await page.getByRole('checkbox').check()
+    const initialSubmit = page.getByRole('button', { name: 'تقديم طلب الالتحاق وإصدار فاتورة رسوم التقديم' })
+    await expect(initialSubmit).toBeDisabled()
+    expect(stagePosts).toBe(0)
+    await initialInputs.nth(0).setInputFiles(fixtureFile)
+    await initialSubmit.click()
+    const check = page.getByRole('button', { name: 'تحقق من حالة الطلب قبل إعادة المحاولة' })
+    await expect(check).toBeVisible()
+    await expect(initialSubmit).toBeDisabled()
+    expect(stagePosts).toBe(1)
+    await check.click()
+    const recovery = page.getByRole('region', { name: 'استكمال مستندات الطلب' })
+    await expect(recovery).toBeVisible()
+    expect(stagePosts).toBe(1)
+    expect(attempts).toEqual(['ID'])
+    expect(finalizePosts).toBe(0)
+    // Reload loses browser File objects, not the official saved request.
+    await page.reload()
+    await expect(recovery).toBeVisible()
+    await recovery.getByLabel('الهوية المطلوبة').setInputFiles(fixtureFile)
+    await recovery.getByLabel('السيرة المطلوبة').setInputFiles(fixtureFile)
+    await recovery.getByRole('button', { name: 'إكمال تقديم الطلب' }).click()
+    await expect(recovery.getByLabel('الهوية المطلوبة')).toHaveCount(0)
+    await expect(recovery.getByLabel('السيرة المطلوبة')).toBeVisible()
+    expect(attempts).toEqual(['ID', 'ID', 'CV'])
+    expect(finalizePosts).toBe(0)
+    await page.reload()
+    await expect(recovery.getByLabel('الهوية المطلوبة')).toHaveCount(0)
+    await recovery.getByLabel('السيرة المطلوبة').setInputFiles(fixtureFile)
+    await recovery.getByRole('button', { name: 'إكمال تقديم الطلب' }).click()
+    await expect(recovery.getByText('جميع المستندات المطلوبة محفوظة. أكمل تقديم الطلب.')).toBeVisible()
+    await expect(recovery.getByRole('alert')).toContainText('لم يكتمل تقديم الطلب')
+    expect(finalizePosts).toBe(1)
+    // No new file upload when only the final response failed.
+    await page.reload()
+    await expect(recovery.getByText('جميع المستندات المطلوبة محفوظة. أكمل تقديم الطلب.')).toBeVisible()
+    await recovery.getByRole('button', { name: 'إكمال تقديم الطلب' }).click()
+    await expect(recovery).toHaveCount(0)
+    await expect(page.getByText('QA-INVOICE', { exact: true }).first()).toBeVisible()
+    expect(stagePosts).toBe(1)
+    expect(attempts).toEqual(['ID', 'ID', 'CV', 'CV'])
+    expect(finalizePosts).toBe(2)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('isolated flexible learning workspaces surface an existing study upload outside the ten recent requests',async({page})=>{
+  const dir=mkdtempSync(join(process.cwd(),'.old-study-upload-'))
+  const origin='http://127.0.0.1:8138'
+  const requiredDocs=[{type:'ID',label:'الهوية المطلوبة'},{type:'CV',label:'السيرة المطلوبة'}]
+  const program={id:'qa-old-program',slug:'qa-old-program',titleAr:'برنامج اصطناعي قديم',category:'MASTERS',specialty:'استكمال طلب قديم',price:400,registrationStatus:'OPEN',admissionRules:{requiredDocuments:['ID','CV']}}
+  let stagePosts=0,finalizePosts=0,completed=false
+  const saved=new Set(['ID']),uploads:string[]=[]
+  const app=()=>({id:'qa-old-admission',reference:'QA-OLD-UPLOAD',programId:program.id,program:program.titleAr,fullName:'طالب اختبار تجريبي',isStudyProgram:true,status:completed?'AWAITING_FEE':'UPLOADING_DOCUMENTS',requiredDocs,missingDocs:requiredDocs.filter(d=>!saved.has(d.type)),canResumeDocumentUpload:!completed,pendingUploadDocs:completed?null:requiredDocs.filter(d=>!saved.has(d.type)),payments:completed?[{invoiceNo:'QA-OLD-INVOICE',purpose:'APPLICATION_FEE',status:'UNPAID',amount:30,description:'رسوم الاختبار'}]:[]})
+  const recent=Array.from({length:10},(_,i)=>({id:'recent-'+i,reference:'QA-R-'+i,programId:'other-'+i,program:'خدمة سابقة',isStudyProgram:false,status:'REJECTED',payments:[]}))
+  const fixtureFile={name:'synthetic.txt',mimeType:'text/plain',buffer:Buffer.from('Only synthetic data')}
+  try{
+    const entry=join(dir,'fixture.tsx'),out=join(dir,'fixture.js')
+    writeFileSync(entry,`import {createRoot} from 'react-dom/client'
+import {ApplyView} from '@/components/aact/ApplyView'
+import {useAppStore} from '@/lib/store'
+useAppStore.setState({user:{id:'qa',role:'STUDENT',name:'طالب اختبار تجريبي',email:'qa@example.test',country:'الأردن'},view:'apply',applyTab:'apply',applyProgramId:'qa-old-program',applyProgramTitle:'برنامج اصطناعي قديم'})
+createRoot(document.getElementById('root')!).render(<ApplyView />)`)
+    execFileSync('bun',['build',entry,'--target=browser','--format=esm','--define','process.env.NODE_ENV="production"','--outfile='+out])
+    const script=readFileSync(out,'utf8')
+    await page.route('**/*',async route=>{
+      const url=new URL(route.request().url())
+      if(url.origin!==origin)return route.abort()
+      if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>'})
+      if(url.pathname==='/app.js')return route.fulfill({contentType:'text/javascript',body:script})
+      if(url.pathname==='/api/programs')return route.fulfill({json:{programs:[program]}})
+      if(url.pathname==='/api/settings')return route.fulfill({json:{values:{FEE_APPLICATION:'30'}}})
+      if(url.pathname==='/api/payments/scholarship-availability')return route.fulfill({json:{enabled:false,campaigns:[]}})
+      if(url.pathname==='/api/admissions'&&route.request().method()==='GET'){
+        if(url.searchParams.get('ref')==='QA-OLD-UPLOAD')return route.fulfill({json:{verified:true,application:app()}})
+        return route.fulfill({json:{applications:recent}})
+      }
+      if(url.pathname==='/api/admissions'&&route.request().method()==='POST'){
+        stagePosts++
+        return route.fulfill({json:{reference:'QA-OLD-UPLOAD',applicationId:'qa-old-admission',uploadToken:'qa-token',staged:true,existingOpen:true}})
+      }
+      if(url.pathname==='/api/admissions/files'){
+        const body=route.request().postData()||''
+        expect(body).toMatch(/name="applicationId"\r\n\r\nqa-old-admission\r\n/)
+        const type=body.match(/name="docType"\r\n\r\n([^\r\n]+)/)?.[1]||''
+        uploads.push(type);saved.add(type)
+        return route.fulfill({json:{ok:true}})
+      }
+      if(url.pathname==='/api/admissions/finalize'){
+        finalizePosts++;expect(route.request().postDataJSON()).toMatchObject({applicationId:'qa-old-admission',reference:'QA-OLD-UPLOAD',resume:true})
+        expect([...saved].sort()).toEqual(['CV','ID']);completed=true
+        return route.fulfill({json:{reference:'QA-OLD-UPLOAD',message:'تم الاستلام'}})
+      }
+      return route.abort()
+    })
+    await page.setViewportSize({width:390,height:844})
+    await page.goto(origin)
+    await expect(page.getByRole('combobox').nth(3)).toHaveText(/استكمال طلب قديم/)
+    await page.locator('#ad-name').fill('طالب اختبار تجريبي')
+    await page.locator('#ad-email').fill('qa@example.test')
+    await page.locator('#ad-nid').fill('QA123456')
+    await page.locator('#ad-phone').fill('+15550101010')
+    const inputs=page.locator('input[type=file]')
+    await expect(inputs).toHaveCount(2)
+    await inputs.nth(0).setInputFiles(fixtureFile);await inputs.nth(1).setInputFiles(fixtureFile)
+    await page.getByRole('checkbox').check()
+    await page.getByRole('button',{name:'تقديم طلب الالتحاق وإصدار فاتورة رسوم التقديم'}).click()
+    const recovery=page.getByRole('region',{name:'استكمال مستندات الطلب'})
+    await expect(recovery).toBeVisible()
+    await expect(recovery.getByLabel('الهوية المطلوبة')).toHaveCount(0)
+    await expect(recovery.getByLabel('السيرة المطلوبة')).toBeVisible()
+    expect(stagePosts).toBe(1)
+    await recovery.getByRole('button',{name:'إكمال تقديم الطلب'}).click()
+    await expect(page.getByText('QA-OLD-INVOICE',{exact:true}).first()).toBeVisible()
+    expect(uploads).toEqual(['CV'])
+    expect(finalizePosts).toBe(1)
+    expect(stagePosts).toBe(1)
+  }finally{rmSync(dir,{recursive:true,force:true})}
+})
+
+test('isolated flexible learning workspaces resume a verified service replacement from tracking without reuploading saved documents', async ({ page }) => {
+  const dir = mkdtempSync(join(process.cwd(), '.service-upload-recovery-'))
+  const origin = 'http://127.0.0.1:8140'
+  const docs = [{ type: 'ID', label: 'هوية بديلة' }, { type: 'CV', label: 'سيرة ناقصة' }]
+  const saved = new Set<string>(['PHOTO'])
+  const uploads: string[] = []
+  let completed = false
+  const app = () => ({
+    id: 'qa-service', reference: 'QA-SERVICE', program: 'خدمة اصطناعية', fullName: 'طالب اختبار تجريبي', isStudyProgram: false,
+    status: completed ? 'UNDER_REVIEW' : 'DOCUMENTS_NEED_REPLACEMENT',
+    canResumeDocumentUpload: !completed, pendingUploadDocs: completed ? null : docs.filter(doc => !saved.has(doc.type)),
+    documentReplacementRequest: completed ? null : { docTypes: ['ID'], note: 'هوية جديدة مطلوبة' },
+    replacementUploadToken: completed ? null : 'synthetic-replacement-token', payments: [],
+  })
+  try {
+    const entry = join(dir, 'fixture.tsx')
+    const output = join(dir, 'fixture.js')
+    writeFileSync(entry, `import {createRoot} from 'react-dom/client'
+import {ApplyView} from '@/components/aact/ApplyView'
+import {useAppStore} from '@/lib/store'
+useAppStore.setState({user:{id:'qa',role:'STUDENT',name:'طالب اختبار تجريبي',email:'qa@example.test'},view:'apply',applyTab:'apply'})
+createRoot(document.getElementById('root')!).render(<ApplyView />)`)
+    execFileSync('bun', ['build', entry, '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile=' + output])
+    const script = readFileSync(output,'utf8')
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url())
+      if (url.origin !== origin) return route.abort()
+      if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>' })
+      if (url.pathname === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: script })
+      if (url.pathname === '/api/programs') return route.fulfill({ json: { programs: [] } })
+      if (url.pathname === '/api/settings') return route.fulfill({ json: { values: { FEE_APPLICATION: '30' } } })
+      if (url.pathname === '/api/admissions' && route.request().method() === 'GET') return route.fulfill({ json: { applications: [app()], application: app() } })
+      if (url.pathname === '/api/admissions/files' && route.request().method() === 'POST') {
+        const payload = route.request().postData() || ''
+        expect(payload).toMatch(/name="applicationId"\r\n\r\nqa-service\r\n/)
+        const type = payload.match(/name="docType"\r\n\r\n([^\r\n]+)/)?.[1] || ''
+        uploads.push(type); saved.add(type)
+        return route.fulfill({ json: { ok: true } })
+      }
+      if (url.pathname === '/api/admissions/finalize') {
+        expect(route.request().postDataJSON()).toMatchObject({ applicationId: 'qa-service', reference: 'QA-SERVICE', resume: true })
+        expect([...saved].sort()).toEqual(['CV', 'ID', 'PHOTO'])
+        completed = true
+        return route.fulfill({ json: { message: 'استكمال اصطناعي ناجح' } })
+      }
+      return route.abort()
+    })
+    await page.goto(origin)
+    // Service requests do not block the new application form, but their
+    // existing record has an independent recovery control in tracking.
+    await page.getByRole('button', { name: 'عرض', exact: true }).click()
+    const recovery = page.getByRole('region', { name: 'استكمال مستندات الطلب' })
+    await expect(recovery).toBeVisible()
+    await expect(recovery.locator('input[type=file]')).toHaveCount(2)
+    const file = { name: 'synthetic.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 synthetic') }
+    await recovery.getByLabel('هوية بديلة').setInputFiles(file)
+    await recovery.getByLabel('سيرة ناقصة').setInputFiles(file)
+    await recovery.getByRole('button', { name: 'إكمال تقديم الطلب' }).click()
+    await expect(recovery).toHaveCount(0)
+    expect(uploads).toEqual(['ID', 'CV'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+for (const mode of ['fresh', 'resume', 'lost', 'replacement'] as const) {
+  test(`isolated flexible learning workspaces show only confirmed initial study receipts in campus iframe (${mode})`, async ({ page }) => {
+    const dir = mkdtempSync(join(process.cwd(), '.campus-admission-receipt-'))
+    const origin = 'http://127.0.0.1:8177'
+    const program = { id: 'qa-p', slug: 'qa-p', titleAr: 'برنامج اصطناعي', category: 'MASTERS', specialty: 'اختبار الاستكمال', price: 400, registrationStatus: 'OPEN', admissionRules: { requiredDocuments: ['ID', 'CV'] } }
+    const docs = [{ type: 'ID', label: 'الهوية المطلوبة' }, { type: 'CV', label: 'السيرة المطلوبة' }]
+    const invoice = { invoiceNo: 'QA-INVOICE', purpose: 'APPLICATION_FEE', status: 'UNPAID', amount: 30, description: 'رسوم الاختبار' }
+    const saved = new Set<string>(mode === 'fresh' ? [] : ['ID'])
+    let exists = mode !== 'fresh', completed = false, stagePosts = 0, finalizePosts = 0
+    const uploads: string[] = [], events: unknown[] = []
+    const record = () => ({ id: 'qa-admission', reference: 'QA-UPLOAD', programId: 'qa-p', program: program.titleAr, fullName: 'طالب اختبار تجريبي', isStudyProgram: true,
+      status: completed ? 'AWAITING_FEE' : mode === 'replacement' ? 'DOCUMENTS_NEED_REPLACEMENT' : 'UPLOADING_DOCUMENTS',
+      requiredDocs: docs, missingDocs: docs.filter(doc => !saved.has(doc.type)), canResumeDocumentUpload: !completed,
+      pendingUploadDocs: completed ? null : docs.filter(doc => !saved.has(doc.type)), payments: completed ? [invoice] : [],
+      documentReplacementRequest: mode === 'replacement' && !completed ? { docTypes: ['CV'], note: 'طلب استبدال اصطناعي' } : null,
+    })
+    try {
+      const parent = join(dir, 'parent.tsx'), child = join(dir, 'child.tsx')
+      writeFileSync(parent, `import {createRoot} from 'react-dom/client'
+import {CampusService} from '@/components/campus/CampusService'
+createRoot(document.getElementById('root')!).render(<div data-campus-live><CampusService service={{href:'/apply?program=qa-p',label:'طلب التحاق اختباري'}} close={()=>{}}/></div>)`)
+      writeFileSync(child, `import {createRoot} from 'react-dom/client'
+import {ApplyView} from '@/components/aact/ApplyView'
+import {useAppStore} from '@/lib/store'
+useAppStore.setState({user:{id:'qa',role:'STUDENT',name:'طالب اختبار تجريبي',email:'qa@example.test',country:'الأردن'},view:'apply',applyTab:'apply',applyProgramId:'qa-p',applyProgramTitle:'برنامج اصطناعي'})
+createRoot(document.getElementById('root')!).render(<ApplyView />)`)
+      for (const name of ['parent', 'child']) execFileSync('bun', ['build', join(dir, name+'.tsx'), '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile='+join(dir,name+'.js')])
+      const html = (name: string) => `<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/${name}.js"></script></html>`
+      await page.route('**/*', async route => {
+        const req = route.request(), url = new URL(req.url())
+        if (url.origin !== origin) return route.abort()
+        if (url.pathname === '/') return route.fulfill({contentType:'text/html',body:html('parent')})
+        if (url.pathname === '/apply') return route.fulfill({contentType:'text/html',body:html('child')})
+        if (['/parent.js', '/child.js'].includes(url.pathname)) return route.fulfill({contentType:'text/javascript',body:readFileSync(join(dir,url.pathname.slice(1)),'utf8')})
+        if (url.pathname === '/api/programs') return route.fulfill({json:{programs:[program]}})
+        if (url.pathname === '/api/settings') return route.fulfill({json:{values:{FEE_APPLICATION:'30'}}})
+        if (url.pathname === '/api/payments/scholarship-availability') return route.fulfill({json:{enabled:false,campaigns:[]}})
+        if (url.pathname === '/api/admissions' && req.method() === 'GET') return route.fulfill({json:{applications:exists?[record()]:[],application:exists?record():null}})
+        if (url.pathname === '/api/admissions' && req.method() === 'POST') { stagePosts++; exists=true; return route.fulfill({json:{reference:'QA-UPLOAD',applicationId:'qa-admission',uploadToken:'qa-synthetic-token',staged:true}}) }
+        if (url.pathname === '/api/admissions/files' && req.method() === 'POST') {
+          const body = req.postData() || ''
+          expect(body).toMatch(/name="applicationId"\r\n\r\nqa-admission\r\n/)
+          const type = body.match(/name="docType"\r\n\r\n([^\r\n]+)/)?.[1] || ''
+          uploads.push(type); saved.add(type); return route.fulfill({json:{ok:true}})
+        }
+        if (url.pathname === '/api/admissions/finalize' && req.method() === 'POST') {
+          finalizePosts++; expect(req.postDataJSON()).toMatchObject({applicationId:'qa-admission',reference:'QA-UPLOAD',resume:true})
+          expect([...saved].sort()).toEqual(['CV','ID'])
+          if (mode === 'resume' && finalizePosts === 1) return route.fulfill({status:503,json:{error:'فشل إكمال اصطناعي'}})
+          completed=true
+          if (mode === 'lost') return route.fulfill({status:503,json:{error:'فقد الرد بعد الحفظ الاصطناعي'}})
+          return route.fulfill({json:{message:'تم الاستلام في الاختبار',reference:'QA-UPLOAD',invoice,newStudySubmission:mode!=='replacement'}})
+        }
+        if (url.pathname === '/api/campus/hub' && req.method() === 'POST') { events.push(req.postDataJSON()); return route.fulfill({json:{ok:true}}) }
+        return route.abort()
+      })
+      await page.setViewportSize({width:390,height:844})
+      await page.goto(origin)
+      const dialog = page.getByRole('dialog',{name:'طلب التحاق اختباري'})
+      const iframe = dialog.locator('iframe[name="academy-campus-service"]')
+      const childFrame = iframe.contentFrame()
+      const receipt = dialog.getByText('استلمت المنصة الطلب. احتفظ برمز التتبّع وراجع الفاتورة إن ظهرت. القبول يخضع للمراجعة.',{exact:true})
+      await expect(dialog).toBeVisible(); await expect(iframe).toBeVisible()
+      // False same-origin message from the top-level window and wrong-origin
+      // synthetic event from the real iframe both fail the listener guard.
+      await page.evaluate(() => {
+        const data = {type:'campus:application-finalized',applicationId:'qa-admission'}
+        window.postMessage(data, window.location.origin)
+        const frame = document.querySelector<HTMLIFrameElement>('iframe[name="academy-campus-service"]')!
+        window.dispatchEvent(new MessageEvent('message',{data,origin:'https://wrong.invalid',source:frame.contentWindow}))
+      })
+      await expect(receipt).toHaveCount(0); expect(events).toHaveLength(0)
+      const file = {name:'synthetic.txt',mimeType:'text/plain',buffer:Buffer.from('Only synthetic data')}
+      if (mode === 'fresh') {
+        await expect(childFrame.getByRole('combobox').nth(3)).toHaveText(/اختبار الاستكمال/)
+        await childFrame.locator('#ad-name').fill('طالب اختبار تجريبي'); await childFrame.locator('#ad-email').fill('qa@example.test')
+        await childFrame.locator('#ad-nid').fill('QA123456'); await childFrame.locator('#ad-phone').fill('+15550101010')
+        const inputs = childFrame.locator('input[type=file]'); await expect(inputs).toHaveCount(2)
+        await inputs.nth(0).setInputFiles(file); await inputs.nth(1).setInputFiles(file); await childFrame.getByRole('checkbox').check()
+        await childFrame.getByRole('button',{name:'تقديم طلب الالتحاق وإصدار فاتورة رسوم التقديم'}).click()
+      } else {
+        const recovery = childFrame.getByRole('region',{name:'استكمال مستندات الطلب'})
+        await expect(recovery).toBeVisible(); await expect(recovery.getByLabel('الهوية المطلوبة')).toHaveCount(0)
+        await recovery.getByLabel('السيرة المطلوبة').setInputFiles(file)
+        await recovery.getByRole('button',{name:'إكمال تقديم الطلب'}).click()
+        if (mode === 'resume') {
+          await expect(recovery.getByRole('alert')).toContainText('لم يكتمل تقديم الطلب')
+          await expect(recovery.getByText('جميع المستندات المطلوبة محفوظة. أكمل تقديم الطلب.')).toBeVisible()
+          await expect(receipt).toHaveCount(0); expect(events).toHaveLength(0)
+          await recovery.getByRole('button',{name:'إكمال تقديم الطلب'}).click()
+        }
+        await expect(recovery).toHaveCount(0)
+        await expect(childFrame.getByText('QA-INVOICE',{exact:true}).first()).toBeVisible()
+      }
+      if (mode === 'fresh' || mode === 'resume') {
+        await expect(receipt).toBeVisible(); await expect.poll(() => events.length).toBe(1)
+        expect(events).toEqual([{desk:'admissions-officer',action:'event',event:'submitted'}])
+        // Duplicate authenticated-source event for this same application must
+        // not increment the metric. No submission data goes to the metric.
+        await page.evaluate(() => {
+          const state = window as Window & { qaDuplicateSeen?: boolean; qaDuplicateMetric?: number }
+          state.qaDuplicateSeen = false; state.qaDuplicateMetric = 0
+          const originalFetch = window.fetch.bind(window)
+          window.fetch = Object.assign((input: RequestInfo | URL, init?: RequestInit) => {
+            if (input === '/api/campus/hub' && init?.method === 'POST') state.qaDuplicateMetric!++
+            return originalFetch(input, init)
+          }, window.fetch)
+          window.addEventListener('message', event => {
+            if (event.data?.type === 'campus:application-finalized' && event.data?.applicationId === 'qa-admission') state.qaDuplicateSeen = true
+          }, {once:true})
+        })
+        await page.frame({name:'academy-campus-service'})!.evaluate(() => window.parent.postMessage({type:'campus:application-finalized',applicationId:'qa-admission'},window.location.origin))
+        await page.waitForFunction(() => (window as Window & { qaDuplicateSeen?: boolean }).qaDuplicateSeen === true)
+        expect(await page.evaluate(() => (window as Window & { qaDuplicateMetric?: number }).qaDuplicateMetric)).toBe(0)
+        expect(events).toHaveLength(1)
+      } else {
+        await expect(receipt).toHaveCount(0); expect(events).toHaveLength(0)
+      }
+      expect(stagePosts).toBe(mode==='fresh'?1:0)
+      expect(finalizePosts).toBe(mode==='resume'?2:1)
+      expect(uploads).toEqual(mode==='fresh'?['ID','CV']:['CV'])
+    } finally {
+      rmSync(dir,{recursive:true,force:true})
+    }
+  })
+}

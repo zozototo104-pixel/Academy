@@ -8,6 +8,7 @@ import {
   deliverOfficeSignal,
   TemporaryOfficeFailure,
   consentMatches,
+  bookingLabel,
 } from '../../lib/campus-office'
 import type { Social } from '../../lib/campus-layout'
 const DirectVoice = dynamic(() => import('./CampusPeers').then((m) => m.DirectVoice), { ssr: false })
@@ -66,29 +67,64 @@ function VoiceSession({
   )
 }
 
-function bookingLabel(state: string | null) {
-  if (state === 'expired') return 'انتهى الموعد'
-  if (state === 'current') return 'موعدك الآن · أولوية في الدور'
-  return state === 'confirmed' ? 'موعد مؤكد' : 'طلب موعد'
-}
 function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; act: Action; own: Mode }) {
   const [text, write] = useState('')
   const [date, choose] = useState('')
   const [grant, consent] = useState<string | null>(null)
   const [recorder, reset] = useState(0)
   const [sending, send] = useState(false)
+  const [deliveryNotice, setDeliveryNotice] = useState('')
+  const sendingRef = useRef(false)
+  const pendingVerify = useRef<{ content: string; beforeIds: Set<string>; startedAt: number } | null>(null)
   const { state, incoming, mode } = card
+  function decideAppointment(action: 'approve' | 'cancelBooking') {
+    const start = card.appointment
+    if (!start) return
+    if (card.scope === 'advisor') {
+      const verb = action === 'approve' ? 'تأكيد موعد الإشراف' : 'إلغاء موعد الإشراف'
+      if (!window.confirm(verb + ' مع ' + card.name + ' · ' + card.title + ' يوم ' + time(start) + ' بتوقيت جهازك؟')) return
+    }
+    void act(action, { time: start })
+  }
   const inside = ['inside', 'call'].includes(state)
   const token = detail.token
   const voice = consentMatches(grant, token)
-  async function message(clip = '') {
-    if (sending) return
-    send(true)
-    if (await act('message', { text: clip ? '' : text, clip })) {
-      if (!clip) write('')
-      else reset((n) => n + 1)
+  useEffect(() => {
+    const pending = pendingVerify.current
+    if (!pending) return
+    const saved = detail.posts.find(
+      (p) =>
+        p.mine &&
+        p.content === pending.content &&
+        (!pending.beforeIds.has(p.id) || Date.parse(p.time) >= pending.startedAt - 5000),
+    )
+    if (saved) {
+      pendingVerify.current = null
+      write('')
+      setDeliveryNotice('وصلت رسالتك وحُفظت في السجل الرسمي بعد التحقق؛ لم يُكرَّر الإرسال.')
     }
-    send(false)
+  }, [detail.posts])
+  async function message(clip = '') {
+    if (sending || sendingRef.current) return
+    const trimmed = clip ? '' : text.trim()
+    if (!trimmed && !clip) return
+    const beforeIds = new Set(detail.posts.map((p) => p.id))
+    const startedAt = Date.now()
+    sendingRef.current = true
+    send(true)
+    setDeliveryNotice('')
+    try {
+      if (await act('message', { text: trimmed, clip })) {
+        pendingVerify.current = null
+        if (!clip) write('')
+        else reset((n) => n + 1)
+      } else if (!clip) {
+        pendingVerify.current = { content: trimmed, beforeIds, startedAt }
+      }
+    } finally {
+      sendingRef.current = false
+      send(false)
+    }
   }
   return (
     <div className="space-y-3">
@@ -213,6 +249,7 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
           إرسال
         </button>
       </form>
+      {deliveryNotice && <p role="status" className="text-xs font-bold text-teal-800">{deliveryNotice}</p>}
       {!token && <VoiceNote persistent key={recorder} send={(clip) => void message(clip)} />}
       {card.scope !== 'lecturer' && (
         <div className="space-y-2 rounded-xl border p-3">
@@ -222,7 +259,7 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
                 {bookingLabel(card.booking)} · {time(card.appointment)} · ١٥ دقيقة بتوقيت جهازك
               </p>
               {incoming && card.booking === 'requested' && (
-                <button className={button} onClick={() => act('approve')}>
+                <button className={button} onClick={() => decideAppointment('approve')}>
                   تأكيد الموعد
                 </button>
               )}
@@ -232,7 +269,7 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
                 </p>
               )}
               {card.booking !== 'expired' && (
-                <button className="mx-2 underline" onClick={() => act('cancelBooking')}>
+                <button className="mx-2 underline" onClick={() => decideAppointment('cancelBooking')}>
                   إلغاء الموعد
                 </button>
               )}
@@ -243,7 +280,9 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
               className="space-y-2"
               onSubmit={(e) => {
                 e.preventDefault()
-                void act('book', { time: new Date(date).toISOString() })
+                const start=new Date(date)
+                if(Number.isFinite(+start) && window.confirm('طلب موعد مع '+card.name+' · '+card.title+' يوم '+time(start.toISOString())+' بتوقيت جهازك؟'))
+                  void act('book', { time: start.toISOString() })
               }}
             >
               <label>
@@ -355,8 +394,10 @@ export default function Office({
   )
   useEffect(() => {
     tab.current = crypto.randomUUID()
-    const launch = () => {
-      select(focused.current)
+    const launch = (event:Event) => {
+      const line=event instanceof CustomEvent ? event.detail?.line : undefined
+      if(line && !campus)return
+      select(typeof line==='string' && /^[a-f0-9]{64}$/.test(line) ? line : focused.current)
       show(true)
       warn('')
     }
@@ -375,7 +416,7 @@ export default function Office({
       window.removeEventListener('campus-office', launch)
       window.removeEventListener('pagehide', leave)
     }
-  }, [])
+  }, [campus])
   useEffect(() => {
     let timer = 0,
       serial = 0

@@ -1,16 +1,12 @@
-import { createHash } from 'node:crypto'
+import { hash } from './book-edition'
+export { hash, bookKey, edition, sourceSelect } from './book-edition'
 import { db } from '@/lib/db'
+import { enrollmentArchiveMode, OPEN_ENROLLMENT_STATUSES, studyPeriodFields } from './enrollment-status'
 import { getCurrentUser } from '@/lib/auth'
 
 export const plans = { library: 'CAMPUS_LIBRARY', voice: 'CAMPUS_VOICE' } as const
 export type Plan = keyof typeof plans
-export const hash = (s: string) => createHash('sha256').update(s).digest('hex')
 export const voiceKey = (id: string) => 'CAMPUS_CALL_' + hash(id)
-export const bookKey = (id: string) => 'CAMPUS_READ_' + hash(id)
-export const sourceSelect = { storageKey:true, storageProvider:true, fileUrl:true, link:true, data:true, fileName:true, mimeType:true } as const
-export function edition(b: Record<keyof typeof sourceSelect,string|null>) {
-  return hash(JSON.stringify([b.storageProvider,b.storageKey,b.fileUrl,b.link,b.fileName,b.mimeType,b.data ? hash(b.data) : null]))
-}
 export const value = async (key:string) => (await db.setting.findUnique({where:{key}}))?.value
 export async function save(key:string, value:string) {
   await db.setting.upsert({where:{key},create:{key,value},update:{value}})
@@ -46,13 +42,31 @@ export async function entitlement(id:string, plan:Plan) {
 export function automaticVoice(user?:{role:string;status:string}|null) {
   return user?.role==='ADMIN' && user.status==='ACTIVE'
 }
+// Eligibility is checked again on every purchase, download and voice call.
+// A paid receipt does not override the state of a student's registration.
+export async function planRestriction(user: {id:string; role:string; status:string; emailVerifiedAt?:Date|null}, plan:Plan) {
+  if (user.status !== 'ACTIVE') return 'الحساب موقوف. تواصل مع الإدارة.'
+  if (user.role === 'ADMIN' || user.role === 'SUPERVISOR') return null
+  if (user.role !== 'STUDENT' || !user.emailVerifiedAt) return 'أكّد بريد الحساب أولًا.'
+  const rows = await db.enrollment.findMany({
+    where:{userId:user.id,status:{in:[...OPEN_ENROLLMENT_STATUSES,'EXPIRED']}},
+    select:{status:true,certificateNo:true,createdAt:true,academicStartedAt:true,renewedUntil:true,extensionDays:true,program:{select:studyPeriodFields}},
+  })
+  if (rows.some(row=>enrollmentArchiveMode(row)!=='EXPIRED')) return null
+  if (rows.length) return 'انتهت مدة الدراسة. راجع التجديد من لوحة البرنامج.'
+  return plan==='voice' ? 'يتاح الصوت بعد قبولك وتفعيل البرنامج.' : null
+}
 export async function voicePermission() {
   const user=await getCurrentUser()
   if(automaticVoice(user))return 'admin'
-  return user && (await entitlement(user.id,'voice')).enabled ? 'member' : null
+  return user && !(await planRestriction(user,'voice')) && (await entitlement(user.id,'voice')).enabled ? 'member' : null
+}
+// Both the official library and the bound reader use the same entitlement
+// formula; the latter supplies its already verified server actor.
+export async function libraryAllowedForUser(user:Awaited<ReturnType<typeof getCurrentUser>>) {
+  return !!user && !(await planRestriction(user,'library')) && (await entitlement(user.id,'library')).enabled
 }
 export async function allowed(plan:Plan) {
   if(plan==='voice')return !!await voicePermission()
-  const user = await getCurrentUser()
-  return !!user && (await entitlement(user.id,plan)).enabled
+  return libraryAllowedForUser(await getCurrentUser())
 }

@@ -26,10 +26,10 @@ if (process.env.AACT_ZOOM_ROLLOUT_PG !== '1') {
   const programId = prefix + '-program'
 
   mock.module('@/lib/db', () => ({ db }))
-  mock.module('@/lib/auth', () => ({ requireUser: async () => viewer }))
+  mock.module('@/lib/auth', () => ({ requireUser: async () => viewer, getCurrentUser: async () => admin }))
   mock.module('@/lib/lectures/manage', () => ({
     requireLectureManager: async () => admin, isAdmin: () => true, canManageSeries: () => true,
-    notifyProgramStudents: async () => undefined, auditLecture: async () => undefined, getProgramStudentIds: async () => [],
+    notifyProgramStudents: async () => undefined, auditLecture: async () => undefined, getProgramStudentIds: async () => [], getLectureRecipientIds: async () => [],
   }))
   mock.module('@/lib/lectures/access', () => ({
     canStudentAccessProgram: async (id: string, program: string) => id === student.id && program === programId,
@@ -43,11 +43,13 @@ if (process.env.AACT_ZOOM_ROLLOUT_PG !== '1') {
     isCohortLectureMember: async () => true,
     studentLectureAudience: (_userId: string, ids: string[]) => ({ programId: { in: ids } }),
   }))
+  mock.module('@/lib/campus-rate-limit', () => ({ campusRateLimitResponse: async () => null }))
   mock.module('@/lib/rate-limit', () => ({ checkDatabaseRateLimit: async () => ({ ok: true }) }))
 
   const { POST: addSession } = await import('@/app/api/admin/lectures/sessions/route')
   const { GET: adminSessions } = await import('@/app/api/admin/lectures/sessions/list/route')
   const { GET: studentSessions } = await import('@/app/api/my/lectures/route')
+  const { POST: boardCommand } = await import('@/app/api/campus/board/route')
   const { POST: studentJoin } = await import('@/app/api/my/lectures/[sessionId]/join/route')
   const req = (body?: object) => new NextRequest('https://academy.test/api/lectures', body
     ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
@@ -109,6 +111,23 @@ if (process.env.AACT_ZOOM_ROLLOUT_PG !== '1') {
     viewer = { ...student, id: prefix + '-unrelated' }
     expect((await join(id)).status).toBe(404)
     viewer = student
+
+    // Test an in-progress room. Old Campus clients cannot end the canonical
+    // session or remove a confirmed student by calling the board.
+    const originalSession = await db.lectureSession.update({
+      where:{id},data:{startsAt:new Date(Date.now()-60_000)},
+    })
+    for (const action of ['start','end']) {
+      const response=await boardCommand(new NextRequest('https://academy.test/api/campus/board?id='+id,{
+        method:'POST',headers:{'content-type':'application/json','sec-fetch-site':'same-origin'},
+        body:JSON.stringify({action}),
+      }))
+      expect(response.status).toBe(409)
+    }
+    const sameSession=await db.lectureSession.findUniqueOrThrow({where:{id}})
+    expect(sameSession).toMatchObject({status:originalSession.status,startsAt:originalSession.startsAt,endsAt:originalSession.endsAt})
+    expect((await join(id)).status).toBe(200)
+    expect((await db.lectureAttendance.findUniqueOrThrow({ where: attendanceKey })).status).toBe('PRESENT')
 
     // Deactivate on the same database, without an inverse migration or restore.
     delete process.env.LECTURES_EXTERNAL_ZOOM_ENABLED

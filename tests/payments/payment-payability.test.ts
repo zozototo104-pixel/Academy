@@ -15,6 +15,10 @@ const state: any = { user: STUDENT, payment: null, profile: null, updates: [], p
 
 function setup(payment: any = {}, profile: any = null, user: any = STUDENT) {
   state.user = user
+  state.liveUser = { ...user, status: "ACTIVE" }
+  state.afterStore = undefined
+  state.proofWrites = 0
+  state.removed = 0
   state.profile = profile
   state.approved = false
   state.installments = []
@@ -58,9 +62,10 @@ mock.module('@/lib/db', () => ({
     learningCohortRefundPaymentClaim: { findMany: async () => [] },
     admissionApplication: { findUnique: async () => ({ payments: [{ ...state.payment }, ...state.installments.filter((p: any) => p.admissionId === state.payment.admissionId)], programRef: { price: 100 } }), findMany: async () => [], updateMany: async () => ({ count: 0 }), update: async () => ({}) },
     setting: { create: async () => ({}), deleteMany: async () => ({ count: 1 }) },
-    paymentProof: { findUnique: async () => null, create: async ({ data }: any) => ({ id: 'proof-1', ...data }) },
-    user: { findMany: async () => [] },
-    $transaction: async (ops: any[]) => Promise.all(ops),
+    paymentProof: { findUnique: async () => null, findFirst: async () => null, create: async ({ data }: any) => { state.proofWrites++; return { id: 'proof-1', ...data } } },
+    user: { findMany: async () => [], findUnique: async () => state.liveUser },
+    $queryRaw: async (parts: TemplateStringsArray) => parts.join("?").includes('FROM "User"') ? [{id: state.user.id}] : parts.join("?").includes('FROM "AcademicResearcherProfile"') && state.profile ? [{id: "profile"}] : [],
+    $transaction: async (ops: any) => typeof ops === 'function' ? ops((await import('@/lib/db')).db) : Promise.all(ops),
   },
 }))
 
@@ -81,10 +86,11 @@ mock.module('@/lib/storage', () => ({
   storeFileBuffer: async ({ beforeWrite }: any) => {
     state.stored++
     await beforeWrite?.('payment-proofs/proof.png')
+    state.afterStore?.()
     return { key: 'payment-proofs/proof.png', url: '/api/files/payment-proofs/proof.png', provider: 'LOCAL' }
   },
   storageErrorMessage: (e: any) => String(e?.message || e),
-  deleteStoredFile: async () => true,
+  deleteStoredFile: async () => { state.removed++; return true },
 }))
 
 const checkoutRoute = await import('@/app/api/payments/checkout/route')
@@ -252,3 +258,15 @@ describe('installment origin blocks collection and proofs', () => {
     expect((await proof()).status).toBe(200)
   })
 })
+
+for (const change of [{ role: 'STUDENT' }, { status: 'DISABLED' }, { email: 'other@example.com' }, { emailVerifiedAt: null }]) {
+  test('proof refuses changed actor after storage: ' + Object.keys(change)[0], async () => {
+    setup({}, null, { ...STUDENT, role: 'ADMIN', id: 'admin-1' })
+    state.afterStore = () => { state.liveUser = { ...state.liveUser, ...change } }
+    const result = await proof()
+    expect(result.status).toBe(404)
+    expect(result.body.proof).toBeUndefined()
+    expect(state.proofWrites).toBe(0)
+    expect(state.removed).toBe(1)
+  })
+}

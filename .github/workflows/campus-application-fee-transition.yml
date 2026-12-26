@@ -1,0 +1,52 @@
+name: Campus application fee transition PostgreSQL
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fee-transition:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: fee_test
+          POSTGRES_PASSWORD: fee_fixture_only
+          POSTGRES_DB: academy_fee_transition
+        ports:
+          - 55489:5432
+        options: >-
+          --health-cmd "pg_isready -U fee_test -d academy_fee_transition"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      FEE_TRANSITION_TEST_REQUIRED: "1"
+      FEE_TRANSITION_TEST_DB: postgresql://fee_test:fee_fixture_only@127.0.0.1:55489/academy_fee_transition
+      DATABASE_URL: postgresql://fee_test:fee_fixture_only@127.0.0.1:55489/academy_fee_transition
+      DIRECT_URL: postgresql://fee_test:fee_fixture_only@127.0.0.1:55489/academy_fee_transition
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate
+      - run: bunx prisma migrate deploy
+      - name: Fee transition races on PostgreSQL (all cases required)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --timeout 60000 tests/payments/application-fee-transition.pg.test.ts 2>&1 | tee fee-transition.log
+          grep -Eq '^[[:space:]]*6 pass([[:space:]]|$)' fee-transition.log
+          grep -Eq '^[[:space:]]*0 fail([[:space:]]|$)' fee-transition.log
+          if grep -Eq '^[[:space:]]*[1-9][0-9]* skip' fee-transition.log; then exit 1; fi

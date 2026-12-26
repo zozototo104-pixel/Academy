@@ -26,6 +26,7 @@ import { redactSecrets } from '@/lib/secret-crypto'
 import { getGeminiLiveAllowance, reserveGeminiLiveUsage, type LivePurpose } from '@/lib/live-usage-guard'
 import { VOICE_DEFAULT_DIALECT } from '@/lib/voice-dialect'
 import { requireStudentAiSupervisorAccess } from '@/lib/student-ai-access'
+import { campusGeminiLiveEnabled } from '@/lib/campus-gemini-live-policy'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
@@ -207,11 +208,18 @@ export async function POST(req: NextRequest) {
   const sessionLimit = enforceApiRateLimit(req, 'ai:gemini-live-session', 12, 10 * 60 * 1000, user.id)
   if (sessionLimit) return sessionLimit
 
-  let body: { programId?: string; thesisId?: string; model?: string; voice?: string; dialect?: string; context?: string; purpose?: string; testOnly?: boolean; setupVariant?: SetupVariant; managedDefenseScope?: unknown; microphoneConfirmed?: boolean } = {}
+  let body: { campusDesk?: unknown; programId?: string; thesisId?: string; model?: string; voice?: string; dialect?: string; context?: string; purpose?: string; testOnly?: boolean; setupVariant?: SetupVariant; managedDefenseScope?: unknown; microphoneConfirmed?: boolean } = {}
   try {
     body = await req.json()
   } catch (error) {
     console.warn('Failed to parse Gemini live session request body JSON.', error)
+  }
+
+  if (body.campusDesk !== undefined && !campusGeminiLiveEnabled()) {
+    return NextResponse.json({
+      error: 'Gemini Live غير متاح في المقر حاليًا. تابع كتابةً أو استخدم صوت المتصفح.',
+      code: 'CAMPUS_GEMINI_LIVE_UNAVAILABLE',
+    }, { status: 403 })
   }
 
   const purpose = cleanPurpose(body.purpose)
@@ -274,7 +282,16 @@ export async function POST(req: NextRequest) {
     }, { status: allowance.status })
   }
 
-  const model = cleanModel(body.model) || await geminiActiveLiveModel(purpose)
+  let campus: Awaited<ReturnType<typeof import('@/lib/campus-live').campusLiveDesk>> = null
+  if (body.campusDesk !== undefined) {
+    if (purpose !== 'SUPERVISOR' || body.testOnly || managedRequested) {
+      return NextResponse.json({ error: 'طلب مكتب غير صالح.' }, { status: 403 })
+    }
+    const { campusLiveDesk } = await import('@/lib/campus-live')
+    campus = await campusLiveDesk(body.campusDesk).catch(() => null)
+    if (!campus) return NextResponse.json({ error: 'الصوت الحي غير مفعّل لهذا المكتب أو الحساب.' }, { status: 403 })
+  }
+  const model = (!campus && cleanModel(body.model)) || await geminiActiveLiveModel(purpose)
   if (!isValidGeminiLiveModel(model)) {
     return NextResponse.json(
       { error: 'اسم نموذج Gemini Live غير صحيح، استخدم gemini-3.8-live أو gemini-2.5-flash-native-audio-preview-12-2025.', model },
@@ -282,19 +299,23 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const voice = cleanVoice(body.voice || await geminiTTSVoice())
+  const voice = campus?.voice || cleanVoice(body.voice || await geminiTTSVoice())
   const defaultDialect = await getSetting('VOICE_DEFAULT_DIALECT').catch(() => process.env.VOICE_DEFAULT_DIALECT || VOICE_DEFAULT_DIALECT)
   const dialect = cleanDialect(body.dialect || defaultDialect || VOICE_DEFAULT_DIALECT)
   const setupVariant = cleanVariant(body.setupVariant)
   const liveScope = resolveAiKnowledgeScope({ role: user.role, purpose })
   // Client-supplied discussion context is not an academic record. The
   // discussion prompt uses only server-authorized research, not generic RAG.
-  const liveQuery = purpose === 'DISCUSSION' ? '' : String(body.context || '')
-  const ragContext = purpose === 'DISCUSSION' ? defenseContext : await buildSupervisorContext(user.id, { scope: liveScope, query: liveQuery })
+  const liveQuery = campus ? campus.topic : purpose === 'DISCUSSION' ? '' : String(body.context || '')
+  const ragContext = campus
+    ? await import('@/lib/platform-agent').then(m => m.buildCampusPublicKnowledge(liveQuery)).catch(() => '')
+    : purpose === 'DISCUSSION' ? defenseContext : await buildSupervisorContext(user.id, { scope: liveScope, query: liveQuery })
   const extra =
     'هذه جلسة Gemini Live صوت إلى صوت حقيقية عبر WebSocket. ' +
     'استجب بصوت طبيعي قصير، وتوقف بعد فكرة أو سؤال واحد حتى تمنح الطالب فرصة المقاطعة والرد.'
-  const systemInstruction = purpose === 'DISCUSSION'
+  const systemInstruction = campus
+    ? [campus.instruction, extra, ragContext].join('\n')
+    : purpose === 'DISCUSSION'
     ? defenseInstruction + '\n\n' + extra
     : withBookSearchInstruction(buildVoiceSystemPrompt(mergeContext(ragContext, [body.context, extra].filter(Boolean).join('\n'))))
 
@@ -310,8 +331,8 @@ export async function POST(req: NextRequest) {
     voice,
   })
 
-  const setup = buildGeminiLiveSetup(setupVariant, model, systemInstruction, voice, dialect, purpose !== 'DISCUSSION')
-  const sdkConfig = buildGeminiLiveSdkConfig(systemInstruction, voice, dialect, purpose !== 'DISCUSSION')
+  const setup = buildGeminiLiveSetup(setupVariant, model, systemInstruction, voice, dialect, !campus && purpose !== 'DISCUSSION')
+  const sdkConfig = buildGeminiLiveSdkConfig(systemInstruction, voice, dialect, !campus && purpose !== 'DISCUSSION')
 
   const now = Date.now()
   const sessionLimitMinutes = managedRequested ? Math.min(2, allowance?.sessionLimitMinutes || 2) : allowance?.sessionLimitMinutes || 10

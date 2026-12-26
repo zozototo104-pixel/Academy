@@ -1,0 +1,106 @@
+name: Campus finance local browser and PostgreSQL
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  finance-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NODE_OPTIONS: "--max-old-space-size=6144"
+      DATABASE_URL: postgresql://finance_test@127.0.0.1:1/academy_campus_finance
+      DIRECT_URL: postgresql://finance_test@127.0.0.1:1/academy_campus_finance
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate
+      - run: bunx tsc --noEmit --pretty false
+      - run: bun run lint
+      - run: bun run test:payments
+      - run: bun test --isolate tests/finance tests/academic/finance-workspace-organization.test.ts tests/payments/payment-method-default.test.ts
+      - run: bun test tests/payments/payment-proof-write.test.ts tests/campus/payment-proof-view.test.ts
+
+  campus-finance-browser:
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: finance_test
+          POSTGRES_PASSWORD: finance_fixture_only
+          POSTGRES_DB: academy_campus_finance
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U finance_test -d academy_campus_finance"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CI: "true"
+      BROWSER: ${{ matrix.browser }}
+      NO_COLOR: "1"
+      CAMPUS_FINANCE_E2E_REQUIRED: "1"
+      CAMPUS_FINANCE_TEST_DB: postgresql://finance_test:finance_fixture_only@127.0.0.1:5432/academy_campus_finance
+      DATABASE_URL: postgresql://finance_test:finance_fixture_only@127.0.0.1:5432/academy_campus_finance
+      DIRECT_URL: postgresql://finance_test:finance_fixture_only@127.0.0.1:5432/academy_campus_finance
+      E2E_BASE_URL: http://127.0.0.1:3445
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3445
+      AACT_ALLOW_LOCAL_UPLOADS: "true"
+      AACT_FILE_SIGNING_SECRET: finance-fixture-only-signing-key
+      AACT_UPLOAD_TOKEN_SECRET: finance-fixture-only-upload-key
+      CRON_SECRET: finance-fixture-only-cron
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - name: Prepare only the disposable finance database
+        run: |
+          bunx prisma generate
+          bunx prisma migrate deploy
+      - run: bunx playwright install --with-deps "$BROWSER"
+      - name: Run four finance journeys per browser (no skips)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p finance-evidence
+          bunx next dev --turbopack --disable-source-maps --hostname 127.0.0.1 --port 3445 >finance-evidence/server.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            if curl -fsS "$E2E_BASE_URL/api/deploy-info" >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS "$E2E_BASE_URL/api/deploy-info" >/dev/null
+          bunx playwright test --config=playwright.finance.config.ts --project="$BROWSER" --retries=0 --reporter=list 2>&1 | tee finance-evidence/browser.log
+          grep -Eq '^[[:space:]]*4 passed([[:space:]]|$)' finance-evidence/browser.log
+          if grep -Eq '[1-9][0-9]* (skipped|failed|flaky|did not run|interrupted)' finance-evidence/browser.log; then
+            echo "Finance acceptance cannot skip or fail any case" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: campus-finance-local-evidence-${{ matrix.browser }}
+          path: finance-evidence

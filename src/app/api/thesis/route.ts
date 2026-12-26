@@ -1,3 +1,4 @@
+import { researchEnrollmentLinkConflict } from '@/lib/thesis-enrollment-link'
 import { NextRequest, NextResponse } from 'next/server'
 import { thesisHistoryLinks, thesisHistorySelect } from '@/lib/thesis-file-history'
 import { db } from '@/lib/db'
@@ -51,9 +52,9 @@ async function studyAdmissions(userId: string) {
     if (!admission.programId) continue
     const enrollment = await db.enrollment.findUnique({
       where: { userId_programId: { userId, programId: admission.programId } },
-      select: { id: true, status: true, certificateNo: true },
+      select: { id: true, status: true, certificateNo: true, admissionId: true },
     })
-    if (!enrollment || !['ACTIVE', 'COMPLETED'].includes(enrollment.status)) continue
+    if (!enrollment || researchEnrollmentLinkConflict(enrollment, admission.id) || !['ACTIVE', 'COMPLETED'].includes(enrollment.status)) continue
     // No-research registrations are never offered in the research selector.
     // Keep unresolved historical registrations readable; their submission
     // gate fails closed until an academic snapshot can be verified.
@@ -275,9 +276,10 @@ export async function POST(req: NextRequest) {
       const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdmissionApplication" WHERE "id" = ${admission.id} AND "userId" = ${user.id} FOR UPDATE`
       if (locked.length !== 1) return { error: 'تعذر التحقق من التسجيل', status: 409 } as const
       const current = await tx.admissionApplication.findUnique({ where: { id: admission.id }, select: { id: true, userId: true, programId: true, status: true, supervisorId: true, thesisDeadline: true } })
-      const active = await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId: admission.programId! } }, select: { id: true, status: true, certificateNo: true } })
+      await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${enrollment.id} FOR UPDATE`
+      const active = await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId: admission.programId! } }, select: { id: true, status: true, certificateNo: true, admissionId: true } })
       if (!current || current.userId !== user.id || current.programId !== admission.programId ||
-          !SUBMISSION_ADMISSION_STATUSES.includes(current.status) || !active || active.id !== enrollment.id || active.status !== 'ACTIVE' || active.certificateNo) {
+          !SUBMISSION_ADMISSION_STATUSES.includes(current.status) || !active || active.id !== enrollment.id || researchEnrollmentLinkConflict(active, admission.id) || active.status !== 'ACTIVE' || active.certificateNo) {
         return { error: 'تغيّرت حالة التسجيل؛ أعد تحميل الصفحة', status: 409 } as const
       }
       const registrations = await tx.admissionApplication.count({ where: { userId: user.id, programId: admission.programId!, status: { not: 'REJECTED' } } })

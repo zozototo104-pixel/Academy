@@ -7,8 +7,19 @@ type Exam = {
   readiness?: { missingAssignments: unknown[]; missingUnitExams: unknown[] } | null;
 };
 type Progress = { semesterExams: Exam[]; units: { semester: number; progression?: Gate }[] };
-type GradeReview = { semester?: number; unitTitle?: string | null; title: string; status: string; canAppeal: boolean; unavailableReason?: string | null };
+type GradeReview = { response?: string | null; semester?: number; unitTitle?: string | null; title: string; status: string; canAppeal: boolean; unavailableReason?: string | null };
 type Reopening = { programId: string; semester: number; unitId?: string | null; status: string };
+
+export function gradeReviewLines(reviews?: GradeReview[]) {
+  const lines: string[] = [];
+  if (!reviews) lines.push("تعذّر التحقق من أهلية الاعتراض على الدرجات.");
+  for (const r of reviews ?? []) {
+    const state = r.status === "PENDING" ? "الاعتراض قيد الدراسة" : r.status === "REVIEWED" ? "تمت مراجعة الاعتراض"
+      : r.canAppeal ? "يمكنك الاعتراض على الدرجة" : r.unavailableReason || "الاعتراض غير متاح";
+    lines.push([r.semester ? "الفصل " + r.semester : "", r.unitTitle, r.title, state, r.status === "REVIEWED" ? r.response : null].filter(Boolean).join(" · "));
+  }
+  return lines;
+}
 
 // Preserve official gate explanations. A passing score or an open gate alone
 // does not grant entry to an exam, or imply permission to reopen an assignment.
@@ -34,12 +45,7 @@ export function academicSummary(programId: string, progress?: Progress, reviews?
     if (missing?.missingUnitExams?.length) reasons.push("اختبارات وحدات مطلوبة " + missing.missingUnitExams.length);
     lines.add(exam.title + " · " + (reasons.join(" · ") || "راجع تفاصيل الامتحان في البرنامج"));
   }
-  if (!reviews) lines.add("تعذّر التحقق من أهلية الاعتراض على الدرجات.");
-  for (const r of reviews ?? []) {
-    const state = r.status === "PENDING" ? "الاعتراض قيد الدراسة" : r.status === "REVIEWED" ? "تمت مراجعة الاعتراض"
-      : r.canAppeal ? "يمكنك الاعتراض على الدرجة" : r.unavailableReason || "الاعتراض غير متاح";
-    lines.add([r.semester ? "الفصل " + r.semester : "", r.unitTitle, r.title, state].filter(Boolean).join(" · "));
-  }
+  for (const line of gradeReviewLines(reviews)) lines.add(line);
   if (!appeals) lines.add("تعذّر تحميل سجل التماسات إعادة الفتح.");
   for (const a of appeals ?? []) {
     if (a.programId !== programId) continue;

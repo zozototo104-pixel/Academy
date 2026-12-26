@@ -1,3 +1,4 @@
+import { countedExamAttempts } from '@/lib/exam-attempt-count'
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
@@ -9,7 +10,6 @@ import { EXAM_ATTEMPT_POLICY_SINCE, getExamMaxAttempts } from '@/lib/exam-attemp
 import { submissionWindowCheck, windowContextFor } from '@/lib/semester-lifecycle'
 import { notifyAttemptNeedsReview } from '@/lib/exam-attempt-notifications'
 
-const COMPLETED_PROGRAM_ATTEMPT_STATUSES = ['GRADED', 'EXPIRED', 'NEEDS_REVIEW']
 const STALE_SUBMITTED_REVIEW_MS = 2 * 60 * 60 * 1000 // Above the worst expected bounded essay grading window
 
 // POST /api/program-exam/start — يبدأ أو يستعيد محاولة STARTED بعد ضغط الطالب زر البدء
@@ -115,7 +115,7 @@ export async function POST(req: NextRequest) {
       }
       const maxAttempts = await getExamMaxAttempts('PROGRAM', tx)
       const completedAttempts = await tx.programExamAttempt.count({
-        where: { userId: user.id, examId, status: { in: COMPLETED_PROGRAM_ATTEMPT_STATUSES }, createdAt: { gte: EXAM_ATTEMPT_POLICY_SINCE } },
+        where: { ...countedExamAttempts(user.id, EXAM_ATTEMPT_POLICY_SINCE), examId },
       })
       if (completedAttempts >= maxAttempts) {
         return { blocked: 'MAX_ATTEMPTS' as const, attempt: null, maxAttempts, completedAttempts }

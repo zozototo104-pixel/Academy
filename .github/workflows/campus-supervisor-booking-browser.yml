@@ -1,0 +1,76 @@
+name: Campus supervisor booking local browser and PostgreSQL
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  supervisor-booking:
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: sup_fixture
+          POSTGRES_PASSWORD: supervisor_fixture_only
+          POSTGRES_DB: supervisor_fixture
+        ports:
+          - 5447:5432
+        options: >-
+          --health-cmd "pg_isready -U sup_fixture -d supervisor_fixture"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CI: "true"
+      NO_COLOR: "1"
+      BROWSER: ${{ matrix.browser }}
+      DATABASE_URL: postgresql://sup_fixture:supervisor_fixture_only@127.0.0.1:5447/supervisor_fixture
+      DIRECT_URL: postgresql://sup_fixture:supervisor_fixture_only@127.0.0.1:5447/supervisor_fixture
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3479
+      VERCEL_ENV: preview
+      SUPERVISOR_DB_TEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - name: Prepare the disposable booking database
+        run: |
+          bunx prisma generate
+          bunx prisma migrate deploy
+      - run: bunx playwright install --with-deps "$BROWSER"
+      - name: Require four booking boundary cases per browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p supervisor-booking-evidence
+          bunx next dev --turbopack --disable-source-maps --hostname 127.0.0.1 --port 3479 >supervisor-booking-evidence/server.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            if curl -fsS "$NEXT_PUBLIC_APP_URL/api/deploy-info" >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS "$NEXT_PUBLIC_APP_URL/api/deploy-info" >/dev/null
+          bunx playwright test --config=playwright.supervisor-office.config.ts --project="$BROWSER" --reporter=list --retries=0 2>&1 | tee supervisor-booking-evidence/browser.log
+          grep -Eq '^[[:space:]]*4 passed([[:space:]]|$)' supervisor-booking-evidence/browser.log
+          if grep -Eq '[1-9][0-9]* (skipped|failed|flaky|did not run|interrupted)' supervisor-booking-evidence/browser.log; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: supervisor-booking-local-evidence-${{ matrix.browser }}
+          path: supervisor-booking-evidence

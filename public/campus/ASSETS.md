@@ -6,6 +6,10 @@ screenshot, and no asset of unknown origin is used. The active model group is 4,
 model. Assets load lazily only on `/campus`, behind a loading screen that
 lifts when the first complete frame is ready.
 
+The three `director/*.webp` stand-ins are captures from the actual Director room,
+at the entry, approach and seated camera points using the existing licensed model.
+They contain no account or live data and are only loaded when WebGL is unavailable.
+
 ## People — Ara 3D Gen (MIT tool), MakeHuman data (CC0)
 
 The same cast as the Virtual Office (`docs/models.md` there): rigged,
@@ -34,11 +38,45 @@ a neutral guide symbol instead of inferring appearance from their name.
 
 The receptionist's rig and three existing animation roles are preserved.
 The new asset is compressed to 768 px WebP and uses meshopt. The older
-`man-elder.glb` remains an archived source, not allocated on initial load. The earlier casual visitor
+`man-elder.glb` is reused as a generic male stand-in only in the separate Director room,
+loaded from the same origin after the room's first render. It is not a likeness of the doctor
+and does not use any external AI or media service. The earlier casual visitor
 (1,159,016 B puffer jacket) was removed in the v5 repair round. Checked and not used: the Ara businesswoman
 (skirt suit, bare legs at phone size), the unclothed vsim base meshes, and
 Mixamo (account wall). No free hijab-wearing rigged model exists in these
 sources — the same limitation recorded for the Virtual Office.
+
+### 12-character consistency & lighting calibration
+
+All 12 campus figures (the visitor plus 11 desk/office positions) are configured
+in `src/components/campus/campus-avatars.ts` (`CAMPUS_CHARACTER_LOOKS`) using the
+same committed CC0/MIT-output rigs above. Heights stay within `0.98–1.01` so no
+figure towers over the visitor, and colour multipliers stay medium-to-light so
+navy diffuse textures do not crush into dark silhouettes under the two warm
+interior point lights. Skin/hair materials receive balanced `envMapIntensity`
+(`0.65`) and calibrated skin roughness (`0.64`), while suit/blouse materials use
+`0.48`.
+
+| ID | Role | Model | Scale | Suit tint | Blouse | Hair |
+|---|---|---|---|---|---|---|
+| `visitor` | الزائر | `man-suit.glb` | 0.99 | `#8ea0c4` | — | `#1e150e` |
+| `reception` | مسؤولة الاستقبال | `campus-receptionist.glb` | 1.00 | `#6f86a8` | `#f6ead6` | `#241913` |
+| `admissions-officer` | مسؤولة القبول والتسجيل | `woman-suit.glb` | 0.99 | `#b8c8e2` | `#f8f1e5` | `#2b1d13` |
+| `finance-scholarships` | مسؤولة الدفع والمنح | `woman-suit.glb` | 1.00 | `#8fa8c2` | `#edd9b4` | `#3d291c` |
+| `academic-supervisor` | المشرفة الأكاديمية | `woman-suit.glb` | 1.01 | `#7a99b0` | `#e7efe8` | `#201712` |
+| `exams-appeals` | مسؤولة الامتحانات والالتماسات | `woman-suit.glb` | 1.01 | `#bdd4cf` | `#f2e7d5` | `#1a130f` |
+| `administration` | مسؤولة الإدارة | `woman-suit.glb` | 1.00 | `#b8a394` | `#f5efe6` | `#3b3532` |
+| `support` | مسؤولة الدعم الفني | `woman-suit.glb` | 0.98 | `#9eb8d6` | `#e8f2f5` | `#17120e` |
+| `advisor` | مكتب مشرف البرنامج | `woman-suit.glb` (or neutral marker when assigned) | 1.01 | `#6e96a2` | `#f2e6cf` | `#261b14` |
+| `lecturer` | مكتب المحاضِرة | `woman-suit.glb` | 1.00 | `#a898b8` | `#f6efe4` | `#2f2017` |
+| `faculty-exams` | الامتحانات والالتماسات | `woman-suit.glb` | 1.01 | `#98bdb5` | `#f4ebda` | `#1f1712` |
+| `research` | مسؤولة البحوث والشهادات | `woman-suit.glb` | 0.99 | `#7da8a3` | `#f4dfad` | `#5a3d2f` |
+
+Policy preserved: generic office staff use female models; when an actual advisor
+is assigned, no appearance or gender is inferred from their name and the neutral
+guide marker is shown instead. The separate Director room keeps Dr. Mohammad's
+existing Arabic plaques and generic `man-elder.glb` stand-in unchanged (not a
+likeness of any real person).
 
 ## Furniture — Poly Haven (CC0), 1K glTF, same optimisation
 

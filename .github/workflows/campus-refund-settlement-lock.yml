@@ -1,0 +1,52 @@
+name: Campus refund settlement shared scope PostgreSQL
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  refund-settlement:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: payout_test
+          POSTGRES_PASSWORD: payout_fixture_only
+          POSTGRES_DB: academy_refund_settlement
+        ports:
+          - 55492:5432
+        options: >-
+          --health-cmd "pg_isready -U payout_test -d academy_refund_settlement"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      REFUND_SETTLEMENT_TEST_REQUIRED: "1"
+      REFUND_SETTLEMENT_TEST_DB: postgresql://payout_test:payout_fixture_only@127.0.0.1:55492/academy_refund_settlement
+      DATABASE_URL: postgresql://payout_test:payout_fixture_only@127.0.0.1:55492/academy_refund_settlement
+      DIRECT_URL: postgresql://payout_test:payout_fixture_only@127.0.0.1:55492/academy_refund_settlement
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate
+      - run: bunx prisma migrate deploy
+      - name: Refund settlement shared locks on PostgreSQL (all cases required)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --timeout 60000 tests/payments/refund-settlement-lock.pg.test.ts 2>&1 | tee refund-settlement.log
+          grep -Eq '^[[:space:]]*9 pass([[:space:]]|$)' refund-settlement.log
+          grep -Eq '^[[:space:]]*0 fail([[:space:]]|$)' refund-settlement.log
+          if grep -Eq '^[[:space:]]*[1-9][0-9]* skip' refund-settlement.log; then exit 1; fi

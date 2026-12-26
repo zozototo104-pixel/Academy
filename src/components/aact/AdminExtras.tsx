@@ -3,7 +3,9 @@
 import { waitingReviewLabels, type WaitingReview, type WaitingRequestSettlementObservation } from '@/lib/learning-waiting-request-types'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
-import { api, getToken } from '@/lib/store'
+import { api, getToken, useAppStore } from '@/lib/store'
+import { runAdminSensitiveAction } from '@/lib/admin-sensitive-actions'
+import { matchesPaymentConfirmation, paymentConfirmationBlock, paymentConfirmationDescription, submitAdminPaymentConfirmationOnce } from '@/lib/admin-payment-confirmation'
 import { regularCertificateSnapshot } from '@/lib/regular-certificate-snapshot'
 import { canUploadCertificateFile, shouldFallbackToMultipartUpload } from '@/lib/accreditation-certificate'
 import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/ThesisFileReport'
@@ -1101,6 +1103,17 @@ export function AdminFinanceTab() {
   const [paymentPageSize, setPaymentPageSize] = useState(25)
   const [paymentTotal, setPaymentTotal] = useState(0)
   const [paymentRefresh, setPaymentRefresh] = useState(0)
+  const paymentAdminId = useAppStore(state => state.user?.role === 'ADMIN' ? state.user.id : null)
+  const paymentView = useAppStore(state => state.view)
+  const paymentConfirmLock = useRef(false)
+  const [paymentQueryRevision, setPaymentQueryRevision] = useState(0)
+  const paymentQueryRevisionRef = useRef(0)
+  const invalidatePaymentScope = useCallback(() => {
+    setPaymentQueryRevision(++paymentQueryRevisionRef.current)
+  }, [])
+  const [paymentLoadedKey, setPaymentLoadedKey] = useState<string | null>(null)
+  const paymentRequestKey = JSON.stringify([paymentAdminId, paymentSearch, paymentStatusFilter, paymentPage, paymentPageSize, paymentRefresh, paymentQueryRevision])
+  const paymentResultsPending = loading || paymentLoadedKey !== paymentRequestKey
   const [pdfBusy, setPdfBusy] = useState<string | null>(null)
   const [waiverBusy, setWaiverBusy] = useState<string | null>(null)
   const [proofReviewBusy, setProofReviewBusy] = useState<string | null>(null)
@@ -1128,6 +1141,7 @@ export function AdminFinanceTab() {
   const grantFinancialLocked = grantEdit !== null && grantEdit.financialLocked !== false
   const [openFinanceSection, setOpenFinanceSection] = useState<'payments' | 'reports' | 'grants' | null>('payments')
   const toggleFinanceSection = (section: 'payments' | 'reports' | 'grants') => {
+    invalidatePaymentScope()
     const y = typeof window !== 'undefined' ? window.scrollY : 0
     setOpenFinanceSection((current) => (current === section ? null : section))
     if (typeof window !== 'undefined') window.setTimeout(() => window.scrollTo({ top: y, behavior: 'auto' }), 0)
@@ -1330,26 +1344,31 @@ export function AdminFinanceTab() {
     } finally { setGrantSaving(false) }
   }
 
-  const load = () => setPaymentRefresh((v) => v + 1)
+  const load = () => { invalidatePaymentScope(); setPaymentRefresh((v) => v + 1) }
 
   useEffect(() => {
+    if (!paymentAdminId) return
     let cancelled = false
+    const requestRevision = paymentQueryRevision
+    const isCurrent = () => !cancelled && requestRevision === paymentQueryRevisionRef.current
     setLoading(true)
     const timer = window.setTimeout(() => {
+      if (!isCurrent()) return
       const params = new URLSearchParams({ page: String(paymentPage), pageSize: String(paymentPageSize), status: paymentStatusFilter })
       if (paymentSearch.trim()) params.set('search', paymentSearch.trim())
       api<{ payments: PaymentRow[]; totals: any; total: number }>(`/api/admin/payments?${params.toString()}`)
         .then((p) => {
-          if (cancelled) return
+          if (!isCurrent()) return
           setPayments(Array.isArray(p.payments) ? p.payments : [])
           setTotals(p.totals || { collected: 0, pending: 0, count: 0, paidCount: 0, manualPendingCount: 0, manualPendingAmount: 0, manualAiLiveCreditCount: 0, manualAiLiveCreditAmount: 0 })
           setPaymentTotal(Number(p.total || p.totals?.count || 0))
+          setPaymentLoadedKey(paymentRequestKey)
         })
-        .catch(() => { if (!cancelled) setPayments([]) })
-        .finally(() => { if (!cancelled) setLoading(false) })
+        .catch(() => { if (isCurrent()) { setPayments([]); setPaymentLoadedKey(paymentRequestKey) } })
+        .finally(() => { if (isCurrent()) setLoading(false) })
     }, 250)
     return () => { cancelled = true; window.clearTimeout(timer) }
-  }, [paymentSearch, paymentStatusFilter, paymentPage, paymentPageSize, paymentRefresh])
+  }, [paymentAdminId, paymentSearch, paymentStatusFilter, paymentPage, paymentPageSize, paymentRefresh, paymentRequestKey, paymentQueryRevision])
 
   useEffect(() => {
     let cancelled = false
@@ -1365,57 +1384,92 @@ export function AdminFinanceTab() {
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [paymentRefresh])
 
+  const paymentConfirmationScope = useRef<{ adminId: string | null; payments: PaymentRow[]; revision: number; pending: boolean; section: string | null; view: string } | null>(null)
+  useEffect(() => {
+    paymentConfirmationScope.current = { adminId: paymentAdminId, payments, revision: paymentQueryRevision, pending: paymentResultsPending, section: openFinanceSection, view: paymentView }
+    return () => { paymentConfirmationScope.current = null }
+  }, [paymentAdminId, payments, paymentQueryRevision, paymentResultsPending, openFinanceSection, paymentView])
+
   const confirm = async (payment: PaymentRow) => {
+    const blocked = paymentConfirmationBlock(payment)
+    if (blocked) { toast({ title: 'لا يمكن تأكيد السداد', description: blocked, variant: 'destructive' }); return }
+    const scopeAtOpen = paymentConfirmationScope.current
+    const isCurrent = () => {
+      const scope = paymentConfirmationScope.current
+      const currentUser = useAppStore.getState().user
+      const currentView = useAppStore.getState().view
+      const tab = new URL(window.location.href).searchParams.get('tab')
+      return !!scope && scope === scopeAtOpen && currentUser?.role === 'ADMIN' && currentUser.id === scope.adminId
+        && scope.view === currentView && tab === 'finance' && scope.section === 'payments' && !scope.pending
+        && scope.revision === paymentQueryRevisionRef.current
+        && matchesPaymentConfirmation(payment, scope.payments.find(row => row.id === payment.id))
+    }
+    const stale = () => toast({ title: 'تغيّرت الفاتورة أو جلسة الإدارة', description: 'لا إرسال. أعد تحميل الفاتورة وافتح التأكيد من السجل الحالي.', variant: 'destructive' })
     const method = String(payment.method || payment.provider || '').toUpperCase()
     const proofs = payment.proofs || []
     const hasPendingProof = proofs.some((p) => p.status === 'PENDING')
     const hasAcceptedProof = proofs.some((p) => p.status === 'ACCEPTED')
     const savedReference = (payment.manualApprovalReference || '').trim()
     const savedNote = (payment.manualApprovalNote || '').trim()
-    // The server refuses without evidence — a reference (≥3 chars) or an
-    // accepted proof, plus a ≥6-char note for DIRECT_PAYMENT. A pending proof
-    // must be settled through the proof buttons (the server 409s the generic
-    // confirm), so ask for a note whenever the method is not USDT, no proof
-    // is pending, and the saved evidence is not already enough. This covers
-    // rejected-only proofs and DIRECT_PAYMENT with an accepted proof but no
-    // saved note, while invoices that already pass keep confirming at once.
-    const evidenceSufficient =
-      (hasAcceptedProof || savedReference.length >= 3) &&
-      (method !== 'DIRECT_PAYMENT' || savedNote.length >= 6)
+    const evidenceSufficient = (hasAcceptedProof || savedReference.length >= 3) && (method !== 'DIRECT_PAYMENT' || savedNote.length >= 6)
     let approvalReference = ''
     let approvalNote = ''
-    if (method !== 'USDT' && !hasPendingProof && !evidenceSufficient) {
-      const value = await promptAction({
-        title: proofs.length > 0 ? 'تأكيد سداد بدليل إداري' : 'تأكيد سداد بدون إثبات مرفوع',
-        description: 'اكتب رقم الحوالة أو ملاحظة الاعتماد قبل تأكيد السداد حتى يظهر السبب في السجل.',
-        fieldLabel: 'رقم الحوالة أو ملاحظة الاعتماد',
-        defaultValue: payment.manualApprovalReference || payment.manualApprovalNote || '',
-        placeholder: 'مثال: حوالة ويسترن رقم 123 أو اعتماد إداري موثق',
-        required: true,
-        minLength: method === 'DIRECT_PAYMENT' ? 6 : 3,
-        multiline: true,
-        confirmLabel: 'تأكيد السداد',
-        tone: 'warning',
-      })
-      if (value === null) return
-      const trimmed = value.trim()
-      const minEvidenceLength = method === 'DIRECT_PAYMENT' ? 6 : 3
-      if (trimmed.length < minEvidenceLength) {
-        toast({ title: 'مطلوب دليل اعتماد', description: `اكتب رقم حوالة أو ملاحظة واضحة لا تقل عن ${minEvidenceLength} أحرف، أو اطلب من الطالب رفع إثبات الدفع أولاً.`, variant: 'destructive' })
-        return
-      }
-      // The server accepts a manual payment only with a reference (≥3 chars)
-      // or a reviewable proof; the note alone is not enough. Send what the
-      // admin typed as both, so the button accepts as soon as a note is written.
-      approvalReference = trimmed
-      approvalNote = trimmed
-    }
+    if (hasPendingProof) return
+    let patchStarted = false
     try {
-      await api('/api/admin/payments', { method: 'PATCH', body: JSON.stringify({ id: payment.id, approvalReference, approvalNote }) })
-      toast({ title: 'تم التأكيد', description: 'أُصدر إيصال الدفع وأُبلغ الطالب' })
-      load()
+      const result = await runAdminSensitiveAction(paymentConfirmLock, {
+        isCurrent,
+        confirm: async () => {
+          if (method !== 'USDT' && !evidenceSufficient) {
+            const value = await promptAction({
+              title: proofs.length > 0 ? 'تأكيد سداد بدليل إداري' : 'تأكيد سداد بدون إثبات مرفوع',
+              description: paymentConfirmationDescription(payment) + '\n\nاكتب رقم الحوالة أو ملاحظة الاعتماد قبل تأكيد السداد حتى يظهر السبب في السجل.',
+              fieldLabel: 'رقم الحوالة أو ملاحظة الاعتماد',
+              defaultValue: payment.manualApprovalReference || payment.manualApprovalNote || '',
+              placeholder: 'مثال: حوالة ويسترن رقم 123 أو اعتماد إداري موثق',
+              required: true,
+              minLength: method === 'DIRECT_PAYMENT' ? 6 : 3,
+              multiline: true,
+              confirmLabel: 'تأكيد السداد',
+              tone: 'warning',
+            })
+            if (value === null) return false
+            const trimmed = value.trim()
+            const minEvidenceLength = method === 'DIRECT_PAYMENT' ? 6 : 3
+            if (trimmed.length < minEvidenceLength) {
+              toast({ title: 'مطلوب دليل اعتماد', description: `اكتب رقم حوالة أو ملاحظة واضحة لا تقل عن ${minEvidenceLength} أحرف، أو اطلب من الطالب رفع إثبات الدفع أولاً.`, variant: 'destructive' })
+              return false
+            }
+            approvalReference = trimmed
+            approvalNote = trimmed
+            return true
+          }
+          return confirmAction({ title: 'تأكيد وصول المبلغ', description: paymentConfirmationDescription(payment), confirmLabel: 'تأكيد السداد', tone: 'warning' })
+        },
+        execute: async () => {
+          // Refresh the official row after the dialog, before the one PATCH.
+          // Search is fuzzy server-side; accept only the exact original ID and invoice number.
+          const params = new URLSearchParams({ search: payment.invoiceNo, page: '1', pageSize: '100', status: 'ALL' })
+          const fresh = await api<{ payments: PaymentRow[] }>(`/api/admin/payments?${params.toString()}`)
+          const exact = fresh.payments?.find(row => row.id === payment.id && row.invoiceNo === payment.invoiceNo)
+          if (!isCurrent() || !matchesPaymentConfirmation(payment, exact)) { stale(); load(); return }
+          patchStarted = true
+          await submitAdminPaymentConfirmationOnce(fetch, { id: payment.id, approvalReference, approvalNote })
+          toast({ title: 'تم التأكيد', description: 'أُصدر إيصال الدفع وأُبلغ الطالب' })
+          load()
+        },
+      })
+      if (result === 'stale') stale()
     } catch (e: any) {
-      toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
+      if (e?.status === 401) useAppStore.setState({ user: null })
+      if (!patchStarted) {
+        toast({ title: 'تعذر التحقق من الفاتورة', description: 'لم يُرسل تأكيد السداد. أعد تحميل السجل ثم راجع الفاتورة.', variant: 'destructive' })
+      } else if (!e?.status || e.status >= 500) {
+        toast({ title: 'نتيجة السداد غير مؤكدة', description: 'لم يصل تأكيد نهائي من الخادم. يتم تحديث السجل الرسمي؛ لا تعِد التأكيد قبل مراجعته.', variant: 'destructive' })
+      } else {
+        toast({ title: 'رفض الخادم التأكيد', description: e.message + ' — راجع حالة الفاتورة قبل إعادة المحاولة.', variant: 'destructive' })
+      }
+      load()
     }
   }
 
@@ -1814,7 +1868,7 @@ export function AdminFinanceTab() {
             </div>
             <Button
               size="sm"
-              onClick={() => { setPaymentStatusFilter('MANUAL_PENDING'); setPaymentPage(1) }}
+              onClick={() => { invalidatePaymentScope(); setPaymentStatusFilter('MANUAL_PENDING'); setPaymentPage(1) }}
               className="bg-[#0f2b46] font-black text-[#f5f0e1] hover:bg-[#12365c]"
             >
               عرض طلبات الدفع المباشر
@@ -2217,10 +2271,10 @@ export function AdminFinanceTab() {
       <div className="space-y-3">
         <AdminListToolbar
           search={paymentSearch}
-          onSearchChange={(v) => { setPaymentSearch(v); setPaymentPage(1) }}
+          onSearchChange={(v) => { invalidatePaymentScope(); setPaymentSearch(v); setPaymentPage(1) }}
           searchPlaceholder="ابحث برقم الفاتورة أو الاسم أو الوصف أو البرنامج..."
           status={paymentStatusFilter}
-          onStatusChange={(v) => { setPaymentStatusFilter(v); setPaymentPage(1) }}
+          onStatusChange={(v) => { invalidatePaymentScope(); setPaymentStatusFilter(v); setPaymentPage(1) }}
           statusOptions={[
             { value: 'ALL', label: 'كل الفواتير' },
             { value: 'UNPAID', label: 'غير مسددة' },
@@ -2237,7 +2291,7 @@ export function AdminFinanceTab() {
             { value: 'AI_LIVE_CREDIT', label: 'باقات دقائق صوت' },
           ]}
           pageSize={paymentPageSize}
-          onPageSizeChange={(v) => { setPaymentPageSize(v); setPaymentPage(1) }}
+          onPageSizeChange={(v) => { invalidatePaymentScope(); setPaymentPageSize(v); setPaymentPage(1) }}
           total={paymentTotal}
           filtered={paymentTotal}
           label="فاتورة"
@@ -2374,7 +2428,7 @@ export function AdminFinanceTab() {
                       <td className="p-3">
                         {p.status === 'UNPAID' ? (
                           <div className="flex flex-col gap-1">
-                            {!p.tuitionOriginConflict && !p.tuitionReferenceOnly && !p.tuitionReconciliation?.length && <Button size="sm" variant="outline" onClick={() => confirm(p)}
+                            {!p.tuitionOriginConflict && !p.tuitionReferenceOnly && !p.tuitionReconciliation?.length && <Button size="sm" variant="outline" disabled={paymentResultsPending || !!paymentConfirmationBlock(p)} onClick={() => confirm(p)}
                               className="border-emerald-200 font-bold text-emerald-600">
                               <Banknote className="ml-1 h-3 w-3" /> {p.purpose === 'AI_LIVE_CREDIT' ? 'تأكيد وصول مبلغ باقة الصوت' : 'تأكيد وصول المبلغ'}
                             </Button>}
@@ -2571,7 +2625,7 @@ export function AdminFinanceTab() {
           </div>
         </CardContent>
       </Card>
-      <AdminPager page={currentPaymentPage} pageSize={paymentPageSize} total={paymentTotal} onPageChange={setPaymentPage} label="فاتورة" />
+      <AdminPager page={currentPaymentPage} pageSize={paymentPageSize} total={paymentTotal} onPageChange={(page) => { invalidatePaymentScope(); setPaymentPage(page) }} label="فاتورة" />
       </div>
       </div>
     </div>

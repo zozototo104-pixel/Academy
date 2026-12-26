@@ -9,6 +9,7 @@ let users: Row[] = []
 let programs: Row[] = []
 let payments: Row[] = []
 let appUpdates: Row[] = []
+let submissionAudits: Row[] = []
 let decisionEmails = 0
 let submittedEmails = 0
 let serviceSubmittedEmails = 0
@@ -37,6 +38,9 @@ const dbMock: Row = {
       return app
     },
   },
+  admissionDocument: {
+    findMany: async ({ where }: any) => (findApp(where.admissionId ? { id: where.admissionId } : where)?.files || []),
+  },
   user: {
     findUnique: async ({ where }: any) => users.find((u) => (where.id ? u.id === where.id : u.email === where.email)) || null,
   },
@@ -53,6 +57,18 @@ const dbMock: Row = {
   },
   $transaction: async (fn: any) => fn({
     $queryRaw: async () => [],
+    admissionApplication: dbMock.admissionApplication,
+    admissionDocument: dbMock.admissionDocument,
+    program: dbMock.program,
+    user: dbMock.user,
+    notification: { create: async ({ data }: any) => { notifyCalls++; return data } },
+    auditLog: {
+      findFirst: async ({ where }: any) => submissionAudits.find(row =>
+        row.entityId === where.entityId &&
+        (where.action?.in ? where.action.in.includes(row.action) : row.action === where.action) &&
+        (!where.details?.endsWith || row.details?.endsWith(where.details.endsWith))) || null,
+      create: async ({ data }: any) => { submissionAudits.push(data); return data },
+    },
     payment: {
       findFirst: async ({ where }: any) => paymentsOf(where.admissionId).find((p) => p.purpose === where.purpose) || null,
       create: async ({ data }: any) => { payments.push(data); return data },
@@ -69,6 +85,7 @@ mock.module('@/lib/notify', () => ({
   notify: async () => { notifyCalls++ },
   AUDIT_ACTIONS: {},
 }))
+let recordedInvoiceAllocator: any = null
 mock.module('@/lib/settings', () => ({
   getSetting: async () => null,
   getSettings: async () => ({}),
@@ -76,7 +93,7 @@ mock.module('@/lib/settings', () => ({
   getSettingJson: async (_key: string, fallback: any) => fallback,
   getHomeStats: async () => ({}),
   getOfficialContact: async () => ({}),
-  nextInvoiceNo: async () => 'AACT-INV-2026-9999',
+  nextInvoiceNo: async (client?: any) => { recordedInvoiceAllocator = client; return 'AACT-INV-2026-9999' },
 }))
 mock.module('@/lib/mailer', () => ({
   // The comprehensive-exam helper is imported transitively by admission routes.
@@ -105,12 +122,16 @@ mock.module('@/lib/admission-document-replacement', () => ({
 }))
 mock.module('@/lib/storage', () => ({ getStorageDownloadPathForKey: () => '', storeFileBuffer: async () => ({ key: 'test', mimeType: 'application/pdf', size: 1 }) }))
 mock.module('@/lib/admission-document-requirements', () => ({
-  resolveProgramAdmissionDocumentRequirements: () => ({
-    isServiceRequest: docReqIsService,
-    requiredDocs: [{ type: 'ID_CARD', label: 'بطاقة الهوية' }],
-    allKnownDocs: [],
-    missingDocs: [],
-  }),
+  resolveProgramAdmissionDocumentRequirements: (program: any, uploadedTypes: Iterable<string> = []) => {
+    const requiredDocs = [{ type: 'ID_CARD', label: 'بطاقة الهوية' }]
+    const uploaded = new Set(uploadedTypes)
+    return {
+      isServiceRequest: docReqIsService || program?.category === 'SERVICE',
+      requiredDocs,
+      allKnownDocs: [...requiredDocs, { type: 'PASSPORT', label: 'جواز السفر (اختياري)' }],
+      missingDocs: requiredDocs.filter((doc) => !uploaded.has(doc.type)),
+    }
+  },
   resolvePostReplacementAdmissionStatus: () => 'UNDER_REVIEW',
 }))
 mock.module('@/lib/admission-upload-token', () => ({ verifyAdmissionUploadToken: () => true }))
@@ -130,6 +151,7 @@ function studyApp(status: string, extra: Row = {}): Row {
     id: 'app-1', userId: 'student-1', programId: 'prog-1', program: 'ماجستير مهني — إدارة',
     status, email: 'student@example.test', fullName: 'طالب اختبار', reference: 'AACT-2026-1001',
     notes: null, scholarshipFull: false, approvedAt: null, education: 'BACHELOR', country: 'PS',
+    files: [{ docType: 'ID_CARD' }],
     ...extra,
   }
 }
@@ -163,7 +185,9 @@ async function finalize(body: Row) {
 
 beforeEach(() => {
   apps = []
+  recordedInvoiceAllocator = null
   users = [
+    { ...ADMIN, status: 'ACTIVE' },
     { id: 'student-1', role: 'STUDENT', name: 'طالب اختبار', email: 'student@example.test' },
     { id: 'sup-1', role: 'SUPERVISOR', name: 'مشرف اختبار', email: 'sup@example.test' },
     { id: 'admin-2', role: 'ADMIN', name: 'أدمن ثانٍ', email: 'admin2@example.test' },
@@ -172,6 +196,7 @@ beforeEach(() => {
   programs = [{ id: 'prog-1', slug: 'masters-mgmt', category: 'MASTERS', price: 700, admissionRules: null, titleAr: 'ماجستير مهني' }]
   payments = []
   appUpdates = []
+  submissionAudits = []
   decisionEmails = 0
   submittedEmails = 0
   serviceSubmittedEmails = 0
@@ -293,6 +318,15 @@ describe('admin admissions PATCH — fallback transition guard', () => {
     expect(apps[0].status).toBe('UNDER_REVIEW')
   })
 
+  test('approval allocates its invoice using the already locked transaction', async () => {
+    apps = [studyApp('UNDER_REVIEW')]
+    payments = [feeInvoice('PAID')]
+    expect((await patch({ id: 'app-1', status: 'AWAITING_TUITION' })).status).toBe(200)
+    expect(recordedInvoiceAllocator?.payment?.create).toBeFunction()
+    expect(recordedInvoiceAllocator).not.toBe(dbMock)
+    expect(payments.filter(p => p.purpose === 'TUITION')).toHaveLength(1)
+  })
+
   test('U06: legitimate approval from UNDER_REVIEW works once; a repeat PATCH is a silent no-op', async () => {
     apps = [studyApp('UNDER_REVIEW')]
     payments = [feeInvoice('PAID')]
@@ -339,6 +373,139 @@ describe('admin admissions PATCH — supervisor assignment role check', () => {
     expect(res.status).toBe(200)
     expect(apps[0].supervisorId).toBe('admin-2')
     expect(apps[0].supervisionMode).toBe('HUMAN')
+  })
+})
+
+describe('admin admissions PATCH — incomplete documents guard', () => {
+  const incomplete = { files: [] as Row[] }
+
+  test('study: incomplete application cannot move to UNDER_REVIEW', async () => {
+    apps = [studyApp('UPLOADING_DOCUMENTS', incomplete)]
+    const res = await patch({ id: 'app-1', status: 'UNDER_REVIEW' })
+    expect(res.status).toBe(409)
+    expect(res.json.code).toBe('ADMISSION_DOCUMENTS_INCOMPLETE')
+    expect(res.json.missingDocs.map((d: Row) => d.type)).toEqual(['ID_CARD'])
+    expect(apps[0].status).toBe('UPLOADING_DOCUMENTS')
+    expect(appUpdates.length).toBe(0)
+  })
+
+  test('study: incomplete application cannot be approved even with fee paid; no tuition invoice', async () => {
+    apps = [studyApp('UNDER_REVIEW', incomplete)]
+    payments = [feeInvoice('PAID')]
+    const res = await patch({ id: 'app-1', status: 'AWAITING_TUITION' })
+    expect(res.status).toBe(409)
+    expect(res.json.code).toBe('ADMISSION_DOCUMENTS_INCOMPLETE')
+    expect(apps[0].status).toBe('UNDER_REVIEW')
+    expect(payments.filter((p) => p.purpose === 'TUITION').length).toBe(0)
+    expect(decisionEmails).toBe(0)
+  })
+
+  test('study: required present, optional missing — review move allowed', async () => {
+    apps = [studyApp('PENDING', { files: [{ docType: 'ID_CARD' }] })]
+    const res = await patch({ id: 'app-1', status: 'UNDER_REVIEW' })
+    expect(res.status).toBe(200)
+    expect(apps[0].status).toBe('UNDER_REVIEW')
+  })
+
+  test('incomplete application can still be rejected', async () => {
+    apps = [studyApp('UPLOADING_DOCUMENTS', incomplete)]
+    const res = await patch({ id: 'app-1', status: 'REJECTED' })
+    expect(res.status).toBe(200)
+    expect(apps[0].status).toBe('REJECTED')
+  })
+
+  test('incomplete application can still get a document-completion request', async () => {
+    apps = [studyApp('UPLOADING_DOCUMENTS', incomplete)]
+    const res = await patch({
+      id: 'app-1',
+      status: 'DOCUMENTS_NEED_REPLACEMENT',
+      documentReplacement: { note: 'يرجى رفع بطاقة الهوية الناقصة', docTypes: ['ID_CARD'] },
+    })
+    expect(res.status).toBe(200)
+    expect(apps[0].status).toBe('DOCUMENTS_NEED_REPLACEMENT')
+  })
+
+  test('service: incomplete request cannot be approved (RESULT_APPROVED); no service invoice', async () => {
+    programs = [{ id: 'prog-1', slug: 'service-x', category: 'SERVICE', price: 50, admissionRules: null, titleAr: 'خدمة مهنية' }]
+    apps = [studyApp('UNDER_REVIEW', incomplete)]
+    const res = await patch({ id: 'app-1', status: 'RESULT_APPROVED' })
+    expect(res.status).toBe(409)
+    expect(res.json.code).toBe('ADMISSION_DOCUMENTS_INCOMPLETE')
+    expect(apps[0].status).toBe('UNDER_REVIEW')
+    expect(payments.filter((p) => p.purpose === 'SERVICE_FEE').length).toBe(0)
+  })
+
+  test('service: required present, optional missing — approval allowed with invoice', async () => {
+    programs = [{ id: 'prog-1', slug: 'service-x', category: 'SERVICE', price: 50, admissionRules: null, titleAr: 'خدمة مهنية' }]
+    apps = [studyApp('UNDER_REVIEW', { files: [{ docType: 'ID_CARD' }] })]
+    const res = await patch({ id: 'app-1', status: 'RESULT_APPROVED' })
+    expect(res.status).toBe(200)
+    expect(apps[0].status).toBe('RESULT_APPROVED')
+    expect(payments.filter((p) => p.purpose === 'SERVICE_FEE').length).toBe(1)
+  })
+})
+
+describe('admin admissions PATCH — incomplete state cannot be bypassed', () => {
+  test('UPLOADING_DOCUMENTS cannot be marked submitted (PENDING/AWAITING_FEE) even with files present', async () => {
+    for (const target of ['PENDING', 'AWAITING_FEE']) {
+      apps = [studyApp('UPLOADING_DOCUMENTS')]
+      const res = await patch({ id: 'app-1', status: target })
+      expect(res.status).toBe(409)
+      expect(res.json.code).toBe('ADMISSION_DOCUMENTS_INCOMPLETE')
+      expect(apps[0].status).toBe('UPLOADING_DOCUMENTS')
+    }
+  })
+
+  test('DOCUMENTS_NEED_REPLACEMENT with old file cannot move to review or approval', async () => {
+    apps = [studyApp('DOCUMENTS_NEED_REPLACEMENT')]
+    const review = await patch({ id: 'app-1', status: 'UNDER_REVIEW' })
+    expect(review.status).toBe(409)
+    expect(review.json.code).toBe('ADMISSION_DOCUMENTS_INCOMPLETE')
+    payments = [feeInvoice('PAID')]
+    const approve = await patch({ id: 'app-1', status: 'AWAITING_TUITION' })
+    expect(approve.status).toBe(409)
+    expect(apps[0].status).toBe('DOCUMENTS_NEED_REPLACEMENT')
+    expect(payments.filter((p) => p.purpose === 'TUITION').length).toBe(0)
+  })
+
+  test('incomplete pre-gate application cannot jump post-gate via full scholarship', async () => {
+    apps = [studyApp('UNDER_REVIEW', { files: [], scholarshipFull: true })]
+    const res = await patch({ id: 'app-1', status: 'THESIS' })
+    expect(res.status).toBe(409)
+    expect(res.json.code).toBe('ADMISSION_DOCUMENTS_INCOMPLETE')
+    expect(apps[0].status).toBe('UNDER_REVIEW')
+  })
+
+  test('old post-gate record is not re-blocked by new document conditions', async () => {
+    apps = [studyApp('THESIS', { files: [] })]
+    const res = await patch({ id: 'app-1', status: 'SCHEDULED' })
+    expect(res.status).toBe(200)
+    expect(apps[0].status).toBe('SCHEDULED')
+  })
+})
+
+describe('admin admissions PATCH — rejected return guard', () => {
+  test('incomplete REJECTED application cannot return to UNDER_REVIEW', async () => {
+    apps = [studyApp('REJECTED', { files: [] })]
+    const res = await patch({ id: 'app-1', status: 'UNDER_REVIEW' })
+    expect(res.status).toBe(409)
+    expect(res.json.code).toBe('ADMISSION_DOCUMENTS_INCOMPLETE')
+    expect(apps[0].status).toBe('REJECTED')
+  })
+
+  test('complete REJECTED application may return to UNDER_REVIEW', async () => {
+    apps = [studyApp('REJECTED')]
+    const res = await patch({ id: 'app-1', status: 'UNDER_REVIEW' })
+    expect(res.status).toBe(200)
+    expect(apps[0].status).toBe('UNDER_REVIEW')
+  })
+
+  test('uploading state with files present: clear finalize message, no empty missing list', async () => {
+    apps = [studyApp('UPLOADING_DOCUMENTS')]
+    const res = await patch({ id: 'app-1', status: 'PENDING' })
+    expect(res.status).toBe(409)
+    expect(res.json.error).toContain('مسار الإكمال الرسمي لم يُنهَ')
+    expect(res.json.error).not.toContain('الناقص: .')
   })
 })
 

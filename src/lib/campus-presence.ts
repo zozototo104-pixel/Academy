@@ -24,6 +24,12 @@ export async function pulse(input:Pulse){
   for(let tries=0;tries<4;tries++){
     try{
       return await db.$transaction(async tx=>{
+        // A pulse that arrived earlier but commits later must not restore the
+        // old seat over a newer choice (receivedAt is stamped at request start).
+        if(input.receivedAt){
+          const prior=await tx.campusPresence.findUnique({where:{actor},select:{updatedAt:true}})
+          if(prior&&prior.updatedAt>input.receivedAt)return true
+        }
         let seat:number|null=null
         if(seated){
           // Concurrent arrivals can all pick the same first free seat. After a
@@ -37,10 +43,6 @@ export async function pulse(input:Pulse){
           const occupied=rows.filter(r=>r.actor!==actor).map(r=>r.seat!)
           const current=rows.find(r=>r.actor===actor)?.seat??null
           if(room==='study-hall'){
-            if(input.receivedAt){
-              const prior=await tx.campusPresence.findUnique({where:{actor},select:{updatedAt:true}})
-              if(prior&&prior.updatedAt>input.receivedAt)return true
-            }
             // Automatic paging, independent of the lecture seat limit.
             const used=new Set(occupied)
             seat=current||1

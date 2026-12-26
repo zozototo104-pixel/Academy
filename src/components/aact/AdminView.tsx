@@ -4,7 +4,10 @@ import { AgentDocumentPreviewButton } from '@/components/aact/AgentDocumentPrevi
 
 import { useAppStore, api } from '@/lib/store'
 import type { SiteAnnouncement } from '@/lib/site-announcements'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { HumanWaitingUnknownLocks } from '@/components/aact/HumanWaitingRecoveryPanel'
+import { admissionResultsKey, canChooseAdmissionResult } from '@/lib/admin-admission-list-selection'
+import { admissionDecisionDialog, agentDecisionDialog, runAdminSensitiveAction } from '@/lib/admin-sensitive-actions'
 import dynamic from 'next/dynamic'
 import { useSearchParams } from 'next/navigation'
 import { toast, useToast } from '@/hooks/use-toast'
@@ -39,6 +42,8 @@ function AdminTabLoader() {
     </Card>
   )
 }
+
+const AdminDirectorRecommendations = dynamic(() => import('@/components/aact/AdminDirectorRecommendations').then(m => m.AdminDirectorRecommendations), { loading: AdminTabLoader })
 
 const loadAdminExtrasModule = () => import('@/components/aact/AdminExtras')
 const loadAdminBooksModule = () => import('@/components/aact/AdminBooks')
@@ -429,7 +434,7 @@ function normalizeStudentRow(raw: any): StudentRow {
 }
 
 export function AdminView() {
-  const { user, navigate, openStudentPreview, openAgentPreview } = useAppStore()
+  const { user, view, navigate, openStudentPreview, openAgentPreview } = useAppStore()
   const { toast } = useToast()
   const { confirmAction, promptAction, dialog: actionDialog } = useAdminActionDialog()
   const [data, setData] = useState<Stats | null>(null)
@@ -490,6 +495,15 @@ export function AdminView() {
   const [announcements, setAnnouncements] = useState<SiteAnnouncement[]>([])
   const [loading, setLoading] = useState(true)
   const [admissionsLoading, setAdmissionsLoading] = useState(true)
+  const [admissionsLoadedKey, setAdmissionsLoadedKey] = useState<string | null>(null)
+  const [admissionQueryRevision, setAdmissionQueryRevision] = useState(0)
+  const admissionQueryRevisionRef = useRef(0)
+  // Invalidate in the input event itself: an old row click in the same
+  // event turn (before React re-renders) must also be rejected.
+  const invalidateAdmissionResults = useCallback(() => {
+    const revision = ++admissionQueryRevisionRef.current
+    setAdmissionQueryRevision(revision)
+  }, [])
   const [studentsLoading, setStudentsLoading] = useState(true)
   const [appsLoading, setAppsLoading] = useState(true)
   const [announcementsLoading, setAnnouncementsLoading] = useState(true)
@@ -497,24 +511,42 @@ export function AdminView() {
   // Next observes native history changes, including browser back/forward and
   // existing notification links. Keep unrelated query parameters and the hash.
   const searchParams = useSearchParams()
+  const currentAdminId=user?.role==='ADMIN'?user.id:null
+  const [directorCapability,setDirectorCapability]=useState<{account:string;access:'author'|'approver'}|null>(null)
+  useEffect(()=>{
+    if(!currentAdminId)return
+    const controller=new AbortController()
+    void fetch('/api/campus/director/recommendations?cap=1',{cache:'no-store',credentials:'same-origin',signal:controller.signal})
+      .then(async response => response.ok ? await response.json() : null)
+      .then(value=>{
+        if(controller.signal.aborted)return
+        if(value && ['author','approver'].includes(value.access))
+          setDirectorCapability({account:currentAdminId,access:value.access})
+        else setDirectorCapability(null)
+      }).catch(()=>{})
+    return ()=>controller.abort()
+  },[currentAdminId])
+  const directorAccess=directorCapability&&currentAdminId===directorCapability.account?directorCapability.access:null
   const allowedAdminTabs = useMemo(() => new Set([
     'admissions', 'service-requests', 'rules', 'students', 'supervisors', 'agents',
-    'representatives', 'books', 'knowledge-ai-repair', 'study-schedule', 'quality', 'learning-plans', 'attempts',
+    'representatives', 'books', 'campus', 'knowledge-ai-repair', 'study-schedule', 'quality', 'learning-plans', 'attempts',
     'grading-review', 'thesis', 'ai', 'comprehensive-exams', 'academic-research', 'finance', 'certs', 'legacy-graduates',
     'system', 'announcements', 'lectures', 'meetings', 'ai-stage-profiles', 'ai-monitoring',
     'settings', 'admins', 'audit', 'messages', 'admin-messages',
     'student-follow-up', 'whatsapp-inbox',
-  ]), [])
+    ...(directorAccess?['director-recommendations']:[]),
+  ]), [directorAccess])
   const requestedTab = searchParams?.get('tab')
   const activeTab = requestedTab && allowedAdminTabs.has(requestedTab) ? requestedTab : 'admissions'
   const setActiveTab = useCallback((tab: string) => {
     if (!allowedAdminTabs.has(tab)) return
     const url = new URL(window.location.href)
     if (url.searchParams.get('tab') === tab) return
+    invalidateAdmissionResults()
     url.searchParams.set('tab', tab)
     url.searchParams.delete('section')
     window.history.pushState({ aact: true }, '', url.pathname + url.search + url.hash)
-  }, [allowedAdminTabs])
+  }, [allowedAdminTabs, invalidateAdmissionResults])
   const scrollToAdminSection = useCallback((section?: string | null) => {
     if (!section || !['reopen-appeals', 'mercy', 'extensions'].includes(section)) return
     const targetId = `admin-section-${section}`
@@ -535,10 +567,38 @@ export function AdminView() {
   const [admissionPage, setAdmissionPage] = useState(1)
   const [admissionPageSize, setAdmissionPageSize] = useState(10)
   const [admissionTotal, setAdmissionTotal] = useState(0)
-  const [selectedAdmissionId, setSelectedAdmissionId] = useState<string | null>(null)
+  const [admissionSelection, setAdmissionSelection] = useState<{ id: string | null; revision: number; recoverySelected: boolean }>({ id: null, revision: 0, recoverySelected: false })
+  const selectedAdmissionId = admissionSelection.id
+  const setSelectedAdmissionId = useCallback((id: string | null) => {
+    setAdmissionSelection(previous => ({ id, revision: previous.revision + 1, recoverySelected: false }))
+  }, [])
+  // Recovery state must survive backing out of one request, switching
+  // requests, and navigating away from and back to the admissions tab.
+  const [recoveryUnknownLocks, setRecoveryUnknownLocks] = useState<HumanWaitingUnknownLocks>({})
+  const [recoveryBusy, setRecoveryBusy] = useState(false)
+  const recoveryBusyRef = useRef(false)
   const [directMessagesAdmissionId, setDirectMessagesAdmissionId] = useState<string | null>(null)
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null)
   const [admissionRefresh, setAdmissionRefresh] = useState(0)
+  const admissionRequestedKey = admissionResultsKey({
+    userId: user?.id ?? null,
+    kind: activeTab === 'admissions' ? 'STUDY' : activeTab === 'service-requests' ? 'SERVICE' : null,
+    search: admissionSearch, status: admissionStatusFilter, page: admissionPage, pageSize: admissionPageSize,
+    refresh: admissionRefresh, revision: admissionQueryRevision,
+  })
+  const admissionResultsPending = admissionsLoading || admissionsLoadedKey !== admissionRequestedKey
+  const selectAdmissionFromCurrentResults = (id: string) => {
+    // Browser back/forward may change the tab before React renders it.
+    const browserTab = new URL(window.location.href).searchParams.get('tab')
+    if (browserTab && allowedAdminTabs.has(browserTab) && browserTab !== 'admissions') return
+    if (activeTab !== 'admissions' || !canChooseAdmissionResult(
+      admissionsLoadedKey, admissionRequestedKey, admissionsLoading,
+      admissionQueryRevision, admissionQueryRevisionRef.current,
+    )) return
+    if (!admissions.some(row => row.id === id && row.isStudyProgram !== false)) return
+    setAdmissionSelection(previous => ({ id, revision: previous.revision + 1, recoverySelected: true }))
+  }
+
   const [studentSearch, setStudentSearch] = useState('')
   const [studentStatusFilter, setStudentStatusFilter] = useState('ALL')
   const [studentPage, setStudentPage] = useState(1)
@@ -790,6 +850,7 @@ export function AdminView() {
     setStudentsLoading(activeTab === 'students')
     setAppsLoading(activeTab === 'agents')
     setAttemptsLoading(activeTab === 'attempts')
+    invalidateAdmissionResults()
     setAdmissionRefresh((v) => v + 1)
     setAgentRefresh((v) => v + 1)
 
@@ -810,28 +871,34 @@ export function AdminView() {
     if (!user || user.role !== 'ADMIN') return
     if (activeTab !== 'admissions' && activeTab !== 'service-requests') return
     let cancelled = false
+    const requestKey = admissionRequestedKey
+    const requestRevision = admissionQueryRevision
+    const isCurrentRequest = () => !cancelled && admissionQueryRevisionRef.current === requestRevision
     const timer = window.setTimeout(() => {
+      if (!isCurrentRequest()) return
       setAdmissionsLoading(true)
       const kind = activeTab === 'service-requests' ? 'SERVICE' : 'STUDY'
       const params = new URLSearchParams({ page: String(admissionPage), pageSize: String(admissionPageSize), status: admissionStatusFilter, kind })
       if (admissionSearch.trim()) params.set('search', admissionSearch.trim())
       api<{ applications: AdmissionApp[]; supervisors: SupervisorOption[]; total: number }>(`/api/admin/admissions?${params.toString()}`)
         .then((ad) => {
-          if (cancelled) return
+          if (!isCurrentRequest()) return
           setAdmissions(Array.isArray(ad.applications) ? ad.applications : [])
           setSupervisors(Array.isArray(ad.supervisors) ? ad.supervisors : [])
           setAdmissionTotal(Number(ad.total || 0))
+          setAdmissionsLoadedKey(requestKey)
         })
         .catch((e: any) => {
-          if (cancelled) return
+          if (!isCurrentRequest()) return
           setAdmissions([])
           setAdmissionTotal(0)
+          setAdmissionsLoadedKey(requestKey)
           toast({ title: 'تعذر تحميل طلبات الالتحاق', description: e.message, variant: 'destructive' })
         })
-        .finally(() => { if (!cancelled) setAdmissionsLoading(false) })
+        .finally(() => { if (isCurrentRequest()) setAdmissionsLoading(false) })
     }, 250)
     return () => { cancelled = true; window.clearTimeout(timer) }
-  }, [user, activeTab, admissionSearch, admissionStatusFilter, admissionPage, admissionPageSize, admissionRefresh])
+  }, [user, activeTab, admissionSearch, admissionStatusFilter, admissionPage, admissionPageSize, admissionRefresh, admissionRequestedKey, admissionQueryRevision])
 
   useEffect(() => {
     if (!user || user.role !== 'ADMIN') return
@@ -911,7 +978,7 @@ export function AdminView() {
   const selectedAdmission = selectedAdmissionId ? admissions.find((x) => x.id === selectedAdmissionId) || null : null
   // انتهاء الاختيار فعليًا عند خروج الطلب من البيانات المحمّلة بعد اكتمال الجلب (بحث/فلتر/صفحة):
   // بلا هذا المسح يبقى المعرّف حيًا وتعود التفاصيل تلقائيًا إذا رجع الطلب للنتائج — نفس درس الوكالة.
-  if (selectedAdmissionId && !admissionsLoading && !selectedAdmission) setSelectedAdmissionId(null)
+  if (selectedAdmissionId && !admissionResultsPending && !selectedAdmission) setSelectedAdmissionId(null)
   const academicStudents = students.filter((s) => studentStatusFilter === 'REGISTERED_ONLY' || studentStatusFilter === 'AWAITING_VERIFICATION' || s.rowKind === 'INCOMPLETE_ADMISSION' || (s.enrollments?.length || 0) > 0)
   // فلاتر تعرض صفوف طلبات لا صفوف طلاب — تسميتها في شريط الأدوات والترقيم "طلب غير مستكمل".
   const isApplicationRowStudentsFilter = studentStatusFilter === 'INCOMPLETE_ADMISSIONS' || studentStatusFilter === 'NEEDS_DOCUMENTS' || studentStatusFilter in INCOMPLETE_REASON_STATUS_MAP
@@ -936,6 +1003,35 @@ export function AdminView() {
   if (selectedAppId && !appsLoading && !selectedApp) setSelectedAppId(null)
   const currentAgentPage = agentPage
 
+  const sensitiveActionLock = useRef(false)
+  const sensitiveScope = useRef<{
+    adminId: string | null; tab: string; admissions: AdmissionApp[]; apps: AgentApp[];
+    admissionPending: boolean; agentPending: boolean; admissionRevision: number;
+    selectedAdmissionId: string | null; selectedAppId: string | null
+  } | null>(null)
+  useEffect(() => {
+    sensitiveScope.current = { adminId: currentAdminId, tab: activeTab, admissions, apps,
+      admissionPending: admissionResultsPending, agentPending: appsLoading, admissionRevision: admissionQueryRevision,
+      selectedAdmissionId, selectedAppId }
+    return () => { sensitiveScope.current = null }
+  }, [currentAdminId, view, activeTab, admissions, apps, admissionResultsPending, appsLoading, admissionQueryRevision, selectedAdmissionId, selectedAppId])
+  const sensitiveTargetIsCurrent = (kind: 'admission' | 'agent', id: string, status: string, needsCertificate = false) => {
+    const session = useAppStore.getState().user
+    const scope = sensitiveScope.current
+    if (!scope || session?.role !== 'ADMIN' || session.id !== currentAdminId || scope.adminId !== currentAdminId || scope.tab !== activeTab) return false
+    const requestedBrowserTab = new URL(window.location.href).searchParams.get('tab')
+    const browserTab = requestedBrowserTab && allowedAdminTabs.has(requestedBrowserTab) ? requestedBrowserTab : 'admissions'
+    if (browserTab !== activeTab || useAppStore.getState().view !== view) return false
+    if (kind === 'admission') return !scope.admissionPending && scope.admissionRevision === admissionQueryRevisionRef.current
+      && (scope.tab === 'service-requests' || (scope.tab === 'admissions' && scope.selectedAdmissionId === id))
+      && scope.admissions.some(row => row.id === id && row.status === status)
+    return scope.tab === 'agents' && !scope.agentPending && scope.selectedAppId === id
+      && scope.apps.some(row => row.id === id && row.status === status && (!needsCertificate || !(row.certificates || []).some(cert => cert.valid)))
+  }
+  const reportStaleDecision = (result: string) => {
+    if (result === 'stale') toast({ title: 'تغيّر الطلب أو جلسة الإدارة', description: 'افتح الطلب الحالي من القائمة وأعد تأكيد القرار.', variant: 'destructive' })
+  }
+
   if (!user) {
     navigate('auth')
     return null
@@ -949,7 +1045,8 @@ export function AdminView() {
       </div>
     )
   }
-  const setAppStatus = async (id: string, status: string, extra?: Record<string, any>) => {
+  const applyAppStatus = async (id: string, status: string, isCurrent: () => boolean, extra?: Record<string, any>) => {
+    if (!isCurrent()) return
     try {
       const d = await api<{ application?: AgentApp; revokedCertificates?: number; contractNo?: string | null; certSerial?: string | null; categoryInvoice?: { invoiceNo: string; amount: number } | null }>('/api/admin/applications', {
         method: 'PATCH',
@@ -974,6 +1071,7 @@ export function AdminView() {
       // المبلغ، فنأخذه من الإدارة ونعيد القبول به — بلا مبلغ لا فاتورة
       // ولا شهادة.
       if (status === 'APPROVED' && e?.code === 'MANUAL_AMOUNT_REQUIRED' && extra?.manualAmount === undefined) {
+        if (!isCurrent()) { reportStaleDecision('stale'); return }
         const entered = await promptAction({
           title: 'تسعير يدوي لرسوم الاعتماد',
           description: 'رسوم هذه الفئة تُحدد يدوياً عند القبول. أدخل المبلغ بالدولار لتصدر الفاتورة به، وتُصدر الشهادة بعد السداد أو الإعفاء.',
@@ -987,11 +1085,27 @@ export function AdminView() {
           toast({ title: 'مبلغ غير صالح', description: 'أدخل مبلغاً صحيحاً أكبر من صفر.', variant: 'destructive' })
           return
         }
-        await setAppStatus(id, status, { ...(extra || {}), manualAmount })
+        if (!isCurrent()) { reportStaleDecision('stale'); return }
+        await applyAppStatus(id, status, isCurrent, { ...(extra || {}), manualAmount })
         return
       }
       toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
     }
+  }
+
+  const setAppStatus = async (id: string, status: string, extra?: Record<string, any>) => {
+    const app = apps.find(row => row.id === id)
+    if (!app || !['APPROVED', 'REJECTED', 'REVOKED'].includes(status)) return
+    // Revocation already has its own explicit confirmation with a mandatory reason.
+    if (status === 'REVOKED' && (extra?.revocationAcknowledged !== true || revokeDialog?.app.id !== id || app.status !== 'APPROVED' || revokeDialog.app.status !== app.status)) return
+    const scopeAtOpen = sensitiveScope.current
+    const isCurrent = () => scopeAtOpen === sensitiveScope.current && sensitiveTargetIsCurrent('agent', id, app.status)
+    const result = await runAdminSensitiveAction(sensitiveActionLock, {
+      isCurrent,
+      confirm: () => status === 'REVOKED' ? Promise.resolve(true) : confirmAction(agentDecisionDialog(app, status as 'APPROVED' | 'REJECTED')),
+      execute: () => applyAppStatus(id, status, isCurrent, extra),
+    })
+    reportStaleDecision(result)
   }
 
   const revokeApp = async (a: AgentApp) => {
@@ -1001,20 +1115,28 @@ export function AdminView() {
   // إصدار يدوي لشهادة اعتماد لطلب معتمد بلا شهادة صالحة (الخادم يتحقق
   // من تسوية رسوم الفئة ويرفض التكرار).
   const issueAccreditationCert = async (a: AgentApp) => {
-    try {
-      const d = await api<{ certificate?: { id: string; serial: string; valid: boolean; issuedAt: string } }>('/api/admin/certificates', {
-        method: 'POST',
-        body: JSON.stringify({ action: 'issue-accreditation', agentId: a.id }),
-      })
-      if (d.certificate) {
-        setApps((prev) => prev.map((x) => (x.id === a.id
-          ? { ...x, certificates: [d.certificate!, ...(x.certificates || [])] }
-          : x)))
-      }
-      toast({ title: 'تم إصدار شهادة الاعتماد', description: d.certificate ? `رقم الشهادة ${d.certificate.serial} — ظاهرة في تبويب الشهادات.` : 'أُصدرت الشهادة.' })
-    } catch (e: any) {
-      toast({ title: 'تعذر إصدار شهادة الاعتماد', description: e.message, variant: 'destructive' })
-    }
+    const scopeAtOpen = sensitiveScope.current
+    const result = await runAdminSensitiveAction(sensitiveActionLock, {
+      isCurrent: () => scopeAtOpen === sensitiveScope.current && a.kind === 'ACCREDITATION' && a.status === 'APPROVED' && sensitiveTargetIsCurrent('agent', a.id, a.status, true),
+      confirm: () => confirmAction(agentDecisionDialog(a, 'ISSUE_CERTIFICATE')),
+      execute: async () => {
+        try {
+          const d = await api<{ certificate?: { id: string; serial: string; valid: boolean; issuedAt: string } }>('/api/admin/certificates', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'issue-accreditation', agentId: a.id }),
+          })
+          if (d.certificate) {
+            setApps((prev) => prev.map((x) => (x.id === a.id
+              ? { ...x, certificates: [d.certificate!, ...(x.certificates || [])] }
+              : x)))
+          }
+          toast({ title: 'تم إصدار شهادة الاعتماد', description: d.certificate ? `رقم الشهادة ${d.certificate.serial} — ظاهرة في تبويب الشهادات.` : 'أُصدرت الشهادة.' })
+        } catch (e: any) {
+          toast({ title: 'تعذر إصدار شهادة الاعتماد', description: e.message, variant: 'destructive' })
+        }
+      },
+    })
+    reportStaleDecision(result)
   }
 
   const submitRevokeApp = async () => {
@@ -1046,14 +1168,24 @@ export function AdminView() {
   }
 
   const setAdmissionStatus = async (id: string, status: string) => {
-    try {
-      await api('/api/admin/admissions', { method: 'PATCH', body: JSON.stringify({ id, status }) })
-      setAdmissions((prev) => prev.map((a) => (a.id === id ? { ...a, status } : a)))
-      toast({ title: 'تم التحديث', description: `حالة الطلب أصبحت: ${STATUS_LABEL[status] || status}` })
-      await load()
-    } catch (e: any) {
-      toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
-    }
+    const app = admissions.find(row => row.id === id)
+    if (!app || !['AWAITING_TUITION', 'RESULT_APPROVED', 'CERTIFIED', 'REJECTED', 'UNDER_REVIEW'].includes(status)) return
+    const scopeAtOpen = sensitiveScope.current
+    const result = await runAdminSensitiveAction(sensitiveActionLock, {
+      isCurrent: () => scopeAtOpen === sensitiveScope.current && sensitiveTargetIsCurrent('admission', id, app.status),
+      confirm: () => confirmAction(admissionDecisionDialog(app, status)),
+      execute: async () => {
+        try {
+          await api('/api/admin/admissions', { method: 'PATCH', body: JSON.stringify({ id, status }) })
+          setAdmissions((prev) => prev.map((a) => (a.id === id ? { ...a, status } : a)))
+          toast({ title: 'تم التحديث', description: `حالة الطلب أصبحت: ${STATUS_LABEL[status] || status}` })
+          await load()
+        } catch (e: any) {
+          toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
+        }
+      },
+    })
+    reportStaleDecision(result)
   }
 
   const setReplacementFormOpen = (app: AdmissionApp, open: boolean) => {
@@ -2132,6 +2264,8 @@ export function AdminView() {
             </p>
             <TabsList className="flex h-auto w-full flex-wrap gap-1 bg-transparent p-0">
               <TabsTrigger value="books" className="gap-1 text-[10px] font-bold sm:text-xs">الكتب والاختبارات</TabsTrigger>
+              <TabsTrigger value="campus" className="gap-1 text-[10px] font-bold sm:text-xs">المقر الافتراضي</TabsTrigger>
+              {directorAccess && <TabsTrigger value="director-recommendations" className="gap-1 text-[10px] font-bold sm:text-xs">التوصيات</TabsTrigger>}
               <TabsTrigger value="knowledge-ai-repair" className="gap-1 text-[10px] font-bold sm:text-xs">تصحيح المعرفة بالذكاء</TabsTrigger>
               <TabsTrigger value="study-schedule" className="gap-1 text-[10px] font-bold sm:text-xs">جدول الدراسة</TabsTrigger>
               <TabsTrigger value="quality" className="gap-1 text-[10px] font-bold sm:text-xs">مركز الجودة</TabsTrigger>
@@ -2179,14 +2313,12 @@ export function AdminView() {
         {/* Study admissions + transient service requests. نفس قالب البطاقة، لكن كل مسار في تبويب منفصل. */}
         <TabsContent value={activeTab === 'service-requests' ? 'service-requests' : 'admissions'}>
           <div className="mt-4 space-y-4">
-                {activeTab === 'admissions' && <HumanWaitingRecoveryPanel />}
-
                 <AdminListToolbar
                   search={admissionSearch}
-                  onSearchChange={(v) => { setAdmissionSearch(v); setAdmissionPage(1) }}
+                  onSearchChange={(v) => { invalidateAdmissionResults(); setSelectedAdmissionId(null); setAdmissionSearch(v); setAdmissionPage(1) }}
                   searchPlaceholder={activeTab === 'service-requests' ? 'ابحث في الخدمات بالاسم أو الكود أو البريد...' : 'ابحث في طلبات الالتحاق بالاسم أو الكود أو البرنامج...'}
                   status={admissionStatusFilter}
-                  onStatusChange={(v) => { setAdmissionStatusFilter(v); setAdmissionPage(1) }}
+                  onStatusChange={(v) => { invalidateAdmissionResults(); setSelectedAdmissionId(null); setAdmissionStatusFilter(v); setAdmissionPage(1) }}
                   statusOptions={[
                     { value: 'ACTIVE', label: 'النشطة فقط' },
                     { value: 'AWAITING_FEE', label: 'بانتظار الرسوم' },
@@ -2201,18 +2333,30 @@ export function AdminView() {
                     { value: 'ALL', label: 'كل الحالات' },
                   ]}
                   pageSize={admissionPageSize}
-                  onPageSizeChange={(v) => { setAdmissionPageSize(v); setAdmissionPage(1) }}
+                  onPageSizeChange={(v) => { invalidateAdmissionResults(); setSelectedAdmissionId(null); setAdmissionPageSize(v); setAdmissionPage(1) }}
                   total={admissionTotal}
                   filtered={admissionTotal}
                   label={activeTab === 'service-requests' ? 'طلب خدمة' : 'طلب التحاق'}
                 />
+                {activeTab === 'admissions' && (
+                  <HumanWaitingRecoveryPanel
+                    selection={!admissionResultsPending && admissionSelection.recoverySelected && selectedAdmission && selectedAdmission.isStudyProgram !== false
+                      ? { id: selectedAdmission.id, fullName: selectedAdmission.fullName, program: selectedAdmission.program, reference: selectedAdmission.reference }
+                      : null}
+                    selectionRevision={admissionSelection.revision}
+                    session={{
+                      busy: recoveryBusy, setBusy: setRecoveryBusy, busyRef: recoveryBusyRef,
+                      unknownLocks: recoveryUnknownLocks, setUnknownLocks: setRecoveryUnknownLocks,
+                    }}
+                  />
+                )}
                 <div className="flex flex-wrap justify-end gap-2">
                   <Button size="sm" variant="outline" onClick={requestBulkMissingDocuments} disabled={bulkMissingDocsLoading} className="border-red-200 text-[11px] font-black text-red-700 hover:bg-red-50">
                     {bulkMissingDocsLoading ? <Loader2 className="ml-1 h-3.5 w-3.5 animate-spin" /> : <FileWarning className="ml-1 h-3.5 w-3.5" />}
                     طلب المرفقات الناقصة من كل الطلبات المفتوحة
                   </Button>
                 </div>
-            {admissionsLoading ? (
+            {admissionResultsPending ? (
               <Card className="border-[#0f2b46]/10">
                 <CardContent className="flex h-40 flex-col items-center justify-center gap-3 text-center">
                   <Loader2 className="h-7 w-7 animate-spin text-[#c9a227]" />
@@ -2270,7 +2414,7 @@ export function AdminView() {
                             return (
                               <tr key={a.id} id={`admission-${a.id}`} className={`border-t border-slate-100 transition-colors hover:bg-slate-50 ${highlightAdmissionId === a.id ? 'bg-[#f7edd0]/70' : ''}`}>
                                 <td className="p-3">
-                                  <button type="button" onClick={() => setSelectedAdmissionId(a.id)} className="font-black text-[#0f2b46] underline-offset-4 hover:text-[#a8841a] hover:underline">{a.fullName}</button>
+                                  <button type="button" disabled={admissionResultsPending} onClick={() => selectAdmissionFromCurrentResults(a.id)} className="font-black text-[#0f2b46] underline-offset-4 hover:text-[#a8841a] hover:underline">{a.fullName}</button>
                                 </td>
                                 <td className="p-3"><span className="font-mono text-[11px] font-bold text-slate-500" dir="ltr">{a.reference}</span></td>
                                 <td className="p-3">
@@ -2293,7 +2437,7 @@ export function AdminView() {
                   </CardContent>
                 </Card>
               )}
-              <AdminPager page={currentAdmissionPage} pageSize={admissionPageSize} total={admissionTotal} onPageChange={setAdmissionPage} label={activeTab === 'service-requests' ? 'طلب خدمة' : 'طلب التحاق'} />
+              <AdminPager page={currentAdmissionPage} pageSize={admissionPageSize} total={admissionTotal} onPageChange={(page) => { invalidateAdmissionResults(); setSelectedAdmissionId(null); setAdmissionPage(page) }} label={activeTab === 'service-requests' ? 'طلب خدمة' : 'طلب التحاق'} />
               </>
             )}
           </div>
@@ -2781,9 +2925,16 @@ export function AdminView() {
 
         {/* الكتب المقررة والاختبارات الشاملة */}
         <TabsContent value="books" className="w-full min-w-0 max-w-full overflow-x-hidden">
-          <CampusAdmin />
           <AdminBooksTab />
         </TabsContent>
+
+        {/* المقر الافتراضي: تبويب مستقل بشاشات فرعية لكل بند */ }
+        <TabsContent value="campus" className="w-full min-w-0 max-w-full overflow-x-hidden">
+          <CampusAdmin />
+        </TabsContent>
+        {directorAccess && <TabsContent value="director-recommendations">
+          <AdminDirectorRecommendations key={currentAdminId} role={directorAccess} focusedId={searchParams?.get('recommendation')??null}/>
+        </TabsContent>}
 
         {/* إدارة مستقلة لتصحيح المعرفة بالذكاء دون المساس بقراءة الكتب */}
         <TabsContent value="knowledge-ai-repair" className="w-full min-w-0 max-w-full overflow-x-hidden">

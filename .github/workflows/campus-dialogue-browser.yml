@@ -1,0 +1,69 @@
+name: Campus dialogue browser and PostgreSQL matrix
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  campus-dialogue-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: campus_dialogue
+          POSTGRES_USER: dialogue
+          POSTGRES_PASSWORD: local_matrix_fixture_only
+        ports: ['55482:5432']
+        options: --health-cmd "pg_isready -U dialogue -d campus_dialogue" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://dialogue:local_matrix_fixture_only@127.0.0.1:55482/campus_dialogue
+      DIRECT_URL: postgresql://dialogue:local_matrix_fixture_only@127.0.0.1:55482/campus_dialogue
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3193
+      NEXT_TELEMETRY_DISABLED: "1"
+      AI_AUTO_MODE_ENABLED: "false"
+      AI_TEXT_PROVIDER: GROQ
+      GROQ_API_BASE: http://127.0.0.1:3194/v1
+      GROQ_API_KEY: local-fixture-only
+      GROQ_TEXT_MODEL: llama-3.3-70b-versatile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate && bunx prisma db push --skip-generate
+      - run: bunx playwright install chromium webkit --with-deps
+      - name: Verify the authentic dialogue UI and source binding with a scripted local provider
+        run: |
+          set -euo pipefail
+          export AUTH_SECRET="$(openssl rand -hex 32)"
+          export NODE_OPTIONS=--max-old-space-size=2600
+          node_modules/.bin/next dev --webpack -H 127.0.0.1 -p 3193 > "$RUNNER_TEMP/campus-dialogue-next.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --fail --retry 15 --retry-connrefused --retry-delay 2 "$NEXT_PUBLIC_APP_URL/campus" -o /dev/null
+          bunx playwright test --config=playwright.campus-dialogue.config.ts 2>&1 | tee "$RUNNER_TEMP/campus-dialogue-browser.txt"
+          grep -Eq '^[[:space:]]*2 passed([[:space:]]|$)' "$RUNNER_TEMP/campus-dialogue-browser.txt"
+          if grep -Eq '[1-9][0-9]* (skipped|failed)' "$RUNNER_TEMP/campus-dialogue-browser.txt"; then exit 1; fi
+      - name: Preserve disposable browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: campus-dialogue-matrix-${{ github.run_id }}
+          path: |
+            test-results/
+            ${{ runner.temp }}/campus-dialogue-browser.txt
+            ${{ runner.temp }}/campus-dialogue-next.log
+          retention-days: 7
+          if-no-files-found: warn

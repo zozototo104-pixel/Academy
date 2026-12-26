@@ -1,3 +1,4 @@
+import { allowsLiveLectures } from './live-mode'
 import { db } from '@/lib/db'
 import { enrollmentArchiveMode, studyPeriodFields, STUDY_READ_ENROLLMENT_STATUSES } from '@/lib/enrollment-status'
 import { isLecturesEnabledForProgram } from './config'
@@ -7,12 +8,12 @@ import { isLecturesEnabledForProgram } from './config'
 
 // Program ids the student is actively enrolled in AND where the lectures
 // feature is enabled (global flag + pilot scope).
-export async function getActiveLectureProgramIds(userId: string, includeArchived = false, campus = false): Promise<string[]> {
+export async function getActiveLectureProgramIds(userId: string, includeArchived = false, liveOnly = false, enrollmentIds?:readonly string[]): Promise<string[]> {
   const enrollments = await db.enrollment.findMany({
-    where: { userId, status: includeArchived ? { in: [...STUDY_READ_ENROLLMENT_STATUSES] } : 'ACTIVE' },
+    where: { userId, ...(enrollmentIds?{id:{in:[...enrollmentIds]}}:{}), status: includeArchived ? { in: [...STUDY_READ_ENROLLMENT_STATUSES] } : 'ACTIVE' },
     include: { program: { select: studyPeriodFields } },
   })
-  return enrollments.filter(e => (!campus || e.studyMode !== 'AI_SELF_STUDY') && (includeArchived || !enrollmentArchiveMode(e)))
+  return enrollments.filter(e => (includeArchived && !liveOnly) || (allowsLiveLectures(e) && !enrollmentArchiveMode(e)))
     .map((e: { programId: string }) => e.programId)
     .filter((id: string) => isLecturesEnabledForProgram(id))
 }
@@ -23,13 +24,14 @@ export async function canStudentAccessProgram(userId: string, programId: string,
     where: { userId, programId, status: includeArchived ? { in: [...STUDY_READ_ENROLLMENT_STATUSES] } : 'ACTIVE' },
     include: { program: { select: studyPeriodFields } },
   })
-  return !!enrollment && (includeArchived || !enrollmentArchiveMode(enrollment))
+  return !!enrollment && (includeArchived || (allowsLiveLectures(enrollment) && !enrollmentArchiveMode(enrollment)))
 }
 
 // Shared include for session queries: only the series fields the public
 // projection needs. Meeting credentials stay on the session row itself and
 // are selected explicitly by the join endpoint only.
 export const LECTURE_SESSION_INCLUDE = {
+  lecturer: { select: { name: true } },
   series: {
     select: {
       programId: true,

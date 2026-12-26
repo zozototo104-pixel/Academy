@@ -60,10 +60,10 @@ export async function canAccessProgram(actor: SupervisorActor, programId: string
 }
 
 // هل هذا الطالب معيّن على هذا المشرف؟ (طلب التحاق واحد على الأقل)
-export async function isAssignedStudent(actor: SupervisorActor, studentUserId: string, programId?: string): Promise<boolean> {
+export async function isAssignedStudent(actor: SupervisorActor, studentUserId: string, programId?: string, client: Pick<Prisma.TransactionClient, 'admissionApplication'> = db): Promise<boolean> {
   if (!studentUserId || (programId !== undefined && !programId)) return false
   if (isSupervisorAdmin(actor)) return true
-  const found = await db.admissionApplication.findFirst({
+  const found = await client.admissionApplication.findFirst({
     where: { supervisorId: actor.id, userId: studentUserId, ...(programId ? { programId } : {}) },
     select: { id: true },
   })

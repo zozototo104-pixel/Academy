@@ -1,0 +1,106 @@
+/* The same WebGL canvas stays mounted. Its ResizeObserver updates the camera
+   aspect ratio, without changing the visitor's position or desk. */
+[data-campus-live]:has(dialog[data-campus-window][open]) > canvas {
+  height: 39dvh;
+  pointer-events: none;
+}
+[data-campus-live]:has(dialog[data-campus-window][open]) > :not(canvas, dialog) {
+  visibility: hidden;
+}
+[data-campus-live] dialog[data-campus-window][open] {
+  visibility: visible;
+  position: fixed;
+  inset: auto 0 0;
+  margin: 0 auto;
+  width: min(100vw, 960px);
+  max-width: 100vw;
+  max-height: 69dvh;
+  border: 1px solid #d6bb8059;
+  border-radius: 22px 22px 0 0;
+  box-shadow: 0 -8px 36px #05122540;
+  padding-bottom: env(safe-area-inset-bottom);
+  overscroll-behavior: contain;
+}
+[data-campus-live] dialog[data-campus-window][open]::backdrop {
+  background: linear-gradient(180deg, transparent 16%, #0816274d 34%);
+}
+[data-campus-live]:has(dialog[data-campus-window="service"][open]) dialog[data-campus-window="room"][open],
+[data-campus-live]:has(dialog[data-campus-window="service"][open]) dialog[data-campus-window="room"][open]::backdrop {
+  visibility: hidden;
+}
+[data-campus-live] dialog[data-campus-window][data-expanded="true"] {
+  max-height: 91dvh;
+}
+@media (min-width: 960px), (orientation: landscape) {
+  [data-campus-live]:has(dialog[data-campus-window][open]) > canvas {
+    width: 40vw;
+    height: 100%;
+    right: auto;
+    left: 0;
+  }
+  [data-campus-live] dialog[data-campus-window][open] {
+    inset: 0 1vw 0 auto;
+    margin: auto 0;
+    width: 59vw;
+    max-height: 96dvh;
+    border-radius: 18px;
+  }
+  [data-campus-live] dialog[data-campus-window][open]::backdrop {
+    background: linear-gradient(90deg, transparent 25%, #08162759 45%);
+  }
+  [data-campus-live] dialog[data-campus-window][data-expanded="true"] {
+    width: 89vw;
+  }
+}
+[data-campus-live] .campus-counter-preview,
+main:not([data-campus-live]) .campus-size { display: none; }
+
+/* Frame the actual speaker above the conversation, including the desk sign.
+   Leave enough space for composing a reply when the keyboard is open. */
+@media (orientation: portrait) and (max-width: 959px) and (min-height: 550px) {
+  [data-campus-live]:has(> [data-campus-conversation="open"]) > canvas {
+    height: 39dvh;
+  }
+  [data-campus-live] > [data-campus-conversation="open"] {
+    max-height: 69dvh;
+    bottom: 0;
+    right: 0;
+    left: 0;
+    width: 100%;
+  }
+}
+@media (min-width: 960px), (orientation: landscape) {
+  [data-campus-live]:has(> [data-campus-conversation="open"]) > canvas {
+    width: 40vw;
+    right: auto;
+    left: 0;
+  }
+  [data-campus-live] > [data-campus-conversation="open"] {
+    width: 59vw;
+    left: auto;
+    right: 1vw;
+    max-height: 96dvh;
+    bottom: 2dvh;
+  }
+}
+
+@media (max-width: 375px) {
+  [data-campus-live] .campus-speaker-bar {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 10px;
+  }
+  [data-campus-live] .campus-speaker-bar > div { display: contents; }
+  [data-campus-live] .campus-speaker-bar > div:first-child > div {
+    grid-column: 1 / -1;
+    align-items: center;
+  }
+  [data-campus-live] .campus-speaker-bar h2 { font-size: 14px; }
+  [data-campus-live] .campus-speaker-bar button {
+    max-width: none;
+    min-height: 44px;
+    padding: 4px;
+  }
+}

@@ -1,5 +1,7 @@
 import { db } from '@/lib/db'
 import { hasRestrictedCurriculum, publicCurriculumProgram } from '@/lib/learning-material-policy'
+import { isGenericAllSpecializationsProgram } from '@/lib/program-tracks'
+import { ACADEMIC_RESEARCHER_SLUG, isAcademicResearchIntakeOpen } from '@/lib/academic-research'
 import { ACADEMY_INFO } from '@/lib/academyData'
 import { OFFICIAL_INFO_UNAVAILABLE_REPLY, chatComplete, type SupervisorPersona } from '@/lib/ai'
 import { buildScopedDirectProgramBooksResult, buildScopedProgramCatalogSnapshot } from '@/lib/ai-context-builder'
@@ -587,16 +589,71 @@ function publicQueryIntentNote(query?: string | null): string {
   return notes.join('\n')
 }
 
-// Same public scope as the web widget, including catalogue and published
-// books. A campus request never selects a user or administrative scope.
+function isCampusPublicProgram(program: {
+  slug?: string | null
+  titleAr?: string | null
+  titleEn?: string | null
+  active: boolean
+  registrationStatus: string
+  admissionRules: unknown
+}): boolean {
+  const slug = String(program.slug || '')
+  const titleAr = String(program.titleAr || '')
+  const titleEn = String(program.titleEn || '')
+  return (
+    program.active &&
+    program.registrationStatus === 'OPEN' &&
+    !isGenericAllSpecializationsProgram({ slug, titleAr }) &&
+    !slug.startsWith('qa-') &&
+    !slug.startsWith('qa-full-journey-') &&
+    slug !== 'launch-quality-diagnostic-program' &&
+    !titleAr.startsWith('برنامج جودة رحلة كاملة QA') &&
+    !titleEn.startsWith('QA Full Journey Program') &&
+    (slug !== ACADEMIC_RESEARCHER_SLUG || isAcademicResearchIntakeOpen(program))
+  )
+}
+
+// Send programme catalogue metadata only. A public programme does not
+// make its attached study materials public; campus resolves them separately.
 export async function buildCampusPublicKnowledge(query: string): Promise<string> {
-  const scope = resolveAiKnowledgeScope({ channel: 'WEB_WIDGET', role: 'PUBLIC' })
-  const [catalog, books, snapshot] = await Promise.all([
-    buildScopedProgramCatalogSnapshot({ scope, query }).catch(() => ''),
-    buildScopedDirectProgramBooksResult(query, scope).catch(() => null),
-    buildPublicPlatformSnapshot(query),
-  ])
-  return mergeContext(books?.reply || '', mergeContext(catalog, snapshot))
+  try {
+    const rows = await db.program.findMany({
+      where: { active: true, registrationStatus: 'OPEN' },
+      orderBy: [{ order: 'asc' }, { titleAr: 'asc' }],
+      take: 120,
+      select: {
+        slug: true,
+        titleAr: true,
+        titleEn: true,
+        category: true,
+        active: true,
+        registrationStatus: true,
+        admissionRules: true,
+        description: true,
+      },
+    }).catch(() => [])
+
+    const publicRows = (rows as any[])
+      .filter((row) => isCampusPublicProgram(row))
+      .map((program) => ({ program, score: scoreCatalogProgram(program, query) }))
+      .sort((a, b) =>
+        (b.score - a.score) ||
+        String(a.program.category || '').localeCompare(String(b.program.category || ''), 'ar') ||
+        String(a.program.titleAr || '').localeCompare(String(b.program.titleAr || ''), 'ar'),
+      )
+
+    const matched = publicRows.filter((item) => item.score > 0).slice(0, 8)
+    const selected = matched.length ? matched : publicRows.slice(0, 20)
+    if (!selected.length) return ''
+
+    const lines = selected.map(({ program: p }, index) => {
+      return `${index + 1}. ${p.titleAr || p.titleEn}${p.titleEn ? ` (${p.titleEn})` : ''} — ${p.category || 'برنامج أكاديمي'}.\n   الوصف: ${compactText(p.description, 220) || 'غير متاح'}`
+    }).join('\n')
+
+    return 'فهرس البرامج العامة المفتوحة للتقديم حاليًا (للتوضيح العام فقط؛ الرسوم والبيانات الشخصية يعرضها الخادم وحده):\n' + lines
+  } catch {
+    return ''
+  }
 }
 
 async function buildPublicPlatformSnapshot(query?: string | null): Promise<string> {

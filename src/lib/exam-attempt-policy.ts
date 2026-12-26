@@ -14,7 +14,7 @@ function parseMaxAttempts(value: unknown) {
   return Math.min(parsed, MAX_REASONABLE_ATTEMPTS)
 }
 
-export async function getExamMaxAttempts(kind: ExamAttemptKind, client: typeof db | Prisma.TransactionClient = db) {
+export async function getExamMaxAttempts(kind: ExamAttemptKind, client: typeof db | Prisma.TransactionClient = db, options?: { requireVerifiedRead?: boolean }) {
   const keys = kind === 'PROGRAM'
     ? ['PROGRAM_EXAM_MAX_ATTEMPTS', 'EXAM_MAX_ATTEMPTS']
     : ['UNIT_EXAM_MAX_ATTEMPTS', 'EXAM_MAX_ATTEMPTS']
@@ -29,6 +29,7 @@ export async function getExamMaxAttempts(kind: ExamAttemptKind, client: typeof d
       if (byKey.has(key)) return parseMaxAttempts(byKey.get(key))
     }
   } catch (error: any) {
+    if (options?.requireVerifiedRead) throw error
     const code = String(error?.code || '')
     if (!code.startsWith('P10') && !/setting|findMany|Can't reach database/i.test(String(error?.message || error))) throw error
   }

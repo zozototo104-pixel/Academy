@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
-import { cohortRefundBlockedUsers, eligibleAiSelfStudyAdmissions, eligibleWaitingAdmissions, readLegacyStudyChoiceAdmissions } from '@/lib/learning-waiting-registration'
+import { cohortRefundBlockedUsers, eligibleAiSelfStudyAdmissions, eligibleWaitingAdmissions, readLegacyStudyChoiceAdmissions, readPrePlanHumanAdmissions } from '@/lib/learning-waiting-registration'
 import { approvedTeachingMode } from '@/lib/learning-plan-policy'
 import { STUDENT_STUDY_MODES } from '@/lib/study-mode-choice'
 import { LEARNING_WAITING_REQUEST_SOURCE } from '@/lib/learning-waiting-request-types'
@@ -133,37 +133,7 @@ export async function GET() {
 
     // Also include explicit HUMAN_LECTURER admissions awaiting program preparation
     // (no LearningWaitingRegistration row yet because no plan/cohort exists yet).
-    const prePlanHumanApps = await db.admissionApplication.findMany({
-      where: {
-        userId: actor.id,
-        studyModeChoice: STUDENT_STUDY_MODES.HUMAN_LECTURER,
-        status: { in: ['AWAITING_FEE', 'UNDER_REVIEW', 'DOCUMENTS_NEED_REPLACEMENT', 'AWAITING_TUITION'] },
-        programId: { not: null },
-        learningWaitingRegistration: null,
-      },
-      select: {
-        id: true,
-        programId: true,
-        program: true,
-        status: true,
-        studyModeChoice: true,
-        programRef: {
-          select: {
-            titleAr: true,
-            active: true,
-            learningPlan: {
-              select: {
-                status: true,
-                teachingMode: true,
-                deferredEnrollmentEnabled: true,
-                supervisor: { select: { role: true, status: true } },
-              },
-            },
-          },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    })
+    const prePlanHumanApps = await readPrePlanHumanAdmissions(db, actor.id)
     const activePrePlan = prePlanHumanApps.filter(
       (a): a is typeof a & { programId: string } =>
         Boolean(a.programId && !waitingAdmissionIds.has(a.id) && !enrolledProgramIds.has(a.programId)),

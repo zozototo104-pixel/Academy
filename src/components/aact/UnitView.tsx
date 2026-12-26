@@ -1,4 +1,5 @@
 'use client'
+import {UnitPosition,type SavedWork} from "@/components/aact/StudySave"
 
 import { useAppStore, api } from '@/lib/store'
 import { getSharedAudio, playOnSharedAudio } from '@/lib/audioPlayer'
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react'
 
 interface UnitData {
+  bookmark?:SavedWork
   archiveMode?: 'GRADUATED' | 'EXPIRED' | null
   unit: {
     id: string
@@ -80,7 +82,7 @@ export function UnitView() {
     setLoading(true)
     setData(null)
     setLoadError(null)
-    api<UnitData>(`/api/unit?id=${activeUnitId}`)
+    api<UnitData>(`/api/unit?id=${activeUnitId}&bookmark=1`)
       .then(setData)
       .catch((e) => {
         setLoadError(e?.message || 'تعذر تحميل الوحدة')
@@ -219,10 +221,12 @@ export function UnitView() {
         </Card>
       )}
 
+      {data.bookmark && !data.archiveMode && unit.content.length>1 &&
+        <UnitPosition key={data.bookmark.scope} id={unit.id} bookmark={data.bookmark} count={unit.content.length}/>}
       {/* Content sections */}
       <div className="space-y-5">
         {unit.content.map((section, i) => (
-          <Card key={i} className="border-[#0f2b46]/10">
+          <Card id={"unit-part-"+i} key={i} className="border-[#0f2b46]/10">
             <CardContent className="p-5 sm:p-6">
               <h2 className="mb-3 flex items-center gap-2.5 text-base font-black text-[#0f2b46] sm:text-lg">
                 <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#0f2b46] text-xs font-black text-[#e0b83a]">

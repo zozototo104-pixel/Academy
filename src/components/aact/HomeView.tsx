@@ -2,6 +2,7 @@
 
 import { useAppStore } from '@/lib/store'
 import { SERVICE_OFFERINGS } from '@/lib/academyData'
+import { homeCatalogDestination, homeCatalogEntryAvailable } from '@/lib/home-catalog-links'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
@@ -156,6 +157,9 @@ export function HomeView() {
   const [programCount, setProgramCount] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [programsError, setProgramsError] = useState(false)
+  // Display may use the cached catalog, but detail links open only after
+  // the live summary response arrives in this mount.
+  const [catalogLive, setCatalogLive] = useState(false)
   const [retryPrograms, setRetryPrograms] = useState(0)
 
   useEffect(() => {
@@ -208,6 +212,7 @@ export function HomeView() {
   useEffect(() => {
     let alive = true
     setProgramsError(false)
+    setCatalogLive(false)
     setLoading(true)
     // Cached catalog rows can render immediately, but only the current
     // response may enable researcher intake.
@@ -277,6 +282,7 @@ export function HomeView() {
           const list = Array.isArray(d.programs) ? d.programs : []
           const version = d.catalogVersion || 'current'
           setPrograms(list)
+          setCatalogLive(true)
           if (list.length > 0) {
             setProgramCount(list.length)
             try {
@@ -424,6 +430,16 @@ export function HomeView() {
   }, [])
 
   const featured = programs.find((p) => p.slug === 'professional-consulting-skills')
+  const openCatalogEntry = (slug: string) => {
+    const destination = homeCatalogDestination(
+      slug,
+      programs.map((program) => program.slug),
+      catalogLive,
+      SERVICE_OFFERINGS.map((service) => service.slug),
+    )
+    if (destination.kind === 'detail') openProgramDetails(destination.slug)
+    else openPrograms(destination.filter)
+  }
 
   return (
     <div className="aact-fade-in">
@@ -454,17 +470,30 @@ export function HomeView() {
             <div ref={trackRef} className="aact-marquee-track py-2">
               {[0, 1].map((copy) => (
                 <div key={copy} className="flex shrink-0 items-center" aria-hidden={copy === 1}>
-                  {FEATURED_TICKER.map((f, i) => (
+                  {FEATURED_TICKER.map((f, i) => {
+                    // A slug entry whose record the live catalog does not
+                    // prove must not look like a working card landing on an
+                    // empty filtered list; same gate as the service cards.
+                    const entryAvailable = !f.slug || homeCatalogEntryAvailable(
+                      f.slug,
+                      programs.map((program) => program.slug),
+                      catalogLive,
+                    )
+                    return (
                     <button
                       key={`${copy}-${i}`}
-                      onClick={() => (f.slug ? openProgramDetails(f.slug) : openPrograms(f.filter || 'ALL'))}
-                      className="group mx-1 flex shrink-0 items-center gap-1.5 rounded-full border border-[#d2ad5a]/25 bg-white/5 px-3.5 py-1.5 text-[10px] font-bold whitespace-nowrap text-white transition hover:border-[#d2ad5a] hover:bg-[#bf1646]/20 sm:text-[11px]"
+                      disabled={!entryAvailable}
+                      onClick={() => (f.slug ? openCatalogEntry(f.slug) : openPrograms(f.filter || 'ALL'))}
+                      className="group mx-1 flex shrink-0 items-center gap-1.5 rounded-full border border-[#d2ad5a]/25 bg-white/5 px-3.5 py-1.5 text-[10px] font-bold whitespace-nowrap text-white transition hover:border-[#d2ad5a] hover:bg-[#bf1646]/20 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-[#d2ad5a]/25 disabled:hover:bg-white/5 sm:text-[11px]"
                     >
                       <f.icon className="h-3.5 w-3.5 shrink-0 text-[#d2ad5a] transition group-hover:scale-110" />
                       <span>{f.t}</span>
-                      {f.hint && <span className="hidden text-[9px] font-black text-[#d2ad5a] sm:inline">· {f.hint}</span>}
+                      {!entryAvailable
+                        ? <span className="hidden text-[9px] font-black text-[#d2ad5a] sm:inline">· غير متاحة حالياً</span>
+                        : f.hint && <span className="hidden text-[9px] font-black text-[#d2ad5a] sm:inline">· {f.hint}</span>}
                     </button>
-                  ))}
+                    )
+                  })}
                 </div>
               ))}
             </div>
@@ -612,6 +641,7 @@ export function HomeView() {
             // until the loaded researcher program proves researchIntakeOpen.
             const researchIntakeClosed = s.slug === 'academic-researcher-accreditation'
               && programs.find((p) => p.slug === s.slug)?.researchIntakeOpen !== true
+            const serviceAvailable = homeCatalogEntryAvailable(s.slug, programs.map((p) => p.slug), catalogLive)
             return (
               <Card key={s.slug} className="aact-card group overflow-hidden border-[#1d2947]/10 bg-white">
                 <div className="relative h-40 overflow-hidden bg-[#1d2947]">
@@ -632,8 +662,8 @@ export function HomeView() {
                       <p key={h} className="flex items-start gap-1.5 text-[10px] font-bold leading-relaxed text-slate-500"><CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" /> {h}</p>
                     ))}
                   </div>
-                  <Button variant="outline" disabled={researchIntakeClosed} className="mt-4 w-full border-[#0f2b46]/20 text-xs font-black text-[#0f2b46] hover:bg-[#0f2b46] hover:text-[#f5f0e1]" onClick={() => openProgramDetails(s.slug)}>
-                    {researchIntakeClosed ? 'التقديم مغلق حتى اعتماد الإدارة' : s.cta}
+                  <Button variant="outline" disabled={researchIntakeClosed || !serviceAvailable} className="mt-4 w-full border-[#0f2b46]/20 text-xs font-black text-[#0f2b46] hover:bg-[#0f2b46] hover:text-[#f5f0e1]" onClick={() => openCatalogEntry(s.slug)}>
+                    {researchIntakeClosed ? 'التقديم مغلق حتى اعتماد الإدارة' : serviceAvailable ? s.cta : 'الخدمة غير متاحة حالياً'}
                     <ChevronLeft className="mr-1 h-3.5 w-3.5" />
                   </Button>
                 </CardContent>

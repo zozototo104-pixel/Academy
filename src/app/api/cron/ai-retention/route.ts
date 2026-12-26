@@ -4,6 +4,7 @@ import { reconcileProofUploads } from '@/lib/payment-proof-write'
 import { NextRequest, NextResponse } from 'next/server'
 import { cleanupOldAiConversations } from '@/lib/ai-retention'
 import { cleanupExpiredAgentUploads } from '@/lib/agent-upload-token'
+import { pruneCampusExamReferences } from '@/lib/campus-exam-reference-store'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -27,6 +28,19 @@ export async function GET(req: NextRequest) {
     return { checked: 0, removed: 0, linked: 0, failed: 1 }
   })
   const proofUploads = await reconcileProofUploads(db, (key) => deleteStoredFile(key, true))
-  const ok = proofUploads.failed === 0 && agentUploads.failed === 0
-  return NextResponse.json({ ...result, ok, agentUploads, proofUploads }, { status: ok ? 200 : 503 })
+  let removedExamReferences = 0
+  let examReferenceCleanupFailed = false
+  try {
+    for (let batch = 0; batch < 4; batch++) {
+      const removed = await pruneCampusExamReferences(db)
+      removedExamReferences += removed
+      if (removed < 250) break
+    }
+  } catch {
+    examReferenceCleanupFailed = true
+    console.error('[campus-exam-reference] expired reference cleanup failed')
+  }
+  const ok = proofUploads.failed === 0 && agentUploads.failed === 0 && !examReferenceCleanupFailed
+  return NextResponse.json({ ...result, ok, agentUploads, proofUploads,
+    examReferences: { removed: removedExamReferences, failed: examReferenceCleanupFailed } }, { status: ok ? 200 : 503 })
 }

@@ -10,14 +10,22 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ ses
   try {
     const user = await requireUser()
     const { sessionId } = await params
-    const session = await db.lectureSession.findUnique({
+    const loadSession = () => db.lectureSession.findUnique({
       where: { id: sessionId },
       include: LECTURE_SESSION_INCLUDE,
     })
+    const session=await loadSession()
     if (!session) return NextResponse.json({ error: 'المحاضرة غير موجودة' }, { status: 404 })
     if (!(await canStudentAccessProgram(user.id, session.series.programId)) || !(await isCohortLectureMember(user.id, session.series))) {
       return NextResponse.json({ error: 'المحاضرة غير موجودة' }, { status: 404 })
     }
+    const fresh=await loadSession()
+    const current=await requireUser().catch(()=>null)
+    if(!fresh||!current||current.id!==user.id||current.role!==user.role||
+      JSON.stringify(fresh)!==JSON.stringify(session)||
+      !await canStudentAccessProgram(user.id,fresh.series.programId)||
+      !await isCohortLectureMember(user.id,fresh.series))
+      return NextResponse.json({error:'تغيّر تسجيلك أو موعد المحاضرة؛ أعد المحاولة',code:'LECTURE_SCOPE_CHANGED'},{status:503,headers:{'Cache-Control':'private, no-store'}})
     if (!canExportLectureCalendar(session.status)) {
       return NextResponse.json({ error: 'ملف التقويم غير متاح لهذا الموعد الملغى أو المؤجل' }, { status: 409, headers: { 'Cache-Control': 'private, no-store' } })
     }

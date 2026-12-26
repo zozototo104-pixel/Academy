@@ -1,3 +1,5 @@
+import { supervisorTargetFromParams } from '@/lib/supervisor-service-target'
+import { verifySupervisorServiceTarget } from '@/lib/campus-supervisor-service-target'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { applyScoreAdjustments, reviewAttemptDetail, type AttemptKind } from '@/lib/supervisor-grade-review'
@@ -15,22 +17,26 @@ function clean(value: unknown, max = 100) {
 export async function GET(req: NextRequest) {
   try {
     const actor = await requireSupervisor()
+    const selected = supervisorTargetFromParams(req.nextUrl.searchParams)
+    const target = selected.target
+    if(selected.requested && (!target || !await verifySupervisorServiceTarget(actor,target))) return NextResponse.json({error:'الطالب والبرنامج غير متاحين ضمن نطاق إشرافك الحالي'}, {status:403})
     const type = clean(req.nextUrl.searchParams.get('type'), 20).toUpperCase() as AttemptKind
     const id = clean(req.nextUrl.searchParams.get('id'), 100)
     if (id && (type === 'UNIT' || type === 'PROGRAM')) {
       const detail = await reviewAttemptDetail(type, id)
       if (!detail) return NextResponse.json({ error: 'المحاولة غير موجودة' }, { status: 404 })
+      if (target && (detail.student.id!==target.studentId || detail.exam.programId!==target.programId || !await verifySupervisorServiceTarget(actor,target))) return NextResponse.json({error:'المحاولة ليست في النطاق المختار'}, {status:403})
       if (!detail.exam.programId || !(await isAssignedStudent(actor, detail.student.id, detail.exam.programId))) {
         return NextResponse.json({ error: 'هذه المحاولة ليست ضمن الطالب والبرنامج المعيّنين عليك' }, { status: 403 })
       }
-      return NextResponse.json({ attempt: detail })
+      return NextResponse.json({ attempt: detail, actorId:actor.id })
     }
 
-    const studentIds = await supervisorStudentIds(actor)
+    const studentIds = target ? [target.studentId] : await supervisorStudentIds(actor)
     if (!studentIds.length) return NextResponse.json({ attempts: [] })
     // A supervisor can be assigned to a student in programme A but NOT B.
     // Limit the list at the database query, not just on opening a detail.
-    const assignedPairs = actor.role === 'ADMIN' ? [] : await db.admissionApplication.findMany({
+    const assignedPairs = target ? [{userId:target.studentId,programId:target.programId}] : actor.role === 'ADMIN' ? [] : await db.admissionApplication.findMany({
       where: { supervisorId: actor.id, userId: { not: null }, programId: { not: null } },
       select: { userId: true, programId: true },
     })
@@ -51,7 +57,7 @@ export async function GET(req: NextRequest) {
           id: true, status: true, score: true, passed: true, aiGraded: true, submittedAt: true,
           appealStatus: true, reviewedAt: true,
           user: { select: { id: true, name: true, email: true } },
-          exam: { select: { id: true, title: true, unit: { select: { title: true, program: { select: { titleAr: true } } } } } },
+          exam: { select: { id: true, title: true, unit: { select: { title: true,programId:true, program: { select: { titleAr: true } } } } } },
         },
       }),
       dbAny.programExamAttempt.findMany({
@@ -62,13 +68,13 @@ export async function GET(req: NextRequest) {
           id: true, status: true, score: true, finalScore: true, passed: true, submittedAt: true,
           appealStatus: true, reviewedAt: true,
           user: { select: { id: true, name: true, email: true } },
-          exam: { select: { id: true, title: true, program: { select: { titleAr: true } } } },
+          exam: { select: { id: true, title: true,programId:true, program: { select: { titleAr: true } } } },
         },
       }),
     ])
     const attempts = [
-      ...unitAttempts.map((a: any) => ({ type: 'UNIT', id: a.id, status: a.status, score: a.score, finalScore: null, passed: a.passed, aiGraded: a.aiGraded, appealStatus: a.appealStatus ?? 'NONE', reviewedAt: a.reviewedAt, submittedAt: a.submittedAt, student: a.user, exam: { id: a.exam.id, title: a.exam.title, programTitle: a.exam.unit.program.titleAr, unitTitle: a.exam.unit.title } })),
-      ...programAttempts.map((a: any) => ({ type: 'PROGRAM', id: a.id, status: a.status, score: a.score, finalScore: a.finalScore, passed: a.passed, aiGraded: true, appealStatus: a.appealStatus ?? 'NONE', reviewedAt: a.reviewedAt, submittedAt: a.submittedAt, student: a.user, exam: { id: a.exam.id, title: a.exam.title, programTitle: a.exam.program.titleAr, unitTitle: null } })),
+      ...unitAttempts.map((a: any) => ({ type: 'UNIT', id: a.id, status: a.status, score: a.score, finalScore: null, passed: a.passed, aiGraded: a.aiGraded, appealStatus: a.appealStatus ?? 'NONE', reviewedAt: a.reviewedAt, submittedAt: a.submittedAt, student: a.user, exam: { id: a.exam.id, title: a.exam.title, programId: a.exam.unit.programId, programTitle: a.exam.unit.program.titleAr, unitTitle: a.exam.unit.title } })),
+      ...programAttempts.map((a: any) => ({ type: 'PROGRAM', id: a.id, status: a.status, score: a.score, finalScore: a.finalScore, passed: a.passed, aiGraded: true, appealStatus: a.appealStatus ?? 'NONE', reviewedAt: a.reviewedAt, submittedAt: a.submittedAt, student: a.user, exam: { id: a.exam.id, title: a.exam.title, programId: a.exam.programId, programTitle: a.exam.program.titleAr, unitTitle: null } })),
     ].sort((a, b) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime())
     // Same official approval-state semantics used by the admin review queue.
     // Only load rows already scoped to this supervisor and their programmes.
@@ -87,6 +93,7 @@ export async function GET(req: NextRequest) {
         : !approvedScore.has(key) ? 'NONE'
         : approvedScore.get(key) === a.score ? 'APPROVED' : 'STALE'
     }
+    if(target && !await verifySupervisorServiceTarget(actor,target)) return NextResponse.json({error:'تغيّر نطاق الإشراف'}, {status:403})
     return NextResponse.json({ attempts })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'هذه الصفحة مخصصة للمشرفين والإدارة' }, { status: 403 })

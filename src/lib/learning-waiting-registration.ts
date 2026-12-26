@@ -18,12 +18,61 @@ export function waitingFinanceReady(payments: FinancialRow[], price: number, app
 }
 
 import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims } from './learning-cohort-refund-claims'
-import { isHumanLecturerAdmission, legacyStudyChoiceWhere, shouldHoldUnchosenAdmissionForHumanPolicy } from './study-mode-choice'
+import { isHumanLecturerAdmission, legacyStudyChoiceWhere, shouldHoldUnchosenAdmissionForHumanPolicy, STUDENT_STUDY_MODES } from './study-mode-choice'
 import { WAITING_HUMAN_ENROLLMENT_STATUS } from './enrollment-status'
 import { isLockNotAvailable } from './human-waiting-recovery'
 export { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims }
 
 type Reservation = { admissionId: string; userId: string; programId: string }
+
+const PRE_PLAN_HUMAN_STATUSES = ['AWAITING_FEE', 'UNDER_REVIEW', 'DOCUMENTS_NEED_REPLACEMENT', 'AWAITING_TUITION']
+
+export function isPrePlanHumanWaitingStatus(status: string) {
+  return PRE_PLAN_HUMAN_STATUSES.includes(status)
+}
+
+/** Projection equivalent to the pre-plan listing predicate, for a row
+ * already read through the current verified owner's official admission scope. */
+export function isPrePlanHumanWaitingAdmission(app:{programId:string|null;studyModeChoice:string|null;status:string;learningWaitingRegistration:unknown}) {
+  return !!app.programId&&app.studyModeChoice===STUDENT_STUDY_MODES.HUMAN_LECTURER&&isPrePlanHumanWaitingStatus(app.status)&&app.learningWaitingRegistration===null
+}
+
+// The official student list and the Campus desk read the same owner-scoped
+// applications; no waiting row is required while the human route is prepared.
+export function readPrePlanHumanAdmissions(tx: Prisma.TransactionClient, userId: string) {
+  return tx.admissionApplication.findMany({
+    where: {
+      userId,
+      studyModeChoice: STUDENT_STUDY_MODES.HUMAN_LECTURER,
+      status: { in: PRE_PLAN_HUMAN_STATUSES },
+      programId: { not: null },
+      learningWaitingRegistration: null,
+    },
+    select: {
+      id: true,
+      programId: true,
+      program: true,
+      status: true,
+      studyModeChoice: true,
+      programRef: {
+        select: {
+          titleAr: true,
+          active: true,
+          learningPlan: {
+            select: {
+              status: true,
+              teachingMode: true,
+              deferredEnrollmentEnabled: true,
+              supervisor: { select: { role: true, status: true } },
+            },
+          },
+        },
+      },
+    },
+    orderBy: { createdAt: 'desc' },
+  })
+}
+
 
 // Shared by the student's list and the locked write. Preserve all accounting
 // rows; eligibility is read-only and rejects already activation-ready credit.

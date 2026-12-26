@@ -18,6 +18,18 @@ on:
       - 'src/components/aact/AdminLectures.tsx'
       - 'src/components/aact/StudentLectures.tsx'
       - 'tests/lectures/**'
+      - 'tests/campus/director-disposable-db.pg.test.ts'
+      - 'tests/campus/exam-reference-store.pg.test.ts'
+      - 'tests/campus/record-scope-disposable-db.pg.test.ts'
+      - 'src/app/api/campus/**'
+      - 'src/app/campus/**'
+      - 'src/lib/campus-*.ts'
+      - 'src/components/campus/**'
+      - 'tests/campus/**'
+      - 'tests/e2e/campus-dialogue-stage7-actions.spec.ts'
+      - 'src/lib/campus-exam-reference-store.ts'
+      - 'src/lib/campus-exam-conversation.ts'
+      - 'tests/exams/program-exam-appeal-transaction.pg.test.ts'
       - 'tests/e2e/student-external-zoom.spec.ts'
       - 'tests/backup/upgrade-recovery-compatibility.pg.test.ts'
       - 'prisma/schema.prisma'
@@ -60,6 +72,72 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bunx prisma generate
       - run: bunx prisma migrate deploy
+      - name: Prove director booking, text and recommendation on disposable PostgreSQL
+        env:
+          AACT_DIRECTOR_PG_PROOF: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --isolate tests/campus/director-disposable-db.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/campus-director-pg.txt"
+          count=$(awk '$2 == "pass" {print $1}' "$RUNNER_TEMP/campus-director-pg.txt" | tail -1)
+          test "${count:-0}" -ge 7
+          if grep -Eq '^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/campus-director-pg.txt"; then echo "Unexpected skipped tests" >&2; exit 1; fi
+      - name: Prove private exam conversation references on disposable PostgreSQL
+        env:
+          AACT_EXAM_REFERENCE_PG_PROOF: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --isolate tests/campus/exam-reference-store.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/campus-exam-reference-pg.txt"
+          count=$(awk '$2 == "pass" {print $1}' "$RUNNER_TEMP/campus-exam-reference-pg.txt" | tail -1)
+          test "${count:-0}" -ge 2
+          if grep -Eq '^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/campus-exam-reference-pg.txt"; then echo "Unexpected skipped tests" >&2; exit 1; fi
+      - name: Prove campus record scope on disposable PostgreSQL
+        env:
+          AACT_CAMPUS_RECORD_SCOPE_PG_PROOF: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --isolate tests/campus/record-scope-disposable-db.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/campus-record-scope-pg.txt"
+          count=$(awk '$2 == "pass" {print $1}' "$RUNNER_TEMP/campus-record-scope-pg.txt" | tail -1)
+          test "${count:-0}" -ge 1
+          if grep -Eq '^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/campus-record-scope-pg.txt"; then echo "Unexpected skipped tests" >&2; exit 1; fi
+      - name: Verify supervisor service target and personal calendar scope on disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --isolate tests/campus/supervisor-service-target.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/campus-supervisor-pg.txt"
+          count=$(awk '$2 == "pass" {print $1}' "$RUNNER_TEMP/campus-supervisor-pg.txt" | tail -1)
+          test "${count:-0}" -ge 1
+          if grep -Eq '^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/campus-supervisor-pg.txt"; then echo "Unexpected skipped tests" >&2; exit 1; fi
+          CAMPUS_MEETINGS_TEST_DB="$FLEXIBLE_LEARNING_TEST_DB" bun test --isolate tests/campus/unique-personal-meetings.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/campus-meetings-pg.txt"
+          count=$(awk '$2 == "pass" {print $1}' "$RUNNER_TEMP/campus-meetings-pg.txt" | tail -1)
+          test "${count:-0}" -ge 1
+          if grep -Eq '^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/campus-meetings-pg.txt"; then echo "Unexpected skipped tests" >&2; exit 1; fi
+      - name: Verify concurrent graduation invitations on a separate disposable PostgreSQL database
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$FLEXIBLE_LEARNING_TEST_DB" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE campus_graduation_qa'
+          export DATABASE_URL="${FLEXIBLE_LEARNING_TEST_DB%/*}/campus_graduation_qa"
+          export DIRECT_URL="$DATABASE_URL" CAMPUS_GRAD_INVITE_LOCAL_DB="$DATABASE_URL"
+          bunx prisma migrate deploy
+          bun test --isolate tests/campus/graduation-invites.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/campus-graduation-pg.txt"
+          count=$(awk '$2 == "pass" {print $1}' "$RUNNER_TEMP/campus-graduation-pg.txt" | tail -1)
+          test "${count:-0}" -ge 1
+          if grep -Eq '^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/campus-graduation-pg.txt"; then echo "Unexpected skipped tests" >&2; exit 1; fi
+      - name: Prove campus dialogue official persistence on disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          AACT_CAMPUS_DIALOGUE_PG_PROOF=1 bun test --isolate tests/campus/dialogue-official-persistence.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/campus-dialogue-pg.txt"
+          count=$(awk '$2 == "pass" {print $1}' "$RUNNER_TEMP/campus-dialogue-pg.txt" | tail -1)
+          test "${count:-0}" -ge 6
+          if grep -Eq '^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/campus-dialogue-pg.txt"; then echo "Unexpected skipped tests" >&2; exit 1; fi
+      - name: Prove semester appeal notification rollback on disposable PostgreSQL
+        env:
+          AACT_SEMESTER_APPEAL_PG_PROOF: '1'
+        run: bun test --isolate tests/exams/program-exam-appeal-transaction.pg.test.ts
       - run: bun test --isolate tests/learning/
       - run: bun test --isolate tests/payments/payment-settlement.test.ts
       - name: Guard enrollment-specific semester tuition eligibility

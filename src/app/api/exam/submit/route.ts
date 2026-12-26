@@ -1,3 +1,5 @@
+import { examDraftId } from '@/lib/exam-draft-scope'
+import { countedExamAttempts } from '@/lib/exam-attempt-count'
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
@@ -12,7 +14,6 @@ import { EXAM_ATTEMPT_POLICY_SINCE, getExamMaxAttempts, shouldRevealCorrectAnswe
 
 const UNIT_EXAM_DURATION_MIN = Math.max(1, Number(process.env.AACT_UNIT_EXAM_DURATION_MIN || 60))
 const UNIT_EXAM_SUBMIT_GRACE_MS = 2 * 60 * 1000
-const COMPLETED_UNIT_ATTEMPT_STATUSES = ['GRADED', 'EXPIRED', 'NEEDS_REVIEW']
 const HIDDEN_CORRECT_ANSWER_FEEDBACK = 'إجابة غير صحيحة — راجع هذا المفهوم في الوحدة'
 
 interface SubmitAnswer {
@@ -118,7 +119,7 @@ export async function POST(req: NextRequest) {
     if (Buffer.byteLength(payload, 'utf8') > maxPayloadBytes) {
       return NextResponse.json({ error: 'حجم طلب الاختبار كبير جدًا' }, { status: 413 })
     }
-    let parsedPayload: { examId?: string; answers?: SubmitAnswer[] }
+    let parsedPayload: { examId?: string; attemptId?: string; answers?: SubmitAnswer[] }
     try {
       parsedPayload = JSON.parse(payload)
     } catch {
@@ -163,7 +164,7 @@ export async function POST(req: NextRequest) {
 
     const maxAttempts = await getExamMaxAttempts('UNIT')
     const completedAttemptsBeforeSubmit = typeof db.examAttempt.count === 'function'
-      ? await db.examAttempt.count({ where: { userId: user.id, examId, status: { in: COMPLETED_UNIT_ATTEMPT_STATUSES }, createdAt: { gte: EXAM_ATTEMPT_POLICY_SINCE } } })
+      ? await db.examAttempt.count({ where: { ...countedExamAttempts(user.id, EXAM_ATTEMPT_POLICY_SINCE), examId } })
       : 0
 
     const allowedQuestionIds = new Set(exam.questions.map((q) => q.id))
@@ -187,7 +188,22 @@ export async function POST(req: NextRequest) {
       orderBy: { createdAt: 'desc' },
       select: { id: true, createdAt: true },
     })
+    if (activeAttempt && parsedPayload.attemptId !== undefined && parsedPayload.attemptId !== activeAttempt.id) {
+      return NextResponse.json({ error: 'تغيّرت المحاولة. أعد فتح الامتحان.', code: 'ATTEMPT_CHANGED' }, { status: 409 })
+    }
     if (!activeAttempt) {
+      if (typeof parsedPayload.attemptId === 'string' && parsedPayload.attemptId && typeof db.examAttempt.findFirst === 'function') {
+        const prior = await db.examAttempt.findFirst({
+          where: { id: parsedPayload.attemptId, userId: user.id, examId },
+          select: { id: true, status: true },
+        })
+        if (prior && ['SUBMITTED', 'GRADED', 'NEEDS_REVIEW'].includes(prior.status)) {
+          return NextResponse.json({ error: 'تم تسليم هذه المحاولة وحفظ نتيجتها بالفعل.', code: 'ATTEMPT_SUBMITTED' }, { status: 409 })
+        }
+        if (prior && prior.status === 'EXPIRED') {
+          return NextResponse.json({ error: 'انتهت مدة هذه المحاولة.', code: 'UNIT_EXAM_EXPIRED' }, { status: 409 })
+        }
+      }
       if (completedAttemptsBeforeSubmit >= maxAttempts) {
         return NextResponse.json({ error: 'استنفدت عدد محاولات هذا الاختبار', code: 'MAX_ATTEMPTS_REACHED', maxAttempts, attemptsUsed: completedAttemptsBeforeSubmit }, { status: 403 })
       }
@@ -205,7 +221,7 @@ export async function POST(req: NextRequest) {
           where: { id: activeAttempt.id, userId: user.id, examId, status: 'STARTED' },
           data: { status: 'EXPIRED', submittedAt: new Date(), feedback: JSON.stringify({ summary: 'انتهت مدة اختبار الوحدة قبل التسليم.' }) },
         })
-        await tx.examDraft.deleteMany({ where: { userId: user.id, examId, examType: 'UNIT' } })
+        await tx.examDraft.deleteMany({ where: { id: examDraftId('UNIT', exam.unit.programId, activeAttempt.id), userId: user.id, examId, examType: 'UNIT' } })
       })
       return NextResponse.json({ error: 'انتهت مدة الاختبار ولا يمكن قبول التسليم بعد الهامش المسموح.', code: 'UNIT_EXAM_EXPIRED' }, { status: 409 })
     }
@@ -247,7 +263,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'تسجيلك غير مفعل بعد — لم تبدأ الدراسة بعد', code: 'ENROLLMENT_NOT_ACTIVE' }, { status: 403 })
     }
     if (claim.count !== 1) {
-      return NextResponse.json({ error: 'تم تسليم المحاولة أو يجري تصحيحها بالفعل' }, { status: 409 })
+      return NextResponse.json({ error: 'تم تسليم المحاولة أو يجري تصحيحها بالفعل', code: 'ATTEMPT_ALREADY_CLAIMED' }, { status: 409 })
     }
     claimedUnitAttemptId = activeAttempt.id
     // Each subsequently graded answer updates its existing preserved snapshot.
@@ -427,7 +443,7 @@ export async function POST(req: NextRequest) {
         for (const prepared of persistedAnswers) {
           await persistPreparedAnswer(tx, created.id, prepared, prePersistedEssayQuestionIds.has(prepared.questionId))
         }
-        await tx.examDraft.deleteMany({ where: { userId: user.id, examId, examType: 'UNIT' } })
+        await tx.examDraft.deleteMany({ where: { id: examDraftId('UNIT', exam.unit.programId, activeAttempt.id), userId: user.id, examId, examType: 'UNIT' } })
         return created
       })
       claimedUnitAttemptId = null
@@ -467,7 +483,7 @@ export async function POST(req: NextRequest) {
         },
       })
 
-      await tx.examDraft.deleteMany({ where: { userId: user.id, examId, examType: 'UNIT' } })
+      await tx.examDraft.deleteMany({ where: { id: examDraftId('UNIT', exam.unit.programId, activeAttempt.id), userId: user.id, examId, examType: 'UNIT' } })
       return created
     })
     claimedUnitAttemptId = null

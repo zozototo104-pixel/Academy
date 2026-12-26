@@ -1,8 +1,11 @@
 "use client";
+import "./campus-windows.css";
+import { CampusSchedule } from "./CampusSchedule";
+import { studentSchedule } from "../../lib/campus-schedule";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  CAMPUS_ROOMS, floorOf, halls, stops, liftLandings, type Stop,
+  CAMPUS_ROOMS, floorOf, halls, stops, liftLandings, directorDoorArrival, type Stop,
   directory,
   faculty,
   roomLabel,
@@ -10,7 +13,10 @@ import {
   type CampusStaff,
 } from "./campus-data";
 import { CampusMap, Navigator } from "./CampusMap";
+import { nearbyCampusHall } from "./campus-hall-navigation";
 import {Review,track,useHub} from "./CampusHub";
+import {readLectureSeat,forgetLectureSeat,returningLecture} from "./lecture-return";
+import { retryReadOnReconnect } from "./lecture-return-retry";
 import {LectureDoor} from "./CampusBoard";
 import Office from './Office'
 import {modes,type Snapshot} from '../../lib/campus-office'
@@ -21,29 +27,68 @@ import CampusAcademic from "./CampusAcademic";
 import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
 import { CampusAmbience } from "./CampusAmbience";
 import { CampusLibrary, type Shelf } from "./CampusLibrary";
-import { CampusService, ServiceFallback, type Service } from "./CampusService";
+import { InRoomAction, CampusService, ServiceFallback, type Service } from "./CampusService";
+import { alternateHall, campusDoor, campusProgramLabel, guidedHallProgram, paymentReview } from '../../lib/campus-door';
 import { CampusDesk, useVisitData } from "./CampusDesk";
 import { deskFor, visits } from "./campus-services";
 import { CAMPUS_VISITOR_MODEL } from "./campus-avatars";
 import { campusDeskFromHash, campusDeskLink } from "./campus-desk-links";
 import type { CampusSceneApi } from "./campus-scene";
+import { HallTodayTasks, TodayTasksBadge } from "./TodayTasksBadge";
+import { useCampusToday } from "./use-campus-today";
+import { fetchTodaySnapshot, recheckTodayArrival } from "./campus-today-response";
+import { taskKey, type CampusTodayTask } from "./campus-today-tasks";
+import { walkCampusTask } from "./campus-guided-walk";
+import { createContextRecovery } from "./campus-context-recovery";
 
 type Status = "loading" | "ready" | "simple" | "error";
 
-export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/admin" | "/dashboard" } = {}) {
+type VisitProps = { directorEnabled?:boolean; exitHref?: "/" | "/admin" | "/dashboard" };
+
+export default function CampusPreview(props: VisitProps = {}) {
+  const surface = useRef<HTMLDivElement>(null);
+  const resetDeskLink = useCallback(() => {
+    if (campusDeskFromHash(window.location.hash)) {
+      window.history.replaceState(window.history.state, "", "#directory");
+    }
+  }, []);
+  const visit = useVisitData(surface, resetDeskLink);
+  const { checkingService, dialogueGeneration, data } = visit;
+  useLayoutEffect(() => {
+    if (!checkingService && !document.hidden && surface.current) {
+      surface.current.inert = false;
+      surface.current.style.display = "";
+    }
+  }, [surface, checkingService, dialogueGeneration, data]);
+  // The entire scene, frames, queued actions and child-local drafts share one owner.
+  return <>
+    {checkingService && <p role="status" dir="rtl">جارٍ التحقق من الحساب…</p>}
+    <div ref={surface} inert={checkingService} style={{ display: checkingService ? "none" : undefined }}>
+      <CampusVisit key={dialogueGeneration} {...props} visit={visit} />
+    </div>
+  </>;
+}
+
+function CampusVisit({ exitHref = "/", directorEnabled=false, visit: account }: VisitProps & {visit: ReturnType<typeof useVisitData>}) {
   const [library, setLibrary] = useState<Shelf | null>(null);
   const studyStop = halls.find(h=>h.id==="study-hall")!;
+  const directorStop = stops.find(s=>s.id==="director-office")!;
   const [inLibrary, setInLibrary] = useState(false);
+  const [directorZone, setDirectorZone] = useState<"outside" | "door" | "inside">("outside");
+  const [directorPanelOpen, setDirectorPanelOpen] = useState(false);
+  const [directorWalkBusy, setDirectorWalkBusy] = useState(false);
+  const [directorWalkNotice, setDirectorWalkNotice] = useState("");
+  const directorWalkControl = useRef<AbortController | null>(null);
+  const [directorCheck, setDirectorCheck] = useState<{
+    status: "idle" | "loading" | "ready" | "error";
+    eligible?: boolean;
+    hasBooking?: boolean;
+    bookingStage?: string;
+  }>({ status: "idle" });
   const [service, showService] = useState<Service | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const apiRef = useRef<CampusSceneApi | null>(null);
   const liftDialog = useRef<HTMLDialogElement>(null);
-  const openLift = useCallback(()=>{
-    const panel=liftDialog.current;
-    if (!panel || panel.open) return;
-    apiRef.current?.setPaused(true);
-    panel.showModal();
-  },[]);
   const [wing,setWing] = useState(false);
   const [hall,setHall] = useState<string|null>(null);
   const [initialSession,enterSession]=useState("");
@@ -63,11 +108,12 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
   const [progress, setProgress] = useState(0);
   const [sceneAttempt, setSceneAttempt] = useState(0);
   const [chooseDirectory, setChooseDirectory] = useState(false);
-  const switchingToDirectory = useRef(false);
+  const releaseForDirectory = useRef<(() => void) | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [shareLink, setShareLink] = useState("");
   const lastDeskHash = useRef<string | null>(null);
   const [degraded, setDegraded] = useState<string[]>([]);
+  const [contextRecovering, setContextRecovering] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const missingVisitor = degraded.includes(`${CAMPUS_VISITOR_MODEL}.glb`);
   const missingReception = degraded.includes("campus-receptionist.glb");
@@ -84,16 +130,43 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
   const transfer = useRef<{ desk: string; question: string } | null>(null);
   const [forwarded, setForwarded] = useState("");
   const [topicId, setTopicId] = useState<string | null>(null);
+  const [shortcutQuestion, setShortcutQuestion] = useState<string | null>(null);
+  const consumeShortcut = useCallback(() => setShortcutQuestion(null), []);
   const [up, setUp] = useState(false);
   const [stairs, setStairs] = useState(false);
-  const [destination, setDestination] = useState<Stop | null>(null);
+  const [destination, setDestination] = useState<(Stop & { guidedProgram?: string }) | null>(null);
   const [programId, selectProgram] = useState("");
-  const clearTransfer = useCallback(() => {
-    transfer.current = null;
-    chooseInterest(""); remember(""); selectProgram("");
-    setForwarded("");
+  const [todayNotice, setTodayNotice] = useState("");
+  const [todayManual, setTodayManual] = useState<{accountId:string; task:CampusTodayTask; destination:string} | null>(null);
+  const [todayBusy, setTodayBusy] = useState(false);
+  const todayControl = useRef<AbortController | null>(null);
+  const cancelTodayWalk = useCallback(() => {
+    todayControl.current?.abort();
+    todayControl.current = null;
+    setTodayManual(null);
+    setTodayBusy(false);
+    setTodayNotice("");
   }, []);
-  const { data, retry } = useVisitData(clearTransfer);
+  const openLift = useCallback(()=>{
+    const panel=liftDialog.current;
+    if (!panel || panel.open) return;
+    // A manual lift request supersedes an automatic ride, not a walking guide.
+    if(todayControl.current){
+      cancelTodayWalk();
+      setDestination(null);
+      apiRef.current?.guide(null);
+    }
+    apiRef.current?.setPaused(true);
+    panel.showModal();
+  },[cancelTodayWalk]);
+  const { data, retry, retryAfterService, checkingService, dialogueGeneration } = account;
+  const directorEntry = directorEnabled && data?.role==="SUPERVISOR" && data.supervisorDirectorAccess
+    ? ["administration","reception"].includes(talkingTo?.id??"") && "مراجعة رفض مقترح أكاديمي أو متابعة قرار"
+    : directorEnabled && data?.role==="STUDENT" && ["administration","reception","exams-appeals","finance-scholarships"].includes(talkingTo?.id??"") && "مراجعة رفض موثّق أو متابعة قرار";
+  const todayViewer = data?.role==="STUDENT" ? "student" :
+    data?.role==="ADMIN" ? "admin" : data?.role==="SUPERVISOR" ? "supervisor" : "guest";
+  const {read:todayRead,refresh:refreshToday} = useCampusToday(todayViewer!=="guest" && status!=="loading",data);
+  useEffect(() => () => todayControl.current?.abort(), []);
   useCampusVisit(status==="ready"||status==="simple"?
     (library||inLibrary?"library":activity||hall||(status==="simple"?"directory":wing?"second":up?"first":"ground")):"",data===null);
   const hub=useHub(data);
@@ -134,19 +207,53 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     }
     apiRef.current?.setOfficeLabels?.(labels)
   },[staffAt,status])
+  const greetingProgram = program ?? (data?.programs.length===1 ? data.programs[0] : undefined);
+  const greeting = data?.staffSummary ?? (data?.role==="UNVERIFIED" ? "أكّد بريد الحساب لعرض معلوماتك الشخصية." :
+    greetingProgram ? "«"+greetingProgram.title+"» · "+(
+      greetingProgram.state==="GRADUATED" ? "تخرّجت من هذا البرنامج. يمكنك متابعة الشهادة والحفل." :
+      greetingProgram.state==="EXPIRED" ? "انتهت مدة الدراسة. يمكنك الاستفسار عن التجديد." :
+      greetingProgram.state==="waiting" ? "بانتظار إطلاق دفعتك." :
+      greetingProgram.state==="unpaid" ? paymentReview(data?.cards??[],greetingProgram.id) ?? "بانتظار استكمال السداد." :
+      greetingProgram.applicantOnly ? "يمكنك متابعة حالة الطلب هنا." :
+      greetingProgram.supervisor && talkingTo?.id==="advisor" ? "مشرفك "+greetingProgram.supervisor :
+      talkingTo?.specialty ?? "") :
+    data && data.programs.length>1 ? "اختر برنامجًا لعرض سجله في هذا المكتب." : talkingTo?.greeting);
   const applicant = !!program && "applicantOnly" in program && !!program.applicantOnly;
   const [night, setNight] = useState(false);
   const [overview, setOverview] = useState(false);
   const [showMap, setShowMap] = useState(false);
-  const openMap = () => {
+  const mapOpenerRef = useRef<HTMLElement | null>(null);
+  const openMap = (event?: { currentTarget: HTMLElement }) => {
+    if (todayControl.current || todayManual) {
+      cancelTodayWalk();
+      apiRef.current?.guide(null);
+      setDestination(null);
+    }
+    const active = event?.currentTarget ?? document.activeElement;
+    mapOpenerRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
     fromDesk(!!talkingTo);
     if (!talkingTo) apiRef.current?.setPaused(true);
     setShowMap(true);
   };
+  useEffect(() => {
+    if (!(showMap || talkingTo || service || library || activity) || (!todayControl.current && !todayManual)) return;
+    cancelTodayWalk();
+    setDestination(null);
+    apiRef.current?.guide(null);
+  },[showMap,talkingTo,service,library,activity,todayManual,cancelTodayWalk]);
   const closeMap = () => {
+    const opener = mapOpenerRef.current;
+    mapOpenerRef.current = null;
     setShowMap(false);
     if (!talkingTo) apiRef.current?.setPaused(false);
-    if (!mapFromDesk) mapButtonRef.current?.focus({preventScroll:true});
+    // Wait for the modal to unmount before focusing an element it made inert.
+    requestAnimationFrame(() => {
+      if (opener?.isConnected && opener.getClientRects().length) {
+        opener.focus({ preventScroll: true });
+      } else if (!mapFromDesk) {
+        (simpleView ? fallbackTitleRef.current : mapButtonRef.current)?.focus({ preventScroll: true });
+      }
+    });
   };
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const joystickId = useRef<number | null>(null);
@@ -166,17 +273,39 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     const useFallback = () => {
       if (cancelled) return;
       cancelled = true;
+      recovery.dispose();
       canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
+      setContextRecovering(false);
       setShowMap(false);
       setStatus("error");
       releaseScene();
     };
+    // A transient context loss (phone GPU pressure, e.g. opening the map
+    // over the still-rendering scene) restores itself; the scene already
+    // handles restore. Only fall back to light mode if it never returns.
+    const recovery = createContextRecovery({
+      onRecovered: () => { if (!cancelled) setContextRecovering(false); },
+      onExpired: useFallback,
+    });
     const onContextLost = (event: Event) => {
       event.preventDefault();
-      // Give the renderer its own context-loss callback before releasing it.
-      queueMicrotask(useFallback);
+      if (cancelled) return;
+      setContextRecovering(true);
+      recovery.lost();
     };
+    const onContextRestored = () => { recovery.restored(); };
+    const stopForDirectory = () => {
+      cancelled = true;
+      recovery.dispose();
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
+      setContextRecovering(false);
+      releaseScene(false);
+    };
+    releaseForDirectory.current = stopForDirectory;
     canvas.addEventListener("webglcontextlost", onContextLost);
+    canvas.addEventListener("webglcontextrestored", onContextRestored);
     // three.js is fetched here and nowhere else, so /campus is the only
     // route that ever pays for the 3D bundle.
     (async () => {
@@ -201,6 +330,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
       api = createCampusScene(canvas, {
         onLift:openLift, onFloor: setUp, onHall:setHall, onWing:setWing,
         onLibrary: setInLibrary,
+        onDirectorZone: setDirectorZone,
         onStairs: setStairs,
         onNear: setNearId,
         onRoom: setRoom,
@@ -215,8 +345,11 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     })().catch(useFallback);
     return () => {
       cancelled = true;
+      recovery.dispose();
       canvas.removeEventListener("webglcontextlost", onContextLost);
-      releaseScene(!switchingToDirectory.current);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
+      if (releaseForDirectory.current === stopForDirectory) releaseForDirectory.current = null;
+      releaseScene();
     };
   }, [chooseDirectory, sceneAttempt, openLift]);
 
@@ -225,7 +358,8 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
   }, [simpleView, talkingTo]);
 
   function enterDirectory() {
-    switchingToDirectory.current = true;
+    // Stop pending scene work in the click handler, not the later effect cleanup.
+    releaseForDirectory.current?.();
     window.history.replaceState(window.history.state, "", "#directory");
     lastDeskHash.current = "#directory";
     joystickId.current = null;
@@ -240,7 +374,6 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
       window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
       lastDeskHash.current = null;
     }
-    switchingToDirectory.current = false;
     setChooseDirectory(false);
     joystickId.current = null;
     setKnob({ x: 0, y: 0 });
@@ -283,6 +416,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     setCollapsed(false);
     setShareLink("");
     setTopicId(null);
+    setShortcutQuestion(null);
     setShowMap(false);
     apiRef.current?.setPaused(true, person.id);
   }, [syncDirectory]);
@@ -293,6 +427,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     restoreFocusRef.current = true;
     setTalkingTo(null);
     setTopicId(null);
+    setShortcutQuestion(null);
     apiRef.current?.setPaused(false);
   }, [syncDirectory]);
 
@@ -350,12 +485,16 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     apiRef.current?.setJoystick(0, 0);
   };
 
-  const visit = (id: string) => {
+  const visit = (id: string, askShortcut = false) => {
     const person = id === "reception" ? directory[0] : id === "appeal" ? directory.find(p => p.id === "faculty-exams") : deskFor(id);
     if (!person) return;
     if (status === "ready") apiRef.current?.visit(person.id);
     openDialogue(person);
     setTopicId(id === "reception" ? null : id);
+    if (askShortcut) {
+      const question = person.topics.find(item => item.id === id)?.question ?? visits.find(item => item.id === id)?.label;
+      if (question) setShortcutQuestion(question);
+    }
   };
 
   const move = (id: string, walk: boolean, question?: string, exact=false) => {
@@ -387,32 +526,281 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     }
     setLibrary(shelf);
   };
-  const openStop = (stop:Stop,walk=false,explore=false) => {
+  const [doorProgram, pickDoorProgram] = useState("");
+  const hidden = halls.filter(h=>!data || (data.programs.length ? data.programs : [undefined])
+    .every(p=>campusDoor(h.id,data,p).access==="hidden")).map(h=>h.id);
+  const chosen = doorProgram ? data?.programs.find(p=>p.id===doorProgram)
+    : data?.programs.length===1 ? data.programs[0] : undefined;
+  const door = activity && data && (chosen || !data.programs.length) ? campusDoor(activity,data,chosen) : null;
+  const alternate = activity && data && chosen && door?.access==="door" ? alternateHall(activity,data,chosen) : undefined;
+  const receptionData = data && program ? {...data, programs:[program], cards:data.cards.filter(c=>!c.programId||c.programId===program.id||c.label==="فتح طلب الالتحاق")} : data;
+  const hallData = data && chosen ? {...data, programs:[chosen], cards:data.cards.filter(c=>!c.programId||c.programId===chosen.id)} : data;
+  const cancelDirectorWalk = useCallback(() => {
+    directorWalkControl.current?.abort();
+    directorWalkControl.current = null;
+    setDirectorWalkBusy(false);
+    setDirectorWalkNotice("");
+    apiRef.current?.guide(null);
+  }, []);
+  useEffect(() => () => directorWalkControl.current?.abort(), []);
+  // Read-only server status probe when inspecting Dr. Mohammad's office.
+  // Never mutates bookings, never records attendance, never exposes case details in the 3D HUD.
+  const directorVisible = directorPanelOpen || directorZone !== "outside";
+  useEffect(() => {
+    if (!directorVisible || !directorEnabled || !data || (data.role !== "STUDENT" && data.role !== "SUPERVISOR")) {
+      return;
+    }
+    const controller = new AbortController();
+    void (async () => {
+      await Promise.resolve();
+      if (controller.signal.aborted) return;
+      setDirectorCheck({ status: "loading" });
+      try {
+        const res = await fetch("/api/campus/director/bookings", {
+          cache: "no-store",
+          credentials: "same-origin",
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (!res.ok) {
+          setDirectorCheck({ status: "ready", eligible: false, hasBooking: false });
+          return;
+        }
+        const payload = await res.json() as { cases?: unknown[]; booking?: { stage?: string } | null };
+        if (controller.signal.aborted) return;
+        const eligible = Array.isArray(payload.cases) && payload.cases.length > 0;
+        const hasBooking = Boolean(payload.booking);
+        setDirectorCheck({ status: "ready", eligible, hasBooking, bookingStage: payload.booking?.stage });
+      } catch {
+        if (!controller.signal.aborted) setDirectorCheck({ status: "error" });
+      }
+    })();
+    return () => controller.abort();
+  }, [directorVisible, directorEnabled, data]);
+  const walkToDirectorOffice = useCallback((stop: Stop = directorStop) => {
+    cancelTodayWalk();
+    cancelDirectorWalk();
+    if (talkingTo) closeDialogue();
+    setShowMap(false);
+    setOverview(false);
+    setDirectorPanelOpen(false);
+    const api = apiRef.current;
+    if (!api || status !== "ready") {
+      setDirectorPanelOpen(true);
+      return;
+    }
+    api.setOverview(false);
+    api.setPaused(false);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setDirectorWalkNotice("تقليل الحركة مفعّل. اتبع دليل الطريق أو اضغط «الانتقال إلى باب المكتب».");
+      setDestination(stop);
+      api.guide("director-office");
+      canvasRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    setDestination(null);
+    setDirectorWalkBusy(true);
+    setDirectorWalkNotice("جارٍ المشي نحو مكتب الدكتور محمد…");
+    const controller = new AbortController();
+    directorWalkControl.current = controller;
+    void walkCampusTask({
+      location: () => api.location(),
+      guide: (id) => api.guide(id),
+      followGuidePoint: (point, heading) => api.followGuidePoint(point, heading),
+      rideLift: async (floor, signal) => {
+        const from = api.location().floor;
+        if (!(await api.guideMeetingLift(signal, from, floor)) || signal.aborted || apiRef.current !== api) return false;
+        if (floor === 2) api.wing();
+        else api.lift(floor === 1);
+        return api.location().floor === floor;
+      },
+    }, "director-office", {
+      signal: controller.signal,
+      onStage: (stage) => {
+        if (stage === "lift") setDirectorWalkNotice("في المصعد إلى الطابق الأول…");
+        else if (stage === "arrival") setDirectorWalkNotice("وصلت إلى مكتب الدكتور محمد.");
+        else setDirectorWalkNotice("جارٍ المشي نحو باب مكتب الدكتور محمد…");
+      },
+    }).then((result) => {
+      if (directorWalkControl.current !== controller) return;
+      directorWalkControl.current = null;
+      setDirectorWalkBusy(false);
+      if (result === "cancelled") {
+        setDirectorWalkNotice("أُلغي الوصول التلقائي وبقيت في مكانك.");
+      } else if (result === "arrived") {
+        setDirectorWalkNotice("");
+        setDirectorPanelOpen(true);
+        // Face the interior desk plaque and representative figure.
+        api.followGuidePoint(api.location(), Math.PI);
+      } else {
+        setDirectorWalkNotice("تعذّر إكمال المشي التلقائي. اتبع دليل الطريق أو افتح لوحة المكتب.");
+        setDestination(stop);
+        api.guide("director-office");
+      }
+    });
+  }, [cancelTodayWalk, cancelDirectorWalk, closeDialogue, directorStop, status, talkingTo]);
+  const exitDirectorToDoor = useCallback(() => {
+    cancelTodayWalk();
+    cancelDirectorWalk();
+    const api = apiRef.current;
+    if (!api || status !== "ready") return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      api.directorOffice("door");
+      setDirectorPanelOpen(true);
+      return;
+    }
+    const start = api.location();
+    const points = [
+      { x: start.x, z: start.z },
+      { x: directorDoorArrival.x, z: 6.0 },
+      { x: directorDoorArrival.x, z: directorDoorArrival.z },
+    ];
+    const controller = new AbortController();
+    directorWalkControl.current = controller;
+    setDirectorWalkBusy(true);
+    setDirectorWalkNotice("جارٍ الخروج إلى الممر…");
+    let frame = 0;
+    let last: number | undefined;
+    let at = 0;
+    let distance = 0;
+    const finish = (cancelled: boolean) => {
+      cancelAnimationFrame(frame);
+      controller.signal.removeEventListener("abort", onAbort);
+      if (directorWalkControl.current !== controller) return;
+      directorWalkControl.current = null;
+      setDirectorWalkBusy(false);
+      if (cancelled) {
+        setDirectorWalkNotice("أُلغي الخروج وبقيت في مكانك.");
+      } else {
+        setDirectorWalkNotice("");
+        api.followGuidePoint(directorDoorArrival, Math.PI);
+        setDirectorPanelOpen(true);
+      }
+    };
+    const onAbort = () => finish(true);
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+    const step = (now: number) => {
+      if (controller.signal.aborted) return;
+      const dt = last === undefined ? 0 : Math.min(80, Math.max(0, now - last));
+      last = now;
+      distance += dt * 3.9 / 1000;
+      while (at < points.length - 1) {
+        const a = points[at]!, b = points[at + 1]!;
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        const heading = Math.atan2(b.x - a.x, a.z - b.z);
+        if (distance < len) {
+          const r = distance / len;
+          api.followGuidePoint({ x: a.x + (b.x - a.x) * r, z: a.z + (b.z - a.z) * r }, heading);
+          frame = requestAnimationFrame(step);
+          return;
+        }
+        api.followGuidePoint(b, heading);
+        distance -= len;
+        at++;
+      }
+      finish(false);
+    };
+    frame = requestAnimationFrame(step);
+  }, [cancelTodayWalk, cancelDirectorWalk, status]);
+  const openStop = (stop:Stop,walk=false,explore=false,selectedId?:string) => {
+    if(hidden.includes(stop.id)) return;
+    pickDoorProgram("");
     if ("room" in stop) return move(stop.id,walk,undefined,true);
     if (talkingTo) closeDialogue();
     setShowMap(false);setOverview(false);apiRef.current?.setOverview(false);
     if (walk && status==="ready") {
       apiRef.current?.setPaused(false);
       apiRef.current?.guide(stop.id);
-      setDestination(stop);
+      setDestination({...stop, guidedProgram:selectedId});
       canvasRef.current?.focus({preventScroll:true});
       return;
     }
     setDestination(null);
     apiRef.current?.guide(null);
     apiRef.current?.setPaused(true);
+    if (!selectedId && destination?.id===stop.id && destination.guidedProgram) {
+      account.verifyArrival(fresh => {
+        const target = guidedHallProgram(fresh, destination, stop.id);
+        if (!target) {
+          setTodayNotice("تغيّرت إتاحة القاعة لهذا البرنامج. اختر وجهتك من جديد.");
+          apiRef.current?.setPaused(false);
+          return;
+        }
+        pickDoorProgram(target.id);
+        selectProgram(target.id);
+        apiRef.current?.wing(stop.id);
+        setActivity(stop.id);
+      });
+      return;
+    }
+    if (stop.id === "director-office") {
+      if (status === "ready") {
+        walkToDirectorOffice(stop);
+      } else {
+        setDirectorPanelOpen(true);
+      }
+      return;
+    }
     if(stop.id==="library") {
       if(!inLibrary) apiRef.current?.library();
       setLibrary("research");
     } else {
+      if(!data || data.programs.length>1 || campusDoor(stop.id,data,data.programs[0]).access!=="enter"){
+        setActivity(stop.id);
+        return;
+      }
       if(hall!==stop.id) apiRef.current?.wing(stop.id);
-      if(explore && status==="ready"){
+      if(explore && status==="ready" && stop.id!=="study-hall"){
         apiRef.current?.setPaused(false);
         canvasRef.current?.focus({preventScroll:true});
       }else setActivity(stop.id);
     }
   };
-  const leaveHall = () => {enterSession("");setActivity(null);apiRef.current?.setPaused(false);};
+  const [returnNotice,reportReturn]=useState("");
+  useEffect(()=>{
+    if(!data||status==="loading"||service||library||showMap||talkingTo||destination||
+       (activity&&activity!=="lecture-hall")||initialSession||campusDeskFromHash(location.hash))return;
+    const marker=readLectureSeat();
+    if(!marker)return;
+    if(data.role!=="STUDENT"){forgetLectureSeat(marker.key);return;}
+    const controller=new AbortController();
+    const stopRetry=retryReadOnReconnect(async()=>{
+      if(controller.signal.aborted||readLectureSeat()?.key!==marker.key)return true;
+      try{
+        const response=await fetch("/api/campus/board",{cache:"no-store",signal:controller.signal});
+        if(!response.ok && ![401,403].includes(response.status))throw Error();
+        const sessions=response.ok?(await response.json()).sessions:[];
+        if(controller.signal.aborted||readLectureSeat()?.key!==marker.key)return true;
+        const session=returningLecture(marker.key,sessions,data);
+        if(!session){forgetLectureSeat(marker.key);reportReturn("لم يعد اللقاء السابق مفتوحًا لهذا الحساب. راجع جدول المحاضرات.");return true;}
+        reportReturn("");
+        pickDoorProgram(session.programId);
+        enterSession(session.id);
+        setActivity("lecture-hall");
+        apiRef.current?.wing("lecture-hall");
+        apiRef.current?.setPaused(true);
+        return true;
+      }catch{
+        if(controller.signal.aborted||readLectureSeat()?.key!==marker.key)return true;
+        reportReturn("تعذّر استرجاع اللقاء. إذا عاد الاتصال بنحاول مرة ثانية، أو افتح قاعة المحاضرات.");
+        return false;
+      }
+    },controller.signal);
+    return ()=>{controller.abort();stopRetry();};
+  },[data,status,service,library,showMap,talkingTo,destination,activity,initialSession]);
+  const restoreVisitFocus = () => {
+    requestAnimationFrame(()=>{
+      if(document.querySelector("dialog[open]"))return;
+      (simpleView ? fallbackTitleRef.current : canvasRef.current)?.focus({preventScroll:true});
+    });
+  };
+  const stopTodayGuide = () => {
+    cancelTodayWalk();
+    apiRef.current?.guide(null);
+    setDestination(null);
+    restoreVisitFocus();
+  };
+  const leaveHall = () => {restoreVisitFocus();if(activity==="lecture-hall")forgetLectureSeat();enterSession("");setActivity(null);apiRef.current?.setPaused(false);};
   const goFloor = (floor:number) => {
     setOverview(false);
     if(floor===2) apiRef.current?.wing();
@@ -420,26 +808,248 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
     canvasRef.current?.focus({preventScroll:true});
   };
   const floorIndex=wing?2:up?1:0;
+  const finishTodayArrival = async (
+    selected: NonNullable<typeof todayManual>, controller: AbortController,
+  ) => {
+    const next = await fetchTodaySnapshot(controller.signal);
+    if (controller.signal.aborted || todayControl.current!==controller) return;
+    const task = recheckTodayArrival(selected,next);
+    todayControl.current=null;
+    setTodayBusy(false);
+    setTodayManual(null);
+    setDestination(null);
+    apiRef.current?.guide(null);
+    if (!task) {
+      setTodayNotice(next ? "تغيّرت المهمة أو انتهى موعدها. اختَرها مجددًا من «عليك اليوم»." : "تعذّر التحقق من المهمة عند الوصول.");
+      refreshToday();
+      return;
+    }
+    if (todayViewer==="admin" || todayViewer==="supervisor") {
+      // Staff navigation stays within its existing dashboard role, never a student action.
+      setTodayNotice("");
+      if (task.kind==="appeal" && selected.destination==="exams-appeals") {
+        const desk=directory.find(item=>item.id===selected.destination);
+        if (desk) openDialogue(desk);
+      } else if (task.kind==="lecture" && selected.destination==="lecture-hall") {
+        showService(todayViewer==="admin" ? {href:"/admin?tab=lectures",label:"إدارة المحاضرات"} :
+          {href:"/supervisor?section=lectures",label:"محاضراتك"});
+        apiRef.current?.setPaused(true);
+      } else if (todayViewer==="supervisor" && task.kind==="meeting" && task.scope==="program" &&
+                 selected.destination==="meetings" && /^[a-f0-9]{64}$/.test(task.resourceId)) {
+        // The existing staff office re-authorizes this exact line on its next poll.
+        // Opening its details does not approve, join or start a call.
+        window.dispatchEvent(new CustomEvent("campus-office",{detail:{line:task.resourceId}}));
+      }
+      return;
+    }
+    if(task.kind==="meeting" && task.scope==="general" && selected.destination==="lecturer" && /^[a-zA-Z0-9_-]+$/.test(task.resourceId)){
+      setTodayNotice("");
+      showService({href:"/campus/meeting/claimed/"+task.resourceId,label:"مراجعة دعوة اللقاء"});
+      return;
+    }
+    const exactProgram = data?.programs.find(item=>item.id===task.programId);
+    if (!exactProgram || !data) {
+      setTodayNotice("تعذّر تحديد برنامج المهمة. حدّث حسابك وحاول مجددًا.");
+      return;
+    }
+    const person = directory.find(item=>item.id===selected.destination);
+    const room = halls.find(item=>item.id===selected.destination);
+    if (room && campusDoor(room.id,data,exactProgram).access==="hidden") {
+      setTodayNotice("تغيّرت صلاحية المهمة. راجع الاستقبال لتحديث بيانات حسابك.");
+      refreshToday();
+      return;
+    }
+    setTodayNotice("");
+    selectProgram(exactProgram.id);
+    pickDoorProgram(exactProgram.id);
+    enterSession(""); // A visit never joins a lecture or starts an exam, even after the allowed time.
+    if (person) openDialogue(person);
+    else if (room) {
+      setActivity(room.id);
+      apiRef.current?.setPaused(true);
+      if(campusDoor(room.id,data,exactProgram).access!=="enter") return;
+    }
+    if (task.kind==="assignment" && selected.destination==="study-hall" && /^[a-zA-Z0-9_-]+$/.test(task.resourceId))
+      showService({href:"/campus/work/"+encodeURIComponent(exactProgram.id)+"/assignments?item="+encodeURIComponent(task.resourceId),label:task.title});
+    if (task.kind==="reading" && selected.destination==="study-hall" && /^[a-zA-Z0-9_-]+$/.test(task.resourceId))
+      showService({href:"/unit/"+encodeURIComponent(task.resourceId),label:"قراءة الوحدة"});
+    if (task.kind==="payment" && selected.destination==="finance-scholarships")
+      showService({href:"/dashboard?tab=payments&invoice="+encodeURIComponent(task.resourceId),label:"مراجعة الفاتورة"});
+    if (task.kind==="exam" && selected.destination==="faculty-exams")
+      showService({href:"/dashboard/program/"+encodeURIComponent(exactProgram.id)+"?section=exams",label:"امتحانات البرنامج"});
+  };
+  const chooseTodayWalk = (task:CampusTodayTask, target:string, automatic:boolean) => {
+    if (todayRead.status!=="ready" || todayControl.current || !todayRead.snapshot.tasks.some(item=>taskKey(item)===taskKey(task))) return;
+    const stop = stops.find(item=>item.id===target);
+    if (!stop || hidden.includes(target)) {setTodayNotice("وجهة المهمة غير متاحة الآن.");return;}
+    const selected={accountId:todayRead.snapshot.accountId,task,destination:target};
+    const api=apiRef.current;
+    if (simpleView) {
+      const controller = new AbortController();
+      todayControl.current=controller;
+      setTodayBusy(true);
+      setTodayNotice("جارٍ التحقّق من المهمة…");
+      void finishTodayArrival(selected,controller);
+      return;
+    }
+    if (!api || status!=="ready") {
+      // Directory mode is an explicit non-3D alternative; never pretend the visitor walked.
+      setTodayNotice("المشي غير متاح في وضع الدليل. استخدم «افتح من الدليل».");
+      setTodayManual(selected);
+      return;
+    }
+    const guide=()=>{
+      setTodayManual(selected);
+      setDestination(stop);
+      api.guide(target);
+      canvasRef.current?.focus({preventScroll:true});
+    };
+    api.setOverview(false);
+    setOverview(false);
+    api.setPaused(false);
+    if (!automatic) { setTodayNotice(""); guide(); return; }
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setTodayNotice("تقليل الحركة مفعّل. اتبع دليل الطريق بنفسك.");guide();return;
+    }
+    setTodayManual(null);
+    setDestination(null);
+    setTodayNotice("الشخصية تمشي إلى وجهتك…");
+    setTodayBusy(true);
+    const controller=new AbortController();
+    todayControl.current=controller;
+    void walkCampusTask({
+      location:()=>api.location(),
+      guide:id=>api.guide(id),
+      followGuidePoint:(point,heading)=>api.followGuidePoint(point,heading),
+      rideLift:async (floor,signal)=>{
+        const from=api.location().floor;
+        if (!(await api.guideMeetingLift(signal,from,floor)) || signal.aborted || apiRef.current!==api) return false;
+        if (floor===2) api.wing();
+        else api.lift(floor===1);
+        return api.location().floor===floor;
+      },
+    },target,{signal:controller.signal,onStage:stage=>{
+      if (stage==="lift") setTodayNotice("الشخصية تركب المصعد…");
+      else if (stage==="arrival") setTodayNotice("وصلت. جارٍ التحقق من المهمة…");
+      else setTodayNotice("الشخصية تمشي إلى وجهتك…");
+    }}).then(result=>{
+      if (controller.signal.aborted || todayControl.current!==controller) return;
+      if (result==="arrived" && apiRef.current===api) void finishTodayArrival(selected,controller);
+      else {
+        todayControl.current=null;
+        setTodayBusy(false);
+        setTodayNotice("تعذّر المشي التلقائي. اتبع دليل الطريق بنفسك.");
+        if (apiRef.current===api) guide();
+      }
+    });
+  };
+  const verifyManualToday = () => {
+    if (!todayManual || todayControl.current) return;
+    if (status==="ready") {
+      const here=apiRef.current?.location();
+      if (!here || here.floor!==floorOf(todayManual.destination) ||
+          (nearId!==todayManual.destination && hall!==todayManual.destination)) return;
+    }
+    const controller=new AbortController();
+    todayControl.current=controller;
+    setTodayBusy(true);
+    void finishTodayArrival(todayManual,controller);
+  };
+  const officeLinkTools = talkingTo && (
+    <div className="mb-2">
+      <button type="button" className="rounded-full bg-white/10 px-3 py-1.5 text-xs" onClick={() => {
+        const link = campusDeskLink(talkingTo.id);
+        if (link) setShareLink(new URL(link, window.location.origin).href);
+      }}>رابط المكتب</button>
+    {shareLink && <input aria-label="رابط المكتب للمشاركة" dir="ltr" readOnly value={shareLink}
+      onFocus={event => event.currentTarget.select()}
+      className="mb-2 w-full min-w-0 rounded-xl bg-white/10 p-2 text-sm" />}
+    </div>
+  );
+  const dialogueShortcuts = talkingTo && <>
+  {talkingTo.id === "reception" && !data?.staffSummary && (
+    <div className="mb-3">
+      <div className="grid gap-2">
+        {visits.map(v => (
+          <div className="flex gap-1.5" key={v.id}>
+            <button type="button" onClick={() => visit(v.id, true)} className="flex-1 rounded-xl border border-teal-300/25 bg-teal-900 px-2 py-2 text-sm font-bold hover:bg-teal-700">{v.label}</button>
+            {status === "ready" && <button type="button" onClick={() => move(deskFor(v.id)?.id ?? "reception",true)} className="rounded-xl bg-white/10 px-3 text-xs text-amber-100">دلّني مشيًا</button>}
+          </div>
+        ))}
+      </div>
+    </div>
+  )}
+  <div className="flex flex-wrap gap-2">
+    {talkingTo.id !== "reception" && (
+      <button type="button" onClick={() => visit("reception")} className="rounded-full px-3 py-2 text-sm text-amber-200">خدمة أخرى من الاستقبال</button>
+    )}
+    {talkingTo.id === "admissions-officer" && <button type="button" onClick={() => visit("pay")} className="rounded-full bg-teal-800 px-3 py-2 text-sm">انتقل إلى مسؤولة الدفع</button>}
+    {talkingTo.id === "academic-supervisor" && <button type="button" onClick={() => visit("contact")} className="rounded-full bg-teal-800 px-3 py-2 text-sm">اصعد إلى مكتب المشرف</button>}
+  </div>
+  </>;
+  const showVisitNav = status === "ready" && !talkingTo && !showMap;
   const interestCard=data?.cards.find(c=>c.label==="فتح طلب الالتحاق" && c.programId===interest);
-  const arrived=!!destination && (nearId===destination.id || hall===destination.id || (inLibrary && destination.id==="library"));
-  const hallLabel=halls.find(h=>h.id===hall)?.role;
+  const arrived=!!destination && (nearId===destination.id || hall===destination.id || (inLibrary && destination.id==="library") || (directorZone!=="outside" && destination.id==="director-office"));
+  const nearbyHall = nearbyCampusHall(hall, halls, hidden);
+  const hallLabel = nearbyHall?.role;
+
+  const localTasks = (destination:string,selectedId?:string) => todayRead.status==="ready" &&
+    <HallTodayTasks tasks={todayRead.snapshot.tasks} destination={destination} programId={selectedId}
+      staff={todayViewer==="admin" || todayViewer==="supervisor"}/>;
+  const todayBadge = !activity && !service && !library && !talkingTo && !showMap && !todayBusy && !todayManual &&
+    <TodayTasksBadge viewer={todayViewer} directoryMode={simpleView}
+          state={todayRead.status==="ready" ? {status:"ready",tasks:todayRead.snapshot.tasks} : {status:todayRead.status}}
+          onRetry={refreshToday} onWalkSelf={(task,target)=>chooseTodayWalk(task,target,false)}
+          onWalkAuto={(task,target)=>chooseTodayWalk(task,target,true)}/>;
 
   return (
-    <main dir="rtl" className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
-      {data?.name&&<div className="absolute left-3 top-[24%] z-40 text-xs">
-        <Office key={data.name} view="campus" campus program={program?.id} desk={talkingTo?.id} map={showMap} onSnapshot={updateLive} hide={simpleView||!!talkingTo||!!activity||!!library||showMap||status==='loading'}/>
+    <main dir="rtl" data-campus-live={status==="ready" ? "" : undefined} className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
+      {!activity && !service && !talkingTo && !showMap && (todayNotice || todayManual || todayBusy) &&
+        <aside className="absolute bottom-28 left-3 z-[65] max-w-[min(85vw,22rem)] space-y-2 rounded-xl bg-slate-950 p-3 text-sm">
+          {!!todayNotice && <p role="status">{todayNotice}</p>}
+          {!todayBusy && todayManual && (simpleView || arrived) &&
+            <button type="button" className="mx-1 min-h-11 rounded bg-teal-800 px-3" onClick={verifyManualToday}>
+              {simpleView?"افتح من الدليل":"تحقّق وافتح المهمة"}
+            </button>}
+          <button type="button" className="min-h-11 px-3 underline" onClick={stopTodayGuide}>{todayManual||todayBusy?"إلغاء دليل المهمة":"إغلاق"}</button>
+        </aside>}
+      {returnNotice&&!activity&&!service&&!talkingTo&&<div role="status" className="absolute inset-x-3 top-3 z-[95] rounded-xl bg-slate-950 p-3 text-white">
+        {returnNotice}
+        <button className="mx-2 min-h-11 rounded-lg bg-teal-700 px-3" onClick={()=>{reportReturn("");retry();openStop(halls.find(h=>h.id==="lecture-hall")!);}}>قاعة المحاضرات</button>
+        <button className="min-h-11 px-3" onClick={()=>{forgetLectureSeat();reportReturn("");}}>إغلاق</button>
       </div>}
       <div className={talkingTo || showMap || status === "loading" ? "hidden" : "absolute bottom-16 right-3 z-50 flex flex-col items-end gap-2"}>
         <CampusAmbience quiet={!!talkingTo || !!service || !!library || !!activity || status === "loading"} />
         {status === "ready" && <button type="button" className="rounded-full bg-[#e7ce9d] px-3 py-2 text-xs font-black text-[#132443]" onClick={() => openLibrary("research")}>{inLibrary ? "تصفّح الرفوف" : "المكتبة العامة"}</button>}
-        {status === "ready" && <button type="button" className="rounded-full bg-teal-800 px-3 py-2 text-xs font-black text-white" onClick={() => openStop(studyStop)}>قاعة المذاكرة</button>}
+        {!hidden.includes("study-hall") && status === "ready" && <button type="button" className="rounded-full bg-teal-800 px-3 py-2 text-xs font-black text-white" onClick={() => openStop(studyStop)}>قاعة المذاكرة</button>}
       </div>
-      {activity==="study-hall" ? <StudyRoom close={leaveHall}/> : activity && <Hall initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={data} openService={service=>{leaveHall();setService(service);}} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} />}
+       {activity && door?.access!=="enter" ?
+        <section role="dialog" aria-modal="true" aria-label="دخول القاعة" className="absolute inset-0 z-[100] grid place-items-center bg-black/70 p-5">
+          <div className="max-h-[85dvh] w-full max-w-md space-y-4 overflow-auto rounded-2xl bg-white p-6 text-slate-900">
+            <button className="p-3" onClick={leaveHall}>عودة للمقر ×</button>
+            {door?.access==="door" ? <><p>{door.message}</p>
+              {(activity==="lecture-hall" || activity==="meetings") && data &&
+                <CampusSchedule rows={studentSchedule(data,chosen)} office={activity==="lecture-hall" && chosen?.humanSupervisor ? ()=>{
+                  pickDoorProgram(chosen.id);selectProgram(chosen.id);enterSession("");apiRef.current?.wing("meetings");setActivity("meetings");
+                }:undefined}/>}
+              {alternate && chosen ? <button type="button" className="min-h-11 w-full rounded-xl bg-teal-800 p-3 text-white" onClick={()=>{
+                pickDoorProgram(chosen.id);
+                selectProgram(chosen.id);
+                enterSession("");
+                apiRef.current?.wing(alternate.id);
+                setActivity(alternate.id);
+              }}>{alternate.label}</button> : activity==="research-centre" ? <button className="p-3" onClick={()=>{leaveHall();openLibrary("research")}}>تصفّح الأبحاث المنشورة</button> :
+              <InRoomAction className="block rounded-xl bg-teal-800 p-3 text-center text-white" href={door.href} label={door.label}/>}</> :
+              !data ? <button onClick={retry}>تحديث بيانات الحساب</button> :
+              <><p>اختر البرنامج لدخول القاعة</p>{data.programs.filter(p=>campusDoor(activity,data,p).access!=="hidden").map(p=>
+                <button key={p.id} className="block w-full rounded-xl bg-teal-800 p-3 text-white" onClick={()=>{pickDoorProgram(p.id);selectProgram(p.id)}}>{campusProgramLabel(p)}</button>)}</>}
+          </div>
+        </section> : activity==="study-hall" ? <StudyRoom today={localTasks(activity,chosen?.id)} close={()=>{leaveHall();retry()}} programId={chosen?.study ? chosen.id : undefined} onActivitySaved={()=>{refreshToday();retryAfterService();}}/> : activity && <Hall today={localTasks(activity,chosen?.id)} office={live} initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={hallData} openService={setService} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} onActivitySaved={()=>{refreshToday();retryAfterService();}} />}
       {library && <CampusLibrary start={library} close={() => {
         setLibrary(null);
         if (!talkingTo) apiRef.current?.setPaused(false);
       }} />}
-      {service && <CampusService service={service} close={() => { setService(null); retry(); }} />}
+      {service && <CampusService service={service} close={() => { setService(null); if(talkingTo) retryAfterService(); else retry(); if(!talkingTo && !activity && !library){apiRef.current?.setPaused(false);restoreVisitFocus();} }} />}
       {/* Site announcements belong to the platform shell, not to a
           full-screen 3D room: hidden here, in campus code only. The root
           layout itself is untouched — see docs/campus-preview.md. */}
@@ -488,7 +1098,7 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
         <div className="pointer-events-auto rounded-2xl border border-white/15 bg-[#0d1628]/90 px-2.5 py-1.5 sm:px-4 sm:py-2.5 shadow-xl">
           <h1 className="whitespace-nowrap text-[12px] font-black leading-tight sm:text-xl">مقر الأكاديمية الافتراضي</h1>
           <p className="text-[10px] leading-4 text-sky-200/90 sm:text-xs">
-            {wing ? hallLabel || "الثاني · الأنشطة" : up ? inLibrary ? "الأول · المكتبة العامة" : "الأول · الشؤون الأكاديمية" : roomLabel(room)} · معاينة تجريبية
+            {wing ? hallLabel || "الثاني · الأنشطة" : up ? directorZone !== "outside" ? "الأول · مكتب الدكتور محمد" : inLibrary ? "الأول · المكتبة العامة" : "الأول · الشؤون الأكاديمية" : roomLabel(room)} · معاينة تجريبية
           </p>
           <details className="mt-1 max-w-[11rem] text-[11px] leading-5 text-sky-100">
             <summary className="cursor-pointer">كيف أتجوّل؟</summary>
@@ -522,6 +1132,11 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
         </div>
       </header>
 
+      {contextRecovering && status === "ready" && (
+        <div role="status" className="absolute inset-x-2 top-20 z-40 mx-auto w-fit max-w-[95%] rounded-xl bg-[#0d1628]/95 px-3 py-2 text-xs font-bold text-sky-100 sm:top-24">
+          توقّف العرض ثلاثي الأبعاد لحظيًا، جارٍ استرداده…
+        </div>
+      )}
       {degraded.length > 0 && status === "ready" && !showMap && !talkingTo && (
         <div role="alert" className="absolute inset-x-2 top-20 z-30 mx-auto flex w-fit max-w-[95%] items-center gap-2 rounded-xl bg-[#2a1f08]/95 px-2 py-1 text-xs text-amber-100 sm:top-24">
           <span>
@@ -543,26 +1158,167 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
         </div>
       )}
 
-      {status === "ready" && !talkingTo && !showMap && (
-        <nav aria-label="دليل الزيارة" className={`absolute inset-x-0 z-20 flex justify-center gap-2 text-xs font-bold ${degraded.length ? "top-36" : "top-[104px] sm:top-24"}`}>
-          {stairs && <div className="absolute top-12 flex max-w-full gap-2">
+      <div className={`pointer-events-none absolute inset-x-0 z-20 flex flex-col items-center gap-2 px-2 ${degraded.length ? "top-36" : "top-[104px] sm:top-24"}`}>
+      <nav aria-label={showVisitNav ? "دليل الزيارة" : undefined}
+        className="flex w-full flex-wrap items-center justify-center gap-1.5 text-xs font-bold [&_button]:pointer-events-auto sm:gap-2">
+        {showVisitNav && <>
+          {stairs && <div className="order-last flex w-full justify-center gap-2">
             {stairs && <button type="button" onClick={() => {setOverview(false); apiRef.current?.stairs(!up);}} className="rounded-xl bg-teal-800 p-3">{up ? "انزل الدرج" : "اصعد الدرج"}</button>}
           </div>}
           {!stairs && !destination && up && !wing && room === "lobby" && (
-            <div className="absolute top-12 flex gap-2">
+            <div className="order-last flex w-full justify-center gap-2">
               <button type="button" onClick={() => visit("contact")} className="rounded-xl bg-teal-900 px-4 py-2">المشرف</button>
               <button type="button" onClick={() => visit("lecture")} className="rounded-xl bg-teal-900 px-4 py-2">المحاضِرة</button>
             </div>
           )}
-          <button type="button" className="rounded-full bg-[#eed29a] px-4 py-2.5 text-[#132443] shadow-lg" onClick={() => visit("reception")}>ماذا تحتاج اليوم؟</button>
-          <button type="button" aria-haspopup="dialog" className="rounded-full border border-amber-200/50 bg-[#102442] px-4 py-2.5 shadow-lg" onClick={openLift}>المصعد ↕</button>
-        </nav>
+          <button type="button" className="rounded-full bg-[#eed29a] px-2.5 py-2.5 sm:px-4 text-[#132443] shadow-lg" onClick={() => visit("reception")}>ماذا تحتاج اليوم؟</button>
+          <button type="button" aria-haspopup="dialog" className="rounded-full border border-amber-200/50 bg-[#102442] px-2.5 py-2.5 sm:px-4 shadow-lg" onClick={openLift}>المصعد ↕</button>
+        </>}
+        {data?.name && data.role !== "UNVERIFIED" && <div className="pointer-events-auto text-xs">
+          <Office key={data.name} view="campus" campus program={program?.id} desk={talkingTo?.id} map={showMap} onSnapshot={updateLive}
+            hide={!showVisitNav || !!activity || !!library || !!service}/>
+        </div>}
+      </nav>
+        {showVisitNav && todayBadge}
+      </div>
+      {showMap && <CampusMap hidden={hidden} counts={live?.counts} api={apiRef} close={closeMap} choose={openStop} onAutoWalk={walkToDirectorOffice} current={destination} canWalk={status==="ready"}/>}
+      {(directorWalkBusy || directorWalkNotice) && !showMap && !talkingTo && (
+        <aside aria-label="حالة الوصول إلى مكتب الدكتور محمد" role="status"
+          className="absolute bottom-28 left-3 z-[68] max-w-[min(88vw,24rem)] space-y-2 rounded-xl border border-amber-200/40 bg-[#0d1628]/95 p-3 text-sm shadow-2xl">
+          <p className="font-bold text-amber-100">{directorWalkNotice || "جارٍ الوصول…"}</p>
+          <div className="flex flex-wrap gap-2">
+            {directorWalkBusy && (
+              <button type="button" onClick={cancelDirectorWalk}
+                className="min-h-10 rounded-lg bg-red-900/80 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-800">
+                إلغاء الوصول
+              </button>
+            )}
+            {!directorWalkBusy && status === "ready" && (
+              <button type="button" onClick={() => { apiRef.current?.directorOffice("door"); setDirectorWalkNotice(""); setDirectorPanelOpen(true); }}
+                className="min-h-10 rounded-lg bg-teal-800 px-3 py-1.5 text-xs font-bold text-white">
+                عرض مدخل المكتب
+              </button>
+            )}
+            <button type="button" onClick={cancelDirectorWalk}
+              className="min-h-10 rounded-lg bg-white/10 px-3 py-1.5 text-xs text-white/90">
+              إغلاق
+            </button>
+          </div>
+        </aside>
       )}
-      {showMap && <CampusMap counts={live?.counts} api={apiRef} close={closeMap} choose={openStop} current={destination} canWalk={status==="ready"}/>}
+      {directorVisible && !showMap && !talkingTo && !activity && !library && !service && (
+        <aside aria-label="مكتب الدكتور محمد — مدير الأكاديمية"
+          className="absolute inset-x-3 bottom-4 z-[66] mx-auto max-h-[68dvh] max-w-md overflow-y-auto rounded-2xl border border-[#c9a45c]/70 bg-[#0d1628] p-4 text-sm text-white shadow-2xl sm:inset-x-auto sm:right-4">
+          <div className="mb-2 flex items-start justify-between gap-2">
+            <div>
+              <p className="text-[11px] font-bold text-amber-200">
+                {simpleView
+                  ? "الدليل الخفيف (بلا عرض ثلاثي الأبعاد)"
+                  : directorZone === "inside"
+                    ? "داخل مكتب الدكتور محمد"
+                    : "عند باب مكتب الدكتور محمد — الطابق الأول"}
+              </p>
+              <h2 className="text-base font-black">مكتب الدكتور محمد — مدير الأكاديمية</h2>
+            </div>
+            <button type="button" onClick={() => setDirectorPanelOpen(false)}
+              className="min-h-9 rounded-full bg-white/10 px-3 text-xs font-bold">
+              إخفاء
+            </button>
+          </div>
+          <p className="mb-3 rounded-xl bg-white/5 p-2.5 text-xs leading-5 text-sky-100">
+            إظهار اللافتة أو دخول الغرفة المرئية لا يمنح صلاحية مقابلة ولا يسجّل حضورًا.
+            {!simpleView && " الشخصية التمثيلية داخل المكتب ليست صورة حقيقية للدكتور محمد."}
+          </p>
+          {!directorEnabled ? (
+            <p className="mb-3 rounded-xl bg-amber-950/70 p-2.5 text-xs text-amber-100">
+              بوابة المقابلات الرسمية لمكتب الدكتور محمد مغلقة في هذه البيئة حاليًا. يمكنك العودة إلى الاستقبال أو مراجعة المكتب المختص.
+            </p>
+          ) : !data?.name || data.role === "UNVERIFIED" ? (
+            <div className="mb-3 space-y-2 rounded-xl bg-white/5 p-3 text-xs">
+              <p>الدخول للمقابلة وقراءة القضايا يتطلب حسابًا موثقًا ويتحقق منه الخادم مباشرة.</p>
+              <a href="/auth" className="inline-flex min-h-10 items-center rounded-lg bg-amber-300 px-3 font-black text-slate-950">تسجيل الدخول</a>
+            </div>
+          ) : data.role === "ADMIN" ? (
+            <div className="mb-3 space-y-2 rounded-xl bg-white/5 p-3 text-xs">
+              <p>بصفتك إدارة، يمكنك مراجعة التوصيات المرفوعة واعتمادها (دون تنفيذ تلقائي) أو معاينة خيارات العرض الرقمي/Anam.</p>
+              <div className="flex flex-wrap gap-2">
+                <a href="/admin?tab=director-recommendations" className="inline-flex min-h-10 items-center rounded-lg bg-teal-700 px-3 font-bold text-white">مراجعة واعتماد التوصيات</a>
+                <a href="/campus/director/preview" className="inline-flex min-h-10 items-center rounded-lg bg-amber-300 px-3 font-black text-slate-950">معاينة الإدارة وخيارات العرض</a>
+              </div>
+            </div>
+          ) : data.role === "SUPERVISOR" ? (
+            <div className="mb-3 space-y-2 rounded-xl bg-white/5 p-3 text-xs">
+              {directorCheck.status === "loading" && <p role="status">جارٍ التحقق من صلاحية المكتب لهذا الحساب…</p>}
+              {directorCheck.status === "ready" && (directorCheck.eligible || directorCheck.hasBooking) && (
+                <p>توجد حالة مؤهلة أو موعد مسجّل لهذا الحساب لدى الخادم. التحقق الكامل والمحادثة الكتابية مع المراجع البشري داخل الخدمة الرسمية.</p>
+              )}
+              {directorCheck.status === "ready" && !directorCheck.eligible && !directorCheck.hasBooking && !data.supervisorDirectorAccess && (
+                <p>لا توجد حاليًا حالة مقترح مرفوض مؤهلة أو تعيين مراجعة لهذا الحساب. تواصل مع الإدارة إذا كانت هناك حالة بحاجة للنظر.</p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <a href="/campus/director" className="inline-flex min-h-10 items-center rounded-lg bg-teal-700 px-3 font-bold text-white">بوابة مكتب الدكتور محمد</a>
+                <a href="/campus/director/recommendations" className="inline-flex min-h-10 items-center rounded-lg bg-white/15 px-3 font-bold text-white">واجهة المراجع البشري والتوصيات</a>
+              </div>
+            </div>
+          ) : (
+            <div className="mb-3 space-y-2 rounded-xl bg-white/5 p-3 text-xs">
+              {directorCheck.status === "loading" && <p role="status">جارٍ التحقق من أهلية الحساب لدى الخادم…</p>}
+              {directorCheck.status === "error" && <p role="alert">تعذّر التحقق الآن. أعد المحاولة من البوابة الرسمية.</p>}
+              {directorCheck.status === "ready" && (directorCheck.eligible || directorCheck.hasBooking) ? (
+                <>
+                  <p className="font-bold text-emerald-200">
+                    {directorCheck.hasBooking
+                      ? "لديك موعد مسجّل لدى مكتب الدكتور محمد. افتح الخدمة الرسمية لمتابعة الانتظار أو المقابلة الكتابية مع المراجع البشري."
+                      : "يوجد قرار رفض موثّق مؤهل للحجز. لا تُعرض تفاصيل القضية هنا حفاظًا على الخصوصية."}
+                  </p>
+                  <a href="/campus/director" className="inline-flex min-h-10 items-center rounded-lg bg-amber-300 px-3 font-black text-slate-950">فتح بوابة الحجز والمقابلة الرسمية</a>
+                </>
+              ) : directorCheck.status === "ready" ? (
+                <>
+                  <p>لا توجد حاليًا قضية رفض موثّقة مؤهلة لهذا الحساب. الخطوة التالية: راجع المكتب المختص بحالتك أو الاستقبال.</p>
+                  <a href="/campus/director" className="inline-flex min-h-10 items-center rounded-lg bg-white/15 px-3 font-bold text-white">التحقق من البوابة الرسمية</a>
+                </>
+              ) : null}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {status === "ready" && directorZone === "door" && (
+              <button type="button" onClick={() => walkToDirectorOffice()}
+                className="min-h-10 rounded-lg bg-teal-700 px-3 text-xs font-bold text-white">
+                ادخل المكتب (معاينة الغرفة)
+              </button>
+            )}
+            {status === "ready" && directorZone === "inside" && (
+              <button type="button" onClick={exitDirectorToDoor}
+                className="min-h-10 rounded-lg bg-teal-700 px-3 text-xs font-bold text-white">
+                الخروج إلى الممر
+              </button>
+            )}
+            <button type="button" onClick={() => {
+              cancelDirectorWalk();
+              setDirectorPanelOpen(false);
+              if (status === "ready") {
+                apiRef.current?.teleport("lobby");
+                setDirectorZone("outside");
+              }
+            }} className="min-h-10 rounded-lg border border-white/20 px-3 text-xs text-white/90">
+              العودة إلى البهو
+            </button>
+          </div>
+        </aside>
+      )}
       {status==="ready" && !talkingTo && !showMap && <>
-        {destination && <Navigator api={apiRef} stop={destination} open={openMap} arrived={arrived} goFloor={()=>goFloor(floorOf(destination.id))} cancel={()=>{apiRef.current?.guide(null);setDestination(null);}}/>}
-        {wing && !activity && !destination && hall==="lecture-hall" && data?.name && <LectureDoor enter={id=>{enterSession(id);openStop(halls[0]);}}/>}
-        {wing && <button type="button" className="absolute bottom-[22%] left-1/2 z-20 -translate-x-1/2 rounded-xl bg-teal-800 px-4 py-3 text-xs font-bold" onClick={()=>hall?openStop(stops.find(s=>s.id===hall)!):openMap()}>{hallLabel?"دخول · "+hallLabel:"دليل القاعات"}</button>}
+        {destination && <Navigator api={apiRef} stop={destination} open={openMap} arrived={arrived} goFloor={()=>goFloor(floorOf(destination.id))} cancel={stopTodayGuide}/>}
+        {wing && !activity && !destination && hall==="lecture-hall" && data?.name && data.programs.some(p=>campusDoor(hall,data,p).access==="enter") && <LectureDoor enter={(id,matchedProgramId)=>{
+          const target=data.programs.find(p=>(!matchedProgramId || p.id===matchedProgramId) && campusDoor("lecture-hall",data,p).access==="enter");
+          if(!target)return;
+          openStop(halls[0]);
+          pickDoorProgram(target.id);
+          selectProgram(target.id);
+          enterSession(id);
+          apiRef.current?.wing("lecture-hall");
+        }}/>}
+        {wing && <button type="button" className="absolute bottom-[22%] left-1/2 z-20 -translate-x-1/2 rounded-xl bg-teal-800 px-4 py-3 text-xs font-bold" onClick={()=>nearbyHall?openStop(nearbyHall):openMap()}>{nearbyHall?"دخول · "+nearbyHall.role:"دليل القاعات"}</button>}
       </>}
       {status === "loading" && (
         <div className="absolute inset-0 z-40 grid place-items-center bg-[#0c1424]">
@@ -591,8 +1347,9 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
       )}
 
       {simpleView && !talkingTo && (
-        <section className="absolute inset-0 z-40 overflow-y-auto bg-[#0c1424] p-4 pt-24">
+        <section className="absolute inset-0 z-40 overflow-y-auto bg-[#0c1424] p-4 pt-5">
           <div className="mx-auto max-w-xl">
+            {todayBadge && <div className="mb-3 flex justify-center">{todayBadge}</div>}
             <a href={exitHref} className="mb-3 inline-block rounded-full bg-white/10 px-4 py-2">خروج</a>
             <span aria-hidden="true" className="mb-2 block h-12 w-12 bg-contain bg-center bg-no-repeat" style={{ backgroundImage: "url(/aact-logo.png)" }} />
             <h2 ref={fallbackTitleRef} tabIndex={-1} className="mb-1 text-lg font-black">{status === "simple" ? "دليل مكاتب الأكاديمية" : "تعذّر تشغيل العرض ثلاثي الأبعاد على هذا الجهاز"}</h2>
@@ -608,8 +1365,13 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
             )}
             <button type="button" className="mb-3 rounded-xl bg-teal-800 px-5 py-3 font-bold" onClick={openMap}>خريطة المقر والقاعات</button>
             <button type="button" onClick={retryScene} className="mb-4 rounded-full bg-teal-800 px-4 py-2 font-bold">{status === "simple" ? "تشغيل التجوّل الثلاثي الأبعاد" : "إعادة تشغيل التجوّل"}</button>
+            <button type="button" className="mb-4 block w-full rounded-xl border border-[#e8cd96]/60 bg-[#1a2c47] px-4 py-3 text-right font-bold text-amber-100"
+              onClick={() => setDirectorPanelOpen(true)}>
+              <b>مكتب الدكتور محمد — مدير الأكاديمية (الطابق الأول)</b>
+              <span className="block text-xs font-normal text-sky-100">وصول عبر الدليل الخفيف (بلا عرض ثلاثي الأبعاد) — التحقق من الأهلية والموعد عبر الخدمة الرسمية</span>
+            </button>
             <button type="button" className="mb-4 block w-full rounded-xl bg-[#eed29a] px-4 py-3 font-bold text-slate-900" onClick={() => openLibrary("research")}>المكتبة العامة · الأبحاث والكتب وشروح الوحدات</button>
-            <button type="button" className="mb-4 block w-full rounded-xl bg-teal-800 px-4 py-3 font-bold text-white" onClick={() => openStop(studyStop)}>قاعة المذاكرة · من يذاكر الآن</button>
+            {!hidden.includes("study-hall") && <button type="button" className="mb-4 block w-full rounded-xl bg-teal-800 px-4 py-3 font-bold text-white" onClick={() => openStop(studyStop)}>قاعة المذاكرة · من يذاكر الآن</button>}
             {[...CAMPUS_ROOMS, {id:"faculty", name:"الطابق الأول", tagline:"المشرفون والمحاضرون والامتحانات والبحوث"}].map((r) => (
               <div key={r.id} className="mb-3 rounded-2xl border border-white/12 bg-white/5 p-3">
                 <h3 className="font-black">{r.name}</h3>
@@ -669,9 +1431,10 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
 
       {talkingTo && (
         <section
-          className={`absolute inset-x-0 bottom-0 z-50 ${simpleView ? "max-h-[75dvh]" : "max-h-[44dvh]"} sm:max-h-[85dvh] overflow-y-auto rounded-t-3xl border-t border-[#c9a45c]/50 bg-[#0d1628]/98 p-4 shadow-2xl sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[460px] sm:rounded-3xl sm:border`}
+          className={`absolute inset-x-0 bottom-0 z-50 flex min-h-0 flex-col overflow-hidden rounded-t-3xl border-t border-[#c9a45c]/50 bg-[#0d1628]/98 shadow-2xl sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[min(480px,calc(100vw-2rem))] sm:rounded-3xl sm:border ${collapsed?"":"max-h-[min(82dvh,740px)] sm:max-h-[min(88dvh,840px)]"}`}
           key={talkingTo.id}
           ref={dialogueRef}
+          data-campus-conversation={collapsed?"closed":"open"}
           aria-label={`حوار ${talkingTo.role}`}
           onKeyDown={event => {
             if (event.key !== "Escape" || hasNativeKeyChord(event.nativeEvent)) return;
@@ -679,12 +1442,16 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
             closeDialogue();
           }}
         >
-          <div className="mb-2 flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-black">{talkingTo.id === "advisor" && program?.supervisor ? program.supervisor : [profile?.name,talkingTo.role].filter(Boolean).join(" · ")}</h2>
-              <p className="text-xs text-sky-200/85">{talkingTo.specialty}</p>
+          <div className="campus-speaker-bar shrink-0 border-b border-white/10 bg-[#111e31] px-3 pt-3 sm:px-4">
+          <div className="mb-2 flex items-start justify-between gap-2">
+            <div className="flex min-w-0 items-start gap-2.5">
+              <span aria-hidden="true" className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-teal-900 font-bold text-teal-100">{(profile?.name || talkingTo.role).trim().charAt(0)}</span>
+              <div className="min-w-0">
+              <h2 className="break-words text-base font-black sm:text-lg">{talkingTo.id === "advisor" && program?.supervisor ? program.supervisor : [profile?.name,talkingTo.role].filter(Boolean).join(" · ")}</h2>
+              <p className="break-words text-xs text-sky-200/85">{talkingTo.specialty}</p>
+              </div>
             </div>
-            <button ref={closeButtonRef} type="button" onClick={() => closeDialogue()} className="shrink-0 rounded-full bg-white/10 px-3.5 py-1.5 text-xs font-bold hover:bg-white/20">
+            <button ref={closeButtonRef} type="button" onClick={() => closeDialogue()} className="min-h-10 max-w-[42%] shrink-0 rounded-full bg-white/10 px-3 text-xs font-bold hover:bg-white/20">
               {simpleView ? "العودة إلى الدليل" : "إغلاق والعودة للمشي"}
             </button>
           </div>
@@ -692,60 +1459,55 @@ export default function CampusPreview({ exitHref = "/" }: { exitHref?: "/" | "/a
             <button type="button" aria-controls="campus-dialogue-content" aria-expanded={!collapsed}
               className="rounded-full bg-white/10 px-3 py-1.5 text-xs"
               onClick={() => setCollapsed(value => !value)}>{collapsed ? "إظهار بطاقة الحوار" : "طيّ بطاقة الحوار"}</button>
-            <button type="button" className="rounded-full bg-white/10 px-3 py-1.5 text-xs" onClick={() => {
-              const link = campusDeskLink(talkingTo.id);
-              if (link) setShareLink(new URL(link, window.location.origin).href);
-            }}>رابط المكتب</button>
           </div>
-          {shareLink && <input aria-label="رابط المكتب للمشاركة" dir="ltr" readOnly value={shareLink}
-            onFocus={event => event.currentTarget.select()}
-            className="mb-2 w-full min-w-0 rounded-xl bg-white/10 p-2 text-sm" />}
-          <div id="campus-dialogue-content" hidden={collapsed}>
+          </div>
+          <div id="campus-dialogue-content" className={collapsed?"hidden":"flex min-h-0 flex-1 flex-col"} hidden={collapsed}>
+          {!data && <div className="min-h-0 overflow-y-auto px-3 py-2 sm:px-4">
+            {officeLinkTools}
+            <button type="button" onClick={openMap} className="mb-2 rounded-xl bg-white/10 p-2 text-xs">خريطة المقر والقاعات</button>
+            {greeting && <p aria-live="polite" className="mb-3 text-sm leading-6">{greeting}</p>}
+            {data === undefined && <p role="status" className="mb-2 text-xs">جارٍ قراءة الخدمات…</p>}
+            {data === null && <ServiceFallback open={setService} />}
+            {data === null && <button type="button" onClick={retry} className="mb-2 text-sm text-amber-100">تعذّر تحديث الخدمات · أعد المحاولة</button>}
+            {dialogueShortcuts}
+          </div>}
+          {data && <CampusDesk checkingService={checkingService} today={localTasks(talkingTo.id,greetingProgram?.id)} greeting={greeting} context={<div className="py-2">
+          {officeLinkTools}
           <button type="button" onClick={openMap} className="mb-2 rounded-xl bg-white/10 p-2 text-xs">خريطة المقر والقاعات</button>
           {hub?.news?.[talkingTo.id] && <p className="whitespace-pre-line rounded-lg bg-amber-100 p-2 text-slate-900">{hub.news[talkingTo.id]}</p>}
           {interestCard && <button type="button" className="mx-2 mb-2 rounded-xl border border-teal-400 p-2 text-xs" onClick={()=>{chooseInterest("");remember("");}}>اهتمام الزيارة · {interestCard.title} ×</button>}
           <p className="mb-2 text-xs leading-5 text-amber-200">
-            {data?.name ? "أهلًا " + data.name + " · " : ""}{talkingTo.id === "advisor" && program?.supervisor ? "الرمز لا يمثّل هيئة مشرفك الحقيقي" : "دليل افتراضي"} · تفتح الخدمات في صفحة منفصلة.
+            {data?.name ? "أهلًا " + data.name + " · " : ""}{talkingTo.id === "advisor" && program?.supervisor ? "الرمز لا يمثّل هيئة مشرفك الحقيقي" : "دليل افتراضي"} · علامة ↗ تعني أن الوجهة تفتح في صفحة منفصلة.
           </p>
           {humanDesk&&data?.name&&<div className="mb-3 rounded-xl bg-teal-950 p-3 text-sm">
             <p>{staffMember?staffMember.name+' · '+modes[staffMember.mode]:'المكاتب البشرية'} · {staffMember?.mode==='offline'?'اترك رسالة أو اطلب موعدًا':'تواصل مع شخص'}</p>
             <button type="button" className="my-2 rounded-xl bg-white px-3 py-2 font-bold text-teal-950" onClick={()=>window.dispatchEvent(new Event('campus-office'))}>فتح المكتب المباشر</button>
             <p>الأسئلة والصوت في الدليل أدناه مع المساعد الذكي.</p>
           </div>}
-          {data === undefined && <p role="status" className="mb-2 text-xs">جارٍ قراءة الخدمات…</p>}
-          {data === null && <ServiceFallback open={setService} />}
-          {data === null && <button type="button" onClick={retry} className="mb-2 text-sm text-amber-100">تعذّر تحديث الخدمات · أعد المحاولة</button>}
           {data && data.programs.length > 1 && <select aria-label="اختر البرنامج" className="mb-2 w-full rounded-xl bg-[#24365c] p-2" value={program?.id ?? ""} onChange={e => selectProgram(e.target.value)}>
             <option value="">اختر برنامجك</option>
-            {data.programs.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+            {data.programs.map(p => <option key={p.id} value={p.id}>{campusProgramLabel(p)}</option>)}
           </select>}
-          <p aria-live="polite" className="mb-3 text-sm leading-6">{talkingTo.greeting}</p>
-          {talkingTo.id==="reception" && data && <Reception enterLecture={id=>{enterSession(id);openStop(halls[0]);}} data={data} openService={setService} choose={id=>move(id,false)} interest={chooseInterest}/>}
-          {program && !applicant &&
+          {talkingTo.id==="reception" && data && data.programs.length>1 && !program && <p role="status">اختر البرنامج أعلاه لأعرض مهامك وخطوتك التالية فيه.</p>}
+          {directorEntry &&
+            <button type="button" className="mb-2 min-h-11 rounded-xl border border-amber-200/50 px-3 text-sm" onClick={()=>setService({href:"/campus/director",label:"مكتب الدكتور محمد"})}>مكتب الدكتور محمد · {directorEntry}</button>}
+          {talkingTo.id==="reception" && receptionData && (receptionData.programs.length<=1 || program) && <Reception enterLecture={id=>{
+            const target=receptionData.programs[0];
+            if(!data || !target || campusDoor("lecture-hall",data,target).access!=="enter")return;
+            openStop(halls[0]);
+            pickDoorProgram(target.id);
+            enterSession(id);
+            apiRef.current?.wing("lecture-hall");
+          }} data={receptionData} openService={setService} choose={id=>move(id,false)} interest={chooseInterest}/>}
+          {program && program.study && !applicant &&
             ["academic-supervisor", "advisor", "exams-appeals", "faculty-exams"].includes(talkingTo.id) &&
             <CampusAcademic key={program.id} programId={program.id} />}
-          {data && <Review key={talkingTo.id} desk={talkingTo.id} tickets={hub?.tickets}/>}
-          {data && <CampusDesk openHall={openStop} profile={profile} key={JSON.stringify([talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary}
-            interest={interestCard?.title} remember={remember} prior={prior} onInterest={chooseInterest} initialQuestion={topic?.question ?? forwarded} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
-          {talkingTo.id === "reception" && (
-            <div className="mb-3">
-              <div className="grid gap-2">
-                {visits.map(v => (
-                  <div className="flex gap-1.5" key={v.id}>
-                    <button type="button" onClick={() => visit(v.id)} className="flex-1 rounded-xl border border-teal-300/25 bg-teal-900 px-2 py-2 text-sm font-bold hover:bg-teal-700">{v.label}</button>
-                    {status === "ready" && <button type="button" onClick={() => move(deskFor(v.id)?.id ?? "reception",true)} className="rounded-xl bg-white/10 px-3 text-xs text-amber-100">دلّني مشيًا</button>}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-          <div className="flex flex-wrap gap-2">
-            {talkingTo.id !== "reception" && (
-              <button type="button" onClick={() => visit("reception")} className="rounded-full px-3 py-2 text-sm text-amber-200">خدمة أخرى من الاستقبال</button>
-            )}
-            {talkingTo.id === "admissions-officer" && <button type="button" onClick={() => visit("pay")} className="rounded-full bg-teal-800 px-3 py-2 text-sm">انتقل إلى مسؤولة الدفع</button>}
-            {talkingTo.id === "academic-supervisor" && <button type="button" onClick={() => visit("contact")} className="rounded-full bg-teal-800 px-3 py-2 text-sm">اصعد إلى مكتب المشرف</button>}
-          </div>
+          {data && !data.admin && data.role!=="UNVERIFIED" && <Review key={talkingTo.id} desk={talkingTo.id} tickets={hub?.tickets}/>}
+          </div>} shortcuts={dialogueShortcuts} openHall={(room,walk)=>{
+            openStop(room,walk,false,program?.id);
+            if (!walk && program && !hidden.includes(room.id)) pickDoorProgram(program.id);
+          }} profile={profile} key={JSON.stringify([dialogueGeneration, talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary}
+            interest={interestCard?.title} remember={remember} prior={prior} onInterest={chooseInterest} initialQuestion={topic?.question ?? forwarded} shortcutQuestion={shortcutQuestion} onShortcutConsumed={consumeShortcut} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
           </div>
         </section>
       )}

@@ -1,3 +1,4 @@
+import { serviceSource } from '../../src/components/campus/CampusService'
 import { expect, test } from 'bun:test'
 import { answerCampusQuestion } from '../../src/lib/campus-talk'
 import { suggest, visits } from '../../src/lib/campus-intents'
@@ -107,4 +108,34 @@ test('free questions at every desk get detailed, grounded answers', () => {
       (reply.actions?.length ?? 0) > 0 || /أول|ثم|افتح|راجع|خطوة/.test(reply.answer),
       desk + ': ' + question).toBe(true)
   }
+})
+
+test('access recovery and application open the original platform service inside the campus', () => {
+  expect(serviceSource('/forgot-password')).toBe('/forgot-password')
+  expect(serviceSource('/apply')).toBe('/apply')
+  expect(serviceSource('/forgot-password?next=https://outside.invalid')).toBeNull()
+})
+
+test('official transcript link preserves a single selected programme without accepting extra parameters', () => {
+  expect(serviceSource('/dashboard?tab=transcript')).toBe('/dashboard?tab=transcript')
+  expect(serviceSource('/dashboard?tab=transcript&programId=qa-a')).toBe('/dashboard?tab=transcript&programId=qa-a')
+  expect(serviceSource('/dashboard?tab=transcript&programId=qa-a&enrollmentId=e-a')).toBe('/dashboard?tab=transcript&programId=qa-a&enrollmentId=e-a')
+  for (const href of [
+    '/dashboard?tab=transcript&programId=',
+    '/dashboard?tab=transcript&programId=qa-a&enrollmentId=e-a&enrollmentId=e-b',
+    '/dashboard?tab=transcript&enrollmentId=e-a',
+    '/dashboard?tab=transcript&programId=qa-a&enrollmentId=%2Fadmin',
+    '/dashboard?tab=transcript&programId=qa-a&programId=qa-b',
+    '/dashboard?tab=transcript&programId=%2Fadmin',
+    '/dashboard?tab=transcript&next=https://example.invalid',
+    'https://example.invalid/dashboard?tab=transcript',
+  ]) expect(serviceSource(href)).toBeNull()
+})
+
+test('campus units and supervision keep an explicit strict programme inside the dashboard', () => {
+  expect(serviceSource('/dashboard/program/qa-b?section=units')).toBe('/dashboard/program/qa-b?section=units&campusProgramScope=1')
+  expect(serviceSource('/dashboard/program/qa-b?tab=supervision')).toBe('/dashboard/program/qa-b?tab=supervision&campusProgramScope=1')
+  expect(serviceSource('/dashboard/program/qa-b?tab=thesis')).toBe('/campus/counter/thesis?programId=qa-b')
+  expect(serviceSource('/dashboard/program/qa-b?tab=lectures')).toBe('/campus/lectures/qa-b')
+  expect(serviceSource('/dashboard/program/qa-b?section=assignments')).toBe('/campus/work/qa-b/assignments')
 })

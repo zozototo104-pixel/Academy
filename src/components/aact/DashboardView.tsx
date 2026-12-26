@@ -1,12 +1,16 @@
 'use client'
+import {DraftSave,type SavedWork} from "@/components/aact/StudySave"
 
+import { dashboardDestination, revealDashboardDestination } from '@/lib/dashboard-destination'
+import { campusDashboardProgramme } from '@/lib/campus-dashboard-scope'
 import Link from 'next/link'
 
+import { notificationRequest, notificationRefresh, notificationReset } from '@/lib/notification-client'
 import { useAppStore, api, getToken } from '@/lib/store'
 import { buildAcademicProgramProfile } from '@/lib/program-tracks'
 import { cleanAcademicOutput, looksLikeBrokenGeneratedArabic, sanitizeAcademicList } from '@/lib/academic-output-quality'
 import { resolveDashboardTabForNotification } from '@/lib/notification-routing'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast, useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -58,15 +62,20 @@ export function StudentGradeAppeals({ programId }: { programId: string }) {
   const [busy, setBusy] = useState(false)
   const generation = useRef({ sequence: 0 })
   const { toast } = useToast()
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<GradeAppealAttempt[] | null> => {
     const seq = ++generation.current.sequence
     setLoading(true)
     setError(null)
     try {
       const data = await api<{ attempts: GradeAppealAttempt[] }>(`/api/program-exam/appeal?programId=${encodeURIComponent(programId)}`)
-      if (seq === generation.current.sequence) setRows(data.attempts)
+      if (seq === generation.current.sequence) {
+        setRows(data.attempts)
+        return data.attempts
+      }
+      return null
     } catch (e: any) {
       if (seq === generation.current.sequence) setError(e.message || 'تعذر تحميل نتائج الامتحانات')
+      return null
     } finally {
       if (seq === generation.current.sequence) setLoading(false)
     }
@@ -95,14 +104,21 @@ export function StudentGradeAppeals({ programId }: { programId: string }) {
       await load()
     } catch (e: any) {
       if (seq === generation.current.sequence) {
-        toast({ title: 'تعذر إرسال الاعتراض', description: e.message, variant: 'destructive' })
-        await load()
+        const refreshed = await load()
+        const saved = refreshed?.some(item => item.id === row.id && item.kind === row.kind && (item.status === 'PENDING' || item.status === 'REVIEWED'))
+        if (saved) {
+          setSelected(null)
+          setReason('')
+          toast({ title: 'طلب مراجعة الدرجة محفوظ في السجل الرسمي', description: 'تبيّن بعد التحقق من السجل أن الاعتراض مسجل بالفعل؛ لم يُكرَّر الإرسال.' })
+        } else {
+          toast({ title: 'تعذر إرسال الاعتراض', description: e.message, variant: 'destructive' })
+        }
       }
     } finally {
       setBusy(false)
     }
   }
-  return <section className="mt-4 space-y-3 rounded-xl border border-slate-200 p-3" aria-label="مراجعة درجات الامتحانات">
+  return <section data-grade-appeals className="mt-4 space-y-3 rounded-xl border border-slate-200 p-3" aria-label="مراجعة درجات الامتحانات">
     <Button type="button" variant="outline" aria-expanded={expanded} disabled={busy} onClick={() => setExpanded(v => !v)}>نتائج الامتحانات والاعتراضات</Button>
     {expanded && <>
       <p className="text-xs text-slate-600">يمكنك مراجعة درجات المحاولات المصححة دون إعادة الامتحان، حتى بعد انتهاء مهلة الدراسة ما لم تُعتمد نتيجة الفصل.</p>
@@ -356,6 +372,7 @@ interface ServiceDeliverableRow {
 interface StudentAssignment {
   id: string
   programId: string
+  draft?: SavedWork
   programTitle?: string
   title: string
   description: string
@@ -516,6 +533,9 @@ export function DashboardView() {
   const [programs, setPrograms] = useState<any[]>([])
   const [enrollmentsLoadError, setEnrollmentsLoadError] = useState(false)
   const [active, setActive] = useState<ProgressData | null>(null)
+  const [campusProgramme] = useState(() => typeof window === 'undefined' ? null :
+    campusDashboardProgramme(window.location.pathname, window.location.search))
+  const [campusProgrammeUnavailable, setCampusProgrammeUnavailable] = useState(false)
   const [decisionDialog, setDecisionDialog] = useState<{ semester: number; mode: 'ready' | 'raise' } | null>(null)
   const [decisionBusy, setDecisionBusy] = useState(false)
   const openSequence = useRef(0)
@@ -537,6 +557,12 @@ export function DashboardView() {
   const [notifItems, setNotifItems] = useState<any[]>([])
   const [notifTotal, setNotifTotal] = useState(0)
   const [notifLoaded, setNotifLoaded] = useState(false)
+  const notificationViewerKey = user ? JSON.stringify([user.id, user.role]) : null
+  const [notifOwner, setNotifOwner] = useState<string | null>(null)
+  const viewerRef = useRef(notificationViewerKey)
+  const visibleNotifItems = notifOwner === notificationViewerKey ? notifItems : []
+  const visibleNotifTotal = notifOwner === notificationViewerKey ? notifTotal : 0
+  const visibleNotifLoaded = notifOwner === notificationViewerKey && notifLoaded
   const notifItemsRef = useRef<any[]>([])
   const notifMarkTimerRef = useRef<number | null>(null)
   const [serviceDeliverables, setServiceDeliverables] = useState<ServiceDeliverableRow[]>([])
@@ -561,29 +587,62 @@ export function DashboardView() {
 
   // «لما يشوفها تتعلم مقروءه»: ما عُرض في التبويب يُعلَّم بعد مهلة قصيرة حتى
   // يلحق الطالب رؤية وسم «جديد» قبل أن يزول.
+  const notificationVersion = useRef(0)
+  const clearNotificationState = () => {
+    notificationVersion.current++
+    if (notifMarkTimerRef.current) window.clearTimeout(notifMarkTimerRef.current)
+    notifMarkTimerRef.current = null
+    notifItemsRef.current = []
+    setNotifItems([])
+    setNotifTotal(0)
+    setNotifLoaded(false)
+    setNotifOwner(null)
+    setStudentSummary(prev => prev ? { ...prev, unread: 0 } : prev)
+  }
+  // DashboardView can stay mounted through a local A→B transition.
+  // Clear the ref and cancel pending pagination/timers before the next paint.
+  useLayoutEffect(() => {
+    if (viewerRef.current === notificationViewerKey) return
+    viewerRef.current = notificationViewerKey
+    clearNotificationState()
+  }, [notificationViewerKey])
   const markNotificationsSeen = (items: any[]) => {
     const ids = items.filter((n) => !n.read).map((n) => n.id)
     if (!ids.length) return
     if (notifMarkTimerRef.current) window.clearTimeout(notifMarkTimerRef.current)
     notifMarkTimerRef.current = window.setTimeout(() => {
-      api('/api/notifications', { method: 'PATCH', body: JSON.stringify({ ids }) }).catch(() => {})
-      notifItemsRef.current = notifItemsRef.current.map((n) => ids.includes(n.id) ? { ...n, read: true } : n)
-      setNotifItems(notifItemsRef.current)
-      setStudentSummary((prev) => prev ? { ...prev, unread: Math.max(0, (prev.unread || 0) - ids.length) } : prev)
+      void notificationRequest(user, '/api/notifications', JSON.stringify({ ids }))
+        .catch(() => {}).finally(() => window.dispatchEvent(new Event(notificationRefresh)))
     }, 900)
   }
 
-  const loadNotifications = async (skip: number) => {
-    const d = await api<{ notifications: any[]; unread: number; total: number }>(`/api/notifications?take=20&skip=${skip}`).catch(() => null)
-    if (!d) return
-    const merged = skip === 0 ? d.notifications : [...notifItemsRef.current, ...d.notifications.filter((n) => !notifItemsRef.current.some((p) => p.id === n.id))]
-    notifItemsRef.current = merged
-    setNotifItems(merged)
-    setNotifTotal(d.total || 0)
+  const loadNotifications = async (skip: number, markSeen = true) => {
+    if (!notificationViewerKey || viewerRef.current !== notificationViewerKey) return
+    const version = ++notificationVersion.current
+    const result: any[] = []
+    let total = 0, unread = 0
+    // Reconcile previously displayed pages without scheduling another PATCH.
+    const limit = markSeen ? 20 : Math.max(20, notifItemsRef.current.length)
+    for (let offset = 0; offset < limit; offset += 20) {
+      const d = await notificationRequest<{ notifications: any[]; unread: number; total: number }>(
+        user, `/api/notifications?take=20&skip=${skip + offset}`,
+      ).catch(() => null)
+      if (!d || version !== notificationVersion.current) return
+      total = d.total
+      unread = d.unread
+      result.push(...d.notifications)
+      if (skip + offset + 20 >= total) break
+    }
+    const merged = new Map<string, any>((skip ? notifItemsRef.current : []).map(n => [n.id, n] as const))
+    for (const n of result) merged.set(n.id, n)
+    notifItemsRef.current = Array.from(merged.values())
+    setNotifItems(notifItemsRef.current)
+    setNotifOwner(notificationViewerKey)
+    setNotifTotal(total)
     setNotifLoaded(true)
-    markNotificationsSeen(merged)
+    setStudentSummary(prev => prev ? { ...prev, unread } : prev)
+    if (markSeen) markNotificationsSeen(notifItemsRef.current)
   }
-
 
   useEffect(() => {
     const onScrollRequest = () => {
@@ -596,10 +655,23 @@ export function DashboardView() {
   }, [])
 
   useEffect(() => {
-    const requestedTab = new URLSearchParams(window.location.search).get('tab')
-    const allowedTabs = ['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'notifications', 'messages', 'thesis', 'transcript', 'certs']
-    if (requestedTab && (allowedTabs.includes(requestedTab) || requestedTab === 'researcher')) setDashboardTab(requestedTab)
+    const destination = dashboardDestination(window.location.search, window.location.pathname)
+    if (destination) setDashboardTab(destination.tab)
   }, [])
+
+  const landed = useRef(false)
+  useEffect(() => {
+    if (landed.current || loadingActive || serviceDeliverablesLoading || !dashboardContentRef.current) return
+    const destination = dashboardDestination(window.location.search, window.location.pathname)
+    if (!destination || dashboardTab !== destination.tab) return
+    if (dashboardTab === 'lectures' && !lecturesVisible) return
+    if (dashboardTab === 'guide' && !guideVisible) return
+    if (destination.content && programContentTab !== destination.content) return
+    if (destination.section && destination.section !== 'appeals' && programSection !== destination.section) return
+    const stop = revealDashboardDestination(dashboardContentRef.current, destination.section)
+    if (stop) landed.current = true
+    return stop
+  }, [dashboardTab, guideVisible, lecturesVisible, loadingActive, programContentTab, programSection, serviceDeliverablesLoading, selectedProgramId])
 
   // قفزة تنبيه «الخبر العاجل» (Shell): فتح تبويب بعينه — رسائل الإدارة مع
   // معرّف المحادثة، أو تبويب الإشراف — مع التمرير للمحتوى.
@@ -617,11 +689,27 @@ export function DashboardView() {
     return () => window.removeEventListener('aact:dashboard-tab', onOpenTab as EventListener)
   }, [])
 
-  // تحميل قائمة الإشعارات الكاملة عند فتح تبويبها أول مرة (إصلاح 2026-10-30).
   useEffect(() => {
-    if (dashboardTab === 'notifications' && !notifLoaded) loadNotifications(0)
+    const cancel = () => {
+      notificationVersion.current++
+      if (notifMarkTimerRef.current) window.clearTimeout(notifMarkTimerRef.current)
+    }
+    const reset = clearNotificationState
+    const refresh = () => {
+      if (dashboardTab === 'notifications') void loadNotifications(0, false)
+    }
+    window.addEventListener(notificationReset, reset)
+    window.addEventListener(notificationRefresh, refresh)
+    window.addEventListener('focus', refresh)
+    if (dashboardTab === 'notifications') void loadNotifications(0)
+    return () => {
+      cancel()
+      window.removeEventListener(notificationReset, reset)
+      window.removeEventListener(notificationRefresh, refresh)
+      window.removeEventListener('focus', refresh)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dashboardTab])
+  }, [dashboardTab, user?.id, user?.role])
 
   // Keep availability scoped to the selected program; ignore stale responses.
   useEffect(() => {
@@ -686,8 +774,10 @@ export function DashboardView() {
           return { enrollments: [] as MyEnrollment[] }
         }),
       ])
-      setPrograms(p.programs)
-      setEnrollments(e.enrollments || [])
+      const ownedEnrollments = e.enrollments || []
+      const visibleEnrollments = campusProgramme ? ownedEnrollments.filter(item => item.programId === campusProgramme) : ownedEnrollments
+      setPrograms(campusProgramme ? p.programs.filter(item => item.id === campusProgramme) : p.programs)
+      setEnrollments(visibleEnrollments)
       setEnrollmentsLoadError(enrollmentsFailed)
 
       setServiceDeliverablesLoading(true)
@@ -706,12 +796,12 @@ export function DashboardView() {
         setServiceDeliverables(deliverablesRes.deliverables || [])
       }).catch(() => {}).finally(() => setServiceDeliverablesLoading(false))
 
-      return e.enrollments || []
+      return visibleEnrollments
     } catch {
       setServiceDeliverablesLoading(false)
       return []
     }
-  }, [])
+  }, [campusProgramme])
 
   useEffect(() => {
     let cancelled = false
@@ -719,15 +809,21 @@ export function DashboardView() {
       const enrolls = await loadList()
       if (cancelled) return
       // Prefer the requested enrolled program on return from a learning item.
-      const requestedProgramId = useAppStore.getState().activeProgramId
-      const selected = enrolls.find((x) => x.programId === requestedProgramId && x.status !== 'PENDING_PAYMENT' && x.status !== 'WAITING_HUMAN_COHORT')
-        || enrolls.find((x) => x.status !== 'PENDING_PAYMENT' && x.status !== 'WAITING_HUMAN_COHORT')
+      const requestedProgramId = campusProgramme ?? useAppStore.getState().activeProgramId
+      const exact = enrolls.find((x) => x.programId === requestedProgramId && x.status !== 'PENDING_PAYMENT' && x.status !== 'WAITING_HUMAN_COHORT')
+      if (campusProgramme) {
+        if (!exact) { setCampusProgrammeUnavailable(true); return }
+        await open(exact.programId)
+        return
+      }
+      const selected = exact || enrolls.find((x) => x.status !== 'PENDING_PAYMENT' && x.status !== 'WAITING_HUMAN_COHORT')
       if (selected) await open(selected.programId)
     })()
     return () => { cancelled = true }
-  }, [loadList])
+  }, [campusProgramme, loadList])
 
   const open = async (programId: string, refreshStudy = false) => {
+    if (campusProgramme && programId !== campusProgramme) return
     if (refreshStudy && requestedProgramRef.current !== programId) return
     requestedProgramRef.current = programId
     const sequence = ++openSequence.current
@@ -735,6 +831,12 @@ export function DashboardView() {
     try {
       const d = await api<ProgressData>(`/api/progress?programId=${programId}`)
       if (sequence !== openSequence.current) return
+      const outsideCampusScope = campusProgramme && (d.program?.id !== campusProgramme || d.status === 'PENDING_PAYMENT' || d.status === 'WAITING_HUMAN_COHORT' ||
+        (d.archiveMode && ['supervision', 'thesis'].includes(new URLSearchParams(window.location.search).get('tab') || '')))
+      if (outsideCampusScope) {
+        setCampusProgrammeUnavailable(true)
+        return
+      }
       const switched = Boolean(active && active.program.id !== programId)
       if (switched) {
         setGuideAvailability(null)
@@ -754,8 +856,9 @@ export function DashboardView() {
         setAssignments([])
         setStudyGuides([])
         setStudyScheduleItems([])
-        const returningToSchedule = new URLSearchParams(window.location.search).get('section') === 'schedule'
-        setProgramSection(returningToSchedule ? 'schedule' : 'academic')
+        const destination = !switched && !landed.current ? dashboardDestination(window.location.search) : null
+        setProgramSection(destination?.section === 'schedule' || destination?.section === 'content' ? destination.section : 'academic')
+        if (destination?.content) setProgramContentTab(destination.content)
       }
       Promise.all([
         api<{ assignments: StudentAssignment[] }>(`/api/assignments?programId=${programId}`).catch(() => null),
@@ -773,7 +876,8 @@ export function DashboardView() {
     } catch (e: any) {
       if (sequence === openSequence.current) {
         requestedProgramRef.current = useAppStore.getState().activeProgramId
-        toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
+        if (campusProgramme) setCampusProgrammeUnavailable(true)
+        else toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
       }
     } finally {
       if (sequence === openSequence.current) setLoadingActive(false)
@@ -879,7 +983,9 @@ export function DashboardView() {
 
   const submitAssignment = async (assignmentId: string) => {
     const scrollBeforeSubmit = typeof window !== 'undefined' ? window.scrollY : 0
-    const answerText = (assignmentDrafts[assignmentId] || '').trim()
+    const draft=assignments.find(a=>a.id===assignmentId)?.draft
+    const draftKey=draft?.scope ?? assignmentId
+    const answerText = (assignmentDrafts[draftKey] ?? draft?.value ?? '').trim()
     const file = assignmentFiles[assignmentId]
     if (!answerText && !file) {
       toast({ title: 'تنبيه', description: 'اكتب إجابتك أو أرفق ملف الواجب قبل التسليم', variant: 'destructive' })
@@ -889,10 +995,11 @@ export function DashboardView() {
     try {
       const fd = new FormData()
       fd.append('assignmentId', assignmentId)
+      if(draft) fd.append('draftScope',draft.scope)
       fd.append('answerText', answerText)
       if (file) fd.append('file', file)
       await api('/api/assignments', { method: 'POST', body: fd })
-      setAssignmentDrafts((prev) => ({ ...prev, [assignmentId]: '' }))
+      setAssignmentDrafts((prev) => ({ ...prev, [draftKey]: '' }))
       setAssignmentFiles((prev) => ({ ...prev, [assignmentId]: null }))
       if (active) await open(active.program.id, true)
       window.setTimeout(() => window.scrollTo({ top: scrollBeforeSubmit, behavior: 'smooth' }), 80)
@@ -910,7 +1017,7 @@ export function DashboardView() {
   }, [user, navigate])
 
   useEffect(() => {
-    if (!user) return
+    if (!user || campusProgramme) return
     const academicTabs = ['programs', 'supervision', 'thesis', 'transcript', 'certs']
     if (!studentSummary && serviceDeliverablesLoading) return
     const hasStudySummary = (studentSummary?.summary?.studyRequests || 0) > 0 || !!studentSummary?.summary?.latestStudy
@@ -925,10 +1032,17 @@ export function DashboardView() {
     if (hasStudySummary && !hasServiceSummary && dashboardTab === 'deliverables') {
       setDashboardTab('payments')
     }
-  }, [user, enrollments.length, serviceDeliverables.length, serviceDeliverablesLoading, dashboardTab, studentSummary, navigate])
+  }, [user, campusProgramme, enrollments.length, serviceDeliverables.length, serviceDeliverablesLoading, dashboardTab, studentSummary, navigate])
 
   if (!user) {
     return null
+  }
+  if (campusProgramme && (campusProgrammeUnavailable || active?.program.id !== campusProgramme)) {
+    return <p className="p-6 text-sm" role={campusProgrammeUnavailable ? 'alert' : 'status'}>
+      {campusProgrammeUnavailable
+        ? 'لا يمكن فتح البرنامج المحدد من تسجيلك الحالي. ارجع للمقر وراجع حالة التسجيل أو الدفع.'
+        : 'جارٍ التحقق من تسجيلك في البرنامج المحدد…'}
+    </p>
   }
 
   const hasStudyApplication = (studentSummary?.summary?.studyRequests || 0) > 0 || !!studentSummary?.summary?.latestStudy
@@ -1126,23 +1240,25 @@ export function DashboardView() {
     if (n.type !== 'ADMIN_MESSAGE' && !/^\/?admin-messages:/i.test(String(n.link || '').trim())) return
     const admissionId = String(n.link || '').trim().replace(/^\/?admin-messages:/i, '')
     if (!admissionId) return
-    api('/api/notifications', { method: 'PATCH', body: JSON.stringify({ id: n.id }) }).catch(() => {})
     setAdminMessagesAdmissionId(admissionId)
     selectDashboardTab('messages')
   }
 
   // كبس أي إشعار في التبويب: رسائل الإدارة تفتح محادثتها (السلوك القائم)، وغيرها
   // يُعلَّم مقروءاً وينقل مباشرة لتبويبه أو صفحته الفعلية.
-  const openNotificationItem = (n: any) => {
+  const openNotificationItem = async (n: any) => {
+    if (notifMarkTimerRef.current) window.clearTimeout(notifMarkTimerRef.current)
+    try {
+      if (n.read) await notificationRequest(user, '/api/notifications?take=1')
+      else await notificationRequest(user, '/api/notifications', JSON.stringify({ id: n.id }))
+    } catch {
+      return
+    } finally {
+      window.dispatchEvent(new Event(notificationRefresh))
+    }
     if (n.type === 'ADMIN_MESSAGE' || /^\/?admin-messages:/i.test(String(n.link || '').trim())) {
       openAdminMessageNotification(n)
       return
-    }
-    if (!n.read) {
-      api('/api/notifications', { method: 'PATCH', body: JSON.stringify({ id: n.id }) }).catch(() => {})
-      notifItemsRef.current = notifItemsRef.current.map((item) => item.id === n.id ? { ...item, read: true } : item)
-      setNotifItems(notifItemsRef.current)
-      setStudentSummary((prev) => prev ? { ...prev, unread: Math.max(0, (prev.unread || 0) - 1) } : prev)
     }
     const rawLink = String(n.link || '').trim()
     if (/^\/campus\/graduation\/[a-zA-Z0-9_-]{1,128}$/.test(rawLink)) {
@@ -1896,6 +2012,7 @@ export function DashboardView() {
                   </section>
                 )}
 
+                {programSection === 'schedule' && <div data-study-schedule />}
                 {programSection === 'schedule' && (
                   publishedScheduleWeeks.length > 0 ? (
                     <section className="mt-4 rounded-2xl border border-[#0f2b46]/10 bg-white p-4 shadow-sm">
@@ -2235,13 +2352,15 @@ export function DashboardView() {
 
                             {!graded && (
                               <div className="mt-3 grid gap-2 md:grid-cols-[1fr_220px]">
-                                <Textarea
+                                <div><Textarea
+                                  maxLength={12000}
                                   rows={3}
-                                  value={assignmentDrafts[a.id] || ''}
-                                  onChange={(e) => setAssignmentDrafts((prev) => ({ ...prev, [a.id]: e.target.value }))}
+                                  value={assignmentDrafts[a.draft?.scope ?? a.id] ?? a.draft?.value ?? ''}
+                                  onChange={(e) => setAssignmentDrafts((prev) => ({ ...prev, [a.draft?.scope ?? a.id]: e.target.value }))}
                                   placeholder={needsRevision ? 'أعد كتابة/تعديل إجابتك هنا...' : 'اكتب إجابتك أو ملخص واجبك هنا...'}
                                   className="text-xs"
                                 />
+                                <DraftSave row={a} text={assignmentDrafts[a.draft?.scope ?? a.id] ?? a.draft?.value ?? ''}/></div>
                                 <div className="space-y-2">
                                   <Input type="file" onChange={(e) => setAssignmentFiles((prev) => ({ ...prev, [a.id]: e.target.files?.[0] || null }))} className="text-xs" />
                                   {assignmentFiles[a.id] && <p className="text-[10px] font-bold text-slate-500">الملف المختار: {assignmentFiles[a.id]?.name}</p>}
@@ -2614,7 +2733,7 @@ export function DashboardView() {
                     <Badge className="bg-[#f7edd0] text-[#0f2b46] hover:bg-[#f7edd0]">{studentSummary?.unread || 0} غير مقروء</Badge>
                   </div>
                   <div className="space-y-3">
-                    {notifItems.length ? notifItems.map((n) => (
+                    {visibleNotifItems.length ? visibleNotifItems.map((n) => (
                       <div key={n.id} onClick={() => openNotificationItem(n)} className={`cursor-pointer rounded-2xl border p-4 ${n.read ? 'border-slate-100 bg-slate-50' : 'border-[#c9a227]/40 bg-[#fffaf0]'} hover:bg-[#fff3d6]`}>
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0 flex-1">
@@ -2625,11 +2744,11 @@ export function DashboardView() {
                           {!n.read ? <Badge className="bg-[#c9a227] text-[#0f2b46] hover:bg-[#c9a227]">جديد</Badge> : null}
                         </div>
                       </div>
-                    )) : <div className="rounded-2xl bg-slate-50 p-8 text-center text-sm font-bold text-slate-500">{notifLoaded ? 'لا توجد إشعارات بعد.' : 'جارٍ تحميل الإشعارات…'}</div>}
+                    )) : <div className="rounded-2xl bg-slate-50 p-8 text-center text-sm font-bold text-slate-500">{visibleNotifLoaded ? 'لا توجد إشعارات بعد.' : 'جارٍ تحميل الإشعارات…'}</div>}
                   </div>
-                  {notifItems.length < notifTotal && (
-                    <Button type="button" variant="outline" onClick={() => loadNotifications(notifItems.length)} className="mt-4 w-full rounded-2xl border-[#c9a227]/50 font-black text-[#a8841a] hover:bg-[#f7edd0]">
-                      عرض المزيد ({notifTotal - notifItems.length} إشعار متبقٍ)
+                  {visibleNotifItems.length < visibleNotifTotal && (
+                    <Button type="button" variant="outline" onClick={() => loadNotifications(visibleNotifItems.length)} className="mt-4 w-full rounded-2xl border-[#c9a227]/50 font-black text-[#a8841a] hover:bg-[#f7edd0]">
+                      عرض المزيد ({visibleNotifTotal - visibleNotifItems.length} إشعار متبقٍ)
                     </Button>
                   )}
                 </CardContent>

@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client'
+import { Prisma } from '@prisma/client'
 
 type RefundClaimClient = Pick<Prisma.TransactionClient, 'learningCohortRefundPaymentClaim'>
 type RefundRequestClient = Pick<Prisma.TransactionClient, 'learningCohortRefundRequest'>
@@ -59,6 +59,75 @@ export async function cohortRefundBlockedUsers(
     select: { userId: true },
   })
   return new Set(rows.map(row => row.userId))
+}
+
+// A settlement needs BOTH facts from the same PostgreSQL statement. A
+// payout committed between separate reads could otherwise hide the pending
+// block without excluding its now-refunded receipt. Paid claims follow the
+// payment ID regardless of request owner; the pending block remains exactly
+// the applicant/program scope. This is a snapshot, not a write-time lock.
+export async function readRefundActivationSnapshot(
+  tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  payments: readonly RefundablePaymentLike[],
+  programId: string | null | undefined,
+  userId: string | null | undefined,
+): Promise<{ refundedIds: Set<string>; refundBlocked: boolean }> {
+  const paymentIds = [...new Set(payments.flatMap(p => p.id ? [p.id] : []))]
+  const paidScope = paymentIds.length
+    ? Prisma.sql`c."paymentId" IN (${Prisma.join(paymentIds)})`
+    : Prisma.sql`FALSE`
+  const pendingScope = programId && userId
+    ? Prisma.sql`r."programId" = ${programId} AND r."userId" = ${userId}`
+    : Prisma.sql`FALSE`
+  if (!paymentIds.length && (!programId || !userId)) return { refundedIds: new Set(), refundBlocked: false }
+  const rows = await tx.$queryRaw<{ kind: 'PAID' | 'BLOCKED'; id: string }[]>(Prisma.sql`
+    /* refund-activation-snapshot */
+    SELECT 'PAID' AS kind, c."paymentId" AS id
+    FROM "LearningCohortRefundPaymentClaim" c
+    JOIN "LearningCohortRefundRequest" r ON r.id = c."refundRequestId"
+    WHERE r.status = 'PAID' AND (${paidScope})
+    UNION ALL
+    SELECT 'BLOCKED' AS kind, r."userId" AS id
+    FROM "LearningCohortRefundRequest" r
+    WHERE r.status IN ('REQUESTED', 'APPROVED') AND (${pendingScope})
+  `)
+  return {
+    refundedIds: new Set(rows.filter(row => row.kind === 'PAID').map(row => row.id)),
+    refundBlocked: rows.some(row => row.kind === 'BLOCKED'),
+  }
+}
+
+// Participating refund/activation writers must acquire this scope first,
+// on a Read Committed transaction, before acquiring any row locks. A
+// Serializable transaction would retain a snapshot taken before waiting.
+export async function lockRefundActivationScope(
+  tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  programId: string,
+  userId: string,
+): Promise<void> {
+  const key = 'refund-activation:v1:' + JSON.stringify([programId, userId])
+  await tx.$queryRaw`SELECT 1 AS acquired FROM pg_advisory_xact_lock(hashtextextended(${key}::text, 0))`
+}
+
+// PAID writers take the program/user lock first, then this independent
+// global reference lock. Trim only (the existing reference is case-sensitive).
+export async function lockRefundPayoutReference(
+  tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  reference: string,
+): Promise<void> {
+  const key = 'refund-payout-reference:v1:' + reference.trim()
+  await tx.$queryRaw`SELECT 1 AS acquired FROM pg_advisory_xact_lock(hashtextextended(${key}::text, 0))`
+}
+
+// The administrator's session may have been authorized before a long wait.
+// Recheck and hold the actual authority row until the documentary write commits.
+export async function refundSettlementAdminStillAuthorized(
+  tx: Pick<Prisma.TransactionClient, '$queryRaw' | 'user'>,
+  userId: string,
+): Promise<boolean> {
+  await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR SHARE NOWAIT`
+  const actor = await tx.user.findUnique({ where: { id: userId }, select: { role: true, status: true } })
+  return actor?.role === 'ADMIN' && actor.status === 'ACTIVE'
 }
 
 type RefundPayoutEvidence = { id: string; cohortId: string | null; programId: string; status: string; dueCents: number; currency: string }

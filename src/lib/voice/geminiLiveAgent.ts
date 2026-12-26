@@ -16,6 +16,8 @@ export interface AgentCallbacks {
   thesisId?: string
   context?: string
   /** Optional meeting-only endpoint; existing supervisor/defense sessions keep the default. */
+  campusDesk?: string
+  onCampusSession?: (id:string, limitMinutes:number) => void
   sessionEndpoint?: string
   sessionAction?: string
   managedDefenseScope?: { sessionId: string; peerId: string; committeeRevision: number; lifecycleRevision: number }
@@ -41,6 +43,7 @@ type SetupVariant = 'minimal' | 'generationConfig' | 'bare'
 
 type LiveSessionPayload = {
   token?: string
+  sessionLimitMinutes?: number
   sessionId?: string
   wsUrl: string
   setup: unknown
@@ -150,6 +153,12 @@ function downsampleTo16k(input: Float32Array, inputRate: number): Int16Array {
 }
 
 class Pcm24Player {
+  unlock() {
+    const Ctx = window.AudioContext || (window as any).webkitAudioContext
+    if (!Ctx || this.ctx) return
+    this.ctx = new Ctx({ sampleRate: 24000 }) as AudioContext
+    void this.ctx.resume().catch(() => {})
+  }
   private ctx: AudioContext | null = null
   private recorderDest: MediaStreamAudioDestinationNode | null = null
   private nextTime = 0
@@ -266,6 +275,7 @@ export class GeminiLiveAgent {
     try {
       // لا نرسل تحية تلقائية ولا نعمل VAD يدوي هنا.
       // Gemini Live يستمع باستمرار ويدير نهاية الدور والمقاطعة بنفسه.
+      if (this.cb.campusDesk) this.player.unlock()
       await this.prepareMicrophone()
       if (this.stoppedByCaller) throw new Error('تم إيقاف الجلسة')
       this.mark('تم السماح بالمايكروفون')
@@ -336,6 +346,13 @@ export class GeminiLiveAgent {
   }
 
   private async connectWithFallbacks(): Promise<void> {
+    // One campus call reserves one interval, using the configured model only.
+    if (this.cb.campusDesk) {
+      const session = await this.createLiveSession('minimal')
+      this.model = session.model
+      await this.openRawSocket(session)
+      return
+    }
     if (this.cb.managedDefenseScope) {
       const session = await this.createLiveSession('minimal')
       this.model = session.model
@@ -390,6 +407,7 @@ export class GeminiLiveAgent {
     if (this.cb.voice) body.voice = this.cb.voice
     if (this.cb.dialect) body.dialect = this.cb.dialect
     if (this.cb.purpose) body.purpose = this.cb.purpose
+    if (this.cb.campusDesk) body.campusDesk = this.cb.campusDesk
     if (this.cb.programId) body.programId = this.cb.programId
     if (this.cb.thesisId) body.thesisId = this.cb.thesisId
     if (this.cb.context && this.cb.purpose !== 'DISCUSSION') body.context = this.cb.context
@@ -420,6 +438,7 @@ export class GeminiLiveAgent {
     // Each provider setup attempt may reserve a distinct server-side record.
     // The meeting station settles all attempts, even failed connections.
     if (session.sessionId) this.cb.onSessionCreated?.(session.sessionId)
+    if (this.cb.campusDesk && session.sessionId) this.cb.onCampusSession?.(session.sessionId,session.sessionLimitMinutes || 1)
     if (this.stoppedByCaller) throw new Error('تم إيقاف الجلسة')
     return session
   }
@@ -495,6 +514,7 @@ export class GeminiLiveAgent {
       const timer = window.setTimeout(() => fail('لم يكتمل إعداد اتصال Gemini Live خلال المهلة المحددة'), 15_000)
 
       this.ws = new WebSocket(session.wsUrl)
+      if (this.cb.campusDesk) this.ws.binaryType = 'arraybuffer'
       this.ws.onopen = () => {
         this.mark(`فتح WebSocket (${session.setupVariant || 'minimal'})`)
         this.ws?.send(JSON.stringify(session.setup))
@@ -511,7 +531,7 @@ export class GeminiLiveAgent {
         this.running = false
       }
       this.ws.onmessage = (ev) => {
-        const completed = this.handleRawMessage(ev.data)
+        const completed = this.handleRawMessage(ev.data instanceof ArrayBuffer ? new TextDecoder().decode(ev.data) : ev.data)
         if (completed && !settled) {
           settled = true
           window.clearTimeout(timer)
@@ -673,6 +693,7 @@ export class GeminiLiveAgent {
     }
     if (msg.setupComplete) return true
     if (msg.toolCall) {
+      if (this.cb.campusDesk) return false
       if (this.cb.meetingDataEndpoint) void this.handleMeetingQueryToolCall(msg.toolCall)
       else if (!this.cb.managedDefenseScope) void this.handleBookSearchToolCall(msg.toolCall)
       return false
@@ -708,7 +729,7 @@ export class GeminiLiveAgent {
       const aiText = this.aiText.trim()
       if (userText || aiText) {
         this.cb.onTurnComplete?.({ userText, aiText })
-        void this.logTurn(userText, aiText)
+        if (!this.cb.campusDesk) void this.logTurn(userText, aiText)
       }
       this.userText = ''
       this.aiText = ''

@@ -1,3 +1,4 @@
+import { researchEnrollmentLinkConflict } from '@/lib/thesis-enrollment-link'
 import { defenseModes, externalDefense, validCommitteeScore } from '@/lib/thesis-meeting'
 import { defenseZoomUrl, parseDefenseZoomPasscode } from '@/lib/defense-zoom-sdk'
 import { NextRequest, NextResponse } from 'next/server'
@@ -163,11 +164,11 @@ async function requireMutableDefenseRegistration(tx: Prisma.TransactionClient,
   const anchor = await tx.enrollment.findUnique({ where: { userId_programId: { userId: current.userId, programId } }, select: { id: true } })
   if (!anchor) throw new ResearchError('التسجيل الدراسي غير موجود',409)
   await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${anchor.id} FOR UPDATE`
-  const enrollment = await tx.enrollment.findUnique({ where: { id: anchor.id }, select: { id: true, status: true, certificateNo: true, finalScore: true } })
+  const enrollment = await tx.enrollment.findUnique({ where: { id: anchor.id }, select: { id: true, status: true, certificateNo: true, finalScore: true, admissionId: true } })
   const registrations = await tx.admissionApplication.count({ where: { userId: current.userId, programId, status: { not: 'REJECTED' } } })
   const award = await tx.certificate.findFirst({ where: { OR: [{ enrollmentId: anchor.id }, { admissionId: current.admissionId, type: 'PROGRAM_COMPLETION' }] }, select: { id: true } })
   const graduation = await tx.graduationRequest.findUnique({ where: { enrollmentId: anchor.id }, select: { status: true, certificateId: true } })
-  if (!enrollment || enrollment.status !== 'ACTIVE' || enrollment.certificateNo || enrollment.finalScore != null ||
+  if (!enrollment || enrollment.status !== 'ACTIVE' || researchEnrollmentLinkConflict(enrollment, current.admissionId) || enrollment.certificateNo || enrollment.finalScore != null ||
       registrations !== 1 || award || graduation?.status === 'ISSUED' || graduation?.certificateId) {
     throw new ResearchError('التسجيل غير نشط أو ملتبس أو له نتيجة تخرج محفوظة؛ لا يمكن تغييرها',409)
   }

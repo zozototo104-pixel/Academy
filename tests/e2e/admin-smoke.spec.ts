@@ -252,20 +252,25 @@ async function assertFirstInvoicePdf(page: Page, token: string, testInfo: TestIn
   expect(pdfBody.subarray(0, 4).toString('utf8'), 'Invoice PDF response must start with %PDF').toBe('%PDF')
 }
 
-async function assertTranscriptPdf(page: Page, token: string, testInfo: TestInfo) {
+async function assertTranscriptPdfRefusedForAdmin(page: Page, token: string, testInfo: TestInfo) {
+  // The official transcript is a verified-student record in every scope:
+  // an admin session must be refused explicitly, never handed an empty
+  // PDF. The positive student PDF path (synthetic verified student, JSON
+  // rows matching PDF tables, %PDF, pagination) is covered independently
+  // by tests/academic/transcript-route.test.ts.
   const pdfRes = await page.request.get('/api/pdf/transcript', {
     headers: { Authorization: `Bearer ${token}` },
   })
   const contentType = pdfRes.headers()['content-type'] || ''
   const pdfBody = await pdfRes.body().catch(() => Buffer.from(''))
-  await testInfo.attach('transcript-pdf-smoke', {
+  await testInfo.attach('transcript-pdf-admin-refusal', {
     body: `status=${pdfRes.status()}\ncontent-type=${contentType}\nbytes=${pdfBody.length}`,
     contentType: 'text/plain',
   })
 
-  expect(pdfRes.ok(), `Transcript PDF endpoint failed with ${pdfRes.status()}`).toBeTruthy()
-  expect(contentType, 'Transcript PDF endpoint must return application/pdf').toContain('application/pdf')
-  expect(pdfBody.subarray(0, 4).toString('utf8'), 'Transcript PDF response must start with %PDF').toBe('%PDF')
+  expect(pdfRes.status(), 'Admin session must be refused the student transcript PDF').toBe(403)
+  expect(contentType, 'Refusal must not be a PDF').not.toContain('application/pdf')
+  expect(pdfBody.subarray(0, 4).toString('utf8'), 'Refusal body must not start with %PDF').not.toBe('%PDF')
 }
 
 async function assertMonitoringEndpoints(page: Page, token: string, testInfo: TestInfo) {
@@ -353,8 +358,8 @@ test.describe('Admin dashboard launch smoke test', () => {
 
       await test.step('PDF السجل الأكاديمي', async () => {
         currentStage = 'PDF السجل الأكاديمي'
-        console.log('[admin-smoke] Checking transcript PDF endpoint')
-        await assertTranscriptPdf(page, adminToken, testInfo)
+        console.log('[admin-smoke] Checking transcript PDF refusal for admin session')
+        await assertTranscriptPdfRefusedForAdmin(page, adminToken, testInfo)
       })
 
       await test.step('W3C للشهادات', async () => {

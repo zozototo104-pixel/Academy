@@ -1,5 +1,6 @@
 "use client";
 import {useEffect,useRef,useState,type ReactNode} from "react";
+import ProgramPdf from "./ProgramPdf";
 import type {StudyKind} from "@/lib/campus-study";
 
 const idleMs=120000;
@@ -104,14 +105,9 @@ export function StudySelection({kind,children}:{kind:"assignment"|"reading";chil
 
 export function StudyBook({id,title}:{id:string;title:string}){
   const [open,toggle]=useState(false);
-  const [loaded,ready]=useState(false);
-  return <details name="study-book" onToggle={e=>{ready(false);toggle(e.currentTarget.open);}}>
-    <summary className="mt-2 w-full rounded-lg border border-teal-700 p-2 text-sm font-bold text-teal-800"
+  return <details name="study-book" onToggle={e=>toggle(e.currentTarget.open)}>
+    <summary className="mt-2 min-h-11 w-full rounded-lg border border-teal-700 p-2 text-sm font-bold text-teal-800"
       >{open?"إغلاق العارض":"قراءة داخل البوابة"}</summary>
-    {open&&<div className="mt-2">
-      <iframe title={title} className="h-[60dvh] w-full rounded-lg border" src={'/api/books/'+encodeURIComponent(id)+'/download'} onLoad={()=>ready(true)}/>
-      {loaded&&<StudyPulse kind="book" id={id}/>}
-      <p className="text-xs">إذا لم يظهر الملف استخدم زر فتح / تحميل الكتاب.</p>
-    </div>}
+    {open&&<ProgramPdf key={id} id={id} title={title}><StudyPulse kind="book" id={id}/></ProgramPdf>}
   </details>;
 }

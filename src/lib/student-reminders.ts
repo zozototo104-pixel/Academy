@@ -79,7 +79,7 @@ export async function buildEnrollmentReminder(enrollment: any, now = new Date())
       select: { semester: true },
     }),
     db.programExtensionRequest.findMany({
-      where: { enrollmentId: enrollment.id, status: 'APPROVED', validUntil: { gt: now } },
+      where: { enrollmentId: enrollment.id,userId:enrollment.userId,programId:enrollment.programId,status:'APPROVED',validUntil:{gt:now} },
       orderBy: { validUntil: 'desc' }, select: { semester: true, validUntil: true },
     }),
   ])

@@ -21,7 +21,8 @@ const seedMessages: any[] = [
 
 const db: any = {
   admissionApplication: {
-    findUnique: async () => ({ id: 'adm-1', userId: appUserId, supervisorId: 'sup-1', fullName: 'طالب تجريبي', email: 'student@example.com' }),
+    findUnique: async () => ({ id: 'adm-1', userId: appUserId, supervisorId: 'sup-1', status: 'SUPERVISOR_ASSIGNED', supervisionMode: 'HUMAN',
+      supervisor: { id: 'sup-1', role: 'SUPERVISOR', status: 'ACTIVE' }, fullName: 'طالب تجريبي', email: 'student@example.com' }),
   },
   supervisorChannelMessage: {
     findMany: async (args: any) => {
@@ -217,7 +218,8 @@ describe('admin messaging — scope, roles, audience, in-thread AI reply', () =>
   test('audience HUMAN → human notified, NO AI reply', async () => {
     const route = await import('@/app/api/supervisor/messages/route')
     currentUser = { id: 'student-1', role: 'STUDENT', email: 'student@example.com' }
-    await route.POST(postRequest({ admissionId: 'adm-1', content: 'سؤال للبشري', audience: 'HUMAN' }))
+    const result = await route.POST(postRequest({ admissionId: 'adm-1', content: 'سؤال للبشري', audience: 'HUMAN' }))
+    expect(result.status).toBe(200)
     expect(notifyCalls.length).toBe(1)
     await flush()
     expect(aiCalls).toBe(0)
@@ -253,7 +255,7 @@ describe('notifications PATCH — id marks only that notification', () => {
       headers: { 'content-type': 'application/json' },
     }))
     expect(res.status).toBe(200)
-    expect(updateManyCalls[0].where).toEqual({ id: 'n-1', userId: 'admin-1' })
+    expect(updateManyCalls[0].where).toEqual({ id: 'n-1', userId: 'admin-1', read: false })
   })
 
   test('PATCH with link scopes updateMany to that thread', async () => {

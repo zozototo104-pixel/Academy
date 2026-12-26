@@ -47,8 +47,13 @@ function makeModel(getRows: () => any[]) {
       if (orderBy) {
         const entries = Array.isArray(orderBy) ? orderBy : [orderBy]
         for (const o of entries.reverse()) {
-          const [field, dir] = Object.entries<any>(o)[0]
-          rows = [...rows].sort((a, b) => (new Date(a[field] || 0).getTime() - new Date(b[field] || 0).getTime()) * (dir === 'desc' ? -1 : 1))
+          const [field, rawDir] = Object.entries<any>(o)[0]
+          const dir = typeof rawDir === 'object' ? rawDir.sort : rawDir
+          const nullsLast = typeof rawDir === 'object' && rawDir.nulls === 'last'
+          rows = [...rows].sort((a, b) => {
+            if (nullsLast && (a[field] == null) !== (b[field] == null)) return a[field] == null ? 1 : -1
+            return (new Date(a[field] || 0).getTime() - new Date(b[field] || 0).getTime()) * (dir === 'desc' ? -1 : 1)
+          })
         }
       }
       return take ? rows.slice(0, take) : rows
@@ -145,9 +150,24 @@ mock.module('@/lib/db', () => ({
     enrollment: makeModel(() => S.enrollments),
     notification: { create: async ({ data }: any) => { notifications.push(data); return data }, createMany: async ({ data }: any) => { notifications.push(...data); return { count: data.length } } },
     auditLog: { create: async ({ data }: any) => { audits.push(data); return data } },
-    $queryRaw: async (parts: TemplateStringsArray, examId: string) => {
-      if (parts.join('?') !== 'SELECT "status" FROM "ProgramExam" WHERE "id" = ? FOR UPDATE') throw new Error('Unexpected lock')
-      return S.programExams.filter((exam: any) => exam.id === examId).map((exam: any) => ({ status: exam.status }))
+    $queryRaw: async (parts: TemplateStringsArray, ...values: any[]) => {
+      const sql = parts.join('?')
+      if (sql === 'SELECT "status" FROM "ProgramExam" WHERE "id" = ? FOR UPDATE') {
+        return S.programExams.filter((exam: any) => exam.id === values[0]).map((exam: any) => ({ status: exam.status }))
+      }
+      if (sql.includes('FROM "AdmissionApplication"') && sql.includes('FOR UPDATE')) {
+        const [userId, programId] = values
+        return S.admissions
+          .filter((a: any) => a.userId === userId && a.programId === programId)
+          .sort((a: any, b: any) => {
+            const at = a.supervisorAt ? new Date(a.supervisorAt).getTime() : null
+            const bt = b.supervisorAt ? new Date(b.supervisorAt).getTime() : null
+            if (at !== bt) return at == null ? 1 : bt == null ? -1 : bt - at
+            return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+          })
+          .map((a: any) => ({ supervisorId: a.supervisorId ?? null }))
+      }
+      throw new Error('Unexpected lock: ' + sql)
     },
     $transaction: async (fn: any) => fn((globalThis as any).__fakeDb),
   },
@@ -429,6 +449,50 @@ describe('appeals', () => {
     expect(attempt.appealStatus).toBe('REVIEWED')
     expect(attempt.score).toBe(88)
     expect(attempt.reviewedById).toBe('sup-1')
+  })
+
+  test('supervision transfer revokes the previous supervisor at list and decision time; the current supervisor decides', async () => {
+    const attempt = S.unitAttempts.find((a: any) => a.id === 'AT1')
+    attempt.appealStatus = 'PENDING'
+    S.admissions.push({ id: 'adm-transfer', supervisorId: 'sup-2', userId: 'stu-1', programId: 'P1', supervisionMode: 'HYBRID', supervisorAt: new Date(Date.now() + 1000), createdAt: new Date(Date.now() + 1000) })
+
+    asSupervisor()
+    const staleList = await supervisorAppealsRoute.GET(req('/api/supervisor/appeals'))
+    expect((await staleList.json()).appeals.some((a: any) => a.id === 'AT1')).toBe(false)
+    const staleDecision = await supervisorAppealsRoute.PATCH(req('/api/supervisor/appeals', 'PATCH', { type: 'UNIT', attemptId: 'AT1', action: 'APPROVE', finalScore: 99, response: 'قرار المشرف السابق' }))
+    expect(staleDecision.status).toBe(403)
+    expect(attempt.appealStatus).toBe('PENDING')
+    expect(attempt.score).toBe(70)
+    expect(notifications).toHaveLength(0)
+
+    asSupervisor2()
+    const currentDecision = await supervisorAppealsRoute.PATCH(req('/api/supervisor/appeals', 'PATCH', { type: 'UNIT', attemptId: 'AT1', action: 'APPROVE', finalScore: 88, response: 'قرار المشرف الحالي' }))
+    expect(currentDecision.status).toBe(200)
+    expect(attempt.appealStatus).toBe('REVIEWED')
+    expect(attempt.score).toBe(88)
+    expect(attempt.reviewedById).toBe('sup-2')
+  })
+
+  test('transfer to AI-only supervision revokes the previous supervisor for a program appeal', async () => {
+    S.admissions.push({ id: 'adm-ai-only', supervisorId: null, userId: 'stu-1', programId: 'P1', supervisionMode: 'AI', supervisorAt: new Date(Date.now() + 1000), createdAt: new Date(Date.now() + 1000) })
+    asSupervisor()
+    const staleDecision = await programAppealRoute.PATCH(req('/api/program-exam/appeal', 'PATCH', { attemptId: 'PAT1', action: 'APPROVE', finalScore: 99, response: 'قرار المشرف السابق' }))
+    expect(staleDecision.status).toBe(403)
+    const attempt = S.programAttempts.find((a: any) => a.id === 'PAT1')
+    expect(attempt.appealStatus).toBe('PENDING')
+    expect(attempt.finalScore).toBeNull()
+    expect(notifications).toHaveLength(0)
+  })
+
+  test('concurrent grade-appeal decisions save exactly one decision and one notification', async () => {
+    const attempt = S.unitAttempts.find((a: any) => a.id === 'AT1')
+    attempt.appealStatus = 'PENDING'
+    asSupervisor()
+    const decide = () => supervisorAppealsRoute.PATCH(req('/api/supervisor/appeals', 'PATCH', { type: 'UNIT', attemptId: 'AT1', action: 'REJECT', response: 'تمت المراجعة' }))
+    const responses = await Promise.all([decide(), decide()])
+    expect(responses.map((r) => r.status).sort()).toEqual([200, 409])
+    expect(attempt.appealStatus).toBe('REVIEWED')
+    expect(notifications.filter((n: any) => n.userId === 'stu-1')).toHaveLength(1)
   })
 
   test('program-exam appeal resolution: assigned supervisor allowed, other supervisor 403, admin still allowed', async () => {

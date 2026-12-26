@@ -284,24 +284,28 @@ function isTransientFetchError(err: unknown): boolean {
 
 export type ApiError = Error & { data?: any; status?: number; code?: string }
 
-export async function api<T = any>(url: string, options?: RequestInit): Promise<T> {
-  const isForm = typeof FormData !== 'undefined' && options?.body instanceof FormData
-  const maxAttempts = isForm ? 1 : 3
+// retry:false لحسم لا يجوز تكراره تلقائياً (قرار يُصالح بقراءة
+// السجل بعد فقد الرد): محاولة حقيقية واحدة بنفس مسار المصادقة
+// ومعالجة الأخطاء، بلا إعادة mutation صامتة.
+export async function api<T = any>(url: string, options?: RequestInit & { retry?: boolean; clearUserOnUnauthorized?: boolean }): Promise<T> {
+  const { retry, clearUserOnUnauthorized = true, ...requestInit } = options ?? {}
+  const isForm = typeof FormData !== 'undefined' && requestInit.body instanceof FormData
+  const maxAttempts = isForm || retry === false ? 1 : 3
   let lastNetworkError: unknown = null
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const res = await fetch(url, {
-        ...options,
+        ...requestInit,
         cache: 'no-store',
         headers: {
           ...(isForm ? {} : { 'Content-Type': 'application/json' }),
-          ...(options?.headers || {}),
+          ...(requestInit.headers || {}),
         },
       })
       const data = await res.json().catch(() => ({}))
       // انتهت صلاحية الجلسة على الخادم → نظّف المستخدم المحلي (وإلا تبقى الواجهة تعتبره مسجلاً)
-      if (res.status === 401) {
+      if (res.status === 401 && clearUserOnUnauthorized) {
         try { useAppStore.setState({ user: null }) } catch (error) { console.warn('Failed to clear app user after unauthorized API response.', error) }
       }
       if (!res.ok) {

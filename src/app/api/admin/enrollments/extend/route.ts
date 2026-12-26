@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
-import { notify, audit } from '@/lib/notify'
+import { audit } from '@/lib/notify'
+import { isAactTestEmail } from '@/lib/prod-safety'
 
 import { lockStudyEnrollment, studyDeadline, renewalEnd, validateRenewalScope, withdrawSupersededSemesterRaises, supersedePendingSemesterRenewals } from '@/lib/semester-lifecycle'
 
@@ -29,7 +30,10 @@ export async function POST(req: NextRequest) {
     if (!enrollment) return NextResponse.json({ error: 'التسجيل غير موجود' }, { status: 404 })
     const applied = await db.$transaction(async tx => {
       const fresh = await lockStudyEnrollment(tx, enrollmentId)
-      if (!fresh) return { ok: false as const, error: 'التسجيل غير موجود' }
+      if(!fresh||fresh.userId!==enrollment.userId||fresh.programId!==enrollment.programId)
+        return {ok:false as const,error:'تغيّر ارتباط التسجيل الحالي'}
+      const current=await tx.user.findUnique({where:{id:user.id},select:{role:true,status:true}})
+      if(!current||current.role!=='ADMIN'||current.status!=='ACTIVE')return {ok:false as const,error:'تغيّرت صلاحية الحساب'}
       const now = new Date()
       const error = await validateRenewalScope(tx, fresh, semester, now)
       if (error) return { ok: false as const, error }
@@ -47,14 +51,18 @@ export async function POST(req: NextRequest) {
         await supersedePendingSemesterRenewals(tx, enrollmentId, user.id, now)
         await tx.enrollment.update({ where: { id: enrollmentId }, data: { status: 'ACTIVE', renewedUntil: validUntil } })
       }
-      return { ok: true as const, validUntil }
+      const scope=semester===null?'البرنامج':`الفصل ${semester}`
+      const end=validUntil.toLocaleString('ar-EG',{timeZone:'Asia/Gaza'})
+      const program=await tx.program.findUnique({where:{id:fresh.programId},select:{titleAr:true}})
+      const title=`تم تجديد ${scope} — ${program?.titleAr??enrollment.program.titleAr}`
+      const recipient=await tx.user.findUnique({where:{id:fresh.userId},select:{email:true}})
+      if(!isAactTestEmail(recipient?.email))await tx.notification.create({data:{
+        userId:fresh.userId,type:'GENERAL',title,body:`المهلة الاستثنائية حتى ${end} دون تغيير المدة الأصلية.`,link:'/?view=dashboard',
+      }})
+      return {ok:true as const,validUntil,title,end}
     })
     if (!applied.ok) return NextResponse.json({ error: applied.error }, { status: 409 })
-    const scope = semester === null ? 'البرنامج' : `الفصل ${semester}`
-    const end = applied.validUntil.toLocaleString('ar-EG', { timeZone: 'Asia/Gaza' })
-    const title = `تم تجديد ${scope} — ${enrollment.program.titleAr}`
-    await audit(user, 'ENROLLMENT_EXTENDED', 'Enrollment', enrollmentId, `${title} حتى ${end}`)
-    await notify(enrollment.userId, 'GENERAL', title, `المهلة الاستثنائية حتى ${end} دون تغيير المدة الأصلية.`, '/?view=dashboard')
+    await audit(user, 'ENROLLMENT_EXTENDED', 'Enrollment', enrollmentId, `${applied.title} حتى ${applied.end}`)
     return NextResponse.json({ ok: true, validUntil: applied.validUntil })
   } catch (e) {
     console.error('admin extend enrollment error', e)

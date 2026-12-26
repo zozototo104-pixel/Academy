@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { auditLecture, canManageSession, getProgramStudentIds, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
+import { auditLecture, canManageSession, getLectureRecipientIds, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
 import { isLecturesEnabled } from '@/lib/lectures/config'
 
 // POST /api/admin/lectures/sessions/[id]/cancel — إلغاء لقاء مع إشعار
@@ -39,7 +39,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       title: 'إلغاء محاضرة',
       body: `أُلغيت محاضرة «${session.title}» التي كانت مقررة في ${session.startsAt.toISOString()}.`,
       emailSubject: 'إلغاء محاضرة في برنامجك',
-    }, session.series.cohortId ? await getProgramStudentIds(session.series.programId, session.series.cohortId) : undefined)
+    }, session.series.cohortId ? await getLectureRecipientIds(session.series.programId, session.series.cohortId) : undefined)
     await auditLecture(actor, 'LECTURE_SESSION_CANCELLED', 'LectureSession', id, {
       programId: session.series.programId,
     })

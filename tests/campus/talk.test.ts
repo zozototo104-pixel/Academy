@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { gradeReviewLines } from '../../src/components/campus/campus-academic'
 import { answerCampusQuestion, parseCampusQuestion } from '../../src/lib/campus-talk'
 import type { CampusContext } from '../../src/lib/campus-context'
 
@@ -47,10 +48,25 @@ describe('campus service dialogue', () => {
     expect(answerCampusQuestion(query!, guest)?.answer).not.toContain('المشرف الأول')
   })
 
+  test('a visitor asking about their supervisor or lecture is guided to public admissions', () => {
+    for (const role of ['GUEST', 'VISITOR'] as const) {
+      const context = { ...guest, role }
+      for (const [question, desk, guidance] of [
+        ['كيف أسأل مشرفي؟', 'advisor', 'يظهر اسم المشرف بعد القبول والتعيين'],
+        ['كيف أحضر محاضرتي؟', 'lecturer', 'تظهر محاضرات الدفعة بعد تفعيل الدراسة بمحاضر بشري'],
+      ] as const) {
+        const reply = ask(question, undefined, context)
+        expect(reply?.desk).toBe(desk)
+        expect(reply?.answer).toContain(guidance)
+        expect(reply?.actions).toEqual([{ href: '/apply', label: 'البرامج والتقديم' }])
+      }
+    }
+  })
+
   test('public catalogue is never evidence of enrolment or supervisor assignment', () => {
     expect(ask('كيف أسجل في برنامج الإدارة العامة؟', 'p1')?.answer).toContain('الإدارة العامة')
     expect(ask('كيف أسجّل؟', 'offer', guest)?.answer).toContain('الإدارة العامة')
-    expect(ask('من مشرفي؟', 'offer', guest)?.answer).toContain('لا تظهر')
+    expect(ask('من مشرفي؟', 'offer', guest)?.answer).toContain('كزائر')
     expect(ask('هل دفعت؟', 'p1', guest)).toBeNull()
     expect(ask('من مشرفي؟', 'foreign')).toBeNull()
     expect(ask('من مشرفي؟', 'offer', { ...student, programs: student.programs.slice(0, 1) })?.answer).not.toContain('المشرف الأول')
@@ -70,7 +86,8 @@ describe('campus service dialogue', () => {
   })
 
   test('does not approve refunds or report unrelated invoices as grants', () => {
-    expect(ask('استرداد فاتورة', 'p1')?.answer).not.toContain('فاتورة p1')
+    expect(ask('استرداد فاتورة', 'p1')?.answer).toContain('فاتورة p1')
+    expect(ask('استرداد فاتورة', 'p1')?.answer).toContain('لا يُعتمد')
     expect(ask('منحة', 'p1')?.answer).not.toContain('فاتورة p1')
     expect(ask('تقديم التماس', 'p1')?.desk).toBe('exams-appeals')
     expect(ask('أريد شهادة التخرج', 'p1')?.desk).toBe('research')
@@ -78,7 +95,8 @@ describe('campus service dialogue', () => {
     expect(ask('حالة رسالة الماجستير')?.desk).toBe('research')
     expect(parseCampusQuestion({ desk: 'faculty-exams', question: 'تقييم' })?.desk).toBe('exams-appeals')
     expect(ask('تسجيل الدخول')?.desk).toBe('support')
-    expect(ask('سؤال غامض')?.answer).toContain('لم أتمكن')
+    expect(ask('سؤال غامض')?.answer).not.toContain('من سجلك')
+    expect(ask('سؤال غامض')?.answer).toContain('مراجعة بشرية')
   })
 })
 
@@ -174,4 +192,115 @@ test('visitor questions distinguish publication, graduation and lecture attendan
   expect(graduation?.answer).toContain('استعادة الصورة')
   expect(graduation?.actions?.[0].href).toBe('/campus/graduation')
   expect(ask('كيف أدخل محاضرة مباشرة على زوم وهل يُحسب حضوري؟', undefined, guest)?.answer).toContain('المشرف يؤكد')
+})
+
+test('tuition appeal reads only the selected plan and does not open an exam appeal', () => {
+  const context = { ...student, role: 'STUDENT' as const, cards: [
+    ...student.cards,
+    ...['p1','p2'].map(programId => ({ programId, title: programId, label: 'خطة الرسوم والتقسيط',
+      detail: 'المتبقي '+(programId==='p1' ? '800' : '450'), desk: 'finance-scholarships', href: '/dashboard?tab=payments' })),
+    { programId:'p1', title:'طلب', label:'حالة التقسيط', detail:'قيد المراجعة', desk:'finance-scholarships', href:'/dashboard?tab=payments' },
+  ] }
+  for (const question of ['شو صار في التماس التقسيط؟','أقساط','التماس تقسيط']) {
+    const reply = ask(question,'p1',context)
+    expect(reply?.answer).toContain('المتبقي 800')
+    expect(reply?.answer).toContain('قيد المراجعة')
+    expect(reply?.answer).not.toContain('450')
+    expect(reply?.actions?.map(a=>a.href)).toEqual(['/dashboard?tab=payments'])
+  }
+})
+
+test('tuition decisions use the admission queue only for administration', () => {
+  const staff = { ...guest, name:'موظف', staffSummary:'ملخص', staffFacts:{
+    installments:'طلبات التقسيط 7', appeals:'إعادة فتح 4', finance:'فواتير المعيّنين 2',
+  } }
+  const admin = ask('كم التماس تقسيط؟', undefined, {...staff, role:'ADMIN', admin:true})
+  expect(admin?.answer).toContain('طلبات التقسيط 7')
+  expect(admin?.answer).not.toContain('إعادة فتح')
+  expect(admin?.actions?.[0].href).toBe('/admin?tab=admissions')
+  const supervisor = ask('كم التماس تقسيط؟', undefined, {...staff, role:'SUPERVISOR'})
+  expect(supervisor?.answer).toContain('فواتير المعيّنين 2')
+  expect(supervisor?.answer).not.toContain('طلبات التقسيط 7')
+  expect(supervisor?.actions?.[0].href).toStartWith('/supervisor')
+})
+
+test('grade review follows the selected attempt, separate from a reopening', () => {
+  const question = 'بدي أقدم التماس مراجعة درجة امتحان الوحدة'
+  const href = '/dashboard/program/p1?section=appeals'
+  const programs = student.programs.map(p=>({...p,state:'active' as const}))
+  const review = { title:'القراءة', canAppeal:false, status:'PENDING', response:'قرار خاص' }
+  for (const [status, expected] of [['PENDING','قيد الدراسة'],['REVIEWED','قرار خاص']]) {
+    const detail = gradeReviewLines([{...review,status}]).join('\n')
+    const context = { ...student, programs, role:'STUDENT', cards:[
+      { title:'الفصل', label:'حالة الفصل والالتماس', programId:'p1', href, detail:'لا التماس إعادة فتح', desk:'exams-appeals' },
+      { title:'النتائج', label:'مراجعة درجات الامتحانات', programId:'p1', href, detail, desk:'exams-appeals' },
+    ] }
+    const result = ask(question,'p1',context)
+    expect(result?.answer).toContain(expected)
+    expect(result?.answer).not.toContain('إعادة فتح')
+    expect(result?.actions?.[0].href).toBe(href)
+    if (status==='PENDING') expect(result?.answer).not.toContain('قرار خاص')
+    expect(ask(question,'p2',context)?.answer).not.toContain('قرار خاص')
+    expect(ask(question,undefined,context)?.answer).toContain('اختر البرنامج')
+  }
+  expect(gradeReviewLines(undefined).join()).toContain('تعذّر')
+  expect(gradeReviewLines([])).toEqual([])
+})
+
+test('publication goes to the account researcher portal and never borrows a programme thesis',()=>{
+  const result=ask('كيف أنشر بحث علمي وأتابع التحكيم؟',undefined,{ ...student,role:'STUDENT' })
+  expect(result?.intent).toBe('researcher')
+  expect(result?.actions?.map(a=>a.href)).toEqual(['/dashboard?tab=researcher'])
+  expect(result?.answer).not.toContain('التخرج')
+  expect(ask('كيف أنشر بحث علمي؟', undefined, {...guest,role:'GUEST'})?.actions?.some(a=>a.href.includes('tab=researcher'))).not.toBe(true)
+})
+
+test('grade review count opens the exam queue, separate from campus requests',()=>{
+  const context:CampusContext={admin:true,role:'ADMIN',name:'QA',programs:[],cards:[],
+    staffSummary:'ملخص',staffFacts:{requests:'بلاغات 91',exams:'مراجعات درجات 17'}}
+  const ask=(question:string)=>answerCampusQuestion({desk:'administration',question},context)
+  const exam=ask('كم طلب مراجعة درجة؟')
+  expect(exam?.answer).toContain('درجات 17')
+  expect(exam?.answer).not.toContain('بلاغات')
+  expect(exam?.actions?.[0].href).toBe('/admin?tab=attempts')
+  expect(ask('كم طلب مراجعة مفتوح؟')?.answer).toContain('بلاغات 91')
+})
+
+test('a newer accreditation never displaces the earlier completion in replies',()=>{
+  const card={desk:'research',programId:'p',title:'QA',href:'/dashboard?tab=certs'}
+  const context:CampusContext={name:'QA',role:'STUDENT',
+    programs:[{id:'p',state:'GRADUATED',title:'QA',supervisor:null}],cards:[
+      {...card,label:'فتح الشهادات',detail:'ACC-2'},
+      {...card,label:'شهادة إتمام البرنامج',completionId:'c',detail:'CERT-7 ممتاز'},
+      {...card,programId:'other',label:'شهادة إتمام البرنامج',completionId:'d',detail:'PRIVATE'},
+    ]}
+  for(const question of ['ماذا عن المحاضرات والرسالة والشهادة؟','شهاداتي؟','كيف أنزل شهادتي؟','بدي الشهادة فقط']){
+    const reply=answerCampusQuestion({question,desk:'research',programId:'p'},context)
+    expect(reply?.answer).toContain('CERT-7 ممتاز')
+    expect(reply?.answer).not.toContain('PRIVATE')
+    expect(reply?.answer.indexOf('CERT-7')).toBeLessThan(reply!.answer.indexOf('ACC-2'))
+  }
+})
+
+test('a catalogue card alone cannot answer a personal thesis question',()=>{
+  const context:CampusContext={...student,role:'STUDENT',cards:[...student.cards,offer]}
+  expect(answerCampusQuestion({desk:'research',programId:'offer',question:'شو وضع رسالتي؟'},context)).toBeNull()
+})
+
+test('a public keyword never turns an unverified personal request into guest advice',()=>{
+  const context:CampusContext={...guest,role:'UNVERIFIED',name:'ليلى'}
+  for(const question of ['شو برنامجي وشو عليا قراءة','شو محاولاتي في البرنامج؟','وين محاضراتي بعد التسجيل؟','شو فواتيري وطرق الدفع؟']){
+    const reply=answerCampusQuestion({desk:'lecturer',question},context)
+    expect(reply?.intent).toBe('verify-email')
+    expect(reply?.answer).toContain('ليلى')
+    expect(reply?.answer).not.toContain('كزائر')
+  }
+  expect(answerCampusQuestion({desk:'lecturer',question:'ما البرامج والمنح المتاحة؟'},context)?.intent).not.toBe('verify-email')
+})
+test('when study is closed, the office uses the same phase explanation as the door',()=>{
+  const note='تم تعيين المشرف بانتظار التفعيل'
+  const context:CampusContext={role:'STUDENT',name:'QA',cards:[],programs:[{title:'QA',id:'p',state:'active',note,study:false,supervisor:null}]}
+  for(const question of ['شو برنامجي وشو عليا قراءة','شو عليا امتحانات','كم محاولة بقيت لي؟']){
+    expect(answerCampusQuestion({desk:'lecturer',question,programId:'p'},context)?.answer).toContain(note)
+  }
 })

@@ -1,7 +1,11 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api } from '@/lib/store'
+import { api, useAppStore } from '@/lib/store'
+import { useAdminActionDialog } from '@/components/aact/AdminActionDialog'
+import { runAdminSensitiveAction } from '@/lib/admin-sensitive-actions'
+import { supervisorTargetQuery, type SupervisorServiceTarget } from '@/lib/supervisor-service-target'
+import { createSupervisorReviewRevision, supervisorAppealKey, supervisorAppealFingerprint, supervisorAppealDecision, sendSupervisorAppealOnce, supervisorAdjustmentFingerprint, supervisorAdjustmentDecision, sendSupervisorAdjustmentOnce } from '@/lib/supervisor-appeal-confirmation'
 import { useToast } from '@/hooks/use-toast'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -85,8 +89,14 @@ function CohortResultRecommendation({ userId, programId, semester }: { userId: s
   </section>
 }
 
-export function SupervisorGradeReviewTab({ focus }: { focus?: { type: 'PROGRAM' | 'UNIT'; id: string; nonce: number } | null }) {
+export function SupervisorGradeReviewTab({ focus, target }: { focus?: { type: 'PROGRAM' | 'UNIT'; id: string; nonce: number } | null; target?:SupervisorServiceTarget }) {
   const { toast } = useToast()
+  const { confirmAction, dialog: appealDialog } = useAdminActionDialog()
+  const targetQuery=target?supervisorTargetQuery(target):''
+  const appealLock=useRef(false)
+  const loadRevision=useRef(createSupervisorReviewRevision())
+  const [appealActorId,setAppealActorId]=useState<string|null>(null)
+  const [loadedRevision,setLoadedRevision]=useState(-1)
   const openDetailRef = useRef<(type: string, id: string) => void>(() => {})
   const [appeals, setAppeals] = useState<any[]>([])
   const [reopenAppeals, setReopenAppeals] = useState<any[]>([])
@@ -94,6 +104,8 @@ export function SupervisorGradeReviewTab({ focus }: { focus?: { type: 'PROGRAM' 
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [detail, setDetail] = useState<any>(null)
+  const [detailActorId,setDetailActorId]=useState<string|null>(null)
+  const [detailRevision,setDetailRevision]=useState(-1)
   const [edits, setEdits] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [appealDrafts, setAppealDrafts] = useState<Record<string, { response: string; finalScore: string }>>({})
@@ -103,15 +115,18 @@ export function SupervisorGradeReviewTab({ focus }: { focus?: { type: 'PROGRAM' 
   const [bulkReport, setBulkReport] = useState<string | null>(null)
 
   const load = useCallback(async () => {
+    const revision=loadRevision.current.advance()
+    setAppealActorId(null)
     try {
       // Keep the successful list visible if the other endpoint fails.
       // An API error must never be reported as "no appeals/attempts".
       const [a, t, r] = await Promise.allSettled([
-        api<{ appeals: any[] }>('/api/supervisor/appeals'),
-        api<{ attempts: any[] }>('/api/supervisor/grade-review'),
-        api<{ appeals: any[] }>('/api/supervisor/appeals?view=reopen'),
+        api<{ appeals: any[]; actorId?:string }>('/api/supervisor/appeals'+(targetQuery?'?'+targetQuery:'')),
+        api<{ attempts: any[] }>('/api/supervisor/grade-review'+(targetQuery?'?'+targetQuery:'')),
+        api<{ appeals: any[] }>('/api/supervisor/appeals?view=reopen'+(targetQuery?'&'+targetQuery:'')),
       ])
-      if (a.status === 'fulfilled') setAppeals(a.value.appeals || [])
+      if(revision!==loadRevision.current.snapshot())return
+      if (a.status === 'fulfilled') { setAppeals(a.value.appeals || []); setAppealActorId(a.value.actorId||null); setLoadedRevision(revision) }
       if (t.status === 'fulfilled') setAttempts(t.value.attempts || [])
       if (r.status === 'fulfilled') setReopenAppeals(r.value.appeals || [])
       const failures = [
@@ -120,15 +135,23 @@ export function SupervisorGradeReviewTab({ focus }: { focus?: { type: 'PROGRAM' 
         r.status === 'rejected' ? `إعادة الفتح: ${r.reason instanceof Error ? r.reason.message : 'تعذر التحميل'}` : null,
       ].filter(Boolean)
       setLoadError(failures.length ? failures.join(' — ') : null)
-    } finally { setLoading(false) }
-  }, [])
+    } finally { if(revision===loadRevision.current.snapshot())setLoading(false) }
+  }, [targetQuery])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    const revisionScope=loadRevision.current
+    setDetail(null);setAppeals([]);setAttempts([]);setReopenAppeals([]);setLoading(true);void load()
+    return revisionScope.invalidate
+  }, [load])
 
   const openDetail = async (type: string, id: string) => {
+    const revision=loadRevision.current.snapshot()
     try {
-      const d = await api<{ attempt: any }>(`/api/supervisor/grade-review?type=${type}&id=${encodeURIComponent(id)}`)
+      const d = await api<{ attempt: any;actorId?:string }>(`/api/supervisor/grade-review?type=${type}&id=${encodeURIComponent(id)}${targetQuery?'&'+targetQuery:''}`)
+      if(revision!==loadRevision.current.snapshot() || (target&&(d.attempt?.student?.id!==target.studentId||d.attempt?.exam?.programId!==target.programId)))return
       setDetail(d.attempt)
+      setDetailActorId(d.actorId??null)
+      setDetailRevision(revision)
       setEdits({})
     } catch (e: any) {
       toast({ title: 'تعذر فتح المحاولة', description: e?.message || '', variant: 'destructive' })
@@ -143,29 +166,55 @@ export function SupervisorGradeReviewTab({ focus }: { focus?: { type: 'PROGRAM' 
     return () => window.clearTimeout(timer)
   }, [focus?.nonce]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  const adjustmentScope=useRef<{detail:any;edits:typeof edits;actorId:string|null;revision:number;targetQuery:string}|null>(null)
+  useEffect(()=>{
+    adjustmentScope.current={detail,edits,actorId:detailActorId,revision:detailRevision,targetQuery}
+    return ()=>{adjustmentScope.current=null}
+  },[detail,edits,detailActorId,detailRevision,targetQuery])
   const saveAdjustments = async () => {
-    if (!detail) return
-    const scores: Record<string, number> = {}
-    for (const [answerId, value] of Object.entries(edits)) {
-      if (value.trim() !== '') scores[answerId] = Number(value)
+    if(!detail||appealLock.current||saving||bulkBusy!==null)return
+    const decision=supervisorAdjustmentDecision(detail,edits)
+    if(!decision){toast({title:'لا توجد درجات معدّلة صالحة',description:'تحقق من القيم وأعد المحاولة.'});return}
+    const opening=adjustmentScope.current
+    const fingerprint=supervisorAdjustmentFingerprint(detail)
+    const initialStoreId=useAppStore.getState().user?.id??null
+    const isCurrent=()=>{
+      const scope=adjustmentScope.current,storeId=useAppStore.getState().user?.id??null
+      return !!scope&&scope===opening&&!!scope.actorId&&scope.revision===loadRevision.current.snapshot()&&scope.targetQuery===targetQuery&&storeId===initialStoreId&&(!storeId||storeId===scope.actorId)&&
+        !!scope.detail&&supervisorAdjustmentFingerprint(scope.detail)===fingerprint&&JSON.stringify(scope.edits)===JSON.stringify(edits)&&
+        (!target||(scope.detail.student.id===target.studentId&&scope.detail.exam.programId===target.programId))
     }
-    if (!Object.keys(scores).length) { toast({ title: 'لا تعديلات — غيّر درجة سؤال واحد على الأقل' }); return }
-    setSaving(true)
-    try {
-      const r = await api<{ score: number; passed: boolean }>('/api/supervisor/grade-review', { method: 'PATCH', body: JSON.stringify({ type: detail.type, attemptId: detail.id, scores }) })
-      toast({ title: `اعتُمدت المراجعة — النتيجة الجديدة ${r.score}%`, description: r.passed ? 'الطالب ناجح بهذه النتيجة' : 'النتيجة دون حد النجاح' })
-      setDetail(null)
-      await load()
-    } catch (e: any) {
-      toast({ title: 'تعذر اعتماد المراجعة', description: e?.message || '', variant: 'destructive' })
-    } finally { setSaving(false) }
+    const stale=()=>toast({title:'تغيّرت المحاولة أو الدرجات أو جلسة المشرف',description:'لم تُرسل المراجعة. أعد فتح المحاولة وأكّد مجددًا.',variant:'destructive'})
+    let sent=false
+    try{
+      const result=await runAdminSensitiveAction(appealLock,{
+        isCurrent,
+        confirm:()=>confirmAction({title:'تأكيد مراجعة الدرجات وأثرها على الالتماس',description:decision.description,confirmLabel:'اعتماد المراجعة',tone:'warning'}),
+        execute:async()=>{
+          setSaving(true)
+          const fresh=await api<{attempt:any;actorId?:string}>(`/api/supervisor/grade-review?type=${detail.type}&id=${encodeURIComponent(detail.id)}${targetQuery?'&'+targetQuery:''}`)
+          if(!isCurrent()||fresh.actorId!==opening?.actorId||!fresh.attempt||supervisorAdjustmentFingerprint(fresh.attempt)!==fingerprint){stale();setDetail(null);await load();return}
+          sent=true
+          const r=await sendSupervisorAdjustmentOnce(fetch,decision.payload)
+          toast({title:`اعتُمدت المراجعة — النتيجة الجديدة ${r.score}%`,description:r.passed?'الطالب ناجح بهذه النتيجة':'النتيجة دون حد النجاح'})
+          setDetail(null)
+          await load()
+        },
+      })
+      if(result==='stale')stale()
+    }catch(e:any){
+      if(!sent)toast({title:'تعذر التحقق من المحاولة',description:'لم تُرسل المراجعة.',variant:'destructive'})
+      else if(!e?.status||e.status>=500)toast({title:'نتيجة المراجعة غير مؤكدة',description:'حدّث السجل الرسمي قبل أي إعادة؛ لن تُرسل المراجعة تلقائيًا مرة أخرى.',variant:'destructive'})
+      else toast({title:'تعذر اعتماد المراجعة',description:e?.message||'',variant:'destructive'})
+      setDetail(null);await load()
+    }finally{setSaving(false)}
   }
 
   // مصادقة الدرجة رسميًا (المرحلة 2): سجل اعتماد محفوظ مستقل عن مراجعة
   // التصحيح أعلاه. الخادم هو الحكم — درجة غير نهائية أو طالب غير طلابي
   // يُرفض من المسار نفسه وتظهر رسالته.
   const approveOfficialGrade = async () => {
-    if (!detail) return
+    if (!detail || appealLock.current || saving || bulkBusy!==null) return
     // Do not certify a previously stored score while edited answer marks
     // are still sitting only in the supervisor's browser.
     const unsaved = Object.entries(edits).some(([answerId, value]) => {
@@ -195,7 +244,7 @@ export function SupervisorGradeReviewTab({ focus }: { focus?: { type: 'PROGRAM' 
   }
 
   const runBulk = async (key: string, items: any[]) => {
-    if (bulkBusy || saving) return
+    if (bulkBusy || saving || appealLock.current) return
     const eligible = items.filter(isApprovable)
     if (!eligible.length) return
     if (bulkConfirmKey !== key) { setBulkConfirmKey(key); return }
@@ -230,17 +279,53 @@ export function SupervisorGradeReviewTab({ focus }: { focus?: { type: 'PROGRAM' 
     } finally { setBulkBusy(null) }
   }
 
+  const appealScope=useRef<{actorId:string|null; revision:number; targetQuery:string; appeals:any[]; drafts:typeof appealDrafts}|null>(null)
+  useEffect(()=>{
+    appealScope.current={actorId:appealActorId,revision:loadedRevision,targetQuery,appeals,drafts:appealDrafts}
+    return ()=>{appealScope.current=null}
+  },[appealActorId,loadedRevision,targetQuery,appeals,appealDrafts])
+
   const resolveAppeal = async (appeal: any, action: 'APPROVE' | 'REJECT') => {
-    const draft = appealDrafts[appeal.id] || { response: '', finalScore: '' }
-    if (action === 'APPROVE' && draft.finalScore.trim() === '') { toast({ title: 'قبول الالتماس يحتاج درجة نهائية', variant: 'destructive' }); return }
-    setSaving(true)
-    try {
-      await api('/api/supervisor/appeals', { method: 'PATCH', body: JSON.stringify({ type: appeal.type, attemptId: appeal.id, action, response: draft.response, finalScore: draft.finalScore === '' ? undefined : Number(draft.finalScore) }) })
-      toast({ title: action === 'APPROVE' ? 'قُبل الالتماس واعتُمدت الدرجة' : 'رُفض الالتماس وبقيت النتيجة' })
+    const key=supervisorAppealKey(appeal)
+    const draft = appealDrafts[key] || { response: '', finalScore: '' }
+    const decision=supervisorAppealDecision(appeal,draft,action)
+    if(!decision){toast({title:'تعذر تأكيد القرار',description:'تحقق من الطالب والبرنامج والدرجة النهائية (0–100 عند القبول).',variant:'destructive'});return}
+    if(appealLock.current||saving||bulkBusy!==null)return
+    const opening=appealScope.current
+    const fingerprint=supervisorAppealFingerprint(appeal)
+    const initialStoreId=useAppStore.getState().user?.id??null
+    const isCurrent=()=>{
+      const scope=appealScope.current,storeId=useAppStore.getState().user?.id??null
+      if(!scope||scope!==opening||!scope.actorId||scope.revision!==loadRevision.current.snapshot()||scope.targetQuery!==targetQuery||storeId!==initialStoreId||storeId&&storeId!==scope.actorId)return false
+      const row=scope.appeals.find(a=>supervisorAppealKey(a)===key)
+      const currentDraft=scope.drafts[key]||{response:'',finalScore:''}
+      return !!row && supervisorAppealFingerprint(row)===fingerprint && JSON.stringify(currentDraft)===JSON.stringify(draft)
+        && (!target||(row.student.id===target.studentId&&row.exam.programId===target.programId))
+    }
+    const stale=()=>toast({title:'تغيّر الطالب أو الالتماس أو جلسة المشرف',description:'لم يُرسل القرار. حدّث القائمة وأعد التأكيد.',variant:'destructive'})
+    let sent=false
+    try{
+      const result=await runAdminSensitiveAction(appealLock,{
+        isCurrent,
+        confirm:()=>confirmAction({title:action==='APPROVE'?'تأكيد قبول الالتماس واعتماد الدرجة':'تأكيد رفض الالتماس',description:decision.description,confirmLabel:action==='APPROVE'?'قبول واعتماد الدرجة':'رفض الالتماس',tone:action==='APPROVE'?'warning':'danger'}),
+        execute:async()=>{
+          setSaving(true)
+          const fresh=await api<{appeals:any[];actorId?:string}>('/api/supervisor/appeals'+(targetQuery?'?'+targetQuery:''))
+          const row=fresh.appeals?.find(a=>supervisorAppealKey(a)===key)
+          if(!isCurrent()||fresh.actorId!==opening?.actorId||!row||supervisorAppealFingerprint(row)!==fingerprint){stale();await load();return}
+          sent=true
+          await sendSupervisorAppealOnce(fetch,decision.payload)
+          toast({ title: action === 'APPROVE' ? 'قُبل الالتماس واعتُمدت الدرجة' : 'رُفض الالتماس وبقيت النتيجة' })
+          await load()
+        },
+      })
+      if(result==='stale')stale()
+    }catch(e:any){
+      if(!sent)toast({title:'تعذر التحقق من الالتماس',description:'لم يُرسل القرار. أعد تحميل القائمة.',variant:'destructive'})
+      else if(!e?.status||e.status>=500)toast({title:'نتيجة القرار غير مؤكدة',description:'حدّث السجل الرسمي قبل أي إعادة؛ لن يُعاد إرسال القرار تلقائيًا.',variant:'destructive'})
+      else toast({title:'تعذر البت في الالتماس',description:e?.message||'',variant:'destructive'})
       await load()
-    } catch (e: any) {
-      toast({ title: 'تعذر البت في الالتماس', description: e?.message || '', variant: 'destructive' })
-    } finally { setSaving(false) }
+    }finally{setSaving(false)}
   }
 
   if (loading) return <div className="flex h-40 items-center justify-center"><Loader2 className="h-7 w-7 animate-spin text-[#c9a227]" /></div>
@@ -259,6 +344,7 @@ export function SupervisorGradeReviewTab({ focus }: { focus?: { type: 'PROGRAM' 
 
   return (
     <div className="w-full min-w-0 max-w-full space-y-5 overflow-x-hidden" dir="rtl">
+      {appealDialog}
       {loadError && <div role="alert" className="break-words rounded-xl border border-red-300 bg-red-50 p-3 text-xs font-bold text-red-800">تعذر تحميل بعض بيانات المشرف: {loadError} <button type="button" onClick={() => void load()} className="mr-2 underline">إعادة المحاولة</button></div>}
       <Card className="w-full min-w-0 overflow-hidden"><CardContent className="min-w-0 space-y-3 p-3 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -288,7 +374,7 @@ export function SupervisorGradeReviewTab({ focus }: { focus?: { type: 'PROGRAM' 
         <h3 className="flex items-center gap-2 text-base font-black text-[#0f2b46]"><Gavel className="h-5 w-5 text-[#a8841a]" /> التماسات مراجعة بانتظار بتّك ({appeals.length})</h3>
         {!appeals.length && <p className="text-xs font-bold text-slate-500">لا التماسات معلّقة من طلابك. الالتماس يصلك فقط من طالب معيّن عليك أنت.</p>}
         {appeals.map((a) => {
-          const draft = appealDrafts[a.id] || { response: '', finalScore: '' }
+          const draft = appealDrafts[supervisorAppealKey(a)] || { response: '', finalScore: '' }
           return (
             <div key={`${a.type}-${a.id}`} className="space-y-2 rounded-2xl border border-red-100 bg-red-50/50 p-4 text-xs font-bold leading-6 text-slate-600">
               <div className="flex flex-wrap items-center gap-2">
@@ -302,13 +388,13 @@ export function SupervisorGradeReviewTab({ focus }: { focus?: { type: 'PROGRAM' 
               <div className="flex flex-wrap items-end gap-2">
                 <Button size="sm" variant="outline" className="text-[11px] font-bold" onClick={() => void openDetail(a.type, a.id)}>مراجعة الإجابات أولًا</Button>
                 <label className="space-y-1 text-[11px] font-black text-slate-500">درجة نهائية عند القبول
-                  <Input type="number" min={0} max={100} value={draft.finalScore} onChange={(e) => setAppealDrafts((s) => ({ ...s, [a.id]: { ...draft, finalScore: e.target.value } }))} className="w-28 bg-white" />
+                  <Input type="number" min={0} max={100} value={draft.finalScore} onChange={(e) => setAppealDrafts((s) => ({ ...s, [supervisorAppealKey(a)]: { ...draft, finalScore: e.target.value } }))} className="w-28 bg-white" />
                 </label>
                 <label className="min-w-52 flex-1 space-y-1 text-[11px] font-black text-slate-500">ردّك للطالب
-                  <Input value={draft.response} onChange={(e) => setAppealDrafts((s) => ({ ...s, [a.id]: { ...draft, response: e.target.value } }))} className="bg-white" placeholder="اختياري — يصل الطالب مع القرار" />
+                  <Input maxLength={2000} value={draft.response} onChange={(e) => setAppealDrafts((s) => ({ ...s, [supervisorAppealKey(a)]: { ...draft, response: e.target.value } }))} className="bg-white" placeholder="اختياري — يصل الطالب مع القرار" />
                 </label>
-                <Button size="sm" disabled={saving} className="bg-emerald-600 text-[11px] font-black hover:bg-emerald-700" onClick={() => void resolveAppeal(a, 'APPROVE')}>قبول واعتماد الدرجة</Button>
-                <Button size="sm" disabled={saving} variant="outline" className="text-[11px] font-black text-red-600" onClick={() => void resolveAppeal(a, 'REJECT')}>رفض الالتماس</Button>
+                <Button size="sm" disabled={saving||!appealActorId} className="bg-emerald-600 text-[11px] font-black hover:bg-emerald-700" onClick={() => void resolveAppeal(a, 'APPROVE')}>قبول واعتماد الدرجة</Button>
+                <Button size="sm" disabled={saving||!appealActorId} variant="outline" className="text-[11px] font-black text-red-600" onClick={() => void resolveAppeal(a, 'REJECT')}>رفض الالتماس</Button>
               </div>
             </div>
           )

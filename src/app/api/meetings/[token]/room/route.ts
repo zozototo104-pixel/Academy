@@ -252,6 +252,39 @@ async function onlinePeers(meetingId: string): Promise<{ peerId: string; name: s
   return [...byPeer.values()]
 }
 
+async function officialRoomRoster(meetingId: string) {
+  const rows = await db.adminMeetingSignal.findMany({
+    where: { meetingId, type: PRESENCE_TYPE, createdAt: { gte: new Date(Date.now() - ONLINE_WINDOW_MS) } },
+    orderBy: { createdAt: 'desc' },
+    take: 150,
+  })
+  const peerByUser = new Map<string, string>()
+  for (const row of rows) {
+    const { userId } = parsePresence(row.payload)
+    if (userId && !peerByUser.has(userId)) peerByUser.set(userId, row.fromPeer)
+  }
+  if (!peerByUser.size) return []
+  const validInvites = await db.adminMeetingInvite.findMany({
+    where: {
+      meetingId, claimedByUserId: { in: [...peerByUser.keys()] },
+      revokedAt: null, expiresAt: { gt: new Date() },
+    },
+    select: { claimedByUserId: true, inviteeName: true },
+  })
+  const inviteName = new Map(validInvites.map(row => [row.claimedByUserId, row.inviteeName]))
+  const accounts = await db.user.findMany({
+    where: { id: { in: [...peerByUser.keys()] }, status: 'ACTIVE' },
+    select: { id: true, role: true, name: true },
+  })
+  return accounts.flatMap(account => {
+    if (account.role !== 'ADMIN' && !inviteName.has(account.id)) return []
+    return [{
+      seat: peerByUser.get(account.id)!,
+      name: (account.name?.trim() || inviteName.get(account.id)?.trim() || 'مشارك').slice(0, 80),
+    }]
+  }).sort((a, b) => a.seat.localeCompare(b.seat))
+}
+
 // مالك الاتصال: صف الحضور الطازج لهذا peerId يجب أن يخص هذا المستخدم.
 async function requireOwnedPeer(meetingId: string, peerId: string, userId: string) {
   assertValidPeerId(peerId)
@@ -315,6 +348,11 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ toke
     // Every room GET, including discovery without peerId, must respect the join window.
     // Otherwise peers and ICE/TURN credentials are exposed before entry opens.
     assertJoinOpen(actor.meeting)
+    if (req.nextUrl.searchParams.get('view') === 'roster') {
+      // A lobby read is not a join: no attendance, signals, or media credentials.
+      return NextResponse.json({ people: await officialRoomRoster(actor.meeting.id) },
+        { headers: { 'Cache-Control': 'private, no-store' } })
+    }
     const peerId = normalizePeerId(req.nextUrl.searchParams.get('peerId'))
 
     if (peerId) {

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
-import { auditLecture, canManageSession, isAdmin, getProgramStudentIds, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
+import { auditLecture, canManageSession, isAdmin, getLectureRecipientIds, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
 import { externalLectureZoomDisabled, isExternalLectureZoomBlocked, isLecturesEnabled } from '@/lib/lectures/config'
 import { safeAuditDetails } from '@/lib/lectures/audit'
 
@@ -181,7 +181,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
         title: 'إزالة لقاء من جدول المحاضرات',
         body: `أُزيل اللقاء «${session.title}» من جدول المحاضرات. يرجى مراجعة جدول التخصص المحدّث.`,
         emailSubject: 'تحديث جدول محاضرات البرنامج',
-      }, session.series.cohortId ? await getProgramStudentIds(session.series.programId, session.series.cohortId) : undefined).catch(() => { notificationWarning = true })
+      }, session.series.cohortId ? await getLectureRecipientIds(session.series.programId, session.series.cohortId) : undefined).catch(() => { notificationWarning = true })
     }
     return NextResponse.json({ deleted: true, deletedAttendances: deleted.attendanceCount, detachedVideos: session._count.videos, notificationWarning })
   } catch (error: any) {

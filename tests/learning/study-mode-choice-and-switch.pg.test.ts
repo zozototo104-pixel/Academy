@@ -103,6 +103,7 @@ mock.module('@/lib/auth', () => ({
     return actor
   },
   getCurrentUser: async () => actor,
+  getSessionUserForStatus: async () => actor,
   hashPassword: async (p: string) => 'hashed-' + p,
   verifyPassword: async () => true,
   setSessionCookie: async () => {},
@@ -111,6 +112,7 @@ mock.module('@/lib/auth', () => ({
 const admissionsApi = await import('../../src/app/api/admissions/route')
 const programsApi = await import('../../src/app/api/programs/route')
 const myCohortsApi = await import('../../src/app/api/my/learning-cohorts/route')
+const { readCampusContext } = await import('../../src/lib/campus-context')
 const switchApi = await import('../../src/app/api/my/study-mode-switch/route')
 const preCohortRefundsApi = await import('../../src/app/api/learning-cohorts/pre-cohort-refunds/route')
 const readinessApi = await import('../../src/app/api/admin/program-readiness/route')
@@ -480,6 +482,20 @@ test('1) Unprepared program: AI activates traditionally, Human waits without fak
   expect(prePlanRow.financiallyEligible).toBe(true)
   expect(prePlanRow.canSwitchToAiSelfStudy).toBe(true)
 
+  // The same owned pre-plan application must offer the same program in Campus,
+  // without inventing a seat or exposing it to an AI student on that program.
+  actor = { ...studentHumanUnprep, status: 'ACTIVE' }
+  const campusBeforePlan = await readCampusContext(unprepProgramId)
+  const switchCard = campusBeforePlan.cards.find(card => card.label.startsWith('التحويل مجانًا'))
+  expect(switchCard?.programId).toBe(unprepProgramId)
+  expect(switchCard?.href).toBe('/campus/counter/cohorts?programId=' + unprepProgramId)
+  expect(campusBeforePlan.cards.find(card => card.label === 'تتبّع الطلب')?.detail).toContain('لا يوجد حجز مقعد')
+  const noOtherProgram = await readCampusContext(humanPlanProgramId)
+  expect(noOtherProgram.cards.some(card => card.label.startsWith('التحويل مجانًا'))).toBe(false)
+  actor = { ...studentAiUnprep, status: 'ACTIVE' }
+  const otherCampus = await readCampusContext(unprepProgramId)
+  expect(otherCampus.cards.some(card => card.label.startsWith('التحويل مجانًا'))).toBe(false)
+
   // Quality Center RBAC: Student & Supervisor blocked; Admin gets separated, deduplicated AI & Human lists.
   actor = studentHumanUnprep
   expect((await readinessApi.GET(new NextRequest('http://localhost/api/admin/program-readiness'))).status).toBe(401)
@@ -542,6 +558,10 @@ test('1) Unprepared program: AI activates traditionally, Human waits without fak
     }),
   )
   expect(dupRefundRes.status).toBe(409)
+
+  actor = { ...studentHumanUnprep, status: 'ACTIVE' }
+  const campusRefundPending = await readCampusContext(unprepProgramId)
+  expect(campusRefundPending.cards.some(card => card.label.startsWith('التحويل مجانًا'))).toBe(false)
 
   // While refund is pending (REQUESTED), student cannot switch to AI.
   actor = studentHumanUnprep

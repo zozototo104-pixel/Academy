@@ -1,7 +1,10 @@
+import { supervisorTargetFromParams, type SupervisorServiceTarget } from '@/lib/supervisor-service-target'
+import { verifySupervisorServiceTarget } from '@/lib/campus-supervisor-service-target'
+import { supervisorAppealScope } from '@/lib/supervisor-appeal-scope'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { resolveExamAppeal, type AttemptKind } from '@/lib/supervisor-grade-review'
-import { isAssignedStudent, requireSupervisor, supervisorStudentIds } from '@/lib/supervisor-scope'
+import { requireSupervisor } from '@/lib/supervisor-scope'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -10,36 +13,28 @@ function clean(value: unknown, max = 100) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max)
 }
 
+type AppealActor={id:string;role:string}
+type AppealScope=Awaited<ReturnType<typeof supervisorAppealScope>>
+function scopeKey(scope:AppealScope) {
+  if(!scope)return 'none'
+  if(!('OR'in scope)||!scope.OR)return 'admin'
+  return JSON.stringify([...new Set(scope.OR.map(row=>JSON.stringify([row.userId,row.programId])))].sort())
+}
+async function ensureCurrentScope(actor:AppealActor,target:SupervisorServiceTarget|null,scope:AppealScope) {
+  const current=await requireSupervisor().catch(()=>null)
+  if(!current||current.id!==actor.id||current.role!==actor.role)return false
+  if(target)return verifySupervisorServiceTarget(current,target)
+  return scopeKey(await supervisorAppealScope(current))===scopeKey(scope)
+}
+const changedScope=(target:SupervisorServiceTarget|null)=>NextResponse.json({
+  error:'تغيّر نطاق الإشراف؛ أعد تحميل الالتماسات',code:'SUPERVISOR_SCOPE_CHANGED',
+},{status:target?403:503})
+
 // Read-only reopening appeals, scoped to the student's CURRENT supervisor in
 // the same programme. All decisions remain in /api/admin/reopen-appeals.
-async function readReopenAppeals(actor: { id: string; role: string }) {
-  let scope: any = {}
-  if (actor.role !== 'ADMIN') {
-    const candidates = await db.admissionApplication.findMany({
-      where: { supervisorId: actor.id, userId: { not: null }, programId: { not: null } },
-      select: { userId: true, programId: true },
-    })
-    if (!candidates.length) return NextResponse.json({ appeals: [] })
-
-    // Old admission rows must not grant access after a supervisor change.
-    const userIds = [...new Set(candidates.map((a) => a.userId).filter((id): id is string => Boolean(id)))]
-    const programIds = [...new Set(candidates.map((a) => a.programId).filter((id): id is string => Boolean(id)))]
-    const assignments = await db.admissionApplication.findMany({
-      where: { userId: { in: userIds }, programId: { in: programIds } },
-      orderBy: [{ supervisorAt: 'desc' }, { createdAt: 'desc' }],
-      select: { userId: true, programId: true, supervisorId: true },
-    })
-    const latest = new Map<string, string | null>()
-    for (const assignment of assignments) {
-      if (!assignment.userId || !assignment.programId) continue
-      const key = JSON.stringify([assignment.userId, assignment.programId])
-      if (!latest.has(key)) latest.set(key, assignment.supervisorId)
-    }
-    const pairs = candidates.filter((a) => a.userId && a.programId && latest.get(JSON.stringify([a.userId, a.programId])) === actor.id)
-    if (!pairs.length) return NextResponse.json({ appeals: [] })
-    scope = { OR: pairs.map((a) => ({ userId: a.userId!, programId: a.programId! })) }
-  }
-
+async function readReopenAppeals(actor: { id: string; role: string }, target: SupervisorServiceTarget | null = null) {
+  const scope = target ? {OR:[{userId:target.studentId,programId:target.programId}]} : await supervisorAppealScope(actor)
+  if(!scope)return await ensureCurrentScope(actor,target,scope)?NextResponse.json({appeals:[]}):changedScope(target)
   const appeals = await db.reopenAppeal.findMany({
     where: scope,
     orderBy: { createdAt: 'desc' },
@@ -61,7 +56,8 @@ async function readReopenAppeals(actor: { id: string; role: string }) {
   const names = new Map<string, string>(students.map((row) => [row.id, row.name] as [string, string]))
   const titles = new Map<string, string>(programs.map((row) => [row.id, row.titleAr || row.titleEn || ''] as [string, string]))
   const unitTitles = new Map<string, string>(units.map((row) => [row.id, row.title] as [string, string]))
-  return NextResponse.json({ appeals: appeals.map((a) => ({
+  if(!await ensureCurrentScope(actor,target,scope))return changedScope(target)
+  return NextResponse.json({ actorId:actor.id, appeals: appeals.map((a) => ({
     ...a,
     studentName: names.get(a.userId) || 'طالب',
     programTitle: titles.get(a.programId) || 'برنامج',
@@ -74,18 +70,17 @@ async function readReopenAppeals(actor: { id: string; role: string }) {
 export async function GET(req: NextRequest) {
   try {
     const actor = await requireSupervisor()
-    if (req?.nextUrl.searchParams.get('view') === 'reopen') return await readReopenAppeals(actor)
+    const selected = supervisorTargetFromParams(req.nextUrl.searchParams)
+    const target = selected.target
+    if(selected.requested && (!target || !await verifySupervisorServiceTarget(actor,target))) return NextResponse.json({error:'الطالب والبرنامج غير متاحين ضمن نطاق إشرافك الحالي'}, {status:403})
+    if (req?.nextUrl.searchParams.get('view') === 'reopen') return await readReopenAppeals(actor,target)
     // Administration must see pending appeals even for direct enrollments
-    // without an admission application or an assigned supervisor.
-    if (actor.role !== 'ADMIN' && !(await supervisorStudentIds(actor)).length) {
-      return NextResponse.json({ appeals: [] })
-    }
-    // A student can have multiple programmes with different supervisors.
-    const assignedPairs = actor.role === 'ADMIN' ? [] : await db.admissionApplication.findMany({
-      where: { supervisorId: actor.id, userId: { not: null }, programId: { not: null } },
-      select: { userId: true, programId: true },
-    })
-    if (actor.role !== 'ADMIN' && !assignedPairs.length) return NextResponse.json({ appeals: [] })
+    // without an admission application or an assigned supervisor. A
+    // supervisor sees only pairs whose LATEST assignment is still theirs;
+    // an older admission row must not resurrect a transferred student.
+    const scope = target ? {OR:[{userId:target.studentId,programId:target.programId}]} : await supervisorAppealScope(actor)
+    if(!scope)return await ensureCurrentScope(actor,target,scope)?NextResponse.json({actorId:actor.id,appeals:[]}):changedScope(target)
+    const assignedPairs = actor.role === 'ADMIN' ? [] : (scope as { OR: Array<{ userId: string; programId: string }> }).OR
     const unitScope = actor.role === 'ADMIN'
       ? {}
       : { OR: assignedPairs.map((p) => ({ userId: p.userId!, exam: { unit: { programId: p.programId! } } })) }
@@ -101,7 +96,7 @@ export async function GET(req: NextRequest) {
         select: {
           id: true, score: true, passed: true, appealReason: true, appealedAt: true, submittedAt: true,
           user: { select: { id: true, name: true, email: true } },
-          exam: { select: { id: true, title: true, passScore: true, unit: { select: { title: true, program: { select: { titleAr: true } } } } } },
+          exam: { select: { id: true, title: true, passScore: true, unit: { select: { title: true, programId:true, program: { select: { titleAr: true } } } } } },
         },
       }),
       dbAny.programExamAttempt.findMany({
@@ -111,15 +106,16 @@ export async function GET(req: NextRequest) {
         select: {
           id: true, score: true, finalScore: true, passed: true, appealReason: true, appealedAt: true, submittedAt: true,
           user: { select: { id: true, name: true, email: true } },
-          exam: { select: { id: true, title: true, passScore: true, program: { select: { titleAr: true } } } },
+          exam: { select: { id: true, title: true, passScore: true, programId:true, program: { select: { titleAr: true } } } },
         },
       }),
     ])
     const appeals = [
-      ...unitAppeals.map((a: any) => ({ type: 'UNIT', id: a.id, score: a.score, finalScore: null, passed: a.passed, appealReason: a.appealReason, appealedAt: a.appealedAt, student: a.user, exam: { id: a.exam.id, title: a.exam.title, passScore: a.exam.passScore, programTitle: a.exam.unit.program.titleAr, unitTitle: a.exam.unit.title } })),
-      ...programAppeals.map((a: any) => ({ type: 'PROGRAM', id: a.id, score: a.score, finalScore: a.finalScore, passed: a.passed, appealReason: a.appealReason, appealedAt: a.appealedAt, student: a.user, exam: { id: a.exam.id, title: a.exam.title, passScore: a.exam.passScore, programTitle: a.exam.program.titleAr, unitTitle: null } })),
+      ...unitAppeals.map((a: any) => ({ type: 'UNIT', id: a.id, score: a.score, finalScore: null, passed: a.passed, appealReason: a.appealReason, appealedAt: a.appealedAt, student: a.user, exam: { id: a.exam.id, title: a.exam.title, passScore: a.exam.passScore, programId: a.exam.unit.programId, programTitle: a.exam.unit.program.titleAr, unitTitle: a.exam.unit.title } })),
+      ...programAppeals.map((a: any) => ({ type: 'PROGRAM', id: a.id, score: a.score, finalScore: a.finalScore, passed: a.passed, appealReason: a.appealReason, appealedAt: a.appealedAt, student: a.user, exam: { id: a.exam.id, title: a.exam.title, passScore: a.exam.passScore, programId: a.exam.programId, programTitle: a.exam.program.titleAr, unitTitle: null } })),
     ].sort((a, b) => new Date(a.appealedAt || 0).getTime() - new Date(b.appealedAt || 0).getTime())
-    return NextResponse.json({ appeals })
+    if(!await ensureCurrentScope(actor,target,scope))return changedScope(target)
+    return NextResponse.json({ actorId:actor.id, appeals })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'هذه الصفحة مخصصة للمشرفين والإدارة' }, { status: 403 })
     console.error('supervisor appeals GET error:', e)
@@ -139,15 +135,8 @@ export async function PATCH(req: NextRequest) {
     if (!attemptId) return NextResponse.json({ error: 'معرف المحاولة مطلوب' }, { status: 400 })
     if (action !== 'APPROVE' && action !== 'REJECT') return NextResponse.json({ error: 'قرار الالتماس غير صالح' }, { status: 400 })
 
-    const dbAny = db as any
-    const attempt: any = type === 'UNIT'
-      ? await dbAny.examAttempt.findUnique({ where: { id: attemptId }, select: { userId: true, exam: { select: { unit: { select: { programId: true } } } } } })
-      : await dbAny.programExamAttempt.findUnique({ where: { id: attemptId }, select: { userId: true, exam: { select: { programId: true } } } })
-    if (!attempt) return NextResponse.json({ error: 'المحاولة غير موجودة' }, { status: 404 })
-    const programId = type === 'UNIT' ? attempt.exam?.unit?.programId : attempt.exam?.programId
-    if (!programId || !(await isAssignedStudent(actor, attempt.userId, programId))) {
-      return NextResponse.json({ error: 'هذا الالتماس ليس ضمن الطالب والبرنامج المعيّنين عليك' }, { status: 403 })
-    }
+    // No separate pre-check: resolveExamAppeal re-verifies the latest
+    // assignment locked inside the decision transaction itself.
     const result = await resolveExamAppeal(actor, type, attemptId, action, String(body?.response || ''), body?.finalScore)
     return NextResponse.json({ ok: true, ...result })
   } catch (e: any) {

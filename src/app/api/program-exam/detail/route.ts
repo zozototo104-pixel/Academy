@@ -1,3 +1,4 @@
+import { countedExamAttempts } from '@/lib/exam-attempt-count'
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
@@ -7,7 +8,6 @@ import { calculateSemesterReadiness } from '@/lib/semester-readiness'
 import { enforceSemesterTuitionGate } from '@/lib/tuition-installments'
 import { EXAM_ATTEMPT_POLICY_SINCE, getExamMaxAttempts } from '@/lib/exam-attempt-policy'
 
-const COMPLETED_PROGRAM_ATTEMPT_STATUSES = ['GRADED', 'EXPIRED', 'NEEDS_REVIEW']
 
 // GET /api/program-exam/detail?examId=xxx — امتحان الفصل للمسجلين المفعّلين فقط
 // Published questions only; progression follows official semester approval.
@@ -137,7 +137,7 @@ export async function GET(req: NextRequest) {
       }),
       getExamMaxAttempts('PROGRAM'),
       db.programExamAttempt.count({
-        where: { userId: user.id, examId, status: { in: COMPLETED_PROGRAM_ATTEMPT_STATUSES }, createdAt: { gte: EXAM_ATTEMPT_POLICY_SINCE } },
+        where: { ...countedExamAttempts(user.id, EXAM_ATTEMPT_POLICY_SINCE), examId },
       }),
     ])
 
@@ -163,6 +163,10 @@ export async function GET(req: NextRequest) {
         maxAttempts,
         attemptsUsed: completedAttempts,
         hasActiveAttempt: !!currentActiveAttempt,
+        draftScope: currentActiveAttempt && activeStartedAt ? {
+          ownerId: user.id, programId: exam.program.id, examId, examType: 'PROGRAM',
+          attemptId: currentActiveAttempt.id, startedAtMs: String(activeStartedAt.getTime()),
+        } : null,
         questionsCount: exam.questions.length,
       },
       // الأسئلة لا تُرسل إلا مع محاولة نشطة بدأت على الخادم — قبل البدء يطّلع

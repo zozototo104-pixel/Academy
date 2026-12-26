@@ -4,6 +4,9 @@ import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { findDuplicateAnswerQuestionIds, findMissingAnswerQuestionIds, sumRequiredAnswerPoints } from '@/lib/answer-completeness'
 import type { SupervisorActor } from '@/lib/supervisor-scope'
+import { lockLatestSupervisorAssignment } from '@/lib/supervisor-appeal-scope'
+import { parseAppealFinalScore } from '@/lib/appeal-final-score'
+import { isAactTestEmail } from '@/lib/prod-safety'
 
 // مراجعة المشرف البشري لنتائج طلابه بعد تصحيح الذكاء + البتّ في
 // التماسات المراجعة. النتيجة الأصلية تصل الطالب فور تصحيح الذكاء كما
@@ -138,14 +141,11 @@ export async function applyScoreAdjustments(
     if (!attempt) throw Object.assign(new Error('NOT_FOUND'), { userMessage: 'المحاولة غير موجودة' })
     const programId = type === 'UNIT' ? attempt.exam?.unit?.programId : attempt.exam?.programId
     if (!programId) throw Object.assign(new Error('FORBIDDEN'), { userMessage: 'تعذر التحقق من برنامج المحاولة', status: 403 })
-    if (actor.role !== 'ADMIN') {
-      // Re-check authorization inside the write transaction; a different
-      // programme belonging to the same student is not in this supervisor's scope.
-      const assignment = await txAny.admissionApplication.findFirst({
-        where: { supervisorId: actor.id, userId: attempt.userId, programId },
-        select: { id: true },
-      })
-      if (!assignment) throw Object.assign(new Error('FORBIDDEN'), { userMessage: 'هذا الامتحان خارج البرنامج المعيّن عليك', status: 403 })
+    // Re-check the LATEST assignment inside the write transaction, locked
+    // against a concurrent supervision transfer; an older admission row
+    // naming this supervisor no longer suffices after a transfer.
+    if (!(await lockLatestSupervisorAssignment(txAny, actor, attempt.userId, programId))) {
+      throw Object.assign(new Error('FORBIDDEN'), { userMessage: 'هذا الامتحان خارج البرنامج المعيّن عليك', status: 403 })
     }
     if (!['GRADED', 'NEEDS_REVIEW'].includes(attempt.status)) {
       throw Object.assign(new Error('NOT_REVIEWABLE'), { userMessage: 'هذه المحاولة ليست مصححة بعد' })
@@ -262,7 +262,10 @@ export async function applyScoreAdjustments(
 }
 
 // البتّ في التماس مراجعة — يستخدمه المشرف المعيّن (قائمته) ومسار
-// الامتحان الفصلي القائم (أدمن أو المشرف المعيّن للطالب).
+// الامتحان الفصلي القائم (أدمن أو المشرف المعيّن للطالب). قرار المشرف
+// مربوط بآخر تعيين صحيح لنفس الطالب والبرنامج وقت الحفظ: الفحص مقفل
+// داخل معاملة الحسم نفسها، فلا يكفي تعيين قديم ولا يمر نقل إشراف
+// بين فحص المسار والكتابة، وقرار متزامن ثانٍ يتعارض بدل الكتابة فوقه.
 export async function resolveExamAppeal(
   actor: SupervisorActor,
   type: AttemptKind,
@@ -271,46 +274,64 @@ export async function resolveExamAppeal(
   response: string,
   finalScoreInput: unknown,
 ): Promise<{ finalScore: number | null; passed: boolean | null }> {
-  const dbAny = db as any
-  const attempt: any = type === 'UNIT'
-    ? await dbAny.examAttempt.findUnique({ where: { id: attemptId }, select: { id: true, userId: true, status: true, appealStatus: true, score: true, exam: { select: { title: true, passScore: true, unit: { select: { programId: true } } } } } })
-    : await dbAny.programExamAttempt.findUnique({ where: { id: attemptId }, select: { id: true, userId: true, status: true, appealStatus: true, score: true, finalScore: true, exam: { select: { title: true, passScore: true, programId: true } } } })
-  if (!attempt) throw Object.assign(new Error('NOT_FOUND'), { userMessage: 'المحاولة غير موجودة', status: 404 })
-  if (attempt.status !== 'GRADED') throw Object.assign(new Error('APPEAL_REQUIRES_GRADED_ATTEMPT'), { userMessage: 'لا يمكن البت في التماس إلا على محاولة مصححة', status: 409 })
-  if ((attempt.appealStatus ?? 'NONE') !== 'PENDING') throw Object.assign(new Error('NO_PENDING_APPEAL'), { userMessage: 'لا يوجد التماس قيد المراجعة لهذه المحاولة', status: 409 })
-
-  const programId = type === 'UNIT' ? attempt.exam.unit?.programId : attempt.exam.programId
   const responseText = String(response || '').trim().slice(0, 2000)
-
+  let clamped: number | null = null
   if (action === 'APPROVE') {
-    const finalScore = Number(finalScoreInput)
-    if (!Number.isFinite(finalScore)) throw Object.assign(new Error('FINAL_SCORE_REQUIRED'), { userMessage: 'قبول الالتماس يحتاج درجة نهائية رقمية', status: 400 })
-    const clamped = Math.max(0, Math.min(100, Math.round(finalScore * 10) / 10))
-    const passed = clamped >= attempt.exam.passScore
-    // كتابة مشروطة بالحالة التي قُرئت أعلاه (كنمط applyScoreAdjustments
-    // في هذا الملف ومسار الأدمن): قرار متزامن من جلسة أخرى ⟸ تعارض
-    // صريح بدل كتابة صامتة فوق قراره.
-    const saved = type === 'UNIT'
-      ? await dbAny.examAttempt.updateMany({
-        where: { id: attempt.id, status: 'GRADED', appealStatus: 'PENDING' },
-        data: { score: clamped, passed, appealStatus: 'REVIEWED', appealResponse: responseText || 'تم قبول الالتماس واعتماد الدرجة النهائية بعد مراجعة مشرفك.', reviewedById: actor.id, reviewedAt: new Date() },
-      })
-      : await dbAny.programExamAttempt.updateMany({
-        where: { id: attempt.id, status: 'GRADED', appealStatus: 'PENDING' },
-        data: { finalScore: clamped, passed, appealStatus: 'REVIEWED', appealResponse: responseText || 'تم قبول الالتماس واعتماد الدرجة النهائية بعد المراجعة.', reviewedById: actor.id, reviewedAt: new Date() },
-      })
-    if (saved.count !== 1) throw Object.assign(new Error('CONCURRENT_REVIEW'), { userMessage: 'حُسم هذا الالتماس من جلسة أخرى؛ حدّث الصفحة قبل المحاولة مجددًا', status: 409 })
-    await completeIfEligible(attempt.userId, programId).catch(() => null)
-    await notify(attempt.userId, 'GENERAL', 'تم البت في التماس مراجعة نتيجتك', `راجع مشرفك التماسك على «${attempt.exam.title}» واعتمد درجتك النهائية: ${clamped}%.`, '/?view=dashboard')
-    return { finalScore: clamped, passed }
+    const finalScore = parseAppealFinalScore(finalScoreInput)
+    if (finalScore === null) throw Object.assign(new Error('FINAL_SCORE_REQUIRED'), { userMessage: 'قبول الالتماس يحتاج درجة نهائية رقمية', status: 400 })
+    clamped = Math.max(0, Math.min(100, Math.round(finalScore * 10) / 10))
   }
 
-  const data = { appealStatus: 'REVIEWED', appealResponse: responseText || 'تمت مراجعة الالتماس وبقيت النتيجة كما هي.', reviewedById: actor.id, reviewedAt: new Date() }
-  const saved = type === 'UNIT'
-    ? await dbAny.examAttempt.updateMany({ where: { id: attempt.id, status: 'GRADED', appealStatus: 'PENDING' }, data })
-    : await dbAny.programExamAttempt.updateMany({ where: { id: attempt.id, status: 'GRADED', appealStatus: 'PENDING' }, data })
-  if (saved.count !== 1) throw Object.assign(new Error('CONCURRENT_REVIEW'), { userMessage: 'حُسم هذا الالتماس من جلسة أخرى؛ حدّث الصفحة قبل المحاولة مجددًا', status: 409 })
-  await notify(attempt.userId, 'GENERAL', 'تم البت في التماس مراجعة نتيجتك', `راجع مشرفك التماسك على «${attempt.exam.title}»: ${data.appealResponse}`, '/?view=dashboard')
-  const current = type === 'UNIT' ? attempt.score : (attempt.finalScore ?? attempt.score)
-  return { finalScore: current ?? null, passed: current != null ? current >= attempt.exam.passScore : null }
+  const decided = await db.$transaction(async (tx) => {
+    const txAny = tx as any
+    const attempt: any = type === 'UNIT'
+      ? await txAny.examAttempt.findUnique({ where: { id: attemptId }, select: { id: true, userId: true, status: true, appealStatus: true, score: true, exam: { select: { title: true, passScore: true, unit: { select: { programId: true } } } } } })
+      : await txAny.programExamAttempt.findUnique({ where: { id: attemptId }, select: { id: true, userId: true, status: true, appealStatus: true, score: true, finalScore: true, exam: { select: { title: true, passScore: true, programId: true } } } })
+    if (!attempt) throw Object.assign(new Error('NOT_FOUND'), { userMessage: 'المحاولة غير موجودة', status: 404 })
+    const programId = type === 'UNIT' ? attempt.exam.unit?.programId : attempt.exam.programId
+    if (!programId || !(await lockLatestSupervisorAssignment(txAny, actor, attempt.userId, programId))) {
+      throw Object.assign(new Error('FORBIDDEN'), { userMessage: 'هذا الالتماس ليس ضمن الطالب والبرنامج المعيّنين عليك', status: 403 })
+    }
+    if (attempt.status !== 'GRADED') throw Object.assign(new Error('APPEAL_REQUIRES_GRADED_ATTEMPT'), { userMessage: 'لا يمكن البت في التماس إلا على محاولة مصححة', status: 409 })
+    if ((attempt.appealStatus ?? 'NONE') !== 'PENDING') throw Object.assign(new Error('NO_PENDING_APPEAL'), { userMessage: 'لا يوجد التماس قيد المراجعة لهذه المحاولة', status: 409 })
+
+    const passed = clamped != null ? clamped >= attempt.exam.passScore : null
+    const appealResponse = clamped != null
+      ? responseText || (type === 'UNIT' ? 'تم قبول الالتماس واعتماد الدرجة النهائية بعد مراجعة مشرفك.' : 'تم قبول الالتماس واعتماد الدرجة النهائية بعد المراجعة.')
+      : responseText || 'تمت مراجعة الالتماس وبقيت النتيجة كما هي.'
+    const data = clamped != null
+      ? type === 'UNIT'
+        ? { score: clamped, passed, appealStatus: 'REVIEWED', appealResponse, reviewedById: actor.id, reviewedAt: new Date() }
+        : { finalScore: clamped, passed, appealStatus: 'REVIEWED', appealResponse, reviewedById: actor.id, reviewedAt: new Date() }
+      : { appealStatus: 'REVIEWED', appealResponse, reviewedById: actor.id, reviewedAt: new Date() }
+    const saved = type === 'UNIT'
+      ? await txAny.examAttempt.updateMany({ where: { id: attempt.id, status: 'GRADED', appealStatus: 'PENDING' }, data })
+      : await txAny.programExamAttempt.updateMany({ where: { id: attempt.id, status: 'GRADED', appealStatus: 'PENDING' }, data })
+    if (saved.count !== 1) throw Object.assign(new Error('CONCURRENT_REVIEW'), { userMessage: 'حُسم هذا الالتماس من جلسة أخرى؛ حدّث الصفحة قبل المحاولة مجددًا', status: 409 })
+    // Preserve the existing QA notification suppression, but for an
+    // ordinary recipient the decision and its platform notification are
+    // one transaction. A failed notice write rolls back the decision.
+    const student = await tx.user.findUnique({where:{id:attempt.userId},select:{email:true}})
+    if (!isAactTestEmail(student?.email)) {
+      await tx.notification.create({data:{
+        userId:attempt.userId,type:'GENERAL',title:'تم البت في التماس مراجعة نتيجتك',
+        body:clamped != null
+          ? `راجع مشرفك التماسك على «${attempt.exam.title}» واعتمد درجتك النهائية: ${clamped}%.`
+          : `راجع مشرفك التماسك على «${attempt.exam.title}»: ${appealResponse}`,
+        link:'/?view=dashboard',
+      }})
+    }
+    const current = type === 'UNIT' ? attempt.score : (attempt.finalScore ?? attempt.score)
+    return {
+      userId: attempt.userId as string,
+      programId: programId as string,
+      examTitle: attempt.exam.title as string,
+      appealResponse,
+      finalScore: clamped ?? current ?? null,
+      passed: clamped != null ? passed : current != null ? current >= attempt.exam.passScore : null,
+    }
+  })
+
+  if (clamped != null) await completeIfEligible(decided.userId, decided.programId).catch(() => null)
+  return { finalScore: decided.finalScore, passed: decided.passed }
 }

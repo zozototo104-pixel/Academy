@@ -44,12 +44,14 @@ test("global typing is not intercepted and keyboard input is cleared when the sc
   expect(view).toContain("apiRef.current?.visit(person.id)");
 });
 
-test("graphics context loss releases the old scene and the retry mounts a fresh canvas", () => {
+test("transient graphics context loss recovers; only an unrestored loss releases the scene", () => {
   const scene = readFileSync(new URL("../../src/components/campus/campus-scene.ts", import.meta.url), "utf8");
   const view = readFileSync(new URL("../../src/components/campus/CampusPreview.tsx", import.meta.url), "utf8");
   expect(view).toContain('canvas.addEventListener("webglcontextlost", onContextLost)');
   expect(view).toContain('canvas.removeEventListener("webglcontextlost", onContextLost)');
-  expect(view).toContain('queueMicrotask(useFallback)');
+  expect(view).toContain('canvas.addEventListener("webglcontextrestored", onContextRestored)');
+  expect(view).toContain("createContextRecovery({");
+  expect(view).not.toContain("queueMicrotask(useFallback)");
   expect(view).toContain('key={sceneAttempt}');
   expect(scene).toContain('roomEnvironment.dispose()');
   expect(scene).toContain('environmentTarget.dispose()');

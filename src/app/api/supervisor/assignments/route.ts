@@ -9,10 +9,14 @@ import { parseAssignmentScore } from '@/lib/assignment-score'
 import { SubmissionChangedError, submissionChangedMessage } from '@/lib/assignment-submission-version'
 import { assignmentDueAtWithRenewal, assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
 import {
+  assertSupervisorScope,
   loadSupervisorAssignmentDetail,
   analyzeAssignmentSubmission,
   gradeAssignmentSubmission,
 } from '@/lib/supervisor-assignment-grading'
+
+import { getFileBufferFromStorageOrBase64 } from '@/lib/storage'
+import { respondWithSupervisorAssignmentAttachment } from '@/lib/supervisor-assignment-attachment'
 
 export const runtime = 'nodejs'
 export const maxDuration = 180
@@ -160,6 +164,19 @@ export async function GET(req: NextRequest) {
     }
     const submissionId = req.nextUrl.searchParams.get('submissionId') || ''
     if (!submissionId) return NextResponse.json({ error: 'معرف التسليم مطلوب' }, { status: 400 })
+    if (mode === 'attachment') {
+      return await respondWithSupervisorAssignmentAttachment(submissionId, user, {
+        load: id => db.assignmentSubmission.findUnique({
+          where: { id },
+          select: {
+            userId: true, assignment: { select: { programId: true } }, submittedAt: true,
+            fileName: true, fileStorageKey: true, fileStorageProvider: true, size: true,
+          },
+        }),
+        assertScope: assertSupervisorScope,
+        read: getFileBufferFromStorageOrBase64,
+      })
+    }
     const detail = await loadSupervisorAssignmentDetail(submissionId, user)
     if (!detail) return NextResponse.json({ error: 'التسليم غير موجود' }, { status: 404 })
     return NextResponse.json({ detail })

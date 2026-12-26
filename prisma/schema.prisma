@@ -21,6 +21,7 @@ model LearningIndividualChangeUsage {
 }
 
 model User {
+  privateStudyWork PrivateStudyWork[]
   id             String       @id @default(cuid())
   email          String       @unique
   emailVerifiedAt DateTime?
@@ -105,6 +106,23 @@ model Session {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   expiresAt DateTime
   createdAt DateTime @default(now())
+  campusExamReferences CampusExamReference[]
+}
+
+// Short-lived pointers to an already displayed list, not academic records.
+model CampusExamReference {
+  id             String   @id
+  sessionId      String
+  session        Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  conversationId String
+  programId      String
+  desk           String
+  examReferences Json
+  shownAt        DateTime
+  expiresAt      DateTime
+
+  @@index([sessionId])
+  @@index([expiresAt])
 }
 
 model AiLiveUsage {
@@ -4534,4 +4552,76 @@ model CampusOfficePost {
   clip String?
   createdAt DateTime @default(now())
   @@index([lineId, createdAt])
+}
+
+// Student-owned bookmarks and unsubmitted text only. Never used for grades,
+// completion, attempts, submission times, attendance or access decisions.
+model PrivateStudyWork {
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scope     String
+  revision  Int      @default(1)
+  value     String
+  updatedAt DateTime @updatedAt
+
+  @@id([userId, scope])
+}
+
+model CampusDirectorBooking {
+  id            String   @id @default(cuid())
+  ownerId       String
+  caseId        String
+  caseType      String
+  caseDecidedAt DateTime
+  summary       String
+  startsAt      DateTime
+  endsAt        DateTime
+  state         String   @default("BOOKED")
+  activeOwnerId String?  @unique
+  activeStartsAt DateTime? @unique
+  enteredAt     DateTime?
+  closedAt      DateTime?
+  createdAt     DateTime @default(now())
+
+  messages CampusDirectorInterviewMessage[]
+
+  @@index([ownerId, startsAt])
+  @@index([state, startsAt, endsAt])
+}
+
+model CampusDirectorRecommendation {
+  rejectionReason String?
+  executionRef    String? @unique
+  executedAt      DateTime?
+  executedById    String?
+  verifiedAt      DateTime?
+  id            String   @id @default(cuid())
+  bookingId     String   @unique
+  ownerId       String
+  programId     String?
+  caseId        String
+  caseType      String
+  caseDecidedAt DateTime
+  authorId      String
+  approverId    String
+  rationale     String
+  status        String   @default("PENDING")
+  decidedAt     DateTime?
+  createdAt     DateTime @default(now())
+
+  @@index([approverId, status, createdAt])
+  @@index([ownerId, createdAt])
+}
+
+model CampusDirectorInterviewMessage {
+  id          String   @id @default(cuid())
+  bookingId   String
+  booking     CampusDirectorBooking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  senderRole  String
+  messageKey  String
+  body        String
+  createdAt   DateTime @default(now())
+
+  @@unique([bookingId, senderRole, messageKey], map: "CampusDirectorInterviewMessage_replay_key")
+  @@index([bookingId, createdAt, id], map: "CampusDirectorInterviewMessage_order_idx")
 }

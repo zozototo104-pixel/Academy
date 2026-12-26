@@ -1,3 +1,5 @@
+import { examDraftId } from '@/lib/exam-draft-scope'
+import { countedExamAttempts } from '@/lib/exam-attempt-count'
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
@@ -14,7 +16,6 @@ import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { EXAM_ATTEMPT_POLICY_SINCE, getExamMaxAttempts, shouldRevealCorrectAnswers } from '@/lib/exam-attempt-policy'
 import { gradeObjectiveAnswer, parseObjectiveOptions } from '@/lib/answer-completeness'
 
-const COMPLETED_PROGRAM_ATTEMPT_STATUSES = ['GRADED', 'EXPIRED', 'NEEDS_REVIEW']
 const HIDDEN_CORRECT_ANSWER_FEEDBACK = 'إجابة غير صحيحة — راجع هذا المفهوم في الوحدة'
 
 interface SubmitAnswer {
@@ -157,7 +158,7 @@ export async function POST(req: NextRequest) {
     if (Buffer.byteLength(rawPayload, 'utf8') > maxPayloadBytes) {
       return NextResponse.json({ error: 'حجم طلب التسليم كبير جدًا' }, { status: 413 })
     }
-    let parsedPayload: { examId?: string; answers?: SubmitAnswer[]; durationUsedMin?: number; proctoring?: { enabled?: boolean; log?: { t: number; type: string }[]; snapshot?: string } }
+    let parsedPayload: { examId?: string; attemptId?: string; answers?: SubmitAnswer[]; durationUsedMin?: number; proctoring?: { enabled?: boolean; log?: { t: number; type: string }[]; snapshot?: string } }
     try {
       parsedPayload = JSON.parse(rawPayload)
     } catch {
@@ -215,7 +216,7 @@ export async function POST(req: NextRequest) {
 
     const maxAttempts = await getExamMaxAttempts('PROGRAM')
     const completedAttemptsBeforeSubmit = typeof db.programExamAttempt.count === 'function'
-      ? await db.programExamAttempt.count({ where: { userId: user.id, examId, status: { in: COMPLETED_PROGRAM_ATTEMPT_STATUSES }, createdAt: { gte: EXAM_ATTEMPT_POLICY_SINCE } } })
+      ? await db.programExamAttempt.count({ where: { ...countedExamAttempts(user.id, EXAM_ATTEMPT_POLICY_SINCE), examId } })
       : 0
 
     const ragContext = await buildSupervisorContext(user.id).catch(() => '')
@@ -244,6 +245,9 @@ export async function POST(req: NextRequest) {
       where: { userId: user.id, examId, status: 'STARTED' },
       orderBy: { createdAt: 'desc' },
     })
+    if (startedAttempt && parsedPayload.attemptId !== undefined && parsedPayload.attemptId !== startedAttempt.id) {
+      return NextResponse.json({ error: 'تغيّرت المحاولة. أعد فتح الامتحان.', code: 'ATTEMPT_CHANGED' }, { status: 409 })
+    }
     if (!startedAttempt && completedAttemptsBeforeSubmit >= maxAttempts) {
       return NextResponse.json({ error: 'استنفدت عدد محاولات هذا الاختبار', code: 'MAX_ATTEMPTS_REACHED', maxAttempts, attemptsUsed: completedAttemptsBeforeSubmit }, { status: 403 })
     }
@@ -572,7 +576,7 @@ export async function POST(req: NextRequest) {
     // خيار إعادة التصحيح من شاشات المراجعة.
     await notifyAttemptGraded({ studentId: user.id, programId: exam.programId, studentName: user.name, examTitle: exam.title, score: roundedScore })
 
-    await db.examDraft.deleteMany({ where: { userId: user.id, examId, examType: 'PROGRAM' } }).catch(() => {})
+    await db.examDraft.deleteMany({ where: { id: examDraftId('PROGRAM', exam.programId, attempt.id), userId: user.id, examId, examType: 'PROGRAM' } }).catch(() => {})
 
     // Graduation is a separate, administratively approved transaction:
     // this submit only registers or refreshes it, and must never undo a

@@ -5,6 +5,8 @@ import { deleteStoredFile, storageErrorMessage, storeFileBuffer } from '@/lib/st
 import { verifyAdmissionUploadToken } from '@/lib/admission-upload-token'
 import { extractAdmissionDocumentReplacement } from '@/lib/admission-document-replacement'
 import { validateAdmissionFileSignature } from '@/lib/file-signature'
+import { admissionUploadAllowed, isInitialAdmissionUpload } from '@/lib/admission-upload-recovery'
+import { resolveProgramAdmissionDocumentRequirements } from '@/lib/admission-document-requirements'
 
 const MAX_FILE_SIZE = 4 * 1024 * 1024 // 4MB لكل ملف — نرفع كل ملف بطلب مستقل لتجنب 413.
 const ALLOWED_MIME = [
@@ -17,6 +19,8 @@ const ALLOWED_MIME = [
   'text/plain', 'text/csv', 'application/csv',
 ]
 const ALLOWED_FILE_RE = /\.(jpe?g|png|webp|heic|heif|pdf|doc|docx|xlsx|xls|txt|csv)$/i
+
+class AdmissionUploadStateChanged extends Error {}
 
 function normalizeDocType(key: string) {
   return key.replace(/^doc_/, '').toUpperCase().slice(0, 40)
@@ -40,33 +44,34 @@ export async function POST(req: NextRequest) {
 
     const app = await db.admissionApplication.findFirst({
       where: applicationId ? { id: applicationId } : { reference },
-      select: { id: true, reference: true, email: true, userId: true, status: true, notes: true },
+      select: { id: true, reference: true, email: true, userId: true, status: true, notes: true,
+        programRef: { select: { slug: true, category: true, admissionRules: true } },
+        files: { select: { docType: true } },
+      },
     })
     if (!app) return NextResponse.json({ error: 'لم يتم العثور على طلب الالتحاق' }, { status: 404 })
 
-    const me = await getCurrentUser().catch(() => null)
-    const sessionAllowed = Boolean(
-      me && (
-        me.role === 'ADMIN' ||
-        me.role === 'STAFF' ||
-        (me.role === 'STUDENT' && app.userId && app.userId === me.id)
-      )
-    )
-    const tokenAllowed = verifyAdmissionUploadToken(uploadToken, app)
-    if (!sessionAllowed && !tokenAllowed) {
-      return NextResponse.json({ error: 'رابط رفع المستندات غير صالح أو انتهت صلاحيته. أعد فتح نموذج التقديم وأرسل الطلب من جديد.' }, { status: 403 })
+    const me = await getCurrentUser()
+    const tokenAllowed = !me && verifyAdmissionUploadToken(uploadToken, app)
+    if (!admissionUploadAllowed(me, app, tokenAllowed)) {
+      return NextResponse.json({ error: 'رابط رفع المستندات غير صالح أو انتهت صلاحيته. سجّل الدخول بحساب صاحب الطلب وافتح الطلب نفسه لاستكماله، ولا تنشئ طلبًا جديدًا.' }, { status: 403 })
     }
 
     const adminUploader = Boolean(me && ['ADMIN', 'STAFF'].includes(me.role))
     const replacementRequest = extractAdmissionDocumentReplacement(app.notes)
     const replacementAllowed = app.status === 'DOCUMENTS_NEED_REPLACEMENT' && !!replacementRequest
-    if (!adminUploader && app.status !== 'UPLOADING_DOCUMENTS' && !replacementAllowed) {
+    if (!adminUploader && !isInitialAdmissionUpload(app.status) && !replacementAllowed) {
       return NextResponse.json({ error: 'لا يمكن تعديل مستندات هذا الطلب بعد إكمال التقديم. تواصل مع الإدارة إذا طُلب منك استبدال مرفق.' }, { status: 400 })
     }
 
     const docType = normalizeDocType(docTypeRaw || file.name)
-    if (!adminUploader && replacementAllowed && replacementRequest.docTypes.length > 0 && !replacementRequest.docTypes.includes(docType)) {
-      return NextResponse.json({ error: 'هذا المرفق ليس ضمن المستندات التي طلبت الإدارة استبدالها.' }, { status: 400 })
+    if (!adminUploader && replacementAllowed && !replacementRequest.docTypes.includes(docType)) {
+      // Recovery may also supply an actually missing mandatory document;
+      // it may not alter other already saved records or optional types.
+      const requirements = resolveProgramAdmissionDocumentRequirements(app.programRef, (app.files || []).map(f => f.docType))
+      if (!requirements.missingDocs.some(doc => doc.type === docType)) {
+        return NextResponse.json({ error: 'هذا المرفق ليس ضمن المستندات الناقصة أو التي طلبت الإدارة استبدالها.' }, { status: 400 })
+      }
     }
 
     if (file.size > MAX_FILE_SIZE) {
@@ -96,7 +101,23 @@ export async function POST(req: NextRequest) {
     }
 
     let supersededKeys: string[] = []
-    const saved = await db.$transaction(async (tx) => {
+    const result = await db.$transaction(async (tx) => {
+      // Serialize replacements for one application and recheck its state
+      // after the external storage write. Never attach a delayed upload to
+      // a request that has already been finalized or reassigned.
+      await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${app.id} FOR UPDATE`
+      const latest = await tx.admissionApplication.findUnique({
+        where: { id: app.id }, select: { id: true, userId: true, email: true, status: true, notes: true,
+          programRef: { select: { slug: true, category: true, admissionRules: true } },
+          files: { select: { docType: true } },
+        },
+      })
+      if (!latest || latest.userId !== app.userId || latest.email !== app.email ||
+          latest.status !== app.status || latest.notes !== app.notes) throw new AdmissionUploadStateChanged()
+      if (!adminUploader && replacementAllowed && !replacementRequest.docTypes.includes(docType)) {
+        const requirements = resolveProgramAdmissionDocumentRequirements(latest.programRef, (latest.files || []).map(f => f.docType))
+        if (!requirements.missingDocs.some(doc => doc.type === docType)) throw new AdmissionUploadStateChanged()
+      }
       const created = await tx.admissionDocument.create({
         data: {
           admissionId: app.id,
@@ -119,7 +140,26 @@ export async function POST(req: NextRequest) {
       })
       supersededKeys = superseded.map((row) => row.storageKey).filter((key): key is string => !!key && key !== stored.key)
       await tx.admissionDocument.deleteMany({ where: { admissionId: app.id, docType, id: { not: created.id } } })
-      return created
+      const docs = await tx.admissionDocument.findMany({
+        where: { admissionId: app.id },
+        select: { docType: true },
+        orderBy: { createdAt: 'asc' },
+      })
+      // Update the legacy summary in the same transaction as the real rows.
+      await tx.admissionApplication.update({
+        where: { id: app.id },
+        data: { documents: JSON.stringify(docs.map(doc => doc.docType)) },
+      })
+      return { saved: created, documentsCount: docs.length }
+    }).catch(async (error) => {
+      // Storage succeeded but the database write might have rolled back.
+      // Only remove the new object after confirming no committed document
+      // references it; an ambiguous commit or unavailable DB is not proof.
+      try {
+        const linked = await db.admissionDocument.findFirst({ where: { storageKey: stored.key }, select: { id: true } })
+        if (!linked) await deleteStoredFile(stored.key).catch(() => false)
+      } catch { /* keep the object on an unverifiable commit */ }
+      throw error
     })
 
     // تنظيف جانبي آمن بعد نجاح الاستبدال: فشل الحذف لا يُفشل الرفع أبداً.
@@ -127,18 +167,11 @@ export async function POST(req: NextRequest) {
       await deleteStoredFile(key).catch(() => false)
     }
 
-    const docs = await db.admissionDocument.findMany({
-      where: { admissionId: app.id },
-      select: { docType: true },
-      orderBy: { createdAt: 'asc' },
-    })
-    await db.admissionApplication.update({
-      where: { id: app.id },
-      data: { documents: JSON.stringify(docs.map((d) => d.docType)) },
-    }).catch(() => {})
-
-    return NextResponse.json({ ok: true, reference: app.reference, document: saved, documentsCount: docs.length })
+    return NextResponse.json({ ok: true, reference: app.reference, document: result.saved, documentsCount: result.documentsCount })
   } catch (e: any) {
+    if (e instanceof AdmissionUploadStateChanged) {
+      return NextResponse.json({ error: 'تغيرت حالة الطلب أثناء رفع الملف. حدّث حالة الطلب ثم استكمل المستندات الناقصة.', code: 'ADMISSION_UPLOAD_STATE_CHANGED' }, { status: 409 })
+    }
     console.error('admissions file upload error:', e)
     return NextResponse.json({ error: 'تعذر رفع المستند، حاول مرة أخرى' }, { status: 500 })
   }

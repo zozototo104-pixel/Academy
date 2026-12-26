@@ -38,29 +38,40 @@ export function ReopenAppeal({
   semester,
   unitId,
   context = 'assignment',
+  verifiedViewerId,
 }: {
   programId: string
   semester: number
   unitId?: string | null
-  context?: 'assignment' | 'exam'
+  context?: 'assignment' | 'exam' | 'reconsideration'
+  // Standalone server-authenticated screens need not initialize the dashboard store.
+  verifiedViewerId?: string
 }) {
   const isExam = context === 'exam'
-  const intro = isExam
+  const isReconsideration = context === 'reconsideration'
+  const intro = isReconsideration
+    ? 'إذا عندك سبب جديد، قدّم التماسًا من خدمة إعادة الفتح الرسمية. يبقى الرفض السابق محفوظًا، ويخضع الطلب لشروط الفصل والوحدة.'
+    : isExam
     ? 'انتهت نافذة هذا الامتحان. إذا كان عندك سبب وجيه، قدّم التماس إعادة فتح — الإدارة تبتّ فيه خلال 7 أيام، والقبول يفتح لك الامتحان من جديد ضمن فترة الفصل.'
     : unitId != null
       ? 'انتهى موعد هذا الواجب المرتبط بوحدة. يلزم التماس إعادة فتح هذه الوحدة تحديدًا؛ الموافقة الفصلية وحدها لا تفتح الوحدات المنتهية. الإدارة تبتّ خلال 7 أيام.'
       : 'انتهى موعد هذا الواجب. إذا كان عندك سبب وجيه للتأخر، قدّم التماس إعادة فتح الفصل — الإدارة تبتّ فيه خلال 7 أيام، والقبول يفتح لك التسليم من جديد ضمن فترة الفصل.'
-  const approvedText = isExam
+  const approvedText = isReconsideration
+    ? 'يوجد قرار إعادة فتح معتمد لهذا النطاق. راجع الإتاحة الحالية في لوحة برنامجك.'
+    : isExam
     ? 'لديك منحة إعادة فتح معتمدة من الإدارة — يمكنك تقديم هذا الامتحان الآن رغم انتهاء نافذته، ما دامت فترة الفصل قائمة.'
     : unitId != null
       ? 'لديك منحة معتمدة لإعادة فتح هذه الوحدة — يمكنك تسليم هذا الواجب الآن رغم انتهاء موعده، ما دامت فترة الفصل قائمة.'
       : 'لديك منحة إعادة فتح الفصل معتمدة من الإدارة — يمكنك تسليم هذا الواجب الآن رغم انتهاء موعده، ما دامت فترة الفصل قائمة. تنبيه: الوحدات التي انتهت مدتها ما زالت مغلقة، ويلزم تقديم التماس مستقل لكل وحدة لإعادة فتح واجباتها وامتحانها.'
-  const rejectedText = isExam
+  const rejectedText = isReconsideration
+    ? 'هذا التماس جديد، وليس تغييرًا للقرار السابق.'
+    : isExam
     ? 'رُفض التماس سابق لهذا الامتحان — يمكنك التقديم مجددًا إذا كان عندك سبب جديد.'
     : 'رُفض التماس سابق لهذا الواجب — يمكنك التقديم مجددًا إذا كان عندك سبب جديد.'
-  const buttonText = isExam ? 'التماس إعادة فتح الامتحان' : unitId != null ? 'التماس إعادة فتح الوحدة' : 'التماس إعادة فتح التسليم'
+  const buttonText = isReconsideration ? 'تقديم التماس إعادة فتح جديد' : isExam ? 'التماس إعادة فتح الامتحان' : unitId != null ? 'التماس إعادة فتح الوحدة' : 'التماس إعادة فتح التسليم'
   const { toast } = useToast()
-  const userId = useAppStore((state) => state.user?.id)
+  const dashboardUserId = useAppStore((state) => state.user?.id)
+  const userId = verifiedViewerId ?? dashboardUserId
   const [snapshot, setSnapshot] = useState<{ userId: string; appeals: MyAppeal[] } | null>(null)
   const appeals = snapshot?.userId === userId ? snapshot?.appeals : null
   const [formOpen, setFormOpen] = useState(false)
@@ -87,7 +98,9 @@ export function ReopenAppeal({
     }
   }, [userId])
 
-  if (!userId || !appeals) return null
+  if (!userId || !appeals) return isReconsideration
+    ? <p className="mt-2 text-sm text-slate-700">نموذج الالتماس غير متاح حتى يتم التحقق من حالته الحالية. إذا استمر التعذّر، حدّث الصفحة وحاول مجددًا.</p>
+    : null
 
   const matches = (a: MyAppeal) =>
     a.programId === programId && a.semester === semester &&
@@ -132,6 +145,24 @@ export function ReopenAppeal({
       setReason('')
       toast({ title: 'وصل التماسك إلى الإدارة', description: 'سيصلك القرار هنا وفي إشعاراتك.' })
     } catch (error: any) {
+      // If the response was lost after the server persisted the appeal,
+      // reconcile against the official GET record instead of inviting a duplicate submit.
+      if (userId) {
+        pendingReads.delete(userId)
+        try {
+          const refreshed = await loadMyAppeals(userId)
+          setSnapshot({ userId, appeals: refreshed })
+          window.dispatchEvent(new Event('aact-reopen-appeals-updated'))
+          if (refreshed.some((a) => matches(a) && (a.status === 'PENDING' || a.status === 'APPROVED'))) {
+            setFormOpen(false)
+            setReason('')
+            toast({ title: 'التماسك محفوظ في السجل الرسمي', description: 'تبيّن بعد التحقق من السجل أن الالتماس مسجل بالفعل؛ لم يُكرَّر الإرسال.' })
+            return
+          }
+        } catch {
+          // Keep original error toast if official verification is also unreachable.
+        }
+      }
       toast({ title: 'تعذر تقديم الالتماس', description: String(error?.message || error), variant: 'destructive' })
     } finally {
       setBusy(false)

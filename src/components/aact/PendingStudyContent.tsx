@@ -5,7 +5,7 @@ type Book = { id?: string; title?: string }
 export function PendingStudyContent({ progressive, books, message }: { progressive: boolean; books: Book[]; message: string }) {
   const releasedBooks = progressive ? books.filter((book): book is Book & { id: string } => Boolean(book.id)) : []
 
-  return <section className="mt-5 rounded-2xl border border-amber-200 bg-white p-6 text-center text-sm font-bold leading-7 text-slate-600">
+  return <section data-pending-study className="mt-5 rounded-2xl border border-amber-200 bg-white p-6 text-center text-sm font-bold leading-7 text-slate-600">
     <Hourglass className="mx-auto mb-2 h-8 w-8 text-amber-600" />
     <p className="text-base font-black text-[#0f2b46]">{releasedBooks.length ? 'المنهج قيد التجهيز الأكاديمي' : 'الكتب والوحدات قيد التجهيز'}</p>
     <p className="mt-1">{message}</p>

@@ -41,6 +41,32 @@ jobs:
         run: bun test tests/comprehensive-exam/comprehensive-exam-phase2-send.test.ts
       - name: Verify comprehensive exam invitation reconciliation and route safeguards
         run: bun test tests/comprehensive-exam/comprehensive-exam-phase2-admin-routes.test.ts
+      - name: Verify comprehensive exam attempt deadline receipt time and reopen race
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --isolate tests/comprehensive-exam/comprehensive-exam-phase2-attempt-routes.test.ts 2>&1 | tee "$RUNNER_TEMP/comprehensive-attempt-routes.txt"
+          bun test --isolate tests/comprehensive-exam/comprehensive-exam-attempt-deadline-race.test.ts 2>&1 | tee "$RUNNER_TEMP/comprehensive-deadline-race.txt"
+          grep -Eq '^[[:space:]]*23 pass[[:space:]]*$' "$RUNNER_TEMP/comprehensive-attempt-routes.txt"
+          grep -Eq '^[[:space:]]*6 pass[[:space:]]*$' "$RUNNER_TEMP/comprehensive-deadline-race.txt"
+          for log in "$RUNNER_TEMP/comprehensive-attempt-routes.txt" "$RUNNER_TEMP/comprehensive-deadline-race.txt"; do
+            grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$log"
+            if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$log"; then
+              echo "comprehensive exam cases must not skip in CI" >&2
+              exit 1
+            fi
+          done
+      - name: Verify explicit appeal score and graded-state decision guards
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --isolate tests/supervisor/appeal-final-score.test.ts tests/academic/root-appeal-graded-cas.test.ts 2>&1 | tee "$RUNNER_TEMP/appeal-score-state.txt"
+          grep -Eq '^[[:space:]]*8 pass[[:space:]]*$' "$RUNNER_TEMP/appeal-score-state.txt"
+          grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/appeal-score-state.txt"
+          if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/appeal-score-state.txt"; then
+            echo "appeal decision cases must not skip in CI" >&2
+            exit 1
+          fi
       - name: Verify accreditation settlement, partial waivers and issuance recovery
         run: |
           bun test tests/payments/payment-settlement.test.ts
@@ -65,12 +91,62 @@ jobs:
       - run: bun run test:gemini-live-rotation
       - name: Test Zoom rejoin, lecture lifecycle statuses, and admin-only deletion
         run: bun test --isolate tests/lectures/student-zoom-embed-hang.test.ts tests/lectures/lecture-admin-ui.test.ts tests/lectures/lecture-student.test.ts tests/admin/lecture-session-delete-dialog.test.ts
+      - name: Verify Zoom guest revalidation and exact claimed-invite binding
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --isolate tests/meetings/claimed-meeting-revalidation.test.ts
+          node --test tests/meetings/meeting-mobile-client-room.node.mjs
       - name: Test dynamic AI provider registration, routing and safe free-model filtering
         run: bun test --isolate tests/ai/router-manual-provider-order.test.ts tests/ai/auto-mode-toggle.test.ts
       - name: Verify research eligibility, enrollment isolation, and defense permissions
         run: bun test tests/academic/progression-gates.test.ts && bun test tests/academic/academic-b2.test.ts && bun test tests/defense/defense-guests.test.ts && bun test tests/academic/academic-b1.test.ts && bun test tests/uploads/chunk-upload-bounds.test.ts && bun test tests/files/replaced-files-cleanup.test.ts
       - name: Check TypeScript
         run: bun run typecheck
+
+  campus-isolation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: campus_isolation
+          POSTGRES_USER: campus
+          POSTGRES_PASSWORD: local_ci_only
+        ports: ['55481:5432']
+        options: --health-cmd "pg_isready -U campus -d campus_isolation" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://campus:local_ci_only@127.0.0.1:55481/campus_isolation
+      DIRECT_URL: postgresql://campus:local_ci_only@127.0.0.1:55481/campus_isolation
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3192
+      NEXT_TELEMETRY_DISABLED: "1"
+      LECTURES_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate && bunx prisma db push --skip-generate
+      - name: Check dialogue context, source binding and provider failures on isolated PostgreSQL
+        run: |
+          set -euo pipefail
+          CAMPUS_DIALOGUE_LOCAL_PG=1 bun test --isolate tests/campus/dialogue-multi-turn-boundary.test.ts 2>&1 | tee "$RUNNER_TEMP/campus-dialogue-pg.txt"
+          grep -Eq '^[[:space:]]*16 pass[[:space:]]*$' "$RUNNER_TEMP/campus-dialogue-pg.txt"
+          grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/campus-dialogue-pg.txt"
+          if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/campus-dialogue-pg.txt"; then exit 1; fi
+      - run: bun test --isolate tests/campus/account-doors.test.ts tests/campus/service-return-transcript.test.ts tests/campus/context.test.ts
+      - run: bunx playwright install --with-deps chromium webkit
+      - name: Verify campus account isolation with real sessions and assignments
+        run: |
+          set -euo pipefail
+          export AUTH_SECRET="$(openssl rand -hex 32)"
+          node_modules/.bin/next dev --webpack -H 127.0.0.1 -p 3192 > "$RUNNER_TEMP/campus-next.log" 2>&1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --fail --retry 10 --retry-connrefused --retry-delay 2 "$NEXT_PUBLIC_APP_URL/campus" -o /dev/null
+          bunx playwright test --config=playwright.campus-isolation.config.ts
 
   audit-postgres:
     name: Audit regressions — isolated PostgreSQL
@@ -142,8 +218,58 @@ jobs:
         run: ACADEMY_AUDIT_TEST_DB="${ACADEMY_AUDIT_TEST_DB}?options=-c%20TimeZone%3DAsia%2FGaza" bun test tests/academic/thesis-workflow.pg.test.ts -t "partial OCR never counts"
       - name: Test admission and invoice atomicity
         run: bun test tests/admissions/admission-fee-atomicity.pg.test.ts
+      - name: Verify calendar-day admission counts in isolated PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE academy_audit_daily_admissions'
+          export DATABASE_URL="${DATABASE_URL%/*}/academy_audit_daily_admissions"
+          export DIRECT_URL="$DATABASE_URL"
+          bunx prisma migrate deploy
+          for zone in UTC Asia%2FGaza; do
+            ACADEMY_ADMIN_DAILY_TEST_DB="$DATABASE_URL?options=-c%20TimeZone%3D$zone" \
+              bun test --isolate tests/campus/admin-admission-daily.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/admin-daily-$zone.txt"
+            grep -Eq '^[[:space:]]*2 pass[[:space:]]*$' "$RUNNER_TEMP/admin-daily-$zone.txt"
+          done
+      - name: Verify in-campus student journey persistence and retry-key atomicity in isolated PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE academy_campus_student_journey'
+          export DATABASE_URL="${DATABASE_URL%/*}/academy_campus_student_journey"
+          export DIRECT_URL="$DATABASE_URL"
+          bunx prisma migrate deploy
+          CAMPUS_STUDENT_JOURNEY_PG_REQUIRED=1 bun test --timeout 30000 tests/campus/student-journey-persistence.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/student-journey-pg.txt"
+          grep -Eq '^[[:space:]]*3 pass[[:space:]]*$' "$RUNNER_TEMP/student-journey-pg.txt"
+          grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/student-journey-pg.txt"
+          if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/student-journey-pg.txt"; then
+            echo "campus student journey PostgreSQL cases must not skip in CI" >&2
+            exit 1
+          fi
       - name: Test outbox transactions, scan and stage leases, and upload recovery
         run: bun test tests/notifications/outbox-transaction.pg.test.ts
+      - name: Verify supervisor appeal decisions against real PostgreSQL locks
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --timeout 30000 tests/supervisor/supervisor-appeal-postgres.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/supervisor-appeal-pg.txt"
+          grep -Eq '^[[:space:]]*12 pass[[:space:]]*$' "$RUNNER_TEMP/supervisor-appeal-pg.txt"
+          grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/supervisor-appeal-pg.txt"
+          if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/supervisor-appeal-pg.txt"; then
+            echo "supervisor appeal PostgreSQL cases must not skip in CI" >&2
+            exit 1
+          fi
+      - name: Verify comprehensive exam submission races against real PostgreSQL locks
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --timeout 30000 tests/comprehensive-exam/comprehensive-exam-submit-postgres.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/comprehensive-submit-pg.txt"
+          grep -Eq '^[[:space:]]*3 pass[[:space:]]*$' "$RUNNER_TEMP/comprehensive-submit-pg.txt"
+          grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/comprehensive-submit-pg.txt"
+          if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/comprehensive-submit-pg.txt"; then
+            echo "comprehensive exam submission PostgreSQL cases must not skip in CI" >&2
+            exit 1
+          fi
       - name: Verify actual research mail transport against isolated loopback SMTP sink
         env:
           DATABASE_URL: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_research_delivery_smoke

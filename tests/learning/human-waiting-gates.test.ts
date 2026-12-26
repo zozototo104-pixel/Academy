@@ -22,7 +22,7 @@ const fakeDb: any = {
   question: { findMany: async () => [{ id: 'q1', order: 1, type: 'MCQ', text: 'س', options: '["أ","ب"]', points: 1 }] },
   examAttempt: {
     findFirst: async ({ where }: any) => (where?.status === 'STARTED' && examState.startedReads++ === 0 ? { id: 'att0' } : null),
-    count: async () => 0,
+    count: async ({ where }: any) => (where?.examId && !where?.userId ? 1 : 0),
     findMany: async () => [],
     create: async () => { examState.attemptCreates++; return { id: 'att1', createdAt: new Date() } },
   },
@@ -35,7 +35,12 @@ const fakeDb: any = {
   answer: { count: async () => 0 },
   // Simulated row lock: recovery committing first flips the enrollment to
   // WAITING before the locked recheck reads it.
-  $queryRaw: async () => { if (examState.flipOnLock) waitingEnrollment.status = 'WAITING_HUMAN_COHORT'; return [{ id: 'enr1' }] },
+  $queryRaw: async (strings: any) => {
+    const sql = Array.isArray(strings) ? strings.join(' ') : String(strings)
+    if (sql.includes('"ExamAttempt"')) return [{ id: 'att0', began: new Date('2026-12-24T10:00:00Z') }]
+    if (examState.flipOnLock) waitingEnrollment.status = 'WAITING_HUMAN_COHORT'
+    return [{ id: 'enr1' }]
+  },
   $transaction: async (fn: any) => fn(fakeDb),
 }
 mock.module('next/server', () => ({
@@ -289,10 +294,10 @@ test('direct API: exam-draft save rechecks enrollment under lock; recovery-first
 })
 
 test('direct API: unit-exam start rechecks enrollment under lock; recovery-first flip refuses, no attempt created', async () => {
-  const { GET } = await import('../../src/app/api/exam/detail/route')
-  const req = () => ({ nextUrl: new URL('http://x/api/exam/detail?examId=exam1') }) as any
+  const { POST } = await import('../../src/app/api/exam/detail/route')
+  const req = () => ({ json: async () => ({ examId: 'exam1' }) }) as any
   waitingEnrollment.status = 'ACTIVE'; examState.flipOnLock = true; examState.attemptCreates = 0; examState.startedReads = 0
-  const refused: any = await GET(req())
+  const refused: any = await POST(req())
   expect(refused.status).toBe(403)
   expect((await refused.json()).code).toBe('WAITING_HUMAN_COHORT')
   expect(examState.attemptCreates).toBe(0)

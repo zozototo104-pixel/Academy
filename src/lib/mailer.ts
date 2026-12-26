@@ -181,7 +181,7 @@ export function classifyCertificateResendResponse(status: number, body: unknown)
   return 'UNKNOWN'
 }
 
-async function sendClaimedExactEmail(input: SendEmailInput, auditPrefix: 'CERTIFICATE_EMAIL' | 'RESEARCH_OUTBOX_EMAIL' | 'COMPREHENSIVE_INVITE_EMAIL' | 'REVIEWER_REMINDER_EMAIL'): Promise<CertificateNoticeEmailStatus> {
+async function sendClaimedExactEmail(input: SendEmailInput, auditPrefix: 'CERTIFICATE_EMAIL' | 'RESEARCH_OUTBOX_EMAIL' | 'COMPREHENSIVE_INVITE_EMAIL' | 'REVIEWER_REMINDER_EMAIL' | 'CAMPUS_GRADUATION_INVITE_EMAIL'): Promise<CertificateNoticeEmailStatus> {
   // The administrator has confirmed this exact recipient. Do not resolve
   // notificationEmail again or accept a list of recipients.
   const finish = async (status: CertificateNoticeEmailStatus, detail: string, skipped = false) => {
@@ -241,6 +241,11 @@ async function sendClaimedExactEmail(input: SendEmailInput, auditPrefix: 'CERTIF
 
 export async function sendCertificateNoticeEmail(input: SendEmailInput): Promise<CertificateNoticeEmailStatus> {
   return sendClaimedExactEmail(input, 'CERTIFICATE_EMAIL')
+}
+
+// The administrator confirms this address and the caller reserves the invitation first.
+export async function sendCampusGraduationInviteEmail(input: SendEmailInput): Promise<CertificateNoticeEmailStatus> {
+  return sendClaimedExactEmail(input, 'CAMPUS_GRADUATION_INVITE_EMAIL')
 }
 
 type DurableEmailInput = SendEmailInput & { deliveryPolicy: 'DURABLE_EXACT' | 'DURABLE_NOTIFICATION' }

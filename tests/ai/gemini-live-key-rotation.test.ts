@@ -4,6 +4,7 @@ import { NextRequest } from 'next/server'
 
 let supervisorAccessLocked = false
 let reserveUsageCalls = 0
+let allowanceCalls = 0
 let failReserveUsage = false
 // وضع testOnly صار يتطلب أدمن (إصلاح تدقيق 2026-11-06): اختبارات الصك
 // التجريبي ترفع الدور إلى ADMIN، وبقية الاختبارات تبقى طالباً.
@@ -42,7 +43,10 @@ mock.module('@/lib/supervisor-ai', () => ({
 }))
 mock.module('@/lib/voicePrompt', () => ({ buildVoiceSystemPrompt: (context: string) => `voice:${context}` }))
 mock.module('@/lib/live-usage-guard', () => ({
-  getGeminiLiveAllowance: async () => ({ ok: true, status: 200, sessionLimitMinutes: 10, totalRemainingMinutes: 10, message: 'ok' }),
+  getGeminiLiveAllowance: async () => {
+    allowanceCalls++
+    return { ok: true, status: 200, sessionLimitMinutes: 10, totalRemainingMinutes: 10, message: 'ok' }
+  },
   reserveGeminiLiveUsage: async () => {
     reserveUsageCalls++
     if (failReserveUsage) return { ok: false, status: 503, message: 'tracking unavailable' }
@@ -117,6 +121,7 @@ beforeEach(() => {
   fetchKeys = []
   supervisorAccessLocked = false
   reserveUsageCalls = 0
+  allowanceCalls = 0
   failReserveUsage = false
   mockUserRole = 'STUDENT'
   delete process.env.GEMINI_API_KEY
@@ -430,4 +435,25 @@ describe('independent meeting Gemini Live token and usage accounting', () => {
     expect(JSON.stringify(result.body)).not.toContain('token-not-to-release')
     expect(reserveUsageCalls).toBe(1)
   })
+})
+
+
+test('Campus Gemini Live cannot use general keys or consume Academy minutes', async () => {
+  configureGeminiKeys('mock-general-key')
+  mockTokenFetch(() => ({ status: 200, body: { name: 'mock-token' } }))
+  for (const role of ['STUDENT', 'ADMIN']) {
+    mockUserRole = role
+    for (const campusDesk of ['advisor', '', null]) {
+      const res = await POST(new NextRequest('http://localhost/api/ai/gemini-live/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ purpose: 'SUPERVISOR', campusDesk }),
+      }))
+      expect(res.status).toBe(403)
+      expect((await res.json()).code).toBe('CAMPUS_GEMINI_LIVE_UNAVAILABLE')
+    }
+  }
+  expect(allowanceCalls).toBe(0)
+  expect(reserveUsageCalls).toBe(0)
+  expect(fetchKeys).toEqual([])
 })

@@ -1,3 +1,4 @@
+import { researchEnrollmentLinkConflict } from '@/lib/thesis-enrollment-link'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { visibleStudyBooks } from '@/lib/learning-material-policy'
@@ -42,9 +43,9 @@ export async function POST(req: NextRequest) {
     const programId = admission.programId
     const [admissions, enrollment] = await Promise.all([
       db.admissionApplication.count({ where: { userId: user.id, programId, status: { not: 'REJECTED' } } }),
-      db.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, status: true, certificateNo: true } }),
+      db.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, status: true, certificateNo: true, admissionId: true } }),
     ])
-    if (admissions !== 1 || enrollment?.status !== 'ACTIVE' || enrollment.certificateNo) return NextResponse.json({ error: 'التسجيل غير نشط أو ملتبس' }, { status: 403 })
+    if (admissions !== 1 || enrollment?.status !== 'ACTIVE' || researchEnrollmentLinkConflict(enrollment, admissionId) || enrollment.certificateNo) return NextResponse.json({ error: 'التسجيل غير نشط أو ملتبس' }, { status: 403 })
     const gate = await thesisGate(db, { id: enrollment.id, userId: user.id, programId }, admission.programRef, { forSubmission: true })
     if (!gate.open) return NextResponse.json({ error: gate.reasons[0] || 'مسار البحث مغلق', code: 'THESIS_GATE_CLOSED' }, { status: 403 })
 

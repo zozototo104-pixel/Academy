@@ -93,7 +93,9 @@ test('scoped renewal HTTP journey: submit, list, approve, reject, reopen and exp
   const matches = (r: any, w: any) =>
     (w.id === undefined || r.id === w.id) &&
     (w.enrollmentId === undefined || r.enrollmentId === w.enrollmentId) &&
-    (w.status === undefined || r.status === w.status) &&
+    (w.status === undefined || (w.status?.not!==undefined?r.status!==w.status.not:r.status === w.status)) &&
+    (w.userId===undefined||r.userId===w.userId) &&
+    (w.programId===undefined||r.programId===w.programId) &&
     (w.semester === undefined || (w.semester?.not === null ? r.semester !== null : r.semester === w.semester)) &&
     (!w.validUntil?.gt || r.validUntil > w.validUntil.gt) &&
     (w.validUntil?.not !== null || !!r.validUntil) &&
@@ -101,6 +103,15 @@ test('scoped renewal HTTP journey: submit, list, approve, reject, reopen and exp
   const client: any = {
     $queryRaw: async () => [], $executeRaw: async () => 0,
     $transaction: async (work: any) => work(client),
+    user:{
+      findUnique:async({where}:any)=>[student,admin].filter(u=>u.id===where.id).map(u=>({...u,status:'ACTIVE',email:null}))[0]??null,
+      findMany:async()=>[{...admin,status:'ACTIVE',email:null}],
+    },
+    program:{findUnique:async()=>program},
+    notification:{
+      create:async({data}:any)=>{notices.push(data.title);return data},
+      createMany:async({data}:any)=>{notices.push(...data.map((d:any)=>d.title));return {count:data.length}},
+    },
     enrollment: {
       findUnique: async ({ where }: any) => rows.find(e => e.id === where.id) || null,
       update: async ({ where, data }: any) => Object.assign(rows.find(e => e.id === where.id)!, data),

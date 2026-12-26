@@ -1,8 +1,12 @@
 'use client'
 
+import { fileConversationAvailable } from '@/lib/campus-meeting'
+import { SupervisionUpload, SupervisionAttachment } from './SupervisionFile'
+
 import { writtenScoreLabel } from '@/lib/thesis-meeting'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/store'
+import { supervisorTargetQuery, type SupervisorServiceTarget } from '@/lib/supervisor-service-target'
 import { ThesisFileReport } from '@/components/aact/ThesisFileReport'
 import { StaffThesisTitles } from '@/components/aact/StaffThesisTitles'
 import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
@@ -29,6 +33,7 @@ import { LearningPlansWorkspace } from '@/components/aact/LearningPlansWorkspace
 import { OwnCohortSupervision } from '@/components/aact/LearningCohortSupervisionWorkspace'
 import { SupervisorGradeReviewTab } from '@/components/aact/SupervisorGradeReviewTab'
 import { SemesterTrackingCard, type StudentTrackingView } from '@/components/aact/SemesterTrackingCard'
+import { useSupervisionThread } from '@/hooks/use-supervision-thread'
 import { AdminLectures } from '@/components/aact/AdminLectures'
 
 interface SupervisorMessage {
@@ -169,7 +174,7 @@ function fileBlobToBase64(blob: Blob): Promise<{ data: string; mime: string }> {
   })
 }
 
-export function SupervisorView() {
+export function SupervisorView({target}: {target?:SupervisorServiceTarget} = {}) {
   const { toast } = useToast()
   const [reviewDrafts, setReviewDrafts] = useState<Record<string, string>>({})
   const [reviewBusy, setReviewBusy] = useState(false)
@@ -183,6 +188,7 @@ export function SupervisorView() {
       ? window.setTimeout(() => setMainSection(initialSection as 'students' | 'lectures' | 'content' | 'review' | 'learning-plans'), 0)
       : null
     const onNotification = (event: Event) => {
+      if(target) return
       const next = (event as CustomEvent<{ section?: string }>).detail?.section
       if (next && validSections.has(next)) {
         setMainSection(next as 'students' | 'lectures' | 'content' | 'review' | 'learning-plans')
@@ -193,7 +199,7 @@ export function SupervisorView() {
       if (timer !== null) window.clearTimeout(timer)
       window.removeEventListener('aact-supervisor-section', onNotification)
     }
-  }, [])
+  }, [target])
   const [reviewFocus, setReviewFocus] = useState<{ type: 'PROGRAM' | 'UNIT'; id: string; nonce: number } | null>(null)
   const openAttemptReview = (type: 'PROGRAM' | 'UNIT', attemptId: string) => {
     setReviewFocus({ type, id: attemptId, nonce: Date.now() })
@@ -203,11 +209,8 @@ export function SupervisorView() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [academicState, setAcademicState] = useState<{ admissionId: string; loading: boolean; error: string | null; preview: SupervisorAcademicPreview | null } | null>(null)
   const [academicReload, setAcademicReload] = useState(0)
-  const [messages, setMessages] = useState<SupervisorMessage[]>([])
-  const [messageLoadError, setMessageLoadError] = useState('')
   const [assessments, setAssessments] = useState<PrivateAssessment[]>([])
   const [assessmentLoadError, setAssessmentLoadError] = useState('')
-  const [loadingDetails, setLoadingDetails] = useState(false)
   const [sending, setSending] = useState(false)
   const [chatText, setChatText] = useState('')
   const [recording, setRecording] = useState(false)
@@ -240,7 +243,14 @@ export function SupervisorView() {
   const [rosterLoading, setRosterLoading] = useState(false)
   const [rosterStudentId, setRosterStudentId] = useState<string | null>(null)
 
-  const selected = useMemo(() => students.find((s) => s.id === selectedId) || students[0] || null, [students, selectedId])
+  const selected = useMemo(() => target ? students.find(s=>s.id===target.admissionId && s.userId===target.studentId && s.programId===target.programId) || null : students.find((s) => s.id === selectedId) || students[0] || null, [students, selectedId, target])
+  const thread = useSupervisionThread<SupervisorMessage>(selected?.id)
+  const { messages, error: messageLoadError } = thread
+  const newestMessageId = messages?.at(-1)?.id
+  const scrollToNewest = useCallback((list: HTMLDivElement | null) => {
+    if (list && newestMessageId) list.scrollTop = list.scrollHeight
+  }, [newestMessageId])
+
   const currentAcademic = academicState?.admissionId === selected?.id ? academicState : null
   const academicPreview = currentAcademic?.preview
   const academicEnrollment = academicPreview?.enrollment
@@ -249,11 +259,12 @@ export function SupervisorView() {
   const load = async () => {
     setLoading(true)
     try {
-      const d = await api<{ students: SupervisedStudent[] }>('/api/supervisor/students')
-      const list = d.students || []
+      const d = await api<{ students: SupervisedStudent[] }>('/api/supervisor/students'+(target?'?'+supervisorTargetQuery(target):''))
+      const list = (d.students || []).filter(s=>!target||(s.id===target.admissionId&&s.userId===target.studentId&&s.programId===target.programId))
       setStudents(list)
       setSelectedId((prev) => prev && list.some((s) => s.id === prev) ? prev : list[0]?.id || null)
     } catch (e: any) {
+      if(target){setStudents([]);setSelectedId(null)}
       toast({ title: 'تعذر تحميل طلابك', description: e.message || 'حاول مرة أخرى', variant: 'destructive' })
     } finally {
       setLoading(false)
@@ -272,23 +283,12 @@ export function SupervisorView() {
     } finally { setReviewBusy(false) }
   }
 
-  const loadDetails = async (admissionId: string) => {
+  const loadDetails = (admissionId: string) => {
     const requestId = detailsRequestRef.current + 1
     detailsRequestRef.current = requestId
-    setLoadingDetails(true)
-    setMessages([])
     setAssessments([])
-    setMessageLoadError('')
     setAssessmentLoadError('')
-    try {
-      const messagesResponse = await api<{ messages: SupervisorMessage[] }>(`/api/supervisor/messages?admissionId=${encodeURIComponent(admissionId)}`)
-      if (detailsRequestRef.current === requestId) setMessages(messagesResponse.messages || [])
-    } catch (error) {
-      if (detailsRequestRef.current === requestId) setMessageLoadError(error instanceof Error ? error.message : 'تعذر تحميل المحادثات')
-    } finally {
-      if (detailsRequestRef.current === requestId) setLoadingDetails(false)
-    }
-    void api<{ assessments: PrivateAssessment[] }>(`/api/supervisor/assessments?admissionId=${encodeURIComponent(admissionId)}`)
+    return api<{ assessments: PrivateAssessment[] }>(`/api/supervisor/assessments?admissionId=${encodeURIComponent(admissionId)}`)
       .then((result) => {
         if (detailsRequestRef.current === requestId) setAssessments(result.assessments || [])
       })
@@ -297,7 +297,7 @@ export function SupervisorView() {
       })
   }
 
-  useEffect(() => { load() }, [])
+  useEffect(() => { load() }, [target?.admissionId,target?.studentId,target?.programId])
   useEffect(() => { if (selected?.id) loadDetails(selected.id) }, [selected?.id])
   useEffect(() => {
     const admissionId = selected?.id
@@ -307,7 +307,7 @@ export function SupervisorView() {
     }
     let active = true
     setAcademicState({ admissionId, loading: true, error: null, preview: null })
-    api<{ preview: SupervisorAcademicPreview }>(`/api/supervisor/students?admissionId=${encodeURIComponent(admissionId)}`)
+    api<{ preview: SupervisorAcademicPreview }>(target?`/api/supervisor/students?${supervisorTargetQuery(target)}&view=preview`:`/api/supervisor/students?admissionId=${encodeURIComponent(admissionId)}`)
       .then((response) => {
         if (!active) return
         if (response.preview?.previewMode !== 'SUPERVISOR_ACADEMIC_READ_ONLY' || response.preview.programId !== selected?.programId) {
@@ -320,7 +320,7 @@ export function SupervisorView() {
         setAcademicState({ admissionId, loading: false, error: error instanceof Error ? error.message : 'تعذر تحميل المسار الأكاديمي', preview: null })
       })
     return () => { active = false }
-  }, [selected?.id, selected?.programId, academicReload])
+  }, [selected?.id, selected?.programId, academicReload, target])
   useEffect(() => { setAssignmentRoster(null); setRosterStudentId(null); setRosterPage(1) }, [selected?.programId])
 
   const sendMessage = async (payload?: { mode?: 'TEXT' | 'VOICE'; audioData?: string; audioMime?: string; content?: string }) => {
@@ -334,7 +334,7 @@ export function SupervisorView() {
         body: JSON.stringify({ admissionId: selected.id, content, mode: payload?.mode || 'TEXT', audioData: payload?.audioData, audioMime: payload?.audioMime }),
       })
       setChatText('')
-      await loadDetails(selected.id)
+      thread.refresh()
       await load()
     } catch (e: any) {
       toast({ title: 'تعذر إرسال الرسالة', description: e.message, variant: 'destructive' })
@@ -399,6 +399,7 @@ export function SupervisorView() {
   }
 
   const loadAssignmentRoster = async (programId: string, semester: number, page: number) => {
+    if(target)return
     setRosterLoading(true)
     try {
       const data = await api<any>(`/api/supervisor/assignments?mode=roster&programId=${encodeURIComponent(programId)}&semester=${semester}&page=${page}`)
@@ -532,7 +533,7 @@ export function SupervisorView() {
           { key: 'content', label: 'المحتوى والوحدات' },
           { key: 'learning-plans', label: 'الخطط والدفعات الدراسية' },
           { key: 'review', label: 'مراجعة الدرجات والالتماسات' },
-        ] as const).map((s) => (
+        ] as const).filter(s=>!target||s.key==='students'||s.key==='review').map((s) => (
           <button
             key={s.key}
             type="button"
@@ -545,6 +546,7 @@ export function SupervisorView() {
       </div>
 
       {mainSection === 'students' && (<>
+      {!target && <>
       <OwnCohortSupervision />
       <AssignedResearchReviews />
       <AssignedDefenseSessions />
@@ -553,6 +555,7 @@ export function SupervisorView() {
         if (match) setSelectedId(match.id)
         window.setTimeout(() => document.getElementById('supervisor-student-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80)
       }} />
+      </>}
 
       {loading ? (
         <div className="flex h-60 items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-[#c9a227]" /></div>
@@ -606,7 +609,7 @@ export function SupervisorView() {
                   <TabsTrigger value="chat" className="text-[11px] font-black"><MessageCircle className="ml-1 h-3.5 w-3.5" /> محادثة الطالب</TabsTrigger>
                   <TabsTrigger value="exams" className="text-[11px] font-black"><ClipboardCheck className="ml-1 h-3.5 w-3.5" /> اختبارات وواجبات</TabsTrigger>
                   <TabsTrigger value="private" className="text-[11px] font-black"><Sparkles className="ml-1 h-3.5 w-3.5" /> اختبار خاص</TabsTrigger>
-                  <TabsTrigger value="lectures" className="text-[11px] font-black"><Video className="ml-1 h-3.5 w-3.5" /> محاضراتي</TabsTrigger>
+                  {!target && <TabsTrigger value="lectures" className="text-[11px] font-black"><Video className="ml-1 h-3.5 w-3.5" /> محاضراتي</TabsTrigger>}
                   <TabsTrigger value="thesis" className="text-[11px] font-black"><FileText className="ml-1 h-3.5 w-3.5" /> بحث ومناقشة</TabsTrigger>
                 </TabsList>
 
@@ -754,27 +757,31 @@ export function SupervisorView() {
                 </TabsContent>
 
                 <TabsContent value="chat" className="space-y-3">
-                  {messageLoadError && <div role="alert" className="flex flex-wrap items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-bold text-red-700">تعذر تحميل الرسائل: {messageLoadError}<Button size="sm" variant="outline" onClick={() => void loadDetails(selected.id)}>إعادة المحاولة</Button></div>}
+                  {messageLoadError && <div role="alert" className="flex flex-wrap items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-bold text-red-700">تعذر تحميل الرسائل: {messageLoadError}<Button size="sm" variant="outline" onClick={thread.refresh}>إعادة المحاولة</Button></div>}
                   <SupervisorLiveVoiceCall admissionId={selected.id} role="SUPERVISOR" title="مكالمة صوتية حية مع الطالب" />
                   <Card><CardContent className="p-5">
                     <div className="mb-3 flex items-center justify-between gap-2">
                       <h3 className="text-base font-black text-[#0f2b46]"><Headphones className="ml-1 inline h-4 w-4 text-[#a8841a]" /> محادثة مباشرة مع الطالب كتابةً وصوتاً</h3>
-                      {loadingDetails && <Loader2 className="h-4 w-4 animate-spin text-[#c9a227]" />}
+                      {!messages && !messageLoadError && <Loader2 className="h-4 w-4 animate-spin text-[#c9a227]" />}
                     </div>
-                    <div className="max-h-[430px] space-y-2 overflow-y-auto rounded-2xl bg-slate-50 p-3">
-                      {messages.length ? messages.map((m) => {
+                    {thread.canLoadOlder && <Button className="mb-2" variant="outline" onClick={thread.loadOlder} disabled={thread.loadingOlder}>عرض الرسائل الأقدم</Button>}
+                    <div ref={scrollToNewest} className="max-h-[430px] space-y-2 overflow-y-auto rounded-2xl bg-slate-50 p-3">
+                      {!messages ? null : messages.length ? messages.map((m) => {
                         const mine = m.senderRole === 'SUPERVISOR' || m.senderRole === 'ADMIN'
                         return (
                           <div key={m.id} className={`flex ${mine ? 'justify-start' : 'justify-end'}`}>
                             <div className={`max-w-[85%] break-words rounded-2xl p-3 text-xs font-bold leading-6 shadow-sm ${mine ? 'bg-[#0f2b46] text-[#f5f0e1]' : 'bg-white text-[#0f2b46]'}`}>
                               <p className="mb-1 text-[10px] opacity-70">{mine ? 'أنت/المشرف' : 'الطالب'} — {dateAr(m.createdAt)}</p>
                               <p>{m.content}</p>
+                              <SupervisionAttachment message={m}/>
                               {m.audioData && <audio className="mt-2 w-full" controls src={audioSrc(m)} />}
                             </div>
                           </div>
                         )
                       }) : <p className="p-8 text-center text-sm font-bold text-slate-500">لا توجد محادثات بعد. ابدأ رسالة متابعة للطالب.</p>}
                     </div>
+                    {fileConversationAvailable(selected)&&selected.userId&&<SupervisionUpload key={selected.id+":"+selected.userId}
+                      admission={selected.id} recipient={selected.userId} refresh={thread.refresh}/>}
                     <div className="mt-3 grid gap-2 md:grid-cols-[1fr_auto]">
                       <Textarea rows={2} value={chatText} onChange={(e) => setChatText(e.target.value)} placeholder="اكتب ملاحظة للطالب: راجع السؤال الثالث، أو وضّح نقطة المنهجية..." />
                       <div className="flex gap-2 md:flex-col">
@@ -859,7 +866,7 @@ export function SupervisorView() {
                       <h3 className="text-base font-black text-[#0f2b46]">الواجبات والتكليفات</h3>
                       <Badge className="bg-[#fffaf0] text-[#8a6614] hover:bg-[#fffaf0]">غير مسلّمة: {selected.metrics.pendingAssignmentsCount ?? 0}</Badge>
                     </div>
-                    <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    {!target && <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
                       <p className="mb-2 text-xs font-black">واجبات الفصل — الطلاب أولاً (20 طالباً في الصفحة)</p>
                       <div className="flex flex-wrap items-center gap-2">
                         <select aria-label="الفصل الدراسي للواجبات" className="rounded-lg border bg-white p-2 text-xs" value={rosterSemester} onChange={e => { setRosterSemester(Number(e.target.value)); setRosterPage(1); setAssignmentRoster(null); setRosterStudentId(null) }}>
@@ -889,7 +896,7 @@ export function SupervisorView() {
                           <Button size="sm" disabled={rosterLoading || rosterPage >= assignmentRoster.totalPages} onClick={() => { const p = rosterPage + 1; setRosterPage(p); if (selected.programId) loadAssignmentRoster(selected.programId, rosterSemester, p) }}>التالي</Button>
                         </div>
                       </div>}
-                    </div>
+                    </div>}
                     {selected.availableAssignments?.length ? <div className="grid gap-2 md:grid-cols-2">{selected.availableAssignments.map((a) => (
                       <div key={a.id} className={`rounded-2xl border p-3 text-xs font-bold leading-6 ${a.submitted ? 'border-slate-100 bg-slate-50 text-slate-600' : 'border-amber-200 bg-amber-50/70 text-amber-900'}`}>
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -972,9 +979,9 @@ export function SupervisorView() {
                   </CardContent></Card>
                 </TabsContent>
 
-                <TabsContent value="lectures" className="space-y-4">
+                {!target && <TabsContent value="lectures" className="space-y-4">
                   <AdminLectures surface="supervisor" />
-                </TabsContent>
+                </TabsContent>}
 
                 <TabsContent value="thesis" className="w-full min-w-0 max-w-full space-y-3">
                   <StaffThesisTitles key={selected.id} admissionId={selected.id} />
@@ -1011,7 +1018,7 @@ export function SupervisorView() {
       {mainSection === 'lectures' && <AdminLectures surface="supervisor" />}
       {mainSection === 'content' && <><BookSubmissionWorkspace /><ManualUnitWorkspace /><SupervisorContentTab /></>}
       {mainSection === 'learning-plans' && <LearningPlansWorkspace surface="supervisor" />}
-      {mainSection === 'review' && <SupervisorGradeReviewTab focus={reviewFocus} />}
+      {mainSection === 'review' && <SupervisorGradeReviewTab focus={reviewFocus} target={target} />}
 
       <Dialog open={!!gradingDetail} onOpenChange={(open) => { if (!open) { setGradingDetail(null); setGradingDraft(null) } }}>
         <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto rounded-3xl" dir="rtl">

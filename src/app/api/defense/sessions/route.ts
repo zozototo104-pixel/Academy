@@ -1,3 +1,4 @@
+import { researchEnrollmentLinkConflict } from '@/lib/thesis-enrollment-link'
 import { NextRequest, NextResponse } from 'next/server'
 import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
@@ -58,7 +59,7 @@ function pageParam(req: NextRequest) {
 }
 
 type LegacyResearch = Awaited<ReturnType<typeof lockedResearch>>
-async function legacyAdoptionCheck(tx: Prisma.TransactionClient, thesis: LegacyResearch) {
+async function legacyAdoptionCheck(tx: Prisma.TransactionClient, thesis: LegacyResearch, lockEnrollment = false) {
   const reasons: string[] = []
   const admission = thesis.admission
   const date = thesis.defenseDate
@@ -66,12 +67,15 @@ async function legacyAdoptionCheck(tx: Prisma.TransactionClient, thesis: LegacyR
   if (!admission?.programId || admission.userId !== thesis.userId || admission.status !== 'SCHEDULED') {
     reasons.push('التسجيل الدراسي غير محدد أو غير مجدول')
   } else {
+    // Preview is a read. Adoption must serialize the official enrollment
+    // link with any recovery or reassignment before deciding eligibility.
+    if (lockEnrollment) await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE "userId" = ${thesis.userId} AND "programId" = ${admission.programId} FOR UPDATE`
     const program = await tx.program.findUnique({ where: { id: admission.programId }, select: { slug: true, category: true } })
     const registrations = await tx.admissionApplication.count({ where: { userId: thesis.userId, programId: admission.programId, status: { not: 'REJECTED' } } })
     const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: thesis.userId, programId: admission.programId } },
-      select: { status: true, certificateNo: true, finalScore: true } })
+      select: { status: true, certificateNo: true, finalScore: true, admissionId: true } })
     if (!program || program.category === 'SERVICE' || getServiceFlow(program.slug)?.isStudyProgram === false ||
-        registrations !== 1 || enrollment?.status !== 'ACTIVE' || enrollment.certificateNo || enrollment.finalScore != null) reasons.push('التسجيل ملتبس أو مكتمل أو غير نشط')
+        registrations !== 1 || enrollment?.status !== 'ACTIVE' || researchEnrollmentLinkConflict(enrollment, thesis.admissionId) || enrollment.certificateNo || enrollment.finalScore != null) reasons.push('التسجيل ملتبس أو مكتمل أو غير نشط')
   }
   if (!thesis.fileStorageKey || thesis.fileVersion < 1 || thesis.extractionStatus !== 'READY' || thesis.supervisorReadyVersion !== thesis.fileVersion) {
     reasons.push('النسخة الحالية ليست معالجة ومعتمدة الجاهزية')
@@ -193,7 +197,7 @@ export async function POST(req: NextRequest) {
       }
       const result = await db.$transaction(async tx => {
         const thesis = await lockedResearch(tx, thesisId)
-        const check = await legacyAdoptionCheck(tx, thesis)
+        const check = await legacyAdoptionCheck(tx, thesis, true)
         if (!check.eligible || check.revision !== revision) throw new ResearchError('تغيّر الموعد أو ظهرت آثار تاريخية؛ أعد المراجعة: ' + check.reasons.join('؛ '), 409)
         const session = await createScheduledDefenseSession(tx, thesis, actor.id)
         await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'ADOPT_LEGACY_DEFENSE_APPOINTMENT',

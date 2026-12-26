@@ -265,7 +265,12 @@ async function verifyReopenAppealJourney(page: Page, prisma: PrismaClient, setup
   const otherUnitStillBlocked = await submit(fixture.otherUnitAssignmentId)
   expect(otherUnitStillBlocked.status(), 'A unit grant must NOT reopen a different expired unit').toBe(400)
 
-  const reopenedExam = await examDetail()
+  const reopenedPreview = await examDetail()
+  expect(reopenedPreview.status()).toBe(200)
+  const reopenedPreviewBody = await reopenedPreview.json()
+  expect(reopenedPreviewBody.questions).toEqual([])
+  expect(reopenedPreviewBody.exam.draftScope).toBeNull()
+  const reopenedExam = await page.request.post('/api/exam/detail', { headers: studentHeaders, data: { examId: fixture.examId } })
   const reopenedExamBody = await reopenedExam.json().catch(() => ({}))
   expect(reopenedExam.ok(), `Approved unit grant must permit the exam start: ${JSON.stringify(reopenedExamBody)}`).toBeTruthy()
   expect(reopenedExamBody.exam.id).toBe(fixture.examId)
@@ -820,7 +825,11 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
   const privateMarker = 'PRIVATE_EXPECTED_DISCUSSION_' + prefix
   // Real HTTP model protocol, deterministic external response only; the
   // application's source extraction, validation, jobs and scoring still run.
+  const modelResponses: { operation: 'LIST' | 'GENERATE' | 'OTHER'; status: number }[] = []
   const ai = createHttp(async (req, res) => {
+    const operation = req.method === 'GET' && req.url === '/v1/models' ? 'LIST'
+      : req.method === 'POST' && req.url === '/v1/responses' ? 'GENERATE' : 'OTHER'
+    res.on('finish', () => modelResponses.push({ operation, status: res.statusCode }))
     res.setHeader('Content-Type', 'application/json')
     if (req.method === 'GET' && req.url === '/v1/models') {
       res.end(JSON.stringify({ data: [{ id: 'gpt-5-mini', object: 'model' }] })); return
@@ -885,7 +894,12 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     // A 200 with user:null is intentionally a valid anonymous /me response.
     // Require the actual logged-in identity, in both browser and API context.
     await expect.poll(async () => page.evaluate(async () => (await (await fetch('/api/auth/me', { cache: 'no-store' })).json()).user?.id ?? null)).toBe(who.id)
-    await expect.poll(async () => (await (await page.request.get('/api/auth/me')).json()).user?.id ?? null).toBe(who.id)
+    await expect.poll(async () => {
+      // Retry one connection reset on this read-only loopback check, not an HTTP failure.
+      const identity = await page.request.get('/api/auth/me', { maxRetries: 1 })
+      if (identity.status() !== 200) return null
+      return (await identity.json()).user?.id ?? null
+    }).toBe(who.id)
   }
   const request = (body: object) => body
   function route(method: string, pathname: string) {
@@ -947,6 +961,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
   const installment = route('POST', '/api/payments/installment')
   const progress = route('POST', '/api/progress')
   const unitExam = route('GET', '/api/exam/detail')
+  const startUnitExam = route('POST', '/api/exam/detail')
   const readDraft = route('GET', '/api/exam-draft')
   const submitAssignment = route('POST', '/api/assignments')
   const gradeAssignment = route('PATCH', '/api/admin/assignments')
@@ -960,6 +975,15 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
   const studentView = () => studentThesis(new Request('http://127.0.0.1:3000/api/thesis?admissionId=' + admissionId))
   let thesisId = ''
   try {
+    // This flag is set only by the disposable workflow that waits for the fixture
+    // above before starting a fresh application process.
+    if (process.env.BROWSER_JOURNEY_FRESH_SERVER === '1') {
+      const readinessPage = await actorPage(admin)
+      await expect.poll(async () => {
+        const response = await readinessPage.request.get('/api/deploy-info', { timeout: 3_000 }).catch(() => null)
+        return response?.status() ?? 0
+      }, { timeout: 50_000, message: 'Wait for the fresh server after the loopback model starts' }).toBe(200)
+    }
     // Staff and published academic content are fixture inputs, never results.
     for (const staff of [admin, supervisor, outsider]) {
       const staffEmail = staff.id + '@example.test'
@@ -1176,7 +1200,21 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       const unitUrl = '/exam/' + quiz.id
       let loaded = waitForApi(learnerPage, '/api/exam/detail', 'GET')
       await learnerPage.goto(unitUrl)
-      await check(await loaded, 'open real unit exam screen')
+      const preview = await check(await loaded, 'open real unit exam screen')
+      expect(preview.questions).toEqual([])
+      expect(preview.exam.draftScope).toBeNull()
+      expect(await db.examAttempt.count({ where: { userId: learner.id, examId: quiz.id } })).toBe(0)
+      expect(await db.examDraft.count({ where: { userId: learner.id, examId: quiz.id } })).toBe(0)
+      await learnerPage.getByRole('button', { name: 'العودة إلى جدول الدراسة', exact: true }).click()
+      expect(await db.examAttempt.count({ where: { userId: learner.id, examId: quiz.id } })).toBe(0)
+      loaded = waitForApi(learnerPage, '/api/exam/detail', 'GET')
+      await learnerPage.goto(unitUrl)
+      const afterCancel = await check(await loaded, 'preview again after leaving without starting')
+      expect(afterCancel.questions).toEqual([])
+      expect(afterCancel.exam.draftScope).toBeNull()
+      const started = waitForApi(learnerPage, '/api/exam/detail', 'POST')
+      await learnerPage.getByRole('button', { name: 'ابدأ الامتحان', exact: true }).click()
+      await check(await started, 'explicitly start real unit exam')
       const firstAttempt = await db.examAttempt.findFirstOrThrow({ where: { userId: learner.id, examId: quiz.id, status: 'STARTED' } })
       const wrong = [{ questionId: qid, selectedOption: 1 }]
       const saved = waitForApi(learnerPage, '/api/exam-draft', 'POST')
@@ -1201,7 +1239,12 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       await approve(failed.attemptId, 'UNIT_EXAM')
       loaded = waitForApi(learnerPage, '/api/exam/detail', 'GET')
       await learnerPage.goto(unitUrl)
-      await check(await loaded, 'retry failed unit through browser')
+      const retryPreview = await check(await loaded, 'preview retry failed unit through browser')
+      expect(retryPreview.questions).toEqual([])
+      expect(retryPreview.exam.draftScope).toBeNull()
+      const retried = waitForApi(learnerPage, '/api/exam/detail', 'POST')
+      await learnerPage.getByRole('button', { name: 'ابدأ الامتحان', exact: true }).click()
+      await check(await retried, 'explicitly retry failed unit through browser')
       await learnerPage.locator('#opt-' + qid + '-0').click()
       const success = waitForApi(learnerPage, '/api/exam/submit', 'POST')
       await learnerPage.getByRole('button', { name: 'تسليم وتصحيح آلي' }).click()
@@ -1357,7 +1400,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     for (const { semester, unit, quiz, exam } of exemptCurriculum) {
       actor = learner
       await check(await progress(request({ programId: exemptProgramId, unitId: unit.id })), 'complete exempt study unit')
-      await check(await unitDetail(quiz.id), 'start exempt quiz')
+      await check(await startUnitExam(request({ examId: quiz.id })), 'start exempt quiz')
       const quizResult = await check(await route('POST', '/api/exam/submit')(request({ examId: quiz.id, answers: [{ questionId: quiz.questions[0].id, selectedOption: 0 }] })), 'submit exempt quiz')
       expect(quizResult.passed).toBe(true)
       await approve(quizResult.attemptId, 'UNIT_EXAM')
@@ -1692,10 +1735,72 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       await check(await final(uploaded.fileVersion, title + ' تغيير غير معتمد'), 'reject unauthorized title change', 409)
       await check(await final(uploaded.fileVersion), 'submit official file')
       let processed = await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })
+      const providerWaitDeadline = Date.now() + 120_000
       for (let step = 0; step < 24 && processed.extractionStatus !== 'READY'; step++) {
-        await check(await cron('thesis-processing'), 'resume uploaded thesis using the real scheduled processor')
-        processed = await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })
-        if (processed.extractionStatus === 'FAILED') throw Error('Research processor reported incomplete/failed coverage')
+        const modelCallsBefore = modelResponses.length
+        let processorHttpStatus: number | undefined
+        try {
+          const response = await cron('thesis-processing')
+          processorHttpStatus = response.status()
+          await check(response, 'resume uploaded thesis using the real scheduled processor')
+          processed = await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })
+          if (processed.extractionStatus === 'FAILED') throw Error('Research processor reported incomplete/failed coverage')
+          if (!processed.extractionLockToken && processed.extractionLockedUntil &&
+              processed.extractionLockedUntil.getTime() > Date.now()) {
+            const until = processed.extractionLockedUntil.getTime()
+            if (until > providerWaitDeadline) throw Error('Synthetic research provider did not recover within the CI wait budget')
+            await expect.poll(() => Date.now(), {
+              timeout: Math.max(1, providerWaitDeadline - Date.now()),
+              message: 'Wait for the real stored research retry time',
+            }).toBeGreaterThanOrEqual(until)
+          }
+        } catch (error) {
+          // Disposable fixture only. Emit checkpoint metadata, never provider payloads,
+          // thesis text, identifiers, URLs, environment variables or raw server logs.
+          try {
+            const [checkpoint, attempts, chunks] = await Promise.all([
+              db.thesisSubmission.findUnique({
+                where: { id: thesisId },
+                select: { extractionStatus: true, extractionPagesDone: true, extractionTotalPages: true, fileVersion: true },
+              }),
+              db.thesisAnalysisAttempt.findMany({
+                where: { thesisId, fileVersion: uploaded.fileVersion },
+                orderBy: { startedAt: 'desc' }, take: 4,
+                select: { beforePhase: true, afterPhase: true, state: true, failureCode: true },
+              }),
+              db.thesisChunk.groupBy({
+                by: ['status', 'attempts'], where: { thesisId },
+                _count: { _all: true },
+              }),
+            ])
+            // Compare finite, sanitized cooldown timings with the overall test budget.
+            // This only runs behind the isolated database and loopback test checks above.
+            const now = Date.now()
+            const fixtureCooldowns = await db.setting.findMany({
+              where: { key: { in: ['AI_COOLDOWN:OPENAI:1', 'AI_COOLDOWN:OPENAI:1:gpt-5-mini'] } },
+              select: { value: true },
+            }).then(rows => rows.flatMap(({ value }) => {
+              try {
+                const { until, status } = JSON.parse(value)
+                const remainingSeconds = Math.ceil((Date.parse(until) - now) / 1000)
+                return Number.isFinite(remainingSeconds) && remainingSeconds > 0
+                  ? [{ remainingSeconds, status: [400, 401, 402, 403, 429, 500, 502, 503, 504].includes(status) ? status : null }]
+                  : []
+              } catch { return [] }
+            })).catch(() => [])
+            console.error('BROWSER_RESEARCH_PROCESSOR_FAILURE: ' + JSON.stringify({
+              step: step + 1, processorHttpStatus, phaseBeforeCall: processed.extractionStatus,
+              checkpoint, attempts, chunks, modelResponseCount: modelResponses.length - modelCallsBefore,
+              modelResponses: modelResponses.slice(modelCallsBefore, modelCallsBefore + 8),
+              storedRetrySeconds: processed.extractionLockedUntil ? Math.ceil((processed.extractionLockedUntil.getTime() - now) / 1000) : null,
+              fixtureCooldowns,
+              priorFixtureResponseFailures: modelResponses.slice(0, modelCallsBefore).filter(({ status }) => status >= 400).slice(-8),
+            }))
+          } catch {
+            console.error('BROWSER_RESEARCH_PROCESSOR_FAILURE: checkpoint unavailable')
+          }
+          throw error
+        }
       }
       expect(processed.extractionStatus).toBe('READY')
       expect(processed.extractionPagesDone).toBe(2)

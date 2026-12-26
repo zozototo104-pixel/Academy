@@ -6,14 +6,14 @@ import type { LectureActor } from './manage'
 // Membership and activation are checked using the real enrollment.
 export type LectureAudience = { programId:string; cohortId?:string|null }
 
-export function activatedCohortWhere(programId:string, userId?:string):Prisma.LearningCohortWhereInput {
-  return {programId,status:'SCHEDULE_APPROVED',activatedAt:{not:null},...(userId?{members:{some:{releasedAt:null,enrollment:{userId,programId}}}}:{})}
+export function activatedCohortWhere(programId:string, userId?:string,enrollmentIds?:readonly string[]):Prisma.LearningCohortWhereInput {
+  return {programId,status:'SCHEDULE_APPROVED',activatedAt:{not:null},...(userId?{members:{some:{releasedAt:null,enrollment:{userId,programId,...(enrollmentIds?{id:{in:[...enrollmentIds]},status:'ACTIVE'}:{})}}}}:{})}
 }
 
 // Compatible with the series and video relations; each OR arm binds its
 // program explicitly so an inconsistent cross-program reference fails closed.
-export function studentLectureAudience(userId:string,programIds:string[]) {
-  return {programId:{in:programIds},OR:[{cohortId:null},...programIds.map(programId=>({programId,cohort:{is:activatedCohortWhere(programId,userId)}}))]}
+export function studentLectureAudience(userId:string,programIds:string[],enrollmentIds?:readonly string[]) {
+  return {programId:{in:programIds},...(enrollmentIds?{program:{is:{enrollments:{some:{userId,status:'ACTIVE',id:{in:[...enrollmentIds]}}}}}}:{}),OR:[{cohortId:null},...programIds.map(programId=>({programId,cohort:{is:activatedCohortWhere(programId,userId,enrollmentIds)}}))]}
 }
 export async function isCohortLectureMember(userId:string,audience:LectureAudience){
   if(!audience.cohortId)return true

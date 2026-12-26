@@ -33,16 +33,21 @@ const db: any = {
   $transaction: async (fn: any) => fn(db),
   $queryRaw: async () => [{ id: 'locked-admission' }],
   auditLog: { create: async ({ data }: any) => { calls.push('scope-audit:' + data.entityId); return data } },
+  examAttempt: { findUnique: async () => null },
   programExamAttempt: {
     findUnique: async () => ({
       id: 'attempt-1',
       userId: 'student-1',
+      status: 'GRADED',
       score: 62,
       finalScore: null,
       appealStatus: 'PENDING',
       exam: { title: 'الاختبار النهائي', passScore: 70, programId: 'program-1' },
     }),
     updateMany: async ({ where, data }: any) => {
+      expect(where.status).toBe('GRADED')
+      expect(data.reviewedById).toBeTruthy()
+      expect(data.reviewedAt).toBeInstanceOf(Date)
       calls.push(`appeal.updateMany:${where.appealStatus}:${data.finalScore}:${data.passed}`)
       return { count: appealUpdateCount }
     },
@@ -123,7 +128,12 @@ const db: any = {
     update: async ({ where, data }: any) => { calls.push(`admission.update:${where.id}:${data.status}`); return { id: where.id, ...data } },
   },
   enrollment: {
-    findUnique: async ({ where }: any) => ({ id: `enroll-${where.userId_programId.programId}`, status: completedEnrollment ? 'COMPLETED' : 'ACTIVE', certificateNo: enrollmentCertificateNo }),
+    findUnique: async ({ where }: any) => {
+      if(where.userId_programId)return {id:`enroll-${where.userId_programId.programId}`,status:completedEnrollment?'COMPLETED':'ACTIVE',certificateNo:enrollmentCertificateNo}
+      const programId=where.id==='enroll-program-new'?'program-new':where.id==='enroll-program-old'?'program-old':null
+      if(!programId)return null
+      return {id:`enroll-${programId}`,userId:'student-1',programId,admissionId:programId==='program-new'?'adm-new':'adm-old',status:completedEnrollment?'COMPLETED':'ACTIVE',certificateNo:enrollmentCertificateNo}
+    },
   },
   enrollmentRulesSnapshot: {
     findUnique: async ({ where }: any) => frozenResearch === null ? null : ({
@@ -177,7 +187,7 @@ const realNotify = await import('../../src/lib/notify')
 mock.module('@/lib/notify', () => ({
   ...realNotify,
   notifyAdmins: async () => {},
-  notify: async (...args: any[]) => { calls.push(`notify:${args[0]}:${args[2]}`) },
+  notify: async (...args: any[]) => { calls.push(`notify:${args[0]}:${args[2]}`); return true },
   audit: async (...args: any[]) => { calls.push(`audit:${args[1]}:${args[3]}`) },
 }))
 

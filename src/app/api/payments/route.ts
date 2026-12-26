@@ -8,6 +8,7 @@ import { isProductionRuntime, sandboxPaymentsAllowed, sandboxPaymentsBlockedMess
 import { getAdmissionTuitionPlan } from '@/lib/tuition-installments'
 import { repairVerifiedStudentRecordOwnership, studentAdmissionOwnershipWhere, studentPaymentOwnershipWhere } from '@/lib/student-record-ownership'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
+import { visibleOnStudentInvoiceList } from '@/lib/payment-proof-view'
 
 // GET /api/payments — فواتير المستخدم (حسب حسابه أو بريده في طلبات الالتحاق)
 export async function GET(req: NextRequest) {
@@ -16,6 +17,10 @@ export async function GET(req: NextRequest) {
     if (!user) return NextResponse.json({ payments: [] })
     const query = req?.nextUrl.searchParams
     const scope = query?.get('scope')
+    const plan = query?.get('plan')
+    if (plan != null && (scope || query?.has('target') || query?.getAll('plan').length !== 1 || !/^[a-zA-Z0-9_-]+$/.test(plan))) {
+      return NextResponse.json({ error: 'حدّد خطة رسوم واحدة' }, { status: 400 })
+    }
     if (scope === 'trainer-access') {
       const row = await db.agentApplication.findFirst({ where: trainerApplicationWhere(user), select: { id: true } })
       return NextResponse.json({ hasTrainerPortal: Boolean(row) }, { headers: { 'Cache-Control': 'private, no-store' } })
@@ -35,12 +40,15 @@ export async function GET(req: NextRequest) {
     }
     if (!trainerScope) await repairVerifiedStudentRecordOwnership(user).catch(() => null)
     const ownAdmissions = trainerScope ? [] : await db.admissionApplication.findMany({
-      where: studentAdmissionOwnershipWhere(user),
+      where: { ...studentAdmissionOwnershipWhere(user), ...(plan ? { id: plan } : {}) },
       select: { id: true, reference: true, program: true, fullName: true },
     })
     const admissionIds = ownAdmissions.map((a) => a.id)
+    if (plan && !admissionIds.includes(plan)) {
+      return NextResponse.json({ error: 'خطة الرسوم غير متاحة لهذا الحساب' }, { status: 404, headers: { 'Cache-Control': 'private, no-store' } })
+    }
     const payments = await db.payment.findMany({
-      where: trainerScope ? trainerPaymentWhere(user, requestId) : { AND: [studentPaymentOwnershipWhere(user), excludeTrainerPayments] },
+      where: trainerScope ? trainerPaymentWhere(user, requestId) : { AND: [studentPaymentOwnershipWhere(user), excludeTrainerPayments], ...(plan ? { admissionId: plan } : {}) },
       orderBy: { createdAt: 'desc' },
       include: {
         enrollment: { select: { admissionId: true } },
@@ -58,6 +66,7 @@ export async function GET(req: NextRequest) {
             fileName: true,
             mimeType: true,
             fileSize: true,
+            checksum: true,
             storageKey: true,
             createdAt: true,
             reviewedAt: true,
@@ -76,11 +85,7 @@ export async function GET(req: NextRequest) {
     for (const a of ownAdmissions) refById[a.id] = a.reference
     const tuitionPlans = (await Promise.all(admissionIds.map((id) => getAdmissionTuitionPlan(id)))).filter(Boolean)
     const approvedInstallmentAdmissions = new Set(tuitionPlans.filter((p: any) => p?.appealStatus === 'APPROVED' || p?.tuitionReferenceOnly === true).map((p: any) => p.admissionId))
-    const visiblePayments = payments.filter((p) => {
-      const hasActiveWaiver = ['REQUESTED', 'VERIFIED'].includes(String(p.waiverStatus || '')) || (p.waiverCodes || []).some((code) => ['ISSUED', 'VERIFIED'].includes(String(code.status || '')))
-      const linkedId = p.admissionId || p.enrollment?.admissionId
-      return hasActiveWaiver || !(p.purpose === 'TUITION' && p.status === 'UNPAID' && linkedId && approvedInstallmentAdmissions.has(linkedId))
-    })
+    const visiblePayments = payments.filter(payment => visibleOnStudentInvoiceList(payment, approvedInstallmentAdmissions))
     return NextResponse.json({
       payments: visiblePayments.map((p) => ({
         ...p,

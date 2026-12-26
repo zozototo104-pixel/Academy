@@ -19,6 +19,8 @@
   const reload = document.getElementById('academy-room-reload')
   const back = document.getElementById('academy-room-leave')
   if (!room || !status || !join || !reload || !back) return
+  const returnHint = back.getAttribute('href') || ''
+  const returnPath = /^\/campus\/lectures\/[A-Za-z0-9_-]{1,128}\?view=meetings$/.test(returnHint) ? returnHint : DASHBOARD_PATH
   if (!match) {
     status.textContent = 'رابط القاعة غير صالح. ارجع إلى قائمة المحاضرات.'
     return
@@ -27,7 +29,7 @@
   // Only an explicit action in the same-origin campus can start this frame.
   const campus = window.parent && window.parent !== window
   let seatTimer, seatTab
-  function campusStatus(connected) {
+  function campusStatus(connected, state) {
     if (!campus && window.crypto?.randomUUID) {
       clearInterval(seatTimer)
       if (connected && !seatTab) seatTab = window.crypto.randomUUID()
@@ -48,7 +50,7 @@
         void seat('leave')
       }
     }
-    if (campus) window.parent.postMessage({type:'campus-zoom',id:match[1],connected},window.location.origin)
+    if (campus) window.parent.postMessage({type:'campus-zoom',id:match[1],connected,state:state||(connected?'connected':'disconnected')},window.location.origin)
   }
   if (campus) window.addEventListener('message', event => {
     if (event.origin === window.location.origin && event.source === window.parent &&
@@ -70,6 +72,7 @@
     clearTimeout(attempt.timer)
     attempt.cancel.abort()
     attempt.joinData = null
+    campusStatus(false, 'failed')
     room.hidden = false
     needsReload = resetDocument
     join.disabled = resetDocument
@@ -141,7 +144,7 @@
     }
     if (current !== attempt || leaving) return
     sdk.init({
-      leaveUrl: new URL(DASHBOARD_PATH, window.location.origin).href,
+      leaveUrl: new URL(returnPath, window.location.origin).href,
       leaveOnPageUnload: true,
       disableCORP: !window.crossOriginIsolated,
       disableInvite: true,
@@ -165,8 +168,9 @@
           sdk.inMeetingServiceListener('onUserIsInWaitingRoom', () => sdkVisible(attempt))
           sdk.inMeetingServiceListener('onMeetingStatus', (event) => {
             if (current !== attempt || leaving) return
-            if (event?.status === 2) { sdkVisible(attempt); campusStatus(true) }
-            if (event?.status === 3) campusStatus(false)
+            if (event?.status === 2) { sdkVisible(attempt); campusStatus(true, 'connected') }
+            if (event?.status === 3) campusStatus(false, 'disconnected')
+            if (event?.status === 4) campusStatus(false, 'reconnecting')
           })
           sdk.join({
             ...params,
@@ -252,7 +256,7 @@
     reload.hidden = true
     message('جارٍ العودة إلى المحاضرات…')
     if (!attempt?.joinInvoked) {
-      window.location.replace(DASHBOARD_PATH)
+      window.location.replace(returnPath)
       return
     }
     let returned = false
@@ -260,7 +264,7 @@
       if (returned) return
       returned = true
       clearTimeout(leaveTimer)
-      window.location.replace(DASHBOARD_PATH)
+      window.location.replace(returnPath)
     }
     const leaveTimer = setTimeout(finish, LEAVE_TIMEOUT_MS)
     closeMeeting(attempt.sdk, finish)

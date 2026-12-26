@@ -116,9 +116,24 @@ export async function classroomPeers(sessionId:string,room:string,actor:string,t
       await tx.setting.upsert({where:{key},create:{key,value:actor},update:{}})
       if(!report)return
       const once=await tx.setting.createMany({data:[{key:'CAMPUS_REPORT_'+digest(JSON.stringify([sessionId,actor,other])),value:'1'}],skipDuplicates:true})
-      if(once.count)await tx.humanHandoffRequest.create({data:{source:'CAMPUS',requesterId:user.id,
+      if(!once.count)return
+      const reported=await tx.humanHandoffRequest.create({data:{source:'CAMPUS',requesterId:user.id,
         name:user.name,email:user.email,subject:'بلاغ تواصل في المحاضرة',sourceRef:'lecture-hall',
-        message:'جلسة '+sessionId+' · الطالب المبلّغ عنه '+target.user.name+' · معرّف الحساب '+target.userId+' · مقعد '+seat}})
+        message:'جلسة '+sessionId+' · الطالب المبلّغ عنه '+target.user.name+' · معرّف الحساب '+target.userId+' · مقعد '+seat},
+        select:{id:true}})
+      // Keep identifying report details only in the authenticated review queue.
+      // There is no lecture-moderation mailing list; notify reviewers in-app.
+      // The dedupe marker, report, generic alert and audit commit together:
+      // a failed alert rolls the report back so the same retry can recover it
+      // once, instead of dedupe swallowing the retry after a lost alert.
+      const admins=(await tx.user.findMany({where:{role:'ADMIN',status:'ACTIVE'},select:{id:true}}))
+        .filter(admin=>admin.id!==user.id)
+      if(admins.length)await tx.notification.createMany({data:admins.map(admin=>({
+        userId:admin.id,type:'AGENT',title:'بلاغ تواصل في المحاضرة',
+        body:'يوجد بلاغ يحتاج مراجعة داخل لوحة الإدارة.',link:'/admin?tab=campus',
+      }))})
+      await tx.auditLog.create({data:{actorId:user.id,actorName:user.name,action:'CAMPUS_LECTURE_REPORT_SUBMITTED',
+        entity:'HumanHandoff',entityId:reported.id,details:JSON.stringify({sessionId,seat}).slice(0,3000)}})
     })
     return {...empty,blocked:true}
   }

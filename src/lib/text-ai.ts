@@ -174,8 +174,6 @@ export interface TextAiAttachment {
 }
 
 export interface TextAiCallOpts {
-  /** Exclude paid and unclassified requests before provider execution. */
-  confirmedFreeOnly?: boolean
   system: string
   history: TextAiTurn[]
   temperature?: number
@@ -207,8 +205,16 @@ export interface TextAiCallOpts {
   allowAlborihiCrossFamilyVerifier?: boolean
   deadlineMs?: number
   timeoutMs?: number
+  // Campus requests only: an empty reply or an oversized-payload
+  // rejection is a property of the model + this exact payload, not of
+  // the key, so skip straight to the next model instead of retrying
+  // the same model on every key and burning the campus deadline.
+  // Unset (the rest of the platform) = unchanged key-by-key behavior.
+  skipModelOnEmptyOrOversized?: boolean
   // Checkpointed jobs can let the scheduler resume after a database interruption.
   preserveDbSettingsConnectionError?: boolean
+  // Checkpointed summary jobs need a typed wait if no request was sent.
+  reportPreflightProviderWait?: boolean
   stickyScope?: string
   userId?: string | null
   taskType?: string
@@ -1069,6 +1075,18 @@ function isTimeoutLike(e: any): boolean {
   const status = Number(e?.status || e?.code || 0)
   return status === 504 || /timeout|timed out|abort|deadline|etimedout|ai_provider_timeout/i.test(msg)
 }
+
+function isEmptyOrOversizedLike(e: any): boolean {
+  const msg = String(e?.message || e || '').toLowerCase()
+  const status = Number(e?.status || e?.code || 0)
+  return status === 413
+    || /empty_response|empty response|payload too large|request too large|message too long|context[_ ]length|maximum context|too many tokens|input.*too long/.test(msg)
+    // Groq's actual oversized rejection: "Please reduce the length of
+    // the messages or completion." (also seen as messages/completion).
+    || /reduce (?:the )?length of (?:the )?(?:messages(?:\s*\/\s*completion)?|completion)/.test(msg)
+}
+
+export const __testEmptyOrOversizedLikeForTests = isEmptyOrOversizedLike
 
 function isDeadModelLike(e: any): boolean {
   const msg = String(e?.message || e || '').toLowerCase()
@@ -4748,7 +4766,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     autoMode: s.autoMode && effectiveOpts.skipAutoSelection !== true,
     // AUTO probes use CHAT under the hood. Apply verifier eligibility
     // here, before the empty-pool check or any such probe can run.
-    ranking: (s.autoRankings[effectiveOpts.purpose || 'CHAT'] || [])
+    ranking: (s.autoRankings[taskPurpose] ?? [])
       .map(candidate => {
         if (!s.autoMode || effectiveOpts.skipAutoSelection) return candidate
         const provider = candidate.provider as ConcreteProvider
@@ -4873,6 +4891,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   }
   const errors: string[] = []
   const attempts: TextAiAttemptDiagnostics[] = []
+  let preflightRetryAt: number | undefined
+  const notePreflightWait = (until: number | undefined, status?: number) => {
+    if (!effectiveOpts.reportPreflightProviderWait || !until || !Number.isFinite(until) || until <= Date.now()) return
+    if (status !== undefined && status !== 429 && (status < 500 || status > 599)) return
+    preflightRetryAt = preflightRetryAt === undefined ? until : Math.min(preflightRetryAt, until)
+  }
   const persistentCooldowns = await loadPersistentCooldowns()
   // Persist only the provider/model, never an API key. A new serverless
   // worker reconstructs the key from the current configured key pool.
@@ -4967,8 +4991,6 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     // chosen order stands, but a full daily/monthly cap (or paid OFF)
     // must mean zero provider calls, and spend is reserved before calling.
     const paidCall = autoPaid || (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID')
-    if (effectiveOpts.confirmedFreeOnly && (paidCall || s.providerTiers[provider] === 'PAID' ||
-        (autoResolution.autoOverride && batch.tier !== 'free'))) continue
     if (paidCall) {
       if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, autoPaid, preserveDbError)
       if (!paidAvailable) {
@@ -4984,17 +5006,11 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       const selectedModel = modelFor(s, provider)
       if (selectedModel && !academicModelAllowed(provider, selectedModel) && !providerPreferredModels.includes(selectedModel)) noteNoCandidate(provider, selectedModel, 'NOT_IN_ALLOWLIST')
     }
-    const fallbackModels = autoResolution.autoOverride || probePinnedProviders || (verifierCall && s.verifierStrict) ? [] : await modelFallbacks(s, provider, taskLevel, exploreModels, effectiveOpts.purpose)
+    const fallbackModels = autoResolution.autoOverride || probePinnedProviders || (verifierCall && s.verifierStrict) ? []
+      : await modelFallbacks(s, provider, taskLevel, exploreModels, effectiveOpts.purpose)
     const sameProviderAlborihiReview = allowAlborihiCrossFamilyVerifier && provider === 'ALBORIHI'
     const discoveredAlborihiModels = sameProviderAlborihiReview ? freeModelDiscoveryEntry('ALBORIHI', s) : null
     const candidateModels = applyModelRestriction(strictCandidateModelsForRequest(s, provider, [...new Set([...providerPreferredModels, ...fallbackModels])], taskLevel, verifierCall, autoResolution.autoOverride), provider, effectiveRestrictToModels)
-      .filter(model => {
-        if (!effectiveOpts.confirmedFreeOnly) return true
-        const tier = modelCapabilitiesFor(provider, s, model)?.costTier
-        if (tier === 'paid' || s.autoPaidModels.has(model.toLowerCase())) return false
-        if (autoResolution.autoOverride) return batch.tier === 'free' && batch.models?.includes(model)
-        return tier === 'free' || s.providerTiers[provider] === 'FREE'
-      })
       .filter((model) => !discoveredAlborihiModels?.discoveryOk || discoveredAlborihiModels.models.some((id) => id.toLowerCase() === model.toLowerCase()))
     const eligibleFamily = (model: string) => {
       if (!sameProviderAlborihiReview) return modelFamilyAllowed(model, excludedFamilies)
@@ -5073,6 +5089,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         }
         if (memoryKeyCooldown || persistedKeyCooldown) {
           const cooldown = persistedKeyCooldown || memoryKeyCooldown
+          notePreflightWait(cooldown?.until, cooldown?.status)
           rememberCooldown(cooldown)
           if (cooldown) skippedCooldownUntil = skippedCooldownUntil == null ? cooldown.until : Math.min(skippedCooldownUntil, cooldown.until)
           noteNoCandidate(provider, model, `COOLDOWN(key)(${new Date((cooldown?.until || Date.now())).toISOString()})`)
@@ -5081,6 +5098,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         }
         if (memoryModelCooldown || persistedModelCooldown) {
           const cooldown = persistedModelCooldown || memoryModelCooldown
+          notePreflightWait(cooldown?.until, cooldown?.status)
           rememberCooldown(cooldown)
           if (cooldown) skippedCooldownUntil = skippedCooldownUntil == null ? cooldown.until : Math.min(skippedCooldownUntil, cooldown.until)
           noteNoCandidate(provider, model, `COOLDOWN(model)(${new Date((cooldown?.until || Date.now())).toISOString()})`)
@@ -5089,6 +5107,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         }
         const retryAt = await keyRateRetryAt(provider, currentKey, preserveDbError)
         if (retryAt != null) {
+          notePreflightWait(retryAt, 429)
           // This key has no slot until the next UTC window. Still try its
           // siblings before reporting a wait for the whole task.
           if (autoResolution.autoOverride) {
@@ -5200,6 +5219,10 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             } catch { /* optional telemetry must never block failover */ }
           }
           if (autoFailure.failureKind === 'OUTPUT_QUALITY') {
+            skipModelsThisRequest.add(`${provider}:${model}`)
+            break
+          }
+          if (effectiveOpts.skipModelOnEmptyOrOversized && isEmptyOrOversizedLike(e)) {
             skipModelsThisRequest.add(`${provider}:${model}`)
             break
           }
@@ -5344,6 +5367,10 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     const err: any = academicProviderUnavailable(attempts)
     if (skippedCooldownUntil) err.retryAt = new Date(skippedCooldownUntil).toISOString()
     throw err
+  }
+  if (preflightRetryAt !== undefined && attempts.length === 0 && preflightRetryAt > Date.now()) {
+    throw Object.assign(new Error('TEXT_AI_PREFLIGHT_PROVIDER_WAIT'), { code: 'TEXT_AI_PREFLIGHT_PROVIDER_WAIT',
+      retryAt: new Date(preflightRetryAt).toISOString() })
   }
   const failureMessage = errors.join(' | ') || 'TEXT_AI_ROUTER_FAILED'
   throw new Error(skipNotes.length ? `${failureMessage} || تخطّى: ${skipNotes.join('، ')}` : failureMessage)

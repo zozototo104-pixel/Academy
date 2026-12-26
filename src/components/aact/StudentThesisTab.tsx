@@ -178,12 +178,12 @@ function fmtSize(bytes?: number | null) {
 }
 
 // صفحة بحث التخرج للطالب: الخطة والتسليم ورفع الملف ومعالجته والمناقشة والنتيجة.
-export function StudentThesisTab() {
+export function StudentThesisTab({ fixedAdmissionId }: { fixedAdmissionId?: string } = {}) {
   const [selectedAdmissionId, setSelectedAdmissionId] = useState('')
-  return <StudentThesisWorkspace key={selectedAdmissionId || 'default'} admissionId={selectedAdmissionId} onSelectAdmission={setSelectedAdmissionId} />
+  return <StudentThesisWorkspace key={fixedAdmissionId || selectedAdmissionId || 'default'} admissionId={fixedAdmissionId || selectedAdmissionId} onSelectAdmission={fixedAdmissionId ? undefined : setSelectedAdmissionId} />
 }
 
-function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionId: string; onSelectAdmission: (id: string) => void }) {
+function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionId: string; onSelectAdmission?: (id: string) => void }) {
   const { toast } = useToast()
   const [data, setData] = useState<ThesisPayload | null>(null)
   const [loading, setLoading] = useState(true)
@@ -352,7 +352,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
               </span>
             )}
           </div>
-          {(data?.admissions?.length || 0) > 1 && (
+          {onSelectAdmission && (data?.admissions?.length || 0) > 1 && (
             <div className="space-y-1.5">
               <Label htmlFor="thesis-admission">التسجيل الدراسي</Label>
               <select id="thesis-admission" value={admission?.id || ''} onChange={e => onSelectAdmission(e.target.value)} disabled={uploadPct !== null || roomOpen} className="w-full rounded-lg border border-slate-200 bg-white p-2 text-sm">

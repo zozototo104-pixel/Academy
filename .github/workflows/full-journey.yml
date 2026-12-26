@@ -276,6 +276,7 @@ jobs:
       OPENAI_API_KEY: fixture-only-model-key
       OPENAI_TEXT_MODEL: gpt-5-mini
       OPENAI_BASE_URL: http://127.0.0.1:4318/v1
+      AACT_CI_THESIS_DIAGNOSTICS: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -299,7 +300,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p test-results/continuous-browser
-          HOSTNAME=127.0.0.1 PORT=3000 node .next/standalone/server.js > /tmp/academy-browser-server.log 2>&1 &
+          if [[ "$BROWSER_JOURNEY_ENGINE" == "chromium" ]]; then
+            director_slot=$(date -u -d '+15 minutes' '+%Y-%m-%dT%H:%M:00.000Z')
+            export AACT_DIRECTOR_BROWSER_PROOF=1 AACT_DIRECTOR_BROWSER_SLOT="$director_slot"
+            env VERCEL_ENV=preview AACT_CAMPUS_DIRECTOR_QA=true AACT_CAMPUS_DIRECTOR_QA_SLOTS="[\"$director_slot\"]" \
+              AACT_CAMPUS_DIRECTOR_QA_REVIEWER_ID=director-browser-reviewer AACT_CAMPUS_DIRECTOR_QA_APPROVER_ID=director-browser-approver \
+              HOSTNAME=127.0.0.1 PORT=3000 node .next/standalone/server.js > /tmp/academy-director-browser-server.log 2>&1 &
+          else
+            HOSTNAME=127.0.0.1 PORT=3000 node .next/standalone/server.js > /tmp/academy-browser-server.log 2>&1 &
+          fi
           server_pid=$!
           # Production cookies stay Secure. Terminate TLS only on this disposable
           # loopback runner so Chromium and WebKit exercise the same HTTPS origin.
@@ -328,13 +337,57 @@ jobs:
             sleep 2
           done
           curl -kfsS https://127.0.0.1:3443/api/deploy-info >/dev/null
-          bunx playwright test --config=playwright.config.ts tests/e2e/integration-campus-mobile.spec.ts --retries=0 --reporter=list --output=test-results/browser-campus
+          if [[ "$BROWSER_JOURNEY_ENGINE" == "chromium" ]]; then
+            bunx playwright test --config=playwright.config.ts tests/e2e/director-isolated-browser.spec.ts --retries=0 --reporter=list --output=test-results/browser-director 2>&1 | tee test-results/continuous-browser/director.txt
+            grep -Fx "DIRECTOR_BROWSER_DISPOSABLE: actual logins, delayed arrival, text replay, draft, notice, approval and unchanged appeal passed" test-results/continuous-browser/director.txt >/dev/null
+            kill "$server_pid"
+            wait "$server_pid" || true
+            HOSTNAME=127.0.0.1 PORT=3000 node .next/standalone/server.js > /tmp/academy-browser-server.log 2>&1 &
+            server_pid=$!
+            for attempt in {1..60}; do
+              if curl -kfsS https://127.0.0.1:3443/api/deploy-info >/dev/null; then break; fi
+              sleep 1
+            done
+            curl -kfsS https://127.0.0.1:3443/api/deploy-info >/dev/null
+          fi
+          bunx playwright test --config=playwright.config.ts tests/e2e/integration-campus-mobile.spec.ts tests/e2e/campus-staff-conversation-recovery.spec.ts tests/e2e/campus-reception-shortcuts.spec.ts --retries=0 --reporter=list --output=test-results/browser-campus
+          bunx playwright test --config=playwright.config.ts tests/e2e/campus-dialogue-stage7-actions.spec.ts --retries=0 --reporter=list --output=test-results/browser-campus-actions 2>&1 | tee test-results/continuous-browser/campus-actions.txt
+          grep -Eq '([3-9]|[1-9][0-9]+) passed' test-results/continuous-browser/campus-actions.txt
+          if grep -Eq '[1-9][0-9]* skipped' test-results/continuous-browser/campus-actions.txt; then echo "Unexpected skipped tests" >&2; exit 1; fi
+          # Mocked-API campus student journey wiring & recovery (desktop + mobile); not live Zoom acceptance.
+          bunx playwright test --config=playwright.config.ts tests/e2e/campus-student-journeys.spec.ts --retries=0 --reporter=list --output=test-results/browser-campus-student-journeys 2>&1 | tee test-results/continuous-browser/campus-student-journeys.txt
+          grep -Eq '^[[:space:]]*6 passed' test-results/continuous-browser/campus-student-journeys.txt
+          if grep -Eq '[1-9][0-9]* (skipped|failed)' test-results/continuous-browser/campus-student-journeys.txt; then echo "Unexpected skipped or failed campus student journey tests" >&2; exit 1; fi
+          # Real UI -> API -> PostgreSQL assignment & unit exam journeys inside Campus (desktop + mobile, Chromium & WebKit).
+          bunx playwright test --config=playwright.config.ts tests/e2e/campus-assignment-exam-real.spec.ts --retries=0 --reporter=list --output=test-results/browser-campus-assignment-exam 2>&1 | tee test-results/continuous-browser/campus-assignment-exam.txt
+          grep -Eq '^[[:space:]]*3 passed' test-results/continuous-browser/campus-assignment-exam.txt
+          if grep -Eq '[1-9][0-9]* (skipped|failed)' test-results/continuous-browser/campus-assignment-exam.txt; then echo "Unexpected skipped or failed real assignment/exam journey tests" >&2; exit 1; fi
           # Fail fast on the two previously failing responsive checks. Only
           # start the full academic journey after both pass in this engine.
           bunx playwright test --config=playwright.config.ts tests/e2e/full-journey.spec.ts --grep "isolated responsive supervisor and filename preflight" --retries=0 --reporter=list --output=test-results/browser-playwright-preflight 2>&1 | tee test-results/continuous-browser/preflight.txt
           grep -F "BROWSER_PREFLIGHT_SUPERVISOR:" test-results/continuous-browser/preflight.txt >/dev/null
           grep -F "BROWSER_PREFLIGHT_FILENAME:" test-results/continuous-browser/preflight.txt >/dev/null
-          bunx playwright test --config=playwright.config.ts tests/e2e/full-journey.spec.ts --grep "isolated continuous Chromium student journey" --retries=0 --reporter=list --output=test-results/browser-playwright 2>&1 | tee test-results/continuous-browser/checkpoints.txt
+          # The preflights do not own the journey model fixture. Give the
+          # academic journey a fresh server so it cannot inherit in-memory
+          # provider state from those checks. Do not clear persisted state.
+          kill "$server_pid"
+          wait "$server_pid" || true
+          (
+            for attempt in {1..45}; do
+              if curl -fsS --max-time 1 http://127.0.0.1:4318/v1/models >/dev/null 2>&1; then
+                exec env HOSTNAME=127.0.0.1 PORT=3000 node .next/standalone/server.js
+              fi
+              sleep 1
+            done
+            echo "Loopback model fixture did not start" >&2
+            exit 1
+          ) > /tmp/academy-browser-server.log 2>&1 &
+          server_pid=$!
+          if ! BROWSER_JOURNEY_FRESH_SERVER=1 bunx playwright test --config=playwright.config.ts tests/e2e/full-journey.spec.ts --grep "isolated continuous Chromium student journey" --retries=0 --reporter=list --output=test-results/browser-playwright 2>&1 | tee test-results/continuous-browser/checkpoints.txt; then
+            # No raw server log or prompts. Keep only exact, allowlisted synthetic failure buckets.
+            grep -Ex '\[thesis-ci\] chunk-summary (CHUNK_TOO_LONG|EMPTY_OUTPUT|DEADLINE|SETTINGS_UNAVAILABLE|RATE_LIMIT|COOLDOWN|NO_BALANCE|NO_CANDIDATE|PROVIDER_AUTH|UNKNOWN|DB_CONNECTION)' /tmp/academy-browser-server.log | tail -20 || true
+            exit 1
+          fi
           grep -F "LECTURE_REMINDER_SMTP: two authenticated runs delivered one reminder to the cohort member" test-results/continuous-browser/checkpoints.txt >/dev/null
           grep -Fx "BROWSER_ENGINE_VERIFIED: ${BROWSER_JOURNEY_ENGINE}" test-results/continuous-browser/checkpoints.txt >/dev/null
           grep -F "BROWSER_RECORDING: exact 20 MiB HTTP upload/download, duplicate suppression and authenticated expiry passed" test-results/continuous-browser/checkpoints.txt >/dev/null
@@ -367,6 +420,7 @@ jobs:
           path: |
             test-results/continuous-browser/preflight.txt
             test-results/continuous-browser/checkpoints.txt
+            test-results/continuous-browser/director.txt
           if-no-files-found: warn
 
   full-journey:
@@ -378,18 +432,18 @@ jobs:
 
     env:
       CI: true
-      # Only select the names, not a fallback value. If a dedicated #245
-      # credential is missing, the required-secrets check aborts the run.
-      E2E_BASE_URL: ${{ inputs.base_url || vars[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_PREVIEW_ORIGIN' || 'QA_PREVIEW_BASE_URL'] || (github.ref != 'refs/heads/feat/academic-research-and-peer-review' && vars.QA_ALLOWED_BASE_URLS) || '' }}
-      DATABASE_URL: ${{ secrets[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_DATABASE_URL' || 'QA_DATABASE_URL'] }}
-      DIRECT_URL: ${{ secrets[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_DATABASE_URL' || 'QA_DATABASE_URL'] }}
-      E2E_ADMIN_EMAIL: ${{ secrets[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_ADMIN_EMAIL' || 'QA_ADMIN_EMAIL'] }}
-      E2E_ADMIN_PASSWORD: ${{ secrets[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_ADMIN_PASSWORD' || 'QA_ADMIN_PASSWORD'] }}
-      VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.QA_VERCEL_BYPASS }}
-      E2E_ALLOWED_BASE_URLS: ${{ vars[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_PREVIEW_ORIGIN' || 'QA_ALLOWED_BASE_URLS'] }}
+      # Select the credential names before looking up values. Dedicated QA
+      # branches must fail preflight instead of falling back to shared QA.
+      E2E_BASE_URL: ${{ inputs.base_url || vars[github.ref == 'refs/heads/fix/campus-gemini-live-and-tts' && 'QA_248_PREVIEW_ORIGIN' || github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_PREVIEW_ORIGIN' || 'QA_PREVIEW_BASE_URL'] || (github.ref != 'refs/heads/feat/academic-research-and-peer-review' && github.ref != 'refs/heads/fix/campus-gemini-live-and-tts' && vars.QA_ALLOWED_BASE_URLS) || '' }}
+      DATABASE_URL: ${{ secrets[github.ref == 'refs/heads/fix/campus-gemini-live-and-tts' && 'QA_248_DATABASE_URL' || github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_DATABASE_URL' || 'QA_DATABASE_URL'] }}
+      DIRECT_URL: ${{ secrets[github.ref == 'refs/heads/fix/campus-gemini-live-and-tts' && 'QA_248_DATABASE_URL' || github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_DATABASE_URL' || 'QA_DATABASE_URL'] }}
+      E2E_ADMIN_EMAIL: ${{ secrets[github.ref == 'refs/heads/fix/campus-gemini-live-and-tts' && 'QA_248_ADMIN_EMAIL' || github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_ADMIN_EMAIL' || 'QA_ADMIN_EMAIL'] }}
+      E2E_ADMIN_PASSWORD: ${{ secrets[github.ref == 'refs/heads/fix/campus-gemini-live-and-tts' && 'QA_248_ADMIN_PASSWORD' || github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_ADMIN_PASSWORD' || 'QA_ADMIN_PASSWORD'] }}
+      VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets[github.ref == 'refs/heads/fix/campus-gemini-live-and-tts' && 'QA_248_VERCEL_BYPASS' || 'QA_VERCEL_BYPASS'] }}
+      E2E_ALLOWED_BASE_URLS: ${{ vars[github.ref == 'refs/heads/fix/campus-gemini-live-and-tts' && 'QA_248_PREVIEW_ORIGIN' || github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_PREVIEW_ORIGIN' || 'QA_ALLOWED_BASE_URLS'] }}
       E2E_QA_ONLY: "1"
       E2E_ENFORCE_COMMIT_MATCH: "1"
-      AACT_QA_DB_IDENTITY: ${{ vars[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_DB_IDENTITY' || 'AACT_QA_DB_IDENTITY'] }}
+      AACT_QA_DB_IDENTITY: ${{ vars[github.ref == 'refs/heads/fix/campus-gemini-live-and-tts' && 'QA_248_DB_IDENTITY' || github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_DB_IDENTITY' || 'AACT_QA_DB_IDENTITY'] }}
 
     steps:
       - name: Checkout repository

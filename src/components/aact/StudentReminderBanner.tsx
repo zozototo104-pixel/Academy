@@ -88,8 +88,10 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
       setRequests(nextRequests)
       setLoadError(false)
       if (!forceRefreshStudy && (changed || archiveMismatch)) refreshRef.current?.()
+      return nextRequests
     } catch {
       if (sequence === tracker.sequence) setLoadError(true)
+      return null
     } finally {
       if (sequence === tracker.sequence) {
         setLoaded(true)
@@ -206,7 +208,16 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
       setFormReason('')
       await load()
     } catch (e: any) {
-      toast({ title: e?.message || 'تعذر إرسال طلب التمديد', variant: 'destructive' })
+      const refreshed = await load()
+      const saved = refreshed?.some(q => q.enrollmentId === enrollmentId && q.semester === semester && q.status === 'PENDING')
+      if (saved) {
+        setFormOpen(null)
+        setFormDays('')
+        setFormReason('')
+        toast({ title: 'طلب التمديد محفوظ في السجل الرسمي', description: 'تبيّن بعد التحقق من السجل أن الطلب مسجل بالفعل وبانتظار قرار الإدارة؛ لم يُكرَّر الإرسال.' })
+      } else {
+        toast({ title: e?.message || 'تعذر إرسال طلب التمديد', variant: 'destructive' })
+      }
     } finally {
       setSubmitting(false)
     }

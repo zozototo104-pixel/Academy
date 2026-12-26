@@ -1,3 +1,4 @@
+import { researchEnrollmentLinkConflict } from '@/lib/thesis-enrollment-link'
 import { NextRequest, NextResponse } from 'next/server'
 import type { DefenseOutcomeDecision } from '@prisma/client'
 import { db } from '@/lib/db'
@@ -104,9 +105,9 @@ export async function POST(req:NextRequest) {
       const enrollmentAnchor=await tx.enrollment.findUnique({where:{userId_programId:{userId:thesis.userId,programId:thesis.admission.programId}},select:{id:true}})
       if(!enrollmentAnchor)throw new ResearchError('التسجيل غير موجود',409)
       await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${enrollmentAnchor.id} FOR UPDATE`
-      const enrollment=await tx.enrollment.findUnique({where:{id:enrollmentAnchor.id},select:{id:true,status:true,certificateNo:true}})
+      const enrollment=await tx.enrollment.findUnique({where:{id:enrollmentAnchor.id},select:{id:true,status:true,certificateNo:true,admissionId:true}})
       const registrations=await tx.admissionApplication.count({where:{userId:thesis.userId,programId:thesis.admission.programId,status:{not:'REJECTED'}}})
-      if(!enrollment||enrollment.status!=='ACTIVE'||enrollment.certificateNo||registrations!==1||
+      if(!enrollment||enrollment.status!=='ACTIVE'||researchEnrollmentLinkConflict(enrollment,thesis.admissionId)||enrollment.certificateNo||registrations!==1||
         await tx.certificate.findFirst({where:{enrollmentId:enrollment.id},select:{id:true}}))
         throw new ResearchError('التسجيل غير نشط أو ملتبس أو صدرت شهادة له',409)
       const grad=await tx.graduationRequest.findUnique({where:{enrollmentId:enrollment.id},select:{status:true,certificateId:true}})
