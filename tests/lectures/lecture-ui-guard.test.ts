@@ -49,7 +49,9 @@ describe('student lectures UI guards', () => {
 
   test('admin and supervisor mobile notifications use the real notification bell without redirecting', () => {
     expect(shell).toContain("user && (user.role === 'ADMIN' || user.role === 'SUPERVISOR') ? (")
-    expect(shell).toContain('<NotificationBell mobile />')
+    // The real mobile bell still renders, but the viewer key must
+    // remount it so previous-account notification state cannot survive.
+    expect(shell).toContain('<NotificationBell key={JSON.stringify([user.id, user.role])} mobile />')
     expect(shell).toContain('aria-label="إغلاق الإشعارات"')
     expect(shell).toContain("onClick={openMobileNotifications}")
     expect(shell).toContain("if (mobile) setMobileMenuOpen(false)")
