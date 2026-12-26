@@ -18,6 +18,16 @@ const vendorScripts = ['react', 'react-dom', 'react-redux', 'redux', 'redux-thun
   .concat(`${base}/zoom-meeting-6.2.0.min.js`)
 const secretError = 'raw vendor error with fixture-passcode-never-render'
 const settle = () => new Promise((resolve) => setImmediate(resolve))
+const fullState = (viewerUserId = 'user-1', extra = {}) => ({
+  ok: true,
+  level: 'FULL',
+  viewerUserId,
+  claimedInviteId: 'invite-1',
+  joinOpen: true,
+  effectiveStatus: 'LIVE',
+  meeting: { status: 'LIVE', endsAt: '2099-01-01T00:00:00.000Z' },
+  ...extra,
+})
 
 function stubElement() {
   const classes = new Set()
@@ -45,6 +55,9 @@ function harness({
   autoLoad = true,
   pendingAuth = false,
   pendingLanguage = false,
+  statePayload = fullState(),
+  stateStatus = 200,
+  stateQueue = [],
 } = {}) {
   const ids = [
     'academy-meeting-room',
@@ -61,12 +74,17 @@ function harness({
   const scripts = []
   const departures = []
   const windowEvents = new Map()
+  const documentEvents = new Map()
   const timers = new Map()
+  const intervals = new Map()
   const sdkEvents = new Map()
   const order = []
   const zoom = { joinCalls: [], options: null, setup: [], leaveCalls: 0, currentUserCalls: 0, currentUserError: false, currentUser: { audio: '', muted: true } }
   let timer = 0
   let authResolve
+  let currentState = { status: stateStatus, payload: statePayload }
+  const queuedStates = [...stateQueue]
+  const pendingStates = []
   let languageResolve
   let languageReject
   let mediaCalls = 0
@@ -112,6 +130,8 @@ function harness({
       },
     },
     document: {
+      hidden: false,
+      addEventListener: (type, fn) => documentEvents.set(type, fn),
       getElementById: (id) => elements[id],
       createElement: stubElement,
       head: { appendChild: (element) => {
@@ -126,9 +146,23 @@ function harness({
     sessionStorage: storage,
     setTimeout: (fn, ms) => { timers.set(++timer, { fn, ms }); return timer },
     clearTimeout: (id) => timers.delete(id),
+    setInterval: (fn, ms) => { intervals.set(++timer, { fn, ms }); return timer },
+    clearInterval: (id) => intervals.delete(id),
     fetch: (url, options) => {
       requests.push({ url, options })
-      const result = { status: serverStatus, ok: serverStatus >= 200 && serverStatus < 300, json: () => Promise.resolve(payload) }
+      if (options?.method === 'GET') {
+        const spec = queuedStates.shift() || currentState
+        if (spec.reject) return Promise.reject(new Error(secretError))
+        const result = {
+          status: spec.status ?? 200,
+          ok: (spec.status ?? 200) >= 200 && (spec.status ?? 200) < 300,
+          json: () => spec.badJson ? Promise.reject(new Error(secretError)) : Promise.resolve(spec.payload),
+        }
+        return spec.pending
+          ? new Promise((resolve) => pendingStates.push(() => resolve(result)))
+          : Promise.resolve(result)
+      }
+      const result = { status: serverStatus, ok: serverStatus >= 200 && serverStatus < 300, json: () => Promise.resolve({ viewerUserId: statePayload.viewerUserId, ...payload }) }
       return pendingAuth
         ? new Promise((resolve) => { authResolve = () => resolve(result) })
         : Promise.resolve(result)
@@ -141,10 +175,18 @@ function harness({
       if (entry.ms === ms) { timers.delete(id); entry.fn() }
     }
   }
+  function tick(ms) {
+    for (const entry of [...intervals.values()]) {
+      if (entry.ms === ms) entry.fn()
+    }
+  }
   return {
     room, status, join, reload, back, assets, scripts, requests, departures,
-    zoom, sdkEvents, windowEvents, order, expire,
+    zoom, sdkEvents, windowEvents, documentEvents, order, expire, tick,
     mediaCalls: () => mediaCalls,
+    setState: (payload, status = 200) => { currentState = { status, payload } },
+    queueState: (spec) => queuedStates.push(spec),
+    finishState: () => pendingStates.shift()?.(),
     finishAuth: () => authResolve?.(),
     finishLanguage: () => languageResolve?.(),
     rejectLanguage: () => languageReject?.(new Error(secretError)),
@@ -155,11 +197,12 @@ function harness({
 async function enterMeeting(h) {
   await Promise.all([h.join.click(), h.join.click()])
   h.zoom.options.success()
+  await settle()
   assert.equal(h.zoom.joinCalls.length, 1)
   h.zoom.joinCalls[0].success()
   h.sdkEvents.get('onMeetingStatus')({ status: 2 })
   assert.equal(h.mediaCalls(), 0, 'Academy must not preflight camera/mic')
-  assert.equal(h.requests.length, 1)
+  assert.deepEqual(h.requests.map((request) => request.options.method), ['GET', 'POST', 'GET', 'GET'])
   assert.equal(h.zoom.leaveCalls, 0)
   assert.deepEqual(h.departures, [])
 }
@@ -266,9 +309,12 @@ test('one tap makes exactly one claimed join request and pinned Client View join
   assert.deepEqual(h.assets, [])
   await Promise.all([h.join.click(), h.join.click()])
   assert.equal(h.mediaCalls(), 0)
-  assert.equal(h.requests.length, 1)
-  assert.equal(h.requests[0].url, '/api/meetings/claimed/invite-1')
-  const options = h.requests[0].options
+  assert.deepEqual(h.requests.map((request) => request.options.method), ['GET', 'POST', 'GET'])
+  assert.ok(h.requests.every((request) => request.url === '/api/meetings/claimed/invite-1'))
+  assert.equal(h.requests[0].options.credentials, 'same-origin')
+  assert.equal(h.requests[0].options.cache, 'no-store')
+  assert.equal(h.requests[0].options.redirect, 'error')
+  const options = h.requests[1].options
   assert.equal(options.method, 'POST')
   assert.equal(options.credentials, 'same-origin')
   assert.equal(options.mode, 'same-origin')
@@ -278,10 +324,13 @@ test('one tap makes exactly one claimed join request and pinned Client View join
   assert.deepEqual(h.assets, vendorScripts)
   assert.deepEqual(h.zoom.setup, ['preload', 'prepare', 'en-US'])
   assert.equal(h.zoom.options.leaveUrl, 'https://academy.example.test/meetings/claimed/invite-1')
+  assert.equal(h.zoom.joinCalls.length, 0, 'final GET immediately before SDK join is still pending in this tick')
   assert.equal(h.zoom.joinCalls.length, 0)
   h.zoom.options.success()
   h.zoom.options.success()
+  await settle()
   assert.equal(h.zoom.joinCalls.length, 1)
+  assert.deepEqual(h.requests.map((request) => request.options.method), ['GET', 'POST', 'GET', 'GET'])
   assert.ok(h.order.indexOf('listen:onUserUpdate') < h.order.indexOf('join'))
   assert.ok(h.order.indexOf('listen:onMeetingStatus') < h.order.indexOf('join'))
   const args = h.zoom.joinCalls[0]
@@ -297,6 +346,7 @@ test('meeting entry does not clear Arabic audio guidance until SDK audio evidenc
   const h = harness()
   await h.join.click()
   h.zoom.options.success()
+  await settle()
   h.zoom.joinCalls[0].success()
   h.sdkEvents.get('onMeetingStatus')({ status: 2 })
   assert.equal(h.room.hidden, false)
@@ -320,24 +370,26 @@ test('three guests in separate profiles use only their own claimed invitation', 
   const guests = [1, 2, 3].map((n) => harness({
     inviteId: `invite-${n}`,
     payload: { zoomSdk: { ...fixture, userName: `guest-${n}` } },
+    statePayload: fullState(`guest-${n}`, { claimedInviteId: `invite-${n}` }),
   }))
   await Promise.all(guests.map((guest) => guest.join.click()))
-  guests.forEach((guest, index) => {
+  for (const [index, guest] of guests.entries()) {
     const n = index + 1
-    assert.equal(guest.requests.length, 1)
-    assert.equal(guest.requests[0].url, `/api/meetings/claimed/invite-${n}`)
+    assert.equal(guest.requests.length, 3)
+    assert.ok(guest.requests.every((request) => request.url === `/api/meetings/claimed/invite-${n}`))
     guest.zoom.options.success()
+    await settle()
     assert.equal(guest.zoom.joinCalls.length, 1)
     assert.equal(guest.zoom.joinCalls[0].userName, `guest-${n}`)
     assert.equal(guest.departures.length, 0)
-  })
+  }
 })
 
 test('unauthorized or unconfigured Zoom never loads SDK or falls back externally', async () => {
   for (const code of [401, 403, 404, 409, 429]) {
     const h = harness({ serverStatus: code, payload: { error: secretError, meetingUrl: 'https://zoom.us/j/123456789' } })
     await h.join.click()
-    assert.equal(h.requests.length, 1)
+    assert.deepEqual(h.requests.map((request) => request.options.method), ['GET', 'POST'])
     assert.equal(h.assets.length, 0)
     assert.equal(h.zoom.joinCalls.length, 0)
     assert.deepEqual(h.departures, [])
@@ -345,6 +397,7 @@ test('unauthorized or unconfigured Zoom never loads SDK or falls back externally
   }
   const unconfigured = harness({ payload: { ok: true, meetingUrl: 'https://zoom.us/j/123456789' } })
   await unconfigured.join.click()
+  assert.deepEqual(unconfigured.requests.map((request) => request.options.method), ['GET', 'POST'])
   assert.equal(unconfigured.assets.length, 0)
   assert.deepEqual(unconfigured.departures, [])
   assert.match(unconfigured.status.textContent, /لن نحوّلك إلى تطبيق Zoom/)
@@ -355,7 +408,7 @@ test('startup timeout invalidates late credentials; SDK timeout blocks a second 
   const joining = pending.join.click()
   await settle()
   pending.expire(20_000)
-  assert.equal(pending.requests[0].options.signal.aborted, true)
+  assert.equal(pending.requests[1].options.signal.aborted, true)
   assert.equal(pending.join.disabled, false)
   pending.finishAuth()
   await joining
@@ -368,9 +421,14 @@ test('startup timeout invalidates late credentials; SDK timeout blocks a second 
   assert.equal(sdk.join.disabled, true)
   assert.equal(sdk.reload.hidden, false)
   await sdk.join.click()
-  assert.equal(sdk.requests.length, 1)
+  assert.equal(sdk.requests.length, 3)
   sdk.zoom.options.success()
+  await settle()
   assert.equal(sdk.zoom.joinCalls.length, 0)
+  assert.equal(sdk.zoom.leaveCalls, 1, 'late init success after timeout closes the initialized SDK once')
+  sdk.zoom.options.success()
+  await settle()
+  assert.equal(sdk.zoom.leaveCalls, 1)
   sdk.reload.click()
   assert.deepEqual(sdk.departures, ['reload'])
 })
@@ -379,6 +437,7 @@ test('waiting room keeps Arabic guidance and does not disconnect the guest', asy
   const h = harness()
   await h.join.click()
   h.zoom.options.success()
+  await settle()
   h.sdkEvents.get('onUserIsInWaitingRoom')()
   assert.match(h.status.textContent, /غرفة الانتظار/)
   h.expire(25_000)
@@ -389,6 +448,15 @@ test('waiting room keeps Arabic guidance and does not disconnect the guest', asy
   assert.equal(h.join.hidden, true)
   assert.equal(h.reload.hidden, true)
   assert.deepEqual(h.departures, [])
+  h.setState({ error: secretError }, 503)
+  h.tick(20_000)
+  await settle()
+  assert.match(h.status.textContent, /تعذّر إعادة التحقق/)
+  assert.equal(h.zoom.leaveCalls, 0)
+  h.setState(fullState('user-1'))
+  h.tick(20_000)
+  await settle()
+  assert.match(h.status.textContent, /بانتظار المضيف/, 're-verification restores waiting guidance, not entered guidance')
   h.sdkEvents.get('onMeetingStatus')({ status: 2 })
   assert.equal(h.zoom.leaveCalls, 0)
 })
@@ -397,6 +465,7 @@ test('leave during join leaves once, returns to claimed invite, and fresh re-ent
   const h = harness({ returnHref: '/campus/meeting/claimed/invite-1' })
   await h.join.click()
   h.zoom.options.success()
+  await settle()
   h.back.click()
   h.back.click()
   assert.equal(h.zoom.leaveCalls, 1)
@@ -410,7 +479,8 @@ test('leave during join leaves once, returns to claimed invite, and fresh re-ent
   const reentry = harness({ returnHref: '/campus/meeting/claimed/invite-1' })
   await reentry.join.click()
   reentry.zoom.options.success()
-  assert.equal(reentry.requests.length, 1)
+  await settle()
+  assert.deepEqual(reentry.requests.map((request) => request.options.method), ['GET', 'POST', 'GET', 'GET'])
   assert.equal(reentry.zoom.joinCalls.length, 1)
 })
 
@@ -418,6 +488,7 @@ test('failed join and BFCache restore do not leave a parallel client running', a
   const failed = harness()
   await failed.join.click()
   failed.zoom.options.success()
+  await settle()
   failed.zoom.joinCalls[0].error(secretError)
   assert.equal(failed.zoom.leaveCalls, 1, 'partial SDK session is closed immediately, once')
   assert.equal(failed.reload.hidden, false)
@@ -431,7 +502,7 @@ test('failed join and BFCache restore do not leave a parallel client running', a
   restored.windowEvents.get('pagehide')()
   restored.windowEvents.get('pageshow')({ persisted: true })
   assert.deepEqual(restored.departures, ['reload'])
-  assert.equal(restored.requests.length, 1)
+  assert.equal(restored.requests.length, 3)
 })
 
 test('init error and disconnect each close the SDK session exactly once', async () => {
@@ -461,6 +532,7 @@ test('Client View does not initialize until language resources finish', async ()
   await joining
   assert.ok(h.zoom.options)
   h.zoom.options.success()
+  await settle()
   assert.equal(h.zoom.joinCalls.length, 1)
 
   const failed = harness({ pendingLanguage: true })
@@ -488,6 +560,7 @@ test('synchronous disconnect during leaveMeeting cannot re-enter fail or double-
   const joinFailed = harness()
   await joinFailed.join.click()
   joinFailed.zoom.options.success()
+  await settle()
   joinFailed.zoom.onLeave = () => joinFailed.sdkEvents.get('onMeetingStatus')({ status: 3 })
   joinFailed.zoom.joinCalls[0].error(secretError)
   assert.equal(joinFailed.zoom.leaveCalls, 1)
@@ -499,7 +572,7 @@ test('synchronous disconnect during leaveMeeting cannot re-enter fail or double-
 
 test('personal link on a new device, denied-then-granted audio, exit and return keep guest identity', async () => {
   const payload = { zoomSdk: { ...fixture, userName: 'same-guest' } }
-  const firstDevice = harness({ inviteId: 'invite-personal', payload })
+  const firstDevice = harness({ inviteId: 'invite-personal', payload, statePayload: fullState('same-guest', { claimedInviteId: 'invite-personal' }) })
   firstDevice.zoom.currentUser = { audio: '', muted: true } // permission denied/absent
   await enterMeeting(firstDevice)
   assert.equal(firstDevice.zoom.joinCalls[0].userName, 'same-guest')
@@ -514,11 +587,156 @@ test('personal link on a new device, denied-then-granted audio, exit and return 
 
   // A fresh profile/device opening the same personal claimed link asks the
   // server again and joins under the same server-issued guest identity.
-  const newDevice = harness({ inviteId: 'invite-personal', payload })
+  const newDevice = harness({ inviteId: 'invite-personal', payload, statePayload: fullState('same-guest', { claimedInviteId: 'invite-personal' }) })
   await enterMeeting(newDevice)
-  assert.equal(newDevice.requests.length, 1)
-  assert.equal(newDevice.requests[0].url, '/api/meetings/claimed/invite-personal')
+  assert.equal(newDevice.requests.length, 4)
+  assert.ok(newDevice.requests.every((request) => request.url === '/api/meetings/claimed/invite-personal'))
   assert.equal(newDevice.zoom.joinCalls.length, 1)
   assert.equal(newDevice.zoom.joinCalls[0].userName, 'same-guest')
   assert.equal(newDevice.mediaCalls(), 0)
+})
+
+
+test('official GET gates signature issuance and SDK join on FULL identity and window', async () => {
+  const closed = harness({
+    stateQueue: [{ payload: fullState('user-1', { joinOpen: false, effectiveStatus: 'SCHEDULED' }) }],
+  })
+  await closed.join.click()
+  assert.deepEqual(closed.requests.map((request) => request.options.method), ['GET'])
+  assert.equal(closed.assets.length, 0)
+  assert.equal(closed.zoom.joinCalls.length, 0)
+
+  const switchedAfterIssuance = harness({
+    stateQueue: [
+      { payload: fullState('user-1') },
+      { payload: fullState('user-2') },
+    ],
+  })
+  await switchedAfterIssuance.join.click()
+  assert.deepEqual(switchedAfterIssuance.requests.map((request) => request.options.method), ['GET', 'POST', 'GET'])
+  assert.equal(switchedAfterIssuance.assets.length, 0, 'signature is discarded before SDK scripts load')
+  assert.equal(switchedAfterIssuance.zoom.joinCalls.length, 0)
+  assert.equal(switchedAfterIssuance.reload.hidden, false)
+  assert.doesNotMatch(switchedAfterIssuance.status.textContent, /fixture|user-2/)
+
+  const revokedBeforeJoin = harness({
+    stateQueue: [
+      { payload: fullState('user-1') },
+      { payload: fullState('user-1') },
+      { payload: { ok: true, level: 'NONE', problem: 'REVOKED', viewerUserId: 'user-1' } },
+    ],
+  })
+  await revokedBeforeJoin.join.click()
+  revokedBeforeJoin.zoom.options.success()
+  await settle()
+  assert.deepEqual(revokedBeforeJoin.requests.map((request) => request.options.method), ['GET', 'POST', 'GET', 'GET'])
+  assert.equal(revokedBeforeJoin.zoom.joinCalls.length, 0)
+  assert.equal(revokedBeforeJoin.zoom.leaveCalls, 1, 'initialized SDK is closed once when final verification rejects')
+  assert.equal(revokedBeforeJoin.reload.hidden, false)
+})
+
+test('unverified GET before join prevents entry without treating it as a live-session cancellation', async () => {
+  const beforePost = harness({ stateQueue: [{ status: 503, payload: { error: secretError } }] })
+  await beforePost.join.click()
+  assert.deepEqual(beforePost.requests.map((request) => request.options.method), ['GET'])
+  assert.equal(beforePost.assets.length, 0)
+  assert.equal(beforePost.join.disabled, false)
+  assert.doesNotMatch(beforePost.status.textContent, /fixture|vendor/)
+
+  const afterIssuance = harness({
+    stateQueue: [
+      { payload: fullState('user-1') },
+      { reject: true },
+    ],
+  })
+  await afterIssuance.join.click()
+  assert.deepEqual(afterIssuance.requests.map((request) => request.options.method), ['GET', 'POST', 'GET'])
+  assert.equal(afterIssuance.assets.length, 0)
+  assert.equal(afterIssuance.zoom.joinCalls.length, 0)
+  assert.equal(afterIssuance.join.disabled, false)
+})
+
+test('periodic explicit revoke stops Academy guidance and requests leave once', async () => {
+  const h = harness()
+  await enterMeeting(h)
+  h.setState({ ok: true, level: 'NONE', problem: 'REVOKED', viewerUserId: 'user-1' })
+  h.tick(20_000)
+  await settle()
+  assert.equal(h.zoom.leaveCalls, 1)
+  assert.equal(h.reload.hidden, false)
+  assert.match(h.status.textContent, /طلبنا مغادرة Zoom/)
+  assert.doesNotMatch(h.status.textContent, /دخلت الاجتماع|أكّد Zoom/)
+  const requestCount = h.requests.length
+  h.tick(20_000)
+  await settle()
+  assert.equal(h.requests.length, requestCount, 'periodic verification stops after explicit rejection')
+  assert.equal(h.zoom.leaveCalls, 1)
+})
+
+test('transient periodic failure hides guidance but keeps the live session until re-verified', async () => {
+  const h = harness()
+  h.zoom.currentUser = { audio: 'computer', muted: true }
+  await enterMeeting(h)
+  assert.match(h.status.textContent, /أكّد Zoom/)
+  h.setState({ error: secretError }, 503)
+  h.tick(20_000)
+  await settle()
+  assert.equal(h.zoom.leaveCalls, 0)
+  assert.match(h.status.textContent, /تعذّر إعادة التحقق/)
+  assert.doesNotMatch(h.status.textContent, /أكّد Zoom|fixture|vendor/)
+  h.sdkEvents.get('onUserUpdate')({ userId: 42 })
+  assert.match(h.status.textContent, /تعذّر إعادة التحقق/, 'SDK callbacks do not restore unverified guidance')
+
+  h.setState(fullState('user-1'))
+  h.tick(20_000)
+  await settle()
+  assert.equal(h.zoom.leaveCalls, 0)
+  assert.match(h.status.textContent, /أكّد Zoom/)
+})
+
+test('returning to the page re-verifies immediately and stale responses cannot revoke a newer state', async () => {
+  const h = harness()
+  await enterMeeting(h)
+  h.queueState({ pending: true, payload: { ok: true, level: 'NONE', problem: 'REVOKED', viewerUserId: 'user-1' } })
+  h.tick(20_000)
+  await settle()
+  const beforeReturn = h.requests.length
+  h.setState(fullState('user-1'))
+  h.documentEvents.get('visibilitychange')()
+  await settle()
+  assert.equal(h.requests.length, beforeReturn + 1)
+  assert.equal(h.zoom.leaveCalls, 0)
+  h.finishState()
+  await settle()
+  assert.equal(h.zoom.leaveCalls, 0, 'older pending response is stale after the return check')
+
+  h.setState(fullState('user-2'))
+  h.windowEvents.get('focus')()
+  await settle()
+  assert.equal(h.zoom.leaveCalls, 1, 'confirmed identity change on return closes the Academy session')
+  assert.doesNotMatch(h.status.textContent, /user-2|fixture/)
+})
+
+test('explicit rejection during init waits for initialized SDK, then closes once without joining', async () => {
+  const h = harness()
+  await h.join.click()
+  h.setState({ ok: true, level: 'NONE', problem: 'EXPIRED', viewerUserId: 'user-1' })
+  h.tick(20_000)
+  await settle()
+  assert.equal(h.zoom.joinCalls.length, 0)
+  assert.equal(h.zoom.leaveCalls, 0, 'leave is not claimed before SDK initialization completes')
+  h.zoom.options.success()
+  await settle()
+  assert.equal(h.zoom.joinCalls.length, 0)
+  assert.equal(h.zoom.leaveCalls, 1)
+  h.zoom.options.success()
+  await settle()
+  assert.equal(h.zoom.leaveCalls, 1)
+})
+
+test('a join credential issued to another account never loads SDK even when GET returns the original account', async () => {
+  const h = harness({ payload: { zoomSdk: fixture, viewerUserId: 'other-user' } })
+  await h.join.click()
+  assert.equal(h.assets.length, 0, 'A→B→A cannot make B credentials usable by A')
+  assert.equal(h.zoom.joinCalls.length, 0)
 })

@@ -129,7 +129,7 @@ async function suspendedFromCookie() {
   } catch { return null }
 }
 
-export async function getCurrentUser() {
+export async function getCurrentUser({ propagateLookupFailure = false } = {}) {
   try {
     const session = await readSession()
     if (!session) return null
@@ -147,7 +147,9 @@ export async function getCurrentUser() {
     }
     await stampUserActivity(session.user)
     return session.user
-  } catch {
+  } catch (error) {
+    // Revalidation callers must distinguish a storage outage from sign-out.
+    if (propagateLookupFailure) throw error
     return null
   }
 }

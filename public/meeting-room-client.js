@@ -9,6 +9,8 @@
     .map((name) => `${ZOOM_BASE}/lib/vendor/${name}.min.js`)
     .concat(`${ZOOM_BASE}/zoom-meeting-6.2.0.min.js`)
   const STARTUP_TIMEOUT_MS = 20_000
+  const RECHECK_INTERVAL_MS = 20_000
+  const RECHECK_TIMEOUT_MS = 10_000
   const JOIN_NOTICE_MS = 25_000
   const LEAVE_TIMEOUT_MS = 2_000
   const match = ROOM_PATH.exec(window.location.pathname)
@@ -38,17 +40,46 @@
     status.textContent = text
   }
 
-  function showMeetingGuidance(attempt, text) {
+  function showUnverified(attempt) {
     if (current !== attempt || leaving) return
     room.hidden = false
     room.classList.add('is-audio-pending')
     join.hidden = true
     reload.hidden = true
-    message(text || (attempt.audioConnected
+    message('تعذّر إعادة التحقق من الدعوة الآن. أخفينا إرشاد الأكاديمية مؤقتًا ولم نعامل الجلسة كملغاة؛ سنعيد التحقق تلقائيًا، ويمكنك العودة إلى الدعوة في أي وقت.')
+  }
+
+  function showMeetingGuidance(attempt, text) {
+    if (current !== attempt || leaving) return
+    if (!attempt.verified) {
+      showUnverified(attempt)
+      return
+    }
+    room.hidden = false
+    room.classList.add('is-audio-pending')
+    join.hidden = true
+    reload.hidden = true
+    message(text || (attempt.waiting
+      ? attempt.audioNoticeDue
+        ? 'الانضمام لم يكتمل بعد. قد يكون الاجتماع بانتظار المضيف؛ تابع حالة القاعة أو ارجع إلى الدعوة.'
+        : 'أنت في غرفة الانتظار داخل الأكاديمية. عند قبولك، استخدم تحكم Zoom للانضمام للصوت؛ الكاميرا والميكروفون اختياريان.'
+      : attempt.audioConnected
       ? 'أكّد Zoom اتصال قناة صوت الكمبيوتر. إن لم تسمع، تحقق من مكبر الصوت ومن تحكم Zoom. الميكروفون قد يبقى مكتومًا أو غير مسموح؛ فعّله لاحقًا من تحكم Zoom إن أردت الكلام. الكاميرا اختيارية، ورفضها لا يمنع حضورك.'
       : attempt.audioNoticeDue
         ? 'أنت داخل الاجتماع، ولم يؤكد Zoom اتصال قناة الصوت بعد. اضغط «Join Audio» أو «الانضمام للصوت» من تحكم Zoom للسماع؛ يمكنك البقاء مستمعًا بلا كاميرا أو ميكروفون.'
         : 'دخلت الاجتماع. اضغط «Join Audio» أو «الانضمام للصوت» من تحكم Zoom للسماع. الكاميرا والميكروفون اختياريان، ويمكنك الحضور مستمعًا.'))
+  }
+
+  function stopRecheck(attempt) {
+    if (!attempt) return
+    clearInterval(attempt.recheckTimer)
+    clearTimeout(attempt.recheckTimeout)
+    attempt.recheckTimer = null
+    attempt.recheckTimeout = null
+    attempt.recheckSeq += 1
+    attempt.recheckAbort?.abort()
+    attempt.recheckAbort = null
+    attempt.recheckInFlight = null
   }
 
   function fail(attempt, text, resetDocument, cleanupSdk = false) {
@@ -60,7 +91,9 @@
     // leaveInvoked guard also covers a late success callback.
     current = null
     clearTimeout(attempt.timer)
+    stopRecheck(attempt)
     attempt.cancel.abort()
+    attempt.verified = false
     attempt.joinData = null
     if (cleanupSdk) closeMeeting(attempt)
     room.hidden = false
@@ -122,6 +155,106 @@
     return 'قاعة الاجتماع داخل الأكاديمية غير متاحة الآن. حاول مجددًا أو تواصل مع الإدارة.'
   }
 
+  function classifyState(data, attempt) {
+    if (!data || typeof data !== 'object' || data.ok !== true) return { kind: 'unverified' }
+    if (data.level !== 'FULL') return { kind: 'explicit' }
+    if (typeof data.viewerUserId !== 'string' || !data.viewerUserId.trim() ||
+      typeof data.claimedInviteId !== 'string' || !data.claimedInviteId ||
+      typeof data.joinOpen !== 'boolean') return { kind: 'unverified' }
+    if (data.claimedInviteId !== inviteId) return { kind: 'explicit' }
+    if (attempt.viewerUserId && data.viewerUserId !== attempt.viewerUserId) {
+      return { kind: 'explicit' }
+    }
+    if (data.effectiveStatus === 'CANCELLED' || data.effectiveStatus === 'ENDED' ||
+      data.meeting?.status === 'CANCELLED' || data.joinOpen !== true) {
+      return { kind: 'explicit' }
+    }
+    return { kind: 'ok', viewerUserId: data.viewerUserId }
+  }
+
+  async function fetchState(attempt, seq) {
+    attempt.recheckAbort?.abort()
+    const controller = new AbortController()
+    attempt.recheckAbort = controller
+    clearTimeout(attempt.recheckTimeout)
+    attempt.recheckTimeout = setTimeout(() => controller.abort(), RECHECK_TIMEOUT_MS)
+    try {
+      const response = await fetch(apiPath, {
+        method: 'GET',
+        mode: 'same-origin',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: controller.signal,
+      })
+      const data = await response.json().catch(() => null)
+      if (seq !== attempt.recheckSeq || current !== attempt || leaving) return { kind: 'stale' }
+      if (!response.ok) {
+        return [401, 403, 404, 409, 410].includes(response.status)
+          ? { kind: 'explicit' }
+          : { kind: 'unverified' }
+      }
+      return classifyState(data, attempt)
+    } catch {
+      return seq !== attempt.recheckSeq || current !== attempt || leaving
+        ? { kind: 'stale' }
+        : { kind: 'unverified' }
+    } finally {
+      if (seq === attempt.recheckSeq) {
+        clearTimeout(attempt.recheckTimeout)
+        attempt.recheckTimeout = null
+        attempt.recheckAbort = null
+      }
+    }
+  }
+
+  async function recheck(attempt, phase) {
+    if (current !== attempt || leaving) return false
+    if (attempt.prejoinChecking && phase !== 'prejoin') {
+      attempt.recheckQueued = true
+      return false
+    }
+    if (phase === 'return' && attempt.recheckInFlight?.phase === 'return') return false
+    const seq = ++attempt.recheckSeq
+    attempt.recheckInFlight = { seq, phase }
+    const result = await fetchState(attempt, seq)
+    if (attempt.recheckInFlight?.seq === seq) attempt.recheckInFlight = null
+    if (result.kind === 'stale' || current !== attempt || leaving) return false
+    if (result.kind === 'ok') {
+      attempt.viewerUserId = attempt.viewerUserId || result.viewerUserId
+      attempt.verified = true
+      if (attempt.joinInvoked) showMeetingGuidance(attempt)
+      return true
+    }
+
+    attempt.verified = false
+    const cleanupSdk = attempt.sdkInitialized || attempt.joinInvoked
+    if (result.kind === 'explicit') {
+      const text = phase === 'initial'
+        ? 'هذه الدعوة غير متاحة لهذا الحساب الآن. ارجع إلى الدعوة وتحقق من الحساب والموعد.'
+        : cleanupSdk
+          ? 'لم تعد هذه الدعوة متاحة لهذا الحساب الآن. أوقفنا إرشاد الأكاديمية وطلبنا مغادرة Zoom؛ لا نؤكد خروجًا فعليًا إن بقيت صورة الاجتماع ظاهرة، فاستخدم العودة إلى الدعوة.'
+          : 'لم تعد هذه الدعوة متاحة لهذا الحساب الآن. أوقفنا الدخول ومسحنا بيانات المحاولة؛ ارجع إلى الدعوة وتحقق من الحساب والموعد.'
+      fail(attempt, text, phase !== 'initial', cleanupSdk)
+      return false
+    }
+
+    if (attempt.joinInvoked) {
+      // A transient verification failure is not a confirmed cancellation:
+      // hide Academy guidance, keep the established Zoom session, and let
+      // the periodic/return checks prove the state again.
+      showUnverified(attempt)
+      return false
+    }
+    fail(
+      attempt,
+      'تعذّر التحقق من الدعوة الآن، فلم ندخل الاجتماع. تحقق من الاتصال وحاول مجددًا أو ارجع إلى الدعوة.',
+      attempt.stage === 'sdk' || cleanupSdk,
+      cleanupSdk,
+    )
+    return false
+  }
+
   function audioConnected(user) {
     // Client View getCurrentUser() is untyped in Meeting SDK Web 6.2.
     // Only the explicit computer-audio value confirms the local channel;
@@ -181,8 +314,24 @@
       disableInvite: true,
       isShowJoiningErrorDialog: false,
       debug: false,
-      success: () => {
-        if (current !== attempt || leaving || attempt.joinInvoked) return
+      success: async () => {
+        attempt.sdkInitialized = true
+        if (current !== attempt || leaving || attempt.joinStarted) {
+          closeMeeting(attempt)
+          return
+        }
+        attempt.joinStarted = true
+        attempt.prejoinChecking = true
+        const verified = await recheck(attempt, 'prejoin')
+        attempt.prejoinChecking = false
+        if (!verified) {
+          if (current !== attempt || leaving) closeMeeting(attempt)
+          return
+        }
+        if (current !== attempt || leaving) {
+          closeMeeting(attempt)
+          return
+        }
         attempt.joinInvoked = true
         armTimer(attempt, JOIN_NOTICE_MS, () => {
           attempt.audioNoticeDue = true
@@ -224,13 +373,30 @@
               showMeetingGuidance(attempt)
               checkAudio(attempt)
             },
-            error: () => fail(attempt, 'تعذّر الانضمام إلى الاجتماع داخل الأكاديمية. أعد تحميل القاعة للمحاولة من جديد.', true, true),
+            error: () => {
+              if (current !== attempt || leaving) {
+                closeMeeting(attempt)
+                return
+              }
+              fail(attempt, 'تعذّر الانضمام إلى الاجتماع داخل الأكاديمية. أعد تحميل القاعة للمحاولة من جديد.', true, true)
+            },
           })
         } catch {
           fail(attempt, 'تعذّر الانضمام إلى الاجتماع داخل الأكاديمية. أعد تحميل القاعة للمحاولة من جديد.', true, true)
+          return
+        }
+        if (attempt.recheckQueued && current === attempt && !leaving) {
+          attempt.recheckQueued = false
+          void recheck(attempt, 'return')
         }
       },
-      error: () => fail(attempt, 'تعذّر تجهيز قاعة الاجتماع. أعد تحميل القاعة للمحاولة من جديد.', true, true),
+      error: () => {
+        if (current !== attempt || leaving) {
+          closeMeeting(attempt)
+          return
+        }
+        fail(attempt, 'تعذّر تجهيز قاعة الاجتماع. أعد تحميل القاعة للمحاولة من جديد.', true, true)
+      },
     })
   }
 
@@ -242,8 +408,19 @@
       timer: null,
       joinData: null,
       sdk: null,
+      sdkInitialized: false,
+      joinStarted: false,
       joinInvoked: false,
       leaveInvoked: false,
+      viewerUserId: null,
+      verified: false,
+      recheckTimer: null,
+      recheckTimeout: null,
+      recheckSeq: 0,
+      recheckAbort: null,
+      recheckInFlight: null,
+      prejoinChecking: false,
+      recheckQueued: false,
       connected: false,
       waiting: false,
       audioConnected: false,
@@ -258,9 +435,10 @@
     join.disabled = true
     message('جارٍ التحقق من دعوتك وفتح الاجتماع…')
     armTimer(attempt, STARTUP_TIMEOUT_MS, () => {
-      fail(attempt, 'استغرق تجهيز القاعة وقتًا طويلًا. جرّب مجددًا أو ارجع إلى الدعوة.', attempt.stage !== 'request', attempt.joinInvoked)
+      fail(attempt, 'استغرق تجهيز القاعة وقتًا طويلًا. جرّب مجددًا أو ارجع إلى الدعوة.', attempt.stage !== 'request', attempt.sdkInitialized || attempt.joinInvoked)
     })
     try {
+      if (!await recheck(attempt, 'initial')) return
       const response = await fetch(apiPath, {
         method: 'POST',
         mode: 'same-origin',
@@ -277,11 +455,17 @@
         fail(attempt, accessError(response), false)
         return
       }
+      if (data?.viewerUserId !== attempt.viewerUserId) {
+        fail(attempt, 'تعذّر مطابقة بيانات الدخول مع حسابك الحالي. أوقفنا الدخول؛ ارجع إلى الدعوة وأعد المحاولة.', true)
+        return
+      }
       attempt.joinData = joinConfig(data)
       if (!attempt.joinData) {
         fail(attempt, data?.zoomSdkError === 'ZOOM_PASSCODE_REQUIRED' ? 'ينقص رمز دخول اجتماع Zoom الأصلي. تواصل مع الإدارة؛ لن نحوّلك إلى تطبيق Zoom.' : 'قاعة Zoom داخل الأكاديمية غير مضبوطة لهذا الاجتماع. تواصل مع الإدارة؛ لن نحوّلك إلى تطبيق Zoom.', false)
         return
       }
+      if (!await recheck(attempt, 'post')) return
+      attempt.recheckTimer = setInterval(() => { void recheck(attempt, 'periodic') }, RECHECK_INTERVAL_MS)
       attempt.stage = 'script'
       message('جارٍ تجهيز قاعة الاجتماع داخل الأكاديمية…')
       for (const url of zoomFiles) {
@@ -297,7 +481,7 @@
       }
       await startSdk(attempt, sdk)
     } catch {
-      fail(attempt, 'تعذّر تجهيز القاعة داخل الأكاديمية. تحقق من الاتصال وحاول مجددًا.', attempt.stage === 'sdk', attempt.joinInvoked)
+      fail(attempt, 'تعذّر تجهيز القاعة داخل الأكاديمية. تحقق من الاتصال وحاول مجددًا.', attempt.stage === 'sdk', attempt.sdkInitialized || attempt.joinInvoked)
     }
   }
 
@@ -309,7 +493,9 @@
     current = null
     if (attempt) {
       clearTimeout(attempt.timer)
+      stopRecheck(attempt)
       attempt.cancel.abort()
+      attempt.verified = false
       attempt.joinData = null
     }
     join.disabled = true
@@ -317,7 +503,7 @@
     room.hidden = false
     room.classList.remove('is-audio-pending')
     message('جارٍ العودة إلى دعوة الاجتماع…')
-    if (!attempt?.joinInvoked) {
+    if (!attempt?.joinInvoked && !attempt?.sdkInitialized) {
       window.location.replace(returnPath)
       return
     }
@@ -332,17 +518,28 @@
     closeMeeting(attempt, finish)
   }
 
+  function recheckOnReturn() {
+    if (current?.recheckTimer && !leaving) void recheck(current, 'return')
+  }
   window.addEventListener('pagehide', () => {
     leaving = true
     if (current) {
       clearTimeout(current.timer)
+      stopRecheck(current)
       current.cancel.abort()
+      current.verified = false
       current.joinData = null
       current = null
     }
   })
   window.addEventListener('pageshow', (event) => {
     if (event.persisted) window.location.reload()
+    else recheckOnReturn()
+  })
+  window.addEventListener('focus', recheckOnReturn)
+  window.addEventListener('online', recheckOnReturn)
+  document.addEventListener?.('visibilitychange', () => {
+    if (!document.hidden) recheckOnReturn()
   })
   join.addEventListener('click', openRoom)
   reload.addEventListener('click', () => {

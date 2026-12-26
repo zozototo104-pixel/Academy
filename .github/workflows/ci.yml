@@ -91,6 +91,12 @@ jobs:
       - run: bun run test:gemini-live-rotation
       - name: Test Zoom rejoin, lecture lifecycle statuses, and admin-only deletion
         run: bun test --isolate tests/lectures/student-zoom-embed-hang.test.ts tests/lectures/lecture-admin-ui.test.ts tests/lectures/lecture-student.test.ts tests/admin/lecture-session-delete-dialog.test.ts
+      - name: Verify Zoom guest revalidation and exact claimed-invite binding
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --isolate tests/meetings/claimed-meeting-revalidation.test.ts
+          node --test tests/meetings/meeting-mobile-client-room.node.mjs
       - name: Test dynamic AI provider registration, routing and safe free-model filtering
         run: bun test --isolate tests/ai/router-manual-provider-order.test.ts tests/ai/auto-mode-toggle.test.ts
       - name: Verify research eligibility, enrollment isolation, and defense permissions
