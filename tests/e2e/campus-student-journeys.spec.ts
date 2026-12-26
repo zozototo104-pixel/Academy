@@ -57,6 +57,7 @@ for (const vp of VIEWPORTS) {
         }
         if (url.pathname === '/api/campus/context') {
           return route.fulfill({
+            headers: { 'X-Campus-Viewer': JSON.stringify(['stu-human', 'STUDENT']) },
             json: {
               name: 'طالب بشري',
               role: 'STUDENT',
@@ -194,6 +195,7 @@ for (const vp of VIEWPORTS) {
         }
         if (url.pathname === '/api/campus/context') {
           return route.fulfill({
+            headers: { 'X-Campus-Viewer': JSON.stringify(['stu-self', 'STUDENT']) },
             json: {
               name: 'طالب ذاتي',
               role: 'STUDENT',
@@ -333,6 +335,7 @@ for (const vp of VIEWPORTS) {
         }
         if (url.pathname === '/api/campus/context') {
           return route.fulfill({
+            headers: { 'X-Campus-Viewer': JSON.stringify(['stu-req', 'STUDENT']) },
             json: {
               name: 'طالب طلبات',
               role: 'STUDENT',

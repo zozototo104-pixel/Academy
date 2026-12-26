@@ -57,8 +57,10 @@ async function setupLectureFixture(
     if (url.origin !== origin) {
       return route.abort()
     }
+    if (url.pathname === '/api/auth/me') return route.fulfill({ json: { user: { id: 'qa-learner', role: 'STUDENT' } } })
     if (url.pathname === '/api/campus/context') {
       return route.fulfill({
+        headers: { 'X-Campus-Viewer': JSON.stringify(['qa-learner', 'STUDENT']) },
         contentType: 'application/json',
         body: JSON.stringify({
           name: 'طالب تجريبي',

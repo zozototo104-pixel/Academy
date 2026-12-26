@@ -433,7 +433,8 @@ test('iPhone gate: characters attach and map research frames desk and person', a
 async function mockHumanProgram(page:import('@playwright/test').Page){
   // A guest must stop at the door. Keep all rendering, motion and lift
   // assertions below for an eligible learner with a scheduled human cohort.
-  await page.route('**/api/campus/context', route=>route.fulfill({json:{
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'qa-learner', role: 'STUDENT' } } }))
+  await page.route('**/api/campus/context', route=>route.fulfill({ headers: { 'X-Campus-Viewer': JSON.stringify(['qa-learner', 'STUDENT']) },json:{
     role:'STUDENT',name:'QA',programs:[{id:'qa',title:'برنامج تجريبي',state:'active',study:true,lectures:true,studyMode:'HUMAN_LECTURER'}],
     cards:[{desk:'lecturer',programId:'qa',label:'جدول الدراسة',title:'الدفعة الأولى',detail:'جدول معتمد',href:'/dashboard/program/qa'}],
   }}))
@@ -567,7 +568,8 @@ test('the directory keeps Today tappable and rechecks a changed assignment befor
   const title='واجب المراجعة التجريبي'
   const program={id:'qa',title:'برنامج تجريبي',state:'active',study:true,studyMode:'AI_SELF_STUDY'}
   let due=Date.now()+3600000
-  await page.route('**/api/campus/context',route=>route.fulfill({json:{
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'qa-learner', role: 'STUDENT' } } }))
+  await page.route('**/api/campus/context',route=>route.fulfill({ headers: { 'X-Campus-Viewer': JSON.stringify(['qa-learner', 'STUDENT']) },json:{
     role:'STUDENT',name:'QA',programs:[program],cards:[],
   }}))
   await page.route('**/api/campus/today',route=>route.fulfill({json:{
@@ -605,7 +607,8 @@ test('the supervisor Today badge opens only the rechecked appointment in the dir
   const endsAt = new Date(Date.now() + 23 * 60_000).toISOString()
   let stillCurrent = true
   const officeActions: { action: string; id?: string }[] = []
-  await page.route('**/api/campus/context', route => route.fulfill({ json: {
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'qa-supervisor', role: 'SUPERVISOR' } } }))
+  await page.route('**/api/campus/context', route => route.fulfill({ headers: { 'X-Campus-Viewer': JSON.stringify(['qa-supervisor', 'SUPERVISOR']) }, json: {
     role: 'SUPERVISOR', name: 'مشرف تجريبي', programs: [], cards: [],
   } }))
   await page.route('**/api/campus/today', route => route.fulfill({ json: {

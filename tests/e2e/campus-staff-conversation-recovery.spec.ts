@@ -8,7 +8,8 @@ test('campus retry keeps the question and does not adopt a failed turn or anothe
     throw new Error('Campus conversation fixtures require a loopback preview')
   }
   const requests: { question: string; programId?: string; previous?: string; history?: string[] }[] = []
-  await page.route('**/api/campus/context*', route => route.fulfill({ json: {
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'qa-student', role: 'STUDENT' } } }))
+  await page.route('**/api/campus/context*', route => route.fulfill({ headers: { 'X-Campus-Viewer': JSON.stringify(['qa-student', 'STUDENT']) }, json: {
     role: 'STUDENT', name: 'طالب اصطناعي', cards: [],
     programs: [{ id: 'qa-a', title: 'البرنامج أ' }, { id: 'qa-b', title: 'البرنامج ب' }],
   } }))
@@ -94,7 +95,7 @@ test('explicit financial and exam clarifications clear old context without makin
       return route.fulfill({ json: { user: { id: 'qa-student', role: 'STUDENT' } } })
     }
     if (url.pathname === '/api/campus/context') {
-      return route.fulfill({ json: {
+      return route.fulfill({ headers: { 'X-Campus-Viewer': JSON.stringify(['qa-student', 'STUDENT']) }, json: {
         role: 'STUDENT', name: 'طالب اصطناعي', cards: [],
         programs: [{ id: 'qa-one', title: 'برنامج تجريبي' }],
       } })
@@ -193,7 +194,7 @@ test.describe('indexed Campus finance follow-up', () => {
         if (url.origin !== origin) return route.abort()
         if (!url.pathname.startsWith('/api/')) return route.continue()
         if (url.pathname === '/api/auth/me') return route.fulfill({ json: { user: {id:'qa-student', role:'STUDENT'} } })
-        if (url.pathname === '/api/campus/context') return route.fulfill({ json: {
+        if (url.pathname === '/api/campus/context') return route.fulfill({ headers: { 'X-Campus-Viewer': JSON.stringify(['qa-student', 'STUDENT']) }, json: {
           role:'STUDENT', name:'طالب اصطناعي', cards:[],
           programs:[{id:'qa-a', title:'البرنامج أ'}, {id:'qa-b', title:'البرنامج ب'}],
         } })
@@ -322,7 +323,7 @@ test('campus exam record opens only by explicit choice and resets without touchi
       return route.fulfill({ json: { user: { id: 'qa-student', role: 'STUDENT' } } })
     }
     if (url.pathname === '/api/campus/context') {
-      return route.fulfill({ json: {
+      return route.fulfill({ headers: { 'X-Campus-Viewer': JSON.stringify(['qa-student', 'STUDENT']) }, json: {
         role: 'STUDENT', name: 'طالب اصطناعي', cards: [],
         programs: [{ id: programId, title: 'برنامج تجريبي', supervisor: null, state: 'active', study: true }],
       } })
@@ -421,7 +422,7 @@ test('the academic record action opens the exact selected scope inside campus', 
   })
   await page.route('**/api/auth/me', route => route.fulfill({ json: {user:{id:'qa-student',role:'STUDENT'}} }))
   await page.route('**/api/campus/presence', route => route.fulfill({ json: {ok:true} }))
-  await page.route('**/api/campus/context*', route => route.fulfill({ json: {
+  await page.route('**/api/campus/context*', route => route.fulfill({ headers: { 'X-Campus-Viewer': JSON.stringify(['qa-student', 'STUDENT']) }, json: {
     role: 'STUDENT', name: 'طالب اصطناعي', cards: [],
     programs: [{ id: 'qa-a', title: 'البرنامج أ' }, { id: 'qa-b', title: 'البرنامج ب' }],
   } }))
@@ -505,7 +506,7 @@ test('the real academic record renders only the selected programme after reopeni
     if (request.method() !== 'GET') return route.abort()
     switch (url.pathname) {
       case '/api/auth/me': return route.fulfill({ json: { user: student } })
-      case '/api/campus/context': return route.fulfill({ json: {
+      case '/api/campus/context': return route.fulfill({ headers: { 'X-Campus-Viewer': JSON.stringify(['qa-student', 'STUDENT']) }, json: {
         role: 'STUDENT', name: student.name, cards: [], programs,
       } })
       case '/api/programs': return route.fulfill({ json: { programs: [] } })
@@ -683,7 +684,7 @@ test('compound reply opens the current clause action only and forgets stale prog
     }
     if (!url.pathname.startsWith('/api/')) return route.continue()
     if (url.pathname === '/api/auth/me') return route.fulfill({ json: {user:{id:'qa-student',role:'STUDENT'}} })
-    if (url.pathname === '/api/campus/context') return route.fulfill({ json: {
+    if (url.pathname === '/api/campus/context') return route.fulfill({ headers: { 'X-Campus-Viewer': JSON.stringify(['qa-student', 'STUDENT']) }, json: {
       role: 'STUDENT', name: 'طالب اصطناعي', cards: [],
       programs: [{id:'qa-a',title:'البرنامج أ'},{id:'qa-b',title:'البرنامج ب'}],
     } })

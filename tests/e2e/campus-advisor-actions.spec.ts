@@ -5,7 +5,8 @@ test('advisor options distinguish the meeting request from general supervision',
     throw new Error('Advisor action fixtures require a loopback-only preview')
   }
   const path = '/dashboard/program/qa?tab=supervision'
-  await page.route('**/api/campus/context', route => route.fulfill({ json: {
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'qa-student', role: 'STUDENT' } } }))
+  await page.route('**/api/campus/context', route => route.fulfill({ headers: { 'X-Campus-Viewer': JSON.stringify(['qa-student', 'STUDENT']) }, json: {
     role: 'STUDENT', name: 'طالب تجريبي',
     programs: [{
       id: 'qa', title: 'برنامج تجريبي', state: 'active', study: true,

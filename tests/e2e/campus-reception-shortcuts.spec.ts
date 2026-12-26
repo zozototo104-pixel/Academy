@@ -9,7 +9,8 @@ test('reception quick questions send once per explicit tap, never when merely na
     throw new Error('Reception fixtures require a loopback-only preview')
   }
   const requests: { desk: string; question: string; programId?: string }[] = []
-  await page.route('**/api/campus/context', route => route.fulfill({ json: {
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'qa-student', role: 'STUDENT' } } }))
+  await page.route('**/api/campus/context', route => route.fulfill({ headers: { 'X-Campus-Viewer': JSON.stringify(['qa-student', 'STUDENT']) }, json: {
     role: 'STUDENT', name: 'طالب تجريبي',
     programs: [{
       id: 'qa', title: 'برنامج تجريبي', state: 'waiting', study: false,
@@ -46,7 +47,8 @@ test('conversation keeps attribution and separate AI explanation after follow-up
   if (!baseURL || !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(baseURL)) {
     throw new Error('Conversation fixtures require a loopback-only preview')
   }
-  await page.route('**/api/campus/context', route => route.fulfill({ json: {
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'qa-visitor', role: 'VISITOR' } } }))
+  await page.route('**/api/campus/context', route => route.fulfill({ headers: { 'X-Campus-Viewer': JSON.stringify(['qa-visitor', 'VISITOR']) }, json: {
     role: 'VISITOR', name: null, programs: [], cards: [],
   } }))
   const replies = [

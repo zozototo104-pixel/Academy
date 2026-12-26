@@ -14,7 +14,8 @@ test('a calendar supplements the employee reply and never hides a read failure',
     { source: 'records', answer: 'تعذّر تحديث الدعوات الآن' },
   ]
   let sent = 0
-  await page.route('**/api/campus/context', route => route.fulfill({ json: {
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'qa-visitor', role: 'VISITOR' } } }))
+  await page.route('**/api/campus/context', route => route.fulfill({ headers: { 'X-Campus-Viewer': JSON.stringify(['qa-visitor', 'VISITOR']) }, json: {
     role: 'VISITOR', name: null, programs: [], cards: [], personalMeetings: [row],
   } }))
   await page.route('**/api/campus/talk', route => route.fulfill({ json: {
@@ -37,9 +38,10 @@ test('initial pageshow preserves a draft, returning from the page cache clears i
     throw new Error('Calendar fixtures require a loopback-only preview')
   }
   let reads = 0
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { id: 'qa-visitor', role: 'VISITOR' } } }))
   await page.route('**/api/campus/context', route => {
     reads++
-    return route.fulfill({ json: { role: 'VISITOR', name: null, programs: [], cards: [] } })
+    return route.fulfill({ headers: { 'X-Campus-Viewer': JSON.stringify(['qa-visitor', 'VISITOR']) }, json: { role: 'VISITOR', name: null, programs: [], cards: [] } })
   })
   await page.goto('/campus#desk=reception')
   const input = page.getByRole('textbox', { name: 'سؤال للدليل' })
