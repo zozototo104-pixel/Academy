@@ -80,6 +80,8 @@ interface PaymentProofSummary {
   downloadUrl?: string | null
   mimeType: string
   fileSize: number
+  checksum?: string
+  declaredAmountCents?: number | null
   createdAt: string
   reviewedAt?: string | null
 }
@@ -134,6 +136,18 @@ interface TuitionPlan {
   canRequestInstallmentAppeal?: boolean
   installmentAppealBlockedReason?: string | null
 }
+
+type ExistingAppeal = {
+  id: string
+  status: string
+  requestedInitialAmount: number
+  reason: string | null
+  proposedSchedule: string | null
+}
+
+type FinanceRecovery =
+  | { kind: 'appeal'; amount: number; reason: string; schedule: string; existing: ExistingAppeal | null }
+  | { kind: 'invoice'; amount: number }
 
 const PURPOSE_LABEL: Record<string, string> = {
   APPLICATION_FEE: 'رسوم تقديم وحجز مقعد',
@@ -233,6 +247,7 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
   const [appealAmount, setAppealAmount] = useState('')
   const [appealReason, setAppealReason] = useState('')
   const [appealSchedule, setAppealSchedule] = useState('')
+  const [financeRecovery, setFinanceRecovery] = useState<Record<string, FinanceRecovery>>({})
   const [partialAmount, setPartialAmount] = useState<Record<string, string>>({})
   const [transferAmounts, setTransferAmounts] = useState<Record<string, string>>({})
   const [usdtHashes, setUsdtHashes] = useState<Record<string, string>>({})
@@ -240,6 +255,9 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
   const [verifyingWaiver, setVerifyingWaiver] = useState<string | null>(null)
   const [verifyingUsdt, setVerifyingUsdt] = useState<string | null>(null)
   const [uploadingProof, setUploadingProof] = useState<string | null>(null)
+  const [proofDrafts, setProofDrafts] = useState<Record<string, File>>({})
+  const proofInFlight = useRef(false)
+  const financeInFlight = useRef(false)
   const [pdfBusy, setPdfBusy] = useState<string | null>(null)
   const [initialInvoiceNo, setInitialInvoiceNo] = useState<string | null>(requestedInvoice || null)
   const [urlPlan] = useState<string | undefined>(() =>
@@ -265,6 +283,7 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
     }
     let redirected = false
     let containsPaidInvoice = false
+    let snapshot: { payments: Payment[]; tuitionPlans: TuitionPlan[] } | null = null
     await api<{ payments: Payment[]; tuitionPlans?: TuitionPlan[]; trainerRequestId?: string }>(`/api/payments?${params}`)
       .then((d) => {
         if (!trainerRequestId && d.trainerRequestId) {
@@ -274,14 +293,16 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
         }
         const rows = Array.isArray(d.payments) ? d.payments : []
         containsPaidInvoice = Boolean(paid && rows.some((row) => row.invoiceNo === paid))
+        const plans = Array.isArray(d.tuitionPlans) ? d.tuitionPlans : []
+        snapshot = { payments: rows, tuitionPlans: plans }
         setPayments(rows)
-        setTuitionPlans(Array.isArray(d.tuitionPlans) ? d.tuitionPlans : [])
+        setTuitionPlans(plans)
       })
       .catch(() => {
         if (effectivePlan) { setPayments([]); setTuitionPlans([]) }
       })
       .finally(() => { if (!redirected) setLoading(false) })
-    return { redirected, containsPaidInvoice }
+    return { redirected, containsPaidInvoice, snapshot: snapshot as { payments: Payment[]; tuitionPlans: TuitionPlan[] } | null }
   }
 
   useEffect(() => {
@@ -348,31 +369,55 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
       ? Math.max(0, Math.round((plan.approvedInitialAmount - plan.paidTuition) * 100) / 100)
       : 0
 
+  const clearFinanceRecovery = (admissionId: string) => setFinanceRecovery(previous => {
+    const next = { ...previous }
+    delete next[admissionId]
+    return next
+  })
+
   const submitInstallmentAppeal = async (plan: TuitionPlan) => {
     if (!plan.canRequestInstallmentAppeal) {
       toast({ title: 'طلب التقسيط غير متاح الآن', description: plan.installmentAppealBlockedReason || 'يتاح بعد استيفاء شروط القبول والسداد.', variant: 'destructive' })
       return
     }
     const amount = Number(appealAmount || 0)
-    if (!amount || amount <= 0) {
+    if (!Number.isFinite(amount) || amount <= 0) {
       toast({ title: 'أدخل مبلغاً صحيحاً', description: 'حدد الدفعة التي تستطيع دفعها الآن.', variant: 'destructive' })
       return
     }
+    if (financeInFlight.current) return
+    if (campusCounter && !window.confirm(`تأكيد إرسال التماس التقسيط للطلب ${plan.reference} — دفعة مقترحة ${amount}$؟`)) return
+    financeInFlight.current = true
     setAppealBusy(true)
+    const draft = { kind: 'appeal' as const, amount, reason: appealReason, schedule: appealSchedule }
     try {
       await api('/api/tuition-appeals', {
+        retry: false,
         method: 'POST',
         body: JSON.stringify({ admissionId: plan.admissionId, requestedInitialAmount: amount, reason: appealReason, proposedSchedule: appealSchedule }),
       })
       toast({ title: 'تم إرسال الالتماس', description: 'سيظهر القرار بعد مراجعة الإدارة.' })
+      clearFinanceRecovery(plan.admissionId)
       setAppealPlanId(null)
       setAppealAmount('')
       setAppealReason('')
       setAppealSchedule('')
       load()
     } catch (e: any) {
-      toast({ title: 'تعذر إرسال الالتماس', description: e.message, variant: 'destructive' })
+      const { snapshot } = await load()
+      const current = snapshot?.tuitionPlans.find(p => p.admissionId === plan.admissionId)
+      // A different tab can commit before this POST ever reaches the server.
+      // Finding a record (even with the same values) is not proof of our POST.
+      let existing: ExistingAppeal | null = null
+      if (current?.appealId) {
+        const params = new URLSearchParams({ admissionId: plan.admissionId, appealId: current.appealId })
+        const result = await api<{ appeal: ExistingAppeal }>(`/api/tuition-appeals?${params}`, { retry: false }).catch(() => null)
+        if (result?.appeal?.id === current.appealId) existing = result.appeal
+      }
+      setFinanceRecovery(prev => ({ ...prev, [plan.admissionId]: { ...draft, existing } }))
+      toast({ title: 'تعذر تأكيد إرسال الالتماس', description: current?.appealId ? 'يوجد التماس في السجل، لكن لم يثبت أنه طلبك من هذه الصفحة. مسودتك محفوظة هنا.' : e.message, variant: 'destructive' })
     } finally {
+      financeInFlight.current = false
       setAppealBusy(false)
     }
   }
@@ -386,23 +431,33 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
     }
     const initialDue = approvedInitialRemaining(plan)
     const amount = initialDue > 0 ? initialDue : Number(partialAmount[plan.admissionId] || 0)
-    if (!amount || amount <= 0) {
+    if (!Number.isFinite(amount) || amount <= 0) {
       toast({ title: 'أدخل مبلغ الدفعة', description: 'يمكنك دفع أي مبلغ متوفر لديك ضمن المتبقي بعد تفعيل التسجيل.', variant: 'destructive' })
       return
     }
+    if (financeInFlight.current) return
+    if (campusCounter && !window.confirm(`تأكيد إنشاء فاتورة دفعة للطلب ${plan.reference} بمبلغ ${amount}$؟ لا يتم خصم أي مبلغ.`)) return
+    financeInFlight.current = true
     setAppealBusy(true)
     try {
       const r = await api<{ payment: Payment }>('/api/payments/installment', {
+        retry: false,
         method: 'POST',
         body: JSON.stringify({ admissionId: plan.admissionId, amount }),
       })
       toast({ title: 'تم إنشاء فاتورة دفعة جزئية', description: `يمكنك الآن دفع ${amount}$ من الفواتير.` })
+      clearFinanceRecovery(plan.admissionId)
       setPartialAmount((prev) => ({ ...prev, [plan.admissionId]: '' }))
       load()
       if (r.payment) setPayTarget(r.payment)
     } catch (e: any) {
-      toast({ title: 'تعذر إنشاء الدفعة', description: e.message, variant: 'destructive' })
+      const { snapshot } = await load()
+      const current = snapshot?.payments.filter(p => p.admissionId === plan.admissionId && p.status === 'UNPAID' && p.purpose === 'TUITION_INSTALLMENT')
+      // Do not clear the entered amount or open another invoice on an ambiguous response.
+      setFinanceRecovery(prev => ({ ...prev, [plan.admissionId]: { kind: 'invoice', amount } }))
+      toast({ title: 'تعذر تأكيد إنشاء الدفعة', description: current?.length ? 'توجد فاتورة محفوظة في السجل، لكن لم يثبت أنها الدفعة المطلوبة من هذه الصفحة. مسودتك محفوظة هنا.' : e.message, variant: 'destructive' })
     } finally {
+      financeInFlight.current = false
       setAppealBusy(false)
     }
   }
@@ -424,7 +479,8 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
 
   const uploadPaymentProof = async (payment: Payment, file?: File | null) => {
     if (!file) return
-    const declaredAmount = Number(transferAmounts[payment.id] || payment.amount || 0)
+    if (proofInFlight.current) return
+    const declaredAmount = Number(transferAmounts[payment.id] ?? payment.amount ?? 0)
     if (!Number.isFinite(declaredAmount) || declaredAmount <= 0) {
       toast({ title: 'أدخل مبلغ التحويل', description: 'قيمة المبلغ المحوّل يجب أن تكون أكبر من صفر.', variant: 'destructive' })
       return
@@ -433,8 +489,13 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
       toast({ title: 'الملف كبير جداً', description: 'حجم إثبات الدفع يجب ألا يتجاوز 8MB.', variant: 'destructive' })
       return
     }
+    proofInFlight.current = true
     setUploadingProof(payment.id)
+    let checksum: string | null = null
     try {
+      if (campusCounter && globalThis.crypto?.subtle) {
+        checksum = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())), byte => byte.toString(16).padStart(2, '0')).join('')
+      }
       const form = new FormData()
       form.set('paymentId', payment.id)
       form.set('proofType', payment.method === 'USDT' ? 'USDT_RECEIPT' : 'TRANSFER_RECEIPT')
@@ -448,11 +509,22 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data?.error || 'تعذر رفع إثبات الدفع')
+      if (!data?.ok || data.proof?.paymentId !== payment.id) throw new Error('تعذر تأكيد حفظ الإثبات')
+      setProofDrafts(prev => { const next = { ...prev }; delete next[payment.id]; return next })
       toast({ title: data?.duplicate ? 'الإثبات مرفوع سابقاً' : 'تم رفع إثبات الدفع', description: 'سيظهر للإدارة داخل نفس الفاتورة للمراجعة.' })
       load()
     } catch (e: any) {
-      toast({ title: 'تعذر رفع إثبات الدفع', description: e.message, variant: 'destructive' })
+      const { snapshot } = await load()
+      const current = snapshot?.payments.find(row => row.id === payment.id)
+      const recovered = checksum && current?.proofs?.some(proof => proof.checksum === checksum && proof.declaredAmountCents === Math.round(declaredAmount * 100))
+      if (recovered) {
+        setProofDrafts(prev => { const next = { ...prev }; delete next[payment.id]; return next })
+        toast({ title: 'تم العثور على الإثبات المحفوظ', description: 'راجع حالته في نفس الفاتورة. لا تكرر التحويل.' })
+      } else {
+        toast({ title: 'تعذر تأكيد حفظ إثبات الدفع', description: e.message, variant: 'destructive' })
+      }
     } finally {
+      proofInFlight.current = false
       setUploadingProof(null)
     }
   }
@@ -602,6 +674,7 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
 
       {plansWithBalance.map((plan) => {
         const initialDue = approvedInitialRemaining(plan)
+        const recovery = financeRecovery[plan.admissionId]
         const pendingInstallmentInvoice = payments.find((p) => p.admissionId === plan.admissionId && p.status === 'UNPAID' && p.purpose === 'TUITION_INSTALLMENT')
         return (
           <Card key={plan.admissionId} className='border-blue-100 bg-blue-50/40'>
@@ -619,6 +692,37 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
                 <div className='rounded-xl bg-white p-3 text-xs font-bold text-slate-600'>فتح امتحان الفصل الأول: يلزم <Money value={plan.halfRequired} /> {plan.firstSemesterAllowed ? <span className='text-emerald-700'>— مستوفى</span> : <span className='text-amber-700'>— غير مستوفى</span>}</div>
                 <div className='rounded-xl bg-white p-3 text-xs font-bold text-slate-600'>فتح امتحان الفصل الثاني: يلزم <Money value={plan.finalRequired} /> {plan.secondSemesterAllowed ? <span className='text-emerald-700'>— مستوفى</span> : <span className='text-amber-700'>— غير مستوفى</span>}</div>
               </div>
+              {recovery && (
+                <div role='status' data-finance-recovery={recovery.kind} className='mt-3 space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-bold text-amber-900'>
+                  <p>لم نتمكن من إثبات نتيجة الإرسال من هذه الصفحة. لا تُعد الإرسال قبل مراجعة السجل الرسمي.</p>
+                  <p>مسودتك في هذه الصفحة: <Money value={recovery.amount} /></p>
+                  {recovery.kind === 'appeal' ? (
+                    <>
+                      {recovery.reason && <p className='break-words'>سبب المسودة: {recovery.reason}</p>}
+                      {recovery.schedule && <p className='break-words'>جدول المسودة: {recovery.schedule}</p>}
+                      {recovery.existing && recovery.existing.id === plan.appealId ? (
+                        <div className='space-y-1 border-t border-amber-200 pt-2'>
+                          <p>مبلغ الالتماس الموجود في السجل: <Money value={recovery.existing.requestedInitialAmount} /></p>
+                          {recovery.existing.reason && <p className='break-words'>سبب الالتماس الموجود: {recovery.existing.reason}</p>}
+                          {recovery.existing.proposedSchedule && <p className='break-words'>جدول الالتماس الموجود: {recovery.existing.proposedSchedule}</p>}
+                        </div>
+                      ) : plan.appealId ? <p>يوجد التماس رسمي؛ لم نتمكن من قراءة تفاصيله المطابقة.</p> : <p>لا يظهر التماس حالي في السجل.</p>}
+                    </>
+                  ) : (
+                    payments.filter(p => p.admissionId === plan.admissionId && p.status === 'UNPAID' && p.purpose === 'TUITION_INSTALLMENT').map(p => (
+                      <p key={p.id}>فاتورة موجودة في السجل: {p.invoiceNo} — <Money value={p.amount} /></p>
+                    ))
+                  )}
+                  <Button variant='outline' size='sm' onClick={() => {
+                    clearFinanceRecovery(plan.admissionId)
+                    if (recovery.kind === 'appeal' && appealPlanId === plan.admissionId) {
+                      setAppealPlanId(null); setAppealAmount(''); setAppealReason(''); setAppealSchedule('')
+                    } else if (recovery.kind === 'invoice') {
+                      setPartialAmount(prev => ({ ...prev, [plan.admissionId]: '' }))
+                    }
+                  }}>تجاهل المسودة بعد المراجعة</Button>
+                </div>
+              )}
               {plan.appealStatus === 'APPROVED' ? (
                 <div className='mt-3 rounded-xl border border-emerald-100 bg-white p-3'>
                   {pendingInstallmentInvoice ? (
@@ -751,14 +855,22 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
                         <Input
                           type='file'
                           accept='image/jpeg,image/png,image/webp,image/heic,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain'
-                          disabled={uploadingProof === p.id}
+                          disabled={uploadingProof !== null}
                           onChange={(event) => {
                             const file = event.currentTarget.files?.[0]
                             event.currentTarget.value = ''
-                            uploadPaymentProof(p, file)
+                            if (campusCounter) {
+                              if (file) setProofDrafts(prev => ({ ...prev, [p.id]: file }))
+                            } else void uploadPaymentProof(p, file)
                           }}
                           className='bg-white text-[11px]'
                         />
+                        {campusCounter && proofDrafts[p.id] && <div className='rounded-lg border bg-white p-2'>
+                          <p className='break-all'>الملف المحدد: {proofDrafts[p.id].name} · الفاتورة {p.invoiceNo}</p>
+                          <p>المبلغ المحوّل: {transferAmounts[p.id] ?? String(p.amount)}$</p>
+                          <Button type='button' size='sm' disabled={uploadingProof !== null} onClick={() => void uploadPaymentProof(p, proofDrafts[p.id])}>تأكيد وإرسال الإثبات</Button>
+                          <Button type='button' size='sm' variant='outline' disabled={uploadingProof !== null} onClick={() => setProofDrafts(prev => { const next = { ...prev }; delete next[p.id]; return next })}>إلغاء الإثبات</Button>
+                        </div>}
                         {uploadingProof === p.id ? <p className='mt-1 flex items-center gap-1 text-emerald-700'><Loader2 className='h-3 w-3 animate-spin' /> جاري رفع إثبات الدفع...</p> : null}
                       </div>
                     </div>

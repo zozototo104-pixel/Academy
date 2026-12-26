@@ -123,7 +123,11 @@ export async function POST(req: NextRequest) {
     const existing = await db.paymentProof.findUnique({
       where: { paymentId_checksum: { paymentId: payment.id, checksum: hash } },
     })
-    if (existing) return NextResponse.json({ ok: true, proof: proofPayload(existing), duplicate: true })
+    if (existing) {
+      const savedAmount = existing.declaredAmountCents ?? (existing.declaredAmount == null ? null : dollarsToCents(existing.declaredAmount))
+      if (savedAmount !== dollarsToCents(declaredAmount)) return NextResponse.json({ error: 'هذا الملف محفوظ سابقاً بمبلغ مختلف. راجع الإثبات المسجل مع الإدارة.', proof: proofPayload(existing) }, { status: 409 })
+      return NextResponse.json({ ok: true, proof: proofPayload(existing), duplicate: true })
+    }
 
     const stored = await storeFileBuffer({
       buffer,
@@ -162,7 +166,11 @@ export async function POST(req: NextRequest) {
       await db.setting.deleteMany({ where: { key: PROOF_INTENT_PREFIX + stored.key } })
         .catch((error) => console.error('Proof upload marker retained for reconciliation', error))
     }
-    if (duplicate) return NextResponse.json({ ok: true, proof: proofPayload(proof), duplicate: true })
+    if (duplicate) {
+      const savedAmount = proof.declaredAmountCents ?? (proof.declaredAmount == null ? null : dollarsToCents(proof.declaredAmount))
+      if (savedAmount !== dollarsToCents(declaredAmount)) return NextResponse.json({ error: 'هذا الملف محفوظ سابقاً بمبلغ مختلف. راجع الإثبات المسجل مع الإدارة.', proof: proofPayload(proof) }, { status: 409 })
+      return NextResponse.json({ ok: true, proof: proofPayload(proof), duplicate: true })
+    }
 
     const admins = await db.user.findMany({ where: { role: 'ADMIN', status: 'ACTIVE' }, select: { id: true }, take: 20 }).catch(() => [])
     const payerLabel = user.name || user.email || 'طالب'

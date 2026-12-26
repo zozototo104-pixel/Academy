@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { studentAdmissionOwnershipWhere } from '@/lib/student-record-ownership'
 import { nextInvoiceNo } from '@/lib/settings'
 import { applyScholarshipToNewInvoiceData } from '@/lib/payment-waivers'
 import { getAdmissionTuitionPlan, roundMoney } from '@/lib/tuition-installments'
@@ -12,12 +13,12 @@ export async function POST(req: NextRequest) {
     const body = await req.json()
     const admissionId = String(body?.admissionId || '')
     const amount = roundMoney(Number(body?.amount || 0))
-    if (!admissionId || amount <= 0) {
+    if (!admissionId || !Number.isFinite(amount) || amount <= 0) {
       return NextResponse.json({ error: 'حدد الطلب والمبلغ' }, { status: 400 })
     }
 
     const app = await db.admissionApplication.findFirst({
-      where: { id: admissionId, OR: [{ userId: user.id }, { email: user.email }] },
+      where: { id: admissionId, ...studentAdmissionOwnershipWhere(user) },
       select: {
         id: true,
         userId: true,

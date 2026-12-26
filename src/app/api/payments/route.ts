@@ -66,6 +66,7 @@ export async function GET(req: NextRequest) {
             fileName: true,
             mimeType: true,
             fileSize: true,
+            checksum: true,
             storageKey: true,
             createdAt: true,
             reviewedAt: true,
