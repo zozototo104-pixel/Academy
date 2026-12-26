@@ -435,3 +435,79 @@ createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace pr
     expect(reads).toEqual([[1,1],[1,2],[2,2],[2,2],[2,2],[2,2]])
   }finally{rmSync(dir,{recursive:true,force:true})}
 })
+
+test('isolated flexible learning workspaces: pre-cohort financial changes invalidate open and pending summaries without discarding cohort drafts',async({page})=>{
+  const dir=mkdtempSync(join(process.cwd(),'.cohort-summary-invalidation-'))
+  const origin='http://cohort-summary-invalidation.test'
+  let mode:'invalid'|'lost'|'saved'='invalid',blocked=false,delaySummary=false
+  let cohortReads=0,panelReads=0,summaryReads=0,writes=0,patches=0
+  let releaseSummary:()=>void=()=>{}
+  try {
+    const entry=join(dir,'fixture.tsx'),output=join(dir,'fixture.js')
+    writeFileSync(entry,`import {createRoot} from 'react-dom/client'
+import {LearningCohortsWorkspace} from '@/components/aact/LearningCohortsWorkspace'
+createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace programId="qa" admin planApproved/>)`)
+    execFileSync('bun',['build',entry,'--target=browser','--format=esm','--define','process.env.NODE_ENV="production"','--outfile='+output])
+    const script=readFileSync(output,'utf8')
+    await page.route('**/*',async route=>{
+      const u=new URL(route.request().url())
+      if(u.origin!==origin)return route.abort()
+      if(u.pathname==='/')return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/fixture.js"></script></html>'})
+      if(u.pathname==='/fixture.js')return route.fulfill({contentType:'application/javascript',body:script})
+      if(u.pathname==='/favicon.ico')return route.fulfill({status:204})
+      if(u.pathname==='/api/learning-cohorts/finance'){
+        summaryReads++
+        expect(u.searchParams.get('cohortId')).toBe('c');expect(u.searchParams.get('admissionId')).toBe('a')
+        const snapshot=blocked?'NOT_ELIGIBLE':'ELIGIBLE'
+        if(delaySummary){delaySummary=false;await new Promise<void>(r=>{releaseSummary=r})}
+        return route.fulfill({json:{summary:{eligibility:snapshot,applicationFee:'SETTLED',tuition:'SETTLED',grant:'NO_RECORD',installment:'NO_RECORD'}}})
+      }
+      if(u.pathname==='/api/learning-cohorts/pre-cohort-refunds'){
+        if(route.request().method()==='POST'){
+          writes++
+          if(mode==='invalid')return route.fulfill({status:400,json:{error:'رفض مؤكد'}})
+          blocked=true
+          if(mode==='lost')return route.abort('failed')
+          return route.fulfill({status:201,json:{refund:{dueCents:0,currency:'USD'}}})
+        }
+        panelReads++
+        return route.fulfill({json:{waitingCandidates:[{admissionId:'outside',studentName:'طالب خارج الدفعة',reference:'QA',status:'AWAITING_TUITION',refundableCents:0,currency:'USD',canRequestRefund:true,hasPaidRefund:false,refundBlocked:false}],refundRequests:[]}})
+      }
+      if(u.pathname==='/api/learning-cohorts'){
+        if(route.request().method()==='PATCH'){patches++;return route.fulfill({status:500,json:{error:'unexpected write'}})}
+        cohortReads++
+        return route.fulfill({json:{cohorts:[{id:'c',title:'دفعة QA',revision:4,planRevision:1,status:'COLLECTING',startPolicy:'MANUAL',minimumStudents:null,maximumStudents:null,plannedStartAt:null,scheduledStartAt:null,activatedAt:null,stalePlan:false,eligibleCount:0,members:[],waiting:[{admissionId:'a',name:'طالب الدفعة',eligible:true,canRequestRefund:true}]}]}})
+      }
+      return route.abort()
+    })
+    await page.goto(origin)
+    const show=page.getByRole('button',{name:'عرض الحالة المالية',exact:true})
+    const hide=page.getByRole('button',{name:'إخفاء الحالة المالية',exact:true})
+    await show.click();await expect(page.getByText('مؤهل ماليًا',{exact:true})).toBeVisible()
+    await page.getByRole('button',{name:'طلب استرداد',exact:true}).click()
+    const draft=page.getByLabel('السبب (إلزامي)')
+    await draft.fill('مسودة الدفعة لا تُمس')
+    const candidate=page.getByLabel('طالب انتظار قبل الدفعة')
+    const reason=page.getByPlaceholder('سبب طلب الاسترداد قبل الدفعة')
+    const submit=page.getByRole('button',{name:'تسجيل طلب استرداد',exact:true})
+    await candidate.selectOption('outside');await reason.fill('سبب اللوحة')
+    await submit.click();await expect(page.getByRole('alert')).toHaveText('رفض مؤكد')
+    await expect(hide).toBeVisible();await expect(draft).toHaveValue('مسودة الدفعة لا تُمس')
+    expect(summaryReads).toBe(1);expect(panelReads).toBe(1)
+    await hide.click();delaySummary=true;await show.click()
+    await expect.poll(()=>summaryReads).toBe(2)
+    mode='lost';await submit.click()
+    await expect(page.getByRole('alert')).toContainText('تعذر تأكيد نتيجة العملية')
+    await expect(show).toBeVisible();await expect(draft).toHaveValue('مسودة الدفعة لا تُمس')
+    const oldRead=page.waitForResponse(response=>response.url().includes('/api/learning-cohorts/finance?'))
+    releaseSummary();await oldRead
+    await expect.poll(()=>panelReads).toBe(2)
+    await expect(hide).toHaveCount(0);await expect(page.getByText('مؤهل ماليًا',{exact:true})).toHaveCount(0)
+    expect(summaryReads).toBe(2)
+    await show.click();await expect(page.getByText('غير مؤهل ماليًا',{exact:true})).toBeVisible()
+    mode='saved';await submit.click()
+    await expect(page.getByText(/تم تسجيل طلب استرداد ما قبل الدفعة/)).toBeVisible()
+    await expect(show).toBeVisible();await expect(draft).toHaveValue('مسودة الدفعة لا تُمس')
+    expect(patches).toBe(0);expect(cohortReads).toBe(1);expect(summaryReads).toBe(3);expect(writes).toBe(3)
+  }finally{releaseSummary();rmSync(dir,{recursive:true,force:true})}
+})
