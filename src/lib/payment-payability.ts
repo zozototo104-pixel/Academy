@@ -1,4 +1,5 @@
 import { db } from '@/lib/db'
+import type { Prisma } from '@prisma/client'
 import { paymentAmountCents } from '@/lib/money'
 import { tuitionCollectionRefusal } from '@/lib/tuition-collection'
 
@@ -27,6 +28,7 @@ export type PayabilityRefusal = { status: number; error: string }
 export async function paymentPayabilityRefusal(
   payment: PayablePayment,
   context: 'checkout' | 'proof',
+  client: Prisma.TransactionClient = db,
 ): Promise<PayabilityRefusal | null> {
   if (payment.status === 'PAID') {
     return {
@@ -57,12 +59,12 @@ export async function paymentPayabilityRefusal(
     return { status: 400, error: 'لا يوجد مبلغ مستحق للسداد على هذه الفاتورة' }
   }
 
-  const tuitionRefusal = await tuitionCollectionRefusal(payment)
+  const tuitionRefusal = await tuitionCollectionRefusal(payment, client)
   if (tuitionRefusal) return { status: 409, error: tuitionRefusal.error }
 
   if (payment.purpose === 'RESEARCHER_RENEWAL') {
     const profile = payment.userId
-      ? await db.academicResearcherProfile.findUnique({
+      ? await client.academicResearcherProfile.findUnique({
           where: { userId: payment.userId },
           select: { status: true, admissionId: true, revokedAt: true, deletedAt: true },
         })

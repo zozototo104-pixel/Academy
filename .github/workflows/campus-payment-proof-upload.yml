@@ -1,0 +1,49 @@
+name: Campus payment proof upload PostgreSQL acceptance
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: installment_test
+          POSTGRES_PASSWORD: upload_fixture_only
+          POSTGRES_DB: academy_installment_lock
+        ports:
+          - 55488:5432
+        options: >-
+          --health-cmd "pg_isready -U installment_test -d academy_installment_lock"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      PROOF_UPLOAD_TEST_REQUIRED: "1"
+      PROOF_UPLOAD_TEST_DB: postgresql://installment_test:upload_fixture_only@127.0.0.1:55488/academy_installment_lock
+      DATABASE_URL: postgresql://installment_test:upload_fixture_only@127.0.0.1:55488/academy_installment_lock
+      DIRECT_URL: postgresql://installment_test:upload_fixture_only@127.0.0.1:55488/academy_installment_lock
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate
+      - run: bunx prisma migrate deploy
+      - name: Require twelve real PostgreSQL upload boundary cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --isolate --timeout 60000 tests/payments/payment-proof-upload-lock.pg.test.ts 2>&1 | tee proof-upload.log
+          grep -Eq '^[[:space:]]*18 pass[[:space:]]*$' proof-upload.log
+          grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' proof-upload.log
+          if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip' proof-upload.log; then exit 1; fi

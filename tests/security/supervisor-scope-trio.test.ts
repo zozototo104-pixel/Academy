@@ -141,8 +141,14 @@ mock.module('@/lib/db', () => ({
       findUnique: async () => null,
       create: async ({ data }: any) => ({ id: 'proof-1', ...data }),
     },
-    user: { findMany: async () => [], findUnique: async () => state.currentUser },
-    $transaction: async (ops: any[]) => Promise.all(ops),
+    user: { findMany: async () => [], findUnique: async () => ({ ...state.currentUser, status: "ACTIVE" }) },
+    $queryRaw: async (parts: TemplateStringsArray, ...values: string[]) => {
+      const sql = parts.join("?")
+      if (sql.includes('FROM "User"')) return values[0] === state.currentUser?.id ? [{ id: values[0] }] : []
+      if (sql.includes('FROM "AdmissionApplication"') && sql.includes('"supervisorId"')) return values[0] === appFixture.supervisorId && values[1] === appFixture.userId ? [{ id: appFixture.id }] : []
+      return []
+    },
+    $transaction: async (ops: any) => typeof ops === 'function' ? ops((await import('@/lib/db')).db) : Promise.all(ops),
   },
 }))
 
