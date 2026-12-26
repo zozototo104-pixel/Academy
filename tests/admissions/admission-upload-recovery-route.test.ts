@@ -23,8 +23,10 @@ let auditRows: any[] = []
 let lockTail: Promise<void> = Promise.resolve()
 let createdApplications = 0
 let selectedProgram: any
+let closeProgramAtLock = false
+let programLockReads = 0
 const deleted: string[] = []
-const programRef = { id: 'qa-program', titleAr: 'برنامج اصطناعي', slug: 'qa-program', category: 'MASTERS', registrationStatus: 'OPEN', admissionRules: { requiredDocuments: ['ID', 'CV'] } }
+const programRef = { id: 'qa-program', titleAr: 'برنامج اصطناعي', slug: 'qa-program', category: 'MASTERS', active: true, registrationStatus: 'OPEN', admissionRules: { requiredDocuments: ['ID', 'CV'] } }
 const appRow = () => ({ ...app, files: [...files], payments: [...payments], programRef: selectedProgram, user: owner })
 const docData = (type: string, when = new Date()) => ({ id: 'qa-doc-' + type, docType: type, createdAt: when, size: 120, fileName: type + '.pdf', storageKey: 'test/' + type })
 const dbMock: any = {
@@ -65,14 +67,17 @@ const dbMock: any = {
   $executeRaw: async () => 0,
   $transaction: async (fn: any) => {
     let release: (() => void) | undefined
+    if(closeProgramAtLock){closeProgramAtLock=false;selectedProgram={...selectedProgram,registrationStatus:'CLOSED'}}
     // Model the row-lock boundary, not entry to the transaction. A read
     // before $queryRaw still races and would reproduce the original bug.
-    const tx = { ...dbMock, $queryRaw: async () => {
-      if (release) return []
+    const tx = { ...dbMock, $queryRaw: async (sql: TemplateStringsArray) => {
+      const programLock=sql.join('').includes('FROM "Program"')
+      if(programLock)programLockReads++
+      if (release) return programLock?[selectedProgram]:[]
       const previous = lockTail
       lockTail = new Promise<void>(resolve => { release = resolve })
       await previous
-      return []
+      return programLock?[selectedProgram]:[]
     } }
     try {
       const result = await fn(tx)
@@ -116,11 +121,26 @@ const complete = (token = '', resume = true) => finalize(new NextRequest('http:/
   body: JSON.stringify({ applicationId: app.id, reference: app.reference, uploadToken: token, resume }),
 }))
 beforeEach(() => {
-  actor = owner; files = []; payments = []; notifications = 0; submittedEmails = 0; feeReads = 0; failFeeRead = false; auditRows = []; lockTail = Promise.resolve(); createdApplications = 0; selectedProgram = { ...programRef }; writes = 0; storageFailure = false; databaseFailure = false; stateChangesDuringStorage = false; loseCommitReply = false; deleted.length = 0
+  closeProgramAtLock=false; programLockReads=0; actor = owner; files = []; payments = []; notifications = 0; submittedEmails = 0; feeReads = 0; failFeeRead = false; auditRows = []; lockTail = Promise.resolve(); createdApplications = 0; selectedProgram = { ...programRef }; writes = 0; storageFailure = false; databaseFailure = false; stateChangesDuringStorage = false; loseCommitReply = false; deleted.length = 0
   app = { id: 'qa-application', reference: 'QA-REFERENCE', userId: owner.id, email: owner.email, fullName: owner.name, country: 'الأردن', program: programRef.titleAr, programId: programRef.id, createdAt: new Date(), status: 'UPLOADING_DOCUMENTS', notes: null }
 })
 
 describe('official admission upload recovery', () => {
+  test('a programme closed after the optimistic lookup cannot resume or create a draft under the write lock', async () => {
+    app.status='ABANDONED'
+    closeProgramAtLock=true
+    const response=await submitAdmission(new NextRequest('http://localhost/api/admissions', {
+      method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({fullName:'طالب اختبار اصطناعي',email:owner.email,phone:'+970599000000',country:'فلسطين',
+        program:selectedProgram.titleAr,programId:selectedProgram.id,nationalId:'AUDIT-123456',
+        birthDate:'1995-01-01',education:'BACHELOR',acknowledged:'true',stagedUpload:'true'}),
+    }))
+    expect(response.status).toBe(403)
+    expect((await response.json()).code).toBe('REGISTRATION_CLOSED')
+    expect(createdApplications).toBe(0)
+    expect(payments).toHaveLength(0)
+  })
+
   test.each(['MASTERS', 'SERVICE'])('legacy STAGED %s application is resumed rather than recreated by POST', async (category) => {
     selectedProgram = { ...programRef, category }
     app.status = 'STAGED'
@@ -199,6 +219,26 @@ describe('official admission upload recovery', () => {
     expect(auditRows.map(row => row.action)).toEqual(['RESUBMIT_ADMISSION_DOCUMENTS'])
     expect(notifications).toBe(1)
     expect(submittedEmails).toBe(0)
+  })
+
+  test('an unauthorized applicant does not acquire a programme lock for finalize', async () => {
+    actor=supervisor
+    const response=await complete()
+    expect(response.status).toBe(403)
+    expect(programLockReads).toBe(0)
+  })
+
+  test('an existing requested document replacement can complete after registration closes', async () => {
+    selectedProgram={...selectedProgram,registrationStatus:'CLOSED'}
+    app.status='DOCUMENTS_NEED_REPLACEMENT'
+    app.notes=appendAdmissionDocumentReplacement(null,{note:'QA replacement',docTypes:['ID'],previousStatus:'PENDING'})
+    files=[docData('ID'),docData('CV')]
+    const response=await complete()
+    expect(response.status).toBe(200)
+    expect((await response.json()).newStudySubmission).toBe(false)
+    expect(app.status).toBe('PENDING')
+    expect(auditRows.map(row=>row.action)).toEqual(['RESUBMIT_ADMISSION_DOCUMENTS'])
+    expect(notifications).toBe(1)
   })
 
   test('lost commit reply preserves the in-platform notification; email attempt is not claimed', async () => {

@@ -1,4 +1,5 @@
 import { randomBytes } from 'crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
@@ -452,6 +453,24 @@ export async function POST(req: NextRequest) {
 
     const selectedTitle = programRec?.titleAr || program.trim()
     const admissionState = await withTiming('db_admissions_duplicate_or_create_application', () => withApplicationFeeRetry(() => db.$transaction(async (tx) => {
+      // Serialize the public admission decision with any admin update of
+      // the programme. Acquire Program before the email advisory/app row
+      // lock, matching finalize. FOR SHARE conflicts with ordinary UPDATE.
+      const [currentProgram] = await tx.$queryRaw<Array<{
+        id: string; active: boolean; slug: string; titleAr: string; category: string
+        registrationStatus: string; admissionRules: unknown
+      }>>`SELECT id, active, slug, "titleAr", category, "registrationStatus", "admissionRules" FROM "Program" WHERE id = ${programRec.id} FOR SHARE`
+      if (!currentProgram?.active) throw NextResponse.json({ error: 'البرنامج أو الخدمة المحددة غير موجودة أو غير متاحة حالياً. يرجى العودة إلى قائمة البرامج واختيارها من جديد.' }, { status: 400 })
+      if (currentProgram.slug === ACADEMIC_RESEARCHER_SLUG && !isAcademicResearchIntakeOpen(currentProgram)) {
+        throw NextResponse.json({ error: 'تقديم طلبات اعتماد الباحث الأكاديمي مغلق حتى اعتماد الإدارة للإعدادات وفتح التقديم.', code: 'RESEARCH_INTAKE_CLOSED' }, { status: 403 })
+      }
+      if (currentProgram.registrationStatus !== 'OPEN') {
+        throw NextResponse.json({ error: 'التسجيل في هذا البرنامج غير مفتوح حالياً. يرجى اختيار برنامج آخر أو متابعة الإعلانات الرسمية عند إعادة فتح التسجيل.', code: 'REGISTRATION_CLOSED' }, { status: 403 })
+      }
+      if (currentProgram.slug !== programRec.slug || currentProgram.category !== programRec.category ||
+          currentProgram.titleAr !== programRec.titleAr || !isDeepStrictEqual(currentProgram.admissionRules, programRec.admissionRules)) {
+        throw NextResponse.json({ error: 'تغيّرت بيانات البرنامج أثناء إعداد الطلب. حدّث صفحة التسجيل وراجع الشروط قبل إعادة التقديم.', code: 'ADMISSION_PROGRAM_CHANGED' }, { status: 409 })
+      }
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${submittedEmail} || ':' || ${programRec.id}))`
       const duplicateOpen = await tx.admissionApplication.findFirst({
         where: {

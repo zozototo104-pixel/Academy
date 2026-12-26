@@ -32,13 +32,23 @@ export async function POST(req: NextRequest) {
 
     const me = await getCurrentUser()
     const outcome = await withFinalizeRetry(() => db.$transaction(async tx => {
-      // The same row lock is used by file uploads and by duplicate POST.
-      // Read the application and documents ONLY after acquiring it.
-      if (applicationId) {
-        await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${applicationId} FOR UPDATE`
-      } else {
-        await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE reference = ${reference} FOR UPDATE`
+      // Find only the programme lock target first; the decision still
+      // uses the application and documents read under the application lock.
+      // Program -> AdmissionApplication matches the duplicate submission's
+      // write order and makes an administrative close serialize with finalize.
+      const target = await tx.admissionApplication.findFirst({
+        where: applicationId ? { id: applicationId } : { reference },
+        select: { id: true, programId: true, userId: true, email: true, reference: true },
+      })
+      if (!target) return NextResponse.json({ error: 'لم يتم العثور على طلب الالتحاق' }, { status: 404 })
+      // Do not acquire a programme-wide row lock for an unauthorized caller.
+      if (!admissionUploadAllowed(me,target,!me&&verifyAdmissionUploadToken(uploadToken,target))) {
+        return NextResponse.json({ error: 'رابط إكمال التقديم غير صالح أو انتهت صلاحيته. سجّل الدخول بحساب صاحب الطلب وافتح الطلب نفسه لاستكماله، ولا تنشئ طلبًا جديدًا.' }, { status: 403 })
       }
+      if (target.programId) {
+        await tx.$queryRaw`SELECT id FROM "Program" WHERE id = ${target.programId} FOR SHARE`
+      }
+      await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${target.id} FOR UPDATE`
       const app = await tx.admissionApplication.findFirst({
         where: applicationId ? { id: applicationId } : { reference },
         include: {
@@ -53,6 +63,10 @@ export async function POST(req: NextRequest) {
       const tokenAllowed = !me && verifyAdmissionUploadToken(uploadToken, app)
       if (!admissionUploadAllowed(me, app, tokenAllowed)) {
         return NextResponse.json({ error: 'رابط إكمال التقديم غير صالح أو انتهت صلاحيته. سجّل الدخول بحساب صاحب الطلب وافتح الطلب نفسه لاستكماله، ولا تنشئ طلبًا جديدًا.' }, { status: 403 })
+      }
+
+      if (app.id !== target.id || (app.programId ?? null) !== (target.programId ?? null)) {
+        return NextResponse.json({ error: 'تغيّر ارتباط الطلب بالبرنامج أثناء الإكمال؛ أعد فتح الطلب نفسه.', code: 'ADMISSION_PROGRAM_CHANGED' }, { status: 409 })
       }
 
       const isDocumentReplacement = app.status === 'DOCUMENTS_NEED_REPLACEMENT'
