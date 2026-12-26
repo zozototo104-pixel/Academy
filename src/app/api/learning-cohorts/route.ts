@@ -184,8 +184,28 @@ export async function GET(req: NextRequest) {
       const e = waitingEnrollments.get(userId)
       return !e || exactHeldWaiting(e, admissionId) || (notYetStudying(e.status) && !e.academicStartedAt && (!e.admissionId || e.admissionId === admissionId))
     }
-    const blockedMembers = await cohortRefundBlockedUsers(db, programId, rows.flatMap(row => row.members.map(m => m.enrollment.userId)))
+    // Use the same program/user pending-refund guard as creation, independent
+    // of the visible refund-history page. Supervisors keep their member scope.
+    const blockedRefundUsers = await cohortRefundBlockedUsers(db, programId, [
+      ...rows.flatMap(row => row.members.map(m => m.enrollment.userId)), ...waitingUserIds,
+    ])
     const paidBlockedMembers = await cohortPaidRefundBlockedEnrollments(db, programId, rows.flatMap(row => row.members.map(m => m.enrollment)))
+    // A released held enrollment's exact waiting-origin proof must not
+    // disappear when its history row moves off the displayed 50-row page.
+    // Read only candidate identity/timestamps, never the full waiting list.
+    const historicalKeys = isAdmin ? rows.flatMap(row => row.members.flatMap(m => {
+      const e = m.enrollment
+      if (!m.releasedAt || (row.activatedAt && m.releasedAt > row.activatedAt) ||
+          !e.admissionId || !exactHeldWaiting(e, e.admissionId)) return []
+      return [{ cohortId: row.id, admissionId: e.admissionId }]
+    })) : []
+    const historicalWaiting = new Map((historicalKeys.length
+      ? await db.learningCohortWaitingHistory.findMany({
+          where: { ...releasedWaitingWhere, OR: historicalKeys, waiting: { activatedAt: null, programId } },
+          select: { cohortId: true, admissionId: true, releasedAt: true, waiting: { select: { userId: true, programId: true, cohortId: true, activatedAt: true } } },
+        })
+      : []).map(h => [JSON.stringify([h.cohortId, h.admissionId]), h] as const))
+
     type RawRefundRow = { id: string; cohortId: string | null; programId: string; payoutReference: string | null; userId: string; enrollmentId: string | null; admissionId: string | null; dueCents: number; currency: string; dueBy: Date | null; status: string; reason: string; createdAt: Date }
     const allAdminRefunds: RawRefundRow[] = isAdmin
       ? rows.flatMap(row => ('refundRequests' in row ? ((row as unknown as { refundRequests?: RawRefundRow[] }).refundRequests ?? []) : []))
@@ -240,23 +260,31 @@ export async function GET(req: NextRequest) {
       const activeMembers = allMembers.filter(m => m.releasedAt === null)
       const releasedBeforeCohort = (releasedAt: Date | null) => !!releasedAt && (!row.activatedAt || releasedAt.getTime() <= row.activatedAt.getTime())
       const releasedMembers = isAdmin
-        ? allMembers.filter(m => m.releasedAt !== null).map(m => ({ enrollmentId: m.enrollmentId, name: m.enrollment.user.name, releasedAt: m.releasedAt,
-          canRequestRefund: releasedBeforeCohort(m.releasedAt) && !m.enrollment.academicStartedAt &&
-            (notYetStudying(m.enrollment.status) || exactHeldWaiting(m.enrollment,
-              waitingHistoryRows?.find(h => h.waiting.userId === m.enrollment.userId && !h.waiting.activatedAt && releasedBeforeCohort(h.releasedAt))?.admissionId ??
-              (!row.activatedAt ? waitingRegistrations.find(w => w.userId === m.enrollment.userId)?.admissionId : null))) }))
+        ? allMembers.filter(m => m.releasedAt !== null).map(m => {
+            const e = m.enrollment
+            const history = e.admissionId ? historicalWaiting.get(JSON.stringify([row.id, e.admissionId])) : undefined
+            const historicalAdmission = history && history.waiting.userId === e.userId && history.waiting.programId === programId &&
+              !history.waiting.activatedAt && releasedBeforeCohort(history.releasedAt) &&
+              (!row.activatedAt || history.waiting.cohortId !== row.id) ? history.admissionId : null
+            const currentAdmission = !row.activatedAt
+              ? waitingRegistrations.find(w => w.userId === e.userId && w.programId === programId && w.admissionId === e.admissionId)?.admissionId
+              : null
+            return { enrollmentId: m.enrollmentId, name: e.user.name, releasedAt: m.releasedAt,
+              canRequestRefund: !blockedRefundUsers.has(e.userId) && releasedBeforeCohort(m.releasedAt) && !e.academicStartedAt &&
+                (notYetStudying(e.status) || exactHeldWaiting(e, historicalAdmission ?? currentAdmission)) }
+          })
         : undefined
       const releasedWaiting = isAdmin
         ? (waitingHistoryRows ?? [])
             .filter(h => h.releasedAt !== null)
-            .map(h => ({ admissionId: h.admissionId, name: h.waiting.user.name, releasedAt: h.releasedAt, canRequestRefund: !h.waiting.activatedAt && releasedBeforeCohort(h.releasedAt) && (!row.activatedAt || h.waiting.cohortId !== row.id) && waitingRefundCandidate(h.waiting.userId, h.admissionId) }))
+            .map(h => ({ admissionId: h.admissionId, name: h.waiting.user.name, releasedAt: h.releasedAt, canRequestRefund: !blockedRefundUsers.has(h.waiting.userId) && !h.waiting.activatedAt && releasedBeforeCohort(h.releasedAt) && (!row.activatedAt || h.waiting.cohortId !== row.id) && waitingRefundCandidate(h.waiting.userId, h.admissionId) }))
         : undefined
       return {
         amendments: amendments.filter(a => !a.lecturerId), pendingLecturerProposal: amendments.some(a => a.lecturerId && a.status === 'PENDING'),
         ...cohort, stalePlan: cohort.planRevision !== plan.revision || plan.status !== 'APPROVED',
-        members: activeMembers.map(m => ({ enrollmentId: m.enrollmentId, name: m.enrollment.user.name, ...(isAdmin ? { canRequestRefund: notYetStudying(m.enrollment.status) || (row.activatedAt === null && exactHeldWaiting(m.enrollment, row.waitingRegistrations.find(w => w.userId === m.enrollment.userId)?.admissionId)) } : {}), eligible: !blockedMembers.has(m.enrollment.userId) && !paidBlockedMembers.has(m.enrollmentId) && eligibleCohortRegistration(m.enrollment, programId, now) })),
-        eligibleCount: activeMembers.filter(m => !blockedMembers.has(m.enrollment.userId) && !paidBlockedMembers.has(m.enrollmentId) && eligibleCohortRegistration(m.enrollment, programId, now)).length,
-        waiting: waitingRegistrations.map(w => ({ admissionId: w.admissionId, name: w.user.name, ...(isAdmin ? { canRequestRefund: !row.activatedAt && waitingRefundCandidate(w.userId, w.admissionId) } : {}), eligible: eligibleWaiting.has(w.admissionId) })),
+        members: activeMembers.map(m => ({ enrollmentId: m.enrollmentId, name: m.enrollment.user.name, ...(isAdmin ? { canRequestRefund: !blockedRefundUsers.has(m.enrollment.userId) && (notYetStudying(m.enrollment.status) || (row.activatedAt === null && exactHeldWaiting(m.enrollment, row.waitingRegistrations.find(w => w.userId === m.enrollment.userId)?.admissionId))) } : {}), eligible: !blockedRefundUsers.has(m.enrollment.userId) && !paidBlockedMembers.has(m.enrollmentId) && eligibleCohortRegistration(m.enrollment, programId, now) })),
+        eligibleCount: activeMembers.filter(m => !blockedRefundUsers.has(m.enrollment.userId) && !paidBlockedMembers.has(m.enrollmentId) && eligibleCohortRegistration(m.enrollment, programId, now)).length,
+        waiting: waitingRegistrations.map(w => ({ admissionId: w.admissionId, name: w.user.name, ...(isAdmin ? { canRequestRefund: !blockedRefundUsers.has(w.userId) && !row.activatedAt && waitingRefundCandidate(w.userId, w.admissionId) } : {}), eligible: eligibleWaiting.has(w.admissionId) })),
         ...(isAdmin ? { releasedMembers, releasedWaiting, refundRequests: refundRequests ?? [],
           refundHistory: { page: refundPage.data, pageSize: historyPageSize, total: counts?.refundRequests ?? 0 },
           waitingHistoryPage: { page: waitingPage.data, pageSize: historyPageSize, total: counts?.waitingHistory ?? 0 },
