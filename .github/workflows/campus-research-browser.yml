@@ -59,8 +59,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p test-results/research
-          bunx next dev --webpack --hostname 127.0.0.1 --port 3481 >test-results/research/server.log 2>&1 &
+          mkdir -p ci-evidence/research
+          bunx next dev --webpack --hostname 127.0.0.1 --port 3481 >ci-evidence/research/server.log 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           for attempt in {1..60}; do
@@ -68,13 +68,13 @@ jobs:
             sleep 2
           done
           curl -fsS "$E2E_BASE_URL/api/deploy-info" >/dev/null
-          bunx playwright test --config=playwright.research.config.ts --retries=0 --reporter=list 2>&1 | tee test-results/research/browser.log
-          grep -Eq '^[[:space:]]*6 passed([[:space:]]|$)' test-results/research/browser.log
-          if grep -Eq '[1-9][0-9]* (skipped|failed|flaky|did not run|interrupted)' test-results/research/browser.log; then
+          bunx playwright test --config=playwright.research.config.ts --retries=0 --reporter=list 2>&1 | tee ci-evidence/research/browser.log
+          grep -Eq '^[[:space:]]*6 passed([[:space:]]|$)' ci-evidence/research/browser.log
+          if grep -Eq '[1-9][0-9]* (skipped|failed|flaky|did not run|interrupted)' ci-evidence/research/browser.log; then
             exit 1
           fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: campus-research-local-evidence
-          path: test-results/research
+          path: ci-evidence/research

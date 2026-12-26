@@ -3,7 +3,6 @@ import { accessUser, allowed, libraryAllowedForUser } from '@/lib/campus-access'
 import { materialKey, modeOf, rights, textEdition } from '@/lib/campus-materials'
 import { books, guides, sections, units } from '@/lib/campus-publications'
 import { db } from '@/lib/db'
-import { isVerifiedStudent } from '@/lib/student-record-ownership'
 import { COMPREHENSIVE_SUBMISSION_GRACE_MS } from './comprehensive-exam-clock'
 
 const RESULT_LIMIT = 8
@@ -283,35 +282,26 @@ function standardExamWindowOpen(startedAt: Date, durationMin: number, now: numbe
 
 /**
  * Returns true if the account has an active STARTED unit/program exam attempt
- * (for verified students) or a linked comprehensive exam attempt inside its
- * official frozen window (even before email verification). Throws on DB error
+ * or a linked comprehensive exam attempt inside its official frozen window.
+ * The authenticated account's official attempts determine the lock regardless
+ * of email verification or a later role change. Throws on DB error
  * so callers fail closed.
  */
 export async function hasActiveCampusExamLock(user: CampusExamLockUser | null | undefined): Promise<boolean> {
   if (!user) return false
-  const verified =
-    typeof user.email === 'string' && typeof user.role === 'string'
-      ? isVerifiedStudent({
-          id: user.id,
-          email: user.email,
-          role: user.role,
-          emailVerifiedAt: user.emailVerifiedAt,
-        })
-      : false
+  // The official exam routes already identify the current account and its
+  // enrollment. A withheld/revoked email verification must not bypass a
+  // live attempt's assistance lock; no other account's attempt is queried.
   const [unitAttempt, programAttempts, comprehensiveAttempts] = await Promise.all([
-    verified
-      ? db.examAttempt.findFirst({
-          where: { userId: user.id, status: 'STARTED' },
-          orderBy: { createdAt: 'desc' },
-          select: { createdAt: true },
-        })
-      : null,
-    verified
-      ? db.programExamAttempt.findMany({
-          where: { userId: user.id, status: 'STARTED' },
-          select: { startedAt: true, createdAt: true, exam: { select: { durationMin: true } } },
-        })
-      : [],
+    db.examAttempt.findFirst({
+      where: { userId: user.id, status: 'STARTED' },
+      orderBy: { createdAt: 'desc' },
+      select: { createdAt: true },
+    }),
+    db.programExamAttempt.findMany({
+      where: { userId: user.id, status: 'STARTED' },
+      select: { startedAt: true, createdAt: true, exam: { select: { durationMin: true } } },
+    }),
     db.comprehensiveExamAttempt.findMany({
       where: { status: 'STARTED', candidate: { userId: user.id } },
       select: { startedAt: true, questionSnapshot: true, exam: { select: { durationMin: true } } },
@@ -326,7 +316,7 @@ export async function hasActiveCampusExamLock(user: CampusExamLockUser | null | 
 /**
  * Official read-only library search/explain fact reader.
  * Enforces:
- * 1) Active exam lock (`exam_locked`) for verified students with a timed STARTED
+ * 1) Active exam lock (`exam_locked`) for any signed-in account with a timed STARTED
  *    unit/program attempt, and for any signed-in account whose linked
  *    comprehensive candidate has a STARTED attempt inside its official window.
  * 2) Exact same publication & permission flags as `/api/campus/library`.
