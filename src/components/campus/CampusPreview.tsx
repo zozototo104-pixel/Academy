@@ -3,7 +3,7 @@ import "./campus-windows.css";
 import { CampusSchedule } from "./CampusSchedule";
 import { studentSchedule } from "../../lib/campus-schedule";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   CAMPUS_ROOMS, floorOf, halls, stops, liftLandings, directorDoorArrival, type Stop,
   directory,
@@ -28,7 +28,7 @@ import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
 import { CampusAmbience } from "./CampusAmbience";
 import { CampusLibrary, type Shelf } from "./CampusLibrary";
 import { InRoomAction, CampusService, ServiceFallback, type Service } from "./CampusService";
-import { alternateHall, campusDoor, paymentReview } from '../../lib/campus-door';
+import { alternateHall, campusDoor, campusProgramLabel, guidedHallProgram, paymentReview } from '../../lib/campus-door';
 import { CampusDesk, useVisitData } from "./CampusDesk";
 import { deskFor, visits } from "./campus-services";
 import { CAMPUS_VISITOR_MODEL } from "./campus-avatars";
@@ -43,7 +43,33 @@ import { createContextRecovery } from "./campus-context-recovery";
 
 type Status = "loading" | "ready" | "simple" | "error";
 
-export default function CampusPreview({ exitHref = "/", directorEnabled=false }: { directorEnabled?:boolean; exitHref?: "/" | "/admin" | "/dashboard" } = {}) {
+type VisitProps = { directorEnabled?:boolean; exitHref?: "/" | "/admin" | "/dashboard" };
+
+export default function CampusPreview(props: VisitProps = {}) {
+  const surface = useRef<HTMLDivElement>(null);
+  const resetDeskLink = useCallback(() => {
+    if (campusDeskFromHash(window.location.hash)) {
+      window.history.replaceState(window.history.state, "", "#directory");
+    }
+  }, []);
+  const visit = useVisitData(surface, resetDeskLink);
+  const { checkingService, dialogueGeneration, data } = visit;
+  useLayoutEffect(() => {
+    if (!checkingService && !document.hidden && surface.current) {
+      surface.current.inert = false;
+      surface.current.style.display = "";
+    }
+  }, [surface, checkingService, dialogueGeneration, data]);
+  // The entire scene, frames, queued actions and child-local drafts share one owner.
+  return <>
+    {checkingService && <p role="status" dir="rtl">جارٍ التحقق من الحساب…</p>}
+    <div ref={surface} inert={checkingService} style={{ display: checkingService ? "none" : undefined }}>
+      <CampusVisit key={dialogueGeneration} {...props} visit={visit} />
+    </div>
+  </>;
+}
+
+function CampusVisit({ exitHref = "/", directorEnabled=false, visit: account }: VisitProps & {visit: ReturnType<typeof useVisitData>}) {
   const [library, setLibrary] = useState<Shelf | null>(null);
   const studyStop = halls.find(h=>h.id==="study-hall")!;
   const directorStop = stops.find(s=>s.id==="director-office")!;
@@ -108,7 +134,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
   const consumeShortcut = useCallback(() => setShortcutQuestion(null), []);
   const [up, setUp] = useState(false);
   const [stairs, setStairs] = useState(false);
-  const [destination, setDestination] = useState<Stop | null>(null);
+  const [destination, setDestination] = useState<(Stop & { guidedProgram?: string }) | null>(null);
   const [programId, selectProgram] = useState("");
   const [todayNotice, setTodayNotice] = useState("");
   const [todayManual, setTodayManual] = useState<{accountId:string; task:CampusTodayTask; destination:string} | null>(null);
@@ -133,15 +159,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     apiRef.current?.setPaused(true);
     panel.showModal();
   },[cancelTodayWalk]);
-  const clearTransfer = useCallback(() => {
-    transfer.current = null;
-    enterSession("");
-    chooseInterest(""); remember(""); selectProgram("");
-    setForwarded("");
-    setShortcutQuestion(null);
-    cancelTodayWalk();
-  }, [cancelTodayWalk]);
-  const { data, retry, retryAfterService, checkingService, dialogueGeneration } = useVisitData(clearTransfer);
+  const { data, retry, retryAfterService, checkingService, dialogueGeneration } = account;
   const directorEntry = directorEnabled && data?.role==="SUPERVISOR" && data.supervisorDirectorAccess
     ? ["administration","reception"].includes(talkingTo?.id??"") && "مراجعة رفض مقترح أكاديمي أو متابعة قرار"
     : directorEnabled && data?.role==="STUDENT" && ["administration","reception","exams-appeals","finance-scholarships"].includes(talkingTo?.id??"") && "مراجعة رفض موثّق أو متابعة قرار";
@@ -511,7 +529,8 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
   const [doorProgram, pickDoorProgram] = useState("");
   const hidden = halls.filter(h=>!data || (data.programs.length ? data.programs : [undefined])
     .every(p=>campusDoor(h.id,data,p).access==="hidden")).map(h=>h.id);
-  const chosen = data?.programs.find(p=>p.id===doorProgram) ?? (data?.programs.length===1 ? data.programs[0] : undefined);
+  const chosen = doorProgram ? data?.programs.find(p=>p.id===doorProgram)
+    : data?.programs.length===1 ? data.programs[0] : undefined;
   const door = activity && data && (chosen || !data.programs.length) ? campusDoor(activity,data,chosen) : null;
   const alternate = activity && data && chosen && door?.access==="door" ? alternateHall(activity,data,chosen) : undefined;
   const receptionData = data && program ? {...data, programs:[program], cards:data.cards.filter(c=>!c.programId||c.programId===program.id||c.label==="فتح طلب الالتحاق")} : data;
@@ -683,7 +702,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     };
     frame = requestAnimationFrame(step);
   }, [cancelTodayWalk, cancelDirectorWalk, status]);
-  const openStop = (stop:Stop,walk=false,explore=false) => {
+  const openStop = (stop:Stop,walk=false,explore=false,selectedId?:string) => {
     if(hidden.includes(stop.id)) return;
     pickDoorProgram("");
     if ("room" in stop) return move(stop.id,walk,undefined,true);
@@ -692,13 +711,28 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
     if (walk && status==="ready") {
       apiRef.current?.setPaused(false);
       apiRef.current?.guide(stop.id);
-      setDestination(stop);
+      setDestination({...stop, guidedProgram:selectedId});
       canvasRef.current?.focus({preventScroll:true});
       return;
     }
     setDestination(null);
     apiRef.current?.guide(null);
     apiRef.current?.setPaused(true);
+    if (!selectedId && destination?.id===stop.id && destination.guidedProgram) {
+      account.verifyArrival(fresh => {
+        const target = guidedHallProgram(fresh, destination, stop.id);
+        if (!target) {
+          setTodayNotice("تغيّرت إتاحة القاعة لهذا البرنامج. اختر وجهتك من جديد.");
+          apiRef.current?.setPaused(false);
+          return;
+        }
+        pickDoorProgram(target.id);
+        selectProgram(target.id);
+        apiRef.current?.wing(stop.id);
+        setActivity(stop.id);
+      });
+      return;
+    }
     if (stop.id === "director-office") {
       if (status === "ready") {
         walkToDirectorOffice(stop);
@@ -1008,7 +1042,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
               <InRoomAction className="block rounded-xl bg-teal-800 p-3 text-center text-white" href={door.href} label={door.label}/>}</> :
               !data ? <button onClick={retry}>تحديث بيانات الحساب</button> :
               <><p>اختر البرنامج لدخول القاعة</p>{data.programs.filter(p=>campusDoor(activity,data,p).access!=="hidden").map(p=>
-                <button key={p.id} className="block w-full rounded-xl bg-teal-800 p-3 text-white" onClick={()=>{pickDoorProgram(p.id);selectProgram(p.id)}}>{p.title}</button>)}</>}
+                <button key={p.id} className="block w-full rounded-xl bg-teal-800 p-3 text-white" onClick={()=>{pickDoorProgram(p.id);selectProgram(p.id)}}>{campusProgramLabel(p)}</button>)}</>}
           </div>
         </section> : activity==="study-hall" ? <StudyRoom today={localTasks(activity,chosen?.id)} close={()=>{leaveHall();retry()}} programId={chosen?.study ? chosen.id : undefined} onActivitySaved={()=>{refreshToday();retryAfterService();}}/> : activity && <Hall today={localTasks(activity,chosen?.id)} office={live} initialSession={initialSession} tickets={hub?.tickets} news={hub?.news?.[activity]} id={activity} close={leaveHall} data={hallData} openService={setService} library={shelf=>{leaveHall();openLibrary(shelf);}} choose={(id,selected)=>{leaveHall();if(selected)selectProgram(selected);move(id,false);}} interest={chooseInterest} onActivitySaved={()=>{refreshToday();retryAfterService();}} />}
       {library && <CampusLibrary start={library} close={() => {
@@ -1452,7 +1486,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
           </div>}
           {data && data.programs.length > 1 && <select aria-label="اختر البرنامج" className="mb-2 w-full rounded-xl bg-[#24365c] p-2" value={program?.id ?? ""} onChange={e => selectProgram(e.target.value)}>
             <option value="">اختر برنامجك</option>
-            {data.programs.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+            {data.programs.map(p => <option key={p.id} value={p.id}>{campusProgramLabel(p)}</option>)}
           </select>}
           {talkingTo.id==="reception" && data && data.programs.length>1 && !program && <p role="status">اختر البرنامج أعلاه لأعرض مهامك وخطوتك التالية فيه.</p>}
           {directorEntry &&
@@ -1470,7 +1504,7 @@ export default function CampusPreview({ exitHref = "/", directorEnabled=false }:
             <CampusAcademic key={program.id} programId={program.id} />}
           {data && !data.admin && data.role!=="UNVERIFIED" && <Review key={talkingTo.id} desk={talkingTo.id} tickets={hub?.tickets}/>}
           </div>} shortcuts={dialogueShortcuts} openHall={(room,walk)=>{
-            openStop(room,walk);
+            openStop(room,walk,false,program?.id);
             if (!walk && program && !hidden.includes(room.id)) pickDoorProgram(program.id);
           }} profile={profile} key={JSON.stringify([dialogueGeneration, talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary}
             interest={interestCard?.title} remember={remember} prior={prior} onInterest={chooseInterest} initialQuestion={topic?.question ?? forwarded} shortcutQuestion={shortcutQuestion} onShortcutConsumed={consumeShortcut} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}

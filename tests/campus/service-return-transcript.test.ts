@@ -11,7 +11,7 @@ const hookSource = new Bun.Transpiler({ loader: 'ts' }).transformSync(
 )
 const sampleContext = { role:'STUDENT', name:'طالب تجريبي', cards:[], programs:[] }
 
-function fixture(nextAccounts: Array<string|null>, options: { delay?:boolean; unavailable?:boolean; suspended?:boolean } = {}) {
+function fixture(nextAccounts: Array<string|null>, options: { delay?:boolean; unavailable?:boolean; suspended?:boolean; middleOwner?:string; failedProbe?:number } = {}) {
   const states: any[] = []
   const refs: Array<{current: unknown}> = []
   const listeners = new Map<string,() => void>()
@@ -21,6 +21,7 @@ function fixture(nextAccounts: Array<string|null>, options: { delay?:boolean; un
   let cleanup: (() => void) | undefined
   let cursor = 0
   let contexts = 0
+  let probes = 0
   const browser = {
     hidden:false,
     addEventListener(name:string, listener:() => void) { listeners.set(name, listener) },
@@ -28,6 +29,7 @@ function fixture(nextAccounts: Array<string|null>, options: { delay?:boolean; un
   }
   const read = async (url:string) => {
     if (url === '/api/auth/me') {
+      if (++probes === options.failedProbe) return new Response(null,{status:503})
       const id = nextAccounts.shift()
       return Response.json({ user:id ? { id, role:'STUDENT' } : null })
     }
@@ -35,7 +37,9 @@ function fixture(nextAccounts: Array<string|null>, options: { delay?:boolean; un
     const returnRead = ++contexts === 2
     if (returnRead && options.delay) await new Promise<void>(resolve => { release = resolve })
     if (returnRead && options.unavailable) return new Response(null,{status:503})
-    return Response.json(returnRead && options.suspended ? {...sampleContext,role:'DISABLED'} : sampleContext)
+    const owner = returnRead && options.middleOwner ? options.middleOwner : 'a'
+    return Response.json(returnRead && options.suspended ? {...sampleContext,role:'DISABLED'} : sampleContext,
+      {headers:{'X-Campus-Viewer':JSON.stringify([owner,'STUDENT'])}})
   }
   const useState = (initial:unknown) => {
     const index=cursor++
@@ -48,7 +52,7 @@ function fixture(nextAccounts: Array<string|null>, options: { delay?:boolean; un
     hookSource + '\nreturn useVisitData;')
   const hook = build(useState,useRef,useEffect,(cb:() => Promise<boolean>) => reads.push(cb()),browser,browser,read,{onLine:true})
   const onClear=()=>{}
-  const render = () => { cursor=0; return hook(onClear) }
+  const render = () => { cursor=0; return hook({current:null},onClear) }
   const run = () => { cleanup?.(); cleanup=effect() }
   return {render,run,reads,release:()=>{ assert.ok(release); release() }, readyToRelease:()=>!!release,
     hide:()=>{browser.hidden=true;listeners.get('visibilitychange')?.()} }
@@ -69,14 +73,17 @@ test('returning to the same authenticated account keeps the mounted conversation
   assert.equal(after.checkingService,false)
   assert.equal(after.dialogueGeneration,before.dialogueGeneration)
   assert.deepEqual(after.data,sampleContext)
-  assert.ok(desk.includes('if (checkingService) return <p role="status"'))
+  assert.ok(preview.includes('inert={checkingService}'))
   assert.ok(preview.includes('if(talkingTo) retryAfterService(); else retry()'))
   assert.ok(preview.includes('dialogueGeneration, talkingTo.id, program?.id, program?.supervisor, topicId'))
 })
 
 test('returning discards the old conversation on account change, invalid session or unreadable context',async()=>{
   for (const [name,ids,options] of [
-    ['other account',['a','a','b','b'],{}],
+    ['other account',['a','a','b','b'],{middleOwner:'b'}],
+    ['ABA swap',['a','a','a','a'],{middleOwner:'b'}],
+    ['pre-check failed',['a','a','a','a'],{failedProbe:3}],
+    ['post-check failed',['a','a','a','a'],{failedProbe:4}],
     ['signed out',['a','a',null,null],{}],
     ['changed during the read',['a','a','a','b'],{}],
     ['suspended',['a','a','a','a'],{suspended:true}],
@@ -93,5 +100,32 @@ test('returning discards the old conversation on account change, invalid session
     assert.ok(after.dialogueGeneration>before.dialogueGeneration,name)
     if (name==='other account') assert.deepEqual(after.data,sampleContext)
     else assert.equal(after.data,null,name)
+  }
+})
+
+test('old scope is removed as soon as the first probe detects a change',async()=>{
+  const qa=fixture(['a','a','b','b'],{delay:true,middleOwner:'b'})
+  qa.render(); qa.run(); await qa.reads[0]
+  const before=qa.render()
+  before.retryAfterService(); qa.render(); qa.run()
+  for(let i=0;i<30 && !qa.readyToRelease();i++) await Promise.resolve()
+  assert.ok(qa.readyToRelease())
+  assert.equal(qa.render().data,undefined)
+  assert.ok(qa.render().dialogueGeneration>before.dialogueGeneration)
+  qa.release(); await qa.reads[1]
+  assert.deepEqual(qa.render().data,sampleContext)
+})
+
+test('walk only completes once for the original verified viewer',async()=>{
+  for(const changed of [false,true]){
+    const next=changed?'b':'a'
+    const qa=fixture(['a','a',next,next],{middleOwner:next})
+    qa.render(); qa.run(); await qa.reads[0]
+    let opened=0
+    qa.render().verifyArrival(()=>{opened++})
+    qa.render(); qa.run(); await qa.reads[1]
+    assert.equal(opened,changed?0:1)
+    qa.render().retry(); qa.render(); qa.run(); await qa.reads[2]
+    assert.equal(opened,changed?0:1)
   }
 })

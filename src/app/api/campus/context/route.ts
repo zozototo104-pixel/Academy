@@ -11,7 +11,11 @@ export async function GET(request: NextRequest) {
   const limited = await campusRateLimitResponse(request, 'context', headers)
   if (limited) return limited
   try {
-    return NextResponse.json(await readCampusContext(), { headers })
+    // Bind even A → B → A reads to the session used by the context query.
+    const resultHeaders = new Headers(headers)
+    const context = await readCampusContext(undefined, false, false, "", false, undefined, undefined, undefined,
+      (id, role) => resultHeaders.set("X-Campus-Viewer", JSON.stringify([id, role])))
+    return NextResponse.json(context, { headers: resultHeaders })
   } catch {
     return NextResponse.json({ error: 'تعذّر تحديث خدمات المقر. يمكنك متابعة الجولة والمحاولة مجددًا.' }, { status: 503, headers })
   }

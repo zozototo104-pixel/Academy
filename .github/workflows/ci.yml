@@ -98,6 +98,43 @@ jobs:
       - name: Check TypeScript
         run: bun run typecheck
 
+  campus-isolation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: campus_isolation
+          POSTGRES_USER: campus
+          POSTGRES_PASSWORD: local_ci_only
+        ports: ['55481:5432']
+        options: --health-cmd "pg_isready -U campus -d campus_isolation" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://campus:local_ci_only@127.0.0.1:55481/campus_isolation
+      DIRECT_URL: postgresql://campus:local_ci_only@127.0.0.1:55481/campus_isolation
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3192
+      NEXT_TELEMETRY_DISABLED: "1"
+      LECTURES_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate && bunx prisma db push --skip-generate
+      - run: bun test --isolate tests/campus/account-doors.test.ts tests/campus/service-return-transcript.test.ts tests/campus/context.test.ts
+      - run: bunx playwright install --with-deps chromium webkit
+      - name: Verify campus account isolation with real sessions and assignments
+        run: |
+          set -euo pipefail
+          export AUTH_SECRET="$(openssl rand -hex 32)"
+          node_modules/.bin/next dev --webpack -H 127.0.0.1 -p 3192 > "$RUNNER_TEMP/campus-next.log" 2>&1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --fail --retry 10 --retry-connrefused --retry-delay 2 "$NEXT_PUBLIC_APP_URL/campus" -o /dev/null
+          bunx playwright test --config=playwright.campus-isolation.config.ts
+
   audit-postgres:
     name: Audit regressions — isolated PostgreSQL
     runs-on: ubuntu-latest

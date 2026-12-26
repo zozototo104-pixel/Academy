@@ -29,94 +29,122 @@ type Card = VisitData["cards"][number];
 async function campusViewer(signal: AbortSignal) {
   try {
     const response = await fetch("/api/auth/me", { cache: "no-store", signal });
-    if (!response.ok) return null;
+    if (!response.ok) return undefined;
     const { user } = await response.json();
+    if (user === null) return null;
     return typeof user?.id === "string" && user.id && typeof user.role === "string"
-      ? JSON.stringify([user.id, user.role]) : null;
+      ? JSON.stringify([user.id, user.role]) : undefined;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
-export function useVisitData(onClear?: () => void) {
+export function useVisitData(surface: React.RefObject<HTMLDivElement | null>, onRevoke: () => void) {
   const [data, setData] = useState<VisitData | null>();
   const [version, update] = useState(0);
   const [checkingService, setCheckingService] = useState(false);
   const [dialogueGeneration, invalidateDialogue] = useState(0);
-  const viewer = useRef<string | null>(null);
-  const preserveNextRead = useRef(false);
+  const viewer = useRef<string | null | undefined>(undefined);
+  const onVerified = useRef<((fresh: VisitData) => void) | null>(null);
+  const pending = useRef<AbortController | null>(null);
+
   useEffect(() => {
-    let controller: AbortController | undefined;
-    const revoked = () => {
-      viewer.current = null;
-      setCheckingService(false);
+    const revoke = () => {
+      onVerified.current = null;
+      onRevoke();
+      viewer.current = undefined;
       invalidateDialogue(n => n + 1);
-      onClear?.();
       setData(undefined);
     };
-    const clear = () => { controller?.abort(); revoked(); };
-    const refresh = (preserve = false) => {
-      const priorViewer = preserve && !document.hidden ? viewer.current : null;
-      if (!priorViewer) clear();
-      else controller?.abort();
-      if (document.hidden) return;
+    // Hide synchronously, before a background snapshot or a deferred React commit.
+    const cover = () => {
+      pending.current?.abort();
+      if (surface.current) {
+        surface.current.inert = true;
+        surface.current.style.display = "none";
+      }
+      setCheckingService(true);
+    };
+    const refresh = () => {
+      if (document.hidden) { cover(); return; }
+      pending.current?.abort();
       const request = new AbortController();
-      controller = request;
-
+      pending.current = request;
+      const { signal } = request;
+      const fail = () => {
+        revoke();
+        setData(null);
+        setCheckingService(false);
+      };
       retryReadOnReconnect(async () => {
-        const before = await campusViewer(request.signal);
-        if (request.signal.aborted) return true;
+        const before = await campusViewer(signal);
+        if (signal.aborted) return true;
+        if (before === undefined) {
+          fail();
+          return navigator.onLine !== false;
+        }
+        const prior = viewer.current;
+        if (prior !== undefined && (prior !== before || before === null)) revoke();
         try {
-          const response = await fetch("/api/campus/context", { cache: "no-store", signal: request.signal });
-          if (request.signal.aborted) return true;
+          const response = await fetch("/api/campus/context", { cache: "no-store", signal });
+          if (signal.aborted) return true;
           if (!response.ok) {
-            if (priorViewer) revoked();
-            setData(null);
+            fail();
             return ![408, 502, 503, 504].includes(response.status);
           }
-          const next = await response.json();
-          if (request.signal.aborted) return true;
-          const after = before ? await campusViewer(request.signal) : null;
-          if (request.signal.aborted) return true;
-          const valid = Array.isArray(next?.cards) && Array.isArray(next?.programs);
-          const viewerChangedDuringRead = !!before && before !== after;
-          const sameViewer = valid && before && !viewerChangedDuringRead && next.role !== "DISABLED" && next.role !== "GUEST" ? before : null;
-          if (priorViewer && priorViewer !== sameViewer) revoked();
-          viewer.current = sameViewer;
-          setData(valid && !viewerChangedDuringRead && (!priorViewer || sameViewer) ? next : null);
+          const next: VisitData = await response.json();
+          if (signal.aborted) return true;
+          const after = await campusViewer(signal);
+          if (signal.aborted) return true;
+          const restricted = next?.role === "DISABLED" || next?.role === "GUEST";
+          const owner = response.headers.get("X-Campus-Viewer");
+          if (before !== after || !Array.isArray(next?.cards) || !Array.isArray(next?.programs)
+              || (!before && !restricted) || (before && restricted)
+              || (!restricted && owner !== before)) {
+            fail();
+            return true;
+          }
+          if (prior && (restricted || next.role === "UNVERIFIED")) revoke();
+          const proceed = prior && prior === before ? onVerified.current : null;
+          onVerified.current = null;
+          viewer.current = before;
+          setData(next);
+          proceed?.(next);
           setCheckingService(false);
           return true;
         } catch {
-          if (request.signal.aborted) return true;
-          if (priorViewer) revoked();
-          setData(null);
+          if (signal.aborted) return true;
+          fail();
           return navigator.onLine !== false;
         }
-      }, request.signal);
+      }, signal);
     };
-    const restore = (event: PageTransitionEvent) => { if (event.persisted) refresh(); };
-    const visibility = () => refresh();
-    const preserve = preserveNextRead.current;
-    preserveNextRead.current = false;
-    void refresh(preserve);
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) { cover(); refresh(); }
+    };
+    const visibility = () => { cover(); if (!document.hidden) refresh(); };
+    const pageHide = () => { cover(); revoke(); };
+    refresh();
     document.addEventListener("visibilitychange", visibility);
-    window.addEventListener("pagehide", clear);
+    window.addEventListener("pagehide", pageHide);
     window.addEventListener("pageshow", restore);
     return () => {
-      controller?.abort();
+      pending.current?.abort();
       document.removeEventListener("visibilitychange", visibility);
-      window.removeEventListener("pagehide", clear);
+      window.removeEventListener("pagehide", pageHide);
       window.removeEventListener("pageshow", restore);
     };
-  }, [version, onClear]);
-  return { data, checkingService, dialogueGeneration,
-    retry: () => { preserveNextRead.current = false; update(n => n + 1); },
-    retryAfterService: () => {
-      preserveNextRead.current = true;
-      setCheckingService(true);
-      update(n => n + 1);
-    },
+  }, [version, surface, onRevoke]);
+  const retry = () => {
+    pending.current?.abort();
+    setCheckingService(true);
+    update(n => n + 1);
   };
+  const verifyArrival = (enter: (fresh: VisitData) => void) => {
+    onVerified.current = enter;
+    retry();
+  };
+  return { data, checkingService, dialogueGeneration, retry, retryAfterService: retry, verifyArrival };
 }
 
 export function lectureTiming(start?: string, end?: string, now = Date.now()) {
@@ -446,7 +474,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     (!data.programs.length || data.programs.some(p=>p.state!=="EXPIRED")) && (profile?.voice!==false || data.admin);
   const outgoing = "ms-auto w-fit max-w-[92%] whitespace-pre-line break-words rounded-2xl rounded-ee-sm bg-teal-800 px-3.5 py-2.5 text-sm leading-6 text-white [overflow-wrap:anywhere]";
   const incoming = "me-auto w-fit max-w-[94%] whitespace-pre-line break-words rounded-2xl rounded-es-sm border border-sky-200/15 bg-[#182941] px-3.5 py-2.5 text-sm leading-6 text-slate-100 [overflow-wrap:anywhere]";
-  if (checkingService) return <p role="status" className="p-3">جارٍ التحقق من الحساب قبل استعادة الحوار…</p>;
+  if (checkingService && data.role === "GUEST") return <p role="status">جارٍ التحقق من الحساب…</p>;
   return <div dir="rtl" className="flex min-h-0 flex-1 flex-col">
     <div ref={tabList} role="tablist" aria-label="الحوار وخيارات الموظف"
       className="flex shrink-0 gap-1 border-b border-white/10 bg-[#111e31] px-3 sm:px-4"

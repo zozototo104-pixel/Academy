@@ -462,3 +462,35 @@ test('office actions lead to the selected task and not a fresh admission or the 
   expect(ask('كيف أرفع نتيجتي للاعتماد؟')?.intent).toBe('raise-result')
   expect(ask('أين وصلت في دراستي؟','EXPIRED')?.actions?.[0].label).toContain('التجديد')
 })
+
+test('lecture door respects official legacy eligibility and separates look-alike enrolments',async()=>{
+  const {campusProgramLabel}=await import('../../src/lib/campus-door')
+  const {allowsLiveLectures}=await import('../../src/lib/lectures/live-mode')
+  const account=student('active')
+  const legacy={...account.programs[0],studyMode:undefined,lectures:true}
+  expect(allowsLiveLectures(legacy)).toBe(true)
+  expect(campusDoor('lecture-hall',account,legacy).access).toBe('enter')
+  for (const p of [{...legacy,lectures:false},{...legacy,studyMode:'AI_SELF_STUDY'},
+    {...legacy,state:'waiting' as const,applicantOnly:true},{...legacy,state:'GRADUATED' as const},
+    {...legacy,state:'EXPIRED' as const},{...legacy,studyMode:'unknown'}]) {
+    expect(campusDoor('lecture-hall',account,p).access).not.toBe('enter')
+  }
+  const labels=[{...legacy,studyMode:'AI_SELF_STUDY'}, {...legacy,state:'waiting' as const},
+    {...legacy,state:'GRADUATED' as const}].map(campusProgramLabel)
+  expect(new Set(labels).size).toBe(3)
+})
+
+test('walking keeps the exact registration only at its own still-authorized hall',async()=>{
+  const {guidedHallProgram}=await import('../../src/lib/campus-door')
+  const self={...program('active'),studyMode:'AI_SELF_STUDY',lectures:false}
+  const other={...program('active'),id:'other'}
+  const account={...student('active'),programs:[other,program('waiting'),program('GRADUATED'),self]
+    .map((p,i)=>i===1||i===2?{...p,id:String(i)}:p)}
+  const walk={id:'study-hall',guidedProgram:self.id}
+  expect(guidedHallProgram(account,walk,'study-hall')).toBe(self)
+  expect(guidedHallProgram(account,walk,'lecture-hall')).toBeUndefined()
+  expect(guidedHallProgram({...account,programs:[other]},walk,'study-hall')).toBeUndefined()
+  expect(guidedHallProgram({...account,programs:[other,{...self,study:false}]},walk,'study-hall')).toBeUndefined()
+  for(const guidedProgram of ['1','2'])
+    expect(guidedHallProgram(account,{...walk,guidedProgram},'study-hall')).toBeUndefined()
+})

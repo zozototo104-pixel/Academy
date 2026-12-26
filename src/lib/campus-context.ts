@@ -246,7 +246,7 @@ export async function readCampusExamFacts(programId: string,bound?:CampusBoundSc
   }
 }
 
-export async function readCampusContext(selectedProgramId?: string, includeExams = false, includeAssignments = false, question = "", includePlan = false, today?: {userId:string;at:Date}, onExamRead?: (read: CampusExamRead) => void, onReadBinding?: (binding:CampusReadBinding)=>void): Promise<CampusContext> {
+export async function readCampusContext(selectedProgramId?: string, includeExams = false, includeAssignments = false, question = "", includePlan = false, today?: {userId:string;at:Date}, onExamRead?: (read: CampusExamRead) => void, onReadBinding?: (binding:CampusReadBinding)=>void, onViewer?: (id:string, role:string)=>void): Promise<CampusContext> {
   const wantsInstallments = asksTuitionInstallment(question)
   // Status-aware read: suspended accounts get their restricted identity
   // (name + DISABLED role, public cards only), never a visitor disguise.
@@ -255,6 +255,7 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
   const [user, publicView] = await Promise.all([
     getSessionUserForStatus({ propagateLookupFailure: true }), readCampusPublicCards(),
   ])
+  if (user?.status === "ACTIVE") onViewer?.(user.id, user.role)
   if (today && (!user || user.id !== today.userId || user.status !== 'ACTIVE' || !isVerifiedStudent(user))) throw Error('CAMPUS_TODAY_AUTH_CHANGED')
   // Internal request binding reuses this very session and the exact records
   // already selected below. It never appears in the returned CampusContext.

@@ -74,7 +74,7 @@ export function campusDoor(id: string, account: CampusContext, p?: CampusProgram
   if (alumni) return deny('هاي للخريجين وانت لم ينتهِ برنامجك ' + name + ' بعد. ' +
     (progress?.detail ?? 'راجع حالة الإتمام في برنامجك.'), 'فتح البرنامج', dashboard)
   if (id === 'meetings' && !p.humanSupervisor) return deny('لا يظهر مشرف بشري معيّن لبرنامج ' + name, 'الإشراف', dashboard + '?tab=supervision')
-  if (id === 'lecture-hall' && (p.studyMode !== 'HUMAN_LECTURER' || !p.lectures))
+  if (id === 'lecture-hall' && (!p.lectures || (p.studyMode !== 'HUMAN_LECTURER' && !(p.studyMode == null && p.state === 'active'))))
     return deny(name + (p.studyMode === 'AI_SELF_STUDY' ? ' بنمط الدراسة الذاتية.' : ' لا تظهر محاضرات مفعّلة لهذا التسجيل.'), 'فتح البرنامج', dashboard)
   if (id === 'study-hall' && !p.study) return deny(p.note ?? 'لا يوجد نشاط دراسة متاح في ' + name, 'فتح البرنامج', dashboard)
   return allow
@@ -89,4 +89,18 @@ export function alternateHall(id:string, account:CampusContext, program:CampusPr
   if(['lecture-hall','alumni','graduation'].includes(id) && program.study &&
     campusDoor('study-hall',account,program).access==='enter')
     return {id:'study-hall',label:'افتح خطة المذاكرة · '+program.title}
+}
+
+export function campusProgramLabel(p: CampusProgram) {
+  const status = p.state === 'active'
+    ? p.studyMode === 'AI_SELF_STUDY' ? 'نشط · دراسة ذاتية' : p.studyMode === 'HUMAN_LECTURER' ? 'نشط · محاضر بشري' : 'نشط'
+    : p.state && { waiting: 'بانتظار الدفعة البشرية', GRADUATED: 'خريج', EXPIRED: 'منتهي',
+        unpaid: 'بانتظار السداد', pending: 'قيد المراجعة', rejected: 'غير مقبول' }[p.state]
+  return status ? p.title + ' · ' + status : p.title
+}
+
+export function guidedHallProgram(account: CampusContext, destination: {id:string; guidedProgram?:string}, hall:string) {
+  if (destination.id !== hall || !destination.guidedProgram) return
+  const selected = account.programs.find(p => p.id === destination.guidedProgram)
+  if (selected && campusDoor(hall, account, selected).access === 'enter') return selected
 }
