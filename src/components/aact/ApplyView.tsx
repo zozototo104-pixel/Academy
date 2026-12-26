@@ -622,6 +622,7 @@ export function ApplyView() {
           ...Object.fromEntries(Object.entries(files).map(([type, file]) => [current.id + ':' + type, file])),
         }))
         if (!current.isStudyProgram) { setTracked(current); setTrackRef(current.reference); setActiveTab('track') }
+        else setMyAdmission(current)
       }
       setUnverifiedUpload(null)
       setUploadRecoveryError(null)
@@ -831,6 +832,7 @@ export function ApplyView() {
           ...Object.fromEntries(Object.entries(files).map(([type, file]) => [current.id + ':' + type, file])),
         }))
         if (!current.isStudyProgram) { setTracked(current); setTrackRef(current.reference); setActiveTab('track') }
+        else setMyAdmission(current)
         toast({ title: 'لديك طلب غير مكتمل', description: 'استكمل المستندات الناقصة على الطلب نفسه.' })
         return
       }
@@ -878,6 +880,7 @@ export function ApplyView() {
         }))
         setUploadRecoveryError({ appId: current.id, text: `لم يكتمل تقديم الطلب: ${err?.message || 'تعذر الاتصال'}. استكمل المرفقات على الطلب نفسه.` })
         if (!current.isStudyProgram) { setTracked(current); setTrackRef(current.reference); setActiveTab('track') }
+        else setMyAdmission(current)
       } else if (startedApplication && current && !['UPLOADING_DOCUMENTS', 'STAGED', 'DOCUMENTS_NEED_REPLACEMENT'].includes(current.status)) {
         toast({ title: 'حدّثت حالة الطلب', description: 'تمت قراءة حالته الرسمية؛ لا حاجة لإعادة رفع المستندات.' })
         return

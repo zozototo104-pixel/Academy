@@ -687,6 +687,80 @@ createRoot(document.getElementById('root')!).render(<ApplyView />)`)
   }
 })
 
+test('isolated flexible learning workspaces surface an existing study upload outside the ten recent requests',async({page})=>{
+  const dir=mkdtempSync(join(process.cwd(),'.old-study-upload-'))
+  const origin='http://127.0.0.1:8138'
+  const requiredDocs=[{type:'ID',label:'الهوية المطلوبة'},{type:'CV',label:'السيرة المطلوبة'}]
+  const program={id:'qa-old-program',slug:'qa-old-program',titleAr:'برنامج اصطناعي قديم',category:'MASTERS',specialty:'استكمال طلب قديم',price:400,registrationStatus:'OPEN',admissionRules:{requiredDocuments:['ID','CV']}}
+  let stagePosts=0,finalizePosts=0,completed=false
+  const saved=new Set(['ID']),uploads:string[]=[]
+  const app=()=>({id:'qa-old-admission',reference:'QA-OLD-UPLOAD',programId:program.id,program:program.titleAr,fullName:'طالب اختبار تجريبي',isStudyProgram:true,status:completed?'AWAITING_FEE':'UPLOADING_DOCUMENTS',requiredDocs,missingDocs:requiredDocs.filter(d=>!saved.has(d.type)),canResumeDocumentUpload:!completed,pendingUploadDocs:completed?null:requiredDocs.filter(d=>!saved.has(d.type)),payments:completed?[{invoiceNo:'QA-OLD-INVOICE',purpose:'APPLICATION_FEE',status:'UNPAID',amount:30,description:'رسوم الاختبار'}]:[]})
+  const recent=Array.from({length:10},(_,i)=>({id:'recent-'+i,reference:'QA-R-'+i,programId:'other-'+i,program:'خدمة سابقة',isStudyProgram:false,status:'REJECTED',payments:[]}))
+  const fixtureFile={name:'synthetic.txt',mimeType:'text/plain',buffer:Buffer.from('Only synthetic data')}
+  try{
+    const entry=join(dir,'fixture.tsx'),out=join(dir,'fixture.js')
+    writeFileSync(entry,`import {createRoot} from 'react-dom/client'
+import {ApplyView} from '@/components/aact/ApplyView'
+import {useAppStore} from '@/lib/store'
+useAppStore.setState({user:{id:'qa',role:'STUDENT',name:'طالب اختبار تجريبي',email:'qa@example.test',country:'الأردن'},view:'apply',applyTab:'apply',applyProgramId:'qa-old-program',applyProgramTitle:'برنامج اصطناعي قديم'})
+createRoot(document.getElementById('root')!).render(<ApplyView />)`)
+    execFileSync('bun',['build',entry,'--target=browser','--format=esm','--define','process.env.NODE_ENV="production"','--outfile='+out])
+    const script=readFileSync(out,'utf8')
+    await page.route('**/*',async route=>{
+      const url=new URL(route.request().url())
+      if(url.origin!==origin)return route.abort()
+      if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>'})
+      if(url.pathname==='/app.js')return route.fulfill({contentType:'text/javascript',body:script})
+      if(url.pathname==='/api/programs')return route.fulfill({json:{programs:[program]}})
+      if(url.pathname==='/api/settings')return route.fulfill({json:{values:{FEE_APPLICATION:'30'}}})
+      if(url.pathname==='/api/payments/scholarship-availability')return route.fulfill({json:{enabled:false,campaigns:[]}})
+      if(url.pathname==='/api/admissions'&&route.request().method()==='GET'){
+        if(url.searchParams.get('ref')==='QA-OLD-UPLOAD')return route.fulfill({json:{verified:true,application:app()}})
+        return route.fulfill({json:{applications:recent}})
+      }
+      if(url.pathname==='/api/admissions'&&route.request().method()==='POST'){
+        stagePosts++
+        return route.fulfill({json:{reference:'QA-OLD-UPLOAD',applicationId:'qa-old-admission',uploadToken:'qa-token',staged:true,existingOpen:true}})
+      }
+      if(url.pathname==='/api/admissions/files'){
+        const body=route.request().postData()||''
+        expect(body).toMatch(/name="applicationId"\r\n\r\nqa-old-admission\r\n/)
+        const type=body.match(/name="docType"\r\n\r\n([^\r\n]+)/)?.[1]||''
+        uploads.push(type);saved.add(type)
+        return route.fulfill({json:{ok:true}})
+      }
+      if(url.pathname==='/api/admissions/finalize'){
+        finalizePosts++;expect(route.request().postDataJSON()).toMatchObject({applicationId:'qa-old-admission',reference:'QA-OLD-UPLOAD',resume:true})
+        expect([...saved].sort()).toEqual(['CV','ID']);completed=true
+        return route.fulfill({json:{reference:'QA-OLD-UPLOAD',message:'تم الاستلام'}})
+      }
+      return route.abort()
+    })
+    await page.setViewportSize({width:390,height:844})
+    await page.goto(origin)
+    await expect(page.getByRole('combobox').nth(3)).toHaveText(/استكمال طلب قديم/)
+    await page.locator('#ad-name').fill('طالب اختبار تجريبي')
+    await page.locator('#ad-email').fill('qa@example.test')
+    await page.locator('#ad-nid').fill('QA123456')
+    await page.locator('#ad-phone').fill('+15550101010')
+    const inputs=page.locator('input[type=file]')
+    await expect(inputs).toHaveCount(2)
+    await inputs.nth(0).setInputFiles(fixtureFile);await inputs.nth(1).setInputFiles(fixtureFile)
+    await page.getByRole('checkbox').check()
+    await page.getByRole('button',{name:'تقديم طلب الالتحاق وإصدار فاتورة رسوم التقديم'}).click()
+    const recovery=page.getByRole('region',{name:'استكمال مستندات الطلب'})
+    await expect(recovery).toBeVisible()
+    await expect(recovery.getByLabel('الهوية المطلوبة')).toHaveCount(0)
+    await expect(recovery.getByLabel('السيرة المطلوبة')).toBeVisible()
+    expect(stagePosts).toBe(1)
+    await recovery.getByRole('button',{name:'إكمال تقديم الطلب'}).click()
+    await expect(page.getByText('QA-OLD-INVOICE',{exact:true}).first()).toBeVisible()
+    expect(uploads).toEqual(['CV'])
+    expect(finalizePosts).toBe(1)
+    expect(stagePosts).toBe(1)
+  }finally{rmSync(dir,{recursive:true,force:true})}
+})
+
 test('isolated flexible learning workspaces resume a verified service replacement from tracking without reuploading saved documents', async ({ page }) => {
   const dir = mkdtempSync(join(process.cwd(), '.service-upload-recovery-'))
   const origin = 'http://127.0.0.1:8140'
