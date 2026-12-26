@@ -101,21 +101,41 @@ test('a second tab changes account before mark all',async({page,context})=>{
   await expect(page.getByText(titles[1],{exact:true})).toHaveCount(0)
 })
 for(const saved of [false,true])test('lost mark-all response, committed='+saved,async({page})=>{
-  let calls=0
+  let calls=0,seenCalls=0
   await page.route('**'+api,async route=>{
     if(route.request().method()!=='PATCH')return route.fallback()
+    const body=route.request().postDataJSON()
+    // Opening the bell also schedules a separate "seen these IDs" action.
+    // In slower WebKit runs it can precede the explicit mark-all click.
+    // Abort this separate write and check its exact scope; it is not a retry
+    // of mark-all and must not settle any record in this lost-response test.
+    if('ids' in body){
+      expect(body).toEqual({ids:[notices[0]]})
+      seenCalls++
+      expect(seenCalls).toBeLessThanOrEqual(1)
+      await route.abort()
+      return
+    }
+    expect(body).toEqual({})
     calls++
+    expect(calls).toBe(1)
     if(saved)expect((await route.fetch()).status()).toBe(200)
     await route.abort()
   })
   await start(page)
-  const read=page.waitForResponse(r=>r.url()===origin+api&&r.request().method()==='GET'&&calls>0,{timeout:8000}).catch(()=>null)
+  // Observe the GET request beginning after the explicit PATCH, rather
+  // than the response to the earlier automatic seen-action refresh.
+  const read=page.waitForRequest(r=>r.url()===origin+api&&r.method()==='GET'&&calls>0,{timeout:8000})
+    .then(r=>r.response()).catch(()=>null)
   await page.getByRole('button',{name:mark}).click({timeout:5000})
   const refreshed=await read
   expect(calls).toBe(1)
+  expect(seenCalls).toBeLessThanOrEqual(1)
   expect(refreshed?.status()).toBe(200)
   expect(await unread(0)).toBe(saved?0:1)
   await expect(bell(page)).toHaveText(saved?'':'1')
+  expect(calls).toBe(1)
+  expect(seenCalls).toBeLessThanOrEqual(1)
 })
 test('single notification replay leaves PostgreSQL row version unchanged',async({page})=>{
   await login(page,0)
