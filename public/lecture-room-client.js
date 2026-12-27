@@ -58,6 +58,7 @@
   })
   const apiPath = `/api/my/lectures/${encodeURIComponent(match[1])}/join?view=client`
   let current = null
+  let cleanupAttempt = null
   let needsReload = false
   let leaving = false
   const scripts = new Map()
@@ -68,6 +69,7 @@
 
   function fail(attempt, text, resetDocument) {
     if (current !== attempt) return
+    if (attempt.joinInvoked && attempt.sdk) cleanupAttempt = attempt
     current = null
     clearTimeout(attempt.timer)
     attempt.cancel.abort()
@@ -165,14 +167,21 @@
         const params = attempt.joinData
         attempt.joinData = null
         try {
-          sdk.inMeetingServiceListener('onUserIsInWaitingRoom', () => { sdkVisible(attempt); campusStatus(false, 'waiting') })
+          sdk.inMeetingServiceListener('onUserIsInWaitingRoom', () => {
+            if (current !== attempt || leaving) return
+            sdkVisible(attempt)
+            campusStatus(false, 'waiting')
+          })
           sdk.inMeetingServiceListener('onMeetingStatus', (event) => {
             if (current !== attempt || leaving) return
             if (event?.status === 2) { sdkVisible(attempt); campusStatus(true, 'connected') }
             if (event?.status === 3) campusStatus(false, 'disconnected')
             if (event?.status === 3) {
+              cleanupAttempt = attempt
               current = null
               clearTimeout(attempt.timer)
+              attempt.cancel.abort()
+              attempt.joinData = null
               room.hidden = false
               needsReload = true
               join.disabled = true
@@ -253,8 +262,9 @@
     event.preventDefault()
     if (leaving) return
     leaving = true
-    const attempt = current
+    const attempt = current || cleanupAttempt
     current = null
+    cleanupAttempt = null
     if (attempt) {
       clearTimeout(attempt.timer)
       attempt.cancel.abort()
@@ -291,11 +301,13 @@
     // Navigation/reload destroys the SDK document. Invalidate all callbacks;
     // the SDK handles leaveOnPageUnload. If restored by history, start fresh.
     leaving = true
-    if (current) {
-      clearTimeout(current.timer)
-      current.cancel.abort()
-      current.joinData = null
-      current = null
+    const active = current || cleanupAttempt
+    current = null
+    cleanupAttempt = null
+    if (active) {
+      clearTimeout(active.timer)
+      active.cancel.abort()
+      active.joinData = null
     }
   })
   window.addEventListener('pageshow', (event) => {

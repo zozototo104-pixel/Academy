@@ -27,17 +27,17 @@ describe('Stage 2 — Interactive Assignment Notebook & Submitted-vs-Pending Dis
       code: 'submitted',
       label: 'تم التسليم',
     })
-    expect(assignmentStatusMeta({ dueAt: '2027-01-10T10:00:00Z' }, now)).toMatchObject({
-      code: 'overdue',
-      label: 'معلّق · انتهى الموعد',
-    })
-    expect(assignmentStatusMeta({ opensAt: '2027-01-20T10:00:00Z', dueAt: '2027-01-25T10:00:00Z' }, now)).toMatchObject({
-      code: 'upcoming',
-      label: 'غير متاح بعد',
-    })
-    expect(assignmentStatusMeta({ opensAt: '2027-01-01T10:00:00Z', dueAt: '2027-01-25T10:00:00Z' }, now)).toMatchObject({
+    expect(assignmentStatusMeta({ dueAt: '2027-01-10T10:00:00Z', status: 'PUBLISHED', draft: { scope: 's1' } }, now)).toMatchObject({
       code: 'pending',
-      label: 'معلّق · متاح للتسليم',
+      label: 'معلّق · لم يُسلَّم بعد',
+    })
+    expect(assignmentStatusMeta({ opensAt: '2027-01-20T10:00:00Z', dueAt: '2027-01-25T10:00:00Z', status: 'PUBLISHED', draft: { scope: 's2' } }, now)).toMatchObject({
+      code: 'pending',
+      label: 'معلّق · لم يُسلَّم بعد',
+    })
+    expect(assignmentStatusMeta({ opensAt: '2027-01-01T10:00:00Z', dueAt: '2027-01-25T10:00:00Z', status: 'DRAFT' }, now)).toMatchObject({
+      code: 'unavailable',
+      label: 'معلّق · راجع الإتاحة الرسمية',
     })
   })
 })

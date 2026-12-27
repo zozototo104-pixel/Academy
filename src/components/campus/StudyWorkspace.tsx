@@ -12,7 +12,7 @@ import {assignmentStatusMeta,NotebookDeskHeader} from "./StudyNotebookDecor";
 
 type Submission={id:string;answerText?:string;fileName?:string;submittedAt:string;status:string;score?:number;feedback?:string};
 type Assignment={draft?:SavedWork;id:string;programId:string;title:string;semester:number;unitId?:string;description:string;rubric?:string;
-  dueAt?:string;opensAt?:string;points:number;weight:number;submission?:Submission};
+  status?:string;dueAt?:string;opensAt?:string;points:number;weight:number;submission?:Submission};
 const button="min-h-11 rounded-xl bg-teal-800 px-4 py-2 font-bold text-white disabled:opacity-50";
 const date=(s:string)=>new Date(s).toLocaleString("ar-PS",{timeZone:"Asia/Gaza"});
 async function list(programId:string,signal?:AbortSignal):Promise<Assignment[]>{

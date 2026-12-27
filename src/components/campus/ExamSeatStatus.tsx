@@ -51,19 +51,18 @@ export function semesterExamOfficialStatus(exam: SemesterExamStatusInput): Offic
       badgeClass: "border-slate-300/40 bg-slate-500/25 text-slate-100",
     };
   }
-  if (exam.activityWindow?.canResume) {
+  const eligible =
+    (exam.semester === 1 || Boolean(exam.progression?.open)) &&
+    Boolean(exam.tuitionGate?.allowed) &&
+    Boolean(exam.readiness?.readyMarked);
+  if (eligible && exam.activityWindow?.canResume) {
     return {
       code: "active",
       label: "جارٍ",
       badgeClass: "border-sky-300/60 bg-sky-500/25 text-sky-100",
     };
   }
-  const ready =
-    (exam.semester === 1 || exam.progression?.open) &&
-    exam.tuitionGate?.allowed &&
-    exam.readiness?.readyMarked &&
-    exam.activityWindow?.open;
-  if (ready) {
+  if (eligible && exam.activityWindow?.open) {
     return {
       code: "available",
       label: "متاح",
@@ -78,18 +77,21 @@ export function semesterExamOfficialStatus(exam: SemesterExamStatusInput): Offic
 }
 
 export function unitExamOfficialStatus(unit: UnitExamStatusInput): OfficialExamStatusMeta {
-  if (unit.examListState === "STARTED" || unit.examSummary?.action === "resume") {
-    return {
-      code: "active",
-      label: "جارٍ",
-      badgeClass: "border-sky-300/60 bg-sky-500/25 text-sky-100",
-    };
-  }
   if (unit.examListState && ENDED_UNIT_STATES.has(unit.examListState)) {
     return {
       code: "ended",
       label: "انتهى",
       badgeClass: "border-slate-300/40 bg-slate-500/25 text-slate-100",
+    };
+  }
+  const canResume = unit.examSummary
+    ? unit.examSummary.action === "resume"
+    : unit.examListState === "STARTED" && unit.progression?.open !== false;
+  if (canResume) {
+    return {
+      code: "active",
+      label: "جارٍ",
+      badgeClass: "border-sky-300/60 bg-sky-500/25 text-sky-100",
     };
   }
   const canStart =

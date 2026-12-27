@@ -7,25 +7,30 @@ export type AssignmentStatusSummary = {
     fileName?: string;
     submittedAt: string;
   } | null;
+  status?: string;
+  promptVisible?: boolean;
+  draft?: { scope?: string; value?: string; revision?: number } | null;
   opensAt?: string;
   dueAt?: string;
 };
 
 export type AssignmentStatusMeta = {
-  code: "graded" | "revision" | "submitted" | "overdue" | "upcoming" | "pending";
+  code: "graded" | "revision" | "submitted" | "unavailable" | "pending";
   label: string;
   badgeClass: string;
   cardBorderClass: string;
 };
 
 /**
- * Pure presentation classifier derived strictly from the official `/api/assignments`
- * response. Never mutates deadlines, eligibility, or submission state.
+ * Pure presentation classifier derived strictly from official `/api/assignments`
+ * submission & visibility facts. Never judges submission eligibility or reopen
+ * windows from local `opensAt`/`dueAt` comparisons alone.
  */
 export function assignmentStatusMeta(
   item: AssignmentStatusSummary,
-  nowMs: number = Date.now(),
+  _nowMs?: number,
 ): AssignmentStatusMeta {
+  void _nowMs;
   const sub = item.submission;
   if (sub) {
     if (sub.status === "GRADED") {
@@ -51,27 +56,19 @@ export function assignmentStatusMeta(
       cardBorderClass: "border-r-4 border-teal-700",
     };
   }
-  const opensMs = item.opensAt ? Date.parse(item.opensAt) : NaN;
-  if (Number.isFinite(opensMs) && opensMs > nowMs) {
+  const notPublished = Boolean(item.status && item.status !== "PUBLISHED");
+  const promptHidden = item.promptVisible === false || ("draft" in item && !item.draft);
+  if (notPublished || promptHidden) {
     return {
-      code: "upcoming",
-      label: "غير متاح بعد",
+      code: "unavailable",
+      label: "معلّق · راجع الإتاحة الرسمية",
       badgeClass: "bg-slate-200 text-slate-800 border border-slate-300",
       cardBorderClass: "border-r-4 border-slate-400",
     };
   }
-  const dueMs = item.dueAt ? Date.parse(item.dueAt) : NaN;
-  if (Number.isFinite(dueMs) && dueMs < nowMs) {
-    return {
-      code: "overdue",
-      label: "معلّق · انتهى الموعد",
-      badgeClass: "bg-rose-100 text-rose-900 border border-rose-300",
-      cardBorderClass: "border-r-4 border-rose-600",
-    };
-  }
   return {
     code: "pending",
-    label: "معلّق · متاح للتسليم",
+    label: "معلّق · لم يُسلَّم بعد",
     badgeClass: "bg-amber-200/90 text-amber-950 border border-amber-500/60",
     cardBorderClass: "border-r-4 border-amber-700",
   };
