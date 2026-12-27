@@ -151,6 +151,9 @@ export function ExamView() {
   const [draftUpdatedAt, setDraftUpdatedAt] = useState<string | null>(null)
   const [difference, setDifference] = useState<{ cloud: ScopedAnswers; local?: ScopedAnswers } | null>(null)
   const [retrySave, setRetrySave] = useState(0)
+  const [loadRetry, setLoadRetry] = useState(0)
+  const [transientLoadError, setTransientLoadError] = useState(false)
+  const [loadErrorMessage, setLoadErrorMessage] = useState<string | null>(null)
   const draftLoadedRef = useRef(false)
   const draftGeneration = useRef(0)
   const lastLocalWrite = useRef('')
@@ -311,6 +314,8 @@ export function ExamView() {
     setAppealReason('')
     setUnitAppeal(null)
     setWindowEnded(null)
+    setTransientLoadError(false)
+    setLoadErrorMessage(null)
     const url =
       activeExamKind === 'final'
         ? `/api/program-exam/detail?examId=${activeExamId}`
@@ -351,6 +356,8 @@ export function ExamView() {
           return
         }
         const message = examErrorMessage(e)
+        setLoadErrorMessage(message)
+        setTransientLoadError(!e?.status || e.status >= 500)
         toast({ title: 'تنبيه الاختبار', description: message, variant: 'destructive' })
         if (e.code === 'UNIT_WINDOW_ENDED' && e.data?.data?.unitId) {
           setWindowEnded({ programId: String(e.data.data.programId || ''), semester: Number(e.data.data.semester), unitId: String(e.data.data.unitId) })
@@ -364,7 +371,7 @@ export function ExamView() {
       })
       .finally(() => { if (current) setLoading(false) })
     return () => { current = false }
-  }, [activeExamId, activeExamKind, user?.id, configureCountdown, navigate, toast, loadAttemptDraft])
+  }, [activeExamId, activeExamKind, user?.id, loadRetry, configureCountdown, navigate, toast, loadAttemptDraft])
 
   const answeredCount = useMemo(() => {
     if (!data) return 0
@@ -835,11 +842,22 @@ export function ExamView() {
       )
     }
     return (
-      <div className="mx-auto max-w-3xl px-4 py-16 text-center text-slate-500">
-        الاختبار غير متاح —{' '}
-        <button className="font-bold text-[#a8841a] underline" onClick={() => navigate('dashboard')}>
-          العودة للبوابة
-        </button>
+      <div className="mx-auto max-w-2xl px-4 py-14 text-center" dir="rtl" role="alert">
+        <p className="text-sm font-bold text-slate-700">
+          {transientLoadError
+            ? (loadErrorMessage || 'تعذّر تحميل بيانات الامتحان مؤقتًا بسبب انقطاع الاتصال. لم تُفقد أي محاولة محفوظة.')
+            : (loadErrorMessage || 'الاختبار غير متاح')}
+        </p>
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
+          {transientLoadError && (
+            <Button type="button" onClick={() => setLoadRetry((n) => n + 1)} className="bg-[#0f2b46] font-bold text-white hover:bg-[#173d61]">
+              إعادة محاولة تحميل الامتحان
+            </Button>
+          )}
+          <button type="button" className="font-bold text-[#a8841a] underline" onClick={() => navigate('dashboard')}>
+            العودة للبوابة
+          </button>
+        </div>
       </div>
     )
   }

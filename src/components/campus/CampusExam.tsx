@@ -7,6 +7,7 @@ import { ComprehensiveAttempt } from "../aact/ComprehensiveAttempt";
 import { useEffect, useRef, useState } from "react";
 import { invitationDisplayStatus } from "@/lib/comprehensive-exam-clock";
 import { unitExamListCopy, type UnitExamListState } from "@/lib/unit-exam-list-state";
+import { ExamSeatBanner, ExamStatusPill, semesterExamOfficialStatus, unitExamOfficialStatus } from "./ExamSeatStatus";
 
 type Work = { total: number; missingTitles: string[] };
 type Brief = {
@@ -199,7 +200,17 @@ export function CampusExam({ data, refresh }: { data: ExamRecord; refresh: () =>
       )}
     </>;
   }
+  const unitExamRows = data.units.filter(u => Boolean(u.examId));
+  const activeCount =
+    data.semesterExams.filter(e => semesterExamOfficialStatus(e).code === "active").length +
+    unitExamRows.filter(u => unitExamOfficialStatus(u).code === "active").length;
   return <>
+    <ExamSeatBanner
+      programTitle={data.program.titleAr}
+      semesterCount={data.semesterExams.length}
+      unitCount={unitExamRows.length}
+      activeCount={activeCount}
+    />
     {data.enrollmentId && (
       <div className="my-2 rounded-xl bg-white p-2 text-slate-900">
         <StudentReminderBanner key={data.enrollmentId} enrollmentId={data.enrollmentId} archiveMode={null} onRefreshStudy={refresh} />
@@ -213,8 +224,12 @@ export function CampusExam({ data, refresh }: { data: ExamRecord; refresh: () =>
       const ready = (e.semester === 1 || e.progression?.open) && e.tuitionGate?.allowed && e.readiness?.readyMarked &&
         (e.activityWindow?.open || e.activityWindow?.canResume);
       const end = e.decisionBrief?.periodEndAt;
+      const officialStatus = semesterExamOfficialStatus(e);
       return <div key={e.id} className="my-3 border-t border-white/30 pt-2">
-        <b>{e.title} · الفصل {e.semester}</b>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <b>{e.title} · الفصل {e.semester}</b>
+          <ExamStatusPill status={officialStatus} />
+        </div>
         {end && <p>نهاية فترة الفصل بتوقيت غزة · {new Date(end).toLocaleString("ar-PS",{ timeZone:"Asia/Gaza" })}</p>}
         {!ready && <p>{e.progression?.reasons?.join(" · ") || e.tuitionGate?.message ||
           e.activityWindow?.message || (e.readiness?.readyMarked === false ?
@@ -229,6 +244,7 @@ export function CampusExam({ data, refresh }: { data: ExamRecord; refresh: () =>
         const copy = unitExamListCopy(u.examListState, u.progression?.open);
         const {status} = copy;
         const summary = u.examSummary;
+        const officialStatus = unitExamOfficialStatus(u);
         // Opening /exam previews an available exam or resumes an already
         // started attempt. Only the official exam screen can start a new one.
         // Status and availability checks only refresh the read-only record.
@@ -239,7 +255,10 @@ export function CampusExam({ data, refresh }: { data: ExamRecord; refresh: () =>
           summary?.action === "start" && u.progression?.open !== false ? "معاينة اختبار الوحدة" :
           !summary || (u.examListState && ["PASSED","GRADING","REVIEW","UNPUBLISHED"].includes(u.examListState)) ? copy.action : null;
         return <div key={u.id} className="border-t border-white/30 py-2">
-          <b>{u.title} · الفصل {u.semester}</b>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <b>{u.title} · الفصل {u.semester}</b>
+            <ExamStatusPill status={officialStatus} />
+          </div>
           {status && <p>{status}</p>}
           {summary && <p>{summary.detail}</p>}
           {summary?.action==="appeal" && <ReopenAppeal context="exam" programId={data.program.id} semester={u.semester} unitId={u.id}/>}
