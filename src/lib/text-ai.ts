@@ -2223,7 +2223,7 @@ async function fetchOpenAiCompatibleFreeModels(provider: ConcreteProvider, baseU
     const capabilities = Object.fromEntries(orderedRows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
     const observed = { at: Date.now(), models, capabilities, discoveryOk: true, sourceCount: nvidiaCompat ? sourceCount : undefined }
     freeModelsCache.set(cacheKeyForFreeModels(provider, normalizedBaseUrl, key), observed)
-    capture?.(observed)
+    capture?.({ ...observed, capabilities: Object.fromEntries(sourceRows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)])) })
     return { models, discoveryOk: true, sourceCount }
   } catch {
     return { models: [], discoveryOk: false, sourceCount: 0, lastError: 'DISCOVERY_ERROR' }
@@ -3450,23 +3450,48 @@ export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider
       if (!key) { results.push({ provider, model, ok: false, skipped: 'NO_KEY', error: 'لا يوجد مفتاح لهذا المزود' }); continue }
       const freeEvidence = catalog && catalog.at >= discoveryStarted && catalog.at < deadlineMs && catalog.models.includes(model)
         ? catalog.capabilities?.[model]?.healthFreeEvidence : undefined
-      if (!freeEvidence || autoCostTier({ provider, model, costTier: 'free', costEvidence: freeEvidence }, s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier) !== 'free') {
-        results.push({ provider, model, ok: false, skipped: 'COST_NOT_PROVEN', error: 'لم يثبت سعر مجاني لهذا المفتاح والنموذج من كتالوج المزود' })
-        continue
-      }
+
       const keyScope = readinessKeyScope(providerKeys(s, provider))
       const identity = { provider, model, keyScope }
       const keyFingerprint = createHash('sha256').update(key).digest('hex')
-      const catalogCheckedAt = new Date(catalog!.at).toISOString()
+      const catalogCheckedAt = catalog ? new Date(catalog.at).toISOString() : undefined
       // Re-read the active settings immediately before dispatch so a key
       // rotation or paid policy change during discovery cannot reuse evidence.
-      const active = await settings(true)
-      const activeKeys = providerKeys(active, provider)
+      let active = await settings(true)
+      let activeKeys = providerKeys(active, provider)
       if (!keyScope || !activeKeys.includes(key) || readinessKeyScope(activeKeys) !== keyScope || baseFor(active, provider) !== baseFor(s, provider)) {
         results.push({ provider, model, ok: false, skipped: 'KEY_CHANGED', error: 'تغير المفتاح أو إعداد المزود أثناء الفحص' })
         continue
       }
-      if (autoCostTier({ provider, model, costTier: 'free', costEvidence: freeEvidence }, active.providerTiers[provider], active.autoPaidModels, active.autoCompatTier) !== 'free') {
+      const observed = catalog && catalog.at >= discoveryStarted && catalog.at < deadlineMs
+        ? catalog.capabilities?.[model] : undefined
+      const pricingScope = pricingObservationScope(active, provider)
+      let durableCostAllowsProbe = true
+      if (active.autoMode && observed && pricingScope && modelCapabilityAllowed(model)) {
+        try {
+          // Only a model actually observed by this invocation can change
+          // durable ranking cost. This never writes task proof or adds an
+          // unranked candidate, and does not extend unrelated rank age.
+          durableCostAllowsProbe = await (await import('./ai-auto-refresh')).persistObservedRankingCost({
+            store: settingStore(), provider, model, observedAt: discoveryStarted, scope: pricingScope,
+            capability: freeEvidence && autoCostTier({ provider, model, costTier: 'free', costEvidence: freeEvidence },
+              active.providerTiers[provider], active.autoPaidModels, active.autoCompatTier) === 'free'
+              ? observed : { ...observed, costTier: observed.costTier === 'paid' ? 'paid' : 'unknown', costEvidence: 'unverified' },
+          })
+        } catch { durableCostAllowsProbe = false }
+        // Recheck scope and the canonical CHAT price after CAS. No older
+        // local catalog may authorize a probe against newer negative data.
+        active = await settings(true)
+        activeKeys = providerKeys(active, provider)
+        if (!activeKeys.includes(key) || pricingObservationScope(active, provider) !== pricingScope) {
+          results.push({ provider, model, ok: false, skipped: 'KEY_CHANGED', error: 'تغير المفتاح أو إعداد المزود أثناء الفحص' })
+          continue
+        }
+        const currentPrice = active.autoRankings.CHAT.find(row => row.provider === provider && row.model === model)
+        if (currentPrice?.costObservedAt && (currentPrice.costObservedAt > discoveryStarted ||
+          autoCostTierAtDispatch(active, provider, model, currentPrice) !== 'free')) durableCostAllowsProbe = false
+      }
+      if (!durableCostAllowsProbe || !freeEvidence || autoCostTier({ provider, model, costTier: 'free', costEvidence: freeEvidence }, active.providerTiers[provider], active.autoPaidModels, active.autoCompatTier) !== 'free') {
         results.push({ provider, model, ok: false, skipped: 'COST_NOT_PROVEN', error: 'تغير تصنيف كلفة النموذج أثناء الفحص' })
         continue
       }
@@ -4873,8 +4898,15 @@ async function buildAutoNoModelError(args: {
 
 // Inventory may change between ranking and dispatch. Never interpret a
 // stale FREE label or an account spend ceiling as fresh price evidence.
-function autoCostTierAtDispatch(s: Settings, provider: ConcreteProvider, model: string, ranked?: Pick<AutoCandidate, 'costTier' | 'costEvidence'>) {
-  const catalog = modelCapabilitiesFor(provider, s, model)
+function pricingObservationScope(s: Settings, provider: ConcreteProvider): string | undefined {
+  const keys = [...new Set(providerKeys(s, provider))].sort()
+  return keys.length ? createHash('sha256').update(JSON.stringify([provider, baseFor(s, provider), keys])).digest('hex') : undefined
+}
+
+function autoCostTierAtDispatch(s: Settings, provider: ConcreteProvider, model: string, ranked?: Pick<AutoCandidate, 'costTier' | 'costEvidence' | 'costObservedAt' | 'costScope'>) {
+  if (ranked?.costScope && (!ranked.costObservedAt || ranked.costObservedAt > Date.now() || Date.now() - ranked.costObservedAt >= 24 * 60 * 60_000 || ranked.costScope !== pricingObservationScope(s, provider))) return 'unknown'
+  const entry = freeModelDiscoveryEntry(provider, s)
+  const catalog = ranked?.costObservedAt && entry && entry.at < ranked.costObservedAt ? null : modelCapabilitiesFor(provider, s, model)
   const tier = (row?: Pick<AutoCandidate, 'costTier' | 'costEvidence'>) =>
     autoCostTier({ provider, model, costTier: row?.costTier, costEvidence: row?.costEvidence },
       s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier)
@@ -4891,8 +4923,10 @@ function autoProbeCostTier(s: Settings, provider: ConcreteProvider, model: strin
   const catalog = modelCapabilitiesFor(provider, s, model)
   // Discovery just priced a formerly UNKNOWN model: allow this one free
   // synthetic test before the new ranking is persisted. Never overrule a
-  // known paid classification, or treat missing pricing as free.
-  if (catalog && ranked &&
+  // known paid classification, or treat missing pricing as free. A scoped
+  // observation is not legacy unknown: persist the next canonical refresh
+  // before allowing it to override that newer durable price.
+  if (catalog && ranked && !ranked.costObservedAt &&
       autoCostTier(ranked, s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier) === 'unknown' &&
       autoCostTier({ provider, model, costTier: catalog.costTier, costEvidence: catalog.costEvidence },
         s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier) === 'free') return 'free'

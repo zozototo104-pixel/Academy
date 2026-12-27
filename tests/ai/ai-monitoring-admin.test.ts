@@ -1,5 +1,6 @@
 /// <reference types="bun-types" />
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { readinessKeyScope } from '../../src/lib/ai-auto-readiness'
 import { keyHashForRateLimit } from '../../src/lib/secret-crypto'
 
@@ -519,6 +520,39 @@ test('dashboard separates inventory from fresh scoped purpose eligibility, witho
   expect(JSON.stringify(body)).not.toContain('"checks"')
   expect(fetchCalls).toBe(0)
   expect([...values.entries()]).toEqual(before)
+})
+
+test('dashboard shares fresh scoped price admission and does not expose pricing scope or extend other inventory age', async () => {
+  const credential = 'synthetic-current-key'
+  process.env.GROQ_API_KEY = credential
+  const model = 'llama-3.3-70b-versatile'
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  values.set('AI_PAID_USAGE_MODE', 'off')
+  const now = Date.now() - 10
+  const old = new Date(now - 6 * 86400_000).toISOString()
+  const scope = createHash('sha256').update(JSON.stringify(['GROQ', 'https://api.groq.com/openai/v1', [credential]])).digest('hex')
+  const rankingKey = 'AI_AUTO_RANKING:CHAT'
+  const row = { provider: 'GROQ', model, costTier: 'free', costEvidence: 'free_flag', costObservedAt: now, costScope: scope }
+  values.set(rankingKey, JSON.stringify({ computedAt: old, candidates: [row] }))
+  proof('GROQ', model, [credential], { CHAT: now }, now)
+  const read = async () => (await (await GET()).json()).rankings.find((entry: any) => entry.purpose === 'CHAT')
+  const before = [...values]
+  let chat = await read()
+  expect(chat.top).toMatchObject({ provider: 'GROQ', model, costTier: 'free', qualified: true })
+  expect(chat.computedAt).toBe(old)
+  expect(JSON.stringify(chat)).not.toContain(scope)
+  expect([...values]).toEqual(before)
+  values.set(rankingKey, JSON.stringify({ computedAt: old, candidates: [{ ...row, costTier: 'unknown', costEvidence: 'unverified' }] }))
+  chat = await read()
+  expect(chat.top).toBeNull()
+  expect(chat.candidates[0].excludedReason).toBe('COST_UNKNOWN')
+  values.set(rankingKey, JSON.stringify({ computedAt: old, candidates: [row] }))
+  process.env.GROQ_API_KEY = 'synthetic-new-key'
+  proof('GROQ', model, ['synthetic-new-key'], { CHAT: now }, now)
+  chat = await read()
+  expect(chat.top).toBeNull()
+  expect(chat.candidates[0].excludedReason).toBe('COST_UNKNOWN')
+  expect(fetchCalls).toBe(0)
 })
 
 test('qualified paid model still requires enabled policy and minimum budget, read-only', async () => {

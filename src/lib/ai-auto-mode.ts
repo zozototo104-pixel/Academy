@@ -53,6 +53,10 @@ export interface AutoCandidate {
   costTier?: 'free' | 'paid' | 'unknown'
   // Legacy rankings could infer 'free' from a model name alone.
   costEvidence?: ModelCapability['costEvidence']
+  // Internal pricing observation from a specifically scoped catalog read.
+  // It is not task readiness and is not returned by the admin dashboard.
+  costObservedAt?: number
+  costScope?: string
   // Transient, derived from the current purpose's verified observations.
   availability?: 'worked' | 'passed' | 'failed'
   readiness?: Readiness
@@ -256,6 +260,9 @@ export function parseAutoRanking(raw: unknown): AutoCandidate[] {
     }
     if (row.costTier === 'paid' || row.costTier === 'free') candidate.costTier = row.costTier
     if (row.costEvidence === 'zero_price' || row.costEvidence === 'free_flag' || row.costEvidence === 'unverified') candidate.costEvidence = row.costEvidence
+    if (typeof row.costObservedAt === 'number' && Number.isFinite(row.costObservedAt) && row.costObservedAt > 0) candidate.costObservedAt = row.costObservedAt
+    if (typeof row.costScope === 'string' && /^[a-f0-9]{64}$/.test(row.costScope)) candidate.costScope = row.costScope
+    if (row.costScope !== undefined && (!candidate.costScope || !candidate.costObservedAt)) candidate.costEvidence = 'unverified'
     const score = Number((row as unknown as Record<string, unknown>).score)
     if (Number.isFinite(score)) candidate.score = score
     // Score breakdown, when the stored row carries one: six 0..1 numbers.

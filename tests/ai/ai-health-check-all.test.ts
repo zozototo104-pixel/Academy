@@ -346,6 +346,177 @@ describe('text-ai-check-all cost guard', () => {
     expect(taskCalls).toBeGreaterThan(0)
   })
 
+  test('fresh catalog and CHAT proof requalify a legacy unknown ranking on a cold worker', async () => {
+    setupAutoHealth()
+    values.set('AI_PAID_USAGE_MODE', 'off')
+    const stale = new Date(Date.now() - 6 * 86400_000).toISOString()
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify({ purpose: 'CHAT', computedAt: stale, candidates: [
+      { provider: 'GROQ', model: healthModel, score: 0.7, costTier: 'unknown', costEvidence: 'unverified', excludedReason: 'COST_NOT_PROVEN' },
+      { provider: 'GROQ', model: GROQ_MODELS[1], score: 0.8, costTier: 'unknown', costEvidence: 'unverified', excludedReason: 'COST_NOT_PROVEN' },
+    ] }))
+    let catalogs = 0, healthCalls = 0, taskCalls = 0
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith('/models')) {
+        catalogs++
+        return freeCatalog()
+      }
+      if (!String(url).endsWith('/chat/completions')) throw new Error('unexpected fetch')
+      if (String(init?.body).includes('6 multiplied by 7')) {
+        healthCalls++
+        return response('{"probe":true,"value":42}')
+      }
+      taskCalls++
+      return response('{"ok":true}')
+    }) as any
+    const outcome = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })
+    expect(outcome.results[0]).toMatchObject({ ok: true, chatChallengePassed: true })
+    expect(healthCalls).toBe(1)
+    expect(JSON.parse(values.get(readinessKey) || '{}').checks.CHAT).toBeGreaterThan(0)
+    // A different serverless worker has only persistent settings, no warm
+    // discovery cache. The deadline prohibits any additional inline probe.
+    textAi.__resetTextAiStateForTests()
+    const answer = await textAi.textAiCompleteJson({ purpose: 'CHAT', system: 'synthetic task', history: [{ role: 'user', text: 'student task' }], deadlineMs: Date.now() + 10000 })
+    expect(JSON.parse(answer)).toEqual({ ok: true })
+    expect(catalogs).toBe(1)
+    expect(healthCalls).toBe(1)
+    expect(taskCalls).toBe(1)
+    expect(JSON.parse(values.get('AI_AUTO_RANKING:CHAT') || '{}').candidates).toContainEqual(expect.objectContaining({ provider: 'GROQ', model: GROQ_MODELS[1] }))
+  })
+
+  test('fresh paid or unpriced catalog revokes old free CHAT eligibility without another generation', async () => {
+    for (const row of [{ id: healthModel, pricing: { prompt: 0.01, completion: 0.01 } }, { id: healthModel }]) {
+      values.clear()
+      textAi.__resetTextAiStateForTests()
+      const scope = setupAutoHealth()
+      values.set('AI_PAID_USAGE_MODE', 'last_resort')
+      values.set('AI_PAID_DAILY_LIMIT_USD', '100')
+      values.set('AI_PAID_MONTHLY_LIMIT_USD', '100')
+      const at = Date.now() - 1000
+      values.set(readinessKey, JSON.stringify({ ...verdict('READY', 'task', at, undefined, scope), checks: { CHAT: at } }))
+      values.set('AI_AUTO_RANKING:CHAT', JSON.stringify({ computedAt: new Date(at).toISOString(), candidates: [
+        { provider: 'GROQ', model: healthModel, score: 1, costTier: 'free', costEvidence: 'free_flag' },
+      ] }))
+      let catalogs = 0, generations = 0
+      globalThis.fetch = mock(async (url: string | URL | Request) => {
+        if (String(url).endsWith('/models')) { catalogs++; return Response.json({ data: [row] }) }
+        if (String(url).endsWith('/chat/completions')) { generations++; return response('{"ok":true}') }
+        throw new Error('unexpected fetch')
+      }) as any
+      const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })
+      expect(result.results[0].skipped).toBe('COST_NOT_PROVEN')
+      const saved = JSON.parse(values.get('AI_AUTO_RANKING:CHAT') || '{}')
+      expect(saved.computedAt).toBe(new Date(at).toISOString())
+      expect(saved.candidates[0].costTier).toBe('pricing' in row ? 'paid' : 'unknown')
+      expect(saved.candidates[0].costObservedAt).toBeGreaterThan(at)
+      textAi.__resetTextAiStateForTests()
+      await expect(textAi.textAiCompleteJson({ purpose: 'CHAT', system: 'test', history: [{ role: 'user', text: 'task' }], deadlineMs: Date.now() + 10000 })).rejects.toThrow('AI_AUTO_NO_QUALIFIED_MODEL_FOR_TASK')
+      expect(catalogs).toBe(1)
+      expect(generations).toBe(0)
+      expect([...values.keys()].some(key => key.startsWith('AI_PAID_SPEND:'))).toBe(false)
+      expect(JSON.parse(values.get(readinessKey) || '{}').checks.CHAT).toBe(at)
+    }
+  })
+
+  test('a formerly known paid classification is not promoted by a manual free observation', async () => {
+    setupAutoHealth()
+    values.set('AI_PAID_USAGE_MODE', 'off')
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider: 'GROQ', model: healthModel, costTier: 'paid', excludedReason: 'PAID_BLOCKED' }]))
+    let catalogs = 0, generations = 0
+    globalThis.fetch = mock(async (url: string | URL | Request) => {
+      if (String(url).endsWith('/models')) { catalogs++; return freeCatalog() }
+      if (String(url).endsWith('/chat/completions')) { generations++; return response('{"probe":true,"value":42}') }
+      throw new Error('unexpected fetch')
+    }) as any
+    const outcome = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })
+    expect(outcome.results[0].skipped).toBe('COST_NOT_PROVEN')
+    expect(JSON.parse(values.get('AI_AUTO_RANKING:CHAT') || '[]')[0]).toMatchObject({ costTier: 'paid', excludedReason: 'PAID_BLOCKED' })
+    expect(catalogs).toBe(1)
+    expect(generations).toBe(0)
+    expect(values.has(readinessKey)).toBe(false)
+  })
+
+  test('a scoped price update cannot erase unrelated concurrent inventory or survive scope change', async () => {
+    setupAutoHealth()
+    const oldTime = new Date(Date.now() - 1000).toISOString()
+    const rank = { purpose: 'CHAT', computedAt: oldTime, candidates: [
+      { provider: 'GROQ', model: healthModel, costEvidence: 'unverified', score: 1 },
+    ] }
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify(rank))
+    const concurrent = { provider: 'MISTRAL', model: 'another-model', costTier: 'unknown', arbitraryOldField: 'preserved' }
+    let collided = false
+    const cas = store.compareAndSet.bind(store)
+    const concurrentStore = { ...store, async compareAndSet(key: string, expected: string, next: string) {
+      if (key === 'AI_AUTO_RANKING:CHAT' && !collided) {
+        collided = true
+        values.set(key, JSON.stringify({ ...rank, candidates: [...rank.candidates, concurrent] }))
+      }
+      return cas(key, expected, next)
+    } }
+    textAi.__setTextAiSettingStoreForTests(concurrentStore)
+    let generations = 0
+    let catalogs = 0
+    globalThis.fetch = mock(async (url: string | URL | Request) => {
+      if (String(url).endsWith('/models')) { catalogs++; return freeCatalog() }
+      if (String(url).endsWith('/chat/completions')) { generations++; return response('{"probe":true,"value":42}') }
+      throw new Error('unexpected fetch')
+    }) as any
+    const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })
+    expect(result.results[0].chatChallengePassed).toBe(true)
+    expect(collided).toBe(true)
+    const saved = JSON.parse(values.get('AI_AUTO_RANKING:CHAT') || '{}')
+    expect(saved.computedAt).toBe(oldTime)
+    expect(saved.candidates[1]).toEqual(concurrent)
+    expect(saved.candidates[0].costEvidence).toBe('free_flag')
+    process.env.GROQ_API_KEYS = 'rotated-synthetic-health-key'
+    const newScope = readinessKeyScope(['rotated-synthetic-health-key'])!
+    const at = Date.now()
+    // Even a independently valid fresh task-purpose record on the new
+    // key set cannot reuse the previous set's price observation.
+    values.set(readinessKey, JSON.stringify({ ...verdict('READY', 'task', at, undefined, newScope), checks: { CHAT: at } }))
+    textAi.__resetTextAiStateForTests()
+    await expect(textAi.textAiCompleteJson({ purpose: 'CHAT', system: 'test', history: [{ role: 'user', text: 'task' }], deadlineMs: Date.now() + 10000 })).rejects.toThrow('AI_AUTO_NO_QUALIFIED_MODEL_FOR_TASK')
+    expect(catalogs).toBe(1)
+    expect(generations).toBe(1)
+  })
+
+  test('older catalog observation cannot undo a newer negative ranking while its request was pending', async () => {
+    setupAutoHealth()
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify({ computedAt: new Date(Date.now() - 1000).toISOString(), candidates: [
+      { provider: 'GROQ', model: healthModel, costEvidence: 'unverified', score: 1 },
+    ] }))
+    let release!: () => void
+    let entered!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    const start = new Promise<void>(resolve => { entered = resolve })
+    let catalogCalls = 0, generations = 0
+    globalThis.fetch = mock(async (url: string | URL | Request) => {
+      if (String(url).endsWith('/models')) {
+        if (++catalogCalls === 1) { entered(); await wait; return freeCatalog() }
+        return Response.json({ data: [{ id: healthModel }] })
+      }
+      if (String(url).endsWith('/chat/completions')) { generations++; return response('{"probe":true,"value":42}') }
+      throw new Error('unexpected fetch')
+    }) as any
+    const older = textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })
+    await start
+    await new Promise(resolve => setTimeout(resolve, 5))
+    const newer = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })
+    expect(newer.results[0].skipped).toBe('COST_NOT_PROVEN')
+    release()
+    await older
+    const rank = JSON.parse(values.get('AI_AUTO_RANKING:CHAT') || '{}')
+    expect(rank.candidates[0].costTier).toBe('unknown')
+    expect(rank.candidates[0].costEvidence).toBe('unverified')
+    // The older successful catalog has populated this worker's memory,
+    // but even its pinned background probe must honor durable negative.
+    const refresh = await import('../../src/lib/ai-auto-refresh')
+    expect(await refresh.callPinnedAutoProbeModel({ ...refresh.taskProbe('CHAT'), provider: 'GROQ', model: healthModel })).toMatchObject({ ok: false, policyBlocked: true })
+    textAi.__resetTextAiStateForTests()
+    await expect(textAi.textAiCompleteJson({ purpose: 'CHAT', system: 'test', history: [{ role: 'user', text: 'task' }], deadlineMs: Date.now() + 10000 })).rejects.toThrow('AI_AUTO_NO_QUALIFIED_MODEL_FOR_TASK')
+    expect(catalogCalls).toBe(2)
+    expect(generations).toBe(0)
+  })
+
   test('health list shows the first 40 rows across all providers, not just the current one', () => {
     const root = join(import.meta.dir, '..', '..')
     const tab = readFileSync(join(root, 'src/components/aact/AdminSystemTab.tsx'), 'utf8')

@@ -432,6 +432,74 @@ export function mergeProviderRanking(previous: AutoCandidate[], provider: string
   return combined
 }
 
+// All ranking writers merge the latest value. This avoids replacing a
+// concurrent provider's entries (or a newer scoped cost observation) with
+// an old snapshot. Production stores provide compareAndSet.
+async function updateRanking(store: AutoRefreshStore, key: string, update: (raw: string) => string | undefined): Promise<boolean> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const raw = (await store.read([key]))[key] || ''
+    const next = update(raw)
+    if (next === undefined || next === raw) return false
+    if (!store.compareAndSet) { await store.write(key, next); return true }
+    if (await store.compareAndSet(key, raw, next)) return true
+  }
+  return false
+}
+
+// Manual health checked a single existing inventory model. Do not replace
+// its provider's other entries, invent a purpose ranking, or touch the
+// full-ranking computedAt. Only real catalog pricing is persisted here;
+// task qualification remains the independent scoped readiness contract.
+export async function persistObservedRankingCost(args: {
+  store: AutoRefreshStore; provider: string; model: string; observedAt: number; scope: string; capability: ModelCapability
+}): Promise<boolean> {
+  const { store, provider, model, observedAt, scope, capability } = args
+  if (!store.compareAndSet) return false
+  const positive = capability.costTier === 'free' &&
+    (capability.costEvidence === 'zero_price' || capability.costEvidence === 'free_flag')
+  let canProbe = positive
+  for (const purpose of AUTO_PURPOSES) {
+    const key = autoRankingKey(purpose)
+    let found = false, blocked = false
+    const written = await updateRanking(store, key, raw => {
+      const payload = parseRecord(raw)
+      const previous = parseAutoRanking(raw)
+      const row = previous.find(candidate => candidate.provider === provider && candidate.model === model)
+      found = !!row
+      blocked = false
+      if (!row) return
+      const previousAt = row.costObservedAt ?? Date.parse(String(payload.computedAt || ''))
+      // A newer full ranking or scoped observation cannot be overwritten
+      // by a slower catalog request. Ties retain negative over positive.
+      if (Number.isFinite(previousAt) && (previousAt > observedAt ||
+        (previousAt === observedAt && positive && row.costEvidence === 'unverified'))) { blocked = true; return }
+      const paid = row.costTier === 'paid' || capability.costTier === 'paid'
+      const costTier = paid ? 'paid' : positive ? 'free' : 'unknown'
+      blocked = costTier !== 'free'
+      const next: AutoCandidate = { ...row, costTier, costObservedAt: observedAt, costScope: scope,
+        costEvidence: costTier === 'free' ? capability.costEvidence : !positive && capability.costTier !== 'paid' ? 'unverified' : undefined }
+      if (costTier === 'free' && ['COST_NOT_PROVEN', 'COST_UNKNOWN'].includes(next.excludedReason || '')) delete next.excludedReason
+      // The old free task proof cannot silently authorize a newly paid
+      // path. Leave the normal full refresh to re-evaluate paid policy.
+      if (costTier === 'paid' && row.costTier !== 'paid' && !next.excludedReason) next.excludedReason = 'PAID_BLOCKED'
+      // Keep all stored fields on unrelated candidates and the old ranking
+      // timestamp, including legacy bare arrays.
+      let original: unknown
+      try { original = JSON.parse(raw) } catch { return }
+      const candidates = Array.isArray(original) ? original : payload.candidates
+      if (!Array.isArray(candidates)) return
+      const merged = candidates.map(item => typeof item?.provider === 'string' && item.provider.toUpperCase() === provider && item.model === model
+        ? { ...item, costTier: next.costTier, costEvidence: next.costEvidence, costScope: scope, costObservedAt: observedAt,
+          excludedReason: next.excludedReason } : item)
+      return JSON.stringify(Array.isArray(original) ? merged : { ...payload, candidates: merged })
+    })
+    // A losing/stale positive observation must not proceed to generation
+    // after a concurrent newer negative catalog or failed write.
+    if (found && (blocked || !written)) canProbe = false
+  }
+  return canProbe
+}
+
 const AUTO_COST_KEYS = ['AI_PAID_USAGE_MODE', 'AI_PROVIDER_TIERS', 'AI_PROVIDER_TIER_OPENAI_COMPAT', 'AI_PAID_MODELS']
 
 async function refreshCostPolicy(rows: Record<string, string>, provider: string) {
@@ -449,6 +517,7 @@ async function computeAndPersistRankings(args: {
   models: string[]
   capabilities: Record<string, ModelCapability>
   nowMs: number
+  observationStartedAt?: number
 }): Promise<string[]> {
   const { store, provider, models, capabilities, nowMs } = args
   if (!models.length) return []
@@ -505,13 +574,34 @@ async function computeAndPersistRankings(args: {
     }))
     const key = autoRankingKey(purpose)
     const fresh = buildAutoRankingPayload({ purpose, ranked, computedAtMs: nowMs }).candidates as AutoCandidate[]
-    const combined = mergeProviderRanking(parseAutoRanking(rows[key]), provider, fresh)
-    await store.write(key, JSON.stringify({ purpose, computedAt: new Date(nowMs).toISOString(), candidates: combined }))
+    let combined: AutoCandidate[] = []
+    const written = await updateRanking(store, key, raw => {
+      const previous = parseAutoRanking(raw)
+      const observationAt = args.observationStartedAt ?? nowMs
+      // A refresh that started before a manual observation may finish
+      // afterwards; its stale snapshot must never erase that price verdict.
+      const newer = previous.filter(row => row.provider === provider && (row.costObservedAt || 0) >= observationAt)
+      const retained = new Set(newer.map(row => row.model))
+      const eligibleFresh = fresh.filter(row => !retained.has(row.model)).map(row => {
+        const prior = previous.find(old => old.provider === provider && old.model === row.model)
+        // A newly paid model was blocked because its existing proof was
+        // earned for free. An ordinary paid catalog refresh cannot turn
+        // that old task proof into paid authorization.
+        if (prior?.costScope && prior.costTier === 'paid' && prior.excludedReason === 'PAID_BLOCKED' &&
+          !(row.costTier === 'free' && (row.costEvidence === 'zero_price' || row.costEvidence === 'free_flag'))) {
+          return { ...row, costTier: 'paid' as const, costEvidence: row.costTier === 'paid' ? row.costEvidence : 'unverified' as const,
+            excludedReason: 'PAID_BLOCKED', costObservedAt: prior.costObservedAt, costScope: prior.costScope }
+        }
+        return row
+      })
+      combined = mergeProviderRanking(previous, provider, [...eligibleFresh, ...newer])
+      return JSON.stringify({ purpose, computedAt: new Date(nowMs).toISOString(), candidates: combined })
+    })
     // Decision 3 recovery: a ranking with >= 1 qualified candidate
     // clears that purpose's pending "no model" event, so the dashboard
     // banner disappears on next load. Best-effort and check-then-clear:
     // an all-excluded ranking leaves the event in place.
-    if (combined.some((candidate) => !candidate.excludedReason)) {
+    if (written && combined.some((candidate) => !candidate.excludedReason)) {
       try { await store.delete?.(noModelPendingKey(purpose)) } catch { /* best-effort: never break the refresh */ }
     }
   }
@@ -577,6 +667,7 @@ export async function bootstrapAutoRankingsForTask(input: AutoTaskBootstrapInput
       const provider = providers[index++]
       summary.scanned.push(provider)
       let timer: ReturnType<typeof setTimeout> | undefined
+      const observationStartedAt = input.nowMs ?? Date.now()
       let discovery: DiscoveryResult | null = null
       try {
         discovery = await Promise.race([
@@ -605,7 +696,7 @@ export async function bootstrapAutoRankingsForTask(input: AutoTaskBootstrapInput
         const capabilities = Object.fromEntries(result.models.map((model) => [
           model, { ...(catalog[model] || {}), ...(probes[model] || {}) } as ModelCapability,
         ]))
-        await computeAndPersistRankings({ store: input.store, provider, models: result.models, capabilities, nowMs: input.nowMs ?? Date.now() })
+        await computeAndPersistRankings({ store: input.store, provider, models: result.models, capabilities, nowMs: input.nowMs ?? Date.now(), observationStartedAt })
         summary.ranked.push(provider)
       }).catch((error) => { if (!captureDbError(error)) summary.failed.push(provider) })
       rankWrites = write

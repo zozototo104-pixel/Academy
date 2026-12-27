@@ -318,6 +318,44 @@ describe('round-robin background refresh (one provider per run)', () => {
     expect(models).not.toContain('gemini-old')
   })
 
+  test('pending older full catalog refresh cannot erase newer scoped negative price or another provider', async () => {
+    const backing = new Map<string, string>()
+    const memStore = { ...makeStore(backing), async compareAndSet(key: string, expected: string, value: string) {
+      if ((backing.get(key) || '') !== expected) return false
+      backing.set(key, value)
+      return true
+    } }
+    const provider = 'GEMINI', model = 'gemini-price-changed'
+    const key = 'AI_AUTO_RANKING:CHAT'
+    backing.set(key, JSON.stringify({ computedAt: new Date(1000).toISOString(), candidates: [
+      { provider, model, score: 1, costTier: 'free', costEvidence: 'zero_price' },
+      { provider: 'GROQ', model: 'unrelated', score: 0.5 },
+    ] }))
+    let entered!: () => void, release!: () => void
+    const start = new Promise<void>(resolve => { entered = resolve })
+    const wait = new Promise<void>(resolve => { release = resolve })
+    const old = autoRefresh.runAutoRefresh({
+      store: memStore, providers: [provider], nowMs: 2000, rankAfterRefresh: true,
+      discover: async () => { entered(); await wait; return { provider, models: [model], discoveryOk: true, autoCapabilities: {
+        [model]: { costTier: 'free', costEvidence: 'zero_price' },
+      } } },
+    })
+    await start
+    await autoRefresh.persistObservedRankingCost({ store: memStore, provider, model, observedAt: 3000, scope: 'a'.repeat(64), capability: { costTier: 'paid' } })
+    release()
+    await old
+    const result = () => autoMode.parseAutoRanking(backing.get(key) || '')
+    expect(result().find(row => row.model === model)).toMatchObject({ costTier: 'paid', costObservedAt: 3000, excludedReason: 'PAID_BLOCKED' })
+    expect(result().find(row => row.model === 'unrelated')).toMatchObject({ provider: 'GROQ', score: 0.5 })
+    // Even a subsequent regular paid catalog cannot authorize paid usage
+    // on the proof that was earned for a formerly free model.
+    backing.set('AI_PAID_USAGE_MODE', 'last_resort')
+    await autoRefresh.runAutoRefresh({ store: memStore, providers: [provider], nowMs: 4000, rankAfterRefresh: true,
+      discover: async () => ({ provider, models: [model], discoveryOk: true, autoCapabilities: { [model]: { costTier: 'paid' } } }),
+    })
+    expect(result().find(row => row.model === model)).toMatchObject({ costTier: 'paid', excludedReason: 'PAID_BLOCKED', costObservedAt: 3000 })
+  })
+
   test('runAutoRefresh discovers exactly one provider per run and advances the cursor', async () => {
     const seen: string[] = []
     const backing = new Map<string, string>()
