@@ -219,7 +219,7 @@ function PaymentAmount({ value, currency }: { value: number; currency?: unknown 
   return <span><span dir='ltr'>{amount}{code === 'USD' ? '$' : code ? ` ${code}` : ''}</span>{!code && <span className='text-xs'> · {typeof currency === 'string' && currency.trim() ? 'العملة غير موثقة' : 'العملة غير محددة'}</span>}</span>
 }
 
-function PaymentCurrencyTotals({ rows }: { rows: Payment[] }) {
+function PaymentCurrencyTotals({ rows, emptyCurrency }: { rows: Payment[]; emptyCurrency: string | null }) {
   const totals = new Map<string, number>()
   const unknown: Payment[] = []
   for (const row of rows) {
@@ -228,7 +228,7 @@ function PaymentCurrencyTotals({ rows }: { rows: Payment[] }) {
     else unknown.push(row)
   }
   return <div className='space-y-1 text-lg font-black text-[#0f2b46]'>
-    {rows.length === 0 && <p>0</p>}
+    {rows.length === 0 && <p>{emptyCurrency ? <PaymentAmount value={0} currency={emptyCurrency} /> : 0}</p>}
     {[...totals].map(([code, total]) => <p key={code}><PaymentAmount value={total} currency={code} /></p>)}
     {unknown.map(row => <p key={row.id}><PaymentAmount value={row.amount} currency={row.currency} /></p>)}
   </div>
@@ -708,6 +708,11 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
     .filter((p) => p.status === 'UNPAID')
     .filter((p) => paymentHasActiveWaiver(p) || !(p.admissionId && approvedPlanIds.has(p.admissionId) && ['TUITION', 'TUITION_INSTALLMENT'].includes(p.purpose)))
   const paidInvoices = payments.filter((p) => p.status === 'PAID')
+  // A zero subtotal can use a currency only when every invoice in this
+  // scoped snapshot has that same verified code. Empty, mixed and unknown
+  // records cannot establish a currency for the zero.
+  const invoiceCurrencies = new Set(payments.map(p => paymentCurrency(p.currency)))
+  const emptyInvoiceCurrency = invoiceCurrencies.size === 1 ? invoiceCurrencies.values().next().value ?? null : null
   const displayPayments = [...payments]
     .filter((p) => paymentHasActiveWaiver(p) || !(p.status === 'UNPAID' && p.admissionId && approvedPlanIds.has(p.admissionId) && p.purpose === 'TUITION'))
     .sort((a, b) => new Date(b.paidAt || b.createdAt).getTime() - new Date(a.paidAt || a.createdAt).getTime())
@@ -718,8 +723,8 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
       {effectivePlan && <h2 className="font-bold">خطة الرسوم · {tuitionPlans[0].program} · {tuitionPlans[0].reference}</h2>}
       {!trainerRequestId && !effectivePlan && <ScholarshipCampaignsCard />}
       <div className='grid grid-cols-2 gap-3 sm:grid-cols-3'>
-        <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-amber-100 p-2.5 text-amber-600'><Clock3 className='h-5 w-5' /></span><div className='min-w-0'>{(invoiceDueOutsideApprovedPlans.length > 0 || approvedPlansWithTuition.length === 0) && <PaymentCurrencyTotals rows={invoiceDueOutsideApprovedPlans} />}{approvedPlansWithTuition.map(plan => <p key={plan.admissionId} className='break-words text-xs font-bold text-slate-600'>متبقي خطة الرسوم — {plan.program}: <PaymentAmount value={plan.remainingTuition} /></p>)}<p className='text-[10px] font-bold text-slate-500'>مستحق السداد</p></div></CardContent></Card>
-        <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-emerald-100 p-2.5 text-emerald-600'><Wallet className='h-5 w-5' /></span><div className='min-w-0'><PaymentCurrencyTotals rows={paidInvoices} /><p className='text-[10px] font-bold text-slate-500'>إجمالي المسدد</p></div></CardContent></Card>
+        <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-amber-100 p-2.5 text-amber-600'><Clock3 className='h-5 w-5' /></span><div className='min-w-0'>{(invoiceDueOutsideApprovedPlans.length > 0 || approvedPlansWithTuition.length === 0) && <PaymentCurrencyTotals rows={invoiceDueOutsideApprovedPlans} emptyCurrency={emptyInvoiceCurrency} />}{approvedPlansWithTuition.map(plan => <p key={plan.admissionId} className='break-words text-xs font-bold text-slate-600'>متبقي خطة الرسوم — {plan.program}: <PaymentAmount value={plan.remainingTuition} /></p>)}<p className='text-[10px] font-bold text-slate-500'>مستحق السداد</p></div></CardContent></Card>
+        <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-emerald-100 p-2.5 text-emerald-600'><Wallet className='h-5 w-5' /></span><div className='min-w-0'><PaymentCurrencyTotals rows={paidInvoices} emptyCurrency={emptyInvoiceCurrency} /><p className='text-[10px] font-bold text-slate-500'>إجمالي المسدد</p></div></CardContent></Card>
         <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-[#f7edd0] p-2.5 text-[#a8841a]'><ReceiptText className='h-5 w-5' /></span><div><p className='text-lg font-black text-[#0f2b46]'>{displayPayments.length}</p><p className='text-[10px] font-bold text-slate-500'>عدد الفواتير</p></div></CardContent></Card>
       </div>
 

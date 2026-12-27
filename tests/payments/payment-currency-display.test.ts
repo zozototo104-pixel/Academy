@@ -105,6 +105,31 @@ describe('Payment currency display from actual local rendered component', () => 
       expect(await summary(page,'عدد الفواتير')).toContain('5')
     })
   })
+  test('unpaid USD invoices retain the official zero-paid subtotal and invoice count', async () => {
+    await scenario([payment('usd-a','USD',100.25,'UNPAID'),payment('usd-b','USD',151.25,'UNPAID')], [], async page => {
+      const titles=['مستحق السداد','إجمالي المسدد','عدد الفواتير']
+      const firstLines=await Promise.all(titles.map(async title=>(await summary(page,title)).split('\n')[0]))
+      expect(firstLines).toEqual(['251.5$','0$','2'])
+    })
+  })
+  test('a paid-only known currency produces the same currency zero due, not a default dollar', async () => {
+    for (const [currency,zero] of [['USD','0$'],['EUR','0 EUR']] as const) {
+      await scenario([payment('paid-only',currency,100)], [], async page => {
+        expect((await summary(page,'مستحق السداد')).split('\n')[0]).toBe(zero)
+      })
+    }
+  })
+  test('mixed or unverified invoice currency cannot label the empty opposite subtotal', async () => {
+    const sources=[['USD','EUR'],['USD',undefined],['EUR','ZZZ']] as const
+    for(const [one,two] of sources){
+      await scenario([payment('only-a',one,30,'UNPAID'),payment('only-b',two,20,'UNPAID')],[],async page=>{
+        expect((await summary(page,'إجمالي المسدد')).split('\n')[0]).toBe('0')
+      })
+      await scenario([payment('only-a',one,30),payment('only-b',two,20)],[],async page=>{
+        expect((await summary(page,'مستحق السداد')).split('\n')[0]).toBe('0')
+      })
+    }
+  })
   test('empty records do not imply any currency', async () => {
     await scenario([], [], async page => {
       for(const title of ['إجمالي المسدد','مستحق السداد']) {
