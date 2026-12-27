@@ -39,6 +39,17 @@ function makeStore(backing: Map<string, string>) {
     },
   }
 }
+function recoveryStore(backing: Map<string, string>) {
+  return {
+    ...makeStore(backing),
+    async compareAndSet(k: string, expected: string, next: string) {
+      if ((backing.get(k) || '') !== expected) return false
+      backing.set(k, next)
+      return true
+    },
+  }
+}
+
 const store = makeStore(values)
 
 function jsonResponse(body: unknown, status = 200) {
@@ -442,8 +453,9 @@ describe('first-task auto bootstrap (no synthetic model spend)', () => {
 
   test('a ranking that gains a qualified candidate clears that purpose’s pending no-model event', async () => {
     const backing = new Map<string, string>()
-    // Decision 3 recovery: the event the router recorded while nothing
-    // qualified must disappear once discovery qualifies a model.
+    // A ranked model also needs current proof under the configured keys.
+    values.set('GEMINI_API_KEY', 'synthetic-recovery')
+    backing.set('AI_AUTO_READINESS:GEMINI:gemini-model', readyFixture('synthetic-recovery'))
     backing.set('AI_AUTO_NO_MODEL_PENDING:CHAT', JSON.stringify({
       at: '2026-11-24T10:00:00.000Z', updatedAt: '2026-11-24T10:00:00.000Z',
       purpose: 'CHAT', status: 'PENDING_CHOICE', cause: 'PROVEN_EMPTY',
@@ -451,7 +463,7 @@ describe('first-task auto bootstrap (no synthetic model spend)', () => {
       bootstrap: null, choice: null, choiceAt: null,
     }))
     const result = await autoRefresh.bootstrapAutoRankingsForTask({
-      store: makeStore(backing),
+      store: recoveryStore(backing),
       providers: ['GEMINI'],
       claim: async () => true,
       discover: async (provider: string) => ({ provider, models: ['gemini-model'], discoveryOk: true }),
@@ -459,7 +471,7 @@ describe('first-task auto bootstrap (no synthetic model spend)', () => {
     })
     expect(result.ranked).toEqual(['GEMINI'])
     expect(autoMode.parseAutoRanking(backing.get('AI_AUTO_RANKING:CHAT')).some((item) => !item.excludedReason)).toBe(true)
-    expect(backing.has('AI_AUTO_NO_MODEL_PENDING:CHAT')).toBe(false)
+    expect(backing.get('AI_AUTO_NO_MODEL_PENDING:CHAT')).toBe('')
   })
 
   test('an all-excluded ranking leaves the pending no-model event in place', async () => {
@@ -1318,5 +1330,222 @@ describe('checkpointed database interruptions (PR 246 gaps)', () => {
       },
     })
     expect(timedOut).toMatchObject({ claimed: true, ranked: [], failed: ['SLOW'] })
+  })
+})
+
+describe('scope recovery', () => {
+  const provider = 'ZAI'
+  const model = 'glm-4.5'
+  const reserve = 'glm-4.6'
+  const pending = (purpose: string) => autoMode.noModelPendingKey(purpose)
+  const key = 'AI_AUTO_READINESS:ZAI:' + model
+  const row = (id: string) => ({ provider, model: id, costTier: 'free' as const, costEvidence: 'zero_price' as const })
+  const seed = (purpose: string) => {
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    const at = new Date().toISOString()
+    values.set(pending(purpose), JSON.stringify({ at, updatedAt: at, purpose, status: 'PENDING_CHOICE', cause: 'PROVEN_EMPTY' }))
+  }
+  let tick = 0
+  const refresh = (models = [model], storage: typeof store = recoveryStore(values)) => autoRefresh.runAutoRefresh({
+    nowMs: Date.now() + tick++, store: storage, providers: [provider], rankAfterRefresh: true,
+    discover: async () => ({ provider, models, discoveryOk: true }),
+    capabilitiesForProvider: async () => Object.fromEntries(models.map(id => [id, { ...row(id), vision: true, audit: true, contextLength: 128000 }])),
+  })
+
+  for (const purpose of autoMode.AUTO_PURPOSES) test('only fresh, scoped task evidence clears ' + purpose, async () => {
+    seed(purpose)
+    const saved = values.get(pending(purpose))
+    const ready = JSON.parse(readyFixture('test-zai-key'))
+    values.set(key, JSON.stringify({ ...ready, checks: { ...ready.checks, [purpose]: Date.now() - 86401000 } }))
+    await refresh()
+    expect(values.get(pending(purpose))).toBe(saved)
+    values.set(key, readyFixture('previous-key'))
+    await refresh()
+    expect(values.get(pending(purpose))).toBe(saved)
+    values.set(key, JSON.stringify(ready))
+    await refresh()
+    expect(values.get(pending(purpose))).toBe('')
+    expect(fetchCalls).toEqual([])
+  })
+
+  for (const change of ['expiry', 'rotation', 'quota', 'health', 'lost proof', 'failed check', 'late rotation', 'stable']) {
+    test('decision boundary during readiness read: ' + change, async () => {
+      seed('CHAT')
+      const event = pending('CHAT')
+      const original = values.get(event)
+      const ready = JSON.parse(readyFixture('test-zai-key'))
+      const expires = ready.at + 60000
+      ready.checks.CHAT = expires - 86400000
+      values.set(key, JSON.stringify(ready))
+      let now = expires - 1
+      let proofReads = 0
+      let changed = false
+      let clears = 0
+      const controlled = {
+        ...store,
+        decisionNow: () => now,
+        async read(keys: string[]) {
+          const result = await store.read(keys)
+          if (keys.includes(key) && ++proofReads === (change === 'late rotation' ? 2 : 1)) {
+            changed = true
+            if (change === 'expiry') now = expires
+            if (change === 'rotation' || change === 'late rotation') process.env.ZAI_API_KEY = 'different-key'
+            if (change === 'quota') values.set(key, JSON.stringify({ ...ready, state: 'QUOTA', until: expires + 60000 }))
+            if (change === 'health') values.set('AI_MODEL_HEALTH:ZAI:' + model, JSON.stringify({
+              ok: false, checkedAt: new Date().toISOString(), status: 403, keyScope: ready.keyScope,
+            }))
+            if (change === 'lost proof') values.delete(key)
+            if (change === 'failed check') values.set(autoRefresh.taskPreflightKey('CHAT'), JSON.stringify({
+              at: ready.at, kind: 'json', verdicts: [{ provider, model, pass: false, available: true, latencyMs: 1 }],
+            }))
+          }
+          return result
+        },
+        async compareAndSet(k: string, expected: string, next: string) {
+          if (k === event) clears++
+          if ((values.get(k) || '') !== expected) return false
+          values.set(k, next)
+          return true
+        },
+      }
+      await refresh([model], controlled)
+      expect(changed).toBe(true)
+      expect(clears).toBe(change === 'stable' ? 1 : 0)
+      expect(values.get(event)).toBe(change === 'stable' ? '' : original)
+      expect(fetchCalls).toEqual([])
+    })
+  }
+
+  test('decision boundary without CAS cannot erase a pending report', async () => {
+    seed('CHAT')
+    const original = values.get(pending('CHAT'))
+    values.set(key, readyFixture('test-zai-key'))
+    await refresh([model], makeStore(values))
+    expect(values.get(pending('CHAT'))).toBe(original)
+  })
+
+  test('decision boundary after a slow successful preflight keeps expired pending', async () => {
+    seed('CHAT')
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([row(model)]))
+    const at = Date.now()
+    let now = at
+    const controlled = { ...recoveryStore(values), decisionNow: () => now }
+    const scope = await textAi.textAiProviderKeyScope(provider)
+    const event = pending('CHAT')
+    const original = values.get(event)
+    await autoRefresh.preflightAutoCandidatesForTask({
+      store: controlled, purpose: 'CHAT', candidates: [row(model)], keyScopeForProvider: () => scope,
+      nowMs: at, claim: async () => true, callModel: async () => {
+        now += 86400000
+        return { ok: true, text: '{"probe":true,"value":42}' }
+      },
+    })
+    expect(JSON.parse(values.get(key)!)).toMatchObject({ state: 'READY', until: now })
+    expect(values.get(event)).toBe(original)
+  })
+
+  test('a concurrent report survives recovery until the next verified refresh', async () => {
+    seed('CHAT')
+    const event = pending('CHAT')
+    const newer = JSON.stringify({ ...JSON.parse(values.get(event)!), cause: 'NEVER_COMPUTED' })
+    const cas = {
+      ...store,
+      async compareAndSet(k: string, expected: string, next: string) {
+        if (k === event) values.set(k, newer)
+        if ((values.get(k) || '') !== expected) return false
+        values.set(k, next)
+        return true
+      },
+    }
+    values.set(key, readyFixture('test-zai-key'))
+    await refresh([model], cas)
+    expect(values.get(event)).toBe(newer)
+    await refresh([model], cas)
+    expect(autoMode.parseNoModelPendingEvent(values.get(event))).toBeNull()
+    expect(values.get(event)).toBe('')
+  })
+
+  for (const status of [402, 429]) test('scoped block survives a saved pass until expiry ' + status, async () => {
+    const now = Date.now()
+    const scope = await textAi.textAiProviderKeyScope(provider)
+    const calls: number[] = []
+    const check = (nowMs: number) => autoRefresh.preflightAutoCandidatesForTask({
+      store, purpose: 'CHAT', candidates: [row(model)], keyScopeForProvider: () => scope,
+      nowMs, claim: async () => true, callModel: async () => {
+        calls.push(nowMs)
+        return { ok: true, text: '{"probe":true,"value":42}' }
+      },
+    })
+    await check(now)
+    const until = now + (status === 402 ? 360 : 15) * 60000
+    values.set(key, JSON.stringify({ keyScope: scope, source: 'task', state: status === 402 ? 'PAYMENT_REQUIRED' : 'QUOTA', at: now, until }))
+    expect(await check(until - 1)).toEqual([])
+    expect(calls).toEqual([now])
+    await check(until)
+    expect(calls).toEqual([now, until])
+    expect(JSON.parse(values.get(key)!)).toMatchObject({ state: 'READY', checks: { CHAT: until } })
+  })
+
+  test('removal of the proven model and a later failed check keep the event', async () => {
+    seed('CHAT')
+    values.set(key, readyFixture('test-zai-key'))
+    await refresh([reserve])
+    expect(values.has(pending('CHAT'))).toBe(true)
+    values.set(autoRefresh.taskPreflightKey('CHAT'), JSON.stringify({
+      at: Date.now(), kind: 'json', verdicts: [{ provider, model, pass: false, available: true, latencyMs: 1 }],
+    }))
+    await refresh()
+    expect(values.has(pending('CHAT'))).toBe(true)
+    values.set('AI_AUTO_READINESS:ZAI:' + reserve, readyFixture('test-zai-key'))
+    await refresh([model, reserve])
+    expect(values.get(pending('CHAT'))).toBe('')
+  })
+
+  test('a scoped preflight does not reuse a pass after key rotation or lost proof', async () => {
+    const calls: string[] = []
+    const check = async () => {
+      const scope = await textAi.textAiProviderKeyScope(provider)
+      await autoRefresh.preflightAutoCandidatesForTask({
+        store, purpose: 'CHAT', candidates: [row(model)], keyScopeForProvider: () => scope,
+        claim: async () => true, callModel: async () => {
+          calls.push('probe')
+          return { ok: true, text: '{"probe":true,"value":42}' }
+        },
+      })
+    }
+    await check()
+    await check()
+    expect(calls).toHaveLength(1)
+    process.env.ZAI_API_KEY = 'rotated-fixture'
+    await check()
+    expect(calls).toHaveLength(2)
+    values.delete(key)
+    await check()
+    expect(calls).toHaveLength(3)
+  })
+
+  test('router with one slot follows the new catalog after rotation and clears pending after the successful probe', async () => {
+    seed('CHAT')
+    values.set('AI_AUTO_MODE_CONFIG', JSON.stringify({ probeBudgetPerRun: 1 }))
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([row(reserve), row(model)]))
+    values.set(key, readyFixture('previous-key'))
+    values.set(autoRefresh.taskPreflightKey('CHAT'), JSON.stringify({
+      at: Date.now() - 1000, kind: 'json', verdicts: [{ provider, model, pass: true, available: true, latencyMs: 1 }],
+    }))
+    const old = db.$queryRawUnsafe
+    const calls: string[] = []
+    textAi.__setTextAiSettingStoreForTests(recoveryStore(values))
+    db.$queryRawUnsafe = async () => [{ key: 'lease' }]
+    globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
+      const id = JSON.parse(String(init?.body)).model
+      const probe = String(init?.body).includes('Reply ONLY as JSON')
+      calls.push(id + (probe ? ':probe' : ':task'))
+      return jsonResponse({ choices: [{ message: { content: probe ? '{"probe":true,"value":42}' : '{"result":42}' } }] })
+    }) as any
+    try {
+      await textAi.textAiCompleteJson({ purpose: 'CHAT', system: 'fixture', history: [{ role: 'user', text: 'synthetic' }] })
+      expect(calls).toEqual([reserve + ':probe', reserve + ':task'])
+      expect(values.get(pending('CHAT'))).toBe('')
+    } finally { db.$queryRawUnsafe = old }
   })
 })

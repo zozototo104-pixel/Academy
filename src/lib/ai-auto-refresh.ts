@@ -18,10 +18,11 @@
 // so tests run them with an in-memory store and stubbed fetch.
 import { db } from '@/lib/db'
 import { dbConnectionErrorCode } from '@/lib/db-connection-errors'
-import { failureState, loadVerdicts, readinessForTask, readinessKey, saveVerdict, verdict } from './ai-auto-readiness'
+import { failureState, loadVerdicts, readVerdict, readinessForTask, readinessKey, saveVerdict, verdict } from './ai-auto-readiness'
 import {
   AUTO_PURPOSES,
   autoCostTier,
+  autoTierOrder,
   capabilityHardFilterReason,
   recentAutoStats,
   autoRankingKey,
@@ -60,12 +61,12 @@ export const ROUND_ROBIN_PROVIDERS: readonly string[] = [
 ]
 
 export interface AutoRefreshStore {
+  // Sample at recovery time, independently of the discovery/probe timestamp.
+  decisionNow?(): number
   read(keys: string[]): Promise<Record<string, string>>
   write(key: string, value: string): Promise<void>
   compareAndSet?(key: string, expected: string, value: string): Promise<boolean>
-  // Optional: present on the router's settingStore, the test stores and
-  // the cron route's inline store. A store without delete simply cannot
-  // clear a pending no-model event (decision 3 recovery).
+  // Pending recovery requires compareAndSet, never an unconditional delete.
   delete?(key: string): Promise<void>
 }
 
@@ -289,11 +290,35 @@ export interface TaskPreflightInput {
 // Vercel workers. Transient failures retry after a 10-minute lease; normal
 // requests incur zero calls. Sorting never admits excluded candidates.
 export async function preflightAutoCandidatesForTask(input: TaskPreflightInput): Promise<AutoCandidate[]> {
-  const candidates = input.candidates.filter(item => item.costTier === 'free' && !item.excludedReason)
+  let candidates = input.candidates.filter(item => item.costTier === 'free' && !item.excludedReason)
   if (!AUTO_PURPOSES.includes(input.purpose as typeof AUTO_PURPOSES[number]) || !candidates.length) return candidates
   const nowMs = input.nowMs ?? Date.now()
   const key = taskPreflightKey(input.purpose)
-  const saved = parseTaskPreflight((await input.store.read([key]))[key] || '')
+  const purpose = input.purpose as TextAiPurpose
+  const pending = noModelPendingKey(purpose)
+  const rows = await input.store.read([key, pending])
+  let saved = parseTaskPreflight(rows[key] || '')
+  const scopeFor = input.keyScopeForProvider
+  if (scopeFor) {
+    // A saved pass is an ordering hint, never a replacement for the
+    // corresponding task proof on this key set. Respect active blocks too.
+    const scoped = candidates.map(c => ({ ...c, keyScope: scopeFor(c.provider) }))
+    const records = await loadVerdicts(input.store, scoped, nowMs)
+    const ready = new Set<string>()
+    candidates = candidates.filter((c, index) => {
+      if (!scoped[index].keyScope) return false
+      const record = readinessForTask(records.get(readinessKey(c)), purpose, nowMs)
+      if (record?.state === 'READY') ready.add(readinessKey(c))
+      return !record || record.state === 'READY'
+    })
+    if (!candidates.length) return []
+    if (saved?.verdicts.some(v => v.pass)) {
+      const verdicts = saved.verdicts.filter(v => !v.pass || ready.has(readinessKey(v)))
+      // Losing the only pass is not a failed round. The existing lease
+      // still limits retries, including after a key or catalog change.
+      saved = verdicts.some(v => v.pass) ? { ...saved, verdicts } : null
+    }
+  }
   const available = new Set(candidates.map((item) => `${item.provider}:${item.model}`))
   const passedStillEligible = saved?.verdicts.some((item) => item.pass && available.has(`${item.provider}:${item.model}`)) || false
   // Exponential backoff if an entire pool is down: 10, 20, 40 ... up
@@ -367,6 +392,9 @@ export async function preflightAutoCandidatesForTask(input: TaskPreflightInput):
     consecutiveFailures: verdicts.some((item) => item.pass) ? 0 : failures + 1,
   }
   await input.store.write(key, JSON.stringify(snapshot))
+  if (rows[pending] && verdicts.some(v => v.pass)) {
+    await clearRecoveredPending(input.store, [purpose], rows)
+  }
   return orderByTaskPreflight(candidates, snapshot)
 }
 
@@ -511,6 +539,69 @@ async function refreshCostPolicy(rows: Record<string, string>, provider: string)
     autoCostTier({ provider, model, costTier: capability?.costTier, costEvidence: capability?.costEvidence }, tiers[provider], paid, value('AI_PROVIDER_TIER_OPENAI_COMPAT'))
 }
 
+// Discovery can rank a model before any task proof exists. Revisit only
+// pending purposes, using the same read-only admission checks as the dashboard.
+async function clearRecoveredPending(store: AutoRefreshStore, purposes: TextAiPurpose[], initial: Record<string, string>) {
+  if (!purposes.length || !store.compareAndSet) return
+  try {
+    const keys = purposes.map(autoRankingKey)
+    const rows = await store.read(keys)
+    const pools = purposes.map(purpose => ({
+      purpose, candidates: parseAutoRanking(rows[autoRankingKey(purpose)]).filter(c => !c.excludedReason),
+    }))
+    const inventory = pools.flatMap(pool => pool.candidates)
+    if (!inventory.length) return
+    const { textAiAutoMonitoringPolicy } = await import('./text-ai')
+    const policy = await textAiAutoMonitoringPolicy(inventory)
+    const clock = () => store.decisionNow?.() ?? Date.now()
+    const admittedScope = (current: typeof policy, c: AutoCandidate, purpose: TextAiPurpose) => {
+      const { costTier, keyScope, excludedReason } = current.inspect(c, purpose)
+      if (excludedReason || costTier === 'unknown' || !autoTierOrder(current.paidMode, false).includes(costTier) ||
+          (costTier === 'paid' && !current.budgetAvailable)) return
+      return keyScope
+    }
+    const admitted = pools.map(({ purpose, candidates }) => ({
+      purpose,
+      candidates: candidates.flatMap(c => {
+        const keyScope = admittedScope(policy, c, purpose)
+        return keyScope ? [{ ...c, keyScope }] : []
+      }),
+    }))
+    const records = await loadVerdicts(store, admitted.flatMap(pool => pool.candidates), clock())
+    for (const { purpose, candidates } of admitted) {
+      const pending = noModelPendingKey(purpose)
+      const ranking = autoRankingKey(purpose)
+      const check = taskPreflightKey(purpose)
+      const possible = candidates.filter(c => records.get(readinessKey(c))?.state === 'READY')
+      if (!initial[pending] || !possible.length) continue
+      // Refresh policy after reading proof: keys or health can change during
+      // that read. Retain the report if evidence changes during policy lookup.
+      const keys = [pending, ranking, check, ...possible.map(readinessKey)]
+      const latest = await store.read(keys)
+      if (latest[pending] !== initial[pending] || latest[ranking] !== rows[ranking]) continue
+      const current = await textAiAutoMonitoringPolicy(possible)
+      const confirmed = await store.read(keys)
+      if (keys.some(k => latest[k] !== confirmed[k])) continue
+      const snapshot = parseTaskPreflight(latest[check] || '')
+      const now = clock()
+      if (!Number.isFinite(now)) continue
+      const fresh = snapshot && now >= snapshot.at && now - snapshot.at < AI_AUTO_TASK_PREFLIGHT_VALID_MS ? snapshot : null
+      const eligible = possible.flatMap(c => {
+        if (admittedScope(current, c, purpose) !== c.keyScope) return []
+        const proof = readVerdict(latest[readinessKey(c)], now, c.keyScope)
+        const readiness = readinessForTask(proof, purpose, now)
+        return readiness?.state === 'READY' ? [{ ...c, readiness }] : []
+      })
+      const ordered = orderByTaskPreflight(eligible, fresh, null, purpose)
+      const decision = clock()
+      if (!Number.isFinite(decision) || decision < now ||
+          !ordered.some(c => c.availability !== 'failed' && readinessForTask(c.readiness, purpose, decision)?.state === 'READY')) continue
+      // CAS guards the report only. The policy and evidence are separate reads.
+      await store.compareAndSet(pending, initial[pending], '')
+    }
+  } catch { /* Diagnostic recovery cannot fail a refresh or a successful preflight. */ }
+}
+
 async function computeAndPersistRankings(args: {
   store: AutoRefreshStore
   provider: string
@@ -527,7 +618,8 @@ async function computeAndPersistRankings(args: {
     `AI_MODEL_HEALTH:${provider}:${model}`,
     ...AUTO_PURPOSES.map((purpose) => `AI_MODEL_STATS:${purpose}:${provider}:${model}`),
   ])
-  const rows = await store.read([...rankingKeys, ...statsKeys, ...AUTO_COST_KEYS])
+  const rows = await store.read([...rankingKeys, ...statsKeys, ...AUTO_COST_KEYS, ...AUTO_PURPOSES.map(noModelPendingKey)])
+  const pending: TextAiPurpose[] = []
   const policy = await refreshCostPolicy(rows, provider)
   const keyState = await import('./text-ai').then(m => m.textAiMonitoringKeyState(provider)).catch(() => undefined)
   const allowPaid = ['last_resort', 'critical_first'].includes(String(rows.AI_PAID_USAGE_MODE || process.env.AI_PAID_USAGE_MODE || '').toLowerCase())
@@ -597,14 +689,9 @@ async function computeAndPersistRankings(args: {
       combined = mergeProviderRanking(previous, provider, [...eligibleFresh, ...newer])
       return JSON.stringify({ purpose, computedAt: new Date(nowMs).toISOString(), candidates: combined })
     })
-    // Decision 3 recovery: a ranking with >= 1 qualified candidate
-    // clears that purpose's pending "no model" event, so the dashboard
-    // banner disappears on next load. Best-effort and check-then-clear:
-    // an all-excluded ranking leaves the event in place.
-    if (written && combined.some((candidate) => !candidate.excludedReason)) {
-      try { await store.delete?.(noModelPendingKey(purpose)) } catch { /* best-effort: never break the refresh */ }
-    }
+    if (written && rows[noModelPendingKey(purpose)]) pending.push(purpose)
   }
+  await clearRecoveredPending(store, pending, rows)
   return [...AUTO_PURPOSES]
 }
 
