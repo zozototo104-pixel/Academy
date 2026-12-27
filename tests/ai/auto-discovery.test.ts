@@ -1,6 +1,6 @@
 /// <reference types="bun-types" />
 import { readyFixture } from './auto-ready-fixture'
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, mock, setSystemTime, test } from 'bun:test'
 
 // Step 3 — discovery + refresh + retirement detection. The router is
 // driven for real with stubbed HTTP (same pattern as
@@ -734,15 +734,26 @@ test('a real pinned background 402 keeps the model out of the following task, th
     callModel: autoRefresh.callPinnedAutoProbeModel, rankAfterRefresh: true,
   }
   const now = Date.now()
-  await autoRefresh.runAutoRefresh({ ...input, nowMs: now })
-  const key = 'AI_AUTO_READINESS:ZAI:glm-4.5'
-  expect(JSON.parse(values.get(key) || '{}')).toMatchObject({ state: 'PAYMENT_REQUIRED', source: 'probe' })
-  await textAi.textAiCompleteJson({ system: 'test', history: [{ role: 'user', text: 'hello' }], purpose: 'CHAT' })
-  expect(calls).toEqual([models[0], models[1], models[1]])
-  recovered = true
-  await autoRefresh.runAutoRefresh({ ...input, nowMs: now + 6 * 60 * 60_000 + 1 })
-  expect(calls).toEqual([models[0], models[1], models[1], models[0], models[1]])
-  expect(JSON.parse(values.get(key) || '{}').state).toBe('READY')
+  setSystemTime(new Date(now))
+  try {
+    await autoRefresh.runAutoRefresh({ ...input, nowMs: now })
+    const key = 'AI_AUTO_READINESS:ZAI:glm-4.5'
+    const cooldownKey = 'AI_COOLDOWN:ZAI:1:glm-4.5'
+    const expiresAt = now + 6 * 60 * 60_000
+    expect(JSON.parse(values.get(key) || '{}')).toMatchObject({ state: 'PAYMENT_REQUIRED', source: 'probe', until: expiresAt })
+    expect(JSON.parse(values.get(cooldownKey) || '{}')).toMatchObject({ status: 402, until: new Date(expiresAt).toISOString() })
+    await textAi.textAiCompleteJson({ system: 'test', history: [{ role: 'user', text: 'hello' }], purpose: 'CHAT' })
+    expect(calls).toEqual([models[0], models[1], models[1]])
+    recovered = true
+    // Advance both clocks: the injected refresh clock and the wall clock
+    // used by the shared model+credential cooldown at dispatch.
+    setSystemTime(new Date(expiresAt + 1))
+    await autoRefresh.runAutoRefresh({ ...input, nowMs: expiresAt + 1 })
+    expect(calls).toEqual([models[0], models[1], models[1], models[0], models[1]])
+    expect(JSON.parse(values.get(key) || '{}').state).toBe('READY')
+  } finally {
+    setSystemTime()
+  }
 })
 
 test('scheduled qualification rotates, rechecks quota and feeds per-purpose routing without user probes', async () => {
