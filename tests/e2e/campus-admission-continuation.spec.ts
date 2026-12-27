@@ -114,8 +114,10 @@ test('incomplete admission from campus resumes saved files and commits once afte
     db.notification.count({ where: { userId: owner.id, type: 'ADMISSION' } }),
     db.enrollment.count({ where: { userId: owner.id, programId: p.id } }),
   ])
-  const [first] = await mine()
-  expect(first).toMatchObject({ id: applicationId, status: 'UPLOADING_DOCUMENTS', canResumeDocumentUpload: true })
+  const applicationList = await mine()
+  expect(applicationList).toHaveLength(1)
+  const [first] = applicationList
+  expect(first).toMatchObject({ id: applicationId, reference, status: 'UPLOADING_DOCUMENTS', canResumeDocumentUpload: true })
   expect(first.documents.map(d => d.docType)).toEqual(['PHOTO'])
   expect(first.pendingUploadDocs.map(d => d.type)).toEqual(['ID'])
   expect((await page.request.post(api + '/finalize', { data: decision })).status()).toBe(400)
@@ -184,8 +186,11 @@ test('incomplete admission from campus resumes saved files and commits once afte
   expect(new URL(page.url()).pathname).toBe('/campus')
   await expect(page.locator(frame)).toHaveCount(1)
   const referenceInput = view.getByPlaceholder('AACT-2026-...')
-  await referenceInput.fill(reference)
-  await expect(referenceInput, 'complete synthetic reference before submitting').toHaveValue(reference)
+  // The authenticated applicant has exactly one incomplete application.
+  // The official mine reader pre-fills its reference asynchronously.
+  // Assert the real prefill instead of typing into that same field while
+  // the official source is loading; the following GET must still use it.
+  await expect(referenceInput, 'official applicant reference before submitting').toHaveValue(reference)
   const tracked = page.waitForResponse(response => {
     const url = new URL(response.url())
     return url.origin === origin && url.pathname === '/api/admissions' &&
