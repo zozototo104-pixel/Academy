@@ -619,7 +619,7 @@ export async function POST(req: NextRequest) {
       const id = String(body?.id || '').trim().toUpperCase()
       if (!id || id === 'AUTO' || isCustomTextAiProviderId(id)) return NextResponse.json({ error: 'المزوّد غير صالح' }, { status: 400 })
       try {
-        const catalog = await refreshDiscoveryForProvider(id, false, false, true)
+        const catalog = await refreshDiscoveryForProvider(id, false, false, true, true)
         return NextResponse.json({ ok: true, ...catalog })
       } catch {
         return NextResponse.json({ error: 'تعذر تحديث نماذج المزوّد. راجع الرابط والمفتاح.' }, { status: 400 })

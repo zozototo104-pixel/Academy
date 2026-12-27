@@ -446,7 +446,7 @@ const freeModelsCache = new Map<string, FreeModelsCacheEntry>()
 // A per-call observation, not the shared or persistent discovery cache.
 // It is emitted only by a successful network fetch using the supplied key.
 type HealthCatalogCapture = (entry: FreeModelsCacheEntry) => void
-type InventoryObserver = (payload: unknown) => void
+type InventoryObserver = (payload: unknown, redirected?: boolean) => void
 
 type TextAiSettingStore = {
   read(keys: string[]): Promise<Record<string, string>>
@@ -1313,19 +1313,38 @@ function rethrowDbConnectionIfPreserved(error: unknown, preserve: boolean) {
   if (preserve && dbConnectionErrorCode(error)) throw error
 }
 
-async function readSettings(keys: string[], preserveDbError = false): Promise<Record<string, string>> {
+// Only the new durable OpenRouter CHAT pricing observation uses this
+// strict read. Existing legacy discovery and routing retain their fallback
+// behavior when a setting is missing or cannot be decrypted.
+const OPENROUTER_PRICE_SETTINGS = new Set([
+  AI_AUTO_MODE_ENABLED_KEY, 'AI_PROVIDER_TIERS', 'AI_PAID_MODELS', 'AI_PAID_USAGE_MODE',
+  'OPENROUTER_BASE_URL', 'OPENROUTER_API_KEY', 'OPENROUTER_API_KEYS',
+])
+async function readSettings(keys: string[], preserveDbError = false, strictOpenRouterPriceRead = false): Promise<Record<string, string>> {
   try {
     const values = await settingStore().read(keys)
     const out: Record<string, string> = {}
-    for (const key of keys) out[key] = decryptSettingValue(key, String(values[key] || ''))
+    for (const key of keys) {
+      if (strictOpenRouterPriceRead && OPENROUTER_PRICE_SETTINGS.has(key) &&
+          (!Object.hasOwn(values, key) || typeof values[key] !== 'string')) throw Error('OPENROUTER_PRICE_SETTINGS_UNAVAILABLE')
+      const raw = String(values[key] || '')
+      const decoded = decryptSettingValue(key, raw)
+      // The canonical settings reader returns an empty value for unreadable
+      // encrypted/legacy plaintext credentials. That is appropriate for
+      // diagnostics but cannot prove the configured key set for a write.
+      if (strictOpenRouterPriceRead && (key === 'OPENROUTER_API_KEY' || key === 'OPENROUTER_API_KEYS') &&
+          raw.trim() && !parseKeys(decoded).length) throw Error('OPENROUTER_PRICE_CREDENTIAL_UNAVAILABLE')
+      out[key] = decoded
+    }
     return out
   } catch (error) {
+    if (strictOpenRouterPriceRead) throw error
     rethrowDbConnectionIfPreserved(error, preserveDbError)
     return Object.fromEntries(keys.map((k) => [k, '']))
   }
 }
 
-async function settings(preserveDbError = false) {
+async function settings(preserveDbError = false, strictOpenRouterPriceRead = false) {
   const rows = await readSettings([
     'AI_TEXT_PROVIDER', 'AI_ROUTER_POLICY', 'AI_ROUTER_POLICY_SOURCE', 'AI_POLICY_RANK_BY', 'AI_FAMILY_QUALITY_ORDER', 'AI_FAMILY_COST_ORDER', 'AI_PROVIDER_TIERS', 'AI_PAID_FIRST', 'AI_ROUTER_ALLOW_PUBLIC_GATEWAYS', 'AI_ACADEMIC_ALLOWLIST', 'AI_ACADEMIC_ALLOWLIST_STRICT', 'AI_VERIFIER_PREFERRED', 'AI_VERIFIER_STRICT', 'AI_STICKY_ON_SUCCESS', 'AI_ROUTER_COOLDOWN_MINUTES', 'AI_PROVIDER_FALLBACK_ORDER', 'AI_PROVIDER_FALLBACK_ORDER_ENABLED',
     AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_MODE_CONFIG_KEY, ...AUTO_PURPOSES.map((purpose) => autoRankingKey(purpose)), AI_AUTO_RANKING_ASR_KEY,
@@ -1347,7 +1366,7 @@ async function settings(preserveDbError = false) {
     'CLOUDFLARE_API_KEY', 'CLOUDFLARE_API_KEYS', 'CLOUDFLARE_TEXT_MODEL', 'CLOUDFLARE_BASE_URL',
     'APINEX_API_KEY', 'APINEX_API_KEYS', 'APINEX_TEXT_MODEL', 'APINEX_BASE_URL',
     'OXION_API_KEY', 'OXION_API_KEYS', 'OXION_TEXT_MODEL', 'OXION_BASE_URL',
-  ], preserveDbError)
+  ], preserveDbError, strictOpenRouterPriceRead)
   const customProviders = parseCustomTextAiProviders(rows[CUSTOM_AI_PROVIDERS_SETTING])
   const customKeyRows = await readSettings(customProviders.map((entry) => customTextAiKeySetting(entry.id)), preserveDbError)
   const customProviderKeys: Record<string, string[]> = Object.fromEntries(customProviders.map((entry) => [
@@ -1956,6 +1975,41 @@ function catalogCost(row: any): Pick<ModelCapability, 'costTier' | 'costEvidence
   return denied ? unverified : { costTier: 'free', costEvidence: 'zero_price' }
 }
 
+// OpenRouter's documented unfiltered, unpaginated GET /api/v1/models
+// returns data, total_count and links.next:null. Validate unique canonical
+// raw IDs *before* any projection can deduplicate or omit a nontext sibling.
+function projectCompleteOpenRouterChatCost(payload: unknown, at: number, key: string): InventorySnapshot | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
+  const envelope = payload as Record<string, unknown>
+  const data = envelope.data
+  const links = envelope.links
+  if (Object.keys(envelope).some(k => !['data', 'total_count', 'links'].includes(k)) ||
+      !Array.isArray(data) || !Number.isSafeInteger(envelope.total_count) || envelope.total_count !== data.length ||
+      !links || typeof links !== 'object' || Array.isArray(links) ||
+      Object.keys(links).length !== 1 || (links as Record<string, unknown>).next !== null) return null
+  const identities = new Set<string>()
+  for (const item of data) {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || !Object.hasOwn(item, 'id') ||
+        typeof item.id !== 'string' || item.id !== item.id.trim() || !validModelName(item.id) ||
+        'model_name' in item || 'model' in item) return null
+    const id = item.id.toLowerCase()
+    if (identities.has(id)) return null
+    identities.add(id)
+  }
+  if (identities.size !== envelope.total_count) return null
+  // Complete raw coverage is separate from local text-capability filtering.
+  // The inventory projector may legitimately omit a unique nontext model,
+  // but its unsafe-ID/partial marker is never accepted as complete proof.
+  const observed = projectInventory(payload, at, 'OPENROUTER', [key], row => {
+    const pricing = row.pricing
+    if (!pricing || typeof pricing !== 'object' || Array.isArray(pricing) ||
+        !Object.hasOwn(pricing, 'prompt') || !Object.hasOwn(pricing, 'completion') ||
+        'price' in row || 'cost' in row) return { costTier: 'unknown' }
+    return catalogCost(row)
+  })
+  return observed && !observed.partial ? observed : null
+}
+
 // The health button uses the same strict pricing evidence as discovery.
 function healthFreeEvidenceFromCatalog(row: unknown): ModelCapability['healthFreeEvidence'] {
   const cost = catalogCost(row)
@@ -2185,7 +2239,7 @@ async function fetchOpenAiCompatibleModelRows(provider: ConcreteProvider, baseUr
     if (sourceRows.length && !sourceRows.some(row => validModelName(normalizeFreeModelName(provider, modelId(row))))) {
       return { rows: [], sourceCount: 0, ok: false }
     }
-    observeInventory?.(data)
+    observeInventory?.(data, response.redirected)
     return {
       sourceCount: sourceRows.length,
       ok: true,
@@ -2539,7 +2593,7 @@ async function discoveryKey(provider: ConcreteProvider, s: Settings, preserveDbE
   return keys[0]
 }
 
-async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { forceRefresh?: boolean; observe?: AutoCatalogObserver; preserveDbError?: boolean; awaitInventory?: boolean; healthDiscovery?: { key: string; capture: HealthCatalogCapture; onInventorySave?: (pending: Promise<boolean>) => void } }): Promise<string[]> {
+async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { forceRefresh?: boolean; observe?: AutoCatalogObserver; preserveDbError?: boolean; awaitInventory?: boolean; recordExistingChatCost?: boolean; healthDiscovery?: { key: string; capture: HealthCatalogCapture; onInventorySave?: (pending: Promise<boolean>) => void } }): Promise<string[]> {
   const baseUrl = baseFor(s, provider)
   const key = opts?.healthDiscovery?.key ?? await discoveryKey(provider, s, opts?.preserveDbError)
   const capture = opts?.healthDiscovery?.capture
@@ -2581,7 +2635,19 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
   }
 
   const inventoryObservation: { snapshot?: InventorySnapshot | null } = {}
-  const observeInventory: InventoryObserver = payload => {
+  let authenticatedChatCost: InventorySnapshot | null = null
+  const observeInventory: InventoryObserver = (payload, redirected) => {
+    try {
+      // Only the existing administrator-requested official OpenRouter GET,
+      // with its exact single configured credential and no redirect.
+      if (opts?.recordExistingChatCost && provider === 'OPENROUTER' && s.autoMode &&
+          baseUrl === 'https://openrouter.ai/api/v1' && redirected === false && key &&
+          providerKeys(s, provider).length === 1 && providerKeys(s, provider)[0] === key) {
+        authenticatedChatCost = projectCompleteOpenRouterChatCost(payload, now, key)
+      }
+    } catch { /* no price proof from an invalid catalog */ }
+    // The existing diagnostic inventory is independent; keep its behavior
+    // even when the stricter CHAT observation refuses ambiguous evidence.
     try { if (key) inventoryObservation.snapshot = projectInventory(payload, now, provider, providerKeys(s, provider), catalogCost) } catch { /* diagnostic only */ }
   }
   let models: string[] = []
@@ -2645,6 +2711,29 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
   const fetchSucceeded = genericResult !== null
     ? genericResult.discoveryOk === true
     : (cachedWithCapabilities !== undefined && cachedWithCapabilities.at >= now)
+  if (fetchSucceeded && authenticatedChatCost) {
+    // Pricing is not task readiness. Apply the one observed response only
+    // to existing CHAT rows; neither discover new candidates nor re-rank.
+    const observation: InventorySnapshot = authenticatedChatCost
+    const scope = pricingObservationScope(s, provider)
+    const modelCounts = new Map<string, number>()
+    for (const item of observation.models) modelCounts.set(item.model.toLowerCase(), (modelCounts.get(item.model.toLowerCase()) || 0) + 1)
+    const observedModels = observation.models.filter(item => item.available !== false &&
+      modelCounts.get(item.model.toLowerCase()) === 1 && item.price === 'free' && item.evidence === 'zero_price').map(item => item.model)
+    if (scope && observedModels.length) {
+      await (await import('./ai-auto-refresh')).persistExistingChatZeroPrice({
+        store: settingStore(), provider, scope, observedAt: observation.observedAt, models: observedModels,
+        currentModels: async () => {
+          const active = await settings(true, true)
+          const keys = providerKeys(active, provider)
+          if (!active.autoMode || baseFor(active, provider) !== baseUrl || keys.length !== 1 || keys[0] !== key ||
+              pricingObservationScope(active, provider) !== scope) return null
+          return new Set(observedModels.filter(model => autoCostTier({ provider, model, costTier: 'free', costEvidence: 'zero_price' },
+            active.providerTiers[provider], active.autoPaidModels, active.autoCompatTier) === 'free'))
+        },
+      }).catch(() => {}) // the legacy diagnostic refresh remains best-effort
+    }
+  }
   if (inventoryObservation.snapshot && fetchSucceeded && key) {
     const pending = persistInventory(settingStore(), inventorySettingKey(provider, baseUrl, key), inventoryObservation.snapshot)
     if (opts?.healthDiscovery) opts.healthDiscovery.onInventorySave?.(pending)
@@ -2705,7 +2794,7 @@ export interface DiscoveryRefreshResult {
   retired?: string[]
   renamed?: Record<string, string>
 }
-export async function refreshDiscoveryForProvider(providerValue: unknown, forAutoRanking = false, preserveDbError = false, awaitInventory = false): Promise<DiscoveryRefreshResult> {
+export async function refreshDiscoveryForProvider(providerValue: unknown, forAutoRanking = false, preserveDbError = false, awaitInventory = false, recordExistingChatCost = false): Promise<DiscoveryRefreshResult> {
   const provider = normalizeProvider(providerValue)
   if (provider === 'AUTO') throw new Error('INVALID_DISCOVERY_PROVIDER')
   const concrete = provider as ConcreteProvider
@@ -2733,7 +2822,7 @@ export async function refreshDiscoveryForProvider(providerValue: unknown, forAut
     // are resolved independently downstream. Manual lists stay unchanged.
     extra.set(id, capability)
   } : undefined
-  const models = await liveFreeModels(concrete, s, { forceRefresh: true, observe, preserveDbError, awaitInventory })
+  const models = await liveFreeModels(concrete, s, { forceRefresh: true, observe, preserveDbError, awaitInventory, recordExistingChatCost })
   const entry = freeModelsCache.get(cacheKey)
   for (const model of models) extra.delete(model)
   return {

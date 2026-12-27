@@ -196,6 +196,44 @@ function Money({ value }: { value: number }) {
   return <span dir='ltr'>{Math.round((Number(value) || 0) * 100) / 100}$</span>
 }
 
+// The Academy issues USD invoices; other explicit codes are accepted for
+// display only when the runtime recognizes them as currencies. This is
+// not a payment-eligibility or exchange-rate policy. Older runtimes fail
+// closed for other codes, rather than grouping unverified values.
+const displayCurrencyCodes = (() => {
+  try { return new Set(['USD', ...Intl.supportedValuesOf('currency')]) }
+  catch { return new Set(['USD']) }
+})()
+
+// Invoice currency is explicit in the payment record; plan balances have
+// no currency field in their current contract and must not be combined.
+function paymentCurrency(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const code = value.trim().toUpperCase()
+  return code !== 'XXX' && code !== 'XTS' && displayCurrencyCodes.has(code) ? code : null
+}
+
+function PaymentAmount({ value, currency }: { value: number; currency?: unknown }) {
+  const code = paymentCurrency(currency)
+  const amount = Math.round((Number(value) || 0) * 100) / 100
+  return <span><span dir='ltr'>{amount}{code === 'USD' ? '$' : code ? ` ${code}` : ''}</span>{!code && <span className='text-xs'> · {typeof currency === 'string' && currency.trim() ? 'العملة غير موثقة' : 'العملة غير محددة'}</span>}</span>
+}
+
+function PaymentCurrencyTotals({ rows }: { rows: Payment[] }) {
+  const totals = new Map<string, number>()
+  const unknown: Payment[] = []
+  for (const row of rows) {
+    const code = paymentCurrency(row.currency)
+    if (code) totals.set(code, (totals.get(code) || 0) + row.amount)
+    else unknown.push(row)
+  }
+  return <div className='space-y-1 text-lg font-black text-[#0f2b46]'>
+    {rows.length === 0 && <p>0</p>}
+    {[...totals].map(([code, total]) => <p key={code}><PaymentAmount value={total} currency={code} /></p>)}
+    {unknown.map(row => <p key={row.id}><PaymentAmount value={row.amount} currency={row.currency} /></p>)}
+  </div>
+}
+
 async function openAuthenticatedPdf(path: string, filename: string, onError: (message: string) => void) {
   const popup = window.open('', '_blank')
   if (popup) {
@@ -665,13 +703,11 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
 
   const approvedPlanIds = new Set(tuitionPlans.filter((p) => p.appealStatus === 'APPROVED').map((p) => p.admissionId))
   const paymentHasActiveWaiver = (p: Payment) => ['REQUESTED', 'VERIFIED'].includes(String(p.waiverStatus || '')) || (p.waiverCodes || []).some((code) => ['ISSUED', 'VERIFIED'].includes(String(code.status || '')))
-  const tuitionRemainingDue = tuitionPlans.filter((p) => p.appealStatus === 'APPROVED' && p.totalTuition > 0).reduce((s, p) => s + p.remainingTuition, 0)
+  const approvedPlansWithTuition = tuitionPlans.filter((p) => p.appealStatus === 'APPROVED' && p.totalTuition > 0)
   const invoiceDueOutsideApprovedPlans = payments
     .filter((p) => p.status === 'UNPAID')
     .filter((p) => paymentHasActiveWaiver(p) || !(p.admissionId && approvedPlanIds.has(p.admissionId) && ['TUITION', 'TUITION_INSTALLMENT'].includes(p.purpose)))
-    .reduce((s, p) => s + p.amount, 0)
-  const totalDue = Math.round((invoiceDueOutsideApprovedPlans + tuitionRemainingDue) * 100) / 100
-  const totalPaid = payments.filter((p) => p.status === 'PAID').reduce((s, p) => s + p.amount, 0)
+  const paidInvoices = payments.filter((p) => p.status === 'PAID')
   const displayPayments = [...payments]
     .filter((p) => paymentHasActiveWaiver(p) || !(p.status === 'UNPAID' && p.admissionId && approvedPlanIds.has(p.admissionId) && p.purpose === 'TUITION'))
     .sort((a, b) => new Date(b.paidAt || b.createdAt).getTime() - new Date(a.paidAt || a.createdAt).getTime())
@@ -682,8 +718,8 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
       {effectivePlan && <h2 className="font-bold">خطة الرسوم · {tuitionPlans[0].program} · {tuitionPlans[0].reference}</h2>}
       {!trainerRequestId && !effectivePlan && <ScholarshipCampaignsCard />}
       <div className='grid grid-cols-2 gap-3 sm:grid-cols-3'>
-        <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-amber-100 p-2.5 text-amber-600'><Clock3 className='h-5 w-5' /></span><div><p className='text-lg font-black text-[#0f2b46]'><Money value={totalDue} /></p><p className='text-[10px] font-bold text-slate-500'>مستحق السداد</p></div></CardContent></Card>
-        <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-emerald-100 p-2.5 text-emerald-600'><Wallet className='h-5 w-5' /></span><div><p className='text-lg font-black text-[#0f2b46]'><Money value={totalPaid} /></p><p className='text-[10px] font-bold text-slate-500'>إجمالي المسدد</p></div></CardContent></Card>
+        <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-amber-100 p-2.5 text-amber-600'><Clock3 className='h-5 w-5' /></span><div className='min-w-0'>{(invoiceDueOutsideApprovedPlans.length > 0 || approvedPlansWithTuition.length === 0) && <PaymentCurrencyTotals rows={invoiceDueOutsideApprovedPlans} />}{approvedPlansWithTuition.map(plan => <p key={plan.admissionId} className='break-words text-xs font-bold text-slate-600'>متبقي خطة الرسوم — {plan.program}: <PaymentAmount value={plan.remainingTuition} /></p>)}<p className='text-[10px] font-bold text-slate-500'>مستحق السداد</p></div></CardContent></Card>
+        <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-emerald-100 p-2.5 text-emerald-600'><Wallet className='h-5 w-5' /></span><div className='min-w-0'><PaymentCurrencyTotals rows={paidInvoices} /><p className='text-[10px] font-bold text-slate-500'>إجمالي المسدد</p></div></CardContent></Card>
         <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-[#f7edd0] p-2.5 text-[#a8841a]'><ReceiptText className='h-5 w-5' /></span><div><p className='text-lg font-black text-[#0f2b46]'>{displayPayments.length}</p><p className='text-[10px] font-bold text-slate-500'>عدد الفواتير</p></div></CardContent></Card>
       </div>
 
@@ -733,7 +769,7 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
                     </>
                   ) : (
                     payments.filter(p => p.admissionId === plan.admissionId && p.status === 'UNPAID' && p.purpose === 'TUITION_INSTALLMENT').map(p => (
-                      <p key={p.id}>فاتورة موجودة في السجل: {p.invoiceNo} — <Money value={p.amount} /></p>
+                      <p key={p.id}>فاتورة موجودة في السجل: {p.invoiceNo} — <PaymentAmount value={p.amount} currency={p.currency} /></p>
                     ))
                   )}
                   <Button variant='outline' size='sm' onClick={() => {
@@ -751,7 +787,7 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
                   {pendingInstallmentInvoice ? (
                     <div className='space-y-3'>
                       <p className='text-xs font-black leading-6 text-emerald-800'>
-                        توجد فاتورة دفعة جزئية قيد السداد بقيمة <Money value={pendingInstallmentInvoice.amount} />. تم إيقاف إنشاء فاتورة جديدة حتى تؤكد الإدارة هذه الفاتورة أو يتم سدادها.
+                        توجد فاتورة دفعة جزئية قيد السداد بقيمة <PaymentAmount value={pendingInstallmentInvoice.amount} currency={pendingInstallmentInvoice.currency} />. تم إيقاف إنشاء فاتورة جديدة حتى تؤكد الإدارة هذه الفاتورة أو يتم سدادها.
                       </p>
                       <Button onClick={() => openPaymentDialog(pendingInstallmentInvoice)} className='w-full bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]'>
                         <CreditCard className='ml-2 h-4 w-4' /> متابعة دفع الفاتورة الحالية
@@ -923,7 +959,7 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
                   )}
                 </div>
                 <div className='flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end'>
-                  <span className='text-lg font-black text-[#0f2b46]'><Money value={p.amount} /></span>
+                  <span className='text-lg font-black text-[#0f2b46]'><PaymentAmount value={p.amount} currency={p.currency} /></span>
                   <Button type='button' size='sm' variant='outline' disabled={pdfBusy === p.id} onClick={() => openInvoicePdf(p)} className='border-[#c9a227]/40 font-bold text-[#a8841a]'>
                     {pdfBusy === p.id ? <Loader2 className='ml-1 h-3.5 w-3.5 animate-spin' /> : <FileText className='ml-1 h-3.5 w-3.5' />}
                     PDF
@@ -1069,7 +1105,7 @@ export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId,
       <Dialog open={!!receipt} onOpenChange={(v) => !v && setReceipt(null)}>
         <DialogContent className='max-w-md' dir='rtl'>
           <DialogHeader><DialogTitle className='flex items-center gap-2 font-black text-[#0f2b46]'><ReceiptText className='h-5 w-5 text-emerald-600' /> إيصال دفع</DialogTitle></DialogHeader>
-          {receipt && <div className='space-y-3 rounded-xl border border-emerald-100 bg-emerald-50/40 p-4 text-sm'><div className='flex items-center justify-between'><span className='font-bold text-slate-500'>رقم الإيصال</span><span className='font-mono font-black text-[#0f2b46]' dir='ltr'>{receipt.payment.receiptNo}</span></div><div className='flex items-center justify-between'><span className='font-bold text-slate-500'>الفاتورة</span><span dir='ltr'>{receipt.payment.invoiceNo}</span></div><div className='flex items-center justify-between'><span className='font-bold text-slate-500'>المبلغ</span><span className='font-black text-emerald-700'><Money value={receipt.payment.amount} /></span></div><Button type='button' variant='outline' disabled={pdfBusy === receipt.payment.id} onClick={() => openInvoicePdf(receipt.payment)} className='w-full border-emerald-200 font-bold text-emerald-700'>{pdfBusy === receipt.payment.id ? <Loader2 className='ml-1.5 h-4 w-4 animate-spin' /> : <Printer className='ml-1.5 h-4 w-4' />} طباعة / حفظ PDF</Button></div>}
+          {receipt && <div className='space-y-3 rounded-xl border border-emerald-100 bg-emerald-50/40 p-4 text-sm'><div className='flex items-center justify-between'><span className='font-bold text-slate-500'>رقم الإيصال</span><span className='font-mono font-black text-[#0f2b46]' dir='ltr'>{receipt.payment.receiptNo}</span></div><div className='flex items-center justify-between'><span className='font-bold text-slate-500'>الفاتورة</span><span dir='ltr'>{receipt.payment.invoiceNo}</span></div><div className='flex items-center justify-between'><span className='font-bold text-slate-500'>المبلغ</span><span className='font-black text-emerald-700'><PaymentAmount value={receipt.payment.amount} currency={receipt.payment.currency} /></span></div><Button type='button' variant='outline' disabled={pdfBusy === receipt.payment.id} onClick={() => openInvoicePdf(receipt.payment)} className='w-full border-emerald-200 font-bold text-emerald-700'>{pdfBusy === receipt.payment.id ? <Loader2 className='ml-1.5 h-4 w-4 animate-spin' /> : <Printer className='ml-1.5 h-4 w-4' />} طباعة / حفظ PDF</Button></div>}
         </DialogContent>
       </Dialog>
     </div>

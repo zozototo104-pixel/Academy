@@ -522,6 +522,63 @@ export async function persistObservedRankingCost(args: {
   return canProbe
 }
 
+// The administrator's existing priced catalog can only refine UNKNOWN
+// price in an already stored CHAT row. No readiness, new candidate, other
+// purpose or ranking timestamp is written. One CAS per successful batch.
+export async function persistExistingChatZeroPrice(args: {
+  store: AutoRefreshStore; provider: string; scope: string; observedAt: number; models: readonly string[]
+  currentModels: () => Promise<ReadonlySet<string> | null>
+}): Promise<boolean> {
+  const { store, provider, scope, observedAt } = args
+  const fresh = () => Number.isSafeInteger(observedAt) && observedAt > 0 && Date.now() >= observedAt &&
+    Date.now() - observedAt < 60_000
+  if (!store.compareAndSet || provider !== 'OPENROUTER' || !/^[a-f0-9]{64}$/.test(scope) || !fresh()) return false
+  const observed = new Set(args.models)
+  const key = autoRankingKey('CHAT')
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const raw = (await store.read([key]))[key]
+    if (!raw) return false
+    let payload: unknown
+    try { payload = JSON.parse(raw) } catch { return false }
+    const object = !Array.isArray(payload) && payload && typeof payload === 'object' ? payload as Record<string, unknown> : null
+    const candidates = Array.isArray(payload) ? payload : object?.candidates
+    if (!Array.isArray(candidates)) return false
+    const current = await args.currentModels()
+    if (!current || !fresh()) return false
+    const computedAt = Date.parse(String(object?.computedAt || ''))
+    const parsed = new Map(parseAutoRanking(raw).filter(row => row.provider === provider).map(row => [row.model, row]))
+    const frequencies = new Map<string, number>()
+    for (const candidate of candidates) {
+      const id = typeof candidate?.provider === 'string' && candidate.provider.toUpperCase() === provider &&
+        typeof candidate.model === 'string' ? candidate.model.toLowerCase() : ''
+      if (id) frequencies.set(id, (frequencies.get(id) || 0) + 1)
+    }
+    let changed = false
+    const merged = candidates.map(item => {
+      if (typeof item?.provider !== 'string' || item.provider.toUpperCase() !== provider ||
+          typeof item.model !== 'string' || frequencies.get(item.model.toLowerCase()) !== 1 ||
+          !observed.has(item.model) || !current.has(item.model)) return item
+      const candidate = parsed.get(item.model)
+      if (!candidate || candidate.costTier || !['COST_UNKNOWN', 'COST_NOT_PROVEN'].includes(candidate.excludedReason || '')) return item
+      // A newer or same-time observation wins; malformed explicit scope or
+      // timestamp is not evidence we can repair. Unscoped legacy rows use
+      // the original ranking time, never this catalog's completion time.
+      if (item.costScope !== undefined && (!candidate.costScope || !candidate.costObservedAt)) return item
+      if (item.costObservedAt !== undefined && !candidate.costObservedAt) return item
+      const previousAt = candidate.costObservedAt ?? computedAt
+      if (!Number.isFinite(previousAt) || previousAt >= observedAt) return item
+      const next = { ...item, costTier: 'free', costEvidence: 'zero_price', costScope: scope, costObservedAt: observedAt }
+      delete next.excludedReason
+      changed = true
+      return next
+    })
+    if (!changed || !fresh()) return false
+    const next = JSON.stringify(Array.isArray(payload) ? merged : { ...object, candidates: merged })
+    if (await store.compareAndSet(key, raw, next)) return true
+  }
+  return false
+}
+
 const AUTO_COST_KEYS = ['AI_PAID_USAGE_MODE', 'AI_PROVIDER_TIERS', 'AI_PROVIDER_TIER_OPENAI_COMPAT', 'AI_PAID_MODELS']
 
 async function refreshCostPolicy(rows: Record<string, string>, provider: string) {
