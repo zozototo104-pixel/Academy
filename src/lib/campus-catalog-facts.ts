@@ -16,7 +16,7 @@ type ProgramFact = Readonly<{
 }>
 export type CampusCatalogRead =
   | { status: 'ok'; programs: ProgramFact[]; truncated: boolean; search?: { matched: number; unmatched: number }
-      categorySearch?: { matched: number; unmatched: number } }
+      categorySearch?: { matched: number; unmatched: number }; focusedProgramNotFound?: true }
   | { status: 'unavailable' }
 
 /** Public admissions offerings, not a student's application or entitlement.
@@ -90,6 +90,9 @@ export async function readCampusCatalogFacts(options?: {
     const matching = lists.length ? interleave(lists) : visible
     return {
       status: 'ok', truncated: matching.length > LIMIT,
+      // An exact programme binding can disappear after the planner resolved
+      // it. This is not evidence that the whole public catalogue is empty.
+      ...(options?.focusProgramId && !matching.length ? { focusedProgramNotFound: true as const } : {}),
       ...(target ? { search: target.search } : {}),
       ...(categorySearch ? { categorySearch } : {}),
       programs: matching.slice(0, LIMIT).map(row => {

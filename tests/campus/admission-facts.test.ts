@@ -9,7 +9,7 @@ test('admissions facts stick to the verified account, scoped program, document p
     const rows = [
       { id:'request-private',programId:'p1',program:'Public programme',status:'DOCUMENTS_NEED_REPLACEMENT',
         studyModeChoice:'HUMAN_LECTURER',programRef:{slug:'synthetic',category:'DIPLOMA',admissionRules:{requiredDocuments:['ID','CV']}},
-        files:[{docType:'ID'}],notes:'PRIVATE ADMIN NOTE' },
+        files:[{docType:'ID',createdAt:new Date('2026-12-19T00:00:00Z')}],notes:'PRIVATE ADMIN NOTE' },
       { id:'service-private',programId:'p2',program:'Public service',status:'AWAITING_FEE',
         studyModeChoice:'HUMAN_LECTURER',programRef:{slug:'synthetic-service',category:'SERVICE'},files:[],notes:null },
       { id:'pending-private',programId:'p1',program:'Public programme',status:'UNDER_REVIEW',
@@ -30,13 +30,13 @@ test('admissions facts stick to the verified account, scoped program, document p
     }}}}))
     mock.module('@/lib/admission-document-replacement',()=>({extractAdmissionDocumentReplacement:()=>unknownDocs
       ? {docTypes:['INVENTED'],note:'PRIVATE REPLACEMENT NOTE'}
-      : {docTypes:['ID'],note:'PRIVATE REPLACEMENT NOTE',requestedByName:'PRIVATE NAME'}}))
+      : {docTypes:['ID'],requestedAt:'2026-12-20T00:00:00Z',note:'PRIVATE REPLACEMENT NOTE',requestedByName:'PRIVATE NAME'}}))
     const {readCampusAdmissionFacts}=await import('./src/lib/campus-admission-facts.ts')
     const result=await readCampusAdmissionFacts('p1')
     assert.equal(result.status,'ok')
     assert.equal(result.scope,'program')
     assert.deepEqual(query.where,{userId:'student-a',email:'a@example.test',programId:'p1'})
-    assert.deepEqual(query.select.files.select,{docType:true})
+    assert.deepEqual(query.select.files.select,{docType:true,createdAt:true})
     assert.equal(query.select.notes,undefined)
     assert.deepEqual([...new Set(details.where.id.in)],['request-private'])
     assert.equal(details.where.status,'DOCUMENTS_NEED_REPLACEMENT')
@@ -68,6 +68,58 @@ test('admissions facts stick to the verified account, scoped program, document p
     actor={...actor,role:'VISITOR'}
     assert.deepEqual(await readCampusAdmissionFacts(),{status:'not_accessible'})
     assert.equal(calls,before)
+  `], {cwd:process.cwd(),stderr:'pipe'})
+  expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
+})
+
+test('official replacement checklist distinguishes freshly saved files from outstanding uploads', () => {
+  const p = Bun.spawnSync([process.execPath, '-e', String.raw`
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+    import { appendAdmissionDocumentReplacement } from './src/lib/admission-document-replacement'
+    const requestedAt = '2026-12-20T10:00:00.000Z'
+    const epoch = Date.parse(requestedAt)
+    const row = {id:'request-fixture',programId:'p1',program:'برنامج اختبار',status:'DOCUMENTS_NEED_REPLACEMENT',
+      studyModeChoice:'HUMAN_LECTURER',programRef:{slug:'synthetic',category:'DIPLOMA',admissionRules:{requiredDocuments:['ID','CV','PHOTO']}},
+      files:[{docType:'ID',createdAt:new Date(epoch+2000)},{docType:'CV',createdAt:new Date(epoch-2000)}]}
+    let actor={id:'student-a',role:'STUDENT',status:'ACTIVE',email:'a@example.invalid',emailVerifiedAt:new Date()}
+    let notes=appendAdmissionDocumentReplacement(null,{note:'PRIVATE REVIEW NOTE',previousStatus:'UNDER_REVIEW',docTypes:['ID','CV'],requestedAt})
+    let query
+    mock.module('@/lib/auth',()=>({getCurrentUser:async()=>actor}))
+    mock.module('@/lib/db',()=>({db:{admissionApplication:{findMany:async spec=>{
+      if(actor.id!=='student-a'||(spec.where.programId&&spec.where.programId!=='p1'))return []
+      if(spec.select.notes)return [{id:row.id,notes}]
+      query=spec
+      return [row]
+    }}}}))
+    const {readCampusAdmissionFacts,verifyCampusAdmissionFacts}=await import('./src/lib/campus-admission-facts.ts')
+    const get=async()=> (await readCampusAdmissionFacts('p1')).applications[0].documents
+    const first=await get()
+    assert.deepEqual(first.replacements.map(d=>d.type),['CV'])
+    assert.deepEqual(first.missing.map(d=>d.type),['PHOTO'])
+    assert.deepEqual(first.savedReplacements.map(d=>d.type),['ID'])
+    assert.deepEqual(query.select.files.select,{docType:true,createdAt:true})
+    assert.doesNotMatch(JSON.stringify(first),/PRIVATE|2026|request-fixture/)
+    const base=JSON.stringify((await readCampusAdmissionFacts('p1')).applications)
+    row.files[1].createdAt=new Date(epoch-1000)
+    assert.deepEqual((await get()).replacements,[])
+    assert.deepEqual((await get()).savedReplacements.map(d=>d.type),['ID','CV'])
+    assert.equal(await verifyCampusAdmissionFacts(base,'p1'),'changed')
+    row.files[1].createdAt=new Date(epoch-1001)
+    assert.deepEqual((await get()).replacements.map(d=>d.type),['CV'])
+    row.files=row.files.filter(f=>f.docType!=='CV')
+    const absent=await get()
+    assert.deepEqual(absent.missing.map(d=>d.type),['PHOTO'])
+    assert.deepEqual(absent.replacements.map(d=>d.type),['CV'])
+    row.files.push({docType:'CV',createdAt:new Date(epoch+2000)},{docType:'PHOTO',createdAt:new Date(epoch+2000)})
+    assert.deepEqual((await get()).replacements,[])
+    assert.deepEqual((await get()).missing,[])
+    assert.equal((await readCampusAdmissionFacts('p1')).applications[0].status,'DOCUMENTS_NEED_REPLACEMENT')
+    notes=appendAdmissionDocumentReplacement(null,{note:'PRIVATE',previousStatus:'UNDER_REVIEW',docTypes:['ID'],requestedAt:'invalid'})
+    assert.equal((await get()).state,'UNAVAILABLE')
+    assert.deepEqual(await readCampusAdmissionFacts('foreign'),{status:'not_accessible'})
+    actor={...actor,id:'student-b',email:'b@example.invalid'}
+    assert.deepEqual(await readCampusAdmissionFacts('p1'),{status:'not_accessible'})
   `], {cwd:process.cwd(),stderr:'pipe'})
   expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
 })

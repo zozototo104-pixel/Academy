@@ -1153,7 +1153,8 @@ export type CampusAdmissionRead =
       studyMode: 'AI_SELF_STUDY' | 'HUMAN_LECTURER' | null
       documents: { state: 'NOT_APPLICABLE' } | { state: 'UNAVAILABLE' }
         | { state: 'VERIFIED'; missing: readonly { type: string; label: string }[]
-            replacements: readonly { type: string; label: string }[] } }[] }
+            replacements: readonly { type: string; label: string }[]
+            savedReplacements?: readonly { type: string; label: string }[] } }[] }
   | { status: 'not_accessible' }
   | { status: 'unavailable' }
 
@@ -1195,7 +1196,10 @@ export function admissionFactsToTypedFacts(
   }
   const describeStatus = (application: (typeof read.applications)[number]) =>
     'طلب الالتحاق في «' + application.programTitle + '»: الحالة ' +
-    (statusAr[application.status] ?? 'مسجلة في السجل')
+    (application.status === 'DOCUMENTS_NEED_REPLACEMENT' && application.documents.state === 'VERIFIED' &&
+      application.documents.savedReplacements && !application.documents.missing.length && !application.documents.replacements.length
+      ? 'طلب استبدال المستندات ما زال مسجلًا؛ لا يظهر رفع باقٍ في القائمة الرسمية، راجع متابعة الطلب لاستكماله، ولا يعني ذلك إعادة تقديمه أو قبوله'
+      : statusAr[application.status] ?? 'مسجلة في السجل')
   const describeMode = (application: (typeof read.applications)[number]) =>
     application.studyMode === 'AI_SELF_STUDY'
       ? 'نمط الدراسة المختار في الطلب: الدراسة بالذكاء الاصطناعي'
@@ -1211,8 +1215,12 @@ export function admissionFactsToTypedFacts(
             ? ['المستندات الناقصة: ' + application.documents.missing.map(doc => doc.label).join('، ')] : []),
           ...(application.documents.replacements.length
             ? ['المستندات المطلوب استبدالها: ' + application.documents.replacements.map(doc => doc.label).join('، ')] : []),
+          ...(application.documents.savedReplacements?.length
+            ? ['بدائل محفوظة في طلب الاستبدال الحالي (لا تُرفع مجددًا): ' + application.documents.savedReplacements.map(doc => doc.label).join('، '),
+              'حفظ الملفات ليس إعادة تقديم الطلب ولا قبولًا إداريًا'] : []),
           ...(!application.documents.missing.length && !application.documents.replacements.length
-            ? ['لا تظهر مستندات ناقصة أو مطلوب استبدالها في قائمة هذا الطلب'] : []),
+            ? ['لا تظهر مستندات ناقصة أو مطلوب استبدالها في قائمة هذا الطلب',
+              ...(application.status === 'DOCUMENTS_NEED_REPLACEMENT' ? ['راجع متابعة الطلب الرسمي لاستكماله؛ لم تثبت إعادة تقديمه أو قبوله من قائمة الملفات'] : [])] : []),
         ].join('؛ ')
       : ''
   const describe = (application: (typeof read.applications)[number]) => {
@@ -1277,7 +1285,7 @@ export function admissionFactsToTypedFacts(
 // unknown, and a read failure is never an empty catalogue.
 export type CampusCatalogRead =
   | { status: 'ok'; truncated: boolean; search?: { matched: number; unmatched: number }
-      categorySearch?: { matched: number; unmatched: number }
+      categorySearch?: { matched: number; unmatched: number }; focusedProgramNotFound?: true
       programs: readonly {
       title: string; category: string
       publishedPriceUsd?: number; trainingHours?: number
@@ -1489,6 +1497,10 @@ export function catalogFactsToTypedFacts(
       value: 'الفئة المذكورة في سؤالك لا تظهر لها عروض مفتوحة للتسجيل في المصدر الرسمي حاليًا؛ ' +
         'عدم ظهورها ليس قرارًا بعدم إتاحتها، ولا يُخترع لها عرض أو رسوم أو شروط، ' +
         'وهذا لا يعني أن الكتالوج فارغ' })
+  if (!out.length && read.focusedProgramNotFound)
+    out.push({ type: 'program_catalog', ...(plan.strictSource?{outcome:'empty' as const}:{}),
+      source: 'official-public-catalog',
+      value: 'البرنامج المحدد لا يظهر له عرض مفتوح في القراءة الحالية؛ لا يعني ذلك أن دليل البرامج فارغ أو أن البرنامج غير متاح نهائيًا' })
   if (!out.length && !read.truncated) out.push({ type: 'program_catalog', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-public-catalog',
     value: 'لا تظهر برامج دراسية مفتوحة للتسجيل في المصدر الرسمي حاليًا' })

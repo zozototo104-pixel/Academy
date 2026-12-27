@@ -219,3 +219,33 @@ test('structured public catalog intersects categories and specializations and pr
   `], {cwd:process.cwd(),stderr:'pipe'})
   expect({exit:result.exitCode,error:result.stderr.toString()}).toEqual({exit:0,error:''})
 })
+
+test('catalogue scoped offering can disappear without declaring the public catalogue empty', () => {
+  const p = Bun.spawnSync([process.execPath, '-e', String.raw`
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+    mock.module('@prisma/client',()=>({Prisma:{JsonNull:null,DbNull:null},PrismaClient:class{}}))
+    const b={id:'b',slug:'other',titleAr:'برنامج آخر مفتوح',titleEn:null,category:'DIPLOMA',
+      credentialType:null,active:true,registrationStatus:'OPEN',price:40}
+    let queries=[]
+    mock.module('@/lib/db',()=>({db:{program:{findMany:async ({where})=>{queries.push(where);return where.id ? [] : [b]}}}}))
+    const {readCampusCatalogFacts}=await import('./src/lib/campus-catalog-facts.ts')
+    const {catalogFactsToTypedFacts}=await import('./src/lib/campus-agent.ts')
+    const plan={tools:[{name:'programs.catalog'}],excluded:[],strictSource:true}
+    const scoped=await readCampusCatalogFacts({aspect:'fees',focusProgramId:'a'})
+    assert.equal(queries[0].id,'a')
+    assert.deepEqual(scoped.programs,[])
+    assert.equal(scoped.focusedProgramNotFound,true)
+    const fact=catalogFactsToTypedFacts(scoped,plan,'fees')[0]
+    assert.equal(fact.outcome,'empty')
+    assert.ok(fact.value.includes('البرنامج المحدد'))
+    assert.ok(!['لا تظهر برامج دراسية مفتوحة','برنامج آخر مفتوح','40'].some(part=>fact.value.includes(part)))
+    const broad=await readCampusCatalogFacts({aspect:'fees'})
+    assert.equal(queries[1].id,undefined)
+    assert.equal(broad.focusedProgramNotFound,undefined)
+    const values=catalogFactsToTypedFacts(broad,plan,'fees').map(f=>f.value).join(' ')
+    assert.ok(values.includes('برنامج آخر مفتوح'))
+    assert.ok(values.includes('40 دولار'))
+  `], {cwd:process.cwd(),stderr:'pipe'})
+  expect({exit:p.exitCode,error:p.stderr.toString()}).toEqual({exit:0,error:''})
+})

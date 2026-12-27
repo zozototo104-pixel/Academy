@@ -5,7 +5,9 @@ import { db } from '@/lib/db'
 import { isVerifiedStudent, studentAdmissionOwnershipWhere } from '@/lib/student-record-ownership'
 import { isStudyAdmission } from '@/lib/admission-stats'
 import { extractAdmissionDocumentReplacement } from '@/lib/admission-document-replacement'
-import { resolveAdmissionRequiredDocuments, type AdmissionDocumentOption } from '@/lib/admission-required-documents'
+import type { AdmissionDocumentOption } from '@/lib/admission-required-documents'
+import { resolveProgramAdmissionDocumentRequirements } from '@/lib/admission-document-requirements'
+import { pendingAdmissionUploadDocuments } from '@/lib/admission-upload-recovery'
 import { parseStudentStudyMode, type StudentStudyMode } from '@/lib/study-mode-choice'
 
 const LIMIT = 10
@@ -16,7 +18,7 @@ const knownApplicationStatuses = new Set([
 ])
 type ApplicationDocuments =
   | { state: 'NOT_APPLICABLE' } | { state: 'UNAVAILABLE' }
-  | { state: 'VERIFIED'; missing: AdmissionDocumentOption[]; replacements: AdmissionDocumentOption[] }
+  | { state: 'VERIFIED'; missing: AdmissionDocumentOption[]; replacements: AdmissionDocumentOption[]; savedReplacements?: AdmissionDocumentOption[] }
 type AdmissionFact = Readonly<{
   reference?: string | null
   programId: string | null; programTitle: string; status: string
@@ -27,7 +29,7 @@ export type CampusAdmissionRead =
   | { status: 'not_accessible' } | { status: 'unavailable' }
 
 type ApplicationEvidence = {
-  status: string; files: { docType: string }[]
+  status: string; files: { docType: string; createdAt: Date }[]
   programRef: { slug: string; category: string; admissionRules: unknown } | null
 }
 
@@ -35,20 +37,33 @@ function applicationDocuments(application: ApplicationEvidence, replacementNotes
   if (!documentStatuses.has(application.status)) return { state: 'NOT_APPLICABLE' }
   if (!application.programRef) return { state: 'UNAVAILABLE' }
 
-  const { requiredDocs, allKnownDocs } = resolveAdmissionRequiredDocuments(application.programRef)
-  const received = new Set(application.files.map(file => file.docType))
+  // Match the same official checklist as tracking and finalization; the
+  // timestamps are used here for comparison only, never returned as facts.
+  const { missingDocs, allKnownDocs } = resolveProgramAdmissionDocumentRequirements(
+    application.programRef, application.files.map(file => file.docType),
+  )
   const requested = application.status === 'DOCUMENTS_NEED_REPLACEMENT'
     ? extractAdmissionDocumentReplacement(replacementNotes) : null
-  if (application.status === 'DOCUMENTS_NEED_REPLACEMENT' && !requested?.docTypes.length) return { state: 'UNAVAILABLE' }
+  if (application.status === 'DOCUMENTS_NEED_REPLACEMENT' &&
+      (!requested?.docTypes.length || !Number.isFinite(new Date(requested.requestedAt).getTime())))
+    return { state: 'UNAVAILABLE' }
   const known = new Map(allKnownDocs.map(doc => [doc.type, doc]))
-  const replacements = requested?.docTypes.flatMap(type => {
+  const requestedDocs = requested?.docTypes.flatMap(type => {
     const doc = known.get(type)
     return doc ? [{ type: doc.type, label: doc.label }] : []
   }) ?? []
-  if (requested && replacements.length !== requested.docTypes.length) return { state: 'UNAVAILABLE' }
-
-  return { state: 'VERIFIED', missing: requiredDocs.filter(doc => !received.has(doc.type))
-    .map(doc => ({ type: doc.type, label: doc.label })), replacements }
+  if (requested && requestedDocs.length !== requested.docTypes.length) return { state: 'UNAVAILABLE' }
+  const pending = new Set(pendingAdmissionUploadDocuments(
+    missingDocs, allKnownDocs, application.files, requested,
+  ).map(doc => doc.type))
+  const requestedTypes = new Set(requestedDocs.map(doc => doc.type))
+  // A missing original that was also requested for replacement is shown
+  // once. A freshly saved replacement is not a submitted or accepted one.
+  return { state: 'VERIFIED',
+    missing: missingDocs.filter(doc => !requestedTypes.has(doc.type)).map(doc => ({type:doc.type,label:doc.label})),
+    replacements: requestedDocs.filter(doc => pending.has(doc.type)),
+    ...(requested ? { savedReplacements: requestedDocs.filter(doc => !pending.has(doc.type)) } : {}),
+  }
 }
 
 /** Same verified account ownership as the applicant portal, without its
@@ -73,7 +88,7 @@ export async function readCampusAdmissionFacts(programId?: string, boundScope?:C
       select: {
         id: true, reference: true, programId: true, program: true, status: true, studyModeChoice: true,
         programRef: { select: { slug: true, category: true, admissionRules: true } },
-        files: { select: { docType: true } },
+        files: { select: { docType: true, createdAt: true } },
       },
     })
     if (programId && records.length === 0) return { status: 'not_accessible' }

@@ -212,3 +212,25 @@ describe('admissions.status field separation and multi-application safety', () =
     expect(naFacts[0].value).toContain('لا تنطبق على المرحلة الحالية')
   })
 })
+
+test('replacement facts describe saved files without saying the request was submitted or accepted', () => {
+  const docs = { state:'VERIFIED' as const, missing:[], replacements:[{type:'CV',label:'السيرة'}],
+    savedReplacements:[{type:'ID',label:'الهوية'}] }
+  const base: CampusAdmissionRead = {status:'ok',scope:'program',truncated:false,applications:[
+    {programId:'p1',programTitle:'برنامج اختبار',status:'DOCUMENTS_NEED_REPLACEMENT',studyMode:null,documents:docs},
+  ]}
+  const partial=admissionFactsToTypedFacts(base,admissionPlan,{field:'documents'})[0].value
+  expect(partial).toContain('المستندات المطلوب استبدالها: السيرة')
+  expect(partial).toContain('بدائل محفوظة في طلب الاستبدال الحالي (لا تُرفع مجددًا): الهوية')
+  expect(partial).not.toContain('المستندات المطلوب استبدالها: الهوية')
+  expect(partial).toContain('حفظ الملفات ليس إعادة تقديم الطلب ولا قبولًا إداريًا')
+  const full: CampusAdmissionRead={...base,applications:base.applications.map(app=>({...app,documents:{...docs,replacements:[],savedReplacements:[...docs.savedReplacements,...docs.replacements]}}))}
+  const status=admissionFactsToTypedFacts(full,admissionPlan,{field:'status'})[0].value
+  expect(status).toContain('لا يظهر رفع باقٍ')
+  expect(status).toContain('لا يعني ذلك إعادة تقديمه أو قبوله')
+  const all=admissionFactsToTypedFacts(full,admissionPlan,{field:'overview'})[0].value
+  expect(all).not.toContain('المستندات المطلوب استبدالها:')
+  expect(all).toContain('راجع متابعة الطلب الرسمي لاستكماله')
+  const unavailable: CampusAdmissionRead={...base,applications:base.applications.map(app=>({...app,documents:{state:'UNAVAILABLE'}}))}
+  expect(admissionFactsToTypedFacts(unavailable,admissionPlan,{field:'documents'})[0].value).not.toContain('لا يظهر رفع باقٍ')
+})
