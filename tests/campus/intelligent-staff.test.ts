@@ -1457,6 +1457,26 @@ test('thesis status wires the official stage after the plan and account context 
     assert.match(out.json.answer,/لا يعني/)
     assert.doesNotMatch(out.json.answer,/برنامج قديم/)
     assert.doesNotMatch(sent.join('\\n'),/SECRET-PROG|AACT-C-2026-00001|برنامج الانتظار/)
+    // The decision is an official local fact, not a model inference or a
+    // raw personal record passed to the provider. Exercise the actual
+    // talk route and its bound-token rendering with synthetic input.
+    read={status:'ok',scope:'program',truncated:false,research:[
+      {programTitle:'برنامج SECRET-PROG',state:'RECORDED',stage:'SUBMITTED',decision:{state:'CONDITIONAL_PASS'}}]}
+    out=await ask('شو كان قرار المناقشة عندي؟')
+    assert.equal(out.status,200)
+    assert.match(out.json.answer,/اجتياز مشروط بإقرار التعديلات/)
+    assert.match(out.json.answer,/لم تُعتمد نتيجة نهائية/)
+    read={status:'ok',scope:'program',truncated:false,research:[
+      {programTitle:'برنامج SECRET-PROG',state:'RECORDED',stage:'RESULT_APPROVED',decision:{state:'PASSED'}}]}
+    out=await ask('شو كان قرار المناقشة عندي؟')
+    assert.match(out.json.answer,/اجتاز الطالب المناقشة/)
+    assert.match(out.json.answer,/لا يعني إصدار الشهادة/)
+    read={status:'ok',scope:'program',truncated:false,research:[
+      {programTitle:'برنامج SECRET-PROG',state:'RECORDED',stage:'RESULT_APPROVED',decision:{state:'UNKNOWN'}}]}
+    out=await ask('شو كان قرار المناقشة عندي؟')
+    assert.match(out.json.answer,/القرار النهائي غير متحقق/)
+    assert.doesNotMatch(out.json.answer,/اجتاز الطالب|نتيجة بحث التخرج معتمدة/)
+    assert.doesNotMatch(sent.join('\\n'),/SECRET-PROG|اجتياز مشروط بإقرار التعديلات|اجتاز الطالب المناقشة بحسب النتيجة/)
     // Non-student: personal stage denied; no general guide or old
     // adapter line rides along with the denied personal read.
     read={status:'not_accessible'}

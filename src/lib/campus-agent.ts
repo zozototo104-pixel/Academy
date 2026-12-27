@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto'
 import {campusClauseFrame,verifyCampusClauseDocument,type CampusClauseSlots} from './campus-clause-phrasing'
 import { campusSupportTarget } from './campus-support-target'
 import { describeCampusDefense, type CampusDefenseFact } from './campus-defense-fact'
+import { describeCampusDefenseDecision, type CampusDefenseDecisionFact } from './campus-defense-decision-fact'
 import { campusRequestParts, campusIsRefusal, campusRequestPlan, campusScholarshipScopes, type CampusRequestPlan } from './campus-request-plan'
 import type { ScholarshipCoverage } from './campus-scholarship-facts'
 import type { CampusDirectorStatusRead } from './campus-director-status'
@@ -2088,7 +2089,7 @@ export type CampusThesisRead =
             'AMBIGUOUS_REGISTRATION' | 'AMBIGUOUS_SUBMISSION' |
             'NO_BOUND_SUBMISSION' | 'UNKNOWN_STAGE' }
         | { programTitle: string; state: 'RECORDED'; stage: string;
-            defense?: CampusDefenseFact }
+            defense?: CampusDefenseFact; decision?: CampusDefenseDecisionFact }
         | { programTitle: string; state: 'CERTIFIED';
             certifiedSource: 'admission' | 'enrollment' | 'both'; stage?: string })[] }
   | { status: 'not_accessible' }
@@ -2132,9 +2133,11 @@ export function thesisFactsToTypedFacts(
       case 'UNKNOWN_STAGE':
         return head + 'مرحلته المسجلة غير متحقق منها هنا، فلا أسمّيها ولا أخمّنها'
       case 'RECORDED':
-        return head + (stageAr[item.stage] ??
-          'مرحلته المسجلة غير متحقق منها هنا، فلا أسمّيها ولا أخمّنها') +
-          describeCampusDefense(item.defense)
+        return head + (item.stage === 'RESULT_APPROVED' && item.decision?.state === 'UNKNOWN'
+          ? 'مرحلة اعتماد نتيجة مسجلة في البحث، لكن القرار النهائي غير متحقق منه'
+          : stageAr[item.stage] ?? 'مرحلته المسجلة غير متحقق منها هنا، فلا أسمّيها ولا أخمّنها') +
+          describeCampusDefense(item.defense) +
+          describeCampusDefenseDecision(item.decision)
       case 'CERTIFIED': {
         const sourceAr = item.certifiedSource === 'both'
           ? 'حالة طلب الالتحاق والتسجيل الرسمية في السجل: مُصدَّق (CERTIFIED)'

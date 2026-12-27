@@ -7,9 +7,10 @@ import { graduationResearchRequirement, readEnrollmentSnapshot } from '@/lib/rul
 import { isVerifiedStudent, studentAdmissionOwnershipWhere } from '@/lib/student-record-ownership'
 import { researchEnrollmentLinkConflict } from '@/lib/thesis-enrollment-link'
 import { campusDefenseFact, type CampusDefenseFact } from '@/lib/campus-defense-fact'
+import { campusDefenseDecisionFact, type CampusDefenseDecisionFact } from '@/lib/campus-defense-decision-fact'
 
-export { campusDefenseFact }
-export type { CampusDefenseFact }
+export { campusDefenseFact, campusDefenseDecisionFact }
+export type { CampusDefenseFact, CampusDefenseDecisionFact }
 
 const LIMIT = 5
 const thesisStages = [
@@ -30,14 +31,24 @@ type Stage = typeof thesisStages[number]
 // prove that session is the student's current one. A SCHEDULED session
 // whose time has passed is PAST_SCHEDULED, a scheduling record only: it
 // proves neither that the session took place nor entry permission.
-const defenseSelect = {
-  status: true, defenseDate: true,
+// The decision read adds only passed and the latest session's decision
+// phase/kind to that same bound read: no reason, instructions or score
+// is ever selected, and the snapshot verifier below repeats the whole
+// read, so a changed decision changes the snapshot. The latest-session
+// choice itself stays unfiltered, so a foreign latest session is never
+// skipped in favour of an older attempt; instead the decision rows are
+// filtered by the session relation matching this admission, so a foreign
+// or legacy-null session's phase/kind is never read and then excluded.
+const defenseSelect = (admissionId: string) => ({
+  status: true, passed: true, defenseDate: true,
   defenseSessions: { orderBy: { attempt: 'desc' as const }, take: 1,
-    select: { state: true, scheduledAt: true, admissionId: true } },
-} as const
+    select: { state: true, scheduledAt: true, admissionId: true,
+      outcomeDecisions: { where: { session: { admissionId } },
+        select: { phase: true, kind: true } } } },
+} as const)
 type ThesisFact =
   | { programTitle: string; state: 'NOT_REQUIRED' | 'UNVERIFIED_RULES' | 'AMBIGUOUS_REGISTRATION' | 'AMBIGUOUS_SUBMISSION' | 'NO_BOUND_SUBMISSION' | 'UNKNOWN_STAGE' }
-  | { programTitle: string; state: 'RECORDED'; stage: Stage; defense: CampusDefenseFact }
+  | { programTitle: string; state: 'RECORDED'; stage: Stage; defense: CampusDefenseFact; decision: CampusDefenseDecisionFact }
   // CERTIFIED is read from the official record itself, never inferred
   // from a thesis stage: AdmissionApplication.status CERTIFIED is only
   // written with an issued certificate, and Enrollment.status CERTIFIED
@@ -117,12 +128,22 @@ export async function readCampusThesisFacts(programId?: string,boundScope?:Campu
       // duplicate or neighbouring registration. The existing snapshot
       // verifier repeats this read before returning any answer.
       const current = await db.thesisSubmission.findFirst({
-        where: { ...owner, id: candidate.id }, select: defenseSelect,
+        where: { ...owner, id: candidate.id }, select: defenseSelect(admission.id),
       })
       if (!current) return { programTitle, state: 'NO_BOUND_SUBMISSION' }
       const stage = thesisStages.find(value => value === current.status)
+      const session = current.defenseSessions[0] ?? null
+      let decision = campusDefenseDecisionFact(current, session, admission.id)
+      // The official decision writer updates the submission and the bound
+      // admission in the same transaction. A pending decision is THESIS
+      // on the admission; a final result is RESULT_APPROVED on both.
+      // Do not advertise a pass (or its absence) from contradictory rows.
+      const pendingDecision = ['CONDITIONAL_PASS', 'REVISION_REQUIRED', 'REDEFENSE_REQUIRED'].includes(decision.state)
+      if ((current.status === 'RESULT_APPROVED') !== (admission.status === 'RESULT_APPROVED') ||
+          (pendingDecision && admission.status !== 'THESIS')) decision = { state: 'UNKNOWN' }
       return stage ? { programTitle, state: 'RECORDED', stage,
-        defense: campusDefenseFact(current.defenseSessions[0] ?? null, current.defenseDate, admission.id) }
+        defense: campusDefenseFact(session, current.defenseDate, admission.id),
+        decision }
         : { programTitle, state: 'UNKNOWN_STAGE' }
     }))
     const scoped = research.filter((row): row is ThesisFact => row !== null)

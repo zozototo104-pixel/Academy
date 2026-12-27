@@ -10,7 +10,7 @@ test('thesis facts honor the exact registration, pinned research requirement and
     let admissionQuery,thesisQuery,enrollmentQuery,sessionQuery,sessionCalls=0,candidateId='private-admission'
     let enrollmentAdmission='private-admission',admissionStatus='SCHEDULED'
     let defenseState='SCHEDULED',sessionAdmission='private-admission',hasSession=true
-    let defenseOffsetDays=7,publishedOffsetDays=7
+    let defenseOffsetDays=7,publishedOffsetDays=7,passedValue=null,decisions=[]
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>actor}))
     mock.module('@/lib/rules-snapshot',()=>({readEnrollmentSnapshot:async()=>rules,graduationResearchRequirement:value=>value}))
     mock.module('@/lib/db',()=>({db:{
@@ -41,28 +41,37 @@ test('thesis facts honor the exact registration, pinned research requirement and
         findFirst:async spec=>{
           sessionCalls++;sessionQuery=spec
           const base=Date.now()
-          return {status:stage,title:'PRIVATE TITLE',committee:'PRIVATE COMMITTEE',grade:9,
+          // Simulate the Prisma relation filter: decision rows are only
+          // returned when the session relation matches the admission in
+          // the query, so a foreign session's phase/kind is never read.
+          const filterId=spec.select.defenseSessions.select.outcomeDecisions.where?.session?.admissionId
+          return {status:stage,passed:passedValue,title:'PRIVATE TITLE',committee:'PRIVATE COMMITTEE',grade:9,
             defenseDate:publishedOffsetDays===null?null:new Date(base+publishedOffsetDays*864e5),
             defenseSessions:hasSession?[{state:defenseState,admissionId:sessionAdmission,
-              scheduledAt:new Date(base+defenseOffsetDays*864e5)}]:[]}
+              scheduledAt:new Date(base+defenseOffsetDays*864e5),
+              outcomeDecisions:sessionAdmission===filterId?decisions.map(row=>({...row,reason:'PRIVATE REASON',
+                studentInstructions:'PRIVATE INSTRUCTIONS',defenseScore:9})):[]}]:[]}
         },
       },
     }}))
-    const {readCampusThesisFacts}=await import('./src/lib/campus-thesis-facts.ts')
+    const {readCampusThesisFacts,verifyCampusThesisFacts}=await import('./src/lib/campus-thesis-facts.ts')
     const result=await readCampusThesisFacts('p1')
     assert.equal(result.status,'ok')
     assert.equal(result.research.length,1)
-    assert.deepEqual({...result.research[0],defense:undefined},
-      {programTitle:'Official programme',state:'RECORDED',stage:'SCHEDULED',defense:undefined})
+    assert.deepEqual({...result.research[0],defense:undefined,decision:undefined},
+      {programTitle:'Official programme',state:'RECORDED',stage:'SCHEDULED',defense:undefined,decision:undefined})
+    assert.deepEqual(result.research[0].decision,{state:'NONE'})
     assert.equal(result.research[0].defense.state,'SCHEDULED')
     assert.ok(Date.parse(result.research[0].defense.scheduledAt)>Date.now())
     assert.deepEqual(enrollmentQuery.status,{in:['ACTIVE','COMPLETED','CERTIFIED']})
     assert.deepEqual(admissionQuery.where,{userId:'student-a',email:'a@example.test',id:'private-admission',programId:'p1',status:{not:'REJECTED'}})
     assert.deepEqual(thesisQuery,{where:{userId:'student-a',admissionId:'private-admission'},take:2,select:{id:true,status:true}})
     assert.deepEqual(sessionQuery,{where:{userId:'student-a',admissionId:'private-admission',id:'private-thesis'},
-      select:{status:true,defenseDate:true,defenseSessions:{orderBy:{attempt:'desc'},take:1,
-        select:{state:true,scheduledAt:true,admissionId:true}}}})
-    assert.doesNotMatch(JSON.stringify(result),/PRIVATE|private-admission|private-enrollment|committee|defenseDate|grade/)
+      select:{status:true,passed:true,defenseDate:true,defenseSessions:{orderBy:{attempt:'desc'},take:1,
+        select:{state:true,scheduledAt:true,admissionId:true,
+          outcomeDecisions:{where:{session:{admissionId:'private-admission'}},
+            select:{phase:true,kind:true}}}}}})
+    assert.doesNotMatch(JSON.stringify(result),/PRIVATE|private-admission|private-enrollment|committee|defenseDate|grade|reason|studentInstructions|defenseScore/)
     const scope={actorId:'student-a',role:'STUDENT',kind:'programme',programId:'p1',admissionIds:['private-admission'],enrollmentIds:['private-enrollment']}
     assert.equal((await readCampusThesisFacts('p1',scope)).research[0].stage,'SCHEDULED')
     assert.deepEqual(enrollmentQuery.id.in,['private-enrollment'])
@@ -128,10 +137,66 @@ test('thesis facts honor the exact registration, pinned research requirement and
     assert.equal((await readCampusThesisFacts('p1')).research[0].state,'AMBIGUOUS_REGISTRATION')
     assert.equal(thesisCalls,beforeConflict)
     enrollmentAdmission='private-admission'
+    const decisionOf=async()=> (await readCampusThesisFacts('p1')).research[0].decision
+    stage='SUBMITTED';defenseState='COMPLETED';defenseOffsetDays=-7;publishedOffsetDays=null
+    decisions=[{phase:'DECISION',kind:'CONDITIONAL_PASS'}]
+    admissionStatus='SCHEDULED'
+    assert.deepEqual(await decisionOf(),{state:'UNKNOWN'})
+    admissionStatus='THESIS'
+    assert.deepEqual(await decisionOf(),{state:'CONDITIONAL_PASS'})
+    const snapshot=JSON.stringify((await readCampusThesisFacts('p1')).research)
+    assert.equal(await verifyCampusThesisFacts(snapshot,'p1'),'ok')
+    decisions=[{phase:'DECISION',kind:'CONDITIONAL_PASS'},{phase:'RESOLUTION',kind:'PASSED'}]
+    stage='RESULT_APPROVED';passedValue=true;publishedOffsetDays=-7
+    assert.deepEqual(await decisionOf(),{state:'UNKNOWN'})
+    admissionStatus='RESULT_APPROVED'
+    assert.deepEqual(await decisionOf(),{state:'PASSED'})
+    const finalSnapshot=JSON.stringify((await readCampusThesisFacts('p1')).research)
+    admissionStatus='THESIS'
+    assert.deepEqual(await decisionOf(),{state:'UNKNOWN'})
+    assert.equal(await verifyCampusThesisFacts(finalSnapshot,'p1'),'changed')
+    admissionStatus='RESULT_APPROVED'
+    assert.equal(await verifyCampusThesisFacts(snapshot,'p1'),'changed')
+    passedValue=false
+    assert.deepEqual(await decisionOf(),{state:'UNKNOWN'})
+    decisions=[];passedValue=null
+    assert.deepEqual(await decisionOf(),{state:'UNDETERMINED'})
+    stage='FINAL_NEEDS_REVISION';publishedOffsetDays=null;admissionStatus='THESIS'
+    decisions=[{phase:'DECISION',kind:'REVISION_REQUIRED'}]
+    sessionAdmission='other-admission'
+    const unbound=await readCampusThesisFacts('p1')
+    assert.deepEqual(unbound.research[0].decision,{state:'UNKNOWN'})
+    assert.doesNotMatch(JSON.stringify(unbound),/other-admission|PRIVATE|REVISION_REQUIRED/)
+    // The latest-session choice stays unfiltered (a foreign latest
+    // session is not skipped for an older attempt), but its decision
+    // rows were filtered out by the session relation, never read.
+    assert.equal(sessionQuery.select.defenseSessions.where,undefined)
+    assert.deepEqual(sessionQuery.select.defenseSessions.select.outcomeDecisions.where,
+      {session:{admissionId:'private-admission'}})
+    sessionAdmission='private-admission'
+    // Incomplete managed session: a decision trace beside a session
+    // that never completed is attributed to nothing.
+    defenseState='SCHEDULED';defenseOffsetDays=7;publishedOffsetDays=7
+    assert.deepEqual(await decisionOf(),{state:'UNKNOWN'})
+    defenseState='CANCELLED';publishedOffsetDays=null
+    assert.deepEqual(await decisionOf(),{state:'UNKNOWN'})
+    // Final trace conflicting with the official submission state, and a
+    // final state beside a non-completed latest session, announce no pass.
+    defenseState='COMPLETED';defenseOffsetDays=-7;publishedOffsetDays=-7
+    stage='RESULT_APPROVED';passedValue=false;admissionStatus='RESULT_APPROVED'
+    decisions=[{phase:'DECISION',kind:'PASSED'}]
+    assert.deepEqual(await decisionOf(),{state:'UNKNOWN'})
+    passedValue=true;decisions=[];defenseState='SCHEDULED';publishedOffsetDays=7;defenseOffsetDays=7
+    assert.deepEqual(await decisionOf(),{state:'UNKNOWN'})
+    passedValue=null;stage='SCHEDULED';admissionStatus='SCHEDULED'
+    assert.deepEqual(await decisionOf(),{state:'NONE'})
+    decisions=[];stage='SCHEDULED'
+    defenseState='SCHEDULED';defenseOffsetDays=7;publishedOffsetDays=7
     admissionStatus='CERTIFIED'
     const certified=(await readCampusThesisFacts('p1')).research[0]
     assert.equal(certified.state,'CERTIFIED')
     assert.equal('defense' in certified,false)
+    assert.equal('decision' in certified,false)
     assert.deepEqual(thesisQuery.select,{status:true})
     admissionStatus='SCHEDULED'
     assert.deepEqual(await readCampusThesisFacts('p2'),{status:'not_accessible'})
