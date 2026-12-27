@@ -28,7 +28,7 @@ let injectThesisRelease: (() => void) | undefined
 let isolateScheduledThesisId: string | undefined
 let keyCounterFault: ((operation: 'upsert' | 'findUnique', window: string) => number | undefined) | undefined
 let injectPaidReservation: ((timing: 'beforeWrite' | 'afterCommit') => void) | undefined
-let injectSetting: ((operation: 'findMany' | 'upsert', keys: string[]) => void) | undefined
+let injectSetting: ((operation: 'findMany' | 'upsert' | 'updateMany' | 'executeRaw', keys: string[]) => void) | undefined
 const workerDb = new Proxy(db, {
   get(target, key) {
     if (key === '$transaction' && injectPaidReservation) return async (work: (tx: Prisma.TransactionClient) => Promise<unknown>) => {
@@ -70,6 +70,13 @@ const workerDb = new Proxy(db, {
         return typeof value === 'function' ? value.bind(model) : value
       },
     })
+    if (key === '$executeRaw' && injectSetting) return (sql: TemplateStringsArray, ...values: unknown[]) => {
+      // An absent ranking row is written by the Setting CAS insert, not upsert.
+      if (sql.join('').includes('INSERT INTO "Setting"') && typeof values[0] === 'string' && values[0].startsWith('AI_AUTO_RANKING:')) {
+        injectSetting?.('executeRaw', [values[0]])
+      }
+      return target.$executeRaw(sql, ...values)
+    }
     if (key === 'setting' && injectSetting) return new Proxy(target.setting, {
       get(model, operation) {
         if (operation === 'findMany') return (args: Prisma.SettingFindManyArgs) => {
@@ -83,6 +90,11 @@ const workerDb = new Proxy(db, {
         if (operation === 'upsert') return (args: Prisma.SettingUpsertArgs) => {
           injectSetting?.('upsert', [String(args.where.key)])
           return model.upsert(args)
+        }
+        if (operation === 'updateMany') return (args: Prisma.SettingUpdateManyArgs) => {
+          const key = args.where?.key
+          injectSetting?.('updateMany', typeof key === 'string' ? [key] : [])
+          return model.updateMany(args)
         }
         const value = Reflect.get(model, operation, model)
         return typeof value === 'function' ? value.bind(model) : value
@@ -1219,19 +1231,21 @@ for (const stage of ['beforeWrite', 'afterCommit'] as const) {
   })
 }
 
-for (const stage of ['probes', 'stats', 'write'] as const) {
+for (const stage of ['probes', 'stats', 'write', 'write-existing'] as const) {
   pgTest('internal auto bootstrap connection error preserves and really resumes the thesis checkpoint: ' + stage, async () => {
     const thesis = await fixture('-auto-bootstrap-' + stage)
     const coverage = { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [], scientificGroups: [], questionGroups: [], reportGeneration: 'bootstrap-fixture' }
     await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionCoverage: coverage } })
     await clearAiFixtureSettings()
     const originalFetch = globalThis.fetch
-    const error = Object.assign(new Error('isolated bootstrap connection failure'), { code: stage === 'write' ? 'P2024' : 'P1017' })
+    const error = Object.assign(new Error('isolated bootstrap connection failure'), { code: stage === 'write' || stage === 'write-existing' ? 'P2024' : 'P1017' })
     let faults = 0, discoveries = 0, completions = 0
     try {
       for (const [key, value] of Object.entries({
         AI_AUTO_MODE_ENABLED: 'true', GEMINI_API_KEY: 'fixture-key-not-a-real-credential',
         'AI_AUTO_READINESS:GEMINI:gemini-2.5-flash': readyFixture('fixture-key-not-a-real-credential'),
+        // An existing but empty ranking still requires bootstrap, and exercises the CAS update path.
+        ...(stage === 'write-existing' ? { 'AI_AUTO_RANKING:CHAT': '[]' } : {}),
       })) {
         await db.setting.upsert({ where: { key }, update: { value }, create: { key, value } })
       }
@@ -1251,7 +1265,7 @@ for (const stage of ['probes', 'stats', 'write'] as const) {
       injectSetting = (operation, keys) => {
         const hit = stage === 'probes' ? operation === 'findMany' && keys.includes('AI_AUTO_CAPABILITY_PROBES:GEMINI')
           : stage === 'stats' ? operation === 'findMany' && keys.some(key => key.startsWith('AI_MODEL_STATS:'))
-          : operation === 'upsert' && keys.some(key => key.startsWith('AI_AUTO_RANKING:'))
+          : operation === (stage === 'write-existing' ? 'updateMany' : 'executeRaw') && keys.some(key => key.startsWith('AI_AUTO_RANKING:'))
         if (hit && faults++ === 0) throw error
       }
       // Empty ranking, configured provider, successful catalog discovery,
