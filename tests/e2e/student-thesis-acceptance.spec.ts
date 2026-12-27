@@ -71,6 +71,15 @@ test('research office official iframe: scheduled date, transient read-only, revo
         await expect(dialog).toHaveCount(0)
       }
       if(new URL(page.url()).pathname==='/campus'){
+        // Leaving the service retains the research dialogue and its desk
+        // hash. Reloading that hash reopens the dialogue automatically
+        // and detaches the transient directory buttons. Return through
+        // the actual dialogue control before retesting the directory path.
+        if(new URL(page.url()).hash==='#desk=research'){
+          await page.getByRole('button',{name:'العودة إلى الدليل',exact:true}).click()
+        }
+        await expect(page).toHaveURL(/\/campus#directory$/)
+        await expect(page.getByRole('heading',{name:'دليل مكاتب الأكاديمية',exact:true})).toBeVisible()
         await page.reload({waitUntil:'domcontentloaded'})
       }else{
         await page.goto('/campus#directory',{waitUntil:'domcontentloaded'})
