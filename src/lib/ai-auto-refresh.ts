@@ -34,7 +34,7 @@ import {
   type AutoCandidate,
   type ReferenceWarning,
 } from './ai-auto-mode'
-import { buildJsonProbe, buildLongContextProbe, buildOcrProbe, evaluateProbeResponse, runCapabilityProbes, type ProbeCallFn, type ProbeCallInput, type ProbeKind, type ProbeResult } from './ai-capability-probes'
+import { buildLongContextProbe, buildOcrProbe, buildTextProbe, evaluateProbeResponse, runCapabilityProbes, type ProbeCallFn, type ProbeCallInput, type ProbeKind, type ProbeResult } from './ai-capability-probes'
 import type { ModelCapability, TextAiProvider, TextAiPurpose } from './text-ai'
 
 export const AI_AUTO_LAST_REFRESH_KEY = 'AI_AUTO_LAST_REFRESH'
@@ -226,7 +226,7 @@ export const callFastAutoProbeModel: ProbeCallFn = (input) => callPinnedProbe(in
 export function taskProbe(purpose: TextAiPurpose, seed?: number): ProbeCallInput {
   if (purpose === 'VISION') return { ...buildOcrProbe(Math.random().toString(36).slice(2, 10).toUpperCase()), purpose }
   // Short retrieval smoke test, not a full 64k-token stress test.
-  const probe = purpose === 'LONG_CONTEXT' ? buildLongContextProbe(8_000, seed) : buildJsonProbe(purpose, seed)
+  const probe = purpose === 'LONG_CONTEXT' ? buildLongContextProbe(8_000, seed) : buildTextProbe(purpose)
   return { ...probe, purpose }
 }
 
@@ -234,9 +234,18 @@ export function parseTaskPreflight(raw: string): PreflightSnapshot | null {
   try {
     const parsed = JSON.parse(raw || 'null') as PreflightSnapshot
     if (!parsed || !Number.isFinite(parsed.at) || parsed.at <= 0 || parsed.at > 8.64e15 || !Array.isArray(parsed.verdicts)
-      || !['json', 'ocr', 'long-context'].includes(parsed.kind)) return null
+      || !['json', 'ocr', 'long-context', 'text'].includes(parsed.kind)) return null
     return parsed
   } catch { return null }
+}
+
+// An old successful JSON challenge is stronger than plain text evidence.
+// Its failed format challenge is not a failed ordinary text response;
+// leave active operational readiness blocks and the existing lease intact.
+function compatibleTaskSnapshot(snapshot: PreflightSnapshot | null, purpose?: string): PreflightSnapshot | null {
+  if (!purpose || purpose === 'VISION' || purpose === 'LONG_CONTEXT' || snapshot?.kind !== 'json') return snapshot
+  const verdicts = snapshot.verdicts.filter(row => row.pass)
+  return verdicts.length ? { ...snapshot, verdicts, consecutiveFailures: 0 } : null
 }
 
 export function orderByTaskPreflight(
@@ -244,6 +253,7 @@ export function orderByTaskPreflight(
   lastSuccess?: { provider: string; model: string; at: string } | null,
   purpose?: typeof AUTO_PURPOSES[number],
 ): AutoCandidate[] {
+  snapshot = compatibleTaskSnapshot(snapshot, purpose)
   if (!snapshot && !lastSuccess) return candidates
   const now = Date.now()
   const at = Date.parse(lastSuccess?.at || '')
@@ -291,7 +301,7 @@ export async function preflightAutoCandidatesForTask(input: TaskPreflightInput):
   const purpose = input.purpose as TextAiPurpose
   const pending = noModelPendingKey(purpose)
   const rows = await input.store.read([key, pending])
-  let saved = parseTaskPreflight(rows[key] || '')
+  let saved = compatibleTaskSnapshot(parseTaskPreflight(rows[key] || ''), purpose)
   const scopeFor = input.keyScopeForProvider
   if (scopeFor) {
     // A saved pass is an ordering hint, never a replacement for the
@@ -358,15 +368,16 @@ export async function preflightAutoCandidatesForTask(input: TaskPreflightInput):
       ])
       if (result.policyBlocked) return null
       const pass = evaluateProbeResponse(probe.kind, result, probe).pass
-      const state = result.ok ? (pass ? 'READY' : undefined) : failureState(result.status, result.error) || 'UNAVAILABLE'
+      const state = result.ok ? (pass ? 'READY' : undefined) : failureState(result.status, result.error)
       if (state) await saveVerdict(input.store, { provider, model, keyScope }, {
         ...verdict(state, 'probe', nowMs, result.retryAt ? result.retryAt - nowMs : undefined, undefined, result.ok ? undefined : { status: result.status, detail: result.error }),
         ...(pass ? { checks: { [input.purpose]: nowMs } } : {}),
       })
       return { provider, model, pass, available: result.ok, latencyMs: Date.now() - started }
     } catch (error) {
-      const state = failureState(undefined, String(error)) || 'UNAVAILABLE'
-      await saveVerdict(input.store, { provider, model, keyScope }, verdict(state, 'probe', nowMs, undefined, undefined, { detail: String(error) }))
+      const status = Number((error as { status?: number })?.status) || undefined
+      const state = failureState(status, String(error))
+      if (state) await saveVerdict(input.store, { provider, model, keyScope }, verdict(state, 'probe', nowMs, undefined, undefined, { status, detail: String(error) }))
       return { provider, model, pass: false, available: false, latencyMs: Date.now() - started }
     } finally { if (timer) clearTimeout(timer) }
   }))
@@ -904,7 +915,7 @@ export async function runAutoRefresh(input: RunAutoRefreshInput): Promise<RunAut
     const oldCursor = Number(cursorRows[cursorKey]) || 0
     const purposeCursors = parseRecord(cursorRows[purposeCursorKey])
     const slots = [...new Set(input.probeKinds?.length ? input.probeKinds : ['json', 'ocr'])] as ProbeKind[]
-    // One existing JSON slot rotates among missing distinct task proofs.
+    // One existing text-call slot rotates among missing task smoke checks.
     // Its cursor persists even after proof expiry, so a provider visited
     // infrequently cannot qualify CHAT forever while starving other tasks.
     const textPurposes = AUTO_PURPOSES.filter(p => p !== 'VISION' && (p !== 'LONG_CONTEXT' || !slots.includes('long-context')))
@@ -959,7 +970,7 @@ export async function runAutoRefresh(input: RunAutoRefreshInput): Promise<RunAut
       // 402/429 are global for this model/key-set even if the failed slot
       // is OCR or long-context; an image-specific unsupported error is not.
       const operational = checks.find(p => p.readiness === 'PAYMENT_REQUIRED' || p.readiness === 'QUOTA') ||
-        checks.find(p => p.kind === 'json' && p.readiness && p.readiness !== 'READY')
+        checks.find(p => (p.kind === 'json' || p.kind === 'text') && p.readiness && p.readiness !== 'READY')
       if (!operational && attemptedText && checks.some(check => check.purpose === attemptedText)) {
         purposeCursors[model] = (textPurposes.indexOf(attemptedText) + 1) % textPurposes.length
       }

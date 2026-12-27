@@ -706,7 +706,7 @@ describe('automatic readiness is enforced before calling a provider', () => {
     }
   })
 
-  test('all blocked makes zero requests, returns earliest retry and recovers after expiry and a successful check', async () => {
+  test('all blocked makes zero requests, returns earliest retry and recovers after expiry with real task', async () => {
     setup()
     const calls = installFetch()
     const retry = Date.now() + 60000
@@ -717,9 +717,6 @@ describe('automatic readiness is enforced before calling a provider', () => {
     expect(error).toMatchObject({ code: 'AI_AUTO_MODELS_COOLING_DOWN', retryAt: new Date(retry).toISOString() })
     expect(calls).toHaveLength(0)
     save(first.model, 'UNAVAILABLE', Date.now() - 100)
-    await expect(textAi.textAiCompleteJson(request)).rejects.toMatchObject({ code: 'AI_AUTO_MODELS_COOLING_DOWN' })
-    expect(calls).toHaveLength(0)
-    save(first.model, 'READY', Date.now() + 60000)
     await textAi.textAiCompleteJson(request)
     expect(calls.map(c => c.model)).toEqual([first.model])
   })
@@ -1012,7 +1009,7 @@ describe('AUTO execution eligibility', () => {
     expect(calls).toHaveLength(0)
   })
 
-  for (const state of ['absent', 'expired', 'wrong-keys', 'unscoped', 'failed-probe']) test('free needs current confirmation: ' + state, async () => {
+  for (const state of ['absent', 'expired', 'wrong-keys', 'unscoped', 'failed-probe']) test('free can attempt a real task without current purpose confirmation: ' + state, async () => {
     const calls = setup('free')
     const at = Date.now() - (state === 'expired' ? 86_401_000 : 5000)
     const scope = state === 'unscoped' ? undefined : readinessKeyScope([state === 'wrong-keys' ? 'retired' : 'gsk-test-key'])
@@ -1021,9 +1018,6 @@ describe('AUTO execution eligibility', () => {
     if (state === 'failed-probe') values.set('AI_AUTO_TASK_PREFLIGHT:CHAT', JSON.stringify({
       at: at + 100, kind: 'json', verdicts: [{ ...identity, pass: false, available: false, latencyMs: 5 }],
     }))
-    await expect(call()).rejects.toThrow()
-    expect(calls).toHaveLength(0)
-    ready()
     await call()
     expect(calls.map(c => c.model)).toEqual([model])
   })
@@ -1031,23 +1025,70 @@ describe('AUTO execution eligibility', () => {
   test('a cold CHAT ranking never sends the question as a probe or falls through to manual', async () => {
     const calls = setup()
     values.set('AI_AUTO_RANKING:CHAT', JSON.stringify(Array.from({ length: 112 }, (_, n) => ({
-      provider, model: 'discovered-' + n, costTier: n < 8 ? 'free' : 'unknown', costEvidence: n < 8 ? 'zero_price' : undefined,
+      provider, model: 'discovered-' + n, costTier: 'unknown',
     }))))
     await expect(call()).rejects.toThrow()
     expect(calls).toHaveLength(0)
     expect(globalThis.fetch).not.toHaveBeenCalled()
   })
 
-  for (const state of ['UNAVAILABLE', 'PAYMENT_REQUIRED', 'QUOTA'] as const) test('current ' + state + ' blocks until requalified', async () => {
+  test('a mixed 123-model inventory tries only the free model with no synthetic preflight', async () => {
+    const calls = setup('free')
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([
+      ...Array.from({length:119}, (_,n) => ({provider,model:'unknown-'+n,costTier:'unknown'})),
+      ...Array.from({length:3}, (_,n) => ({provider,model:'paid-'+n,costTier:'paid'})),
+      {...identity,costTier:'free', costEvidence:'zero_price'},
+    ]))
+    await call()
+    expect(calls.map(c => c.model)).toEqual([model])
+    expect(values.has('AI_AUTO_TASK_PREFLIGHT:CHAT')).toBe(false)
+    expect([...values.keys()].some(k => k.startsWith('AI_PAID_SPEND:'))).toBe(false)
+  })
+
+  for (const purpose of ['CHAT', 'ANALYSIS', 'GENERATION', 'REVIEW', 'GRADING', 'LONG_CONTEXT'] as const) {
+    test(purpose + ' preferred model fails and free untested reserve executes the validated actual task', async () => {
+      const calls = setup('free'), backup = 'llama-3.1-8b-instant'
+      values.set('AI_AUTO_RANKING:' + purpose, JSON.stringify([
+        {...identity, costTier:'free',costEvidence:'zero_price'},
+        {provider,model:backup,costTier:'free',costEvidence:'zero_price'},
+      ]))
+      const at = Date.now() - 1000
+      values.set(readyKey, JSON.stringify({...verdict('READY','probe',at,undefined,readinessKeyScope(['gsk-test-key'])),checks:{[purpose]:at}}))
+      const sent: string[] = []
+      globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
+        const id = JSON.parse(String(init?.body)).model
+        sent.push(id)
+        return jsonResponse({choices:[{message:{content:JSON.stringify({grounded:id === backup})}}]})
+      }) as any
+      await textAi.textAiCompleteJson({...request,purpose, deadlineMs:Date.now()+10000,validate:(raw) => {
+        if (JSON.parse(raw).grounded !== true) throw new Error('fixture domain validation failed')
+      }})
+      expect(sent).toEqual([model,backup])
+      expect(values.has('AI_AUTO_TASK_PREFLIGHT:'+purpose)).toBe(false)
+      expect(JSON.parse(values.get('AI_AUTO_READINESS:'+provider+':'+backup)!).checks[purpose]).toBeGreaterThan(0)
+      expect(calls).toHaveLength(0)
+    })
+  }
+
+  test('an expired paid check remains blocked even when payment is enabled', async () => {
+    const calls = setup('paid')
+    values.set('AI_PAID_USAGE_MODE', 'last_resort')
+    values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+    values.set('AI_PAID_MONTHLY_LIMIT_USD', '1')
+    const at = Date.now() - 86_401_000
+    values.set(readyKey, JSON.stringify({...verdict('READY','probe',at,undefined,readinessKeyScope(['gsk-test-key'])),checks:{CHAT:at}}))
+    await expect(call()).rejects.toThrow()
+    expect(calls).toHaveLength(0)
+    expect([...values.keys()].some(k => k.startsWith('AI_PAID_SPEND:'))).toBe(false)
+  })
+
+  for (const state of ['UNAVAILABLE', 'PAYMENT_REQUIRED', 'QUOTA'] as const) test('current ' + state + ' blocks until expiry', async () => {
     const calls = setup('free')
     const scope = readinessKeyScope(['gsk-test-key'])
     values.set(readyKey, JSON.stringify(verdict(state, 'probe', Date.now(), undefined, scope)))
     await expect(call()).rejects.toMatchObject({ code: 'AI_AUTO_MODELS_COOLING_DOWN' })
     expect(calls).toHaveLength(0)
     values.set(readyKey, JSON.stringify(verdict(state, 'probe', Date.now() - 86_401_000, undefined, scope)))
-    await expect(call()).rejects.toThrow()
-    expect(calls).toHaveLength(0)
-    ready()
     await call()
     expect(calls.map(c => c.model)).toEqual([model])
   })
@@ -1069,7 +1110,7 @@ describe('AUTO execution eligibility', () => {
     expect([...values.keys()].filter(k => k.startsWith('AI_PAID_SPEND:'))).toHaveLength(2)
   })
 
-  test('a reserve that expires during earlier attempts is skipped at dispatch', async () => {
+  test('a free reserve whose purpose evidence expires can still attempt the request', async () => {
     const start = Date.now()
     const models = ['gemini-one', 'gemini-two', 'gemini-three', 'gemini-expiring', 'gemini-healthy']
     values.set('AI_AUTO_MODE_ENABLED', '1')
@@ -1090,11 +1131,11 @@ describe('AUTO execution eligibility', () => {
     }) as any
     try {
       await textAi.textAiCompleteJson({ ...request, skipModelOnEmptyOrOversized: true, deadlineMs: start + 10_000 })
-      expect(requests).toEqual(['gemini-one', 'gemini-two', 'gemini-three', 'gemini-healthy'])
+      expect(requests).toEqual(['gemini-one', 'gemini-two', 'gemini-three', 'gemini-expiring'])
     } finally { setSystemTime() }
   })
 
-  test('a different task success cannot override a failed task preflight', async () => {
+  test('a failed synthetic preflight does not exclude a free candidate', async () => {
     const calls = setup('free')
     const at = Date.now() - 10_000
     values.set('AI_AUTO_TASK_PREFLIGHT:CHAT', JSON.stringify({
@@ -1102,9 +1143,6 @@ describe('AUTO execution eligibility', () => {
     }))
     values.set(readyKey, JSON.stringify({ ...verdict('READY', 'task', at + 1000, undefined, readinessKeyScope(['gsk-test-key'])), checks: { REVIEW: at + 1000 } }))
     values.set('AI_AUTO_LAST_SUCCESS:REVIEW', JSON.stringify({ ...identity, at: new Date(at + 1000).toISOString() }))
-    await expect(call()).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
-    expect(calls).toHaveLength(0)
-    ready()
     await call()
     await call()
     expect(calls.map(c => c.model)).toEqual([model, model])
@@ -1184,14 +1222,14 @@ describe('AUTO task dispatch acceptance', () => {
     expect(JSON.parse(values.get('AI_AUTO_LAST_SUCCESS:CHAT')!).model).toBe(failure ? b : a)
   })
 
-  test('a rotated key and an unrelated purpose cannot supply a reserve', async () => {
+  test('a rotated key and an unrelated purpose permit a free real-task reserve', async () => {
     const calls = prepare('402')
     values.set(key(a), readyFixture('retired'))
     const other = JSON.parse(values.get(key(b))!)
     delete other.checks.CHAT
     values.set(key(b), JSON.stringify(other))
-    await expect(run()).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
-    expect(calls).toEqual([])
+    await run()
+    expect(calls).toEqual([a, b])
   })
 
   test('no paid repair reservation after deadline', async () => {

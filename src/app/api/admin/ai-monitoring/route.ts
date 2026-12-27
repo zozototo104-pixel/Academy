@@ -116,6 +116,7 @@ function noQualifiedModelFromPendingRows(
 export interface MonitoringCandidate {
   readiness?: Pick<Readiness, 'state' | 'at' | 'until' | 'source' | 'httpStatus' | 'reason'>
   qualified: boolean
+  eligible: boolean
   provider: string
   model: string
   score: number | null
@@ -241,12 +242,12 @@ export async function GET() {
               : evidence.excludedReason || undefined)
         if (!excludedReason && blocked) nextRetry = Math.min(nextRetry, blocked.until)
         if (excludedReason === 'QUOTA_COOLDOWN' && (evidence.retryAt || blocked)) nextRetry = Math.min(nextRetry, Math.max(evidence.retryAt || 0, blocked?.until || 0))
-        return { ...candidate, costTier, readiness, excludedReason: excludedReason || blocked?.state || (!readiness ? 'READINESS_REQUIRED' : undefined) }
+        return { ...candidate, costTier, readiness, excludedReason: excludedReason || blocked?.state || (!readiness && costTier !== 'free' ? 'READINESS_REQUIRED' : undefined) }
       })
       // Per-purpose preflight ordering is exactly the router's; it may
       // reject a newer failed check, but can never admit an ineligible model.
       const applicable = orderByTaskPreflight(pool.filter(c => !c.excludedReason), fresh, lastSuccess, purpose)
-        .map(candidate => candidate.availability === 'failed' ? { ...candidate, excludedReason: 'PREFLIGHT_FAILED' } : candidate)
+        .map(candidate => candidate.costTier === 'paid' && candidate.availability === 'failed' ? { ...candidate, excludedReason: 'PREFLIGHT_FAILED' } : candidate)
       const ordered = [
         ...applicable.filter(c => !c.excludedReason).sort((a, b) => autoPriority(a, order) - autoPriority(b, order)),
         ...applicable.filter(c => c.excludedReason),
@@ -260,7 +261,8 @@ export async function GET() {
           score: typeof candidate.score === 'number' ? candidate.score : null,
           components: candidate.components || null,
           excludedReason: candidate.excludedReason || null,
-          qualified: !candidate.excludedReason && candidate.readiness?.state === 'READY',
+          eligible: !candidate.excludedReason,
+          qualified: !candidate.excludedReason && candidate.availability !== 'failed' && candidate.readiness?.state === 'READY',
           costTier: candidate.costTier || 'unknown',
           ...(candidate.readiness ? { readiness: {
             state: candidate.readiness.state,
@@ -276,11 +278,11 @@ export async function GET() {
       return {
         purpose,
         lastSuccess,
-        retryAt: Number.isFinite(nextRetry) && !candidates.some(c => c.qualified) ? new Date(nextRetry).toISOString() : null,
+        retryAt: Number.isFinite(nextRetry) && !candidates.some(c => c.eligible) ? new Date(nextRetry).toISOString() : null,
         computedAt: payload.computedAt,
         taskPreflightAt: snapshot ? new Date(snapshot.at).toISOString() : null,
         taskPreflightCurrent: !!fresh,
-        top: auto ? candidates.find((candidate) => candidate.qualified) || null : null,
+        top: auto ? candidates.find((candidate) => candidate.eligible) || null : null,
         candidates,
       }
     })

@@ -3,6 +3,8 @@ import { solveRequest } from './probe-answer-fixture'
 import { afterAll, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { keyHashForRateLimit } from '../../src/lib/secret-crypto'
 
 const values = new Map<string, string>()
 const originalFetch = globalThis.fetch
@@ -260,6 +262,103 @@ describe('text-ai-check-all cost guard', () => {
     return readinessKeyScope(['test-current-health-key'])!
   }
 
+  describe('pinned health generation respects router blocks', () => {
+    const keys = ['synthetic-health-a', 'synthetic-health-b']
+    const models = GROQ_MODELS.slice(0, 2)
+    const block = (key: string, reason: string) => JSON.stringify({ until: new Date(Date.now() + 60_000).toISOString(), reason, keyFp: createHash('sha256').update(key).digest('hex').slice(0, 10) })
+    function setup(keyList: string[], onCatalog?: () => void) {
+      process.env.GROQ_API_KEYS = keyList.join(',')
+      values.set('AI_AUTO_MODE_ENABLED', 'true')
+      values.set('AI_PAID_USAGE_MODE', 'off')
+      const calls: Array<{ catalog: boolean; key: string | null; model?: string }> = []
+      globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+        const auth = new Headers(init?.headers).get('authorization')
+        if (String(url).endsWith('/models')) {
+          calls.push({ catalog: true, key: auth })
+          onCatalog?.()
+          return Response.json({ data: models.map(id => ({ id, free: true })) })
+        }
+        if (String(url).endsWith('/chat/completions')) {
+          calls.push({ catalog: false, key: auth, model: JSON.parse(String(init?.body)).model })
+          return response(solveRequest(init))
+        }
+        throw new Error('unexpected mock fetch')
+      }) as any
+      return calls
+    }
+
+    for (const prefix of ['AI_COOLDOWN', 'AI_NO_BALANCE']) {
+      test(`does not generate when every key has ${prefix}`, async () => {
+        const calls = setup(keys)
+        keys.forEach((key, index) => values.set(`${prefix}:GROQ:${index + 1}`, block(key, prefix)))
+        const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', models })
+        expect(calls.filter(call => call.catalog)).toHaveLength(1)
+        expect(calls.filter(call => !call.catalog)).toHaveLength(0)
+        expect(result.checked).toBe(0)
+        expect(result.results.map(row => row.skipped)).toEqual(['ACTIVE_BLOCK','ACTIVE_BLOCK'])
+        expect([...values.keys()].some(name => name.startsWith('AI_AUTO_READINESS:'))).toBe(false)
+      })
+    }
+
+    test('uses the catalog-pinned clean sibling key without extra calls', async () => {
+      const calls = setup(keys)
+      values.set('AI_NO_BALANCE:GROQ:1', block(keys[0], 'account balance'))
+      const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', models })
+      expect(result.checked).toBe(2)
+      expect(calls.map(call => call.key)).toEqual(Array(3).fill(`Bearer ${keys[1]}`))
+    })
+
+    test('blocks only the cooled model on an authorized single key', async () => {
+      const calls = setup([keys[0]])
+      values.set(`AI_COOLDOWN:GROQ:1:${models[0]}`, block(keys[0], 'model cooling'))
+      const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', models })
+      expect(result.checked).toBe(1)
+      expect(calls.filter(call => !call.catalog).map(call => call.model)).toEqual([models[1]])
+      expect(result.results[0].skipped).toBe('ACTIVE_BLOCK')
+    })
+
+    test('checks a fresh key block written during catalog discovery', async () => {
+      const calls = setup(keys, () => values.set('AI_COOLDOWN:GROQ:1', block(keys[0], 'new block')))
+      const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', models })
+      expect(result.checked).toBe(0)
+      expect(calls.filter(call => !call.catalog)).toHaveLength(0)
+      expect(calls.filter(call => call.catalog)).toHaveLength(1)
+    })
+
+    test('checks the pinned key subscription block and leaves its other model eligible', async () => {
+      const calls = setup(keys)
+      values.set(`AI_COOLDOWN:GROQ:1:auto-subscription:${keyHashForRateLimit(keys[0])}:${models[0]}`, block(keys[0], 'model subscription'))
+      // Both keys have a model-specific block, so discovery uses its existing
+      // first-key fallback. Only the unblocked model can be generated on A.
+      values.set(`AI_COOLDOWN:GROQ:2:${models[1]}`, block(keys[1], 'model cooling'))
+      const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', models })
+      expect(result.checked).toBe(1)
+      expect(calls.filter(call => !call.catalog)).toEqual([{ catalog: false, key: `Bearer ${keys[0]}`, model: models[1] }])
+      expect(result.results[0].skipped).toBe('ACTIVE_BLOCK')
+    })
+
+    test('skips a dead model and ignores cooldown from a replaced key', async () => {
+      const calls = setup([keys[0]])
+      values.set(`AI_MODEL_DEAD:GROQ:${models[0]}`, block(keys[0], 'model gone'))
+      values.set('AI_COOLDOWN:GROQ:1', block('former-key', 'old credential'))
+      const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', models })
+      expect(result.checked).toBe(1)
+      expect(calls.filter(call => !call.catalog).map(call => call.model)).toEqual([models[1]])
+    })
+
+    test('fails closed when fresh cooldown state cannot be read', async () => {
+      const calls = setup([keys[0]])
+      textAi.__setTextAiSettingStoreForTests({ ...store, async read(names: string[]) {
+        if (names.some(name => name.startsWith('AI_COOLDOWN:'))) throw new Error('unavailable state')
+        return store.read(names)
+      } })
+      const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', models })
+      expect(result.checked).toBe(0)
+      expect(result.results.map(row => row.skipped)).toEqual(['READINESS_UNAVAILABLE', 'READINESS_UNAVAILABLE'])
+      expect(calls.filter(call => !call.catalog)).toHaveLength(0)
+    })
+  })
+
   test('a failed rediscovery may recover old inventory but authorizes zero generative requests', async () => {
     process.env.GROQ_API_KEYS = 'test-current-health-key'
     let discoveryOk = true
@@ -301,9 +400,9 @@ describe('text-ai-check-all cost guard', () => {
       if (String(url).endsWith('/models')) return freeCatalog()
       if (String(url).endsWith('/chat/completions')) {
         generations++
-        expect(String(init?.body)).toContain('Reply ONLY as JSON')
+        expect(String(init?.body)).not.toContain('Reply ONLY as JSON')
         expect(String(init?.body)).not.toContain('اكتب: ok')
-        return response(solveRequest(init))
+        return response('Hello! How can I help?')
       }
       throw new Error('unexpected fetch')
     }) as any
@@ -320,7 +419,7 @@ describe('text-ai-check-all cost guard', () => {
     expect(JSON.stringify(result)).not.toContain('keyFingerprint')
   })
 
-  test('generic ok in AUTO is a response but not task success, invalidates CHAT alone', async () => {
+  test('ordinary nonempty AUTO text proves CHAT without changing ANALYSIS evidence', async () => {
     const keyScope = setupAutoHealth()
     const at = Date.now() - 500
     values.set(readinessKey, JSON.stringify({ ...verdict('READY', 'task', at, undefined, keyScope), checks: { CHAT: at, ANALYSIS: at } }))
@@ -332,8 +431,10 @@ describe('text-ai-check-all cost guard', () => {
     }) as any
     const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })
     expect(generations).toBe(1)
-    expect(result.results[0]).toMatchObject({ ok: true, chatChallengePassed: false })
-    expect(JSON.parse(values.get(readinessKey) || '{}').checks).toEqual({ CHAT: 0, ANALYSIS: at })
+    expect(result.results[0]).toMatchObject({ ok: true, chatChallengePassed: true })
+    const updated = JSON.parse(values.get(readinessKey) || '{}')
+    expect(updated.checks.CHAT).toBeGreaterThan(at)
+    expect(updated.checks.ANALYSIS).toBe(at)
   })
 
   test('active quota and payment block do not run a health challenge or mutate readiness', async () => {
@@ -390,7 +491,7 @@ describe('text-ai-check-all cost guard', () => {
       if (String(url).endsWith('/models')) return freeCatalog()
       if (!String(url).endsWith('/chat/completions')) throw new Error('unexpected fetch')
       const auth = new Headers(init?.headers).get('authorization') || ''
-      if (String(init?.body).includes('Reply ONLY as JSON')) {
+      if (String(init?.body).includes('Say hello in one short plain-text sentence.')) {
         healthCalls++; failedKey = auth
         return Response.json({ error: { message: 'unauthorized' } }, { status: 401 })
       }
@@ -422,7 +523,7 @@ describe('text-ai-check-all cost guard', () => {
         return freeCatalog()
       }
       if (!String(url).endsWith('/chat/completions')) throw new Error('unexpected fetch')
-      if (String(init?.body).includes('Reply ONLY as JSON')) {
+      if (String(init?.body).includes('Say hello in one short plain-text sentence.')) {
         healthCalls++
         return response(solveRequest(init))
       }

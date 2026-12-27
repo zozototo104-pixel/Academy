@@ -130,8 +130,11 @@ export function autoBatches<P extends string>(
   const now = Date.now()
   for (const c of candidates) {
     if (c.costTier !== 'free' && c.costTier !== 'paid') continue
-    if (c.availability === 'failed' || c.readiness?.state !== 'READY' ||
-        !(c.readiness.at <= now && c.readiness.until > now)) continue
+    if (c.readiness && c.readiness.state !== 'READY' && c.readiness.until > now) continue
+    // Free reserves do not need a prior synthetic pass. Paid dispatch
+    // retains its existing evidence and budget requirements.
+    if (c.costTier === 'paid' && (c.availability === 'failed' || c.readiness?.state !== 'READY' ||
+        !(c.readiness.at <= now && c.readiness.until > now))) continue
     if (!allowed.has(c.provider) || c.excludedReason || !order.includes(c.costTier)) continue
     const pinned = sticky?.provider === c.provider && sticky.model === c.model &&
       (sticky.at == null || (sticky.at <= now && now - sticky.at < 86_400_000))

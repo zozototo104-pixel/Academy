@@ -17,7 +17,7 @@ import { randomInt } from 'node:crypto'
 import type { ModelCapability, TextAiPurpose } from './text-ai'
 import { failureReason, failureState, type ReadinessReason, type ReadinessState } from './ai-auto-readiness'
 
-export type ProbeKind = 'ocr' | 'json' | 'long-context'
+export type ProbeKind = 'ocr' | 'json' | 'long-context' | 'text'
 
 export interface ProbeCallInput {
   kind: ProbeKind
@@ -74,6 +74,18 @@ export function buildOcrProbe(seed = '7Q3Z'): ProbeCallInput {
   }
 }
 
+// Ordinary CHAT only needs a working text response. The actual request
+// still owns its structured schema or other task-specific validation.
+export function buildTextProbe(purpose: string = 'CHAT'): ProbeCallInput {
+  const examples: Record<string, { prompt: string; planted: string }> = {
+    ANALYSIS: { prompt: 'A library opens on Monday and closes on Friday. Which day does it open? Reply with the day only.', planted: 'Monday' },
+    GENERATION: { prompt: 'Fact: Paris is the capital of France. Complete this study flashcard: What is the capital of France? Reply with the answer only.', planted: 'Paris' },
+    REVIEW: { prompt: 'Fact: whales are mammals. Correct the wrong category in this answer: whales are fish. Reply with the correct category only.', planted: 'mammals' },
+    GRADING: { prompt: 'Correct answer: water. A student answered sand. Reply with the correct answer only.', planted: 'water' },
+  }
+  return { kind: 'text', ...(examples[purpose] || { prompt: 'Say hello in one short plain-text sentence.' }) }
+}
+
 // The optional seed makes the synthetic challenge reproducible in tests.
 // Only the prompt is sent to the model. The answer stays with this probe.
 export function buildJsonProbe(purpose = 'CHAT', seed = randomInt(2 ** 32)): ProbeCallInput {
@@ -111,6 +123,9 @@ export function buildLongContextProbe(chars: number = PROBE_LONG_CONTEXT_CHARS, 
 export function evaluateProbeResponse(kind: ProbeKind, result: ProbeCallResult, input: ProbeCallInput): { pass: boolean; detail: string } {
   if (!result.ok) return { pass: false, detail: `probe call failed: ${String(result.error || 'unknown error').slice(0, 120)}` }
   const text = String(result.text || '')
+  if (kind === 'text') return text.trim() && (!input.planted || text.trim().replace(/[.!?。]+$/, '').trim().toLowerCase() === input.planted.toLowerCase())
+    ? { pass: true, detail: 'received a simple task-shaped text response' }
+    : { pass: false, detail: 'empty or unrelated text response' }
   if (kind === 'ocr') {
     const planted = String(input.planted || '')
     if (!planted) return { pass: false, detail: 'ocr probe has no planted literal' }
@@ -199,7 +214,7 @@ export async function runCapabilityProbes(input: RunCapabilityProbesInput): Prom
   for (const model of probedModels) {
     for (const slot of kinds) {
       const probe = input.probeFor ? input.probeFor(model, slot)
-        : slot === 'ocr' ? buildOcrProbe() : slot === 'json' ? buildJsonProbe() : buildLongContextProbe()
+        : slot === 'ocr' ? buildOcrProbe() : slot === 'json' ? buildJsonProbe() : slot === 'text' ? buildTextProbe() : buildLongContextProbe()
       if (!probe) continue
       const kind = probe.kind
       let outcome: ProbeCallResult
@@ -217,14 +232,14 @@ export async function runCapabilityProbes(input: RunCapabilityProbesInput): Prom
       // A format mismatch is capability evidence, not an outage.
       const readiness = outcome.ok
         ? (evaluated.pass ? 'READY' : undefined)
-        : failureState(outcome.status, outcome.error) || 'UNAVAILABLE'
+        : failureState(outcome.status, outcome.error)
       results.push({ kind, provider, model, ...(probe.purpose ? { purpose: probe.purpose } : {}), pass: evaluated.pass, readiness,
         ...(!outcome.ok && readiness ? {
           ...(Number.isInteger(outcome.status) && Number(outcome.status) >= 100 && Number(outcome.status) <= 599 ? { httpStatus: outcome.status } : {}),
           reason: failureReason(readiness, outcome.status, outcome.error || ''),
         } : {}),
         ...(outcome.retryAt ? { retryAt: outcome.retryAt } : {}),
-        detail: outcome.ok ? evaluated.detail : String(readiness) })
+        detail: outcome.ok ? evaluated.detail : (readiness || 'PROBE_RESPONSE_INVALID') })
       if (!outcome.ok) break
       if (outcome.ok && (!probe.purpose || kind !== 'json' || evaluated.pass)) {
         // A task's wrong numeric value is not proof that JSON extraction

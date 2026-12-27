@@ -340,7 +340,7 @@ describe('ai-monitoring GET payload shape', () => {
     expect(chat.computedAt).toBeNull()
     const vision = body.rankings.find((r: any) => r.purpose === 'VISION')
     expect(vision.candidates).toEqual([
-      { provider: 'GROQ', model: 'llama-3.3-70b-versatile', score: null, components: null, excludedReason: 'COST_UNKNOWN', qualified: false, costTier: 'unknown', balance: 'unknown', probe: null },
+      { provider: 'GROQ', model: 'llama-3.3-70b-versatile', score: null, components: null, excludedReason: 'COST_UNKNOWN', qualified: false, eligible: false, costTier: 'unknown', balance: 'unknown', probe: null },
     ])
     expect(fetchCalls).toBe(0)
   })
@@ -476,7 +476,7 @@ test('dashboard prioritizes actual qualified success but never selects unknown p
   values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ ...other, score: 1 }, { ...working, score: 0.6, costTier: 'free', costEvidence: 'zero_price' }]))
   expect((await getChat()).top).toMatchObject({ ...working, costTier: 'free', qualified: true })
   values.set('AI_AUTO_TASK_PREFLIGHT:CHAT', JSON.stringify({
-    at: now, kind: 'json', verdicts: [{ ...working, pass: false, available: false, latencyMs: 2000 }],
+    at: now, kind: 'text', verdicts: [{ ...working, pass: false, available: false, latencyMs: 2000 }],
   }))
   expect((await getChat()).top.model).toBe(other.model)
   expect(fetchCalls).toBe(0)
@@ -511,7 +511,7 @@ test('dashboard separates inventory from fresh scoped purpose eligibility, witho
   const chat = body.rankings.find((r: any) => r.purpose === 'CHAT')
   expect(chat.top).toMatchObject({ model: 'chat-ready', qualified: true, readiness: { state: 'READY', at: now } })
   expect(chat.candidates).toHaveLength(6)
-  for (const model of ['gemini-ocr-only', 'expired', 'wrong-scope']) expect(chat.candidates.find((c: any) => c.model === model)).toMatchObject({ qualified: false, excludedReason: 'READINESS_REQUIRED' })
+  for (const model of ['gemini-ocr-only', 'expired', 'wrong-scope']) expect(chat.candidates.find((c: any) => c.model === model)).toMatchObject({ qualified: false, eligible: true, excludedReason: null })
   expect(chat.candidates.find((c: any) => c.model === 'unknown')).toMatchObject({ qualified: false, excludedReason: 'COST_UNKNOWN' })
   expect(chat.candidates.find((c: any) => c.model === 'no-key')).toMatchObject({ qualified: false, excludedReason: 'NO_KEY' })
   expect(body.rankings.find((r: any) => r.purpose === 'VISION').top.model).toBe('gemini-ocr-only')
@@ -609,7 +609,7 @@ test('a partially cooled key set can qualify, all cooled keys cannot, and rotati
   values.delete('AI_COOLDOWN:GROQ:1:' + model)
   values.delete('AI_COOLDOWN:GROQ:2:' + model)
   process.env.GROQ_API_KEYS = 'fake-key-one,fake-key-rotated'
-  expect((await getChat()).candidates[0]).toMatchObject({ qualified: false, excludedReason: 'READINESS_REQUIRED' })
+  expect((await getChat()).candidates[0]).toMatchObject({ qualified: false, eligible: true, excludedReason: null })
   proof('GROQ', model, ['fake-key-one', 'fake-key-rotated'], { CHAT: at }, at)
   expect((await getChat()).top).toMatchObject({ qualified: true, model })
   expect(fetchCalls).toBe(0)

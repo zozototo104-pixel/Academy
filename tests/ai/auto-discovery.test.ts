@@ -267,7 +267,7 @@ describe('round-robin background refresh (one provider per run)', () => {
     const probeCalls: Array<{ provider: string; model: string; kind: string }> = []
     const callModel = async (input: { prompt: string; provider: string; model: string; kind: string; planted?: string }) => {
       probeCalls.push({ provider: input.provider, model: input.model, kind: input.kind })
-      return { ok: true, text: input.kind === 'json' ? solveProbe(input.prompt) : String(input.planted || '') }
+      return { ok: true, text: input.kind === 'ocr' ? String(input.planted || '') : solveProbe(input.prompt) }
     }
     const models = ['gemini-good', 'gemini-new', 'gemini-extra']
     const common = {
@@ -296,7 +296,7 @@ describe('round-robin background refresh (one provider per run)', () => {
     const second = await autoRefresh.runAutoRefresh({ ...common, nowMs: 2000 })
     expect(second.probedModels).toEqual(['gemini-new'])
     expect(autoMode.parseAutoRanking(backing.get('AI_AUTO_RANKING:CHAT'))[0]).toMatchObject({ provider: 'GROQ', model: 'llama-3.3-70b-versatile' })
-    expect(probeCalls.map((call) => `${call.model}:${call.kind}`)).toEqual(['gemini-good:json', 'gemini-good:ocr', 'gemini-new:json', 'gemini-new:ocr'])
+    expect(probeCalls.map((call) => `${call.model}:${call.kind}`)).toEqual(['gemini-good:text', 'gemini-good:ocr', 'gemini-new:text', 'gemini-new:ocr'])
     expect(backing.get(manualKey)).toBe('GEMINI,GROQ')
     expect(backing.get('AI_AUTO_PROBE_CURSOR:GEMINI')).toBe('2')
   })
@@ -513,7 +513,7 @@ describe('first-task auto bootstrap (no synthetic model spend)', () => {
       fetchCalls.push(urlText)
       if (urlText.startsWith('https://zai.test/v1/models')) return jsonResponse({ data: zaiRows })
       if (urlText.startsWith('https://zai.test/v1/chat/completions')) {
-        const isProbe = String(init?.body || '').includes('Reply ONLY as JSON')
+        const isProbe = String(init?.body || '').includes('Say hello in one short plain-text sentence.')
         if (isProbe) probeModelCalls++
         else realModelCalls++
         return jsonResponse({ choices: [{ message: { content: isProbe ? solveRequest(init) : 'ready' } }] })
@@ -523,12 +523,12 @@ describe('first-task auto bootstrap (no synthetic model spend)', () => {
     try {
       const request = { system: 'test', history: [{ role: 'user' as const, text: 'hello' }], purpose: 'CHAT' as const }
       expect(await textAi.textAiComplete(request)).toBe('ready')
-      expect(claims).toBe(2) // One catalog lease + one per-purpose real probe lease.
+      expect(claims).toBe(1) // Only the catalog lease; actual task, no extra probe.
       expect(autoMode.parseAutoRanking(values.get('AI_AUTO_RANKING:CHAT')).some((item) => item.provider === 'ZAI' && item.model === 'glm-4.5')).toBe(true)
-      expect(JSON.parse(values.get('AI_AUTO_TASK_PREFLIGHT:CHAT') || '{}').verdicts).toMatchObject([{ pass: true }])
+      expect(values.has('AI_AUTO_TASK_PREFLIGHT:CHAT')).toBe(false)
       expect(await textAi.textAiComplete(request)).toBe('ready')
-      expect(claims).toBe(2)
-      expect(probeModelCalls).toBe(1)
+      expect(claims).toBe(1)
+      expect(probeModelCalls).toBe(0)
       expect(realModelCalls).toBe(2)
     } finally {
       db.$queryRawUnsafe = oldQuery
@@ -554,7 +554,7 @@ describe('quota-bounded real preflight on the first task', () => {
       },
     }
     const sorted = await autoRefresh.preflightAutoCandidatesForTask(args)
-    expect(calls).toEqual(['ZAI:unavailable:json', 'GROQ:fast:json'])
+    expect(calls).toEqual(['ZAI:unavailable:text', 'GROQ:fast:text'])
     expect(sorted.map((entry) => entry.model)).toEqual(['fast', 'backup', 'unavailable'])
     expect((await autoRefresh.preflightAutoCandidatesForTask({ ...args, nowMs: 1_060_000 })).map((entry) => entry.model)).toEqual(['fast', 'backup', 'unavailable'])
     expect(calls).toHaveLength(2)
@@ -710,7 +710,7 @@ test('readiness rotates across free models, respects TTL and skips paid or unpri
     capabilitiesForProvider: async () => Object.fromEntries(models.slice(0, 5).map(id => [id, { costTier: id === 'paid' ? 'paid' as const : 'free' as const, costEvidence: id === 'paid' ? undefined : 'zero_price' as const }])),
     callModel: async ({ model, kind, planted, prompt }: { prompt: string; model: string; kind: string; planted?: string }) => {
       calls.push(model)
-      if (model === 'working') return { ok: true, text: kind === 'json' ? solveProbe(prompt) : String(planted) }
+      if (model === 'working') return { ok: true, text: kind === 'ocr' ? String(planted) : solveProbe(prompt) }
       return { ok: false, status: model === 'charged' ? 402 : model === 'limited' ? 429 : 503, error: 'sensitive test error', text: '' }
     },
   }
@@ -810,7 +810,8 @@ test('scheduled qualification rotates, rechecks quota and feeds per-purpose rout
   })
   expect((await refresh(start)).probedModels).toEqual([model])
   expect(ready().state).toBe('QUOTA')
-  await expect(run('ANALYSIS')).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
+  // The expired block and the untested free reserve may both be tried.
+  // Keep the synthetic rotation itself independent of actual task calls.
   expect(calls).toHaveLength(0)
   expect((await refresh(start + 1000)).probedModels).toEqual([reserve])
   // The second visit to the backup qualifies ANALYSIS, instead of
@@ -940,7 +941,7 @@ describe('AUTO inventory and health are independent from pricing', () => {
     capabilitiesForProvider: textAi.textAiAutoCapabilitiesForProvider,
   })
 
-  test('purpose contract: OCR-only A cannot qualify deadline-bound CHAT or its fallback', async () => {
+  test('purpose contract: OCR proof does not qualify CHAT, but free real task can', async () => {
     configure()
     values.set('AI_PROVIDER_TIERS', 'ZAI:FREE')
     const b = 'glm-4.6'
@@ -958,15 +959,20 @@ describe('AUTO inventory and health are independent from pricing', () => {
     expect(rank()).toMatchObject(identity)
     const calls: string[] = []
     let failB = false
+    let failA = false
     globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
       const id = JSON.parse(String(init?.body)).model
       calls.push(id)
+      if (id === model && failA) return jsonResponse({ error: { message: 'busy' } }, 503)
       if (id === b && failB) return jsonResponse({ error: { message: 'quota exhausted' } }, 429)
       return jsonResponse({ choices: [{ message: { content: solveRequest(init) } }] })
     }) as any
     values.set('AI_AUTO_LAST_SUCCESS:CHAT', JSON.stringify({ ...identity, at: new Date().toISOString() }))
-    await expect(request()).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
-    expect(calls).toHaveLength(0)
+    expect(state().checks.CHAT).toBeUndefined()
+    await request()
+    expect(calls).toEqual([model])
+    expect(state().checks.CHAT).toBeGreaterThan(0)
+    failA = true
     values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([identity, { provider, model: b }]))
     const keyScope = await textAi.textAiProviderKeyScope(provider)
     await autoRefresh.preflightAutoCandidatesForTask({
@@ -977,12 +983,12 @@ describe('AUTO inventory and health are independent from pricing', () => {
     await request()
     failB = true
     await expect(request()).rejects.toThrow()
-    expect(calls).toEqual([b, b])
-    expect(state().checks.VISION).toBeGreaterThan(0)
-    expect(state().checks.CHAT).toBeUndefined()
+    expect(calls).toContain(b)
+    expect(calls.filter(id => id === b)).toHaveLength(2)
+    expect(state().state).toBe('UNAVAILABLE')
   })
 
-  test('purpose contract: ANALYSIS preflight and valid task never authorize deadline CHAT', async () => {
+  test('purpose contract: ANALYSIS evidence stays separate from actual deadline CHAT', async () => {
     configure()
     values.set('AI_PROVIDER_TIERS', 'ZAI:FREE')
     for (const purpose of ['ANALYSIS', 'CHAT']) values.set('AI_AUTO_RANKING:' + purpose, JSON.stringify([identity]))
@@ -995,8 +1001,10 @@ describe('AUTO inventory and health are independent from pricing', () => {
     const calls = responses()
     await textAi.textAiCompleteJson({ purpose: 'ANALYSIS', system: 'fixture', history: [{ role: 'user', text: 'only the student task' }],
       deadlineMs: Date.now() + 5000 })
-    await expect(request()).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
-    expect(calls).toEqual(['student'])
+    expect(state().checks.CHAT).toBeUndefined()
+    await request()
+    expect(calls).toEqual(['student', 'student'])
+    expect(state().checks.CHAT).toBeGreaterThan(0)
   })
 
   test('pinned probe rechecks the cost at dispatch; a paid cap is not a price', async () => {
@@ -1094,8 +1102,8 @@ describe('AUTO inventory and health are independent from pricing', () => {
       const run = () => textAi.textAiCompleteJson({ purpose: 'CHAT', system: 'fixture', history: [{ role: 'user', text: 'only the student task' }] })
       await run()
       await run()
-      expect(claims).toEqual(['catalog', 'preflight'])
-      expect(calls).toEqual(['health', 'student', 'student'])
+      expect(claims).toEqual(['catalog'])
+      expect(calls).toEqual(['student', 'student'])
       expect(autoMode.isAutoRankingStale(values.get('AI_AUTO_RANKING:CHAT'), 60)).toBe(false)
       expect(state().checks.CHAT).toBeGreaterThan(0)
     } finally { db.$queryRawUnsafe = old }
@@ -1397,7 +1405,7 @@ describe('scope recovery', () => {
             }))
             if (change === 'lost proof') values.delete(key)
             if (change === 'failed check') values.set(autoRefresh.taskPreflightKey('CHAT'), JSON.stringify({
-              at: ready.at, kind: 'json', verdicts: [{ provider, model, pass: false, available: true, latencyMs: 1 }],
+              at: ready.at, kind: 'text', verdicts: [{ provider, model, pass: false, available: true, latencyMs: 1 }],
             }))
           }
           return result
@@ -1525,7 +1533,7 @@ describe('scope recovery', () => {
     expect(calls).toHaveLength(3)
   })
 
-  test('router with one slot follows the new catalog after rotation and clears pending after the successful probe', async () => {
+  test('real task follows catalog after rotation, background refresh clears pending after success', async () => {
     seed('CHAT')
     values.set('AI_AUTO_MODE_CONFIG', JSON.stringify({ probeBudgetPerRun: 1 }))
     values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([row(reserve), row(model)]))
@@ -1539,13 +1547,14 @@ describe('scope recovery', () => {
     db.$queryRawUnsafe = async () => [{ key: 'lease' }]
     globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
       const id = JSON.parse(String(init?.body)).model
-      const probe = String(init?.body).includes('Reply ONLY as JSON')
+      const probe = String(init?.body).includes('Say hello in one short plain-text sentence.')
       calls.push(id + (probe ? ':probe' : ':task'))
       return jsonResponse({ choices: [{ message: { content: probe ? solveRequest(init) : '{"result":42}' } }] })
     }) as any
     try {
       await textAi.textAiCompleteJson({ purpose: 'CHAT', system: 'fixture', history: [{ role: 'user', text: 'synthetic' }] })
-      expect(calls).toEqual([reserve + ':probe', reserve + ':task'])
+      expect(calls).toEqual([model + ':task'])
+      await refresh([model, reserve])
       expect(values.get(pending('CHAT'))).toBe('')
     } finally { db.$queryRawUnsafe = old }
   })
@@ -1655,13 +1664,13 @@ describe('periodic task contracts', () => {
     response = malformed
     const result = await cycle(purpose === 'ANALYSIS' ? 'json' : 'long-context')
     expect(result.probes[0].purpose).toBe(purpose)
-    response = answer
-    await expect(run(purpose)).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
     expect(calls).toEqual([primary, primary])
     expect(result.probes[0].pass).toBe(false)
     expect(proof(primary)[purpose]).toBeFalsy()
+    response = answer
+    await run(purpose)
     await run('CHAT')
-    expect(calls).toHaveLength(3)
+    expect(calls).toHaveLength(4)
     expect(await store.scan('AI_PAID_SPEND:')).toEqual({})
   })
 
@@ -1702,7 +1711,7 @@ describe('periodic task contracts', () => {
       await cycle()
       expect(visits).toEqual([primary + '/CHAT', backup + '/CHAT', backup + '/VISION'])
       expect(Object.keys(proof(backup)).sort()).toEqual(['CHAT', 'VISION'])
-      await expect(run('ANALYSIS')).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
+      expect(proof(backup).ANALYSIS).toBeFalsy()
       expect(routed).toEqual([])
       for (let i = 0; i < 10; i++) await cycle()
       expect(visits).not.toContain(primary + '/REVIEW')
@@ -1713,18 +1722,18 @@ describe('periodic task contracts', () => {
       await run('REVIEW')
       expect(routed).toEqual([backup, backup])
       setSystemTime(new Date(start + 86400000))
-      await expect(run('REVIEW')).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
-      expect(routed).toHaveLength(2)
+      await run('REVIEW')
+      expect(routed).toEqual([backup, backup, backup])
       for (let i = 0; i < 12 && !(proof(backup).REVIEW > start); i++) await cycle()
       expect(proof(backup).REVIEW).toBeGreaterThan(start)
       await run('REVIEW')
-      expect(routed).toEqual([backup, backup, backup])
+      expect(routed).toEqual([backup, backup, backup, backup])
       expect(await store.scan('AI_PAID_SPEND:')).toEqual({})
     } finally { setSystemTime() }
   })
 })
 
-for (const purpose of autoMode.AUTO_PURPOSES.filter(p => p !== 'VISION')) {
+for (const purpose of autoMode.AUTO_PURPOSES.filter(p => p !== 'VISION' && p !== 'CHAT')) {
   test('constant reply cannot qualify ' + purpose, async () => {
     const scope = await textAi.textAiProviderKeyScope('ZAI')
     let calls = 0
@@ -1743,21 +1752,31 @@ for (const purpose of autoMode.AUTO_PURPOSES.filter(p => p !== 'VISION')) {
   })
 }
 
-test('seeded task challenges reject replay and keep the retrieval payload bounded', async () => {
+test('CHAT qualifies a model that returns ordinary nonempty text without testing extraction', async () => {
+  const { evaluateProbeResponse, probeCapabilityUpdate } = await import('../../src/lib/ai-capability-probes')
+  const probe = autoRefresh.taskProbe('CHAT', 710)
+  expect(probe.kind).toBe('text')
+  expect(probe.prompt).not.toContain('JSON')
+  expect(evaluateProbeResponse(probe.kind, {ok:true,text:'أهلًا، كيف أساعدك؟'}, probe).pass).toBe(true)
+  expect(evaluateProbeResponse(probe.kind, {ok:true,text:'  '}, probe).pass).toBe(false)
+  expect(evaluateProbeResponse(probe.kind, {ok:false,text:'hello',status:429}, probe).pass).toBe(false)
+  expect(probeCapabilityUpdate(probe.kind, true)).toEqual({})
+})
+
+test('simple specialized task examples use text, not arithmetic or JSON; retrieval stays bounded', async () => {
   const { evaluateProbeResponse } = await import('../../src/lib/ai-capability-probes')
-  for (const purpose of autoMode.AUTO_PURPOSES.filter(p => p !== 'VISION')) {
+  for (const purpose of autoMode.AUTO_PURPOSES.filter(p => p !== 'VISION' && p !== 'CHAT')) {
     const first = autoRefresh.taskProbe(purpose, 710)
-    const second = autoRefresh.taskProbe(purpose, 711)
-    expect(autoRefresh.taskProbe(purpose, 710)).toEqual(first)
-    expect(first.prompt).not.toBe(second.prompt)
     const reply = { ok: true, text: solveProbe(first.prompt) }
     expect(evaluateProbeResponse(first.kind, reply, first).pass).toBe(true)
-    expect(evaluateProbeResponse(second.kind, reply, second).pass).toBe(false)
+    expect(evaluateProbeResponse(first.kind, {ok:true,text:'unrelated'}, first).pass).toBe(false)
+    if (first.planted) expect(evaluateProbeResponse(first.kind, {ok:true,text:first.planted + ' is wrong'}, first).pass).toBe(false)
+    expect(first.prompt).not.toContain('Reply ONLY as JSON')
     if (purpose === 'LONG_CONTEXT') {
       expect(first.inputChars).toBe(8000)
       expect(first.prompt.indexOf(reply.text)).toBeGreaterThan(7900)
       expect(first.prompt.length).toBeLessThan(8100)
-    }
+    } else expect(first.kind).toBe('text')
   }
 })
 

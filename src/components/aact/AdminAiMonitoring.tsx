@@ -29,6 +29,7 @@ type Readiness = { state: 'READY' | 'PAYMENT_REQUIRED' | 'QUOTA' | 'UNAVAILABLE'
 type MonitoringCandidate = {
   readiness?: Readiness
   qualified: boolean
+  eligible: boolean
   provider: string
   model: string
   score: number | null
@@ -395,14 +396,14 @@ export function AdminAiMonitoring() {
                   <p>{ranking.lastSuccess.reason === 'fallback' ? 'نجح البديل بعد تعثر محاولة سابقة' : ranking.lastSuccess.reason === 'sticky' ? 'استمر مع نموذج نجح سابقًا' : 'نجح من المحاولة الأولى'} · عدد المحاولات {ranking.lastSuccess.attempts}</p>
                 </div>
               )}
-              <p className="text-[11px] text-slate-500">المؤهلون بدليل حديث لهذه المهمة: {ranking.candidates.filter(c => c.qualified).length} من {ranking.candidates.length} نموذجًا في الجرد. القائمة تشمل غير المؤهلين مع أسباب الاستبعاد. الاختيار الفعلي يخضع أيضًا لميزانية الطلب وسياقه وسياسة المهام الحرجة.</p>
+              <p className="text-[11px] text-slate-500">المتاحون للتجربة: {ranking.candidates.filter(c => c.eligible).length} من {ranking.candidates.length} نموذجًا في الجرد. نجحوا بفحص أو مهمة حديثة: {ranking.candidates.filter(c => c.qualified).length}. الباقي المتاح بدائل، وليسوا نتائج نجاح مؤكدة. الاختيار الفعلي يخضع أيضًا لميزانية الطلب وسياقه وسياسة المهام الحرجة.</p>
               {ranking.candidates.length === 0 ? (
                 <p className="text-[11px] text-slate-400">لا توجد قائمة ترتيب محفوظة لهذه المهمة بعد.</p>
               ) : (
                 <>
                   {[
-                    { label: data?.mode.auto ? 'نماذج مؤهلة الآن' : 'نماذج مؤهلة إذا شُغّل التلقائي', candidates: ranking.candidates.filter(c => c.qualified) },
-                    { label: 'نماذج في الجرد غير مؤهلة حاليًا', candidates: ranking.candidates.filter(c => !c.qualified) },
+                    { label: data?.mode.auto ? 'نماذج متاحة للتجربة الآن' : 'نماذج متاحة إذا شُغّل التلقائي', candidates: ranking.candidates.filter(c => c.eligible) },
+                    { label: 'نماذج مستبعدة حاليًا', candidates: ranking.candidates.filter(c => !c.eligible) },
                   ].filter(group => group.candidates.length).map(group => (
                     <section key={group.label} className="space-y-1.5">
                       <p className="text-[11px] font-bold text-slate-700">{group.label} ({group.candidates.length})</p>
@@ -416,7 +417,7 @@ export function AdminAiMonitoring() {
                           {typeof candidate.score === 'number' && <Badge className="bg-slate-100 text-slate-600">{candidate.score}</Badge>}
                           {candidate.excludedReason
                             ? candidate.excludedReason === candidate.readiness?.state ? null : <Badge className="bg-rose-50 text-rose-700">مستبعد: {exclusionLabels[candidate.excludedReason] || candidate.excludedReason}</Badge>
-                            : <Badge className={candidate.qualified ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}>{candidate.qualified ? 'مؤهل لهذه المهمة' : 'مرشح في الجرد'}</Badge>}
+                            : <Badge className={candidate.qualified ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}>{candidate.qualified ? 'نجاح حديث لهذه المهمة' : candidate.eligible ? 'بديل متاح للتجربة' : 'مرشح في الجرد'}</Badge>}
                           {candidate.probe && <Badge className={candidate.probe.pass ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}>
                             {candidate.probe.pass ? `فحص سابق ناجح · ${candidate.probe.latencyMs}ms` : 'فحص سابق غير ناجح'}
                           </Badge>}
@@ -439,7 +440,7 @@ export function AdminAiMonitoring() {
                       </ul>
                     </section>
                   ))}
-                  {(ranking.candidates.filter(c => c.qualified).length > 6 || ranking.candidates.filter(c => !c.qualified).length > 6) && (
+                  {(ranking.candidates.filter(c => c.eligible).length > 6 || ranking.candidates.filter(c => !c.eligible).length > 6) && (
                     <Button type="button" variant="outline" size="sm" onClick={() => setExpanded(prev => ({ ...prev, [ranking.purpose]: !prev[ranking.purpose] }))}>
                       {expanded[ranking.purpose] ? 'عرض أقل' : 'عرض جميع النماذج'}
                     </Button>
