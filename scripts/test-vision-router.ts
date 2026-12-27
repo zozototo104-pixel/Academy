@@ -48,7 +48,18 @@ assert(bookReader.includes("mimeType: 'image/png'") && bookReader.includes('awai
 assert(!gemini.includes('gemini-1.5-flash') && !gemini.includes('gemini-1.5-pro'), 'deprecated hard-coded Gemini 1.5 vision fallbacks must be removed')
 
 assert(textAi.includes('TEXT_AI_ROUTER_NO_VISION_PROVIDER') && textAi.includes('TEXT_AI_ROUTER_FAILED'), 'all-provider failure must surface as router failure so callers return the safe unreadable/clarification path')
-assert(textAi.includes('if (status === 402 || isNoBalanceLike(e))') && textAi.includes('if (status === 402 && !isExplicitKeyBalanceExhaustion(msg))') && textAi.includes('markPersistentNoBalance'), 'no-balance handling must preserve model-specific 402 fallback and key-wide exhaustion')
+const balanceStart = textAi.indexOf('if (status === 402 || isNoBalanceLike(e))')
+const balanceEnd = textAi.indexOf('if (isHighDemandLike(e))', balanceStart)
+assert(balanceStart >= 0 && balanceEnd > balanceStart, 'shared no-balance handling must remain present')
+const balanceBlock = textAi.slice(balanceStart, balanceEnd)
+const modelRestriction = 'if (status === 402 && (isModelSubscriptionRestriction(msg, status) || !isExplicitKeyBalanceExhaustion(msg)))'
+const modelOnly = balanceBlock.indexOf(modelRestriction)
+const accountOnly = balanceBlock.indexOf('markCooldown(provider, currentKey, msg, 24 * 60, status)')
+assert(modelOnly >= 0 && accountOnly > modelOnly, 'no-balance handling must distinguish model-specific subscriptions from explicit key-wide exhaustion')
+const scopedBlock = balanceBlock.slice(modelOnly, accountOnly)
+const accountBlock = balanceBlock.slice(accountOnly)
+assert(scopedBlock.includes("markModelCooldown(provider, currentKey, model, 'PAYMENT_REQUIRED', 360, status)") && scopedBlock.includes("markPersistentCooldown(provider, keyIndex, model, 'PAYMENT_REQUIRED', status, 360, currentKey)") && scopedBlock.includes('continue') && !scopedBlock.includes('markPersistentNoBalance'), 'model-specific 402 must persist only the affected model and credential, then try alternatives')
+assert(accountBlock.includes('markPersistentNoBalance(provider, keyIndex, msg, status, currentKey)') && accountBlock.includes('continue'), 'explicit key-wide exhaustion must still persist and avoid that credential')
 assert(textAi.includes('if (isDeadModelLike(e))') && textAi.includes('markPersistentModelDead'), 'dead-model handling must remain in router policy')
 
 console.log('✓ vision router wiring checks passed')
