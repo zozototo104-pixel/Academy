@@ -8,6 +8,7 @@ import {useAppStore,type AppUser} from "@/lib/store";
 import {AssignmentReopenAppeal} from "../aact/ReopenAppeal";
 import {AcademicAnswer} from "./CampusAcademic";
 import StudyPulse from "./StudyPulse";
+import {assignmentStatusMeta,NotebookDeskHeader} from "./StudyNotebookDecor";
 
 type Submission={id:string;answerText?:string;fileName?:string;submittedAt:string;status:string;score?:number;feedback?:string};
 type Assignment={draft?:SavedWork;id:string;programId:string;title:string;semester:number;unitId?:string;description:string;rubric?:string;
@@ -111,19 +112,25 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
       else tell((posted?"لم يتأكد الحفظ. تحقّق من السجل قبل إعادة التسليم. ":"لم يتم الإرسال. ")+detail);
     }finally{window.clearTimeout(timer);locked.current=false;busy(false)}
   }
-  return <article className="space-y-4 rounded-xl border-r-8 border-amber-700 bg-[#fffbef] p-4 text-slate-900 shadow-xl [overflow-wrap:anywhere]">
-    <button className={button} disabled={saving} onClick={back}>قائمة الواجبات</button>
-    <h2 className="text-xl font-black">{row.title}</h2>
-    <p>الفصل {row.semester} · {row.points} نقاط {row.weight>0 && "· الوزن "+row.weight+"٪"}</p>
-    {row.opensAt&&<p>الفتح بتوقيت غزة · {date(row.opensAt)}</p>}
-    {row.dueAt&&<p>الموعد بتوقيت غزة · {date(row.dueAt)}</p>}
-    <p className="whitespace-pre-wrap">{row.description}</p>
-    {row.rubric&&<p>معايير التصحيح · {row.rubric}</p>}
-    {submission&&<section className="rounded-xl bg-white p-3">
-      <b>آخر تسليم · {date(submission.submittedAt)} بتوقيت غزة</b>
-      <p>{submission.status==="GRADED"?"تم التقييم":submission.status==="NEEDS_REVISION"?"مطلوب تعديل":"تم التسليم"}</p>
+  const statusMeta=assignmentStatusMeta(row);
+  return <article className="space-y-4 rounded-2xl border border-amber-800/30 border-r-8 border-r-amber-700 bg-gradient-to-b from-[#fffdf4] to-[#fff7e2] p-4 text-slate-900 shadow-xl [overflow-wrap:anywhere]">
+    <button type="button" className={button} disabled={saving} onClick={back}>قائمة الواجبات</button>
+    <NotebookDeskHeader title={row.title} semester={row.semester} points={row.points} weight={row.weight} status={statusMeta} hasDraft={!!row.draft?.value&&!submission}/>
+    <div className="space-y-1 rounded-xl border border-amber-900/15 bg-white/80 p-3 text-sm">
+      {row.opensAt&&<p>الفتح بتوقيت غزة · {date(row.opensAt)}</p>}
+      {row.dueAt&&<p>الموعد بتوقيت غزة · {date(row.dueAt)}</p>}
+      <p className="whitespace-pre-wrap pt-1">{row.description}</p>
+      {row.rubric&&<p className="border-t border-amber-900/10 pt-2 text-xs font-bold text-slate-700">معايير التصحيح · {row.rubric}</p>}
+    </div>
+    {submission&&<section aria-label="سجل التسليم الرسمي" className="space-y-1 rounded-xl border border-teal-200 bg-white p-3 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <b>آخر تسليم · {date(submission.submittedAt)} بتوقيت غزة</b>
+        <span className={`rounded-full px-2.5 py-0.5 text-xs font-black ${statusMeta.badgeClass}`}>
+          {submission.status==="GRADED"?"تم التقييم":submission.status==="NEEDS_REVISION"?"مطلوب تعديل":"تم التسليم"}
+        </span>
+      </div>
       <p className="whitespace-pre-wrap">{submission.answerText}</p>
-      <p>{submission.fileName}</p>
+      {submission.fileName&&<p className="text-xs font-bold text-teal-900">المرفق الرسمي: {submission.fileName}</p>}
       {submission.score!=null&&<p>الدرجة · {submission.score}</p>}
       <p>{submission.feedback}</p>
     </section>}
@@ -136,10 +143,10 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
         <button className={button} onClick={()=>{compare(undefined);clearLocal();tell("اخترت نسخة الحساب.")}}>احتفظ بنسخة الحساب</button>
         <button className={button} onClick={()=>{compare(undefined);confirm(false);draft(alternative)}}>استخدم نص الجهاز واحفظه في الحساب</button>
       </section>:confirmed?<button className={button} onClick={()=>confirm(false)}>مراجعة إمكانية التعديل</button>:<>
-        <textarea className="w-full rounded-xl border bg-white p-3 text-base leading-8" rows={8} aria-label="إجابة الواجب" placeholder="اكتب إجابتك هنا" maxLength={12000} value={text} disabled={saving||uncertain} onChange={e=>draft(e.target.value)}/>
+        <textarea className="w-full rounded-xl border border-amber-900/20 bg-white p-3 text-base leading-8" rows={8} aria-label="إجابة الواجب" placeholder="اكتب إجابتك هنا" maxLength={12000} value={text} disabled={saving||uncertain} onChange={e=>draft(e.target.value)}/>
         <DraftSave row={row} text={text} onSaved={acknowledged}/>
         {attachment.field(saving||uncertain)}
-        <button className={button} disabled={saving||(!uncertain&&(attachment.missing||(!text.trim()&&!file)))} onClick={send}>{saving?(file?"جارٍ رفع الملف والتسليم…":"جارٍ التحقق…"):uncertain?"تحقّق من السجل":submission?"إعادة تسليم الواجب":"تسليم الواجب"}</button>
+        <button type="button" className={button} disabled={saving||(!uncertain&&(attachment.missing||(!text.trim()&&!file)))} onClick={send}>{saving?(file?"جارٍ رفع الملف والتسليم…":"جارٍ التحقق…"):uncertain?"تحقّق من السجل":submission?"إعادة تسليم الواجب":"تسليم الواجب"}</button>
       </>}
       {row.dueAt && new Date(row.dueAt).getTime()<Date.now()&&<AssignmentReopenAppeal programId={row.programId} semester={row.semester} unitId={row.unitId}/>}
     </>}
@@ -166,12 +173,30 @@ function Assignments({owner,programId,item}:{item?:string;owner:string;programId
   },[programId,revision,item]);
   function reload(){pick(undefined);report("");set(undefined);refresh(n=>n+1)}
   if(selected)return <Notebook item={selected} owner={owner} back={reload}/>;
+  const submittedCount=rows?.filter(a=>!!a.submission).length??0;
+  const pendingCount=(rows?.length??0)-submittedCount;
   return <section className="space-y-3">
-    {error?<p role="alert">{error}</p>:!rows?<p>جارٍ تحميل الواجبات…</p>:!rows.length?<p>لا تظهر واجبات منشورة لهذا البرنامج.</p>:
-      rows.map(a=><button className="block min-h-14 w-full rounded-xl bg-amber-50 p-4 text-right font-bold text-slate-900" key={a.id} onClick={()=>pick(a)}>
-        {a.title} · الفصل {a.semester} {a.dueAt&&" · "+date(a.dueAt)+" بتوقيت غزة"}
-      </button>)}
-    <button className={button} onClick={reload}>تحديث السجل</button>
+    {rows&&rows.length>0&&<div className="flex flex-wrap items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-amber-100">
+      <span>إجمالي الواجبات: {rows.length}</span>
+      <span>· مسلّم: {submittedCount}</span>
+      <span>· معلّق: {pendingCount}</span>
+    </div>}
+    {error?<p role="alert">{error}</p>:!rows?<p role="status">جارٍ تحميل الواجبات…</p>:!rows.length?<p>لا تظهر واجبات منشورة لهذا البرنامج.</p>:
+      rows.map(a=>{
+        const meta=assignmentStatusMeta(a);
+        return <button type="button" data-assignment-status={meta.code} className={`flex min-h-14 w-full flex-col gap-1.5 rounded-xl bg-amber-50 p-4 text-right font-bold text-slate-900 shadow-sm transition hover:bg-amber-100/90 ${meta.cardBorderClass}`} key={a.id} onClick={()=>pick(a)}>
+          <span className="flex flex-wrap items-center justify-between gap-2">
+            <span className="min-w-0 break-words text-base font-black">{a.title}</span>
+            <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-black ${meta.badgeClass}`}>{meta.label}</span>
+          </span>
+          <span className="text-xs font-semibold text-slate-600">
+            الفصل {a.semester} · {a.points} نقاط {a.dueAt&&" · الموعد "+date(a.dueAt)+" بتوقيت غزة"}
+          </span>
+          {a.submission?.fileName&&<span className="text-xs font-bold text-teal-900">المرفق المسلّم: {a.submission.fileName}</span>}
+          {!a.submission&&a.draft?.value?.trim()&&<span className="text-xs font-bold text-amber-900">توجد مسودة نصية غير مسلّمة</span>}
+        </button>;
+      })}
+    <button type="button" className={button} onClick={reload}>تحديث السجل</button>
   </section>;
 }
 
