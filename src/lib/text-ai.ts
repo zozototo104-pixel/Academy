@@ -5658,9 +5658,15 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             // A provider can return 403 for an upgrade. Never cool the whole
             // key for a model subscription; allow a sibling immediately.
             if (state === 'PAYMENT_REQUIRED') {
-              if (autoKeyModel) {
-                markModelCooldown(provider, currentKey, autoKeyModel, state, 360, status)
-                await markPersistentCooldown(provider, keyIndex, autoKeyModel, state, status, 360, currentKey)
+              // The same model+credential restriction applies in both
+              // selection modes. Keep genuine account-balance handling as
+              // before, and never broaden a subscription refusal to siblings.
+              const modelRestriction = status === 402 &&
+                (isModelSubscriptionRestriction(msg, status) || !isExplicitKeyBalanceExhaustion(msg))
+              const blockedModel = modelRestriction ? model : autoKeyModel
+              if (blockedModel) {
+                markModelCooldown(provider, currentKey, blockedModel, state, 360, status)
+                await markPersistentCooldown(provider, keyIndex, blockedModel, state, status, 360, currentKey)
               }
               continue
             }
@@ -5709,9 +5715,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           if (status === 402 || isNoBalanceLike(e)) {
             // HTTP 402 alone does not prove that the entire key is out of credit.
             // A model-specific payment/subscription restriction must not block its siblings.
-            if (status === 402 && !isExplicitKeyBalanceExhaustion(msg)) {
-              skipModelsThisRequest.add(`${provider}:${model}`)
-              break
+            if (status === 402 && (isModelSubscriptionRestriction(msg, status) || !isExplicitKeyBalanceExhaustion(msg))) {
+              // Persist the same model+credential cooldown consulted by
+              // both modes, while allowing another credential for this model.
+              markModelCooldown(provider, currentKey, model, 'PAYMENT_REQUIRED', 360, status)
+              await markPersistentCooldown(provider, keyIndex, model, 'PAYMENT_REQUIRED', status, 360, currentKey)
+              continue
             }
             markCooldown(provider, currentKey, msg, 24 * 60, status)
             await markPersistentNoBalance(provider, keyIndex, msg, status, currentKey)
