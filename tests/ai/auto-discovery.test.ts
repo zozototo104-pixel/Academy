@@ -1549,3 +1549,76 @@ describe('scope recovery', () => {
     } finally { db.$queryRawUnsafe = old }
   })
 })
+
+describe('payment retry boundary', () => {
+  const model = 'glm-4.5'
+  const key = 'AI_AUTO_READINESS:ZAI:' + model
+  const sixHours = 6 * 60 * 60_000
+  const read = () => JSON.parse(values.get(key) || '{}')
+  const refresh = () => autoRefresh.runAutoRefresh({
+    store, providers: ['ZAI'], probeProviders: ['ZAI'], probeKinds: ['json'],
+    discover: async () => ({ provider: 'ZAI', models: [model], discoveryOk: true }),
+    callModel: autoRefresh.callPinnedAutoProbeModel,
+  })
+
+  for (const legacy of [false, true]) test(legacy ? 'legacy gap is not a second subscription failure' : 'delayed HTTP 402 ends at the dispatch cooldown', async () => {
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('AI_PROVIDER_TIERS', 'ZAI:FREE')
+    const start = Date.now()
+    const end = start + sixHours + 1000
+    const calls: number[] = []
+    const increments: string[] = []
+    textAi.__setTextAiSettingStoreForTests({
+      ...store, async increment(k: string, amount: number) {
+        increments.push(k)
+        return store.increment(k, amount)
+      },
+    })
+    globalThis.fetch = mock(async () => {
+      calls.push(Date.now())
+      if (calls.length === 1) {
+        setSystemTime(new Date(start + 1000))
+        return jsonResponse({ error: { message: 'model requires a subscription' } }, 402)
+      }
+      return jsonResponse({ choices: [{ message: { content: '{"probe":true,"value":42}' } }] })
+    }) as any
+    try {
+      setSystemTime(new Date(start))
+      await refresh()
+      const block = values.get('AI_COOLDOWN:ZAI:1:' + model)!
+      expect(JSON.parse(block)).toMatchObject({ status: 402, until: new Date(end).toISOString() })
+      expect(read()).toMatchObject({ state: 'PAYMENT_REQUIRED', httpStatus: 402 })
+      if (legacy) values.set(key, JSON.stringify({ ...read(), until: end - 1000 }))
+      else expect(read().until).toBe(end)
+      setSystemTime(new Date(end - 500))
+      increments.length = 0
+      const gap = await refresh()
+      expect(gap.probes.length).toBe(legacy ? 1 : 0)
+      expect(calls).toEqual([start])
+      expect(increments.filter(k => k.startsWith('AI_PAID_SPEND:'))).toEqual([])
+      expect(await store.scan('AI_PAID_SPEND:')).toEqual({})
+      expect(values.get('AI_COOLDOWN:ZAI:1:' + model)).toBe(block)
+      expect(read().until).toBe(end)
+      setSystemTime(new Date(end))
+      await refresh()
+      expect(calls).toEqual([start, end])
+      expect(read()).toMatchObject({ state: 'READY', at: end })
+    } finally { setSystemTime() }
+  })
+
+  test('preflight keeps the exact remaining 402 time and the existing 429 floor', async () => {
+    const now = Date.now()
+    const scope = await textAi.textAiProviderKeyScope('ZAI')
+    for (const [status, wait, duration] of [[402, 500, 500], [402, 0, sixHours], [429, 500, 60000], [429, 90000, 90000]]) {
+      values.delete(key)
+      values.delete(autoRefresh.taskPreflightKey('CHAT'))
+      await autoRefresh.preflightAutoCandidatesForTask({
+        store, purpose: 'CHAT', nowMs: now, keyScopeForProvider: () => scope,
+        candidates: [{ provider: 'ZAI', model, costTier: 'free', costEvidence: 'zero_price' }],
+        claim: async () => true,
+        callModel: async () => ({ ok: false, status, text: '', retryAt: wait ? now + wait : undefined }),
+      })
+      expect(read().until).toBe(now + duration)
+    }
+  })
+})

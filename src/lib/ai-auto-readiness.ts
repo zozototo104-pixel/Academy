@@ -53,8 +53,13 @@ export function failureReason(state: ReadinessState, status?: number, detail = '
 }
 
 export function verdict(state: ReadinessState, source: Readiness['source'], at = Date.now(), retryMs?: number, keyScope?: string, failure?: { status?: number; detail?: string }): Readiness {
+  // A pinned probe reports the dispatcher's absolute payment cooldown as
+  // retryAt minus probe start. A local skip may have only milliseconds left.
+  // Keep the normal TTL without a valid interval in the persisted range.
+  const paymentRetry = source === 'probe' && state === 'PAYMENT_REQUIRED' &&
+    retryMs !== undefined && retryMs > 0 && retryMs <= 86_400_000 ? retryMs : undefined
   const duration = state === 'QUOTA' && retryMs && Number.isFinite(retryMs)
-    ? Math.min(86_400_000, Math.max(60_000, retryMs)) : ttl[state]
+    ? Math.min(86_400_000, Math.max(60_000, retryMs)) : paymentRetry ?? ttl[state]
   const httpStatus = Number.isInteger(failure?.status) && Number(failure?.status) >= 100 && Number(failure?.status) <= 599
     ? Number(failure?.status) : undefined
   return {
