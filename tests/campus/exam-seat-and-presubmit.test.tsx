@@ -74,7 +74,7 @@ describe("Stage 3 — Exam Seat Statuses & Pre-Submission Load Recovery", () => 
 
     expect(
       mod.unitExamOfficialStatus({
-        examListState: "AVAILABLE",
+        examListState: "UNCONFIRMED",
         examSummary: { detail: "متاح", action: "start" },
         progression: { open: true },
       }).label
@@ -90,7 +90,7 @@ describe("Stage 3 — Exam Seat Statuses & Pre-Submission Load Recovery", () => 
 
     expect(
       mod.unitExamOfficialStatus({
-        examListState: "LOCKED",
+        examListState: "UNPUBLISHED",
         examSummary: { detail: "مغلق" },
         progression: { open: false },
       }).label

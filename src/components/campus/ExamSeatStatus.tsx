@@ -36,14 +36,10 @@ type UnitExamStatusInput = {
   progression?: { open: boolean };
 };
 
-const ENDED_UNIT_STATES = new Set<string>([
+const ENDED_UNIT_STATES = new Set<UnitExamListState>([
   "PASSED",
   "GRADING",
   "REVIEW",
-  "EXPIRED",
-  "FAILED",
-  "MAX_ATTEMPTS",
-  "SUBMITTED",
 ]);
 
 export function semesterExamOfficialStatus(exam: SemesterExamStatusInput): OfficialExamStatusMeta {
@@ -97,8 +93,7 @@ export function unitExamOfficialStatus(unit: UnitExamStatusInput): OfficialExamS
     };
   }
   const canStart =
-    (unit.examSummary?.action === "start" && unit.progression?.open !== false) ||
-    (!unit.examSummary && unit.examListState === "AVAILABLE" && unit.progression?.open !== false);
+    unit.examSummary?.action === "start" && unit.progression?.open !== false;
   if (canStart) {
     return {
       code: "available",
