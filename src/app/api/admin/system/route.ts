@@ -10,7 +10,7 @@ import { localAgentDiagnostics, testLocalAgentConnection } from '@/lib/open-sour
 import { getGatewayConfig, paymentDiagnostics } from '@/lib/payments'
 import { textAiInventorySnapshot, assertPublicCustomTextAiUrl, forgetCustomTextAiProviderRuntimeState, CUSTOM_AI_PROVIDERS_SETTING, CUSTOM_AI_PROVIDER_REFERENCE_KEYS, customTextAiKeySetting, isCustomTextAiProviderId, parseCustomTextAiProviders, settingsAfterCustomTextAiProviderDeletion, refreshCustomTextAiFreeModels, refreshDiscoveryForProvider, clearTextAiRouterState, textAiCheckAllModelHealth, textAiDiagnostics, textAiDiscoveredModelsForProvider, textAiFreeModelsForProvider, textAiModelHealthSnapshot, textAiRouterStateSnapshot, textAiTestConnection } from '@/lib/text-ai'
 import { clearSecretCache, decryptSecret, encryptSecret, hasSecretEncryptionKey, isEncryptedSecret, isMaskedSecret, isSecretKeyName, redactDeep, redactSecrets, secretLast4 } from '@/lib/secret-crypto'
-import { AI_AUTO_MODE_TRANSITIONS_KEY, isAutoModeEnabled, parseAutoModeTransitions, recordAutoModeTransition } from '@/lib/ai-auto-mode'
+import { AI_AUTO_MODE_TRANSITIONS_KEY, autoRankingKey, isAutoModeEnabled, parseAutoRanking, parseAutoModeTransitions, recordAutoModeTransition } from '@/lib/ai-auto-mode'
 
 const NextResponse = {
   json: (body: unknown, init?: ResponseInit) => UnsafeNextResponse.json(redactDeep(body), init),
@@ -797,6 +797,46 @@ export async function POST(req: NextRequest) {
         .slice(0, 5)
       const health = await textAiModelHealthSnapshot()
       return NextResponse.json({ ok: true, provider, inventory: await textAiInventorySnapshot(provider), available: catalog.models || [], excluded, top, health })
+    }
+    if (action === 'text-ai-check-ranking-batch') {
+      // A bounded CHAT-ranking sweep, never an arbitrary model/key request.
+      // Each batch is authorized against the current roster and same actor.
+      const provider = body?.provider
+      const models = body?.models
+      if (body?.actorId !== admin.id) return NextResponse.json({ error: 'تغيرت جلسة الإدارة؛ توقف الفحص' }, { status: 403 })
+      if (typeof provider !== 'string' || !Array.isArray(models) || models.length < 1 || models.length > 3
+        || models.some(model => typeof model !== 'string' || !model || model.length > 200)
+        || new Set(models).size !== models.length) {
+        return NextResponse.json({ error: 'دفعة نماذج غير صالحة' }, { status: 400 })
+      }
+      const [mode, stored] = await Promise.all([
+        db.setting.findUnique({ where: { key: 'AI_AUTO_MODE_ENABLED' } }),
+        db.setting.findUnique({ where: { key: autoRankingKey('CHAT') } }),
+      ])
+      if (!isAutoModeEnabled(mode?.value)) return NextResponse.json({ error: 'الوضع التلقائي غير مفعل' }, { status: 409 })
+      const roster = parseAutoRanking(stored?.value)
+      if (!models.every(model => roster.some(candidate => candidate.provider === provider && candidate.model === model))) {
+        return NextResponse.json({ error: 'تغيرت قائمة نماذج المحادثة؛ توقف الفحص' }, { status: 409 })
+      }
+      // Let the shared health path apply current paid, readiness and capability
+      // rules. No generative fallback or second request is made by this action.
+      const result = await textAiCheckAllModelHealth({ provider, models, maxMs: 110_000 })
+      const seen = new Set<string>()
+      const results = result.results.flatMap(row => {
+        if (row.provider !== provider || !models.includes(row.model) || seen.has(row.model)) return []
+        seen.add(row.model)
+        const status = row.status
+        const outcome = row.skipped === 'PAID_BLOCKED' || status === 402 ? 'paid'
+          : row.skipped === 'UNSUPPORTED_TEXT_MODEL' ? 'nontext'
+          : status === 429 ? 'cooldown'
+          : row.skipped === 'DEADLINE' ? 'unattempted'
+          : row.skipped ? 'unavailable'
+          : row.ok && row.chatChallengePassed === true ? 'success'
+          : row.ok ? 'invalid'
+          : 'unavailable'
+        return [{ provider, model: row.model, outcome, skipped: row.skipped, status }]
+      })
+      return NextResponse.json({ ok: true, complete: seen.size === models.length && !results.some(row => row.outcome === 'unattempted' || row.skipped === 'KEY_CHANGED' || row.skipped === 'READINESS_UNAVAILABLE'), results })
     }
     if (action === 'text-ai-check-all') {
       return NextResponse.json({ ok: true, ...(await textAiCheckAllModelHealth({ maxMs: 40_000 })) })

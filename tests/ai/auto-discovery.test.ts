@@ -700,7 +700,7 @@ test('automatic APINEX discovery accepts zero pricing without a free prefix and 
   expect((await textAi.refreshDiscoveryForProvider('APINEX')).models).toEqual([])
 })
 
-test('readiness rotates across free models, respects TTL and skips paid or unpriced probes', async () => {
+test('readiness rotates across trial models, respects TTL and skips known paid probes', async () => {
   const backing = new Map<string, string>()
   const calls: string[] = []
   const models = ['charged', 'limited', 'down', 'working', 'paid', 'unknown']
@@ -721,11 +721,12 @@ test('readiness rotates across free models, respects TTL and skips paid or unpri
   const state = (model: string) => JSON.parse(backing.get('AI_AUTO_READINESS:ZAI:' + model) || '{}').state
   expect(models.slice(0, 3).map(state)).toEqual(['PAYMENT_REQUIRED', 'QUOTA', 'UNAVAILABLE'])
   await autoRefresh.runAutoRefresh({ ...input, nowMs: nowMs + 1_000 })
-  expect(calls.slice(3)).toEqual(['working', 'working'])
+  expect(calls.slice(3)).toEqual(['working', 'working', 'unknown'])
   expect(state('working')).toBe('READY')
+  expect(state('unknown')).toBe('UNAVAILABLE')
   await autoRefresh.runAutoRefresh({ ...input, nowMs: nowMs + 6 * 60_000 })
-  expect(calls.slice(5)).toEqual(['down', 'working'])
-  expect(state('unknown')).toBeUndefined()
+  expect(calls.slice(6)).toEqual(['down', 'working', 'unknown'])
+  expect(state('unknown')).toBe('UNAVAILABLE')
   expect(state('paid')).toBeUndefined()
 })
 
@@ -814,16 +815,18 @@ test('scheduled qualification rotates, rechecks quota and feeds per-purpose rout
   // Keep the synthetic rotation itself independent of actual task calls.
   expect(calls).toHaveLength(0)
   expect((await refresh(start + 1000)).probedModels).toEqual([reserve])
-  // The second visit to the backup qualifies ANALYSIS, instead of
-  // repeatedly testing CHAT or attempting ANALYSIS without evidence.
-  expect((await refresh(start + 2000)).probedModels).toEqual([reserve])
+  // The unpriced trial has its own bounded slot; the next visit to the
+  // confirmed-free backup still rotates its task evidence to ANALYSIS.
+  expect((await refresh(start + 2000)).probedModels).toEqual([models[2]])
+  expect((await refresh(start + 3000)).probedModels).toEqual([reserve])
   await run('ANALYSIS')
   expect(calls).toEqual([reserve])
-  expect((await refresh(Date.now() - 1000)).probedModels).toEqual([model])
+  expect((await refresh(Date.now() - 1000)).probedModels).toEqual([models[2]])
+  expect((await refresh(Date.now())).probedModels).toEqual([model])
   expect(ready()).toMatchObject({ state: 'READY', source: 'probe' })
   // Advance the bounded cron rotation until the reserve has independent
   // GENERATION and REVIEW evidence. No user-triggered provider probes.
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 15; i++) {
     const before = probes.length
     await refresh(Date.now())
     expect(probes.length - before).toBeLessThanOrEqual(2)
@@ -835,7 +838,8 @@ test('scheduled qualification rotates, rechecks quota and feeds per-purpose rout
   expect(reserveReady.checks).toHaveProperty('LONG_CONTEXT')
   expect(reserveReady.checks).toHaveProperty('VISION')
   expect(ready().checks).toHaveProperty('ANALYSIS')
-  expect(probes.some(row => /glm-unpriced|glm-paid/.test(row))).toBe(false)
+  expect(probes.some(row => /glm-unpriced/.test(row))).toBe(true)
+  expect(probes.some(row => /glm-paid/.test(row))).toBe(false)
   const ranking = (purpose: string) => autoMode.parseAutoRanking(values.get('AI_AUTO_RANKING:' + purpose))
   expect(ranking('REVIEW').find(c => c.model === model)?.excludedReason).toBe('CAPABILITY_MISSING:audit')
   expect(ranking('LONG_CONTEXT').find(c => c.model === model)?.excludedReason).toBe('CONTEXT_TOO_SMALL')
@@ -851,7 +855,7 @@ test('scheduled qualification rotates, rechecks quota and feeds per-purpose rout
   expect(calls).toEqual([reserve, reserve, reserve, model])
 })
 
-test('task preflight cannot probe unknown, paid or excluded routes even in a mixed pool', async () => {
+test('task preflight can try unclassified routes but never known-paid or excluded routes', async () => {
   const calls: string[] = []
   await autoRefresh.preflightAutoCandidatesForTask({
     store, purpose: 'CHAT', claim: async () => true,
@@ -863,7 +867,40 @@ test('task preflight cannot probe unknown, paid or excluded routes even in a mix
     ],
     callModel: async ({ prompt, model }) => { calls.push(model); return { ok: true, text: solveProbe(prompt) } },
   })
-  expect(calls).toEqual(['confirmed'])
+  expect(calls).toEqual(['unknown', 'confirmed'])
+})
+
+test('a real task tries an unknown mixed-catalog reserve once without calling known paid or fabricating a free label', async () => {
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  values.set('AI_PAID_USAGE_MODE', 'off')
+  const provider = 'ZAI'
+  const [free, unknown, paid] = ['glm-4.5', 'glm-4.6', 'glm-4.7']
+  values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([
+    { provider, model: free, costTier: 'free', costEvidence: 'zero_price' },
+    { provider, model: unknown, costTier: 'unknown', excludedReason: 'COST_NOT_PROVEN' },
+    { provider, model: paid, costTier: 'paid' },
+  ]))
+  const calls: string[] = []
+  globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
+    const model = JSON.parse(String(init?.body)).model
+    calls.push(model)
+    if (model === free) return jsonResponse({ error: { message: 'quota exhausted' } }, 429)
+    return jsonResponse({ choices: [{ message: { content: '{"ok":true}' } }] })
+  }) as any
+  expect(JSON.parse(await textAi.textAiCompleteJson({
+    purpose: 'CHAT', system: 'fixture', history: [{ role: 'user', text: 'only this task' }],
+    deadlineMs: Date.now() + 10000,
+  }))).toEqual({ ok: true })
+  expect(calls).toEqual([free, unknown])
+  expect(JSON.parse(values.get('AI_AUTO_READINESS:ZAI:' + free)!).state).toBe('QUOTA')
+  expect(JSON.parse(values.get('AI_AUTO_READINESS:ZAI:' + unknown)!).state).toBe('READY')
+  expect(values.has('AI_AUTO_READINESS:ZAI:' + paid)).toBe(false)
+  const row = autoMode.parseAutoRanking(values.get('AI_AUTO_RANKING:CHAT')).find(c => c.model === unknown)!
+  expect(autoMode.autoCostTier(row, undefined, new Set())).toBe('unknown')
+  expect(row.costEvidence).toBeUndefined()
+  expect(JSON.parse(values.get('AI_AUTO_LAST_SUCCESS:CHAT')!)).toMatchObject({ model: unknown, tier: 'unknown' })
+  expect(await store.scan('AI_PAID_SPEND:')).toEqual({})
+  expect(await store.scan('AI_AUTO_TASK_PREFLIGHT:')).toEqual({})
 })
 
 test('dispatch policy refusal writes neither readiness nor a failed task snapshot', async () => {
@@ -883,6 +920,7 @@ test('dispatch policy refusal writes neither readiness nor a failed task snapsho
 test('periodic probes apply the same effective provider tier as dispatch', async () => {
   const calls: string[] = []
   for (const setting of ['ZAI:FREE,ZAI:PAID', 'ZAI:FREE:invalid']) {
+    const before = calls.length
     values.clear()
     values.set('AI_PROVIDER_TIERS', setting)
     const result = await autoRefresh.runAutoRefresh({
@@ -890,19 +928,23 @@ test('periodic probes apply the same effective provider tier as dispatch', async
       discover: async () => ({ provider: 'ZAI', models: ['glm-4.5'], discoveryOk: true }),
       callModel: async ({ model }) => { calls.push(model); return { ok: true, text: '' } },
     })
-    expect(result.probedModels).toEqual([])
+    expect(result.probedModels).toEqual(setting === 'ZAI:FREE,ZAI:PAID' ? [] : ['glm-4.5'])
+    expect(calls.slice(before)).toEqual(setting === 'ZAI:FREE,ZAI:PAID' ? [] : ['glm-4.5', 'glm-4.5'])
   }
-  expect(calls).toEqual([])
 })
 
-test('partial or contradictory charges cannot establish paid or free eligibility', () => {
-  for (const fields of [
-    { pricing: { input: 0.0001 } }, { pricing: { input: 'invalid', output: 1 } },
-    { pricing: { unit: 1000 } }, { free: false }, { pricing: { input: 0, output: 0, image: 'unknown' } },
-  ]) {
+test('explicit positive prices or non-free flags are paid; incomplete noncharge metadata stays unknown', () => {
+  const cases = [
+    [{ pricing: { input: 0.0001 } }, 'paid'],
+    [{ pricing: { input: 'invalid', output: 1 } }, 'paid'],
+    [{ pricing: { unit: 1000 } }, 'unknown'],
+    [{ free: false }, 'paid'],
+    [{ pricing: { input: 0, output: 0, image: 'unknown' } }, 'unknown'],
+  ] as const
+  for (const [fields, tier] of cases) {
     const item = { provider: 'ZAI', model: 'unconfirmed:free', ...textAi.__testCapabilityFromModelRowForTests(fields) }
-    expect(autoMode.autoCostTier(item, undefined, new Set())).toBe('unknown')
-    expect(autoMode.autoCostTier(item, 'FREE', new Set())).toBe('unknown')
+    expect(autoMode.autoCostTier(item, undefined, new Set())).toBe(tier)
+    expect(autoMode.autoCostTier(item, 'FREE', new Set())).toBe(tier)
   }
 })
 
@@ -1007,18 +1049,19 @@ describe('AUTO inventory and health are independent from pricing', () => {
     expect(state().checks.CHAT).toBeGreaterThan(0)
   })
 
-  test('pinned probe rechecks the cost at dispatch; a paid cap is not a price', async () => {
+  test('pinned unknown probe is allowed, but a paid cap is not a price or paid authorization', async () => {
     configure()
     values.set('AI_PAID_USAGE_MODE', 'critical_first')
     values.set('AI_PAID_DAILY_LIMIT_USD', '1')
     values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([identity]))
     const calls = responses()
-    await expect(textAi.textAiCompleteJson({
+    await textAi.textAiCompleteJson({
       skipAutoSelection: true, restrictToModels: [{ provider: 'ZAI', model }],
       purpose: 'CHAT', system: 'fixture', history: [{ role: 'user', text: 'synthetic probe' }],
       deadlineMs: Date.now() + 1000,
-    })).rejects.toMatchObject({ code: 'AI_PROBE_NOT_FREE' })
-    expect(calls).toEqual([])
+    })
+    expect(calls).toEqual(['health'])
+    expect(autoMode.autoCostTier(rank()!, undefined, new Set())).toBe('unknown')
     expect(state().state).toBeUndefined()
     expect([...values.keys()].some(key => key.startsWith('AI_PAID_SPEND:'))).toBe(false)
   })
@@ -1047,24 +1090,27 @@ describe('AUTO inventory and health are independent from pricing', () => {
     expect(calls).toEqual(['student', 'student'])
   })
 
-  test('inventory survives missing prices without new unbudgeted calls and is reclassified later', async () => {
+  test('inventory tries a missing-price route without inventing free billing, then accepts explicit zero price', async () => {
     configure()
     const calls = responses()
     const result = await cycle()
     expect(result.models).toContain(model)
     expect(rank()).toMatchObject(identity)
-    expect(state().state).toBeUndefined()
-    await expect(request()).rejects.toThrow()
-    expect(calls).toEqual([])
+    expect(state().state).toBe('READY')
+    expect(autoMode.autoCostTier(rank()!, undefined, new Set())).toBe('unknown')
+    await request()
+    expect(calls).toEqual(['health', 'student'])
+    expect(autoMode.autoCostTier(rank()!, undefined, new Set())).toBe('unknown')
+    expect(JSON.parse(values.get('AI_AUTO_LAST_SUCCESS:CHAT')!).tier).toBe('unknown')
     zaiRows = [{ id: model, pricing: { input: '0', output: '0' } }]
     await cycle()
     expect(rank()?.costTier).toBe('free')
     expect(state().state).toBe('READY')
     await request()
-    expect(calls).toEqual(['health', 'student'])
+    expect(calls).toEqual(['health', 'student', 'health', 'student'])
   })
 
-  for (const mode of ['last_resort', 'critical_first']) test('existing paid allowance never authorizes an unpriced classification probe in ' + mode, async () => {
+  for (const mode of ['last_resort', 'critical_first']) test('unknown trials remain unknown and never reserve paid allowance in ' + mode, async () => {
     configure()
     const calls = responses()
     values.set('AI_PAID_USAGE_MODE', mode)
@@ -1072,17 +1118,18 @@ describe('AUTO inventory and health are independent from pricing', () => {
     values.set('AI_PAID_MONTHLY_LIMIT_USD', '1')
     const refresh = await cycle()
     expect(refresh.models).toContain(model)
-    expect(refresh.probedModels).toEqual([])
-    expect(state().state).toBeUndefined()
+    expect(refresh.probedModels).toEqual([model])
+    expect(state().state).toBe('READY')
     expect(autoMode.autoCostTier(rank()!, undefined, new Set())).toBe('unknown')
-    await expect(request()).rejects.toThrow()
-    expect(calls).toEqual([])
+    await request()
+    expect(calls).toEqual(['health', 'student'])
+    expect(autoMode.autoCostTier(rank()!, undefined, new Set())).toBe('unknown')
     expect([...values.keys()].some(key => key.startsWith('AI_PAID_SPEND:'))).toBe(false)
     values.set('AI_PAID_USAGE_MODE', 'off')
     zaiRows = [{ id: model, pricing: { input: 0, output: 0 } }]
     await cycle()
     await request()
-    expect(calls).toEqual(['health', 'student'])
+    expect(calls).toEqual(['health', 'student', 'health', 'student'])
     expect([...values.keys()].some(key => key.startsWith('AI_PAID_SPEND:'))).toBe(false)
   })
 
@@ -1135,18 +1182,18 @@ describe('AUTO inventory and health are independent from pricing', () => {
     expect(JSON.parse(values.get('AI_AUTO_LAST_SUCCESS:CHAT')!).tier).toBe('paid')
   })
 
-  test('an unfunded classification never fakes a provider failure', async () => {
+  test('an unknown trial does not fake paid billing when a paid budget is tiny', async () => {
     configure()
     const calls = responses()
     values.set('AI_PAID_USAGE_MODE', 'critical_first')
-    expect((await cycle()).probedModels).toEqual([])
+    expect((await cycle()).probedModels).toEqual([model])
     values.set('AI_PAID_DAILY_LIMIT_USD', '0.00001')
-    const blocked = await cycle()
-    expect(blocked.probedModels).toEqual([])
-    expect(blocked.skippedProbeModels).toContain(model)
+    const trial = await cycle()
+    expect(trial.probedModels).toEqual([model])
     expect(rank()).toMatchObject(identity)
-    expect(calls).toEqual([])
-    expect(state().state).toBeUndefined()
+    expect(calls).toEqual(['health', 'health'])
+    expect(state().state).toBe('READY')
+    expect(autoMode.autoCostTier(rank()!, undefined, new Set())).toBe('unknown')
     expect([...values.keys()].some(k => k.startsWith('AI_PAID_SPEND:'))).toBe(false)
   })
 
@@ -1709,14 +1756,17 @@ describe('periodic task contracts', () => {
       setSystemTime(new Date(start))
       await cycle()
       await cycle()
-      expect(visits).toEqual([primary + '/CHAT', backup + '/CHAT', backup + '/VISION'])
+      await cycle()
+      expect(visits).toEqual([primary + '/CHAT', 'anonymous:free/CHAT', 'anonymous:free/VISION', backup + '/CHAT', backup + '/VISION'])
       expect(Object.keys(proof(backup)).sort()).toEqual(['CHAT', 'VISION'])
       expect(proof(backup).ANALYSIS).toBeFalsy()
       expect(routed).toEqual([])
-      for (let i = 0; i < 10; i++) await cycle()
+      for (let i = 0; i < 15; i++) await cycle()
       expect(visits).not.toContain(primary + '/REVIEW')
       expect(visits).not.toContain(primary + '/VISION')
-      expect(visits.some(v => v.startsWith('anonymous:free/'))).toBe(false)
+      expect(visits.some(v => v.startsWith('anonymous:free/'))).toBe(true)
+      const anonymous = autoMode.parseAutoRanking(values.get('AI_AUTO_RANKING:CHAT')).find(row => row.model === 'anonymous:free')!
+      expect(autoMode.autoCostTier(anonymous, undefined, new Set())).toBe('unknown')
       expect(proof(primary).ANALYSIS).toBeFalsy()
       await run('ANALYSIS')
       await run('REVIEW')
@@ -1841,9 +1891,21 @@ describe('pinned usage', () => {
     expect(usage).toEqual(['AUTO_PROBE_' + purpose])
   })
 
-  for (const costTier of ['unknown', 'paid']) test('pinned exclusion at dispatch for ' + costTier, async () => {
+  test('pinned unknown is tried once without relabeling or reserving paid spend', async () => {
     values.set('AI_PROVIDER_TIERS', '')
-    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider, model, costTier }]))
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider, model, costTier: 'unknown' }]))
+    const result = await autoRefresh.callPinnedAutoProbeModel({ ...autoRefresh.taskProbe('REVIEW'), provider, model })
+    expect(result.policyBlocked).not.toBe(true)
+    expect(sent).toEqual([model + ':text'])
+    expect(usage).toEqual(['AUTO_PROBE_REVIEW'])
+    expect(await store.scan('AI_PAID_SPEND:')).toEqual({})
+    const row = autoMode.parseAutoRanking(values.get('AI_AUTO_RANKING:CHAT'))[0]
+    expect(autoMode.autoCostTier(row, undefined, new Set())).toBe('unknown')
+  })
+
+  test('pinned exclusion at dispatch for paid', async () => {
+    values.set('AI_PROVIDER_TIERS', '')
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider, model, costTier: 'paid' }]))
     const result = await autoRefresh.callPinnedAutoProbeModel({ ...autoRefresh.taskProbe('REVIEW'), provider, model })
     expect(result.policyBlocked).toBe(true)
     expect(sent).toEqual([])

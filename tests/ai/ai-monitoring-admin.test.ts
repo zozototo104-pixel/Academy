@@ -340,7 +340,7 @@ describe('ai-monitoring GET payload shape', () => {
     expect(chat.computedAt).toBeNull()
     const vision = body.rankings.find((r: any) => r.purpose === 'VISION')
     expect(vision.candidates).toEqual([
-      { provider: 'GROQ', model: 'llama-3.3-70b-versatile', score: null, components: null, excludedReason: 'COST_UNKNOWN', qualified: false, eligible: false, costTier: 'unknown', balance: 'unknown', probe: null },
+      { provider: 'GROQ', model: 'llama-3.3-70b-versatile', score: null, components: null, excludedReason: 'NO_KEY', qualified: false, eligible: false, costTier: 'unknown', balance: 'unknown', probe: null },
     ])
     expect(fetchCalls).toBe(0)
   })
@@ -457,7 +457,7 @@ test('last automatic success is separate from the candidate and contains no raw 
   expect(fetchCalls).toBe(0)
 })
 
-test('dashboard prioritizes actual qualified success but never selects unknown price or a newer failed check', async () => {
+test('dashboard shows successful unknown routes without relabeling them and prefers declared free routes', async () => {
   seedDashboard()
   const now = Date.now()
   const working = { provider: 'ZAI', model: 'glm-4.5' }
@@ -472,7 +472,7 @@ test('dashboard prioritizes actual qualified success but never selects unknown p
   expect((await getChat()).top.model).toBe(other.model)
   values.set('AI_AUTO_LAST_SUCCESS:CHAT', JSON.stringify({ ...working, at: new Date(now - 1000).toISOString() }))
   expect((await getChat()).top.model).toBe(other.model)
-  expect((await getChat()).candidates.find((c: any) => c.model === working.model)).toMatchObject({ qualified: false, excludedReason: 'COST_UNKNOWN' })
+  expect((await getChat()).candidates.find((c: any) => c.model === working.model)).toMatchObject({ qualified: true, eligible: true, excludedReason: null, costTier: 'unknown' })
   values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ ...other, score: 1 }, { ...working, score: 0.6, costTier: 'free', costEvidence: 'zero_price' }]))
   expect((await getChat()).top).toMatchObject({ ...working, costTier: 'free', qualified: true })
   values.set('AI_AUTO_TASK_PREFLIGHT:CHAT', JSON.stringify({
@@ -512,7 +512,7 @@ test('dashboard separates inventory from fresh scoped purpose eligibility, witho
   expect(chat.top).toMatchObject({ model: 'chat-ready', qualified: true, readiness: { state: 'READY', at: now } })
   expect(chat.candidates).toHaveLength(6)
   for (const model of ['gemini-ocr-only', 'expired', 'wrong-scope']) expect(chat.candidates.find((c: any) => c.model === model)).toMatchObject({ qualified: false, eligible: true, excludedReason: null })
-  expect(chat.candidates.find((c: any) => c.model === 'unknown')).toMatchObject({ qualified: false, excludedReason: 'COST_UNKNOWN' })
+  expect(chat.candidates.find((c: any) => c.model === 'unknown')).toMatchObject({ qualified: true, eligible: true, excludedReason: null, costTier: 'unknown' })
   expect(chat.candidates.find((c: any) => c.model === 'no-key')).toMatchObject({ qualified: false, excludedReason: 'NO_KEY' })
   expect(body.rankings.find((r: any) => r.purpose === 'VISION').top.model).toBe('gemini-ocr-only')
   expect(chat.lastSuccess.model).toBe('unknown')
@@ -544,14 +544,14 @@ test('dashboard shares fresh scoped price admission and does not expose pricing 
   expect([...values]).toEqual(before)
   values.set(rankingKey, JSON.stringify({ computedAt: old, candidates: [{ ...row, costTier: 'unknown', costEvidence: 'unverified' }] }))
   chat = await read()
-  expect(chat.top).toBeNull()
-  expect(chat.candidates[0].excludedReason).toBe('COST_UNKNOWN')
+  expect(chat.top).toMatchObject({model,costTier:'unknown',qualified:true})
+  expect(chat.candidates[0].excludedReason).toBeNull()
   values.set(rankingKey, JSON.stringify({ computedAt: old, candidates: [row] }))
   process.env.GROQ_API_KEY = 'synthetic-new-key'
   proof('GROQ', model, ['synthetic-new-key'], { CHAT: now }, now)
   chat = await read()
-  expect(chat.top).toBeNull()
-  expect(chat.candidates[0].excludedReason).toBe('COST_UNKNOWN')
+  expect(chat.top).toMatchObject({model,costTier:'unknown',qualified:true})
+  expect(chat.candidates[0].excludedReason).toBeNull()
   expect(fetchCalls).toBe(0)
 })
 

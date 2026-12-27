@@ -248,7 +248,7 @@ test('mixed-provider batches keep true tier metadata and paid priority rules', (
   ]).map(c => ({ ...c, readiness: verdict('READY', 'probe') }))
   const plan = autoMode.autoBatches(['CUSTOM_TEST'], pool, 'last_resort', false)
   expect(plan.map(b => [b.tier, ...b.models])).toEqual([
-    ['free', 'other'], ['paid', 'premium'],
+    ['free', 'other'], ['unknown', 'fast', 'reserve'], ['paid', 'premium'],
   ])
   expect(autoMode.autoBatches(['CUSTOM_TEST'], pool, 'critical_first', true)[0].tier).toBe('paid')
   expect(autoMode.autoBatches(['CUSTOM_TEST'], pool, 'off', false).flatMap(b => b.models)).not.toContain('premium')

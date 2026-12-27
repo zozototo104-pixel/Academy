@@ -38,6 +38,8 @@ jobs:
       - run: bun test --isolate tests/ai/gemini-tts-audio.test.ts tests/ai/gemini-tts-route.test.ts
       - name: Inventory and fair health sweep (synthetic provider only)
         run: bun test --isolate tests/ai/ai-inventory.test.ts tests/ai/ai-health-check-all.test.ts tests/ai/discovery-malformed-response.test.ts tests/ai/model-subscription-parity.test.ts
+      - name: Unknown-cost trials, reported charges and bounded admin sweep (synthetic only)
+        run: bun test --isolate tests/ai/auto-discovery.test.ts tests/ai/ai-monitoring-admin.test.ts tests/ai/reported-paid-observation.test.ts tests/ai/admin-ranking-sweep.test.ts
       - run: bunx tsx scripts/test-academic-ai-router.ts
       - run: bunx tsx scripts/test-ai-reliability.ts
       - run: bunx tsx scripts/test-stage5-supervisor-whatsapp.ts

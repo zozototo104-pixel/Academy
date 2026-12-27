@@ -5,6 +5,7 @@ import { requireAdmin } from '@/lib/auth'
 import {
   AUTO_LAST_SUCCESS_PREFIX,
   autoTierOrder,
+  clearObsoleteCostReason,
   readLastSuccess,
   autoPriority,
   AI_AUTO_NO_MODEL_PENDING_KEY_PREFIX,
@@ -236,13 +237,12 @@ export async function GET() {
         const observation = keyScope ? readVerdict(readinessRawByKey.get(readinessKey(candidate)), now, keyScope) : undefined
         const readiness = readinessForTask(observation, purpose, now)
         const blocked = readiness && readiness.state !== 'READY' ? readiness : undefined
-        const excludedReason = candidate.excludedReason || (costTier === 'unknown' ? 'COST_UNKNOWN'
-          : !order.includes(costTier) ? 'PAID_BLOCKED'
+        const excludedReason = clearObsoleteCostReason(candidate.excludedReason) || (!order.includes(costTier) ? 'PAID_BLOCKED'
             : costTier === 'paid' && !admission.budgetAvailable ? 'PAID_BUDGET_EXHAUSTED'
               : evidence.excludedReason || undefined)
         if (!excludedReason && blocked) nextRetry = Math.min(nextRetry, blocked.until)
         if (excludedReason === 'QUOTA_COOLDOWN' && (evidence.retryAt || blocked)) nextRetry = Math.min(nextRetry, Math.max(evidence.retryAt || 0, blocked?.until || 0))
-        return { ...candidate, costTier, readiness, excludedReason: excludedReason || blocked?.state || (!readiness && costTier !== 'free' ? 'READINESS_REQUIRED' : undefined) }
+        return { ...candidate, costTier, readiness, excludedReason: excludedReason || blocked?.state || (!readiness && costTier === 'paid' ? 'READINESS_REQUIRED' : undefined) }
       })
       // Per-purpose preflight ordering is exactly the router's; it may
       // reject a newer failed check, but can never admit an ineligible model.

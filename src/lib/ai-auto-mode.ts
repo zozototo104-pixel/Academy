@@ -90,17 +90,24 @@ export function readLastSuccess(raw?: string) {
 }
 
 export function autoCostTier(candidate: AutoCandidate, providerTier: string | undefined, paidModels: ReadonlySet<string>, compatTier?: string): AutoTier {
-  if (candidate.costEvidence === 'unverified') return 'unknown'
   const tier = providerTier?.toLowerCase()
   const compat = candidate.provider === 'OPENAI_COMPAT' ? compatTier?.toLowerCase() : undefined
   if (tier === 'paid' || compat === 'paid' || candidate.costTier === 'paid' || paidModels.has(candidate.model.toLowerCase())) return 'paid'
+  if (candidate.costEvidence === 'unverified') return 'unknown'
   const catalogFree = candidate.costTier === 'free' &&
     (candidate.costEvidence === 'zero_price' || candidate.costEvidence === 'free_flag')
   return tier === 'free' || compat === 'free' || catalogFree ? 'free' : 'unknown'
 }
 
+// Missing cost metadata is not a model failure. The owner permits trial
+// use of unclassified routes; actual known-paid policy is unchanged.
+export function isTrialCostTier(tier: AutoTier | undefined): boolean { return tier !== 'paid' }
+export function clearObsoleteCostReason(reason?: string): string | undefined {
+  return reason === 'COST_UNKNOWN' || reason === 'COST_NOT_PROVEN' ? undefined : reason
+}
+
 // The monitoring view also sorts catalog-only rows. Execution filters
-// unknown prices before resolving preferences and again before batching.
+// candidate availability independently from reported/known cost.
 export function autoTierOrder(mode: AutoPaidMode, critical: boolean): AutoTier[] {
   if (mode === 'off') return ['free', 'unknown']
   return mode === 'critical_first' && critical ? ['paid', 'free', 'unknown'] : ['free', 'unknown', 'paid']
@@ -108,13 +115,15 @@ export function autoTierOrder(mode: AutoPaidMode, critical: boolean): AutoTier[]
 
 export function autoPriority(candidate: AutoCandidate, order: AutoTier[], pinned = false) {
   // Actual availability never authorizes a paid call or changes a cost label.
-  if (candidate.costTier === 'paid') return order[0] === 'paid' ? -1 : 6
-  if (candidate.availability === 'failed') return 5
-  if (pinned) return 0
-  if (candidate.availability === 'worked') return 1
-  if (candidate.availability === 'passed') return 2
-  if (candidate.readiness?.state === 'READY') return 3
-  return 4
+  if (candidate.costTier === 'paid' && order[0] === 'paid') return -1
+  const tier = candidate.costTier || 'unknown'
+  const costOrder = Math.max(0, order.indexOf(tier)) * 10
+  if (candidate.availability === 'failed') return costOrder + 5
+  if (pinned) return costOrder
+  if (candidate.availability === 'worked') return costOrder + 1
+  if (candidate.availability === 'passed') return costOrder + 2
+  if (candidate.readiness?.state === 'READY') return costOrder + 3
+  return costOrder + 4
 }
 
 // Across all providers, compare working routes before catalog labels.
@@ -129,13 +138,13 @@ export function autoBatches<P extends string>(
   const groups = new Map<number, Map<P, AutoCandidate[]>>()
   const now = Date.now()
   for (const c of candidates) {
-    if (c.costTier !== 'free' && c.costTier !== 'paid') continue
+    const tier = c.costTier || 'unknown'
     if (c.readiness && c.readiness.state !== 'READY' && c.readiness.until > now) continue
     // Free reserves do not need a prior synthetic pass. Paid dispatch
     // retains its existing evidence and budget requirements.
     if (c.costTier === 'paid' && (c.availability === 'failed' || c.readiness?.state !== 'READY' ||
         !(c.readiness.at <= now && c.readiness.until > now))) continue
-    if (!allowed.has(c.provider) || c.excludedReason || !order.includes(c.costTier)) continue
+    if (!allowed.has(c.provider) || c.excludedReason || !order.includes(tier)) continue
     const pinned = sticky?.provider === c.provider && sticky.model === c.model &&
       (sticky.at == null || (sticky.at <= now && now - sticky.at < 86_400_000))
     const rank = autoPriority(c, order, pinned)
@@ -419,8 +428,9 @@ export function resolveAutoCandidates(input: ResolveAutoCandidatesInput): Resolv
     // A persisted ranking entry the scorer excluded (quota, capability,
     // paid, context) is never re-admitted by the router, whatever the
     // stored order says — the reason is recorded, not retried.
-    if (candidate.excludedReason) {
-      excludedReasons.push(`${candidate.provider}:${candidate.model} ${candidate.excludedReason}`)
+    const reason = clearObsoleteCostReason(candidate.excludedReason)
+    if (reason) {
+      excludedReasons.push(`${candidate.provider}:${candidate.model} ${reason}`)
       return false
     }
     if (excludedProviders.has(candidate.provider.toUpperCase())) {
@@ -436,12 +446,8 @@ export function resolveAutoCandidates(input: ResolveAutoCandidatesInput): Resolv
       excludedReasons.push(`${candidate.provider}:${candidate.model} PAID_BLOCKED`)
       return false
     }
-    if (candidate.costTier !== 'free' && candidate.costTier !== 'paid') {
-      excludedReasons.push(candidate.provider + ':' + candidate.model + ' COST_UNKNOWN')
-      return false
-    }
     return true
-  })
+  }).map(candidate => ({ ...candidate, costTier: candidate.costTier || 'unknown', excludedReason: clearObsoleteCostReason(candidate.excludedReason) }))
   if (!qualified.length) return {
     preferredProviders: [], preferredModels: [], restrictToModels: [],
     autoOverride: true, autoCandidates: [],

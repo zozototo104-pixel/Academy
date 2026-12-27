@@ -1,7 +1,7 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
-import { api } from '@/lib/store'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, useAppStore } from '@/lib/store'
 import { useToast } from '@/hooks/use-toast'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -10,7 +10,7 @@ import { Switch } from '@/components/ui/switch'
 import { Loader2, RefreshCw } from 'lucide-react'
 
 // Step 8 — monitoring dashboard for auto AI provider/model management.
-// Arabic RTL. Reads ONLY from GET /api/admin/ai-monitoring (which makes
+// Arabic RTL. The monitoring read uses GET /api/admin/ai-monitoring (which makes
 // no live provider calls); the toggle writes through the SAME
 // PATCH /api/admin/system as the switch in AdminSystemTab, so a switch
 // here is recorded in the AI_AUTO_MODE_TRANSITIONS log too — one source
@@ -175,6 +175,13 @@ function costBadge(candidate: MonitoringCandidate) {
   return <Badge className="bg-amber-100 text-amber-800">التكلفة غير معروفة</Badge>
 }
 
+type SweepOutcome = 'success' | 'cooldown' | 'unavailable' | 'nontext' | 'paid' | 'invalid' | 'unattempted'
+type SweepRow = { provider: string; model: string; outcome: SweepOutcome }
+const SWEEP_LABELS: Record<SweepOutcome, string> = {
+  success: 'رد نصي ناجح', cooldown: 'تبريد (429)', unavailable: 'غير متاح / تعذر الفحص',
+  nontext: 'غير نصي', paid: 'مدفوع أو يتطلب دفعاً', invalid: 'رد غير صالح للمحادثة', unattempted: 'لم يُحسم',
+}
+
 export function AdminAiMonitoring() {
   const { toast } = useToast()
   const [data, setData] = useState<MonitoringData | null>(null)
@@ -183,6 +190,11 @@ export function AdminAiMonitoring() {
   const [toggling, setToggling] = useState(false)
   const [acting, setActing] = useState(false)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+
+  const sweepLock = useRef(false)
+  const sweepController = useRef<AbortController | null>(null)
+  const [sweep, setSweep] = useState<{ actorId: string; total: number; rows: SweepRow[]; state: 'running' | 'done' | 'stopped' } | null>(null)
+  const actorId = useAppStore(state => state.user?.id)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -209,6 +221,62 @@ export function AdminAiMonitoring() {
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
   }, [])
+
+  useEffect(() => () => { sweepController.current?.abort() }, [])
+
+  const sweepChatRanking = async () => {
+    if (sweepLock.current || !data?.mode.auto || !actorId || useAppStore.getState().user?.id !== actorId) return
+    const candidates = data.rankings.find(ranking => ranking.purpose === 'CHAT')?.candidates ?? []
+    const groups = new Map<string, Set<string>>()
+    for (const candidate of candidates) {
+      if (!groups.has(candidate.provider)) groups.set(candidate.provider, new Set())
+      groups.get(candidate.provider)!.add(candidate.model)
+    }
+    const total = [...groups.values()].reduce((sum, models) => sum + models.size, 0)
+    if (!total) return
+    sweepLock.current = true
+    const controller = new AbortController()
+    sweepController.current = controller
+    const unsubscribe = useAppStore.subscribe(state => { if (state.user?.id !== actorId) controller.abort() })
+    const rows: SweepRow[] = []
+    setSweep({ actorId, total, rows: [], state: 'running' })
+    let complete = false
+    try {
+      for (const [provider, names] of groups) {
+        const models = [...names]
+        for (let i = 0; i < models.length; i += 3) {
+          if (controller.signal.aborted) return
+          const batch = models.slice(i, i + 3)
+          const reply = await api<{ ok: boolean; complete: boolean; results: SweepRow[] }>('/api/admin/system', {
+            method: 'POST',
+            signal: controller.signal,
+            retry: false,
+            body: JSON.stringify({ action: 'text-ai-check-ranking-batch', actorId, provider, models: batch }),
+          })
+          if (controller.signal.aborted) return
+          if (!reply.ok || !Array.isArray(reply.results)) throw new Error('Invalid batch response')
+          const seen = new Set<string>()
+          for (const row of reply.results) {
+            if (row.provider !== provider || !batch.includes(row.model) || seen.has(row.model) || !Object.hasOwn(SWEEP_LABELS, row.outcome)) throw new Error('Invalid batch result')
+            seen.add(row.model)
+          }
+          rows.push(...reply.results)
+          setSweep({ actorId, total, rows: [...rows], state: 'running' })
+          if (!reply.complete || seen.size !== batch.length) throw new Error('Incomplete batch')
+        }
+      }
+      complete = true
+    } catch {
+      // A lost response might already have consumed a provider call; never
+      // resubmit or continue an uncertain sweep automatically.
+    } finally {
+      unsubscribe()
+      if (!controller.signal.aborted) {
+        setSweep({ actorId, total, rows: [...rows], state: complete ? 'done' : 'stopped' })
+        await load()
+      }
+    }
+  }
 
   // The dashboard toggle writes through the SAME PATCH as AdminSystemTab
   // (one source of truth: AI_AUTO_MODE_ENABLED), so the switch is
@@ -306,13 +374,33 @@ export function AdminAiMonitoring() {
         <div>
           <h3 className="text-base font-black text-slate-900">مراقبة الوضع التلقائي للمزودين والنماذج</h3>
           <p className="mt-1 text-xs leading-relaxed text-slate-500">
-            أي نموذج يخدم كل مهمة الآن، ولماذا اختير أو استُبعد، وحالة الصحة والحصة والتبريد — دون أي اتصال مباشر بالمزودين من هذه الصفحة.
+            أي نموذج يخدم كل مهمة الآن، ولماذا اختير أو استُبعد، وحالة الصحة والحصة والتبريد — عرض الحالة المحفوظة دون اتصال؛ الفحص اليدوي وحده يختبر النماذج.
           </p>
         </div>
         <Button type="button" variant="outline" size="sm" onClick={load} disabled={loading}>
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> تحديث
         </Button>
       </div>
+
+      <Card>
+        <CardContent className="space-y-2 py-4">
+          <Button type="button" size="sm" data-testid="ai-chat-model-sweep" onClick={sweepChatRanking}
+            disabled={!!sweep || loading || toggling || acting || !actorId || !data?.mode.auto || !data.rankings.some(r => r.purpose === 'CHAT' && r.candidates.length)}>
+            فحص نماذج المحادثة
+          </Button>
+          <p className="text-xs text-slate-500">طلب نصي خفيف لكل نموذج متاح، دفعات متتابعة، دون تغيير إعدادات الدفع أو إعادة طلب غير محسوم.</p>
+          {sweep && sweep.actorId === actorId && (
+            <div role="status" className="space-y-1 text-xs" data-testid="ai-chat-sweep-results">
+              <p>{sweep.state === 'running' ? 'جارٍ الفحص' : sweep.state === 'done' ? 'اكتمل الفحص' : 'توقف الفحص دون إعادة المحاولة'}: {sweep.rows.filter(row => row.outcome !== 'unattempted').length} / {sweep.total}</p>
+              {Object.entries(SWEEP_LABELS).map(([outcome, label]) => (
+                <div key={outcome} data-outcome={outcome}>{label}: {outcome === 'unattempted'
+                  ? sweep.total - sweep.rows.filter(row => row.outcome !== 'unattempted').length
+                  : sweep.rows.filter(row => row.outcome === outcome).length}</div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       {data?.noQualifiedModel && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-800">
@@ -331,8 +419,8 @@ export function AdminAiMonitoring() {
             <p className="mt-1 text-[11px] font-bold leading-relaxed">اخترت البقاء على التلقائي — النظام بيفحص كل ساعة لحتى يلاقي نموذج.</p>
           )}
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button type="button" size="sm" disabled={acting} onClick={switchToManual} className="bg-[#0f2b46] text-[#f5f0e1] hover:bg-[#0f2b46]/90">بدّل لليدوي وكمّل شغلك</Button>
-            <Button type="button" size="sm" variant="outline" disabled={acting} onClick={stayOnAuto}>خلّيك على التلقائي — بفحص بالخلفية</Button>
+            <Button type="button" size="sm" disabled={acting || (sweep?.actorId === actorId && sweep?.state === 'running')} onClick={switchToManual} className="bg-[#0f2b46] text-[#f5f0e1] hover:bg-[#0f2b46]/90">بدّل لليدوي وكمّل شغلك</Button>
+            <Button type="button" size="sm" variant="outline" disabled={acting || (sweep?.actorId === actorId && sweep?.state === 'running')} onClick={stayOnAuto}>خلّيك على التلقائي — بفحص بالخلفية</Button>
           </div>
         </div>
       )}
@@ -349,7 +437,7 @@ export function AdminAiMonitoring() {
           </div>
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold text-slate-600">{data?.mode.auto ? 'تلقائي' : 'يدوي'}</span>
-            <Switch checked={!!data?.mode.auto} disabled={toggling} onCheckedChange={toggleAuto} />
+            <Switch checked={!!data?.mode.auto} disabled={toggling || (sweep?.actorId === actorId && sweep?.state === 'running')} onCheckedChange={toggleAuto} />
           </div>
         </CardContent>
       </Card>
@@ -447,7 +535,7 @@ export function AdminAiMonitoring() {
                   )}
                 </>
               )}
-              <p className="text-[10px] leading-relaxed text-slate-400">فحص الصحة العام لا يثبت صلاحية كل المهام. الأهلية تخص المهمة ومجموعة المفاتيح الحالية، لا كل مفتاح منفردًا. تبقى النماذج مجهولة التكلفة في الجرد دون أن تتأهل للاتصال التلقائي. التحقق من المدفوع هنا لا يحجز رصيدًا؛ الطلب الفعلي يتحقق من تكلفته وحدوده عند التنفيذ.</p>
+              <p className="text-[10px] leading-relaxed text-slate-400">فحص الصحة العام لا يثبت صلاحية كل المهام. الأهلية تخص المهمة ومجموعة المفاتيح الحالية، لا كل مفتاح منفردًا. النماذج مجهولة التكلفة قابلة للتجربة وفق الإعدادات الحالية؛ المدفوع المعروف يخضع لإذن الدفع. التحقق هنا لا يحجز رصيدًا؛ الطلب الفعلي يراعي حدود التنفيذ.</p>
             </CardContent>
           </Card>
         ))}

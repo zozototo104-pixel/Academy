@@ -7,7 +7,7 @@ import { isIP } from 'node:net'
 import { request as httpsRequest } from 'node:https'
 import { db } from '@/lib/db'
 import { dbConnectionErrorCode } from '@/lib/db-connection-errors'
-import { AUTO_LAST_SUCCESS_PREFIX, readLastSuccess, autoBatches, autoCostTier, AI_AUTO_MODE_CONFIG_KEY, AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_RANKING_ASR_KEY, AUTO_PURPOSES, autoRankingKey, AutoNoModelError, classifyAutoFailure, classifyAutoNoModel, emptyProviderDownState, filterVoiceModelsFromTextRanking, isAutoModeEnabled, isAutoRankingStale, isProviderDownLike, noModelPendingKey, parseAsrRanking, parseAutoModeConfig, parseAutoRanking, parseAutoRankingPayload, parseNoModelPendingEvent, recordNoModelPendingEvent, recordProviderDownHit, reconcileDiscoveryCatalog, resolveAutoCandidates, stickyOrderUnderAuto, TEXT_AI_RUN_TIMEOUT, type AsrRankingEntry, type AutoCandidate, type AutoNoModelBootstrapSummary, type ProviderDownState } from '@/lib/ai-auto-mode'
+import { AUTO_LAST_SUCCESS_PREFIX, readLastSuccess, autoBatches, autoCostTier, clearObsoleteCostReason, isTrialCostTier, AI_AUTO_MODE_CONFIG_KEY, AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_RANKING_ASR_KEY, AUTO_PURPOSES, autoRankingKey, AutoNoModelError, classifyAutoFailure, classifyAutoNoModel, emptyProviderDownState, filterVoiceModelsFromTextRanking, isAutoModeEnabled, isAutoRankingStale, isProviderDownLike, noModelPendingKey, parseAsrRanking, parseAutoModeConfig, parseAutoRanking, parseAutoRankingPayload, parseNoModelPendingEvent, recordNoModelPendingEvent, recordProviderDownHit, reconcileDiscoveryCatalog, resolveAutoCandidates, stickyOrderUnderAuto, TEXT_AI_RUN_TIMEOUT, type AsrRankingEntry, type AutoCandidate, type AutoNoModelBootstrapSummary, type ProviderDownState } from '@/lib/ai-auto-mode'
 import { enforceAiUserDailyCostCap, estimateAiCostCents, estimatePromptTokens, recordAiUsage } from '@/lib/ai-usage-accounting'
 import { decryptSecret, isEncryptedSecret, isSecretKeyName, keyHashForRateLimit, redactSecrets, unsealSettingSecret } from '@/lib/secret-crypto'
 
@@ -432,7 +432,7 @@ type ModelCapability = {
 }
 export type { ModelCapability }
 type FreeModelsCacheEntry = {
-  at: number; models: string[]; capabilities?: Record<string, ModelCapability>; discoveryOk?: boolean; sourceCount?: number;
+  at: number; models: string[]; capabilities?: Record<string, ModelCapability>; paidModels?: string[]; discoveryOk?: boolean; sourceCount?: number;
   // Step 3 — discovery freshness + retirement state, persisted in the SAME
   // AI_MODELS_AVAILABLE:<cacheKey> payload (no second cache).
   // discoveredAt: first time this provider's catalog was seen.
@@ -462,6 +462,45 @@ let persistentCooldownCache: { at: number; values: Record<string, string> } | nu
 let routerRequestSeq = 0
 type StickyModel = { provider: ConcreteProvider; model: string; key: string; at: number }
 const stickyModels = new Map<string, StickyModel>()
+
+// OpenRouter's non-streaming response usage.cost is an actual, billed
+// credit amount. Never infer a charge from output, token counts, or estimates.
+// Scope the sticky positive observation to the *exact* request route/key.
+const reportedPaidMemory = new Set<string>()
+function reportedPaidKey(provider: string, baseUrl: string, key: string, model: string): string | undefined {
+  if (baseUrl !== 'https://openrouter.ai/api/v1' || !key ||
+      (provider !== 'OPENROUTER' && !isCustomTextAiProviderId(provider))) return undefined
+  return 'AI_REPORTED_PAID:' + createHash('sha256').update(JSON.stringify([provider, baseUrl, key, model])).digest('hex')
+}
+function isReportedPaidRecord(raw: string | undefined): boolean {
+  try {
+    const row = JSON.parse(raw || '')
+    return row?.source === 'openrouter_usage_cost' && typeof row.costCredits === 'number' &&
+      Number.isFinite(row.costCredits) && row.costCredits > 0
+  } catch { return false }
+}
+class ReportedPaidRegistryUnavailable extends Error { constructor() { super('REPORTED_PAID_REGISTRY_UNAVAILABLE') } }
+async function readReportedPaidKeys(identities: string[], preserveDbError = false, strict = false): Promise<Set<string>> {
+  const unique = [...new Set(identities)]
+  const result = new Set(unique.filter(id => reportedPaidMemory.has(id)))
+  const unread = unique.filter(id => !result.has(id))
+  if (!unread.length) return result
+  try {
+    const rows = await settingStore().read(unread)
+    for (const id of unread) if (isReportedPaidRecord(rows[id])) result.add(id)
+  } catch (error) { rethrowDbConnectionIfPreserved(error, preserveDbError); if (strict) throw new ReportedPaidRegistryUnavailable() }
+  return result
+}
+async function observeReportedPaid(provider: string, baseUrl: string, key: string, model: string, data: any, response: Response) {
+  const id = reportedPaidKey(provider, baseUrl, key, model)
+  const cost = data?.usage?.cost
+  if (!id || !response.ok || response.redirected || typeof cost !== 'number' || !Number.isFinite(cost) || cost <= 0) return
+  // Even an empty/invalid response may have already been billed. Mark it
+  // before any validation or repair can dispatch the same billed route.
+  reportedPaidMemory.add(id)
+  try { await settingStore().write(id, JSON.stringify({ source: 'openrouter_usage_cost', costCredits: cost, observedAt: Date.now() })) }
+  catch { console.warn('[text-ai-router] provider-reported charge could not be persisted', {provider,model}); /* response already billed; do not replay */ }
+}
 
 function hasDatabaseUrl(): boolean {
   return !!String(process.env.DATABASE_URL || '').trim()
@@ -537,6 +576,7 @@ export function __resetTextAiStateForTests() {
   cachedRouterCooldownMinutes = normalizeRouterCooldownMinutesValue(env('AI_ROUTER_COOLDOWN_MINUTES')) || 15
   routerRequestSeq = 0
   stickyModels.clear()
+  reportedPaidMemory.clear()
 }
 
 function env(name: string): string {
@@ -1384,7 +1424,7 @@ async function settings(preserveDbError = false, strictOpenRouterPriceRead = fal
   const manualProviderOrderEnabled = manualOrderEnabledRaw === '' ? true : booleanSetting(manualOrderEnabledRaw)
   const openaiCompatBaseUrl = normalizeOpenAiCompatibleBaseUrl(rows.OPENAI_COMPAT_BASE_URL || env('OPENAI_COMPAT_BASE_URL') || '')
   const openaiCompatDefaults = isNvidiaOpenAiCompatibleBaseUrl(openaiCompatBaseUrl) ? NVIDIA_OPENAI_COMPAT_TEXT_MODELS : OPENAI_COMPAT_TEXT_MODELS
-  return {
+  const result = {
     provider,
     customProviders,
     customProviderKeys,
@@ -1481,10 +1521,32 @@ async function settings(preserveDbError = false, strictOpenRouterPriceRead = fal
     openaiCompatModel: normalizeModel(rows.OPENAI_COMPAT_TEXT_MODEL || env('OPENAI_COMPAT_TEXT_MODEL'), openaiCompatDefaults),
     openaiCompatBaseUrl,
   }
+  const paidIdentities = Object.values(result.autoRankings).flatMap(candidates => candidates.flatMap(candidate => {
+    const custom = result.customProviders.find(entry => entry.id === candidate.provider && entry.enabled)
+    const base = candidate.provider === 'OPENROUTER' ? result.openrouterBaseUrl : custom?.baseUrl || ''
+    const keys = candidate.provider === 'OPENROUTER' ? result.openrouterKeys : result.customProviderKeys[candidate.provider] || []
+    return keys.flatMap(key => reportedPaidKey(candidate.provider, base, key, candidate.model) || [])
+  }))
+  return { ...result, reportedPaid: await readReportedPaidKeys(paidIdentities, preserveDbError), catalogPaid: new Set<string>() }
 }
 
 type Settings = Awaited<ReturnType<typeof settings>>
 type ConcreteProvider = Exclude<TextAiProvider, 'AUTO'>
+
+function reportedPaidForCurrentKeys(s: Settings, provider: ConcreteProvider, model: string): boolean {
+  const keys = providerKeys(s, provider)
+  return !!keys.length && keys.every(key => {
+    const id = reportedPaidKey(provider, baseFor(s, provider), key, model)
+    return !!id && (s.reportedPaid.has(id) || reportedPaidMemory.has(id))
+  })
+}
+async function reportedPaidForKey(s: Settings, provider: ConcreteProvider, key: string, model: string, preserveDbError = false): Promise<boolean> {
+  const id = reportedPaidKey(provider, baseFor(s, provider), key, model)
+  return !!id && (s.reportedPaid.has(id) || (await readReportedPaidKeys([id], preserveDbError, true)).has(id))
+}
+class ReportedPaidModelSkipped extends Error {
+  constructor() { super('REPORTABLE_PAID_MODEL_SKIPPED') }
+}
 
 function limitProviderModels(provider: Exclude<TextAiProvider, 'AUTO'>, models: string[], maxProviderModels?: Partial<Record<Exclude<TextAiProvider, 'AUTO'>, number>>) {
   const limit = Math.max(0, Math.floor(Number(maxProviderModels?.[provider] || 0)))
@@ -1957,8 +2019,8 @@ function catalogCost(row: any): Pick<ModelCapability, 'costTier' | 'costEvidence
   const pricing = row?.pricing ?? row?.price ?? row?.cost
   const denied = row?.free === false || row?.is_free === false
   const unverified = { costTier: 'unknown', costEvidence: 'unverified' } as const
+  if (denied) return { costTier: 'paid' }
   if (pricing == null) {
-    if (denied) return unverified
     return row?.free === true || row?.is_free === true
       ? { costTier: 'free', costEvidence: 'free_flag' } : { costTier: 'unknown' }
   }
@@ -1966,13 +2028,13 @@ function catalogCost(row: any): Pick<ModelCapability, 'costTier' | 'costEvidence
   const input = pricing.prompt ?? pricing.input ?? pricing.prompt_tokens ?? pricing.input_tokens
   const output = pricing.completion ?? pricing.output ?? pricing.completion_tokens ?? pricing.output_tokens
   // Require both token prices and account for request or modality fees.
-  const charges = [input, output, ...Object.values(pricing)]
+  const charges = [input, output, ...Object.entries(pricing).filter(([name]) => !/^(?:unit|currency|denominator|per_tokens|tokens_per_unit)$/i.test(name)).map(([,charge]) => charge)]
   const positive = (v: unknown) => (typeof v === 'number' ||
     (typeof v === 'string' && /^(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(v.trim()))) &&
     Number.isFinite(Number(v)) && Number(v) > 0
-  if (!charges.every(v => explicitlyZero(v) || positive(v))) return unverified
   if (charges.some(positive)) return { costTier: 'paid' }
-  return denied ? unverified : { costTier: 'free', costEvidence: 'zero_price' }
+  if (!charges.every(v => explicitlyZero(v) || positive(v))) return unverified
+  return { costTier: 'free', costEvidence: 'zero_price' }
 }
 
 // The official authenticated catalog also lists presets and latest aliases.
@@ -2324,7 +2386,8 @@ async function fetchOpenAiCompatibleFreeModels(provider: ConcreteProvider, baseU
         : rows
     const models = orderedRows.map(({ id }) => id)
     const capabilities = Object.fromEntries(orderedRows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
-    const observed = { at: Date.now(), models, capabilities, discoveryOk: true, sourceCount: nvidiaCompat ? sourceCount : undefined }
+    const paidModels = [...new Set(sourceRows.filter(({raw}) => catalogCost(raw).costTier === 'paid').map(({id}) => id))]
+    const observed = { at: Date.now(), models, capabilities, paidModels, discoveryOk: true, sourceCount: nvidiaCompat ? sourceCount : undefined }
     freeModelsCache.set(cacheKeyForFreeModels(provider, normalizedBaseUrl, key), observed)
     capture?.({ ...observed, capabilities: Object.fromEntries(sourceRows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)])) })
     return { models, discoveryOk: true, sourceCount }
@@ -2457,19 +2520,20 @@ async function fetchApinexTextModels(baseUrl: string, key?: string, observe?: Au
     if (!response.ok) return []
     const data = await response.json().catch(() => ({}))
     observeInventory?.(data)
-    const rows = rowsFromModelPayload(data)
+    const sourceRows = rowsFromModelPayload(data)
       .filter((m) => m?.online !== false)
       .filter(isTextLikeModel)
       .map((m) => ({ raw: m, id: modelId(m) }))
       .filter(({ id }) => validModelName(id))
-      .filter(({ id }) => !APINEX_SUBSCRIPTION_ONLY_MODELS.has(id.toLowerCase()))
+    const rows = sourceRows.filter(({ id }) => !APINEX_SUBSCRIPTION_ONLY_MODELS.has(id.toLowerCase()))
       .filter(({ id, raw }) => {
         observe?.(id, raw)
         return id.toLowerCase().startsWith('free/')
       })
     const models = rows.map(({ id }) => id)
     const capabilities = Object.fromEntries(rows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
-    const observed = { at: Date.now(), models, capabilities, discoveryOk: true }
+    const paidModels = [...new Set(sourceRows.filter(({raw,id}) => catalogCost(raw).costTier === 'paid' || APINEX_SUBSCRIPTION_ONLY_MODELS.has(id.toLowerCase())).map(({id}) => id))]
+    const observed = { at: Date.now(), models, capabilities, paidModels, discoveryOk: true }
     freeModelsCache.set(cacheKeyForFreeModels('APINEX', baseUrl, key), observed)
     capture?.(observed)
     console.info('[text-ai-router] apinex models discovered', { count: models.length })
@@ -2637,6 +2701,7 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
         at: Number(parsed.at || 0) || now,
         models: Array.isArray(parsed.models) ? parsed.models.map(String).filter(validModelName) : [],
         capabilities: parsed.capabilities && typeof parsed.capabilities === 'object' ? parsed.capabilities as Record<string, ModelCapability> : undefined,
+        paidModels: Array.isArray(parsed.paidModels) ? parsed.paidModels.filter((id: unknown): id is string => typeof id === 'string' && validModelName(id)) : undefined,
         discoveryOk: parsed.discoveryOk === true,
         sourceCount: Number.isFinite(Number(parsed.sourceCount ?? parsed.discoveredCount)) ? Number(parsed.sourceCount ?? parsed.discoveredCount) : undefined,
         discoveredAt: Number.isFinite(Number(parsed.discoveredAt)) ? Number(parsed.discoveredAt) : undefined,
@@ -2731,6 +2796,7 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
   models = [...new Set(models)]
   const cachedWithCapabilities = freeModelsCache.get(cacheKey)
   const capabilities = cachedWithCapabilities?.capabilities
+  const paidModels = cachedWithCapabilities?.paidModels
   const sourceCount = cachedWithCapabilities?.sourceCount
   const fetchSucceeded = genericResult !== null
     ? genericResult.discoveryOk === true
@@ -2773,12 +2839,12 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
     // TRANSIENT-FAILURE RULE: keep the last good catalog, mark the refresh
     // failed, never empty the candidate pool, never mark anything retired.
     // Retirement requires 2 consecutive SUCCESSFUL refreshes (reconciler).
-    if (previous && previous.models.length) {
+    if (previous && (previous.models.length || previous.paidModels?.length)) {
       models = previous.models
       discoveryOk = false
       lastError = genericResult?.lastError || 'DISCOVERY_FAILED'
-      freeModelsCache.set(cacheKey, { at: now, models, capabilities: previous.capabilities, discoveryOk, sourceCount: previous.sourceCount, discoveredAt: previous.discoveredAt, lastError, retired, renamed, missedCounts })
-      settingStore().write(persistentModelsCacheKey(cacheKey), JSON.stringify({ at: now, models, capabilities: previous.capabilities, discoveryOk, sourceCount: previous.sourceCount, discoveredAt: previous.discoveredAt, lastError, retired, renamed, missedCounts })).catch(() => {})
+      freeModelsCache.set(cacheKey, { at: now, models, capabilities: previous.capabilities, paidModels: previous.paidModels, discoveryOk, sourceCount: previous.sourceCount, discoveredAt: previous.discoveredAt, lastError, retired, renamed, missedCounts })
+      settingStore().write(persistentModelsCacheKey(cacheKey), JSON.stringify({ at: now, models, capabilities: previous.capabilities, paidModels: previous.paidModels, discoveryOk, sourceCount: previous.sourceCount, discoveredAt: previous.discoveredAt, lastError, retired, renamed, missedCounts })).catch(() => {})
       return models
     }
     discoveryOk = false
@@ -2795,9 +2861,9 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
     renamed = Object.keys(reconciled.renamed).length ? reconciled.renamed : undefined
     missedCounts = Object.keys(reconciled.missedCounts).length ? reconciled.missedCounts : undefined
   }
-  freeModelsCache.set(cacheKey, { at: now, models, capabilities, discoveryOk, sourceCount, discoveredAt, lastError, retired, renamed, missedCounts })
+  freeModelsCache.set(cacheKey, { at: now, models, capabilities, paidModels, discoveryOk, sourceCount, discoveredAt, lastError, retired, renamed, missedCounts })
   if (models.length || discoveryOk) {
-    settingStore().write(persistentModelsCacheKey(cacheKey), JSON.stringify({ at: now, models, capabilities, discoveryOk, sourceCount, discoveredAt, lastError, retired, renamed, missedCounts })).catch(() => {})
+    settingStore().write(persistentModelsCacheKey(cacheKey), JSON.stringify({ at: now, models, capabilities, paidModels, discoveryOk, sourceCount, discoveredAt, lastError, retired, renamed, missedCounts })).catch(() => {})
   }
   return models
 }
@@ -2939,6 +3005,33 @@ export async function resolvedTextAiModelFamily(provider: string, model: string)
 
 function freeModelDiscoveryEntry(provider: ConcreteProvider, s: Settings): FreeModelsCacheEntry | null {
   return freeModelsCache.get(cacheKeyForFreeModels(provider, baseFor(s, provider), providerKeys(s, provider)[0])) || null
+}
+
+// Retain explicit positive catalog prices even when the free discovery
+// list omits that model. Read existing per-key cache only; no new network
+// discovery or price proof is required for an unknown model's trial.
+async function loadCatalogPaid(s: Settings, providers: readonly string[], preserveDbError = false) {
+  const entries = [...new Set(providers)].flatMap(value => {
+    const provider = value as ConcreteProvider
+    return providerKeys(s, provider).map(key => ({provider, cacheKey: cacheKeyForFreeModels(provider, baseFor(s, provider), key)}))
+  })
+  const add = (provider: string, entry: FreeModelsCacheEntry | undefined) => {
+    if (!entry) return
+    for (const model of Array.isArray(entry.paidModels) ? entry.paidModels : []) if (typeof model === 'string' && validModelName(model)) s.catalogPaid.add(provider + ':' + model.toLowerCase())
+    for (const [model, cap] of Object.entries(entry.capabilities && typeof entry.capabilities === 'object' ? entry.capabilities : {})) if (validModelName(model) && cap?.costTier === 'paid') s.catalogPaid.add(provider + ':' + model.toLowerCase())
+  }
+  const missing = entries.filter(({provider,cacheKey}) => {
+    const live = freeModelsCache.get(cacheKey)
+    if (live) add(provider, live)
+    return !live
+  })
+  if (!missing.length) return
+  try {
+    const rows = await settingStore().read(missing.map(x => persistentModelsCacheKey(x.cacheKey)))
+    for (const {provider,cacheKey} of missing) {
+      try { add(provider, JSON.parse(rows[persistentModelsCacheKey(cacheKey)] || 'null') || undefined) } catch { /* malformed catalog is not price proof */ }
+    }
+  } catch (error) { rethrowDbConnectionIfPreserved(error, preserveDbError) }
 }
 
 function nvidiaDiscoverySucceeded(s: Settings): boolean {
@@ -3565,8 +3658,8 @@ export function __testHealthCheckMaxOutputTokensForTests(provider: Exclude<TextA
   return healthCheckMaxOutputTokens(provider, model)
 }
 
-type HealthCheckResult = { provider: string; model: string; ok: boolean; latencyMs?: number; error?: string;
-  skipped?: 'COST_NOT_PROVEN' | 'NO_KEY' | 'ACTIVE_BLOCK' | 'KEY_CHANGED' | 'READINESS_UNAVAILABLE' | 'DEADLINE';
+type HealthCheckResult = { provider: string; model: string; ok: boolean; latencyMs?: number; status?: number; retryAt?: string; error?: string;
+  skipped?: 'COST_NOT_PROVEN' | 'PAID_BLOCKED' | 'UNSUPPORTED_TEXT_MODEL' | 'NO_KEY' | 'ACTIVE_BLOCK' | 'KEY_CHANGED' | 'READINESS_UNAVAILABLE' | 'DEADLINE';
   freeEvidence?: ModelCapability['healthFreeEvidence']; catalogCheckedAt?: string; chatChallengePassed?: boolean }
 
 // The hourly cron callers share this durable bookmark. Manual health
@@ -3673,6 +3766,9 @@ export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider
       // the existing cap. No extra generative request is introduced.
       if (cursor && !await cursor.advance(provider, model)) return finish()
       if (cursor && Date.now() >= deadlineMs - 1000) break
+      if (!modelCapabilityAllowed(model) || !filterVoiceModelsFromTextRanking([{ provider, model }]).length) {
+        results.push({provider,model,ok:false,skipped:'UNSUPPORTED_TEXT_MODEL',error:'ليس نموذج محادثة نصية'}); continue
+      }
       if (!key) { results.push({ provider, model, ok: false, skipped: 'NO_KEY', error: 'لا يوجد مفتاح لهذا المزود' }); continue }
       const freeEvidence = catalog && catalog.at >= discoveryStarted && catalog.at < deadlineMs && catalog.models.includes(model)
         ? catalog.capabilities?.[model]?.healthFreeEvidence : undefined
@@ -3698,12 +3794,15 @@ export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider
           // Only a model actually observed by this invocation can change
           // durable ranking cost. This never writes task proof or adds an
           // unranked candidate, and does not extend unrelated rank age.
-          durableCostAllowsProbe = await (await import('./ai-auto-refresh')).persistObservedRankingCost({
+          const savedCost = await (await import('./ai-auto-refresh')).persistObservedRankingCost({
             store: settingStore(), provider, model, observedAt: discoveryStarted, scope: pricingScope,
             capability: freeEvidence && autoCostTier({ provider, model, costTier: 'free', costEvidence: freeEvidence },
               active.providerTiers[provider], active.autoPaidModels, active.autoCompatTier) === 'free'
               ? observed : { ...observed, costTier: observed.costTier === 'paid' ? 'paid' : 'unknown', costEvidence: 'unverified' },
           })
+          // Unknown costs are explicitly allowed for trial, not re-labelled
+          // free. A newer paid observation still blocks on the fresh read.
+          durableCostAllowsProbe = observed.costTier !== 'paid' && (!freeEvidence || savedCost)
         } catch { durableCostAllowsProbe = false }
         // Recheck scope and the canonical CHAT price after CAS. No older
         // local catalog may authorize a probe against newer negative data.
@@ -3715,17 +3814,19 @@ export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider
         }
         const currentPrice = active.autoRankings.CHAT.find(row => row.provider === provider && row.model === model)
         if (currentPrice?.costObservedAt && (currentPrice.costObservedAt > discoveryStarted ||
-          autoCostTierAtDispatch(active, provider, model, currentPrice) !== 'free')) durableCostAllowsProbe = false
+          autoCostTierAtDispatch(active, provider, model, currentPrice) === 'paid')) durableCostAllowsProbe = false
       }
-      if (!durableCostAllowsProbe || !freeEvidence || autoCostTier({ provider, model, costTier: 'free', costEvidence: freeEvidence }, active.providerTiers[provider], active.autoPaidModels, active.autoCompatTier) !== 'free') {
-        results.push({ provider, model, ok: false, skipped: 'COST_NOT_PROVEN', error: !freeEvidence ? 'لم يثبت الكتالوج مجانية النموذج لهذا المفتاح؛ لم يُجرَ فحص توليدي' : 'تغير تصنيف كلفة النموذج أثناء الفحص' })
+      const currentPrice = active.autoRankings.CHAT.find(row => row.provider === provider && row.model === model)
+      if (!durableCostAllowsProbe || observed?.costTier === 'paid' || autoCostTierAtDispatch(active, provider, model, currentPrice) === 'paid' ||
+          (!active.autoMode && (!freeEvidence || autoCostTier({ provider, model, costTier: 'free', costEvidence: freeEvidence }, active.providerTiers[provider], active.autoPaidModels, active.autoCompatTier) !== 'free'))) {
+        results.push({ provider, model, ok: false, skipped: active.autoMode ? 'PAID_BLOCKED' : 'COST_NOT_PROVEN', error: active.autoMode ? 'النموذج مدفوع أو تغير تصنيفه أثناء الفحص؛ لم يُستدعَ' : 'لم يثبت الكتالوج مجانية النموذج لهذا المفتاح؛ لم يُجرَ فحص توليدي' })
         continue
       }
       if (active.autoMode) {
         try {
           const current = (await loadVerdicts(settingStore(), [identity])).get(readinessKey(identity))
           if (current && current.state !== 'READY') {
-            results.push({ provider, model, ok: false, skipped: 'ACTIVE_BLOCK', error: 'حظر تنفيذ نشط؛ لم يُستدعَ النموذج' })
+            results.push({ provider, model, ok: false, skipped: 'ACTIVE_BLOCK', status: current.httpStatus || (current.state === 'QUOTA' ? 429 : current.state === 'PAYMENT_REQUIRED' ? 402 : undefined), retryAt: new Date(current.until).toISOString(), error: 'حظر تنفيذ نشط؛ لم يُستدعَ النموذج' })
             continue
           }
         } catch {
@@ -3764,6 +3865,25 @@ export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider
       // A newer scheduled worker may have claimed the cursor during the
       // existing DB/price checks. Do not begin another generation then.
       if (cursor && (!await cursor.current() || Date.now() >= deadlineMs - 1000)) return finish()
+      // Re-read immediately before sending: a charge observed by another
+      // request during the readiness checks must stop this next attempt.
+      active = await settings(true)
+      activeKeys = providerKeys(active, provider)
+      if (!activeKeys.includes(key) || readinessKeyScope(activeKeys) !== keyScope || baseFor(active, provider) !== baseFor(s, provider)) {
+        results.push({ provider, model, ok: false, skipped: 'KEY_CHANGED', error: 'تغير المفتاح أو إعداد المزود أثناء الفحص' })
+        continue
+      }
+      if (autoCostTierAtDispatch(active, provider, model, active.autoRankings.CHAT.find(row => row.provider === provider && row.model === model)) === 'paid' || (!active.autoMode && !freeEvidence)) {
+        results.push({ provider, model, ok: false, skipped: active.autoMode ? 'PAID_BLOCKED' : 'COST_NOT_PROVEN', error: 'تغير تصنيف النموذج أثناء الفحص؛ لم يُستدعَ' })
+        continue
+      }
+      if (Date.now() >= deadlineMs - 1000) return finish()
+      if (active.autoMode) {
+        try {
+          const retryAt = await keyRateRetryAt(provider, key, true)
+          if (retryAt != null) { results.push({provider,model,ok:false,skipped:'ACTIVE_BLOCK',status:429,retryAt:new Date(retryAt).toISOString(),error:'بلغ المفتاح حده المؤقت'}); continue }
+        } catch { results.push({provider,model,ok:false,skipped:'READINESS_UNAVAILABLE',error:'تعذر قراءة حد المفتاح'}); continue }
+      }
       const started = Date.now()
       try {
         const healthTimeoutMs = (provider === 'GEMINI' && /(?:3\.8|pro)/i.test(model)) || (provider === 'CUSTOM_421999B38709' && healthCheckMaxOutputTokens(provider, model) === 1024) ? 30_000 : 15_000
@@ -3797,6 +3917,13 @@ export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider
           }
         } catch { /* No second provider attempt or readiness claim. */ }
       } catch (e: any) {
+        if (e instanceof ReportedPaidRegistryUnavailable) {
+          results.push({provider,model,ok:false,skipped:'READINESS_UNAVAILABLE',error:'تعذر قراءة سجل الخصم المبلّغ عنه'}); continue
+        }
+        if (e instanceof ReportedPaidModelSkipped) {
+          results.push({ provider, model, ok: false, skipped: 'PAID_BLOCKED', error: 'سبق أن أبلغ المزود عن تكلفة فعلية لهذا المسار' })
+          continue
+        }
         if (e instanceof UnsentDeadline) {
           results.push({ provider, model, ok: false, skipped: 'DEADLINE', error: 'انتهت مهلة الفحص قبل الإرسال' })
           return finish()
@@ -3805,6 +3932,11 @@ export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider
         const raw = String(e?.message || e)
         const error = redactSecrets(raw.split(key).join('[redacted]')).slice(0, 240)
         console.warn('[ai-health] check failed', { provider, model, status, error: error.slice(0, 120) })
+        if (status === 429 && accountRateLimitStopMessage({provider,model,message:error,status})) {
+          const minutes = rateLimitCooldownMinutes(e,error,model)
+          markCooldown(provider,key,error,minutes,status)
+          await markPersistentCooldown(provider,activeKeys.indexOf(key)+1,undefined,error,status,minutes,key)
+        }
         const result = { provider, model, ok: false, latencyMs: Date.now() - started, status, error, freeEvidence, catalogCheckedAt }
         results.push(result)
         try {
@@ -4485,6 +4617,7 @@ async function callChatCompletions(provider: string, baseUrl: string, key: strin
   }, providerRequestTimeoutMs(provider, providerOpts), providerOpts.deadlineMs)
   const data = await parseResponse(response)
   if (!response.ok) throwHttp(provider, response.status, data, response)
+  await observeReportedPaid(provider, baseUrl, key, model, data, response)
   const choice = data?.choices?.[0] || {}
   const message = choice.message || {}
   const text = __testChatCompletionVisibleTextForTests(message)
@@ -4505,7 +4638,8 @@ async function callChatCompletions(provider: string, baseUrl: string, key: strin
   return text
 }
 
-async function callProvider(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts): Promise<string> {
+async function callProvider(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paidReserved = false): Promise<string> {
+  if (!paidReserved && await reportedPaidForKey(s, provider, key, model, opts.preserveDbSettingsConnectionError)) throw new ReportedPaidModelSkipped()
   // The reservation may have waited on a database lock. Check again
   // before entering any adapter, including SDK paths without fetch.
   if (opts.deadlineMs) remainingTimeoutMs(opts.deadlineMs, 1)
@@ -5016,7 +5150,7 @@ async function callWithBudget(provider: ConcreteProvider, s: Settings, key: stri
   const amount = estimatedPaidCostUsd(opts)
   if (s.paidUsageMode === 'off' || !Number.isFinite(amount) || !(await adjustPaidSpend(s, date, amount, opts.preserveDbSettingsConnectionError === true))) return null
   try {
-    return await callProvider(provider, s, key, model, opts)
+    return await callProvider(provider, s, key, model, opts, true)
   } catch (error) {
     // Explicit rejections did not generate output. Keep the reservation on
     // ambiguous timeouts or lost responses, and on later validation errors.
@@ -5188,34 +5322,26 @@ function pricingObservationScope(s: Settings, provider: ConcreteProvider): strin
   return keys.length ? createHash('sha256').update(JSON.stringify([provider, baseFor(s, provider), keys])).digest('hex') : undefined
 }
 
-function autoCostTierAtDispatch(s: Settings, provider: ConcreteProvider, model: string, ranked?: Pick<AutoCandidate, 'costTier' | 'costEvidence' | 'costObservedAt' | 'costScope'>) {
-  if (ranked?.costScope && (!ranked.costObservedAt || ranked.costObservedAt > Date.now() || Date.now() - ranked.costObservedAt >= 24 * 60 * 60_000 || ranked.costScope !== pricingObservationScope(s, provider))) return 'unknown'
-  const entry = freeModelDiscoveryEntry(provider, s)
-  const catalog = ranked?.costObservedAt && entry && entry.at < ranked.costObservedAt ? null : modelCapabilitiesFor(provider, s, model)
+function autoCostTierAtDispatch(s: Settings, provider: ConcreteProvider, model: string, ranked?: Pick<AutoCandidate, 'costTier' | 'costEvidence' | 'costObservedAt' | 'costScope'>): 'free' | 'paid' | 'unknown' {
+  if (reportedPaidForCurrentKeys(s, provider, model) || s.catalogPaid.has(provider + ':' + model.toLowerCase()) ||
+      freeModelDiscoveryEntry(provider, s)?.paidModels?.some(id => id.toLowerCase() === model.toLowerCase()) ||
+      Object.values(s.autoRankings).some(rows => rows.some(row => row.provider === provider && row.model.toLowerCase() === model.toLowerCase() && row.costTier === 'paid'))) return 'paid'
+  const currentCatalog = modelCapabilitiesFor(provider, s, model)
   const tier = (row?: Pick<AutoCandidate, 'costTier' | 'costEvidence'>) =>
     autoCostTier({ provider, model, costTier: row?.costTier, costEvidence: row?.costEvidence },
       s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier)
-  const observed = [ranked ? tier(ranked) : undefined, catalog ? tier(catalog) : undefined].filter(v => v !== undefined)
-  if (observed.includes('unknown')) return 'unknown'
-  if (observed.includes('paid')) return 'paid'
-  return observed.includes('free') ? 'free' : tier()
+  // A known paid model stays paid irrespective of a stale/missing scope.
+  // APInex's documented subscription-only names remain outside the free pool.
+  if (tier() === 'paid' || ranked?.costTier === 'paid' || currentCatalog?.costTier === 'paid' ||
+      ((provider === 'APINEX' || isCustomTextAiProviderId(provider)) && baseFor(s, provider) === APINEX_DEFAULT_BASE_URL && APINEX_SUBSCRIPTION_ONLY_MODELS.has(model.toLowerCase()))) return 'paid'
+  const invalidScope = ranked?.costScope && (!ranked.costObservedAt || ranked.costObservedAt > Date.now() || Date.now() - ranked.costObservedAt >= 24 * 60 * 60_000 || ranked.costScope !== pricingObservationScope(s, provider))
+  const entry = freeModelDiscoveryEntry(provider, s)
+  const catalog = !invalidScope && ranked?.costObservedAt && entry && entry.at < ranked.costObservedAt ? null : currentCatalog
+  return (!invalidScope && ranked && tier(ranked) === 'free') || (catalog && tier(catalog) === 'free') || tier() === 'free' ? 'free' : 'unknown'
 }
 
 function autoProbeCostTier(s: Settings, provider: ConcreteProvider, model: string) {
-  // A known free catalog can qualify a new model before its ranking exists;
-  // a contradictory newer inventory observation cannot be ignored.
-  const ranked = s.autoRankings.CHAT.find(c => c.provider === provider && c.model === model)
-  const catalog = modelCapabilitiesFor(provider, s, model)
-  // Discovery just priced a formerly UNKNOWN model: allow this one free
-  // synthetic test before the new ranking is persisted. Never overrule a
-  // known paid classification, or treat missing pricing as free. A scoped
-  // observation is not legacy unknown: persist the next canonical refresh
-  // before allowing it to override that newer durable price.
-  if (catalog && ranked && !ranked.costObservedAt &&
-      autoCostTier(ranked, s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier) === 'unknown' &&
-      autoCostTier({ provider, model, costTier: catalog.costTier, costEvidence: catalog.costEvidence },
-        s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier) === 'free') return 'free'
-  return autoCostTierAtDispatch(s, provider, model, ranked)
+  return autoCostTierAtDispatch(s, provider, model, s.autoRankings.CHAT.find(c => c.provider === provider && c.model === model))
 }
 
 export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
@@ -5238,7 +5364,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   const stale = computedAt && !effectiveOpts.deadlineMs &&
     isAutoRankingStale({ computedAt }, baseSettings.autoConfig.refreshIntervalMinutes)
   if (baseSettings.autoMode && !effectiveOpts.skipAutoSelection &&
-    (stale || !(baseSettings.autoRankings[taskPurpose] || []).some((item) => !item.excludedReason))) {
+    (stale || !(baseSettings.autoRankings[taskPurpose] || []).some((item) => !clearObsoleteCostReason(item.excludedReason)))) {
     try {
       const autoRefresh = await import('./ai-auto-refresh')
       const providers = [...new Set([
@@ -5269,6 +5395,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       bootstrapOutcome = null
     }
   }
+  if (taskSettings.autoMode) await loadCatalogPaid(taskSettings, [...(taskSettings.autoRankings[taskPurpose] || []).map(c => c.provider), ...((effectiveOpts.restrictToModels || []).map(c => c.provider))], preserveDbError)
   const resolvedPolicy = resolveRouterPolicy(effectiveOpts.purpose, taskSettings, effectiveOpts.routerPolicy)
   const s: Settings = resolvedPolicy === taskSettings.policy ? taskSettings : { ...taskSettings, policy: resolvedPolicy }
   const taskLevel = effectiveOpts.taskLevel || 'GENERAL'
@@ -5303,7 +5430,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         if (!s.autoMode || effectiveOpts.skipAutoSelection) return candidate
         const provider = candidate.provider as ConcreteProvider
         const costTier = autoCostTierAtDispatch(s, provider, candidate.model, candidate)
-        return { ...candidate, costTier, excludedReason: candidate.excludedReason ||
+        return { ...candidate, costTier, excludedReason: clearObsoleteCostReason(candidate.excludedReason) ||
           (costTier === 'paid' && s.paidUsageMode === 'off' ? 'PAID_BLOCKED' : undefined) }
       })
       .filter(candidate => !effectiveOpts.geminiResponseJsonSchema ||
@@ -5358,14 +5485,14 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       rethrowDbConnectionIfPreserved(error, preserveDbError)
       // The scoped operational verdicts were read above. Missing optional
       // ordering hints cannot block a known-free route. Paid stays fail-closed.
-      candidates = candidates.filter(c => c.costTier === 'free' || (c.readiness && c.readiness.state !== 'READY'))
+      candidates = candidates.filter(c => isTrialCostTier(c.costTier) || (c.readiness && c.readiness.state !== 'READY'))
     }
     candidates = candidates.filter(candidate => {
       const record = candidate.readiness
       // Missing or expired purpose evidence is not an operational failure.
       // Free candidates may attempt the real request; its validator still runs.
-      if (!record) return candidate.costTier === 'free' && !!providerScope(candidate.provider)
-      if (record.state === 'READY') return candidate.costTier === 'free' || candidate.availability !== 'failed'
+      if (!record) return isTrialCostTier(candidate.costTier) && !!providerScope(candidate.provider)
+      if (record.state === 'READY') return isTrialCostTier(candidate.costTier) || candidate.availability !== 'failed'
       // A stale catalog entry without credentials has no usable retry time.
       const provider = candidate.provider as ConcreteProvider
       if (providerKeys(s, provider).length && (!visionCall ||
@@ -5394,7 +5521,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     : effectiveOpts.restrictToModels
   const probePinnedModels = effectiveOpts.skipAutoSelection ? (effectiveOpts.restrictToModels || []) : []
   if (effectiveOpts.skipAutoSelection && (probePinnedModels.length !== 1 ||
-      autoProbeCostTier(s, probePinnedModels[0].provider, probePinnedModels[0].model) !== 'free')) {
+      !isTrialCostTier(autoProbeCostTier(s, probePinnedModels[0].provider, probePinnedModels[0].model)))) {
     throw Object.assign(new Error('AI_PROBE_NOT_FREE'), { code: 'AI_PROBE_NOT_FREE' })
   }
   const probePinnedProviders = probePinnedModels.length
@@ -5650,6 +5777,15 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           noteSkip(provider, model, 'COOLDOWN_MODEL')
           continue
         }
+        let knownReportedPaid: boolean
+        try { knownReportedPaid = await reportedPaidForKey(s, provider, currentKey, model, preserveDbError) }
+        catch (error) { rethrowDbConnectionIfPreserved(error, preserveDbError); noteSkip(provider, model, 'REPORTED_PAID_REGISTRY_UNAVAILABLE'); continue }
+        const paidForKey = paidCall || (knownReportedPaid && !autoResolution.autoOverride && !effectiveOpts.skipAutoSelection && s.paidUsageMode !== 'off')
+        if (knownReportedPaid && !paidForKey) {
+          noteNoCandidate(provider, model, 'PAID_BLOCKED')
+          noteSkip(provider, model, 'PAID_BLOCKED')
+          continue
+        }
         const retryAt = await keyRateRetryAt(provider, currentKey, preserveDbError)
         if (retryAt != null) {
           notePreflightWait(retryAt, 429)
@@ -5676,7 +5812,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         }
         const started = Date.now()
         try {
-          const providerResult = await callProviderWithJsonRepair(provider, s, currentKey, model, effectiveOpts, paidCall)
+          const providerResult = await callProviderWithJsonRepair(provider, s, currentKey, model, effectiveOpts, paidForKey)
           if (!providerResult) {
             paidAvailable = false
             noteNoCandidate(provider, model, 'NO_BALANCE')
@@ -5719,6 +5855,14 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           logRouterSummary(attempts, true)
           return text
         } catch (e: any) {
+          if (e instanceof ReportedPaidRegistryUnavailable) {
+            noteSkip(provider,model,'REPORTED_PAID_REGISTRY_UNAVAILABLE'); continue
+          }
+          if (e instanceof ReportedPaidModelSkipped) {
+            noteNoCandidate(provider, model, 'PAID_BLOCKED')
+            noteSkip(provider, model, 'PAID_BLOCKED')
+            continue
+          }
           if (e instanceof UnsentDeadline) throw deadlineExceeded()
           if (e instanceof PaidReservationInterrupted) throw e.dbError
           const at = new Date().toISOString()
@@ -6011,6 +6155,13 @@ export async function textAiTestConnection(): Promise<{ ok: boolean; provider?: 
           recordAttempt({ provider, model, keyIndex, ok: true, ms, at })
           return { ok: true, provider, model, reply, ...(nvidiaDiscovery ? { nvidiaDiscovery } : {}) }
         } catch (e: any) {
+          if (e instanceof ReportedPaidRegistryUnavailable) {
+            errors.push(`${provider}/${model}: REPORTED_PAID_REGISTRY_UNAVAILABLE`); continue
+          }
+          if (e instanceof ReportedPaidModelSkipped) {
+            errors.push(`${provider}/${model}: PAID_BLOCKED`)
+            continue
+          }
           const at = new Date().toISOString()
           const ms = Date.now() - started
           const msg = __testRedactCustomTextAiErrorForTests(provider, key, String(e?.message || e)).slice(0, 260)
@@ -6063,6 +6214,7 @@ export async function textAiAutoMonitoringPolicy(candidates: AutoCandidate[]) {
   const s = await settings()
   const store = settingStore()
   const providers = [...new Set(candidates.map(c => c.provider))] as ConcreteProvider[]
+  await loadCatalogPaid(s, providers)
   const modelKeys = [...new Set(candidates.map(c => modelHealthKey(c.provider, c.model)))]
   const limitKeys = providers.map(provider => `AI_KEY_LIMIT:${provider}`)
   const [healthRows, limitRows, persistedCooldowns, dead, noBalance, budgetAvailable] = await Promise.all([

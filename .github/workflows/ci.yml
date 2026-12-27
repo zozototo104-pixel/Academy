@@ -85,6 +85,10 @@ jobs:
         run: bunx playwright install --with-deps chromium
       - name: Verify actual supervision UI keeps confidential drafts out of student requests
         run: bunx playwright test --config=playwright.supervision.config.ts
+      - name: Verify the mounted AI ranking sweep (synthetic admin and models)
+        env:
+          SWEEP_BROWSER: chromium
+        run: bun tests/browser/ai-ranking-sweep-harness-runner.ts
       - name: Enforce ESLint baseline
         run: bun run lint
       - run: bun run test:outline-units

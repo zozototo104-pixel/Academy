@@ -976,7 +976,7 @@ describe('AUTO execution eligibility', () => {
     values.set(readyKey, JSON.stringify({ ...verdict('READY', 'probe', at, undefined, readinessKeyScope(['gsk-test-key'])), checks: { CHAT: at } }))
   }
 
-  for (const mode of ['off', 'last_resort', 'critical_first']) test('unknown cost stays out despite success, pin and readiness in ' + mode, async () => {
+  for (const mode of ['off', 'last_resort', 'critical_first']) test('unknown cost can answer but is not relabelled free or prepaid in ' + mode, async () => {
     const calls = setup('unknown')
     ready()
     const last = JSON.stringify({ ...identity, at: new Date().toISOString(), tier: 'free' })
@@ -985,9 +985,9 @@ describe('AUTO execution eligibility', () => {
     values.set('AI_PAID_USAGE_MODE', mode)
     values.set('AI_PAID_DAILY_LIMIT_USD', '5')
     values.set('AI_PAID_MONTHLY_LIMIT_USD', '10')
-    await expect(call()).rejects.toThrow()
-    expect(calls).toHaveLength(0)
-    expect(values.get('AI_AUTO_LAST_SUCCESS:CHAT')).toBe(last)
+    await call()
+    expect(calls.map(c=>c.model)).toEqual([model])
+    expect(JSON.parse(values.get('AI_AUTO_LAST_SUCCESS:CHAT')!)).toMatchObject({model,tier:'unknown'})
     expect([...values.keys()].some(k => k.startsWith('AI_PAID_SPEND:'))).toBe(false)
   })
 
@@ -1000,13 +1000,14 @@ describe('AUTO execution eligibility', () => {
     expect(tier({ free: true, pricing: { prompt: '0', completion: 1 } })).toBe('paid')
   })
 
-  test('an old suffix-only price cannot qualify a stored model', async () => {
+  test('a suffix alone does not classify a stored model free, but allows an unknown trial', async () => {
     const calls = setup()
     const old = model + ':free'
     values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider, model: old, costTier: 'free' }]))
     values.set(readyKey + ':free', readyFixture('gsk-test-key'))
-    await expect(call()).rejects.toThrow()
-    expect(calls).toHaveLength(0)
+    await call()
+    expect(calls.map(c=>c.model)).toEqual([old])
+    expect(JSON.parse(values.get('AI_AUTO_LAST_SUCCESS:CHAT')!)).toMatchObject({tier:'unknown'})
   })
 
   for (const state of ['absent', 'expired', 'wrong-keys', 'unscoped', 'failed-probe']) test('free can attempt a real task without current purpose confirmation: ' + state, async () => {
@@ -1022,14 +1023,23 @@ describe('AUTO execution eligibility', () => {
     expect(calls.map(c => c.model)).toEqual([model])
   })
 
-  test('a cold CHAT ranking never sends the question as a probe or falls through to manual', async () => {
+  test('a cold unknown CHAT ranking sends exactly one real question, not a synthetic probe or manual fallback', async () => {
     const calls = setup()
     values.set('AI_AUTO_RANKING:CHAT', JSON.stringify(Array.from({ length: 112 }, (_, n) => ({
       provider, model: 'discovered-' + n, costTier: 'unknown',
     }))))
-    await expect(call()).rejects.toThrow()
+    await call()
+    expect(calls.map(c=>c.model)).toEqual(['discovered-0'])
+    expect((globalThis.fetch as any).mock.calls).toHaveLength(1)
+    expect(values.has('AI_AUTO_TASK_PREFLIGHT:CHAT')).toBe(false)
+  })
+
+  test('a paid model in another purpose remains paid when the current task rank is unknown', async () => {
+    const calls = setup('paid')
+    values.set('AI_PAID_USAGE_MODE','off')
+    values.set('AI_AUTO_RANKING:ANALYSIS',JSON.stringify([{...identity,costTier:'unknown',excludedReason:'COST_UNKNOWN'}]))
+    await expect(textAi.textAiCompleteJson({...request,purpose:'ANALYSIS',deadlineMs:Date.now()+10000})).rejects.toThrow()
     expect(calls).toHaveLength(0)
-    expect(globalThis.fetch).not.toHaveBeenCalled()
   })
 
   test('a mixed 123-model inventory tries only the free model with no synthetic preflight', async () => {

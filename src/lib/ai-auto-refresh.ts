@@ -23,6 +23,8 @@ import {
   AUTO_PURPOSES,
   autoCostTier,
   autoTierOrder,
+  clearObsoleteCostReason,
+  isTrialCostTier,
   capabilityHardFilterReason,
   recentAutoStats,
   autoRankingKey,
@@ -294,7 +296,7 @@ export interface TaskPreflightInput {
 // Vercel workers. Transient failures retry after a 10-minute lease; normal
 // requests incur zero calls. Sorting never admits excluded candidates.
 export async function preflightAutoCandidatesForTask(input: TaskPreflightInput): Promise<AutoCandidate[]> {
-  let candidates = input.candidates.filter(item => item.costTier === 'free' && !item.excludedReason)
+  let candidates = input.candidates.filter(item => isTrialCostTier(item.costTier) && !clearObsoleteCostReason(item.excludedReason)).map(item => ({ ...item, excludedReason: clearObsoleteCostReason(item.excludedReason) }))
   if (!AUTO_PURPOSES.includes(input.purpose as typeof AUTO_PURPOSES[number]) || !candidates.length) return candidates
   const nowMs = input.nowMs ?? Date.now()
   const key = taskPreflightKey(input.purpose)
@@ -609,7 +611,7 @@ async function clearRecoveredPending(store: AutoRefreshStore, purposes: TextAiPu
     const keys = purposes.map(autoRankingKey)
     const rows = await store.read(keys)
     const pools = purposes.map(purpose => ({
-      purpose, candidates: parseAutoRanking(rows[autoRankingKey(purpose)]).filter(c => !c.excludedReason),
+      purpose, candidates: parseAutoRanking(rows[autoRankingKey(purpose)]).filter(c => !clearObsoleteCostReason(c.excludedReason)),
     }))
     const inventory = pools.flatMap(pool => pool.candidates)
     if (!inventory.length) return
@@ -618,7 +620,7 @@ async function clearRecoveredPending(store: AutoRefreshStore, purposes: TextAiPu
     const clock = () => store.decisionNow?.() ?? Date.now()
     const admittedScope = (current: typeof policy, c: AutoCandidate, purpose: TextAiPurpose) => {
       const { costTier, keyScope, excludedReason } = current.inspect(c, purpose)
-      if (excludedReason || costTier === 'unknown' || !autoTierOrder(current.paidMode, false).includes(costTier) ||
+      if (excludedReason || !autoTierOrder(current.paidMode, false).includes(costTier) ||
           (costTier === 'paid' && !current.budgetAvailable)) return
       return keyScope
     }
@@ -907,7 +909,7 @@ export async function runAutoRefresh(input: RunAutoRefreshInput): Promise<RunAut
     const policy = await refreshCostPolicy(await store.read(AUTO_COST_KEYS), provider)
     // Discovery is inventory. A configured spending ceiling never prices a model.
     const keyScope = await import('./text-ai').then((m) => m.textAiProviderKeyScope?.(provider)).catch(() => undefined)
-    const probePool = keyScope ? result.models.filter(model => policy(model, catalogCapabilities[model]) === 'free') : []
+    const probePool = keyScope ? result.models.filter(model => isTrialCostTier(policy(model, catalogCapabilities[model]))) : []
     const records = await loadVerdicts(store, probePool.map(model => ({ provider, model, keyScope })), nowMs)
     const cursorKey = `${AI_AUTO_PROBE_CURSOR_KEY_PREFIX}${provider}`
     const purposeCursorKey = `${AI_AUTO_PROBE_PURPOSE_CURSOR_PREFIX}${provider}`

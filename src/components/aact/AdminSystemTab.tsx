@@ -413,7 +413,7 @@ export function AdminSystemTab() {
   }
   const [textModelCatalog, setTextModelCatalog] = useState<Record<string, { models: string[]; message: string; discoveredCount: number; staticCount: number }>>({})
   const [textModelHealth, setTextModelHealth] = useState<TextAiModelHealth | null>(null)
-  type HealthCheckResultRow = { provider: string; model: string; ok: boolean; latencyMs?: number; error?: string; skipped?: 'COST_NOT_PROVEN' | 'NO_KEY' | 'ACTIVE_BLOCK' | 'KEY_CHANGED' | 'READINESS_UNAVAILABLE' | 'DEADLINE'; chatChallengePassed?: boolean }
+  type HealthCheckResultRow = { provider: string; model: string; ok: boolean; latencyMs?: number; error?: string; skipped?: 'COST_NOT_PROVEN' | 'PAID_BLOCKED' | 'UNSUPPORTED_TEXT_MODEL' | 'NO_KEY' | 'ACTIVE_BLOCK' | 'KEY_CHANGED' | 'READINESS_UNAVAILABLE' | 'DEADLINE'; chatChallengePassed?: boolean }
   const [lastHealthCheck, setLastHealthCheck] = useState<{ label: string; at: string; results: HealthCheckResultRow[] } | null>(null)
   const [healthSelectedModel, setHealthSelectedModel] = useState('')
   const [textModelHealthLoading, setTextModelHealthLoading] = useState(false)
@@ -584,7 +584,7 @@ export function AdminSystemTab() {
     setTextModelHealthLoading(true)
     try {
       const result = await api<{ ok: boolean; checked: number; results: Array<HealthCheckResultRow> }>('/api/admin/system', { method: 'POST', body: JSON.stringify({ action: 'text-ai-check-all' }) })
-      toast({ title: 'انتهى فحص صحة المزودين', description: `فُحص ${result.checked || 0} نموذج؛ النماذج بلا دليل مجانية لم تُستدعَ.` })
+      toast({ title: 'انتهى فحص صحة المزودين', description: `فُحص ${result.checked || 0} نموذج؛ النماذج المدفوعة أو غير المتاحة لا تُستدعى.` })
       setLastHealthCheck({ label: 'فحص الكل', at: new Date().toISOString(), results: result.results || [] })
       loadTextModelHealth()
     } catch (e: any) {
@@ -1723,7 +1723,7 @@ export function AdminSystemTab() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <p className="text-xs font-black text-indigo-900">صحة نماذج النصوص — {catalogProviderForModels}</p>
-                  <p className="text-[10px] text-slate-500">هذا جرد وفحص استجابة لمفتاح واحد، وليس تأهيلًا لكل مهمة. يُتخطى الفحص التوليدي إذا لم يثبت كتالوج المزود مجانية النموذج لهذا المفتاح.</p>
+                  <p className="text-[10px] text-slate-500">هذا فحص استجابة لمفتاح واحد، وليس تأهيلًا لكل مهمة. في الوضع التلقائي يمكن فحص مجهول التكلفة؛ المدفوع المعروف يُستبعد.</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Button type="button" size="sm" variant="outline" disabled={textModelHealthLoading} onClick={refreshTextModelHealthNow} className="border-indigo-200 text-[10px] font-black text-indigo-700">

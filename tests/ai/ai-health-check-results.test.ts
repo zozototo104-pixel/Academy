@@ -18,7 +18,7 @@ const count = (src: string, needle: string) => src.split(needle).length - 1
 describe('ai health-check results display', () => {
   test('tab keeps the last check results with label, time and rows', () => {
     const tab = read('src/components/aact/AdminSystemTab.tsx')
-    expect(tab).toContain("skipped?: 'COST_NOT_PROVEN' | 'NO_KEY' | 'ACTIVE_BLOCK' | 'KEY_CHANGED' | 'READINESS_UNAVAILABLE'")
+    expect(tab).toContain("skipped?: 'COST_NOT_PROVEN' | 'PAID_BLOCKED' | 'UNSUPPORTED_TEXT_MODEL' | 'NO_KEY' | 'ACTIVE_BLOCK' | 'KEY_CHANGED' | 'READINESS_UNAVAILABLE'")
     expect(tab).toContain('chatChallengePassed?: boolean')
     expect(tab).toContain("const [lastHealthCheck, setLastHealthCheck] = useState<{ label: string; at: string; results: HealthCheckResultRow[] } | null>(null)")
   })
@@ -76,7 +76,8 @@ describe('ai health-check results display', () => {
   test('server returns per-model results for all three check actions', () => {
     const lib = read('src/lib/text-ai.ts')
     expect(lib).toContain('results: HealthCheckResult[]')
-    expect(lib).toContain("skipped: 'COST_NOT_PROVEN'")
+    expect(lib).toContain("skipped: active.autoMode ? 'PAID_BLOCKED' : 'COST_NOT_PROVEN'")
+    expect(lib).toContain("skipped:'UNSUPPORTED_TEXT_MODEL'")
     const route = read('src/app/api/admin/system/route.ts')
     expect(route).toContain("return NextResponse.json({ ok: true, ...(await textAiCheckAllModelHealth({ maxMs: 40_000 })) })")
     expect(route).toContain("return NextResponse.json({ ok: true, ...(await textAiCheckAllModelHealth({ maxMs: 35_000, provider, model })) })")
