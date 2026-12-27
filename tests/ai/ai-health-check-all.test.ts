@@ -1,4 +1,5 @@
 /// <reference types="bun-types" />
+import { solveRequest } from './probe-answer-fixture'
 import { afterAll, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -300,9 +301,9 @@ describe('text-ai-check-all cost guard', () => {
       if (String(url).endsWith('/models')) return freeCatalog()
       if (String(url).endsWith('/chat/completions')) {
         generations++
-        expect(String(init?.body)).toContain('6 multiplied by 7')
+        expect(String(init?.body)).toContain('Reply ONLY as JSON')
         expect(String(init?.body)).not.toContain('اكتب: ok')
-        return response('{"probe":true,"value":42}')
+        return response(solveRequest(init))
       }
       throw new Error('unexpected fetch')
     }) as any
@@ -338,9 +339,9 @@ describe('text-ai-check-all cost guard', () => {
   test('active quota and payment block do not run a health challenge or mutate readiness', async () => {
     const keyScope = setupAutoHealth()
     let generations = 0
-    globalThis.fetch = mock(async (url: string | URL | Request) => {
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
       if (String(url).endsWith('/models')) return freeCatalog()
-      if (String(url).endsWith('/chat/completions')) { generations++; return response('{"probe":true,"value":42}') }
+      if (String(url).endsWith('/chat/completions')) { generations++; return response(solveRequest(init)) }
       throw new Error('unexpected fetch')
     }) as any
     for (const state of ['PAYMENT_REQUIRED', 'QUOTA'] as const) {
@@ -358,13 +359,13 @@ describe('text-ai-check-all cost guard', () => {
     const keyScope = setupAutoHealth()
     let blocked = ''
     let generations = 0
-    globalThis.fetch = mock(async (url: string | URL | Request) => {
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
       if (String(url).endsWith('/models')) return freeCatalog()
       if (String(url).endsWith('/chat/completions')) {
         generations++
         blocked = JSON.stringify(verdict('PAYMENT_REQUIRED', 'task', Date.now(), undefined, keyScope))
         values.set(readinessKey, blocked)
-        return response('{"probe":true,"value":42}')
+        return response(solveRequest(init))
       }
       throw new Error('unexpected fetch')
     }) as any
@@ -389,7 +390,7 @@ describe('text-ai-check-all cost guard', () => {
       if (String(url).endsWith('/models')) return freeCatalog()
       if (!String(url).endsWith('/chat/completions')) throw new Error('unexpected fetch')
       const auth = new Headers(init?.headers).get('authorization') || ''
-      if (String(init?.body).includes('6 multiplied by 7')) {
+      if (String(init?.body).includes('Reply ONLY as JSON')) {
         healthCalls++; failedKey = auth
         return Response.json({ error: { message: 'unauthorized' } }, { status: 401 })
       }
@@ -421,9 +422,9 @@ describe('text-ai-check-all cost guard', () => {
         return freeCatalog()
       }
       if (!String(url).endsWith('/chat/completions')) throw new Error('unexpected fetch')
-      if (String(init?.body).includes('6 multiplied by 7')) {
+      if (String(init?.body).includes('Reply ONLY as JSON')) {
         healthCalls++
-        return response('{"probe":true,"value":42}')
+        return response(solveRequest(init))
       }
       taskCalls++
       return response('{"ok":true}')
@@ -482,9 +483,9 @@ describe('text-ai-check-all cost guard', () => {
     values.set('AI_PAID_USAGE_MODE', 'off')
     values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider: 'GROQ', model: healthModel, costTier: 'paid', excludedReason: 'PAID_BLOCKED' }]))
     let catalogs = 0, generations = 0
-    globalThis.fetch = mock(async (url: string | URL | Request) => {
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
       if (String(url).endsWith('/models')) { catalogs++; return freeCatalog() }
-      if (String(url).endsWith('/chat/completions')) { generations++; return response('{"probe":true,"value":42}') }
+      if (String(url).endsWith('/chat/completions')) { generations++; return response(solveRequest(init)) }
       throw new Error('unexpected fetch')
     }) as any
     const outcome = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })
@@ -515,9 +516,9 @@ describe('text-ai-check-all cost guard', () => {
     textAi.__setTextAiSettingStoreForTests(concurrentStore)
     let generations = 0
     let catalogs = 0
-    globalThis.fetch = mock(async (url: string | URL | Request) => {
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
       if (String(url).endsWith('/models')) { catalogs++; return freeCatalog() }
-      if (String(url).endsWith('/chat/completions')) { generations++; return response('{"probe":true,"value":42}') }
+      if (String(url).endsWith('/chat/completions')) { generations++; return response(solveRequest(init)) }
       throw new Error('unexpected fetch')
     }) as any
     const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })
@@ -549,12 +550,12 @@ describe('text-ai-check-all cost guard', () => {
     const wait = new Promise<void>(resolve => { release = resolve })
     const start = new Promise<void>(resolve => { entered = resolve })
     let catalogCalls = 0, generations = 0
-    globalThis.fetch = mock(async (url: string | URL | Request) => {
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
       if (String(url).endsWith('/models')) {
         if (++catalogCalls === 1) { entered(); await wait; return freeCatalog() }
         return Response.json({ data: [{ id: healthModel }] })
       }
-      if (String(url).endsWith('/chat/completions')) { generations++; return response('{"probe":true,"value":42}') }
+      if (String(url).endsWith('/chat/completions')) { generations++; return response(solveRequest(init)) }
       throw new Error('unexpected fetch')
     }) as any
     const older = textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })

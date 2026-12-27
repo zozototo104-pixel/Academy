@@ -220,20 +220,10 @@ async function callPinnedProbe(input: ProbeCallInput & { provider: string; model
 export const callPinnedAutoProbeModel: ProbeCallFn = (input) => callPinnedProbe(input, 5_000, 128)
 export const callFastAutoProbeModel: ProbeCallFn = (input) => callPinnedProbe(input, 2_000, 128)
 
-export function taskProbe(purpose: string): ProbeCallInput {
+export function taskProbe(purpose: string, seed?: number): ProbeCallInput {
   if (purpose === 'VISION') return buildOcrProbe(Math.random().toString(36).slice(2, 10).toUpperCase())
-  // A short acceptance smoke test, not a full 64k-token stress test.
-  if (purpose === 'LONG_CONTEXT') return buildLongContextProbe(8_000)
-  const instruction = purpose === 'ANALYSIS'
-    ? 'An accounting ledger has revenue of 75 and expenses of 33. Calculate net profit.'
-    : purpose === 'GRADING'
-      ? 'A learner wrote 6 times 7 equals 40. Determine the correct numeric answer.'
-      : purpose === 'REVIEW'
-        ? 'Audit and correct this erroneous statement: 21 plus 21 equals 41.'
-        : purpose === 'GENERATION'
-          ? 'Generate the numeric answer to 7 multiplied by 6.'
-          : 'What is the numeric answer to 6 multiplied by 7?'
-  return { ...buildJsonProbe(), prompt: `${instruction} Reply ONLY as JSON with keys "probe":true and "value":the computed integer. Do not quote the answer from the question.` }
+  // Short retrieval smoke test, not a full 64k-token stress test.
+  return purpose === 'LONG_CONTEXT' ? buildLongContextProbe(8_000, seed) : buildJsonProbe(purpose, seed)
 }
 
 export function parseTaskPreflight(raw: string): PreflightSnapshot | null {

@@ -1,4 +1,5 @@
 /// <reference types="bun-types" />
+import { solveProbe, solveRequest } from './probe-answer-fixture'
 import { readyFixture } from './auto-ready-fixture'
 import { afterAll, afterEach, beforeEach, describe, expect, mock, setSystemTime, test } from 'bun:test'
 
@@ -264,9 +265,9 @@ describe('round-robin background refresh (one provider per run)', () => {
     backing.set(manualKey, 'GEMINI,GROQ')
     backing.set('AI_MODEL_STATS:CHAT:GEMINI:gemini-good', JSON.stringify({ success: 30, fail: {}, avgMs: 150 }))
     const probeCalls: Array<{ provider: string; model: string; kind: string }> = []
-    const callModel = async (input: { provider: string; model: string; kind: string; planted?: string }) => {
+    const callModel = async (input: { prompt: string; provider: string; model: string; kind: string; planted?: string }) => {
       probeCalls.push({ provider: input.provider, model: input.model, kind: input.kind })
-      return { ok: true, text: input.kind === 'json' ? '{"probe":true,"value":42}' : String(input.planted || '') }
+      return { ok: true, text: input.kind === 'json' ? solveProbe(input.prompt) : String(input.planted || '') }
     }
     const models = ['gemini-good', 'gemini-new', 'gemini-extra']
     const common = {
@@ -515,7 +516,7 @@ describe('first-task auto bootstrap (no synthetic model spend)', () => {
         const isProbe = String(init?.body || '').includes('Reply ONLY as JSON')
         if (isProbe) probeModelCalls++
         else realModelCalls++
-        return jsonResponse({ choices: [{ message: { content: isProbe ? '{"probe":true,"value":42}' : 'ready' } }] })
+        return jsonResponse({ choices: [{ message: { content: isProbe ? solveRequest(init) : 'ready' } }] })
       }
       throw new Error(`unexpected fetch: ${urlText}`)
     }) as any
@@ -545,10 +546,10 @@ describe('quota-bounded real preflight on the first task', () => {
     const args = {
       store: makeStore(backing), purpose: 'ANALYSIS', candidates, nowMs: 1_000_000,
       claim: async () => true,
-      callModel: async (input: { provider: string; model: string; kind: string }) => {
+      callModel: async (input: { prompt: string; provider: string; model: string; kind: string }) => {
         calls.push(`${input.provider}:${input.model}:${input.kind}`)
         return input.model === 'fast'
-          ? { ok: true, text: '{"probe":true,"value":42}' }
+          ? { ok: true, text: solveProbe(input.prompt) }
           : { ok: false, text: '', error: '429 quota reached' }
       },
     }
@@ -584,10 +585,10 @@ describe('quota-bounded real preflight on the first task', () => {
       store: makeStore(backing), purpose: 'REVIEW',
       candidates: [candidate('ZAI', 'bad-1'), candidate('GROQ', 'bad-2'), candidate('GEMINI', 'good-3')],
       claim: async () => true,
-      callModel: async (input: { model: string }) => {
+      callModel: async (input: { prompt: string; model: string }) => {
         tried.push(input.model)
         return input.model === 'good-3'
-          ? { ok: true, text: '{"probe":true,"value":42}' }
+          ? { ok: true, text: solveProbe(input.prompt) }
           : { ok: false, text: '', error: 'unavailable' }
       },
     }
@@ -622,7 +623,7 @@ describe('quota-bounded real preflight on the first task', () => {
       store: makeStore(backing), purpose: 'GENERATION',
       candidates: [candidate('GROQ', 'proven')],
       nowMs: 1_000_000, claim: async () => true,
-      callModel: async () => ({ ok: true, text: '{"probe":true,"value":42}' }),
+      callModel: async ({ prompt }) => ({ ok: true, text: solveProbe(prompt) }),
     }
     await autoRefresh.preflightAutoCandidatesForTask(args)
     let calls = 0
@@ -653,7 +654,7 @@ test('background rotation excludes priced models and retains the catalog beyond 
     store: makeStore(backing), providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 1,
     discover: async () => ({ provider: 'ZAI', models, discoveryOk: true }),
     capabilitiesForProvider: async () => ({ paid: { costTier: 'paid' as const }, first: { costTier: 'free' as const, costEvidence: 'zero_price' as const } }),
-    callModel: async () => ({ ok: true, text: '{"probe":true,"value":42}' }),
+    callModel: async ({ prompt }) => ({ ok: true, text: solveProbe(prompt) }),
     probeKinds: ['json'], rankAfterRefresh: true,
   })
   expect(result.probedModels).toEqual(['first'])
@@ -707,9 +708,9 @@ test('readiness rotates across free models, respects TTL and skips paid or unpri
     store: makeStore(backing), providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 3,
     discover: async () => ({ provider: 'ZAI', models, discoveryOk: true }),
     capabilitiesForProvider: async () => Object.fromEntries(models.slice(0, 5).map(id => [id, { costTier: id === 'paid' ? 'paid' as const : 'free' as const, costEvidence: id === 'paid' ? undefined : 'zero_price' as const }])),
-    callModel: async ({ model, kind, planted }: { model: string; kind: string; planted?: string }) => {
+    callModel: async ({ model, kind, planted, prompt }: { prompt: string; model: string; kind: string; planted?: string }) => {
       calls.push(model)
-      if (model === 'working') return { ok: true, text: kind === 'json' ? '{"probe":true,"value":42}' : String(planted) }
+      if (model === 'working') return { ok: true, text: kind === 'json' ? solveProbe(prompt) : String(planted) }
       return { ok: false, status: model === 'charged' ? 402 : model === 'limited' ? 429 : 503, error: 'sensitive test error', text: '' }
     },
   }
@@ -738,7 +739,7 @@ test('a real pinned background 402 keeps the model out of the following task, th
     const model = JSON.parse(String(init?.body || '{}')).model
     calls.push(model)
     if (model === models[0] && !recovered) return jsonResponse({ error: { message: 'payment required' } }, 402)
-    return jsonResponse({ choices: [{ message: { content: '{"probe":true,"value":42}' } }] })
+    return jsonResponse({ choices: [{ message: { content: solveRequest(init) } }] })
   }) as any
   const input = {
     store, providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 2, probeKinds: ['json' as const],
@@ -791,10 +792,10 @@ test('scheduled qualification rotates, rechecks quota and feeds per-purpose rout
     nowMs, store, providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 1, rankAfterRefresh: true,
     discover: async () => ({ provider: 'ZAI', models, discoveryOk: true }),
     capabilitiesForProvider: async () => catalog,
-    callModel: async ({ model: id, kind, planted }) => {
+    callModel: async ({ prompt, model: id, kind, planted }) => {
       probes.push(id + ':' + kind)
       if (probes.length === 1) return { ok: false, status: 429, text: '' }
-      return { ok: true, text: kind === 'ocr' ? String(planted) : kind === 'long-context' ? 'ACCEPTED' : '{"probe":true,"value":42}' }
+      return { ok: true, text: kind === 'ocr' ? String(planted) : solveProbe(prompt) }
     },
   })
   const start = Date.now() - 20 * 60_000
@@ -859,7 +860,7 @@ test('task preflight cannot probe unknown, paid or excluded routes even in a mix
       { provider: 'GEMINI', model: 'blocked', costTier: 'free', excludedReason: 'HEALTH_SKIP' },
       { provider: 'ZAI', model: 'confirmed', costTier: 'free' },
     ],
-    callModel: async ({ model }) => { calls.push(model); return { ok: true, text: '{"probe":true,"value":42}' } },
+    callModel: async ({ prompt, model }) => { calls.push(model); return { ok: true, text: solveProbe(prompt) } },
   })
   expect(calls).toEqual(['confirmed'])
 })
@@ -929,7 +930,7 @@ describe('AUTO inventory and health are independent from pricing', () => {
       if (String(url).endsWith('/models')) return jsonResponse({ data: zaiRows })
       const body = JSON.parse(String(init?.body))
       calls.push(JSON.stringify(body).includes('only the student task') ? 'student' : 'health')
-      return jsonResponse({ choices: [{ message: { content: '{"probe":true,"value":42}' } }] })
+      return jsonResponse({ choices: [{ message: { content: solveRequest(init) } }] })
     }) as any
     return calls
   }
@@ -961,7 +962,7 @@ describe('AUTO inventory and health are independent from pricing', () => {
       const id = JSON.parse(String(init?.body)).model
       calls.push(id)
       if (id === b && failB) return jsonResponse({ error: { message: 'quota exhausted' } }, 429)
-      return jsonResponse({ choices: [{ message: { content: '{"probe":true,"value":42}' } }] })
+      return jsonResponse({ choices: [{ message: { content: solveRequest(init) } }] })
     }) as any
     values.set('AI_AUTO_LAST_SUCCESS:CHAT', JSON.stringify({ ...identity, at: new Date().toISOString() }))
     await expect(request()).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
@@ -971,7 +972,7 @@ describe('AUTO inventory and health are independent from pricing', () => {
     await autoRefresh.preflightAutoCandidatesForTask({
       store, purpose: 'CHAT', candidates: [{ provider, model: b, costTier: 'free' }],
       claim: async () => true, keyScopeForProvider: () => keyScope,
-      callModel: async () => ({ ok: true, text: '{"probe":true,"value":42}' }),
+      callModel: async ({ prompt }) => ({ ok: true, text: solveProbe(prompt) }),
     })
     await request()
     failB = true
@@ -989,7 +990,7 @@ describe('AUTO inventory and health are independent from pricing', () => {
     await autoRefresh.preflightAutoCandidatesForTask({
       store, purpose: 'ANALYSIS', candidates: [{ ...identity, costTier: 'free' }],
       claim: async () => true, keyScopeForProvider: () => keyScope,
-      callModel: async () => ({ ok: true, text: '{"probe":true,"value":42}' }),
+      callModel: async ({ prompt }) => ({ ok: true, text: solveProbe(prompt) }),
     })
     const calls = responses()
     await textAi.textAiCompleteJson({ purpose: 'ANALYSIS', system: 'fixture', history: [{ role: 'user', text: 'only the student task' }],
@@ -1151,10 +1152,10 @@ describe('AUTO inventory and health are independent from pricing', () => {
     const check = (nowMs: number) => autoRefresh.runAutoRefresh({
       store, providers: [provider], probeProviders: [provider], probeModelsPerRun: 2, probeKinds: ['json'],
       rankAfterRefresh: true, nowMs, discover: async () => ({ provider, models: [model, other], discoveryOk: true, autoCapabilities: Object.fromEntries([model, other].map(id => [id, { costTier: 'free', costEvidence: 'zero_price' }])) }),
-      callModel: async ({ model: id }) => {
+      callModel: async ({ prompt, model: id }) => {
         probes.push(id)
         return id === model && nowMs === start ? { ok: false, status: 402, error: 'daily check-in required', text: '' }
-          : { ok: true, text: '{"probe":true,"value":42}' }
+          : { ok: true, text: solveProbe(prompt) }
       },
     })
     await check(start)
@@ -1435,9 +1436,9 @@ describe('scope recovery', () => {
     const original = values.get(event)
     await autoRefresh.preflightAutoCandidatesForTask({
       store: controlled, purpose: 'CHAT', candidates: [row(model)], keyScopeForProvider: () => scope,
-      nowMs: at, claim: async () => true, callModel: async () => {
+      nowMs: at, claim: async () => true, callModel: async ({ prompt }) => {
         now += 86400000
-        return { ok: true, text: '{"probe":true,"value":42}' }
+        return { ok: true, text: solveProbe(prompt) }
       },
     })
     expect(JSON.parse(values.get(key)!)).toMatchObject({ state: 'READY', until: now })
@@ -1471,9 +1472,9 @@ describe('scope recovery', () => {
     const calls: number[] = []
     const check = (nowMs: number) => autoRefresh.preflightAutoCandidatesForTask({
       store, purpose: 'CHAT', candidates: [row(model)], keyScopeForProvider: () => scope,
-      nowMs, claim: async () => true, callModel: async () => {
+      nowMs, claim: async () => true, callModel: async ({ prompt }) => {
         calls.push(nowMs)
-        return { ok: true, text: '{"probe":true,"value":42}' }
+        return { ok: true, text: solveProbe(prompt) }
       },
     })
     await check(now)
@@ -1507,9 +1508,9 @@ describe('scope recovery', () => {
       const scope = await textAi.textAiProviderKeyScope(provider)
       await autoRefresh.preflightAutoCandidatesForTask({
         store, purpose: 'CHAT', candidates: [row(model)], keyScopeForProvider: () => scope,
-        claim: async () => true, callModel: async () => {
+        claim: async () => true, callModel: async ({ prompt }) => {
           calls.push('probe')
-          return { ok: true, text: '{"probe":true,"value":42}' }
+          return { ok: true, text: solveProbe(prompt) }
         },
       })
     }
@@ -1540,7 +1541,7 @@ describe('scope recovery', () => {
       const id = JSON.parse(String(init?.body)).model
       const probe = String(init?.body).includes('Reply ONLY as JSON')
       calls.push(id + (probe ? ':probe' : ':task'))
-      return jsonResponse({ choices: [{ message: { content: probe ? '{"probe":true,"value":42}' : '{"result":42}' } }] })
+      return jsonResponse({ choices: [{ message: { content: probe ? solveRequest(init) : '{"result":42}' } }] })
     }) as any
     try {
       await textAi.textAiCompleteJson({ purpose: 'CHAT', system: 'fixture', history: [{ role: 'user', text: 'synthetic' }] })
@@ -1574,13 +1575,13 @@ describe('payment retry boundary', () => {
         return store.increment(k, amount)
       },
     })
-    globalThis.fetch = mock(async () => {
+    globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
       calls.push(Date.now())
       if (calls.length === 1) {
         setSystemTime(new Date(start + 1000))
         return jsonResponse({ error: { message: 'model requires a subscription' } }, 402)
       }
-      return jsonResponse({ choices: [{ message: { content: '{"probe":true,"value":42}' } }] })
+      return jsonResponse({ choices: [{ message: { content: solveRequest(init) } }] })
     }) as any
     try {
       setSystemTime(new Date(start))
@@ -1642,7 +1643,7 @@ describe('periodic task contracts', () => {
     let response = answer
     globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
       calls.push(JSON.parse(String(init?.body)).model)
-      return jsonResponse({ choices: [{ message: { content: response } }] }, 200)
+      return jsonResponse({ choices: [{ message: { content: response === answer ? solveRequest(init) : response } }] }, 200)
     }) as any
     const cycle = (kind: 'json' | 'long-context') => autoRefresh.runAutoRefresh({
       store, providers: ['ZAI'], probeProviders: ['ZAI'], probeKinds: [kind], rankAfterRefresh: true,
@@ -1684,11 +1685,11 @@ describe('periodic task contracts', () => {
         probeKinds: ['json', 'ocr'], rankAfterRefresh: true,
         discover: async () => ({ provider: 'ZAI', models, discoveryOk: true }),
         capabilitiesForProvider: async () => catalog,
-        callModel: async ({ model, purpose, planted, kind }) => {
+        callModel: async ({ prompt, model, purpose, planted, kind }) => {
           visits.push(model + '/' + purpose)
           if (kind === 'ocr') return { ok: true, text: String(planted) }
-          if (kind === 'long-context') return { ok: true, text: 'ACCEPTED' }
-          return { ok: true, text: model === primary && purpose !== 'CHAT' ? '{}' : answer }
+          if (kind === 'long-context') return { ok: true, text: solveProbe(prompt) }
+          return { ok: true, text: model === primary && purpose !== 'CHAT' ? '{}' : solveProbe(prompt) }
         },
       })
       expect(result.probedModels.length).toBeLessThanOrEqual(1)
@@ -1721,4 +1722,54 @@ describe('periodic task contracts', () => {
       expect(await store.scan('AI_PAID_SPEND:')).toEqual({})
     } finally { setSystemTime() }
   })
+})
+
+for (const purpose of autoMode.AUTO_PURPOSES.filter(p => p !== 'VISION')) {
+  test('constant reply cannot qualify ' + purpose, async () => {
+    const scope = await textAi.textAiProviderKeyScope('ZAI')
+    let calls = 0
+    await autoRefresh.preflightAutoCandidatesForTask({
+      store, purpose, keyScopeForProvider: () => scope, claim: async () => true,
+      candidates: [{ provider: 'ZAI', model: 'glm-4.5', costTier: 'free', costEvidence: 'zero_price' }],
+      callModel: async ({ kind }) => {
+        calls++
+        return { ok: true, text: kind === 'json' ? '{"probe":true,"value":42}' : 'ACCEPTED' }
+      },
+    })
+    expect(calls).toBe(1)
+    const snapshot = JSON.parse(values.get(autoRefresh.taskPreflightKey(purpose))!)
+    expect(snapshot.verdicts[0].pass).toBe(false)
+    expect(values.has('AI_AUTO_READINESS:ZAI:glm-4.5')).toBe(false)
+  })
+}
+
+test('seeded task challenges reject replay and keep the retrieval payload bounded', async () => {
+  const { evaluateProbeResponse } = await import('../../src/lib/ai-capability-probes')
+  for (const purpose of autoMode.AUTO_PURPOSES.filter(p => p !== 'VISION')) {
+    const first = autoRefresh.taskProbe(purpose, 710)
+    const second = autoRefresh.taskProbe(purpose, 711)
+    expect(autoRefresh.taskProbe(purpose, 710)).toEqual(first)
+    expect(first.prompt).not.toBe(second.prompt)
+    const reply = { ok: true, text: solveProbe(first.prompt) }
+    expect(evaluateProbeResponse(first.kind, reply, first).pass).toBe(true)
+    expect(evaluateProbeResponse(second.kind, reply, second).pass).toBe(false)
+    if (purpose === 'LONG_CONTEXT') {
+      expect(first.inputChars).toBe(8000)
+      expect(first.prompt.indexOf(reply.text)).toBeGreaterThan(7900)
+      expect(first.prompt.length).toBeLessThan(8100)
+    }
+  }
+})
+
+test('legacy CHAT evidence keeps its own expiry without acquiring any other purpose', async () => {
+  const { readVerdict, readinessForTask } = await import('../../src/lib/ai-auto-readiness')
+  const keyScope = await textAi.textAiProviderKeyScope('ZAI')
+  const at = Date.now()
+  const until = at + 86400000
+  const raw = JSON.stringify({ state: 'READY', source: 'probe', at, until, keyScope, checks: { CHAT: at } })
+  const record = readVerdict(raw, until - 1, keyScope)
+  expect(readinessForTask(record, 'CHAT', until - 1)?.until).toBe(until)
+  expect(readinessForTask(record, 'ANALYSIS', until - 1)).toBeUndefined()
+  expect(readinessForTask(record, 'CHAT', until)).toBeUndefined()
+  expect(fetchCalls).toEqual([])
 })

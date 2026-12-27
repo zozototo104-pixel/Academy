@@ -13,6 +13,7 @@
 // and asks the model to return it. The evaluator below only checks the
 // returned text for the planted literal — it never sees the image itself,
 // so it is unit-testable with a stubbed call function.
+import { randomInt } from 'node:crypto'
 import type { ModelCapability, TextAiPurpose } from './text-ai'
 import { failureReason, failureState, type ReadinessReason, type ReadinessState } from './ai-auto-readiness'
 
@@ -22,6 +23,7 @@ export interface ProbeCallInput {
   kind: ProbeKind
   prompt: string
   planted?: string
+  expectedValue?: number
   inputChars?: number
   purpose?: TextAiPurpose
 }
@@ -72,19 +74,37 @@ export function buildOcrProbe(seed = '7Q3Z'): ProbeCallInput {
   }
 }
 
-export function buildJsonProbe(): ProbeCallInput {
-  return {
-    kind: 'json',
-    prompt: 'Reply with exactly this JSON object and nothing else: {"probe": true, "value": 42}',
+// The optional seed makes the synthetic challenge reproducible in tests.
+// Only the prompt is sent to the model. The answer stays with this probe.
+export function buildJsonProbe(purpose = 'CHAT', seed = randomInt(2 ** 32)): ProbeCallInput {
+  const a = 100 + seed % 900
+  const b = 10 + Math.floor(seed / 900) % 40
+  let instruction = `I have ${a} tickets and receive ${b} more. How many now?`
+  let expectedValue = a + b
+  if (purpose === 'ANALYSIS') {
+    instruction = `Revenue is ${a} and expenses are ${b}. Calculate net profit.`
+    expectedValue = a - b
+  } else if (purpose === 'GRADING') {
+    const factor = 11 + seed % 40
+    const count = 5 + Math.floor(seed / 40) % 5
+    instruction = `A learner says ${factor} times ${count} equals ${factor * count + 1}. Give the correct product.`
+    expectedValue = factor * count
+  } else if (purpose === 'REVIEW') {
+    instruction = `Audit this invoice: ${a} plus ${b} is listed as ${a + b - 1}. Give the corrected total.`
+  } else if (purpose === 'GENERATION') {
+    instruction = `Generate the next integer in this arithmetic sequence: ${a}, ${a + b}, ${a + 2 * b}.`
+    expectedValue = a + 3 * b
   }
+  return { kind: 'json', expectedValue, prompt: `${instruction} Reply ONLY as JSON with keys "probe":true and "value":the computed integer.` }
 }
 
-export function buildLongContextProbe(chars: number = PROBE_LONG_CONTEXT_CHARS): ProbeCallInput {
+export function buildLongContextProbe(chars: number = PROBE_LONG_CONTEXT_CHARS, seed = randomInt(2 ** 32)): ProbeCallInput {
   const size = Math.max(1_000, Math.floor(chars) || PROBE_LONG_CONTEXT_CHARS)
+  const planted = seed.toString(16).padStart(8, '0').toUpperCase()
+  const tail = `\nCODE: ${planted}\n`
   return {
-    kind: 'long-context',
-    inputChars: size,
-    prompt: `The following input is ${size} characters long. Reply with the single word ACCEPTED and nothing else.\n${'x'.repeat(size)}`,
+    kind: 'long-context', planted, inputChars: size,
+    prompt: `Return only the code following CODE near the end of the text.\n${'x'.repeat(size - tail.length)}${tail}`,
   }
 }
 
@@ -101,7 +121,7 @@ export function evaluateProbeResponse(kind: ProbeKind, result: ProbeCallResult, 
   if (kind === 'json') {
     try {
       const parsed = JSON.parse(text.trim())
-      if (parsed && typeof parsed === 'object' && parsed.probe === true && parsed.value === 42) {
+      if (parsed && typeof parsed === 'object' && parsed.probe === true && Number.isInteger(input.expectedValue) && parsed.value === input.expectedValue) {
         return { pass: true, detail: 'valid JSON shape with expected keys' }
       }
       return { pass: false, detail: 'JSON parsed but shape differs from the requested object' }
@@ -109,14 +129,14 @@ export function evaluateProbeResponse(kind: ProbeKind, result: ProbeCallResult, 
       return { pass: false, detail: 'response is not valid JSON' }
     }
   }
-  // long-context: the model accepted the input when it answers ACCEPTED;
+  // long-context: require the marker from the far end of this input;
   // a truncation / context-length error in the text (or an empty reply)
   // means the input did not fit.
   if (!text.trim()) return { pass: false, detail: 'empty response to long-context input' }
   if (/context (length|window)|too long|truncat|maximum context|input too large/i.test(text)) {
     return { pass: false, detail: 'model reports the input exceeds its context' }
   }
-  return text.trim() === 'ACCEPTED'
+  return input.planted && text.trim() === input.planted
     ? { pass: true, detail: `accepted a ${input.inputChars || 0}-char input` }
     : { pass: false, detail: 'model did not confirm acceptance of the long input' }
 }
