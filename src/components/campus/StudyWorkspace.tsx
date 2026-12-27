@@ -123,12 +123,7 @@ function Notebook({item,owner,back}:{item:Assignment;owner:string;back:()=>void}
       {row.rubric&&<p className="border-t border-amber-900/10 pt-2 text-xs font-bold text-slate-700">معايير التصحيح · {row.rubric}</p>}
     </div>
     {submission&&<section aria-label="سجل التسليم الرسمي" className="space-y-1 rounded-xl border border-teal-200 bg-white p-3 shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <b>آخر تسليم · {date(submission.submittedAt)} بتوقيت غزة</b>
-        <span className={`rounded-full px-2.5 py-0.5 text-xs font-black ${statusMeta.badgeClass}`}>
-          {submission.status==="GRADED"?"تم التقييم":submission.status==="NEEDS_REVISION"?"مطلوب تعديل":"تم التسليم"}
-        </span>
-      </div>
+      <b>آخر تسليم · {date(submission.submittedAt)} بتوقيت غزة</b>
       <p className="whitespace-pre-wrap">{submission.answerText}</p>
       {submission.fileName&&<p className="text-xs font-bold text-teal-900">المرفق الرسمي: {submission.fileName}</p>}
       {submission.score!=null&&<p>الدرجة · {submission.score}</p>}

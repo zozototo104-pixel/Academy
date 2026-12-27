@@ -9,6 +9,9 @@ describe('Stage 2 — Interactive Assignment Notebook & Submitted-vs-Pending Dis
     expect(workspace).toContain('assignmentStatusMeta')
     expect(workspace).toContain('NotebookDeskHeader')
     expect(workspace).toContain('data-assignment-status=')
+    // NotebookDeskHeader already renders the single authoritative submission status pill
+    // (تم التسليم / تم التقييم / مطلوب تعديل); the submission region must not duplicate it.
+    expect(workspace).not.toContain(':"تم التسليم"')
   })
 
   test('assignmentStatusMeta classifies official assignment states strictly from server record', async () => {
