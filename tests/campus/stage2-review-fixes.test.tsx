@@ -198,12 +198,14 @@ describe('Queen Review Targeted Fixes (3 points)', () => {
       }),
     ).toMatchObject({ code: 'unavailable', label: 'غير متاح' })
 
+    // When examSummary is absent and examListState is STARTED, CampusExam renders "متابعة المحاولة"
+    // regardless of progression.open — the pill MUST NOT contradict the rendered action.
     expect(
       unitExamOfficialStatus({
         examListState: 'STARTED',
         progression: { open: false },
       }),
-    ).toMatchObject({ code: 'unavailable', label: 'غير متاح' })
+    ).toMatchObject({ code: 'active', label: 'جارٍ' })
 
     // Official resume action still shows جارٍ
     expect(
@@ -213,6 +215,51 @@ describe('Queen Review Targeted Fixes (3 points)', () => {
         progression: { open: true },
       }),
     ).toMatchObject({ code: 'active', label: 'جارٍ' })
+
+    // Semester exam with periodEnded=true MUST NOT show انتهى when official resume/open action is ready in CampusExam
+    expect(
+      semesterExamOfficialStatus({
+        id: 'sem-period-ended-can-resume',
+        title: 'امتحان الفصل الأول',
+        semester: 1,
+        decisionBrief: {
+          decision: { status: 'NONE' },
+          periodEnded: true,
+          periodEndAt: '2027-01-01T00:00:00Z',
+          examTaken: false,
+          pendingCount: 0,
+          provisionalAverage: null,
+          units: { total: 1, graded: 1, missingTitles: [] },
+          assignments: { total: 1, submitted: 1, missingTitles: [] },
+        },
+        progression: { open: true },
+        tuitionGate: { allowed: true },
+        readiness: { readyMarked: true },
+        activityWindow: { open: false, canResume: true },
+      }),
+    ).toMatchObject({ code: 'active', label: 'جارٍ' })
+
+    expect(
+      semesterExamOfficialStatus({
+        id: 'sem-period-ended-closed',
+        title: 'امتحان الفصل الأول',
+        semester: 1,
+        decisionBrief: {
+          decision: { status: 'NONE' },
+          periodEnded: true,
+          periodEndAt: '2027-01-01T00:00:00Z',
+          examTaken: false,
+          pendingCount: 0,
+          provisionalAverage: null,
+          units: { total: 1, graded: 1, missingTitles: [] },
+          assignments: { total: 1, submitted: 1, missingTitles: [] },
+        },
+        progression: { open: true },
+        tuitionGate: { allowed: true },
+        readiness: { readyMarked: true },
+        activityWindow: { open: false, canResume: false },
+      }),
+    ).toMatchObject({ code: 'ended', label: 'انتهى' })
 
     // Semester exam with canResume=true but blocked by tuition/progression/readiness MUST NOT show جارٍ
     expect(
@@ -238,6 +285,67 @@ describe('Queen Review Targeted Fixes (3 points)', () => {
         activityWindow: { open: false, canResume: true },
       }),
     ).toMatchObject({ code: 'unavailable', label: 'غير متاح' })
+
+    // Verify rendered CampusExam HTML: pill + activeCount match the actual rendered actions
+    const React = await import('react')
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { CampusExam } = await import('../../src/components/campus/CampusExam')
+    const html = renderToStaticMarkup(
+      React.createElement(CampusExam, {
+        refresh: () => {},
+        data: {
+          program: { id: 'prog-1', titleAr: 'برنامج الشريعة' },
+          enrollmentId: '',
+          decisionActive: true,
+          semesterExams: [
+            {
+              id: 'sem-resume-1',
+              title: 'امتحان الفصل الأول',
+              semester: 1,
+              decisionBrief: {
+                decision: { status: 'NONE' },
+                periodEnded: true,
+                periodEndAt: null,
+                examTaken: false,
+                pendingCount: 0,
+                provisionalAverage: null,
+                units: { total: 1, graded: 1, missingTitles: [] },
+                assignments: { total: 0, submitted: 0, missingTitles: [] },
+              },
+              progression: { open: true },
+              tuitionGate: { allowed: true },
+              readiness: { readyMarked: true },
+              activityWindow: { open: false, canResume: true },
+            },
+          ],
+          units: [
+            {
+              id: 'u-no-summary',
+              title: 'الوحدة الأولى',
+              examId: 'ex-u1',
+              semester: 1,
+              examListState: 'STARTED',
+              progression: { open: false },
+            },
+            {
+              id: 'u-appeal',
+              title: 'الوحدة الثانية',
+              examId: 'ex-u2',
+              semester: 1,
+              examListState: 'STARTED',
+              examSummary: { detail: 'انتهت النافذة', action: 'appeal' },
+              progression: { open: true },
+            },
+          ],
+        },
+      }),
+    )
+    expect(html).toContain('محاولات جارية: 2')
+    expect(html).toContain('امتحان الفصل · امتحان الفصل الأول')
+    expect(html).toContain('متابعة المحاولة · الوحدة الأولى')
+    expect(html.match(/data-exam-status="active"/g)?.length).toBe(2)
+    expect(html.match(/data-exam-status="unavailable"/g)?.length).toBe(1)
+    expect(html).not.toContain('data-exam-status="ended"')
   })
 
   test('Point 3: lecture-room-client ignores stale attempt waiting/status events and preserves SDK cleanup reference after disconnect', async () => {
