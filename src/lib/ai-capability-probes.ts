@@ -101,7 +101,7 @@ export function evaluateProbeResponse(kind: ProbeKind, result: ProbeCallResult, 
   if (kind === 'json') {
     try {
       const parsed = JSON.parse(text.trim())
-      if (parsed && typeof parsed === 'object' && parsed.probe === true && Number(parsed.value) === 42) {
+      if (parsed && typeof parsed === 'object' && parsed.probe === true && parsed.value === 42) {
         return { pass: true, detail: 'valid JSON shape with expected keys' }
       }
       return { pass: false, detail: 'JSON parsed but shape differs from the requested object' }
@@ -116,7 +116,7 @@ export function evaluateProbeResponse(kind: ProbeKind, result: ProbeCallResult, 
   if (/context (length|window)|too long|truncat|maximum context|input too large/i.test(text)) {
     return { pass: false, detail: 'model reports the input exceeds its context' }
   }
-  return /ACCEPTED/.test(text)
+  return text.trim() === 'ACCEPTED'
     ? { pass: true, detail: `accepted a ${input.inputChars || 0}-char input` }
     : { pass: false, detail: 'model did not confirm acceptance of the long input' }
 }

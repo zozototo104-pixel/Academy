@@ -1622,3 +1622,103 @@ describe('payment retry boundary', () => {
     }
   })
 })
+
+describe('periodic task contracts', () => {
+  const primary = 'glm-4.5'
+  const backup = 'glm-4.6'
+  const answer = '{"probe":true,"value":42}'
+  const run = (purpose: 'CHAT' | 'ANALYSIS' | 'REVIEW' | 'LONG_CONTEXT') => textAi.textAiCompleteJson({
+    purpose, system: 'fixture', history: [{ role: 'user', text: 'synthetic' }], deadlineMs: Date.now() + 10000,
+  })
+  const proof = (model: string) => JSON.parse(values.get('AI_AUTO_READINESS:ZAI:' + model) || '{}').checks || {}
+
+  for (const [purpose, malformed] of [
+    ['ANALYSIS', '{"probe":true,"value":[42]}'],
+    ['LONG_CONTEXT', 'NOT ACCEPTED'],
+  ] as const) test('HTTP 200 cannot qualify ' + purpose + ' with a mismatched answer', async () => {
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('AI_PROVIDER_TIERS', 'ZAI:FREE')
+    const calls: string[] = []
+    let response = answer
+    globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
+      calls.push(JSON.parse(String(init?.body)).model)
+      return jsonResponse({ choices: [{ message: { content: response } }] }, 200)
+    }) as any
+    const cycle = (kind: 'json' | 'long-context') => autoRefresh.runAutoRefresh({
+      store, providers: ['ZAI'], probeProviders: ['ZAI'], probeKinds: [kind], rankAfterRefresh: true,
+      discover: async () => ({ provider: 'ZAI', models: [primary], discoveryOk: true }),
+      callModel: autoRefresh.callPinnedAutoProbeModel,
+    })
+    await cycle('json')
+    expect(Object.keys(proof(primary))).toEqual(['CHAT'])
+    response = malformed
+    const result = await cycle(purpose === 'ANALYSIS' ? 'json' : 'long-context')
+    expect(result.probes[0].purpose).toBe(purpose)
+    response = answer
+    await expect(run(purpose)).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
+    expect(calls).toEqual([primary, primary])
+    expect(result.probes[0].pass).toBe(false)
+    expect(proof(primary)[purpose]).toBeFalsy()
+    await run('CHAT')
+    expect(calls).toHaveLength(3)
+    expect(await store.scan('AI_PAID_SPEND:')).toEqual({})
+  })
+
+  test('mixed inventory rotates and renews only verified purposes after expiry', async () => {
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    const models = [primary, 'anonymous:free', backup]
+    const free = { costTier: 'free' as const, costEvidence: 'zero_price' as const }
+    const catalog = {
+      [primary]: { ...free, audit: false, vision: false, ocr: false },
+      [backup]: { ...free, audit: true, vision: true },
+    }
+    const routed: string[] = []
+    globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
+      routed.push(JSON.parse(String(init?.body)).model)
+      return jsonResponse({ choices: [{ message: { content: answer } }] })
+    }) as any
+    const visits: string[] = []
+    const cycle = async () => {
+      const result = await autoRefresh.runAutoRefresh({
+        store, providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 1,
+        probeKinds: ['json', 'ocr'], rankAfterRefresh: true,
+        discover: async () => ({ provider: 'ZAI', models, discoveryOk: true }),
+        capabilitiesForProvider: async () => catalog,
+        callModel: async ({ model, purpose, planted, kind }) => {
+          visits.push(model + '/' + purpose)
+          if (kind === 'ocr') return { ok: true, text: String(planted) }
+          if (kind === 'long-context') return { ok: true, text: 'ACCEPTED' }
+          return { ok: true, text: model === primary && purpose !== 'CHAT' ? '{}' : answer }
+        },
+      })
+      expect(result.probedModels.length).toBeLessThanOrEqual(1)
+      expect(result.probes.length).toBeLessThanOrEqual(2)
+    }
+    const start = Date.now()
+    try {
+      setSystemTime(new Date(start))
+      await cycle()
+      await cycle()
+      expect(visits).toEqual([primary + '/CHAT', backup + '/CHAT', backup + '/VISION'])
+      expect(Object.keys(proof(backup)).sort()).toEqual(['CHAT', 'VISION'])
+      await expect(run('ANALYSIS')).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
+      expect(routed).toEqual([])
+      for (let i = 0; i < 10; i++) await cycle()
+      expect(visits).not.toContain(primary + '/REVIEW')
+      expect(visits).not.toContain(primary + '/VISION')
+      expect(visits.some(v => v.startsWith('anonymous:free/'))).toBe(false)
+      expect(proof(primary).ANALYSIS).toBeFalsy()
+      await run('ANALYSIS')
+      await run('REVIEW')
+      expect(routed).toEqual([backup, backup])
+      setSystemTime(new Date(start + 86400000))
+      await expect(run('REVIEW')).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
+      expect(routed).toHaveLength(2)
+      for (let i = 0; i < 12 && !(proof(backup).REVIEW > start); i++) await cycle()
+      expect(proof(backup).REVIEW).toBeGreaterThan(start)
+      await run('REVIEW')
+      expect(routed).toEqual([backup, backup, backup])
+      expect(await store.scan('AI_PAID_SPEND:')).toEqual({})
+    } finally { setSystemTime() }
+  })
+})
