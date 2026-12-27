@@ -970,6 +970,13 @@ function aiDiscoveryTimeoutMs(): number {
   return 5000
 }
 
+// Only a local, pre-transport deadline proves this attempt was never sent.
+// Provider timeouts (including remote 504s) can still incur a charge.
+class UnsentDeadline extends Error {
+  readonly code = TEXT_AI_RUN_TIMEOUT
+  readonly status = 504
+}
+
 function deadlineExceeded(): Error {
   // Step 5 — a run timeout is its own code, TEXT_AI_RUN_TIMEOUT,
   // distinct from TEXT_AI_ROUTER_FAILED: background jobs treat it as
@@ -977,16 +984,13 @@ function deadlineExceeded(): Error {
   // "all models exhausted". The message stays AI_DEADLINE_EXCEEDED so
   // existing message-based checks keep working; question-verifier.ts
   // accepts both codes.
-  const err: any = new Error('AI_DEADLINE_EXCEEDED')
-  err.code = TEXT_AI_RUN_TIMEOUT
-  err.status = 504
-  return err
+  return Object.assign(new Error('AI_DEADLINE_EXCEEDED'), { code: TEXT_AI_RUN_TIMEOUT, status: 504 })
 }
 
 function remainingTimeoutMs(deadlineMs?: number, defaultTimeoutMs = aiProviderTimeoutMs()): number {
   if (!Number.isFinite(deadlineMs || NaN)) return defaultTimeoutMs
   const remaining = Math.floor(Number(deadlineMs) - Date.now())
-  if (remaining <= 0) throw deadlineExceeded()
+  if (remaining <= 0) throw new UnsentDeadline('AI_DEADLINE_EXCEEDED')
   return Math.max(1, Math.min(defaultTimeoutMs, remaining))
 }
 
@@ -3431,7 +3435,7 @@ export function __testHealthCheckMaxOutputTokensForTests(provider: Exclude<TextA
 }
 
 type HealthCheckResult = { provider: string; model: string; ok: boolean; latencyMs?: number; error?: string;
-  skipped?: 'COST_NOT_PROVEN' | 'NO_KEY' | 'ACTIVE_BLOCK' | 'KEY_CHANGED' | 'READINESS_UNAVAILABLE';
+  skipped?: 'COST_NOT_PROVEN' | 'NO_KEY' | 'ACTIVE_BLOCK' | 'KEY_CHANGED' | 'READINESS_UNAVAILABLE' | 'DEADLINE';
   freeEvidence?: ModelCapability['healthFreeEvidence']; catalogCheckedAt?: string; chatChallengePassed?: boolean }
 
 // The hourly cron callers share this durable bookmark. Manual health
@@ -3636,6 +3640,10 @@ export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider
           }
         } catch { /* No second provider attempt or readiness claim. */ }
       } catch (e: any) {
+        if (e instanceof UnsentDeadline) {
+          results.push({ provider, model, ok: false, skipped: 'DEADLINE', error: 'انتهت مهلة الفحص قبل الإرسال' })
+          return finish()
+        }
         const status = Number(e?.status || e?.code || 0) || undefined
         const raw = String(e?.message || e)
         const error = redactSecrets(raw.split(key).join('[redacted]')).slice(0, 240)
@@ -4285,6 +4293,7 @@ async function callZaiVision(model: string, opts: TextAiCallOpts): Promise<strin
   if (!attachments.length) throw new Error('ZAI_VISION_REQUIRES_ATTACHMENT')
   const { getZAI } = await import('@/lib/ai')
   const zai = await getZAI()
+  if (opts.deadlineMs) remainingTimeoutMs(opts.deadlineMs, 1)
   const response = await zai.chat.completions.createVision({
     model,
     messages: [{ role: 'user', content: openAiVisionContent(opts, 'chat') }],
@@ -4340,6 +4349,9 @@ async function callChatCompletions(provider: string, baseUrl: string, key: strin
 }
 
 async function callProvider(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts): Promise<string> {
+  // The reservation may have waited on a database lock. Check again
+  // before entering any adapter, including SDK paths without fetch.
+  if (opts.deadlineMs) remainingTimeoutMs(opts.deadlineMs, 1)
   if (provider === 'GEMINI') return callGemini(key, model, opts)
   if (provider === 'OPENAI') return callOpenAIResponses(s, key, model, opts)
   if (provider === 'ANTHROPIC') return callAnthropic(key, model, opts)
@@ -4840,6 +4852,8 @@ async function adjustPaidSpend(s: Settings, date: string, amount: number, preser
 }
 
 async function callWithBudget(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean) {
+  // JSON repair re-enters here without another iteration of the router.
+  if (opts.deadlineMs) remainingTimeoutMs(opts.deadlineMs, 1)
   if (!paid) return callProvider(provider, s, key, model, opts)
   const date = utcDateKey()
   const amount = estimatedPaidCostUsd(opts)
@@ -4849,7 +4863,9 @@ async function callWithBudget(provider: ConcreteProvider, s: Settings, key: stri
   } catch (error) {
     // Explicit rejections did not generate output. Keep the reservation on
     // ambiguous timeouts or lost responses, and on later validation errors.
-    if ([401, 402, 403, 429].includes(statusFromError(error) || 0)) await adjustPaidSpend(s, date, -amount)
+    if (error instanceof UnsentDeadline || [401, 402, 403, 429].includes(statusFromError(error) || 0)) {
+      await adjustPaidSpend(s, date, -amount)
+    }
     throw error
   }
 }
@@ -5554,6 +5570,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           logRouterSummary(attempts, true)
           return text
         } catch (e: any) {
+          if (e instanceof UnsentDeadline) throw deadlineExceeded()
           if (e instanceof PaidReservationInterrupted) throw e.dbError
           const at = new Date().toISOString()
           const ms = Date.now() - started

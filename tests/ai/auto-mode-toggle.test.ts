@@ -2,7 +2,7 @@
 import { readyFixture } from './auto-ready-fixture'
 import { createHash } from 'node:crypto'
 import { readinessKeyScope, verdict } from '../../src/lib/ai-auto-readiness'
-import { afterAll, afterEach, beforeEach, describe, expect, mock, setSystemTime, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, mock, setSystemTime, spyOn, test } from 'bun:test'
 
 // Step 1 — Part 1 toggle + override contract. The router is driven for
 // real with stubbed HTTP (same pattern as tests/ai/ai-apinex-provider.test.ts
@@ -1135,5 +1135,241 @@ describe('AUTO execution eligibility', () => {
       taskLevel: purpose === 'CHAT' ? 'GENERAL' : 'ACADEMIC_CRITICAL',
       deadlineMs: Date.now() + 10_000 })
     expect(requests).toEqual(['gemini-one', 'gemini-two', 'gemini-three', 'gemini-reserve'])
+  })
+})
+
+describe('AUTO task dispatch acceptance', () => {
+  const provider = 'GROQ'
+  const [a, b] = ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b']
+  const user = 'synthetic task only'
+  const row = (model: string) => ({ provider, model, costTier: 'free', costEvidence: 'zero_price' })
+  const key = (model: string) => 'AI_AUTO_READINESS:GROQ:' + model
+  const run = (deadlineMs = Date.now() + 10000) => textAi.textAiCompleteJson({
+    system: 'fixture', purpose: 'CHAT', history: [{ role: 'user', text: user }], deadlineMs, maxOutputTokens: 80,
+    validate: text => {
+      if (JSON.parse(text).result !== 42) throw Object.assign(new Error('wrong answer'), { code: 'VALIDATION_REJECTED' })
+    },
+  })
+  function prepare(failure: string, onFirst?: () => void) {
+    process.env.GROQ_API_KEY = 'gsk-synthetic-only'
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([row(a), { provider, model: 'unknown:free' }, row(b)]))
+    for (const model of [a, b, 'unknown:free']) values.set(key(model), readyFixture('gsk-synthetic-only'))
+    const calls: string[] = []
+    globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
+      const model = JSON.parse(String(init?.body)).model
+      calls.push(model)
+      if (model === a) {
+        onFirst?.()
+        if (failure === 'timeout') throw new Error('provider timeout')
+        if (failure === '402' || failure === '429') return jsonResponse({ error: { message: failure === '402' ? 'subscription required' : 'model quota exceeded' } }, Number(failure))
+      }
+      const content = model !== a || !failure ? '{"result":42}' : failure === 'invalid' ? '{"truncated":' : '{"result":7}'
+      return jsonResponse({ choices: [{ message: { content } }] })
+    }) as any
+    return calls
+  }
+
+  for (const failure of ['', '402', '429', 'timeout', 'invalid', 'contract']) test('same-provider bounded failover ' + (failure || 'success'), async () => {
+    const calls = prepare(failure)
+    const before = values.get(key(a))
+    expect(JSON.parse(await run())).toEqual({ result: 42 })
+    expect(calls).toEqual(!failure ? [a] : failure === 'invalid' ? [a, a, b] : [a, b])
+    if (failure === 'invalid' || failure === 'contract') expect(values.get(key(a))).toBe(before)
+    if (['402', '429', 'timeout'].includes(failure)) {
+      expect(JSON.parse(values.get(key(a))!).state).toBe(failure === '402' ? 'PAYMENT_REQUIRED' : failure === '429' ? 'QUOTA' : 'UNAVAILABLE')
+      await run()
+      expect(calls).toEqual([a, b, b])
+    }
+    expect(JSON.parse(values.get('AI_AUTO_LAST_SUCCESS:CHAT')!).model).toBe(failure ? b : a)
+  })
+
+  test('a rotated key and an unrelated purpose cannot supply a reserve', async () => {
+    const calls = prepare('402')
+    values.set(key(a), readyFixture('retired'))
+    const other = JSON.parse(values.get(key(b))!)
+    delete other.checks.CHAT
+    values.set(key(b), JSON.stringify(other))
+    await expect(run()).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
+    expect(calls).toEqual([])
+  })
+
+  test('no paid repair reservation after deadline', async () => {
+    const start = Date.now()
+    const calls = prepare('invalid', () => setSystemTime(new Date(start + 11000)))
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider, model: a, costTier: 'paid' }]))
+    values.set('AI_PAID_USAGE_MODE', 'last_resort')
+    values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+    values.set('AI_PAID_MONTHLY_LIMIT_USD', '1')
+    try {
+      await expect(run(start + 10000)).rejects.toThrow()
+      expect(calls).toEqual([a])
+      const spend = [...values].filter(([k]) => k.startsWith('AI_PAID_SPEND:')).map(([,v]) => Number(v))
+      expect(spend).toEqual([0.002, 0.002])
+    } finally { setSystemTime() }
+  })
+
+  test('expiry during reservation releases the unsent call without cooling the model', async () => {
+    const start = Date.now()
+    const calls = prepare('')
+    const before = values.get(key(a))
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider, model: a, costTier: 'paid' }]))
+    values.set('AI_PAID_USAGE_MODE', 'last_resort')
+    values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+    values.set('AI_PAID_MONTHLY_LIMIT_USD', '1')
+    textAi.__setTextAiSettingStoreForTests({
+      ...store,
+      async increment(k: string, amount: number) {
+        const total = await store.increment(k, amount)
+        if (k.startsWith('AI_PAID_SPEND:MONTH:')) setSystemTime(new Date(start + 11000))
+        return total
+      },
+    })
+    try {
+      await expect(run(start + 10000)).rejects.toMatchObject({ code: autoMode.TEXT_AI_RUN_TIMEOUT })
+      expect(calls).toEqual([])
+      expect([...values].filter(([k]) => k.startsWith('AI_PAID_SPEND:')).map(([, v]) => Number(v))).toEqual([0, 0])
+      expect(values.get(key(a))).toBe(before)
+    } finally {
+      setSystemTime()
+      textAi.__setTextAiSettingStoreForTests(store)
+    }
+  })
+
+  test('ambiguous timeout after dispatch keeps the paid reservation', async () => {
+    const calls = prepare('timeout')
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider, model: a, costTier: 'paid' }]))
+    values.set('AI_PAID_USAGE_MODE', 'last_resort')
+    values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+    values.set('AI_PAID_MONTHLY_LIMIT_USD', '1')
+    await expect(run()).rejects.toThrow()
+    expect(calls).toEqual([a])
+    expect([...values].filter(([k]) => k.startsWith('AI_PAID_SPEND:')).map(([, v]) => Number(v))).toEqual([0.002, 0.002])
+  })
+
+  test('preflight cannot infer a per-model price from a paid label and caps', async () => {
+    const calls = prepare('')
+    values.delete(key(a))
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider, model: a, costTier: 'paid' }]))
+    values.set('AI_PAID_USAGE_MODE', 'last_resort')
+    values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+    values.set('AI_PAID_MONTHLY_LIMIT_USD', '1')
+    await expect(textAi.textAiCompleteJson({ purpose: 'CHAT', system: 'fixture', history: [{ role: 'user', text: user }] }))
+      .rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
+    expect(calls).toEqual([])
+    expect(values.has(key(a))).toBe(false)
+    expect([...values.keys()].some(k => k.startsWith('AI_PAID_SPEND:'))).toBe(false)
+  })
+})
+
+describe('deadline boundary review', () => {
+  let initialize: () => void
+  let dispatch: () => void
+  mock.module('@/lib/ai', () => ({
+    getZAI: async () => {
+      initialize()
+      return { chat: { completions: { createVision: async () => {
+        dispatch()
+        return { choices: [{ message: { content: '{"ok":true}' } }] }
+      } } } }
+    },
+  }))
+
+  for (const stage of ['reservation', 'initialization', 'transport']) test('paid ZAI vision expiry at ' + stage, async () => {
+    const start = Date.now()
+    const expire = () => setSystemTime(new Date(start + 12000))
+    const events: string[] = []
+    const model = 'glm-4.5v'
+    const key = 'AI_AUTO_READINESS:ZAI:' + model
+    const original = readyFixture('synthetic-zai-key')
+    values.set('ZAI_API_KEY', 'synthetic-zai-key')
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('AI_AUTO_RANKING:VISION', JSON.stringify([{ provider: 'ZAI', model, costTier: 'paid' }]))
+    values.set(key, original)
+    values.set('AI_PAID_USAGE_MODE', 'last_resort')
+    values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+    values.set('AI_PAID_MONTHLY_LIMIT_USD', '1')
+    initialize = () => {
+      events.push('init')
+      if (stage === 'initialization') expire()
+    }
+    dispatch = () => {
+      events.push('sent')
+      if (stage === 'transport') {
+        expire()
+        throw Object.assign(new Error('SDK timeout'), { status: 504 })
+      }
+    }
+    textAi.__setTextAiSettingStoreForTests({
+      ...store,
+      async increment(k: string, amount: number) {
+        const total = await store.increment(k, amount)
+        if (stage === 'reservation' && k.startsWith('AI_PAID_SPEND:MONTH:') && amount > 0) expire()
+        return total
+      },
+    })
+    try {
+      const outcome = await textAi.textAiCompleteJson({
+        purpose: 'VISION', system: 'fixture', history: [{ role: 'user', text: 'test' }],
+        attachments: [{ mimeType: 'image/png', base64: 'aGVsbG8=' }],
+        deadlineMs: start + 10000, maxOutputTokens: 80,
+      }).catch((error: unknown) => error)
+      expect(events).toEqual(stage === 'reservation' ? [] : stage === 'initialization' ? ['init'] : ['init', 'sent'])
+      expect(outcome).toMatchObject({ code: autoMode.TEXT_AI_RUN_TIMEOUT, status: 504 })
+      const sum = [...values].filter(([k]) => k.startsWith('AI_PAID_SPEND:')).map(([, v]) => Number(v))
+      if (stage === 'transport') {
+        expect(sum).toEqual([0.002, 0.002])
+        expect((outcome as Error).constructor).toBe(Error)
+      } else {
+        expect(sum).toEqual([0, 0])
+        expect(values.get(key)).toBe(original)
+      }
+    } finally {
+      setSystemTime()
+      textAi.__setTextAiSettingStoreForTests(store)
+    }
+  })
+
+  test('health deadline before transport never records an outage', async () => {
+    const refresh = await import('../../src/lib/ai-auto-refresh')
+    const challenge = refresh.taskProbe('CHAT')
+    const start = Date.now()
+    const model = 'llama-3.3-70b-versatile'
+    const key = 'AI_AUTO_READINESS:GROQ:' + model
+    const original = readyFixture('gsk-health-fixture')
+    values.set(key, original)
+    textAi.__setTextAiSettingStoreForTests({
+      ...store,
+      async compareAndSet(k: string, expected: string, value: string) {
+        if ((values.get(k) || '') !== expected) return false
+        values.set(k, value)
+        return true
+      },
+    })
+    process.env.GROQ_API_KEY = 'gsk-health-fixture'
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    let calls = 0
+    globalThis.fetch = mock(async (url: unknown) => {
+      if (String(url).endsWith('/models')) return jsonResponse({ data: [{ id: model, object: 'model', free: true }] })
+      calls++
+      throw new Error('unexpected generation')
+    }) as any
+    const probe = spyOn(refresh, 'taskProbe').mockImplementation(() => {
+      setSystemTime(new Date(start + 10000))
+      return challenge
+    })
+    try {
+      const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model, maxMs: 5000 })
+      expect(probe).toHaveBeenCalledTimes(1)
+      expect(calls).toBe(0)
+      expect(values.has('AI_MODEL_HEALTH:GROQ:' + model)).toBe(false)
+      expect(values.get(key)).toBe(original)
+      expect(result.checked).toBe(0)
+      expect(result.results[0]?.skipped).toBe('DEADLINE')
+    } finally {
+      textAi.__setTextAiSettingStoreForTests(store)
+      probe.mockRestore()
+      setSystemTime()
+    }
   })
 })

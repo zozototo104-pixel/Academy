@@ -413,7 +413,7 @@ export function AdminSystemTab() {
   }
   const [textModelCatalog, setTextModelCatalog] = useState<Record<string, { models: string[]; message: string; discoveredCount: number; staticCount: number }>>({})
   const [textModelHealth, setTextModelHealth] = useState<TextAiModelHealth | null>(null)
-  type HealthCheckResultRow = { provider: string; model: string; ok: boolean; latencyMs?: number; error?: string; skipped?: 'COST_NOT_PROVEN' | 'NO_KEY' | 'ACTIVE_BLOCK' | 'KEY_CHANGED' | 'READINESS_UNAVAILABLE'; chatChallengePassed?: boolean }
+  type HealthCheckResultRow = { provider: string; model: string; ok: boolean; latencyMs?: number; error?: string; skipped?: 'COST_NOT_PROVEN' | 'NO_KEY' | 'ACTIVE_BLOCK' | 'KEY_CHANGED' | 'READINESS_UNAVAILABLE' | 'DEADLINE'; chatChallengePassed?: boolean }
   const [lastHealthCheck, setLastHealthCheck] = useState<{ label: string; at: string; results: HealthCheckResultRow[] } | null>(null)
   const [healthSelectedModel, setHealthSelectedModel] = useState('')
   const [textModelHealthLoading, setTextModelHealthLoading] = useState(false)
@@ -571,7 +571,7 @@ export function AdminSystemTab() {
         method: 'POST',
         body: JSON.stringify({ action: 'text-ai-check-provider', provider: catalogProviderForModels }),
       })
-      toast({ title: result.complete ? 'اكتمل فحص نماذج المزود' : result.results.some(row => row.skipped) ? 'تُخطيت نماذج غير مؤهلة للفحص' : 'فحص جزئي — انتهت المهلة', description: `فُحص ${result.checked} من ${result.total} نموذج لدى ${catalogProviderForModels}.` })
+      toast({ title: result.complete ? 'اكتمل فحص نماذج المزود' : result.results.some(row => row.skipped === 'DEADLINE') ? 'فحص جزئي — انتهت المهلة' : result.results.some(row => row.skipped) ? 'تُخطيت نماذج غير مؤهلة للفحص' : 'فحص جزئي — انتهت المهلة', description: `فُحص ${result.checked} من ${result.total} نموذج لدى ${catalogProviderForModels}.` })
       setLastHealthCheck({ label: `فحص كل نماذج المزود — ${catalogProviderForModels}`, at: new Date().toISOString(), results: result.results || [] })
       loadTextModelHealth()
     } catch (e: any) {
