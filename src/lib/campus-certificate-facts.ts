@@ -12,9 +12,26 @@ type CertificateFact = Readonly<{
   type: string
   status: 'AVAILABLE' | 'NEEDS_REVIEW'
   issuedAt: string | null
+  // The official serial is the verified owner's own record value, shown
+  // only for an issued, currently available programme-completion (study)
+  // certificate. Accreditation and any other certificate type expose no
+  // serial here. It stays behind the masked fact token like the title
+  // and date, so it never reaches the provider; a held or revoked
+  // record exposes no serial either.
+  serial: string | null
+}>
+// Only an explicit official graduation-request record states a pending
+// certificate: PENDING is under administrative review and APPROVED with
+// no issuance recorded on that request is approved, with issuance still
+// conditional on re-checking. Completed study alone, or an empty
+// certificate list, invents no pending state, and another certificate
+// (or a revoked one this read cannot see) never erases the request.
+type PendingCertificateFact = Readonly<{
+  programTitle: string | null
+  status: 'UNDER_REVIEW' | 'APPROVED_PENDING_ISSUANCE'
 }>
 export type CampusCertificateRead =
-  | { status: 'ok'; scope: 'account' | 'program'; certificates: CertificateFact[]; truncated: boolean }
+  | { status: 'ok'; scope: 'account' | 'program'; certificates: CertificateFact[]; pending: PendingCertificateFact[]; truncated: boolean }
   | { status: 'not_accessible' }
   | { status: 'unavailable' }
 
@@ -93,11 +110,95 @@ export async function readCampusCertificateFacts(
       certificates.push({
         programTitle: record.program, type: record.type, status: available ? 'AVAILABLE' : 'NEEDS_REVIEW',
         issuedAt: available ? record.issuedAt.toISOString() : null,
+        serial: available && record.type === 'PROGRAM_COMPLETION' ? record.serial : null,
+      })
+    }
+    // A serial-specific question is about an issued certificate only.
+    // The bound scope intersects by its verified enrollment ids, exactly
+    // as certificates intersect by their bound ids.
+    const pending: PendingCertificateFact[] = []
+    let requestsTruncated = false
+    if (!serialSet) {
+      const rawRequests = await db.graduationRequest.findMany({
+        where: {
+          userId: user.id, status: { in: ['PENDING', 'APPROVED'] },
+          ...(programId ? { programId } : {}),
+          ...(boundScope ? { enrollmentId: { in: [...boundScope.enrollmentIds] } } : {}),
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: LIMIT + 1,
+        select: {
+          enrollmentId: true, userId: true, programId: true, admissionId: true,
+          status: true, certificateId: true, issuedAt: true,
+        },
+      })
+      requestsTruncated = rawRequests.length > LIMIT
+      // GraduationRequest links are plain strings with no foreign keys,
+      // so a request states a fact only when its enrollment really is
+      // this owner's, in the same programme, and any admission link
+      // agrees. An issuance recorded on the request itself (a linked
+      // certificate or an issuedAt) also ends the pending reading: the
+      // certificate record, not this request, then speaks. APPROVED
+      // with neither is only «no issuance recorded on this request»,
+      // never proof no certificate was ever issued.
+      const requests = rawRequests.slice(0, LIMIT).filter(request =>
+        request.userId === user.id && !request.certificateId && !request.issuedAt)
+      const enrollmentIds = [...new Set(requests.map(request => request.enrollmentId))]
+        .filter(id => !boundScope || boundScope.enrollmentIds.includes(id))
+      const enrollments = enrollmentIds.length ? await db.enrollment.findMany({
+        where: { id: { in: enrollmentIds }, userId: user.id,
+          ...(programId ? { programId } : {}) },
+        select: { id: true, userId: true, programId: true, admissionId: true },
+      }) : []
+      const enrollmentById = new Map(enrollments.map(enrollment => [enrollment.id, enrollment]))
+      // An admission link may sit on the request, on the enrollment, or
+      // both; every linked admission is verified, including when the
+      // request itself carries no admissionId.
+      const admissionIds = [...new Set([
+        ...requests.flatMap(request => request.admissionId ? [request.admissionId] : []),
+        ...enrollments.flatMap(enrollment => enrollment.admissionId ? [enrollment.admissionId] : []),
+      ])].filter(id => !boundScope || boundScope.admissionIds.includes(id))
+      const admissions = admissionIds.length ? await db.admissionApplication.findMany({
+        where: { id: { in: admissionIds },
+          OR: [{ userId: user.id }, { userId: null }] },
+        select: { id: true, userId: true, programId: true },
+      }) : []
+      const admissionById = new Map(admissions.map(admission => [admission.id, admission]))
+      const open = requests.filter(request => {
+        const enrollment = enrollmentById.get(request.enrollmentId)
+        if (!enrollment || enrollment.userId !== user.id ||
+            enrollment.programId !== request.programId) return false
+        if (programId && request.programId !== programId) return false
+        if (boundScope && !boundScope.enrollmentIds.includes(request.enrollmentId)) return false
+        if (boundScope?.enrollmentPairs && !boundScope.enrollmentPairs.some(pair =>
+          pair.enrollmentId === request.enrollmentId && pair.programId === request.programId)) return false
+        if (request.admissionId && enrollment.admissionId &&
+            enrollment.admissionId !== request.admissionId) return false
+        const admissionId = request.admissionId ?? enrollment.admissionId
+        if (!admissionId) return true
+        if (boundScope && !boundScope.admissionIds.includes(admissionId)) return false
+        const admission = admissionById.get(admissionId)
+        if (!admission) return false
+        if (admission.programId && admission.programId !== request.programId) return false
+        // A matching enrollment link never overrides an admission that
+        // explicitly belongs to another student. A null owner is
+        // accepted only when the owned enrollment itself carries the
+        // official link to that admission.
+        return admission.userId === user.id ||
+          (admission.userId === null && enrollment.admissionId === admissionId)
+      })
+      const titles = open.length ? await db.program.findMany({
+        where: { id: { in: [...new Set(open.map(request => request.programId))] } },
+        select: { id: true, titleAr: true },
+      }) : []
+      const titleById = new Map(titles.map(program => [program.id, program.titleAr]))
+      for (const request of open) pending.push({
+        programTitle: titleById.get(request.programId) ?? null,
+        status: request.status === 'APPROVED' ? 'APPROVED_PENDING_ISSUANCE' : 'UNDER_REVIEW',
       })
     }
     return {
       status: 'ok', scope: programId ? 'program' : 'account',
-      certificates, truncated: records.length > LIMIT,
+      certificates, pending, truncated: records.length > LIMIT || requestsTruncated,
     }
   } catch {
     return { status: 'unavailable' }
@@ -113,5 +214,5 @@ export async function verifyCampusCertificateFacts(
   const fresh = await readCampusCertificateFacts(programId, boundScope, explicitSerials)
   if (fresh.status === 'not_accessible') return 'denied'
   if (fresh.status !== 'ok') return 'unavailable'
-  return JSON.stringify(fresh.certificates) === snapshot ? 'ok' : 'changed'
+  return JSON.stringify({ certificates: fresh.certificates, pending: fresh.pending }) === snapshot ? 'ok' : 'changed'
 }

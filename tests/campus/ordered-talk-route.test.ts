@@ -92,14 +92,14 @@ test('actual talk route executes bound independent clauses in order, calls platf
     }}))
   const readCertificate=async(p,scope)=>{
     assert.equal(p,'p-b');assert.deepEqual(scope.certificateIds,['cert-b']);reads.push('certificate:'+p)
-    return {status:'ok',scope:'program',truncated:false,certificates:[{programTitle:'QA certificate B',type:'PROGRAM_COMPLETION',status:'AVAILABLE',issuedAt:null}]}
+    return {status:'ok',scope:'program',truncated:false,certificates:[{programTitle:'QA certificate B',type:'PROGRAM_COMPLETION',status:'AVAILABLE',issuedAt:null,serial:null}],pending:[]}
   }
   mock.module('@/lib/campus-certificate-facts',()=>({readCampusCertificateFacts:readCertificate,
     verifyCampusCertificateFacts:async(snapshot,p,scope,serials)=>{
       const fresh=await readCertificate(p,scope,serials)
       if(fresh.status==='not_accessible')return 'denied'
       if(fresh.status!=='ok')return 'unavailable'
-      return JSON.stringify(fresh.certificates)===snapshot?'ok':'changed'
+      return JSON.stringify({certificates:fresh.certificates,pending:fresh.pending})===snapshot?'ok':'changed'
     }}))
   const ticketId='c'+'a'.repeat(24)
   mock.module('@/lib/campus-support-ticket-facts',()=>({

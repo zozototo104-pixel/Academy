@@ -956,7 +956,7 @@ export async function POST(request: NextRequest) {
             const read = await import('@/lib/campus-certificate-facts')
               .then(m => serials.length ? m.readCampusCertificateFacts(query.programId, boundScope, serials) : m.readCampusCertificateFacts(query.programId, boundScope))
             if (read.status === 'ok') {
-              effects.certificateSnapshot = JSON.stringify(read.certificates)
+              effects.certificateSnapshot = JSON.stringify({certificates:read.certificates,pending:read.pending})
               if (serials.length) effects.certificateSerials = serials
             }
             return certificateFactsToTypedFacts(read, plan, { question: query.question })

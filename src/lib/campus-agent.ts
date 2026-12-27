@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto'
 import {campusClauseFrame,verifyCampusClauseDocument,type CampusClauseSlots} from './campus-clause-phrasing'
 import { campusSupportTarget } from './campus-support-target'
+import { describeCampusDefense, type CampusDefenseFact } from './campus-defense-fact'
 import { campusRequestParts, campusIsRefusal, campusRequestPlan, campusScholarshipScopes, type CampusRequestPlan } from './campus-request-plan'
 import type { ScholarshipCoverage } from './campus-scholarship-facts'
 import type { CampusDirectorStatusRead } from './campus-director-status'
@@ -1574,15 +1575,20 @@ export function assignmentFactsToTypedFacts(
 
 // الملك's official certificate read (readCampusCertificateFacts): the
 // verified owner's own certificates only, availability separated from
-// needs-review by the official eligibility result. Program name, type and
-// date are private record values, so they stay behind fact tokens and are
-// restored locally; only the type reaches the provider. «Available» never
-// means download, ceremony or confirmed receipt, no financial/admin reason
-// is stated, and no serial, QR or file key ever appears here.
+// needs-review by the official eligibility result. Program name, type,
+// date and the official serial of an issued, available certificate are
+// private record values, so they stay behind fact tokens and are restored
+// locally; only the type reaches the provider. «Available» never means
+// download, ceremony or confirmed receipt, no financial/admin reason is
+// stated, and no QR or file key ever appears here. A pending state comes
+// only from an explicit official graduation-request record, never from
+// completed study or an empty list.
 export type CampusCertificateRead =
   | { status: 'ok'; scope: 'account' | 'program'; truncated: boolean; certificates: readonly {
       programTitle: string; type: string
-      status: 'AVAILABLE' | 'NEEDS_REVIEW'; issuedAt: string | null }[] }
+      status: 'AVAILABLE' | 'NEEDS_REVIEW'; issuedAt: string | null; serial: string | null }[]
+      pending: readonly { programTitle: string | null
+        status: 'UNDER_REVIEW' | 'APPROVED_PENDING_ISSUANCE' }[] }
   | { status: 'not_accessible' }
   | { status: 'unavailable' }
 
@@ -1627,12 +1633,20 @@ export function certificateFactsToTypedFacts(
       ? 'سارٍ ومتاح في سجلك' : 'متاحة في سجلك'
     const issued = certificate.issuedAt
       ? '؛ تاريخ الإصدار المسجل ' + date.format(new Date(certificate.issuedAt)) : ''
-    return head + state + issued +
+    const serial = certificate.type === 'PROGRAM_COMPLETION' && certificate.serial ? '؛ رقمها الرسمي ' + certificate.serial : ''
+    return head + state + issued + serial +
       '؛ الإتاحة هنا لا تعني تنزيلًا أو حفلًا أو تأكيد استلام'
   }
   const out: CampusTypedFact[] = scopedCertificates.map(certificate => ({
     type: 'certificate_status', source: 'official-certificate-record', value: describe(certificate),
   }))
+  for (const pending of explicitSerials.length ? [] : read.pending ?? []) out.push({
+    type: 'certificate_status', source: 'official-certificate-record',
+    value: 'طلب تخرجك' + (pending.programTitle ? ' في «' + pending.programTitle + '»' : '') + ': ' +
+      (pending.status === 'APPROVED_PENDING_ISSUANCE'
+        ? 'الاعتماد مسجل، ولا إصدار مسجل في هذا الطلب، والإصدار مشروط بإعادة الفحص'
+        : 'قيد مراجعة الإدارة، ولا إصدار مسجل في هذا الطلب'),
+  })
   if (!out.length && !read.truncated) out.push({ type: 'certificate_status', ...(plan.strictSource?{outcome:'empty' as const}:{}),
     source: 'official-certificate-record',
     value: 'لا تظهر لك شهادات مسجلة في النطاق المختار' })
@@ -2073,7 +2087,8 @@ export type CampusThesisRead =
         | { programTitle: string; state: 'NOT_REQUIRED' | 'UNVERIFIED_RULES' |
             'AMBIGUOUS_REGISTRATION' | 'AMBIGUOUS_SUBMISSION' |
             'NO_BOUND_SUBMISSION' | 'UNKNOWN_STAGE' }
-        | { programTitle: string; state: 'RECORDED'; stage: string }
+        | { programTitle: string; state: 'RECORDED'; stage: string;
+            defense?: CampusDefenseFact }
         | { programTitle: string; state: 'CERTIFIED';
             certifiedSource: 'admission' | 'enrollment' | 'both'; stage?: string })[] }
   | { status: 'not_accessible' }
@@ -2118,7 +2133,8 @@ export function thesisFactsToTypedFacts(
         return head + 'مرحلته المسجلة غير متحقق منها هنا، فلا أسمّيها ولا أخمّنها'
       case 'RECORDED':
         return head + (stageAr[item.stage] ??
-          'مرحلته المسجلة غير متحقق منها هنا، فلا أسمّيها ولا أخمّنها')
+          'مرحلته المسجلة غير متحقق منها هنا، فلا أسمّيها ولا أخمّنها') +
+          describeCampusDefense(item.defense)
       case 'CERTIFIED': {
         const sourceAr = item.certifiedSource === 'both'
           ? 'حالة طلب الالتحاق والتسجيل الرسمية في السجل: مُصدَّق (CERTIFIED)'

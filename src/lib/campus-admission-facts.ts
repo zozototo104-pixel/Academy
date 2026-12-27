@@ -43,7 +43,7 @@ function applicationDocuments(application: ApplicationEvidence, replacementNotes
     application.programRef, application.files.map(file => file.docType),
   )
   const requested = application.status === 'DOCUMENTS_NEED_REPLACEMENT'
-    ? extractAdmissionDocumentReplacement(replacementNotes) : null
+    ? extractAdmissionDocumentReplacement(replacementNotes, { requireRecordedTimestamp: true }) : null
   if (application.status === 'DOCUMENTS_NEED_REPLACEMENT' &&
       (!requested?.docTypes.length || !Number.isFinite(new Date(requested.requestedAt).getTime())))
     return { state: 'UNAVAILABLE' }

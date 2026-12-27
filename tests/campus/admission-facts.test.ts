@@ -76,7 +76,7 @@ test('official replacement checklist distinguishes freshly saved files from outs
   const p = Bun.spawnSync([process.execPath, '-e', String.raw`
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
-    import { appendAdmissionDocumentReplacement } from './src/lib/admission-document-replacement'
+    import { appendAdmissionDocumentReplacement, extractAdmissionDocumentReplacement } from './src/lib/admission-document-replacement'
     const requestedAt = '2026-12-20T10:00:00.000Z'
     const epoch = Date.parse(requestedAt)
     const row = {id:'request-fixture',programId:'p1',program:'برنامج اختبار',status:'DOCUMENTS_NEED_REPLACEMENT',
@@ -116,6 +116,14 @@ test('official replacement checklist distinguishes freshly saved files from outs
     assert.deepEqual((await get()).missing,[])
     assert.equal((await readCampusAdmissionFacts('p1')).applications[0].status,'DOCUMENTS_NEED_REPLACEMENT')
     notes=appendAdmissionDocumentReplacement(null,{note:'PRIVATE',previousStatus:'UNDER_REVIEW',docTypes:['ID'],requestedAt:'invalid'})
+    assert.equal((await get()).state,'UNAVAILABLE')
+    // A legacy marker without a recorded time must not substitute now and
+    // incorrectly classify the saved file as newly outstanding.
+    notes='---AACT_DOCUMENT_REPLACEMENT_REQUEST---\n'+JSON.stringify({note:'PRIVATE',previousStatus:'UNDER_REVIEW',docTypes:['ID']})+'\n---END_AACT_DOCUMENT_REPLACEMENT_REQUEST---'
+    const legacy=extractAdmissionDocumentReplacement(notes)
+    assert.equal(legacy.docTypes[0],'ID')
+    assert.ok(Number.isFinite(Date.parse(legacy.requestedAt)))
+    assert.equal(extractAdmissionDocumentReplacement(notes,{requireRecordedTimestamp:true}),null)
     assert.equal((await get()).state,'UNAVAILABLE')
     assert.deepEqual(await readCampusAdmissionFacts('foreign'),{status:'not_accessible'})
     actor={...actor,id:'student-b',email:'b@example.invalid'}

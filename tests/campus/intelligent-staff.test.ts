@@ -884,12 +884,12 @@ test('certificate facts wire after the plan without download or ceremony claims'
     const {composeCampusReply,certificateFactsToTypedFacts}=await import('./src/lib/campus-agent')
     const plan={tools:[{name:'certificates.status'}],excluded:[]}
     const ok={status:'ok',scope:'account',truncated:true,certificates:[
-      {programTitle:'دبلوم SECRET-PROG',type:'PROGRAM_COMPLETION',status:'AVAILABLE',issuedAt:'2026-11-29T10:00:00.000Z'},
+      {programTitle:'دبلوم SECRET-PROG',type:'PROGRAM_COMPLETION',status:'AVAILABLE',issuedAt:'2026-11-29T10:00:00.000Z',serial:'AACT-C-2026-00001'},
       {programTitle:'ماجستير',type:'COMPREHENSIVE_EXAM',status:'NEEDS_REVIEW',issuedAt:null},
       {programTitle:'اعتماد باحث',type:'ACADEMIC_RESEARCHER',status:'AVAILABLE',issuedAt:'2026-12-01T10:00:00.000Z'},
       {programTitle:'اعتماد آخر',type:'ACADEMIC_RESEARCHER',status:'NEEDS_REVIEW',issuedAt:null},
-      {programTitle:'برنامج',type:'SOMETHING_ELSE',status:'AVAILABLE',issuedAt:null},
-    ]}
+      {programTitle:'برنامج',type:'SOMETHING_ELSE',status:'AVAILABLE',issuedAt:null,serial:null},
+    ],pending:[{programTitle:'برنامج الانتظار',status:'APPROVED_PENDING_ISSUANCE'}]}
     const facts=certificateFactsToTypedFacts(ok,plan)
     const joined=facts.map(f=>f.value).join('\\n')
     assert.match(joined,/متاحة في سجلك/)
@@ -897,7 +897,9 @@ test('certificate facts wire after the plan without download or ceremony claims'
     assert.match(joined,/لا تعني تنزيلًا أو حفلًا أو تأكيد استلام/)
     assert.match(joined,/بحاجة إلى مراجعة رسمية/)
     assert.match(joined,/اعتماد الباحث الأكاديمي.*سارٍ/)
-    assert.doesNotMatch(joined,/SOMETHING_ELSE|رقم الشهادة|QR/)
+    assert.doesNotMatch(joined,/SOMETHING_ELSE|QR/)
+    assert.match(joined,/رقمها الرسمي AACT-C-2026-00001/)
+    assert.match(joined,/طلب تخرجك في «برنامج الانتظار»: الاعتماد مسجل، ولا إصدار مسجل في هذا الطلب، والإصدار مشروط بإعادة الفحص/)
     assert.match(joined,/قد توجد شهادات أخرى غير ظاهرة/)
     assert.ok(facts.every(f=>f.type==='certificate_status'&&f.source==='official-certificate-record'&&!f.ref))
     assert.deepEqual(certificateFactsToTypedFacts(ok,{tools:[],excluded:[]}),[])
@@ -906,7 +908,7 @@ test('certificate facts wire after the plan without download or ceremony claims'
     assert.equal(denied.length,1)
     assert.doesNotMatch(denied[0].value,/\\d|SECRET/)
     assert.throws(()=>certificateFactsToTypedFacts({status:'unavailable'},plan),/CAMPUS_CERTIFICATE_FACTS_UNAVAILABLE/)
-    const empty=certificateFactsToTypedFacts({status:'ok',scope:'program',truncated:false,certificates:[]},plan)
+    const empty=certificateFactsToTypedFacts({status:'ok',scope:'program',truncated:false,certificates:[],pending:[]},plan)
     assert.match(empty[0].value,/لا تظهر لك شهادات/)
     // Certificate program names and dates stay behind fact tokens.
     const executed=[]
@@ -916,7 +918,7 @@ test('certificate facts wire after the plan without download or ceremony claims'
       {toolExecutor:async p=>{executed.push(p);return certificateFactsToTypedFacts(ok,p)}})
     assert.deepEqual(executed[0].tools,[{name:'certificates.status'}])
     assert.match(out.answer,/SECRET-PROG/)
-    assert.doesNotMatch(sent.join('\\n'),/SECRET-PROG/)
+    assert.doesNotMatch(sent.join('\\n'),/SECRET-PROG|AACT-C-2026-00001|برنامج الانتظار/)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)
@@ -1454,7 +1456,7 @@ test('thesis status wires the official stage after the plan and account context 
     assert.match(out.json.answer,/جدولة مسجلة/)
     assert.match(out.json.answer,/لا يعني/)
     assert.doesNotMatch(out.json.answer,/برنامج قديم/)
-    assert.doesNotMatch(sent.join('\\n'),/SECRET-PROG/)
+    assert.doesNotMatch(sent.join('\\n'),/SECRET-PROG|AACT-C-2026-00001|برنامج الانتظار/)
     // Non-student: personal stage denied; no general guide or old
     // adapter line rides along with the denied personal read.
     read={status:'not_accessible'}
@@ -1852,11 +1854,11 @@ test('same question differentiates admin student supervisor visitor guest gradua
       return {readCampusMeetingFacts,verifyCampusMeetingFacts:async snapshot=>
         (async()=>{const r=await readCampusMeetingFacts();return JSON.stringify({personal:r.personal?.meetings??null,advisor:r.advisor?.appointments??null})===snapshot?'ok':'unavailable'})()?'ok':'unavailable'}})
     mock.module('@/lib/campus-certificate-facts',()=>{const readCampusCertificateFacts=async()=>current.key==='graduate'
-      ? {status:'ok',truncated:false,certificates:[{type:'PROGRAM_COMPLETION',
-          programTitle:'برنامج الخريج المميز',status:'AVAILABLE',issuedAt:'2026-12-01T00:00:00.000Z'}]}
+      ? {status:'ok',truncated:false,pending:[],certificates:[{type:'PROGRAM_COMPLETION',
+          programTitle:'برنامج الخريج المميز',status:'AVAILABLE',issuedAt:'2026-12-01T00:00:00.000Z',serial:null}]}
       : {status:'not_accessible'}
-      return {readCampusCertificateFacts,verifyCampusCertificateFacts:async snapshot=>
-        JSON.stringify((await readCampusCertificateFacts()).certificates)===snapshot?'ok':'unavailable'}})
+      return {readCampusCertificateFacts,verifyCampusCertificateFacts:async snapshot=>{const r=await readCampusCertificateFacts()
+        return JSON.stringify({certificates:r.certificates,pending:r.pending})===snapshot?'ok':'unavailable'}}})
     mock.module('@/lib/campus-admission-facts',()=>{const readCampusAdmissionFacts=async()=>current.key==='waiting'
       ? {status:'ok',truncated:false,applications:[{programTitle:'برنامج المنتظر المميز',
           status:'AWAITING_TUITION',studyMode:'HUMAN_LECTURER',

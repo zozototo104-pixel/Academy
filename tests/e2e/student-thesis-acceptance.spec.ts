@@ -64,7 +64,18 @@ test('research office official iframe: scheduled date, transient read-only, revo
     const room=frame.getByRole('button',{name:/دخول قاعة المناقشة/})
     const original=frame.getByText(titleA,{exact:true}).first()
     const open=async()=>{
-      await page.goto('/campus#directory',{waitUntil:'domcontentloaded'})
+      // A hash navigation to the already-open campus is same-document;
+      // close the visible service using its actual return control first.
+      if(await dialog.count()){
+        await dialog.getByRole('button',{name:'إغلاق والعودة للمقر',exact:true}).click()
+        await expect(dialog).toHaveCount(0)
+      }
+      if(new URL(page.url()).pathname==='/campus'){
+        await page.reload({waitUntil:'domcontentloaded'})
+      }else{
+        await page.goto('/campus#directory',{waitUntil:'domcontentloaded'})
+      }
+      expect((await (await page.request.get('/api/auth/me')).json()).user.id).toBe(studentA.user.id)
       await page.getByRole('button',{name:/^مسؤولة البحوث والشهادات/}).first().click()
       await page.getByRole('tab',{name:'خيارات الموظف'}).click()
       const tab=page.getByRole('tabpanel')
