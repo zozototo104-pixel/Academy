@@ -49,6 +49,7 @@ test('missing and late speech events resume only once and hangup cancels playbac
  const synth={getVoices:()=>[voice],speak:l=>lines.push(l),cancel(){}}
  const start=()=>speakCampusReply(synth,'سؤال '.repeat(38),1,()=>done++)
  start()
+ lines[0].onstart()
  const late=lines[0].onend
  now=2000
  tick();tick();late()

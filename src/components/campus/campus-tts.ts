@@ -110,9 +110,11 @@ export function speakCampusReply(
   let current: SpeechSynthesisUtterance | undefined
   let timer = 0
   let closed = false
+  let canceledUnstarted = false
   function clear() {
     window.clearTimeout(timer)
     if (current) {
+      current.onstart = null
       current.onend = null
       current.onerror = null
       current = undefined
@@ -144,6 +146,11 @@ export function speakCampusReply(
       clear()
       timer = window.setTimeout(read, 50)
     }
+    // Global engine flags do not establish that this particular part started.
+    let partStarted = false
+    line.onstart = () => {
+      if (current === line && !closed) partStarted = true
+    }
     line.onend = advance
     line.onerror = () => {
       if (current === line) finish({ ok: false, reason: 'synthesis' })
@@ -159,7 +166,16 @@ export function speakCampusReply(
         return
       }
       if (elapsed > 1200 && !synth.speaking && !synth.pending) {
-        advance()
+        // Recover a missing end only with evidence from this utterance.
+        if (partStarted) advance()
+        else {
+          // The accepted line might start late; clear its callbacks before
+          // cancelling so the caller can reopen recognition only afterwards.
+          clear()
+          canceledUnstarted = true
+          try { synth.cancel() } catch { /* Cancellation is best effort. */ }
+          finish({ ok: false, reason: 'synthesis' })
+        }
         return
       }
       timer = window.setTimeout(watch, 350)
@@ -173,6 +189,7 @@ export function speakCampusReply(
   }
   read()
   return () => {
+    if (canceledUnstarted) return
     closed = true
     clear()
     synth.cancel()
