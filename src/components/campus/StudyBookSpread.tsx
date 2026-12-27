@@ -389,13 +389,12 @@ export function StudyBookSpread({
             </summary>
             <div className="mt-2 border-t border-amber-900/15 pt-2">
               {tocList}
-              {bookmarkSlot && <div className="mt-2 text-slate-700">{bookmarkSlot}</div>}
             </div>
           </details>
 
           {/* Realistic Open Two-Page Book Spread */}
           <div className="grid min-w-0 overflow-hidden rounded-2xl border-2 border-[#b9965b] bg-[#f9f1dc] shadow-[0_6px_0_#c8b087,0_10px_24px_rgba(0,0,0,0.45)] md:grid-cols-[240px_1fr]">
-            {/* Facing Right Page (Desktop TOC + Bookmark) */}
+            {/* Facing Right Page (Desktop TOC) */}
             <aside className="hidden flex-col justify-between border-l-4 border-[#c9a86c] bg-gradient-to-l from-[#f3e6c7] to-[#faf3e1] p-4 text-slate-900 md:flex">
               <div className="space-y-3">
                 <div className="border-b border-amber-900/20 pb-2">
@@ -410,11 +409,6 @@ export function StudyBookSpread({
                   {tocList}
                 </div>
               </div>
-              {bookmarkSlot && (
-                <div className="mt-3 border-t border-amber-900/15 pt-2 text-slate-700">
-                  {bookmarkSlot}
-                </div>
-              )}
             </aside>
 
             {/* Left Active Reading Page */}
@@ -454,7 +448,11 @@ export function StudyBookSpread({
             </article>
           </div>
 
-          <div className="text-amber-100 md:hidden">{bookmarkSlot}</div>
+          {bookmarkSlot && (
+            <div className="rounded-xl border border-amber-200/25 bg-black/20 px-3 py-1.5 text-amber-100">
+              {bookmarkSlot}
+            </div>
+          )}
 
           <nav
             className="flex flex-wrap items-center justify-between gap-2 pt-1 text-white"

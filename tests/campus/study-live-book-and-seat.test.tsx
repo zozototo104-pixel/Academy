@@ -28,5 +28,7 @@ describe('Stage 1 — Live Open Book & Natural Study Seat inside Campus', () => 
     expect(spreadSrc).toContain('تسجيل إكمال الوحدة')
     // Switching pages or closing must never fabricate official completion.
     expect(spreadSrc).not.toContain('/api/progress')
+    // Official StudySave bookmarkSlot must mount once only to avoid competing revision PUTs.
+    expect(spreadSrc.match(/\{bookmarkSlot\}/g)?.length ?? 0).toBe(1)
   })
 })
