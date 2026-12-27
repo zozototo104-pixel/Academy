@@ -5,6 +5,7 @@ const values = new Map<string, string>()
 const originalFetch = globalThis.fetch
 const originalAlborihiApiKeys = process.env.ALBORIHI_API_KEYS
 const originalAlborihiApiKey = process.env.ALBORIHI_API_KEY
+const originalGroqApiKey = process.env.GROQ_API_KEY
 const MOCK_ALBORIHI_TOKEN = 'mock-token'
 
 const db: any = {
@@ -68,6 +69,7 @@ beforeEach(() => {
   globalThis.fetch = originalFetch
   delete process.env.ALBORIHI_API_KEYS
   delete process.env.ALBORIHI_API_KEY
+  delete process.env.GROQ_API_KEY
   textAi.__resetTextAiStateForTests()
   textAi.__setTextAiSettingStoreForTests(store)
 })
@@ -79,6 +81,8 @@ afterAll(() => {
   else process.env.ALBORIHI_API_KEYS = originalAlborihiApiKeys
   if (originalAlborihiApiKey === undefined) delete process.env.ALBORIHI_API_KEY
   else process.env.ALBORIHI_API_KEY = originalAlborihiApiKey
+  if (originalGroqApiKey === undefined) delete process.env.GROQ_API_KEY
+  else process.env.GROQ_API_KEY = originalGroqApiKey
 })
 
 describe('ALBORIHI text provider', () => {
@@ -191,4 +195,68 @@ describe('ALBORIHI text provider', () => {
     expect(remainingMs).toBeGreaterThan(100_000)
     expect(remainingMs).toBeLessThan(150_000)
   })
+  const retryCases = [
+    { name: '3600 HTTP seconds', header: () => '3600', minutes: 60 },
+    { name: '1000 HTTP seconds', header: () => '1000', minutes: 17 },
+    { name: '1001 HTTP seconds', header: () => '1001', minutes: 17 },
+    { name: 'HTTP date', header: () => new Date(Date.now() + 35 * 60_000).toUTCString(), minutes: 35 },
+    { name: 'invalid header', header: () => 'not-a-delay', minutes: 0 },
+    { name: 'negative header', header: () => '-1', minutes: 0 },
+    { name: 'zero header', header: () => '0', minutes: 0 },
+    { name: '25-hour HTTP seconds', header: () => '90000', minutes: 1500 },
+    { name: 'exponent syntax', header: () => '1e6', minutes: 0 },
+    { name: 'hex syntax', header: () => '0x100000', minutes: 0 },
+    { name: 'ISO-only date', header: () => '2080-01-01', minutes: 0 },
+    { name: 'invalid calendar date', header: () => 'Fri, 31 Feb 2080 00:00:00 GMT', minutes: 0 },
+    { name: 'unrepresentable seconds', header: () => '99999999999999999999999999', minutes: 0 },
+
+  ]
+  function assertCooldown(key: string, minutes: number) {
+    const raw = values.get(key)
+    expect(raw).toBeTruthy()
+    const remainingMs = Date.parse(JSON.parse(String(raw)).until) - Date.now()
+    expect(remainingMs).toBeGreaterThan(minutes * 60_000 - 5000)
+    expect(remainingMs).toBeLessThanOrEqual(minutes * 60_000)
+  }
+  for (const entry of retryCases) {
+    test('ALBORIHI uses ' + entry.name + ' for the existing key-wide cooldown', async () => {
+      await runFailedChat(429, 'rate_limit_rpm', { 'Retry-After': entry.header() })
+      assertCooldown('AI_COOLDOWN:ALBORIHI:1', entry.minutes || 15)
+      expect(values.has('AI_NO_BALANCE:ALBORIHI:1')).toBe(false)
+      expect(values.has('AI_COOLDOWN:ALBORIHI:1:claude-sonnet-5')).toBe(false)
+    })
+    test('generic GROQ uses ' + entry.name + ' for model-scoped cooldown', async () => {
+      const model = 'llama-3.3-70b-versatile'
+      values.set('AI_TEXT_PROVIDER', 'GROQ')
+      process.env.GROQ_API_KEY = 'synthetic-groq-key'
+      values.set('GROQ_TEXT_MODEL', model)
+      values.set('AI_ROUTER_POLICY', 'fallback_only')
+      values.set('AI_ROUTER_POLICY_SOURCE', 'admin')
+      values.set('AI_PROVIDER_TIERS', 'GROQ:FREE')
+      values.set('AI_AUTO_MODE_ENABLED', '0')
+      values.set('AI_PAID_USAGE_MODE', 'off')
+      globalThis.fetch = mock(async (url: string | URL | Request) => {
+        if (String(url).endsWith('/models')) return Response.json({ data: [{ id: model, free: true }] })
+        if (String(url).endsWith('/chat/completions')) return Response.json({ error: { message: 'rate limit per minute for ' + model } }, { status: 429, headers: { 'Retry-After': entry.header() } })
+        throw Error('unexpected fetch')
+      }) as any
+      await expect(textAi.textAiComplete({
+        system: 'test', history: [{ role: 'user', text: 'hello' }], maxOutputTokens: 16, purpose: 'CHAT',
+        preferredModels: [{ provider: 'GROQ', model }],
+        restrictToModels: [{ provider: 'GROQ', model }],
+      })).rejects.toThrow()
+      assertCooldown('AI_COOLDOWN:GROQ:1:' + model, entry.minutes || 2)
+      expect(values.has('AI_COOLDOWN:GROQ:1')).toBe(false)
+      expect(values.has('AI_NO_BALANCE:GROQ:1')).toBe(false)
+    })
+  }
+  test('native retryDelay retains its existing interpretation and message fallback', async () => {
+    values.set('GEMINI_API_KEYS', 'synthetic-gemini-key')
+    const model = 'gemini-2.5-flash'
+    await textAi.reportGeminiLiveKeyFailure(1, { status: 429, message: 'rate limit per minute for ' + model, model, retryDelay: 3600 })
+    assertCooldown('AI_COOLDOWN:GEMINI:1:' + model, 1)
+    await textAi.reportGeminiLiveKeyFailure(1, { status: 429, message: 'rate limit per minute for ' + model + ', retry in 300 seconds', model })
+    assertCooldown('AI_COOLDOWN:GEMINI:1:' + model, 5)
+  })
+
 })

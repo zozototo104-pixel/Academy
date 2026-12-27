@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'crypto'
 import { failureState, readinessForTask, loadVerdicts, readinessKey, readinessKeyScope, readinessWaitError, saveVerdict, verdict, type Readiness } from '@/lib/ai-auto-readiness'
 import { evaluateProbeResponse } from './ai-capability-probes'
+import { parseRetryAfterMs } from './ai-retry'
 import { inventorySettingKey, parseInventory, persistInventory, projectInventory, settleInventory, type InventorySnapshot, type InventorySave } from './ai-inventory'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
@@ -1253,7 +1254,33 @@ export function accountRateLimitStopMessage(args: { provider: string; model: str
   return `توقف الاختبار عند أول حدّ حساب: مزود ${args.provider} وصل حد الطلبات على مستوى الحساب${maxPerMinute ? ` (${maxPerMinute[1]} طلبات بالدقيقة)` : ''}${waitSeconds > 0 ? ` — انتظر ${waitSeconds} ثانية ثم أعد الاختبار` : ''}. لم تُجرَّب باقي النماذج حتى لا تُحرق حصة الدقيقة.`
 }
 
+// HTTP Retry-After is expressed in seconds or an HTTP-date, never in
+// milliseconds. Keep it separate from provider-native delay fields whose
+// legacy unit handling must remain unchanged.
+function headerRetryAfterCooldownMinutes(e: any): number | undefined {
+  const raw = String(e?.retryAfterHeader || '').trim()
+  if (!raw) return
+  // Validate the HTTP grammar here: the shared parser is intentionally
+  // permissive for other callers (e.g. Number('1e6') and Date.parse(ISO)).
+  // For dates, the canonical round-trip also rejects impossible calendar
+  // dates, incorrect weekdays and silently normalized clock values.
+  if (!/^\d+$/.test(raw)) {
+    if (!/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(raw)) return
+    const date = new Date(raw)
+    if (!Number.isFinite(date.getTime()) || date.toUTCString() !== raw) return
+  }
+  const now = Date.now()
+  const delayMs = parseRetryAfterMs(raw, now)
+  if (delayMs == null || !Number.isFinite(delayMs) || delayMs <= 0) return
+  const minutes = Math.max(1, Math.ceil(delayMs / 60_000))
+  // Reject unrepresentable dates rather than crashing while persisting a
+  // cooldown. The provider's existing fallback still applies.
+  if (Number.isFinite(new Date(now + minutes * 60_000).getTime())) return minutes
+}
+
 function rateLimitCooldownMinutes(e: any, message: string, model?: string): number {
+  const headerMinutes = headerRetryAfterCooldownMinutes(e)
+  if (headerMinutes !== undefined) return headerMinutes
   const retryDelay = Number(e?.retryDelay || e?.retry_after || e?.retryAfter || 0)
   if (Number.isFinite(retryDelay) && retryDelay > 0) return Math.max(1, Math.ceil(retryDelay / (retryDelay > 1000 ? 60_000 : 60)))
   const msg = String(message || '')
@@ -4348,7 +4375,7 @@ function throwHttp(provider: string, status: number, data: any, response?: Respo
   const requestId = requestIdFromPayload(data, response)
   if (requestId) err.requestId = requestId
   const retryAfter = responseHeader(response, 'retry-after')
-  if (retryAfter) err.retryAfter = retryAfter
+  if (retryAfter) err.retryAfterHeader = retryAfter
   throw err
 }
 
@@ -4367,6 +4394,8 @@ function providerErrorCode(e: any): string {
 }
 
 function retryAfterCooldownMinutes(e: any, fallbackMinutes = 15): number {
+  const headerMinutes = headerRetryAfterCooldownMinutes(e)
+  if (headerMinutes !== undefined) return headerMinutes
   const raw = String(e?.retryAfter || e?.retry_after || e?.retryDelay || '').trim()
   const seconds = Number(raw)
   if (Number.isFinite(seconds) && seconds > 0) return Math.max(1, Math.ceil(seconds / (seconds > 1000 ? 60_000 : 60)))
